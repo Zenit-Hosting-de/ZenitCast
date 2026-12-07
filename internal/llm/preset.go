@@ -106,6 +106,8 @@ type InvokeSpec struct {
 // LimitDetection: patterns are case-insensitive regular expressions matched
 // against stderr, parser error text and short error answers. The first
 // capture group of resetTimePattern is a unix epoch (s or ms) or RFC 3339 time.
+// Clock times like "resets 3:45pm (Europe/Berlin)" are recognized without a
+// pattern (see Detector.PausedUntil).
 type LimitDetection struct {
 	Patterns            []string `json:"patterns,omitempty"`
 	ResetTimePattern    string   `json:"resetTimePattern,omitempty"`

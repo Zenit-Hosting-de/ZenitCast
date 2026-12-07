@@ -87,7 +87,9 @@ func (PlainTextParser) Parse(stdout []byte) (ParsedOutput, error) {
 
 // ClaudeJSONParser reads the result object of "claude -p --output-format json"
 // ({"type":"result","is_error":…,"result":"…"}). It also accepts an array of
-// messages or several JSON lines and uses the last "result" object.
+// messages or several JSON lines and uses the last "result" object. Error
+// subtypes (error_during_execution, error_max_turns, …) may carry their
+// messages in "errors" (string array) instead of "result".
 type ClaudeJSONParser struct{}
 
 func (ClaudeJSONParser) Name() string { return ParserClaudeJSON }
@@ -98,6 +100,7 @@ type claudeResult struct {
 	IsError bool            `json:"is_error"`
 	Result  json.RawMessage `json:"result"`
 	Error   json.RawMessage `json:"error"`
+	Errors  json.RawMessage `json:"errors"`
 }
 
 func (ClaudeJSONParser) Parse(stdout []byte) (ParsedOutput, error) {
@@ -132,7 +135,7 @@ func (ClaudeJSONParser) Parse(stdout []byte) (ParsedOutput, error) {
 		out := ParsedOutput{Text: text, Format: "claude-json"}
 		if r.IsError || (r.Subtype != "" && strings.HasPrefix(r.Subtype, "error")) {
 			out.IsError = true
-			out.ErrorText = strings.TrimSpace(strings.Join(nonEmpty(text, rawToErrorText(r.Error), r.Subtype), " "))
+			out.ErrorText = strings.TrimSpace(strings.Join(nonEmpty(text, rawToErrorText(r.Error), rawErrorsToText(r.Errors), r.Subtype), " "))
 		}
 		return out, nil
 	}
@@ -295,6 +298,25 @@ func rawToText(raw json.RawMessage) string {
 		return s
 	}
 	return string(raw)
+}
+
+// rawErrorsToText joins the entries of an "errors" array ("; "-separated).
+// Non-array values are handled like "error".
+func rawErrorsToText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var list []any
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return rawToErrorText(raw)
+	}
+	var parts []string
+	for _, e := range list {
+		if s := strings.TrimSpace(anyToText(e)); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 func rawToErrorText(raw json.RawMessage) string {
