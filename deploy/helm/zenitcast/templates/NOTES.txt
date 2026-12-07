@@ -1,7 +1,7 @@
 {{- $ns := .Release.Namespace }}
 {{- $full := include "zenitcast.fullname" . }}
 {{- $secret := include "zenitcast.secretName" . }}
-{{- $mode := include "zenitcast.secretMode" . }}
+{{- $mode := include "zenitcast.secretMode" . -}}
 ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }}.
 
 1. Open the web UI
@@ -19,8 +19,10 @@ ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }
 {{- else }}
    kubectl -n {{ $ns }} get secret {{ $secret }} -o jsonpath='{.data.{{ .Values.secrets.setupKey.key }}}' | base64 -d; echo
 {{- end }}
+{{- if ne $mode "generate" }}
    Without a setup key in the Secret the app generates one and logs it once:
    kubectl -n {{ $ns }} logs deploy/{{ $full }}-app | grep -i "setup key"
+{{- end }}
 
 3. Back up the encryption key NOW
    Stored credentials cannot be decrypted without it. Keep a copy outside the cluster:
