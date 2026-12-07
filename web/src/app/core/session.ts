@@ -1,0 +1,117 @@
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { Router } from '@angular/router';
+import { Api } from './api';
+import { ApiClient, ApiError } from './api-client';
+import { Role, SetupRequest, User } from './models';
+
+/**
+ * Holds the logged-in user, the CSRF token and the setup state. Both checks are
+ * cached; guards call them on every navigation.
+ */
+@Injectable({ providedIn: 'root' })
+export class Session {
+  private readonly api = inject(Api);
+  private readonly http = inject(ApiClient);
+  private readonly router = inject(Router);
+
+  private userRequest: Promise<User | null> | null = null;
+  private setupRequest: Promise<boolean> | null = null;
+
+  /** `undefined` while unknown, `null` when nobody is logged in. */
+  readonly user = signal<User | null | undefined>(undefined);
+  /** `undefined` while unknown. */
+  readonly setupRequired = signal<boolean | undefined>(undefined);
+  readonly role = computed(() => this.user()?.role ?? null);
+  readonly isAdmin = computed(() => this.role() === 'ADMIN');
+
+  constructor() {
+    this.http.onUnauthorized(() => {
+      if (this.user()) {
+        this.clear();
+        void this.router.navigate(['/login'], {
+          queryParams: { returnUrl: this.router.url },
+        });
+      }
+    });
+  }
+
+  /** Whether the user has one of the roles. Admins may do everything. */
+  hasRole(...roles: Role[]): boolean {
+    const role = this.role();
+    return role === 'ADMIN' || (role !== null && roles.includes(role));
+  }
+
+  /** Asks the server once whether setup is still required. */
+  checkSetup(force = false): Promise<boolean> {
+    if (!force && this.setupRequest) {
+      return this.setupRequest;
+    }
+    const request = this.api.setupStatus().then(
+      (status) => {
+        this.setupRequired.set(status.setupRequired);
+        return status.setupRequired;
+      },
+      (err: unknown) => {
+        this.setupRequest = null;
+        throw err;
+      },
+    );
+    this.setupRequest = request;
+    return request;
+  }
+
+  /** Loads the current user once; resolves `null` when not logged in. */
+  loadUser(force = false): Promise<User | null> {
+    if (!force && this.userRequest) {
+      return this.userRequest;
+    }
+    const request = this.api.me().then(
+      (info) => {
+        this.http.csrfToken.set(info.csrfToken);
+        this.user.set(info.user);
+        return info.user;
+      },
+      (err: unknown) => {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          this.clear();
+          this.userRequest = Promise.resolve(null);
+          return null;
+        }
+        this.userRequest = null;
+        throw err;
+      },
+    );
+    this.userRequest = request;
+    return request;
+  }
+
+  async login(username: string, password: string): Promise<User> {
+    const info = await this.api.login(username, password);
+    this.http.csrfToken.set(info.csrfToken);
+    this.user.set(info.user);
+    this.userRequest = Promise.resolve(info.user);
+    return info.user;
+  }
+
+  /** Completes the first setup; the server logs the new admin in. */
+  async completeSetup(body: SetupRequest): Promise<User | null> {
+    await this.api.setup(body);
+    this.setupRequired.set(false);
+    this.setupRequest = Promise.resolve(false);
+    return this.loadUser(true);
+  }
+
+  async logout(): Promise<void> {
+    try {
+      await this.api.logout();
+    } finally {
+      this.clear();
+      this.userRequest = Promise.resolve(null);
+    }
+  }
+
+  private clear(): void {
+    this.user.set(null);
+    this.http.csrfToken.set(null);
+  }
+}

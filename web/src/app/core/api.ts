@@ -1,0 +1,297 @@
+import { Injectable, inject } from '@angular/core';
+import { ApiClient } from './api-client';
+import {
+  AcceptIdeaResult,
+  AccountTestResult,
+  Adapter,
+  AdapterState,
+  AdapterStats,
+  AuditEntry,
+  Campaign,
+  CampaignInput,
+  CampaignReport,
+  ConfigDocument,
+  ConfigExport,
+  ConfigHistoryEntry,
+  CreateUserRequest,
+  Dashboard,
+  DraftDetail,
+  DraftListItem,
+  DraftPatch,
+  DraftStatus,
+  Idea,
+  IdeaStatus,
+  LLMCall,
+  LLMJob,
+  ManualIdeaRequest,
+  OAuthStartRequest,
+  PlatformAccount,
+  PlatformDraft,
+  PlatformInfo,
+  ScheduleEntry,
+  ScheduleListItem,
+  ScheduleRequest,
+  SessionInfo,
+  SessionStarted,
+  SetupRequest,
+  SetupStatus,
+  Source,
+  SourceInput,
+  SourceItem,
+  TimeSlot,
+  UpdateUserRequest,
+  User,
+  WebhookAccountRequest,
+} from './models';
+
+const enc = encodeURIComponent;
+
+/** Typed endpoints of docs/API.md. Every method returns a promise of the answer body. */
+@Injectable({ providedIn: 'root' })
+export class Api {
+  private readonly http = inject(ApiClient);
+
+  // Setup and auth
+  setupStatus(signal?: AbortSignal): Promise<SetupStatus> {
+    return this.http.get('/setup/status', { signal });
+  }
+  setup(body: SetupRequest): Promise<void> {
+    return this.http.post('/setup', body);
+  }
+  login(username: string, password: string): Promise<SessionInfo> {
+    return this.http.post('/auth/login', { username, password });
+  }
+  logout(): Promise<void> {
+    return this.http.post('/auth/logout');
+  }
+  me(signal?: AbortSignal): Promise<SessionInfo> {
+    return this.http.get('/auth/me', { signal });
+  }
+  users(signal?: AbortSignal): Promise<User[]> {
+    return this.http.get('/users', { signal });
+  }
+  createUser(body: CreateUserRequest): Promise<User> {
+    return this.http.post('/users', body);
+  }
+  updateUser(id: string, body: UpdateUserRequest): Promise<User> {
+    return this.http.patch(`/users/${enc(id)}`, body);
+  }
+  deleteUser(id: string): Promise<void> {
+    return this.http.delete(`/users/${enc(id)}`);
+  }
+
+  // Configuration
+  configDocuments(signal?: AbortSignal): Promise<ConfigDocument[]> {
+    return this.http.get('/config', { signal });
+  }
+  configDocument(key: string, signal?: AbortSignal): Promise<ConfigDocument> {
+    return this.http.get(`/config/${enc(key)}`, { signal });
+  }
+  saveConfig(key: string, data: unknown, version: number, comment?: string): Promise<ConfigDocument> {
+    return this.http.put(`/config/${enc(key)}`, { data, version, comment });
+  }
+  configHistory(key: string, signal?: AbortSignal): Promise<ConfigHistoryEntry[]> {
+    return this.http.get(`/config/${enc(key)}/history`, { signal });
+  }
+  restoreConfig(key: string, version: number): Promise<ConfigDocument> {
+    return this.http.post(`/config/${enc(key)}/restore/${version}`);
+  }
+  configSchema(key: string, signal?: AbortSignal): Promise<unknown> {
+    return this.http.get(`/config/${enc(key)}/schema`, { signal });
+  }
+  exportConfig(): Promise<ConfigExport> {
+    return this.http.get('/config/export');
+  }
+  importConfig(body: ConfigExport): Promise<void> {
+    return this.http.post('/config/import', body);
+  }
+  audit(limit = 50, before?: string, signal?: AbortSignal): Promise<AuditEntry[]> {
+    return this.http.get('/audit', { query: { limit, before }, signal });
+  }
+
+  // LLM
+  adapters(signal?: AbortSignal): Promise<Adapter[]> {
+    return this.http.get('/llm/adapters', { signal });
+  }
+  installAdapter(id: string): Promise<SessionStarted> {
+    return this.http.post(`/llm/adapters/${enc(id)}/install`, { acceptTerms: true });
+  }
+  uninstallAdapter(id: string): Promise<SessionStarted> {
+    return this.http.post(`/llm/adapters/${enc(id)}/uninstall`);
+  }
+  loginAdapter(id: string): Promise<SessionStarted> {
+    return this.http.post(`/llm/adapters/${enc(id)}/login`);
+  }
+  uploadCredentials(id: string, archive: Blob, filename: string): Promise<void> {
+    const form = new FormData();
+    form.append('archive', archive, filename);
+    return this.http.post(`/llm/adapters/${enc(id)}/credentials`, undefined, { form });
+  }
+  setAdapterToken(id: string, token: string): Promise<void> {
+    return this.http.put(`/llm/adapters/${enc(id)}/token`, { token });
+  }
+  unpauseAdapter(id: string): Promise<void> {
+    return this.http.post(`/llm/adapters/${enc(id)}/unpause`);
+  }
+  probeAdapter(id: string): Promise<AdapterState> {
+    return this.http.post(`/llm/adapters/${enc(id)}/probe`);
+  }
+  llmStats(days = 7, signal?: AbortSignal): Promise<AdapterStats[]> {
+    return this.http.get('/llm/stats', { query: { days }, signal });
+  }
+  llmCalls(
+    filter: { adapter?: string; status?: string; limit?: number; before?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<LLMCall[]> {
+    return this.http.get('/llm/calls', { query: filter, signal });
+  }
+  llmJobs(filter: { status?: string; limit?: number } = {}, signal?: AbortSignal): Promise<LLMJob[]> {
+    return this.http.get('/llm/jobs', { query: filter, signal });
+  }
+  retryJob(id: string): Promise<LLMJob> {
+    return this.http.post(`/llm/jobs/${enc(id)}/retry`);
+  }
+
+  // Sources and ideas
+  sources(signal?: AbortSignal): Promise<Source[]> {
+    return this.http.get('/sources', { signal });
+  }
+  createSource(body: SourceInput): Promise<Source> {
+    return this.http.post('/sources', body);
+  }
+  updateSource(id: string, body: Partial<SourceInput>): Promise<Source> {
+    return this.http.patch(`/sources/${enc(id)}`, body);
+  }
+  deleteSource(id: string): Promise<void> {
+    return this.http.delete(`/sources/${enc(id)}`);
+  }
+  pollSource(id: string): Promise<{ newItems: number }> {
+    return this.http.post(`/sources/${enc(id)}/poll`);
+  }
+  sourceItems(id: string, limit = 20, signal?: AbortSignal): Promise<SourceItem[]> {
+    return this.http.get(`/sources/${enc(id)}/items`, { query: { limit }, signal });
+  }
+  ideas(status?: IdeaStatus, limit = 100, signal?: AbortSignal): Promise<Idea[]> {
+    return this.http.get('/ideas', { query: { status, limit }, signal });
+  }
+  createIdea(body: ManualIdeaRequest): Promise<Idea> {
+    return this.http.post('/ideas', body);
+  }
+  acceptIdea(id: string, platforms: string[], variants: boolean): Promise<AcceptIdeaResult> {
+    return this.http.post(`/ideas/${enc(id)}/accept`, { platforms, variants });
+  }
+  discardIdea(id: string): Promise<Idea> {
+    return this.http.post(`/ideas/${enc(id)}/discard`);
+  }
+
+  // Drafts and review
+  drafts(
+    filter: { status?: DraftStatus; platform?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<DraftListItem[]> {
+    return this.http.get('/drafts', { query: filter, signal });
+  }
+  draft(id: string, signal?: AbortSignal): Promise<DraftDetail> {
+    return this.http.get(`/drafts/${enc(id)}`, { signal });
+  }
+  updateDraft(id: string, patch: DraftPatch): Promise<PlatformDraft> {
+    return this.http.patch(`/drafts/${enc(id)}`, patch);
+  }
+  submitDraft(id: string): Promise<PlatformDraft> {
+    return this.http.post(`/drafts/${enc(id)}/submit`);
+  }
+  approveDraft(id: string, comment?: string): Promise<PlatformDraft> {
+    return this.http.post(`/drafts/${enc(id)}/approve`, { comment });
+  }
+  rejectDraft(id: string, comment: string): Promise<PlatformDraft> {
+    return this.http.post(`/drafts/${enc(id)}/reject`, { comment });
+  }
+  selectDraft(id: string): Promise<PlatformDraft> {
+    return this.http.post(`/drafts/${enc(id)}/select`);
+  }
+  regenerateDraft(id: string, hint?: string): Promise<{ jobId: string }> {
+    return this.http.post(`/drafts/${enc(id)}/regenerate`, { hint });
+  }
+  scheduleDraft(id: string, body: ScheduleRequest): Promise<ScheduleEntry[]> {
+    return this.http.post(`/drafts/${enc(id)}/schedule`, body);
+  }
+  unscheduleDraft(id: string): Promise<PlatformDraft> {
+    return this.http.post(`/drafts/${enc(id)}/unschedule`);
+  }
+
+  // Schedule
+  schedule(
+    filter: { from?: string; to?: string; platform?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<ScheduleListItem[]> {
+    return this.http.get('/schedule', { query: filter, signal });
+  }
+  moveScheduleEntry(id: string, plannedAt: string): Promise<ScheduleEntry> {
+    return this.http.patch(`/schedule/${enc(id)}`, { plannedAt });
+  }
+  cancelScheduleEntry(id: string): Promise<void> {
+    return this.http.delete(`/schedule/${enc(id)}`);
+  }
+  retryScheduleEntry(id: string): Promise<ScheduleEntry> {
+    return this.http.post(`/schedule/${enc(id)}/retry`);
+  }
+  slots(signal?: AbortSignal): Promise<TimeSlot[]> {
+    return this.http.get('/slots', { signal });
+  }
+  createSlot(body: Omit<TimeSlot, 'id'>): Promise<TimeSlot> {
+    return this.http.post('/slots', body);
+  }
+  updateSlot(id: string, body: Partial<Omit<TimeSlot, 'id'>>): Promise<TimeSlot> {
+    return this.http.patch(`/slots/${enc(id)}`, body);
+  }
+  deleteSlot(id: string): Promise<void> {
+    return this.http.delete(`/slots/${enc(id)}`);
+  }
+  nextSlot(platform: string, accountId?: string): Promise<{ plannedAt: string }> {
+    return this.http.get('/slots/next', { query: { platform, accountId } });
+  }
+
+  // Accounts, campaigns, metrics
+  platforms(signal?: AbortSignal): Promise<PlatformInfo[]> {
+    return this.http.get('/platforms', { signal });
+  }
+  accounts(signal?: AbortSignal): Promise<PlatformAccount[]> {
+    return this.http.get('/accounts', { signal });
+  }
+  createWebhookAccount(body: WebhookAccountRequest): Promise<PlatformAccount> {
+    return this.http.post('/accounts', body);
+  }
+  startOAuth(platform: string, body: OAuthStartRequest): Promise<{ authorizeUrl: string }> {
+    return this.http.post(`/accounts/oauth/${enc(platform)}/start`, body);
+  }
+  deleteAccount(id: string): Promise<void> {
+    return this.http.delete(`/accounts/${enc(id)}`);
+  }
+  testAccount(id: string): Promise<AccountTestResult> {
+    return this.http.post(`/accounts/${enc(id)}/test`);
+  }
+  campaigns(signal?: AbortSignal): Promise<Campaign[]> {
+    return this.http.get('/campaigns', { signal });
+  }
+  createCampaign(body: CampaignInput): Promise<Campaign> {
+    return this.http.post('/campaigns', body);
+  }
+  updateCampaign(id: string, body: Partial<CampaignInput>): Promise<Campaign> {
+    return this.http.patch(`/campaigns/${enc(id)}`, body);
+  }
+  deleteCampaign(id: string): Promise<void> {
+    return this.http.delete(`/campaigns/${enc(id)}`);
+  }
+  campaignReport(id: string, signal?: AbortSignal): Promise<CampaignReport> {
+    return this.http.get(`/campaigns/${enc(id)}/report`, { signal });
+  }
+  dashboard(signal?: AbortSignal): Promise<Dashboard> {
+    return this.http.get('/dashboard', { signal });
+  }
+
+  /** WebSocket URL of a CLI session (install, login, uninstall). */
+  sessionSocketUrl(sessionId: string, location: Location = globalThis.location): string {
+    const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${scheme}//${location.host}${this.http.url(`/ws/sessions/${enc(sessionId)}`)}`;
+  }
+}

@@ -1,0 +1,153 @@
+import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
+import { Component, inject, signal } from '@angular/core';
+import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSegment, ZSegmentOption, ZSelect } from 'zenit-ui';
+import { Api } from '../core/api';
+import { errorMessage } from '../core/api-client';
+import { formatDateTime, fromLocalInput } from '../core/format';
+import { PlatformDraft, ScheduleEntry, ScheduleRequest } from '../core/models';
+
+export interface ScheduleDialogData {
+  draft: PlatformDraft;
+}
+
+/** Plan an approved draft: next free slot or a fixed time, optionally repeating. */
+@Component({
+  selector: 'app-schedule-dialog',
+  imports: [ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSegment, ZSelect],
+  template: `
+    <z-dialog title="Post einplanen">
+      <div class="app-form">
+        @if (error()) {
+          <z-alert status="danger" title="Nicht eingeplant" icon="error">{{ error() }}</z-alert>
+        }
+        <z-segment [options]="modes" [(value)]="mode" ariaLabel="Zeitpunkt" />
+        @if (mode() === 'slot') {
+          <p class="app-text z-muted">
+            @if (nextSlot()) {
+              Nächster freier Zeitslot: <span class="z-mono">{{ nextSlot() }}</span>
+            } @else {
+              Der Post kommt in den nächsten freien Zeitslot der Plattform.
+            }
+          </p>
+        } @else {
+          <z-field label="Zeitpunkt" for="sched-at" hint="Format 18.09.2026, 15:55, in deiner Zeitzone." [error]="atError()">
+            <input
+              zInput
+              mono
+              id="sched-at"
+              type="datetime-local"
+              [invalid]="!!atError()"
+              [value]="at()"
+              (input)="at.set($any($event.target).value)"
+            />
+          </z-field>
+        }
+        <z-field label="Wiederholung" for="sched-rrule">
+          <z-select>
+            <select id="sched-rrule" [value]="rrule()" (change)="rrule.set($any($event.target).value)">
+              <option value="">Keine</option>
+              <option value="FREQ=DAILY">Täglich</option>
+              <option value="FREQ=WEEKLY">Wöchentlich</option>
+              <option value="FREQ=WEEKLY;INTERVAL=2">Alle zwei Wochen</option>
+              <option value="FREQ=MONTHLY">Monatlich</option>
+            </select>
+          </z-select>
+        </z-field>
+        @if (rrule()) {
+          <div class="app-row">
+            <z-field label="Wiederholen bis" for="sched-until">
+              <input
+                zInput
+                mono
+                id="sched-until"
+                type="datetime-local"
+                [value]="until()"
+                (input)="until.set($any($event.target).value)"
+              />
+            </z-field>
+            <z-field label="Höchstens so oft" for="sched-count">
+              <input
+                zInput
+                mono
+                id="sched-count"
+                type="number"
+                min="1"
+                [value]="maxCount()"
+                (input)="maxCount.set($any($event.target).value)"
+              />
+            </z-field>
+          </div>
+        }
+      </div>
+      <ng-container zDialogActions>
+        <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
+        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">Einplanen</button>
+      </ng-container>
+    </z-dialog>
+  `,
+})
+export class ScheduleDialog {
+  protected readonly data = inject<ScheduleDialogData>(DIALOG_DATA);
+  protected readonly ref = inject<DialogRef<ScheduleEntry[]>>(DialogRef);
+  private readonly api = inject(Api);
+
+  protected readonly modes: ZSegmentOption[] = [
+    { value: 'slot', label: 'Nächster Zeitslot' },
+    { value: 'fixed', label: 'Fester Zeitpunkt' },
+  ];
+  protected readonly mode = signal('slot');
+  protected readonly at = signal('');
+  protected readonly rrule = signal('');
+  protected readonly until = signal('');
+  protected readonly maxCount = signal('');
+  protected readonly nextSlot = signal('');
+  protected readonly atError = signal('');
+  protected readonly busy = signal(false);
+  protected readonly error = signal('');
+
+  constructor() {
+    this.api.nextSlot(this.data.draft.platform, this.data.draft.accountId).then(
+      (r) => this.nextSlot.set(formatDateTime(r.plannedAt)),
+      () => this.nextSlot.set(''),
+    );
+  }
+
+  protected async save(): Promise<void> {
+    const body: ScheduleRequest = {};
+    if (this.mode() === 'slot') {
+      body.useNextSlot = true;
+    } else {
+      const plannedAt = fromLocalInput(this.at());
+      if (!plannedAt) {
+        this.atError.set('Wähle Datum und Uhrzeit.');
+        return;
+      }
+      if (new Date(plannedAt).getTime() < Date.now()) {
+        this.atError.set('Der Zeitpunkt liegt in der Vergangenheit. Wähle einen späteren.');
+        return;
+      }
+      body.plannedAt = plannedAt;
+    }
+    this.atError.set('');
+    if (this.rrule()) {
+      body.rrule = this.rrule();
+      const until = fromLocalInput(this.until());
+      if (until) {
+        body.until = until;
+      }
+      const count = Number.parseInt(this.maxCount(), 10);
+      if (count > 0) {
+        body.maxCount = count;
+      }
+    }
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      this.ref.close(await this.api.scheduleDraft(this.data.draft.id, body));
+    } catch (e) {
+      this.error.set(errorMessage(e));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+}

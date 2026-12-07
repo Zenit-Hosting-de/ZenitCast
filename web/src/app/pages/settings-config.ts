@@ -1,0 +1,292 @@
+import { Component, computed, effect, inject, linkedSignal, resource, signal } from '@angular/core';
+import {
+  ZAlert,
+  ZAlertAction,
+  ZButton,
+  ZDialog,
+  ZDisclosure,
+  ZEmptyState,
+  ZField,
+  ZInput,
+  ZPanel,
+  ZPanelActions,
+  ZSelect,
+  ZTable,
+  ZTableContainer,
+  ZToast,
+} from 'zenit-ui';
+import { Api } from '../core/api';
+import { ApiError, errorMessage } from '../core/api-client';
+import { formatDateTime } from '../core/format';
+import { ConfigDocument, ConfigHistoryEntry, ValidationDetail } from '../core/models';
+import { LoadError } from '../shared/load-error';
+import { Loading } from '../shared/loading';
+
+/** Parses JSON and reports the position of a syntax error in German. */
+export function parseJson(text: string): { value?: unknown; error?: string } {
+  try {
+    return { value: JSON.parse(text) };
+  } catch (e) {
+    return { error: `Kein gültiges JSON: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+/** Configuration documents as JSON with server-side validation, history and restore. */
+@Component({
+  selector: 'app-settings-config',
+  imports: [
+    LoadError,
+    Loading,
+    ZAlert,
+    ZAlertAction,
+    ZButton,
+    ZDisclosure,
+    ZEmptyState,
+    ZField,
+    ZInput,
+    ZPanel,
+    ZPanelActions,
+    ZSelect,
+    ZTable,
+    ZTableContainer,
+  ],
+  template: `
+    @if (docs.error()) {
+      <app-load-error [error]="docs.error()" (retry)="docs.reload()" />
+    } @else if (docs.isLoading() && !docs.hasValue()) {
+      <app-loading label="Konfiguration wird geladen" />
+    } @else if ((docs.value() ?? []).length === 0) {
+      <z-empty-state title="Keine Konfigurationsdokumente">Der Server hat noch keine Dokumente angelegt.</z-empty-state>
+    } @else {
+      <div class="app-content">
+        <z-field label="Dokument" for="cfg-key">
+          <z-select>
+            <select id="cfg-key" [value]="key()" (change)="key.set($any($event.target).value)">
+              @for (d of docs.value(); track d.key) {
+                <option [value]="d.key">{{ d.key }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        @if (conflict()) {
+          <z-alert status="warning" title="Das Dokument wurde inzwischen geändert" icon="warning">
+            Jemand hat eine neuere Version gespeichert. Lade sie und übernimm deine Änderungen erneut.
+            <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reloadCurrent()">Neu laden</button>
+          </z-alert>
+        }
+        @if (problems().length) {
+          <z-alert status="danger" title="Das Dokument ist nicht gültig" icon="error">
+            Korrigiere diese Stellen und speichere erneut.
+            <ul class="app-list">
+              @for (p of problems(); track $index) {
+                <li><span class="z-mono">{{ p.path || '/' }}</span>: {{ p.message }}</li>
+              }
+            </ul>
+          </z-alert>
+        }
+
+        @if (current(); as doc) {
+          <z-panel [title]="doc.key" titleMono headingLevel="2">
+            <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="format()">Formatieren</button>
+            <div class="app-content">
+              <p class="app-text z-subtle">
+                Version <span class="z-mono">{{ doc.version }}</span> · geändert {{ date(doc.updatedAt) }} von {{ doc.updatedBy || '–' }}
+              </p>
+              <z-field label="JSON" for="cfg-json" [error]="syntaxError()">
+                <textarea
+                  zInput
+                  mono
+                  id="cfg-json"
+                  rows="24"
+                  spellcheck="false"
+                  [invalid]="!!syntaxError()"
+                  [value]="text()"
+                  (input)="text.set($any($event.target).value)"
+                ></textarea>
+              </z-field>
+              <z-field label="Kommentar" for="cfg-comment" hint="Erscheint in der Historie.">
+                <input zInput id="cfg-comment" [value]="comment()" (input)="comment.set($any($event.target).value)" />
+              </z-field>
+              <div class="z-cluster">
+                <button zBtn="primary" type="button" [disabled]="!dirty()" [loading]="saving()" (click)="save(doc)">Speichern</button>
+                <button zBtn="ghost" type="button" [disabled]="!dirty()" (click)="reset()">Verwerfen</button>
+              </div>
+              <z-disclosure title="JSON-Schema" summary="Regeln, gegen die der Server prüft">
+                @if (schema.value(); as s) {
+                  <pre class="app-pre">{{ pretty(s) }}</pre>
+                } @else if (schema.error()) {
+                  <p class="app-text z-muted">Das Schema ist nicht geladen: {{ message(schema.error()) }}</p>
+                } @else {
+                  <app-loading label="Schema wird geladen" [rows]="1" />
+                }
+              </z-disclosure>
+            </div>
+          </z-panel>
+
+          <z-panel title="Historie" headingLevel="2" flush>
+            @if (history.error()) {
+              <app-load-error [error]="history.error()" (retry)="history.reload()" />
+            } @else if ((history.value() ?? []).length === 0) {
+              <z-empty-state title="Keine früheren Versionen">Jede Änderung legt eine Version an.</z-empty-state>
+            } @else {
+              <z-table-container ariaLabel="Historie">
+                <table zTable>
+                  <thead>
+                    <tr>
+                      <th>Version</th>
+                      <th>Geändert</th>
+                      <th>Von</th>
+                      <th>Kommentar</th>
+                      <th><span class="z-visually-hidden">Aktionen</span></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (h of history.value(); track h.version) {
+                      <tr>
+                        <td class="z-mono">{{ h.version }}</td>
+                        <td class="z-mono">{{ date(h.changedAt) }}</td>
+                        <td>{{ h.changedBy }}</td>
+                        <td>{{ h.comment || '–' }}</td>
+                        <td>
+                          @if (h.version !== doc.version) {
+                            <div class="app-actions">
+                              <button zBtn="ghost" size="sm" type="button" (click)="restore(doc, h)">Wiederherstellen</button>
+                            </div>
+                          }
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </z-table-container>
+            }
+          </z-panel>
+        }
+      </div>
+    }
+  `,
+})
+export class SettingsConfig {
+  private readonly api = inject(Api);
+  private readonly dialog = inject(ZDialog);
+  private readonly toast = inject(ZToast);
+
+  protected readonly docs = resource({ loader: ({ abortSignal }) => this.api.configDocuments(abortSignal) });
+  protected readonly key = linkedSignal(() => this.docs.value()?.[0]?.key ?? '');
+  /** Latest saved state of the selected document; updated after save and restore. */
+  protected readonly current = linkedSignal<ConfigDocument | undefined>(() =>
+    this.docs.value()?.find((d) => d.key === this.key()),
+  );
+  protected readonly history = resource({
+    params: () => (this.current() ? { key: this.current()!.key, version: this.current()!.version } : undefined),
+    loader: ({ params, abortSignal }) => this.api.configHistory(params.key, abortSignal),
+  });
+  protected readonly schema = resource({
+    params: () => this.key() || undefined,
+    loader: ({ params, abortSignal }) => this.api.configSchema(params, abortSignal),
+  });
+
+  private readonly original = computed(() => this.pretty(this.current()?.data ?? {}));
+  protected readonly text = linkedSignal(() => this.original());
+  protected readonly comment = signal('');
+  protected readonly saving = signal(false);
+  protected readonly problems = signal<ValidationDetail[]>([]);
+  protected readonly conflict = signal(false);
+  protected readonly syntaxError = signal('');
+  protected readonly dirty = computed(() => this.text() !== this.original());
+
+  protected readonly date = formatDateTime;
+  protected readonly message = errorMessage;
+
+  constructor() {
+    // A different document clears the messages of the previous one.
+    effect(() => {
+      this.key();
+      this.problems.set([]);
+      this.conflict.set(false);
+      this.syntaxError.set('');
+    });
+  }
+
+  protected pretty(value: unknown): string {
+    return JSON.stringify(value, null, 2);
+  }
+
+  protected format(): void {
+    const parsed = parseJson(this.text());
+    if (parsed.error) {
+      this.syntaxError.set(parsed.error);
+      return;
+    }
+    this.syntaxError.set('');
+    this.text.set(this.pretty(parsed.value));
+  }
+
+  protected reset(): void {
+    this.text.set(this.original());
+    this.problems.set([]);
+    this.syntaxError.set('');
+  }
+
+  protected async reloadCurrent(): Promise<void> {
+    const key = this.key();
+    try {
+      const doc = await this.api.configDocument(key);
+      this.current.set(doc);
+      this.conflict.set(false);
+    } catch (e) {
+      this.toast.error(errorMessage(e));
+    }
+  }
+
+  protected async save(doc: ConfigDocument): Promise<void> {
+    const parsed = parseJson(this.text());
+    if (parsed.error) {
+      this.syntaxError.set(parsed.error);
+      return;
+    }
+    this.syntaxError.set('');
+    this.problems.set([]);
+    this.conflict.set(false);
+    this.saving.set(true);
+    try {
+      const saved = await this.api.saveConfig(doc.key, parsed.value, doc.version, this.comment() || undefined);
+      this.current.set(saved);
+      this.comment.set('');
+      this.toast.success(`${doc.key} gespeichert, Version ${saved.version}`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 422) {
+        this.problems.set(e.details.length ? e.details : [{ path: '', message: e.message }]);
+      } else if (e instanceof ApiError && e.status === 409) {
+        this.conflict.set(true);
+      } else {
+        this.toast.error(`Nicht gespeichert: ${errorMessage(e)}`);
+      }
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  protected restore(doc: ConfigDocument, entry: ConfigHistoryEntry): void {
+    this.dialog
+      .confirm({
+        title: `Version ${entry.version} wiederherstellen?`,
+        body: `Der Inhalt von Version ${entry.version} wird als neue Version von ${doc.key} gespeichert. Die aktuelle Version bleibt in der Historie.`,
+        confirmLabel: 'Wiederherstellen',
+        cancelLabel: 'Abbrechen',
+      })
+      .subscribe(async (ok) => {
+        if (!ok) {
+          return;
+        }
+        try {
+          const restored = await this.api.restoreConfig(doc.key, entry.version);
+          this.current.set(restored);
+          this.toast.success(`Version ${entry.version} wiederhergestellt`);
+        } catch (e) {
+          this.toast.error(errorMessage(e));
+        }
+      });
+  }
+}

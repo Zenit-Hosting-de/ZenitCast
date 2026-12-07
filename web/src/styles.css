@@ -1,0 +1,140 @@
+/* Fonts self-hosted, no request to Google. The layer keeps .z-icon from
+   zenit-ui.css ahead of the font-size that material-icons sets itself. */
+@import 'material-icons/iconfont/filled.css' layer(schriften);
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
+@import '@fontsource/space-grotesk/600.css';
+@import '@fontsource/space-grotesk/700.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/600.css';
+
+/* You can add global styles to this file, and also import other style files */
+
+/* Application layout. Only tokens from zenit-ui/styles/tokens.css, no literal values. */
+.app-main {
+  display: grid;
+  gap: var(--space-6);
+  align-content: start;
+  min-width: 0;
+  padding-block: var(--space-5) var(--space-8);
+}
+
+.app-main:focus {
+  outline: none;
+}
+
+.app-content {
+  display: grid;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.app-form {
+  display: grid;
+  gap: var(--space-4);
+  max-width: var(--measure);
+}
+
+.app-columns {
+  display: grid;
+  gap: var(--space-5);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 36ch), 1fr));
+  align-items: start;
+}
+
+.app-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: end;
+}
+
+.app-row > z-field {
+  flex: 1 1 24ch;
+}
+
+.app-text {
+  max-width: var(--measure);
+  margin: 0;
+}
+
+.app-pre {
+  margin: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.app-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+
+.app-auth {
+  display: grid;
+  gap: var(--space-6);
+  max-width: var(--measure);
+  padding-block: var(--space-8);
+}
+
+.app-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  justify-content: flex-end;
+}
+
+.app-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.app-fieldset > legend {
+  padding: 0;
+  margin-block-end: var(--space-2);
+  color: var(--text-muted);
+}
+
+.app-preview {
+  font-family: var(--font-body);
+  min-height: var(--control-lg);
+}
+
+.app-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+}
+
+.app-facts dt {
+  color: var(--text-muted);
+}
+
+.app-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.app-subheading {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+/* Every routed page lays out its own children in the same rhythm. */
+.app-main > :not(router-outlet) {
+  display: grid;
+  gap: var(--space-5);
+  align-content: start;
+  min-width: 0;
+}

@@ -1,0 +1,78 @@
+import { Routes } from '@angular/router';
+import { authGuard, guestGuard, roleGuard, setupGuard, setupPageGuard } from './core/guards';
+import { Shell } from './layout/shell';
+
+export const routes: Routes = [
+  {
+    path: 'setup',
+    title: 'Einrichtung · ZenitCast',
+    canActivate: [setupPageGuard],
+    loadComponent: () => import('./pages/setup').then((m) => m.SetupPage),
+  },
+  {
+    path: 'login',
+    title: 'Anmelden · ZenitCast',
+    canActivate: [setupGuard, guestGuard],
+    loadComponent: () => import('./pages/login').then((m) => m.LoginPage),
+  },
+  {
+    path: '',
+    component: Shell,
+    canActivate: [setupGuard, authGuard],
+    children: [
+      {
+        path: '',
+        pathMatch: 'full',
+        title: 'Übersicht · ZenitCast',
+        loadComponent: () => import('./pages/overview').then((m) => m.OverviewPage),
+      },
+      {
+        path: 'sources',
+        title: 'Quellen · ZenitCast',
+        loadComponent: () => import('./pages/sources').then((m) => m.SourcesPage),
+      },
+      {
+        path: 'ideas',
+        title: 'Ideen · ZenitCast',
+        loadComponent: () => import('./pages/ideas').then((m) => m.IdeasPage),
+      },
+      {
+        path: 'review',
+        title: 'Freigabe · ZenitCast',
+        loadComponent: () => import('./pages/review-list').then((m) => m.ReviewListPage),
+      },
+      {
+        path: 'review/:id',
+        title: 'Entwurf · ZenitCast',
+        loadComponent: () => import('./pages/review-editor').then((m) => m.ReviewEditorPage),
+      },
+      {
+        path: 'schedule',
+        title: 'Termine · ZenitCast',
+        loadComponent: () => import('./pages/schedule').then((m) => m.SchedulePage),
+      },
+      {
+        path: 'campaigns',
+        title: 'Kampagnen · ZenitCast',
+        loadComponent: () => import('./pages/campaigns').then((m) => m.CampaignsPage),
+      },
+      {
+        path: 'accounts',
+        title: 'Konten · ZenitCast',
+        loadComponent: () => import('./pages/accounts').then((m) => m.AccountsPage),
+      },
+      {
+        path: 'llm',
+        title: 'LLM · ZenitCast',
+        loadComponent: () => import('./pages/llm').then((m) => m.LlmPage),
+      },
+      {
+        path: 'settings',
+        title: 'Einstellungen · ZenitCast',
+        canActivate: [roleGuard('ADMIN')],
+        loadComponent: () => import('./pages/settings').then((m) => m.SettingsPage),
+      },
+    ],
+  },
+  { path: '**', redirectTo: '' },
+];

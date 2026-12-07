@@ -1,0 +1,538 @@
+import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
+import { Component, computed, inject, resource, signal } from '@angular/core';
+import {
+  ZBadge,
+  ZButton,
+  ZCheckbox,
+  ZDialog,
+  ZDialogActions,
+  ZDialogLayout,
+  ZDisclosure,
+  ZEmptyState,
+  ZField,
+  ZNum,
+  ZPageHeader,
+  ZPanel,
+  ZPanelActions,
+  ZSegment,
+  ZSegmentOption,
+  ZSelect,
+  ZTable,
+  ZTableContainer,
+  ZToast,
+} from 'zenit-ui';
+import { Api } from '../core/api';
+import { errorMessage } from '../core/api-client';
+import {
+  ADAPTER_HEALTH,
+  CALL_STATUS,
+  JOB_STATUS,
+  formatDateTime,
+  formatDuration,
+  formatNumber,
+  statusOf,
+} from '../core/format';
+import { Adapter, LLMCall, LLMJob } from '../core/models';
+import { Session } from '../core/session';
+import { CliSession } from '../shared/cli-session';
+import { LoadError } from '../shared/load-error';
+import { Loading } from '../shared/loading';
+import { TextDialog, TextDialogData } from '../shared/text-dialog';
+
+/** Terms confirmation before a CLI is installed. Closes with `true` when accepted. */
+@Component({
+  selector: 'app-install-dialog',
+  imports: [ZButton, ZCheckbox, ZDialogActions, ZDialogLayout],
+  template: `
+    <z-dialog [title]="data.displayName + ' installieren?'">
+      <div class="app-content">
+        <p class="app-text">
+          Die CLI wird direkt bei {{ data.vendor.name }} heruntergeladen und auf dem Volume des Workers installiert.
+          ZenitCast liefert sie nicht mit. Für die Nutzung gelten die Bedingungen des Anbieters.
+        </p>
+        <p class="app-text">
+          <a [href]="data.vendor.termsUrl" target="_blank" rel="noopener">Nutzungsbedingungen von {{ data.vendor.name }}</a>
+        </p>
+        <z-checkbox [(checked)]="accepted">
+          Ich habe die Nutzungsbedingungen von {{ data.vendor.name }} gelesen und akzeptiere sie.
+        </z-checkbox>
+      </div>
+      <ng-container zDialogActions>
+        <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
+        <button zBtn="primary" type="button" [disabled]="!accepted()" (click)="ref.close(true)">Installieren</button>
+      </ng-container>
+    </z-dialog>
+  `,
+})
+export class InstallDialog {
+  protected readonly data = inject<Adapter>(DIALOG_DATA);
+  protected readonly ref = inject<DialogRef<boolean>>(DialogRef);
+  protected readonly accepted = signal(false);
+}
+
+interface ActiveSession {
+  id: string;
+  title: string;
+}
+
+/** LLM adapters: install, login, token, credentials, pause, statistics and call log. */
+@Component({
+  selector: 'app-llm-page',
+  imports: [
+    CliSession,
+    LoadError,
+    Loading,
+    ZBadge,
+    ZButton,
+    ZDisclosure,
+    ZEmptyState,
+    ZField,
+    ZNum,
+    ZPageHeader,
+    ZPanel,
+    ZPanelActions,
+    ZSegment,
+    ZSelect,
+    ZTable,
+    ZTableContainer,
+  ],
+  template: `
+    <z-page-header title="LLM" sub="CLI-Adapter, mit denen ZenitCast Ideen und Entwürfe schreibt." />
+
+    @if (active(); as s) {
+      <app-cli-session [sessionId]="s.id" [title]="s.title" (exited)="adapters.reload()" (closed)="active.set(null)" />
+    }
+
+    @if (adapters.error()) {
+      <app-load-error [error]="adapters.error()" (retry)="adapters.reload()" />
+    } @else if (adapters.isLoading() && !adapters.hasValue()) {
+      <app-loading label="Adapter werden geladen" />
+    } @else if ((adapters.value() ?? []).length === 0) {
+      <z-panel title="Adapter" headingLevel="2">
+        <z-empty-state title="Kein Adapter konfiguriert">
+          Lege Adapter im Konfigurationsdokument llm unter Einstellungen an.
+        </z-empty-state>
+      </z-panel>
+    } @else {
+      <div class="app-columns">
+        @for (a of adapters.value(); track a.id) {
+          <z-panel [title]="a.displayName" headingLevel="2">
+            <div class="app-content">
+              <div class="z-cluster">
+                <z-badge [status]="health(a).badge" dot>{{ health(a).label }}</z-badge>
+                @if (!a.enabled) {
+                  <z-badge status="neutral">Deaktiviert</z-badge>
+                }
+              </div>
+              <dl class="app-facts">
+                <dt>Anbieter</dt>
+                <dd>{{ a.vendor.name }}</dd>
+                <dt>Vorlage</dt>
+                <dd class="z-mono">{{ a.preset }}</dd>
+                <dt>Version</dt>
+                <dd class="z-mono">{{ a.state.installedVersion || '–' }}</dd>
+                <dt>Zuletzt geprüft</dt>
+                <dd class="z-mono">{{ date(a.state.lastProbeAt) }}</dd>
+                @if (a.state.health === 'PAUSED') {
+                  <dt>Pausiert bis</dt>
+                  <dd class="z-mono">{{ date(a.state.pausedUntil) }}</dd>
+                  <dt>Grund</dt>
+                  <dd>{{ a.state.pauseReason || '–' }}</dd>
+                }
+                @if (a.state.installConfirmedBy) {
+                  <dt>Bedingungen bestätigt</dt>
+                  <dd>{{ a.state.installConfirmedBy }}, <span class="z-mono">{{ date(a.state.installConfirmedAt) }}</span></dd>
+                }
+              </dl>
+              @if (isAdmin()) {
+                <div class="z-cluster">
+                  @if (a.state.health === 'NOT_INSTALLED') {
+                    <button zBtn="primary" size="sm" type="button" (click)="install(a)">Installieren</button>
+                  } @else {
+                    <button zBtn="secondary" size="sm" type="button" (click)="login(a)">Anmelden</button>
+                    <button zBtn="ghost" size="sm" type="button" (click)="token(a)">Token hinterlegen</button>
+                    <button zBtn="ghost" size="sm" type="button" (click)="upload.click(); uploadFor.set(a)">
+                      Zugangsdaten hochladen
+                    </button>
+                    <button zBtn="ghost" size="sm" type="button" [loading]="probing() === a.id" (click)="probe(a)">Prüfen</button>
+                    @if (a.state.health === 'PAUSED') {
+                      <button zBtn="secondary" size="sm" type="button" (click)="unpause(a)">Pause aufheben</button>
+                    }
+                    <button zBtn="ghost" size="sm" type="button" (click)="install(a)">Aktualisieren</button>
+                    <button zBtn="ghost" size="sm" type="button" (click)="uninstall(a)">Entfernen</button>
+                  }
+                </div>
+              }
+            </div>
+          </z-panel>
+        }
+      </div>
+      <input
+        #upload
+        type="file"
+        hidden
+        accept=".tar.gz,.tgz,.zip,application/gzip,application/zip"
+        (change)="uploadFile($any($event.target))"
+      />
+    }
+
+    <z-panel title="Nutzung" headingLevel="2" flush>
+      <span zPanelActions>
+        <z-segment [options]="dayOptions" [(value)]="days" ariaLabel="Zeitraum" />
+      </span>
+      @if (stats.error()) {
+        <app-load-error [error]="stats.error()" (retry)="stats.reload()" />
+      } @else if ((stats.value() ?? []).length === 0) {
+        <z-empty-state title="Keine Aufrufe im Zeitraum">Aufrufe erscheinen, sobald Jobs laufen.</z-empty-state>
+      } @else {
+        <z-table-container ariaLabel="Nutzung pro Adapter">
+          <table zTable>
+            <thead>
+              <tr>
+                <th>Adapter</th>
+                <th zNum>Aufrufe</th>
+                <th zNum>Erfolgreich</th>
+                <th zNum>Fehler</th>
+                <th zNum>Fehlerquote</th>
+                <th zNum>Limit</th>
+                <th zNum>Zeitüberschreitung</th>
+                <th zNum>Dauer im Schnitt</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (s of stats.value(); track s.adapter) {
+                <tr>
+                  <td class="z-mono">{{ s.adapter }}</td>
+                  <td zNum class="z-mono">{{ num(s.calls) }}</td>
+                  <td zNum class="z-mono">{{ num(s.success) }}</td>
+                  <td zNum class="z-mono">{{ num(s.errors) }}</td>
+                  <td zNum class="z-mono">{{ rate(s.errors, s.calls) }}</td>
+                  <td zNum class="z-mono">{{ num(s.limit) }}</td>
+                  <td zNum class="z-mono">{{ num(s.timeouts) }}</td>
+                  <td zNum class="z-mono">{{ duration(s.avgDurationMs) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+    </z-panel>
+
+    <z-panel title="Fehlgeschlagene Jobs" headingLevel="2" flush>
+      @if (jobs.error()) {
+        <app-load-error [error]="jobs.error()" (retry)="jobs.reload()" />
+      } @else if ((jobs.value() ?? []).length === 0) {
+        <z-empty-state title="Kein fehlgeschlagener Job">Alle Jobs sind durchgelaufen.</z-empty-state>
+      } @else {
+        <z-table-container ariaLabel="Fehlgeschlagene Jobs">
+          <table zTable>
+            <thead>
+              <tr>
+                <th>Erstellt</th>
+                <th>Aufgabe</th>
+                <th>Strategie</th>
+                <th>Status</th>
+                <th><span class="z-visually-hidden">Aktionen</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (j of jobs.value(); track j.id) {
+                <tr>
+                  <td class="z-mono">{{ date(j.createdAt) }}</td>
+                  <td class="z-mono">{{ j.task }}</td>
+                  <td class="z-mono">{{ j.strategy }}</td>
+                  <td>
+                    <z-badge [status]="jobStatus(j.status).badge" dot>{{ jobStatus(j.status).label }}</z-badge>
+                  </td>
+                  <td>
+                    @if (canEdit()) {
+                      <div class="app-actions">
+                        <button zBtn="secondary" size="sm" type="button" (click)="retry(j)">Erneut anstoßen</button>
+                      </div>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+    </z-panel>
+
+    @if (isAdmin()) {
+      <z-panel title="Aufruf-Log" headingLevel="2">
+        <div class="app-content">
+          <div class="app-row">
+            <z-field label="Adapter" for="calls-adapter">
+              <z-select size="sm">
+                <select id="calls-adapter" [value]="callAdapter()" (change)="setCallFilter('adapter', $any($event.target).value)">
+                  <option value="">Alle Adapter</option>
+                  @for (a of adapters.value() ?? []; track a.id) {
+                    <option [value]="a.id">{{ a.displayName }}</option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+            <z-field label="Status" for="calls-status">
+              <z-select size="sm">
+                <select id="calls-status" [value]="callStatus()" (change)="setCallFilter('status', $any($event.target).value)">
+                  <option value="">Alle Status</option>
+                  @for (s of callStatuses; track s.value) {
+                    <option [value]="s.value">{{ s.label }}</option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          </div>
+          @if (calls.error()) {
+            <app-load-error [error]="calls.error()" (retry)="calls.reload()" />
+          } @else if (calls.isLoading() && callList().length === 0) {
+            <app-loading label="Aufrufe werden geladen" />
+          } @else if (callList().length === 0) {
+            <z-empty-state title="Keine Aufrufe">Es gibt keine Aufrufe mit diesem Filter.</z-empty-state>
+          } @else {
+            @for (c of callList(); track c.id) {
+              <z-disclosure
+                [title]="date(c.createdAt) + ' · ' + c.adapter + ' · ' + c.task"
+                [summary]="callStatusLabel(c.status).label + ', ' + duration(c.durationMs) + ', Versuch ' + c.attempt + (c.isCorrection ? ', Korrektur' : '')"
+                titleMono
+              >
+                <div class="app-content">
+                  @if (c.error) {
+                    <p class="app-text">Fehler: <span class="z-mono">{{ c.error }}</span></p>
+                  }
+                  @if (c.model) {
+                    <p class="app-text">Modell: <span class="z-mono">{{ c.model }}</span></p>
+                  }
+                  <h3 class="app-subheading">Prompt</h3>
+                  <pre class="app-pre">{{ c.prompt }}</pre>
+                  <h3 class="app-subheading">Antwort</h3>
+                  <pre class="app-pre">{{ c.responseRaw || '–' }}</pre>
+                  @if (c.stderrExcerpt) {
+                    <h3 class="app-subheading">Fehlerausgabe</h3>
+                    <pre class="app-pre">{{ c.stderrExcerpt }}</pre>
+                  }
+                </div>
+              </z-disclosure>
+            }
+            @if (hasMoreCalls()) {
+              <div>
+                <button zBtn="secondary" size="sm" type="button" [loading]="calls.isLoading()" (click)="olderCalls()">
+                  Ältere Aufrufe laden
+                </button>
+              </div>
+            }
+          }
+        </div>
+      </z-panel>
+    }
+  `,
+})
+export class LlmPage {
+  private readonly api = inject(Api);
+  private readonly dialog = inject(ZDialog);
+  private readonly toast = inject(ZToast);
+  private readonly session = inject(Session);
+
+  private static readonly PAGE = 50;
+
+  protected readonly isAdmin = this.session.isAdmin;
+  protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
+  protected readonly active = signal<ActiveSession | null>(null);
+  protected readonly probing = signal<string | null>(null);
+  protected readonly uploadFor = signal<Adapter | null>(null);
+
+  protected readonly dayOptions: ZSegmentOption[] = [
+    { value: '1', label: '24 Stunden' },
+    { value: '7', label: '7 Tage' },
+    { value: '30', label: '30 Tage' },
+  ];
+  protected readonly days = signal('7');
+  protected readonly callStatuses = Object.entries(CALL_STATUS).map(([value, s]) => ({ value, label: s.label }));
+  protected readonly callAdapter = signal('');
+  protected readonly callStatus = signal('');
+  private readonly callBefore = signal<string | undefined>(undefined);
+  private readonly olderPages = signal<LLMCall[]>([]);
+
+  protected readonly adapters = resource({ loader: ({ abortSignal }) => this.api.adapters(abortSignal) });
+  protected readonly stats = resource({
+    params: () => Number(this.days()),
+    loader: ({ params, abortSignal }) => this.api.llmStats(params, abortSignal),
+  });
+  protected readonly jobs = resource({
+    loader: ({ abortSignal }) => this.api.llmJobs({ status: 'FAILED', limit: 50 }, abortSignal),
+  });
+  protected readonly calls = resource({
+    params: () =>
+      this.isAdmin()
+        ? {
+            adapter: this.callAdapter() || undefined,
+            status: this.callStatus() || undefined,
+            before: this.callBefore(),
+            limit: LlmPage.PAGE,
+          }
+        : undefined,
+    loader: ({ params, abortSignal }) => this.api.llmCalls(params, abortSignal),
+  });
+  protected readonly callList = computed(() => [...this.olderPages(), ...(this.calls.value() ?? [])]);
+  protected readonly hasMoreCalls = computed(() => (this.calls.value() ?? []).length === LlmPage.PAGE);
+
+  protected readonly date = formatDateTime;
+  protected readonly num = formatNumber;
+  protected readonly duration = formatDuration;
+  protected health(a: Adapter) {
+    return statusOf(ADAPTER_HEALTH, a.state.health);
+  }
+  protected jobStatus(s: string) {
+    return statusOf(JOB_STATUS, s);
+  }
+  protected callStatusLabel(s: string) {
+    return statusOf(CALL_STATUS, s);
+  }
+  protected rate(errors: number, calls: number): string {
+    if (!calls) {
+      return '–';
+    }
+    return `${new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 }).format((errors / calls) * 100)}\u00a0%`;
+  }
+
+  protected setCallFilter(kind: 'adapter' | 'status', value: string): void {
+    this.olderPages.set([]);
+    this.callBefore.set(undefined);
+    (kind === 'adapter' ? this.callAdapter : this.callStatus).set(value);
+  }
+
+  protected olderCalls(): void {
+    const current = this.calls.value() ?? [];
+    const last = current[current.length - 1];
+    if (last) {
+      this.olderPages.update((old) => [...old, ...current]);
+      this.callBefore.set(last.createdAt);
+    }
+  }
+
+  protected install(adapter: Adapter): void {
+    this.dialog
+      .open<boolean, Adapter, InstallDialog>(InstallDialog, { data: adapter })
+      .closed.subscribe(async (accepted) => {
+        if (!accepted) {
+          return;
+        }
+        try {
+          const { sessionId } = await this.api.installAdapter(adapter.id);
+          this.active.set({ id: sessionId, title: `Installation: ${adapter.displayName}` });
+        } catch (e) {
+          this.toast.error(errorMessage(e));
+        }
+      });
+  }
+
+  protected async login(adapter: Adapter): Promise<void> {
+    try {
+      const { sessionId } = await this.api.loginAdapter(adapter.id);
+      this.active.set({ id: sessionId, title: `Anmeldung: ${adapter.displayName}` });
+    } catch (e) {
+      this.toast.error(errorMessage(e));
+    }
+  }
+
+  protected uninstall(adapter: Adapter): void {
+    this.dialog
+      .confirm({
+        title: `${adapter.displayName} entfernen?`,
+        body: 'Die CLI wird vom Volume des Workers gelöscht. Anmeldung und Token bleiben gespeichert.',
+        confirmLabel: 'CLI entfernen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      })
+      .subscribe(async (ok) => {
+        if (!ok) {
+          return;
+        }
+        try {
+          const { sessionId } = await this.api.uninstallAdapter(adapter.id);
+          this.active.set({ id: sessionId, title: `Entfernen: ${adapter.displayName}` });
+        } catch (e) {
+          this.toast.error(errorMessage(e));
+        }
+      });
+  }
+
+  protected token(adapter: Adapter): void {
+    this.dialog
+      .open<string, TextDialogData, TextDialog>(TextDialog, {
+        data: {
+          title: `Token für ${adapter.displayName}`,
+          body: 'Der Token wird verschlüsselt gespeichert und nicht wieder angezeigt.',
+          label: 'Token',
+          confirmLabel: 'Token speichern',
+          inputType: 'password',
+          mono: true,
+          requiredMessage: 'Füge den Token ein.',
+        },
+      })
+      .closed.subscribe(async (value) => {
+        if (!value) {
+          return;
+        }
+        try {
+          await this.api.setAdapterToken(adapter.id, value);
+          this.toast.success('Token gespeichert');
+          this.adapters.reload();
+        } catch (e) {
+          this.toast.error(errorMessage(e));
+        }
+      });
+  }
+
+  protected async uploadFile(input: HTMLInputElement): Promise<void> {
+    const file = input.files?.[0];
+    const adapter = this.uploadFor();
+    input.value = '';
+    if (!file || !adapter) {
+      return;
+    }
+    try {
+      await this.api.uploadCredentials(adapter.id, file, file.name);
+      this.toast.success(`Zugangsdaten für ${adapter.displayName} hochgeladen`);
+      this.adapters.reload();
+    } catch (e) {
+      this.toast.error(errorMessage(e));
+    }
+  }
+
+  protected async probe(adapter: Adapter): Promise<void> {
+    this.probing.set(adapter.id);
+    try {
+      const state = await this.api.probeAdapter(adapter.id);
+      this.toast.show(`${adapter.displayName}: ${statusOf(ADAPTER_HEALTH, state.health).label}`, {
+        status: state.health === 'UP' ? 'success' : 'warning',
+      });
+      this.adapters.reload();
+    } catch (e) {
+      this.toast.error(errorMessage(e));
+    } finally {
+      this.probing.set(null);
+    }
+  }
+
+  protected async unpause(adapter: Adapter): Promise<void> {
+    try {
+      await this.api.unpauseAdapter(adapter.id);
+      this.toast.success(`Pause von ${adapter.displayName} aufgehoben`);
+      this.adapters.reload();
+    } catch (e) {
+      this.toast.error(errorMessage(e));
+    }
+  }
+
+  protected async retry(job: LLMJob): Promise<void> {
+    try {
+      await this.api.retryJob(job.id);
+      this.toast.success('Job wird erneut ausgeführt');
+      this.jobs.reload();
+    } catch (e) {
+      this.toast.error(errorMessage(e));
+    }
+  }
+}
