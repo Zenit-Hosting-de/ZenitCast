@@ -442,7 +442,7 @@ func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, e
 			continue
 		}
 		for i := range rows {
-			r := rows[i]
+			r := &rows[i]
 			r.CampaignID = camp.ID
 			if r.PeriodStart.IsZero() {
 				r.PeriodStart = from
@@ -450,15 +450,16 @@ func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, e
 			if r.PeriodEnd.IsZero() {
 				r.PeriodEnd = to
 			}
-			inserted, err := c.cfg.Store.InsertAnalyticsSnapshot(ctx, &r)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			if inserted {
-				stored++
-			}
 		}
+		// All rows of the period in one transaction: a partly stored period
+		// would count as done above and its missing rows would never be
+		// fetched again.
+		n, err := c.cfg.Store.InsertAnalyticsSnapshots(ctx, rows)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		stored += n
 	}
 	return stored, errors.Join(errs...)
 }

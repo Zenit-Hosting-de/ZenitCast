@@ -132,6 +132,29 @@ func (s *Store) InsertAnalyticsSnapshot(ctx context.Context, x *AnalyticsSnapsho
 	return tag.RowsAffected() == 1, nil
 }
 
+// InsertAnalyticsSnapshots stores the snapshots in one transaction, so
+// either all of them or none are stored, and returns the number of new
+// rows. Rows that already exist are kept as in InsertAnalyticsSnapshot.
+func (s *Store) InsertAnalyticsSnapshots(ctx context.Context, xs []AnalyticsSnapshot) (inserted int, err error) {
+	err = s.tx(ctx, func(q *Store) error {
+		inserted = 0
+		for i := range xs {
+			ok, err := q.InsertAnalyticsSnapshot(ctx, &xs[i])
+			if err != nil {
+				return err
+			}
+			if ok {
+				inserted++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return inserted, nil
+}
+
 // HasAnalyticsPeriod reports whether the campaign has any analytics row for
 // the period starting at periodStart.
 func (s *Store) HasAnalyticsPeriod(ctx context.Context, campaignID uuid.UUID, periodStart time.Time) (bool, error) {

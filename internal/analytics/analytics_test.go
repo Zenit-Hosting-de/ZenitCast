@@ -383,3 +383,42 @@ func TestCollectMetricsBackoffDoesNotUseBatchSlots(t *testing.T) {
 		t.Fatalf("snapshots: %d", len(snaps))
 	}
 }
+
+// funcProvider returns the rows of its function.
+type funcProvider func(from time.Time) ([]store.AnalyticsSnapshot, error)
+
+func (funcProvider) Name() string { return "func" }
+func (f funcProvider) Clicks(_ context.Context, _ domain.Campaign, from, _ time.Time) ([]store.AnalyticsSnapshot, error) {
+	return f(from)
+}
+
+func TestCollectAnalyticsPartialInsertFailureIsRetried(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	p := newPublication(t, st, "m", now)
+	n := int64(1)
+	second := "mastodon\x00" // rejected by the database: the second insert fails
+	prov := funcProvider(func(time.Time) ([]store.AnalyticsSnapshot, error) {
+		return []store.AnalyticsSnapshot{{UTMSource: "bluesky", Clicks: &n}, {UTMSource: second, Clicks: &n}}, nil
+	})
+	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(publishtest.New("m")),
+		Accounts: resolver{}, Provider: prov})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CollectAnalytics(ctx, now); err == nil {
+		t.Fatal("want insert error")
+	}
+	second = "mastodon"
+	if _, err := c.CollectAnalytics(ctx, now.Add(time.Hour)); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	d, _ := st.GetDraft(ctx, p.DraftID)
+	post, _ := st.GetPost(ctx, d.PostID)
+	rows, _ := st.ListAnalyticsSnapshots(ctx, *post.CampaignID)
+	if len(rows) != 2 {
+		t.Fatalf("rows after retry: %+v", rows)
+	}
+}
