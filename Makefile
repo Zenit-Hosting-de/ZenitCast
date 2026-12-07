@@ -7,6 +7,12 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 IMAGE   ?= ghcr.io/zenit-hosting-de/zenitcast
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
+# Tool versions, kept in step with .github/workflows/ci.yml.
+STATICCHECK_VERSION ?= 2026.2.2
+GOVULNCHECK_VERSION ?= v1.10.0
+ACTIONLINT_VERSION  ?= v1.7.12
+HADOLINT_VERSION    ?= v2.16.1
+
 # Local integration test services (see docs/DEVELOPMENT.md).
 TEST_DATABASE_URL ?= postgres://postgres@127.0.0.1:5432/zenitcast_test?sslmode=disable
 TEST_REDIS_URL    ?= redis://127.0.0.1:6379
@@ -22,7 +28,7 @@ build: ## Build the Go binary to bin/zenitcast (embeds whatever is in internal/w
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/zenitcast ./cmd/zenitcast
 
 .PHONY: build-all
-build-all: web-build build ## Build the frontend, then the binary with it embedded
+build-all: web build ## Build the frontend, then the binary with it embedded
 
 .PHONY: run
 run: ## Run the role from ZENITCAST_ROLE (default all); needs ZENITCAST_* env vars
@@ -41,8 +47,22 @@ vet: ## Run go vet
 	go vet ./...
 
 .PHONY: lint
-lint: vet ## Run go vet and staticcheck
-	go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+lint: fmt-check vet ## Check formatting, run go vet and staticcheck
+	go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) ./...
+
+.PHONY: lint-web
+lint-web: web/node_modules ## Run ESLint and Stylelint on the frontend
+	cd web && npm run lint
+
+.PHONY: lint-ci
+lint-ci: ## Lint GitHub workflows (actionlint) and the Dockerfile (hadolint, local binary or container)
+	go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
+	@if command -v hadolint >/dev/null; then hadolint Dockerfile; \
+	 else docker run --rm -i hadolint/hadolint:$(HADOLINT_VERSION) < Dockerfile; fi
+
+.PHONY: vuln
+vuln: ## Report known vulnerabilities in reachable Go code (govulncheck)
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 .PHONY: test
 test: ## Run unit tests (integration tests skip without services)
@@ -58,16 +78,27 @@ cover: ## Run all tests with a coverage summary
 	go tool cover -func=coverage.out | tail -n 1
 
 .PHONY: web-install
-web-install: ## Install frontend dependencies
+web-install: ## Install frontend dependencies (clean install from package-lock.json)
 	cd web && npm ci
 
-.PHONY: web-build
-web-build: ## Build the frontend into internal/web/dist
+web/node_modules: web/package-lock.json
+	cd web && npm ci
+	@touch $@
+
+.PHONY: web
+web: web/node_modules ## Build the frontend into internal/web/dist (installs dependencies if needed)
 	cd web && npm run build
 
+.PHONY: web-build
+web-build: web ## Alias for "web"
+
 .PHONY: web-test
-web-test: ## Run frontend tests
+web-test: web/node_modules ## Run frontend unit tests
 	cd web && npm test -- --watch=false
+
+.PHONY: e2e
+e2e: web/node_modules ## Run Playwright end-to-end tests against the mock API (E2E_CHROMIUM=/path/to/chrome to use a local browser)
+	cd web && npm run e2e
 
 .PHONY: web-dev
 web-dev: ## Start the Angular dev server (proxies /api to :8080)
@@ -84,7 +115,7 @@ deps-down: ## Stop and remove the development Postgres and Redis containers
 	docker rm -f zc-dev-postgres zc-dev-redis
 
 .PHONY: docker
-docker: ## Build the container image
+docker: ## Build the container image for the local platform (tag: IMAGE:VERSION)
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t $(IMAGE):$(VERSION) .
 
 .PHONY: validate-json
@@ -93,4 +124,4 @@ validate-json: ## Check that all JSON files outside web/ parse
 
 .PHONY: clean
 clean: ## Remove local build output
-	rm -f bin/zenitcast coverage.out
+	rm -rf bin/ coverage.out web/dist/
