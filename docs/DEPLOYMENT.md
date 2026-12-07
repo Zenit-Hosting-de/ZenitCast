@@ -208,6 +208,8 @@ The image contains no LLM CLI. Install them in the UI under **LLM → Adapter** 
    the CLI into `/data/tools`. Output is streamed live.
 2. Click "Anmelden". A terminal session (PTY) runs the preset's login command, e.g. `claude setup-token`. Follow the
    instructions and paste the code back into the console. The session ends after 10 minutes at the latest.
+   `claude setup-token` stores no login data: it prints a long-lived token that you enter via "Token hinterlegen"
+   (passed to the CLI as `CLAUDE_CODE_OAUTH_TOKEN`).
 3. Alternatives: upload the CLI config directory as an archive ("Anmeldedaten importieren"), or enter a long-lived
    token ("Token hinterlegen") if the CLI supports it. The app hands a stored token to the worker with every job and
    health probe (also after a worker restart); it is never written to the worker volume.

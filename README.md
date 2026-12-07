@@ -101,9 +101,10 @@ The image contains no LLM CLI. In the UI, go to **LLM → Adapter**:
    the CLI lands on the worker volume (`/data/tools`) and survives restarts and image updates. Output streams live into
    the UI.
 2. **Log in:** "Anmelden" starts the preset's login command in a terminal session that is streamed to the browser
-   (for example `claude setup-token`). Paste codes there as the CLI asks. Login data is written by the CLI itself to
-   `/data/cli-home`. Alternatives: upload the CLI's config directory as an archive (for CLIs that only log in via a
-   browser redirect to `localhost`), or store a long-lived token where the CLI supports it (encrypted in the database).
+   Paste codes there as the CLI asks. CLIs that store their own login write it to `/data/cli-home`. Claude Code's
+   `claude setup-token` stores nothing: it prints a long-lived token, which you enter via "Token hinterlegen"
+   (encrypted in the database, passed to the CLI as `CLAUDE_CODE_OAUTH_TOKEN`). Alternative: upload the CLI's config
+   directory as an archive (for CLIs that only log in via a browser redirect to `localhost`).
 3. A health probe checks right away whether the adapter is ready. The overview shows each adapter as
    `UP`, `PAUSED`, `NOT_LOGGED_IN`, `NOT_INSTALLED`, `UNREACHABLE` or `DISABLED`.
 

@@ -206,16 +206,25 @@ Ein **Preset** (`defaults/presets/claude.json`) beschreibt alles, was zu einer C
   "invoke": {
     "command": "claude",
     "args": ["-p", "--output-format", "json", "--max-turns", "1",
-             "--disallowedTools", "Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch,NotebookEdit,Task"],
+             "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*"],
     "promptVia": "stdin",
     "modelArg": "--model",
     "parser": "claude-json"
   },
-  "limitDetection": { "patterns": ["usage limit reached", "rate limit", "quota", "429"], "resetTimePattern": "\\|(\\d{10})", "defaultPauseMinutes": 60 },
-  "authErrorPatterns": ["not logged in", "invalid api key", "please run /login", "unauthorized"],
+  "limitDetection": { "patterns": ["usage limit reached", "hit your [\\w'’ ]{0,40}limit", "rate limit", "quota", "\\b429\\b"], "resetTimePattern": "\\|(\\d{10,13})", "defaultPauseMinutes": 60 },
+  "authErrorPatterns": ["not logged in", "invalid api key", "please run /login", "unauthorized", "oauth token has expired"],
   "healthProbe": { "prompt": "Antworte nur mit OK.", "intervalMinutes": 60 }
 }
 ```
+
+`--tools ""` schaltet alle eingebauten Werkzeuge ab, `--strict-mcp-config` ignoriert fremde MCP-Konfigurationen und
+`--disallowedTools "mcp__*"` sperrt zusätzlich alle MCP-Werkzeuge. Die Listen sind gekürzt, maßgeblich ist die Datei.
+
+Die Rücksetzzeit eines Limits liest der Worker zuerst über `resetTimePattern` (Unix-Zeit oder RFC 3339), sonst aus
+Uhrzeiten, wie Claude Code sie meldet („resets 3:45pm“, „resets 3pm (Europe/Berlin)“, „resets Oct 9, 3pm“): nächstes
+Auftreten dieser Uhrzeit in der genannten Zeitzone, ohne Angabe in der lokalen Zeitzone des Workers (`TZ`). Ist nichts
+lesbar, gilt `defaultPauseMinutes`; länger als 7 Tage pausiert ein Adapter nie. Fehlermeldungen von Claude Code stehen
+im Ergebnisobjekt in `result` oder im Array `errors`; der Parser `claude-json` wertet beide aus.
 
 Für `antigravity` analog mit `agy -p "{prompt}"`, `promptVia: "arg"`, Parser `auto-text-or-events`.
 Die genauen Flags, Installations- und Login-Befehle werden beim Umsetzen gegen die aktuellen CLI-Versionen geprüft (F7).
@@ -368,7 +377,9 @@ Das Image enthält **keine** LLM-CLIs (siehe 14). Der Betreiber installiert sie 
 - **Login-Sitzung:** Der Worker startet den `login`-Befehl des Presets in einem PTY (z. B. `claude setup-token`).
   Die Ausgabe wird ohne Steuerzeichen per WebSocket an die UI gestreamt, Eingaben (etwa ein eingefügter Code nach der
   Anmeldung im Browser) gehen zurück. Nur Admins, nur der Befehl aus dem Preset, nach 10 Minuten wird die Sitzung
-  beendet, jede Sitzung wird protokolliert. Die Login-Daten schreibt die CLI selbst nach `/data/cli-home`.
+  beendet, jede Sitzung wird protokolliert. Login-Daten, die eine CLI selbst speichert, landen in `/data/cli-home`.
+  `claude setup-token` speichert nichts, sondern gibt einen langlebigen Token aus; der wird unter „Token hinterlegen“
+  eingetragen und als `CLAUDE_CODE_OAUTH_TOKEN` übergeben.
 - **Anmeldedaten importieren** (Fallback): Wenn eine CLI nur per Browser-Weiterleitung auf `localhost` anmeldet und das
   im Container nicht funktioniert, meldet man sich lokal an und lädt das Konfigurationsverzeichnis der CLI als Archiv
   hoch. Es wird nach `/data/cli-home/<cli>` entpackt.
