@@ -140,12 +140,62 @@ test('Freigabe: edits and approvals of an outdated version are refused with 409'
   await page.getByRole('button', { name: 'Freigeben' }).click();
   const approve = page.getByRole('dialog', { name: 'Entwurf freigeben?' });
   await approve.getByRole('button', { name: 'Freigeben' }).click();
+  // The page explains the conflict and shows the current version again.
   await expect(
-    page.getByText('Der Datensatz wurde inzwischen geändert. Lade ihn neu.', {
-      exact: true,
-    }),
+    page.getByText(
+      'Der Entwurf wurde inzwischen geändert. Die Seite zeigt jetzt den aktuellen Stand.',
+      {
+        exact: false,
+      },
+    ),
   ).toBeVisible();
+  await expect(page.getByText('Version 2', { exact: false })).toBeVisible();
   expect(state.drafts.find((d) => d.id === 'draft-1')!.status).toBe('IN_REVIEW');
+});
+
+test('Freigabe: regenerating an approved draft withdraws the approval after confirmation', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true });
+  const draft = state.drafts.find((d) => d.id === 'draft-1')!;
+  draft.status = 'APPROVED';
+  draft.approvedVersion = draft.version;
+  await page.goto('/review/draft-1');
+  await expect(page.getByLabel('Post-Text')).toHaveValue(/Mit Zeitslots/);
+
+  // Cancelling the dialog keeps the approval and sends nothing.
+  await page.getByRole('button', { name: 'Neu erzeugen' }).click();
+  const ask = page.getByRole('dialog', { name: 'Freigabe aufheben und neu erzeugen?' });
+  await expect(ask).toBeVisible();
+  await expect(
+    ask.getByText('Die Freigabe wird sofort aufgehoben', { exact: false }),
+  ).toBeVisible();
+  await checkPage(page, 'Dialog Freigabe aufheben und neu erzeugen');
+  await ask.getByRole('button', { name: 'Abbrechen' }).click();
+  await expect(ask).toBeHidden();
+  expect(state.requests.some((r) => r.path === '/drafts/draft-1/regenerate')).toBe(false);
+  expect(draft.status).toBe('APPROVED');
+
+  // Confirming sends the explicit reset with the version on screen.
+  await page.getByRole('button', { name: 'Neu erzeugen' }).click();
+  await ask.getByLabel('Hinweis an das LLM (optional)').fill('Kürzer, bitte');
+  await ask.getByRole('button', { name: 'Freigabe aufheben und neu erzeugen' }).click();
+  await expect(ask).toBeHidden();
+  await expect(page.getByText('Neue Fassung wird erzeugt.', { exact: false })).toBeVisible();
+  expect(state.requests.find((r) => r.path === '/drafts/draft-1/regenerate')?.body).toEqual({
+    hint: 'Kürzer, bitte',
+    resetApproval: true,
+    version: 1,
+  });
+  expect(draft.status).toBe('DRAFT');
+  expect(draft.approvedVersion).toBeUndefined();
+  expect(state.regenerated).toEqual([{ draftId: 'draft-1', hint: 'Kürzer, bitte' }]);
+  // The page reloads the draft: the approval is gone, so it cannot be scheduled.
+  await expect(page.getByRole('button', { name: 'Einplanen' })).toHaveCount(0);
+  await expect(
+    page.getByRole('cell', { name: 'Neu erzeugen: Freigabe und Planung aufgehoben' }),
+  ).toBeVisible();
 });
 
 test('Freigabe: compare variants side by side, select one, keep X posts within 280', async ({

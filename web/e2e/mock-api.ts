@@ -73,6 +73,8 @@ export interface MockState {
   /** Server validation per draft id, as returned in GET /drafts/{id}. */
   validation: Record<string, { code: string; message: string }[]>;
   schedule: { id: string; draftId: string; plannedAt: string; status: string; createdAt: string }[];
+  /** Regenerate requests the mock accepted, in order. */
+  regenerated: { draftId: string; hint: string }[];
   configs: { key: string; version: number; data: unknown; updatedBy: string; updatedAt: string }[];
   adapters: {
     id: string;
@@ -194,6 +196,7 @@ function initialState(options: MockOptions): MockState {
         }
       : {},
     schedule: [],
+    regenerated: [],
     // Real keys (domain.Config*), listed by key like the server does.
     configs: [
       {
@@ -927,6 +930,62 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         event('approve', 'APPROVED', typeof b['comment'] === 'string' ? b['comment'] : '');
         draft.approvedVersion = draft.version;
         return json(route, draft);
+      }
+      // review.UnscheduleVersion: withdraws approval and plan, the draft goes back to DRAFT.
+      const unschedule = (comment: string) => {
+        if (!['APPROVED', 'SCHEDULED', 'FAILED'].includes(draft.status)) {
+          return invalidTransition();
+        }
+        if (typeof b['version'] === 'number' && b['version'] !== draft.version) {
+          return versionConflict();
+        }
+        event('unschedule', 'DRAFT', comment);
+        delete draft.approvedVersion;
+        for (const e of state.schedule) {
+          if (e.draftId === draft.id && e.status === 'PLANNED') e.status = 'CANCELLED';
+        }
+        return undefined;
+      };
+      if (method === 'POST' && action === 'reject') {
+        const comment = typeof b['comment'] === 'string' ? b['comment'].trim() : '';
+        if (!comment) {
+          return error(route, 422, 'invalid', 'Gib eine Begründung an.');
+        }
+        if (draft.status !== 'IN_REVIEW') {
+          return invalidTransition();
+        }
+        if (typeof b['version'] === 'number' && b['version'] !== draft.version) {
+          return versionConflict();
+        }
+        event('reject', 'REJECTED', comment);
+        delete draft.approvedVersion;
+        return json(route, draft);
+      }
+      if (method === 'POST' && action === 'unschedule') {
+        const failed = unschedule(typeof b['comment'] === 'string' ? b['comment'] : '');
+        return failed ?? json(route, draft);
+      }
+      if (method === 'POST' && action === 'regenerate') {
+        // PrepareRegenerate: an approved, scheduled or failed draft needs resetApproval.
+        if (draft.status === 'PUBLISHING' || draft.status === 'PUBLISHED') {
+          return invalidTransition();
+        }
+        if (['APPROVED', 'SCHEDULED', 'FAILED'].includes(draft.status)) {
+          if (b['resetApproval'] !== true) {
+            return error(
+              route,
+              409,
+              'reset_required',
+              'Neu erzeugen hebt die Freigabe und die Planung auf. Bestätige das ausdrücklich.',
+            );
+          }
+          const failed = unschedule('Neu erzeugen: Freigabe und Planung aufgehoben');
+          if (failed) {
+            return failed;
+          }
+        }
+        state.regenerated.push({ draftId: draft.id, hint: String(b['hint'] ?? '') });
+        return json(route, { jobId: `job-regen-${state.regenerated.length}` });
       }
       if (method === 'POST' && action === 'schedule') {
         if (draft.status !== 'APPROVED') {
