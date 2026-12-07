@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/defaults"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 )
 
@@ -448,4 +449,36 @@ func TestCLIParallelCalls(t *testing.T) {
 		}
 	}
 	assertSandboxEmpty(t, fe)
+}
+
+// A plain-text CLI that answers with the draft JSON keeps every field of
+// the answer, hashtags included.
+func TestCLIPlainTextDraftKeepsHashtags(t *testing.T) {
+	raw, err := defaults.FS.ReadFile("schemas/llm/draft.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := CompileSchema(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{
+		`{"text":"Hallo {{link}}","hashtags":["#Backup","Hosting"]}`,
+		"Gern:\n```json\n{\n  \"text\": \"Hallo {{link}}\",\n  \"hashtags\": [\"#Backup\", \"Hosting\"]\n}\n```",
+	} {
+		a, _ := newFakeAdapter(t, fakePreset(ParserPlainText, PromptViaStdin), map[string]string{
+			"FAKECLI_MODE": "text", "FAKECLI_OUTPUT": out,
+		})
+		res := a.Generate(context.Background(), Request{Task: domain.TaskDrafts, Prompt: "x", Schema: s})
+		if res.Status != StatusSuccess {
+			t.Fatalf("status %s err=%v", res.Status, res.Err)
+		}
+		var ans struct {
+			Text     string   `json:"text"`
+			Hashtags []string `json:"hashtags"`
+		}
+		if err := json.Unmarshal(res.JSON, &ans); err != nil || strings.Join(ans.Hashtags, " ") != "#Backup Hosting" {
+			t.Fatalf("json %s err=%v", res.JSON, err)
+		}
+	}
 }

@@ -385,3 +385,22 @@ func TestManualIdeaAndRegenerate(t *testing.T) {
 		t.Fatalf("regenerate published: %v", err)
 	}
 }
+
+// A result without parsed JSON (plain-text answer) still yields the full
+// answer object, hashtags included.
+func TestAnswersFromPlainText(t *testing.T) {
+	text := "Gern:\n{\"text\":\"Hallo {{link}}\",\"hashtags\":[\"#Backup\",\"Hosting\"]}"
+	for _, res := range []jobs.Result{
+		{Adapter: "fake", Text: text},
+		{Adapter: "fake", Text: text, Variants: []jobs.Variant{{Adapter: "fake", Text: text}}},
+	} {
+		got := answers(res)
+		if len(got) != 1 {
+			t.Fatalf("answers = %v", got)
+		}
+		var ans draftAnswer
+		if err := json.Unmarshal(got[0].JSON, &ans); err != nil || strings.Join(ans.Hashtags, " ") != "#Backup Hosting" {
+			t.Fatalf("answer %s err=%v", got[0].JSON, err)
+		}
+	}
+}
