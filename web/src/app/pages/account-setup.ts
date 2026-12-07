@@ -98,6 +98,18 @@ const SETUPS: Record<string, PlatformSetup> = {
         hint: 'Format: web:de.example.zenitcast:1.0 (by /u/deinname). Leer lassen, wenn der Server einen vorgibt.',
         kind: 'text',
       },
+      {
+        key: 'flairId',
+        label: 'Flair-ID (optional)',
+        hint: 'Manche Subreddits verlangen ein Flair. Die ID steht in den Flair-Einstellungen des Subreddits.',
+        kind: 'text',
+      },
+      {
+        key: 'flairText',
+        label: 'Flair-Text (optional)',
+        hint: 'Nur für Flairs mit frei wählbarem Text.',
+        kind: 'text',
+      },
     ],
   },
   meta: {

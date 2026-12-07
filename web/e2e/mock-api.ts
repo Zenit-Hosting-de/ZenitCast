@@ -441,6 +441,12 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           auth: 'oauth',
         },
         {
+          id: 'reddit',
+          displayName: 'Reddit',
+          capabilities: { maxLength: 40000 },
+          auth: 'oauth',
+        },
+        {
           id: 'x',
           displayName: 'X',
           capabilities: { maxLength: 280, linkLength: 23 },

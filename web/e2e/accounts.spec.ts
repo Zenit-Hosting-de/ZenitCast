@@ -19,6 +19,7 @@ test('Konten: Bluesky connects with handle and app password', async ({ page, api
     'Bluesky (App-Passwort)',
     'LinkedIn (OAuth)',
     'Mastodon (OAuth)',
+    'Reddit (OAuth)',
     'X (OAuth)',
     'Discord (Webhook)',
   ]);
@@ -68,7 +69,7 @@ test('Konten: OAuth app is stored before connecting LinkedIn', async ({ page, ap
   await page.goto('/accounts');
   const apps = page.locator('z-panel').filter({ has: page.getByRole('heading', { name: 'OAuth-Apps' }) });
   // Mastodon registers itself and needs no app.
-  await expect(apps.getByRole('heading', { level: 3 })).toHaveText(['LinkedIn', 'X']);
+  await expect(apps.getByRole('heading', { level: 3 })).toHaveText(['LinkedIn', 'Reddit', 'X']);
   await expect(apps.getByLabel('Redirect-URL').first()).toHaveValue(
     'https://cast.example.com/api/oauth/linkedin/callback',
   );
@@ -118,5 +119,32 @@ test('Konten: Mastodon asks for the instance address', async ({ page, api }) => 
   expect(state.requests.find((r) => r.path === '/accounts/oauth/mastodon/start')?.body).toEqual({
     displayName: '',
     settings: { instanceUrl: 'https://mastodon.social' },
+  });
+});
+
+test('Konten: Reddit sends subreddit and flair settings', async ({ page, api }) => {
+  const state = await api({ loggedIn: true });
+  await page.goto('/accounts');
+  await page.locator('#oauth-reddit-client-id').fill('rd-client');
+  await page.locator('#oauth-reddit-client-secret').fill('rd-secret');
+  await page.getByRole('button', { name: 'App von Reddit speichern' }).click();
+  await expect(page.getByText('App für Reddit gespeichert')).toBeVisible();
+
+  await page.getByLabel('Plattform').selectOption('reddit');
+  await page.getByLabel('Subreddit (optional)').fill('r/zenitcast');
+  await page.getByLabel('User-Agent').fill('web:de.example.zenitcast:1.0 (by /u/zenit)');
+  await page.getByLabel('Flair-ID (optional)').fill('  fl-123 ');
+  await page.getByLabel('Flair-Text (optional)').fill('Ankündigung');
+  await checkPage(page, 'Konten, Reddit');
+  await page.getByRole('button', { name: 'Weiter zur Anmeldung bei Reddit' }).click();
+  await expect(page.getByText('Konto bei Reddit verbunden')).toBeVisible();
+  expect(state.requests.find((r) => r.path === '/accounts/oauth/reddit/start')?.body).toEqual({
+    displayName: '',
+    settings: {
+      subreddit: 'r/zenitcast',
+      userAgent: 'web:de.example.zenitcast:1.0 (by /u/zenit)',
+      flairId: 'fl-123',
+      flairText: 'Ankündigung',
+    },
   });
 });
