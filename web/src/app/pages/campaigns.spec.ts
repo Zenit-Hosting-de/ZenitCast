@@ -1,10 +1,12 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
-import { User } from '../core/models';
+import { Role, User } from '../core/models';
 import { Session } from '../core/session';
-import { fakeFetch, jsonResponse } from '../core/testing';
+import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
 import { CampaignDialog, CampaignsPage } from './campaigns';
 
 const editor: User = {
@@ -167,5 +169,92 @@ describe('CampaignsPage', () => {
     expect(JSON.parse(String(patch?.body))).toEqual(
       expect.objectContaining({ startsAt: null, endsAt: null }),
     );
+  });
+});
+
+describe('CampaignsPage actions', () => {
+  async function render(
+    role: Role,
+    routes: Record<string, Responder> = {},
+    dialog: { open?: unknown; confirm?: boolean } = {},
+  ) {
+    const fake = fakeFetch({
+      'GET /api/campaigns': () => jsonResponse([campaign]),
+      'GET /api/campaigns/c1/report': () => jsonResponse({ byPlatform: [], posts: [] }),
+      ...routes,
+    });
+    const toast = { success: vi.fn(), error: vi.fn() };
+    const zDialog = {
+      open: vi.fn(() => ({ closed: of(dialog.open) })),
+      confirm: vi.fn(() => of(dialog.confirm ?? true)),
+    };
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZToast, useValue: toast },
+        { provide: ZDialog, useValue: zDialog },
+      ],
+    });
+    TestBed.inject(Session).user.set({ ...editor, role });
+    const fixture = TestBed.createComponent(CampaignsPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const button = (label: string) =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(label));
+    const click = async (label: string) => {
+      button(label)!.click();
+      await settle(fixture);
+    };
+    const count = (method: string, url: string) =>
+      fake.requests.filter((r) => r.method === method && r.url === url).length;
+    return { el, button, click, count, toast, zDialog };
+  }
+
+  it('lets reviewers open reports but not change campaigns', async () => {
+    const { button } = await render('REVIEWER');
+    expect(button('Auswertung')).toBeDefined();
+    expect(button('Kampagne anlegen')).toBeUndefined();
+    expect(button('Bearbeiten')).toBeUndefined();
+    expect(button('Löschen')).toBeUndefined();
+  });
+
+  it('deletes a campaign after confirmation and closes its open report', async () => {
+    const { el, click, count, toast } = await render('EDITOR', {
+      'DELETE /api/campaigns/c1': () => emptyResponse(),
+    });
+    await click('Auswertung');
+    expect(el.textContent).toContain('Auswertung: Winter');
+    await click('Löschen');
+    expect(count('DELETE', '/api/campaigns/c1')).toBe(1);
+    expect(toast.success).toHaveBeenCalledWith('Kampagne Winter gelöscht');
+    expect(el.textContent).not.toContain('Auswertung: Winter');
+    expect(count('GET', '/api/campaigns')).toBe(2);
+  });
+
+  it('keeps the campaign when deleting is cancelled or fails', async () => {
+    const cancelled = await render('EDITOR', {}, { confirm: false });
+    await cancelled.click('Löschen');
+    expect(cancelled.count('DELETE', '/api/campaigns/c1')).toBe(0);
+    TestBed.resetTestingModule();
+
+    const { click, toast } = await render('EDITOR', {
+      'DELETE /api/campaigns/c1': () =>
+        jsonResponse({ error: { code: 'conflict', message: 'Wird noch verwendet.' } }, 409),
+    });
+    await click('Löschen');
+    expect(toast.error).toHaveBeenCalledWith('Wird noch verwendet.');
+  });
+
+  it('reloads the list after a campaign was saved in the dialog', async () => {
+    const { click, count, toast, zDialog } = await render(
+      'EDITOR',
+      {},
+      { open: { ...campaign, name: 'Sommer' } },
+    );
+    await click('Bearbeiten');
+    expect(zDialog.open).toHaveBeenCalledWith(CampaignDialog, { data: campaign });
+    expect(toast.success).toHaveBeenCalledWith('Kampagne Sommer gespeichert');
+    expect(count('GET', '/api/campaigns')).toBe(2);
   });
 });
