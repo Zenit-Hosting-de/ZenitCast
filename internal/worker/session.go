@@ -26,9 +26,16 @@ type session struct {
 	cancel context.CancelFunc
 
 	mu    sync.Mutex
-	stdin io.Writer // PTY master for login sessions, nil otherwise
+	stdin chan string // input lines for the PTY writer of login sessions, nil otherwise
 }
 
+// inputQueue is how many input lines a login session buffers while its
+// CLI does not read the terminal.
+const inputQueue = 64
+
+// input queues a line for the session's terminal. It never blocks: the
+// control loop that calls it also handles Cancel, and a CLI that does not
+// read its terminal would block a PTY write once the input buffer is full.
 func (s *session) input(text string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -37,8 +44,12 @@ func (s *session) input(text string) error {
 	}
 	// "\r" is what a terminal sends for Enter; in cooked mode the line
 	// discipline turns it into "\n".
-	_, err := io.WriteString(s.stdin, strings.TrimRight(text, "\r\n")+"\r")
-	return err
+	select {
+	case s.stdin <- strings.TrimRight(text, "\r\n") + "\r":
+		return nil
+	default:
+		return errors.New("session input buffer full; the program does not read its terminal")
+	}
 }
 
 func (w *Worker) session(id string) *session {
@@ -245,18 +256,40 @@ func (w *Worker) runPTY(ctx context.Context, s *session, argv, env []string, out
 	c := exec.Command(path, argv[1:]...)
 	c.Args[0] = argv[0]
 	c.Env, c.Dir = env, llm.CLIHomeDir(w.opts.DataDir)
-	ptmx, err := pty.StartWithSize(c, &pty.Winsize{Rows: 40, Cols: 120})
+	tty, err := pty.StartWithSize(c, &pty.Winsize{Rows: 40, Cols: 120})
 	if err != nil {
 		return -1, err
 	}
+	ptmx, err := pollable(tty)
+	if err != nil {
+		_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+		_ = c.Wait()
+		return -1, err
+	}
 	defer ptmx.Close()
+
+	// Input is written by its own goroutine: a write blocks while the CLI
+	// does not read its terminal, and only closing ptmx ends it then.
+	in := make(chan string, inputQueue)
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		for text := range in {
+			if _, err := io.WriteString(ptmx, text); err != nil {
+				return
+			}
+		}
+	}()
 	s.mu.Lock()
-	s.stdin = ptmx
+	s.stdin = in
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		s.stdin = nil
+		close(in)
 		s.mu.Unlock()
+		_ = ptmx.Close()
+		<-writeDone
 	}()
 
 	readDone := make(chan struct{})
@@ -288,6 +321,23 @@ func (w *Worker) runPTY(ctx context.Context, s *session, argv, env []string, out
 		<-readDone
 	}
 	return exitCode(c.ProcessState, werr), nil
+}
+
+// pollable returns the PTY master as a non-blocking file on Go's poller
+// and closes f. Close then ends pending reads and writes; on the blocking
+// file creack/pty returns, a write the CLI never reads stays blocked.
+func pollable(f *os.File) (*os.File, error) {
+	defer f.Close()
+	fd, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		return nil, err
+	}
+	syscall.CloseOnExec(fd)
+	if err := syscall.SetNonblock(fd, true); err != nil {
+		_ = syscall.Close(fd)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), f.Name()), nil
 }
 
 func exitCode(ps *os.ProcessState, err error) int {
