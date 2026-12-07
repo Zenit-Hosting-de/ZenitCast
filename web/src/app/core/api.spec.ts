@@ -13,15 +13,22 @@ describe('Api', () => {
 
   it('saves a config document with data, version and comment', async () => {
     const { api, requests } = setup({
-      'PUT /api/config/brand': () => jsonResponse({ key: 'brand', version: 3, data: {}, updatedBy: 'a', updatedAt: '' }),
+      'PUT /api/config/brand': () =>
+        jsonResponse({ key: 'brand', version: 3, data: {}, updatedBy: 'a', updatedAt: '' }),
     });
     const doc = await api.saveConfig('brand', { voice: 'ruhig' }, 2, 'Ton angepasst');
     expect(doc.version).toBe(3);
-    expect(JSON.parse(String(requests[0].body))).toEqual({ data: { voice: 'ruhig' }, version: 2, comment: 'Ton angepasst' });
+    expect(JSON.parse(String(requests[0].body))).toEqual({
+      data: { voice: 'ruhig' },
+      version: 2,
+      comment: 'Ton angepasst',
+    });
   });
 
   it('accepts terms when installing an adapter', async () => {
-    const { api, requests } = setup({ 'POST /api/llm/adapters/claude/install': () => jsonResponse({ sessionId: 's1' }) });
+    const { api, requests } = setup({
+      'POST /api/llm/adapters/claude/install': () => jsonResponse({ sessionId: 's1' }),
+    });
     await expect(api.installAdapter('claude')).resolves.toEqual({ sessionId: 's1' });
     expect(JSON.parse(String(requests[0].body))).toEqual({ acceptTerms: true });
   });
@@ -42,21 +49,27 @@ describe('Api', () => {
   it('saves an OAuth app and reads source types', async () => {
     const { api, requests } = setup({
       'PUT /api/platforms/linkedin/oauth-client': () =>
-        jsonResponse({ clientId: 'id', configured: true, redirectUri: 'https://c/api/oauth/linkedin/callback' }),
+        jsonResponse({
+          clientId: 'id',
+          configured: true,
+          redirectUri: 'https://c/api/oauth/linkedin/callback',
+        }),
       'GET /api/sources/types': () => jsonResponse([{ type: 'rss' }]),
     });
-    await expect(api.saveOAuthClient('linkedin', { clientId: 'id' })).resolves.toMatchObject({ configured: true });
+    await expect(api.saveOAuthClient('linkedin', { clientId: 'id' })).resolves.toMatchObject({
+      configured: true,
+    });
     expect(JSON.parse(String(requests[0].body))).toEqual({ clientId: 'id' });
     await expect(api.sourceTypes()).resolves.toEqual([{ type: 'rss' }]);
   });
 
   it('builds the WebSocket URL from the page location', () => {
     const { api } = setup({});
-    expect(api.sessionSocketUrl('abc', { protocol: 'https:', host: 'cast.example' } as Location)).toBe(
-      'wss://cast.example/api/ws/sessions/abc',
-    );
-    expect(api.sessionSocketUrl('abc', { protocol: 'http:', host: 'localhost:8080' } as Location)).toBe(
-      'ws://localhost:8080/api/ws/sessions/abc',
-    );
+    expect(
+      api.sessionSocketUrl('abc', { protocol: 'https:', host: 'cast.example' } as Location),
+    ).toBe('wss://cast.example/api/ws/sessions/abc');
+    expect(
+      api.sessionSocketUrl('abc', { protocol: 'http:', host: 'localhost:8080' } as Location),
+    ).toBe('ws://localhost:8080/api/ws/sessions/abc');
   });
 });

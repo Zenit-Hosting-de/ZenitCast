@@ -56,7 +56,9 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
     } @else if (docs.isLoading() && !docs.hasValue()) {
       <app-loading label="Konfiguration wird geladen" />
     } @else if ((docs.value() ?? []).length === 0) {
-      <z-empty-state title="Keine Konfigurationsdokumente">Der Server hat noch keine Dokumente angelegt.</z-empty-state>
+      <z-empty-state title="Keine Konfigurationsdokumente"
+        >Der Server hat noch keine Dokumente angelegt.</z-empty-state
+      >
     } @else {
       <div class="app-content">
         <z-field label="Dokument" for="cfg-key">
@@ -70,9 +72,17 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
         </z-field>
 
         @if (conflict()) {
-          <z-alert role="alert" status="warning" title="Das Dokument wurde inzwischen geändert" icon="warning">
-            Jemand hat eine neuere Version gespeichert. Lade sie und übernimm deine Änderungen erneut.
-            <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reloadCurrent()">Neu laden</button>
+          <z-alert
+            role="alert"
+            status="warning"
+            title="Das Dokument wurde inzwischen geändert"
+            icon="warning"
+          >
+            Jemand hat eine neuere Version gespeichert. Lade sie und übernimm deine Änderungen
+            erneut.
+            <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reloadCurrent()">
+              Neu laden
+            </button>
           </z-alert>
         }
         @if (problems().length) {
@@ -80,7 +90,9 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
             Korrigiere diese Stellen und speichere erneut.
             <ul class="app-list">
               @for (p of problems(); track $index) {
-                <li><span class="z-mono">{{ p.path || '/' }}</span>: {{ p.message }}</li>
+                <li>
+                  <span class="z-mono">{{ p.path || '/' }}</span>: {{ p.message }}
+                </li>
               }
             </ul>
           </z-alert>
@@ -88,10 +100,13 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
 
         @if (current(); as doc) {
           <z-panel [title]="doc.key" titleMono headingLevel="2">
-            <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="format()">Formatieren</button>
+            <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="format()">
+              Formatieren
+            </button>
             <div class="app-content">
               <p class="app-text z-subtle">
-                Version <span class="z-mono">{{ doc.version }}</span> · geändert {{ date(doc.updatedAt) }} von {{ doc.updatedBy || '–' }}
+                Version <span class="z-mono">{{ doc.version }}</span> · geändert
+                {{ date(doc.updatedAt) }} von {{ doc.updatedBy || '–' }}
               </p>
               <z-field label="JSON" for="cfg-json" [error]="syntaxError()">
                 <textarea
@@ -106,17 +121,34 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 ></textarea>
               </z-field>
               <z-field label="Kommentar" for="cfg-comment" hint="Erscheint in der Historie.">
-                <input zInput id="cfg-comment" [value]="comment()" (input)="comment.set($any($event.target).value)" />
+                <input
+                  zInput
+                  id="cfg-comment"
+                  [value]="comment()"
+                  (input)="comment.set($any($event.target).value)"
+                />
               </z-field>
               <div class="z-cluster">
-                <button zBtn="primary" type="button" [disabled]="!dirty()" [loading]="saving()" (click)="save(doc)">Speichern</button>
-                <button zBtn="ghost" type="button" [disabled]="!dirty()" (click)="reset()">Verwerfen</button>
+                <button
+                  zBtn="primary"
+                  type="button"
+                  [disabled]="!dirty()"
+                  [loading]="saving()"
+                  (click)="save(doc)"
+                >
+                  Speichern
+                </button>
+                <button zBtn="ghost" type="button" [disabled]="!dirty()" (click)="reset()">
+                  Verwerfen
+                </button>
               </div>
               <z-disclosure title="JSON-Schema" summary="Regeln, gegen die der Server prüft">
                 @if (schema.value(); as s) {
                   <pre class="app-pre">{{ pretty(s) }}</pre>
                 } @else if (schema.error()) {
-                  <p class="app-text z-muted">Das Schema ist nicht geladen: {{ message(schema.error()) }}</p>
+                  <p class="app-text z-muted">
+                    Das Schema ist nicht geladen: {{ message(schema.error()) }}
+                  </p>
                 } @else {
                   <app-loading label="Schema wird geladen" [rows]="1" />
                 }
@@ -128,7 +160,9 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
             @if (history.error()) {
               <app-load-error [error]="history.error()" (retry)="history.reload()" />
             } @else if ((history.value() ?? []).length === 0) {
-              <z-empty-state title="Keine früheren Versionen">Jede Änderung legt eine Version an.</z-empty-state>
+              <z-empty-state title="Keine früheren Versionen"
+                >Jede Änderung legt eine Version an.</z-empty-state
+              >
             } @else {
               <z-table-container ariaLabel="Historie">
                 <table zTable>
@@ -151,7 +185,14 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                         <td>
                           @if (h.version !== doc.version) {
                             <div class="app-actions">
-                              <button zBtn="ghost" size="sm" type="button" (click)="restore(doc, h)">Wiederherstellen</button>
+                              <button
+                                zBtn="ghost"
+                                size="sm"
+                                type="button"
+                                (click)="restore(doc, h)"
+                              >
+                                Wiederherstellen
+                              </button>
                             </div>
                           }
                         </td>
@@ -172,14 +213,17 @@ export class SettingsConfig {
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
 
-  protected readonly docs = resource({ loader: ({ abortSignal }) => this.api.configDocuments(abortSignal) });
+  protected readonly docs = resource({
+    loader: ({ abortSignal }) => this.api.configDocuments(abortSignal),
+  });
   protected readonly key = linkedSignal(() => this.docs.value()?.[0]?.key ?? '');
   /** Latest saved state of the selected document; updated after save and restore. */
   protected readonly current = linkedSignal<ConfigDocument | undefined>(() =>
     this.docs.value()?.find((d) => d.key === this.key()),
   );
   protected readonly history = resource({
-    params: () => (this.current() ? { key: this.current()!.key, version: this.current()!.version } : undefined),
+    params: () =>
+      this.current() ? { key: this.current()!.key, version: this.current()!.version } : undefined,
     loader: ({ params, abortSignal }) => this.api.configHistory(params.key, abortSignal),
   });
   protected readonly schema = resource({
@@ -251,7 +295,12 @@ export class SettingsConfig {
     this.conflict.set(false);
     this.saving.set(true);
     try {
-      const saved = await this.api.saveConfig(doc.key, parsed.value, doc.version, this.comment() || undefined);
+      const saved = await this.api.saveConfig(
+        doc.key,
+        parsed.value,
+        doc.version,
+        this.comment() || undefined,
+      );
       this.current.set(saved);
       this.comment.set('');
       this.toast.success(`${doc.key} gespeichert, Version ${saved.version}`);

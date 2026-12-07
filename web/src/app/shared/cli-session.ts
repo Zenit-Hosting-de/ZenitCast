@@ -1,4 +1,15 @@
-import { Component, DestroyRef, InjectionToken, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  InjectionToken,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
 import { ZBadge, ZButton, ZConsole, ZConsoleLine, ZPanel, ZPanelActions } from 'zenit-ui';
 import { Api } from '../core/api';
 import { SessionMessage } from '../core/models';
@@ -13,8 +24,12 @@ const MAX_LINES = 1000;
 
 /** Strips ANSI escape sequences and other control characters except newline and tab. */
 export function stripControl(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\u001b\][^\u0007]*\u0007/g, '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+  /* eslint-disable no-control-regex */
+  return text
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\u001b\][^\u0007]*\u0007/g, '')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+  /* eslint-enable no-control-regex */
 }
 
 type State = 'connecting' | 'running' | 'ended' | 'failed';
@@ -32,7 +47,11 @@ type State = 'connecting' | 'running' | 'ended' | 'failed';
       <z-console
         [lines]="lines()"
         [disabled]="state() !== 'running'"
-        [placeholder]="state() === 'running' ? 'Eingabe, zum Beispiel einen Code, Enter sendet' : 'Die Sitzung ist beendet'"
+        [placeholder]="
+          state() === 'running'
+            ? 'Eingabe, zum Beispiel einen Code, Enter sendet'
+            : 'Die Sitzung ist beendet'
+        "
         logLabel="Ausgabe der Sitzung"
         inputLabel="Eingabe an die CLI"
         (command)="send($event)"

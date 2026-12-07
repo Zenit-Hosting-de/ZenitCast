@@ -91,7 +91,12 @@ export class Api {
   configDocument(key: string, signal?: AbortSignal): Promise<ConfigDocument> {
     return this.http.get(`/config/${enc(key)}`, { signal });
   }
-  saveConfig(key: string, data: unknown, version: number, comment?: string): Promise<ConfigDocument> {
+  saveConfig(
+    key: string,
+    data: unknown,
+    version: number,
+    comment?: string,
+  ): Promise<ConfigDocument> {
     return this.http.put(`/config/${enc(key)}`, { data, version, comment });
   }
   configHistory(key: string, signal?: AbortSignal): Promise<ConfigHistoryEntry[]> {
@@ -149,7 +154,10 @@ export class Api {
   ): Promise<LLMCall[]> {
     return this.http.get('/llm/calls', { query: filter, signal });
   }
-  llmJobs(filter: { status?: string; limit?: number } = {}, signal?: AbortSignal): Promise<LLMJob[]> {
+  llmJobs(
+    filter: { status?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<LLMJob[]> {
     return this.http.get('/llm/jobs', { query: filter, signal });
   }
   retryJob(id: string): Promise<LLMJob> {

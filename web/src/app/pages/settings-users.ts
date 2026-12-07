@@ -38,7 +38,9 @@ const ROLES: Role[] = ['ADMIN', 'EDITOR', 'REVIEWER'];
     <z-dialog title="Benutzer anlegen">
       <div class="app-form">
         @if (error()) {
-          <z-alert role="alert" status="danger" title="Nicht angelegt" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht angelegt" icon="error">{{
+            error()
+          }}</z-alert>
         }
         <z-field label="Benutzername" for="user-name" [error]="err(f.username())">
           <input zInput id="user-name" autocomplete="off" [formField]="f.username" />
@@ -55,13 +57,26 @@ const ROLES: Role[] = ['ADMIN', 'EDITOR', 'REVIEWER'];
             </select>
           </z-select>
         </z-field>
-        <z-field label="Passwort" for="user-pass" hint="Mindestens 12 Zeichen." [error]="err(f.password())">
-          <input zInput id="user-pass" type="password" autocomplete="new-password" [formField]="f.password" />
+        <z-field
+          label="Passwort"
+          for="user-pass"
+          hint="Mindestens 12 Zeichen."
+          [error]="err(f.password())"
+        >
+          <input
+            zInput
+            id="user-pass"
+            type="password"
+            autocomplete="new-password"
+            [formField]="f.password"
+          />
         </z-field>
       </div>
       <ng-container zDialogActions>
         <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">Benutzer anlegen</button>
+        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">
+          Benutzer anlegen
+        </button>
       </ng-container>
     </z-dialog>
   `,
@@ -74,7 +89,12 @@ export class UserDialog {
   protected readonly roleLabel = ROLE_LABEL;
   protected readonly busy = signal(false);
   protected readonly error = signal('');
-  protected readonly model = signal({ username: '', displayName: '', role: 'EDITOR' as string, password: '' });
+  protected readonly model = signal({
+    username: '',
+    displayName: '',
+    role: 'EDITOR' as string,
+    password: '',
+  });
   protected readonly f = form(this.model, (p) => {
     required(p.username, { message: 'Gib einen Benutzernamen ein.' });
     required(p.displayName, { message: 'Gib einen Anzeigenamen ein.' });
@@ -101,10 +121,23 @@ export class UserDialog {
 /** User management for admins. */
 @Component({
   selector: 'app-settings-users',
-  imports: [LoadError, Loading, ZBadge, ZButton, ZPanel, ZPanelActions, ZSelect, ZTable, ZTableContainer, ZToggle],
+  imports: [
+    LoadError,
+    Loading,
+    ZBadge,
+    ZButton,
+    ZPanel,
+    ZPanelActions,
+    ZSelect,
+    ZTable,
+    ZTableContainer,
+    ZToggle,
+  ],
   template: `
     <z-panel title="Benutzer" headingLevel="2" flush>
-      <button zPanelActions zBtn="secondary" size="sm" type="button" (click)="create()">Benutzer anlegen</button>
+      <button zPanelActions zBtn="secondary" size="sm" type="button" (click)="create()">
+        Benutzer anlegen
+      </button>
       @if (users.error()) {
         <app-load-error [error]="users.error()" (retry)="users.reload()" />
       } @else if (users.isLoading() && !users.hasValue()) {
@@ -150,15 +183,21 @@ export class UserDialog {
                         [ariaLabel]="u.displayName + ' aktiv'"
                         (checkedChange)="setActive(u, $event)"
                       />
-                      <z-badge [status]="u.active ? 'success' : 'neutral'">{{ u.active ? 'Aktiv' : 'Gesperrt' }}</z-badge>
+                      <z-badge [status]="u.active ? 'success' : 'neutral'">{{
+                        u.active ? 'Aktiv' : 'Gesperrt'
+                      }}</z-badge>
                     </div>
                   </td>
                   <td class="z-mono">{{ date(u.lastLoginAt) }}</td>
                   <td>
                     <div class="app-actions">
-                      <button zBtn="ghost" size="sm" type="button" (click)="password(u)">Passwort setzen</button>
+                      <button zBtn="ghost" size="sm" type="button" (click)="password(u)">
+                        Passwort setzen
+                      </button>
                       @if (!isSelf(u)) {
-                        <button zBtn="ghost" size="sm" type="button" (click)="remove(u)">Löschen</button>
+                        <button zBtn="ghost" size="sm" type="button" (click)="remove(u)">
+                          Löschen
+                        </button>
                       }
                     </div>
                   </td>
@@ -200,7 +239,11 @@ export class SettingsUsers {
   }
 
   protected async setActive(user: User, active: boolean): Promise<void> {
-    await this.patch(user, { active }, active ? `${user.displayName} entsperrt` : `${user.displayName} gesperrt`);
+    await this.patch(
+      user,
+      { active },
+      active ? `${user.displayName} entsperrt` : `${user.displayName} gesperrt`,
+    );
   }
 
   protected password(user: User): void {
@@ -247,7 +290,11 @@ export class SettingsUsers {
       });
   }
 
-  private async patch(user: User, body: Parameters<Api['updateUser']>[1], success: string): Promise<void> {
+  private async patch(
+    user: User,
+    body: Parameters<Api['updateUser']>[1],
+    success: string,
+  ): Promise<void> {
     try {
       await this.api.updateUser(user.id, body);
       this.toast.success(success);

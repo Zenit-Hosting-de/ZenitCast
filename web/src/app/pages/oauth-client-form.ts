@@ -58,12 +58,16 @@ import { guideRef, platformSetup } from './account-setup';
           (input)="clientSecret.set($any($event.target).value)"
         />
       </z-field>
-      <p class="app-text z-muted">Anleitung: <span class="z-mono">{{ guide() }}</span></p>
+      <p class="app-text z-muted">
+        Anleitung: <span class="z-mono">{{ guide() }}</span>
+      </p>
       @if (error()) {
         <span class="z-field__error" role="alert">{{ error() }}</span>
       }
       <div>
-        <button zBtn="secondary" type="submit" [loading]="busy()">App von {{ platform().displayName }} speichern</button>
+        <button zBtn="secondary" type="submit" [loading]="busy()">
+          App von {{ platform().displayName }} speichern
+        </button>
       </div>
     </form>
   `,

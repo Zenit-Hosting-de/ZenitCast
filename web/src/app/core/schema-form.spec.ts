@@ -5,11 +5,31 @@ const STATUS: JsonSchema = {
   type: 'object',
   required: ['url'],
   properties: {
-    url: { type: 'string', title: 'URL der Statusseite', pattern: '^https?://\\S+$', maxLength: 2048 },
-    minImpact: { type: 'string', title: 'Mindest-Schweregrad', enum: ['none', 'minor', 'major'], default: 'none' },
+    url: {
+      type: 'string',
+      title: 'URL der Statusseite',
+      pattern: '^https?://\\S+$',
+      maxLength: 2048,
+    },
+    minImpact: {
+      type: 'string',
+      title: 'Mindest-Schweregrad',
+      enum: ['none', 'minor', 'major'],
+      default: 'none',
+    },
     includeResolved: { type: 'boolean', title: 'Behobene Störungen melden', default: true },
-    initialItems: { type: 'integer', title: 'Einträge beim ersten Abruf', minimum: 0, maximum: 100, default: 3 },
-    repository: { type: 'string', title: 'GitHub-Repository', pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' },
+    initialItems: {
+      type: 'integer',
+      title: 'Einträge beim ersten Abruf',
+      minimum: 0,
+      maximum: 100,
+      default: 3,
+    },
+    repository: {
+      type: 'string',
+      title: 'GitHub-Repository',
+      pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$',
+    },
     nested: { type: 'object', title: 'wird ausgelassen' },
   },
 };
@@ -30,7 +50,15 @@ describe('schema-form', () => {
 
   it('reads titled options from oneOf/const', () => {
     const [f] = schemaFields({
-      properties: { mode: { type: 'string', oneOf: [{ const: 'feed', title: 'Feed' }, { const: 'github', title: 'GitHub' }] } },
+      properties: {
+        mode: {
+          type: 'string',
+          oneOf: [
+            { const: 'feed', title: 'Feed' },
+            { const: 'github', title: 'GitHub' },
+          ],
+        },
+      },
     });
     expect(f.kind).toBe('enum');
     expect(f.options).toEqual([
@@ -55,7 +83,12 @@ describe('schema-form', () => {
     const values = schemaValues(fields, {});
     expect(schemaErrors(fields, values)).toEqual({ url: 'Fülle „URL der Statusseite“ aus.' });
     expect(
-      schemaErrors(fields, { ...values, url: 'ftp://x', initialItems: '101', repository: 'kein repo' }),
+      schemaErrors(fields, {
+        ...values,
+        url: 'ftp://x',
+        initialItems: '101',
+        repository: 'kein repo',
+      }),
     ).toEqual({
       url: 'Gib eine Adresse mit http:// oder https:// ein.',
       initialItems: 'Höchstens 100.',
@@ -68,7 +101,11 @@ describe('schema-form', () => {
 
   it('builds the config: drops empty values, converts numbers, keeps unknown keys', () => {
     const fields = schemaFields(STATUS);
-    const values = { ...schemaValues(fields, {}), url: ' https://status.example.com ', initialItems: '7' };
+    const values = {
+      ...schemaValues(fields, {}),
+      url: ' https://status.example.com ',
+      initialItems: '7',
+    };
     expect(schemaConfig(fields, values, { extra: 1 })).toEqual({
       extra: 1,
       url: 'https://status.example.com',
@@ -76,9 +113,13 @@ describe('schema-form', () => {
       initialItems: 7,
     });
     // A boolean that differs from its default, or was stored before, is written.
-    expect(schemaConfig(fields, { ...values, includeResolved: false })['includeResolved']).toBe(false);
+    expect(schemaConfig(fields, { ...values, includeResolved: false })['includeResolved']).toBe(
+      false,
+    );
     expect(schemaConfig(fields, values, { includeResolved: true })['includeResolved']).toBe(true);
     // Cleared fields are removed from the stored config.
-    expect(schemaConfig(fields, { ...values, initialItems: '' }, { initialItems: 3 })).not.toHaveProperty('initialItems');
+    expect(
+      schemaConfig(fields, { ...values, initialItems: '' }, { initialItems: 3 }),
+    ).not.toHaveProperty('initialItems');
   });
 });

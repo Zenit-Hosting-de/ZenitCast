@@ -46,9 +46,13 @@ interface AcceptData {
     <z-dialog [title]="'Idee annehmen: ' + data.idea.title">
       <div class="app-form">
         @if (error()) {
-          <z-alert role="alert" status="danger" title="Nicht angenommen" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht angenommen" icon="error">{{
+            error()
+          }}</z-alert>
         }
-        <p class="app-text z-muted">Für jede Plattform entsteht ein Entwurf, den du danach in der Freigabe prüfst.</p>
+        <p class="app-text z-muted">
+          Für jede Plattform entsteht ein Entwurf, den du danach in der Freigabe prüfst.
+        </p>
         <app-platform-picker [platforms]="data.platforms" [(value)]="selected" />
         <div class="app-row">
           <z-toggle [(checked)]="variants" ariaLabel="Varianten erzeugen" />
@@ -57,7 +61,13 @@ interface AcceptData {
       </div>
       <ng-container zDialogActions>
         <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
-        <button zBtn="primary" type="button" [disabled]="selected().length === 0" [loading]="busy()" (click)="accept()">
+        <button
+          zBtn="primary"
+          type="button"
+          [disabled]="selected().length === 0"
+          [loading]="busy()"
+          (click)="accept()"
+        >
           Entwürfe erzeugen
         </button>
       </ng-container>
@@ -77,7 +87,9 @@ export class AcceptIdeaDialog {
     this.busy.set(true);
     this.error.set('');
     try {
-      this.ref.close(await this.api.acceptIdea(this.data.idea.id, this.selected(), this.variants()));
+      this.ref.close(
+        await this.api.acceptIdea(this.data.idea.id, this.selected(), this.variants()),
+      );
     } catch (e) {
       this.error.set(errorMessage(e));
     } finally {
@@ -94,12 +106,24 @@ interface NewIdeaData {
 /** Manual idea. */
 @Component({
   selector: 'app-new-idea-dialog',
-  imports: [FormField, PlatformPicker, ZAlert, ZButton, ZCombobox, ZDialogActions, ZDialogLayout, ZField, ZInput],
+  imports: [
+    FormField,
+    PlatformPicker,
+    ZAlert,
+    ZButton,
+    ZCombobox,
+    ZDialogActions,
+    ZDialogLayout,
+    ZField,
+    ZInput,
+  ],
   template: `
     <z-dialog title="Eigene Idee">
       <div class="app-form">
         @if (error()) {
-          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{
+            error()
+          }}</z-alert>
         }
         <z-field label="Titel" for="idea-title" [error]="err(f.title())">
           <input zInput id="idea-title" [formField]="f.title" />
@@ -125,7 +149,9 @@ interface NewIdeaData {
       </div>
       <ng-container zDialogActions>
         <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">Idee speichern</button>
+        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">
+          Idee speichern
+        </button>
       </ng-container>
     </z-dialog>
   `,
@@ -228,14 +254,20 @@ export class NewIdeaDialog {
                     <td>{{ campaignName(idea.campaignId) }}</td>
                     <td>{{ idea.origin === 'LLM' ? 'LLM' : 'Manuell' }}</td>
                     <td>
-                      <z-badge [status]="statusLabel(idea.status).badge" dot>{{ statusLabel(idea.status).label }}</z-badge>
+                      <z-badge [status]="statusLabel(idea.status).badge" dot>{{
+                        statusLabel(idea.status).label
+                      }}</z-badge>
                     </td>
                     <td class="z-mono">{{ date(idea.createdAt) }}</td>
                     <td>
                       <div class="app-actions">
                         @if (canEdit() && idea.status === 'NEW') {
-                          <button zBtn="secondary" size="sm" type="button" (click)="accept(idea)">Annehmen</button>
-                          <button zBtn="ghost" size="sm" type="button" (click)="discard(idea)">Verwerfen</button>
+                          <button zBtn="secondary" size="sm" type="button" (click)="accept(idea)">
+                            Annehmen
+                          </button>
+                          <button zBtn="ghost" size="sm" type="button" (click)="discard(idea)">
+                            Verwerfen
+                          </button>
                         }
                         @if (idea.status === 'ACCEPTED') {
                           <a zBtn="ghost" size="sm" routerLink="/review">Zur Freigabe</a>
@@ -271,8 +303,12 @@ export class IdeasPage {
     params: () => this.status() as IdeaStatus,
     loader: ({ params, abortSignal }) => this.api.ideas(params, 100, abortSignal),
   });
-  private readonly campaigns = resource({ loader: ({ abortSignal }) => this.api.campaigns(abortSignal) });
-  private readonly platforms = resource({ loader: ({ abortSignal }) => this.api.platforms(abortSignal) });
+  private readonly campaigns = resource({
+    loader: ({ abortSignal }) => this.api.campaigns(abortSignal),
+  });
+  private readonly platforms = resource({
+    loader: ({ abortSignal }) => this.api.platforms(abortSignal),
+  });
 
   protected readonly date = formatDateTime;
   protected statusLabel(s: string) {

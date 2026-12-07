@@ -77,12 +77,7 @@ export interface AuditEntry {
 }
 
 export type AdapterHealth =
-  | 'NOT_INSTALLED'
-  | 'NOT_LOGGED_IN'
-  | 'UP'
-  | 'PAUSED'
-  | 'UNREACHABLE'
-  | 'DISABLED';
+  'NOT_INSTALLED' | 'NOT_LOGGED_IN' | 'UP' | 'PAUSED' | 'UNREACHABLE' | 'DISABLED';
 
 export interface AdapterState {
   adapter: string;
@@ -154,9 +149,7 @@ export interface LLMJob {
 }
 
 /** Message on the WebSocket of a CLI session. */
-export type SessionMessage =
-  | { type: 'output'; text: string }
-  | { type: 'exit'; code: number };
+export type SessionMessage = { type: 'output'; text: string } | { type: 'exit'; code: number };
 
 export interface Source {
   id: string;

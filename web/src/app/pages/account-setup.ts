@@ -82,7 +82,8 @@ const SETUPS: Record<string, PlatformSetup> = {
     settings: [],
   },
   reddit: {
-    intro: 'Du brauchst eine eigene App vom Typ „web app“. Reddit verlangt einen eindeutigen User-Agent.',
+    intro:
+      'Du brauchst eine eigene App vom Typ „web app“. Reddit verlangt einen eindeutigen User-Agent.',
     guide: 'Reddit',
     needsClient: true,
     settings: [
@@ -145,7 +146,12 @@ const SETUPS: Record<string, PlatformSetup> = {
 };
 
 const GENERIC: Record<PlatformAuth, PlatformSetup> = {
-  webhook: { intro: 'Füge die Webhook-Adresse des Zielkanals ein.', guide: '', needsClient: false, settings: [] },
+  webhook: {
+    intro: 'Füge die Webhook-Adresse des Zielkanals ein.',
+    guide: '',
+    needsClient: false,
+    settings: [],
+  },
   oauth: {
     intro: 'Du meldest dich beim Anbieter an und erlaubst ZenitCast den Zugriff.',
     guide: '',

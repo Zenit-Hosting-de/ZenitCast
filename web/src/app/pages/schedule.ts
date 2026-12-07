@@ -52,11 +52,17 @@ interface SlotDialogData {
     <z-dialog title="Zeitslot anlegen">
       <div class="app-form">
         @if (error()) {
-          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{
+            error()
+          }}</z-alert>
         }
         <z-field label="Plattform" for="slot-platform">
           <z-select>
-            <select id="slot-platform" [value]="platform()" (change)="platform.set($any($event.target).value)">
+            <select
+              id="slot-platform"
+              [value]="platform()"
+              (change)="platform.set($any($event.target).value)"
+            >
               @for (p of data.platforms; track p.id) {
                 <option [value]="p.id">{{ p.displayName }}</option>
               }
@@ -65,7 +71,11 @@ interface SlotDialogData {
         </z-field>
         <z-field label="Wochentag" for="slot-day">
           <z-select>
-            <select id="slot-day" [value]="weekday()" (change)="weekday.set($any($event.target).value)">
+            <select
+              id="slot-day"
+              [value]="weekday()"
+              (change)="weekday.set($any($event.target).value)"
+            >
               @for (d of weekdays; track $index) {
                 <option [value]="'' + $index">{{ d }}</option>
               }
@@ -73,15 +83,30 @@ interface SlotDialogData {
           </z-select>
         </z-field>
         <z-field label="Uhrzeit" for="slot-time">
-          <input zInput mono id="slot-time" type="time" [value]="time()" (input)="time.set($any($event.target).value)" />
+          <input
+            zInput
+            mono
+            id="slot-time"
+            type="time"
+            [value]="time()"
+            (input)="time.set($any($event.target).value)"
+          />
         </z-field>
         <z-field label="Zeitzone" for="slot-tz" hint="IANA-Name, zum Beispiel Europe/Berlin.">
-          <input zInput mono id="slot-tz" [value]="timezone()" (input)="timezone.set($any($event.target).value)" />
+          <input
+            zInput
+            mono
+            id="slot-tz"
+            [value]="timezone()"
+            (input)="timezone.set($any($event.target).value)"
+          />
         </z-field>
       </div>
       <ng-container zDialogActions>
         <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">Zeitslot anlegen</button>
+        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">
+          Zeitslot anlegen
+        </button>
       </ng-container>
     </z-dialog>
   `,
@@ -144,17 +169,38 @@ export class SlotDialog {
     ZToggle,
   ],
   template: `
-    <z-page-header title="Termine" sub="Geplante und veröffentlichte Posts im gewählten Zeitraum." />
+    <z-page-header
+      title="Termine"
+      sub="Geplante und veröffentlichte Posts im gewählten Zeitraum."
+    />
     <div class="app-row">
       <z-field label="Von" for="sched-from">
-        <input zInput mono id="sched-from" type="datetime-local" [value]="from()" (change)="from.set($any($event.target).value)" />
+        <input
+          zInput
+          mono
+          id="sched-from"
+          type="datetime-local"
+          [value]="from()"
+          (change)="from.set($any($event.target).value)"
+        />
       </z-field>
       <z-field label="Bis" for="sched-to">
-        <input zInput mono id="sched-to" type="datetime-local" [value]="to()" (change)="to.set($any($event.target).value)" />
+        <input
+          zInput
+          mono
+          id="sched-to"
+          type="datetime-local"
+          [value]="to()"
+          (change)="to.set($any($event.target).value)"
+        />
       </z-field>
       <z-field label="Plattform" for="sched-platform">
         <z-select>
-          <select id="sched-platform" [value]="platform()" (change)="platform.set($any($event.target).value)">
+          <select
+            id="sched-platform"
+            [value]="platform()"
+            (change)="platform.set($any($event.target).value)"
+          >
             <option value="">Alle Plattformen</option>
             @for (p of platforms.value() ?? []; track p.id) {
               <option [value]="p.id">{{ p.displayName }}</option>
@@ -197,13 +243,19 @@ export class SlotDialog {
                       }
                     </td>
                     <td>{{ platformLabel(e.draft.platform) }}</td>
-                    <td><a [routerLink]="['/review', e.draftId]">{{ excerpt(e.draft.text) }}</a></td>
                     <td>
-                      <z-badge [status]="scheduleStatus(e.status).badge" dot>{{ scheduleStatus(e.status).label }}</z-badge>
+                      <a [routerLink]="['/review', e.draftId]">{{ excerpt(e.draft.text) }}</a>
+                    </td>
+                    <td>
+                      <z-badge [status]="scheduleStatus(e.status).badge" dot>{{
+                        scheduleStatus(e.status).label
+                      }}</z-badge>
                     </td>
                     <td>
                       @if (e.publication; as p) {
-                        <z-badge [status]="publicationStatus(p.status).badge">{{ publicationStatus(p.status).label }}</z-badge>
+                        <z-badge [status]="publicationStatus(p.status).badge">{{
+                          publicationStatus(p.status).label
+                        }}</z-badge>
                         @if (p.externalUrl) {
                           <a [href]="p.externalUrl" target="_blank" rel="noopener">Ansehen</a>
                         }
@@ -218,11 +270,17 @@ export class SlotDialog {
                       @if (canReview()) {
                         <div class="app-actions">
                           @if (e.status === 'PLANNED') {
-                            <button zBtn="ghost" size="sm" type="button" (click)="move(e)">Verschieben</button>
-                            <button zBtn="ghost" size="sm" type="button" (click)="cancel(e)">Absagen</button>
+                            <button zBtn="ghost" size="sm" type="button" (click)="move(e)">
+                              Verschieben
+                            </button>
+                            <button zBtn="ghost" size="sm" type="button" (click)="cancel(e)">
+                              Absagen
+                            </button>
                           }
                           @if (e.status === 'FAILED') {
-                            <button zBtn="secondary" size="sm" type="button" (click)="retry(e)">Erneut versuchen</button>
+                            <button zBtn="secondary" size="sm" type="button" (click)="retry(e)">
+                              Erneut versuchen
+                            </button>
                           }
                         </div>
                       }
@@ -238,7 +296,9 @@ export class SlotDialog {
 
     <z-panel title="Zeitslots" headingLevel="2" flush>
       @if (isAdmin()) {
-        <button zPanelActions zBtn="secondary" size="sm" type="button" (click)="addSlot()">Zeitslot anlegen</button>
+        <button zPanelActions zBtn="secondary" size="sm" type="button" (click)="addSlot()">
+          Zeitslot anlegen
+        </button>
       }
       @if (slots.error()) {
         <app-load-error [error]="slots.error()" (retry)="slots.reload()" />
@@ -277,7 +337,9 @@ export class SlotDialog {
                   <td>
                     @if (isAdmin()) {
                       <div class="app-actions">
-                        <button zBtn="ghost" size="sm" type="button" (click)="deleteSlot(s)">Löschen</button>
+                        <button zBtn="ghost" size="sm" type="button" (click)="deleteSlot(s)">
+                          Löschen
+                        </button>
                       </div>
                     }
                   </td>
@@ -303,7 +365,9 @@ export class SchedulePage {
   protected readonly canReview = computed(() => this.session.hasRole('REVIEWER'));
   protected readonly isAdmin = this.session.isAdmin;
 
-  protected readonly platforms = resource({ loader: ({ abortSignal }) => this.api.platforms(abortSignal) });
+  protected readonly platforms = resource({
+    loader: ({ abortSignal }) => this.api.platforms(abortSignal),
+  });
   protected readonly slots = resource({ loader: ({ abortSignal }) => this.api.slots(abortSignal) });
   protected readonly entries = resource({
     params: () => ({
@@ -393,7 +457,9 @@ export class SchedulePage {
 
   protected addSlot(): void {
     this.dialog
-      .open<TimeSlot, SlotDialogData, SlotDialog>(SlotDialog, { data: { platforms: this.platforms.value() ?? [] } })
+      .open<TimeSlot, SlotDialogData, SlotDialog>(SlotDialog, {
+        data: { platforms: this.platforms.value() ?? [] },
+      })
       .closed.subscribe((slot) => {
         if (slot) {
           this.toast.success('Zeitslot angelegt');

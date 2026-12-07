@@ -67,7 +67,9 @@ export class LoginPage {
         const { username, password } = this.model();
         await this.session.login(username, password);
         const target = this.returnUrl();
-        await this.router.navigateByUrl(target && target.startsWith('/') && !target.startsWith('//') ? target : '/');
+        await this.router.navigateByUrl(
+          target && target.startsWith('/') && !target.startsWith('//') ? target : '/',
+        );
       } catch (err) {
         this.error.set(
           err instanceof ApiError && err.status === 401

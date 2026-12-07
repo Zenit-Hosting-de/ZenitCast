@@ -73,12 +73,25 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
 /** Create or edit a source. The config fields come from the JSON schema of the type. Closes with the saved source. */
 @Component({
   selector: 'app-source-dialog',
-  imports: [FormField, ZAlert, ZButton, ZCheckbox, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect, ZToggle],
+  imports: [
+    FormField,
+    ZAlert,
+    ZButton,
+    ZCheckbox,
+    ZDialogActions,
+    ZDialogLayout,
+    ZField,
+    ZInput,
+    ZSelect,
+    ZToggle,
+  ],
   template: `
     <z-dialog [title]="data.source ? 'Quelle bearbeiten' : 'Quelle anlegen'">
       <div class="app-form">
         @if (error()) {
-          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{
+            error()
+          }}</z-alert>
         }
         <z-field label="Name" for="src-name" [error]="err(f.name())">
           <input zInput id="src-name" [formField]="f.name" />
@@ -86,12 +99,23 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
         <z-field
           label="Typ"
           for="src-type"
-          [hint]="data.source ? 'Den Typ einer bestehenden Quelle kannst du nicht ändern.' : typeDescription()"
+          [hint]="
+            data.source
+              ? 'Den Typ einer bestehenden Quelle kannst du nicht ändern.'
+              : typeDescription()
+          "
         >
           <z-select>
-            <select id="src-type" [disabled]="!!data.source" [value]="type()" (change)="setType($any($event.target).value)">
+            <select
+              id="src-type"
+              [disabled]="!!data.source"
+              [value]="type()"
+              (change)="setType($any($event.target).value)"
+            >
               @for (t of types; track t.type) {
-                <option [value]="t.type" [selected]="t.type === type()">{{ t.schema?.title || t.type }}</option>
+                <option [value]="t.type" [selected]="t.type === type()">
+                  {{ t.schema?.title || t.type }}
+                </option>
               }
             </select>
           </z-select>
@@ -110,7 +134,9 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
                 {{ c.label }}
               </z-checkbox>
               @if (c.description) {
-                <p class="app-text z-muted" [id]="'src-cfg-' + c.key + '-hint'">{{ c.description }}</p>
+                <p class="app-text z-muted" [id]="'src-cfg-' + c.key + '-hint'">
+                  {{ c.description }}
+                </p>
               }
             </div>
           } @else {
@@ -122,12 +148,18 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
             >
               @if (c.kind === 'enum') {
                 <z-select>
-                  <select [id]="'src-cfg-' + c.key" [value]="config()[c.key]" (change)="setValue(c.key, $any($event.target).value)">
+                  <select
+                    [id]="'src-cfg-' + c.key"
+                    [value]="config()[c.key]"
+                    (change)="setValue(c.key, $any($event.target).value)"
+                  >
                     @if (!c.required && c.default === undefined) {
                       <option value="" [selected]="config()[c.key] === ''">Standard</option>
                     }
                     @for (o of c.options; track o.value) {
-                      <option [value]="o.value" [selected]="o.value === config()[c.key]">{{ o.label }}</option>
+                      <option [value]="o.value" [selected]="o.value === config()[c.key]">
+                        {{ o.label }}
+                      </option>
                     }
                   </select>
                 </z-select>
@@ -196,17 +228,24 @@ export class SourceDialog {
   protected readonly types: SourceType[] = withFallbacks(this.data.types, this.data.source?.type);
 
   protected readonly type = signal(this.data.source?.type ?? this.types[0]?.type ?? 'rss');
-  protected readonly schema = computed(() => this.types.find((t) => t.type === this.type())?.schema);
+  protected readonly schema = computed(
+    () => this.types.find((t) => t.type === this.type())?.schema,
+  );
   protected readonly typeDescription = computed(() => this.schema()?.description ?? '');
   protected readonly fields = computed(() => schemaFields(this.schema()));
   protected readonly config = linkedSignal<SchemaValues>(() =>
-    schemaValues(this.fields(), this.type() === this.data.source?.type ? this.data.source.config : {}),
+    schemaValues(
+      this.fields(),
+      this.type() === this.data.source?.type ? this.data.source.config : {},
+    ),
   );
   protected readonly configErrors = signal<Record<string, string>>({});
 
   protected readonly model = signal({
     name: this.data.source?.name ?? '',
-    minutes: this.data.source ? Math.max(1, Math.round(this.data.source.pollInterval / MINUTE_NS)) : 30,
+    minutes: this.data.source
+      ? Math.max(1, Math.round(this.data.source.pollInterval / MINUTE_NS))
+      : 30,
     platforms: (this.data.source?.targetPlatforms ?? []).join(', '),
     campaignId: this.data.source?.defaultCampaignId ?? '',
     enabled: this.data.source?.enabled ?? true,
@@ -238,7 +277,9 @@ export class SourceDialog {
 
   protected hint(c: SchemaField): string {
     const range =
-      c.minimum !== undefined && c.maximum !== undefined ? `Erlaubt: ${c.minimum} bis ${c.maximum}.` : '';
+      c.minimum !== undefined && c.maximum !== undefined
+        ? `Erlaubt: ${c.minimum} bis ${c.maximum}.`
+        : '';
     return [c.description, range].filter(Boolean).join(' ');
   }
 
@@ -287,7 +328,17 @@ export class SourceDialog {
 /** The server's types, or the fallbacks; rss without schema gets the built-in fields. */
 function withFallbacks(types: SourceType[] | null, current?: string): SourceType[] {
   const list = (types?.length ? types : FALLBACK_TYPES).map((t) =>
-    t.type === 'rss' && !t.schema?.properties ? { ...t, schema: { ...FALLBACK_RSS, ...t.schema, properties: FALLBACK_RSS.properties, required: ['url'] } } : t,
+    t.type === 'rss' && !t.schema?.properties
+      ? {
+          ...t,
+          schema: {
+            ...FALLBACK_RSS,
+            ...t.schema,
+            properties: FALLBACK_RSS.properties,
+            required: ['url'],
+          },
+        }
+      : t,
   );
   if (current && !list.some((t) => t.type === current)) {
     list.push({ type: current });
@@ -316,7 +367,10 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
     Z_MENU,
   ],
   template: `
-    <z-page-header title="Quellen" sub="Feeds, Releases, Statusseiten und Angebote, aus denen Ideen entstehen.">
+    <z-page-header
+      title="Quellen"
+      sub="Feeds, Releases, Statusseiten und Angebote, aus denen Ideen entstehen."
+    >
       @if (session.isAdmin()) {
         <button zBtn="primary" type="button" (click)="edit(null)">Quelle anlegen</button>
       }
@@ -331,7 +385,9 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
           <z-empty-state title="Noch keine Quelle">
             Lege einen Feed, eine Statusseite oder eine andere Quelle an, damit Ideen entstehen.
             @if (session.isAdmin()) {
-              <button zEmptyAction zBtn="secondary" type="button" (click)="edit(null)">Quelle anlegen</button>
+              <button zEmptyAction zBtn="secondary" type="button" (click)="edit(null)">
+                Quelle anlegen
+              </button>
             }
           </z-empty-state>
         } @else {
@@ -351,7 +407,9 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                 @for (s of sources.value(); track s.id) {
                   <tr>
                     <td>
-                      <button zBtn="ghost" size="sm" type="button" (click)="selected.set(s)">{{ s.name }}</button>
+                      <button zBtn="ghost" size="sm" type="button" (click)="selected.set(s)">
+                        {{ s.name }}
+                      </button>
                     </td>
                     <td>{{ typeLabel(s.type) }}</td>
                     <td>
@@ -394,9 +452,13 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                           </button>
                           <ng-template #more>
                             <z-menu>
-                              <button zMenuItem icon="edit" (triggered)="edit(s)">Quelle bearbeiten</button>
+                              <button zMenuItem icon="edit" (triggered)="edit(s)">
+                                Quelle bearbeiten
+                              </button>
                               <z-menu-separator />
-                              <button zMenuItem icon="delete" danger (triggered)="remove(s)">Quelle löschen</button>
+                              <button zMenuItem icon="delete" danger (triggered)="remove(s)">
+                                Quelle löschen
+                              </button>
                             </z-menu>
                           </ng-template>
                         }
@@ -412,16 +474,22 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
 
       @if (selected(); as s) {
         <z-panel [title]="'Letzte Einträge: ' + s.name" headingLevel="2" flush>
-          <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="selected.set(null)">Schließen</button>
+          <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="selected.set(null)">
+            Schließen
+          </button>
           @if (s.lastError) {
-            <p class="app-text z-muted">Letzter Fehler: <span class="z-mono">{{ s.lastError }}</span></p>
+            <p class="app-text z-muted">
+              Letzter Fehler: <span class="z-mono">{{ s.lastError }}</span>
+            </p>
           }
           @if (items.error()) {
             <app-load-error [error]="items.error()" (retry)="items.reload()" />
           } @else if (items.isLoading()) {
             <app-loading label="Einträge werden geladen" />
           } @else if ((items.value() ?? []).length === 0) {
-            <z-empty-state title="Keine Einträge">Rufe die Quelle ab, um Einträge zu laden.</z-empty-state>
+            <z-empty-state title="Keine Einträge"
+              >Rufe die Quelle ab, um Einträge zu laden.</z-empty-state
+            >
           } @else {
             <z-table-container ariaLabel="Einträge der Quelle">
               <table zTable>
@@ -462,9 +530,15 @@ export class SourcesPage {
   protected readonly selected = signal<Source | null>(null);
   protected readonly polling = signal<string | null>(null);
 
-  protected readonly sources = resource({ loader: ({ abortSignal }) => this.api.sources(abortSignal) });
-  private readonly campaigns = resource({ loader: ({ abortSignal }) => this.api.campaigns(abortSignal) });
-  private readonly types = resource({ loader: ({ abortSignal }) => this.api.sourceTypes(abortSignal) });
+  protected readonly sources = resource({
+    loader: ({ abortSignal }) => this.api.sources(abortSignal),
+  });
+  private readonly campaigns = resource({
+    loader: ({ abortSignal }) => this.api.campaigns(abortSignal),
+  });
+  private readonly types = resource({
+    loader: ({ abortSignal }) => this.api.sourceTypes(abortSignal),
+  });
   protected readonly items = resource({
     params: () => this.selected()?.id,
     loader: ({ params, abortSignal }) => this.api.sourceItems(params, 20, abortSignal),
@@ -484,7 +558,11 @@ export class SourcesPage {
   protected edit(source: Source | null): void {
     this.dialog
       .open<Source, SourceDialogData, SourceDialog>(SourceDialog, {
-        data: { source, campaigns: this.campaigns.value() ?? [], types: this.types.hasValue() ? this.types.value() : null },
+        data: {
+          source,
+          campaigns: this.campaigns.value() ?? [],
+          types: this.types.hasValue() ? this.types.value() : null,
+        },
       })
       .closed.subscribe((saved) => {
         if (saved) {

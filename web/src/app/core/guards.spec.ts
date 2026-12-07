@@ -1,5 +1,11 @@
 import { TestBed } from '@angular/core/testing';
-import { ActivatedRouteSnapshot, Router, RouterStateSnapshot, UrlTree, provideRouter } from '@angular/router';
+import {
+  ActivatedRouteSnapshot,
+  Router,
+  RouterStateSnapshot,
+  UrlTree,
+  provideRouter,
+} from '@angular/router';
 import { ApiClient, FETCH } from './api-client';
 import { authGuard, guestGuard, roleGuard, setupGuard, setupPageGuard } from './guards';
 import { User } from './models';
@@ -20,7 +26,11 @@ function setup(routes: Record<string, Responder>) {
   TestBed.configureTestingModule({
     providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
   });
-  return { router: TestBed.inject(Router), session: TestBed.inject(Session), requests: fake.requests };
+  return {
+    router: TestBed.inject(Router),
+    session: TestBed.inject(Session),
+    requests: fake.requests,
+  };
 }
 
 function run(guard: typeof setupGuard, url = '/') {
@@ -29,17 +39,22 @@ function run(guard: typeof setupGuard, url = '/') {
   ) as Promise<boolean | UrlTree>;
 }
 
-const unauthorized = () => jsonResponse({ error: { code: 'unauthorized', message: 'Nicht angemeldet' } }, 401);
+const unauthorized = () =>
+  jsonResponse({ error: { code: 'unauthorized', message: 'Nicht angemeldet' } }, 401);
 
 describe('setupGuard', () => {
   it('redirects to /setup while setup is required', async () => {
-    const { router } = setup({ 'GET /api/setup/status': () => jsonResponse({ setupRequired: true }) });
+    const { router } = setup({
+      'GET /api/setup/status': () => jsonResponse({ setupRequired: true }),
+    });
     const result = await run(setupGuard);
     expect(router.serializeUrl(result as UrlTree)).toBe('/setup');
   });
 
   it('lets the navigation pass when setup is done, and caches the answer', async () => {
-    const { requests } = setup({ 'GET /api/setup/status': () => jsonResponse({ setupRequired: false }) });
+    const { requests } = setup({
+      'GET /api/setup/status': () => jsonResponse({ setupRequired: false }),
+    });
     expect(await run(setupGuard)).toBe(true);
     expect(await run(setupGuard)).toBe(true);
     expect(requests.length).toBe(1);
@@ -58,14 +73,18 @@ describe('setupPageGuard', () => {
   });
 
   it('sends to /login once setup is done', async () => {
-    const { router } = setup({ 'GET /api/setup/status': () => jsonResponse({ setupRequired: false }) });
+    const { router } = setup({
+      'GET /api/setup/status': () => jsonResponse({ setupRequired: false }),
+    });
     expect(router.serializeUrl((await run(setupPageGuard)) as UrlTree)).toBe('/login');
   });
 });
 
 describe('authGuard', () => {
   it('allows logged-in users and stores the CSRF token', async () => {
-    const { session } = setup({ 'GET /api/auth/me': () => jsonResponse({ user: admin, csrfToken: 'csrf-1' }) });
+    const { session } = setup({
+      'GET /api/auth/me': () => jsonResponse({ user: admin, csrfToken: 'csrf-1' }),
+    });
     expect(await run(authGuard)).toBe(true);
     expect(session.user()).toEqual(admin);
     expect(TestBed.inject(ApiClient).csrfToken()).toBe('csrf-1');
@@ -81,7 +100,9 @@ describe('authGuard', () => {
 
 describe('guestGuard', () => {
   it('sends logged-in users to the overview', async () => {
-    const { router } = setup({ 'GET /api/auth/me': () => jsonResponse({ user: admin, csrfToken: 'c' }) });
+    const { router } = setup({
+      'GET /api/auth/me': () => jsonResponse({ user: admin, csrfToken: 'c' }),
+    });
     expect(router.serializeUrl((await run(guestGuard)) as UrlTree)).toBe('/');
   });
 
@@ -95,13 +116,17 @@ describe('roleGuard', () => {
   it('lets admins pass every role check', () => {
     const { session } = setup({});
     session.user.set(admin);
-    expect(TestBed.runInInjectionContext(() => roleGuard('REVIEWER')({} as never, {} as never))).toBe(true);
+    expect(
+      TestBed.runInInjectionContext(() => roleGuard('REVIEWER')({} as never, {} as never)),
+    ).toBe(true);
   });
 
   it('redirects users without the role', () => {
     const { session, router } = setup({});
     session.user.set({ ...admin, role: 'EDITOR' });
-    const result = TestBed.runInInjectionContext(() => roleGuard('ADMIN')({} as never, {} as never)) as UrlTree;
+    const result = TestBed.runInInjectionContext(() =>
+      roleGuard('ADMIN')({} as never, {} as never),
+    ) as UrlTree;
     expect(router.serializeUrl(result)).toBe('/');
   });
 });
@@ -125,7 +150,12 @@ describe('Session', () => {
       'POST /api/setup': () => new Response(null, { status: 204 }),
       'GET /api/auth/me': () => jsonResponse({ user: admin, csrfToken: 'c3' }),
     });
-    const user = await session.completeSetup({ setupKey: 'k', username: 'admin', displayName: 'Admin', password: 'x'.repeat(12) });
+    const user = await session.completeSetup({
+      setupKey: 'k',
+      username: 'admin',
+      displayName: 'Admin',
+      password: 'x'.repeat(12),
+    });
     expect(user).toEqual(admin);
     expect(session.setupRequired()).toBe(false);
   });

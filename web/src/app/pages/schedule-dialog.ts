@@ -1,6 +1,16 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { Component, inject, signal } from '@angular/core';
-import { ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSegment, ZSegmentOption, ZSelect } from 'zenit-ui';
+import {
+  ZAlert,
+  ZButton,
+  ZDialogActions,
+  ZDialogLayout,
+  ZField,
+  ZInput,
+  ZSegment,
+  ZSegmentOption,
+  ZSelect,
+} from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
 import { formatDateTime, fromLocalInput } from '../core/format';
@@ -18,7 +28,9 @@ export interface ScheduleDialogData {
     <z-dialog title="Post einplanen">
       <div class="app-form">
         @if (error()) {
-          <z-alert role="alert" status="danger" title="Nicht eingeplant" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht eingeplant" icon="error">{{
+            error()
+          }}</z-alert>
         }
         <z-segment [options]="modes" [(value)]="mode" ariaLabel="Zeitpunkt" />
         @if (mode() === 'slot') {
@@ -26,14 +38,19 @@ export interface ScheduleDialogData {
             @if (nextSlot()) {
               Nächster freier Zeitslot: <span class="z-mono">{{ nextSlot() }}</span>
             } @else if (noSlot()) {
-              Für diese Plattform gibt es keinen freien Zeitslot. Lege unter „Termine“ einen an oder wähle einen festen
-              Zeitpunkt.
+              Für diese Plattform gibt es keinen freien Zeitslot. Lege unter „Termine“ einen an oder
+              wähle einen festen Zeitpunkt.
             } @else {
               Der Post kommt in den nächsten freien Zeitslot der Plattform.
             }
           </p>
         } @else {
-          <z-field label="Zeitpunkt" for="sched-at" hint="Format 18.09.2026, 15:55, in deiner Zeitzone." [error]="atError()">
+          <z-field
+            label="Zeitpunkt"
+            for="sched-at"
+            hint="Format 18.09.2026, 15:55, in deiner Zeitzone."
+            [error]="atError()"
+          >
             <input
               zInput
               mono
@@ -47,7 +64,11 @@ export interface ScheduleDialogData {
         }
         <z-field label="Wiederholung" for="sched-rrule">
           <z-select>
-            <select id="sched-rrule" [value]="rrule()" (change)="rrule.set($any($event.target).value)">
+            <select
+              id="sched-rrule"
+              [value]="rrule()"
+              (change)="rrule.set($any($event.target).value)"
+            >
               <option value="">Keine</option>
               <option value="FREQ=DAILY">Täglich</option>
               <option value="FREQ=WEEKLY">Wöchentlich</option>

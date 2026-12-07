@@ -18,7 +18,14 @@ import {
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
-import { DRAFT_STATUS, formatDateTime, formatNumber, platformName, splitList, statusOf } from '../core/format';
+import {
+  DRAFT_STATUS,
+  formatDateTime,
+  formatNumber,
+  platformName,
+  splitList,
+  statusOf,
+} from '../core/format';
 import { DraftListItem, PlatformDraft, ScheduleEntry, Warning } from '../core/models';
 import { PostCount, countPost, linkLengthFor, renderPost } from '../core/post-text';
 import { Session } from '../core/session';
@@ -75,14 +82,27 @@ interface VariantView {
       <z-page-header [title]="d.idea.title || 'Entwurf'" [sub]="sub()">
         <a zBtn="ghost" routerLink="/review">Zur Liste</a>
         @if (canEdit() && (d.draft.status === 'DRAFT' || d.draft.status === 'REJECTED')) {
-          <button zBtn="secondary" type="button" [disabled]="dirty()" (click)="submit()">Zur Prüfung einreichen</button>
+          <button zBtn="secondary" type="button" [disabled]="dirty()" (click)="submit()">
+            Zur Prüfung einreichen
+          </button>
         }
         @if (canReview() && d.draft.status === 'IN_REVIEW') {
-          <button zBtn="secondary" type="button" [disabled]="dirty()" (click)="reject()">Ablehnen</button>
-          <button zBtn="primary" type="button" [disabled]="dirty() || overLimit()" (click)="approve()">Freigeben</button>
+          <button zBtn="secondary" type="button" [disabled]="dirty()" (click)="reject()">
+            Ablehnen
+          </button>
+          <button
+            zBtn="primary"
+            type="button"
+            [disabled]="dirty() || overLimit()"
+            (click)="approve()"
+          >
+            Freigeben
+          </button>
         }
         @if (canReview() && d.draft.status === 'APPROVED') {
-          <button zBtn="primary" type="button" [disabled]="dirty()" (click)="schedule()">Einplanen</button>
+          <button zBtn="primary" type="button" [disabled]="dirty()" (click)="schedule()">
+            Einplanen
+          </button>
         }
         @if (canReview() && d.draft.status === 'SCHEDULED') {
           <button zBtn="secondary" type="button" (click)="unschedule()">Planung aufheben</button>
@@ -107,19 +127,29 @@ interface VariantView {
 
       @if (overLimit() && canReview() && d.draft.status === 'IN_REVIEW') {
         <z-alert status="danger" title="Freigabe gesperrt" icon="error">
-          Der Text ist länger, als {{ platformLabel(d.draft.platform) }} erlaubt. Kürze ihn und speichere, dann kannst du ihn freigeben.
+          Der Text ist länger, als {{ platformLabel(d.draft.platform) }} erlaubt. Kürze ihn und
+          speichere, dann kannst du ihn freigeben.
         </z-alert>
       }
 
       @if (validation().length) {
-        <z-alert status="danger" title="Prüfung für {{ platformLabel(d.draft.platform) }}" icon="error">
+        <z-alert
+          status="danger"
+          title="Prüfung für {{ platformLabel(d.draft.platform) }}"
+          icon="error"
+        >
           <ul class="app-list">
             @for (w of validation(); track $index) {
-              <li>{{ w.message }} <span class="z-mono z-subtle">{{ w.code }}</span></li>
+              <li>
+                {{ w.message }} <span class="z-mono z-subtle">{{ w.code }}</span>
+              </li>
             }
           </ul>
           @if (dirty()) {
-            <p class="app-text">Die Prüfung bezieht sich auf die gespeicherte Fassung. Speichere, um sie zu aktualisieren.</p>
+            <p class="app-text">
+              Die Prüfung bezieht sich auf die gespeicherte Fassung. Speichere, um sie zu
+              aktualisieren.
+            </p>
           }
         </z-alert>
       }
@@ -128,7 +158,9 @@ interface VariantView {
         <z-alert status="warning" title="Hinweise zum Entwurf" icon="warning">
           <ul class="app-list">
             @for (w of warnings(); track $index) {
-              <li>{{ w.message }} <span class="z-mono z-subtle">{{ w.code }}</span></li>
+              <li>
+                {{ w.message }} <span class="z-mono z-subtle">{{ w.code }}</span>
+              </li>
             }
           </ul>
         </z-alert>
@@ -137,7 +169,12 @@ interface VariantView {
       <div class="app-columns">
         <z-panel title="Text" headingLevel="2">
           <div class="app-form">
-            <z-field label="Post-Text" for="draft-text" [hint]="counterHint()" [error]="counterError()">
+            <z-field
+              label="Post-Text"
+              for="draft-text"
+              [hint]="counterHint()"
+              [error]="counterError()"
+            >
               <textarea
                 zInput
                 id="draft-text"
@@ -180,10 +217,18 @@ interface VariantView {
             </z-field>
             @if (canEdit()) {
               <div class="z-cluster">
-                <button zBtn="primary" type="button" [disabled]="!dirty()" [loading]="saving()" (click)="save()">
+                <button
+                  zBtn="primary"
+                  type="button"
+                  [disabled]="!dirty()"
+                  [loading]="saving()"
+                  (click)="save()"
+                >
                   Speichern
                 </button>
-                <button zBtn="ghost" type="button" [disabled]="!dirty()" (click)="discard()">Verwerfen</button>
+                <button zBtn="ghost" type="button" [disabled]="!dirty()" (click)="discard()">
+                  Verwerfen
+                </button>
                 <button zBtn="ghost" type="button" (click)="regenerate()">Neu erzeugen</button>
               </div>
             }
@@ -255,7 +300,9 @@ interface VariantView {
 
       <z-panel title="Verlauf" headingLevel="2" flush>
         @if (d.events.length === 0) {
-          <z-empty-state title="Noch kein Verlauf">Einreichen, Freigeben und Ablehnen erscheinen hier.</z-empty-state>
+          <z-empty-state title="Noch kein Verlauf"
+            >Einreichen, Freigeben und Ablehnen erscheinen hier.</z-empty-state
+          >
         } @else {
           <z-table-container ariaLabel="Verlauf">
             <table zTable>
@@ -274,7 +321,9 @@ interface VariantView {
                     <td class="z-mono">{{ date(e.createdAt) }}</td>
                     <td>{{ e.actor }}</td>
                     <td class="z-mono">{{ e.action }}</td>
-                    <td>{{ statusLabel(e.fromStatus).label }} → {{ statusLabel(e.toStatus).label }}</td>
+                    <td>
+                      {{ statusLabel(e.fromStatus).label }} → {{ statusLabel(e.toStatus).label }}
+                    </td>
                     <td>{{ e.comment || '–' }}</td>
                   </tr>
                 }
@@ -306,7 +355,9 @@ export class ReviewEditorPage {
     loader: async ({ params, abortSignal }): Promise<DraftListItem[]> =>
       (await this.api.drafts({ limit: 500 }, abortSignal)).filter((d) => d.postId === params),
   });
-  private readonly platforms = resource({ loader: ({ abortSignal }) => this.api.platforms(abortSignal) });
+  private readonly platforms = resource({
+    loader: ({ abortSignal }) => this.api.platforms(abortSignal),
+  });
 
   protected readonly model = linkedSignal<EditorModel>(() => toModel(this.detail.value()?.draft));
   private readonly original = computed(() => toModel(this.detail.value()?.draft));
@@ -327,7 +378,9 @@ export class ReviewEditorPage {
     return `${platformName(d.draft.platform)} · ${statusOf(DRAFT_STATUS, d.draft.status).label} · Adapter ${d.draft.adapter || '–'}`;
   });
 
-  protected readonly hashtagList = computed(() => splitList(this.model().hashtags).map((t) => t.replace(/^#/, '')));
+  protected readonly hashtagList = computed(() =>
+    splitList(this.model().hashtags).map((t) => t.replace(/^#/, '')),
+  );
 
   private readonly capabilities = computed(() => {
     const platform = this.detail.value()?.draft.platform;
@@ -391,7 +444,9 @@ export class ReviewEditorPage {
   });
 
   /** Findings of the server for the saved version (GET /api/drafts/{id} "validation"). */
-  protected readonly validation = computed<Warning[]>(() => dedupe(this.detail.value()?.validation ?? []));
+  protected readonly validation = computed<Warning[]>(() =>
+    dedupe(this.detail.value()?.validation ?? []),
+  );
 
   /** Hints stored on the draft that the server validation does not repeat. */
   protected readonly warnings = computed<Warning[]>(() => {
@@ -407,7 +462,9 @@ export class ReviewEditorPage {
     if (!d) {
       return [];
     }
-    const all = [d.draft, ...d.variants.filter((v) => v.id !== d.draft.id)].sort((a, b) => a.variantNo - b.variantNo);
+    const all = [d.draft, ...d.variants.filter((v) => v.id !== d.draft.id)].sort(
+      (a, b) => a.variantNo - b.variantNo,
+    );
     return all.map((v) => {
       const current = v.id === d.draft.id;
       const content = current
@@ -564,7 +621,9 @@ export class ReviewEditorPage {
       return;
     }
     this.dialog
-      .open<ScheduleEntry[], ScheduleDialogData, ScheduleDialog>(ScheduleDialog, { data: { draft } })
+      .open<ScheduleEntry[], ScheduleDialogData, ScheduleDialog>(ScheduleDialog, {
+        data: { draft },
+      })
       .closed.subscribe((entries) => {
         if (entries?.length) {
           this.toast.success(`Eingeplant für ${formatDateTime(entries[0].plannedAt)}`);

@@ -1,4 +1,13 @@
-import { Component, OnInit, computed, inject, input, linkedSignal, resource, signal } from '@angular/core';
+import {
+  Component,
+  OnInit,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+  resource,
+  signal,
+} from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import {
   ZAlert,
@@ -50,7 +59,9 @@ import { OAuthClientForm } from './oauth-client-form';
       <z-alert role="alert" status="danger" title="Das Konto ist nicht verbunden" icon="error">
         {{ callbackError() }} Versuche es erneut oder prüfe die OAuth-App der Plattform.
         <div>
-          <button zBtn="ghost" size="sm" type="button" (click)="callbackError.set('')">Hinweis schließen</button>
+          <button zBtn="ghost" size="sm" type="button" (click)="callbackError.set('')">
+            Hinweis schließen
+          </button>
         </div>
       </z-alert>
     }
@@ -82,9 +93,13 @@ import { OAuthClientForm } from './oauth-client-form';
                     <td>{{ a.displayName }}</td>
                     <td>{{ platformLabel(a.platform) }}</td>
                     <td>
-                      <z-badge [status]="status(a.status).badge" dot>{{ status(a.status).label }}</z-badge>
+                      <z-badge [status]="status(a.status).badge" dot>{{
+                        status(a.status).label
+                      }}</z-badge>
                     </td>
-                    <td class="z-mono">{{ a.tokenExpiresAt ? date(a.tokenExpiresAt) : 'kein Ablauf' }}</td>
+                    <td class="z-mono">
+                      {{ a.tokenExpiresAt ? date(a.tokenExpiresAt) : 'kein Ablauf' }}
+                    </td>
                     <td>
                       @if (isAdmin()) {
                         <div class="app-actions">
@@ -127,19 +142,28 @@ import { OAuthClientForm } from './oauth-client-form';
           <form class="app-form" novalidate (submit)="$event.preventDefault(); connect()">
             <z-field label="Plattform" for="acc-platform">
               <z-select>
-                <select id="acc-platform" [value]="platform()" (change)="selectPlatform($any($event.target).value)">
+                <select
+                  id="acc-platform"
+                  [value]="platform()"
+                  (change)="selectPlatform($any($event.target).value)"
+                >
                   @for (p of platforms.value() ?? []; track p.id) {
-                    <option [value]="p.id" [selected]="p.id === platform()">{{ p.displayName }} ({{ authLabel(p) }})</option>
+                    <option [value]="p.id" [selected]="p.id === platform()">
+                      {{ p.displayName }} ({{ authLabel(p) }})
+                    </option>
                   }
                 </select>
               </z-select>
             </z-field>
             @if (selected(); as p) {
               <p class="app-text">{{ setup().intro }}</p>
-              <p class="app-text z-muted">Anleitung: <span class="z-mono">{{ guide() }}</span></p>
+              <p class="app-text z-muted">
+                Anleitung: <span class="z-mono">{{ guide() }}</span>
+              </p>
               @if (p.auth === 'oauth' && setup().needsClient && clientMissing()) {
                 <z-alert status="warning" title="OAuth-App fehlt" icon="warning">
-                  Hinterlege zuerst Client-ID und Client-Secret deiner {{ p.displayName }}-App unter „OAuth-Apps“.
+                  Hinterlege zuerst Client-ID und Client-Secret deiner {{ p.displayName }}-App unter
+                  „OAuth-Apps“.
                 </z-alert>
               }
               <z-field
@@ -151,10 +175,19 @@ import { OAuthClientForm } from './oauth-client-form';
                     : 'Leer lassen, um den Namen des Kontos zu übernehmen.'
                 "
               >
-                <input zInput id="acc-name" [value]="displayName()" (input)="displayName.set($any($event.target).value)" />
+                <input
+                  zInput
+                  id="acc-name"
+                  [value]="displayName()"
+                  (input)="displayName.set($any($event.target).value)"
+                />
               </z-field>
               @if (p.auth === 'webhook') {
-                <z-field label="Webhook-Adresse" for="acc-webhook" hint="Wird verschlüsselt gespeichert und nie wieder angezeigt.">
+                <z-field
+                  label="Webhook-Adresse"
+                  for="acc-webhook"
+                  hint="Wird verschlüsselt gespeichert und nie wieder angezeigt."
+                >
                   <input
                     zInput
                     mono
@@ -202,7 +235,9 @@ import { OAuthClientForm } from './oauth-client-form';
                         (change)="setSetting(s.key, $any($event.target).value)"
                       >
                         @for (o of s.options ?? []; track o.value) {
-                          <option [value]="o.value" [selected]="o.value === setting(s)">{{ o.label }}</option>
+                          <option [value]="o.value" [selected]="o.value === setting(s)">
+                            {{ o.label }}
+                          </option>
                         }
                       </select>
                     </z-select>
@@ -224,7 +259,11 @@ import { OAuthClientForm } from './oauth-client-form';
               }
               <div>
                 <button zBtn="primary" type="submit" [loading]="busy()">
-                  {{ p.auth === 'oauth' ? 'Weiter zur Anmeldung bei ' + p.displayName : 'Konto verbinden' }}
+                  {{
+                    p.auth === 'oauth'
+                      ? 'Weiter zur Anmeldung bei ' + p.displayName
+                      : 'Konto verbinden'
+                  }}
                 </button>
               </div>
             }
@@ -236,8 +275,8 @@ import { OAuthClientForm } from './oauth-client-form';
         <z-panel title="OAuth-Apps" headingLevel="2">
           <div class="app-content">
             <p class="app-text">
-              Für diese Plattformen registrierst du deine eigene App beim Anbieter und trägst hier Client-ID und Client-Secret
-              ein. ZenitCast bringt keine App mit.
+              Für diese Plattformen registrierst du deine eigene App beim Anbieter und trägst hier
+              Client-ID und Client-Secret ein. ZenitCast bringt keine App mit.
             </p>
             @if (clients.error()) {
               <app-load-error [error]="clients.error()" (retry)="clients.reload()" />
@@ -245,7 +284,11 @@ import { OAuthClientForm } from './oauth-client-form';
               <app-loading label="OAuth-Apps werden geladen" />
             } @else {
               @for (p of clientPlatforms(); track p.id) {
-                <app-oauth-client-form [platform]="p" [client]="clients.value()?.[p.id] ?? null" (saved)="clientSaved(p.id, $event)" />
+                <app-oauth-client-form
+                  [platform]="p"
+                  [client]="clients.value()?.[p.id] ?? null"
+                  (saved)="clientSaved(p.id, $event)"
+                />
               }
             }
           </div>
@@ -277,12 +320,18 @@ export class AccountsPage implements OnInit {
   protected readonly appPassword = signal('');
   protected readonly settings = signal<Record<string, string>>({});
 
-  protected readonly accounts = resource({ loader: ({ abortSignal }) => this.api.accounts(abortSignal) });
-  protected readonly platforms = resource({ loader: ({ abortSignal }) => this.api.platforms(abortSignal) });
+  protected readonly accounts = resource({
+    loader: ({ abortSignal }) => this.api.accounts(abortSignal),
+  });
+  protected readonly platforms = resource({
+    loader: ({ abortSignal }) => this.api.platforms(abortSignal),
+  });
 
   /** OAuth platforms that need an app of their own (not Mastodon, which registers itself). */
   protected readonly clientPlatforms = computed(() =>
-    (this.platforms.value() ?? []).filter((p) => p.auth === 'oauth' && platformSetup(p.id, p.auth).needsClient),
+    (this.platforms.value() ?? []).filter(
+      (p) => p.auth === 'oauth' && platformSetup(p.id, p.auth).needsClient,
+    ),
   );
 
   /** OAuth app per platform id; null where it could not be read. Admin only. */
@@ -290,7 +339,10 @@ export class AccountsPage implements OnInit {
     params: () => (this.isAdmin() ? this.clientPlatforms().map((p) => p.id) : undefined),
     loader: async ({ params, abortSignal }) => {
       const entries = await Promise.all(
-        params.map(async (id) => [id, await this.api.oauthClient(id, abortSignal).catch(() => null)] as const),
+        params.map(
+          async (id) =>
+            [id, await this.api.oauthClient(id, abortSignal).catch(() => null)] as const,
+        ),
       );
       return Object.fromEntries(entries) as Record<string, OAuthClientInfo | null>;
     },
@@ -298,7 +350,9 @@ export class AccountsPage implements OnInit {
 
   /** Selected platform, defaulting to the first one. */
   protected readonly platform = linkedSignal(() => this.platforms.value()?.[0]?.id ?? '');
-  protected readonly selected = computed(() => this.platforms.value()?.find((p) => p.id === this.platform()));
+  protected readonly selected = computed(() =>
+    this.platforms.value()?.find((p) => p.id === this.platform()),
+  );
   protected readonly setup = computed(() => {
     const p = this.selected();
     return platformSetup(p?.id ?? '', p?.auth ?? 'webhook');
@@ -413,7 +467,10 @@ export class AccountsPage implements OnInit {
               platform: p.id,
               displayName,
               settings,
-              credentials: { identifier: this.identifier().trim(), appPassword: this.appPassword().trim() },
+              credentials: {
+                identifier: this.identifier().trim(),
+                appPassword: this.appPassword().trim(),
+              },
             })
           : await this.api.createWebhookAccount({
               platform: p.id,

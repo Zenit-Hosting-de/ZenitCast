@@ -9,7 +9,10 @@ export interface RecordedRequest {
 export type Responder = (req: RecordedRequest) => Response | Promise<Response>;
 
 export function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
 }
 
 export function emptyResponse(status = 204): Response {
@@ -32,7 +35,10 @@ export function fakeFetch(routes: Record<string, Responder>) {
     const path = url.split('?')[0];
     const responder = routes[`${method} ${path}`];
     if (!responder) {
-      return jsonResponse({ error: { code: 'not_found', message: `no route ${method} ${path}` } }, 404);
+      return jsonResponse(
+        { error: { code: 'not_found', message: `no route ${method} ${path}` } },
+        404,
+      );
     }
     return responder(req);
   };

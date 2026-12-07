@@ -1,11 +1,5 @@
 import { StatusLabel, formatDate } from '../core/format';
-import {
-  AdapterStats,
-  Campaign,
-  PlatformReport,
-  ReportMetrics,
-  ReportPost,
-} from '../core/models';
+import { AdapterStats, Campaign, PlatformReport, ReportMetrics, ReportPost } from '../core/models';
 
 export interface ReportTotals {
   posts: number;

@@ -19,7 +19,9 @@ describe('ApiClient', () => {
   });
 
   it('adds the CSRF header and a JSON body on non-GET requests', async () => {
-    const { client, requests } = setup({ 'POST /api/things': () => jsonResponse({ ok: true }, 201) });
+    const { client, requests } = setup({
+      'POST /api/things': () => jsonResponse({ ok: true }, 201),
+    });
     client.csrfToken.set('tok-123');
     await client.post('/things', { name: 'a' });
     expect(requests[0].headers['X-CSRF-Token']).toBe('tok-123');
@@ -48,7 +50,13 @@ describe('ApiClient', () => {
     const { client } = setup({
       'PUT /api/config/brand': () =>
         jsonResponse(
-          { error: { code: 'invalid', message: 'Ungültig', details: [{ path: '/voice', message: 'fehlt' }] } },
+          {
+            error: {
+              code: 'invalid',
+              message: 'Ungültig',
+              details: [{ path: '/voice', message: 'fehlt' }],
+            },
+          },
           422,
         ),
     });
@@ -72,7 +80,9 @@ describe('ApiClient', () => {
 
   it('reports network failures as ApiError with status 0', async () => {
     TestBed.configureTestingModule({
-      providers: [{ provide: FETCH, useValue: () => Promise.reject(new TypeError('Failed to fetch')) }],
+      providers: [
+        { provide: FETCH, useValue: () => Promise.reject(new TypeError('Failed to fetch')) },
+      ],
     });
     const client = TestBed.inject(ApiClient);
     const err = (await client.get('/x').catch((e: unknown) => e)) as ApiError;
@@ -83,8 +93,10 @@ describe('ApiClient', () => {
 
   it('calls the unauthorized handler on 401, but not for auth endpoints', async () => {
     const { client } = setup({
-      'GET /api/drafts': () => jsonResponse({ error: { code: 'unauthorized', message: 'nope' } }, 401),
-      'GET /api/auth/me': () => jsonResponse({ error: { code: 'unauthorized', message: 'nope' } }, 401),
+      'GET /api/drafts': () =>
+        jsonResponse({ error: { code: 'unauthorized', message: 'nope' } }, 401),
+      'GET /api/auth/me': () =>
+        jsonResponse({ error: { code: 'unauthorized', message: 'nope' } }, 401),
     });
     const handler = vi.fn();
     client.onUnauthorized(handler);

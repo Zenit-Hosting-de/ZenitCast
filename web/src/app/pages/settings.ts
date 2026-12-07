@@ -1,5 +1,14 @@
 import { Component, inject, signal } from '@angular/core';
-import { ZAlert, ZButton, ZDialog, ZPageHeader, ZPanel, ZTabGroup, ZTabPanel, ZToast } from 'zenit-ui';
+import {
+  ZAlert,
+  ZButton,
+  ZDialog,
+  ZPageHeader,
+  ZPanel,
+  ZTabGroup,
+  ZTabPanel,
+  ZToast,
+} from 'zenit-ui';
 import { Api } from '../core/api';
 import { ApiError, errorMessage } from '../core/api-client';
 import { ConfigExport, ValidationDetail } from '../core/models';
@@ -33,29 +42,50 @@ import { SettingsUsers } from './settings-users';
         @if (tab() === 'transfer') {
           <div class="app-content">
             @if (importProblems().length) {
-              <z-alert role="alert" status="danger" title="Der Import ist nicht gültig" icon="error">
+              <z-alert
+                role="alert"
+                status="danger"
+                title="Der Import ist nicht gültig"
+                icon="error"
+              >
                 Nichts wurde übernommen. Korrigiere die Datei und importiere sie erneut.
                 <ul class="app-list">
                   @for (p of importProblems(); track $index) {
-                    <li><span class="z-mono">{{ p.path || '/' }}</span>: {{ p.message }}</li>
+                    <li>
+                      <span class="z-mono">{{ p.path || '/' }}</span>: {{ p.message }}
+                    </li>
                   }
                 </ul>
               </z-alert>
             }
             <z-panel title="Export" headingLevel="2">
-              <p class="app-text">Lädt alle Konfigurationsdokumente als eine JSON-Datei herunter. Geheimnisse sind nicht enthalten.</p>
+              <p class="app-text">
+                Lädt alle Konfigurationsdokumente als eine JSON-Datei herunter. Geheimnisse sind
+                nicht enthalten.
+              </p>
               <div>
-                <button zBtn="secondary" type="button" [loading]="exporting()" (click)="export()">Konfiguration exportieren</button>
+                <button zBtn="secondary" type="button" [loading]="exporting()" (click)="export()">
+                  Konfiguration exportieren
+                </button>
               </div>
             </z-panel>
             <z-panel title="Import" headingLevel="2">
               <p class="app-text">
-                Überschreibt alle Dokumente, die in der Datei stehen. Jedes Dokument bekommt eine neue Version in der Historie.
+                Überschreibt alle Dokumente, die in der Datei stehen. Jedes Dokument bekommt eine
+                neue Version in der Historie.
               </p>
               <div>
-                <button zBtn="secondary" type="button" (click)="file.click()">Datei auswählen und importieren</button>
+                <button zBtn="secondary" type="button" (click)="file.click()">
+                  Datei auswählen und importieren
+                </button>
               </div>
-              <input #file type="file" hidden accept="application/json,.json" (change)="pick($any($event.target))" />
+              <input
+                #file
+                type="file"
+                hidden
+                accept="application/json,.json"
+                (change)="pick($any($event.target))"
+              />
             </z-panel>
           </div>
         }
@@ -111,7 +141,12 @@ export class SettingsPage {
     const data = parsed.value as ConfigExport | undefined;
     if (parsed.error || !data || typeof data.documents !== 'object' || data.documents === null) {
       this.importProblems.set([
-        { path: '', message: parsed.error ?? 'Die Datei braucht ein Objekt "documents" mit einem Eintrag pro Dokument.' },
+        {
+          path: '',
+          message:
+            parsed.error ??
+            'Die Datei braucht ein Objekt "documents" mit einem Eintrag pro Dokument.',
+        },
       ]);
       return;
     }
@@ -133,7 +168,9 @@ export class SettingsPage {
           this.toast.success(`${keys.length} Dokumente importiert`);
         } catch (e) {
           if (e instanceof ApiError && e.status === 422) {
-            this.importProblems.set(e.details.length ? e.details : [{ path: '', message: e.message }]);
+            this.importProblems.set(
+              e.details.length ? e.details : [{ path: '', message: e.message }],
+            );
           } else {
             this.toast.error(errorMessage(e));
           }

@@ -1,7 +1,16 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormField, form, minLength, required, submit, validate } from '@angular/forms/signals';
 import { Router } from '@angular/router';
-import { ZAlert, ZButton, ZField, ZInput, ZPageHeader, ZWizard, ZWizardActions, ZWizardStep } from 'zenit-ui';
+import {
+  ZAlert,
+  ZButton,
+  ZField,
+  ZInput,
+  ZPageHeader,
+  ZWizard,
+  ZWizardActions,
+  ZWizardStep,
+} from 'zenit-ui';
 import { errorMessage } from '../core/api-client';
 import { Session } from '../core/session';
 import { fieldError } from '../shared/forms';
@@ -9,7 +18,17 @@ import { fieldError } from '../shared/forms';
 /** First setup: setup key from the server log, then the first admin account. */
 @Component({
   selector: 'app-setup-page',
-  imports: [FormField, ZAlert, ZButton, ZField, ZInput, ZPageHeader, ZWizard, ZWizardActions, ZWizardStep],
+  imports: [
+    FormField,
+    ZAlert,
+    ZButton,
+    ZField,
+    ZInput,
+    ZPageHeader,
+    ZWizard,
+    ZWizardActions,
+    ZWizardStep,
+  ],
   template: `
     <main id="inhalt" tabindex="-1" class="z-container app-auth">
       <z-page-header
@@ -17,7 +36,12 @@ import { fieldError } from '../shared/forms';
         sub="Lege mit dem Setup-Key das erste Admin-Konto an. Danach ist die Einrichtung abgeschlossen."
       />
       @if (error()) {
-        <z-alert role="alert" status="danger" title="Die Einrichtung ist nicht abgeschlossen" icon="error">
+        <z-alert
+          role="alert"
+          status="danger"
+          title="Die Einrichtung ist nicht abgeschlossen"
+          icon="error"
+        >
           {{ error() }}
         </z-alert>
       }
@@ -75,13 +99,7 @@ import { fieldError } from '../shared/forms';
             <button type="submit" hidden></button>
           </form>
           <button zWizardActions zBtn="ghost" type="button" (click)="step.set(1)">Zurück</button>
-          <button
-            zWizardActions
-            zBtn="primary"
-            type="button"
-            [loading]="busy()"
-            (click)="finish()"
-          >
+          <button zWizardActions zBtn="primary" type="button" [loading]="busy()" (click)="finish()">
             Einrichtung abschließen
           </button>
         </z-wizard-step>

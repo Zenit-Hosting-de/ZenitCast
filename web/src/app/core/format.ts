@@ -177,10 +177,12 @@ export function statusOf<K extends string>(
   table: Record<K, StatusLabel>,
   value: string | null | undefined,
 ): StatusLabel {
-  return (value && (table as Record<string, StatusLabel>)[value]) || {
-    label: value || 'Unbekannt',
-    badge: 'neutral',
-  };
+  return (
+    (value && (table as Record<string, StatusLabel>)[value]) || {
+      label: value || 'Unbekannt',
+      badge: 'neutral',
+    }
+  );
 }
 
 const PLATFORM_NAMES: Record<string, string> = {
@@ -197,7 +199,15 @@ export function platformName(id: string): string {
   return PLATFORM_NAMES[id] ?? id;
 }
 
-export const WEEKDAYS = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+export const WEEKDAYS = [
+  'Sonntag',
+  'Montag',
+  'Dienstag',
+  'Mittwoch',
+  'Donnerstag',
+  'Freitag',
+  'Samstag',
+];
 
 /** Default character limits per platform, used when the platform has no capability value. */
 const DEFAULT_LIMITS: Record<string, number> = {
@@ -211,8 +221,12 @@ const DEFAULT_LIMITS: Record<string, number> = {
 };
 
 /** Character limit from the capabilities of `/api/platforms`, falling back to known defaults. */
-export function characterLimit(platform: string, capabilities?: Record<string, unknown>): number | null {
-  const fromCaps = capabilities?.['maxLength'] ?? capabilities?.['maxChars'] ?? capabilities?.['textLimit'];
+export function characterLimit(
+  platform: string,
+  capabilities?: Record<string, unknown>,
+): number | null {
+  const fromCaps =
+    capabilities?.['maxLength'] ?? capabilities?.['maxChars'] ?? capabilities?.['textLimit'];
   if (typeof fromCaps === 'number' && fromCaps > 0) {
     return fromCaps;
   }

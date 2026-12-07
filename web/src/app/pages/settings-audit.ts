@@ -19,7 +19,9 @@ const PAGE = 50;
       } @else if (page.isLoading() && entries().length === 0) {
         <app-loading label="Audit-Log wird geladen" />
       } @else if (entries().length === 0) {
-        <z-empty-state title="Keine Einträge">Anmeldungen und Änderungen erscheinen hier.</z-empty-state>
+        <z-empty-state title="Keine Einträge"
+          >Anmeldungen und Änderungen erscheinen hier.</z-empty-state
+        >
       } @else {
         <z-table-container ariaLabel="Audit-Log">
           <table zTable>
@@ -45,7 +47,13 @@ const PAGE = 50;
         </z-table-container>
         @if ((page.value() ?? []).length === pageSize) {
           <div class="app-actions">
-            <button zBtn="secondary" size="sm" type="button" [loading]="page.isLoading()" (click)="older()">
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="page.isLoading()"
+              (click)="older()"
+            >
               Ältere Einträge laden
             </button>
           </div>

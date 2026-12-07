@@ -41,7 +41,11 @@ import { Loading } from '../shared/loading';
       <z-segment [options]="filters" [(value)]="status" ariaLabel="Status der Entwürfe" />
       <z-field label="Plattform" for="review-platform">
         <z-select size="sm">
-          <select id="review-platform" [value]="platform()" (change)="platform.set($any($event.target).value)">
+          <select
+            id="review-platform"
+            [value]="platform()"
+            (change)="platform.set($any($event.target).value)"
+          >
             <option value="">Alle Plattformen</option>
             @for (p of platforms.value() ?? []; track p.id) {
               <option [value]="p.id">{{ p.displayName }}</option>
@@ -83,7 +87,9 @@ import { Loading } from '../shared/loading';
                     <td>{{ platformLabel(d.platform) }}</td>
                     <td class="z-mono">{{ d.variantNo }} · {{ d.adapter }}</td>
                     <td>
-                      <z-badge [status]="statusLabel(d.status).badge" dot>{{ statusLabel(d.status).label }}</z-badge>
+                      <z-badge [status]="statusLabel(d.status).badge" dot>{{
+                        statusLabel(d.status).label
+                      }}</z-badge>
                     </td>
                     <td>
                       @if (d.warnings.length) {
@@ -117,9 +123,14 @@ export class ReviewListPage {
   protected readonly status = signal<string>('IN_REVIEW');
   protected readonly platform = signal('');
 
-  protected readonly platforms = resource({ loader: ({ abortSignal }) => this.api.platforms(abortSignal) });
+  protected readonly platforms = resource({
+    loader: ({ abortSignal }) => this.api.platforms(abortSignal),
+  });
   protected readonly drafts = resource({
-    params: () => ({ status: this.status() as DraftStatus, platform: this.platform() || undefined }),
+    params: () => ({
+      status: this.status() as DraftStatus,
+      platform: this.platform() || undefined,
+    }),
     loader: ({ params, abortSignal }) => this.api.drafts({ ...params, limit: 200 }, abortSignal),
   });
 

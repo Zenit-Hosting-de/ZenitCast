@@ -409,9 +409,7 @@ export class CampaignsPage {
     this.report.hasValue() ? this.report.value() : undefined,
   );
   protected readonly totals = computed(() => reportTotals(this.reportValue()?.byPlatform ?? []));
-  protected readonly posts = computed(() =>
-    sortPosts(this.reportValue()?.posts ?? []),
-  );
+  protected readonly posts = computed(() => sortPosts(this.reportValue()?.posts ?? []));
 
   protected readonly num = formatNumber;
   protected readonly period = campaignPeriod;

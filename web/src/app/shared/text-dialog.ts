@@ -28,7 +28,12 @@ export interface TextDialogData {
         @if (data.body) {
           <p class="app-text">{{ data.body }}</p>
         }
-        <z-field [label]="data.label" for="text-dialog-input" [hint]="data.hint ?? ''" [error]="error()">
+        <z-field
+          [label]="data.label"
+          for="text-dialog-input"
+          [hint]="data.hint ?? ''"
+          [error]="error()"
+        >
           @if (data.multiline) {
             <textarea
               zInput
