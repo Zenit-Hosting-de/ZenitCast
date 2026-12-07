@@ -1,0 +1,175 @@
+package meta
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+)
+
+// FetchMetrics reads engagement numbers. External IDs of the form
+// "{page-id}_{post-id}" are Facebook Page posts, plain numeric IDs Instagram
+// media. Insights that are not permitted (missing permission, metric not
+// available for the post) are skipped; transient insight errors are
+// returned so the caller retries.
+func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, externalID string) (*publish.Metrics, error) {
+	s, err := c.session(ctx, acc)
+	if err != nil {
+		return nil, err
+	}
+	if !postIDRe.MatchString(externalID) {
+		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige Beitrags-ID", nil)
+	}
+	if strings.Contains(externalID, "_") {
+		return c.pageMetrics(ctx, s, externalID)
+	}
+	return c.instagramMetrics(ctx, s, externalID)
+}
+
+type summary struct {
+	Summary struct {
+		TotalCount int64 `json:"total_count"`
+	} `json:"summary"`
+}
+
+func (c *Connector) pageMetrics(ctx context.Context, s session, id string) (*publish.Metrics, error) {
+	var post struct {
+		ID     string `json:"id"`
+		Shares *struct {
+			Count int64 `json:"count"`
+		} `json:"shares"`
+		Reactions *summary `json:"reactions"`
+		Comments  *summary `json:"comments"`
+	}
+	fields := "id,shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)"
+	if _, err := c.do(ctx, s.call(http.MethodGet, "/"+id, url.Values{"fields": {fields}}), &post); err != nil {
+		return nil, err
+	}
+	raw := map[string]any{}
+	m := &publish.Metrics{}
+	// Facebook omits "shares" when a post was never shared.
+	shares := int64(0)
+	if post.Shares != nil {
+		shares = post.Shares.Count
+	}
+	m.Shares = &shares
+	raw["shares"] = shares
+	if post.Reactions != nil {
+		v := post.Reactions.Summary.TotalCount
+		m.Likes = &v
+		raw["reactions"] = v
+	}
+	if post.Comments != nil {
+		v := post.Comments.Summary.TotalCount
+		m.Comments = &v
+		raw["comments"] = v
+	}
+
+	ins, err := c.insights(ctx, s, id, c.pageMet)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range ins {
+		raw[k] = v
+	}
+	if v, ok := ins["post_impressions"]; ok {
+		m.Impressions = ptr(v)
+	}
+	if v, ok := ins["post_impressions_unique"]; ok {
+		m.Reach = ptr(v)
+	}
+	if v, ok := ins["post_clicks"]; ok {
+		m.Clicks = ptr(v)
+	}
+	m.Raw, _ = json.Marshal(raw)
+	return m, nil
+}
+
+func (c *Connector) instagramMetrics(ctx context.Context, s session, id string) (*publish.Metrics, error) {
+	var media struct {
+		ID            string `json:"id"`
+		LikeCount     *int64 `json:"like_count"`
+		CommentsCount *int64 `json:"comments_count"`
+	}
+	gc := s.call(http.MethodGet, "/"+id, url.Values{"fields": {"id,like_count,comments_count"}})
+	if _, err := c.do(ctx, gc, &media); err != nil {
+		return nil, err
+	}
+	raw := map[string]any{}
+	m := &publish.Metrics{Likes: media.LikeCount, Comments: media.CommentsCount}
+	if media.LikeCount != nil {
+		raw["like_count"] = *media.LikeCount
+	}
+	if media.CommentsCount != nil {
+		raw["comments_count"] = *media.CommentsCount
+	}
+	ins, err := c.insights(ctx, s, id, c.igMet)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range ins {
+		raw[k] = v
+	}
+	if v, ok := ins["views"]; ok {
+		m.Impressions = ptr(v)
+	} else if v, ok := ins["impressions"]; ok {
+		m.Impressions = ptr(v)
+	}
+	if v, ok := ins["reach"]; ok {
+		m.Reach = ptr(v)
+	}
+	if v, ok := ins["shares"]; ok {
+		m.Shares = ptr(v)
+	}
+	m.Raw, _ = json.Marshal(raw)
+	return m, nil
+}
+
+// insights reads GET /{id}/insights?metric=…. Permanent errors (missing
+// permission, unsupported metric) yield no values; transient ones are
+// returned.
+func (c *Connector) insights(ctx context.Context, s session, id string, metrics []string) (map[string]int64, error) {
+	out := map[string]int64{}
+	if len(metrics) == 0 {
+		return out, nil
+	}
+	var resp struct {
+		Data []struct {
+			Name   string `json:"name"`
+			Values []struct {
+				Value json.RawMessage `json:"value"`
+			} `json:"values"`
+			TotalValue *struct {
+				Value json.RawMessage `json:"value"`
+			} `json:"total_value"`
+		} `json:"data"`
+	}
+	gc := s.call(http.MethodGet, "/"+id+"/insights", url.Values{"metric": {strings.Join(metrics, ",")}})
+	if _, err := c.do(ctx, gc, &resp); err != nil {
+		if publish.IsTransient(err) {
+			return nil, err
+		}
+		return out, nil
+	}
+	for _, d := range resp.Data {
+		var v json.RawMessage
+		switch {
+		case d.TotalValue != nil:
+			v = d.TotalValue.Value
+		case len(d.Values) > 0:
+			v = d.Values[len(d.Values)-1].Value
+		default:
+			continue
+		}
+		var n int64
+		if json.Unmarshal(v, &n) == nil && d.Name != "" {
+			out[d.Name] = n
+		}
+	}
+	return out, nil
+}
+
+func ptr(v int64) *int64 { return &v }
