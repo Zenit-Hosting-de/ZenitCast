@@ -1,0 +1,234 @@
+// Command zenitcast is the single ZenitCast binary. Without a subcommand it
+// runs the role from ZENITCAST_ROLE (app, worker or all). Subcommands:
+//
+//	zenitcast [serve]                       run the configured role
+//	zenitcast migrate                       apply database migrations and exit
+//	zenitcast healthcheck                   GET /healthz on the listen address (Docker HEALTHCHECK)
+//	zenitcast admin reset --user <name>     set a new password for a user (printed once)
+//	zenitcast version                       print the version
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+)
+
+// Set at build time with -ldflags "-X main.version=... -X main.commit=...".
+var (
+	version = "dev"
+	commit  = "unknown"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	cmd := "serve"
+	if len(args) > 0 {
+		cmd, args = args[0], args[1:]
+	}
+	var err error
+	switch cmd {
+	case "serve":
+		err = cmdServe()
+	case "migrate":
+		err = cmdMigrate(stdout)
+	case "healthcheck":
+		err = cmdHealthcheck(stdout)
+	case "admin":
+		err = cmdAdmin(args, stdin, stdout)
+	case "version", "--version", "-v":
+		fmt.Fprintf(stdout, "zenitcast %s (%s)\n", version, commit)
+	case "help", "--help", "-h":
+		usage(stdout)
+	default:
+		fmt.Fprintf(stderr, "zenitcast: unknown command %q\n\n", cmd)
+		usage(stderr)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "zenitcast %s: %v\n", cmd, err)
+		return 1
+	}
+	return 0
+}
+
+func usage(w io.Writer) {
+	fmt.Fprint(w, `Usage: zenitcast [command]
+
+Commands:
+  serve                     run the role from ZENITCAST_ROLE (default when no command is given)
+  migrate                   apply database migrations and exit
+  healthcheck               check /healthz on ZENITCAST_LISTEN_ADDR (exit code 0 = healthy)
+  admin reset --user NAME   set a new password for NAME and print it
+                            (--password-stdin reads the password from stdin)
+  version                   print the version
+`)
+}
+
+func cmdServe() error {
+	cfg, err := env.Load()
+	if err != nil {
+		return err
+	}
+	log := cfg.NewLogger(os.Stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	log.Info("starting zenitcast", "version", version, "commit", commit, "role", cfg.Role, "listen", cfg.ListenAddr)
+	err = Run(ctx, Options{Config: cfg, Logger: log, Version: version})
+	if err != nil {
+		log.Error("zenitcast stopped with error", "err", err)
+		return err
+	}
+	log.Info("zenitcast stopped")
+	return nil
+}
+
+// dbConfig parses the environment and requires a database URL (for the
+// subcommands that only touch the database).
+func dbConfig() (*env.Config, error) {
+	cfg, err := env.Parse(env.OSSource())
+	if err != nil {
+		return nil, err
+	}
+	if cfg.DatabaseURL == "" {
+		return nil, fmt.Errorf("%s is required", env.VarDatabaseURL)
+	}
+	return cfg, nil
+}
+
+func cmdMigrate(stdout io.Writer) error {
+	cfg, err := dbConfig()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		return err
+	}
+	v, err := st.SchemaVersion(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "database schema is at version %d\n", v)
+	return nil
+}
+
+// healthURL turns a listen address into the local /healthz URL.
+func healthURL(listen string) (string, error) {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "", fmt.Errorf("invalid listen address %q", listen)
+	}
+	switch host {
+	case "", "0.0.0.0", "::":
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/healthz", nil
+}
+
+func cmdHealthcheck(stdout io.Writer) error {
+	cfg, err := env.Parse(env.OSSource())
+	if err != nil {
+		return err
+	}
+	u, err := healthURL(cfg.ListenAddr)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 4 * time.Second}
+	resp, err := client.Get(u)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unhealthy: HTTP %d", resp.StatusCode)
+	}
+	fmt.Fprintln(stdout, "ok")
+	return nil
+}
+
+func cmdAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) == 0 || args[0] != "reset" {
+		return errors.New("usage: zenitcast admin reset --user <name> [--password-stdin]")
+	}
+	fs := flag.NewFlagSet("admin reset", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	user := fs.String("user", "", "user name")
+	fromStdin := fs.Bool("password-stdin", false, "read the new password from stdin")
+	if err := fs.Parse(args[1:]); err != nil {
+		return fmt.Errorf("%v (usage: zenitcast admin reset --user <name> [--password-stdin])", err)
+	}
+	if strings.TrimSpace(*user) == "" {
+		return errors.New("--user is required")
+	}
+	password := ""
+	if *fromStdin {
+		line, err := bufio.NewReader(stdin).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		password = strings.TrimRight(line, "\r\n")
+		if password == "" {
+			return errors.New("empty password on stdin")
+		}
+	}
+	cfg, err := dbConfig()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		return err
+	}
+	log := cfg.NewLogger(io.Discard)
+	svc, err := auth.New(auth.Options{Store: st, Audit: audit.New(st, log), Logger: log})
+	if err != nil {
+		return err
+	}
+	set, err := svc.ResetPassword(ctx, *user, password)
+	if err != nil {
+		if errors.Is(err, auth.ErrNotFound) {
+			return fmt.Errorf("user %q not found", *user)
+		}
+		return err
+	}
+	if password == "" {
+		fmt.Fprintf(stdout, "New password for %s: %s\n", strings.ToLower(strings.TrimSpace(*user)), set)
+	} else {
+		fmt.Fprintf(stdout, "Password for %s updated.\n", strings.ToLower(strings.TrimSpace(*user)))
+	}
+	fmt.Fprintln(stdout, "All sessions of the user were ended.")
+	return nil
+}

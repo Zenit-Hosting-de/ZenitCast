@@ -1,0 +1,212 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/analytics"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/bluesky"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/connectors"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/linkedin"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/meta"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/reddit"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/x"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/schedule"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/sessions"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/source"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/web"
+)
+
+// DefaultRegistry returns every built-in connector; OAuth client ids and
+// secrets are read from the vault on each use, renewed tokens are stored
+// back encrypted.
+func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
+	client := func(ctx context.Context, platform string) (string, string, error) {
+		c, err := v.OAuthClient(ctx, platform)
+		return c.ClientID, c.ClientSecret, err
+	}
+	return connectors.NewRegistry(connectors.Options{
+		ClientName: "ZenitCast",
+		Website:    cfg.PublicURL,
+		Bluesky:    bluesky.Options{OnSessionUpdate: v.OnSessionUpdate},
+		LinkedIn: linkedin.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (linkedin.ClientConfig, error) {
+			id, sec, err := client(ctx, domain.PlatformLinkedIn)
+			return linkedin.ClientConfig{ClientID: id, ClientSecret: sec}, err
+		}},
+		X: x.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (x.ClientConfig, error) {
+			id, sec, err := client(ctx, domain.PlatformX)
+			return x.ClientConfig{ClientID: id, ClientSecret: sec}, err
+		}},
+		Reddit: reddit.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (reddit.ClientConfig, error) {
+			id, sec, err := client(ctx, domain.PlatformReddit)
+			return reddit.ClientConfig{ClientID: id, ClientSecret: sec}, err
+		}},
+		Meta: meta.Options{Client: func(ctx context.Context) (meta.ClientConfig, error) {
+			id, sec, err := client(ctx, domain.PlatformMeta)
+			return meta.ClientConfig{ClientID: id, ClientSecret: sec}, err
+		}},
+	})
+}
+
+// startApp wires the app role: store (auto-migrate) → crypto → settings
+// (seed defaults) → auth → jobs client + result consumer → sessions hub →
+// pipeline + source poller → review → schedule (scheduler, metric
+// collector) → web server. Background loops are started in g.
+func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClient, queue *jobs.Queue,
+	presets *llm.PresetRegistry, reg *prometheus.Registry) (*appParts, error) {
+	cfg, log := o.Config, o.Logger
+	parts := &appParts{}
+
+	st, err := openStore(ctx, cfg.DatabaseURL, log)
+	if err != nil {
+		return parts, err
+	}
+	parts.st = st
+	if err := st.Migrate(ctx); err != nil {
+		return parts, fmt.Errorf("migrate: %w", err)
+	}
+
+	kr, err := crypto.NewKeyring(cfg.EncryptionKey, cfg.EncryptionKeyOld)
+	if err != nil {
+		return parts, fmt.Errorf("encryption key: %w", err)
+	}
+	auditLog := audit.New(st, log)
+
+	cfgSvc, err := settings.New(settings.Options{Store: st, Redis: rdb, RedisPrefix: cfg.RedisPrefix, Logger: log,
+		Audit: auditLog, AllowCustomCommands: cfg.AllowCustomCommands, Presets: presets})
+	if err != nil {
+		return parts, err
+	}
+	created, err := cfgSvc.Seed(ctx)
+	if err != nil {
+		return parts, fmt.Errorf("seed configuration: %w", err)
+	}
+	if len(created) > 0 {
+		log.Info("seeded default configuration", "documents", created)
+	}
+	if err := cfgSvc.Load(ctx); err != nil {
+		return parts, err
+	}
+	parts.settings = cfgSvc
+	g.go_("settings", func() error { return ignoreCanceled(cfgSvc.Run(ctx)) })
+
+	authSvc, err := auth.New(auth.Options{Store: st, Audit: auditLog, Logger: log, SetupKey: cfg.SetupKey,
+		SecureCookies: cfg.SecureCookies()})
+	if err != nil {
+		return parts, err
+	}
+	if _, err := authSvc.EnsureSetupKey(ctx); err != nil {
+		return parts, fmt.Errorf("setup key: %w", err)
+	}
+
+	vault := web.NewVault(st, kr)
+	jobsClient, err := jobs.NewClient(jobs.ClientOptions{Queue: queue, Store: st, Config: cfgSvc.LLM, Presets: presets,
+		AllowCustomCommands: cfg.AllowCustomCommands, Secrets: vault.AdapterEnv(cfgSvc.LLM), Logger: log})
+	if err != nil {
+		return parts, err
+	}
+	consumer := jobs.NewResultConsumer(queue, st, log)
+	hub := sessions.New(sessions.Options{Queue: queue, Logger: log})
+
+	newRegistry := o.Registry
+	if newRegistry == nil {
+		newRegistry = DefaultRegistry
+	}
+	registry := newRegistry(vault, cfg)
+
+	var pipe *pipeline.Service
+	rv := review.New(st, review.Options{Validate: func(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
+		return pipe.Validate(ctx, d)
+	}})
+	pipe, err = pipeline.New(pipeline.Options{Store: st, Jobs: jobsClient, Config: cfgSvc, Review: rv,
+		Registry: registry, Logger: log})
+	if err != nil {
+		return parts, err
+	}
+	pipe.Register(consumer)
+
+	poller, err := source.NewPoller(source.PollerOptions{Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Ideas: pipe,
+		Logger: log, Tick: o.PollerTick})
+	if err != nil {
+		return parts, err
+	}
+	sched, err := schedule.New(schedule.Config{Store: st, Redis: rdb, Registry: registry, Accounts: vault, Review: rv,
+		Prefix: cfg.RedisPrefix, Logger: log, Tick: o.SchedulerTick,
+		Location: func() *time.Location { return cfgSvc.General().Location() }})
+	if err != nil {
+		return parts, err
+	}
+	collector, err := analytics.New(analytics.Config{Store: st, Registry: registry, Accounts: vault, Logger: log})
+	if err != nil {
+		return parts, err
+	}
+
+	server, err := web.New(web.Options{
+		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, Audit: auditLog,
+		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Jobs: jobsClient, Queue: queue, Sessions: hub,
+		Presets: presets, Registry: registry, Vault: vault, PublicURL: cfg.PublicURL,
+		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, Logger: log,
+	})
+	if err != nil {
+		return parts, err
+	}
+	parts.server = server
+
+	g.go_("results", func() error { return ignoreCanceled(consumer.Run(ctx)) })
+	g.go_("poller", func() error { return ignoreCanceled(poller.Run(ctx)) })
+	g.go_("scheduler", func() error { return ignoreCanceled(sched.Run(ctx)) })
+	g.go_("metrics", func() error { return ignoreCanceled(collector.Run(ctx)) })
+	g.go_("housekeeping", func() error {
+		housekeeping(ctx, st, authSvc, cfgSvc, o.HousekeepingInt, log)
+		return nil
+	})
+	return parts, nil
+}
+
+// housekeeping removes expired sessions and LLM call logs older than the
+// configured retention, once at start and then every interval (1h).
+func housekeeping(ctx context.Context, st *store.Store, a *auth.Service, cfg *settings.Service, every time.Duration, log interface {
+	Warn(string, ...any)
+	Info(string, ...any)
+}) {
+	if every <= 0 {
+		every = time.Hour
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		if n, err := a.CleanupExpiredSessions(ctx); err != nil && ctx.Err() == nil {
+			log.Warn("cleanup sessions", "err", err)
+		} else if n > 0 {
+			log.Info("expired sessions removed", "count", n)
+		}
+		if ret := cfg.General().LLMLogRetention(); ret > 0 {
+			if n, err := st.DeleteLLMCallsBefore(ctx, time.Now().Add(-ret)); err != nil && ctx.Err() == nil {
+				log.Warn("cleanup llm calls", "err", err)
+			} else if n > 0 {
+				log.Info("old llm calls removed", "count", n)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
