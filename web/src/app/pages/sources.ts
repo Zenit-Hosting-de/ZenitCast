@@ -301,7 +301,8 @@ export class SourceDialog {
         pollInterval: m.minutes * MINUTE_NS,
         autoGenerateIdeas: m.autoIdeas,
         autoApprove: this.data.source?.autoApprove ?? false,
-        defaultCampaignId: m.campaignId || undefined,
+        // An empty id is sent on purpose: it removes the default campaign.
+        defaultCampaignId: m.campaignId,
         targetPlatforms: splitList(m.platforms),
       };
       this.busy.set(true);

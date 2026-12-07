@@ -1,0 +1,58 @@
+import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
+import { TestBed } from '@angular/core/testing';
+import { FETCH } from '../core/api-client';
+import { Source } from '../core/models';
+import { fakeFetch, jsonResponse } from '../core/testing';
+import { SourceDialog } from './sources';
+
+async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
+  for (let i = 0; i < 4; i++) {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+}
+
+describe('SourceDialog', () => {
+  it('removes the default campaign when none is chosen', async () => {
+    const source = {
+      id: 's1',
+      name: 'Blog',
+      type: 'rss',
+      config: { url: 'https://example.org/feed' },
+      enabled: true,
+      pollInterval: 15 * 60 * 1e9,
+      autoGenerateIdeas: true,
+      autoApprove: false,
+      defaultCampaignId: 'c1',
+      targetPlatforms: [],
+    } as unknown as Source;
+    const fake = fakeFetch({ 'PATCH /api/sources/s1': () => jsonResponse(source) });
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        {
+          provide: DIALOG_DATA,
+          useValue: {
+            source,
+            campaigns: [{ id: 'c1', slug: 'winter', name: 'Winter', active: true }],
+            types: null,
+          },
+        },
+        { provide: DialogRef, useValue: { close: () => undefined } },
+      ],
+    });
+    const fixture = TestBed.createComponent(SourceDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const select = el.querySelector('#src-campaign') as HTMLSelectElement;
+    select.value = '';
+    select.dispatchEvent(new Event('input'));
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Speichern')!.click();
+    await settle(fixture);
+    const patch = fake.requests.find((r) => r.method === 'PATCH');
+    expect(patch).toBeTruthy();
+    expect(JSON.parse(String(patch!.body))).toHaveProperty('defaultCampaignId', '');
+  });
+});
