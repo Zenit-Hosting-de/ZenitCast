@@ -4,7 +4,10 @@ ZenitCast turns your own content (blog posts, changelogs, status updates, offers
 posts. It drafts them with **logged-in agent CLIs** such as Claude Code or the Antigravity CLI, lets humans review
 and approve every post, publishes on schedule through **official platform APIs** and collects the results.
 
-- **Sources:** RSS/Atom feeds, changelogs and GitHub releases, status pages, JSON offers and manual ideas.
+- **Sources:** RSS/Atom feeds, changelogs and GitHub releases, status pages, JSON offers, manual ideas and
+  context feeds: a JSON format defined by ZenitCast that other systems (e.g. your hosting backend) expose and
+  ZenitCast polls, optionally with an access key. Their items become ideas, their background knowledge is added to
+  the prompts ([docs/CONTEXT_FEED.md](docs/CONTEXT_FEED.md), German).
 - **Ideas and drafts:** generated per platform, optionally as two variants side by side.
 - **Review queue:** nothing is published without approval. An approval is bound to exactly one version of a draft.
 - **Scheduling:** time slots per platform and account, recurring posts (RRULE), retries and idempotent publishing.

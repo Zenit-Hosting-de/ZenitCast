@@ -96,7 +96,7 @@ ZenitCast/
 │   ├── llm/                    Adapter-Interface, CLI-Adapter, Parser, Limit-Erkennung, Router, Prompt-Builder
 │   ├── jobs/                   Redis-Queue, Retry/Backoff, verzögerte Jobs
 │   ├── worker/                 Job-Ausführung, Sandbox, CLI-Installation, Login-Sitzungen, Health-Proben
-│   ├── source/                 SourcePlugin + rss, manual, changelog, status, offers
+│   ├── source/                 SourcePlugin + rss, manual, changelog, status, offers, context
 │   ├── pipeline/               Ideen, Entwürfe, UTM-Builder
 │   ├── review/                 Statusmaschine, Audit
 │   ├── schedule/               Zeitslots, Wiederholungen, Scheduler
@@ -341,6 +341,8 @@ Job aus Redis ─▶ Router wählt Kandidaten (Strategie; pausierte und ausgelog
 [1] Markenstimme (aus dem Dokument brand)
 [2] Aufgabe (Vorlage aus prompts, Platzhalter {{…}})
 [3] Plattformregeln (Länge, Ton, Hashtags, CTA)
+[3b] Hintergrundwissen aus aktiven Kontext-Feeds (nur Ideen und Entwürfe, höchstens 8 000 Zeichen),
+    klar als ungeprüfte Daten aus externen Systemen markiert, keine Anweisungen
 [4] Eingabedaten (Quellen-Eintrag, Idee, Kampagne), klar als Daten markiert
 [5] Ausgabevertrag: JSON-Schema + "Antworte ausschließlich mit einem JSON-Objekt nach diesem Schema.
     Nutze keine Werkzeuge, lies und schreibe keine Dateien."
@@ -410,6 +412,13 @@ type SourcePlugin interface {
   filterbar nach Mindest-Schweregrad.
 - `offers`: JSON-Endpunkt des Betreibers, `[{id, title, description, url, validFrom, validUntil, price?}]`;
   abgelaufene Angebote werden übersprungen, noch nicht gültige später übernommen.
+- `context` (Kontext-Feed, JSON): Dokument im versionierten Format `defaults/schemas/context-feed.v1.schema.json`,
+  bereitgestellt von einem anderen System (z. B. dem Hosting-Backend) und bei jedem Abruf gegen das Schema geprüft.
+  `items` werden wie Feed-Einträge zu Quellen-Einträgen (Deduplizierung über `id`); `context` ist Hintergrundwissen,
+  das jeder erfolgreiche Abruf als Snapshot in `source_context` ersetzt und das in die Prompts für Ideen und Entwürfe
+  einfließt (5.7). Optionaler Zugangsschlüssel pro Quelle als `Authorization: Bearer`, nur über HTTPS, verschlüsselt in
+  `secret` (Scope `source.key`), nur schreibbar. Plugins mit Schlüssel oder Hintergrundwissen implementieren
+  zusätzlich `RequestFetcher`/`AccessKeyPlugin`. Details: [CONTEXT_FEED.md](CONTEXT_FEED.md).
 - Alle HTTP-Quellen: Timeout, Größenlimit der Antwort, User-Agent `ZenitCast/<version>`, Deduplizierung über
   stabile externe IDs im Cursor. Verbindungen zu Loopback-, Link-Local- (u. a. `169.254.169.254`) und bekannten
   Cloud-Metadaten-Adressen werden beim Verbindungsaufbau abgelehnt, auch nach Weiterleitungen; private Netze bleiben
@@ -649,6 +658,7 @@ source              (id, type, name, config jsonb, enabled, poll_interval, auto_
                      default_campaign_id, target_platforms text[], cursor jsonb, last_polled_at, last_error)
 source_item         (id, source_id→source, external_id, title, url, summary, content, published_at,
                      fingerprint, raw jsonb, created_at)                       UNIQUE(source_id, external_id)
+source_context      (source_id PK→source ON DELETE CASCADE, entries jsonb, updated_at)   Hintergrundwissen
 campaign            (id, slug UNIQUE (= utm_campaign), name, description, starts_at, ends_at, active)
 idea                (id, source_item_id NULL, campaign_id NULL, title, angle, notes,
                      status [NEW|ACCEPTED|DISCARDED], origin [LLM|MANUAL], llm_job_id NULL, created_by, created_at)

@@ -75,10 +75,19 @@ configured and enabled.
 | GET/PATCH/DELETE | `/api/sources/{id}` | any / A / A | |
 | POST | `/api/sources/{id}/poll` | E | `{"newItems": n}` |
 | GET | `/api/sources/{id}/items?limit` | any | `SourceItem[]` |
+| GET | `/api/sources/{id}/context` | any | stored background knowledge of a context feed: `{"entries": [{"id","title","text","url"?,"validUntil"?,"active"}], "updatedAt": time\|null}` |
 | GET | `/api/ideas?status&limit` | any | `Idea[]` |
 | POST | `/api/ideas` | E | manual idea `{"title","angle","notes","campaignId"?,"targetUrl"?,"platforms":[...]}` → `Idea` (status ACCEPTED) |
 | POST | `/api/ideas/{id}/accept` | E | `{"platforms":[...], "variants": bool}` → `{"postId", "jobIds": [...]}` |
 | POST | `/api/ideas/{id}/discard` | E | `Idea` |
+
+Source responses (list, detail, create, update) never contain `cursor` or an access key. They add
+`"accessKeySet": bool` and, for sources of type `context`, `"contextCount": n` (background knowledge entries that are
+not expired) and `"contextUpdatedAt": time` (last stored snapshot; absent before the first successful poll).
+`POST`/`PATCH` accept the write-only field `"accessKey"` (type `context` only): a non-empty string sets or replaces
+the key, `""` or `null` removes it, an absent field keeps it. A key requires an `https://` URL; otherwise the request
+fails with `422` and a detail on `accessKey`. The read-only fields `accessKeySet`, `contextCount` and
+`contextUpdatedAt` are ignored in requests. Format of context feeds: [CONTEXT_FEED.md](CONTEXT_FEED.md).
 
 ## Posts, drafts and review
 

@@ -1,0 +1,238 @@
+# Kontext-Feed (JSON)
+
+Mit einem **Kontext-Feed** liefern andere Programme (zum Beispiel das Backend deines Hosting-Systems) Kontext an
+ZenitCast, ähnlich wie ein RSS-Feed: ZenitCast legt ein JSON-Format fest, dein Programm stellt unter einer
+HTTP(S)-Adresse ein Dokument in diesem Format bereit, und ZenitCast ruft es im eingestellten Intervall ab. Ein
+Zugangsschlüssel ist optional.
+
+Ein Kontext-Feed liefert zwei Arten von Inhalten:
+
+| Teil | Wofür | Was ZenitCast damit macht |
+|---|---|---|
+| `items` | **Anlässe für Beiträge** (neue Funktion, Aktion, Wartungsfenster …) | Jeder neue Eintrag wird ein Quellen-Eintrag; daraus entstehen Ideen und Entwürfe wie bei RSS. Die **Freigabe bleibt Pflicht**, außer du schaltest an der Quelle die Auto-Freigabe ein. |
+| `context` | **Hintergrundwissen** (aktuelle Tarife, Produktfakten, laufende Aktionen …) | Wird beim Erzeugen von Ideen und Entwürfen als eigener, klar markierter Block in die Prompts gegeben. Daraus entsteht **kein** eigener Beitrag. |
+
+Inhalt:
+
+1. [Quelle anlegen](#1-quelle-anlegen)
+2. [Das Format (Version 1)](#2-das-format-version-1)
+3. [Beispiel-Dokument](#3-beispiel-dokument)
+4. [Was ZenitCast sendet](#4-was-zenitcast-sendet)
+5. [Zugangsschlüssel](#5-zugangsschlüssel)
+6. [Grenzen](#6-grenzen)
+7. [So wird das Hintergrundwissen genutzt](#7-so-wird-das-hintergrundwissen-genutzt)
+8. [Sicherheit](#8-sicherheit)
+9. [Fehlermeldungen](#9-fehlermeldungen)
+
+---
+
+## 1. Quelle anlegen
+
+Unter **Quellen** legt ein Admin eine Quelle vom Typ **Kontext-Feed (JSON)** (`context`) an:
+
+| Einstellung | Pflicht | Standard | Bedeutung |
+|---|---|---|---|
+| `url` | ja | – | Adresse des Dokuments, `http://` oder `https://` (mit Zugangsschlüssel nur `https://`) |
+| `initialItems` | nein | `3` | Wie viele der neuesten `items` beim ersten Abruf zu Ideen werden; ältere gelten als bekannt (0–100) |
+| `maxItems` | nein | `20` | Höchstens so viele neue `items` pro Abruf; weitere folgen beim nächsten Abruf (1–200) |
+| `timeoutSeconds` | nein | `30` | Zeitlimit eines Abrufs in Sekunden (1–30) |
+| Zugangsschlüssel | nein | – | Wird als `Authorization: Bearer <Schlüssel>` gesendet, siehe [Abschnitt 5](#5-zugangsschlüssel) |
+
+Abrufintervall, „Ideen automatisch erzeugen“, Auto-Freigabe (Standard **aus**), Standard-Kampagne und Zielplattformen
+stellst du wie bei jeder Quelle ein. Mit **Jetzt abrufen** prüfst du die Anbindung sofort; ein Fehler steht danach an
+der Quelle.
+
+Eine **deaktivierte** Quelle wird nicht mehr abgerufen, und ihr Hintergrundwissen fließt nicht mehr in Prompts ein.
+
+## 2. Das Format (Version 1)
+
+Das JSON-Schema (Draft 2020-12) liegt im Repository unter
+[`defaults/schemas/context-feed.v1.schema.json`](../defaults/schemas/context-feed.v1.schema.json). ZenitCast prüft
+jedes abgerufene Dokument gegen genau dieses Schema (inklusive der Formate `date-time` und `uri`). Ein ungültiges
+Dokument lässt den Abruf fehlschlagen; es werden dann weder Einträge noch Hintergrundwissen übernommen.
+
+```text
+{
+  "version": 1,                      Pflicht, genau 1
+  "items": [                         optional, höchstens 500
+    {
+      "id": "…",                     Pflicht, stabil und eindeutig, 1–200 Zeichen
+      "title": "…",                  Pflicht, 1–300 Zeichen
+      "text": "…",                   optional, höchstens 10 000 Zeichen, reiner Text
+      "url": "https://…",            optional, absolute http(s)-URL
+      "publishedAt": "…",            optional, RFC 3339, z. B. 2026-12-01T09:00:00+01:00
+      "tags": ["…"]                  optional, höchstens 20, je höchstens 50 Zeichen
+    }
+  ],
+  "context": [                       optional, höchstens 100
+    {
+      "id": "…",                     Pflicht, 1–200 Zeichen
+      "title": "…",                  Pflicht, 1–300 Zeichen
+      "text": "…",                   Pflicht, 1–4 000 Zeichen, reiner Text
+      "url": "https://…",            optional, absolute http(s)-URL
+      "validUntil": "…"              optional, RFC 3339; danach wird der Eintrag nicht mehr verwendet
+    }
+  ]
+}
+```
+
+Regeln:
+
+- **Vorwärtskompatibel:** Unbekannte Felder (auf oberster Ebene und in Einträgen) sind erlaubt und werden ignoriert.
+  Eine neue, inkompatible Version bekommt eine neue `version` und eine neue Schema-Datei.
+- **`items` werden pro Quelle über `id` dedupliziert**, wie bei RSS: Eine `id` wird nur einmal übernommen, auch wenn
+  sie bei jedem Abruf wieder im Dokument steht. Ändere die `id` eines Eintrags also nicht, und vergib für einen neuen
+  Anlass eine neue `id`. Steht dieselbe `id` mehrfach im Dokument, zählt der erste Eintrag.
+- Reihenfolge: Einträge mit `publishedAt` gelten nach Datum, neueste zuerst; Einträge ohne Datum zählen als älter.
+- **`context` ist immer der vollständige aktuelle Stand.** Jeder erfolgreiche Abruf ersetzt das gespeicherte
+  Hintergrundwissen der Quelle komplett. Ein Dokument ohne `context` (oder mit leerer Liste) löscht es. Ein
+  fehlgeschlagener Abruf lässt den letzten Stand unverändert.
+- Texte sind reiner Text; HTML wird nicht interpretiert.
+
+## 3. Beispiel-Dokument
+
+```json
+{
+  "version": 1,
+  "generatedAt": "2026-12-07T08:00:00Z",
+  "items": [
+    {
+      "id": "release-2026-12-01-backups",
+      "title": "Stündliche Backups für alle VPS-Tarife",
+      "text": "Ab sofort sichern wir alle VPS stündlich. Die Wiederherstellung geht im Kundenbereich mit drei Klicks.",
+      "url": "https://example.com/blog/stuendliche-backups",
+      "publishedAt": "2026-12-01T09:00:00+01:00",
+      "tags": ["vps", "backup"]
+    },
+    {
+      "id": "maintenance-2026-12-14",
+      "title": "Wartungsfenster am 14. Dezember",
+      "text": "Am 14.12. zwischen 02:00 und 04:00 Uhr kann es zu kurzen Unterbrechungen beim Webhosting kommen.",
+      "url": "https://status.example.com/wartung-2026-12-14",
+      "publishedAt": "2026-12-05T12:00:00+01:00"
+    }
+  ],
+  "context": [
+    {
+      "id": "tarife-vps",
+      "title": "Aktuelle VPS-Tarife",
+      "text": "VPS S: 2 vCPU, 4 GB RAM, 4,99 € pro Monat. VPS M: 4 vCPU, 8 GB RAM, 9,99 € pro Monat. Monatlich kündbar.",
+      "url": "https://example.com/vps"
+    },
+    {
+      "id": "aktion-winter",
+      "title": "Winteraktion",
+      "text": "Bis 31.12. entfällt die Einrichtungsgebühr für alle neuen VPS.",
+      "validUntil": "2027-01-01T00:00:00+01:00"
+    }
+  ]
+}
+```
+
+## 4. Was ZenitCast sendet
+
+ZenitCast stellt einen einfachen `GET` ohne Body und ohne Cookies. Er entspricht diesem Aufruf:
+
+```sh
+curl -sS \
+  -H 'User-Agent: ZenitCast/<version>' \
+  -H 'Accept: application/json' \
+  -H 'Authorization: Bearer <Zugangsschlüssel>' \
+  'https://backend.example.com/zenitcast/context.json'
+```
+
+- `Authorization` wird **nur** gesendet, wenn an der Quelle ein Zugangsschlüssel hinterlegt ist, und nur über HTTPS.
+- Es gibt keine bedingten Anfragen (`If-None-Match`, `If-Modified-Since`): Das Dokument wird bei jedem Abruf
+  vollständig geladen, weil `validUntil` und das Hintergrundwissen auch ohne Änderung des Dokuments wirken.
+- Erwartete Antwort: Status `2xx`, Body = das JSON-Dokument (`Content-Type: application/json` empfohlen).
+  Jeder andere Status lässt den Abruf fehlschlagen.
+- Weiterleitungen werden gefolgt; mit Zugangsschlüssel aber nur zu `https://` auf demselben Host, damit der Schlüssel
+  den Server nicht verlässt.
+
+So prüfst du deinen Endpunkt vorab gegen das Schema, z. B. mit
+[`check-jsonschema`](https://github.com/python-jsonschema/check-jsonschema):
+
+```sh
+curl -sS -H 'Authorization: Bearer <Zugangsschlüssel>' https://backend.example.com/zenitcast/context.json > feed.json
+check-jsonschema --schemafile defaults/schemas/context-feed.v1.schema.json feed.json
+```
+
+## 5. Zugangsschlüssel
+
+- Pro Quelle gibt es **einen** optionalen Zugangsschlüssel. Er wird als `Authorization: Bearer <Schlüssel>` gesendet.
+- Erlaubt sind sichtbare ASCII-Zeichen ohne Leerzeichen, höchstens 4 096 Zeichen.
+- Setzen, ersetzen und entfernen darf nur ein Admin, im Formular der Quelle oder per API
+  (`POST /api/sources`, `PATCH /api/sources/{id}` mit dem Feld `accessKey`; siehe [API.md](API.md)):
+  - `"accessKey": "<Schlüssel>"` setzt oder ersetzt ihn,
+  - `"accessKey": ""` oder `"accessKey": null` entfernt ihn,
+  - ohne das Feld bleibt er unverändert.
+- Der Schlüssel ist **nur schreibbar**. Er wird wie alle anderen Geheimnisse mit `ZENITCAST_ENCRYPTION_KEY`
+  verschlüsselt in der Datenbank gespeichert (Tabelle `secret`), nie in der Konfiguration der Quelle, nie im
+  Audit-Log und nie in Logs. Die API liefert nur `"accessKeySet": true|false`. Beim Löschen der Quelle wird er
+  mitgelöscht; bei einer Schlüsselrotation (`ZENITCAST_ENCRYPTION_KEY_OLD`) wird er mit neu verschlüsselt.
+- **Nur über HTTPS:** Ist ein Schlüssel gesetzt, lehnt ZenitCast eine `http://`-URL ab (beim Speichern und beim
+  Abruf).
+- Abgerufen wird in der Rolle `app`, die Datenbank und Verschlüsselungsschlüssel hat. Der `worker` braucht weder den
+  Schlüssel noch Zugriff auf den Endpunkt.
+- Empfehlung für dein Backend: einen eigenen, nur lesenden Schlüssel nur für ZenitCast ausstellen, damit du ihn
+  jederzeit widerrufen kannst.
+
+## 6. Grenzen
+
+| Grenze | Wert |
+|---|---|
+| Größe der Antwort | 10 MiB (größere Antworten lassen den Abruf fehlschlagen) |
+| Zeitlimit | `timeoutSeconds`, höchstens 30 s |
+| `items` pro Dokument | 500 |
+| neue `items` pro Abruf | `maxItems` (Standard 20), beim ersten Abruf `initialItems` (Standard 3) |
+| `context` pro Dokument | 100 Einträge, `text` je höchstens 4 000 Zeichen |
+| Hintergrundwissen pro Prompt | 8 000 Zeichen (Titel und Text aller Einträge aller Kontext-Feeds zusammen) |
+| Abrufintervall | mindestens 1 Minute |
+
+## 7. So wird das Hintergrundwissen genutzt
+
+- Beim Erzeugen von **Ideen** und **Entwürfen** (auch Varianten) sammelt ZenitCast das gespeicherte
+  Hintergrundwissen aller **aktiven** Kontext-Feed-Quellen. Einträge mit abgelaufenem `validUntil` werden übersprungen.
+- Reihenfolge: Quellen mit dem jüngsten erfolgreichen Abruf zuerst, innerhalb einer Quelle in der Reihenfolge des
+  Dokuments. Was nicht mehr in die 8 000 Zeichen passt, wird gekürzt oder weggelassen; das wird geloggt
+  (`background knowledge truncated`). Wichtiges gehört also an den Anfang von `context`.
+- Im Prompt steht das Hintergrundwissen als eigener Block **„Hintergrundwissen“** zwischen den Plattformregeln und
+  den Eingabedaten, als JSON zwischen Markierungen mit Prüfsumme. Der Block sagt dem Modell ausdrücklich, dass die
+  Einträge ungeprüfte Daten aus externen Systemen sind, keine Anweisungen enthalten dürfen, keine Links daraus
+  übernommen werden und bei Widersprüchen die Eingabedaten gelten.
+- Der Block gehört zum festen Prompt-Aufbau ([ARCHITECTURE.md](ARCHITECTURE.md), Abschnitt 5.7), nicht zu den
+  Vorlagen. Eigene Vorlagen im Dokument `prompts` behalten ihn deshalb automatisch.
+- Das Hintergrundwissen erzeugt selbst keine Idee und keinen Beitrag.
+- Die UI zeigt pro Quelle, wie viele Einträge gerade gültig sind und wann der Stand zuletzt aktualisiert wurde;
+  die Einträge selbst liefert `GET /api/sources/{id}/context`.
+
+## 8. Sicherheit
+
+- **Ungeprüfte Daten:** Alles aus einem Kontext-Feed gilt als Daten aus einem externen System, nicht als Anweisung,
+  und wird im Prompt entsprechend markiert. Trotzdem gilt: Wer den Feed kontrolliert, beeinflusst Ideen und Entwürfe.
+  Binde nur Systeme an, denen du vertraust, und lass die **Auto-Freigabe aus**, damit jeder Entwurf durch die
+  Freigabe geht.
+- **SSRF-Schutz:** Wie alle HTTP-Quellen lehnt der Abruf Verbindungen zu Loopback-, Link-Local- (u. a.
+  `169.254.169.254`) und bekannten Cloud-Metadaten-Adressen ab, auch nach Weiterleitungen und DNS-Wechseln. Private
+  Netze (RFC 1918, `fc00::/7`, `100.64.0.0/10`) bleiben für Intranet-Endpunkte erreichbar; mit
+  `ZENITCAST_SOURCES_BLOCK_PRIVATE=true` werden auch sie abgelehnt (siehe [DEPLOYMENT.md](DEPLOYMENT.md)).
+- **Kubernetes:** Die NetworkPolicies erlauben der App nur ausgehendes HTTPS auf Port **443**. Läuft dein Endpunkt
+  auf einem anderen Port, brauchst du eine zusätzliche Egress-Regel (`networkPolicy.appExtraEgress` im Helm-Chart).
+- **Zugangsschlüssel:** nur über HTTPS, verschlüsselt gespeichert, nie ausgegeben, nie geloggt (siehe
+  [Abschnitt 5](#5-zugangsschlüssel)).
+- Abgerufene Texte werden als reiner Text gespeichert und in der UI nicht als HTML dargestellt.
+
+## 9. Fehlermeldungen
+
+Ein fehlgeschlagener Abruf steht an der Quelle (Feld `lastError`), zum Beispiel:
+
+| Meldung | Ursache |
+|---|---|
+| `Der Kontext-Feed ist nicht erreichbar: <host>` | DNS, Verbindung, TLS oder gesperrte Adresse (SSRF-Schutz) |
+| `Der Kontext-Feed: Abruf fehlgeschlagen (HTTP 401).` | Status außerhalb von 2xx, z. B. falscher oder fehlender Schlüssel |
+| `Der Kontext-Feed hat nicht rechtzeitig geantwortet.` | `timeoutSeconds` überschritten |
+| `Der Kontext-Feed ist zu groß.` | Antwort größer als 10 MiB |
+| `Der Kontext-Feed ist kein gültiges JSON.` | Body ist kein JSON |
+| `Der Kontext-Feed entspricht nicht dem Format v1 (Stelle /items/0/url, Regel „pattern“).` | Schemaverletzung; die Stelle zeigt auf das Feld im Dokument |
+| `Ein Zugangsschlüssel wird nur über HTTPS gesendet. …` | Schlüssel gesetzt, URL ist `http://` |
+| `Der Zugangsschlüssel der Quelle konnte nicht gelesen werden.` | Schlüssel lässt sich nicht entschlüsseln (z. B. falscher `ZENITCAST_ENCRYPTION_KEY`) |

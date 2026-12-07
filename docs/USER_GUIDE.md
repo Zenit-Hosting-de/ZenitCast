@@ -184,6 +184,7 @@ manuell abrufen auch ein Editor.
 | `changelog` | Release Notes als JSON Feed/Atom/RSS oder GitHub-Releases über die offizielle GitHub-API |
 | `status` | Statuspage-kompatible API (`/api/v2/incidents.json`), neue und behobene Störungen, filterbar nach Schweregrad |
 | `offers` | einen JSON-Endpunkt mit deinen Angeboten (`id`, `title`, `description`, `url`, `validFrom`, `validUntil`, optional `price`); abgelaufene Angebote werden übersprungen |
+| `context` | **Kontext-Feed (JSON)**: ein Dokument im von ZenitCast festgelegten Format, das ein anderes System (z. B. dein Hosting-Backend) bereitstellt, optional mit Zugangsschlüssel. `items` werden zu Ideen, `context` fließt als Hintergrundwissen in die Prompts. Format, Beispiel und Sicherheit: [CONTEXT_FEED.md](CONTEXT_FEED.md) |
 | `manual` | Ideen, die du selbst in der UI eingibst |
 
 Pro Quelle stellst du ein:
@@ -195,6 +196,11 @@ Pro Quelle stellst du ein:
 - **Standard-Kampagne** und **Zielplattformen**.
 
 Mit **Jetzt abrufen** holst du neue Einträge sofort.
+
+Bei einem **Kontext-Feed** kannst du zusätzlich einen **Zugangsschlüssel** hinterlegen. Er wird verschlüsselt
+gespeichert, nur über HTTPS als `Authorization: Bearer …` gesendet und nie wieder angezeigt; die Quelle zeigt nur, ob
+einer gesetzt ist. Außerdem siehst du, wie viele Einträge Hintergrundwissen gerade gültig sind und wann sie zuletzt
+aktualisiert wurden. Details: [CONTEXT_FEED.md](CONTEXT_FEED.md).
 
 ZenitCast liest nur Feeds und APIs, die du angibst. Webseiten werden nicht ausgelesen (kein Scraping).
 
