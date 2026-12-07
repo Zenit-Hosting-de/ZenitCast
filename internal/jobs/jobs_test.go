@@ -131,8 +131,10 @@ func testConfig() llm.Config {
 }
 
 func newClient(t *testing.T) (*jobs.Client, *jobs.Queue, *store.Store) {
-	st := storetest.New(t)
-	q := newQueue(t)
+	return newClientOn(t, newQueue(t), storetest.New(t))
+}
+
+func newClientOn(t *testing.T, q *jobs.Queue, st *store.Store) (*jobs.Client, *jobs.Queue, *store.Store) {
 	reg, err := llm.LoadPresets("")
 	if err != nil {
 		t.Fatal(err)

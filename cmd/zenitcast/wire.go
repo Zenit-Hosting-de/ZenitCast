@@ -141,8 +141,9 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	}
 	pipe.Register(consumer)
 
+	sources := source.NewDefaultRegistry(source.RegistryOptions{GitHubToken: cfg.GitHubToken})
 	poller, err := source.NewPoller(source.PollerOptions{Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Ideas: pipe,
-		Logger: log, Tick: o.PollerTick})
+		Logger: log, Tick: o.PollerTick, Registry: sources})
 	if err != nil {
 		return parts, err
 	}
@@ -159,7 +160,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, Audit: auditLog,
-		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Jobs: jobsClient, Queue: queue, Sessions: hub,
+		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
 		Presets: presets, Registry: registry, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, Logger: log,
 	})
@@ -172,6 +173,23 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	g.go_("poller", func() error { return ignoreCanceled(poller.Run(ctx)) })
 	g.go_("scheduler", func() error { return ignoreCanceled(sched.Run(ctx)) })
 	g.go_("metrics", func() error { return ignoreCanceled(collector.Run(ctx)) })
+	if o.JobRecoveryInterval >= 0 {
+		g.go_("job-recovery", func() error {
+			jobsClient.RunRecovery(ctx, jobs.RecoveryOptions{Interval: o.JobRecoveryInterval})
+			return nil
+		})
+	}
+	if o.TokenProbeTick >= 0 {
+		tp := &tokenProber{
+			workerID: queue.WorkerID,
+			probe: func(ctx context.Context, id string, env map[string]string) error {
+				_, err := hub.Probe(ctx, id, env)
+				return err
+			},
+			config: cfgSvc.LLM, secrets: vault.AdapterEnv(cfgSvc.LLM), tick: o.TokenProbeTick, log: log,
+		}
+		g.go_("token-probe", func() error { tp.run(ctx); return nil })
+	}
 	g.go_("housekeeping", func() error {
 		housekeeping(ctx, st, authSvc, cfgSvc, o.HousekeepingInt, log)
 		return nil
