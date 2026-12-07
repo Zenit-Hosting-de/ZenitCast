@@ -116,7 +116,10 @@ Commands:
   admin check-context-feed FILE|URL|- [--key-env NAME]
                             check a context feed document against format v1 and
                             summarize it; --key-env names the environment variable
-                            with the access key (sent as Bearer token, HTTPS only)
+                            with the access key (sent as Bearer token, HTTPS only);
+                            a URL is fetched like a source: loopback, link-local and
+                            metadata addresses are always refused, private ranges when
+                            ZENITCAST_SOURCES_BLOCK_PRIVATE=true; exit code 1 if invalid
   version                   print the version
 `)
 }

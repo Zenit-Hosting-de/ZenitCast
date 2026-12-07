@@ -33,7 +33,8 @@ func TestCommands(t *testing.T) {
 		t.Fatalf("version: %d %q", code, out.String())
 	}
 	out.Reset()
-	if code := run([]string{"help"}, nil, &out, &errOut); code != 0 || !strings.Contains(out.String(), "needs ZENITCAST_DATABASE_URL and") {
+	if code := run([]string{"help"}, nil, &out, &errOut); code != 0 || !strings.Contains(out.String(), "needs ZENITCAST_DATABASE_URL and") ||
+		!strings.Contains(out.String(), "ZENITCAST_SOURCES_BLOCK_PRIVATE") {
 		t.Fatalf("help: %d %q", code, out.String())
 	}
 	out.Reset()
