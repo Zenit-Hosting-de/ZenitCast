@@ -318,13 +318,18 @@ export class IdeasPage {
     if (!id) {
       return '–';
     }
-    return this.campaigns.value()?.find((c) => c.id === id)?.name ?? '–';
+    const campaigns = this.campaigns.hasValue() ? this.campaigns.value() : [];
+    return campaigns.find((c) => c.id === id)?.name ?? '–';
+  }
+
+  private platformList(): PlatformInfo[] {
+    return this.platforms.hasValue() ? this.platforms.value() : [];
   }
 
   protected accept(idea: Idea): void {
     this.dialog
       .open<AcceptIdeaResult, AcceptData, AcceptIdeaDialog>(AcceptIdeaDialog, {
-        data: { idea, platforms: this.platforms.value() ?? [] },
+        data: { idea, platforms: this.platformList() },
       })
       .closed.subscribe((result) => {
         if (result) {
@@ -351,7 +356,10 @@ export class IdeasPage {
   protected create(): void {
     this.dialog
       .open<Idea, NewIdeaData, NewIdeaDialog>(NewIdeaDialog, {
-        data: { campaigns: this.campaigns.value() ?? [], platforms: this.platforms.value() ?? [] },
+        data: {
+          campaigns: this.campaigns.hasValue() ? this.campaigns.value() : [],
+          platforms: this.platformList(),
+        },
       })
       .closed.subscribe((idea) => {
         if (idea) {

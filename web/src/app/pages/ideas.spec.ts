@@ -1,8 +1,12 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
+import { ErrorHandler } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { FETCH } from '../core/api-client';
+import { User } from '../core/models';
+import { Session } from '../core/session';
 import { fakeFetch, jsonResponse } from '../core/testing';
-import { AcceptIdeaDialog, NewIdeaDialog } from './ideas';
+import { AcceptIdeaDialog, IdeasPage, NewIdeaDialog } from './ideas';
 
 describe('AcceptIdeaDialog', () => {
   it('sends no platforms by default so the server applies the source or enabled platforms', async () => {
@@ -74,5 +78,62 @@ describe('NewIdeaDialog', () => {
 
     finish(jsonResponse({ id: 'i1', title: 'Eigene Idee' }));
     await vi.waitFor(() => expect(ref.close).toHaveBeenCalled());
+  });
+});
+
+describe('IdeasPage', () => {
+  it('still lists ideas and their actions when campaigns and platforms fail to load', async () => {
+    const admin: User = {
+      id: 'u1',
+      username: 'admin',
+      displayName: 'Admin',
+      role: 'ADMIN',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    };
+    const fake = fakeFetch({
+      'GET /api/ideas': () =>
+        jsonResponse([
+          {
+            id: 'i1',
+            title: 'Meine Idee',
+            campaignId: 'c1',
+            origin: 'MANUAL',
+            status: 'NEW',
+            createdAt: '2026-12-07T09:00:00Z',
+          },
+        ]),
+      'GET /api/campaigns': () =>
+        jsonResponse({ error: { code: 'internal', message: 'kaputt' } }, 500),
+      'GET /api/platforms': () =>
+        jsonResponse({ error: { code: 'internal', message: 'kaputt' } }, 500),
+    });
+    const errors: unknown[] = [];
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ErrorHandler, useValue: { handleError: (e: unknown) => errors.push(e) } },
+      ],
+    });
+    TestBed.inject(Session).user.set(admin);
+    const fixture = TestBed.createComponent(IdeasPage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const el = fixture.nativeElement as HTMLElement;
+    const buttons = [...el.querySelectorAll('button')].map((b) => b.textContent?.trim());
+    expect(buttons).toContain('Annehmen');
+    expect(buttons).toContain('Verwerfen');
+    expect(() =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Annehmen')!.click(),
+    ).not.toThrow();
+    expect(() =>
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Eigene Idee')!
+        .click(),
+    ).not.toThrow();
+    expect(errors).toEqual([]);
   });
 });
