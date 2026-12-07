@@ -9,6 +9,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io/fs"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 )
 
 // Sentinel errors. Use errors.Is to test for them.
@@ -100,9 +102,21 @@ func Migrations() fs.FS {
 	return sub
 }
 
-func (s *Store) provider() (*goose.Provider, func() error, error) {
+func (s *Store) provider(ctx context.Context) (*goose.Provider, func() error, error) {
+	// The advisory lock is per schema, so stores in other schemas of the
+	// same database (e.g. parallel tests) do not wait for each other.
+	var schema string
+	if err := s.pool.QueryRow(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
+		return nil, nil, fmt.Errorf("store: migrations: %w", err)
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("zenitcast-migrate:" + schema))
+	locker, err := lock.NewPostgresSessionLocker(lock.WithLockID(int64(h.Sum64())), lock.WithLockTimeout(1, 300))
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: migrations: %w", err)
+	}
 	db := stdlib.OpenDBFromPool(s.pool)
-	p, err := goose.NewProvider(goose.DialectPostgres, db, Migrations())
+	p, err := goose.NewProvider(goose.DialectPostgres, db, Migrations(), goose.WithSessionLocker(locker))
 	if err != nil {
 		_ = db.Close()
 		return nil, nil, fmt.Errorf("store: migrations: %w", err)
@@ -117,7 +131,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if s.inTx {
 		return errors.New("store: Migrate inside a transaction")
 	}
-	p, closeDB, err := s.provider()
+	p, closeDB, err := s.provider(ctx)
 	if err != nil {
 		return err
 	}
@@ -130,7 +144,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 
 // MigrateDownAll rolls back every migration. Intended for tests only.
 func (s *Store) MigrateDownAll(ctx context.Context) error {
-	p, closeDB, err := s.provider()
+	p, closeDB, err := s.provider(ctx)
 	if err != nil {
 		return err
 	}
@@ -144,7 +158,7 @@ func (s *Store) MigrateDownAll(ctx context.Context) error {
 // MigrateTo migrates up or down to the given version. Intended for tests of
 // data migrations only.
 func (s *Store) MigrateTo(ctx context.Context, version int64) error {
-	p, closeDB, err := s.provider()
+	p, closeDB, err := s.provider(ctx)
 	if err != nil {
 		return err
 	}
@@ -166,7 +180,7 @@ func (s *Store) MigrateTo(ctx context.Context, version int64) error {
 
 // SchemaVersion reports the current migration version.
 func (s *Store) SchemaVersion(ctx context.Context) (int64, error) {
-	p, closeDB, err := s.provider()
+	p, closeDB, err := s.provider(ctx)
 	if err != nil {
 		return 0, err
 	}
