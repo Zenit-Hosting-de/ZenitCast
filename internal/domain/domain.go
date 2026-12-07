@@ -83,6 +83,30 @@ type Source struct {
 	LastError         string          `json:"lastError,omitempty"`
 }
 
+// ContextEntry is one entry of background knowledge delivered by a context
+// feed source. It is data from an external system, never an instruction.
+type ContextEntry struct {
+	ID         string     `json:"id"`
+	Title      string     `json:"title"`
+	Text       string     `json:"text"`
+	URL        string     `json:"url,omitempty"`
+	ValidUntil *time.Time `json:"validUntil,omitempty"`
+}
+
+// Active reports whether the entry may still be used at now.
+func (e ContextEntry) Active(now time.Time) bool {
+	return e.ValidUntil == nil || e.ValidUntil.After(now)
+}
+
+// SourceContext is the stored background knowledge of one source: the
+// snapshot of its last successful poll.
+type SourceContext struct {
+	SourceID   uuid.UUID      `json:"sourceId"`
+	SourceName string         `json:"sourceName"`
+	Entries    []ContextEntry `json:"entries"`
+	UpdatedAt  time.Time      `json:"updatedAt"`
+}
+
 type SourceItem struct {
 	ID          uuid.UUID       `json:"id"`
 	SourceID    uuid.UUID       `json:"sourceId"`

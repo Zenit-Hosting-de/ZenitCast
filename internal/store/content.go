@@ -116,6 +116,65 @@ func (s *Store) DeleteSource(ctx context.Context, id uuid.UUID) error {
 	return execOne(ctx, s.db, `DELETE FROM source WHERE id = $1`, id)
 }
 
+// --- source context ----------------------------------------------------------
+
+// ReplaceSourceContext replaces the stored background knowledge of a source
+// with entries (the snapshot of one successful poll).
+func (s *Store) ReplaceSourceContext(ctx context.Context, sourceID uuid.UUID, entries []domain.ContextEntry, at time.Time) error {
+	if entries == nil {
+		entries = []domain.ContextEntry{}
+	}
+	raw, err := json.Marshal(entries)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(ctx, `
+		INSERT INTO source_context (source_id, entries, updated_at) VALUES ($1, $2, $3)
+		ON CONFLICT (source_id) DO UPDATE SET entries = EXCLUDED.entries, updated_at = EXCLUDED.updated_at`,
+		sourceID, string(raw), at)
+	return mapErr(err)
+}
+
+// ListSourceContexts returns the stored background knowledge of every
+// source (enabledOnly: only of enabled sources), ordered by source name.
+// Expired entries are included; callers filter with ContextEntry.Active.
+func (s *Store) ListSourceContexts(ctx context.Context, enabledOnly bool) ([]domain.SourceContext, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT c.source_id, s.name, c.entries, c.updated_at FROM source_context c JOIN source s ON s.id = c.source_id
+		WHERE NOT $1 OR s.enabled ORDER BY s.name, s.id`, enabledOnly)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, func(row pgx.Row) (*domain.SourceContext, error) {
+		var x domain.SourceContext
+		var raw []byte
+		if err := row.Scan(&x.SourceID, &x.SourceName, &raw, &x.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &x.Entries); err != nil {
+			return nil, err
+		}
+		return &x, nil
+	})
+}
+
+// GetSourceContext returns the stored background knowledge of a source or
+// ErrNotFound when it has none yet.
+func (s *Store) GetSourceContext(ctx context.Context, sourceID uuid.UUID) (*domain.SourceContext, error) {
+	var x domain.SourceContext
+	var raw []byte
+	err := s.db.QueryRow(ctx, `
+		SELECT c.source_id, s.name, c.entries, c.updated_at FROM source_context c JOIN source s ON s.id = c.source_id
+		WHERE c.source_id = $1`, sourceID).Scan(&x.SourceID, &x.SourceName, &raw, &x.UpdatedAt)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	if err := json.Unmarshal(raw, &x.Entries); err != nil {
+		return nil, err
+	}
+	return &x, nil
+}
+
 // --- source items ----------------------------------------------------------
 
 const sourceItemCols = `id, source_id, external_id, title, url, summary, content, published_at, fingerprint, raw, created_at`
