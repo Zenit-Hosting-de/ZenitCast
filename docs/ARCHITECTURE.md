@@ -531,7 +531,22 @@ Callback: `${ZENITCAST_PUBLIC_URL}/api/oauth/{platform}/callback`. Tokens werden
 
 - **Klicks** über UTM im vorhandenen Analytics-System; ein `AnalyticsProvider`-Plugin fragt dessen API nach
   `utm_campaign` × `utm_source` ab (System offen, F3).
+  Abgefragt wird je aktiver Kampagne der letzte volle Tag; der Fortschritt steht in
+  `campaign.analytics_collected_until`, sodass verpasste Tage auch nach einem Neustart nachgeholt werden (höchstens
+  31 Perioden). Nach `ends_at` werden Klicks noch 30 Tage gesammelt (`analytics.ClickGracePeriod`, wie die
+  Metrik-Checkpoints), danach nicht mehr.
+- **Slug unveränderlich ab dem ersten Link:** Der Slug geht beim Erzeugen der Entwürfe als `utm_campaign` in
+  `platform_draft.link_url` ein. Hat ein Entwurf der Kampagne einen Link, lehnt `PATCH /api/campaigns/{id}` einen
+  neuen Slug mit 409 `slug_in_use` ab; ein Alias für alte Slugs gibt es nicht.
 - **Plattform-Metriken** gestaffelt nach 1 h, 24 h, 7 Tagen, danach wöchentlich bis 30 Tage, als Snapshots gespeichert.
+  Die Checkpoints rechnen ab dem lokal gespeicherten `publication.published_at`, nie ab einer Zeit der Plattform.
+  LinkedIn: Wird ein Retry als Duplikat abgelehnt und fehlt das `createdAt` des genannten Posts (oder ist es nicht
+  lesbar), übernimmt der Connector den Post als Ergebnis des ersten Versuchs (best effort, getestet in
+  `internal/publish/linkedin/duplicate_test.go`); es wird nichts erneut veröffentlicht.
+- **Meta Aufrufe vs. Impressionen:** Meta ersetzt Impressionen durch Aufrufe (`post_media_view`, `views`). Jeder
+  Snapshot vermerkt in `raw.impressions_metric`, ob `impressions` Aufrufe (`views`) oder alte Impressionen enthält
+  (ältere Snapshots werden aus den Insight-Namen in `raw` abgeleitet). Der Kampagnenbericht liefert pro Plattform
+  `impressionMetrics`; zwei Einträge bedeuten eine gemischte, nicht vergleichbare Summe.
 - **Auswertung** pro Kampagne und Plattform: Posts, Reichweite (wo verfügbar), Interaktionen, Klicks, beste Posts.
 
 ---

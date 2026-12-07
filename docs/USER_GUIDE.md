@@ -453,8 +453,25 @@ Jeder Link in einem Post bekommt automatisch UTM-Parameter:
 Vorhandene UTM-Parameter in der Ziel-URL werden ersetzt, alle anderen Parameter bleiben erhalten. So siehst du in
 deinem Analytics-System, welche Plattform und Kampagne wie viele Besuche gebracht hat.
 
+**Slug ändern:** Der Slug landet beim Erzeugen der Entwürfe in deren Links. Sobald ein Entwurf der Kampagne einen
+Link hat, lässt sich der Slug nicht mehr ändern. Sonst zählen Klicks auf bereits veröffentlichte oder geplante Links
+nicht mehr zur Kampagne. Name, Beschreibung, Zeitraum und Status kannst du weiter ändern. Brauchst du einen neuen
+Slug, lege eine neue Kampagne an.
+
 Der **Kampagnenbericht** zeigt pro Plattform Anzahl der Posts, Likes, Shares, Kommentare, Impressionen und Klicks.
-Klickzahlen direkt aus deinem Analytics-System abzurufen ist **(geplant)**.
+Darunter stehen die veröffentlichten Posts, neueste zuerst, je 50 pro Seite. Mit **Ältere Posts** und
+**Neuere Posts** blätterst du. Die Summen pro Plattform gelten immer für alle Posts der Kampagne.
+
+**Meta: Aufrufe statt Impressionen.** Meta liefert statt Impressionen inzwischen Aufrufe (Facebook
+`post_media_view`, Instagram `views`). Aufrufe zählen auch wiederholtes Ansehen und sind nicht mit älteren
+Impressionen vergleichbar. ZenitCast speichert bei jedem Abruf, welche der beiden Zahlen es ist. Enthält die Summe
+einer Plattform beide, weist der Bericht darauf hin. Vergleiche solche Werte nicht direkt miteinander.
+
+**Klicks aus dem Analytics-System:** Ist ein Analytics-Provider angebunden, ruft ZenitCast einmal täglich die Klicks
+des Vortags für jede aktive Kampagne ab. War ZenitCast eine Zeit lang nicht in Betrieb, holt es die verpassten Tage
+nach dem Start nach (höchstens 31 Tage zurück). Nach dem Ende einer Kampagne sammelt ZenitCast ihre Klicks noch
+30 Tage weiter, so lange wie auch die Kennzahlen der Posts abgerufen werden. Danach nicht mehr. Deaktivierte
+Kampagnen werden nicht abgefragt.
 
 ## 12. Übersicht und Kennzahlen
 

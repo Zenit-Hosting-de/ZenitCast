@@ -143,7 +143,7 @@ Transient publish errors put the entry back to PLANNED at the later of the retry
 | POST | `/api/accounts/{id}/test` | A | `{"ok": bool, "message"}` |
 | GET/POST | `/api/campaigns` | any / E | |
 | PATCH/DELETE | `/api/campaigns/{id}` | E | |
-| GET | `/api/campaigns/{id}/report` | any | `{"campaign", "byPlatform": [{"platform","posts","likes","shares","comments","impressions","clicks"}], "posts": [...]}` |
+| GET | `/api/campaigns/{id}/report` | any | `?limit=` (Standard 50, max. 200), `?offset=`. `{"campaign", "byPlatform": [{"platform","posts","likes","shares","comments","impressions","clicks","impressionMetrics"}], "posts": [...], "totalPosts", "offset", "limit"}`; `byPlatform` summiert alle Posts, `posts` ist eine Seite (neueste zuerst). `impressionMetrics` nennt die Art der Impressionen (Meta: `views`/`impressions`), zwei Einträge = gemischte Summe. PATCH antwortet 409 `slug_in_use`, wenn ein neuer Slug gesetzt wird, obwohl Entwürfe der Kampagne schon Links mit dem alten haben. |
 | GET | `/api/dashboard` | any | `{"pendingReview": n, "scheduledNext": [...], "failed": n, "adapters": [...], "recentPublications": [...]}` |
 
 ### App-password accounts (Bluesky)
