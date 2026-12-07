@@ -302,29 +302,35 @@ func (s *Server) regenerateDraft(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, invalid("hint", "Der Hinweis darf höchstens 2000 Zeichen lang sein."))
 		return
 	}
-	d, err := s.st.GetDraft(r.Context(), id)
-	if err != nil {
-		s.fail(w, r, err)
+	if s.opts.Pipeline == nil {
+		// Nothing changes here; answer as a regenerate with a pipeline
+		// would, then report that none is available.
+		d, err := s.st.GetDraft(r.Context(), id)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		reset := d.Status == domain.DraftApproved || d.Status == domain.DraftScheduled || d.Status == domain.DraftFailed
+		if reset && !in.ResetApproval {
+			s.fail(w, r, errResetRequired)
+			return
+		}
+		s.fail(w, r, errUnavailable)
 		return
 	}
 	// The old text must not go out while the new one is written: the
 	// approval and the plan of an APPROVED, SCHEDULED or FAILED draft are
-	// withdrawn before the job starts, and only on explicit confirmation.
-	reset := d.Status == domain.DraftApproved || d.Status == domain.DraftScheduled || d.Status == domain.DraftFailed
-	if reset && !in.ResetApproval {
-		s.fail(w, r, errResetRequired)
-		return
-	}
-	if s.opts.Pipeline == nil {
-		s.fail(w, r, errUnavailable)
-		return
-	}
-	if reset {
-		if _, err := s.review.UnscheduleVersion(r.Context(), id, in.Version, auth.Actor(r.Context()),
-			"Neu erzeugen: Freigabe und Planung aufgehoben"); err != nil {
-			s.fail(w, r, err)
-			return
+	// withdrawn before the job starts, only on explicit confirmation, and
+	// checked with the draft row locked so a concurrent approve or schedule
+	// cannot slip past it. A result that arrives after a new approval goes
+	// back to IN_REVIEW with that approval withdrawn (review.Edit).
+	if _, err := s.review.PrepareRegenerate(r.Context(), id, in.Version, in.ResetApproval, auth.Actor(r.Context()),
+		"Neu erzeugen: Freigabe und Planung aufgehoben"); err != nil {
+		if errors.Is(err, review.ErrResetRequired) {
+			err = errResetRequired
 		}
+		s.fail(w, r, err)
+		return
 	}
 	job, err := s.opts.Pipeline.Regenerate(r.Context(), id, in.Hint, auth.Actor(r.Context()))
 	if err != nil {

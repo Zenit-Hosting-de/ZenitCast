@@ -84,6 +84,10 @@ var (
 	// retried or published. Only one variant per post and platform goes
 	// out; there is no A/B publishing. It also matches ErrInvalidTransition.
 	ErrNotSelected error = notSelectedError{}
+	// ErrResetRequired is returned by PrepareRegenerate for an APPROVED,
+	// SCHEDULED or FAILED draft when the caller did not confirm that the
+	// approval and the plan are withdrawn.
+	ErrResetRequired = errors.New("review: regenerating withdraws the approval; confirmation required")
 )
 
 type notSelectedError struct{}
@@ -580,11 +584,59 @@ func (s *Service) Edit(ctx context.Context, id uuid.UUID, in EditInput, actor st
 				return err
 			}
 		}
-		if err := record(ctx, q, upd, actor, ActionEdit, cur.Status, to, in.Comment,
-			map[string]any{"previousVersion": cur.Version}); err != nil {
+		extra := map[string]any{"previousVersion": cur.Version}
+		if cur.Status == domain.DraftApproved || cur.Status == domain.DraftScheduled || cur.Status == domain.DraftFailed {
+			// Visible in the history: the new text replaced an approved or
+			// planned one, whose approval and plan are gone with it.
+			extra["approvalWithdrawn"] = true
+		}
+		if err := record(ctx, q, upd, actor, ActionEdit, cur.Status, to, in.Comment, extra); err != nil {
 			return err
 		}
 		out = upd
+		return nil
+	})
+	return out, err
+}
+
+// PrepareRegenerate checks, with the draft row locked, whether a draft may be
+// rewritten, and withdraws the approval and the plan of an APPROVED,
+// SCHEDULED or FAILED draft (back to DRAFT, open entries cancelled) when
+// confirmReset is set (version, when set, must then equal the draft's
+// current version); without it such a draft yields ErrResetRequired.
+// Status check and withdrawal happen in one transaction, so a draft approved
+// or scheduled concurrently cannot slip past the confirmation. PUBLISHING
+// and PUBLISHED drafts yield ErrInvalidTransition.
+//
+// A rewrite result that arrives after the draft was approved or scheduled
+// again is applied through Edit, which withdraws that approval and plan in
+// the same transaction as the text change (back to IN_REVIEW), so an
+// approved text is never replaced silently.
+func (s *Service) PrepareRegenerate(ctx context.Context, id uuid.UUID, version *int, confirmReset bool, actor, comment string) (*domain.PlatformDraft, error) {
+	if strings.TrimSpace(actor) == "" {
+		return nil, ErrActorRequired
+	}
+	var out *domain.PlatformDraft
+	err := s.st.WithTx(ctx, func(q *store.Store) error {
+		cur, err := q.GetDraftForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		switch cur.Status {
+		case domain.DraftPublishing, domain.DraftPublished:
+			return &TransitionError{Action: ActionEdit, From: cur.Status}
+		case domain.DraftApproved, domain.DraftScheduled, domain.DraftFailed:
+			if !confirmReset {
+				return ErrResetRequired
+			}
+			upd, err := s.WithStore(q).UnscheduleVersion(ctx, id, version, actor, comment)
+			if err != nil {
+				return err
+			}
+			out = upd
+			return nil
+		}
+		out = cur
 		return nil
 	})
 	return out, err

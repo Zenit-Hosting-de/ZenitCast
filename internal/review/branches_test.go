@@ -427,3 +427,102 @@ func TestSelectVariantRejectsPublishingDraft(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareRegenerate(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	svc := review.New(st, review.Options{})
+
+	open := newDraft(t, st, domain.DraftInReview)
+	got, err := svc.PrepareRegenerate(ctx, open.ID, nil, false, "alice", "x")
+	if err != nil || got.Status != domain.DraftInReview || got.Version != open.Version {
+		t.Fatalf("IN_REVIEW must pass unchanged: %v %+v", err, got)
+	}
+	if _, err := svc.PrepareRegenerate(ctx, open.ID, nil, false, " ", "x"); !errors.Is(err, review.ErrActorRequired) {
+		t.Fatalf("no actor: %v", err)
+	}
+
+	d := approvedDraftIn(t, st, domain.DraftScheduled)
+	entry := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: time.Now().Add(time.Hour)}
+	if err := st.CreateScheduleEntry(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PrepareRegenerate(ctx, d.ID, nil, false, "alice", "x"); !errors.Is(err, review.ErrResetRequired) {
+		t.Fatalf("without confirmation: %v", err)
+	}
+	stale := d.Version + 1
+	if _, err := svc.PrepareRegenerate(ctx, d.ID, &stale, true, "alice", "x"); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("stale version: %v", err)
+	}
+	if cur, _ := st.GetDraft(ctx, d.ID); cur.Status != domain.DraftScheduled || !review.IsApproved(cur) {
+		t.Fatalf("refused prepare changed the draft: %+v", cur)
+	}
+	got, err = svc.PrepareRegenerate(ctx, d.ID, &d.Version, true, "alice", "Neu erzeugen")
+	if err != nil || got.Status != domain.DraftDraft || got.ApprovedVersion != nil {
+		t.Fatalf("confirmed: %v %+v", err, got)
+	}
+	if e, _ := st.GetScheduleEntry(ctx, entry.ID); e.Status != domain.ScheduleCancelled {
+		t.Fatalf("entry must be cancelled: %s", e.Status)
+	}
+	if ev := lastEvent(t, st, d.ID); ev == nil || ev.Action != review.ActionUnschedule || ev.Comment != "Neu erzeugen" {
+		t.Fatalf("event %+v", ev)
+	}
+
+	pub := newDraft(t, st, domain.DraftPublished)
+	if _, err := svc.PrepareRegenerate(ctx, pub.ID, nil, true, "alice", "x"); !errors.Is(err, review.ErrInvalidTransition) {
+		t.Fatalf("PUBLISHED: %v", err)
+	}
+}
+
+// TestRewriteAfterApprovalWithdrawsIt covers a rewrite result that arrives
+// after the draft was approved and scheduled again while the job ran: the
+// new text becomes a new version back in IN_REVIEW, the approval and the
+// plan are withdrawn in the same transaction, and the history says so.
+func TestRewriteAfterApprovalWithdrawsIt(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	svc := review.New(st, review.Options{})
+
+	d := newDraft(t, st, domain.DraftDraft)
+	if _, err := svc.PrepareRegenerate(ctx, d.ID, nil, false, "alice", "x"); err != nil {
+		t.Fatal(err)
+	}
+	// While the job runs, the old text is approved and scheduled.
+	if _, err := svc.Submit(ctx, d.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Approve(ctx, d.ID, "rita", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.MarkScheduled(ctx, d.ID, "rita", nil); err != nil {
+		t.Fatal(err)
+	}
+	entry := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: time.Now().Add(time.Hour)}
+	if err := st.CreateScheduleEntry(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	approved, _ := st.GetDraft(ctx, d.ID)
+
+	text := "Neuer Text"
+	got, err := svc.Edit(ctx, d.ID, review.EditInput{Text: &text, Comment: "Neu erzeugt"}, "pipeline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != domain.DraftInReview || got.ApprovedVersion != nil || got.Version != approved.Version+1 || got.Text != text {
+		t.Fatalf("rewrite result: %+v", got)
+	}
+	if e, _ := st.GetScheduleEntry(ctx, entry.ID); e.Status != domain.ScheduleCancelled {
+		t.Fatalf("entry must be cancelled: %s", e.Status)
+	}
+	// The scheduler still holding the approved version cannot publish it.
+	if _, err := svc.StartPublishing(ctx, d.ID, approved.Version, nil); !errors.Is(err, review.ErrInvalidTransition) {
+		t.Fatalf("publishing the old version: %v", err)
+	}
+	var withdrawn bool
+	if err := st.Pool().QueryRow(ctx, `SELECT coalesce((details->>'approvalWithdrawn')::bool, false) FROM audit_log
+		WHERE target_id = $1 AND action = 'draft.edit' ORDER BY id DESC LIMIT 1`, d.ID.String()).Scan(&withdrawn); err != nil || !withdrawn {
+		t.Fatalf("history must note the withdrawn approval: %v %v", err, withdrawn)
+	}
+}
