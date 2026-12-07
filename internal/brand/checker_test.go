@@ -14,6 +14,10 @@ func TestConfigCheckerPhrases(t *testing.T) {
 	}{
 		{"no phrases", nil, "alles erlaubt", nil},
 		{"blank phrases ignored", []string{"", "  ", "\t"}, "alles erlaubt", nil},
+		// Regression: a phrase of invisible format characters only is empty
+		// after normalisation and must not match every text.
+		{"invisible-only phrases ignored", []string{"\u200b", "\u00ad", "\u2060 \ufeff"}, "alles erlaubt", nil},
+		{"invisible-only phrase does not hide others", []string{"\u200b", "Gratis"}, "gratis", []string{"Gratis"}},
 		{"case-insensitive duplicates reported once", []string{"Gratis", "gratis", " GRATIS "}, "Jetzt GRATIS testen", []string{"Gratis"}},
 		{"configuration order", []string{"zweitens", "erstens"}, "erstens und zweitens", []string{"zweitens", "erstens"}},
 		{"phrase with trimmed spaces", []string{"  bester Preis  "}, "Der beste Preis", nil},

@@ -192,12 +192,15 @@ func NewChecker(phrases []string) *Checker {
 	seen := map[string]bool{}
 	for _, p := range nonEmpty(phrases) {
 		k := strings.ToLower(p)
-		if seen[k] {
+		n := normalize(p)
+		// A phrase of invisible characters only would compile to an
+		// empty pattern that matches every text.
+		if seen[k] || strings.TrimSpace(n) == "" {
 			continue
 		}
 		seen[k] = true
 		c.phrases = append(c.phrases, p)
-		c.res = append(c.res, compilePhrase(normalize(p)))
+		c.res = append(c.res, compilePhrase(n))
 	}
 	return c
 }
