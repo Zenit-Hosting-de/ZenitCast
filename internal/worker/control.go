@@ -155,6 +155,7 @@ func (w *Worker) configLoop(ctx context.Context) {
 		case <-t.C:
 		}
 		cur := w.opts.Config()
+		w.pruneEnv(cur)
 		ids := llm.NewlyEnabled(prev, cur)
 		prev = cur
 		for _, id := range ids {

@@ -389,7 +389,13 @@ Das Image enthält **keine** LLM-CLIs (siehe 14). Der Betreiber installiert sie 
   im Container nicht funktioniert, meldet man sich lokal an und lädt das Konfigurationsverzeichnis der CLI als Archiv
   hoch. Es wird nach `/data/cli-home/<cli>` entpackt.
 - **Token** (wo die CLI das kann, z. B. ein langlebiger Claude-Code-Token): Wird in der UI eingetragen, verschlüsselt
-  in der DB gespeichert und nur zur Ausführung im Job an den Worker übergeben.
+  in der DB gespeichert und nur zur Ausführung im Job an den Worker übergeben. Für Health-Probes und Login-Sitzungen
+  hält der Worker den zuletzt übergebenen Token nur im Speicher (nie auf dem Volume). Jeder Job und jede Probe der App
+  ersetzt ihn; fehlt der Token dort, wird er verworfen. Nach dem Hinterlegen oder Löschen eines Tokens prüft die App den
+  Adapter sofort, der Worker übernimmt den neuen Stand also ohne auf den nächsten Job zu warten. Wird ein Adapter
+  deaktiviert oder entfernt, verwirft der Worker dessen Token, sobald er die geänderte Konfiguration sieht; beim
+  Wiedereinschalten bringt die Probe der App ihn zurück. Ein Ablaufdatum hat der Cache nicht, weil die regelmäßigen
+  Probes sonst einen gültigen Token verlieren würden; ein abgelaufener Token führt zu `NOT_LOGGED_IN`.
 - Ohne UI geht es weiterhin per `docker exec -it <worker> claude` bzw. `kubectl exec -it -n zenitcast deploy/worker -- claude`.
 
 Danach prüft eine Health-Probe sofort, ob der Adapter einsatzbereit ist.

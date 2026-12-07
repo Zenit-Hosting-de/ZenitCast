@@ -507,6 +507,20 @@ func changesToStates(cs []router.StateChange) []jobs.AdapterStateUpdate {
 		}
 		out = append(out, u)
 	}
+// pruneEnv drops the cached secrets of adapters that cfg no longer has or
+// that are disabled: a login session or probe for them must not keep using
+// a token the app would not send anymore. Re-enabling an adapter makes the
+// app probe it with its stored token, which fills the cache again.
+func (w *Worker) pruneEnv(cfg llm.Config) {
+	w.envMu.Lock()
+	defer w.envMu.Unlock()
+	for id := range w.env {
+		if ac, ok := cfg.Adapters[id]; !ok || !ac.Enabled {
+			delete(w.env, id)
+		}
+	}
+}
+
 	return out
 }
 

@@ -287,8 +287,28 @@ func (s *Server) importCredentials(w http.ResponseWriter, r *http.Request) {
 	noContent(w)
 }
 
+// tokenChanged probes an enabled adapter in the background after its token
+// was stored or deleted. The probe carries the current token (or none), so
+// the worker replaces or drops the token it cached for probes and login
+// sessions right away instead of at its next job.
+func (s *Server) tokenChanged(id string, ac llm.AdapterConfig) {
+	if s.probe == nil || !ac.Enabled {
+		return
+	}
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	if s.bgClosed {
+		return
+	}
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		s.autoProbe(id)
+	}()
+}
+
 func (s *Server) putToken(w http.ResponseWriter, r *http.Request) {
-	id, _, err := s.adapterID(r)
+	id, ac, err := s.adapterID(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -310,11 +330,12 @@ func (s *Server) putToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAdapterToken, audit.TargetAdapter, id, map[string]any{"set": true})
+	s.tokenChanged(id, ac)
 	noContent(w)
 }
 
 func (s *Server) deleteToken(w http.ResponseWriter, r *http.Request) {
-	id, _, err := s.adapterID(r)
+	id, ac, err := s.adapterID(r)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -324,6 +345,7 @@ func (s *Server) deleteToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAdapterToken, audit.TargetAdapter, id, map[string]any{"set": false})
+	s.tokenChanged(id, ac)
 	noContent(w)
 }
 

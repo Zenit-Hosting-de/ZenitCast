@@ -50,6 +50,10 @@ func TestProbeAfterLLMConfigChange(t *testing.T) {
 	if c, raw, _ := e.req("PUT", "/api/llm/adapters/claude/token", map[string]string{"token": "sk-probe"}, true); c != 204 {
 		t.Fatalf("put token: %d %s", c, raw)
 	}
+	// Storing a token probes the adapter, so the worker caches the new token.
+	if got := ids(); !slices.Equal(got, []string{"claude"}) {
+		t.Fatalf("probe after token change: %v", got)
+	}
 	put := func(mutate func(adapters map[string]any)) {
 		t.Helper()
 		doc, err := e.srv.opts.Settings.Get(ctx, "llm")
