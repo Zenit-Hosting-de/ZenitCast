@@ -192,6 +192,11 @@ type PlatformReport struct {
 	Comments    int64  `json:"comments"`
 	Impressions int64  `json:"impressions"`
 	Clicks      int64  `json:"clicks"`
+	// ImpressionMetrics lists the kinds of impression numbers summed in
+	// Impressions when the connector records them (raw.impressions_metric,
+	// Meta: "views" or "impressions"). Two entries mean the sum mixes
+	// metrics that are not comparable.
+	ImpressionMetrics []string `json:"impressionMetrics"`
 }
 
 // ReportPost is one published publication of a campaign with its latest
@@ -203,22 +208,56 @@ type ReportPost struct {
 	Metrics     *domain.MetricSnapshot `json:"metrics,omitempty"`
 }
 
+// impressionMetricExpr is the kind of impression number of the snapshot m
+// of publication p: raw.impressions_metric, or for Meta snapshots stored
+// before that marker existed, derived from the insight names in raw.
+const impressionMetricExpr = `CASE
+		WHEN m.raw ? 'impressions_metric' THEN m.raw->>'impressions_metric'
+		WHEN p.platform = 'meta' AND (m.raw ? 'post_media_view' OR m.raw ? 'views') THEN 'views'
+		WHEN p.platform = 'meta' AND (m.raw ? 'post_impressions' OR m.raw ? 'impressions') THEN 'impressions'
+	END`
+
 // CampaignReport is the result of GET /api/campaigns/{id}/report.
+// ByPlatform covers all published posts; Posts is one page of them
+// (Offset, Limit) out of TotalPosts, newest first.
 type CampaignReport struct {
 	Campaign   domain.Campaign  `json:"campaign"`
 	ByPlatform []PlatformReport `json:"byPlatform"`
 	Posts      []ReportPost     `json:"posts"`
+	TotalPosts int64            `json:"totalPosts"`
+	Offset     int              `json:"offset"`
+	Limit      int              `json:"limit"`
 }
 
-// CampaignReport aggregates the published publications of a campaign (via
-// post.campaign_id) per platform from their latest metric snapshots.
-// ErrNotFound if the campaign does not exist.
+// Page sizes of CampaignReport.Posts: a campaign with thousands of posts
+// would otherwise return a report of several megabytes.
+const (
+	DefaultReportPosts = 50
+	MaxReportPosts     = 200
+)
+
+// CampaignReport is CampaignReportPage with the first DefaultReportPosts
+// posts.
 func (s *Store) CampaignReport(ctx context.Context, campaignID uuid.UUID) (*CampaignReport, error) {
+	return s.CampaignReportPage(ctx, campaignID, DefaultReportPosts, 0)
+}
+
+// CampaignReportPage aggregates the published publications of a campaign
+// (via post.campaign_id) per platform from their latest metric snapshots
+// and lists limit of them from offset (limit <= 0 means
+// DefaultReportPosts, at most MaxReportPosts). ErrNotFound if the campaign
+// does not exist.
+func (s *Store) CampaignReportPage(ctx context.Context, campaignID uuid.UUID, limit, offset int) (*CampaignReport, error) {
+	if limit <= 0 {
+		limit = DefaultReportPosts
+	}
+	limit = min(limit, MaxReportPosts)
+	offset = max(offset, 0)
 	c, err := s.GetCampaign(ctx, campaignID)
 	if err != nil {
 		return nil, err
 	}
-	out := &CampaignReport{Campaign: *c, ByPlatform: []PlatformReport{}, Posts: []ReportPost{}}
+	out := &CampaignReport{Campaign: *c, ByPlatform: []PlatformReport{}, Posts: []ReportPost{}, Offset: offset, Limit: limit}
 
 	const base = `
 		FROM publication p
@@ -231,23 +270,29 @@ func (s *Store) CampaignReport(ctx context.Context, campaignID uuid.UUID) (*Camp
 
 	rows, err := s.db.Query(ctx, `SELECT p.platform, count(*),
 		COALESCE(sum(m.likes), 0)::bigint, COALESCE(sum(m.shares), 0)::bigint, COALESCE(sum(m.comments), 0)::bigint,
-		COALESCE(sum(m.impressions), 0)::bigint, COALESCE(sum(m.clicks), 0)::bigint`+base+`
+		COALESCE(sum(m.impressions), 0)::bigint, COALESCE(sum(m.clicks), 0)::bigint,
+		COALESCE(array_agg(DISTINCT `+impressionMetricExpr+`)
+			FILTER (WHERE m.impressions IS NOT NULL AND `+impressionMetricExpr+` IS NOT NULL), '{}')`+base+`
 		GROUP BY p.platform ORDER BY p.platform`, campaignID)
 	if err != nil {
 		return nil, err
 	}
 	out.ByPlatform, err = collect(rows, func(r pgx.Row) (*PlatformReport, error) {
 		var x PlatformReport
-		err := r.Scan(&x.Platform, &x.Posts, &x.Likes, &x.Shares, &x.Comments, &x.Impressions, &x.Clicks)
+		err := r.Scan(&x.Platform, &x.Posts, &x.Likes, &x.Shares, &x.Comments, &x.Impressions, &x.Clicks,
+			&x.ImpressionMetrics)
 		return &x, err
 	})
 	if err != nil {
 		return nil, err
 	}
+	for _, p := range out.ByPlatform {
+		out.TotalPosts += p.Posts
+	}
 
 	rows, err = s.db.Query(ctx, `SELECT `+prefixed("p", publicationCols)+`, d.text, i.title,
 		m.id, m.publication_id, m.fetched_at, m.impressions, m.reach, m.likes, m.shares, m.comments, m.clicks, m.raw`+base+`
-		ORDER BY p.published_at DESC NULLS LAST, p.id`, campaignID)
+		ORDER BY p.published_at DESC NULLS LAST, p.id LIMIT $2 OFFSET $3`, campaignID, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -309,10 +354,12 @@ func (s *Store) DashboardCounts(ctx context.Context, now time.Time) (DashboardCo
 }
 
 // RecentPublications returns the latest publications (any status), newest
-// first by published_at, then by last update.
+// first by published_at, or by created_at for publications that were not
+// published (failed, pending). This is the time the dashboard shows, so the
+// order matches the displayed times.
 func (s *Store) RecentPublications(ctx context.Context, limit int) ([]domain.Publication, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+prefixed("p", publicationCols)+` FROM publication p
-		ORDER BY COALESCE(p.published_at, p.updated_at) DESC, p.id LIMIT $1`, limitOr(limit, 10))
+		ORDER BY COALESCE(p.published_at, p.created_at) DESC, p.id LIMIT $1`, limitOr(limit, 10))
 	if err != nil {
 		return nil, err
 	}
