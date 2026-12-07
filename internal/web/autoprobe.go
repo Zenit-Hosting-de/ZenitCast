@@ -34,6 +34,11 @@ func (s *Server) llmChanged(before llm.Config) {
 	if s.probe == nil {
 		return
 	}
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	if s.bgClosed {
+		return
+	}
 	for _, id := range llm.NewlyEnabled(before, s.opts.Settings.LLM()) {
 		s.bg.Add(1)
 		go func() {
@@ -44,7 +49,7 @@ func (s *Server) llmChanged(before llm.Config) {
 }
 
 func (s *Server) autoProbe(id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), autoProbeTimeout)
+	ctx, cancel := context.WithTimeout(s.bgCtx, autoProbeTimeout)
 	defer cancel()
 	log := s.log.With("adapter", id)
 	delay := s.probeDelay
@@ -55,11 +60,17 @@ func (s *Server) autoProbe(id string) {
 		case <-time.After(delay):
 		}
 		env, err := s.vault.AdapterEnv(s.opts.Settings.LLM)(ctx, id)
+		if err != nil && s.bgCtx.Err() != nil {
+			return // shutting down
+		}
 		if err != nil {
 			log.Warn("adapter probe after configuration change: load token", "err", err)
 			return
 		}
 		u, err := s.probe(ctx, id, env)
+		if err != nil && s.bgCtx.Err() != nil {
+			return // shutting down
+		}
 		if err == nil {
 			if _, err := s.applyState(ctx, id, u); err != nil {
 				log.Warn("adapter probe after configuration change: store state", "err", err)
@@ -90,3 +101,15 @@ func (s *Server) configChanging(key string) (llm.Config, bool) {
 
 // waitBackground waits for background work started by requests (tests).
 func (s *Server) waitBackground() { s.bg.Wait() }
+
+// Close cancels background work started by requests (probes after
+// configuration changes) and waits for it to end. Call it after the HTTP
+// server has stopped and before the store and Redis are closed; no new
+// background work starts afterwards.
+func (s *Server) Close() {
+	s.bgMu.Lock()
+	s.bgClosed = true
+	s.bgMu.Unlock()
+	s.bgCancel()
+	s.bg.Wait()
+}

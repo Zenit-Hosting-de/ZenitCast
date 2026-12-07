@@ -115,3 +115,67 @@ func TestProbeAfterLLMConfigChange(t *testing.T) {
 		t.Fatalf("retried without worker: %v", got)
 	}
 }
+
+// Close cancels a running probe and waits for it, so that no probe uses
+// the store or Redis after shutdown, and starts no probes afterwards.
+func TestCloseStopsProbes(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.srv.probeDelay, e.srv.probeRetry = 0, 10*time.Millisecond
+	started := make(chan struct{}, 4)
+	var mu sync.Mutex
+	var canceled bool
+	e.srv.probe = func(ctx context.Context, _ string, _ map[string]string) (*jobs.AdapterStateUpdate, error) {
+		started <- struct{}{}
+		<-ctx.Done() // a probe the worker does not answer
+		mu.Lock()
+		canceled = true
+		mu.Unlock()
+		return nil, ctx.Err()
+	}
+	setEnabled := func(on bool) {
+		t.Helper()
+		doc, err := e.srv.opts.Settings.Get(ctx, "llm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data map[string]any
+		if err := json.Unmarshal(doc.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		data["adapters"].(map[string]any)["claude"].(map[string]any)["enabled"] = on
+		if c, raw, _ := e.req("PUT", "/api/config/llm", map[string]any{"data": data, "version": doc.Version}, true); c != 200 {
+			t.Fatalf("put llm: %d %s", c, raw)
+		}
+	}
+	setEnabled(false)
+	setEnabled(true)
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("probe did not start")
+	}
+
+	done := make(chan struct{})
+	go func() { e.srv.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close did not stop the running probe")
+	}
+	mu.Lock()
+	if !canceled {
+		t.Error("probe context was not canceled")
+	}
+	mu.Unlock()
+
+	// No probe starts after Close.
+	setEnabled(false)
+	setEnabled(true)
+	e.srv.waitBackground()
+	select {
+	case <-started:
+		t.Fatal("probe started after Close")
+	default:
+	}
+}

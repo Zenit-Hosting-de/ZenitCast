@@ -111,6 +111,11 @@ func Run(ctx context.Context, o Options) error {
 		if app != nil && app.st != nil {
 			defer app.st.Close()
 		}
+		if app != nil && app.server != nil {
+			// Runs before the store and Redis are closed (defers run in
+			// reverse) and after g.wait has stopped the HTTP server.
+			defer app.server.Close()
+		}
 		if err != nil {
 			cancel()
 			g.wait()
