@@ -567,6 +567,9 @@ Unter **Termine** bzw. in der Übersicht siehst du Termine mit Status `FAILED` u
 - **Berechtigung/Token:** siehe oben.
 - **Vorübergehender Fehler:** ZenitCast hat bereits automatisch wiederholt. Ist die Ursache behoben, klick auf
   **Erneut versuchen** (Reviewer).
+- **Plattform deaktiviert / nicht gesendet:** Steht am Termin „Nicht an die Plattform gesendet“, ist der Post nie
+  rausgegangen, z. B. weil die Plattform unter **Einstellungen → Konfiguration** (`platforms`) deaktiviert wurde. Den
+  genauen Grund zeigt der **Verlauf** des Entwurfs. Aktiviere die Plattform und plane den Post erneut ein.
 
 Vorsicht bei **Meta**: Die Graph API kennt keinen Idempotency-Key. Ist ein Versuch nach einem Timeout auf der Plattform
 doch angekommen, entsteht beim erneuten Versuch ein Duplikat. Prüf die Seite, bevor du einen Meta-Post wiederholst.
