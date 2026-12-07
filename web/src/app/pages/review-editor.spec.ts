@@ -120,6 +120,23 @@ describe('ReviewEditorPage', () => {
     expect(list?.url).toContain('postId=p1');
   });
 
+  it('stays editable when the sibling drafts fail to load', async () => {
+    const { fixture, el } = await setup(draft({}), {
+      routes: { 'GET /api/drafts': () => jsonResponse({ error: 'kaputt' }, 500) },
+    });
+    expect(el.textContent).toContain('Idee');
+    await type(fixture, 'Neuer Text');
+    expect(button(el, 'Speichern').disabled).toBe(false);
+  });
+
+  it('shows the draft when the platforms fail to load', async () => {
+    const { el } = await setup(draft({ text: 'Kurz.' }), {
+      routes: { 'GET /api/platforms': () => jsonResponse({ error: 'kaputt' }, 500) },
+    });
+    expect(el.textContent).toContain('Idee');
+    expect(el.querySelector('textarea')?.value).toBe('Kurz.');
+  });
+
   it('counts the rendered post with links as 23 characters on X', async () => {
     const { el } = await setup(
       draft({ text: 'Neu', hashtags: ['zenit'], linkUrl: 'https://example.org/' + 'a'.repeat(60) }),

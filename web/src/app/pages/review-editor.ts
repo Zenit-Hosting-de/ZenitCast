@@ -387,7 +387,8 @@ export class ReviewEditorPage {
 
   private readonly capabilities = computed(() => {
     const platform = this.detail.value()?.draft.platform;
-    return this.platforms.value()?.find((p) => p.id === platform)?.capabilities;
+    const platforms = this.platforms.hasValue() ? this.platforms.value() : [];
+    return platforms.find((p) => p.id === platform)?.capabilities;
   });
 
   /** The post as the platform will receive it: text, link and hashtags. */
@@ -484,7 +485,7 @@ export class ReviewEditorPage {
 
   protected readonly platformTabs = computed(() => {
     const byPlatform = new Map<string, PlatformDraft>();
-    for (const d of this.siblings.value() ?? []) {
+    for (const d of this.siblings.hasValue() ? this.siblings.value() : []) {
       const current = byPlatform.get(d.platform);
       if (!current || (d.selected && !current.selected) || d.id === this.id()) {
         byPlatform.set(d.platform, d);
