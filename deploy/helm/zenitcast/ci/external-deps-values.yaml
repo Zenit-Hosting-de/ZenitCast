@@ -1,0 +1,27 @@
+# Used by CI: production layout with external PostgreSQL and Redis. The pods read
+# all keys from an existing Secret; the chart generates nothing. Dummy values only.
+postgresql:
+  enabled: false
+redis:
+  enabled: false
+publicUrl: https://cast.example.org
+secrets:
+  existingSecret: zenitcast-prod
+  githubToken:
+    secretName: zenitcast-github
+    key: token
+networkPolicy:
+  defaultDeny: false
+  postgresTo:
+    - ipBlock:
+        cidr: 10.20.0.10/32
+  postgresPort: 6432
+  redisTo:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: cache
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: valkey
+persistence:
+  existingClaim: zenitcast-data
