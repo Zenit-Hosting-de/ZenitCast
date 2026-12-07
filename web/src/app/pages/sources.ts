@@ -653,24 +653,26 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
             Schließen
           </button>
           @if (s.lastError) {
-            <p class="app-text z-muted">
+            <p class="app-text z-muted app-panel-inset">
               Letzter Fehler: <span class="z-mono">{{ s.lastError }}</span>
             </p>
           }
           @if (s.contextCount !== undefined) {
-            <h3 class="app-subheading">Hintergrundwissen</h3>
-            <dl class="app-facts">
-              <dt>Anzahl Hintergrund-Einträge</dt>
-              <dd>{{ count(s.contextCount) }}</dd>
-              <dt>Zuletzt aktualisiert</dt>
-              <dd class="z-mono">
-                {{ s.contextUpdatedAt ? date(s.contextUpdatedAt) : 'Noch nicht abgerufen' }}
-              </dd>
-            </dl>
-            <p class="app-text z-muted">
-              Aktive Einträge fließen als Hintergrundwissen in die Prompts für Ideen und Entwürfe.
-              Format: <span class="z-mono">{{ docRef }}</span>.
-            </p>
+            <div class="app-panel-inset">
+              <h3 class="app-subheading">Hintergrundwissen</h3>
+              <dl class="app-facts">
+                <dt>Anzahl Hintergrund-Einträge</dt>
+                <dd>{{ count(s.contextCount) }}</dd>
+                <dt>Zuletzt aktualisiert</dt>
+                <dd class="z-mono">
+                  {{ s.contextUpdatedAt ? date(s.contextUpdatedAt) : 'Noch nicht abgerufen' }}
+                </dd>
+              </dl>
+              <p class="app-text z-muted">
+                Aktive Einträge fließen als Hintergrundwissen in die Prompts für Ideen und Entwürfe.
+                Format: <span class="z-mono">{{ docRef }}</span>.
+              </p>
+            </div>
             @if (context.error()) {
               <app-load-error [error]="context.error()" (retry)="context.reload()" />
             } @else if (context.isLoading()) {
@@ -711,7 +713,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                 </table>
               </z-table-container>
             }
-            <h3 class="app-subheading">Einträge</h3>
+            <h3 class="app-subheading app-panel-inset">Einträge</h3>
           }
           @if (items.error()) {
             <app-load-error [error]="items.error()" (retry)="items.reload()" />

@@ -132,6 +132,13 @@
   overflow-wrap: anywhere;
 }
 
+/* Text and fact lists inside a flush panel keep the panel's inner spacing. */
+.app-panel-inset {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+}
+
 .app-subheading {
   margin: 0;
   font-size: inherit;
