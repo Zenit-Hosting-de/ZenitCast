@@ -77,7 +77,9 @@ interface SlotDialogData {
               (change)="weekday.set($any($event.target).value)"
             >
               @for (d of weekdays; track $index) {
-                <option [value]="'' + $index">{{ d }}</option>
+                <option [value]="'' + $index" [selected]="'' + $index === weekday()">
+                  {{ d }}
+                </option>
               }
             </select>
           </z-select>
