@@ -216,6 +216,17 @@ func (s *Store) DeleteLLMCallsBefore(ctx context.Context, t time.Time) (int64, e
 	return tag.RowsAffected(), err
 }
 
+// DeleteLLMJobsBefore removes finished jobs created before t (retention:
+// llm_job.request holds the prompt and llm_job.result the model output).
+// Their calls go with them; ideas and drafts keep their row with
+// llm_job_id cleared. Jobs whose result was not handled yet are kept
+// unless they finished before t as well.
+func (s *Store) DeleteLLMJobsBefore(ctx context.Context, t time.Time) (int64, error) {
+	tag, err := s.db.Exec(ctx, `DELETE FROM llm_job WHERE created_at < $1 AND status IN ('DONE', 'FAILED')
+		AND (handled_at IS NOT NULL OR finished_at < $1)`, t)
+	return tag.RowsAffected(), err
+}
+
 // LLMStats is the per-adapter aggregate returned by LLMStatsByAdapter
 // (GET /api/llm/stats).
 type LLMStats struct {

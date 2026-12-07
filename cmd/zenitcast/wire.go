@@ -241,6 +241,11 @@ func housekeeping(ctx context.Context, st *store.Store, a *auth.Service, cfg *se
 			} else if n > 0 {
 				log.Info("old llm calls removed", "count", n)
 			}
+			if n, err := st.DeleteLLMJobsBefore(ctx, time.Now().Add(-ret)); err != nil && ctx.Err() == nil {
+				log.Warn("cleanup llm jobs", "err", err)
+			} else if n > 0 {
+				log.Info("old llm jobs removed", "count", n)
+			}
 		}
 		select {
 		case <-ctx.Done():
