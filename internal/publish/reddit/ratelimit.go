@@ -1,0 +1,182 @@
+package reddit
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+)
+
+// sinkKey is the context key of the per-request headerSink.
+type sinkKey struct{}
+
+// headerSink receives the response headers of one request, including error
+// responses, which publish.HTTP.Do does not return.
+type headerSink struct {
+	mu sync.Mutex
+	h  http.Header
+}
+
+func (s *headerSink) set(h http.Header) {
+	s.mu.Lock()
+	s.h = h.Clone()
+	s.mu.Unlock()
+}
+
+func (s *headerSink) get() http.Header {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.h
+}
+
+// captureTransport copies response headers into the request's headerSink.
+type captureTransport struct{ base http.RoundTripper }
+
+func (t captureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(r)
+	if err == nil && resp != nil {
+		if s, ok := r.Context().Value(sinkKey{}).(*headerSink); ok {
+			s.set(resp.Header)
+		}
+	}
+	return resp, err
+}
+
+// baseTransport returns o.Transport or a transport with the same settings
+// publish.NewHTTP uses by default.
+func baseTransport(o publish.HTTPOptions) http.RoundTripper {
+	if o.Transport != nil {
+		return o.Transport
+	}
+	dial, hdr := o.DialTimeout, o.HeaderTimeout
+	if dial <= 0 {
+		dial = 10 * time.Second
+	}
+	if hdr <= 0 {
+		hdr = 20 * time.Second
+	}
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: dial, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   dial,
+		ResponseHeaderTimeout: hdr,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   4,
+		ForceAttemptHTTP2:     true,
+	}
+}
+
+// defaultRateLimitWait is used for a 429 without any reset information.
+const defaultRateLimitWait = time.Minute
+
+// rateLimits tracks exhausted rate-limit windows per account.
+type rateLimits struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+func newRateLimits() *rateLimits { return &rateLimits{until: map[string]time.Time{}} }
+
+func (r *rateLimits) block(key string, until time.Time) {
+	if key == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if until.After(r.until[key]) {
+		r.until[key] = until
+	}
+}
+
+// check returns a transient rate-limit error while key's window is
+// exhausted.
+func (r *rateLimits) check(key string, now time.Time) error {
+	if key == "" {
+		return nil
+	}
+	r.mu.Lock()
+	until, ok := r.until[key]
+	if ok && !now.Before(until) {
+		delete(r.until, key)
+		ok = false
+	}
+	r.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	wait := until.Sub(now)
+	e := publish.Transient(publish.CodeRateLimit,
+		fmt.Sprintf("Reddit: Rate-Limit erschöpft, nächster Versuch in %s", wait.Round(time.Second)), nil)
+	e.RetryAfter = wait
+	return e
+}
+
+// parseRateHeaders reads X-Ratelimit-Remaining and X-Ratelimit-Reset
+// (seconds until the window resets).
+func parseRateHeaders(h http.Header) (remaining float64, reset time.Duration, ok bool) {
+	if h == nil {
+		return 0, 0, false
+	}
+	rem := strings.TrimSpace(h.Get("X-Ratelimit-Remaining"))
+	if rem == "" {
+		return 0, 0, false
+	}
+	f, err := strconv.ParseFloat(rem, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	if s, err := strconv.ParseFloat(strings.TrimSpace(h.Get("X-Ratelimit-Reset")), 64); err == nil && s > 0 && s < 1e6 {
+		reset = time.Duration(s * float64(time.Second))
+	}
+	return f, reset, true
+}
+
+// observe records the rate-limit headers of a response and adjusts err:
+//   - an exhausted window (remaining < 1) blocks further requests of key
+//     until it resets;
+//   - an HTTP 429 without Retry-After gets RetryAfter from
+//     X-Ratelimit-Reset (or defaultRateLimitWait);
+//   - any other error while the window is exhausted becomes a transient
+//     rate-limit error.
+func (r *rateLimits) observe(key string, h http.Header, now time.Time, err error) error {
+	remaining, reset, ok := parseRateHeaders(h)
+	exhausted := ok && remaining < 1
+	if exhausted {
+		wait := reset
+		if wait <= 0 {
+			wait = defaultRateLimitWait
+		}
+		r.block(key, now.Add(wait))
+	}
+	if err == nil {
+		return nil
+	}
+	var pe *publish.Error
+	if !errors.As(err, &pe) {
+		return err
+	}
+	switch {
+	case pe.Status == http.StatusTooManyRequests:
+		if pe.RetryAfter <= 0 {
+			pe.RetryAfter = reset
+			if pe.RetryAfter <= 0 {
+				pe.RetryAfter = defaultRateLimitWait
+			}
+		}
+		r.block(key, now.Add(pe.RetryAfter))
+	case exhausted && pe.Status >= 400 && pe.Status < 500:
+		wait := reset
+		if wait <= 0 {
+			wait = defaultRateLimitWait
+		}
+		return &publish.Error{Kind: publish.KindTransient, Code: publish.CodeRateLimit, Status: pe.Status,
+			RetryAfter: wait, Message: "Reddit: Rate-Limit erschöpft (" + pe.Message + ")", Err: pe.Err}
+	}
+	return err
+}
