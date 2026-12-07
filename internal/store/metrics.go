@@ -52,14 +52,48 @@ func (s *Store) LatestMetricSnapshot(ctx context.Context, publicationID uuid.UUI
 		ORDER BY fetched_at DESC, id LIMIT 1`, publicationID))
 }
 
-// ListPublicationsForMetrics returns PUBLISHED publications published at or
-// after since, oldest fetch first (publications without snapshots first),
-// so the metrics job can refresh them round-robin.
-func (s *Store) ListPublicationsForMetrics(ctx context.Context, since time.Time, limit int) ([]domain.Publication, error) {
+// MetricsQuery selects the publications ListPublicationsForMetrics returns.
+type MetricsQuery struct {
+	// Now is the reference time for due checkpoints (required).
+	Now time.Time
+	// Since bounds published_at from below; older publications are ignored.
+	Since time.Time
+	// Checkpoints are the offsets after published_at at which a snapshot is
+	// due (see analytics.DueCheckpoint). Empty means no publication is due.
+	Checkpoints []time.Duration
+	// Platforms limits the result to these platforms; nil means all.
+	Platforms []string
+	// ExcludePublications and ExcludeAccounts are skipped, e.g. because
+	// they are backing off after failed fetches.
+	ExcludePublications []uuid.UUID
+	ExcludeAccounts     []uuid.UUID
+	Limit               int // default 100
+}
+
+// ListPublicationsForMetrics returns PUBLISHED publications with an external
+// post id, published at or after q.Since, for which a metric snapshot is
+// due: the latest checkpoint at or before q.Now has passed and no snapshot
+// was fetched at or after it (missed checkpoints collapse into one). This
+// mirrors analytics.DueCheckpoint, so publications that are not due do not
+// take batch slots. Oldest fetch first (publications without snapshots
+// first), so the metrics job refreshes them round-robin.
+func (s *Store) ListPublicationsForMetrics(ctx context.Context, q MetricsQuery) ([]domain.Publication, error) {
+	cps := make([]int64, len(q.Checkpoints))
+	for i, c := range q.Checkpoints {
+		cps[i] = c.Microseconds()
+	}
 	rows, err := s.db.Query(ctx, `SELECT `+prefixed("p", publicationCols)+` FROM publication p
 		LEFT JOIN LATERAL (SELECT max(fetched_at) AS last FROM metric_snapshot m WHERE m.publication_id = p.id) m ON true
-		WHERE p.status = 'PUBLISHED' AND p.published_at >= $1
-		ORDER BY m.last NULLS FIRST, p.published_at LIMIT $2`, since, limitOr(limit, 100))
+		CROSS JOIN LATERAL (SELECT max(p.published_at + make_interval(secs => c / 1000000.0)) AS due
+			FROM unnest($3::bigint[]) AS c
+			WHERE p.published_at + make_interval(secs => c / 1000000.0) <= $2) cp
+		WHERE p.status = 'PUBLISHED' AND p.external_post_id <> '' AND p.published_at >= $1
+			AND cp.due IS NOT NULL AND (m.last IS NULL OR m.last < cp.due)
+			AND ($4::text[] IS NULL OR p.platform = ANY($4::text[]))
+			AND NOT p.id = ANY(COALESCE($5::uuid[], '{}'))
+			AND NOT p.account_id = ANY(COALESCE($6::uuid[], '{}'))
+		ORDER BY m.last NULLS FIRST, p.published_at, p.id LIMIT $7`,
+		q.Since, q.Now, cps, q.Platforms, q.ExcludePublications, q.ExcludeAccounts, limitOr(q.Limit, 100))
 	if err != nil {
 		return nil, err
 	}
@@ -82,14 +116,29 @@ type AnalyticsSnapshot struct {
 	Raw         json.RawMessage `json:"raw,omitempty"`
 }
 
-// InsertAnalyticsSnapshot stores an analytics snapshot; ID is filled when zero.
-func (s *Store) InsertAnalyticsSnapshot(ctx context.Context, x *AnalyticsSnapshot) error {
+// InsertAnalyticsSnapshot stores an analytics snapshot; ID is filled when
+// zero. A row for the same campaign, utm_source and period start is kept:
+// then nothing is stored and inserted is false.
+func (s *Store) InsertAnalyticsSnapshot(ctx context.Context, x *AnalyticsSnapshot) (inserted bool, err error) {
 	newID(&x.ID)
-	_, err := s.db.Exec(ctx, `
+	tag, err := s.db.Exec(ctx, `
 		INSERT INTO analytics_snapshot (id, campaign_id, utm_source, period_start, period_end, clicks, sessions, conversions, raw)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (campaign_id, utm_source, period_start) DO NOTHING`,
 		x.ID, x.CampaignID, x.UTMSource, x.PeriodStart, x.PeriodEnd, x.Clicks, x.Sessions, x.Conversions, jsonParam(x.Raw))
-	return mapErr(err)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// HasAnalyticsPeriod reports whether the campaign has any analytics row for
+// the period starting at periodStart.
+func (s *Store) HasAnalyticsPeriod(ctx context.Context, campaignID uuid.UUID, periodStart time.Time) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM analytics_snapshot
+		WHERE campaign_id = $1 AND period_start = $2)`, campaignID, periodStart).Scan(&ok)
+	return ok, err
 }
 
 // ListAnalyticsSnapshots returns the snapshots of a campaign ordered by

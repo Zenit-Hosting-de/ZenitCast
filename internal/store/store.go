@@ -141,6 +141,29 @@ func (s *Store) MigrateDownAll(ctx context.Context) error {
 	return nil
 }
 
+// MigrateTo migrates up or down to the given version. Intended for tests of
+// data migrations only.
+func (s *Store) MigrateTo(ctx context.Context, version int64) error {
+	p, closeDB, err := s.provider()
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+	cur, err := p.GetDBVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("store: migrate to %d: %w", version, err)
+	}
+	if cur < version {
+		_, err = p.UpTo(ctx, version)
+	} else if cur > version {
+		_, err = p.DownTo(ctx, version)
+	}
+	if err != nil {
+		return fmt.Errorf("store: migrate to %d: %w", version, err)
+	}
+	return nil
+}
+
 // SchemaVersion reports the current migration version.
 func (s *Store) SchemaVersion(ctx context.Context) (int64, error) {
 	p, closeDB, err := s.provider()

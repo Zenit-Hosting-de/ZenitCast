@@ -347,3 +347,39 @@ func TestCollectAnalyticsOncePerPeriod(t *testing.T) {
 		t.Fatalf("rows: %+v", rows)
 	}
 }
+
+func TestCollectMetricsBackoffDoesNotUseBatchSlots(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	published := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	failing := newCounting("f")
+	failing.MetricsErr = publish.Transient(publish.CodeServer, "boom", nil)
+	ok := newCounting("o")
+	likes := int64(1)
+	ok.Metrics = &publish.Metrics{Likes: &likes}
+	// The failing publication is older, so it sorts first with Batch 1.
+	newPublication(t, st, "f", published.Add(-time.Minute))
+	good := newPublication(t, st, "o", published)
+
+	clock := &fakeClock{t: published.Add(time.Hour)}
+	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(failing, ok),
+		Accounts: resolver{}, Clock: clock, Batch: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CollectMetrics(ctx); err == nil {
+		t.Fatal("want fetch error")
+	}
+	// The failing publication backs off and leaves the slot to the other.
+	clock.Set(published.Add(time.Hour + time.Minute))
+	if n, err := c.CollectMetrics(ctx); n != 1 || err != nil {
+		t.Fatalf("second run: %d %v", n, err)
+	}
+	if failing.Calls() != 1 || ok.Calls() != 1 {
+		t.Fatalf("calls: failing %d, ok %d", failing.Calls(), ok.Calls())
+	}
+	if snaps, _ := st.ListMetricSnapshots(ctx, good.ID); len(snaps) != 1 {
+		t.Fatalf("snapshots: %d", len(snaps))
+	}
+}

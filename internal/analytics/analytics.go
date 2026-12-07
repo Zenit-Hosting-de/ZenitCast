@@ -207,7 +207,10 @@ func (c *Collector) CollectMetrics(ctx context.Context) (int, error) {
 	now := c.cfg.Clock.Now().UTC()
 	c.prune(now)
 	maxCP := c.cfg.Checkpoints[len(c.cfg.Checkpoints)-1]
-	pubs, err := c.cfg.Store.ListPublicationsForMetrics(ctx, now.Add(-maxCP-24*time.Hour), c.cfg.Batch)
+	q := store.MetricsQuery{Now: now, Since: now.Add(-maxCP - 24*time.Hour), Checkpoints: c.cfg.Checkpoints,
+		Platforms: c.metricPlatforms(), Limit: c.cfg.Batch}
+	q.ExcludePublications, q.ExcludeAccounts = c.backingOff(now)
+	pubs, err := c.cfg.Store.ListPublicationsForMetrics(ctx, q)
 	if err != nil {
 		return 0, err
 	}
@@ -285,6 +288,35 @@ func (c *Collector) collectOne(ctx context.Context, p *domain.Publication, now t
 	delete(c.pubs, p.ID)
 	c.mu.Unlock()
 	return true, nil
+}
+
+// metricPlatforms returns the registered platforms that report metrics.
+func (c *Collector) metricPlatforms() []string {
+	out := []string{}
+	for _, conn := range c.cfg.Registry.All() {
+		if conn.Capabilities().Metrics {
+			out = append(out, conn.Platform())
+		}
+	}
+	return out
+}
+
+// backingOff returns the publications and accounts that wait at now, so
+// the store query does not spend batch slots on them.
+func (c *Collector) backingOff(now time.Time) (pubs, accounts []uuid.UUID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, b := range c.pubs {
+		if now.Before(b.until) {
+			pubs = append(pubs, id)
+		}
+	}
+	for k, t := range c.accounts {
+		if now.Before(t) {
+			accounts = append(accounts, k.account)
+		}
+	}
+	return pubs, accounts
 }
 
 // blocked reports whether the publication or its account is backing off.
@@ -375,8 +407,10 @@ func AnalyticsPeriod(now time.Time, interval time.Duration) (from, to time.Time)
 
 // CollectAnalytics asks the provider for the clicks of every active
 // campaign in the last full period (see AnalyticsPeriod) and stores the
-// rows. Campaigns that already have rows for that period are skipped, so a
-// restart does not count clicks twice. It returns the number of stored rows.
+// rows. Campaigns that already have rows for that period are skipped, and
+// the unique (campaign, utm_source, period start) index drops rows stored
+// twice by concurrent collectors, so clicks are never counted twice. It
+// returns the number of stored rows.
 func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, error) {
 	if _, ok := c.cfg.Provider.(NoopProvider); ok {
 		return 0, nil
@@ -392,12 +426,14 @@ func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, e
 		if ctx.Err() != nil {
 			break
 		}
-		existing, err := c.cfg.Store.ListAnalyticsSnapshots(ctx, camp.ID)
+		// Skip periods that are already stored instead of asking the
+		// provider again; the unique index drops rows of a racing collector.
+		done, err := c.cfg.Store.HasAnalyticsPeriod(ctx, camp.ID, from)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if hasPeriod(existing, from) {
+		if done {
 			continue
 		}
 		rows, err := c.cfg.Provider.Clicks(ctx, camp, from, to)
@@ -414,21 +450,15 @@ func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, e
 			if r.PeriodEnd.IsZero() {
 				r.PeriodEnd = to
 			}
-			if err := c.cfg.Store.InsertAnalyticsSnapshot(ctx, &r); err != nil {
+			inserted, err := c.cfg.Store.InsertAnalyticsSnapshot(ctx, &r)
+			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
-			stored++
+			if inserted {
+				stored++
+			}
 		}
 	}
 	return stored, errors.Join(errs...)
-}
-
-func hasPeriod(rows []store.AnalyticsSnapshot, from time.Time) bool {
-	for i := range rows {
-		if rows[i].PeriodStart.Equal(from) {
-			return true
-		}
-	}
-	return false
 }

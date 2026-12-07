@@ -544,3 +544,143 @@ func TestWithTxRollback(t *testing.T) {
 		t.Fatal("rollback failed")
 	}
 }
+
+func TestListPublicationsForMetricsDue(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	acc := &domain.PlatformAccount{Platform: domain.PlatformMastodon, DisplayName: "M", Status: "connected"}
+	must(t, s.CreatePlatformAccount(c, acc))
+	other := &domain.PlatformAccount{Platform: domain.PlatformBluesky, DisplayName: "B", Status: "connected"}
+	must(t, s.CreatePlatformAccount(c, other))
+
+	n := 0
+	publish := func(platform string, account uuid.UUID, age time.Duration, lastFetch *time.Duration) *domain.Publication {
+		t.Helper()
+		n++
+		d := newDraft(t, s, platform, domain.DraftPublished, nil)
+		e := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: now, Status: domain.ScheduleDone}
+		must(t, s.CreateScheduleEntry(c, e))
+		at := now.Add(-age)
+		p := &domain.Publication{ScheduleEntryID: e.ID, DraftID: d.ID, Platform: platform, AccountID: account,
+			IdempotencyKey: uuid.NewString(), ExternalPostID: "ext", Status: domain.PublicationPublished, PublishedAt: &at}
+		must(t, s.CreatePublication(c, p))
+		if lastFetch != nil {
+			must(t, s.InsertMetricSnapshot(c, &domain.MetricSnapshot{PublicationID: p.ID, FetchedAt: at.Add(*lastFetch)}))
+		}
+		return p
+	}
+	dur := func(d time.Duration) *time.Duration { return &d }
+	h := time.Hour
+
+	publish(domain.PlatformMastodon, acc.ID, 30*time.Minute, nil)                  // before 1h: not due
+	firstDue := publish(domain.PlatformMastodon, acc.ID, 2*h, nil)                 // 1h due, never fetched
+	publish(domain.PlatformMastodon, acc.ID, 3*h, dur(h))                          // 1h done, 24h not yet
+	day := publish(domain.PlatformMastodon, acc.ID, 25*h, dur(h))                  // 24h due
+	collapsed := publish(domain.PlatformMastodon, acc.ID, 10*24*h, nil)            // 7d due (1h, 24h missed)
+	publish(domain.PlatformMastodon, acc.ID, 31*24*h, dur(30*24*h))                // finished
+	bluesky := publish(domain.PlatformBluesky, other.ID, 2*h, nil)                 // due, other platform
+	excluded := publish(domain.PlatformMastodon, acc.ID, 2*h, dur(30*time.Minute)) // due, but backing off
+
+	ids := func(q store.MetricsQuery) map[uuid.UUID]bool {
+		t.Helper()
+		q.Now = now
+		q.Since = now.Add(-31 * 24 * h)
+		q.Checkpoints = []time.Duration{h, 24 * h, 7 * 24 * h, 30 * 24 * h}
+		got, err := s.ListPublicationsForMetrics(c, q)
+		must(t, err)
+		out := map[uuid.UUID]bool{}
+		for _, p := range got {
+			out[p.ID] = true
+		}
+		return out
+	}
+	got := ids(store.MetricsQuery{})
+	for _, p := range []*domain.Publication{firstDue, day, collapsed, bluesky, excluded} {
+		if !got[p.ID] {
+			t.Errorf("due publication %s missing", p.ID)
+		}
+	}
+	if len(got) != 5 {
+		t.Fatalf("got %d publications, want 5", len(got))
+	}
+
+	got = ids(store.MetricsQuery{Platforms: []string{domain.PlatformMastodon},
+		ExcludePublications: []uuid.UUID{excluded.ID}})
+	if len(got) != 3 || got[bluesky.ID] || got[excluded.ID] {
+		t.Fatalf("filtered: %v", got)
+	}
+	if got := ids(store.MetricsQuery{ExcludeAccounts: []uuid.UUID{acc.ID}}); len(got) != 1 || !got[bluesky.ID] {
+		t.Fatalf("excluded account: %v", got)
+	}
+	if got := ids(store.MetricsQuery{Platforms: []string{}}); len(got) != 0 {
+		t.Fatalf("no metric platforms: %v", got)
+	}
+	if got := ids(store.MetricsQuery{Limit: 2}); len(got) != 2 {
+		t.Fatalf("limit: %v", got)
+	}
+}
+
+func TestAnalyticsSnapshotUniquePeriod(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	camp := &domain.Campaign{Slug: "spring", Name: "Spring", Active: true}
+	must(t, s.CreateCampaign(c, camp))
+	from := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	row := func(source string, clicks int64) *store.AnalyticsSnapshot {
+		return &store.AnalyticsSnapshot{CampaignID: camp.ID, UTMSource: source, PeriodStart: from,
+			PeriodEnd: from.Add(24 * time.Hour), Clicks: i64(clicks)}
+	}
+	has, err := s.HasAnalyticsPeriod(c, camp.ID, from)
+	must(t, err)
+	if has {
+		t.Fatal("empty campaign has period")
+	}
+	for i, tc := range []struct {
+		row  *store.AnalyticsSnapshot
+		want bool
+	}{{row("mastodon", 3), true}, {row("mastodon", 9), false}, {row("bluesky", 1), true}} {
+		ok, err := s.InsertAnalyticsSnapshot(c, tc.row)
+		must(t, err)
+		if ok != tc.want {
+			t.Fatalf("insert %d: inserted %v, want %v", i, ok, tc.want)
+		}
+	}
+	rows, err := s.ListAnalyticsSnapshots(c, camp.ID)
+	must(t, err)
+	if len(rows) != 2 || rows[1].UTMSource != "mastodon" || *rows[1].Clicks != 3 {
+		t.Fatalf("rows: %+v", rows)
+	}
+	has, err = s.HasAnalyticsPeriod(c, camp.ID, from)
+	must(t, err)
+	if !has {
+		t.Fatal("period not found")
+	}
+	if has, _ := s.HasAnalyticsPeriod(c, camp.ID, from.Add(24*time.Hour)); has {
+		t.Fatal("next period found")
+	}
+}
+
+func TestMigrationDedupesAnalyticsSnapshots(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	must(t, s.MigrateTo(c, 1))
+	camp := &domain.Campaign{Slug: "dedupe", Name: "Dedupe", Active: true}
+	must(t, s.CreateCampaign(c, camp))
+	from := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	for _, clicks := range []int64{2, 5, 5} {
+		_, err := s.Pool().Exec(c, `INSERT INTO analytics_snapshot (id, campaign_id, utm_source, period_start,
+			period_end, clicks) VALUES ($1, $2, 'mastodon', $3, $4, $5)`,
+			uuid.New(), camp.ID, from, from.Add(24*time.Hour), clicks)
+		must(t, err)
+	}
+	must(t, s.Migrate(c))
+	rows, err := s.ListAnalyticsSnapshots(c, camp.ID)
+	must(t, err)
+	if len(rows) != 1 || *rows[0].Clicks != 5 {
+		t.Fatalf("rows after migration: %+v", rows)
+	}
+}
