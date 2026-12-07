@@ -1,6 +1,8 @@
 package publish_test
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -38,5 +40,52 @@ func TestRegistry(t *testing.T) {
 	}
 	if info["discord"].Auth != publish.AuthWebhook || info["mastodon"].Capabilities.MaxLength != 500 || info["mastodon"].DisplayName != "Mastodon" {
 		t.Fatalf("info = %+v", info)
+	}
+	if info["bluesky"].Auth != publish.AuthAppPassword {
+		t.Fatalf("bluesky auth = %q", info["bluesky"].Auth)
+	}
+	if _, ok := r.AppPassword("bluesky"); !ok {
+		t.Fatal("bluesky must support app passwords")
+	}
+	if _, ok := r.AppPassword("mastodon"); ok {
+		t.Fatal("mastodon must not support app passwords")
+	}
+}
+
+// limited reports the account's maxLength setting as its limit.
+type limited struct{ *publishtest.Fake }
+
+func (l limited) CapabilitiesFor(_ context.Context, acc publish.Account) publish.Capabilities {
+	caps := l.Capabilities()
+	var st struct {
+		MaxLength int `json:"maxLength"`
+	}
+	_ = acc.DecodeSettings(&st)
+	caps.MaxLength = st.MaxLength
+	return caps
+}
+
+func (l limited) ValidateFor(_ context.Context, _ publish.Account, pc publish.PostContent) []publish.Issue {
+	return l.Validate(pc)
+}
+
+func TestRegistryInfoFor(t *testing.T) {
+	a := limited{publishtest.New("a")}
+	a.Caps.MaxLength = 500
+	b := limited{publishtest.New("b")}
+	b.Caps.MaxLength = 300
+	r := publish.NewRegistry(a, b)
+	acc := &publish.Account{Platform: "a", Settings: json.RawMessage(`{"maxLength":1000}`)}
+	got := map[string]int{}
+	for _, i := range r.InfoFor(context.Background(), acc) {
+		got[i.ID] = i.Capabilities.MaxLength
+	}
+	if got["a"] != 1000 || got["b"] != 300 {
+		t.Fatalf("InfoFor = %v", got)
+	}
+	for _, i := range r.Info() {
+		if i.ID == "a" && i.Capabilities.MaxLength != 500 {
+			t.Fatalf("Info must be static: %+v", i)
+		}
 	}
 }

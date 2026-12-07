@@ -36,7 +36,7 @@ const (
 	PostCollection = "app.bsky.feed.post"
 	// AuthAppPassword is the publish.AuthKind of Bluesky accounts: they are
 	// connected with handle + app password, not via OAuth or webhook.
-	AuthAppPassword publish.AuthKind = "app-password"
+	AuthAppPassword = publish.AuthAppPassword
 )
 
 // Settings are the non-secret settings of a Bluesky account.
@@ -131,6 +131,8 @@ var (
 	_ publish.Connector        = (*Connector)(nil)
 	_ publish.ConnectionTester = (*Connector)(nil)
 	_ publish.Renderer         = (*Connector)(nil)
+
+	_ publish.AppPasswordConnector = (*Connector)(nil)
 )
 
 // New returns a Bluesky connector.
