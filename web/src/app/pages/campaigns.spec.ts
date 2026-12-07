@@ -1,10 +1,11 @@
+import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { FETCH } from '../core/api-client';
 import { User } from '../core/models';
 import { Session } from '../core/session';
 import { fakeFetch, jsonResponse } from '../core/testing';
-import { CampaignsPage } from './campaigns';
+import { CampaignDialog, CampaignsPage } from './campaigns';
 
 const editor: User = {
   id: 'u1',
@@ -120,5 +121,30 @@ describe('CampaignsPage', () => {
     const el = await setup({ campaign, byPlatform: [], posts: [] });
     expect(el.textContent).toContain('Noch keine Kennzahlen');
     expect(el.textContent).toContain('1 Stunde');
+  });
+
+  it('clears the end date when the field is emptied', async () => {
+    const fake = fakeFetch({ 'PATCH /api/campaigns/c1': () => jsonResponse(campaign) });
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { ...campaign, endsAt: '2026-12-31T22:00:00Z' } },
+        { provide: DialogRef, useValue: { close: () => undefined } },
+      ],
+    });
+    const fixture = TestBed.createComponent(CampaignDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const end = el.querySelector('#camp-end') as HTMLInputElement;
+    expect(end.value).not.toBe('');
+    end.value = '';
+    end.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Speichern')!.click();
+    await settle(fixture);
+    const patch = fake.requests.find((r) => r.method === 'PATCH');
+    expect(JSON.parse(String(patch?.body))).toEqual(
+      expect.objectContaining({ startsAt: null, endsAt: null }),
+    );
   });
 });

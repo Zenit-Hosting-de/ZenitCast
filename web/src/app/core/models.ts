@@ -417,7 +417,11 @@ export interface Campaign {
   active: boolean;
 }
 
-export type CampaignInput = Omit<Campaign, 'id'>;
+/** Campaign fields to save; null clears the start or end. */
+export type CampaignInput = Omit<Campaign, 'id' | 'startsAt' | 'endsAt'> & {
+  startsAt?: string | null;
+  endsAt?: string | null;
+};
 
 export interface PlatformReport {
   platform: string;

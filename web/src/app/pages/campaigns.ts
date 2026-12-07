@@ -138,8 +138,8 @@ export class CampaignDialog {
         name: m.name,
         slug: m.slug,
         description: m.description,
-        startsAt: fromLocalInput(m.startsAt) || undefined,
-        endsAt: fromLocalInput(m.endsAt) || undefined,
+        startsAt: fromLocalInput(m.startsAt) || null,
+        endsAt: fromLocalInput(m.endsAt) || null,
         active: m.active,
       };
       this.busy.set(true);
