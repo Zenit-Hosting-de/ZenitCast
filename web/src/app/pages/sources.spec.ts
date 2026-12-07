@@ -94,7 +94,243 @@ describe('SourceDialog', () => {
   });
 });
 
+const CONTEXT_TYPE = {
+  type: 'context',
+  schema: {
+    title: 'Kontext-Feed (JSON)',
+    type: 'object',
+    required: ['url'],
+    additionalProperties: false,
+    properties: {
+      url: { type: 'string', title: 'URL des Kontext-Feeds', pattern: '^https?://\\S+$' },
+    },
+  },
+};
+
+function contextSource(overrides: Partial<Source> = {}): Source {
+  return {
+    id: 's2',
+    name: 'Zenit Hosting',
+    type: 'context',
+    config: { url: 'https://hosting.example.com/context' },
+    enabled: true,
+    pollInterval: 30 * 60 * 1e9,
+    autoGenerateIdeas: true,
+    autoApprove: false,
+    targetPlatforms: [],
+    accessKeySet: false,
+    contextCount: 0,
+    ...overrides,
+  };
+}
+
+/** Opens the dialog for a context source (null: create) with the given PATCH/POST answer. */
+async function contextDialog(source: Source | null, answer: () => Response) {
+  const fake = fakeFetch({ 'PATCH /api/sources/s2': answer, 'POST /api/sources': answer });
+  const closed: unknown[] = [];
+  TestBed.configureTestingModule({
+    providers: [
+      { provide: FETCH, useValue: fake.fetch },
+      { provide: DIALOG_DATA, useValue: { source, campaigns: [], types: [CONTEXT_TYPE] } },
+      { provide: DialogRef, useValue: { close: (v: unknown) => closed.push(v) } },
+    ],
+  });
+  const fixture = TestBed.createComponent(SourceDialog);
+  await settle(fixture);
+  const el = fixture.nativeElement as HTMLElement;
+  const button = (text: string) =>
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
+  const type = async (selector: string, value: string) => {
+    const input = el.querySelector(selector) as HTMLInputElement;
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    await settle(fixture);
+  };
+  const save = async () => {
+    button('Speichern')!.click();
+    await settle(fixture);
+  };
+  const sent = () => {
+    const r = fake.requests.find((x) => x.method === 'PATCH' || x.method === 'POST');
+    return r ? (JSON.parse(String(r.body)) as Record<string, unknown>) : undefined;
+  };
+  return { fixture, el, button, type, save, sent, closed };
+}
+
+describe('SourceDialog access key', () => {
+  it('sends a new key on create in a password field that starts empty', async () => {
+    const d = await contextDialog(null, () => jsonResponse(contextSource({ accessKeySet: true })));
+    const key = d.el.querySelector('#src-key') as HTMLInputElement;
+    expect(key.type).toBe('password');
+    expect(key.value).toBe('');
+    expect(d.el.textContent).toContain('docs/CONTEXT_FEED.md');
+    await d.type('#src-name', 'Zenit Hosting');
+    await d.type('#src-cfg-url', 'https://hosting.example.com/context');
+    await d.type('#src-key', '  zh-schluessel  ');
+    await d.save();
+    expect(d.sent()).toMatchObject({ type: 'context', accessKey: 'zh-schluessel' });
+    expect(d.closed.length).toBe(1);
+  });
+
+  it('omits the key when none is typed', async () => {
+    const d = await contextDialog(null, () => jsonResponse(contextSource()));
+    await d.type('#src-name', 'Zenit Hosting');
+    await d.type('#src-cfg-url', 'http://hosting.example.com/context');
+    await d.save();
+    expect(d.sent()).not.toHaveProperty('accessKey');
+  });
+
+  it('refuses a key for an http URL before sending', async () => {
+    const d = await contextDialog(null, () => jsonResponse(contextSource()));
+    await d.type('#src-name', 'Zenit Hosting');
+    await d.type('#src-cfg-url', 'http://hosting.example.com/context');
+    await d.type('#src-key', 'zh-schluessel');
+    await d.save();
+    expect(d.sent()).toBeUndefined();
+    expect(d.el.textContent).toContain('Ein Zugangsschlüssel wird nur über HTTPS gesendet.');
+  });
+
+  it('keeps a stored key unless it is replaced or removed', async () => {
+    const d = await contextDialog(contextSource({ accessKeySet: true }), () =>
+      jsonResponse(contextSource({ accessKeySet: true })),
+    );
+    expect(d.el.textContent).toContain('Schlüssel hinterlegt');
+    expect(d.el.querySelector('#src-key')).toBeNull();
+    await d.save();
+    expect(d.sent()).not.toHaveProperty('accessKey');
+  });
+
+  it('refuses to switch the URL to http while a key is stored', async () => {
+    const d = await contextDialog(contextSource({ accessKeySet: true }), () =>
+      jsonResponse(contextSource()),
+    );
+    await d.type('#src-cfg-url', 'http://hosting.example.com/context');
+    await d.save();
+    expect(d.sent()).toBeUndefined();
+    expect(d.el.textContent).toContain('Ein Zugangsschlüssel wird nur über HTTPS gesendet.');
+  });
+
+  it('replaces the stored key', async () => {
+    const d = await contextDialog(contextSource({ accessKeySet: true }), () =>
+      jsonResponse(contextSource({ accessKeySet: true })),
+    );
+    d.button('Schlüssel ersetzen')!.click();
+    await settle(d.fixture);
+    const key = d.el.querySelector('#src-key') as HTMLInputElement;
+    expect(key.value).toBe('');
+    await d.type('#src-key', 'zh-neu');
+    await d.save();
+    expect(d.sent()).toHaveProperty('accessKey', 'zh-neu');
+  });
+
+  it('removes the stored key with null', async () => {
+    const d = await contextDialog(contextSource({ accessKeySet: true }), () =>
+      jsonResponse(contextSource()),
+    );
+    d.button('Schlüssel entfernen')!.click();
+    await settle(d.fixture);
+    expect(d.el.textContent).toContain('Wird beim Speichern entfernt');
+    await d.save();
+    expect(d.sent()).toHaveProperty('accessKey', null);
+  });
+
+  it('shows a key error of the server at the key field', async () => {
+    const d = await contextDialog(null, () =>
+      jsonResponse(
+        {
+          error: {
+            code: 'invalid',
+            message: 'Bitte prüfe deine Eingaben.',
+            details: [{ path: 'accessKey', message: 'Der Schlüssel passt nicht.' }],
+          },
+        },
+        422,
+      ),
+    );
+    await d.type('#src-name', 'Zenit Hosting');
+    await d.type('#src-cfg-url', 'https://hosting.example.com/context');
+    await d.type('#src-key', 'zh-schluessel');
+    await d.save();
+    expect(d.closed.length).toBe(0);
+    const field = d.el.querySelector('#src-key')!.closest('z-field') as HTMLElement;
+    expect(field.textContent).toContain('Der Schlüssel passt nicht.');
+  });
+
+  it('offers no key field for other types', async () => {
+    const fake = fakeFetch({});
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { source: null, campaigns: [], types: null } },
+        { provide: DialogRef, useValue: { close: () => undefined } },
+      ],
+    });
+    const fixture = TestBed.createComponent(SourceDialog);
+    await settle(fixture);
+    expect((fixture.nativeElement as HTMLElement).querySelector('#src-key')).toBeNull();
+  });
+});
+
 describe('SourcesPage', () => {
+  it('shows the background knowledge of a context feed', async () => {
+    const source = contextSource({ contextCount: 1, contextUpdatedAt: '2026-12-07T09:00:00Z' });
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([source]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+      'GET /api/sources/s2/items': () => jsonResponse([]),
+      'GET /api/sources/s2/context': () =>
+        jsonResponse({
+          entries: [
+            { id: 'a', title: 'Wartung', text: 'Am 14.12.', active: true },
+            {
+              id: 'b',
+              title: 'Aktion',
+              text: 'Vorbei',
+              validUntil: '2026-01-01T00:00:00Z',
+              active: false,
+            },
+          ],
+          updatedAt: '2026-12-07T09:00:00Z',
+        }),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('tbody')!.textContent).toContain('1 Hintergrund-Eintrag');
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Zenit Hosting')!
+      .click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Anzahl Hintergrund-Einträge');
+    expect(el.textContent).toContain('Wartung');
+    expect(el.textContent).toContain('Abgelaufen');
+    expect(fake.requests.some((r) => r.url.endsWith('/api/sources/s2/context'))).toBe(true);
+  });
+
+  it('does not load background knowledge for other types', async () => {
+    const source = { ...contextSource({ type: 'rss' }), contextCount: undefined };
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([source]),
+      'GET /api/sources/types': () => jsonResponse([]),
+      'GET /api/sources/s2/items': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Zenit Hosting')!
+      .click();
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Hintergrundwissen');
+    expect(fake.requests.some((r) => r.url.includes('/context'))).toBe(false);
+  });
+
   it('opens the source dialog when the campaigns fail to load', async () => {
     const fake = fakeFetch({
       'GET /api/sources': () => jsonResponse([]),

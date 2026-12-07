@@ -39,6 +39,7 @@ import {
   SetupRequest,
   SetupStatus,
   Source,
+  SourceContext,
   SourceInput,
   SourceItem,
   SourceType,
@@ -196,6 +197,9 @@ export class Api {
   }
   pollSource(id: string): Promise<{ newItems: number }> {
     return this.http.post(`/sources/${enc(id)}/poll`);
+  }
+  sourceContext(id: string, signal?: AbortSignal): Promise<SourceContext> {
+    return this.http.get(`/sources/${enc(id)}/context`, { signal });
   }
   sourceItems(id: string, limit = 20, signal?: AbortSignal): Promise<SourceItem[]> {
     return this.http.get(`/sources/${enc(id)}/items`, { query: { limit }, signal });

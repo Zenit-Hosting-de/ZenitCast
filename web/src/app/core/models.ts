@@ -165,9 +165,38 @@ export interface Source {
   targetPlatforms: string[];
   lastPolledAt?: string;
   lastError?: string;
+  /** Whether an access key is stored. The key itself is never returned. */
+  accessKeySet?: boolean;
+  /** Context feeds only: number of background knowledge entries not expired by validUntil. */
+  contextCount?: number;
+  /** Context feeds only: time of the last stored snapshot; absent before the first successful poll. */
+  contextUpdatedAt?: string;
 }
 
-export type SourceInput = Omit<Source, 'id' | 'lastPolledAt' | 'lastError'>;
+export type SourceInput = Omit<
+  Source,
+  'id' | 'lastPolledAt' | 'lastError' | 'accessKeySet' | 'contextCount' | 'contextUpdatedAt'
+> & {
+  /** Write-only, context feeds only: a string sets or replaces the key, null removes it, absent keeps it. */
+  accessKey?: string | null;
+};
+
+/** One background knowledge entry of a context feed (GET /api/sources/{id}/context). */
+export interface SourceContextEntry {
+  id: string;
+  title: string;
+  text: string;
+  url?: string;
+  validUntil?: string;
+  /** False once validUntil has passed; inactive entries are not used in prompts. */
+  active: boolean;
+}
+
+/** Answer of GET /api/sources/{id}/context; updatedAt is null before the first successful poll. */
+export interface SourceContext {
+  entries: SourceContextEntry[];
+  updatedAt: string | null;
+}
 
 /** Entry of GET /api/sources/types; schema is the JSON schema of the config, if the type has one. */
 export interface SourceType {

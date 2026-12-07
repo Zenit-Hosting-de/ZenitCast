@@ -1,6 +1,15 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { CdkMenuTrigger } from '@angular/cdk/menu';
-import { Component, computed, inject, linkedSignal, resource, signal } from '@angular/core';
+import {
+  Component,
+  Injector,
+  afterNextRender,
+  computed,
+  inject,
+  linkedSignal,
+  resource,
+  signal,
+} from '@angular/core';
 import { FormField, form, required, submit, validate } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -27,7 +36,7 @@ import {
   Z_MENU,
 } from 'zenit-ui';
 import { Api } from '../core/api';
-import { errorMessage } from '../core/api-client';
+import { ApiError, errorMessage } from '../core/api-client';
 import { formatDateTime, formatNumber, platformName, splitList } from '../core/format';
 import { Campaign, Source, SourceInput, SourceType } from '../core/models';
 import {
@@ -53,6 +62,21 @@ const FALLBACK_RSS: JsonSchema = {
   required: ['url'],
   properties: { url: { type: 'string', title: 'Feed-Adresse', pattern: '^https?://\\S+$' } },
 };
+/** Source types that accept a write-only access key (sent as Bearer token, https only). */
+const KEY_TYPES = new Set(['context']);
+/** Where the context feed format is documented. */
+export const CONTEXT_FEED_DOC = 'docs/CONTEXT_FEED.md';
+const MAX_KEY_LENGTH = 4096;
+/** Same texts as the server (internal/web/handlers_sources.go). */
+const KEY_HTTPS_ERROR =
+  'Ein Zugangsschlüssel wird nur über HTTPS gesendet. Bitte verwende eine https://-URL oder entferne den Schlüssel.';
+const KEY_CHARS_ERROR =
+  'Der Zugangsschlüssel darf nur sichtbare ASCII-Zeichen ohne Leerzeichen enthalten.';
+const KEY_LENGTH_ERROR = 'Der Zugangsschlüssel ist zu lang (höchstens 4096 Zeichen).';
+
+/** keep: leave the stored key as is; replace: send the typed key (if any); remove: delete it. */
+type KeyMode = 'keep' | 'replace' | 'remove';
+
 const FALLBACK_TYPES: SourceType[] = [
   { type: 'rss', schema: FALLBACK_RSS },
   { type: 'manual', schema: { title: 'Manuell', type: 'object' } },
@@ -76,6 +100,7 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
   imports: [
     FormField,
     ZAlert,
+    ZBadge,
     ZButton,
     ZCheckbox,
     ZDialogActions,
@@ -180,6 +205,69 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
             </z-field>
           }
         }
+        @if (supportsKey()) {
+          <fieldset class="app-fieldset">
+            <legend>Zugangsschlüssel (optional)</legend>
+            <div class="app-form">
+              @if (keyStored() && keyMode() === 'keep') {
+                <div class="app-row">
+                  <z-badge status="success" dot>Schlüssel hinterlegt</z-badge>
+                  <button zBtn="secondary" size="sm" type="button" (click)="replaceKey()">
+                    Schlüssel ersetzen
+                  </button>
+                  <button zBtn="ghost" size="sm" type="button" (click)="setKeyMode('remove')">
+                    Schlüssel entfernen
+                  </button>
+                </div>
+              } @else if (keyMode() === 'remove') {
+                <div class="app-row">
+                  <z-badge status="warning" dot>Wird beim Speichern entfernt</z-badge>
+                  <button zBtn="ghost" size="sm" type="button" (click)="setKeyMode('keep')">
+                    Schlüssel behalten
+                  </button>
+                </div>
+              } @else {
+                <z-field
+                  label="Zugangsschlüssel"
+                  for="src-key"
+                  [hint]="
+                    keyStored()
+                      ? 'Ersetzt den hinterlegten Schlüssel. Leer lassen, um ihn zu behalten.'
+                      : 'Leer lassen, wenn der Feed keinen Schlüssel braucht.'
+                  "
+                  [error]="keyError()"
+                >
+                  <input
+                    zInput
+                    mono
+                    id="src-key"
+                    type="password"
+                    autocomplete="new-password"
+                    spellcheck="false"
+                    [invalid]="!!keyError()"
+                    [value]="accessKey()"
+                    (input)="setKey($any($event.target).value)"
+                  />
+                </z-field>
+                @if (keyStored()) {
+                  <div>
+                    <button zBtn="ghost" size="sm" type="button" (click)="setKeyMode('keep')">
+                      Schlüssel behalten
+                    </button>
+                  </div>
+                }
+              }
+              @if (keyError() && keyMode() !== 'replace') {
+                <span class="z-field__error" role="alert">{{ keyError() }}</span>
+              }
+              <p class="app-text z-muted" id="src-key-hint">
+                ZenitCast sendet den Schlüssel als „Authorization: Bearer …“ und nur an
+                https://-Adressen. Er wird verschlüsselt gespeichert und nie wieder angezeigt.
+                Format und Beispiele: <span class="z-mono">{{ docRef }}</span>.
+              </p>
+            </div>
+          </fieldset>
+        }
         <z-field label="Abrufintervall in Minuten" for="src-interval" [error]="err(f.minutes())">
           <input zInput mono id="src-interval" type="number" [formField]="f.minutes" />
         </z-field>
@@ -224,9 +312,11 @@ export class SourceDialog {
   protected readonly data = inject<SourceDialogData>(DIALOG_DATA);
   protected readonly ref = inject<DialogRef<Source>>(DialogRef);
   private readonly api = inject(Api);
+  private readonly injector = inject(Injector);
   protected readonly err = fieldError;
   protected readonly busy = signal(false);
   protected readonly error = signal('');
+  protected readonly docRef = CONTEXT_FEED_DOC;
 
   /** Available types; a stored type the server no longer lists stays selectable. */
   protected readonly types: SourceType[] = withFallbacks(this.data.types, this.data.source?.type);
@@ -244,6 +334,16 @@ export class SourceDialog {
     ),
   );
   protected readonly configErrors = signal<Record<string, string>>({});
+
+  protected readonly supportsKey = computed(() => KEY_TYPES.has(this.type()));
+  /** A key is stored on the server for the edited source. */
+  protected readonly keyStored = computed(
+    () => !!this.data.source?.accessKeySet && this.type() === this.data.source.type,
+  );
+  protected readonly keyMode = signal<KeyMode>(this.data.source?.accessKeySet ? 'keep' : 'replace');
+  /** The typed key; never prefilled, the server does not return it. */
+  protected readonly accessKey = signal('');
+  protected readonly keyError = signal('');
 
   protected readonly model = signal({
     name: this.data.source?.name ?? '',
@@ -267,10 +367,63 @@ export class SourceDialog {
   protected setType(type: string): void {
     this.type.set(type);
     this.configErrors.set({});
+    this.keyError.set('');
+  }
+
+  protected setKey(value: string): void {
+    this.accessKey.set(value);
+    this.keyError.set('');
+  }
+
+  protected setKeyMode(mode: KeyMode): void {
+    this.keyMode.set(mode);
+    this.accessKey.set('');
+    this.keyError.set('');
+  }
+
+  /** Shows the key field and moves the focus there, since the clicked button goes away. */
+  protected replaceKey(): void {
+    this.setKeyMode('replace');
+    afterNextRender(() => document.getElementById('src-key')?.focus(), {
+      injector: this.injector,
+    });
+  }
+
+  /**
+   * The accessKey part of the request body: a key to set, null to remove the stored one,
+   * or undefined to leave it as is. Sets keyError and returns false when the key is not valid.
+   */
+  private keyChange(): { ok: boolean; value?: string | null } {
+    if (!this.supportsKey()) {
+      return { ok: true };
+    }
+    const mode = this.keyMode();
+    const key = mode === 'replace' ? this.accessKey().trim() : '';
+    if (mode === 'remove') {
+      return this.keyStored() ? { ok: true, value: null } : { ok: true };
+    }
+    // An empty field in replace mode keeps the stored key.
+    const willHaveKey = key !== '' || this.keyStored();
+    let error = '';
+    if (key && key.length > MAX_KEY_LENGTH) {
+      error = KEY_LENGTH_ERROR;
+    } else if (key && !/^[\x21-\x7e]+$/.test(key)) {
+      error = KEY_CHARS_ERROR;
+    } else if (willHaveKey && /^http:\/\//i.test(String(this.config()['url'] ?? '').trim())) {
+      error = KEY_HTTPS_ERROR;
+    }
+    this.keyError.set(error);
+    if (error) {
+      return { ok: false };
+    }
+    return key ? { ok: true, value: key } : { ok: true };
   }
 
   protected setValue(key: string, value: string | boolean): void {
     this.config.update((c) => ({ ...c, [key]: value }));
+    if (key === 'url') {
+      this.keyError.set('');
+    }
     if (this.configErrors()[key]) {
       this.configErrors.update((e) => {
         const rest = { ...e };
@@ -291,7 +444,8 @@ export class SourceDialog {
   protected async save(): Promise<void> {
     const errors = schemaErrors(this.fields(), this.config());
     this.configErrors.set(errors);
-    const configValid = Object.keys(errors).length === 0;
+    const key = this.keyChange();
+    const configValid = Object.keys(errors).length === 0 && key.ok;
     await submit(this.f, async () => {
       if (!configValid) {
         return;
@@ -310,6 +464,9 @@ export class SourceDialog {
         defaultCampaignId: m.campaignId,
         targetPlatforms: splitList(m.platforms),
       };
+      if (key.value !== undefined) {
+        body.accessKey = key.value;
+      }
       this.busy.set(true);
       this.error.set('');
       try {
@@ -323,7 +480,14 @@ export class SourceDialog {
         }
         this.ref.close(saved);
       } catch (e) {
-        this.error.set(errorMessage(e));
+        const keyDetail =
+          e instanceof ApiError ? e.details.find((d) => d.path === 'accessKey') : undefined;
+        if (keyDetail && this.supportsKey()) {
+          this.keyError.set(keyDetail.message);
+          this.error.set(e instanceof ApiError ? e.message : errorMessage(e));
+        } else {
+          this.error.set(errorMessage(e));
+        }
       } finally {
         this.busy.set(false);
       }
@@ -413,11 +577,16 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                 @for (s of sources.value(); track s.id) {
                   <tr>
                     <td>
-                      <button zBtn="ghost" size="sm" type="button" (click)="selected.set(s)">
+                      <button zBtn="ghost" size="sm" type="button" (click)="selectedId.set(s.id)">
                         {{ s.name }}
                       </button>
                     </td>
-                    <td>{{ typeLabel(s.type) }}</td>
+                    <td>
+                      {{ typeLabel(s.type) }}
+                      @if (s.contextCount !== undefined) {
+                        <br /><span class="z-muted">{{ contextSummary(s) }}</span>
+                      }
+                    </td>
                     <td>
                       @if (s.lastError) {
                         <z-badge status="danger" dot>Fehler</z-badge>
@@ -480,13 +649,69 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
 
       @if (selected(); as s) {
         <z-panel [title]="'Letzte Einträge: ' + s.name" headingLevel="2" flush>
-          <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="selected.set(null)">
+          <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="selectedId.set(null)">
             Schließen
           </button>
           @if (s.lastError) {
             <p class="app-text z-muted">
               Letzter Fehler: <span class="z-mono">{{ s.lastError }}</span>
             </p>
+          }
+          @if (s.contextCount !== undefined) {
+            <h3 class="app-subheading">Hintergrundwissen</h3>
+            <dl class="app-facts">
+              <dt>Anzahl Hintergrund-Einträge</dt>
+              <dd>{{ count(s.contextCount) }}</dd>
+              <dt>Zuletzt aktualisiert</dt>
+              <dd class="z-mono">
+                {{ s.contextUpdatedAt ? date(s.contextUpdatedAt) : 'Noch nicht abgerufen' }}
+              </dd>
+            </dl>
+            <p class="app-text z-muted">
+              Aktive Einträge fließen als Hintergrundwissen in die Prompts für Ideen und Entwürfe.
+              Format: <span class="z-mono">{{ docRef }}</span>.
+            </p>
+            @if (context.error()) {
+              <app-load-error [error]="context.error()" (retry)="context.reload()" />
+            } @else if (context.isLoading()) {
+              <app-loading label="Hintergrundwissen wird geladen" />
+            } @else if ((context.value()?.entries ?? []).length > 0) {
+              <z-table-container ariaLabel="Hintergrundwissen der Quelle">
+                <table zTable>
+                  <thead>
+                    <tr>
+                      <th>Titel</th>
+                      <th>Gültig bis</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (e of context.value()?.entries; track e.id) {
+                      <tr>
+                        <td>
+                          @if (e.url) {
+                            <a [href]="e.url" target="_blank" rel="noopener">{{ e.title }}</a>
+                          } @else {
+                            {{ e.title }}
+                          }
+                        </td>
+                        <td class="z-mono">
+                          {{ e.validUntil ? date(e.validUntil) : 'unbegrenzt' }}
+                        </td>
+                        <td>
+                          @if (e.active) {
+                            <z-badge status="success" dot>Aktiv</z-badge>
+                          } @else {
+                            <z-badge status="neutral" dot>Abgelaufen</z-badge>
+                          }
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </z-table-container>
+            }
+            <h3 class="app-subheading">Einträge</h3>
           }
           @if (items.error()) {
             <app-load-error [error]="items.error()" (retry)="items.reload()" />
@@ -533,7 +758,6 @@ export class SourcesPage {
   private readonly toast = inject(ZToast);
   protected readonly session = inject(Session);
 
-  protected readonly selected = signal<Source | null>(null);
   protected readonly polling = signal<string | null>(null);
 
   protected readonly sources = resource({
@@ -545,16 +769,42 @@ export class SourcesPage {
   private readonly types = resource({
     loader: ({ abortSignal }) => this.api.sourceTypes(abortSignal),
   });
+  protected readonly selectedId = signal<string | null>(null);
+  /** The selected source as last loaded, so counts and errors follow a reload. */
+  protected readonly selected = computed(
+    () =>
+      (this.sources.hasValue() ? this.sources.value() : []).find(
+        (s) => s.id === this.selectedId(),
+      ) ?? null,
+  );
   protected readonly items = resource({
-    params: () => this.selected()?.id,
+    params: () => this.selectedId() ?? undefined,
     loader: ({ params, abortSignal }) => this.api.sourceItems(params, 20, abortSignal),
   });
 
+  /** Background knowledge of the selected source, for context feeds only. */
+  protected readonly context = resource({
+    params: () => {
+      const s = this.selected();
+      return s && s.contextCount !== undefined ? s.id : undefined;
+    },
+    loader: ({ params, abortSignal }) => this.api.sourceContext(params, abortSignal),
+  });
+
   protected readonly date = formatDateTime;
+  protected readonly count = formatNumber;
+  protected readonly docRef = CONTEXT_FEED_DOC;
   protected readonly hasSources = computed(() => (this.sources.value() ?? []).length > 0);
 
   protected typeLabel(type: string): string {
     return sourceTypeLabel(this.types.hasValue() ? this.types.value() : null, type);
+  }
+
+  /** Short summary of the background knowledge of a context feed for the list. */
+  protected contextSummary(s: Source): string {
+    const n = s.contextCount ?? 0;
+    const entries = `${formatNumber(n)} Hintergrund-${n === 1 ? 'Eintrag' : 'Einträge'}`;
+    return s.contextUpdatedAt ? entries : `${entries}, noch nicht abgerufen`;
   }
 
   protected platforms(list: string[]): string {
@@ -586,6 +836,7 @@ export class SourcesPage {
       this.sources.reload();
       if (this.selected()?.id === source.id) {
         this.items.reload();
+        this.context.reload();
       }
     } catch (e) {
       this.toast.error(`Abruf fehlgeschlagen: ${errorMessage(e)}`);
@@ -610,7 +861,7 @@ export class SourcesPage {
         try {
           await this.api.deleteSource(source.id);
           if (this.selected()?.id === source.id) {
-            this.selected.set(null);
+            this.selectedId.set(null);
           }
           this.toast.success(`Quelle ${source.name} gelöscht`);
           this.sources.reload();
