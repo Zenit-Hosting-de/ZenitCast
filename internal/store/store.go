@@ -9,7 +9,6 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io/fs"
 	"time"
 
@@ -75,8 +74,16 @@ func Open(ctx context.Context, url string) (*Store, error) {
 // queries. The setting is applied with SET after connecting rather than as a
 // startup parameter, because connection poolers such as PgBouncer reject
 // unknown startup parameters; if the SET fails the connection is kept.
+//
+// The SET is skipped when the URL selects another default_query_exec_mode
+// (exec, cache_describe, describe_exec, simple_protocol), as recommended
+// behind a transaction-pooling PgBouncer: those modes use no named prepared
+// statements, so PostgreSQL plans every query for its parameters anyway, and
+// a session SET would only leak to whichever server connection the pooler
+// picked.
 func OpenConfig(ctx context.Context, cfg *pgxpool.Config) (*Store, error) {
-	if _, ok := cfg.ConnConfig.RuntimeParams["plan_cache_mode"]; !ok {
+	_, planSet := cfg.ConnConfig.RuntimeParams["plan_cache_mode"]
+	if !planSet && cfg.ConnConfig.DefaultQueryExecMode == pgx.QueryExecModeCacheStatement {
 		next := cfg.AfterConnect
 		cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 			if next != nil {
@@ -123,20 +130,28 @@ func Migrations() fs.FS {
 }
 
 func (s *Store) provider(ctx context.Context) (*goose.Provider, func() error, error) {
-	// The advisory lock is per schema, so stores in other schemas of the
-	// same database (e.g. parallel tests) do not wait for each other.
-	var schema string
+	// An own schema comes from search_path in the database URL. A schema
+	// that does not exist leaves current_schema() NULL; fail with a clear
+	// message instead of a "no schema has been selected" error mid-migration.
+	var schema *string
 	if err := s.pool.QueryRow(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
 		return nil, nil, fmt.Errorf("store: migrations: %w", err)
 	}
-	h := fnv.New64a()
-	_, _ = h.Write([]byte("zenitcast-migrate:" + schema))
-	locker, err := lock.NewPostgresSessionLocker(lock.WithLockID(int64(h.Sum64())), lock.WithLockTimeout(1, 300))
+	if schema == nil {
+		return nil, nil, errors.New("store: migrations: no schema of search_path exists; create the schema first (CREATE SCHEMA ... AUTHORIZATION ...)")
+	}
+	// The lock is a row in goose_lock of the current schema, kept alive by
+	// a heartbeat, rather than a session advisory lock: a transaction-pooling
+	// PgBouncer may run the lock and unlock statements on different server
+	// connections, which would leak an advisory lock. Being per schema,
+	// stores in other schemas of the same database (e.g. parallel tests) do
+	// not wait for each other.
+	locker, err := lock.NewPostgresTableLocker(lock.WithTableLockTimeout(time.Second, 300))
 	if err != nil {
 		return nil, nil, fmt.Errorf("store: migrations: %w", err)
 	}
 	db := stdlib.OpenDBFromPool(s.pool)
-	p, err := goose.NewProvider(goose.DialectPostgres, db, Migrations(), goose.WithSessionLocker(locker))
+	p, err := goose.NewProvider(goose.DialectPostgres, db, Migrations(), goose.WithLocker(locker))
 	if err != nil {
 		_ = db.Close()
 		return nil, nil, fmt.Errorf("store: migrations: %w", err)
@@ -145,8 +160,7 @@ func (s *Store) provider(ctx context.Context) (*goose.Provider, func() error, er
 }
 
 // Migrate applies all pending migrations. It is safe to call on every start;
-// concurrent callers are serialised with a PostgreSQL advisory lock taken by
-// goose's session locker.
+// concurrent callers are serialised with a lock row in the goose_lock table.
 func (s *Store) Migrate(ctx context.Context) error {
 	if s.inTx {
 		return errors.New("store: Migrate inside a transaction")
