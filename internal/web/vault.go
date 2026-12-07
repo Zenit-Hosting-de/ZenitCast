@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -230,6 +231,80 @@ func (v *Vault) LLMToken(ctx context.Context, adapterID string) (string, error) 
 		return "", err
 	}
 	return string(raw), nil
+}
+
+// --- key rotation -------------------------------------------------------------
+
+// RotationResult counts the values handled by RotateKeys.
+type RotationResult struct {
+	Secrets  int // secrets re-encrypted with the current key
+	Accounts int // account credentials re-encrypted with the current key
+	Failed   int // values that could not be re-encrypted (see the error)
+}
+
+// RotateKeys re-encrypts every stored secret (OAuth clients, CLI tokens,
+// Mastodon apps, …) and all account credentials that are not sealed with
+// the keyring's current key. It needs the previous key in the keyring
+// (ZENITCAST_ENCRYPTION_KEY_OLD) and is idempotent: values already on the
+// current key are skipped. Values that fail are counted and reported in the
+// joined error; the others are still rotated.
+//
+// Account credentials are re-read right before they are written and left
+// alone when they changed meanwhile (token refresh), so a concurrently
+// renewed token is never overwritten; a later run rotates them.
+func (v *Vault) RotateKeys(ctx context.Context) (RotationResult, error) {
+	var res RotationResult
+	var errs []error
+	secrets, err := v.st.ListSecrets(ctx, "")
+	if err != nil {
+		return res, err
+	}
+	for _, sec := range secrets {
+		old := crypto.Sealed{Ciphertext: sec.ValueEnc, Nonce: sec.Nonce, KeyVersion: sec.KeyVersion}
+		if !v.kr.NeedsRotation(old) {
+			continue
+		}
+		sealed, _, err := v.kr.Rotate(old, secretAAD(sec.Scope, sec.Name))
+		if err == nil {
+			err = v.st.PutSecret(ctx, &store.Secret{Scope: sec.Scope, Name: sec.Name, ValueEnc: sealed.Ciphertext,
+				Nonce: sealed.Nonce, KeyVersion: sealed.KeyVersion})
+		}
+		if err != nil {
+			res.Failed++
+			errs = append(errs, fmt.Errorf("secret %s/%s: %w", sec.Scope, sec.Name, err))
+			continue
+		}
+		res.Secrets++
+	}
+	accounts, err := v.st.ListPlatformAccounts(ctx, "")
+	if err != nil {
+		return res, errors.Join(append(errs, err)...)
+	}
+	for _, acc := range accounts {
+		old := crypto.Sealed{Ciphertext: acc.CredentialsEnc, Nonce: acc.Nonce, KeyVersion: acc.KeyVersion}
+		if len(acc.CredentialsEnc) == 0 || !v.kr.NeedsRotation(old) {
+			continue
+		}
+		sealed, _, err := v.kr.Rotate(old, accountAAD(acc.ID))
+		if err == nil {
+			var cur *domain.PlatformAccount
+			cur, err = v.st.GetPlatformAccount(ctx, acc.ID)
+			if errors.Is(err, store.ErrNotFound) || (err == nil && !bytes.Equal(cur.CredentialsEnc, acc.CredentialsEnc)) {
+				continue // deleted or refreshed meanwhile
+			}
+			if err == nil {
+				err = v.st.UpdatePlatformAccountCredentials(ctx, acc.ID, sealed.Ciphertext, sealed.Nonce, sealed.KeyVersion,
+					cur.TokenExpiresAt)
+			}
+		}
+		if err != nil {
+			res.Failed++
+			errs = append(errs, fmt.Errorf("account %s: %w", acc.ID, err))
+			continue
+		}
+		res.Accounts++
+	}
+	return res, errors.Join(errs...)
 }
 
 // --- Mastodon app store -------------------------------------------------------
