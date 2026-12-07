@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -102,6 +103,12 @@ type Server struct {
 	origin string // scheme://host of PublicURL ("" when unset)
 	hsts   bool   // PublicURL uses https
 	spaCSP string // Content-Security-Policy of the frontend
+
+	// Probes after configuration changes (see autoprobe.go).
+	probe      probeFunc // nil without Sessions
+	probeDelay time.Duration
+	probeRetry time.Duration
+	bg         sync.WaitGroup
 }
 
 // New validates the options and builds the handler.
@@ -140,6 +147,10 @@ func New(opts Options) (*Server, error) {
 	s := &Server{opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault,
 		origin: publicOrigin(opts.PublicURL)}
 	s.hsts = strings.HasPrefix(s.origin, "https://")
+	s.probeDelay, s.probeRetry = autoProbeDelay, autoProbeRetry
+	if opts.Sessions != nil {
+		s.probe = opts.Sessions.Probe
+	}
 	index, _ := fs.ReadFile(s.frontendFS(), "index.html")
 	s.spaCSP = spaCSP(index, opts.PublicURL)
 	s.review = opts.Review

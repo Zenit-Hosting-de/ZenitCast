@@ -63,10 +63,14 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, invalid("data", "Bitte gib das Konfigurationsdokument an."))
 		return
 	}
+	before, isLLM := s.configChanging(key)
 	doc, err := s.opts.Settings.Save(r.Context(), key, in.Data, in.Version, auth.Actor(r.Context()), in.Comment)
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if isLLM {
+		s.llmChanged(before)
 	}
 	writeJSON(w, http.StatusOK, doc)
 }
@@ -107,10 +111,14 @@ func (s *Server) restoreConfig(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, errNotFound)
 		return
 	}
+	before, isLLM := s.configChanging(key)
 	doc, err := s.opts.Settings.Restore(r.Context(), key, v, auth.Actor(r.Context()))
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if isLLM {
+		s.llmChanged(before)
 	}
 	writeJSON(w, http.StatusOK, doc)
 }
@@ -151,10 +159,12 @@ func (s *Server) importConfig(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, invalid("documents", "Die Datei enthält keine Konfigurationsdokumente."))
 		return
 	}
+	before, _ := s.configChanging(settings.KeyLLM)
 	if _, err := s.opts.Settings.Import(r.Context(), exp, auth.Actor(r.Context())); err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	s.llmChanged(before)
 	noContent(w)
 }
 
