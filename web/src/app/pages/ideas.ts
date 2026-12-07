@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import { Component, computed, inject, linkedSignal, resource, signal } from '@angular/core';
 import { FormField, form, required, submit } from '@angular/forms/signals';
 import { Router, RouterLink } from '@angular/router';
 import {
@@ -32,6 +32,10 @@ import { fieldError } from '../shared/forms';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { PlatformPicker } from '../shared/platform-picker';
+
+const IDEAS_PAGE = 100;
+/** The server's maximum for the ideas limit. */
+const IDEAS_MAX = 500;
 
 interface AcceptData {
   idea: Idea;
@@ -279,6 +283,25 @@ export class NewIdeaDialog {
               </tbody>
             </table>
           </z-table-container>
+          @if (ideaCount() === limit()) {
+            <div class="app-actions">
+              @if (limit() < maxLimit) {
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="ideas.isLoading()"
+                  (click)="more()"
+                >
+                  Ältere Ideen laden
+                </button>
+              } @else {
+                <p class="app-text z-muted">
+                  Es werden die neuesten {{ maxLimit }} Ideen angezeigt.
+                </p>
+              }
+            </div>
+          }
         }
       </z-panel>
     }
@@ -299,10 +322,18 @@ export class IdeasPage {
   protected readonly status = signal<string>('NEW');
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
 
+  // The list grows by reloading with a larger limit (the server caps it), so
+  // accepting or discarding an idea never leaves stale rows behind. The limit
+  // is read in the loader, not in params: a reload keeps the rows on screen.
+  protected readonly maxLimit = IDEAS_MAX;
+  protected readonly limit = linkedSignal({ source: this.status, computation: () => IDEAS_PAGE });
   protected readonly ideas = resource({
     params: () => this.status() as IdeaStatus,
-    loader: ({ params, abortSignal }) => this.api.ideas(params, 100, abortSignal),
+    loader: ({ params, abortSignal }) => this.api.ideas(params, this.limit(), abortSignal),
   });
+  protected readonly ideaCount = computed(() =>
+    this.ideas.hasValue() ? this.ideas.value().length : 0,
+  );
   private readonly campaigns = resource({
     loader: ({ abortSignal }) => this.api.campaigns(abortSignal),
   });
@@ -311,6 +342,10 @@ export class IdeasPage {
   });
 
   protected readonly date = formatDateTime;
+  protected more(): void {
+    this.limit.update((n) => Math.min(n + IDEAS_PAGE, IDEAS_MAX));
+    this.ideas.reload();
+  }
   protected statusLabel(s: string) {
     return statusOf(IDEA_STATUS, s);
   }

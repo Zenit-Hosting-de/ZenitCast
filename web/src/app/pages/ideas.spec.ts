@@ -136,4 +136,55 @@ describe('IdeasPage', () => {
     ).not.toThrow();
     expect(errors).toEqual([]);
   });
+
+  it('loads older ideas when the list is full', async () => {
+    const admin: User = {
+      id: 'u1',
+      username: 'admin',
+      displayName: 'Admin',
+      role: 'ADMIN',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    };
+    const fake = fakeFetch({
+      'GET /api/ideas': (req) => {
+        const limit = Number(new URL(req.url, 'http://x').searchParams.get('limit'));
+        return jsonResponse(
+          Array.from({ length: Math.min(limit, 140) }, (_, i) => ({
+            id: `i${i}`,
+            title: `Idee ${i}`,
+            origin: 'MANUAL',
+            status: 'NEW',
+            createdAt: '2026-12-07T09:00:00Z',
+          })),
+        );
+      },
+      'GET /api/campaigns': () => jsonResponse([]),
+      'GET /api/platforms': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(admin);
+    const fixture = TestBed.createComponent(IdeasPage);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    const rows = () => el.querySelectorAll('tbody tr').length;
+    const more = () =>
+      [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Ältere Ideen laden',
+      );
+    expect(rows()).toBe(100);
+    more()!.click();
+    await settle();
+    expect(fake.requests.at(-1)!.url).toContain('limit=200');
+    expect(rows()).toBe(140);
+    expect(more()).toBeUndefined();
+  });
 });
