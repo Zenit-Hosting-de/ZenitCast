@@ -383,10 +383,13 @@ func (c *Collector) fail(p *domain.Publication, key accountKey, err error, now t
 	defer c.mu.Unlock()
 	b := c.pubs[p.ID]
 	b.failures++
-	wait := c.cfg.MaxBackoff
-	if b.failures < 32 {
-		wait = min(c.cfg.Interval<<(b.failures-1), c.cfg.MaxBackoff)
+	// Double step by step: Interval<<(failures-1) overflows int64 long
+	// before 32 failures and would wrap to a negative wait.
+	wait := c.cfg.Interval
+	for i := 1; i < b.failures && wait < c.cfg.MaxBackoff; i++ {
+		wait *= 2
 	}
+	wait = min(wait, c.cfg.MaxBackoff)
 	b.until = now.Add(wait)
 	retryAt, hasRetry := publish.RetryAt(err, now)
 	if hasRetry && retryAt.After(b.until) {
