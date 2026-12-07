@@ -57,7 +57,12 @@ export interface MockOptions {
   setupRequired?: boolean;
   /** Start logged in as the admin. */
   loggedIn?: boolean;
+  /** Add a second Mastodon variant (draft-2) and an X draft over the limit (draft-3). */
+  variants?: boolean;
 }
+
+/** Saved text of the X draft: 281 of 280 characters once link and hashtag are added. */
+export const X_TEXT = `${'Plane einmal, ZenitCast postet zur besten Zeit. '.repeat(5)}Mehr: {{link}}`;
 
 export interface MockState {
   setupRequired: boolean;
@@ -65,6 +70,8 @@ export interface MockState {
   users: User[];
   drafts: Draft[];
   events: ReviewEvent[];
+  /** Server validation per draft id, as returned in GET /drafts/{id}. */
+  validation: Record<string, { code: string; message: string }[]>;
   schedule: { id: string; draftId: string; plannedAt: string; status: string; createdAt: string }[];
   configs: { key: string; version: number; data: unknown; updatedBy: string; updatedAt: string }[];
   adapters: {
@@ -132,8 +139,20 @@ function initialState(options: MockOptions): MockState {
         updatedAt: NOW,
         updatedBy: 'system',
       },
+      ...(options.variants ? variantDrafts() : []),
     ],
     events: [],
+    validation: options.variants
+      ? {
+          'draft-3': [
+            {
+              code: 'too-long',
+              message:
+                'Der Beitrag ist 281 Zeichen lang, X erlaubt höchstens 280 (Links zählen 23, CJK-Zeichen und Emoji doppelt). Kürze ihn um 1 Zeichen.',
+            },
+          ],
+        }
+      : {},
     schedule: [],
     configs: [
       {
@@ -166,6 +185,44 @@ function initialState(options: MockOptions): MockState {
     requests: [],
     unhandled: [],
   };
+}
+
+function variantDrafts(): Draft[] {
+  const base = {
+    postId: POST.id,
+    status: 'DRAFT',
+    version: 1,
+    selected: false,
+    warnings: [],
+    createdAt: NOW,
+    updatedAt: NOW,
+    updatedBy: 'system',
+  };
+  return [
+    {
+      ...base,
+      id: 'draft-2',
+      platform: 'mastodon',
+      variantNo: 2,
+      adapter: 'codex',
+      text: 'Posts zur besten Zeit, ohne Wecker: ZenitCast füllt deine Zeitslots.',
+      hashtags: ['zenitcast'],
+      linkUrl: 'https://example.org/blog/zeitslots?utm_source=mastodon&utm_content=v2',
+    },
+    {
+      ...base,
+      id: 'draft-3',
+      platform: 'x',
+      variantNo: 1,
+      adapter: 'claude',
+      text: X_TEXT,
+      hashtags: ['zenitcast'],
+      linkUrl:
+        'https://example.org/blog/zeitslots?utm_source=x&utm_medium=social&utm_campaign=launch',
+      status: 'IN_REVIEW',
+      selected: true,
+    },
+  ];
 }
 
 function json(route: Route, body: unknown, status = 200): Promise<void> {
@@ -285,7 +342,13 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         {
           id: 'mastodon',
           displayName: 'Mastodon',
-          capabilities: { maxLength: 500 },
+          capabilities: { maxLength: 500, linkLength: 23 },
+          auth: 'oauth',
+        },
+        {
+          id: 'x',
+          displayName: 'X',
+          capabilities: { maxLength: 280, linkLength: 23 },
           auth: 'oauth',
         },
         { id: 'discord', displayName: 'Discord', capabilities: {}, auth: 'webhook' },
@@ -332,7 +395,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             (d) => d.postId === draft.postId && d.platform === draft.platform,
           ),
           events: state.events.filter((e) => e.draftId === draft.id),
-          validation: [],
+          validation: state.validation[draft.id] ?? [],
         });
       }
       if (method === 'PATCH' && !action) {
@@ -342,6 +405,16 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         draft.version += 1;
         draft.updatedBy = state.user.username;
         if (draft.status === 'APPROVED' || draft.status === 'SCHEDULED') draft.status = 'IN_REVIEW';
+        // The fixture texts are only too long before the first edit.
+        delete state.validation[draft.id];
+        return json(route, draft);
+      }
+      if (method === 'POST' && action === 'select') {
+        for (const d of state.drafts) {
+          if (d.postId === draft.postId && d.platform === draft.platform) {
+            d.selected = d.id === draft.id;
+          }
+        }
         return json(route, draft);
       }
       if (method === 'POST' && action === 'approve') {
