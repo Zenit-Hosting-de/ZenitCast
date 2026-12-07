@@ -1,34 +1,60 @@
 version: 2
+
+# Weekly, grouped updates. Minor and patch updates of an ecosystem arrive as one
+# pull request; major updates stay separate so breaking changes are reviewed one
+# by one. A short cooldown skips releases younger than a few days, which keeps
+# freshly published (possibly compromised) versions out until they had time to
+# be noticed.
+
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     commit-message:
       prefix: "chore(deps)"
     groups:
       go-minor:
         update-types: [minor, patch]
+
   - package-ecosystem: npm
     directory: /web
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     commit-message:
       prefix: "chore(deps)"
     groups:
       angular:
-        patterns: ["@angular/*", "@angular-devkit/*", "@schematics/angular"]
+        patterns: ["@angular/*", "@angular-devkit/*", "@schematics/angular", "@angular-eslint/*"]
       npm-minor:
         update-types: [minor, patch]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     commit-message:
-      prefix: "chore(ci)"
+      prefix: "ci"
+    groups:
+      actions:
+        patterns: ["*"]
+
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+      day: monday
     commit-message:
-      prefix: "chore(docker)"
+      prefix: "build(docker)"
+    groups:
+      base-images:
+        patterns: ["*"]
