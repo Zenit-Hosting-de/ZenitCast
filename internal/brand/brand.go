@@ -1,0 +1,255 @@
+// Package brand turns the "brand" configuration document into the brand
+// voice block that is placed before every prompt, and checks generated texts
+// for forbidden phrases.
+package brand
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+)
+
+// Forms of address.
+const (
+	AddressDu  = "du"
+	AddressSie = "sie"
+)
+
+// WarningForbiddenPhrase is the warning code for a forbidden phrase.
+const WarningForbiddenPhrase = "forbidden-phrase"
+
+// Config is the "brand" configuration document.
+type Config struct {
+	// Name of the brand or company, e.g. "Example GmbH".
+	Name string `json:"name"`
+	// Description: one or two sentences about the company and its audience.
+	Description string `json:"description"`
+	// Language of generated posts (BCP 47, e.g. "de").
+	Language string `json:"language"`
+	// Tone, e.g. "locker, kompetent".
+	Tone string `json:"tone"`
+	// Address: "du" or "sie".
+	Address string `json:"address"`
+	// Guidelines are additional rules, one per entry.
+	Guidelines []string `json:"guidelines"`
+	// ForbiddenPhrases must never appear in a post; they are also checked
+	// after generation.
+	ForbiddenPhrases []string `json:"forbiddenPhrases"`
+	// DefaultHashtags without or with leading '#'.
+	DefaultHashtags []string  `json:"defaultHashtags"`
+	Products        []Product `json:"products"`
+	CTAs            []string  `json:"ctas"`
+	Examples        []Example `json:"examples"`
+}
+
+// Product is something the brand offers, with its landing page.
+type Product struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	URL         string   `json:"url"`
+	Keywords    []string `json:"keywords,omitempty"`
+}
+
+// Example is a sample post in the desired style.
+type Example struct {
+	Platform string `json:"platform,omitempty"`
+	Text     string `json:"text"`
+}
+
+// Hashtags returns the default hashtags normalised to "#tag" form, without
+// empty entries and duplicates (case-insensitive).
+func (c Config) Hashtags() []string {
+	out := make([]string, 0, len(c.DefaultHashtags))
+	seen := map[string]bool{}
+	for _, h := range c.DefaultHashtags {
+		h = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(h), "#"))
+		if h == "" || seen[strings.ToLower(h)] {
+			continue
+		}
+		seen[strings.ToLower(h)] = true
+		out = append(out, "#"+h)
+	}
+	return out
+}
+
+// Render returns the brand voice block (German, Markdown-like) that the
+// prompt builder places first in every prompt. Empty fields are omitted.
+func Render(c Config) string {
+	var b strings.Builder
+	b.WriteString("## Markenstimme\n")
+	if c.Name != "" {
+		fmt.Fprintf(&b, "Du schreibst Social-Media-Beiträge für %s.", strings.TrimSpace(c.Name))
+		if d := strings.TrimSpace(c.Description); d != "" {
+			b.WriteString(" " + d)
+		}
+		b.WriteString("\n")
+	} else if d := strings.TrimSpace(c.Description); d != "" {
+		b.WriteString(d + "\n")
+	}
+	if c.Tone != "" {
+		fmt.Fprintf(&b, "Tonalität: %s\n", strings.TrimSpace(c.Tone))
+	}
+	switch strings.ToLower(c.Address) {
+	case AddressDu:
+		b.WriteString("Anrede: Sprich die Leserinnen und Leser mit „du“ an (Du-Form), nie mit „Sie“.\n")
+	case AddressSie:
+		b.WriteString("Anrede: Sprich die Leserinnen und Leser mit „Sie“ an (Sie-Form), nie mit „du“.\n")
+	}
+	if c.Language != "" {
+		fmt.Fprintf(&b, "Sprache: %s\n", c.Language)
+	}
+	writeList(&b, "Richtlinien", c.Guidelines)
+	if phrases := nonEmpty(c.ForbiddenPhrases); len(phrases) > 0 {
+		quoted := make([]string, len(phrases))
+		for i, p := range phrases {
+			quoted[i] = "„" + p + "“"
+		}
+		fmt.Fprintf(&b, "Verwende niemals diese Formulierungen: %s\n", strings.Join(quoted, ", "))
+	}
+	if tags := c.Hashtags(); len(tags) > 0 {
+		fmt.Fprintf(&b, "Standard-Hashtags (wenn die Plattform Hashtags erlaubt): %s\n", strings.Join(tags, " "))
+	}
+	if len(c.Products) > 0 {
+		b.WriteString("Produkte:\n")
+		for _, p := range c.Products {
+			if strings.TrimSpace(p.Name) == "" {
+				continue
+			}
+			line := "- " + strings.TrimSpace(p.Name)
+			if p.Description != "" {
+				line += ": " + strings.TrimSpace(p.Description)
+			}
+			if p.URL != "" {
+				line += " (Link: " + strings.TrimSpace(p.URL) + ")"
+			}
+			b.WriteString(line + "\n")
+		}
+	}
+	writeList(&b, "Mögliche Handlungsaufforderungen", c.CTAs)
+	examples := 0
+	for _, e := range c.Examples {
+		text := strings.TrimSpace(e.Text)
+		if text == "" {
+			continue
+		}
+		if examples == 0 {
+			b.WriteString("Beispiele für den gewünschten Stil (nicht wörtlich übernehmen):\n")
+		}
+		examples++
+		if e.Platform != "" {
+			fmt.Fprintf(&b, "Beispiel %d (%s):\n", examples, e.Platform)
+		} else {
+			fmt.Fprintf(&b, "Beispiel %d:\n", examples)
+		}
+		b.WriteString("\"\"\"\n" + text + "\n\"\"\"\n")
+	}
+	return b.String()
+}
+
+func writeList(b *strings.Builder, title string, items []string) {
+	items = nonEmpty(items)
+	if len(items) == 0 {
+		return
+	}
+	b.WriteString(title + ":\n")
+	for _, it := range items {
+		b.WriteString("- " + it + "\n")
+	}
+}
+
+func nonEmpty(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Checker finds forbidden phrases in a text. Matching is case-insensitive,
+// treats any run of whitespace in a phrase as matching any whitespace run in
+// the text, and respects word boundaries: "Abo" does not match "Abonnent",
+// but a phrase that itself starts or ends with a non-word character (e.g.
+// "100%") is matched without a boundary on that side.
+type Checker struct {
+	phrases []string
+	res     []*regexp.Regexp
+}
+
+// NewChecker compiles the phrases. Empty and duplicate phrases are ignored.
+func NewChecker(phrases []string) *Checker {
+	c := &Checker{}
+	seen := map[string]bool{}
+	for _, p := range nonEmpty(phrases) {
+		k := strings.ToLower(p)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		c.phrases = append(c.phrases, p)
+		c.res = append(c.res, compilePhrase(p))
+	}
+	return c
+}
+
+// Checker returns a checker for the configured forbidden phrases.
+func (c Config) Checker() *Checker { return NewChecker(c.ForbiddenPhrases) }
+
+const wordClass = `\p{L}\p{N}_`
+
+func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' }
+
+func compilePhrase(p string) *regexp.Regexp {
+	words := strings.Fields(p)
+	for i, w := range words {
+		words[i] = regexp.QuoteMeta(w)
+	}
+	expr := strings.Join(words, `\s+`)
+	first, _ := utf8.DecodeRuneInString(p)
+	last, _ := utf8.DecodeLastRuneInString(p)
+	if isWordRune(first) {
+		expr = `(?:^|[^` + wordClass + `])` + expr
+	}
+	if isWordRune(last) {
+		expr += `(?:$|[^` + wordClass + `])`
+	}
+	return regexp.MustCompile(`(?is)` + expr)
+}
+
+// Matches returns the configured phrases (original spelling) found in text,
+// in configuration order.
+func (c *Checker) Matches(text string) []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	for i, re := range c.res {
+		if re.MatchString(text) {
+			out = append(out, c.phrases[i])
+		}
+	}
+	return out
+}
+
+// Check returns one warning with code WarningForbiddenPhrase per phrase found.
+// The result is empty (not nil) when nothing matches.
+func (c *Checker) Check(text string) []domain.Warning {
+	out := []domain.Warning{}
+	for _, p := range c.Matches(text) {
+		out = append(out, domain.Warning{
+			Code:    WarningForbiddenPhrase,
+			Message: fmt.Sprintf("Verbotene Formulierung gefunden: „%s“", p),
+		})
+	}
+	return out
+}
+
+// Check is a shortcut for NewChecker(phrases).Check(text).
+func Check(text string, phrases []string) []domain.Warning {
+	return NewChecker(phrases).Check(text)
+}
