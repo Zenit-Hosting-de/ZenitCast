@@ -76,7 +76,34 @@ func (b UTMBuilder) Build(rawURL, platform, campaignSlug string) (string, error)
 	add(UTMCampaign, campaignSlug)
 	u.RawQuery = strings.Join(parts, "&")
 	u.ForceQuery = false
-	return u.String(), nil
+	return keepHost(u), nil
+}
+
+// keepHost returns u.String() with an internationalized host (e.g.
+// "müller.de") written as is instead of percent-encoded
+// ("m%C3%BCller.de"), which platforms would show literally and not link.
+func keepHost(u *url.URL) string {
+	s := u.String()
+	esc := strings.TrimPrefix((&url.URL{Host: u.Host}).String(), "//")
+	if esc == u.Host {
+		return s
+	}
+	i := strings.Index(s, "//")
+	if i < 0 {
+		return s
+	}
+	start := i + 2
+	end := len(s)
+	if j := strings.IndexAny(s[start:], "/?#"); j >= 0 {
+		end = start + j
+	}
+	if k := strings.LastIndexByte(s[start:end], '@'); k >= 0 {
+		start += k + 1
+	}
+	if s[start:end] != esc {
+		return s
+	}
+	return s[:start] + u.Host + s[end:]
 }
 
 // escapeQueryPart percent-encodes the ASCII characters that may not appear
