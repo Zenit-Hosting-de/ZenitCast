@@ -11,6 +11,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/sessions"
 )
 
@@ -18,6 +19,28 @@ import (
 type clientMessage struct {
 	Type string `json:"type"` // "input" or "cancel"
 	Text string `json:"text"`
+}
+
+// wsRecheckInterval bounds how long a session socket outlives the login
+// session or admin role of its user (deactivation, demotion, password
+// change, deletion, logout, expiry).
+const wsRecheckInterval = 5 * time.Second
+
+// socketAuthorized reports whether the login session behind a socket still
+// belongs to an active admin. Only a definite revocation returns false;
+// lookup errors are logged and do not close the socket.
+func (s *Server) socketAuthorized(ctx context.Context, token string) bool {
+	p, err := s.opts.Auth.Authenticate(ctx, token)
+	if errors.Is(err, auth.ErrUnauthenticated) {
+		return false
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("session socket auth check", "err", err)
+		}
+		return true
+	}
+	return p.HasRole(domain.RoleAdmin)
 }
 
 // sessionSocket bridges /api/ws/sessions/{id} to the session hub: every
@@ -55,6 +78,14 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	actor := auth.Actor(r.Context())
+	token := s.opts.Auth.SessionToken(r)
+	// revoked closes the socket once the user lost access: the role is
+	// only checked on the handshake, so re-check while the socket is open.
+	revoked := func() {
+		s.log.Info("session socket closed: access revoked", "session", id, "actor", actor)
+		_ = conn.Close(websocket.StatusPolicyViolation, "access revoked")
+		cancel()
+	}
 
 	events, err := s.opts.Sessions.Subscribe(ctx, id)
 	if err != nil {
@@ -68,6 +99,10 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 		for {
 			var m clientMessage
 			if err := wsjson.Read(ctx, conn, &m); err != nil {
+				return
+			}
+			if (m.Type == "input" || m.Type == "cancel") && !s.socketAuthorized(ctx, token) {
+				revoked()
 				return
 			}
 			switch m.Type {
@@ -89,11 +124,18 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 
 	ping := time.NewTicker(30 * time.Second)
 	defer ping.Stop()
+	recheck := time.NewTicker(s.wsRecheck)
+	defer recheck.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			_ = conn.Close(websocket.StatusNormalClosure, "")
 			return
+		case <-recheck.C:
+			if !s.socketAuthorized(ctx, token) {
+				revoked()
+				return
+			}
 		case <-ping.C:
 			pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
 			err := conn.Ping(pctx)

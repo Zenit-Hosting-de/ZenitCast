@@ -113,6 +113,10 @@ type Server struct {
 	probeDelay time.Duration
 	probeRetry time.Duration
 	bg         sync.WaitGroup
+
+	// wsRecheck is how often an open session socket re-checks the login
+	// session and role of its user (see ws.go).
+	wsRecheck time.Duration
 }
 
 // New validates the options and builds the handler.
@@ -152,6 +156,7 @@ func New(opts Options) (*Server, error) {
 		origin: publicOrigin(opts.PublicURL)}
 	s.hsts = strings.HasPrefix(s.origin, "https://")
 	s.probeDelay, s.probeRetry = autoProbeDelay, autoProbeRetry
+	s.wsRecheck = wsRecheckInterval
 	if opts.Sessions != nil {
 		s.probe = opts.Sessions.Probe
 	}
