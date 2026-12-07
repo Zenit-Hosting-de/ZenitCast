@@ -28,6 +28,7 @@ export class Session {
     this.http.onUnauthorized(() => {
       if (this.user()) {
         this.clear();
+        this.userRequest = Promise.resolve(null);
         void this.router.navigate(['/login'], {
           queryParams: { returnUrl: this.router.url },
         });

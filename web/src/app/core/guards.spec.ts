@@ -145,6 +145,23 @@ describe('Session', () => {
     expect(TestBed.inject(ApiClient).csrfToken()).toBeNull();
   });
 
+  it('forgets the cached user when the session expires, so /login is reachable again', async () => {
+    let loggedIn = true;
+    const { session, router } = setup({
+      'GET /api/auth/me': () =>
+        loggedIn ? jsonResponse({ user: admin, csrfToken: 'c' }) : unauthorized(),
+      'GET /api/overview': unauthorized,
+    });
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    expect(await run(authGuard)).toBe(true);
+    loggedIn = false;
+    await expect(TestBed.inject(ApiClient).get('/overview')).rejects.toBeTruthy();
+    expect(session.user()).toBeNull();
+    expect(navigate).toHaveBeenCalled();
+    expect(await run(guestGuard)).toBe(true);
+    expect(await run(authGuard)).not.toBe(true);
+  });
+
   it('marks setup as done after completing it', async () => {
     const { session } = setup({
       'POST /api/setup': () => new Response(null, { status: 204 }),
