@@ -249,6 +249,23 @@ func (c *Config) Route(task string) RouteConfig {
 	return rc
 }
 
+// NewlyEnabled returns the ids of adapters that are enabled in after but
+// were missing or disabled in before, sorted.
+func NewlyEnabled(before, after Config) []string {
+	var ids []string
+	for id, ac := range after.Adapters {
+		if !ac.Enabled {
+			continue
+		}
+		if prev, ok := before.Adapters[id]; ok && prev.Enabled {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // anyEnabled reports whether ids contains a configured, enabled adapter.
 func (c *Config) anyEnabled(ids []string) bool {
 	for _, id := range ids {

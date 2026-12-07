@@ -69,6 +69,13 @@ type Options struct {
 	// memory), so token-based adapters are not reported as NOT_LOGGED_IN
 	// after a restart.
 	ProbeStartDelay time.Duration
+	// ConfigPoll is how often the "llm" configuration (Config) is checked
+	// for adapters that were added or enabled; those are probed right away
+	// (default 1s, < 0 disables). The app probes them too, with their
+	// stored token; whichever probe comes second is rejected or reports
+	// the same state, so the UI no longer depends on which side saw the
+	// change first.
+	ConfigPoll time.Duration
 	// ArchiveLimits for credential imports.
 	ArchiveLimits ArchiveLimits
 	// MaxArchiveBytes bounds the compressed archive (default 16 MiB).
@@ -138,6 +145,7 @@ func New(opts Options) (*Worker, error) {
 	def(&opts.InstallTimeout, 30*time.Minute)
 	def(&opts.ProbeTick, time.Minute)
 	def(&opts.ProbeStartDelay, 45*time.Second)
+	def(&opts.ConfigPoll, time.Second)
 	if opts.MaxDeliveries <= 0 {
 		opts.MaxDeliveries = 3
 	}
@@ -190,6 +198,9 @@ func (w *Worker) Run(ctx context.Context) error {
 	w.goLoop(func() { w.controlLoop(ctx) })
 	if w.opts.ProbeTick > 0 {
 		w.goLoop(func() { w.probeLoop(ctx) })
+	}
+	if w.opts.ConfigPoll > 0 {
+		w.goLoop(func() { w.configLoop(ctx) })
 	}
 	w.jobLoop(ctx)
 	w.wg.Wait()

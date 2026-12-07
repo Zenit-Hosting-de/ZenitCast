@@ -153,3 +153,11 @@ func TestParseConfigTaskRouteWithoutAdapters(t *testing.T) {
 		t.Fatalf("%+v", rc)
 	}
 }
+
+func TestNewlyEnabled(t *testing.T) {
+	before := Config{Adapters: map[string]AdapterConfig{"a": {Enabled: true}, "b": {Enabled: false}, "c": {Enabled: true}}}
+	after := Config{Adapters: map[string]AdapterConfig{"a": {Enabled: true}, "b": {Enabled: true}, "c": {Enabled: false}, "d": {Enabled: true}, "e": {}}}
+	if got := strings.Join(NewlyEnabled(before, after), ","); got != "b,d" {
+		t.Fatalf("NewlyEnabled = %s", got)
+	}
+}

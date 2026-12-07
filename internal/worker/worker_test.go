@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -282,6 +283,7 @@ type testEnv struct {
 	q       *jobs.Queue
 	w       *Worker
 	cfg     llm.Config
+	live    atomic.Pointer[llm.Config] // what the worker's Config returns
 	dataDir string
 	cancel  context.CancelFunc
 	done    chan struct{}
@@ -305,15 +307,18 @@ func newTestEnv(t *testing.T, adapters map[string]llm.AdapterConfig, install boo
 	if install {
 		jobstest.InstallFakeCLI(t, dataDir, "fakecli")
 	}
+	e := &testEnv{q: q, cfg: cfg, dataDir: dataDir, done: make(chan struct{})}
+	e.live.Store(&cfg)
 	w, err := New(Options{
-		Queue: q, Config: func() llm.Config { return cfg }, Presets: reg, DataDir: dataDir,
+		Queue: q, Config: func() llm.Config { return *e.live.Load() }, Presets: reg, DataDir: dataDir,
 		SandboxRoot: t.TempDir(), ConsumerName: "test", ProbeTick: -1, Heartbeat: 200 * time.Millisecond,
+		ConfigPoll: 50 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &testEnv{q: q, w: w, cfg: cfg, dataDir: dataDir, cancel: cancel, done: make(chan struct{})}
+	e.w, e.cancel = w, cancel
 	go func() {
 		defer close(e.done)
 		if err := w.Run(ctx); err != nil {
@@ -438,6 +443,54 @@ func TestWorkerProbe(t *testing.T) {
 	}
 	if _, err := e.w.Probe(ctx, "missing"); err == nil {
 		t.Fatal("probe of unknown adapter succeeded")
+	}
+}
+
+// Adapters that a configuration change adds or enables are probed by the
+// worker right away, without waiting for the periodic probes or the app.
+func TestWorkerProbesAdaptersEnabledByConfigChange(t *testing.T) {
+	e := newTestEnv(t, map[string]llm.AdapterConfig{
+		"old": jobstest.FakeAdapterConfig(map[string]string{"FAKECLI_MODE": "text"}),
+		"off": {Preset: "fake", Enabled: false},
+	}, true)
+	ctx := context.Background()
+	if err := e.q.EnsureGroups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // the worker has seen the initial configuration
+	next := e.cfg
+	next.Adapters = map[string]llm.AdapterConfig{
+		"old": e.cfg.Adapters["old"],
+		"off": jobstest.FakeAdapterConfig(map[string]string{"FAKECLI_MODE": "text"}),
+		"new": jobstest.FakeAdapterConfig(map[string]string{"FAKECLI_MODE": "auth"}),
+	}
+	e.live.Store(&next)
+
+	want := map[string]domain.AdapterHealth{"off": domain.HealthUp, "new": domain.HealthNotLoggedIn}
+	got := map[string]domain.AdapterHealth{}
+	deadline := time.Now().Add(15 * time.Second)
+	for len(got) < len(want) && time.Now().Before(deadline) {
+		ds, err := e.q.ConsumeMessages(ctx, "test-app", 10, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range ds {
+			_ = e.q.AckMessage(ctx, d.StreamID)
+			if d.Message.Kind != jobs.KindState {
+				continue
+			}
+			for _, u := range d.Message.States {
+				got[u.Adapter] = u.Health
+			}
+		}
+	}
+	for id, h := range want {
+		if got[id] != h {
+			t.Errorf("%s: health %q, want %q (states %v)", id, got[id], h, got)
+		}
+	}
+	if _, ok := got["old"]; ok {
+		t.Errorf("unchanged adapter probed: %v", got)
 	}
 }
 

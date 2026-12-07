@@ -139,6 +139,32 @@ func (w *Worker) probeLoop(ctx context.Context) {
 	}
 }
 
+// configLoop follows the "llm" configuration and probes adapters that a
+// change added or enabled right away, so their state is known without
+// waiting for the app's probe to reach a worker that already knows them.
+func (w *Worker) configLoop(ctx context.Context) {
+	prev := w.opts.Config()
+	t := time.NewTicker(w.opts.ConfigPoll)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cur := w.opts.Config()
+		ids := llm.NewlyEnabled(prev, cur)
+		prev = cur
+		for _, id := range ids {
+			w.goLoop(func() {
+				if _, err := w.Probe(ctx, id); err != nil && ctx.Err() == nil {
+					w.log.Info("probe after configuration change", "adapter", id, "err", err)
+				}
+			})
+		}
+	}
+}
+
 func (w *Worker) probeDue(ctx context.Context) {
 	cfg := w.opts.Config()
 	ids := make([]string, 0, len(cfg.Adapters))
