@@ -626,6 +626,15 @@ func (s *Store) ListAccountsExpiringBefore(ctx context.Context, t time.Time) ([]
 	return collect(rows, scanAccount)
 }
 
+// AccountHasPublications reports whether a publication references the
+// account. Such an account cannot be deleted (ON DELETE RESTRICT): the
+// published posts keep it for their statistics.
+func (s *Store) AccountHasPublications(ctx context.Context, id uuid.UUID) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM publication WHERE account_id = $1)`, id).Scan(&ok)
+	return ok, err
+}
+
 // DeletePlatformAccount removes an account. Accounts referenced by
 // publications cannot be deleted (ErrConflict).
 func (s *Store) DeletePlatformAccount(ctx context.Context, id uuid.UUID) error {

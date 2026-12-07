@@ -142,7 +142,7 @@ platform reported (Retry-After or rate-limit reset), up to the configured number
 | GET/PUT | `/api/platforms/{platform}/oauth-client` | A | OAuth app of a platform: `{"clientId","configured": bool,"redirectUri"}` (never the secret); PUT `{"clientId","clientSecret"?}` (absent `clientSecret` keeps the stored one) → same shape; 404 for platforms not connected via OAuth |
 | POST | `/api/accounts/oauth/{platform}/start` | A | `{"displayName","settings": {"instanceUrl"}}` → `{"authorizeUrl"}` |
 | GET | `/api/oauth/{platform}/callback` | public (state-checked) | redirect to `/accounts` |
-| DELETE | `/api/accounts/{id}` | A | 409 `account_scheduled` while drafts of the account are `SCHEDULED`/`PUBLISHING`; 409 `conflict` if publications reference it. `APPROVED` and `FAILED` drafts of the account lose their approval and go back to `IN_REVIEW` without account |
+| DELETE | `/api/accounts/{id}` | A | 409 `account_scheduled` while drafts of the account are `SCHEDULED`/`PUBLISHING`; 409 `account_has_publications` once posts were published on it: the publications keep the account for their statistics, so it stays (there is no per-account deactivation). `APPROVED` and `FAILED` drafts of the account lose their approval and go back to `IN_REVIEW` without account |
 | POST | `/api/accounts/{id}/test` | A | `{"ok": bool, "message"}` |
 | GET/POST | `/api/campaigns` | any / E | |
 | PATCH/DELETE | `/api/campaigns/{id}` | E | |

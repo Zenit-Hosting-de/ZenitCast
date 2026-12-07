@@ -306,6 +306,16 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		// Checked up front so the drafts are not touched in vain; a
+		// publication added meanwhile still fails the delete (RESTRICT),
+		// which maps to the same answer below.
+		used, err := q.AccountHasPublications(r.Context(), id)
+		if err != nil {
+			return err
+		}
+		if used {
+			return errAccountHasPublications
+		}
 		for _, d := range drafts {
 			if d.Status == domain.DraftScheduled || d.Status == domain.DraftPublishing {
 				return errAccountScheduled
@@ -325,8 +335,8 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, http.StatusConflict, "conflict", "Das Konto wird noch von Veröffentlichungen verwendet.", nil)
-			return
+			// The only restricting reference is publication.account_id.
+			err = errAccountHasPublications
 		}
 		s.fail(w, r, err)
 		return
@@ -340,6 +350,13 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 // scheduled or being published.
 var errAccountScheduled = newError(http.StatusConflict, "account_scheduled",
 	"Für dieses Konto sind noch Posts geplant. Nimm sie zuerst aus der Planung, dann trenne das Konto.")
+
+// errAccountHasPublications answers disconnecting an account that published
+// posts went out on. The publications keep the account for their statistics
+// (links, metrics), so it cannot be deleted; there is no deactivation of a
+// single account.
+var errAccountHasPublications = newError(http.StatusConflict, "account_has_publications",
+	"Über dieses Konto wurden schon Beiträge veröffentlicht. Es bleibt für die Statistik dieser Beiträge erhalten und kann deshalb nicht getrennt werden. Plane neue Beiträge einfach mit einem anderen Konto.")
 
 // accountRemovedComment is the review comment on drafts whose approval is
 // withdrawn because their account was disconnected.

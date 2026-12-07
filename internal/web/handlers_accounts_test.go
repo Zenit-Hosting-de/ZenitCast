@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -262,5 +264,48 @@ func TestDeleteAccountWithdrawsApprovals(t *testing.T) {
 	}
 	if d.Status != domain.DraftInReview || d.AccountID != nil || d.Version != 2 {
 		t.Fatalf("open draft: status %s account %v version %d", d.Status, d.AccountID, d.Version)
+	}
+}
+
+// Published posts keep their account for the statistics (RESTRICT): the
+// delete is refused with a clear code, and approved drafts of the account
+// keep their approval because nothing is changed.
+func TestDeleteAccountWithPublications(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	acc := &domain.PlatformAccount{Platform: "hook", DisplayName: "Kanal"}
+	if err := e.vault.CreateAccount(ctx, acc, json.RawMessage(`{"webhookUrl":"https://hooks.example.org/x"}`)); err != nil {
+		t.Fatal(err)
+	}
+	published, approved := e.newDraft("hook"), e.newDraft("hook")
+	if _, err := e.st.UpdateDraftContent(ctx, approved.ID, 1, store.DraftContent{Text: "Hallo", AccountID: &acc.ID}, "t"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.UpdateDraftStatus(ctx, approved.ID, domain.DraftDraft, domain.DraftApproved,
+		store.DraftStatusUpdate{SetApprovedVersion: true}); err != nil {
+		t.Fatal(err)
+	}
+	entry := &domain.ScheduleEntry{DraftID: published.ID, PlannedAt: time.Now().Add(-time.Hour)}
+	if err := e.st.CreateScheduleEntry(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.CreatePublication(ctx, &domain.Publication{ScheduleEntryID: entry.ID, DraftID: published.ID,
+		Platform: "hook", AccountID: acc.ID, IdempotencyKey: "k-" + entry.ID.String(), Status: domain.PublicationPublished}); err != nil {
+		t.Fatal(err)
+	}
+
+	c, raw, _ := e.req("DELETE", "/api/accounts/"+acc.ID.String(), nil, true)
+	if got, _ := code(t, raw); c != http.StatusConflict || got != "account_has_publications" {
+		t.Fatalf("delete with publications: %d %s", c, raw)
+	}
+	if !strings.Contains(string(raw), "Statistik") {
+		t.Fatalf("message must explain why the account stays: %s", raw)
+	}
+	if _, err := e.st.GetPlatformAccount(ctx, acc.ID); err != nil {
+		t.Fatalf("account deleted: %v", err)
+	}
+	d, err := e.st.GetDraft(ctx, approved.ID)
+	if err != nil || d.Status != domain.DraftApproved || d.ApprovedVersion == nil || d.AccountID == nil {
+		t.Fatalf("refused delete changed the draft: %v %+v", err, d)
 	}
 }
