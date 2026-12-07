@@ -245,7 +245,7 @@ func TestPublishDuplicateResolved(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"detail":"You are not allowed to create a Tweet with duplicate content.","type":"about:blank","title":"Forbidden","status":403}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/2/users/42/tweets":
-			if r.URL.Query().Get("tweet.fields") != "entities" {
+			if r.URL.Query().Get("tweet.fields") != "entities,created_at" {
 				t.Errorf("query %q", r.URL.RawQuery)
 			}
 			_, _ = w.Write([]byte(`{"data":[
@@ -262,6 +262,62 @@ func TestPublishDuplicateResolved(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.ExternalID != "200" || res.URL != "https://x.com/zenit/status/200" {
+		t.Fatalf("res %+v", res)
+	}
+}
+
+// duplicateFixture rejects every post as duplicate content and lists an
+// earlier post with the same text (created at old) and, if recent is set, a
+// newer one (id 300).
+func duplicateFixture(t *testing.T, old time.Time, recent *time.Time) *fixture {
+	t.Helper()
+	return newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/2/tweets":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"detail":"You are not allowed to create a Tweet with duplicate content.","status":403}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/2/users/42/tweets":
+			data := `{"id":"200","text":"Guten Morgen!","created_at":"` + old.Format(time.RFC3339) + `"}`
+			if recent != nil {
+				data = `{"id":"300","text":"Guten Morgen!","created_at":"` + recent.Format(time.RFC3339) + `"},` + data
+			}
+			_, _ = w.Write([]byte(`{"data":[` + data + `]}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+	})
+}
+
+func TestPublishDuplicateFirstAttemptRejected(t *testing.T) {
+	first := time.Now()
+	f := duplicateFixture(t, first.Add(-24*time.Hour), nil)
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 1, FirstAttemptAt: first})
+	_, err := f.c.Publish(ctx, account(t, validCreds()), publish.PostContent{Text: "Guten Morgen!"}, "k")
+	if publish.ErrorCode(err) != publish.CodeRejected || publish.IsTransient(err) || !strings.Contains(err.Error(), "Duplikat") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestPublishDuplicateRetryIgnoresOlderPost(t *testing.T) {
+	first := time.Now().Add(-time.Hour)
+	f := duplicateFixture(t, first.Add(-24*time.Hour), nil)
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2, FirstAttemptAt: first})
+	_, err := f.c.Publish(ctx, account(t, validCreds()), publish.PostContent{Text: "Guten Morgen!"}, "k")
+	if publish.ErrorCode(err) != publish.CodeRejected || !strings.Contains(err.Error(), "Duplikat") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestPublishDuplicateRetryResolvesOwnPost(t *testing.T) {
+	first := time.Now().Add(-time.Hour)
+	recent := first.Add(10 * time.Second)
+	f := duplicateFixture(t, first.Add(-24*time.Hour), &recent)
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2, FirstAttemptAt: first})
+	res, err := f.c.Publish(ctx, account(t, validCreds()), publish.PostContent{Text: "Guten Morgen!"}, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExternalID != "300" {
 		t.Fatalf("res %+v", res)
 	}
 }

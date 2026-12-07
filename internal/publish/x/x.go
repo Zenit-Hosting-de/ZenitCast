@@ -353,6 +353,7 @@ func (p apiProblem) notFound() bool {
 type tweet struct {
 	ID            string          `json:"id"`
 	Text          string          `json:"text"`
+	CreatedAt     time.Time       `json:"created_at"`
 	PublicMetrics json.RawMessage `json:"public_metrics,omitempty"`
 	Entities      *struct {
 		URLs []struct {
@@ -362,9 +363,16 @@ type tweet struct {
 	} `json:"entities,omitempty"`
 }
 
+// firstAttemptSkew tolerates clock differences to X when comparing a post's
+// created_at with publish.Attempt.FirstAttemptAt.
+const firstAttemptSkew = time.Minute
+
 // Publish creates a post with the rendered text. X has no idempotency key:
-// when a retry is rejected as duplicate content (HTTP 403), the original
-// post is looked up among the user's recent posts and returned.
+// when a retry (see publish.Attempt) is rejected as duplicate content (HTTP
+// 403), the original post is looked up among the user's recent posts created
+// since the first attempt and returned. A first attempt cannot have posted
+// anything, so its duplicate rejection is returned as is; otherwise an
+// earlier repetition of a recurring draft would be taken for this post.
 func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, _ string) (publish.PublishResult, error) {
 	text := pc.Render()
 	if issues := validateLength(text); len(issues) > 0 {
@@ -383,8 +391,10 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if _, err := c.do(ctx, s, http.MethodPost, "/2/tweets", map[string]string{"text": text}, &resp); err != nil {
 		var pe *publish.Error
 		if errors.As(err, &pe) && pe.Status == http.StatusForbidden && strings.Contains(strings.ToLower(pe.Message), "duplicate") {
-			if id := c.findDuplicate(ctx, s, text); id != "" {
-				return publish.PublishResult{ExternalID: id, URL: PostURL(s.settings.Username, id)}, nil
+			if at, ok := publish.AttemptFrom(ctx); !ok || at.Number > 1 {
+				if id := c.findDuplicate(ctx, s, text, at.FirstAttemptAt); id != "" {
+					return publish.PublishResult{ExternalID: id, URL: PostURL(s.settings.Username, id)}, nil
+				}
 			}
 			// Duplicate content is a content problem, not an auth problem.
 			return publish.PublishResult{}, &publish.Error{Kind: publish.KindPermanent, Code: publish.CodeRejected, Status: pe.Status,
@@ -399,20 +409,24 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 }
 
 // findDuplicate searches the user's recent posts for one whose text, with
-// t.co links expanded, equals text. Any failure yields "".
-func (c *Connector) findDuplicate(ctx context.Context, s *session, text string) string {
+// t.co links expanded, equals text. Unless firstAttempt is zero, only posts
+// created since then (minus firstAttemptSkew) count. Any failure yields "".
+func (c *Connector) findDuplicate(ctx context.Context, s *session, text string, firstAttempt time.Time) string {
 	if !postIDRe.MatchString(s.settings.UserID) {
 		return ""
 	}
 	var resp struct {
 		Data []tweet `json:"data"`
 	}
-	path := "/2/users/" + s.settings.UserID + "/tweets?max_results=20&exclude=retweets,replies&tweet.fields=entities"
+	path := "/2/users/" + s.settings.UserID + "/tweets?max_results=20&exclude=retweets,replies&tweet.fields=entities,created_at"
 	if _, err := c.do(ctx, s, http.MethodGet, path, nil, &resp); err != nil {
 		return ""
 	}
 	want := normalizeText(text)
 	for _, t := range resp.Data {
+		if !firstAttempt.IsZero() && (t.CreatedAt.IsZero() || t.CreatedAt.Before(firstAttempt.Add(-firstAttemptSkew))) {
+			continue
+		}
 		got := html.UnescapeString(t.Text)
 		if t.Entities != nil {
 			for _, u := range t.Entities.URLs {
