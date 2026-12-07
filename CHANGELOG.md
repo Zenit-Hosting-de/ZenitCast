@@ -54,6 +54,17 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 
 - Faster database queries: indexes on `idea.source_item_id` and `llm_job_id` references for source deletion and
   job retention, custom query plans for list queries and audit cursor pages bounded by the `created_at` index.
+- More indexes for the review list, LLM job list and stats, the latest metric snapshot, entry status counts,
+  source items and the ideas list; expired LLM jobs are deleted in batches; recurrences are materialised in batches
+  of 500 with a fixed number of statements per batch. `docs/DEPLOYMENT.md` explains raising `pool_max_conns`.
+- `POST /api/config/import` answers `200` with the list of documents that actually changed.
+- CLI: `--help` on every command and admin subcommand prints its usage and exits 0 instead of running it; help
+  texts document exit codes, `--password-stdin` and the address guard of `check-context-feed`.
+- German API messages use the same wording as the web interface.
+- Web interface: the ideas list loads older ideas beyond the first 100; accepted ideas are announced per platform;
+  failed publications show their time on the overview; layout fixes for panels, filters and the narrow header.
+- Releases: only semver tags are released, the image is tagged only after signing and attestation, and one SBOM
+  is generated and attested per image platform; Kubernetes and Helm always pull the image.
 
 ### Fixed
 
@@ -81,6 +92,18 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   earlier recurrence occurrences; concurrent next-slot planning gets distinct slots.
 - Analytics: missed periods are backfilled while the process runs.
 - LLM jobs are paged with a createdAt and id cursor; adapter probes stop before the store closes on shutdown.
+- Brand check: text and forbidden phrases are normalised before matching; phrases that are empty after
+  normalisation are ignored.
+- UTM links: all existing `utm_*` parameters are replaced, internationalised hosts stay readable, and fullwidth
+  hashtags count towards the limit.
+- LLM: limit and login patterns only match the CLI's error texts, not its answer; the llm_call records of deferred
+  attempts are kept; a retry without a usable adapter stays FAILED; a cached CLI token is dropped once the app no
+  longer sends one; login input is queued so a full terminal cannot block the worker.
+- Analytics: the metric fetch backoff no longer overflows after many failures.
+- Settings: cached documents are replaced when the stored version goes back; the database URL check explains
+  unescaped characters in the password.
+- Web interface: rejected role, lock and time slot changes switch their controls back; a stale client ID error
+  is cleared; tables keep working when campaigns or platforms fail to load.
 
 ### Security
 
@@ -96,5 +119,7 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - Successful logins no longer reset the per-IP login limiter; concurrent argon2id runs are capped;
   `X-Forwarded-For` entries with a port are parsed.
 - A stored source access key is not sent to a new host after the source URL moves to another origin.
+- Adapter overrides and extra arguments are rejected when they contain `--dangerously-skip-permissions` or the
+  `bypassPermissions` permission mode, in any quoting.
 
 [Unreleased]: https://github.com/Zenit-Hosting-de/ZenitCast/commits/main
