@@ -488,6 +488,24 @@ describe('ReviewEditorPage reject', () => {
     expect(loads.length).toBe(1);
   });
 
+  it('reloads the draft when it changed meanwhile', async () => {
+    const mocks = actionMocks({ open: 'Bitte kürzen' });
+    const { fixture, el, requests } = await setup(draft({}), {
+      providers: mocks.providers,
+      routes: {
+        'POST /api/drafts/d1/reject': () =>
+          jsonResponse({ error: { code: 'version_conflict', message: 'Geändert.' } }, 409),
+      },
+    });
+    button(el, 'Ablehnen').click();
+    await settle(fixture);
+    expect(mocks.toast.error).toHaveBeenCalledWith(
+      expect.stringContaining('Der Entwurf wurde inzwischen geändert.'),
+    );
+    const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
+    expect(loads.length).toBe(2);
+  });
+
   it('cannot reject over unsaved text', async () => {
     const { fixture, el } = await setup(draft({}));
     await type(fixture, 'Ungespeichert');

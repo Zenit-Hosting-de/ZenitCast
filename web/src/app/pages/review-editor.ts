@@ -19,6 +19,7 @@ import {
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
+import { actionErrorMessage, isStaleError } from '../shared/action-error';
 import {
   DRAFT_STATUS,
   formatDateTime,
@@ -601,7 +602,7 @@ export class ReviewEditorPage {
       this.detail.reload();
       this.siblings.reload();
     } catch (e) {
-      this.toast.error(`Variante nicht gewählt: ${errorMessage(e)}`);
+      this.toast.error(`Variante nicht gewählt: ${actionErrorMessage(e)}`);
     } finally {
       this.selecting.set(null);
     }
@@ -625,7 +626,7 @@ export class ReviewEditorPage {
         this.toast.success('Entwurf freigegeben');
         this.detail.reload();
       } catch (e) {
-        this.toast.error(errorMessage(e));
+        this.actionFailed(e);
       }
     });
   }
@@ -650,7 +651,7 @@ export class ReviewEditorPage {
         this.toast.success('Entwurf abgelehnt');
         this.detail.reload();
       } catch (e) {
-        this.toast.error(errorMessage(e));
+        this.actionFailed(e);
       }
     });
   }
@@ -685,7 +686,7 @@ export class ReviewEditorPage {
           this.detail.reload();
         }
       } catch (e) {
-        this.toast.error(errorMessage(e));
+        this.actionFailed(e);
       }
     });
   }
@@ -732,9 +733,18 @@ export class ReviewEditorPage {
           this.toast.success('Planung aufgehoben');
           this.detail.reload();
         } catch (e) {
-          this.toast.error(errorMessage(e));
+          this.actionFailed(e);
         }
       });
+  }
+
+  /** Shows why an action failed and reloads the draft when the screen is outdated. */
+  private actionFailed(e: unknown): void {
+    this.toast.error(actionErrorMessage(e));
+    if (isStaleError(e)) {
+      this.detail.reload();
+      this.siblings.reload();
+    }
   }
 
   private textDialog(data: TextDialogData) {

@@ -12,7 +12,7 @@ import {
   ZSelect,
 } from 'zenit-ui';
 import { Api } from '../core/api';
-import { errorMessage } from '../core/api-client';
+import { actionErrorMessage } from '../shared/action-error';
 import { formatDateTime, fromLocalInput } from '../core/format';
 import { PlatformDraft, ScheduleEntry, ScheduleRequest } from '../core/models';
 import { DatePreview } from '../shared/date-preview';
@@ -189,7 +189,7 @@ export class ScheduleDialog {
     try {
       this.ref.close(await this.api.scheduleDraft(this.data.draft.id, body));
     } catch (e) {
-      this.error.set(errorMessage(e));
+      this.error.set(actionErrorMessage(e));
     } finally {
       this.busy.set(false);
       this.ref.disableClose = false;

@@ -81,4 +81,36 @@ describe('ScheduleDialog', () => {
     await vi.waitFor(() => expect(ref.close).toHaveBeenCalled());
     expect(ref.close).toHaveBeenCalledWith([]);
   });
+
+  it('explains that the platform is disabled in the settings', async () => {
+    const fake = fakeFetch({
+      'GET /api/slots/next': () => jsonResponse({ plannedAt: '2027-01-20T18:00:00Z' }),
+      'POST /api/drafts/d1/schedule': () =>
+        jsonResponse(
+          { error: { code: 'platform_disabled', message: 'Die Plattform ist deaktiviert.' } },
+          409,
+        ),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { draft: { id: 'd1', platform: 'x', accountId: 'a' } } },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(ScheduleDialog);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Einplanen')!.click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+        'in den Einstellungen deaktiviert',
+      );
+    });
+    expect(ref.close).not.toHaveBeenCalled();
+  });
 });

@@ -316,7 +316,23 @@ describe('AccountsPage', () => {
     });
     button('Konto Ankündigungen trennen')!.click();
     await settle(fixture);
-    expect(JSON.stringify(confirm.mock.calls)).toContain('Nimm sie zuerst aus der Planung.');
+    const asked = JSON.stringify(confirm.mock.calls);
+    expect(asked).toContain('Nimm sie zuerst unter Termine aus der Planung.');
+    expect(asked).toContain('gehen ohne Konto zurück in die Prüfung');
+    expect(toast.error).toHaveBeenCalledWith(message);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('keeps an account with publications and shows the server reason', async () => {
+    const message = 'Über dieses Konto wurde schon veröffentlicht.';
+    const { button, fixture, toast } = await render({
+      routes: {
+        'DELETE /api/accounts/a1': () =>
+          jsonResponse({ error: { code: 'account_has_publications', message } }, 409),
+      },
+    });
+    button('Konto Ankündigungen trennen')!.click();
+    await settle(fixture);
     expect(toast.error).toHaveBeenCalledWith(message);
     expect(toast.success).not.toHaveBeenCalled();
   });
