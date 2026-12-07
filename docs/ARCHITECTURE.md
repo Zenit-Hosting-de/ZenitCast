@@ -1,388 +1,405 @@
 # ZenitCast – Architektur
 
-> Status: **Entwurf zur Abstimmung**. Offene Punkte sind in [Abschnitt 17](#17-offene-fragen) gesammelt.
+> Status: **Entwurf zur Abstimmung** (Revision 3). Offene Punkte stehen in [Abschnitt 17](#17-offene-fragen).
 > Bis zur Bestätigung wird kein Anwendungscode geschrieben.
 
 ZenitCast erzeugt aus vorhandenen Quellen (Blog, Changelog, Status, Angebote, manuelle Ideen) Social-Media-Posts,
 lässt sie von Menschen freigeben, veröffentlicht sie zeitgesteuert über offizielle Plattform-APIs und misst den Erfolg.
+Das Projekt ist Open Source (MIT) und liegt auf GitHub.
 
 Leitlinien:
 
-1. **LLM per CLI, nicht per API.** Text entsteht über lokal installierte, eingeloggte Agent-CLIs (`claude`, `agy`) als
-   Unterprozess. Keine LLM-API-Keys im Code oder in der Konfiguration.
+1. **LLM per CLI, nicht per API.** Text entsteht über eingeloggte Agent-CLIs (`claude`, `agy`) als Unterprozess.
+   Keine LLM-API-Keys im Code.
 2. **Nichts ohne Freigabe.** Jeder Post durchläuft die Freigabe-Queue. Auto-Freigabe ist pro Quelle optional, Standard aus.
-3. **Nur offizielle APIs.** Veröffentlichung und Metriken ausschließlich über offizielle APIs/OAuth bzw. Webhooks.
+3. **Nur offizielle APIs.** Veröffentlichung und Metriken nur über offizielle APIs/OAuth bzw. Webhooks.
    Kein Browser-Automatisieren, kein Scraping.
-4. **Konfiguration statt Code.** Adapter, Routing, Marke, Plattformen, Prompts liegen in JSON-Dateien; neue CLIs und
-   Strategien ohne Codeänderung.
-5. **Plugins mit gemeinsamen Interfaces** für Quellen, LLM-Adapter, Plattform-Connectoren und Analytics.
+4. **Ein Image, Konfiguration über die UI.** Es wird nur ein Docker-Image gebaut. Infrastruktur (DB, Redis, Schlüssel)
+   kommt aus Umgebungsvariablen, alles Fachliche wird in der Web-UI eingestellt und als JSON in PostgreSQL gespeichert.
+5. **Rechtlich sauber.** Keine proprietäre Software im Image; die CLIs werden vom Betreiber selbst nachinstalliert.
+6. **Plugins mit gemeinsamen Interfaces** für Quellen, LLM-Adapter, Plattform-Connectoren und Analytics.
 
 ---
 
 ## 1. Systemüberblick
 
 ```
-                    ┌──────────────────────────── Kubernetes ─────────────────────────────┐
-                    │                                                                      │
- Browser ──HTTPS──▶ │  ┌──────────────┐   REST    ┌──────────────────────────────────┐     │
- (Angular-UI)       │  │  frontend    │ ────────▶ │  app  (Spring Boot)              │     │
-                    │  │  (nginx)     │           │  - REST-API / Auth               │     │
-                    │  └──────────────┘           │  - Quellen-Poller                │     │
-                    │                             │  - Pipeline (Ideen/Entwürfe)     │     │
-                    │                             │  - Freigabe, Planung             │     │
-                    │                             │  - Scheduler + Publisher         │──────────▶ Plattform-APIs
-                    │                             │  - Metrik-Sammler                │     │     (Discord, Mastodon, …)
-                    │                             └───────┬──────────────┬───────────┘     │
-                    │                                     │              │                 │
-                    │                              ┌──────▼─────┐  ┌─────▼──────┐          │
-                    │                              │ PostgreSQL │  │   Redis    │          │
-                    │                              └────────────┘  └─────▲──────┘          │
-                    │                                                    │ LLM-Jobs /      │
-                    │                                                    │ Ergebnisse      │
-                    │                             ┌──────────────────────┴───────────┐     │
-                    │                             │  llm-worker (gleiches Image)     │     │
-                    │                             │  - Job-Queue-Consumer (1–2 par.) │     │
-                    │                             │  - CLI-Adapter claude / agy      │──────────▶ Anthropic / Google
-                    │                             │  - Sandbox-Arbeitsverzeichnisse  │     │     (über die CLIs)
-                    │                             │  PVC: cli-home (Login-Daten)     │     │
-                    │                             └──────────────────────────────────┘     │
-                    └──────────────────────────────────────────────────────────────────────┘
+                 ┌──────────────── Namespace "zenitcast" (K8s) bzw. Docker-Compose-Projekt ───────────────┐
+                 │                                                                                        │
+ Browser ─HTTPS─▶│  ┌─────────────────────────────────────┐                                               │
+                 │  │ app   (Image zenitcast, Rolle app)  │──────────────────────────────▶ Plattform-APIs   │
+                 │  │ - Web-UI (Angular, eingebettet)     │                                (Discord, …)    │
+                 │  │ - REST-API, WebSocket, Auth/Setup   │                                                │
+                 │  │ - Konfiguration (DB), Quellen-Poller│                                                │
+                 │  │ - Pipeline, Freigabe, Scheduler     │                                                │
+                 │  │ - Publisher, Metrik-Sammler         │                                                │
+                 │  └──────┬──────────────────┬───────────┘                                               │
+                 │         │                  │                                                           │
+                 │   ┌─────▼──────┐     ┌─────▼──────┐   PostgreSQL und Redis: vorhandene Instanzen       │
+                 │   │ PostgreSQL │     │   Redis    │   im Cluster; im Compose optional mitgestartet     │
+                 │   └────────────┘     └─────▲──────┘                                                    │
+                 │                            │ Jobs, Ergebnisse, Steuerbefehle, Login-Sitzungen         │
+                 │  ┌─────────────────────────┴───────────┐                                               │
+                 │  │ worker (Image zenitcast, Rolle      │──────────────────────────────▶ Anthropic /     │
+                 │  │ worker)                             │                                Google (CLIs)   │
+                 │  │ - LLM-Job-Queue (1–2 parallel)      │                                                │
+                 │  │ - CLI-Adapter, Sandbox              │                                                │
+                 │  │ - CLI-Installation + Login-Sitzung  │                                                │
+                 │  │ Volume /data: tools/ + cli-home/    │                                                │
+                 │  └─────────────────────────────────────┘                                               │
+                 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Vorschlag: Trennung `app` ↔ `llm-worker`.** Beide laufen aus demselben Docker-Image, aber in getrennten Pods
-(Startprofil `app` bzw. `llm-worker`). Begründung:
-
-- Die CLIs sind Agenten, die grundsätzlich Dateien lesen und Befehle ausführen *könnten*. Der Worker-Pod hat
-  **keine** DB-Zugangsdaten, **keinen** Token-Verschlüsselungsschlüssel und **keine** OAuth-Tokens – nur Redis-Zugang
-  und das `cli-home`-Volume. Selbst wenn ein Agent ausbricht, ist dort nichts zu holen.
-- Die Login-Volumes der CLIs (`ReadWriteOnce`) hängen nur an einem Pod; `app` kann trotzdem skalieren.
-- CLI-Abstürze, Speicherspitzen und Timeouts treffen nicht die API.
-
-Kommunikation ausschließlich über Redis (Job rein, Ergebnis raus). Persistiert und geloggt wird von `app`.
-(Siehe offene Frage F1 – falls ein einzelner Pod gewünscht ist, läuft der Worker als Modul im selben Prozess.)
+- **Ein Image** `ghcr.io/zenit-hosting-de/zenitcast`, ein Go-Binary mit eingebettetem Frontend.
+  Rolle per `ZENITCAST_ROLE=app|worker|all`.
+- **Getrennte Rollen `app` / `worker`** (bestätigt): Der Worker bekommt **keine** DB-Zugangsdaten, keinen
+  Verschlüsselungsschlüssel und keine OAuth-Tokens, nur Redis und sein Volume. Was er für einen Job braucht
+  (Adapter-Einstellungen, Prompt), steht im Job selbst. `all` startet beide Rollen in einem Prozess, für einfache
+  Testinstallationen (dann ohne diese Isolation).
+- Lauffähig als **Docker Compose** oder in einem **eigenen Kubernetes-Namespace** `zenitcast`.
 
 ---
 
-## 2. Repository-Struktur
+## 2. Technik-Stack
+
+| Bereich | Wahl | Begründung |
+|---|---|---|
+| Backend | **Go** (aktuelle stabile Version, in `go.mod` gepinnt) | Ein statisches Binary, kleines Image, sehr gute Prozesssteuerung (`os/exec`, `context`-Timeouts, Prozessgruppen), wenig Speicher. Kein Java. (F4) |
+| HTTP | `net/http` (Router der Standardbibliothek), `coder/websocket` | wenig Abhängigkeiten |
+| DB | PostgreSQL, `jackc/pgx/v5`, `sqlc` (typisierter Code aus SQL), `pressly/goose` (SQL-Migrationen, ins Binary eingebettet) | Migrationen laufen beim Start automatisch |
+| Queue/Scheduler | Redis, `redis/go-redis/v9` (Streams, ZSETs, Pub/Sub) | |
+| JSON-Schema | `santhosh-tekuri/jsonschema/v6` | Prüft Konfiguration und LLM-Antworten |
+| RSS | `mmcdole/gofeed` | RSS und Atom |
+| Wiederholungen | `teambition/rrule-go` | RFC-5545-RRULE |
+| OAuth | `golang.org/x/oauth2` | |
+| Login-Terminal | `creack/pty` | PTY für CLI-Login-Sitzungen |
+| Passwörter | Argon2id (`golang.org/x/crypto/argon2`) | |
+| Logging/Metriken | `log/slog` (JSON), `prometheus/client_golang` | |
+| Frontend | Angular 22 + [zenit-ui](https://github.com/KianHelmrich12/zenit-ui), Build-Ergebnis per `embed` im Binary | eine Auslieferung, kein eigener Webserver |
+| Tests | `go test`, `testcontainers-go`, `net/http/httptest`; Vitest + Playwright/axe im Frontend | |
+
+Alle Abhängigkeiten stehen unter MIT, BSD, ISC oder Apache-2.0 und sind damit MIT-kompatibel. Die CI prüft das.
+
+---
+
+## 3. Repository-Struktur
 
 ```
 ZenitCast/
-├── backend/                         Spring Boot, Java 21
-│   └── src/main/java/de/zenithosting/zenitcast/
-│       ├── common/                  Basistypen, Fehler, Clock, JSON-Utils
-│       ├── config/                  JSON-Config-Loader, Schema-Validierung, Hot-Reload
-│       ├── brand/                   brand.json → BrandContext
-│       ├── llm/                     LlmAdapter, CLI-Adapter, Parser, Router, Limit-Erkennung
-│       │   ├── queue/               Redis-Job-Queue, Worker, Retry/Backoff
-│       │   └── prompt/              Prompt-Builder, Templates, Schema-Validierung
-│       ├── source/                  SourcePlugin-SPI + rss/, changelog/, status/, offers/, manual/
-│       ├── pipeline/                Ideen- und Entwurfs-Generierung, UTM-Builder
-│       ├── review/                  Freigabe-Workflow, Statusmaschine, Audit
-│       ├── schedule/                Zeitslots, Wiederholungen, Scheduler
-│       ├── publish/                 PlatformConnector-SPI + discord/, mastodon/, (meta/, linkedin/, x/, reddit/, bluesky/)
-│       ├── analytics/               Metrik-Sammler, AnalyticsProvider-SPI, Dashboard-Abfragen
-│       ├── security/                Auth, Token-Verschlüsselung (AES-GCM), OAuth-Flows
-│       └── web/                     REST-Controller, DTOs, OpenAPI
-│   └── src/main/resources/db/migration/   Flyway-SQL-Migrationen
-├── frontend/                        Angular 22 + zenit-ui
-├── config/                          Standard-Konfiguration (JSON) + JSON-Schemas
-│   ├── llm-adapters.json
-│   ├── brand.json
-│   ├── platforms.json
-│   ├── sources.json                 Seed für Quellen (danach in DB, per UI pflegbar)
-│   ├── prompts/                     Prompt-Templates je Aufgabe
-│   ├── examples/zenit-hosting/      Zenit-Konfiguration als Referenz (Open Source: Kern bleibt neutral)
-│   └── schemas/                     JSON-Schemas für alle Config-Dateien und LLM-Antworten
+├── cmd/zenitcast/              main: Rollen app|worker|all, Unterbefehle migrate, healthcheck, admin, version
+├── internal/
+│   ├── env/                    Umgebungsvariablen (einzige Konfigurationsquelle außer der DB)
+│   ├── settings/               Konfigurationsdokumente in der DB: laden, prüfen, versionieren, Änderungen verteilen
+│   ├── auth/                   Setup-Key, lokale Benutzer, Sessions, Rollen
+│   ├── crypto/                 AES-256-GCM für Tokens/Secrets
+│   ├── brand/                  Markenstimme → Prompt-Block, Prüfung verbotener Formulierungen
+│   ├── llm/                    Adapter-Interface, CLI-Adapter, Parser, Limit-Erkennung, Router, Prompt-Builder
+│   ├── jobs/                   Redis-Queue, Retry/Backoff, verzögerte Jobs
+│   ├── worker/                 Job-Ausführung, Sandbox, CLI-Installation, Login-Sitzungen, Health-Proben
+│   ├── source/                 SourcePlugin + rss/, manual/ (später changelog/, status/, offers/)
+│   ├── pipeline/               Ideen, Entwürfe, UTM-Builder
+│   ├── review/                 Statusmaschine, Audit
+│   ├── schedule/               Zeitslots, Wiederholungen, Scheduler
+│   ├── publish/                Connector-Interface + discord/, mastodon/ (später meta/, linkedin/, x/, reddit/, bluesky/)
+│   ├── analytics/              Metrik-Sammler, AnalyticsProvider
+│   ├── store/                  sqlc-Code, Queries, migrations/ (SQL)
+│   └── web/                    REST, WebSocket, OpenAPI, eingebettetes Frontend
+├── web/                        Angular-Projekt (zenit-ui)
+├── defaults/                   Standardkonfiguration (JSON), beim ersten Start in die DB übernommen
+│   ├── schemas/                JSON-Schemas der Konfiguration und der LLM-Antworten
+│   ├── presets/                Adapter-Presets (claude, antigravity): Installation, Login, Aufruf
+│   ├── prompts/                Prompt-Vorlagen
+│   └── examples/zenit-hosting/ Zenit-Markenstimme als Beispiel; der Kern bleibt neutral
+├── tools/fakecli/              Fake-CLI für Tests
 ├── deploy/
-│   ├── docker/                      Dockerfiles (Backend, Frontend)
-│   ├── compose/docker-compose.json  lokale Entwicklung: Postgres + Redis
-│   ├── k8s/base/                    generische Manifeste (kustomize), ohne interne Hostnamen/Secrets
-│   └── helm/zenitcast/              optional
-├── tools/fake-cli/                  Fake-CLI für Tests
-├── docs/
-├── .github/workflows/               öffentliche CI (PRs, auch aus Forks)
-└── .gitlab-ci.yml                   interne CI: Image-Build mit CLIs, Deployment
+│   ├── compose/compose.json    Docker Compose (Postgres/Redis optional per Profil)
+│   └── k8s/                    Manifeste für Namespace zenitcast (JSON)
+├── Dockerfile
+├── .github/                    Workflows, Dependabot, Issue-/PR-Vorlagen
+├── LICENSE, README.md, CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md, CHANGELOG.md
+└── docs/
 ```
-
-Ein Gradle-/Maven-Projekt mit Paketen statt Multi-Modul-Build für den MVP; die Paketgrenzen sind so gewählt, dass
-späteres Aufteilen in Module möglich ist (Abhängigkeiten nur über die SPI-Interfaces).
 
 ---
 
-## 3. Konfiguration
+## 4. Konfiguration
 
-- Alle fachlichen Konfigurationsdateien sind **JSON**, liegen in `ZENITCAST_CONFIG_DIR` (in K8s: ConfigMap-Mount)
-  und werden beim Start gegen ein JSON-Schema aus `config/schemas/` validiert. Ungültige Konfiguration ⇒ Start
-  bricht mit klarer Fehlermeldung ab; beim Hot-Reload wird die alte Konfiguration behalten.
-- Spring-Infrastruktur-Einstellungen (DB-URL, Redis, Ports) ebenfalls als JSON: eigener `PropertySourceLoader`
-  für `application.json` (Spring unterstützt nativ nur `.properties`/`.yaml`), alternativ `SPRING_APPLICATION_JSON`.
-- Secrets (DB-Passwort, `ZENITCAST_ENCRYPTION_KEY`, OAuth-Client-Secrets) **nur** per Env-Variable / K8s-Secret,
-  nie in JSON-Dateien im Repo.
-- Platzhalter `${ENV_NAME}` in JSON-Dateien werden beim Laden aus der Umgebung aufgelöst (z. B. OAuth-Client-IDs).
+### 4.1 Umgebungsvariablen (Infrastruktur)
 
-### 3.1 `llm-adapters.json` (Beispiel)
+Nur das, was vor der Datenbank bekannt sein muss oder geheim ist. Zu jeder Variable gibt es eine Variante `…_FILE`,
+die den Wert aus einer Datei liest (Docker-/Kubernetes-Secrets).
+
+| Variable | Rolle | Pflicht | Bedeutung |
+|---|---|---|---|
+| `ZENITCAST_ROLE` | alle | nein (`all`) | `app`, `worker` oder `all` |
+| `ZENITCAST_REDIS_URL` | alle | ja | z. B. `redis://:pass@redis:6379/0` |
+| `ZENITCAST_REDIS_PREFIX` | alle | nein (`zc:`) | Key-Präfix, um eine vorhandene Redis-Instanz zu teilen |
+| `ZENITCAST_DATABASE_URL` | app | ja | PostgreSQL-URL (eigene Datenbank oder eigenes Schema) |
+| `ZENITCAST_ENCRYPTION_KEY` | app | ja | 32 Byte, Base64. Verschlüsselt Tokens und Secrets in der DB |
+| `ZENITCAST_ENCRYPTION_KEY_OLD` | app | nein | alter Schlüssel während einer Rotation |
+| `ZENITCAST_SETUP_KEY` | app | nein | Einrichtungsschlüssel (siehe 11.1); fehlt er, wird einer erzeugt und einmalig ins Log geschrieben |
+| `ZENITCAST_PUBLIC_URL` | app | ja | öffentliche Adresse, für OAuth-Callbacks und Links |
+| `ZENITCAST_LISTEN_ADDR` | alle | nein (`:8080`) | HTTP-Port (beim Worker nur Health/Metriken) |
+| `ZENITCAST_DATA_DIR` | worker | nein (`/data`) | Volume für `tools/` (installierte CLIs) und `cli-home/` (Login-Daten) |
+| `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | worker | nein (`false`) | eigene CLI-Befehle außerhalb der Presets erlauben (siehe 5.5) |
+| `ZENITCAST_LOG_LEVEL`, `ZENITCAST_LOG_FORMAT` | alle | nein | `info`/`debug`, `json`/`text` |
+
+### 4.2 Fachliche Konfiguration (UI + DB)
+
+Alles Weitere wird in der UI gepflegt und als **JSON-Dokument** in PostgreSQL gespeichert:
+
+| Dokument | Inhalt |
+|---|---|
+| `llm` | Adapter (Preset oder eigener Befehl), Argumente, Modell, Timeout, Parser, Limit-Muster, Routing-Strategien, Queue (Parallelität, Retry) |
+| `brand` | Tonalität, Anrede, verbotene Formulierungen, Standard-Hashtags, Produkte mit Links, CTAs, Beispiele |
+| `platforms` | pro Plattform Länge, Ton, Hashtag-Regeln, Standard-Zeitslots |
+| `prompts` | Prompt-Vorlagen je Aufgabe (überschreiben die mitgelieferten) |
+| `general` | Zeitzone (Standard `Europe/Berlin`), Sprache, Aufbewahrungsdauer der LLM-Logs |
+
+- Jedes Dokument hat ein JSON-Schema (`defaults/schemas/`), wird beim Speichern geprüft und **versioniert**
+  (Historie mit Autor, Zeit, Diff; Zurücksetzen auf eine ältere Version).
+- UI: Formular für die üblichen Felder **und** ein JSON-Editor für alles. Export/Import aller Dokumente als eine
+  JSON-Datei (Backup, Umzug, Austausch zwischen Instanzen).
+- Beim ersten Start werden die mitgelieferten Standardwerte übernommen.
+- Änderungen gelten sofort: `app` meldet sie per Redis Pub/Sub, Scheduler und Router laden neu.
+- Strukturierte Daten mit eigenen Tabellen (Quellen, Konten, Zeitslots, Kampagnen) werden ebenfalls in der UI gepflegt.
+
+Beispiel `llm` (gekürzt):
 
 ```json
 {
-  "$schema": "./schemas/llm-adapters.schema.json",
-  "queue": {
-    "maxParallel": 1,
-    "defaultTimeoutSeconds": 180,
-    "retry": { "maxAttempts": 3, "initialBackoffSeconds": 10, "multiplier": 3.0, "maxBackoffSeconds": 300 }
-  },
-  "sandbox": {
-    "baseDir": "/tmp/zenitcast-llm",
-    "env": { "passThrough": ["PATH", "LANG", "TZ"], "set": { "HOME": "/data/cli-home" } },
-    "maxOutputBytes": 1048576
-  },
+  "queue": { "maxParallel": 1, "retry": { "maxAttempts": 3, "initialBackoffSeconds": 10, "multiplier": 3, "maxBackoffSeconds": 300 } },
   "adapters": {
-    "claude": {
-      "enabled": true,
-      "command": "claude",
-      "args": ["-p", "--output-format", "json", "--max-turns", "1",
-               "--disallowedTools", "Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch,NotebookEdit,Task"],
-      "promptVia": "stdin",
-      "model": null,
-      "modelArg": "--model",
-      "timeoutSeconds": 180,
-      "parser": "claude-json",
-      "limitDetection": {
-        "patterns": ["usage limit reached", "rate limit", "quota", "429", "overloaded"],
-        "resetTimePattern": "\\|(\\d{10})",
-        "defaultPauseMinutes": 60
-      },
-      "healthCheck": { "command": ["claude", "--version"], "probePrompt": "Antworte nur mit OK.", "probeIntervalMinutes": 60 }
-    },
-    "antigravity": {
-      "enabled": true,
-      "command": "agy",
-      "args": ["-p", "{prompt}"],
-      "promptVia": "arg",
-      "model": null,
-      "modelArg": "--model",
-      "timeoutSeconds": 240,
-      "parser": "auto-text-or-events",
-      "forbiddenArgs": ["--dangerously-skip-permissions"],
-      "limitDetection": {
-        "patterns": ["RESOURCE_EXHAUSTED", "quota", "rate limit", "429", "limit reached"],
-        "defaultPauseMinutes": 60
-      },
-      "healthCheck": { "command": ["agy", "--version"], "probePrompt": "Antworte nur mit OK.", "probeIntervalMinutes": 60 }
-    }
+    "claude":      { "preset": "claude",      "enabled": true, "model": null, "timeoutSeconds": 180 },
+    "antigravity": { "preset": "antigravity", "enabled": true, "model": null, "timeoutSeconds": 240 }
   },
   "routing": {
-    "default":  { "strategy": "primary-fallback", "adapters": ["claude", "antigravity"] },
+    "default": { "strategy": "primary-fallback", "adapters": ["claude", "antigravity"] },
     "tasks": {
       "ideas":          { "strategy": "primary-fallback", "adapters": ["antigravity", "claude"] },
       "drafts":         { "strategy": "primary-fallback", "adapters": ["claude", "antigravity"] },
-      "draft-variants": { "strategy": "fan-out",          "adapters": ["claude", "antigravity"] },
-      "rewrite":        { "strategy": "round-robin",      "adapters": ["claude", "antigravity"] }
+      "draft-variants": { "strategy": "fan-out",          "adapters": ["claude", "antigravity"] }
     }
   }
 }
 ```
 
-Die konkreten CLI-Flags (z. B. `--disallowedTools`, `--max-turns`) werden beim Implementieren gegen die installierten
-CLI-Versionen geprüft; weil sie in der Config stehen, sind Anpassungen ohne Release möglich.
-`--dangerously-skip-permissions` ist für **alle** Adapter hart verboten (siehe 4.4) – das ist die einzige bewusst
-im Code verankerte Regel.
-
-### 3.2 `brand.json` (Beispiel)
+Ein **Preset** (`defaults/presets/claude.json`) beschreibt alles, was zu einer CLI gehört; ein Adapter kann jedes Feld
+überschreiben:
 
 ```json
 {
-  "language": "de",
-  "address": "du",
-  "tone": ["locker", "kompetent", "Gamer-nah", "ehrlich, keine Übertreibungen"],
-  "forbiddenPhrases": ["revolutionär", "Game-Changer", "Sie", "100 % Uptime garantiert"],
-  "defaultHashtags": ["#ZenitHosting", "#Gameserver"],
-  "products": [
-    { "id": "gameserver", "name": "Gameserver", "url": "https://zenit-hosting.de/gameserver", "keywords": ["Minecraft", "Rust", "ARK"] },
-    { "id": "vserver",    "name": "VServer",    "url": "https://zenit-hosting.de/vserver" },
-    { "id": "webhosting", "name": "Webhosting", "url": "https://zenit-hosting.de/webhosting" }
-  ],
-  "callToActions": ["Jetzt Server mieten", "Schau's dir an"],
-  "examples": [ { "platform": "mastodon", "text": "…" } ]
-}
-```
-
-`brand.json` wird jedem Prompt vorangestellt (adapterunabhängig). Verbotene Formulierungen werden zusätzlich
-**nach** der Generierung programmatisch geprüft; Treffer werden im Editor markiert und blockieren die Freigabe nicht,
-erzeugen aber eine Warnung.
-
-### 3.3 `platforms.json` (Beispiel)
-
-```json
-{
-  "mastodon": {
-    "enabled": true, "maxLength": 500, "linkCountsAs": 23, "hashtags": { "max": 4, "position": "end" },
-    "tone": "etwas ausführlicher, community-orientiert", "defaultSlots": ["Mon-Fri 12:00", "Mon-Fri 18:30"]
+  "id": "claude",
+  "displayName": "Claude Code",
+  "vendor": { "name": "Anthropic", "termsUrl": "https://www.anthropic.com/legal/consumer-terms" },
+  "install":  { "command": ["sh", "-c", "<offizielle Installationsmethode, Version gepinnt>"], "versionCommand": ["claude", "--version"] },
+  "login":    { "command": ["claude", "setup-token"], "mode": "pty" },
+  "invoke": {
+    "command": "claude",
+    "args": ["-p", "--output-format", "json", "--max-turns", "1",
+             "--disallowedTools", "Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch,NotebookEdit,Task"],
+    "promptVia": "stdin",
+    "modelArg": "--model",
+    "parser": "claude-json"
   },
-  "discord": {
-    "enabled": true, "maxLength": 2000, "hashtags": { "max": 0 },
-    "tone": "Ankündigung, Emojis erlaubt", "defaultSlots": ["Mon-Sun 17:00"]
-  }
+  "limitDetection": { "patterns": ["usage limit reached", "rate limit", "quota", "429"], "resetTimePattern": "\\|(\\d{10})", "defaultPauseMinutes": 60 },
+  "authErrorPatterns": ["not logged in", "invalid api key", "please run /login", "unauthorized"],
+  "healthProbe": { "prompt": "Antworte nur mit OK.", "intervalMinutes": 60 }
 }
 ```
 
-Konten (Instanz-URL, Webhook-URL, OAuth-Tokens) liegen nicht hier, sondern verschlüsselt in der DB (`platform_account`).
+Für `antigravity` analog mit `agy -p "{prompt}"`, `promptVia: "arg"`, Parser `auto-text-or-events`.
+Die genauen Flags, Installations- und Login-Befehle werden beim Umsetzen gegen die aktuellen CLI-Versionen geprüft (F7).
 
 ---
 
-## 4. LLM-Adapter-System
+## 5. LLM-Adapter-System
 
-### 4.1 Interfaces
+### 5.1 Interfaces
 
-```java
-public interface LlmAdapter {
-    String id();                                       // "claude", "antigravity", …
-    LlmResult generate(LlmRequest request);            // synchron, wird nur vom Worker aufgerufen
-    AdapterHealth health();
+```go
+type Adapter interface {
+    ID() string
+    Generate(ctx context.Context, req Request) Result
+    Health(ctx context.Context) Health
 }
 
-public record LlmRequest(String task, String prompt, JsonSchema responseSchema, Duration timeout, String model) {}
-
-public sealed interface LlmResult {
-    record Success(String rawOutput, String text, JsonNode json, Duration duration) implements LlmResult {}
-    record LimitReached(String message, Instant pausedUntil) implements LlmResult {}
-    record Timeout(Duration after) implements LlmResult {}
-    record InvalidOutput(String rawOutput, String reason) implements LlmResult {}
-    record Failure(int exitCode, String stderrExcerpt, String message) implements LlmResult {}
+type Request struct {
+    Task    string             // "ideas", "drafts", …
+    Prompt  string
+    Schema  *jsonschema.Schema // erwartete Antwortstruktur
+    Model   string
+    Timeout time.Duration
 }
 
-public interface OutputParser {                        // per Name in der Config referenziert
-    String name();                                     // "claude-json", "plain-text", "json-events", "auto-text-or-events"
-    ParsedOutput parse(byte[] stdout);                 // stderr wird NIE übergeben
+type Result struct {
+    Status      Status          // Success | LimitReached | Timeout | InvalidOutput | AuthError | Failed
+    Text        string          // extrahierter Antworttext
+    JSON        json.RawMessage // validiertes Antwort-JSON
+    Raw         []byte          // stdout (begrenzt)
+    StderrTail  string          // nur für Log und Fehlererkennung
+    PausedUntil time.Time       // bei LimitReached
+    Duration    time.Duration
+    Err         error
+}
+
+type OutputParser interface {   // per Name in der Konfiguration gewählt
+    Name() string
+    Parse(stdout []byte) (ParsedOutput, error) // stderr wird nie übergeben
 }
 ```
 
-Es gibt **eine** generische Implementierung `CliLlmAdapter`, die vollständig aus der Config instanziiert wird.
-Neue CLIs = neuer Eintrag in `llm-adapters.json` (+ ggf. ein bestehender Parser). Nur für ein völlig neues
-Ausgabeformat braucht es einen neuen `OutputParser` (SPI via Spring-Bean).
+Es gibt **eine** generische Implementierung `CLIAdapter`, die vollständig aus Preset + Konfiguration entsteht.
+Eine neue CLI braucht nur einen neuen Konfigurationseintrag; nur für ein völlig neues Ausgabeformat braucht es einen
+neuen `OutputParser`.
 
-### 4.2 Parser
+### 5.2 Parser
 
 | Parser | Verhalten |
 |---|---|
-| `claude-json` | Liest das Ergebnisobjekt von `--output-format json` (`type`, `is_error`, `result`, …). `is_error=true` ⇒ Fehler/Limit-Prüfung auf `result`. Antworttext = `result`. |
+| `claude-json` | Liest das Ergebnisobjekt von `--output-format json` (`type`, `is_error`, `result`). Bei `is_error=true` folgt die Prüfung auf Limit- und Auth-Fehler. Antworttext ist `result`. |
 | `plain-text` | stdout komplett als Antworttext. |
-| `json-events` | Zeilenweise JSON-Events (JSONL). Ignoriert `init`/Status/Tool-Events, sammelt Text-/Delta-Events bzw. nimmt das finale Ergebnis-Event; Fehler-Events ⇒ Fehler/Limit-Prüfung. Eventtyp-Namen konfigurierbar (`textEventTypes`, `resultEventTypes`, `errorEventTypes`). |
-| `auto-text-or-events` | Prüft, ob die ersten nicht-leeren Zeilen gültige JSON-Objekte mit `type`-Feld sind ⇒ `json-events`, sonst `plain-text`. Für `agy`. |
+| `json-events` | JSON-Events zeilenweise. Ignoriert `init`, Status- und Tool-Events, sammelt Text-Events bzw. nimmt das Ergebnis-Event; Fehler-Events führen zur Limit-/Auth-Prüfung. Eventtyp-Namen sind konfigurierbar. |
+| `auto-text-or-events` | Sind die ersten nicht-leeren Zeilen JSON-Objekte mit `type`-Feld, gilt `json-events`, sonst `plain-text`. Für `agy`. |
 
-Danach extrahiert ein gemeinsamer `JsonExtractor` das Antwort-JSON aus dem Antworttext (tolerant gegenüber
-```` ```json ````-Fences und Vor-/Nachtext; nimmt das erste vollständige Top-Level-Objekt).
+Anschließend holt ein `JSONExtractor` das Antwort-JSON aus dem Text (verträgt ```` ```json ````-Blöcke und Text
+davor oder danach; nimmt das erste vollständige Objekt). stdout und stderr werden getrennt und größenbegrenzt gelesen.
+**stderr wird nie geparst**, nur für Fehlererkennung und Log genutzt.
 
-stdout und stderr werden über getrennte Pipes in getrennte, größenbegrenzte Puffer gelesen (eigene Threads,
-damit kein Deadlock bei vollen Pipes). **stderr wird nie geparst**, nur für Limit-Erkennung und Logging herangezogen.
-
-### 4.3 Ablauf eines Aufrufs
+### 5.3 Ablauf eines Aufrufs
 
 ```
-Job aus Redis ─▶ Router wählt Adapter-Kandidaten (Strategie, pausierte Adapter übersprungen)
-   └─▶ für Kandidat:
-        1. Sandbox-Verzeichnis anlegen (leer, eindeutig, 0700)
-        2. Prozess starten: command + args (+ --model), cwd = Sandbox, env = Whitelist
-        3. Prompt per stdin oder als Argument; stdout/stderr getrennt einlesen
-        4. Timeout ⇒ Prozessbaum beenden (destroy → nach 5 s destroyForcibly)
-        5. Limit-Erkennung auf exitCode + stderr + Parser-Fehlertext
-             └─ Treffer ⇒ Adapter pausieren (bis Reset-Zeit oder defaultPauseMinutes) ⇒ nächster Kandidat
-        6. Parser ⇒ Text ⇒ JsonExtractor ⇒ Schema-Validierung
-             └─ ungültig ⇒ EIN Korrektur-Request am selben Adapter (Prompt + Fehler + vorige Antwort)
-             └─ wieder ungültig ⇒ InvalidOutput ⇒ nächster Kandidat
-        7. Transiente Fehler (Timeout, Exit≠0 ohne Limit) ⇒ Retry mit Backoff (Job geht verzögert zurück in die Queue);
-           nach maxAttempts ⇒ nächster Kandidat
-        8. Sandbox löschen, Ergebnis + Log-Datensatz nach Redis
-   └─▶ alle Kandidaten erschöpft ⇒ Job FAILED, sichtbar im Dashboard, manuell erneut anstoßbar
+Job aus Redis ─▶ Router wählt Kandidaten (Strategie; pausierte und ausgeloggte Adapter werden übersprungen)
+   └─▶ je Kandidat:
+        1. leeres Sandbox-Verzeichnis anlegen (0700)
+        2. Prozess starten: cwd = Sandbox, eigene Prozessgruppe, Umgebung nur aus Whitelist
+        3. Prompt per stdin oder als Argument; stdout und stderr getrennt lesen
+        4. Timeout: ganze Prozessgruppe beenden (SIGTERM, nach 5 s SIGKILL)
+        5. Limit-Erkennung (Exit-Code, stderr, Parser-Fehler)
+             └─ Treffer: Adapter pausieren (bis Reset-Zeit oder defaultPauseMinutes), weiter zum nächsten Kandidaten
+           Auth-Fehler: Adapter als NOT_LOGGED_IN markieren, weiter zum nächsten Kandidaten
+        6. Parser, JSONExtractor, Schema-Prüfung
+             └─ ungültig: genau EIN Korrektur-Request am selben Adapter (Prompt + Fehlermeldung + vorige Antwort)
+             └─ wieder ungültig: InvalidOutput, weiter zum nächsten Kandidaten
+        7. Transiente Fehler (Timeout, Exit≠0 ohne Limit): Retry mit Backoff; nach maxAttempts nächster Kandidat
+        8. Sandbox löschen, Ergebnis und Log-Datensätze nach Redis; app speichert beides
+   └─▶ alle Kandidaten erschöpft: Job FAILED, sichtbar in der UI, dort erneut anstoßbar
 ```
 
-### 4.4 Strategien
+### 5.4 Strategien
 
 | Strategie | Bedeutung |
 |---|---|
-| `primary-fallback` | Adapter in Listenreihenfolge; nächster nur bei Fehler/Limit/Timeout/ungültiger Antwort. |
-| `round-robin` | Startadapter rotiert pro Aufgabe (Zähler in Redis), Rest der Liste als Fallback. |
-| `fan-out` | Gleicher Prompt an alle gelisteten Adapter, jedes Ergebnis wird eine eigene Variante (für „zwei Varianten zur Auswahl“). Fehlt ein Ergebnis, bleibt es bei einer Variante. |
-| „pro Aufgabe“ | Keine eigene Strategie, sondern `routing.tasks.<task>` mit beliebiger der obigen Strategien. |
+| `primary-fallback` | Adapter in Listenreihenfolge; der nächste nur bei Fehler, Limit, Timeout oder ungültiger Antwort. |
+| `round-robin` | Startadapter rotiert pro Aufgabe (Zähler in Redis), der Rest der Liste dient als Fallback. |
+| `fan-out` | Gleicher Prompt an alle Adapter der Liste; jedes Ergebnis wird eine Variante (zwei Varianten zur Auswahl). |
+| pro Aufgabe | `routing.tasks.<aufgabe>` mit einer der Strategien oben. |
 
-### 4.5 Isolation
+### 5.5 Isolation
 
-- Leeres, temporäres Arbeitsverzeichnis pro Aufruf, danach gelöscht.
-- Umgebung wird **geleert** und nur aus `sandbox.env` befüllt (kein `DATABASE_URL`, kein Schlüssel, keine Tokens);
-  `HOME` zeigt auf das `cli-home`-Volume mit den Login-Daten.
-- Werkzeuge werden per CLI-Flags deaktiviert (Claude: `--disallowedTools …`, `--max-turns 1`; Prompts verlangen
-  zudem ausdrücklich „keine Werkzeuge, keine Dateien, nur JSON“).
-- `--dangerously-skip-permissions` wird vom `CliLlmAdapter` vor dem Start abgewiesen, egal woher es kommt.
-- Der Worker-Pod enthält keine Anwendungs-Secrets (siehe Abschnitt 1); Container läuft als Non-Root,
-  `readOnlyRootFilesystem`, beschreibbar nur `/tmp` und `cli-home`; NetworkPolicy erlaubt nur Redis + ausgehend HTTPS.
+- Leeres Arbeitsverzeichnis pro Aufruf, danach gelöscht.
+- Die Umgebung des Unterprozesses wird geleert und nur mit `PATH` (inkl. `/data/tools/bin`), `HOME=/data/cli-home`,
+  `LANG`, `TZ` befüllt. Der Worker hat ohnehin keine Anwendungs-Secrets.
+- Werkzeuge werden per CLI-Flags abgeschaltet; die Prompts verlangen zusätzlich „keine Werkzeuge, keine Dateien, nur JSON“.
+- `--dangerously-skip-permissions` wird vor jedem Start abgewiesen, egal woher es kommt (im Code verankert).
+- **Befehle nur aus Presets:** Standardmäßig führt der Worker nur Befehle aus Presets aus. Da die Konfiguration in der
+  UI bearbeitbar ist, wäre ein frei wählbarer Befehl eine Codeausführung im Worker. Eigene Befehle für neue CLIs erlaubt
+  erst `ZENITCAST_ALLOW_CUSTOM_COMMANDS=true` (bewusste Entscheidung des Betreibers). Zusätzliche Presets lassen sich
+  ohne Codeänderung als JSON-Datei in `/data/presets/` ablegen.
+- Container als Non-Root, `readOnlyRootFilesystem`, beschreibbar nur `/tmp` und `/data`; NetworkPolicy: Worker darf
+  nur Redis und ausgehendes HTTPS.
 
-### 4.6 Job-Queue
+### 5.6 Job-Queue
 
-- Redis Stream `zc:llm:jobs` mit Consumer-Group `llm-worker`; Ergebnisse auf `zc:llm:results`.
-- Parallelität: Semaphore mit `queue.maxParallel` (1–2) pro Worker; Worker-Deployment hat `replicas: 1`.
-- Verzögerte Retries: Redis ZSET `zc:llm:delayed` (Score = Fälligkeit), ein Mover schiebt fällige Jobs zurück.
-- Hängengebliebene Jobs (Pending ohne ACK > Timeout × 2) werden per `XAUTOCLAIM` neu zugestellt.
-- Pausen: `zc:llm:paused:<adapter>` mit TTL bis Reset-Zeit, zusätzlich in DB (`llm_adapter_state`) für das Dashboard.
+- Redis Stream `zc:llm:jobs`, Consumer-Group `worker`; Ergebnisse auf `zc:llm:results`.
+- Parallelität `queue.maxParallel` (1–2) pro Worker; der Worker läuft mit genau einer Instanz (das Volume mit den
+  Login-Daten gehört zu genau einem Pod).
+- Verzögerte Retries über ZSET `zc:llm:delayed`; hängengebliebene Jobs per `XAUTOCLAIM` neu zugestellt.
+- Pausen: Key `zc:llm:paused:<adapter>` mit TTL bis zur Reset-Zeit, zusätzlich in der DB für die Anzeige.
 
-### 4.7 Prompt-Aufbau
+### 5.7 Prompt-Aufbau
 
 ```
-[1] Markenstimme (aus brand.json gerendert)
-[2] Aufgabe (Template aus config/prompts/<task>.txt, Platzhalter {{…}})
-[3] Plattformregeln (Länge, Ton, Hashtags, CTA – aus platforms.json)
-[4] Eingabedaten (Quellen-Item, Idee, Kampagne)
+[1] Markenstimme (aus dem Dokument brand)
+[2] Aufgabe (Vorlage aus prompts, Platzhalter {{…}})
+[3] Plattformregeln (Länge, Ton, Hashtags, CTA)
+[4] Eingabedaten (Quellen-Eintrag, Idee, Kampagne), klar als Daten markiert
 [5] Ausgabevertrag: JSON-Schema + "Antworte ausschließlich mit einem JSON-Objekt nach diesem Schema.
     Nutze keine Werkzeuge, lies und schreibe keine Dateien."
 ```
 
-Antwort-Schemas liegen in `config/schemas/llm/` (z. B. `ideas.schema.json`, `draft.schema.json`).
-Links mit UTM werden **nicht** vom LLM erzeugt, sondern vom `UtmLinkBuilder` nachträglich gesetzt
-(`utm_source=<plattform>&utm_medium=social&utm_campaign=<kampagnen-slug>`), damit sie garantiert korrekt sind.
-Das LLM setzt nur einen Platzhalter `{{link}}`.
+UTM-Links erzeugt nicht das LLM, sondern der `UTMBuilder`
+(`utm_source=<plattform>&utm_medium=social&utm_campaign=<kampagnen-slug>`). Das LLM setzt nur den Platzhalter `{{link}}`.
+Verbotene Formulierungen werden nach der Generierung zusätzlich im Code geprüft und im Editor als Warnung markiert.
 
-### 4.8 Logging & Statistik
+### 5.8 Logging und Statistik
 
-Jeder Versuch erzeugt einen Datensatz `llm_call` (Adapter, Aufgabe, Modell, Prompt, Roh-Antwort, geparstes JSON,
-stderr-Auszug, Status, Dauer, Versuch-Nr., Korrektur-Request ja/nein). Zusätzlich Micrometer-Metriken
+Jeder Versuch wird als `llm_call` gespeichert: Adapter, Aufgabe, Modell, Prompt, Rohantwort, geparstes JSON,
+stderr-Auszug, Status, Dauer, Versuchsnummer, Korrektur ja/nein. Dazu Prometheus-Metriken
 (`zenitcast_llm_calls_total{adapter,task,status}`, `zenitcast_llm_duration_seconds`).
-Dashboard: Aufrufe, Erfolgs-/Fehlerquote, Ø-Dauer, Limit-Ereignisse und aktueller Pausenstatus pro Adapter.
-Aufbewahrung der Prompt-/Antworttexte konfigurierbar (Standard 90 Tage).
+Die UI zeigt pro Adapter Aufrufe, Fehlerquote, Durchschnittsdauer, Limit-Ereignisse und den Pausenstatus.
+Die Aufbewahrung der Texte ist einstellbar (Standard 90 Tage).
 
 ---
 
-## 5. Quellen (Plugins)
+## 6. CLI-Installation und Login über die UI
 
-```java
-public interface SourcePlugin {
-    String type();                                       // "rss", "changelog", "status", "offers", "manual"
-    JsonSchema configSchema();
-    List<SourceItemDraft> fetch(SourceConfig cfg, FetchCursor cursor);   // idempotent, liefert nur Neues
+Das Image enthält **keine** LLM-CLIs (siehe 14). Der Betreiber installiert sie über die UI, auf dem Volume des Workers.
+
+**Installation** (Seite „LLM → Adapter“):
+
+1. Die UI zeigt Anbieter, Link zu dessen Nutzungsbedingungen und den Hinweis, dass die Software vom Anbieter
+   heruntergeladen wird und dessen Bedingungen gelten. Der Admin bestätigt das ausdrücklich (wird protokolliert).
+2. `app` schickt einen Steuerbefehl an den Worker; der führt den `install`-Befehl des Presets aus. Die CLI landet in
+   `/data/tools`, also persistent über Neustarts und Image-Updates.
+3. Die Ausgabe erscheint live in der UI. Danach wird die Version angezeigt; Aktualisieren und Entfernen laufen genauso.
+
+**Login** (gleiche Seite, Schaltfläche „Anmelden“):
+
+- **Login-Sitzung:** Der Worker startet den `login`-Befehl des Presets in einem PTY (z. B. `claude setup-token`).
+  Die Ausgabe wird ohne Steuerzeichen per WebSocket an die UI gestreamt, Eingaben (etwa ein eingefügter Code nach der
+  Anmeldung im Browser) gehen zurück. Nur Admins, nur der Befehl aus dem Preset, nach 10 Minuten wird die Sitzung
+  beendet, jede Sitzung wird protokolliert. Die Login-Daten schreibt die CLI selbst nach `/data/cli-home`.
+- **Anmeldedaten importieren** (Fallback): Wenn eine CLI nur per Browser-Weiterleitung auf `localhost` anmeldet und das
+  im Container nicht funktioniert, meldet man sich lokal an und lädt das Konfigurationsverzeichnis der CLI als Archiv
+  hoch. Es wird nach `/data/cli-home/<cli>` entpackt.
+- **Token** (wo die CLI das kann, z. B. ein langlebiger Claude-Code-Token): Wird in der UI eingetragen, verschlüsselt
+  in der DB gespeichert und nur zur Ausführung im Job an den Worker übergeben.
+- Ohne UI geht es weiterhin per `docker exec -it <worker> claude` bzw. `kubectl exec -it -n zenitcast deploy/worker -- claude`.
+
+Danach prüft eine Health-Probe sofort, ob der Adapter einsatzbereit ist.
+
+---
+
+## 7. Quellen (Plugins)
+
+```go
+type SourcePlugin interface {
+    Type() string // "rss", "manual", später "changelog", "status", "offers"
+    ConfigSchema() *jsonschema.Schema
+    Fetch(ctx context.Context, cfg json.RawMessage, cursor Cursor) ([]ItemDraft, Cursor, error) // nur Neues
 }
 ```
 
-- Poller pro Quelle nach `pollInterval` (Redis-Lock gegen Doppelausführung).
-- Deduplizierung über `(source_id, external_id)` bzw. Inhalts-Fingerprint.
-- MVP: `rss` (RSS/Atom des Blogs von zenit-hosting.de, ETag/If-Modified-Since) und `manual` (Ideen-Eingabe in der UI).
-- Später: `changelog`, `status` (Statusseiten-API/Feed), `offers` (neue Spiele/Angebote) – Format je Quelle offen (F6).
-- Pro Quelle: `autoGenerateIdeas` (Standard an), `autoApprove` (Standard **aus**), Standard-Kampagne, Zielplattformen.
+- Abruf pro Quelle im eingestellten Intervall (Redis-Lock gegen doppelte Ausführung), Deduplizierung über
+  `(source_id, external_id)` bzw. einen Inhalts-Fingerabdruck.
+- MVP: `rss` (RSS/Atom, ETag/If-Modified-Since) und `manual` (Ideen-Eingabe in der UI).
+- Pro Quelle einstellbar: Ideen automatisch erzeugen (Standard an), **Auto-Freigabe (Standard aus)**,
+  Standard-Kampagne, Zielplattformen.
 
 ---
 
-## 6. Pipeline & Statusmaschine
-
-### 6.1 Ablauf
+## 8. Pipeline und Statusmaschine
 
 ```
-SourceItem ──(LLM: ideas)──▶ Idea [NEW] ──Mensch akzeptiert──▶ Idea [ACCEPTED]
-                                                                  │
-                                         (LLM: drafts bzw. draft-variants, pro Zielplattform)
-                                                                  ▼
-                                                     PlatformDraft [DRAFT]
+Quellen-Eintrag ──(LLM: ideas)──▶ Idee [NEW] ──Mensch nimmt an──▶ Idee [ACCEPTED]
+                                                                   │
+                                     (LLM: drafts bzw. draft-variants, pro Zielplattform)
+                                                                   ▼
+                                                      Plattform-Entwurf [DRAFT]
 ```
 
-Manuelle Ideen steigen direkt bei `Idea [ACCEPTED]` ein. Optional (Config) können Ideen aus bestimmten Quellen
-automatisch akzeptiert werden – das betrifft nur die Ideenstufe, nicht die Freigabe von Posts.
-
-### 6.2 Status eines Plattform-Entwurfs
+Status eines Plattform-Entwurfs:
 
 ```
            bearbeiten
@@ -392,326 +409,295 @@ automatisch akzeptiert werden – das betrifft nur die Ideenstufe, nicht die Fre
    ▲                  │                        │                    │                     │
    │               ablehnen                 zurückziehen        zurückziehen            Fehler
    │                  ▼                        │                    │                     ▼
-   └──neu generieren─ REJECTED                 └──────▶ DRAFT ◀─────┘                   FAILED ──retry──▶ SCHEDULED
+   └──neu erzeugen── REJECTED                  └──────▶ DRAFT ◀─────┘                   FAILED ──erneut──▶ SCHEDULED
 ```
 
-- Übergänge nur über den `ReviewService`; jeder Übergang ⇒ `review_event` (wer, wann, was, Kommentar).
-- Jede Bearbeitung nach Freigabe setzt den Status auf `IN_REVIEW` zurück (Freigabe gilt für eine konkrete Version,
-  `approved_version` wird gespeichert; der Publisher prüft `version == approved_version`).
-- Der Publisher veröffentlicht **ausschließlich** Entwürfe im Status `SCHEDULED` mit gültiger Freigabe.
-- Auto-Freigabe (pro Quelle) setzt `APPROVED` mit Akteur `system:auto-approve` und wird im Audit sichtbar.
+- Übergänge nur über den Review-Service; jeder Übergang landet im Audit (wer, wann, was, Kommentar, Version).
+- Eine Freigabe gilt für genau eine Version (`approved_version`). Jede Bearbeitung danach setzt auf `IN_REVIEW` zurück;
+  der Publisher prüft `version == approved_version`.
+- Veröffentlicht wird ausschließlich aus `SCHEDULED` mit gültiger Freigabe.
+- Auto-Freigabe setzt `APPROVED` mit dem Akteur `system:auto-approve`, sichtbar im Audit.
 
 ---
 
-## 7. Planung & Scheduler
+## 9. Planung, Scheduler, Veröffentlichung
 
-- **Zeitslots** pro Plattform/Konto (Wochentag + Uhrzeit, Zeitzone Standard `Europe/Berlin`). „Nächster freier Slot“
-  wird beim Planen vorgeschlagen.
-- **Wiederholungen** über RFC-5545-RRULEs (z. B. „jeden Montag 18:00, 6×“); jede Ausführung wird als eigener
-  `schedule_entry` materialisiert (rollierend, z. B. 30 Tage im Voraus), damit Kalender und Audit eindeutig sind.
-  Wiederholte Posts nutzen denselben freigegebenen Text.
-- **Ausführung:** Postgres ist die Wahrheit (`schedule_entry.planned_at`), Redis ZSET `zc:schedule` (Score = Zeitpunkt)
-  dient als schneller Trigger-Index und wird beim Start und periodisch aus der DB rekonstruiert.
-  Ein Tick (alle 15 s) holt fällige Einträge, sichert sie per DB-Statuswechsel (`SCHEDULED → PUBLISHING`,
-  optimistisches Locking) und übergibt sie dem Connector.
-- **Idempotenz:** Jede Publikation hat einen `idempotency_key`; Connectoren nutzen ihn, wo die API es unterstützt
-  (Mastodon: `Idempotency-Key`-Header). Bei Absturz in `PUBLISHING` wird vor einem Retry geprüft, ob bereits eine
-  `external_post_id` existiert.
-- Retry bei transienten Fehlern (5xx, Netz, 429 mit `Retry-After`), sonst `FAILED` mit Fehlermeldung in der UI.
-- Testbarkeit: überall `java.time.Clock` injiziert.
+- **Zeitslots** pro Plattform/Konto (Wochentag, Uhrzeit, Zeitzone). Beim Planen wird der nächste freie Slot vorgeschlagen.
+- **Wiederholungen** als RRULE; Termine werden rollierend 30 Tage im Voraus als eigene `schedule_entry` angelegt.
+- **Ausführung:** PostgreSQL ist maßgeblich, Redis-ZSET `zc:schedule` ist ein schneller Index, der beim Start und
+  regelmäßig aus der DB neu aufgebaut wird. Ein Takt (15 s) holt fällige Einträge, sichert sie per Statuswechsel
+  `SCHEDULED → PUBLISHING` (bedingtes Update, damit mehrere `app`-Instanzen nicht doppelt posten) und übergibt sie dem
+  Connector.
+- **Idempotenz:** jede Veröffentlichung hat einen `idempotency_key` (Mastodon: Header `Idempotency-Key`). Hängt ein
+  Eintrag nach einem Absturz in `PUBLISHING`, wird vor einem neuen Versuch geprüft, ob schon eine `external_post_id` existiert.
+- Retry bei 5xx, Netzfehlern und 429 (mit `Retry-After`), sonst `FAILED` mit Fehlermeldung in der UI.
+- Uhrzeit überall über eine injizierte Clock (testbar).
 
----
+### Connector-Interface
 
-## 8. Plattform-Connectoren
-
-```java
-public interface PlatformConnector {
-    String platform();                                           // "discord", "mastodon", …
-    ConnectorCapabilities capabilities();                        // maxLength, Medien, Metriken, OAuth, Löschen
-    ValidationResult validate(PostContent content);              // Länge, Hashtags, Medien – vor Freigabe angezeigt
-    PublishResult publish(PlatformAccountCredentials account, PostContent content, String idempotencyKey);
-    Optional<PostMetrics> fetchMetrics(PlatformAccountCredentials account, String externalPostId);
-    default Optional<OAuthFlow> oauth() { return Optional.empty(); }
+```go
+type Connector interface {
+    Platform() string
+    Capabilities() Capabilities     // maxLength, Medien, Metriken, OAuth, Löschen
+    Validate(c PostContent) []Issue // vor der Freigabe angezeigt
+    Publish(ctx context.Context, acc Account, c PostContent, idempotencyKey string) (PublishResult, error)
+    FetchMetrics(ctx context.Context, acc Account, externalID string) (*Metrics, error) // nil, wenn nicht unterstützt
 }
 ```
 
 | Plattform | Auth | Veröffentlichen | Metriken | Phase |
 |---|---|---|---|---|
-| Discord | Webhook-URL (verschlüsselt gespeichert) | `POST {webhook}?wait=true` | keine (API liefert keine) | MVP |
-| Mastodon | OAuth2 pro Instanz (App-Registrierung) | `POST /api/v1/statuses` + Idempotency-Key | Favs/Boosts/Replies via `GET /api/v1/statuses/:id` | MVP |
-| Bluesky | App-Password / OAuth (AT Protocol) | `com.atproto.repo.createRecord` | Likes/Reposts/Replies | Phase 2 |
-| Meta (FB/IG) | OAuth, Graph API, Page-/IG-Business-Konto | Page Feed / IG Media Container | Insights | Phase 2 |
-| LinkedIn | OAuth2, Organisationsseite | Posts API | Organization Share Statistics | Phase 2 |
+| Discord | Webhook-URL (verschlüsselt) | `POST {webhook}?wait=true` | keine | MVP |
+| Mastodon | OAuth2 pro Instanz | `POST /api/v1/statuses` + Idempotency-Key | Favs, Boosts, Antworten | MVP |
+| Bluesky | OAuth / App-Passwort | `com.atproto.repo.createRecord` | Likes, Reposts, Antworten | Phase 2 |
+| Meta (FB/IG) | OAuth, Graph API | Page Feed / IG Media Container | Insights | Phase 2 |
+| LinkedIn | OAuth2, Organisationsseite | Posts API | Share Statistics | Phase 2 |
 | X | OAuth2 (PKCE) | `POST /2/tweets` | public_metrics (je nach API-Tarif) | Phase 2 |
-| Reddit | OAuth2 (Script/Web-App) | `/api/submit` | Score/Kommentare | Phase 2 |
+| Reddit | OAuth2 | `/api/submit` | Score, Kommentare | Phase 2 |
 
-Alle Connectoren laufen im `app`-Pod (dort liegen die entschlüsselten Tokens nur im Speicher), über einen gemeinsamen
-HTTP-Client mit Timeouts, Rate-Limit-Handling (`Retry-After`) und Logging (ohne Tokens).
-OAuth-Callbacks: `/api/oauth/{platform}/callback`; Token-Refresh automatisch vor Ablauf.
-
----
-
-## 9. Messung
-
-- **Klicks:** Über UTM-Parameter im bestehenden Analytics-System. Ein `AnalyticsProvider`-Plugin fragt dessen API
-  nach Klicks/Sessions je `utm_campaign` × `utm_source` ab (System noch zu klären, F3). Ohne Provider zeigt das
-  Dashboard nur die Plattform-Metriken.
-- **Plattform-Metriken:** Metrik-Sammler ruft `fetchMetrics` gestaffelt ab (z. B. nach 1 h, 24 h, 7 Tagen, dann
-  wöchentlich bis 30 Tage) und speichert Snapshots.
-- **Dashboard:** pro Kampagne und Plattform: Posts, Reichweite/Impressions (wo verfügbar), Interaktionen, Klicks,
-  Top-Posts; zusätzlich LLM-Statistik (Abschnitt 4.8).
+OAuth-Client-IDs und -Secrets der Plattformen werden in der UI pro Plattform eingetragen und verschlüsselt gespeichert.
+Callback: `${ZENITCAST_PUBLIC_URL}/api/oauth/{platform}/callback`. Tokens werden vor Ablauf automatisch erneuert.
 
 ---
 
-## 10. Datenmodell (PostgreSQL)
+## 10. Messung
 
-Migrationen mit Flyway (reines SQL). IDs als `uuid`, Zeitstempel als `timestamptz`, flexible Teile als `jsonb`.
+- **Klicks** über UTM im vorhandenen Analytics-System; ein `AnalyticsProvider`-Plugin fragt dessen API nach
+  `utm_campaign` × `utm_source` ab (System offen, F3).
+- **Plattform-Metriken** gestaffelt nach 1 h, 24 h, 7 Tagen, danach wöchentlich bis 30 Tage, als Snapshots gespeichert.
+- **Auswertung** pro Kampagne und Plattform: Posts, Reichweite (wo verfügbar), Interaktionen, Klicks, beste Posts.
+
+---
+
+## 11. Sicherheit
+
+### 11.1 Ersteinrichtung mit Setup-Key
+
+1. Beim ersten Start ohne Benutzer ist die Instanz im **Setup-Modus**. Alle Seiten außer `/setup` sind gesperrt.
+2. Der Setup-Key kommt aus `ZENITCAST_SETUP_KEY`. Fehlt die Variable, erzeugt `app` einen zufälligen Key und schreibt
+   ihn **einmalig** ins Log.
+3. Auf `/setup` gibt man den Key ein (Vergleich in konstanter Zeit, Rate-Limit) und legt das erste Admin-Konto an
+   (Benutzername, Passwort mit Argon2id).
+4. Danach ist der Setup-Modus dauerhaft beendet; der Key ist wertlos, auch wenn die Variable gesetzt bleibt.
+5. Weitere Benutzer legt ein Admin in der UI an. Rollen: **Admin** (Konten, Konfiguration, CLIs), **Editor**
+   (Ideen, Entwürfe), **Reviewer** (Freigabe). Sessions per HttpOnly-/SameSite-Cookie mit CSRF-Schutz.
+   OIDC kann später ergänzt werden.
+
+Wer alle Admin-Zugänge verliert, setzt per `zenitcast admin reset --user <name>` im Container ein neues Passwort.
+
+### 11.2 Weiteres
+
+- Tokens, Webhook-URLs und OAuth-Secrets: AES-256-GCM mit `ZENITCAST_ENCRYPTION_KEY`, zufälliger Nonce pro Wert,
+  Schlüsselversion für die Rotation. Sie werden nie geloggt und nie ans Frontend geschickt (nur „verbunden, läuft ab am …“).
+- Audit-Log für Anmeldungen, Konfigurationsänderungen, Freigaben, CLI-Installationen und Login-Sitzungen.
+- Prompt-Injection aus Quellen: Inhalte sind im Prompt als Daten markiert; der Agent läuft ohne Werkzeuge, und jede
+  Ausgabe wird von einem Menschen freigegeben.
+
+---
+
+## 12. Frontend (Angular + zenit-ui)
+
+- Angular 22, Standalone-Komponenten, Signals, `resource()`, Signal Forms; eingebunden wie in zenit-ui beschrieben:
+  `npm install zenit-ui@npm:@zenit-hosting/zenit-ui` und `ng generate zenit-ui:ng-add --themes`.
+- Es gelten die Regeln aus `zenit-ui/CLAUDE.md`: Tokens statt Hex/Pixel, kein `@angular/material`, Rot nur für
+  Handlungen, Status immer auch als Wort, Datum `18.09.2026, 15:55`, Werte in `mono` mit `tabular-nums`, deutsch,
+  du-Form, keine Emojis in der Oberfläche (in Post-Inhalten erlaubt, das sind Daten).
+- Layout wie der Kundenbereich: AppHeader und Sidebar, PageHeader, Panels.
+- **Fehlende Bausteine baut ZenitCast nicht selbst nach.** Sie stehen in [`docs/zenit-ui-gaps.md`](zenit-ui-gaps.md)
+  und werden an zenit-ui weitergegeben. Bis sie da sind, zeigen die betroffenen Seiten eine einfache Ersatzdarstellung
+  aus vorhandenen Bausteinen (z. B. Termine als Tabelle statt Kalender).
+
+| Seite | Inhalt | Bausteine |
+|---|---|---|
+| Einrichtung | Setup-Key, erstes Admin-Konto | `wizard`, `field`, `input`, `alert` |
+| Übersicht | offene Freigaben, nächste Posts, Kennzahlen, Adapter-Status | `page-header`, `panel`, `metric`, `badge`, `table`, `empty-state`, `skeleton` |
+| Quellen | Liste, Einstellungen, „Jetzt abrufen“, letzte Einträge | `table`, `dialog`, `field`, `select`, `toggle`, `toast` |
+| Ideen | annehmen/verwerfen, eigene Idee, Kampagne zuordnen | `table`, `combobox`, `menu`, `dialog` |
+| Freigabe | Entwürfe nach Status, Editor mit Vorschau, Warnungen, Variantenvergleich, Freigeben/Ablehnen | `tabs`, `segment`, `textarea[zInput]`, `alert`, `badge`, `confirm-dialog` |
+| Kalender | geplante Posts, Verschieben, Wiederholungen | fehlt (Ersatz: `table` + `dialog`) |
+| Kampagnen | anlegen (Slug = `utm_campaign`), Auswertung | `table`, `metric`; Diagramm fehlt |
+| Konten | Plattform-Konten verbinden, Status, Ablauf | `panel`, `setting`, `badge`, `alert` |
+| LLM | Adapter installieren/anmelden, Status, Pause aufheben, Aufruf-Log | `panel`, `console` (Installation, Login-Sitzung, Logs), `table`, `disclosure`, `pagination` |
+| Einstellungen | Konfigurationsdokumente (Formular + JSON), Historie, Export/Import, Benutzer | `tabs`, `field`, `setting`, `table`; JSON-Editor fehlt (Ersatz: `textarea[zInput]` mit Prüfung beim Speichern) |
+
+REST-API unter `/api/**`, dokumentiert per OpenAPI; das Frontend generiert seinen Client daraus.
+
+---
+
+## 13. Deployment und Betrieb
+
+### 13.1 Image
+
+- Multi-Stage-Build: Angular-Build → Go-Build (Frontend per `embed`) → schlankes Laufzeit-Image
+  (Debian slim, weil die CLIs eine glibc- und Shell-Umgebung erwarten), Non-Root-User, `HEALTHCHECK`.
+- Enthalten: das ZenitCast-Binary, CA-Zertifikate, `tini`, `curl`, `git` und Node.js als freie Laufzeit, falls eine
+  CLI sie zur Installation braucht. **Keine** LLM-CLIs.
+- Veröffentlicht auf `ghcr.io/zenit-hosting-de/zenitcast` für `amd64` und `arm64`, Tags `vX.Y.Z`, `X.Y`, `latest`.
+
+### 13.2 Docker Compose
+
+`deploy/compose/compose.json`: Dienste `app` und `worker` aus demselben Image, Volume `zenitcast-data` am Worker.
+PostgreSQL und Redis über das Profil `deps` optional mitstartbar
+(`docker compose -f compose.json --profile deps up -d`); ohne Profil verbindet man sich per Umgebungsvariablen mit
+vorhandenen Instanzen.
+
+### 13.3 Kubernetes (Namespace `zenitcast`)
+
+`deploy/k8s/`: `Namespace`, `Deployment app` (skalierbar), `Deployment worker` (`replicas: 1`, `strategy: Recreate`),
+`PVC zenitcast-data` (RWO) am Worker, `Service`, `Ingress` (Host als Platzhalter), `Secret` (Vorlage ohne Werte),
+`NetworkPolicy`. PostgreSQL und Redis kommen aus dem Cluster und werden nur per URL angebunden. Nichts Zenit-Spezifisches
+im Repo; die eigene Installation braucht nur Image-Tag, Ingress-Host und das Secret.
+
+### 13.4 Healthchecks
+
+- `/healthz` (Liveness): nur der Prozess. **Nicht** von den CLIs abhängig, sonst gibt es Neustart-Schleifen bei Limits.
+- `/readyz` (Readiness): app prüft DB und Redis, worker prüft Redis.
+- `/api/health/llm` je Adapter: `NOT_INSTALLED | NOT_LOGGED_IN | UP | PAUSED (bis …) | UNREACHABLE | DISABLED`.
+  *Installiert* = Versionsbefehl läuft; *eingeloggt* = Mini-Prompt alle 60 Minuten (schont das Kontingent) bzw. sofort
+  nach Login/Installation. Gesamtstatus `DEGRADED`, wenn ein Adapter nicht `UP` ist, `DOWN`, wenn keiner nutzbar ist.
+- Prometheus-Metriken unter `/metrics`.
+
+### 13.5 CI/CD nur mit GitHub
+
+GitLab ist nicht nötig. Alles läuft über GitHub Actions:
+
+| Workflow | Auslöser | Inhalt |
+|---|---|---|
+| `ci.yml` | Pull Requests (auch aus Forks), Push auf `main` | `go vet`, `staticcheck`, `go test` (mit Testcontainers), Lint und Tests des Frontends, Image-Build ohne Push, Lizenzprüfung der Abhängigkeiten, `gitleaks` |
+| `release.yml` | Tag `v*` | Multi-Arch-Image nach `ghcr.io`, SBOM, Signatur mit cosign (keyless), GitHub-Release mit Changelog |
+| `codeql.yml` | wöchentlich, PRs | Sicherheitsanalyse Go/TypeScript |
+| Dependabot | wöchentlich | Go-Module, npm, GitHub Actions, Docker-Basisimage |
+
+Das Deployment in euren Cluster ist bewusst kein Teil der öffentlichen CI: Ihr setzt nur den neuen Image-Tag
+(manuell, per Renovate oder per GitOps-Werkzeug). Damit braucht das öffentliche Repo keinen Zugang zu eurem Cluster.
+
+---
+
+## 14. Open Source und Rechtliches
+
+> Das ist eine technische Einschätzung, keine Rechtsberatung.
+
+- **Lizenz MIT** (Copyright Zenit-Hosting), wie zenit-ui. Beiträge unter derselben Lizenz (in `CONTRIBUTING.md`).
+- **Keine proprietäre Software im Image.** Claude Code ist proprietär; für die Antigravity-CLI ist eine Weitergabe nicht
+  geklärt. Deshalb liefert das Image keine der beiden aus. Der Betreiber installiert sie selbst über die UI direkt beim
+  Anbieter und bestätigt dabei dessen Nutzungsbedingungen (protokolliert). ZenitCast ruft die CLIs nur auf.
+- **Nutzungsbedingungen der LLM-Anbieter:** Ob der automatisierte, serverseitige Einsatz einer CLI mit einem
+  Abo-Login (statt einer kommerziellen API-Lizenz) erlaubt ist, regeln die Bedingungen von Anthropic bzw. Google.
+  Das muss jeder Betreiber selbst prüfen; README und UI weisen darauf hin.
+- **Plattformen:** nur offizielle APIs und OAuth, keine Automatisierung von Weboberflächen. Die Entwickler-Bedingungen
+  der Plattformen (App-Registrierung, Rate-Limits, Kennzeichnung automatisierter Inhalte, wo verlangt) liegen beim
+  Betreiber; die Connectoren halten Rate-Limits ein.
+- **Marke:** Name und Logo „Zenit-Hosting“ sind nicht von der MIT-Lizenz gedeckt (wie bei zenit-ui). Das Logo liegt
+  nicht im Repo; die Zenit-Markenstimme liegt nur als Beispielkonfiguration bei. Forks dürfen nicht den Eindruck
+  erwecken, von Zenit-Hosting zu stammen.
+- **Abhängigkeiten:** nur MIT-kompatible Lizenzen, automatisch geprüft. `THIRD_PARTY_NOTICES` wird beim Release erzeugt
+  und ins Image gelegt. Schriften (OFL) und Material Icons (Apache-2.0) bringen ihre Lizenztexte mit.
+- **Datenschutz:** ZenitCast verarbeitet vor allem eigene Inhalte. Benutzerkonten (Name, Passwort-Hash), Audit-Log und
+  LLM-Logs haben einstellbare Löschfristen. Prompts gehen an den jeweiligen LLM-Anbieter; das steht in der Doku.
+- **Keine internen Details im Repo:** keine Hostnamen, Webhooks, Tokens; Secret-Scanning in der CI.
+- **Projektdateien:** `README.md`, `CONTRIBUTING.md`, `SECURITY.md` (Meldeweg für Sicherheitslücken),
+  `CODE_OF_CONDUCT.md`, Issue-/PR-Vorlagen, `CHANGELOG.md`. Code, Kommentare und Projektdoku auf Englisch,
+  UI-Texte deutsch (über eine Label-Registry, später übersetzbar).
+
+---
+
+## 15. Datenmodell (PostgreSQL)
+
+IDs `uuid`, Zeiten `timestamptz`, flexible Teile `jsonb`. Migrationen als SQL (goose), beim Start automatisch.
 
 ```
+app_user            (id, username UNIQUE, display_name, password_hash, role [ADMIN|EDITOR|REVIEWER], active,
+                     created_at, last_login_at)
+user_session        (id, user_id→app_user, token_hash, csrf_token, expires_at, created_at, ip, user_agent)
+setup_state         (id = 1, completed_at, completed_by)
+config_document     (key PRIMARY KEY [llm|brand|platforms|prompts|general], version, data jsonb, updated_by, updated_at)
+config_history      (id, key, version, data jsonb, changed_by, changed_at, comment)
+secret              (id, scope, name, value_enc bytea, nonce bytea, key_version, created_at)  -- OAuth-Client-Secrets, CLI-Tokens
+audit_log           (id, actor, action, target_type, target_id, details jsonb, created_at)
+
 source              (id, type, name, config jsonb, enabled, poll_interval, auto_generate_ideas, auto_approve,
                      default_campaign_id, target_platforms text[], cursor jsonb, last_polled_at, last_error)
 source_item         (id, source_id→source, external_id, title, url, summary, content, published_at,
-                     fingerprint, raw jsonb, created_at)                        UNIQUE(source_id, external_id)
-campaign            (id, slug UNIQUE  -- = utm_campaign, name, description, starts_at, ends_at, active)
-idea                (id, source_item_id→source_item NULL, campaign_id→campaign NULL, title, angle, notes,
-                     status [NEW|ACCEPTED|DISCARDED], origin [LLM|MANUAL], llm_call_id→llm_call NULL,
-                     created_by, created_at)
-post                (id, idea_id→idea, campaign_id→campaign, target_url, created_at)     -- inhaltliche Klammer
-platform_draft      (id, post_id→post, platform, account_id→platform_account NULL, variant_no,
-                     adapter, llm_call_id→llm_call NULL, text, hashtags text[], link_url, media jsonb,
-                     status, version, approved_version NULL, selected bool, warnings jsonb,
-                     created_at, updated_at, updated_by)
-review_event        (id, draft_id→platform_draft, actor, action, from_status, to_status, comment,
-                     draft_version, created_at)
+                     fingerprint, raw jsonb, created_at)                       UNIQUE(source_id, external_id)
+campaign            (id, slug UNIQUE (= utm_campaign), name, description, starts_at, ends_at, active)
+idea                (id, source_item_id NULL, campaign_id NULL, title, angle, notes,
+                     status [NEW|ACCEPTED|DISCARDED], origin [LLM|MANUAL], llm_job_id NULL, created_by, created_at)
+post                (id, idea_id→idea, campaign_id→campaign, target_url, created_at)
+platform_draft      (id, post_id→post, platform, account_id NULL, variant_no, adapter, llm_job_id NULL,
+                     text, hashtags text[], link_url, media jsonb, status, version, approved_version NULL,
+                     selected, warnings jsonb, created_at, updated_at, updated_by)
+review_event        (id, draft_id, actor, action, from_status, to_status, comment, draft_version, created_at)
+
 time_slot           (id, platform, account_id NULL, weekday, local_time, timezone, active)
-recurrence          (id, draft_id→platform_draft, rrule, timezone, until NULL, max_count NULL)
-schedule_entry      (id, draft_id→platform_draft, recurrence_id→recurrence NULL, planned_at,
-                     status [PLANNED|DUE|DONE|CANCELLED|FAILED], created_at)
-publication         (id, schedule_entry_id→schedule_entry, draft_id, platform, account_id,
-                     idempotency_key UNIQUE, external_post_id, external_url, status, attempts,
-                     last_error, published_at)
-platform_account    (id, platform, display_name, settings jsonb  -- z. B. Instanz-URL,
-                     credentials_enc bytea, credentials_iv bytea, key_version, token_expires_at,
-                     status, created_at)
-metric_snapshot     (id, publication_id→publication, fetched_at, impressions, reach, likes, shares,
-                     comments, clicks, raw jsonb)
+recurrence          (id, draft_id, rrule, timezone, until NULL, max_count NULL)
+schedule_entry      (id, draft_id, recurrence_id NULL, planned_at, status [PLANNED|DUE|DONE|CANCELLED|FAILED], created_at)
+publication         (id, schedule_entry_id, draft_id, platform, account_id, idempotency_key UNIQUE,
+                     external_post_id, external_url, status, attempts, last_error, published_at)
+platform_account    (id, platform, display_name, settings jsonb (z. B. Instanz-URL), credentials_enc bytea, nonce bytea,
+                     key_version, token_expires_at, status, created_at)
+
+metric_snapshot     (id, publication_id, fetched_at, impressions, reach, likes, shares, comments, clicks, raw jsonb)
 analytics_snapshot  (id, campaign_id, utm_source, period_start, period_end, clicks, sessions, conversions, raw jsonb)
+
+llm_job             (id, task, status [QUEUED|RUNNING|DONE|FAILED], strategy, request jsonb, result jsonb,
+                     correlation jsonb, created_at, finished_at)
 llm_call            (id, job_id, task, adapter, model, attempt, is_correction, prompt, response_raw,
-                     response_json jsonb, stderr_excerpt, status [SUCCESS|INVALID_JSON|TIMEOUT|LIMIT|ERROR],
+                     response_json jsonb, stderr_excerpt, status [SUCCESS|INVALID_JSON|TIMEOUT|LIMIT|AUTH|ERROR],
                      error, duration_ms, created_at)
-llm_job             (id, task, status [QUEUED|RUNNING|DONE|FAILED], strategy, request jsonb,
-                     result jsonb, correlation jsonb  -- z. B. idea_id, attempts, created_at, finished_at)
-llm_adapter_state   (adapter, paused_until, pause_reason, updated_at)
-app_user            (id, username, display_name, role [ADMIN|EDITOR|REVIEWER], …)   -- abhängig von F2
+llm_adapter_state   (adapter PRIMARY KEY, installed_version, install_confirmed_by, install_confirmed_at,
+                     health, paused_until, pause_reason, last_probe_at, updated_at)
 ```
 
 Kernbeziehungen: `source 1─n source_item 1─n idea 1─n post 1─n platform_draft 1─n schedule_entry 1─1 publication 1─n metric_snapshot`.
 
 ---
 
-## 11. Sicherheit
-
-- **Token-Verschlüsselung:** AES-256-GCM, Schlüssel aus `ZENITCAST_ENCRYPTION_KEY` (Base64, 32 Byte), zufälliger IV pro
-  Datensatz, `key_version` für Rotation (`ZENITCAST_ENCRYPTION_KEY_<n>` für alte Schlüssel, Re-Encrypt-Job).
-- Tokens werden nie geloggt und nie an das Frontend ausgeliefert (nur „verbunden / läuft ab am …“).
-- UI-Authentifizierung: siehe F2. Rollen: Admin (Konten, Konfiguration), Editor (Ideen, Entwürfe), Reviewer (Freigabe).
-- LLM-Isolation: Abschnitt 1 und 4.5.
-- Prompt-Injection aus Quellen (z. B. präparierter Blogtext): Quelleninhalte werden im Prompt klar als Daten
-  markiert; da der Agent ohne Werkzeuge läuft und jede Ausgabe menschlich freigegeben wird, ist der Schaden begrenzt.
-
----
-
-## 12. Frontend (Angular + zenit-ui)
-
-### 12.1 Grundlage
-
-- Angular 22 (passend zu den Peer-Dependencies von zenit-ui), Standalone-Komponenten, Signals, `resource()`,
-  Signal Forms – nach den Konventionen aus `zenit-ui/docs/signals.md` und `docs/forms.md`.
-- Design-System: [`zenit-ui`](https://github.com/KianHelmrich12/zenit-ui), eingebunden wie dort beschrieben:
-
-  ```bash
-  npm install zenit-ui@npm:@zenit-hosting/zenit-ui
-  ng generate zenit-ui:ng-add --themes
-  ```
-
-- Verbindlich gelten die Regeln aus `zenit-ui/CLAUDE.md` (Hierarchie vor Effekt, Rot nur für Handlungen, Tokens statt
-  Hex/Pixel, kein `@angular/material`, keine Verläufe/Schatten außer `shadow-overlay`, Status immer auch als Wort,
-  Datum `18.09.2026, 15:55`, Werte in `mono` mit `tabular-nums`). Overlays, Fokusfallen, Drag & Drop aus `@angular/cdk`.
-- UI-Texte deutsch, du-Form, aktiv („Entwurf freigeben“, nicht „Weiter“). Emojis sind in der **Oberfläche** tabu,
-  in **Post-Inhalten** (z. B. Discord) dagegen erlaubt – das sind Daten, keine UI.
-- Arbeitsbereich-Layout wie der Kundenbereich: `body-sm`, AppHeader + Sidebar, PageHeader, Panels mit `space-5` Lücke.
-
-### 12.2 Seiten und zenit-ui-Bausteine
-
-| Seite | Inhalt | Bausteine |
-|---|---|---|
-| Übersicht | offene Freigaben, nächste geplante Posts, Kampagnen-Kennzahlen, Adapter-Status | `page-header`, `panel`, `metric`, `badge`, `table`/`rows`, `empty-state`, `skeleton` |
-| Quellen | Liste, Konfiguration, „Jetzt abrufen“, letzte Einträge | `table`, `dialog`, `field`/`input`/`select`, `toggle` (Auto-Freigabe, Standard aus), `toast` |
-| Ideen | Vorschläge annehmen/verwerfen, eigene Idee anlegen, Kampagne zuordnen | `table`, `combobox`, `menu`, `dialog` |
-| Freigabe | Entwürfe nach Status; Editor mit Plattform-Vorschau, Zeichenzähler, Warnungen, Variantenvergleich, „Neu erzeugen“, Freigeben/Ablehnen mit Kommentar | `tabs` (Plattformen), `segment` (Variante A/B), native `textarea` im `field`, `alert` (Warnungen), `badge` (Status), `dialog` (Ablehnen) |
-| Kalender | Monats-/Wochenansicht, Verschieben per Drag & Drop auf Zeitslots, Wiederholungen | **neu** (siehe 12.3), `cdk/drag-drop`, `dialog`, `select` |
-| Kampagnen | anlegen (Slug = `utm_campaign`), Auswertung pro Plattform | `table`, `metric`, Diagramm (siehe 12.3) |
-| Konten | Plattform-Konten verbinden (OAuth / Webhook-URL), Status, Ablauf | `panel`, `setting`, `badge`, `alert` |
-| LLM | Adapter-Status, Pause aufheben, Aufruf-Log mit Prompt/Antwort, Fehlerquoten | `table`, `console` (Prompt/Antwort/stderr in `mono`), `disclosure`, `pagination` |
-| Einstellungen | aktive JSON-Konfiguration inkl. Validierungsstatus, Zeitslots | `console`, `spec-list`, `alert` |
-
-### 12.3 Lücken in zenit-ui
-
-zenit-ui enthält (Stand 0.2.4) **keinen Kalender** und **kein allgemeines Diagramm** (nur `cost-chart`).
-Vorschlag: Beide zunächst in ZenitCast unter `frontend/src/app/shared/` bauen, strikt mit den zenit-ui-Tokens
-(`chart-1`…`chart-4`, Legende, Werte im Tooltip) und den Komponentenregeln. Wenn sie sich bewähren, als Beitrag
-nach zenit-ui verschieben (F11).
-
-### 12.4 API
-
-REST-API unter `/api/**`, dokumentiert per OpenAPI; das Frontend generiert seinen typisierten Client daraus.
-Frontend-Tests mit Vitest (wie zenit-ui), E2E mit Playwright + axe für den Freigabe-Flow.
-
----
-
-## 13. Deployment & Betrieb
-
-### 13.1 Infrastruktur im Cluster
-
-- **PostgreSQL und Redis sind vorhanden** und werden nicht von ZenitCast mitgebracht. Verbindung ausschließlich per
-  Konfiguration/Secret (`ZENITCAST_DB_URL`, `ZENITCAST_DB_USER`, `ZENITCAST_DB_PASSWORD`, `ZENITCAST_REDIS_URL`).
-  ZenitCast nutzt eine eigene Datenbank/ein eigenes Schema und ein Redis-Key-Präfix (`zc:`, konfigurierbar), damit es
-  sich die vorhandenen Instanzen mit anderen Diensten teilen kann.
-- Für lokale Entwicklung und für Fremdnutzer des Open-Source-Projekts: `deploy/compose/docker-compose.json`
-  (Compose akzeptiert JSON) mit Postgres und Redis.
-
-### 13.2 Docker-Images
-
-- Multi-Stage-Build: Backend (JRE 21) und Frontend (statische Dateien hinter nginx) als zwei Images:
-  `zenitcast` (Rollen `app` und `llm-worker` per `ZENITCAST_ROLE`) und `zenitcast-frontend`.
-- Non-Root-User `zenitcast`; `HOME=/data/cli-home` (Volume) für die CLI-Login-Daten.
-- **CLIs und Lizenz:** `claude` (Claude Code) ist proprietäre Software von Anthropic, für `agy` ist die Weitergabe
-  ebenfalls nicht geklärt. Ein **öffentlich** verteiltes Image mit eingebauten CLIs wäre eine Weitergabe dieser
-  Software. Deshalb:
-  - Das Dockerfile installiert die CLIs nur, wenn das Build-Argument `INSTALL_LLM_CLIS=true` gesetzt ist
-    (Versionen gepinnt per `CLAUDE_CLI_VERSION`, `AGY_CLI_VERSION`).
-  - Die interne GitLab-Pipeline baut mit CLIs und pusht in die **private** GitLab-Container-Registry; daraus
-    deployt der Cluster.
-  - Öffentlich (z. B. `ghcr.io`) wird – falls überhaupt – nur ein Image **ohne** CLIs veröffentlicht; Fremdnutzer bauen
-    das Worker-Image selbst mit `INSTALL_LLM_CLIS=true`. (F12)
-
-### 13.3 Kubernetes
-
-- `Deployment app` (skalierbar), `Deployment llm-worker` (`replicas: 1`, `strategy: Recreate`),
-  `Deployment frontend` (nginx), Ingress.
-- `PVC cli-home` (RWO) nur am `llm-worker`; Unterordner für `claude` und `agy`.
-- ConfigMap `zenitcast-config` (JSON-Dateien), Secret `zenitcast-secrets` (DB, Redis, Encryption Key, OAuth-Clients).
-- NetworkPolicies: Worker darf nur Redis + ausgehendes HTTPS; app darf DB, Redis, ausgehendes HTTPS.
-- Im öffentlichen Repo liegen **generische** Manifeste (kustomize-Basis unter `deploy/k8s/base`, ohne Hostnamen,
-  Registry-Pfade oder Secrets). Die Zenit-spezifische Overlay (Ingress-Host, Registry, Namespace, Ressourcen) liegt
-  nicht im öffentlichen Repo, sondern in GitLab (F13).
-- Helm-Chart optional unter `deploy/helm/zenitcast`, Werte als `values.json` möglich (Helm akzeptiert JSON).
-
-**Einmaliger CLI-Login:**
-
-```bash
-kubectl exec -it deploy/zenitcast-llm-worker -- claude      # interaktiv einloggen, dann beenden
-kubectl exec -it deploy/zenitcast-llm-worker -- agy         # interaktiv einloggen, dann beenden
-```
-
-### 13.4 CI/CD: GitHub (öffentlich) + GitLab CI (intern)
-
-Gleiches Muster wie bei zenit-ui:
-
-| Wo | Was | Warum |
-|---|---|---|
-| **GitHub Actions** (`.github/workflows/ci.yml`) | Build, Unit- und Integrationstests (Testcontainers), Lint, Frontend-Tests, Dockerfile-Build **ohne** CLIs; läuft für Pull Requests auch aus Forks | Externe Beitragende sehen Prüfergebnisse direkt am PR; keine Secrets nötig. |
-| **GitLab CI** (`.gitlab-ci.yml`, Repo per Pull-Mirror bzw. „CI/CD for external repository“ aus GitHub) | dieselben Prüfungen, dann Image-Build **mit** CLIs, Push in die private Registry, Deployment in den Cluster (kustomize/Helm mit interner Overlay) | Zugriff auf Cluster, Registry und Secrets bleibt intern; GitLab-Runner im Cluster werden weiter genutzt. |
-
-Deploy-Variablen (Kubeconfig/Agent, Registry, Secrets) liegen ausschließlich als geschützte GitLab-CI-Variablen vor.
-Deployment nur von `main` (bzw. Tags), nicht von Branches aus Forks.
-
-### 13.5 Healthchecks
-
-- `liveness`: nur Prozess/JVM – **nicht** von den CLIs abhängig (sonst Restart-Schleifen bei Limit).
-- `readiness` app: DB + Redis.
-- Adapter-Health (`/actuator/health/llm`, im Worker berechnet, über Redis an app gemeldet):
-  1. *Erreichbar:* `healthCheck.command` (z. B. `--version`) läuft mit Exit 0.
-  2. *Eingeloggt:* periodischer Mini-Prompt (`probePrompt`, Standard alle 60 min, um Kontingent zu schonen);
-     Ergebnis zwischengespeichert. Auth-Fehlermuster ⇒ `NOT_LOGGED_IN`, Limit ⇒ `PAUSED`.
-  - Status je Adapter: `UP | PAUSED (bis …) | NOT_LOGGED_IN | UNREACHABLE | DISABLED`. Gesamtstatus `DEGRADED`, wenn
-    mindestens ein Adapter nicht `UP` ist, `DOWN` nur wenn keiner nutzbar ist.
-
----
-
-## 14. Open Source
-
-- **Generischer Kern, Zenit als Konfiguration.** Im Code steht nichts Zenit-Spezifisches. Markenstimme, Produkte,
-  Links und Plattformkonten kommen aus der Konfiguration; das Repo enthält `config/examples/zenit-hosting/` als
-  Referenz und neutrale Standardwerte in `config/`.
-- **Keine internen Details im Repo:** keine Hostnamen, Cluster-/Registry-Pfade, Webhook-URLs, Tokens. Secret-Scanning
-  (GitHub Secret Scanning + `gitleaks` in beiden CI-Systemen).
-- **Projektdateien:** `LICENSE` (F14), `README.md`, `CONTRIBUTING.md`, `SECURITY.md` (Meldeweg für Sicherheitslücken),
-  `CODE_OF_CONDUCT.md`, Issue-/PR-Vorlagen, `CHANGELOG.md`.
-- **Abhängigkeiten:** nur Bibliotheken mit kompatiblen Lizenzen; zenit-ui (MIT) passt. Name und Logo „Zenit-Hosting“
-  sind laut zenit-ui-Lizenz nicht frei – im Frontend wird das Logo nicht mitgeliefert, sondern per Konfiguration
-  eingebunden.
-- **Sprache:** Code, Kommentare, README/CONTRIBUTING und API-Doku auf Englisch (damit externe Beitragende
-  mitarbeiten können), UI-Texte deutsch über eine Label-Registry (später übersetzbar). Dieses Architekturdokument
-  bleibt vorerst deutsch (F15).
-- **Commits:** Conventional Commits, kurz, englisch.
-
----
-
-## 15. Tests
+## 16. Tests und Umsetzungsplan
 
 | Bereich | Ansatz |
 |---|---|
-| LLM-Adapter | `tools/fake-cli` – kleines Skript, das über Env/Argumente ein Szenario abspielt: Erfolg (Text und JSON-Events), Timeout (schläft), Limit erreicht (Meldung auf stderr/stdout, Exit≠0, mit/ohne Reset-Zeit), kaputtes JSON (danach korrekt beim Korrektur-Request), stderr-Rauschen bei gültigem stdout, riesige Ausgabe, Exit≠0. Der echte `CliLlmAdapter` startet diesen Prozess. Läuft ohne echte CLIs, also auch in GitHub Actions. |
-| Router/Queue | Fallback-Reihenfolge, Pausen + Ablauf, Round-Robin-Verteilung, Fan-out, Retry/Backoff – mit Testcontainers-Redis und Fake-Adaptern. |
-| Connectoren | WireMock für Discord-Webhook und Mastodon-API (Erfolg, 4xx, 429 + Retry-After, 5xx, Idempotenz). |
-| Scheduler | Fester `Clock`, Fälligkeit, Wiederholungen/RRULE inkl. Sommerzeitwechsel, Doppel-Ausführungsschutz, Recovery nach Absturz in `PUBLISHING`. |
-| Freigabe | Statusmaschine: keine Veröffentlichung ohne gültige Freigabe; Bearbeitung nach Freigabe setzt zurück. |
-| Persistenz | Testcontainers-PostgreSQL mit echten Flyway-Migrationen. |
-| Frontend | Vitest für Komponenten/Services; Playwright + axe für den Freigabe-Flow. |
+| LLM-Adapter | `tools/fakecli` (kleines Go-Programm) spielt per Argument/Umgebung ein Szenario ab: Erfolg (Text, JSON, Events), Timeout, Limit (stdout/stderr, Exit≠0, mit/ohne Reset-Zeit), Auth-Fehler, kaputtes JSON (beim Korrektur-Request korrekt), stderr-Rauschen bei gültigem stdout, sehr große Ausgabe, Kindprozesse (Prozessgruppe wird beendet). Der echte `CLIAdapter` startet es. Läuft ohne echte CLIs, also auch in GitHub Actions. |
+| Router/Queue | Fallback-Reihenfolge, Pausen und deren Ablauf, Round-Robin, Fan-out, Retry/Backoff; Testcontainers-Redis. |
+| Connectoren | `httptest`-Server für Discord und Mastodon: Erfolg, 4xx, 429 + Retry-After, 5xx, Idempotenz. |
+| Scheduler | feste Clock, Fälligkeit, RRULE inkl. Zeitumstellung, kein doppeltes Posten bei zwei `app`-Instanzen, Wiederanlauf nach Absturz in `PUBLISHING`. |
+| Freigabe | keine Veröffentlichung ohne gültige Freigabe; Bearbeitung nach Freigabe setzt zurück. |
+| Setup/Auth | Setup nur einmal möglich, falscher Key, Rate-Limit, Rollenrechte. |
+| Konfiguration | Schema-Prüfung, Versionierung, Export/Import, Abweisung eigener Befehle ohne `ZENITCAST_ALLOW_CUSTOM_COMMANDS`, Abweisung von `--dangerously-skip-permissions`. |
+| Persistenz | Testcontainers-PostgreSQL mit den echten Migrationen. |
+| Frontend | Vitest; Playwright + axe für Setup und Freigabe. |
 
----
-
-## 16. Umsetzungsplan
-
-**Phase 0 – Gerüst:** Repo-Struktur, Lizenz und Projektdateien, Build, Docker-Compose für lokale Entwicklung
-(Postgres, Redis), Config-Loader + Schemas, Flyway-Basis, GitHub-Actions-CI, `.gitlab-ci.yml` (Prüfungen + Image-Build),
-Angular-Projekt mit zenit-ui (`ng-add`), App-Shell mit Sidebar.
+**Phase 0 – Gerüst:** Go-Modul, Projektdateien (MIT, README, CONTRIBUTING, SECURITY), Dockerfile, Compose,
+GitHub-Workflows, Umgebungsvariablen, Migrationen, Konfigurationsdokumente mit Schemas, Setup-Key + Benutzer,
+Angular-Projekt mit zenit-ui und App-Shell.
 
 **Phase 1 – MVP:**
-1. LLM-Adapter-System: `CliLlmAdapter`, Parser, Limit-Erkennung, Router (primary-fallback, round-robin, fan-out),
-   Redis-Queue, Worker, Logging, Fake-CLI-Tests.
-2. Brand + Prompt-Builder + Schema-Validierung + Korrektur-Request.
-3. Quelle RSS + manuelle Ideen; Ideen- und Entwurfs-Generierung inkl. UTM-Builder.
-4. Freigabe-Workflow + UI (Freigabe, Editor, Ideen, Quellen, LLM-Status).
-5. Scheduler, Zeitslots, Wiederholungen, Kalender-UI.
-6. Connectoren Discord-Webhook und Mastodon (inkl. Metriken), Token-Verschlüsselung.
-7. Dockerfiles, generische K8s-Manifeste, Healthchecks, GitLab-Deploy-Job.
+1. LLM-Adapter-System: `CLIAdapter`, Parser, Limit-/Auth-Erkennung, Router, Redis-Queue, Worker, Logging, Fake-CLI-Tests.
+2. CLI-Installation und Login über die UI, Adapter-Health.
+3. Markenstimme, Prompt-Builder, Schema-Prüfung, Korrektur-Request.
+4. Quelle RSS und manuelle Ideen; Ideen- und Entwurfserzeugung mit UTM-Builder.
+5. Freigabe-Workflow und UI.
+6. Scheduler, Zeitslots, Wiederholungen.
+7. Connectoren Discord-Webhook und Mastodon (mit Metriken), Verschlüsselung.
+8. Kubernetes-Manifeste, Healthchecks, erstes Release auf `ghcr.io`.
 
-**Phase 2:** Connectoren Bluesky, Meta, LinkedIn, X, Reddit; Analytics-Provider; Kampagnen-Dashboard;
-weitere Quellen (Changelog, Status, Angebote); Helm-Chart.
+**Phase 2:** Bluesky, Meta, LinkedIn, X, Reddit; Analytics-Provider; Kampagnen-Auswertung; weitere Quellen;
+Kalender und Diagramme, sobald zenit-ui sie hat; optional OIDC.
 
 ---
 
 ## 17. Offene Fragen
 
-Geklärt: UI = zenit-ui; PostgreSQL und Redis sind im Cluster vorhanden; Kubernetes; CI in GitLab, Code öffentlich auf
-GitHub.
+Geklärt: UI = zenit-ui (fehlende Bausteine werden gemeldet, nicht nachgebaut) · nur GitHub, kein GitLab ·
+PostgreSQL/Redis im Cluster vorhanden · ein öffentliches Image ohne CLIs, Installation und Login über die UI ·
+fachliche Konfiguration über die UI in der DB · Lizenz MIT · `main` als Default-Branch · getrennte Rollen app/worker,
+Compose oder eigener Namespace · Ersteinrichtung per Setup-Key.
 
 | # | Frage | Mein Vorschlag |
 |---|---|---|
-| F1 | Einverstanden mit der Trennung `app` / `llm-worker` (gleiches Image, zwei Pods, Kommunikation über Redis)? | Ja – deutlich bessere Isolation der Agent-CLIs von Secrets. |
-| F2 | Wie sollen sich Nutzer an der UI anmelden? Gibt es einen bestehenden Identity-Provider (Keycloak, Authentik, GitLab, Google Workspace …)? | OIDC gegen vorhandenen IdP (GitLab kann OIDC-Provider sein); für Fremdnutzer zusätzlich lokale Benutzer (BCrypt). |
-| F3 | Welches Analytics-System nutzt ihr (Matomo, Plausible, Umami, Eigenbau)? Gibt es eine API dafür? | Anbindung als `AnalyticsProvider`-Plugin in Phase 2. |
-| F4 | Gradle oder Maven? | Gradle (Kotlin DSL) – oder Maven, falls bei euch Standard. |
-| F5 | Sollen Posts im MVP Bilder/Medien enthalten können? Für Instagram später zwingend. | MVP: nur Text + Link; Medien in Phase 2 mit S3-kompatiblem Objektspeicher. |
-| F6 | Formate der weiteren Quellen: Changelog, Statusseite, Spiele/Angebote. | Erst nach MVP klären. |
-| F7 | Beispielausgabe von `agy -p "…"` (Klartext- und Event-Modus, inkl. Limit-/Auth-Fehler)? | Bis dahin `auto-text-or-events` mit konfigurierbaren Eventtypen. |
-| F9 | Mehrere Konten pro Plattform? | Ja, Datenmodell unterstützt es bereits. |
-| F10 | Zeitzone und Sprache fest `Europe/Berlin` / Deutsch? | Ja, beides als Config-Default. |
-| F11 | Kalender und Diagramm erst in ZenitCast bauen und später nach zenit-ui verschieben – oder direkt in zenit-ui ergänzen? | Erst in ZenitCast, später upstream. |
-| F12 | Öffentliches Image: gar keins, oder eines **ohne** CLIs auf `ghcr.io`? Das Image **mit** CLIs bleibt in jedem Fall in der privaten GitLab-Registry. | Öffentliches Image ohne CLIs auf `ghcr.io`. |
-| F13 | Wo liegt die Zenit-spezifische Deploy-Konfiguration (Overlay/Values)? Im GitLab-Projekt, das GitHub spiegelt, oder in einem separaten privaten Deploy-Repo? | Separates privates GitLab-Repo `zenitcast-deploy`; die Pipeline im Spiegel-Projekt baut, das Deploy-Repo deployt. |
-| F14 | Welche Lizenz? | MIT (wie zenit-ui). Alternative: Apache-2.0 (mit Patentklausel) oder AGPL-3.0, falls Fremdnutzer gehostete Änderungen offenlegen sollen. |
-| F15 | Doku-Sprache fürs öffentliche Repo? | README/CONTRIBUTING/Code englisch, UI deutsch; dieses Dokument bei Gelegenheit übersetzen. |
-| F16 | Der GitHub-Repo-Name ist `Zenit-Hosting-de/ZenitCast`: Es gibt noch keinen `main`-Branch, mein Arbeitsbranch ist derzeit Default. Darf ich `main` anlegen und als Default setzen? | Ja, damit PRs möglich sind. |
+| F4 | Go oder C#? | **Go**: ein statisches Binary, kleines Image, sehr gute Steuerung von Unterprozessen. C# (ASP.NET Core) wäre ebenso möglich, ergibt aber ein größeres Image und mehr Laufzeit. |
+| F3 | Welches Analytics-System nutzt ihr, und hat es eine API? | Anbindung als Plugin in Phase 2. |
+| F5 | Sollen Posts im MVP Bilder enthalten können? Für Instagram später nötig. | MVP: Text + Link; Medien in Phase 2. |
+| F6 | Formate der weiteren Quellen (Changelog, Statusseite, Spiele/Angebote)? | Nach dem MVP klären. |
+| F7 | Hast du für `agy` die offizielle Installationsmethode, den Login-Ablauf (Code einfügen oder Browser-Weiterleitung auf localhost?) und eine Beispielausgabe von `agy -p` (Klartext, Events, Limit-/Auth-Fehler)? | Bis dahin ein Preset mit konfigurierbaren Mustern und der Import der Anmeldedaten als Fallback. |
+| F9 | Mehrere Konten pro Plattform? | Ja, das Datenmodell kann es bereits. |
+| F10 | Standard `Europe/Berlin` / Deutsch? | Ja, in der UI änderbar. |
