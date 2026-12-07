@@ -120,8 +120,9 @@ export class CampaignDialog {
   protected readonly f = form(this.model, (p) => {
     required(p.name, { message: 'Gib der Kampagne einen Namen.' });
     required(p.slug, { message: 'Gib einen Slug ein.' });
-    pattern(p.slug, /^[a-z0-9]+(-[a-z0-9]+)*$/, {
-      message: 'Nur Kleinbuchstaben, Ziffern und Bindestriche.',
+    // Same rule as the server (slugRe in internal/web/handlers_accounts.go).
+    pattern(p.slug, /^[a-z0-9][a-z0-9_-]{0,63}$/, {
+      message: 'Nur Kleinbuchstaben, Ziffern, - und _ (höchstens 64 Zeichen).',
     });
   });
 

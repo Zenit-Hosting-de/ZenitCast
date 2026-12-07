@@ -123,6 +123,27 @@ describe('CampaignsPage', () => {
     expect(el.textContent).toContain('1 Stunde');
   });
 
+  it('saves a slug the server accepts, such as one with an underscore', async () => {
+    const stored = { ...campaign, slug: 'black_friday-' };
+    const fake = fakeFetch({ 'PATCH /api/campaigns/c1': () => jsonResponse(stored) });
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: stored },
+        { provide: DialogRef, useValue: { close: () => undefined } },
+      ],
+    });
+    const fixture = TestBed.createComponent(CampaignDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Speichern')!.click();
+    await settle(fixture);
+    const patch = fake.requests.find((r) => r.method === 'PATCH');
+    expect(JSON.parse(String(patch?.body))).toEqual(
+      expect.objectContaining({ slug: 'black_friday-' }),
+    );
+  });
+
   it('clears the end date when the field is emptied', async () => {
     const fake = fakeFetch({ 'PATCH /api/campaigns/c1': () => jsonResponse(campaign) });
     TestBed.configureTestingModule({
