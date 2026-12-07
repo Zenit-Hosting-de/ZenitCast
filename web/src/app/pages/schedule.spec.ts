@@ -1,10 +1,18 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
-import { User } from '../core/models';
+import { Role, ScheduleListItem, TimeSlot, User } from '../core/models';
 import { Session } from '../core/session';
-import { fakeFetch, jsonResponse } from '../core/testing';
+import {
+  RecordedRequest,
+  Responder,
+  emptyResponse,
+  fakeFetch,
+  jsonResponse,
+} from '../core/testing';
 import { SchedulePage, SlotDialog } from './schedule';
 
 const admin: User = {
@@ -91,5 +99,235 @@ describe('SchedulePage', () => {
       b.textContent?.trim().startsWith('Absagen'),
     )!;
     expect(cancel.textContent?.replace(/\s+/g, ' ').trim()).toMatch(/^Absagen Termin Mastodon \S/);
+  });
+});
+
+function scheduled(id: string, status: ScheduleListItem['status']): ScheduleListItem {
+  return {
+    id,
+    draftId: `d-${id}`,
+    plannedAt: '2026-12-08T09:00:00Z',
+    status,
+    draft: { id: `d-${id}`, platform: 'mastodon', text: `Text ${id}`, status: 'SCHEDULED' },
+  } as ScheduleListItem;
+}
+
+const SLOT: TimeSlot = {
+  id: 'slot1',
+  platform: 'x',
+  weekday: 1,
+  localTime: '18:00',
+  timezone: 'Europe/Berlin',
+  active: true,
+};
+
+async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
+  for (let i = 0; i < 4; i++) {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+}
+
+async function renderPage(
+  role: Role,
+  routes: Record<string, Responder> = {},
+  dialog: { open?: unknown; confirm?: boolean } = {},
+) {
+  const fake = fakeFetch({
+    'GET /api/schedule': () =>
+      jsonResponse([scheduled('p1', 'PLANNED'), scheduled('f1', 'FAILED')]),
+    'GET /api/slots': () => jsonResponse([SLOT]),
+    'GET /api/platforms': () => jsonResponse([]),
+    ...routes,
+  });
+  const toast = { success: vi.fn(), error: vi.fn() };
+  const zDialog = {
+    open: vi.fn(() => ({ closed: of(dialog.open) })),
+    confirm: vi.fn(() => of(dialog.confirm ?? true)),
+  };
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      { provide: FETCH, useValue: fake.fetch },
+      { provide: ZToast, useValue: toast },
+      { provide: ZDialog, useValue: zDialog },
+    ],
+  });
+  TestBed.inject(Session).user.set({ ...admin, role });
+  const fixture = TestBed.createComponent(SchedulePage);
+  await settle(fixture);
+  const el = fixture.nativeElement as HTMLElement;
+  const buttons = (label: string) =>
+    [...el.querySelectorAll('button')].filter((b) => b.textContent?.trim().startsWith(label));
+  const click = async (label: string) => {
+    buttons(label)[0].click();
+    await settle(fixture);
+  };
+  const sent = (method: string, url: string): RecordedRequest[] =>
+    fake.requests.filter((r) => r.method === method && r.url.split('?')[0] === url);
+  const toggle = () =>
+    el.querySelector('input[aria-label="Zeitslot Montag 18:00 aktiv"]') as HTMLInputElement;
+  return { fixture, el, buttons, click, sent, toggle, toast, zDialog };
+}
+
+describe('SchedulePage actions', () => {
+  it('shows no actions to editors and locks the time slots', async () => {
+    const { buttons, toggle } = await renderPage('EDITOR');
+    expect(buttons('Verschieben')).toEqual([]);
+    expect(buttons('Absagen')).toEqual([]);
+    expect(buttons('Erneut versuchen')).toEqual([]);
+    expect(buttons('Zeitslot anlegen')).toEqual([]);
+    expect(buttons('Löschen')).toEqual([]);
+    expect(toggle().disabled).toBe(true);
+  });
+
+  it('lets reviewers move, cancel and retry entries, but not edit slots', async () => {
+    const { buttons, toggle } = await renderPage('REVIEWER');
+    expect(buttons('Verschieben').length).toBe(1);
+    expect(buttons('Absagen').length).toBe(1);
+    expect(buttons('Erneut versuchen').length).toBe(1);
+    expect(buttons('Zeitslot anlegen')).toEqual([]);
+    expect(toggle().disabled).toBe(true);
+  });
+
+  it('moves an entry to the chosen local time', async () => {
+    const { click, sent, toast, zDialog } = await renderPage(
+      'REVIEWER',
+      { 'PATCH /api/schedule/p1': () => jsonResponse({}) },
+      { open: '2026-12-10T10:30' },
+    );
+    await click('Verschieben');
+    expect(zDialog.open).toHaveBeenCalled();
+    const plannedAt = new Date('2026-12-10T10:30').toISOString();
+    expect(JSON.parse(String(sent('PATCH', '/api/schedule/p1')[0].body))).toEqual({ plannedAt });
+    expect(toast.success).toHaveBeenCalled();
+    expect(sent('GET', '/api/schedule').length).toBe(2);
+  });
+
+  it('does not move an entry when the dialog is cancelled', async () => {
+    const { click, sent } = await renderPage('REVIEWER', {}, { open: undefined });
+    await click('Verschieben');
+    expect(sent('PATCH', '/api/schedule/p1')).toEqual([]);
+  });
+
+  it('cancels an entry only after confirmation', async () => {
+    const declined = await renderPage('REVIEWER', {}, { confirm: false });
+    await declined.click('Absagen');
+    expect(declined.sent('DELETE', '/api/schedule/p1')).toEqual([]);
+    TestBed.resetTestingModule();
+
+    const { click, sent, toast } = await renderPage('REVIEWER', {
+      'DELETE /api/schedule/p1': () => emptyResponse(),
+    });
+    await click('Absagen');
+    expect(sent('DELETE', '/api/schedule/p1').length).toBe(1);
+    expect(toast.success).toHaveBeenCalledWith('Termin abgesagt');
+  });
+
+  it('retries a failed entry and reports errors', async () => {
+    const { click, sent, toast } = await renderPage('REVIEWER', {
+      'POST /api/schedule/f1/retry': () =>
+        jsonResponse({ error: { code: 'conflict', message: 'Läuft schon.' } }, 409),
+    });
+    await click('Erneut versuchen');
+    expect(sent('POST', '/api/schedule/f1/retry').length).toBe(1);
+    expect(toast.error).toHaveBeenCalledWith('Läuft schon.');
+  });
+
+  it('switches a time slot off', async () => {
+    const { fixture, toggle, sent } = await renderPage('ADMIN', {
+      'PATCH /api/slots/slot1': () => jsonResponse({ ...SLOT, active: false }),
+    });
+    toggle().click();
+    await settle(fixture);
+    expect(JSON.parse(String(sent('PATCH', '/api/slots/slot1')[0].body))).toEqual({
+      active: false,
+    });
+  });
+
+  it('deletes a time slot after confirmation', async () => {
+    const { click, sent, zDialog } = await renderPage('ADMIN', {
+      'DELETE /api/slots/slot1': () => emptyResponse(),
+    });
+    await click('Löschen');
+    expect(zDialog.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Zeitslot löschen?' }),
+    );
+    expect(sent('DELETE', '/api/slots/slot1').length).toBe(1);
+    expect(sent('GET', '/api/slots').length).toBe(2);
+  });
+});
+
+describe('SlotDialog validation', () => {
+  function open(routes: Record<string, Responder>, platforms = [{ id: 'x', displayName: 'X' }]) {
+    const fake = fakeFetch(routes);
+    const ref = { close: vi.fn() };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { platforms } },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(SlotDialog);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const type = (id: string, value: string) => {
+      const input = el.querySelector(`#${id}`) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+    };
+    const save = async () => {
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Zeitslot anlegen')!
+        .click();
+      await settle(fixture);
+    };
+    return { el, type, save, ref, requests: fake.requests };
+  }
+
+  it('needs a platform and a time', async () => {
+    const noPlatform = open({}, []);
+    await noPlatform.save();
+    expect(noPlatform.el.textContent).toContain('Wähle Plattform und Uhrzeit.');
+    expect(noPlatform.requests).toEqual([]);
+    TestBed.resetTestingModule();
+
+    const { el, type, save, requests } = open({});
+    type('slot-time', '');
+    await save();
+    expect(el.textContent).toContain('Wähle Plattform und Uhrzeit.');
+    expect(requests).toEqual([]);
+  });
+
+  it('creates an active slot with the entered values', async () => {
+    const { type, save, ref, requests } = open({
+      'POST /api/slots': () => jsonResponse(SLOT, 201),
+    });
+    type('slot-day', '5');
+    type('slot-time', '07:30');
+    type('slot-tz', 'Europe/Vienna');
+    await save();
+    expect(JSON.parse(String(requests[0].body))).toEqual({
+      platform: 'x',
+      weekday: 5,
+      localTime: '07:30',
+      timezone: 'Europe/Vienna',
+      active: true,
+    });
+    expect(ref.close).toHaveBeenCalledWith(SLOT);
+  });
+
+  it('stays open with the server error', async () => {
+    const { el, type, save, ref } = open({
+      'POST /api/slots': () =>
+        jsonResponse({ error: { code: 'validation', message: 'Unbekannte Zeitzone.' } }, 400),
+    });
+    type('slot-tz', 'Mars/Olympus');
+    await save();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Unbekannte Zeitzone.');
+    expect(ref.close).not.toHaveBeenCalled();
   });
 });
