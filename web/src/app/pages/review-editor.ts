@@ -512,6 +512,7 @@ export class ReviewEditorPage {
         text: m.text,
         hashtags: splitList(m.hashtags).map((t) => t.replace(/^#/, '')),
         linkUrl: m.linkUrl,
+        version: this.detail.value()?.draft.version,
       });
       this.toast.success('Entwurf gespeichert');
       this.detail.reload();

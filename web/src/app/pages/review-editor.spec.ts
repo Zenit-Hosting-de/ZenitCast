@@ -214,4 +214,18 @@ describe('ReviewEditorPage', () => {
     const approve = requests.find((r) => r.url === '/api/drafts/d1/approve');
     expect(JSON.parse(String(approve?.body))).toEqual({ version: 3 });
   });
+
+  it('saves with the version that was edited', async () => {
+    const main = draft({ version: 4 });
+    const { fixture, el, requests } = await setup(main, {
+      routes: { 'PATCH /api/drafts/d1': () => jsonResponse({ ...main, version: 5 }) },
+    });
+    await type(fixture, 'Neuer Text');
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    const patch = requests.find((r) => r.method === 'PATCH');
+    expect(JSON.parse(String(patch?.body))).toEqual(
+      expect.objectContaining({ text: 'Neuer Text', version: 4 }),
+    );
+  });
 });

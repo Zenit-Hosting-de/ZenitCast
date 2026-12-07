@@ -293,6 +293,8 @@ export interface DraftPatch {
   hashtags?: string[];
   linkUrl?: string;
   accountId?: string;
+  /** Version the edit is based on; the server answers 409 if the draft changed meanwhile. */
+  version?: number;
 }
 
 export interface ScheduleRequest {
