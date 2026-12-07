@@ -97,7 +97,7 @@ func (s *Server) putOAuthClient(w http.ResponseWriter, r *http.Request) {
 		c.ClientSecret = strings.TrimSpace(*in.ClientSecret)
 	}
 	if c.ClientID == "" {
-		s.fail(w, r, invalid("clientId", "Bitte gib die Client-ID ein."))
+		s.fail(w, r, invalid("clientId", "Gib die Client-ID ein."))
 		return
 	}
 	if err := s.vault.SetOAuthClient(r.Context(), p, c); err != nil {
@@ -147,7 +147,7 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 	appPassword, isAppPassword := conn.(publish.AppPasswordConnector)
 	isAppPassword = isAppPassword && authKind == publish.AuthAppPassword
 	if (name == "" && !isAppPassword) || len([]rune(name)) > 200 {
-		s.fail(w, r, invalid("displayName", "Bitte gib einen Namen mit höchstens 200 Zeichen ein."))
+		s.fail(w, r, invalid("displayName", "Gib einen Namen mit höchstens 200 Zeichen ein."))
 		return
 	}
 	if len(in.Settings) == 0 || string(in.Settings) == "null" {
@@ -158,7 +158,7 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validObject(in.Credentials) {
-		s.fail(w, r, invalid("credentials", "Bitte gib die Zugangsdaten an."))
+		s.fail(w, r, invalid("credentials", "Gib die Zugangsdaten an."))
 		return
 	}
 	if isAppPassword {
@@ -195,11 +195,11 @@ func (s *Server) createAppPasswordAccount(w http.ResponseWriter, r *http.Request
 	}
 	_ = json.Unmarshal(credentials, &in)
 	if strings.TrimSpace(in.Identifier) == "" {
-		s.fail(w, r, invalid("credentials.identifier", "Bitte gib den Handle des Kontos an."))
+		s.fail(w, r, invalid("credentials.identifier", "Gib den Handle des Kontos an."))
 		return
 	}
 	if strings.TrimSpace(in.AppPassword) == "" {
-		s.fail(w, r, invalid("credentials.appPassword", "Bitte gib ein App-Passwort an."))
+		s.fail(w, r, invalid("credentials.appPassword", "Gib ein App-Passwort an."))
 		return
 	}
 	settings = aliasSetting(settings, "service", "serviceUrl")
@@ -272,7 +272,7 @@ func (s *Server) checkWebhook(raw string) string {
 	if s.opts.AllowAnyWebhookHost {
 		u, err := url.Parse(strings.TrimSpace(raw))
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return "Die Webhook-URL ist ungültig."
+			return "Die Webhook-Adresse ist ungültig."
 		}
 		return ""
 	}
@@ -568,7 +568,7 @@ func applyCampaign(c *domain.Campaign, in campaignInput) error {
 		c.Name = strings.TrimSpace(*in.Name)
 	}
 	if c.Name == "" || len([]rune(c.Name)) > 200 {
-		return invalid("name", "Bitte gib einen Namen mit höchstens 200 Zeichen ein.")
+		return invalid("name", "Gib einen Namen mit höchstens 200 Zeichen ein.")
 	}
 	if in.Description != nil {
 		c.Description = *in.Description

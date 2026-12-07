@@ -23,8 +23,8 @@ const statusSchema = `{
   "properties": {
     "url": {
       "type": "string",
-      "title": "URL der Statusseite",
-      "description": "Basis-URL der Statusseite, z. B. https://status.example.com, oder direkt die incidents.json.",
+      "title": "Adresse der Statusseite",
+      "description": "Basisadresse der Statusseite, zum Beispiel https://status.example.com, oder direkt die incidents.json.",
       "pattern": "^https?://\\S+$",
       "maxLength": 2048
     },

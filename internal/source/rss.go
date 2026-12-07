@@ -29,7 +29,7 @@ const rssSchema = `{
   "properties": {
     "url": {
       "type": "string",
-      "title": "Feed-URL",
+      "title": "Feed-Adresse",
       "pattern": "^https?://\\S+$",
       "maxLength": 2048
     },
@@ -156,7 +156,7 @@ func (r *RSS) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Curso
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.URL, nil)
 	if err != nil {
-		return nil, nil, &FetchError{Message: "Die Feed-URL ist ungültig.", Err: err}
+		return nil, nil, &FetchError{Message: "Die Feed-Adresse ist ungültig.", Err: err}
 	}
 	req.Header.Set("User-Agent", r.opts.UserAgent)
 	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/feed+json, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5")
@@ -171,7 +171,7 @@ func (r *RSS) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Curso
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		return nil, nil, &FetchError{Message: "Der Feed ist nicht erreichbar: " + hostOf(cfg.URL), Err: err}
+		return nil, nil, &FetchError{Message: "Der Feed ist nicht erreichbar: " + hostOf(cfg.URL) + ".", Err: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotModified {

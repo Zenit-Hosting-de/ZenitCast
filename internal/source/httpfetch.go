@@ -78,7 +78,7 @@ type httpResponse struct {
 func (o HTTPOptions) get(ctx context.Context, r httpRequest) (*httpResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.URL, nil)
 	if err != nil {
-		return nil, &FetchError{Message: r.Label + ": die URL ist ungültig.", Err: err}
+		return nil, &FetchError{Message: r.Label + ": Die Adresse ist ungültig.", Err: err}
 	}
 	req.Header.Set("User-Agent", o.UserAgent)
 	if r.Accept != "" {
@@ -98,7 +98,7 @@ func (o HTTPOptions) get(ctx context.Context, r httpRequest) (*httpResponse, err
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, &FetchError{Message: r.Label + " ist nicht erreichbar: " + hostOf(r.URL), Err: err}
+		return nil, &FetchError{Message: r.Label + " ist nicht erreichbar: " + hostOf(r.URL) + ".", Err: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotModified {

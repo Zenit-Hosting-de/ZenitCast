@@ -60,7 +60,7 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(in.Data) == 0 || string(in.Data) == "null" {
-		s.fail(w, r, invalid("data", "Bitte gib das Konfigurationsdokument an."))
+		s.fail(w, r, invalid("data", "Gib das Konfigurationsdokument an."))
 		return
 	}
 	before, isLLM := s.configChanging(key)

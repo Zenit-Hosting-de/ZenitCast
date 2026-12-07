@@ -7,7 +7,7 @@ const STATUS: JsonSchema = {
   properties: {
     url: {
       type: 'string',
-      title: 'URL der Statusseite',
+      title: 'Adresse der Statusseite',
       pattern: '^https?://\\S+$',
       maxLength: 2048,
     },
@@ -81,7 +81,7 @@ describe('schema-form', () => {
   it('checks required, url, number range and pattern', () => {
     const fields = schemaFields(STATUS);
     const values = schemaValues(fields, {});
-    expect(schemaErrors(fields, values)).toEqual({ url: 'Fülle „URL der Statusseite“ aus.' });
+    expect(schemaErrors(fields, values)).toEqual({ url: 'Fülle „Adresse der Statusseite“ aus.' });
     expect(
       schemaErrors(fields, {
         ...values,

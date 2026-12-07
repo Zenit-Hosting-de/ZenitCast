@@ -141,7 +141,7 @@ test('Freigabe: edits and approvals of an outdated version are refused with 409'
   const approve = page.getByRole('dialog', { name: 'Entwurf freigeben?' });
   await approve.getByRole('button', { name: 'Freigeben' }).click();
   await expect(
-    page.getByText('Der Datensatz wurde inzwischen geändert. Bitte lade ihn neu.', {
+    page.getByText('Der Datensatz wurde inzwischen geändert. Lade ihn neu.', {
       exact: true,
     }),
   ).toBeVisible();

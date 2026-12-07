@@ -81,7 +81,7 @@ func (s *Server) moveEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.PlannedAt == nil {
-		s.fail(w, r, invalid("plannedAt", "Bitte gib einen Zeitpunkt an."))
+		s.fail(w, r, invalid("plannedAt", "Gib einen Zeitpunkt an."))
 		return
 	}
 	s.entryAction(w, r, func(id uuid.UUID, actor string) (*domain.ScheduleEntry, error) {
@@ -139,7 +139,7 @@ func (s *Server) applySlot(r *http.Request, ts *domain.TimeSlot, in slotInput) e
 		ts.LocalTime = strings.TrimSpace(*in.LocalTime)
 	}
 	if _, _, err := schedule.ParseLocalTime(ts.LocalTime); err != nil {
-		return invalid("localTime", "Bitte gib die Uhrzeit als HH:MM an.")
+		return invalid("localTime", "Gib die Uhrzeit als HH:MM an.")
 	}
 	if in.Timezone != nil {
 		ts.Timezone = strings.TrimSpace(*in.Timezone)
@@ -229,7 +229,7 @@ func (s *Server) nextSlot(w http.ResponseWriter, r *http.Request) {
 	}
 	platform := r.URL.Query().Get("platform")
 	if platform == "" {
-		s.fail(w, r, invalid("platform", "Bitte gib eine Plattform an."))
+		s.fail(w, r, invalid("platform", "Gib eine Plattform an."))
 		return
 	}
 	acc, err := queryUUID(r, "accountId")

@@ -240,7 +240,7 @@ describe('SourceDialog access key', () => {
         {
           error: {
             code: 'invalid',
-            message: 'Bitte prüfe deine Eingaben.',
+            message: 'Prüfe deine Eingaben.',
             details: [{ path: 'accessKey', message: 'Der Schlüssel passt nicht.' }],
           },
         },

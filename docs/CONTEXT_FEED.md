@@ -238,7 +238,7 @@ Ein fehlgeschlagener Abruf steht an der Quelle (Feld `lastError`), zum Beispiel:
 
 | Meldung | Ursache |
 |---|---|
-| `Der Kontext-Feed ist nicht erreichbar: <host>` | DNS, Verbindung, TLS oder gesperrte Adresse (SSRF-Schutz) |
+| `Der Kontext-Feed ist nicht erreichbar: <host>.` | DNS, Verbindung, TLS oder gesperrte Adresse (SSRF-Schutz) |
 | `Der Kontext-Feed: Abruf fehlgeschlagen (HTTP 401).` | Status außerhalb von 2xx, z. B. falscher oder fehlender Schlüssel |
 | `Der Kontext-Feed hat nicht rechtzeitig geantwortet.` | `timeoutSeconds` überschritten |
 | `Der Kontext-Feed ist zu groß.` | Antwort größer als 10 MiB |

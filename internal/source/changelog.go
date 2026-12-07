@@ -31,7 +31,7 @@ const changelogSchema = `{
     },
     "url": {
       "type": "string",
-      "title": "Feed-URL",
+      "title": "Feed-Adresse",
       "pattern": "^https?://\\S+$",
       "maxLength": 2048
     },

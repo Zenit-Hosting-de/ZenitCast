@@ -275,7 +275,7 @@ const SOURCE_TYPES = [
       type: 'object',
       properties: {
         mode: { type: 'string', title: 'Art', enum: ['feed', 'github'], default: 'feed', description: 'feed: JSON Feed, Atom oder RSS. github: Releases eines GitHub-Repositorys.' },
-        url: { type: 'string', title: 'Feed-URL', pattern: '^https?://\\S+$' },
+        url: { type: 'string', title: 'Feed-Adresse', pattern: '^https?://\\S+$' },
         repository: { type: 'string', title: 'GitHub-Repository', description: 'Im Format owner/repo, z. B. golang/go.', pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' },
         includePrereleases: { type: 'boolean', title: 'Vorabversionen übernehmen', default: false },
       },
@@ -289,7 +289,7 @@ const SOURCE_TYPES = [
     schema: {
       $schema: 'https://json-schema.org/draft/2020-12/schema',
       title: 'Kontext-Feed (JSON)',
-      description: 'JSON-Endpunkt eines anderen Systems im Format „ZenitCast Kontext-Feed v1“ (siehe docs/CONTEXT_FEED.md). items werden zu Ideen, context ist Hintergrundwissen für die Prompts. Ein optionaler Zugangsschlüssel wird als Bearer-Token und nur über HTTPS gesendet.',
+      description: 'JSON-Endpunkt eines anderen Systems im Format „ZenitCast Kontext-Feed v1“ (siehe docs/CONTEXT_FEED.md). „items“ werden zu Ideen, „context“ ist Hintergrundwissen für die Prompts. Ein optionaler Zugangsschlüssel wird als Bearer-Token und nur über HTTPS gesendet.',
       type: 'object',
       required: ['url'],
       additionalProperties: false,
@@ -308,7 +308,7 @@ const SOURCE_TYPES = [
       title: 'Angebote (JSON)',
       type: 'object',
       required: ['url'],
-      properties: { url: { type: 'string', title: 'URL der Angebotsliste', pattern: '^https?://\\S+$' } },
+      properties: { url: { type: 'string', title: 'Adresse der Angebotsliste', pattern: '^https?://\\S+$' } },
     },
   },
   {
@@ -318,7 +318,7 @@ const SOURCE_TYPES = [
       type: 'object',
       required: ['url'],
       properties: {
-        url: { type: 'string', title: 'Feed-URL', pattern: '^https?://\\S+$' },
+        url: { type: 'string', title: 'Feed-Adresse', pattern: '^https?://\\S+$' },
         initialItems: { type: 'integer', title: 'Einträge beim ersten Abruf', minimum: 0, maximum: 100, default: 3 },
       },
     },
@@ -331,7 +331,7 @@ const SOURCE_TYPES = [
       type: 'object',
       required: ['url'],
       properties: {
-        url: { type: 'string', title: 'URL der Statusseite', pattern: '^https?://\\S+$' },
+        url: { type: 'string', title: 'Adresse der Statusseite', pattern: '^https?://\\S+$' },
         minImpact: { type: 'string', title: 'Mindest-Schweregrad', enum: ['none', 'minor', 'major', 'critical'], default: 'none' },
         includeResolved: { type: 'boolean', title: 'Behobene Störungen melden', description: 'Zusätzlich einen Eintrag erzeugen, sobald eine Störung behoben ist.', default: true },
         maxItems: { type: 'integer', title: 'Höchstens neue Einträge pro Abruf', minimum: 1, maximum: 200, default: 20 },
@@ -418,7 +418,7 @@ function resolveAccessKey(
   const hasKey = change === undefined ? stored : change !== '';
   if (hasKey && !url.startsWith('https://')) {
     return {
-      error: 'Ein Zugangsschlüssel wird nur über HTTPS gesendet. Bitte verwende eine https://-URL oder entferne den Schlüssel.',
+      error: 'Ein Zugangsschlüssel wird nur über HTTPS gesendet. Verwende eine https://-Adresse oder entferne den Schlüssel.',
     };
   }
   return { change };
@@ -633,7 +633,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       const cur = state.oauthClients[platform] ?? { clientId: '', clientSecret: '' };
       if (method === 'PUT') {
         if (!String(b['clientId'] ?? '').trim()) {
-          return error(route, 422, 'invalid', 'Bitte gib die Client-ID ein.');
+          return error(route, 422, 'invalid', 'Gib die Client-ID ein.');
         }
         state.oauthClients[platform] = {
           clientId: String(b['clientId']),
@@ -689,7 +689,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       const id = method === 'POST' ? `src-${state.sources.length + 1}` : m![1];
       const keyResult = resolveAccessKey(b, String(type), String(config['url'] ?? ''), !!state.sourceKeys[id]);
       if ('error' in keyResult) {
-        return error(route, 422, 'invalid', 'Bitte prüfe deine Eingaben.', [
+        return error(route, 422, 'invalid', 'Prüfe deine Eingaben.', [
           { path: 'accessKey', message: keyResult.error },
         ]);
       }
@@ -762,7 +762,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           route,
           409,
           'version_conflict',
-          'Der Datensatz wurde inzwischen geändert. Bitte lade ihn neu.',
+          'Der Datensatz wurde inzwischen geändert. Lade ihn neu.',
         );
       const invalidTransition = () =>
         error(
@@ -894,7 +894,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             route,
             409,
             'version_conflict',
-            'Der Datensatz wurde inzwischen geändert. Bitte lade ihn neu.',
+            'Der Datensatz wurde inzwischen geändert. Lade ihn neu.',
           );
         }
         const data = (b['data'] ?? {}) as Record<string, unknown>;

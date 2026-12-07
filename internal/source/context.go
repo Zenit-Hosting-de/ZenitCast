@@ -42,7 +42,7 @@ const (
 const contextSchema = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Kontext-Feed (JSON)",
-  "description": "JSON-Endpunkt eines anderen Systems im Format „ZenitCast Kontext-Feed v1“ (siehe docs/CONTEXT_FEED.md). items werden zu Ideen, context ist Hintergrundwissen für die Prompts. Ein optionaler Zugangsschlüssel wird als Bearer-Token und nur über HTTPS gesendet.",
+  "description": "JSON-Endpunkt eines anderen Systems im Format „ZenitCast Kontext-Feed v1“ (siehe docs/CONTEXT_FEED.md). „items“ werden zu Ideen, „context“ ist Hintergrundwissen für die Prompts. Ein optionaler Zugangsschlüssel wird als Bearer-Token und nur über HTTPS gesendet.",
   "type": "object",
   "required": ["url"],
   "additionalProperties": false,
@@ -165,7 +165,7 @@ func (c *ContextFeed) ConfigSchema() *jsonschema.Schema { return c.schema }
 func (*ContextFeed) ConfigSchemaJSON() json.RawMessage { return json.RawMessage(contextSchema) }
 
 // errKeyNeedsHTTPS is the German, UI-safe reason why a key is refused.
-const errKeyNeedsHTTPS = "Ein Zugangsschlüssel wird nur über HTTPS gesendet. Bitte verwende eine https://-URL oder entferne den Schlüssel."
+const errKeyNeedsHTTPS = "Ein Zugangsschlüssel wird nur über HTTPS gesendet. Verwende eine https://-Adresse oder entferne den Schlüssel."
 
 // ValidateAccessKey implements AccessKeyPlugin: a key is only sent over
 // HTTPS.

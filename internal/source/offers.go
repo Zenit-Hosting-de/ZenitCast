@@ -40,7 +40,7 @@ const offersSchema = `{
   "properties": {
     "url": {
       "type": "string",
-      "title": "URL der Angebotsliste",
+      "title": "Adresse der Angebotsliste",
       "pattern": "^https?://\\S+$",
       "maxLength": 2048
     },

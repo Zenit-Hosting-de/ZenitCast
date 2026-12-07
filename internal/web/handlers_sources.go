@@ -217,7 +217,7 @@ func (s *Server) applySource(r *http.Request, src *domain.Source, in sourceInput
 		src.Name = strings.TrimSpace(*in.Name)
 	}
 	if src.Name == "" || len([]rune(src.Name)) > 200 {
-		return invalid("name", "Bitte gib einen Namen mit höchstens 200 Zeichen ein.")
+		return invalid("name", "Gib einen Namen mit höchstens 200 Zeichen ein.")
 	}
 	if len(in.Config) > 0 && string(in.Config) != "null" {
 		src.Config = in.Config
@@ -306,7 +306,7 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 	}
 	src := &domain.Source{Enabled: true, AutoGenerateIdeas: true}
 	if in.Type == nil || strings.TrimSpace(*in.Type) == "" {
-		s.fail(w, r, invalid("type", "Bitte wähle einen Quellentyp."))
+		s.fail(w, r, invalid("type", "Wähle einen Quellentyp."))
 		return
 	}
 	src.Type = strings.TrimSpace(*in.Type)
@@ -438,7 +438,7 @@ func (s *Server) updateSource(w http.ResponseWriter, r *http.Request) {
 	// A stored key must not silently go to another server: when the URL
 	// points to another origin, the key has to be entered again or removed.
 	if keys[src.ID] && !in.AccessKey.Set && configOrigin(oldConfig) != configOrigin(src.Config) {
-		s.fail(w, r, invalid("accessKey", "Die URL zeigt auf einen anderen Server. Bitte gib den Zugangsschlüssel "+
+		s.fail(w, r, invalid("accessKey", "Die Adresse zeigt auf einen anderen Server. Gib den Zugangsschlüssel "+
 			"erneut ein oder entferne ihn."))
 		return
 	}

@@ -107,7 +107,7 @@ func (v *Vault) Account(acc *domain.PlatformAccount) (publish.Account, error) {
 	creds, err := v.Credentials(acc)
 	if err != nil {
 		return publish.Account{}, publish.Permanent(publish.CodeInvalidAccount,
-			"Die Zugangsdaten des Kontos lassen sich nicht entschlüsseln", nil)
+			"Die Zugangsdaten des Kontos lassen sich nicht entschlüsseln.", nil)
 	}
 	return publish.Account{ID: acc.ID, Platform: acc.Platform, DisplayName: acc.DisplayName,
 		Settings: acc.Settings, Credentials: creds}, nil
@@ -121,19 +121,19 @@ func (v *Vault) ResolveAccount(ctx context.Context, platform string, accountID *
 	if accountID != nil {
 		a, err := v.st.GetPlatformAccount(ctx, *accountID)
 		if errors.Is(err, store.ErrNotFound) {
-			return publish.Account{}, publish.Permanent(publish.CodeInvalidAccount, "Das gewählte Konto gibt es nicht mehr", nil)
+			return publish.Account{}, publish.Permanent(publish.CodeInvalidAccount, "Das gewählte Konto gibt es nicht mehr.", nil)
 		}
 		if err != nil {
-			return publish.Account{}, publish.Transient(publish.CodeNetwork, "Das Konto konnte nicht geladen werden", err)
+			return publish.Account{}, publish.Transient(publish.CodeNetwork, "Das Konto konnte nicht geladen werden.", err)
 		}
 		if a.Platform != platform {
-			return publish.Account{}, publish.Permanent(publish.CodeInvalidAccount, "Das gewählte Konto gehört zu einer anderen Plattform", nil)
+			return publish.Account{}, publish.Permanent(publish.CodeInvalidAccount, "Das gewählte Konto gehört zu einer anderen Plattform.", nil)
 		}
 		acc = a
 	} else {
 		list, err := v.st.ListPlatformAccounts(ctx, platform)
 		if err != nil {
-			return publish.Account{}, publish.Transient(publish.CodeNetwork, "Die Konten konnten nicht geladen werden", err)
+			return publish.Account{}, publish.Transient(publish.CodeNetwork, "Die Konten konnten nicht geladen werden.", err)
 		}
 		for i := range list {
 			if list[i].Status == AccountConnected {
@@ -146,7 +146,7 @@ func (v *Vault) ResolveAccount(ctx context.Context, platform string, accountID *
 		}
 		if acc == nil {
 			return publish.Account{}, publish.Permanent(publish.CodeInvalidAccount,
-				fmt.Sprintf("Für die Plattform %q ist kein Konto verbunden", platform), nil)
+				fmt.Sprintf("Für die Plattform „%s“ ist kein Konto verbunden.", platform), nil)
 		}
 	}
 	return v.Account(acc)

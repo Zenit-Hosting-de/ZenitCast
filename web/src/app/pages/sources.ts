@@ -69,7 +69,7 @@ export const CONTEXT_FEED_DOC = 'docs/CONTEXT_FEED.md';
 const MAX_KEY_LENGTH = 4096;
 /** Same texts as the server (internal/web/handlers_sources.go). */
 const KEY_HTTPS_ERROR =
-  'Ein Zugangsschlüssel wird nur über HTTPS gesendet. Bitte verwende eine https://-URL oder entferne den Schlüssel.';
+  'Ein Zugangsschlüssel wird nur über HTTPS gesendet. Verwende eine https://-Adresse oder entferne den Schlüssel.';
 const KEY_CHARS_ERROR =
   'Der Zugangsschlüssel darf nur sichtbare ASCII-Zeichen ohne Leerzeichen enthalten.';
 const KEY_LENGTH_ERROR = 'Der Zugangsschlüssel ist zu lang (höchstens 4096 Zeichen).';

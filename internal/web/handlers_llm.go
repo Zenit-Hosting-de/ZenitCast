@@ -180,7 +180,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !in.AcceptTerms {
-			s.fail(w, r, invalid("acceptTerms", "Bitte bestätige die Nutzungsbedingungen des Anbieters."))
+			s.fail(w, r, invalid("acceptTerms", "Bestätige die Nutzungsbedingungen des Anbieters."))
 			return
 		}
 	case strings.HasSuffix(r.URL.Path, "/uninstall"):
@@ -249,7 +249,7 @@ func (s *Server) importCredentials(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
-		s.fail(w, r, invalid("archive", "Bitte lade ein Archiv (tar.gz oder zip) hoch."))
+		s.fail(w, r, invalid("archive", "Lade ein Archiv (tar.gz oder zip) hoch."))
 		return
 	}
 	defer func() {
@@ -259,7 +259,7 @@ func (s *Server) importCredentials(w http.ResponseWriter, r *http.Request) {
 	}()
 	f, _, err := r.FormFile("archive")
 	if err != nil {
-		s.fail(w, r, invalid("archive", "Bitte lade ein Archiv (tar.gz oder zip) hoch."))
+		s.fail(w, r, invalid("archive", "Lade ein Archiv (tar.gz oder zip) hoch."))
 		return
 	}
 	defer f.Close()
@@ -302,7 +302,7 @@ func (s *Server) putToken(w http.ResponseWriter, r *http.Request) {
 	}
 	tok := strings.TrimSpace(in.Token)
 	if tok == "" || len(tok) > 8192 || strings.ContainsAny(tok, "\r\n\x00") {
-		s.fail(w, r, invalid("token", "Bitte gib ein gültiges Token ein."))
+		s.fail(w, r, invalid("token", "Gib ein gültiges Token ein."))
 		return
 	}
 	if err := s.vault.PutSecret(r.Context(), ScopeLLMToken, id, []byte(tok)); err != nil {
@@ -465,7 +465,7 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request) {
 	job, err := s.opts.Jobs.Retry(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, http.StatusConflict, "conflict", "Nur fehlgeschlagene Aufträge können erneut gestartet werden.", nil)
+			writeErr(w, http.StatusConflict, "conflict", "Nur fehlgeschlagene Jobs können erneut gestartet werden.", nil)
 			return
 		}
 		s.fail(w, r, err)

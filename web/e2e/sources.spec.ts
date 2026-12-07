@@ -24,11 +24,11 @@ test('Quellen: a status page source is created and edited from its schema', asyn
   await dialog.getByLabel('Name').fill('Status Zenit');
   await dialog.getByLabel('Höchstens neue Einträge pro Abruf (optional)').fill('500');
   await dialog.getByRole('button', { name: 'Speichern' }).click();
-  await expect(dialog.getByText('Fülle „URL der Statusseite“ aus.')).toBeVisible();
+  await expect(dialog.getByText('Fülle „Adresse der Statusseite“ aus.')).toBeVisible();
   await expect(dialog.getByText('Höchstens 200.')).toBeVisible();
   expect(state.requests.filter((r) => r.path === '/sources')).toEqual([]);
 
-  await dialog.getByLabel('URL der Statusseite').fill('https://status.example.com');
+  await dialog.getByLabel('Adresse der Statusseite').fill('https://status.example.com');
   await dialog.getByLabel('Höchstens neue Einträge pro Abruf (optional)').fill('50');
   await dialog.getByLabel('Mindest-Schweregrad (optional)').selectOption('major');
   await dialog.getByRole('button', { name: 'Speichern' }).click();
@@ -45,7 +45,7 @@ test('Quellen: a status page source is created and edited from its schema', asyn
   await page.getByRole('button', { name: 'Weitere Aktionen für Status Zenit' }).click();
   await page.getByRole('menuitem', { name: 'Quelle bearbeiten' }).click();
   await expect(dialog.getByLabel('Typ')).toBeDisabled();
-  await expect(dialog.getByLabel('URL der Statusseite')).toHaveValue('https://status.example.com');
+  await expect(dialog.getByLabel('Adresse der Statusseite')).toHaveValue('https://status.example.com');
   await expect(dialog.getByLabel('Mindest-Schweregrad (optional)')).toHaveValue('major');
   await dialog.getByRole('checkbox', { name: 'Behobene Störungen melden' }).uncheck();
   await dialog.getByRole('button', { name: 'Speichern' }).click();
@@ -66,7 +66,7 @@ test('Quellen: changelog shows all fields and leaves if/then/else to the server'
   await page.getByRole('button', { name: 'Quelle anlegen' }).first().click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Typ').selectOption('changelog');
-  await expect(dialog.getByLabel('Feed-URL (optional)')).toBeVisible();
+  await expect(dialog.getByLabel('Feed-Adresse (optional)')).toBeVisible();
   await dialog.getByLabel('Name').fill('Go Releases');
   await dialog.getByLabel('Art (optional)').selectOption('github');
   await dialog.getByLabel('GitHub-Repository (optional)').fill('kein repo');

@@ -53,7 +53,7 @@ func newError(status int, code, message string) *apiError {
 }
 
 func invalid(path, message string) *apiError {
-	return &apiError{status: http.StatusUnprocessableEntity, code: "invalid", message: "Bitte prüfe deine Eingaben.",
+	return &apiError{status: http.StatusUnprocessableEntity, code: "invalid", message: "Prüfe deine Eingaben.",
 		details: []Detail{{Path: path, Message: message}}}
 }
 
@@ -108,9 +108,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, settings.ErrReadOnly):
 		writeErr(w, http.StatusServiceUnavailable, "read_only", "Die Konfiguration ist hier nur lesbar.", nil)
 	case errors.As(err, &ie):
-		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Bitte prüfe deine Eingaben.", []Detail{{Path: ie.Path, Message: ie.Message}})
+		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Prüfe deine Eingaben.", []Detail{{Path: ie.Path, Message: ie.Message}})
 	case errors.Is(err, pipeline.ErrInvalidInput):
-		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Bitte prüfe deine Eingaben.", nil)
+		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Prüfe deine Eingaben.", nil)
 	case errors.Is(err, source.ErrUnknownType):
 		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Diesen Quellentyp gibt es nicht.", []Detail{{Path: "type", Message: "Unbekannter Quellentyp."}})
 	case errors.Is(err, source.ErrInvalidConfig):
@@ -120,11 +120,11 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &fe):
 		writeErr(w, http.StatusBadGateway, "fetch_failed", fe.Message, nil)
 	case errors.Is(err, store.ErrVersionConflict):
-		writeErr(w, http.StatusConflict, "version_conflict", "Der Datensatz wurde inzwischen geändert. Bitte lade ihn neu.", nil)
+		writeErr(w, http.StatusConflict, "version_conflict", "Der Datensatz wurde inzwischen geändert. Lade ihn neu.", nil)
 	case errors.Is(err, review.ErrInvalidTransition):
 		writeErr(w, http.StatusConflict, "invalid_transition", "Dieser Schritt ist im aktuellen Status nicht möglich.", nil)
 	case errors.Is(err, review.ErrCommentRequired):
-		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Bitte gib eine Begründung an.", []Detail{{Path: "comment", Message: "Bitte gib eine Begründung an."}})
+		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Gib eine Begründung an.", []Detail{{Path: "comment", Message: "Gib eine Begründung an."}})
 	case errors.Is(err, review.ErrNotApproved), errors.Is(err, schedule.ErrNotSchedulable):
 		writeErr(w, http.StatusConflict, "not_approved", "Die aktuelle Version ist nicht freigegeben.", nil)
 	case errors.Is(err, schedule.ErrPastTime):
@@ -203,7 +203,7 @@ func queryInt(r *http.Request, name string, def, max int) (int, error) {
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 0 {
-		return 0, invalid(name, "Bitte gib eine ganze Zahl ab 0 an.")
+		return 0, invalid(name, "Gib eine ganze Zahl ab 0 an.")
 	}
 	if max > 0 && n > max {
 		n = max
@@ -218,7 +218,7 @@ func queryTime(r *http.Request, name string) (*time.Time, error) {
 	}
 	t, err := time.Parse(time.RFC3339, v)
 	if err != nil {
-		return nil, invalid(name, "Bitte gib einen Zeitpunkt im Format RFC 3339 an.")
+		return nil, invalid(name, "Gib einen Zeitpunkt im Format RFC 3339 an.")
 	}
 	t = t.UTC()
 	return &t, nil
