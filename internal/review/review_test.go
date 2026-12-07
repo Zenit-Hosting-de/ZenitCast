@@ -378,3 +378,28 @@ func TestConcurrentSelectVariantNoDeadlock(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectVariantKeepsPublishedSelection(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	svc := review.New(st, review.Options{})
+	ctx := context.Background()
+	for _, status := range []domain.DraftStatus{domain.DraftPublishing, domain.DraftPublished} {
+		a := newDraft(t, st, status)
+		if _, err := st.Pool().Exec(ctx, `UPDATE platform_draft SET selected = true WHERE id = $1`, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		b := &domain.PlatformDraft{PostID: a.PostID, Platform: a.Platform, VariantNo: 2, Text: "B", Status: domain.DraftInReview}
+		if err := st.CreateDraft(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SelectVariant(ctx, b.ID, "alice"); !errors.Is(err, review.ErrInvalidTransition) {
+			t.Fatalf("select next to %s variant: want ErrInvalidTransition, got %v", status, err)
+		}
+		ga, _ := st.GetDraft(ctx, a.ID)
+		gb, _ := st.GetDraft(ctx, b.ID)
+		if !ga.Selected || gb.Selected {
+			t.Fatalf("%s: selection moved: a=%v b=%v", status, ga.Selected, gb.Selected)
+		}
+	}
+}

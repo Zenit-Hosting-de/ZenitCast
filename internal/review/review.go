@@ -380,6 +380,8 @@ func (s *Service) Retry(ctx context.Context, id uuid.UUID, actor string, details
 
 // SelectVariant marks the draft as the selected variant of its post and
 // platform (the other variants are deselected). The status is unchanged.
+// It fails with ErrInvalidTransition when the draft, or the currently
+// selected sibling, is PUBLISHING or PUBLISHED.
 func (s *Service) SelectVariant(ctx context.Context, id uuid.UUID, actor string) (*domain.PlatformDraft, error) {
 	if strings.TrimSpace(actor) == "" {
 		return nil, ErrActorRequired
@@ -397,6 +399,18 @@ func (s *Service) SelectVariant(ctx context.Context, id uuid.UUID, actor string)
 		}
 		if cur.Status == domain.DraftPublishing || cur.Status == domain.DraftPublished {
 			return &TransitionError{Action: ActionSelect, From: cur.Status}
+		}
+		// The selection also stays with a sibling that is being or was
+		// published; moving it would hide which variant went out.
+		siblings, err := q.ListDraftsByPost(ctx, cur.PostID)
+		if err != nil {
+			return err
+		}
+		for _, sib := range siblings {
+			if sib.ID != id && sib.Platform == cur.Platform && sib.Selected &&
+				(sib.Status == domain.DraftPublishing || sib.Status == domain.DraftPublished) {
+				return &TransitionError{Action: ActionSelect, From: sib.Status}
+			}
 		}
 		if err := q.SelectDraftVariant(ctx, id); err != nil {
 			return err
