@@ -33,7 +33,7 @@ import { SettingsUsers } from './settings-users';
         @if (tab() === 'transfer') {
           <div class="app-content">
             @if (importProblems().length) {
-              <z-alert status="danger" title="Der Import ist nicht gültig" icon="error">
+              <z-alert role="alert" status="danger" title="Der Import ist nicht gültig" icon="error">
                 Nichts wurde übernommen. Korrigiere die Datei und importiere sie erneut.
                 <ul class="app-list">
                   @for (p of importProblems(); track $index) {

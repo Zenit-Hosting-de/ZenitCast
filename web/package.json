@@ -7,7 +7,9 @@
     "build": "ng build && node scripts/keep-dist.mjs",
     "watch": "ng build --watch --configuration development",
     "test": "ng test --watch=false",
-    "lint": "eslint \"src/**/*.ts\" && stylelint \"src/**/*.css\""
+    "lint": "eslint \"src/**/*.ts\" && stylelint \"src/**/*.css\"",
+    "e2e:build": "ng build --output-path=dist/e2e",
+    "e2e": "npm run e2e:build && playwright test"
   },
   "private": true,
   "packageManager": "npm@10.9.9",
@@ -27,9 +29,11 @@
     "@angular/build": "^22.3.0",
     "@angular/cli": "^22.3.0",
     "@angular/compiler-cli": "^22.3.0",
+    "@axe-core/playwright": "^4.14.1",
     "@fontsource/inter": "^5.3.0",
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@fontsource/space-grotesk": "^5.3.0",
+    "@playwright/test": "1.63.0",
     "angular-eslint": "^22.8.0",
     "eslint": "^9.39.5",
     "jsdom": "^31.0.0",

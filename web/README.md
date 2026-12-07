@@ -9,7 +9,14 @@ npm start        # dev server on :4200, proxies /api (incl. WebSocket) to localh
 npm run build    # production build into ../internal/web/dist (embedded by the Go server)
 npm test         # Vitest unit tests
 npm run lint     # ESLint (incl. inline templates) and Stylelint (tokens only)
+npm run e2e      # Playwright + axe end-to-end tests against the production build
 ```
+
+End-to-end tests (`e2e/`): `npm run e2e` builds into `dist/e2e` (not the embedded dist), serves it with
+`e2e/server.mjs` and mocks the REST API per test with Playwright routes (`e2e/mock-api.ts`). Every
+checked page runs axe (fails on serious/critical violations) and must not scroll sideways; all tests run
+at 1440px and 375px width. `E2E_AXE_ALL=1` also prints minor findings, `E2E_CHROMIUM=/path/to/chrome`
+uses another Chromium binary.
 
 Layout:
 

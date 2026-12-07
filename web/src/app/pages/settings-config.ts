@@ -70,13 +70,13 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
         </z-field>
 
         @if (conflict()) {
-          <z-alert status="warning" title="Das Dokument wurde inzwischen geändert" icon="warning">
+          <z-alert role="alert" status="warning" title="Das Dokument wurde inzwischen geändert" icon="warning">
             Jemand hat eine neuere Version gespeichert. Lade sie und übernimm deine Änderungen erneut.
             <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reloadCurrent()">Neu laden</button>
           </z-alert>
         }
         @if (problems().length) {
-          <z-alert status="danger" title="Das Dokument ist nicht gültig" icon="error">
+          <z-alert role="alert" status="danger" title="Das Dokument ist nicht gültig" icon="error">
             Korrigiere diese Stellen und speichere erneut.
             <ul class="app-list">
               @for (p of problems(); track $index) {

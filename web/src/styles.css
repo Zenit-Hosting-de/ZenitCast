@@ -14,6 +14,7 @@
 /* Application layout. Only tokens from zenit-ui/styles/tokens.css, no literal values. */
 .app-main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-6);
   align-content: start;
   min-width: 0;
@@ -26,6 +27,7 @@
 
 .app-content {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-5);
   min-width: 0;
 }
@@ -134,7 +136,28 @@
 /* Every routed page lays out its own children in the same rhythm. */
 .app-main > :not(router-outlet) {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-5);
   align-content: start;
   min-width: 0;
+}
+
+/* Segmented controls with many options (review filter) scroll inside their
+   own box on narrow screens instead of widening the page. */
+z-segment.z-segment {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Visually hidden text (table headers like "Aktionen") is absolutely
+   positioned. Without a positioned scroll container it escapes the table's
+   horizontal scrolling and widens the whole page on narrow screens. */
+.z-table-wrap {
+  position: relative;
+}
+
+/* Tab groups size their column by the panel content otherwise; wide tables
+   then push the tab bar and panel beyond the viewport. */
+z-tab-group {
+  grid-template-columns: minmax(0, 1fr);
 }

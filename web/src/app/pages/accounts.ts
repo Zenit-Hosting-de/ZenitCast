@@ -43,7 +43,7 @@ import { Loading } from '../shared/loading';
   template: `
     <z-page-header title="Konten" sub="Plattform-Konten, auf denen ZenitCast veröffentlicht." />
     @if (error()) {
-      <z-alert status="danger" title="Das Konto ist nicht verbunden" icon="error">
+      <z-alert role="alert" status="danger" title="Das Konto ist nicht verbunden" icon="error">
         {{ error() }} Versuche es erneut oder prüfe die OAuth-Einstellungen der Plattform.
       </z-alert>
     } @else if (connected()) {
@@ -103,7 +103,7 @@ import { Loading } from '../shared/loading';
 
     @if (isAdmin()) {
       <z-panel title="Konto verbinden" headingLevel="2">
-        <form class="app-form" (submit)="$event.preventDefault(); connect()">
+        <form class="app-form" novalidate (submit)="$event.preventDefault(); connect()">
           <z-field label="Plattform" for="acc-platform">
             <z-select>
               <select id="acc-platform" [value]="platform()" (change)="platform.set($any($event.target).value)">

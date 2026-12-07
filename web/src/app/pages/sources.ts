@@ -45,7 +45,7 @@ interface SourceDialogData {
     <z-dialog [title]="data.source ? 'Quelle bearbeiten' : 'Quelle anlegen'">
       <div class="app-form">
         @if (error()) {
-          <z-alert status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
         }
         <z-field label="Name" for="src-name" [error]="err(f.name())">
           <input zInput id="src-name" [formField]="f.name" />

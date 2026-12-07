@@ -1,0 +1,486 @@
+import type { Page, Route } from '@playwright/test';
+
+/**
+ * In-memory mock of the REST API (docs/API.md), installed per page with
+ * Playwright route interception. Only the endpoints the e2e tests need are
+ * implemented; any other request is recorded in `unhandled` and answered 404.
+ */
+
+export const ADMIN_PASSWORD = 'sehr-geheimes-passwort';
+export const SETUP_KEY = 'zc-setup-1234';
+const CSRF = 'csrf-test-token';
+const NOW = '2026-12-07T09:00:00Z';
+const NEXT_SLOT = '2026-12-08T08:30:00Z';
+
+interface User {
+  id: string;
+  username: string;
+  displayName: string;
+  role: 'ADMIN' | 'EDITOR' | 'REVIEWER';
+  active: boolean;
+  createdAt: string;
+}
+
+interface Draft {
+  id: string;
+  postId: string;
+  platform: string;
+  variantNo: number;
+  adapter: string;
+  text: string;
+  hashtags: string[];
+  linkUrl: string;
+  status: string;
+  version: number;
+  approvedVersion?: number;
+  selected: boolean;
+  warnings: { code: string; message: string }[];
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+interface ReviewEvent {
+  id: string;
+  draftId: string;
+  actor: string;
+  action: string;
+  fromStatus: string;
+  toStatus: string;
+  comment: string;
+  draftVersion: number;
+  createdAt: string;
+}
+
+export interface MockOptions {
+  /** Start with setup still required and no user. */
+  setupRequired?: boolean;
+  /** Start logged in as the admin. */
+  loggedIn?: boolean;
+}
+
+export interface MockState {
+  setupRequired: boolean;
+  user: User | null;
+  users: User[];
+  drafts: Draft[];
+  events: ReviewEvent[];
+  schedule: { id: string; draftId: string; plannedAt: string; status: string; createdAt: string }[];
+  configs: { key: string; version: number; data: unknown; updatedBy: string; updatedAt: string }[];
+  adapters: {
+    id: string;
+    displayName: string;
+    preset: string;
+    enabled: boolean;
+    state: { adapter: string; health: string; updatedAt: string; installedVersion?: string };
+    vendor: { name: string; termsUrl: string };
+  }[];
+  /** Bodies of mutating requests, keyed by "METHOD /path". */
+  requests: { method: string; path: string; body: unknown; csrf: string | null }[];
+  unhandled: string[];
+}
+
+const IDEA = {
+  id: 'idea-1',
+  title: 'Neue Funktion: Zeitslots',
+  angle: 'Was Zeitslots für Redaktionen bringen',
+  notes: '',
+  status: 'ACCEPTED',
+  origin: 'LLM',
+  createdBy: 'system',
+  createdAt: NOW,
+};
+const POST = {
+  id: 'post-1',
+  ideaId: 'idea-1',
+  targetUrl: 'https://example.org/blog/zeitslots',
+  createdAt: NOW,
+};
+
+function admin(): User {
+  return {
+    id: 'user-admin',
+    username: 'admin',
+    displayName: 'Ada Admin',
+    role: 'ADMIN',
+    active: true,
+    createdAt: NOW,
+  };
+}
+
+function initialState(options: MockOptions): MockState {
+  const setupRequired = options.setupRequired ?? false;
+  return {
+    setupRequired,
+    user: options.loggedIn && !setupRequired ? admin() : null,
+    users: setupRequired ? [] : [admin()],
+    drafts: [
+      {
+        id: 'draft-1',
+        postId: POST.id,
+        platform: 'mastodon',
+        variantNo: 1,
+        adapter: 'claude',
+        text: 'Mit Zeitslots plant ZenitCast Posts automatisch zur besten Zeit.',
+        hashtags: ['zenitcast', 'social'],
+        linkUrl: 'https://example.org/blog/zeitslots?utm_source=mastodon',
+        status: 'IN_REVIEW',
+        version: 1,
+        selected: true,
+        warnings: [],
+        createdAt: NOW,
+        updatedAt: NOW,
+        updatedBy: 'system',
+      },
+    ],
+    events: [],
+    schedule: [],
+    configs: [
+      {
+        key: 'publishing',
+        version: 3,
+        data: { defaultTimezone: 'Europe/Berlin', maxPostsPerDay: 5 },
+        updatedBy: 'admin',
+        updatedAt: NOW,
+      },
+      { key: 'llm', version: 1, data: { adapters: [] }, updatedBy: 'admin', updatedAt: NOW },
+    ],
+    adapters: [
+      {
+        id: 'claude',
+        displayName: 'Claude Code',
+        preset: 'claude-code',
+        enabled: true,
+        state: { adapter: 'claude', health: 'NOT_INSTALLED', updatedAt: NOW },
+        vendor: { name: 'Anthropic', termsUrl: 'https://example.org/terms' },
+      },
+      {
+        id: 'codex',
+        displayName: 'Codex CLI',
+        preset: 'codex',
+        enabled: true,
+        state: { adapter: 'codex', health: 'UP', installedVersion: '1.2.3', updatedAt: NOW },
+        vendor: { name: 'OpenAI', termsUrl: 'https://example.org/terms-codex' },
+      },
+    ],
+    requests: [],
+    unhandled: [],
+  };
+}
+
+function json(route: Route, body: unknown, status = 200): Promise<void> {
+  return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+}
+
+function noContent(route: Route): Promise<void> {
+  return route.fulfill({ status: 204, body: '' });
+}
+
+function error(
+  route: Route,
+  status: number,
+  code: string,
+  message: string,
+  details?: unknown,
+): Promise<void> {
+  return json(route, { error: { code, message, ...(details ? { details } : {}) } }, status);
+}
+
+/** Installs the mock on the page and returns its live state for assertions. */
+export async function mockApi(page: Page, options: MockOptions = {}): Promise<MockState> {
+  const state = initialState(options);
+
+  await page.routeWebSocket(/\/api\/ws\/sessions\//, (ws) => {
+    ws.send(JSON.stringify({ type: 'output', text: 'Lade CLI herunter …\n' }));
+    ws.send(JSON.stringify({ type: 'output', text: 'Installiert: Version 1.0.0\n' }));
+    ws.send(JSON.stringify({ type: 'exit', code: 0 }));
+  });
+
+  await page.route(/\/api\//, async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace(/^\/api/, '');
+    const method = request.method();
+    let body: unknown = undefined;
+    if (method !== 'GET' && request.postData()) {
+      try {
+        body = request.postDataJSON();
+      } catch {
+        body = request.postData();
+      }
+    }
+    if (method !== 'GET') {
+      state.requests.push({
+        method,
+        path,
+        body,
+        csrf: (await request.headerValue('x-csrf-token')) ?? null,
+      });
+    }
+    const b = (body ?? {}) as Record<string, unknown>;
+    const key = `${method} ${path}`;
+    let m: RegExpMatchArray | null;
+
+    // Setup and auth
+    if (key === 'GET /setup/status') {
+      return json(route, { setupRequired: state.setupRequired });
+    }
+    if (key === 'POST /setup') {
+      if (!state.setupRequired) {
+        return error(route, 409, 'conflict', 'Die Einrichtung ist bereits abgeschlossen.');
+      }
+      if (b['setupKey'] !== SETUP_KEY) {
+        return error(route, 403, 'forbidden', 'Der Setup-Key ist falsch.');
+      }
+      const user: User = {
+        ...admin(),
+        username: String(b['username']),
+        displayName: String(b['displayName']),
+      };
+      state.setupRequired = false;
+      state.users = [user];
+      state.user = user;
+      return noContent(route);
+    }
+    if (key === 'POST /auth/login') {
+      const user = state.users.find((u) => u.username === b['username']);
+      if (!user || b['password'] !== ADMIN_PASSWORD) {
+        return error(route, 401, 'unauthorized', 'Benutzername oder Passwort falsch.');
+      }
+      state.user = user;
+      return json(route, { user, csrfToken: CSRF });
+    }
+    if (key === 'POST /auth/logout') {
+      state.user = null;
+      return noContent(route);
+    }
+    if (key === 'GET /auth/me') {
+      return state.user
+        ? json(route, { user: state.user, csrfToken: CSRF })
+        : error(route, 401, 'unauthorized', 'Nicht angemeldet.');
+    }
+
+    // Everything below requires a session and, for writes, the CSRF token.
+    if (!state.user) {
+      return error(route, 401, 'unauthorized', 'Nicht angemeldet.');
+    }
+    if (method !== 'GET' && (await request.headerValue('x-csrf-token')) !== CSRF) {
+      return error(route, 403, 'csrf', 'CSRF-Token fehlt.');
+    }
+
+    if (key === 'GET /dashboard') {
+      return json(route, {
+        pendingReview: state.drafts.filter((d) => d.status === 'IN_REVIEW').length,
+        scheduledNext: state.schedule.map((s) => ({
+          ...s,
+          draft: state.drafts.find((d) => d.id === s.draftId),
+        })),
+        failed: 0,
+        adapters: state.adapters,
+        recentPublications: [],
+      });
+    }
+    if (key === 'GET /platforms') {
+      return json(route, [
+        {
+          id: 'mastodon',
+          displayName: 'Mastodon',
+          capabilities: { maxLength: 500 },
+          auth: 'oauth',
+        },
+        { id: 'discord', displayName: 'Discord', capabilities: {}, auth: 'webhook' },
+      ]);
+    }
+
+    // Drafts and review
+    if (key === 'GET /drafts') {
+      const status = url.searchParams.get('status');
+      const platform = url.searchParams.get('platform');
+      return json(
+        route,
+        state.drafts
+          .filter((d) => (!status || d.status === status) && (!platform || d.platform === platform))
+          .map((d) => ({ ...d, post: POST, idea: IDEA })),
+      );
+    }
+    if ((m = path.match(/^\/drafts\/([^/]+)(?:\/(\w+))?$/))) {
+      const draft = state.drafts.find((d) => d.id === m![1]);
+      if (!draft) {
+        return error(route, 404, 'not_found', 'Entwurf nicht gefunden.');
+      }
+      const action = m[2];
+      const event = (actionName: string, to: string, comment = '') => {
+        state.events.push({
+          id: `ev-${state.events.length + 1}`,
+          draftId: draft.id,
+          actor: state.user!.username,
+          action: actionName,
+          fromStatus: draft.status,
+          toStatus: to,
+          comment,
+          draftVersion: draft.version,
+          createdAt: NOW,
+        });
+        draft.status = to;
+      };
+      if (method === 'GET' && !action) {
+        return json(route, {
+          draft,
+          post: POST,
+          idea: IDEA,
+          variants: state.drafts.filter(
+            (d) => d.postId === draft.postId && d.platform === draft.platform,
+          ),
+          events: state.events.filter((e) => e.draftId === draft.id),
+          validation: [],
+        });
+      }
+      if (method === 'PATCH' && !action) {
+        if (typeof b['text'] === 'string') draft.text = b['text'];
+        if (Array.isArray(b['hashtags'])) draft.hashtags = b['hashtags'] as string[];
+        if (typeof b['linkUrl'] === 'string') draft.linkUrl = b['linkUrl'];
+        draft.version += 1;
+        draft.updatedBy = state.user.username;
+        if (draft.status === 'APPROVED' || draft.status === 'SCHEDULED') draft.status = 'IN_REVIEW';
+        return json(route, draft);
+      }
+      if (method === 'POST' && action === 'approve') {
+        if (draft.status !== 'IN_REVIEW') {
+          return error(route, 409, 'conflict', 'Der Entwurf ist nicht in Prüfung.');
+        }
+        event('approve', 'APPROVED', typeof b['comment'] === 'string' ? b['comment'] : '');
+        draft.approvedVersion = draft.version;
+        return json(route, draft);
+      }
+      if (method === 'POST' && action === 'schedule') {
+        if (draft.status !== 'APPROVED') {
+          return error(route, 409, 'conflict', 'Nur freigegebene Entwürfe lassen sich einplanen.');
+        }
+        const plannedAt = b['useNextSlot'] ? NEXT_SLOT : String(b['plannedAt']);
+        const entry = {
+          id: `sched-${state.schedule.length + 1}`,
+          draftId: draft.id,
+          plannedAt,
+          status: 'PLANNED',
+          createdAt: NOW,
+        };
+        state.schedule.push(entry);
+        event('schedule', 'SCHEDULED');
+        return json(route, [entry]);
+      }
+    }
+    if (key === 'GET /slots/next') {
+      return json(route, { plannedAt: NEXT_SLOT });
+    }
+
+    // LLM
+    if (key === 'GET /llm/adapters') {
+      return json(route, state.adapters);
+    }
+    if (key === 'GET /llm/stats') {
+      return json(route, [
+        {
+          adapter: 'codex',
+          calls: 12,
+          success: 11,
+          errors: 1,
+          limit: 0,
+          timeouts: 0,
+          avgDurationMs: 8400,
+        },
+      ]);
+    }
+    if (key === 'GET /llm/jobs' || key === 'GET /llm/calls') {
+      return json(route, []);
+    }
+    if ((m = path.match(/^\/llm\/adapters\/([^/]+)\/install$/)) && method === 'POST') {
+      if (b['acceptTerms'] !== true) {
+        return error(route, 422, 'invalid', 'Die Nutzungsbedingungen müssen akzeptiert werden.');
+      }
+      const adapter = state.adapters.find((a) => a.id === m![1]);
+      if (adapter) {
+        adapter.state = { ...adapter.state, health: 'NOT_LOGGED_IN', installedVersion: '1.0.0' };
+      }
+      return json(route, { sessionId: 'session-install-1' });
+    }
+
+    // Configuration, users, audit
+    if (key === 'GET /config') {
+      return json(route, state.configs);
+    }
+    if ((m = path.match(/^\/config\/([^/]+)\/schema$/))) {
+      return json(route, {
+        type: 'object',
+        properties: { maxPostsPerDay: { type: 'integer', minimum: 1 } },
+      });
+    }
+    if ((m = path.match(/^\/config\/([^/]+)\/history$/))) {
+      const doc = state.configs.find((c) => c.key === m![1]);
+      return json(
+        route,
+        doc
+          ? [
+              {
+                version: doc.version,
+                changedBy: doc.updatedBy,
+                changedAt: doc.updatedAt,
+                comment: 'Startwert',
+              },
+            ]
+          : [],
+      );
+    }
+    if ((m = path.match(/^\/config\/([^/]+)$/))) {
+      const doc = state.configs.find((c) => c.key === m![1]);
+      if (!doc) {
+        return error(route, 404, 'not_found', 'Dokument nicht gefunden.');
+      }
+      if (method === 'GET') {
+        return json(route, doc);
+      }
+      if (method === 'PUT') {
+        if (b['version'] !== doc.version) {
+          return error(route, 409, 'conflict', 'Version veraltet.');
+        }
+        const data = (b['data'] ?? {}) as Record<string, unknown>;
+        const details: { path: string; message: string }[] = [];
+        if (typeof data['maxPostsPerDay'] !== 'number' || (data['maxPostsPerDay'] as number) < 1) {
+          details.push({ path: '/maxPostsPerDay', message: 'muss eine ganze Zahl ab 1 sein' });
+        }
+        if (typeof data['defaultTimezone'] !== 'string') {
+          details.push({ path: '/defaultTimezone', message: 'fehlt' });
+        }
+        if (details.length) {
+          return error(route, 422, 'invalid', 'Das Dokument ist ungültig.', details);
+        }
+        doc.data = data;
+        doc.version += 1;
+        return json(route, doc);
+      }
+    }
+    // Pages that only need a list to render (empty states).
+    if (
+      [
+        'GET /sources',
+        'GET /ideas',
+        'GET /schedule',
+        'GET /slots',
+        'GET /campaigns',
+        'GET /accounts',
+      ].includes(key)
+    ) {
+      return json(route, []);
+    }
+    if (key === 'GET /users') {
+      return json(route, state.users);
+    }
+    if (key === 'GET /audit') {
+      return json(route, []);
+    }
+
+    state.unhandled.push(key);
+    return error(route, 404, 'not_found', `Nicht im Mock: ${key}`);
+  });
+
+  return state;
+}

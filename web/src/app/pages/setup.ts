@@ -17,12 +17,13 @@ import { fieldError } from '../shared/forms';
         sub="Lege mit dem Setup-Key das erste Admin-Konto an. Danach ist die Einrichtung abgeschlossen."
       />
       @if (error()) {
-        <z-alert status="danger" title="Die Einrichtung ist nicht abgeschlossen" icon="error">
+        <z-alert role="alert" status="danger" title="Die Einrichtung ist nicht abgeschlossen" icon="error">
           {{ error() }}
         </z-alert>
       }
       <z-wizard>
         <z-wizard-step
+          headingLevel="2"
           title="Setup-Key"
           [summary]="step() > 1 ? 'Eingegeben' : ''"
           [state]="state(1)"
@@ -40,8 +41,8 @@ import { fieldError } from '../shared/forms';
             Weiter zum Admin-Konto
           </button>
         </z-wizard-step>
-        <z-wizard-step title="Admin-Konto" [state]="state(2)" (edit)="step.set(2)">
-          <form class="app-form" (submit)="$event.preventDefault(); finish()">
+        <z-wizard-step headingLevel="2" title="Admin-Konto" [state]="state(2)" (edit)="step.set(2)">
+          <form class="app-form" novalidate (submit)="$event.preventDefault(); finish()">
             <z-field label="Benutzername" for="setup-user" [error]="err(f.username())">
               <input zInput id="setup-user" autocomplete="username" [formField]="f.username" />
             </z-field>

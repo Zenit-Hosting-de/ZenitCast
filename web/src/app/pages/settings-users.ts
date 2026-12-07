@@ -38,7 +38,7 @@ const ROLES: Role[] = ['ADMIN', 'EDITOR', 'REVIEWER'];
     <z-dialog title="Benutzer anlegen">
       <div class="app-form">
         @if (error()) {
-          <z-alert status="danger" title="Nicht angelegt" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht angelegt" icon="error">{{ error() }}</z-alert>
         }
         <z-field label="Benutzername" for="user-name" [error]="err(f.username())">
           <input zInput id="user-name" autocomplete="off" [formField]="f.username" />
