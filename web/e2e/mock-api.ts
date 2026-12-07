@@ -431,6 +431,14 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         failed: 0,
         adapters: state.adapters,
         recentPublications: [],
+        newIdeas: 0,
+        // All PLANNED and DUE entries (store.DashboardCounts).
+        scheduled: state.schedule.filter((s) => s.status === 'PLANNED' || s.status === 'DUE').length,
+        failedEntries: 0,
+        publishedLastWeek: 0,
+        runningJobs: 0,
+        failedJobs: 0,
+        workerAlive: true,
       });
     }
     if (key === 'GET /platforms') {

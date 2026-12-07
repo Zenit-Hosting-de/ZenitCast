@@ -104,6 +104,12 @@ test('Freigabe: edit a draft, approve with comment, schedule into the next slot'
   await expect(page.getByRole('button', { name: 'Planung aufheben' })).toBeVisible();
   await checkPage(page, 'Entwurf eingeplant');
 
+  // The overview counts the planned post.
+  await page.goto('/');
+  await expect(
+    page.locator('z-metric', { hasText: 'Geplante Posts' }).locator('.z-metric__value'),
+  ).toHaveText('1');
+
   // Every write carried the CSRF token from /auth/me.
   expect(state.requests.every((r) => r.csrf === 'csrf-test-token')).toBe(true);
 });
