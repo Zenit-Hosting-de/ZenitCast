@@ -380,7 +380,7 @@ Das Image enthält **keine** LLM-CLIs (siehe 14). Der Betreiber installiert sie 
   beendet, jede Sitzung wird protokolliert. Login-Daten, die eine CLI selbst speichert, landen in `/data/cli-home`.
   `claude setup-token` speichert nichts, sondern gibt einen langlebigen Token aus; der wird unter „Token hinterlegen“
   eingetragen und als `CLAUDE_CODE_OAUTH_TOKEN` übergeben.
-- **Anmeldedaten importieren** (Fallback): Wenn eine CLI nur per Browser-Weiterleitung auf `localhost` anmeldet und das
+- **Zugangsdaten hochladen** (Fallback): Wenn eine CLI nur per Browser-Weiterleitung auf `localhost` anmeldet und das
   im Container nicht funktioniert, meldet man sich lokal an und lädt das Konfigurationsverzeichnis der CLI als Archiv
   hoch. Es wird nach `/data/cli-home/<cli>` entpackt.
 - **Token** (wo die CLI das kann, z. B. ein langlebiger Claude-Code-Token): Wird in der UI eingetragen, verschlüsselt

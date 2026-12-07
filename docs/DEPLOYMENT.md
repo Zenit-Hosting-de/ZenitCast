@@ -211,7 +211,7 @@ The image contains no LLM CLI. Install them in the UI under **LLM → Adapter** 
    instructions and paste the code back into the console. The session ends after 10 minutes at the latest.
    `claude setup-token` stores no login data: it prints a long-lived token that you enter via "Token hinterlegen"
    (passed to the CLI as `CLAUDE_CODE_OAUTH_TOKEN`).
-3. Alternatives: upload the CLI config directory as an archive ("Anmeldedaten importieren"), or enter a long-lived
+3. Alternatives: upload the CLI config directory as an archive ("Zugangsdaten hochladen"), or enter a long-lived
    token ("Token hinterlegen") if the CLI supports it. The app hands a stored token to the worker with every job and
    health probe (also after a worker restart); it is never written to the worker volume.
 4. The adapter state changes to `UP` once the health probe succeeds.
