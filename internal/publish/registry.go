@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"sync"
@@ -66,6 +67,17 @@ func (r *Registry) OAuth(platform string) (OAuthConnector, bool) {
 	return oc, ok
 }
 
+// AppPassword returns the connector for platform if its accounts are
+// connected with an app password.
+func (r *Registry) AppPassword(platform string) (AppPasswordConnector, bool) {
+	c, ok := r.Get(platform)
+	if !ok {
+		return nil, false
+	}
+	ac, ok := c.(AppPasswordConnector)
+	return ac, ok
+}
+
 // Platforms returns the registered platform ids, sorted.
 func (r *Registry) Platforms() []string {
 	r.mu.RLock()
@@ -99,11 +111,19 @@ type PlatformInfo struct {
 }
 
 // Info lists all registered platforms in the shape of GET /api/platforms.
-func (r *Registry) Info() []PlatformInfo {
+func (r *Registry) Info() []PlatformInfo { return r.InfoFor(context.Background(), nil) }
+
+// InfoFor is like Info, but the entry of acc's platform carries the
+// capabilities for that account (CapabilitiesFor), e.g. the character limit
+// of a Mastodon instance. A nil acc yields the static capabilities.
+func (r *Registry) InfoFor(ctx context.Context, acc *Account) []PlatformInfo {
 	cs := r.All()
 	out := make([]PlatformInfo, 0, len(cs))
 	for _, c := range cs {
 		caps := c.Capabilities()
+		if acc != nil && acc.Platform == c.Platform() {
+			caps = CapabilitiesFor(ctx, c, acc)
+		}
 		out = append(out, PlatformInfo{ID: c.Platform(), DisplayName: caps.DisplayName, Capabilities: caps, Auth: caps.Auth})
 	}
 	return out

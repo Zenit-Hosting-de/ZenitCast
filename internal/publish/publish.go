@@ -26,6 +26,10 @@ const (
 	AuthWebhook AuthKind = "webhook"
 	// AuthOAuth accounts are connected through an OAuth authorization flow.
 	AuthOAuth AuthKind = "oauth"
+	// AuthAppPassword accounts are connected with an identifier (handle)
+	// and an app password that the server verifies by logging in (see
+	// AppPasswordConnector), e.g. Bluesky.
+	AuthAppPassword AuthKind = "app-password"
 )
 
 // Capabilities describes what a platform supports. It is static per connector
@@ -239,6 +243,16 @@ type OAuthConnector interface {
 	Connector
 	BeginOAuth(ctx context.Context, settings json.RawMessage, redirectURI, state string) (OAuthBegin, error)
 	CompleteOAuth(ctx context.Context, settings, pending json.RawMessage, redirectURI, code string) (OAuthResult, error)
+}
+
+// AppPasswordConnector is implemented by connectors whose accounts are
+// connected with an identifier and an app password (AuthAppPassword).
+// Connect logs in once to verify the input and returns the credentials and
+// settings to store on the new account; the shape of the result matches
+// OAuthResult so account creation can treat both alike.
+type AppPasswordConnector interface {
+	Connector
+	Connect(ctx context.Context, settings json.RawMessage, identifier, appPassword string) (OAuthResult, error)
 }
 
 // ValidateLength reports IssueEmpty and IssueTooLong findings for the rendered
