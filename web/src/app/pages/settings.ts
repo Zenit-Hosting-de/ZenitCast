@@ -71,8 +71,8 @@ import { SettingsUsers } from './settings-users';
             </z-panel>
             <z-panel title="Import" headingLevel="2">
               <p class="app-text">
-                Überschreibt alle Dokumente, die in der Datei stehen. Jedes Dokument bekommt eine
-                neue Version in der Historie.
+                Überschreibt alle Dokumente, die in der Datei stehen. Jedes geänderte Dokument
+                bekommt eine neue Version in der Historie, unveränderte bleiben, wie sie sind.
               </p>
               <div>
                 <button zBtn="secondary" type="button" (click)="file.click()">
@@ -164,8 +164,12 @@ export class SettingsPage {
           return;
         }
         try {
-          await this.api.importConfig(data);
-          this.toast.success(`${keys.length} Dokumente importiert`);
+          const { changed } = await this.api.importConfig(data);
+          this.toast.success(
+            changed.length === 0
+              ? 'Keine Änderungen: Alle Dokumente entsprechen schon der Datei.'
+              : `${changed.length} von ${keys.length} Dokumenten geändert: ${changed.join(', ')}`,
+          );
         } catch (e) {
           if (e instanceof ApiError && e.status === 422) {
             this.importProblems.set(

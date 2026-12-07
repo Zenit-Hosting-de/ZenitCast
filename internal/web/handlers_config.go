@@ -160,12 +160,14 @@ func (s *Server) importConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before, _ := s.configChanging(settings.KeyLLM)
-	if _, err := s.opts.Settings.Import(r.Context(), exp, auth.Actor(r.Context())); err != nil {
+	changed, err := s.opts.Settings.Import(r.Context(), exp, auth.Actor(r.Context()))
+	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	s.llmChanged(before)
-	noContent(w)
+	// Documents equal to the current version are skipped; report which changed.
+	writeJSON(w, http.StatusOK, map[string]any{"changed": changed})
 }
 
 func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {

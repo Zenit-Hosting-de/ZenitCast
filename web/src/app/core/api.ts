@@ -112,7 +112,8 @@ export class Api {
   exportConfig(): Promise<ConfigExport> {
     return this.http.get('/config/export');
   }
-  importConfig(body: ConfigExport): Promise<void> {
+  /** Imports documents; `changed` lists those that got a new version. */
+  importConfig(body: ConfigExport): Promise<{ changed: string[] }> {
     return this.http.post('/config/import', body);
   }
   audit(

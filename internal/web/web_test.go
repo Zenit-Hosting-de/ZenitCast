@@ -255,6 +255,11 @@ func TestAPIErrorsAndRoles(t *testing.T) {
 	if c, raw, _ := e.req("GET", "/api/config/unknown", nil, true); c != 404 {
 		t.Fatalf("unknown key: %d %s", c, raw)
 	}
+	// Import reports only the documents that got a new version.
+	c, raw, _ = e.req("POST", "/api/config/import", map[string]any{"documents": map[string]any{"general": doc.Data}}, true)
+	if c != 200 || strings.TrimSpace(string(raw)) != `{"changed":[]}` {
+		t.Fatalf("unchanged import: %d %s", c, raw)
+	}
 
 	// Editors cannot manage users or configuration, but may create campaigns.
 	if _, err := e.auth.CreateUser(ctx, "admin", auth.UserInput{Username: "eddi", DisplayName: "Eddi", Password: "eddi-passwort-123", Role: domain.RoleEditor}); err != nil {
