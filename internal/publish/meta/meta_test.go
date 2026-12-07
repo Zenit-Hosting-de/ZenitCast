@@ -432,10 +432,16 @@ func TestFetchMetricsPage(t *testing.T) {
 		jsonReply(`{"id":"1111_2222","shares":{"count":3},"reactions":{"data":[],"summary":{"total_count":12}},"comments":{"data":[],"summary":{"total_count":4}}}`)(w, r)
 	})
 	f.on("GET /1111_2222/insights", func(w http.ResponseWriter, r *http.Request) {
-		if r.Form.Get("metric") != "post_impressions,post_impressions_unique" {
+		// Meta removed post_impressions (Nov 2025) and post_impressions_unique
+		// (2026) for all versions and answers them with an invalid-metric error.
+		if strings.Contains(r.Form.Get("metric"), "post_impressions") {
+			graphErr(400, `{"error":{"message":"(#100) The value must be a valid insights metric","type":"OAuthException","code":100}}`, nil)(w, r)
+			return
+		}
+		if r.Form.Get("metric") != "post_media_view,post_total_media_view_unique" {
 			t.Errorf("metric %q", r.Form.Get("metric"))
 		}
-		jsonReply(`{"data":[{"name":"post_impressions","period":"lifetime","values":[{"value":250}]},{"name":"post_impressions_unique","period":"lifetime","values":[{"value":180}]}]}`)(w, r)
+		jsonReply(`{"data":[{"name":"post_media_view","period":"lifetime","values":[{"value":250}]},{"name":"post_total_media_view_unique","period":"lifetime","values":[{"value":180}]}]}`)(w, r)
 	})
 	m, err := newConn(srv).FetchMetrics(context.Background(), account(Settings{}), "1111_2222")
 	if err != nil {
@@ -445,7 +451,7 @@ func TestFetchMetricsPage(t *testing.T) {
 		t.Fatalf("metrics %+v", m)
 	}
 	var raw map[string]int64
-	if err := json.Unmarshal(m.Raw, &raw); err != nil || raw["post_impressions"] != 250 || raw["reactions"] != 12 {
+	if err := json.Unmarshal(m.Raw, &raw); err != nil || raw["post_media_view"] != 250 || raw["reactions"] != 12 {
 		t.Fatalf("raw %s", m.Raw)
 	}
 }

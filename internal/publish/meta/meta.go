@@ -24,8 +24,8 @@
 // (Options.GraphVersion).
 //
 // Metrics: reactions, comments and shares of Page posts plus the Page post
-// insights in Options.PageMetrics (default post_impressions,
-// post_impressions_unique); like_count and comments_count of Instagram media
+// insights in Options.PageMetrics (default post_media_view,
+// post_total_media_view_unique); like_count and comments_count of Instagram media
 // plus the media insights in Options.InstagramMetrics (default views, reach,
 // shares). Insights need read_insights / instagram_manage_insights; when
 // they are not permitted the remaining numbers are still returned.
@@ -208,7 +208,9 @@ func New(o Options) *Connector {
 		o.DialogBaseURL = DefaultDialogBaseURL
 	}
 	if o.PageMetrics == nil {
-		o.PageMetrics = []string{"post_impressions", "post_impressions_unique"}
+		// post_impressions and post_impressions_unique were removed by Meta
+		// for all Graph versions; the views metrics replace them.
+		o.PageMetrics = []string{"post_media_view", "post_total_media_view_unique"}
 	}
 	if o.InstagramMetrics == nil {
 		o.InstagramMetrics = []string{"views", "reach", "shares"}

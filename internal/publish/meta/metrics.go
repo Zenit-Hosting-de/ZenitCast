@@ -75,10 +75,14 @@ func (c *Connector) pageMetrics(ctx context.Context, s session, id string) (*pub
 	for k, v := range ins {
 		raw[k] = v
 	}
-	if v, ok := ins["post_impressions"]; ok {
+	if v, ok := ins["post_media_view"]; ok {
+		m.Impressions = ptr(v)
+	} else if v, ok := ins["post_impressions"]; ok {
 		m.Impressions = ptr(v)
 	}
-	if v, ok := ins["post_impressions_unique"]; ok {
+	if v, ok := ins["post_total_media_view_unique"]; ok {
+		m.Reach = ptr(v)
+	} else if v, ok := ins["post_impressions_unique"]; ok {
 		m.Reach = ptr(v)
 	}
 	if v, ok := ins["post_clicks"]; ok {
