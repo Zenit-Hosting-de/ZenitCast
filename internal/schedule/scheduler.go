@@ -307,7 +307,10 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 		return err
 	}
 
-	pctx, cancel := context.WithTimeout(ctx, s.cfg.PublishTimeout)
+	// The connector call is not aborted on shutdown either: the platform has
+	// usually posted already, and a retry after an abort would post again.
+	// Run waits for it (bounded by PublishTimeout).
+	pctx, cancel := context.WithTimeout(dbctx, s.cfg.PublishTimeout)
 	pctx = publish.WithAttempt(pctx, attempt)
 	res, perr := conn.Publish(pctx, acc, publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}, key)
 	cancel()
