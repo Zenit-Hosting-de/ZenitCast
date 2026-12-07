@@ -1,0 +1,9 @@
+## Aufgabe
+Schreibe einen Social-Media-Beitrag für {{platformName}} zur Idee unter „Eingabedaten“.
+
+- Halte dich an die Markenstimme und an die Plattformregeln.
+- Der Beitrag hat genau eine Kernaussage. Der erste Satz macht klar, worum es geht.
+- Bleib konkret und ehrlich: keine Übertreibungen, keine Superlative ohne Beleg, keine Fakten, die nicht in den Eingabedaten stehen.
+- Schreib keinen Link aus. Wenn die Plattformregeln einen Link vorsehen, setze stattdessen genau einmal den Platzhalter {{link}} an die passende Stelle; er wird später durch den richtigen Link ersetzt.
+- Hashtags gehören nicht in den Text, sondern in das Feld „hashtags“.
+- Der fertige Beitrag inklusive Link und Hashtags darf höchstens {{maxLength}} Zeichen lang sein.

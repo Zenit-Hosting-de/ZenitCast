@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plattform-Entwurf",
+  "description": "Antwort der Aufgaben drafts, draft-variants und rewrite: ein Beitrag für genau eine Plattform.",
+  "type": "object",
+  "required": ["text"],
+  "properties": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40000,
+      "description": "Der Beitragstext ohne Hashtag-Block. Der Link steht nur als Platzhalter {{link}}."
+    },
+    "hashtags": {
+      "type": "array",
+      "maxItems": 30,
+      "items": { "type": "string", "minLength": 1, "maxLength": 100 },
+      "description": "Hashtags ohne oder mit führendem #; sie werden am Ende angefügt."
+    }
+  }
+}
