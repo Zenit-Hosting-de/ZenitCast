@@ -39,6 +39,25 @@ sich gespeicherte Zugangsdaten nicht mehr entschlüsseln. Läuft ZenitCast nicht
 außerdem `ZENITCAST_PUBLIC_URL` (wird für OAuth-Callbacks und Links gebraucht). `ZENITCAST_VERSION` nennt die
 Version des Images; erhöhe sie für ein Update bewusst (siehe unten).
 
+### Image-Version wählen
+
+`ZENITCAST_VERSION=v0.1.0` zeigt auf ein Release. Solange es noch keins gibt, nimm ein Image, das GitHub
+automatisch baut: Nach jedem Commit mit grüner CI legt der Workflow „Image“ es in der GitHub Container Registry ab.
+
+| Version in `.env` | Inhalt |
+|---|---|
+| `ZENITCAST_VERSION=edge` | neuester Stand von `main` |
+| `ZENITCAST_VERSION=claude-friendly-edison-ot8uu8` | neuester Stand des Arbeits-Branches (`/` wird zu `-`) |
+| `ZENITCAST_VERSION=sha-1234567` | genau ein Commit, ändert sich nie |
+
+Ist das Paket auf ghcr.io noch privat, meld dich vorher an. Dazu brauchst du ein GitHub-Token mit `read:packages`:
+
+```sh
+echo "$GHCR_TOKEN" | docker login ghcr.io -u <dein-github-name> --password-stdin
+```
+
+Kubernetes und Helm: siehe [DEPLOYMENT.md, „Images built by GitHub“](DEPLOYMENT.md#images-built-by-github).
+
 ## 3. Starten
 
 ```sh
@@ -80,5 +99,8 @@ curl -fsS http://localhost:8080/readyz          # {"status":"ok",...}
 docker compose -f compose.json logs -f app worker
 docker compose -f compose.json pull && docker compose -f compose.json --profile deps up -d
 ```
+
+Mit `edge` oder einem Branch-Tag holt `pull` jeweils den neuesten gebauten Stand. Mach vor jedem Update ein Backup:
+Ein Zurück auf eine ältere Version geht nur über das Backup.
 
 Ausführlich: [USER_GUIDE.md](USER_GUIDE.md) (Bedienung), [DEPLOYMENT.md](DEPLOYMENT.md) (Betrieb).

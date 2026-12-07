@@ -166,6 +166,68 @@ most `max(GOMAXPROCS, 2)` at a time; a login that finds no free slot within 2 se
 `429 rate_limited` and `Retry-After: 2` instead of queueing without bound, and does not count as an attempt. The
 limits are kept in memory per instance.
 
+## Images built by GitHub
+
+Besides the release images (`vX.Y.Z`, `latest`, from `release.yml`), GitHub Actions builds an image for every commit
+on `main` and on the working branches (`claude/**`) once CI has passed for that commit
+([`.github/workflows/image.yml`](../.github/workflows/image.yml)). The image is multi-arch (amd64, arm64), carries an
+SBOM and SLSA provenance, is signed with cosign (keyless) and is only tagged after signing:
+
+| Commit on | Tags |
+|---|---|
+| `main` | `edge`, `sha-<7-char commit>` |
+| another branch | branch name with `/` replaced by `-` (e.g. `claude-friendly-edison-ot8uu8`), `sha-<7-char commit>` |
+
+`edge` and branch tags move with every commit; `sha-…` tags never change. Use `sha-…` in Kubernetes and Helm, so a
+pod restart never pulls different code, and a moving tag only where you update by hand (Compose with `pull`).
+Builds of pull requests from forks are never published. The workflow can also be started by hand (Actions → Image →
+Run workflow) for any branch.
+
+Verify an image:
+
+```sh
+cosign verify ghcr.io/zenit-hosting-de/zenitcast:edge \
+  --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/image\.yml@refs/heads/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+**Private repository:** while the repository and the ghcr.io package are private, pulls need a login with a GitHub
+token that has `read:packages` (a classic personal access token, or a fine-grained token of an account with access to
+the package). Making the package public (see [Left open on purpose](#left-open-on-purpose-repository-settings-and-platform-approvals))
+removes this step.
+
+```sh
+# Docker / Compose host
+echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
+
+# Kubernetes (namespace zenitcast); then reference the secret, see below
+kubectl -n zenitcast create secret docker-registry ghcr \
+  --docker-server=ghcr.io --docker-username=<github-user> --docker-password="$GHCR_TOKEN"
+```
+
+Using a built image:
+
+- **Compose:** in `.env` set `ZENITCAST_VERSION=edge` (or a branch or `sha-…` tag), then
+  `docker compose -f compose.json pull && docker compose -f compose.json --profile deps up -d`.
+- **Kubernetes manifests:** after `kubectl apply -f deploy/k8s/`, point both Deployments at the image and the pull
+  secret (or do the same in your Kustomize overlay):
+
+  ```sh
+  TAG=sha-1234567
+  PULL='[{"op":"add","path":"/spec/template/spec/imagePullSecrets","value":[{"name":"ghcr"}]}]'
+  kubectl -n zenitcast patch deploy/app --type=json -p "$PULL"
+  kubectl -n zenitcast patch deploy/worker --type=json -p "$PULL"
+  kubectl -n zenitcast set image deploy/app app=ghcr.io/zenit-hosting-de/zenitcast:$TAG
+  kubectl -n zenitcast set image deploy/worker worker=ghcr.io/zenit-hosting-de/zenitcast:$TAG
+  kubectl -n zenitcast rollout status deploy/app deploy/worker
+  ```
+
+- **Helm:** `--set image.tag=sha-1234567 --set 'imagePullSecrets[0].name=ghcr'`. For a moving tag such as `edge`
+  also set `--set image.pullPolicy=Always`.
+
+The images use the same database migrations as releases. Moving from a branch image back to an older release is a
+rollback and needs the backup from before the update (see [Updates and rollback](#updates-and-rollback)).
+
 ## Docker Compose
 
 Files: [`deploy/compose/compose.json`](../deploy/compose/compose.json) and
