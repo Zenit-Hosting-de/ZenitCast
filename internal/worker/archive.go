@@ -123,14 +123,16 @@ func ImportArchive(dataDir, adapter, dir string, data []byte, limits ArchiveLimi
 // commandConfig lists HOME-relative paths of CLI configuration that makes
 // a CLI or shell run commands: Claude Code settings (apiKeyHelper, hooks,
 // statusLine), its plugins and MCP servers (.claude.json), Gemini/Antigravity
-// settings (MCP servers, hooks), shell startup
-// files and git configuration. A path ending in "/" covers a directory.
+// settings (MCP servers, hooks), shell startup files, git configuration and
+// the curl/wget configuration read by the preset install commands
+// ("curl ... | sh" with HOME=cli-home). A path ending in "/" covers a
+// directory.
 var commandConfig = []string{
 	".claude/settings.json", ".claude/settings.local.json", ".claude/managed-settings.json", ".claude/plugins/",
-	".claude.json", ".gemini/settings.json",
+	".claude.json", ".gemini/settings.json", ".gemini/antigravity-cli/settings.json",
 	".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
 	".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout",
-	".gitconfig", ".config/git/", ".npmrc",
+	".gitconfig", ".config/git/", ".npmrc", ".curlrc", ".config/curlrc", ".wgetrc",
 }
 
 // isCommandConfig reports whether the HOME-relative slash path rel is (or

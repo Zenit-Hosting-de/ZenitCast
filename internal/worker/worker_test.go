@@ -189,6 +189,10 @@ func TestImportArchiveDropsCommandConfig(t *testing.T) {
 			tar.Header{Name: ".gemini/settings.json", Typeflag: tar.TypeReg},
 			tar.Header{Name: ".claude.json", Typeflag: tar.TypeReg},
 			tar.Header{Name: ".bashrc", Typeflag: tar.TypeReg},
+			tar.Header{Name: ".curlrc", Typeflag: tar.TypeReg},
+			tar.Header{Name: ".wgetrc", Typeflag: tar.TypeReg},
+			tar.Header{Name: ".gemini/antigravity-cli/", Typeflag: tar.TypeDir},
+			tar.Header{Name: ".gemini/antigravity-cli/settings.json", Typeflag: tar.TypeReg},
 			tar.Header{Name: ".claude/", Typeflag: tar.TypeDir},
 			tar.Header{Name: ".claude/settings.local.json", Typeflag: tar.TypeReg},
 		)
@@ -201,7 +205,8 @@ func TestImportArchiveDropsCommandConfig(t *testing.T) {
 			}
 		}
 		for _, rel := range []string{".claude/settings.json", ".claude/plugins/p.json", ".gemini/settings.json",
-			".claude.json", ".bashrc", ".claude/settings.local.json"} {
+			".claude.json", ".bashrc", ".claude/settings.local.json",
+			".curlrc", ".wgetrc", ".gemini/antigravity-cli/settings.json"} {
 			_, err := os.Stat(filepath.Join(home, rel))
 			if exists := err == nil; exists != allow {
 				t.Errorf("allow=%v: %s exists=%v", allow, rel, exists)

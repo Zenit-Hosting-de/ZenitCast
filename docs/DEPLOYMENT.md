@@ -229,7 +229,7 @@ replaced, nothing else is removed); entries below `.local/bin` are rejected. Abs
 files are always rejected, and the size and file count are limited. Unless `ZENITCAST_ALLOW_CUSTOM_COMMANDS=true` is
 set, configuration files that make a CLI or shell run commands are dropped from the archive (e.g.
 `.claude/settings.json`, `.claude/settings.local.json`, `.claude/plugins/`, `.claude.json`, `.gemini/settings.json`,
-shell startup files and `.gitconfig`). The target directory of the `antigravity` preset is
+`.gemini/antigravity-cli/settings.json`, shell startup files, `.gitconfig`, `.curlrc` and `.wgetrc`). The target directory of the `antigravity` preset is
 still open (F7) until the CLI's config location is confirmed. Changing `credentials.dir` in an adapter override counts
 as a custom command (`ZENITCAST_ALLOW_CUSTOM_COMMANDS`).
 
