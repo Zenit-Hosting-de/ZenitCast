@@ -44,6 +44,7 @@ test('setup: a wrong key shows the server message', async ({ page, api }) => {
   await page.getByLabel('Passwort', { exact: true }).fill(ADMIN_PASSWORD);
   await page.getByLabel('Passwort wiederholen').fill(ADMIN_PASSWORD);
   await page.getByRole('button', { name: 'Einrichtung abschließen' }).click();
+  // The API answers 401 invalid_setup_key; that must not end the session flow on /login.
   await expect(page.getByText('Der Setup-Key ist falsch.')).toBeVisible();
   await expect(page).toHaveURL(/\/setup$/);
 });

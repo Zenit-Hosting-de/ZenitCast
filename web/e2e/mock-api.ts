@@ -380,10 +380,10 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     }
     if (key === 'POST /setup') {
       if (!state.setupRequired) {
-        return error(route, 409, 'conflict', 'Die Einrichtung ist bereits abgeschlossen.');
+        return error(route, 409, 'setup_completed', 'Die Einrichtung ist bereits abgeschlossen.');
       }
       if (b['setupKey'] !== SETUP_KEY) {
-        return error(route, 403, 'forbidden', 'Der Setup-Key ist falsch.');
+        return error(route, 401, 'invalid_setup_key', 'Der Setup-Key ist falsch.');
       }
       const user: User = {
         ...admin(),
@@ -398,7 +398,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     if (key === 'POST /auth/login') {
       const user = state.users.find((u) => u.username === b['username']);
       if (!user || b['password'] !== ADMIN_PASSWORD) {
-        return error(route, 401, 'unauthorized', 'Benutzername oder Passwort falsch.');
+        return error(route, 401, 'invalid_credentials', 'Benutzername oder Passwort ist falsch.');
       }
       state.user = user;
       return json(route, { user, csrfToken: CSRF });
