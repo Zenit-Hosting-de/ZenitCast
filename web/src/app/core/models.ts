@@ -460,6 +460,9 @@ export interface CampaignReport {
 
 export interface Dashboard {
   pendingReview: number;
+  /** All PLANNED and DUE schedule entries. */
+  scheduled: number;
+  /** The next few of them (preview list). */
   scheduledNext: ScheduleListItem[];
   failed: number;
   adapters: Adapter[];

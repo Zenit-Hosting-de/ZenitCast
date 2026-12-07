@@ -69,11 +69,7 @@ import { Time } from '../shared/time';
               [value]="num(d.pendingReview)"
               [sub]="d.pendingReview === 0 ? 'Alles geprüft' : 'Entwürfe warten auf Dich'"
             />
-            <z-metric
-              label="Geplante Posts"
-              [value]="num(d.scheduledNext.length)"
-              [sub]="nextSub()"
-            />
+            <z-metric label="Geplante Posts" [value]="num(d.scheduled)" [sub]="nextSub()" />
             <z-metric
               label="Fehlgeschlagen"
               [value]="num(d.failed)"

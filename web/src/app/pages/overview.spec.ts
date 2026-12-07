@@ -24,6 +24,7 @@ describe('OverviewPage', () => {
     const el = await setup(() =>
       jsonResponse({
         pendingReview: 1,
+        scheduled: 12,
         failed: 2,
         scheduledNext: [
           {
@@ -52,6 +53,10 @@ describe('OverviewPage', () => {
     const text = el.textContent ?? '';
     expect(text).toContain('1 Entwurf wartet auf Deine Freigabe.');
     expect(text).toContain('nächster in 3 Stunden');
+    const planned = [...el.querySelectorAll('z-metric')].find((m) =>
+      m.textContent?.includes('Geplante Posts'),
+    );
+    expect(planned?.textContent).toContain('12');
     expect(text).toContain('1 nicht bereit');
     expect(text).toContain('Geplant');
     expect(text).toContain('Nicht angemeldet');
@@ -66,6 +71,7 @@ describe('OverviewPage', () => {
     const el = await setup(() =>
       jsonResponse({
         pendingReview: 0,
+        scheduled: 0,
         failed: 0,
         scheduledNext: [],
         adapters: [],
