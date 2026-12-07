@@ -129,10 +129,24 @@ type ActiveRecurrence struct {
 // (the ones the rolling generator must extend) with their cursor, ordered
 // by id.
 func (s *Store) ListActiveRecurrences(ctx context.Context) ([]ActiveRecurrence, error) {
+	return s.listActiveRecurrences(ctx, "", nil)
+}
+
+// ListActiveRecurrencesFor is ListActiveRecurrences restricted to drafts of
+// the platform and, with an account, to drafts of that account or of no
+// account (the recurrences that compete for the same time slots).
+func (s *Store) ListActiveRecurrencesFor(ctx context.Context, platform string, accountID *uuid.UUID) ([]ActiveRecurrence, error) {
+	return s.listActiveRecurrences(ctx, platform, accountID)
+}
+
+func (s *Store) listActiveRecurrences(ctx context.Context, platform string, accountID *uuid.UUID) ([]ActiveRecurrence, error) {
 	rows, err := s.db.Query(ctx, `SELECT r.id, r.draft_id, r.rrule, r.timezone, r.until, r.max_count,
 			COALESCE(r.materialized_until, (SELECT max(e.planned_at) FROM schedule_entry e WHERE e.recurrence_id = r.id)),
 			d.platform, d.account_id
-		FROM recurrence r JOIN platform_draft d ON d.id = r.draft_id WHERE d.status = 'SCHEDULED' ORDER BY r.id`)
+		FROM recurrence r JOIN platform_draft d ON d.id = r.draft_id
+		WHERE d.status = 'SCHEDULED' AND ($1 = '' OR d.platform = $1)
+			AND ($2::uuid IS NULL OR d.account_id IS NULL OR d.account_id = $2)
+		ORDER BY r.id`, platform, accountID)
 	if err != nil {
 		return nil, err
 	}

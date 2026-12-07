@@ -119,8 +119,9 @@ func berlin(t *testing.T) *time.Location {
 	return loc
 }
 
-// approvedDraft creates an APPROVED draft with approved_version = version.
-func (e *env) approvedDraft() *domain.PlatformDraft {
+// approvedDraft creates an APPROVED draft with approved_version = version,
+// for the given account if one is passed.
+func (e *env) approvedDraft(account ...uuid.UUID) *domain.PlatformDraft {
 	e.t.Helper()
 	ctx := context.Background()
 	idea := &domain.Idea{Title: "Idee", Status: domain.IdeaAccepted, Origin: domain.OriginManual, CreatedBy: "alice"}
@@ -134,6 +135,9 @@ func (e *env) approvedDraft() *domain.PlatformDraft {
 	v := 1
 	d := &domain.PlatformDraft{PostID: post.ID, Platform: platform, Text: "Hallo Welt", LinkURL: "https://example.org",
 		Status: domain.DraftApproved, Version: 1, ApprovedVersion: &v}
+	if len(account) > 0 {
+		d.AccountID = &account[0]
+	}
 	if err := e.st.CreateDraft(ctx, d); err != nil {
 		e.t.Fatal(err)
 	}

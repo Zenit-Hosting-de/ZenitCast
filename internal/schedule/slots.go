@@ -152,14 +152,11 @@ func (s *Service) nextSlot(ctx context.Context, q *store.Store, platform string,
 // recurrences of the platform (and account) that are not materialised yet as
 // taken: they get their entries only Horizon ahead, but will occupy the slot.
 func (s *Service) markRecurrencesTaken(ctx context.Context, q *store.Store, taken map[int64]bool, platform string, accountID *uuid.UUID, from, to time.Time) error {
-	recs, err := q.ListActiveRecurrences(ctx)
+	recs, err := q.ListActiveRecurrencesFor(ctx, platform, accountID)
 	if err != nil {
 		return err
 	}
 	for _, r := range recs {
-		if r.Platform != platform || (accountID != nil && r.AccountID != nil && *r.AccountID != *accountID) {
-			continue
-		}
 		start := from
 		if last := r.MaterializedUntil; last != nil && !last.Before(start) {
 			start = last.Add(time.Second)
