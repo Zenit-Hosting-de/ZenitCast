@@ -15,7 +15,8 @@ import (
 )
 
 // ErrNoSlot is returned when no free time slot exists within the slot
-// horizon (or no active slot is configured for the platform).
+// horizon (or neither an active slot nor a default slot is configured for
+// the platform).
 var ErrNoSlot = errors.New("schedule: no free time slot")
 
 // ParseLocalTime parses "HH:MM" (24h) into hour and minute.
@@ -104,6 +105,9 @@ func (s *Service) nextSlot(ctx context.Context, platform string, accountID *uuid
 	slots, err := s.st.ListActiveTimeSlots(ctx, platform, accountID)
 	if err != nil {
 		return time.Time{}, nil, err
+	}
+	if len(slots) == 0 && s.cfg.DefaultSlots != nil {
+		slots = s.cfg.DefaultSlots(platform)
 	}
 	if len(slots) == 0 {
 		return time.Time{}, nil, ErrNoSlot

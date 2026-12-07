@@ -493,6 +493,44 @@ func TestRRuleKeepsWallClockAcrossDST(t *testing.T) {
 	}
 }
 
+// Without configured time slots, NextSlot falls back to the platform's
+// default slots (from the "platforms" document) in the configured timezone.
+func TestNextSlotDefaultSlots(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	s := e.service(func(c *schedule.Config) {
+		c.DefaultSlots = func(p string) []domain.TimeSlot {
+			if p != platform {
+				return nil
+			}
+			return []domain.TimeSlot{{Platform: p, Weekday: time.Tuesday, LocalTime: "18:00", Active: true}}
+		}
+	})
+	ctx := context.Background()
+	// Monday 2026-12-07 09:00 UTC -> Tuesday 18:00 Berlin = 17:00 UTC.
+	got, err := s.NextSlot(ctx, platform, nil, e.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 12, 8, 17, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("default slot %s, want %s", got, want)
+	}
+	if _, err := s.NextSlot(ctx, "none", nil, e.clock.Now()); !errors.Is(err, schedule.ErrNoSlot) {
+		t.Fatalf("no default slots: %v", err)
+	}
+	// A configured slot takes precedence over the defaults.
+	if err := e.st.CreateTimeSlot(ctx, &domain.TimeSlot{Platform: platform, Weekday: time.Wednesday, LocalTime: "08:00", Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.NextSlot(ctx, platform, nil, e.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 12, 9, 7, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("configured slot %s, want %s", got, want)
+	}
+}
+
 func TestNextSlotAndCancel(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

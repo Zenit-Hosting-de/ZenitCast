@@ -110,6 +110,9 @@ type Config struct {
 	Clock    Clock                 // (SystemClock)
 	Location func() *time.Location // configured timezone, re-read on use (UTC)
 	Logger   *slog.Logger          // (slog.Default())
+	// DefaultSlots returns the platform's default slots, used by NextSlot
+	// when no active time slot is configured for it (none). Re-read on use.
+	DefaultSlots func(platform string) []domain.TimeSlot
 
 	Tick                time.Duration // scheduler tick (15s)
 	MaintenanceInterval time.Duration // materialise, rebuild index, recover (5m)
