@@ -96,7 +96,7 @@ ZenitCast/
 │   ├── llm/                    Adapter-Interface, CLI-Adapter, Parser, Limit-Erkennung, Router, Prompt-Builder
 │   ├── jobs/                   Redis-Queue, Retry/Backoff, verzögerte Jobs
 │   ├── worker/                 Job-Ausführung, Sandbox, CLI-Installation, Login-Sitzungen, Health-Proben
-│   ├── source/                 SourcePlugin + rss/, manual/ (später changelog/, status/, offers/)
+│   ├── source/                 SourcePlugin + rss, manual, changelog, status, offers
 │   ├── pipeline/               Ideen, Entwürfe, UTM-Builder
 │   ├── review/                 Statusmaschine, Audit
 │   ├── schedule/               Zeitslots, Wiederholungen, Scheduler
@@ -384,6 +384,14 @@ type SourcePlugin interface {
 - Abruf pro Quelle im eingestellten Intervall (Redis-Lock gegen doppelte Ausführung), Deduplizierung über
   `(source_id, external_id)` bzw. einen Inhalts-Fingerabdruck.
 - MVP: `rss` (RSS/Atom, ETag/If-Modified-Since) und `manual` (Ideen-Eingabe in der UI).
+- `changelog`: Release Notes als JSON Feed/Atom/RSS oder GitHub-Releases über die offizielle REST-API
+  (`/repos/{owner}/{repo}/releases`, optionales Token nur aus der Betreiber-Konfiguration).
+- `status`: Statuspage-kompatible API (`/api/v2/incidents.json`); Einträge für neue und behobene Störungen,
+  filterbar nach Mindest-Schweregrad.
+- `offers`: JSON-Endpunkt des Betreibers, `[{id, title, description, url, validFrom, validUntil, price?}]`;
+  abgelaufene Angebote werden übersprungen, noch nicht gültige später übernommen.
+- Alle HTTP-Quellen: Timeout, Größenlimit der Antwort, User-Agent `ZenitCast/<version>`, Deduplizierung über
+  stabile externe IDs im Cursor.
 - Pro Quelle einstellbar: Ideen automatisch erzeugen (Standard an), **Auto-Freigabe (Standard aus)**,
   Standard-Kampagne, Zielplattformen.
 

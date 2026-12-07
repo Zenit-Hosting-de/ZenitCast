@@ -107,7 +107,7 @@ func NewRSS(opts RSSOptions) *RSS {
 		opts.HTTPClient = &http.Client{Timeout: DefaultRSSTimeout}
 	}
 	if opts.UserAgent == "" {
-		opts.UserAgent = "ZenitCast feed reader"
+		opts.UserAgent = DefaultUserAgent()
 	}
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = DefaultRSSMaxBytes
