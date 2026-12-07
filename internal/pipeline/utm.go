@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -28,7 +29,8 @@ type UTMBuilder struct {
 
 // Build returns rawURL with utm_source=<platform>, utm_medium=<Medium> and,
 // when campaignSlug is set, utm_campaign=<campaignSlug>. Existing query
-// parameters keep their order and encoding; existing utm_source, utm_medium
+// parameters keep their order and encoding (only characters that are not
+// allowed in a query are escaped); existing utm_source, utm_medium
 // and utm_campaign values are replaced. The fragment is kept. An empty
 // rawURL yields "".
 func (b UTMBuilder) Build(rawURL, platform, campaignSlug string) (string, error) {
@@ -61,7 +63,7 @@ func (b UTMBuilder) Build(rawURL, platform, campaignSlug string) (string, error)
 			case UTMSource, UTMMedium, UTMCampaign:
 				continue
 			}
-			parts = append(parts, p)
+			parts = append(parts, escapeQueryPart(p))
 		}
 	}
 	add := func(k, v string) {
@@ -75,6 +77,24 @@ func (b UTMBuilder) Build(rawURL, platform, campaignSlug string) (string, error)
 	u.RawQuery = strings.Join(parts, "&")
 	u.ForceQuery = false
 	return u.String(), nil
+}
+
+// escapeQueryPart percent-encodes the ASCII characters that may not appear
+// unescaped in a query (spaces, controls, quotes, <>, …), so that a target
+// URL like "?q=v server" stays one link when published. Everything else,
+// including existing escapes, is kept as is.
+func escapeQueryPart(p string) string {
+	const unsafe = " \"<>\\^`{|}"
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if c < 0x20 || c == 0x7f || strings.IndexByte(unsafe, c) >= 0 {
+			fmt.Fprintf(&b, "%%%02X", c)
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // BuildUTM is UTMBuilder{}.Build.
