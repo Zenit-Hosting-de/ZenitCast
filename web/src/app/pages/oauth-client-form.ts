@@ -15,6 +15,8 @@ import { guideRef, platformSetup } from './account-setup';
         <h3 class="app-subheading">{{ platform().displayName }}</h3>
         @if (client()?.configured) {
           <z-badge status="success" dot>Eingerichtet</z-badge>
+        } @else if (loadFailed()) {
+          <z-badge status="neutral" dot>Nicht geladen</z-badge>
         } @else {
           <z-badge status="warning" dot>Fehlt</z-badge>
         }
@@ -78,6 +80,8 @@ export class OAuthClientForm {
 
   readonly platform = input.required<PlatformInfo>();
   readonly client = input<OAuthClientInfo | null>(null);
+  /** The state of the app could not be loaded: it is unknown, not missing. */
+  readonly loadFailed = input(false);
   readonly saved = output<OAuthClientInfo>();
 
   protected readonly clientId = linkedSignal(() => this.client()?.clientId ?? '');

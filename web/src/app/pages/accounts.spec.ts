@@ -246,6 +246,28 @@ describe('AccountsPage', () => {
     expect(el.querySelector('app-oauth-client-form')).not.toBeNull();
   });
 
+  it('tells a failed OAuth app load apart from a missing app and retries it', async () => {
+    let fail = true;
+    const { el, choose, button, fixture, sent } = await render({
+      routes: {
+        'GET /api/platforms/x/oauth-client': () =>
+          fail
+            ? jsonResponse({ error: { code: 'internal', message: 'Interner Fehler.' } }, 500)
+            : jsonResponse({ clientId: 'cid', configured: true, redirectUri: 'https://z/cb' }),
+      },
+    });
+    choose('x');
+    expect(el.textContent).toContain('OAuth-App nicht geladen');
+    expect(el.textContent).not.toContain('OAuth-App fehlt');
+    expect(el.querySelector('app-oauth-client-form')?.textContent).toContain('Nicht geladen');
+    fail = false;
+    button('Erneut versuchen')!.click();
+    await settle(fixture);
+    expect(sent('GET', '/api/platforms/x/oauth-client').length).toBe(2);
+    expect(el.textContent).not.toContain('OAuth-App nicht geladen');
+    expect(el.querySelector('app-oauth-client-form')?.textContent).toContain('Eingerichtet');
+  });
+
   it('clears the settings and error when another platform is chosen', async () => {
     const { choose, submit, formError } = await render();
     choose('mastodon');
@@ -281,6 +303,22 @@ describe('AccountsPage', () => {
     await settle(fixture);
     expect(sent('DELETE', '/api/accounts/a1').length).toBe(1);
     expect(toast.success).toHaveBeenCalledWith('Konto Ankündigungen getrennt');
+  });
+
+  it('keeps an account with scheduled posts and shows why', async () => {
+    const message =
+      'Für dieses Konto sind noch Posts geplant. Nimm sie zuerst aus der Planung, dann trenne das Konto.';
+    const { button, fixture, confirm, toast } = await render({
+      routes: {
+        'DELETE /api/accounts/a1': () =>
+          jsonResponse({ error: { code: 'account_scheduled', message } }, 409),
+      },
+    });
+    button('Konto Ankündigungen trennen')!.click();
+    await settle(fixture);
+    expect(JSON.stringify(confirm.mock.calls)).toContain('Nimm sie zuerst aus der Planung.');
+    expect(toast.error).toHaveBeenCalledWith(message);
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it('shows the OAuth callback error and removes the query parameters', async () => {

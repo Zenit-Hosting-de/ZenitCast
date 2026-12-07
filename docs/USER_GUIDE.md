@@ -332,6 +332,8 @@ Für OAuth-Plattformen gilt:
 - Client-ID und Client-Secret trägst du unter **Konten → OAuth-Apps** pro Plattform ein (verschlüsselt gespeichert).
   Dort steht auch die fertige Redirect-URL zum Kopieren. Danach wählst du unter **Konto verbinden** die Plattform und
   meldest dich beim Anbieter an.
+- Lässt sich der Stand einer OAuth-App nicht laden, steht dort **Nicht geladen** statt **Fehlt**. Deine gespeicherte
+  App ist dann nicht weg. Klick auf **Erneut versuchen**.
 - Tokens werden vor Ablauf automatisch erneuert.
 
 **Konto trennen:** Solange für ein Konto Posts geplant sind oder gerade veröffentlicht werden, lässt es sich nicht

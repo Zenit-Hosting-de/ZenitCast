@@ -11,6 +11,7 @@ import {
 import { ActivatedRoute, Router } from '@angular/router';
 import {
   ZAlert,
+  ZAlertAction,
   ZBadge,
   ZButton,
   ZDialog,
@@ -35,6 +36,9 @@ import { AUTH_LABELS, SetupSetting, guideRef, platformSetup } from './account-se
 import { OAuthClientForm } from './oauth-client-form';
 
 /** Platform accounts: connect via webhook, app password or OAuth; OAuth apps; test and disconnect. */
+/** Marks an OAuth app whose state could not be loaded (not the same as "not configured"). */
+const LOAD_FAILED = 'load-failed';
+
 @Component({
   selector: 'app-accounts-page',
   imports: [
@@ -42,6 +46,7 @@ import { OAuthClientForm } from './oauth-client-form';
     Loading,
     OAuthClientForm,
     ZAlert,
+    ZAlertAction,
     ZBadge,
     ZButton,
     ZEmptyState,
@@ -165,6 +170,19 @@ import { OAuthClientForm } from './oauth-client-form';
                   Hinterlege zuerst Client-ID und Client-Secret deiner {{ p.displayName }}-App unter
                   „OAuth-Apps“.
                 </z-alert>
+              } @else if (p.auth === 'oauth' && setup().needsClient && clientUnknown()) {
+                <z-alert status="warning" title="OAuth-App nicht geladen" icon="warning">
+                  Ob eine {{ p.displayName }}-App hinterlegt ist, ließ sich nicht laden.
+                  <button
+                    zAlertAction
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    (click)="clients.reload()"
+                  >
+                    Erneut versuchen
+                  </button>
+                </z-alert>
               }
               <z-field
                 [label]="p.auth === 'webhook' ? 'Anzeigename' : 'Anzeigename (optional)'"
@@ -286,7 +304,8 @@ import { OAuthClientForm } from './oauth-client-form';
               @for (p of clientPlatforms(); track p.id) {
                 <app-oauth-client-form
                   [platform]="p"
-                  [client]="clients.value()?.[p.id] ?? null"
+                  [client]="clientInfo(p.id)"
+                  [loadFailed]="clients.value()?.[p.id] === loadFailed"
                   (saved)="clientSaved(p.id, $event)"
                 />
               }
@@ -334,17 +353,19 @@ export class AccountsPage implements OnInit {
     ),
   );
 
-  /** OAuth app per platform id; null where it could not be read. Admin only. */
+  protected readonly loadFailed = LOAD_FAILED;
+
+  /** OAuth app per platform id; LOAD_FAILED where it could not be read. Admin only. */
   protected readonly clients = resource({
     params: () => (this.isAdmin() ? this.clientPlatforms().map((p) => p.id) : undefined),
     loader: async ({ params, abortSignal }) => {
       const entries = await Promise.all(
         params.map(
           async (id) =>
-            [id, await this.api.oauthClient(id, abortSignal).catch(() => null)] as const,
+            [id, await this.api.oauthClient(id, abortSignal).catch(() => LOAD_FAILED)] as const,
         ),
       );
-      return Object.fromEntries(entries) as Record<string, OAuthClientInfo | null>;
+      return Object.fromEntries(entries) as Record<string, OAuthClientInfo | typeof LOAD_FAILED>;
     },
   });
 
@@ -362,10 +383,15 @@ export class AccountsPage implements OnInit {
     return platformSetup(p?.id ?? '', p?.auth ?? 'webhook');
   });
   protected readonly guide = computed(() => guideRef(this.setup()));
+  /** The app is known to be missing; a failed load is not "missing". */
   protected readonly clientMissing = computed(() => {
+    const c = this.selectedClient();
+    return c !== undefined && c !== LOAD_FAILED && !c.configured;
+  });
+  protected readonly clientUnknown = computed(() => this.selectedClient() === LOAD_FAILED);
+  private readonly selectedClient = computed(() => {
     const p = this.selected();
-    const all = this.clients.value();
-    return !!p && !!all && !all[p.id]?.configured;
+    return p ? this.clients.value()?.[p.id] : undefined;
   });
 
   protected readonly date = formatDateTime;
@@ -402,6 +428,11 @@ export class AccountsPage implements OnInit {
 
   protected setSetting(key: string, value: string): void {
     this.settings.update((all) => ({ ...all, [key]: value }));
+  }
+
+  protected clientInfo(platform: string): OAuthClientInfo | null {
+    const c = this.clients.value()?.[platform];
+    return c && c !== LOAD_FAILED ? c : null;
   }
 
   protected clientSaved(platform: string, info: OAuthClientInfo): void {
