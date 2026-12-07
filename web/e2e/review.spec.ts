@@ -1,4 +1,10 @@
 import { checkPage, expect, test } from './fixtures';
+import { X_TEXT } from './mock-api';
+
+const graphemes = (s: string) =>
+  [...new Intl.Segmenter('de', { granularity: 'grapheme' }).segment(s)].length;
+/** Link (23 on Mastodon) and "#zenitcast #social", each in its own paragraph. */
+const SUFFIX = 2 + 23 + 2 + '#zenitcast #social'.length;
 
 test('Freigabe: edit a draft, approve with comment, schedule into the next slot', async ({
   page,
@@ -19,22 +25,40 @@ test('Freigabe: edit a draft, approve with comment, schedule into the next slot'
   const text = page.getByLabel('Post-Text');
   const original = 'Mit Zeitslots plant ZenitCast Posts automatisch zur besten Zeit.';
   await expect(text).toHaveValue(original);
-  await expect(page.getByText(`${original.length} / 500 Zeichen`)).toBeVisible();
+  // The counter counts the finished post: text, link (23 on Mastodon) and hashtags.
+  const counter = page.getByTestId('draft-counter');
+  await expect(counter).toHaveText(`${original.length + SUFFIX} / 500`);
+  await expect(page.getByText('Links zählen pauschal 23 Zeichen.')).toBeVisible();
 
   // The counter follows the text, emojis count as one character.
   const edited = 'Zeitslots sind da 🎉 Plane deine Posts einmal, ZenitCast erledigt den Rest.';
   await text.fill(edited);
+  await expect(counter).toHaveText(`${graphemes(edited) + SUFFIX} / 500`);
+  await expect(page.locator('.app-preview')).toHaveText(
+    `${edited}\n\nhttps://example.org/blog/zeitslots?utm_source=mastodon\n\n#zenitcast #social`,
+  );
+
+  // From 90 % the counter warns.
+  await text.fill('a'.repeat(450 - SUFFIX));
+  await expect(counter).toHaveText('450 / 500');
+  await expect(page.getByText('Fast am Limit', { exact: true })).toBeVisible();
   await expect(
-    page.getByText(
-      `${[...new Intl.Segmenter('de', { granularity: 'grapheme' }).segment(edited)].length} / 500 Zeichen`,
-    ),
+    page.getByText('Fast am Limit: noch 50 Zeichen frei.', { exact: false }),
   ).toBeVisible();
-  await expect(page.locator('.app-preview')).toHaveText(edited);
 
   // Over the limit the field shows an error and how much to cut.
   await text.fill('a'.repeat(510));
-  await expect(page.getByText('510 / 500 Zeichen: kürze den Text um 10 Zeichen.')).toBeVisible();
+  await expect(counter).toHaveText(`${510 + SUFFIX} / 500`);
+  await expect(
+    page.getByText(
+      `Dein Post ist ${10 + SUFFIX} Zeichen zu lang. Kürze ihn, bevor du ihn freigibst.`,
+    ),
+  ).toBeVisible();
+  await expect(page.getByText('Zu lang', { exact: true })).toBeVisible();
   await expect(text).toHaveAttribute('aria-invalid', 'true');
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Der Post ist zu lang.' }),
+  ).toBeAttached();
   await checkPage(page, 'Entwurf mit zu langem Text');
 
   await text.fill(edited);
@@ -77,4 +101,74 @@ test('Freigabe: edit a draft, approve with comment, schedule into the next slot'
 
   // Every write carried the CSRF token from /auth/me.
   expect(state.requests.every((r) => r.csrf === 'csrf-test-token')).toBe(true);
+});
+
+test('Freigabe: compare variants side by side, select one, keep X posts within 280', async ({
+  page,
+  api,
+}, testInfo) => {
+  const state = await api({ loggedIn: true, variants: true });
+  await page.goto('/review/draft-1');
+  await expect(
+    page.getByRole('heading', { level: 2, name: 'Varianten vergleichen' }),
+  ).toBeVisible();
+
+  const first = page.locator('.app-compare z-panel').nth(0);
+  const second = page.locator('.app-compare z-panel').nth(1);
+  await expect(first.getByRole('heading', { level: 3, name: 'Variante 1' })).toBeVisible();
+  await expect(second.getByRole('heading', { level: 3, name: 'Variante 2' })).toBeVisible();
+  await expect(first.getByText('Gewählt', { exact: true })).toBeVisible();
+  await expect(first.getByText('Im Editor', { exact: true })).toBeVisible();
+  await expect(
+    second.getByText('Posts zur besten Zeit, ohne Wecker', { exact: false }),
+  ).toBeVisible();
+
+  // Two columns on wide screens, stacked on mobile.
+  const a = (await first.boundingBox())!;
+  const b = (await second.boundingBox())!;
+  if (testInfo.project.name === 'mobile') {
+    expect(b.y).toBeGreaterThanOrEqual(a.y + a.height);
+  } else {
+    expect(Math.abs(b.y - a.y)).toBeLessThan(2);
+    expect(b.x).toBeGreaterThan(a.x + a.width);
+  }
+  await checkPage(page, 'Variantenvergleich');
+
+  // Select variant 2 with the keyboard.
+  const select = second.getByRole('button', { name: 'Diese Variante wählen' });
+  await select.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('Variante 2 gewählt')).toBeVisible();
+  expect(
+    state.requests.some((r) => r.method === 'POST' && r.path === '/drafts/draft-2/select'),
+  ).toBe(true);
+  await expect(second.getByText('Gewählt', { exact: true })).toBeVisible();
+  await expect(first.getByRole('button', { name: 'Diese Variante wählen' })).toBeVisible();
+
+  // The other variant opens in the editor.
+  await second.getByRole('link', { name: 'Variante 2 bearbeiten' }).click();
+  await expect(page).toHaveURL(/\/review\/draft-2$/);
+  await expect(page.getByLabel('Post-Text')).toHaveValue(/ohne Wecker/);
+
+  // X: links count 23, the saved text is one character too long.
+  await page.getByRole('link', { name: 'X', exact: true }).click();
+  await expect(page).toHaveURL(/\/review\/draft-3$/);
+  const counter = page.getByTestId('draft-counter');
+  await expect(counter).toHaveText('281 / 280');
+  await expect(page.getByText('Prüfung für X')).toBeVisible();
+  await expect(page.getByText('Der Beitrag ist 281 Zeichen lang', { exact: false })).toBeVisible();
+  await expect(page.getByText('Freigabe gesperrt')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Freigeben' })).toBeDisabled();
+  await checkPage(page, 'X-Entwurf zu lang');
+
+  // Shortened by "Mehr: ", it fits (with a warning) and can be approved after saving.
+  await page.getByLabel('Post-Text').fill(X_TEXT.replace('Mehr: ', ''));
+  await expect(counter).toHaveText('275 / 280');
+  await expect(
+    page.getByText('Fast am Limit: noch 5 Zeichen frei.', { exact: false }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Speichern' }).click();
+  await expect(page.getByText('Entwurf gespeichert')).toBeVisible();
+  await expect(page.getByText('Prüfung für X')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Freigeben' })).toBeEnabled();
 });
