@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -32,6 +34,8 @@ const (
 	VarLogLevel            = "ZENITCAST_LOG_LEVEL"
 	VarLogFormat           = "ZENITCAST_LOG_FORMAT"
 	VarGitHubToken         = "ZENITCAST_GITHUB_TOKEN"
+	VarTrustedProxies      = "ZENITCAST_TRUSTED_PROXIES"
+	VarMetricsAddr         = "ZENITCAST_METRICS_ADDR"
 
 	// FileSuffix is appended to a variable name to read its value from a file.
 	FileSuffix = "_FILE"
@@ -86,6 +90,13 @@ type Config struct {
 	// GitHubToken (optional, app role) is sent to the GitHub REST API by
 	// the changelog source plugin (higher rate limit, private repos).
 	GitHubToken string
+	// TrustedProxies (app role) are IP addresses or CIDRs of reverse
+	// proxies whose X-Forwarded-For header is used to determine the client
+	// IP (rate limits, audit, logs). Empty: no proxy is trusted.
+	TrustedProxies []string
+	// MetricsAddr, when set, moves /metrics from ListenAddr to a separate
+	// listener on this address.
+	MetricsAddr string
 }
 
 // Source abstracts the process environment and the file system so tests
@@ -153,6 +164,7 @@ func Parse(src Source) (*Config, error) {
 		LogLevel:    strings.ToLower(get(VarLogLevel)),
 		LogFormat:   strings.ToLower(get(VarLogFormat)),
 		GitHubToken: get(VarGitHubToken),
+		MetricsAddr: get(VarMetricsAddr),
 	}
 	if c.Role == "" {
 		c.Role = RoleAll
@@ -202,6 +214,18 @@ func Parse(src Source) (*Config, error) {
 	if c.DatabaseURL != "" {
 		if u, err := url.Parse(c.DatabaseURL); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
 			errs = append(errs, fmt.Errorf("%s: must be a postgres:// or postgresql:// URL", VarDatabaseURL))
+		}
+	}
+	if s := get(VarTrustedProxies); s != "" {
+		if c.TrustedProxies, err = ParseProxies(s); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", VarTrustedProxies, err))
+		}
+	}
+	if c.MetricsAddr != "" {
+		if _, _, err := net.SplitHostPort(c.MetricsAddr); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %q is not a host:port address", VarMetricsAddr, c.MetricsAddr))
+		} else if c.MetricsAddr == c.ListenAddr {
+			errs = append(errs, fmt.Errorf("%s must differ from %s", VarMetricsAddr, VarListenAddr))
 		}
 	}
 	if strings.ContainsAny(c.GitHubToken, " \t\r\n\x00") {
@@ -295,10 +319,10 @@ func (c *Config) String() string {
 		}
 		return "<unset>"
 	}
-	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s publicURL=%q listen=%q dataDir=%q allowCustomCommands=%t log=%s/%s",
+	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s publicURL=%q listen=%q metrics=%q trustedProxies=%q dataDir=%q allowCustomCommands=%t log=%s/%s",
 		c.Role, redact(c.RedisURL != ""), c.RedisPrefix, redact(c.DatabaseURL != ""), redact(c.EncryptionKey != nil),
-		redact(c.EncryptionKeyOld != nil), redact(c.SetupKey != ""), redact(c.GitHubToken != ""), c.PublicURL, c.ListenAddr, c.DataDir,
-		c.AllowCustomCommands, c.LogLevel, c.LogFormat)
+		redact(c.EncryptionKeyOld != nil), redact(c.SetupKey != ""), redact(c.GitHubToken != ""), c.PublicURL, c.ListenAddr,
+		c.MetricsAddr, strings.Join(c.TrustedProxies, ","), c.DataDir, c.AllowCustomCommands, c.LogLevel, c.LogFormat)
 }
 
 // ParseKey decodes a base64 (standard or URL alphabet, padded or not)
@@ -314,6 +338,30 @@ func ParseKey(s string) ([]byte, error) {
 		}
 	}
 	return nil, errors.New("key is not valid base64")
+}
+
+// ParseProxies splits a comma-separated list of IP addresses and CIDRs
+// (e.g. "10.0.0.0/8, 192.168.1.1, fd00::/8") and checks every entry.
+// Empty entries are ignored.
+func ParseProxies(s string) ([]string, error) {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		var err error
+		if strings.Contains(p, "/") {
+			_, err = netip.ParsePrefix(p)
+		} else {
+			_, err = netip.ParseAddr(p)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%q is not an IP address or CIDR", p)
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 func lookupAny(src Source, name string) (string, bool) {

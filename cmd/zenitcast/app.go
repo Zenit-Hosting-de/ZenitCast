@@ -39,6 +39,12 @@ type Options struct {
 	// Ready is called once the HTTP server accepts connections, with its
 	// address.
 	Ready func(addr string)
+	// MetricsListener replaces listening on Config.MetricsAddr (only used
+	// when Config.MetricsAddr is set).
+	MetricsListener net.Listener
+	// MetricsReady is called once the metrics listener accepts
+	// connections, with its address.
+	MetricsReady func(addr string)
 
 	// Registry builds the platform connectors from the vault (default:
 	// every built-in connector, OAuth clients read from the vault).
@@ -140,11 +146,21 @@ func Run(ctx context.Context, o Options) error {
 		}
 		g.go_("worker", func() error { return ignoreCanceled(w.Run(ctx)) })
 		if handler == nil {
-			handler = web.WorkerHandler(rdb, reg)
+			workerReg := reg
+			if cfg.MetricsAddr != "" {
+				workerReg = nil
+			}
+			handler = web.WorkerHandler(rdb, workerReg)
 		}
 	}
 
-	g.go_("http", func() error { return serveHTTP(ctx, o, handler, log) })
+	if cfg.MetricsAddr != "" {
+		mh := web.MetricsHandler(reg)
+		g.go_("metrics-http", func() error {
+			return serveHTTP(ctx, o.MetricsListener, cfg.MetricsAddr, mh, o.MetricsReady, "metrics", log)
+		})
+	}
+	g.go_("http", func() error { return serveHTTP(ctx, o.Listener, cfg.ListenAddr, handler, o.Ready, "http", log) })
 	<-ctx.Done()
 	g.wait()
 	return g.firstErr()
@@ -223,11 +239,12 @@ func ignoreCanceled(err error) error {
 	return err
 }
 
-func serveHTTP(ctx context.Context, o Options, h http.Handler, log *slog.Logger) error {
-	ln := o.Listener
+// serveHTTP serves h on ln (or a new listener on addr) until ctx ends.
+func serveHTTP(ctx context.Context, ln net.Listener, addr string, h http.Handler, ready func(string), name string,
+	log *slog.Logger) error {
 	if ln == nil {
 		var err error
-		if ln, err = net.Listen("tcp", o.Config.ListenAddr); err != nil {
+		if ln, err = net.Listen("tcp", addr); err != nil {
 			return err
 		}
 	}
@@ -240,9 +257,9 @@ func serveHTTP(ctx context.Context, o Options, h http.Handler, log *slog.Logger)
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
-	log.Info("http server listening", "addr", ln.Addr().String())
-	if o.Ready != nil {
-		o.Ready(ln.Addr().String())
+	log.Info(name+" server listening", "addr", ln.Addr().String())
+	if ready != nil {
+		ready(ln.Addr().String())
 	}
 	select {
 	case err := <-errc:

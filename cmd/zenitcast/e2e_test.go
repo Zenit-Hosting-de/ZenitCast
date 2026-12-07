@@ -40,6 +40,13 @@ type instance struct {
 
 func startInstance(t *testing.T) *instance {
 	t.Helper()
+	return startInstanceWith(t, nil)
+}
+
+// startInstanceWith starts an instance; setup may change the configuration
+// and options before Run (and prepare the database at cfg.DatabaseURL).
+func startInstanceWith(t *testing.T, setup func(cfg *env.Config, o *Options)) *instance {
+	t.Helper()
 	_ = storetest.URL(t) // skips without database
 	_, dbURL := storetest.NewUnmigrated(t)
 	_, prefix := jobstest.Redis(t)
@@ -66,16 +73,18 @@ func startInstance(t *testing.T) *instance {
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
-	go func() {
-		done <- Run(ctx, Options{
-			Config: cfg, Logger: log, Listener: ln, Ready: func(addr string) { ready <- addr },
-			Registry: func(*web.Vault, *env.Config) *publish.Registry {
-				return publish.NewRegistry(discord.New(discord.Options{AllowAnyHost: true}))
-			},
-			AllowAnyWebhookHost: true, SchedulerTick: 200 * time.Millisecond, PollerTick: time.Hour,
-			WorkerProbeTick: -1, WorkerName: "e2e-worker",
-		})
-	}()
+	opts := Options{
+		Config: cfg, Logger: log, Listener: ln, Ready: func(addr string) { ready <- addr },
+		Registry: func(*web.Vault, *env.Config) *publish.Registry {
+			return publish.NewRegistry(discord.New(discord.Options{AllowAnyHost: true}))
+		},
+		AllowAnyWebhookHost: true, SchedulerTick: 200 * time.Millisecond, PollerTick: time.Hour,
+		WorkerProbeTick: -1, WorkerName: "e2e-worker",
+	}
+	if setup != nil {
+		setup(cfg, &opts)
+	}
+	go func() { done <- Run(ctx, opts) }()
 	t.Cleanup(func() {
 		cancel()
 		select {

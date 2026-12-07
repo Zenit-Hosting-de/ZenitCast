@@ -37,7 +37,13 @@ func (s *Server) routes() {
 	// Health (no /api prefix) and metrics.
 	s.mux.HandleFunc("GET /healthz", s.healthz)
 	s.mux.HandleFunc("GET /readyz", s.readyz)
-	s.mux.Handle("GET /metrics", MetricsHandler(s.opts.Metrics))
+	if s.opts.SeparateMetrics {
+		s.mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+			writeErr(w, http.StatusNotFound, "not_found", "Metriken werden auf einer eigenen Adresse angeboten.", nil)
+		})
+	} else {
+		s.mux.Handle("GET /metrics", MetricsHandler(s.opts.Metrics))
+	}
 	s.handle("GET /api/health/llm", public, s.healthLLM)
 
 	// Setup and auth.

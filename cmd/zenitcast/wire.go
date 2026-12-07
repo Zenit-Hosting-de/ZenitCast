@@ -107,7 +107,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	g.go_("settings", func() error { return ignoreCanceled(cfgSvc.Run(ctx)) })
 
 	authSvc, err := auth.New(auth.Options{Store: st, Audit: auditLog, Logger: log, SetupKey: cfg.SetupKey,
-		SecureCookies: cfg.SecureCookies()})
+		SecureCookies: cfg.SecureCookies(), TrustedProxies: cfg.TrustedProxies})
 	if err != nil {
 		return parts, err
 	}
@@ -162,7 +162,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
 		Presets: presets, Registry: registry, Vault: vault, PublicURL: cfg.PublicURL,
-		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, Logger: log,
+		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {
 		return parts, err

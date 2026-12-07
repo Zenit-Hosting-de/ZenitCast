@@ -174,3 +174,43 @@ func TestGitHubToken(t *testing.T) {
 		t.Fatalf("expected whitespace error, got %v", err)
 	}
 }
+
+func TestTrustedProxies(t *testing.T) {
+	m := appEnv()
+	c, err := LoadFrom(MapSource(m))
+	if err != nil || len(c.TrustedProxies) != 0 {
+		t.Fatalf("default must trust no proxy: %v %v", c.TrustedProxies, err)
+	}
+	m[VarTrustedProxies] = " 10.0.0.0/8, 192.168.1.1 ,,fd00::/8"
+	c, err = LoadFrom(MapSource(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.TrustedProxies, "|") != "10.0.0.0/8|192.168.1.1|fd00::/8" {
+		t.Fatalf("proxies: %q", c.TrustedProxies)
+	}
+	for _, bad := range []string{"not-an-ip", "10.0.0.0/33", "10.0.0.1, example.org"} {
+		m[VarTrustedProxies] = bad
+		if _, err := LoadFrom(MapSource(m)); err == nil || !strings.Contains(err.Error(), VarTrustedProxies) {
+			t.Errorf("%q: expected error, got %v", bad, err)
+		}
+	}
+}
+
+func TestMetricsAddr(t *testing.T) {
+	m := appEnv()
+	c, err := LoadFrom(MapSource(m))
+	if err != nil || c.MetricsAddr != "" {
+		t.Fatalf("default metrics addr: %q %v", c.MetricsAddr, err)
+	}
+	m[VarMetricsAddr] = ":9090"
+	if c, err = LoadFrom(MapSource(m)); err != nil || c.MetricsAddr != ":9090" {
+		t.Fatalf("metrics addr: %+v %v", c, err)
+	}
+	for _, bad := range []string{"9090", ":8080"} {
+		m[VarMetricsAddr] = bad
+		if _, err := LoadFrom(MapSource(m)); err == nil || !strings.Contains(err.Error(), VarMetricsAddr) {
+			t.Errorf("%q: expected error, got %v", bad, err)
+		}
+	}
+}

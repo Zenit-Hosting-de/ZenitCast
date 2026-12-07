@@ -35,7 +35,8 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 }
 
 // WorkerHandler returns the HTTP handler of a worker-only process:
-// /healthz (liveness), /readyz (Redis) and /metrics (reg).
+// /healthz (liveness), /readyz (Redis) and /metrics (reg; omitted when reg
+// is nil, e.g. because metrics are served on their own listener).
 func WorkerHandler(rdb redis.UniversalClient, reg *prometheus.Registry) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -50,11 +51,13 @@ func WorkerHandler(rdb redis.UniversalClient, reg *prometheus.Registry) http.Han
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "checks": map[string]string{"redis": "ok"}})
 	})
+	msg := "Der Worker bietet nur /healthz und /readyz an."
 	if reg != nil {
 		mux.Handle("GET /metrics", MetricsHandler(reg))
+		msg = "Der Worker bietet nur /healthz, /readyz und /metrics an."
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeErr(w, http.StatusNotFound, "not_found", "Der Worker bietet nur /healthz, /readyz und /metrics an.", nil)
+		writeErr(w, http.StatusNotFound, "not_found", msg, nil)
 	})
 	return mux
 }

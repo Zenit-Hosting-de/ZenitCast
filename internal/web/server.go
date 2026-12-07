@@ -80,6 +80,10 @@ type Options struct {
 	// Metrics is the Prometheus registry served at /metrics. nil creates a
 	// private registry with the Go and process collectors.
 	Metrics *prometheus.Registry
+	// SeparateMetrics removes /metrics from this handler (it answers 404)
+	// because the registry is served on its own listener
+	// (ZENITCAST_METRICS_ADDR, see MetricsHandler).
+	SeparateMetrics bool
 	// Frontend overrides the embedded Angular build (tests).
 	Frontend http.FileSystem
 

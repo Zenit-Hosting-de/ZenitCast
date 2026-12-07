@@ -108,8 +108,9 @@ type Options struct {
 	CookieName string
 	// SecureCookies sets the Secure attribute (true for https public URLs).
 	SecureCookies bool
-	// TrustedProxies are CIDRs (e.g. "10.0.0.0/8") whose X-Forwarded-For
-	// header is trusted to determine the client IP.
+	// TrustedProxies are CIDRs (e.g. "10.0.0.0/8") or single addresses
+	// whose X-Forwarded-For header is trusted to determine the client IP
+	// (ZENITCAST_TRUSTED_PROXIES). Empty: the direct peer is the client.
 	TrustedProxies []string
 	LoginLimit     RateLimit
 	SetupLimit     RateLimit
