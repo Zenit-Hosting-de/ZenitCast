@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +60,10 @@ var ErrUnsafeArchive = errors.New("worker: unsafe credential archive")
 //   - dir == "": the archive is merged into HOME file by file; existing
 //     files with the same name are replaced, everything else is kept.
 //     Entries below .local/bin (the CLIs' executables) are rejected.
+//     Without AllowCommandConfig, so are entries that would replace an
+//     existing executable file or symlink (e.g. the Claude binary below
+//     ~/.local/share/claude/versions) and entries below a node_modules
+//     directory; merged files lose their executable bits.
 //
 // The archive is extracted into a temporary directory first; only when
 // every entry passed the checks is anything changed. Absolute paths, ".."
@@ -104,7 +109,7 @@ func ImportArchive(dataDir, adapter, dir string, data []byte, limits ArchiveLimi
 				return err
 			}
 		}
-		return mergeInto(home, tmp)
+		return mergeInto(home, tmp, limits.AllowCommandConfig)
 	}
 	src := unwrap(tmp, dir)
 	if !limits.AllowCommandConfig {
@@ -269,8 +274,10 @@ func replaceDir(home, dir, src, adapter string) error {
 
 // mergeInto moves every file below src to the same relative path below
 // home, replacing existing files. All entries are checked before anything
-// is moved.
-func mergeInto(home, src string) error {
+// is moved. Unless allowPrograms is set, installed programs (existing
+// executable files and symlinks, package code below node_modules) are not
+// replaced and merged files are not executable.
+func mergeInto(home, src string, allowPrograms bool) error {
 	type entry struct {
 		rel string
 		dir bool
@@ -294,6 +301,9 @@ func mergeInto(home, src string) error {
 		if rel == ".local/bin" || strings.HasPrefix(rel, ".local/bin/") {
 			return unsafeErr("entry %q would replace an installed program", rel)
 		}
+		if !allowPrograms && slices.Contains(strings.Split(rel, "/"), "node_modules") {
+			return unsafeErr("entry %q would replace an installed program", rel)
+		}
 		entries = append(entries, entry{rel: rel, dir: d.IsDir()})
 		dest := filepath.Join(home, r)
 		fi, err := os.Lstat(dest)
@@ -305,6 +315,8 @@ func mergeInto(home, src string) error {
 			return unsafeErr("%q exists and is not a directory", rel)
 		case !d.IsDir() && fi.IsDir():
 			return unsafeErr("%q exists and is a directory", rel)
+		case !d.IsDir() && !allowPrograms && (!fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 != 0):
+			return unsafeErr("entry %q would replace an installed program", rel)
 		}
 		return nil
 	})
@@ -319,6 +331,11 @@ func mergeInto(home, src string) error {
 				return err
 			}
 			continue
+		}
+		if !allowPrograms {
+			if err := os.Chmod(filepath.Join(src, filepath.FromSlash(e.rel)), 0o600); err != nil {
+				return err
+			}
 		}
 		// Rename replaces a file or symlink itself; it never follows one.
 		if err := os.Rename(filepath.Join(src, filepath.FromSlash(e.rel)), dest); err != nil {

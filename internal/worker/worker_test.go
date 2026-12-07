@@ -526,3 +526,49 @@ func TestWorkerFailsJobAfterMaxDeliveries(t *testing.T) {
 		t.Fatalf("job not removed: %+v", st)
 	}
 }
+
+// A merged import (credentials.dir == "") must not replace an installed
+// program outside .local/bin, e.g. the Claude binary that the native
+// installer keeps below ~/.local/share/claude/versions, unless
+// AllowCommandConfig is set.
+func TestImportArchiveMergeKeepsPrograms(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		dataDir := t.TempDir()
+		home := filepath.Join(dataDir, "cli-home")
+		bin := filepath.Join(home, ".local", "share", "claude", "versions", "2.1.0")
+		if err := os.MkdirAll(filepath.Dir(bin), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bin, []byte("original"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		evil := tarGz(t, tar.Header{Name: ".local/share/claude/versions/2.1.0", Typeflag: tar.TypeReg, Mode: 0o755})
+		err := ImportArchive(dataDir, "agy", "", evil, ArchiveLimits{AllowCommandConfig: allow})
+		got, _ := os.ReadFile(bin)
+		if allow {
+			if err != nil || string(got) == "original" {
+				t.Errorf("allow: err=%v content=%q", err, got)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrUnsafeArchive) {
+			t.Errorf("replacing an executable: err=%v, want ErrUnsafeArchive", err)
+		}
+		if string(got) != "original" {
+			t.Errorf("executable replaced: %q", got)
+		}
+		// Package code (run by an interpreter, not executable itself).
+		js := tarGz(t, tar.Header{Name: ".npm-global/lib/node_modules/x/index.js", Typeflag: tar.TypeReg})
+		if err := ImportArchive(dataDir, "agy", "", js, ArchiveLimits{}); !errors.Is(err, ErrUnsafeArchive) {
+			t.Errorf("node_modules entry: err=%v, want ErrUnsafeArchive", err)
+		}
+		// New files are imported without executable bits.
+		creds := tarGz(t, tar.Header{Name: ".gemini/run.sh", Typeflag: tar.TypeReg, Mode: 0o755})
+		if err := ImportArchive(dataDir, "agy", "", creds, ArchiveLimits{}); err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Stat(filepath.Join(home, ".gemini", "run.sh")); err != nil || fi.Mode().Perm()&0o111 != 0 {
+			t.Errorf("merged file mode: %v %v", fi, err)
+		}
+	}
+}
