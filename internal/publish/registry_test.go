@@ -10,8 +10,15 @@ import (
 
 func TestRegistry(t *testing.T) {
 	r := connectors.NewRegistry(connectors.Options{})
-	if got := r.Platforms(); len(got) != 2 || got[0] != "discord" || got[1] != "mastodon" {
+	want := []string{"bluesky", "discord", "linkedin", "mastodon", "meta", "reddit", "x"}
+	got := r.Platforms()
+	if len(got) != len(want) {
 		t.Fatalf("platforms = %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("platforms = %v", got)
+		}
 	}
 	if _, ok := r.OAuth("mastodon"); !ok {
 		t.Fatal("mastodon must support oauth")
@@ -22,11 +29,14 @@ func TestRegistry(t *testing.T) {
 	if err := r.Register(publishtest.New("discord")); err == nil {
 		t.Fatal("duplicate registration must fail")
 	}
-	if _, err := r.MustGet("x"); err == nil || publish.IsTransient(err) {
+	if _, err := r.MustGet("nope"); err == nil || publish.IsTransient(err) {
 		t.Fatalf("unknown platform: %v", err)
 	}
-	info := r.Info()
-	if info[0].Auth != publish.AuthWebhook || info[1].Capabilities.MaxLength != 500 || info[1].DisplayName != "Mastodon" {
+	info := map[string]publish.PlatformInfo{}
+	for _, i := range r.Info() {
+		info[i.ID] = i
+	}
+	if info["discord"].Auth != publish.AuthWebhook || info["mastodon"].Capabilities.MaxLength != 500 || info["mastodon"].DisplayName != "Mastodon" {
 		t.Fatalf("info = %+v", info)
 	}
 }
