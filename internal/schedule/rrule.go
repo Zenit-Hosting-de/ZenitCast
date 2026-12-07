@@ -61,8 +61,12 @@ func BuildRecurrence(rule string, start time.Time, loc *time.Location, until *ti
 	return rec, nil
 }
 
-// ParseRecurrence turns a stored recurrence into an rrule with its Until and
-// MaxCount applied. Occurrences are returned in the recurrence's timezone.
+// ParseRecurrence turns a stored recurrence into an rrule with its Until
+// applied. Occurrences are returned in the recurrence's timezone. MaxCount is
+// not applied here: rrule-go counts the wall-clock occurrences, and a
+// nonexistent local time (spring DST gap) is normalised onto a real one that
+// may also occur on its own. Occurrences and nextOccurrence therefore count
+// distinct instants themselves.
 func ParseRecurrence(rec domain.Recurrence) (*rrule.RRule, error) {
 	loc := time.UTC
 	if rec.Timezone != "" {
@@ -80,9 +84,7 @@ func ParseRecurrence(rec domain.Recurrence) (*rrule.RRule, error) {
 		return nil, fmt.Errorf("%w: missing DTSTART", ErrInvalidRule)
 	}
 	opt.Dtstart = opt.Dtstart.In(loc)
-	if rec.MaxCount != nil {
-		opt.Count = *rec.MaxCount
-	}
+	opt.Count = 0
 	if rec.Until != nil {
 		opt.Until = rec.Until.In(loc)
 	}
@@ -93,25 +95,68 @@ func ParseRecurrence(rec domain.Recurrence) (*rrule.RRule, error) {
 	return r, nil
 }
 
-// Occurrences returns the occurrences of rec in [from, to] (both inclusive).
-func Occurrences(rec domain.Recurrence, from, to time.Time) ([]time.Time, error) {
+// walk calls fn for each distinct occurrence instant of rec in generation
+// order, honouring MaxCount on distinct instants, until fn returns false.
+func walk(rec domain.Recurrence, fn func(t time.Time) bool) error {
 	r, err := ParseRecurrence(rec)
+	if err != nil {
+		return err
+	}
+	next := r.Iterator()
+	seen := map[int64]bool{}
+	n := 0
+	for {
+		t, ok := next()
+		if !ok {
+			return nil
+		}
+		k := t.Unix()
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		n++
+		if rec.MaxCount != nil && n > *rec.MaxCount {
+			return nil
+		}
+		if !fn(t) {
+			return nil
+		}
+	}
+}
+
+// Occurrences returns the distinct occurrences of rec in [from, to] (both
+// inclusive), in UTC.
+func Occurrences(rec domain.Recurrence, from, to time.Time) ([]time.Time, error) {
+	var out []time.Time
+	err := walk(rec, func(t time.Time) bool {
+		if t.After(to) {
+			return false
+		}
+		if !t.Before(from) {
+			out = append(out, t.UTC())
+		}
+		return true
+	})
 	if err != nil {
 		return nil, err
 	}
-	out := r.Between(from, to, true)
-	for i := range out {
-		out[i] = out[i].UTC()
-	}
+	sortTimes(out)
 	return out, nil
 }
 
 // nextOccurrence returns the first occurrence strictly after t, or false.
 func nextOccurrence(rec domain.Recurrence, t time.Time) (time.Time, bool, error) {
-	r, err := ParseRecurrence(rec)
+	var n time.Time
+	err := walk(rec, func(x time.Time) bool {
+		if x.After(t) {
+			n = x
+			return false
+		}
+		return true
+	})
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	n := r.After(t, false)
 	return n, !n.IsZero(), nil
 }
