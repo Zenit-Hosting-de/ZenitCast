@@ -67,7 +67,19 @@ func Open(ctx context.Context, url string) (*Store, error) {
 }
 
 // OpenConfig is like Open but takes a prepared pool configuration.
+//
+// Unless the configuration sets plan_cache_mode itself, connections use
+// force_custom_plan: pgx caches prepared statements per connection, and the
+// generic plan PostgreSQL may switch to after five runs cannot use indexes
+// behind the optional filters ("$1 IS NULL OR col = $1") of the list
+// queries.
 func OpenConfig(ctx context.Context, cfg *pgxpool.Config) (*Store, error) {
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	if _, ok := cfg.ConnConfig.RuntimeParams["plan_cache_mode"]; !ok {
+		cfg.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_custom_plan"
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("store: connect: %w", err)
