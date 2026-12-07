@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -93,7 +94,8 @@ func startInstanceWith(t *testing.T, setup func(cfg *env.Config, o *Options)) *i
 				t.Errorf("Run returned error: %v", err)
 			}
 		case <-time.After(30 * time.Second):
-			t.Error("Run did not stop within 30s")
+			buf := make([]byte, 1<<20)
+			t.Errorf("Run did not stop within 30s; goroutines:\n%s", buf[:runtime.Stack(buf, true)])
 		}
 	})
 	select {
