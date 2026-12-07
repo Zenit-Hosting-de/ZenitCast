@@ -527,6 +527,14 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     if (key === 'GET /sources/types') {
       return json(route, SOURCE_TYPES);
     }
+    if ((m = path.match(/^\/sources\/([^/]+)\/poll$/)) && method === 'POST') {
+      return json(route, { newItems: 3 });
+    }
+    if ((m = path.match(/^\/sources\/([^/]+)$/)) && method === 'DELETE') {
+      const id = m[1];
+      state.sources = state.sources.filter((x) => x.id !== id);
+      return noContent(route);
+    }
     if (key === 'POST /sources' || ((m = path.match(/^\/sources\/([^/]+)$/)) && method === 'PATCH')) {
       const config = (b['config'] ?? {}) as Record<string, unknown>;
       const type = method === 'POST' ? String(b['type']) : state.sources.find((x) => x.id === m![1])?.type;

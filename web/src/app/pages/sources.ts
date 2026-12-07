@@ -1,4 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
+import { CdkMenuTrigger } from '@angular/cdk/menu';
 import { Component, computed, inject, linkedSignal, resource, signal } from '@angular/core';
 import { FormField, form, required, submit, validate } from '@angular/forms/signals';
 import {
@@ -12,6 +13,7 @@ import {
   ZEmptyAction,
   ZEmptyState,
   ZField,
+  ZIcon,
   ZInput,
   ZPageHeader,
   ZPanel,
@@ -21,6 +23,8 @@ import {
   ZTableContainer,
   ZToast,
   ZToggle,
+  ZTooltip,
+  Z_MENU,
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
@@ -295,17 +299,21 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
 @Component({
   selector: 'app-sources-page',
   imports: [
+    CdkMenuTrigger,
     LoadError,
     Loading,
     ZBadge,
     ZButton,
     ZEmptyAction,
     ZEmptyState,
+    ZIcon,
     ZPageHeader,
     ZPanel,
     ZPanelActions,
     ZTable,
     ZTableContainer,
+    ZTooltip,
+    Z_MENU,
   ],
   template: `
     <z-page-header title="Quellen" sub="Feeds, Releases, Statusseiten und Angebote, aus denen Ideen entstehen.">
@@ -358,15 +366,39 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                     <td class="z-mono">{{ date(s.lastPolledAt) }}</td>
                     <td>{{ platforms(s.targetPlatforms) }}</td>
                     <td>
-                      <div class="app-actions">
+                      <div class="app-actions app-actions--nowrap">
                         @if (session.hasRole('EDITOR')) {
-                          <button zBtn="secondary" size="sm" type="button" [loading]="polling() === s.id" (click)="poll(s)">
-                            Jetzt abrufen
+                          <button
+                            zBtn="ghost"
+                            iconOnly
+                            size="sm"
+                            type="button"
+                            [attr.aria-label]="'Quelle ' + s.name + ' jetzt abrufen'"
+                            zTooltip="Jetzt abrufen"
+                            [loading]="polling() === s.id"
+                            (click)="poll(s)"
+                          >
+                            <z-icon name="refresh" />
                           </button>
                         }
                         @if (session.isAdmin()) {
-                          <button zBtn="ghost" size="sm" type="button" (click)="edit(s)">Bearbeiten</button>
-                          <button zBtn="ghost" size="sm" type="button" (click)="remove(s)">Löschen</button>
+                          <button
+                            zBtn="ghost"
+                            iconOnly
+                            size="sm"
+                            type="button"
+                            [attr.aria-label]="'Weitere Aktionen für ' + s.name"
+                            [cdkMenuTriggerFor]="more"
+                          >
+                            <z-icon name="more_vert" />
+                          </button>
+                          <ng-template #more>
+                            <z-menu>
+                              <button zMenuItem icon="edit" (triggered)="edit(s)">Quelle bearbeiten</button>
+                              <z-menu-separator />
+                              <button zMenuItem icon="delete" danger (triggered)="remove(s)">Quelle löschen</button>
+                            </z-menu>
+                          </ng-template>
                         }
                       </div>
                     </td>
