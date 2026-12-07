@@ -156,3 +156,36 @@ func TestPollDue(t *testing.T) {
 		t.Fatalf("second PollDue = %d, %v, requests %d -> %d", n, err, before, fs.requests.Load())
 	}
 }
+
+// The content fingerprint deduplicates across sources only: within a source
+// the external id decides, and a title without URL is too weak a match.
+func TestPollerFingerprintDedupScope(t *testing.T) {
+	p, st, _ := newPoller(t)
+	ctx := context.Background()
+	js := newJSONServer(t, `[{"id":"q1","title":"Gratis-Monat","url":"https://example.com/angebote"},
+	  {"id":"n1","title":"Ohne Link"}]`)
+	src := &domain.Source{Type: TypeOffers, Name: "Angebote", Enabled: true, PollInterval: time.Hour,
+		Config: []byte(`{"url":"` + js.srv.URL + `","initialItems":10}`)}
+	if err := st.CreateSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := p.PollNow(ctx, src.ID); err != nil || n != 2 {
+		t.Fatalf("first PollNow = %d, %v", n, err)
+	}
+	// Next quarter: the same offer again under a new id.
+	js.body.Store(`[{"id":"q2","title":"Gratis-Monat","url":"https://example.com/angebote"}]`)
+	if n, err := p.PollNow(ctx, src.ID); err != nil || n != 1 {
+		t.Fatalf("re-run offer PollNow = %d, %v", n, err)
+	}
+
+	// Another source with an unrelated item of the same title and no URL.
+	other := newJSONServer(t, `[{"id":"x","title":"Ohne Link"}]`)
+	src2 := &domain.Source{Type: TypeOffers, Name: "Andere", Enabled: true, PollInterval: time.Hour,
+		Config: []byte(`{"url":"` + other.srv.URL + `","initialItems":10}`)}
+	if err := st.CreateSource(ctx, src2); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := p.PollNow(ctx, src2.ID); err != nil || n != 1 {
+		t.Fatalf("title-only item of another source: PollNow = %d, %v", n, err)
+	}
+}

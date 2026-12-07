@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -225,18 +226,22 @@ func (p *Poller) fetch(ctx context.Context, src domain.Source) (items []ItemDraf
 }
 
 // store deduplicates by content fingerprint (across sources) and by
-// (source, external id), and inserts the item.
+// (source, external id), and inserts the item. Within a source the external
+// id alone decides; a fingerprint of a title without URL is too weak to
+// drop an item of another source.
 func (p *Poller) store(ctx context.Context, src domain.Source, it ItemDraft) (domain.SourceItem, bool, error) {
 	if it.ExternalID == "" {
 		it.ExternalID = "fp:" + Fingerprint(it.Title, it.URL, it.Content)
 	}
 	fp := Fingerprint(it.Title, it.URL, it.Content)
-	exists, err := p.st.SourceItemFingerprintExists(ctx, fp)
-	if err != nil {
-		return domain.SourceItem{}, false, err
-	}
-	if exists {
-		return domain.SourceItem{}, false, nil
+	if strings.TrimSpace(it.URL) != "" || strings.TrimSpace(it.Title) == "" {
+		exists, err := p.st.SourceItemFingerprintExists(ctx, fp, src.ID)
+		if err != nil {
+			return domain.SourceItem{}, false, err
+		}
+		if exists {
+			return domain.SourceItem{}, false, nil
+		}
 	}
 	item := domain.SourceItem{
 		SourceID:    src.ID,

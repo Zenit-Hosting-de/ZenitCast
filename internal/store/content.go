@@ -170,11 +170,14 @@ func (s *Store) ListSourceItems(ctx context.Context, sourceID uuid.UUID, limit i
 	return collect(rows, scanSourceItem)
 }
 
-// SourceItemFingerprintExists reports whether any item (of any source) has
-// the given fingerprint, for cross-source duplicate detection.
-func (s *Store) SourceItemFingerprintExists(ctx context.Context, fingerprint string) (bool, error) {
+// SourceItemFingerprintExists reports whether an item of another source than
+// exceptSource has the given fingerprint, for cross-source duplicate
+// detection.
+func (s *Store) SourceItemFingerprintExists(ctx context.Context, fingerprint string, exceptSource uuid.UUID) (bool, error) {
 	var ok bool
-	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM source_item WHERE fingerprint = $1)`, fingerprint).Scan(&ok)
+	err := s.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM source_item WHERE fingerprint = $1 AND source_id <> $2)`,
+		fingerprint, exceptSource).Scan(&ok)
 	return ok, err
 }
 
