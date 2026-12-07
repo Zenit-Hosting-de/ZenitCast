@@ -482,6 +482,35 @@ func TestListLLMCallsCursorWithSameTimestamp(t *testing.T) {
 	}
 }
 
+func TestListLLMJobsCursorWithSameTimestamp(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	// Jobs created in one transaction share now(); use a task of its own so
+	// parallel tests do not interfere.
+	at := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
+	task := "cursor-" + uuid.NewString()
+	for range 3 {
+		must(t, s.CreateLLMJob(c, &domain.LLMJob{Task: task, Request: json.RawMessage(`{"x":1}`), CreatedAt: at}))
+	}
+	first, err := s.ListLLMJobs(c, store.LLMJobFilter{Task: task, Limit: 2})
+	must(t, err)
+	if len(first) != 2 {
+		t.Fatalf("first page %d", len(first))
+	}
+	last := first[len(first)-1]
+	rest, err := s.ListLLMJobs(c, store.LLMJobFilter{Task: task, Limit: 2, Before: &last.CreatedAt, BeforeID: &last.ID})
+	must(t, err)
+	if len(rest) != 1 {
+		t.Fatalf("second page has %d jobs, want the remaining 1", len(rest))
+	}
+	for _, x := range first {
+		if x.ID == rest[0].ID {
+			t.Fatalf("job %s listed twice", x.ID)
+		}
+	}
+}
+
 func TestLLMJobsCallsStats(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)

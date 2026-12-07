@@ -436,9 +436,14 @@ func (s *Server) llmJobs(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	beforeID, err := queryUUID(r, "beforeId")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	list, err := s.st.ListLLMJobs(r.Context(), store.LLMJobFilter{
 		Status: domain.LLMJobStatus(r.URL.Query().Get("status")), Task: r.URL.Query().Get("task"),
-		Before: before, Limit: limit,
+		Before: before, BeforeID: beforeID, Limit: limit,
 	})
 	if err != nil {
 		s.fail(w, r, err)

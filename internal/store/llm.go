@@ -50,15 +50,19 @@ type LLMJobFilter struct {
 	Status domain.LLMJobStatus
 	Task   string
 	Before *time.Time // created_at < Before (pagination)
-	Limit  int        // default 100
+	// BeforeID, with Before, continues after the job (Before, BeforeID):
+	// jobs with the same created_at and a smaller id are included.
+	BeforeID *uuid.UUID
+	Limit    int // default 100
 }
 
 // ListLLMJobs returns jobs, newest first.
 func (s *Store) ListLLMJobs(ctx context.Context, f LLMJobFilter) ([]domain.LLMJob, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+jobCols+` FROM llm_job
-		WHERE ($1 = '' OR status = $1) AND ($2 = '' OR task = $2) AND ($3::timestamptz IS NULL OR created_at < $3)
+		WHERE ($1 = '' OR status = $1) AND ($2 = '' OR task = $2)
+			AND ($3::timestamptz IS NULL OR created_at < $3 OR ($5::uuid IS NOT NULL AND created_at = $3 AND id < $5))
 		ORDER BY created_at DESC, id DESC LIMIT $4`,
-		string(f.Status), f.Task, f.Before, limitOr(f.Limit, 100))
+		string(f.Status), f.Task, f.Before, limitOr(f.Limit, 100), f.BeforeID)
 	if err != nil {
 		return nil, err
 	}
