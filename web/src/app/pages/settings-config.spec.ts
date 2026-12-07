@@ -1,0 +1,67 @@
+import { TestBed } from '@angular/core/testing';
+import { FETCH } from '../core/api-client';
+import { ConfigDocument } from '../core/models';
+import { fakeFetch, jsonResponse } from '../core/testing';
+import { SettingsConfig } from './settings-config';
+
+const NOW = '2026-12-07T09:00:00Z';
+
+function doc(key: string, version: number, data: unknown): ConfigDocument {
+  return { key, version, data, updatedBy: 'admin', updatedAt: NOW };
+}
+
+async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
+  for (let i = 0; i < 4; i++) {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+}
+
+describe('SettingsConfig', () => {
+  it('keeps the saved version after switching documents', async () => {
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('llm', 3, { a: 1 }), doc('platforms', 1, {})]),
+      'GET /api/config/llm/history': () => jsonResponse([]),
+      'GET /api/config/platforms/history': () => jsonResponse([]),
+      'GET /api/config/llm/schema': () => jsonResponse({}),
+      'GET /api/config/platforms/schema': () => jsonResponse({}),
+      'PUT /api/config/llm': (req) => {
+        const body = JSON.parse(String(req.body)) as { data: unknown; version: number };
+        return jsonResponse(doc('llm', body.version + 1, body.data));
+      },
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const edit = async (value: string) => {
+      const ta = el.querySelector('#cfg-json') as HTMLTextAreaElement;
+      ta.value = value;
+      ta.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Speichern')!
+        .click();
+      await settle(fixture);
+    };
+    const select = (key: string) => {
+      const s = el.querySelector('#cfg-key') as HTMLSelectElement;
+      s.value = key;
+      s.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+    };
+
+    await edit('{"a": 2}');
+    select('platforms');
+    await settle(fixture);
+    select('llm');
+    await settle(fixture);
+
+    expect((el.querySelector('#cfg-json') as HTMLTextAreaElement).value).toContain('"a": 2');
+    await edit('{"a": 3}');
+    const puts = fake.requests.filter((r) => r.method === 'PUT');
+    expect(puts.map((r) => (JSON.parse(String(r.body)) as { version: number }).version)).toEqual([
+      3, 4,
+    ]);
+  });
+});

@@ -217,9 +217,11 @@ export class SettingsConfig {
     loader: ({ abortSignal }) => this.api.configDocuments(abortSignal),
   });
   protected readonly key = linkedSignal(() => this.docs.value()?.[0]?.key ?? '');
+  /** Documents saved, restored or reloaded since the list was loaded, by key. */
+  private readonly latest = signal<Record<string, ConfigDocument>>({});
   /** Latest saved state of the selected document; updated after save and restore. */
-  protected readonly current = linkedSignal<ConfigDocument | undefined>(() =>
-    this.docs.value()?.find((d) => d.key === this.key()),
+  protected readonly current = computed<ConfigDocument | undefined>(
+    () => this.latest()[this.key()] ?? this.docs.value()?.find((d) => d.key === this.key()),
   );
   protected readonly history = resource({
     params: () =>
@@ -273,11 +275,15 @@ export class SettingsConfig {
     this.syntaxError.set('');
   }
 
+  private remember(doc: ConfigDocument): void {
+    this.latest.update((m) => ({ ...m, [doc.key]: doc }));
+  }
+
   protected async reloadCurrent(): Promise<void> {
     const key = this.key();
     try {
       const doc = await this.api.configDocument(key);
-      this.current.set(doc);
+      this.remember(doc);
       this.conflict.set(false);
     } catch (e) {
       this.toast.error(errorMessage(e));
@@ -301,7 +307,7 @@ export class SettingsConfig {
         doc.version,
         this.comment() || undefined,
       );
-      this.current.set(saved);
+      this.remember(saved);
       this.comment.set('');
       this.toast.success(`${doc.key} gespeichert, Version ${saved.version}`);
     } catch (e) {
@@ -331,7 +337,7 @@ export class SettingsConfig {
         }
         try {
           const restored = await this.api.restoreConfig(doc.key, entry.version);
-          this.current.set(restored);
+          this.remember(restored);
           this.toast.success(`Version ${entry.version} wiederhergestellt`);
         } catch (e) {
           this.toast.error(errorMessage(e));
