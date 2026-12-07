@@ -255,6 +255,8 @@ export class SettingsUsers {
           hint: 'Mindestens 12 Zeichen.',
           confirmLabel: 'Passwort setzen',
           inputType: 'password',
+          // The password is stored as entered, as on the other forms.
+          trim: false,
           requiredMessage: 'Gib ein Passwort ein.',
         },
       })

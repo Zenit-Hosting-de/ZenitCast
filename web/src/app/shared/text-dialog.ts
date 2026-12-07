@@ -14,6 +14,8 @@ export interface TextDialogData {
   multiline?: boolean;
   mono?: boolean;
   inputType?: string;
+  /** Whether surrounding whitespace is removed; default true. Off for passwords. */
+  trim?: boolean;
   /** Initial value of the field. */
   initial?: string;
 }
@@ -73,8 +75,8 @@ export class TextDialog {
   protected readonly error = signal('');
 
   protected confirm(): void {
-    const text = this.value().trim();
-    if (!text && this.data.requiredMessage) {
+    const text = this.data.trim === false ? this.value() : this.value().trim();
+    if (!text.trim() && this.data.requiredMessage) {
       this.error.set(this.data.requiredMessage);
       return;
     }
