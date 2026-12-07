@@ -37,11 +37,11 @@ that require an already compromised admin account or host.
 
 ## Verifying images
 
-Release images are signed with cosign (keyless) in GitHub Actions:
+Release images are signed with cosign (keyless) by the pipeline in GitHub Actions:
 
 ```sh
 cosign verify ghcr.io/zenit-hosting-de/zenitcast:vX.Y.Z \
-  --certificate-identity-regexp 'https://github.com/Zenit-Hosting-de/ZenitCast/' \
+  --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/pipeline\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 

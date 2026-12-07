@@ -83,8 +83,8 @@ npm dependencies. Prefer the standard library and keep the dependency list short
 - Third-party GitHub Actions are pinned to full commit SHAs with the version as a comment
   (`uses: owner/action@<sha> # vX.Y.Z`). Dependabot updates the SHA and the comment together; do not replace a
   pin with a tag.
-- Tool versions used in CI (staticcheck, govulncheck, actionlint, hadolint) are set in `.github/workflows/ci.yml`
-  and mirrored in the `Makefile`. The Go version of the workflows (`GO_VERSION`, latest patch of the minor
+- Tool versions used in CI (staticcheck, govulncheck, actionlint, hadolint) are set in
+  `.github/workflows/pipeline.yml` and mirrored in the `Makefile`. The Go version of the workflows (`GO_VERSION`, latest patch of the minor
   version) and the `golang` image tag in the `Dockerfile` follow the minor version in `go.mod`.
 - `npm audit` fails the build for high or critical advisories in runtime dependencies, which ship in the bundle.
   Advisories in build tooling are reported but do not fail the build.
@@ -92,7 +92,8 @@ npm dependencies. Prefer the standard library and keep the dependency list short
 ## Releases
 
 Maintainers release by moving the **Unreleased** entries of `CHANGELOG.md` to a new version section
-(`## [1.2.0] - YYYY-MM-DD`) and pushing a tag `v1.2.0` on `main`. The release workflow then:
+(`## [1.2.0] - YYYY-MM-DD`) and pushing a tag `v1.2.0` on `main`. The pipeline (`.github/workflows/pipeline.yml`) runs all checks for the
+tag and then:
 
 - builds the multi-arch image (`linux/amd64`, `linux/arm64`), pushes it to `ghcr.io/<owner>/zenitcast` with OCI
   labels, SBOM and SLSA provenance attestations, and signs the digest with cosign (keyless, GitHub OIDC);

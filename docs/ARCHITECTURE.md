@@ -656,9 +656,7 @@ GitLab ist nicht nötig. Alles läuft über GitHub Actions:
 
 | Workflow | Auslöser | Inhalt |
 |---|---|---|
-| `ci.yml` | Pull Requests (auch aus Forks), Push auf `main` | `go vet`, `staticcheck`, `go test` (mit Testcontainers), Lint und Tests des Frontends, Image-Build ohne Push, Lizenzprüfung der Abhängigkeiten, `gitleaks` |
-| `release.yml` | Tag `v*` | Multi-Arch-Image nach `ghcr.io`, SBOM, Signatur mit cosign (keyless), GitHub-Release mit Changelog |
-| `codeql.yml` | wöchentlich, PRs | Sicherheitsanalyse Go/TypeScript |
+| `pipeline.yml` | Pull Requests (auch aus Forks), Push auf `main`, `release/**`, `claude/**`, Tags `v*`, wöchentlich | Prüfungen parallel (Go mit `go vet`, `staticcheck`, `go test`; Frontend; E2E; Lint mit Lizenzprüfung, `govulncheck`, `gitleaks`; CodeQL), dann Multi-Arch-Image (bei Pushes signiert nach `ghcr.io`, SBOM, Provenance), Helm-Installationstest auf kind, signiertes Helm-Chart (OCI) und für Tags das GitHub-Release mit Changelog |
 | Dependabot | wöchentlich | Go-Module, npm, GitHub Actions, Docker-Basisimage |
 
 Das Deployment in euren Cluster ist bewusst kein Teil der öffentlichen CI: Ihr setzt nur den neuen Image-Tag

@@ -7,7 +7,7 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 IMAGE   ?= ghcr.io/zenit-hosting-de/zenitcast
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
-# Tool versions, kept in step with .github/workflows/ci.yml.
+# Tool versions, kept in step with .github/workflows/pipeline.yml.
 STATICCHECK_VERSION ?= 2026.2.2
 GOVULNCHECK_VERSION ?= v1.10.0
 ACTIONLINT_VERSION  ?= v1.7.12
