@@ -319,7 +319,8 @@ func TestSubscribeEndsAtExitContextOrExpiry(t *testing.T) {
 			t.Fatal(err)
 		}
 		cancel()
-		if evs := drain(ch, 3*time.Second); len(evs) != 0 {
+		// A blocking read already sent to Redis may run out its 5 s block.
+		if evs := drain(ch, 10*time.Second); len(evs) != 0 {
 			t.Fatalf("events %+v", evs)
 		}
 	})
