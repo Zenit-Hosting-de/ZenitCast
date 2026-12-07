@@ -191,10 +191,8 @@ func (c *Client) Retry(ctx context.Context, id uuid.UUID) (*domain.LLMJob, error
 	if err := json.Unmarshal(row.Request, &req); err != nil {
 		return nil, fmt.Errorf("jobs: stored request of %s: %w", id, err)
 	}
-	row, err = c.opts.Store.RequeueLLMJob(ctx, id)
-	if err != nil {
-		return nil, err
-	}
+	// Check the route before requeueing: a job without adapters would stay
+	// QUEUED without being published.
 	cfg := c.opts.Config()
 	route := cfg.Route(row.Task)
 	if req.Route != nil {
@@ -202,6 +200,10 @@ func (c *Client) Retry(ctx context.Context, id uuid.UUID) (*domain.LLMJob, error
 	}
 	if len(route.Adapters) == 0 {
 		return row, fmt.Errorf("%w %q", ErrNoAdapters, row.Task)
+	}
+	row, err = c.opts.Store.RequeueLLMJob(ctx, id)
+	if err != nil {
+		return nil, err
 	}
 	if err := c.publish(ctx, row, req, cfg, route, 0); err != nil {
 		return row, err
