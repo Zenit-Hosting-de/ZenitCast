@@ -261,7 +261,9 @@ Für OAuth-Plattformen gilt:
 - Du registrierst **deine eigene App** beim Anbieter. ZenitCast bringt keine App mit.
 - Als Redirect-/Callback-URL trägst du dort ein: `${ZENITCAST_PUBLIC_URL}/api/oauth/<plattform>/callback`, also z. B.
   `https://cast.example.com/api/oauth/linkedin/callback`. `ZENITCAST_PUBLIC_URL` muss von außen per HTTPS erreichbar sein.
-- Client-ID und Client-Secret trägst du in ZenitCast pro Plattform ein (verschlüsselt gespeichert).
+- Client-ID und Client-Secret trägst du unter **Konten → OAuth-Apps** pro Plattform ein (verschlüsselt gespeichert).
+  Dort steht auch die fertige Redirect-URL zum Kopieren. Danach wählst du unter **Konto verbinden** die Plattform und
+  meldest dich beim Anbieter an.
 - Tokens werden vor Ablauf automatisch erneuert.
 
 ### Stand der Plattformen
@@ -270,11 +272,11 @@ Für OAuth-Plattformen gilt:
 |---|---|---|
 | Discord | Webhook-URL | MVP |
 | Mastodon | OAuth pro Instanz | MVP |
-| Bluesky | Handle + App-Passwort | Connector vorhanden, Einbindung in die UI **(geplant)** |
-| LinkedIn | OAuth 2.0 (Organisationsseite) | Connector vorhanden, Einbindung in die UI **(geplant)** |
-| X | OAuth 2.0 mit PKCE | Connector vorhanden, Einbindung in die UI **(geplant)** |
-| Reddit | OAuth 2.0 | Connector vorhanden, Einbindung in die UI **(geplant)** |
-| Meta (Facebook-Seite / Instagram) | Facebook Login (OAuth) | Connector vorhanden, Einbindung in die UI **(geplant)** |
+| Bluesky | Handle + App-Passwort | verfügbar |
+| LinkedIn | OAuth 2.0 (Organisationsseite) | verfügbar |
+| X | OAuth 2.0 mit PKCE | verfügbar |
+| Reddit | OAuth 2.0 | verfügbar |
+| Meta (Facebook-Seite / Instagram) | Facebook Login (OAuth) | verfügbar |
 
 Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten**.
 
@@ -299,16 +301,18 @@ Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten
 - Doku: [Mastodon: OAuth-Token holen](https://docs.joinmastodon.org/client/token/),
   [Statuses API](https://docs.joinmastodon.org/methods/statuses/)
 
-### Bluesky **(UI geplant)**
+### Bluesky
 
 - **Was du brauchst:** ein **App-Passwort**, nicht dein Hauptpasswort. In Bluesky: Einstellungen → Datenschutz und
   Sicherheit → App-Passwörter → neues App-Passwort anlegen.
-- **Anmeldung:** Handle (z. B. `name.bsky.social`) + App-Passwort. Anmeldung per OAuth ist **(geplant)**.
+- **In ZenitCast:** Konto verbinden, Plattform Bluesky, Handle (z. B. `name.bsky.social`) und App-Passwort eintragen.
+  Den Server gibst du nur bei einem eigenen PDS an. Der Anzeigename wird sonst aus dem Konto übernommen. Anmeldung per
+  OAuth ist **(geplant)**.
 - **Metriken:** Likes, Reposts, Antworten.
 - Doku: [Bluesky API: Get Started](https://docs.bsky.app/docs/get-started),
   [Posts erstellen](https://docs.bsky.app/docs/advanced-guides/posts)
 
-### LinkedIn **(UI geplant)**
+### LinkedIn
 
 - **Was du brauchst:** eine App im [LinkedIn Developer Portal](https://www.linkedin.com/developers/apps), verknüpft mit
   deiner Unternehmensseite, mit Zugriff auf die **Community Management API**. Diesen Zugriff musst du bei LinkedIn
@@ -319,7 +323,7 @@ Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten
 - Doku: [Posts API](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api),
   [Community Management API](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/community-management-overview)
 
-### X **(UI geplant)**
+### X
 
 - **Was du brauchst:** ein Projekt mit App im [X Developer Portal](https://developer.x.com/), OAuth 2.0 aktiviert,
   App-Typ „Web App“ (vertraulicher Client), Berechtigung **Read and write**. Scopes:
@@ -331,7 +335,7 @@ Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten
 - Doku: [X API v2](https://docs.x.com/x-api/introduction),
   [OAuth 2.0 mit PKCE](https://docs.x.com/resources/fundamentals/authentication/oauth-2-0/authorization-code)
 
-### Reddit **(UI geplant)**
+### Reddit
 
 - **Was du brauchst:** eine App vom Typ **web app** unter <https://www.reddit.com/prefs/apps>. Scopes:
   `identity read submit`. Beachte die Data-API-Bedingungen von Reddit; für manche Nutzungen musst du API-Zugang erst
@@ -343,7 +347,7 @@ Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten
 - Doku: [Reddit API](https://www.reddit.com/dev/api/), [OAuth2](https://github.com/reddit-archive/reddit/wiki/OAuth2),
   [Data API Wiki](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki)
 
-### Meta: Facebook-Seite und Instagram **(UI geplant)**
+### Meta: Facebook-Seite und Instagram
 
 - **Was du brauchst:** eine App im [Meta for Developers](https://developers.facebook.com/apps/)-Portal (Typ Business)
   mit Facebook Login, eine Facebook-Seite und für Instagram ein **professionelles Instagram-Konto** (Business oder
