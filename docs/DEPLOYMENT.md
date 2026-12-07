@@ -48,7 +48,7 @@ secrets).
 | `ZENITCAST_GITHUB_TOKEN` | app | no | | GitHub token for the changelog source (GitHub releases API); raises the rate limit, read-only access is enough |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | app, worker | no | `false` | allow CLI commands that are not defined by a preset; set it to the same value on app and worker (the app validates adapter configurations with it) |
 | `ZENITCAST_SOURCES_BLOCK_PRIVATE` | app | no | `false` | also refuse source fetches (RSS, status, offers, changelog) to private ranges: RFC 1918, unique local IPv6 (`fc00::/7`) and `100.64.0.0/10`. Loopback, link-local and cloud metadata addresses are always refused. See [Source fetches and private networks](#source-fetches-and-private-networks) |
-| `TZ` | worker | no | UTC | IANA time zone of the worker, e.g. `Europe/Berlin`. Limit reset times that a CLI prints without a zone (`resets 2am`) are read in this zone, so set it to the zone of your CLI account. Compose: `ZENITCAST_WORKER_TZ` in `.env`; Kubernetes: the `TZ` entry in `31-deployment-worker.json`; Helm: `worker.timezone` |
+| `TZ` | worker | no | UTC | IANA time zone of the worker, e.g. `Europe/Berlin`. Limit reset times that a CLI prints without a zone (`resets 2am`) are read in this zone, so set it to the zone of your CLI account. Compose: `ZENITCAST_WORKER_TZ` in `.env`; Kubernetes: the `TZ` entry in `31-deployment-worker.json`; Helm: `timezone` |
 | `ZENITCAST_LOG_LEVEL` | all | no | `info` | `info` or `debug` |
 | `ZENITCAST_LOG_FORMAT` | all | no | `json` | `json` or `text` |
 
@@ -115,7 +115,7 @@ API or admin panels on private addresses. The trade-off: feeds on private addres
 stop working and their polls fail with "address not allowed". Requests through an HTTP proxy from `HTTPS_PROXY`/
 `HTTP_PROXY` are not checked by the app; the proxy decides. Egress NetworkPolicies or firewall rules are a useful
 second layer either way. The Kubernetes NetworkPolicies allow the app only outbound HTTPS (443); an intranet feed on
-another port needs an additional egress rule (`networkPolicy.appExtraEgress` in the Helm chart).
+another port needs an additional egress rule (`networkPolicy.extraEgress` in the Helm chart).
 
 ## Generating the encryption key
 
@@ -470,7 +470,7 @@ worker (it hides `/data/presets` on the worker volume, so move files you put the
 - **Kubernetes manifests:** the ConfigMap `zenitcast-presets`, mounted as `optional`, so the pods start without it.
   [`templates/presets-configmap.json`](../deploy/k8s/templates/presets-configmap.json) is an example; apply your own
   with `kubectl apply -f` or `kubectl -n zenitcast create configmap zenitcast-presets --from-file=my-cli.json`.
-- **Helm:** `presets.files` (rendered into a ConfigMap) or `presets.configMap` (an existing one); default none.
+- **Helm:** `presets` (file name to JSON, rendered into a ConfigMap); default none.
 
 Presets are read at startup: restart app and worker after changes. Without extra presets only the built-in ones are
 available. Commands outside presets are rejected

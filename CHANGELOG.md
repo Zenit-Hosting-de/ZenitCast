@@ -41,7 +41,7 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   audit, license, secret, Dockerfile and workflow linting; signed multi-arch releases with SBOM, provenance
   attestations and signed binary checksums; grouped Dependabot updates.
 - Configurable worker time zone for reset clock times without a zone: `ZENITCAST_WORKER_TZ` (Compose), `TZ`
-  (Kubernetes) and `worker.timezone` (Helm); empty means UTC.
+  (Kubernetes) and `timezone` (Helm); empty means UTC.
 - Per-source auto-approval toggle in the source dialog.
 - **Context feed source** (`context`): other programs publish a JSON document in the versioned schema
   `defaults/schemas/context-feed.v1.schema.json`, polled like RSS with an optional per-source access key

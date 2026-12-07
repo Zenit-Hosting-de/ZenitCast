@@ -238,7 +238,7 @@ check-jsonschema --schemafile defaults/schemas/context-feed.v1.schema.json feed.
   Netze (RFC 1918, `fc00::/7`, `100.64.0.0/10`) bleiben für Intranet-Endpunkte erreichbar; mit
   `ZENITCAST_SOURCES_BLOCK_PRIVATE=true` werden auch sie abgelehnt (siehe [DEPLOYMENT.md](DEPLOYMENT.md)).
 - **Kubernetes:** Die NetworkPolicies erlauben der App nur ausgehendes HTTPS auf Port **443**. Läuft dein Endpunkt
-  auf einem anderen Port, brauchst du eine zusätzliche Egress-Regel (`networkPolicy.appExtraEgress` im Helm-Chart).
+  auf einem anderen Port, brauchst du eine zusätzliche Egress-Regel (`networkPolicy.extraEgress` im Helm-Chart).
 - **Zugangsschlüssel:** nur über HTTPS, verschlüsselt gespeichert, nie ausgegeben, nie geloggt (siehe
   [Abschnitt 5](#5-zugangsschlüssel)).
 - Abgerufene Texte werden als reiner Text gespeichert und in der UI nicht als HTML dargestellt.
