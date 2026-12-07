@@ -1,0 +1,223 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+)
+
+func (w *Worker) controlLoop(ctx context.Context) {
+	for ctx.Err() == nil {
+		ds, err := w.q.ConsumeCommands(ctx, w.opts.ConsumerName, 2*time.Second)
+		if err != nil {
+			if ctx.Err() == nil {
+				w.log.Warn("read control commands", "err", err)
+				sleep(ctx, 2*time.Second)
+			}
+			continue
+		}
+		for _, d := range ds {
+			if d.Err != nil {
+				w.log.Error("drop malformed control command", "err", d.Err)
+				continue
+			}
+			cmd := d.Command
+			// Input and cancel are quick and must keep their order.
+			if cmd.Type == jobs.CmdInput || cmd.Type == jobs.CmdCancel {
+				w.dispatch(ctx, cmd)
+				continue
+			}
+			w.wg.Add(1)
+			go func() {
+				defer w.wg.Done()
+				w.dispatch(ctx, cmd)
+			}()
+		}
+	}
+	w.stopSessions()
+}
+
+// dispatch executes one control command.
+func (w *Worker) dispatch(ctx context.Context, cmd jobs.Command) {
+	log := w.log.With("command", cmd.Type, "adapter", cmd.Adapter, "session", cmd.SessionID)
+	stale := !cmd.SentAt.IsZero() && time.Since(cmd.SentAt) > w.opts.CommandMaxAge
+	switch cmd.Type {
+	case jobs.CmdSession:
+		if stale {
+			w.sessionError(ctx, cmd.SessionID, "Der Befehl ist abgelaufen, bevor der Worker ihn annehmen konnte.")
+			return
+		}
+		w.runSession(ctx, cmd)
+	case jobs.CmdInput:
+		if s := w.session(cmd.SessionID); s != nil {
+			if err := s.input(cmd.Text); err != nil {
+				log.Warn("session input", "err", err)
+			}
+		}
+	case jobs.CmdCancel:
+		if s := w.session(cmd.SessionID); s != nil {
+			s.cancel()
+		}
+	case jobs.CmdProbe:
+		if stale {
+			return
+		}
+		if cmd.Env != nil {
+			w.setEnv(cmd.Adapter, cmd.Env)
+		}
+		u, err := w.Probe(ctx, cmd.Adapter)
+		r := jobs.Reply{OK: err == nil, State: u}
+		if err != nil {
+			r.Error = err.Error()
+		}
+		if err := w.q.Reply(ctx, cmd.ID, r); err != nil {
+			log.Warn("reply", "err", err)
+		}
+	case jobs.CmdImport:
+		if stale {
+			return
+		}
+		r := jobs.Reply{OK: true}
+		if err := w.importCredentials(cmd); err != nil {
+			r = jobs.Reply{Error: err.Error()}
+			log.Warn("credential import failed", "err", err)
+		} else {
+			log.Info("credential archive imported", "actor", cmd.Actor)
+			u, _ := w.Probe(ctx, cmd.Adapter)
+			r.State = u
+		}
+		if err := w.q.Reply(ctx, cmd.ID, r); err != nil {
+			log.Warn("reply", "err", err)
+		}
+	default:
+		log.Warn("unknown control command")
+	}
+}
+
+func (w *Worker) importCredentials(cmd jobs.Command) error {
+	if _, ok := w.opts.Config().Adapters[cmd.Adapter]; !ok {
+		return fmt.Errorf("unbekannter Adapter %q", cmd.Adapter)
+	}
+	if len(cmd.Data) == 0 {
+		return errors.New("leeres Archiv")
+	}
+	if len(cmd.Data) > w.opts.MaxArchiveBytes {
+		return fmt.Errorf("%w: archive larger than %d bytes", ErrUnsafeArchive, w.opts.MaxArchiveBytes)
+	}
+	return ImportArchive(w.opts.DataDir, cmd.Adapter, cmd.Data, w.opts.ArchiveLimits)
+}
+
+// probeLoop runs health probes when they are due (per preset interval,
+// default 60 minutes), starting with all adapters at startup.
+func (w *Worker) probeLoop(ctx context.Context) {
+	t := time.NewTicker(w.opts.ProbeTick)
+	defer t.Stop()
+	for {
+		w.probeDue(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (w *Worker) probeDue(ctx context.Context) {
+	cfg := w.opts.Config()
+	ids := make([]string, 0, len(cfg.Adapters))
+	for id := range cfg.Adapters {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		interval := time.Hour
+		if p, err := w.resolve(id, cfg.Adapters[id]); err == nil && p.HealthProbe.IntervalMinutes > 0 {
+			interval = time.Duration(p.HealthProbe.IntervalMinutes) * time.Minute
+		}
+		w.probeMu.Lock()
+		due := time.Since(w.lastProbe[id]) >= interval
+		w.probeMu.Unlock()
+		if !due || ctx.Err() != nil {
+			continue
+		}
+		if _, err := w.Probe(ctx, id); err != nil && ctx.Err() == nil {
+			w.log.Warn("health probe", "adapter", id, "err", err)
+		}
+	}
+}
+
+// Probe checks one adapter now, updates the Redis state and publishes the
+// state for the app. A paused adapter is not called (the pause is
+// reported); a disabled one is reported as DISABLED.
+func (w *Worker) Probe(ctx context.Context, id string) (*jobs.AdapterStateUpdate, error) {
+	w.probeMu.Lock()
+	if w.probing[id] {
+		w.probeMu.Unlock()
+		return nil, errors.New("probe already running")
+	}
+	w.probing[id] = true
+	w.probeMu.Unlock()
+	defer func() {
+		w.probeMu.Lock()
+		delete(w.probing, id)
+		w.lastProbe[id] = time.Now()
+		w.probeMu.Unlock()
+	}()
+
+	ac, ok := w.opts.Config().Adapters[id]
+	if !ok {
+		return nil, fmt.Errorf("unbekannter Adapter %q", id)
+	}
+	now := time.Now().UTC()
+	u := jobs.AdapterStateUpdate{Adapter: id, ProbedAt: &now}
+	switch until, reason, err := w.state.PauseInfo(ctx, id); {
+	case err != nil:
+		return nil, err
+	case !ac.Enabled:
+		u.Health = domain.HealthDisabled
+	case !until.IsZero():
+		u.Health, u.Reason = domain.HealthPaused, reason
+		t := until.UTC()
+		u.PausedUntil = &t
+		u.ProbedAt = nil
+	default:
+		a, err := w.newCLIAdapter(id, ac, w.getEnv(id))
+		if err != nil {
+			u.Health, u.Message = domain.HealthUnreachable, err.Error()
+			break
+		}
+		h := a.Health(ctx)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		u.Health, u.Version, u.Message = h.Status, h.Version, h.Message
+		switch h.Status {
+		case domain.HealthPaused:
+			until := h.PausedUntil
+			if !until.After(time.Now()) {
+				until = time.Now().Add(llm.DefaultPause)
+			}
+			until = until.UTC()
+			u.PausedUntil, u.Reason = &until, "health probe: "+h.Message
+			_ = w.state.Pause(ctx, id, until, u.Reason)
+		case domain.HealthNotInstalled:
+			u.ClearVersion = true
+		}
+	}
+	if u.Health != domain.HealthDisabled && u.Health != domain.HealthPaused {
+		if err := w.state.SetHealth(ctx, id, u.Health); err != nil {
+			w.log.Warn("store health", "adapter", id, "err", err)
+		}
+	}
+	if err := w.q.PublishMessage(ctx, jobs.Message{Kind: jobs.KindState, States: []jobs.AdapterStateUpdate{u}}); err != nil {
+		return &u, err
+	}
+	w.log.Info("adapter probed", "adapter", id, "health", u.Health, "version", u.Version)
+	return &u, nil
+}

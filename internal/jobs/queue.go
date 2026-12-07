@@ -448,3 +448,81 @@ func (q *Queue) Stats(ctx context.Context) (QueueStats, error) {
 	}
 	return st, nil
 }
+
+// SessionTTL is how long session output and metadata are kept.
+const SessionTTL = time.Hour
+
+// SessionMaxLen bounds a session output stream (approximate).
+const SessionMaxLen = 5000
+
+// AppendSessionEvent appends an event to a session's output stream and
+// refreshes its expiry.
+func (q *Queue) AppendSessionEvent(ctx context.Context, sessionID string, ev SessionEvent) error {
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	key := q.keys.Session(sessionID)
+	_, err = q.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.XAdd(ctx, &redis.XAddArgs{Stream: key, MaxLen: SessionMaxLen, Approx: true, Values: []any{payloadField, b}})
+		p.Expire(ctx, key, SessionTTL)
+		return nil
+	})
+	return err
+}
+
+// ReadSessionEvents returns the events after lastID ("0" = from the start),
+// blocking up to block when there are none. It returns the id of the last
+// event read (lastID when none).
+func (q *Queue) ReadSessionEvents(ctx context.Context, sessionID, lastID string, block time.Duration) ([]SessionEvent, string, error) {
+	if lastID == "" {
+		lastID = "0"
+	}
+	res, err := q.rdb.XRead(ctx, &redis.XReadArgs{
+		Streams: []string{q.keys.Session(sessionID), lastID}, Count: 500, Block: block,
+	}).Result()
+	if errors.Is(err, redis.Nil) {
+		return nil, lastID, nil
+	}
+	if err != nil {
+		return nil, lastID, err
+	}
+	var out []SessionEvent
+	for _, s := range res {
+		for _, m := range s.Messages {
+			lastID = m.ID
+			raw, _ := m.Values[payloadField].(string)
+			var ev SessionEvent
+			if json.Unmarshal([]byte(raw), &ev) == nil {
+				out = append(out, ev)
+			}
+		}
+	}
+	return out, lastID, nil
+}
+
+// SaveSessionMeta stores session metadata (expires with SessionTTL).
+func (q *Queue) SaveSessionMeta(ctx context.Context, m SessionMeta) error {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return q.rdb.Set(ctx, q.keys.SessionMeta(m.ID), b, SessionTTL).Err()
+}
+
+// ErrUnknownSession means the session does not exist (or expired).
+var ErrUnknownSession = errors.New("jobs: unknown session")
+
+// SessionMeta loads session metadata.
+func (q *Queue) SessionMeta(ctx context.Context, id string) (SessionMeta, error) {
+	b, err := q.rdb.Get(ctx, q.keys.SessionMeta(id)).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return SessionMeta{}, ErrUnknownSession
+	}
+	if err != nil {
+		return SessionMeta{}, err
+	}
+	var m SessionMeta
+	err = json.Unmarshal(b, &m)
+	return m, err
+}
