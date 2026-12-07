@@ -1,0 +1,11 @@
+apiVersion: v2
+name: zenitcast
+description: ZenitCast app and worker (external PostgreSQL and Redis)
+type: application
+version: 0.1.0
+appVersion: "latest"
+home: https://github.com/Zenit-Hosting-de/ZenitCast
+sources:
+  - https://github.com/Zenit-Hosting-de/ZenitCast
+keywords:
+  - zenitcast

@@ -1,0 +1,93 @@
+# Used by CI to render every optional resource. Dummy values only.
+fullnameOverride: zc
+image:
+  tag: v1.2.3
+imagePullSecrets:
+  - name: ghcr
+publicUrl: https://cast.example.org
+trustedProxies: 10.244.0.0/16
+secrets:
+  create: true
+  databaseUrl:
+    value: postgres://zenitcast:dummy@postgres.db.svc:5432/zenitcast?sslmode=require
+  redisUrl:
+    value: redis://:dummy@redis.cache.svc:6379/0
+  encryptionKey:
+    value: ZHVtbXlkdW1teWR1bW15ZHVtbXlkdW1teWR1bW15MDA=
+  setupKey:
+    value: dummy-setup-key
+  githubToken:
+    secretName: zenitcast-github
+    key: token
+serviceAccount:
+  annotations:
+    example.org/owner: platform
+podAnnotations:
+  example.org/team: cast
+nodeSelector:
+  kubernetes.io/os: linux
+tolerations:
+  - key: dedicated
+    operator: Equal
+    value: zenitcast
+    effect: NoSchedule
+app:
+  replicaCount: 2
+  affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/component: app
+  extraEnv:
+    - name: ZENITCAST_EXAMPLE
+      value: "1"
+worker:
+  allowCustomCommands: true
+persistence:
+  storageClass: fast
+  size: 10Gi
+  annotations:
+    helm.sh/resource-policy: keep
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  hosts:
+    - host: cast.example.org
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: zenitcast-tls
+      hosts:
+        - cast.example.org
+networkPolicy:
+  metricsFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  postgresTo:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: db
+  redisTo:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: cache
+  workerExtraEgress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 80
+podMonitor:
+  enabled: true
+  labels:
+    release: prometheus
+  interval: 30s

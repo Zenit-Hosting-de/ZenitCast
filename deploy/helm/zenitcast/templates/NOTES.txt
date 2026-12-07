@@ -1,0 +1,11 @@
+ZenitCast {{ .Chart.AppVersion }} installed as {{ include "zenitcast.fullname" . }} in namespace {{ .Release.Namespace }}.
+{{- if not .Values.secrets.create }}
+
+The pods read their configuration from the Secret
+"{{ default (include "zenitcast.fullname" .) .Values.secrets.existingSecret }}" (keys {{ .Values.secrets.databaseUrl.key }}, {{ .Values.secrets.redisUrl.key }},
+{{ .Values.secrets.encryptionKey.key }}; optional {{ .Values.secrets.setupKey.key }}, {{ .Values.secrets.githubToken.key }}, {{ .Values.secrets.encryptionKeyOld.key }}).
+Create it before the pods can start.
+{{- end }}
+
+Public URL: {{ .Values.publicUrl }}
+Do not scale the worker. The app can be scaled with app.replicaCount.

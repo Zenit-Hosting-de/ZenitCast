@@ -1,0 +1,107 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- if $np.defaultDeny }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "zenitcast.fullname" . }}-default-deny
+  labels:
+    {{- include "zenitcast.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "zenitcast.fullname" . }}-app
+  labels:
+    {{- include "zenitcast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: app
+  annotations:
+    zenitcast.io/note: "Ingress: HTTP (8080) from anywhere, metrics (9090) only from networkPolicy.metricsFrom. Egress: DNS, PostgreSQL, Redis, HTTPS."
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "zenitcast.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: app
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+    - from:
+        {{- toYaml $np.metricsFrom | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 9090
+  egress:
+    {{- include "zenitcast.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- toYaml $np.postgresTo | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $np.postgresPort }}
+    - to:
+        {{- toYaml $np.redisTo | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $np.redisPort }}
+    - to:
+        {{- toYaml $np.httpsTo | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- with $np.appExtraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "zenitcast.fullname" . }}-worker
+  labels:
+    {{- include "zenitcast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+  annotations:
+    zenitcast.io/note: "Egress: DNS, Redis, HTTPS only. No database access. Ingress only for health (8080) from the cluster and metrics (9090) from networkPolicy.metricsFrom."
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "zenitcast.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8080
+    - from:
+        {{- toYaml $np.metricsFrom | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 9090
+  egress:
+    {{- include "zenitcast.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- toYaml $np.redisTo | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $np.redisPort }}
+    - to:
+        {{- toYaml $np.httpsTo | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- with $np.workerExtraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

@@ -1,0 +1,265 @@
+# Default values for the ZenitCast chart.
+# The chart deploys the app and the worker. PostgreSQL and Redis are external
+# (already running in the cluster or elsewhere); their URLs come from a Secret.
+
+# -- Override the chart name used in resource names.
+nameOverride: ""
+# -- Override the full resource name prefix.
+fullnameOverride: ""
+
+image:
+  # -- Container image repository.
+  repository: ghcr.io/zenit-hosting-de/zenitcast
+  # -- Image tag. Defaults to the chart appVersion.
+  tag: ""
+  # -- Image digest (sha256:...). Takes precedence over the tag when set.
+  digest: ""
+  # -- Image pull policy.
+  pullPolicy: IfNotPresent
+
+# -- Image pull secrets (list of {name: ...}).
+imagePullSecrets: []
+
+# -- Public base URL of the installation (ZENITCAST_PUBLIC_URL).
+publicUrl: "https://zenitcast.example.com"
+# -- Trusted reverse proxy CIDRs (ZENITCAST_TRUSTED_PROXIES), e.g. the pod CIDR of your ingress controller.
+trustedProxies: ""
+# -- Redis key prefix (ZENITCAST_REDIS_PREFIX).
+redisPrefix: "zc:"
+# -- Log level (ZENITCAST_LOG_LEVEL).
+logLevel: info
+# -- Log format (ZENITCAST_LOG_FORMAT).
+logFormat: json
+
+# Secret references. By default the chart expects an existing Secret named
+# after the release (see existingSecret) with the keys below; it never puts
+# secret values into rendered manifests unless secrets.create is true.
+secrets:
+  # -- Name of an existing Secret that holds all keys. Defaults to the release fullname.
+  existingSecret: ""
+  # -- Create the Secret from the values below. Not recommended outside of tests; prefer
+  # kubectl create secret, Sealed Secrets, External Secrets or SOPS.
+  create: false
+  # Each entry: secretName overrides existingSecret for this key only; key is the
+  # key in the Secret; value is used only when create is true.
+  databaseUrl:
+    # -- Secret name for ZENITCAST_DATABASE_URL (app only). Empty: existingSecret.
+    secretName: ""
+    # -- Secret key for ZENITCAST_DATABASE_URL.
+    key: database-url
+    # -- Value, only used with secrets.create.
+    value: ""
+  redisUrl:
+    # -- Secret name for ZENITCAST_REDIS_URL (app and worker). Empty: existingSecret.
+    secretName: ""
+    # -- Secret key for ZENITCAST_REDIS_URL.
+    key: redis-url
+    # -- Value, only used with secrets.create.
+    value: ""
+  encryptionKey:
+    # -- Secret name for ZENITCAST_ENCRYPTION_KEY (app only). Empty: existingSecret.
+    secretName: ""
+    # -- Secret key for ZENITCAST_ENCRYPTION_KEY.
+    key: encryption-key
+    # -- Value, only used with secrets.create.
+    value: ""
+  encryptionKeyOld:
+    # -- Secret name for ZENITCAST_ENCRYPTION_KEY_OLD (app only, optional). Empty: existingSecret.
+    secretName: ""
+    # -- Secret key for ZENITCAST_ENCRYPTION_KEY_OLD.
+    key: encryption-key-old
+    # -- Value, only used with secrets.create.
+    value: ""
+  setupKey:
+    # -- Secret name for ZENITCAST_SETUP_KEY (app only, optional). Empty: existingSecret.
+    secretName: ""
+    # -- Secret key for ZENITCAST_SETUP_KEY.
+    key: setup-key
+    # -- Value, only used with secrets.create.
+    value: ""
+  githubToken:
+    # -- Secret name for ZENITCAST_GITHUB_TOKEN (app only, optional). Empty: existingSecret.
+    secretName: ""
+    # -- Secret key for ZENITCAST_GITHUB_TOKEN.
+    key: github-token
+    # -- Value, only used with secrets.create.
+    value: ""
+
+serviceAccount:
+  # -- Create a ServiceAccount for both pods.
+  create: true
+  # -- ServiceAccount name. Defaults to the fullname (or "default" when create is false).
+  name: ""
+  # -- ServiceAccount annotations.
+  annotations: {}
+
+# -- Pod security context (both pods).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- Container security context (both containers).
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- Pod annotations (both pods).
+podAnnotations: {}
+# -- Extra pod labels (both pods).
+podLabels: {}
+# -- Default nodeSelector (both pods; app.nodeSelector / worker.nodeSelector override).
+nodeSelector: {}
+# -- Default tolerations (both pods; per-component values override).
+tolerations: []
+# -- Default affinity (both pods; per-component values override).
+affinity: {}
+
+app:
+  # -- Number of app replicas. The app can be scaled.
+  replicaCount: 1
+  # -- App resources.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  # -- Size limit of the /tmp emptyDir.
+  tmpSizeLimit: 256Mi
+  # -- Termination grace period.
+  terminationGracePeriodSeconds: 30
+  # -- Per-component nodeSelector (overrides nodeSelector).
+  nodeSelector: {}
+  # -- Per-component tolerations (overrides tolerations).
+  tolerations: []
+  # -- Per-component affinity (overrides affinity).
+  affinity: {}
+  # -- Extra environment variables (list of EnvVar).
+  extraEnv: []
+
+worker:
+  # -- Allow custom CLI commands (ZENITCAST_ALLOW_CUSTOM_COMMANDS). The worker always runs with 1 replica.
+  allowCustomCommands: false
+  # -- Worker resources.
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 2Gi
+  # -- Size limit of the /tmp emptyDir.
+  tmpSizeLimit: 1Gi
+  # -- Termination grace period.
+  terminationGracePeriodSeconds: 60
+  # -- Per-component nodeSelector (overrides nodeSelector).
+  nodeSelector: {}
+  # -- Per-component tolerations (overrides tolerations).
+  tolerations: []
+  # -- Per-component affinity (overrides affinity).
+  affinity: {}
+  # -- Extra environment variables (list of EnvVar). Do not add DB credentials or the encryption key.
+  extraEnv: []
+
+persistence:
+  # -- Persist the worker data dir (/data: installed CLIs and their logins). Without it an emptyDir is used.
+  enabled: true
+  # -- Use an existing PVC instead of creating one.
+  existingClaim: ""
+  # -- StorageClass of the PVC ("" = cluster default).
+  storageClass: ""
+  # -- Access modes of the PVC.
+  accessModes:
+    - ReadWriteOnce
+  # -- Size of the PVC.
+  size: 5Gi
+  # -- PVC annotations (e.g. helm.sh/resource-policy: keep).
+  annotations: {}
+
+service:
+  # -- Service type of the app.
+  type: ClusterIP
+  # -- Service port (targets container port http/8080).
+  port: 80
+
+ingress:
+  # -- Create an Ingress for the app. The login console uses WebSockets on /api/ws/.
+  enabled: false
+  # -- IngressClass name.
+  className: ""
+  # -- Ingress annotations.
+  annotations: {}
+  # -- Hosts and paths.
+  hosts:
+    - host: zenitcast.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  # -- TLS entries (list of {secretName, hosts}).
+  tls: []
+
+networkPolicy:
+  # -- Create NetworkPolicies for app and worker.
+  enabled: true
+  # -- Also create a default-deny policy for all pods of the release namespace.
+  defaultDeny: true
+  # -- Pod labels of the cluster DNS (namespaceSelector: any namespace).
+  dnsPodLabels:
+    k8s-app: kube-dns
+  # -- Peers (NetworkPolicyPeer list) allowed to reach the metrics port 9090.
+  metricsFrom:
+    - namespaceSelector: {}
+  # -- Egress destinations for PostgreSQL. Narrow to your instance.
+  postgresTo:
+    - namespaceSelector: {}
+    - ipBlock:
+        cidr: 10.0.0.0/8
+    - ipBlock:
+        cidr: 172.16.0.0/12
+    - ipBlock:
+        cidr: 192.168.0.0/16
+  # -- PostgreSQL port.
+  postgresPort: 5432
+  # -- Egress destinations for Redis. Narrow to your instance.
+  redisTo:
+    - namespaceSelector: {}
+    - ipBlock:
+        cidr: 10.0.0.0/8
+    - ipBlock:
+        cidr: 172.16.0.0/12
+    - ipBlock:
+        cidr: 192.168.0.0/16
+  # -- Redis port.
+  redisPort: 6379
+  # -- Destinations for outbound HTTPS (443).
+  httpsTo:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+    - ipBlock:
+        cidr: ::/0
+  # -- Additional egress rules for the app.
+  appExtraEgress: []
+  # -- Additional egress rules for the worker.
+  workerExtraEgress: []
+
+podMonitor:
+  # -- Create a Prometheus Operator PodMonitor for app and worker (port metrics).
+  enabled: false
+  # -- Extra labels (e.g. for the Prometheus podMonitorSelector).
+  labels: {}
+  # -- Scrape interval ("" = Prometheus default).
+  interval: ""
+  # -- Scrape timeout ("" = Prometheus default).
+  scrapeTimeout: ""

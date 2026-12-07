@@ -1,0 +1,81 @@
+{{- $s := .Values.secrets }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "zenitcast.fullname" . }}-app
+  labels:
+    {{- include "zenitcast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: app
+spec:
+  replicas: {{ .Values.app.replicaCount }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "zenitcast.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: app
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- include "zenitcast.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: app
+        app.kubernetes.io/part-of: zenitcast
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        {{- if $s.create }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "zenitcast.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.app.terminationGracePeriodSeconds }}
+      {{- include "zenitcast.scheduling" (dict "root" . "c" .Values.app) | nindent 6 }}
+      containers:
+        - name: app
+          image: {{ include "zenitcast.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: ZENITCAST_ROLE
+              value: app
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_DATABASE_URL" "ref" $s.databaseUrl) | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_REDIS_URL" "ref" $s.redisUrl) | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_ENCRYPTION_KEY" "ref" $s.encryptionKey) | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_ENCRYPTION_KEY_OLD" "ref" $s.encryptionKeyOld "optional" true) | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_SETUP_KEY" "ref" $s.setupKey "optional" true) | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_GITHUB_TOKEN" "ref" $s.githubToken "optional" true) | nindent 12 }}
+            - name: ZENITCAST_PUBLIC_URL
+              value: {{ required "publicUrl is required" .Values.publicUrl | quote }}
+            - name: ZENITCAST_TRUSTED_PROXIES
+              value: {{ .Values.trustedProxies | quote }}
+            {{- include "zenitcast.commonEnv" . | nindent 12 }}
+            {{- with .Values.app.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- include "zenitcast.portsAndProbes" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.app.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.app.tmpSizeLimit | quote }}
