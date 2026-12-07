@@ -47,7 +47,7 @@ import { Loading } from '../shared/loading';
             (change)="platform.set($any($event.target).value)"
           >
             <option value="">Alle Plattformen</option>
-            @for (p of platforms.value() ?? []; track p.id) {
+            @for (p of platforms.hasValue() ? platforms.value() : []; track p.id) {
               <option [value]="p.id">{{ p.displayName }}</option>
             }
           </select>

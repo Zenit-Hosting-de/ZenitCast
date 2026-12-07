@@ -147,7 +147,7 @@ import { OAuthClientForm } from './oauth-client-form';
                   [value]="platform()"
                   (change)="selectPlatform($any($event.target).value)"
                 >
-                  @for (p of platforms.value() ?? []; track p.id) {
+                  @for (p of platforms.hasValue() ? platforms.value() : []; track p.id) {
                     <option [value]="p.id" [selected]="p.id === platform()">
                       {{ p.displayName }} ({{ authLabel(p) }})
                     </option>
@@ -329,7 +329,7 @@ export class AccountsPage implements OnInit {
 
   /** OAuth platforms that need an app of their own (not Mastodon, which registers itself). */
   protected readonly clientPlatforms = computed(() =>
-    (this.platforms.value() ?? []).filter(
+    (this.platforms.hasValue() ? this.platforms.value() : []).filter(
       (p) => p.auth === 'oauth' && platformSetup(p.id, p.auth).needsClient,
     ),
   );
@@ -349,9 +349,13 @@ export class AccountsPage implements OnInit {
   });
 
   /** Selected platform, defaulting to the first one. */
-  protected readonly platform = linkedSignal(() => this.platforms.value()?.[0]?.id ?? '');
+  protected readonly platform = linkedSignal(() =>
+    this.platforms.hasValue() ? (this.platforms.value()[0]?.id ?? '') : '',
+  );
   protected readonly selected = computed(() =>
-    this.platforms.value()?.find((p) => p.id === this.platform()),
+    this.platforms.hasValue()
+      ? this.platforms.value().find((p) => p.id === this.platform())
+      : undefined,
   );
   protected readonly setup = computed(() => {
     const p = this.selected();

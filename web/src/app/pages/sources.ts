@@ -566,7 +566,7 @@ export class SourcesPage {
       .open<Source, SourceDialogData, SourceDialog>(SourceDialog, {
         data: {
           source,
-          campaigns: this.campaigns.value() ?? [],
+          campaigns: this.campaigns.hasValue() ? this.campaigns.value() : [],
           types: this.types.hasValue() ? this.types.value() : null,
         },
       })

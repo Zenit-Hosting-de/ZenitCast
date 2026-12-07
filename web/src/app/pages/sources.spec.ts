@@ -1,9 +1,11 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { FETCH } from '../core/api-client';
+import { Session } from '../core/session';
 import { Source } from '../core/models';
 import { fakeFetch, jsonResponse } from '../core/testing';
-import { SourceDialog } from './sources';
+import { SourceDialog, SourcesPage } from './sources';
 
 async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
   for (let i = 0; i < 4; i++) {
@@ -89,5 +91,33 @@ describe('SourceDialog', () => {
     const patch = fake.requests.find((r) => r.method === 'PATCH');
     expect(patch).toBeTruthy();
     expect(JSON.parse(String(patch!.body))).toHaveProperty('autoApprove', true);
+  });
+});
+
+describe('SourcesPage', () => {
+  it('opens the source dialog when the campaigns fail to load', async () => {
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([]),
+      'GET /api/sources/types': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u1',
+      username: 'admin',
+      displayName: 'Admin',
+      role: 'ADMIN',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Quelle anlegen')!
+      .click();
+    await settle(fixture);
+    expect(document.querySelector('app-source-dialog')).not.toBeNull();
   });
 });

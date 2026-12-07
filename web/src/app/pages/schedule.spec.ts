@@ -1,8 +1,20 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { FETCH } from '../core/api-client';
+import { User } from '../core/models';
+import { Session } from '../core/session';
 import { fakeFetch, jsonResponse } from '../core/testing';
-import { SlotDialog } from './schedule';
+import { SchedulePage, SlotDialog } from './schedule';
+
+const admin: User = {
+  id: 'u1',
+  username: 'admin',
+  displayName: 'Admin',
+  role: 'ADMIN',
+  active: true,
+  createdAt: '2026-12-07T09:00:00Z',
+};
 
 describe('SlotDialog', () => {
   it('shows the weekday it will save', async () => {
@@ -28,5 +40,25 @@ describe('SlotDialog', () => {
     await fixture.whenStable();
     const body = JSON.parse(String(fake.requests.find((r) => r.method === 'POST')?.body));
     expect(shown).toBe(day.options[body.weekday].textContent?.trim());
+  });
+});
+
+describe('SchedulePage', () => {
+  it('shows the entries when the platforms fail to load', async () => {
+    const fake = fakeFetch({
+      'GET /api/schedule': () => jsonResponse([]),
+      'GET /api/slots': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(admin);
+    const fixture = TestBed.createComponent(SchedulePage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).not.toContain('Termine werden geladen');
   });
 });

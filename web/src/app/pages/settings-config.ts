@@ -143,12 +143,12 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 </button>
               </div>
               <z-disclosure title="JSON-Schema" summary="Regeln, gegen die der Server prüft">
-                @if (schema.value(); as s) {
-                  <pre class="app-pre">{{ pretty(s) }}</pre>
-                } @else if (schema.error()) {
+                @if (schema.error()) {
                   <p class="app-text z-muted">
                     Das Schema ist nicht geladen: {{ message(schema.error()) }}
                   </p>
+                } @else if (schema.value(); as s) {
+                  <pre class="app-pre">{{ pretty(s) }}</pre>
                 } @else {
                   <app-loading label="Schema wird geladen" [rows]="1" />
                 }

@@ -64,4 +64,16 @@ describe('SettingsConfig', () => {
       3, 4,
     ]);
   });
+
+  it('says when the schema could not be loaded', async () => {
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('llm', 3, { a: 1 })]),
+      'GET /api/config/llm/history': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Das Schema ist nicht geladen');
+  });
 });

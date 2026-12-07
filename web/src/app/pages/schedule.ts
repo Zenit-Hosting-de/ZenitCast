@@ -212,7 +212,7 @@ export class SlotDialog {
             (change)="platform.set($any($event.target).value)"
           >
             <option value="">Alle Plattformen</option>
-            @for (p of platforms.value() ?? []; track p.id) {
+            @for (p of platforms.hasValue() ? platforms.value() : []; track p.id) {
               <option [value]="p.id">{{ p.displayName }}</option>
             }
           </select>
@@ -468,7 +468,7 @@ export class SchedulePage {
   protected addSlot(): void {
     this.dialog
       .open<TimeSlot, SlotDialogData, SlotDialog>(SlotDialog, {
-        data: { platforms: this.platforms.value() ?? [] },
+        data: { platforms: this.platforms.hasValue() ? this.platforms.value() : [] },
       })
       .closed.subscribe((slot) => {
         if (slot) {
