@@ -1,0 +1,507 @@
+// Package linkedin implements the LinkedIn connector for organization pages:
+// posting through the versioned Posts API (POST /rest/posts) as
+// urn:li:organization:<id>, reading organizationalEntityShareStatistics and
+// connecting accounts through the OAuth 2.0 authorization code flow with
+// token refresh.
+//
+// Only official APIs are used. LinkedIn has no idempotency key; a retried
+// post that LinkedIn rejects as a duplicate is resolved to the original post.
+package linkedin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+)
+
+// Limits and defaults.
+const (
+	// MaxLength is the maximum length of a post commentary.
+	MaxLength = 3000
+	// MaxTitleLength limits the generated article title.
+	MaxTitleLength = 200
+	// DefaultAPIVersion is sent as LinkedIn-Version (YYYYMM). LinkedIn
+	// supports each version for about a year; override via Options.
+	DefaultAPIVersion = "202610"
+	// DefaultAPIBaseURL is the REST API base.
+	DefaultAPIBaseURL = "https://api.linkedin.com"
+	// DefaultAuthBaseURL is the OAuth base.
+	DefaultAuthBaseURL = "https://www.linkedin.com"
+	// DefaultScopes are requested when connecting an organization.
+	DefaultScopes = "w_organization_social r_organization_social"
+	// refreshLeeway refreshes access tokens shortly before they expire.
+	refreshLeeway = 5 * time.Minute
+)
+
+// Settings are the non-secret settings of a LinkedIn organization account.
+type Settings struct {
+	// OrganizationID is the numeric organization id (also accepted as
+	// "urn:li:organization:<id>" or a linkedin.com/company/<id> URL).
+	OrganizationID string `json:"organizationId"`
+	// OrganizationName is filled after connecting (informational).
+	OrganizationName string `json:"organizationName,omitempty"`
+	// Visibility of new posts: PUBLIC (default) or LOGGED_IN.
+	Visibility string `json:"visibility,omitempty"`
+}
+
+// Credentials is the decrypted credential blob of a LinkedIn account.
+type Credentials struct {
+	AccessToken           string     `json:"accessToken"`
+	ExpiresAt             *time.Time `json:"expiresAt,omitempty"`
+	RefreshToken          string     `json:"refreshToken,omitempty"`
+	RefreshTokenExpiresAt *time.Time `json:"refreshTokenExpiresAt,omitempty"`
+	Scope                 string     `json:"scope,omitempty"`
+}
+
+// ClientConfig is the OAuth client (app) registered in the LinkedIn developer
+// portal. Both values are entered in the UI and stored encrypted.
+type ClientConfig struct {
+	ClientID     string
+	ClientSecret string
+}
+
+// RefreshFunc persists credentials renewed during Publish, FetchMetrics or
+// TestConnection. res.Credentials replaces the account's stored credentials.
+type RefreshFunc func(ctx context.Context, acc publish.Account, res publish.OAuthResult) error
+
+// Options configure the connector.
+type Options struct {
+	// HTTP is the shared client; nil selects publish.DefaultHTTP().
+	HTTP *publish.HTTP
+	// Client returns the OAuth client configured in the UI. It is called
+	// for every OAuth operation so that changes take effect immediately.
+	// When nil, ClientID and ClientSecret are used.
+	Client       func(ctx context.Context) (ClientConfig, error)
+	ClientID     string
+	ClientSecret string
+	// OnRefresh is called after an access token was refreshed so the caller
+	// can store the new credentials. Without it, refreshed tokens are used
+	// for the current call only.
+	OnRefresh RefreshFunc
+	// Scopes requested on connect, default DefaultScopes.
+	Scopes string
+	// APIVersion is sent as LinkedIn-Version, default DefaultAPIVersion.
+	APIVersion string
+	// APIBaseURL and AuthBaseURL override the endpoints (tests only).
+	APIBaseURL  string
+	AuthBaseURL string
+	// Now is the clock, default time.Now.
+	Now func() time.Time
+}
+
+// Connector talks to the LinkedIn API. Safe for concurrent use.
+type Connector struct {
+	http       *publish.HTTP
+	client     func(ctx context.Context) (ClientConfig, error)
+	onRefresh  RefreshFunc
+	scopes     string
+	apiVersion string
+	apiBase    string
+	authBase   string
+	now        func() time.Time
+}
+
+var (
+	_ publish.Connector        = (*Connector)(nil)
+	_ publish.ConnectionTester = (*Connector)(nil)
+	_ publish.OAuthConnector   = (*Connector)(nil)
+	_ publish.Renderer         = (*Connector)(nil)
+)
+
+// New returns a LinkedIn connector.
+func New(o Options) *Connector {
+	if o.HTTP == nil {
+		o.HTTP = publish.DefaultHTTP()
+	}
+	if o.Client == nil {
+		cfg := ClientConfig{ClientID: o.ClientID, ClientSecret: o.ClientSecret}
+		o.Client = func(context.Context) (ClientConfig, error) { return cfg, nil }
+	}
+	if o.Scopes == "" {
+		o.Scopes = DefaultScopes
+	}
+	if o.APIVersion == "" {
+		o.APIVersion = DefaultAPIVersion
+	}
+	if o.APIBaseURL == "" {
+		o.APIBaseURL = DefaultAPIBaseURL
+	}
+	if o.AuthBaseURL == "" {
+		o.AuthBaseURL = DefaultAuthBaseURL
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return &Connector{
+		http:       o.HTTP,
+		client:     o.Client,
+		onRefresh:  o.OnRefresh,
+		scopes:     o.Scopes,
+		apiVersion: o.APIVersion,
+		apiBase:    strings.TrimRight(o.APIBaseURL, "/"),
+		authBase:   strings.TrimRight(o.AuthBaseURL, "/"),
+		now:        o.Now,
+	}
+}
+
+func (c *Connector) Platform() string { return domain.PlatformLinkedIn }
+
+func (c *Connector) Capabilities() publish.Capabilities {
+	return publish.Capabilities{
+		DisplayName: "LinkedIn",
+		MaxLength:   MaxLength,
+		Media:       false, // image upload not implemented yet
+		Metrics:     true,
+		OAuth:       true,
+		Auth:        publish.AuthOAuth,
+	}
+}
+
+// Render returns the commentary text. The link is attached as article
+// content, so it is only part of the text where LinkPlaceholder puts it.
+func (c *Connector) Render(pc publish.PostContent) string {
+	if !strings.Contains(pc.Text, publish.LinkPlaceholder) {
+		pc.LinkURL = ""
+	}
+	return pc.Render()
+}
+
+func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
+	issues := publish.ValidateLength(c.Render(pc), c.Capabilities())
+	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l) {
+		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
+	}
+	return issues
+}
+
+func validLink(l string) bool {
+	u, err := url.Parse(l)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+}
+
+var (
+	orgIDRe      = regexp.MustCompile(`^[0-9]{1,20}$`)
+	orgURLRe     = regexp.MustCompile(`linkedin\.com/company/([0-9]{1,20})(?:[/?#]|$)`)
+	postURNRe    = regexp.MustCompile(`urn:li:(?:share|ugcPost):[0-9]+`)
+	shareURNRe   = regexp.MustCompile(`^urn:li:share:[0-9]+$`)
+	ugcPostURNRe = regexp.MustCompile(`^urn:li:ugcPost:[0-9]+$`)
+)
+
+// NormalizeOrganizationID accepts "123", "urn:li:organization:123" or
+// "https://www.linkedin.com/company/123/" and returns "123".
+func NormalizeOrganizationID(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(raw, "urn:li:organization:")
+	if m := orgURLRe.FindStringSubmatch(raw); m != nil {
+		raw = m[1]
+	}
+	if !orgIDRe.MatchString(raw) {
+		return "", publish.Permanent(publish.CodeInvalidAccount,
+			"Die LinkedIn-Organisations-ID ist ungültig (erwartet wird die numerische ID)", nil)
+	}
+	return raw, nil
+}
+
+// OrganizationURN returns "urn:li:organization:<id>".
+func OrganizationURN(id string) string { return "urn:li:organization:" + id }
+
+// PostURL returns the public URL of a post URN.
+func PostURL(urn string) string { return "https://www.linkedin.com/feed/update/" + urn + "/" }
+
+// session holds the decoded account state of one call.
+type session struct {
+	acc       publish.Account
+	settings  Settings
+	orgID     string
+	creds     Credentials
+	refreshed bool
+}
+
+func (c *Connector) session(ctx context.Context, acc publish.Account) (*session, error) {
+	var st Settings
+	var creds Credentials
+	if err := acc.DecodeSettings(&st); err != nil {
+		return nil, err
+	}
+	if err := acc.DecodeCredentials(&creds); err != nil {
+		return nil, err
+	}
+	orgID, err := NormalizeOrganizationID(st.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	s := &session{acc: acc, settings: st, orgID: orgID, creds: creds}
+	expired := creds.ExpiresAt != nil && !c.now().Add(refreshLeeway).Before(*creds.ExpiresAt)
+	if creds.AccessToken == "" || expired {
+		if !c.canRefresh(creds) {
+			return nil, publish.Permanent(publish.CodeAuth,
+				"Das LinkedIn-Zugriffstoken ist abgelaufen, bitte Konto neu verbinden", nil)
+		}
+		if err := c.refreshSession(ctx, s); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func (c *Connector) canRefresh(creds Credentials) bool {
+	if creds.RefreshToken == "" {
+		return false
+	}
+	return creds.RefreshTokenExpiresAt == nil || c.now().Before(*creds.RefreshTokenExpiresAt)
+}
+
+func (c *Connector) refreshSession(ctx context.Context, s *session) error {
+	creds, err := c.RefreshToken(ctx, s.creds)
+	if err != nil {
+		return err
+	}
+	s.creds = creds
+	s.refreshed = true
+	if c.onRefresh != nil {
+		res := publish.OAuthResult{Credentials: mustJSON(creds), Settings: s.acc.Settings,
+			DisplayName: s.acc.DisplayName, ExpiresAt: creds.ExpiresAt}
+		// A failed save does not invalidate the new token: LinkedIn keeps
+		// the refresh token valid, so the next call can refresh again.
+		_ = c.onRefresh(ctx, s.acc, res)
+	}
+	return nil
+}
+
+// do sends a REST request to the API. A 401 triggers one token refresh
+// and a retry when a refresh token is available.
+func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery string, body any, out any, extra http.Header) (*publish.Response, error) {
+	var payload []byte
+	if body != nil {
+		payload, _ = json.Marshal(body)
+	}
+	for attempt := 0; ; attempt++ {
+		var rd io.Reader
+		if payload != nil {
+			rd = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.apiBase+pathAndQuery, rd)
+		if err != nil {
+			return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+		}
+		req.Header.Set("Authorization", "Bearer "+s.creds.AccessToken)
+		req.Header.Set("LinkedIn-Version", c.apiVersion)
+		req.Header.Set("X-Restli-Protocol-Version", "2.0.0")
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range extra {
+			req.Header[k] = v
+		}
+		resp, err := c.http.Do(req, out, s.creds.AccessToken, s.creds.RefreshToken)
+		var pe *publish.Error
+		if err != nil && attempt == 0 && !s.refreshed && asError(err, &pe) &&
+			pe.Status == http.StatusUnauthorized && c.canRefresh(s.creds) {
+			if rerr := c.refreshSession(ctx, s); rerr != nil {
+				return nil, rerr
+			}
+			continue
+		}
+		return resp, err
+	}
+}
+
+func asError(err error, target **publish.Error) bool { return errors.As(err, target) }
+
+func mustJSON(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+type postBody struct {
+	Author                    string       `json:"author"`
+	Commentary                string       `json:"commentary"`
+	Visibility                string       `json:"visibility"`
+	Distribution              distribution `json:"distribution"`
+	Content                   *postContent `json:"content,omitempty"`
+	LifecycleState            string       `json:"lifecycleState"`
+	IsReshareDisabledByAuthor bool         `json:"isReshareDisabledByAuthor"`
+}
+
+type distribution struct {
+	FeedDistribution               string   `json:"feedDistribution"`
+	TargetEntities                 []string `json:"targetEntities"`
+	ThirdPartyDistributionChannels []string `json:"thirdPartyDistributionChannels"`
+}
+
+type postContent struct {
+	Article *article `json:"article,omitempty"`
+}
+
+type article struct {
+	Source string `json:"source"`
+	Title  string `json:"title"`
+}
+
+func (c *Connector) visibility(st Settings) string {
+	if v := strings.ToUpper(strings.TrimSpace(st.Visibility)); v == "LOGGED_IN" || v == "CONNECTIONS" {
+		return v
+	}
+	return "PUBLIC"
+}
+
+// Publish creates an organization post. The rendered text becomes the
+// commentary (escaped as LinkedIn "little text"); LinkURL is attached as
+// article content. LinkedIn has no idempotency key: when a retry is rejected
+// as a duplicate (HTTP 422 naming the original post), that post is returned.
+func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, _ string) (publish.PublishResult, error) {
+	text := c.Render(pc)
+	if issues := publish.ValidateLength(text, c.Capabilities()); len(issues) > 0 {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
+	}
+	link := strings.TrimSpace(pc.LinkURL)
+	if link != "" && !validLink(link) {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Der Link ist keine gültige http(s)-URL.", nil)
+	}
+	s, err := c.session(ctx, acc)
+	if err != nil {
+		return publish.PublishResult{}, err
+	}
+	body := postBody{
+		Author:     OrganizationURN(s.orgID),
+		Commentary: EscapeCommentary(text),
+		Visibility: c.visibility(s.settings),
+		Distribution: distribution{
+			FeedDistribution:               "MAIN_FEED",
+			TargetEntities:                 []string{},
+			ThirdPartyDistributionChannels: []string{},
+		},
+		LifecycleState: "PUBLISHED",
+	}
+	if link != "" {
+		body.Content = &postContent{Article: &article{Source: link, Title: articleTitle(pc.Text, link)}}
+	}
+	resp, err := c.do(ctx, s, http.MethodPost, "/rest/posts", body, nil, nil)
+	if err != nil {
+		var pe *publish.Error
+		if asError(err, &pe) && pe.Status == http.StatusUnprocessableEntity &&
+			strings.Contains(strings.ToLower(pe.Message), "duplicate") {
+			if urn := postURNRe.FindString(pe.Message); urn != "" {
+				return publish.PublishResult{ExternalID: urn, URL: PostURL(urn)}, nil
+			}
+		}
+		return publish.PublishResult{}, err
+	}
+	urn := strings.TrimSpace(resp.Header.Get("X-Restli-Id"))
+	if urn == "" {
+		urn = strings.TrimSpace(resp.Header.Get("X-LinkedIn-Id"))
+	}
+	if urn == "" {
+		var b struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(resp.Body, &b)
+		urn = b.ID
+	}
+	if urn == "" {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "LinkedIn hat keine Beitrags-ID zurückgegeben", nil)
+	}
+	return publish.PublishResult{ExternalID: urn, URL: PostURL(urn)}, nil
+}
+
+// articleTitle derives a title for the article card from the first line of
+// the text, falling back to the link host.
+func articleTitle(text, link string) string {
+	line := strings.TrimSpace(strings.ReplaceAll(text, publish.LinkPlaceholder, ""))
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = line[:i]
+	}
+	line = strings.Join(strings.Fields(line), " ")
+	if line == "" {
+		if u, err := url.Parse(link); err == nil {
+			line = u.Hostname()
+		}
+	}
+	r := []rune(line)
+	if len(r) > MaxTitleLength {
+		line = strings.TrimSpace(string(r[:MaxTitleLength-1])) + "…"
+	}
+	return line
+}
+
+type shareStatistics struct {
+	ImpressionCount        *int64 `json:"impressionCount"`
+	UniqueImpressionsCount *int64 `json:"uniqueImpressionsCount"`
+	LikeCount              *int64 `json:"likeCount"`
+	ShareCount             *int64 `json:"shareCount"`
+	CommentCount           *int64 `json:"commentCount"`
+	ClickCount             *int64 `json:"clickCount"`
+}
+
+// FetchMetrics reads organizationalEntityShareStatistics of a post:
+// impressions, unique impressions (Reach), likes, shares, comments and
+// clicks. It returns (nil, nil) when LinkedIn denies statistics access
+// (HTTP 403, e.g. missing r_organization_social or insufficient role).
+func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, externalID string) (*publish.Metrics, error) {
+	var param string
+	switch {
+	case shareURNRe.MatchString(externalID):
+		param = "shares"
+	case ugcPostURNRe.MatchString(externalID):
+		param = "ugcPosts"
+	default:
+		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige LinkedIn-Beitrags-ID", nil)
+	}
+	s, err := c.session(ctx, acc)
+	if err != nil {
+		return nil, err
+	}
+	q := "q=organizationalEntity&organizationalEntity=" + url.QueryEscape(OrganizationURN(s.orgID)) +
+		"&" + param + "=List(" + url.QueryEscape(externalID) + ")"
+	var resp struct {
+		Elements []struct {
+			TotalShareStatistics shareStatistics `json:"totalShareStatistics"`
+		} `json:"elements"`
+	}
+	_, err = c.do(ctx, s, http.MethodGet, "/rest/organizationalEntityShareStatistics?"+q, nil, &resp, nil)
+	if err != nil {
+		var pe *publish.Error
+		if asError(err, &pe) && pe.Status == http.StatusForbidden {
+			return nil, nil
+		}
+		return nil, err
+	}
+	m := &publish.Metrics{Raw: json.RawMessage(`{}`)}
+	if len(resp.Elements) > 0 {
+		st := resp.Elements[0].TotalShareStatistics
+		m.Impressions, m.Reach, m.Likes = st.ImpressionCount, st.UniqueImpressionsCount, st.LikeCount
+		m.Shares, m.Comments, m.Clicks = st.ShareCount, st.CommentCount, st.ClickCount
+		m.Raw = mustJSON(st)
+	}
+	return m, nil
+}
+
+// TestConnection checks the token by reading the organization's latest
+// post: "Verbunden mit LinkedIn-Organisation <name>".
+func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+	s, err := c.session(ctx, acc)
+	if err != nil {
+		return "", err
+	}
+	q := "author=" + url.QueryEscape(OrganizationURN(s.orgID)) + "&q=author&count=1"
+	hdr := http.Header{"X-Restli-Method": {"FINDER"}}
+	if _, err := c.do(ctx, s, http.MethodGet, "/rest/posts?"+q, nil, nil, hdr); err != nil {
+		return "", err
+	}
+	name := s.settings.OrganizationName
+	if name == "" {
+		name = s.orgID
+	}
+	return fmt.Sprintf("Verbunden mit LinkedIn-Organisation %s", name), nil
+}
