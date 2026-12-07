@@ -1,0 +1,350 @@
+package settings
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/fstest"
+
+	"github.com/redis/go-redis/v9"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/defaults"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
+)
+
+// deadRedis is a client that is never contacted successfully.
+func deadRedis() redis.UniversalClient {
+	return redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
+}
+
+func TestNewRequiresBackendAndDefaults(t *testing.T) {
+	if _, err := New(Options{}); err == nil {
+		t.Fatal("service without store and redis accepted")
+	}
+	// A shipped default that is missing or violates its schema must stop
+	// the start instead of seeding an invalid document.
+	base := fstest.MapFS{}
+	for _, key := range Keys() {
+		for _, name := range []string{"schemas/config/" + key + ".schema.json", "config/" + key + ".json"} {
+			b, err := defaults.FS.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			base[name] = &fstest.MapFile{Data: b}
+		}
+	}
+	tests := []struct {
+		name   string
+		mutate func(fs fstest.MapFS)
+	}{
+		{"missing default", func(fs fstest.MapFS) { delete(fs, "config/general.json") }},
+		{"invalid default", func(fs fstest.MapFS) {
+			fs["config/general.json"] = &fstest.MapFile{Data: []byte(`{"llmLogRetentionDays":0}`)}
+		}},
+		{"missing schema", func(fs fstest.MapFS) { delete(fs, "schemas/config/brand.schema.json") }},
+		{"broken schema", func(fs fstest.MapFS) {
+			fs["schemas/config/brand.schema.json"] = &fstest.MapFile{Data: []byte(`{"type":`)}
+		}},
+	}
+	if _, err := New(Options{Redis: deadRedis(), FS: base}); err != nil {
+		t.Fatalf("copied defaults rejected: %v", err)
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := fstest.MapFS{}
+			for k, v := range base {
+				fs[k] = v
+			}
+			tc.mutate(fs)
+			if _, err := New(Options{Redis: deadRedis(), FS: fs}); err == nil {
+				t.Fatal("New accepted broken defaults")
+			}
+		})
+	}
+}
+
+// Write and history methods of a read-only service (no database) fail
+// with ErrReadOnly; unknown keys fail with ErrUnknownKey first.
+func TestReadOnlyAndUnknownKeyGuards(t *testing.T) {
+	ctx := context.Background()
+	ro := newTestService(t, Options{Redis: deadRedis(), RefreshInterval: -1})
+	tests := []struct {
+		name string
+		call func() error
+		want error
+	}{
+		{"seed", func() error { _, err := ro.Seed(ctx); return err }, ErrReadOnly},
+		{"history", func() error { _, err := ro.History(ctx, KeyLLM); return err }, ErrReadOnly},
+		{"history version", func() error { _, err := ro.HistoryVersion(ctx, KeyLLM, 1); return err }, ErrReadOnly},
+		{"restore", func() error { _, err := ro.Restore(ctx, KeyLLM, 1, "x"); return err }, ErrReadOnly},
+		{"import", func() error {
+			_, err := ro.Import(ctx, Export{Documents: map[string]json.RawMessage{KeyGeneral: json.RawMessage(`{}`)}}, "x")
+			return err
+		}, ErrReadOnly},
+		{"get before load", func() error { _, err := ro.Get(ctx, KeyLLM); return err }, ErrNotFound},
+		{"get unknown", func() error { _, err := ro.Get(ctx, "nope"); return err }, ErrUnknownKey},
+		{"history unknown", func() error { _, err := ro.History(ctx, "nope"); return err }, ErrUnknownKey},
+		{"history version unknown", func() error { _, err := ro.HistoryVersion(ctx, "nope", 1); return err }, ErrUnknownKey},
+		{"restore unknown", func() error { _, err := ro.Restore(ctx, "nope", 1, "x"); return err }, ErrUnknownKey},
+		{"schema unknown", func() error { _, err := ro.Schema("nope"); return err }, ErrUnknownKey},
+		{"default unknown", func() error { _, err := ro.Default("nope"); return err }, ErrUnknownKey},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.call(); !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+	// A read-only service lists only the documents it has loaded.
+	if docs, err := ro.List(ctx); err != nil || len(docs) != 0 {
+		t.Fatalf("List before load = %+v, %v", docs, err)
+	}
+	if d, err := ro.Default(KeyGeneral); err != nil || !json.Valid(d) {
+		t.Fatalf("Default = %s, %v", d, err)
+	}
+}
+
+// handleNotification covers the change notifications other instances
+// publish: only newer versions are applied, malformed ones are ignored.
+func TestHandleNotification(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.New(t)
+	w := newTestService(t, Options{Store: st, RefreshInterval: -1})
+	if _, err := w.Seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A newer version in the database that w did not see yet (saved by
+	// another instance).
+	other := newTestService(t, Options{Store: st, RefreshInterval: -1})
+	if _, err := other.Save(ctx, KeyGeneral, json.RawMessage(`{"timezone":"Europe/Vienna"}`), 1, "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	ro := newTestService(t, Options{Redis: deadRedis(), RefreshInterval: -1})
+	ro.apply(domain.ConfigDocument{Key: KeyGeneral, Version: 1, Data: json.RawMessage(`{}`)}, false)
+
+	doc := func(v int, data string) string {
+		b, _ := json.Marshal(notification{Key: KeyGeneral, Version: v,
+			Document: &domain.ConfigDocument{Key: KeyGeneral, Version: v, Data: json.RawMessage(data)}})
+		return string(b)
+	}
+	tests := []struct {
+		name        string
+		svc         *Service
+		payload     string
+		wantVersion int
+		wantTZ      string
+		wantChanges int32
+	}{
+		{"malformed", w, `{bad`, 1, DefaultTimezone, 0},
+		{"unknown key", w, `{"key":"nope","version":5}`, 1, DefaultTimezone, 0},
+		{"same version", w, doc(1, `{"timezone":"UTC"}`), 1, DefaultTimezone, 0},
+		{"older version", w, doc(0, `{"timezone":"UTC"}`), 1, DefaultTimezone, 0},
+		{"writer reloads without document", w, `{"key":"general","version":2}`, 2, "Europe/Vienna", 1},
+		{"read-only ignores without document", ro, `{"key":"general","version":2}`, 1, DefaultTimezone, 0},
+		{"read-only applies document", ro, doc(3, `{"timezone":"Asia/Tokyo"}`), 3, "Asia/Tokyo", 1},
+		{"read-only ignores mismatched document key", ro,
+			`{"key":"general","version":4,"document":{"key":"brand","version":4,"data":{}}}`, 3, "Asia/Tokyo", 0},
+		{"unparsable document keeps previous value", ro, doc(5, `{"timezone":42}`), 3, "Asia/Tokyo", 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var changes atomic.Int32
+			unsub := tc.svc.Subscribe(func(Change) { changes.Add(1) })
+			defer unsub()
+			tc.svc.handleNotification(ctx, tc.payload)
+			if v := tc.svc.Version(KeyGeneral); v != tc.wantVersion {
+				t.Fatalf("version = %d, want %d", v, tc.wantVersion)
+			}
+			if tz := tc.svc.General().Timezone; tz != tc.wantTZ {
+				t.Fatalf("timezone = %q, want %q", tz, tc.wantTZ)
+			}
+			if n := changes.Load(); n != tc.wantChanges {
+				t.Fatalf("listener calls = %d, want %d", n, tc.wantChanges)
+			}
+		})
+	}
+}
+
+// A read-only service skips malformed or foreign mirror entries and keeps
+// the shipped default for them.
+func TestReadOnlyLoadSkipsMalformedMirror(t *testing.T) {
+	ctx := context.Background()
+	rdb, prefix := testRedis(t)
+	ro := newTestService(t, Options{Redis: rdb, RedisPrefix: prefix, RefreshInterval: -1})
+	if err := rdb.Set(ctx, ro.mirrorKey(KeyGeneral), `{bad`, 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	good, _ := json.Marshal(domain.ConfigDocument{Key: KeyBrand, Version: 4, Data: json.RawMessage(`{"name":"X"}`)})
+	if err := rdb.Set(ctx, ro.mirrorKey(KeyBrand), good, 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	// A document whose data does not parse keeps the default.
+	broken, _ := json.Marshal(domain.ConfigDocument{Key: KeyPrompts, Version: 2, Data: json.RawMessage(`{"templates":[1]}`)})
+	if err := rdb.Set(ctx, ro.mirrorKey(KeyPrompts), broken, 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ro.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ro.Version(KeyGeneral) != 0 || ro.General().Timezone != DefaultTimezone {
+		t.Fatalf("malformed mirror applied: v%d %+v", ro.Version(KeyGeneral), ro.General())
+	}
+	if ro.Version(KeyPrompts) != 0 {
+		t.Fatalf("unparsable mirror applied: v%d", ro.Version(KeyPrompts))
+	}
+	if ro.Version(KeyBrand) != 4 || ro.Brand().Name != "X" {
+		t.Fatalf("valid mirror not applied: v%d %+v", ro.Version(KeyBrand), ro.Brand())
+	}
+	docs, err := ro.List(ctx)
+	if err != nil || len(docs) != 1 || docs[0].Key != KeyBrand {
+		t.Fatalf("List = %+v, %v", docs, err)
+	}
+	// Redis down: Load reports the error instead of silently keeping
+	// defaults.
+	dead := newTestService(t, Options{Redis: deadRedis(), RefreshInterval: -1})
+	if err := dead.Load(ctx); err == nil {
+		t.Fatal("Load with unreachable redis succeeded")
+	}
+}
+
+func TestHistoryVersionAndRestoreErrors(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.New(t)
+	presets, err := llm.LoadPresets("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestService(t, Options{Store: st, Audit: audit.New(st, nil), Presets: presets, RefreshInterval: -1})
+	if _, err := s.Seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save(ctx, KeyGeneral, json.RawMessage(`{"timezone":"UTC"}`), 1, "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.HistoryVersion(ctx, KeyGeneral, 2)
+	if err != nil || h.Version != 2 || !strings.Contains(string(h.Data), "UTC") {
+		t.Fatalf("HistoryVersion = %+v, %v", h, err)
+	}
+	if _, err := s.HistoryVersion(ctx, KeyGeneral, 99); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing version err = %v", err)
+	}
+	// An old version that no longer passes validation (e.g. the rules got
+	// stricter) is not restored.
+	if _, err := st.SaveConfig(ctx, KeyLLM, json.RawMessage(`{"adapters":{"x":{"preset":"gone"}}}`), 1, "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveConfig(ctx, KeyLLM, mustDefault(t, s, KeyLLM), 2, "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Restore(ctx, KeyLLM, 2, "x")
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("restore of invalid version err = %v, want *ValidationError", err)
+	}
+	if cur, _ := st.GetConfig(ctx, KeyLLM); cur.Version != 3 {
+		t.Fatalf("invalid restore stored v%d", cur.Version)
+	}
+	// An empty import is rejected with a field error.
+	if _, err := s.Import(ctx, Export{}, "x"); !hasPath(err, "documents") {
+		t.Fatalf("empty import err = %v", err)
+	}
+}
+
+func TestValidationErrorFormatting(t *testing.T) {
+	tests := []struct {
+		name   string
+		fields []FieldError
+		want   string
+		nFinal int
+	}{
+		{"no fields is nil", nil, "", 0},
+		{"whole document and path", []FieldError{{"b", "zwei"}, {"", "eins"}},
+			`settings: document "llm" is invalid: eins; b: zwei`, 2},
+		{"duplicates removed", []FieldError{{"a", "x"}, {"a", "x"}, {"a", "y"}},
+			`settings: document "llm" is invalid: a: x; a: y`, 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ve := &ValidationError{Key: KeyLLM, Fields: tc.fields}
+			err := ve.orNil()
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("orNil = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tc.want || len(ve.Fields) != tc.nFinal {
+				t.Fatalf("err = %v (%d fields), want %q", err, len(ve.Fields), tc.want)
+			}
+		})
+	}
+}
+
+// Every schema violation gets a German message (UI copy) and the
+// security checks on adapter commands hold also without a preset registry.
+func TestValidationMessagesAndCommandChecks(t *testing.T) {
+	presets, err := llm.LoadPresets("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withPresets := newTestService(t, Options{Redis: deadRedis(), Presets: presets, AllowCustomCommands: true})
+	noPresets := newTestService(t, Options{Redis: deadRedis()})
+	tests := []struct {
+		name    string
+		svc     *Service
+		key     string
+		doc     string
+		path    string
+		message string // substring
+	}{
+		{"enum", noPresets, KeyBrand, `{"address":"ihr"}`, "address", "Erlaubte Werte"},
+		{"type", noPresets, KeyLLM, `{"queue":{"maxParallel":"x"}}`, "queue.maxParallel", "Erwartet: ganze Zahl (gefunden: Text)"},
+		{"maximum", noPresets, KeyLLM, `{"queue":{"maxParallel":9}}`, "queue.maxParallel", "höchstens"},
+		{"minimum", noPresets, KeyGeneral, `{"llmLogRetentionDays":0}`, "llmLogRetentionDays", "mindestens"},
+		{"not an object", noPresets, KeyGeneral, `"x"`, "", "JSON-Objekt"},
+		{"extra args bypass mode", noPresets, KeyLLM,
+			`{"adapters":{"claude":{"preset":"claude","extraArgs":["--permission-mode","bypassPermissions"]}}}`,
+			"adapters.claude.extraArgs", "Unzulässiges Argument"},
+		{"override dangerous flag without registry", noPresets, KeyLLM,
+			`{"adapters":{"claude":{"preset":"claude","override":{"invoke":{"args":["--dangerously-skip-permissions"]}}}}}`,
+			"adapters.claude.override", "nicht erlaubt"},
+		{"override bypass mode with registry", withPresets, KeyLLM,
+			`{"adapters":{"claude":{"preset":"claude","override":{"invoke":{"args":["--permission-mode=bypassPermissions"]}}}}}`,
+			"adapters.claude", "nicht erlaubt"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.svc.Validate(tc.key, []byte(tc.doc))
+			var ve *ValidationError
+			if !errors.As(err, &ve) {
+				t.Fatalf("err = %v, want *ValidationError", err)
+			}
+			for _, f := range ve.Fields {
+				if f.Path == tc.path && strings.Contains(f.Message, tc.message) {
+					return
+				}
+			}
+			t.Fatalf("no field %q with %q in %+v", tc.path, tc.message, ve.Fields)
+		})
+	}
+}
+
+func TestPlatformsEnabled(t *testing.T) {
+	p := Platforms{Platforms: map[string]PlatformRules{"a": {Enabled: true}, "b": {}}}
+	if got := p.Enabled(); len(got) != 1 || got[0] != "a" {
+		t.Fatalf("Enabled = %v", got)
+	}
+	if got := (Platforms{}).Enabled(); got == nil || len(got) != 0 {
+		t.Fatalf("Enabled of empty = %#v, want empty non-nil slice", got)
+	}
+}
