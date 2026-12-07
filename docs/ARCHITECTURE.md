@@ -141,6 +141,7 @@ die den Wert aus einer Datei liest (Docker-/Kubernetes-Secrets).
 | `ZENITCAST_PUBLIC_URL` | app | ja | öffentliche Adresse, für OAuth-Callbacks und Links |
 | `ZENITCAST_LISTEN_ADDR` | alle | nein (`:8080`) | HTTP-Port (beim Worker nur Health/Metriken) |
 | `ZENITCAST_DATA_DIR` | worker | nein (`/data`) | Volume für `tools/` (installierte CLIs) und `cli-home/` (Login-Daten) |
+| `ZENITCAST_GITHUB_TOKEN` | app | nein | GitHub-Token für die Changelog-Quelle (GitHub-Releases-API, höheres Rate-Limit); nur Lesezugriff nötig |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | worker | nein (`false`) | eigene CLI-Befehle außerhalb der Presets erlauben (siehe 5.5) |
 | `ZENITCAST_LOG_LEVEL`, `ZENITCAST_LOG_FORMAT` | alle | nein | `info`/`debug`, `json`/`text` |
 
