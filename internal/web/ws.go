@@ -23,7 +23,9 @@ type clientMessage struct {
 
 // wsRecheckInterval bounds how long a session socket outlives the login
 // session or admin role of its user (deactivation, demotion, password
-// change, deletion, logout, expiry).
+// change, deletion, logout, expiry). 5 seconds keeps a revoked admin's
+// terminal short-lived at the cost of one session lookup per open socket;
+// sockets are few (admins only), so it is not configurable.
 const wsRecheckInterval = 5 * time.Second
 
 // socketAuthorized reports whether the login session behind a socket still

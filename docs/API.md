@@ -66,6 +66,13 @@ configured and enabled.
 | POST | `/api/llm/jobs/{id}/retry` | E | `LLMJob`; 409 `conflict` unless FAILED, 409 `no_adapters` when the task routes to no adapter (the job stays FAILED) |
 | WS | `/api/ws/sessions/{sessionId}` | A | server → `{"type":"output","text"}`, `{"type":"exit","code"}`; client → `{"type":"input","text"}` |
 
+Session socket notes: the server re-checks the login session and admin role behind a socket every 5 seconds and
+closes it when they are gone (logout, expiry, deactivation, demotion, password change). 5 seconds is short enough
+for a revoked admin and costs one session lookup per open socket; it is not configurable. Input the worker cannot
+queue (the CLI does not read its terminal, 64 lines buffered) is not dropped silently: the stream gets an output event
+starting with `Eingabe verworfen`. The stream keeps about 5000 events; longer sessions drop the oldest, and the worker
+then adds an output event with a notice (`ältere Ausgabe wird nicht mehr angezeigt`) every 4999 events.
+
 ## Sources and ideas
 
 | Method | Path | Role | Body / Result |
