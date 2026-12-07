@@ -261,7 +261,8 @@ Beispiele für Wiederholungen:
 eine Zeitzone. Standard-Slots je Plattform kommen aus dem Dokument `platforms`.
 
 Unter **Termine** siehst du alle geplanten Veröffentlichungen. Du kannst sie verschieben oder streichen.
-**Zurückziehen** setzt den Entwurf auf `DRAFT` zurück und streicht alle offenen Termine.
+**Planung aufheben** im Review-Editor eines eingeplanten Entwurfs setzt ihn auf `DRAFT` zurück und streicht alle
+offenen Termine.
 
 ## 9. Veröffentlichen
 
