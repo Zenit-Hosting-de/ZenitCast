@@ -1,0 +1,65 @@
+name: Bug report
+description: Something does not work as described.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please do **not** report security vulnerabilities here; use
+        [private vulnerability reporting](https://github.com/Zenit-Hosting-de/ZenitCast/security/advisories/new) instead (see SECURITY.md).
+        Never paste tokens, webhook URLs, setup keys or CLI login data.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to ...
+        2. Click ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ZenitCast version
+      description: Output of `zenitcast version` or the image tag.
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment
+      options:
+        - Docker Compose
+        - Kubernetes
+        - Binary
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Setup / login
+        - LLM adapters / CLI install
+        - Sources / ideas
+        - Review / drafts
+        - Scheduling / publishing
+        - Platform connectors
+        - Configuration
+        - Web UI
+        - Deployment / image
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: Please redact secrets. This will be rendered as code.
+      render: text
