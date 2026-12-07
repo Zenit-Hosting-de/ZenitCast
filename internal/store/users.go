@@ -398,10 +398,20 @@ func (s *Store) ListAudit(ctx context.Context, limit int, before *time.Time) ([]
 // transaction get the same timestamp). Without beforeID it behaves like
 // ListAudit.
 func (s *Store) ListAuditBefore(ctx context.Context, limit int, before *time.Time, beforeID *uuid.UUID) ([]domain.AuditEntry, error) {
+	// The cursor is spelled out per case so that it bounds the scan of
+	// audit_log_created_idx instead of filtering every newer entry.
+	where, args := "", []any{limitOr(limit, 100)}
+	switch {
+	case before == nil:
+	case beforeID == nil:
+		where, args = `WHERE created_at < $2`, append(args, *before)
+	default:
+		where = `WHERE created_at <= $2 AND (created_at < $2 OR id < $3)`
+		args = append(args, *before, *beforeID)
+	}
 	rows, err := s.db.Query(ctx, `
-		SELECT id, actor, action, target_type, target_id, details, created_at FROM audit_log
-		WHERE $1::timestamptz IS NULL OR created_at < $1 OR ($3::uuid IS NOT NULL AND created_at = $1 AND id < $3)
-		ORDER BY created_at DESC, id DESC LIMIT $2`, before, limitOr(limit, 100), beforeID)
+		SELECT id, actor, action, target_type, target_id, details, created_at FROM audit_log `+where+`
+		ORDER BY created_at DESC, id DESC LIMIT $1`, args...)
 	if err != nil {
 		return nil, err
 	}
