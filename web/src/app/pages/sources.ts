@@ -298,7 +298,7 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
         </div>
         <div class="app-row">
           <z-toggle [formField]="f.autoApprove" ariaLabel="Auto-Freigabe" />
-          <span>Auto-Freigabe (Entwürfe ohne Review freigeben)</span>
+          <span>Auto-Freigabe (Entwürfe ohne Prüfung freigeben)</span>
         </div>
       </div>
       <ng-container zDialogActions>
@@ -834,7 +834,10 @@ export class SourcesPage {
     this.polling.set(source.id);
     try {
       const result = await this.api.pollSource(source.id);
-      this.toast.success(`${formatNumber(result.newItems)} neue Einträge aus ${source.name}`);
+      const n = result.newItems;
+      this.toast.success(
+        `${formatNumber(n)} ${n === 1 ? 'neuer Eintrag' : 'neue Einträge'} aus ${source.name}`,
+      );
       this.sources.reload();
       if (this.selected()?.id === source.id) {
         this.items.reload();

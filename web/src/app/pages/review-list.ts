@@ -93,7 +93,10 @@ import { Loading } from '../shared/loading';
                     </td>
                     <td>
                       @if (d.warnings.length) {
-                        <z-badge status="warning">{{ d.warnings.length }} Warnungen</z-badge>
+                        <z-badge status="warning"
+                          >{{ d.warnings.length }}
+                          {{ d.warnings.length === 1 ? 'Hinweis' : 'Hinweise' }}</z-badge
+                        >
                       } @else {
                         <span class="z-subtle">keine</span>
                       }

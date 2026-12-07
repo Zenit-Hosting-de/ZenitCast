@@ -157,7 +157,8 @@ export class SettingsPage {
     const keys = Object.keys(data.documents);
     this.dialog
       .confirm({
-        title: `${keys.length} Dokumente importieren?`,
+        title:
+          keys.length === 1 ? '1 Dokument importieren?' : `${keys.length} Dokumente importieren?`,
         body: `Überschrieben werden: ${keys.join(', ')}. Frühere Versionen bleiben in der Historie.`,
         confirmLabel: 'Importieren',
         cancelLabel: 'Abbrechen',
