@@ -28,9 +28,13 @@ type fakeJobs struct {
 	mu    sync.Mutex
 	specs []jobs.Spec
 	rows  []*domain.LLMJob
+	fail  error // returned before any row is created
 }
 
 func (f *fakeJobs) EnqueueSpec(ctx context.Context, s jobs.Spec) (*domain.LLMJob, error) {
+	if f.fail != nil {
+		return nil, f.fail
+	}
 	corr, err := json.Marshal(s.Correlation)
 	if err != nil {
 		return nil, err
@@ -580,5 +584,44 @@ func TestInvalidTargetURLWarningSurvivesRewrite(t *testing.T) {
 	}
 	if n := len(cur.Warnings); n != 1 {
 		t.Errorf("warnings = %+v", cur.Warnings)
+	}
+}
+
+func TestAcceptWithoutJobsKeepsIdeaNew(t *testing.T) {
+	f := newFixture(t)
+	_, item, camp := f.source(t, false)
+	idea := f.idea(t, item, camp)
+	f.jobs.fail = jobs.ErrNoAdapters
+
+	if _, err := f.svc.AcceptIdea(f.ctx, idea.ID, nil, false, "alice"); !errors.Is(err, jobs.ErrNoAdapters) {
+		t.Fatalf("accept: %v", err)
+	}
+	got, err := f.st.GetIdea(f.ctx, idea.ID)
+	if err != nil || got.Status != domain.IdeaNew {
+		t.Fatalf("idea = %+v, %v", got, err)
+	}
+	if posts, _ := f.st.ListPostsByIdea(f.ctx, idea.ID); len(posts) != 0 {
+		t.Fatalf("posts = %+v", posts)
+	}
+
+	// After fixing the configuration the idea can be accepted.
+	f.jobs.fail = nil
+	ar, err := f.svc.AcceptIdea(f.ctx, idea.ID, nil, false, "alice")
+	if err != nil || len(ar.JobIDs) != 2 {
+		t.Fatalf("retry accept = %+v, %v", ar, err)
+	}
+}
+
+func TestManualIdeaWithoutJobsIsNotKept(t *testing.T) {
+	f := newFixture(t)
+	f.jobs.fail = jobs.ErrNoAdapters
+
+	idea, _, err := f.svc.CreateManualIdea(f.ctx, ManualIdeaInput{Title: "Ohne Adapter"}, "alice")
+	if !errors.Is(err, jobs.ErrNoAdapters) || idea != nil {
+		t.Fatalf("create = %+v, %v", idea, err)
+	}
+	ideas, err := f.st.ListIdeas(f.ctx, store.IdeaFilter{})
+	if err != nil || len(ideas) != 0 {
+		t.Fatalf("ideas = %+v, %v", ideas, err)
 	}
 }

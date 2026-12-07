@@ -419,7 +419,14 @@ func (s *Service) CreateManualIdea(ctx context.Context, in ManualIdeaInput, acto
 	if err != nil {
 		return nil, nil, err
 	}
-	res, err := s.enqueueDrafts(ctx, *post, *idea, nil, nil, campaign, platforms, in.Variants, actor)
+	res, queued, err := s.enqueueDrafts(ctx, *post, *idea, nil, nil, campaign, platforms, in.Variants, actor)
+	if err != nil && !queued {
+		// Without any job the idea would never get drafts: do not keep it.
+		if derr := s.st.DeleteIdea(context.WithoutCancel(ctx), idea.ID); derr != nil {
+			return idea, res, errors.Join(err, derr)
+		}
+		return nil, nil, err
+	}
 	return idea, res, err
 }
 
@@ -476,7 +483,27 @@ func (s *Service) AcceptIdea(ctx context.Context, ideaID uuid.UUID, platforms []
 	if actor == "" {
 		actor = ActorPipeline
 	}
-	return s.enqueueDrafts(ctx, *post, *idea, item, src, campaign, platforms, variants, actor)
+	res, queued, err := s.enqueueDrafts(ctx, *post, *idea, item, src, campaign, platforms, variants, actor)
+	if err != nil && !queued {
+		// Without any job the idea would stay ACCEPTED without drafts and
+		// could not be accepted again: undo the acceptance.
+		if uerr := s.undoAccept(context.WithoutCancel(ctx), post.ID, idea.ID); uerr != nil {
+			return res, errors.Join(err, uerr)
+		}
+		return nil, err
+	}
+	return res, err
+}
+
+// undoAccept removes the post of an accepted idea and moves it back to NEW.
+func (s *Service) undoAccept(ctx context.Context, postID, ideaID uuid.UUID) error {
+	return s.st.WithTx(ctx, func(q *store.Store) error {
+		if err := q.DeletePost(ctx, postID); err != nil {
+			return err
+		}
+		_, err := q.UpdateIdeaStatus(ctx, ideaID, domain.IdeaAccepted, domain.IdeaNew)
+		return err
+	})
 }
 
 // DiscardIdea moves a NEW idea to DISCARDED.
@@ -564,16 +591,18 @@ func (s *Service) draftLink(post domain.Post, platform string, campaign *domain.
 	return s.opts.UTM.Build(post.TargetURL, platform, slug)
 }
 
+// enqueueDrafts enqueues one drafts job per platform. queued reports
+// whether a job row was created, even when an error follows.
 func (s *Service) enqueueDrafts(ctx context.Context, post domain.Post, idea domain.Idea, item *domain.SourceItem,
-	src *domain.Source, campaign *domain.Campaign, platforms []string, variants bool, actor string) (*AcceptResult, error) {
-	res := &AcceptResult{PostID: post.ID, JobIDs: []uuid.UUID{}}
+	src *domain.Source, campaign *domain.Campaign, platforms []string, variants bool, actor string) (res *AcceptResult, queued bool, err error) {
+	res = &AcceptResult{PostID: post.ID, JobIDs: []uuid.UUID{}}
 	task := domain.TaskDrafts
 	if variants {
 		task = domain.TaskDraftVariants
 	}
 	schema, err := s.opts.Prompts.SchemaFor(task)
 	if err != nil {
-		return res, err
+		return res, false, err
 	}
 	data := struct {
 		Idea      promptIdea      `json:"idea"`
@@ -585,18 +614,19 @@ func (s *Service) enqueueDrafts(ctx context.Context, post domain.Post, idea doma
 		link, _ := s.draftLink(post, p, campaign)
 		prompt, err := s.opts.Prompts.Build(s.opts.Config, PromptRequest{Task: task, Platform: p, Data: data, Link: link})
 		if err != nil {
-			return res, err
+			return res, queued, err
 		}
 		job, err := s.opts.Jobs.EnqueueSpec(ctx, jobs.Spec{Task: task, Prompt: prompt, Schema: schema, ExpectJSON: true,
 			Correlation: DraftsCorrelation{PostID: post.ID, IdeaID: idea.ID, Platform: p, Variants: variants, Actor: actor}})
+		queued = queued || job != nil
 		if job != nil && err == nil {
 			res.JobIDs = append(res.JobIDs, job.ID)
 		}
 		if err != nil {
-			return res, fmt.Errorf("pipeline: enqueue %s job for %s: %w", task, p, err)
+			return res, queued, fmt.Errorf("pipeline: enqueue %s job for %s: %w", task, p, err)
 		}
 	}
-	return res, nil
+	return res, queued, nil
 }
 
 // ---- drafts ----------------------------------------------------------------

@@ -288,6 +288,11 @@ func (s *Store) UpdateIdea(ctx context.Context, x *domain.Idea) error {
 		x.ID, x.Title, x.Angle, x.Notes, x.CampaignID, x.LLMJobID)
 }
 
+// DeleteIdea removes an idea with its posts and drafts.
+func (s *Store) DeleteIdea(ctx context.Context, id uuid.UUID) error {
+	return execOne(ctx, s.db, `DELETE FROM idea WHERE id = $1`, id)
+}
+
 // UpdateIdeaStatus changes the status from -> to. It returns ErrNotFound if
 // the idea does not exist and ErrConflict if its status is not from.
 func (s *Store) UpdateIdeaStatus(ctx context.Context, id uuid.UUID, from, to domain.IdeaStatus) (*domain.Idea, error) {
@@ -343,6 +348,11 @@ func (s *Store) ListPostsByIdea(ctx context.Context, ideaID uuid.UUID) ([]domain
 		return nil, err
 	}
 	return collect(rows, scanPost)
+}
+
+// DeletePost removes a post with its drafts.
+func (s *Store) DeletePost(ctx context.Context, id uuid.UUID) error {
+	return execOne(ctx, s.db, `DELETE FROM post WHERE id = $1`, id)
 }
 
 // UpdatePost writes campaign and target URL of a post.
