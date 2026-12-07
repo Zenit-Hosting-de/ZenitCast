@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 )
 
 // Input for a login CLI that does not read its terminal must not block the
@@ -113,5 +115,55 @@ func TestSessionInputReachesPTY(t *testing.T) {
 	}
 	if err := s.input("late"); err == nil {
 		t.Fatal("input accepted after the session ended")
+	}
+}
+
+// An input line the session cannot queue is not dropped silently: the
+// session output (and with it the web terminal) gets a notice.
+func TestSessionInputDroppedIsReported(t *testing.T) {
+	w, q := newIdleWorker(t, nil, nil, nil)
+	ctx := context.Background()
+	s := &session{id: "full", cancel: func() {}, stdin: make(chan string, 1)}
+	s.stdin <- "busy\r"
+	w.sessMu.Lock()
+	w.sessions[s.id] = s
+	w.sessMu.Unlock()
+
+	w.dispatch(ctx, jobs.Command{Type: jobs.CmdInput, SessionID: "full", Text: "code"})
+	out, _ := sessionEvents(t, q, "full")
+	if !strings.Contains(out, "Eingabe verworfen") {
+		t.Fatalf("output %q, want notice about dropped input", out)
+	}
+	if got := <-s.stdin; got != "busy\r" || len(s.stdin) != 0 {
+		t.Fatalf("queued input %q (len %d)", got, len(s.stdin))
+	}
+
+	// A session without input (install) reports the same.
+	w.sessMu.Lock()
+	w.sessions["install"] = &session{id: "install", cancel: func() {}}
+	w.sessMu.Unlock()
+	w.dispatch(ctx, jobs.Command{Type: jobs.CmdInput, SessionID: "install", Text: "y"})
+	if out, _ := sessionEvents(t, q, "install"); !strings.Contains(out, "Eingabe verworfen") {
+		t.Fatalf("install output %q", out)
+	}
+}
+
+// A session whose output exceeds what its stream keeps says so in the
+// stream, so a terminal that connects late knows that output is missing.
+func TestSessionOutputMarksTruncation(t *testing.T) {
+	old := truncationNoticeEvery
+	truncationNoticeEvery = 3
+	t.Cleanup(func() { truncationNoticeEvery = old })
+	w, q := newIdleWorker(t, nil, nil, nil)
+	out := &sessionOutput{ctx: context.Background(), w: w, id: "long"}
+	for i := range 7 {
+		out.line("zeile " + string(rune('a'+i)))
+	}
+	text, _ := sessionEvents(t, q, "long")
+	if n := strings.Count(text, "ältere Ausgabe wird nicht mehr angezeigt"); n != 2 {
+		t.Fatalf("%d notices in %q, want 2", n, text)
+	}
+	if !strings.Contains(text, "zeile g") {
+		t.Fatalf("output lost: %q", text)
 	}
 }

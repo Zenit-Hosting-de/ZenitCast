@@ -3,7 +3,9 @@
 // probes and unpausing adapters. It talks to the worker over Redis only:
 // commands go to the worker control stream, session output comes back on a
 // per-session stream that keeps the full history (up to 5000 events, one
-// hour), so late subscribers see earlier output.
+// hour), so late subscribers see earlier output. A longer session drops its
+// oldest events; the worker then writes a notice into the stream, so a
+// late subscriber knows that output is missing.
 package sessions
 
 import (

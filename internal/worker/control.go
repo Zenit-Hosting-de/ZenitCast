@@ -57,7 +57,10 @@ func (w *Worker) dispatch(ctx context.Context, cmd jobs.Command) {
 	case jobs.CmdInput:
 		if s := w.session(cmd.SessionID); s != nil {
 			if err := s.input(cmd.Text); err != nil {
-				log.Warn("session input", "err", err)
+				// Never drop input silently: the terminal in the UI shows
+				// that the line did not reach the program.
+				log.Warn("session input dropped", "err", err)
+				_ = w.q.AppendSessionEvent(ctx, cmd.SessionID, jobs.SessionEvent{Type: jobs.EventOutput, Text: inputDroppedMessage + "\n"})
 			}
 		}
 	case jobs.CmdCancel:

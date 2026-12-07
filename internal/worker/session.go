@@ -33,6 +33,11 @@ type session struct {
 // CLI does not read the terminal.
 const inputQueue = 64
 
+// inputDroppedMessage is written to the session output when an input line
+// could not be queued (the program does not read its terminal, or the
+// session does not take input).
+const inputDroppedMessage = "Eingabe verworfen: Das Programm nimmt gerade keine Eingaben an. Warte, bis es nach einer Eingabe fragt, und sende sie dann erneut."
+
 // input queues a line for the session's terminal. It never blocks: the
 // control loop that calls it also handles Cancel, and a CLI that does not
 // read its terminal would block a PTY write once the input buffer is full.
@@ -73,7 +78,18 @@ type sessionOutput struct {
 	id  string
 	mu  sync.Mutex
 	st  ansiStripper
+	n   int // output events written
 }
+
+// truncationNoticeEvery is how many output events a session writes before
+// it adds a notice that older output is dropped: the session stream keeps
+// only about jobs.SessionMaxLen events, so a terminal that (re)connects
+// later would otherwise miss the beginning without knowing it. Repeating
+// the notice keeps one in every window of that size.
+var truncationNoticeEvery = jobs.SessionMaxLen - 1
+
+// truncationNotice is the text of that notice.
+const truncationNotice = "\n[Hinweis: Die Ausgabe ist sehr lang. Nur die letzten rund 5000 Abschnitte bleiben erhalten; ältere Ausgabe wird nicht mehr angezeigt.]\n"
 
 func (o *sessionOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
@@ -85,6 +101,14 @@ func (o *sessionOutput) Write(p []byte) (int, error) {
 }
 
 func (o *sessionOutput) emit(text string) {
+	o.append(text)
+	o.n++
+	if truncationNoticeEvery > 0 && o.n%truncationNoticeEvery == 0 {
+		o.append(truncationNotice)
+	}
+}
+
+func (o *sessionOutput) append(text string) {
 	if err := o.w.q.AppendSessionEvent(o.ctx, o.id, jobs.SessionEvent{Type: jobs.EventOutput, Text: text}); err != nil {
 		o.w.log.Warn("write session output", "session", o.id, "err", err)
 	}

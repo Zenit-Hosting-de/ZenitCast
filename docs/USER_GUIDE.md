@@ -115,6 +115,11 @@ gestreamt wird:
 Die Sitzung endet automatisch nach 10 Minuten und wird protokolliert. Login-Daten, die eine CLI selbst speichert, landen
 in `/data/cli-home` auf dem Worker.
 
+Eingaben puffert der Worker, bis die CLI sie liest (höchstens 64 Zeilen). Liest die CLI gerade nicht oder ist der
+Puffer voll, verwirft der Worker die Zeile und schreibt „Eingabe verworfen“ ins Terminal. Warte dann, bis die CLI nach
+einer Eingabe fragt, und sende sie erneut. Von einer Sitzung bleiben die letzten rund 5000 Ausgabe-Abschnitte erhalten.
+Wird die Ausgabe länger, steht ein Hinweis im Terminal, dass ältere Ausgabe nicht mehr angezeigt wird.
+
 Wenn das nicht klappt, gibt es zwei Alternativen:
 
 - **Zugangsdaten hochladen:** Manche CLIs melden sich nur per Browser-Weiterleitung auf `localhost` an, was im Container
