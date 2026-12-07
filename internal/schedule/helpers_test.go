@@ -69,8 +69,8 @@ func newRedis(t *testing.T) (*redis.Client, string) {
 	t.Cleanup(func() {
 		ctx := context.Background()
 		iter := rdb.Scan(ctx, 0, prefix+"*", 1000).Iterator()
-		for iter.Next(ctx) {
-			rdb.Del(ctx, iter.Val())
+		for key := range iter.Vals(ctx) {
+			rdb.Del(ctx, key)
 		}
 		_ = rdb.Close()
 	})
