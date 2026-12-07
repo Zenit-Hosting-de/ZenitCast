@@ -133,6 +133,10 @@ ship in [`defaults/`](defaults); a brand-voice example lives in `defaults/exampl
 
 - **Docker Compose:** [`deploy/compose/compose.json`](deploy/compose/compose.json)
 - **Kubernetes** (own namespace `zenitcast`): [`deploy/k8s/`](deploy/k8s)
+- **Helm, one command** (app, worker, bundled PostgreSQL and Valkey, generated secrets):
+  `helm install zenitcast deploy/helm/zenitcast -n zenitcast --create-namespace`, then `helm test zenitcast -n
+  zenitcast --logs`; chart docs in [`deploy/helm/zenitcast`](deploy/helm/zenitcast/README.md). For production, use
+  a managed PostgreSQL (`postgresql.enabled=false`).
 - Images: `ghcr.io/zenit-hosting-de/zenitcast` for `linux/amd64` and `linux/arm64`, tags `vX.Y.Z`, `X.Y` and
   `latest`, signed with cosign (keyless) and published with an SBOM.
 

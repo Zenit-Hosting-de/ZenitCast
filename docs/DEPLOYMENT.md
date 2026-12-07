@@ -345,19 +345,56 @@ conditional updates, so posts are not published twice. Do **not** scale the work
 
 ## Helm
 
-The chart in [`deploy/helm/zenitcast`](../deploy/helm/zenitcast) renders the same objects as the manifests above
-(app and worker Deployments, Service, NetworkPolicies, worker PVC, ServiceAccount, optional Ingress and
-`PodMonitor`) into an existing namespace. PostgreSQL and Redis stay external.
+The chart in [`deploy/helm/zenitcast`](../deploy/helm/zenitcast) installs ZenitCast with one command. Besides the
+objects of the manifests above (app and worker Deployments, Service, NetworkPolicies, worker PVC, ServiceAccount,
+optional Ingress and `PodMonitor`) it runs, by default, a single-instance PostgreSQL 17 (official image, PostgreSQL
+License) and Valkey 8 (Redis-compatible, BSD-3-Clause) as StatefulSets and generates the Secret with the encryption
+key, the setup key and the service passwords:
 
 ```sh
-kubectl create namespace zenitcast
-kubectl label namespace zenitcast pod-security.kubernetes.io/enforce=restricted
+helm install zenitcast deploy/helm/zenitcast -n zenitcast --create-namespace
+helm test zenitcast -n zenitcast --logs
+kubectl -n zenitcast port-forward svc/zenitcast-app 8080:80     # then http://localhost:8080
+kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.setup-key}' | base64 -d; echo
+kubectl -n zenitcast get secret zenitcast -o yaml > zenitcast-secret-backup.yaml   # keep outside the cluster
+```
+
+Every pod meets the Pod Security Standard `restricted` (`kubectl label namespace zenitcast
+pod-security.kubernetes.io/enforce=restricted`). The bundled PostgreSQL accepts connections only from the app, Valkey
+only from app and worker. Generated values are read back on every upgrade and never change; the Secret
+(`helm.sh/resource-policy: keep`) and the PVCs of PostgreSQL and Valkey survive `helm uninstall` on purpose. To
+remove them deliberately: `kubectl -n zenitcast delete secret zenitcast` and
+`kubectl -n zenitcast delete pvc data-zenitcast-postgresql-0 data-zenitcast-redis-0` (always both: an old database
+cannot be read with a new encryption key and password).
+
+The bundled services suit small installations. For production use a managed PostgreSQL (with its own backups) and
+Redis/Valkey: disable the bundled services and reference your own Secret, as with the plain manifests:
+
+```sh
 # Create the Secret "zenitcast" as shown above (or set secrets.existingSecret / per-key secretName).
 helm upgrade --install zenitcast deploy/helm/zenitcast -n zenitcast \
-  --set publicUrl=https://cast.example.org --set trustedProxies=10.244.0.0/16 \
+  --set postgresql.enabled=false --set redis.enabled=false --set secrets.existingSecret=zenitcast \
+  --set trustedProxies=10.244.0.0/16 \
   --set ingress.enabled=true --set ingress.className=nginx \
   --set 'ingress.hosts[0].host=cast.example.org' --set 'ingress.hosts[0].paths[0].path=/'
 ```
+
+`publicUrl` defaults to the first Ingress host (`https://` with a matching TLS entry) and to `http://localhost:8080`
+without an Ingress. An installation of chart 0.1 (external services, Secret created with kubectl) keeps working
+after an upgrade if you set `postgresql.enabled=false` and `redis.enabled=false`; the chart never takes over a
+Secret it did not create. With `helm template` or Argo CD, which cannot read the Secret back, use
+`secrets.existingSecret` instead of generated values.
+
+Backup of the bundled PostgreSQL (restore with `pg_restore --clean --if-exists` the same way, app scaled to 0):
+
+```sh
+kubectl -n zenitcast exec zenitcast-postgresql-0 -- \
+  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > zenitcast.dump
+```
+
+Upgrade with `helm upgrade zenitcast <chart> -n zenitcast --reuse-values` after a database backup (see
+[Updates and rollback](#updates-and-rollback)). The bundled PostgreSQL stays on major version 17; a new major version
+needs a dump and restore.
 
 Every release also publishes the chart as a signed OCI artifact, with chart version `X.Y.Z` and the image tag
 `vX.Y.Z` as default:
@@ -369,8 +406,9 @@ cosign verify ghcr.io/zenit-hosting-de/charts/zenitcast:X.Y.Z \
 helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast ...
 ```
 
-The image tag defaults to the chart's `appVersion`. Secrets are referenced, not rendered, unless
-`secrets.create=true` (tests only). As in the manifests, the worker gets no database URL and no encryption key.
+The image tag defaults to the chart's `appVersion`. With `secrets.existingSecret` secrets are referenced, not
+rendered; `secrets.create=true` renders them from values (tests only). As in the manifests, the worker gets no
+database URL and no encryption key.
 All values are listed in the [chart README](../deploy/helm/zenitcast/README.md). CI runs `helm lint` and validates
 the rendered output with `kubeconform`.
 

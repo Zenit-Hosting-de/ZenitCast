@@ -103,4 +103,23 @@ docker compose -f compose.json pull && docker compose -f compose.json --profile 
 Mit `edge` oder einem Branch-Tag holt `pull` jeweils den neuesten gebauten Stand. Mach vor jedem Update ein Backup:
 Ein Zurück auf eine ältere Version geht nur über das Backup.
 
+## Kubernetes mit Helm
+
+Statt Compose geht es auch mit einem Befehl in einen Kubernetes-Cluster. Das Chart bringt eine kleine PostgreSQL
+und Valkey (Redis-kompatibel) mit und erzeugt alle Schlüssel selbst:
+
+```sh
+helm install zenitcast deploy/helm/zenitcast -n zenitcast --create-namespace
+helm test zenitcast -n zenitcast --logs                            # "ready: ok"
+kubectl -n zenitcast port-forward svc/zenitcast-app 8080:80        # dann http://localhost:8080
+kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.setup-key}' | base64 -d; echo   # Setup-Key
+kubectl -n zenitcast get secret zenitcast -o yaml > zenitcast-secret-backup.yaml               # sicher aufbewahren
+```
+
+Sichere das Secret gleich nach der Installation außerhalb des Clusters: Ohne den Verschlüsselungsschlüssel darin
+lassen sich gespeicherte Zugangsdaten nicht mehr entschlüsseln. `helm uninstall` lässt Secret und Datenbank-Volumes
+absichtlich stehen. Die mitgelieferte Datenbank ist für kleine Installationen gedacht; für den Produktivbetrieb mit
+verwalteter PostgreSQL, Ingress, Backups und Updates siehe [DEPLOYMENT.md](DEPLOYMENT.md#helm) und die
+[Chart-README](../deploy/helm/zenitcast/README.md).
+
 Ausführlich: [USER_GUIDE.md](USER_GUIDE.md) (Bedienung), [DEPLOYMENT.md](DEPLOYMENT.md) (Betrieb).
