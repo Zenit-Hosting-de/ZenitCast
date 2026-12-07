@@ -203,19 +203,44 @@ func (c *ContextFeed) FetchRequest(ctx context.Context, req FetchRequest) (Fetch
 	if err := decodeConfig(c, req.Config, &cfg); err != nil {
 		return FetchResult{}, err
 	}
-	key := strings.TrimSpace(req.AccessKey)
-	if key != "" && !isHTTPS(cfg.URL) {
-		return FetchResult{}, &FetchError{Message: errKeyNeedsHTTPS}
-	}
 	timeout := DefaultContextTimeout
 	if cfg.TimeoutSeconds > 0 && cfg.TimeoutSeconds <= maxContextTimeoutSeconds {
 		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
+	}
+	body, err := c.FetchDocument(ctx, cfg.URL, req.AccessKey, timeout)
+	if err != nil {
+		return FetchResult{}, err
+	}
+	doc, err := c.ParseDocument(body)
+	if err != nil {
+		return FetchResult{}, err
+	}
+	items, cursor, err := selectNew(doc.Items, parseSeenCursor(req.Cursor), cfg.limits, nil, nil)
+	if err != nil {
+		return FetchResult{}, err
+	}
+	return FetchResult{Items: items, Cursor: cursor, Context: doc.Context}, nil
+}
+
+// FetchDocument loads a feed document from rawURL like the poller does:
+// through the plugin's HTTP client (SSRF guard), with the response size
+// limit and timeout (DefaultContextTimeout if timeout <= 0). A non-empty
+// key is sent as Bearer token, only over HTTPS and never across a redirect
+// to another origin. Errors are *FetchError with UI-safe messages that
+// never contain the key.
+func (c *ContextFeed) FetchDocument(ctx context.Context, rawURL, key string, timeout time.Duration) ([]byte, error) {
+	key = strings.TrimSpace(key)
+	if key != "" && !isHTTPS(rawURL) {
+		return nil, &FetchError{Message: errKeyNeedsHTTPS}
+	}
+	if timeout <= 0 {
+		timeout = DefaultContextTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	opts := c.opts
-	hreq := httpRequest{URL: cfg.URL, Accept: "application/json", Label: "Der Kontext-Feed"}
+	hreq := httpRequest{URL: rawURL, Accept: "application/json", Label: "Der Kontext-Feed"}
 	if key != "" {
 		hreq.Header = map[string]string{"Authorization": "Bearer " + key}
 		// Never follow a redirect that would send the key elsewhere or
@@ -227,21 +252,41 @@ func (c *ContextFeed) FetchRequest(ctx context.Context, req FetchRequest) (Fetch
 	resp, err := opts.get(ctx, hreq)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return FetchResult{}, &FetchError{Message: "Der Kontext-Feed hat nicht rechtzeitig geantwortet."}
+			return nil, &FetchError{Message: "Der Kontext-Feed hat nicht rechtzeitig geantwortet."}
 		}
-		return FetchResult{}, redactKey(err, key)
+		return nil, redactKey(err, key)
 	}
-	doc, err := c.parse(resp.Body)
-	if err != nil {
-		return FetchResult{}, err
-	}
+	return resp.Body, nil
+}
 
-	all := make([]ItemDraft, 0, len(doc.Items))
+// ContextFeedDocument is a validated feed document as the poller uses it.
+type ContextFeedDocument struct {
+	// Items are the usable items, deduplicated by id, newest first.
+	Items []ItemDraft
+	// Context is the background knowledge, deduplicated by id, in document
+	// order, expired entries included.
+	Context []domain.ContextEntry
+	// SkippedItems and SkippedContext count the entries of the document
+	// that are ignored (repeated id, or empty after trimming spaces).
+	SkippedItems, SkippedContext int
+}
+
+// ParseDocument validates body against the feed schema v1 and converts it
+// exactly as a fetch does. Errors are *FetchError with German messages
+// that name the position of a schema violation as JSON pointer.
+func (c *ContextFeed) ParseDocument(body []byte) (*ContextFeedDocument, error) {
+	doc, err := c.parse(body)
+	if err != nil {
+		return nil, err
+	}
+	out := &ContextFeedDocument{Items: make([]ItemDraft, 0, len(doc.Items)),
+		Context: make([]domain.ContextEntry, 0, len(doc.Context))}
 	dup := map[string]bool{}
 	for _, it := range doc.Items {
 		id := strings.TrimSpace(it.ID)
 		title := Truncate(strings.TrimSpace(it.Title), maxTitleRunes)
 		if id == "" || title == "" || dup[id] {
+			out.SkippedItems++
 			continue
 		}
 		dup[id] = true
@@ -255,7 +300,7 @@ func (c *ContextFeed) FetchRequest(ctx context.Context, req FetchRequest) (Fetch
 		if len(it.Tags) > 0 {
 			raw["tags"] = it.Tags
 		}
-		all = append(all, ItemDraft{
+		out.Items = append(out.Items, ItemDraft{
 			ExternalID:  id,
 			Title:       title,
 			URL:         strings.TrimSpace(it.URL),
@@ -265,17 +310,13 @@ func (c *ContextFeed) FetchRequest(ctx context.Context, req FetchRequest) (Fetch
 			Raw:         rawJSON(raw),
 		})
 	}
-	sortNewestFirst(all)
-	items, cursor, err := selectNew(all, parseSeenCursor(req.Cursor), cfg.limits, nil, nil)
-	if err != nil {
-		return FetchResult{}, err
-	}
+	sortNewestFirst(out.Items)
 
-	entries := make([]domain.ContextEntry, 0, len(doc.Context))
 	seen := map[string]bool{}
 	for _, e := range doc.Context {
 		id := strings.TrimSpace(e.ID)
 		if id == "" || seen[id] {
+			out.SkippedContext++
 			continue
 		}
 		seen[id] = true
@@ -285,9 +326,9 @@ func (c *ContextFeed) FetchRequest(ctx context.Context, req FetchRequest) (Fetch
 			t = t.UTC()
 			entry.ValidUntil = &t
 		}
-		entries = append(entries, entry)
+		out.Context = append(out.Context, entry)
 	}
-	return FetchResult{Items: items, Cursor: cursor, Context: entries}, nil
+	return out, nil
 }
 
 // parse validates body against the feed schema and decodes it.
@@ -316,7 +357,7 @@ func schemaViolation(err error) string {
 	for len(ve.Causes) > 0 {
 		ve = ve.Causes[0]
 	}
-	loc := "/" + strings.Join(ve.InstanceLocation, "/")
+	loc := jsonPointer(ve.InstanceLocation)
 	rule := "?"
 	if kp := ve.ErrorKind.KeywordPath(); len(kp) > 0 {
 		rule = kp[len(kp)-1]
@@ -325,6 +366,20 @@ func schemaViolation(err error) string {
 		return fmt.Sprintf("Stelle %s, Pflichtfeld fehlt: %s", loc, strings.Join(req.Missing, ", "))
 	}
 	return fmt.Sprintf("Stelle %s, Regel „%s“", loc, rule)
+}
+
+// jsonPointer formats an instance location as JSON pointer (RFC 6901).
+func jsonPointer(tokens []string) string {
+	if len(tokens) == 0 {
+		return "/"
+	}
+	esc := strings.NewReplacer("~", "~0", "/", "~1")
+	var b strings.Builder
+	for _, t := range tokens {
+		b.WriteByte('/')
+		b.WriteString(esc.Replace(t))
+	}
+	return b.String()
 }
 
 // keepKeyOnRedirect allows redirects only to HTTPS on the same host, so the
