@@ -1,0 +1,277 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+)
+
+// --- llm_job ---------------------------------------------------------------
+
+const jobCols = `id, task, status, strategy, request, result, correlation, created_at, finished_at`
+
+func scanJob(row pgx.Row) (*domain.LLMJob, error) {
+	var x domain.LLMJob
+	var status string
+	if err := row.Scan(&x.ID, &x.Task, &status, &x.Strategy, &x.Request, &x.Result, &x.Correlation,
+		&x.CreatedAt, &x.FinishedAt); err != nil {
+		return nil, notFound(err)
+	}
+	x.Status = domain.LLMJobStatus(status)
+	return &x, nil
+}
+
+// CreateLLMJob inserts a job. ID and CreatedAt are filled when zero; an
+// empty Status becomes QUEUED and an empty Request becomes {}.
+func (s *Store) CreateLLMJob(ctx context.Context, x *domain.LLMJob) error {
+	newID(&x.ID)
+	if x.Status == "" {
+		x.Status = domain.JobQueued
+	}
+	return mapErr(s.db.QueryRow(ctx, `
+		INSERT INTO llm_job (id, task, status, strategy, request, result, correlation, created_at, finished_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, now()), $9) RETURNING created_at`,
+		x.ID, x.Task, string(x.Status), x.Strategy, jsonParamDef(x.Request, "{}"), jsonParam(x.Result),
+		jsonParam(x.Correlation), tsOrNil(x.CreatedAt), x.FinishedAt).Scan(&x.CreatedAt))
+}
+
+// GetLLMJob loads a job.
+func (s *Store) GetLLMJob(ctx context.Context, id uuid.UUID) (*domain.LLMJob, error) {
+	return scanJob(s.db.QueryRow(ctx, `SELECT `+jobCols+` FROM llm_job WHERE id = $1`, id))
+}
+
+// LLMJobFilter selects jobs for ListLLMJobs. Zero fields do not filter.
+type LLMJobFilter struct {
+	Status domain.LLMJobStatus
+	Task   string
+	Before *time.Time // created_at < Before (pagination)
+	Limit  int        // default 100
+}
+
+// ListLLMJobs returns jobs, newest first.
+func (s *Store) ListLLMJobs(ctx context.Context, f LLMJobFilter) ([]domain.LLMJob, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+jobCols+` FROM llm_job
+		WHERE ($1 = '' OR status = $1) AND ($2 = '' OR task = $2) AND ($3::timestamptz IS NULL OR created_at < $3)
+		ORDER BY created_at DESC, id DESC LIMIT $4`,
+		string(f.Status), f.Task, f.Before, limitOr(f.Limit, 100))
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanJob)
+}
+
+// UpdateLLMJobStatus moves a job from -> to (conditional, ErrConflict when
+// the current status differs). When to is DONE or FAILED, finished_at is
+// set and result (if non-empty) stored.
+func (s *Store) UpdateLLMJobStatus(ctx context.Context, id uuid.UUID, from, to domain.LLMJobStatus, result json.RawMessage) (*domain.LLMJob, error) {
+	x, err := scanJob(s.db.QueryRow(ctx, `
+		UPDATE llm_job SET status = $3, result = COALESCE($4::jsonb, result),
+			finished_at = CASE WHEN $3 IN ('DONE', 'FAILED') THEN now() ELSE NULL END
+		WHERE id = $1 AND status = $2 RETURNING `+jobCols, id, string(from), string(to), jsonParam(result)))
+	if err == ErrNotFound {
+		return nil, s.conflictOrMissing(ctx, "llm_job", id)
+	}
+	return x, err
+}
+
+// RequeueLLMJob puts a FAILED job back to QUEUED (retry); ErrConflict when
+// it is not FAILED.
+func (s *Store) RequeueLLMJob(ctx context.Context, id uuid.UUID) (*domain.LLMJob, error) {
+	x, err := scanJob(s.db.QueryRow(ctx, `
+		UPDATE llm_job SET status = 'QUEUED', result = NULL, finished_at = NULL
+		WHERE id = $1 AND status = 'FAILED' RETURNING `+jobCols, id))
+	if err == ErrNotFound {
+		return nil, s.conflictOrMissing(ctx, "llm_job", id)
+	}
+	return x, err
+}
+
+// ResetStaleLLMJobs moves RUNNING jobs created before olderThan back to
+// QUEUED (after a worker crash) and returns them.
+func (s *Store) ResetStaleLLMJobs(ctx context.Context, olderThan time.Time) ([]domain.LLMJob, error) {
+	rows, err := s.db.Query(ctx, `UPDATE llm_job SET status = 'QUEUED'
+		WHERE status = 'RUNNING' AND created_at < $1 RETURNING `+jobCols, olderThan)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanJob)
+}
+
+// --- llm_call --------------------------------------------------------------
+
+const callCols = `id, job_id, task, adapter, model, attempt, is_correction, prompt, response_raw, response_json,
+	stderr_excerpt, status, error, duration_ms, created_at`
+
+func scanCall(row pgx.Row) (*domain.LLMCall, error) {
+	var x domain.LLMCall
+	var status string
+	if err := row.Scan(&x.ID, &x.JobID, &x.Task, &x.Adapter, &x.Model, &x.Attempt, &x.IsCorrection, &x.Prompt,
+		&x.ResponseRaw, &x.ResponseJSON, &x.StderrExcerpt, &status, &x.Error, &x.DurationMs, &x.CreatedAt); err != nil {
+		return nil, notFound(err)
+	}
+	x.Status = domain.LLMCallStatus(status)
+	return &x, nil
+}
+
+// InsertLLMCall records one CLI invocation. ID and CreatedAt are filled
+// when zero.
+func (s *Store) InsertLLMCall(ctx context.Context, x *domain.LLMCall) error {
+	newID(&x.ID)
+	if x.Attempt == 0 {
+		x.Attempt = 1
+	}
+	return mapErr(s.db.QueryRow(ctx, `
+		INSERT INTO llm_call (id, job_id, task, adapter, model, attempt, is_correction, prompt, response_raw,
+			response_json, stderr_excerpt, status, error, duration_ms, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, COALESCE($15, now())) RETURNING created_at`,
+		x.ID, x.JobID, x.Task, x.Adapter, x.Model, x.Attempt, x.IsCorrection, x.Prompt, x.ResponseRaw,
+		jsonParam(x.ResponseJSON), x.StderrExcerpt, string(x.Status), x.Error, x.DurationMs, tsOrNil(x.CreatedAt),
+	).Scan(&x.CreatedAt))
+}
+
+// GetLLMCall loads a call.
+func (s *Store) GetLLMCall(ctx context.Context, id uuid.UUID) (*domain.LLMCall, error) {
+	return scanCall(s.db.QueryRow(ctx, `SELECT `+callCols+` FROM llm_call WHERE id = $1`, id))
+}
+
+// LLMCallFilter selects calls for ListLLMCalls. Zero fields do not filter.
+type LLMCallFilter struct {
+	Adapter string
+	Status  domain.LLMCallStatus
+	JobID   *uuid.UUID
+	Before  *time.Time // created_at < Before (pagination)
+	Limit   int        // default 100
+}
+
+// ListLLMCalls returns calls, newest first.
+func (s *Store) ListLLMCalls(ctx context.Context, f LLMCallFilter) ([]domain.LLMCall, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+callCols+` FROM llm_call
+		WHERE ($1 = '' OR adapter = $1) AND ($2 = '' OR status = $2) AND ($3::uuid IS NULL OR job_id = $3)
+			AND ($4::timestamptz IS NULL OR created_at < $4)
+		ORDER BY created_at DESC, id DESC LIMIT $5`,
+		f.Adapter, string(f.Status), f.JobID, f.Before, limitOr(f.Limit, 100))
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanCall)
+}
+
+// DeleteLLMCallsBefore removes calls older than t (retention) and returns
+// the number of deleted rows.
+func (s *Store) DeleteLLMCallsBefore(ctx context.Context, t time.Time) (int64, error) {
+	tag, err := s.db.Exec(ctx, `DELETE FROM llm_call WHERE created_at < $1`, t)
+	return tag.RowsAffected(), err
+}
+
+// LLMStats is the per-adapter aggregate returned by LLMStatsByAdapter
+// (GET /api/llm/stats).
+type LLMStats struct {
+	Adapter       string  `json:"adapter"`
+	Calls         int64   `json:"calls"`
+	Success       int64   `json:"success"`
+	Errors        int64   `json:"errors"` // every non-SUCCESS call
+	Limit         int64   `json:"limit"`
+	Timeouts      int64   `json:"timeouts"`
+	AvgDurationMs float64 `json:"avgDurationMs"`
+}
+
+// LLMStatsByAdapter aggregates the calls of the last days days (relative to
+// now) per adapter, ordered by adapter. days <= 0 means 7.
+func (s *Store) LLMStatsByAdapter(ctx context.Context, now time.Time, days int) ([]LLMStats, error) {
+	since := now.Add(-time.Duration(limitOr(days, 7)) * 24 * time.Hour)
+	rows, err := s.db.Query(ctx, `
+		SELECT adapter, count(*),
+			count(*) FILTER (WHERE status = 'SUCCESS'),
+			count(*) FILTER (WHERE status <> 'SUCCESS'),
+			count(*) FILTER (WHERE status = 'LIMIT'),
+			count(*) FILTER (WHERE status = 'TIMEOUT'),
+			COALESCE(avg(duration_ms), 0)::float8
+		FROM llm_call WHERE created_at >= $1 GROUP BY adapter ORDER BY adapter`, since)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, func(r pgx.Row) (*LLMStats, error) {
+		var x LLMStats
+		err := r.Scan(&x.Adapter, &x.Calls, &x.Success, &x.Errors, &x.Limit, &x.Timeouts, &x.AvgDurationMs)
+		return &x, err
+	})
+}
+
+// --- llm_adapter_state -----------------------------------------------------
+
+const adapterStateCols = `adapter, installed_version, install_confirmed_by, install_confirmed_at, health, paused_until,
+	pause_reason, last_probe_at, updated_at`
+
+func scanAdapterState(row pgx.Row) (*domain.AdapterState, error) {
+	var x domain.AdapterState
+	var health string
+	if err := row.Scan(&x.Adapter, &x.InstalledVersion, &x.InstallConfirmedBy, &x.InstallConfirmedAt, &health,
+		&x.PausedUntil, &x.PauseReason, &x.LastProbeAt, &x.UpdatedAt); err != nil {
+		return nil, notFound(err)
+	}
+	x.Health = domain.AdapterHealth(health)
+	return &x, nil
+}
+
+// GetAdapterState loads the state of one adapter.
+func (s *Store) GetAdapterState(ctx context.Context, adapter string) (*domain.AdapterState, error) {
+	return scanAdapterState(s.db.QueryRow(ctx, `SELECT `+adapterStateCols+` FROM llm_adapter_state WHERE adapter = $1`, adapter))
+}
+
+// ListAdapterStates returns all stored adapter states ordered by adapter.
+func (s *Store) ListAdapterStates(ctx context.Context) ([]domain.AdapterState, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+adapterStateCols+` FROM llm_adapter_state ORDER BY adapter`)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanAdapterState)
+}
+
+// UpsertAdapterState inserts or fully replaces the state of x.Adapter;
+// updated_at is set to now() and written back to x. An empty Health is
+// stored as NOT_INSTALLED.
+func (s *Store) UpsertAdapterState(ctx context.Context, x *domain.AdapterState) error {
+	if x.Health == "" {
+		x.Health = domain.HealthNotInstalled
+	}
+	return mapErr(s.db.QueryRow(ctx, `
+		INSERT INTO llm_adapter_state (adapter, installed_version, install_confirmed_by, install_confirmed_at, health,
+			paused_until, pause_reason, last_probe_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+		ON CONFLICT (adapter) DO UPDATE SET installed_version = EXCLUDED.installed_version,
+			install_confirmed_by = EXCLUDED.install_confirmed_by, install_confirmed_at = EXCLUDED.install_confirmed_at,
+			health = EXCLUDED.health, paused_until = EXCLUDED.paused_until, pause_reason = EXCLUDED.pause_reason,
+			last_probe_at = EXCLUDED.last_probe_at, updated_at = now()
+		RETURNING updated_at`,
+		x.Adapter, x.InstalledVersion, x.InstallConfirmedBy, x.InstallConfirmedAt, string(x.Health), x.PausedUntil,
+		x.PauseReason, x.LastProbeAt).Scan(&x.UpdatedAt))
+}
+
+// SetAdapterHealth updates only the health (and last probe time) of an
+// adapter, creating the row if needed. A non-PAUSED health clears the pause.
+func (s *Store) SetAdapterHealth(ctx context.Context, adapter string, health domain.AdapterHealth, probedAt *time.Time) error {
+	_, err := s.db.Exec(ctx, `
+		INSERT INTO llm_adapter_state (adapter, health, last_probe_at, updated_at) VALUES ($1, $2, $3, now())
+		ON CONFLICT (adapter) DO UPDATE SET health = EXCLUDED.health,
+			last_probe_at = COALESCE(EXCLUDED.last_probe_at, llm_adapter_state.last_probe_at),
+			paused_until = CASE WHEN EXCLUDED.health = 'PAUSED' THEN llm_adapter_state.paused_until ELSE NULL END,
+			pause_reason = CASE WHEN EXCLUDED.health = 'PAUSED' THEN llm_adapter_state.pause_reason ELSE '' END,
+			updated_at = now()`, adapter, string(health), probedAt)
+	return err
+}
+
+// PauseAdapter sets health PAUSED until the given time with a reason,
+// creating the row if needed.
+func (s *Store) PauseAdapter(ctx context.Context, adapter string, until time.Time, reason string) error {
+	_, err := s.db.Exec(ctx, `
+		INSERT INTO llm_adapter_state (adapter, health, paused_until, pause_reason, updated_at)
+		VALUES ($1, 'PAUSED', $2, $3, now())
+		ON CONFLICT (adapter) DO UPDATE SET health = 'PAUSED', paused_until = EXCLUDED.paused_until,
+			pause_reason = EXCLUDED.pause_reason, updated_at = now()`, adapter, until, reason)
+	return err
+}

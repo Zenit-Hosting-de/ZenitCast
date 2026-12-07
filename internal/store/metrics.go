@@ -1,0 +1,248 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+)
+
+// --- metric_snapshot -------------------------------------------------------
+
+const metricCols = `id, publication_id, fetched_at, impressions, reach, likes, shares, comments, clicks, raw`
+
+func scanMetric(row pgx.Row) (*domain.MetricSnapshot, error) {
+	var x domain.MetricSnapshot
+	if err := row.Scan(&x.ID, &x.PublicationID, &x.FetchedAt, &x.Impressions, &x.Reach, &x.Likes, &x.Shares,
+		&x.Comments, &x.Clicks, &x.Raw); err != nil {
+		return nil, notFound(err)
+	}
+	return &x, nil
+}
+
+// InsertMetricSnapshot stores a metric snapshot. ID and FetchedAt are filled
+// when zero.
+func (s *Store) InsertMetricSnapshot(ctx context.Context, x *domain.MetricSnapshot) error {
+	newID(&x.ID)
+	return mapErr(s.db.QueryRow(ctx, `
+		INSERT INTO metric_snapshot (id, publication_id, fetched_at, impressions, reach, likes, shares, comments, clicks, raw)
+		VALUES ($1, $2, COALESCE($3, now()), $4, $5, $6, $7, $8, $9, $10) RETURNING fetched_at`,
+		x.ID, x.PublicationID, tsOrNil(x.FetchedAt), x.Impressions, x.Reach, x.Likes, x.Shares, x.Comments, x.Clicks,
+		jsonParam(x.Raw)).Scan(&x.FetchedAt))
+}
+
+// ListMetricSnapshots returns the snapshots of a publication, newest first.
+func (s *Store) ListMetricSnapshots(ctx context.Context, publicationID uuid.UUID) ([]domain.MetricSnapshot, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+metricCols+` FROM metric_snapshot WHERE publication_id = $1
+		ORDER BY fetched_at DESC, id`, publicationID)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanMetric)
+}
+
+// LatestMetricSnapshot returns the newest snapshot of a publication or
+// ErrNotFound.
+func (s *Store) LatestMetricSnapshot(ctx context.Context, publicationID uuid.UUID) (*domain.MetricSnapshot, error) {
+	return scanMetric(s.db.QueryRow(ctx, `SELECT `+metricCols+` FROM metric_snapshot WHERE publication_id = $1
+		ORDER BY fetched_at DESC, id LIMIT 1`, publicationID))
+}
+
+// ListPublicationsForMetrics returns PUBLISHED publications published at or
+// after since, oldest fetch first (publications without snapshots first),
+// so the metrics job can refresh them round-robin.
+func (s *Store) ListPublicationsForMetrics(ctx context.Context, since time.Time, limit int) ([]domain.Publication, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+prefixed("p", publicationCols)+` FROM publication p
+		LEFT JOIN LATERAL (SELECT max(fetched_at) AS last FROM metric_snapshot m WHERE m.publication_id = p.id) m ON true
+		WHERE p.status = 'PUBLISHED' AND p.published_at >= $1
+		ORDER BY m.last NULLS FIRST, p.published_at LIMIT $2`, since, limitOr(limit, 100))
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanPublication)
+}
+
+// --- analytics_snapshot ----------------------------------------------------
+
+// AnalyticsSnapshot is one row of analytics_snapshot (clicks/sessions per
+// campaign and utm_source from an external analytics system).
+type AnalyticsSnapshot struct {
+	ID          uuid.UUID       `json:"id"`
+	CampaignID  uuid.UUID       `json:"campaignId"`
+	UTMSource   string          `json:"utmSource"`
+	PeriodStart time.Time       `json:"periodStart"`
+	PeriodEnd   time.Time       `json:"periodEnd"`
+	Clicks      *int64          `json:"clicks,omitempty"`
+	Sessions    *int64          `json:"sessions,omitempty"`
+	Conversions *int64          `json:"conversions,omitempty"`
+	Raw         json.RawMessage `json:"raw,omitempty"`
+}
+
+// InsertAnalyticsSnapshot stores an analytics snapshot; ID is filled when zero.
+func (s *Store) InsertAnalyticsSnapshot(ctx context.Context, x *AnalyticsSnapshot) error {
+	newID(&x.ID)
+	_, err := s.db.Exec(ctx, `
+		INSERT INTO analytics_snapshot (id, campaign_id, utm_source, period_start, period_end, clicks, sessions, conversions, raw)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		x.ID, x.CampaignID, x.UTMSource, x.PeriodStart, x.PeriodEnd, x.Clicks, x.Sessions, x.Conversions, jsonParam(x.Raw))
+	return mapErr(err)
+}
+
+// ListAnalyticsSnapshots returns the snapshots of a campaign ordered by
+// period start.
+func (s *Store) ListAnalyticsSnapshots(ctx context.Context, campaignID uuid.UUID) ([]AnalyticsSnapshot, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, campaign_id, utm_source, period_start, period_end, clicks, sessions,
+		conversions, raw FROM analytics_snapshot WHERE campaign_id = $1 ORDER BY period_start, utm_source`, campaignID)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, func(r pgx.Row) (*AnalyticsSnapshot, error) {
+		var x AnalyticsSnapshot
+		err := r.Scan(&x.ID, &x.CampaignID, &x.UTMSource, &x.PeriodStart, &x.PeriodEnd, &x.Clicks, &x.Sessions,
+			&x.Conversions, &x.Raw)
+		return &x, err
+	})
+}
+
+// --- campaign report -------------------------------------------------------
+
+// PlatformReport is one row of CampaignReport.ByPlatform. Metric sums use
+// the latest snapshot of every publication (missing values count as 0).
+type PlatformReport struct {
+	Platform    string `json:"platform"`
+	Posts       int64  `json:"posts"` // published publications
+	Likes       int64  `json:"likes"`
+	Shares      int64  `json:"shares"`
+	Comments    int64  `json:"comments"`
+	Impressions int64  `json:"impressions"`
+	Clicks      int64  `json:"clicks"`
+}
+
+// ReportPost is one published publication of a campaign with its latest
+// metrics (nil when none were fetched yet).
+type ReportPost struct {
+	Publication domain.Publication     `json:"publication"`
+	DraftText   string                 `json:"draftText"`
+	IdeaTitle   string                 `json:"ideaTitle"`
+	Metrics     *domain.MetricSnapshot `json:"metrics,omitempty"`
+}
+
+// CampaignReport is the result of GET /api/campaigns/{id}/report.
+type CampaignReport struct {
+	Campaign   domain.Campaign  `json:"campaign"`
+	ByPlatform []PlatformReport `json:"byPlatform"`
+	Posts      []ReportPost     `json:"posts"`
+}
+
+// CampaignReport aggregates the published publications of a campaign (via
+// post.campaign_id) per platform from their latest metric snapshots.
+// ErrNotFound if the campaign does not exist.
+func (s *Store) CampaignReport(ctx context.Context, campaignID uuid.UUID) (*CampaignReport, error) {
+	c, err := s.GetCampaign(ctx, campaignID)
+	if err != nil {
+		return nil, err
+	}
+	out := &CampaignReport{Campaign: *c, ByPlatform: []PlatformReport{}, Posts: []ReportPost{}}
+
+	const base = `
+		FROM publication p
+		JOIN platform_draft d ON d.id = p.draft_id
+		JOIN post po ON po.id = d.post_id
+		JOIN idea i ON i.id = po.idea_id
+		LEFT JOIN LATERAL (SELECT ` + metricCols + ` FROM metric_snapshot m WHERE m.publication_id = p.id
+			ORDER BY m.fetched_at DESC, m.id LIMIT 1) m ON true
+		WHERE po.campaign_id = $1 AND p.status = 'PUBLISHED'`
+
+	rows, err := s.db.Query(ctx, `SELECT p.platform, count(*),
+		COALESCE(sum(m.likes), 0)::bigint, COALESCE(sum(m.shares), 0)::bigint, COALESCE(sum(m.comments), 0)::bigint,
+		COALESCE(sum(m.impressions), 0)::bigint, COALESCE(sum(m.clicks), 0)::bigint`+base+`
+		GROUP BY p.platform ORDER BY p.platform`, campaignID)
+	if err != nil {
+		return nil, err
+	}
+	out.ByPlatform, err = collect(rows, func(r pgx.Row) (*PlatformReport, error) {
+		var x PlatformReport
+		err := r.Scan(&x.Platform, &x.Posts, &x.Likes, &x.Shares, &x.Comments, &x.Impressions, &x.Clicks)
+		return &x, err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err = s.db.Query(ctx, `SELECT `+prefixed("p", publicationCols)+`, d.text, i.title,
+		m.id, m.publication_id, m.fetched_at, m.impressions, m.reach, m.likes, m.shares, m.comments, m.clicks, m.raw`+base+`
+		ORDER BY p.published_at DESC NULLS LAST, p.id`, campaignID)
+	if err != nil {
+		return nil, err
+	}
+	out.Posts, err = collect(rows, func(r pgx.Row) (*ReportPost, error) {
+		var x ReportPost
+		var status string
+		var mID, mPub *uuid.UUID
+		var mFetched *time.Time
+		var m domain.MetricSnapshot
+		dest := publicationDest(&x.Publication, &status)
+		dest = append(dest, &x.DraftText, &x.IdeaTitle, &mID, &mPub, &mFetched, &m.Impressions, &m.Reach, &m.Likes,
+			&m.Shares, &m.Comments, &m.Clicks, &m.Raw)
+		if err := r.Scan(dest...); err != nil {
+			return nil, err
+		}
+		x.Publication.Status = domain.PublicationStatus(status)
+		if mID != nil {
+			m.ID, m.PublicationID, m.FetchedAt = *mID, *mPub, *mFetched
+			x.Metrics = &m
+		}
+		return &x, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// --- dashboard -------------------------------------------------------------
+
+// DashboardCounts are the numbers shown on the dashboard.
+type DashboardCounts struct {
+	PendingReview     int `json:"pendingReview"`     // drafts IN_REVIEW
+	NewIdeas          int `json:"newIdeas"`          // ideas NEW
+	Scheduled         int `json:"scheduled"`         // schedule entries PLANNED or DUE
+	Failed            int `json:"failed"`            // drafts FAILED
+	FailedEntries     int `json:"failedEntries"`     // schedule entries FAILED
+	PublishedLastWeek int `json:"publishedLastWeek"` // publications published in the 7 days before now
+	RunningJobs       int `json:"runningJobs"`       // llm jobs QUEUED or RUNNING
+	FailedJobs        int `json:"failedJobs"`        // llm jobs FAILED in the 7 days before now
+}
+
+// DashboardCounts computes the dashboard counters in one round trip.
+func (s *Store) DashboardCounts(ctx context.Context, now time.Time) (DashboardCounts, error) {
+	var c DashboardCounts
+	weekAgo := now.Add(-7 * 24 * time.Hour)
+	err := s.db.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM platform_draft WHERE status = 'IN_REVIEW'),
+		(SELECT count(*) FROM idea WHERE status = 'NEW'),
+		(SELECT count(*) FROM schedule_entry WHERE status IN ('PLANNED', 'DUE')),
+		(SELECT count(*) FROM platform_draft WHERE status = 'FAILED'),
+		(SELECT count(*) FROM schedule_entry WHERE status = 'FAILED'),
+		(SELECT count(*) FROM publication WHERE status = 'PUBLISHED' AND published_at >= $1 AND published_at <= $2),
+		(SELECT count(*) FROM llm_job WHERE status IN ('QUEUED', 'RUNNING')),
+		(SELECT count(*) FROM llm_job WHERE status = 'FAILED' AND created_at >= $1)`, weekAgo, now).Scan(
+		&c.PendingReview, &c.NewIdeas, &c.Scheduled, &c.Failed, &c.FailedEntries, &c.PublishedLastWeek,
+		&c.RunningJobs, &c.FailedJobs)
+	return c, err
+}
+
+// RecentPublications returns the latest publications (any status), newest
+// first by published_at, then by last update.
+func (s *Store) RecentPublications(ctx context.Context, limit int) ([]domain.Publication, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+prefixed("p", publicationCols)+` FROM publication p
+		ORDER BY COALESCE(p.published_at, p.updated_at) DESC, p.id LIMIT $1`, limitOr(limit, 10))
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanPublication)
+}
