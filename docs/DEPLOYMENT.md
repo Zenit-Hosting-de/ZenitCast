@@ -270,16 +270,6 @@ helm upgrade --install zenitcast deploy/helm/zenitcast -n zenitcast \
   --set 'ingress.hosts[0].host=cast.example.org' --set 'ingress.hosts[0].paths[0].path=/'
 ```
 
-Every release also publishes the chart as a signed OCI artifact, with chart version `X.Y.Z` and the image tag
-`vX.Y.Z` as default:
-
-```sh
-cosign verify ghcr.io/zenit-hosting-de/charts/zenitcast:X.Y.Z \
-  --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/release\.yml@refs/tags/v' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast ...
-```
-
 The image tag defaults to the chart's `appVersion`. Secrets are referenced, not rendered, unless
 `secrets.create=true` (tests only). As in the manifests, the worker gets no database URL and no encryption key.
 All values are listed in the [chart README](../deploy/helm/zenitcast/README.md). CI runs `helm lint` and validates

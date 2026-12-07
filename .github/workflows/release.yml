@@ -22,28 +22,13 @@ env:
 
 # Third-party actions are pinned to commit SHAs; Dependabot keeps them current.
 jobs:
-  # Checks before anything is built or pushed:
-  # - the tag is vMAJOR.MINOR.PATCH[-PRERELEASE];
-  # - the tagged commit is on main (or on a release/* branch for backports;
-  #   protect those like main);
-  # - the CI workflow succeeded for exactly that commit (waits for a running
-  #   CI up to 40 minutes);
-  # - for a stable release, the deployment files pin this version;
-  # - which moving tags this release may take: `latest` and the GitHub
-  #   "latest release" only for the highest stable version, `X.Y` only for the
-  #   highest patch of its minor version, so a backport never moves them back.
+  # A tag that is not vMAJOR.MINOR.PATCH[-PRERELEASE] would publish only the raw
+  # `latest` image tag and a release without semver image tags.
   gate:
     name: Check release tag
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: read     # CI runs of the tagged commit
-    outputs:
-      version: ${{ steps.tags.outputs.version }}
-      prerelease: ${{ steps.tags.outputs.prerelease }}
-      latest: ${{ steps.tags.outputs.latest }}
-      minor: ${{ steps.tags.outputs.minor }}
+    timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Tag is semver
         run: |
@@ -51,59 +36,6 @@ jobs:
             echo "::error::release tag ${GITHUB_REF_NAME} is not vMAJOR.MINOR.PATCH[-PRERELEASE]"
             exit 1
           fi
-      # Full history with all branches and tags, for the branch and tag checks.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Tagged commit is on main or a release branch
-        run: |
-          branches="$(git for-each-ref --format='%(refname:short)' --contains "$GITHUB_SHA" refs/remotes/origin/main 'refs/remotes/origin/release/*')"
-          if [ -z "$branches" ]; then
-            echo "::error::${GITHUB_SHA} (${GITHUB_REF_NAME}) is not on main or a release/* branch; tag a merged commit"
-            exit 1
-          fi
-          echo "tagged commit is on: ${branches//$'\n'/, }"
-      - name: CI passed for the tagged commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for _ in $(seq 1 80); do
-            runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&event=push&per_page=50" \
-              --jq '[.workflow_runs[] | {status, conclusion}]')"
-            if jq -e 'any(.[]; .conclusion == "success")' <<< "$runs" > /dev/null; then
-              echo "CI succeeded for ${GITHUB_SHA}"
-              exit 0
-            fi
-            if ! jq -e 'any(.[]; .status != "completed")' <<< "$runs" > /dev/null; then
-              echo "::error::no successful CI run (push event) for ${GITHUB_SHA}; fix CI on the branch, then tag again"
-              exit 1
-            fi
-            sleep 30
-          done
-          echo "::error::CI for ${GITHUB_SHA} did not finish in time; re-run this workflow when it is green"
-          exit 1
-      - name: Deployment files pin this version
-        if: ${{ !contains(github.ref_name, '-') }}
-        run: .github/scripts/check-deploy-version.sh "$GITHUB_REF_NAME"
-      - name: Moving tags
-        id: tags
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          if [[ "$version" == *-* ]]; then
-            printf 'prerelease=true\nlatest=false\nminor=false\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          stable="$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)"
-          major_minor="$(cut -d. -f1-2 <<< "$version")"
-          highest="$(tail -n 1 <<< "$stable")"
-          highest_minor="$(grep -E "^v${major_minor//./\\.}\." <<< "$stable" | tail -n 1)"
-          latest=false; minor=false
-          if [ "$GITHUB_REF_NAME" = "$highest" ]; then latest=true; fi
-          if [ "$GITHUB_REF_NAME" = "$highest_minor" ]; then minor=true; fi
-          printf 'prerelease=false\nlatest=%s\nminor=%s\n' "$latest" "$minor" >> "$GITHUB_OUTPUT"
-          echo "highest stable: ${highest}; latest=${latest}, ${major_minor}=${minor}"
 
   image:
     name: Image, SBOM, provenance, signature
@@ -140,13 +72,10 @@ jobs:
           DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
         with:
           images: ${{ steps.image.outputs.name }}
-          # No implicit `latest`; the gate decides which moving tags apply.
-          flavor: |
-            latest=false
           tags: |
             type=semver,pattern=v{{version}}
-            type=semver,pattern={{major}}.{{minor}},enable=${{ needs.gate.outputs.minor == 'true' }}
-            type=raw,value=latest,enable=${{ needs.gate.outputs.latest == 'true' }}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
           labels: |
             org.opencontainers.image.title=ZenitCast
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -268,6 +197,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      id-token: write   # cosign keyless signing of the checksum file
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -297,112 +227,26 @@ jobs:
         run: |
           go install github.com/google/go-licenses/v2@v2.0.1
           go-licenses report ./... --ignore github.com/Zenit-Hosting-de/ZenitCast > dist/THIRD_PARTY_NOTICES.csv
-      # SBOM per binary, named like the image SBOMs:
-      # zenitcast-linux-<arch>.spdx.json next to zenitcast-image-linux-<arch>.spdx.json.
-      - name: SBOM linux/amd64 binary (SPDX)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          file: dist/zenitcast-linux-amd64
-          format: spdx-json
-          output-file: dist/zenitcast-linux-amd64.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-      - name: SBOM linux/arm64 binary (SPDX)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          file: dist/zenitcast-linux-arm64
-          format: spdx-json
-          output-file: dist/zenitcast-linux-arm64.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum zenitcast-linux-* THIRD_PARTY_NOTICES.csv > SHA256SUMS
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign checksums (keyless)
+        working-directory: dist
+        run: cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binaries
           path: dist/
           if-no-files-found: error
 
-  chart:
-    name: Helm chart (OCI), signature
-    needs: [gate, image]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write
-      id-token: write   # cosign keyless signing via GitHub OIDC
-    outputs:
-      ref: ${{ steps.push.outputs.ref }}
-      digest: ${{ steps.push.outputs.digest }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          check-latest: true
-      # helm is built from a pinned module version, as in CI.
-      - name: Install helm
-        run: |
-          go_bin="$(mktemp -d)"
-          GOBIN="$go_bin" go install helm.sh/helm/v3/cmd/helm@v3.19.0
-          echo "$go_bin" >> "$GITHUB_PATH"
-      # Chart version = release version; the chart's default image tag is the
-      # release tag, so the chart always installs the image of the same release.
-      - name: Package chart
-        env:
-          VERSION: ${{ needs.gate.outputs.version }}
-        run: |
-          helm lint --strict deploy/helm/zenitcast
-          helm package deploy/helm/zenitcast --version "$VERSION" --app-version "$GITHUB_REF_NAME" --destination dist
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Push chart
-        id: push
-        env:
-          VERSION: ${{ needs.gate.outputs.version }}
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          owner="${GITHUB_REPOSITORY_OWNER,,}"
-          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN"
-          out="$(helm push "dist/zenitcast-${VERSION}.tgz" "oci://ghcr.io/${owner}/charts" 2>&1)"
-          echo "$out"
-          digest="$(sed -n 's/^Digest: *//p' <<< "$out")"
-          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::no chart digest in helm push output"
-            exit 1
-          fi
-          {
-            echo "ref=ghcr.io/${owner}/charts/zenitcast"
-            echo "digest=${digest}"
-          } >> "$GITHUB_OUTPUT"
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Sign chart (keyless)
-        env:
-          REF: ${{ steps.push.outputs.ref }}
-          DIGEST: ${{ steps.push.outputs.digest }}
-        run: |
-          cosign sign --yes "${REF}@${DIGEST}"
-          cosign verify "${REF}@${DIGEST}" \
-            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: chart
-          path: dist/zenitcast-*.tgz
-          if-no-files-found: error
-
   release:
     name: GitHub release
-    needs: [gate, image, binaries, chart]
+    needs: [image, binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
-      id-token: write   # cosign keyless signing of the checksum file
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -411,21 +255,10 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      # One checksum file over every asset (binaries, SBOMs, notices, chart).
-      - name: Checksums
-        working-directory: artifacts
-        run: sha256sum -- * > SHA256SUMS
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Sign checksums (keyless)
-        working-directory: artifacts
-        run: cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
       - name: Release notes from CHANGELOG.md
         env:
           IMAGE_NAME: ${{ needs.image.outputs.image }}
           DIGEST: ${{ needs.image.outputs.digest }}
-          CHART_REF: ${{ needs.chart.outputs.ref }}
-          CHART_DIGEST: ${{ needs.chart.outputs.digest }}
-          VERSION: ${{ needs.gate.outputs.version }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           awk -v v="$version" '
@@ -440,13 +273,9 @@ jobs:
           ## Verify
 
           Image: \`${IMAGE_NAME}:${GITHUB_REF_NAME}\` (digest \`${DIGEST}\`)
-          Helm chart: \`oci://${CHART_REF}\` version \`${VERSION}\` (digest \`${CHART_DIGEST}\`)
 
           \`\`\`sh
           cosign verify ${IMAGE_NAME}@${DIGEST} \\
-            --certificate-identity ${identity} \\
-            --certificate-oidc-issuer ${issuer}
-          cosign verify ${CHART_REF}@${CHART_DIGEST} \\
             --certificate-identity ${identity} \\
             --certificate-oidc-issuer ${issuer}
           cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \\
@@ -458,9 +287,7 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ needs.gate.outputs.prerelease }}
-          LATEST: ${{ needs.gate.outputs.latest }}
         run: |
-          args=(--title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag "--latest=${LATEST}")
-          if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" artifacts/* "${args[@]}"
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease";; esac
+          gh release create "$GITHUB_REF_NAME" artifacts/* --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag $prerelease

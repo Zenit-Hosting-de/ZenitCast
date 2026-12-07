@@ -8,10 +8,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/bluesky"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/publishtest"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
 // fakePDS answers com.atproto.server.createSession for one app password.
@@ -177,5 +180,42 @@ func TestPlatformsForAccount(t *testing.T) {
 	}
 	if c, _ := limit("?accountId=00000000-0000-0000-0000-000000000001"); c != 422 && c != 400 {
 		t.Fatalf("unknown account: %d", c)
+	}
+}
+
+// A scheduled post must never go out on another account of the platform:
+// disconnecting its account is refused until it is unscheduled.
+func TestDeleteAccountWithScheduledPosts(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	acc := &domain.PlatformAccount{Platform: "hook", DisplayName: "Kanal"}
+	if err := e.vault.CreateAccount(ctx, acc, json.RawMessage(`{"webhookUrl":"https://hooks.example.org/x"}`)); err != nil {
+		t.Fatal(err)
+	}
+	other := e.newDraft("hook") // scheduled drafts of other accounts do not count
+	d := e.newDraft("hook")
+	for _, x := range []struct {
+		id  uuid.UUID
+		acc *uuid.UUID
+	}{{other.ID, nil}, {d.ID, &acc.ID}} {
+		if _, err := e.st.UpdateDraftContent(ctx, x.id, 1, store.DraftContent{Text: "Hallo", AccountID: x.acc}, "t"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.UpdateDraftStatus(ctx, x.id, domain.DraftDraft, domain.DraftScheduled, store.DraftStatusUpdate{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, raw, _ := e.req("DELETE", "/api/accounts/"+acc.ID.String(), nil, true)
+	if got, _ := code(t, raw); c != http.StatusConflict || got != "account_scheduled" {
+		t.Fatalf("delete with scheduled post: %d %s", c, raw)
+	}
+	if _, err := e.st.GetPlatformAccount(ctx, acc.ID); err != nil {
+		t.Fatalf("account deleted: %v", err)
+	}
+	if _, err := e.st.UpdateDraftStatus(ctx, d.ID, domain.DraftScheduled, domain.DraftApproved, store.DraftStatusUpdate{}); err != nil {
+		t.Fatal(err)
+	}
+	if c, raw, _ := e.req("DELETE", "/api/accounts/"+acc.ID.String(), nil, true); c != http.StatusNoContent {
+		t.Fatalf("delete after unscheduling: %d %s", c, raw)
 	}
 }

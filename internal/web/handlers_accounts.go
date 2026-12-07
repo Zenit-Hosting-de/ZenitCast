@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -293,6 +294,19 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// Drafts keep a deleted account as NULL, and NULL means "any account
+	// of the platform": scheduled posts would silently go out on another
+	// account. Disconnecting is refused until they are unscheduled.
+	planned, err := s.plannedForAccount(r.Context(), acc)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if planned > 0 {
+		writeErr(w, http.StatusConflict, "account_scheduled",
+			"Für dieses Konto sind noch Posts geplant. Nimm sie zuerst aus der Planung, dann trenne das Konto.", nil)
+		return
+	}
 	if err := s.st.DeletePlatformAccount(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeErr(w, http.StatusConflict, "conflict", "Das Konto wird noch von Veröffentlichungen verwendet.", nil)
@@ -304,6 +318,23 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAccountDelete, audit.TargetAccount, id.String(),
 		map[string]any{"platform": acc.Platform, "displayName": acc.DisplayName})
 	noContent(w)
+}
+
+// plannedForAccount counts the drafts of acc that are scheduled or being
+// published (open schedule entries and recurrences belong to those).
+func (s *Server) plannedForAccount(ctx context.Context, acc *domain.PlatformAccount) (int, error) {
+	list, err := s.st.ListDrafts(ctx, store.DraftFilter{Platform: acc.Platform,
+		Statuses: []domain.DraftStatus{domain.DraftScheduled, domain.DraftPublishing}, Limit: math.MaxInt32})
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for i := range list {
+		if a := list[i].AccountID; a != nil && *a == acc.ID {
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (s *Server) testAccount(w http.ResponseWriter, r *http.Request) {

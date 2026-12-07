@@ -325,6 +325,11 @@ Für OAuth-Plattformen gilt:
   meldest dich beim Anbieter an.
 - Tokens werden vor Ablauf automatisch erneuert.
 
+**Konto trennen:** Solange für ein Konto Posts geplant sind oder gerade veröffentlicht werden, lässt es sich nicht
+trennen. Geplante Posts gehen nie still über ein anderes Konto derselben Plattform raus. Nimm sie zuerst unter
+**Termine** aus der Planung, dann trenne das Konto. Ein Konto, über das schon veröffentlicht wurde, bleibt wegen der
+Veröffentlichungshistorie bestehen.
+
 ### Stand der Plattformen
 
 | Plattform | Anmeldung | Stand |

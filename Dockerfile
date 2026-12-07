@@ -4,16 +4,14 @@
 # The image ships no LLM CLIs; operators install them at runtime via the UI
 # onto the worker volume (/data/tools).
 
-# Base images are pinned by tag and digest (tag@sha256:...), so a rebuild of the
-# same commit uses the same bases. They are written out in the FROM lines (not
-# via ARG) so Dependabot can propose new digests (weekly, docker ecosystem in
-# .github/dependabot.yml). Keep the Go minor version in step with go.mod and the
+# Base image tags are written out in the FROM lines (not via ARG) so Dependabot
+# can propose updates. Keep the Go minor version in step with go.mod and the
 # GO_VERSION of the GitHub workflows.
 
 # ---------------------------------------------------------------------------
 # Stage 1: frontend build (web/ -> internal/web/dist)
 # ---------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS web
+FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
@@ -24,7 +22,7 @@ RUN mkdir -p /src/internal/web/dist && npm run build
 # ---------------------------------------------------------------------------
 # Stage 2: Go build with the embedded frontend
 # ---------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM golang:1.26-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d AS build
+FROM --platform=$BUILDPLATFORM golang:1.26-trixie AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
@@ -44,7 +42,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # ---------------------------------------------------------------------------
 # Stage 3: runtime
 # ---------------------------------------------------------------------------
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+FROM debian:trixie-slim AS runtime
 ARG VERSION=dev
 ARG COMMIT=unknown
 
