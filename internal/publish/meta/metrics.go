@@ -29,6 +29,17 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 	return c.instagramMetrics(ctx, s, externalID)
 }
 
+// Meta replaced impressions by views (Facebook post_impressions by
+// post_media_view, Instagram impressions by views). Views also count
+// repeated views and are not comparable with impressions, so every snapshot
+// records in raw[ImpressionsMetricKey] which of the two Impressions holds.
+// The campaign report shows the metrics of a platform when they differ.
+const (
+	ImpressionsMetricKey = "impressions_metric"
+	ImpressionsViews     = "views"
+	ImpressionsLegacy    = "impressions"
+)
+
 type summary struct {
 	Summary struct {
 		TotalCount int64 `json:"total_count"`
@@ -77,8 +88,10 @@ func (c *Connector) pageMetrics(ctx context.Context, s session, id string) (*pub
 	}
 	if v, ok := ins["post_media_view"]; ok {
 		m.Impressions = ptr(v)
+		raw[ImpressionsMetricKey] = ImpressionsViews
 	} else if v, ok := ins["post_impressions"]; ok {
 		m.Impressions = ptr(v)
+		raw[ImpressionsMetricKey] = ImpressionsLegacy
 	}
 	if v, ok := ins["post_total_media_view_unique"]; ok {
 		m.Reach = ptr(v)
@@ -119,8 +132,10 @@ func (c *Connector) instagramMetrics(ctx context.Context, s session, id string) 
 	}
 	if v, ok := ins["views"]; ok {
 		m.Impressions = ptr(v)
+		raw[ImpressionsMetricKey] = ImpressionsViews
 	} else if v, ok := ins["impressions"]; ok {
 		m.Impressions = ptr(v)
+		raw[ImpressionsMetricKey] = ImpressionsLegacy
 	}
 	if v, ok := ins["reach"]; ok {
 		m.Reach = ptr(v)

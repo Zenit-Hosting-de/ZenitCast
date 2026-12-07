@@ -526,8 +526,8 @@ func TestFetchMetricsPage(t *testing.T) {
 	if *m.Likes != 12 || *m.Comments != 4 || *m.Shares != 3 || *m.Impressions != 250 || *m.Reach != 180 || m.Clicks != nil {
 		t.Fatalf("metrics %+v", m)
 	}
-	var raw map[string]int64
-	if err := json.Unmarshal(m.Raw, &raw); err != nil || raw["post_media_view"] != 250 || raw["reactions"] != 12 {
+	var raw map[string]any
+	if err := json.Unmarshal(m.Raw, &raw); err != nil || raw["post_media_view"] != 250.0 || raw["reactions"] != 12.0 {
 		t.Fatalf("raw %s", m.Raw)
 	}
 }
