@@ -44,6 +44,9 @@ const (
 	// by the same user with the same title in the same subreddit that is
 	// younger than this is treated as the result of an earlier attempt.
 	DuplicateWindow = 24 * time.Hour
+	// firstAttemptSkew tolerates clock differences to Reddit (and its
+	// whole-second created_utc) when comparing with the first attempt time.
+	firstAttemptSkew = time.Minute
 	// refreshLeeway refreshes access tokens shortly before they expire.
 	refreshLeeway = 2 * time.Minute
 )
@@ -423,7 +426,8 @@ type submitResponse struct {
 // has no idempotency key: when idempotencyKey is set and the account's
 // username is known, a retry (see publish.Attempt) first checks the
 // subreddit's newest posts and returns a post by the same user with the same
-// title within DuplicateWindow instead of posting again. A first attempt
+// title created since the first attempt (publish.Attempt.FirstAttemptAt;
+// without it, within DuplicateWindow) instead of posting again. A first attempt
 // cannot have posted anything and skips the check, so that a recurring draft
 // is not mistaken for one of its earlier repetitions.
 func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, idempotencyKey string) (publish.PublishResult, error) {
@@ -440,7 +444,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		return publish.PublishResult{}, err
 	}
 	if at, ok := publish.AttemptFrom(ctx); idempotencyKey != "" && s.settings.Username != "" && (!ok || at.Number > 1) {
-		if res, ok := c.findExisting(ctx, s, p.Title); ok {
+		if res, ok := c.findExisting(ctx, s, p.Title, at.FirstAttemptAt); ok {
 			return res, nil
 		}
 	}
@@ -573,14 +577,19 @@ func permalinkURL(p string) string {
 }
 
 // findExisting looks for a post with the same title by the account's user
-// among the subreddit's newest posts. Failures are ignored (best effort).
-func (c *Connector) findExisting(ctx context.Context, s *session, title string) (publish.PublishResult, bool) {
+// among the subreddit's newest posts. Only posts created since firstAttempt
+// (minus firstAttemptSkew) count; without a first attempt time, posts within
+// DuplicateWindow. Failures are ignored (best effort).
+func (c *Connector) findExisting(ctx context.Context, s *session, title string, firstAttempt time.Time) (publish.PublishResult, bool) {
 	var l listing
 	path := "/r/" + url.PathEscape(s.subreddit) + "/new?limit=50&raw_json=1"
 	if _, err := c.do(ctx, s, http.MethodGet, path, nil, &l); err != nil {
 		return publish.PublishResult{}, false
 	}
 	cutoff := c.now().Add(-DuplicateWindow)
+	if !firstAttempt.IsZero() {
+		cutoff = firstAttempt.Add(-firstAttemptSkew)
+	}
 	for _, ch := range l.Data.Children {
 		d := ch.Data
 		if !strings.EqualFold(d.Author, s.settings.Username) || d.Title != title || d.Name == "" {

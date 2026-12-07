@@ -274,7 +274,8 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	}
 	created := false
 	if pub == nil {
-		pub = &domain.Publication{ScheduleEntryID: e.ID, DraftID: d.ID, Platform: d.Platform, AccountID: acc.ID, IdempotencyKey: key}
+		pub = &domain.Publication{ScheduleEntryID: e.ID, DraftID: d.ID, Platform: d.Platform, AccountID: acc.ID, IdempotencyKey: key,
+			CreatedAt: s.now()}
 		created = true
 		if err := s.st.CreatePublication(dbctx, pub); err != nil {
 			if !errors.Is(err, store.ErrConflict) {
@@ -289,7 +290,7 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	pub.Attempts++
 	// A publication that existed before this run belongs to a retry: an
 	// earlier attempt may have posted (RetryEntry resets Attempts).
-	attempt := publish.Attempt{Number: 1}
+	attempt := publish.Attempt{Number: 1, FirstAttemptAt: pub.CreatedAt}
 	if !created {
 		attempt.Number = max(pub.Attempts, 2)
 	}

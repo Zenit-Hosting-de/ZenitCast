@@ -81,4 +81,9 @@ func TestPublishAttemptInContext(t *testing.T) {
 	if calls[0].Attempt.Number != 1 || calls[1].Attempt.Number != 2 {
 		t.Fatalf("attempts %+v, %+v", calls[0].Attempt, calls[1].Attempt)
 	}
+	// Both attempts carry the first attempt's time, so that connectors
+	// can ignore posts older than this publication.
+	if !calls[0].Attempt.FirstAttemptAt.Equal(at) || !calls[1].Attempt.FirstAttemptAt.Equal(at) {
+		t.Fatalf("first attempt times %v, %v, want %v", calls[0].Attempt.FirstAttemptAt, calls[1].Attempt.FirstAttemptAt, at)
+	}
 }

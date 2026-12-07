@@ -257,6 +257,9 @@ type Publication struct {
 	Attempts        int               `json:"attempts"`
 	LastError       string            `json:"lastError,omitempty"`
 	PublishedAt     *time.Time        `json:"publishedAt,omitempty"`
+	// CreatedAt is when the publication was created, right before its
+	// first publishing attempt.
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 type PlatformAccount struct {

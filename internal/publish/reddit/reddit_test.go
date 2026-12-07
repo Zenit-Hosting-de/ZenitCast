@@ -725,3 +725,49 @@ func TestNetworkError(t *testing.T) {
 	}
 	assertNoSecret(t, err)
 }
+
+// A retry must only return posts created after the publication's first
+// attempt: a post of an earlier repetition of a recurring draft (same
+// title, within DuplicateWindow) is not the result of this publication.
+func TestPublishDuplicateCheckIgnoresPostsBeforeFirstAttempt(t *testing.T) {
+	var submits atomic.Int32
+	var created atomic.Int64
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/submit" {
+			submits.Add(1)
+			_, _ = w.Write([]byte(`{"json":{"errors":[],"data":{"url":"u","id":"n1","name":"t3_n1"}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"children":[{"kind":"t3","data":{"name":"t3_old","id":"old","author":"Zenit","title":"Big news",
+			"permalink":"/r/zenit/comments/old/big_news/","created_utc":` + jsonNum(created.Load()) + `}}]}}`))
+	})
+	pc := publish.PostContent{Text: "Big news\nbody"}
+	first := t0.Add(-time.Hour)
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2, FirstAttemptAt: first})
+
+	// Earlier repetition, 8h ago: within DuplicateWindow but before the
+	// first attempt of this publication.
+	created.Store(t0.Add(-8 * time.Hour).Unix())
+	res, err := f.c.Publish(ctx, defaultAccount(t), pc, "idem")
+	if err != nil || res.ExternalID != "t3_n1" || submits.Load() != 1 {
+		t.Fatalf("earlier repetition matched: %+v %v submits %d", res, err, submits.Load())
+	}
+
+	// Post of the first attempt (created right after it started).
+	created.Store(first.Add(time.Second).Unix())
+	res, err = f.c.Publish(ctx, defaultAccount(t), pc, "idem")
+	if err != nil || res.ExternalID != "t3_old" || submits.Load() != 1 {
+		t.Fatalf("first attempt's post not found: %+v %v submits %d", res, err, submits.Load())
+	}
+
+	// A manual retry days later still finds the first attempt's post: the
+	// first attempt time replaces the DuplicateWindow bound.
+	f.advance(72 * time.Hour)
+	exp := t0.Add(100 * time.Hour)
+	acc := account(t, Settings{Subreddit: "r/zenit", UserAgent: userAgent, Username: "zenit"},
+		Credentials{AccessToken: accessToken, ExpiresAt: &exp, RefreshToken: refreshToken, Scope: "identity read submit"})
+	res, err = f.c.Publish(ctx, acc, pc, "idem")
+	if err != nil || res.ExternalID != "t3_old" || submits.Load() != 1 {
+		t.Fatalf("late retry: %+v %v submits %d", res, err, submits.Load())
+	}
+}

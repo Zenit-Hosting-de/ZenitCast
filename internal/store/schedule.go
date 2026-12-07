@@ -322,7 +322,7 @@ func (s *Store) ListPlannedEntries(ctx context.Context, before time.Time) ([]dom
 // --- publications ----------------------------------------------------------
 
 const publicationCols = `id, schedule_entry_id, draft_id, platform, account_id, idempotency_key, external_post_id,
-	external_url, status, attempts, last_error, published_at`
+	external_url, status, attempts, last_error, published_at, created_at`
 
 // nullPublication scans an optional (LEFT JOIN) publication.
 type nullPublication struct {
@@ -331,11 +331,12 @@ type nullPublication struct {
 	status, lastError               *string
 	attempts                        *int
 	publishedAt                     *time.Time
+	createdAt                       *time.Time
 }
 
 func (n *nullPublication) dest() []any {
 	return []any{&n.id, &n.entryID, &n.draftID, &n.platform, &n.accountID, &n.key, &n.extID, &n.extURL, &n.status,
-		&n.attempts, &n.lastError, &n.publishedAt}
+		&n.attempts, &n.lastError, &n.publishedAt, &n.createdAt}
 }
 
 func (n *nullPublication) value() *domain.Publication {
@@ -344,12 +345,13 @@ func (n *nullPublication) value() *domain.Publication {
 	}
 	return &domain.Publication{ID: *n.id, ScheduleEntryID: *n.entryID, DraftID: *n.draftID, Platform: *n.platform,
 		AccountID: *n.accountID, IdempotencyKey: *n.key, ExternalPostID: *n.extID, ExternalURL: *n.extURL,
-		Status: domain.PublicationStatus(*n.status), Attempts: *n.attempts, LastError: *n.lastError, PublishedAt: n.publishedAt}
+		Status: domain.PublicationStatus(*n.status), Attempts: *n.attempts, LastError: *n.lastError, PublishedAt: n.publishedAt,
+		CreatedAt: *n.createdAt}
 }
 
 func publicationDest(x *domain.Publication, status *string) []any {
 	return []any{&x.ID, &x.ScheduleEntryID, &x.DraftID, &x.Platform, &x.AccountID, &x.IdempotencyKey,
-		&x.ExternalPostID, &x.ExternalURL, status, &x.Attempts, &x.LastError, &x.PublishedAt}
+		&x.ExternalPostID, &x.ExternalURL, status, &x.Attempts, &x.LastError, &x.PublishedAt, &x.CreatedAt}
 }
 
 func scanPublication(row pgx.Row) (*domain.Publication, error) {
@@ -362,18 +364,17 @@ func scanPublication(row pgx.Row) (*domain.Publication, error) {
 	return &x, nil
 }
 
-// CreatePublication inserts a publication (Status defaults to PENDING). A
-// duplicate IdempotencyKey yields ErrConflict.
+// CreatePublication inserts a publication (Status defaults to PENDING,
+// CreatedAt to now). A duplicate IdempotencyKey yields ErrConflict.
 func (s *Store) CreatePublication(ctx context.Context, x *domain.Publication) error {
 	newID(&x.ID)
 	if x.Status == "" {
 		x.Status = domain.PublicationPending
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO publication (`+publicationCols+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+	return mapErr(s.db.QueryRow(ctx, `INSERT INTO publication (`+publicationCols+`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13, now())) RETURNING created_at`,
 		x.ID, x.ScheduleEntryID, x.DraftID, x.Platform, x.AccountID, x.IdempotencyKey, x.ExternalPostID, x.ExternalURL,
-		string(x.Status), x.Attempts, x.LastError, x.PublishedAt)
-	return mapErr(err)
+		string(x.Status), x.Attempts, x.LastError, x.PublishedAt, tsOrNil(x.CreatedAt)).Scan(&x.CreatedAt))
 }
 
 // GetPublication loads a publication.
