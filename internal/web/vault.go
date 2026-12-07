@@ -23,6 +23,7 @@ const (
 	ScopeOAuthClient  = "oauth.client" // name = platform, value {"clientId","clientSecret"}
 	ScopeLLMToken     = "llm.token"    // name = adapter id, value = token
 	ScopeMastodonApps = "mastodon.app" // name = instance + " " + redirect URI, value = mastodon.App
+	ScopeSourceKey    = "source.key"   // name = source id, value = access key of a context feed
 )
 
 // Account status values.
@@ -231,6 +232,44 @@ func (v *Vault) LLMToken(ctx context.Context, adapterID string) (string, error) 
 		return "", err
 	}
 	return string(raw), nil
+}
+
+// SourceAccessKey returns the access key of a source ("" when none is
+// stored). It implements source.AccessKeys.
+func (v *Vault) SourceAccessKey(ctx context.Context, sourceID uuid.UUID) (string, error) {
+	raw, err := v.GetSecret(ctx, ScopeSourceKey, sourceID.String())
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// SetSourceAccessKey stores the access key of a source; an empty key
+// removes it.
+func (v *Vault) SetSourceAccessKey(ctx context.Context, sourceID uuid.UUID, key string) error {
+	if key == "" {
+		return v.DeleteSecret(ctx, ScopeSourceKey, sourceID.String())
+	}
+	return v.PutSecret(ctx, ScopeSourceKey, sourceID.String(), []byte(key))
+}
+
+// SourcesWithAccessKey returns the ids of the sources that have an access
+// key, without decrypting anything.
+func (v *Vault) SourcesWithAccessKey(ctx context.Context) (map[uuid.UUID]bool, error) {
+	list, err := v.st.ListSecrets(ctx, ScopeSourceKey)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]bool, len(list))
+	for _, sec := range list {
+		if id, err := uuid.Parse(sec.Name); err == nil {
+			out[id] = true
+		}
+	}
+	return out, nil
 }
 
 // --- key rotation -------------------------------------------------------------

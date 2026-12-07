@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/source"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
@@ -37,6 +39,133 @@ type sourceInput struct {
 	LastPolledAt      *json.RawMessage `json:"lastPolledAt"` // ignored (read-only)
 	LastError         *json.RawMessage `json:"lastError"`    // ignored (read-only)
 	ID                *json.RawMessage `json:"id"`           // ignored (read-only)
+	// AccessKey is write-only: a non-empty string sets or replaces the
+	// key, "" or null removes it, an absent field keeps it.
+	AccessKey        optionalString   `json:"accessKey"`
+	AccessKeySet     *json.RawMessage `json:"accessKeySet"`     // ignored (read-only)
+	ContextCount     *json.RawMessage `json:"contextCount"`     // ignored (read-only)
+	ContextUpdatedAt *json.RawMessage `json:"contextUpdatedAt"` // ignored (read-only)
+}
+
+// optionalString distinguishes an absent field from null or a value.
+type optionalString struct {
+	Set   bool
+	Value string
+}
+
+func (o *optionalString) UnmarshalJSON(b []byte) error {
+	o.Set = true
+	if string(b) == "null" {
+		o.Value = ""
+		return nil
+	}
+	return json.Unmarshal(b, &o.Value)
+}
+
+// maxAccessKeyLen bounds an access key (bytes).
+const maxAccessKeyLen = 4096
+
+// sourceView is a source as the API returns it: never with cursor or
+// access key, but with whether a key is set and, for context feeds, a
+// summary of the stored background knowledge.
+type sourceView struct {
+	domain.Source
+	AccessKeySet bool `json:"accessKeySet"`
+	// ContextCount is the number of active (not expired) background
+	// knowledge entries; only for source types with background knowledge.
+	ContextCount *int `json:"contextCount,omitempty"`
+	// ContextUpdatedAt is the time of the last stored snapshot.
+	ContextUpdatedAt *time.Time `json:"contextUpdatedAt,omitempty"`
+}
+
+// sourceViews converts sources for the API.
+func (s *Server) sourceViews(ctx context.Context, list []domain.Source) ([]sourceView, error) {
+	keys, err := s.vault.SourcesWithAccessKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	contexts, err := s.st.ListSourceContexts(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[uuid.UUID]domain.SourceContext, len(contexts))
+	for _, c := range contexts {
+		byID[c.SourceID] = c
+	}
+	now := time.Now()
+	out := make([]sourceView, 0, len(list))
+	for _, src := range list {
+		src.Cursor = nil
+		v := sourceView{Source: src, AccessKeySet: keys[src.ID]}
+		if src.Type == source.TypeContext {
+			n := 0
+			if c, ok := byID[src.ID]; ok {
+				for _, e := range c.Entries {
+					if e.Active(now) {
+						n++
+					}
+				}
+				at := c.UpdatedAt
+				v.ContextUpdatedAt = &at
+			}
+			v.ContextCount = &n
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (s *Server) sourceView(ctx context.Context, src *domain.Source) (sourceView, error) {
+	list, err := s.sourceViews(ctx, []domain.Source{*src})
+	if err != nil {
+		return sourceView{}, err
+	}
+	return list[0], nil
+}
+
+// resolveAccessKey checks the access key part of in against the source
+// (after applySource). stored tells whether a key is stored. It returns the
+// key to store when the request changes it ("" = remove), else nil.
+func (s *Server) resolveAccessKey(src *domain.Source, in sourceInput, stored bool) (*string, error) {
+	effective := stored
+	var change *string
+	if in.AccessKey.Set {
+		key := strings.TrimSpace(in.AccessKey.Value)
+		if key != "" {
+			if !s.opts.Sources.SupportsAccessKey(src.Type) {
+				return nil, invalid("accessKey", "Dieser Quellentyp unterstützt keinen Zugangsschlüssel.")
+			}
+			if len(key) > maxAccessKeyLen {
+				return nil, invalid("accessKey", "Der Zugangsschlüssel ist zu lang (höchstens 4096 Zeichen).")
+			}
+			for _, r := range key {
+				if r <= ' ' || r > '~' {
+					return nil, invalid("accessKey", "Der Zugangsschlüssel darf nur sichtbare ASCII-Zeichen ohne Leerzeichen enthalten.")
+				}
+			}
+		}
+		change, effective = &key, key != ""
+	}
+	if effective {
+		if err := s.opts.Sources.ValidateAccessKey(src.Type, src.Config); err != nil {
+			if errors.Is(err, source.ErrInvalidConfig) {
+				return nil, invalid("accessKey", trimPrefix(err.Error()))
+			}
+			return nil, err
+		}
+	}
+	return change, nil
+}
+
+func keyAuditValue(change *string) string {
+	switch {
+	case change == nil:
+		return ""
+	case *change == "":
+		return "cleared"
+	default:
+		return "set"
+	}
 }
 
 // optionalUUID distinguishes an absent field, null and a value.
@@ -131,10 +260,12 @@ func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	for i := range list {
-		list[i].Cursor = nil
+	views, err := s.sourceViews(r.Context(), list)
+	if err != nil {
+		s.fail(w, r, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, list)
+	writeJSON(w, http.StatusOK, views)
 }
 
 func (s *Server) sourceTypes(w http.ResponseWriter, r *http.Request) {
@@ -170,12 +301,35 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	keyChange, err := s.resolveAccessKey(src, in, false)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	if err := s.st.CreateSource(r.Context(), src); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "source.create", "source", src.ID.String(), map[string]any{"type": src.Type, "name": src.Name})
-	writeJSON(w, http.StatusCreated, src)
+	if keyChange != nil && *keyChange != "" {
+		if err := s.vault.SetSourceAccessKey(r.Context(), src.ID, *keyChange); err != nil {
+			if derr := s.st.DeleteSource(r.Context(), src.ID); derr != nil {
+				s.log.Warn("remove source after failed key save", "source", src.ID, "err", derr)
+			}
+			s.fail(w, r, err)
+			return
+		}
+	}
+	details := map[string]any{"type": src.Type, "name": src.Name}
+	if keyChange != nil && *keyChange != "" {
+		details["accessKey"] = "set"
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "source.create", "source", src.ID.String(), details)
+	view, err := s.sourceView(r.Context(), src)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, view)
 }
 
 func (s *Server) getSource(w http.ResponseWriter, r *http.Request) {
@@ -189,8 +343,49 @@ func (s *Server) getSource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	src.Cursor = nil
-	writeJSON(w, http.StatusOK, src)
+	view, err := s.sourceView(r.Context(), src)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// sourceContext returns the stored background knowledge of a source:
+// {"entries": [...], "updatedAt": time|null}; expired entries are marked
+// with "active": false.
+func (s *Server) sourceContext(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if _, err := s.st.GetSource(r.Context(), id); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	type entry struct {
+		domain.ContextEntry
+		Active bool `json:"active"`
+	}
+	out := struct {
+		Entries   []entry    `json:"entries"`
+		UpdatedAt *time.Time `json:"updatedAt"`
+	}{Entries: []entry{}}
+	c, err := s.st.GetSourceContext(r.Context(), id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		s.fail(w, r, err)
+		return
+	default:
+		now := time.Now()
+		for _, e := range c.Entries {
+			out.Entries = append(out.Entries, entry{ContextEntry: e, Active: e.Active(now)})
+		}
+		out.UpdatedAt = &c.UpdatedAt
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) updateSource(w http.ResponseWriter, r *http.Request) {
@@ -217,13 +412,45 @@ func (s *Server) updateSource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	keys, err := s.vault.SourcesWithAccessKey(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	keyChange, err := s.resolveAccessKey(src, in, keys[src.ID])
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	// A removed key goes before the update, a new key after it, so a failed
+	// step never leaves a key with a config it is not valid for.
+	if keyChange != nil && *keyChange == "" {
+		if err := s.vault.SetSourceAccessKey(r.Context(), src.ID, ""); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	if err := s.st.UpdateSource(r.Context(), src); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "source.update", "source", src.ID.String(), map[string]any{"name": src.Name})
-	src.Cursor = nil
-	writeJSON(w, http.StatusOK, src)
+	if keyChange != nil && *keyChange != "" {
+		if err := s.vault.SetSourceAccessKey(r.Context(), src.ID, *keyChange); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	details := map[string]any{"name": src.Name}
+	if a := keyAuditValue(keyChange); a != "" {
+		details["accessKey"] = a
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "source.update", "source", src.ID.String(), details)
+	view, err := s.sourceView(r.Context(), src)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) deleteSource(w http.ResponseWriter, r *http.Request) {
@@ -239,6 +466,9 @@ func (s *Server) deleteSource(w http.ResponseWriter, r *http.Request) {
 		}
 		s.fail(w, r, err)
 		return
+	}
+	if err := s.vault.SetSourceAccessKey(r.Context(), id, ""); err != nil {
+		s.log.Warn("remove access key of deleted source", "source", id, "err", err)
 	}
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "source.delete", "source", id.String(), nil)
 	noContent(w)
