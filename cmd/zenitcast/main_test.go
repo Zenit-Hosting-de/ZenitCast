@@ -33,6 +33,10 @@ func TestCommands(t *testing.T) {
 		t.Fatalf("version: %d %q", code, out.String())
 	}
 	out.Reset()
+	if code := run([]string{"help"}, nil, &out, &errOut); code != 0 || !strings.Contains(out.String(), "needs ZENITCAST_DATABASE_URL and") {
+		t.Fatalf("help: %d %q", code, out.String())
+	}
+	out.Reset()
 	if code := run([]string{"bogus"}, nil, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "unknown command") {
 		t.Fatalf("unknown command: %d %q", code, errOut.String())
 	}

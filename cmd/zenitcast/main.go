@@ -109,8 +109,10 @@ Commands:
   healthcheck               check /healthz on ZENITCAST_LISTEN_ADDR (exit code 0 = healthy)
   admin reset --user NAME   set a new password for NAME and print it
                             (--password-stdin reads the password from stdin)
-  admin rotate-keys         re-encrypt all stored secrets with ZENITCAST_ENCRYPTION_KEY
-                            (needs ZENITCAST_ENCRYPTION_KEY_OLD)
+  admin rotate-keys         re-encrypt all stored secrets and account credentials with
+                            ZENITCAST_ENCRYPTION_KEY (needs ZENITCAST_DATABASE_URL and
+                            ZENITCAST_ENCRYPTION_KEY_OLD; applies pending migrations first;
+                            exit code 1 if any value could not be re-encrypted)
   admin check-context-feed FILE|URL|- [--key-env NAME]
                             check a context feed document against format v1 and
                             summarize it; --key-env names the environment variable
