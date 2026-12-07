@@ -18,6 +18,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/ZenitCast/defaults"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
 )
@@ -406,4 +407,55 @@ func TestPeriodicRefresh(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("periodic refresh did not pick up the change")
+}
+
+// TestMirrorKeepsNewerVersion covers a writer whose periodic Load read an
+// older version from the database before another replica saved and mirrored
+// a newer one: the late mirror write must not roll the mirror back, while a
+// mirror ahead of the database (restore) is reset to the database version.
+func TestMirrorKeepsNewerVersion(t *testing.T) {
+	st := storetest.New(t)
+	rdb, prefix := testRedis(t)
+	ctx := context.Background()
+	a := newTestService(t, Options{Store: st, Redis: rdb, RedisPrefix: prefix, RefreshInterval: -1})
+	b := newTestService(t, Options{Store: st, Redis: rdb, RedisPrefix: prefix, RefreshInterval: -1})
+	if _, err := a.Seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := st.GetConfig(ctx, KeyGeneral)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Save(ctx, KeyGeneral, json.RawMessage(`{"timezone":"Europe/Vienna"}`), 1, "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	mirrored := func() int {
+		t.Helper()
+		raw, err := rdb.Get(ctx, a.mirrorKey(KeyGeneral)).Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d domain.ConfigDocument
+		if err := json.Unmarshal(raw, &d); err != nil {
+			t.Fatal(err)
+		}
+		return d.Version
+	}
+	a.mirrorLoaded(ctx, *stale) // the late write of a's periodic Load
+	if v := mirrored(); v != 2 {
+		t.Fatalf("mirror rolled back to v%d, want v2", v)
+	}
+
+	ahead := *stale
+	ahead.Version = 9
+	a.mirror(ctx, ahead)
+	if err := a.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v := mirrored(); v != 2 {
+		t.Fatalf("mirror ahead of the database kept v%d, want v2", v)
+	}
 }

@@ -285,7 +285,7 @@ func (s *Service) Load(ctx context.Context) error {
 		}
 		s.apply(d, true)
 		if !s.ReadOnly() {
-			s.mirror(ctx, d)
+			s.mirrorLoaded(ctx, d)
 		}
 	}
 	return nil
@@ -732,16 +732,58 @@ func (sn *snapshot) set(d domain.ConfigDocument) error {
 func (s *Service) channel() string           { return s.opts.RedisPrefix + ChannelSuffix }
 func (s *Service) mirrorKey(k string) string { return s.opts.RedisPrefix + MirrorKeyPrefix + k }
 
-func (s *Service) mirror(ctx context.Context, d domain.ConfigDocument) {
+// mirrorScript stores ARGV[1] (a document of version ARGV[2]) under KEYS[1]
+// unless the stored document has a higher version. It returns 0 when it
+// stored the document, else the higher stored version.
+var mirrorScript = redis.NewScript(`
+local cur = redis.call('GET', KEYS[1])
+if cur then
+  local ok, doc = pcall(cjson.decode, cur)
+  if ok and type(doc) == 'table' then
+    local v = tonumber(doc['version'])
+    if v and v > tonumber(ARGV[2]) then return v end
+  end
+end
+redis.call('SET', KEYS[1], ARGV[1])
+return 0`)
+
+// mirror stores d in the Redis mirror unless the mirror already holds a
+// newer version (a slower writer must not roll it back). It returns the
+// newer mirrored version when it skipped d, else 0.
+func (s *Service) mirror(ctx context.Context, d domain.ConfigDocument) int {
 	if s.opts.Redis == nil {
-		return
+		return 0
 	}
 	b, err := json.Marshal(d)
+	var newer int
 	if err == nil {
-		err = s.opts.Redis.Set(ctx, s.mirrorKey(d.Key), b, 0).Err()
+		newer, err = mirrorScript.Run(ctx, s.opts.Redis, []string{s.mirrorKey(d.Key)}, b, d.Version).Int()
 	}
 	if err != nil {
 		s.log.Warn("mirroring configuration document to redis failed", "key", d.Key, "err", err)
+		return 0
+	}
+	return newer
+}
+
+// mirrorLoaded mirrors a document Load read from the database. If the
+// mirror holds a newer version that the database does not have (for
+// example after a database restore), the database version replaces it.
+func (s *Service) mirrorLoaded(ctx context.Context, d domain.ConfigDocument) {
+	newer := s.mirror(ctx, d)
+	if newer == 0 {
+		return
+	}
+	cur, err := s.opts.Store.GetConfig(ctx, d.Key)
+	if err != nil || cur.Version >= newer {
+		return
+	}
+	b, err := json.Marshal(cur)
+	if err == nil {
+		err = s.opts.Redis.Set(ctx, s.mirrorKey(cur.Key), b, 0).Err()
+	}
+	if err != nil {
+		s.log.Warn("mirroring configuration document to redis failed", "key", cur.Key, "err", err)
 	}
 }
 
