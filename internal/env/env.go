@@ -31,6 +31,7 @@ const (
 	VarAllowCustomCommands = "ZENITCAST_ALLOW_CUSTOM_COMMANDS"
 	VarLogLevel            = "ZENITCAST_LOG_LEVEL"
 	VarLogFormat           = "ZENITCAST_LOG_FORMAT"
+	VarGitHubToken         = "ZENITCAST_GITHUB_TOKEN"
 
 	// FileSuffix is appended to a variable name to read its value from a file.
 	FileSuffix = "_FILE"
@@ -82,6 +83,9 @@ type Config struct {
 	AllowCustomCommands bool
 	LogLevel            string // debug|info|warn|error
 	LogFormat           string // json|text
+	// GitHubToken (optional, app role) is sent to the GitHub REST API by
+	// the changelog source plugin (higher rate limit, private repos).
+	GitHubToken string
 }
 
 // Source abstracts the process environment and the file system so tests
@@ -148,6 +152,7 @@ func Parse(src Source) (*Config, error) {
 		DataDir:     get(VarDataDir),
 		LogLevel:    strings.ToLower(get(VarLogLevel)),
 		LogFormat:   strings.ToLower(get(VarLogFormat)),
+		GitHubToken: get(VarGitHubToken),
 	}
 	if c.Role == "" {
 		c.Role = RoleAll
@@ -198,6 +203,9 @@ func Parse(src Source) (*Config, error) {
 		if u, err := url.Parse(c.DatabaseURL); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
 			errs = append(errs, fmt.Errorf("%s: must be a postgres:// or postgresql:// URL", VarDatabaseURL))
 		}
+	}
+	if strings.ContainsAny(c.GitHubToken, " \t\r\n\x00") {
+		errs = append(errs, fmt.Errorf("%s: must not contain whitespace", VarGitHubToken))
 	}
 	if c.PublicURL != "" {
 		if u, err := url.Parse(c.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -287,9 +295,9 @@ func (c *Config) String() string {
 		}
 		return "<unset>"
 	}
-	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s publicURL=%q listen=%q dataDir=%q allowCustomCommands=%t log=%s/%s",
+	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s publicURL=%q listen=%q dataDir=%q allowCustomCommands=%t log=%s/%s",
 		c.Role, redact(c.RedisURL != ""), c.RedisPrefix, redact(c.DatabaseURL != ""), redact(c.EncryptionKey != nil),
-		redact(c.EncryptionKeyOld != nil), redact(c.SetupKey != ""), c.PublicURL, c.ListenAddr, c.DataDir,
+		redact(c.EncryptionKeyOld != nil), redact(c.SetupKey != ""), redact(c.GitHubToken != ""), c.PublicURL, c.ListenAddr, c.DataDir,
 		c.AllowCustomCommands, c.LogLevel, c.LogFormat)
 }
 

@@ -149,3 +149,28 @@ func TestEmptyRedisPrefixAllowed(t *testing.T) {
 		t.Fatalf("prefix = %q", c.RedisPrefix)
 	}
 }
+
+func TestGitHubToken(t *testing.T) {
+	m := appEnv()
+	c, err := LoadFrom(MapSource(m))
+	if err != nil || c.GitHubToken != "" {
+		t.Fatalf("unset token: %q %v", c.GitHubToken, err)
+	}
+	p := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(p, []byte("ghp_secretvalue\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m[VarGitHubToken+FileSuffix] = p
+	c, err = LoadFrom(MapSource(m))
+	if err != nil || c.GitHubToken != "ghp_secretvalue" {
+		t.Fatalf("file token: %q %v", c.GitHubToken, err)
+	}
+	if s := c.String(); strings.Contains(s, "ghp_secretvalue") || !strings.Contains(s, "githubToken=<set>") {
+		t.Fatalf("String = %s", s)
+	}
+	delete(m, VarGitHubToken+FileSuffix)
+	m[VarGitHubToken] = "two words"
+	if _, err := LoadFrom(MapSource(m)); err == nil || !strings.Contains(err.Error(), VarGitHubToken) {
+		t.Fatalf("expected whitespace error, got %v", err)
+	}
+}

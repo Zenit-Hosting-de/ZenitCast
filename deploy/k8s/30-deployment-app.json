@@ -106,6 +106,16 @@
                 }
               },
               {
+                "name": "ZENITCAST_GITHUB_TOKEN",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "zenitcast",
+                    "key": "github-token",
+                    "optional": true
+                  }
+                }
+              },
+              {
                 "name": "ZENITCAST_PUBLIC_URL",
                 "value": "https://zenitcast.example.com"
               },
