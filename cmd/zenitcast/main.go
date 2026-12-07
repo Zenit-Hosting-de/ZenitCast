@@ -4,11 +4,14 @@
 //	zenitcast [serve]                       run the configured role
 //	zenitcast migrate                       apply database migrations and exit
 //	zenitcast healthcheck                   GET /healthz on the listen address (Docker HEALTHCHECK)
-//	zenitcast admin reset --user <name>     set a new password for a user (printed once)
+//	zenitcast admin reset --user <name> [--password-stdin]
+//	                                        set a new password for a user (generated and
+//	                                        printed once, or read from stdin)
 //	zenitcast admin rotate-keys             re-encrypt stored secrets with the current key
-//	zenitcast admin check-context-feed <file|URL> [--key-env NAME]
+//	zenitcast admin check-context-feed <file|URL|-> [--key-env NAME]
 //	                                        check a context feed document against format v1
 //	zenitcast version                       print the version
+//	zenitcast help                          print the usage
 package main
 
 import (
@@ -120,7 +123,10 @@ Commands:
                             a URL is fetched like a source: loopback, link-local and
                             metadata addresses are always refused, private ranges when
                             ZENITCAST_SOURCES_BLOCK_PRIVATE=true; exit code 1 if invalid
-  version                   print the version
+  version                   print the version (also --version, -v)
+  help                      print this help (also --help, -h; "COMMAND --help" works too)
+
+Exit codes: 0 success, 1 error, 2 unknown command or unexpected argument.
 `)
 }
 

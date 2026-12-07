@@ -34,7 +34,8 @@ func TestCommands(t *testing.T) {
 	}
 	out.Reset()
 	if code := run([]string{"help"}, nil, &out, &errOut); code != 0 || !strings.Contains(out.String(), "needs ZENITCAST_DATABASE_URL and") ||
-		!strings.Contains(out.String(), "ZENITCAST_SOURCES_BLOCK_PRIVATE") {
+		!strings.Contains(out.String(), "ZENITCAST_SOURCES_BLOCK_PRIVATE") ||
+		!strings.Contains(out.String(), "Exit codes:") {
 		t.Fatalf("help: %d %q", code, out.String())
 	}
 	out.Reset()
