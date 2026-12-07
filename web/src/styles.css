@@ -161,3 +161,29 @@ z-segment.z-segment {
 z-tab-group {
   grid-template-columns: minmax(0, 1fr);
 }
+
+/* Live character counter below the post text (fallback for the missing
+   zenit-ui text field with counter, see docs/zenit-ui-gaps.md #4). */
+.app-counter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-block-start: calc(-1 * var(--space-2));
+  color: var(--text-muted);
+}
+
+/* Side-by-side comparison of variants (fallback for gap #8): two panels next
+   to each other, stacked on narrow screens. */
+.app-compare {
+  display: grid;
+  gap: var(--space-5);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+
+@media (min-width: 56rem) {
+  .app-compare {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

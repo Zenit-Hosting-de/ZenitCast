@@ -1,0 +1,199 @@
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { FETCH } from '../core/api-client';
+import { PlatformDraft, User } from '../core/models';
+import { Session } from '../core/session';
+import { Responder, fakeFetch, jsonResponse } from '../core/testing';
+import { ReviewEditorPage } from './review-editor';
+
+const NOW = '2026-12-07T09:00:00Z';
+
+const admin: User = {
+  id: 'u1',
+  username: 'admin',
+  displayName: 'Admin',
+  role: 'ADMIN',
+  active: true,
+  createdAt: NOW,
+};
+
+function draft(over: Partial<PlatformDraft>): PlatformDraft {
+  return {
+    id: 'd1',
+    postId: 'p1',
+    platform: 'x',
+    variantNo: 1,
+    adapter: 'claude',
+    text: 'Kurz.',
+    hashtags: [],
+    linkUrl: '',
+    status: 'IN_REVIEW',
+    version: 1,
+    selected: true,
+    warnings: [],
+    createdAt: NOW,
+    updatedAt: NOW,
+    updatedBy: 'system',
+    ...over,
+  } as PlatformDraft;
+}
+
+async function setup(
+  main: PlatformDraft,
+  options: {
+    variants?: PlatformDraft[];
+    validation?: unknown[];
+    routes?: Record<string, Responder>;
+  } = {},
+) {
+  const variants = options.variants ?? [main];
+  const fake = fakeFetch({
+    [`GET /api/drafts/${main.id}`]: () =>
+      jsonResponse({
+        draft: main,
+        post: { id: 'p1', ideaId: 'i1', targetUrl: '', createdAt: NOW },
+        idea: { id: 'i1', title: 'Idee' },
+        variants,
+        events: [],
+        validation: options.validation ?? [],
+      }),
+    'GET /api/drafts': () => jsonResponse(variants),
+    'GET /api/platforms': () =>
+      jsonResponse([
+        {
+          id: 'x',
+          displayName: 'X',
+          capabilities: { maxLength: 280, linkLength: 23 },
+          auth: 'oauth',
+        },
+        {
+          id: 'discord',
+          displayName: 'Discord',
+          capabilities: { maxLength: 2000 },
+          auth: 'webhook',
+        },
+      ]),
+    ...options.routes,
+  });
+  TestBed.configureTestingModule({
+    providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+  });
+  TestBed.inject(Session).user.set(admin);
+  const fixture = TestBed.createComponent(ReviewEditorPage);
+  fixture.componentRef.setInput('id', main.id);
+  await settle(fixture);
+  return { fixture, el: fixture.nativeElement as HTMLElement, requests: fake.requests };
+}
+
+async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
+  for (let i = 0; i < 4; i++) {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+}
+
+function counter(el: HTMLElement): string {
+  return el.querySelector('[data-testid="draft-counter"]')?.textContent?.trim() ?? '';
+}
+
+function button(el: HTMLElement, name: string): HTMLButtonElement {
+  const b = [...el.querySelectorAll('button')].find((x) => x.textContent?.trim() === name);
+  if (!b) {
+    throw new Error(`no button ${name}`);
+  }
+  return b;
+}
+
+async function type(fixture: Awaited<ReturnType<typeof setup>>['fixture'], text: string) {
+  const area = (fixture.nativeElement as HTMLElement).querySelector(
+    'textarea',
+  ) as HTMLTextAreaElement;
+  area.value = text;
+  area.dispatchEvent(new Event('input'));
+  await settle(fixture);
+}
+
+describe('ReviewEditorPage', () => {
+  it('counts the rendered post with links as 23 characters on X', async () => {
+    const { el } = await setup(
+      draft({ text: 'Neu', hashtags: ['zenit'], linkUrl: 'https://example.org/' + 'a'.repeat(60) }),
+    );
+    // "Neu" + 2 + 23 + 2 + "#zenit"
+    expect(counter(el)).toBe('36 / 280');
+    expect(el.textContent).toContain('Links zählen pauschal 23 Zeichen.');
+  });
+
+  it('warns from 90 % and blocks approval over the limit', async () => {
+    const { fixture, el } = await setup(draft({}));
+    expect(button(el, 'Freigeben').disabled).toBe(false);
+
+    await type(fixture, 'a'.repeat(252));
+    expect(counter(el)).toBe('252 / 280');
+    expect(el.textContent).toContain('Fast am Limit');
+    expect(el.textContent).toContain('noch 28 Zeichen frei');
+
+    await type(fixture, 'a'.repeat(290));
+    expect(counter(el)).toBe('290 / 280');
+    expect(el.textContent).toContain('Dein Post ist 10 Zeichen zu lang.');
+    expect(el.querySelector('textarea')?.getAttribute('aria-invalid')).toBe('true');
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('zu lang');
+    expect(button(el, 'Freigeben').disabled).toBe(true);
+  });
+
+  it('shows the validation messages of the server', async () => {
+    const { el } = await setup(
+      draft({ warnings: [{ code: 'TOO_LONG', message: 'Zu lang laut Server.' }] }),
+      {
+        validation: [
+          { code: 'TOO_LONG', message: 'Zu lang laut Server.' },
+          { code: 'LINK', message: 'Kein gültiger Link.' },
+        ],
+      },
+    );
+    expect(el.textContent).toContain('Prüfung für X');
+    expect(el.textContent).toContain('Kein gültiger Link.');
+    // The same finding is listed once, not again under the draft hints.
+    expect(el.textContent?.split('Zu lang laut Server.').length).toBe(2);
+    expect(el.textContent).not.toContain('Hinweise zum Entwurf');
+  });
+
+  it('compares variants side by side and selects one', async () => {
+    const main = draft({ id: 'd1', variantNo: 1, selected: true, text: 'Erste Fassung' });
+    const other = draft({
+      id: 'd2',
+      variantNo: 2,
+      adapter: 'codex',
+      selected: false,
+      text: 'Zweite Fassung',
+    });
+    const { fixture, el, requests } = await setup(main, {
+      variants: [other, main],
+      routes: { 'POST /api/drafts/d2/select': () => jsonResponse({ ...other, selected: true }) },
+    });
+    const panels = [...el.querySelectorAll('.app-compare z-panel')];
+    expect(panels.map((p) => p.querySelector('h3')?.textContent?.trim())).toEqual([
+      'Variante 1',
+      'Variante 2',
+    ]);
+    expect(panels[1].textContent).toContain('Zweite Fassung');
+    expect(panels[1].textContent).toContain('14 / 280');
+
+    const select = [...panels[1].querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Diese Variante wählen'),
+    );
+    expect(select).toBeTruthy();
+    expect(select!.getAttribute('aria-describedby')).toBe('variant-meta-d2');
+    expect(panels[0].querySelector('button')).toBeNull();
+
+    select!.click();
+    await settle(fixture);
+    expect(requests.some((r) => r.method === 'POST' && r.url === '/api/drafts/d2/select')).toBe(
+      true,
+    );
+  });
+
+  it('shows no comparison for a single variant', async () => {
+    const { el } = await setup(draft({}));
+    expect(el.querySelector('.app-compare')).toBeNull();
+  });
+});

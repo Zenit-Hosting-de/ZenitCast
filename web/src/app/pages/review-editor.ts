@@ -1,5 +1,5 @@
 import { Component, computed, inject, input, linkedSignal, resource, signal } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
+import { RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZBadge,
@@ -10,8 +10,6 @@ import {
   ZInput,
   ZPageHeader,
   ZPanel,
-  ZSegment,
-  ZSegmentOption,
   ZTab,
   ZTable,
   ZTableContainer,
@@ -20,17 +18,9 @@ import {
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
-import {
-  DRAFT_STATUS,
-  characterLimit,
-  countCharacters,
-  formatDateTime,
-  formatNumber,
-  platformName,
-  splitList,
-  statusOf,
-} from '../core/format';
+import { DRAFT_STATUS, formatDateTime, formatNumber, platformName, splitList, statusOf } from '../core/format';
 import { DraftListItem, PlatformDraft, ScheduleEntry, Warning } from '../core/models';
+import { PostCount, countPost, linkLengthFor, renderPost } from '../core/post-text';
 import { Session } from '../core/session';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
@@ -43,7 +33,18 @@ interface EditorModel {
   linkUrl: string;
 }
 
-/** Draft editor: tabs per platform, variants, text with counter, warnings, review actions. */
+/** One variant in the side-by-side comparison. */
+interface VariantView {
+  draft: PlatformDraft;
+  current: boolean;
+  rendered: string;
+  count: PostCount;
+}
+
+/**
+ * Draft editor: tabs per platform, text with a live character counter, server
+ * validation, variants side by side, review actions.
+ */
 @Component({
   selector: 'app-review-editor-page',
   imports: [
@@ -58,7 +59,6 @@ interface EditorModel {
     ZInput,
     ZPageHeader,
     ZPanel,
-    ZSegment,
     ZTab,
     ZTable,
     ZTableContainer,
@@ -75,11 +75,11 @@ interface EditorModel {
       <z-page-header [title]="d.idea.title || 'Entwurf'" [sub]="sub()">
         <a zBtn="ghost" routerLink="/review">Zur Liste</a>
         @if (canEdit() && (d.draft.status === 'DRAFT' || d.draft.status === 'REJECTED')) {
-          <button zBtn="secondary" type="button" [disabled]="dirty()" (click)="run('submit')">Zur Prüfung einreichen</button>
+          <button zBtn="secondary" type="button" [disabled]="dirty()" (click)="submit()">Zur Prüfung einreichen</button>
         }
         @if (canReview() && d.draft.status === 'IN_REVIEW') {
           <button zBtn="secondary" type="button" [disabled]="dirty()" (click)="reject()">Ablehnen</button>
-          <button zBtn="primary" type="button" [disabled]="dirty()" (click)="approve()">Freigeben</button>
+          <button zBtn="primary" type="button" [disabled]="dirty() || overLimit()" (click)="approve()">Freigeben</button>
         }
         @if (canReview() && d.draft.status === 'APPROVED') {
           <button zBtn="primary" type="button" [disabled]="dirty()" (click)="schedule()">Einplanen</button>
@@ -105,10 +105,29 @@ interface EditorModel {
         </z-alert>
       }
 
-      @if (allWarnings().length) {
+      @if (overLimit() && canReview() && d.draft.status === 'IN_REVIEW') {
+        <z-alert status="danger" title="Freigabe gesperrt" icon="error">
+          Der Text ist länger, als {{ platformLabel(d.draft.platform) }} erlaubt. Kürze ihn und speichere, dann kannst du ihn freigeben.
+        </z-alert>
+      }
+
+      @if (validation().length) {
+        <z-alert status="danger" title="Prüfung für {{ platformLabel(d.draft.platform) }}" icon="error">
+          <ul class="app-list">
+            @for (w of validation(); track $index) {
+              <li>{{ w.message }} <span class="z-mono z-subtle">{{ w.code }}</span></li>
+            }
+          </ul>
+          @if (dirty()) {
+            <p class="app-text">Die Prüfung bezieht sich auf die gespeicherte Fassung. Speichere, um sie zu aktualisieren.</p>
+          }
+        </z-alert>
+      }
+
+      @if (warnings().length) {
         <z-alert status="warning" title="Hinweise zum Entwurf" icon="warning">
           <ul class="app-list">
-            @for (w of allWarnings(); track $index) {
+            @for (w of warnings(); track $index) {
               <li>{{ w.message }} <span class="z-mono z-subtle">{{ w.code }}</span></li>
             }
           </ul>
@@ -118,22 +137,7 @@ interface EditorModel {
       <div class="app-columns">
         <z-panel title="Text" headingLevel="2">
           <div class="app-form">
-            @if (variantOptions().length > 1) {
-              <z-segment
-                [options]="variantOptions()"
-                [value]="d.draft.id"
-                (valueChange)="openVariant($event)"
-                ariaLabel="Variante"
-              />
-              <div class="app-row">
-                @if (d.draft.selected) {
-                  <z-badge status="success" dot>Gewählte Variante</z-badge>
-                } @else if (canEdit()) {
-                  <button zBtn="secondary" size="sm" type="button" (click)="run('select')">Diese Variante wählen</button>
-                }
-              </div>
-            }
-            <z-field label="Post-Text" for="draft-text" [hint]="counterText()" [error]="counterError()">
+            <z-field label="Post-Text" for="draft-text" [hint]="counterHint()" [error]="counterError()">
               <textarea
                 zInput
                 id="draft-text"
@@ -144,6 +148,15 @@ interface EditorModel {
                 (input)="update('text', $any($event.target).value)"
               ></textarea>
             </z-field>
+            <div class="app-counter">
+              <span class="z-mono" data-testid="draft-counter">{{ counterLabel(count()) }}</span>
+              @if (count().level === 'warning') {
+                <z-badge status="warning" dot>Fast am Limit</z-badge>
+              } @else if (count().level === 'error') {
+                <z-badge status="danger" dot>Zu lang</z-badge>
+              }
+            </div>
+            <p class="z-visually-hidden" role="status">{{ counterAnnouncement() }}</p>
             <z-field label="Hashtags" for="draft-tags" hint="Kommagetrennt, ohne #.">
               <input
                 zInput
@@ -179,17 +192,7 @@ interface EditorModel {
 
         <z-panel title="Vorschau" headingLevel="2">
           <div class="app-content">
-            <p class="app-pre app-preview">{{ model().text }}</p>
-            @if (hashtagList().length) {
-              <p class="app-text">
-                @for (tag of hashtagList(); track tag) {
-                  <span class="z-mono">#{{ tag }} </span>
-                }
-              </p>
-            }
-            @if (model().linkUrl) {
-              <p class="app-text z-mono">{{ model().linkUrl }}</p>
-            }
+            <p class="app-pre app-preview">{{ rendered() }}</p>
             <p class="app-text z-subtle">
               Version {{ d.draft.version }}
               @if (d.draft.approvedVersion) {
@@ -200,6 +203,55 @@ interface EditorModel {
           </div>
         </z-panel>
       </div>
+
+      @if (variants().length > 1) {
+        <section class="app-content" aria-labelledby="variants-heading">
+          <h2 id="variants-heading" class="app-subheading">Varianten vergleichen</h2>
+          <div class="app-compare">
+            @for (v of variants(); track v.draft.id) {
+              <z-panel [title]="'Variante ' + v.draft.variantNo" headingLevel="3">
+                <div class="app-content">
+                  <p class="app-row" [id]="'variant-meta-' + v.draft.id">
+                    <span class="z-mono">{{ v.draft.adapter || '–' }}</span>
+                    @if (v.draft.selected) {
+                      <z-badge status="success" dot>Gewählt</z-badge>
+                    }
+                    @if (v.current) {
+                      <z-badge status="info">Im Editor</z-badge>
+                    }
+                    @if (v.count.level === 'error') {
+                      <z-badge status="danger" dot>Zu lang</z-badge>
+                    }
+                  </p>
+                  <p class="app-pre app-preview">{{ v.rendered }}</p>
+                  <p class="app-text z-mono z-subtle">{{ counterLabel(v.count) }}</p>
+                  @if (canEdit() || !v.current) {
+                    <div class="z-cluster">
+                      @if (canEdit() && !v.draft.selected) {
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [attr.aria-describedby]="'variant-meta-' + v.draft.id"
+                          [loading]="selecting() === v.draft.id"
+                          (click)="select(v.draft)"
+                        >
+                          Diese Variante wählen
+                        </button>
+                      }
+                      @if (!v.current) {
+                        <a zBtn="ghost" size="sm" [routerLink]="['/review', v.draft.id]">
+                          Variante {{ v.draft.variantNo }} bearbeiten
+                        </a>
+                      }
+                    </div>
+                  }
+                </div>
+              </z-panel>
+            }
+          </div>
+        </section>
+      }
 
       <z-panel title="Verlauf" headingLevel="2" flush>
         @if (d.events.length === 0) {
@@ -238,7 +290,6 @@ export class ReviewEditorPage {
   private readonly api = inject(Api);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
-  private readonly router = inject(Router);
   private readonly session = inject(Session);
 
   /** Route parameter. */
@@ -278,60 +329,97 @@ export class ReviewEditorPage {
 
   protected readonly hashtagList = computed(() => splitList(this.model().hashtags).map((t) => t.replace(/^#/, '')));
 
-  protected readonly limit = computed(() => {
-    const d = this.detail.value();
-    if (!d) {
-      return null;
-    }
-    const caps = this.platforms.value()?.find((p) => p.id === d.draft.platform)?.capabilities;
-    return characterLimit(d.draft.platform, caps);
+  private readonly capabilities = computed(() => {
+    const platform = this.detail.value()?.draft.platform;
+    return this.platforms.value()?.find((p) => p.id === platform)?.capabilities;
   });
 
-  protected readonly length = computed(() => countCharacters(this.model().text));
-
-  protected readonly counterText = computed(() => {
-    const limit = this.limit();
-    const used = formatNumber(this.length());
-    if (limit === null) {
-      return `${used} Zeichen`;
-    }
-    const rest = limit - this.length();
-    return rest <= limit * 0.1
-      ? `${used} / ${formatNumber(limit)} Zeichen, noch ${formatNumber(rest)} frei`
-      : `${used} / ${formatNumber(limit)} Zeichen`;
+  /** The post as the platform will receive it: text, link and hashtags. */
+  protected readonly rendered = computed(() => {
+    const m = this.model();
+    return renderPost(m.text, this.hashtagList(), m.linkUrl);
   });
 
-  protected readonly counterError = computed(() => {
-    const limit = this.limit();
-    if (limit !== null && this.length() > limit) {
-      return `${formatNumber(this.length())} / ${formatNumber(limit)} Zeichen: kürze den Text um ${formatNumber(this.length() - limit)} Zeichen.`;
-    }
-    return '';
-  });
-
-  protected readonly allWarnings = computed<Warning[]>(() => {
-    const d = this.detail.value();
-    if (!d) {
-      return [];
-    }
-    const seen = new Set<string>();
-    return [...(d.draft.warnings ?? []), ...(d.validation ?? [])].filter((w) => {
-      const key = w.code + w.message;
-      if (seen.has(key)) {
-        return false;
-      }
-      seen.add(key);
-      return true;
+  protected readonly count = computed<PostCount>(() => {
+    const m = this.model();
+    return countPost(this.detail.value()?.draft.platform ?? '', this.capabilities(), {
+      text: m.text,
+      hashtags: this.hashtagList(),
+      linkUrl: m.linkUrl,
     });
   });
 
-  protected readonly variantOptions = computed<ZSegmentOption[]>(() => {
+  protected readonly overLimit = computed(() => this.count().level === 'error');
+
+  protected counterLabel(c: PostCount): string {
+    return c.limit === null
+      ? `${formatNumber(c.used)} Zeichen`
+      : `${formatNumber(c.used)} / ${formatNumber(c.limit)}`;
+  }
+
+  protected readonly counterHint = computed(() => {
+    const c = this.count();
+    const platform = this.detail.value()?.draft.platform ?? '';
+    const links = linkLengthFor(platform, this.capabilities());
+    const base = links
+      ? `Gezählt wird der fertige Post mit Link und Hashtags. Links zählen pauschal ${links} Zeichen.`
+      : 'Gezählt wird der fertige Post mit Link und Hashtags.';
+    if (c.level === 'warning' && c.remaining !== null) {
+      return `Fast am Limit: noch ${formatNumber(c.remaining)} Zeichen frei. ${base}`;
+    }
+    return base;
+  });
+
+  protected readonly counterError = computed(() => {
+    const c = this.count();
+    if (c.level !== 'error' || c.remaining === null) {
+      return '';
+    }
+    return `Dein Post ist ${formatNumber(-c.remaining)} Zeichen zu lang. Kürze ihn, bevor du ihn freigibst.`;
+  });
+
+  /** Screen reader message; changes only when the level changes, not on every key press. */
+  protected readonly counterAnnouncement = computed(() => {
+    switch (this.count().level) {
+      case 'warning':
+        return 'Der Post ist fast am Zeichenlimit.';
+      case 'error':
+        return 'Der Post ist zu lang. Freigeben ist erst nach dem Kürzen möglich.';
+      default:
+        return '';
+    }
+  });
+
+  /** Findings of the server for the saved version (GET /api/drafts/{id} "validation"). */
+  protected readonly validation = computed<Warning[]>(() => dedupe(this.detail.value()?.validation ?? []));
+
+  /** Hints stored on the draft that the server validation does not repeat. */
+  protected readonly warnings = computed<Warning[]>(() => {
+    const known = new Set(this.validation().map(key));
+    return dedupe(this.detail.value()?.draft.warnings ?? []).filter((w) => !known.has(key(w)));
+  });
+
+  protected readonly selecting = signal<string | null>(null);
+
+  /** All variants of this post and platform, ordered by number; the open one shows the live text. */
+  protected readonly variants = computed<VariantView[]>(() => {
     const d = this.detail.value();
     if (!d) {
       return [];
     }
     const all = [d.draft, ...d.variants.filter((v) => v.id !== d.draft.id)].sort((a, b) => a.variantNo - b.variantNo);
-    return all.map((v) => ({ value: v.id, label: `Variante ${v.variantNo} · ${v.adapter}` }));
+    return all.map((v) => {
+      const current = v.id === d.draft.id;
+      const content = current
+        ? { text: this.model().text, hashtags: this.hashtagList(), linkUrl: this.model().linkUrl }
+        : { text: v.text, hashtags: v.hashtags ?? [], linkUrl: v.linkUrl ?? '' };
+      return {
+        draft: v,
+        current,
+        rendered: renderPost(content.text, content.hashtags, content.linkUrl),
+        count: countPost(v.platform, this.capabilities(), content),
+      };
+    });
   });
 
   protected readonly platformTabs = computed(() => {
@@ -359,12 +447,6 @@ export class ReviewEditorPage {
     this.model.set(this.original());
   }
 
-  protected openVariant(id: string): void {
-    if (id && id !== this.id()) {
-      void this.router.navigate(['/review', id]);
-    }
-  }
-
   protected async save(): Promise<void> {
     const m = this.model();
     this.saving.set(true);
@@ -383,19 +465,32 @@ export class ReviewEditorPage {
     }
   }
 
-  protected async run(action: 'submit' | 'select'): Promise<void> {
+  protected async submit(): Promise<void> {
     try {
-      if (action === 'submit') {
-        await this.api.submitDraft(this.id());
-        this.toast.success('Entwurf zur Prüfung eingereicht');
-      } else {
-        await this.api.selectDraft(this.id());
-        this.toast.success('Variante gewählt');
-      }
+      await this.api.submitDraft(this.id());
+      this.toast.success('Entwurf zur Prüfung eingereicht');
       this.detail.reload();
       this.siblings.reload();
     } catch (e) {
       this.toast.error(errorMessage(e));
+    }
+  }
+
+  /** Marks a variant as the one to publish (POST /api/drafts/{id}/select). */
+  protected async select(variant: PlatformDraft): Promise<void> {
+    if (this.selecting()) {
+      return;
+    }
+    this.selecting.set(variant.id);
+    try {
+      await this.api.selectDraft(variant.id);
+      this.toast.success(`Variante ${variant.variantNo} gewählt`);
+      this.detail.reload();
+      this.siblings.reload();
+    } catch (e) {
+      this.toast.error(`Variante nicht gewählt: ${errorMessage(e)}`);
+    } finally {
+      this.selecting.set(null);
     }
   }
 
@@ -512,4 +607,20 @@ function toModel(draft: PlatformDraft | undefined): EditorModel {
     hashtags: (draft?.hashtags ?? []).join(', '),
     linkUrl: draft?.linkUrl ?? '',
   };
+}
+
+function key(w: Warning): string {
+  return `${w.code}\u0000${w.message}`;
+}
+
+function dedupe(list: readonly Warning[]): Warning[] {
+  const seen = new Set<string>();
+  return list.filter((w) => {
+    const k = key(w);
+    if (seen.has(k)) {
+      return false;
+    }
+    seen.add(k);
+    return true;
+  });
 }
