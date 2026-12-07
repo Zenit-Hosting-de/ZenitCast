@@ -208,6 +208,10 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
           <z-toggle [formField]="f.autoIdeas" ariaLabel="Ideen automatisch erzeugen" />
           <span>Ideen automatisch erzeugen</span>
         </div>
+        <div class="app-row">
+          <z-toggle [formField]="f.autoApprove" ariaLabel="Auto-Freigabe" />
+          <span>Auto-Freigabe (Entwürfe ohne Review freigeben)</span>
+        </div>
       </div>
       <ng-container zDialogActions>
         <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
@@ -250,6 +254,7 @@ export class SourceDialog {
     campaignId: this.data.source?.defaultCampaignId ?? '',
     enabled: this.data.source?.enabled ?? true,
     autoIdeas: this.data.source?.autoGenerateIdeas ?? true,
+    autoApprove: this.data.source?.autoApprove ?? false,
   });
 
   protected readonly f = form(this.model, (p) => {
@@ -300,7 +305,7 @@ export class SourceDialog {
         enabled: m.enabled,
         pollInterval: m.minutes * MINUTE_NS,
         autoGenerateIdeas: m.autoIdeas,
-        autoApprove: this.data.source?.autoApprove ?? false,
+        autoApprove: m.autoApprove,
         // An empty id is sent on purpose: it removes the default campaign.
         defaultCampaignId: m.campaignId,
         targetPlatforms: splitList(m.platforms),

@@ -55,4 +55,39 @@ describe('SourceDialog', () => {
     expect(patch).toBeTruthy();
     expect(JSON.parse(String(patch!.body))).toHaveProperty('defaultCampaignId', '');
   });
+
+  it('sends the auto-approval chosen in the dialog', async () => {
+    const source = {
+      id: 's1',
+      name: 'Blog',
+      type: 'rss',
+      config: { url: 'https://example.org/feed' },
+      enabled: true,
+      pollInterval: 15 * 60 * 1e9,
+      autoGenerateIdeas: true,
+      autoApprove: false,
+      targetPlatforms: [],
+    } as unknown as Source;
+    const fake = fakeFetch({ 'PATCH /api/sources/s1': () => jsonResponse(source) });
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { source, campaigns: [], types: null } },
+        { provide: DialogRef, useValue: { close: () => undefined } },
+      ],
+    });
+    const fixture = TestBed.createComponent(SourceDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const toggle = el.querySelector('input[aria-label="Auto-Freigabe"]') as HTMLInputElement;
+    expect(toggle).toBeTruthy();
+    expect(toggle.checked).toBe(false);
+    toggle.click();
+    await settle(fixture);
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Speichern')!.click();
+    await settle(fixture);
+    const patch = fake.requests.find((r) => r.method === 'PATCH');
+    expect(patch).toBeTruthy();
+    expect(JSON.parse(String(patch!.body))).toHaveProperty('autoApprove', true);
+  });
 });
