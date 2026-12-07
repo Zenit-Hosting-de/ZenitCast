@@ -12,9 +12,9 @@ ZenitCast ships as one image, `ghcr.io/zenit-hosting-de/zenitcast` (`linux/amd64
 Pin a version tag (`vX.Y.Z`) in production instead of `latest`. The shipped files already do: the Kubernetes
 manifests, the compose default (`ZENITCAST_VERSION` in `example.env`) and the Helm chart's `appVersion` name the
 current release, with `imagePullPolicy: IfNotPresent`, so a pod restart never pulls a different version. They are
-raised together with every release; `.github/scripts/check-deploy-version.sh` (run in CI and by the release
-workflow) fails when they disagree or do not match the release tag. To update, raise the tag on purpose after a
-backup (see [Updates and rollback](#updates-and-rollback)).
+raised together with every release; `.github/scripts/check-deploy-version.sh` (run in every pipeline run, for
+release tags with the tag) fails when they disagree or do not match the release tag. To update, raise the tag on
+purpose after a backup (see [Updates and rollback](#updates-and-rollback)).
 
 ## Requirements
 
@@ -168,26 +168,27 @@ limits are kept in memory per instance.
 
 ## Images built by GitHub
 
-Besides the release images (`vX.Y.Z`, `latest`, from `release.yml`), GitHub Actions builds an image for every commit
-on `main` and on the working branches (`claude/**`) once CI has passed for that commit
-([`.github/workflows/image.yml`](../.github/workflows/image.yml)). The image is multi-arch (amd64, arm64), carries an
+The pipeline ([`.github/workflows/pipeline.yml`](../.github/workflows/pipeline.yml)) builds the release images
+(`vX.Y.Z`, `latest`) and an image for every commit pushed to `main`, `release/**` and the working branches
+(`claude/**`), once all checks of that commit have passed. The image is multi-arch (amd64, arm64), carries an
 SBOM and SLSA provenance, is signed with cosign (keyless) and is only tagged after signing:
 
 | Commit on | Tags |
 |---|---|
 | `main` | `edge`, `sha-<7-char commit>` |
+| a tag `vX.Y.Z` | `vX.Y.Z`, `X.Y` (highest patch of that minor version), `latest` (highest stable version) |
 | another branch | branch name with `/` replaced by `-` (e.g. `claude-friendly-edison-ot8uu8`), `sha-<7-char commit>` |
 
-`edge` and branch tags move with every commit; `sha-…` tags never change. Use `sha-…` in Kubernetes and Helm, so a
-pod restart never pulls different code, and a moving tag only where you update by hand (Compose with `pull`).
-Builds of pull requests from forks are never published. The workflow can also be started by hand (Actions → Image →
-Run workflow) for any branch.
+`edge` and branch tags move with every commit (only while the commit is still the head of its branch); `sha-…` tags
+never change. Use `sha-…` in Kubernetes and Helm, so a pod restart never pulls different code, and a moving tag only
+where you update by hand (Compose with `pull`).
+Pull requests (including those from forks) are built, never published.
 
 Verify an image:
 
 ```sh
 cosign verify ghcr.io/zenit-hosting-de/zenitcast:edge \
-  --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/image\.yml@refs/heads/' \
+  --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/pipeline\.yml@refs/heads/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -234,7 +235,7 @@ Using a built image:
 
   The version is `<chart version>-<edge or branch>.<run number>` (branch with every character other than
   `A-Z a-z 0-9 -` replaced by `-`), e.g. `0.1.0-claude-friendly-edison-ot8uu8.57`. The exact command for a commit is
-  in the summary of its Image workflow run (Actions → Image → the run → Summary). These are semver pre-releases, so
+  in the summary of its pipeline run (Actions → Pipeline → the run → Summary). These are semver pre-releases, so
   Helm only picks them with `--version` or `--devel`; `helm install … --devel` (without `--version`) installs the
   newest one, `helm show chart oci://ghcr.io/zenit-hosting-de/charts/zenitcast --devel` shows which that is. Upgrade
   with `helm upgrade zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version <new> -n zenitcast
@@ -245,13 +246,13 @@ Using a built image:
 
   ```sh
   cosign verify ghcr.io/zenit-hosting-de/charts/zenitcast:0.1.0-edge.123 \
-    --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/image\.yml@refs/heads/' \
+    --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/pipeline\.yml@refs/heads/' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
 
 - **Helm, release chart with a built image:** `--set image.tag=sha-1234567 --set 'imagePullSecrets[0].name=ghcr'`.
-  For a moving tag such as `edge` also set `--set image.pullPolicy=Always`. A chart built from a commit pins its image
-  by digest; to run another tag with it, also set `--set image.digest=`.
+  For a moving tag such as `edge` also set `--set image.pullPolicy=Always`. Every published chart pins its image by
+  digest; to run another tag with it, also set `--set image.digest=`.
 
 The images use the same database migrations as releases. Moving from a branch image back to an older release is a
 rollback and needs the backup from before the update (see [Updates and rollback](#updates-and-rollback)).
@@ -397,19 +398,19 @@ Upgrade with `helm upgrade zenitcast <chart> -n zenitcast --reset-then-reuse-val
 [Updates and rollback](#updates-and-rollback)). The bundled PostgreSQL stays on major version 17; a new major version
 needs a dump and restore.
 
-Every release also publishes the chart as a signed OCI artifact, with chart version `X.Y.Z` and the image tag
-`vX.Y.Z` as default:
+Every release also publishes the chart as a signed OCI artifact, with chart version `X.Y.Z` and the release image
+pinned by digest:
 
 ```sh
 cosign verify ghcr.io/zenit-hosting-de/charts/zenitcast:X.Y.Z \
-  --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/pipeline\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast ...
 ```
 
-The image tag defaults to the chart's `appVersion`. With `secrets.existingSecret` secrets are referenced, not
-rendered; `secrets.create=true` renders them from values (tests only). As in the manifests, the worker gets no
-database URL and no encryption key.
+The image tag defaults to the chart's `appVersion` (the published chart pins the image by digest instead). With
+`secrets.existingSecret` secrets are referenced, not rendered; `secrets.create=true` renders them from values
+(tests only). As in the manifests, the worker gets no database URL and no encryption key.
 All values are listed in the [chart README](../deploy/helm/zenitcast/README.md). CI runs `helm lint` and validates
 the rendered output with `kubeconform`.
 
@@ -555,8 +556,8 @@ and are left open on purpose:
 
 | Topic | What is needed | Why |
 |---|---|---|
-| Default branch `main` | Repository settings → default branch `main`; protect `main` (and `release/*`) with required status checks from `ci.yml`, no force pushes, no deletion | CI, CodeQL and Dependabot target `main`; `release.yml` releases only commits on `main` or `release/*` with a green CI run. Restrict who may push `v*` tags with a tag ruleset |
-| Public repository for CodeQL | Keep the repository public, or buy GitHub Advanced Security for a private one | `codeql.yml` uploads code scanning results; for private repositories without GHAS the upload fails |
-| Commit signing | Ruleset "Require signed commits" on `main` and `release/*`; maintainers sign with SSH or GPG keys registered on GitHub | Only GitHub can enforce it; signed tags (`git tag -s`) are recommended but not checked by `release.yml` |
+| Default branch `main` | Repository settings → default branch `main`; protect `main` (and `release/*`) with required status checks from `pipeline.yml`, no force pushes, no deletion | The pipeline (checks, CodeQL) and Dependabot target `main`; the pipeline releases only tagged commits on `main` or `release/*` whose checks in the same run are green. Restrict who may push `v*` tags with a tag ruleset |
+| Public repository for CodeQL | Keep the repository public, or buy GitHub Advanced Security for a private one | The CodeQL job of `pipeline.yml` uploads code scanning results; while the repository is private it skips its steps |
+| Commit signing | Ruleset "Require signed commits" on `main` and `release/*`; maintainers sign with SSH or GPG keys registered on GitHub | Only GitHub can enforce it; signed tags (`git tag -s`) are recommended but not checked by the pipeline |
 | Packages on ghcr.io | Make the `zenitcast` image and the `charts/zenitcast` package public after the first release (package settings) | New ghcr.io packages start private; pulls without login fail until then |
 | LinkedIn `rw_organization_admin` | Approval of the **Community Management API** for your LinkedIn app (LinkedIn Developer Portal → Products) | ZenitCast requests only `w_organization_social r_organization_social`. These and `rw_organization_admin` (page administration and statistics) are only granted after LinkedIn approved the app for the Community Management API; without the approval the connection fails with a scope error. ZenitCast does not work around this (no scraping, no browser automation) |
