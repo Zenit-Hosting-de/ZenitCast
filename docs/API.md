@@ -86,7 +86,7 @@ then adds an output event with a notice (`ältere Ausgabe wird nicht mehr angeze
 | GET | `/api/sources/{id}/context` | any | stored background knowledge of a context feed: `{"entries": [{"id","title","text","url"?,"validUntil"?,"active"}], "updatedAt": time\|null}` |
 | GET | `/api/ideas?status&limit` | any | `Idea[]` |
 | POST | `/api/ideas` | E | manual idea `{"title","angle","notes","campaignId"?,"targetUrl"?,"platforms":[...]}` → `Idea` (status ACCEPTED) |
-| POST | `/api/ideas/{id}/accept` | E | `{"platforms":[...], "variants": bool}` → `{"postId", "jobIds": [...]}` |
+| POST | `/api/ideas/{id}/accept` | E | `{"platforms":[...], "variants": bool}` → `{"postId", "jobIds": [...], "skippedPlatforms"?: [...]}`; a requested platform that is disabled in the `platforms` document fails with `422`; disabled target platforms of the source are skipped and listed in `skippedPlatforms`. Drafts of a disabled platform carry the warning `platform-disabled` |
 | POST | `/api/ideas/{id}/discard` | E | `Idea` |
 
 Source responses (list, detail, create, update) never contain `cursor` or an access key. They add

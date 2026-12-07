@@ -22,6 +22,9 @@ import (
 const (
 	WarningTooManyHashtags = "too-many-hashtags"
 	WarningPlaceholder     = "placeholder"
+	// WarningPlatformDisabled marks a draft whose platform is turned off in
+	// the platforms document.
+	WarningPlatformDisabled = "platform-disabled"
 )
 
 var (
@@ -79,6 +82,10 @@ func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domai
 	}
 	cfg := s.opts.Config
 	out := brand.NewChecker(cfg.Brand().ForbiddenPhrases).Check(rendered)
+	if s.platformDisabled(d.Platform) {
+		out = append(out, domain.Warning{Code: WarningPlatformDisabled,
+			Message: "Die Plattform ist deaktiviert. Aktiviere sie, bevor du den Entwurf freigibst oder einplanst."})
+	}
 	// The platform rules come first: their limit is the stricter one.
 	if rules, ok := cfg.Platforms().Rules(d.Platform); ok {
 		if rules.MaxLength > 0 && (caps.MaxLength == 0 || rules.MaxLength < caps.MaxLength) {

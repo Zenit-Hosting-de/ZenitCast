@@ -715,3 +715,72 @@ func TestAcceptIdeaConcurrentCampaignDeleteNoDeadlock(t *testing.T) {
 		}
 	}
 }
+
+// A disabled platform never gets drafts: explicit requests are refused,
+// disabled target platforms of the source are skipped and reported.
+func TestDisabledPlatformsAreSkipped(t *testing.T) {
+	f := newFixture(t)
+	src, item, camp := f.source(t, false)
+	src.TargetPlatforms = []string{"mastodon", "x"}
+	if err := f.st.UpdateSource(f.ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.svc.AcceptIdea(f.ctx, f.idea(t, item, camp).ID, []string{"x"}, false, "alice"); !errors.Is(err, ErrInvalidInput) ||
+		!strings.Contains(err.Error(), "deaktiviert") {
+		t.Fatalf("explicit disabled platform: %v", err)
+	}
+	if _, _, err := f.svc.CreateManualIdea(f.ctx, ManualIdeaInput{Title: "Wartung", Platforms: []string{"x"}}, "alice"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("manual idea on disabled platform: %v", err)
+	}
+
+	res, err := f.svc.AcceptIdea(f.ctx, f.idea(t, item, camp).ID, nil, false, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.JobIDs) != 1 || len(res.SkippedPlatforms) != 1 || res.SkippedPlatforms[0] != "x" {
+		t.Fatalf("accept with source targets = %+v", res)
+	}
+	for _, sp := range f.jobs.specs {
+		if strings.Contains(string(mustJSON(t, sp.Correlation)), `"platform":"x"`) {
+			t.Fatalf("job for disabled platform: %+v", sp.Correlation)
+		}
+	}
+
+	// Only disabled targets: nothing is accepted.
+	src.TargetPlatforms = []string{"x"}
+	if err := f.st.UpdateSource(f.ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	idea := f.idea(t, item, camp)
+	if _, err := f.svc.AcceptIdea(f.ctx, idea.ID, nil, false, "alice"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("only disabled targets: %v", err)
+	}
+	if got, _ := f.st.GetIdea(f.ctx, idea.ID); got.Status != domain.IdeaNew {
+		t.Fatalf("idea status %s", got.Status)
+	}
+
+	// A draft of a disabled platform carries a visible warning.
+	ws := f.svc.Validate(f.ctx, &domain.PlatformDraft{Platform: "x", Text: "Hallo"})
+	found := false
+	for _, w := range ws {
+		found = found || w.Code == WarningPlatformDisabled
+	}
+	if !found {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	for _, w := range f.svc.Validate(f.ctx, &domain.PlatformDraft{Platform: "mastodon", Text: "Hallo"}) {
+		if w.Code == WarningPlatformDisabled {
+			t.Fatal("warning on an enabled platform")
+		}
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

@@ -244,6 +244,8 @@ export interface ManualIdeaRequest {
 export interface AcceptIdeaResult {
   postId: string;
   jobIds: string[];
+  /** Disabled target platforms of the source that got no draft. */
+  skippedPlatforms?: string[];
 }
 
 export interface Post {

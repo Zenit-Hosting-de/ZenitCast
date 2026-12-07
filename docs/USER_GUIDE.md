@@ -240,7 +240,10 @@ eine Idee anlegen, mit optionaler Kampagne, Ziel-URL und Plattformen.
 Unter **Ideen** entscheidest du:
 
 - **Annehmen:** Du wählst die Zielplattformen und ob du **zwei Varianten** nebeneinander haben willst. Für jede
-  Plattform wird ein Entwurf erzeugt.
+  Plattform wird ein Entwurf erzeugt. Eine **deaktivierte Plattform** bekommt nie einen Entwurf: Wählst du sie aus,
+  lehnt ZenitCast das ab. Steht sie bei den Zielplattformen der Quelle, wird sie übersprungen, und ein Hinweis nennt
+  sie. Wird eine Plattform erst später deaktiviert, zeigen ihre Entwürfe eine Warnung; aktiviere sie wieder, bevor du
+  freigibst oder einplanst.
 - **Verwerfen:** Die Idee verschwindet aus der Liste.
 
 **Entwürfe** entstehen asynchron. Den Fortschritt siehst du unter **LLM → Jobs**. Ein Entwurf enthält Text, Hashtags,

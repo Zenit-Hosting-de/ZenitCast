@@ -25,7 +25,7 @@ import {
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
-import { IDEA_STATUS, formatDateTime, statusOf } from '../core/format';
+import { IDEA_STATUS, formatDateTime, platformName, statusOf } from '../core/format';
 import { AcceptIdeaResult, Campaign, Idea, IdeaStatus, PlatformInfo } from '../core/models';
 import { Session } from '../core/session';
 import { fieldError } from '../shared/forms';
@@ -378,6 +378,12 @@ export class IdeasPage {
               action: () => void this.router.navigate(['/review']),
             },
           );
+          const skipped = result.skippedPlatforms ?? [];
+          if (skipped.length > 0) {
+            this.toast.warning(
+              `Kein Entwurf für ${skipped.map(platformName).join(', ')}, weil deaktiviert`,
+            );
+          }
           this.ideas.reload();
         }
       });

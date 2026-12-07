@@ -41,6 +41,12 @@ import { TextDialog, TextDialogData } from '../shared/text-dialog';
 
 const DAY = 24 * 60 * 60 * 1000;
 
+/**
+ * Entries the page shows at most. It asks for one more, so it can tell the
+ * user that the list is cut instead of dropping entries silently.
+ */
+export const SCHEDULE_LIMIT = 1000;
+
 interface SlotDialogData {
   platforms: PlatformInfo[];
 }
@@ -161,6 +167,7 @@ export class SlotDialog {
     LoadError,
     Loading,
     RouterLink,
+    ZAlert,
     ZBadge,
     ZButton,
     ZEmptyState,
@@ -225,6 +232,12 @@ export class SlotDialog {
     } @else if (entries.isLoading() && !entries.hasValue()) {
       <app-loading label="Termine werden geladen" />
     } @else {
+      @if (truncated()) {
+        <z-alert status="warning" title="Nicht alle Termine angezeigt" icon="warning">
+          Es werden nur die ersten {{ limit }} Termine im Zeitraum angezeigt. Wähle einen kürzeren
+          Zeitraum oder eine Plattform, um die übrigen zu sehen.
+        </z-alert>
+      }
       <z-panel title="Termine" headingLevel="2" flush>
         @if (sorted().length === 0) {
           <z-empty-state title="Keine Termine im Zeitraum">
@@ -392,11 +405,19 @@ export class SchedulePage {
       from: fromLocalInput(this.from()) || undefined,
       to: fromLocalInput(this.to()) || undefined,
       platform: this.platform() || undefined,
+      limit: SCHEDULE_LIMIT + 1,
     }),
     loader: ({ params, abortSignal }) => this.api.schedule(params, abortSignal),
   });
+  protected readonly limit = SCHEDULE_LIMIT;
+  /** The server had more entries than the page shows (it sorts by planned time). */
+  protected readonly truncated = computed(
+    () => (this.entries.value() ?? []).length > SCHEDULE_LIMIT,
+  );
   protected readonly sorted = computed(() =>
-    [...(this.entries.value() ?? [])].sort((a, b) => a.plannedAt.localeCompare(b.plannedAt)),
+    [...(this.entries.value() ?? [])]
+      .sort((a, b) => a.plannedAt.localeCompare(b.plannedAt))
+      .slice(0, SCHEDULE_LIMIT),
   );
 
   protected readonly date = formatDateTime;

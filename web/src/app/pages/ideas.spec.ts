@@ -335,7 +335,7 @@ describe('IdeasPage actions', () => {
       'GET /api/platforms': () => jsonResponse(platforms),
       ...routes,
     });
-    const toast = { show: vi.fn(), success: vi.fn(), error: vi.fn() };
+    const toast = { show: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn() };
     const zDialog = { open: vi.fn(() => ({ closed: of(dialogResult) })) };
     TestBed.configureTestingModule({
       providers: [
@@ -405,6 +405,16 @@ describe('IdeasPage actions', () => {
       expect.objectContaining({ status: 'success', actionLabel: 'Zur Freigabe' }),
     );
     expect(loads()).toBe(before + 1);
+  });
+
+  it('names disabled target platforms that got no draft', async () => {
+    const { click, toast } = await render(
+      'EDITOR',
+      {},
+      { postId: 'p1', jobIds: ['j1'], skippedPlatforms: ['bluesky'] },
+    );
+    await click('Annehmen');
+    expect(toast.warning).toHaveBeenCalledWith('Kein Entwurf für Bluesky, weil deaktiviert');
   });
 
   it('discards an idea and reloads the list', async () => {

@@ -267,7 +267,7 @@ func (s *Service) GenerateIdeas(ctx context.Context, item domain.SourceItem) (*d
 			return nil, err
 		}
 	}
-	platforms := s.defaultPlatforms(src)
+	platforms, _ := s.defaultPlatforms(src)
 	names := make([]string, len(platforms))
 	for i, p := range platforms {
 		names[i] = s.opts.Prompts.PlatformName(p)
@@ -405,6 +405,9 @@ type ManualIdeaInput struct {
 type AcceptResult struct {
 	PostID uuid.UUID   `json:"postId"`
 	JobIDs []uuid.UUID `json:"jobIds"`
+	// SkippedPlatforms are target platforms of the source that are
+	// disabled and got no draft.
+	SkippedPlatforms []string `json:"skippedPlatforms,omitempty"`
 }
 
 // CreateManualIdea creates an idea (origin MANUAL, status ACCEPTED), a post
@@ -436,7 +439,7 @@ func (s *Service) CreateManualIdea(ctx context.Context, in ManualIdeaInput, acto
 		}
 		campaign = c
 	}
-	platforms, err := s.resolvePlatforms(in.Platforms, nil)
+	platforms, _, err := s.resolvePlatforms(in.Platforms, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -471,7 +474,8 @@ func (s *Service) CreateManualIdea(ctx context.Context, in ManualIdeaInput, acto
 // (target URL = the source item's URL, campaign = the idea's campaign) and
 // enqueues one job per platform: task draft-variants when variants is set
 // (the router fans out to several adapters), else drafts. Empty platforms
-// mean the source's target platforms, else all enabled platforms.
+// mean the source's target platforms (disabled ones are skipped and listed
+// in AcceptResult.SkippedPlatforms), else all enabled platforms.
 // It returns ErrIdeaState (matches store.ErrConflict) unless the idea is
 // NEW, *InputError for unknown platforms and store.ErrNotFound.
 func (s *Service) AcceptIdea(ctx context.Context, ideaID uuid.UUID, platforms []string, variants bool, actor string) (*AcceptResult, error) {
@@ -486,7 +490,7 @@ func (s *Service) AcceptIdea(ctx context.Context, ideaID uuid.UUID, platforms []
 	if err != nil {
 		return nil, err
 	}
-	platforms, err = s.resolvePlatforms(platforms, src)
+	platforms, skipped, err := s.resolvePlatforms(platforms, src)
 	if err != nil {
 		return nil, err
 	}
@@ -532,6 +536,9 @@ func (s *Service) AcceptIdea(ctx context.Context, ideaID uuid.UUID, platforms []
 		actor = ActorPipeline
 	}
 	res, queued, err := s.enqueueDrafts(ctx, *post, *idea, item, src, campaign, platforms, variants, actor)
+	if res != nil {
+		res.SkippedPlatforms = skipped
+	}
 	if err != nil && !queued {
 		// Without any job the idea would stay ACCEPTED without drafts and
 		// could not be accepted again: undo the acceptance.
@@ -584,23 +591,43 @@ func (s *Service) itemAndSource(ctx context.Context, itemID *uuid.UUID) (*domain
 	return item, src, nil
 }
 
-// defaultPlatforms returns the source's target platforms or, without
-// any, the enabled platforms (sorted).
-func (s *Service) defaultPlatforms(src *domain.Source) []string {
+// defaultPlatforms returns the source's target platforms without the
+// disabled ones (second result) or, without any targets, the enabled
+// platforms (sorted).
+func (s *Service) defaultPlatforms(src *domain.Source) (platforms, skipped []string) {
 	if src != nil && len(src.TargetPlatforms) > 0 {
-		return append([]string(nil), src.TargetPlatforms...)
+		for _, p := range src.TargetPlatforms {
+			if s.platformDisabled(p) {
+				skipped = append(skipped, p)
+			} else {
+				platforms = append(platforms, p)
+			}
+		}
+		return platforms, skipped
 	}
 	out := s.opts.Config.Platforms().Enabled()
 	sortStrings(out)
-	return out
+	return out, nil
+}
+
+// platformDisabled reports whether the platforms document turns a
+// platform off. A disabled platform never gets drafts, even when a source
+// names it as target.
+func (s *Service) platformDisabled(p string) bool {
+	rules, ok := s.opts.Config.Platforms().Rules(strings.TrimSpace(p))
+	return ok && !rules.Enabled
 }
 
 // resolvePlatforms validates the requested platforms (known in the
-// platforms document or the connector registry), removes duplicates and
-// falls back to the defaults.
-func (s *Service) resolvePlatforms(req []string, src *domain.Source) ([]string, error) {
-	if len(req) == 0 {
-		req = s.defaultPlatforms(src)
+// platforms document or the connector registry, not disabled), removes
+// duplicates and falls back to the defaults. A requested disabled platform
+// is an error; disabled target platforms of the source are skipped and
+// returned as second result, so the caller can show them.
+func (s *Service) resolvePlatforms(req []string, src *domain.Source) ([]string, []string, error) {
+	var skipped []string
+	explicit := len(req) > 0
+	if !explicit {
+		req, skipped = s.defaultPlatforms(src)
 	}
 	cfg := s.opts.Config.Platforms()
 	seen := map[string]bool{}
@@ -615,15 +642,23 @@ func (s *Service) resolvePlatforms(req []string, src *domain.Source) ([]string, 
 			_, known = s.opts.Registry.Get(p)
 		}
 		if !known {
-			return nil, &InputError{Path: fmt.Sprintf("platforms.%d", i), Message: fmt.Sprintf("Unbekannte Plattform „%s“.", p)}
+			return nil, nil, &InputError{Path: fmt.Sprintf("platforms.%d", i), Message: fmt.Sprintf("Unbekannte Plattform „%s“.", p)}
+		}
+		if s.platformDisabled(p) {
+			return nil, nil, &InputError{Path: fmt.Sprintf("platforms.%d", i),
+				Message: fmt.Sprintf("Die Plattform „%s“ ist deaktiviert. Wähle eine aktive Plattform.", s.opts.Prompts.PlatformName(p))}
 		}
 		seen[p] = true
 		out = append(out, p)
 	}
 	if len(out) == 0 {
-		return nil, &InputError{Path: "platforms", Message: "Wähle mindestens eine Plattform."}
+		if len(skipped) > 0 {
+			return nil, nil, &InputError{Path: "platforms",
+				Message: "Alle Zielplattformen der Quelle sind deaktiviert. Wähle eine aktive Plattform."}
+		}
+		return nil, nil, &InputError{Path: "platforms", Message: "Wähle mindestens eine Plattform."}
 	}
-	return out, nil
+	return out, skipped, nil
 }
 
 // draftLink returns the link (with UTM) of a post on a platform, or "" when
