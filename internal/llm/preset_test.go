@@ -247,6 +247,11 @@ func TestClaudePresetDetectsDocumentedErrors(t *testing.T) {
 		"API Error: Server is temporarily limiting requests (not your usage limit)",
 		"API Error: Request rejected (429) · this may be a temporary capacity issue.",
 		"Claude AI usage limit reached|1767225600",
+		"Session limit reached \u2219 resets 2am",
+		"5-hour limit reached",
+		"5-hour limit reached \u2219 resets 5pm",
+		"Weekly limit reached \u00b7 resets Mon 9am",
+		"Opus limit reached",
 	} {
 		if !d.IsLimit(1, msg) {
 			t.Errorf("limit not detected: %q", msg)
@@ -272,7 +277,14 @@ func TestClaudePresetDetectsDocumentedErrors(t *testing.T) {
 			t.Errorf("auth error classified as limit: %q", msg)
 		}
 	}
-	for _, msg := range []string{"OK", "Hier ist dein Entwurf zum Thema Ratenbegrenzung."} {
+	for _, msg := range []string{
+		"OK",
+		"Hier ist dein Entwurf zum Thema Ratenbegrenzung.",
+		"Das Limit ist erreicht, sobald das Kontingent aufgebraucht ist. Es setzt sich um 2 Uhr zur\u00fcck.",
+		"Neues Session-Limit f\u00fcr Pro-Abos: Anthropic erh\u00f6ht das Limit pro Sitzung.",
+		"The weekly limit was raised; once the limit is reached, usage resets 2 hours later.",
+		"Our download limit reached 5 GB last month, and the counter resets 1st of each month.",
+	} {
 		if d.IsLimit(0, msg) || d.IsAuth(msg) {
 			t.Errorf("plain answer misclassified: %q", msg)
 		}

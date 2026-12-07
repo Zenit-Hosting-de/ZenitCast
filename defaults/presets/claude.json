@@ -53,7 +53,10 @@
       "rate limit",
       "quota",
       "\\b429\\b",
-      "limit will reset"
+      "limit will reset",
+      "(?:session|weekly|daily|monthly|\\d+-hour|opus|sonnet) limit reached",
+      "limit reached\\s*[\u00b7\u2219\u2022|]",
+      "[\u00b7\u2219\u2022]\\s*resets\\s"
     ],
     "resetTimePattern": "\\|(\\d{10,13})",
     "defaultPauseMinutes": 60
