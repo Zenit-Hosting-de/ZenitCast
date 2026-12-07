@@ -77,12 +77,12 @@ spec:
               mountPath: /tmp
             - name: data
               mountPath: /data
-            {{- if include "zenitcast.presetsConfigMap" . }}
             # Extra presets; the app validates adapter configurations against them.
+            # Always mounted read-only (empty without presets) so that nothing on
+            # the writable data volume can add or replace presets on the worker.
             - name: presets
               mountPath: /data/presets
               readOnly: true
-            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -94,8 +94,10 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
-        {{- with include "zenitcast.presetsConfigMap" . }}
         - name: presets
+          {{- with include "zenitcast.presetsConfigMap" . }}
           configMap:
             name: {{ . }}
-        {{- end }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
