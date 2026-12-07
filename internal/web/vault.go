@@ -249,8 +249,9 @@ type RotationResult struct {
 // current key are skipped. Values that fail are counted and reported in the
 // joined error; the others are still rotated.
 //
-// Account credentials are re-read right before they are written and left
-// alone when they changed meanwhile (token refresh), so a concurrently
+// Secrets and account credentials are only replaced while they still hold
+// the value that was read (secrets are swapped conditionally, accounts are
+// re-read right before the write), so a concurrently saved secret or
 // renewed token is never overwritten; a later run rotates them.
 func (v *Vault) RotateKeys(ctx context.Context) (RotationResult, error) {
 	var res RotationResult
@@ -264,17 +265,15 @@ func (v *Vault) RotateKeys(ctx context.Context) (RotationResult, error) {
 		if !v.kr.NeedsRotation(old) {
 			continue
 		}
-		sealed, _, err := v.kr.Rotate(old, secretAAD(sec.Scope, sec.Name))
-		if err == nil {
-			err = v.st.PutSecret(ctx, &store.Secret{Scope: sec.Scope, Name: sec.Name, ValueEnc: sealed.Ciphertext,
-				Nonce: sealed.Nonce, KeyVersion: sealed.KeyVersion})
-		}
+		done, err := v.rotateSecret(ctx, sec)
 		if err != nil {
 			res.Failed++
 			errs = append(errs, fmt.Errorf("secret %s/%s: %w", sec.Scope, sec.Name, err))
 			continue
 		}
-		res.Secrets++
+		if done {
+			res.Secrets++
+		}
 	}
 	accounts, err := v.st.ListPlatformAccounts(ctx, "")
 	if err != nil {
@@ -305,6 +304,24 @@ func (v *Vault) RotateKeys(ctx context.Context) (RotationResult, error) {
 		res.Accounts++
 	}
 	return res, errors.Join(errs...)
+}
+
+// rotateSecret re-encrypts sec (as listed by RotateKeys) with the current
+// key. It reports false without error when the stored value changed or was
+// deleted since it was listed, so a concurrently saved secret is never
+// overwritten with the stale value.
+func (v *Vault) rotateSecret(ctx context.Context, sec store.Secret) (bool, error) {
+	old := crypto.Sealed{Ciphertext: sec.ValueEnc, Nonce: sec.Nonce, KeyVersion: sec.KeyVersion}
+	sealed, _, err := v.kr.Rotate(old, secretAAD(sec.Scope, sec.Name))
+	if err != nil {
+		return false, err
+	}
+	err = v.st.ReplaceSecretIfUnchanged(ctx, &store.Secret{Scope: sec.Scope, Name: sec.Name, ValueEnc: sealed.Ciphertext,
+		Nonce: sealed.Nonce, KeyVersion: sealed.KeyVersion}, sec.ValueEnc)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil // changed or deleted meanwhile
+	}
+	return err == nil, err
 }
 
 // --- Mastodon app store -------------------------------------------------------

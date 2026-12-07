@@ -345,6 +345,16 @@ func (s *Store) PutSecret(ctx context.Context, x *Secret) error {
 		x.ID, x.Scope, x.Name, x.ValueEnc, x.Nonce, x.KeyVersion).Scan(&x.ID, &x.CreatedAt))
 }
 
+// ReplaceSecretIfUnchanged replaces the encrypted value of the secret
+// (x.Scope, x.Name) only while its stored ciphertext still equals oldEnc
+// (compare-and-swap, e.g. for key rotation). It returns ErrNotFound when
+// the secret was changed or deleted meanwhile.
+func (s *Store) ReplaceSecretIfUnchanged(ctx context.Context, x *Secret, oldEnc []byte) error {
+	return execOne(ctx, s.db, `UPDATE secret SET value_enc = $3, nonce = $4, key_version = $5
+		WHERE scope = $1 AND name = $2 AND value_enc = $6`,
+		x.Scope, x.Name, x.ValueEnc, x.Nonce, x.KeyVersion, oldEnc)
+}
+
 // GetSecret loads a secret by scope and name.
 func (s *Store) GetSecret(ctx context.Context, scope, name string) (*Secret, error) {
 	return scanSecret(s.db.QueryRow(ctx, `SELECT `+secretCols+` FROM secret WHERE scope = $1 AND name = $2`, scope, name))

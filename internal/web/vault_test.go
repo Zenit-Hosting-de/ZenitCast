@@ -72,3 +72,45 @@ func TestVaultRotateKeys(t *testing.T) {
 		t.Fatalf("rotation without old key: %+v %v", res, err)
 	}
 }
+
+// A secret saved (or deleted) after RotateKeys listed it must not be
+// overwritten with the re-encrypted stale value.
+func TestVaultRotateSecretKeepsConcurrentChange(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.New(t)
+	oldKey, _ := crypto.RandomBytes(32)
+	newKey, _ := crypto.RandomBytes(32)
+	krOld, _ := crypto.NewKeyring(oldKey, nil)
+	krRot, err := crypto.NewKeyring(newKey, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vOld, vRot := NewVault(st, krOld), NewVault(st, krRot)
+	for _, name := range []string{"changed", "deleted"} {
+		if err := vOld.PutSecret(ctx, ScopeLLMToken, name, []byte("stale")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed, err := st.ListSecrets(ctx, ScopeLLMToken)
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("list: %v %v", listed, err)
+	}
+	// Another replica saves a new token and deletes the other one.
+	if err := vRot.PutSecret(ctx, ScopeLLMToken, "changed", []byte("fresh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := vRot.DeleteSecret(ctx, ScopeLLMToken, "deleted"); err != nil {
+		t.Fatal(err)
+	}
+	for _, sec := range listed {
+		if done, err := vRot.rotateSecret(ctx, sec); err != nil || done {
+			t.Fatalf("rotate %s: %v %v", sec.Name, done, err)
+		}
+	}
+	if tok, err := vRot.LLMToken(ctx, "changed"); err != nil || tok != "fresh" {
+		t.Fatalf("concurrent change overwritten: %q %v", tok, err)
+	}
+	if tok, err := vRot.LLMToken(ctx, "deleted"); err != nil || tok != "" {
+		t.Fatalf("deleted secret resurrected: %q %v", tok, err)
+	}
+}
