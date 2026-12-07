@@ -417,7 +417,13 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 	}
 	valid := VerifyPassword(password, hash) && u != nil && u.Active
 	if !valid {
-		_ = s.audit.Log(ctx, name, audit.ActionLoginFailed, audit.TargetUser, "", map[string]string{"ip": client.IP})
+		// Record the submitted name only if it is an existing account: an
+		// unknown "username" is often a password typed into the wrong field.
+		actor := "anonymous"
+		if u != nil {
+			actor = u.Username
+		}
+		_ = s.audit.Log(ctx, actor, audit.ActionLoginFailed, audit.TargetUser, "", map[string]string{"ip": client.IP})
 		return nil, nil, ErrInvalidCredentials
 	}
 	s.loginLim.Reset(rateKey(client.IP))

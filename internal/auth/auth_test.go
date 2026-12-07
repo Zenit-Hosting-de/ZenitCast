@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -581,5 +583,38 @@ func TestClientIP(t *testing.T) {
 	}
 	if _, err := New(Options{Store: st, Argon2: cheap, TrustedProxies: []string{"not-an-ip"}}); err == nil {
 		t.Fatal("invalid proxy must fail")
+	}
+}
+
+// TestLoginFailedAuditOmitsUnknownNames: a password typed into the username
+// field must not end up in the audit table or the application log.
+func TestLoginFailedAuditOmitsUnknownNames(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	s, _, logs := newSvc(t, st, nil)
+	setupAdmin(t, s)
+	const secret = "my-secret-passphrase"
+	if _, _, err := s.Login(ctx, secret, "x", client); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Login(ctx, "Admin", "wrong-password", client); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatal(err)
+	}
+	entries, err := st.ListAudit(ctx, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actors := []string{}
+	for _, e := range entries {
+		if e.Action == audit.ActionLoginFailed {
+			actors = append(actors, e.Actor)
+		}
+	}
+	sort.Strings(actors)
+	if !reflect.DeepEqual(actors, []string{"admin", "anonymous"}) {
+		t.Fatalf("login_failed actors = %q", actors)
+	}
+	if strings.Contains(logs.String(), secret) {
+		t.Fatal("submitted unknown username in the application log")
 	}
 }
