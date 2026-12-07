@@ -368,11 +368,16 @@ export class IdeasPage {
       })
       .closed.subscribe((result) => {
         if (result) {
-          this.toast.show(`${result.jobIds.length} Entwürfe werden erzeugt`, {
-            status: 'success',
-            actionLabel: 'Zur Freigabe',
-            action: () => void this.router.navigate(['/review']),
-          });
+          // One job per platform; with variants a job yields a draft per adapter.
+          const n = result.jobIds.length;
+          this.toast.show(
+            `Entwürfe für ${n} ${n === 1 ? 'Plattform' : 'Plattformen'} werden erzeugt`,
+            {
+              status: 'success',
+              actionLabel: 'Zur Freigabe',
+              action: () => void this.router.navigate(['/review']),
+            },
+          );
           this.ideas.reload();
         }
       });

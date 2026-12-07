@@ -2,6 +2,8 @@ import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { ErrorHandler } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
 import { User } from '../core/models';
 import { Session } from '../core/session';
@@ -186,5 +188,54 @@ describe('IdeasPage', () => {
     expect(fake.requests.at(-1)!.url).toContain('limit=200');
     expect(rows()).toBe(140);
     expect(more()).toBeUndefined();
+  });
+
+  it('announces the drafts per platform, not as a draft count', async () => {
+    const admin: User = {
+      id: 'u1',
+      username: 'admin',
+      displayName: 'Admin',
+      role: 'ADMIN',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    };
+    const fake = fakeFetch({
+      'GET /api/ideas': () =>
+        jsonResponse([
+          {
+            id: 'i1',
+            title: 'Idee',
+            origin: 'MANUAL',
+            status: 'NEW',
+            createdAt: '2026-12-07T09:00:00Z',
+          },
+        ]),
+      'GET /api/campaigns': () => jsonResponse([]),
+      'GET /api/platforms': () => jsonResponse([]),
+    });
+    const toast = { show: vi.fn(), success: vi.fn(), error: vi.fn() };
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZToast, useValue: toast },
+        {
+          provide: ZDialog,
+          useValue: { open: () => ({ closed: of({ postId: 'p1', jobIds: ['j1', 'j2'] }) }) },
+        },
+      ],
+    });
+    TestBed.inject(Session).user.set(admin);
+    const fixture = TestBed.createComponent(IdeasPage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Annehmen')!.click();
+    expect(toast.show).toHaveBeenCalledWith(
+      'Entwürfe für 2 Plattformen werden erzeugt',
+      expect.anything(),
+    );
   });
 });
