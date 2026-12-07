@@ -5,36 +5,61 @@ test('Einstellungen: 422 validation errors are listed by path', async ({ page, a
   await page.goto('/settings');
   await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible();
   const json = page.getByLabel('JSON');
-  await expect(json).toHaveValue(/"maxPostsPerDay": 5/);
+  await expect(json).toHaveValue(/"llmLogRetentionDays": 90/);
   await checkPage(page, 'Einstellungen');
 
   // Syntax errors are caught locally and never sent.
-  await json.fill('{ "maxPostsPerDay": ');
+  await json.fill('{ "llmLogRetentionDays": ');
   await page.getByRole('button', { name: 'Speichern' }).click();
   await expect(page.getByText('Kein gültiges JSON', { exact: false })).toBeVisible();
   expect(state.requests.filter((r) => r.method === 'PUT')).toEqual([]);
 
-  await json.fill(JSON.stringify({ maxPostsPerDay: 0 }, null, 2));
-  await page.getByLabel('Kommentar').fill('Limit testen');
+  await json.fill(JSON.stringify({ llmLogRetentionDays: 0, maxPostsPerDay: 5 }, null, 2));
+  await page.getByLabel('Kommentar').fill('Aufbewahrung testen');
   await page.getByRole('button', { name: 'Speichern' }).click();
   const alert = page.getByRole('alert').filter({ hasText: 'Das Dokument ist nicht gültig' });
   await expect(alert).toBeVisible();
+  // The server reports dotted paths (settings.FieldError).
   await expect(alert.getByRole('listitem')).toHaveText([
-    '/maxPostsPerDay: muss eine ganze Zahl ab 1 sein',
-    '/defaultTimezone: fehlt',
+    'llmLogRetentionDays: Muss mindestens 1 sein.',
+    'maxPostsPerDay: Unbekanntes Feld.',
   ]);
   expect(state.requests.find((r) => r.method === 'PUT')?.body).toEqual({
-    data: { maxPostsPerDay: 0 },
+    data: { llmLogRetentionDays: 0, maxPostsPerDay: 5 },
     version: 3,
-    comment: 'Limit testen',
+    comment: 'Aufbewahrung testen',
   });
   await checkPage(page, 'Einstellungen mit Validierungsfehlern');
 
   // A valid document saves and the errors disappear.
-  await json.fill(JSON.stringify({ defaultTimezone: 'Europe/Berlin', maxPostsPerDay: 3 }, null, 2));
+  await json.fill(
+    JSON.stringify({ timezone: 'Europe/Berlin', language: 'de', llmLogRetentionDays: 30 }, null, 2),
+  );
   await page.getByRole('button', { name: 'Speichern' }).click();
-  await expect(page.getByText('publishing gespeichert, Version 4')).toBeVisible();
+  await expect(page.getByText('general gespeichert, Version 4')).toBeVisible();
   await expect(alert).toBeHidden();
+});
+
+test('Einstellungen: a 409 version conflict offers to reload', async ({ page, api }) => {
+  const state = await api({ loggedIn: true });
+  await page.goto('/settings');
+  const json = page.getByLabel('JSON');
+  await expect(json).toHaveValue(/"llmLogRetentionDays": 90/);
+
+  // Someone else saves a newer version meanwhile.
+  const doc = state.configs.find((c) => c.key === 'general')!;
+  doc.version = 4;
+  doc.data = { timezone: 'Europe/Vienna', language: 'de', llmLogRetentionDays: 90 };
+
+  await json.fill(
+    JSON.stringify({ timezone: 'Europe/Berlin', language: 'de', llmLogRetentionDays: 30 }, null, 2),
+  );
+  await page.getByRole('button', { name: 'Speichern' }).click();
+  const alert = page.getByRole('alert').filter({ hasText: 'Das Dokument wurde inzwischen geändert' });
+  await expect(alert).toBeVisible();
+  await alert.getByRole('button', { name: 'Neu laden' }).click();
+  await expect(alert).toBeHidden();
+  await expect(json).toHaveValue(/Europe\/Vienna/);
 });
 
 test('Einstellungen: the other tabs render accessibly', async ({ page, api }) => {

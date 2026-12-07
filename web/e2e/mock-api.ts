@@ -180,15 +180,16 @@ function initialState(options: MockOptions): MockState {
         }
       : {},
     schedule: [],
+    // Real keys (domain.Config*), listed by key like the server does.
     configs: [
       {
-        key: 'publishing',
+        key: 'general',
         version: 3,
-        data: { defaultTimezone: 'Europe/Berlin', maxPostsPerDay: 5 },
+        data: { timezone: 'Europe/Berlin', language: 'de', llmLogRetentionDays: 90 },
         updatedBy: 'admin',
         updatedAt: NOW,
       },
-      { key: 'llm', version: 1, data: { adapters: [] }, updatedBy: 'admin', updatedAt: NOW },
+      { key: 'llm', version: 1, data: { adapters: {} }, updatedBy: 'admin', updatedAt: NOW },
     ],
     adapters: [
       {
@@ -307,6 +308,18 @@ const SOURCE_TYPES = [
     },
   },
 ];
+
+/** defaults/schemas/config/general.schema.json */
+const GENERAL_SCHEMA = {
+  title: 'Allgemein',
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    timezone: { type: 'string', minLength: 1, maxLength: 64 },
+    language: { type: 'string', pattern: '^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$' },
+    llmLogRetentionDays: { type: 'integer', minimum: 1, maximum: 3650 },
+  },
+};
 
 function json(route: Route, body: unknown, status = 200): Promise<void> {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -686,10 +699,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       return json(route, state.configs);
     }
     if ((m = path.match(/^\/config\/([^/]+)\/schema$/))) {
-      return json(route, {
-        type: 'object',
-        properties: { maxPostsPerDay: { type: 'integer', minimum: 1 } },
-      });
+      return json(route, GENERAL_SCHEMA);
     }
     if ((m = path.match(/^\/config\/([^/]+)\/history$/))) {
       const doc = state.configs.find((c) => c.key === m![1]);
@@ -717,18 +727,30 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       }
       if (method === 'PUT') {
         if (b['version'] !== doc.version) {
-          return error(route, 409, 'conflict', 'Version veraltet.');
+          return error(
+            route,
+            409,
+            'version_conflict',
+            'Der Datensatz wurde inzwischen geändert. Bitte lade ihn neu.',
+          );
         }
         const data = (b['data'] ?? {}) as Record<string, unknown>;
+        // A subset of settings/validate.go for "general": dotted paths, sorted.
         const details: { path: string; message: string }[] = [];
-        if (typeof data['maxPostsPerDay'] !== 'number' || (data['maxPostsPerDay'] as number) < 1) {
-          details.push({ path: '/maxPostsPerDay', message: 'muss eine ganze Zahl ab 1 sein' });
-        }
-        if (typeof data['defaultTimezone'] !== 'string') {
-          details.push({ path: '/defaultTimezone', message: 'fehlt' });
+        if (doc.key === 'general') {
+          for (const k of Object.keys(data).sort()) {
+            const v = data[k];
+            if (!(k in GENERAL_SCHEMA.properties)) {
+              details.push({ path: k, message: 'Unbekanntes Feld.' });
+            } else if (k === 'llmLogRetentionDays' && typeof v === 'number' && v < 1) {
+              details.push({ path: k, message: 'Muss mindestens 1 sein.' });
+            } else if (k === 'language' && !/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/.test(String(v))) {
+              details.push({ path: k, message: 'Ungültiges Format.' });
+            }
+          }
         }
         if (details.length) {
-          return error(route, 422, 'invalid', 'Das Dokument ist ungültig.', details);
+          return error(route, 422, 'invalid', 'Die Konfiguration ist ungültig.', details);
         }
         doc.data = data;
         doc.version += 1;
