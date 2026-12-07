@@ -185,3 +185,165 @@ func TestCollectAnalytics(t *testing.T) {
 		t.Fatalf("rows: %+v %v", rows, err)
 	}
 }
+
+func TestNextCheckpoint(t *testing.T) {
+	t.Parallel()
+	pub := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	cps := analytics.DefaultCheckpoints
+	if next, ok := analytics.NextCheckpoint(cps, pub, pub.Add(time.Hour)); !ok || !next.Equal(pub.Add(24*time.Hour)) {
+		t.Fatalf("after 1h: %s %v", next, ok)
+	}
+	if _, ok := analytics.NextCheckpoint(cps, pub, pub.Add(30*24*time.Hour)); ok {
+		t.Fatal("after last checkpoint: want finished")
+	}
+}
+
+func TestAnalyticsPeriod(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 7, 13, 45, 0, 0, time.UTC)
+	from, to := analytics.AnalyticsPeriod(now, 24*time.Hour)
+	if !from.Equal(time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)) || !to.Equal(time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("period: %s – %s", from, to)
+	}
+}
+
+// countingConn counts FetchMetrics calls of a fake connector.
+type countingConn struct {
+	*publishtest.Fake
+	mu    sync.Mutex
+	calls int
+}
+
+func (c *countingConn) FetchMetrics(ctx context.Context, acc publish.Account, id string) (*publish.Metrics, error) {
+	c.mu.Lock()
+	c.calls++
+	c.mu.Unlock()
+	return c.Fake.FetchMetrics(ctx, acc, id)
+}
+
+func (c *countingConn) Calls() int { c.mu.Lock(); defer c.mu.Unlock(); return c.calls }
+
+func newCounting(platform string) *countingConn {
+	f := publishtest.New(platform)
+	f.Caps.Metrics = true
+	return &countingConn{Fake: f}
+}
+
+func TestCollectMetricsRateLimitBackoff(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	published := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	conn := newCounting("r")
+	conn.MetricsErr = &publish.Error{Kind: publish.KindTransient, Code: publish.CodeRateLimit,
+		RetryAt: published.Add(time.Hour + 30*time.Minute)}
+	newPublication(t, st, "r", published)
+
+	clock := &fakeClock{}
+	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(conn), Accounts: resolver{},
+		Clock: clock, Interval: 5 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(at time.Duration) (int, error) {
+		clock.Set(published.Add(at))
+		return c.CollectMetrics(ctx)
+	}
+	if _, err := run(time.Hour); err == nil {
+		t.Fatal("want rate-limit error")
+	}
+	// Blocked until RetryAt (1h30m), although Interval is only 5 minutes.
+	for _, at := range []time.Duration{time.Hour + 5*time.Minute, time.Hour + 29*time.Minute} {
+		if n, err := run(at); n != 0 || err != nil {
+			t.Fatalf("at %s: %d %v", at, n, err)
+		}
+	}
+	if conn.Calls() != 1 {
+		t.Fatalf("calls during backoff: %d", conn.Calls())
+	}
+	conn.MetricsErr = nil
+	likes := int64(1)
+	conn.Metrics = &publish.Metrics{Likes: &likes}
+	if n, err := run(time.Hour + 30*time.Minute); n != 1 || err != nil {
+		t.Fatalf("after retry time: %d %v", n, err)
+	}
+}
+
+func TestCollectMetricsExponentialBackoff(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	published := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	conn := newCounting("e")
+	conn.MetricsErr = publish.Transient(publish.CodeServer, "boom", nil)
+	newPublication(t, st, "e", published)
+
+	clock := &fakeClock{}
+	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(conn), Accounts: resolver{},
+		Clock: clock, Interval: 5 * time.Minute, MaxBackoff: 20 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every minute for two hours: fetches at +0, +5, +15 (5+10), +35 (+20,
+	// capped), +55, +75, +95, +115.
+	for m := 0; m < 120; m++ {
+		clock.Set(published.Add(time.Hour + time.Duration(m)*time.Minute))
+		_, _ = c.CollectMetrics(ctx)
+	}
+	if got := conn.Calls(); got != 8 {
+		t.Fatalf("calls: %d, want 8", got)
+	}
+}
+
+func TestCollectMetricsNoDataWaitsForNextCheckpoint(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	published := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	conn := newCounting("z") // Metrics nil: nothing to report for the post
+	newPublication(t, st, "z", published)
+
+	clock := &fakeClock{}
+	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(conn), Accounts: resolver{}, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Duration{time.Hour, 2 * time.Hour, 23 * time.Hour, 24 * time.Hour, 25 * time.Hour} {
+		clock.Set(published.Add(at))
+		if n, err := c.CollectMetrics(ctx); n != 0 || err != nil {
+			t.Fatalf("at %s: %d %v", at, n, err)
+		}
+	}
+	if got := conn.Calls(); got != 2 { // 1h and 24h
+		t.Fatalf("calls: %d, want 2", got)
+	}
+}
+
+func TestCollectAnalyticsOncePerPeriod(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	p := newPublication(t, st, "m", now)
+	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(publishtest.New("m")),
+		Accounts: resolver{}, Provider: fakeProvider{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.CollectAnalytics(ctx, now); err != nil || n != 1 {
+		t.Fatalf("first: %d %v", n, err)
+	}
+	// A restart later the same day asks for the same period again.
+	if n, err := c.CollectAnalytics(ctx, now.Add(3*time.Hour)); err != nil || n != 0 {
+		t.Fatalf("same period: %d %v", n, err)
+	}
+	if n, err := c.CollectAnalytics(ctx, now.Add(24*time.Hour)); err != nil || n != 1 {
+		t.Fatalf("next period: %d %v", n, err)
+	}
+	d, _ := st.GetDraft(ctx, p.DraftID)
+	post, _ := st.GetPost(ctx, d.PostID)
+	rows, _ := st.ListAnalyticsSnapshots(ctx, *post.CampaignID)
+	if len(rows) != 2 || !rows[0].PeriodStart.Equal(time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("rows: %+v", rows)
+	}
+}

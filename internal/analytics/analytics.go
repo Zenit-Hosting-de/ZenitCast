@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,7 +36,8 @@ type AccountResolver interface {
 }
 
 // DefaultCheckpoints are the offsets after publication at which metrics are
-// fetched: 1 h, 24 h, 7 days, then weekly until 30 days.
+// fetched: 1 h, 24 h, 7 days, then weekly until 30 days. After the last
+// checkpoint a publication is not fetched again.
 var DefaultCheckpoints = []time.Duration{
 	time.Hour,
 	24 * time.Hour,
@@ -66,6 +68,17 @@ func DueCheckpoint(checkpoints []time.Duration, publishedAt time.Time, lastFetch
 	return cp, true
 }
 
+// NextCheckpoint returns the time of the first checkpoint after now, and
+// false when the last checkpoint has passed (collection is finished).
+func NextCheckpoint(checkpoints []time.Duration, publishedAt, now time.Time) (time.Time, bool) {
+	for _, c := range checkpoints {
+		if t := publishedAt.Add(c); t.After(now) {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // Config configures a Collector.
 type Config struct {
 	Store    *store.Store      // required
@@ -82,6 +95,10 @@ type Config struct {
 	// AnalyticsInterval is how often Run asks the provider (24h). The
 	// provider is asked for the previous full period of that length.
 	AnalyticsInterval time.Duration
+	// MaxBackoff caps the wait after failed fetches (6h). The wait starts
+	// at Interval and doubles per consecutive failure; a later retry time
+	// announced by the platform (publish.RetryAt) always wins.
+	MaxBackoff time.Duration
 }
 
 // Collector fetches metrics. Safe for concurrent use; running several
@@ -90,8 +107,29 @@ type Collector struct {
 	cfg Config
 	log *slog.Logger
 
-	lastAnalytics time.Time
+	mu sync.Mutex
+	// pubs holds per-publication backoff after failed or empty fetches.
+	pubs map[uuid.UUID]backoff
+	// accounts holds per-account blocks after rate limits or auth errors,
+	// so the other publications of that account wait as well.
+	accounts map[accountKey]time.Time
+
+	nextAnalytics time.Time
 }
+
+type backoff struct {
+	until    time.Time
+	failures int
+}
+
+type accountKey struct {
+	platform string
+	account  uuid.UUID
+}
+
+// authBackoff is how long an account with rejected credentials is skipped.
+// The scheduler and the accounts page surface the problem to the user.
+const authBackoff = time.Hour
 
 // New returns a Collector.
 func New(cfg Config) (*Collector, error) {
@@ -122,7 +160,11 @@ func New(cfg Config) (*Collector, error) {
 	if cfg.AnalyticsInterval <= 0 {
 		cfg.AnalyticsInterval = 24 * time.Hour
 	}
-	return &Collector{cfg: cfg, log: cfg.Logger.With("component", "analytics")}, nil
+	if cfg.MaxBackoff <= 0 {
+		cfg.MaxBackoff = 6 * time.Hour
+	}
+	return &Collector{cfg: cfg, log: cfg.Logger.With("component", "analytics"),
+		pubs: map[uuid.UUID]backoff{}, accounts: map[accountKey]time.Time{}}, nil
 }
 
 // Run collects every Interval until ctx is cancelled and returns nil then.
@@ -133,11 +175,16 @@ func (c *Collector) Run(ctx context.Context) error {
 		if _, err := c.CollectMetrics(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("metric collection failed", "err", err)
 		}
-		if now := c.cfg.Clock.Now(); now.Sub(c.lastAnalytics) >= c.cfg.AnalyticsInterval {
-			if _, err := c.CollectAnalytics(ctx, now); err != nil && ctx.Err() == nil {
+		if now := c.cfg.Clock.Now(); !now.Before(c.nextAnalytics) {
+			_, err := c.CollectAnalytics(ctx, now)
+			switch {
+			case ctx.Err() != nil:
+			case err != nil:
+				// Retry failed periods sooner, but do not hammer the provider.
 				c.log.Warn("analytics collection failed", "err", err)
-			} else {
-				c.lastAnalytics = now
+				c.nextAnalytics = now.Add(min(time.Hour, c.cfg.AnalyticsInterval))
+			default:
+				c.nextAnalytics = now.Add(c.cfg.AnalyticsInterval)
 			}
 		}
 		select {
@@ -150,11 +197,15 @@ func (c *Collector) Run(ctx context.Context) error {
 
 // CollectMetrics fetches one snapshot for every PUBLISHED publication that
 // has a due checkpoint and returns the number of stored snapshots.
-// Platforms without metrics (Capabilities.Metrics false or FetchMetrics
-// returning nil) are skipped. Errors of single publications are logged and
+// Platforms without metrics (Capabilities.Metrics false) are skipped; a
+// connector returning no metrics for a post is asked again at the next
+// checkpoint. Failed fetches back off per publication; rate limits and
+// rejected credentials block all publications of the account until the
+// platform's retry time. Errors of single publications are logged and
 // joined into the returned error; the other publications are still handled.
 func (c *Collector) CollectMetrics(ctx context.Context) (int, error) {
 	now := c.cfg.Clock.Now().UTC()
+	c.prune(now)
 	maxCP := c.cfg.Checkpoints[len(c.cfg.Checkpoints)-1]
 	pubs, err := c.cfg.Store.ListPublicationsForMetrics(ctx, now.Add(-maxCP-24*time.Hour), c.cfg.Batch)
 	if err != nil {
@@ -167,6 +218,9 @@ func (c *Collector) CollectMetrics(ctx context.Context) (int, error) {
 			break
 		}
 		ok, err := c.collectOne(ctx, &pubs[i], now)
+		if err != nil && ctx.Err() != nil {
+			break
+		}
 		if err != nil {
 			c.log.Warn("fetching metrics failed", "publication", pubs[i].ID, "platform", pubs[i].Platform, "err", err)
 			errs = append(errs, err)
@@ -186,6 +240,10 @@ func (c *Collector) collectOne(ctx context.Context, p *domain.Publication, now t
 	if !ok || !conn.Capabilities().Metrics {
 		return false, nil
 	}
+	key := accountKey{p.Platform, p.AccountID}
+	if c.blocked(p.ID, key, now) {
+		return false, nil
+	}
 	var last *time.Time
 	snap, err := c.cfg.Store.LatestMetricSnapshot(ctx, p.ID)
 	switch {
@@ -200,24 +258,125 @@ func (c *Collector) collectOne(ctx context.Context, p *domain.Publication, now t
 	accID := p.AccountID
 	acc, err := c.cfg.Accounts.ResolveAccount(ctx, p.Platform, &accID)
 	if err != nil {
+		c.fail(p, key, err, now)
 		return false, err
 	}
 	fctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 	m, err := conn.FetchMetrics(fctx, acc, p.ExternalPostID)
 	cancel()
-	if err != nil || m == nil {
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		c.fail(p, key, err, now)
 		return false, err
+	}
+	if m == nil {
+		// No metrics for this post right now: try again at the next
+		// checkpoint instead of every Interval.
+		c.deferTo(p, now)
+		return false, nil
 	}
 	s := m.Snapshot(p.ID, now)
 	if err := c.cfg.Store.InsertMetricSnapshot(ctx, &s); err != nil {
 		return false, err
 	}
+	c.mu.Lock()
+	delete(c.pubs, p.ID)
+	c.mu.Unlock()
 	return true, nil
 }
 
+// blocked reports whether the publication or its account is backing off.
+func (c *Collector) blocked(pub uuid.UUID, key accountKey, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t, ok := c.accounts[key]; ok && now.Before(t) {
+		return true
+	}
+	b, ok := c.pubs[pub]
+	return ok && now.Before(b.until)
+}
+
+// fail records a failed fetch. The publication waits Interval doubled per
+// consecutive failure (capped at MaxBackoff), or until the platform's retry
+// time when that is later. Rate limits and auth errors block the account;
+// a deleted post is not fetched again before its next checkpoint.
+func (c *Collector) fail(p *domain.Publication, key accountKey, err error, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b := c.pubs[p.ID]
+	b.failures++
+	wait := c.cfg.MaxBackoff
+	if b.failures < 32 {
+		wait = min(c.cfg.Interval<<(b.failures-1), c.cfg.MaxBackoff)
+	}
+	b.until = now.Add(wait)
+	retryAt, hasRetry := publish.RetryAt(err, now)
+	if hasRetry && retryAt.After(b.until) {
+		b.until = retryAt
+	}
+	switch publish.ErrorCode(err) {
+	case publish.CodeRateLimit:
+		until := now.Add(c.cfg.Interval)
+		if hasRetry && retryAt.After(until) {
+			until = retryAt
+		}
+		if until.After(c.accounts[key]) {
+			c.accounts[key] = until
+		}
+	case publish.CodeAuth, publish.CodeInvalidAccount:
+		c.accounts[key] = now.Add(authBackoff)
+	case publish.CodeNotFound:
+		if next, ok := NextCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, now); ok && next.After(b.until) {
+			b.until = next
+		} else if !ok {
+			b.until = now.Add(c.cfg.Checkpoints[len(c.cfg.Checkpoints)-1] + 24*time.Hour)
+		}
+	}
+	c.pubs[p.ID] = b
+}
+
+// deferTo skips the publication until its next checkpoint.
+func (c *Collector) deferTo(p *domain.Publication, now time.Time) {
+	next, ok := NextCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, now)
+	if !ok {
+		next = now.Add(c.cfg.Checkpoints[len(c.cfg.Checkpoints)-1] + 24*time.Hour)
+	}
+	c.mu.Lock()
+	c.pubs[p.ID] = backoff{until: next}
+	c.mu.Unlock()
+}
+
+// prune forgets expired account blocks and publication backoffs whose wait
+// ended more than MaxBackoff ago (their failure count no longer matters).
+func (c *Collector) prune(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, t := range c.accounts {
+		if !now.Before(t) {
+			delete(c.accounts, k)
+		}
+	}
+	for k, b := range c.pubs {
+		if now.Sub(b.until) > c.cfg.MaxBackoff {
+			delete(c.pubs, k)
+		}
+	}
+}
+
+// AnalyticsPeriod returns the last full period of length interval before
+// now, aligned to multiples of interval since the zero time (for 24 h: the
+// previous UTC day).
+func AnalyticsPeriod(now time.Time, interval time.Duration) (from, to time.Time) {
+	to = now.UTC().Truncate(interval)
+	return to.Add(-interval), to
+}
+
 // CollectAnalytics asks the provider for the clicks of every active
-// campaign in the period [now-AnalyticsInterval, now) and stores the rows.
-// It returns the number of stored rows.
+// campaign in the last full period (see AnalyticsPeriod) and stores the
+// rows. Campaigns that already have rows for that period are skipped, so a
+// restart does not count clicks twice. It returns the number of stored rows.
 func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, error) {
 	if _, ok := c.cfg.Provider.(NoopProvider); ok {
 		return 0, nil
@@ -226,11 +385,22 @@ func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, e
 	if err != nil {
 		return 0, err
 	}
-	from := now.Add(-c.cfg.AnalyticsInterval).UTC()
+	from, to := AnalyticsPeriod(now, c.cfg.AnalyticsInterval)
 	stored := 0
 	var errs []error
 	for _, camp := range campaigns {
-		rows, err := c.cfg.Provider.Clicks(ctx, camp, from, now.UTC())
+		if ctx.Err() != nil {
+			break
+		}
+		existing, err := c.cfg.Store.ListAnalyticsSnapshots(ctx, camp.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if hasPeriod(existing, from) {
+			continue
+		}
+		rows, err := c.cfg.Provider.Clicks(ctx, camp, from, to)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -242,7 +412,7 @@ func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, e
 				r.PeriodStart = from
 			}
 			if r.PeriodEnd.IsZero() {
-				r.PeriodEnd = now.UTC()
+				r.PeriodEnd = to
 			}
 			if err := c.cfg.Store.InsertAnalyticsSnapshot(ctx, &r); err != nil {
 				errs = append(errs, err)
@@ -252,4 +422,13 @@ func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, e
 		}
 	}
 	return stored, errors.Join(errs...)
+}
+
+func hasPeriod(rows []store.AnalyticsSnapshot, from time.Time) bool {
+	for i := range rows {
+		if rows[i].PeriodStart.Equal(from) {
+			return true
+		}
+	}
+	return false
 }
