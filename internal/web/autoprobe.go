@@ -3,7 +3,6 @@ package web
 import (
 	"context"
 	"errors"
-	"sort"
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
@@ -26,23 +25,6 @@ const (
 // probeFunc runs a health probe of an adapter on the worker.
 type probeFunc func(ctx context.Context, adapterID string, env map[string]string) (*jobs.AdapterStateUpdate, error)
 
-// newlyEnabled returns the ids of adapters that are enabled in after but
-// were missing or disabled in before, sorted.
-func newlyEnabled(before, after llm.Config) []string {
-	var ids []string
-	for id, ac := range after.Adapters {
-		if !ac.Enabled {
-			continue
-		}
-		if prev, ok := before.Adapters[id]; ok && prev.Enabled {
-			continue
-		}
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
-}
-
 // llmChanged is called after a request of this instance stored a new
 // "llm" document (save, restore, import). Adapters that were added or
 // enabled are probed right away with their stored token, so that the UI
@@ -52,7 +34,7 @@ func (s *Server) llmChanged(before llm.Config) {
 	if s.probe == nil {
 		return
 	}
-	for _, id := range newlyEnabled(before, s.opts.Settings.LLM()) {
+	for _, id := range llm.NewlyEnabled(before, s.opts.Settings.LLM()) {
 		s.bg.Add(1)
 		go func() {
 			defer s.bg.Done()

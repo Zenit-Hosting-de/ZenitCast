@@ -11,21 +11,8 @@ import (
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
-	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/sessions"
 )
-
-func TestNewlyEnabled(t *testing.T) {
-	before := llm.Config{Adapters: map[string]llm.AdapterConfig{
-		"a": {Enabled: true}, "b": {Enabled: false}, "c": {Enabled: true},
-	}}
-	after := llm.Config{Adapters: map[string]llm.AdapterConfig{
-		"a": {Enabled: true}, "b": {Enabled: true}, "c": {Enabled: false}, "d": {Enabled: true}, "e": {},
-	}}
-	if got := newlyEnabled(before, after); !slices.Equal(got, []string{"b", "d"}) {
-		t.Fatalf("newlyEnabled = %v", got)
-	}
-}
 
 type probeCall struct {
 	id  string
