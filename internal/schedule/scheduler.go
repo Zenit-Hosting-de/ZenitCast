@@ -1,0 +1,403 @@
+package schedule
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+)
+
+// Run executes maintenance once and then ticks every Config.Tick and runs
+// maintenance every Config.MaintenanceInterval until ctx is cancelled. It
+// returns nil on cancellation. Publishing in progress finishes its database
+// writes even after cancellation.
+func (s *Service) Run(ctx context.Context) error {
+	if s.cfg.Registry == nil || s.cfg.Accounts == nil {
+		return errors.New("schedule: Registry and Accounts are required to run the scheduler")
+	}
+	if err := s.Maintain(ctx); err != nil {
+		s.log.Warn("schedule maintenance failed", "err", err)
+	}
+	tick := time.NewTicker(s.cfg.Tick)
+	defer tick.Stop()
+	maint := time.NewTicker(s.cfg.MaintenanceInterval)
+	defer maint.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+			if _, err := s.Tick(ctx); err != nil && ctx.Err() == nil {
+				s.log.Warn("schedule tick failed", "err", err)
+			}
+		case <-maint.C:
+			if err := s.Maintain(ctx); err != nil && ctx.Err() == nil {
+				s.log.Warn("schedule maintenance failed", "err", err)
+			}
+		}
+	}
+}
+
+// Maintain materialises recurrences, rebuilds the Redis index and recovers
+// stuck entries. Errors of the steps are joined.
+func (s *Service) Maintain(ctx context.Context) error {
+	_, err1 := s.MaterializeRecurrences(ctx)
+	err2 := s.RebuildIndex(ctx)
+	var err3 error
+	if s.cfg.Registry != nil && s.cfg.Accounts != nil {
+		_, err3 = s.RecoverStuck(ctx)
+	}
+	return errors.Join(err1, err2, err3)
+}
+
+// MaterializeRecurrences creates the entries of all recurrences of
+// SCHEDULED drafts up to now+Horizon. Occurrences before now or not after a
+// recurrence's latest entry are never created, so the call is idempotent.
+// It returns the number of created entries.
+func (s *Service) MaterializeRecurrences(ctx context.Context) (int, error) {
+	recs, err := s.st.ListActiveRecurrences(ctx)
+	if err != nil {
+		return 0, err
+	}
+	now := s.now()
+	end := now.Add(s.cfg.Horizon)
+	created := 0
+	var errs []error
+	for _, r := range recs {
+		_, last, err := s.st.RecurrenceProgress(ctx, r.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		from := now
+		if last != nil && !last.Before(from) {
+			from = last.Add(time.Second)
+		}
+		times, err := Occurrences(r, from, end)
+		if err != nil {
+			s.log.Warn("invalid recurrence", "recurrence", r.ID, "err", err)
+			continue
+		}
+		var added []domain.ScheduleEntry
+		for _, t := range times {
+			id := r.ID
+			e := domain.ScheduleEntry{DraftID: r.DraftID, RecurrenceID: &id, PlannedAt: t}
+			if err := s.st.CreateScheduleEntry(ctx, &e); err != nil {
+				if errors.Is(err, store.ErrConflict) {
+					continue
+				}
+				errs = append(errs, err)
+				break
+			}
+			added = append(added, e)
+		}
+		created += len(added)
+		s.indexAdd(ctx, added...)
+	}
+	return created, errors.Join(errs...)
+}
+
+func (s *Service) shouldPoll(ctx context.Context, now time.Time) bool {
+	s.mu.Lock()
+	stale := now.Sub(s.lastPoll) >= s.cfg.FallbackPoll || now.Before(s.lastPoll)
+	s.mu.Unlock()
+	if stale {
+		return true
+	}
+	due, ok := s.indexHasDue(ctx, now)
+	return due || !ok
+}
+
+// Tick claims and publishes due entries once and returns how many entries
+// were processed. It consults the Redis index first and only queries the
+// database when something is due or FallbackPoll has passed.
+func (s *Service) Tick(ctx context.Context) (int, error) {
+	now := s.now()
+	if !s.shouldPoll(ctx, now) {
+		return 0, nil
+	}
+	s.mu.Lock()
+	s.lastPoll = now
+	s.mu.Unlock()
+	total := 0
+	for ctx.Err() == nil {
+		entries, err := s.st.ClaimDue(ctx, now, s.cfg.ClaimBatch)
+		if err != nil {
+			return total, err
+		}
+		if len(entries) == 0 {
+			break
+		}
+		for _, e := range entries {
+			s.indexRemove(ctx, e.ID)
+		}
+		s.processAll(ctx, entries, false)
+		total += len(entries)
+		if len(entries) < s.cfg.ClaimBatch {
+			break
+		}
+	}
+	return total, nil
+}
+
+func (s *Service) processAll(ctx context.Context, entries []domain.ScheduleEntry, recovering bool) {
+	sem := make(chan struct{}, s.cfg.Workers)
+	var wg sync.WaitGroup
+	for _, e := range entries {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(e domain.ScheduleEntry) {
+			defer func() { <-sem; wg.Done() }()
+			if err := s.process(ctx, e, recovering); err != nil {
+				s.log.Error("publishing entry failed", "entry", e.ID, "draft", e.DraftID, "err", err)
+			}
+		}(e)
+	}
+	wg.Wait()
+}
+
+// RecoverStuck processes DUE entries planned more than StuckAfter ago whose
+// draft lock is free, e.g. after a crash while PUBLISHING. A publication
+// that already has an external id is finalised without posting again.
+func (s *Service) RecoverStuck(ctx context.Context) (int, error) {
+	rows, err := s.st.ListScheduleEntries(ctx, store.ScheduleFilter{
+		To: s.now().Add(-s.cfg.StuckAfter), Statuses: []domain.ScheduleStatus{domain.ScheduleDue}, Limit: 100,
+	})
+	if err != nil {
+		return 0, err
+	}
+	entries := make([]domain.ScheduleEntry, len(rows))
+	for i, r := range rows {
+		entries[i] = r.ScheduleEntry
+	}
+	s.processAll(ctx, entries, true)
+	return len(entries), nil
+}
+
+// process publishes one DUE entry. Fresh entries come from ClaimDue;
+// recovering entries were found DUE by RecoverStuck.
+func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recovering bool) error {
+	release, ok, err := s.lockDraft(ctx, e.DraftID)
+	if err != nil {
+		if recovering {
+			return nil // never recover without the lock
+		}
+		s.log.Warn("draft lock unavailable, publishing without lock", "draft", e.DraftID, "err", err)
+	} else if !ok {
+		// Another worker publishes this draft. Leave the entry DUE; it is
+		// picked up by RecoverStuck once the lock is free.
+		return nil
+	}
+	defer release()
+	// Database writes after this point must not be lost on shutdown.
+	dbctx := context.WithoutCancel(ctx)
+
+	cur, err := s.st.GetScheduleEntry(dbctx, e.ID)
+	if err != nil {
+		return err
+	}
+	if cur.Status != domain.ScheduleDue {
+		return nil
+	}
+	e = *cur
+	d, err := s.st.GetDraft(dbctx, e.DraftID)
+	if err != nil {
+		return err
+	}
+	key := IdempotencyKey(e.ID)
+	pub, err := s.st.GetPublicationByIdempotencyKey(dbctx, key)
+	if errors.Is(err, store.ErrNotFound) {
+		pub, err = nil, nil
+	}
+	if err != nil {
+		return err
+	}
+
+	// Already posted (crash after the connector call): finalise only.
+	if pub != nil && (pub.Status == domain.PublicationPublished || pub.ExternalPostID != "") {
+		if d.Status == domain.DraftScheduled && review.IsApproved(d) {
+			if d, err = s.rv.StartPublishing(dbctx, d.ID, d.Version, map[string]any{"entryId": e.ID, "recovered": true}); err != nil {
+				return err
+			}
+		}
+		return s.succeed(dbctx, e, d, pub, publish.PublishResult{ExternalID: pub.ExternalPostID, URL: pub.ExternalURL})
+	}
+
+	switch d.Status {
+	case domain.DraftScheduled:
+	case domain.DraftPublishing:
+		if !recovering {
+			return nil // left DUE for recovery
+		}
+	default:
+		return s.cancel(dbctx, e, fmt.Sprintf("draft is %s", d.Status))
+	}
+	if !review.IsApproved(d) {
+		return s.cancel(dbctx, e, "draft version is not approved")
+	}
+	if d.Status == domain.DraftScheduled {
+		d, err = s.rv.StartPublishing(dbctx, d.ID, d.Version, map[string]any{"entryId": e.ID})
+		if err != nil {
+			if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrVersionConflict) ||
+				errors.Is(err, review.ErrInvalidTransition) || errors.Is(err, review.ErrNotApproved) {
+				return s.cancel(dbctx, e, err.Error())
+			}
+			return err
+		}
+	}
+
+	acc, err := s.cfg.Accounts.ResolveAccount(ctx, d.Platform, d.AccountID)
+	if err != nil {
+		return s.handleError(dbctx, e, d, pub, err)
+	}
+	conn, err := s.cfg.Registry.MustGet(d.Platform)
+	if err != nil {
+		return s.handleError(dbctx, e, d, pub, err)
+	}
+	if pub == nil {
+		pub = &domain.Publication{ScheduleEntryID: e.ID, DraftID: d.ID, Platform: d.Platform, AccountID: acc.ID, IdempotencyKey: key}
+		if err := s.st.CreatePublication(dbctx, pub); err != nil {
+			if !errors.Is(err, store.ErrConflict) {
+				return err
+			}
+			if pub, err = s.st.GetPublicationByIdempotencyKey(dbctx, key); err != nil {
+				return err
+			}
+		}
+	}
+	pub.Attempts++
+	pub.Status = domain.PublicationPending
+	if err := s.st.UpdatePublication(dbctx, pub); err != nil {
+		return err
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, s.cfg.PublishTimeout)
+	res, perr := conn.Publish(pctx, acc, publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}, key)
+	cancel()
+	if perr != nil {
+		return s.handleError(dbctx, e, d, pub, perr)
+	}
+	return s.succeed(dbctx, e, d, pub, res)
+}
+
+func (s *Service) succeed(ctx context.Context, e domain.ScheduleEntry, d *domain.PlatformDraft, pub *domain.Publication, res publish.PublishResult) error {
+	now := s.now()
+	pub.ExternalPostID, pub.ExternalURL = res.ExternalID, res.URL
+	pub.Status, pub.LastError = domain.PublicationPublished, ""
+	if pub.PublishedAt == nil {
+		pub.PublishedAt = &now
+	}
+	if err := s.st.UpdatePublication(ctx, pub); err != nil {
+		return err
+	}
+	return s.st.WithTx(ctx, func(q *store.Store) error {
+		if _, err := q.UpdateScheduleEntryStatus(ctx, e.ID, domain.ScheduleDue, domain.ScheduleDone); err != nil {
+			return err
+		}
+		if d.Status != domain.DraftPublishing {
+			return nil
+		}
+		to := domain.DraftPublished
+		more, err := s.hasFuture(ctx, q, d.ID, e.PlannedAt)
+		if err != nil {
+			return err
+		}
+		if more {
+			to = domain.DraftScheduled
+		}
+		_, err = s.rv.WithStore(q).FinishPublishing(ctx, d.ID, to, review.ActionPublished, "",
+			map[string]any{"entryId": e.ID, "publicationId": pub.ID, "externalUrl": res.URL})
+		return err
+	})
+}
+
+// handleError retries transient errors with backoff or fails the entry.
+func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *domain.PlatformDraft, pub *domain.Publication, perr error) error {
+	msg := perr.Error()
+	attempts := 1
+	if pub != nil {
+		attempts = pub.Attempts
+		pub.LastError = msg
+	} else if publish.IsTransient(perr) {
+		// No publication yet (e.g. the account could not be resolved):
+		// count the attempts in Redis.
+		key := s.cfg.Prefix + "schedule:attempts:" + e.ID.String()
+		if n, err := s.cfg.Redis.Incr(ctx, key).Result(); err == nil {
+			s.cfg.Redis.Expire(ctx, key, 7*24*time.Hour)
+			attempts = int(n)
+		} else {
+			attempts = s.cfg.Retry.MaxAttempts
+		}
+	}
+	if publish.IsTransient(perr) && attempts < s.cfg.Retry.MaxAttempts {
+		delay := s.cfg.Retry.Backoff(attempts)
+		if ra, ok := publish.RetryAfter(perr); ok && ra > delay {
+			delay = ra
+		}
+		next := s.now().Add(delay)
+		if pub != nil {
+			if err := s.st.UpdatePublication(ctx, pub); err != nil {
+				return err
+			}
+		}
+		var planned *domain.ScheduleEntry
+		err := s.st.WithTx(ctx, func(q *store.Store) error {
+			if _, err := q.UpdateScheduleEntryStatus(ctx, e.ID, domain.ScheduleDue, domain.SchedulePlanned); err != nil {
+				return err
+			}
+			var err error
+			if planned, err = q.RescheduleEntry(ctx, e.ID, next); err != nil {
+				return err
+			}
+			_, err = s.rv.WithStore(q).FinishPublishing(ctx, d.ID, domain.DraftScheduled, review.ActionRequeue, msg,
+				map[string]any{"entryId": e.ID, "attempt": attempts, "retryAt": next})
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		s.indexAdd(ctx, *planned)
+		s.log.Warn("publishing failed, will retry", "entry", e.ID, "attempt", attempts, "retryAt", next, "err", msg)
+		return nil
+	}
+
+	if pub != nil {
+		pub.Status = domain.PublicationFailed
+		if err := s.st.UpdatePublication(ctx, pub); err != nil {
+			return err
+		}
+	}
+	s.log.Warn("publishing failed", "entry", e.ID, "draft", d.ID, "code", publish.ErrorCode(perr), "err", msg)
+	return s.st.WithTx(ctx, func(q *store.Store) error {
+		if _, err := q.UpdateScheduleEntryStatus(ctx, e.ID, domain.ScheduleDue, domain.ScheduleFailed); err != nil {
+			return err
+		}
+		to := domain.DraftFailed
+		more, err := s.hasFuture(ctx, q, d.ID, e.PlannedAt)
+		if err != nil {
+			return err
+		}
+		if more {
+			to = domain.DraftScheduled
+		}
+		_, err = s.rv.WithStore(q).FinishPublishing(ctx, d.ID, to, review.ActionFailed, msg,
+			map[string]any{"entryId": e.ID, "code": publish.ErrorCode(perr)})
+		return err
+	})
+}
+
+// cancel marks a DUE entry CANCELLED because its draft cannot be published.
+func (s *Service) cancel(ctx context.Context, e domain.ScheduleEntry, reason string) error {
+	s.log.Warn("cancelling due entry", "entry", e.ID, "draft", e.DraftID, "reason", reason)
+	_, err := s.st.UpdateScheduleEntryStatus(ctx, e.ID, domain.ScheduleDue, domain.ScheduleCancelled)
+	if errors.Is(err, store.ErrConflict) {
+		return nil
+	}
+	return err
+}
