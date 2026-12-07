@@ -1,0 +1,915 @@
+name: Pipeline
+
+# One pipeline for every change, read top to bottom:
+#
+#   0. Plan     names, versions and image tags for this run; for a release tag
+#               also the release gate (tag format, commit on main or release/*,
+#               deployment files pin the version, which moving tags it may take).
+#   1. Checks   in parallel: Go, Frontend, E2E, Lint, CodeQL.
+#   2. Image    multi-arch build once all checks passed. On push events (main,
+#               release/**, claude/**, v* tags) pushed by digest, signed with
+#               cosign (keyless), verified, then tagged:
+#                 main         -> edge, sha-<short>
+#                 other branch -> <branch slug>, sha-<short>
+#                 vX.Y.Z tag   -> vX.Y.Z, X.Y (highest patch only), latest
+#                                 (highest stable only)
+#               Pull requests build only; nothing is pushed.
+#   3. Kind     installs the Helm chart with a locally built image on a kind
+#               cluster and runs `helm test` (every event).
+#   4. Chart    on push events after Image and Kind: the chart, with the image
+#               pinned by digest, as signed OCI artifact
+#               oci://ghcr.io/<owner>/charts/zenitcast, version X.Y.Z for tags,
+#               otherwise <Chart.yaml version>-<branch slug>.<run number>.
+#   5. Release  tags only: binaries, SBOMs, SHA256SUMS (signed) and the GitHub
+#               release. It depends on every job above, so a release needs all
+#               checks green for exactly the tagged commit.
+#
+# Publishing happens only on push events, which run in this repository (never
+# for forks). Third-party actions are pinned to commit SHAs; Dependabot keeps
+# them current.
+
+on:
+  pull_request:
+  push:
+    branches: [main, "release/**", "claude/**"]
+    # Only semver-shaped tags; the plan job checks the exact format.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
+  schedule:
+    - cron: "23 4 * * 1"   # weekly: CodeQL, govulncheck and npm audit on main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Pull requests and working branches: a new push cancels the running pipeline.
+# main and tags are never cancelled; every commit on main gets its own run.
+concurrency:
+  group: pipeline-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/zenitcast
+  # Latest patch release of the Go minor version from go.mod (go.mod pins only the
+  # language version). Keep in step with go.mod and the golang image tag in the Dockerfile.
+  GO_VERSION: "1.26.x"
+  NODE_VERSION: "24"
+  HELM_VERSION: v3.19.0
+
+jobs:
+  # ---------------------------------------------------------------- 0. Plan
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      release: ${{ steps.plan.outputs.release }}
+      image: ${{ steps.plan.outputs.image }}
+      short: ${{ steps.plan.outputs.short }}
+      build_version: ${{ steps.plan.outputs.build_version }}
+      moving: ${{ steps.plan.outputs.moving }}
+      tags: ${{ steps.plan.outputs.tags }}
+      chart_version: ${{ steps.plan.outputs.chart_version }}
+      app_version: ${{ steps.plan.outputs.app_version }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      latest: ${{ steps.plan.outputs.latest }}
+    steps:
+      # Full history with all branches and tags, for the release checks.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Release gate
+        if: github.ref_type == 'tag'
+        run: |
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::release tag ${GITHUB_REF_NAME} is not vMAJOR.MINOR.PATCH[-PRERELEASE]"
+            exit 1
+          fi
+          branches="$(git for-each-ref --format='%(refname:short)' --contains "$GITHUB_SHA" refs/remotes/origin/main 'refs/remotes/origin/release/*')"
+          if [ -z "$branches" ]; then
+            echo "::error::${GITHUB_SHA} (${GITHUB_REF_NAME}) is not on main or a release/* branch; tag a merged commit"
+            exit 1
+          fi
+          echo "tagged commit is on: ${branches//$'\n'/, }"
+          if [[ "$GITHUB_REF_NAME" != *-* ]]; then
+            .github/scripts/check-deploy-version.sh "$GITHUB_REF_NAME"
+          fi
+      - name: Names, versions and tags
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          short="${GITHUB_SHA:0:7}"
+          publish=false; release=false; prerelease=false; latest=false
+          moving=""; tags=""
+          if [ "$EVENT" = push ]; then publish=true; fi
+          base="$(yq -r '.version' deploy/helm/zenitcast/Chart.yaml)"
+          if ! [[ "$base" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Chart.yaml version '${base}' is not MAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            # The release gate above has checked the tag format.
+            release=true
+            version="${GITHUB_REF_NAME#v}"
+            build_version="$GITHUB_REF_NAME"
+            chart_version="$version"
+            app_version="$GITHUB_REF_NAME"
+            tags="$GITHUB_REF_NAME"
+            if [[ "$version" == *-* ]]; then
+              prerelease=true
+            else
+              # `latest` (image and GitHub release) only for the highest stable
+              # version, `X.Y` only for the highest patch of its minor version,
+              # so a backport never moves them back.
+              stable="$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)"
+              major_minor="$(cut -d. -f1-2 <<< "$version")"
+              highest="$(tail -n 1 <<< "$stable")"
+              highest_minor="$(grep -E "^v${major_minor//./\\.}\." <<< "$stable" | tail -n 1)"
+              if [ "$GITHUB_REF_NAME" = "$highest_minor" ]; then tags="${tags} ${major_minor}"; fi
+              if [ "$GITHUB_REF_NAME" = "$highest" ]; then latest=true; tags="${tags} latest"; fi
+              echo "highest stable: ${highest}; tags: ${tags}"
+            fi
+          else
+            if [ "$GITHUB_REF_NAME" = main ]; then
+              moving=edge
+            else
+              # Docker tags: [A-Za-z0-9_.-], at most 128 characters.
+              moving="$(printf '%s' "$GITHUB_REF_NAME" | tr '/' '-' | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-120)"
+            fi
+            build_version="${moving}-${short}"
+            tags="sha-${short}"
+            app_version="sha-${short}"
+            # <Chart.yaml version>-<edge or branch>.<run number>: a semver
+            # pre-release (identifiers only [0-9A-Za-z-], dot-separated), so
+            # `helm install` never picks it without --version or --devel.
+            ident="$(printf '%s' "$moving" | tr -c 'A-Za-z0-9-' '-' | cut -c1-60)"
+            # A purely numeric identifier must not have leading zeros; prefix it.
+            if [[ "$ident" =~ ^[0-9]+$ ]]; then ident="b${ident}"; fi
+            chart_version="${base}-${ident}.${RUN_NUMBER}"
+            if ! [[ "$chart_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-[0-9A-Za-z-]+\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::computed chart version '${chart_version}' is not valid semver"
+              exit 1
+            fi
+          fi
+          {
+            echo "publish=${publish}"
+            echo "release=${release}"
+            echo "image=${IMAGE,,}"
+            echo "short=${short}"
+            echo "build_version=${build_version}"
+            echo "moving=${moving}"
+            echo "tags=${tags}"
+            echo "chart_version=${chart_version}"
+            echo "app_version=${app_version}"
+            echo "prerelease=${prerelease}"
+            echo "latest=${latest}"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  # -------------------------------------------------------------- 1. Checks
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: zenitcast_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      ZENITCAST_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/zenitcast_test?sslmode=disable
+      ZENITCAST_TEST_REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      - name: gofmt
+        run: |
+          out=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$out" ]; then echo "Not gofmt-formatted:"; echo "$out"; exit 1; fi
+      - name: go mod verify
+        run: go mod verify
+      - name: go mod tidy
+        run: go mod tidy -diff
+      - name: go vet
+        run: go vet ./...
+      - name: staticcheck
+        uses: dominikh/staticcheck-action@9716614d4101e79b4340dd97b10e54d68234e431 # v1.4.1
+        with:
+          version: "2026.2.2"
+          install-go: false
+      - name: go test
+        run: go test -race -count=1 -coverprofile=coverage.out ./...
+      - name: go build
+        run: CGO_ENABLED=0 go build -trimpath -o bin/zenitcast ./cmd/zenitcast
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Lint
+        run: npm run lint --if-present
+      - name: Test
+        run: npm test -- --watch=false
+        env:
+          CI: "true"
+      - name: Build
+        run: npm run build
+
+  e2e:
+    name: E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Playwright (mock API)
+        run: npm run e2e
+        env:
+          CI: "true"
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      # Full history for the secret scan.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # Tools are built from pinned module versions; the Go checksum database
+      # verifies the sources.
+      - name: Install tools
+        run: |
+          go_bin="$(mktemp -d)"
+          GOBIN="$go_bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          GOBIN="$go_bin" go install "helm.sh/helm/v3/cmd/helm@${HELM_VERSION}"
+          GOBIN="$go_bin" go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
+          GOBIN="$go_bin" go install github.com/google/go-licenses/v2@v2.0.1
+          echo "$go_bin" >> "$GITHUB_PATH"
+      - name: actionlint
+        run: actionlint -color
+      - name: hadolint
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+      - name: JSON files parse
+        run: make validate-json
+      - name: Kubernetes manifests (kubeconform)
+        run: kubeconform -strict -summary deploy/k8s/*.json deploy/k8s/templates/*.json
+      - name: Compose config
+        run: ZENITCAST_ENCRYPTION_KEY=dummy docker compose -f deploy/compose/compose.json --profile deps config --quiet
+      - name: Deployment files pin one image version
+        run: .github/scripts/check-deploy-version.sh
+      # Default values and every CI values file in deploy/helm/zenitcast/ci.
+      - name: helm lint + template + kubeconform
+        run: |
+          chart=deploy/helm/zenitcast
+          out="$(mktemp -d)"
+          helm lint --strict "$chart"
+          helm template zc "$chart" > "$out/default.yaml"
+          for values in "$chart"/ci/*.yaml; do
+            [ -e "$values" ] || continue
+            helm lint --strict "$chart" -f "$values"
+            helm template zc "$chart" -f "$values" > "$out/$(basename "$values")"
+          done
+          kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            "$out"/*.yaml
+      - name: Licenses (Go)
+        run: |
+          go-licenses check ./... \
+            --allowed_licenses=MIT,BSD-2-Clause,BSD-3-Clause,ISC,Apache-2.0,0BSD,Unlicense \
+            --ignore github.com/Zenit-Hosting-de/ZenitCast
+      - name: Licenses (npm)
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npx --yes license-checker-rseidelsohn@4 --production --excludePrivatePackages \
+            --onlyAllow 'MIT;MIT-0;ISC;BSD-2-Clause;BSD-3-Clause;0BSD;Apache-2.0;Unlicense;CC0-1.0;BlueOak-1.0.0;Python-2.0;CC-BY-4.0;OFL-1.1'
+      # Reports only vulnerabilities in code that is actually reachable, so a
+      # finding is a real problem and fails the build.
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      # Runtime dependencies end up in the bundle users load: a high or critical
+      # advisory there fails the build. Build tooling (devDependencies) never ships
+      # and its advisories are often unreachable, so the full audit only reports.
+      - name: npm audit (runtime dependencies)
+        working-directory: web
+        run: npm audit --omit=dev --audit-level=high
+      - name: npm audit (all dependencies, report only)
+        working-directory: web
+        continue-on-error: true
+        run: npm audit --audit-level=high
+      - name: Secret scan (gitleaks)
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.0 \
+            git /repo --redact --verbose --exit-code 1
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: autobuild
+          - language: javascript-typescript
+            build-mode: none
+          - language: actions
+            build-mode: none
+    # Code scanning needs a public repository (or GitHub Advanced Security).
+    # While the repository is private the steps are skipped; the job itself
+    # always runs so the jobs that need it are not skipped.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !github.event.repository.private }}
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ !github.event.repository.private && matrix.language == 'go' }}
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: ${{ !github.event.repository.private }}
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: ${{ !github.event.repository.private }}
+        with:
+          category: /language:${{ matrix.language }}
+
+  # --------------------------------------------------------------- 2. Image
+  image:
+    name: Image
+    needs: [plan, go, frontend, e2e, lint, codeql]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Write access is used only on push events (this repository's branches and
+    # tags); for pull requests the image is built and not pushed, and the token
+    # of a fork pull request is read-only anyway.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write   # cosign keyless signing via GitHub OIDC
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    env:
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+      IMAGE_NAME: ${{ needs.plan.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.PUBLISH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Labels and annotations only; the tags come from the plan job.
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          # Annotate the multi-arch index too, so registries show the labels.
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ needs.plan.outputs.image }}
+          tags: type=raw,value=${{ needs.plan.outputs.build_version }}
+          labels: |
+            org.opencontainers.image.title=ZenitCast
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ needs.plan.outputs.build_version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          annotations: |
+            org.opencontainers.image.title=ZenitCast
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ needs.plan.outputs.build_version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      # Pushed by digest only; tags are added after signing, so no unsigned
+      # image is ever tagged.
+      - name: Build (and push by digest)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          outputs: type=image,name=${{ needs.plan.outputs.image }},push-by-digest=true,name-canonical=true,push=${{ env.PUBLISH }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          build-args: |
+            VERSION=${{ needs.plan.outputs.build_version }}
+            COMMIT=${{ github.sha }}
+          # BuildKit attaches an SPDX SBOM and SLSA provenance per platform.
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,scope=image,mode=max
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: env.PUBLISH == 'true'
+      - name: Sign image (keyless)
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::unexpected image digest '${DIGEST}'"
+            exit 1
+          fi
+          cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
+      # Releases: a standalone SBOM per platform as release asset and cosign
+      # attestation on that platform's manifest, for tools that do not read
+      # BuildKit attestations. syft would resolve the multi-arch index to the
+      # runner's platform only.
+      - name: Platform digests
+        id: platforms
+        if: needs.plan.outputs.release == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          index="$(docker buildx imagetools inspect --raw "${IMAGE_NAME}@${DIGEST}")"
+          for arch in amd64 arm64; do
+            d="$(jq -r --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' <<< "$index")"
+            if ! [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::no single linux/${arch} manifest in ${DIGEST}"
+              exit 1
+            fi
+            echo "${arch}=${d}" >> "$GITHUB_OUTPUT"
+          done
+      - name: SBOM linux/amd64 (SPDX)
+        if: needs.plan.outputs.release == 'true'
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ needs.plan.outputs.image }}@${{ steps.platforms.outputs.amd64 }}
+          format: spdx-json
+          output-file: zenitcast-image-linux-amd64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: SBOM linux/arm64 (SPDX)
+        if: needs.plan.outputs.release == 'true'
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ needs.plan.outputs.image }}@${{ steps.platforms.outputs.arm64 }}
+          format: spdx-json
+          output-file: zenitcast-image-linux-arm64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Attest SBOMs
+        if: needs.plan.outputs.release == 'true'
+        env:
+          AMD64_DIGEST: ${{ steps.platforms.outputs.amd64 }}
+          ARM64_DIGEST: ${{ steps.platforms.outputs.arm64 }}
+        run: |
+          cosign attest --yes --type spdxjson --predicate zenitcast-image-linux-amd64.spdx.json "${IMAGE_NAME}@${AMD64_DIGEST}"
+          cosign attest --yes --type spdxjson --predicate zenitcast-image-linux-arm64.spdx.json "${IMAGE_NAME}@${ARM64_DIGEST}"
+      - name: Verify signature
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          cosign verify "${IMAGE_NAME}@${DIGEST}" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+      # The moving branch tag (edge or the branch slug) is set only while this
+      # commit is still the head of its branch, so a slower older run never
+      # moves it back.
+      - name: Tag image
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ needs.plan.outputs.tags }}
+          MOVING: ${{ needs.plan.outputs.moving }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags="$TAGS"
+          if [ -n "$MOVING" ]; then
+            head="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${GITHUB_REF_NAME}" --jq .object.sha || true)"
+            if [ "$head" = "$GITHUB_SHA" ]; then
+              tags="${tags} ${MOVING}"
+            else
+              echo "::warning::${GITHUB_REF_NAME} moved on to ${head:-?}; not moving ${MOVING}"
+            fi
+          fi
+          args=()
+          for tag in $tags; do args+=(--tag "${IMAGE_NAME}:${tag}"); done
+          docker buildx imagetools create "${args[@]}" "${IMAGE_NAME}@${DIGEST}"
+          # The tags must point at exactly the signed digest.
+          for tag in $tags; do
+            got="$(docker buildx imagetools inspect "${IMAGE_NAME}:${tag}" --format '{{json .Manifest}}' | jq -r .digest)"
+            if [ "$got" != "$DIGEST" ]; then
+              echo "::error::${IMAGE_NAME}:${tag} points to ${got}, expected ${DIGEST}"
+              exit 1
+            fi
+          done
+          {
+            echo "### Image"
+            echo
+            for tag in $tags; do echo "- \`${IMAGE_NAME}:${tag}\`"; done
+            echo
+            echo "Digest: \`${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.plan.outputs.release == 'true'
+        with:
+          name: sbom
+          path: zenitcast-image-linux-*.spdx.json
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- 3. Kind
+  kind:
+    name: Helm install (kind)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build image (amd64, local)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: false
+          load: true
+          tags: zenitcast:ci
+          build-args: |
+            VERSION=ci
+            COMMIT=${{ github.sha }}
+          cache-from: |
+            type=gha,scope=kind
+            type=gha,scope=image
+          cache-to: type=gha,scope=kind,mode=max
+      - name: Smoke test image
+        run: |
+          docker run --rm zenitcast:ci version
+          test "$(docker image inspect zenitcast:ci --format '{{.Config.User}}')" = "10001:10001"
+          docker image inspect zenitcast:ci --format '{{json .Config.Healthcheck}}' | grep -q healthcheck
+          # Entrypoint (tini + binary) must start on a read-only root file system
+          # with only /data and /tmp writable.
+          docker run --rm --read-only --tmpfs /tmp -v zc-ci-data:/data zenitcast:ci help >/dev/null
+      - name: Create kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          cluster_name: zc
+      - name: Load image into kind
+        run: kind load docker-image zenitcast:ci --name zc
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      # helm is built from a pinned module version, as in the Lint job.
+      - name: Install helm
+        run: |
+          go_bin="$(mktemp -d)"
+          GOBIN="$go_bin" go install "helm.sh/helm/v3/cmd/helm@${HELM_VERSION}"
+          echo "$go_bin" >> "$GITHUB_PATH"
+      # One-command install with the bundled PostgreSQL and Valkey, then the
+      # chart's own test (readiness of the app).
+      - name: helm install + helm test
+        run: |
+          helm install zc deploy/helm/zenitcast -n zc --create-namespace \
+            --set image.repository=zenitcast --set image.tag=ci --set image.pullPolicy=Never \
+            --wait --timeout 10m
+          helm test zc -n zc --logs
+      # Diagnostics only; Secrets are listed by name, never printed.
+      - name: Dump cluster state
+        if: failure()
+        run: |
+          kubectl get all,pvc,networkpolicy,events -n zc -o wide || true
+          kubectl describe pods,statefulsets,deployments,pvc -n zc || true
+          for pod in $(kubectl get pods -n zc -o name); do
+            echo "::group::logs ${pod}"
+            kubectl logs -n zc "$pod" --all-containers --prefix --tail=300 || true
+            kubectl logs -n zc "$pod" --all-containers --prefix --previous --tail=100 2>/dev/null || true
+            echo "::endgroup::"
+          done
+          helm status zc -n zc || true
+
+  # --------------------------------------------------------------- 4. Chart
+  chart:
+    name: Chart
+    needs: [plan, image, kind]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write   # cosign keyless signing via GitHub OIDC
+    outputs:
+      ref: ${{ steps.push.outputs.ref }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: false
+      - name: Install helm
+        run: |
+          go_bin="$(mktemp -d)"
+          GOBIN="$go_bin" go install "helm.sh/helm/v3/cmd/helm@${HELM_VERSION}"
+          echo "$go_bin" >> "$GITHUB_PATH"
+      # The packaged chart pins the signed image by digest; appVersion (the
+      # release tag or sha-<short>) is informational.
+      - name: Package chart
+        id: package
+        env:
+          VERSION: ${{ needs.plan.outputs.chart_version }}
+          APP_VERSION: ${{ needs.plan.outputs.app_version }}
+          IMAGE_NAME: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::unexpected image digest '${DIGEST}'"
+            exit 1
+          fi
+          work="$(mktemp -d)"
+          cp -R deploy/helm/zenitcast "$work/zenitcast"
+          yq -i '.image.repository = strenv(IMAGE_NAME) | .image.digest = strenv(DIGEST)' "$work/zenitcast/values.yaml"
+          helm lint --strict "$work/zenitcast"
+          mkdir -p dist
+          helm package "$work/zenitcast" --version "$VERSION" --app-version "$APP_VERSION" --destination dist
+          helm template zc "dist/zenitcast-${VERSION}.tgz" > "$work/rendered.yaml"
+          if ! grep -qF "${IMAGE_NAME}@${DIGEST}" "$work/rendered.yaml"; then
+            echo "::error::packaged chart does not render ${IMAGE_NAME}@${DIGEST}"
+            exit 1
+          fi
+          echo "file=dist/zenitcast-${VERSION}.tgz" >> "$GITHUB_OUTPUT"
+      - name: Push chart
+        id: push
+        env:
+          FILE: ${{ steps.package.outputs.file }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN"
+          out="$(helm push "$FILE" "oci://ghcr.io/${owner}/charts" 2>&1)"
+          echo "$out"
+          digest="$(sed -n 's/^Digest: *//p' <<< "$out")"
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::no chart digest in helm push output"
+            exit 1
+          fi
+          {
+            echo "ref=ghcr.io/${owner}/charts/zenitcast"
+            echo "digest=${digest}"
+          } >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign and verify chart (keyless)
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "${REF}@${DIGEST}"
+          cosign verify "${REF}@${DIGEST}" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+      - name: Summary
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          VERSION: ${{ needs.plan.outputs.chart_version }}
+          IMAGE_NAME: ${{ needs.plan.outputs.image }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          {
+            echo "### Helm chart"
+            echo
+            echo "\`oci://${REF}\` version \`${VERSION}\` (digest \`${DIGEST}\`), image \`${IMAGE_NAME}@${IMAGE_DIGEST}\`"
+            echo
+            echo '```sh'
+            echo "helm install zenitcast oci://${REF} --version ${VERSION} -n zenitcast --create-namespace"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.plan.outputs.release == 'true'
+        with:
+          name: chart
+          path: dist/zenitcast-*.tgz
+          if-no-files-found: error
+
+  # ------------------------------------------------------------- 5. Release
+  binaries:
+    name: Binaries
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Frontend build
+        working-directory: web
+        run: npm ci --no-audit --no-fund && npm run build
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      - name: Build binaries
+        run: |
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X main.version=${GITHUB_REF_NAME} -X main.commit=${GITHUB_SHA}" \
+              -o "dist/zenitcast-linux-${arch}" ./cmd/zenitcast
+          done
+          ./dist/zenitcast-linux-amd64 version | grep -F "${GITHUB_REF_NAME}"
+      - name: Third-party notices
+        run: |
+          go install github.com/google/go-licenses/v2@v2.0.1
+          go-licenses report ./... --ignore github.com/Zenit-Hosting-de/ZenitCast > dist/THIRD_PARTY_NOTICES.csv
+      # SBOM per binary, named like the image SBOMs:
+      # zenitcast-linux-<arch>.spdx.json next to zenitcast-image-linux-<arch>.spdx.json.
+      - name: SBOM linux/amd64 binary (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          file: dist/zenitcast-linux-amd64
+          format: spdx-json
+          output-file: dist/zenitcast-linux-amd64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: SBOM linux/arm64 binary (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          file: dist/zenitcast-linux-arm64
+          format: spdx-json
+          output-file: dist/zenitcast-linux-arm64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [plan, image, chart, binaries]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write   # cosign keyless signing of the checksum file
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          merge-multiple: true
+      # One checksum file over every asset (binaries, SBOMs, notices, chart).
+      - name: Checksums
+        working-directory: artifacts
+        run: sha256sum -- * > SHA256SUMS
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign checksums (keyless)
+        working-directory: artifacts
+        run: cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+      - name: Release notes from CHANGELOG.md
+        env:
+          IMAGE_NAME: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          CHART_REF: ${{ needs.chart.outputs.ref }}
+          CHART_DIGEST: ${{ needs.chart.outputs.digest }}
+          VERSION: ${{ needs.plan.outputs.chart_version }}
+        run: |
+          awk -v v="$VERSION" '
+            /^## \[/ { if (found) exit; if (index($0, "[" v "]")) { found=1; next } }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "See CHANGELOG.md." > notes.md; fi
+          identity="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/pipeline.yml@${GITHUB_REF}"
+          issuer="https://token.actions.githubusercontent.com"
+          cat >> notes.md <<EOF
+
+          ## Install
+
+          Image: \`${IMAGE_NAME}:${GITHUB_REF_NAME}\` (digest \`${DIGEST}\`)
+          Helm chart: \`oci://${CHART_REF}\` version \`${VERSION}\` (digest \`${CHART_DIGEST}\`)
+
+          \`\`\`sh
+          helm install zenitcast oci://${CHART_REF} --version ${VERSION} -n zenitcast --create-namespace
+          \`\`\`
+
+          ## Verify
+
+          \`\`\`sh
+          cosign verify ${IMAGE_NAME}@${DIGEST} \\
+            --certificate-identity ${identity} \\
+            --certificate-oidc-issuer ${issuer}
+          cosign verify ${CHART_REF}@${CHART_DIGEST} \\
+            --certificate-identity ${identity} \\
+            --certificate-oidc-issuer ${issuer}
+          cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \\
+            --certificate-identity ${identity} \\
+            --certificate-oidc-issuer ${issuer}
+          sha256sum --check --ignore-missing SHA256SUMS
+          \`\`\`
+          EOF
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          LATEST: ${{ needs.plan.outputs.latest }}
+        run: |
+          args=(--title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag "--latest=${LATEST}")
+          if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" artifacts/* "${args[@]}"
