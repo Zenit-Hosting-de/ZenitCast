@@ -15,6 +15,10 @@ import (
 // occurrence.
 var ErrInvalidRule = errors.New("schedule: invalid recurrence rule")
 
+// ErrRuleTooDense is returned (together with ErrInvalidRule) for a rule that
+// can yield more than MaxOccurrencesPerDay occurrences on one day.
+var ErrRuleTooDense = errors.New("schedule: recurrence rule yields too many occurrences per day")
+
 // BuildRecurrence normalises a user supplied RRULE ("FREQ=WEEKLY;BYDAY=MO",
 // optionally prefixed with "RRULE:") into the stored form of
 // domain.Recurrence.RRule: a DTSTART line in the given location followed by
@@ -47,7 +51,7 @@ func BuildRecurrence(rule string, start time.Time, loc *time.Location, until *ti
 		until = &u
 	}
 	if n := maxPerDay(opt); n > MaxOccurrencesPerDay {
-		return domain.Recurrence{}, fmt.Errorf("%w: the rule yields up to %d occurrences per day, at most %d are allowed", ErrInvalidRule, n, MaxOccurrencesPerDay)
+		return domain.Recurrence{}, fmt.Errorf("%w: %w: up to %d, at most %d are allowed", ErrInvalidRule, ErrRuleTooDense, n, MaxOccurrencesPerDay)
 	}
 	if maxCount != nil && *maxCount <= 0 {
 		return domain.Recurrence{}, fmt.Errorf("%w: maxCount must be positive", ErrInvalidRule)
@@ -65,9 +69,10 @@ func BuildRecurrence(rule string, start time.Time, loc *time.Location, until *ti
 }
 
 // MaxOccurrencesPerDay bounds how dense a recurrence may be (hourly at most).
-// Every occurrence becomes a schedule entry and a publish, materialised
-// Horizon ahead, so a FREQ=SECONDLY or MINUTELY rule would create millions
-// of rows in one transaction.
+// It is a fixed safety limit, not a setting: every occurrence becomes a
+// schedule entry and a publish, materialised Horizon ahead, so a
+// FREQ=SECONDLY or MINUTELY rule would create millions of rows in one
+// transaction and flood the platform account (rate limits, spam flags).
 const MaxOccurrencesPerDay = 24
 
 // maxPerDay is an upper bound on the occurrences opt can yield on one day:

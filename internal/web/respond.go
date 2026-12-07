@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -129,6 +130,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeErr(w, http.StatusConflict, "not_approved", "Die aktuelle Version ist nicht freigegeben.", nil)
 	case errors.Is(err, schedule.ErrPastTime):
 		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Der Zeitpunkt liegt in der Vergangenheit.", []Detail{{Path: "plannedAt", Message: "Der Zeitpunkt liegt in der Vergangenheit."}})
+	case errors.Is(err, schedule.ErrRuleTooDense):
+		msg := fmt.Sprintf("Die Regel ergibt zu viele Termine. Erlaubt sind höchstens %d Termine pro Tag, also höchstens einer pro Stunde.", schedule.MaxOccurrencesPerDay)
+		writeErr(w, http.StatusUnprocessableEntity, "invalid", msg, []Detail{{Path: "rrule", Message: msg}})
 	case errors.Is(err, schedule.ErrInvalidRule):
 		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Die Wiederholungsregel ist ungültig.", []Detail{{Path: "rrule", Message: "Die Wiederholungsregel ist ungültig."}})
 	case errors.Is(err, schedule.ErrNoSlot):

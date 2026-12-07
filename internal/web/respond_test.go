@@ -129,6 +129,7 @@ func TestFailMapping(t *testing.T) {
 		{"not schedulable", schedule.ErrNotSchedulable, 409, "not_approved", ""},
 		{"past time", schedule.ErrPastTime, 422, "invalid", "plannedAt"},
 		{"bad rrule", schedule.ErrInvalidRule, 422, "invalid", "rrule"},
+		{"dense rrule", fmt.Errorf("%w: %w", schedule.ErrInvalidRule, schedule.ErrRuleTooDense), 422, "invalid", "rrule"},
 		{"entry state", schedule.ErrEntryState, 409, "invalid_transition", ""},
 		{"unknown config key", settings.ErrUnknownKey, 404, "not_found", ""},
 		{"read-only config", settings.ErrReadOnly, 503, "read_only", ""},
@@ -160,6 +161,11 @@ func TestFailMapping(t *testing.T) {
 			}
 		})
 	}
+	w := httptest.NewRecorder()
+	s.fail(w, httptest.NewRequest("POST", "/api/x", nil), fmt.Errorf("%w: %w", schedule.ErrInvalidRule, schedule.ErrRuleTooDense))
+	if !strings.Contains(w.Body.String(), "höchstens 24 Termine pro Tag") {
+		t.Fatalf("dense rule message unclear: %s", w.Body)
+	}
 	if !strings.Contains(logs.String(), "hunter2") {
 		t.Fatal("internal errors must be logged server-side")
 	}
@@ -167,7 +173,7 @@ func TestFailMapping(t *testing.T) {
 	// The client went away: nothing is written.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	w := httptest.NewRecorder()
+	w = httptest.NewRecorder()
 	s.fail(w, httptest.NewRequest("GET", "/api/x", nil).WithContext(ctx), fmt.Errorf("query: %w", context.Canceled))
 	if w.Body.Len() != 0 || w.Code != 200 { // recorder default: nothing written
 		t.Fatalf("response written for a gone client: %d %q", w.Code, w.Body)

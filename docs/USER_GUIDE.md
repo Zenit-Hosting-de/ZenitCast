@@ -276,7 +276,9 @@ Ein freigegebener Entwurf wird geplant (Reviewer):
 - **Fester Zeitpunkt:** du wählst Datum und Uhrzeit selbst.
 - **Wiederholung:** du gibst eine Regel im RRULE-Format an, optional mit Enddatum oder maximaler Anzahl. Termine werden
   rollierend 30 Tage im Voraus angelegt. Eine Regel darf höchstens 24 Termine pro Tag ergeben (also höchstens stündlich);
-  `FREQ=SECONDLY`, `FREQ=MINUTELY` oder mehrere Minuten pro Stunde werden abgelehnt.
+  `FREQ=SECONDLY`, `FREQ=MINUTELY` oder mehrere Minuten pro Stunde werden mit der Meldung „Die Regel ergibt zu viele
+  Termine.“ abgelehnt. Die Grenze ist fest eingebaut und lässt sich nicht ändern: Sie schützt das Plattform-Konto vor
+  Rate-Limits und Spam-Sperren und die Datenbank vor Millionen von Terminen.
 - **Zeitumstellung:** Wiederholungen folgen der Uhrzeit in ihrer Zeitzone. Im Herbst gibt es die Stunde von 2 bis 3 Uhr
   zweimal. Eine stündliche Wiederholung postet darin trotzdem nur einmal, es entsteht also kein doppelter Post; dafür
   bleibt eine echte Stunde ohne Post. Im Frühjahr fehlt die Stunde von 2 bis 3 Uhr, Termine darin entfallen.
