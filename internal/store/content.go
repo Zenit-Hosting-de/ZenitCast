@@ -265,6 +265,14 @@ func (s *Store) GetCampaign(ctx context.Context, id uuid.UUID) (*domain.Campaign
 	return scanCampaign(s.db.QueryRow(ctx, `SELECT `+campaignCols+` FROM campaign WHERE id = $1`, id))
 }
 
+// GetCampaignForUpdate loads a campaign and locks its row FOR UPDATE until
+// the surrounding transaction ends. It blocks LockCampaignKey (draft
+// generation) meanwhile, so a slug check and update in the same transaction
+// cannot race with new drafts. Only useful inside WithTx.
+func (s *Store) GetCampaignForUpdate(ctx context.Context, id uuid.UUID) (*domain.Campaign, error) {
+	return scanCampaign(s.db.QueryRow(ctx, `SELECT `+campaignCols+` FROM campaign WHERE id = $1 FOR UPDATE`, id))
+}
+
 // LockCampaignKey takes a FOR KEY SHARE lock on a campaign until the
 // surrounding transaction ends, so it cannot be deleted meanwhile. Only
 // useful inside WithTx; returns ErrNotFound when the campaign is gone.

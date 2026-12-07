@@ -670,21 +670,29 @@ func (s *Server) updateCampaign(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	c, err := s.st.GetCampaign(r.Context(), id)
+	// Lock the campaign row, check the slug against drafts with links and
+	// write it in one transaction: draft generation takes a key-share lock
+	// on the campaign, so no draft with the old slug can appear in between.
+	var c *domain.Campaign
+	err = s.st.WithTx(r.Context(), func(q *store.Store) error {
+		cur, err := q.GetCampaignForUpdate(r.Context(), id)
+		if err != nil {
+			return err
+		}
+		oldSlug := cur.Slug
+		if err := applyCampaign(cur, in); err != nil {
+			return err
+		}
+		if err := checkSlugChange(r.Context(), q, cur, oldSlug); err != nil {
+			return err
+		}
+		if err := q.UpdateCampaign(r.Context(), cur); err != nil {
+			return err
+		}
+		c = cur
+		return nil
+	})
 	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	oldSlug := c.Slug
-	if err := applyCampaign(c, in); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if err := s.checkSlugChange(r.Context(), c, oldSlug); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if err := s.st.UpdateCampaign(r.Context(), c); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			s.fail(w, r, &apiError{status: http.StatusConflict, code: "conflict", message: "Diesen Slug gibt es schon.",
 				details: []Detail{{Path: "slug", Message: "Diesen Slug gibt es schon."}}})
