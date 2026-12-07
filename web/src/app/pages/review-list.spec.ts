@@ -42,9 +42,20 @@ async function setup(drafts: (url: string) => Response) {
 
 describe('ReviewListPage', () => {
   it('shows the drafts when the platforms fail to load', async () => {
-    const { el } = await setup(() => jsonResponse({ items: [], hasMore: false }));
+    const { el, requests, fixture } = await setup(() =>
+      jsonResponse({ items: [], hasMore: false }),
+    );
     expect(el.querySelector('#review-platform')).not.toBeNull();
     expect(el.textContent).not.toContain('werden geladen');
+    // The empty platform filter is explained, with a retry.
+    expect(el.textContent).toContain('Die Plattformen sind nicht geladen');
+    const retry = [...el.querySelectorAll('button')].find(
+      (b) =>
+        b.textContent?.trim() === 'Erneut versuchen' || b.textContent?.trim() === 'Erneut laden',
+    );
+    retry!.click();
+    await fixture.whenStable();
+    expect(requests.filter((r) => r.url === '/api/platforms').length).toBe(2);
   });
 
   it('loads short rows and shows the excerpt and the number of hints', async () => {
