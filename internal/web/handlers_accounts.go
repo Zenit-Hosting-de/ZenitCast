@@ -667,7 +667,12 @@ func (s *Server) updateCampaign(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	oldSlug := c.Slug
 	if err := applyCampaign(c, in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.checkSlugChange(r.Context(), c, oldSlug); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -706,7 +711,17 @@ func (s *Server) campaignReport(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	rep, err := s.st.CampaignReport(r.Context(), id)
+	limit, err := queryInt(r, "limit", store.DefaultReportPosts, store.MaxReportPosts)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	offset, err := queryInt(r, "offset", 0, 0)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rep, err := s.st.CampaignReportPage(r.Context(), id, limit, offset)
 	if err != nil {
 		s.fail(w, r, err)
 		return
