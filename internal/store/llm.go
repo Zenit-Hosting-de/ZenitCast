@@ -83,12 +83,60 @@ func (s *Store) UpdateLLMJobStatus(ctx context.Context, id uuid.UUID, from, to d
 // it is not FAILED.
 func (s *Store) RequeueLLMJob(ctx context.Context, id uuid.UUID) (*domain.LLMJob, error) {
 	x, err := scanJob(s.db.QueryRow(ctx, `
-		UPDATE llm_job SET status = 'QUEUED', result = NULL, finished_at = NULL
+		UPDATE llm_job SET status = 'QUEUED', result = NULL, finished_at = NULL, handled_at = NULL, handler_lease_until = NULL
 		WHERE id = $1 AND status = 'FAILED' RETURNING `+jobCols, id))
 	if err == ErrNotFound {
 		return nil, s.conflictOrMissing(ctx, "llm_job", id)
 	}
 	return x, err
+}
+
+// HandlerClaim is the outcome of ClaimLLMJobHandler.
+type HandlerClaim int
+
+const (
+	// HandlerClaimed: the caller holds the lease and runs the handler.
+	HandlerClaimed HandlerClaim = iota
+	// HandlerBusy: another consumer holds an unexpired lease.
+	HandlerBusy
+	// HandlerNotPending: the job is unknown, not final or already handled.
+	HandlerNotPending
+)
+
+// ClaimLLMJobHandler takes the handler lease of a final (DONE or FAILED)
+// job whose result is not handled yet, for lease.
+func (s *Store) ClaimLLMJobHandler(ctx context.Context, id uuid.UUID, lease time.Duration) (HandlerClaim, error) {
+	var claimed, pending bool
+	err := s.db.QueryRow(ctx, `WITH c AS (
+			UPDATE llm_job SET handler_lease_until = now() + make_interval(secs => $2)
+			WHERE id = $1 AND status IN ('DONE', 'FAILED') AND handled_at IS NULL
+				AND (handler_lease_until IS NULL OR handler_lease_until < now())
+			RETURNING id)
+		SELECT EXISTS (SELECT 1 FROM c),
+			EXISTS (SELECT 1 FROM llm_job WHERE id = $1 AND status IN ('DONE', 'FAILED') AND handled_at IS NULL)`,
+		id, lease.Seconds()).Scan(&claimed, &pending)
+	switch {
+	case err != nil:
+		return HandlerNotPending, err
+	case claimed:
+		return HandlerClaimed, nil
+	case pending:
+		return HandlerBusy, nil
+	}
+	return HandlerNotPending, nil
+}
+
+// ReleaseLLMJobHandler gives the handler lease up without marking the
+// result handled, so that a redelivery can run the handler at once.
+func (s *Store) ReleaseLLMJobHandler(ctx context.Context, id uuid.UUID) error {
+	_, err := s.db.Exec(ctx, `UPDATE llm_job SET handler_lease_until = NULL WHERE id = $1 AND handled_at IS NULL`, id)
+	return err
+}
+
+// MarkLLMJobHandled records that the result handler of a job finished.
+func (s *Store) MarkLLMJobHandled(ctx context.Context, id uuid.UUID) error {
+	_, err := s.db.Exec(ctx, `UPDATE llm_job SET handled_at = now(), handler_lease_until = NULL WHERE id = $1`, id)
+	return err
 }
 
 // ResetStaleLLMJobs moves RUNNING jobs created before olderThan back to

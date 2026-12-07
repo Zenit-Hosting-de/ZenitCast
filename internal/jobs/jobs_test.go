@@ -317,3 +317,98 @@ func TestHandlerSurvivesShutdown(t *testing.T) {
 		t.Fatal("handler was cut off by the shutdown")
 	}
 }
+
+// A crash after the result was committed but before its handler finished
+// leaves the message unacknowledged: the redelivery must still run the
+// handler, exactly once.
+func TestResultHandlerRunsAfterCrashBeforeHandler(t *testing.T) {
+	ctx := context.Background()
+	c, q, st := newClient(t)
+	row, err := c.Enqueue(ctx, "ideas", "p", nil, nil)
+	must(t, err)
+	// The crashed consumer committed the result, the handler never ran.
+	if _, err := st.UpdateLLMJobStatus(ctx, row.ID, domain.JobQueued, domain.JobDone, json.RawMessage(`{"text":"x"}`)); err != nil {
+		t.Fatal(err)
+	}
+	rc := jobs.NewResultConsumer(q, st, nil)
+	calls := 0
+	rc.Register("ideas", func(context.Context, domain.LLMJob, jobs.Result) error {
+		calls++
+		return nil
+	})
+	msg := jobs.Message{Kind: jobs.KindResult, JobID: row.ID,
+		Result: &jobs.Result{JobID: row.ID, Task: "ideas", Status: domain.JobDone, Text: "x"}}
+	must(t, rc.Handle(ctx, msg))
+	if calls != 1 {
+		t.Fatalf("handler calls after redelivery = %d, want 1", calls)
+	}
+	// Once handled, a further redelivery does not run it again.
+	must(t, rc.Handle(ctx, msg))
+	if calls != 1 {
+		t.Fatalf("handler calls after second redelivery = %d, want 1", calls)
+	}
+}
+
+// A redelivery (e.g. reclaimed from a slow consumer) must not run the
+// handler while another consumer still runs it; the message stays pending.
+func TestResultHandlerNotRunConcurrently(t *testing.T) {
+	ctx := context.Background()
+	c, q, st := newClient(t)
+	row, err := c.Enqueue(ctx, "ideas", "p", nil, nil)
+	must(t, err)
+	rc := jobs.NewResultConsumer(q, st, nil)
+	var mu sync.Mutex
+	calls := 0
+	started, release := make(chan struct{}), make(chan struct{})
+	rc.Register("ideas", func(context.Context, domain.LLMJob, jobs.Result) error {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 1 {
+			close(started)
+			<-release
+		}
+		return nil
+	})
+	msg := jobs.Message{Kind: jobs.KindResult, JobID: row.ID,
+		Result: &jobs.Result{JobID: row.ID, Task: "ideas", Status: domain.JobDone, Text: "x"}}
+	done := make(chan error, 1)
+	go func() { done <- rc.Handle(ctx, msg) }()
+	<-started
+	if err := rc.Handle(ctx, msg); err == nil {
+		t.Fatal("redelivery during a running handler was acknowledged")
+	}
+	close(release)
+	must(t, <-done)
+	must(t, rc.Handle(ctx, msg))
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("handler calls = %d, want 1", calls)
+	}
+}
+
+// A retried job is handled again when its new result arrives.
+func TestRetriedJobResultIsHandledAgain(t *testing.T) {
+	ctx := context.Background()
+	c, q, st := newClient(t)
+	row, err := c.Enqueue(ctx, "ideas", "p", nil, nil)
+	must(t, err)
+	rc := jobs.NewResultConsumer(q, st, nil)
+	calls := 0
+	rc.Register("ideas", func(context.Context, domain.LLMJob, jobs.Result) error {
+		calls++
+		return nil
+	})
+	must(t, rc.Handle(ctx, jobs.Message{Kind: jobs.KindResult, JobID: row.ID,
+		Result: &jobs.Result{JobID: row.ID, Task: "ideas", Status: domain.JobFailed, Error: "kaputt"}}))
+	if _, err := c.Retry(ctx, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	must(t, rc.Handle(ctx, jobs.Message{Kind: jobs.KindResult, JobID: row.ID,
+		Result: &jobs.Result{JobID: row.ID, Task: "ideas", Status: domain.JobDone, Text: "x"}}))
+	if calls != 2 {
+		t.Fatalf("handler calls = %d, want 2", calls)
+	}
+}

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
@@ -21,7 +23,14 @@ const handlerTimeout = 2 * time.Minute
 
 // Handler processes the result of a finished job (DONE or FAILED). It runs
 // after the job status, the result and the call records were committed.
+// The job is marked handled (llm_job.handled_at) only after the handler
+// returned, in a separate transaction: a crash in between runs the handler
+// again on redelivery, so handlers must be idempotent per job.
 type Handler func(ctx context.Context, job domain.LLMJob, result Result) error
+
+// errHandlerBusy leaves a result message pending while another consumer
+// runs its handler.
+var errHandlerBusy = errors.New("jobs: result handler runs elsewhere")
 
 // ResultConsumer persists worker messages (app side) and dispatches
 // finished jobs to the handler registered for their task.
@@ -97,7 +106,11 @@ func (rc *ResultConsumer) process(ctx context.Context, ds []MessageDelivery) {
 		}
 		if err := rc.Handle(ctx, d.Message); err != nil {
 			// Left pending; reclaimed and retried later.
-			rc.log.Error("process result message", "kind", d.Message.Kind, "job", d.Message.JobID, "err", err)
+			if errors.Is(err, errHandlerBusy) {
+				rc.log.Info("result handler runs elsewhere, message left pending", "job", d.Message.JobID)
+			} else {
+				rc.log.Error("process result message", "kind", d.Message.Kind, "job", d.Message.JobID, "err", err)
+			}
 			continue
 		}
 		if err := rc.q.AckMessage(ctx, d.StreamID); err != nil {
@@ -107,7 +120,11 @@ func (rc *ResultConsumer) process(ctx context.Context, ds []MessageDelivery) {
 }
 
 // Handle persists one message and, for a final result, calls the handler.
-// It is idempotent: a result for a job that is already final is ignored.
+// It is idempotent: a result for a job that is already final is not stored
+// again, and its handler only runs if it has not finished yet (e.g. after a
+// crash between storing the result and handling it). While another
+// consumer runs the handler, Handle returns an error so that the message
+// stays pending.
 func (rc *ResultConsumer) Handle(ctx context.Context, m Message) error {
 	switch m.Kind {
 	case KindStarted:
@@ -125,15 +142,18 @@ func (rc *ResultConsumer) Handle(ctx context.Context, m Message) error {
 		if m.Result == nil {
 			return errors.New("jobs: result message without result")
 		}
-		job, fresh, err := rc.persistResult(ctx, m.Result)
+		job, claim, err := rc.persistResult(ctx, m.Result)
 		if err != nil {
 			return err
 		}
 		if err := rc.applyStates(ctx, m.States); err != nil {
 			rc.log.Warn("apply adapter states", "err", err)
 		}
-		if fresh {
-			rc.dispatch(ctx, *job, *m.Result)
+		switch claim {
+		case store.HandlerClaimed:
+			return rc.dispatch(ctx, *job, *m.Result)
+		case store.HandlerBusy:
+			return errHandlerBusy
 		}
 		return nil
 	default:
@@ -149,18 +169,34 @@ func ignoreGone(err error) error {
 	return err
 }
 
-// persistResult stores status, result and calls in one transaction. fresh
-// is false when the job was already final (duplicate delivery) or unknown.
-func (rc *ResultConsumer) persistResult(ctx context.Context, r *Result) (*domain.LLMJob, bool, error) {
+// handlerLease bounds how long a consumer may run a job's handler (all
+// attempts) before a redelivery may run it again.
+func (rc *ResultConsumer) handlerLease() time.Duration {
+	lease, backoff := time.Minute, rc.HandlerBackoff
+	for i := 0; i < max(rc.HandlerAttempts, 1); i++ {
+		lease += handlerTimeout + backoff
+		backoff *= 2
+	}
+	return lease
+}
+
+// persistResult stores status, result and calls in one transaction and
+// takes the handler lease. For a job that was already final (duplicate
+// delivery, or a redelivery after a crash) it only tries to take the lease
+// of a result that is not handled yet. job is nil when there is nothing to
+// handle.
+func (rc *ResultConsumer) persistResult(ctx context.Context, r *Result) (*domain.LLMJob, store.HandlerClaim, error) {
 	status := r.Status
 	if status != domain.JobDone && status != domain.JobFailed {
 		status = domain.JobFailed
 	}
 	stored, err := json.Marshal(StoredResult{Adapter: r.Adapter, Text: r.Text, JSON: r.JSON, Variants: r.Variants, Error: r.Error})
 	if err != nil {
-		return nil, false, err
+		return nil, store.HandlerNotPending, err
 	}
+	lease := rc.handlerLease()
 	var job *domain.LLMJob
+	claim := store.HandlerNotPending
 	err = rc.st.WithTx(ctx, func(q *store.Store) error {
 		for _, from := range []domain.LLMJobStatus{domain.JobRunning, domain.JobQueued} {
 			j, err := q.UpdateLLMJobStatus(ctx, r.JobID, from, status, stored)
@@ -181,42 +217,87 @@ func (rc *ResultConsumer) persistResult(ctx context.Context, r *Result) (*domain
 				return fmt.Errorf("insert llm_call: %w", err)
 			}
 		}
-		return nil
+		var cerr error
+		claim, cerr = q.ClaimLLMJobHandler(ctx, r.JobID, lease)
+		return cerr
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, store.HandlerNotPending, err
 	}
-	if job == nil {
-		rc.log.Info("ignoring result for job that is final or unknown", "job", r.JobID)
-		return nil, false, nil
+	if job != nil {
+		return job, claim, nil
 	}
-	return job, true, nil
+	// Already final: run the handler only if it has not finished.
+	if claim, err = rc.st.ClaimLLMJobHandler(ctx, r.JobID, lease); err != nil {
+		return nil, store.HandlerNotPending, err
+	}
+	switch claim {
+	case store.HandlerNotPending:
+		rc.log.Info("ignoring result for job that is handled or unknown", "job", r.JobID)
+		return nil, claim, nil
+	case store.HandlerBusy:
+		return nil, claim, nil
+	}
+	if job, err = rc.st.GetLLMJob(ctx, r.JobID); err != nil {
+		rc.releaseHandler(ctx, r.JobID)
+		return nil, store.HandlerNotPending, err
+	}
+	rc.log.Info("handling result of a final job that was not handled", "job", r.JobID)
+	return job, claim, nil
 }
 
-func (rc *ResultConsumer) dispatch(ctx context.Context, job domain.LLMJob, r Result) {
+// dispatch runs the job's handler (retrying failures) under the handler
+// lease and marks the job handled when it succeeded or gave up. A shutdown
+// during the retries releases the lease and returns an error, so that the
+// message stays pending and the handler runs again on redelivery.
+func (rc *ResultConsumer) dispatch(ctx context.Context, job domain.LLMJob, r Result) error {
 	rc.mu.RLock()
 	h := rc.handlers[job.Task]
 	rc.mu.RUnlock()
-	if h == nil {
-		return
+	if h != nil && !rc.runHandler(ctx, h, job, r) {
+		rc.releaseHandler(ctx, job.ID)
+		return fmt.Errorf("jobs: handler of job %s interrupted: %w", job.ID, context.Cause(ctx))
 	}
+	// The handler's writes are committed: they must be marked even during
+	// a shutdown.
+	if err := rc.st.MarkLLMJobHandled(context.WithoutCancel(ctx), job.ID); err != nil {
+		return fmt.Errorf("jobs: mark job %s handled: %w", job.ID, err)
+	}
+	return nil
+}
+
+// runHandler calls h until it succeeds or HandlerAttempts are used up and
+// returns true, or false when a shutdown interrupted the retries.
+func (rc *ResultConsumer) runHandler(ctx context.Context, h Handler, job domain.LLMJob, r Result) bool {
 	backoff := rc.HandlerBackoff
 	attempts := max(rc.HandlerAttempts, 1)
 	for i := 1; ; i++ {
-		// The job is already final, so a redelivery does not run the
-		// handler again: a shutdown must not cut a running handler off.
+		// A shutdown must not cut a running handler off: its writes may
+		// be half done when it is not transactional.
 		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handlerTimeout)
 		err := safeCall(hctx, h, job, r)
 		cancel()
 		if err == nil {
-			return
+			return true
 		}
-		if i >= attempts || ctx.Err() != nil {
+		if i >= attempts {
 			rc.log.Error("job handler failed", "job", job.ID, "task", job.Task, "attempts", i, "err", err)
-			return
+			return true
+		}
+		if ctx.Err() != nil {
+			rc.log.Warn("job handler failed during shutdown, retried on redelivery", "job", job.ID, "task", job.Task,
+				"attempts", i, "err", err)
+			return false
 		}
 		sleepCtx(ctx, backoff)
 		backoff *= 2
+	}
+}
+
+// releaseHandler gives the handler lease up (best effort).
+func (rc *ResultConsumer) releaseHandler(ctx context.Context, id uuid.UUID) {
+	if err := rc.st.ReleaseLLMJobHandler(context.WithoutCancel(ctx), id); err != nil {
+		rc.log.Warn("release job handler lease", "job", id, "err", err)
 	}
 }
 
