@@ -138,3 +138,33 @@ func TestLoginCreatesFreshSessionAndLogoutInvalidates(t *testing.T) {
 		t.Fatalf("other session ended by logout: %v", err)
 	}
 }
+
+func TestArgon2ConcurrencyIsCapped(t *testing.T) {
+	p := Argon2Params{Memory: 8, Iterations: 1, Parallelism: 1, SaltLength: 8, KeyLength: 16}
+	h, err := HashPassword("pw", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Occupy every slot; a further verification must wait.
+	for i := 0; i < cap(argonSlots); i++ {
+		argonSlots <- struct{}{}
+	}
+	done := make(chan bool, 1)
+	go func() { done <- VerifyPassword("pw", h) }()
+	select {
+	case <-done:
+		t.Fatal("argon2 ran although all slots were taken")
+	case <-time.After(100 * time.Millisecond):
+	}
+	for i := 0; i < cap(argonSlots); i++ {
+		<-argonSlots
+	}
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("verification failed")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("verification did not resume after slots were freed")
+	}
+}

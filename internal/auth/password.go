@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 
 	"golang.org/x/crypto/argon2"
@@ -23,6 +24,18 @@ type Argon2Params struct {
 // DefaultArgon2Params follow the OWASP recommendation (64 MiB, 3 passes).
 var DefaultArgon2Params = Argon2Params{Memory: 64 * 1024, Iterations: 3, Parallelism: 2, SaltLength: 16, KeyLength: 32}
 
+// argonSlots caps concurrent argon2id runs process-wide. Each run allocates
+// the full Memory cost (64 MiB by default); without a cap, parallel login
+// requests from many rate-limit keys could exhaust memory. Callers beyond
+// the cap wait for a free slot.
+var argonSlots = make(chan struct{}, max(runtime.GOMAXPROCS(0), 2))
+
+func idKey(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
+	argonSlots <- struct{}{}
+	defer func() { <-argonSlots }()
+	return argon2.IDKey(password, salt, time, memory, threads, keyLen)
+}
+
 // ErrInvalidHash means a stored password hash cannot be parsed.
 var ErrInvalidHash = errors.New("auth: invalid password hash")
 
@@ -36,7 +49,7 @@ func HashPassword(password string, p Argon2Params) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := argon2.IDKey([]byte(password), salt, p.Iterations, p.Memory, p.Parallelism, p.KeyLength)
+	key := idKey([]byte(password), salt, p.Iterations, p.Memory, p.Parallelism, p.KeyLength)
 	b64 := base64.RawStdEncoding
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
 		argon2.Version, p.Memory, p.Iterations, p.Parallelism, b64.EncodeToString(salt), b64.EncodeToString(key)), nil
@@ -49,7 +62,7 @@ func VerifyPassword(password, encoded string) bool {
 	if err != nil {
 		return false
 	}
-	got := argon2.IDKey([]byte(password), salt, p.Iterations, p.Memory, p.Parallelism, uint32(len(key)))
+	got := idKey([]byte(password), salt, p.Iterations, p.Memory, p.Parallelism, uint32(len(key)))
 	return subtle.ConstantTimeCompare(got, key) == 1
 }
 
