@@ -50,6 +50,16 @@ secrets).
 Never give the worker `ZENITCAST_DATABASE_URL` or `ZENITCAST_ENCRYPTION_KEY`; everything it needs arrives with the
 job via Redis.
 
+### Database connection pool
+
+The app holds at most `max(4, number of CPUs)` PostgreSQL connections per process by default (pgx pool default). With
+many concurrent users or API clients, requests then wait for a free connection. Raise the limit with the
+`pool_max_conns` parameter in `ZENITCAST_DATABASE_URL`, e.g.
+`postgres://zenitcast:pw@db:5432/zenitcast?sslmode=require&pool_max_conns=16`. Measured on a 4-CPU host with 30
+parallel API clients: median response time 303 ms with the default (4 connections), 174 ms with `pool_max_conns=16`.
+Every app replica opens its own pool, so keep replicas × `pool_max_conns` (plus other clients such as backups) below
+the server's `max_connections`.
+
 ### Source fetches and private networks
 
 Admins configure the URLs that sources fetch, so the app makes HTTP requests to addresses chosen in the UI. The app
