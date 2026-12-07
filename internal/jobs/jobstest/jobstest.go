@@ -5,6 +5,7 @@ package jobstest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 )
 
 // EnvRedisURL names the environment variable with the test Redis URL.
@@ -46,8 +49,8 @@ func Redis(t testing.TB) (redis.UniversalClient, string) {
 		defer cancel()
 		iter := rdb.Scan(ctx, 0, prefix+"*", 500).Iterator()
 		var keys []string
-		for iter.Next(ctx) {
-			keys = append(keys, iter.Val())
+		for k := range iter.Vals(ctx) {
+			keys = append(keys, k)
 		}
 		if len(keys) > 0 {
 			rdb.Del(ctx, keys...)
@@ -95,4 +98,39 @@ func InstallFakeCLI(t testing.TB, dataDir, name string) {
 	if err := os.Symlink(FakeCLI(t), filepath.Join(bin, name)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// FakePreset returns a preset "fake" around fakecli: invoke reads the prompt
+// from stdin (plain-text parser), install links the fakecli binary from
+// $FAKECLI_BIN into the tools directory, uninstall removes it, login is a
+// small interactive shell script ("Code: " prompt, answers "Danke <code>",
+// exit code 3) and the version command is "fakecli --version".
+// Behaviour per adapter is set with overrides of invoke.env (FAKECLI_*).
+func FakePreset(t testing.TB) llm.Preset {
+	return llm.Preset{
+		ID: "fake", DisplayName: "Fake CLI",
+		Vendor: llm.Vendor{Name: "Test", TermsURL: "https://example.org/terms"},
+		Install: llm.InstallSpec{
+			Command: []string{"sh", "-c",
+				`printf '\033[32minstalliere fakecli\033[0m\r\n'; mkdir -p "$ZENITCAST_TOOLS_BIN" && ln -sf "$FAKECLI_BIN" "$ZENITCAST_TOOLS_BIN/fakecli"`},
+			VersionCommand: []string{"fakecli", "--version"},
+			Env:            map[string]string{"FAKECLI_BIN": FakeCLI(t)},
+		},
+		Uninstall: llm.CommandSpec{Command: []string{"sh", "-c", `rm -f "$ZENITCAST_TOOLS_BIN/fakecli"; echo entfernt`}},
+		Login: llm.LoginSpec{Mode: "pty", Command: []string{"sh", "-c",
+			`printf '\033]8;;https://example.org/login\033\\Code: \033]8;;\033\\'; read code; echo "Danke $code"; exit 3`}},
+		Invoke: llm.InvokeSpec{Command: "fakecli", PromptVia: llm.PromptViaStdin, Parser: llm.ParserPlainText},
+		LimitDetection: llm.LimitDetection{
+			Patterns: []string{"usage limit reached"}, ResetTimePattern: `\|(\d{10,13})`, DefaultPauseMinutes: 30,
+		},
+		AuthErrorPatterns: []string{"invalid api key", "please run /login"},
+		HealthProbe:       llm.HealthProbe{Prompt: "Antworte nur mit OK.", IntervalMinutes: 60},
+	}
+}
+
+// FakeAdapterConfig returns an adapter config for preset "fake" with the
+// given FAKECLI_* environment.
+func FakeAdapterConfig(env map[string]string) llm.AdapterConfig {
+	patch, _ := json.Marshal(map[string]any{"invoke": map[string]any{"env": env}})
+	return llm.AdapterConfig{Preset: "fake", Enabled: true, TimeoutSeconds: 20, Override: patch}
 }
