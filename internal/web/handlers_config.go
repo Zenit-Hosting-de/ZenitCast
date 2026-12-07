@@ -179,7 +179,12 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	entries, err := s.st.ListAudit(r.Context(), limit, before)
+	beforeID, err := queryUUID(r, "beforeId")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	entries, err := s.st.ListAuditBefore(r.Context(), limit, before, beforeID)
 	if err != nil {
 		s.fail(w, r, err)
 		return

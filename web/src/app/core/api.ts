@@ -114,8 +114,8 @@ export class Api {
   importConfig(body: ConfigExport): Promise<void> {
     return this.http.post('/config/import', body);
   }
-  audit(limit = 50, before?: string, signal?: AbortSignal): Promise<AuditEntry[]> {
-    return this.http.get('/audit', { query: { limit, before }, signal });
+  audit(limit = 50, before?: { createdAt: string; id: string }, signal?: AbortSignal): Promise<AuditEntry[]> {
+    return this.http.get('/audit', { query: { limit, before: before?.createdAt, beforeId: before?.id }, signal });
   }
 
   // LLM

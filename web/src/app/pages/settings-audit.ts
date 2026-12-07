@@ -65,7 +65,7 @@ const PAGE = 50;
 export class SettingsAudit {
   private readonly api = inject(Api);
   protected readonly pageSize = PAGE;
-  private readonly before = signal<string | undefined>(undefined);
+  private readonly before = signal<{ createdAt: string; id: string } | undefined>(undefined);
   private readonly earlier = signal<AuditEntry[]>([]);
   protected readonly page = resource({
     params: () => ({ before: this.before() }),
@@ -79,7 +79,7 @@ export class SettingsAudit {
     const last = current[current.length - 1];
     if (last) {
       this.earlier.update((old) => [...old, ...current]);
-      this.before.set(last.createdAt);
+      this.before.set({ createdAt: last.createdAt, id: last.id });
     }
   }
 }

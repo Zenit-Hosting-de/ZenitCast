@@ -379,10 +379,19 @@ func (s *Store) InsertAudit(ctx context.Context, e *domain.AuditEntry) error {
 // ListAudit returns audit entries newest first. before (optional) pages
 // backwards: only entries created strictly before it are returned.
 func (s *Store) ListAudit(ctx context.Context, limit int, before *time.Time) ([]domain.AuditEntry, error) {
+	return s.ListAuditBefore(ctx, limit, before, nil)
+}
+
+// ListAuditBefore is ListAudit with a keyset cursor: given the created_at
+// and id of the last entry of the previous page, it also returns the
+// remaining entries sharing that created_at (many entries written in one
+// transaction get the same timestamp). Without beforeID it behaves like
+// ListAudit.
+func (s *Store) ListAuditBefore(ctx context.Context, limit int, before *time.Time, beforeID *uuid.UUID) ([]domain.AuditEntry, error) {
 	rows, err := s.db.Query(ctx, `
 		SELECT id, actor, action, target_type, target_id, details, created_at FROM audit_log
-		WHERE $1::timestamptz IS NULL OR created_at < $1
-		ORDER BY created_at DESC, id LIMIT $2`, before, limitOr(limit, 100))
+		WHERE $1::timestamptz IS NULL OR created_at < $1 OR ($3::uuid IS NOT NULL AND created_at = $1 AND id < $3)
+		ORDER BY created_at DESC, id DESC LIMIT $2`, before, limitOr(limit, 100), beforeID)
 	if err != nil {
 		return nil, err
 	}

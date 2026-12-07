@@ -31,7 +31,7 @@ request still carries before the new cookie is set. Roles: A = admin, E = editor
 | GET | `/api/config/{key}/schema` | A | JSON Schema |
 | GET | `/api/config/export` | A | `{"documents": {key: data}}` |
 | POST | `/api/config/import` | A | same shape → `204` |
-| GET | `/api/audit?limit&before` | A | `AuditEntry[]` |
+| GET | `/api/audit?limit&before&beforeId` | A | `AuditEntry[]` |
 
 Example `PUT /api/config/llm` routing part: a task route needs a `strategy` but may omit `adapters` and then inherits
 the adapter list of `routing.default`; it also falls back to the adapters of `routing.default` when none of its own adapters is
