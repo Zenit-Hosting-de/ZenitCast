@@ -324,6 +324,35 @@ describe('SourcesPage', () => {
     expect(el.textContent).toContain('Wartung');
     expect(el.textContent).toContain('Abgelaufen');
     expect(fake.requests.some((r) => r.url.endsWith('/api/sources/s2/context'))).toBe(true);
+    expect(el.textContent).not.toContain('Hintergrundwissen nicht aktuell');
+  });
+
+  it('warns that an old snapshot stays in use after a failed poll', async () => {
+    const source = contextSource({
+      contextCount: 1,
+      contextUpdatedAt: '2026-12-01T09:00:00Z',
+      lastError: 'Der Kontext-Feed hat nicht rechtzeitig geantwortet.',
+    });
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([source]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+      'GET /api/sources/s2/items': () => jsonResponse([]),
+      'GET /api/sources/s2/context': () =>
+        jsonResponse({ entries: [], updatedAt: '2026-12-01T09:00:00Z' }),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('tbody')!.textContent).toContain('1 Hintergrund-Eintrag, Stand vom');
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Zenit Hosting')!
+      .click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Hintergrundwissen nicht aktuell');
+    expect(el.textContent).toContain('verwenden weiter den Stand vom');
   });
 
   it('does not load background knowledge for other types', async () => {
@@ -345,6 +374,52 @@ describe('SourcesPage', () => {
     await settle(fixture);
     expect(el.textContent).not.toContain('Hintergrundwissen');
     expect(fake.requests.some((r) => r.url.includes('/context'))).toBe(false);
+  });
+
+  it('requests ideas for an item on demand', async () => {
+    const source = { ...contextSource({ type: 'rss' }), contextCount: undefined };
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([source]),
+      'GET /api/sources/types': () => jsonResponse([]),
+      'GET /api/sources/s2/items': () =>
+        jsonResponse([
+          {
+            id: 'i1',
+            sourceId: 's2',
+            externalId: 'a1',
+            title: 'Neue Funktion',
+            createdAt: '2026-12-07T09:00:00Z',
+          },
+        ]),
+      'POST /api/sources/s2/items/i1/ideas': () => jsonResponse({ jobId: 'j1' }, 202),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Zenit Hosting')!
+      .click();
+    await settle(fixture);
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.includes('Ideen erzeugen'))!
+      .click();
+    await settle(fixture);
+    expect(
+      fake.requests.some(
+        (r) => r.method === 'POST' && r.url.endsWith('/api/sources/s2/items/i1/ideas'),
+      ),
+    ).toBe(true);
   });
 
   it('opens the source dialog when the campaigns fail to load', async () => {

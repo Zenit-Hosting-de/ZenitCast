@@ -214,10 +214,17 @@ Pro Quelle stellst du ein:
 
 Mit **Jetzt abrufen** holst du neue Einträge sofort.
 
+Hat ein Eintrag keine Ideen bekommen, etwa weil kein Adapter erreichbar war, der Job fehlgeschlagen ist, ZenitCast
+während des Abrufs beendet wurde oder „Ideen automatisch erzeugen“ aus ist, öffnest du die Quelle und klickst beim
+Eintrag auf **Ideen erzeugen** (Editor). ZenitCast holt das nie von selbst nach, damit keine ungeplanten LLM-Aufrufe
+entstehen. Ein erneuter Klick erzeugt weitere Ideen; doppelte verwirfst du unter **Ideen**.
+
 Bei einem **Kontext-Feed** kannst du zusätzlich einen **Zugangsschlüssel** hinterlegen. Er wird verschlüsselt
 gespeichert, nur über HTTPS als `Authorization: Bearer …` gesendet und nie wieder angezeigt; die Quelle zeigt nur, ob
-einer gesetzt ist. Außerdem siehst du, wie viele Einträge Hintergrundwissen gerade gültig sind und wann sie zuletzt
-aktualisiert wurden. Details: [CONTEXT_FEED.md](CONTEXT_FEED.md).
+einer gesetzt ist. Ein leeres Schlüsselfeld lässt den hinterlegten Schlüssel unverändert; entfernen geht nur mit
+**Schlüssel entfernen**. Außerdem siehst du, wie viele Einträge Hintergrundwissen gerade gültig sind und von wann der
+Stand ist. Schlägt ein Abruf fehl, nutzt ZenitCast den letzten Stand weiter und warnt in der Quelle, dass er nicht
+aktuell ist. Details: [CONTEXT_FEED.md](CONTEXT_FEED.md).
 
 | Kontext-Feed bearbeiten | Hintergrundwissen einer Quelle |
 |---|---|
@@ -506,7 +513,7 @@ doch angekommen, entsteht beim erneuten Versuch ein Duplikat. Prüf die Seite, b
 ### Keine neuen Ideen
 
 - Ist die Quelle aktiv und läuft der Abruf ohne Fehler? Die letzte Fehlermeldung steht an der Quelle.
-- Ist „Ideen automatisch erzeugen“ an?
+- Ist „Ideen automatisch erzeugen“ an? Für einzelne Einträge ohne Ideen nutzt du **Ideen erzeugen** in der Quelle.
 - Ist mindestens ein Adapter `UP`?
 
 ### Weitere Hilfe

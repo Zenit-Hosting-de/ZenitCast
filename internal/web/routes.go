@@ -93,6 +93,7 @@ func (s *Server) routes() {
 	s.handle("DELETE /api/sources/{id}", admin, s.deleteSource)
 	s.handle("POST /api/sources/{id}/poll", editor, s.pollSource)
 	s.handle("GET /api/sources/{id}/items", anyUser, s.sourceItems)
+	s.handle("POST /api/sources/{id}/items/{itemId}/ideas", editor, s.generateItemIdeas)
 	s.handle("GET /api/sources/{id}/context", anyUser, s.sourceContext)
 	s.handle("GET /api/ideas", anyUser, s.listIdeas)
 	s.handle("POST /api/ideas", editor, s.createIdea)

@@ -41,7 +41,8 @@ type sourceInput struct {
 	LastError         *json.RawMessage `json:"lastError"`    // ignored (read-only)
 	ID                *json.RawMessage `json:"id"`           // ignored (read-only)
 	// AccessKey is write-only: a non-empty string sets or replaces the
-	// key, "" or null removes it, an absent field keeps it.
+	// key, null removes it, an absent field or a blank string keeps it
+	// (like the empty field in the form; removing is always explicit).
 	AccessKey        optionalString   `json:"accessKey"`
 	AccessKeySet     *json.RawMessage `json:"accessKeySet"`     // ignored (read-only)
 	ContextCount     *json.RawMessage `json:"contextCount"`     // ignored (read-only)
@@ -60,7 +61,14 @@ func (o *optionalString) UnmarshalJSON(b []byte) error {
 		o.Value = ""
 		return nil
 	}
-	return json.Unmarshal(b, &o.Value)
+	if err := json.Unmarshal(b, &o.Value); err != nil {
+		return err
+	}
+	// A blank string counts as absent, so it never removes anything.
+	if strings.TrimSpace(o.Value) == "" {
+		o.Set, o.Value = false, ""
+	}
+	return nil
 }
 
 // maxAccessKeyLen bounds an access key (bytes).
@@ -538,6 +546,45 @@ func (s *Server) sourceItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, items)
+}
+
+// generateItemIdeas enqueues an ideas job for a stored source item. It
+// recovers items that have no ideas, e.g. after the process stopped between
+// storing and enqueueing, after a failed job (no adapter available), or for
+// sources without "autoGenerateIdeas". It is an explicit action: items are
+// never re-enqueued on start, so no LLM call happens unasked.
+func (s *Server) generateItemIdeas(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Pipeline == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	itemID, err := pathID(r, "itemId")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	item, err := s.st.GetSourceItem(r.Context(), itemID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if item.SourceID != id {
+		s.fail(w, r, errNotFound)
+		return
+	}
+	job, err := s.opts.Pipeline.GenerateIdeas(r.Context(), *item)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "source.item.ideas", "source_item", item.ID.String(),
+		map[string]any{"source": id.String(), "job": job.ID.String()})
+	writeJSON(w, http.StatusAccepted, map[string]string{"jobId": job.ID.String()})
 }
 
 // --- ideas --------------------------------------------------------------------

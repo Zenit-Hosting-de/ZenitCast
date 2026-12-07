@@ -392,7 +392,8 @@ function contextActive(e: { validUntil?: string }): boolean {
 
 /**
  * Checks the write-only accessKey of a source request like web.resolveAccessKey.
- * Returns the error message, or the key change: a string sets, '' removes, undefined keeps.
+ * Returns the error message, or the key change: a string sets, '' removes (null in the
+ * request), undefined keeps (absent or blank).
  */
 function resolveAccessKey(
   body: Record<string, unknown>,
@@ -403,6 +404,10 @@ function resolveAccessKey(
   let change: string | undefined;
   if ('accessKey' in body) {
     const key = String(body['accessKey'] ?? '').trim();
+    if (!key && body['accessKey'] !== null) {
+      // A blank string keeps the stored key; only null removes it.
+      return resolveAccessKey({}, type, url, stored);
+    }
     if (key) {
       if (!KEY_TYPES.has(type)) {
         return { error: 'Dieser Quellentyp unterstützt keinen Zugangsschlüssel.' };

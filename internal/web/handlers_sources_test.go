@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 )
 
 func TestSourceTypesWithSchemas(t *testing.T) {
@@ -137,6 +138,13 @@ func TestContextSourceAccessKeyWriteOnly(t *testing.T) {
 	if stored, _ := e.vault.SourceAccessKey(ctx, created.ID); c != 200 || stored != "neu-456" || strings.Contains(string(raw), "neu-456") {
 		t.Fatalf("replace key: %d %s", c, raw)
 	}
+	// A blank key keeps the stored one; only null removes it.
+	for _, blank := range []string{"", "   "} {
+		c, raw, _ = e.req("PATCH", "/api/sources/"+id, map[string]any{"accessKey": blank}, true)
+		if stored, _ := e.vault.SourceAccessKey(ctx, created.ID); c != 200 || stored != "neu-456" || !strings.Contains(string(raw), `"accessKeySet":true`) {
+			t.Fatalf("blank key %q: %d %s", blank, c, raw)
+		}
+	}
 	c, raw, _ = e.req("PATCH", "/api/sources/"+id, map[string]any{"accessKey": nil,
 		"config": map[string]any{"url": "http://ctx.example.org/feed"}}, true)
 	if stored, _ := e.vault.SourceAccessKey(ctx, created.ID); c != 200 || stored != "" || !strings.Contains(string(raw), `"accessKeySet":false`) {
@@ -162,5 +170,54 @@ func TestContextSourceAccessKeyWriteOnly(t *testing.T) {
 		if strings.Contains(string(a.Details), key) || strings.Contains(string(a.Details), "neu-456") {
 			t.Fatalf("key in audit: %s", a.Details)
 		}
+	}
+}
+
+// An item without ideas (process stopped before enqueueing, failed job,
+// no adapter) is recovered with an explicit action.
+func TestGenerateItemIdeas(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	rvTok, rvCSRF, _ := e.loginAs("rita", domain.RoleReviewer)
+	edTok, edCSRF, _ := e.loginAs("eddi", domain.RoleEditor)
+	enq := &countingJobs{st: e.st}
+	pipe, err := pipeline.New(pipeline.Options{Store: e.st, Jobs: enq, Config: e.srv.opts.Settings,
+		Review: e.srv.review, Registry: e.srv.opts.Registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.opts.Pipeline = pipe
+	src := &domain.Source{Type: "rss", Name: "Blog", Config: json.RawMessage(`{"url":"https://example.org/feed"}`),
+		Enabled: true, PollInterval: time.Hour}
+	other := &domain.Source{Type: "rss", Name: "Andere", Config: json.RawMessage(`{"url":"https://example.net/feed"}`),
+		Enabled: true, PollInterval: time.Hour}
+	for _, s := range []*domain.Source{src, other} {
+		if err := e.st.CreateSource(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	item := &domain.SourceItem{SourceID: src.ID, ExternalID: "a1", Title: "Neue Funktion", Fingerprint: uuid.NewString()}
+	if _, err := e.st.InsertSourceItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/sources/" + src.ID.String() + "/items/" + item.ID.String() + "/ideas"
+
+	if c, raw, _ := e.reqAs(rvTok, rvCSRF, "POST", path, nil, true); c != 403 || enq.jobs != 0 {
+		t.Fatalf("reviewer: %d %s", c, raw)
+	}
+	wrong := "/api/sources/" + other.ID.String() + "/items/" + item.ID.String() + "/ideas"
+	if c, raw, _ := e.reqAs(edTok, edCSRF, "POST", wrong, nil, true); c != 404 || enq.jobs != 0 {
+		t.Fatalf("item of another source: %d %s", c, raw)
+	}
+	c, raw, _ := e.reqAs(edTok, edCSRF, "POST", path, nil, true)
+	var out struct {
+		JobID string `json:"jobId"`
+	}
+	if c != 202 || json.Unmarshal(raw, &out) != nil || out.JobID == "" || enq.jobs != 1 {
+		t.Fatalf("generate: %d %s (jobs %d)", c, raw, enq.jobs)
+	}
+	job, err := e.st.GetLLMJob(ctx, uuid.MustParse(out.JobID))
+	if err != nil || job.Task != domain.TaskIdeas || !strings.Contains(string(job.Correlation), item.ID.String()) {
+		t.Fatalf("job = %+v, %v", job, err)
 	}
 }

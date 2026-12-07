@@ -75,6 +75,7 @@ configured and enabled.
 | GET/PATCH/DELETE | `/api/sources/{id}` | any / A / A | |
 | POST | `/api/sources/{id}/poll` | E | `{"newItems": n}` |
 | GET | `/api/sources/{id}/items?limit` | any | `SourceItem[]` |
+| POST | `/api/sources/{id}/items/{itemId}/ideas` | E | enqueues an ideas job for a stored item (recovery when the automatic job failed, never ran, or the source has `autoGenerateIdeas` off) → `202 {"jobId"}`; `404` when the item belongs to another source. Items are never re-enqueued automatically |
 | GET | `/api/sources/{id}/context` | any | stored background knowledge of a context feed: `{"entries": [{"id","title","text","url"?,"validUntil"?,"active"}], "updatedAt": time\|null}` |
 | GET | `/api/ideas?status&limit` | any | `Idea[]` |
 | POST | `/api/ideas` | E | manual idea `{"title","angle","notes","campaignId"?,"targetUrl"?,"platforms":[...]}` → `Idea` (status ACCEPTED) |
@@ -83,11 +84,13 @@ configured and enabled.
 
 Source responses (list, detail, create, update) never contain `cursor` or an access key. They add
 `"accessKeySet": bool` and, for sources of type `context`, `"contextCount": n` (background knowledge entries that are
-not expired) and `"contextUpdatedAt": time` (last stored snapshot; absent before the first successful poll).
+not expired) and `"contextUpdatedAt": time` (last successful poll that stored or confirmed the snapshot, also via `304 Not Modified`;
+absent before the first successful poll; after a failed poll the old snapshot stays in use and `lastError` is set).
 `POST`/`PATCH` accept the write-only field `"accessKey"` (type `context` only): a non-empty string sets or replaces
-the key, `""` or `null` removes it, an absent field keeps it. A key requires an `https://` URL; otherwise the request
+the key, `null` removes it, an absent field or a blank string (`""`, only spaces) keeps it, so removing is always
+explicit. A key requires an `https://` URL; otherwise the request
 fails with `422` and a detail on `accessKey`. A `PATCH` that moves the URL of a source with a stored key to another
-origin (scheme or host) must also send `accessKey` (the key again, or `""`/`null`); otherwise it fails with `422` and
+origin (scheme or host) must also send `accessKey` (the key again, or `null`); otherwise it fails with `422` and
 a detail on `accessKey`, so the key never goes to another server unnoticed. The read-only fields `accessKeySet`, `contextCount` and
 `contextUpdatedAt` are ignored in requests. Format of context feeds: [CONTEXT_FEED.md](CONTEXT_FEED.md).
 

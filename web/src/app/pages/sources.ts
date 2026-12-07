@@ -36,9 +36,9 @@ import {
   Z_MENU,
 } from 'zenit-ui';
 import { Api } from '../core/api';
-import { ApiError, errorMessage } from '../core/api-client';
+import { ApiClient, ApiError, errorMessage } from '../core/api-client';
 import { formatDateTime, formatNumber, platformName, splitList } from '../core/format';
-import { Campaign, Source, SourceInput, SourceType } from '../core/models';
+import { Campaign, Source, SourceInput, SourceItem, SourceType } from '../core/models';
 import {
   JsonSchema,
   SchemaField,
@@ -523,6 +523,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
     CdkMenuTrigger,
     LoadError,
     Loading,
+    ZAlert,
     ZBadge,
     ZButton,
     ZEmptyAction,
@@ -660,10 +661,16 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
           @if (s.contextCount !== undefined) {
             <div class="app-panel-inset">
               <h3 class="app-subheading">Hintergrundwissen</h3>
+              @if (s.lastError && s.contextUpdatedAt) {
+                <z-alert status="warning" title="Hintergrundwissen nicht aktuell" icon="warning">
+                  Der letzte Abruf ist fehlgeschlagen. Die Prompts verwenden weiter den Stand vom
+                  {{ date(s.contextUpdatedAt) }}. Prüfe den Feed oder deaktiviere die Quelle.
+                </z-alert>
+              }
               <dl class="app-facts">
                 <dt>Anzahl Hintergrund-Einträge</dt>
                 <dd>{{ count(s.contextCount) }}</dd>
-                <dt>Zuletzt aktualisiert</dt>
+                <dt>Stand vom</dt>
                 <dd class="z-mono">
                   {{ s.contextUpdatedAt ? date(s.contextUpdatedAt) : 'Noch nicht abgerufen' }}
                 </dd>
@@ -730,6 +737,9 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                   <tr>
                     <th>Titel</th>
                     <th>Veröffentlicht</th>
+                    @if (session.hasRole('EDITOR')) {
+                      <th><span class="z-visually-hidden">Aktionen</span></th>
+                    }
                   </tr>
                 </thead>
                 <tbody>
@@ -743,6 +753,19 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                         }
                       </td>
                       <td class="z-mono">{{ date(item.publishedAt ?? item.createdAt) }}</td>
+                      @if (session.hasRole('EDITOR')) {
+                        <td>
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            [loading]="generating() === item.id"
+                            (click)="generateIdeas(s, item)"
+                          >
+                            Ideen erzeugen<span class="z-visually-hidden"> {{ item.title }}</span>
+                          </button>
+                        </td>
+                      }
                     </tr>
                   }
                 </tbody>
@@ -756,11 +779,14 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
 })
 export class SourcesPage {
   private readonly api = inject(Api);
+  private readonly http = inject(ApiClient);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
   protected readonly session = inject(Session);
 
   protected readonly polling = signal<string | null>(null);
+  /** The item whose ideas are being requested. */
+  protected readonly generating = signal<string | null>(null);
 
   protected readonly sources = resource({
     loader: ({ abortSignal }) => this.api.sources(abortSignal),
@@ -806,7 +832,11 @@ export class SourcesPage {
   protected contextSummary(s: Source): string {
     const n = s.contextCount ?? 0;
     const entries = `${formatNumber(n)} Hintergrund-${n === 1 ? 'Eintrag' : 'Einträge'}`;
-    return s.contextUpdatedAt ? entries : `${entries}, noch nicht abgerufen`;
+    if (!s.contextUpdatedAt) {
+      return `${entries}, noch nicht abgerufen`;
+    }
+    // After a failed poll the old snapshot stays in use; show its age.
+    return s.lastError ? `${entries}, Stand vom ${formatDateTime(s.contextUpdatedAt)}` : entries;
   }
 
   protected platforms(list: string[]): string {
@@ -847,6 +877,24 @@ export class SourcesPage {
       this.toast.error(`Abruf fehlgeschlagen: ${errorMessage(e)}`);
     } finally {
       this.polling.set(null);
+    }
+  }
+
+  /**
+   * Requests ideas for one item, e.g. when the automatic job failed or never ran. The job runs
+   * in the background; the result shows up under Ideen.
+   */
+  protected async generateIdeas(source: Source, item: SourceItem): Promise<void> {
+    this.generating.set(item.id);
+    try {
+      await this.http.post<{ jobId: string }>(
+        `/sources/${encodeURIComponent(source.id)}/items/${encodeURIComponent(item.id)}/ideas`,
+      );
+      this.toast.success(`Ideen für ${item.title} werden erzeugt`);
+    } catch (e) {
+      this.toast.error(`Ideen nicht angefordert: ${errorMessage(e)}`);
+    } finally {
+      this.generating.set(null);
     }
   }
 
