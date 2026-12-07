@@ -139,29 +139,30 @@ via `-ldflags "-X main.version=... -X main.commit=..."`) and copies it into a De
    `deploy/k8s/31-deployment-worker.json`, the `ZENITCAST_VERSION` default in `deploy/compose/compose.json`,
    `deploy/compose/example.env` and `appVersion` in `deploy/helm/zenitcast/Chart.yaml`.
    `.github/scripts/check-deploy-version.sh vX.Y.Z` must pass.
-3. Merge to `main` and wait until CI is green for that commit.
+3. Merge to `main` and wait until the pipeline is green for that commit.
 4. Tag that commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
-`release.yml` then runs:
+The pipeline (`.github/workflows/pipeline.yml`) then runs all checks again for the tag and:
 
-- **gate:** the tag is `vMAJOR.MINOR.PATCH[-PRERELEASE]`; the tagged commit is on `main` (or on a `release/*`
-  branch, for backports); the CI workflow succeeded (push event) for exactly that commit, waiting up to 40 minutes
-  for a running CI; for stable tags the deployment files pin this version. It also decides the moving tags: `latest`
-  (image) and "Latest release" (GitHub) only for the highest stable version, `X.Y` only for the highest patch of
-  its minor version. A backport such as `v1.2.5` after `v1.3.0` therefore gets `v1.2.5` and `1.2`, never `latest`.
-  Prereleases get only `vX.Y.Z-...`.
+- **plan (release gate):** the tag is `vMAJOR.MINOR.PATCH[-PRERELEASE]`; the tagged commit is on `main` (or on a
+  `release/*` branch, for backports); for stable tags the deployment files pin this version. It also decides the
+  moving tags: `latest` (image) and "Latest release" (GitHub) only for the highest stable version, `X.Y` only for
+  the highest patch of its minor version. A backport such as `v1.2.5` after `v1.3.0` therefore gets `v1.2.5` and
+  `1.2`, never `latest`. Prereleases get only `vX.Y.Z-...`.
+- **checks:** Go, Frontend, E2E, Lint and CodeQL; nothing is published unless all of them pass for exactly the
+  tagged commit, and the Helm install test on kind must pass before the chart and the release.
 - **image:** multi-arch image pushed by digest, signed with cosign (keyless), one SBOM per platform attested, then
   tagged.
 - **binaries:** `zenitcast-linux-<arch>` with one SBOM each and `THIRD_PARTY_NOTICES.csv`.
-- **chart:** the Helm chart packaged with chart version `X.Y.Z` and `appVersion` `vX.Y.Z`, pushed as OCI artifact to
-  `oci://ghcr.io/zenit-hosting-de/charts/zenitcast` and signed with cosign.
-- **release:** GitHub release with the changelog section as notes and verify commands. Assets: binaries,
+- **chart:** the Helm chart packaged with chart version `X.Y.Z`, `appVersion` `vX.Y.Z` and the image pinned by
+  digest, pushed as OCI artifact to `oci://ghcr.io/zenit-hosting-de/charts/zenitcast` and signed with cosign.
+- **release:** GitHub release with the changelog section as notes, install and verify commands. Assets: binaries,
   `zenitcast-linux-<arch>.spdx.json` (binary SBOM), `zenitcast-image-linux-<arch>.spdx.json` (image SBOM), the chart
   `.tgz`, `THIRD_PARTY_NOTICES.csv`, and `SHA256SUMS` over all of them with its keyless signature
   `SHA256SUMS.sigstore.json`.
 
-Backports: branch `release/X.Y` from the last `vX.Y.*` tag, protect it like `main` (CI runs on pushes to
-`release/**`), merge the fix there, raise the pinned version on that branch and tag as above.
+Backports: branch `release/X.Y` from the last `vX.Y.*` tag, protect it like `main` (the pipeline runs on
+pushes to `release/**`), merge the fix there, raise the pinned version on that branch and tag as above.
 
 The Dockerfile pins its base images by tag and digest; Dependabot (docker ecosystem) proposes new digests weekly.
-The release workflow cannot be run here; it is checked with `actionlint` (CI job "Workflow lint").
+The release part of the pipeline cannot be run locally; it is checked with `actionlint` (pipeline job "Lint").
