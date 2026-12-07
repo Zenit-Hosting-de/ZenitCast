@@ -54,6 +54,13 @@ import { Loading } from '../shared/loading';
         </z-select>
       </z-field>
     </div>
+    @if (platforms.error()) {
+      <app-load-error
+        title="Die Plattformen sind nicht geladen"
+        [error]="platforms.error()"
+        (retry)="platforms.reload()"
+      />
+    }
     @if (drafts.error()) {
       <app-load-error [error]="drafts.error()" (retry)="drafts.reload()" />
     } @else if (drafts.isLoading() && !drafts.hasValue()) {
