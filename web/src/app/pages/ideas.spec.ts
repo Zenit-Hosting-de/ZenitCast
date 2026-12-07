@@ -243,3 +243,192 @@ describe('IdeasPage', () => {
     );
   });
 });
+
+describe('AcceptIdeaDialog actions', () => {
+  const platforms = [
+    { id: 'discord', displayName: 'Discord', capabilities: {}, auth: 'webhook' },
+    { id: 'x', displayName: 'X', capabilities: {}, auth: 'oauth' },
+  ];
+
+  function render(responder: Parameters<typeof fakeFetch>[0][string]) {
+    const fake = fakeFetch({ 'POST /api/ideas/i1/accept': responder });
+    const ref = { close: vi.fn() };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { idea: { id: 'i1', title: 'Idee' }, platforms } },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(AcceptIdeaDialog);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const accept = async () => {
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.includes('Entwürfe erzeugen'))!
+        .click();
+      await vi.waitFor(() => expect(fake.requests.length).toBe(1));
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+    return { fixture, el, ref, fake, accept };
+  }
+
+  it('sends the chosen platforms and variants and closes with the result', async () => {
+    const result = { postId: 'p1', jobIds: ['j1'] };
+    const { fixture, el, ref, fake, accept } = render(() => jsonResponse(result));
+    const x = [...el.querySelectorAll('z-checkbox')]
+      .find((c) => c.textContent?.trim() === 'X')
+      ?.querySelector('input') as HTMLInputElement | undefined;
+    expect(x).toBeTruthy();
+    x!.click();
+    (el.querySelector('z-toggle button, z-toggle [role="switch"]') as HTMLElement).click();
+    fixture.detectChanges();
+    await accept();
+    expect(JSON.parse(String(fake.requests[0].body))).toEqual({
+      platforms: ['x'],
+      variants: true,
+    });
+    expect(ref.close).toHaveBeenCalledWith(result);
+  });
+
+  it('shows the server error in the dialog and stays open', async () => {
+    const { el, ref, accept } = render(() =>
+      jsonResponse({ error: { code: 'conflict', message: 'Idee ist schon angenommen.' } }, 409),
+    );
+    await accept();
+    expect(ref.close).not.toHaveBeenCalled();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Idee ist schon angenommen.');
+    const btn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Entwürfe erzeugen'),
+    )!;
+    expect(btn.disabled).toBe(false);
+  });
+});
+
+describe('IdeasPage actions', () => {
+  const user: User = {
+    id: 'u1',
+    username: 'ed',
+    displayName: 'Ed',
+    role: 'EDITOR',
+    active: true,
+    createdAt: '2026-12-07T09:00:00Z',
+  };
+  const idea = {
+    id: 'i1',
+    title: 'Meine Idee',
+    origin: 'MANUAL',
+    status: 'NEW',
+    createdAt: '2026-12-07T09:00:00Z',
+  };
+  const platforms = [{ id: 'x', displayName: 'X', capabilities: {}, auth: 'oauth' }];
+
+  async function render(
+    role: User['role'],
+    routes: Parameters<typeof fakeFetch>[0] = {},
+    dialogResult?: unknown,
+  ) {
+    const fake = fakeFetch({
+      'GET /api/ideas': () => jsonResponse([idea]),
+      'GET /api/campaigns': () => jsonResponse([]),
+      'GET /api/platforms': () => jsonResponse(platforms),
+      ...routes,
+    });
+    const toast = { show: vi.fn(), success: vi.fn(), error: vi.fn() };
+    const zDialog = { open: vi.fn(() => ({ closed: of(dialogResult) })) };
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZToast, useValue: toast },
+        { provide: ZDialog, useValue: zDialog },
+      ],
+    });
+    TestBed.inject(Session).user.set({ ...user, role });
+    const fixture = TestBed.createComponent(IdeasPage);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    const button = (label: string) =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(label));
+    const click = async (label: string) => {
+      button(label)!.click();
+      await settle();
+    };
+    const loads = () =>
+      fake.requests.filter((r) => r.method === 'GET' && r.url.startsWith('/api/ideas?')).length;
+    return { el, button, click, loads, toast, zDialog, requests: fake.requests };
+  }
+
+  it('offers no actions to reviewers', async () => {
+    const { button } = await render('REVIEWER');
+    expect(button('Annehmen')).toBeUndefined();
+    expect(button('Verwerfen')).toBeUndefined();
+    expect(button('Eigene Idee')).toBeUndefined();
+  });
+
+  it('offers accept, discard and own ideas to editors', async () => {
+    const { button } = await render('EDITOR');
+    expect(button('Annehmen')).toBeTruthy();
+    expect(button('Verwerfen')).toBeTruthy();
+    expect(button('Eigene Idee')).toBeTruthy();
+  });
+
+  it('opens the accept dialog with the idea and the platforms', async () => {
+    const { click, zDialog } = await render('EDITOR');
+    await click('Annehmen');
+    expect(zDialog.open).toHaveBeenCalledWith(AcceptIdeaDialog, {
+      data: { idea: expect.objectContaining({ id: 'i1' }), platforms },
+    });
+  });
+
+  it('neither announces nor reloads when the accept dialog is cancelled', async () => {
+    const { click, loads, toast } = await render('EDITOR');
+    const before = loads();
+    await click('Annehmen');
+    expect(toast.show).not.toHaveBeenCalled();
+    expect(loads()).toBe(before);
+  });
+
+  it('announces one platform in the singular and reloads', async () => {
+    const { click, loads, toast } = await render('EDITOR', {}, { postId: 'p1', jobIds: ['j1'] });
+    const before = loads();
+    await click('Annehmen');
+    expect(toast.show).toHaveBeenCalledWith(
+      'Entwürfe für 1 Plattform werden erzeugt',
+      expect.objectContaining({ status: 'success', actionLabel: 'Zur Freigabe' }),
+    );
+    expect(loads()).toBe(before + 1);
+  });
+
+  it('discards an idea and reloads the list', async () => {
+    const { click, loads, toast, requests } = await render('EDITOR', {
+      'POST /api/ideas/i1/discard': () => jsonResponse({ ...idea, status: 'DISCARDED' }),
+    });
+    const before = loads();
+    await click('Verwerfen');
+    const sent = requests.filter((r) => r.method === 'POST' && r.url === '/api/ideas/i1/discard');
+    expect(sent.length).toBe(1);
+    expect(sent[0].body).toBeUndefined();
+    expect(toast.success).toHaveBeenCalledWith('Idee Meine Idee verworfen');
+    expect(loads()).toBe(before + 1);
+  });
+
+  it('shows the server error when discarding fails', async () => {
+    const { click, loads, toast } = await render('EDITOR', {
+      'POST /api/ideas/i1/discard': () =>
+        jsonResponse({ error: { code: 'conflict', message: 'Idee ist schon angenommen.' } }, 409),
+    });
+    const before = loads();
+    await click('Verwerfen');
+    expect(toast.error).toHaveBeenCalledWith('Idee ist schon angenommen.');
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(loads()).toBe(before);
+  });
+});
