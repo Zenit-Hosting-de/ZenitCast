@@ -33,10 +33,12 @@ secrets).
 | `ZENITCAST_REDIS_PREFIX` | all | no | `zc:` | key prefix, to share an existing Redis instance |
 | `ZENITCAST_DATABASE_URL` | app | yes | | PostgreSQL URL, e.g. `postgres://zenitcast:pw@db:5432/zenitcast?sslmode=require` |
 | `ZENITCAST_ENCRYPTION_KEY` | app | yes | | 32 random bytes, base64; encrypts tokens and secrets in the database |
-| `ZENITCAST_ENCRYPTION_KEY_OLD` | app | no | | previous key during a rotation |
+| `ZENITCAST_ENCRYPTION_KEY_OLD` | app | no | | previous key during a rotation (see below) |
 | `ZENITCAST_SETUP_KEY` | app | no | generated | key for the first admin account; if unset, one is generated and logged once |
 | `ZENITCAST_PUBLIC_URL` | app | yes | | public base URL, e.g. `https://zenitcast.example.com` |
 | `ZENITCAST_LISTEN_ADDR` | all | no | `:8080` | HTTP listen address (the worker serves only health and metrics) |
+| `ZENITCAST_METRICS_ADDR` | all | no | | separate listen address for `/metrics`, e.g. `:9090`; when set, `/metrics` is no longer served on `ZENITCAST_LISTEN_ADDR` |
+| `ZENITCAST_TRUSTED_PROXIES` | app | no | | comma-separated IP addresses or CIDRs of reverse proxies, e.g. `10.0.0.0/8,fd00::/8`; their `X-Forwarded-For` header determines the client IP (login rate limits, audit log, request log). Empty: no proxy is trusted |
 | `ZENITCAST_DATA_DIR` | worker | no | `/data` | volume for `tools/` (installed CLIs), `cli-home/` (login data) and `presets/` (extra presets) |
 | `ZENITCAST_GITHUB_TOKEN` | app | no | | GitHub token for the changelog source (GitHub releases API); raises the rate limit, read-only access is enough |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | worker | no | `false` | allow CLI commands that are not defined by a preset |
@@ -57,10 +59,36 @@ head -c 32 /dev/urandom | base64
 Store the key in a secret manager. **Without it, encrypted values (platform tokens, webhook URLs, OAuth secrets, CLI
 tokens) cannot be decrypted**; back it up separately from the database.
 
-**Rotation:** set the new key as `ZENITCAST_ENCRYPTION_KEY` and the previous one as `ZENITCAST_ENCRYPTION_KEY_OLD`,
-restart the app and keep `ZENITCAST_ENCRYPTION_KEY_OLD` until all stored values have been re-encrypted with the new
-key; then remove it and restart again. Values are tagged with a key version, so old and new values can coexist
-during the rotation.
+**Rotation:**
+
+1. Set the new key as `ZENITCAST_ENCRYPTION_KEY` and the previous one as `ZENITCAST_ENCRYPTION_KEY_OLD` on every app
+   instance and restart them.
+2. At every start with `ZENITCAST_ENCRYPTION_KEY_OLD` set, the app re-encrypts all stored values (platform
+   credentials, OAuth client secrets, CLI tokens, Mastodon apps) that are not yet on the new key and logs
+   `encryption key rotation done` with the counts (`secrets`, `accounts`, `failed`). Values are tagged with a key
+   version, so old and new values can coexist meanwhile. Instances that still run with only the old key cannot read
+   values that were already rotated, so restart all app instances in one go (a rolling update is fine; expect
+   decryption errors on old pods until they are replaced).
+3. Check the result, or finish it by hand, with `zenitcast admin rotate-keys` (needs `ZENITCAST_DATABASE_URL`,
+   `ZENITCAST_ENCRYPTION_KEY` and `ZENITCAST_ENCRYPTION_KEY_OLD`). It prints the counts and exits with 0 only when
+   every value is on the new key; a second run reports `0` re-encrypted values.
+4. Remove `ZENITCAST_ENCRYPTION_KEY_OLD` and restart the app. Keep a backup of the old key until a database backup
+   taken after the rotation exists.
+
+```sh
+docker compose -f compose.json exec app zenitcast admin rotate-keys                    # Compose
+kubectl -n zenitcast exec deploy/app -- zenitcast admin rotate-keys                     # Kubernetes
+```
+
+## Reverse proxy and client IP
+
+ZenitCast uses the client IP for the login and setup rate limits, the audit log and the request log. By default it
+uses the address of the direct peer. Behind a reverse proxy or ingress controller, set `ZENITCAST_TRUSTED_PROXIES`
+to the addresses the proxy connects from (for example the pod network of the ingress controller, or the Docker
+network of the proxy container); otherwise all clients share the proxy's address and its rate limit.
+`X-Forwarded-For` is only read when the direct peer is in that list, and the right-most address that is not a
+trusted proxy wins, so clients cannot spoof their IP by sending the header themselves. Never list ranges that
+clients can connect from directly.
 
 ## Docker Compose
 
@@ -93,11 +121,13 @@ Manifests in [`deploy/k8s/`](../deploy/k8s) (JSON, applied with `kubectl apply -
 | `31-deployment-worker.json` | Deployment `worker` (`replicas: 1`, `strategy: Recreate`) |
 | `40-service.json` | Service `app` (port 80 → 8080) |
 | `50-ingress.json` | Ingress with placeholder host `zenitcast.example.com` |
-| `60-62-networkpolicy-*.json` | default deny; app: DNS, PostgreSQL, Redis, HTTPS; worker: DNS, Redis, HTTPS only |
+| `60-62-networkpolicy-*.json` | default deny; app: DNS, PostgreSQL, Redis, HTTPS; worker: DNS, Redis, HTTPS only; metrics port 9090 only from inside the cluster |
 | `templates/secret.json` | Secret template **without values** (not applied by `kubectl apply -f deploy/k8s/`) |
 
 Both pods run as uid 10001 with `runAsNonRoot`, `readOnlyRootFilesystem`, no capabilities, `RuntimeDefault` seccomp
-and an `emptyDir` at `/tmp`. Probes: startup and liveness on `/healthz`, readiness on `/readyz`.
+and an `emptyDir` at `/tmp`. Probes: startup and liveness on `/healthz`, readiness on `/readyz`. Both serve
+`/metrics` on the separate container port `metrics` (9090, `ZENITCAST_METRICS_ADDR`), which the NetworkPolicies
+open only to in-cluster sources and which neither the Service nor the Ingress exposes.
 
 Steps:
 
@@ -113,6 +143,7 @@ kubectl -n zenitcast create secret generic zenitcast \
 # optional: --from-literal=github-token='github_pat_...'   (changelog source)
 
 # Adjust before applying: image tag, ZENITCAST_PUBLIC_URL, Ingress host/TLS/class,
+# ZENITCAST_TRUSTED_PROXIES (pod CIDR of your ingress controller, e.g. 10.244.0.0/16),
 # NetworkPolicy destinations of your PostgreSQL and Redis.
 kubectl apply -f deploy/k8s/
 kubectl -n zenitcast rollout status deploy/app deploy/worker
@@ -176,10 +207,31 @@ notes).
 |---|---|
 | `GET /healthz` | liveness: the process is running (independent of CLIs and limits) |
 | `GET /readyz` | readiness: app checks PostgreSQL and Redis, worker checks Redis |
-| `GET /metrics` | Prometheus metrics, e.g. `zenitcast_llm_calls_total`, `zenitcast_llm_duration_seconds` |
+| `GET /metrics` | Prometheus metrics, e.g. `zenitcast_llm_calls_total`, `zenitcast_llm_duration_seconds` (on `ZENITCAST_METRICS_ADDR` when set) |
 | `GET /api/health/llm` | per-adapter state (`UP`, `PAUSED`, `NOT_LOGGED_IN`, ...) |
 
 The image's `HEALTHCHECK` runs `zenitcast healthcheck`, which queries the local `/healthz`.
+
+**Separate metrics port.** Set `ZENITCAST_METRICS_ADDR=:9090` (app and worker) to serve `/metrics` only on that
+port. The main listener then answers `/metrics` with 404, so a reverse proxy or ingress in front of port 8080 can
+no longer expose it by accident. Publish the metrics port only to the internal network and let Prometheus scrape it
+there. The Kubernetes manifests already set it and name the container port `metrics`; example for the Prometheus
+Operator:
+
+```json
+{
+  "apiVersion": "monitoring.coreos.com/v1",
+  "kind": "PodMonitor",
+  "metadata": { "name": "zenitcast", "namespace": "zenitcast" },
+  "spec": {
+    "selector": { "matchLabels": { "app.kubernetes.io/name": "zenitcast" } },
+    "podMetricsEndpoints": [ { "port": "metrics", "path": "/metrics" } ]
+  }
+}
+```
+
+Without the operator, annotate the pod templates with `prometheus.io/scrape: "true"` and `prometheus.io/port: "9090"`.
+The NetworkPolicies allow port 9090 from every namespace; narrow that rule to your Prometheus namespace.
 
 ## Backup and restore
 

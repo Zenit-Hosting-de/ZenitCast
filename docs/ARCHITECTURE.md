@@ -136,10 +136,12 @@ die den Wert aus einer Datei liest (Docker-/Kubernetes-Secrets).
 | `ZENITCAST_REDIS_PREFIX` | alle | nein (`zc:`) | Key-Präfix, um eine vorhandene Redis-Instanz zu teilen |
 | `ZENITCAST_DATABASE_URL` | app | ja | PostgreSQL-URL (eigene Datenbank oder eigenes Schema) |
 | `ZENITCAST_ENCRYPTION_KEY` | app | ja | 32 Byte, Base64. Verschlüsselt Tokens und Secrets in der DB |
-| `ZENITCAST_ENCRYPTION_KEY_OLD` | app | nein | alter Schlüssel während einer Rotation |
+| `ZENITCAST_ENCRYPTION_KEY_OLD` | app | nein | alter Schlüssel während einer Rotation; die App verschlüsselt beim Start alle Werte mit dem neuen Schlüssel um (auch `zenitcast admin rotate-keys`) |
 | `ZENITCAST_SETUP_KEY` | app | nein | Einrichtungsschlüssel (siehe 11.1); fehlt er, wird einer erzeugt und einmalig ins Log geschrieben |
 | `ZENITCAST_PUBLIC_URL` | app | ja | öffentliche Adresse, für OAuth-Callbacks und Links |
 | `ZENITCAST_LISTEN_ADDR` | alle | nein (`:8080`) | HTTP-Port (beim Worker nur Health/Metriken) |
+| `ZENITCAST_METRICS_ADDR` | alle | nein (leer) | eigene Adresse für `/metrics` (z. B. `:9090`); gesetzt, liefert `ZENITCAST_LISTEN_ADDR` kein `/metrics` mehr |
+| `ZENITCAST_TRUSTED_PROXIES` | app | nein (leer) | kommagetrennte IPs/CIDRs von Reverse-Proxys, deren `X-Forwarded-For` für die Client-IP (Rate-Limits, Audit, Logs) gilt; leer = keinem Proxy vertrauen |
 | `ZENITCAST_DATA_DIR` | worker | nein (`/data`) | Volume für `tools/` (installierte CLIs) und `cli-home/` (Login-Daten) |
 | `ZENITCAST_GITHUB_TOKEN` | app | nein | GitHub-Token für die Changelog-Quelle (GitHub-Releases-API, höheres Rate-Limit); nur Lesezugriff nötig |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | worker | nein (`false`) | eigene CLI-Befehle außerhalb der Presets erlauben (siehe 5.5) |
@@ -563,8 +565,8 @@ im Repo; die eigene Installation braucht nur Image-Tag, Ingress-Host und das Sec
 - `/readyz` (Readiness): app prüft DB und Redis, worker prüft Redis.
 - `/api/health/llm` je Adapter: `NOT_INSTALLED | NOT_LOGGED_IN | UP | PAUSED (bis …) | UNREACHABLE | DISABLED`.
   *Installiert* = Versionsbefehl läuft; *eingeloggt* = Mini-Prompt alle 60 Minuten (schont das Kontingent) bzw. sofort
-  nach Login/Installation. Gesamtstatus `DEGRADED`, wenn ein Adapter nicht `UP` ist, `DOWN`, wenn keiner nutzbar ist.
-- Prometheus-Metriken unter `/metrics`.
+  nach Login/Installation und nach dem Speichern des `llm`-Dokuments für neu angelegte oder aktivierte Adapter. Gesamtstatus `DEGRADED`, wenn ein Adapter nicht `UP` ist, `DOWN`, wenn keiner nutzbar ist.
+- Prometheus-Metriken unter `/metrics` (auf `ZENITCAST_METRICS_ADDR`, falls gesetzt, sonst auf dem HTTP-Port).
 
 ### 13.5 CI/CD nur mit GitHub
 

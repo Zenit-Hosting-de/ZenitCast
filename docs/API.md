@@ -2,8 +2,10 @@
 
 Base path `/api`. JSON in and out, field names camelCase as in `internal/domain`. Times are RFC 3339 UTC.
 Errors: `{"error": {"code": "not_found", "message": "…"}}` with a matching HTTP status.
-Auth: session cookie `zc_session` (HttpOnly, SameSite=Lax); every non-GET request sends header `X-CSRF-Token`
-with the value from `GET /api/auth/me`. Roles: A = admin, E = editor, R = reviewer; "any" = any logged-in user.
+Auth: session cookie `__Host-zc_session` when `ZENITCAST_PUBLIC_URL` is `https://` (HttpOnly, Secure, SameSite=Lax,
+`Path=/`), `zc_session` over plain `http://` (HttpOnly, SameSite=Lax); every non-GET request sends header
+`X-CSRF-Token` with the value from `GET /api/auth/me`. A successful login ends the session of the cookie the
+request still carries before the new cookie is set. Roles: A = admin, E = editor, R = reviewer; "any" = any logged-in user.
 
 ## Setup and auth
 
@@ -126,3 +128,8 @@ Platforms with `"auth": "app-password"` are connected with `POST /api/accounts`:
 ## Health (no `/api` prefix)
 
 `GET /healthz` (liveness), `GET /readyz` (readiness), `GET /metrics` (Prometheus), `GET /api/health/llm` (per adapter).
+With `ZENITCAST_METRICS_ADDR` set, `/metrics` is only served on that separate listener and answers 404 on the main one.
+
+Saving, restoring or importing the `llm` configuration starts an immediate health probe (with the stored token) for
+every adapter that was added or enabled by the change, so its state is current without waiting for the worker's
+next scheduled probe.
