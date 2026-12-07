@@ -43,6 +43,9 @@ Alle Admin-Zugänge verloren? Setz im App-Container ein neues Passwort:
 zenitcast admin reset --user <name>
 ```
 
+Mit `--password-stdin` liest der Befehl das neue Passwort von der Standardeingabe, etwa in Skripten. Alle
+Sitzungen dieses Benutzers werden dabei beendet.
+
 ## 2. Benutzer und Rollen
 
 Unter **Einstellungen** legt ein Admin weitere Benutzer an, ändert Rollen, setzt Passwörter zurück oder deaktiviert

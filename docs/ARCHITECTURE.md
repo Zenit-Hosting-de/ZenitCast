@@ -522,7 +522,8 @@ Callback: `${ZENITCAST_PUBLIC_URL}/api/oauth/{platform}/callback`. Tokens werden
    (Ideen, Entwürfe), **Reviewer** (Freigabe). Sessions per HttpOnly-/SameSite-Cookie mit CSRF-Schutz.
    OIDC kann später ergänzt werden.
 
-Wer alle Admin-Zugänge verliert, setzt per `zenitcast admin reset --user <name>` im Container ein neues Passwort.
+Wer alle Admin-Zugänge verliert, setzt per `zenitcast admin reset --user <name> [--password-stdin]` im Container ein neues
+Passwort; alle Sitzungen dieses Benutzers werden beendet.
 
 ### 11.2 Weiteres
 
