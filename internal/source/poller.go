@@ -189,6 +189,17 @@ func (p *Poller) poll(ctx context.Context, src domain.Source) (int, error) {
 			newItems, cursor = nil, nil
 		}
 	}
+	if fetchErr == nil && res.ContextUnchanged {
+		// Confirm the stored snapshot so its age shows the last successful
+		// poll, not the last change.
+		if c, err := p.st.GetSourceContext(ctx, src.ID); err == nil {
+			if err := p.st.ReplaceSourceContext(ctx, src.ID, c.Entries, now); err != nil {
+				fetchErr = err
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			fetchErr = err
+		}
+	}
 
 	n := 0
 	var created []domain.SourceItem

@@ -132,6 +132,8 @@ func (o HTTPOptions) get(ctx context.Context, r httpRequest) (*httpResponse, err
 type seenCursor struct {
 	ETag         string `json:"etag,omitempty"`
 	LastModified string `json:"lastModified,omitempty"`
+	// URL is the address the validators belong to (context feeds only).
+	URL string `json:"url,omitempty"`
 	// Seen are the external ids of the last polls, newest first.
 	Seen []string `json:"seen,omitempty"`
 	// Initialized is set after the first successful fetch.

@@ -34,9 +34,9 @@ Unter **Quellen** legt ein Admin eine Quelle vom Typ **Kontext-Feed (JSON)** (`c
 | Einstellung | Pflicht | Standard | Bedeutung |
 |---|---|---|---|
 | `url` | ja | – | Adresse des Dokuments, `http://` oder `https://` (mit Zugangsschlüssel nur `https://`) |
-| `initialItems` | nein | `3` | Wie viele der neuesten `items` beim ersten Abruf zu Ideen werden; ältere gelten als bekannt (0–100) |
+| `initialItems` | nein | `3` | Wie viele der neuesten `items` beim ersten Abruf zu Ideen werden; ältere gelten als bekannt (0–100). Der kleine Standard verhindert, dass ein neu angebundener Feed mit langer Historie auf einen Schlag viele Ideen erzeugt |
 | `maxItems` | nein | `20` | Höchstens so viele neue `items` pro Abruf; weitere folgen beim nächsten Abruf (1–200) |
-| `timeoutSeconds` | nein | `30` | Zeitlimit eines Abrufs in Sekunden (1–30) |
+| `timeoutSeconds` | nein | `30` | Zeitlimit eines Abrufs in Sekunden (1–30). Mehr als 30 s sind nicht einstellbar, damit ein hängender Endpunkt die anderen Quellen nicht aufhält |
 | Zugangsschlüssel | nein | – | Wird als `Authorization: Bearer <Schlüssel>` gesendet, siehe [Abschnitt 5](#5-zugangsschlüssel) |
 
 Abrufintervall, „Ideen automatisch erzeugen“, Auto-Freigabe (Standard **aus**), Standard-Kampagne und Zielplattformen
@@ -89,7 +89,10 @@ Regeln:
 - Reihenfolge: Einträge mit `publishedAt` gelten nach Datum, neueste zuerst; Einträge ohne Datum zählen als älter.
 - **`context` ist immer der vollständige aktuelle Stand.** Jeder erfolgreiche Abruf ersetzt das gespeicherte
   Hintergrundwissen der Quelle komplett. Ein Dokument ohne `context` (oder mit leerer Liste) löscht es. Ein
-  fehlgeschlagener Abruf lässt den letzten Stand unverändert.
+  fehlgeschlagener Abruf lässt den letzten Stand unverändert; er wird weiter verwendet, damit ein kurzer Ausfall
+  deines Endpunkts keine Fakten aus den Prompts nimmt. Die Quellenliste zeigt dann „Stand vom …“, und die
+  Detailansicht warnt, dass das Hintergrundwissen nicht aktuell ist. Soll ein veralteter Stand nicht mehr genutzt
+  werden, deaktiviere die Quelle.
 - Texte sind reiner Text; HTML wird nicht interpretiert.
 
 ## 3. Beispiel-Dokument
@@ -145,8 +148,12 @@ curl -sS \
 ```
 
 - `Authorization` wird **nur** gesendet, wenn an der Quelle ein Zugangsschlüssel hinterlegt ist, und nur über HTTPS.
-- Es gibt keine bedingten Anfragen (`If-None-Match`, `If-Modified-Since`): Das Dokument wird bei jedem Abruf
-  vollständig geladen, weil `validUntil` und das Hintergrundwissen auch ohne Änderung des Dokuments wirken.
+- **Bedingte Anfragen:** Liefert dein Endpunkt `ETag` oder `Last-Modified`, sendet ZenitCast beim nächsten Abruf
+  `If-None-Match` bzw. `If-Modified-Since`. Antwortet er mit `304 Not Modified`, entstehen keine neuen Ideen, das
+  gespeicherte Hintergrundwissen bleibt und gilt als zu diesem Zeitpunkt bestätigt („Stand vom“). `validUntil` wirkt
+  trotzdem, weil es bei jedem Prompt neu geprüft wird. Die Validatoren gelten nur für dieselbe Adresse: Nach einer
+  Änderung der Adresse lädt ZenitCast das Dokument vollständig. Sie werden auch nicht gespeichert, solange wegen
+  `maxItems` noch Einträge ausstehen. Ohne diese Header wird das Dokument bei jedem Abruf vollständig geladen.
 - Erwartete Antwort: Status `2xx`, Body = das JSON-Dokument (`Content-Type: application/json` empfohlen).
   Jeder andere Status lässt den Abruf fehlschlagen.
 - Weiterleitungen werden gefolgt; mit Zugangsschlüssel aber nur zu `https://` auf demselben Host, damit der Schlüssel
@@ -169,8 +176,11 @@ check-jsonschema --schemafile defaults/schemas/context-feed.v1.schema.json feed.
 - Setzen, ersetzen und entfernen darf nur ein Admin, im Formular der Quelle oder per API
   (`POST /api/sources`, `PATCH /api/sources/{id}` mit dem Feld `accessKey`; siehe [API.md](API.md)):
   - `"accessKey": "<Schlüssel>"` setzt oder ersetzt ihn,
-  - `"accessKey": ""` oder `"accessKey": null` entfernt ihn,
-  - ohne das Feld bleibt er unverändert.
+  - `"accessKey": null` entfernt ihn,
+  - ohne das Feld oder mit einem leeren Wert (`""`, nur Leerzeichen) bleibt er unverändert.
+- Entfernen ist immer eine eigene, ausdrückliche Aktion: Im Formular lässt ein leeres Feld den hinterlegten Schlüssel
+  unverändert; entfernt wird er nur mit **Schlüssel entfernen**. So löscht ein versehentlich geleertes Feld keinen
+  Schlüssel.
 - Der Schlüssel ist **nur schreibbar**. Er wird wie alle anderen Geheimnisse mit `ZENITCAST_ENCRYPTION_KEY`
   verschlüsselt in der Datenbank gespeichert (Tabelle `secret`), nie in der Konfiguration der Quelle, nie im
   Audit-Log und nie in Logs. Die API liefert nur `"accessKeySet": true|false`. Beim Löschen der Quelle wird er
@@ -199,8 +209,9 @@ check-jsonschema --schemafile defaults/schemas/context-feed.v1.schema.json feed.
 
 ## 7. So wird das Hintergrundwissen genutzt
 
-- Beim Erzeugen von **Ideen** und **Entwürfen** (auch Varianten) sammelt ZenitCast das gespeicherte
-  Hintergrundwissen aller **aktiven** Kontext-Feed-Quellen. Einträge mit abgelaufenem `validUntil` werden übersprungen.
+- Beim Erzeugen von **Ideen** und **Entwürfen** (auch Varianten) und beim **Neu generieren** eines Entwurfs
+  sammelt ZenitCast das gespeicherte Hintergrundwissen aller **aktiven** Kontext-Feed-Quellen, überall mit derselben
+  Grenze. Einträge mit abgelaufenem `validUntil` werden übersprungen.
 - Reihenfolge: Quellen mit dem jüngsten erfolgreichen Abruf zuerst, innerhalb einer Quelle in der Reihenfolge des
   Dokuments. Was nicht mehr in die 8 000 Zeichen passt, wird gekürzt oder weggelassen; das wird geloggt
   (`background knowledge truncated`). Wichtiges gehört also an den Anfang von `context`.

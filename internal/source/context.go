@@ -207,19 +207,44 @@ func (c *ContextFeed) FetchRequest(ctx context.Context, req FetchRequest) (Fetch
 	if cfg.TimeoutSeconds > 0 && cfg.TimeoutSeconds <= maxContextTimeoutSeconds {
 		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
 	}
-	body, err := c.FetchDocument(ctx, cfg.URL, req.AccessKey, timeout)
+	cur := parseSeenCursor(req.Cursor)
+	hreq := httpRequest{URL: cfg.URL}
+	// Validators are only sent to the URL they came from: after a URL
+	// change the document is loaded completely.
+	if cur.Initialized && cur.URL == cfg.URL {
+		hreq.ETag, hreq.LastModified = cur.ETag, cur.LastModified
+	}
+	resp, err := c.fetch(ctx, hreq, req.AccessKey, timeout)
 	if err != nil {
 		return FetchResult{}, err
 	}
-	doc, err := c.ParseDocument(body)
+	if resp.NotModified {
+		// Unchanged document: no new items, the stored background knowledge
+		// stays and counts as confirmed; the cursor is kept.
+		return FetchResult{ContextUnchanged: true}, nil
+	}
+	doc, err := c.ParseDocument(resp.Body)
 	if err != nil {
 		return FetchResult{}, err
 	}
-	items, cursor, err := selectNew(doc.Items, parseSeenCursor(req.Cursor), cfg.limits, nil, nil)
+	items, cursor, err := selectNew(doc.Items, cur, cfg.limits, resp, nil)
 	if err != nil {
+		return FetchResult{}, err
+	}
+	if cursor, err = withCursorURL(cursor, cfg.URL); err != nil {
 		return FetchResult{}, err
 	}
 	return FetchResult{Items: items, Cursor: cursor, Context: doc.Context}, nil
+}
+
+// withCursorURL records the URL the validators of a cursor belong to.
+func withCursorURL(raw Cursor, u string) (Cursor, error) {
+	c := parseSeenCursor(raw)
+	if c.ETag == "" && c.LastModified == "" {
+		return raw, nil
+	}
+	c.URL = u
+	return json.Marshal(c)
 }
 
 // FetchDocument loads a feed document from rawURL like the poller does:
@@ -229,6 +254,17 @@ func (c *ContextFeed) FetchRequest(ctx context.Context, req FetchRequest) (Fetch
 // to another origin. Errors are *FetchError with UI-safe messages that
 // never contain the key.
 func (c *ContextFeed) FetchDocument(ctx context.Context, rawURL, key string, timeout time.Duration) ([]byte, error) {
+	resp, err := c.fetch(ctx, httpRequest{URL: rawURL}, key, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+// fetch performs the (conditional) GET of FetchDocument; hreq carries URL
+// and validators.
+func (c *ContextFeed) fetch(ctx context.Context, hreq httpRequest, key string, timeout time.Duration) (*httpResponse, error) {
+	rawURL := hreq.URL
 	key = strings.TrimSpace(key)
 	if key != "" && !isHTTPS(rawURL) {
 		return nil, &FetchError{Message: errKeyNeedsHTTPS}
@@ -240,7 +276,7 @@ func (c *ContextFeed) FetchDocument(ctx context.Context, rawURL, key string, tim
 	defer cancel()
 
 	opts := c.opts
-	hreq := httpRequest{URL: rawURL, Accept: "application/json", Label: "Der Kontext-Feed"}
+	hreq.Accept, hreq.Label = "application/json", "Der Kontext-Feed"
 	if key != "" {
 		hreq.Header = map[string]string{"Authorization": "Bearer " + key}
 		// Never follow a redirect that would send the key elsewhere or
@@ -256,7 +292,7 @@ func (c *ContextFeed) FetchDocument(ctx context.Context, rawURL, key string, tim
 		}
 		return nil, redactKey(err, key)
 	}
-	return resp.Body, nil
+	return resp, nil
 }
 
 // ContextFeedDocument is a validated feed document as the poller uses it.

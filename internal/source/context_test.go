@@ -322,3 +322,93 @@ func TestContextValidUntilLenientFormsExpire(t *testing.T) {
 		t.Fatalf("future lower-case validUntil: %+v %v", doc, err)
 	}
 }
+
+func TestContextFeedConditionalGet(t *testing.T) {
+	js := newJSONServer(t, contextDoc)
+	js.etag.Store(`"v1"`)
+	p := NewContextFeed(HTTPOptions{})
+	cfg := contextCfg(js.srv.URL, "")
+	res, err := p.FetchRequest(context.Background(), FetchRequest{Config: cfg})
+	if err != nil || len(res.Items) != 2 || res.ContextUnchanged {
+		t.Fatalf("first fetch = %+v, %v", res, err)
+	}
+	if h := js.req().Header.Get("If-None-Match"); h != "" {
+		t.Fatalf("validator on first fetch: %q", h)
+	}
+	// Unchanged document: 304, no items, context kept, cursor kept.
+	res2, err := p.FetchRequest(context.Background(), FetchRequest{Config: cfg, Cursor: res.Cursor})
+	if err != nil || !res2.ContextUnchanged || len(res2.Items) != 0 || res2.Context != nil || res2.Cursor != nil {
+		t.Fatalf("not modified fetch = %+v, %v", res2, err)
+	}
+	if h := js.req().Header.Get("If-None-Match"); h != `"v1"` {
+		t.Fatalf("If-None-Match = %q", h)
+	}
+	// Another URL never gets the validators of the old one.
+	other := contextCfg(js.srv.URL+"/anders", "")
+	res3, err := p.FetchRequest(context.Background(), FetchRequest{Config: other, Cursor: res.Cursor})
+	if err != nil || res3.ContextUnchanged || len(res3.Context) != 2 {
+		t.Fatalf("fetch after URL change = %+v, %v", res3, err)
+	}
+	if h := js.req().Header.Get("If-None-Match"); h != "" {
+		t.Fatalf("validator sent to another URL: %q", h)
+	}
+}
+
+func TestContextFeedIfModifiedSince(t *testing.T) {
+	const lm = "Mon, 07 Dec 2026 08:00:00 GMT"
+	var got atomic.Value
+	got.Store("")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.Store(r.Header.Get("If-Modified-Since"))
+		if r.Header.Get("If-Modified-Since") == lm {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Last-Modified", lm)
+		_, _ = w.Write([]byte(contextDoc))
+	}))
+	t.Cleanup(srv.Close)
+	p := NewContextFeed(HTTPOptions{})
+	cfg := contextCfg(srv.URL, "")
+	res, err := p.FetchRequest(context.Background(), FetchRequest{Config: cfg})
+	if err != nil || len(res.Context) != 2 {
+		t.Fatalf("first fetch = %+v, %v", res, err)
+	}
+	res2, err := p.FetchRequest(context.Background(), FetchRequest{Config: cfg, Cursor: res.Cursor})
+	if err != nil || !res2.ContextUnchanged || got.Load() != lm {
+		t.Fatalf("conditional fetch = %+v, %v, If-Modified-Since %q", res2, err, got.Load())
+	}
+}
+
+// A 304 keeps the stored background knowledge and marks it as confirmed.
+func TestPollerContextNotModifiedConfirmsSnapshot(t *testing.T) {
+	p, st, _ := newPoller(t)
+	ctx := context.Background()
+	js := newJSONServer(t, contextDoc)
+	js.etag.Store(`"v1"`)
+	src := &domain.Source{Type: TypeContext, Name: "Hosting", Config: contextCfg(js.srv.URL, ""),
+		Enabled: true, PollInterval: time.Hour}
+	if err := st.CreateSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	p.opts.Now = func() time.Time { return now }
+	if _, err := p.PollNow(ctx, src.ID); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	if n, err := p.PollNow(ctx, src.ID); err != nil || n != 0 {
+		t.Fatalf("second poll = %d, %v", n, err)
+	}
+	if h := js.req().Header.Get("If-None-Match"); h != `"v1"` {
+		t.Fatalf("If-None-Match = %q", h)
+	}
+	c, err := st.GetSourceContext(ctx, src.ID)
+	if err != nil || len(c.Entries) != 2 || !c.UpdatedAt.Equal(now) {
+		t.Fatalf("context after 304 = %+v, %v", c, err)
+	}
+	got, _ := st.GetSource(ctx, src.ID)
+	if got.LastError != "" {
+		t.Fatalf("last error = %q", got.LastError)
+	}
+}

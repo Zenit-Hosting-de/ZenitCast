@@ -71,6 +71,10 @@ type FetchResult struct {
 	// Context, when not nil, replaces the stored background knowledge of
 	// the source (an empty, non-nil slice clears it).
 	Context []domain.ContextEntry
+	// ContextUnchanged reports that the document is unchanged since the
+	// last poll (HTTP 304): the stored background knowledge stays and is
+	// marked as confirmed now.
+	ContextUnchanged bool
 }
 
 // RequestFetcher is implemented by plugins that need more than Fetch

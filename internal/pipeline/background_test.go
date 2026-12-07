@@ -1,11 +1,13 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 )
 
 func TestPromptBackgroundBlock(t *testing.T) {
@@ -115,11 +117,33 @@ func TestPromptsUseBackgroundOfEnabledSources(t *testing.T) {
 
 	// Drafts get the same background knowledge.
 	idea := f.idea(t, item, camp)
-	if _, err := f.svc.AcceptIdea(f.ctx, idea.ID, []string{"mastodon"}, false, "tester"); err != nil {
+	ar, err := f.svc.AcceptIdea(f.ctx, idea.ID, []string{"mastodon"}, false, "tester")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if last := f.jobs.specs[len(f.jobs.specs)-1]; last.Task != domain.TaskDrafts || !strings.Contains(last.Prompt, "VPS ab 4 Euro.") {
 		t.Fatalf("drafts prompt lacks background knowledge (task %s)", last.Task)
+	}
+
+	// A rewrite (regenerate) gets it as well, with the same cap.
+	res := jobs.Result{Status: domain.JobDone, Adapter: "claude", JSON: json.RawMessage(`{"text":"Backups jetzt stündlich."}`)}
+	job := f.finish(t, f.jobs.rows[len(f.jobs.rows)-1], res)
+	if err := f.svc.HandleDrafts(f.ctx, job, res); err != nil {
+		t.Fatal(err)
+	}
+	drafts, err := f.st.ListDraftsByPost(f.ctx, ar.PostID)
+	if err != nil || len(drafts) != 1 {
+		t.Fatalf("drafts: %v %d", err, len(drafts))
+	}
+	if _, err := f.svc.Regenerate(f.ctx, drafts[0].ID, "Kürzer", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	last := f.jobs.specs[len(f.jobs.specs)-1]
+	if last.Task != domain.TaskRewrite || !strings.Contains(last.Prompt, "VPS ab 4 Euro.") || strings.Contains(last.Prompt, "Alte Aktion.") {
+		t.Fatalf("rewrite prompt lacks background knowledge (task %s)", last.Task)
+	}
+	if n := strings.Count(last.Prompt, "y"); n > DefaultBackgroundLimit {
+		t.Fatalf("rewrite background not capped: %d", n)
 	}
 	n := len(f.jobs.specs)
 

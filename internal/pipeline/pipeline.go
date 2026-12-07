@@ -951,8 +951,10 @@ func (s *Service) Regenerate(ctx context.Context, draftID uuid.UUID, hint, actor
 	if link == "" {
 		link, _ = s.draftLink(*post, d.Platform, campaign)
 	}
+	// A rewrite sees the same background knowledge as ideas and drafts
+	// (same cap), so facts like prices stay current.
 	prompt, err := s.opts.Prompts.Build(s.opts.Config, PromptRequest{Task: domain.TaskRewrite, Platform: d.Platform,
-		Vars: vars, Data: data, Link: link})
+		Vars: vars, Data: data, Link: link, Background: s.background(ctx)})
 	if err != nil {
 		return nil, err
 	}
