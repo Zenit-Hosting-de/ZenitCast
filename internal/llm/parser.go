@@ -222,7 +222,7 @@ func (p AutoTextOrEventsParser) Parse(stdout []byte) (ParsedOutput, error) {
 		var ev map[string]any
 		if line[0] == '{' && json.Unmarshal(line, &ev) == nil {
 			if _, ok := ev[o.TypeField].(string); ok {
-				return JSONEventsParser{Options: p.Options}.Parse(stdout)
+				return JSONEventsParser(p).Parse(stdout)
 			}
 		}
 		break
