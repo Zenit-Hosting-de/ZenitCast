@@ -415,14 +415,14 @@ func (s *Service) CreateManualIdea(ctx context.Context, in ManualIdeaInput, acto
 	in.Title = strings.TrimSpace(in.Title)
 	in.TargetURL = strings.TrimSpace(in.TargetURL)
 	if in.Title == "" {
-		return nil, nil, &InputError{Path: "title", Message: "Bitte gib einen Titel ein."}
+		return nil, nil, &InputError{Path: "title", Message: "Gib einen Titel ein."}
 	}
 	if len([]rune(in.Title)) > 200 {
 		return nil, nil, &InputError{Path: "title", Message: "Der Titel darf höchstens 200 Zeichen lang sein."}
 	}
 	if in.TargetURL != "" {
 		if !validURL(in.TargetURL) {
-			return nil, nil, &InputError{Path: "targetUrl", Message: "Bitte gib eine vollständige http- oder https-Adresse ein."}
+			return nil, nil, &InputError{Path: "targetUrl", Message: "Gib eine vollständige http- oder https-Adresse ein."}
 		}
 	}
 	var campaign *domain.Campaign
@@ -621,7 +621,7 @@ func (s *Service) resolvePlatforms(req []string, src *domain.Source) ([]string, 
 		out = append(out, p)
 	}
 	if len(out) == 0 {
-		return nil, &InputError{Path: "platforms", Message: "Bitte wähle mindestens eine Plattform."}
+		return nil, &InputError{Path: "platforms", Message: "Wähle mindestens eine Plattform."}
 	}
 	return out, nil
 }

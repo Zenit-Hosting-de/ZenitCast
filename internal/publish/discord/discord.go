@@ -100,21 +100,21 @@ func ValidateWebhookURL(raw string) error {
 func validateWebhookURL(raw string, anyHost bool) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
-		return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-URL ist ungültig", nil)
+		return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse ist ungültig.", nil)
 	}
 	if anyHost {
 		if u.Scheme != "https" && u.Scheme != "http" {
-			return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-URL ist ungültig", nil)
+			return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse ist ungültig.", nil)
 		}
 		return nil
 	}
 	if u.Scheme != "https" || !discordHosts[strings.ToLower(u.Hostname())] || u.Port() != "" {
-		return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-URL muss mit https://discord.com/api/webhooks/ beginnen", nil)
+		return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse muss mit https://discord.com/api/webhooks/ beginnen.", nil)
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	// api/webhooks/{id}/{token} or api/v10/webhooks/{id}/{token}
 	if len(parts) < 4 || parts[0] != "api" || parts[len(parts)-3] != "webhooks" || parts[len(parts)-1] == "" {
-		return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-URL muss mit https://discord.com/api/webhooks/ beginnen", nil)
+		return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse muss mit https://discord.com/api/webhooks/ beginnen.", nil)
 	}
 	return nil
 }
@@ -179,7 +179,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-URL ist ungültig", nil)
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse ist ungültig.", nil)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -188,7 +188,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		return publish.PublishResult{}, err
 	}
 	if msg.ID == "" {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Discord hat keine Nachrichten-ID zurückgegeben", nil)
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Discord hat keine Nachrichten-ID zurückgegeben.", nil)
 	}
 	res := publish.PublishResult{ExternalID: msg.ID}
 	if msg.GuildID == "" && msg.ChannelID != "" {
@@ -232,7 +232,7 @@ func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (st
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-URL ist ungültig", nil)
+		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse ist ungültig.", nil)
 	}
 	var wh struct {
 		Name      string `json:"name"`

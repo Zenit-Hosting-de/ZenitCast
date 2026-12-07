@@ -112,7 +112,7 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 func RequireUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := PrincipalFrom(r.Context()); !ok {
-			WriteError(w, http.StatusUnauthorized, "unauthorized", "Bitte melde dich an.")
+			WriteError(w, http.StatusUnauthorized, "unauthorized", "Melde dich an.")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -126,7 +126,7 @@ func RequireRole(roles ...domain.Role) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p, ok := PrincipalFrom(r.Context())
 			if !ok {
-				WriteError(w, http.StatusUnauthorized, "unauthorized", "Bitte melde dich an.")
+				WriteError(w, http.StatusUnauthorized, "unauthorized", "Melde dich an.")
 				return
 			}
 			if !p.HasRole(roles...) {
@@ -159,7 +159,7 @@ func RequireCSRF(next http.Handler) http.Handler {
 			if p, ok := PrincipalFrom(r.Context()); ok {
 				h := r.Header.Get(CSRFHeader)
 				if h == "" || !crypto.Equal(h, p.CSRFToken) {
-					WriteError(w, http.StatusForbidden, "csrf", "Ungültiges oder fehlendes CSRF-Token. Bitte lade die Seite neu.")
+					WriteError(w, http.StatusForbidden, "csrf", "Ungültiges oder fehlendes CSRF-Token. Lade die Seite neu.")
 					return
 				}
 			}
@@ -204,15 +204,15 @@ func WriteServiceError(w http.ResponseWriter, err error) bool {
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
 		WriteError(w, http.StatusTooManyRequests, "rate_limited",
-			fmt.Sprintf("Zu viele Versuche. Bitte warte %d Sekunden.", secs))
+			fmt.Sprintf("Zu viele Versuche. Warte %d Sekunden.", secs))
 	case errors.As(err, &ve):
-		writeErrorDetails(w, http.StatusUnprocessableEntity, "invalid", "Bitte prüfe deine Eingaben.", ve.Fields)
+		writeErrorDetails(w, http.StatusUnprocessableEntity, "invalid", "Prüfe deine Eingaben.", ve.Fields)
 	case errors.Is(err, ErrInvalidCredentials):
 		WriteError(w, http.StatusUnauthorized, "invalid_credentials", "Benutzername oder Passwort ist falsch.")
 	case errors.Is(err, ErrInvalidSetupKey):
 		WriteError(w, http.StatusUnauthorized, "invalid_setup_key", "Der Setup-Key ist falsch.")
 	case errors.Is(err, ErrUnauthenticated):
-		WriteError(w, http.StatusUnauthorized, "unauthorized", "Bitte melde dich an.")
+		WriteError(w, http.StatusUnauthorized, "unauthorized", "Melde dich an.")
 	case errors.Is(err, ErrSetupNotRequired):
 		WriteError(w, http.StatusConflict, "setup_completed", "Die Einrichtung ist bereits abgeschlossen.")
 	case errors.Is(err, ErrUserExists):

@@ -85,7 +85,7 @@ func (a Account) DecodeSettings(v any) error {
 		return nil
 	}
 	if err := json.Unmarshal(a.Settings, v); err != nil {
-		return Permanent(CodeInvalidAccount, "Kontoeinstellungen sind ungültig", err)
+		return Permanent(CodeInvalidAccount, "Kontoeinstellungen sind ungültig.", err)
 	}
 	return nil
 }
@@ -94,11 +94,11 @@ func (a Account) DecodeSettings(v any) error {
 // credentials are a permanent error.
 func (a Account) DecodeCredentials(v any) error {
 	if len(a.Credentials) == 0 || string(a.Credentials) == "null" {
-		return Permanent(CodeInvalidAccount, "Für das Konto sind keine Zugangsdaten hinterlegt", nil)
+		return Permanent(CodeInvalidAccount, "Für das Konto sind keine Zugangsdaten hinterlegt.", nil)
 	}
 	if err := json.Unmarshal(a.Credentials, v); err != nil {
 		// Never include the raw blob or the decoder message, which may quote it.
-		return Permanent(CodeInvalidAccount, "Zugangsdaten des Kontos sind ungültig", nil)
+		return Permanent(CodeInvalidAccount, "Zugangsdaten des Kontos sind ungültig.", nil)
 	}
 	return nil
 }

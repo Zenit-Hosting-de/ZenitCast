@@ -21,7 +21,7 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 		return nil, err
 	}
 	if !postIDRe.MatchString(externalID) {
-		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige Beitrags-ID", nil)
+		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige Beitrags-ID.", nil)
 	}
 	if strings.Contains(externalID, "_") {
 		return c.pageMetrics(ctx, s, externalID)

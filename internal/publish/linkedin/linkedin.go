@@ -180,7 +180,7 @@ func (c *Connector) Render(pc publish.PostContent) string {
 func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
 	issues := publish.ValidateLength(c.Render(pc), c.Capabilities())
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l) {
-		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
+		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	return issues
 }
@@ -208,7 +208,7 @@ func NormalizeOrganizationID(raw string) (string, error) {
 	}
 	if !orgIDRe.MatchString(raw) {
 		return "", publish.Permanent(publish.CodeInvalidAccount,
-			"Die LinkedIn-Organisations-ID ist ungültig (erwartet wird die numerische ID)", nil)
+			"Die LinkedIn-Organisations-ID ist ungültig (erwartet wird die numerische ID).", nil)
 	}
 	return raw, nil
 }
@@ -246,7 +246,7 @@ func (c *Connector) session(ctx context.Context, acc publish.Account) (*session,
 	if creds.AccessToken == "" || expired {
 		if !c.canRefresh(creds) {
 			return nil, publish.Permanent(publish.CodeAuth,
-				"Das LinkedIn-Zugriffstoken ist abgelaufen, bitte Konto neu verbinden", nil)
+				"Das LinkedIn-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
 		}
 		if err := c.refreshSession(ctx, s); err != nil {
 			return nil, err
@@ -293,7 +293,7 @@ func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery str
 		}
 		req, err := http.NewRequestWithContext(ctx, method, c.apiBase+pathAndQuery, rd)
 		if err != nil {
-			return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+			return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 		}
 		req.Header.Set("Authorization", "Bearer "+s.creds.AccessToken)
 		req.Header.Set("LinkedIn-Version", c.apiVersion)
@@ -375,7 +375,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	}
 	link := strings.TrimSpace(pc.LinkURL)
 	if link != "" && !validLink(link) {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Der Link ist keine gültige http(s)-URL.", nil)
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Der Link ist keine gültige http(s)-Adresse.", nil)
 	}
 	s, err := c.session(ctx, acc)
 	if err != nil {
@@ -420,7 +420,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		urn = b.ID
 	}
 	if urn == "" {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "LinkedIn hat keine Beitrags-ID zurückgegeben", nil)
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "LinkedIn hat keine Beitrags-ID zurückgegeben.", nil)
 	}
 	return publish.PublishResult{ExternalID: urn, URL: PostURL(urn)}, nil
 }
@@ -482,7 +482,7 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 	case ugcPostURNRe.MatchString(externalID):
 		param = "ugcPosts"
 	default:
-		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige LinkedIn-Beitrags-ID", nil)
+		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige LinkedIn-Beitrags-ID.", nil)
 	}
 	s, err := c.session(ctx, acc)
 	if err != nil {

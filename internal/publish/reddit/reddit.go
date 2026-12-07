@@ -278,7 +278,7 @@ func NormalizeSubreddit(raw string) (string, error) {
 		raw = "u_" + strings.TrimPrefix(raw, "u/")
 	}
 	if !subredditRe.MatchString(raw) {
-		return "", publish.Permanent(publish.CodeInvalidAccount, "Der Subreddit-Name ist ungültig", nil)
+		return "", publish.Permanent(publish.CodeInvalidAccount, "Der Subreddit-Name ist ungültig.", nil)
 	}
 	return raw, nil
 }
@@ -290,7 +290,7 @@ func NormalizeFullname(id string) (string, error) {
 		id = "t3_" + id
 	}
 	if !fullnameRe.MatchString(id) {
-		return "", publish.Permanent(publish.CodeNotFound, "Ungültige Reddit-Beitrags-ID", nil)
+		return "", publish.Permanent(publish.CodeNotFound, "Ungültige Reddit-Beitrags-ID.", nil)
 	}
 	return id, nil
 }
@@ -313,10 +313,10 @@ func (c *Connector) resolveUserAgent(st Settings) (string, error) {
 	}
 	if ua == "" {
 		return "", publish.Permanent(publish.CodeInvalidAccount,
-			"Für Reddit ist kein User-Agent hinterlegt (Format: plattform:app-id:version (by /u/name))", nil)
+			"Für Reddit ist kein User-Agent hinterlegt (Format: plattform:app-id:version (by /u/name)).", nil)
 	}
 	if strings.ContainsAny(ua, "\r\n") || len(ua) > 256 {
-		return "", publish.Permanent(publish.CodeInvalidAccount, "Der Reddit-User-Agent ist ungültig", nil)
+		return "", publish.Permanent(publish.CodeInvalidAccount, "Der Reddit-User-Agent ist ungültig.", nil)
 	}
 	return ua, nil
 }
@@ -343,7 +343,7 @@ func (c *Connector) session(ctx context.Context, acc publish.Account) (*session,
 	if creds.AccessToken == "" || expired {
 		if creds.RefreshToken == "" {
 			return nil, publish.Permanent(publish.CodeAuth,
-				"Das Reddit-Zugriffstoken ist abgelaufen, bitte Konto neu verbinden", nil)
+				"Das Reddit-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
 		}
 		if err := c.refreshSession(ctx, s); err != nil {
 			return nil, err
@@ -383,7 +383,7 @@ func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery str
 		sink := &headerSink{}
 		req, err := http.NewRequestWithContext(context.WithValue(ctx, sinkKey{}, sink), method, c.apiBase+pathAndQuery, body)
 		if err != nil {
-			return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+			return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 		}
 		req.Header.Set("Authorization", "bearer "+s.creds.AccessToken)
 		req.Header.Set("User-Agent", s.ua)
@@ -490,7 +490,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		name = "t3_" + d.ID
 	}
 	if name == "" {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Reddit hat keine Beitrags-ID zurückgegeben", nil)
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Reddit hat keine Beitrags-ID zurückgegeben.", nil)
 	}
 	u := d.URL
 	if p.Kind == KindLink || u == "" {
@@ -538,11 +538,11 @@ func submitError(resp submitResponse) error {
 		}
 		return pe
 	case "USER_REQUIRED", "NOT_AUTHORIZED":
-		return publish.Permanent(publish.CodeAuth, "Reddit: Zugriff verweigert, bitte Konto neu verbinden ("+detail+")", nil)
+		return publish.Permanent(publish.CodeAuth, "Reddit: Zugriff verweigert ("+detail+"). Verbinde das Konto neu.", nil)
 	case "SUBREDDIT_NOEXIST", "SUBREDDIT_NOTALLOWED", "SUBREDDIT_REQUIRED":
-		return publish.Permanent(publish.CodeRejected, "Reddit: Subreddit nicht verfügbar ("+detail+")", nil)
+		return publish.Permanent(publish.CodeRejected, "Reddit: Subreddit nicht verfügbar ("+detail+").", nil)
 	}
-	return publish.Permanent(publish.CodeRejected, "Reddit hat den Beitrag abgelehnt ("+detail+")", nil)
+	return publish.Permanent(publish.CodeRejected, "Reddit hat den Beitrag abgelehnt ("+detail+").", nil)
 }
 
 type listing struct {
@@ -646,7 +646,7 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 		}
 		return &publish.Metrics{Likes: d.Score, Comments: d.NumComments, Raw: mustJSON(raw)}, nil
 	}
-	return nil, publish.Permanent(publish.CodeNotFound, "Der Reddit-Beitrag wurde nicht gefunden", nil)
+	return nil, publish.Permanent(publish.CodeNotFound, "Der Reddit-Beitrag wurde nicht gefunden.", nil)
 }
 
 // Me is the result of /api/v1/me.
@@ -661,7 +661,7 @@ func (c *Connector) me(ctx context.Context, s *session) (Me, error) {
 		return Me{}, err
 	}
 	if m.Name == "" {
-		return Me{}, publish.Permanent(publish.CodeInvalidResponse, "Reddit hat kein Konto zurückgegeben", nil)
+		return Me{}, publish.Permanent(publish.CodeInvalidResponse, "Reddit hat kein Konto zurückgegeben.", nil)
 	}
 	return m, nil
 }

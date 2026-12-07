@@ -32,7 +32,7 @@ type Token struct {
 func (c *Connector) postForm(ctx context.Context, endpoint string, form url.Values, out any, secrets ...string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+		return publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	_, err = c.http.Do(req, out, secrets...)
@@ -62,7 +62,7 @@ func (c *Connector) RegisterApp(ctx context.Context, instanceURL, redirectURI st
 		return App{}, err
 	}
 	if resp.ClientID == "" || resp.ClientSecret == "" {
-		return App{}, publish.Permanent(publish.CodeInvalidResponse, "Die Instanz hat keine Client-Zugangsdaten geliefert", nil)
+		return App{}, publish.Permanent(publish.CodeInvalidResponse, "Die Instanz hat keine Client-Zugangsdaten geliefert.", nil)
 	}
 	return App{ClientID: resp.ClientID, ClientSecret: resp.ClientSecret, Scopes: c.scopes}, nil
 }
@@ -124,7 +124,7 @@ func (c *Connector) ExchangeCode(ctx context.Context, instanceURL string, app Ap
 		return Token{}, err
 	}
 	if tok.AccessToken == "" {
-		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "Die Instanz hat kein Zugriffstoken geliefert", nil)
+		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "Die Instanz hat kein Zugriffstoken geliefert.", nil)
 	}
 	return tok, nil
 }

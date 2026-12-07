@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"time"
 )
 
@@ -56,7 +57,7 @@ func (e *Error) Error() string {
 		if msg == "" {
 			msg = e.Err.Error()
 		} else {
-			msg += ": " + e.Err.Error()
+			msg = strings.TrimSuffix(msg, ".") + ": " + e.Err.Error()
 		}
 	}
 	return msg

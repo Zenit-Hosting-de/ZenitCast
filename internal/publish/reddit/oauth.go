@@ -43,11 +43,11 @@ func (t Token) credentials(now time.Time, prev Credentials) Credentials {
 func (c *Connector) clientConfig(ctx context.Context) (ClientConfig, error) {
 	cfg, err := c.client(ctx)
 	if err != nil {
-		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "Reddit-App-Zugangsdaten konnten nicht geladen werden", nil)
+		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "Reddit-App-Zugangsdaten konnten nicht geladen werden.", nil)
 	}
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
 		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount,
-			"Für Reddit sind keine Client-ID und kein Client-Secret hinterlegt", nil)
+			"Für Reddit sind keine Client-ID und kein Client-Secret hinterlegt.", nil)
 	}
 	return cfg, nil
 }
@@ -74,7 +74,7 @@ func (c *Connector) token(ctx context.Context, ua string, form url.Values, secre
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.authBase+"/api/v1/access_token", strings.NewReader(form.Encode()))
 	if err != nil {
-		return Token{}, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+		return Token{}, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 	}
 	req.SetBasicAuth(cfg.ClientID, cfg.ClientSecret)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -86,10 +86,10 @@ func (c *Connector) token(ctx context.Context, ua string, form url.Values, secre
 	}
 	if tok.Error != "" {
 		return Token{}, publish.Permanent(publish.CodeAuth,
-			"Reddit hat die Anmeldung abgelehnt ("+publish.Redact(tok.Error, secrets...)+"), bitte Konto neu verbinden", nil)
+			"Reddit hat die Anmeldung abgelehnt ("+publish.Redact(tok.Error, secrets...)+"). Verbinde das Konto neu.", nil)
 	}
 	if tok.AccessToken == "" {
-		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "Reddit hat kein Zugriffstoken geliefert", nil)
+		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "Reddit hat kein Zugriffstoken geliefert.", nil)
 	}
 	return tok, nil
 }
@@ -109,7 +109,7 @@ func (c *Connector) ExchangeCode(ctx context.Context, userAgent, redirectURI, co
 func (c *Connector) refreshToken(ctx context.Context, userAgent string, creds Credentials) (Credentials, error) {
 	if creds.RefreshToken == "" {
 		return Credentials{}, publish.Permanent(publish.CodeAuth,
-			"Das Reddit-Zugriffstoken ist abgelaufen, bitte Konto neu verbinden", nil)
+			"Das Reddit-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
 	}
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
@@ -120,7 +120,7 @@ func (c *Connector) refreshToken(ctx context.Context, userAgent string, creds Cr
 		var pe *publish.Error
 		if errors.As(err, &pe) && (pe.Status == http.StatusBadRequest || pe.Status == http.StatusUnauthorized) {
 			return Credentials{}, &publish.Error{Kind: publish.KindPermanent, Code: publish.CodeAuth, Status: pe.Status,
-				Message: "Reddit hat die Token-Erneuerung abgelehnt, bitte Konto neu verbinden", Err: pe}
+				Message: "Reddit hat die Token-Erneuerung abgelehnt. Verbinde das Konto neu.", Err: pe}
 		}
 		return Credentials{}, err
 	}
@@ -195,11 +195,11 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, _ json.RawMessa
 	creds := tok.credentials(c.now(), Credentials{})
 	if creds.RefreshToken == "" {
 		return publish.OAuthResult{}, publish.Permanent(publish.CodeAuth,
-			"Reddit hat kein Refresh-Token geliefert (dauerhafter Zugriff erforderlich)", nil)
+			"Reddit hat kein Refresh-Token geliefert (dauerhafter Zugriff erforderlich).", nil)
 	}
 	if !hasScope(creds.Scope, "submit") {
 		return publish.OAuthResult{}, publish.Permanent(publish.CodeAuth,
-			"Der Reddit-Zugriff erlaubt kein Veröffentlichen (Berechtigung „submit“ fehlt)", nil)
+			"Der Reddit-Zugriff erlaubt kein Veröffentlichen (Berechtigung „submit“ fehlt).", nil)
 	}
 	m, err := c.me(ctx, &session{ua: ua, creds: creds, refreshed: true})
 	if err != nil {

@@ -54,7 +54,7 @@ func (r *Registry) MustGet(platform string) (Connector, error) {
 	if c, ok := r.Get(platform); ok {
 		return c, nil
 	}
-	return nil, Permanent(CodeInvalidAccount, fmt.Sprintf("Für die Plattform %q ist kein Connector verfügbar", platform), nil)
+	return nil, Permanent(CodeInvalidAccount, fmt.Sprintf("Für die Plattform „%s“ ist kein Connector verfügbar.", platform), nil)
 }
 
 // OAuth returns the connector for platform if it supports OAuth.

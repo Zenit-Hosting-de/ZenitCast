@@ -189,7 +189,7 @@ func (c *Connector) Capabilities() publish.Capabilities {
 func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
 	issues := validateLength(pc.Render())
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l) {
-		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
+		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	return issues
 }
@@ -245,7 +245,7 @@ func (c *Connector) session(ctx context.Context, acc publish.Account) (*session,
 	expired := creds.ExpiresAt != nil && !c.now().Add(refreshLeeway).Before(*creds.ExpiresAt)
 	if creds.AccessToken == "" || expired {
 		if creds.RefreshToken == "" {
-			return nil, publish.Permanent(publish.CodeAuth, "Das X-Zugriffstoken ist abgelaufen, bitte Konto neu verbinden", nil)
+			return nil, publish.Permanent(publish.CodeAuth, "Das X-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
 		}
 		if err := c.refreshSession(ctx, s); err != nil {
 			return nil, err
@@ -308,7 +308,7 @@ func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery str
 		}
 		req, err := http.NewRequestWithContext(ctx, method, c.apiBase+pathAndQuery, rd)
 		if err != nil {
-			return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+			return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 		}
 		req.Header.Set("Authorization", "Bearer "+s.creds.AccessToken)
 		if payload != nil {
@@ -379,7 +379,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l) {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Der Link ist keine gültige http(s)-URL.", nil)
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Der Link ist keine gültige http(s)-Adresse.", nil)
 	}
 	s, err := c.session(ctx, acc)
 	if err != nil {
@@ -398,12 +398,12 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 			}
 			// Duplicate content is a content problem, not an auth problem.
 			return publish.PublishResult{}, &publish.Error{Kind: publish.KindPermanent, Code: publish.CodeRejected, Status: pe.Status,
-				Message: "X hat den Beitrag als Duplikat abgelehnt (identischer Text wurde bereits gepostet)", Err: pe}
+				Message: "X hat den Beitrag als Duplikat abgelehnt (identischer Text wurde bereits gepostet).", Err: pe}
 		}
 		return publish.PublishResult{}, err
 	}
 	if resp.Data.ID == "" {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "X hat keine Beitrags-ID zurückgegeben", nil)
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "X hat keine Beitrags-ID zurückgegeben.", nil)
 	}
 	return publish.PublishResult{ExternalID: resp.Data.ID, URL: PostURL(s.settings.Username, resp.Data.ID)}, nil
 }
@@ -460,7 +460,7 @@ type publicMetrics struct {
 // permanent CodeNotFound error.
 func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, externalID string) (*publish.Metrics, error) {
 	if !postIDRe.MatchString(externalID) {
-		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige X-Beitrags-ID", nil)
+		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige X-Beitrags-ID.", nil)
 	}
 	s, err := c.session(ctx, acc)
 	if err != nil {
@@ -480,7 +480,7 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 	if resp.Data == nil {
 		for _, p := range resp.Errors {
 			if p.notFound() {
-				return nil, publish.Permanent(publish.CodeNotFound, "Der X-Beitrag wurde nicht gefunden (gelöscht?)", nil)
+				return nil, publish.Permanent(publish.CodeNotFound, "Der X-Beitrag wurde nicht gefunden, vielleicht wurde er gelöscht.", nil)
 			}
 		}
 		return nil, nil
@@ -490,7 +490,7 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 	}
 	var pm publicMetrics
 	if err := json.Unmarshal(resp.Data.PublicMetrics, &pm); err != nil {
-		return nil, publish.Permanent(publish.CodeInvalidResponse, "X hat ungültige Metriken geliefert", nil)
+		return nil, publish.Permanent(publish.CodeInvalidResponse, "X hat ungültige Metriken geliefert.", nil)
 	}
 	m := &publish.Metrics{Impressions: pm.ImpressionCount, Likes: pm.LikeCount, Comments: pm.ReplyCount, Raw: resp.Data.PublicMetrics}
 	if pm.RetweetCount != nil || pm.QuoteCount != nil {
@@ -521,7 +521,7 @@ func (c *Connector) me(ctx context.Context, s *session) (User, error) {
 		return User{}, err
 	}
 	if resp.Data.ID == "" || resp.Data.Username == "" {
-		return User{}, publish.Permanent(publish.CodeInvalidResponse, "X hat keinen Benutzer zurückgegeben", nil)
+		return User{}, publish.Permanent(publish.CodeInvalidResponse, "X hat keinen Benutzer zurückgegeben.", nil)
 	}
 	return resp.Data, nil
 }

@@ -116,7 +116,7 @@ func validate(p post, pc publish.PostContent) []publish.Issue {
 	case p.MissingLink:
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Für einen Reddit-Link-Beitrag fehlt der Link."})
 	case link != "" && !validLink(link):
-		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
+		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	return issues
 }

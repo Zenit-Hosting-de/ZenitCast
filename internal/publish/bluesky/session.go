@@ -117,7 +117,7 @@ func (c *Connector) withSession(ctx context.Context, acc publish.Account, cfg co
 // password when the refresh token is no longer valid.
 func (c *Connector) renew(ctx context.Context, id uuid.UUID, s *authState) error {
 	if s.creds.AuthType != "" && s.creds.AuthType != AuthTypeAppPassword {
-		return publish.Permanent(publish.CodeInvalidAccount, "Diese Bluesky-Anmeldeart wird noch nicht unterstützt", nil)
+		return publish.Permanent(publish.CodeInvalidAccount, "Diese Bluesky-Anmeldeart wird noch nicht unterstützt.", nil)
 	}
 	var resp sessionResponse
 	var err error
@@ -129,7 +129,7 @@ func (c *Connector) renew(ctx context.Context, id uuid.UUID, s *authState) error
 	}
 	if s.creds.RefreshJwt == "" || err != nil {
 		if s.creds.Identifier == "" || s.creds.AppPassword == "" {
-			return publish.Permanent(publish.CodeAuth, "Die Bluesky-Sitzung ist abgelaufen, bitte Konto neu verbinden", nil)
+			return publish.Permanent(publish.CodeAuth, "Die Bluesky-Sitzung ist abgelaufen. Verbinde das Konto neu.", nil)
 		}
 		resp, err = c.createSession(ctx, s.base, s.creds.Identifier, s.creds.AppPassword, s.secrets()...)
 		if err != nil {
@@ -161,7 +161,7 @@ func (c *Connector) createSession(ctx context.Context, base, identifier, passwor
 		if errors.As(err, &pe) && (pe.Status == http.StatusUnauthorized || pe.Status == http.StatusBadRequest) {
 			pe.Code, pe.Kind = publish.CodeAuth, publish.KindPermanent
 			if strings.Contains(pe.Message, "AuthFactorTokenRequired") {
-				pe.Message = "Bluesky verlangt einen Bestätigungscode. Bitte verwende ein App-Passwort statt des Kontopassworts"
+				pe.Message = "Bluesky verlangt einen Bestätigungscode. Verwende ein App-Passwort statt des Kontopassworts."
 			}
 		}
 		return sessionResponse{}, err
@@ -183,10 +183,11 @@ func checkSession(resp sessionResponse) error {
 		if resp.Status != "" {
 			msg += " (" + resp.Status + ")"
 		}
+		msg += "."
 		return publish.Permanent(publish.CodeAuth, msg, nil)
 	}
 	if resp.AccessJwt == "" || resp.DID == "" {
-		return publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat keine gültige Sitzung zurückgegeben", nil)
+		return publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat keine gültige Sitzung zurückgegeben.", nil)
 	}
 	return nil
 }
@@ -250,13 +251,13 @@ func (c *Connector) xrpc(ctx context.Context, method, base, nsid string, query u
 	default:
 		data, err := json.Marshal(b)
 		if err != nil {
-			return publish.Permanent(publish.CodeInvalidContent, "Anfrage konnte nicht erstellt werden", nil)
+			return publish.Permanent(publish.CodeInvalidContent, "Anfrage konnte nicht erstellt werden.", nil)
 		}
 		rd, contentType = bytes.NewReader(data), "application/json"
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, rd)
 	if err != nil {
-		return publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+		return publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)

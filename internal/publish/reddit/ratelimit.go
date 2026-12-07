@@ -112,7 +112,7 @@ func (r *rateLimits) check(key string, now time.Time) error {
 	}
 	wait := until.Sub(now)
 	e := publish.Transient(publish.CodeRateLimit,
-		fmt.Sprintf("Reddit: Rate-Limit erschöpft, nächster Versuch in %s", wait.Round(time.Second)), nil)
+		fmt.Sprintf("Reddit: Rate-Limit erschöpft, nächster Versuch in %s.", wait.Round(time.Second)), nil)
 	e.RetryAfter = wait
 	return e
 }
@@ -179,7 +179,7 @@ func (r *rateLimits) observe(key string, h http.Header, now time.Time, err error
 			wait = defaultRateLimitWait
 		}
 		return &publish.Error{Kind: publish.KindTransient, Code: publish.CodeRateLimit, Status: pe.Status,
-			RetryAfter: wait, Message: "Reddit: Rate-Limit erschöpft (" + pe.Message + ")", Err: pe.Err}
+			RetryAfter: wait, Message: "Reddit: Rate-Limit erschöpft (" + strings.TrimSuffix(pe.Message, ".") + ").", Err: pe.Err}
 	}
 	return err
 }

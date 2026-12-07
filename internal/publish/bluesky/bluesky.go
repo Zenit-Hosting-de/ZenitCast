@@ -199,7 +199,7 @@ func (c *Connector) ValidateFor(_ context.Context, acc publish.Account, pc publi
 func validate(pc publish.PostContent, shorten bool) []publish.Issue {
 	issues := validateText(BuildRichText(pc.Render(), shorten).Text)
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l) {
-		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
+		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	return issues
 }
@@ -244,16 +244,16 @@ func NormalizeServiceURL(raw, def string, allowHTTP bool) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" {
-		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Adresse des Bluesky-Servers ist ungültig", nil)
+		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Adresse des Bluesky-Servers ist ungültig.", nil)
 	}
 	switch u.Scheme {
 	case "https":
 	case "http":
 		if !allowHTTP {
-			return "", publish.Permanent(publish.CodeInvalidAccount, "Der Bluesky-Server muss per https erreichbar sein", nil)
+			return "", publish.Permanent(publish.CodeInvalidAccount, "Der Bluesky-Server muss per https erreichbar sein.", nil)
 		}
 	default:
-		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Adresse des Bluesky-Servers ist ungültig", nil)
+		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Adresse des Bluesky-Servers ist ungültig.", nil)
 	}
 	return u.Scheme + "://" + strings.ToLower(u.Host), nil
 }
@@ -283,7 +283,7 @@ func (c *Connector) config(acc publish.Account) (config, error) {
 	}
 	cfg.base = base
 	if cfg.creds.AppPassword == "" && cfg.creds.RefreshJwt == "" && cfg.creds.AccessJwt == "" {
-		return config{}, publish.Permanent(publish.CodeAuth, "Für das Bluesky-Konto sind keine Zugangsdaten hinterlegt", nil)
+		return config{}, publish.Permanent(publish.CodeAuth, "Für das Bluesky-Konto sind keine Zugangsdaten hinterlegt.", nil)
 	}
 	return cfg, nil
 }
@@ -389,7 +389,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 			return err
 		}
 		if ref.URI == "" {
-			return publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat keine Beitrags-URI zurückgegeben", nil)
+			return publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat keine Beitrags-URI zurückgegeben.", nil)
 		}
 		res = c.result(s, ref)
 		return nil
@@ -431,7 +431,7 @@ func saveAttempt(ctx context.Context, at publish.Attempt, createdAt string) erro
 		err = at.SaveState(ctx, b)
 	}
 	if err != nil {
-		return publish.Transient(publish.CodeServer, "Bluesky: Versuchsstatus konnte nicht gespeichert werden", err)
+		return publish.Transient(publish.CodeServer, "Bluesky: Versuchsstatus konnte nicht gespeichert werden.", err)
 	}
 	return nil
 }
@@ -584,7 +584,7 @@ type postView struct {
 // deleted post yields a permanent CodeNotFound error.
 func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, externalID string) (*publish.Metrics, error) {
 	if _, coll, _, ok := ParseURI(externalID); !ok || coll != PostCollection {
-		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige Bluesky-Beitrags-URI", nil)
+		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige Bluesky-Beitrags-URI.", nil)
 	}
 	cfg, err := c.config(acc)
 	if err != nil {
@@ -618,7 +618,7 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 		}
 	}
 	if p == nil {
-		return nil, publish.Permanent(publish.CodeNotFound, "Der Bluesky-Beitrag wurde nicht gefunden", nil)
+		return nil, publish.Permanent(publish.CodeNotFound, "Der Bluesky-Beitrag wurde nicht gefunden.", nil)
 	}
 	raw, _ := json.Marshal(map[string]int64{
 		"likeCount": p.LikeCount, "repostCount": p.RepostCount, "replyCount": p.ReplyCount, "quoteCount": p.QuoteCount,
@@ -642,7 +642,7 @@ func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (st
 		return "", err
 	}
 	if out.Handle == "" {
-		return "", publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat kein Konto zurückgegeben", nil)
+		return "", publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat kein Konto zurückgegeben.", nil)
 	}
 	return "Verbunden als @" + out.Handle, nil
 }
@@ -665,7 +665,7 @@ func (c *Connector) Connect(ctx context.Context, settings json.RawMessage, ident
 	identifier = NormalizeIdentifier(identifier)
 	appPassword = strings.TrimSpace(appPassword)
 	if identifier == "" || appPassword == "" {
-		return publish.OAuthResult{}, publish.Permanent(publish.CodeInvalidAccount, "Bitte gib Handle und App-Passwort an", nil)
+		return publish.OAuthResult{}, publish.Permanent(publish.CodeInvalidAccount, "Gib Handle und App-Passwort an.", nil)
 	}
 	resp, err := c.createSession(ctx, base, identifier, appPassword)
 	if err != nil {

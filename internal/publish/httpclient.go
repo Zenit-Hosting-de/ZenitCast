@@ -126,7 +126,7 @@ func (h *HTTP) Do(req *http.Request, out any, secrets ...string) (*Response, err
 	if err != nil {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return nil, Permanent(CodeInvalidResponse,
-				fmt.Sprintf("Antwort von %s konnte nicht gelesen werden", host), redactErr(err, secrets))
+				fmt.Sprintf("Antwort von %s konnte nicht gelesen werden.", host), redactErr(err, secrets))
 		}
 		body = nil
 	}
@@ -136,7 +136,7 @@ func (h *HTTP) Do(req *http.Request, out any, secrets ...string) (*Response, err
 		if out != nil {
 			if err := json.Unmarshal(body, out); err != nil {
 				return r, Permanent(CodeInvalidResponse,
-					fmt.Sprintf("Antwort von %s ist kein gültiges JSON", host), nil)
+					fmt.Sprintf("Antwort von %s ist kein gültiges JSON.", host), nil)
 			}
 		}
 		return r, nil
@@ -150,12 +150,12 @@ func networkError(ctx context.Context, host string, err error, secrets []string)
 		err = ue.Err // drop the URL, it may contain a webhook token
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return Transient(CodeNetwork, fmt.Sprintf("Anfrage an %s abgebrochen", host), ctxErr)
+		return Transient(CodeNetwork, fmt.Sprintf("Anfrage an %s abgebrochen.", host), ctxErr)
 	}
-	msg := fmt.Sprintf("Verbindung zu %s fehlgeschlagen", host)
+	msg := fmt.Sprintf("Verbindung zu %s fehlgeschlagen.", host)
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
-		msg = fmt.Sprintf("Zeitüberschreitung bei der Anfrage an %s", host)
+		msg = fmt.Sprintf("Zeitüberschreitung bei der Anfrage an %s.", host)
 	}
 	return Transient(CodeNetwork, msg, redactErr(err, secrets))
 }
@@ -183,7 +183,7 @@ func (h *HTTP) statusError(host string, status int, hdr http.Header, body []byte
 		}
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		e.Kind, e.Code = KindPermanent, CodeAuth
-		e.Message = fmt.Sprintf("%s: Zugriff verweigert (HTTP %d), bitte Konto neu verbinden", host, status)
+		e.Message = fmt.Sprintf("%s: Zugriff verweigert (HTTP %d)", host, status)
 	case status == http.StatusNotFound || status == http.StatusGone:
 		e.Kind, e.Code = KindPermanent, CodeNotFound
 		e.Message = fmt.Sprintf("%s: nicht gefunden (HTTP %d)", host, status)
@@ -196,6 +196,12 @@ func (h *HTTP) statusError(host string, status int, hdr http.Header, body []byte
 	}
 	if detail != "" {
 		e.Message += ": " + detail
+	}
+	if !strings.HasSuffix(e.Message, ".") {
+		e.Message += "."
+	}
+	if e.Code == CodeAuth {
+		e.Message += " Verbinde das Konto neu."
 	}
 	return e
 }

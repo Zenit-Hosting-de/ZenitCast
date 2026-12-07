@@ -168,7 +168,7 @@ func (c *Connector) validate(pc publish.PostContent, caps publish.Capabilities) 
 	issues := publish.ValidateLength(pc.Render(), caps)
 	if l := strings.TrimSpace(pc.LinkURL); l != "" {
 		if u, err := url.Parse(l); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
+			issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 		}
 	}
 	return issues
@@ -180,23 +180,23 @@ func (c *Connector) validate(pc publish.PostContent, caps publish.Capabilities) 
 func NormalizeInstanceURL(raw string, allowHTTP bool) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", publish.Permanent(publish.CodeInvalidAccount, "Bitte gib die Adresse der Mastodon-Instanz an", nil)
+		return "", publish.Permanent(publish.CodeInvalidAccount, "Gib die Adresse der Mastodon-Instanz an.", nil)
 	}
 	if !strings.Contains(raw, "://") {
 		raw = "https://" + raw
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil {
-		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Adresse der Mastodon-Instanz ist ungültig", nil)
+		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Adresse der Mastodon-Instanz ist ungültig.", nil)
 	}
 	switch u.Scheme {
 	case "https":
 	case "http":
 		if !allowHTTP {
-			return "", publish.Permanent(publish.CodeInvalidAccount, "Die Mastodon-Instanz muss per https erreichbar sein", nil)
+			return "", publish.Permanent(publish.CodeInvalidAccount, "Die Mastodon-Instanz muss per https erreichbar sein.", nil)
 		}
 	default:
-		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Adresse der Mastodon-Instanz ist ungültig", nil)
+		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Adresse der Mastodon-Instanz ist ungültig.", nil)
 	}
 	return u.Scheme + "://" + strings.ToLower(u.Host), nil
 }
@@ -221,7 +221,7 @@ func (c *Connector) session(acc publish.Account) (session, error) {
 		return session{}, err
 	}
 	if creds.AccessToken == "" {
-		return session{}, publish.Permanent(publish.CodeAuth, "Für das Mastodon-Konto ist kein Zugriffstoken hinterlegt", nil)
+		return session{}, publish.Permanent(publish.CodeAuth, "Für das Mastodon-Konto ist kein Zugriffstoken hinterlegt.", nil)
 	}
 	return session{base: base, token: creds.AccessToken, settings: st}, nil
 }
@@ -233,7 +233,7 @@ func (s session) request(ctx context.Context, method, path string, body []byte) 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, s.base+path, rd)
 	if err != nil {
-		return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+		return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 	}
 	req.Header.Set("Authorization", "Bearer "+s.token)
 	if body != nil {
@@ -283,7 +283,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		return publish.PublishResult{}, err
 	}
 	if st.ID == "" {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Mastodon hat keine Status-ID zurückgegeben", nil)
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Mastodon hat keine Status-ID zurückgegeben.", nil)
 	}
 	u := st.URL
 	if u == "" {
@@ -300,7 +300,7 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 		return nil, err
 	}
 	if externalID == "" || strings.ContainsAny(externalID, "/?#") {
-		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige Status-ID", nil)
+		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige Status-ID.", nil)
 	}
 	req, err := s.request(ctx, http.MethodGet, "/api/v1/statuses/"+url.PathEscape(externalID), nil)
 	if err != nil {
@@ -356,7 +356,7 @@ func (c *Connector) verify(ctx context.Context, s session) (AccountInfo, error) 
 		return AccountInfo{}, err
 	}
 	if info.ID == "" {
-		return AccountInfo{}, publish.Permanent(publish.CodeInvalidResponse, "Mastodon hat kein Konto zurückgegeben", nil)
+		return AccountInfo{}, publish.Permanent(publish.CodeInvalidResponse, "Mastodon hat kein Konto zurückgegeben.", nil)
 	}
 	return info, nil
 }

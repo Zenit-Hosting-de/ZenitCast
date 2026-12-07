@@ -48,11 +48,11 @@ func (t Token) credentials(now time.Time, prev Credentials) Credentials {
 func (c *Connector) clientConfig(ctx context.Context) (ClientConfig, error) {
 	cfg, err := c.client(ctx)
 	if err != nil {
-		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "LinkedIn-App-Zugangsdaten konnten nicht geladen werden", nil)
+		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "LinkedIn-App-Zugangsdaten konnten nicht geladen werden.", nil)
 	}
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
 		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount,
-			"Für LinkedIn sind keine Client-ID und kein Client-Secret hinterlegt", nil)
+			"Für LinkedIn sind keine Client-ID und kein Client-Secret hinterlegt.", nil)
 	}
 	return cfg, nil
 }
@@ -72,7 +72,7 @@ func (c *Connector) AuthorizeURL(clientID, redirectURI, state string) string {
 func (c *Connector) token(ctx context.Context, form url.Values, secrets ...string) (Token, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.authBase+"/oauth/v2/accessToken", strings.NewReader(form.Encode()))
 	if err != nil {
-		return Token{}, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+		return Token{}, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var tok Token
@@ -80,7 +80,7 @@ func (c *Connector) token(ctx context.Context, form url.Values, secrets ...strin
 		return Token{}, err
 	}
 	if tok.AccessToken == "" {
-		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "LinkedIn hat kein Zugriffstoken geliefert", nil)
+		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "LinkedIn hat kein Zugriffstoken geliefert.", nil)
 	}
 	return tok, nil
 }
@@ -108,7 +108,7 @@ func (c *Connector) ExchangeCode(ctx context.Context, redirectURI, code string) 
 func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Credentials, error) {
 	if creds.RefreshToken == "" {
 		return Credentials{}, publish.Permanent(publish.CodeAuth,
-			"Das LinkedIn-Zugriffstoken ist abgelaufen, bitte Konto neu verbinden", nil)
+			"Das LinkedIn-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
 	}
 	cfg, err := c.clientConfig(ctx)
 	if err != nil {
@@ -125,7 +125,7 @@ func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Creden
 		var pe *publish.Error
 		if errors.As(err, &pe) && (pe.Status == http.StatusBadRequest || pe.Status == http.StatusUnauthorized) {
 			return Credentials{}, &publish.Error{Kind: publish.KindPermanent, Code: publish.CodeAuth, Status: pe.Status,
-				Message: "LinkedIn hat die Token-Erneuerung abgelehnt, bitte Konto neu verbinden", Err: pe}
+				Message: "LinkedIn hat die Token-Erneuerung abgelehnt. Verbinde das Konto neu.", Err: pe}
 		}
 		return Credentials{}, err
 	}
@@ -252,7 +252,7 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, _ json.RawMessa
 	case errors.Is(err, errACLForbidden):
 		if want == "" {
 			return publish.OAuthResult{}, publish.Permanent(publish.CodeInvalidAccount,
-				"Bitte gib die LinkedIn-Organisations-ID an", nil)
+				"Gib die LinkedIn-Organisations-ID an.", nil)
 		}
 	case err != nil:
 		return publish.OAuthResult{}, err
@@ -263,16 +263,16 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, _ json.RawMessa
 		}
 		if !found {
 			return publish.OAuthResult{}, publish.Permanent(publish.CodeAuth,
-				fmt.Sprintf("Das LinkedIn-Konto darf für die Organisation %s nicht posten (Rolle Administrator oder Content-Administrator erforderlich)", want), nil)
+				fmt.Sprintf("Das LinkedIn-Konto darf für die Organisation %s nicht posten (Rolle Administrator oder Content-Administrator erforderlich).", want), nil)
 		}
 	case len(orgs) == 1:
 		want = orgs[0]
 	case len(orgs) == 0:
 		return publish.OAuthResult{}, publish.Permanent(publish.CodeAuth,
-			"Das LinkedIn-Konto verwaltet keine Organisationsseite", nil)
+			"Das LinkedIn-Konto verwaltet keine Organisationsseite.", nil)
 	default:
 		return publish.OAuthResult{}, publish.Permanent(publish.CodeInvalidAccount,
-			fmt.Sprintf("Das LinkedIn-Konto verwaltet %d Organisationen, bitte gib die Organisations-ID an (%s)", len(orgs), strings.Join(orgs, ", ")), nil)
+			fmt.Sprintf("Das LinkedIn-Konto verwaltet %d Organisationen. Gib die Organisations-ID an (%s).", len(orgs), strings.Join(orgs, ", ")), nil)
 	}
 
 	st.OrganizationID = want

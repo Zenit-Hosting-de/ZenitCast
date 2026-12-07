@@ -222,7 +222,7 @@ func (c *Connector) do(ctx context.Context, gc graphCall, out any, secrets ...st
 	}
 	req, err := http.NewRequestWithContext(ctx, gc.method, endpoint, body)
 	if err != nil {
-		return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+		return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

@@ -32,11 +32,11 @@ type Page struct {
 func (c *Connector) clientConfig(ctx context.Context) (ClientConfig, error) {
 	cfg, err := c.client(ctx)
 	if err != nil {
-		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "Die Meta-App-Konfiguration konnte nicht gelesen werden", nil)
+		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "Die Meta-App-Konfiguration konnte nicht gelesen werden.", nil)
 	}
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
 		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount,
-			"Für Meta sind keine App-ID und kein App-Secret hinterlegt", nil)
+			"Für Meta sind keine App-ID und kein App-Secret hinterlegt.", nil)
 	}
 	return cfg, nil
 }
@@ -82,7 +82,7 @@ func (c *Connector) tokenCall(ctx context.Context, params url.Values, secrets ..
 		return Token{}, err
 	}
 	if tok.AccessToken == "" {
-		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "Meta hat kein Zugriffstoken geliefert", nil)
+		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "Meta hat kein Zugriffstoken geliefert.", nil)
 	}
 	return tok, nil
 }
@@ -144,7 +144,7 @@ func (c *Connector) beginSettings(raw json.RawMessage) (Settings, error) {
 	st.Target = st.target()
 	st.PageID = strings.TrimSpace(st.PageID)
 	if st.PageID != "" && !idRe.MatchString(st.PageID) {
-		return Settings{}, publish.Permanent(publish.CodeInvalidAccount, "Die Seiten-ID ist ungültig", nil)
+		return Settings{}, publish.Permanent(publish.CodeInvalidAccount, "Die Seiten-ID ist ungültig.", nil)
 	}
 	st.ImageURL = strings.TrimSpace(st.ImageURL)
 	return st, nil
@@ -198,7 +198,7 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, _ json.RawMessa
 	if st.Target == TargetInstagram {
 		if st.InstagramUserID == "" {
 			return publish.OAuthResult{}, publish.Permanent(publish.CodeInvalidAccount,
-				fmt.Sprintf("Mit der Facebook-Seite „%s“ ist kein Instagram-Business- oder Creator-Konto verknüpft", page.Name), nil)
+				fmt.Sprintf("Mit der Facebook-Seite „%s“ ist kein Instagram-Business- oder Creator-Konto verknüpft.", page.Name), nil)
 		}
 		display = "@" + st.InstagramUsername
 	}
@@ -217,7 +217,7 @@ func selectPage(pages []Page, st Settings) (Page, error) {
 	}
 	if len(usable) == 0 {
 		return Page{}, publish.Permanent(publish.CodeInvalidAccount,
-			"Das Facebook-Konto verwaltet keine Seite, für die ZenitCast freigegeben wurde", nil)
+			"Das Facebook-Konto verwaltet keine Seite, für die ZenitCast freigegeben wurde.", nil)
 	}
 	if st.PageID != "" {
 		for _, p := range usable {
@@ -226,7 +226,7 @@ func selectPage(pages []Page, st Settings) (Page, error) {
 			}
 		}
 		return Page{}, publish.Permanent(publish.CodeInvalidAccount,
-			"Die gewählte Facebook-Seite wurde bei der Anmeldung nicht freigegeben", nil)
+			"Die gewählte Facebook-Seite wurde bei der Anmeldung nicht freigegeben.", nil)
 	}
 	if st.target() == TargetInstagram {
 		for _, p := range usable {

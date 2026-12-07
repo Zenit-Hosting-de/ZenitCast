@@ -312,7 +312,7 @@ func (c *Connector) ValidateFor(_ context.Context, acc publish.Account, pc publi
 func validatePage(pc publish.PostContent, caps publish.Capabilities) []publish.Issue {
 	issues := publish.ValidateLength(pc.Render(), caps)
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l, false) {
-		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
+		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	return issues
 }
@@ -327,7 +327,7 @@ func validateInstagram(pc publish.PostContent, st Settings) []publish.Issue {
 		})
 	}
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l, false) {
-		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
+		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	img := strings.TrimSpace(st.ImageURL)
 	switch {
@@ -338,7 +338,7 @@ func validateInstagram(pc publish.PostContent, st Settings) []publish.Issue {
 				"öffentliche Bild-URL (JPEG, https), bis Medien unterstützt werden.",
 		})
 	case !validLink(img, true):
-		issues = append(issues, publish.Issue{Code: IssueMediaInvalid, Message: "Die Bild-URL für Instagram muss eine öffentliche https-URL sein."})
+		issues = append(issues, publish.Issue{Code: IssueMediaInvalid, Message: "Die Bild-URL für Instagram muss eine öffentliche https-Adresse sein."})
 	}
 	return issues
 }
@@ -390,15 +390,15 @@ func (c *Connector) session(ctx context.Context, acc publish.Account) (session, 
 		return session{}, err
 	}
 	if creds.PageAccessToken == "" {
-		return session{}, publish.Permanent(publish.CodeAuth, "Für das Meta-Konto ist kein Zugriffstoken hinterlegt", nil)
+		return session{}, publish.Permanent(publish.CodeAuth, "Für das Meta-Konto ist kein Zugriffstoken hinterlegt.", nil)
 	}
 	st.Target = st.target()
 	if !idRe.MatchString(st.PageID) {
-		return session{}, publish.Permanent(publish.CodeInvalidAccount, "Für das Meta-Konto ist keine gültige Seiten-ID hinterlegt", nil)
+		return session{}, publish.Permanent(publish.CodeInvalidAccount, "Für das Meta-Konto ist keine gültige Seiten-ID hinterlegt.", nil)
 	}
 	if st.Target == TargetInstagram && !idRe.MatchString(st.InstagramUserID) {
 		return session{}, publish.Permanent(publish.CodeInvalidAccount,
-			"Für das Meta-Konto ist kein Instagram-Konto hinterlegt, bitte neu verbinden", nil)
+			"Für das Meta-Konto ist kein Instagram-Konto hinterlegt. Verbinde das Konto neu.", nil)
 	}
 	return session{settings: st, token: creds.PageAccessToken, proof: c.proof(ctx, creds.PageAccessToken)}, nil
 }
@@ -437,7 +437,7 @@ func (c *Connector) publishPage(ctx context.Context, s session, pc publish.PostC
 		return publish.PublishResult{}, err
 	}
 	if !postIDRe.MatchString(res.ID) {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Facebook hat keine Beitrags-ID zurückgegeben", nil)
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Facebook hat keine Beitrags-ID zurückgegeben.", nil)
 	}
 	return publish.PublishResult{ExternalID: res.ID, URL: "https://www.facebook.com/" + res.ID}, nil
 }
@@ -476,7 +476,7 @@ func (c *Connector) publishInstagram(ctx context.Context, s session, pc publish.
 			return publish.PublishResult{}, err
 		}
 		if !idRe.MatchString(container.ID) {
-			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Instagram hat keine Container-ID zurückgegeben", nil)
+			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Instagram hat keine Container-ID zurückgegeben.", nil)
 		}
 		containerID = container.ID
 		if at.SaveState != nil {
@@ -485,7 +485,7 @@ func (c *Connector) publishInstagram(ctx context.Context, s session, pc publish.
 				err = at.SaveState(ctx, b)
 			}
 			if err != nil {
-				return publish.PublishResult{}, publish.Transient(publish.CodeServer, "Instagram: Versuchsstatus konnte nicht gespeichert werden", err)
+				return publish.PublishResult{}, publish.Transient(publish.CodeServer, "Instagram: Versuchsstatus konnte nicht gespeichert werden.", err)
 			}
 		}
 	}
@@ -497,7 +497,7 @@ func (c *Connector) publishInstagram(ctx context.Context, s session, pc publish.
 		return publish.PublishResult{}, err
 	}
 	if !idRe.MatchString(media.ID) {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Instagram hat keine Medien-ID zurückgegeben", nil)
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Instagram hat keine Medien-ID zurückgegeben.", nil)
 	}
 	return c.instagramResult(ctx, s, media.ID), nil
 }
@@ -578,7 +578,7 @@ func (c *Connector) findInstagramMedia(ctx context.Context, s session, caption s
 		return m.ID, nil
 	}
 	return "", publish.Permanent(publish.CodeInvalidResponse,
-		"Instagram hat den Beitrag bereits veröffentlicht, er wurde aber nicht gefunden", nil)
+		"Instagram hat den Beitrag bereits veröffentlicht, er wurde aber nicht gefunden.", nil)
 }
 
 // waitForContainer polls status_code until FINISHED. ERROR and EXPIRED are
@@ -598,17 +598,18 @@ func (c *Connector) waitForContainer(ctx context.Context, s session, id string) 
 		case "ERROR", "EXPIRED":
 			msg := "Instagram konnte das Bild nicht verarbeiten"
 			if d := strings.TrimSpace(st.Status); d != "" && utf8.RuneCountInString(d) < 300 {
-				msg += ": " + d
+				msg += ": " + strings.TrimSuffix(d, ".")
 			}
+			msg += "."
 			return publish.Permanent(publish.CodeRejected, msg, nil)
 		}
 		if i < c.pollTries-1 {
 			if err := c.sleep(ctx, c.pollEvery); err != nil {
-				return publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen", err)
+				return publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen.", err)
 			}
 		}
 	}
-	return publish.Transient(publish.CodeServer, "Instagram hat das Bild noch nicht verarbeitet", nil)
+	return publish.Transient(publish.CodeServer, "Instagram hat das Bild noch nicht verarbeitet.", nil)
 }
 
 // TestConnection reads the Page or Instagram account the token belongs to.
@@ -627,7 +628,7 @@ func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (st
 			return "", err
 		}
 		if ig.ID == "" {
-			return "", publish.Permanent(publish.CodeInvalidResponse, "Instagram hat kein Konto zurückgegeben", nil)
+			return "", publish.Permanent(publish.CodeInvalidResponse, "Instagram hat kein Konto zurückgegeben.", nil)
 		}
 		return fmt.Sprintf("Verbunden als @%s (Instagram)", ig.Username), nil
 	}
@@ -639,7 +640,7 @@ func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (st
 		return "", err
 	}
 	if page.ID == "" {
-		return "", publish.Permanent(publish.CodeInvalidResponse, "Facebook hat keine Seite zurückgegeben", nil)
+		return "", publish.Permanent(publish.CodeInvalidResponse, "Facebook hat keine Seite zurückgegeben.", nil)
 	}
 	return fmt.Sprintf("Verbunden mit der Facebook-Seite „%s“", page.Name), nil
 }

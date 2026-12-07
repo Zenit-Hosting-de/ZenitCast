@@ -64,10 +64,10 @@ func CodeChallenge(verifier string) string {
 func (c *Connector) clientConfig(ctx context.Context) (ClientConfig, error) {
 	cfg, err := c.client(ctx)
 	if err != nil {
-		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "X-App-Zugangsdaten konnten nicht geladen werden", nil)
+		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "X-App-Zugangsdaten konnten nicht geladen werden.", nil)
 	}
 	if cfg.ClientID == "" {
-		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "Für X ist keine Client-ID hinterlegt", nil)
+		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "Für X ist keine Client-ID hinterlegt.", nil)
 	}
 	return cfg, nil
 }
@@ -94,7 +94,7 @@ func (c *Connector) token(ctx context.Context, cfg ClientConfig, form url.Values
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiBase+"/2/oauth2/token", strings.NewReader(form.Encode()))
 	if err != nil {
-		return Token{}, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+		return Token{}, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if cfg.ClientSecret != "" {
@@ -105,7 +105,7 @@ func (c *Connector) token(ctx context.Context, cfg ClientConfig, form url.Values
 		return Token{}, err
 	}
 	if tok.AccessToken == "" {
-		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "X hat kein Zugriffstoken geliefert", nil)
+		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "X hat kein Zugriffstoken geliefert.", nil)
 	}
 	return tok, nil
 }
@@ -133,7 +133,7 @@ func (c *Connector) ExchangeCode(ctx context.Context, redirectURI, code, codeVer
 // permanent CodeAuth error: the account must be reconnected.
 func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Credentials, error) {
 	if creds.RefreshToken == "" {
-		return Credentials{}, publish.Permanent(publish.CodeAuth, "Das X-Zugriffstoken ist abgelaufen, bitte Konto neu verbinden", nil)
+		return Credentials{}, publish.Permanent(publish.CodeAuth, "Das X-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
 	}
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
@@ -160,7 +160,7 @@ func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Creden
 		var pe *publish.Error
 		if errors.As(err, &pe) && (pe.Status == http.StatusBadRequest || pe.Status == http.StatusUnauthorized) {
 			return Credentials{}, &publish.Error{Kind: publish.KindPermanent, Code: publish.CodeAuth, Status: pe.Status,
-				Message: "X hat die Token-Erneuerung abgelehnt, bitte Konto neu verbinden", Err: pe}
+				Message: "X hat die Token-Erneuerung abgelehnt. Verbinde das Konto neu.", Err: pe}
 		}
 		return Credentials{}, err
 	}
@@ -193,7 +193,7 @@ func (c *Connector) BeginOAuth(ctx context.Context, _ json.RawMessage, redirectU
 	}
 	verifier, err := NewCodeVerifier()
 	if err != nil {
-		return publish.OAuthBegin{}, publish.Transient(publish.CodeNetwork, "Zufallswert für die Anmeldung konnte nicht erzeugt werden", nil)
+		return publish.OAuthBegin{}, publish.Transient(publish.CodeNetwork, "Zufallswert für die Anmeldung konnte nicht erzeugt werden.", nil)
 	}
 	return publish.OAuthBegin{
 		AuthorizeURL: c.AuthorizeURL(cfg.ClientID, redirectURI, state, CodeChallenge(verifier)),
@@ -211,7 +211,7 @@ func (c *Connector) CompleteOAuth(ctx context.Context, _, pending json.RawMessag
 		return publish.OAuthResult{}, err
 	}
 	if p.CodeVerifier == "" {
-		return publish.OAuthResult{}, publish.Permanent(publish.CodeInvalidAccount, "Der Anmeldevorgang ist unvollständig, bitte erneut verbinden", nil)
+		return publish.OAuthResult{}, publish.Permanent(publish.CodeInvalidAccount, "Der Anmeldevorgang ist unvollständig. Verbinde das Konto erneut.", nil)
 	}
 	tok, err := c.ExchangeCode(ctx, redirectURI, code, p.CodeVerifier)
 	if err != nil {
