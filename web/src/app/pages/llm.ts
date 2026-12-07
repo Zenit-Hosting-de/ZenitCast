@@ -617,12 +617,12 @@ export class LlmPage {
       .open<string, TextDialogData, TextDialog>(TextDialog, {
         data: {
           title: `Token für ${adapter.displayName}`,
-          body: 'Der Token wird verschlüsselt gespeichert und nicht wieder angezeigt.',
+          body: 'Das Token wird verschlüsselt gespeichert und nicht wieder angezeigt.',
           label: 'Token',
           confirmLabel: 'Token speichern',
           inputType: 'password',
           mono: true,
-          requiredMessage: 'Füge den Token ein.',
+          requiredMessage: 'Füge das Token ein.',
         },
       })
       .closed.subscribe(async (value) => {
