@@ -118,6 +118,10 @@ deps-down: ## Stop and remove the development Postgres and Redis containers
 docker: ## Build the container image for the local platform (tag: IMAGE:VERSION)
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t $(IMAGE):$(VERSION) .
 
+.PHONY: install
+install: ## Install or upgrade ZenitCast in the current Kubernetes cluster (options: ARGS="--domain cast.example.org")
+	./deploy/install.sh $(ARGS)
+
 .PHONY: validate-json
 validate-json: ## Check that all JSON files outside web/ parse
 	@for f in $$(git ls-files '*.json' | grep -v '^web/'); do python3 -m json.tool "$$f" >/dev/null || { echo "invalid: $$f"; exit 1; }; done; echo "all JSON files parse"
