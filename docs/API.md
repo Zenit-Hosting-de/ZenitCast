@@ -1,0 +1,110 @@
+# REST API contract
+
+Base path `/api`. JSON in and out, field names camelCase as in `internal/domain`. Times are RFC 3339 UTC.
+Errors: `{"error": {"code": "not_found", "message": "…"}}` with a matching HTTP status.
+Auth: session cookie `zc_session` (HttpOnly, SameSite=Lax); every non-GET request sends header `X-CSRF-Token`
+with the value from `GET /api/auth/me`. Roles: A = admin, E = editor, R = reviewer; "any" = any logged-in user.
+
+## Setup and auth
+
+| Method | Path | Role | Body / Result |
+|---|---|---|---|
+| GET | `/api/setup/status` | public | `{"setupRequired": bool}` |
+| POST | `/api/setup` | public, only while setup required | `{"setupKey","username","displayName","password"}` → `204`, logs in |
+| POST | `/api/auth/login` | public | `{"username","password"}` → `{"user": User, "csrfToken"}` |
+| POST | `/api/auth/logout` | any | `204` |
+| GET | `/api/auth/me` | any | `{"user": User, "csrfToken"}` |
+| GET/POST | `/api/users` | A | list / create `{"username","displayName","password","role"}` |
+| PATCH/DELETE | `/api/users/{id}` | A | `{"displayName"?,"role"?,"active"?,"password"?}` |
+
+## Configuration
+
+| Method | Path | Role | Body / Result |
+|---|---|---|---|
+| GET | `/api/config` | A | `ConfigDocument[]` |
+| GET | `/api/config/{key}` | A | `ConfigDocument` |
+| PUT | `/api/config/{key}` | A | `{"data": {...}, "version": n, "comment"?}` → `ConfigDocument`; `409` on version mismatch, `422` with `{"error": {"code":"invalid","details":[{"path","message"}]}}` |
+| GET | `/api/config/{key}/history` | A | `[{"version","changedBy","changedAt","comment"}]` |
+| POST | `/api/config/{key}/restore/{version}` | A | `ConfigDocument` |
+| GET | `/api/config/{key}/schema` | A | JSON Schema |
+| GET | `/api/config/export` | A | `{"documents": {key: data}}` |
+| POST | `/api/config/import` | A | same shape → `204` |
+| GET | `/api/audit?limit&before` | A | `AuditEntry[]` |
+
+## LLM
+
+| Method | Path | Role | Body / Result |
+|---|---|---|---|
+| GET | `/api/llm/adapters` | any | `[{"id","displayName","preset","enabled","state": AdapterState, "vendor": {"name","termsUrl"}}]` |
+| POST | `/api/llm/adapters/{id}/install` | A | `{"acceptTerms": true}` → `{"sessionId"}` (output via WebSocket) |
+| POST | `/api/llm/adapters/{id}/uninstall` | A | `{"sessionId"}` |
+| POST | `/api/llm/adapters/{id}/login` | A | `{"sessionId"}` (interactive via WebSocket) |
+| POST | `/api/llm/adapters/{id}/credentials` | A | multipart `archive` (tar.gz/zip of the CLI config dir) → `204` |
+| PUT | `/api/llm/adapters/{id}/token` | A | `{"token"}` → `204` (stored encrypted) |
+| POST | `/api/llm/adapters/{id}/unpause` | A | `204` |
+| POST | `/api/llm/adapters/{id}/probe` | A | `AdapterState` |
+| GET | `/api/llm/stats?days=7` | any | `[{"adapter","calls","success","errors","limit","timeouts","avgDurationMs"}]` |
+| GET | `/api/llm/calls?adapter&status&limit&before` | A | `LLMCall[]` |
+| GET | `/api/llm/jobs?status&limit` | any | `LLMJob[]` |
+| POST | `/api/llm/jobs/{id}/retry` | E | `LLMJob` |
+| WS | `/api/ws/sessions/{sessionId}` | A | server → `{"type":"output","text"}`, `{"type":"exit","code"}`; client → `{"type":"input","text"}` |
+
+## Sources and ideas
+
+| Method | Path | Role | Body / Result |
+|---|---|---|---|
+| GET/POST | `/api/sources` | any / A | `Source[]` / create Source (without id) |
+| GET/PATCH/DELETE | `/api/sources/{id}` | any / A / A | |
+| POST | `/api/sources/{id}/poll` | E | `{"newItems": n}` |
+| GET | `/api/sources/{id}/items?limit` | any | `SourceItem[]` |
+| GET | `/api/ideas?status&limit` | any | `Idea[]` |
+| POST | `/api/ideas` | E | manual idea `{"title","angle","notes","campaignId"?,"targetUrl"?,"platforms":[...]}` → `Idea` (status ACCEPTED) |
+| POST | `/api/ideas/{id}/accept` | E | `{"platforms":[...], "variants": bool}` → `{"postId", "jobIds": [...]}` |
+| POST | `/api/ideas/{id}/discard` | E | `Idea` |
+
+## Posts, drafts and review
+
+| Method | Path | Role | Body / Result |
+|---|---|---|---|
+| GET | `/api/drafts?status&platform&limit` | any | `[PlatformDraft & {"post": Post, "idea": Idea}]` |
+| GET | `/api/drafts/{id}` | any | `{"draft": PlatformDraft, "post", "idea", "variants": PlatformDraft[], "events": ReviewEvent[], "validation": [{"code","message"}]}` |
+| PATCH | `/api/drafts/{id}` | E | `{"text"?,"hashtags"?,"linkUrl"?,"accountId"?}` → `PlatformDraft` (version+1, status back to IN_REVIEW if it was APPROVED/SCHEDULED) |
+| POST | `/api/drafts/{id}/submit` | E | DRAFT → IN_REVIEW |
+| POST | `/api/drafts/{id}/approve` | R | `{"comment"?}` |
+| POST | `/api/drafts/{id}/reject` | R | `{"comment"}` |
+| POST | `/api/drafts/{id}/select` | E | mark variant as selected |
+| POST | `/api/drafts/{id}/regenerate` | E | `{"hint"?}` → `{"jobId"}` |
+| POST | `/api/drafts/{id}/schedule` | R | `{"plannedAt"?, "useNextSlot"?: bool, "rrule"?, "until"?, "maxCount"?}` → `ScheduleEntry[]` |
+| POST | `/api/drafts/{id}/unschedule` | R | back to DRAFT, cancels entries |
+
+## Schedule
+
+| Method | Path | Role | Body / Result |
+|---|---|---|---|
+| GET | `/api/schedule?from&to&platform` | any | `[ScheduleEntry & {"draft": PlatformDraft, "publication"?: Publication}]` |
+| PATCH | `/api/schedule/{id}` | R | `{"plannedAt"}` |
+| DELETE | `/api/schedule/{id}` | R | cancel |
+| POST | `/api/schedule/{id}/retry` | R | retry a FAILED entry |
+| GET/POST | `/api/slots` | any / A | `TimeSlot[]` / create |
+| PATCH/DELETE | `/api/slots/{id}` | A | |
+| GET | `/api/slots/next?platform&accountId` | any | `{"plannedAt"}` |
+
+## Accounts, campaigns, metrics
+
+| Method | Path | Role | Body / Result |
+|---|---|---|---|
+| GET | `/api/platforms` | any | `[{"id","displayName","capabilities": {...}, "auth": "webhook"|"oauth"}]` |
+| GET | `/api/accounts` | any | `PlatformAccount[]` (never credentials) |
+| POST | `/api/accounts` | A | webhook platforms: `{"platform","displayName","settings","credentials": {"webhookUrl"}}` |
+| POST | `/api/accounts/oauth/{platform}/start` | A | `{"displayName","settings": {"instanceUrl"}}` → `{"authorizeUrl"}` |
+| GET | `/api/oauth/{platform}/callback` | public (state-checked) | redirect to `/accounts` |
+| DELETE | `/api/accounts/{id}` | A | |
+| POST | `/api/accounts/{id}/test` | A | `{"ok": bool, "message"}` |
+| GET/POST | `/api/campaigns` | any / E | |
+| PATCH/DELETE | `/api/campaigns/{id}` | E | |
+| GET | `/api/campaigns/{id}/report` | any | `{"campaign", "byPlatform": [{"platform","posts","likes","shares","comments","impressions","clicks"}], "posts": [...]}` |
+| GET | `/api/dashboard` | any | `{"pendingReview": n, "scheduledNext": [...], "failed": n, "adapters": [...], "recentPublications": [...]}` |
+
+## Health (no `/api` prefix)
+
+`GET /healthz` (liveness), `GET /readyz` (readiness), `GET /metrics` (Prometheus), `GET /api/health/llm` (per adapter).
