@@ -106,6 +106,23 @@ func tidySpaces(s string) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
+// trailingURLPunct returns the trailing punctuation of a urlRe match that
+// Mastodon's URL extractor does not treat as part of the URL: ".,;:!?'" and
+// unbalanced closing parentheses.
+func trailingURLPunct(u string) string {
+	end := len(u)
+	for end > 0 {
+		ch := u[end-1]
+		if strings.IndexByte(`.,;:!?'`, ch) >= 0 ||
+			ch == ')' && strings.Count(u[:end], "(") < strings.Count(u[:end], ")") {
+			end--
+			continue
+		}
+		break
+	}
+	return u[end:]
+}
+
 // CountLength counts the characters (Unicode code points) of s. When
 // linkLength > 0 it counts like Mastodon: user-perceived characters
 // (GraphemeLen), every http(s) URL as exactly linkLength characters and
@@ -115,9 +132,9 @@ func CountLength(s string, linkLength int) int {
 		return utf8.RuneCountInString(s)
 	}
 	urls := 0
-	s = urlRe.ReplaceAllStringFunc(s, func(string) string {
+	s = urlRe.ReplaceAllStringFunc(s, func(m string) string {
 		urls++
-		return ""
+		return trailingURLPunct(m)
 	})
 	s = mentionRe.ReplaceAllString(s, "$1$2")
 	return GraphemeLen(s) + urls*linkLength

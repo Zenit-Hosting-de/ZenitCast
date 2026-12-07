@@ -46,6 +46,16 @@ func TestCountLength(t *testing.T) {
 	if n := CountLength("Hi @alice@example.social!", 23); n != len("Hi @alice!") {
 		t.Fatalf("mention: got %d", n)
 	}
+	// Trailing punctuation and an unbalanced ")" are not part of the URL.
+	if n := CountLength("Siehe https://example.com/x.", 23); n != len("Siehe .")+23 {
+		t.Fatalf("trailing dot: got %d", n)
+	}
+	if n := CountLength("(https://example.com/x)", 23); n != 2+23 {
+		t.Fatalf("closing paren: got %d", n)
+	}
+	if n := CountLength("https://en.wikipedia.org/wiki/Go_(Spiel)", 23); n != 23 {
+		t.Fatalf("balanced paren: got %d", n)
+	}
 	if n := CountLength("mail me: bob@example.com", 23); n != len("mail me: bob@example.com") {
 		t.Fatalf("email must count fully: got %d", n)
 	}
