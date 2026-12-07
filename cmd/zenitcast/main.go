@@ -6,6 +6,8 @@
 //	zenitcast healthcheck                   GET /healthz on the listen address (Docker HEALTHCHECK)
 //	zenitcast admin reset --user <name>     set a new password for a user (printed once)
 //	zenitcast admin rotate-keys             re-encrypt stored secrets with the current key
+//	zenitcast admin check-context-feed <file|URL> [--key-env NAME]
+//	                                        check a context feed document against format v1
 //	zenitcast version                       print the version
 package main
 
@@ -84,6 +86,10 @@ Commands:
                             (--password-stdin reads the password from stdin)
   admin rotate-keys         re-encrypt all stored secrets with ZENITCAST_ENCRYPTION_KEY
                             (needs ZENITCAST_ENCRYPTION_KEY_OLD)
+  admin check-context-feed FILE|URL|- [--key-env NAME]
+                            check a context feed document against format v1 and
+                            summarize it; --key-env names the environment variable
+                            with the access key (sent as Bearer token, HTTPS only)
   version                   print the version
 `)
 }
@@ -178,7 +184,8 @@ func cmdHealthcheck(stdout io.Writer) error {
 	return nil
 }
 
-const adminUsage = "usage: zenitcast admin reset --user <name> [--password-stdin] | zenitcast admin rotate-keys"
+const adminUsage = "usage: zenitcast admin reset --user <name> [--password-stdin] | zenitcast admin rotate-keys | " +
+	"zenitcast admin check-context-feed <file|URL|-> [--key-env NAME]"
 
 func cmdAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 {
@@ -192,6 +199,8 @@ func cmdAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
 			return errors.New("usage: zenitcast admin rotate-keys")
 		}
 		return cmdRotateKeys(stdout)
+	case "check-context-feed":
+		return cmdCheckContextFeed(args[1:], stdin, stdout)
 	}
 	return errors.New(adminUsage)
 }
