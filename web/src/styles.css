@@ -50,6 +50,7 @@
   flex-wrap: wrap;
   gap: var(--space-3);
   align-items: end;
+  margin: 0;
 }
 
 .app-row > z-field {
