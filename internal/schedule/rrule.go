@@ -46,6 +46,9 @@ func BuildRecurrence(rule string, start time.Time, loc *time.Location, until *ti
 		u := opt.Until
 		until = &u
 	}
+	if n := maxPerDay(opt); n > MaxOccurrencesPerDay {
+		return domain.Recurrence{}, fmt.Errorf("%w: the rule yields up to %d occurrences per day, at most %d are allowed", ErrInvalidRule, n, MaxOccurrencesPerDay)
+	}
 	if maxCount != nil && *maxCount <= 0 {
 		return domain.Recurrence{}, fmt.Errorf("%w: maxCount must be positive", ErrInvalidRule)
 	}
@@ -59,6 +62,41 @@ func BuildRecurrence(rule string, start time.Time, loc *time.Location, until *ti
 		return domain.Recurrence{}, err
 	}
 	return rec, nil
+}
+
+// MaxOccurrencesPerDay bounds how dense a recurrence may be (hourly at most).
+// Every occurrence becomes a schedule entry and a publish, materialised
+// Horizon ahead, so a FREQ=SECONDLY or MINUTELY rule would create millions
+// of rows in one transaction.
+const MaxOccurrencesPerDay = 24
+
+// maxPerDay is an upper bound on the occurrences opt can yield on one day:
+// the hours of a day it can hit times the minutes per hour times the seconds
+// per minute (BY* lists filter a finer FREQ, which only lowers the count).
+func maxPerDay(opt *rrule.ROption) int {
+	distinct := func(v []int) int {
+		m := map[int]bool{}
+		for _, x := range v {
+			m[x] = true
+		}
+		return len(m)
+	}
+	per := func(n int) int { // steps of INTERVAL that fit into n units
+		i := max(opt.Interval, 1)
+		return (n + i - 1) / i
+	}
+	h, m, s := distinct(opt.Byhour), distinct(opt.Byminute), distinct(opt.Bysecond)
+	switch opt.Freq {
+	case rrule.SECONDLY:
+		return per(86400)
+	case rrule.MINUTELY:
+		return per(1440) * max(s, 1)
+	case rrule.HOURLY:
+		if h == 0 {
+			h = per(24)
+		}
+	}
+	return max(h, 1) * max(m, 1) * max(s, 1)
 }
 
 // ParseRecurrence turns a stored recurrence into an rrule with its Until

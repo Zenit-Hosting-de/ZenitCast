@@ -248,7 +248,8 @@ Ein freigegebener Entwurf wird geplant (Reviewer):
 - **Nächster freier Slot:** ZenitCast schlägt den nächsten passenden Zeitslot für Plattform und Konto vor.
 - **Fester Zeitpunkt:** du wählst Datum und Uhrzeit selbst.
 - **Wiederholung:** du gibst eine Regel im RRULE-Format an, optional mit Enddatum oder maximaler Anzahl. Termine werden
-  rollierend 30 Tage im Voraus angelegt.
+  rollierend 30 Tage im Voraus angelegt. Eine Regel darf höchstens 24 Termine pro Tag ergeben (also höchstens stündlich);
+  `FREQ=SECONDLY`, `FREQ=MINUTELY` oder mehrere Minuten pro Stunde werden abgelehnt.
 
 Beispiele für Wiederholungen:
 
