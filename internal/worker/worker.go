@@ -373,8 +373,13 @@ func (w *Worker) handle(ctx context.Context, d jobs.Delivery) {
 // Execute runs a job through the router. It returns a nil Result when the
 // job should be deferred until out.ResumeAt.
 func (w *Worker) Execute(ctx context.Context, job jobs.Job) (*jobs.Result, router.Outcome) {
-	for id, env := range job.Env {
-		w.setEnv(id, env)
+	// The app attaches the current token of every enabled adapter; a missing
+	// entry means none is stored (anymore), so drop a cached one instead of
+	// letting probes and login sessions keep using a revoked token.
+	for _, ja := range job.Adapters {
+		if ja.Config.Enabled {
+			w.setEnv(ja.ID, job.Env[ja.ID])
+		}
 	}
 	fail := func(msg string) (*jobs.Result, router.Outcome) {
 		return &jobs.Result{JobID: job.ID, Task: job.Task, Status: domain.JobFailed, Error: msg, FinishedAt: time.Now().UTC()}, router.Outcome{}

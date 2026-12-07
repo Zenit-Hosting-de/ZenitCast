@@ -68,9 +68,8 @@ func (w *Worker) dispatch(ctx context.Context, cmd jobs.Command) {
 		if stale {
 			return
 		}
-		if cmd.Env != nil {
-			w.setEnv(cmd.Adapter, cmd.Env)
-		}
+		// The app always sends the stored token; none means it was deleted.
+		w.setEnv(cmd.Adapter, cmd.Env)
 		u, err := w.Probe(ctx, cmd.Adapter)
 		r := jobs.Reply{OK: err == nil, State: u}
 		if err != nil {

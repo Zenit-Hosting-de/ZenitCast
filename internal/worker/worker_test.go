@@ -577,3 +577,30 @@ func TestImportArchiveMergeKeepsPrograms(t *testing.T) {
 		}
 	}
 }
+
+// A token deleted in the app must not stay cached in the worker: jobs and
+// probes without it clear the cached environment used by probes and sessions.
+func TestWorkerDropsDeletedToken(t *testing.T) {
+	e := newTestEnv(t, map[string]llm.AdapterConfig{
+		"ok": jobstest.FakeAdapterConfig(map[string]string{"FAKECLI_MODE": "text", "FAKECLI_OUTPUT": `{"text":"eins"}`}),
+	}, true)
+	ctx := context.Background()
+	tok := map[string]string{"ZENITCAST_CLI_TOKEN": "s3cret"}
+
+	j := e.job("drafts", llm.StrategyPrimaryFallback, "ok")
+	j.Env = map[string]map[string]string{"ok": tok}
+	e.w.Execute(ctx, j)
+	if got := e.w.getEnv("ok"); got["ZENITCAST_CLI_TOKEN"] != "s3cret" {
+		t.Fatalf("env after job with token = %v", got)
+	}
+	e.w.Execute(ctx, e.job("drafts", llm.StrategyPrimaryFallback, "ok"))
+	if got := e.w.getEnv("ok"); got != nil {
+		t.Fatalf("env after job without token = %v", got)
+	}
+
+	e.w.setEnv("ok", tok)
+	e.w.dispatch(ctx, jobs.Command{ID: uuid.NewString(), Type: jobs.CmdProbe, Adapter: "ok"})
+	if got := e.w.getEnv("ok"); got != nil {
+		t.Fatalf("env after probe without token = %v", got)
+	}
+}
