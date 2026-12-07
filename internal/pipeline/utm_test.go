@@ -14,6 +14,7 @@ func TestUTMBuilder(t *testing.T) {
 		{"https://shop.de/suche?q=v server&t=\"a\"<b>", "mastodon", "", "https://shop.de/suche?q=v%20server&t=%22a%22%3Cb%3E&utm_source=mastodon&utm_medium=social"},
 		{"https://müller.de/über?q=ä", "mastodon", "", "https://müller.de/%C3%BCber?q=ä&utm_source=mastodon&utm_medium=social"},
 		{"https://user@bücher.de:8443", "x", "", "https://user@bücher.de:8443?utm_source=x&utm_medium=social"},
+		{"https://e.org/p?utm_campaign=newsletter&utm_content=hero&a=1&Utm_Term=t&utm_id=7", "mastodon", "", "https://e.org/p?a=1&utm_source=mastodon&utm_medium=social"},
 		{"", "x", "c", ""},
 	}
 	for _, c := range cases {

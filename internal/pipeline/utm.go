@@ -30,9 +30,9 @@ type UTMBuilder struct {
 // Build returns rawURL with utm_source=<platform>, utm_medium=<Medium> and,
 // when campaignSlug is set, utm_campaign=<campaignSlug>. Existing query
 // parameters keep their order and encoding (only characters that are not
-// allowed in a query are escaped); existing utm_source, utm_medium
-// and utm_campaign values are replaced. The fragment is kept. An empty
-// rawURL yields "".
+// allowed in a query are escaped); existing utm_* parameters (also
+// utm_content, utm_term, utm_id, …, which belong to another campaign) are
+// removed. The fragment is kept. An empty rawURL yields "".
 func (b UTMBuilder) Build(rawURL, platform, campaignSlug string) (string, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -59,8 +59,7 @@ func (b UTMBuilder) Build(rawURL, platform, campaignSlug string) (string, error)
 			if k, err := url.QueryUnescape(key); err == nil {
 				key = k
 			}
-			switch strings.ToLower(key) {
-			case UTMSource, UTMMedium, UTMCampaign:
+			if strings.HasPrefix(strings.ToLower(key), "utm_") {
 				continue
 			}
 			parts = append(parts, escapeQueryPart(p))
