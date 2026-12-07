@@ -114,6 +114,12 @@ async function type(fixture: Awaited<ReturnType<typeof setup>>['fixture'], text:
 }
 
 describe('ReviewEditorPage', () => {
+  it('loads the sibling drafts filtered by the post on the server', async () => {
+    const { requests } = await setup(draft({}));
+    const list = requests.find((r) => r.method === 'GET' && r.url.startsWith('/api/drafts?'));
+    expect(list?.url).toContain('postId=p1');
+  });
+
   it('counts the rendered post with links as 23 characters on X', async () => {
     const { el } = await setup(
       draft({ text: 'Neu', hashtags: ['zenit'], linkUrl: 'https://example.org/' + 'a'.repeat(60) }),

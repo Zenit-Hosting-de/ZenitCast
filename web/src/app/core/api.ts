@@ -114,8 +114,15 @@ export class Api {
   importConfig(body: ConfigExport): Promise<void> {
     return this.http.post('/config/import', body);
   }
-  audit(limit = 50, before?: { createdAt: string; id: string }, signal?: AbortSignal): Promise<AuditEntry[]> {
-    return this.http.get('/audit', { query: { limit, before: before?.createdAt, beforeId: before?.id }, signal });
+  audit(
+    limit = 50,
+    before?: { createdAt: string; id: string },
+    signal?: AbortSignal,
+  ): Promise<AuditEntry[]> {
+    return this.http.get('/audit', {
+      query: { limit, before: before?.createdAt, beforeId: before?.id },
+      signal,
+    });
   }
 
   // LLM
@@ -201,7 +208,7 @@ export class Api {
 
   // Drafts and review
   drafts(
-    filter: { status?: DraftStatus; platform?: string; limit?: number } = {},
+    filter: { status?: DraftStatus; platform?: string; postId?: string; limit?: number } = {},
     signal?: AbortSignal,
   ): Promise<DraftListItem[]> {
     return this.http.get('/drafts', { query: filter, signal });

@@ -353,7 +353,9 @@ export class ReviewEditorPage {
   private readonly siblings = resource({
     params: () => this.detail.value()?.post.id,
     loader: async ({ params, abortSignal }): Promise<DraftListItem[]> =>
-      (await this.api.drafts({ limit: 500 }, abortSignal)).filter((d) => d.postId === params),
+      (await this.api.drafts({ postId: params, limit: 500 }, abortSignal)).filter(
+        (d) => d.postId === params,
+      ),
   });
   private readonly platforms = resource({
     loader: ({ abortSignal }) => this.api.platforms(abortSignal),
