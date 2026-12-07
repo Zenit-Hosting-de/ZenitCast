@@ -104,9 +104,10 @@ nur Zahlen.
 
 - **LLM-Logs:** einstellbar im Dokument `general` (`llmLogRetentionDays`, Standard 90 Tage); ältere Einträge werden
   gelöscht.
-- **Einstellbare Löschfristen für Audit-Log und Sitzungsdaten:** **(geplant)**. Bis dahin legst du die Frist selbst fest
-  und löschst bei Bedarf in der Datenbank.
-- **Benutzer:** Ein Admin kann Konten deaktivieren oder löschen. Einträge im Audit-Log bleiben als Nachweis erhalten.
+- **Audit-Log:** einstellbar im Dokument `general` (`auditLogRetentionDays`, Standard 365 Tage, mindestens 30);
+  ältere Einträge löscht die stündliche Wartung. Wähle die Frist so, dass sie deinen Nachweispflichten genügt.
+- **Sitzungen:** abgelaufene Sitzungen löscht die stündliche Wartung.
+- **Benutzer:** Ein Admin kann Konten deaktivieren oder löschen. Einträge im Audit-Log bleiben bis zum Ablauf der Löschfrist als Nachweis erhalten.
 - **Backups:** Löschfristen gelten auch für Datenbank-Backups. Plane deren Aufbewahrung mit ein.
 
 ### 4.3 Was du als Betreiber regeln solltest

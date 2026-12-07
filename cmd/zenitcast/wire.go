@@ -226,8 +226,8 @@ func rotateKeys(ctx context.Context, v *web.Vault, log *slog.Logger) {
 	log.Info("encryption key rotation done", attrs...)
 }
 
-// housekeeping removes expired sessions and LLM call logs older than the
-// configured retention, once at start and then every interval (1h).
+// housekeeping removes expired sessions, and LLM call logs and audit
+// entries older than their configured retention, once at start and then every interval (1h).
 func housekeeping(ctx context.Context, st *store.Store, a *auth.Service, cfg *settings.Service, every time.Duration, log interface {
 	Warn(string, ...any)
 	Info(string, ...any)
@@ -253,6 +253,13 @@ func housekeeping(ctx context.Context, st *store.Store, a *auth.Service, cfg *se
 				log.Warn("cleanup llm jobs", "err", err)
 			} else if n > 0 {
 				log.Info("old llm jobs removed", "count", n)
+			}
+		}
+		if ret := cfg.General().AuditLogRetention(); ret > 0 {
+			if n, err := st.DeleteAuditBefore(ctx, time.Now().Add(-ret)); err != nil && ctx.Err() == nil {
+				log.Warn("cleanup audit log", "err", err)
+			} else if n > 0 {
+				log.Info("old audit entries removed", "count", n)
 			}
 		}
 		select {

@@ -85,6 +85,9 @@ type General struct {
 	Timezone            string `json:"timezone"`
 	Language            string `json:"language"`
 	LLMLogRetentionDays int    `json:"llmLogRetentionDays"`
+	// AuditLogRetentionDays is how long audit entries are kept (data
+	// minimisation); 0 or missing means the default.
+	AuditLogRetentionDays int `json:"auditLogRetentionDays"`
 }
 
 // Defaults applied by the typed accessor when a field is missing.
@@ -92,6 +95,8 @@ const (
 	DefaultTimezone         = "Europe/Berlin"
 	DefaultLanguage         = "de"
 	DefaultLLMRetentionDays = 90
+	// DefaultAuditRetentionDays keeps audit entries for one year.
+	DefaultAuditRetentionDays = 365
 )
 
 func (g *General) applyDefaults() {
@@ -103,6 +108,9 @@ func (g *General) applyDefaults() {
 	}
 	if g.LLMLogRetentionDays <= 0 {
 		g.LLMLogRetentionDays = DefaultLLMRetentionDays
+	}
+	if g.AuditLogRetentionDays <= 0 {
+		g.AuditLogRetentionDays = DefaultAuditRetentionDays
 	}
 }
 
@@ -120,6 +128,15 @@ func (g General) LLMLogRetention() time.Duration {
 	days := g.LLMLogRetentionDays
 	if days <= 0 {
 		days = DefaultLLMRetentionDays
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+// AuditLogRetention returns the retention period of audit entries.
+func (g General) AuditLogRetention() time.Duration {
+	days := g.AuditLogRetentionDays
+	if days <= 0 {
+		days = DefaultAuditRetentionDays
 	}
 	return time.Duration(days) * 24 * time.Hour
 }

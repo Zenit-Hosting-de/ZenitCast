@@ -349,6 +349,7 @@ const GENERAL_SCHEMA = {
     timezone: { type: 'string', minLength: 1, maxLength: 64 },
     language: { type: 'string', pattern: '^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$' },
     llmLogRetentionDays: { type: 'integer', minimum: 1, maximum: 3650 },
+    auditLogRetentionDays: { type: 'integer', minimum: 30, maximum: 3650 },
   },
 };
 

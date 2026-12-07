@@ -1,5 +1,6 @@
 {
   "timezone": "Europe/Berlin",
   "language": "de",
-  "llmLogRetentionDays": 90
+  "llmLogRetentionDays": 90,
+  "auditLogRetentionDays": 365
 }
