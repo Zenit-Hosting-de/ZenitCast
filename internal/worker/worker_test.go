@@ -633,3 +633,19 @@ func TestDeferredJobCarriesCalls(t *testing.T) {
 		t.Fatalf("deferred calls = %+v", d.Calls)
 	}
 }
+
+// Cached tokens of adapters that were disabled or removed are dropped when
+// the worker sees the new configuration.
+func TestWorkerPrunesTokensOfDisabledAdapters(t *testing.T) {
+	w, _ := newIdleWorker(t, nil, nil, nil)
+	tok := map[string]string{"ZENITCAST_CLI_TOKEN": "s3cret"}
+	for _, id := range []string{"on", "off", "gone"} {
+		w.setEnv(id, tok)
+	}
+	w.pruneEnv(llm.Config{Adapters: map[string]llm.AdapterConfig{
+		"on": {Preset: "p", Enabled: true}, "off": {Preset: "p", Enabled: false},
+	}})
+	if w.getEnv("on") == nil || w.getEnv("off") != nil || w.getEnv("gone") != nil {
+		t.Fatalf("env after prune: on=%v off=%v gone=%v", w.getEnv("on"), w.getEnv("off"), w.getEnv("gone"))
+	}
+}
