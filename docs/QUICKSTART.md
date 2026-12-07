@@ -19,15 +19,25 @@ Hier liegen `compose.json` und die Vorlage `example.env`.
 
 ```sh
 cp example.env .env
-openssl rand -base64 32
+sed -i.bak \
+  -e "s|^ZENITCAST_ENCRYPTION_KEY=.*|ZENITCAST_ENCRYPTION_KEY=$(openssl rand -base64 32)|" \
+  -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(openssl rand -hex 24)|" \
+  .env
+rm .env.bak
+grep -E '^(ZENITCAST_ENCRYPTION_KEY|POSTGRES_PASSWORD)=.' .env
 ```
 
-Trag den ausgegebenen Wert in `.env` als `ZENITCAST_ENCRYPTION_KEY` ein und setz ein eigenes `POSTGRES_PASSWORD`,
-z. B. aus `openssl rand -hex 24`. Das Passwort landet unverändert in der Datenbank-URL; Zeichen wie `/ + = @ : ? #`
-(etwa aus `openssl rand -base64`) verhindern den Start.
-Ohne Schlüssel startet Compose nicht (`set ZENITCAST_ENCRYPTION_KEY`). Den Schlüssel gut aufbewahren: ohne ihn lassen
+Das trägt einen zufälligen Schlüssel als `ZENITCAST_ENCRYPTION_KEY` und ein zufälliges `POSTGRES_PASSWORD` in `.env`
+ein; `grep` muss beide Zeilen mit Wert zeigen. Das Passwort besteht nur aus Hex-Zeichen, weil es unverändert in der
+Datenbank-Adresse landet: Zeichen wie `/ + = @ : ? #` (etwa aus `openssl rand -base64`) verhindern den Start. Setzt
+du ein eigenes Passwort, nimm nur Buchstaben und Ziffern oder kodier Sonderzeichen in `ZENITCAST_DATABASE_URL` mit
+Prozent-Kodierung (`@` → `%40`, `/` → `%2F`). Das Passwort gilt nur beim ersten Start der Datenbank; ändern
+lässt es sich danach nur in PostgreSQL selbst.
+
+Ohne Schlüssel startet Compose nicht (`set ZENITCAST_ENCRYPTION_KEY`). Bewahr den Schlüssel gut auf: Ohne ihn lassen
 sich gespeicherte Zugangsdaten nicht mehr entschlüsseln. Läuft ZenitCast nicht unter `http://localhost:8080`, setz
-außerdem `ZENITCAST_PUBLIC_URL` (wird für OAuth-Callbacks und Links gebraucht).
+außerdem `ZENITCAST_PUBLIC_URL` (wird für OAuth-Callbacks und Links gebraucht). `ZENITCAST_VERSION` nennt die
+Version des Images; erhöhe sie für ein Update bewusst (siehe unten).
 
 ## 3. Starten
 

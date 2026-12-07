@@ -174,6 +174,11 @@ docker compose -f compose.json up -d                   # with existing instances
 docker compose -f compose.json logs app | grep -i "setup key"
 ```
 
+`POSTGRES_PASSWORD` is inserted into the database URL as is, so use URL-safe characters only (`openssl rand -hex 24`;
+the [quick start](QUICKSTART.md) generates one). In your own `ZENITCAST_DATABASE_URL`, percent-encode reserved
+characters in the user name and password (`@` → `%40`, `/` → `%2F`, `:` → `%3A`, `#` → `%23`, `?` → `%3F`); the start
+check reports an unparsable URL without quoting it, so the password does not end up in the log.
+
 The compose file runs both services read-only with `/tmp` as tmpfs, drops all capabilities and mounts the named
 volume `zenitcast-data` at `/data` on the worker only; `./presets` is mounted read-only at `/data/presets` in both
 (extra presets, see [Installing and logging in the CLIs](#installing-and-logging-in-the-clis)). Put a TLS-terminating reverse proxy in front of port 8080 and
