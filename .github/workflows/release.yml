@@ -113,21 +113,49 @@ jobs:
           IMAGE_NAME: ${{ steps.image.outputs.name }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
-      # A standalone SBOM as release asset and cosign attestation, for tools that
-      # do not read BuildKit attestations.
-      - name: SBOM (SPDX)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          image: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
-          format: spdx-json
-          output-file: zenitcast-image.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-      - name: Attest SBOM
+      # A standalone SBOM per platform as release asset and cosign attestation
+      # on that platform's manifest, for tools that do not read BuildKit
+      # attestations. syft would resolve the multi-arch index to the runner's
+      # platform only.
+      - name: Platform digests
+        id: platforms
         env:
           IMAGE_NAME: ${{ steps.image.outputs.name }}
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: cosign attest --yes --type spdxjson --predicate zenitcast-image.spdx.json "${IMAGE_NAME}@${DIGEST}"
+        run: |
+          index="$(docker buildx imagetools inspect --raw "${IMAGE_NAME}@${DIGEST}")"
+          for arch in amd64 arm64; do
+            d="$(jq -r --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' <<< "$index")"
+            if ! [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::no single linux/${arch} manifest in ${DIGEST}"
+              exit 1
+            fi
+            echo "${arch}=${d}" >> "$GITHUB_OUTPUT"
+          done
+      - name: SBOM linux/amd64 (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ steps.image.outputs.name }}@${{ steps.platforms.outputs.amd64 }}
+          format: spdx-json
+          output-file: zenitcast-image-linux-amd64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: SBOM linux/arm64 (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ steps.image.outputs.name }}@${{ steps.platforms.outputs.arm64 }}
+          format: spdx-json
+          output-file: zenitcast-image-linux-arm64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Attest SBOMs
+        env:
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          AMD64_DIGEST: ${{ steps.platforms.outputs.amd64 }}
+          ARM64_DIGEST: ${{ steps.platforms.outputs.arm64 }}
+        run: |
+          cosign attest --yes --type spdxjson --predicate zenitcast-image-linux-amd64.spdx.json "${IMAGE_NAME}@${AMD64_DIGEST}"
+          cosign attest --yes --type spdxjson --predicate zenitcast-image-linux-arm64.spdx.json "${IMAGE_NAME}@${ARM64_DIGEST}"
       - name: Verify signature
         env:
           IMAGE_NAME: ${{ steps.image.outputs.name }}
@@ -159,7 +187,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom
-          path: zenitcast-image.spdx.json
+          path: zenitcast-image-linux-*.spdx.json
           if-no-files-found: error
 
   binaries:

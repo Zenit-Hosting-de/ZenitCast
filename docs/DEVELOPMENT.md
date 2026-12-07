@@ -132,5 +132,6 @@ via `-ldflags "-X main.version=... -X main.commit=..."`) and copies it into a De
 
 1. Move the entries under **Unreleased** in `CHANGELOG.md` to a new `## [X.Y.Z] - YYYY-MM-DD` section.
 2. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. `release.yml` builds and pushes the multi-arch image, generates the SBOM, signs it with cosign (keyless), builds
-   binaries and creates the GitHub release with the changelog section as notes.
+3. `release.yml` builds and pushes the multi-arch image by digest, signs it with cosign (keyless), generates and
+   attests one SBOM per platform, then tags it (`vX.Y.Z`, `X.Y`, `latest`), builds binaries and creates the GitHub
+   release with the changelog section as notes. Only `vMAJOR.MINOR.PATCH[-PRERELEASE]` tags are released.
