@@ -10,6 +10,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 )
 
@@ -175,7 +177,10 @@ func nonEmpty(in []string) []string {
 // treats any run of whitespace in a phrase as matching any whitespace run in
 // the text, and respects word boundaries: "Abo" does not match "Abonnent",
 // but a phrase that itself starts or ends with a non-word character (e.g.
-// "100%") is matched without a boundary on that side.
+// "100%") is matched without a boundary on that side. Phrases and text are
+// compared in NFKC form with invisible format characters (soft hyphen,
+// zero-width space, word joiner, …) removed, so decomposed umlauts,
+// fullwidth letters or a "&shy;" copied from a source do not hide a phrase.
 type Checker struct {
 	phrases []string
 	res     []*regexp.Regexp
@@ -192,7 +197,7 @@ func NewChecker(phrases []string) *Checker {
 		}
 		seen[k] = true
 		c.phrases = append(c.phrases, p)
-		c.res = append(c.res, compilePhrase(p))
+		c.res = append(c.res, compilePhrase(normalize(p)))
 	}
 	return c
 }
@@ -223,12 +228,25 @@ func compilePhrase(p string) *regexp.Regexp {
 	return regexp.MustCompile(`(?is)` + expr)
 }
 
+// normalize removes invisible format characters (Unicode category Cf) and
+// returns the NFKC form of s.
+func normalize(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
+	return norm.NFKC.String(s)
+}
+
 // Matches returns the configured phrases (original spelling) found in text,
 // in configuration order.
 func (c *Checker) Matches(text string) []string {
-	if c == nil {
+	if c == nil || len(c.res) == 0 {
 		return nil
 	}
+	text = normalize(text)
 	var out []string
 	for i, re := range c.res {
 		if re.MatchString(text) {

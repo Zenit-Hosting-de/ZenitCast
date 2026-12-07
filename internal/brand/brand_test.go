@@ -115,3 +115,28 @@ func TestCheckUnicodeWhitespace(t *testing.T) {
 		}
 	}
 }
+
+// Invisible format characters (soft hyphen, zero-width space, word joiner),
+// decomposed umlauts and fullwidth letters do not hide a forbidden phrase.
+func TestCheckNormalizesText(t *testing.T) {
+	cases := []struct{ text, phrase string }{
+		{"Unser revolu\u00adtionär neues Backup", "revolutionär"},
+		{"Unser revolu\u200btionär neues Backup", "revolutionär"},
+		{"Unser revolu\u2060tionär neues Backup", "revolutionär"},
+		{"Unser revolutiona\u0308r neues Backup", "revolutionär"},
+		{"Unser revolutionär neues Backup", "revolutiona\u0308r"},
+		{"Unser ｒｅｖｏｌｕｔｉｏｎäｒ neues Backup", "revolutionär"},
+		{"jetzt kau\u00adfen!", "jetzt kaufen"},
+	}
+	for _, c := range cases {
+		if got := Check(c.text, []string{c.phrase}); len(got) != 1 {
+			t.Errorf("Check(%q, %q) = %+v, want one warning", c.text, c.phrase, got)
+		}
+	}
+	if got := Check("Abo\u00adnnent", []string{"Abo"}); len(got) != 0 {
+		t.Errorf("word boundary lost after stripping: %+v", got)
+	}
+	if got := NewChecker([]string{"revolutionär"}).Matches("x"); got != nil {
+		t.Errorf("Matches = %v, want nil", got)
+	}
+}
