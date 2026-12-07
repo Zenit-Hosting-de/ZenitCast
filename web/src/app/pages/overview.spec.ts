@@ -45,7 +45,7 @@ describe('OverviewPage', () => {
             platform: 'x',
             status: 'FAILED',
             lastError: 'Token abgelaufen',
-            publishedAt: inHours(-2),
+            createdAt: inHours(-2),
           },
         ],
       }),

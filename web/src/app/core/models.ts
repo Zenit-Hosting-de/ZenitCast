@@ -359,6 +359,8 @@ export interface Publication {
   attempts: number;
   lastError?: string;
   publishedAt?: string;
+  /** When the publication was created, right before its first attempt. */
+  createdAt: string;
 }
 
 export interface ScheduleListItem extends ScheduleEntry {

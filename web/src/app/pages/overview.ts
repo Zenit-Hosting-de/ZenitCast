@@ -176,7 +176,8 @@ import { Time } from '../shared/time';
                   <tbody>
                     @for (p of d.recentPublications; track p.id) {
                       <tr>
-                        <td><app-time [value]="p.publishedAt" /></td>
+                        <!-- Unpublished rows (failed, pending) have no publishedAt. -->
+                        <td><app-time [value]="p.publishedAt ?? p.createdAt" /></td>
                         <td>
                           @if (p.externalUrl) {
                             <a [href]="p.externalUrl" target="_blank" rel="noopener">
