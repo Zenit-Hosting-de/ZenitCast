@@ -409,3 +409,125 @@ func TestAnswersFromPlainText(t *testing.T) {
 		}
 	}
 }
+
+// Result handlers run at least once: a redelivery after a crash between the
+// handler and marking the job handled runs them again for the same job.
+// Running each handler twice must not create duplicate ideas or drafts nor
+// apply a rewrite twice.
+func TestResultHandlersIdempotent(t *testing.T) {
+	f := newFixture(t)
+	_, item, camp := f.source(t, false)
+
+	// ideas
+	row, err := f.svc.GenerateIdeas(f.ctx, *item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := jobs.Result{Status: domain.JobDone, Adapter: "claude",
+		JSON: json.RawMessage(`{"ideas":[{"title":"Eins"},{"title":"Zwei"}]}`)}
+	job := f.finish(t, row, res)
+	for range 2 {
+		if err := f.svc.HandleIdeas(f.ctx, job, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ideas, _ := f.st.ListIdeas(f.ctx, store.IdeaFilter{SourceItemID: &item.ID}); len(ideas) != 2 {
+		t.Fatalf("ideas after two runs = %d, want 2", len(ideas))
+	}
+
+	// drafts and draft-variants
+	idea := f.idea(t, item, camp)
+	ar, err := f.svc.AcceptIdea(f.ctx, idea.ID, []string{"mastodon"}, false, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	draftsRow := f.jobs.rows[len(f.jobs.rows)-1]
+	res = jobs.Result{Status: domain.JobDone, Adapter: "claude", JSON: json.RawMessage(`{"text":"Erster Entwurf {{link}}"}`)}
+	draftsJob := f.finish(t, draftsRow, res)
+	for range 2 {
+		if err := f.svc.HandleDrafts(f.ctx, draftsJob, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idea2 := f.idea(t, item, camp)
+	ar2, err := f.svc.AcceptIdea(f.ctx, idea2.ID, []string{"mastodon"}, true, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	variantsRow := f.jobs.rows[len(f.jobs.rows)-1]
+	if variantsRow.Task != domain.TaskDraftVariants {
+		t.Fatalf("task = %s", variantsRow.Task)
+	}
+	vres := jobs.Result{Status: domain.JobDone, Adapter: "claude", Variants: []jobs.Variant{
+		{Adapter: "claude", JSON: json.RawMessage(`{"text":"Variante A {{link}}"}`)},
+		{Adapter: "antigravity", JSON: json.RawMessage(`{"text":"Variante B {{link}}"}`)},
+	}}
+	variantsJob := f.finish(t, variantsRow, vres)
+	for range 2 {
+		if err := f.svc.HandleDrafts(f.ctx, variantsJob, vres); err != nil {
+			t.Fatal(err)
+		}
+	}
+	countDrafts := func(postID uuid.UUID) []domain.PlatformDraft {
+		t.Helper()
+		ds, err := f.st.ListDraftsByPost(f.ctx, postID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ds
+	}
+	if n := len(countDrafts(ar.PostID)); n != 1 {
+		t.Fatalf("drafts after two runs = %d, want 1", n)
+	}
+	if n := len(countDrafts(ar2.PostID)); n != 2 {
+		t.Fatalf("draft variants after two runs = %d, want 2", n)
+	}
+
+	// rewrite (regenerate)
+	d := countDrafts(ar.PostID)[0]
+	rewriteRow, err := f.svc.Regenerate(f.ctx, d.ID, "Kürzer", "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rres := jobs.Result{Status: domain.JobDone, Adapter: "claude", JSON: json.RawMessage(`{"text":"Kurz {{link}}"}`)}
+	rewriteJob := f.finish(t, rewriteRow, rres)
+	for range 2 {
+		if err := f.svc.HandleRewrite(f.ctx, rewriteJob, rres); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cur, err := f.st.GetDraft(f.ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.Version != d.Version+1 || !strings.HasPrefix(cur.Text, "Kurz") {
+		t.Fatalf("draft after two rewrite runs: version %d (was %d), text %q", cur.Version, d.Version, cur.Text)
+	}
+	events, _ := f.st.ListReviewEvents(f.ctx, d.ID)
+	edits := 0
+	for _, e := range events {
+		if e.Action == review.ActionEdit {
+			edits++
+		}
+	}
+	if edits != 1 {
+		t.Errorf("edit events after two rewrite runs = %d, want 1", edits)
+	}
+
+	// The drafts job runs again after its only draft was regenerated (twice),
+	// which replaced the draft's llm_job_id: still no duplicate.
+	row2, err := f.svc.Regenerate(f.ctx, d.ID, "", "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var corr RewriteCorrelation
+	if err := json.Unmarshal(row2.Correlation, &corr); err != nil || corr.OriginJobID == nil || *corr.OriginJobID != draftsJob.ID {
+		t.Fatalf("rewrite correlation = %+v, %v", corr, err)
+	}
+	if err := f.svc.HandleDrafts(f.ctx, draftsJob, res); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(countDrafts(ar.PostID)); n != 1 {
+		t.Fatalf("drafts after rerun following a regenerate = %d, want 1", n)
+	}
+}

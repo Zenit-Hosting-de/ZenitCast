@@ -153,6 +153,10 @@ type (
 		Platform string    `json:"platform"`
 		Hint     string    `json:"hint,omitempty"`
 		Actor    string    `json:"actor,omitempty"`
+		// OriginJobID is the drafts or draft-variants job that created the
+		// draft. A regenerate replaces the draft's llm_job_id, so this keeps
+		// HandleDrafts idempotent when it runs again after a regenerate.
+		OriginJobID *uuid.UUID `json:"originJobId,omitempty"`
 	}
 )
 
@@ -715,6 +719,13 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 				return nil // already handled
 			}
 			if e.Platform == corr.Platform {
+				origin, err := draftOrigin(ctx, q, e.LLMJobID)
+				if err != nil {
+					return err
+				}
+				if origin != nil && *origin == job.ID {
+					return nil // already handled, draft regenerated since
+				}
 				maxVariant = max(maxVariant, e.VariantNo)
 				selected = selected || e.Selected
 			}
@@ -864,9 +875,13 @@ func (s *Service) Regenerate(ctx context.Context, draftID uuid.UUID, hint, actor
 	if actor == "" {
 		actor = ActorPipeline
 	}
+	origin, err := draftOrigin(ctx, s.st, d.LLMJobID)
+	if err != nil {
+		return nil, err
+	}
 	job, err := s.opts.Jobs.EnqueueSpec(ctx, jobs.Spec{Task: domain.TaskRewrite, Prompt: prompt, Schema: schema,
 		ExpectJSON: true, Correlation: RewriteCorrelation{DraftID: d.ID, PostID: d.PostID, Platform: d.Platform,
-			Hint: hint, Actor: actor}})
+			Hint: hint, Actor: actor, OriginJobID: origin}})
 	if err != nil {
 		return job, err
 	}
@@ -959,6 +974,32 @@ func (s *Service) HandleRewrite(ctx context.Context, job domain.LLMJob, res jobs
 		return nil
 	}
 	return err
+}
+
+// draftOrigin returns the drafts or draft-variants job that created a draft
+// whose llm_job_id is jobID: jobID itself, or for a rewrite job the origin
+// it recorded. It is nil when unknown (no job, job gone, rewrite job from
+// before origins were recorded).
+func draftOrigin(ctx context.Context, q *store.Store, jobID *uuid.UUID) (*uuid.UUID, error) {
+	if jobID == nil {
+		return nil, nil
+	}
+	j, err := q.GetLLMJob(ctx, *jobID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if j.Task != domain.TaskRewrite {
+		id := j.ID
+		return &id, nil
+	}
+	var corr RewriteCorrelation
+	if err := json.Unmarshal(j.Correlation, &corr); err != nil {
+		return nil, nil
+	}
+	return corr.OriginJobID, nil
 }
 
 func equalStrings(a, b []string) bool {
