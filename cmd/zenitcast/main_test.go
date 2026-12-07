@@ -59,6 +59,31 @@ func TestNoArgCommandsHelpAndExtraArgs(t *testing.T) {
 	}
 }
 
+func TestAdminHelp(t *testing.T) {
+	t.Setenv("ZENITCAST_DATABASE_URL", "postgres://invalid.invalid/none")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"admin", "--help"}, "usage: zenitcast admin reset"},
+		{[]string{"admin", "-h"}, "usage: zenitcast admin reset"},
+		{[]string{"admin", "reset", "--help"}, "usage: zenitcast admin reset --user"},
+		{[]string{"admin", "reset", "--user", "x", "-h"}, "usage: zenitcast admin reset --user"},
+		{[]string{"admin", "rotate-keys", "--help"}, "usage: zenitcast admin rotate-keys"},
+		{[]string{"admin", "check-context-feed", "--help"}, "usage: zenitcast admin check-context-feed"},
+		{[]string{"admin", "check-context-feed", "feed.json", "-help"}, "usage: zenitcast admin check-context-feed"},
+	} {
+		var out, errOut bytes.Buffer
+		if code := run(tc.args, nil, &out, &errOut); code != 0 || !strings.HasPrefix(out.String(), tc.want) || errOut.Len() != 0 {
+			t.Fatalf("%v: %d %q %q", tc.args, code, out.String(), errOut.String())
+		}
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"admin"}, nil, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "usage:") {
+		t.Fatalf("admin without subcommand: %d %q", code, errOut.String())
+	}
+}
+
 func TestHealthcheckCommand(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {

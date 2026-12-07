@@ -209,19 +209,49 @@ func cmdHealthcheck(stdout io.Writer) error {
 	return nil
 }
 
+const adminResetUsage = "usage: zenitcast admin reset --user <name> [--password-stdin]"
+
 const adminUsage = "usage: zenitcast admin reset --user <name> [--password-stdin] | zenitcast admin rotate-keys | " +
 	"zenitcast admin check-context-feed <file|URL|-> [--key-env NAME]"
+
+var adminSubUsage = map[string]string{
+	"reset":              adminResetUsage,
+	"rotate-keys":        "usage: zenitcast admin rotate-keys",
+	"check-context-feed": checkContextFeedUsage,
+}
+
+// wantsHelp reports whether a help flag appears among the flags of args
+// (before a "--" terminator).
+func wantsHelp(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if isHelpFlag(a) {
+			return true
+		}
+	}
+	return false
+}
 
 func cmdAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 {
 		return errors.New(adminUsage)
+	}
+	if isHelpFlag(args[0]) {
+		fmt.Fprintln(stdout, adminUsage)
+		return nil
+	}
+	if sub, ok := adminSubUsage[args[0]]; ok && wantsHelp(args[1:]) {
+		fmt.Fprintln(stdout, sub)
+		return nil
 	}
 	switch args[0] {
 	case "reset":
 		return cmdAdminReset(args, stdin, stdout)
 	case "rotate-keys":
 		if len(args) > 1 {
-			return errors.New("usage: zenitcast admin rotate-keys")
+			return errors.New(adminSubUsage["rotate-keys"])
 		}
 		return cmdRotateKeys(stdout)
 	case "check-context-feed":
@@ -279,7 +309,7 @@ func cmdAdminReset(args []string, stdin io.Reader, stdout io.Writer) error {
 	user := fs.String("user", "", "user name")
 	fromStdin := fs.Bool("password-stdin", false, "read the new password from stdin")
 	if err := fs.Parse(args[1:]); err != nil {
-		return fmt.Errorf("%v (usage: zenitcast admin reset --user <name> [--password-stdin])", err)
+		return fmt.Errorf("%v (%s)", err, adminResetUsage)
 	}
 	if strings.TrimSpace(*user) == "" {
 		return errors.New("--user is required")
