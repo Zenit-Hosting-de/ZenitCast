@@ -317,6 +317,17 @@ func (s *Service) succeed(ctx context.Context, e domain.ScheduleEntry, d *domain
 	})
 }
 
+// nextAttempt returns when a transiently failed entry is tried again: the
+// time the platform allows a retry (publish.RetryAt: Retry-After or a rate
+// limit reset), but never earlier than now+backoff.
+func nextAttempt(now time.Time, backoff time.Duration, perr error) time.Time {
+	next := now.Add(backoff)
+	if at, ok := publish.RetryAt(perr, now); ok && at.After(next) {
+		next = at
+	}
+	return next
+}
+
 // handleError retries transient errors with backoff or fails the entry.
 func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *domain.PlatformDraft, pub *domain.Publication, perr error) error {
 	msg := perr.Error()
@@ -336,11 +347,7 @@ func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *do
 		}
 	}
 	if publish.IsTransient(perr) && attempts < s.cfg.Retry.MaxAttempts {
-		delay := s.cfg.Retry.Backoff(attempts)
-		if ra, ok := publish.RetryAfter(perr); ok && ra > delay {
-			delay = ra
-		}
-		next := s.now().Add(delay)
+		next := nextAttempt(s.now(), s.cfg.Retry.Backoff(attempts), perr)
 		if pub != nil {
 			if err := s.st.UpdatePublication(ctx, pub); err != nil {
 				return err

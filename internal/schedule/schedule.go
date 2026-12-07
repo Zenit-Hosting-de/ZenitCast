@@ -20,8 +20,9 @@
 // recurrence has a later occurrence. A permanent failure makes the draft
 // FAILED, except for recurring drafts with later occurrences: there only
 // the entry and its publication are FAILED and the draft stays SCHEDULED.
-// Transient errors put the entry back to PLANNED at now+backoff (respecting
-// Retry-After) and the draft back to SCHEDULED; the publication (same
+// Transient errors put the entry back to PLANNED at now+backoff or at the
+// retry time the platform reported (publish.RetryAt), whichever is later,
+// and the draft back to SCHEDULED; the publication (same
 // idempotency key) records the attempts.
 package schedule
 
