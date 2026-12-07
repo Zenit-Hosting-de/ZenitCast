@@ -49,7 +49,9 @@ spec:
       containers:
         - name: worker
           image: {{ include "zenitcast.image" . | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.image.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
           # No database credentials and no encryption key: the worker only talks to Redis.
           env:
             - name: ZENITCAST_ROLE

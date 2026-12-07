@@ -52,7 +52,7 @@
           {
             "name": "app",
             "image": "ghcr.io/zenit-hosting-de/zenitcast:latest",
-            "imagePullPolicy": "IfNotPresent",
+            "imagePullPolicy": "Always",
             "env": [
               {
                 "name": "ZENITCAST_ROLE",
