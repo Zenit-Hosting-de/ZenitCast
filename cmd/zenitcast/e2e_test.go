@@ -11,11 +11,15 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
@@ -228,6 +232,8 @@ func fakeLLMConfig(fakecli string) map[string]any {
 				"override": map[string]any{
 					"displayName": "Fake CLI",
 					"install":     map[string]any{"versionCommand": []string{fakecli, "--version"}},
+					"login": map[string]any{"mode": "pty", "command": []string{"sh", "-c",
+						`printf 'Code: '; read code; echo "Danke $code"; exit 3`}},
 					"invoke": map[string]any{
 						"command": fakecli, "promptVia": "stdin", "parser": "plain-text",
 						"env": map[string]string{"FAKECLI_MODE": "text", "FAKECLI_OUTPUT": answer},
@@ -297,6 +303,9 @@ func TestEndToEnd(t *testing.T) {
 	admin.call("GET", "/api/config/llm", nil, 200, &llmDoc)
 	admin.call("PUT", "/api/config/llm", map[string]any{"data": fakeLLMConfig(fakecli), "version": llmDoc.Version,
 		"comment": "e2e"}, 200, &llmDoc)
+
+	// Interactive login session over the WebSocket bridge.
+	testLoginSession(t, in, admin)
 
 	// A reviewer may not change the configuration.
 	admin.call("POST", "/api/users", map[string]string{"username": "rita", "displayName": "Rita",
@@ -416,5 +425,62 @@ func TestEndToEnd(t *testing.T) {
 	admin.call("POST", "/api/auth/logout", nil, 204, nil)
 	if code, _ := admin.do("GET", "/api/auth/me", nil, true); code != 401 {
 		t.Fatalf("me after logout: %d", code)
+	}
+}
+
+func testLoginSession(t *testing.T, in *instance, admin *client) {
+	t.Helper()
+	var started struct {
+		SessionID string `json:"sessionId"`
+	}
+	waitFor(t, "worker heartbeat", 30*time.Second, func() bool {
+		code, raw := admin.do("POST", "/api/llm/adapters/fake/login", nil, true)
+		if code == 503 {
+			return false
+		}
+		if code != 200 {
+			t.Fatalf("login session: %d %s", code, raw)
+		}
+		return json.Unmarshal(raw, &started) == nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(in.base, "http") + "/api/ws/sessions/" + started.SessionID
+	hdr := http.Header{}
+	u, _ := url.Parse(in.base)
+	for _, c := range admin.http.Jar.Cookies(u) {
+		hdr.Add("Cookie", c.Name+"="+c.Value)
+	}
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr})
+	if err != nil {
+		t.Fatalf("websocket dial: %v", err)
+	}
+	defer conn.CloseNow()
+	var output strings.Builder
+	sent := false
+	for {
+		var ev struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			Code int    `json:"code"`
+		}
+		if err := wsjson.Read(ctx, conn, &ev); err != nil {
+			t.Fatalf("websocket read (output so far %q): %v", output.String(), err)
+		}
+		if ev.Type == "output" {
+			output.WriteString(ev.Text)
+			if !sent && strings.Contains(output.String(), "Code:") {
+				if err := wsjson.Write(ctx, conn, map[string]string{"type": "input", "text": "abc123"}); err != nil {
+					t.Fatal(err)
+				}
+				sent = true
+			}
+		}
+		if ev.Type == "exit" {
+			if ev.Code != 3 || !strings.Contains(output.String(), "Danke abc123") {
+				t.Fatalf("session exit %d, output %q", ev.Code, output.String())
+			}
+			return
+		}
 	}
 }
