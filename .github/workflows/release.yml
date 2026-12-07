@@ -70,7 +70,7 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign attest --yes --type spdxjson --predicate zenitcast-sbom.spdx.json "${IMAGE}@${DIGEST}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom
           path: zenitcast-sbom.spdx.json
@@ -104,7 +104,7 @@ jobs:
         run: |
           go install github.com/google/go-licenses/v2@latest
           go-licenses report ./... --ignore github.com/Zenit-Hosting-de/ZenitCast > dist/THIRD_PARTY_NOTICES.csv
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: binaries
           path: dist/
