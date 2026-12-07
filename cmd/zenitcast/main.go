@@ -5,6 +5,7 @@
 //	zenitcast migrate                       apply database migrations and exit
 //	zenitcast healthcheck                   GET /healthz on the listen address (Docker HEALTHCHECK)
 //	zenitcast admin reset --user <name>     set a new password for a user (printed once)
+//	zenitcast admin rotate-keys             re-encrypt stored secrets with the current key
 //	zenitcast version                       print the version
 package main
 
@@ -25,8 +26,10 @@ import (
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/web"
 )
 
 // Set at build time with -ldflags "-X main.version=... -X main.commit=...".
@@ -79,6 +82,8 @@ Commands:
   healthcheck               check /healthz on ZENITCAST_LISTEN_ADDR (exit code 0 = healthy)
   admin reset --user NAME   set a new password for NAME and print it
                             (--password-stdin reads the password from stdin)
+  admin rotate-keys         re-encrypt all stored secrets with ZENITCAST_ENCRYPTION_KEY
+                            (needs ZENITCAST_ENCRYPTION_KEY_OLD)
   version                   print the version
 `)
 }
@@ -173,10 +178,68 @@ func cmdHealthcheck(stdout io.Writer) error {
 	return nil
 }
 
+const adminUsage = "usage: zenitcast admin reset --user <name> [--password-stdin] | zenitcast admin rotate-keys"
+
 func cmdAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
-	if len(args) == 0 || args[0] != "reset" {
-		return errors.New("usage: zenitcast admin reset --user <name> [--password-stdin]")
+	if len(args) == 0 {
+		return errors.New(adminUsage)
 	}
+	switch args[0] {
+	case "reset":
+		return cmdAdminReset(args, stdin, stdout)
+	case "rotate-keys":
+		if len(args) > 1 {
+			return errors.New("usage: zenitcast admin rotate-keys")
+		}
+		return cmdRotateKeys(stdout)
+	}
+	return errors.New(adminUsage)
+}
+
+// cmdRotateKeys re-encrypts every stored secret and account credential
+// that is not sealed with ZENITCAST_ENCRYPTION_KEY. The app does the same
+// once at every start while ZENITCAST_ENCRYPTION_KEY_OLD is set; the
+// command allows to check and finish a rotation before the old key is
+// removed.
+func cmdRotateKeys(stdout io.Writer) error {
+	cfg, err := dbConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.EncryptionKey == nil {
+		return fmt.Errorf("%s is required", env.VarEncryptionKey)
+	}
+	if cfg.EncryptionKeyOld == nil {
+		return fmt.Errorf("%s is required (the key the values are currently encrypted with)", env.VarEncryptionKeyOld)
+	}
+	if string(cfg.EncryptionKey) == string(cfg.EncryptionKeyOld) {
+		return fmt.Errorf("%s must differ from %s", env.VarEncryptionKeyOld, env.VarEncryptionKey)
+	}
+	kr, err := crypto.NewKeyring(cfg.EncryptionKey, cfg.EncryptionKeyOld)
+	if err != nil {
+		return fmt.Errorf("encryption key: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		return err
+	}
+	res, err := web.NewVault(st, kr).RotateKeys(ctx)
+	fmt.Fprintf(stdout, "Re-encrypted %d secrets and %d account credentials with the current key (%d failed).\n",
+		res.Secrets, res.Accounts, res.Failed)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "All values use the current key; %s can be removed.\n", env.VarEncryptionKeyOld)
+	return nil
+}
+
+func cmdAdminReset(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flag.NewFlagSet("admin reset", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	user := fs.String("user", "", "user name")

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -116,6 +117,9 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	}
 
 	vault := web.NewVault(st, kr)
+	if cfg.EncryptionKeyOld != nil {
+		rotateKeys(ctx, vault, log)
+	}
 	jobsClient, err := jobs.NewClient(jobs.ClientOptions{Queue: queue, Store: st, Config: cfgSvc.LLM, Presets: presets,
 		AllowCustomCommands: cfg.AllowCustomCommands, Secrets: vault.AdapterEnv(cfgSvc.LLM), Logger: log})
 	if err != nil {
@@ -195,6 +199,20 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return nil
 	})
 	return parts, nil
+}
+
+// rotateKeys re-encrypts every stored value that is not yet sealed with the
+// current key (ZENITCAST_ENCRYPTION_KEY_OLD is set). Failures are logged;
+// they do not stop the start, values on the old key stay readable as long
+// as the old key is configured.
+func rotateKeys(ctx context.Context, v *web.Vault, log *slog.Logger) {
+	res, err := v.RotateKeys(ctx)
+	attrs := []any{"secrets", res.Secrets, "accounts", res.Accounts, "failed", res.Failed}
+	if err != nil {
+		log.Warn("encryption key rotation incomplete", append(attrs, "err", err)...)
+		return
+	}
+	log.Info("encryption key rotation done", attrs...)
 }
 
 // housekeeping removes expired sessions and LLM call logs older than the
