@@ -1,0 +1,214 @@
+// Package web is the HTTP layer of ZenitCast: the REST API of docs/API.md,
+// the WebSocket bridge to CLI sessions, OAuth callbacks, health and metrics
+// endpoints and the embedded Angular frontend.
+//
+// The package holds no business logic. Every endpoint delegates to the
+// service packages (auth, settings, pipeline, review, schedule, ...); the
+// web layer only authenticates, authorises, decodes, maps errors and
+// encodes.
+package web
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/schedule"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/sessions"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/source"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+)
+
+// Default limits.
+const (
+	// DefaultMaxBodyBytes bounds JSON request bodies.
+	DefaultMaxBodyBytes = 1 << 20
+	// DefaultMaxUploadBytes bounds multipart uploads (credential archives).
+	DefaultMaxUploadBytes = 16 << 20
+	// OAuthStateTTL is how long an OAuth state stays valid.
+	OAuthStateTTL = 15 * time.Minute
+)
+
+// Options are the dependencies of the API server. Fields marked required
+// must be set; the others disable the endpoints that need them (those
+// answer 503) or fall back to defaults.
+type Options struct {
+	Store    *store.Store          // required
+	Redis    redis.UniversalClient // required (readiness, OAuth state)
+	Prefix   string                // Redis key prefix, e.g. "zc:"
+	Auth     *auth.Service         // required
+	Settings *settings.Service     // required
+	Keyring  *crypto.Keyring       // required (account credentials, tokens)
+	Audit    *audit.Logger         // optional
+
+	Review   *review.Service   // default review.New(Store, {Validate: Pipeline.Validate})
+	Pipeline *pipeline.Service // ideas, drafts, regenerate
+	Schedule *schedule.Service // planning endpoints
+	Poller   *source.Poller    // POST /api/sources/{id}/poll
+	Sources  *source.Registry  // default Poller.Registry() or source.DefaultRegistry()
+	Jobs     *jobs.Client      // POST /api/llm/jobs/{id}/retry
+	Queue    *jobs.Queue       // queue statistics
+	Sessions *sessions.Hub     // CLI sessions, probes, unpause
+	Presets  *llm.PresetRegistry
+	Registry *publish.Registry // platform connectors
+	Vault    *Vault            // default NewVault(Store, Keyring)
+
+	// PublicURL is ZENITCAST_PUBLIC_URL without trailing slash (OAuth
+	// redirect URIs).
+	PublicURL string
+	// AllowAnyWebhookHost skips the Discord webhook host check when
+	// accounts are created (tests and compatible self-hosted endpoints).
+	AllowAnyWebhookHost bool
+
+	// Metrics is the Prometheus registry served at /metrics. nil creates a
+	// private registry with the Go and process collectors.
+	Metrics *prometheus.Registry
+	// Frontend overrides the embedded Angular build (tests).
+	Frontend http.FileSystem
+
+	Logger         *slog.Logger
+	MaxBodyBytes   int64
+	MaxUploadBytes int64
+	Now            func() time.Time
+}
+
+// Server serves the API, the frontend and the health endpoints.
+type Server struct {
+	opts    Options
+	st      *store.Store
+	log     *slog.Logger
+	review  *review.Service
+	vault   *Vault
+	mux     *http.ServeMux
+	handler http.Handler
+	metrics *httpMetrics
+}
+
+// New validates the options and builds the handler.
+func New(opts Options) (*Server, error) {
+	if opts.Store == nil || opts.Redis == nil || opts.Auth == nil || opts.Settings == nil || opts.Keyring == nil {
+		return nil, errors.New("web: Store, Redis, Auth, Settings and Keyring are required")
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.MaxBodyBytes <= 0 {
+		opts.MaxBodyBytes = DefaultMaxBodyBytes
+	}
+	if opts.MaxUploadBytes <= 0 {
+		opts.MaxUploadBytes = DefaultMaxUploadBytes
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Sources == nil {
+		if opts.Poller != nil {
+			opts.Sources = opts.Poller.Registry()
+		} else {
+			opts.Sources = source.DefaultRegistry()
+		}
+	}
+	if opts.Registry == nil {
+		opts.Registry = publish.NewRegistry()
+	}
+	if opts.Vault == nil {
+		opts.Vault = NewVault(opts.Store, opts.Keyring)
+	}
+	if opts.Metrics == nil {
+		opts.Metrics = NewMetricsRegistry()
+	}
+	s := &Server{opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault}
+	s.review = opts.Review
+	if s.review == nil {
+		ro := review.Options{}
+		if opts.Pipeline != nil {
+			ro.Validate = opts.Pipeline.Validate
+		}
+		s.review = review.New(opts.Store, ro)
+	}
+	m, err := newHTTPMetrics(opts.Metrics, s)
+	if err != nil {
+		return nil, err
+	}
+	s.metrics = m
+	s.mux = http.NewServeMux()
+	s.routes()
+	s.handler = s.chain(captureRoute(s.mux))
+	return s, nil
+}
+
+// Handler returns the root handler with all middleware applied.
+func (s *Server) Handler() http.Handler { return s.handler }
+
+// ServeHTTP implements http.Handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
+
+// chain wraps the router: recovery and logging outermost, then auth (puts
+// the principal into the context) and CSRF.
+func (s *Server) chain(h http.Handler) http.Handler {
+	h = csrfExempt(auth.RequireCSRF(h), h)
+	h = s.opts.Auth.Middleware(h)
+	h = securityHeaders(h)
+	h = s.metrics.middleware(h)
+	h = s.recoverer(h)
+	h = s.logRequests(h)
+	return h
+}
+
+// csrfExempt sends login and setup past the CSRF check: they authenticate
+// with credentials instead of the session (a stale session cookie must not
+// block a new login) and are protected by SameSite cookies.
+func csrfExempt(checked, plain http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && (r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/setup") {
+			plain.ServeHTTP(w, r)
+			return
+		}
+		checked.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) now() time.Time { return s.opts.Now().UTC() }
+
+// ListenAndServe serves h on addr until ctx is cancelled, then shuts down
+// gracefully within grace.
+func ListenAndServe(ctx context.Context, addr string, h http.Handler, grace time.Duration, log *slog.Logger) error {
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	select {
+	case err := <-errc:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if err := srv.Shutdown(sctx); err != nil {
+		_ = srv.Close()
+		return err
+	}
+	return nil
+}

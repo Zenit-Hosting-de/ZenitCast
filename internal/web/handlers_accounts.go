@@ -1,0 +1,615 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/discord"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+)
+
+func (s *Server) listPlatforms(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.opts.Registry.Info())
+}
+
+func (s *Server) oauthPlatform(r *http.Request) (string, error) {
+	p := r.PathValue("platform")
+	if _, ok := s.opts.Registry.OAuth(p); !ok {
+		return "", newError(http.StatusNotFound, "not_found", "Diese Plattform wird nicht per OAuth verbunden.")
+	}
+	return p, nil
+}
+
+func (s *Server) getOAuthClient(w http.ResponseWriter, r *http.Request) {
+	p, err := s.oauthPlatform(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	c, err := s.vault.OAuthClient(r.Context(), p)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"clientId": c.ClientID, "configured": c.ClientID != "" && c.ClientSecret != "",
+		"redirectUri": s.redirectURI(p)})
+}
+
+func (s *Server) putOAuthClient(w http.ResponseWriter, r *http.Request) {
+	p, err := s.oauthPlatform(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var in struct {
+		ClientID     string  `json:"clientId"`
+		ClientSecret *string `json:"clientSecret"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	cur, err := s.vault.OAuthClient(r.Context(), p)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	c := OAuthClient{ClientID: strings.TrimSpace(in.ClientID), ClientSecret: cur.ClientSecret}
+	if in.ClientSecret != nil {
+		c.ClientSecret = strings.TrimSpace(*in.ClientSecret)
+	}
+	if c.ClientID == "" {
+		s.fail(w, r, invalid("clientId", "Bitte gib die Client-ID ein."))
+		return
+	}
+	if err := s.vault.SetOAuthClient(r.Context(), p, c); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "oauth.client.update", "platform", p, map[string]any{"secretChanged": in.ClientSecret != nil})
+	writeJSON(w, http.StatusOK, map[string]any{"clientId": c.ClientID, "configured": c.ClientSecret != "", "redirectUri": s.redirectURI(p)})
+}
+
+func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
+	list, err := s.st.ListPlatformAccounts(r.Context(), r.URL.Query().Get("platform"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func validObject(raw json.RawMessage) bool {
+	var m map[string]json.RawMessage
+	return len(raw) > 0 && json.Unmarshal(raw, &m) == nil && m != nil
+}
+
+func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Platform    string          `json:"platform"`
+		DisplayName string          `json:"displayName"`
+		Settings    json.RawMessage `json:"settings"`
+		Credentials json.RawMessage `json:"credentials"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	conn, ok := s.opts.Registry.Get(in.Platform)
+	if !ok {
+		s.fail(w, r, invalid("platform", "Diese Plattform gibt es nicht."))
+		return
+	}
+	if conn.Capabilities().Auth == publish.AuthOAuth {
+		s.fail(w, r, invalid("platform", "Diese Plattform wird per OAuth verbunden."))
+		return
+	}
+	name := strings.TrimSpace(in.DisplayName)
+	if name == "" || len([]rune(name)) > 200 {
+		s.fail(w, r, invalid("displayName", "Bitte gib einen Namen mit höchstens 200 Zeichen ein."))
+		return
+	}
+	if len(in.Settings) == 0 || string(in.Settings) == "null" {
+		in.Settings = json.RawMessage(`{}`)
+	}
+	if !validObject(in.Settings) {
+		s.fail(w, r, invalid("settings", "Die Einstellungen müssen ein JSON-Objekt sein."))
+		return
+	}
+	if !validObject(in.Credentials) {
+		s.fail(w, r, invalid("credentials", "Bitte gib die Zugangsdaten an."))
+		return
+	}
+	if in.Platform == domain.PlatformDiscord {
+		var c discord.Credentials
+		_ = json.Unmarshal(in.Credentials, &c)
+		if msg := s.checkWebhook(c.WebhookURL); msg != "" {
+			s.fail(w, r, invalid("credentials.webhookUrl", msg))
+			return
+		}
+	}
+	acc := &domain.PlatformAccount{Platform: in.Platform, DisplayName: name, Settings: in.Settings}
+	if err := s.vault.CreateAccount(r.Context(), acc, in.Credentials); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAccountCreate, audit.TargetAccount, acc.ID.String(),
+		map[string]any{"platform": acc.Platform, "displayName": acc.DisplayName})
+	writeJSON(w, http.StatusCreated, acc)
+}
+
+// checkWebhook validates a Discord webhook URL and returns a UI-safe
+// problem description ("" when the URL is fine).
+func (s *Server) checkWebhook(raw string) string {
+	if s.opts.AllowAnyWebhookHost {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return "Die Webhook-URL ist ungültig."
+		}
+		return ""
+	}
+	if err := discord.ValidateWebhookURL(raw); err != nil {
+		return publishMessage(err)
+	}
+	return ""
+}
+
+func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	acc, err := s.st.GetPlatformAccount(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.st.DeletePlatformAccount(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusConflict, "conflict", "Das Konto wird noch von Veröffentlichungen verwendet.", nil)
+			return
+		}
+		s.fail(w, r, err)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAccountDelete, audit.TargetAccount, id.String(),
+		map[string]any{"platform": acc.Platform, "displayName": acc.DisplayName})
+	noContent(w)
+}
+
+func (s *Server) testAccount(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	stored, err := s.st.GetPlatformAccount(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	conn, ok := s.opts.Registry.Get(stored.Platform)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": "Für diese Plattform ist kein Connector verfügbar."})
+		return
+	}
+	tester, ok := conn.(publish.ConnectionTester)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Diese Plattform bietet keinen Verbindungstest. Die Zugangsdaten sind gespeichert."})
+		return
+	}
+	acc, err := s.vault.Account(stored)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": publishMessage(err)})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	msg, err := tester.TestConnection(ctx, acc)
+	if err != nil {
+		if publish.ErrorCode(err) == publish.CodeAuth {
+			_ = s.st.SetPlatformAccountStatus(r.Context(), id, AccountExpired)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": publishMessage(err)})
+		return
+	}
+	if stored.Status != AccountConnected {
+		_ = s.st.SetPlatformAccountStatus(r.Context(), id, AccountConnected)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+}
+
+func publishMessage(err error) string {
+	var pe *publish.Error
+	if errors.As(err, &pe) && pe.Message != "" {
+		return pe.Message
+	}
+	return "Die Verbindung konnte nicht geprüft werden."
+}
+
+// --- OAuth --------------------------------------------------------------------
+
+func (s *Server) redirectURI(platform string) string {
+	return s.opts.PublicURL + "/api/oauth/" + platform + "/callback"
+}
+
+func (s *Server) oauthKey(state string) string {
+	return s.opts.Prefix + "oauth:state:" + crypto.HashToken(state)
+}
+
+// pendingOAuth is kept in Redis between start and callback.
+type pendingOAuth struct {
+	Platform    string          `json:"platform"`
+	DisplayName string          `json:"displayName"`
+	Settings    json.RawMessage `json:"settings,omitempty"`
+	Pending     *crypto.Sealed  `json:"pending,omitempty"`
+	Actor       string          `json:"actor"`
+}
+
+func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
+	platform := r.PathValue("platform")
+	conn, ok := s.opts.Registry.OAuth(platform)
+	if !ok {
+		s.fail(w, r, newError(http.StatusNotFound, "not_found", "Diese Plattform wird nicht per OAuth verbunden."))
+		return
+	}
+	if s.opts.PublicURL == "" {
+		s.fail(w, r, newError(http.StatusServiceUnavailable, "unavailable", "ZENITCAST_PUBLIC_URL ist nicht gesetzt."))
+		return
+	}
+	var in struct {
+		DisplayName string          `json:"displayName"`
+		Settings    json.RawMessage `json:"settings"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if len(in.Settings) == 0 || string(in.Settings) == "null" {
+		in.Settings = json.RawMessage(`{}`)
+	}
+	if !validObject(in.Settings) {
+		s.fail(w, r, invalid("settings", "Die Einstellungen müssen ein JSON-Objekt sein."))
+		return
+	}
+	state, err := crypto.RandomToken(32)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	begin, err := conn.BeginOAuth(ctx, in.Settings, s.redirectURI(platform), state)
+	if err != nil {
+		var pe *publish.Error
+		if errors.As(err, &pe) {
+			writeErr(w, http.StatusUnprocessableEntity, "oauth_failed", pe.Message, nil)
+			return
+		}
+		s.fail(w, r, err)
+		return
+	}
+	p := pendingOAuth{Platform: platform, DisplayName: strings.TrimSpace(in.DisplayName), Settings: begin.Settings,
+		Actor: auth.Actor(r.Context())}
+	if len(p.Settings) == 0 {
+		p.Settings = in.Settings
+	}
+	if len(begin.Pending) > 0 {
+		sealed, err := s.opts.Keyring.Seal(begin.Pending, []byte("oauth:"+state))
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		p.Pending = &sealed
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.opts.Redis.Set(r.Context(), s.oauthKey(state), raw, OAuthStateTTL).Err(); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"authorizeUrl": begin.AuthorizeURL})
+}
+
+func (s *Server) oauthRedirect(w http.ResponseWriter, r *http.Request, query string) {
+	http.Redirect(w, r, s.opts.PublicURL+"/accounts?"+query, http.StatusSeeOther)
+}
+
+func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
+	platform := r.PathValue("platform")
+	q := r.URL.Query()
+	fail := func(msg string) {
+		s.oauthRedirect(w, r, "error="+url.QueryEscape(msg))
+	}
+	state := q.Get("state")
+	if state == "" {
+		fail("Die Anmeldung ist ungültig oder abgelaufen.")
+		return
+	}
+	raw, err := s.opts.Redis.GetDel(r.Context(), s.oauthKey(state)).Bytes()
+	if err != nil {
+		fail("Die Anmeldung ist ungültig oder abgelaufen.")
+		return
+	}
+	var p pendingOAuth
+	if err := json.Unmarshal(raw, &p); err != nil || p.Platform != platform {
+		fail("Die Anmeldung ist ungültig oder abgelaufen.")
+		return
+	}
+	if e := q.Get("error"); e != "" {
+		fail("Die Plattform hat die Anmeldung abgelehnt.")
+		return
+	}
+	code := q.Get("code")
+	if code == "" {
+		fail("Die Plattform hat keinen Anmeldecode geliefert.")
+		return
+	}
+	conn, ok := s.opts.Registry.OAuth(platform)
+	if !ok {
+		fail("Diese Plattform wird nicht per OAuth verbunden.")
+		return
+	}
+	var pending json.RawMessage
+	if p.Pending != nil {
+		pt, err := s.opts.Keyring.Open(*p.Pending, []byte("oauth:"+state))
+		if err != nil {
+			fail("Die Anmeldung ist ungültig oder abgelaufen.")
+			return
+		}
+		pending = pt
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	res, err := conn.CompleteOAuth(ctx, p.Settings, pending, s.redirectURI(platform), code)
+	if err != nil {
+		s.log.Warn("oauth completion failed", "platform", platform, "err", err)
+		fail(publishMessage(err))
+		return
+	}
+	name := p.DisplayName
+	if name == "" {
+		name = res.DisplayName
+	}
+	if name == "" {
+		name = platform
+	}
+	settings := res.Settings
+	if len(settings) == 0 {
+		settings = p.Settings
+	}
+	acc := &domain.PlatformAccount{ID: uuid.New(), Platform: platform, DisplayName: name, Settings: settings,
+		TokenExpiresAt: res.ExpiresAt}
+	if err := s.vault.CreateAccount(r.Context(), acc, res.Credentials); err != nil {
+		s.log.Error("store oauth account", "platform", platform, "err", err)
+		fail("Das Konto konnte nicht gespeichert werden.")
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), p.Actor, audit.ActionAccountCreate, audit.TargetAccount, acc.ID.String(),
+		map[string]any{"platform": platform, "displayName": name, "method": "oauth"})
+	s.oauthRedirect(w, r, "connected="+url.QueryEscape(platform))
+}
+
+// --- campaigns ----------------------------------------------------------------
+
+var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+type campaignInput struct {
+	Slug        *string      `json:"slug"`
+	Name        *string      `json:"name"`
+	Description *string      `json:"description"`
+	StartsAt    optionalTime `json:"startsAt"`
+	EndsAt      optionalTime `json:"endsAt"`
+	Active      *bool        `json:"active"`
+	ID          *string      `json:"id"` // ignored
+}
+
+// optionalTime distinguishes an absent field, null and a value.
+type optionalTime struct {
+	Set   bool
+	Value *time.Time
+}
+
+func (o *optionalTime) UnmarshalJSON(b []byte) error {
+	o.Set = true
+	if string(b) == "null" || string(b) == `""` {
+		o.Value = nil
+		return nil
+	}
+	var t time.Time
+	if err := json.Unmarshal(b, &t); err != nil {
+		return err
+	}
+	t = t.UTC()
+	o.Value = &t
+	return nil
+}
+
+func applyCampaign(c *domain.Campaign, in campaignInput) error {
+	if in.Slug != nil {
+		c.Slug = strings.TrimSpace(*in.Slug)
+	}
+	if !slugRe.MatchString(c.Slug) {
+		return invalid("slug", "Der Slug besteht aus Kleinbuchstaben, Ziffern, - und _ (höchstens 64 Zeichen).")
+	}
+	if in.Name != nil {
+		c.Name = strings.TrimSpace(*in.Name)
+	}
+	if c.Name == "" || len([]rune(c.Name)) > 200 {
+		return invalid("name", "Bitte gib einen Namen mit höchstens 200 Zeichen ein.")
+	}
+	if in.Description != nil {
+		c.Description = *in.Description
+	}
+	if in.StartsAt.Set {
+		c.StartsAt = in.StartsAt.Value
+	}
+	if in.EndsAt.Set {
+		c.EndsAt = in.EndsAt.Value
+	}
+	if c.StartsAt != nil && c.EndsAt != nil && c.EndsAt.Before(*c.StartsAt) {
+		return invalid("endsAt", "Das Ende liegt vor dem Beginn.")
+	}
+	if in.Active != nil {
+		c.Active = *in.Active
+	}
+	return nil
+}
+
+func (s *Server) listCampaigns(w http.ResponseWriter, r *http.Request) {
+	list, err := s.st.ListCampaigns(r.Context(), r.URL.Query().Get("active") == "true")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) createCampaign(w http.ResponseWriter, r *http.Request) {
+	var in campaignInput
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	c := &domain.Campaign{Active: true}
+	if err := applyCampaign(c, in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.st.CreateCampaign(r.Context(), c); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			s.fail(w, r, &apiError{status: http.StatusConflict, code: "conflict", message: "Diesen Slug gibt es schon.",
+				details: []Detail{{Path: "slug", Message: "Diesen Slug gibt es schon."}}})
+			return
+		}
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, c)
+}
+
+func (s *Server) updateCampaign(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var in campaignInput
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	c, err := s.st.GetCampaign(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := applyCampaign(c, in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.st.UpdateCampaign(r.Context(), c); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			s.fail(w, r, &apiError{status: http.StatusConflict, code: "conflict", message: "Diesen Slug gibt es schon.",
+				details: []Detail{{Path: "slug", Message: "Diesen Slug gibt es schon."}}})
+			return
+		}
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) deleteCampaign(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.st.DeleteCampaign(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusConflict, "conflict", "Die Kampagne wird noch verwendet. Deaktiviere sie stattdessen.", nil)
+			return
+		}
+		s.fail(w, r, err)
+		return
+	}
+	noContent(w)
+}
+
+func (s *Server) campaignReport(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rep, err := s.st.CampaignReport(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+// --- dashboard ----------------------------------------------------------------
+
+func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	now := s.now()
+	counts, err := s.st.DashboardCounts(ctx, now)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	next, err := s.st.ListScheduleEntries(ctx, store.ScheduleFilter{From: now.Add(-time.Hour),
+		Statuses: []domain.ScheduleStatus{domain.SchedulePlanned, domain.ScheduleDue}, Limit: 5})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	adapters, err := s.adapterViews(ctx)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	recent, err := s.st.RecentPublications(ctx, 10)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	workerAlive := false
+	if s.opts.Queue != nil {
+		workerAlive, _ = s.opts.Queue.WorkerAlive(ctx)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pendingReview":      counts.PendingReview,
+		"scheduledNext":      next,
+		"failed":             counts.Failed,
+		"adapters":           adapters,
+		"recentPublications": recent,
+		"newIdeas":           counts.NewIdeas,
+		"scheduled":          counts.Scheduled,
+		"failedEntries":      counts.FailedEntries,
+		"publishedLastWeek":  counts.PublishedLastWeek,
+		"runningJobs":        counts.RunningJobs,
+		"failedJobs":         counts.FailedJobs,
+		"workerAlive":        workerAlive,
+	})
+}

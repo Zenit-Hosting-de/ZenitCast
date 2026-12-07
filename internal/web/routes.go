@@ -1,0 +1,142 @@
+package web
+
+import (
+	"net/http"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+)
+
+// access levels of docs/API.md.
+type access int
+
+const (
+	public access = iota
+	anyUser
+	editor
+	reviewer
+	admin
+)
+
+func (s *Server) handle(pattern string, a access, h http.HandlerFunc) {
+	var hh http.Handler = h
+	switch a {
+	case anyUser:
+		hh = auth.RequireUser(hh)
+	case editor:
+		hh = auth.RequireRole(domain.RoleEditor)(hh)
+	case reviewer:
+		hh = auth.RequireRole(domain.RoleReviewer)(hh)
+	case admin:
+		hh = auth.RequireRole(domain.RoleAdmin)(hh)
+	}
+	s.mux.Handle(pattern, hh)
+}
+
+func (s *Server) routes() {
+	// Health (no /api prefix) and metrics.
+	s.mux.HandleFunc("GET /healthz", s.healthz)
+	s.mux.HandleFunc("GET /readyz", s.readyz)
+	s.mux.Handle("GET /metrics", MetricsHandler(s.opts.Metrics))
+	s.handle("GET /api/health/llm", public, s.healthLLM)
+
+	// Setup and auth.
+	s.handle("GET /api/setup/status", public, s.setupStatus)
+	s.handle("POST /api/setup", public, s.setup)
+	s.handle("POST /api/auth/login", public, s.login)
+	s.handle("POST /api/auth/logout", anyUser, s.logout)
+	s.handle("GET /api/auth/me", anyUser, s.me)
+	s.handle("GET /api/users", admin, s.listUsers)
+	s.handle("POST /api/users", admin, s.createUser)
+	s.handle("PATCH /api/users/{id}", admin, s.updateUser)
+	s.handle("DELETE /api/users/{id}", admin, s.deleteUser)
+
+	// Configuration.
+	s.handle("GET /api/config", admin, s.listConfig)
+	s.handle("GET /api/config/export", admin, s.exportConfig)
+	s.handle("POST /api/config/import", admin, s.importConfig)
+	s.handle("GET /api/config/{key}", admin, s.getConfig)
+	s.handle("PUT /api/config/{key}", admin, s.putConfig)
+	s.handle("GET /api/config/{key}/history", admin, s.configHistory)
+	s.handle("POST /api/config/{key}/restore/{version}", admin, s.restoreConfig)
+	s.handle("GET /api/config/{key}/schema", admin, s.configSchema)
+	s.handle("GET /api/audit", admin, s.listAudit)
+
+	// LLM.
+	s.handle("GET /api/llm/adapters", anyUser, s.listAdapters)
+	s.handle("POST /api/llm/adapters/{id}/install", admin, s.startSession)
+	s.handle("POST /api/llm/adapters/{id}/uninstall", admin, s.startSession)
+	s.handle("POST /api/llm/adapters/{id}/login", admin, s.startSession)
+	s.handle("POST /api/llm/adapters/{id}/credentials", admin, s.importCredentials)
+	s.handle("PUT /api/llm/adapters/{id}/token", admin, s.putToken)
+	s.handle("DELETE /api/llm/adapters/{id}/token", admin, s.deleteToken)
+	s.handle("POST /api/llm/adapters/{id}/unpause", admin, s.unpauseAdapter)
+	s.handle("POST /api/llm/adapters/{id}/probe", admin, s.probeAdapter)
+	s.handle("GET /api/llm/stats", anyUser, s.llmStats)
+	s.handle("GET /api/llm/calls", admin, s.llmCalls)
+	s.handle("GET /api/llm/jobs", anyUser, s.llmJobs)
+	s.handle("POST /api/llm/jobs/{id}/retry", editor, s.retryJob)
+	s.handle("GET /api/ws/sessions/{id}", admin, s.sessionSocket)
+
+	// Sources and ideas.
+	s.handle("GET /api/sources", anyUser, s.listSources)
+	s.handle("POST /api/sources", admin, s.createSource)
+	s.handle("GET /api/sources/types", anyUser, s.sourceTypes)
+	s.handle("GET /api/sources/{id}", anyUser, s.getSource)
+	s.handle("PATCH /api/sources/{id}", admin, s.updateSource)
+	s.handle("DELETE /api/sources/{id}", admin, s.deleteSource)
+	s.handle("POST /api/sources/{id}/poll", editor, s.pollSource)
+	s.handle("GET /api/sources/{id}/items", anyUser, s.sourceItems)
+	s.handle("GET /api/ideas", anyUser, s.listIdeas)
+	s.handle("POST /api/ideas", editor, s.createIdea)
+	s.handle("POST /api/ideas/{id}/accept", editor, s.acceptIdea)
+	s.handle("POST /api/ideas/{id}/discard", editor, s.discardIdea)
+
+	// Drafts and review.
+	s.handle("GET /api/drafts", anyUser, s.listDrafts)
+	s.handle("GET /api/drafts/{id}", anyUser, s.getDraft)
+	s.handle("PATCH /api/drafts/{id}", editor, s.patchDraft)
+	s.handle("POST /api/drafts/{id}/submit", editor, s.submitDraft)
+	s.handle("POST /api/drafts/{id}/approve", reviewer, s.approveDraft)
+	s.handle("POST /api/drafts/{id}/reject", reviewer, s.rejectDraft)
+	s.handle("POST /api/drafts/{id}/select", editor, s.selectDraft)
+	s.handle("POST /api/drafts/{id}/regenerate", editor, s.regenerateDraft)
+	s.handle("POST /api/drafts/{id}/schedule", reviewer, s.scheduleDraft)
+	s.handle("POST /api/drafts/{id}/unschedule", reviewer, s.unscheduleDraft)
+
+	// Schedule and slots.
+	s.handle("GET /api/schedule", anyUser, s.listSchedule)
+	s.handle("PATCH /api/schedule/{id}", reviewer, s.moveEntry)
+	s.handle("DELETE /api/schedule/{id}", reviewer, s.cancelEntry)
+	s.handle("POST /api/schedule/{id}/retry", reviewer, s.retryEntry)
+	s.handle("GET /api/slots", anyUser, s.listSlots)
+	s.handle("POST /api/slots", admin, s.createSlot)
+	s.handle("GET /api/slots/next", anyUser, s.nextSlot)
+	s.handle("PATCH /api/slots/{id}", admin, s.updateSlot)
+	s.handle("DELETE /api/slots/{id}", admin, s.deleteSlot)
+
+	// Platforms, accounts, OAuth.
+	s.handle("GET /api/platforms", anyUser, s.listPlatforms)
+	s.handle("GET /api/platforms/{platform}/oauth-client", admin, s.getOAuthClient)
+	s.handle("PUT /api/platforms/{platform}/oauth-client", admin, s.putOAuthClient)
+	s.handle("GET /api/accounts", anyUser, s.listAccounts)
+	s.handle("POST /api/accounts", admin, s.createAccount)
+	s.handle("POST /api/accounts/oauth/{platform}/start", admin, s.oauthStart)
+	s.handle("GET /api/oauth/{platform}/callback", public, s.oauthCallback)
+	s.handle("DELETE /api/accounts/{id}", admin, s.deleteAccount)
+	s.handle("POST /api/accounts/{id}/test", admin, s.testAccount)
+
+	// Campaigns, reports, dashboard.
+	s.handle("GET /api/campaigns", anyUser, s.listCampaigns)
+	s.handle("POST /api/campaigns", editor, s.createCampaign)
+	s.handle("PATCH /api/campaigns/{id}", editor, s.updateCampaign)
+	s.handle("DELETE /api/campaigns/{id}", editor, s.deleteCampaign)
+	s.handle("GET /api/campaigns/{id}/report", anyUser, s.campaignReport)
+	s.handle("GET /api/dashboard", anyUser, s.dashboard)
+
+	// Unknown API paths answer JSON 404; everything else is the frontend.
+	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, http.StatusNotFound, "not_found", "Diesen API-Endpunkt gibt es nicht.", nil)
+	})
+	s.mux.Handle("/", s.frontend())
+}
