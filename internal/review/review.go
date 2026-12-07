@@ -320,9 +320,11 @@ func (s *Service) Unschedule(ctx context.Context, id uuid.UUID, actor, comment s
 
 // MarkScheduled moves an APPROVED draft with a valid approval to SCHEDULED.
 // A draft that is already SCHEDULED is returned unchanged (adding further
-// entries). Used by package schedule inside its transaction (WithStore).
+// entries). Used by package schedule inside its transaction (WithStore);
+// the draft row stays locked until that transaction ends, so a concurrent
+// Edit or Unschedule cannot miss the entries it adds.
 func (s *Service) MarkScheduled(ctx context.Context, id uuid.UUID, actor string, details map[string]any) (*domain.PlatformDraft, error) {
-	d, err := s.st.GetDraft(ctx, id)
+	d, err := s.st.GetDraftForUpdate(ctx, id)
 	if err != nil {
 		return nil, err
 	}

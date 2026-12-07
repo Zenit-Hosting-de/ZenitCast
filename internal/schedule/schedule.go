@@ -377,7 +377,9 @@ func (s *Service) CancelEntry(ctx context.Context, entryID uuid.UUID, actor stri
 		if err := audit(ctx, q, actor, "schedule.cancel", e, nil); err != nil {
 			return err
 		}
-		d, err := q.GetDraft(ctx, e.DraftID)
+		// Lock the draft before counting its open entries: a concurrent
+		// Schedule holds the lock while it adds entries.
+		d, err := q.GetDraftForUpdate(ctx, e.DraftID)
 		if err != nil {
 			return err
 		}

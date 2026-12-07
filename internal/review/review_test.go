@@ -291,3 +291,53 @@ func TestCanTransition(t *testing.T) {
 		t.Errorf("missing actor: %v", err)
 	}
 }
+
+// MarkScheduled on an already SCHEDULED draft must lock it, so an Edit that
+// runs while the caller's transaction adds entries also cancels those.
+func TestMarkScheduledLocksScheduledDraft(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	svc := review.New(st, review.Options{})
+	ctx := context.Background()
+	d := newDraft(t, st, domain.DraftInReview)
+	if _, err := svc.Approve(ctx, d.ID, "rita", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.MarkScheduled(ctx, d.ID, "rita", nil); err != nil {
+		t.Fatal(err)
+	}
+	editDone := make(chan error, 1)
+	var entry domain.ScheduleEntry
+	err := st.WithTx(ctx, func(q *store.Store) error {
+		if _, err := svc.WithStore(q).MarkScheduled(ctx, d.ID, "rita", nil); err != nil {
+			return err
+		}
+		go func() {
+			text := "Neu"
+			_, err := svc.Edit(ctx, d.ID, review.EditInput{Text: &text}, "alice")
+			editDone <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+		select {
+		case err := <-editDone:
+			t.Errorf("edit finished while the draft was being scheduled: %v", err)
+			editDone <- err
+		default:
+		}
+		entry = domain.ScheduleEntry{DraftID: d.ID, PlannedAt: time.Now().Add(time.Hour)}
+		return q.CreateScheduleEntry(ctx, &entry)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-editDone; err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetScheduleEntry(ctx, entry.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != domain.ScheduleCancelled {
+		t.Fatalf("entry %s, want CANCELLED", got.Status)
+	}
+}
