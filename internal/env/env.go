@@ -36,6 +36,7 @@ const (
 	VarGitHubToken         = "ZENITCAST_GITHUB_TOKEN"
 	VarTrustedProxies      = "ZENITCAST_TRUSTED_PROXIES"
 	VarMetricsAddr         = "ZENITCAST_METRICS_ADDR"
+	VarSourcesBlockPrivate = "ZENITCAST_SOURCES_BLOCK_PRIVATE"
 
 	// FileSuffix is appended to a variable name to read its value from a file.
 	FileSuffix = "_FILE"
@@ -97,6 +98,10 @@ type Config struct {
 	// MetricsAddr, when set, moves /metrics from ListenAddr to a separate
 	// listener on this address.
 	MetricsAddr string
+	// SourcesBlockPrivate (app role) makes source fetches also refuse
+	// private ranges (RFC 1918, unique local IPv6, 100.64.0.0/10). Off by
+	// default so intranet feeds keep working.
+	SourcesBlockPrivate bool
 }
 
 // Source abstracts the process environment and the file system so tests
@@ -194,6 +199,13 @@ func Parse(src Source) (*Config, error) {
 			errs = append(errs, fmt.Errorf("%s: %q is not a boolean", VarAllowCustomCommands, s))
 		}
 		c.AllowCustomCommands = b
+	}
+	if s := get(VarSourcesBlockPrivate); s != "" {
+		b, err := strconv.ParseBool(s)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %q is not a boolean", VarSourcesBlockPrivate, s))
+		}
+		c.SourcesBlockPrivate = b
 	}
 	var err error
 	if s := get(VarEncryptionKey); s != "" {
@@ -319,10 +331,10 @@ func (c *Config) String() string {
 		}
 		return "<unset>"
 	}
-	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s publicURL=%q listen=%q metrics=%q trustedProxies=%q dataDir=%q allowCustomCommands=%t log=%s/%s",
+	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s publicURL=%q listen=%q metrics=%q trustedProxies=%q dataDir=%q allowCustomCommands=%t sourcesBlockPrivate=%t log=%s/%s",
 		c.Role, redact(c.RedisURL != ""), c.RedisPrefix, redact(c.DatabaseURL != ""), redact(c.EncryptionKey != nil),
 		redact(c.EncryptionKeyOld != nil), redact(c.SetupKey != ""), redact(c.GitHubToken != ""), c.PublicURL, c.ListenAddr,
-		c.MetricsAddr, strings.Join(c.TrustedProxies, ","), c.DataDir, c.AllowCustomCommands, c.LogLevel, c.LogFormat)
+		c.MetricsAddr, strings.Join(c.TrustedProxies, ","), c.DataDir, c.AllowCustomCommands, c.SourcesBlockPrivate, c.LogLevel, c.LogFormat)
 }
 
 // ParseKey decodes a base64 (standard or URL alphabet, padded or not)

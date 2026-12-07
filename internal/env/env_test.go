@@ -31,7 +31,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Role != RoleAll || c.RedisPrefix != DefaultRedisPrefix || c.ListenAddr != DefaultListenAddr ||
-		c.DataDir != DefaultDataDir || c.LogLevel != "info" || c.LogFormat != "json" || c.AllowCustomCommands {
+		c.DataDir != DefaultDataDir || c.LogLevel != "info" || c.LogFormat != "json" || c.AllowCustomCommands || c.SourcesBlockPrivate {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
 	if c.PublicURL != "https://cast.example.org" {
@@ -64,6 +64,18 @@ func TestRoleRequirements(t *testing.T) {
 	}
 	if _, err := LoadFrom(MapSource(map[string]string{VarRole: "worker"})); err == nil {
 		t.Fatal("worker without redis must fail")
+	}
+}
+
+func TestSourcesBlockPrivate(t *testing.T) {
+	m := appEnv()
+	m[VarSourcesBlockPrivate] = "true"
+	c, err := LoadFrom(MapSource(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.SourcesBlockPrivate || !strings.Contains(c.String(), "sourcesBlockPrivate=true") {
+		t.Fatalf("unexpected config: %s", c)
 	}
 }
 
@@ -101,6 +113,7 @@ func TestInvalidValues(t *testing.T) {
 		VarRole:                "scheduler",
 		VarEncryptionKey:       base64.StdEncoding.EncodeToString([]byte("short")),
 		VarAllowCustomCommands: "maybe",
+		VarSourcesBlockPrivate: "sometimes",
 		VarLogLevel:            "loud",
 		VarLogFormat:           "xml",
 		VarPublicURL:           "cast.example.org",

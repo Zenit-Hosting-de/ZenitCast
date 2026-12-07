@@ -15,7 +15,7 @@ import (
 // TestMain lets the default clients reach httptest servers on loopback;
 // the tests below restore the production guard.
 func TestMain(m *testing.M) {
-	dialGuard = func(netip.AddrPort) error { return nil }
+	dialGuard = func(netip.AddrPort, bool) error { return nil }
 	os.Exit(m.Run())
 }
 
@@ -45,6 +45,74 @@ func TestBlockedAddr(t *testing.T) {
 	}
 }
 
+func TestCheckDialAddrBlockPrivate(t *testing.T) {
+	for addr, private := range map[string]bool{
+		"10.0.0.5":          true,
+		"172.16.3.4":        true,
+		"192.168.1.10":      true,
+		"100.64.0.1":        true,
+		"fd12::1":           true,
+		"::ffff:10.1.2.3":   true,
+		"64:ff9b::c0a8:10a": true, // NAT64 of 192.168.1.10
+		"93.184.216.34":     false,
+		"172.32.0.1":        false,
+		"2606:2800:220:1::": false,
+		"100.128.0.1":       false,
+	} {
+		ap := netip.AddrPortFrom(netip.MustParseAddr(addr), 443)
+		if err := checkDialAddr(ap, false); err != nil {
+			t.Errorf("%s allowed by default: err = %v", addr, err)
+		}
+		err := checkDialAddr(ap, true)
+		if got := errors.Is(err, errBlockedAddress); got != private {
+			t.Errorf("%s with BlockPrivate: blocked = %v, want %v", addr, got, private)
+		}
+	}
+	// Loopback and metadata stay blocked in both modes.
+	for _, addr := range []string{"127.0.0.1", "169.254.169.254"} {
+		for _, bp := range []bool{false, true} {
+			if err := checkDialAddr(netip.AddrPortFrom(netip.MustParseAddr(addr), 80), bp); !errors.Is(err, errBlockedAddress) {
+				t.Errorf("%s (blockPrivate=%v): err = %v", addr, bp, err)
+			}
+		}
+	}
+}
+
+// NewClient passes BlockPrivate to the dial guard of every connection.
+func TestNewClientBlockPrivate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"incidents":[]}`))
+	}))
+	defer srv.Close()
+
+	saved := dialGuard
+	defer func() { dialGuard = saved }()
+	var sawPrivate atomic.Int32
+	// The loopback test server stands in for an intranet host.
+	dialGuard = func(ap netip.AddrPort, blockPrivate bool) error {
+		if blockPrivate {
+			sawPrivate.Add(1)
+			return checkDialAddr(netip.AddrPortFrom(netip.MustParseAddr("10.0.0.5"), ap.Port()), true)
+		}
+		return nil
+	}
+
+	for _, bp := range []bool{false, true} {
+		s := NewStatus(HTTPOptions{HTTPClient: NewClient(ClientOptions{BlockPrivate: bp})})
+		_, _, err := s.Fetch(context.Background(), json.RawMessage(`{"url":"`+srv.URL+`"}`), nil)
+		if bp {
+			if fe, ok := IsFetchError(err); !ok || !errors.Is(fe, errBlockedAddress) {
+				t.Fatalf("BlockPrivate: err = %v", err)
+			}
+		} else if err != nil {
+			t.Fatalf("default: err = %v", err)
+		}
+	}
+	if sawPrivate.Load() == 0 {
+		t.Fatal("dial guard never saw blockPrivate")
+	}
+}
+
 // The default client refuses loopback and also a redirect to it.
 func TestDefaultClientRefusesInternalAddresses(t *testing.T) {
 	var hits atomic.Int32
@@ -63,9 +131,9 @@ func TestDefaultClientRefusesInternalAddresses(t *testing.T) {
 	defer func() { dialGuard = saved }()
 	// The production check applies to the internal server; the other one
 	// stands in for a feed host on the internet.
-	dialGuard = func(ap netip.AddrPort) error {
+	dialGuard = func(ap netip.AddrPort, blockPrivate bool) error {
 		if ap.Port() == internalPort {
-			return checkDialAddr(ap)
+			return checkDialAddr(ap, blockPrivate)
 		}
 		return nil
 	}

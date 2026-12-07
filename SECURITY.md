@@ -65,6 +65,11 @@ Operators can rely on the following defaults; the tests in `internal/web` and `i
   `ZENITCAST_TRUSTED_PROXIES` (comma-separated IPs/CIDRs, empty by default = no proxy trusted); then the right-most
   address that is not a trusted proxy is the client IP. Without it, all clients behind a reverse proxy share the
   proxy's limit. The limits are kept in memory per app instance.
+- **Source fetches (SSRF):** connections of source plugins (RSS, status, offers, changelog) to loopback,
+  link-local (including `169.254.169.254`), unspecified, multicast and known cloud metadata addresses are refused on
+  the connected socket, also after redirects. Private ranges (RFC 1918, `fc00::/7`, `100.64.0.0/10`) are allowed by
+  default so intranet feeds work, e.g. the operator's own offers or status endpoint inside the cluster. Set
+  `ZENITCAST_SOURCES_BLOCK_PRIVATE=true` to refuse them as well (see the deployment recommendations).
 - **HTTP:** request bodies are capped (1 MiB JSON with unknown fields rejected, 16 MiB uploads), header read
   timeout 10 s, request read timeout 2 min, 64 KiB headers.
 - **Headers:** a strict Content Security Policy (`script-src 'self'` plus the hash of the inline theme script; no
@@ -90,5 +95,9 @@ Operators can rely on the following defaults; the tests in `internal/web` and `i
   those. Listing networks that clients can reach the app from directly lets them choose their IP for the rate limits
   and the audit log. The worker's listener
   (`/healthz`, `/readyz`, `/metrics`) must never be published. `/healthz` and `/readyz` reveal only up/down state.
+- **Set `ZENITCAST_SOURCES_BLOCK_PRIVATE=true` if no source feed lives on a private network.** By default an admin
+  can point a source at any private address and use the app to reach internal HTTP services (the fetched content
+  ends up in ideas and error messages). Blocking private ranges closes that path but breaks intranet feeds,
+  including in-cluster Services. Restricting the app's egress with NetworkPolicies or a firewall helps in both modes.
 - Keep `ZENITCAST_SETUP_KEY` unset after the first setup, or rotate it; it has no effect once setup is completed.
 - Ship logs to a store with restricted access: they contain client IPs, usernames and, once, a generated setup key.

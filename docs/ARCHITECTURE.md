@@ -145,6 +145,7 @@ die den Wert aus einer Datei liest (Docker-/Kubernetes-Secrets).
 | `ZENITCAST_DATA_DIR` | worker | nein (`/data`) | Volume für `tools/` (installierte CLIs) und `cli-home/` (Login-Daten) |
 | `ZENITCAST_GITHUB_TOKEN` | app | nein | GitHub-Token für die Changelog-Quelle (GitHub-Releases-API, höheres Rate-Limit); nur Lesezugriff nötig |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | app, worker | nein (`false`) | eigene CLI-Befehle außerhalb der Presets erlauben (siehe 5.5) |
+| `ZENITCAST_SOURCES_BLOCK_PRIVATE` | app | nein (`false`) | Quellen-Abrufe zusätzlich zu privaten Netzen (RFC 1918, `fc00::/7`, `100.64.0.0/10`) ablehnen; aus, damit Intranet-Feeds funktionieren (siehe 7) |
 | `ZENITCAST_LOG_LEVEL`, `ZENITCAST_LOG_FORMAT` | alle | nein | `info`/`debug`, `json`/`text` |
 
 ### 4.2 Fachliche Konfiguration (UI + DB)
@@ -401,7 +402,7 @@ type SourcePlugin interface {
 - Alle HTTP-Quellen: Timeout, Größenlimit der Antwort, User-Agent `ZenitCast/<version>`, Deduplizierung über
   stabile externe IDs im Cursor. Verbindungen zu Loopback-, Link-Local- (u. a. `169.254.169.254`) und bekannten
   Cloud-Metadaten-Adressen werden beim Verbindungsaufbau abgelehnt, auch nach Weiterleitungen; private Netze bleiben
-  für Intranet-Feeds erreichbar.
+  für Intranet-Feeds erreichbar, außer bei `ZENITCAST_SOURCES_BLOCK_PRIVATE=true`.
 - Pro Quelle einstellbar: Ideen automatisch erzeugen (Standard an), **Auto-Freigabe (Standard aus)**,
   Standard-Kampagne, Zielplattformen.
 

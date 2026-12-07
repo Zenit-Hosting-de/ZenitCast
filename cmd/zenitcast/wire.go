@@ -147,7 +147,8 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	}
 	pipe.Register(consumer)
 
-	sources := source.NewDefaultRegistry(source.RegistryOptions{GitHubToken: cfg.GitHubToken})
+	sources := source.NewDefaultRegistry(source.RegistryOptions{GitHubToken: cfg.GitHubToken,
+		HTTP: source.HTTPOptions{HTTPClient: source.NewClient(source.ClientOptions{BlockPrivate: cfg.SourcesBlockPrivate})}})
 	poller, err := source.NewPoller(source.PollerOptions{Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Ideas: pipe,
 		Logger: log, Tick: o.PollerTick, Registry: sources})
 	if err != nil {

@@ -42,11 +42,27 @@ secrets).
 | `ZENITCAST_DATA_DIR` | worker, app | no | `/data` | volume for `tools/` (installed CLIs), `cli-home/` (login data) and `presets/` (extra presets); the app only reads `presets/` |
 | `ZENITCAST_GITHUB_TOKEN` | app | no | | GitHub token for the changelog source (GitHub releases API); raises the rate limit, read-only access is enough |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | app, worker | no | `false` | allow CLI commands that are not defined by a preset; set it to the same value on app and worker (the app validates adapter configurations with it) |
+| `ZENITCAST_SOURCES_BLOCK_PRIVATE` | app | no | `false` | also refuse source fetches (RSS, status, offers, changelog) to private ranges: RFC 1918, unique local IPv6 (`fc00::/7`) and `100.64.0.0/10`. Loopback, link-local and cloud metadata addresses are always refused. See [Source fetches and private networks](#source-fetches-and-private-networks) |
 | `ZENITCAST_LOG_LEVEL` | all | no | `info` | `info` or `debug` |
 | `ZENITCAST_LOG_FORMAT` | all | no | `json` | `json` or `text` |
 
 Never give the worker `ZENITCAST_DATABASE_URL` or `ZENITCAST_ENCRYPTION_KEY`; everything it needs arrives with the
 job via Redis.
+
+### Source fetches and private networks
+
+Admins configure the URLs that sources fetch, so the app makes HTTP requests to addresses chosen in the UI. The app
+always refuses connections to loopback, link-local (including `169.254.169.254`), unspecified, multicast and known
+cloud metadata addresses, checked on the connected socket, so redirects and changing DNS answers are covered too.
+Private ranges are allowed by default because intranet feeds are a normal use case, for example your own offers or
+status endpoint running as a Service in the same cluster.
+
+Set `ZENITCAST_SOURCES_BLOCK_PRIVATE=true` when all sources are on the internet. Then an admin account (or an attacker
+who took one over) cannot use sources to probe internal HTTP services such as the Kubernetes
+API or admin panels on private addresses. The trade-off: feeds on private addresses, including in-cluster Services,
+stop working and their polls fail with "address not allowed". Requests through an HTTP proxy from `HTTPS_PROXY`/
+`HTTP_PROXY` are not checked by the app; the proxy decides. Egress NetworkPolicies or firewall rules are a useful
+second layer either way.
 
 ## Generating the encryption key
 
