@@ -270,6 +270,16 @@ helm upgrade --install zenitcast deploy/helm/zenitcast -n zenitcast \
   --set 'ingress.hosts[0].host=cast.example.org' --set 'ingress.hosts[0].paths[0].path=/'
 ```
 
+Every release also publishes the chart as a signed OCI artifact, with chart version `X.Y.Z` and the image tag
+`vX.Y.Z` as default:
+
+```sh
+cosign verify ghcr.io/zenit-hosting-de/charts/zenitcast:X.Y.Z \
+  --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast ...
+```
+
 The image tag defaults to the chart's `appVersion`. Secrets are referenced, not rendered, unless
 `secrets.create=true` (tests only). As in the manifests, the worker gets no database URL and no encryption key.
 All values are listed in the [chart README](../deploy/helm/zenitcast/README.md). CI runs `helm lint` and validates
@@ -409,3 +419,16 @@ To go back, stop app and worker, restore the dump taken before the update into a
 `pg_restore --clean --if-exists`), set the previous image tag and start again. Everything written after the backup
 (new drafts, publications, audit entries) is lost, so roll back only if the new version cannot be fixed forward;
 posts published in the meantime stay on the platforms. Keep the encryption key unchanged across the rollback.
+
+## Bewusst offen / braucht Repo-Einstellungen
+
+These points cannot be settled in code. They need a setting in the GitHub repository or an approval by a platform,
+and are left open on purpose:
+
+| Topic | What is needed | Why |
+|---|---|---|
+| Default branch `main` | Repository settings → default branch `main`; protect `main` (and `release/*`) with required status checks from `ci.yml`, no force pushes, no deletion | CI, CodeQL and Dependabot target `main`; `release.yml` releases only commits on `main` or `release/*` with a green CI run. Restrict who may push `v*` tags with a tag ruleset |
+| Public repository for CodeQL | Keep the repository public, or buy GitHub Advanced Security for a private one | `codeql.yml` uploads code scanning results; for private repositories without GHAS the upload fails |
+| Commit signing | Ruleset "Require signed commits" on `main` and `release/*`; maintainers sign with SSH or GPG keys registered on GitHub | Only GitHub can enforce it; signed tags (`git tag -s`) are recommended but not checked by `release.yml` |
+| Packages on ghcr.io | Make the `zenitcast` image and the `charts/zenitcast` package public after the first release (package settings) | New ghcr.io packages start private; pulls without login fail until then |
+| LinkedIn `rw_organization_admin` | Approval of the **Community Management API** for your LinkedIn app (LinkedIn Developer Portal → Products) | ZenitCast requests only `w_organization_social r_organization_social`. These and `rw_organization_admin` (page administration and statistics) are only granted after LinkedIn approved the app for the Community Management API; without the approval the connection fails with a scope error. ZenitCast does not work around this (no scraping, no browser automation) |
