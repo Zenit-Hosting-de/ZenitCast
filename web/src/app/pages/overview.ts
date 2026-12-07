@@ -67,7 +67,7 @@ import { Time } from '../shared/time';
             <z-metric
               label="Offene Freigaben"
               [value]="num(d.pendingReview)"
-              [sub]="d.pendingReview === 0 ? 'Alles geprüft' : 'Entwürfe warten auf Dich'"
+              [sub]="d.pendingReview === 0 ? 'Alles geprüft' : 'Entwürfe warten auf dich'"
             />
             <z-metric label="Geplante Posts" [value]="num(d.scheduled)" [sub]="nextSub()" />
             <z-metric
@@ -227,8 +227,8 @@ export class OverviewPage {
       return 'Keine Entwürfe warten auf Freigabe.';
     }
     return n === 1
-      ? '1 Entwurf wartet auf Deine Freigabe.'
-      : `${formatNumber(n)} Entwürfe warten auf Deine Freigabe.`;
+      ? '1 Entwurf wartet auf deine Freigabe.'
+      : `${formatNumber(n)} Entwürfe warten auf deine Freigabe.`;
   });
 
   private readonly upCount = computed(

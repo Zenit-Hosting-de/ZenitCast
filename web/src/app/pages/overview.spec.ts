@@ -51,7 +51,7 @@ describe('OverviewPage', () => {
       }),
     );
     const text = el.textContent ?? '';
-    expect(text).toContain('1 Entwurf wartet auf Deine Freigabe.');
+    expect(text).toContain('1 Entwurf wartet auf deine Freigabe.');
     expect(text).toContain('nächster in 3 Stunden');
     const planned = [...el.querySelectorAll('z-metric')].find((m) =>
       m.textContent?.includes('Geplante Posts'),
