@@ -2,6 +2,7 @@ package auth
 
 import (
 	"math"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -95,4 +96,24 @@ func (l *Limiter) cleanup(now time.Time) {
 			delete(l.buckets, k)
 		}
 	}
+}
+
+// rateKey returns the limiter key of a client IP. IPv6 clients are limited
+// per /64, the smallest prefix a single host usually gets: otherwise one
+// attacker could rotate through 2^64 addresses. IPv4 and unparsable values
+// are used as they are.
+func rateKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.Unmap()
+	if a.Is4() {
+		return a.String()
+	}
+	p, err := a.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
 }

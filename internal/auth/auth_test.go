@@ -338,14 +338,14 @@ func TestUserManagement(t *testing.T) {
 	s, _, _ := newSvc(t, st, nil)
 	admin := setupAdmin(t, s)
 
-	ed, err := s.CreateUser(ctx, "admin", UserInput{Username: "Eddie", Password: "editorpass1", Role: domain.RoleEditor})
+	ed, err := s.CreateUser(ctx, "admin", UserInput{Username: "Eddie", Password: "editor-pass-1", Role: domain.RoleEditor})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ed.DisplayName != "eddie" {
 		t.Fatalf("display name default: %q", ed.DisplayName)
 	}
-	if _, err := s.CreateUser(ctx, "admin", UserInput{Username: "eddie", Password: "editorpass1", Role: domain.RoleEditor}); !errors.Is(err, ErrUserExists) {
+	if _, err := s.CreateUser(ctx, "admin", UserInput{Username: "eddie", Password: "editor-pass-1", Role: domain.RoleEditor}); !errors.Is(err, ErrUserExists) {
 		t.Fatal(err)
 	}
 	var ve *ValidationError
@@ -367,7 +367,7 @@ func TestUserManagement(t *testing.T) {
 	}
 
 	// Password change ends sessions.
-	_, ns, err := s.Login(ctx, "eddie", "editorpass1", client)
+	_, ns, err := s.Login(ctx, "eddie", "editor-pass-1", client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func TestUserManagement(t *testing.T) {
 	if _, _, err := s.Login(ctx, "admin", got, ClientInfo{IP: "198.51.100.21"}); err != nil {
 		t.Fatalf("login after reset: %v", err)
 	}
-	if _, err := s.ResetPassword(ctx, "ghost", "whatever123"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.ResetPassword(ctx, "ghost", "whatever-1234"); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
 
@@ -441,7 +441,7 @@ func TestHTTPMiddleware(t *testing.T) {
 	ctx := context.Background()
 	s, _, _ := newSvc(t, st, func(o *Options) { o.SecureCookies = true })
 	setupAdmin(t, s)
-	if _, err := s.CreateUser(ctx, "admin", UserInput{Username: "rita", Password: "reviewer123", Role: domain.RoleReviewer}); err != nil {
+	if _, err := s.CreateUser(ctx, "admin", UserInput{Username: "rita", Password: "reviewer-1234", Role: domain.RoleReviewer}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -485,13 +485,13 @@ func TestHTTPMiddleware(t *testing.T) {
 	if rec.Code != 401 || !strings.Contains(rec.Body.String(), "invalid_credentials") {
 		t.Fatalf("bad login: %d %s", rec.Code, rec.Body)
 	}
-	rec = do("POST", "/login?u=rita&p=reviewer123", nil, "")
+	rec = do("POST", "/login?u=rita&p=reviewer-1234", nil, "")
 	if rec.Code != 200 {
 		t.Fatalf("login: %d %s", rec.Code, rec.Body)
 	}
 	csrf := rec.Body.String()
 	cookies := rec.Result().Cookies()
-	if len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].Name != DefaultCookieName {
+	if len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].Name != SecureCookieName {
 		t.Fatalf("cookie attributes: %+v", cookies)
 	}
 	c := cookies[0]
@@ -523,7 +523,7 @@ func TestHTTPMiddleware(t *testing.T) {
 	}
 
 	// Invalid cookie is cleared and treated as anonymous.
-	rec = do("GET", "/any", &http.Cookie{Name: DefaultCookieName, Value: "stale"}, "")
+	rec = do("GET", "/any", &http.Cookie{Name: s.CookieName(), Value: "stale"}, "")
 	if rec.Code != 401 {
 		t.Fatalf("stale cookie: %d", rec.Code)
 	}

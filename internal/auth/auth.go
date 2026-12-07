@@ -71,7 +71,7 @@ func (e *ValidationError) orNil() error {
 
 // Input limits.
 const (
-	MinPasswordLength = 10
+	MinPasswordLength = 12
 	MaxPasswordLength = 1024
 	MaxDisplayName    = 200
 )
@@ -82,6 +82,10 @@ var usernameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
 const (
 	DefaultSessionTTL = 7 * 24 * time.Hour
 	DefaultCookieName = "zc_session"
+	// SecureCookieName is the default with SecureCookies: the __Host-
+	// prefix makes browsers insist on Secure, Path=/ and no Domain, so a
+	// sibling subdomain or a plain-HTTP response cannot plant the cookie.
+	SecureCookieName = "__Host-zc_session"
 	// SetupKeyScope is the secret scope holding hashes of generated setup
 	// keys until setup is completed.
 	SetupKeyScope = "auth.setup-key"
@@ -99,7 +103,8 @@ type Options struct {
 	SetupKey string
 	// SessionTTL is the idle lifetime of a session (sliding).
 	SessionTTL time.Duration
-	// CookieName defaults to "zc_session".
+	// CookieName defaults to "zc_session" ("__Host-zc_session" with
+	// SecureCookies).
 	CookieName string
 	// SecureCookies sets the Secure attribute (true for https public URLs).
 	SecureCookies bool
@@ -189,6 +194,9 @@ func New(opts Options) (*Service, error) {
 	}
 	if opts.CookieName == "" {
 		opts.CookieName = DefaultCookieName
+		if opts.SecureCookies {
+			opts.CookieName = SecureCookieName
+		}
 	}
 	if opts.LoginLimit.Burst == 0 {
 		opts.LoginLimit = DefaultLoginLimit
@@ -334,7 +342,7 @@ type SetupInput struct {
 // in. Errors: *RateLimitError, ErrSetupNotRequired, ErrInvalidSetupKey,
 // *ValidationError.
 func (s *Service) CompleteSetup(ctx context.Context, in SetupInput, client ClientInfo) (*domain.User, *NewSession, error) {
-	if ok, wait := s.setupLim.Allow(client.IP); !ok {
+	if ok, wait := s.setupLim.Allow(rateKey(client.IP)); !ok {
 		return nil, nil, &RateLimitError{RetryAfter: wait}
 	}
 	required, err := s.SetupRequired(ctx)
@@ -375,7 +383,7 @@ func (s *Service) CompleteSetup(ctx context.Context, in SetupInput, client Clien
 		return nil, nil, err
 	}
 	s.setupDone.Store(true)
-	s.setupLim.Reset(client.IP)
+	s.setupLim.Reset(rateKey(client.IP))
 	if err := s.dropSetupKeys(ctx); err != nil {
 		s.log.Warn("removing setup key hashes failed", "err", err)
 	}
@@ -394,7 +402,7 @@ func (s *Service) CompleteSetup(ctx context.Context, in SetupInput, client Clien
 // session. Errors: *RateLimitError, ErrInvalidCredentials (also for
 // inactive users).
 func (s *Service) Login(ctx context.Context, username, password string, client ClientInfo) (*domain.User, *NewSession, error) {
-	if ok, wait := s.loginLim.Allow(client.IP); !ok {
+	if ok, wait := s.loginLim.Allow(rateKey(client.IP)); !ok {
 		return nil, nil, &RateLimitError{RetryAfter: wait}
 	}
 	name := normalizeUsername(username)
@@ -411,7 +419,7 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 		_ = s.audit.Log(ctx, name, audit.ActionLoginFailed, audit.TargetUser, "", map[string]string{"ip": client.IP})
 		return nil, nil, ErrInvalidCredentials
 	}
-	s.loginLim.Reset(client.IP)
+	s.loginLim.Reset(rateKey(client.IP))
 	now := s.now().UTC()
 	if err := s.st.SetUserLastLogin(ctx, u.ID, now); err != nil {
 		return nil, nil, err

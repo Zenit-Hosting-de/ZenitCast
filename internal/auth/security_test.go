@@ -1,0 +1,113 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
+)
+
+func TestRateKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"192.0.2.1":            "192.0.2.1",
+		"::ffff:192.0.2.1":     "192.0.2.1",
+		"2001:db8:1:2:3:4:5:6": "2001:db8:1:2::/64",
+		"2001:db8:1:2:ffff::1": "2001:db8:1:2::/64",
+		"2001:db8:1:3::1":      "2001:db8:1:3::/64",
+		"not-an-ip":            "not-an-ip",
+		"":                     "",
+	} {
+		if got := rateKey(in); got != want {
+			t.Errorf("rateKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestLoginRateLimitPerIPv6Prefix(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	s, _, _ := newSvc(t, st, func(o *Options) { o.LoginLimit = RateLimit{Burst: 2, Interval: time.Hour} })
+	setupAdmin(t, s)
+	// Rotating the interface identifier within one /64 does not help.
+	for i, ip := range []string{"2001:db8:0:1::a", "2001:db8:0:1::b"} {
+		if _, _, err := s.Login(ctx, "admin", "wrong-password", ClientInfo{IP: ip}); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+	}
+	if _, _, err := s.Login(ctx, "admin", "supersecret1", ClientInfo{IP: "2001:db8:0:1::c"}); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("same /64 must be limited: %v", err)
+	}
+	if _, _, err := s.Login(ctx, "admin", "supersecret1", ClientInfo{IP: "2001:db8:0:2::a"}); err != nil {
+		t.Fatalf("other /64 must not be limited: %v", err)
+	}
+}
+
+func TestPasswordMinLength(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	s, _, _ := newSvc(t, st, nil)
+	setupAdmin(t, s)
+	_, err := s.CreateUser(ctx, "admin", UserInput{Username: "kurz", Password: "elf-zeichen", Role: domain.RoleEditor})
+	var verr *ValidationError
+	if !errors.As(err, &verr) || len(verr.Fields) != 1 || verr.Fields[0].Path != "password" ||
+		verr.Fields[0].Message != "Das Passwort muss mindestens 12 Zeichen lang sein." {
+		t.Fatalf("11 characters accepted or wrong message: %v", err)
+	}
+	// Characters, not bytes, count.
+	if _, err := s.CreateUser(ctx, "admin", UserInput{Username: "umlaut", Password: strings.Repeat("ä", 11), Role: domain.RoleEditor}); !errors.As(err, &verr) {
+		t.Fatalf("11 umlauts accepted: %v", err)
+	}
+	if _, err := s.CreateUser(ctx, "admin", UserInput{Username: "lang", Password: "zwoelf-zeich", Role: domain.RoleEditor}); err != nil {
+		t.Fatalf("12 characters rejected: %v", err)
+	}
+	if _, err := s.ResetPassword(ctx, "lang", "elf-zeichen"); !errors.As(err, &verr) {
+		t.Fatalf("reset with 11 characters: %v", err)
+	}
+}
+
+func TestCookieName(t *testing.T) {
+	st := storetest.New(t)
+	plain, _, _ := newSvc(t, st, nil)
+	if plain.CookieName() != DefaultCookieName {
+		t.Fatalf("plain: %q", plain.CookieName())
+	}
+	secure, _, _ := newSvc(t, st, func(o *Options) { o.SecureCookies = true })
+	if secure.CookieName() != SecureCookieName || !strings.HasPrefix(SecureCookieName, "__Host-") {
+		t.Fatalf("secure: %q", secure.CookieName())
+	}
+	custom, _, _ := newSvc(t, st, func(o *Options) { o.SecureCookies = true; o.CookieName = "own" })
+	if custom.CookieName() != "own" {
+		t.Fatalf("custom: %q", custom.CookieName())
+	}
+}
+
+func TestLoginCreatesFreshSessionAndLogoutInvalidates(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	s, _, _ := newSvc(t, st, nil)
+	setupAdmin(t, s)
+	_, a, err := s.Login(ctx, "admin", "supersecret1", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, b, err := s.Login(ctx, "admin", "supersecret1", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Token == b.Token || a.CSRFToken == b.CSRFToken || a.Token == a.CSRFToken {
+		t.Fatal("login must issue new, distinct tokens")
+	}
+	if err := s.Logout(ctx, a.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Authenticate(ctx, a.Token); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("token valid after logout: %v", err)
+	}
+	if _, err := s.Authenticate(ctx, b.Token); err != nil {
+		t.Fatalf("other session ended by logout: %v", err)
+	}
+}
