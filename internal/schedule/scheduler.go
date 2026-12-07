@@ -60,7 +60,13 @@ func (s *Service) Maintain(ctx context.Context) error {
 }
 
 // materializeChunk is the number of recurrences MaterializeRecurrences
-// handles per transaction.
+// handles per transaction. It is a constant, not a setting: it only trades
+// round trips against transaction size (up to 24 occurrences per day and
+// recurrence for the whole Horizon), and 500 keeps one transaction's rows,
+// memory and lock time small while a failure affects a bounded set. A
+// failed chunk is rolled back as a whole, logged with the ids of its
+// recurrences and retried at the next maintenance run; no entry is lost
+// because the cursors are advanced in the same transaction.
 const materializeChunk = 500
 
 // MaterializeRecurrences creates the entries of all recurrences of
@@ -136,7 +142,13 @@ func (s *Service) materialize(ctx context.Context, recs []store.ActiveRecurrence
 		}
 	}
 	if err != nil {
-		return 0, err
+		affected := make([]string, len(ids))
+		for i, id := range ids {
+			affected[i] = id.String()
+		}
+		s.log.Error("materialising recurrences failed, chunk rolled back; retried at the next maintenance run",
+			"count", len(ids), "recurrences", affected, "err", err)
+		return 0, fmt.Errorf("schedule: materialise %d recurrences: %w", len(ids), err)
 	}
 	s.indexAdd(ctx, added...)
 	return len(added), nil

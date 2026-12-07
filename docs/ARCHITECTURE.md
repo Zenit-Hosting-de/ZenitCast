@@ -466,6 +466,11 @@ Status eines Plattform-Entwurfs:
 
 - **Zeitslots** pro Plattform/Konto (Wochentag, Uhrzeit, Zeitzone). Beim Planen wird der nächste freie Slot vorgeschlagen.
 - **Wiederholungen** als RRULE; Termine werden rollierend 30 Tage im Voraus als eigene `schedule_entry` angelegt.
+  Die Wartung legt sie in Blöcken zu je 500 Wiederholungen an (feste Konstante `materializeChunk`, keine Einstellung:
+  sie begrenzt nur Größe und Sperrdauer einer Transaktion). Pro Block laufen Insert und Cursor-Fortschritt in einer
+  Transaktion. Schlägt sie fehl, wird der ganze Block zurückgerollt, mit den IDs der betroffenen Wiederholungen als
+  Fehler geloggt (`materialising recurrences failed, chunk rolled back`) und beim nächsten Wartungslauf (5 min)
+  erneut versucht. Es geht kein Termin verloren und keiner entsteht doppelt; die anderen Blöcke laufen weiter.
 - **Ausführung:** PostgreSQL ist maßgeblich, Redis-ZSET `zc:schedule` ist ein schneller Index, der beim Start und
   regelmäßig aus der DB neu aufgebaut wird. Ein Takt (15 s) holt fällige Einträge, sichert sie per Statuswechsel
   `SCHEDULED → PUBLISHING` (bedingtes Update, damit mehrere `app`-Instanzen nicht doppelt posten) und übergibt sie dem
@@ -532,7 +537,9 @@ Passwort; alle Sitzungen dieses Benutzers werden beendet.
 
 - Tokens, Webhook-URLs und OAuth-Secrets: AES-256-GCM mit `ZENITCAST_ENCRYPTION_KEY`, zufälliger Nonce pro Wert,
   Schlüsselversion für die Rotation. Sie werden nie geloggt und nie ans Frontend geschickt (nur „verbunden, läuft ab am …“).
-- Audit-Log für Anmeldungen, Konfigurationsänderungen, Freigaben, CLI-Installationen und Login-Sitzungen.
+- Audit-Log für Anmeldungen, Konfigurationsänderungen, Freigaben, CLI-Installationen und Login-Sitzungen. Einträge
+  älter als `auditLogRetentionDays` (Dokument `general`, Standard 365 Tage, mindestens 30) löscht die stündliche
+  Wartung der App in Stapeln zu 5000 Zeilen (Datensparsamkeit).
 - Prompt-Injection aus Quellen: Inhalte sind im Prompt als Daten markiert; der Agent läuft ohne Werkzeuge, und jede
   Ausgabe wird von einem Menschen freigegeben.
 
