@@ -3,6 +3,7 @@ package linkedin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -178,6 +179,55 @@ func TestPublishDuplicateResolvesOriginal(t *testing.T) {
 		_, _ = w.Write([]byte(`{"message":"Content is a duplicate of urn:li:share:123456","status":422}`))
 	})
 	res, err := f.c.Publish(context.Background(), account(t, validCreds()), publish.PostContent{Text: "x"}, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExternalID != "urn:li:share:123456" {
+		t.Fatalf("res %+v", res)
+	}
+}
+
+// duplicateFixture rejects every post as a duplicate of urn:li:share:123456,
+// which was created at created.
+func duplicateFixture(t *testing.T, created time.Time) *fixture {
+	t.Helper()
+	return newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/posts":
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"message":"Content is a duplicate of urn:li:share:123456","status":422}`))
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/rest/posts/urn%3Ali%3Ashare%3A123456":
+			_, _ = fmt.Fprintf(w, `{"id":"urn:li:share:123456","createdAt":%d}`, created.UnixMilli())
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+	})
+}
+
+func TestPublishDuplicateFirstAttemptRejected(t *testing.T) {
+	f := duplicateFixture(t, testNow.Add(-24*time.Hour))
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 1, FirstAttemptAt: testNow})
+	_, err := f.c.Publish(ctx, account(t, validCreds()), publish.PostContent{Text: "x"}, "k")
+	if err == nil || publish.IsTransient(err) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestPublishDuplicateRetryIgnoresOlderPost(t *testing.T) {
+	first := testNow.Add(-time.Hour)
+	f := duplicateFixture(t, first.Add(-24*time.Hour))
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2, FirstAttemptAt: first})
+	_, err := f.c.Publish(ctx, account(t, validCreds()), publish.PostContent{Text: "x"}, "k")
+	if err == nil || publish.IsTransient(err) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestPublishDuplicateRetryResolvesOwnPost(t *testing.T) {
+	first := testNow.Add(-time.Hour)
+	f := duplicateFixture(t, first.Add(10*time.Second))
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2, FirstAttemptAt: first})
+	res, err := f.c.Publish(ctx, account(t, validCreds()), publish.PostContent{Text: "x"}, "k")
 	if err != nil {
 		t.Fatal(err)
 	}

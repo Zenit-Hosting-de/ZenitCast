@@ -356,10 +356,18 @@ func (c *Connector) visibility(st Settings) string {
 	return "PUBLIC"
 }
 
+// firstAttemptSkew tolerates clock differences to LinkedIn when comparing a
+// post's createdAt with publish.Attempt.FirstAttemptAt.
+const firstAttemptSkew = time.Minute
+
 // Publish creates an organization post. The rendered text becomes the
 // commentary (escaped as LinkedIn "little text"); LinkURL is attached as
-// article content. LinkedIn has no idempotency key: when a retry is rejected
-// as a duplicate (HTTP 422 naming the original post), that post is returned.
+// article content. LinkedIn has no idempotency key: when a retry (see
+// publish.Attempt) is rejected as a duplicate (HTTP 422 naming the original
+// post), that post is returned if it was created since the first attempt. A
+// first attempt cannot have posted anything, so its duplicate rejection is
+// returned as is; otherwise an earlier repetition of a recurring draft would
+// be taken for this post.
 func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, _ string) (publish.PublishResult, error) {
 	text := c.Render(pc)
 	if issues := publish.ValidateLength(text, c.Capabilities()); len(issues) > 0 {
@@ -392,8 +400,10 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		var pe *publish.Error
 		if asError(err, &pe) && pe.Status == http.StatusUnprocessableEntity &&
 			strings.Contains(strings.ToLower(pe.Message), "duplicate") {
-			if urn := postURNRe.FindString(pe.Message); urn != "" {
-				return publish.PublishResult{ExternalID: urn, URL: PostURL(urn)}, nil
+			if at, ok := publish.AttemptFrom(ctx); !ok || at.Number > 1 {
+				if urn := postURNRe.FindString(pe.Message); urn != "" && c.createdSince(ctx, s, urn, at.FirstAttemptAt) {
+					return publish.PublishResult{ExternalID: urn, URL: PostURL(urn)}, nil
+				}
 			}
 		}
 		return publish.PublishResult{}, err
@@ -413,6 +423,22 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "LinkedIn hat keine Beitrags-ID zurückgegeben", nil)
 	}
 	return publish.PublishResult{ExternalID: urn, URL: PostURL(urn)}, nil
+}
+
+// createdSince reports whether the post urn was created since firstAttempt
+// (minus firstAttemptSkew). With a zero firstAttempt, or when the post's
+// createdAt cannot be read (best effort), it reports true.
+func (c *Connector) createdSince(ctx context.Context, s *session, urn string, firstAttempt time.Time) bool {
+	if firstAttempt.IsZero() {
+		return true
+	}
+	var p struct {
+		CreatedAt int64 `json:"createdAt"`
+	}
+	if _, err := c.do(ctx, s, http.MethodGet, "/rest/posts/"+url.QueryEscape(urn), nil, &p, nil); err != nil || p.CreatedAt <= 0 {
+		return true
+	}
+	return !time.UnixMilli(p.CreatedAt).Before(firstAttempt.Add(-firstAttemptSkew))
 }
 
 // articleTitle derives a title for the article card from the first line of
