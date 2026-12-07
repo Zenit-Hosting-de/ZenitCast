@@ -279,6 +279,9 @@ func validateLLM(data []byte, opts semanticOptions, verr *ValidationError) {
 		if len(a.Override) > 0 && bytes.Contains(a.Override, []byte("--dangerously-skip-permissions")) {
 			verr.add(p+".override", "„--dangerously-skip-permissions“ ist nicht erlaubt.")
 		}
+		if len(a.Override) > 0 && bytes.Contains(a.Override, []byte("bypassPermissions")) {
+			verr.add(p+".override", "„bypassPermissions“ ist nicht erlaubt.")
+		}
 		if a.Preset == "" && !opts.allowCustom {
 			verr.add(p+".preset", "Eigene Befehle ohne Preset sind nur mit ZENITCAST_ALLOW_CUSTOM_COMMANDS=true erlaubt.")
 			continue

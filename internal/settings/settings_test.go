@@ -210,6 +210,9 @@ func TestValidationPaths(t *testing.T) {
 	if err := allow.Validate(KeyLLM, []byte(`{"adapters":{"mine":{"extraArgs":["--dangerously-skip-permissions"],"override":{"invoke":{"command":"x"}}}}}`)); err == nil {
 		t.Error("dangerous flag must be rejected even with custom commands allowed")
 	}
+	if err := allow.Validate(KeyLLM, []byte(`{"adapters":{"mine":{"override":{"invoke":{"command":"x","args":["--permission-mode","bypassPermissions"]}}}}}`)); err == nil {
+		t.Error("bypassPermissions in an override must be rejected even with custom commands allowed")
+	}
 }
 
 func TestStoreLifecycle(t *testing.T) {
