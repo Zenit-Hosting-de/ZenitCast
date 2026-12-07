@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -421,6 +422,67 @@ func (q *Queue) SetWorkerAlive(ctx context.Context, id string, ttl time.Duration
 func (q *Queue) WorkerAlive(ctx context.Context) (bool, error) {
 	n, err := q.rdb.Exists(ctx, q.keys.WorkerAlive()).Result()
 	return n > 0, err
+}
+
+// InFlightJobIDs returns the ids of every job that is still in Redis: in
+// the jobs stream (waiting or delivered and not yet acknowledged) or in the
+// delayed set. Entries that cannot be decoded are skipped.
+func (q *Queue) InFlightJobIDs(ctx context.Context) (map[uuid.UUID]struct{}, error) {
+	out := map[uuid.UUID]struct{}{}
+	add := func(raw string) {
+		var j struct {
+			ID uuid.UUID `json:"id"`
+		}
+		if json.Unmarshal([]byte(raw), &j) == nil && j.ID != uuid.Nil {
+			out[j.ID] = struct{}{}
+		}
+	}
+	const page = 500
+	start := "-"
+	for {
+		msgs, err := q.rdb.XRangeN(ctx, q.keys.Jobs(), start, "+", page).Result()
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range msgs {
+			raw, _ := m.Values[payloadField].(string)
+			add(raw)
+		}
+		if len(msgs) < page {
+			break
+		}
+		start = "(" + msgs[len(msgs)-1].ID
+	}
+	for off := int64(0); ; off += page {
+		ms, err := q.rdb.ZRange(ctx, q.keys.Delayed(), off, off+page-1).Result()
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range ms {
+			add(m)
+		}
+		if len(ms) < page {
+			break
+		}
+	}
+	return out, nil
+}
+
+// ClaimResubmit marks a job as resubmitted for ttl and reports whether the
+// caller got the claim (SET NX), so concurrent app instances resubmit a lost
+// job only once.
+func (q *Queue) ClaimResubmit(ctx context.Context, id uuid.UUID, ttl time.Duration) (bool, error) {
+	return q.rdb.SetNX(ctx, q.keys.Prefix+"llm:resubmit:"+id.String(), "1", ttl).Result()
+}
+
+// WorkerID returns the identity of the live worker ("<consumer>/<pid>",
+// changes with every worker restart) or "" when no heartbeat is present.
+func (q *Queue) WorkerID(ctx context.Context) (string, error) {
+	id, err := q.rdb.Get(ctx, q.keys.WorkerAlive()).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	return id, err
 }
 
 // QueueStats is a snapshot of the queue sizes.
