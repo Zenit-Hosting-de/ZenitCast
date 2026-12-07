@@ -91,7 +91,8 @@ func sortTimes(v []time.Time) {
 // NextSlot returns the next free slot time strictly after `after` for the
 // platform (and account). A slot is taken when a PLANNED, DUE or DONE entry
 // of a draft for the same platform (and, with an account, the same account
-// or no account) is planned in the same minute.
+// or no account) is planned in the same minute, or when a not yet
+// materialised occurrence of such a draft's active recurrence falls into it.
 func (s *Service) NextSlot(ctx context.Context, platform string, accountID *uuid.UUID, after time.Time) (time.Time, error) {
 	t, _, err := s.nextSlot(ctx, platform, accountID, after)
 	return t, err
@@ -131,12 +132,50 @@ func (s *Service) nextSlot(ctx context.Context, platform string, accountID *uuid
 		}
 		taken[e.PlannedAt.Truncate(time.Minute).Unix()] = true
 	}
+	if err := s.markRecurrencesTaken(ctx, taken, platform, accountID, from, to); err != nil {
+		return time.Time{}, nil, err
+	}
 	for _, t := range times {
 		if !taken[t.Unix()] {
 			return t, slotLocationAt(slots, s.location(), t), nil
 		}
 	}
 	return time.Time{}, nil, ErrNoSlot
+}
+
+// markRecurrencesTaken marks the occurrences in [from, to] of the active
+// recurrences of the platform (and account) that are not materialised yet as
+// taken: they get their entries only Horizon ahead, but will occupy the slot.
+func (s *Service) markRecurrencesTaken(ctx context.Context, taken map[int64]bool, platform string, accountID *uuid.UUID, from, to time.Time) error {
+	recs, err := s.st.ListActiveRecurrences(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range recs {
+		d, err := s.st.GetDraft(ctx, r.DraftID)
+		if err != nil {
+			return err
+		}
+		if d.Platform != platform || (accountID != nil && d.AccountID != nil && *d.AccountID != *accountID) {
+			continue
+		}
+		_, last, err := s.st.RecurrenceProgress(ctx, r.ID)
+		if err != nil {
+			return err
+		}
+		start := from
+		if last != nil && !last.Before(start) {
+			start = last.Add(time.Second)
+		}
+		times, err := Occurrences(r, start, to)
+		if err != nil {
+			continue // invalid rules are skipped by the generator as well
+		}
+		for _, t := range times {
+			taken[t.Truncate(time.Minute).Unix()] = true
+		}
+	}
+	return nil
 }
 
 // slotLocationAt returns the timezone of the first slot that occurs at t, or
