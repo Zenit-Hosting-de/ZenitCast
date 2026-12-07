@@ -140,7 +140,7 @@ Transient publish errors put the entry back to PLANNED at the later of the retry
 | POST | `/api/accounts` | A | webhook platforms: `{"platform","displayName","settings","credentials": {"webhookUrl"}}`; app-password platforms (Bluesky): see below. → 201 `PlatformAccount` |
 | POST | `/api/accounts/oauth/{platform}/start` | A | `{"displayName","settings": {"instanceUrl"}}` → `{"authorizeUrl"}` |
 | GET | `/api/oauth/{platform}/callback` | public (state-checked) | redirect to `/accounts` |
-| DELETE | `/api/accounts/{id}` | A | 409 `account_scheduled` while drafts of the account are `SCHEDULED`/`PUBLISHING`; 409 `conflict` if publications reference it |
+| DELETE | `/api/accounts/{id}` | A | 409 `account_scheduled` while drafts of the account are `SCHEDULED`/`PUBLISHING`; 409 `conflict` if publications reference it. `APPROVED` and `FAILED` drafts of the account lose their approval and go back to `IN_REVIEW` without account |
 | POST | `/api/accounts/{id}/test` | A | `{"ok": bool, "message"}` |
 | GET/POST | `/api/campaigns` | any / E | |
 | PATCH/DELETE | `/api/campaigns/{id}` | E | |

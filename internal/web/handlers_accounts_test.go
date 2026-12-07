@@ -219,3 +219,48 @@ func TestDeleteAccountWithScheduledPosts(t *testing.T) {
 		t.Fatalf("delete after unscheduling: %d %s", c, raw)
 	}
 }
+
+// The approval of a draft covers its account. When the account is
+// disconnected, the draft's account becomes NULL ("any account of the
+// platform"); the approval must go too, so the draft cannot be scheduled on
+// another account without a new review.
+func TestDeleteAccountWithdrawsApprovals(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	acc := &domain.PlatformAccount{Platform: "hook", DisplayName: "Kanal"}
+	if err := e.vault.CreateAccount(ctx, acc, json.RawMessage(`{"webhookUrl":"https://hooks.example.org/x"}`)); err != nil {
+		t.Fatal(err)
+	}
+	approved, failed, open := e.newDraft("hook"), e.newDraft("hook"), e.newDraft("hook")
+	for _, x := range []struct {
+		id uuid.UUID
+		to domain.DraftStatus
+	}{{approved.ID, domain.DraftApproved}, {failed.ID, domain.DraftFailed}, {open.ID, domain.DraftInReview}} {
+		if _, err := e.st.UpdateDraftContent(ctx, x.id, 1, store.DraftContent{Text: "Hallo", AccountID: &acc.ID}, "t"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.UpdateDraftStatus(ctx, x.id, domain.DraftDraft, x.to,
+			store.DraftStatusUpdate{SetApprovedVersion: x.to != domain.DraftInReview}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c, raw, _ := e.req("DELETE", "/api/accounts/"+acc.ID.String(), nil, true); c != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", c, raw)
+	}
+	for _, id := range []uuid.UUID{approved.ID, failed.ID} {
+		d, err := e.st.GetDraft(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Status != domain.DraftInReview || d.ApprovedVersion != nil || d.AccountID != nil {
+			t.Fatalf("draft after disconnect: status %s approved %v account %v", d.Status, d.ApprovedVersion, d.AccountID)
+		}
+	}
+	d, err := e.st.GetDraft(ctx, open.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Status != domain.DraftInReview || d.AccountID != nil || d.Version != 2 {
+		t.Fatalf("open draft: status %s account %v version %d", d.Status, d.AccountID, d.Version)
+	}
+}

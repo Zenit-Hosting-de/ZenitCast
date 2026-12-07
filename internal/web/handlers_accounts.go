@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -19,6 +18,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/discord"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
@@ -297,17 +297,33 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	// Drafts keep a deleted account as NULL, and NULL means "any account
 	// of the platform": scheduled posts would silently go out on another
 	// account. Disconnecting is refused until they are unscheduled.
-	planned, err := s.plannedForAccount(r.Context(), acc)
+	// Approved (and failed) drafts of the account lose their approval: it
+	// covered this account, and scheduling them later must not pick another
+	// one without a new review. The drafts are locked, so a draft cannot be
+	// scheduled between the check and the deletion.
+	err = s.st.WithTx(r.Context(), func(q *store.Store) error {
+		drafts, err := q.LockDraftsByAccount(r.Context(), id)
+		if err != nil {
+			return err
+		}
+		for _, d := range drafts {
+			if d.Status == domain.DraftScheduled || d.Status == domain.DraftPublishing {
+				return errAccountScheduled
+			}
+		}
+		rv := s.review.WithStore(q)
+		for _, d := range drafts {
+			if d.Status != domain.DraftApproved && d.Status != domain.DraftFailed {
+				continue
+			}
+			if _, err := rv.Edit(r.Context(), d.ID, review.EditInput{ClearAccount: true, Comment: accountRemovedComment},
+				auth.Actor(r.Context())); err != nil {
+				return err
+			}
+		}
+		return q.DeletePlatformAccount(r.Context(), id)
+	})
 	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if planned > 0 {
-		writeErr(w, http.StatusConflict, "account_scheduled",
-			"Für dieses Konto sind noch Posts geplant. Nimm sie zuerst aus der Planung, dann trenne das Konto.", nil)
-		return
-	}
-	if err := s.st.DeletePlatformAccount(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeErr(w, http.StatusConflict, "conflict", "Das Konto wird noch von Veröffentlichungen verwendet.", nil)
 			return
@@ -320,22 +336,14 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	noContent(w)
 }
 
-// plannedForAccount counts the drafts of acc that are scheduled or being
-// published (open schedule entries and recurrences belong to those).
-func (s *Server) plannedForAccount(ctx context.Context, acc *domain.PlatformAccount) (int, error) {
-	list, err := s.st.ListDrafts(ctx, store.DraftFilter{Platform: acc.Platform,
-		Statuses: []domain.DraftStatus{domain.DraftScheduled, domain.DraftPublishing}, Limit: math.MaxInt32})
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for i := range list {
-		if a := list[i].AccountID; a != nil && *a == acc.ID {
-			n++
-		}
-	}
-	return n, nil
-}
+// errAccountScheduled answers disconnecting an account with drafts that are
+// scheduled or being published.
+var errAccountScheduled = newError(http.StatusConflict, "account_scheduled",
+	"Für dieses Konto sind noch Posts geplant. Nimm sie zuerst aus der Planung, dann trenne das Konto.")
+
+// accountRemovedComment is the review comment on drafts whose approval is
+// withdrawn because their account was disconnected.
+const accountRemovedComment = "Das Konto wurde getrennt. Wähle ein Konto und gib den Entwurf erneut frei."
 
 func (s *Server) testAccount(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r, "id")

@@ -267,6 +267,17 @@ func (s *Store) LockDraftVariants(ctx context.Context, id uuid.UUID) error {
 	return rows.Err()
 }
 
+// LockDraftsByAccount locks the drafts of an account in id order and
+// returns them. Call it inside WithTx.
+func (s *Store) LockDraftsByAccount(ctx context.Context, accountID uuid.UUID) ([]domain.PlatformDraft, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+draftCols+` FROM platform_draft d WHERE d.account_id = $1
+		ORDER BY d.id FOR UPDATE`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanDraft)
+}
+
 // SelectDraftVariant marks the draft as selected and clears the flag on the
 // other variants of the same post and platform.
 func (s *Store) SelectDraftVariant(ctx context.Context, id uuid.UUID) error {
