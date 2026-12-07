@@ -1,0 +1,177 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "worker",
+    "namespace": "zenitcast",
+    "labels": {
+      "app.kubernetes.io/name": "zenitcast",
+      "app.kubernetes.io/component": "worker",
+      "app.kubernetes.io/part-of": "zenitcast"
+    }
+  },
+  "spec": {
+    "replicas": 1,
+    "revisionHistoryLimit": 5,
+    "selector": {
+      "matchLabels": {
+        "app.kubernetes.io/name": "zenitcast",
+        "app.kubernetes.io/component": "worker"
+      }
+    },
+    "strategy": {
+      "type": "Recreate"
+    },
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/name": "zenitcast",
+          "app.kubernetes.io/component": "worker",
+          "app.kubernetes.io/part-of": "zenitcast"
+        }
+      },
+      "spec": {
+        "automountServiceAccountToken": false,
+        "enableServiceLinks": false,
+        "securityContext": {
+          "runAsNonRoot": true,
+          "runAsUser": 10001,
+          "runAsGroup": 10001,
+          "fsGroup": 10001,
+          "fsGroupChangePolicy": "OnRootMismatch",
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "terminationGracePeriodSeconds": 60,
+        "containers": [
+          {
+            "name": "worker",
+            "image": "ghcr.io/zenit-hosting-de/zenitcast:latest",
+            "imagePullPolicy": "IfNotPresent",
+            "env": [
+              {
+                "name": "ZENITCAST_ROLE",
+                "value": "worker"
+              },
+              {
+                "name": "ZENITCAST_REDIS_URL",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "zenitcast",
+                    "key": "redis-url"
+                  }
+                }
+              },
+              {
+                "name": "ZENITCAST_DATA_DIR",
+                "value": "/data"
+              },
+              {
+                "name": "ZENITCAST_ALLOW_CUSTOM_COMMANDS",
+                "value": "false"
+              },
+              {
+                "name": "ZENITCAST_REDIS_PREFIX",
+                "value": "zc:"
+              },
+              {
+                "name": "ZENITCAST_LISTEN_ADDR",
+                "value": ":8080"
+              },
+              {
+                "name": "ZENITCAST_LOG_LEVEL",
+                "value": "info"
+              },
+              {
+                "name": "ZENITCAST_LOG_FORMAT",
+                "value": "json"
+              }
+            ],
+            "ports": [
+              {
+                "name": "http",
+                "containerPort": 8080,
+                "protocol": "TCP"
+              }
+            ],
+            "startupProbe": {
+              "httpGet": {
+                "path": "/healthz",
+                "port": "http"
+              },
+              "periodSeconds": 2,
+              "failureThreshold": 30
+            },
+            "livenessProbe": {
+              "httpGet": {
+                "path": "/healthz",
+                "port": "http"
+              },
+              "periodSeconds": 20,
+              "timeoutSeconds": 3,
+              "failureThreshold": 3
+            },
+            "readinessProbe": {
+              "httpGet": {
+                "path": "/readyz",
+                "port": "http"
+              },
+              "periodSeconds": 10,
+              "timeoutSeconds": 3,
+              "failureThreshold": 3
+            },
+            "resources": {
+              "requests": {
+                "cpu": "250m",
+                "memory": "512Mi"
+              },
+              "limits": {
+                "memory": "2Gi"
+              }
+            },
+            "securityContext": {
+              "runAsNonRoot": true,
+              "runAsUser": 10001,
+              "runAsGroup": 10001,
+              "allowPrivilegeEscalation": false,
+              "readOnlyRootFilesystem": true,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "tmp",
+                "mountPath": "/tmp"
+              },
+              {
+                "name": "data",
+                "mountPath": "/data"
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "name": "tmp",
+            "emptyDir": {
+              "sizeLimit": "1Gi"
+            }
+          },
+          {
+            "name": "data",
+            "persistentVolumeClaim": {
+              "claimName": "zenitcast-data"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

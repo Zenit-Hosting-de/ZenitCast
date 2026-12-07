@@ -1,0 +1,205 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "app",
+    "namespace": "zenitcast",
+    "labels": {
+      "app.kubernetes.io/name": "zenitcast",
+      "app.kubernetes.io/component": "app",
+      "app.kubernetes.io/part-of": "zenitcast"
+    }
+  },
+  "spec": {
+    "replicas": 1,
+    "revisionHistoryLimit": 5,
+    "selector": {
+      "matchLabels": {
+        "app.kubernetes.io/name": "zenitcast",
+        "app.kubernetes.io/component": "app"
+      }
+    },
+    "strategy": {
+      "type": "RollingUpdate",
+      "rollingUpdate": {
+        "maxUnavailable": 0,
+        "maxSurge": 1
+      }
+    },
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/name": "zenitcast",
+          "app.kubernetes.io/component": "app",
+          "app.kubernetes.io/part-of": "zenitcast"
+        }
+      },
+      "spec": {
+        "automountServiceAccountToken": false,
+        "enableServiceLinks": false,
+        "securityContext": {
+          "runAsNonRoot": true,
+          "runAsUser": 10001,
+          "runAsGroup": 10001,
+          "fsGroup": 10001,
+          "fsGroupChangePolicy": "OnRootMismatch",
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "terminationGracePeriodSeconds": 30,
+        "containers": [
+          {
+            "name": "app",
+            "image": "ghcr.io/zenit-hosting-de/zenitcast:latest",
+            "imagePullPolicy": "IfNotPresent",
+            "env": [
+              {
+                "name": "ZENITCAST_ROLE",
+                "value": "app"
+              },
+              {
+                "name": "ZENITCAST_DATABASE_URL",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "zenitcast",
+                    "key": "database-url"
+                  }
+                }
+              },
+              {
+                "name": "ZENITCAST_REDIS_URL",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "zenitcast",
+                    "key": "redis-url"
+                  }
+                }
+              },
+              {
+                "name": "ZENITCAST_ENCRYPTION_KEY",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "zenitcast",
+                    "key": "encryption-key"
+                  }
+                }
+              },
+              {
+                "name": "ZENITCAST_ENCRYPTION_KEY_OLD",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "zenitcast",
+                    "key": "encryption-key-old",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "ZENITCAST_SETUP_KEY",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "zenitcast",
+                    "key": "setup-key",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "ZENITCAST_PUBLIC_URL",
+                "value": "https://zenitcast.example.com"
+              },
+              {
+                "name": "ZENITCAST_REDIS_PREFIX",
+                "value": "zc:"
+              },
+              {
+                "name": "ZENITCAST_LISTEN_ADDR",
+                "value": ":8080"
+              },
+              {
+                "name": "ZENITCAST_LOG_LEVEL",
+                "value": "info"
+              },
+              {
+                "name": "ZENITCAST_LOG_FORMAT",
+                "value": "json"
+              }
+            ],
+            "ports": [
+              {
+                "name": "http",
+                "containerPort": 8080,
+                "protocol": "TCP"
+              }
+            ],
+            "startupProbe": {
+              "httpGet": {
+                "path": "/healthz",
+                "port": "http"
+              },
+              "periodSeconds": 2,
+              "failureThreshold": 30
+            },
+            "livenessProbe": {
+              "httpGet": {
+                "path": "/healthz",
+                "port": "http"
+              },
+              "periodSeconds": 20,
+              "timeoutSeconds": 3,
+              "failureThreshold": 3
+            },
+            "readinessProbe": {
+              "httpGet": {
+                "path": "/readyz",
+                "port": "http"
+              },
+              "periodSeconds": 10,
+              "timeoutSeconds": 3,
+              "failureThreshold": 3
+            },
+            "resources": {
+              "requests": {
+                "cpu": "100m",
+                "memory": "128Mi"
+              },
+              "limits": {
+                "memory": "512Mi"
+              }
+            },
+            "securityContext": {
+              "runAsNonRoot": true,
+              "runAsUser": 10001,
+              "runAsGroup": 10001,
+              "allowPrivilegeEscalation": false,
+              "readOnlyRootFilesystem": true,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "tmp",
+                "mountPath": "/tmp"
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "name": "tmp",
+            "emptyDir": {
+              "sizeLimit": "256Mi"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

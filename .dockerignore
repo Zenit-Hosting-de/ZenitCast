@@ -1,0 +1,25 @@
+# Keep the build context small and free of secrets.
+.git
+.github
+.gitignore
+.dockerignore
+Dockerfile
+**/*.test
+**/*.out
+coverage.*
+bin/
+dist/
+tmp/
+.env
+.env.*
+*.pem
+*.key
+deploy/
+web/node_modules/
+web/dist/
+web/.angular/
+web/coverage/
+web/test-results/
+web/playwright-report/
+internal/web/dist/*
+!internal/web/dist/.gitkeep
