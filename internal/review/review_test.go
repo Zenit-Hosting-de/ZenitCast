@@ -341,3 +341,40 @@ func TestMarkScheduledLocksScheduledDraft(t *testing.T) {
 		t.Fatalf("entry %s, want CANCELLED", got.Status)
 	}
 }
+
+// Concurrent selections of sibling variants must not deadlock: each
+// transaction locks its own draft first and the selection rewrites all
+// siblings, so the sibling locks have to be taken in a fixed order.
+func TestConcurrentSelectVariantNoDeadlock(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	svc := review.New(st, review.Options{})
+	ctx := context.Background()
+	a := newDraft(t, st, domain.DraftInReview)
+	b := &domain.PlatformDraft{PostID: a.PostID, Platform: a.Platform, VariantNo: 2, Text: "B"}
+	if err := st.CreateDraft(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 30; round++ {
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i, id := range []uuid.UUID{a.ID, b.ID} {
+			wg.Add(1)
+			go func(i int, id uuid.UUID) {
+				defer wg.Done()
+				_, errs[i] = svc.SelectVariant(ctx, id, "alice")
+			}(i, id)
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+		ga, _ := st.GetDraft(ctx, a.ID)
+		gb, _ := st.GetDraft(ctx, b.ID)
+		if ga.Selected == gb.Selected {
+			t.Fatalf("round %d: selection a=%v b=%v", round, ga.Selected, gb.Selected)
+		}
+	}
+}

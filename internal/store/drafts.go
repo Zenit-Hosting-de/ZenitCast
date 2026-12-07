@@ -240,6 +240,21 @@ func (s *Store) UpdateDraftStatus(ctx context.Context, id uuid.UUID, from, to do
 	return x, err
 }
 
+// LockDraftVariants row-locks all variants of the draft's post and platform
+// (the draft included) in id order. Only useful inside WithTx; callers that
+// change several variants take it before any other draft lock so concurrent
+// transactions on sibling variants cannot deadlock.
+func (s *Store) LockDraftVariants(ctx context.Context, id uuid.UUID) error {
+	rows, err := s.db.Query(ctx, `
+		SELECT d.id FROM platform_draft d JOIN platform_draft t ON d.post_id = t.post_id AND d.platform = t.platform
+		WHERE t.id = $1 ORDER BY d.id FOR UPDATE OF d`, id)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
+}
+
 // SelectDraftVariant marks the draft as selected and clears the flag on the
 // other variants of the same post and platform.
 func (s *Store) SelectDraftVariant(ctx context.Context, id uuid.UUID) error {

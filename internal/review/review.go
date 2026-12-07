@@ -386,6 +386,11 @@ func (s *Service) SelectVariant(ctx context.Context, id uuid.UUID, actor string)
 	}
 	var out *domain.PlatformDraft
 	err := s.st.WithTx(ctx, func(q *store.Store) error {
+		// SelectDraftVariant rewrites every sibling; lock them all in id
+		// order first so concurrent selections cannot deadlock.
+		if err := q.LockDraftVariants(ctx, id); err != nil {
+			return err
+		}
 		cur, err := q.GetDraftForUpdate(ctx, id)
 		if err != nil {
 			return err
