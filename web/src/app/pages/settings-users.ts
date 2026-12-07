@@ -170,7 +170,7 @@ export class UserDialog {
                         (change)="setRole(u, $any($event.target).value)"
                       >
                         @for (r of roles; track r) {
-                          <option [value]="r">{{ roleLabel[r] }}</option>
+                          <option [value]="r" [selected]="r === u.role">{{ roleLabel[r] }}</option>
                         }
                       </select>
                     </z-select>
