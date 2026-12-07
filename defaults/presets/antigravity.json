@@ -1,0 +1,61 @@
+{
+  "id": "antigravity",
+  "displayName": "Antigravity CLI",
+  "vendor": {
+    "name": "Google",
+    "termsUrl": "https://policies.google.com/terms"
+  },
+  "install": {
+    "command": [
+      "sh", "-c",
+      "set -e; if [ -z \"$AGY_INSTALL_URL\" ]; then echo 'Bitte setze install.env.AGY_INSTALL_URL auf die offizielle Installationsadresse.' >&2; exit 1; fi; curl -fsSL \"$AGY_INSTALL_URL\" | sh; mkdir -p \"$ZENITCAST_TOOLS_BIN\"; if [ -x \"$HOME/.local/bin/agy\" ]; then ln -sf \"$HOME/.local/bin/agy\" \"$ZENITCAST_TOOLS_BIN/agy\"; fi"
+    ],
+    "versionCommand": ["agy", "--version"],
+    "env": {
+      "AGY_INSTALL_URL": ""
+    }
+  },
+  "uninstall": {
+    "command": [
+      "sh", "-c",
+      "rm -f \"$ZENITCAST_TOOLS_BIN/agy\" \"$HOME/.local/bin/agy\""
+    ]
+  },
+  "login": {
+    "command": ["agy"],
+    "mode": "pty"
+  },
+  "invoke": {
+    "command": "agy",
+    "args": ["-p", "{prompt}"],
+    "promptVia": "arg",
+    "modelArg": "--model",
+    "parser": "auto-text-or-events",
+    "parserOptions": {
+      "typeField": "type",
+      "textEventTypes": ["text", "message", "assistant", "content", "delta"],
+      "resultEventTypes": ["result", "final", "response"],
+      "errorEventTypes": ["error"]
+    }
+  },
+  "limitDetection": {
+    "patterns": ["quota", "rate limit", "resource_exhausted", "resource exhausted", "\\b429\\b", "usage limit", "too many requests"],
+    "resetTimePattern": "(?i)reset[^0-9]{0,40}(\\d{10,13}|\\d{4}-\\d{2}-\\d{2}T[0-9:.]+(?:Z|[+-]\\d{2}:\\d{2}))",
+    "defaultPauseMinutes": 60
+  },
+  "authErrorPatterns": [
+    "not logged in",
+    "not authenticated",
+    "please log in",
+    "please login",
+    "login required",
+    "unauthenticated",
+    "unauthorized",
+    "\\b401\\b",
+    "credentials"
+  ],
+  "healthProbe": {
+    "prompt": "Antworte nur mit OK.",
+    "intervalMinutes": 60
+  }
+}

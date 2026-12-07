@@ -1,0 +1,150 @@
+package llm
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestEmbeddedPresets(t *testing.T) {
+	reg, err := LoadPresets("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := reg.IDs(); !slices.Contains(ids, "claude") || !slices.Contains(ids, "antigravity") {
+		t.Fatalf("ids %v", ids)
+	}
+	c, _ := reg.Get("claude")
+	if c.Invoke.Command != "claude" || c.Invoke.PromptVia != PromptViaStdin || c.Invoke.Parser != ParserClaudeJSON {
+		t.Fatalf("claude %+v", c.Invoke)
+	}
+	args := strings.Join(c.Invoke.Args, " ")
+	for _, want := range []string{"-p", "--output-format json", "--max-turns 1", "--disallowedTools"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("claude args miss %q", want)
+		}
+	}
+	if !slices.Equal(c.Login.Command, []string{"claude", "setup-token"}) || c.Login.Mode != "pty" {
+		t.Errorf("claude login %+v", c.Login)
+	}
+	if c.Install.Env["CLAUDE_CODE_VERSION"] == "" {
+		t.Error("claude install version not pinned")
+	}
+	g, _ := reg.Get("antigravity")
+	if g.Invoke.Command != "agy" || g.Invoke.PromptVia != PromptViaArg || !slices.Contains(g.Invoke.Args, PromptPlaceholder) ||
+		g.Invoke.Parser != ParserAutoTextOrEvents {
+		t.Fatalf("antigravity %+v", g.Invoke)
+	}
+	for _, id := range reg.IDs() {
+		p, _ := reg.Get(id)
+		if _, err := NewCLIAdapter(p, CLIOptions{DataDir: t.TempDir()}); err != nil {
+			t.Errorf("preset %s: %v", id, err)
+		}
+	}
+}
+
+func TestExtraPresetDir(t *testing.T) {
+	dir := t.TempDir()
+	p := fakePreset(ParserPlainText, PromptViaStdin)
+	p.ID = "mycli"
+	b, _ := json.Marshal(p)
+	if err := os.WriteFile(filepath.Join(dir, "mycli.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "README.txt"), []byte("ignored"), 0o644)
+	reg, err := LoadPresets(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reg.Get("mycli"); !ok {
+		t.Fatal("extra preset missing")
+	}
+	if _, err := LoadPresets(filepath.Join(dir, "missing")); err != nil {
+		t.Fatalf("missing dir: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "bad.json"), []byte(`{"id":"bad","unknownField":1}`), 0o644)
+	if _, err := LoadPresets(dir); err == nil {
+		t.Fatal("bad preset accepted")
+	}
+	bad := p
+	bad.ID = "evil"
+	bad.Install.Command = []string{"sh", "-c", "claude --dangerously-skip-permissions"}
+	if err := NewPresetRegistry().Add(bad); !errors.Is(err, ErrDangerousFlag) {
+		t.Fatalf("dangerous preset: %v", err)
+	}
+}
+
+func TestResolve(t *testing.T) {
+	reg, err := LoadPresets("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ac := AdapterConfig{
+		Preset:    "claude",
+		Enabled:   true,
+		ExtraArgs: []string{"--verbose"},
+		Override:  json.RawMessage(`{"invoke":{"parser":"plain-text"},"limitDetection":{"patterns":["custom limit"]},"healthProbe":null}`),
+	}
+	p, err := reg.Resolve("claude-2", ac, ResolveOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ID != "claude-2" || p.Invoke.Parser != ParserPlainText || p.Invoke.Command != "claude" {
+		t.Fatalf("resolved %+v", p.Invoke)
+	}
+	if p.Invoke.Args[len(p.Invoke.Args)-1] != "--verbose" || !slices.Equal(p.LimitDetection.Patterns, []string{"custom limit"}) {
+		t.Fatalf("resolved %+v", p)
+	}
+	if p.HealthProbe.Prompt != "" || len(p.AuthErrorPatterns) == 0 {
+		t.Fatalf("resolved %+v", p)
+	}
+	// The registry copy is untouched.
+	orig, _ := reg.Get("claude")
+	if orig.Invoke.Parser != ParserClaudeJSON || slices.Contains(orig.Invoke.Args, "--verbose") {
+		t.Fatal("registry preset mutated")
+	}
+
+	cmdOverride := AdapterConfig{Preset: "claude", Override: json.RawMessage(`{"invoke":{"command":"/bin/sh"}}`)}
+	if _, err := reg.Resolve("x", cmdOverride, ResolveOptions{}); !errors.Is(err, ErrCustomCommand) {
+		t.Fatalf("command override: %v", err)
+	}
+	if _, err := reg.Resolve("x", cmdOverride, ResolveOptions{AllowCustomCommands: true}); err != nil {
+		t.Fatalf("allowed command override: %v", err)
+	}
+	custom := AdapterConfig{Override: json.RawMessage(`{"invoke":{"command":"mycli","promptVia":"stdin","parser":"plain-text"}}`)}
+	if _, err := reg.Resolve("c", custom, ResolveOptions{}); !errors.Is(err, ErrCustomCommand) {
+		t.Fatalf("custom: %v", err)
+	}
+	if cp, err := reg.Resolve("c", custom, ResolveOptions{AllowCustomCommands: true}); err != nil || cp.Invoke.Command != "mycli" {
+		t.Fatalf("custom allowed: %v", err)
+	}
+	if _, err := reg.Resolve("x", AdapterConfig{Preset: "nope"}, ResolveOptions{}); !errors.Is(err, ErrUnknownPreset) {
+		t.Fatalf("unknown: %v", err)
+	}
+	danger := AdapterConfig{Preset: "claude", ExtraArgs: []string{"--dangerously-skip-permissions"}}
+	if _, err := reg.Resolve("x", danger, ResolveOptions{AllowCustomCommands: true}); !errors.Is(err, ErrDangerousFlag) {
+		t.Fatalf("danger: %v", err)
+	}
+	if _, err := reg.Resolve("x", AdapterConfig{Preset: "claude", Override: json.RawMessage(`{"invoke":{"bogus":1}}`)}, ResolveOptions{}); err == nil {
+		t.Fatal("unknown override field accepted")
+	}
+}
+
+func TestNewCLIAdapterFromConfig(t *testing.T) {
+	reg, _ := LoadPresets("")
+	a, err := NewCLIAdapterFromConfig(reg, "claude", AdapterConfig{Preset: "claude", Model: "sonnet", TimeoutSeconds: 42}, ResolveOptions{}, CLIOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID() != "claude" || a.opts.Model != "sonnet" || a.opts.Timeout.Seconds() != 42 {
+		t.Fatalf("adapter %+v", a.opts)
+	}
+	args, _ := a.BuildArgs("p", "sonnet")
+	if !slices.Contains(args, "--model") || slices.Contains(args, "p") {
+		t.Fatalf("args %v", args)
+	}
+}
