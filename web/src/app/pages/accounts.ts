@@ -234,19 +234,21 @@ import { OAuthClientForm } from './oauth-client-form';
 
       @if (clientPlatforms().length > 0) {
         <z-panel title="OAuth-Apps" headingLevel="2">
-          <p class="app-text">
-            Für diese Plattformen registrierst du deine eigene App beim Anbieter und trägst hier Client-ID und Client-Secret
-            ein. ZenitCast bringt keine App mit.
-          </p>
-          @if (clients.error()) {
-            <app-load-error [error]="clients.error()" (retry)="clients.reload()" />
-          } @else if (clients.isLoading() && !clients.hasValue()) {
-            <app-loading label="OAuth-Apps werden geladen" />
-          } @else {
-            @for (p of clientPlatforms(); track p.id) {
-              <app-oauth-client-form [platform]="p" [client]="clients.value()?.[p.id] ?? null" (saved)="clientSaved(p.id, $event)" />
+          <div class="app-content">
+            <p class="app-text">
+              Für diese Plattformen registrierst du deine eigene App beim Anbieter und trägst hier Client-ID und Client-Secret
+              ein. ZenitCast bringt keine App mit.
+            </p>
+            @if (clients.error()) {
+              <app-load-error [error]="clients.error()" (retry)="clients.reload()" />
+            } @else if (clients.isLoading() && !clients.hasValue()) {
+              <app-loading label="OAuth-Apps werden geladen" />
+            } @else {
+              @for (p of clientPlatforms(); track p.id) {
+                <app-oauth-client-form [platform]="p" [client]="clients.value()?.[p.id] ?? null" (saved)="clientSaved(p.id, $event)" />
+              }
             }
-          }
+          </div>
         </z-panel>
       }
     }
