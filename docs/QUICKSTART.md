@@ -1,0 +1,72 @@
+# Schnellstart mit Docker Compose
+
+In fünf Schritten zu einer laufenden ZenitCast-Instanz mit App, Worker, PostgreSQL und Redis auf einem Host.
+Voraussetzung: Docker mit Compose v2.20 oder neuer. Für den Produktivbetrieb (Reverse Proxy, Backups, Kubernetes)
+siehe [DEPLOYMENT.md](DEPLOYMENT.md).
+
+![Übersicht](images/overview.png)
+
+## 1. Repository holen
+
+```sh
+git clone https://github.com/Zenit-Hosting-de/ZenitCast.git
+cd ZenitCast/deploy/compose
+```
+
+Hier liegen `compose.json` und die Vorlage `example.env`.
+
+## 2. `.env` anlegen
+
+```sh
+cp example.env .env
+openssl rand -base64 32
+```
+
+Trag den ausgegebenen Wert in `.env` als `ZENITCAST_ENCRYPTION_KEY` ein und setz ein eigenes `POSTGRES_PASSWORD`.
+Ohne Schlüssel startet Compose nicht (`set ZENITCAST_ENCRYPTION_KEY`). Den Schlüssel gut aufbewahren: ohne ihn lassen
+sich gespeicherte Zugangsdaten nicht mehr entschlüsseln. Läuft ZenitCast nicht unter `http://localhost:8080`, setz
+außerdem `ZENITCAST_PUBLIC_URL` (wird für OAuth-Callbacks und Links gebraucht).
+
+## 3. Starten
+
+```sh
+docker compose -f compose.json --profile deps up -d
+docker compose -f compose.json ps
+```
+
+Das Profil `deps` startet PostgreSQL und Redis mit. Hast du beides schon, lass `--profile deps` weg und trag
+`ZENITCAST_DATABASE_URL` und `ZENITCAST_REDIS_URL` in `.env` ein.
+
+## 4. Ersten Admin anlegen
+
+Ohne Benutzer ist die Instanz im Setup-Modus. Hast du `ZENITCAST_SETUP_KEY` nicht gesetzt, hat die App einen
+einmaligen Setup-Schlüssel erzeugt und **einmal** ins Log geschrieben:
+
+```sh
+docker compose -f compose.json logs app | grep -i "setup key"
+```
+
+Öffne <http://localhost:8080/setup>, gib den Schlüssel ein und leg das Admin-Konto an. Danach ist der Schlüssel
+wertlos.
+
+## 5. LLM-CLI und Plattform verbinden
+
+1. **LLM → Adapter:** eine CLI (z. B. Claude Code) installieren und anmelden. Das Image enthält keine CLI; sie wird
+   direkt beim Anbieter geladen und landet auf dem Worker-Volume.
+2. **Konten:** einen Discord-Webhook oder ein Mastodon-/Bluesky-Konto verbinden.
+3. **Quellen** (RSS/Atom) anlegen oder unter **Ideen** eine eigene Idee erfassen. Die Entwürfe landen in der
+   **Freigabe**; erst nach deiner Freigabe werden sie unter **Termine** eingeplant und veröffentlicht.
+
+| Freigabe mit Zeichenzähler und Varianten | LLM-Adapter |
+|---|---|
+| ![Freigabe](images/review.png) | ![LLM](images/llm.png) |
+
+## Prüfen und aktualisieren
+
+```sh
+curl -fsS http://localhost:8080/readyz          # {"status":"ok",...}
+docker compose -f compose.json logs -f app worker
+docker compose -f compose.json pull && docker compose -f compose.json --profile deps up -d
+```
+
+Ausführlich: [USER_GUIDE.md](USER_GUIDE.md) (Bedienung), [DEPLOYMENT.md](DEPLOYMENT.md) (Betrieb).
