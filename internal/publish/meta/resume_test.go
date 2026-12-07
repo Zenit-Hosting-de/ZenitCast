@@ -43,7 +43,7 @@ func TestPublishInstagramResume(t *testing.T) {
 			container: jsonReply(`{"status_code":"ERROR"}`), wantNew: true, wantID: "951"},
 		{name: "container status unavailable", number: 2, state: `{"containerId":"900"}`,
 			container: graphErr(500, `{"error":{"message":"boom","code":2,"is_transient":true}}`, nil),
-			wantCode: publish.CodeServer, transient: true, wantNoPost: true},
+			wantCode:  publish.CodeServer, transient: true, wantNoPost: true},
 		{name: "published, media found", number: 2, state: `{"containerId":"900"}`, firstAt: first,
 			container: jsonReply(`{"status_code":"PUBLISHED"}`),
 			mediaList: media(`{"id":"801","caption":"other","timestamp":"` + ts(time.Second) + `"},
@@ -52,7 +52,7 @@ func TestPublishInstagramResume(t *testing.T) {
 		{name: "published, clock skew tolerated", number: 2, state: `{"containerId":"900"}`, firstAt: first,
 			container: jsonReply(`{"status_code":"PUBLISHED"}`),
 			mediaList: media(`{"id":"803","caption":"x","timestamp":"` + ts(-30*time.Second) + `"}`),
-			wantID: "803", wantNoPost: true},
+			wantID:    "803", wantNoPost: true},
 		{name: "published, only older media with same caption", number: 2, state: `{"containerId":"900"}`, firstAt: first,
 			container: jsonReply(`{"status_code":"PUBLISHED"}`),
 			mediaList: media(`{"id":"804","caption":"x","timestamp":"` + ts(-2*time.Minute) + `"},
@@ -61,11 +61,11 @@ func TestPublishInstagramResume(t *testing.T) {
 		{name: "published, no first attempt time", number: 2, state: `{"containerId":"900"}`,
 			container: jsonReply(`{"status_code":"PUBLISHED"}`),
 			mediaList: media(`{"id":"bad","caption":"x"},{"id":"806","caption":"x","timestamp":"garbage"}`),
-			wantID: "806", wantNoPost: true},
+			wantID:    "806", wantNoPost: true},
 		{name: "published, media list fails", number: 2, state: `{"containerId":"900"}`, firstAt: first,
 			container: jsonReply(`{"status_code":"PUBLISHED"}`),
 			mediaList: graphErr(503, `{"error":{"message":"down","code":2}}`, nil),
-			wantCode: publish.CodeServer, transient: true, wantNoPost: true},
+			wantCode:  publish.CodeServer, transient: true, wantNoPost: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
