@@ -230,11 +230,11 @@ Using a built image:
 
   ```sh
   helm install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast \
-    --version 0.1.0-edge.123 -n zenitcast --create-namespace
+    --version 0.2.0-edge.123 -n zenitcast --create-namespace
   ```
 
   The version is `<chart version>-<edge or branch>.<run number>` (branch with every character other than
-  `A-Z a-z 0-9 -` replaced by `-`), e.g. `0.1.0-claude-friendly-edison-ot8uu8.57`. The exact command for a commit is
+  `A-Z a-z 0-9 -` replaced by `-`), e.g. `0.2.0-claude-friendly-edison-ot8uu8.57`. The exact command for a commit is
   in the summary of its pipeline run (Actions → Pipeline → the run → Summary). These are semver pre-releases, so
   Helm only picks them with `--version` or `--devel`; `helm install … --devel` (without `--version`) installs the
   newest one, `helm show chart oci://ghcr.io/zenit-hosting-de/charts/zenitcast --devel` shows which that is. Upgrade
@@ -245,7 +245,7 @@ Using a built image:
   `--set 'imagePullSecrets[0].name=ghcr'` to the install. Verify the chart:
 
   ```sh
-  cosign verify ghcr.io/zenit-hosting-de/charts/zenitcast:0.1.0-edge.123 \
+  cosign verify ghcr.io/zenit-hosting-de/charts/zenitcast:0.2.0-edge.123 \
     --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/pipeline\.yml@refs/heads/' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
