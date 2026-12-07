@@ -69,6 +69,18 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	return false, wait
 }
 
+// Refund gives back the token of one allowed attempt, e.g. after a
+// successful login. Unlike Reset it keeps the tokens spent on earlier
+// failures, which may have targeted other accounts.
+func (l *Limiter) Refund(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if b, ok := l.buckets[key]; ok {
+		b.refill(l.now(), l.limit)
+		b.tokens = math.Min(float64(l.limit.Burst), b.tokens+1)
+	}
+}
+
 // Reset forgets key (e.g. after a successful login).
 func (l *Limiter) Reset(key string) {
 	l.mu.Lock()

@@ -46,6 +46,33 @@ func TestLoginRateLimitPerIPv6Prefix(t *testing.T) {
 	}
 }
 
+func TestLoginSuccessDoesNotClearFailuresForOtherAccounts(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	s, _, _ := newSvc(t, st, func(o *Options) { o.LoginLimit = RateLimit{Burst: 3, Interval: time.Hour} })
+	setupAdmin(t, s)
+	if _, err := s.CreateUser(ctx, "admin", UserInput{Username: "insider", Password: "insider-pass-1", Role: domain.RoleEditor}); err != nil {
+		t.Fatal(err)
+	}
+	ip := ClientInfo{IP: "192.0.2.50"}
+	// Two guesses against admin, then a valid login to the own account.
+	for i := 0; i < 2; i++ {
+		if _, _, err := s.Login(ctx, "admin", "guess", ip); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("guess %d: %v", i, err)
+		}
+	}
+	if _, _, err := s.Login(ctx, "insider", "insider-pass-1", ip); err != nil {
+		t.Fatal(err)
+	}
+	// The earlier guesses must still count.
+	if _, _, err := s.Login(ctx, "admin", "guess", ip); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Login(ctx, "admin", "guess", ip); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("own login must not clear guesses at other accounts: %v", err)
+	}
+}
+
 func TestPasswordMinLength(t *testing.T) {
 	st := storetest.New(t)
 	ctx := context.Background()

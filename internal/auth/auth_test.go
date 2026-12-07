@@ -276,8 +276,9 @@ func TestLoginAndSessions(t *testing.T) {
 	if u.ID != admin.ID || u.LastLoginAt == nil {
 		t.Fatalf("unexpected user %+v", u)
 	}
-	// Success resets the limiter; three more failures, then limited.
-	for i := 0; i < 3; i++ {
+	// Success refunds only its own token: the two earlier failures still
+	// count, so one more failure exhausts the bucket.
+	for i := 0; i < 1; i++ {
 		if _, _, err := s.Login(ctx, "admin", "nope", client); !errors.Is(err, ErrInvalidCredentials) {
 			t.Fatal(err)
 		}

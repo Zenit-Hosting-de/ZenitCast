@@ -426,7 +426,10 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 		_ = s.audit.Log(ctx, actor, audit.ActionLoginFailed, audit.TargetUser, "", map[string]string{"ip": client.IP})
 		return nil, nil, ErrInvalidCredentials
 	}
-	s.loginLim.Reset(rateKey(client.IP))
+	// Give back only this attempt's token: resetting the per-IP bucket would
+	// let one account holder interleave guesses against other accounts with
+	// own successful logins and never be limited.
+	s.loginLim.Refund(rateKey(client.IP))
 	now := s.now().UTC()
 	if err := s.st.SetUserLastLogin(ctx, u.ID, now); err != nil {
 		return nil, nil, err
