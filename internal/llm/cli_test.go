@@ -482,3 +482,29 @@ func TestCLIPlainTextDraftKeepsHashtags(t *testing.T) {
 		}
 	}
 }
+
+// Claude's own answer and the usage numbers of its JSON result are not
+// limit or login messages.
+func TestCLIClaudeJSONAnswerIsNotLimitOrAuth(t *testing.T) {
+	p := fakePreset(ParserClaudeJSON, PromptViaStdin)
+	p.AuthErrorPatterns = append(p.AuthErrorPatterns, `\b401\b`, "unauthorized")
+	a, _ := newFakeAdapter(t, p, nil)
+	for _, tc := range []struct {
+		name   string
+		exit   int
+		stdout string
+		want   Status
+	}{
+		{"prose answer", 0, `{"type":"result","is_error":false,"result":"Soll der Beitrag die Rate Limits der API (HTTP 429) erklären?"}`, StatusInvalidOutput},
+		{"prose answer 401", 0, `{"type":"result","is_error":false,"result":"Was bedeutet 401 Unauthorized?"}`, StatusInvalidOutput},
+		{"api error with 429 tokens", 1, `{"type":"result","is_error":true,"result":"API Error: 500","usage":{"input_tokens":429}}`, StatusFailed},
+		{"api error with 401 tokens", 1, `{"type":"result","is_error":true,"result":"API Error: 500","usage":{"output_tokens":401}}`, StatusFailed},
+		{"limit in result", 1, `{"type":"result","is_error":true,"result":"Claude AI usage limit reached|1700000000"}`, StatusLimitReached},
+	} {
+		var res Result
+		a.classify(context.Background(), Request{ExpectJSON: true}, ProcessResult{ExitCode: tc.exit, Stdout: []byte(tc.stdout)}, &res)
+		if res.Status != tc.want {
+			t.Errorf("%s: status %s, want %s (err=%v)", tc.name, res.Status, tc.want, res.Err)
+		}
+	}
+}

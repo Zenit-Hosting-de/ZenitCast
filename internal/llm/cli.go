@@ -211,9 +211,15 @@ func (a *CLIAdapter) classify(ctx context.Context, req Request, pr ProcessResult
 		errText = strings.TrimSpace(errText + " " + perr.Error())
 	}
 
+	// Claude's JSON result marks errors with is_error and carries usage
+	// numbers, so only its texts (never the raw JSON) are matched, and an
+	// answer it does not flag as an error is the model's own text.
+	structured := perr == nil && parsed.Format == "claude-json"
 	if pr.ExitCode != 0 || parsed.IsError || perr != nil {
 		texts := []string{pr.StderrTail, errText}
-		if len(pr.Stdout) <= 4096 {
+		if structured {
+			texts = append(texts, parsed.Text)
+		} else if len(pr.Stdout) <= 4096 {
 			texts = append(texts, string(pr.Stdout))
 		}
 		switch {
@@ -251,7 +257,7 @@ func (a *CLIAdapter) classify(ctx context.Context, req Request, pr ProcessResult
 		}
 		// A short non-JSON answer may be a limit or login message printed
 		// with exit code 0.
-		if len(parsed.Text) <= 1000 {
+		if !structured && len(parsed.Text) <= 1000 {
 			if a.detector.IsLimit(0, parsed.Text) {
 				res.Status = StatusLimitReached
 				res.PausedUntil = a.detector.PausedUntil(a.now(), parsed.Text)
