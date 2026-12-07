@@ -22,7 +22,9 @@ cp example.env .env
 openssl rand -base64 32
 ```
 
-Trag den ausgegebenen Wert in `.env` als `ZENITCAST_ENCRYPTION_KEY` ein und setz ein eigenes `POSTGRES_PASSWORD`.
+Trag den ausgegebenen Wert in `.env` als `ZENITCAST_ENCRYPTION_KEY` ein und setz ein eigenes `POSTGRES_PASSWORD`,
+z. B. aus `openssl rand -hex 24`. Das Passwort landet unverändert in der Datenbank-URL; Zeichen wie `/ + = @ : ? #`
+(etwa aus `openssl rand -base64`) verhindern den Start.
 Ohne Schlüssel startet Compose nicht (`set ZENITCAST_ENCRYPTION_KEY`). Den Schlüssel gut aufbewahren: ohne ihn lassen
 sich gespeicherte Zugangsdaten nicht mehr entschlüsseln. Läuft ZenitCast nicht unter `http://localhost:8080`, setz
 außerdem `ZENITCAST_PUBLIC_URL` (wird für OAuth-Callbacks und Links gebraucht).

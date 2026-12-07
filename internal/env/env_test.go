@@ -134,6 +134,19 @@ func TestInvalidValues(t *testing.T) {
 	}
 }
 
+func TestDatabaseURLUnescapedPassword(t *testing.T) {
+	const pw = "q8Zt/xY+3kLm9Pa2Vb7Nc0Rd4Ef6Gh1Ij5Kl8Mn0Op="
+	m := appEnv()
+	m[VarDatabaseURL] = "postgres://zenitcast:" + pw + "@postgres:5432/zenitcast?sslmode=disable"
+	_, err := LoadFrom(MapSource(m))
+	if err == nil || !strings.Contains(err.Error(), "percent-encoded") {
+		t.Fatalf("expected a percent-encoding hint, got %v", err)
+	}
+	if strings.Contains(err.Error(), "q8Zt") {
+		t.Fatalf("error leaks the password: %v", err)
+	}
+}
+
 func TestParseKeyEncodings(t *testing.T) {
 	raw := make([]byte, KeySize)
 	raw[0] = 0xfb

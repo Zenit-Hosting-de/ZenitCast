@@ -224,7 +224,10 @@ func Parse(src Source) (*Config, error) {
 		}
 	}
 	if c.DatabaseURL != "" {
-		if u, err := url.Parse(c.DatabaseURL); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		// The parse error is not included: it quotes the URL and thus the password.
+		if u, err := url.Parse(c.DatabaseURL); err != nil {
+			errs = append(errs, fmt.Errorf("%s: not a valid URL (characters such as / ? # @ : in the user name or password must be percent-encoded)", VarDatabaseURL))
+		} else if u.Scheme != "postgres" && u.Scheme != "postgresql" {
 			errs = append(errs, fmt.Errorf("%s: must be a postgres:// or postgresql:// URL", VarDatabaseURL))
 		}
 	}
