@@ -303,6 +303,11 @@ The NetworkPolicies allow port 9090 from every namespace; narrow that rule to yo
 | CLI installations and logins | worker volume `/data` | volume snapshot, or `tar` of `/data/cli-home` and `/data/presets` (CLIs in `/data/tools` can be reinstalled from the UI) |
 | Configuration | database | additionally exportable as one JSON file in the UI (Einstellungen → Export) |
 
+With an own schema (`search_path` in `ZENITCAST_DATABASE_URL`), `pg_dump` and `pg_restore` reject that URL
+(`invalid URI query parameter: "search_path"`). Give them the URL without `search_path` and limit the dump to the
+schema, e.g. `pg_dump -Fc -n zenitcast "postgres://user:pass@db:5432/shared?sslmode=require" > zenitcast.dump`;
+a restore with `--clean` then only touches the objects of that schema.
+
 Redis only holds queues, caches and short-lived state; it is rebuilt from PostgreSQL on start and does not need a
 backup. Treat the worker volume as sensitive: it contains the CLIs' login credentials.
 
