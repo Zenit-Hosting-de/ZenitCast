@@ -1,24 +1,11 @@
 import { StatusLabel, formatDate } from '../core/format';
-import { AdapterStats, Campaign, PlatformReport, Publication } from '../core/models';
-
-/** Latest metric snapshot of a publication (fields missing when the platform does not report them). */
-export interface ReportMetrics {
-  fetchedAt: string;
-  impressions?: number;
-  reach?: number;
-  likes?: number;
-  shares?: number;
-  comments?: number;
-  clicks?: number;
-}
-
-/** One published post of a campaign report (`CampaignReport.posts`). */
-export interface ReportPost {
-  publication: Publication;
-  draftText: string;
-  ideaTitle: string;
-  metrics?: ReportMetrics;
-}
+import {
+  AdapterStats,
+  Campaign,
+  PlatformReport,
+  ReportMetrics,
+  ReportPost,
+} from '../core/models';
 
 export interface ReportTotals {
   posts: number;

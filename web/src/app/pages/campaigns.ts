@@ -33,7 +33,6 @@ import { fieldError } from '../shared/forms';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import {
-  ReportPost,
   campaignPeriod,
   campaignPhase,
   excerpt,
@@ -411,7 +410,7 @@ export class CampaignsPage {
   );
   protected readonly totals = computed(() => reportTotals(this.reportValue()?.byPlatform ?? []));
   protected readonly posts = computed(() =>
-    sortPosts((this.reportValue()?.posts ?? []) as ReportPost[]),
+    sortPosts(this.reportValue()?.posts ?? []),
   );
 
   protected readonly num = formatNumber;

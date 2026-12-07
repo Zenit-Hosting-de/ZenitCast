@@ -434,10 +434,29 @@ export interface PlatformReport {
   clicks: number;
 }
 
+/** Latest metric snapshot of a publication (fields missing when the platform does not report them). */
+export interface ReportMetrics {
+  fetchedAt: string;
+  impressions?: number;
+  reach?: number;
+  likes?: number;
+  shares?: number;
+  comments?: number;
+  clicks?: number;
+}
+
+/** One published post of a campaign report (`CampaignReport.posts`). */
+export interface ReportPost {
+  publication: Publication;
+  draftText: string;
+  ideaTitle: string;
+  metrics?: ReportMetrics;
+}
+
 export interface CampaignReport {
   campaign: Campaign;
   byPlatform: PlatformReport[];
-  posts: unknown[];
+  posts: ReportPost[];
 }
 
 export interface Dashboard {

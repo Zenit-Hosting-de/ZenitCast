@@ -1,6 +1,5 @@
-import { Campaign, PlatformReport, Publication } from '../core/models';
+import { Campaign, PlatformReport, Publication, ReportPost } from '../core/models';
 import {
-  ReportPost,
   campaignPeriod,
   campaignPhase,
   errorRate,
