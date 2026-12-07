@@ -138,6 +138,10 @@ func TestValidateCountsHashtagsInText(t *testing.T) {
 		{domain.PlatformDraft{Platform: "mastodon", Text: "#Hosting #Cloud", Hashtags: []string{"#Server"}}, true},
 		{domain.PlatformDraft{Platform: "mastodon", Text: "#Hosting neu", Hashtags: []string{"#hosting", "#Cloud"}}, false},
 		{domain.PlatformDraft{Platform: "mastodon", Text: "Neu", Hashtags: []string{"#A", "#B", "#C"}}, true},
+		// Fullwidth "＃" starts a tag on Bluesky and Mastodon as well.
+		{domain.PlatformDraft{Platform: "mastodon", Text: "Neu ＃Hosting ＃Cloud ＃Backup"}, true},
+		{domain.PlatformDraft{Platform: "mastodon", Text: "＃Hosting #hosting ＃Cloud"}, false},
+		{domain.PlatformDraft{Platform: "discord", Text: "Neu ＃Hosting"}, true},
 	}
 	for _, c := range cases {
 		if got := tooMany(&c.d); got != c.want {

@@ -26,8 +26,10 @@ const (
 
 var (
 	leftoverRe = regexp.MustCompile(`\{\{\s*[^{}]*\}\}`)
-	// hashtagRe matches hashtags like publish.PostContent.Render recognizes them.
-	hashtagRe = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_&/])#([\p{L}\p{N}_]+)`)
+	// hashtagRe matches hashtags like publish.PostContent.Render recognizes
+	// them, plus those starting with the fullwidth "＃" that Bluesky and
+	// Mastodon also turn into tags.
+	hashtagRe = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_&/])[#＃]([\p{L}\p{N}_]+)`)
 	digitsRe  = regexp.MustCompile(`^\p{N}+$`)
 )
 
