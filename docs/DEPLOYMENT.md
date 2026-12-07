@@ -118,6 +118,13 @@ network of the proxy container); otherwise all clients share the proxy's address
 trusted proxy wins, so clients cannot spoof their IP by sending the header themselves. Never list ranges that
 clients can connect from directly.
 
+Login attempts are limited per client IP (10 at once, then one every 30 seconds) and per username across all IPs
+(20 at once, then one per minute; unknown usernames are limited the same way so the limit does not reveal which
+accounts exist). A successful login gives back only its own attempt. Password checks (Argon2id, 64 MiB each) run at
+most `max(GOMAXPROCS, 2)` at a time; a login that finds no free slot within 2 seconds is answered with
+`429 rate_limited` and `Retry-After: 2` instead of queueing without bound, and does not count as an attempt. The
+limits are kept in memory per instance.
+
 ## Docker Compose
 
 Files: [`deploy/compose/compose.json`](../deploy/compose/compose.json) and

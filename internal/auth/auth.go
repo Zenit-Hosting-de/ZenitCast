@@ -113,6 +113,8 @@ type Options struct {
 	// (ZENITCAST_TRUSTED_PROXIES). Empty: the direct peer is the client.
 	TrustedProxies []string
 	LoginLimit     RateLimit
+	// LoginUserLimit limits login attempts per username, across all IPs.
+	LoginUserLimit RateLimit
 	SetupLimit     RateLimit
 	Argon2         Argon2Params
 	Now            func() time.Time
@@ -173,6 +175,7 @@ type Service struct {
 	argon      Argon2Params
 	now        func() time.Time
 	loginLim   *Limiter
+	userLim    *Limiter
 	setupLim   *Limiter
 	dummyHash  string
 
@@ -202,6 +205,9 @@ func New(opts Options) (*Service, error) {
 	if opts.LoginLimit.Burst == 0 {
 		opts.LoginLimit = DefaultLoginLimit
 	}
+	if opts.LoginUserLimit.Burst == 0 {
+		opts.LoginUserLimit = DefaultLoginUserLimit
+	}
 	if opts.SetupLimit.Burst == 0 {
 		opts.SetupLimit = DefaultSetupLimit
 	}
@@ -223,7 +229,7 @@ func New(opts Options) (*Service, error) {
 		st: opts.Store, audit: opts.Audit, log: opts.Logger.With("component", "auth"),
 		setupKey: strings.TrimSpace(opts.SetupKey), ttl: opts.SessionTTL, cookieName: opts.CookieName,
 		secure: opts.SecureCookies, proxies: proxies, argon: opts.Argon2, now: opts.Now,
-		loginLim: NewLimiter(opts.LoginLimit, opts.Now), setupLim: NewLimiter(opts.SetupLimit, opts.Now),
+		loginLim: NewLimiter(opts.LoginLimit, opts.Now), userLim: NewLimiter(opts.LoginUserLimit, opts.Now), setupLim: NewLimiter(opts.SetupLimit, opts.Now),
 		dummyHash: dummy,
 	}, nil
 }
@@ -399,14 +405,25 @@ func (s *Service) CompleteSetup(ctx context.Context, in SetupInput, client Clien
 
 // --- login and sessions ------------------------------------------------------
 
-// Login checks username and password (rate limited per IP) and creates a
-// session. Errors: *RateLimitError, ErrInvalidCredentials (also for
-// inactive users).
+// Login checks username and password (rate limited per IP and per
+// username) and creates a session. Errors: *RateLimitError (also when
+// password hashing stays busy for a short wait), ErrInvalidCredentials
+// (also for inactive users).
 func (s *Service) Login(ctx context.Context, username, password string, client ClientInfo) (*domain.User, *NewSession, error) {
-	if ok, wait := s.loginLim.Allow(rateKey(client.IP)); !ok {
+	ipKey := rateKey(client.IP)
+	if ok, wait := s.loginLim.Allow(ipKey); !ok {
 		return nil, nil, &RateLimitError{RetryAfter: wait}
 	}
 	name := normalizeUsername(username)
+	// Every submitted name gets a bucket, existing or not, so the limit does
+	// not reveal which accounts exist.
+	// Valid names have at most 64 bytes; longer input is capped so a
+	// bucket key stays small.
+	userKey := truncate(name, 128)
+	if ok, wait := s.userLim.Allow(userKey); !ok {
+		s.loginLim.Refund(ipKey)
+		return nil, nil, &RateLimitError{RetryAfter: wait}
+	}
 	u, err := s.st.GetUserByUsername(ctx, name)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, nil, err
@@ -415,7 +432,17 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 	if u != nil {
 		hash = u.PasswordHash
 	}
-	valid := VerifyPassword(password, hash) && u != nil && u.Active
+	match, err := verifyPasswordWait(ctx, password, hash)
+	if err != nil {
+		// Server busy, not a guess: give both tokens back.
+		s.loginLim.Refund(ipKey)
+		s.userLim.Refund(userKey)
+		if errors.Is(err, errArgonBusy) {
+			return nil, nil, &RateLimitError{RetryAfter: argonWait}
+		}
+		return nil, nil, err
+	}
+	valid := match && u != nil && u.Active
 	if !valid {
 		// Record the submitted name only if it is an existing account: an
 		// unknown "username" is often a password typed into the wrong field.
@@ -429,7 +456,8 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 	// Give back only this attempt's token: resetting the per-IP bucket would
 	// let one account holder interleave guesses against other accounts with
 	// own successful logins and never be limited.
-	s.loginLim.Refund(rateKey(client.IP))
+	s.loginLim.Refund(ipKey)
+	s.userLim.Refund(userKey)
 	now := s.now().UTC()
 	if err := s.st.SetUserLastLogin(ctx, u.ID, now); err != nil {
 		return nil, nil, err

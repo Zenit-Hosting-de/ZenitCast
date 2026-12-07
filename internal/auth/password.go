@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -26,14 +28,36 @@ var DefaultArgon2Params = Argon2Params{Memory: 64 * 1024, Iterations: 3, Paralle
 
 // argonSlots caps concurrent argon2id runs process-wide. Each run allocates
 // the full Memory cost (64 MiB by default); without a cap, parallel login
-// requests from many rate-limit keys could exhaust memory. Callers beyond
-// the cap wait for a free slot.
+// requests from many rate-limit keys could exhaust memory. Hashing for
+// admin actions waits for a free slot; login verification waits at most
+// argonWait and then gives up with errArgonBusy (the caller answers 429).
 var argonSlots = make(chan struct{}, max(runtime.GOMAXPROCS(0), 2))
+
+// argonWait is how long a login waits for a free argon2id slot.
+var argonWait = 2 * time.Second
+
+// errArgonBusy means no argon2id slot became free within argonWait.
+var errArgonBusy = errors.New("auth: password hashing busy")
 
 func idKey(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
 	argonSlots <- struct{}{}
 	defer func() { <-argonSlots }()
 	return argon2.IDKey(password, salt, time, memory, threads, keyLen)
+}
+
+// idKeyWait is idKey but waits at most wait (or until ctx ends) for a slot.
+func idKeyWait(ctx context.Context, wait time.Duration, password, salt []byte, t, memory uint32, threads uint8, keyLen uint32) ([]byte, error) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case argonSlots <- struct{}{}:
+	case <-timer.C:
+		return nil, errArgonBusy
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-argonSlots }()
+	return argon2.IDKey(password, salt, t, memory, threads, keyLen), nil
 }
 
 // ErrInvalidHash means a stored password hash cannot be parsed.
@@ -64,6 +88,20 @@ func VerifyPassword(password, encoded string) bool {
 	}
 	got := idKey([]byte(password), salt, p.Iterations, p.Memory, p.Parallelism, uint32(len(key)))
 	return subtle.ConstantTimeCompare(got, key) == 1
+}
+
+// verifyPasswordWait is VerifyPassword with a bounded wait for an argon2id
+// slot. It returns errArgonBusy (or the context error) when none was free.
+func verifyPasswordWait(ctx context.Context, password, encoded string) (bool, error) {
+	p, salt, key, err := decodeHash(encoded)
+	if err != nil {
+		return false, nil
+	}
+	got, err := idKeyWait(ctx, argonWait, []byte(password), salt, p.Iterations, p.Memory, p.Parallelism, uint32(len(key)))
+	if err != nil {
+		return false, err
+	}
+	return subtle.ConstantTimeCompare(got, key) == 1, nil
 }
 
 // NeedsRehash reports whether encoded uses parameters other than p.

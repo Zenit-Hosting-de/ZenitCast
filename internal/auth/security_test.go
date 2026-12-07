@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -166,5 +167,78 @@ func TestArgon2ConcurrencyIsCapped(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("verification did not resume after slots were freed")
+	}
+}
+
+func TestLoginRateLimitPerUsername(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	s, _, _ := newSvc(t, st, func(o *Options) { o.LoginUserLimit = RateLimit{Burst: 2, Interval: time.Hour} })
+	setupAdmin(t, s)
+	// Rotating IPv4 addresses does not help against one account; case and
+	// spaces map to the same name.
+	for i, name := range []string{"admin", " ADMIN "} {
+		if _, _, err := s.Login(ctx, name, "guess", ClientInfo{IP: fmt.Sprintf("198.51.100.%d", i+1)}); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("guess %d: %v", i, err)
+		}
+	}
+	if _, _, err := s.Login(ctx, "admin", "supersecret1", ClientInfo{IP: "198.51.100.9"}); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("account must be limited across IPs: %v", err)
+	}
+	// Unknown names are limited the same way (no account enumeration).
+	for i := 0; i < 2; i++ {
+		if _, _, err := s.Login(ctx, "nobody", "guess", ClientInfo{IP: fmt.Sprintf("203.0.113.%d", i+1)}); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("unknown %d: %v", i, err)
+		}
+	}
+	if _, _, err := s.Login(ctx, "nobody", "guess", ClientInfo{IP: "203.0.113.9"}); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("unknown name must be limited too: %v", err)
+	}
+}
+
+func TestLoginUserLimitDoesNotSpendIPToken(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	s, _, _ := newSvc(t, st, func(o *Options) {
+		o.LoginLimit = RateLimit{Burst: 2, Interval: time.Hour}
+		o.LoginUserLimit = RateLimit{Burst: 1, Interval: time.Hour}
+	})
+	setupAdmin(t, s)
+	ip := ClientInfo{IP: "192.0.2.77"}
+	if _, _, err := s.Login(ctx, "admin", "guess", ip); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Login(ctx, "admin", "guess", ip); !errors.Is(err, ErrRateLimited) {
+		t.Fatal(err)
+	}
+	// The IP still has its second token for another account.
+	if _, _, err := s.Login(ctx, "other", "guess", ip); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("per-user rejection must not spend the IP token: %v", err)
+	}
+}
+
+func TestLoginBusyHashingAnswersRateLimited(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	s, _, _ := newSvc(t, st, func(o *Options) { o.LoginUserLimit = RateLimit{Burst: 1, Interval: time.Hour} })
+	setupAdmin(t, s)
+	old := argonWait
+	argonWait = 20 * time.Millisecond
+	t.Cleanup(func() { argonWait = old })
+	// Occupy every slot.
+	for i := 0; i < cap(argonSlots); i++ {
+		argonSlots <- struct{}{}
+	}
+	_, _, err := s.Login(ctx, "admin", "supersecret1", client)
+	for i := 0; i < cap(argonSlots); i++ {
+		<-argonSlots
+	}
+	var rl *RateLimitError
+	if !errors.As(err, &rl) || rl.RetryAfter != argonWait {
+		t.Fatalf("busy hashing must answer rate limited: %v", err)
+	}
+	// The busy attempt did not count: the single per-user token is back.
+	if _, _, err := s.Login(ctx, "admin", "supersecret1", client); err != nil {
+		t.Fatalf("login after busy: %v", err)
 	}
 }

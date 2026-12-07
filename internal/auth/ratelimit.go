@@ -14,10 +14,12 @@ type RateLimit struct {
 	Interval time.Duration
 }
 
-// Default limits per client IP.
+// Default limits per client IP, and for logins also per username (so an
+// attacker rotating IP addresses still gets only a few guesses per account).
 var (
-	DefaultLoginLimit = RateLimit{Burst: 10, Interval: 30 * time.Second}
-	DefaultSetupLimit = RateLimit{Burst: 5, Interval: time.Minute}
+	DefaultLoginLimit     = RateLimit{Burst: 10, Interval: 30 * time.Second}
+	DefaultLoginUserLimit = RateLimit{Burst: 20, Interval: time.Minute}
+	DefaultSetupLimit     = RateLimit{Burst: 5, Interval: time.Minute}
 )
 
 type bucket struct {
