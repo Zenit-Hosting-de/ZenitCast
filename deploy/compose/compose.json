@@ -1,0 +1,88 @@
+{
+  "name": "zenitcast",
+  "services": {
+    "app": {
+      "image": "${ZENITCAST_IMAGE:-ghcr.io/zenit-hosting-de/zenitcast}:${ZENITCAST_VERSION:-latest}",
+      "restart": "unless-stopped",
+      "environment": {
+        "ZENITCAST_ROLE": "app",
+        "ZENITCAST_DATABASE_URL": "${ZENITCAST_DATABASE_URL:-postgres://zenitcast:${POSTGRES_PASSWORD:-zenitcast}@postgres:5432/zenitcast?sslmode=disable}",
+        "ZENITCAST_REDIS_URL": "${ZENITCAST_REDIS_URL:-redis://redis:6379/0}",
+        "ZENITCAST_REDIS_PREFIX": "${ZENITCAST_REDIS_PREFIX:-zc:}",
+        "ZENITCAST_ENCRYPTION_KEY": "${ZENITCAST_ENCRYPTION_KEY:?set ZENITCAST_ENCRYPTION_KEY (openssl rand -base64 32)}",
+        "ZENITCAST_ENCRYPTION_KEY_OLD": "${ZENITCAST_ENCRYPTION_KEY_OLD:-}",
+        "ZENITCAST_SETUP_KEY": "${ZENITCAST_SETUP_KEY:-}",
+        "ZENITCAST_PUBLIC_URL": "${ZENITCAST_PUBLIC_URL:-http://localhost:8080}",
+        "ZENITCAST_LISTEN_ADDR": ":8080",
+        "ZENITCAST_LOG_LEVEL": "${ZENITCAST_LOG_LEVEL:-info}",
+        "ZENITCAST_LOG_FORMAT": "${ZENITCAST_LOG_FORMAT:-json}"
+      },
+      "ports": ["${ZENITCAST_HTTP_PORT:-8080}:8080"],
+      "read_only": true,
+      "tmpfs": ["/tmp"],
+      "security_opt": ["no-new-privileges:true"],
+      "cap_drop": ["ALL"],
+      "depends_on": {
+        "postgres": { "condition": "service_healthy", "required": false },
+        "redis": { "condition": "service_healthy", "required": false }
+      }
+    },
+    "worker": {
+      "image": "${ZENITCAST_IMAGE:-ghcr.io/zenit-hosting-de/zenitcast}:${ZENITCAST_VERSION:-latest}",
+      "restart": "unless-stopped",
+      "environment": {
+        "ZENITCAST_ROLE": "worker",
+        "ZENITCAST_REDIS_URL": "${ZENITCAST_REDIS_URL:-redis://redis:6379/0}",
+        "ZENITCAST_REDIS_PREFIX": "${ZENITCAST_REDIS_PREFIX:-zc:}",
+        "ZENITCAST_LISTEN_ADDR": ":8080",
+        "ZENITCAST_DATA_DIR": "/data",
+        "ZENITCAST_ALLOW_CUSTOM_COMMANDS": "${ZENITCAST_ALLOW_CUSTOM_COMMANDS:-false}",
+        "ZENITCAST_LOG_LEVEL": "${ZENITCAST_LOG_LEVEL:-info}",
+        "ZENITCAST_LOG_FORMAT": "${ZENITCAST_LOG_FORMAT:-json}"
+      },
+      "volumes": ["zenitcast-data:/data"],
+      "read_only": true,
+      "tmpfs": ["/tmp"],
+      "security_opt": ["no-new-privileges:true"],
+      "cap_drop": ["ALL"],
+      "depends_on": {
+        "redis": { "condition": "service_healthy", "required": false }
+      }
+    },
+    "postgres": {
+      "image": "postgres:17-alpine",
+      "profiles": ["deps"],
+      "restart": "unless-stopped",
+      "environment": {
+        "POSTGRES_DB": "zenitcast",
+        "POSTGRES_USER": "zenitcast",
+        "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-zenitcast}"
+      },
+      "volumes": ["postgres-data:/var/lib/postgresql/data"],
+      "healthcheck": {
+        "test": ["CMD-SHELL", "pg_isready -U zenitcast -d zenitcast"],
+        "interval": "5s",
+        "timeout": "3s",
+        "retries": 20
+      }
+    },
+    "redis": {
+      "image": "redis:7-alpine",
+      "profiles": ["deps"],
+      "restart": "unless-stopped",
+      "command": ["redis-server", "--appendonly", "yes"],
+      "volumes": ["redis-data:/data"],
+      "healthcheck": {
+        "test": ["CMD", "redis-cli", "ping"],
+        "interval": "5s",
+        "timeout": "3s",
+        "retries": 20
+      }
+    }
+  },
+  "volumes": {
+    "zenitcast-data": {},
+    "postgres-data": {},
+    "redis-data": {}
+  }
+}

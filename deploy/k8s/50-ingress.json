@@ -1,0 +1,48 @@
+{
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "Ingress",
+  "metadata": {
+    "name": "app",
+    "namespace": "zenitcast",
+    "labels": {
+      "app.kubernetes.io/name": "zenitcast",
+      "app.kubernetes.io/component": "app",
+      "app.kubernetes.io/part-of": "zenitcast"
+    },
+    "annotations": {
+      "zenitcast.io/note": "Replace host, TLS secret and ingressClassName for your cluster. The login console uses WebSockets on /api/ws/."
+    }
+  },
+  "spec": {
+    "ingressClassName": "nginx",
+    "tls": [
+      {
+        "hosts": [
+          "zenitcast.example.com"
+        ],
+        "secretName": "zenitcast-tls"
+      }
+    ],
+    "rules": [
+      {
+        "host": "zenitcast.example.com",
+        "http": {
+          "paths": [
+            {
+              "path": "/",
+              "pathType": "Prefix",
+              "backend": {
+                "service": {
+                  "name": "app",
+                  "port": {
+                    "name": "http"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

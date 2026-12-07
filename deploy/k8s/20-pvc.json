@@ -1,0 +1,23 @@
+{
+  "apiVersion": "v1",
+  "kind": "PersistentVolumeClaim",
+  "metadata": {
+    "name": "zenitcast-data",
+    "namespace": "zenitcast",
+    "labels": {
+      "app.kubernetes.io/name": "zenitcast",
+      "app.kubernetes.io/component": "worker",
+      "app.kubernetes.io/part-of": "zenitcast"
+    }
+  },
+  "spec": {
+    "accessModes": [
+      "ReadWriteOnce"
+    ],
+    "resources": {
+      "requests": {
+        "storage": "5Gi"
+      }
+    }
+  }
+}
