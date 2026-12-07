@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-07T08:00:00+01:00",
+  "hinweis": "Beispiel-Dokument mit erfundenen Daten (Tarife, Preise, Termine und Adressen sind fiktiv). Unbekannte Felder wie dieses ignoriert ZenitCast.",
+  "items": [
+    {
+      "id": "release-2026-12-01-stuendliche-backups",
+      "title": "Stündliche Backups für alle VPS-Tarife",
+      "text": "Ab sofort sichern wir jeden VPS stündlich und bewahren die Sicherungen 14 Tage auf. Die Wiederherstellung startest du im Kundenbereich unter Server > Backups mit drei Klicks. Für bestehende Verträge ist die Funktion ohne Aufpreis aktiv.",
+      "url": "https://example.com/blog/stuendliche-backups",
+      "publishedAt": "2026-12-01T09:00:00+01:00",
+      "tags": ["vps", "backup", "release"]
+    },
+    {
+      "id": "wartung-2026-12-14-webhosting",
+      "title": "Wartungsfenster Webhosting am 14. Dezember",
+      "text": "Am Sonntag, 14.12., zwischen 02:00 und 04:00 Uhr aktualisieren wir die Webhosting-Cluster. Einzelne Websites können für wenige Minuten nicht erreichbar sein. E-Mail und VPS sind nicht betroffen.",
+      "url": "https://status.example.com/wartung/2026-12-14",
+      "publishedAt": "2026-12-05T12:00:00+01:00",
+      "tags": ["wartung", "webhosting"]
+    },
+    {
+      "id": "standort-2026-12-06-zweites-rz",
+      "title": "Zweites Rechenzentrum in Frankfurt am Main",
+      "text": "Neue VPS können jetzt auch im zweiten Rechenzentrum in Frankfurt am Main bestellt werden. Beide Standorte sind ISO-27001-zertifiziert, die Daten bleiben in Deutschland.",
+      "url": "https://example.com/rechenzentren",
+      "publishedAt": "2026-12-06T10:30:00+01:00",
+      "tags": ["vps", "rechenzentrum"]
+    },
+    {
+      "id": "doku-dns-api",
+      "title": "Neue Anleitung: DNS-Einträge per API verwalten",
+      "text": "Die Schritt-für-Schritt-Anleitung zeigt, wie du A-, AAAA- und TXT-Einträge mit einem API-Token anlegst, zum Beispiel für Let's-Encrypt-Zertifikate per DNS-Challenge.",
+      "url": "https://docs.example.com/dns/api"
+    }
+  ],
+  "context": [
+    {
+      "id": "tarife-vps",
+      "title": "Aktuelle VPS-Tarife",
+      "text": "VPS S: 2 vCPU, 4 GB RAM, 80 GB NVMe, 4,99 € pro Monat. VPS M: 4 vCPU, 8 GB RAM, 160 GB NVMe, 9,99 € pro Monat. VPS L: 8 vCPU, 16 GB RAM, 320 GB NVMe, 19,99 € pro Monat. Alle Preise inkl. MwSt., monatlich kündbar, IPv4 und IPv6 inklusive.",
+      "url": "https://example.com/vps"
+    },
+    {
+      "id": "tarife-webhosting",
+      "title": "Aktuelle Webhosting-Tarife",
+      "text": "Web Start: 1 Domain, 25 GB Speicher, 2,49 € pro Monat. Web Plus: 5 Domains, 100 GB Speicher, 5,99 € pro Monat. SSL-Zertifikate von Let's Encrypt und tägliche Backups sind in allen Tarifen enthalten.",
+      "url": "https://example.com/webhosting"
+    },
+    {
+      "id": "fakten-unternehmen",
+      "title": "Fakten zum Anbieter",
+      "text": "Server ausschließlich in Rechenzentren in Deutschland. Support per Ticket und Telefon werktags von 8 bis 20 Uhr, auf Deutsch. Vertrag zur Auftragsverarbeitung (AVV) nach DSGVO im Kundenbereich abrufbar."
+    },
+    {
+      "id": "aktion-winter-2026",
+      "title": "Winteraktion",
+      "text": "Bis 31.12.2026 entfällt die Einrichtungsgebühr für alle neuen VPS. Der Rabatt gilt automatisch bei der Bestellung, ein Gutscheincode ist nicht nötig.",
+      "url": "https://example.com/aktionen/winter",
+      "validUntil": "2027-01-01T00:00:00+01:00"
+    }
+  ]
+}
