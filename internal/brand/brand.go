@@ -209,7 +209,9 @@ func compilePhrase(p string) *regexp.Regexp {
 	for i, w := range words {
 		words[i] = regexp.QuoteMeta(w)
 	}
-	expr := strings.Join(words, `\s+`)
+	// RE2's \s is ASCII-only; match every rune unicode.IsSpace accepts, as
+	// strings.Fields does (e.g. U+00A0, U+202F).
+	expr := strings.Join(words, `[\s\v\x{85}\p{Z}]+`)
 	first, _ := utf8.DecodeRuneInString(p)
 	last, _ := utf8.DecodeLastRuneInString(p)
 	if isWordRune(first) {

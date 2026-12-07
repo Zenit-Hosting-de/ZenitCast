@@ -99,3 +99,19 @@ func TestShippedBrandDocumentsDecode(t *testing.T) {
 		}
 	}
 }
+
+// Phrases match whitespace runs of any kind, including the non-breaking and
+// narrow no-break spaces common in German text ("100 %", "z. B.").
+func TestCheckUnicodeWhitespace(t *testing.T) {
+	cases := []struct{ text, phrase string }{
+		{"Garantiert 100 % sicher", "100 % sicher"},
+		{"Garantiert 100 % sicher", "100 % sicher"},
+		{"jetzt kaufen!", "jetzt kaufen"},
+		{"jetzt  kaufen!", "jetzt kaufen"},
+	}
+	for _, c := range cases {
+		if got := Check(c.text, []string{c.phrase}); len(got) != 1 {
+			t.Errorf("Check(%q, %q) = %+v, want one warning", c.text, c.phrase, got)
+		}
+	}
+}
