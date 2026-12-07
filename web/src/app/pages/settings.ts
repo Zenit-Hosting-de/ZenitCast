@@ -59,33 +59,37 @@ import { SettingsUsers } from './settings-users';
               </z-alert>
             }
             <z-panel title="Export" headingLevel="2">
-              <p class="app-text">
-                Lädt alle Konfigurationsdokumente als eine JSON-Datei herunter. Geheimnisse sind
-                nicht enthalten.
-              </p>
-              <div>
-                <button zBtn="secondary" type="button" [loading]="exporting()" (click)="export()">
-                  Konfiguration exportieren
-                </button>
+              <div class="app-content">
+                <p class="app-text">
+                  Lädt alle Konfigurationsdokumente als eine JSON-Datei herunter. Geheimnisse sind
+                  nicht enthalten.
+                </p>
+                <div>
+                  <button zBtn="secondary" type="button" [loading]="exporting()" (click)="export()">
+                    Konfiguration exportieren
+                  </button>
+                </div>
               </div>
             </z-panel>
             <z-panel title="Import" headingLevel="2">
-              <p class="app-text">
-                Überschreibt alle Dokumente, die in der Datei stehen. Jedes geänderte Dokument
-                bekommt eine neue Version in der Historie, unveränderte bleiben, wie sie sind.
-              </p>
-              <div>
-                <button zBtn="secondary" type="button" (click)="file.click()">
-                  Datei auswählen und importieren
-                </button>
+              <div class="app-content">
+                <p class="app-text">
+                  Überschreibt alle Dokumente, die in der Datei stehen. Jedes geänderte Dokument
+                  bekommt eine neue Version in der Historie, unveränderte bleiben, wie sie sind.
+                </p>
+                <div>
+                  <button zBtn="secondary" type="button" (click)="file.click()">
+                    Datei auswählen und importieren
+                  </button>
+                </div>
+                <input
+                  #file
+                  type="file"
+                  hidden
+                  accept="application/json,.json"
+                  (change)="pick($any($event.target))"
+                />
               </div>
-              <input
-                #file
-                type="file"
-                hidden
-                accept="application/json,.json"
-                (change)="pick($any($event.target))"
-              />
             </z-panel>
           </div>
         }
