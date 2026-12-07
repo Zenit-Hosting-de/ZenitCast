@@ -72,13 +72,21 @@ func Open(ctx context.Context, url string) (*Store, error) {
 // force_custom_plan: pgx caches prepared statements per connection, and the
 // generic plan PostgreSQL may switch to after five runs cannot use indexes
 // behind the optional filters ("$1 IS NULL OR col = $1") of the list
-// queries.
+// queries. The setting is applied with SET after connecting rather than as a
+// startup parameter, because connection poolers such as PgBouncer reject
+// unknown startup parameters; if the SET fails the connection is kept.
 func OpenConfig(ctx context.Context, cfg *pgxpool.Config) (*Store, error) {
-	if cfg.ConnConfig.RuntimeParams == nil {
-		cfg.ConnConfig.RuntimeParams = map[string]string{}
-	}
 	if _, ok := cfg.ConnConfig.RuntimeParams["plan_cache_mode"]; !ok {
-		cfg.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_custom_plan"
+		next := cfg.AfterConnect
+		cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if next != nil {
+				if err := next(ctx, conn); err != nil {
+					return err
+				}
+			}
+			_, _ = conn.Exec(ctx, "SET plan_cache_mode = force_custom_plan")
+			return nil
+		}
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
