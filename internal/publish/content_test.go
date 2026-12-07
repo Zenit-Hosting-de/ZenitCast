@@ -49,6 +49,12 @@ func TestCountLength(t *testing.T) {
 	if n := CountLength("mail me: bob@example.com", 23); n != len("mail me: bob@example.com") {
 		t.Fatalf("email must count fully: got %d", n)
 	}
+	// With a link length (Mastodon) user-perceived characters count, like
+	// Mastodon's StatusLengthValidator: a ZWJ family emoji and a decomposed
+	// umlaut are one character each.
+	if n := CountLength("\U0001F468\u200D\U0001F469\u200D\U0001F467\u200D\U0001F466 Gru\u0308\u0308\u00dfe", 23); n != 7 {
+		t.Fatalf("graphemes: got %d", n)
+	}
 }
 
 func TestValidateLength(t *testing.T) {

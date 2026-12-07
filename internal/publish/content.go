@@ -107,9 +107,9 @@ func tidySpaces(s string) string {
 }
 
 // CountLength counts the characters (Unicode code points) of s. When
-// linkLength > 0 every http(s) URL counts as exactly linkLength characters
-// and remote mentions ("@user@host") count without the host, as Mastodon
-// does.
+// linkLength > 0 it counts like Mastodon: user-perceived characters
+// (GraphemeLen), every http(s) URL as exactly linkLength characters and
+// remote mentions ("@user@host") without the host.
 func CountLength(s string, linkLength int) int {
 	if linkLength <= 0 {
 		return utf8.RuneCountInString(s)
@@ -120,5 +120,5 @@ func CountLength(s string, linkLength int) int {
 		return ""
 	})
 	s = mentionRe.ReplaceAllString(s, "$1$2")
-	return utf8.RuneCountInString(s) + urls*linkLength
+	return GraphemeLen(s) + urls*linkLength
 }
