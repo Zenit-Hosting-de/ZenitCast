@@ -25,6 +25,12 @@ type clientMessage struct {
 // "code"}; {"type":"input","text"} from the client is written to the login
 // PTY, {"type":"cancel"} ends the session.
 func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
+	// Cross-site WebSocket hijacking: browsers always send Origin on the
+	// handshake, and the session cookie would be attached.
+	if origin := r.Header.Get("Origin"); origin != "" && !s.allowedOrigin(r, origin) {
+		writeErr(w, http.StatusForbidden, "csrf", "Die Verbindung kommt von einer fremden Website und wurde abgelehnt.", nil)
+		return
+	}
 	if s.opts.Sessions == nil {
 		s.fail(w, r, errUnavailable)
 		return
