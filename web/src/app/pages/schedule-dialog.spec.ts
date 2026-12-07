@@ -46,4 +46,39 @@ describe('ScheduleDialog', () => {
       'Do., 31.12.2026, 23:59 Uhr',
     );
   });
+
+  it('cannot be closed while the plan is being saved', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const fake = fakeFetch({
+      'GET /api/slots/next': () => jsonResponse({ plannedAt: '2027-01-20T18:00:00Z' }),
+      'POST /api/drafts/d1/schedule': () => new Promise<Response>((r) => (finish = r)),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { draft: { id: 'd1', platform: 'x', accountId: 'a' } } },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(ScheduleDialog);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const buttons = () => [...el.querySelectorAll('button')];
+    buttons()
+      .find((b) => b.textContent?.trim() === 'Einplanen')!
+      .click();
+    fixture.detectChanges();
+    expect(ref.disableClose).toBe(true);
+    const cancel = buttons().find((b) => b.textContent?.trim() === 'Abbrechen')!;
+    expect(cancel.disabled).toBe(true);
+    cancel.click();
+    expect(ref.close).not.toHaveBeenCalled();
+
+    finish(jsonResponse([]));
+    await vi.waitFor(() => expect(ref.close).toHaveBeenCalled());
+    expect(ref.close).toHaveBeenCalledWith([]);
+  });
 });

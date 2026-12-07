@@ -143,7 +143,9 @@ interface NewIdeaData {
         <app-platform-picker [platforms]="data.platforms" [(value)]="platforms" />
       </div>
       <ng-container zDialogActions>
-        <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
+        <button zBtn="ghost" type="button" [disabled]="busy()" (click)="ref.close()">
+          Abbrechen
+        </button>
         <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">
           Idee speichern
         </button>
@@ -171,7 +173,9 @@ export class NewIdeaDialog {
 
   protected async save(): Promise<void> {
     await submit(this.f, async () => {
+      // Closing while the request runs would hide an idea that is created anyway.
       this.busy.set(true);
+      this.ref.disableClose = true;
       this.error.set('');
       try {
         const m = this.model();
@@ -186,6 +190,7 @@ export class NewIdeaDialog {
         this.error.set(errorMessage(e));
       } finally {
         this.busy.set(false);
+        this.ref.disableClose = false;
       }
     });
   }
