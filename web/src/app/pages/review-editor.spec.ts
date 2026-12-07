@@ -163,6 +163,28 @@ describe('ReviewEditorPage', () => {
     expect(button(el, 'Freigeben').disabled).toBe(true);
   });
 
+  it('counts against the limit of the draft account, as the server validates', async () => {
+    const { el, requests } = await setup(
+      draft({ platform: 'mastodon', accountId: 'acc-1', text: 'a'.repeat(600) }),
+      {
+        routes: {
+          'GET /api/platforms': (req) =>
+            jsonResponse([
+              {
+                id: 'mastodon',
+                displayName: 'Mastodon',
+                capabilities: { maxLength: req.url.includes('accountId=acc-1') ? 5000 : 500 },
+                auth: 'oauth',
+              },
+            ]),
+        },
+      },
+    );
+    expect(requests.some((r) => r.url === '/api/platforms?accountId=acc-1')).toBe(true);
+    expect(counter(el)).toBe('600 / 5.000');
+    expect(button(el, 'Freigeben').disabled).toBe(false);
+  });
+
   it('shows the validation messages of the server', async () => {
     const { el } = await setup(
       draft({ warnings: [{ code: 'TOO_LONG', message: 'Zu lang laut Server.' }] }),

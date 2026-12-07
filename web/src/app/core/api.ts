@@ -275,8 +275,9 @@ export class Api {
   }
 
   // Accounts, campaigns, metrics
-  platforms(signal?: AbortSignal): Promise<PlatformInfo[]> {
-    return this.http.get('/platforms', { signal });
+  /** Platforms; with accountId, that account's platform carries its account-specific limits. */
+  platforms(signal?: AbortSignal, accountId?: string): Promise<PlatformInfo[]> {
+    return this.http.get('/platforms', { query: { accountId }, signal });
   }
   accounts(signal?: AbortSignal): Promise<PlatformAccount[]> {
     return this.http.get('/accounts', { signal });

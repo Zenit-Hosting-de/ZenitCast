@@ -360,8 +360,11 @@ export class ReviewEditorPage {
         (d) => d.postId === params,
       ),
   });
+  /** Limits as the server validates them: those of the draft's account, if it has one. */
   private readonly platforms = resource({
-    loader: ({ abortSignal }) => this.api.platforms(abortSignal),
+    params: () =>
+      this.detail.hasValue() ? (this.detail.value().draft.accountId ?? '') : undefined,
+    loader: ({ params, abortSignal }) => this.api.platforms(abortSignal, params || undefined),
   });
 
   protected readonly model = linkedSignal<EditorModel>(() => toModel(this.detail.value()?.draft));
