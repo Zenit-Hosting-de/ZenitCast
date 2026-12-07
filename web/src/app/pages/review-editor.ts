@@ -105,7 +105,9 @@ interface VariantView {
           </button>
         }
         @if (canReview() && d.draft.status === 'SCHEDULED') {
-          <button zBtn="secondary" type="button" (click)="unschedule()">Planung aufheben</button>
+          <button zBtn="secondary" type="button" [disabled]="dirty()" (click)="unschedule()">
+            Planung aufheben
+          </button>
         }
       </z-page-header>
 

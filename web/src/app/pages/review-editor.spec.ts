@@ -511,4 +511,22 @@ describe('ReviewEditorPage unschedule', () => {
     const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
     expect(loads.length).toBe(1);
   });
+
+  it('does not discard unsaved text by unscheduling', async () => {
+    const main = scheduled();
+    const mocks = actionMocks();
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: {
+        'POST /api/drafts/d1/unschedule': () => jsonResponse({ ...main, status: 'DRAFT' }),
+      },
+    });
+    await type(fixture, 'Ungespeichert');
+    const unschedule = button(el, 'Planung aufheben');
+    expect(unschedule.disabled).toBe(true);
+    unschedule.click();
+    await settle(fixture);
+    expect(requests.some((r) => r.url === '/api/drafts/d1/unschedule')).toBe(false);
+    expect(el.querySelector('textarea')?.value).toBe('Ungespeichert');
+  });
 });
