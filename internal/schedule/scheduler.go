@@ -338,7 +338,7 @@ func (s *Service) succeed(ctx context.Context, e domain.ScheduleEntry, d *domain
 			return nil
 		}
 		to := domain.DraftPublished
-		more, err := s.hasFuture(ctx, q, d.ID, e.PlannedAt)
+		more, err := s.hasFuture(ctx, q, d.ID)
 		if err != nil {
 			return err
 		}
@@ -420,7 +420,7 @@ func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *do
 			return err
 		}
 		to := domain.DraftFailed
-		more, err := s.hasFuture(ctx, q, d.ID, e.PlannedAt)
+		more, err := s.hasFuture(ctx, q, d.ID)
 		if err != nil {
 			return err
 		}

@@ -396,7 +396,7 @@ func (s *Service) CancelEntry(ctx context.Context, entryID uuid.UUID, actor stri
 		if d.Status != domain.DraftScheduled {
 			return nil
 		}
-		more, err := s.hasFuture(ctx, q, d.ID, e.PlannedAt)
+		more, err := s.hasFuture(ctx, q, d.ID)
 		if err != nil || more {
 			return err
 		}
@@ -474,9 +474,12 @@ func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor strin
 }
 
 // hasFuture reports whether the draft has open (PLANNED/DUE) entries or a
-// recurrence with an occurrence after the latest of `after`, now and its
-// latest materialised occurrence.
-func (s *Service) hasFuture(ctx context.Context, q *store.Store, draftID uuid.UUID, after time.Time) (bool, error) {
+// recurrence with an occurrence after the later of now and its latest
+// materialised occurrence. Occurrences up to that cursor all have entries,
+// so only later ones are still to come; the time of an entry being
+// cancelled or published must not be used, it may lie after occurrences
+// that are not materialised yet.
+func (s *Service) hasFuture(ctx context.Context, q *store.Store, draftID uuid.UUID) (bool, error) {
 	n, err := q.CountOpenDraftEntries(ctx, draftID)
 	if err != nil || n > 0 {
 		return n > 0, err
@@ -490,10 +493,7 @@ func (s *Service) hasFuture(ctx context.Context, q *store.Store, draftID uuid.UU
 		if err != nil {
 			return false, err
 		}
-		t := after
-		if now := s.now(); now.After(t) {
-			t = now
-		}
+		t := s.now()
 		if last != nil && last.After(t) {
 			t = *last
 		}
