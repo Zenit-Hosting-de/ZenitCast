@@ -1,6 +1,6 @@
 # ZenitCast – Architektur
 
-> Status: **Entwurf zur Abstimmung**. Offene Punkte sind in [Abschnitt 16](#16-offene-fragen) gesammelt.
+> Status: **Entwurf zur Abstimmung**. Offene Punkte sind in [Abschnitt 17](#17-offene-fragen) gesammelt.
 > Bis zur Bestätigung wird kein Anwendungscode geschrieben.
 
 ZenitCast erzeugt aus vorhandenen Quellen (Blog, Changelog, Status, Angebote, manuelle Ideen) Social-Media-Posts,
@@ -84,20 +84,24 @@ ZenitCast/
 │       ├── security/                Auth, Token-Verschlüsselung (AES-GCM), OAuth-Flows
 │       └── web/                     REST-Controller, DTOs, OpenAPI
 │   └── src/main/resources/db/migration/   Flyway-SQL-Migrationen
-├── frontend/                        Angular
+├── frontend/                        Angular 22 + zenit-ui
 ├── config/                          Standard-Konfiguration (JSON) + JSON-Schemas
 │   ├── llm-adapters.json
 │   ├── brand.json
 │   ├── platforms.json
 │   ├── sources.json                 Seed für Quellen (danach in DB, per UI pflegbar)
 │   ├── prompts/                     Prompt-Templates je Aufgabe
+│   ├── examples/zenit-hosting/      Zenit-Konfiguration als Referenz (Open Source: Kern bleibt neutral)
 │   └── schemas/                     JSON-Schemas für alle Config-Dateien und LLM-Antworten
 ├── deploy/
-│   ├── docker/Dockerfile
-│   ├── k8s/                         Plain Manifeste (kustomize-fähig)
+│   ├── docker/                      Dockerfiles (Backend, Frontend)
+│   ├── compose/docker-compose.json  lokale Entwicklung: Postgres + Redis
+│   ├── k8s/base/                    generische Manifeste (kustomize), ohne interne Hostnamen/Secrets
 │   └── helm/zenitcast/              optional
 ├── tools/fake-cli/                  Fake-CLI für Tests
-└── docs/
+├── docs/
+├── .github/workflows/               öffentliche CI (PRs, auch aus Forks)
+└── .gitlab-ci.yml                   interne CI: Image-Build mit CLIs, Deployment
 ```
 
 Ein Gradle-/Maven-Projekt mit Paketen statt Multi-Modul-Build für den MVP; die Paketgrenzen sind so gewählt, dass
@@ -517,40 +521,90 @@ Kernbeziehungen: `source 1─n source_item 1─n idea 1─n post 1─n platform_
 
 ---
 
-## 12. Frontend (Angular)
+## 12. Frontend (Angular + zenit-ui)
 
-| Bereich | Inhalt |
-|---|---|
-| Dashboard | Freigabe-Queue-Zähler, nächste geplante Posts, Kampagnen-KPIs, LLM-Adapter-Status |
-| Quellen | Liste, Konfiguration, „jetzt abrufen“, letzte Items |
-| Ideen | Vorschläge akzeptieren/verwerfen, manuelle Idee anlegen, Kampagne zuordnen |
-| Freigabe-Queue | Entwürfe nach Status; Editor mit Plattform-Vorschau, Zeichenzähler, Warnungen (verbotene Formulierungen, Länge), Variantenvergleich, „neu generieren“, Freigeben/Ablehnen mit Kommentar |
-| Kalender | Monats-/Wochenansicht, Drag & Drop auf Zeitslots, Wiederholungen |
-| Kampagnen | Anlegen (Slug = `utm_campaign`), Auswertung pro Plattform |
-| Konten | Plattform-Konten verbinden (OAuth / Webhook-URL), Status, Ablaufdaten |
-| LLM | Adapter-Status, Pausen manuell aufheben, Aufruf-Log mit Prompt/Antwort, Fehlerquoten |
-| Einstellungen | Anzeige der aktiven JSON-Konfiguration inkl. Validierungsstatus, Zeitslots |
+### 12.1 Grundlage
 
-REST-API unter `/api/**`, dokumentiert per OpenAPI; das Frontend generiert seinen Client daraus.
+- Angular 22 (passend zu den Peer-Dependencies von zenit-ui), Standalone-Komponenten, Signals, `resource()`,
+  Signal Forms – nach den Konventionen aus `zenit-ui/docs/signals.md` und `docs/forms.md`.
+- Design-System: [`zenit-ui`](https://github.com/KianHelmrich12/zenit-ui), eingebunden wie dort beschrieben:
+
+  ```bash
+  npm install zenit-ui@npm:@zenit-hosting/zenit-ui
+  ng generate zenit-ui:ng-add --themes
+  ```
+
+- Verbindlich gelten die Regeln aus `zenit-ui/CLAUDE.md` (Hierarchie vor Effekt, Rot nur für Handlungen, Tokens statt
+  Hex/Pixel, kein `@angular/material`, keine Verläufe/Schatten außer `shadow-overlay`, Status immer auch als Wort,
+  Datum `18.09.2026, 15:55`, Werte in `mono` mit `tabular-nums`). Overlays, Fokusfallen, Drag & Drop aus `@angular/cdk`.
+- UI-Texte deutsch, du-Form, aktiv („Entwurf freigeben“, nicht „Weiter“). Emojis sind in der **Oberfläche** tabu,
+  in **Post-Inhalten** (z. B. Discord) dagegen erlaubt – das sind Daten, keine UI.
+- Arbeitsbereich-Layout wie der Kundenbereich: `body-sm`, AppHeader + Sidebar, PageHeader, Panels mit `space-5` Lücke.
+
+### 12.2 Seiten und zenit-ui-Bausteine
+
+| Seite | Inhalt | Bausteine |
+|---|---|---|
+| Übersicht | offene Freigaben, nächste geplante Posts, Kampagnen-Kennzahlen, Adapter-Status | `page-header`, `panel`, `metric`, `badge`, `table`/`rows`, `empty-state`, `skeleton` |
+| Quellen | Liste, Konfiguration, „Jetzt abrufen“, letzte Einträge | `table`, `dialog`, `field`/`input`/`select`, `toggle` (Auto-Freigabe, Standard aus), `toast` |
+| Ideen | Vorschläge annehmen/verwerfen, eigene Idee anlegen, Kampagne zuordnen | `table`, `combobox`, `menu`, `dialog` |
+| Freigabe | Entwürfe nach Status; Editor mit Plattform-Vorschau, Zeichenzähler, Warnungen, Variantenvergleich, „Neu erzeugen“, Freigeben/Ablehnen mit Kommentar | `tabs` (Plattformen), `segment` (Variante A/B), native `textarea` im `field`, `alert` (Warnungen), `badge` (Status), `dialog` (Ablehnen) |
+| Kalender | Monats-/Wochenansicht, Verschieben per Drag & Drop auf Zeitslots, Wiederholungen | **neu** (siehe 12.3), `cdk/drag-drop`, `dialog`, `select` |
+| Kampagnen | anlegen (Slug = `utm_campaign`), Auswertung pro Plattform | `table`, `metric`, Diagramm (siehe 12.3) |
+| Konten | Plattform-Konten verbinden (OAuth / Webhook-URL), Status, Ablauf | `panel`, `setting`, `badge`, `alert` |
+| LLM | Adapter-Status, Pause aufheben, Aufruf-Log mit Prompt/Antwort, Fehlerquoten | `table`, `console` (Prompt/Antwort/stderr in `mono`), `disclosure`, `pagination` |
+| Einstellungen | aktive JSON-Konfiguration inkl. Validierungsstatus, Zeitslots | `console`, `spec-list`, `alert` |
+
+### 12.3 Lücken in zenit-ui
+
+zenit-ui enthält (Stand 0.2.4) **keinen Kalender** und **kein allgemeines Diagramm** (nur `cost-chart`).
+Vorschlag: Beide zunächst in ZenitCast unter `frontend/src/app/shared/` bauen, strikt mit den zenit-ui-Tokens
+(`chart-1`…`chart-4`, Legende, Werte im Tooltip) und den Komponentenregeln. Wenn sie sich bewähren, als Beitrag
+nach zenit-ui verschieben (F11).
+
+### 12.4 API
+
+REST-API unter `/api/**`, dokumentiert per OpenAPI; das Frontend generiert seinen typisierten Client daraus.
+Frontend-Tests mit Vitest (wie zenit-ui), E2E mit Playwright + axe für den Freigabe-Flow.
 
 ---
 
 ## 13. Deployment & Betrieb
 
-### 13.1 Docker-Image
+### 13.1 Infrastruktur im Cluster
 
-- Multi-Stage: Gradle/Maven-Build → JRE-21-Runtime + Node.js (für `claude`) + `agy`-Binary.
-- `claude` und `agy` in fest gepinnten Versionen installiert (Build-Args), Updates bewusst per Image-Rebuild.
+- **PostgreSQL und Redis sind vorhanden** und werden nicht von ZenitCast mitgebracht. Verbindung ausschließlich per
+  Konfiguration/Secret (`ZENITCAST_DB_URL`, `ZENITCAST_DB_USER`, `ZENITCAST_DB_PASSWORD`, `ZENITCAST_REDIS_URL`).
+  ZenitCast nutzt eine eigene Datenbank/ein eigenes Schema und ein Redis-Key-Präfix (`zc:`, konfigurierbar), damit es
+  sich die vorhandenen Instanzen mit anderen Diensten teilen kann.
+- Für lokale Entwicklung und für Fremdnutzer des Open-Source-Projekts: `deploy/compose/docker-compose.json`
+  (Compose akzeptiert JSON) mit Postgres und Redis.
+
+### 13.2 Docker-Images
+
+- Multi-Stage-Build: Backend (JRE 21) und Frontend (statische Dateien hinter nginx) als zwei Images:
+  `zenitcast` (Rollen `app` und `llm-worker` per `ZENITCAST_ROLE`) und `zenitcast-frontend`.
 - Non-Root-User `zenitcast`; `HOME=/data/cli-home` (Volume) für die CLI-Login-Daten.
-- Startprofil per `ZENITCAST_ROLE=app|llm-worker`.
+- **CLIs und Lizenz:** `claude` (Claude Code) ist proprietäre Software von Anthropic, für `agy` ist die Weitergabe
+  ebenfalls nicht geklärt. Ein **öffentlich** verteiltes Image mit eingebauten CLIs wäre eine Weitergabe dieser
+  Software. Deshalb:
+  - Das Dockerfile installiert die CLIs nur, wenn das Build-Argument `INSTALL_LLM_CLIS=true` gesetzt ist
+    (Versionen gepinnt per `CLAUDE_CLI_VERSION`, `AGY_CLI_VERSION`).
+  - Die interne GitLab-Pipeline baut mit CLIs und pusht in die **private** GitLab-Container-Registry; daraus
+    deployt der Cluster.
+  - Öffentlich (z. B. `ghcr.io`) wird – falls überhaupt – nur ein Image **ohne** CLIs veröffentlicht; Fremdnutzer bauen
+    das Worker-Image selbst mit `INSTALL_LLM_CLIS=true`. (F12)
 
-### 13.2 Kubernetes
+### 13.3 Kubernetes
 
 - `Deployment app` (skalierbar), `Deployment llm-worker` (`replicas: 1`, `strategy: Recreate`),
-  `Deployment frontend` (nginx), `StatefulSet`/externer Dienst für PostgreSQL und Redis (oder vorhandene Instanzen).
+  `Deployment frontend` (nginx), Ingress.
 - `PVC cli-home` (RWO) nur am `llm-worker`; Unterordner für `claude` und `agy`.
-- ConfigMap `zenitcast-config` (JSON-Dateien), Secret `zenitcast-secrets` (DB, Encryption Key, OAuth-Clients).
+- ConfigMap `zenitcast-config` (JSON-Dateien), Secret `zenitcast-secrets` (DB, Redis, Encryption Key, OAuth-Clients).
 - NetworkPolicies: Worker darf nur Redis + ausgehendes HTTPS; app darf DB, Redis, ausgehendes HTTPS.
+- Im öffentlichen Repo liegen **generische** Manifeste (kustomize-Basis unter `deploy/k8s/base`, ohne Hostnamen,
+  Registry-Pfade oder Secrets). Die Zenit-spezifische Overlay (Ingress-Host, Registry, Namespace, Ressourcen) liegt
+  nicht im öffentlichen Repo, sondern in GitLab (F13).
 - Helm-Chart optional unter `deploy/helm/zenitcast`, Werte als `values.json` möglich (Helm akzeptiert JSON).
 
 **Einmaliger CLI-Login:**
@@ -560,7 +614,19 @@ kubectl exec -it deploy/zenitcast-llm-worker -- claude      # interaktiv einlogg
 kubectl exec -it deploy/zenitcast-llm-worker -- agy         # interaktiv einloggen, dann beenden
 ```
 
-### 13.3 Healthchecks
+### 13.4 CI/CD: GitHub (öffentlich) + GitLab CI (intern)
+
+Gleiches Muster wie bei zenit-ui:
+
+| Wo | Was | Warum |
+|---|---|---|
+| **GitHub Actions** (`.github/workflows/ci.yml`) | Build, Unit- und Integrationstests (Testcontainers), Lint, Frontend-Tests, Dockerfile-Build **ohne** CLIs; läuft für Pull Requests auch aus Forks | Externe Beitragende sehen Prüfergebnisse direkt am PR; keine Secrets nötig. |
+| **GitLab CI** (`.gitlab-ci.yml`, Repo per Pull-Mirror bzw. „CI/CD for external repository“ aus GitHub) | dieselben Prüfungen, dann Image-Build **mit** CLIs, Push in die private Registry, Deployment in den Cluster (kustomize/Helm mit interner Overlay) | Zugriff auf Cluster, Registry und Secrets bleibt intern; GitLab-Runner im Cluster werden weiter genutzt. |
+
+Deploy-Variablen (Kubeconfig/Agent, Registry, Secrets) liegen ausschließlich als geschützte GitLab-CI-Variablen vor.
+Deployment nur von `main` (bzw. Tags), nicht von Branches aus Forks.
+
+### 13.5 Healthchecks
 
 - `liveness`: nur Prozess/JVM – **nicht** von den CLIs abhängig (sonst Restart-Schleifen bei Limit).
 - `readiness` app: DB + Redis.
@@ -573,51 +639,79 @@ kubectl exec -it deploy/zenitcast-llm-worker -- agy         # interaktiv einlogg
 
 ---
 
-## 14. Tests
+## 14. Open Source
+
+- **Generischer Kern, Zenit als Konfiguration.** Im Code steht nichts Zenit-Spezifisches. Markenstimme, Produkte,
+  Links und Plattformkonten kommen aus der Konfiguration; das Repo enthält `config/examples/zenit-hosting/` als
+  Referenz und neutrale Standardwerte in `config/`.
+- **Keine internen Details im Repo:** keine Hostnamen, Cluster-/Registry-Pfade, Webhook-URLs, Tokens. Secret-Scanning
+  (GitHub Secret Scanning + `gitleaks` in beiden CI-Systemen).
+- **Projektdateien:** `LICENSE` (F14), `README.md`, `CONTRIBUTING.md`, `SECURITY.md` (Meldeweg für Sicherheitslücken),
+  `CODE_OF_CONDUCT.md`, Issue-/PR-Vorlagen, `CHANGELOG.md`.
+- **Abhängigkeiten:** nur Bibliotheken mit kompatiblen Lizenzen; zenit-ui (MIT) passt. Name und Logo „Zenit-Hosting“
+  sind laut zenit-ui-Lizenz nicht frei – im Frontend wird das Logo nicht mitgeliefert, sondern per Konfiguration
+  eingebunden.
+- **Sprache:** Code, Kommentare, README/CONTRIBUTING und API-Doku auf Englisch (damit externe Beitragende
+  mitarbeiten können), UI-Texte deutsch über eine Label-Registry (später übersetzbar). Dieses Architekturdokument
+  bleibt vorerst deutsch (F15).
+- **Commits:** Conventional Commits, kurz, englisch.
+
+---
+
+## 15. Tests
 
 | Bereich | Ansatz |
 |---|---|
-| LLM-Adapter | `tools/fake-cli` – kleines Skript, das über Env/Argumente ein Szenario abspielt: Erfolg (Text und JSON-Events), Timeout (schläft), Limit erreicht (Meldung auf stderr/stdout, Exit≠0, mit/ohne Reset-Zeit), kaputtes JSON (danach korrekt beim Korrektur-Request), stderr-Rauschen bei gültigem stdout, riesige Ausgabe, Exit≠0. Der echte `CliLlmAdapter` startet diesen Prozess. |
+| LLM-Adapter | `tools/fake-cli` – kleines Skript, das über Env/Argumente ein Szenario abspielt: Erfolg (Text und JSON-Events), Timeout (schläft), Limit erreicht (Meldung auf stderr/stdout, Exit≠0, mit/ohne Reset-Zeit), kaputtes JSON (danach korrekt beim Korrektur-Request), stderr-Rauschen bei gültigem stdout, riesige Ausgabe, Exit≠0. Der echte `CliLlmAdapter` startet diesen Prozess. Läuft ohne echte CLIs, also auch in GitHub Actions. |
 | Router/Queue | Fallback-Reihenfolge, Pausen + Ablauf, Round-Robin-Verteilung, Fan-out, Retry/Backoff – mit Testcontainers-Redis und Fake-Adaptern. |
 | Connectoren | WireMock für Discord-Webhook und Mastodon-API (Erfolg, 4xx, 429 + Retry-After, 5xx, Idempotenz). |
 | Scheduler | Fester `Clock`, Fälligkeit, Wiederholungen/RRULE inkl. Sommerzeitwechsel, Doppel-Ausführungsschutz, Recovery nach Absturz in `PUBLISHING`. |
 | Freigabe | Statusmaschine: keine Veröffentlichung ohne gültige Freigabe; Bearbeitung nach Freigabe setzt zurück. |
 | Persistenz | Testcontainers-PostgreSQL mit echten Flyway-Migrationen. |
-| Frontend | Unit-Tests der Komponenten/Services; E2E (Playwright) für den Freigabe-Flow. |
+| Frontend | Vitest für Komponenten/Services; Playwright + axe für den Freigabe-Flow. |
 
 ---
 
-## 15. Umsetzungsplan
+## 16. Umsetzungsplan
 
-**Phase 0 – Gerüst:** Repo-Struktur, Build, Docker-Compose für lokale Entwicklung (Postgres, Redis), Config-Loader +
-Schemas, Flyway-Basis, CI (Build + Tests).
+**Phase 0 – Gerüst:** Repo-Struktur, Lizenz und Projektdateien, Build, Docker-Compose für lokale Entwicklung
+(Postgres, Redis), Config-Loader + Schemas, Flyway-Basis, GitHub-Actions-CI, `.gitlab-ci.yml` (Prüfungen + Image-Build),
+Angular-Projekt mit zenit-ui (`ng-add`), App-Shell mit Sidebar.
 
 **Phase 1 – MVP:**
 1. LLM-Adapter-System: `CliLlmAdapter`, Parser, Limit-Erkennung, Router (primary-fallback, round-robin, fan-out),
    Redis-Queue, Worker, Logging, Fake-CLI-Tests.
 2. Brand + Prompt-Builder + Schema-Validierung + Korrektur-Request.
 3. Quelle RSS + manuelle Ideen; Ideen- und Entwurfs-Generierung inkl. UTM-Builder.
-4. Freigabe-Workflow + Angular-UI (Queue, Editor, Ideen, Quellen, LLM-Status).
+4. Freigabe-Workflow + UI (Freigabe, Editor, Ideen, Quellen, LLM-Status).
 5. Scheduler, Zeitslots, Wiederholungen, Kalender-UI.
 6. Connectoren Discord-Webhook und Mastodon (inkl. Metriken), Token-Verschlüsselung.
-7. Dockerfile, K8s-Manifeste, Healthchecks.
+7. Dockerfiles, generische K8s-Manifeste, Healthchecks, GitLab-Deploy-Job.
 
 **Phase 2:** Connectoren Bluesky, Meta, LinkedIn, X, Reddit; Analytics-Provider; Kampagnen-Dashboard;
 weitere Quellen (Changelog, Status, Angebote); Helm-Chart.
 
 ---
 
-## 16. Offene Fragen
+## 17. Offene Fragen
+
+Geklärt: UI = zenit-ui; PostgreSQL und Redis sind im Cluster vorhanden; Kubernetes; CI in GitLab, Code öffentlich auf
+GitHub.
 
 | # | Frage | Mein Vorschlag |
 |---|---|---|
 | F1 | Einverstanden mit der Trennung `app` / `llm-worker` (gleiches Image, zwei Pods, Kommunikation über Redis)? | Ja – deutlich bessere Isolation der Agent-CLIs von Secrets. |
-| F2 | Wie sollen sich Nutzer an der UI anmelden? Gibt es einen bestehenden Identity-Provider (Keycloak, Authentik, Google Workspace …)? | OIDC gegen vorhandenen IdP; Fallback lokale Benutzer mit Passwort (BCrypt). |
+| F2 | Wie sollen sich Nutzer an der UI anmelden? Gibt es einen bestehenden Identity-Provider (Keycloak, Authentik, GitLab, Google Workspace …)? | OIDC gegen vorhandenen IdP (GitLab kann OIDC-Provider sein); für Fremdnutzer zusätzlich lokale Benutzer (BCrypt). |
 | F3 | Welches Analytics-System nutzt ihr (Matomo, Plausible, Umami, Eigenbau)? Gibt es eine API dafür? | Anbindung als `AnalyticsProvider`-Plugin in Phase 2. |
 | F4 | Gradle oder Maven? | Gradle (Kotlin DSL) – oder Maven, falls bei euch Standard. |
-| F5 | Sollen Posts im MVP Bilder/Medien enthalten können (Upload oder aus der Quelle, z. B. Blog-Titelbild)? Für Instagram später zwingend. | MVP: nur Text + Link (Discord/Mastodon zeigen Link-Vorschauen); Medien in Phase 2 mit Objektspeicher (S3-kompatibel). |
-| F6 | Formate der weiteren Quellen: Changelog (Feed? Git? Seite?), Statusseite (welches Produkt/API?), Spiele/Angebote (API? Feed?). | Erst nach MVP klären. |
-| F7 | Kannst du eine Beispielausgabe von `agy -p "…"` (Klartext- und Event-Modus, inkl. eines Limit-/Auth-Fehlers) liefern? Dann kann ich Parser- und Limit-Muster präzise vorbelegen statt sie nur konfigurierbar zu machen. | Bis dahin `auto-text-or-events` mit konfigurierbaren Eventtypen. |
-| F8 | Gibt es PostgreSQL/Redis bereits im Cluster, oder sollen die Manifeste sie mitbringen? Welche Container-Registry / welches CI? | Externe Instanzen per Konfiguration; optionale Manifeste für Dev. |
-| F9 | Mehrere Konten pro Plattform (z. B. mehrere Discord-Server, mehrere Mastodon-Accounts)? | Ja, Datenmodell unterstützt es bereits. |
+| F5 | Sollen Posts im MVP Bilder/Medien enthalten können? Für Instagram später zwingend. | MVP: nur Text + Link; Medien in Phase 2 mit S3-kompatiblem Objektspeicher. |
+| F6 | Formate der weiteren Quellen: Changelog, Statusseite, Spiele/Angebote. | Erst nach MVP klären. |
+| F7 | Beispielausgabe von `agy -p "…"` (Klartext- und Event-Modus, inkl. Limit-/Auth-Fehler)? | Bis dahin `auto-text-or-events` mit konfigurierbaren Eventtypen. |
+| F9 | Mehrere Konten pro Plattform? | Ja, Datenmodell unterstützt es bereits. |
 | F10 | Zeitzone und Sprache fest `Europe/Berlin` / Deutsch? | Ja, beides als Config-Default. |
+| F11 | Kalender und Diagramm erst in ZenitCast bauen und später nach zenit-ui verschieben – oder direkt in zenit-ui ergänzen? | Erst in ZenitCast, später upstream. |
+| F12 | Öffentliches Image: gar keins, oder eines **ohne** CLIs auf `ghcr.io`? Das Image **mit** CLIs bleibt in jedem Fall in der privaten GitLab-Registry. | Öffentliches Image ohne CLIs auf `ghcr.io`. |
+| F13 | Wo liegt die Zenit-spezifische Deploy-Konfiguration (Overlay/Values)? Im GitLab-Projekt, das GitHub spiegelt, oder in einem separaten privaten Deploy-Repo? | Separates privates GitLab-Repo `zenitcast-deploy`; die Pipeline im Spiegel-Projekt baut, das Deploy-Repo deployt. |
+| F14 | Welche Lizenz? | MIT (wie zenit-ui). Alternative: Apache-2.0 (mit Patentklausel) oder AGPL-3.0, falls Fremdnutzer gehostete Änderungen offenlegen sollen. |
+| F15 | Doku-Sprache fürs öffentliche Repo? | README/CONTRIBUTING/Code englisch, UI deutsch; dieses Dokument bei Gelegenheit übersetzen. |
+| F16 | Der GitHub-Repo-Name ist `Zenit-Hosting-de/ZenitCast`: Es gibt noch keinen `main`-Branch, mein Arbeitsbranch ist derzeit Default. Darf ich `main` anlegen und als Default setzen? | Ja, damit PRs möglich sind. |
