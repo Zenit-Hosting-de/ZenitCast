@@ -1,0 +1,368 @@
+package source
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/defaults"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+)
+
+// TypeContext is the source type of a context feed: a JSON document in the
+// format ZenitCast defines (defaults/schemas/context-feed.v1.schema.json)
+// that another system exposes over HTTP(S). Its items become posting
+// triggers like feed entries; its context entries are background knowledge
+// for the prompts. An optional access key is sent as
+// "Authorization: Bearer <key>", only over HTTPS.
+const TypeContext = "context"
+
+// ContextFeedSchemaPath is the path of the published feed schema in
+// defaults.FS.
+const ContextFeedSchemaPath = "schemas/context-feed.v1.schema.json"
+
+// Limits of the context feed plugin.
+const (
+	DefaultContextTimeout = 30 * time.Second
+	// maxContextTimeoutSeconds is the upper bound of timeoutSeconds; the
+	// shared HTTP client stops every request after DefaultHTTPTimeout.
+	maxContextTimeoutSeconds = 30
+)
+
+const contextSchema = `{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kontext-Feed (JSON)",
+  "description": "JSON-Endpunkt eines anderen Systems im Format „ZenitCast Kontext-Feed v1“ (siehe docs/CONTEXT_FEED.md). items werden zu Ideen, context ist Hintergrundwissen für die Prompts. Ein optionaler Zugangsschlüssel wird als Bearer-Token und nur über HTTPS gesendet.",
+  "type": "object",
+  "required": ["url"],
+  "additionalProperties": false,
+  "properties": {
+    "url": {
+      "type": "string",
+      "title": "URL des Kontext-Feeds",
+      "pattern": "^https?://\\S+$",
+      "maxLength": 2048
+    },
+    "initialItems": {
+      "type": "integer",
+      "title": "Einträge beim ersten Abruf",
+      "description": "Wie viele der neuesten Einträge beim ersten Abruf zu Ideen werden. Ältere Einträge gelten als bekannt.",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 3
+    },
+    "maxItems": {
+      "type": "integer",
+      "title": "Höchstens neue Einträge pro Abruf",
+      "minimum": 1,
+      "maximum": 200,
+      "default": 20
+    },
+    "timeoutSeconds": {
+      "type": "integer",
+      "title": "Zeitlimit des Abrufs (Sekunden)",
+      "minimum": 1,
+      "maximum": 30,
+      "default": 30
+    }
+  }
+}`
+
+// ContextFeedConfig is the config of a context source.
+type ContextFeedConfig struct {
+	URL            string `json:"url"`
+	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
+	limits
+}
+
+// contextFeedDoc is the decoded feed document (version 1). Unknown fields
+// are ignored.
+type contextFeedDoc struct {
+	Version int `json:"version"`
+	Items   []struct {
+		ID          string   `json:"id"`
+		Title       string   `json:"title"`
+		Text        string   `json:"text"`
+		URL         string   `json:"url"`
+		PublishedAt string   `json:"publishedAt"`
+		Tags        []string `json:"tags"`
+	} `json:"items"`
+	Context []struct {
+		ID         string `json:"id"`
+		Title      string `json:"title"`
+		Text       string `json:"text"`
+		URL        string `json:"url"`
+		ValidUntil string `json:"validUntil"`
+	} `json:"context"`
+}
+
+// ContextFeed reads context feeds.
+type ContextFeed struct {
+	opts       HTTPOptions
+	schema     *jsonschema.Schema
+	feedSchema *jsonschema.Schema
+}
+
+// NewContextFeed returns the context feed plugin.
+func NewContextFeed(opts HTTPOptions) *ContextFeed {
+	return &ContextFeed{opts: opts.withDefaults(), schema: compileSchema(TypeContext, []byte(contextSchema)),
+		feedSchema: mustCompileFeedSchema()}
+}
+
+// ContextFeedSchemaJSON returns the published feed schema document.
+func ContextFeedSchemaJSON() json.RawMessage {
+	b, err := fs.ReadFile(defaults.FS, ContextFeedSchemaPath)
+	if err != nil {
+		panic(fmt.Sprintf("source: %s: %v", ContextFeedSchemaPath, err))
+	}
+	return b
+}
+
+// mustCompileFeedSchema compiles the feed schema with format assertions
+// (date-time, uri), so a document is checked completely by the schema.
+func mustCompileFeedSchema() *jsonschema.Schema {
+	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(ContextFeedSchemaJSON()))
+	if err != nil {
+		panic(fmt.Sprintf("source: %s: %v", ContextFeedSchemaPath, err))
+	}
+	c := jsonschema.NewCompiler()
+	c.UseLoader(noSchemaLoader{})
+	c.AssertFormat()
+	const loc = "mem:///context-feed.v1.schema.json"
+	if err := c.AddResource(loc, v); err != nil {
+		panic(fmt.Sprintf("source: %s: %v", ContextFeedSchemaPath, err))
+	}
+	s, err := c.Compile(loc)
+	if err != nil {
+		panic(fmt.Sprintf("source: %s: %v", ContextFeedSchemaPath, err))
+	}
+	return s
+}
+
+type noSchemaLoader struct{}
+
+func (noSchemaLoader) Load(u string) (any, error) {
+	return nil, fmt.Errorf("loading %s is not allowed", u)
+}
+
+// Type implements SourcePlugin.
+func (*ContextFeed) Type() string { return TypeContext }
+
+// ConfigSchema implements SourcePlugin.
+func (c *ContextFeed) ConfigSchema() *jsonschema.Schema { return c.schema }
+
+// ConfigSchemaJSON implements SchemaDocument.
+func (*ContextFeed) ConfigSchemaJSON() json.RawMessage { return json.RawMessage(contextSchema) }
+
+// errKeyNeedsHTTPS is the German, UI-safe reason why a key is refused.
+const errKeyNeedsHTTPS = "Ein Zugangsschlüssel wird nur über HTTPS gesendet. Bitte verwende eine https://-URL oder entferne den Schlüssel."
+
+// ValidateAccessKey implements AccessKeyPlugin: a key is only sent over
+// HTTPS.
+func (c *ContextFeed) ValidateAccessKey(cfgRaw json.RawMessage) error {
+	var cfg ContextFeedConfig
+	if err := decodeConfig(c, cfgRaw, &cfg); err != nil {
+		return err
+	}
+	if !isHTTPS(cfg.URL) {
+		return fmt.Errorf("%w: %s", ErrInvalidConfig, errKeyNeedsHTTPS)
+	}
+	return nil
+}
+
+func isHTTPS(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && strings.EqualFold(u.Scheme, "https") && u.Host != ""
+}
+
+// Fetch implements SourcePlugin without access key and background
+// knowledge; the poller uses FetchRequest.
+func (c *ContextFeed) Fetch(ctx context.Context, cfg json.RawMessage, cursor Cursor) ([]ItemDraft, Cursor, error) {
+	res, err := c.FetchRequest(ctx, FetchRequest{Config: cfg, Cursor: cursor})
+	if err != nil {
+		return nil, nil, err
+	}
+	return res.Items, res.Cursor, nil
+}
+
+// FetchRequest implements RequestFetcher. It returns the new items oldest
+// first and the complete background knowledge of the document (expired
+// entries included; they are filtered where the knowledge is used).
+func (c *ContextFeed) FetchRequest(ctx context.Context, req FetchRequest) (FetchResult, error) {
+	var cfg ContextFeedConfig
+	if err := decodeConfig(c, req.Config, &cfg); err != nil {
+		return FetchResult{}, err
+	}
+	key := strings.TrimSpace(req.AccessKey)
+	if key != "" && !isHTTPS(cfg.URL) {
+		return FetchResult{}, &FetchError{Message: errKeyNeedsHTTPS}
+	}
+	timeout := DefaultContextTimeout
+	if cfg.TimeoutSeconds > 0 && cfg.TimeoutSeconds <= maxContextTimeoutSeconds {
+		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	opts := c.opts
+	hreq := httpRequest{URL: cfg.URL, Accept: "application/json", Label: "Der Kontext-Feed"}
+	if key != "" {
+		hreq.Header = map[string]string{"Authorization": "Bearer " + key}
+		// Never follow a redirect that would send the key elsewhere or
+		// without TLS.
+		client := *opts.HTTPClient
+		client.CheckRedirect = keepKeyOnRedirect(opts.HTTPClient.CheckRedirect)
+		opts.HTTPClient = &client
+	}
+	resp, err := opts.get(ctx, hreq)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return FetchResult{}, &FetchError{Message: "Der Kontext-Feed hat nicht rechtzeitig geantwortet."}
+		}
+		return FetchResult{}, redactKey(err, key)
+	}
+	doc, err := c.parse(resp.Body)
+	if err != nil {
+		return FetchResult{}, err
+	}
+
+	all := make([]ItemDraft, 0, len(doc.Items))
+	dup := map[string]bool{}
+	for _, it := range doc.Items {
+		id := strings.TrimSpace(it.ID)
+		title := Truncate(strings.TrimSpace(it.Title), maxTitleRunes)
+		if id == "" || title == "" || dup[id] {
+			continue
+		}
+		dup[id] = true
+		text := strings.TrimSpace(it.Text)
+		var published *time.Time
+		if t, err := time.Parse(time.RFC3339, it.PublishedAt); err == nil {
+			t = t.UTC()
+			published = &t
+		}
+		raw := map[string]any{}
+		if len(it.Tags) > 0 {
+			raw["tags"] = it.Tags
+		}
+		all = append(all, ItemDraft{
+			ExternalID:  id,
+			Title:       title,
+			URL:         strings.TrimSpace(it.URL),
+			Summary:     Truncate(text, maxSummaryRunes),
+			Content:     Truncate(text, maxContentRunes),
+			PublishedAt: published,
+			Raw:         rawJSON(raw),
+		})
+	}
+	sortNewestFirst(all)
+	items, cursor, err := selectNew(all, parseSeenCursor(req.Cursor), cfg.limits, nil, nil)
+	if err != nil {
+		return FetchResult{}, err
+	}
+
+	entries := make([]domain.ContextEntry, 0, len(doc.Context))
+	seen := map[string]bool{}
+	for _, e := range doc.Context {
+		id := strings.TrimSpace(e.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		entry := domain.ContextEntry{ID: id, Title: strings.TrimSpace(e.Title), Text: strings.TrimSpace(e.Text),
+			URL: strings.TrimSpace(e.URL)}
+		if t, err := time.Parse(time.RFC3339, e.ValidUntil); err == nil {
+			t = t.UTC()
+			entry.ValidUntil = &t
+		}
+		entries = append(entries, entry)
+	}
+	return FetchResult{Items: items, Cursor: cursor, Context: entries}, nil
+}
+
+// parse validates body against the feed schema and decodes it.
+func (c *ContextFeed) parse(body []byte) (*contextFeedDoc, error) {
+	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
+	if err != nil {
+		return nil, &FetchError{Message: "Der Kontext-Feed ist kein gültiges JSON.", Err: err}
+	}
+	if err := c.feedSchema.Validate(v); err != nil {
+		return nil, &FetchError{Message: "Der Kontext-Feed entspricht nicht dem Format v1 (" + schemaViolation(err) + ").", Err: err}
+	}
+	var doc contextFeedDoc
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, &FetchError{Message: "Der Kontext-Feed ist kein gültiges JSON im erwarteten Format.", Err: err}
+	}
+	return &doc, nil
+}
+
+// schemaViolation describes the first schema violation in German: the
+// position in the document and the violated rule.
+func schemaViolation(err error) string {
+	var ve *jsonschema.ValidationError
+	if !errors.As(err, &ve) {
+		return "unbekannter Fehler"
+	}
+	for len(ve.Causes) > 0 {
+		ve = ve.Causes[0]
+	}
+	loc := "/" + strings.Join(ve.InstanceLocation, "/")
+	rule := "?"
+	if kp := ve.ErrorKind.KeywordPath(); len(kp) > 0 {
+		rule = kp[len(kp)-1]
+	}
+	if req, ok := ve.ErrorKind.(*kind.Required); ok {
+		return fmt.Sprintf("Stelle %s, Pflichtfeld fehlt: %s", loc, strings.Join(req.Missing, ", "))
+	}
+	return fmt.Sprintf("Stelle %s, Regel „%s“", loc, rule)
+}
+
+// keepKeyOnRedirect allows redirects only to HTTPS on the same host, so the
+// access key never leaves the configured origin or TLS.
+func keepKeyOnRedirect(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) > 0 {
+			first := via[0].URL
+			if !strings.EqualFold(req.URL.Scheme, "https") || !strings.EqualFold(req.URL.Host, first.Host) {
+				return errors.New("redirect to another origin refused because an access key is set")
+			}
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+}
+
+// redactKey removes the access key from an error, should any layer ever
+// include it.
+func redactKey(err error, key string) error {
+	if err == nil || key == "" {
+		return err
+	}
+	var fe *FetchError
+	if errors.As(err, &fe) {
+		out := &FetchError{Message: strings.ReplaceAll(fe.Message, key, "***"), Status: fe.Status}
+		if fe.Err != nil {
+			out.Err = errors.New(strings.ReplaceAll(fe.Err.Error(), key, "***"))
+		}
+		return out
+	}
+	if strings.Contains(err.Error(), key) {
+		return errors.New(strings.ReplaceAll(err.Error(), key, "***"))
+	}
+	return err
+}

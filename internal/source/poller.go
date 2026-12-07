@@ -23,6 +23,12 @@ type IdeaGenerator interface {
 	GenerateIdeas(ctx context.Context, item domain.SourceItem) (*domain.LLMJob, error)
 }
 
+// AccessKeys returns the decrypted access key of a source ("" when none
+// is set). The web Vault implements it.
+type AccessKeys interface {
+	SourceAccessKey(ctx context.Context, sourceID uuid.UUID) (string, error)
+}
+
 // Defaults of the poller.
 const (
 	DefaultTick        = 30 * time.Second
@@ -43,8 +49,11 @@ type PollerOptions struct {
 	Registry *Registry
 	// Ideas (optional) is called for each new item of a source with
 	// autoGenerateIdeas.
-	Ideas  IdeaGenerator
-	Logger *slog.Logger
+	Ideas IdeaGenerator
+	// AccessKeys (optional) supplies the access keys of sources whose
+	// plugin accepts one (AccessKeyPlugin).
+	AccessKeys AccessKeys
+	Logger     *slog.Logger
 	// Tick is the interval in which due sources are looked up (default 30s).
 	Tick time.Duration
 	// LockTTL bounds the poll lock (default 5m).
@@ -170,8 +179,16 @@ func (p *Poller) poll(ctx context.Context, src domain.Source) (int, error) {
 
 	pctx, cancel := context.WithTimeout(ctx, p.opts.PollTimeout)
 	defer cancel()
-	newItems, cursor, fetchErr := p.fetch(pctx, src)
+	res, fetchErr := p.fetch(pctx, src)
+	newItems, cursor := res.Items, res.Cursor
 	now := p.opts.Now()
+
+	if fetchErr == nil && res.Context != nil {
+		if err := p.st.ReplaceSourceContext(ctx, src.ID, res.Context, now); err != nil {
+			fetchErr = err
+			newItems, cursor = nil, nil
+		}
+	}
 
 	n := 0
 	var created []domain.SourceItem
@@ -220,17 +237,34 @@ func (p *Poller) enqueueIdeas(ctx context.Context, src domain.Source, created []
 	}
 }
 
-func (p *Poller) fetch(ctx context.Context, src domain.Source) (items []ItemDraft, cursor []byte, err error) {
+// errAccessKey is the UI-safe error when the access key cannot be read.
+var errAccessKey = &FetchError{Message: "Der Zugangsschlüssel der Quelle konnte nicht gelesen werden."}
+
+func (p *Poller) fetch(ctx context.Context, src domain.Source) (res FetchResult, err error) {
 	plugin, ok := p.opts.Registry.Get(src.Type)
 	if !ok {
-		return nil, nil, fmt.Errorf("%w %q", ErrUnknownType, src.Type)
+		return FetchResult{}, fmt.Errorf("%w %q", ErrUnknownType, src.Type)
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("source: plugin %s panicked: %v", src.Type, r)
+			res, err = FetchResult{}, fmt.Errorf("source: plugin %s panicked: %v", src.Type, r)
 		}
 	}()
-	return plugin.Fetch(ctx, src.Config, src.Cursor)
+	rf, ok := plugin.(RequestFetcher)
+	if !ok {
+		items, cursor, err := plugin.Fetch(ctx, src.Config, src.Cursor)
+		return FetchResult{Items: items, Cursor: cursor}, err
+	}
+	req := FetchRequest{Config: src.Config, Cursor: src.Cursor}
+	if _, ok := plugin.(AccessKeyPlugin); ok && p.opts.AccessKeys != nil {
+		key, err := p.opts.AccessKeys.SourceAccessKey(ctx, src.ID)
+		if err != nil {
+			p.log.Warn("read source access key", "source", src.ID, "err", err)
+			return FetchResult{}, errAccessKey
+		}
+		req.AccessKey = key
+	}
+	return rf.FetchRequest(ctx, req)
 }
 
 // store deduplicates by content fingerprint (across sources) and by

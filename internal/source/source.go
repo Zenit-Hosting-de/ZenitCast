@@ -1,6 +1,6 @@
 // Package source fetches new items from content sources (RSS/Atom feeds,
-// manual input, changelogs and GitHub releases, status pages and offers
-// lists) and stores them as
+// manual input, changelogs and GitHub releases, status pages, offers lists
+// and context feeds) and stores them as
 // source_item rows. A Poller polls every enabled source in its configured
 // interval, deduplicates items and asks the pipeline to generate ideas for
 // new items when the source has autoGenerateIdeas set.
@@ -23,6 +23,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 )
 
@@ -52,6 +53,39 @@ type SourcePlugin interface {
 	// Fetch returns the items that are new since cursor and the cursor to
 	// store for the next poll. On error the caller keeps the old cursor.
 	Fetch(ctx context.Context, cfg json.RawMessage, cursor Cursor) ([]ItemDraft, Cursor, error)
+}
+
+// FetchRequest is the input of a RequestFetcher.
+type FetchRequest struct {
+	Config json.RawMessage
+	Cursor Cursor
+	// AccessKey is the optional, decrypted access key of the source. It must
+	// never be logged or included in an error.
+	AccessKey string
+}
+
+// FetchResult is the output of a RequestFetcher.
+type FetchResult struct {
+	Items  []ItemDraft
+	Cursor Cursor
+	// Context, when not nil, replaces the stored background knowledge of
+	// the source (an empty, non-nil slice clears it).
+	Context []domain.ContextEntry
+}
+
+// RequestFetcher is implemented by plugins that need more than Fetch
+// offers: an access key or background knowledge. The poller prefers it
+// over Fetch.
+type RequestFetcher interface {
+	FetchRequest(ctx context.Context, req FetchRequest) (FetchResult, error)
+}
+
+// AccessKeyPlugin is implemented by plugins that accept an optional access
+// key. ValidateAccessKey checks a (schema-valid) config for use with a key,
+// e.g. that the key is only sent over HTTPS; the error text is German and
+// UI-safe.
+type AccessKeyPlugin interface {
+	ValidateAccessKey(cfg json.RawMessage) error
 }
 
 // SchemaDocument is implemented by plugins that can return their config
@@ -100,7 +134,7 @@ type RegistryOptions struct {
 }
 
 // DefaultRegistry returns a registry with the built-in plugins (rss,
-// manual, changelog, status, offers) and default options.
+// manual, changelog, status, offers, context) and default options.
 func DefaultRegistry() *Registry { return NewDefaultRegistry(RegistryOptions{}) }
 
 // NewDefaultRegistry returns a registry with the built-in plugins.
@@ -112,6 +146,7 @@ func NewDefaultRegistry(o RegistryOptions) *Registry {
 		NewChangelog(ChangelogOptions{HTTPOptions: h, GitHubToken: o.GitHubToken, GitHubAPIBase: o.GitHubAPIBase}),
 		NewStatus(h),
 		NewOffers(h),
+		NewContextFeed(h),
 	)
 }
 
@@ -171,6 +206,36 @@ func (r *Registry) ValidateConfig(typ string, cfg json.RawMessage) error {
 		return fmt.Errorf("%w %q", ErrUnknownType, typ)
 	}
 	return validateConfig(p, cfg)
+}
+
+// SupportsAccessKey reports whether sources of typ accept an access key.
+func (r *Registry) SupportsAccessKey(typ string) bool {
+	p, ok := r.Get(typ)
+	if !ok {
+		return false
+	}
+	_, ok = p.(AccessKeyPlugin)
+	return ok
+}
+
+// ValidateAccessKey checks that cfg of typ may be used with an access key.
+// Errors wrap ErrUnknownType or ErrInvalidConfig.
+func (r *Registry) ValidateAccessKey(typ string, cfg json.RawMessage) error {
+	p, ok := r.Get(typ)
+	if !ok {
+		return fmt.Errorf("%w %q", ErrUnknownType, typ)
+	}
+	kp, ok := p.(AccessKeyPlugin)
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrInvalidConfig, "Dieser Quellentyp unterstützt keinen Zugangsschlüssel.")
+	}
+	if err := kp.ValidateAccessKey(cfg); err != nil {
+		if errors.Is(err, ErrInvalidConfig) {
+			return err
+		}
+		return fmt.Errorf("%w: %s", ErrInvalidConfig, err.Error())
+	}
+	return nil
 }
 
 func validateConfig(p SourcePlugin, cfg json.RawMessage) error {

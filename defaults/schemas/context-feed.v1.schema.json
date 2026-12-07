@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zenitcast.invalid/schemas/context-feed.v1.schema.json",
+  "title": "ZenitCast Kontext-Feed, Version 1",
+  "description": "Dokument, das ein anderes System per HTTP(S) bereitstellt und ZenitCast regelmäßig abruft. items sind Anlässe für Beiträge (werden zu Ideen und Entwürfen, Freigabe bleibt Pflicht). context ist Hintergrundwissen für die Prompts (kein eigener Beitrag). Unbekannte Felder sind erlaubt und werden ignoriert.",
+  "type": "object",
+  "required": ["version"],
+  "properties": {
+    "version": {
+      "const": 1,
+      "description": "Version des Formats. Diese Schema-Datei beschreibt Version 1."
+    },
+    "items": {
+      "type": "array",
+      "description": "Anlässe für Beiträge. Jede id wird pro Quelle nur einmal übernommen.",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "required": ["id", "title"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stabile, eindeutige ID des Eintrags.",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "text": { "type": "string", "maxLength": 10000 },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https?://\\S+$",
+            "maxLength": 2048
+          },
+          "publishedAt": { "type": "string", "format": "date-time" },
+          "tags": {
+            "type": "array",
+            "maxItems": 20,
+            "items": { "type": "string", "maxLength": 50 }
+          }
+        }
+      }
+    },
+    "context": {
+      "type": "array",
+      "description": "Hintergrundwissen für die Prompts. Jeder erfolgreiche Abruf ersetzt den gespeicherten Stand der Quelle vollständig.",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "text"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https?://\\S+$",
+            "maxLength": 2048
+          },
+          "validUntil": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Nach diesem Zeitpunkt wird der Eintrag nicht mehr verwendet."
+          }
+        }
+      }
+    }
+  }
+}
