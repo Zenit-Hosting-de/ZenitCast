@@ -414,7 +414,15 @@ func TestWorkerRunsJobsWithFallbackFanOutAndDeferral(t *testing.T) {
 	if d.Until.Unix() != reset {
 		t.Fatalf("deferred until %v", d.Until)
 	}
-	if st, _ := e.q.Stats(ctx); st.Delayed != 1 || st.Waiting != 0 {
+	// The fan-out job is acked just after its result is published, so wait for it.
+	var st jobs.QueueStats
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		st, _ = e.q.Stats(ctx)
+		if (st.Delayed == 1 && st.Waiting == 0) || time.Now().After(deadline) {
+			break
+		}
+	}
+	if st.Delayed != 1 || st.Waiting != 0 {
 		t.Fatalf("stats = %+v", st)
 	}
 
