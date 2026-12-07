@@ -435,6 +435,10 @@ Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten
 - **Ziel pro Konto:** `page` (Standard) oder `instagram`.
 - **Instagram braucht ein Bild.** Reine Textposts gibt es dort nicht. Trag in den Kontoeinstellungen eine öffentliche
   HTTPS-Bild-URL (JPEG) ein, z. B. ein Markenbild. Bilder pro Entwurf sind **(geplant)**.
+- **Instagram: höchstens 50 Posts in 24 Stunden.** Meta erlaubt pro Instagram-Konto höchstens 50 über die API
+  veröffentlichte Posts in einem rollierenden 24-Stunden-Fenster. ZenitCast prüft diese Grenze beim Planen noch nicht.
+  Plane für ein Instagram-Konto deutlich weniger Posts pro Tag. Einen Post über der Grenze veröffentlicht Meta nicht;
+  der Termin schlägt mit der Meldung von Meta fehl.
 - **Metriken:** Reaktionen, Kommentare, Shares und Insights (wenn erlaubt).
 - Doku: [Pages API: Posts](https://developers.facebook.com/docs/pages-api/posts),
   [Instagram Content Publishing](https://developers.facebook.com/docs/instagram-platform/content-publishing),
