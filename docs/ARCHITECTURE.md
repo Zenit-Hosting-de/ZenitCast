@@ -471,6 +471,10 @@ Status eines Plattform-Entwurfs:
   Transaktion. Schlägt sie fehl, wird der ganze Block zurückgerollt, mit den IDs der betroffenen Wiederholungen als
   Fehler geloggt (`materialising recurrences failed, chunk rolled back`) und beim nächsten Wartungslauf (5 min)
   erneut versucht. Es geht kein Termin verloren und keiner entsteht doppelt; die anderen Blöcke laufen weiter.
+- **Zeitumstellung:** Vorkommen werden in der Zeitzone der Wiederholung nach Uhrzeit berechnet (auch `FREQ=HOURLY`)
+  und als eindeutige Zeitpunkte gezählt. Die doppelte Herbststunde bekommt pro Uhrzeit nur einen Termin (kein doppelter
+  Post, eine echte Stunde bleibt frei); eine nicht existierende Frühjahrsuhrzeit fällt weg. `COUNT` zählt eindeutige
+  Zeitpunkte. Tests: `internal/schedule/dst_rrule_test.go` (Europe/Berlin).
 - **Ausführung:** PostgreSQL ist maßgeblich, Redis-ZSET `zc:schedule` ist ein schneller Index, der beim Start und
   regelmäßig aus der DB neu aufgebaut wird. Ein Takt (15 s) holt fällige Einträge, sichert sie per Statuswechsel
   `SCHEDULED → PUBLISHING` (bedingtes Update, damit mehrere `app`-Instanzen nicht doppelt posten) und übergibt sie dem
