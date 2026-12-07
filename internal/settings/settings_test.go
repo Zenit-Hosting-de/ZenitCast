@@ -459,3 +459,58 @@ func TestMirrorKeepsNewerVersion(t *testing.T) {
 		t.Fatalf("mirror ahead of the database kept v%d, want v2", v)
 	}
 }
+
+// TestLoadAfterDatabaseRestore covers a database restored to older versions
+// while the services keep running: Load must replace the cached documents
+// with the stored ones, or later saves (whose versions are still below the
+// cached ones) would be ignored until they pass them.
+func TestLoadAfterDatabaseRestore(t *testing.T) {
+	st := storetest.New(t)
+	rdb, prefix := testRedis(t)
+	ctx := context.Background()
+	w := newTestService(t, Options{Store: st, Redis: rdb, RedisPrefix: prefix, RefreshInterval: -1})
+	r := newTestService(t, Options{Redis: rdb, RedisPrefix: prefix, RefreshInterval: -1})
+	if _, err := w.Seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := st.GetConfig(ctx, KeyGeneral)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The state before the restore: both caches and the mirror hold v9.
+	ahead := *stored
+	ahead.Version = 9
+	ahead.Data = json.RawMessage(`{"timezone":"Asia/Tokyo"}`)
+	w.apply(ahead, true)
+	w.mirror(ctx, ahead)
+	if err := r.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r.Version(KeyGeneral) != 9 || r.General().Timezone != "Asia/Tokyo" {
+		t.Fatalf("setup: reader at v%d %s", r.Version(KeyGeneral), r.General().Timezone)
+	}
+
+	if err := w.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]*Service{"writer": w, "reader": r} {
+		if v := s.Version(KeyGeneral); v != stored.Version || s.General().Timezone == "Asia/Tokyo" {
+			t.Fatalf("%s kept v%d %s after the restore, want v%d", name, v, s.General().Timezone, stored.Version)
+		}
+	}
+
+	if _, err := w.Save(ctx, KeyGeneral, json.RawMessage(`{"timezone":"Europe/Vienna"}`), stored.Version, "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]*Service{"writer": w, "reader": r} {
+		if tz := s.General().Timezone; tz != "Europe/Vienna" {
+			t.Fatalf("%s ignored the save after the restore: %s", name, tz)
+		}
+	}
+}

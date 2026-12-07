@@ -283,7 +283,7 @@ func (s *Service) Load(ctx context.Context) error {
 		if !IsKey(d.Key) {
 			continue
 		}
-		s.apply(d, true)
+		s.applyLoaded(ctx, d)
 		if !s.ReadOnly() {
 			s.mirrorLoaded(ctx, d)
 		}
@@ -659,8 +659,45 @@ func (s *Service) Prompts() Prompts {
 // when the version is new; local writes notify in committed. Older or equal
 // versions are ignored.
 func (s *Service) apply(d domain.ConfigDocument, fromRemote bool) {
+	s.store(d, fromRemote, func(cur int) bool { return cur < d.Version || cur == 0 })
+}
+
+// applyLoaded applies a document Load read. A version below the cached one
+// means the source went backwards (a database restore, which the writer
+// then also writes to the mirror): after re-reading the source to rule out
+// a Load that merely raced with a newer save, the stored document replaces
+// the cached one, or later saves would be ignored until their versions pass
+// the cached version.
+func (s *Service) applyLoaded(ctx context.Context, d domain.ConfigDocument) {
+	cached := s.Version(d.Key)
+	if d.Version >= cached {
+		s.apply(d, true)
+		return
+	}
+	var fresh domain.ConfigDocument
+	if s.ReadOnly() {
+		raw, err := s.opts.Redis.Get(ctx, s.mirrorKey(d.Key)).Bytes()
+		if err != nil || json.Unmarshal(raw, &fresh) != nil || fresh.Key != d.Key {
+			return
+		}
+	} else {
+		cur, err := s.opts.Store.GetConfig(ctx, d.Key)
+		if err != nil {
+			return
+		}
+		fresh = *cur
+	}
+	// Replace only the version the source went back from: a save that
+	// raised the cache in the meantime stays.
+	s.store(fresh, true, func(cur int) bool {
+		return cur < fresh.Version || (cur == cached && cur != fresh.Version)
+	})
+}
+
+// store stores d in the cache if accept(cached version) holds.
+func (s *Service) store(d domain.ConfigDocument, fromRemote bool, accept func(cur int) bool) {
 	s.mu.Lock()
-	if cur, ok := s.snap.docs[d.Key]; ok && cur.Version >= d.Version && cur.Version != 0 {
+	if cur, ok := s.snap.docs[d.Key]; ok && !accept(cur.Version) {
 		s.mu.Unlock()
 		return
 	}
