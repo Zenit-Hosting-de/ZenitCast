@@ -146,9 +146,9 @@ interface ActiveSession {
               </div>
               <dl class="app-facts">
                 <dt>Anbieter</dt>
-                <dd>{{ a.vendor.name }}</dd>
+                <dd>{{ a.vendor.name || '–' }}</dd>
                 <dt>Vorlage</dt>
-                <dd class="z-mono">{{ a.preset }}</dd>
+                <dd class="z-mono">{{ a.preset || '–' }}</dd>
                 <dt>Version</dt>
                 <dd class="z-mono">{{ a.state.installedVersion || '–' }}</dd>
                 <dt>Zuletzt geprüft</dt>
