@@ -62,6 +62,30 @@ func TestCapBackground(t *testing.T) {
 	}
 }
 
+// The limit bounds every field the prompt shows, not only title and text:
+// entries with long URLs and source names must not slip through.
+func TestCapBackgroundCountsURLAndSource(t *testing.T) {
+	var entries []BackgroundEntry
+	for range 100 {
+		entries = append(entries, BackgroundEntry{Source: strings.Repeat("s", 200), Title: "t", Text: "x",
+			URL: "https://example.org/" + strings.Repeat("u", 2000)})
+	}
+	out, dropped, _ := CapBackground(entries, DefaultBackgroundLimit)
+	total := 0
+	for _, o := range out {
+		total += len(o.Source) + len(o.Title) + len(o.Text) + len(o.URL)
+	}
+	if total > DefaultBackgroundLimit || dropped == 0 {
+		t.Fatalf("kept %d entries with %d characters (dropped %d), limit %d", len(out), total, dropped, DefaultBackgroundLimit)
+	}
+	// A shortened entry keeps its URL and source within the limit.
+	long := BackgroundEntry{Source: "Hosting", Title: "Titel", Text: strings.Repeat("x", 5000), URL: "https://example.org/" + strings.Repeat("u", 500)}
+	out, _, short := CapBackground([]BackgroundEntry{long}, 1000)
+	if len(out) != 1 || !short || BackgroundCost(out[0]) > 1000 {
+		t.Fatalf("shortened entry: %d %v cost %d", len(out), short, BackgroundCost(out[0]))
+	}
+}
+
 func TestPromptsUseBackgroundOfEnabledSources(t *testing.T) {
 	f := newFixture(t)
 	_, item, camp := f.source(t, false)

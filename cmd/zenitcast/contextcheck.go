@@ -167,13 +167,13 @@ func printContextSummary(w io.Writer, doc *source.ContextFeedDocument, size int,
 			state = "gültig bis " + e.ValidUntil.Format(time.RFC3339)
 		}
 		if e.Active(now) {
-			active = append(active, pipeline.BackgroundEntry{Title: e.Title, Text: e.Text})
+			active = append(active, pipeline.BackgroundEntry{Title: e.Title, Text: e.Text, URL: e.URL})
 		} else {
 			expired++
 			state = "abgelaufen seit " + e.ValidUntil.Format(time.RFC3339)
 		}
 		if i < maxListed {
-			fmt.Fprintf(w, "  - %s  %s  (%d Zeichen, %s)\n", e.ID, e.Title, backgroundChars(e.Title, e.Text), state)
+			fmt.Fprintf(w, "  - %s  %s  (%d Zeichen, %s)\n", e.ID, e.Title, pipeline.BackgroundCost(pipeline.BackgroundEntry{Title: e.Title, Text: e.Text, URL: e.URL}), state)
 		} else if i == maxListed {
 			fmt.Fprintf(w, "  … und %d weitere\n", len(doc.Context)-maxListed)
 		}
@@ -182,10 +182,10 @@ func printContextSummary(w io.Writer, doc *source.ContextFeedDocument, size int,
 
 	total := 0
 	for _, e := range active {
-		total += backgroundChars(e.Title, e.Text)
+		total += pipeline.BackgroundCost(e)
 	}
 	limit := pipeline.DefaultBackgroundLimit
-	fmt.Fprintf(w, "\nZeichen für Prompts: %d von höchstens %d (Titel und Text der aktiven Einträge)\n", total, limit)
+	fmt.Fprintf(w, "\nZeichen für Prompts: %d von höchstens %d (Titel, Text und URL der aktiven Einträge, ohne Quellenname)\n", total, limit)
 	if kept, dropped, shortened := pipeline.CapBackground(active, limit); dropped > 0 || shortened {
 		fmt.Fprintf(w, "Warnung: Das passt nicht ganz. In den Prompt kämen %d von %d aktiven Einträgen", len(kept), len(active))
 		if shortened {
@@ -194,9 +194,4 @@ func printContextSummary(w io.Writer, doc *source.ContextFeedDocument, size int,
 		fmt.Fprintln(w, ". Wichtiges gehört an den Anfang von context.")
 	}
 	fmt.Fprintln(w, "Hinweis: Die Grenze gilt für alle aktiven Kontext-Feeds zusammen; Quellen mit dem jüngsten Abruf kommen zuerst.")
-}
-
-// backgroundChars counts characters like pipeline.CapBackground does.
-func backgroundChars(title, text string) int {
-	return len([]rune(title)) + len([]rune(text))
 }

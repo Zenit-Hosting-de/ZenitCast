@@ -189,7 +189,7 @@ check-jsonschema --schemafile defaults/schemas/context-feed.v1.schema.json feed.
 | `items` pro Dokument | 500 |
 | neue `items` pro Abruf | `maxItems` (Standard 20), beim ersten Abruf `initialItems` (Standard 3) |
 | `context` pro Dokument | 100 Einträge, `text` je höchstens 4 000 Zeichen |
-| Hintergrundwissen pro Prompt | 8 000 Zeichen (Titel und Text aller Einträge aller Kontext-Feeds zusammen) |
+| Hintergrundwissen pro Prompt | 8 000 Zeichen (Quellenname, Titel, Text und URL aller Einträge aller Kontext-Feeds zusammen) |
 | Abrufintervall | mindestens 1 Minute |
 
 ## 7. So wird das Hintergrundwissen genutzt
@@ -278,11 +278,11 @@ in die Prompts gingen, verglichen mit der Grenze von 8 000 Zeichen:
 
 ```text
 Hintergrundwissen (context): 4
-  - tarife-vps  Aktuelle VPS-Tarife  (256 Zeichen, gültig)
+  - tarife-vps  Aktuelle VPS-Tarife  (279 Zeichen, gültig)
   …
   aktiv: 4, abgelaufen: 0
 
-Zeichen für Prompts: 862 von höchstens 8000 (Titel und Text der aktiven Einträge)
+Zeichen für Prompts: 950 von höchstens 8000 (Titel, Text und URL der aktiven Einträge, ohne Quellenname)
 ```
 
 Passt das Hintergrundwissen nicht in die Grenze, sagt eine Warnung, wie viele Einträge in den Prompt kämen. Die

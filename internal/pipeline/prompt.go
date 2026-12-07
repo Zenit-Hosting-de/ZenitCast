@@ -95,15 +95,23 @@ type BackgroundEntry struct {
 }
 
 // DefaultBackgroundLimit caps the background knowledge of one prompt
-// (characters of title and text of all entries).
+// (characters of source name, title, text and URL of all entries, see
+// BackgroundCost).
 const DefaultBackgroundLimit = 8000
 
 // minBackgroundTail is the smallest remaining budget for which a too long
 // entry is still included in shortened form.
 const minBackgroundTail = 200
 
+// BackgroundCost is the number of characters an entry takes from the
+// background limit: source name, title, text and URL. Every field the
+// prompt shows counts, so the limit really bounds the block.
+func BackgroundCost(e BackgroundEntry) int {
+	return len([]rune(e.Source)) + len([]rune(e.Title)) + len([]rune(e.Text)) + len([]rune(e.URL))
+}
+
 // CapBackground returns the leading entries that fit into limit
-// characters (title and text); the first entry that does not fit is
+// characters (BackgroundCost); the first entry that does not fit is
 // shortened when at least minBackgroundTail characters are left. It
 // reports how many entries were dropped and whether one was shortened.
 func CapBackground(entries []BackgroundEntry, limit int) (out []BackgroundEntry, dropped int, shortened bool) {
@@ -112,13 +120,13 @@ func CapBackground(entries []BackgroundEntry, limit int) (out []BackgroundEntry,
 	}
 	left := limit
 	for i, e := range entries {
-		cost := len([]rune(e.Title)) + len([]rune(e.Text))
+		cost := BackgroundCost(e)
 		if cost <= left {
 			out = append(out, e)
 			left -= cost
 			continue
 		}
-		if room := left - len([]rune(e.Title)); left >= minBackgroundTail && room >= minBackgroundTail/2 {
+		if room := left - (cost - len([]rune(e.Text))); left >= minBackgroundTail && room >= minBackgroundTail/2 {
 			e.Text = truncate(e.Text, room)
 			out = append(out, e)
 			shortened = true
