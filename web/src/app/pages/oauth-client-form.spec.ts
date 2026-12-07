@@ -67,6 +67,7 @@ describe('OAuthClientForm', () => {
     type('client-id', 'neu');
     await submit();
     expect(el.textContent).toContain('Gib das Client-Secret deiner App ein.');
+    expect(el.textContent).not.toContain('Gib die Client-ID deiner App ein.');
     expect(requests).toEqual([]);
   });
 

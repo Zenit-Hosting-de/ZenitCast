@@ -101,12 +101,12 @@ export class OAuthClientForm {
       this.idError.set('Gib die Client-ID deiner App ein.');
       return;
     }
+    this.idError.set('');
     const secret = this.clientSecret().trim();
     if (!secret && !this.client()?.configured) {
       this.error.set('Gib das Client-Secret deiner App ein.');
       return;
     }
-    this.idError.set('');
     this.error.set('');
     this.busy.set(true);
     try {
