@@ -53,6 +53,8 @@ func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
 		X: x.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (x.ClientConfig, error) {
 			id, sec, err := client(ctx, domain.PlatformX)
 			return x.ClientConfig{ClientID: id, ClientSecret: sec}, err
+		}, Reload: func(ctx context.Context, acc publish.Account) (publish.Account, error) {
+			return v.ResolveAccount(ctx, acc.Platform, &acc.ID)
 		}},
 		Reddit: reddit.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (reddit.ClientConfig, error) {
 			id, sec, err := client(ctx, domain.PlatformReddit)

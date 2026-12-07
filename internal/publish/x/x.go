@@ -94,6 +94,10 @@ type Options struct {
 	// OnRefresh is called after an access token was refreshed so the
 	// caller can store the new credentials.
 	OnRefresh RefreshFunc
+	// Reload returns the account as currently stored. When X rejects a
+	// refresh token, the stored credentials are read again: another process
+	// may already have rotated the token and saved the new one.
+	Reload func(ctx context.Context, acc publish.Account) (publish.Account, error)
 	// Scopes requested on connect, default DefaultScopes.
 	Scopes string
 	// APIBaseURL and AuthBaseURL override the endpoints (tests only).
@@ -108,6 +112,7 @@ type Connector struct {
 	http      *publish.HTTP
 	client    func(ctx context.Context) (ClientConfig, error)
 	onRefresh RefreshFunc
+	reload    func(ctx context.Context, acc publish.Account) (publish.Account, error)
 	scopes    string
 	apiBase   string
 	authBase  string
@@ -156,6 +161,7 @@ func New(o Options) *Connector {
 		http:      o.HTTP,
 		client:    o.Client,
 		onRefresh: o.OnRefresh,
+		reload:    o.Reload,
 		scopes:    o.Scopes,
 		apiBase:   strings.TrimRight(o.APIBaseURL, "/"),
 		authBase:  strings.TrimRight(o.AuthBaseURL, "/"),
@@ -249,7 +255,7 @@ func (c *Connector) session(ctx context.Context, acc publish.Account) (*session,
 }
 
 func (c *Connector) refreshSession(ctx context.Context, s *session) error {
-	creds, err := c.RefreshToken(ctx, s.creds)
+	creds, err := c.refreshAccount(ctx, s.acc, s.creds)
 	if err != nil {
 		return err
 	}
@@ -263,6 +269,29 @@ func (c *Connector) refreshSession(ctx context.Context, s *session) error {
 		_ = c.onRefresh(ctx, s.acc, res)
 	}
 	return nil
+}
+
+// refreshAccount refreshes creds of acc. When X rejects the refresh token
+// and the stored credentials carry a different one, another process has
+// rotated it meanwhile: its stored tokens are used (refreshed if needed)
+// instead of failing.
+func (c *Connector) refreshAccount(ctx context.Context, acc publish.Account, creds Credentials) (Credentials, error) {
+	nc, err := c.RefreshToken(ctx, creds)
+	if err == nil || c.reload == nil || publish.ErrorCode(err) != publish.CodeAuth {
+		return nc, err
+	}
+	stored, rerr := c.reload(ctx, acc)
+	if rerr != nil {
+		return Credentials{}, err
+	}
+	var sc Credentials
+	if stored.DecodeCredentials(&sc) != nil || sc.RefreshToken == "" || sc.RefreshToken == creds.RefreshToken {
+		return Credentials{}, err
+	}
+	if sc.AccessToken != "" && (sc.ExpiresAt == nil || c.now().Add(refreshLeeway).Before(*sc.ExpiresAt)) {
+		return sc, nil
+	}
+	return c.RefreshToken(ctx, sc)
 }
 
 // do sends an API request. A 401 triggers one token refresh and a retry

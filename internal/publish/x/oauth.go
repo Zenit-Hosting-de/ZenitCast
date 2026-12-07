@@ -176,7 +176,7 @@ func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account)
 	if err := acc.DecodeCredentials(&creds); err != nil {
 		return publish.OAuthResult{}, err
 	}
-	nc, err := c.RefreshToken(ctx, creds)
+	nc, err := c.refreshAccount(ctx, acc, creds)
 	if err != nil {
 		return publish.OAuthResult{}, err
 	}

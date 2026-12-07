@@ -577,3 +577,69 @@ func TestDefaultConstruction(t *testing.T) {
 		t.Fatalf("defaults %+v", c)
 	}
 }
+
+// Two app instances refresh the same expired account: the second one spends
+// the already rotated refresh token, X rejects it, and the instance must
+// pick up the tokens the first one stored instead of failing permanently.
+func TestRefreshRotatedByOtherInstance(t *testing.T) {
+	var mu sync.Mutex
+	valid := map[string]bool{refreshToken: true}
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/2/oauth2/token":
+			_ = r.ParseForm()
+			mu.Lock()
+			defer mu.Unlock()
+			rt := r.PostForm.Get("refresh_token")
+			if !valid[rt] {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_request"}`))
+				return
+			}
+			delete(valid, rt)
+			n++
+			next := "refresh-" + strconv.Itoa(n)
+			valid[next] = true
+			_, _ = w.Write([]byte(`{"access_token":"access-` + strconv.Itoa(n) + `","expires_in":7200,"refresh_token":"` + next + `"}`))
+		case "/2/tweets":
+			_, _ = w.Write([]byte(`{"data":{"id":"8"}}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	creds := validCreds()
+	creds.ExpiresAt = &fixedNow
+	acc := account(t, creds)
+	var storeMu sync.Mutex
+	stored := acc
+	instance := func() *Connector {
+		return New(Options{
+			HTTP:     publish.NewHTTP(publish.HTTPOptions{Now: func() time.Time { return fixedNow }}),
+			ClientID: "client-id", ClientSecret: clientSecret,
+			APIBaseURL: srv.URL, AuthBaseURL: srv.URL,
+			Now: func() time.Time { return fixedNow },
+			OnRefresh: func(_ context.Context, a publish.Account, res publish.OAuthResult) error {
+				storeMu.Lock()
+				defer storeMu.Unlock()
+				stored.Credentials = res.Credentials
+				return nil
+			},
+			Reload: func(context.Context, publish.Account) (publish.Account, error) {
+				storeMu.Lock()
+				defer storeMu.Unlock()
+				return stored, nil
+			},
+		})
+	}
+	a, b := instance(), instance()
+	if _, err := a.Publish(context.Background(), acc, publish.PostContent{Text: "a"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// b loaded the account before a stored the rotated tokens.
+	if _, err := b.Publish(context.Background(), acc, publish.PostContent{Text: "b"}, ""); err != nil {
+		t.Fatalf("second instance: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("refreshes %d", n)
+	}
+}
