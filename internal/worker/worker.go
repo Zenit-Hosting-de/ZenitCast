@@ -217,7 +217,10 @@ func (w *Worker) goLoop(fn func()) {
 }
 
 func (w *Worker) heartbeatLoop(ctx context.Context) {
-	id := w.opts.ConsumerName + "/" + strconv.Itoa(os.Getpid())
+	// Hostname and pid survive an in-place restart (same pod or container,
+	// tini); the start time makes every start a new identity, so the app
+	// sends the stored adapter tokens again.
+	id := w.opts.ConsumerName + "/" + strconv.Itoa(os.Getpid()) + "/" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	t := time.NewTicker(w.opts.Heartbeat)
 	defer t.Stop()
 	for {

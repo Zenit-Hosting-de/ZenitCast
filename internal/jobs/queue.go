@@ -475,7 +475,7 @@ func (q *Queue) ClaimResubmit(ctx context.Context, id uuid.UUID, ttl time.Durati
 	return q.rdb.SetNX(ctx, q.keys.Prefix+"llm:resubmit:"+id.String(), "1", ttl).Result()
 }
 
-// WorkerID returns the identity of the live worker ("<consumer>/<pid>",
+// WorkerID returns the identity of the live worker ("<consumer>/<pid>/<start>",
 // changes with every worker restart) or "" when no heartbeat is present.
 func (q *Queue) WorkerID(ctx context.Context) (string, error) {
 	id, err := q.rdb.Get(ctx, q.keys.WorkerAlive()).Result()
