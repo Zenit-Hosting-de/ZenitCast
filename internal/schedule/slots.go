@@ -93,12 +93,19 @@ func sortTimes(v []time.Time) {
 // of a draft for the same platform (and, with an account, the same account
 // or no account) is planned in the same minute.
 func (s *Service) NextSlot(ctx context.Context, platform string, accountID *uuid.UUID, after time.Time) (time.Time, error) {
+	t, _, err := s.nextSlot(ctx, platform, accountID, after)
+	return t, err
+}
+
+// nextSlot is NextSlot that also returns the timezone of the slot the time
+// belongs to, so a recurrence started from it keeps the slot's wall clock.
+func (s *Service) nextSlot(ctx context.Context, platform string, accountID *uuid.UUID, after time.Time) (time.Time, *time.Location, error) {
 	slots, err := s.st.ListActiveTimeSlots(ctx, platform, accountID)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	if len(slots) == 0 {
-		return time.Time{}, ErrNoSlot
+		return time.Time{}, nil, ErrNoSlot
 	}
 	from := after.Truncate(time.Minute)
 	if !from.After(after) {
@@ -107,7 +114,7 @@ func (s *Service) NextSlot(ctx context.Context, platform string, accountID *uuid
 	to := from.Add(s.cfg.SlotHorizon)
 	times, err := SlotTimes(slots, s.location(), from, to)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	entries, err := s.st.ListScheduleEntries(ctx, store.ScheduleFilter{
 		From: from, To: to.Add(time.Minute), Platform: platform,
@@ -115,7 +122,7 @@ func (s *Service) NextSlot(ctx context.Context, platform string, accountID *uuid
 		Limit:    100000,
 	})
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	taken := map[int64]bool{}
 	for _, e := range entries {
@@ -126,8 +133,28 @@ func (s *Service) NextSlot(ctx context.Context, platform string, accountID *uuid
 	}
 	for _, t := range times {
 		if !taken[t.Unix()] {
-			return t, nil
+			return t, slotLocationAt(slots, s.location(), t), nil
 		}
 	}
-	return time.Time{}, ErrNoSlot
+	return time.Time{}, nil, ErrNoSlot
+}
+
+// slotLocationAt returns the timezone of the first slot that occurs at t, or
+// def.
+func slotLocationAt(slots []domain.TimeSlot, def *time.Location, t time.Time) *time.Location {
+	for _, slot := range slots {
+		loc, err := slotLocation(slot, def)
+		if err != nil {
+			continue
+		}
+		hh, mm, err := ParseLocalTime(slot.LocalTime)
+		if err != nil {
+			continue
+		}
+		lt := t.In(loc)
+		if lt.Weekday() == slot.Weekday && lt.Hour() == hh && lt.Minute() == mm {
+			return loc
+		}
+	}
+	return def
 }

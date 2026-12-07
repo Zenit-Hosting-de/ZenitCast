@@ -239,7 +239,8 @@ type Request struct {
 	// UseNextSlot forces the next free slot even if PlannedAt is set.
 	UseNextSlot bool `json:"useNextSlot,omitempty"`
 	// RRule makes the plan recurring ("FREQ=WEEKLY;BYDAY=MO"); DTSTART is
-	// PlannedAt in the configured timezone.
+	// PlannedAt in the configured timezone, or the slot's own timezone when
+	// the start is the next free slot.
 	RRule    string     `json:"rrule,omitempty"`
 	Until    *time.Time `json:"until,omitempty"`
 	MaxCount *int       `json:"maxCount,omitempty"`
@@ -260,6 +261,7 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 	}
 	now := s.now()
 	var start time.Time
+	loc := s.location()
 	switch {
 	case req.PlannedAt != nil && !req.UseNextSlot:
 		start = req.PlannedAt.UTC().Truncate(time.Second)
@@ -267,7 +269,7 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 			return nil, ErrPastTime
 		}
 	default:
-		start, err = s.NextSlot(ctx, d.Platform, d.AccountID, now)
+		start, loc, err = s.nextSlot(ctx, d.Platform, d.AccountID, now)
 		if err != nil {
 			return nil, err
 		}
@@ -276,7 +278,7 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 	var rec *domain.Recurrence
 	times := []time.Time{start}
 	if strings.TrimSpace(req.RRule) != "" {
-		r, err := BuildRecurrence(req.RRule, start, s.location(), req.Until, req.MaxCount)
+		r, err := BuildRecurrence(req.RRule, start, loc, req.Until, req.MaxCount)
 		if err != nil {
 			return nil, err
 		}
