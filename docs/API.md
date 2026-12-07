@@ -109,12 +109,12 @@ a detail on `accessKey`, so the key never goes to another server unnoticed. The 
 | GET | `/api/drafts/{id}` | any | `{"draft": PlatformDraft, "post", "idea", "variants": PlatformDraft[], "events": ReviewEvent[], "validation": [{"code","message"}]}`; validation (also the stored `warnings`) uses the limits of the draft's `accountId` when set (e.g. Mastodon instance character limit) |
 | PATCH | `/api/drafts/{id}` | E | `{"text"?,"hashtags"?,"linkUrl"?,"accountId"?}` → `PlatformDraft` (version+1, status back to IN_REVIEW if it was APPROVED/SCHEDULED) |
 | POST | `/api/drafts/{id}/submit` | E | DRAFT → IN_REVIEW |
-| POST | `/api/drafts/{id}/approve` | R | `{"comment"?}` |
-| POST | `/api/drafts/{id}/reject` | R | `{"comment"}` |
-| POST | `/api/drafts/{id}/select` | E | mark variant as selected |
-| POST | `/api/drafts/{id}/regenerate` | E | `{"hint"?}` → `{"jobId"}` |
-| POST | `/api/drafts/{id}/schedule` | R | `{"plannedAt"?, "useNextSlot"?: bool, "rrule"?, "until"?, "maxCount"?}` → `ScheduleEntry[]` |
-| POST | `/api/drafts/{id}/unschedule` | R | back to DRAFT, cancels entries |
+| POST | `/api/drafts/{id}/approve` | R | `{"comment"?, "version"?}`; with `version`, 409 `version_conflict` unless the draft is still at that version; 409 `not_selected` unless the draft is the selected variant of its post and platform (or the only one) |
+| POST | `/api/drafts/{id}/reject` | R | `{"comment", "version"?}`; `version` as for approve |
+| POST | `/api/drafts/{id}/select` | E | mark variant as selected; 409 `invalid_transition` while the selected sibling is SCHEDULED, FAILED, PUBLISHING or PUBLISHED |
+| POST | `/api/drafts/{id}/regenerate` | E | `{"hint"?, "resetApproval"?, "version"?}` → `{"jobId"}`; for APPROVED/SCHEDULED/FAILED drafts `"resetApproval": true` is required (else 409 `reset_required`): the approval and plan are withdrawn (like unschedule, `version` checked) before the job is enqueued; 409 `invalid_transition` for PUBLISHING/PUBLISHED |
+| POST | `/api/drafts/{id}/schedule` | R | `{"plannedAt"?, "useNextSlot"?: bool, "rrule"?, "until"?, "maxCount"?}` → `ScheduleEntry[]`; 409 `not_selected` for a variant that is not selected |
+| POST | `/api/drafts/{id}/unschedule` | R | `{"comment"?, "version"?}`; back to DRAFT, cancels entries; `version` as for approve |
 
 ## Schedule
 

@@ -93,14 +93,19 @@ interface VariantView {
           <button
             zBtn="primary"
             type="button"
-            [disabled]="dirty() || overLimit()"
+            [disabled]="dirty() || overLimit() || notSelected()"
             (click)="approve()"
           >
             Freigeben
           </button>
         }
         @if (canReview() && d.draft.status === 'APPROVED') {
-          <button zBtn="primary" type="button" [disabled]="dirty()" (click)="schedule()">
+          <button
+            zBtn="primary"
+            type="button"
+            [disabled]="dirty() || notSelected()"
+            (click)="schedule()"
+          >
             Einplanen
           </button>
         }
@@ -124,6 +129,13 @@ interface VariantView {
       @if (dirty()) {
         <z-alert status="info" title="Ungespeicherte Änderungen" icon="info">
           Speichere den Text, bevor du ihn einreichst, freigibst oder einplanst.
+        </z-alert>
+      }
+
+      @if (notSelected() && (d.draft.status === 'IN_REVIEW' || d.draft.status === 'APPROVED')) {
+        <z-alert status="info" title="Nicht die gewählte Variante" icon="info">
+          Nur die gewählte Variante wird freigegeben, eingeplant und veröffentlicht. Wähle diese
+          Variante unter „Varianten vergleichen“, um sie freizugeben.
         </z-alert>
       }
 
@@ -377,6 +389,12 @@ export class ReviewEditorPage {
     return a.text !== b.text || a.hashtags !== b.hashtags || a.linkUrl !== b.linkUrl;
   });
 
+  /** Another variant of this post and platform is the one that goes out. */
+  protected readonly notSelected = computed(() => {
+    const d = this.detail.value();
+    return !!d && !d.draft.selected && d.variants.length > 0;
+  });
+
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
   protected readonly canReview = computed(() => this.session.hasRole('REVIEWER'));
 
@@ -587,6 +605,8 @@ export class ReviewEditorPage {
   }
 
   protected reject(): void {
+    // The version on screen: the server refuses the rejection if it changed meanwhile.
+    const version = this.detail.value()?.draft.version;
     this.textDialog({
       title: 'Entwurf ablehnen?',
       label: 'Begründung',
@@ -600,7 +620,7 @@ export class ReviewEditorPage {
         return;
       }
       try {
-        await this.api.rejectDraft(this.id(), comment);
+        await this.api.rejectDraft(this.id(), comment, version);
         this.toast.success('Entwurf abgelehnt');
         this.detail.reload();
       } catch (e) {
@@ -610,25 +630,34 @@ export class ReviewEditorPage {
   }
 
   protected regenerate(): void {
-    const status = this.detail.value()?.draft.status;
+    const draft = this.detail.value()?.draft;
+    const status = draft?.status;
     const resets = status === 'APPROVED' || status === 'SCHEDULED' || status === 'FAILED';
     this.textDialog({
-      title: 'Text neu erzeugen?',
+      title: resets ? 'Freigabe aufheben und neu erzeugen?' : 'Text neu erzeugen?',
       body:
         'Das LLM schreibt eine neue Fassung und ersetzt damit den aktuellen Text. Der bisherige Text wird nicht aufbewahrt.' +
         (resets
-          ? ' Die Freigabe wird aufgehoben, geplante Termine werden abgesagt und der Entwurf geht zurück in die Prüfung.'
+          ? ' Die Freigabe wird sofort aufgehoben und geplante Termine werden abgesagt, auch wenn die neue Fassung nicht gelingt. Die neue Fassung geht zurück in die Prüfung.'
           : ''),
       label: 'Hinweis an das LLM (optional)',
-      confirmLabel: 'Neu erzeugen',
+      confirmLabel: resets ? 'Freigabe aufheben und neu erzeugen' : 'Neu erzeugen',
       multiline: true,
+      danger: resets,
     }).subscribe(async (hint) => {
       if (hint === undefined) {
         return;
       }
       try {
-        await this.api.regenerateDraft(this.id(), hint || undefined);
+        await this.api.regenerateDraft(
+          this.id(),
+          hint || undefined,
+          resets ? { resetApproval: true, version: draft?.version } : undefined,
+        );
         this.toast.success('Neue Fassung wird erzeugt. Lade die Seite in einigen Sekunden neu.');
+        if (resets) {
+          this.detail.reload();
+        }
       } catch (e) {
         this.toast.error(errorMessage(e));
       }
@@ -659,6 +688,7 @@ export class ReviewEditorPage {
   }
 
   protected unschedule(): void {
+    const version = this.detail.value()?.draft.version;
     this.dialog
       .confirm({
         title: 'Planung aufheben?',
@@ -672,7 +702,7 @@ export class ReviewEditorPage {
           return;
         }
         try {
-          await this.api.unscheduleDraft(this.id());
+          await this.api.unscheduleDraft(this.id(), version);
           this.toast.success('Planung aufgehoben');
           this.detail.reload();
         } catch (e) {

@@ -403,3 +403,125 @@ func TestSelectVariantKeepsPublishedSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectAndUnscheduleVersionGuard(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	svc := review.New(st, review.Options{})
+	ctx := context.Background()
+	d := newDraft(t, st, domain.DraftInReview)
+	stale := d.Version + 1
+	if _, err := svc.RejectVersion(ctx, d.ID, &stale, "rita", "nein"); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("reject stale version: %v", err)
+	}
+	if got, _ := st.GetDraft(ctx, d.ID); got.Status != domain.DraftInReview {
+		t.Fatalf("stale reject changed status: %s", got.Status)
+	}
+	cur := d.Version
+	if got, err := svc.RejectVersion(ctx, d.ID, &cur, "rita", "nein"); err != nil || got.Status != domain.DraftRejected {
+		t.Fatalf("reject current version: %v %+v", err, got)
+	}
+
+	a := approvedDraftIn(t, st, domain.DraftScheduled)
+	stale = a.Version + 1
+	if _, err := svc.UnscheduleVersion(ctx, a.ID, &stale, "rita", ""); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("unschedule stale version: %v", err)
+	}
+	if got, _ := st.GetDraft(ctx, a.ID); got.Status != domain.DraftScheduled || !review.IsApproved(got) {
+		t.Fatalf("stale unschedule changed the draft: %+v", got)
+	}
+	cur = a.Version
+	if got, err := svc.UnscheduleVersion(ctx, a.ID, &cur, "rita", ""); err != nil || got.Status != domain.DraftDraft {
+		t.Fatalf("unschedule current version: %v %+v", err, got)
+	}
+}
+
+func TestOnlySelectedVariantGoesOut(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	svc := review.New(st, review.Options{})
+	ctx := context.Background()
+	a := newDraft(t, st, domain.DraftInReview)
+	b := &domain.PlatformDraft{PostID: a.PostID, Platform: a.Platform, VariantNo: 2, Text: "B", Status: domain.DraftInReview, Selected: true}
+	if err := st.CreateDraft(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Approve(ctx, a.ID, "rita", ""); !errors.Is(err, review.ErrNotSelected) || !errors.Is(err, review.ErrInvalidTransition) {
+		t.Fatalf("approve unselected variant: %v", err)
+	}
+	if _, err := svc.AutoApprove(ctx, a.ID, ""); !errors.Is(err, review.ErrNotSelected) {
+		t.Fatalf("auto-approve unselected variant: %v", err)
+	}
+	if _, err := svc.Approve(ctx, b.ID, "rita", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.MarkScheduled(ctx, b.ID, "rita", nil); err != nil {
+		t.Fatal(err)
+	}
+	// The plan of b keeps the selection.
+	if _, err := svc.SelectVariant(ctx, a.ID, "alice"); !errors.Is(err, review.ErrInvalidTransition) {
+		t.Fatalf("select away from a scheduled variant: %v", err)
+	}
+	// An unselected variant that is approved (e.g. selection moved after the
+	// approval) cannot be scheduled, retried or published.
+	c := &domain.PlatformDraft{PostID: a.PostID, Platform: a.Platform, VariantNo: 3, Text: "C", Status: domain.DraftApproved}
+	if err := st.CreateDraft(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []domain.DraftStatus{domain.DraftApproved, domain.DraftScheduled, domain.DraftFailed} {
+		if _, err := st.Pool().Exec(ctx, `UPDATE platform_draft SET status = $2, approved_version = version WHERE id = $1`,
+			c.ID, string(status)); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		switch status {
+		case domain.DraftApproved:
+			_, err = svc.MarkScheduled(ctx, c.ID, "rita", nil)
+		case domain.DraftScheduled:
+			_, err = svc.StartPublishing(ctx, c.ID, c.Version, nil)
+		case domain.DraftFailed:
+			_, err = svc.Retry(ctx, c.ID, "rita", nil)
+		}
+		if !errors.Is(err, review.ErrNotSelected) {
+			t.Fatalf("%s: want ErrNotSelected, got %v", status, err)
+		}
+	}
+}
+
+func TestPublishedIsFinal(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	svc := review.New(st, review.Options{})
+	ctx := context.Background()
+	d := approvedDraftIn(t, st, domain.DraftScheduled)
+	if _, err := svc.StartPublishing(ctx, d.ID, d.Version, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.FinishPublishing(ctx, d.ID, domain.DraftPublished, "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	text := "nochmal"
+	checks := map[string]func() error{
+		"retry":            func() error { _, err := svc.Retry(ctx, d.ID, "rita", nil); return err },
+		"start publishing": func() error { _, err := svc.StartPublishing(ctx, d.ID, d.Version, nil); return err },
+		"schedule":         func() error { _, err := svc.MarkScheduled(ctx, d.ID, "rita", nil); return err },
+		"unschedule":       func() error { _, err := svc.Unschedule(ctx, d.ID, "rita", ""); return err },
+		"finish again": func() error {
+			_, err := svc.FinishPublishing(ctx, d.ID, domain.DraftPublished, "", "", nil)
+			return err
+		},
+		"edit": func() error {
+			_, err := svc.Edit(ctx, d.ID, review.EditInput{Text: &text}, "alice")
+			return err
+		},
+	}
+	for name, fn := range checks {
+		if err := fn(); !errors.Is(err, review.ErrInvalidTransition) {
+			t.Fatalf("%s on PUBLISHED: want ErrInvalidTransition, got %v", name, err)
+		}
+	}
+	got, err := st.GetDraft(ctx, d.ID)
+	if err != nil || got.Status != domain.DraftPublished || got.Version != d.Version {
+		t.Fatalf("published draft changed: %v %+v", err, got)
+	}
+}

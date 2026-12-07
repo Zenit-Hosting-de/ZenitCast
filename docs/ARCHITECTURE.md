@@ -475,6 +475,14 @@ Status eines Plattform-Entwurfs:
   der Publisher prüft `version == approved_version`.
 - Veröffentlicht wird ausschließlich aus `SCHEDULED` mit gültiger Freigabe.
 - Auto-Freigabe setzt `APPROVED` mit dem Akteur `system:auto-approve`, sichtbar im Audit.
+- Kein A/B-Publishing: Freigeben, Einplanen, erneut Versuchen und Veröffentlichen gehen nur für die gewählte Variante
+  (`selected`) eines Posts und einer Plattform (`review.ErrNotSelected`, API 409 `not_selected`). Die Auswahl lässt sich
+  nicht wegbewegen, solange die gewählte Variante `SCHEDULED`, `FAILED`, `PUBLISHING` oder `PUBLISHED` ist.
+- Freigeben, Ablehnen und Planung aufheben nehmen optional die gesehene Version (409 bei Abweichung); die UI sendet sie
+  immer.
+- Neu erzeugen eines `APPROVED`/`SCHEDULED`/`FAILED`-Entwurfs verlangt `resetApproval` und hebt Freigabe und Planung
+  vor dem LLM-Job auf, damit der alte Text nicht in der Zwischenzeit veröffentlicht wird.
+- `PUBLISHED` ist endgültig: kein Übergang, kein Retry, kein erneutes Einplanen.
 
 ---
 

@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -170,10 +171,28 @@ func (s *Server) draftAction(w http.ResponseWriter, r *http.Request, fn func(id 
 	}
 	d, err := fn(id, auth.Actor(r.Context()), in)
 	if err != nil {
-		s.fail(w, r, err)
+		s.fail(w, r, draftError(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, d)
+}
+
+// errNotSelected answers approve, schedule and retry of a variant that is
+// not the selected one of its post and platform.
+var errNotSelected = newError(http.StatusConflict, "not_selected",
+	"Nur die gewählte Variante kann freigegeben und eingeplant werden. Wähle sie zuerst.")
+
+// errResetRequired answers a regenerate of an approved or planned draft
+// without resetApproval.
+var errResetRequired = newError(http.StatusConflict, "reset_required",
+	"Neu erzeugen hebt die Freigabe und die Planung auf. Bestätige das ausdrücklich.")
+
+// draftError maps review errors that have no general mapping in fail.
+func draftError(err error) error {
+	if errors.Is(err, review.ErrNotSelected) {
+		return errNotSelected
+	}
+	return err
 }
 
 func (s *Server) submitDraft(w http.ResponseWriter, r *http.Request) {
@@ -190,7 +209,7 @@ func (s *Server) approveDraft(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) rejectDraft(w http.ResponseWriter, r *http.Request) {
 	s.draftAction(w, r, func(id uuid.UUID, actor string, b commentBody) (*domain.PlatformDraft, error) {
-		return s.review.Reject(r.Context(), id, actor, b.Comment)
+		return s.review.RejectVersion(r.Context(), id, b.Version, actor, b.Comment)
 	})
 }
 
@@ -202,15 +221,11 @@ func (s *Server) selectDraft(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) unscheduleDraft(w http.ResponseWriter, r *http.Request) {
 	s.draftAction(w, r, func(id uuid.UUID, actor string, b commentBody) (*domain.PlatformDraft, error) {
-		return s.review.Unschedule(r.Context(), id, actor, b.Comment)
+		return s.review.UnscheduleVersion(r.Context(), id, b.Version, actor, b.Comment)
 	})
 }
 
 func (s *Server) regenerateDraft(w http.ResponseWriter, r *http.Request) {
-	if s.opts.Pipeline == nil {
-		s.fail(w, r, errUnavailable)
-		return
-	}
 	id, err := pathID(r, "id")
 	if err != nil {
 		s.fail(w, r, err)
@@ -218,6 +233,10 @@ func (s *Server) regenerateDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Hint string `json:"hint"`
+		// ResetApproval confirms that regenerating an APPROVED, SCHEDULED
+		// or FAILED draft withdraws its approval and plan right away.
+		ResetApproval bool `json:"resetApproval"`
+		Version       *int `json:"version"`
 	}
 	if err := s.decode(w, r, &in); err != nil {
 		s.fail(w, r, err)
@@ -226,6 +245,30 @@ func (s *Server) regenerateDraft(w http.ResponseWriter, r *http.Request) {
 	if len([]rune(in.Hint)) > 2000 {
 		s.fail(w, r, invalid("hint", "Der Hinweis darf höchstens 2000 Zeichen lang sein."))
 		return
+	}
+	d, err := s.st.GetDraft(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	// The old text must not go out while the new one is written: the
+	// approval and the plan of an APPROVED, SCHEDULED or FAILED draft are
+	// withdrawn before the job starts, and only on explicit confirmation.
+	reset := d.Status == domain.DraftApproved || d.Status == domain.DraftScheduled || d.Status == domain.DraftFailed
+	if reset && !in.ResetApproval {
+		s.fail(w, r, errResetRequired)
+		return
+	}
+	if s.opts.Pipeline == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	if reset {
+		if _, err := s.review.UnscheduleVersion(r.Context(), id, in.Version, auth.Actor(r.Context()),
+			"Neu erzeugen: Freigabe und Planung aufgehoben"); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	job, err := s.opts.Pipeline.Regenerate(r.Context(), id, in.Hint, auth.Actor(r.Context()))
 	if err != nil {
@@ -256,7 +299,7 @@ func (s *Server) scheduleDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	entries, err := s.opts.Schedule.Schedule(r.Context(), id, in, auth.Actor(r.Context()))
 	if err != nil {
-		s.fail(w, r, err)
+		s.fail(w, r, draftError(err))
 		return
 	}
 	if entries == nil {

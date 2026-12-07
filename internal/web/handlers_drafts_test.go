@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 )
 
 // newDraft stores an idea, a post and one DRAFT for platform.
@@ -95,11 +97,14 @@ func TestDraftReviewWorkflowEndpoints(t *testing.T) {
 		ed("submit twice", "POST", base+"/submit", nil, 409, "invalid_transition"),
 		ed("editor cannot approve", "POST", base+"/approve", map[string]any{}, 403, "forbidden"),
 		rv("reject without comment", "POST", base+"/reject", map[string]any{"comment": ""}, 422, "invalid"),
+		rv("reject a version that is not current", "POST", base+"/reject", map[string]any{"comment": "nein", "version": d.Version}, 409, "version_conflict"),
 		rv("approve a version that is not current", "POST", base+"/approve", map[string]any{"version": d.Version}, 409, "version_conflict"),
 		rv("approve current version", "POST", base+"/approve", map[string]any{"version": d.Version + 1, "comment": "passt"}, 200, ""),
 		rv("reject after approval", "POST", base+"/reject", map[string]any{"comment": "doch nicht"}, 409, "invalid_transition"),
+		rv("unschedule a version that is not current", "POST", base+"/unschedule", map[string]any{"version": d.Version}, 409, "version_conflict"),
 		rv("unschedule unknown draft", "POST", "/api/drafts/00000000-0000-0000-0000-000000000001/unschedule", map[string]any{}, 404, "not_found"),
-		ed("regenerate without pipeline", "POST", base+"/regenerate", map[string]any{"hint": "kürzer"}, 503, "unavailable"),
+		ed("regenerate approved draft without confirmation", "POST", base+"/regenerate", map[string]any{"hint": "kürzer"}, 409, "reset_required"),
+		ed("regenerate without pipeline", "POST", base+"/regenerate", map[string]any{"hint": "kürzer", "resetApproval": true}, 503, "unavailable"),
 		rv("schedule without scheduler", "POST", base+"/schedule", map[string]any{}, 503, "unavailable"),
 		ed("action body with unknown field", "POST", base+"/select", map[string]any{"force": true}, 400, "bad_request"),
 	}
@@ -134,7 +139,7 @@ func TestDraftReviewWorkflowEndpoints(t *testing.T) {
 
 	// Unschedule returns an approved draft to the editors; clearing the
 	// account with null works on the way.
-	c, raw, _ = e.reqAs(rvTok, rvCSRF, "POST", base+"/unschedule", map[string]any{"comment": "später"}, true)
+	c, raw, _ = e.reqAs(rvTok, rvCSRF, "POST", base+"/unschedule", map[string]any{"comment": "später", "version": got.Version}, true)
 	if c != 200 {
 		t.Fatalf("unschedule: %d %s", c, raw)
 	}
@@ -177,5 +182,86 @@ func TestDraftListFilters(t *testing.T) {
 				t.Errorf("%s: %d drafts (%v): %s", tc.path, len(list), err, raw)
 			}
 		}
+	}
+}
+
+func TestDraftApproveOnlySelectedVariant(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	rvTok, rvCSRF, _ := e.loginAs("rita", domain.RoleReviewer)
+	a := e.newDraft("hook")
+	b := &domain.PlatformDraft{PostID: a.PostID, Platform: a.Platform, VariantNo: 2, Text: "B", Status: domain.DraftInReview, Selected: true}
+	if err := e.st.CreateDraft(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.Pool().Exec(ctx, `UPDATE platform_draft SET status = 'IN_REVIEW' WHERE id = $1`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	c, raw, _ := e.reqAs(rvTok, rvCSRF, "POST", "/api/drafts/"+a.ID.String()+"/approve", map[string]any{}, true)
+	if cd, _ := code(t, raw); c != 409 || cd != "not_selected" {
+		t.Fatalf("approve unselected variant: %d %s", c, raw)
+	}
+	c, raw, _ = e.reqAs(rvTok, rvCSRF, "POST", "/api/drafts/"+b.ID.String()+"/approve", map[string]any{}, true)
+	if c != 200 {
+		t.Fatalf("approve selected variant: %d %s", c, raw)
+	}
+}
+
+// countingJobs records enqueued LLM jobs.
+type countingJobs struct {
+	st interface {
+		CreateLLMJob(context.Context, *domain.LLMJob) error
+	}
+	jobs int
+}
+
+func (c *countingJobs) EnqueueSpec(ctx context.Context, s jobs.Spec) (*domain.LLMJob, error) {
+	corr, err := json.Marshal(s.Correlation)
+	if err != nil {
+		return nil, err
+	}
+	row := &domain.LLMJob{Task: s.Task, Status: domain.JobQueued, Strategy: "primary-fallback", Correlation: corr}
+	if err := c.st.CreateLLMJob(ctx, row); err != nil {
+		return nil, err
+	}
+	c.jobs++
+	return row, nil
+}
+
+func TestDraftRegenerateWithdrawsApproval(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	edTok, edCSRF, _ := e.loginAs("eddi", domain.RoleEditor)
+	enq := &countingJobs{st: e.st}
+	pipe, err := pipeline.New(pipeline.Options{Store: e.st, Jobs: enq, Config: e.srv.opts.Settings,
+		Review: e.srv.review, Registry: e.srv.opts.Registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.opts.Pipeline = pipe
+	d := e.newDraft("hook")
+	if _, err := e.st.Pool().Exec(ctx, `UPDATE platform_draft SET status = 'SCHEDULED', approved_version = version WHERE id = $1`, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/drafts/" + d.ID.String() + "/regenerate"
+
+	c, raw, _ := e.reqAs(edTok, edCSRF, "POST", base, map[string]any{}, true)
+	if cd, _ := code(t, raw); c != 409 || cd != "reset_required" || enq.jobs != 0 {
+		t.Fatalf("without confirmation: %d %s (jobs %d)", c, raw, enq.jobs)
+	}
+	c, raw, _ = e.reqAs(edTok, edCSRF, "POST", base, map[string]any{"resetApproval": true, "version": d.Version + 1}, true)
+	if cd, _ := code(t, raw); c != 409 || cd != "version_conflict" || enq.jobs != 0 {
+		t.Fatalf("stale version: %d %s (jobs %d)", c, raw, enq.jobs)
+	}
+	if got, _ := e.st.GetDraft(ctx, d.ID); got.Status != domain.DraftScheduled {
+		t.Fatalf("refused regenerate changed the draft: %s", got.Status)
+	}
+	c, raw, _ = e.reqAs(edTok, edCSRF, "POST", base, map[string]any{"resetApproval": true, "version": d.Version}, true)
+	if c != 200 || enq.jobs != 1 {
+		t.Fatalf("confirmed: %d %s (jobs %d)", c, raw, enq.jobs)
+	}
+	got, err := e.st.GetDraft(ctx, d.ID)
+	if err != nil || got.Status != domain.DraftDraft || got.ApprovedVersion != nil {
+		t.Fatalf("approval must be withdrawn before the job runs: %v %+v", err, got)
 	}
 }

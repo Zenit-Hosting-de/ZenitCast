@@ -238,20 +238,30 @@ export class Api {
   approveDraft(id: string, comment?: string, version?: number): Promise<PlatformDraft> {
     return this.http.post(`/drafts/${enc(id)}/approve`, { comment, version });
   }
-  rejectDraft(id: string, comment: string): Promise<PlatformDraft> {
-    return this.http.post(`/drafts/${enc(id)}/reject`, { comment });
+  /** Rejects a draft; with version, only if it is still at that version (else 409). */
+  rejectDraft(id: string, comment: string, version?: number): Promise<PlatformDraft> {
+    return this.http.post(`/drafts/${enc(id)}/reject`, { comment, version });
   }
   selectDraft(id: string): Promise<PlatformDraft> {
     return this.http.post(`/drafts/${enc(id)}/select`);
   }
-  regenerateDraft(id: string, hint?: string): Promise<{ jobId: string }> {
-    return this.http.post(`/drafts/${enc(id)}/regenerate`, { hint });
+  /**
+   * Regenerates the text. An approved, scheduled or failed draft needs
+   * reset.resetApproval: its approval and plan are withdrawn first (409 otherwise).
+   */
+  regenerateDraft(
+    id: string,
+    hint?: string,
+    reset?: { resetApproval: true; version?: number },
+  ): Promise<{ jobId: string }> {
+    return this.http.post(`/drafts/${enc(id)}/regenerate`, { hint, ...reset });
   }
   scheduleDraft(id: string, body: ScheduleRequest): Promise<ScheduleEntry[]> {
     return this.http.post(`/drafts/${enc(id)}/schedule`, body);
   }
-  unscheduleDraft(id: string): Promise<PlatformDraft> {
-    return this.http.post(`/drafts/${enc(id)}/unschedule`);
+  /** Withdraws approval and plan; with version, only if it is still at that version (else 409). */
+  unscheduleDraft(id: string, version?: number): Promise<PlatformDraft> {
+    return this.http.post(`/drafts/${enc(id)}/unschedule`, { version });
   }
 
   // Schedule

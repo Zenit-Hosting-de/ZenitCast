@@ -247,6 +247,55 @@ describe('ReviewEditorPage', () => {
     expect(dialog).not.toContain('bleibt im Verlauf');
   });
 
+  it('confirms withdrawing the approval before regenerating a planned draft', async () => {
+    const main = draft({
+      status: 'SCHEDULED',
+      approvedVersion: 2,
+      version: 2,
+    } as Partial<PlatformDraft>);
+    const mocks = actionMocks({ open: '' });
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: { 'POST /api/drafts/d1/regenerate': () => jsonResponse({ jobId: 'j1' }) },
+    });
+    button(el, 'Neu erzeugen').click();
+    await settle(fixture);
+    const config = (mocks.zDialog.open.mock.calls[0] as unknown[])[1] as {
+      data: Record<string, unknown>;
+    };
+    expect(config.data).toEqual(
+      expect.objectContaining({ confirmLabel: 'Freigabe aufheben und neu erzeugen', danger: true }),
+    );
+    const sent = requests.filter(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/regenerate',
+    );
+    expect(JSON.parse(String(sent[0].body))).toEqual({ resetApproval: true, version: 2 });
+    const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
+    expect(loads.length).toBe(2);
+  });
+
+  it('regenerates a draft in review without touching an approval', async () => {
+    const mocks = actionMocks({ open: 'kürzer' });
+    const { fixture, el, requests } = await setup(draft({}), {
+      providers: mocks.providers,
+      routes: { 'POST /api/drafts/d1/regenerate': () => jsonResponse({ jobId: 'j1' }) },
+    });
+    button(el, 'Neu erzeugen').click();
+    await settle(fixture);
+    const sent = requests.filter(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/regenerate',
+    );
+    expect(JSON.parse(String(sent[0].body))).toEqual({ hint: 'kürzer' });
+  });
+
+  it('approves only the selected variant', async () => {
+    const main = draft({ id: 'd1', variantNo: 1, selected: false });
+    const other = draft({ id: 'd2', variantNo: 2, selected: true });
+    const { el } = await setup(main, { variants: [other] });
+    expect(button(el, 'Freigeben').disabled).toBe(true);
+    expect(el.textContent).toContain('Nicht die gewählte Variante');
+  });
+
   it('compares variants side by side and selects one', async () => {
     const main = draft({ id: 'd1', variantNo: 1, selected: true, text: 'Erste Fassung' });
     const other = draft({
@@ -412,8 +461,8 @@ describe('ReviewEditorPage reject', () => {
     await settle(fixture);
     const sent = posts(requests, '/api/drafts/d1/reject');
     expect(sent.length).toBe(1);
-    // The server takes only the comment for a rejection; it carries no version.
-    expect(JSON.parse(String(sent[0].body))).toEqual({ comment: 'Bitte kürzen' });
+    // The version on screen: the server refuses the rejection if the draft changed meanwhile.
+    expect(JSON.parse(String(sent[0].body))).toEqual({ comment: 'Bitte kürzen', version: 3 });
     expect(mocks.toast.success).toHaveBeenCalledWith('Entwurf abgelehnt');
     const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
     expect(loads.length).toBe(2);
@@ -488,8 +537,8 @@ describe('ReviewEditorPage unschedule', () => {
       (r) => r.method === 'POST' && r.url === '/api/drafts/d1/unschedule',
     );
     expect(sent.length).toBe(1);
-    // The server takes no version for unscheduling; the request has no body.
-    expect(sent[0].body).toBeUndefined();
+    // The version on screen: the server refuses if the draft changed meanwhile.
+    expect(JSON.parse(String(sent[0].body))).toEqual({ version: 2 });
     expect(mocks.toast.success).toHaveBeenCalledWith('Planung aufgehoben');
     const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
     expect(loads.length).toBe(2);

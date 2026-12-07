@@ -259,6 +259,16 @@ Im Entwurf kannst du:
 - bei Varianten eine **auswählen**,
 - ihn **zur Freigabe einreichen**.
 
+**Varianten:** Pro Idee und Plattform wird immer nur **die gewählte Variante** freigegeben, eingeplant und
+veröffentlicht. Einen A/B-Test mit mehreren Varianten gibt es nicht. Die anderen Varianten kannst du ansehen und
+bearbeiten, aber nicht freigeben. Ist die gewählte Variante eingeplant oder fehlgeschlagen, hebe erst ihre Planung auf,
+bevor du eine andere Variante wählst.
+
+**Neu erzeugen** bei einem freigegebenen, eingeplanten oder fehlgeschlagenen Entwurf hebt die Freigabe **sofort** auf
+und streicht alle offenen Termine, damit der alte Text nicht veröffentlicht wird, während das LLM schreibt. Deshalb
+fragt ZenitCast vorher ausdrücklich nach („Freigabe aufheben und neu erzeugen“). Die neue Fassung geht danach zurück in
+die Prüfung. Gelingt sie nicht, bleibt der bisherige Text als Entwurf erhalten.
+
 ## 7. Freigabe
 
 Ohne Freigabe wird nichts veröffentlicht. Unter **Freigabe** siehst du alle Entwürfe im Status `IN_REVIEW`, mit
@@ -266,6 +276,9 @@ Vorschau, Varianten, Prüfhinweisen der Plattform und dem Verlauf.
 
 - **Freigeben** (Reviewer): optional mit Kommentar.
 - **Ablehnen** (Reviewer): mit Kommentar, damit der Editor weiß, was zu ändern ist.
+
+Freigeben, Ablehnen und Planung aufheben gelten für **die Version, die du gerade siehst**. Hat jemand den Entwurf
+inzwischen geändert, lehnt ZenitCast den Schritt mit „Der Datensatz wurde inzwischen geändert. Lade ihn neu.“ ab.
 
 Eine Freigabe gilt für **genau diese Version**. Ändert danach jemand den Text, geht der Entwurf automatisch zurück auf
 `IN_REVIEW` und muss neu freigegeben werden. Jeder Schritt steht mit Person, Zeit und Kommentar im Verlauf.
@@ -277,6 +290,9 @@ DRAFT → IN_REVIEW → APPROVED → SCHEDULED → PUBLISHING → PUBLISHED
             ↓                                   ↓
          REJECTED                             FAILED → (erneut) → SCHEDULED
 ```
+
+`PUBLISHED` ist endgültig: Ein veröffentlichter Entwurf lässt sich weder erneut versuchen noch noch einmal einplanen,
+bearbeiten oder neu erzeugen. So wird ein Post nie doppelt veröffentlicht.
 
 ## 8. Planen: Zeitslots und Wiederholungen
 
