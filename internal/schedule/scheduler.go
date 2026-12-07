@@ -272,24 +272,34 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	if err != nil {
 		return s.handleError(dbctx, e, d, pub, err)
 	}
+	created := false
 	if pub == nil {
 		pub = &domain.Publication{ScheduleEntryID: e.ID, DraftID: d.ID, Platform: d.Platform, AccountID: acc.ID, IdempotencyKey: key}
+		created = true
 		if err := s.st.CreatePublication(dbctx, pub); err != nil {
 			if !errors.Is(err, store.ErrConflict) {
 				return err
 			}
+			created = false
 			if pub, err = s.st.GetPublicationByIdempotencyKey(dbctx, key); err != nil {
 				return err
 			}
 		}
 	}
 	pub.Attempts++
+	// A publication that existed before this run belongs to a retry: an
+	// earlier attempt may have posted (RetryEntry resets Attempts).
+	attempt := publish.Attempt{Number: 1}
+	if !created {
+		attempt.Number = max(pub.Attempts, 2)
+	}
 	pub.Status = domain.PublicationPending
 	if err := s.st.UpdatePublication(dbctx, pub); err != nil {
 		return err
 	}
 
 	pctx, cancel := context.WithTimeout(ctx, s.cfg.PublishTimeout)
+	pctx = publish.WithAttempt(pctx, attempt)
 	res, perr := conn.Publish(pctx, acc, publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}, key)
 	cancel()
 	if perr != nil {

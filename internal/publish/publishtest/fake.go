@@ -15,6 +15,8 @@ type Call struct {
 	Account        publish.Account
 	Content        publish.PostContent
 	IdempotencyKey string
+	// Attempt is the publish.Attempt attached to the context, if any.
+	Attempt publish.Attempt
 }
 
 // Fake is an in-memory connector. Configure the exported fields before use;
@@ -51,10 +53,11 @@ func (f *Fake) Validate(c publish.PostContent) []publish.Issue {
 	return publish.ValidateLength(c.Render(), f.Caps)
 }
 
-func (f *Fake) Publish(_ context.Context, acc publish.Account, c publish.PostContent, key string) (publish.PublishResult, error) {
+func (f *Fake) Publish(ctx context.Context, acc publish.Account, c publish.PostContent, key string) (publish.PublishResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, Call{Account: acc, Content: c, IdempotencyKey: key})
+	at, _ := publish.AttemptFrom(ctx)
+	f.calls = append(f.calls, Call{Account: acc, Content: c, IdempotencyKey: key, Attempt: at})
 	if len(f.Errors) > 0 {
 		err := f.Errors[0]
 		f.Errors = f.Errors[1:]

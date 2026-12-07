@@ -340,6 +340,33 @@ func TestPublishDuplicateCheckFailureIsIgnored(t *testing.T) {
 	}
 }
 
+// A recurring draft posts the same title again: the first attempt of a new
+// schedule entry must not return the earlier repetition's post; a retry
+// still finds a post of an earlier attempt.
+func TestPublishDuplicateCheckOnlyOnRetry(t *testing.T) {
+	var submits atomic.Int32
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/submit" {
+			submits.Add(1)
+			_, _ = w.Write([]byte(`{"json":{"errors":[],"data":{"url":"u","id":"n1","name":"t3_n1"}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"children":[{"kind":"t3","data":{"name":"t3_old","id":"old","author":"Zenit","title":"Big news",
+			"permalink":"/r/zenit/comments/old/big_news/","created_utc":` + jsonNum(t0.Add(-8*time.Hour).Unix()) + `}}]}}`))
+	})
+	pc := publish.PostContent{Text: "Big news\nbody"}
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 1})
+	res, err := f.c.Publish(ctx, defaultAccount(t), pc, "idem")
+	if err != nil || res.ExternalID != "t3_n1" || submits.Load() != 1 {
+		t.Fatalf("first attempt: %+v %v submits %d", res, err, submits.Load())
+	}
+	ctx = publish.WithAttempt(context.Background(), publish.Attempt{Number: 2})
+	res, err = f.c.Publish(ctx, defaultAccount(t), pc, "idem")
+	if err != nil || res.ExternalID != "t3_old" || submits.Load() != 1 {
+		t.Fatalf("retry: %+v %v submits %d", res, err, submits.Load())
+	}
+}
+
 func TestPublishInvalidContent(t *testing.T) {
 	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("unexpected request") })
 	_, err := f.c.Publish(context.Background(), defaultAccount(t), publish.PostContent{Text: strings.Repeat("x", 400)}, "")

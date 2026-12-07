@@ -421,9 +421,11 @@ type submitResponse struct {
 
 // Publish submits a link or self post to the configured subreddit. Reddit
 // has no idempotency key: when idempotencyKey is set and the account's
-// username is known, the subreddit's newest posts are checked first and a
-// post by the same user with the same title within DuplicateWindow is
-// returned instead of posting again.
+// username is known, a retry (see publish.Attempt) first checks the
+// subreddit's newest posts and returns a post by the same user with the same
+// title within DuplicateWindow instead of posting again. A first attempt
+// cannot have posted anything and skips the check, so that a recurring draft
+// is not mistaken for one of its earlier repetitions.
 func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, idempotencyKey string) (publish.PublishResult, error) {
 	var st Settings
 	if err := acc.DecodeSettings(&st); err != nil {
@@ -437,7 +439,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if err != nil {
 		return publish.PublishResult{}, err
 	}
-	if idempotencyKey != "" && s.settings.Username != "" {
+	if at, ok := publish.AttemptFrom(ctx); idempotencyKey != "" && s.settings.Username != "" && (!ok || at.Number > 1) {
 		if res, ok := c.findExisting(ctx, s, p.Title); ok {
 			return res, nil
 		}

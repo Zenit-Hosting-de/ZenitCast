@@ -55,3 +55,30 @@ func TestRetryEntryResetsAttemptCounter(t *testing.T) {
 		t.Fatalf("draft %s", got.Status)
 	}
 }
+
+// The scheduler tells connectors whether a Publish call is a first attempt
+// or a retry, so that connectors without platform idempotency only look for
+// an earlier post on retries.
+func TestPublishAttemptInContext(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.conn.Errors = []error{publish.Transient(publish.CodeServer, "boom", nil)}
+	s := e.service(func(c *schedule.Config) {
+		c.Retry = schedule.RetryPolicy{MaxAttempts: 3, InitialBackoff: time.Minute, Multiplier: 2, MaxBackoff: time.Hour}
+	})
+	d := e.approvedDraft()
+	at := e.clock.Now()
+	if _, err := s.Schedule(context.Background(), d.ID, schedule.Request{PlannedAt: &at}, "rita"); err != nil {
+		t.Fatal(err)
+	}
+	mustTick(t, s)
+	e.clock.Advance(time.Hour)
+	mustTick(t, s)
+	calls := e.conn.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("calls %d", len(calls))
+	}
+	if calls[0].Attempt.Number != 1 || calls[1].Attempt.Number != 2 {
+		t.Fatalf("attempts %+v, %+v", calls[0].Attempt, calls[1].Attempt)
+	}
+}
