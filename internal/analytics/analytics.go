@@ -115,9 +115,6 @@ type Collector struct {
 	accounts map[accountKey]time.Time
 
 	nextAnalytics time.Time
-	// analyticsFrom is the start of the oldest period Run has not collected
-	// yet; zero before the first analytics step.
-	analyticsFrom time.Time
 }
 
 type backoff struct {
@@ -199,42 +196,69 @@ func (c *Collector) Run(ctx context.Context) error {
 }
 
 // maxAnalyticsBackfill caps how many missed periods one Run step asks the
-// provider for, so a period that keeps failing does not grow the work
-// without bound.
+// provider for per campaign, so a period that keeps failing or a long
+// downtime does not grow the work without bound.
 const maxAnalyticsBackfill = 31
 
-// runAnalytics is the analytics step of Run. It collects the last full
-// period and every earlier period that Run missed since its last
-// successful step (late runs, provider outages across a period boundary).
+// ClickGracePeriod is how long after a campaign's end (EndsAt) its clicks
+// are still collected: links stay online after the campaign ends, and the
+// post metrics are fetched for 30 days after publication as well. Periods
+// that start after EndsAt plus ClickGracePeriod are not asked for.
+const ClickGracePeriod = 30 * 24 * time.Hour
+
+// collectsClicks reports whether clicks of the campaign are collected for
+// the period starting at from.
+func collectsClicks(camp domain.Campaign, from time.Time) bool {
+	return camp.EndsAt == nil || from.Before(camp.EndsAt.Add(ClickGracePeriod))
+}
+
+// runAnalytics is the analytics step of Run. For every active campaign it
+// collects the last full period and every earlier period since the last
+// collected one. The progress is stored per campaign
+// (store.SetCampaignAnalyticsCollected), so periods missed while Run was
+// late, the provider was down or ZenitCast was stopped are caught up, also
+// after a restart (at most maxAnalyticsBackfill periods). A campaign whose
+// period fails is retried from that period at the next step.
 func (c *Collector) runAnalytics(ctx context.Context, now time.Time) error {
-	iv := c.cfg.AnalyticsInterval
-	last, to := AnalyticsPeriod(now, iv)
-	start := last
-	if !c.analyticsFrom.IsZero() && c.analyticsFrom.Before(last) {
-		start = c.analyticsFrom
-		if oldest := last.Add(-(maxAnalyticsBackfill - 1) * iv); start.Before(oldest) {
-			start = oldest
-		}
+	if _, ok := c.cfg.Provider.(NoopProvider); ok {
+		return nil
 	}
-	var failed time.Time
+	iv := c.cfg.AnalyticsInterval
+	last, _ := AnalyticsPeriod(now, iv)
+	oldest := last.Add(-(maxAnalyticsBackfill - 1) * iv)
+	campaigns, err := c.cfg.Store.ListCampaigns(ctx, true)
+	if err != nil {
+		return err
+	}
+	progress, err := c.cfg.Store.CampaignAnalyticsProgress(ctx)
+	if err != nil {
+		return err
+	}
 	var errs []error
-	for from := start; !from.After(last); from = from.Add(iv) {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	for _, camp := range campaigns {
+		start := last
+		if until, ok := progress[camp.ID]; ok && until.Before(last) {
+			start = until.UTC().Truncate(iv)
+			if start.Before(oldest) {
+				start = oldest
+			}
 		}
-		if _, err := c.collectPeriod(ctx, from, from.Add(iv)); err != nil {
-			errs = append(errs, err)
-			if failed.IsZero() {
-				failed = from
+		for from := start; !from.After(last) && collectsClicks(camp, from); from = from.Add(iv) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if _, err := c.collectCampaign(ctx, camp, from, from.Add(iv)); err != nil {
+				errs = append(errs, err)
+				break
+			}
+			if err := c.cfg.Store.SetCampaignAnalyticsCollected(ctx, camp.ID, from.Add(iv)); err != nil {
+				errs = append(errs, err)
+				break
 			}
 		}
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
-	}
-	c.analyticsFrom = to
-	if !failed.IsZero() {
-		c.analyticsFrom = failed
 	}
 	return errors.Join(errs...)
 }
@@ -478,35 +502,10 @@ func (c *Collector) collectPeriod(ctx context.Context, from, to time.Time) (int,
 		if ctx.Err() != nil {
 			break
 		}
-		// Skip periods that are already stored instead of asking the
-		// provider again; the unique index drops rows of a racing collector.
-		done, err := c.cfg.Store.HasAnalyticsPeriod(ctx, camp.ID, from)
-		if err != nil {
-			errs = append(errs, err)
+		if !collectsClicks(camp, from) {
 			continue
 		}
-		if done {
-			continue
-		}
-		rows, err := c.cfg.Provider.Clicks(ctx, camp, from, to)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		for i := range rows {
-			r := &rows[i]
-			r.CampaignID = camp.ID
-			if r.PeriodStart.IsZero() {
-				r.PeriodStart = from
-			}
-			if r.PeriodEnd.IsZero() {
-				r.PeriodEnd = to
-			}
-		}
-		// All rows of the period in one transaction: a partly stored period
-		// would count as done above and its missing rows would never be
-		// fetched again.
-		n, err := c.cfg.Store.InsertAnalyticsSnapshots(ctx, rows)
+		n, err := c.collectCampaign(ctx, camp, from, to)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -514,4 +513,33 @@ func (c *Collector) collectPeriod(ctx context.Context, from, to time.Time) (int,
 		stored += n
 	}
 	return stored, errors.Join(errs...)
+}
+
+// collectCampaign asks the provider for the clicks of one campaign in
+// [from, to) and stores the rows, unless the period is stored already.
+func (c *Collector) collectCampaign(ctx context.Context, camp domain.Campaign, from, to time.Time) (int, error) {
+	// Skip periods that are already stored instead of asking the provider
+	// again; the unique index drops rows of a racing collector.
+	done, err := c.cfg.Store.HasAnalyticsPeriod(ctx, camp.ID, from)
+	if err != nil || done {
+		return 0, err
+	}
+	rows, err := c.cfg.Provider.Clicks(ctx, camp, from, to)
+	if err != nil {
+		return 0, err
+	}
+	for i := range rows {
+		r := &rows[i]
+		r.CampaignID = camp.ID
+		if r.PeriodStart.IsZero() {
+			r.PeriodStart = from
+		}
+		if r.PeriodEnd.IsZero() {
+			r.PeriodEnd = to
+		}
+	}
+	// All rows of the period in one transaction: a partly stored period
+	// would count as done above and its missing rows would never be
+	// fetched again.
+	return c.cfg.Store.InsertAnalyticsSnapshots(ctx, rows)
 }
