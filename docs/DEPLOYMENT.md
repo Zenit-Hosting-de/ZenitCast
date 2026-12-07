@@ -222,8 +222,35 @@ Using a built image:
   kubectl -n zenitcast rollout status deploy/app deploy/worker
   ```
 
-- **Helm:** `--set image.tag=sha-1234567 --set 'imagePullSecrets[0].name=ghcr'`. For a moving tag such as `edge`
-  also set `--set image.pullPolicy=Always`.
+- **Helm chart of the same commit (one command):** next to every image, the workflow publishes the Helm chart of
+  that commit, signed with cosign (keyless), to `oci://ghcr.io/zenit-hosting-de/charts/zenitcast`. Its default
+  values pin the image by digest and install the bundled PostgreSQL and Valkey, so one command gives a running
+  instance:
+
+  ```sh
+  helm install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast \
+    --version 0.1.0-edge.123 -n zenitcast --create-namespace
+  ```
+
+  The version is `<chart version>-<edge or branch>.<run number>` (branch with every character other than
+  `A-Z a-z 0-9 -` replaced by `-`), e.g. `0.1.0-claude-friendly-edison-ot8uu8.57`. The exact command for a commit is
+  in the summary of its Image workflow run (Actions → Image → the run → Summary). These are semver pre-releases, so
+  Helm only picks them with `--version` or `--devel`; `helm install … --devel` (without `--version`) installs the
+  newest one, `helm show chart oci://ghcr.io/zenit-hosting-de/charts/zenitcast --devel` shows which that is. Upgrade
+  with `helm upgrade zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version <new> -n zenitcast`.
+  While the package is private, create the `ghcr` pull secret above first, log Helm in
+  (`echo "$GHCR_TOKEN" | helm registry login ghcr.io -u <github-user> --password-stdin`) and add
+  `--set 'imagePullSecrets[0].name=ghcr'` to the install. Verify the chart:
+
+  ```sh
+  cosign verify ghcr.io/zenit-hosting-de/charts/zenitcast:0.1.0-edge.123 \
+    --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/image\.yml@refs/heads/' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  ```
+
+- **Helm, release chart with a built image:** `--set image.tag=sha-1234567 --set 'imagePullSecrets[0].name=ghcr'`.
+  For a moving tag such as `edge` also set `--set image.pullPolicy=Always`. A chart built from a commit pins its image
+  by digest; to run another tag with it, also set `--set image.digest=`.
 
 The images use the same database migrations as releases. Moving from a branch image back to an older release is a
 rollback and needs the backup from before the update (see [Updates and rollback](#updates-and-rollback)).
