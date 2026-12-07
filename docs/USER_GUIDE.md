@@ -317,9 +317,14 @@ Beispiele für Wiederholungen:
 | `FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=10` | am Monatsersten um 10:00 |
 
 **Zeitslots** pflegt ein Admin unter **Termine**: pro Plattform und optional pro Konto ein Wochentag, eine Uhrzeit und
-eine Zeitzone. Standard-Slots je Plattform kommen aus dem Dokument `platforms`.
+eine Zeitzone. Standard-Slots je Plattform kommen aus dem Dokument `platforms`. Sie gelten nur, solange die Plattform
+keinen aktiven Zeitslot hat, und zwar in der Zeitzone der Konfiguration. Admins sehen sie unter **Termine** im Bereich
+**Standard-Slots**, nur lesbar und mit dem Hinweis, ob sie gerade verwendet werden. Ändern kannst du sie unter
+**Einstellungen** im Dokument `platforms`.
 
-Unter **Termine** siehst du alle geplanten Veröffentlichungen. Du kannst sie verschieben oder streichen.
+Unter **Termine** siehst du alle geplanten Veröffentlichungen. Du kannst sie verschieben oder streichen. Die Liste zeigt
+höchstens 1000 Termine (die frühesten im Zeitraum). Gibt es mehr, steht darüber der Hinweis „Nicht alle Termine
+angezeigt“. Wähle dann einen kürzeren Zeitraum oder eine Plattform.
 **Planung aufheben** im Review-Editor eines eingeplanten Entwurfs setzt ihn auf `DRAFT` zurück und streicht alle
 offenen Termine.
 

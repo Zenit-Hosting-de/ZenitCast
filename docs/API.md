@@ -120,7 +120,7 @@ a detail on `accessKey`, so the key never goes to another server unnoticed. The 
 
 | Method | Path | Role | Body / Result |
 |---|---|---|---|
-| GET | `/api/schedule?from&to&platform` | any | `[ScheduleEntry & {"draft": PlatformDraft, "publication"?: Publication}]` |
+| GET | `/api/schedule?from&to&platform&status&draftId&limit` | any | `[ScheduleEntry & {"draft": PlatformDraft, "publication"?: Publication}]`, ordered by `plannedAt`, at most `limit` (default 1000, max 5000). The cap is not signalled in the response: ask for one entry more than you show (the web UI sends `limit=1001`) and tell the user when it comes back, never drop entries silently |
 | PATCH | `/api/schedule/{id}` | R | `{"plannedAt"}` |
 | DELETE | `/api/schedule/{id}` | R | cancel |
 | POST | `/api/schedule/{id}/retry` | R | retry a FAILED entry |
