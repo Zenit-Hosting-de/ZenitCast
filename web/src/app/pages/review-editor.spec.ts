@@ -1,9 +1,12 @@
+import { Provider } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
 import { PlatformDraft, User } from '../core/models';
 import { Session } from '../core/session';
-import { Responder, fakeFetch, jsonResponse } from '../core/testing';
+import { RecordedRequest, Responder, fakeFetch, jsonResponse } from '../core/testing';
 import { ReviewEditorPage } from './review-editor';
 
 const NOW = '2026-12-07T09:00:00Z';
@@ -44,6 +47,8 @@ async function setup(
     variants?: PlatformDraft[];
     validation?: unknown[];
     routes?: Record<string, Responder>;
+    providers?: Provider[];
+    user?: User;
   } = {},
 ) {
   const variants = options.variants ?? [main];
@@ -76,9 +81,13 @@ async function setup(
     ...options.routes,
   });
   TestBed.configureTestingModule({
-    providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    providers: [
+      provideRouter([]),
+      { provide: FETCH, useValue: fake.fetch },
+      ...(options.providers ?? []),
+    ],
   });
-  TestBed.inject(Session).user.set(admin);
+  TestBed.inject(Session).user.set(options.user ?? admin);
   const fixture = TestBed.createComponent(ReviewEditorPage);
   fixture.componentRef.setInput('id', main.id);
   await settle(fixture);
@@ -328,5 +337,178 @@ describe('ReviewEditorPage', () => {
     expect(requests.some((r) => r.url === '/api/drafts/d1/schedule')).toBe(true);
     const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
     expect(loads.length).toBe(2);
+  });
+});
+
+/** A scripted dialog and toast for the reject and unschedule actions. */
+function actionMocks(dialog: { open?: string; confirm?: boolean } = {}) {
+  const toast = { show: vi.fn(), success: vi.fn(), error: vi.fn() };
+  const zDialog = {
+    open: vi.fn(() => ({ closed: of(dialog.open) })),
+    confirm: vi.fn(() => of(dialog.confirm ?? true)),
+  };
+  return {
+    toast,
+    zDialog,
+    providers: [
+      { provide: ZToast, useValue: toast },
+      { provide: ZDialog, useValue: zDialog },
+    ],
+  };
+}
+
+const reviewer: User = { ...admin, id: 'u2', username: 'rev', role: 'REVIEWER' };
+const editor: User = { ...admin, id: 'u3', username: 'ed', role: 'EDITOR' };
+
+describe('ReviewEditorPage reject', () => {
+  function posts(requests: RecordedRequest[], url: string) {
+    return requests.filter((r) => r.method === 'POST' && r.url === url);
+  }
+
+  it('is offered to reviewers only, for drafts in review', async () => {
+    const asEditor = await setup(draft({}), { user: editor });
+    expect(() => button(asEditor.el, 'Ablehnen')).toThrow();
+    TestBed.resetTestingModule();
+    const asReviewer = await setup(draft({}), { user: reviewer });
+    expect(button(asReviewer.el, 'Ablehnen').disabled).toBe(false);
+    TestBed.resetTestingModule();
+    const approved = await setup(draft({ status: 'APPROVED' } as Partial<PlatformDraft>), {
+      user: reviewer,
+    });
+    expect(() => button(approved.el, 'Ablehnen')).toThrow();
+  });
+
+  it('asks for a required reason in a danger dialog', async () => {
+    const mocks = actionMocks();
+    const { fixture, el, requests } = await setup(draft({}), { providers: mocks.providers });
+    button(el, 'Ablehnen').click();
+    await settle(fixture);
+    expect(mocks.zDialog.open).toHaveBeenCalledTimes(1);
+    const config = (mocks.zDialog.open.mock.calls[0] as unknown[])[1] as {
+      data: Record<string, unknown>;
+    };
+    expect(config.data).toEqual(
+      expect.objectContaining({
+        confirmLabel: 'Ablehnen',
+        requiredMessage: 'Schreib kurz, was geändert werden soll.',
+        danger: true,
+      }),
+    );
+    // Cancelled: nothing is sent.
+    expect(posts(requests, '/api/drafts/d1/reject')).toEqual([]);
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+  });
+
+  it('sends the reason and reloads the draft', async () => {
+    const main = draft({ version: 3 });
+    const mocks = actionMocks({ open: 'Bitte kürzen' });
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: {
+        'POST /api/drafts/d1/reject': () => jsonResponse({ ...main, status: 'REJECTED' }),
+      },
+    });
+    button(el, 'Ablehnen').click();
+    await settle(fixture);
+    const sent = posts(requests, '/api/drafts/d1/reject');
+    expect(sent.length).toBe(1);
+    // The server takes only the comment for a rejection; it carries no version.
+    expect(JSON.parse(String(sent[0].body))).toEqual({ comment: 'Bitte kürzen' });
+    expect(mocks.toast.success).toHaveBeenCalledWith('Entwurf abgelehnt');
+    const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
+    expect(loads.length).toBe(2);
+  });
+
+  it('shows the server error and keeps the draft', async () => {
+    const mocks = actionMocks({ open: 'Bitte kürzen' });
+    const { fixture, el, requests } = await setup(draft({}), {
+      providers: mocks.providers,
+      routes: {
+        'POST /api/drafts/d1/reject': () =>
+          jsonResponse(
+            { error: { code: 'conflict', message: 'Der Entwurf ist nicht mehr in Prüfung.' } },
+            409,
+          ),
+      },
+    });
+    button(el, 'Ablehnen').click();
+    await settle(fixture);
+    expect(mocks.toast.error).toHaveBeenCalledWith('Der Entwurf ist nicht mehr in Prüfung.');
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+    const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
+    expect(loads.length).toBe(1);
+  });
+
+  it('cannot reject over unsaved text', async () => {
+    const { fixture, el } = await setup(draft({}));
+    await type(fixture, 'Ungespeichert');
+    expect(button(el, 'Ablehnen').disabled).toBe(true);
+  });
+});
+
+describe('ReviewEditorPage unschedule', () => {
+  const scheduled = () =>
+    draft({ status: 'SCHEDULED', approvedVersion: 2, version: 2 } as Partial<PlatformDraft>);
+
+  it('is offered to reviewers only, for scheduled drafts', async () => {
+    const asEditor = await setup(scheduled(), { user: editor });
+    expect(() => button(asEditor.el, 'Planung aufheben')).toThrow();
+    TestBed.resetTestingModule();
+    const asReviewer = await setup(scheduled(), { user: reviewer });
+    expect(button(asReviewer.el, 'Planung aufheben').disabled).toBe(false);
+  });
+
+  it('confirms in a danger dialog and sends nothing when declined', async () => {
+    const mocks = actionMocks({ confirm: false });
+    const { fixture, el, requests } = await setup(scheduled(), { providers: mocks.providers });
+    button(el, 'Planung aufheben').click();
+    await settle(fixture);
+    expect(mocks.zDialog.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Planung aufheben?',
+        confirmLabel: 'Planung aufheben',
+        danger: true,
+      }),
+    );
+    expect(requests.some((r) => r.url === '/api/drafts/d1/unschedule')).toBe(false);
+  });
+
+  it('unschedules and reloads the draft', async () => {
+    const main = scheduled();
+    const mocks = actionMocks();
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: {
+        'POST /api/drafts/d1/unschedule': () => jsonResponse({ ...main, status: 'DRAFT' }),
+      },
+    });
+    button(el, 'Planung aufheben').click();
+    await settle(fixture);
+    const sent = requests.filter(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/unschedule',
+    );
+    expect(sent.length).toBe(1);
+    // The server takes no version for unscheduling; the request has no body.
+    expect(sent[0].body).toBeUndefined();
+    expect(mocks.toast.success).toHaveBeenCalledWith('Planung aufgehoben');
+    const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
+    expect(loads.length).toBe(2);
+  });
+
+  it('shows the server error and does not reload', async () => {
+    const mocks = actionMocks();
+    const { fixture, el, requests } = await setup(scheduled(), {
+      providers: mocks.providers,
+      routes: {
+        'POST /api/drafts/d1/unschedule': () =>
+          jsonResponse({ error: { code: 'conflict', message: 'Schon veröffentlicht.' } }, 409),
+      },
+    });
+    button(el, 'Planung aufheben').click();
+    await settle(fixture);
+    expect(mocks.toast.error).toHaveBeenCalledWith('Schon veröffentlicht.');
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+    const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
+    expect(loads.length).toBe(1);
   });
 });
