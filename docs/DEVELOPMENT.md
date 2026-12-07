@@ -63,6 +63,10 @@ Rules for tests:
 - **Connectors:** test against `net/http/httptest` servers, never against real platforms.
 - **Time:** inject a clock; do not call `time.Now()` directly in scheduling logic.
 
+- **Migrations:** every file in `internal/store/migrations` needs a working `-- +goose Down` section, because
+  `TestMigrateUpDownUp` runs all of them down and up again. Down migrations are for tests only; production rollback
+  means restoring the backup taken before the update (see DEPLOYMENT.md, "Updates and rollback").
+
 Linting:
 
 ```sh

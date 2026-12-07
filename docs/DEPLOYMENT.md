@@ -387,3 +387,20 @@ docker run --rm -v zenitcast_zenitcast-data:/data -v "$PWD":/backup debian:trixi
   tar czf /backup/zenitcast-data.tgz -C /data --exclude=./tools .
 docker compose -f compose.json start worker
 ```
+
+### Updates and rollback
+
+Migrations only move forward in production. The app applies pending migrations on start, and the binary has no
+command to undo them: the down sections of the migration files exist for the test suite only
+(`MigrateDownAll`/`MigrateTo` in `internal/store`). An older version does not know the newer schema and is not tested
+against it, so do not simply start the previous image after an update.
+
+Before every update:
+
+1. Back up the database (`pg_dump -Fc`, see above) and note the running version (`zenitcast version`).
+2. Update the image tag (`ZENITCAST_VERSION`, the manifests or `image.tag`) and start the new version.
+
+To go back, stop app and worker, restore the dump taken before the update into an empty database (or with
+`pg_restore --clean --if-exists`), set the previous image tag and start again. Everything written after the backup
+(new drafts, publications, audit entries) is lost, so roll back only if the new version cannot be fixed forward;
+posts published in the meantime stay on the platforms. Keep the encryption key unchanged across the rollback.
