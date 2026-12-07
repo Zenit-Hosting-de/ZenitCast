@@ -1,9 +1,17 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
-import { User } from '../core/models';
+import { AdapterHealth, Role, User } from '../core/models';
 import { Session } from '../core/session';
-import { Responder, fakeFetch, jsonResponse } from '../core/testing';
+import {
+  RecordedRequest,
+  Responder,
+  emptyResponse,
+  fakeFetch,
+  jsonResponse,
+} from '../core/testing';
 import { LlmPage } from './llm';
 
 const editor: User = {
@@ -145,5 +153,165 @@ describe('LlmPage calls', () => {
     const query = new URLSearchParams(older.url.split('?')[1]);
     expect(query.get('before')).toBe(at);
     expect(query.get('beforeId')).toBe('c049');
+  });
+});
+
+describe('LlmPage actions', () => {
+  async function render(
+    role: Role,
+    health: AdapterHealth,
+    routes: Record<string, Responder> = {},
+    dialog: { open?: unknown; confirm?: boolean } = {},
+  ) {
+    const fake = fakeFetch({
+      'GET /api/llm/adapters': () =>
+        jsonResponse([
+          {
+            id: 'claude',
+            displayName: 'Claude Code',
+            preset: 'claude',
+            enabled: true,
+            vendor: { name: 'Anthropic', termsUrl: 'https://example.invalid' },
+            state: { adapter: 'claude', health, updatedAt: '2026-12-07T09:00:00Z' },
+          },
+        ]),
+      'GET /api/llm/stats': () => jsonResponse([]),
+      'GET /api/llm/calls': () => jsonResponse([]),
+      'GET /api/llm/jobs': () =>
+        jsonResponse([
+          {
+            id: 'j1',
+            task: 'draft',
+            status: 'FAILED',
+            strategy: 'single',
+            request: {},
+            createdAt: '2026-12-07T09:00:00Z',
+          },
+        ]),
+      ...routes,
+    });
+    const toast = { success: vi.fn(), error: vi.fn(), show: vi.fn() };
+    const zDialog = {
+      open: vi.fn(() => ({ closed: of(dialog.open) })),
+      confirm: vi.fn(() => of(dialog.confirm ?? true)),
+    };
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZToast, useValue: toast },
+        { provide: ZDialog, useValue: zDialog },
+      ],
+    });
+    TestBed.inject(Session).user.set({ ...editor, role });
+    const fixture = TestBed.createComponent(LlmPage);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    const button = (label: string) =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(label));
+    const click = async (label: string) => {
+      button(label)!.click();
+      await settle();
+    };
+    const sent = (method: string, url: string): RecordedRequest[] =>
+      fake.requests.filter((r) => r.method === method && r.url.split('?')[0] === url);
+    return { el, button, click, sent, settle, toast, zDialog };
+  }
+
+  it('shows adapter actions only to admins and job retries only to editors', async () => {
+    const reviewer = await render('REVIEWER', 'UP');
+    expect(reviewer.button('Prüfen')).toBeUndefined();
+    expect(reviewer.button('Token hinterlegen')).toBeUndefined();
+    expect(reviewer.button('Erneut anstoßen')).toBeUndefined();
+    expect(reviewer.el.textContent).not.toContain('Aufruf-Log');
+    expect(reviewer.sent('GET', '/api/llm/calls')).toEqual([]);
+    TestBed.resetTestingModule();
+
+    const editorView = await render('EDITOR', 'UP');
+    expect(editorView.button('Prüfen')).toBeUndefined();
+    expect(editorView.button('Erneut anstoßen')).toBeDefined();
+  });
+
+  it('offers only the installation while the CLI is missing', async () => {
+    const { button } = await render('ADMIN', 'NOT_INSTALLED');
+    expect(button('Installieren')).toBeDefined();
+    expect(button('Anmelden')).toBeUndefined();
+    expect(button('Entfernen')).toBeUndefined();
+  });
+
+  it('stores the token entered in the dialog', async () => {
+    const { click, sent, toast } = await render(
+      'ADMIN',
+      'UP',
+      { 'PUT /api/llm/adapters/claude/token': () => emptyResponse() },
+      { open: 'sk-geheim' },
+    );
+    await click('Token hinterlegen');
+    expect(JSON.parse(String(sent('PUT', '/api/llm/adapters/claude/token')[0].body))).toEqual({
+      token: 'sk-geheim',
+    });
+    expect(toast.success).toHaveBeenCalledWith('Token gespeichert');
+    expect(sent('GET', '/api/llm/adapters').length).toBe(2);
+  });
+
+  it('removes the CLI only after confirmation', async () => {
+    const { click, sent, zDialog } = await render('ADMIN', 'UP', {}, { confirm: false });
+    await click('Entfernen');
+    expect(zDialog.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Claude Code entfernen?', danger: true }),
+    );
+    expect(sent('POST', '/api/llm/adapters/claude/uninstall')).toEqual([]);
+  });
+
+  it('reports the probe result as a warning when the adapter is not up', async () => {
+    const { click, toast } = await render('ADMIN', 'UP', {
+      'POST /api/llm/adapters/claude/probe': () =>
+        jsonResponse({ adapter: 'claude', health: 'DOWN', updatedAt: '2026-12-07T09:00:00Z' }),
+    });
+    await click('Prüfen');
+    expect(toast.show).toHaveBeenCalledWith(expect.stringMatching(/^Claude Code: /), {
+      status: 'warning',
+    });
+  });
+
+  it('lifts a pause', async () => {
+    const { click, sent, toast } = await render('ADMIN', 'PAUSED', {
+      'POST /api/llm/adapters/claude/unpause': () => emptyResponse(),
+    });
+    await click('Pause aufheben');
+    expect(sent('POST', '/api/llm/adapters/claude/unpause').length).toBe(1);
+    expect(toast.success).toHaveBeenCalledWith('Pause von Claude Code aufgehoben');
+  });
+
+  it('uploads the chosen credentials archive for the adapter', async () => {
+    const { el, click, settle, sent, toast } = await render('ADMIN', 'UP', {
+      'POST /api/llm/adapters/claude/credentials': () => emptyResponse(),
+    });
+    const input = el.querySelector('input[type="file"]') as HTMLInputElement;
+    const pick = vi.spyOn(input, 'click').mockImplementation(() => undefined);
+    await click('Zugangsdaten hochladen');
+    expect(pick).toHaveBeenCalled();
+    Object.defineProperty(input, 'files', { value: [new File(['x'], 'claude.tar.gz')] });
+    input.dispatchEvent(new Event('change'));
+    await settle();
+    const body = sent('POST', '/api/llm/adapters/claude/credentials')[0].body as FormData;
+    expect((body.get('archive') as File).name).toBe('claude.tar.gz');
+    expect(toast.success).toHaveBeenCalledWith('Zugangsdaten für Claude Code hochgeladen');
+  });
+
+  it('retries a failed job and reports errors', async () => {
+    const { click, sent, toast } = await render('EDITOR', 'UP', {
+      'POST /api/llm/jobs/j1/retry': () =>
+        jsonResponse({ error: { code: 'conflict', message: 'Job läuft schon.' } }, 409),
+    });
+    await click('Erneut anstoßen');
+    expect(sent('POST', '/api/llm/jobs/j1/retry').length).toBe(1);
+    expect(toast.error).toHaveBeenCalledWith('Job läuft schon.');
   });
 });
