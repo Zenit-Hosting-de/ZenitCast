@@ -228,10 +228,29 @@ func (s *Store) DeleteLLMCallsBefore(ctx context.Context, t time.Time) (int64, e
 // Their calls go with them; ideas and drafts keep their row with
 // llm_job_id cleared. Jobs whose result was not handled yet are kept
 // unless they finished before t as well.
+//
+// Every deleted job clears llm_job_id on its ideas and drafts, so the jobs
+// are deleted in batches of llmJobDeleteBatch: each statement then holds
+// its locks briefly instead of for one long transaction.
 func (s *Store) DeleteLLMJobsBefore(ctx context.Context, t time.Time) (int64, error) {
-	tag, err := s.db.Exec(ctx, `DELETE FROM llm_job WHERE created_at < $1 AND status IN ('DONE', 'FAILED')
-		AND (handled_at IS NOT NULL OR finished_at < $1)`, t)
-	return tag.RowsAffected(), err
+	return s.deleteLLMJobsBefore(ctx, t, llmJobDeleteBatch)
+}
+
+// llmJobDeleteBatch is the number of jobs DeleteLLMJobsBefore deletes per
+// statement (about 0.1 s each with their ideas and drafts).
+const llmJobDeleteBatch = 1000
+
+func (s *Store) deleteLLMJobsBefore(ctx context.Context, t time.Time, batch int64) (int64, error) {
+	var total int64
+	for {
+		tag, err := s.db.Exec(ctx, `DELETE FROM llm_job WHERE id IN (SELECT id FROM llm_job
+			WHERE created_at < $1 AND status IN ('DONE', 'FAILED') AND (handled_at IS NOT NULL OR finished_at < $1)
+			LIMIT $2)`, t, batch)
+		total += tag.RowsAffected()
+		if err != nil || tag.RowsAffected() < batch {
+			return total, err
+		}
+	}
 }
 
 // LLMStats is the per-adapter aggregate returned by LLMStatsByAdapter

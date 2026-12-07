@@ -57,3 +57,34 @@ func TestDeleteLLMJobsBefore(t *testing.T) {
 		t.Fatalf("idea keeps llm_job_id %v", got.LLMJobID)
 	}
 }
+
+// Retention deletes in batches; every old job must go however the count
+// divides into batches, and the kept jobs must stay.
+func TestDeleteLLMJobsBeforeInBatches(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{4, 5} {
+		s := storetest.New(t)
+		c := ctx(t)
+		old := time.Now().Add(-200 * 24 * time.Hour)
+		for i := 0; i < n; i++ {
+			j := &domain.LLMJob{Task: domain.TaskDrafts, CreatedAt: old}
+			must(t, s.CreateLLMJob(c, j))
+			_, err := s.UpdateLLMJobStatus(c, j.ID, domain.JobQueued, domain.JobDone, nil)
+			must(t, err)
+			must(t, s.MarkLLMJobHandled(c, j.ID))
+		}
+		kept := &domain.LLMJob{Task: domain.TaskDrafts, CreatedAt: old}
+		must(t, s.CreateLLMJob(c, kept))
+
+		got, err := s.DeleteLLMJobsBeforeBatch(c, time.Now().Add(-90*24*time.Hour), 2)
+		must(t, err)
+		if got != int64(n) {
+			t.Fatalf("%d old jobs: deleted %d", n, got)
+		}
+		left, err := s.ListLLMJobs(c, store.LLMJobFilter{})
+		must(t, err)
+		if len(left) != 1 || left[0].ID != kept.ID {
+			t.Fatalf("%d old jobs: left %+v", n, left)
+		}
+	}
+}
