@@ -250,6 +250,12 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	if d.Status == domain.DraftScheduled {
 		d, err = s.rv.StartPublishing(dbctx, d.ID, d.Version, map[string]any{"entryId": e.ID})
 		if err != nil {
+			var te *review.TransitionError
+			if errors.As(err, &te) && te.From == domain.DraftPublishing {
+				// Another worker (e.g. without the Redis lock) publishes
+				// this draft right now: left DUE for recovery.
+				return nil
+			}
 			if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrVersionConflict) ||
 				errors.Is(err, review.ErrInvalidTransition) || errors.Is(err, review.ErrNotApproved) {
 				return s.cancel(dbctx, e, err.Error())
