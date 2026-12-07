@@ -177,11 +177,15 @@ einen JSON-Editor für alles, eine Versionshistorie (mit Zurücksetzen) sowie Ex
 | `brand` | Tonalität, Anrede (Du/Sie), verbotene Formulierungen, Standard-Hashtags, Produkte mit Links, Calls-to-Action, Beispieltexte |
 | `platforms` | pro Plattform Länge, Ton, Hashtag-Regeln, Standard-Zeitslots |
 | `prompts` | eigene Prompt-Vorlagen (überschreiben die mitgelieferten) |
-| `general` | Zeitzone (Standard `Europe/Berlin`), Sprache, Aufbewahrung der LLM-Logs in Tagen (Standard 90) |
+| `general` | Zeitzone (Standard `Europe/Berlin`), Sprache, Aufbewahrung der LLM-Logs in Tagen (Standard 90) und des Audit-Logs in Tagen (`auditLogRetentionDays`, Standard 365, mindestens 30) |
 | `llm` | Adapter, Modelle, Timeouts, Routing, Warteschlange |
 
 Ein ausgefülltes Beispiel für eine Markenstimme liegt in `defaults/examples/`. Übernimm es nicht 1:1, sondern
 beschreib deine eigene Marke: Je konkreter die Beispiele und Verbote, desto weniger musst du später nachbessern.
+
+Verbotene Formulierungen prüft ZenitCast ohne Rücksicht auf Groß- und Kleinschreibung, Leerzeichen und unsichtbare
+Zeichen; „ß“ und „ss“ gelten als gleich („größte“ findet auch „GRÖSSTE“). Schreibweisen, die sich nur darin
+unterscheiden, zählen als eine Formulierung: Sie stehen einmal im Prompt und erzeugen höchstens eine Warnung.
 
 Änderungen gelten sofort. Gibt es zwischen Laden und Speichern eine neuere Version, bekommst du einen Konflikt
 gemeldet und lädst neu.

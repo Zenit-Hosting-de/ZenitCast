@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -105,7 +106,9 @@ func Render(c Config) string {
 		fmt.Fprintf(&b, "Sprache: %s\n", c.Language)
 	}
 	writeList(&b, "Richtlinien", c.Guidelines)
-	if phrases := nonEmpty(c.ForbiddenPhrases); len(phrases) > 0 {
+	// Same list the checker uses: without duplicate variants and without
+	// phrases that are invisible after normalisation.
+	if phrases := c.Checker().display; len(phrases) > 0 {
 		quoted := make([]string, len(phrases))
 		for i, p := range phrases {
 			quoted[i] = "„" + p + "“"
@@ -179,27 +182,34 @@ func nonEmpty(in []string) []string {
 // but a phrase that itself starts or ends with a non-word character (e.g.
 // "100%") is matched without a boundary on that side. Phrases and text are
 // compared in NFKC form with invisible format characters (soft hyphen,
-// zero-width space, word joiner, …) removed, so decomposed umlauts,
-// fullwidth letters or a "&shy;" copied from a source do not hide a phrase.
+// zero-width space, word joiner, …) removed and full Unicode case folding
+// applied, so decomposed umlauts, fullwidth letters or a "&shy;" copied from
+// a source do not hide a phrase, and "ß" matches "SS" ("größte" is found in
+// "GRÖSSTE") in either direction.
 type Checker struct {
-	phrases []string
+	phrases []string // original spelling, for warnings
+	display []string // visible, whitespace-collapsed spelling, for the prompt
 	res     []*regexp.Regexp
 }
 
-// NewChecker compiles the phrases. Empty and duplicate phrases are ignored.
+// NewChecker compiles the phrases. Empty phrases, phrases that are empty
+// after normalisation and variants of an earlier phrase (differing only in
+// case, whitespace, invisible characters, Unicode form or ß/ss) are
+// ignored; the first spelling wins.
 func NewChecker(phrases []string) *Checker {
 	c := &Checker{}
 	seen := map[string]bool{}
 	for _, p := range nonEmpty(phrases) {
-		k := strings.ToLower(p)
 		n := normalize(p)
 		// A phrase of invisible characters only would compile to an
 		// empty pattern that matches every text.
-		if seen[k] || strings.TrimSpace(n) == "" {
+		k := strings.Join(strings.Fields(n), " ")
+		if k == "" || seen[k] {
 			continue
 		}
 		seen[k] = true
 		c.phrases = append(c.phrases, p)
+		c.display = append(c.display, strings.Join(strings.Fields(stripFormat(p)), " "))
 		c.res = append(c.res, compilePhrase(n))
 	}
 	return c
@@ -232,15 +242,19 @@ func compilePhrase(p string) *regexp.Regexp {
 }
 
 // normalize removes invisible format characters (Unicode category Cf) and
-// returns the NFKC form of s.
+// returns the case-folded NFKC form of s.
 func normalize(s string) string {
-	s = strings.Map(func(r rune) rune {
+	return cases.Fold().String(norm.NFKC.String(stripFormat(s)))
+}
+
+// stripFormat removes invisible format characters (Unicode category Cf).
+func stripFormat(s string) string {
+	return strings.Map(func(r rune) rune {
 		if unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r
 	}, s)
-	return norm.NFKC.String(s)
 }
 
 // Matches returns the configured phrases (original spelling) found in text,

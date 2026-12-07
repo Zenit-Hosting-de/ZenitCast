@@ -2,6 +2,7 @@ package brand
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -23,7 +24,12 @@ func TestConfigCheckerPhrases(t *testing.T) {
 		{"phrase with trimmed spaces", []string{"  bester Preis  "}, "Der beste Preis", nil},
 		{"multi-word across line break", []string{"bester Preis"}, "unser bester\n  Preis", []string{"bester Preis"}},
 		{"umlaut word boundary", []string{"Ö"}, "Öl", nil},
-		{"sharp s is not case-folded to SS", []string{"größte"}, "Die GRÖSSTE", nil},
+		{"sharp s is case-folded to SS", []string{"größte"}, "Die GRÖSSTE", []string{"größte"}},
+		{"SS is case-folded to sharp s", []string{"GRÖSSTE"}, "die größte", []string{"GRÖSSTE"}},
+		{"capital sharp s", []string{"Straße"}, "STRAẞE", []string{"Straße"}},
+		{"sharp s keeps word boundary", []string{"groß"}, "Großartig", nil},
+		{"normalised variants reported once", []string{"Gratis  Angebot", "gratis\u00adangebot", "gratis angebot", "ＧＲＡＴＩＳ Angebot"}, "Gratis Angebot", []string{"Gratis  Angebot"}},
+		{"sharp s variants reported once", []string{"Straße", "STRASSE", "strasse"}, "strasse", []string{"Straße"}},
 		{"punctuation phrase without boundary", []string{"100%"}, "Wir sind 100%ig sicher", []string{"100%"}},
 		{"punctuation phrase keeps word boundary on word side", []string{"100%"}, "zu100% sicher", nil},
 		{"regex metacharacters are literal", []string{"a.b"}, "axb a+b", nil},
@@ -44,5 +50,16 @@ func TestConfigCheckerPhrases(t *testing.T) {
 	var nilChecker *Checker
 	if nilChecker.Matches("x") != nil || len(nilChecker.Check("x")) != 0 {
 		t.Fatal("nil checker matched")
+	}
+}
+
+func TestRenderForbiddenPhrasesLikeChecker(t *testing.T) {
+	out := Render(Config{ForbiddenPhrases: []string{"\u200b", "Gratis  Angebot", "gratis angebot", "billig\u00ad", "\u2060 \ufeff", "Straße", "STRASSE"}})
+	want := "Verwende niemals diese Formulierungen: „Gratis Angebot“, „billig“, „Straße“\n"
+	if !strings.Contains(out, want) {
+		t.Fatalf("Render = %q, want line %q", out, want)
+	}
+	if out := Render(Config{ForbiddenPhrases: []string{"\u200b", " "}}); strings.Contains(out, "Verwende niemals") {
+		t.Fatalf("invisible phrases rendered: %q", out)
 	}
 }
