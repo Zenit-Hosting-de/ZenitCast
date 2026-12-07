@@ -15,6 +15,10 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
+// handlerTimeout bounds one handler call, which is not cancelled when the
+// consumer's context ends.
+const handlerTimeout = 2 * time.Minute
+
 // Handler processes the result of a finished job (DONE or FAILED). It runs
 // after the job status, the result and the call records were committed.
 type Handler func(ctx context.Context, job domain.LLMJob, result Result) error
@@ -199,7 +203,11 @@ func (rc *ResultConsumer) dispatch(ctx context.Context, job domain.LLMJob, r Res
 	backoff := rc.HandlerBackoff
 	attempts := max(rc.HandlerAttempts, 1)
 	for i := 1; ; i++ {
-		err := safeCall(ctx, h, job, r)
+		// The job is already final, so a redelivery does not run the
+		// handler again: a shutdown must not cut a running handler off.
+		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handlerTimeout)
+		err := safeCall(hctx, h, job, r)
+		cancel()
 		if err == nil {
 			return
 		}

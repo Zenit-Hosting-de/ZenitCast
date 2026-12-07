@@ -288,3 +288,32 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// A shutdown while a result handler runs must not cut the handler off: the
+// job is already final, so a redelivery would not run it again.
+func TestHandlerSurvivesShutdown(t *testing.T) {
+	c, q, st := newClient(t)
+	row, err := c.Enqueue(context.Background(), "ideas", "p", nil, nil)
+	must(t, err)
+	rc := jobs.NewResultConsumer(q, st, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handled := make(chan struct{}, 1)
+	rc.Register("ideas", func(hctx context.Context, _ domain.LLMJob, _ jobs.Result) error {
+		cancel() // shutdown begins while the handler runs
+		select {
+		case <-hctx.Done():
+			return hctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+		handled <- struct{}{}
+		return nil
+	})
+	must(t, rc.Handle(ctx, jobs.Message{Kind: jobs.KindResult, JobID: row.ID,
+		Result: &jobs.Result{JobID: row.ID, Task: "ideas", Status: domain.JobDone, Text: "x"}}))
+	select {
+	case <-handled:
+	default:
+		t.Fatal("handler was cut off by the shutdown")
+	}
+}
