@@ -1,0 +1,63 @@
+{
+  "id": "claude",
+  "displayName": "Claude Code",
+  "vendor": {
+    "name": "Anthropic",
+    "termsUrl": "https://www.anthropic.com/legal/consumer-terms"
+  },
+  "install": {
+    "command": [
+      "sh", "-c",
+      "set -e; curl -fsSL https://claude.ai/install.sh | bash -s \"$CLAUDE_CODE_VERSION\"; mkdir -p \"$ZENITCAST_TOOLS_BIN\"; ln -sf \"$HOME/.local/bin/claude\" \"$ZENITCAST_TOOLS_BIN/claude\""
+    ],
+    "versionCommand": ["claude", "--version"],
+    "env": {
+      "CLAUDE_CODE_VERSION": "2.1.0"
+    }
+  },
+  "uninstall": {
+    "command": [
+      "sh", "-c",
+      "rm -f \"$ZENITCAST_TOOLS_BIN/claude\" \"$HOME/.local/bin/claude\"; rm -rf \"$HOME/.local/share/claude\""
+    ]
+  },
+  "login": {
+    "command": ["claude", "setup-token"],
+    "mode": "pty"
+  },
+  "invoke": {
+    "command": "claude",
+    "args": [
+      "-p",
+      "--output-format", "json",
+      "--max-turns", "1",
+      "--disallowedTools", "Bash,Edit,Write,MultiEdit,Read,Glob,Grep,LS,WebFetch,WebSearch,NotebookEdit,NotebookRead,Task,TodoWrite"
+    ],
+    "promptVia": "stdin",
+    "modelArg": "--model",
+    "parser": "claude-json",
+    "env": {
+      "DISABLE_AUTOUPDATER": "1",
+      "DISABLE_TELEMETRY": "1",
+      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+    }
+  },
+  "limitDetection": {
+    "patterns": ["usage limit reached", "rate limit", "quota", "\\b429\\b", "limit will reset"],
+    "resetTimePattern": "\\|(\\d{10,13})",
+    "defaultPauseMinutes": 60
+  },
+  "authErrorPatterns": [
+    "not logged in",
+    "invalid api key",
+    "please run /login",
+    "unauthorized",
+    "\\b401\\b",
+    "oauth token has expired",
+    "authentication_error"
+  ],
+  "healthProbe": {
+    "prompt": "Antworte nur mit OK.",
+    "intervalMinutes": 60
+  }
+}
