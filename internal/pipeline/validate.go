@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -25,9 +26,12 @@ var leftoverRe = regexp.MustCompile(`\{\{\s*[^{}]*\}\}`)
 // Validate computes the warnings of a draft: forbidden brand phrases in the
 // rendered text, the connector's Validate (length, empty text, …), the
 // stricter length limit of the platform rules, too many hashtags and
-// unfilled {{…}} placeholders. The result is never nil. It can be passed
-// to review.Options.Validate.
-func (s *Service) Validate(_ context.Context, d *domain.PlatformDraft) []domain.Warning {
+// unfilled {{…}} placeholders. When the draft names an account, the
+// connector's account-specific limits are used (publish.ValidateFor and
+// publish.CapabilitiesFor, e.g. the character limit of a Mastodon
+// instance). The result is never nil. It can be passed to
+// review.Options.Validate.
+func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
 	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
 	var conn publish.Connector
 	if s.opts.Registry != nil {
@@ -35,9 +39,13 @@ func (s *Service) Validate(_ context.Context, d *domain.PlatformDraft) []domain.
 	}
 	rendered := content.Render()
 	var caps publish.Capabilities
+	var acc *publish.Account
+	vctx, cancel := context.WithTimeout(ctx, validationTimeout)
+	defer cancel()
 	if conn != nil {
 		rendered = publish.Render(conn, content)
-		caps = conn.Capabilities()
+		acc = s.validationAccount(vctx, d)
+		caps = publish.CapabilitiesFor(vctx, conn, acc)
 	}
 	cfg := s.opts.Config
 	out := brand.NewChecker(cfg.Brand().ForbiddenPhrases).Check(rendered)
@@ -53,13 +61,33 @@ func (s *Service) Validate(_ context.Context, d *domain.PlatformDraft) []domain.
 		}
 	}
 	if conn != nil {
-		out = append(out, conn.Validate(content)...)
+		out = append(out, publish.ValidateFor(vctx, conn, acc, content)...)
 	}
 	if m := leftoverRe.FindString(rendered); m != "" {
 		out = append(out, domain.Warning{Code: WarningPlaceholder,
 			Message: fmt.Sprintf("Der Text enthält einen nicht ersetzten Platzhalter: %s", m)})
 	}
 	return dedupWarnings(out)
+}
+
+// validationTimeout bounds account-specific limit lookups (which may query
+// the platform, e.g. a Mastodon instance) during validation.
+const validationTimeout = 5 * time.Second
+
+// validationAccount returns the connector view of the draft's account for
+// account-specific validation, or nil when the draft has no account or it
+// cannot be loaded (validation then uses the static limits). Only the
+// non-secret settings are provided; credentials are never decrypted for
+// validation.
+func (s *Service) validationAccount(ctx context.Context, d *domain.PlatformDraft) *publish.Account {
+	if d.AccountID == nil || s.st == nil {
+		return nil
+	}
+	a, err := s.st.GetPlatformAccount(ctx, *d.AccountID)
+	if err != nil || a.Platform != d.Platform {
+		return nil
+	}
+	return &publish.Account{ID: a.ID, Platform: a.Platform, DisplayName: a.DisplayName, Settings: a.Settings}
 }
 
 // dedupWarnings keeps the first warning per code, except that different
