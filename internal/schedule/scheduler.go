@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
@@ -57,11 +59,16 @@ func (s *Service) Maintain(ctx context.Context) error {
 	return errors.Join(err1, err2, err3)
 }
 
+// materializeChunk is the number of recurrences MaterializeRecurrences
+// handles per transaction.
+const materializeChunk = 500
+
 // MaterializeRecurrences creates the entries of all recurrences of
 // SCHEDULED drafts up to now+Horizon. Occurrences before now or not after a
 // recurrence's latest materialised occurrence are never created, so the call
 // is idempotent; moving an entry by hand does not change that cursor.
-// It returns the number of created entries.
+// Recurrences are handled in chunks, each with one insert and one cursor
+// update in a transaction. It returns the number of created entries.
 func (s *Service) MaterializeRecurrences(ctx context.Context) (int, error) {
 	recs, err := s.st.ListActiveRecurrences(ctx)
 	if err != nil {
@@ -71,43 +78,68 @@ func (s *Service) MaterializeRecurrences(ctx context.Context) (int, error) {
 	end := now.Add(s.cfg.Horizon)
 	created := 0
 	var errs []error
-	for _, r := range recs {
-		_, last, err := s.st.RecurrenceProgress(ctx, r.ID)
+	for len(recs) > 0 {
+		n := min(len(recs), materializeChunk)
+		c, err := s.materialize(ctx, recs[:n], now, end)
+		created += c
 		if err != nil {
 			errs = append(errs, err)
-			continue
 		}
+		recs = recs[n:]
+	}
+	return created, errors.Join(errs...)
+}
+
+// materialize creates the entries of recs up to end and advances their
+// cursors in one transaction.
+func (s *Service) materialize(ctx context.Context, recs []store.ActiveRecurrence, now, end time.Time) (int, error) {
+	var occ []store.Occurrence
+	var ids []uuid.UUID
+	var upto []time.Time
+	for _, r := range recs {
 		from := now
-		if last != nil && !last.Before(from) {
+		if last := r.MaterializedUntil; last != nil && !last.Before(from) {
 			from = last.Add(time.Second)
 		}
-		times, err := Occurrences(r, from, end)
+		times, err := Occurrences(r.Recurrence, from, end)
 		if err != nil {
 			s.log.Warn("invalid recurrence", "recurrence", r.ID, "err", err)
 			continue
 		}
-		var added []domain.ScheduleEntry
-		var upto *time.Time
+		if len(times) == 0 {
+			continue
+		}
 		for _, t := range times {
-			id := r.ID
-			e := domain.ScheduleEntry{DraftID: r.DraftID, RecurrenceID: &id, PlannedAt: t}
-			if err := s.st.CreateScheduleEntry(ctx, &e); err != nil && !errors.Is(err, store.ErrConflict) {
-				errs = append(errs, err)
-				break
-			} else if err == nil {
-				added = append(added, e)
-			}
-			upto = &t
+			occ = append(occ, store.Occurrence{RecurrenceID: r.ID, PlannedAt: t})
 		}
-		if upto != nil {
-			if err := s.st.AdvanceRecurrence(ctx, r.ID, *upto); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		created += len(added)
-		s.indexAdd(ctx, added...)
+		ids = append(ids, r.ID)
+		upto = append(upto, times[len(times)-1])
 	}
-	return created, errors.Join(errs...)
+	if len(occ) == 0 {
+		return 0, nil
+	}
+	var added []domain.ScheduleEntry
+	var err error
+	for attempt := 1; ; attempt++ {
+		err = s.st.WithTx(ctx, func(q *store.Store) error {
+			var err error
+			if added, err = q.CreateRecurrenceEntries(ctx, occ); err != nil {
+				return err
+			}
+			return q.AdvanceRecurrences(ctx, ids, upto)
+		})
+		// ErrConflict: a recurrence was deleted while the insert ran (its
+		// draft was unscheduled or edited). Run the chunk again; deleted
+		// recurrences are skipped then.
+		if err == nil || !errors.Is(err, store.ErrConflict) || attempt == 3 {
+			break
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	s.indexAdd(ctx, added...)
+	return len(added), nil
 }
 
 func (s *Service) shouldPoll(ctx context.Context, now time.Time) bool {

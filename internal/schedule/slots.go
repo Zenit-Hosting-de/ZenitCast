@@ -157,22 +157,14 @@ func (s *Service) markRecurrencesTaken(ctx context.Context, q *store.Store, take
 		return err
 	}
 	for _, r := range recs {
-		d, err := q.GetDraft(ctx, r.DraftID)
-		if err != nil {
-			return err
-		}
-		if d.Platform != platform || (accountID != nil && d.AccountID != nil && *d.AccountID != *accountID) {
+		if r.Platform != platform || (accountID != nil && r.AccountID != nil && *r.AccountID != *accountID) {
 			continue
 		}
-		_, last, err := q.RecurrenceProgress(ctx, r.ID)
-		if err != nil {
-			return err
-		}
 		start := from
-		if last != nil && !last.Before(start) {
+		if last := r.MaterializedUntil; last != nil && !last.Before(start) {
 			start = last.Add(time.Second)
 		}
-		times, err := Occurrences(r, start, to)
+		times, err := Occurrences(r.Recurrence, start, to)
 		if err != nil {
 			continue // invalid rules are skipped by the generator as well
 		}

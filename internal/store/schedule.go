@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -112,15 +113,37 @@ func (s *Store) GetRecurrence(ctx context.Context, id uuid.UUID) (*domain.Recurr
 	return scanRecurrence(s.db.QueryRow(ctx, `SELECT `+recurrenceCols+` FROM recurrence WHERE id = $1`, id))
 }
 
-// ListRecurrences returns all recurrences whose draft is SCHEDULED (the
-// ones the rolling generator must extend).
-func (s *Store) ListActiveRecurrences(ctx context.Context) ([]domain.Recurrence, error) {
-	rows, err := s.db.Query(ctx, `SELECT r.id, r.draft_id, r.rrule, r.timezone, r.until, r.max_count
+// ActiveRecurrence is a recurrence of a SCHEDULED draft with its
+// materialisation cursor.
+type ActiveRecurrence struct {
+	domain.Recurrence
+	// MaterializedUntil is the latest occurrence materialised (nil if none),
+	// as reported by RecurrenceProgress.
+	MaterializedUntil *time.Time
+	// Platform and AccountID are those of the draft.
+	Platform  string
+	AccountID *uuid.UUID
+}
+
+// ListActiveRecurrences returns all recurrences whose draft is SCHEDULED
+// (the ones the rolling generator must extend) with their cursor, ordered
+// by id.
+func (s *Store) ListActiveRecurrences(ctx context.Context) ([]ActiveRecurrence, error) {
+	rows, err := s.db.Query(ctx, `SELECT r.id, r.draft_id, r.rrule, r.timezone, r.until, r.max_count,
+			COALESCE(r.materialized_until, (SELECT max(e.planned_at) FROM schedule_entry e WHERE e.recurrence_id = r.id)),
+			d.platform, d.account_id
 		FROM recurrence r JOIN platform_draft d ON d.id = r.draft_id WHERE d.status = 'SCHEDULED' ORDER BY r.id`)
 	if err != nil {
 		return nil, err
 	}
-	return collect(rows, scanRecurrence)
+	return collect(rows, func(row pgx.Row) (*ActiveRecurrence, error) {
+		var x ActiveRecurrence
+		if err := row.Scan(&x.ID, &x.DraftID, &x.RRule, &x.Timezone, &x.Until, &x.MaxCount, &x.MaterializedUntil,
+			&x.Platform, &x.AccountID); err != nil {
+			return nil, err
+		}
+		return &x, nil
+	})
 }
 
 // ListRecurrencesByDraft returns the recurrences of a draft.
@@ -154,6 +177,68 @@ func (s *Store) RecurrenceProgress(ctx context.Context, id uuid.UUID) (count int
 func (s *Store) AdvanceRecurrence(ctx context.Context, id uuid.UUID, t time.Time) error {
 	_, err := s.db.Exec(ctx, `UPDATE recurrence SET materialized_until = GREATEST(materialized_until, $2)
 		WHERE id = $1`, id, t)
+	return mapErr(err)
+}
+
+// Occurrence is one occurrence of a recurrence to materialise.
+type Occurrence struct {
+	RecurrenceID uuid.UUID
+	PlannedAt    time.Time
+}
+
+// CreateRecurrenceEntries inserts PLANNED entries for the occurrences in one
+// statement and returns the created ones in input order. Occurrences that
+// already have an entry, that are not after the recurrence's current cursor
+// (see RecurrenceProgress; it may have moved since the caller read it) or
+// whose recurrence no longer exists are skipped; the draft is taken from the
+// recurrence. A recurrence deleted while the
+// statement runs yields ErrConflict (foreign key), like CreateScheduleEntry.
+func (s *Store) CreateRecurrenceEntries(ctx context.Context, occ []Occurrence) ([]domain.ScheduleEntry, error) {
+	if len(occ) == 0 {
+		return nil, nil
+	}
+	ids := make([]uuid.UUID, len(occ))
+	recs := make([]uuid.UUID, len(occ))
+	ats := make([]time.Time, len(occ))
+	for i, o := range occ {
+		ids[i], recs[i], ats[i] = uuid.New(), o.RecurrenceID, o.PlannedAt
+	}
+	rows, err := s.db.Query(ctx, `INSERT INTO schedule_entry (id, draft_id, recurrence_id, planned_at, status)
+		SELECT u.id, r.draft_id, u.rec, u.at, 'PLANNED'
+		FROM unnest($1::uuid[], $2::uuid[], $3::timestamptz[]) WITH ORDINALITY AS u(id, rec, at, ord)
+		JOIN recurrence r ON r.id = u.rec
+		WHERE u.at > COALESCE(r.materialized_until,
+			(SELECT max(e.planned_at) FROM schedule_entry e WHERE e.recurrence_id = r.id), '-infinity')
+		ORDER BY u.ord
+		ON CONFLICT (recurrence_id, planned_at) WHERE recurrence_id IS NOT NULL DO NOTHING
+		RETURNING id, draft_id, recurrence_id, planned_at, status, created_at`, ids, recs, ats)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	out, err := collect(rows, scanEntry)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	pos := make(map[uuid.UUID]int, len(ids))
+	for i, id := range ids {
+		pos[id] = i
+	}
+	sort.Slice(out, func(i, j int) bool { return pos[out[i].ID] < pos[out[j].ID] })
+	return out, nil
+}
+
+// AdvanceRecurrences moves the materialisation cursors of the recurrences
+// ids[i] to ts[i] in one statement, each unless it is already later.
+// Missing recurrences are ignored.
+func (s *Store) AdvanceRecurrences(ctx context.Context, ids []uuid.UUID, ts []time.Time) error {
+	if len(ids) != len(ts) {
+		return errors.New("store: AdvanceRecurrences: ids and times differ in length")
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := s.db.Exec(ctx, `UPDATE recurrence r SET materialized_until = GREATEST(r.materialized_until, u.t)
+		FROM unnest($1::uuid[], $2::timestamptz[]) AS u(id, t) WHERE r.id = u.id`, ids, ts)
 	return mapErr(err)
 }
 
