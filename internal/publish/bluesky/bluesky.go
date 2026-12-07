@@ -131,6 +131,7 @@ var (
 	_ publish.Connector        = (*Connector)(nil)
 	_ publish.ConnectionTester = (*Connector)(nil)
 	_ publish.Renderer         = (*Connector)(nil)
+	_ publish.AccountValidator = (*Connector)(nil)
 
 	_ publish.AppPasswordConnector = (*Connector)(nil)
 )
@@ -175,7 +176,28 @@ func (c *Connector) Render(pc publish.PostContent) string {
 }
 
 func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
-	issues := validateText(c.Render(pc))
+	return validate(pc, true)
+}
+
+// CapabilitiesFor implements publish.AccountValidator; the capabilities do
+// not depend on the account.
+func (c *Connector) CapabilitiesFor(context.Context, publish.Account) publish.Capabilities {
+	return c.Capabilities()
+}
+
+// ValidateFor implements publish.AccountValidator: like Validate, but long
+// links count in full when the account disables link shortening, as they do
+// in Publish.
+func (c *Connector) ValidateFor(_ context.Context, acc publish.Account, pc publish.PostContent) []publish.Issue {
+	var st Settings
+	if err := acc.DecodeSettings(&st); err != nil {
+		return c.Validate(pc)
+	}
+	return validate(pc, boolOr(st.ShortenLinks, true))
+}
+
+func validate(pc publish.PostContent, shorten bool) []publish.Issue {
+	issues := validateText(BuildRichText(pc.Render(), shorten).Text)
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l) {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
 	}

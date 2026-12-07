@@ -434,6 +434,23 @@ func TestIdempotentRetryAfterLostResponse(t *testing.T) {
 	}
 }
 
+// An account that disables link shortening posts links in full, so
+// validation for that account must count them in full too.
+func TestValidateForShortenLinksOff(t *testing.T) {
+	c := New(Options{})
+	pc := publish.PostContent{Text: strings.Repeat("a", 260), LinkURL: "https://example.com/" + strings.Repeat("x", 200)}
+	off := false
+	settings, _ := json.Marshal(Settings{ShortenLinks: &off})
+	acc := publish.Account{Platform: c.Platform(), Settings: settings}
+	is := publish.ValidateFor(context.Background(), c, &acc, pc)
+	if len(is) != 1 || is[0].Code != publish.IssueTooLong {
+		t.Fatalf("issues %v", is)
+	}
+	if is := publish.ValidateFor(context.Background(), c, &publish.Account{Platform: c.Platform()}, pc); len(is) != 0 {
+		t.Fatalf("default issues %v", is)
+	}
+}
+
 func TestValidate(t *testing.T) {
 	c := New(Options{})
 	if is := c.Validate(publish.PostContent{Text: strings.Repeat("a", 300)}); len(is) != 0 {
