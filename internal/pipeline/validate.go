@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
@@ -21,7 +22,31 @@ const (
 	WarningPlaceholder     = "placeholder"
 )
 
-var leftoverRe = regexp.MustCompile(`\{\{\s*[^{}]*\}\}`)
+var (
+	leftoverRe = regexp.MustCompile(`\{\{\s*[^{}]*\}\}`)
+	// hashtagRe matches hashtags like publish.PostContent.Render recognizes them.
+	hashtagRe = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_&/])#([\p{L}\p{N}_]+)`)
+	digitsRe  = regexp.MustCompile(`^\p{N}+$`)
+)
+
+// countHashtags counts the distinct hashtags (case-insensitive) of a draft:
+// those in the rendered text (written inline by the model or appended from
+// the hashtags field) and those of the field. Pure numbers ("#1") are not
+// hashtags.
+func countHashtags(rendered string, tags []string) int {
+	seen := map[string]bool{}
+	for _, m := range hashtagRe.FindAllStringSubmatch(rendered, -1) {
+		if !digitsRe.MatchString(m[1]) {
+			seen[strings.ToLower(m[1])] = true
+		}
+	}
+	for _, t := range tags {
+		if t = strings.TrimPrefix(publish.NormalizeHashtag(t), "#"); t != "" {
+			seen[strings.ToLower(t)] = true
+		}
+	}
+	return len(seen)
+}
 
 // Validate computes the warnings of a draft: forbidden brand phrases in the
 // rendered text, the connector's Validate (length, empty text, …), the
@@ -55,7 +80,7 @@ func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domai
 			out = append(out, publish.ValidateLength(rendered, publish.Capabilities{
 				MaxLength: rules.MaxLength, LinkLength: caps.LinkLength})...)
 		}
-		if n := len(d.Hashtags); n > 0 && (!rules.Hashtags.Allowed() || n > rules.Hashtags.Max) {
+		if n := countHashtags(rendered, d.Hashtags); n > 0 && (!rules.Hashtags.Allowed() || n > rules.Hashtags.Max) {
 			out = append(out, domain.Warning{Code: WarningTooManyHashtags,
 				Message: fmt.Sprintf("Zu viele Hashtags: %d, erlaubt sind %d.", n, max(rules.Hashtags.Max, 0))})
 		}

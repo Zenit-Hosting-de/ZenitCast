@@ -116,3 +116,32 @@ func TestCleanTextReplacesWholeURL(t *testing.T) {
 		}
 	}
 }
+
+// Hashtags the model wrote into the text count towards the platform's
+// hashtag limit, together with the hashtags field.
+func TestValidateCountsHashtagsInText(t *testing.T) {
+	s := &Service{opts: Options{Config: testConfig(), Registry: testRegistry()}}
+	tooMany := func(d *domain.PlatformDraft) bool {
+		for _, w := range s.Validate(context.Background(), d) {
+			if w.Code == WarningTooManyHashtags {
+				return true
+			}
+		}
+		return false
+	}
+	cases := []struct {
+		d    domain.PlatformDraft
+		want bool
+	}{
+		{domain.PlatformDraft{Platform: "discord", Text: "Neu: #Hosting und #Cloud"}, true},
+		{domain.PlatformDraft{Platform: "discord", Text: "Platz #1, siehe https://e.org/#faq und a#b"}, false},
+		{domain.PlatformDraft{Platform: "mastodon", Text: "#Hosting #Cloud", Hashtags: []string{"#Server"}}, true},
+		{domain.PlatformDraft{Platform: "mastodon", Text: "#Hosting neu", Hashtags: []string{"#hosting", "#Cloud"}}, false},
+		{domain.PlatformDraft{Platform: "mastodon", Text: "Neu", Hashtags: []string{"#A", "#B", "#C"}}, true},
+	}
+	for _, c := range cases {
+		if got := tooMany(&c.d); got != c.want {
+			t.Errorf("%s %q %v: too many = %v, want %v", c.d.Platform, c.d.Text, c.d.Hashtags, got, c.want)
+		}
+	}
+}
