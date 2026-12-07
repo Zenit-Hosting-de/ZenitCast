@@ -17,6 +17,7 @@ func TestForeignKeysOfBulkDeletesAreIndexed(t *testing.T) {
 	for _, fk := range []struct{ table, column string }{
 		{"idea", "llm_job_id"},
 		{"platform_draft", "llm_job_id"},
+		{"idea", "source_item_id"},
 	} {
 		var ok bool
 		must(t, s.Pool().QueryRow(c, `
