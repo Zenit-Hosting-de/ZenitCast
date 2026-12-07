@@ -36,7 +36,7 @@ import {
   Z_MENU,
 } from 'zenit-ui';
 import { Api } from '../core/api';
-import { ApiClient, ApiError, errorMessage } from '../core/api-client';
+import { ApiError, errorMessage } from '../core/api-client';
 import { formatDateTime, formatNumber, platformName, splitList } from '../core/format';
 import { Campaign, Source, SourceInput, SourceItem, SourceType } from '../core/models';
 import {
@@ -779,7 +779,6 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
 })
 export class SourcesPage {
   private readonly api = inject(Api);
-  private readonly http = inject(ApiClient);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
   protected readonly session = inject(Session);
@@ -887,9 +886,7 @@ export class SourcesPage {
   protected async generateIdeas(source: Source, item: SourceItem): Promise<void> {
     this.generating.set(item.id);
     try {
-      await this.http.post<{ jobId: string }>(
-        `/sources/${encodeURIComponent(source.id)}/items/${encodeURIComponent(item.id)}/ideas`,
-      );
+      await this.api.generateItemIdeas(source.id, item.id);
       this.toast.success(`Ideen für ${item.title} werden erzeugt`);
     } catch (e) {
       this.toast.error(`Ideen nicht angefordert: ${errorMessage(e)}`);

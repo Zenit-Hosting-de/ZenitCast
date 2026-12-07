@@ -206,6 +206,10 @@ export class Api {
   sourceItems(id: string, limit = 20, signal?: AbortSignal): Promise<SourceItem[]> {
     return this.http.get(`/sources/${enc(id)}/items`, { query: { limit }, signal });
   }
+  /** Enqueues an ideas job for a stored item (recovery); 404 for an item of another source. */
+  generateItemIdeas(sourceId: string, itemId: string): Promise<{ jobId: string }> {
+    return this.http.post(`/sources/${enc(sourceId)}/items/${enc(itemId)}/ideas`);
+  }
   /** Ideas newest first; `before` continues after that idea (keyset cursor). */
   ideas(
     status?: IdeaStatus,
@@ -283,7 +287,7 @@ export class Api {
 
   // Schedule
   schedule(
-    filter: { from?: string; to?: string; platform?: string } = {},
+    filter: { from?: string; to?: string; platform?: string; limit?: number } = {},
     signal?: AbortSignal,
   ): Promise<ScheduleListItem[]> {
     return this.http.get('/schedule', { query: filter, signal });
