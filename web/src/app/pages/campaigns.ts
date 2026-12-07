@@ -1,6 +1,7 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { Component, computed, inject, resource, signal } from '@angular/core';
 import { FormField, form, pattern, required, submit } from '@angular/forms/signals';
+import { RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZBadge,
@@ -25,12 +26,23 @@ import {
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
-import { formatDate, formatNumber, fromLocalInput, platformName, toLocalInput } from '../core/format';
+import { formatNumber, fromLocalInput, platformName, toLocalInput } from '../core/format';
 import { Campaign, CampaignInput } from '../core/models';
 import { Session } from '../core/session';
 import { fieldError } from '../shared/forms';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
+import {
+  ReportPost,
+  campaignPeriod,
+  campaignPhase,
+  excerpt,
+  formatPercent,
+  postInteractions,
+  reportTotals,
+  sortPosts,
+} from '../shared/report';
+import { Time } from '../shared/time';
 
 /** Slug for utm_campaign: lower case, digits and hyphens. */
 export function slugify(text: string): string {
@@ -53,12 +65,19 @@ export function slugify(text: string): string {
     <z-dialog [title]="data ? 'Kampagne bearbeiten' : 'Kampagne anlegen'">
       <div class="app-form">
         @if (error()) {
-          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{
+            error()
+          }}</z-alert>
         }
         <z-field label="Name" for="camp-name" [error]="err(f.name())">
           <input zInput id="camp-name" [formField]="f.name" (blur)="suggestSlug()" />
         </z-field>
-        <z-field label="Slug" for="camp-slug" hint="Wird als utm_campaign verwendet." [error]="err(f.slug())">
+        <z-field
+          label="Slug"
+          for="camp-slug"
+          hint="Wird als utm_campaign verwendet."
+          [error]="err(f.slug())"
+        >
           <input zInput mono id="camp-slug" [formField]="f.slug" />
         </z-field>
         <z-field label="Beschreibung" for="camp-desc">
@@ -127,7 +146,11 @@ export class CampaignDialog {
       this.busy.set(true);
       this.error.set('');
       try {
-        this.ref.close(this.data ? await this.api.updateCampaign(this.data.id, body) : await this.api.createCampaign(body));
+        this.ref.close(
+          this.data
+            ? await this.api.updateCampaign(this.data.id, body)
+            : await this.api.createCampaign(body),
+        );
       } catch (e) {
         this.error.set(errorMessage(e));
       } finally {
@@ -143,6 +166,8 @@ export class CampaignDialog {
   imports: [
     LoadError,
     Loading,
+    RouterLink,
+    Time,
     ZBadge,
     ZButton,
     ZEmptyAction,
@@ -172,7 +197,9 @@ export class CampaignDialog {
           <z-empty-state title="Noch keine Kampagne">
             Kampagnen bündeln Posts und machen Klicks auswertbar.
             @if (canEdit()) {
-              <button zEmptyAction zBtn="secondary" type="button" (click)="edit(null)">Kampagne anlegen</button>
+              <button zEmptyAction zBtn="secondary" type="button" (click)="edit(null)">
+                Kampagne anlegen
+              </button>
             }
           </z-empty-state>
         } @else {
@@ -192,16 +219,28 @@ export class CampaignDialog {
                   <tr>
                     <td>{{ c.name }}</td>
                     <td class="z-mono">{{ c.slug }}</td>
-                    <td class="z-mono">{{ day(c.startsAt) }} bis {{ day(c.endsAt) }}</td>
+                    <td class="z-mono">{{ period(c) }}</td>
                     <td>
-                      <z-badge [status]="c.active ? 'success' : 'neutral'" dot>{{ c.active ? 'Aktiv' : 'Beendet' }}</z-badge>
+                      <z-badge [status]="phase(c).badge" dot>{{ phase(c).label }}</z-badge>
                     </td>
                     <td>
                       <div class="app-actions">
-                        <button zBtn="secondary" size="sm" type="button" (click)="selected.set(c)">Auswertung</button>
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [attr.aria-pressed]="selected()?.id === c.id"
+                          (click)="selected.set(c)"
+                        >
+                          Auswertung<span class="z-visually-hidden"> für {{ c.name }}</span>
+                        </button>
                         @if (canEdit()) {
-                          <button zBtn="ghost" size="sm" type="button" (click)="edit(c)">Bearbeiten</button>
-                          <button zBtn="ghost" size="sm" type="button" (click)="remove(c)">Löschen</button>
+                          <button zBtn="ghost" size="sm" type="button" (click)="edit(c)">
+                            Bearbeiten<span class="z-visually-hidden"> {{ c.name }}</span>
+                          </button>
+                          <button zBtn="ghost" size="sm" type="button" (click)="remove(c)">
+                            Löschen<span class="z-visually-hidden"> {{ c.name }}</span>
+                          </button>
                         }
                       </div>
                     </td>
@@ -215,44 +254,131 @@ export class CampaignDialog {
 
       @if (selected(); as c) {
         <z-panel [title]="'Auswertung: ' + c.name" headingLevel="2" flush>
-          <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="selected.set(null)">Schließen</button>
+          <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="selected.set(null)">
+            Schließen
+          </button>
           @if (report.error()) {
-            <app-load-error [error]="report.error()" (retry)="report.reload()" />
-          } @else if (report.isLoading()) {
+            <app-load-error
+              [error]="report.error()"
+              title="Die Auswertung ist nicht geladen"
+              (retry)="report.reload()"
+            />
+          } @else if (report.isLoading() && !report.hasValue()) {
             <app-loading label="Auswertung wird geladen" />
           } @else if (report.value(); as r) {
             <z-metrics>
-              <z-metric label="Posts" [value]="num(totals().posts)" />
+              <z-metric label="Posts" [value]="num(totals().posts)" sub="veröffentlicht" />
               <z-metric label="Impressionen" [value]="num(totals().impressions)" />
-              <z-metric label="Klicks" [value]="num(totals().clicks)" />
-              <z-metric label="Interaktionen" [value]="num(totals().likes + totals().shares + totals().comments)" sub="Likes, Shares, Kommentare" />
+              <z-metric
+                label="Klicks"
+                [value]="num(totals().clicks)"
+                [sub]="'Klickrate ' + percent(totals().clicks, totals().impressions)"
+              />
+              <z-metric
+                label="Interaktionen"
+                [value]="num(totals().interactions)"
+                sub="Likes, Shares, Kommentare"
+              />
             </z-metrics>
             @if (r.byPlatform.length === 0) {
-              <z-empty-state title="Noch keine Kennzahlen">Kennzahlen erscheinen, sobald Posts veröffentlicht sind.</z-empty-state>
+              <z-empty-state title="Noch keine Kennzahlen">
+                Kennzahlen erscheinen, sobald Posts dieser Kampagne veröffentlicht sind. ZenitCast
+                ruft sie 1 Stunde, 24 Stunden und 7 Tage nach der Veröffentlichung ab.
+              </z-empty-state>
             } @else {
               <z-table-container ariaLabel="Kennzahlen pro Plattform">
                 <table zTable>
+                  <caption class="z-visually-hidden">
+                    Kennzahlen der Kampagne
+                    {{
+                      c.name
+                    }}
+                    pro Plattform
+                  </caption>
                   <thead>
                     <tr>
-                      <th>Plattform</th>
-                      <th zNum>Posts</th>
-                      <th zNum>Impressionen</th>
-                      <th zNum>Klicks</th>
-                      <th zNum>Likes</th>
-                      <th zNum>Shares</th>
-                      <th zNum>Kommentare</th>
+                      <th scope="col">Plattform</th>
+                      <th scope="col" zNum>Posts</th>
+                      <th scope="col" zNum>Impressionen</th>
+                      <th scope="col" zNum>Anteil</th>
+                      <th scope="col" zNum>Klicks</th>
+                      <th scope="col" zNum>Klickrate</th>
+                      <th scope="col" zNum>Likes</th>
+                      <th scope="col" zNum>Shares</th>
+                      <th scope="col" zNum>Kommentare</th>
                     </tr>
                   </thead>
                   <tbody>
                     @for (p of r.byPlatform; track p.platform) {
                       <tr>
-                        <td>{{ platformLabel(p.platform) }}</td>
+                        <th scope="row">{{ platformLabel(p.platform) }}</th>
                         <td class="z-mono" zNum>{{ num(p.posts) }}</td>
                         <td class="z-mono" zNum>{{ num(p.impressions) }}</td>
+                        <td class="z-mono" zNum>
+                          {{ percent(p.impressions, totals().impressions) }}
+                        </td>
                         <td class="z-mono" zNum>{{ num(p.clicks) }}</td>
+                        <td class="z-mono" zNum>{{ percent(p.clicks, p.impressions) }}</td>
                         <td class="z-mono" zNum>{{ num(p.likes) }}</td>
                         <td class="z-mono" zNum>{{ num(p.shares) }}</td>
                         <td class="z-mono" zNum>{{ num(p.comments) }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </z-table-container>
+            }
+            @if (posts().length > 0) {
+              <z-table-container ariaLabel="Veröffentlichte Posts der Kampagne">
+                <table zTable>
+                  <caption class="z-visually-hidden">
+                    Veröffentlichte Posts der Kampagne
+                    {{
+                      c.name
+                    }}
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Veröffentlicht</th>
+                      <th scope="col">Plattform</th>
+                      <th scope="col">Post</th>
+                      <th scope="col" zNum>Impressionen</th>
+                      <th scope="col" zNum>Klicks</th>
+                      <th scope="col" zNum>Interaktionen</th>
+                      <th scope="col">Kennzahlen</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (p of posts(); track p.publication.id) {
+                      <tr>
+                        <td><app-time [value]="p.publication.publishedAt" /></td>
+                        <td>
+                          @if (p.publication.externalUrl) {
+                            <a [href]="p.publication.externalUrl" target="_blank" rel="noopener">
+                              {{ platformLabel(p.publication.platform) }}
+                              <span class="z-visually-hidden">(öffnet den Post in neuem Tab)</span>
+                            </a>
+                          } @else {
+                            {{ platformLabel(p.publication.platform) }}
+                          }
+                        </td>
+                        <td>
+                          <a
+                            [routerLink]="['/review', p.publication.draftId]"
+                            [attr.title]="p.ideaTitle || null"
+                            >{{ short(p.draftText) }}</a
+                          >
+                        </td>
+                        <td class="z-mono" zNum>{{ num(p.metrics?.impressions) }}</td>
+                        <td class="z-mono" zNum>{{ num(p.metrics?.clicks) }}</td>
+                        <td class="z-mono" zNum>{{ num(interactions(p.metrics)) }}</td>
+                        <td>
+                          @if (p.metrics) {
+                            Stand <app-time [value]="p.metrics.fetchedAt" />
+                          } @else {
+                            <z-badge status="neutral" dot>Noch nicht abgerufen</z-badge>
+                          }
+                        </td>
                       </tr>
                     }
                   </tbody>
@@ -273,27 +399,30 @@ export class CampaignsPage {
 
   protected readonly selected = signal<Campaign | null>(null);
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
-  protected readonly campaigns = resource({ loader: ({ abortSignal }) => this.api.campaigns(abortSignal) });
+  protected readonly campaigns = resource({
+    loader: ({ abortSignal }) => this.api.campaigns(abortSignal),
+  });
   protected readonly report = resource({
     params: () => this.selected()?.id,
     loader: ({ params, abortSignal }) => this.api.campaignReport(params, abortSignal),
   });
-  protected readonly totals = computed(() => {
-    const sum = { posts: 0, impressions: 0, clicks: 0, likes: 0, shares: 0, comments: 0 };
-    for (const p of this.report.value()?.byPlatform ?? []) {
-      sum.posts += p.posts;
-      sum.impressions += p.impressions;
-      sum.clicks += p.clicks;
-      sum.likes += p.likes;
-      sum.shares += p.shares;
-      sum.comments += p.comments;
-    }
-    return sum;
-  });
+  private readonly reportValue = computed(() =>
+    this.report.hasValue() ? this.report.value() : undefined,
+  );
+  protected readonly totals = computed(() => reportTotals(this.reportValue()?.byPlatform ?? []));
+  protected readonly posts = computed(() =>
+    sortPosts((this.reportValue()?.posts ?? []) as ReportPost[]),
+  );
 
   protected readonly num = formatNumber;
-  protected readonly day = formatDate;
+  protected readonly period = campaignPeriod;
   protected readonly platformLabel = platformName;
+  protected readonly percent = formatPercent;
+  protected readonly interactions = postInteractions;
+  protected readonly short = (text: string) => excerpt(text, 60);
+  protected phase(c: Campaign) {
+    return campaignPhase(c);
+  }
 
   protected edit(campaign: Campaign | null): void {
     this.dialog
