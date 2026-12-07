@@ -103,23 +103,32 @@ docker compose -f compose.json pull && docker compose -f compose.json --profile 
 Mit `edge` oder einem Branch-Tag holt `pull` jeweils den neuesten gebauten Stand. Mach vor jedem Update ein Backup:
 Ein Zurück auf eine ältere Version geht nur über das Backup.
 
-## Kubernetes mit Helm
+## Kubernetes in einem Schritt
 
-Statt Compose geht es auch mit einem Befehl in einen Kubernetes-Cluster. Das Chart bringt eine kleine PostgreSQL
-und Valkey (Redis-kompatibel) mit und erzeugt alle Schlüssel selbst:
+Statt Compose geht es auch mit einem Befehl in einen Kubernetes-Cluster. Du brauchst `kubectl` mit Zugriff auf den
+Cluster und `helm` (ab 3.14). Das Skript legt den Namespace `zenitcast` an (Pod Security Standard `restricted`),
+installiert das Chart mit einer kleinen PostgreSQL und Valkey (Redis-kompatibel), erzeugt alle Schlüssel und zeigt
+am Ende die Adresse, den Setup-Key und den Backup-Befehl:
 
 ```sh
-helm install zenitcast deploy/helm/zenitcast -n zenitcast --create-namespace
-helm test zenitcast -n zenitcast --logs                            # "ready: ok"
-kubectl -n zenitcast port-forward svc/zenitcast-app 8080:80        # dann http://localhost:8080
-kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.setup-key}' | base64 -d; echo   # Setup-Key
-kubectl -n zenitcast get secret zenitcast -o yaml > zenitcast-secret-backup.yaml               # sicher aufbewahren
+./deploy/install.sh                                         # Zugriff per kubectl port-forward
+./deploy/install.sh --domain cast.example.org --ingress-class nginx --cert-manager-issuer letsencrypt
+./deploy/install.sh --help                                  # alle Optionen
 ```
 
-Sichere das Secret gleich nach der Installation außerhalb des Clusters: Ohne den Verschlüsselungsschlüssel darin
-lassen sich gespeicherte Zugangsdaten nicht mehr entschlüsseln. `helm uninstall` lässt Secret und Datenbank-Volumes
-absichtlich stehen. Die mitgelieferte Datenbank ist für kleine Installationen gedacht; für den Produktivbetrieb mit
-verwalteter PostgreSQL, Ingress, Backups und Updates siehe [DEPLOYMENT.md](DEPLOYMENT.md#helm) und die
-[Chart-README](../deploy/helm/zenitcast/README.md).
+Ohne Checkout: Skript eines Releases herunterladen, lesen, dann ausführen (nicht direkt per `curl | bash`):
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/vX.Y.Z/deploy/install.sh
+less install.sh
+bash install.sh --version X.Y.Z
+```
+
+Der Setup-Key gilt nur, bis das erste Admin-Konto angelegt ist. Sichere das Secret gleich nach der Installation
+außerhalb des Clusters (der Befehl steht in der Ausgabe): Ohne den Verschlüsselungsschlüssel darin lassen sich
+gespeicherte Zugangsdaten nicht mehr entschlüsseln. Zum Aktualisieren startest du das Skript einfach noch einmal;
+deine Einstellungen bleiben erhalten. `helm uninstall` lässt Secret und Datenbank-Volumes absichtlich stehen. Die
+mitgelieferte Datenbank ist für kleine Installationen gedacht; für verwaltete PostgreSQL (`--external-db`), Backups
+und Updates siehe [DEPLOYMENT.md](DEPLOYMENT.md#helm) und die [Chart-README](../deploy/helm/zenitcast/README.md).
 
 Ausführlich: [USER_GUIDE.md](USER_GUIDE.md) (Bedienung), [DEPLOYMENT.md](DEPLOYMENT.md) (Betrieb).
