@@ -215,7 +215,7 @@ func TestProbeImportAndUnpause(t *testing.T) {
 	if _, err := e.hub.ImportCredentials(ctx, "fake", buf.Bytes(), "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(e.dataDir, "cli-home", "fake", "token.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(e.dataDir, "cli-home", "token.json")); err != nil {
 		t.Fatal(err)
 	}
 
