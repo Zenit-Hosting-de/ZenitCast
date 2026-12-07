@@ -117,10 +117,10 @@ interface NewIdeaData {
     ZInput,
   ],
   template: `
-    <z-dialog title="Eigene Idee">
+    <z-dialog title="Idee anlegen">
       <div class="app-form">
         @if (error()) {
-          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{
+          <z-alert role="alert" status="danger" title="Nicht angelegt" icon="error">{{
             error()
           }}</z-alert>
         }
@@ -151,7 +151,7 @@ interface NewIdeaData {
           Abbrechen
         </button>
         <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">
-          Idee speichern
+          Idee anlegen
         </button>
       </ng-container>
     </z-dialog>
@@ -219,7 +219,7 @@ export class NewIdeaDialog {
   template: `
     <z-page-header title="Ideen" sub="Vorschläge aus Quellen und eigene Ideen.">
       @if (canEdit()) {
-        <button zBtn="primary" type="button" (click)="create()">Eigene Idee</button>
+        <button zBtn="primary" type="button" (click)="create()">Idee anlegen</button>
       }
     </z-page-header>
     <z-segment [options]="filters" [(value)]="status" ariaLabel="Status der Ideen" />
@@ -297,7 +297,11 @@ export class NewIdeaDialog {
                 </button>
               } @else {
                 <p class="app-text z-muted">
-                  Es werden die neuesten {{ maxLimit }} Ideen angezeigt.
+                  Es werden die neuesten {{ maxLimit }} Ideen angezeigt. Ältere Ideen bleiben
+                  gespeichert, erscheinen hier aber nicht.
+                  @if (status() === 'NEW') {
+                    Nimm neue Ideen an oder verwirf sie, damit ältere nachrücken.
+                  }
                 </p>
               }
             </div>
@@ -409,7 +413,7 @@ export class IdeasPage {
       })
       .closed.subscribe((idea) => {
         if (idea) {
-          this.toast.success(`Idee ${idea.title} gespeichert`);
+          this.toast.success(`Idee ${idea.title} angelegt`);
           this.status.set('ACCEPTED');
           this.ideas.reload();
         }

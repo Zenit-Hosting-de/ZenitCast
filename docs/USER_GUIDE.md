@@ -234,8 +234,12 @@ ZenitCast liest nur Feeds und APIs, die du angibst. Webseiten werden nicht ausge
 
 ## 6. Von der Idee zum Entwurf
 
-**Ideen:** Aus jedem neuen Quelleneintrag erzeugt das LLM Ideen (Titel, Blickwinkel, Notizen). Du kannst auch selbst
-eine Idee anlegen, mit optionaler Kampagne, Ziel-URL und Plattformen.
+**Ideen:** Aus jedem neuen Quelleneintrag erzeugt das LLM Ideen (Titel, Blickwinkel, Notizen). Mit **Idee anlegen**
+erfasst du selbst eine Idee, mit optionaler Kampagne, Ziel-Link und Plattformen. Eine selbst angelegte Idee gilt sofort
+als angenommen, und ihre Entwürfe werden direkt erzeugt.
+
+Die Liste zeigt zuerst 100 Ideen; mit **Ältere Ideen laden** holst du jeweils 100 weitere, höchstens die neuesten 500.
+Sind es mehr, sagt die Liste das ausdrücklich. Ältere Ideen bleiben gespeichert, erscheinen dort aber nicht.
 
 Unter **Ideen** entscheidest du:
 

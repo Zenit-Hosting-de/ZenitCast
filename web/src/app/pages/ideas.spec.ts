@@ -68,7 +68,7 @@ describe('NewIdeaDialog', () => {
     fixture.detectChanges();
     const buttons = () => [...el.querySelectorAll('button')];
     buttons()
-      .find((b) => b.textContent?.trim() === 'Idee speichern')!
+      .find((b) => b.textContent?.trim() === 'Idee anlegen')!
       .click();
     await vi.waitFor(() => expect(fake.requests.length).toBe(1));
     fixture.detectChanges();
@@ -135,7 +135,7 @@ describe('IdeasPage', () => {
     ).not.toThrow();
     expect(() =>
       [...el.querySelectorAll('button')]
-        .find((b) => b.textContent?.trim() === 'Eigene Idee')!
+        .find((b) => b.textContent?.trim() === 'Idee anlegen')!
         .click(),
     ).not.toThrow();
     expect(errors).toEqual([]);
@@ -190,6 +190,47 @@ describe('IdeasPage', () => {
     expect(fake.requests.at(-1)!.url).toContain('limit=200');
     expect(rows()).toBe(140);
     expect(more()).toBeUndefined();
+  });
+
+  it('says so when the newest 500 ideas are shown and older ones are hidden', async () => {
+    const fake = fakeFetch({
+      'GET /api/ideas': (req) => {
+        const limit = Number(new URL(req.url, 'http://x').searchParams.get('limit'));
+        return jsonResponse(
+          Array.from({ length: Math.min(limit, 600) }, (_, i) => ({
+            id: `i${i}`,
+            title: `Idee ${i}`,
+            origin: 'MANUAL',
+            status: 'NEW',
+            createdAt: '2026-12-07T09:00:00Z',
+          })),
+        );
+      },
+      'GET /api/campaigns': () => jsonResponse([]),
+      'GET /api/platforms': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(IdeasPage);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    for (let i = 0; i < 4; i++) {
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Ältere Ideen laden')!
+        .click();
+      await settle();
+    }
+    expect(el.querySelectorAll('tbody tr').length).toBe(500);
+    expect(fake.requests.at(-1)!.url).toContain('limit=500');
+    expect(el.textContent).toContain('Es werden die neuesten 500 Ideen angezeigt.');
+    expect(el.textContent).toContain('Ältere Ideen bleiben gespeichert');
   });
 
   it('announces the drafts per platform, not as a draft count', async () => {
@@ -370,14 +411,14 @@ describe('IdeasPage actions', () => {
     const { button } = await render('REVIEWER');
     expect(button('Annehmen')).toBeUndefined();
     expect(button('Verwerfen')).toBeUndefined();
-    expect(button('Eigene Idee')).toBeUndefined();
+    expect(button('Idee anlegen')).toBeUndefined();
   });
 
   it('offers accept, discard and own ideas to editors', async () => {
     const { button } = await render('EDITOR');
     expect(button('Annehmen')).toBeTruthy();
     expect(button('Verwerfen')).toBeTruthy();
-    expect(button('Eigene Idee')).toBeTruthy();
+    expect(button('Idee anlegen')).toBeTruthy();
   });
 
   it('opens the accept dialog with the idea and the platforms', async () => {
