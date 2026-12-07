@@ -100,7 +100,7 @@ gestreamt wird:
 
 - **Claude Code:** `claude setup-token`. Öffne den angezeigten Link, melde dich bei Anthropic an und füg den Code ins
   Terminal ein. Der Befehl **speichert nichts**: Er gibt am Ende einen ein Jahr gültigen Token aus. Kopier ihn und
-  trag ihn beim Adapter unter **Token eintragen** ein (siehe unten). ZenitCast übergibt ihn als
+  hinterleg ihn beim Adapter über **Token hinterlegen** (siehe unten). ZenitCast übergibt ihn als
   `CLAUDE_CODE_OAUTH_TOKEN`. Dafür brauchst du ein Pro-, Max-, Ultra-, Team- oder Enterprise-Abo.
 - **Antigravity:** `agy` startet den Login-Dialog der CLI. Folge den Anweisungen im Terminal.
 
@@ -109,12 +109,12 @@ in `/data/cli-home` auf dem Worker.
 
 Wenn das nicht klappt, gibt es zwei Alternativen:
 
-- **Anmeldedaten hochladen:** Manche CLIs melden sich nur per Browser-Weiterleitung auf `localhost` an, was im Container
+- **Zugangsdaten hochladen:** Manche CLIs melden sich nur per Browser-Weiterleitung auf `localhost` an, was im Container
   nicht funktioniert. Melde dich dann lokal auf deinem Rechner an und lade das Konfigurationsverzeichnis der CLI als
   `tar.gz` oder `zip` hoch. Bei Claude Code ist das `~/.claude` (unter Linux liegt der Login in
   `~/.claude/.credentials.json`; unter macOS steckt er im Schlüsselbund, das Hochladen hilft dort also nicht).
-- **Token eintragen:** Wo die CLI einen langlebigen Token unterstützt (z. B. Claude Code), trägst du ihn ein. Er wird
-  verschlüsselt in der Datenbank gespeichert und nur für den einzelnen Aufruf an den Worker übergeben.
+- **Token hinterlegen:** Wo die CLI einen langlebigen Token unterstützt (z. B. Claude Code), hinterlegst du ihn hier.
+  Er wird verschlüsselt in der Datenbank gespeichert und nur für den einzelnen Aufruf an den Worker übergeben.
 
 **Antigravity – noch nicht geprüft (F7):** Nach den Suchergebnissen zur offiziellen Doku speichert `agy` den Login im
 Schlüsselbund des Betriebssystems (unter Linux über D-Bus und einen laufenden Keyring-Dienst), Einstellungen liegen in
