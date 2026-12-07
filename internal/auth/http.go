@@ -283,7 +283,7 @@ func (s *Service) ClientIP(r *http.Request) string {
 	}
 	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 	for i := len(hops) - 1; i >= 0; i-- {
-		a, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		a, err := parseHop(strings.TrimSpace(hops[i]))
 		if err != nil {
 			break
 		}
@@ -293,6 +293,20 @@ func (s *Service) ClientIP(r *http.Request) string {
 		}
 	}
 	return peer.String()
+}
+
+// parseHop parses one X-Forwarded-For entry. Some proxies append the
+// client port ("203.0.113.5:51234", "[2001:db8::1]:443"); it is dropped.
+func parseHop(h string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(h)
+	if err == nil {
+		return a, nil
+	}
+	ap, perr := netip.ParseAddrPort(h)
+	if perr != nil {
+		return netip.Addr{}, err
+	}
+	return ap.Addr(), nil
 }
 
 // Client returns IP and user agent of r.
