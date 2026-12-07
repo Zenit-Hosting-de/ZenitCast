@@ -121,7 +121,8 @@ Schlüsselbund des Betriebssystems (unter Linux über D-Bus und einen laufenden 
 `~/.gemini/antigravity-cli/`. Im Container ohne Keyring kann der Login deshalb scheitern, und ein hochgeladenes
 Verzeichnis enthält dann keine Anmeldedaten. Für Headless-Betrieb nennt die Doku als Alternativen einen Gemini-API-Key
 (Anbieter in `~/.gemini/antigravity-cli/settings.json` eintragen) oder Application Default Credentials mit
-`AGY_ADC_AUTH=true`. Nicht geprüft sind außerdem: der genaue Login-Ablauf im Container (Code einfügen oder Weiterleitung
+`AGY_ADC_AUTH=true`. Eine hochgeladene `settings.json` übernimmt ZenitCast nur, wenn
+`ZENITCAST_ALLOW_CUSTOM_COMMANDS` gesetzt ist, weil diese Datei Befehle starten kann. Nicht geprüft sind außerdem: der genaue Login-Ablauf im Container (Code einfügen oder Weiterleitung
 auf `localhost`), die Ausgabe von `agy -p` bei Limit- und Login-Fehlern und ob `agy -p` ohne echtes Terminal überhaupt
 etwas ausgibt. Das Preset ruft `agy -p <Prompt>` mit Textausgabe auf und erkennt Limits und Login-Fehler über allgemeine
 Muster, die du im Adapter anpassen kannst.
