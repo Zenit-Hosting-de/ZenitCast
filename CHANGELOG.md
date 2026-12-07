@@ -43,6 +43,12 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - Configurable worker time zone for reset clock times without a zone: `ZENITCAST_WORKER_TZ` (Compose), `TZ`
   (Kubernetes) and `worker.timezone` (Helm); empty means UTC.
 - Per-source auto-approval toggle in the source dialog.
+- **Context feed source** (`context`): other programs publish a JSON document in the versioned schema
+  `defaults/schemas/context-feed.v1.schema.json`, polled like RSS with an optional per-source access key
+  (encrypted, write-only, sent as Bearer over HTTPS only). `items` become ideas, `context` entries are added as
+  capped, clearly delimited background knowledge to idea and draft prompts. See `docs/CONTEXT_FEED.md`.
+- `zenitcast admin check-context-feed` validates a context feed file or URL, and `examples/context-feed/` has an
+  example document and a minimal feed server.
 
 ### Changed
 
@@ -69,6 +75,12 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   without trimming spaces; every campaign slug the server accepts is accepted.
 - Deployment: the startup probe allows time for migrations and the migration lock; the nginx ingress body limit
   is raised for credential archive uploads; Helm always mounts a read-only presets directory on the worker.
+- Publishing: X and LinkedIn accept a duplicate rejection only for retries of the same post; Instagram reuses the
+  stored container on retry instead of posting twice; a 503 with quota left uses only `Retry-After`.
+- Review and scheduling: the selection stays on a publishing or published variant; cancelling a late entry keeps
+  earlier recurrence occurrences; concurrent next-slot planning gets distinct slots.
+- Analytics: missed periods are backfilled while the process runs.
+- LLM jobs are paged with a createdAt and id cursor; adapter probes stop before the store closes on shutdown.
 
 ### Security
 
@@ -81,5 +93,8 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   password or logs out.
 - Vault key rotation no longer overwrites secrets changed or deleted during the rotation.
 - Credential imports drop curl/wget rc files and agy settings.
+- Successful logins no longer reset the per-IP login limiter; concurrent argon2id runs are capped;
+  `X-Forwarded-For` entries with a port are parsed.
+- A stored source access key is not sent to a new host after the source URL moves to another origin.
 
 [Unreleased]: https://github.com/Zenit-Hosting-de/ZenitCast/commits/main
