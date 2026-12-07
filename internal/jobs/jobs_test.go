@@ -412,3 +412,27 @@ func TestRetriedJobResultIsHandledAgain(t *testing.T) {
 		t.Fatalf("handler calls = %d, want 2", calls)
 	}
 }
+
+// The calls of an attempt that ends deferred are stored once, also when the
+// deferred message is delivered again.
+func TestDeferredMessageStoresCalls(t *testing.T) {
+	ctx := context.Background()
+	c, q, st := newClient(t)
+	row, err := c.Enqueue(ctx, "ideas", "p", nil, nil)
+	must(t, err)
+	rc := jobs.NewResultConsumer(q, st, nil)
+	must(t, rc.Handle(ctx, jobs.Message{Kind: jobs.KindStarted, JobID: row.ID}))
+	msg := jobs.Message{Kind: jobs.KindDeferred, JobID: row.ID, Task: "ideas", Until: time.Now().Add(time.Hour),
+		Calls: []llm.CallRecord{{Adapter: "claude", Task: "ideas", Status: llm.StatusLimitReached, Attempt: 1, StderrExcerpt: "usage limit reached", StartedAt: time.Now()}}}
+	must(t, rc.Handle(ctx, msg))
+	must(t, rc.Handle(ctx, msg))
+	j, _ := st.GetLLMJob(ctx, row.ID)
+	if j.Status != domain.JobQueued {
+		t.Fatalf("job status = %s", j.Status)
+	}
+	calls, err := st.ListLLMCalls(ctx, store.LLMCallFilter{JobID: &row.ID})
+	must(t, err)
+	if len(calls) != 1 || calls[0].Status != domain.CallLimit || calls[0].StderrExcerpt != "usage limit reached" {
+		t.Fatalf("calls = %+v", calls)
+	}
+}

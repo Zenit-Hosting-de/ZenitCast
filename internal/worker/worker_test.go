@@ -604,3 +604,24 @@ func TestWorkerDropsDeletedToken(t *testing.T) {
 		t.Fatalf("env after probe without token = %v", got)
 	}
 }
+
+// A job deferred because its adapter just hit a limit carries the calls of
+// that attempt, so they are stored.
+func TestDeferredJobCarriesCalls(t *testing.T) {
+	reset := time.Now().Add(time.Hour).Unix()
+	e := newTestEnv(t, map[string]llm.AdapterConfig{
+		"lim": jobstest.FakeAdapterConfig(map[string]string{"FAKECLI_MODE": "limit", "FAKECLI_RESET": strconv.FormatInt(reset, 10)}),
+	}, true)
+	ctx := context.Background()
+	if err := e.q.EnsureGroups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	j := e.job("ideas", llm.StrategyPrimaryFallback, "lim")
+	if err := e.q.Publish(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	d := e.next(t, j.ID, jobs.KindDeferred)
+	if len(d.Calls) != 1 || d.Calls[0].Adapter != "lim" || d.Calls[0].Status != llm.StatusLimitReached {
+		t.Fatalf("deferred calls = %+v", d.Calls)
+	}
+}

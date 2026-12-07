@@ -130,6 +130,9 @@ type Message struct {
 	Until  time.Time            `json:"until,omitzero"` // KindDeferred
 	Result *Result              `json:"result,omitempty"`
 	States []AdapterStateUpdate `json:"states,omitempty"`
+	// Calls holds the invocations of a deferred attempt (KindDeferred);
+	// a final result carries its calls in Result.
+	Calls []llm.CallRecord `json:"calls,omitempty"`
 }
 
 // SessionKind is the kind of an interactive worker session.

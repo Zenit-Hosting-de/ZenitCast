@@ -134,7 +134,20 @@ func (rc *ResultConsumer) Handle(ctx context.Context, m Message) error {
 		if err := rc.applyStates(ctx, m.States); err != nil {
 			return err
 		}
-		_, err := rc.st.UpdateLLMJobStatus(ctx, m.JobID, domain.JobRunning, domain.JobQueued, nil)
+		// The status change guards the calls, so a redelivered message does
+		// not store them twice.
+		err := rc.st.WithTx(ctx, func(q *store.Store) error {
+			if _, err := q.UpdateLLMJobStatus(ctx, m.JobID, domain.JobRunning, domain.JobQueued, nil); err != nil {
+				return err
+			}
+			for _, c := range m.Calls {
+				call := c.ToDomain(m.JobID)
+				if err := q.InsertLLMCall(ctx, &call); err != nil {
+					return fmt.Errorf("insert llm_call: %w", err)
+				}
+			}
+			return nil
+		})
 		return ignoreGone(err)
 	case KindState:
 		return rc.applyStates(ctx, m.States)

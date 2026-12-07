@@ -355,7 +355,7 @@ func (w *Worker) handle(ctx context.Context, d jobs.Delivery) {
 		if err := w.q.Ack(ctx, d.StreamID); err != nil {
 			log.Warn("ack deferred job", "err", err)
 		}
-		_ = w.q.PublishMessage(ctx, jobs.Message{Kind: jobs.KindDeferred, JobID: job.ID, Task: job.Task, Until: out.ResumeAt, States: states})
+		_ = w.q.PublishMessage(ctx, jobs.Message{Kind: jobs.KindDeferred, JobID: job.ID, Task: job.Task, Until: out.ResumeAt, States: states, Calls: out.Calls})
 		log.Info("job deferred, all adapters paused", "until", out.ResumeAt)
 		return
 	}
