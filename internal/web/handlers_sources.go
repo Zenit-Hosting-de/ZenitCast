@@ -605,8 +605,19 @@ func (s *Server) listIdeas(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	before, err := queryTime(r, "before")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	beforeID, err := queryUUID(r, "beforeId")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	ideas, err := s.st.ListIdeas(r.Context(), store.IdeaFilter{
-		Status: domain.IdeaStatus(r.URL.Query().Get("status")), CampaignID: campaign, SourceItemID: item, Limit: limit,
+		Status: domain.IdeaStatus(r.URL.Query().Get("status")), CampaignID: campaign, SourceItemID: item,
+		Before: before, BeforeID: beforeID, Limit: limit,
 	})
 	if err != nil {
 		s.fail(w, r, err)

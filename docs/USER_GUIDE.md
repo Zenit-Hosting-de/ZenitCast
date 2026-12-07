@@ -238,8 +238,8 @@ ZenitCast liest nur Feeds und APIs, die du angibst. Webseiten werden nicht ausge
 erfasst du selbst eine Idee, mit optionaler Kampagne, Ziel-Link und Plattformen. Eine selbst angelegte Idee gilt sofort
 als angenommen, und ihre Entwürfe werden direkt erzeugt.
 
-Die Liste zeigt zuerst 100 Ideen; mit **Ältere Ideen laden** holst du jeweils 100 weitere, höchstens die neuesten 500.
-Sind es mehr, sagt die Liste das ausdrücklich. Ältere Ideen bleiben gespeichert, erscheinen dort aber nicht.
+Die Liste zeigt zuerst 100 Ideen; mit **Ältere Ideen laden** holst du jeweils 100 weitere, ohne Obergrenze. Der Knopf
+erscheint, solange es noch ältere Ideen mit dem gewählten Status gibt.
 
 Unter **Ideen** entscheidest du:
 

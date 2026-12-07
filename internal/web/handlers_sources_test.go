@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -219,5 +220,45 @@ func TestGenerateItemIdeas(t *testing.T) {
 	job, err := e.st.GetLLMJob(ctx, uuid.MustParse(out.JobID))
 	if err != nil || job.Task != domain.TaskIdeas || !strings.Contains(string(job.Correlation), item.ID.String()) {
 		t.Fatalf("job = %+v, %v", job, err)
+	}
+}
+
+// The ideas list pages past the limit cap with a (before, beforeId) cursor.
+func TestListIdeasCursor(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	camp := &domain.Campaign{Slug: "cursor", Name: "Cursor"}
+	if err := e.st.CreateCampaign(ctx, camp); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
+	for range 3 {
+		if err := e.st.CreateIdea(ctx, &domain.Idea{Title: "Idee", Status: domain.IdeaNew, Origin: domain.OriginManual,
+			CampaignID: &camp.ID, CreatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(q url.Values) []domain.Idea {
+		t.Helper()
+		q.Set("campaignId", camp.ID.String())
+		q.Set("limit", "2")
+		c, raw, _ := e.req("GET", "/api/ideas?"+q.Encode(), nil, false)
+		var out []domain.Idea
+		if c != 200 || json.Unmarshal(raw, &out) != nil {
+			t.Fatalf("list: %d %s", c, raw)
+		}
+		return out
+	}
+	first := list(url.Values{})
+	if len(first) != 2 {
+		t.Fatalf("first page %d", len(first))
+	}
+	last := first[1]
+	rest := list(url.Values{"before": {last.CreatedAt.Format(time.RFC3339Nano)}, "beforeId": {last.ID.String()}})
+	if len(rest) != 1 || rest[0].ID == first[0].ID || rest[0].ID == first[1].ID {
+		t.Fatalf("second page %+v", rest)
+	}
+	if c, raw, _ := e.req("GET", "/api/ideas?before=gestern", nil, false); c != 422 {
+		t.Fatalf("bad cursor: %d %s", c, raw)
 	}
 }

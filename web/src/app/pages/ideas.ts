@@ -34,7 +34,7 @@ import { Loading } from '../shared/loading';
 import { PlatformPicker } from '../shared/platform-picker';
 
 const IDEAS_PAGE = 100;
-/** The server's maximum for the ideas limit. */
+/** The server's maximum for the ideas limit; beyond it the list continues with a cursor. */
 const IDEAS_MAX = 500;
 
 interface AcceptData {
@@ -285,25 +285,15 @@ export class NewIdeaDialog {
           </z-table-container>
           @if (ideaCount() === limit()) {
             <div class="app-actions">
-              @if (limit() < maxLimit) {
-                <button
-                  zBtn="secondary"
-                  size="sm"
-                  type="button"
-                  [loading]="ideas.isLoading()"
-                  (click)="more()"
-                >
-                  Ältere Ideen laden
-                </button>
-              } @else {
-                <p class="app-text z-muted">
-                  Es werden die neuesten {{ maxLimit }} Ideen angezeigt. Ältere Ideen bleiben
-                  gespeichert, erscheinen hier aber nicht.
-                  @if (status() === 'NEW') {
-                    Nimm neue Ideen an oder verwirf sie, damit ältere nachrücken.
-                  }
-                </p>
-              }
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [loading]="ideas.isLoading()"
+                (click)="more()"
+              >
+                Ältere Ideen laden
+              </button>
             </div>
           }
         }
@@ -326,14 +316,15 @@ export class IdeasPage {
   protected readonly status = signal<string>('NEW');
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
 
-  // The list grows by reloading with a larger limit (the server caps it), so
-  // accepting or discarding an idea never leaves stale rows behind. The limit
-  // is read in the loader, not in params: a reload keeps the rows on screen.
-  protected readonly maxLimit = IDEAS_MAX;
+  // The list grows by reloading with a larger limit, so accepting or
+  // discarding an idea never leaves stale rows behind. Past the server's cap
+  // per request the loader continues with a cursor from the last idea, so
+  // there is no hidden upper bound. The limit is read in the loader, not in
+  // params: a reload keeps the rows on screen.
   protected readonly limit = linkedSignal({ source: this.status, computation: () => IDEAS_PAGE });
   protected readonly ideas = resource({
     params: () => this.status() as IdeaStatus,
-    loader: ({ params, abortSignal }) => this.api.ideas(params, this.limit(), abortSignal),
+    loader: ({ params, abortSignal }) => this.loadIdeas(params, this.limit(), abortSignal),
   });
   protected readonly ideaCount = computed(() =>
     this.ideas.hasValue() ? this.ideas.value().length : 0,
@@ -347,8 +338,27 @@ export class IdeasPage {
 
   protected readonly date = formatDateTime;
   protected more(): void {
-    this.limit.update((n) => Math.min(n + IDEAS_PAGE, IDEAS_MAX));
+    this.limit.update((n) => n + IDEAS_PAGE);
     this.ideas.reload();
+  }
+
+  /** Loads up to `limit` ideas in requests of at most IDEAS_MAX each. */
+  private async loadIdeas(status: IdeaStatus, limit: number, signal: AbortSignal): Promise<Idea[]> {
+    const all: Idea[] = [];
+    for (;;) {
+      const want = Math.min(limit - all.length, IDEAS_MAX);
+      const last = all.at(-1);
+      const page = await this.api.ideas(
+        status,
+        want,
+        signal,
+        last && { createdAt: last.createdAt, id: last.id },
+      );
+      all.push(...page);
+      if (page.length < want || all.length >= limit) {
+        return all;
+      }
+    }
   }
   protected statusLabel(s: string) {
     return statusOf(IDEA_STATUS, s);

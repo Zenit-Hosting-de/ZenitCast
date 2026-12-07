@@ -334,14 +334,21 @@ type IdeaFilter struct {
 	Status       domain.IdeaStatus
 	SourceItemID *uuid.UUID
 	CampaignID   *uuid.UUID
-	Limit        int // default 100
+	// Before and BeforeID page the list (keyset): with both set, the list
+	// continues after the idea (Before, BeforeID) in list order. Before alone
+	// returns ideas created before it.
+	Before   *time.Time
+	BeforeID *uuid.UUID
+	Limit    int // default 100
 }
 
-// ListIdeas returns ideas newest first.
+// ListIdeas returns ideas newest first (ties by id ascending).
 func (s *Store) ListIdeas(ctx context.Context, f IdeaFilter) ([]domain.Idea, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+ideaCols+` FROM idea
 		WHERE ($1 = '' OR status = $1) AND ($2::uuid IS NULL OR source_item_id = $2) AND ($3::uuid IS NULL OR campaign_id = $3)
-		ORDER BY created_at DESC, id LIMIT $4`, string(f.Status), f.SourceItemID, f.CampaignID, limitOr(f.Limit, 100))
+			AND ($5::timestamptz IS NULL OR created_at < $5 OR ($6::uuid IS NOT NULL AND created_at = $5 AND id > $6))
+		ORDER BY created_at DESC, id LIMIT $4`, string(f.Status), f.SourceItemID, f.CampaignID, limitOr(f.Limit, 100),
+		f.Before, f.BeforeID)
 	if err != nil {
 		return nil, err
 	}

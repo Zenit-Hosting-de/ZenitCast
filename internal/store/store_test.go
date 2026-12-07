@@ -798,3 +798,53 @@ func TestCountActiveAdminsSerialisesLastAdminGuard(t *testing.T) {
 		t.Fatalf("second transaction counted %d active admins, want 1", n)
 	}
 }
+
+// Ideas sharing a timestamp are paged without gaps or repeats, beyond any
+// single page limit.
+func TestListIdeasCursorWithSameTimestamp(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	// A campaign of its own keeps parallel tests apart.
+	camp := &domain.Campaign{Slug: "cursor-" + uuid.NewString()[:8], Name: "Cursor"}
+	must(t, s.CreateCampaign(c, camp))
+	at := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
+	older := at.Add(-time.Hour)
+	want := map[uuid.UUID]bool{}
+	for i := range 5 {
+		created := at
+		if i == 4 {
+			created = older
+		}
+		x := &domain.Idea{Title: "Idee", Status: domain.IdeaNew, Origin: domain.OriginManual, CampaignID: &camp.ID, CreatedAt: created}
+		must(t, s.CreateIdea(c, x))
+		want[x.ID] = true
+	}
+	f := store.IdeaFilter{CampaignID: &camp.ID, Limit: 2}
+	var got []domain.Idea
+	for range 4 {
+		page, err := s.ListIdeas(c, f)
+		must(t, err)
+		got = append(got, page...)
+		if len(page) < f.Limit {
+			break
+		}
+		last := page[len(page)-1]
+		f.Before, f.BeforeID = &last.CreatedAt, &last.ID
+	}
+	if len(got) != 5 {
+		t.Fatalf("%d ideas paged, want 5", len(got))
+	}
+	for i, x := range got {
+		if !want[x.ID] {
+			t.Fatalf("idea %s listed twice or unknown", x.ID)
+		}
+		delete(want, x.ID)
+		if i > 0 && x.CreatedAt.After(got[i-1].CreatedAt) {
+			t.Fatalf("idea %d newer than its predecessor", i)
+		}
+	}
+	if !got[4].CreatedAt.Equal(older) {
+		t.Fatalf("oldest idea not last: %v", got[4].CreatedAt)
+	}
+}

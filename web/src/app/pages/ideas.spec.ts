@@ -192,19 +192,22 @@ describe('IdeasPage', () => {
     expect(more()).toBeUndefined();
   });
 
-  it('says so when the newest 500 ideas are shown and older ones are hidden', async () => {
+  it('continues past 500 ideas with a cursor from the last idea', async () => {
+    const all = Array.from({ length: 650 }, (_, i) => ({
+      id: `i${String(i).padStart(3, '0')}`,
+      title: `Idee ${i}`,
+      origin: 'MANUAL',
+      status: 'NEW',
+      createdAt: '2026-12-07T09:00:00Z',
+    }));
     const fake = fakeFetch({
       'GET /api/ideas': (req) => {
-        const limit = Number(new URL(req.url, 'http://x').searchParams.get('limit'));
-        return jsonResponse(
-          Array.from({ length: Math.min(limit, 600) }, (_, i) => ({
-            id: `i${i}`,
-            title: `Idee ${i}`,
-            origin: 'MANUAL',
-            status: 'NEW',
-            createdAt: '2026-12-07T09:00:00Z',
-          })),
-        );
+        const q = new URL(req.url, 'http://x').searchParams;
+        const limit = Number(q.get('limit'));
+        expect(limit).toBeLessThanOrEqual(500);
+        const after = q.get('beforeId');
+        const start = after ? all.findIndex((x) => x.id === after) + 1 : 0;
+        return jsonResponse(all.slice(start, start + limit));
       },
       'GET /api/campaigns': () => jsonResponse([]),
       'GET /api/platforms': () => jsonResponse([]),
@@ -221,16 +224,23 @@ describe('IdeasPage', () => {
     };
     await settle();
     const el = fixture.nativeElement as HTMLElement;
-    for (let i = 0; i < 4; i++) {
-      [...el.querySelectorAll('button')]
-        .find((b) => b.textContent?.trim() === 'Ältere Ideen laden')!
-        .click();
+    const more = () =>
+      [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Ältere Ideen laden',
+      );
+    for (let i = 0; i < 5; i++) {
+      more()!.click();
       await settle();
     }
-    expect(el.querySelectorAll('tbody tr').length).toBe(500);
-    expect(fake.requests.at(-1)!.url).toContain('limit=500');
-    expect(el.textContent).toContain('Es werden die neuesten 500 Ideen angezeigt.');
-    expect(el.textContent).toContain('Ältere Ideen bleiben gespeichert');
+    expect(el.querySelectorAll('tbody tr').length).toBe(600);
+    const last = new URL(fake.requests.at(-1)!.url, 'http://x').searchParams;
+    expect(last.get('limit')).toBe('100');
+    expect(last.get('beforeId')).toBe('i499');
+    expect(last.get('before')).toBe('2026-12-07T09:00:00Z');
+    more()!.click();
+    await settle();
+    expect(el.querySelectorAll('tbody tr').length).toBe(650);
+    expect(more()).toBeUndefined();
   });
 
   it('announces the drafts per platform, not as a draft count', async () => {

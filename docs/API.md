@@ -84,7 +84,7 @@ then adds an output event with a notice (`ältere Ausgabe wird nicht mehr angeze
 | GET | `/api/sources/{id}/items?limit` | any | `SourceItem[]` |
 | POST | `/api/sources/{id}/items/{itemId}/ideas` | E | enqueues an ideas job for a stored item (recovery when the automatic job failed, never ran, or the source has `autoGenerateIdeas` off) → `202 {"jobId"}`; `404` when the item belongs to another source. Items are never re-enqueued automatically |
 | GET | `/api/sources/{id}/context` | any | stored background knowledge of a context feed: `{"entries": [{"id","title","text","url"?,"validUntil"?,"active"}], "updatedAt": time\|null}` |
-| GET | `/api/ideas?status&limit` | any | `Idea[]`, newest first; `limit` defaults to 100, larger values than 500 are capped at 500 (the UI says so when it shows 500 ideas) |
+| GET | `/api/ideas?status&campaignId&sourceItemId&limit&before&beforeId` | any | `Idea[]`, newest first (ties by id); `limit` defaults to 100, larger values are capped at 500. Keyset paging: `before` (RFC 3339) and `beforeId` set to `createdAt` and `id` of the last idea of a page continue after it, so lists of any length can be read |
 | POST | `/api/ideas` | E | manual idea `{"title","angle","notes","campaignId"?,"targetUrl"?,"platforms":[...]}` → `Idea` (status ACCEPTED) |
 | POST | `/api/ideas/{id}/accept` | E | `{"platforms":[...], "variants": bool}` → `{"postId", "jobIds": [...], "skippedPlatforms"?: [...]}`; a requested platform that is disabled in the `platforms` document fails with `422`; disabled target platforms of the source are skipped and listed in `skippedPlatforms`. Drafts of a disabled platform carry the warning `platform-disabled` |
 | POST | `/api/ideas/{id}/discard` | E | `Idea` |

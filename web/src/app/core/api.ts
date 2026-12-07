@@ -206,8 +206,17 @@ export class Api {
   sourceItems(id: string, limit = 20, signal?: AbortSignal): Promise<SourceItem[]> {
     return this.http.get(`/sources/${enc(id)}/items`, { query: { limit }, signal });
   }
-  ideas(status?: IdeaStatus, limit = 100, signal?: AbortSignal): Promise<Idea[]> {
-    return this.http.get('/ideas', { query: { status, limit }, signal });
+  /** Ideas newest first; `before` continues after that idea (keyset cursor). */
+  ideas(
+    status?: IdeaStatus,
+    limit = 100,
+    signal?: AbortSignal,
+    before?: { createdAt: string; id: string },
+  ): Promise<Idea[]> {
+    return this.http.get('/ideas', {
+      query: { status, limit, before: before?.createdAt, beforeId: before?.id },
+      signal,
+    });
   }
   createIdea(body: ManualIdeaRequest): Promise<Idea> {
     return this.http.post('/ideas', body);
