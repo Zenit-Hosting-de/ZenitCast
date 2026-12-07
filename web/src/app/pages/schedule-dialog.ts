@@ -15,6 +15,7 @@ import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
 import { formatDateTime, fromLocalInput } from '../core/format';
 import { PlatformDraft, ScheduleEntry, ScheduleRequest } from '../core/models';
+import { DatePreview } from '../shared/date-preview';
 
 export interface ScheduleDialogData {
   draft: PlatformDraft;
@@ -23,7 +24,17 @@ export interface ScheduleDialogData {
 /** Plan an approved draft: next free slot or a fixed time, optionally repeating. */
 @Component({
   selector: 'app-schedule-dialog',
-  imports: [ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSegment, ZSelect],
+  imports: [
+    DatePreview,
+    ZAlert,
+    ZButton,
+    ZDialogActions,
+    ZDialogLayout,
+    ZField,
+    ZInput,
+    ZSegment,
+    ZSelect,
+  ],
   template: `
     <z-dialog title="Post einplanen">
       <div class="app-form">
@@ -48,7 +59,7 @@ export interface ScheduleDialogData {
           <z-field
             label="Zeitpunkt"
             for="sched-at"
-            hint="Format 18.09.2026, 15:55, in deiner Zeitzone."
+            hint="In deiner Zeitzone."
             [error]="atError()"
           >
             <input
@@ -57,9 +68,11 @@ export interface ScheduleDialogData {
               id="sched-at"
               type="datetime-local"
               [invalid]="!!atError()"
+              aria-describedby="sched-at-preview"
               [value]="at()"
               (input)="at.set($any($event.target).value)"
             />
+            <app-date-preview id="sched-at-preview" [value]="at()" />
           </z-field>
         }
         <z-field label="Wiederholung" for="sched-rrule">
@@ -85,9 +98,11 @@ export interface ScheduleDialogData {
                 mono
                 id="sched-until"
                 type="datetime-local"
+                aria-describedby="sched-until-preview"
                 [value]="until()"
                 (input)="until.set($any($event.target).value)"
               />
+              <app-date-preview id="sched-until-preview" [value]="until()" />
             </z-field>
             <z-field label="Höchstens so oft" for="sched-count">
               <input

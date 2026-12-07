@@ -34,6 +34,7 @@ import {
 } from '../core/format';
 import { PlatformInfo, ScheduleListItem, TimeSlot } from '../core/models';
 import { Session } from '../core/session';
+import { DatePreview } from '../shared/date-preview';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { TextDialog, TextDialogData } from '../shared/text-dialog';
@@ -47,7 +48,7 @@ interface SlotDialogData {
 /** New time slot. */
 @Component({
   selector: 'app-slot-dialog',
-  imports: [ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect],
+  imports: [DatePreview, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect],
   template: `
     <z-dialog title="Zeitslot anlegen">
       <div class="app-form">
@@ -90,9 +91,11 @@ interface SlotDialogData {
             mono
             id="slot-time"
             type="time"
+            aria-describedby="slot-time-preview"
             [value]="time()"
             (input)="time.set($any($event.target).value)"
           />
+          <app-date-preview id="slot-time-preview" [value]="time()" />
         </z-field>
         <z-field label="Zeitzone" for="slot-tz" hint="IANA-Name, zum Beispiel Europe/Berlin.">
           <input
@@ -154,6 +157,7 @@ export class SlotDialog {
 @Component({
   selector: 'app-schedule-page',
   imports: [
+    DatePreview,
     LoadError,
     Loading,
     RouterLink,
@@ -182,9 +186,11 @@ export class SlotDialog {
           mono
           id="sched-from"
           type="datetime-local"
+          aria-describedby="sched-from-preview"
           [value]="from()"
           (change)="from.set($any($event.target).value)"
         />
+        <app-date-preview id="sched-from-preview" [value]="from()" />
       </z-field>
       <z-field label="Bis" for="sched-to">
         <input
@@ -192,9 +198,11 @@ export class SlotDialog {
           mono
           id="sched-to"
           type="datetime-local"
+          aria-describedby="sched-to-preview"
           [value]="to()"
           (change)="to.set($any($event.target).value)"
         />
+        <app-date-preview id="sched-to-preview" [value]="to()" />
       </z-field>
       <z-field label="Plattform" for="sched-platform">
         <z-select>
