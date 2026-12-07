@@ -11,3 +11,4 @@ coverage.*
 .env
 .env.*
 /tmp/
+dump.rdb
