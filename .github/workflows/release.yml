@@ -88,7 +88,7 @@ jobs:
       - name: Frontend build
         working-directory: web
         run: npm ci --no-audit --no-fund && npm run build
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Build binaries
