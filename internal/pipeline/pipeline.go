@@ -820,6 +820,24 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 	}
 
 	return s.st.WithTx(ctx, func(q *store.Store) error {
+		// Hold the campaign key while the drafts are stored and use the slug
+		// as it is now: a slug change waits for this transaction and then
+		// sees the drafts with links, or it ran first and the links get the
+		// new slug.
+		if post.CampaignID != nil && link != "" {
+			if err := q.LockCampaignKey(ctx, *post.CampaignID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if now, err := q.GetCampaign(ctx, *post.CampaignID); err == nil && (campaign == nil || now.Slug != campaign.Slug) {
+				if fresh, err := s.draftLink(*post, corr.Platform, now); err == nil {
+					for i := range drafts {
+						drafts[i].LinkURL = fresh
+					}
+				}
+			} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		}
 		existing, err := q.ListDraftsByPost(ctx, post.ID)
 		if err != nil {
 			return err

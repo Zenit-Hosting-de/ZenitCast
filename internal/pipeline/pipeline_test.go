@@ -784,3 +784,58 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+// A slug change that runs while a drafts job result is stored makes the
+// result wait and the drafts carry the new slug, so no draft keeps a
+// tracking link with a slug the campaign no longer has.
+func TestDraftsWaitForSlugChangeAndUseNewSlug(t *testing.T) {
+	f := newFixture(t)
+	_, item, camp := f.source(t, false)
+	idea := f.idea(t, item, camp)
+	ar, err := f.svc.AcceptIdea(f.ctx, idea.ID, []string{"mastodon"}, false, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := jobs.Result{Status: domain.JobDone, Adapter: "claude", Variants: []jobs.Variant{
+		{Adapter: "claude", JSON: json.RawMessage(`{"text":"Backups laufen jetzt stündlich. Mehr: {{link}}"}`)}}}
+	job := f.finish(t, f.jobs.rows[0], res)
+
+	locked, release := make(chan struct{}), make(chan struct{})
+	slugErr := make(chan error, 1)
+	go func() {
+		slugErr <- f.st.WithTx(f.ctx, func(q *store.Store) error {
+			c, err := q.GetCampaignForUpdate(f.ctx, camp.ID)
+			if err != nil {
+				return err
+			}
+			close(locked)
+			<-release
+			c.Slug = "sommer-2026"
+			return q.UpdateCampaign(f.ctx, c)
+		})
+	}()
+	<-locked
+	done := make(chan error, 1)
+	go func() { done <- f.svc.HandleDrafts(f.ctx, job, res) }()
+	select {
+	case err := <-done:
+		close(release)
+		<-slugErr
+		t.Fatalf("drafts were stored while the slug change held the campaign: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	if err := <-slugErr; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	drafts, err := f.st.ListDraftsByPost(f.ctx, ar.PostID)
+	if err != nil || len(drafts) != 1 {
+		t.Fatalf("drafts = %+v, %v", drafts, err)
+	}
+	if !strings.Contains(drafts[0].LinkURL, "utm_campaign=sommer-2026") {
+		t.Fatalf("link = %q, want the new slug", drafts[0].LinkURL)
+	}
+}
