@@ -1,0 +1,181 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/bluesky"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/publishtest"
+)
+
+// fakePDS answers com.atproto.server.createSession for one app password.
+func fakePDS(t *testing.T) *httptest.Server {
+	t.Helper()
+	pds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/xrpc/com.atproto.server.createSession" {
+			http.NotFound(w, r)
+			return
+		}
+		var in struct{ Identifier, Password string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		w.Header().Set("Content-Type", "application/json")
+		if in.Identifier != "zenit.bsky.social" || in.Password != "abcd-efgh-ijkl-mnop" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"AuthenticationRequired","message":"Invalid identifier or password"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"accessJwt":"access-jwt-secret","refreshJwt":"refresh-jwt-secret",` +
+			`"handle":"zenit.bsky.social","did":"did:plc:abc123"}`))
+	}))
+	t.Cleanup(pds.Close)
+	return pds
+}
+
+func TestBlueskyAppPasswordAccount(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	pds := fakePDS(t)
+	if err := e.srv.opts.Registry.Register(bluesky.New(bluesky.Options{AllowInsecureHTTP: true})); err != nil {
+		t.Fatal(err)
+	}
+
+	// The platform list reports the connection kind.
+	var platforms []publish.PlatformInfo
+	_, raw, _ := e.req("GET", "/api/platforms", nil, false)
+	_ = json.Unmarshal(raw, &platforms)
+	found := false
+	for _, p := range platforms {
+		if p.ID == domain.PlatformBluesky {
+			found = p.Auth == publish.AuthAppPassword && p.Capabilities.Auth == publish.AuthAppPassword
+		}
+	}
+	if !found {
+		t.Fatalf("bluesky auth not reported: %s", raw)
+	}
+
+	create := func(body map[string]any) (int, []byte) {
+		c, raw, _ := e.req("POST", "/api/accounts", body, true)
+		return c, raw
+	}
+	// Missing app password.
+	c, raw := create(map[string]any{"platform": "bluesky", "settings": map[string]string{"service": pds.URL},
+		"credentials": map[string]string{"identifier": "zenit.bsky.social"}})
+	if c != 422 || !bytes.Contains(raw, []byte("credentials.appPassword")) {
+		t.Fatalf("missing password: %d %s", c, raw)
+	}
+	// Wrong app password: verified against the server, nothing stored.
+	c, raw = create(map[string]any{"platform": "bluesky", "settings": map[string]string{"service": pds.URL},
+		"credentials": map[string]string{"identifier": "@zenit.bsky.social", "appPassword": "wrong-pass-word-0000"}})
+	if c != 422 || !bytes.Contains(raw, []byte("connect_failed")) || bytes.Contains(raw, []byte("wrong-pass")) {
+		t.Fatalf("wrong password: %d %s", c, raw)
+	}
+	if list, _ := e.st.ListPlatformAccounts(ctx, "bluesky"); len(list) != 0 {
+		t.Fatalf("account stored after failed login: %+v", list)
+	}
+
+	// Success: "service" is accepted as alias of serviceUrl, the display
+	// name defaults to the handle, secrets are neither returned nor stored
+	// in plaintext.
+	c, raw = create(map[string]any{"platform": "bluesky", "settings": map[string]string{"service": pds.URL},
+		"credentials": map[string]string{"identifier": "@zenit.bsky.social", "appPassword": "abcd-efgh-ijkl-mnop"}})
+	if c != 201 {
+		t.Fatalf("create: %d %s", c, raw)
+	}
+	for _, secret := range []string{"abcd-efgh", "access-jwt-secret", "refresh-jwt-secret", "credentials"} {
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Fatalf("response leaks %q: %s", secret, raw)
+		}
+	}
+	var acc domain.PlatformAccount
+	_ = json.Unmarshal(raw, &acc)
+	if acc.DisplayName != "@zenit.bsky.social" || acc.Status != AccountConnected {
+		t.Fatalf("account: %+v", acc)
+	}
+	var st bluesky.Settings
+	if err := json.Unmarshal(acc.Settings, &st); err != nil || st.ServiceURL != pds.URL || st.DID != "did:plc:abc123" {
+		t.Fatalf("settings: %s", acc.Settings)
+	}
+	stored, err := e.st.GetPlatformAccount(ctx, acc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"abcd-efgh", "access-jwt-secret", "refresh-jwt-secret"} {
+		if bytes.Contains(stored.CredentialsEnc, []byte(secret)) {
+			t.Fatalf("%q stored in plaintext", secret)
+		}
+	}
+	pa, err := e.vault.ResolveAccount(ctx, "bluesky", &acc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var creds bluesky.Credentials
+	if err := json.Unmarshal(pa.Credentials, &creds); err != nil || creds.RefreshJwt != "refresh-jwt-secret" ||
+		creds.AppPassword != "abcd-efgh-ijkl-mnop" || creds.Identifier != "zenit.bsky.social" {
+		t.Fatalf("stored credentials: %+v", creds)
+	}
+	_, raw, _ = e.req("GET", "/api/accounts", nil, false)
+	if bytes.Contains(raw, []byte("jwt")) || bytes.Contains(raw, []byte("abcd-efgh")) {
+		t.Fatalf("account list leaks credentials: %s", raw)
+	}
+}
+
+// perAccount takes its length limit from the account setting maxLength.
+type perAccount struct{ *publishtest.Fake }
+
+func (p perAccount) CapabilitiesFor(_ context.Context, acc publish.Account) publish.Capabilities {
+	caps := p.Capabilities()
+	var st struct {
+		MaxLength int `json:"maxLength"`
+	}
+	if acc.DecodeSettings(&st) == nil && st.MaxLength > 0 {
+		caps.MaxLength = st.MaxLength
+	}
+	return caps
+}
+
+func (p perAccount) ValidateFor(ctx context.Context, acc publish.Account, pc publish.PostContent) []publish.Issue {
+	return publish.ValidateLength(pc.Render(), p.CapabilitiesFor(ctx, acc))
+}
+
+func TestPlatformsForAccount(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	conn := perAccount{publishtest.New("toot")}
+	conn.Caps = publish.Capabilities{DisplayName: "Toot", MaxLength: 500, Auth: publish.AuthWebhook}
+	if err := e.srv.opts.Registry.Register(conn); err != nil {
+		t.Fatal(err)
+	}
+	acc := &domain.PlatformAccount{Platform: "toot", DisplayName: "Groß", Settings: json.RawMessage(`{"maxLength":5000}`)}
+	if err := e.vault.CreateAccount(ctx, acc, json.RawMessage(`{"token":"x"}`)); err != nil {
+		t.Fatal(err)
+	}
+	limit := func(query string) (int, int) {
+		c, raw, _ := e.req("GET", "/api/platforms"+query, nil, false)
+		var list []publish.PlatformInfo
+		_ = json.Unmarshal(raw, &list)
+		for _, p := range list {
+			if p.ID == "toot" {
+				return c, p.Capabilities.MaxLength
+			}
+		}
+		return c, -1
+	}
+	if c, n := limit(""); c != 200 || n != 500 {
+		t.Fatalf("static: %d %d", c, n)
+	}
+	if c, n := limit("?accountId=" + acc.ID.String()); c != 200 || n != 5000 {
+		t.Fatalf("for account: %d %d", c, n)
+	}
+	if c, _ := limit("?accountId=nope"); c != 422 && c != 400 {
+		t.Fatalf("invalid id: %d", c)
+	}
+	if c, _ := limit("?accountId=00000000-0000-0000-0000-000000000001"); c != 422 && c != 400 {
+		t.Fatalf("unknown account: %d", c)
+	}
+}

@@ -21,8 +21,33 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
+// listPlatforms answers GET /api/platforms. With ?accountId= the entry of
+// that account's platform carries the account-specific capabilities (e.g.
+// the character limit of a Mastodon instance).
 func (s *Server) listPlatforms(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.opts.Registry.Info())
+	id, err := queryUUID(r, "accountId")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if id == nil {
+		writeJSON(w, http.StatusOK, s.opts.Registry.Info())
+		return
+	}
+	stored, err := s.st.GetPlatformAccount(r.Context(), *id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.fail(w, r, invalid("accountId", "Dieses Konto gibt es nicht."))
+			return
+		}
+		s.fail(w, r, err)
+		return
+	}
+	// Only the non-secret settings are needed for the limits.
+	acc := &publish.Account{ID: stored.ID, Platform: stored.Platform, DisplayName: stored.DisplayName, Settings: stored.Settings}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.opts.Registry.InfoFor(ctx, acc))
 }
 
 func (s *Server) oauthPlatform(r *http.Request) (string, error) {
@@ -113,12 +138,15 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, invalid("platform", "Diese Plattform gibt es nicht."))
 		return
 	}
-	if conn.Capabilities().Auth == publish.AuthOAuth {
+	authKind := conn.Capabilities().Auth
+	if authKind == publish.AuthOAuth {
 		s.fail(w, r, invalid("platform", "Diese Plattform wird per OAuth verbunden."))
 		return
 	}
 	name := strings.TrimSpace(in.DisplayName)
-	if name == "" || len([]rune(name)) > 200 {
+	appPassword, isAppPassword := conn.(publish.AppPasswordConnector)
+	isAppPassword = isAppPassword && authKind == publish.AuthAppPassword
+	if (name == "" && !isAppPassword) || len([]rune(name)) > 200 {
 		s.fail(w, r, invalid("displayName", "Bitte gib einen Namen mit höchstens 200 Zeichen ein."))
 		return
 	}
@@ -131,6 +159,10 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validObject(in.Credentials) {
 		s.fail(w, r, invalid("credentials", "Bitte gib die Zugangsdaten an."))
+		return
+	}
+	if isAppPassword {
+		s.createAppPasswordAccount(w, r, appPassword, name, in.Settings, in.Credentials)
 		return
 	}
 	if in.Platform == domain.PlatformDiscord {
@@ -149,6 +181,89 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAccountCreate, audit.TargetAccount, acc.ID.String(),
 		map[string]any{"platform": acc.Platform, "displayName": acc.DisplayName})
 	writeJSON(w, http.StatusCreated, acc)
+}
+
+// createAppPasswordAccount connects an account from identifier + app
+// password (Bluesky): the connector logs in once to verify them, and only
+// the credentials it returns (session tokens and, for re-login, the app
+// password) are stored, encrypted. Nothing secret is returned.
+func (s *Server) createAppPasswordAccount(w http.ResponseWriter, r *http.Request, conn publish.AppPasswordConnector,
+	name string, settings, credentials json.RawMessage) {
+	var in struct {
+		Identifier  string `json:"identifier"`
+		AppPassword string `json:"appPassword"`
+	}
+	_ = json.Unmarshal(credentials, &in)
+	if strings.TrimSpace(in.Identifier) == "" {
+		s.fail(w, r, invalid("credentials.identifier", "Bitte gib den Handle des Kontos an."))
+		return
+	}
+	if strings.TrimSpace(in.AppPassword) == "" {
+		s.fail(w, r, invalid("credentials.appPassword", "Bitte gib ein App-Passwort an."))
+		return
+	}
+	settings = aliasSetting(settings, "service", "serviceUrl")
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	res, err := conn.Connect(ctx, settings, in.Identifier, in.AppPassword)
+	if err != nil {
+		var pe *publish.Error
+		if !errors.As(err, &pe) {
+			s.fail(w, r, err)
+			return
+		}
+		s.log.Info("app password connect failed", "platform", conn.Platform(), "code", pe.Code)
+		switch {
+		case pe.Code == publish.CodeAuth:
+			writeErr(w, http.StatusUnprocessableEntity, "connect_failed", pe.Message,
+				[]Detail{{Path: "credentials.appPassword", Message: pe.Message}})
+		case pe.Kind == publish.KindTransient:
+			writeErr(w, http.StatusBadGateway, "upstream_unavailable", pe.Message, nil)
+		default:
+			writeErr(w, http.StatusUnprocessableEntity, "connect_failed", pe.Message, nil)
+		}
+		return
+	}
+	if name == "" {
+		name = res.DisplayName
+	}
+	if name == "" {
+		name = conn.Platform()
+	}
+	if len(res.Settings) == 0 {
+		res.Settings = settings
+	}
+	acc := &domain.PlatformAccount{Platform: conn.Platform(), DisplayName: name, Settings: res.Settings,
+		TokenExpiresAt: res.ExpiresAt}
+	if err := s.vault.CreateAccount(r.Context(), acc, res.Credentials); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAccountCreate, audit.TargetAccount, acc.ID.String(),
+		map[string]any{"platform": acc.Platform, "displayName": acc.DisplayName, "method": string(publish.AuthAppPassword)})
+	writeJSON(w, http.StatusCreated, acc)
+}
+
+// aliasSetting renames the settings key from to the key to unless to is
+// already set. settings must be a JSON object.
+func aliasSetting(settings json.RawMessage, from, to string) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(settings, &m) != nil {
+		return settings
+	}
+	v, ok := m[from]
+	if !ok {
+		return settings
+	}
+	delete(m, from)
+	if _, set := m[to]; !set {
+		m[to] = v
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return settings
+	}
+	return out
 }
 
 // checkWebhook validates a Discord webhook URL and returns a UI-safe
