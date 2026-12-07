@@ -1,0 +1,181 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+)
+
+// newDraft stores an idea, a post and one DRAFT for platform.
+func (e *testEnv) newDraft(platform string) *domain.PlatformDraft {
+	e.t.Helper()
+	ctx := context.Background()
+	idea := &domain.Idea{Title: "Idee", Status: domain.IdeaAccepted, Origin: domain.OriginManual}
+	if err := e.st.CreateIdea(ctx, idea); err != nil {
+		e.t.Fatal(err)
+	}
+	post := &domain.Post{IdeaID: idea.ID}
+	if err := e.st.CreatePost(ctx, post); err != nil {
+		e.t.Fatal(err)
+	}
+	d := &domain.PlatformDraft{PostID: post.ID, Platform: platform, Text: "Hallo Welt", Status: domain.DraftDraft}
+	if err := e.st.CreateDraft(ctx, d); err != nil {
+		e.t.Fatal(err)
+	}
+	return d
+}
+
+func draftFrom(t *testing.T, raw []byte) domain.PlatformDraft {
+	t.Helper()
+	var d domain.PlatformDraft
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatalf("no draft: %s", raw)
+	}
+	return d
+}
+
+func TestDraftReviewWorkflowEndpoints(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	edTok, edCSRF, _ := e.loginAs("eddi", domain.RoleEditor)
+	rvTok, rvCSRF, _ := e.loginAs("rita", domain.RoleReviewer)
+	d := e.newDraft("hook")
+	base := "/api/drafts/" + d.ID.String()
+
+	hookAcc := &domain.PlatformAccount{Platform: "hook", DisplayName: "Hook-Konto"}
+	otherAcc := &domain.PlatformAccount{Platform: "fakeoauth", DisplayName: "Anderes"}
+	for _, a := range []*domain.PlatformAccount{hookAcc, otherAcc} {
+		if err := e.st.CreatePlatformAccount(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Detail view.
+	c, raw, _ := e.reqAs(rvTok, rvCSRF, "GET", base, nil, false)
+	var det struct {
+		Draft      domain.PlatformDraft `json:"draft"`
+		Variants   []any                `json:"variants"`
+		Events     []any                `json:"events"`
+		Validation []any                `json:"validation"`
+	}
+	if c != 200 || json.Unmarshal(raw, &det) != nil || det.Draft.ID != d.ID || det.Variants == nil || det.Validation == nil {
+		t.Fatalf("detail: %d %s", c, raw)
+	}
+
+	type step struct {
+		name         string
+		tok, csrf    string
+		method, path string
+		body         any
+		status       int
+		code         string
+	}
+	ed := func(name, method, path string, body any, status int, code string) step {
+		return step{name, edTok, edCSRF, method, path, body, status, code}
+	}
+	rv := func(name, method, path string, body any, status int, code string) step {
+		return step{name, rvTok, rvCSRF, method, path, body, status, code}
+	}
+	steps := []step{
+		ed("get unknown draft", "GET", "/api/drafts/00000000-0000-0000-0000-000000000001", nil, 404, "not_found"),
+		ed("get bad id", "GET", "/api/drafts/xyz", nil, 404, "not_found"),
+		ed("account of another platform", "PATCH", base, map[string]any{"accountId": otherAcc.ID, "version": d.Version}, 422, "invalid"),
+		ed("unknown account", "PATCH", base, map[string]any{"accountId": "00000000-0000-0000-0000-000000000001", "version": d.Version}, 422, "invalid"),
+		ed("malformed account id", "PATCH", base, map[string]any{"accountId": "nope", "version": d.Version}, 400, "bad_request"),
+		ed("stale version", "PATCH", base, map[string]any{"text": "neu", "version": d.Version + 3}, 409, "version_conflict"),
+		ed("account for unknown draft", "PATCH", "/api/drafts/00000000-0000-0000-0000-000000000001", map[string]any{"accountId": hookAcc.ID, "version": 1}, 404, "not_found"),
+		ed("edit with matching account", "PATCH", base, map[string]any{"text": "Neuer Text", "accountId": hookAcc.ID, "hashtags": nil, "version": d.Version}, 200, ""),
+		rv("reviewer cannot edit", "PATCH", base, map[string]any{"text": "x", "version": d.Version + 1}, 403, "forbidden"),
+		rv("approve before submit", "POST", base+"/approve", map[string]any{}, 409, "invalid_transition"),
+		rv("reviewer cannot submit", "POST", base+"/submit", nil, 403, "forbidden"),
+		ed("submit", "POST", base+"/submit", nil, 200, ""),
+		ed("submit twice", "POST", base+"/submit", nil, 409, "invalid_transition"),
+		ed("editor cannot approve", "POST", base+"/approve", map[string]any{}, 403, "forbidden"),
+		rv("reject without comment", "POST", base+"/reject", map[string]any{"comment": ""}, 422, "invalid"),
+		rv("approve a version that is not current", "POST", base+"/approve", map[string]any{"version": d.Version}, 409, "version_conflict"),
+		rv("approve current version", "POST", base+"/approve", map[string]any{"version": d.Version + 1, "comment": "passt"}, 200, ""),
+		rv("reject after approval", "POST", base+"/reject", map[string]any{"comment": "doch nicht"}, 409, "invalid_transition"),
+		rv("unschedule unknown draft", "POST", "/api/drafts/00000000-0000-0000-0000-000000000001/unschedule", map[string]any{}, 404, "not_found"),
+		ed("regenerate without pipeline", "POST", base+"/regenerate", map[string]any{"hint": "kürzer"}, 503, "unavailable"),
+		rv("schedule without scheduler", "POST", base+"/schedule", map[string]any{}, 503, "unavailable"),
+		ed("action body with unknown field", "POST", base+"/select", map[string]any{"force": true}, 400, "bad_request"),
+	}
+	for _, s := range steps {
+		c, raw, _ := e.reqAs(s.tok, s.csrf, s.method, s.path, s.body, true)
+		if c != s.status {
+			t.Fatalf("%s: %d %s", s.name, c, raw)
+		}
+		if s.code != "" {
+			if cd, _ := code(t, raw); cd != s.code {
+				t.Fatalf("%s: code %q %s", s.name, cd, raw)
+			}
+		}
+	}
+
+	got, err := e.st.GetDraft(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != domain.DraftApproved || got.Text != "Neuer Text" || got.AccountID == nil || *got.AccountID != hookAcc.ID {
+		t.Fatalf("draft after workflow: %+v", got)
+	}
+	if got.Hashtags == nil || len(got.Hashtags) != 0 {
+		t.Fatalf("hashtags null must become an empty list: %#v", got.Hashtags)
+	}
+
+	// The review events record who did what.
+	c, raw, _ = e.reqAs(rvTok, rvCSRF, "GET", base, nil, false)
+	if c != 200 || !strings.Contains(string(raw), `"eddi"`) || !strings.Contains(string(raw), `"rita"`) {
+		t.Fatalf("events: %d %s", c, raw)
+	}
+
+	// Unschedule returns an approved draft to the editors; clearing the
+	// account with null works on the way.
+	c, raw, _ = e.reqAs(rvTok, rvCSRF, "POST", base+"/unschedule", map[string]any{"comment": "später"}, true)
+	if c != 200 {
+		t.Fatalf("unschedule: %d %s", c, raw)
+	}
+	un := draftFrom(t, raw)
+	c, raw, _ = e.reqAs(edTok, edCSRF, "PATCH", base, map[string]any{"accountId": nil, "version": un.Version}, true)
+	if c != 200 || draftFrom(t, raw).AccountID != nil {
+		t.Fatalf("clear account: %d %s", c, raw)
+	}
+}
+
+func TestDraftListFilters(t *testing.T) {
+	e := newEnv(t)
+	d := e.newDraft("hook")
+	e.newDraft("fakeoauth")
+
+	cases := []struct {
+		path   string
+		status int
+		ids    int // number of drafts in the answer (status 200)
+	}{
+		{"/api/drafts", 200, 2},
+		{"/api/drafts?platform=hook", 200, 1},
+		{"/api/drafts?status=DRAFT&status=", 200, 2},
+		{"/api/drafts?status=APPROVED", 200, 0},
+		{"/api/drafts?postId=" + d.PostID.String(), 200, 1},
+		{"/api/drafts?limit=1", 200, 1},
+		{"/api/drafts?limit=-5", 422, 0},
+		{"/api/drafts?postId=kaputt", 422, 0},
+		{"/api/drafts?campaignId=kaputt", 422, 0},
+	}
+	for _, tc := range cases {
+		c, raw, _ := e.req("GET", tc.path, nil, false)
+		if c != tc.status {
+			t.Errorf("%s: %d %s", tc.path, c, raw)
+			continue
+		}
+		if c == 200 {
+			var list []domain.PlatformDraft
+			if err := json.Unmarshal(raw, &list); err != nil || len(list) != tc.ids {
+				t.Errorf("%s: %d drafts (%v): %s", tc.path, len(list), err, raw)
+			}
+		}
+	}
+}
