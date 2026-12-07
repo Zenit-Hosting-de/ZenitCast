@@ -267,12 +267,14 @@ func (s *Store) DeleteDraft(ctx context.Context, id uuid.UUID) error {
 
 // --- review events ---------------------------------------------------------
 
-// InsertReviewEvent appends a review event.
+// InsertReviewEvent appends a review event. created_at defaults to
+// clock_timestamp(), not now(): several transitions of a draft can run in
+// one transaction, and ListReviewEvents orders by created_at.
 func (s *Store) InsertReviewEvent(ctx context.Context, e *domain.ReviewEvent) error {
 	newID(&e.ID)
 	return mapErr(s.db.QueryRow(ctx, `
 		INSERT INTO review_event (id, draft_id, actor, action, from_status, to_status, comment, draft_version, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, now())) RETURNING created_at`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, clock_timestamp())) RETURNING created_at`,
 		e.ID, e.DraftID, e.Actor, e.Action, string(e.FromStatus), string(e.ToStatus), e.Comment, e.DraftVersion,
 		tsOrNil(e.CreatedAt)).Scan(&e.CreatedAt))
 }
