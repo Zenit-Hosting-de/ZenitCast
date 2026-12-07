@@ -4,11 +4,12 @@ ZenitCast turns your own content (blog posts, changelogs, status updates, offers
 posts. It drafts them with **logged-in agent CLIs** such as Claude Code or the Antigravity CLI, lets humans review
 and approve every post, publishes on schedule through **official platform APIs** and collects the results.
 
-- **Sources:** RSS/Atom and manual ideas (more source plugins later).
+- **Sources:** RSS/Atom feeds, changelogs and GitHub releases, status pages, JSON offers and manual ideas.
 - **Ideas and drafts:** generated per platform, optionally as two variants side by side.
 - **Review queue:** nothing is published without approval. An approval is bound to exactly one version of a draft.
 - **Scheduling:** time slots per platform and account, recurring posts (RRULE), retries and idempotent publishing.
-- **Platforms:** Discord (webhook) and Mastodon (OAuth) in the MVP; Bluesky, Meta, LinkedIn, X and Reddit planned.
+- **Platforms:** Mastodon, Bluesky, LinkedIn company pages, X, Reddit, Facebook Pages and Instagram, and Discord
+  webhooks, all through their official APIs.
 - **Measurement:** platform metrics as snapshots plus UTM-tagged links for your analytics system.
 - **Web UI** in German, built with [zenit-ui](https://github.com/KianHelmrich12/zenit-ui), embedded in a single Go binary.
 
