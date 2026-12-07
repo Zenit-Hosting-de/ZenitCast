@@ -1,3 +1,5 @@
+import { JsonSchema } from './schema-form';
+
 /**
  * Types of the ZenitCast REST API (docs/API.md). Field names mirror the Go
  * package internal/domain. IDs are UUID strings, times RFC 3339 strings in UTC.
@@ -174,6 +176,12 @@ export interface Source {
 
 export type SourceInput = Omit<Source, 'id' | 'lastPolledAt' | 'lastError'>;
 
+/** Entry of GET /api/sources/types; schema is the JSON schema of the config, if the type has one. */
+export interface SourceType {
+  type: string;
+  schema?: JsonSchema;
+}
+
 export interface SourceItem {
   id: string;
   sourceId: string;
@@ -349,7 +357,23 @@ export interface PlatformInfo {
   id: string;
   displayName: string;
   capabilities: Record<string, unknown>;
-  auth: 'webhook' | 'oauth';
+  auth: PlatformAuth;
+}
+
+/** How accounts of a platform are connected. */
+export type PlatformAuth = 'webhook' | 'oauth' | 'app-password';
+
+/** OAuth app of a platform (GET/PUT /api/platforms/{platform}/oauth-client); the secret is write-only. */
+export interface OAuthClientInfo {
+  clientId: string;
+  configured: boolean;
+  redirectUri: string;
+}
+
+export interface OAuthClientInput {
+  clientId: string;
+  /** Omit to keep the stored secret. */
+  clientSecret?: string;
 }
 
 export interface PlatformAccount {
@@ -369,9 +393,18 @@ export interface WebhookAccountRequest {
   credentials: { webhookUrl: string };
 }
 
+/** Bluesky: identifier (handle or DID) + app password; settings.service optionally selects the PDS. */
+export interface AppPasswordAccountRequest {
+  platform: string;
+  displayName: string;
+  settings: { service?: string };
+  credentials: { identifier: string; appPassword: string };
+}
+
 export interface OAuthStartRequest {
   displayName: string;
-  settings: { instanceUrl: string };
+  /** Platform-specific settings, e.g. instanceUrl for Mastodon. */
+  settings: Record<string, unknown>;
 }
 
 export interface AccountTestResult {

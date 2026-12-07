@@ -3,6 +3,7 @@ import { ApiClient } from './api-client';
 import {
   AcceptIdeaResult,
   AccountTestResult,
+  AppPasswordAccountRequest,
   Adapter,
   AdapterState,
   AdapterStats,
@@ -24,6 +25,8 @@ import {
   LLMCall,
   LLMJob,
   ManualIdeaRequest,
+  OAuthClientInfo,
+  OAuthClientInput,
   OAuthStartRequest,
   PlatformAccount,
   PlatformDraft,
@@ -38,6 +41,7 @@ import {
   Source,
   SourceInput,
   SourceItem,
+  SourceType,
   TimeSlot,
   UpdateUserRequest,
   User,
@@ -156,6 +160,9 @@ export class Api {
   sources(signal?: AbortSignal): Promise<Source[]> {
     return this.http.get('/sources', { signal });
   }
+  sourceTypes(signal?: AbortSignal): Promise<SourceType[]> {
+    return this.http.get('/sources/types', { signal });
+  }
   createSource(body: SourceInput): Promise<Source> {
     return this.http.post('/sources', body);
   }
@@ -260,6 +267,15 @@ export class Api {
   }
   createWebhookAccount(body: WebhookAccountRequest): Promise<PlatformAccount> {
     return this.http.post('/accounts', body);
+  }
+  createAppPasswordAccount(body: AppPasswordAccountRequest): Promise<PlatformAccount> {
+    return this.http.post('/accounts', body);
+  }
+  oauthClient(platform: string, signal?: AbortSignal): Promise<OAuthClientInfo> {
+    return this.http.get(`/platforms/${enc(platform)}/oauth-client`, { signal });
+  }
+  saveOAuthClient(platform: string, body: OAuthClientInput): Promise<OAuthClientInfo> {
+    return this.http.put(`/platforms/${enc(platform)}/oauth-client`, body);
   }
   startOAuth(platform: string, body: OAuthStartRequest): Promise<{ authorizeUrl: string }> {
     return this.http.post(`/accounts/oauth/${enc(platform)}/start`, body);

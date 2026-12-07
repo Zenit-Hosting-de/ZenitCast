@@ -82,6 +82,29 @@ export interface MockState {
     state: { adapter: string; health: string; updatedAt: string; installedVersion?: string };
     vendor: { name: string; termsUrl: string };
   }[];
+  accounts: {
+    id: string;
+    platform: string;
+    displayName: string;
+    settings: Record<string, unknown>;
+    status: string;
+    tokenExpiresAt?: string;
+    createdAt: string;
+  }[];
+  /** OAuth apps per platform; the secret is never returned. */
+  oauthClients: Record<string, { clientId: string; clientSecret: string }>;
+  sources: {
+    id: string;
+    type: string;
+    name: string;
+    config: Record<string, unknown>;
+    enabled: boolean;
+    pollInterval: number;
+    autoGenerateIdeas: boolean;
+    autoApprove: boolean;
+    defaultCampaignId?: string;
+    targetPlatforms: string[];
+  }[];
   /** Bodies of mutating requests, keyed by "METHOD /path". */
   requests: { method: string; path: string; body: unknown; csrf: string | null }[];
   unhandled: string[];
@@ -118,6 +141,9 @@ function admin(): User {
 function initialState(options: MockOptions): MockState {
   const setupRequired = options.setupRequired ?? false;
   return {
+    accounts: [],
+    oauthClients: {},
+    sources: [],
     setupRequired,
     user: options.loggedIn && !setupRequired ? admin() : null,
     users: setupRequired ? [] : [admin()],
@@ -224,6 +250,63 @@ function variantDrafts(): Draft[] {
     },
   ];
 }
+
+/** GET /sources/types, as the server builds it from the plugins' schemas. */
+const SOURCE_TYPES = [
+  {
+    type: 'changelog',
+    schema: {
+      title: 'Changelog / Releases',
+      type: 'object',
+      properties: {
+        mode: { type: 'string', title: 'Art', enum: ['feed', 'github'], default: 'feed', description: 'feed: JSON Feed, Atom oder RSS. github: Releases eines GitHub-Repositorys.' },
+        url: { type: 'string', title: 'Feed-URL', pattern: '^https?://\\S+$' },
+        repository: { type: 'string', title: 'GitHub-Repository', description: 'Im Format owner/repo, z. B. golang/go.', pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' },
+        includePrereleases: { type: 'boolean', title: 'Vorabversionen übernehmen', default: false },
+      },
+      if: { required: ['mode'], properties: { mode: { const: 'github' } } },
+      then: { required: ['repository'] },
+      else: { required: ['url'] },
+    },
+  },
+  { type: 'manual', schema: { title: 'Manuelle Ideen', type: 'object' } },
+  {
+    type: 'offers',
+    schema: {
+      title: 'Angebote (JSON)',
+      type: 'object',
+      required: ['url'],
+      properties: { url: { type: 'string', title: 'URL der Angebotsliste', pattern: '^https?://\\S+$' } },
+    },
+  },
+  {
+    type: 'rss',
+    schema: {
+      title: 'RSS- oder Atom-Feed',
+      type: 'object',
+      required: ['url'],
+      properties: {
+        url: { type: 'string', title: 'Feed-URL', pattern: '^https?://\\S+$' },
+        initialItems: { type: 'integer', title: 'Einträge beim ersten Abruf', minimum: 0, maximum: 100, default: 3 },
+      },
+    },
+  },
+  {
+    type: 'status',
+    schema: {
+      title: 'Statusseite',
+      description: 'Statusseite mit Statuspage-kompatibler JSON-API. Erzeugt Einträge für neue und behobene Störungen.',
+      type: 'object',
+      required: ['url'],
+      properties: {
+        url: { type: 'string', title: 'URL der Statusseite', pattern: '^https?://\\S+$' },
+        minImpact: { type: 'string', title: 'Mindest-Schweregrad', enum: ['none', 'minor', 'major', 'critical'], default: 'none' },
+        includeResolved: { type: 'boolean', title: 'Behobene Störungen melden', description: 'Zusätzlich einen Eintrag erzeugen, sobald eine Störung behoben ist.', default: true },
+        maxItems: { type: 'integer', title: 'Höchstens neue Einträge pro Abruf', minimum: 1, maximum: 200, default: 20 },
+      },
+    },
+  },
+];
 
 function json(route: Route, body: unknown, status = 200): Promise<void> {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -340,6 +423,18 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     if (key === 'GET /platforms') {
       return json(route, [
         {
+          id: 'bluesky',
+          displayName: 'Bluesky',
+          capabilities: { maxLength: 300 },
+          auth: 'app-password',
+        },
+        {
+          id: 'linkedin',
+          displayName: 'LinkedIn',
+          capabilities: { maxLength: 3000 },
+          auth: 'oauth',
+        },
+        {
           id: 'mastodon',
           displayName: 'Mastodon',
           capabilities: { maxLength: 500, linkLength: 23 },
@@ -353,6 +448,101 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         },
         { id: 'discord', displayName: 'Discord', capabilities: {}, auth: 'webhook' },
       ]);
+    }
+
+    // Accounts and OAuth apps
+    if (key === 'GET /accounts') {
+      return json(route, state.accounts);
+    }
+    if (key === 'POST /accounts') {
+      const credentials = (b['credentials'] ?? {}) as Record<string, string>;
+      if (b['platform'] === 'bluesky') {
+        if (credentials['appPassword'] !== 'abcd-efgh-ijkl-mnop') {
+          return error(route, 422, 'connect_failed', 'Handle oder App-Passwort ist falsch.');
+        }
+      } else if (b['platform'] !== 'discord') {
+        return error(route, 422, 'invalid', 'Diese Plattform wird per OAuth verbunden.');
+      }
+      const account = {
+        id: `acc-${state.accounts.length + 1}`,
+        platform: String(b['platform']),
+        displayName: String(b['displayName'] || credentials['identifier']),
+        settings: (b['settings'] ?? {}) as Record<string, unknown>,
+        status: 'connected',
+        createdAt: NOW,
+      };
+      state.accounts.push(account);
+      return json(route, account, 201);
+    }
+    if ((m = path.match(/^\/accounts\/oauth\/([^/]+)\/start$/)) && method === 'POST') {
+      // Simulates the provider round trip: the callback redirects back to /accounts.
+      const platform = m[1];
+      if (platform !== 'mastodon' && !state.oauthClients[platform]) {
+        return error(route, 422, 'oauth_failed', 'Für diese Plattform ist keine OAuth-App hinterlegt.');
+      }
+      state.accounts.push({
+        id: `acc-${state.accounts.length + 1}`,
+        platform,
+        displayName: String(b['displayName'] || platform),
+        settings: (b['settings'] ?? {}) as Record<string, unknown>,
+        status: 'connected',
+        createdAt: NOW,
+      });
+      return json(route, { authorizeUrl: `/accounts?connected=${platform}` });
+    }
+    if ((m = path.match(/^\/accounts\/([^/]+)\/test$/)) && method === 'POST') {
+      return json(route, { ok: true, message: 'Verbindung funktioniert.' });
+    }
+    if ((m = path.match(/^\/accounts\/([^/]+)$/)) && method === 'DELETE') {
+      state.accounts = state.accounts.filter((a) => a.id !== m![1]);
+      return noContent(route);
+    }
+    if ((m = path.match(/^\/platforms\/([^/]+)\/oauth-client$/))) {
+      const platform = m[1];
+      const redirectUri = `https://cast.example.com/api/oauth/${platform}/callback`;
+      const cur = state.oauthClients[platform] ?? { clientId: '', clientSecret: '' };
+      if (method === 'PUT') {
+        if (!String(b['clientId'] ?? '').trim()) {
+          return error(route, 422, 'invalid', 'Bitte gib die Client-ID ein.');
+        }
+        state.oauthClients[platform] = {
+          clientId: String(b['clientId']),
+          clientSecret: typeof b['clientSecret'] === 'string' ? b['clientSecret'] : cur.clientSecret,
+        };
+      }
+      const c = state.oauthClients[platform] ?? cur;
+      return json(route, { clientId: c.clientId, configured: !!(c.clientId && c.clientSecret), redirectUri });
+    }
+
+    // Sources
+    if (key === 'GET /sources') {
+      return json(route, state.sources);
+    }
+    if (key === 'GET /sources/types') {
+      return json(route, SOURCE_TYPES);
+    }
+    if (key === 'POST /sources' || ((m = path.match(/^\/sources\/([^/]+)$/)) && method === 'PATCH')) {
+      const config = (b['config'] ?? {}) as Record<string, unknown>;
+      const type = method === 'POST' ? String(b['type']) : state.sources.find((x) => x.id === m![1])?.type;
+      if (method === 'PATCH' && 'type' in b) {
+        return error(route, 422, 'invalid', 'Der Typ lässt sich nicht ändern.');
+      }
+      if (type === 'status' && typeof config['url'] !== 'string') {
+        return error(route, 422, 'invalid', 'Die Konfiguration ist ungültig: url fehlt.');
+      }
+      const source = {
+        id: method === 'POST' ? `src-${state.sources.length + 1}` : m![1],
+        type: String(type),
+        name: String(b['name']),
+        config,
+        enabled: b['enabled'] !== false,
+        pollInterval: Number(b['pollInterval'] ?? 0),
+        autoGenerateIdeas: b['autoGenerateIdeas'] !== false,
+        autoApprove: b['autoApprove'] === true,
+        targetPlatforms: (b['targetPlatforms'] ?? []) as string[],
+      };
+      state.sources = [...state.sources.filter((x) => x.id !== source.id), source];
+      return json(route, source, method === 'POST' ? 201 : 200);
     }
 
     // Drafts and review
@@ -534,12 +724,10 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     // Pages that only need a list to render (empty states).
     if (
       [
-        'GET /sources',
         'GET /ideas',
         'GET /schedule',
         'GET /slots',
         'GET /campaigns',
-        'GET /accounts',
       ].includes(key)
     ) {
       return json(route, []);

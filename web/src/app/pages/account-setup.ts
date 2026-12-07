@@ -1,0 +1,164 @@
+import { PlatformAuth } from '../core/models';
+
+/** An extra setting asked for before connecting (OAuth start or app password). */
+export interface SetupSetting {
+  key: string;
+  label: string;
+  hint: string;
+  kind: 'url' | 'text' | 'select';
+  required?: boolean;
+  options?: { value: string; label: string }[];
+}
+
+/** Connect help of one platform. Unknown platforms get the generic texts of their auth kind. */
+export interface PlatformSetup {
+  /** One or two sentences shown above the connect form. */
+  intro: string;
+  /** Subsection of docs/USER_GUIDE.md, chapter 10 „Plattformen verbinden“. */
+  guide: string;
+  /** False for OAuth platforms that register their app themselves (Mastodon). */
+  needsClient: boolean;
+  settings: SetupSetting[];
+}
+
+const GUIDE = 'docs/USER_GUIDE.md, Abschnitt „10. Plattformen verbinden“';
+
+const SETUPS: Record<string, PlatformSetup> = {
+  discord: {
+    intro:
+      'Lege in Discord unter Servereinstellungen → Integrationen → Webhooks einen Webhook für den Zielkanal an und kopiere die URL.',
+    guide: 'Discord',
+    needsClient: false,
+    settings: [],
+  },
+  mastodon: {
+    intro:
+      'Gib die Adresse deiner Instanz an. ZenitCast registriert sich dort selbst, danach meldest du dich an und erlaubst den Zugriff.',
+    guide: 'Mastodon',
+    needsClient: false,
+    settings: [
+      {
+        key: 'instanceUrl',
+        label: 'Instanz-Adresse',
+        hint: 'Zum Beispiel https://mastodon.social.',
+        kind: 'url',
+        required: true,
+      },
+    ],
+  },
+  bluesky: {
+    intro:
+      'Nutze ein App-Passwort, nicht dein Hauptpasswort. Du legst es in Bluesky unter Einstellungen → Datenschutz und Sicherheit → App-Passwörter an.',
+    guide: 'Bluesky',
+    needsClient: false,
+    settings: [
+      {
+        key: 'service',
+        label: 'Server (optional)',
+        hint: 'Nur für einen eigenen PDS, zum Beispiel https://pds.example.com. Leer lassen für bsky.social.',
+        kind: 'url',
+      },
+    ],
+  },
+  linkedin: {
+    intro:
+      'Gepostet wird als Unternehmensseite. Du brauchst eine eigene App mit Zugriff auf die Community Management API und eine Admin-Rolle auf der Seite.',
+    guide: 'LinkedIn',
+    needsClient: true,
+    settings: [
+      {
+        key: 'organizationId',
+        label: 'Unternehmensseite (optional)',
+        hint: 'Numerische ID oder Adresse der Seite. Leer lassen, um die erste Seite zu nehmen, die du verwaltest.',
+        kind: 'text',
+      },
+    ],
+  },
+  x: {
+    intro:
+      'Du brauchst eine eigene App im X Developer Portal mit OAuth 2.0 und der Berechtigung „Read and write“. Kennzeichne automatisierte Konten mit dem Automated-Label.',
+    guide: 'X',
+    needsClient: true,
+    settings: [],
+  },
+  reddit: {
+    intro: 'Du brauchst eine eigene App vom Typ „web app“. Reddit verlangt einen eindeutigen User-Agent.',
+    guide: 'Reddit',
+    needsClient: true,
+    settings: [
+      {
+        key: 'subreddit',
+        label: 'Subreddit (optional)',
+        hint: 'Zum Beispiel r/zenitcast. Leer lassen, um in dein Profil zu posten.',
+        kind: 'text',
+      },
+      {
+        key: 'userAgent',
+        label: 'User-Agent',
+        hint: 'Format: web:de.example.zenitcast:1.0 (by /u/deinname). Leer lassen, wenn der Server einen vorgibt.',
+        kind: 'text',
+      },
+    ],
+  },
+  meta: {
+    intro:
+      'Du brauchst eine eigene App bei Meta for Developers mit Facebook Login und eine Facebook-Seite; für Instagram ein damit verknüpftes professionelles Konto.',
+    guide: 'Meta: Facebook-Seite und Instagram',
+    needsClient: true,
+    settings: [
+      {
+        key: 'target',
+        label: 'Ziel',
+        hint: 'Instagram braucht zusätzlich eine Bild-URL.',
+        kind: 'select',
+        options: [
+          { value: 'page', label: 'Facebook-Seite' },
+          { value: 'instagram', label: 'Instagram' },
+        ],
+      },
+      {
+        key: 'pageId',
+        label: 'Seiten-ID (optional)',
+        hint: 'Leer lassen, um die erste Seite zu nehmen, die du verwaltest.',
+        kind: 'text',
+      },
+      {
+        key: 'imageUrl',
+        label: 'Bild-URL für Instagram',
+        hint: 'Öffentliche HTTPS-Adresse eines JPEG-Bilds, das jeder Instagram-Post verwendet.',
+        kind: 'url',
+      },
+    ],
+  },
+};
+
+const GENERIC: Record<PlatformAuth, PlatformSetup> = {
+  webhook: { intro: 'Füge die Webhook-Adresse des Zielkanals ein.', guide: '', needsClient: false, settings: [] },
+  oauth: {
+    intro: 'Du meldest dich beim Anbieter an und erlaubst ZenitCast den Zugriff.',
+    guide: '',
+    needsClient: true,
+    settings: [],
+  },
+  'app-password': {
+    intro: 'Melde dich mit deinem Konto und einem App-Passwort an, nicht mit deinem Hauptpasswort.',
+    guide: '',
+    needsClient: false,
+    settings: [],
+  },
+};
+
+export function platformSetup(id: string, auth: PlatformAuth): PlatformSetup {
+  return SETUPS[id] ?? GENERIC[auth] ?? GENERIC.webhook;
+}
+
+/** Where the user guide explains the platform. */
+export function guideRef(setup: PlatformSetup): string {
+  return setup.guide ? `${GUIDE}, „${setup.guide}“` : GUIDE;
+}
+
+export const AUTH_LABELS: Record<PlatformAuth, string> = {
+  webhook: 'Webhook',
+  oauth: 'OAuth',
+  'app-password': 'App-Passwort',
+};

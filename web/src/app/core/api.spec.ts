@@ -39,6 +39,17 @@ describe('Api', () => {
     expect(requests[0].url).toBe('/api/drafts?status=IN_REVIEW&platform=mastodon&limit=50');
   });
 
+  it('saves an OAuth app and reads source types', async () => {
+    const { api, requests } = setup({
+      'PUT /api/platforms/linkedin/oauth-client': () =>
+        jsonResponse({ clientId: 'id', configured: true, redirectUri: 'https://c/api/oauth/linkedin/callback' }),
+      'GET /api/sources/types': () => jsonResponse([{ type: 'rss' }]),
+    });
+    await expect(api.saveOAuthClient('linkedin', { clientId: 'id' })).resolves.toMatchObject({ configured: true });
+    expect(JSON.parse(String(requests[0].body))).toEqual({ clientId: 'id' });
+    await expect(api.sourceTypes()).resolves.toEqual([{ type: 'rss' }]);
+  });
+
   it('builds the WebSocket URL from the page location', () => {
     const { api } = setup({});
     expect(api.sessionSocketUrl('abc', { protocol: 'https:', host: 'cast.example' } as Location)).toBe(
