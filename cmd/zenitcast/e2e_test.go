@@ -403,16 +403,26 @@ func TestEndToEnd(t *testing.T) {
 		return len(list) == 1 && list[0].Publication != nil && list[0].Publication.Status == "PUBLISHED" &&
 			list[0].Publication.ExternalPostID != ""
 	})
+	// The scheduler stores the publication as PUBLISHED before it moves the
+	// draft from PUBLISHING to PUBLISHED in a second step (so a crash in
+	// between cannot post twice); wait for that step as well.
 	var detail struct {
 		Draft  draftItem `json:"draft"`
 		Events []struct {
 			Action string `json:"action"`
 		} `json:"events"`
 	}
-	admin.call("GET", "/api/drafts/"+draft.ID, nil, 200, &detail)
-	if detail.Draft.Status != "PUBLISHED" {
+	waitFor(t, "draft PUBLISHED", 30*time.Second, func() bool {
+		admin.call("GET", "/api/drafts/"+draft.ID, nil, 200, &detail)
+		switch detail.Draft.Status {
+		case "PUBLISHED":
+			return true
+		case "PUBLISHING":
+			return false
+		}
 		t.Fatalf("draft status %s, want PUBLISHED", detail.Draft.Status)
-	}
+		return false
+	})
 	if len(hook.received()) != 1 {
 		t.Fatalf("webhook received %d messages, want exactly 1", len(hook.received()))
 	}
