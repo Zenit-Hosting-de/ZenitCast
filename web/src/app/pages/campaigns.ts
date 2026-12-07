@@ -74,7 +74,7 @@ export function slugify(text: string): string {
         <z-field
           label="Slug"
           for="camp-slug"
-          hint="Wird als utm_campaign verwendet."
+          hint="Wird als utm_campaign verwendet. Sobald Entwürfe mit Link erstellt sind, lässt er sich nicht mehr ändern."
           [error]="err(f.slug())"
         >
           <input zInput mono id="camp-slug" [formField]="f.slug" />
@@ -160,6 +160,9 @@ export class CampaignDialog {
   }
 }
 
+/** Posts per page of the campaign report. */
+export const REPORT_PAGE = 50;
+
 /** Campaigns: list, create, report per platform (metric + table until zenit-ui has charts). */
 @Component({
   selector: 'app-campaigns-page',
@@ -168,6 +171,7 @@ export class CampaignDialog {
     Loading,
     RouterLink,
     Time,
+    ZAlert,
     ZBadge,
     ZButton,
     ZEmptyAction,
@@ -230,7 +234,7 @@ export class CampaignDialog {
                           size="sm"
                           type="button"
                           [attr.aria-pressed]="selected()?.id === c.id"
-                          (click)="selected.set(c)"
+                          (click)="select(c)"
                         >
                           Auswertung<span class="z-visually-hidden"> für {{ c.name }}</span>
                         </button>
@@ -327,6 +331,13 @@ export class CampaignDialog {
                   </tbody>
                 </table>
               </z-table-container>
+              @if (mixedImpressions().length > 0) {
+                <z-alert status="info" title="Aufrufe und Impressionen gemischt">
+                  Meta zählt Aufrufe statt Impressionen. Bei
+                  {{ mixedImpressions().join(', ') }} enthält die Summe beide Werte. Sie sind nicht
+                  direkt vergleichbar.
+                </z-alert>
+              }
             }
             @if (posts().length > 0) {
               <z-table-container ariaLabel="Veröffentlichte Posts der Kampagne">
@@ -384,6 +395,32 @@ export class CampaignDialog {
                   </tbody>
                 </table>
               </z-table-container>
+              @if (r.totalPosts > r.posts.length) {
+                <div class="app-actions">
+                  <span class="app-text">
+                    Posts {{ num(r.offset + 1) }} bis {{ num(r.offset + r.posts.length) }} von
+                    {{ num(r.totalPosts) }}
+                  </span>
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [disabled]="r.offset === 0"
+                    (click)="page(-1)"
+                  >
+                    Neuere Posts
+                  </button>
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [disabled]="r.offset + r.posts.length >= r.totalPosts"
+                    (click)="page(1)"
+                  >
+                    Ältere Posts
+                  </button>
+                </div>
+              }
             }
           }
         </z-panel>
@@ -398,19 +435,35 @@ export class CampaignsPage {
   private readonly session = inject(Session);
 
   protected readonly selected = signal<Campaign | null>(null);
+  /** First post of the report page; the server returns REPORT_PAGE posts per page. */
+  private readonly offset = signal(0);
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
   protected readonly campaigns = resource({
     loader: ({ abortSignal }) => this.api.campaigns(abortSignal),
   });
   protected readonly report = resource({
-    params: () => this.selected()?.id,
-    loader: ({ params, abortSignal }) => this.api.campaignReport(params, abortSignal),
+    params: () => {
+      const id = this.selected()?.id;
+      return id ? { id, offset: this.offset() } : undefined;
+    },
+    loader: ({ params, abortSignal }) =>
+      this.api.campaignReport(
+        params.id,
+        { offset: params.offset, limit: REPORT_PAGE },
+        abortSignal,
+      ),
   });
   private readonly reportValue = computed(() =>
     this.report.hasValue() ? this.report.value() : undefined,
   );
   protected readonly totals = computed(() => reportTotals(this.reportValue()?.byPlatform ?? []));
   protected readonly posts = computed(() => sortPosts(this.reportValue()?.posts ?? []));
+  /** Platforms whose impression sum mixes Meta views and impressions. */
+  protected readonly mixedImpressions = computed(() =>
+    (this.reportValue()?.byPlatform ?? [])
+      .filter((p) => (p.impressionMetrics?.length ?? 0) > 1)
+      .map((p) => platformName(p.platform)),
+  );
 
   protected readonly num = formatNumber;
   protected readonly period = campaignPeriod;
@@ -418,6 +471,15 @@ export class CampaignsPage {
   protected readonly percent = formatPercent;
   protected readonly interactions = postInteractions;
   protected readonly short = (text: string) => excerpt(text, 60);
+  protected select(c: Campaign): void {
+    this.offset.set(0);
+    this.selected.set(c);
+  }
+
+  protected page(step: number): void {
+    this.offset.update((o) => Math.max(0, o + step * REPORT_PAGE));
+  }
+
   protected phase(c: Campaign) {
     return campaignPhase(c);
   }

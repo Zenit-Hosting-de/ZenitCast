@@ -327,8 +327,13 @@ export class Api {
   deleteCampaign(id: string): Promise<void> {
     return this.http.delete(`/campaigns/${enc(id)}`);
   }
-  campaignReport(id: string, signal?: AbortSignal): Promise<CampaignReport> {
-    return this.http.get(`/campaigns/${enc(id)}/report`, { signal });
+  /** Report with one page of posts (`offset`, `limit`; the server caps limit at 200). */
+  campaignReport(
+    id: string,
+    page: { offset?: number; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<CampaignReport> {
+    return this.http.get(`/campaigns/${enc(id)}/report`, { query: page, signal });
   }
   dashboard(signal?: AbortSignal): Promise<Dashboard> {
     return this.http.get('/dashboard', { signal });

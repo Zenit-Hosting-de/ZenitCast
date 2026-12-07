@@ -462,6 +462,11 @@ export interface PlatformReport {
   comments: number;
   impressions: number;
   clicks: number;
+  /**
+   * Kinds of impression numbers summed in `impressions` where the platform
+   * names them (Meta: `views` or `impressions`); two entries mean a mixed sum.
+   */
+  impressionMetrics?: string[];
 }
 
 /** Latest metric snapshot of a publication (fields missing when the platform does not report them). */
@@ -485,8 +490,13 @@ export interface ReportPost {
 
 export interface CampaignReport {
   campaign: Campaign;
+  /** Sums over all published posts of the campaign. */
   byPlatform: PlatformReport[];
+  /** One page of posts, newest first: `offset`, `limit` of `totalPosts`. */
   posts: ReportPost[];
+  totalPosts: number;
+  offset: number;
+  limit: number;
 }
 
 export interface Dashboard {

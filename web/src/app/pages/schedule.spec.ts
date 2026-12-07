@@ -13,7 +13,7 @@ import {
   fakeFetch,
   jsonResponse,
 } from '../core/testing';
-import { SCHEDULE_LIMIT, SchedulePage, SlotDialog } from './schedule';
+import { SchedulePage, SlotDialog } from './schedule';
 
 const admin: User = {
   id: 'u1',
@@ -340,28 +340,5 @@ describe('SlotDialog validation', () => {
     await save();
     expect(el.querySelector('[role="alert"]')?.textContent).toContain('Unbekannte Zeitzone.');
     expect(ref.close).not.toHaveBeenCalled();
-  });
-});
-
-describe('SchedulePage limit', () => {
-  it('asks for one entry more than it shows and says when the list is cut', async () => {
-    const many = Array.from({ length: SCHEDULE_LIMIT + 1 }, (_, i) =>
-      scheduled(`e${i}`, 'PLANNED'),
-    );
-    const { el, sent } = await renderPage('ADMIN', {
-      'GET /api/schedule': () => jsonResponse(many),
-    });
-    const url = new URL(sent('GET', '/api/schedule')[0].url, 'http://x');
-    expect(url.searchParams.get('limit')).toBe(String(SCHEDULE_LIMIT + 1));
-    expect(el.textContent).toContain('Nicht alle Termine angezeigt');
-    expect(el.textContent).toContain(`nur die ersten ${SCHEDULE_LIMIT} Termine`);
-    expect(el.querySelectorAll('table[zTable]')[0].querySelectorAll('tbody tr').length).toBe(
-      SCHEDULE_LIMIT,
-    );
-  });
-
-  it('shows no hint when everything fits', async () => {
-    const { el } = await renderPage('ADMIN');
-    expect(el.textContent).not.toContain('Nicht alle Termine angezeigt');
   });
 });

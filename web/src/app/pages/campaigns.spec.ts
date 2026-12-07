@@ -119,6 +119,101 @@ describe('CampaignsPage', () => {
     ]);
   });
 
+  it('pages through the posts of a large report', async () => {
+    const post = (i: number) => ({
+      publication: {
+        id: `p${i}`,
+        draftId: `d${i}`,
+        platform: 'mastodon',
+        status: 'PUBLISHED',
+        publishedAt: new Date(Date.now() - i * 3_600_000).toISOString(),
+      },
+      draftText: `Post ${i}`,
+      ideaTitle: '',
+    });
+    const offsets: string[] = [];
+    const fake = fakeFetch({
+      'GET /api/campaigns': () => jsonResponse([campaign]),
+      'GET /api/campaigns/c1/report': (req) => {
+        const offset = Number(new URL(req.url, 'http://x').searchParams.get('offset') ?? 0);
+        offsets.push(new URL(req.url, 'http://x').search);
+        return jsonResponse({
+          campaign,
+          byPlatform: [
+            {
+              platform: 'mastodon',
+              posts: 120,
+              likes: 0,
+              shares: 0,
+              comments: 0,
+              impressions: 0,
+              clicks: 0,
+            },
+          ],
+          posts: Array.from({ length: offset === 100 ? 20 : 50 }, (_, i) => post(offset + i)),
+          totalPosts: 120,
+          offset,
+          limit: 50,
+        });
+      },
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(editor);
+    const fixture = TestBed.createComponent(CampaignsPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const button = (label: string) =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.includes(label));
+    button('Auswertung')?.click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Posts 1 bis 50 von 120');
+    expect(button('Neuere Posts')?.disabled).toBe(true);
+    button('Ältere Posts')?.click();
+    await settle(fixture);
+    button('Ältere Posts')?.click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Posts 101 bis 120 von 120');
+    expect(button('Ältere Posts')?.disabled).toBe(true);
+    expect(offsets).toEqual(['?offset=0&limit=50', '?offset=50&limit=50', '?offset=100&limit=50']);
+  });
+
+  it('warns when Meta views and impressions are summed together', async () => {
+    const el = await setup({
+      campaign,
+      byPlatform: [
+        {
+          platform: 'meta',
+          posts: 2,
+          likes: 0,
+          shares: 0,
+          comments: 0,
+          impressions: 40,
+          clicks: 0,
+          impressionMetrics: ['impressions', 'views'],
+        },
+        {
+          platform: 'mastodon',
+          posts: 1,
+          likes: 0,
+          shares: 0,
+          comments: 0,
+          impressions: 5,
+          clicks: 0,
+          impressionMetrics: [],
+        },
+      ],
+      posts: [],
+      totalPosts: 3,
+      offset: 0,
+      limit: 50,
+    });
+    const text = el.textContent ?? '';
+    expect(text).toContain('Aufrufe und Impressionen gemischt');
+    expect(text).not.toContain('Posts 1 bis');
+  });
+
   it('explains when metrics are missing', async () => {
     const el = await setup({ campaign, byPlatform: [], posts: [] });
     expect(el.textContent).toContain('Noch keine Kennzahlen');
