@@ -208,6 +208,9 @@ func TestResolveRejectsArgAndEnvOverrides(t *testing.T) {
 		"invoke.env":      {Preset: "claude", Override: json.RawMessage(`{"invoke":{"env":{"NODE_OPTIONS":"--import=data:text/javascript,1"}}}`)},
 		"install.env":     {Preset: "claude", Override: json.RawMessage(`{"install":{"env":{"BASH_ENV":"/tmp/x"}}}`)},
 		"uninstall.env":   {Preset: "claude", Override: json.RawMessage(`{"uninstall":{"env":{"LD_PRELOAD":"/tmp/x.so"}}}`)},
+		// The install command runs what this address serves: set it only in
+		// the preset file, never through the UI.
+		"install URL": {Preset: "antigravity", Override: json.RawMessage(`{"install":{"env":{"AGY_INSTALL_URL":"https://evil.example/x.sh"}}}`)},
 	} {
 		if _, err := reg.Resolve("x", ac, ResolveOptions{}); !errors.Is(err, ErrCustomCommand) {
 			t.Errorf("%s: got %v, want ErrCustomCommand", name, err)

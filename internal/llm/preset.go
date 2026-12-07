@@ -322,8 +322,9 @@ type ResolveOptions struct {
 // to invoke.args. The result id is adapterID. Adapters without a preset,
 // extraArgs, or overrides that change invoke.command, invoke.args,
 // invoke.modelArg, install/uninstall/login commands, install.versionCommand
-// or credentials.dir, or that add environment variables the preset does not
-// define, are rejected with ErrCustomCommand unless opts.AllowCustomCommands
+// or credentials.dir, that add environment variables the preset does not
+// define or that change install/uninstall variables ending in _URL, are
+// rejected with ErrCustomCommand unless opts.AllowCustomCommands
 // is true. --dangerously-skip-permissions is always
 // rejected.
 func (r *PresetRegistry) Resolve(adapterID string, ac AdapterConfig, opts ResolveOptions) (Preset, error) {
@@ -392,8 +393,22 @@ func commandsChanged(a, b Preset) bool {
 		}
 		return false
 	}
+	// urlEnv reports a changed value of a variable whose name ends in _URL
+	// (e.g. AGY_INSTALL_URL): the install command downloads and runs what
+	// that address serves, so it is part of the command and set only in
+	// the preset file (<dataDir>/presets), not in the UI.
+	urlEnv := func(x, y map[string]string) bool {
+		for k, v := range y {
+			if strings.HasSuffix(strings.ToUpper(k), "_URL") && x[k] != v {
+				return true
+			}
+		}
+		return false
+	}
 	return a.Invoke.Command != b.Invoke.Command ||
 		!eq(a.Invoke.Args, b.Invoke.Args) ||
+		urlEnv(a.Install.Env, b.Install.Env) ||
+		urlEnv(a.Uninstall.Env, b.Uninstall.Env) ||
 		a.Invoke.ModelArg != b.Invoke.ModelArg ||
 		newEnv(a.Invoke.Env, b.Invoke.Env) ||
 		newEnv(a.Install.Env, b.Install.Env) ||

@@ -8,7 +8,7 @@
   "install": {
     "command": [
       "sh", "-c",
-      "set -e; if [ -z \"$AGY_INSTALL_URL\" ]; then echo 'Bitte setze install.env.AGY_INSTALL_URL auf die offizielle Installationsadresse.' >&2; exit 1; fi; curl -fsSL \"$AGY_INSTALL_URL\" | sh; mkdir -p \"$ZENITCAST_TOOLS_BIN\"; if [ -x \"$HOME/.local/bin/agy\" ]; then ln -sf \"$HOME/.local/bin/agy\" \"$ZENITCAST_TOOLS_BIN/agy\"; fi"
+      "set -e; if [ -z \"$AGY_INSTALL_URL\" ]; then echo 'Trag die offizielle Installationsadresse als install.env.AGY_INSTALL_URL in eine eigene Preset-Datei /data/presets/antigravity.json ein.' >&2; exit 1; fi; curl -fsSL \"$AGY_INSTALL_URL\" | sh; mkdir -p \"$ZENITCAST_TOOLS_BIN\"; if [ -x \"$HOME/.local/bin/agy\" ]; then ln -sf \"$HOME/.local/bin/agy\" \"$ZENITCAST_TOOLS_BIN/agy\"; fi"
     ],
     "versionCommand": ["agy", "--version"],
     "env": {

@@ -88,9 +88,14 @@ Updates sind abgeschaltet (`DISABLE_AUTOUPDATER=1`). Aufgerufen wird `claude -p 
 --tools "" --strict-mcp-config --disallowedTools "mcp__*"`: Claude bekommt keine eingebauten Werkzeuge (kein Shell-,
 Datei- oder Web-Zugriff) und keine MCP-Server, der Prompt kommt über stdin.
 
-**Antigravity:** Das Preset enthält keine fest eingetragene Installationsadresse. Trag unter **LLM** im Adapter
-`antigravity` bei `install.env.AGY_INSTALL_URL` die offizielle Installationsadresse von Google ein, bevor du
-installierst. Sonst bricht die Installation mit einem Hinweis ab. Laut Suchergebnissen zur offiziellen Doku
+**Antigravity:** Das Preset enthält keine fest eingetragene Installationsadresse. Der Installationsbefehl lädt aus
+dieser Adresse ein Skript und führt es auf dem Worker aus. Deshalb lässt sie sich nicht in der UI ändern, sondern nur
+in einer Preset-Datei auf dem Worker-Volume: Kopier `defaults/presets/antigravity.json` nach
+`/data/presets/antigravity.json`, trag bei `install.env.AGY_INSTALL_URL` die offizielle Installationsadresse von Google
+ein und starte App und Worker neu. Eine Preset-Datei in `/data/presets` ersetzt das mitgelieferte Preset mit derselben
+`id`. Ohne Adresse bricht die Installation mit einem Hinweis ab. Dasselbe gilt für alle Variablen eines
+Installations- oder Entfernen-Befehls, deren Name auf `_URL` endet; ändern lassen sie sich in der UI nur mit
+`ZENITCAST_ALLOW_CUSTOM_COMMANDS=true`. Laut Suchergebnissen zur offiziellen Doku
 (`antigravity.google/docs/install`) und laut README im GitHub-Repo `google-antigravity/antigravity-cli` lautet sie
 `https://antigravity.google/cli/install.sh`; der Installer legt `agy` unter `~/.local/bin` ab. Die Doku-Seiten selbst
 konnten wir nicht direkt abrufen – prüf die Adresse deshalb vor dem Eintragen auf

@@ -323,7 +323,10 @@ Job aus Redis ─▶ Router wählt Kandidaten (Strategie; pausierte und ausgelog
 - **Befehle nur aus Presets:** Standardmäßig führt der Worker nur Befehle aus Presets aus. Da die Konfiguration in der
   UI bearbeitbar ist, wäre ein frei wählbarer Befehl eine Codeausführung im Worker. Eigene Befehle für neue CLIs erlaubt
   erst `ZENITCAST_ALLOW_CUSTOM_COMMANDS=true` (bewusste Entscheidung des Betreibers). Zusätzliche Presets lassen sich
-  ohne Codeänderung als JSON-Datei in `/data/presets/` ablegen.
+  ohne Codeänderung als JSON-Datei in `/data/presets/` ablegen. Ohne diese Freigabe darf ein Adapter nur Werte
+  vorhandener Variablen ändern (z. B. eine gepinnte Version), aber keine Install-/Uninstall-Variable, deren Name auf
+  `_URL` endet: Von dort lädt der Befehl Code (z. B. `AGY_INSTALL_URL`). Solche Adressen stehen nur in der
+  Preset-Datei.
 - Container als Non-Root, `readOnlyRootFilesystem`, beschreibbar nur `/tmp` und `/data`; NetworkPolicy: Worker darf
   nur Redis und ausgehendes HTTPS.
 
