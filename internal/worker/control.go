@@ -115,7 +115,9 @@ func (w *Worker) importCredentials(cmd jobs.Command) error {
 	if len(cmd.Data) > w.opts.MaxArchiveBytes {
 		return fmt.Errorf("%w: archive larger than %d bytes", ErrUnsafeArchive, w.opts.MaxArchiveBytes)
 	}
-	return ImportArchive(w.opts.DataDir, cmd.Adapter, p.Credentials.Dir, cmd.Data, w.opts.ArchiveLimits)
+	limits := w.opts.ArchiveLimits
+	limits.AllowCommandConfig = w.opts.AllowCustomCommands
+	return ImportArchive(w.opts.DataDir, cmd.Adapter, p.Credentials.Dir, cmd.Data, limits)
 }
 
 // probeLoop runs health probes when they are due (per preset interval,

@@ -204,7 +204,10 @@ config directory relative to that HOME; the archive replaces it:
 
 With an empty `credentials.dir` the archive is merged into HOME file by file (existing files of the same name are
 replaced, nothing else is removed); entries below `.local/bin` are rejected. Absolute paths, `..`, links and special
-files are always rejected, and the size and file count are limited. The target directory of the `antigravity` preset is
+files are always rejected, and the size and file count are limited. Unless `ZENITCAST_ALLOW_CUSTOM_COMMANDS=true` is
+set, configuration files that make a CLI or shell run commands are dropped from the archive (e.g.
+`.claude/settings.json`, `.claude/settings.local.json`, `.claude/plugins/`, `.claude.json`, `.gemini/settings.json`,
+shell startup files and `.gitconfig`). The target directory of the `antigravity` preset is
 still open (F7) until the CLI's config location is confirmed. Changing `credentials.dir` in an adapter override counts
 as a custom command (`ZENITCAST_ALLOW_CUSTOM_COMMANDS`).
 

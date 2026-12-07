@@ -24,6 +24,11 @@ type ArchiveLimits struct {
 	MaxBytes     int64 // total uncompressed size (default 64 MiB)
 	MaxFiles     int   // number of entries (default 10000)
 	MaxFileBytes int64 // single file size (default MaxBytes)
+	// AllowCommandConfig keeps CLI configuration files that make a CLI run
+	// commands (see commandConfig). Without it they are dropped from the
+	// archive, so an import cannot run code in the worker unless
+	// ZENITCAST_ALLOW_CUSTOM_COMMANDS is set.
+	AllowCommandConfig bool
 }
 
 func (l ArchiveLimits) withDefaults() ArchiveLimits {
@@ -94,9 +99,75 @@ func ImportArchive(dataDir, adapter, dir string, data []byte, limits ArchiveLimi
 		return err
 	}
 	if dir == "" {
+		if !limits.AllowCommandConfig {
+			if err := dropCommandConfig(tmp, ""); err != nil {
+				return err
+			}
+		}
 		return mergeInto(home, tmp)
 	}
-	return replaceDir(home, dir, unwrap(tmp, dir), adapter)
+	src := unwrap(tmp, dir)
+	if !limits.AllowCommandConfig {
+		if err := dropCommandConfig(src, dir); err != nil {
+			return err
+		}
+	}
+	return replaceDir(home, dir, src, adapter)
+}
+
+// commandConfig lists HOME-relative paths of CLI configuration that makes
+// a CLI or shell run commands: Claude Code settings (apiKeyHelper, hooks,
+// statusLine), its plugins and MCP servers (.claude.json), Gemini/Antigravity
+// settings (MCP servers, hooks), shell startup
+// files and git configuration. A path ending in "/" covers a directory.
+var commandConfig = []string{
+	".claude/settings.json", ".claude/settings.local.json", ".claude/managed-settings.json", ".claude/plugins/",
+	".claude.json", ".gemini/settings.json",
+	".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
+	".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout",
+	".gitconfig", ".config/git/", ".npmrc",
+}
+
+// isCommandConfig reports whether the HOME-relative slash path rel is (or
+// lies below) an entry of commandConfig.
+func isCommandConfig(rel string) bool {
+	for _, c := range commandConfig {
+		if rel == c || rel+"/" == c || (strings.HasSuffix(c, "/") && strings.HasPrefix(rel, c)) {
+			return true
+		}
+	}
+	return false
+}
+
+// dropCommandConfig removes every entry below root whose path relative to
+// HOME (prefix + relative path below root) is command configuration.
+func dropCommandConfig(root, prefix string) error {
+	var drop []string
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == root {
+			return err
+		}
+		r, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		if isCommandConfig(path.Join(prefix, filepath.ToSlash(r))) {
+			drop = append(drop, p)
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, p := range drop {
+		if err := os.RemoveAll(p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Temporary names below HOME used by imports.

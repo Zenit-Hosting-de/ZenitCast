@@ -128,10 +128,10 @@ func TestImportArchive(t *testing.T) {
 
 	// A re-import replaces the directory (stale files are removed); an
 	// archive of the directory's content is not unwrapped.
-	if err := ImportArchive(dataDir, "claude", ".claude", tarGz(t, tar.Header{Name: "settings.json", Typeflag: tar.TypeReg}), ArchiveLimits{}); err != nil {
+	if err := ImportArchive(dataDir, "claude", ".claude", tarGz(t, tar.Header{Name: "history.jsonl", Typeflag: tar.TypeReg}), ArchiveLimits{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(target, "settings.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(target, "history.jsonl")); err != nil {
 		t.Fatal("content archive not imported into .claude")
 	}
 	if _, err := os.Stat(filepath.Join(target, ".credentials.json")); err == nil {
@@ -163,6 +163,49 @@ func TestImportArchive(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".config", "agy", "file.json")); err != nil {
 		t.Fatal("nested credentials dir not unwrapped")
+	}
+}
+
+// Without AllowCommandConfig, configuration that makes a CLI run commands
+// (e.g. Claude Code's apiKeyHelper or hooks in settings.json) is dropped.
+func TestImportArchiveDropsCommandConfig(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		dataDir := t.TempDir()
+		home := filepath.Join(dataDir, "cli-home")
+		claude := tarGz(t,
+			tar.Header{Name: ".claude/", Typeflag: tar.TypeDir},
+			tar.Header{Name: ".claude/.credentials.json", Typeflag: tar.TypeReg},
+			tar.Header{Name: ".claude/settings.json", Typeflag: tar.TypeReg},
+			tar.Header{Name: ".claude/plugins/", Typeflag: tar.TypeDir},
+			tar.Header{Name: ".claude/plugins/p.json", Typeflag: tar.TypeReg},
+		)
+		if err := ImportArchive(dataDir, "claude", ".claude", claude, ArchiveLimits{AllowCommandConfig: allow}); err != nil {
+			t.Fatal(err)
+		}
+		merged := tarGz(t,
+			tar.Header{Name: ".gemini/", Typeflag: tar.TypeDir},
+			tar.Header{Name: ".gemini/oauth_creds.json", Typeflag: tar.TypeReg},
+			tar.Header{Name: ".gemini/settings.json", Typeflag: tar.TypeReg},
+			tar.Header{Name: ".claude.json", Typeflag: tar.TypeReg},
+			tar.Header{Name: ".bashrc", Typeflag: tar.TypeReg},
+			tar.Header{Name: ".claude/", Typeflag: tar.TypeDir},
+			tar.Header{Name: ".claude/settings.local.json", Typeflag: tar.TypeReg},
+		)
+		if err := ImportArchive(dataDir, "agy", "", merged, ArchiveLimits{AllowCommandConfig: allow}); err != nil {
+			t.Fatal(err)
+		}
+		for _, rel := range []string{".claude/.credentials.json", ".gemini/oauth_creds.json"} {
+			if _, err := os.Stat(filepath.Join(home, rel)); err != nil {
+				t.Errorf("allow=%v: %s missing: %v", allow, rel, err)
+			}
+		}
+		for _, rel := range []string{".claude/settings.json", ".claude/plugins/p.json", ".gemini/settings.json",
+			".claude.json", ".bashrc", ".claude/settings.local.json"} {
+			_, err := os.Stat(filepath.Join(home, rel))
+			if exists := err == nil; exists != allow {
+				t.Errorf("allow=%v: %s exists=%v", allow, rel, exists)
+			}
+		}
 	}
 }
 
