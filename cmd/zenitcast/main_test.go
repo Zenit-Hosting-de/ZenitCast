@@ -42,6 +42,23 @@ func TestCommands(t *testing.T) {
 	}
 }
 
+func TestNoArgCommandsHelpAndExtraArgs(t *testing.T) {
+	// A DB URL must not matter: --help never runs the command.
+	t.Setenv("ZENITCAST_DATABASE_URL", "postgres://invalid.invalid/none")
+	for _, cmd := range []string{"serve", "migrate", "healthcheck"} {
+		for _, h := range []string{"--help", "-h", "-help"} {
+			var out, errOut bytes.Buffer
+			if code := run([]string{cmd, h}, nil, &out, &errOut); code != 0 || !strings.HasPrefix(out.String(), "Usage: zenitcast") || errOut.Len() != 0 {
+				t.Fatalf("%s %s: %d %q %q", cmd, h, code, out.String(), errOut.String())
+			}
+		}
+		var out, errOut bytes.Buffer
+		if code := run([]string{cmd, "extra"}, nil, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), `unexpected argument "extra"`) {
+			t.Fatalf("%s extra: %d %q", cmd, code, errOut.String())
+		}
+	}
+}
+
 func TestHealthcheckCommand(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {

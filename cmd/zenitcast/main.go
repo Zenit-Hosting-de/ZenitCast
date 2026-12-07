@@ -49,6 +49,21 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]
 	}
+	switch cmd {
+	case "serve", "migrate", "healthcheck":
+		// These take no arguments: show the help instead of running the
+		// command for --help, and refuse anything else rather than
+		// ignoring it.
+		if len(args) > 0 {
+			if isHelpFlag(args[0]) {
+				usage(stdout)
+				return 0
+			}
+			fmt.Fprintf(stderr, "zenitcast %s: unexpected argument %q\n\n", cmd, args[0])
+			usage(stderr)
+			return 2
+		}
+	}
 	var err error
 	switch cmd {
 	case "serve":
@@ -73,6 +88,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// isHelpFlag reports whether arg asks for help the way the flag package
+// understands it.
+func isHelpFlag(arg string) bool {
+	switch arg {
+	case "-h", "-help", "--help":
+		return true
+	}
+	return false
 }
 
 func usage(w io.Writer) {
