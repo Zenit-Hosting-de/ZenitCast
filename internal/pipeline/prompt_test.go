@@ -165,6 +165,9 @@ func TestPromptSchemaCarriesHashtagLimit(t *testing.T) {
 			if limit == 0 && strings.Contains(p, "Hashtags gehören nicht in den Text, sondern in das Feld") {
 				t.Errorf("%s/%s: task text still asks for hashtags:\n%s", platform, task, p)
 			}
+			if hasDefaults := strings.Contains(p, "Standard-Hashtags") && strings.Contains(p, "#beispiel"); hasDefaults != (limit > 0) {
+				t.Errorf("%s/%s: default hashtags shown = %v with limit %v:\n%s", platform, task, hasDefaults, limit, p)
+			}
 		}
 	}
 	// The schema that validates the answer stays lenient: excess hashtags

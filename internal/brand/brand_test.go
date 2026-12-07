@@ -64,7 +64,7 @@ func TestRender(t *testing.T) {
 	out := Render(c)
 	for _, want := range []string{
 		"## Markenstimme", "Example GmbH. Wir hosten Dinge.", "Tonalität: freundlich", "Du-Form",
-		"- Kurz halten", "„billig“", "#Hosting #Cloud", "- Server: schnell (Link: https://example.org/server)",
+		"- Kurz halten", "„billig“", "#Hosting #Cloud", "höchstens so viele wie dort angegeben", "- Server: schnell (Link: https://example.org/server)",
 		"- Jetzt testen", "Beispiel 1 (discord):", "Hallo!",
 	} {
 		if !strings.Contains(out, want) {

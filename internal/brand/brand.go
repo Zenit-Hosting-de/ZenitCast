@@ -111,7 +111,7 @@ func Render(c Config) string {
 		fmt.Fprintf(&b, "Verwende niemals diese Formulierungen: %s\n", strings.Join(quoted, ", "))
 	}
 	if tags := c.Hashtags(); len(tags) > 0 {
-		fmt.Fprintf(&b, "Standard-Hashtags (wenn die Plattform Hashtags erlaubt): %s\n", strings.Join(tags, " "))
+		fmt.Fprintf(&b, "Standard-Hashtags (nur soweit die Plattformregeln Hashtags erlauben, höchstens so viele wie dort angegeben): %s\n", strings.Join(tags, " "))
 	}
 	if len(c.Products) > 0 {
 		b.WriteString("Produkte:\n")

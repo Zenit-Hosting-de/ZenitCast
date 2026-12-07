@@ -214,6 +214,10 @@ func (b *PromptBuilder) Build(cfg Config, req PromptRequest) (string, error) {
 		if req.Platform != "" {
 			if rules, ok := cfg.Platforms().Rules(req.Platform); ok {
 				schema = withHashtagLimit(schema, rules.Hashtags)
+				if !rules.Hashtags.Allowed() {
+					// Do not offer default hashtags the platform rules forbid.
+					br.DefaultHashtags = nil
+				}
 			}
 		}
 	}
