@@ -104,7 +104,19 @@ export interface MockState {
     autoApprove: boolean;
     defaultCampaignId?: string;
     targetPlatforms: string[];
+    lastPolledAt?: string;
+    lastError?: string;
   }[];
+  /** Write-only access keys per source id (context feeds); never returned by the API. */
+  sourceKeys: Record<string, string>;
+  /** Stored background knowledge per source id: the snapshot of the last successful poll. */
+  sourceContexts: Record<
+    string,
+    {
+      entries: { id: string; title: string; text: string; url?: string; validUntil?: string }[];
+      updatedAt: string;
+    }
+  >;
   /** Bodies of mutating requests, keyed by "METHOD /path". */
   requests: { method: string; path: string; body: unknown; csrf: string | null }[];
   unhandled: string[];
@@ -144,6 +156,8 @@ function initialState(options: MockOptions): MockState {
     accounts: [],
     oauthClients: {},
     sources: [],
+    sourceKeys: {},
+    sourceContexts: {},
     setupRequired,
     user: options.loggedIn && !setupRequired ? admin() : null,
     users: setupRequired ? [] : [admin()],
@@ -270,6 +284,23 @@ const SOURCE_TYPES = [
       else: { required: ['url'] },
     },
   },
+  {
+    type: 'context',
+    schema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      title: 'Kontext-Feed (JSON)',
+      description: 'JSON-Endpunkt eines anderen Systems im Format „ZenitCast Kontext-Feed v1“ (siehe docs/CONTEXT_FEED.md). items werden zu Ideen, context ist Hintergrundwissen für die Prompts. Ein optionaler Zugangsschlüssel wird als Bearer-Token und nur über HTTPS gesendet.',
+      type: 'object',
+      required: ['url'],
+      additionalProperties: false,
+      properties: {
+        url: { type: 'string', title: 'URL des Kontext-Feeds', pattern: '^https?://\\S+$', maxLength: 2048 },
+        initialItems: { type: 'integer', title: 'Einträge beim ersten Abruf', description: 'Wie viele der neuesten Einträge beim ersten Abruf zu Ideen werden. Ältere Einträge gelten als bekannt.', minimum: 0, maximum: 100, default: 3 },
+        maxItems: { type: 'integer', title: 'Höchstens neue Einträge pro Abruf', minimum: 1, maximum: 200, default: 20 },
+        timeoutSeconds: { type: 'integer', title: 'Zeitlimit des Abrufs (Sekunden)', minimum: 1, maximum: 30, default: 30 },
+      },
+    },
+  },
   { type: 'manual', schema: { title: 'Manuelle Ideen', type: 'object' } },
   {
     type: 'offers',
@@ -320,6 +351,78 @@ const GENERAL_SCHEMA = {
     llmLogRetentionDays: { type: 'integer', minimum: 1, maximum: 3650 },
   },
 };
+
+/** Background knowledge a context feed delivers on poll: one active, one expired entry. */
+const CONTEXT_ENTRIES = [
+  {
+    id: 'ctx-wartung',
+    title: 'Wartungsfenster im Dezember',
+    text: 'Am 14.12. von 02:00 bis 04:00 Uhr werden die Gameserver in Frankfurt gewartet.',
+    url: 'https://status.example.com/wartung',
+    validUntil: '2099-12-14T04:00:00Z',
+  },
+  {
+    id: 'ctx-aktion',
+    title: 'Herbstaktion',
+    text: '20 % Rabatt auf alle Minecraft-Server bis Ende Oktober.',
+    validUntil: '2026-10-31T23:59:59Z',
+  },
+];
+
+/** Source types that accept an access key (source.SupportsAccessKey). */
+const KEY_TYPES = new Set(['context']);
+
+/** A source as the server returns it (web.sourceView): never the key, only whether one is set. */
+function sourceView(state: MockState, src: MockState['sources'][number]): Record<string, unknown> {
+  const view: Record<string, unknown> = { ...src, accessKeySet: !!state.sourceKeys[src.id] };
+  if (src.type === 'context') {
+    const ctx = state.sourceContexts[src.id];
+    view['contextCount'] = (ctx?.entries ?? []).filter(contextActive).length;
+    if (ctx) {
+      view['contextUpdatedAt'] = ctx.updatedAt;
+    }
+  }
+  return view;
+}
+
+function contextActive(e: { validUntil?: string }): boolean {
+  return !e.validUntil || Date.parse(e.validUntil) > Date.now();
+}
+
+/**
+ * Checks the write-only accessKey of a source request like web.resolveAccessKey.
+ * Returns the error message, or the key change: a string sets, '' removes, undefined keeps.
+ */
+function resolveAccessKey(
+  body: Record<string, unknown>,
+  type: string,
+  url: string,
+  stored: boolean,
+): { error: string } | { change: string | undefined } {
+  let change: string | undefined;
+  if ('accessKey' in body) {
+    const key = String(body['accessKey'] ?? '').trim();
+    if (key) {
+      if (!KEY_TYPES.has(type)) {
+        return { error: 'Dieser Quellentyp unterstützt keinen Zugangsschlüssel.' };
+      }
+      if (key.length > 4096) {
+        return { error: 'Der Zugangsschlüssel ist zu lang (höchstens 4096 Zeichen).' };
+      }
+      if (!/^[\x21-\x7e]+$/.test(key)) {
+        return { error: 'Der Zugangsschlüssel darf nur sichtbare ASCII-Zeichen ohne Leerzeichen enthalten.' };
+      }
+    }
+    change = key;
+  }
+  const hasKey = change === undefined ? stored : change !== '';
+  if (hasKey && !url.startsWith('https://')) {
+    return {
+      error: 'Ein Zugangsschlüssel wird nur über HTTPS gesendet. Bitte verwende eine https://-URL oder entferne den Schlüssel.',
+    };
+  }
+  return { change };
+}
 
 function json(route: Route, body: unknown, status = 200): Promise<void> {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -543,17 +646,35 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
 
     // Sources
     if (key === 'GET /sources') {
-      return json(route, state.sources);
+      return json(route, state.sources.map((x) => sourceView(state, x)));
+    }
+    if ((m = path.match(/^\/sources\/([^/]+)\/context$/)) && method === 'GET') {
+      const ctx = state.sourceContexts[m[1]];
+      return json(route, {
+        entries: (ctx?.entries ?? []).map((e) => ({ ...e, active: contextActive(e) })),
+        updatedAt: ctx?.updatedAt ?? null,
+      });
+    }
+    if ((m = path.match(/^\/sources\/([^/]+)\/items$/)) && method === 'GET') {
+      return json(route, []);
     }
     if (key === 'GET /sources/types') {
       return json(route, SOURCE_TYPES);
     }
     if ((m = path.match(/^\/sources\/([^/]+)\/poll$/)) && method === 'POST') {
+      const src = state.sources.find((x) => x.id === m![1]);
+      if (src?.type === 'context') {
+        // A successful poll replaces the stored snapshot.
+        src.lastPolledAt = NOW;
+        state.sourceContexts[src.id] = { entries: CONTEXT_ENTRIES, updatedAt: NOW };
+      }
       return json(route, { newItems: 3 });
     }
     if ((m = path.match(/^\/sources\/([^/]+)$/)) && method === 'DELETE') {
       const id = m[1];
       state.sources = state.sources.filter((x) => x.id !== id);
+      delete state.sourceKeys[id];
+      delete state.sourceContexts[id];
       return noContent(route);
     }
     if (key === 'POST /sources' || ((m = path.match(/^\/sources\/([^/]+)$/)) && method === 'PATCH')) {
@@ -565,8 +686,20 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       if (type === 'status' && typeof config['url'] !== 'string') {
         return error(route, 422, 'invalid', 'Die Konfiguration ist ungültig: url fehlt.');
       }
+      const id = method === 'POST' ? `src-${state.sources.length + 1}` : m![1];
+      const keyResult = resolveAccessKey(b, String(type), String(config['url'] ?? ''), !!state.sourceKeys[id]);
+      if ('error' in keyResult) {
+        return error(route, 422, 'invalid', 'Bitte prüfe deine Eingaben.', [
+          { path: 'accessKey', message: keyResult.error },
+        ]);
+      }
+      if (keyResult.change) {
+        state.sourceKeys[id] = keyResult.change;
+      } else if (keyResult.change === '') {
+        delete state.sourceKeys[id];
+      }
       const source = {
-        id: method === 'POST' ? `src-${state.sources.length + 1}` : m![1],
+        id,
         type: String(type),
         name: String(b['name']),
         config,
@@ -577,7 +710,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         targetPlatforms: (b['targetPlatforms'] ?? []) as string[],
       };
       state.sources = [...state.sources.filter((x) => x.id !== source.id), source];
-      return json(route, source, method === 'POST' ? 201 : 200);
+      return json(route, sourceView(state, source), method === 'POST' ? 201 : 200);
     }
 
     // Drafts and review

@@ -7,6 +7,7 @@ test('Quellen: a status page source is created and edited from its schema', asyn
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByLabel('Typ').locator('option')).toHaveText([
     'Changelog / Releases',
+    'Kontext-Feed (JSON)',
     'Manuelle Ideen',
     'Angebote (JSON)',
     'RSS- oder Atom-Feed',
@@ -137,4 +138,94 @@ test('Quellen: row actions stay compact and work from the menu', async ({ page, 
   await dialog.getByRole('button', { name: 'Quelle löschen' }).click();
   await expect(page.getByText(`Quelle ${name} gelöscht`)).toBeVisible();
   expect(state.sources).toEqual([]);
+});
+
+test('Quellen: a context feed keeps its access key write-only and shows its background knowledge', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true });
+  await page.goto('/sources');
+  await page.getByRole('button', { name: 'Quelle anlegen' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Typ').selectOption('context');
+  await expect(dialog.getByText(/Format „ZenitCast Kontext-Feed v1“/)).toBeVisible();
+  await expect(dialog.getByText('docs/CONTEXT_FEED.md', { exact: true })).toBeVisible();
+  const key = dialog.getByLabel('Zugangsschlüssel', { exact: true });
+  await expect(key).toHaveAttribute('type', 'password');
+  await expect(key).toHaveValue('');
+  await checkPage(page, 'Quelle anlegen, Kontext-Feed');
+
+  // A key is only sent over https: checked before the request.
+  await dialog.getByLabel('Name').fill('Zenit Hosting');
+  await dialog
+    .getByLabel('URL des Kontext-Feeds')
+    .fill('http://hosting.example.com/zenitcast/context');
+  await key.fill('zh-test-schluessel');
+  await dialog.getByRole('button', { name: 'Speichern' }).click();
+  await expect(dialog.getByText(/Ein Zugangsschlüssel wird nur über HTTPS gesendet/)).toBeVisible();
+  expect(state.requests.filter((r) => r.path === '/sources')).toEqual([]);
+
+  await dialog
+    .getByLabel('URL des Kontext-Feeds')
+    .fill('https://hosting.example.com/zenitcast/context');
+  await dialog.getByRole('button', { name: 'Speichern' }).click();
+  await expect(page.getByText('Quelle Zenit Hosting gespeichert')).toBeVisible();
+  const created = state.requests.find((r) => r.method === 'POST' && r.path === '/sources')
+    ?.body as Record<string, unknown>;
+  expect(created['type']).toBe('context');
+  expect(created['config']).toEqual({ url: 'https://hosting.example.com/zenitcast/context' });
+  expect(created['accessKey']).toBe('zh-test-schluessel');
+  expect(state.sourceKeys).toEqual({ 'src-1': 'zh-test-schluessel' });
+  const row = page.getByRole('row', { name: /Zenit Hosting/ });
+  await expect(row).toContainText('0 Hintergrund-Einträge, noch nicht abgerufen');
+
+  // Editing shows only that a key is stored and leaves it alone when untouched.
+  const editSource = async () => {
+    await page.getByRole('button', { name: 'Weitere Aktionen für Zenit Hosting' }).click();
+    await page.getByRole('menuitem', { name: 'Quelle bearbeiten' }).click();
+  };
+  const lastPatch = () =>
+    state.requests.filter((r) => r.method === 'PATCH' && r.path === '/sources/src-1').at(-1)
+      ?.body as Record<string, unknown>;
+  await editSource();
+  await expect(dialog.getByText('Schlüssel hinterlegt')).toBeVisible();
+  await expect(dialog.getByLabel('Zugangsschlüssel', { exact: true })).toHaveCount(0);
+  await checkPage(page, 'Quelle bearbeiten, Schlüssel hinterlegt');
+  await dialog.getByRole('button', { name: 'Speichern' }).click();
+  await expect(dialog).toBeHidden();
+  expect(lastPatch()).not.toHaveProperty('accessKey');
+
+  // Replace: the field starts empty and gets the focus.
+  await editSource();
+  await dialog.getByRole('button', { name: 'Schlüssel ersetzen' }).click();
+  await expect(key).toBeFocused();
+  await expect(key).toHaveValue('');
+  await key.fill('zh-neuer-schluessel');
+  await dialog.getByRole('button', { name: 'Speichern' }).click();
+  await expect(dialog).toBeHidden();
+  expect(lastPatch()['accessKey']).toBe('zh-neuer-schluessel');
+  expect(state.sourceKeys['src-1']).toBe('zh-neuer-schluessel');
+
+  // Remove: sends null.
+  await editSource();
+  await dialog.getByRole('button', { name: 'Schlüssel entfernen' }).click();
+  await expect(dialog.getByText('Wird beim Speichern entfernt')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Speichern' }).click();
+  await expect(dialog).toBeHidden();
+  expect(lastPatch()['accessKey']).toBeNull();
+  expect(state.sourceKeys).toEqual({});
+
+  // After a poll the list and the detail panel show the background knowledge.
+  await page.getByRole('button', { name: 'Quelle Zenit Hosting jetzt abrufen' }).click();
+  await expect(row).toContainText('1 Hintergrund-Eintrag');
+  await row.getByRole('button', { name: 'Zenit Hosting', exact: true }).click();
+  const panel = page.locator('z-panel', { hasText: 'Letzte Einträge: Zenit Hosting' });
+  await expect(panel.getByText('Anzahl Hintergrund-Einträge')).toBeVisible();
+  // The table container is only a labelled region while it scrolls, so look in the panel.
+  await expect(
+    panel.getByRole('row', { name: /Wartungsfenster im Dezember .* Aktiv/ }),
+  ).toBeVisible();
+  await expect(panel.getByRole('row', { name: /Herbstaktion .* Abgelaufen/ })).toBeVisible();
+  await checkPage(page, 'Quellen, Hintergrundwissen');
 });
