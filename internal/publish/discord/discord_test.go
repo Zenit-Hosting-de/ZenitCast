@@ -51,6 +51,28 @@ func TestPublishSuccess(t *testing.T) {
 	}
 }
 
+func TestPublishLinkUsesWebhookGuild(t *testing.T) {
+	// The execute-webhook response is a REST message object without guild_id.
+	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(`{"id":"999","channel_id":"55","webhook_id":"123"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/webhooks/123/"+token && r.URL.RawQuery == "":
+			_, _ = w.Write([]byte(`{"id":"123","name":"Hook","channel_id":"55","guild_id":"77"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	res, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Hallo"}, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExternalID != "999" || res.URL != "https://discord.com/channels/77/55/999" {
+		t.Fatalf("result %+v", res)
+	}
+}
+
 func TestPublishErrors(t *testing.T) {
 	tests := []struct {
 		name      string

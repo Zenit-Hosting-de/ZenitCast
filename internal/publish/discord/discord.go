@@ -161,6 +161,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if err != nil {
 		return publish.PublishResult{}, err
 	}
+	hookURL := *u
 	text := pc.Render()
 	if issues := publish.ValidateLength(text, c.Capabilities()); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
@@ -190,10 +191,31 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Discord hat keine Nachrichten-ID zurückgegeben", nil)
 	}
 	res := publish.PublishResult{ExternalID: msg.ID}
+	if msg.GuildID == "" && msg.ChannelID != "" {
+		// REST message objects normally omit guild_id; the webhook object
+		// carries it. Best effort: without it the result just has no URL.
+		msg.GuildID = c.webhookGuildID(ctx, &hookURL, raw)
+	}
 	if msg.GuildID != "" && msg.ChannelID != "" {
 		res.URL = fmt.Sprintf("%s/channels/%s/%s/%s", c.webURL, msg.GuildID, msg.ChannelID, msg.ID)
 	}
 	return res, nil
+}
+
+// webhookGuildID reads guild_id from the webhook object (GET on the webhook
+// URL). It returns "" on any error.
+func (c *Connector) webhookGuildID(ctx context.Context, u *url.URL, raw string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return ""
+	}
+	var wh struct {
+		GuildID string `json:"guild_id"`
+	}
+	if _, err := c.http.Do(req, &wh, raw); err != nil {
+		return ""
+	}
+	return wh.GuildID
 }
 
 // FetchMetrics returns (nil, nil): webhooks cannot read reactions.
