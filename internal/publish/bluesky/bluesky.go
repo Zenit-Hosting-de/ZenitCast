@@ -333,7 +333,8 @@ type recordRef struct {
 // Publish creates an app.bsky.feed.post record. The AT Protocol has no
 // idempotency header: when an attempt with the same idempotencyKey ended
 // with a transient error (the record may exist), the retry first looks for
-// a recent record with identical text and createdAt and returns it.
+// a recent record with identical text and createdAt and returns it;
+// otherwise it posts with a fresh createdAt.
 func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, idempotencyKey string) (publish.PublishResult, error) {
 	cfg, err := c.config(acc)
 	if err != nil {
@@ -363,6 +364,9 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 				res = c.result(s, *ref)
 				return nil
 			}
+			// The earlier attempt created nothing: post with the current
+			// time so that a post delayed by backoff is not backdated.
+			createdAt = c.restartAttempt(idempotencyKey)
 		}
 		post := Post{Type: PostCollection, Text: rt.Text, CreatedAt: createdAt, Facets: rt.Facets, Langs: cfg.settings.Languages}
 		if cardLink != "" && boolOr(cfg.settings.LinkCard, true) {
@@ -410,6 +414,16 @@ func (c *Connector) beginAttempt(key string) (string, bool) {
 	}
 	c.attempts[key] = now
 	return now, false
+}
+
+// restartAttempt records a new createdAt for key after a retry found no
+// record of the earlier attempt, and returns it.
+func (c *Connector) restartAttempt(key string) string {
+	now := c.now().UTC().Format("2006-01-02T15:04:05.000Z")
+	c.mu.Lock()
+	c.attempts[key] = now
+	c.mu.Unlock()
+	return now
 }
 
 // endAttempt forgets the attempt unless it failed transiently, in which case

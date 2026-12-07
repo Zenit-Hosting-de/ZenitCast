@@ -434,6 +434,25 @@ func TestIdempotentRetryAfterLostResponse(t *testing.T) {
 	}
 }
 
+// A retry after backoff whose earlier attempt created nothing must not
+// reuse the earlier createdAt: the post would appear backdated.
+func TestRetryWithoutRecordUsesFreshCreatedAt(t *testing.T) {
+	c, acc, pds, _ := setup(t, setupOpts{})
+	clock := now
+	c.now = func() time.Time { return clock }
+	pds.createStatus = []int{429}
+	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "später"}, "k"); !publish.IsTransient(err) {
+		t.Fatalf("got %v", err)
+	}
+	clock = now.Add(time.Hour)
+	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "später"}, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := pds.createdBody.Record.CreatedAt, "2026-12-07T11:00:00.000Z"; got != want || len(pds.records) != 1 {
+		t.Fatalf("createdAt %s, want %s (records %d)", got, want, len(pds.records))
+	}
+}
+
 // An account that disables link shortening posts links in full, so
 // validation for that account must count them in full too.
 func TestValidateForShortenLinksOff(t *testing.T) {
