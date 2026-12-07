@@ -1,0 +1,327 @@
+package publish
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// HTTPOptions configures NewHTTP. Zero values select the defaults.
+type HTTPOptions struct {
+	Timeout       time.Duration    // whole request, default 30s
+	DialTimeout   time.Duration    // default 10s
+	HeaderTimeout time.Duration    // response headers, default 20s
+	UserAgent     string           // default "ZenitCast"
+	MaxBodyBytes  int64            // response body limit, default 1 MiB
+	Now           func() time.Time // clock for Retry-After dates, default time.Now
+	Transport     http.RoundTripper
+}
+
+// HTTP is the shared HTTP client of all connectors: timeouts, a body size
+// limit, status classification into *Error and redaction of secrets. It never
+// logs. Safe for concurrent use.
+type HTTP struct {
+	client       *http.Client
+	userAgent    string
+	maxBodyBytes int64
+	now          func() time.Time
+}
+
+// NewHTTP returns a client with the given options.
+func NewHTTP(o HTTPOptions) *HTTP {
+	if o.Timeout <= 0 {
+		o.Timeout = 30 * time.Second
+	}
+	if o.DialTimeout <= 0 {
+		o.DialTimeout = 10 * time.Second
+	}
+	if o.HeaderTimeout <= 0 {
+		o.HeaderTimeout = 20 * time.Second
+	}
+	if o.UserAgent == "" {
+		o.UserAgent = "ZenitCast"
+	}
+	if o.MaxBodyBytes <= 0 {
+		o.MaxBodyBytes = 1 << 20
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	rt := o.Transport
+	if rt == nil {
+		rt = &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: o.DialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   o.DialTimeout,
+			ResponseHeaderTimeout: o.HeaderTimeout,
+			IdleConnTimeout:       90 * time.Second,
+			MaxIdleConnsPerHost:   4,
+			ForceAttemptHTTP2:     true,
+		}
+	}
+	return &HTTP{
+		client: &http.Client{
+			Timeout:   o.Timeout,
+			Transport: rt,
+			// Never follow redirects with credentials to other hosts; a
+			// redirect from a platform API is unexpected anyway.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		userAgent:    o.UserAgent,
+		maxBodyBytes: o.MaxBodyBytes,
+		now:          o.Now,
+	}
+}
+
+var defaultHTTP = NewHTTP(HTTPOptions{})
+
+// DefaultHTTP returns a process-wide client with default options.
+func DefaultHTTP() *HTTP { return defaultHTTP }
+
+// Response is the successful result of Do.
+type Response struct {
+	Status int
+	Header http.Header
+	Body   []byte
+}
+
+// Do sends req and returns the response for 2xx statuses. When out is
+// non-nil the body is JSON-decoded into it. Every other outcome is an *Error:
+//   - network failures, timeouts, 408, 425, 429 and 5xx are transient; 429 and
+//     503 carry RetryAfter from Retry-After, X-RateLimit-Reset(-After) or a
+//     JSON "retry_after" field;
+//   - 401/403 → CodeAuth, 404/410 → CodeNotFound, other 4xx → CodeRejected,
+//     all permanent;
+//   - a 2xx body that cannot be decoded → CodeInvalidResponse, permanent
+//     (the request may have had an effect, so it must not be repeated).
+//
+// secrets are additional strings (tokens, webhook URLs) redacted from every
+// error message; the request URL and Authorization header are always redacted.
+func (h *HTTP) Do(req *http.Request, out any, secrets ...string) (*Response, error) {
+	secrets = append(secrets, req.URL.String(), req.URL.Path, req.URL.RawQuery, req.Header.Get("Authorization"))
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", h.userAgent)
+	}
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "application/json")
+	}
+	host := req.URL.Host
+
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return nil, networkError(req.Context(), host, err, secrets)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, h.maxBodyBytes))
+	if err != nil {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return nil, Permanent(CodeInvalidResponse,
+				fmt.Sprintf("Antwort von %s konnte nicht gelesen werden", host), redactErr(err, secrets))
+		}
+		body = nil
+	}
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		r := &Response{Status: resp.StatusCode, Header: resp.Header, Body: body}
+		if out != nil {
+			if err := json.Unmarshal(body, out); err != nil {
+				return r, Permanent(CodeInvalidResponse,
+					fmt.Sprintf("Antwort von %s ist kein gültiges JSON", host), nil)
+			}
+		}
+		return r, nil
+	}
+	return nil, h.statusError(host, resp.StatusCode, resp.Header, body, secrets)
+}
+
+func networkError(ctx context.Context, host string, err error, secrets []string) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err // drop the URL, it may contain a webhook token
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Transient(CodeNetwork, fmt.Sprintf("Anfrage an %s abgebrochen", host), ctxErr)
+	}
+	msg := fmt.Sprintf("Verbindung zu %s fehlgeschlagen", host)
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		msg = fmt.Sprintf("Zeitüberschreitung bei der Anfrage an %s", host)
+	}
+	return Transient(CodeNetwork, msg, redactErr(err, secrets))
+}
+
+func (h *HTTP) statusError(host string, status int, hdr http.Header, body []byte, secrets []string) *Error {
+	detail := Redact(platformMessage(body), secrets...)
+	e := &Error{Status: status}
+	switch {
+	case status == http.StatusTooManyRequests:
+		e.Kind, e.Code = KindTransient, CodeRateLimit
+		e.Message = fmt.Sprintf("%s: Rate-Limit erreicht (HTTP 429)", host)
+		e.RetryAfter = h.retryAfter(hdr, body)
+	case status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooEarly:
+		e.Kind, e.Code = KindTransient, CodeServer
+		e.Message = fmt.Sprintf("%s: Serverfehler (HTTP %d)", host, status)
+		if status == http.StatusServiceUnavailable {
+			e.RetryAfter = h.retryAfter(hdr, body)
+		}
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		e.Kind, e.Code = KindPermanent, CodeAuth
+		e.Message = fmt.Sprintf("%s: Zugriff verweigert (HTTP %d), bitte Konto neu verbinden", host, status)
+	case status == http.StatusNotFound || status == http.StatusGone:
+		e.Kind, e.Code = KindPermanent, CodeNotFound
+		e.Message = fmt.Sprintf("%s: nicht gefunden (HTTP %d)", host, status)
+	default:
+		e.Kind, e.Code = KindPermanent, CodeRejected
+		e.Message = fmt.Sprintf("%s: Anfrage abgelehnt (HTTP %d)", host, status)
+	}
+	if detail != "" {
+		e.Message += ": " + detail
+	}
+	return e
+}
+
+// retryAfter evaluates, in order: Retry-After (seconds or HTTP date),
+// X-RateLimit-Reset-After (seconds, Discord), X-RateLimit-Reset (ISO 8601 as
+// Mastodon sends it, or Unix seconds) and a JSON body field "retry_after"
+// (seconds, Discord).
+func (h *HTTP) retryAfter(hdr http.Header, body []byte) time.Duration {
+	now := h.now()
+	if v := strings.TrimSpace(hdr.Get("Retry-After")); v != "" {
+		if d, ok := parseSeconds(v); ok {
+			return d
+		}
+		if t, err := http.ParseTime(v); err == nil {
+			return clampPositive(t.Sub(now))
+		}
+	}
+	if d, ok := parseSeconds(hdr.Get("X-RateLimit-Reset-After")); ok {
+		return d
+	}
+	if v := strings.TrimSpace(hdr.Get("X-RateLimit-Reset")); v != "" {
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			return clampPositive(t.Sub(now))
+		}
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 1e9 {
+			return clampPositive(time.Unix(0, int64(f*1e9)).Sub(now))
+		}
+	}
+	var b struct {
+		RetryAfter *float64 `json:"retry_after"`
+	}
+	if json.Unmarshal(body, &b) == nil && b.RetryAfter != nil && *b.RetryAfter > 0 {
+		return time.Duration(*b.RetryAfter * float64(time.Second))
+	}
+	return 0
+}
+
+func parseSeconds(v string) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f < 0 || f > 1e7 {
+		return 0, false
+	}
+	return time.Duration(f * float64(time.Second)), true
+}
+
+func clampPositive(d time.Duration) time.Duration {
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+// platformMessage extracts a short error message from common JSON error
+// bodies ({"error": …}, {"message": …}, {"error_description": …}) or returns
+// a truncated plain-text body.
+func platformMessage(body []byte) string {
+	body = []byte(strings.TrimSpace(string(body)))
+	if len(body) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(body, &m) == nil {
+		for _, k := range []string{"error_description", "error", "message", "detail"} {
+			if s, ok := m[k].(string); ok && s != "" {
+				return truncate(s, 300)
+			}
+		}
+		return ""
+	}
+	if body[0] == '<' { // HTML error page, not useful
+		return ""
+	}
+	return truncate(string(body), 300)
+}
+
+func truncate(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+// Redacted replaces secrets in messages.
+const Redacted = "[REDACTED]"
+
+var (
+	webhookPathRe = regexp.MustCompile(`/api/webhooks/[0-9]+/[A-Za-z0-9_.\-]+`)
+	bearerRe      = regexp.MustCompile(`(?i)\b(bearer|token)\s+[A-Za-z0-9_.~+/=\-]{8,}`)
+	queryTokenRe  = regexp.MustCompile(`(?i)\b(access_token|client_secret|code|token)=[^&\s"]+`)
+)
+
+// Redact removes the given secrets (strings of at least 6 characters) and
+// well-known secret patterns (Discord webhook paths, bearer tokens, token
+// query parameters) from s.
+func Redact(s string, secrets ...string) string {
+	if s == "" {
+		return s
+	}
+	for _, sec := range secrets {
+		if len(sec) >= 6 {
+			s = strings.ReplaceAll(s, sec, Redacted)
+		}
+	}
+	s = webhookPathRe.ReplaceAllString(s, "/api/webhooks/"+Redacted)
+	s = bearerRe.ReplaceAllString(s, "$1 "+Redacted)
+	s = queryTokenRe.ReplaceAllString(s, "$1="+Redacted)
+	return s
+}
+
+// RedactURL returns only scheme and host of raw, suitable for logs and UI
+// ("https://discord.com/…"). Invalid URLs yield Redacted.
+func RedactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return Redacted
+	}
+	s := u.Scheme + "://" + u.Host
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+		s += "/…"
+	}
+	return s
+}
+
+type redactedError struct{ msg string }
+
+func (e redactedError) Error() string { return e.msg }
+
+func redactErr(err error, secrets []string) error {
+	if err == nil {
+		return nil
+	}
+	return redactedError{msg: Redact(err.Error(), secrets...)}
+}

@@ -1,0 +1,162 @@
+package mastodon
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+)
+
+// App is a client registered on one instance (POST /api/v1/apps). Both
+// values are secret enough to be stored encrypted.
+type App struct {
+	ClientID     string `json:"clientId"`
+	ClientSecret string `json:"clientSecret"`
+}
+
+// Token is the result of the code exchange.
+type Token struct {
+	AccessToken string `json:"access_token"`
+	TokenType   string `json:"token_type"`
+	Scope       string `json:"scope"`
+	CreatedAt   int64  `json:"created_at"`
+}
+
+func (c *Connector) postForm(ctx context.Context, endpoint string, form url.Values, out any, secrets ...string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden", nil)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	_, err = c.http.Do(req, out, secrets...)
+	return err
+}
+
+// RegisterApp registers ZenitCast as an OAuth client on the instance.
+// instanceURL is normalized first.
+func (c *Connector) RegisterApp(ctx context.Context, instanceURL, redirectURI string) (App, error) {
+	base, err := NormalizeInstanceURL(instanceURL, c.allowHTTP)
+	if err != nil {
+		return App{}, err
+	}
+	form := url.Values{
+		"client_name":   {c.clientName},
+		"redirect_uris": {redirectURI},
+		"scopes":        {c.scopes},
+	}
+	if c.website != "" {
+		form.Set("website", c.website)
+	}
+	var resp struct {
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	}
+	if err := c.postForm(ctx, base+"/api/v1/apps", form, &resp); err != nil {
+		return App{}, err
+	}
+	if resp.ClientID == "" || resp.ClientSecret == "" {
+		return App{}, publish.Permanent(publish.CodeInvalidResponse, "Die Instanz hat keine Client-Zugangsdaten geliefert", nil)
+	}
+	return App{ClientID: resp.ClientID, ClientSecret: resp.ClientSecret}, nil
+}
+
+// AuthorizeURL builds the URL the browser is sent to.
+func (c *Connector) AuthorizeURL(instanceURL, clientID, redirectURI, state string) (string, error) {
+	base, err := NormalizeInstanceURL(instanceURL, c.allowHTTP)
+	if err != nil {
+		return "", err
+	}
+	q := url.Values{
+		"response_type": {"code"},
+		"client_id":     {clientID},
+		"redirect_uri":  {redirectURI},
+		"scope":         {c.scopes},
+		"state":         {state},
+	}
+	return base + "/oauth/authorize?" + q.Encode(), nil
+}
+
+// ExchangeCode trades an authorization code for an access token.
+func (c *Connector) ExchangeCode(ctx context.Context, instanceURL string, app App, redirectURI, code string) (Token, error) {
+	base, err := NormalizeInstanceURL(instanceURL, c.allowHTTP)
+	if err != nil {
+		return Token{}, err
+	}
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {app.ClientID},
+		"client_secret": {app.ClientSecret},
+		"redirect_uri":  {redirectURI},
+		"scope":         {c.scopes},
+	}
+	var tok Token
+	if err := c.postForm(ctx, base+"/oauth/token", form, &tok, code, app.ClientSecret); err != nil {
+		return Token{}, err
+	}
+	if tok.AccessToken == "" {
+		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "Die Instanz hat kein Zugriffstoken geliefert", nil)
+	}
+	return tok, nil
+}
+
+// BeginOAuth implements publish.OAuthConnector. settings must contain
+// instanceUrl; the app is registered on the instance and its client
+// credentials are returned as Pending (store them encrypted with state).
+func (c *Connector) BeginOAuth(ctx context.Context, settings json.RawMessage, redirectURI, state string) (publish.OAuthBegin, error) {
+	var st Settings
+	if err := (publish.Account{Settings: settings}).DecodeSettings(&st); err != nil {
+		return publish.OAuthBegin{}, err
+	}
+	base, err := NormalizeInstanceURL(st.InstanceURL, c.allowHTTP)
+	if err != nil {
+		return publish.OAuthBegin{}, err
+	}
+	st.InstanceURL = base
+	app, err := c.RegisterApp(ctx, base, redirectURI)
+	if err != nil {
+		return publish.OAuthBegin{}, err
+	}
+	authURL, err := c.AuthorizeURL(base, app.ClientID, redirectURI, state)
+	if err != nil {
+		return publish.OAuthBegin{}, err
+	}
+	stJSON, _ := json.Marshal(st)
+	pending, _ := json.Marshal(app)
+	return publish.OAuthBegin{AuthorizeURL: authURL, Settings: stJSON, Pending: pending}, nil
+}
+
+// CompleteOAuth implements publish.OAuthConnector: it exchanges the code,
+// verifies the token and returns Credentials and Settings for the account.
+func (c *Connector) CompleteOAuth(ctx context.Context, settings, pending json.RawMessage, redirectURI, code string) (publish.OAuthResult, error) {
+	var st Settings
+	if err := (publish.Account{Settings: settings}).DecodeSettings(&st); err != nil {
+		return publish.OAuthResult{}, err
+	}
+	var app App
+	if err := (publish.Account{Credentials: pending}).DecodeCredentials(&app); err != nil {
+		return publish.OAuthResult{}, err
+	}
+	base, err := NormalizeInstanceURL(st.InstanceURL, c.allowHTTP)
+	if err != nil {
+		return publish.OAuthResult{}, err
+	}
+	tok, err := c.ExchangeCode(ctx, base, app, redirectURI, code)
+	if err != nil {
+		return publish.OAuthResult{}, err
+	}
+	info, err := c.verify(ctx, session{base: base, token: tok.AccessToken})
+	if err != nil {
+		return publish.OAuthResult{}, err
+	}
+	st.InstanceURL = base
+	st.AccountID = info.ID
+	st.Username = info.Username
+	stJSON, _ := json.Marshal(st)
+	creds, _ := json.Marshal(Credentials{AccessToken: tok.AccessToken, ClientID: app.ClientID, ClientSecret: app.ClientSecret})
+	// Mastodon access tokens do not expire.
+	return publish.OAuthResult{Credentials: creds, Settings: stJSON, DisplayName: info.Handle(base)}, nil
+}

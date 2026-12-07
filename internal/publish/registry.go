@@ -1,0 +1,110 @@
+package publish
+
+import (
+	"fmt"
+	"sort"
+	"sync"
+)
+
+// Registry maps platform identifiers to connectors. Safe for concurrent use.
+type Registry struct {
+	mu         sync.RWMutex
+	connectors map[string]Connector
+}
+
+// NewRegistry returns a registry holding the given connectors. It panics on
+// duplicate platforms, which is a programming error.
+func NewRegistry(cs ...Connector) *Registry {
+	r := &Registry{connectors: map[string]Connector{}}
+	for _, c := range cs {
+		if err := r.Register(c); err != nil {
+			panic(err)
+		}
+	}
+	return r
+}
+
+// Register adds c. It fails if the platform is already registered.
+func (r *Registry) Register(c Connector) error {
+	p := c.Platform()
+	if p == "" {
+		return fmt.Errorf("publish: connector without platform id")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.connectors[p]; ok {
+		return fmt.Errorf("publish: platform %q already registered", p)
+	}
+	r.connectors[p] = c
+	return nil
+}
+
+// Get returns the connector for platform.
+func (r *Registry) Get(platform string) (Connector, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	c, ok := r.connectors[platform]
+	return c, ok
+}
+
+// MustGet returns the connector for platform or a permanent error suitable
+// for a publication's LastError.
+func (r *Registry) MustGet(platform string) (Connector, error) {
+	if c, ok := r.Get(platform); ok {
+		return c, nil
+	}
+	return nil, Permanent(CodeInvalidAccount, fmt.Sprintf("Für die Plattform %q ist kein Connector verfügbar", platform), nil)
+}
+
+// OAuth returns the connector for platform if it supports OAuth.
+func (r *Registry) OAuth(platform string) (OAuthConnector, bool) {
+	c, ok := r.Get(platform)
+	if !ok {
+		return nil, false
+	}
+	oc, ok := c.(OAuthConnector)
+	return oc, ok
+}
+
+// Platforms returns the registered platform ids, sorted.
+func (r *Registry) Platforms() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ids := make([]string, 0, len(r.connectors))
+	for id := range r.connectors {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// All returns the registered connectors sorted by platform id.
+func (r *Registry) All() []Connector {
+	ids := r.Platforms()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Connector, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, r.connectors[id])
+	}
+	return out
+}
+
+// PlatformInfo is one entry of GET /api/platforms.
+type PlatformInfo struct {
+	ID           string       `json:"id"`
+	DisplayName  string       `json:"displayName"`
+	Capabilities Capabilities `json:"capabilities"`
+	Auth         AuthKind     `json:"auth"`
+}
+
+// Info lists all registered platforms in the shape of GET /api/platforms.
+func (r *Registry) Info() []PlatformInfo {
+	cs := r.All()
+	out := make([]PlatformInfo, 0, len(cs))
+	for _, c := range cs {
+		caps := c.Capabilities()
+		out = append(out, PlatformInfo{ID: c.Platform(), DisplayName: caps.DisplayName, Capabilities: caps, Auth: caps.Auth})
+	}
+	return out
+}
