@@ -279,6 +279,7 @@ interface VariantView {
                           type="button"
                           [attr.aria-describedby]="'variant-meta-' + v.draft.id"
                           [loading]="selecting() === v.draft.id"
+                          [disabled]="dirty()"
                           (click)="select(v.draft)"
                         >
                           Diese Variante wählen

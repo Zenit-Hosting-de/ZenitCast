@@ -163,6 +163,23 @@ describe('ReviewEditorPage', () => {
     expect(el.textContent).not.toContain('Hinweise zum Entwurf');
   });
 
+  it('keeps unsaved text when choosing another variant', async () => {
+    const main = draft({ id: 'd1', variantNo: 1, selected: true, text: 'Erste Fassung' });
+    const other = draft({ id: 'd2', variantNo: 2, selected: false, text: 'Zweite Fassung' });
+    const { fixture, el } = await setup(main, {
+      variants: [main, other],
+      routes: { 'POST /api/drafts/d2/select': () => jsonResponse({ ...other, selected: true }) },
+    });
+    await type(fixture, 'Ungespeichert');
+    const select = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Diese Variante wählen'),
+    )!;
+    expect(select.disabled).toBe(true);
+    select.click();
+    await settle(fixture);
+    expect(el.querySelector('textarea')?.value).toBe('Ungespeichert');
+  });
+
   it('compares variants side by side and selects one', async () => {
     const main = draft({ id: 'd1', variantNo: 1, selected: true, text: 'Erste Fassung' });
     const other = draft({
