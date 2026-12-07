@@ -1,0 +1,422 @@
+/**
+ * Types of the ZenitCast REST API (docs/API.md). Field names mirror the Go
+ * package internal/domain. IDs are UUID strings, times RFC 3339 strings in UTC.
+ */
+
+export type Role = 'ADMIN' | 'EDITOR' | 'REVIEWER';
+
+export interface User {
+  id: string;
+  username: string;
+  displayName: string;
+  role: Role;
+  active: boolean;
+  createdAt: string;
+  lastLoginAt?: string;
+}
+
+export interface SessionInfo {
+  user: User;
+  csrfToken: string;
+}
+
+export interface SetupStatus {
+  setupRequired: boolean;
+}
+
+export interface SetupRequest {
+  setupKey: string;
+  username: string;
+  displayName: string;
+  password: string;
+}
+
+export interface CreateUserRequest {
+  username: string;
+  displayName: string;
+  password: string;
+  role: Role;
+}
+
+export interface UpdateUserRequest {
+  displayName?: string;
+  role?: Role;
+  active?: boolean;
+  password?: string;
+}
+
+export interface ConfigDocument {
+  key: string;
+  version: number;
+  data: unknown;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface ConfigHistoryEntry {
+  version: number;
+  changedBy: string;
+  changedAt: string;
+  comment?: string;
+}
+
+export interface ConfigExport {
+  documents: Record<string, unknown>;
+}
+
+export interface AuditEntry {
+  id: string;
+  actor: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  details?: unknown;
+  createdAt: string;
+}
+
+export type AdapterHealth =
+  | 'NOT_INSTALLED'
+  | 'NOT_LOGGED_IN'
+  | 'UP'
+  | 'PAUSED'
+  | 'UNREACHABLE'
+  | 'DISABLED';
+
+export interface AdapterState {
+  adapter: string;
+  installedVersion?: string;
+  installConfirmedBy?: string;
+  installConfirmedAt?: string;
+  health: AdapterHealth;
+  pausedUntil?: string;
+  pauseReason?: string;
+  lastProbeAt?: string;
+  updatedAt: string;
+}
+
+export interface Adapter {
+  id: string;
+  displayName: string;
+  preset: string;
+  enabled: boolean;
+  state: AdapterState;
+  vendor: { name: string; termsUrl: string };
+}
+
+export interface SessionStarted {
+  sessionId: string;
+}
+
+export interface AdapterStats {
+  adapter: string;
+  calls: number;
+  success: number;
+  errors: number;
+  limit: number;
+  timeouts: number;
+  avgDurationMs: number;
+}
+
+export type LLMCallStatus = 'SUCCESS' | 'INVALID_JSON' | 'TIMEOUT' | 'LIMIT' | 'AUTH' | 'ERROR';
+
+export interface LLMCall {
+  id: string;
+  jobId: string;
+  task: string;
+  adapter: string;
+  model?: string;
+  attempt: number;
+  isCorrection: boolean;
+  prompt: string;
+  responseRaw: string;
+  responseJson?: unknown;
+  stderrExcerpt?: string;
+  status: LLMCallStatus;
+  error?: string;
+  durationMs: number;
+  createdAt: string;
+}
+
+export type LLMJobStatus = 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED';
+
+export interface LLMJob {
+  id: string;
+  task: string;
+  status: LLMJobStatus;
+  strategy: string;
+  request: unknown;
+  result?: unknown;
+  correlation?: unknown;
+  createdAt: string;
+  finishedAt?: string;
+}
+
+/** Message on the WebSocket of a CLI session. */
+export type SessionMessage =
+  | { type: 'output'; text: string }
+  | { type: 'exit'; code: number };
+
+export interface Source {
+  id: string;
+  type: string;
+  name: string;
+  config: unknown;
+  enabled: boolean;
+  /** Go time.Duration: nanoseconds. */
+  pollInterval: number;
+  autoGenerateIdeas: boolean;
+  autoApprove: boolean;
+  defaultCampaignId?: string;
+  targetPlatforms: string[];
+  lastPolledAt?: string;
+  lastError?: string;
+}
+
+export type SourceInput = Omit<Source, 'id' | 'lastPolledAt' | 'lastError'>;
+
+export interface SourceItem {
+  id: string;
+  sourceId: string;
+  externalId: string;
+  title: string;
+  url: string;
+  summary: string;
+  content: string;
+  publishedAt?: string;
+  createdAt: string;
+}
+
+export type IdeaStatus = 'NEW' | 'ACCEPTED' | 'DISCARDED';
+
+export interface Idea {
+  id: string;
+  sourceItemId?: string;
+  campaignId?: string;
+  title: string;
+  angle: string;
+  notes: string;
+  status: IdeaStatus;
+  origin: 'LLM' | 'MANUAL';
+  llmJobId?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface ManualIdeaRequest {
+  title: string;
+  angle: string;
+  notes: string;
+  campaignId?: string;
+  targetUrl?: string;
+  platforms: string[];
+}
+
+export interface AcceptIdeaResult {
+  postId: string;
+  jobIds: string[];
+}
+
+export interface Post {
+  id: string;
+  ideaId: string;
+  campaignId?: string;
+  targetUrl: string;
+  createdAt: string;
+}
+
+export type DraftStatus =
+  | 'DRAFT'
+  | 'IN_REVIEW'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'SCHEDULED'
+  | 'PUBLISHING'
+  | 'PUBLISHED'
+  | 'FAILED';
+
+export interface Warning {
+  code: string;
+  message: string;
+}
+
+export interface PlatformDraft {
+  id: string;
+  postId: string;
+  platform: string;
+  accountId?: string;
+  variantNo: number;
+  adapter: string;
+  llmJobId?: string;
+  text: string;
+  hashtags: string[];
+  linkUrl: string;
+  media?: unknown;
+  status: DraftStatus;
+  version: number;
+  approvedVersion?: number;
+  selected: boolean;
+  warnings: Warning[];
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface DraftListItem extends PlatformDraft {
+  post: Post;
+  idea: Idea;
+}
+
+export interface ReviewEvent {
+  id: string;
+  draftId: string;
+  actor: string;
+  action: string;
+  fromStatus: DraftStatus;
+  toStatus: DraftStatus;
+  comment: string;
+  draftVersion: number;
+  createdAt: string;
+}
+
+export interface DraftDetail {
+  draft: PlatformDraft;
+  post: Post;
+  idea: Idea;
+  variants: PlatformDraft[];
+  events: ReviewEvent[];
+  validation: Warning[];
+}
+
+export interface DraftPatch {
+  text?: string;
+  hashtags?: string[];
+  linkUrl?: string;
+  accountId?: string;
+}
+
+export interface ScheduleRequest {
+  plannedAt?: string;
+  useNextSlot?: boolean;
+  rrule?: string;
+  until?: string;
+  maxCount?: number;
+}
+
+export type ScheduleStatus = 'PLANNED' | 'DUE' | 'DONE' | 'CANCELLED' | 'FAILED';
+
+export interface ScheduleEntry {
+  id: string;
+  draftId: string;
+  recurrenceId?: string;
+  plannedAt: string;
+  status: ScheduleStatus;
+  createdAt: string;
+}
+
+export type PublicationStatus = 'PENDING' | 'PUBLISHED' | 'FAILED';
+
+export interface Publication {
+  id: string;
+  scheduleEntryId: string;
+  draftId: string;
+  platform: string;
+  accountId: string;
+  externalPostId?: string;
+  externalUrl?: string;
+  status: PublicationStatus;
+  attempts: number;
+  lastError?: string;
+  publishedAt?: string;
+}
+
+export interface ScheduleListItem extends ScheduleEntry {
+  draft: PlatformDraft;
+  publication?: Publication;
+}
+
+export interface TimeSlot {
+  id: string;
+  platform: string;
+  accountId?: string;
+  /** 0 = Sunday, as Go time.Weekday. */
+  weekday: number;
+  localTime: string;
+  timezone: string;
+  active: boolean;
+}
+
+export interface PlatformInfo {
+  id: string;
+  displayName: string;
+  capabilities: Record<string, unknown>;
+  auth: 'webhook' | 'oauth';
+}
+
+export interface PlatformAccount {
+  id: string;
+  platform: string;
+  displayName: string;
+  settings: Record<string, unknown>;
+  tokenExpiresAt?: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface WebhookAccountRequest {
+  platform: string;
+  displayName: string;
+  settings: Record<string, unknown>;
+  credentials: { webhookUrl: string };
+}
+
+export interface OAuthStartRequest {
+  displayName: string;
+  settings: { instanceUrl: string };
+}
+
+export interface AccountTestResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface Campaign {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  startsAt?: string;
+  endsAt?: string;
+  active: boolean;
+}
+
+export type CampaignInput = Omit<Campaign, 'id'>;
+
+export interface PlatformReport {
+  platform: string;
+  posts: number;
+  likes: number;
+  shares: number;
+  comments: number;
+  impressions: number;
+  clicks: number;
+}
+
+export interface CampaignReport {
+  campaign: Campaign;
+  byPlatform: PlatformReport[];
+  posts: unknown[];
+}
+
+export interface Dashboard {
+  pendingReview: number;
+  scheduledNext: ScheduleListItem[];
+  failed: number;
+  adapters: Adapter[];
+  recentPublications: Publication[];
+}
+
+/** One schema violation returned with status 422. */
+export interface ValidationDetail {
+  path: string;
+  message: string;
+}

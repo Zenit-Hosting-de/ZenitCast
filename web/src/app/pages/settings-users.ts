@@ -1,0 +1,259 @@
+import { DialogRef } from '@angular/cdk/dialog';
+import { Component, inject, resource, signal } from '@angular/core';
+import { FormField, form, minLength, required, submit } from '@angular/forms/signals';
+import {
+  ZAlert,
+  ZBadge,
+  ZButton,
+  ZDialog,
+  ZDialogActions,
+  ZDialogLayout,
+  ZField,
+  ZInput,
+  ZPanel,
+  ZPanelActions,
+  ZSelect,
+  ZTable,
+  ZTableContainer,
+  ZToast,
+  ZToggle,
+} from 'zenit-ui';
+import { Api } from '../core/api';
+import { errorMessage } from '../core/api-client';
+import { ROLE_LABEL, formatDateTime } from '../core/format';
+import { Role, User } from '../core/models';
+import { Session } from '../core/session';
+import { fieldError } from '../shared/forms';
+import { LoadError } from '../shared/load-error';
+import { Loading } from '../shared/loading';
+import { TextDialog, TextDialogData } from '../shared/text-dialog';
+
+const ROLES: Role[] = ['ADMIN', 'EDITOR', 'REVIEWER'];
+
+/** New user. */
+@Component({
+  selector: 'app-user-dialog',
+  imports: [FormField, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect],
+  template: `
+    <z-dialog title="Benutzer anlegen">
+      <div class="app-form">
+        @if (error()) {
+          <z-alert status="danger" title="Nicht angelegt" icon="error">{{ error() }}</z-alert>
+        }
+        <z-field label="Benutzername" for="user-name" [error]="err(f.username())">
+          <input zInput id="user-name" autocomplete="off" [formField]="f.username" />
+        </z-field>
+        <z-field label="Anzeigename" for="user-display" [error]="err(f.displayName())">
+          <input zInput id="user-display" [formField]="f.displayName" />
+        </z-field>
+        <z-field label="Rolle" for="user-role">
+          <z-select>
+            <select id="user-role" [formField]="f.role">
+              @for (r of roles; track r) {
+                <option [value]="r">{{ roleLabel[r] }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+        <z-field label="Passwort" for="user-pass" hint="Mindestens 12 Zeichen." [error]="err(f.password())">
+          <input zInput id="user-pass" type="password" autocomplete="new-password" [formField]="f.password" />
+        </z-field>
+      </div>
+      <ng-container zDialogActions>
+        <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
+        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">Benutzer anlegen</button>
+      </ng-container>
+    </z-dialog>
+  `,
+})
+export class UserDialog {
+  protected readonly ref = inject<DialogRef<User>>(DialogRef);
+  private readonly api = inject(Api);
+  protected readonly err = fieldError;
+  protected readonly roles = ROLES;
+  protected readonly roleLabel = ROLE_LABEL;
+  protected readonly busy = signal(false);
+  protected readonly error = signal('');
+  protected readonly model = signal({ username: '', displayName: '', role: 'EDITOR' as string, password: '' });
+  protected readonly f = form(this.model, (p) => {
+    required(p.username, { message: 'Gib einen Benutzernamen ein.' });
+    required(p.displayName, { message: 'Gib einen Anzeigenamen ein.' });
+    required(p.password, { message: 'Gib ein Passwort ein.' });
+    minLength(p.password, 12, { message: 'Das Passwort braucht mindestens 12 Zeichen.' });
+  });
+
+  protected async save(): Promise<void> {
+    await submit(this.f, async () => {
+      this.busy.set(true);
+      this.error.set('');
+      try {
+        const m = this.model();
+        this.ref.close(await this.api.createUser({ ...m, role: m.role as Role }));
+      } catch (e) {
+        this.error.set(errorMessage(e));
+      } finally {
+        this.busy.set(false);
+      }
+    });
+  }
+}
+
+/** User management for admins. */
+@Component({
+  selector: 'app-settings-users',
+  imports: [LoadError, Loading, ZBadge, ZButton, ZPanel, ZPanelActions, ZSelect, ZTable, ZTableContainer, ZToggle],
+  template: `
+    <z-panel title="Benutzer" headingLevel="2" flush>
+      <button zPanelActions zBtn="secondary" size="sm" type="button" (click)="create()">Benutzer anlegen</button>
+      @if (users.error()) {
+        <app-load-error [error]="users.error()" (retry)="users.reload()" />
+      } @else if (users.isLoading() && !users.hasValue()) {
+        <app-loading label="Benutzer werden geladen" />
+      } @else {
+        <z-table-container ariaLabel="Benutzer">
+          <table zTable>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Rolle</th>
+                <th>Status</th>
+                <th>Letzte Anmeldung</th>
+                <th><span class="z-visually-hidden">Aktionen</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (u of users.value(); track u.id) {
+                <tr>
+                  <td>
+                    {{ u.displayName }}
+                    <div class="z-mono z-subtle">{{ u.username }}</div>
+                  </td>
+                  <td>
+                    <z-select size="sm">
+                      <select
+                        [attr.aria-label]="'Rolle von ' + u.displayName"
+                        [value]="u.role"
+                        [disabled]="isSelf(u)"
+                        (change)="setRole(u, $any($event.target).value)"
+                      >
+                        @for (r of roles; track r) {
+                          <option [value]="r">{{ roleLabel[r] }}</option>
+                        }
+                      </select>
+                    </z-select>
+                  </td>
+                  <td>
+                    <div class="z-cluster">
+                      <z-toggle
+                        [checked]="u.active"
+                        [disabled]="isSelf(u)"
+                        [ariaLabel]="u.displayName + ' aktiv'"
+                        (checkedChange)="setActive(u, $event)"
+                      />
+                      <z-badge [status]="u.active ? 'success' : 'neutral'">{{ u.active ? 'Aktiv' : 'Gesperrt' }}</z-badge>
+                    </div>
+                  </td>
+                  <td class="z-mono">{{ date(u.lastLoginAt) }}</td>
+                  <td>
+                    <div class="app-actions">
+                      <button zBtn="ghost" size="sm" type="button" (click)="password(u)">Passwort setzen</button>
+                      @if (!isSelf(u)) {
+                        <button zBtn="ghost" size="sm" type="button" (click)="remove(u)">Löschen</button>
+                      }
+                    </div>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+    </z-panel>
+  `,
+})
+export class SettingsUsers {
+  private readonly api = inject(Api);
+  private readonly dialog = inject(ZDialog);
+  private readonly toast = inject(ZToast);
+  private readonly session = inject(Session);
+
+  protected readonly roles = ROLES;
+  protected readonly roleLabel = ROLE_LABEL;
+  protected readonly date = formatDateTime;
+  protected readonly users = resource({ loader: ({ abortSignal }) => this.api.users(abortSignal) });
+
+  protected isSelf(user: User): boolean {
+    return this.session.user()?.id === user.id;
+  }
+
+  protected create(): void {
+    this.dialog.open<User, unknown, UserDialog>(UserDialog).closed.subscribe((user) => {
+      if (user) {
+        this.toast.success(`Benutzer ${user.username} angelegt`);
+        this.users.reload();
+      }
+    });
+  }
+
+  protected async setRole(user: User, role: Role): Promise<void> {
+    await this.patch(user, { role }, `Rolle von ${user.displayName} geändert`);
+  }
+
+  protected async setActive(user: User, active: boolean): Promise<void> {
+    await this.patch(user, { active }, active ? `${user.displayName} entsperrt` : `${user.displayName} gesperrt`);
+  }
+
+  protected password(user: User): void {
+    this.dialog
+      .open<string, TextDialogData, TextDialog>(TextDialog, {
+        data: {
+          title: `Passwort für ${user.displayName}`,
+          label: 'Neues Passwort',
+          hint: 'Mindestens 12 Zeichen.',
+          confirmLabel: 'Passwort setzen',
+          inputType: 'password',
+          requiredMessage: 'Gib ein Passwort ein.',
+        },
+      })
+      .closed.subscribe(async (pw) => {
+        if (pw) {
+          await this.patch(user, { password: pw }, 'Passwort gesetzt');
+        }
+      });
+  }
+
+  protected remove(user: User): void {
+    this.dialog
+      .confirm({
+        title: `Benutzer ${user.username} löschen?`,
+        body: 'Das Konto wird gelöscht. Im Verlauf bleibt der Name erhalten.',
+        confirmLabel: 'Benutzer löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+        requireText: user.username,
+        requireLabel: 'Gib zur Bestätigung den Benutzernamen ein',
+      })
+      .subscribe(async (ok) => {
+        if (!ok) {
+          return;
+        }
+        try {
+          await this.api.deleteUser(user.id);
+          this.toast.success(`Benutzer ${user.username} gelöscht`);
+          this.users.reload();
+        } catch (e) {
+          this.toast.error(errorMessage(e));
+        }
+      });
+  }
+
+  private async patch(user: User, body: Parameters<Api['updateUser']>[1], success: string): Promise<void> {
+    try {
+      await this.api.updateUser(user.id, body);
+      this.toast.success(success);
+    } catch (e) {
+      this.toast.error(errorMessage(e));
+    }
+    this.users.reload();
+  }
+}
