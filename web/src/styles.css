@@ -211,3 +211,23 @@ z-tab-group {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Row actions in a table stay on one line; the table container scrolls
+   sideways instead (wrapping row actions are zenit-ui gap #9). */
+.z-table td .app-actions {
+  flex-wrap: nowrap;
+}
+
+/* A small ghost button that names the row (e.g. the source name) lines its
+   text up with the column header instead of being indented by its padding. */
+.z-table td:first-child > .z-btn--ghost.z-btn--sm:not(.z-btn--icon):first-child {
+  margin-inline-start: calc(-1 * var(--space-3));
+}
+
+/* Below 900px the sidebar becomes a select right above the page; the shell
+   gap already separates them, so the main area adds no extra top space. */
+@media (width < 56.25rem) {
+  .app-main {
+    padding-block-start: 0;
+  }
+}

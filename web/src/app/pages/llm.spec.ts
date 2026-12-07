@@ -228,14 +228,14 @@ describe('LlmPage actions', () => {
     const reviewer = await render('REVIEWER', 'UP');
     expect(reviewer.button('Prüfen')).toBeUndefined();
     expect(reviewer.button('Token hinterlegen')).toBeUndefined();
-    expect(reviewer.button('Erneut anstoßen')).toBeUndefined();
+    expect(reviewer.button('Erneut versuchen')).toBeUndefined();
     expect(reviewer.el.textContent).not.toContain('Aufruf-Log');
     expect(reviewer.sent('GET', '/api/llm/calls')).toEqual([]);
     TestBed.resetTestingModule();
 
     const editorView = await render('EDITOR', 'UP');
     expect(editorView.button('Prüfen')).toBeUndefined();
-    expect(editorView.button('Erneut anstoßen')).toBeDefined();
+    expect(editorView.button('Erneut versuchen')).toBeDefined();
   });
 
   it('offers only the installation while the CLI is missing', async () => {
@@ -310,7 +310,7 @@ describe('LlmPage actions', () => {
       'POST /api/llm/jobs/j1/retry': () =>
         jsonResponse({ error: { code: 'conflict', message: 'Job läuft schon.' } }, 409),
     });
-    await click('Erneut anstoßen');
+    await click('Erneut versuchen');
     expect(sent('POST', '/api/llm/jobs/j1/retry').length).toBe(1);
     expect(toast.error).toHaveBeenCalledWith('Job läuft schon.');
   });

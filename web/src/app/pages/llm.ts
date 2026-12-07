@@ -351,7 +351,7 @@ interface ActiveSession {
                           [loading]="retrying() === j.id"
                           (click)="retry(j)"
                         >
-                          Erneut anstoßen<span class="z-visually-hidden"> ({{ j.task }})</span>
+                          Erneut versuchen<span class="z-visually-hidden"> ({{ j.task }})</span>
                         </button>
                       </div>
                     }

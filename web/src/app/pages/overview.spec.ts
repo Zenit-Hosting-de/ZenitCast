@@ -93,7 +93,7 @@ describe('OverviewPage', () => {
       'Die Übersicht ist nicht geladen',
     );
     expect(
-      [...el.querySelectorAll('button')].some((b) => b.textContent?.includes('Erneut laden')),
+      [...el.querySelectorAll('button')].some((b) => b.textContent?.includes('Erneut versuchen')),
     ).toBe(true);
   });
 });

@@ -10,7 +10,7 @@ import { errorMessage } from '../core/api-client';
     <z-alert role="alert" status="danger" [title]="title()" icon="error">
       {{ message() }} Lade die Daten neu oder prüfe die Server-Logs.
       <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="retry.emit()">
-        Erneut laden
+        Erneut versuchen
       </button>
     </z-alert>
   `,
