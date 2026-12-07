@@ -76,4 +76,32 @@ describe('SettingsConfig', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.textContent).toContain('Das Schema ist nicht geladen');
   });
+
+  it('does not drop unsaved edits by switching documents or restoring', async () => {
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('llm', 3, { a: 1 }), doc('platforms', 1, {})]),
+      'GET /api/config/llm/history': () =>
+        jsonResponse([
+          { key: 'llm', version: 3, changedBy: 'admin', changedAt: NOW },
+          { key: 'llm', version: 2, changedBy: 'admin', changedAt: NOW },
+        ]),
+      'GET /api/config/llm/schema': () => jsonResponse({}),
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const restore = () =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Wiederherstellen')!;
+    expect((el.querySelector('#cfg-key') as HTMLSelectElement).disabled).toBe(false);
+    expect(restore().disabled).toBe(false);
+
+    const ta = el.querySelector('#cfg-json') as HTMLTextAreaElement;
+    ta.value = '{"a": 2}';
+    ta.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    expect((el.querySelector('#cfg-key') as HTMLSelectElement).disabled).toBe(true);
+    expect(restore().disabled).toBe(true);
+  });
 });

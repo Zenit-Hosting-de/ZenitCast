@@ -61,9 +61,22 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
       >
     } @else {
       <div class="app-content">
-        <z-field label="Dokument" for="cfg-key">
+        <z-field
+          label="Dokument"
+          for="cfg-key"
+          [hint]="
+            dirty()
+              ? 'Speichere oder verwirf deine Änderungen, um ein anderes Dokument zu öffnen.'
+              : ''
+          "
+        >
           <z-select>
-            <select id="cfg-key" [value]="key()" (change)="key.set($any($event.target).value)">
+            <select
+              id="cfg-key"
+              [value]="key()"
+              [disabled]="dirty()"
+              (change)="key.set($any($event.target).value)"
+            >
               @for (d of docs.value(); track d.key) {
                 <option [value]="d.key">{{ d.key }}</option>
               }
@@ -189,6 +202,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                                 zBtn="ghost"
                                 size="sm"
                                 type="button"
+                                [disabled]="dirty()"
                                 (click)="restore(doc, h)"
                               >
                                 Wiederherstellen
