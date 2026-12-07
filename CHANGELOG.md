@@ -62,6 +62,11 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - Releases: only from tags on `main` or `release/*` with a green CI run; only the highest version gets `latest`;
   the Helm chart is published and signed as an OCI artifact; base images are pinned by digest; SBOMs per binary
   and image platform; `SHA256SUMS` covers every asset.
+- One-command Kubernetes install with Helm: the chart now runs a bundled PostgreSQL 17 and Valkey 8 (optional,
+  `postgresql.enabled` / `redis.enabled`), generates and keeps the encryption key, setup key and passwords in a
+  Secret that survives upgrades and uninstall, restricts the bundled services with NetworkPolicies, ships a
+  `helm test` that checks `/readyz` and a `values.schema.json`; every pod meets the Pod Security Standard
+  `restricted`.
 
 ### Changed
 
