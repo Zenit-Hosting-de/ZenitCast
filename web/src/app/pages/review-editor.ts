@@ -605,9 +605,15 @@ export class ReviewEditorPage {
   }
 
   protected regenerate(): void {
+    const status = this.detail.value()?.draft.status;
+    const resets = status === 'APPROVED' || status === 'SCHEDULED' || status === 'FAILED';
     this.textDialog({
       title: 'Text neu erzeugen?',
-      body: 'Das LLM schreibt eine neue Fassung. Der aktuelle Text bleibt im Verlauf.',
+      body:
+        'Das LLM schreibt eine neue Fassung und ersetzt damit den aktuellen Text. Der bisherige Text wird nicht aufbewahrt.' +
+        (resets
+          ? ' Die Freigabe wird aufgehoben, geplante Termine werden abgesagt und der Entwurf geht zurück in die Prüfung.'
+          : ''),
       label: 'Hinweis an das LLM (optional)',
       confirmLabel: 'Neu erzeugen',
       multiline: true,

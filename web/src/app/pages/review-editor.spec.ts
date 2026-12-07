@@ -204,6 +204,18 @@ describe('ReviewEditorPage', () => {
     expect(button(el, 'Neu erzeugen').disabled).toBe(true);
   });
 
+  it('warns that regenerating replaces the text and revokes a plan', async () => {
+    const { fixture, el } = await setup(
+      draft({ status: 'SCHEDULED', approvedVersion: 1 } as Partial<PlatformDraft>),
+    );
+    button(el, 'Neu erzeugen').click();
+    await settle(fixture);
+    const dialog = document.querySelector('app-text-dialog')?.textContent ?? '';
+    expect(dialog).toContain('Der bisherige Text wird nicht aufbewahrt.');
+    expect(dialog).toContain('geplante Termine werden abgesagt');
+    expect(dialog).not.toContain('bleibt im Verlauf');
+  });
+
   it('compares variants side by side and selects one', async () => {
     const main = draft({ id: 'd1', variantNo: 1, selected: true, text: 'Erste Fassung' });
     const other = draft({
