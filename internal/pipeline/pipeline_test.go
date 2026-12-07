@@ -13,6 +13,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/source"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
@@ -529,5 +530,55 @@ func TestResultHandlersIdempotent(t *testing.T) {
 	}
 	if n := len(countDrafts(ar.PostID)); n != 1 {
 		t.Fatalf("drafts after rerun following a regenerate = %d, want 1", n)
+	}
+}
+
+// The "link missing" warning of a post with an invalid target URL survives
+// a regenerate (and any other re-validation).
+func TestInvalidTargetURLWarningSurvivesRewrite(t *testing.T) {
+	f := newFixture(t)
+	_, item, camp := f.source(t, false)
+	item2 := &domain.SourceItem{SourceID: item.SourceID, ExternalID: "rel", Title: "Relativ", URL: "/blog/relativ",
+		Fingerprint: uuid.NewString()}
+	if _, err := f.st.InsertSourceItem(f.ctx, item2); err != nil {
+		t.Fatal(err)
+	}
+	idea := f.idea(t, item2, camp)
+	if _, err := f.svc.AcceptIdea(f.ctx, idea.ID, []string{"mastodon"}, false, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	hasLinkWarning := func(d *domain.PlatformDraft) bool {
+		for _, w := range d.Warnings {
+			if w.Code == publish.IssueLink {
+				return true
+			}
+		}
+		return false
+	}
+	res := jobs.Result{Status: domain.JobDone, Adapter: "claude", JSON: json.RawMessage(`{"text":"Neu im Blog. {{link}}"}`)}
+	job := f.finish(t, f.jobs.rows[len(f.jobs.rows)-1], res)
+	if err := f.svc.HandleDrafts(f.ctx, job, res); err != nil {
+		t.Fatal(err)
+	}
+	var corr DraftsCorrelation
+	_ = json.Unmarshal(job.Correlation, &corr)
+	drafts, _ := f.st.ListDraftsByPost(f.ctx, corr.PostID)
+	if len(drafts) != 1 || drafts[0].LinkURL != "" || !hasLinkWarning(&drafts[0]) {
+		t.Fatalf("drafts = %+v", drafts)
+	}
+	row, err := f.svc.Regenerate(f.ctx, drafts[0].ID, "Kürzer", "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = jobs.Result{Status: domain.JobDone, Adapter: "claude", JSON: json.RawMessage(`{"text":"Neu. {{link}}"}`)}
+	if err := f.svc.HandleRewrite(f.ctx, f.finish(t, row, res), res); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := f.st.GetDraft(f.ctx, drafts[0].ID)
+	if cur.Text != "Neu. {{link}}" || !hasLinkWarning(cur) {
+		t.Fatalf("draft after rewrite = %+v", cur)
+	}
+	if n := len(cur.Warnings); n != 1 {
+		t.Errorf("warnings = %+v", cur.Warnings)
 	}
 }

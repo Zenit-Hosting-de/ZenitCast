@@ -676,11 +676,9 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 			return err
 		}
 	}
-	var linkWarning *domain.Warning
 	link, err := s.draftLink(*post, corr.Platform, campaign)
 	if err != nil {
-		link = ""
-		linkWarning = &domain.Warning{Code: publish.IssueLink, Message: "Die Ziel-Adresse des Beitrags ist ungültig; der Link fehlt."}
+		link = "" // Validate warns that the link is missing
 	}
 
 	var drafts []domain.PlatformDraft
@@ -699,9 +697,6 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 			Text: s.cleanText(ans.Text, post.TargetURL, link), Hashtags: s.cleanHashtags(corr.Platform, ans.Hashtags),
 			LinkURL: link, UpdatedBy: ActorPipeline}
 		d.Warnings = s.Validate(ctx, &d)
-		if linkWarning != nil {
-			d.Warnings = append(d.Warnings, *linkWarning)
-		}
 		drafts = append(drafts, d)
 	}
 	if len(drafts) == 0 {

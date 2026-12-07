@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
@@ -50,8 +52,9 @@ func countHashtags(rendered string, tags []string) int {
 
 // Validate computes the warnings of a draft: forbidden brand phrases in the
 // rendered text, the connector's Validate (length, empty text, …), the
-// stricter length limit of the platform rules, too many hashtags and
-// unfilled {{…}} placeholders. When the draft names an account, the
+// stricter length limit of the platform rules, too many hashtags,
+// unfilled {{…}} placeholders and a link missing because the post's target
+// URL is invalid. When the draft names an account, the
 // connector's account-specific limits are used (publish.ValidateFor and
 // publish.CapabilitiesFor, e.g. the character limit of a Mastodon
 // instance). The result is never nil. It can be passed to
@@ -92,7 +95,25 @@ func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domai
 		out = append(out, domain.Warning{Code: WarningPlaceholder,
 			Message: fmt.Sprintf("Der Text enthält einen nicht ersetzten Platzhalter: %s", m)})
 	}
+	if s.linkMissing(vctx, d) {
+		out = append(out, domain.Warning{Code: publish.IssueLink, Message: "Die Ziel-Adresse des Beitrags ist ungültig; der Link fehlt."})
+	}
 	return dedupWarnings(out)
+}
+
+// linkMissing reports whether the draft has no link because the target URL
+// of its post is invalid (e.g. a relative source item URL), so the warning
+// is kept whenever the draft is validated again (edit, regenerate).
+func (s *Service) linkMissing(ctx context.Context, d *domain.PlatformDraft) bool {
+	if d.LinkURL != "" || d.PostID == uuid.Nil || s.st == nil {
+		return false
+	}
+	post, err := s.st.GetPost(ctx, d.PostID)
+	if err != nil {
+		return false
+	}
+	_, err = s.draftLink(*post, d.Platform, nil)
+	return err != nil
 }
 
 // validationTimeout bounds account-specific limit lookups (which may query
