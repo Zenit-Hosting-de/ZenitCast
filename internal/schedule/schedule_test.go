@@ -239,6 +239,38 @@ func TestTransientRetryRespectsRetryAfter(t *testing.T) {
 	}
 }
 
+func TestTransientRetryRespectsRetryAt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	s := e.service()
+	ctx := context.Background()
+	d := e.approvedDraft()
+	at := e.clock.Now()
+	reset := at.Add(45 * time.Minute) // beyond the default backoff of 30s
+	rl := publish.Transient(publish.CodeRateLimit, "Zu viele Anfragen", nil)
+	rl.RetryAt = reset
+	e.conn.Errors = []error{rl}
+	entries, err := s.Schedule(ctx, d.ID, schedule.Request{PlannedAt: &at}, "rita")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTick(t, s)
+	en := e.entry(entries[0].ID)
+	if en.Status != domain.SchedulePlanned || !en.PlannedAt.Equal(reset) {
+		t.Fatalf("entry after rate limit: %+v", en)
+	}
+	e.clock.Advance(44 * time.Minute)
+	mustTick(t, s)
+	if len(e.conn.Calls()) != 1 {
+		t.Fatal("retried before the rate limit reset")
+	}
+	e.clock.Advance(time.Minute)
+	mustTick(t, s)
+	if got := e.draft(d.ID); got.Status != domain.DraftPublished || len(e.conn.Calls()) != 2 {
+		t.Fatalf("draft %s after %d calls", got.Status, len(e.conn.Calls()))
+	}
+}
+
 func TestRetriesExhaustedAndManualRetry(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
