@@ -51,7 +51,8 @@ interface AcceptData {
           }}</z-alert>
         }
         <p class="app-text z-muted">
-          Für jede Plattform entsteht ein Entwurf, den du danach in der Freigabe prüfst.
+          Für jede Plattform entsteht ein Entwurf, den du danach in der Freigabe prüfst. Ohne
+          Auswahl gelten die Zielplattformen der Quelle, sonst alle aktiven Plattformen.
         </p>
         <app-platform-picker [platforms]="data.platforms" [(value)]="selected" />
         <div class="app-row">
@@ -61,13 +62,7 @@ interface AcceptData {
       </div>
       <ng-container zDialogActions>
         <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
-        <button
-          zBtn="primary"
-          type="button"
-          [disabled]="selected().length === 0"
-          [loading]="busy()"
-          (click)="accept()"
-        >
+        <button zBtn="primary" type="button" [loading]="busy()" (click)="accept()">
           Entwürfe erzeugen
         </button>
       </ng-container>
@@ -78,7 +73,7 @@ export class AcceptIdeaDialog {
   protected readonly data = inject<AcceptData>(DIALOG_DATA);
   protected readonly ref = inject<DialogRef<AcceptIdeaResult>>(DialogRef);
   private readonly api = inject(Api);
-  protected readonly selected = signal<string[]>(this.data.platforms.map((p) => p.id));
+  protected readonly selected = signal<string[]>([]);
   protected readonly variants = signal(false);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
