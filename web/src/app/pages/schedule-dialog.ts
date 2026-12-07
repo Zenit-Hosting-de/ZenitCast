@@ -25,6 +25,9 @@ export interface ScheduleDialogData {
           <p class="app-text z-muted">
             @if (nextSlot()) {
               Nächster freier Zeitslot: <span class="z-mono">{{ nextSlot() }}</span>
+            } @else if (noSlot()) {
+              Für diese Plattform gibt es keinen freien Zeitslot. Lege unter „Termine“ einen an oder wähle einen festen
+              Zeitpunkt.
             } @else {
               Der Post kommt in den nächsten freien Zeitslot der Plattform.
             }
@@ -101,6 +104,8 @@ export class ScheduleDialog {
   protected readonly until = signal('');
   protected readonly maxCount = signal('');
   protected readonly nextSlot = signal('');
+  /** True when the platform has no free slot; the dialog then starts with a fixed time. */
+  protected readonly noSlot = signal(false);
   protected readonly atError = signal('');
   protected readonly busy = signal(false);
   protected readonly error = signal('');
@@ -108,7 +113,11 @@ export class ScheduleDialog {
   constructor() {
     this.api.nextSlot(this.data.draft.platform, this.data.draft.accountId).then(
       (r) => this.nextSlot.set(formatDateTime(r.plannedAt)),
-      () => this.nextSlot.set(''),
+      () => {
+        this.nextSlot.set('');
+        this.noSlot.set(true);
+        this.mode.set('fixed');
+      },
     );
   }
 
