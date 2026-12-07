@@ -205,7 +205,9 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                                 [disabled]="dirty()"
                                 (click)="restore(doc, h)"
                               >
-                                Wiederherstellen
+                                Wiederherstellen<span class="z-visually-hidden">
+                                  Version {{ h.version }}</span
+                                >
                               </button>
                             </div>
                           }

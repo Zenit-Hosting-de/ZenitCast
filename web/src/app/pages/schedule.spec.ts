@@ -61,4 +61,35 @@ describe('SchedulePage', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.textContent).not.toContain('Termine werden geladen');
   });
+
+  it('names the entry in its row actions', async () => {
+    const fake = fakeFetch({
+      'GET /api/schedule': () =>
+        jsonResponse([
+          {
+            id: 's1',
+            draftId: 'd1',
+            plannedAt: '2026-12-08T09:00:00Z',
+            status: 'PLANNED',
+            draft: { id: 'd1', platform: 'mastodon', text: 'Hallo', status: 'SCHEDULED' },
+          },
+        ]),
+      'GET /api/slots': () => jsonResponse([]),
+      'GET /api/platforms': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(admin);
+    const fixture = TestBed.createComponent(SchedulePage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const el = fixture.nativeElement as HTMLElement;
+    const cancel = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.trim().startsWith('Absagen'),
+    )!;
+    expect(cancel.textContent?.replace(/\s+/g, ' ').trim()).toMatch(/^Absagen Termin Mastodon \S/);
+  });
 });

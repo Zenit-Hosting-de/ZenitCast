@@ -92,7 +92,9 @@ describe('SettingsConfig', () => {
     await settle(fixture);
     const el = fixture.nativeElement as HTMLElement;
     const restore = () =>
-      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Wiederherstellen')!;
+      [...el.querySelectorAll('button')].find((b) =>
+        b.textContent?.trim().startsWith('Wiederherstellen'),
+      )!;
     expect((el.querySelector('#cfg-key') as HTMLSelectElement).disabled).toBe(false);
     expect(restore().disabled).toBe(false);
 

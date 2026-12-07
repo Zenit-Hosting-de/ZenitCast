@@ -171,14 +171,14 @@ interface ActiveSession {
                 <div class="z-cluster">
                   @if (a.state.health === 'NOT_INSTALLED') {
                     <button zBtn="primary" size="sm" type="button" (click)="install(a)">
-                      Installieren
+                      Installieren<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
                   } @else {
                     <button zBtn="secondary" size="sm" type="button" (click)="login(a)">
-                      Anmelden
+                      Anmelden<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
                     <button zBtn="ghost" size="sm" type="button" (click)="token(a)">
-                      Token hinterlegen
+                      Token hinterlegen<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
                     <button
                       zBtn="ghost"
@@ -186,7 +186,9 @@ interface ActiveSession {
                       type="button"
                       (click)="upload.click(); uploadFor.set(a)"
                     >
-                      Zugangsdaten hochladen
+                      Zugangsdaten hochladen<span class="z-visually-hidden">
+                        {{ a.displayName }}</span
+                      >
                     </button>
                     <button
                       zBtn="ghost"
@@ -195,18 +197,18 @@ interface ActiveSession {
                       [loading]="probing() === a.id"
                       (click)="probe(a)"
                     >
-                      Prüfen
+                      Prüfen<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
                     @if (a.state.health === 'PAUSED') {
                       <button zBtn="secondary" size="sm" type="button" (click)="unpause(a)">
-                        Pause aufheben
+                        Pause aufheben<span class="z-visually-hidden"> {{ a.displayName }}</span>
                       </button>
                     }
                     <button zBtn="ghost" size="sm" type="button" (click)="install(a)">
-                      Aktualisieren
+                      Aktualisieren<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
                     <button zBtn="ghost" size="sm" type="button" (click)="uninstall(a)">
-                      Entfernen
+                      Entfernen<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
                   }
                 </div>

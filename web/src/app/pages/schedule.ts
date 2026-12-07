@@ -267,7 +267,11 @@ export class SlotDialog {
                           publicationStatus(p.status).label
                         }}</z-badge>
                         @if (p.externalUrl) {
-                          <a [href]="p.externalUrl" target="_blank" rel="noopener">Ansehen</a>
+                          <a [href]="p.externalUrl" target="_blank" rel="noopener"
+                            >Ansehen<span class="z-visually-hidden">
+                              {{ rowName(e) }} (öffnet den Post in neuem Tab)</span
+                            ></a
+                          >
                         }
                         @if (p.lastError) {
                           <div class="z-muted">{{ p.lastError }}</div>
@@ -281,15 +285,17 @@ export class SlotDialog {
                         <div class="app-actions">
                           @if (e.status === 'PLANNED') {
                             <button zBtn="ghost" size="sm" type="button" (click)="move(e)">
-                              Verschieben
+                              Verschieben<span class="z-visually-hidden"> {{ rowName(e) }}</span>
                             </button>
                             <button zBtn="ghost" size="sm" type="button" (click)="cancel(e)">
-                              Absagen
+                              Absagen<span class="z-visually-hidden"> {{ rowName(e) }}</span>
                             </button>
                           }
                           @if (e.status === 'FAILED') {
                             <button zBtn="secondary" size="sm" type="button" (click)="retry(e)">
-                              Erneut versuchen
+                              Erneut versuchen<span class="z-visually-hidden">
+                                {{ rowName(e) }}</span
+                              >
                             </button>
                           }
                         </div>
@@ -348,7 +354,9 @@ export class SlotDialog {
                     @if (isAdmin()) {
                       <div class="app-actions">
                         <button zBtn="ghost" size="sm" type="button" (click)="deleteSlot(s)">
-                          Löschen
+                          Löschen<span class="z-visually-hidden">
+                            Zeitslot {{ weekdays[s.weekday] }} {{ s.localTime }}</span
+                          >
                         </button>
                       </div>
                     }
@@ -398,6 +406,10 @@ export class SchedulePage {
   }
   protected publicationStatus(s: string) {
     return statusOf(PUBLICATION_STATUS, s);
+  }
+  /** Names a row for screen readers, which list its buttons without the table. */
+  protected rowName(e: ScheduleListItem): string {
+    return `Termin ${this.platformLabel(e.draft.platform)} ${this.date(e.plannedAt)}`;
   }
   protected excerpt(text: string): string {
     return text.length > 80 ? text.slice(0, 80) + '…' : text || '(ohne Text)';

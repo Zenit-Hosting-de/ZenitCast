@@ -192,11 +192,13 @@ export class UserDialog {
                   <td>
                     <div class="app-actions">
                       <button zBtn="ghost" size="sm" type="button" (click)="password(u)">
-                        Passwort setzen
+                        Passwort setzen<span class="z-visually-hidden">
+                          für {{ u.displayName }}</span
+                        >
                       </button>
                       @if (!isSelf(u)) {
                         <button zBtn="ghost" size="sm" type="button" (click)="remove(u)">
-                          Löschen
+                          Löschen<span class="z-visually-hidden"> {{ u.displayName }}</span>
                         </button>
                       }
                     </div>

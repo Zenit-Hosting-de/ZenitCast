@@ -126,10 +126,12 @@ describe('IdeasPage', () => {
     }
     const el = fixture.nativeElement as HTMLElement;
     const buttons = [...el.querySelectorAll('button')].map((b) => b.textContent?.trim());
-    expect(buttons).toContain('Annehmen');
-    expect(buttons).toContain('Verwerfen');
+    expect(buttons).toContain('Annehmen Meine Idee');
+    expect(buttons).toContain('Verwerfen Meine Idee');
     expect(() =>
-      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Annehmen')!.click(),
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim().startsWith('Annehmen'))!
+        .click(),
     ).not.toThrow();
     expect(() =>
       [...el.querySelectorAll('button')]
@@ -232,7 +234,9 @@ describe('IdeasPage', () => {
       fixture.detectChanges();
     }
     const el = fixture.nativeElement as HTMLElement;
-    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Annehmen')!.click();
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim().startsWith('Annehmen'))!
+      .click();
     expect(toast.show).toHaveBeenCalledWith(
       'Entwürfe für 2 Plattformen werden erzeugt',
       expect.anything(),

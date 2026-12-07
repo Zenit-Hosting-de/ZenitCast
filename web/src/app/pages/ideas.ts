@@ -267,10 +267,10 @@ export class NewIdeaDialog {
                       <div class="app-actions">
                         @if (canEdit() && idea.status === 'NEW') {
                           <button zBtn="secondary" size="sm" type="button" (click)="accept(idea)">
-                            Annehmen
+                            Annehmen<span class="z-visually-hidden"> {{ idea.title }}</span>
                           </button>
                           <button zBtn="ghost" size="sm" type="button" (click)="discard(idea)">
-                            Verwerfen
+                            Verwerfen<span class="z-visually-hidden"> {{ idea.title }}</span>
                           </button>
                         }
                         @if (idea.status === 'ACCEPTED') {
