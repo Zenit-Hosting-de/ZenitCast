@@ -45,6 +45,8 @@ der Quelle.
 
 Eine **deaktivierte** Quelle wird nicht mehr abgerufen, und ihr Hintergrundwissen fließt nicht mehr in Prompts ein.
 
+![Quelle bearbeiten: Kontext-Feed mit hinterlegtem Zugangsschlüssel](images/context-feed-source.png)
+
 ## 2. Das Format (Version 1)
 
 Das JSON-Schema (Draft 2020-12) liegt im Repository unter
@@ -211,6 +213,8 @@ check-jsonschema --schemafile defaults/schemas/context-feed.v1.schema.json feed.
 - Das Hintergrundwissen erzeugt selbst keine Idee und keinen Beitrag.
 - Die UI zeigt pro Quelle, wie viele Einträge gerade gültig sind und wann der Stand zuletzt aktualisiert wurde;
   die Einträge selbst liefert `GET /api/sources/{id}/context`.
+
+![Quellenliste und Detailansicht eines Kontext-Feeds mit aktivem und abgelaufenem Hintergrundwissen](images/context-feed-background.png)
 
 ## 8. Sicherheit
 

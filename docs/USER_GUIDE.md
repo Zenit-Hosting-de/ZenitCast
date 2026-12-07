@@ -205,6 +205,10 @@ gespeichert, nur über HTTPS als `Authorization: Bearer …` gesendet und nie wi
 einer gesetzt ist. Außerdem siehst du, wie viele Einträge Hintergrundwissen gerade gültig sind und wann sie zuletzt
 aktualisiert wurden. Details: [CONTEXT_FEED.md](CONTEXT_FEED.md).
 
+| Kontext-Feed bearbeiten | Hintergrundwissen einer Quelle |
+|---|---|
+| ![Quelle bearbeiten: Kontext-Feed mit hinterlegtem Zugangsschlüssel](images/context-feed-source.png) | ![Quellenliste und Detailansicht eines Kontext-Feeds](images/context-feed-background.png) |
+
 ZenitCast liest nur Feeds und APIs, die du angibst. Webseiten werden nicht ausgelesen (kein Scraping).
 
 ## 6. Von der Idee zum Entwurf
