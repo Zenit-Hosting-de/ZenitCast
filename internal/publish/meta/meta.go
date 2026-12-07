@@ -33,6 +33,7 @@ package meta
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -441,40 +442,143 @@ func (c *Connector) publishPage(ctx context.Context, s session, pc publish.PostC
 	return publish.PublishResult{ExternalID: res.ID, URL: "https://www.facebook.com/" + res.ID}, nil
 }
 
+// igAttemptState is the Instagram state persisted with publish.Attempt.
+type igAttemptState struct {
+	// ContainerID of the media container the latest attempt created.
+	ContainerID string `json:"containerId"`
+}
+
+// igFirstAttemptSkew tolerates clock differences to Instagram when
+// comparing a media timestamp with publish.Attempt.FirstAttemptAt.
+const igFirstAttemptSkew = time.Minute
+
+// publishInstagram creates a media container and publishes it. The
+// container ID is persisted with publish.Attempt before media_publish, so
+// that a retry after an error that Instagram may nevertheless have
+// published on (e.g. a transient error or a timeout) reuses the container
+// instead of posting a second time; a container that is already PUBLISHED
+// is resolved to its media.
 func (c *Connector) publishInstagram(ctx context.Context, s session, pc publish.PostContent) (publish.PublishResult, error) {
 	if issues := validateInstagram(pc, s.settings); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
 	igID := s.settings.InstagramUserID
-	var container idResponse
-	params := url.Values{"image_url": {strings.TrimSpace(s.settings.ImageURL)}, "caption": {pc.Render()}}
-	if _, err := c.do(ctx, s.call(http.MethodPost, "/"+igID+"/media", params), &container); err != nil {
-		return publish.PublishResult{}, err
+	caption := pc.Render()
+	at, _ := publish.AttemptFrom(ctx)
+	containerID, res, done, err := c.resumeInstagram(ctx, s, at, caption)
+	if err != nil || done {
+		return res, err
 	}
-	if !idRe.MatchString(container.ID) {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Instagram hat keine Container-ID zurückgegeben", nil)
+	if containerID == "" {
+		var container idResponse
+		params := url.Values{"image_url": {strings.TrimSpace(s.settings.ImageURL)}, "caption": {caption}}
+		if _, err := c.do(ctx, s.call(http.MethodPost, "/"+igID+"/media", params), &container); err != nil {
+			return publish.PublishResult{}, err
+		}
+		if !idRe.MatchString(container.ID) {
+			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Instagram hat keine Container-ID zurückgegeben", nil)
+		}
+		containerID = container.ID
+		if at.SaveState != nil {
+			b, err := json.Marshal(igAttemptState{ContainerID: containerID})
+			if err == nil {
+				err = at.SaveState(ctx, b)
+			}
+			if err != nil {
+				return publish.PublishResult{}, publish.Transient(publish.CodeServer, "Instagram: Versuchsstatus konnte nicht gespeichert werden", err)
+			}
+		}
 	}
-	if err := c.waitForContainer(ctx, s, container.ID); err != nil {
+	if err := c.waitForContainer(ctx, s, containerID); err != nil {
 		return publish.PublishResult{}, err
 	}
 	var media idResponse
-	if _, err := c.do(ctx, s.call(http.MethodPost, "/"+igID+"/media_publish", url.Values{"creation_id": {container.ID}}), &media); err != nil {
+	if _, err := c.do(ctx, s.call(http.MethodPost, "/"+igID+"/media_publish", url.Values{"creation_id": {containerID}}), &media); err != nil {
 		return publish.PublishResult{}, err
 	}
 	if !idRe.MatchString(media.ID) {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Instagram hat keine Medien-ID zurückgegeben", nil)
 	}
-	res := publish.PublishResult{ExternalID: media.ID}
-	// The permalink is best effort: the post exists, so a failure here
-	// must not turn the publication into an error.
+	return c.instagramResult(ctx, s, media.ID), nil
+}
+
+// instagramResult returns the result for the published media id. The
+// permalink is best effort: the post exists, so a failure here must not turn
+// the publication into an error.
+func (c *Connector) instagramResult(ctx context.Context, s session, id string) publish.PublishResult {
+	res := publish.PublishResult{ExternalID: id}
 	var pl struct {
 		Permalink string `json:"permalink"`
 	}
-	if _, err := c.do(ctx, s.call(http.MethodGet, "/"+media.ID, url.Values{"fields": {"permalink"}}), &pl); err == nil &&
+	if _, err := c.do(ctx, s.call(http.MethodGet, "/"+id, url.Values{"fields": {"permalink"}}), &pl); err == nil &&
 		validLink(pl.Permalink, true) {
 		res.URL = pl.Permalink
 	}
-	return res, nil
+	return res
+}
+
+// resumeInstagram checks the container an earlier attempt stored (see
+// igAttemptState). It returns the container ID to publish if that container
+// can still be published, the result (done) if it was already published, and
+// nothing if a new container is needed (no stored container, or one that
+// failed, expired or no longer exists).
+func (c *Connector) resumeInstagram(ctx context.Context, s session, at publish.Attempt, caption string) (string, publish.PublishResult, bool, error) {
+	var st igAttemptState
+	if at.Number < 2 || len(at.State) == 0 || json.Unmarshal(at.State, &st) != nil || !idRe.MatchString(st.ContainerID) {
+		return "", publish.PublishResult{}, false, nil
+	}
+	var cs struct {
+		StatusCode string `json:"status_code"`
+	}
+	if _, err := c.do(ctx, s.call(http.MethodGet, "/"+st.ContainerID, url.Values{"fields": {"status_code,status"}}), &cs); err != nil {
+		if publish.ErrorCode(err) == publish.CodeNotFound {
+			return "", publish.PublishResult{}, false, nil
+		}
+		return "", publish.PublishResult{}, false, err
+	}
+	switch cs.StatusCode {
+	case "PUBLISHED":
+		id, err := c.findInstagramMedia(ctx, s, caption, at.FirstAttemptAt)
+		if err != nil {
+			return "", publish.PublishResult{}, false, err
+		}
+		return "", c.instagramResult(ctx, s, id), true, nil
+	case "FINISHED", "IN_PROGRESS":
+		return st.ContainerID, publish.PublishResult{}, false, nil
+	}
+	return "", publish.PublishResult{}, false, nil
+}
+
+// findInstagramMedia looks for the account's media with the given caption
+// published since firstAttempt (minus igFirstAttemptSkew). It is used for a
+// container that is PUBLISHED, so a miss is a permanent error rather than a
+// reason to post again.
+func (c *Connector) findInstagramMedia(ctx context.Context, s session, caption string, firstAttempt time.Time) (string, error) {
+	var resp struct {
+		Data []struct {
+			ID        string `json:"id"`
+			Caption   string `json:"caption"`
+			Timestamp string `json:"timestamp"`
+		} `json:"data"`
+	}
+	params := url.Values{"fields": {"id,caption,timestamp"}, "limit": {"25"}}
+	if _, err := c.do(ctx, s.call(http.MethodGet, "/"+s.settings.InstagramUserID+"/media", params), &resp); err != nil {
+		return "", err
+	}
+	for _, m := range resp.Data {
+		if !idRe.MatchString(m.ID) || strings.TrimSpace(m.Caption) != strings.TrimSpace(caption) {
+			continue
+		}
+		if !firstAttempt.IsZero() {
+			ts, err := time.Parse("2006-01-02T15:04:05-0700", m.Timestamp)
+			if err != nil || ts.Before(firstAttempt.Add(-igFirstAttemptSkew)) {
+				continue
+			}
+		}
+		return m.ID, nil
+	}
+	return "", publish.Permanent(publish.CodeInvalidResponse,
+		"Instagram hat den Beitrag bereits veröffentlicht, er wurde aber nicht gefunden", nil)
 }
 
 // waitForContainer polls status_code until FINISHED. ERROR and EXPIRED are

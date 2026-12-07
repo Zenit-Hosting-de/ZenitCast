@@ -350,6 +350,82 @@ func TestPublishInstagramSuccess(t *testing.T) {
 	}
 }
 
+// TestPublishInstagramRetryAfterTransientPublishError covers a media_publish
+// that fails transiently although Instagram published the container: the
+// retry must not create a second container (and post).
+func TestPublishInstagramRetryAfterTransientPublishError(t *testing.T) {
+	f, srv := newFake(t)
+	first := time.Now().Add(-time.Minute)
+	var containers, publishes int
+	published := false
+	f.on("POST /"+igID+"/media", func(w http.ResponseWriter, r *http.Request) {
+		containers++
+		jsonReply(`{"id":"900"}`)(w, r)
+	})
+	f.on("GET /900", func(w http.ResponseWriter, r *http.Request) {
+		if published {
+			jsonReply(`{"status_code":"PUBLISHED"}`)(w, r)
+			return
+		}
+		jsonReply(`{"status_code":"FINISHED"}`)(w, r)
+	})
+	f.on("POST /"+igID+"/media_publish", func(w http.ResponseWriter, r *http.Request) {
+		publishes++
+		published = true
+		graphErr(500, `{"error":{"message":"An unexpected error has occurred. Please retry your request later.","code":2,"is_transient":true}}`, nil)(w, r)
+	})
+	f.on("GET /"+igID+"/media", jsonReply(`{"data":[
+		{"id":"905","caption":"x","timestamp":"`+first.Add(-48*time.Hour).UTC().Format("2006-01-02T15:04:05-0700")+`"},
+		{"id":"901","caption":"x","timestamp":"`+first.Add(10*time.Second).UTC().Format("2006-01-02T15:04:05-0700")+`"}]}`))
+	f.on("GET /901", jsonReply(`{"permalink":"https://www.instagram.com/p/abc/","id":"901"}`))
+
+	var state json.RawMessage
+	at := publish.Attempt{Number: 1, FirstAttemptAt: first, SaveState: func(_ context.Context, s json.RawMessage) error {
+		state = s
+		return nil
+	}}
+	c := newConn(srv)
+	acc := igAccount("https://img.example/a.jpg")
+	_, err := c.Publish(publish.WithAttempt(context.Background(), at), acc, publish.PostContent{Text: "x"}, "k")
+	if !publish.IsTransient(err) {
+		t.Fatalf("first attempt: %v", err)
+	}
+	at.Number, at.State = 2, state
+	res, err := c.Publish(publish.WithAttempt(context.Background(), at), acc, publish.PostContent{Text: "x"}, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExternalID != "901" || res.URL != "https://www.instagram.com/p/abc/" {
+		t.Fatalf("res %+v", res)
+	}
+	if containers != 1 || publishes != 1 {
+		t.Fatalf("containers=%d publishes=%d", containers, publishes)
+	}
+}
+
+// TestPublishInstagramRetryReusesFinishedContainer covers a retry whose
+// earlier media_publish did not publish: the stored container is published.
+func TestPublishInstagramRetryReusesFinishedContainer(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("POST /"+igID+"/media", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("no new container expected")
+	})
+	f.on("GET /900", jsonReply(`{"status_code":"FINISHED"}`))
+	f.on("POST /"+igID+"/media_publish", func(w http.ResponseWriter, r *http.Request) {
+		if r.PostForm.Get("creation_id") != "900" {
+			t.Errorf("creation_id %q", r.PostForm.Get("creation_id"))
+		}
+		jsonReply(`{"id":"901"}`)(w, r)
+	})
+	f.on("GET /901", jsonReply(`{"id":"901"}`))
+	at := publish.Attempt{Number: 2, FirstAttemptAt: time.Now(), State: json.RawMessage(`{"containerId":"900"}`)}
+	res, err := newConn(srv).Publish(publish.WithAttempt(context.Background(), at), igAccount("https://img.example/a.jpg"),
+		publish.PostContent{Text: "x"}, "k")
+	if err != nil || res.ExternalID != "901" {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
 func TestPublishInstagramPermalinkFailureIgnored(t *testing.T) {
 	f, srv := newFake(t)
 	f.on("POST /"+igID+"/media", jsonReply(`{"id":"900"}`))
