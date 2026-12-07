@@ -467,6 +467,17 @@ func (s *Service) AcceptIdea(ctx context.Context, ideaID uuid.UUID, platforms []
 		post.TargetURL = item.URL
 	}
 	err = s.st.WithTx(ctx, func(q *store.Store) error {
+		// Lock the campaign before the idea: deleting a campaign locks it
+		// and then (ON DELETE SET NULL) the idea, so the other order could
+		// deadlock with the post's foreign key check.
+		if post.CampaignID != nil {
+			err := q.LockCampaignKey(ctx, *post.CampaignID)
+			if errors.Is(err, store.ErrNotFound) {
+				post.CampaignID, campaign = nil, nil
+			} else if err != nil {
+				return err
+			}
+		}
 		upd, err := q.UpdateIdeaStatus(ctx, idea.ID, domain.IdeaNew, domain.IdeaAccepted)
 		if errors.Is(err, store.ErrConflict) {
 			return ErrIdeaState

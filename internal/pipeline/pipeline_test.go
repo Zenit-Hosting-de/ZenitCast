@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
@@ -623,5 +625,93 @@ func TestManualIdeaWithoutJobsIsNotKept(t *testing.T) {
 	ideas, err := f.st.ListIdeas(f.ctx, store.IdeaFilter{})
 	if err != nil || len(ideas) != 0 {
 		t.Fatalf("ideas = %+v, %v", ideas, err)
+	}
+}
+
+// pauseInsertPost holds INSERT INTO post until release is closed.
+type pauseInsertPost struct {
+	reached chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (p *pauseInsertPost) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(strings.TrimSpace(data.SQL), "INSERT INTO post") {
+		p.once.Do(func() { close(p.reached) })
+		<-p.release
+	}
+	return ctx
+}
+
+func (p *pauseInsertPost) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Accepting an idea while its campaign is deleted must not deadlock: the
+// delete locks the campaign and then (ON DELETE SET NULL) the idea, so the
+// accept must not lock the idea before the campaign.
+func TestAcceptIdeaConcurrentCampaignDeleteNoDeadlock(t *testing.T) {
+	ctx := context.Background()
+	plain, url := storetest.NewUnmigrated(t)
+	if err := plain.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pause := &pauseInsertPost{reached: make(chan struct{}), release: make(chan struct{})}
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Tracer = pause
+	traced, err := store.OpenConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(traced.Close)
+	svc, err := New(Options{Store: traced, Jobs: &fakeJobs{st: traced}, Config: testConfig(), Registry: testRegistry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{ctx: ctx, st: plain}
+	_, item, camp := f.source(t, false)
+	idea := f.idea(t, item, camp)
+
+	acceptErr := make(chan error, 1)
+	go func() {
+		_, err := svc.AcceptIdea(ctx, idea.ID, []string{"mastodon"}, false, "alice")
+		acceptErr <- err
+	}()
+	// Let the delete start once the accept is about to insert the post (or
+	// right away if the accept does not get there first) and wait until it
+	// blocks on a lock held by the accept transaction.
+	select {
+	case <-pause.reached:
+	case err := <-acceptErr:
+		t.Fatalf("accept finished early: %v", err)
+	}
+	deleteErr := make(chan error, 1)
+	go func() { deleteErr <- plain.DeleteCampaign(ctx, camp.ID) }()
+	mon, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mon.Close(ctx)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var n int
+		if err := mon.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND query LIKE 'DELETE FROM campaign%'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("campaign delete did not block")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(pause.release)
+	for _, err := range []error{<-acceptErr, <-deleteErr} {
+		if err != nil {
+			t.Fatalf("concurrent accept/delete: %v", err)
+		}
 	}
 }

@@ -206,6 +206,14 @@ func (s *Store) GetCampaign(ctx context.Context, id uuid.UUID) (*domain.Campaign
 	return scanCampaign(s.db.QueryRow(ctx, `SELECT `+campaignCols+` FROM campaign WHERE id = $1`, id))
 }
 
+// LockCampaignKey takes a FOR KEY SHARE lock on a campaign until the
+// surrounding transaction ends, so it cannot be deleted meanwhile. Only
+// useful inside WithTx; returns ErrNotFound when the campaign is gone.
+func (s *Store) LockCampaignKey(ctx context.Context, id uuid.UUID) error {
+	var got uuid.UUID
+	return mapErr(s.db.QueryRow(ctx, `SELECT id FROM campaign WHERE id = $1 FOR KEY SHARE`, id).Scan(&got))
+}
+
 // GetCampaignBySlug loads a campaign by slug.
 func (s *Store) GetCampaignBySlug(ctx context.Context, slug string) (*domain.Campaign, error) {
 	return scanCampaign(s.db.QueryRow(ctx, `SELECT `+campaignCols+` FROM campaign WHERE slug = $1`, slug))
