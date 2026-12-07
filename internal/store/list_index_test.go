@@ -2,11 +2,13 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
-	"time"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -173,5 +175,24 @@ func TestLLMStatsUseIndexOnlyScan(t *testing.T) {
 	})
 	if !strings.Contains(plan, "using llm_call_created_idx on llm_call") || strings.Contains(plan, "Sort") {
 		t.Errorf("calls not read in list order:\n%s", plan)
+	}
+}
+
+// The latest snapshot of a publication must come straight from the index,
+// without a sort per lookup (the campaign report does one lookup per
+// publication).
+func TestLatestMetricSnapshotReadsIndexInOrder(t *testing.T) {
+	t.Parallel()
+	s, tr := tracedStore(t)
+	c := ctx(t)
+	plan := planOf(t, s, tr, "FROM metric_snapshot", func() error {
+		_, err := s.LatestMetricSnapshot(c, uuid.New())
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return err
+	})
+	if !strings.Contains(plan, "using metric_snapshot_pub_idx on metric_snapshot") || strings.Contains(plan, "Sort") {
+		t.Errorf("latest snapshot not read in order:\n%s", plan)
 	}
 }
