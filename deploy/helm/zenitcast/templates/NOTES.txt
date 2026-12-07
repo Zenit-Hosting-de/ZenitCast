@@ -1,11 +1,54 @@
-ZenitCast {{ .Chart.AppVersion }} installed as {{ include "zenitcast.fullname" . }} in namespace {{ .Release.Namespace }}.
-{{- if not .Values.secrets.create }}
+{{- $ns := .Release.Namespace }}
+{{- $full := include "zenitcast.fullname" . }}
+{{- $secret := include "zenitcast.secretName" . }}
+{{- $mode := include "zenitcast.secretMode" . }}
+ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }}.
 
-The pods read their configuration from the Secret
-"{{ default (include "zenitcast.fullname" .) .Values.secrets.existingSecret }}" (keys {{ .Values.secrets.databaseUrl.key }}, {{ .Values.secrets.redisUrl.key }},
-{{ .Values.secrets.encryptionKey.key }}; optional {{ .Values.secrets.setupKey.key }}, {{ .Values.secrets.githubToken.key }}, {{ .Values.secrets.encryptionKeyOld.key }}).
-Create it before the pods can start.
+1. Open the web UI
+{{- if .Values.ingress.enabled }}
+   {{ include "zenitcast.publicUrl" . }} (Ingress, class {{ default "cluster default" .Values.ingress.className }})
+{{- else }}
+   kubectl -n {{ $ns }} port-forward svc/{{ $full }}-app 8080:{{ .Values.service.port }}
+   then open http://localhost:8080
+{{- end }}
+   Public URL configured in the app: {{ include "zenitcast.publicUrl" . }}
+
+2. First login: the setup key
+{{- if $s := .Values.secrets.setupKey.secretName }}
+   kubectl -n {{ $ns }} get secret {{ $s }} -o jsonpath='{.data.{{ .Values.secrets.setupKey.key }}}' | base64 -d; echo
+{{- else }}
+   kubectl -n {{ $ns }} get secret {{ $secret }} -o jsonpath='{.data.{{ .Values.secrets.setupKey.key }}}' | base64 -d; echo
+{{- end }}
+   Without a setup key in the Secret the app generates one and logs it once:
+   kubectl -n {{ $ns }} logs deploy/{{ $full }}-app | grep -i "setup key"
+
+3. Back up the encryption key NOW
+   Stored credentials cannot be decrypted without it. Keep a copy outside the cluster:
+   kubectl -n {{ $ns }} get secret {{ default $secret .Values.secrets.encryptionKey.secretName }} -o yaml > zenitcast-secret-backup.yaml
+{{- if eq $mode "generate" }}
+   The chart generated the Secret {{ $secret }}; it is kept on helm upgrade and helm uninstall.
+{{- else if not $mode }}
+
+   The pods read their configuration from the Secret "{{ $secret }}" (keys {{ .Values.secrets.databaseUrl.key }}, {{ .Values.secrets.redisUrl.key }},
+   {{ .Values.secrets.encryptionKey.key }}; optional {{ .Values.secrets.setupKey.key }}, {{ .Values.secrets.githubToken.key }}, {{ .Values.secrets.encryptionKeyOld.key }}
+   {{- if .Values.postgresql.enabled }}; postgres-password for the bundled PostgreSQL{{ end }}
+   {{- if .Values.redis.enabled }}; redis-password for the bundled Valkey{{ end }}).
+   Create it before the pods can start.
+{{- end }}
+{{- if or .Values.postgresql.enabled .Values.redis.enabled }}
+
+4. Bundled services
+{{- if .Values.postgresql.enabled }}
+   PostgreSQL: {{ include "zenitcast.postgresql.fullname" . }}:5432 (StatefulSet, PVC {{ .Values.postgresql.persistence.size }})
+   Backup: kubectl -n {{ $ns }} exec {{ include "zenitcast.postgresql.fullname" . }}-0 -- sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > zenitcast.dump
+{{- end }}
+{{- if .Values.redis.enabled }}
+   Valkey (Redis-compatible): {{ include "zenitcast.redis.fullname" . }}:6379 (StatefulSet, PVC {{ .Values.redis.persistence.size }})
+{{- end }}
+   They suit small installations. For production use a managed PostgreSQL/Redis
+   (postgresql.enabled=false, redis.enabled=false and the URLs in the Secret).
+   helm uninstall keeps the Secret and the data PVCs on purpose; see the chart README.
 {{- end }}
 
-Public URL: {{ .Values.publicUrl }}
+Check the installation: helm test {{ .Release.Name }} -n {{ $ns }} --logs
 Do not scale the worker. The app can be scaled with app.replicaCount.

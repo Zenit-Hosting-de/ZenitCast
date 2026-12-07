@@ -22,7 +22,7 @@ metadata:
     {{- include "zenitcast.labels" . | nindent 4 }}
     app.kubernetes.io/component: app
   annotations:
-    zenitcast.io/note: "Ingress: HTTP (8080) from anywhere, metrics (9090) only from networkPolicy.metricsFrom. Egress: DNS, PostgreSQL, Redis, HTTPS."
+    zenitcast.io/note: "Ingress: HTTP (8080) from anywhere, metrics (9090) only from networkPolicy.metricsFrom. Egress: DNS, PostgreSQL, Redis (bundled: only their pods), HTTPS."
 spec:
   podSelector:
     matchLabels:
@@ -42,16 +42,22 @@ spec:
           port: 9090
   egress:
     {{- include "zenitcast.dnsEgress" . | nindent 4 }}
+    {{- if .Values.postgresql.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "postgresql") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 5432
+    {{- else }}
     - to:
         {{- toYaml $np.postgresTo | nindent 8 }}
       ports:
         - protocol: TCP
           port: {{ $np.postgresPort }}
-    - to:
-        {{- toYaml $np.redisTo | nindent 8 }}
-      ports:
-        - protocol: TCP
-          port: {{ $np.redisPort }}
+    {{- end }}
+    {{- include "zenitcast.redisEgress" . | nindent 4 }}
     - to:
         {{- toYaml $np.httpsTo | nindent 8 }}
       ports:
@@ -69,7 +75,7 @@ metadata:
     {{- include "zenitcast.labels" . | nindent 4 }}
     app.kubernetes.io/component: worker
   annotations:
-    zenitcast.io/note: "Egress: DNS, Redis, HTTPS only. No database access. Ingress only for health (8080) from the cluster and metrics (9090) from networkPolicy.metricsFrom."
+    zenitcast.io/note: "Egress: DNS, Redis (bundled: only its pods), HTTPS only. No database access. Ingress only for health (8080) from the cluster and metrics (9090) from networkPolicy.metricsFrom."
 spec:
   podSelector:
     matchLabels:
@@ -91,11 +97,7 @@ spec:
           port: 9090
   egress:
     {{- include "zenitcast.dnsEgress" . | nindent 4 }}
-    - to:
-        {{- toYaml $np.redisTo | nindent 8 }}
-      ports:
-        - protocol: TCP
-          port: {{ $np.redisPort }}
+    {{- include "zenitcast.redisEgress" . | nindent 4 }}
     - to:
         {{- toYaml $np.httpsTo | nindent 8 }}
       ports:
@@ -104,4 +106,89 @@ spec:
     {{- with $np.workerExtraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+{{- if .Values.postgresql.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "zenitcast.postgresql.fullname" . }}
+  labels:
+    {{- include "zenitcast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql
+  annotations:
+    zenitcast.io/note: "Ingress: PostgreSQL (5432) only from the app pods. No egress."
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "postgresql") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "app") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 5432
+  egress: []
+{{- end }}
+{{- if .Values.redis.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "zenitcast.redis.fullname" . }}
+  labels:
+    {{- include "zenitcast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+  annotations:
+    zenitcast.io/note: "Ingress: Redis (6379) only from the app and worker pods. No egress."
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "redis") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "app") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 6379
+  egress: []
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "zenitcast.fullname" . }}-test
+  labels:
+    {{- include "zenitcast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    zenitcast.io/note: "helm test pod: egress only to DNS and the app (8080). No ingress."
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "test") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    {{- include "zenitcast.dnsEgress" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "app") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8080
 {{- end }}

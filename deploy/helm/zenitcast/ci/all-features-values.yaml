@@ -4,19 +4,15 @@ image:
   tag: v1.2.3
 imagePullSecrets:
   - name: ghcr
-publicUrl: https://cast.example.org
 trustedProxies: 10.244.0.0/16
 sourcesBlockPrivate: true
 presets:
   files:
     example-cli.json: |
       {"id": "example-cli", "displayName": "Example CLI", "invoke": {"command": "example-cli", "args": ["--print"], "promptVia": "stdin", "parser": "plain-text"}}
+# Bundled PostgreSQL and Valkey; database and Redis URLs and passwords are generated.
 secrets:
   create: true
-  databaseUrl:
-    value: postgres://zenitcast:dummy@postgres.db.svc:5432/zenitcast?sslmode=require
-  redisUrl:
-    value: redis://:dummy@redis.cache.svc:6379/0
   encryptionKey:
     value: ZHVtbXlkdW1teWR1bW15ZHVtbXlkdW1teWR1bW15MDA=
   setupKey:
@@ -58,6 +54,25 @@ persistence:
   size: 10Gi
   annotations:
     helm.sh/resource-policy: keep
+postgresql:
+  auth:
+    database: cast
+    username: cast
+  persistence:
+    size: 20Gi
+    storageClass: fast
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      memory: 2Gi
+  nodeSelector:
+    kubernetes.io/os: linux
+redis:
+  persistence:
+    size: 2Gi
+    storageClass: fast
 ingress:
   enabled: true
   className: nginx

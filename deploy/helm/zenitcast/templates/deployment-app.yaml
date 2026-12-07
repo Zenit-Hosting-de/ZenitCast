@@ -65,7 +65,7 @@ spec:
             {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_SETUP_KEY" "ref" $s.setupKey "optional" true) | nindent 12 }}
             {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_GITHUB_TOKEN" "ref" $s.githubToken "optional" true) | nindent 12 }}
             - name: ZENITCAST_PUBLIC_URL
-              value: {{ required "publicUrl is required" .Values.publicUrl | quote }}
+              value: {{ include "zenitcast.publicUrl" . | quote }}
             - name: ZENITCAST_TRUSTED_PROXIES
               value: {{ .Values.trustedProxies | quote }}
             # The app validates adapter configurations with the same flag.

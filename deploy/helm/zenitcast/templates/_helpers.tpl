@@ -156,3 +156,88 @@ affinity:
     - protocol: TCP
       port: 53
 {{- end }}
+
+{{/* Name of the Secret that holds all keys without their own secretName. */}}
+{{- define "zenitcast.secretName" -}}
+{{- default (include "zenitcast.fullname" .) .Values.secrets.existingSecret }}
+{{- end }}
+
+{{/*
+How the chart handles the Secret: "create" (secrets.create, values from
+values.yaml, empty ones generated), "generate" (secrets.autoGenerate without
+existingSecret) or "" (the Secret is managed outside of the chart). A Secret
+<fullname> that already exists and was not created by this release (e.g. made
+with kubectl for chart 0.1) is never taken over.
+*/}}
+{{- define "zenitcast.secretMode" -}}
+{{- if .Values.secrets.create -}}
+create
+{{- else if and .Values.secrets.autoGenerate (not .Values.secrets.existingSecret) -}}
+{{- $cur := lookup "v1" "Secret" .Release.Namespace (include "zenitcast.fullname" .) -}}
+{{- $ann := dig "metadata" "annotations" (dict) $cur -}}
+{{- if or (not $cur) (eq (get $ann "meta.helm.sh/release-name") .Release.Name) -}}
+generate
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- define "zenitcast.postgresql.fullname" -}}
+{{- printf "%s-postgresql" (include "zenitcast.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "zenitcast.redis.fullname" -}}
+{{- printf "%s-redis" (include "zenitcast.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/* Selector labels of a component. Args: dict "root" $ "component" NAME */}}
+{{- define "zenitcast.componentSelectorLabels" -}}
+{{ include "zenitcast.selectorLabels" .root }}
+app.kubernetes.io/component: {{ .component }}
+{{- end }}
+
+{{/* Restricted container security context for the bundled services. Args: uid gid */}}
+{{- define "zenitcast.restrictedContainer" -}}
+runAsNonRoot: true
+runAsUser: {{ .uid }}
+runAsGroup: {{ .gid }}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop:
+    - ALL
+seccompProfile:
+  type: RuntimeDefault
+{{- end }}
+
+{{/* Redis egress rule of app and worker: the bundled Valkey pods or networkPolicy.redisTo. */}}
+{{- define "zenitcast.redisEgress" -}}
+{{- if .Values.redis.enabled }}
+- to:
+    - podSelector:
+        matchLabels:
+          {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "redis") | nindent 10 }}
+  ports:
+    - protocol: TCP
+      port: 6379
+{{- else }}
+- to:
+    {{- toYaml .Values.networkPolicy.redisTo | nindent 4 }}
+  ports:
+    - protocol: TCP
+      port: {{ .Values.networkPolicy.redisPort }}
+{{- end }}
+{{- end }}
+
+{{/* Public URL: publicUrl, else derived from the first ingress host, else the port-forward URL. */}}
+{{- define "zenitcast.publicUrl" -}}
+{{- if .Values.publicUrl -}}
+{{- .Values.publicUrl -}}
+{{- else if and .Values.ingress.enabled .Values.ingress.hosts -}}
+{{- $host := (first .Values.ingress.hosts).host -}}
+{{- $tls := false -}}
+{{- range .Values.ingress.tls }}{{ if has $host (default list .hosts) }}{{ $tls = true }}{{ end }}{{ end -}}
+{{- printf "%s://%s" (ternary "https" "http" $tls) (required "ingress.hosts[0].host is required" $host) -}}
+{{- else -}}
+http://localhost:8080
+{{- end -}}
+{{- end }}
