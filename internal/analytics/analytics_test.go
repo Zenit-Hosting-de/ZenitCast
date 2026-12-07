@@ -2,6 +2,7 @@ package analytics_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -420,5 +421,58 @@ func TestCollectAnalyticsPartialInsertFailureIsRetried(t *testing.T) {
 	rows, _ := st.ListAnalyticsSnapshots(ctx, *post.CampaignID)
 	if len(rows) != 2 {
 		t.Fatalf("rows after retry: %+v", rows)
+	}
+}
+
+func TestRunAnalyticsBackfillsMissedPeriods(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	day := func(d int, h int) time.Time { return time.Date(2026, 12, d, h, 0, 0, 0, time.UTC) }
+	p := newPublication(t, st, "m", day(1, 0))
+	var mu sync.Mutex
+	failing := false
+	prov := funcProvider(func(time.Time) ([]store.AnalyticsSnapshot, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failing {
+			return nil, errors.New("provider down")
+		}
+		n := int64(1)
+		return []store.AnalyticsSnapshot{{UTMSource: "mastodon", Clicks: &n}}, nil
+	})
+	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(publishtest.New("m")),
+		Accounts: resolver{}, Provider: prov})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Late run on the 3rd fetches the 2nd; the next run happens only on the
+	// 5th (drift or downtime of the provider across midnight).
+	if err := c.RunAnalytics(ctx, day(3, 23)); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	failing = true
+	mu.Unlock()
+	for _, at := range []time.Time{day(4, 22), day(4, 23), day(5, 0)} {
+		if err := c.RunAnalytics(ctx, at); err == nil {
+			t.Fatalf("at %s: want provider error", at)
+		}
+	}
+	mu.Lock()
+	failing = false
+	mu.Unlock()
+	if err := c.RunAnalytics(ctx, day(5, 1)); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := st.GetDraft(ctx, p.DraftID)
+	post, _ := st.GetPost(ctx, d.PostID)
+	rows, _ := st.ListAnalyticsSnapshots(ctx, *post.CampaignID)
+	var got []int
+	for _, r := range rows {
+		got = append(got, r.PeriodStart.Day())
+	}
+	if len(got) != 3 || got[0] != 2 || got[1] != 3 || got[2] != 4 {
+		t.Fatalf("stored periods: %v, want [2 3 4]", got)
 	}
 }

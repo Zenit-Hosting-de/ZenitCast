@@ -115,6 +115,9 @@ type Collector struct {
 	accounts map[accountKey]time.Time
 
 	nextAnalytics time.Time
+	// analyticsFrom is the start of the oldest period Run has not collected
+	// yet; zero before the first analytics step.
+	analyticsFrom time.Time
 }
 
 type backoff struct {
@@ -176,7 +179,7 @@ func (c *Collector) Run(ctx context.Context) error {
 			c.log.Warn("metric collection failed", "err", err)
 		}
 		if now := c.cfg.Clock.Now(); !now.Before(c.nextAnalytics) {
-			_, err := c.CollectAnalytics(ctx, now)
+			err := c.runAnalytics(ctx, now)
 			switch {
 			case ctx.Err() != nil:
 			case err != nil:
@@ -193,6 +196,47 @@ func (c *Collector) Run(ctx context.Context) error {
 		case <-t.C:
 		}
 	}
+}
+
+// maxAnalyticsBackfill caps how many missed periods one Run step asks the
+// provider for, so a period that keeps failing does not grow the work
+// without bound.
+const maxAnalyticsBackfill = 31
+
+// runAnalytics is the analytics step of Run. It collects the last full
+// period and every earlier period that Run missed since its last
+// successful step (late runs, provider outages across a period boundary).
+func (c *Collector) runAnalytics(ctx context.Context, now time.Time) error {
+	iv := c.cfg.AnalyticsInterval
+	last, to := AnalyticsPeriod(now, iv)
+	start := last
+	if !c.analyticsFrom.IsZero() && c.analyticsFrom.Before(last) {
+		start = c.analyticsFrom
+		if oldest := last.Add(-(maxAnalyticsBackfill - 1) * iv); start.Before(oldest) {
+			start = oldest
+		}
+	}
+	var failed time.Time
+	var errs []error
+	for from := start; !from.After(last); from = from.Add(iv) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, err := c.collectPeriod(ctx, from, from.Add(iv)); err != nil {
+			errs = append(errs, err)
+			if failed.IsZero() {
+				failed = from
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	c.analyticsFrom = to
+	if !failed.IsZero() {
+		c.analyticsFrom = failed
+	}
+	return errors.Join(errs...)
 }
 
 // CollectMetrics fetches one snapshot for every PUBLISHED publication that
@@ -412,6 +456,12 @@ func AnalyticsPeriod(now time.Time, interval time.Duration) (from, to time.Time)
 // twice by concurrent collectors, so clicks are never counted twice. It
 // returns the number of stored rows.
 func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, error) {
+	from, to := AnalyticsPeriod(now, c.cfg.AnalyticsInterval)
+	return c.collectPeriod(ctx, from, to)
+}
+
+// collectPeriod is CollectAnalytics for the period [from, to).
+func (c *Collector) collectPeriod(ctx context.Context, from, to time.Time) (int, error) {
 	if _, ok := c.cfg.Provider.(NoopProvider); ok {
 		return 0, nil
 	}
@@ -419,7 +469,6 @@ func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, e
 	if err != nil {
 		return 0, err
 	}
-	from, to := AnalyticsPeriod(now, c.cfg.AnalyticsInterval)
 	stored := 0
 	var errs []error
 	for _, camp := range campaigns {
