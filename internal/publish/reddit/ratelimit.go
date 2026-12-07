@@ -142,8 +142,10 @@ func parseRateHeaders(h http.Header) (remaining float64, reset time.Duration, ok
 //     until it resets;
 //   - an HTTP 429 without Retry-After gets RetryAfter from
 //     X-Ratelimit-Reset (or defaultRateLimitWait);
-//   - any other error while the window is exhausted becomes a transient
-//     rate-limit error.
+//   - any other 4xx error while the window is exhausted becomes a transient
+//     rate-limit error, except 401, 403 and 404: they keep their meaning
+//     (expired token, banned or forbidden, deleted post) so that permanent
+//     rejections are not retried.
 func (r *rateLimits) observe(key string, h http.Header, now time.Time, err error) error {
 	remaining, reset, ok := parseRateHeaders(h)
 	exhausted := ok && remaining < 1
@@ -170,7 +172,8 @@ func (r *rateLimits) observe(key string, h http.Header, now time.Time, err error
 			}
 		}
 		r.block(key, now.Add(pe.RetryAfter))
-	case exhausted && pe.Status >= 400 && pe.Status < 500:
+	case exhausted && pe.Status >= 400 && pe.Status < 500 && pe.Status != http.StatusUnauthorized &&
+		pe.Status != http.StatusForbidden && pe.Status != http.StatusNotFound:
 		wait := reset
 		if wait <= 0 {
 			wait = defaultRateLimitWait

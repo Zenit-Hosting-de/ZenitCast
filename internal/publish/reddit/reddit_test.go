@@ -465,6 +465,8 @@ func TestHTTPErrors(t *testing.T) {
 		{"500", 500, nil, publish.CodeServer, true, 0},
 		{"503", 503, map[string]string{"Retry-After": "5"}, publish.CodeServer, true, 5 * time.Second},
 		{"400 exhausted", 400, map[string]string{"X-Ratelimit-Remaining": "0.0", "X-Ratelimit-Reset": "30"}, publish.CodeRateLimit, true, 30 * time.Second},
+		{"403 exhausted", 403, map[string]string{"X-Ratelimit-Remaining": "0.0", "X-Ratelimit-Reset": "30"}, publish.CodeAuth, false, 0},
+		{"404 exhausted", 404, map[string]string{"X-Ratelimit-Remaining": "0", "X-Ratelimit-Reset": "30"}, publish.CodeNotFound, false, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
