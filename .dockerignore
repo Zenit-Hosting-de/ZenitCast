@@ -1,21 +1,39 @@
-# Keep the build context small and free of secrets.
+# Keep the build context small, cache-friendly and free of secrets.
+# Patterns without a slash prefix match at the context root only; "**/" matches
+# at any depth.
+
+# VCS, CI and editor/agent state
 .git
 .github
 .gitignore
+.gitleaks.toml
 .dockerignore
+.claude
+.idea
+.vscode
 Dockerfile
-**/*.test
-**/*.out
-coverage.*
+
+# Root-level documentation and tooling; docs/ is not embedded into the binary
+*.md
+LICENSE
+Makefile
+docs/
+deploy/
+
+# Build and test output
+/zenitcast
 bin/
 dist/
 tmp/
-.env
-.env.*
-*.pem
-*.key
-deploy/
-web/node_modules/
+**/*.test
+**/*.out
+coverage.*
+*.rdb
+
+# Dependencies are installed inside the image
+**/node_modules/
+
+# Frontend output and caches
 web/dist/
 web/.angular/
 web/coverage/
@@ -23,3 +41,9 @@ web/test-results/
 web/playwright-report/
 internal/web/dist/*
 !internal/web/dist/.gitkeep
+
+# Secrets
+.env
+.env.*
+**/*.pem
+**/*.key
