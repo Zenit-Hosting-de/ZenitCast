@@ -1,0 +1,10 @@
+## Aufgabe
+Lies den Quellen-Eintrag unter „Eingabedaten“ und schlage {{count}} unterschiedliche Ideen für Social-Media-Beiträge vor.
+
+- Jede Idee hat eine einzige, klare Kernaussage, die direkt aus der Quelle belegt ist.
+- Der Blickwinkel („angle“) erklärt in ein bis drei Sätzen, worüber der Beitrag spricht und warum das für die Zielgruppe nützlich ist.
+- Die Ideen unterscheiden sich spürbar, zum Beispiel Nutzen, Hintergrund, praktischer Tipp oder Frage an die Community.
+- Erfinde keine Fakten, Zahlen, Termine oder Versprechen, die nicht in der Quelle stehen.
+- Keine Übertreibungen, keine Superlative ohne Beleg, keine Clickbait-Titel.
+- Zielplattformen: {{platforms}}. Kampagne: {{campaign}}.
+- Schreibe auf Deutsch.
