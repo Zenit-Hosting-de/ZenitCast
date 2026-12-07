@@ -94,6 +94,11 @@ func TestCheckCommand(t *testing.T) {
 		{"bypass as two args", []string{"claude", "--permission-mode", "bypassPermissions"}, true},
 		{"bypass with = in shell string", []string{"sh", "-c", "claude --permission-mode=bypassPermissions"}, true},
 		{"trailing mode flag", []string{"claude", "--permission-mode"}, false},
+		{"bypass with space in shell string", []string{"sh", "-c", "exec claude --permission-mode bypassPermissions -p"}, true},
+		{"bypass with tab in shell string", []string{"sh", "-c", "claude --permission-mode\tbypassPermissions"}, true},
+		{"quoted bypass in shell string", []string{"sh", "-c", `claude --permission-mode "bypassPermissions"`}, true},
+		{"quoted bypass with = in shell string", []string{"sh", "-c", "claude --permission-mode='bypassPermissions'"}, true},
+		{"other mode in shell string", []string{"sh", "-c", "claude --permission-mode plan; echo bypassPermissions"}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

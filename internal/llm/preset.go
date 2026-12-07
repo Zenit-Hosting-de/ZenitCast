@@ -178,16 +178,20 @@ func compilePattern(p string) (*regexp.Regexp, error) {
 // dangerousFlag must never reach a CLI, whatever its source.
 const dangerousFlag = "--dangerously-skip-permissions"
 
-// CheckCommand rejects argv that contains --dangerously-skip-permissions in
-// any element (also inside "sh -c" strings) or a bypassPermissions
-// permission mode. Use it for install, login and any other command run by
-// the worker.
+// bypassMode matches a bypassPermissions permission mode inside one
+// argument, e.g. a "sh -c" string ("=" or blanks, optionally quoted).
+var bypassMode = regexp.MustCompile(`--permission-mode(=|\s+)["']?bypassPermissions`)
+
+// CheckCommand rejects argv that contains --dangerously-skip-permissions or
+// a bypassPermissions permission mode in any element (also inside "sh -c"
+// strings). Use it for install, login and any other command run by the
+// worker.
 func CheckCommand(argv []string) error {
 	for i, a := range argv {
 		if strings.Contains(a, dangerousFlag) {
 			return ErrDangerousFlag
 		}
-		if strings.Contains(a, "--permission-mode=bypassPermissions") ||
+		if bypassMode.MatchString(a) ||
 			(a == "--permission-mode" && i+1 < len(argv) && argv[i+1] == "bypassPermissions") {
 			return ErrDangerousFlag
 		}
