@@ -125,10 +125,14 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// CountActiveAdmins returns the number of active ADMIN accounts.
+// CountActiveAdmins returns the number of active ADMIN accounts. It locks
+// those rows (FOR UPDATE) so that concurrent last-admin checks in other
+// transactions, possibly on other replicas, wait for this one and then see
+// its result instead of both passing on a stale count.
 func (s *Store) CountActiveAdmins(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRow(ctx, `SELECT count(*) FROM app_user WHERE role = 'ADMIN' AND active`).Scan(&n)
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM (
+		SELECT 1 FROM app_user WHERE role = 'ADMIN' AND active ORDER BY id FOR UPDATE) a`).Scan(&n)
 	return n, err
 }
 

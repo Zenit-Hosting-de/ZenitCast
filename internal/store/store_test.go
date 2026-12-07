@@ -684,3 +684,58 @@ func TestMigrationDedupesAnalyticsSnapshots(t *testing.T) {
 		t.Fatalf("rows after migration: %+v", rows)
 	}
 }
+
+// TestCountActiveAdminsSerialisesLastAdminGuard simulates two replicas that
+// each demote a different one of the last two admins at the same time: the
+// second transaction must wait for the first and then count one admin.
+func TestCountActiveAdminsSerialisesLastAdminGuard(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	a := &domain.User{Username: "admina", PasswordHash: "h", Role: domain.RoleAdmin, Active: true}
+	b := &domain.User{Username: "adminb", PasswordHash: "h", Role: domain.RoleAdmin, Active: true}
+	must(t, s.CreateUser(c, a))
+	must(t, s.CreateUser(c, b))
+
+	ready, release := make(chan struct{}), make(chan struct{})
+	tx1 := make(chan error, 1)
+	go func() {
+		tx1 <- s.WithTx(c, func(q *store.Store) error {
+			if n, err := q.CountActiveAdmins(c); err != nil || n != 2 {
+				return errors.Join(err, errors.New("tx1: unexpected count"))
+			}
+			u, err := q.GetUser(c, b.ID)
+			if err != nil {
+				return err
+			}
+			u.Active = false
+			if err := q.UpdateUser(c, u); err != nil {
+				return err
+			}
+			close(ready)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-ready:
+	case err := <-tx1:
+		t.Fatalf("tx1: %v", err)
+	}
+	counted := make(chan int, 1)
+	tx2 := make(chan error, 1)
+	go func() {
+		tx2 <- s.WithTx(c, func(q *store.Store) error {
+			n, err := q.CountActiveAdmins(c)
+			counted <- n
+			return err
+		})
+	}()
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	must(t, <-tx1)
+	must(t, <-tx2)
+	if n := <-counted; n != 1 {
+		t.Fatalf("second transaction counted %d active admins, want 1", n)
+	}
+}
