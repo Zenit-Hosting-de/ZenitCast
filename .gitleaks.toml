@@ -1,0 +1,10 @@
+# Extends the default gitleaks rules. Test fixtures use obvious dummy
+# passwords such as "eddi-passwort-123"; they are not secrets.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Dummy passwords in tests"
+paths = ['''_test\.go$''', '''\.spec\.ts$''', '''^web/e2e/''']
+regexes = ['''^[a-z]+-passwort-[0-9]+$''']
+condition = "AND"
