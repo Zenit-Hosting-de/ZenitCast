@@ -67,7 +67,10 @@ test('Freigabe: edit a draft, approve with comment, schedule into the next slot'
   await page.getByRole('button', { name: 'Speichern' }).click();
   await expect(page.getByText('Entwurf gespeichert')).toBeVisible();
   await expect(page.getByText('Version 2', { exact: false })).toBeVisible();
-  expect(state.requests.find((r) => r.method === 'PATCH')?.body).toMatchObject({ text: edited });
+  expect(state.requests.find((r) => r.method === 'PATCH')?.body).toMatchObject({
+    text: edited,
+    version: 1,
+  });
 
   // Approve with a comment.
   await page.getByRole('button', { name: 'Freigeben' }).click();
@@ -78,8 +81,10 @@ test('Freigabe: edit a draft, approve with comment, schedule into the next slot'
   await approve.getByRole('button', { name: 'Freigeben' }).click();
   await expect(approve).toBeHidden();
   await expect(page.getByText('Entwurf freigegeben')).toBeVisible();
+  // The approval names the version the reviewer saw.
   expect(state.requests.find((r) => r.path === '/drafts/draft-1/approve')?.body).toEqual({
     comment: 'Passt so, danke!',
+    version: 2,
   });
   await expect(page.getByRole('cell', { name: 'Passt so, danke!' })).toBeVisible();
 
