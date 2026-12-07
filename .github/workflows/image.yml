@@ -8,6 +8,11 @@ name: Image
 #   main          -> edge, sha-<short>
 #   other branch  -> <branch with / replaced by ->, sha-<short>
 #
+# The Helm chart of the same commit is published next to it as
+# oci://ghcr.io/<owner>/charts/zenitcast, version
+# <chart version>-<edge or branch>.<run number> (a semver pre-release), with the
+# image pinned by digest.
+#
 # workflow_run always runs this file from the default branch, with write
 # permissions; it is therefore limited to pushes and pull requests from this
 # repository (never forks) and to the allowed branches.
@@ -27,6 +32,8 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/zenitcast
+  # Same Go toolchain as CI; used to build helm from a pinned module version.
+  GO_VERSION: "1.26.x"
 
 jobs:
   image:
@@ -42,6 +49,12 @@ jobs:
       contents: read
       packages: write
       id-token: write   # cosign keyless signing via GitHub OIDC
+    outputs:
+      sha: ${{ steps.ref.outputs.sha }}
+      short: ${{ steps.ref.outputs.short }}
+      moving: ${{ steps.ref.outputs.moving }}
+      image: ${{ steps.ref.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Commit and tags
         id: ref
@@ -129,4 +142,128 @@ jobs:
             echo "\`${IMAGE_NAME}:${MOVING}\`, \`${IMAGE_NAME}:sha-${SHORT}\`"
             echo
             echo "Digest: \`${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  chart:
+    name: Build and publish Helm chart
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write   # cosign keyless signing via GitHub OIDC
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.image.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: false
+      # helm is built from a pinned module version, as in CI and release.yml.
+      - name: Install helm
+        run: |
+          go_bin="$(mktemp -d)"
+          GOBIN="$go_bin" go install helm.sh/helm/v3/cmd/helm@v3.19.0
+          echo "$go_bin" >> "$GITHUB_PATH"
+      # Chart version: <version from Chart.yaml>-<edge or branch>.<run number>,
+      # a semver pre-release (identifiers only [0-9A-Za-z-], dot-separated), so
+      # `helm install` never picks it without --version or --devel.
+      - name: Chart version
+        id: version
+        env:
+          MOVING: ${{ needs.image.outputs.moving }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          base="$(yq -r '.version' deploy/helm/zenitcast/Chart.yaml)"
+          if ! [[ "$base" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Chart.yaml version '${base}' is not MAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          ident="$(printf '%s' "$MOVING" | tr -c 'A-Za-z0-9-' '-' | cut -c1-60)"
+          # A purely numeric identifier must not have leading zeros; prefix it.
+          if [[ "$ident" =~ ^[0-9]+$ ]]; then ident="b${ident}"; fi
+          version="${base}-${ident}.${RUN_NUMBER}"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-[0-9A-Za-z-]+\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::computed chart version '${version}' is not valid semver"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      # The packaged chart pins the signed image by digest; the tag sha-<short>
+      # (appVersion) is informational.
+      - name: Package chart
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          IMAGE_NAME: ${{ needs.image.outputs.image }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          SHORT: ${{ needs.image.outputs.short }}
+        run: |
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::unexpected image digest '${DIGEST}'"
+            exit 1
+          fi
+          work="$(mktemp -d)"
+          cp -R deploy/helm/zenitcast "$work/zenitcast"
+          IMAGE_NAME="$IMAGE_NAME" DIGEST="$DIGEST" \
+            yq -i '.image.repository = strenv(IMAGE_NAME) | .image.digest = strenv(DIGEST)' "$work/zenitcast/values.yaml"
+          helm lint --strict "$work/zenitcast"
+          mkdir -p dist
+          helm package "$work/zenitcast" --version "$VERSION" --app-version "sha-${SHORT}" --destination dist
+          helm template zc "dist/zenitcast-${VERSION}.tgz" > "$work/rendered.yaml"
+          if ! grep -qF "${IMAGE_NAME}@${DIGEST}" "$work/rendered.yaml"; then
+            echo "::error::packaged chart does not render ${IMAGE_NAME}@${DIGEST}"
+            exit 1
+          fi
+          echo "file=dist/zenitcast-${VERSION}.tgz" >> "$GITHUB_OUTPUT"
+      - name: Push chart
+        id: push
+        env:
+          FILE: ${{ steps.package.outputs.file }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN"
+          out="$(helm push "$FILE" "oci://ghcr.io/${owner}/charts" 2>&1)"
+          echo "$out"
+          digest="$(sed -n 's/^Digest: *//p' <<< "$out")"
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::no chart digest in helm push output"
+            exit 1
+          fi
+          {
+            echo "owner=${owner}"
+            echo "ref=ghcr.io/${owner}/charts/zenitcast"
+            echo "digest=${digest}"
+          } >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign and verify chart (keyless)
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "${REF}@${DIGEST}"
+          cosign verify "${REF}@${DIGEST}" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+      - name: Summary
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          OWNER: ${{ steps.push.outputs.owner }}
+          VERSION: ${{ steps.version.outputs.version }}
+          IMAGE_NAME: ${{ needs.image.outputs.image }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          {
+            echo "### Helm chart"
+            echo
+            echo "\`oci://${REF}\` version \`${VERSION}\` (digest \`${DIGEST}\`), image \`${IMAGE_NAME}@${IMAGE_DIGEST}\`"
+            echo
+            echo '```sh'
+            echo "helm install zenitcast oci://ghcr.io/${OWNER}/charts/zenitcast --version ${VERSION} -n zenitcast --create-namespace"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
