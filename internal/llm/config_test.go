@@ -161,3 +161,22 @@ func TestNewlyEnabled(t *testing.T) {
 		t.Fatalf("NewlyEnabled = %s", got)
 	}
 }
+
+// 0 in queue.retry means "not set": the defaults apply, so a retry never
+// happens without a wait, and maxAttempts 1 is the way to turn retries off.
+func TestRetryZeroMeansDefault(t *testing.T) {
+	c, err := ParseConfig([]byte(`{"queue":{"retry":{"maxAttempts":0,"initialBackoffSeconds":0,"multiplier":0,"maxBackoffSeconds":0}},"adapters":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := c.Queue.Retry, DefaultConfig().Queue.Retry; got != want {
+		t.Fatalf("retry %+v, want defaults %+v", got, want)
+	}
+	if d := c.Queue.Retry.Backoff(1); d != 10*time.Second {
+		t.Fatalf("first backoff %v", d)
+	}
+	c, err = ParseConfig([]byte(`{"queue":{"retry":{"maxAttempts":1}},"adapters":{}}`))
+	if err != nil || c.Queue.Retry.MaxAttempts != 1 {
+		t.Fatalf("maxAttempts 1: %+v %v", c.Queue.Retry, err)
+	}
+}

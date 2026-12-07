@@ -188,6 +188,12 @@ Beispiel `llm` (gekürzt):
 }
 ```
 
+`queue.retry`: `maxAttempts` zählt den ersten Versuch mit, `1` heißt also „keine Wiederholung“. Der n-te Retry wartet
+`initialBackoffSeconds × multiplier^(n-1)`, höchstens `maxBackoffSeconds`. `0` (oder ein fehlendes Feld) bedeutet bei
+allen vier Werten „Standardwert“ (3 Versuche, 10 s, Faktor 3, 300 s), nicht „sofort“ oder „aus“: Sofortige
+Wiederholungen gibt es nicht, damit ein Adapter bei einem Fehler nicht im Sekundentakt erneut aufgerufen wird. Das
+JSON-Schema beschreibt das bei den Feldern ebenso.
+
 Eine Aufgaben-Route unter `routing.tasks` braucht eine `strategy`, darf `adapters` aber weglassen; dann gilt die
 Adapterliste aus `routing.default`. Dasselbe gilt, wenn keiner der genannten Adapter konfiguriert und aktiv ist: Die Route behält ihre
 Strategie und übernimmt die Adapterliste von `routing.default`. So wird ein Adapter, der nur in `routing.default`
