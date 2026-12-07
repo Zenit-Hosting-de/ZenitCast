@@ -125,10 +125,22 @@ func (s *Store) DeleteRecurrence(ctx context.Context, id uuid.UUID) error {
 }
 
 // RecurrenceProgress reports how many entries a recurrence has produced so
-// far and the latest planned time (nil if none).
+// far and the latest occurrence materialised (nil if none). The latter is
+// the cursor stored by AdvanceRecurrence; entries moved by hand do not
+// change it. Without a cursor it falls back to the latest planned time.
 func (s *Store) RecurrenceProgress(ctx context.Context, id uuid.UUID) (count int, last *time.Time, err error) {
-	err = s.db.QueryRow(ctx, `SELECT count(*), max(planned_at) FROM schedule_entry WHERE recurrence_id = $1`, id).Scan(&count, &last)
+	err = s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM schedule_entry WHERE recurrence_id = $1),
+		COALESCE((SELECT materialized_until FROM recurrence WHERE id = $1),
+			(SELECT max(planned_at) FROM schedule_entry WHERE recurrence_id = $1))`, id).Scan(&count, &last)
 	return count, last, err
+}
+
+// AdvanceRecurrence moves the materialisation cursor of a recurrence to t
+// unless it is already later.
+func (s *Store) AdvanceRecurrence(ctx context.Context, id uuid.UUID, t time.Time) error {
+	_, err := s.db.Exec(ctx, `UPDATE recurrence SET materialized_until = GREATEST(materialized_until, $2)
+		WHERE id = $1`, id, t)
+	return mapErr(err)
 }
 
 // --- schedule entries ------------------------------------------------------

@@ -311,6 +311,9 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 			}
 			out = append(out, e)
 		}
+		if rec != nil && len(times) > 0 {
+			return q.AdvanceRecurrence(ctx, rec.ID, times[len(times)-1])
+		}
 		return nil
 	})
 	if err != nil {
@@ -451,7 +454,7 @@ func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor strin
 
 // hasFuture reports whether the draft has open (PLANNED/DUE) entries or a
 // recurrence with an occurrence after the latest of `after`, now and its
-// latest entry.
+// latest materialised occurrence.
 func (s *Service) hasFuture(ctx context.Context, q *store.Store, draftID uuid.UUID, after time.Time) (bool, error) {
 	n, err := q.CountOpenDraftEntries(ctx, draftID)
 	if err != nil || n > 0 {

@@ -58,7 +58,8 @@ func (s *Service) Maintain(ctx context.Context) error {
 
 // MaterializeRecurrences creates the entries of all recurrences of
 // SCHEDULED drafts up to now+Horizon. Occurrences before now or not after a
-// recurrence's latest entry are never created, so the call is idempotent.
+// recurrence's latest materialised occurrence are never created, so the call
+// is idempotent; moving an entry by hand does not change that cursor.
 // It returns the number of created entries.
 func (s *Service) MaterializeRecurrences(ctx context.Context) (int, error) {
 	recs, err := s.st.ListActiveRecurrences(ctx)
@@ -85,17 +86,22 @@ func (s *Service) MaterializeRecurrences(ctx context.Context) (int, error) {
 			continue
 		}
 		var added []domain.ScheduleEntry
+		var upto *time.Time
 		for _, t := range times {
 			id := r.ID
 			e := domain.ScheduleEntry{DraftID: r.DraftID, RecurrenceID: &id, PlannedAt: t}
-			if err := s.st.CreateScheduleEntry(ctx, &e); err != nil {
-				if errors.Is(err, store.ErrConflict) {
-					continue
-				}
+			if err := s.st.CreateScheduleEntry(ctx, &e); err != nil && !errors.Is(err, store.ErrConflict) {
 				errs = append(errs, err)
 				break
+			} else if err == nil {
+				added = append(added, e)
 			}
-			added = append(added, e)
+			upto = &t
+		}
+		if upto != nil {
+			if err := s.st.AdvanceRecurrence(ctx, r.ID, *upto); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		created += len(added)
 		s.indexAdd(ctx, added...)
