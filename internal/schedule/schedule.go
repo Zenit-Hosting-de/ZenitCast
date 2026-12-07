@@ -263,43 +263,48 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 		return nil, fmt.Errorf("%w (status %s)", ErrNotSchedulable, d.Status)
 	}
 	now := s.now()
+	explicit := req.PlannedAt != nil && !req.UseNextSlot
 	var start time.Time
-	loc := s.location()
-	switch {
-	case req.PlannedAt != nil && !req.UseNextSlot:
+	if explicit {
 		start = req.PlannedAt.UTC().Truncate(time.Second)
 		if start.Before(now.Add(-s.cfg.PastTolerance)) {
 			return nil, ErrPastTime
-		}
-	default:
-		start, loc, err = s.nextSlot(ctx, d.Platform, d.AccountID, now)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	var rec *domain.Recurrence
-	times := []time.Time{start}
-	if strings.TrimSpace(req.RRule) != "" {
-		r, err := BuildRecurrence(req.RRule, start, loc, req.Until, req.MaxCount)
-		if err != nil {
-			return nil, err
-		}
-		r.DraftID = d.ID
-		rec = &r
-		if _, ok, err := nextOccurrence(r, start.Add(-time.Second)); err != nil {
-			return nil, err
-		} else if !ok {
-			return nil, fmt.Errorf("%w: no occurrence", ErrInvalidRule)
-		}
-		times, err = Occurrences(r, start, now.Add(s.cfg.Horizon))
-		if err != nil {
-			return nil, err
 		}
 	}
 
 	var out []domain.ScheduleEntry
 	err = s.st.WithTx(ctx, func(q *store.Store) error {
+		loc := s.location()
+		if !explicit {
+			// Choose the slot under the platform's slot lock, which is held
+			// until the entries are committed.
+			if err := q.LockSlots(ctx, d.Platform); err != nil {
+				return err
+			}
+			var err error
+			if start, loc, err = s.nextSlot(ctx, q, d.Platform, d.AccountID, now); err != nil {
+				return err
+			}
+		}
+		var rec *domain.Recurrence
+		times := []time.Time{start}
+		if strings.TrimSpace(req.RRule) != "" {
+			r, err := BuildRecurrence(req.RRule, start, loc, req.Until, req.MaxCount)
+			if err != nil {
+				return err
+			}
+			r.DraftID = d.ID
+			rec = &r
+			if _, ok, err := nextOccurrence(r, start.Add(-time.Second)); err != nil {
+				return err
+			} else if !ok {
+				return fmt.Errorf("%w: no occurrence", ErrInvalidRule)
+			}
+			if times, err = Occurrences(r, start, now.Add(s.cfg.Horizon)); err != nil {
+				return err
+			}
+		}
+
 		details := map[string]any{"plannedAt": start}
 		if rec != nil {
 			details["rrule"] = req.RRule

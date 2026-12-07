@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,6 +13,18 @@ import (
 )
 
 // --- time slots ------------------------------------------------------------
+
+// LockSlots serialises the choice of a free time slot of the platform until
+// the transaction ends (PostgreSQL advisory lock), so that two concurrent
+// next-slot plans do not both take the same slot. It must be called inside
+// a transaction, before the slot is chosen.
+func (s *Store) LockSlots(ctx context.Context, platform string) error {
+	if !s.inTx {
+		return errors.New("store: LockSlots outside a transaction")
+	}
+	_, err := s.db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('zenitcast-slot:' || current_schema() || ':' || $1, 0))`, platform)
+	return err
+}
 
 const slotCols = `id, platform, account_id, weekday, local_time, timezone, active`
 

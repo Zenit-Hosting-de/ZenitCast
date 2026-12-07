@@ -95,14 +95,15 @@ func sortTimes(v []time.Time) {
 // or no account) is planned in the same minute, or when a not yet
 // materialised occurrence of such a draft's active recurrence falls into it.
 func (s *Service) NextSlot(ctx context.Context, platform string, accountID *uuid.UUID, after time.Time) (time.Time, error) {
-	t, _, err := s.nextSlot(ctx, platform, accountID, after)
+	t, _, err := s.nextSlot(ctx, s.st, platform, accountID, after)
 	return t, err
 }
 
 // nextSlot is NextSlot that also returns the timezone of the slot the time
 // belongs to, so a recurrence started from it keeps the slot's wall clock.
-func (s *Service) nextSlot(ctx context.Context, platform string, accountID *uuid.UUID, after time.Time) (time.Time, *time.Location, error) {
-	slots, err := s.st.ListActiveTimeSlots(ctx, platform, accountID)
+// It reads through q (the planning transaction, see Store.LockSlots).
+func (s *Service) nextSlot(ctx context.Context, q *store.Store, platform string, accountID *uuid.UUID, after time.Time) (time.Time, *time.Location, error) {
+	slots, err := q.ListActiveTimeSlots(ctx, platform, accountID)
 	if err != nil {
 		return time.Time{}, nil, err
 	}
@@ -121,7 +122,7 @@ func (s *Service) nextSlot(ctx context.Context, platform string, accountID *uuid
 	if err != nil {
 		return time.Time{}, nil, err
 	}
-	entries, err := s.st.ListScheduleEntries(ctx, store.ScheduleFilter{
+	entries, err := q.ListScheduleEntries(ctx, store.ScheduleFilter{
 		From: from, To: to.Add(time.Minute), Platform: platform,
 		Statuses: []domain.ScheduleStatus{domain.SchedulePlanned, domain.ScheduleDue, domain.ScheduleDone},
 		Limit:    100000,
@@ -136,7 +137,7 @@ func (s *Service) nextSlot(ctx context.Context, platform string, accountID *uuid
 		}
 		taken[e.PlannedAt.Truncate(time.Minute).Unix()] = true
 	}
-	if err := s.markRecurrencesTaken(ctx, taken, platform, accountID, from, to); err != nil {
+	if err := s.markRecurrencesTaken(ctx, q, taken, platform, accountID, from, to); err != nil {
 		return time.Time{}, nil, err
 	}
 	for _, t := range times {
@@ -150,20 +151,20 @@ func (s *Service) nextSlot(ctx context.Context, platform string, accountID *uuid
 // markRecurrencesTaken marks the occurrences in [from, to] of the active
 // recurrences of the platform (and account) that are not materialised yet as
 // taken: they get their entries only Horizon ahead, but will occupy the slot.
-func (s *Service) markRecurrencesTaken(ctx context.Context, taken map[int64]bool, platform string, accountID *uuid.UUID, from, to time.Time) error {
-	recs, err := s.st.ListActiveRecurrences(ctx)
+func (s *Service) markRecurrencesTaken(ctx context.Context, q *store.Store, taken map[int64]bool, platform string, accountID *uuid.UUID, from, to time.Time) error {
+	recs, err := q.ListActiveRecurrences(ctx)
 	if err != nil {
 		return err
 	}
 	for _, r := range recs {
-		d, err := s.st.GetDraft(ctx, r.DraftID)
+		d, err := q.GetDraft(ctx, r.DraftID)
 		if err != nil {
 			return err
 		}
 		if d.Platform != platform || (accountID != nil && d.AccountID != nil && *d.AccountID != *accountID) {
 			continue
 		}
-		_, last, err := s.st.RecurrenceProgress(ctx, r.ID)
+		_, last, err := q.RecurrenceProgress(ctx, r.ID)
 		if err != nil {
 			return err
 		}
