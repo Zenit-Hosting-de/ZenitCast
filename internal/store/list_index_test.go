@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -143,5 +144,34 @@ func TestListLLMJobsReadsIndexInOrder(t *testing.T) {
 	}
 	if !strings.Contains(plan, "using llm_job_created_idx on llm_job") || strings.Contains(plan, "Sort") {
 		t.Errorf("jobs not read in list order:\n%s", plan)
+	}
+}
+
+// The LLM stats must not read the calls from the heap: each row carries
+// the prompt and response (480k calls: 240 ms for 30 days).
+func TestLLMStatsUseIndexOnlyScan(t *testing.T) {
+	t.Parallel()
+	s, tr := tracedStore(t)
+	c := ctx(t)
+	j := &domain.LLMJob{Task: domain.TaskDrafts, Request: []byte(`{}`)}
+	must(t, s.CreateLLMJob(c, j))
+	must(t, s.InsertLLMCall(c, &domain.LLMCall{JobID: j.ID, Task: j.Task, Adapter: "a", Status: domain.CallSuccess, DurationMs: 10}))
+	var got []store.LLMStats
+	plan := planOf(t, s, tr, "FROM llm_call", func() (err error) {
+		got, err = s.LLMStatsByAdapter(c, time.Now(), 30)
+		return err
+	})
+	if len(got) != 1 || got[0].Calls != 1 {
+		t.Fatalf("stats %+v", got)
+	}
+	if !strings.Contains(plan, "Index Only Scan using llm_call_created_idx on llm_call") {
+		t.Errorf("stats read calls from the heap:\n%s", plan)
+	}
+	plan = planOf(t, s, tr, "FROM llm_call", func() error {
+		_, err := s.ListLLMCalls(c, store.LLMCallFilter{Limit: 10})
+		return err
+	})
+	if !strings.Contains(plan, "using llm_call_created_idx on llm_call") || strings.Contains(plan, "Sort") {
+		t.Errorf("calls not read in list order:\n%s", plan)
 	}
 }
