@@ -334,7 +334,11 @@ Job aus Redis ─▶ Router wählt Kandidaten (Strategie; pausierte und ausgelog
 
 - Redis Stream `zc:llm:jobs`, Consumer-Group `worker`; Ergebnisse auf `zc:llm:results`.
 - Parallelität `queue.maxParallel` (1–2) pro Worker; der Worker läuft mit genau einer Instanz (das Volume mit den
-  Login-Daten gehört zu genau einem Pod).
+  Login-Daten gehört zu genau einem Pod). Erzwungen wird das nicht, aber erkannt: Jeder Worker schreibt alle 10 s
+  seine Kennung (`<consumer>/<pid>/<start>`) in `zc:worker:alive`. Findet er beim nächsten Schlag eine fremde Kennung,
+  läuft ein zweiter Worker an derselben Redis-Instanz; er schreibt dann höchstens alle 5 Minuten einen Fehler ins Log
+  („another worker uses the same Redis“). Ein Start-Abbruch wäre bei einem Rolling Update riskanter als die Warnung;
+  Compose und Kubernetes starten den Worker deshalb mit einer Instanz und der Strategie `Recreate`.
 - Verzögerte Retries über ZSET `zc:llm:delayed`; hängengebliebene Jobs per `XAUTOCLAIM` neu zugestellt.
 - Pausen: Key `zc:llm:paused:<adapter>` mit TTL bis zur Reset-Zeit, zusätzlich in der DB für die Anzeige.
 

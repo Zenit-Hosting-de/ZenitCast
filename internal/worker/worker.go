@@ -224,9 +224,25 @@ func (w *Worker) heartbeatLoop(ctx context.Context) {
 	id := w.opts.ConsumerName + "/" + strconv.Itoa(os.Getpid()) + "/" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	t := time.NewTicker(w.opts.Heartbeat)
 	defer t.Stop()
+	wrote := false
+	var warned time.Time
 	for {
-		if err := w.q.SetWorkerAlive(ctx, id, 3*w.opts.Heartbeat); err != nil && ctx.Err() == nil {
-			w.log.Warn("worker heartbeat", "err", err)
+		// Only one worker is supported (one volume with the CLI logins,
+		// sessions and probes kept in its memory). A second worker on the
+		// same Redis overwrites this heartbeat between two ticks.
+		if wrote {
+			if other, err := w.q.WorkerID(ctx); err == nil && other != "" && other != id && time.Since(warned) >= conflictWarnEvery {
+				w.log.Error("another worker uses the same Redis; ZenitCast supports exactly one worker, stop the others",
+					"self", id, "other", other)
+				warned = time.Now()
+			}
+		}
+		if err := w.q.SetWorkerAlive(ctx, id, 3*w.opts.Heartbeat); err != nil {
+			if ctx.Err() == nil {
+				w.log.Warn("worker heartbeat", "err", err)
+			}
+		} else {
+			wrote = true
 		}
 		select {
 		case <-ctx.Done():
@@ -236,6 +252,9 @@ func (w *Worker) heartbeatLoop(ctx context.Context) {
 		}
 	}
 }
+
+// conflictWarnEvery limits the log message about a second worker.
+const conflictWarnEvery = 5 * time.Minute
 
 func (w *Worker) jobLoop(ctx context.Context) {
 	for ctx.Err() == nil {
@@ -488,6 +507,20 @@ func (w *Worker) setEnv(id string, env map[string]string) {
 	w.env[id] = env
 }
 
+// pruneEnv drops the cached secrets of adapters that cfg no longer has or
+// that are disabled: a login session or probe for them must not keep using
+// a token the app would not send anymore. Re-enabling an adapter makes the
+// app probe it with its stored token, which fills the cache again.
+func (w *Worker) pruneEnv(cfg llm.Config) {
+	w.envMu.Lock()
+	defer w.envMu.Unlock()
+	for id := range w.env {
+		if ac, ok := cfg.Adapters[id]; !ok || !ac.Enabled {
+			delete(w.env, id)
+		}
+	}
+}
+
 func (w *Worker) getEnv(id string) map[string]string {
 	w.envMu.RLock()
 	defer w.envMu.RUnlock()
@@ -507,20 +540,6 @@ func changesToStates(cs []router.StateChange) []jobs.AdapterStateUpdate {
 		}
 		out = append(out, u)
 	}
-// pruneEnv drops the cached secrets of adapters that cfg no longer has or
-// that are disabled: a login session or probe for them must not keep using
-// a token the app would not send anymore. Re-enabling an adapter makes the
-// app probe it with its stored token, which fills the cache again.
-func (w *Worker) pruneEnv(cfg llm.Config) {
-	w.envMu.Lock()
-	defer w.envMu.Unlock()
-	for id := range w.env {
-		if ac, ok := cfg.Adapters[id]; !ok || !ac.Enabled {
-			delete(w.env, id)
-		}
-	}
-}
-
 	return out
 }
 
