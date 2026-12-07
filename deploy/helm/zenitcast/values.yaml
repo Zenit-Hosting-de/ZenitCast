@@ -165,6 +165,8 @@ app:
 worker:
   # -- Allow custom CLI commands (ZENITCAST_ALLOW_CUSTOM_COMMANDS, set on app and worker). The worker always runs with 1 replica.
   allowCustomCommands: false
+  # -- Time zone of the worker (IANA name, e.g. Europe/Berlin; sets TZ). Limit reset times printed without a zone are read in it. Empty = UTC.
+  timezone: ""
   # -- Worker resources.
   resources:
     requests:

@@ -52,6 +52,7 @@ app:
       value: "1"
 worker:
   allowCustomCommands: true
+  timezone: Europe/Berlin
 persistence:
   storageClass: fast
   size: 10Gi

@@ -68,6 +68,10 @@
                 "value": "/data"
               },
               {
+                "name": "TZ",
+                "value": ""
+              },
+              {
                 "name": "ZENITCAST_ALLOW_CUSTOM_COMMANDS",
                 "value": "false"
               },

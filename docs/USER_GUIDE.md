@@ -431,6 +431,9 @@ Minuten) und leitet Aufträge an den nächsten Adapter im Routing weiter.
 
 - Warte die Reset-Zeit ab – der Adapter läuft danach von selbst wieder.
 - Ist das Limit schon früher wieder frei (z. B. nach einem Tarifwechsel), klick auf **Pause aufheben**.
+- Liegt die Pause um ganze Stunden daneben: Uhrzeiten ohne Zone (z. B. „resets 2am“) liest der Worker in seiner
+  Zeitzone, ohne Einstellung UTC. Setz am Worker `TZ` auf die Zeitzone deines CLI-Kontos (siehe
+  [DEPLOYMENT.md](DEPLOYMENT.md#environment-variables)).
 - Pausiert es oft: Verteil die Aufgaben im Routing auf mehrere Adapter oder senk die Parallelität im Dokument `llm`.
 
 ### Adapter steht auf `NOT_LOGGED_IN`

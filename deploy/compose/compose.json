@@ -38,6 +38,7 @@
       "restart": "unless-stopped",
       "environment": {
         "ZENITCAST_ROLE": "worker",
+        "TZ": "${ZENITCAST_WORKER_TZ:-}",
         "ZENITCAST_REDIS_URL": "${ZENITCAST_REDIS_URL:-redis://redis:6379/0}",
         "ZENITCAST_REDIS_PREFIX": "${ZENITCAST_REDIS_PREFIX:-zc:}",
         "ZENITCAST_LISTEN_ADDR": ":8080",

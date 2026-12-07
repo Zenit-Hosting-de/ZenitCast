@@ -114,6 +114,7 @@ every option in use (dummy values; CI renders and validates it).
 | `app.affinity` | `{}` | Per-component affinity (overrides affinity). |
 | `app.extraEnv` | `[]` | Extra environment variables (list of EnvVar). |
 | `worker.allowCustomCommands` | `false` | Allow custom CLI commands (ZENITCAST_ALLOW_CUSTOM_COMMANDS, set on app and worker). The worker always runs with 1 replica. |
+| `worker.timezone` | `""` | Time zone of the worker (IANA name, e.g. Europe/Berlin; sets TZ). Limit reset times printed without a zone are read in it. Empty = UTC. |
 | `worker.resources` | `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"memory":"2Gi"}}` | Worker resources. |
 | `worker.tmpSizeLimit` | `"1Gi"` | Size limit of the /tmp emptyDir. |
 | `worker.terminationGracePeriodSeconds` | `60` | Termination grace period. |

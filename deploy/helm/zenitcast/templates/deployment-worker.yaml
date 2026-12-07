@@ -59,6 +59,10 @@ spec:
               value: /data
             - name: ZENITCAST_ALLOW_CUSTOM_COMMANDS
               value: {{ .Values.worker.allowCustomCommands | toString | quote }}
+            {{- with .Values.worker.timezone }}
+            - name: TZ
+              value: {{ . | quote }}
+            {{- end }}
             {{- include "zenitcast.commonEnv" . | nindent 12 }}
             {{- with .Values.worker.extraEnv }}
             {{- toYaml . | nindent 12 }}

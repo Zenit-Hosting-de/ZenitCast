@@ -43,6 +43,7 @@ secrets).
 | `ZENITCAST_GITHUB_TOKEN` | app | no | | GitHub token for the changelog source (GitHub releases API); raises the rate limit, read-only access is enough |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | app, worker | no | `false` | allow CLI commands that are not defined by a preset; set it to the same value on app and worker (the app validates adapter configurations with it) |
 | `ZENITCAST_SOURCES_BLOCK_PRIVATE` | app | no | `false` | also refuse source fetches (RSS, status, offers, changelog) to private ranges: RFC 1918, unique local IPv6 (`fc00::/7`) and `100.64.0.0/10`. Loopback, link-local and cloud metadata addresses are always refused. See [Source fetches and private networks](#source-fetches-and-private-networks) |
+| `TZ` | worker | no | UTC | IANA time zone of the worker, e.g. `Europe/Berlin`. Limit reset times that a CLI prints without a zone (`resets 2am`) are read in this zone, so set it to the zone of your CLI account. Compose: `ZENITCAST_WORKER_TZ` in `.env`; Kubernetes: the `TZ` entry in `31-deployment-worker.json`; Helm: `worker.timezone` |
 | `ZENITCAST_LOG_LEVEL` | all | no | `info` | `info` or `debug` |
 | `ZENITCAST_LOG_FORMAT` | all | no | `json` | `json` or `text` |
 
