@@ -40,6 +40,35 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - **CI and releases:** GitHub Actions with Go and frontend checks, end-to-end tests, CodeQL, govulncheck, npm
   audit, license, secret, Dockerfile and workflow linting; signed multi-arch releases with SBOM, provenance
   attestations and signed binary checksums; grouped Dependabot updates.
+- Configurable worker time zone for reset clock times without a zone: `ZENITCAST_WORKER_TZ` (Compose), `TZ`
+  (Kubernetes) and `worker.timezone` (Helm); empty means UTC.
+- Per-source auto-approval toggle in the source dialog.
+
+### Changed
+
+- Faster database queries: indexes on `idea.source_item_id` and `llm_job_id` references for source deletion and
+  job retention, custom query plans for list queries and audit cursor pages bounded by the `created_at` index.
+
+### Fixed
+
+- Database: concurrent migrations are serialised with an advisory lock; `plan_cache_mode` is set after connecting
+  so connection poolers accept the connection; consistent lock order when accepting ideas, selecting variants and
+  cancelling schedule entries.
+- Worker: every start gets a new heartbeat identity, and sessions of a killed worker are ended on start.
+- Scheduling: a publish in flight is not aborted on shutdown; the platform default slots are used when none are
+  configured; recurrence rules denser than hourly are rejected.
+- Sources: ideas of stored items are enqueued when a poll is cancelled.
+- LLM: short Claude Code limit messages are detected; LLM calls are paged with a createdAt and id cursor.
+- Analytics: Facebook Pages read post views insights instead of removed impressions metrics; all rows of a
+  campaign period are stored in one transaction.
+- Web interface: draft editor stays usable when siblings or platforms fail to load; regenerating is disabled
+  while a draft has unsaved edits and its dialog states that the old text is replaced and plans are revoked; the
+  review editor counts against the draft account's character limit; schedule and new idea dialogs stay open while
+  saving; unsaved config edits are not replaced by another document or a restore; pages do not read failed
+  resources; disconnecting an account describes what happens to planned posts; passwords are set as entered,
+  without trimming spaces; every campaign slug the server accepts is accepted.
+- Deployment: the startup probe allows time for migrations and the migration lock; the nginx ingress body limit
+  is raised for credential archive uploads; Helm always mounts a read-only presets directory on the worker.
 
 ### Security
 
@@ -48,5 +77,9 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - Passwords are hashed with argon2id and need at least 12 characters; login attempts are rate limited (IPv6 per
   /64); sessions use CSRF tokens and a `__Host-` cookie over HTTPS.
 - Strict Content Security Policy, origin checks, request body limit and server timeouts.
+- CLI session sockets are closed once the user loses admin access, is deactivated or deleted, changes the
+  password or logs out.
+- Vault key rotation no longer overwrites secrets changed or deleted during the rotation.
+- Credential imports drop curl/wget rc files and agy settings.
 
 [Unreleased]: https://github.com/Zenit-Hosting-de/ZenitCast/commits/main
