@@ -2,7 +2,8 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    # Only semver-shaped tags; the gate job below checks the exact format.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
 
 permissions:
   contents: read
@@ -21,8 +22,24 @@ env:
 
 # Third-party actions are pinned to commit SHAs; Dependabot keeps them current.
 jobs:
+  # A tag that is not vMAJOR.MINOR.PATCH[-PRERELEASE] would publish only the raw
+  # `latest` image tag and a release without semver image tags.
+  gate:
+    name: Check release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Tag is semver
+        run: |
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::release tag ${GITHUB_REF_NAME} is not vMAJOR.MINOR.PATCH[-PRERELEASE]"
+            exit 1
+          fi
+
   image:
     name: Image, SBOM, provenance, signature
+    needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -126,6 +143,7 @@ jobs:
 
   binaries:
     name: Binaries
+    needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
