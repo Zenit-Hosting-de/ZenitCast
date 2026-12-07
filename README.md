@@ -118,6 +118,8 @@ ship in [`defaults/`](defaults); a brand-voice example lives in `defaults/exampl
 
 Details, backups and key rotation: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Local development:
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+User guide (German): [docs/USER_GUIDE.md](docs/USER_GUIDE.md). Operator legal notes (German):
+[docs/LEGAL.md](docs/LEGAL.md).
 
 ## Legal notes
 
