@@ -172,6 +172,42 @@ func Render(conn Connector, c PostContent) string {
 	return c.Render()
 }
 
+// AccountValidator is implemented by connectors whose limits depend on the
+// account, e.g. the character limit of a Mastodon instance. It extends the
+// static Connector.Validate/Capabilities without changing the Connector
+// interface: callers that know the target account should use the package
+// functions ValidateFor and CapabilitiesFor, which fall back to the static
+// methods for connectors that do not implement this interface.
+//
+// Unlike Validate, implementations may perform (cached) network I/O. They
+// must not fail: when the account-specific limits cannot be determined they
+// return the static result.
+type AccountValidator interface {
+	// CapabilitiesFor returns the capabilities for the given account.
+	CapabilitiesFor(ctx context.Context, acc Account) Capabilities
+	// ValidateFor checks content against the account's limits.
+	ValidateFor(ctx context.Context, acc Account, c PostContent) []Issue
+}
+
+// ValidateFor validates c for acc when conn implements AccountValidator and
+// acc is non-nil, otherwise it returns conn.Validate(c).
+func ValidateFor(ctx context.Context, conn Connector, acc *Account, c PostContent) []Issue {
+	if av, ok := conn.(AccountValidator); ok && acc != nil {
+		return av.ValidateFor(ctx, *acc, c)
+	}
+	return conn.Validate(c)
+}
+
+// CapabilitiesFor returns the capabilities of conn for acc when conn
+// implements AccountValidator and acc is non-nil, otherwise
+// conn.Capabilities().
+func CapabilitiesFor(ctx context.Context, conn Connector, acc *Account) Capabilities {
+	if av, ok := conn.(AccountValidator); ok && acc != nil {
+		return av.CapabilitiesFor(ctx, *acc)
+	}
+	return conn.Capabilities()
+}
+
 // OAuthBegin is the result of starting an OAuth connection.
 type OAuthBegin struct {
 	// AuthorizeURL is where the browser must be redirected.

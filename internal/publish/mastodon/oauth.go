@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
@@ -15,6 +16,9 @@ import (
 type App struct {
 	ClientID     string `json:"clientId"`
 	ClientSecret string `json:"clientSecret"`
+	// Scopes the app was registered with; a cached app with other scopes
+	// than the connector's is registered again.
+	Scopes string `json:"scopes,omitempty"`
 }
 
 // Token is the result of the code exchange.
@@ -60,7 +64,29 @@ func (c *Connector) RegisterApp(ctx context.Context, instanceURL, redirectURI st
 	if resp.ClientID == "" || resp.ClientSecret == "" {
 		return App{}, publish.Permanent(publish.CodeInvalidResponse, "Die Instanz hat keine Client-Zugangsdaten geliefert", nil)
 	}
-	return App{ClientID: resp.ClientID, ClientSecret: resp.ClientSecret}, nil
+	return App{ClientID: resp.ClientID, ClientSecret: resp.ClientSecret, Scopes: c.scopes}, nil
+}
+
+// app returns the cached app for (base, redirectURI) or registers and
+// caches a new one. AppStore read/write failures fall back to registering
+// without caching, so a broken store never blocks connecting.
+func (c *Connector) app(ctx context.Context, base, redirectURI string) (App, error) {
+	key := appKey{base, redirectURI}
+	mu, _ := c.appLocks.LoadOrStore(key, &sync.Mutex{})
+	lock := mu.(*sync.Mutex)
+	lock.Lock()
+	defer lock.Unlock()
+
+	if app, ok, err := c.apps.GetApp(ctx, base, redirectURI); err == nil && ok &&
+		app.ClientID != "" && app.ClientSecret != "" && app.Scopes == c.scopes {
+		return app, nil
+	}
+	app, err := c.RegisterApp(ctx, base, redirectURI)
+	if err != nil {
+		return App{}, err
+	}
+	_ = c.apps.PutApp(ctx, base, redirectURI, app)
+	return app, nil
 }
 
 // AuthorizeURL builds the URL the browser is sent to.
@@ -104,8 +130,9 @@ func (c *Connector) ExchangeCode(ctx context.Context, instanceURL string, app Ap
 }
 
 // BeginOAuth implements publish.OAuthConnector. settings must contain
-// instanceUrl; the app is registered on the instance and its client
-// credentials are returned as Pending (store them encrypted with state).
+// instanceUrl; the app registered on the instance (cached in the AppStore,
+// registered on first use) is returned as Pending (store it encrypted with
+// state).
 func (c *Connector) BeginOAuth(ctx context.Context, settings json.RawMessage, redirectURI, state string) (publish.OAuthBegin, error) {
 	var st Settings
 	if err := (publish.Account{Settings: settings}).DecodeSettings(&st); err != nil {
@@ -116,7 +143,7 @@ func (c *Connector) BeginOAuth(ctx context.Context, settings json.RawMessage, re
 		return publish.OAuthBegin{}, err
 	}
 	st.InstanceURL = base
-	app, err := c.RegisterApp(ctx, base, redirectURI)
+	app, err := c.app(ctx, base, redirectURI)
 	if err != nil {
 		return publish.OAuthBegin{}, err
 	}
@@ -146,6 +173,11 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, pending json.Ra
 	}
 	tok, err := c.ExchangeCode(ctx, base, app, redirectURI, code)
 	if err != nil {
+		if publish.ErrorCode(err) == publish.CodeAuth {
+			// The instance rejected the client credentials (app deleted or
+			// revoked): forget it so the next connect registers a new one.
+			c.forgetApp(ctx, base, redirectURI, app)
+		}
 		return publish.OAuthResult{}, err
 	}
 	info, err := c.verify(ctx, session{base: base, token: tok.AccessToken})
@@ -159,4 +191,13 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, pending json.Ra
 	creds, _ := json.Marshal(Credentials{AccessToken: tok.AccessToken, ClientID: app.ClientID, ClientSecret: app.ClientSecret})
 	// Mastodon access tokens do not expire.
 	return publish.OAuthResult{Credentials: creds, Settings: stJSON, DisplayName: info.Handle(base)}, nil
+}
+
+// forgetApp deletes the cached app for (base, redirectURI) if it is still
+// the given one.
+func (c *Connector) forgetApp(ctx context.Context, base, redirectURI string, app App) {
+	cached, ok, err := c.apps.GetApp(ctx, base, redirectURI)
+	if err == nil && ok && cached.ClientID == app.ClientID {
+		_ = c.apps.DeleteApp(ctx, base, redirectURI)
+	}
 }
