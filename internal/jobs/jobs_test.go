@@ -1,0 +1,288 @@
+package jobs_test
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs/jobstest"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
+)
+
+func newQueue(t *testing.T) *jobs.Queue {
+	rdb, prefix := jobstest.Redis(t)
+	q := jobs.NewQueue(rdb, prefix)
+	if err := q.EnsureGroups(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+func TestPublishConsumeAck(t *testing.T) {
+	ctx := context.Background()
+	q := newQueue(t)
+	job := jobs.Job{ID: uuid.New(), Task: "drafts", Prompt: "p", Env: map[string]map[string]string{"a": {"TOKEN": "s"}}}
+	if err := q.Publish(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := q.Consume(ctx, "w1", 10, time.Second)
+	if err != nil || len(ds) != 1 || ds[0].Job.ID != job.ID || ds[0].Job.Env["a"]["TOKEN"] != "s" {
+		t.Fatalf("consume = %+v, %v", ds, err)
+	}
+	if err := q.Ack(ctx, ds[0].StreamID); err != nil {
+		t.Fatal(err)
+	}
+	st, err := q.Stats(ctx)
+	if err != nil || st.Waiting != 0 || st.Pending != 0 {
+		t.Fatalf("stats after ack = %+v, %v (entry must be deleted)", st, err)
+	}
+}
+
+func TestDelayedMover(t *testing.T) {
+	ctx := context.Background()
+	q := newQueue(t)
+	now := time.Now()
+	early := jobs.Job{ID: uuid.New(), Task: "a"}
+	late := jobs.Job{ID: uuid.New(), Task: "b"}
+	if err := q.PublishDelayed(ctx, early, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.PublishDelayed(ctx, late, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := q.MoveDue(ctx, now); err != nil || n != 0 {
+		t.Fatalf("moved %d, %v", n, err)
+	}
+	if n, err := q.MoveDue(ctx, now.Add(2*time.Second)); err != nil || n != 1 {
+		t.Fatalf("moved %d, %v", n, err)
+	}
+	ds, _ := q.Consume(ctx, "w", 10, 100*time.Millisecond)
+	if len(ds) != 1 || ds[0].Job.ID != early.ID {
+		t.Fatalf("got %+v", ds)
+	}
+	if st, _ := q.Stats(ctx); st.Delayed != 1 {
+		t.Fatalf("delayed = %d", st.Delayed)
+	}
+}
+
+func TestReclaimStuckJob(t *testing.T) {
+	ctx := context.Background()
+	q := newQueue(t)
+	job := jobs.Job{ID: uuid.New(), Task: "drafts"}
+	if err := q.Publish(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	// Consumer "dead" reads the job and never acknowledges it.
+	if ds, _ := q.Consume(ctx, "dead", 1, time.Second); len(ds) != 1 {
+		t.Fatal("not delivered")
+	}
+	time.Sleep(150 * time.Millisecond)
+	// A heartbeat keeps a running job from being reclaimed.
+	rs, err := q.Reclaim(ctx, "alive", time.Hour, 10)
+	if err != nil || len(rs) != 0 {
+		t.Fatalf("reclaimed too early: %+v %v", rs, err)
+	}
+	rs, err = q.Reclaim(ctx, "alive", 100*time.Millisecond, 10)
+	if err != nil || len(rs) != 1 || rs[0].Job.ID != job.ID || rs[0].Deliveries != 2 {
+		t.Fatalf("reclaim = %+v, %v", rs, err)
+	}
+	if err := q.Touch(ctx, "alive", rs[0].StreamID); err != nil {
+		t.Fatal(err)
+	}
+	if rs, _ := q.Reclaim(ctx, "other", 100*time.Millisecond, 10); len(rs) != 0 {
+		t.Fatalf("touched job reclaimed: %+v", rs)
+	}
+}
+
+func TestReplyRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	q := newQueue(t)
+	if _, err := q.WaitReply(ctx, "c1", time.Second); err != jobs.ErrReplyTimeout {
+		t.Fatalf("err = %v", err)
+	}
+	go func() { _ = q.Reply(ctx, "c1", jobs.Reply{OK: true}) }()
+	r, err := q.WaitReply(ctx, "c1", 2*time.Second)
+	if err != nil || !r.OK {
+		t.Fatalf("reply = %+v %v", r, err)
+	}
+}
+
+func testConfig() llm.Config {
+	cfg := llm.Config{
+		Adapters: map[string]llm.AdapterConfig{
+			"claude": {Preset: "claude", Enabled: true},
+			"agy":    {Preset: "antigravity", Enabled: true},
+		},
+		Routing: llm.RoutingConfig{
+			Default: llm.RouteConfig{Strategy: llm.StrategyPrimaryFallback, Adapters: []string{"claude", "agy"}},
+			Tasks:   map[string]llm.RouteConfig{"ideas": {Strategy: llm.StrategyRoundRobin, Adapters: []string{"agy"}}},
+		},
+	}
+	cfg.ApplyDefaults()
+	return cfg
+}
+
+func newClient(t *testing.T) (*jobs.Client, *jobs.Queue, *store.Store) {
+	st := storetest.New(t)
+	q := newQueue(t)
+	reg, err := llm.LoadPresets("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := jobs.NewClient(jobs.ClientOptions{
+		Queue: q, Store: st, Config: testConfig, Presets: reg,
+		Secrets: func(_ context.Context, id string) (map[string]string, error) {
+			if id == "claude" {
+				return map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "secret"}, nil
+			}
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, q, st
+}
+
+func TestEnqueueAndResultConsumer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c, q, st := newClient(t)
+	schema := json.RawMessage(`{"type":"object","required":["text"]}`)
+	row, err := c.Enqueue(ctx, "drafts", "Schreib was", schema, map[string]string{"ideaId": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Status != domain.JobQueued || row.Strategy != "primary-fallback" || string(row.Correlation) != `{"ideaId":"x"}` {
+		t.Fatalf("row = %+v", row)
+	}
+	var stored map[string]any
+	_ = json.Unmarshal(row.Request, &stored)
+	if _, leaked := stored["env"]; leaked || stored["prompt"] != "Schreib was" {
+		t.Fatalf("stored request = %s", row.Request)
+	}
+	ds, err := q.Consume(ctx, "w", 1, time.Second)
+	if err != nil || len(ds) != 1 {
+		t.Fatalf("consume: %v %v", ds, err)
+	}
+	job := ds[0].Job
+	if job.ID != row.ID || len(job.Adapters) != 2 || job.Adapters[0].ID != "claude" || job.Adapters[0].Preset == nil ||
+		job.Env["claude"]["CLAUDE_CODE_OAUTH_TOKEN"] != "secret" || job.Retry.MaxAttempts != 3 {
+		t.Fatalf("job = %+v", job)
+	}
+
+	rc := jobs.NewResultConsumer(q, st, nil)
+	var mu sync.Mutex
+	var got []jobs.Result
+	rc.Register("drafts", func(_ context.Context, j domain.LLMJob, r jobs.Result) error {
+		mu.Lock()
+		defer mu.Unlock()
+		var corr map[string]string
+		_ = json.Unmarshal(j.Correlation, &corr)
+		if j.Status != domain.JobDone || corr["ideaId"] != "x" {
+			t.Errorf("handler job = %+v", j)
+		}
+		got = append(got, r)
+		return nil
+	})
+	go func() { _ = rc.Run(ctx) }()
+
+	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	must(t, q.PublishMessage(ctx, jobs.Message{Kind: jobs.KindStarted, JobID: job.ID}))
+	res := &jobs.Result{
+		JobID: job.ID, Task: "drafts", Status: domain.JobDone, Adapter: "agy", Text: `{"text":"hi"}`,
+		JSON: json.RawMessage(`{"text":"hi"}`), Variants: []jobs.Variant{{Adapter: "agy", Text: "t"}},
+		Calls: []llm.CallRecord{
+			{Adapter: "claude", Task: "drafts", Status: llm.StatusLimitReached, Attempt: 1, StartedAt: time.Now()},
+			{Adapter: "agy", Task: "drafts", Status: llm.StatusSuccess, Attempt: 1, StartedAt: time.Now()},
+		},
+	}
+	states := []jobs.AdapterStateUpdate{{Adapter: "claude", Health: domain.HealthPaused, PausedUntil: &until, Reason: "limit"}}
+	msg := jobs.Message{Kind: jobs.KindResult, JobID: job.ID, Result: res, States: states}
+	must(t, q.PublishMessage(ctx, msg))
+	must(t, q.PublishMessage(ctx, msg)) // duplicate delivery is ignored
+
+	waitFor(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(got) == 1
+	})
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	if len(got) != 1 {
+		t.Fatalf("handler called %d times", len(got))
+	}
+	mu.Unlock()
+	j, _ := st.GetLLMJob(ctx, job.ID)
+	if j.Status != domain.JobDone || j.FinishedAt == nil {
+		t.Fatalf("job = %+v", j)
+	}
+	calls, _ := st.ListLLMCalls(ctx, store.LLMCallFilter{JobID: &job.ID})
+	if len(calls) != 2 {
+		t.Fatalf("calls = %d", len(calls))
+	}
+	as, err := st.GetAdapterState(ctx, "claude")
+	if err != nil || as.Health != domain.HealthPaused || as.PausedUntil == nil || !as.PausedUntil.Equal(until) {
+		t.Fatalf("adapter state = %+v %v", as, err)
+	}
+	// Version update via a state message.
+	must(t, rc.Handle(ctx, jobs.Message{Kind: jobs.KindState, States: []jobs.AdapterStateUpdate{{Adapter: "claude", Health: domain.HealthUp, Version: "2.1.0"}}}))
+	as, _ = st.GetAdapterState(ctx, "claude")
+	if as.Health != domain.HealthUp || as.InstalledVersion != "2.1.0" || as.PausedUntil != nil {
+		t.Fatalf("adapter state = %+v", as)
+	}
+}
+
+func TestRetryFailedJob(t *testing.T) {
+	ctx := context.Background()
+	c, q, st := newClient(t)
+	row, err := c.Enqueue(ctx, "ideas", "p", nil, nil)
+	must(t, err)
+	ds, _ := q.Consume(ctx, "w", 1, time.Second)
+	must(t, q.Ack(ctx, ds[0].StreamID))
+	rc := jobs.NewResultConsumer(q, st, nil)
+	must(t, rc.Handle(ctx, jobs.Message{Kind: jobs.KindResult, JobID: row.ID,
+		Result: &jobs.Result{JobID: row.ID, Task: "ideas", Status: domain.JobFailed, Error: "kaputt"}}))
+	if _, err := c.Retry(ctx, uuid.New()); err == nil {
+		t.Fatal("retry of unknown job succeeded")
+	}
+	again, err := c.Retry(ctx, row.ID)
+	must(t, err)
+	if again.Status != domain.JobQueued {
+		t.Fatalf("status = %s", again.Status)
+	}
+	ds, _ = q.Consume(ctx, "w", 1, time.Second)
+	if len(ds) != 1 || ds[0].Job.ID != row.ID || ds[0].Job.Strategy != llm.StrategyRoundRobin || ds[0].Job.Prompt != "p" {
+		t.Fatalf("requeued = %+v", ds)
+	}
+	// Retrying a queued job is a conflict.
+	if _, err := c.Retry(ctx, row.ID); err == nil {
+		t.Fatal("retry of queued job succeeded")
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met in time")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
