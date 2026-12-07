@@ -166,7 +166,7 @@ func TestHelpers(t *testing.T) {
 		t.Errorf("Truncate = %q", got)
 	}
 	reg := DefaultRegistry()
-	if got := reg.Types(); len(got) != 2 || got[0] != "manual" || got[1] != "rss" {
+	if got := strings.Join(reg.Types(), ","); got != "changelog,manual,offers,rss,status" {
 		t.Errorf("types = %v", got)
 	}
 	if err := reg.ValidateConfig("rss", json.RawMessage(`{}`)); err == nil {

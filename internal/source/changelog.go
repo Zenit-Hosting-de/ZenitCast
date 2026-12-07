@@ -1,0 +1,233 @@
+package source
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+// TypeChangelog is the source type of release notes: a JSON Feed, Atom or
+// RSS feed of a changelog, or the releases of a public GitHub repository.
+const TypeChangelog = "changelog"
+
+const changelogSchema = `{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Changelog / Releases",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "mode": {
+      "type": "string",
+      "title": "Art",
+      "enum": ["feed", "github"],
+      "default": "feed",
+      "description": "feed: JSON Feed, Atom oder RSS mit Release Notes. github: Releases eines GitHub-Repositorys über die offizielle REST-API."
+    },
+    "url": {
+      "type": "string",
+      "title": "Feed-URL",
+      "pattern": "^https?://\\S+$",
+      "maxLength": 2048
+    },
+    "repository": {
+      "type": "string",
+      "title": "GitHub-Repository",
+      "description": "Im Format owner/repo, z. B. golang/go.",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+      "maxLength": 200
+    },
+    "includePrereleases": {
+      "type": "boolean",
+      "title": "Vorabversionen übernehmen",
+      "description": "Nur für GitHub: auch als Pre-Release markierte Releases übernehmen.",
+      "default": false
+    },
+    "initialItems": {
+      "type": "integer",
+      "title": "Einträge beim ersten Abruf",
+      "description": "Wie viele der neuesten Releases beim ersten Abruf übernommen werden. Ältere gelten als bekannt.",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 3
+    },
+    "maxItems": {
+      "type": "integer",
+      "title": "Höchstens neue Einträge pro Abruf",
+      "minimum": 1,
+      "maximum": 200,
+      "default": 20
+    }
+  },
+  "if": {"required": ["mode"], "properties": {"mode": {"const": "github"}}},
+  "then": {"required": ["repository"]},
+  "else": {"required": ["url"]}
+}`
+
+// Changelog modes.
+const (
+	ChangelogModeFeed   = "feed"
+	ChangelogModeGitHub = "github"
+)
+
+// DefaultGitHubAPIBase is the public GitHub REST API.
+const DefaultGitHubAPIBase = "https://api.github.com"
+
+// ChangelogConfig is the config of a changelog source.
+type ChangelogConfig struct {
+	Mode               string `json:"mode,omitempty"`
+	URL                string `json:"url,omitempty"`
+	Repository         string `json:"repository,omitempty"`
+	IncludePrereleases bool   `json:"includePrereleases,omitempty"`
+	limits
+}
+
+// ChangelogOptions configure the changelog plugin.
+type ChangelogOptions struct {
+	HTTPOptions
+	// GitHubToken (optional) is sent as bearer token to the GitHub API to
+	// raise the rate limit. It is operator configuration (environment or
+	// secret store), never part of a source config.
+	GitHubToken string
+	// GitHubAPIBase (default DefaultGitHubAPIBase).
+	GitHubAPIBase string
+}
+
+// Changelog fetches release notes. Feed mode uses the rss plugin; GitHub
+// mode reads GET /repos/{owner}/{repo}/releases.
+type Changelog struct {
+	opts   ChangelogOptions
+	feed   *RSS
+	schema *jsonschema.Schema
+}
+
+// NewChangelog returns the changelog plugin.
+func NewChangelog(opts ChangelogOptions) *Changelog {
+	opts.HTTPOptions = opts.HTTPOptions.withDefaults()
+	if opts.GitHubAPIBase == "" {
+		opts.GitHubAPIBase = DefaultGitHubAPIBase
+	}
+	opts.GitHubAPIBase = strings.TrimRight(opts.GitHubAPIBase, "/")
+	return &Changelog{
+		opts:   opts,
+		feed:   NewRSS(RSSOptions(opts.HTTPOptions)),
+		schema: compileSchema(TypeChangelog, []byte(changelogSchema)),
+	}
+}
+
+// Type implements SourcePlugin.
+func (*Changelog) Type() string { return TypeChangelog }
+
+// ConfigSchema implements SourcePlugin.
+func (c *Changelog) ConfigSchema() *jsonschema.Schema { return c.schema }
+
+// ConfigSchemaJSON implements SchemaDocument.
+func (*Changelog) ConfigSchemaJSON() json.RawMessage { return json.RawMessage(changelogSchema) }
+
+// Fetch implements SourcePlugin. It returns the new releases oldest first.
+func (c *Changelog) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursor Cursor) ([]ItemDraft, Cursor, error) {
+	var cfg ChangelogConfig
+	if err := decodeConfig(c, cfgRaw, &cfg); err != nil {
+		return nil, nil, err
+	}
+	if cfg.Mode != ChangelogModeGitHub {
+		feedCfg, err := json.Marshal(RSSConfig{URL: cfg.URL, InitialItems: cfg.InitialItems, MaxItems: cfg.MaxItems})
+		if err != nil {
+			return nil, nil, err
+		}
+		return c.feed.Fetch(ctx, feedCfg, cursor)
+	}
+	return c.fetchGitHub(ctx, cfg, cursor)
+}
+
+type githubRelease struct {
+	ID          int64      `json:"id"`
+	TagName     string     `json:"tag_name"`
+	Name        string     `json:"name"`
+	Body        string     `json:"body"`
+	HTMLURL     string     `json:"html_url"`
+	Draft       bool       `json:"draft"`
+	Prerelease  bool       `json:"prerelease"`
+	CreatedAt   *time.Time `json:"created_at"`
+	PublishedAt *time.Time `json:"published_at"`
+	Author      *struct {
+		Login string `json:"login"`
+	} `json:"author"`
+}
+
+func (c *Changelog) fetchGitHub(ctx context.Context, cfg ChangelogConfig, cursorRaw Cursor) ([]ItemDraft, Cursor, error) {
+	cur := parseSeenCursor(cursorRaw)
+	owner, repo, _ := strings.Cut(cfg.Repository, "/")
+	u := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=30", c.opts.GitHubAPIBase,
+		url.PathEscape(owner), url.PathEscape(repo))
+	hdr := map[string]string{"X-GitHub-Api-Version": "2022-11-28"}
+	if c.opts.GitHubToken != "" {
+		hdr["Authorization"] = "Bearer " + c.opts.GitHubToken
+	}
+	resp, err := c.opts.get(ctx, httpRequest{
+		URL: u, Accept: "application/vnd.github+json", Header: hdr,
+		ETag: cur.ETag, LastModified: cur.LastModified, Label: "Die GitHub-API",
+	})
+	if err != nil {
+		if fe, ok := IsFetchError(err); ok {
+			switch fe.Status {
+			case http.StatusNotFound:
+				fe.Message = "Das GitHub-Repository " + cfg.Repository + " wurde nicht gefunden oder ist nicht öffentlich."
+			case http.StatusForbidden, http.StatusTooManyRequests:
+				fe.Message = "Das GitHub-API-Limit ist erreicht; der Abruf wird später wiederholt."
+			}
+		}
+		return nil, nil, err
+	}
+	if resp.NotModified {
+		return nil, cursorRaw, nil
+	}
+	var releases []githubRelease
+	if err := json.Unmarshal(resp.Body, &releases); err != nil {
+		return nil, nil, &FetchError{Message: "Die GitHub-API hat keine gültige Release-Liste geliefert.", Err: err}
+	}
+	all := make([]ItemDraft, 0, len(releases))
+	for _, r := range releases {
+		if r.ID == 0 || r.Draft || (r.Prerelease && !cfg.IncludePrereleases) {
+			continue
+		}
+		name := strings.TrimSpace(r.Name)
+		if name == "" {
+			name = strings.TrimSpace(r.TagName)
+		}
+		title := Truncate(strings.TrimSpace(repo+" "+name), maxTitleRunes)
+		body := strings.TrimSpace(r.Body)
+		var published *time.Time
+		switch {
+		case r.PublishedAt != nil:
+			t := r.PublishedAt.UTC()
+			published = &t
+		case r.CreatedAt != nil:
+			t := r.CreatedAt.UTC()
+			published = &t
+		}
+		raw := map[string]any{"repository": cfg.Repository, "tag": r.TagName}
+		if r.Prerelease {
+			raw["prerelease"] = true
+		}
+		if r.Author != nil && r.Author.Login != "" {
+			raw["author"] = r.Author.Login
+		}
+		all = append(all, ItemDraft{
+			ExternalID:  fmt.Sprintf("github-release:%d", r.ID),
+			Title:       title,
+			URL:         resolveLink("https://github.com/", r.HTMLURL),
+			Summary:     Truncate(body, maxSummaryRunes),
+			Content:     Truncate(body, maxContentRunes),
+			PublishedAt: published,
+			Raw:         rawJSON(raw),
+		})
+	}
+	sortNewestFirst(all)
+	return selectNew(all, cur, cfg.limits, resp, nil)
+}

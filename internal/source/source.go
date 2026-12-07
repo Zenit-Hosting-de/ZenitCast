@@ -1,5 +1,6 @@
 // Package source fetches new items from content sources (RSS/Atom feeds,
-// manual input, later changelogs and status pages) and stores them as
+// manual input, changelogs and GitHub releases, status pages and offers
+// lists) and stores them as
 // source_item rows. A Poller polls every enabled source in its configured
 // interval, deduplicates items and asks the pipeline to generate ideas for
 // new items when the source has autoGenerateIdeas set.
@@ -87,9 +88,31 @@ func NewRegistry(ps ...SourcePlugin) *Registry {
 	return r
 }
 
-// DefaultRegistry returns a registry with the built-in plugins (rss, manual).
-func DefaultRegistry() *Registry {
-	return NewRegistry(NewRSS(RSSOptions{}), Manual{})
+// RegistryOptions configure the built-in plugins.
+type RegistryOptions struct {
+	// HTTP is shared by every HTTP based plugin.
+	HTTP HTTPOptions
+	// GitHubToken (optional) is used by the changelog plugin for the
+	// GitHub REST API. Operator configuration, never stored in a source.
+	GitHubToken string
+	// GitHubAPIBase (default DefaultGitHubAPIBase).
+	GitHubAPIBase string
+}
+
+// DefaultRegistry returns a registry with the built-in plugins (rss,
+// manual, changelog, status, offers) and default options.
+func DefaultRegistry() *Registry { return NewDefaultRegistry(RegistryOptions{}) }
+
+// NewDefaultRegistry returns a registry with the built-in plugins.
+func NewDefaultRegistry(o RegistryOptions) *Registry {
+	h := o.HTTP.withDefaults()
+	return NewRegistry(
+		NewRSS(RSSOptions(h)),
+		Manual{},
+		NewChangelog(ChangelogOptions{HTTPOptions: h, GitHubToken: o.GitHubToken, GitHubAPIBase: o.GitHubAPIBase}),
+		NewStatus(h),
+		NewOffers(h),
+	)
 }
 
 // Register adds p; it fails if the type is taken.

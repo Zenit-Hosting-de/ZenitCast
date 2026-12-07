@@ -1,0 +1,401 @@
+package source
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// jsonServer serves the current body; it honours If-None-Match with the
+// given etag and records the request headers.
+type jsonServer struct {
+	srv     *httptest.Server
+	body    atomic.Value
+	etag    atomic.Value
+	lastReq atomic.Value
+	status  atomic.Int32
+}
+
+func newJSONServer(t *testing.T, body string) *jsonServer {
+	t.Helper()
+	js := &jsonServer{}
+	js.body.Store(body)
+	js.etag.Store("")
+	js.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		js.lastReq.Store(r.Clone(context.Background()))
+		if st := js.status.Load(); st != 0 {
+			w.WriteHeader(int(st))
+			return
+		}
+		etag := js.etag.Load().(string)
+		if etag != "" && r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(js.body.Load().(string)))
+	}))
+	t.Cleanup(js.srv.Close)
+	return js
+}
+
+func (js *jsonServer) req() *http.Request { r, _ := js.lastReq.Load().(*http.Request); return r }
+
+func ids(items []ItemDraft) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.ExternalID
+	}
+	return out
+}
+
+func eqIDs(t *testing.T, label string, items []ItemDraft, want ...string) {
+	t.Helper()
+	got := ids(items)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("%s: got %v, want %v", label, got, want)
+	}
+}
+
+func TestDefaultRegistryTypes(t *testing.T) {
+	r := DefaultRegistry()
+	want := "changelog,manual,offers,rss,status"
+	if got := strings.Join(r.Types(), ","); got != want {
+		t.Fatalf("types %q, want %q", got, want)
+	}
+	for _, typ := range r.Types() {
+		doc, ok := r.ConfigSchemaJSON(typ)
+		if !ok || !json.Valid(doc) {
+			t.Errorf("%s: no valid schema document", typ)
+		}
+	}
+	if DefaultUserAgent() != "ZenitCast/"+Version {
+		t.Errorf("user agent %q", DefaultUserAgent())
+	}
+}
+
+func TestChangelogConfigValidation(t *testing.T) {
+	r := DefaultRegistry()
+	for cfg, ok := range map[string]bool{
+		`{"url":"https://example.org/changelog.json"}`:         true,
+		`{"mode":"feed","url":"https://example.org/feed.xml"}`: true,
+		`{"mode":"github","repository":"golang/go"}`:           true,
+		`{"mode":"github"}`:                           false,
+		`{"mode":"github","repository":"not a repo"}`: false,
+		`{}`: false,
+		`{"url":"https://example.org/","token":"x"}`:                  false,
+		`{"mode":"svn","url":"https://example.org/"}`:                 false,
+		`{"mode":"github","repository":"a/b","includePrereleases":1}`: false,
+	} {
+		err := r.ValidateConfig(TypeChangelog, json.RawMessage(cfg))
+		if ok && err != nil {
+			t.Errorf("%s: unexpected error %v", cfg, err)
+		}
+		if !ok && !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("%s: want ErrInvalidConfig, got %v", cfg, err)
+		}
+	}
+}
+
+const releasesJSON = `[
+  {"id": 3, "tag_name": "v1.3.0-rc1", "name": "", "body": "RC", "html_url": "https://github.com/acme/tool/releases/tag/v1.3.0-rc1",
+   "draft": false, "prerelease": true, "published_at": "2026-03-01T10:00:00Z"},
+  {"id": 4, "tag_name": "v1.4.0", "name": "Draft", "draft": true, "prerelease": false},
+  {"id": 2, "tag_name": "v1.2.0", "name": "Version 1.2", "body": "## Neu\n- Dinge", "html_url": "https://github.com/acme/tool/releases/tag/v1.2.0",
+   "draft": false, "prerelease": false, "published_at": "2026-02-01T10:00:00Z", "author": {"login": "octo"}},
+  {"id": 1, "tag_name": "v1.1.0", "name": "v1.1.0", "body": "Fixes", "html_url": "https://github.com/acme/tool/releases/tag/v1.1.0",
+   "draft": false, "prerelease": false, "published_at": "2026-01-01T10:00:00Z"}
+]`
+
+func TestChangelogGitHub(t *testing.T) {
+	js := newJSONServer(t, releasesJSON)
+	js.etag.Store(`"r1"`)
+	c := NewChangelog(ChangelogOptions{GitHubAPIBase: js.srv.URL + "/", GitHubToken: "test-token"})
+	ctx := context.Background()
+	cfg := json.RawMessage(`{"mode":"github","repository":"acme/tool","initialItems":5}`)
+
+	items, cur, err := c.Fetch(ctx, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqIDs(t, "first", items, "github-release:1", "github-release:2")
+	req := js.req()
+	if req.URL.Path != "/repos/acme/tool/releases" || req.URL.Query().Get("per_page") != "30" {
+		t.Errorf("request %s", req.URL)
+	}
+	if got := req.Header.Get("Authorization"); got != "Bearer test-token" {
+		t.Errorf("authorization %q", got)
+	}
+	if got := req.Header.Get("User-Agent"); got != DefaultUserAgent() {
+		t.Errorf("user agent %q", got)
+	}
+	if got := req.Header.Get("Accept"); got != "application/vnd.github+json" {
+		t.Errorf("accept %q", got)
+	}
+	it := items[1]
+	if it.Title != "tool Version 1.2" || it.URL != "https://github.com/acme/tool/releases/tag/v1.2.0" ||
+		it.Content != "## Neu\n- Dinge" || it.PublishedAt == nil || !it.PublishedAt.Equal(time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("item %+v", it)
+	}
+	if !strings.Contains(string(it.Raw), `"author":"octo"`) || !strings.Contains(string(it.Raw), `"tag":"v1.2.0"`) {
+		t.Errorf("raw %s", it.Raw)
+	}
+
+	// Not modified keeps the cursor.
+	items, cur2, err := c.Fetch(ctx, cfg, cur)
+	if err != nil || len(items) != 0 || string(cur2) != string(cur) {
+		t.Fatalf("not modified: %v %d %s", err, len(items), cur2)
+	}
+	if js.req().Header.Get("If-None-Match") != `"r1"` {
+		t.Errorf("no conditional request")
+	}
+
+	// A new release appears.
+	js.etag.Store(`"r2"`)
+	js.body.Store(strings.Replace(releasesJSON, "[", `[{"id": 5, "tag_name": "v1.5.0", "draft": false, "prerelease": false,
+	  "html_url": "https://github.com/acme/tool/releases/tag/v1.5.0", "published_at": "2026-04-01T10:00:00Z"},`, 1))
+	items, _, err = c.Fetch(ctx, cfg, cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqIDs(t, "second", items, "github-release:5")
+	if items[0].Title != "tool v1.5.0" {
+		t.Errorf("title from tag: %q", items[0].Title)
+	}
+
+	// Prereleases on request.
+	items, _, err = c.Fetch(ctx, json.RawMessage(`{"mode":"github","repository":"acme/tool","includePrereleases":true,"initialItems":10}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqIDs(t, "prereleases", items, "github-release:1", "github-release:2", "github-release:3", "github-release:5")
+}
+
+func TestChangelogGitHubErrors(t *testing.T) {
+	js := newJSONServer(t, `{"message":"x"}`)
+	c := NewChangelog(ChangelogOptions{GitHubAPIBase: js.srv.URL})
+	cfg := json.RawMessage(`{"mode":"github","repository":"acme/tool"}`)
+	ctx := context.Background()
+
+	if _, _, err := c.Fetch(ctx, cfg, nil); err == nil {
+		t.Fatal("object instead of array must fail")
+	} else if _, ok := IsFetchError(err); !ok {
+		t.Fatalf("want FetchError, got %v", err)
+	}
+	if js.req().Header.Get("Authorization") != "" {
+		t.Error("authorization sent without token")
+	}
+	js.status.Store(http.StatusNotFound)
+	_, _, err := c.Fetch(ctx, cfg, nil)
+	if fe, ok := IsFetchError(err); !ok || fe.Status != 404 || !strings.Contains(fe.Message, "acme/tool") {
+		t.Fatalf("404: %v", err)
+	}
+	js.status.Store(http.StatusForbidden)
+	_, _, err = c.Fetch(ctx, cfg, nil)
+	if fe, ok := IsFetchError(err); !ok || !strings.Contains(fe.Message, "Limit") {
+		t.Fatalf("403: %v", err)
+	}
+}
+
+func TestChangelogFeedMode(t *testing.T) {
+	feed := `{"version":"https://jsonfeed.org/version/1.1","title":"Changelog","items":[
+	  {"id":"2.0","title":"Version 2.0","content_text":"Groß","url":"https://example.org/changelog#2.0","date_published":"2026-02-01T00:00:00Z"},
+	  {"id":"1.0","title":"Version 1.0","content_text":"Erste","url":"https://example.org/changelog#1.0","date_published":"2026-01-01T00:00:00Z"}]}`
+	js := newJSONServer(t, feed)
+	c := NewChangelog(ChangelogOptions{})
+	items, _, err := c.Fetch(context.Background(), json.RawMessage(`{"url":"`+js.srv.URL+`/feed.json"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqIDs(t, "feed", items, "1.0", "2.0")
+	if got := js.req().Header.Get("User-Agent"); got != DefaultUserAgent() {
+		t.Errorf("user agent %q", got)
+	}
+}
+
+const incidentsJSON = `{
+  "page": {"id": "p", "name": "Acme Status", "url": "https://status.acme.test"},
+  "incidents": [
+    {"id": "inc3", "name": "Wartung DNS", "status": "investigating", "impact": "minor",
+     "shortlink": "https://stspg.io/inc3", "created_at": "2026-03-03T10:00:00Z",
+     "incident_updates": [{"body": "Wir prüfen.", "status": "investigating", "created_at": "2026-03-03T10:00:00Z"}]},
+    {"id": "inc2", "name": "API <b>down</b>", "status": "identified", "impact": "critical",
+     "created_at": "2026-03-02T10:00:00Z",
+     "incident_updates": [
+       {"body": "Ursache gefunden.", "status": "identified", "created_at": "2026-03-02T11:00:00Z"},
+       {"body": "Wir prüfen.", "status": "investigating", "created_at": "2026-03-02T10:00:00Z"}]},
+    {"id": "inc1", "name": "Alte Störung", "status": "resolved", "impact": "major",
+     "created_at": "2026-03-01T10:00:00Z", "resolved_at": "2026-03-01T12:00:00Z",
+     "incident_updates": [{"body": "Behoben.", "status": "resolved", "created_at": "2026-03-01T12:00:00Z"}]}
+  ]
+}`
+
+func TestStatusIncidents(t *testing.T) {
+	js := newJSONServer(t, incidentsJSON)
+	s := NewStatus(HTTPOptions{})
+	ctx := context.Background()
+	cfg := json.RawMessage(`{"url":"` + js.srv.URL + `/","initialItems":10}`)
+
+	items, cur, err := s.Fetch(ctx, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if js.req().URL.Path != "/api/v2/incidents.json" {
+		t.Errorf("path %s", js.req().URL.Path)
+	}
+	// inc1 is already resolved: only the resolved item.
+	eqIDs(t, "first", items, "incident:inc1:resolved", "incident:inc2:new", "incident:inc3:new")
+	inc2 := items[1]
+	if inc2.Title != "Störung: API down" || inc2.Summary != "Ursache gefunden." ||
+		inc2.URL != "https://status.acme.test/incidents/inc2" ||
+		!strings.Contains(inc2.Content, "investigating: Wir prüfen.") {
+		t.Errorf("inc2 %+v", inc2)
+	}
+	if items[0].Title != "Behoben: Alte Störung" || items[2].URL != "https://stspg.io/inc3" {
+		t.Errorf("items %+v", items)
+	}
+	if !strings.Contains(string(inc2.Raw), `"impact":"critical"`) || !strings.Contains(string(inc2.Raw), `"page":"Acme Status"`) {
+		t.Errorf("raw %s", inc2.Raw)
+	}
+
+	// Nothing new on an unchanged page.
+	items, cur, err = s.Fetch(ctx, cfg, cur)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("unchanged: %v %v", err, ids(items))
+	}
+
+	// inc2 resolves; inc2 disappears later without being reported again.
+	js.body.Store(strings.Replace(incidentsJSON, `"status": "identified", "impact": "critical"`,
+		`"status": "resolved", "impact": "critical", "resolved_at": "2026-03-02T15:00:00Z"`, 1))
+	items, cur, err = s.Fetch(ctx, cfg, cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqIDs(t, "resolved", items, "incident:inc2:resolved")
+	if items[0].Title != "Behoben: API down" || !items[0].PublishedAt.Equal(time.Date(2026, 3, 2, 15, 0, 0, 0, time.UTC)) {
+		t.Errorf("resolved item %+v", items[0])
+	}
+	js.body.Store(`{"incidents":[]}`)
+	if items, _, err = s.Fetch(ctx, cfg, cur); err != nil || len(items) != 0 {
+		t.Fatalf("empty: %v %v", err, ids(items))
+	}
+}
+
+func TestStatusFilters(t *testing.T) {
+	js := newJSONServer(t, incidentsJSON)
+	s := NewStatus(HTTPOptions{})
+	ctx := context.Background()
+
+	items, cur, err := s.Fetch(ctx, json.RawMessage(`{"url":"`+js.srv.URL+`/api/v2/incidents.json","minImpact":"major","includeResolved":false,"initialItems":10}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqIDs(t, "major only", items, "incident:inc2:new")
+	// inc1 (resolved, not reported) must not show up as new later either.
+	var c seenCursor
+	_ = json.Unmarshal(cur, &c)
+	if !strings.Contains(strings.Join(c.Seen, ","), "incident:inc1:new") {
+		t.Errorf("seen %v", c.Seen)
+	}
+
+	if err := DefaultRegistry().ValidateConfig(TypeStatus, json.RawMessage(`{"url":"https://x.test","minImpact":"huge"}`)); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("invalid minImpact accepted: %v", err)
+	}
+
+	js.body.Store(`<html>`)
+	if _, _, err := s.Fetch(ctx, json.RawMessage(`{"url":"`+js.srv.URL+`"}`), nil); err == nil {
+		t.Error("html accepted")
+	}
+}
+
+func TestOffers(t *testing.T) {
+	now := time.Date(2027, 4, 10, 12, 0, 0, 0, time.UTC)
+	clock := now
+	body := `[
+	  {"id": "spring", "title": "Frühling", "description": "<p>20 % Rabatt</p>", "url": "/angebote/spring",
+	   "validFrom": "2027-04-01", "validUntil": "2027-04-30", "price": "4,99 €"},
+	  {"id": 42, "title": "Dauerangebot", "price": 9.5},
+	  {"id": "old", "title": "Winter", "validUntil": "2027-03-31"},
+	  {"id": "today", "title": "Nur heute", "validUntil": "2027-04-10"},
+	  {"id": "future", "title": "Sommer", "validFrom": "2027-06-01T00:00:00+02:00"},
+	  {"id": "bad", "title": "Kaputt", "validUntil": "morgen"},
+	  {"id": "", "title": "Ohne ID"},
+	  {"id": "notitle", "title": ""},
+	  {"id": "spring", "title": "Doppelt"}
+	]`
+	js := newJSONServer(t, body)
+	js.etag.Store(`"o1"`)
+	o := NewOffers(HTTPOptions{Now: func() time.Time { return clock }})
+	ctx := context.Background()
+	cfg := json.RawMessage(`{"url":"` + js.srv.URL + `/offers.json","initialItems":10}`)
+
+	items, cur, err := o.Fetch(ctx, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if js.req().Header.Get("If-None-Match") != "" {
+		t.Error("offers must not send conditional requests")
+	}
+	// Undated offers sort behind dated ones; result is oldest first.
+	eqIDs(t, "first", items, "offer:today", "offer:42", "offer:spring")
+	sp := items[2]
+	if sp.Title != "Frühling" || sp.Summary != "20 % Rabatt" || sp.URL != js.srv.URL+"/angebote/spring" ||
+		!strings.Contains(string(sp.Raw), `"price":"4,99 €"`) ||
+		!strings.Contains(string(sp.Raw), `"validUntil":"2027-05-01T00:00:00Z"`) {
+		t.Errorf("spring %+v raw %s", sp, sp.Raw)
+	}
+	if !strings.Contains(string(items[1].Raw), `"price":"9.5"`) {
+		t.Errorf("numeric price: %s", items[1].Raw)
+	}
+
+	// Later the future offer becomes valid; known ones are not repeated.
+	clock = time.Date(2027, 6, 2, 0, 0, 0, 0, time.UTC)
+	items, _, err = o.Fetch(ctx, cfg, cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqIDs(t, "later", items, "offer:future")
+
+	// Wrapped form and errors.
+	js.body.Store(`{"offers":[{"id":"w","title":"Wrapped"}]}`)
+	items, _, err = o.Fetch(ctx, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqIDs(t, "wrapped", items, "offer:w")
+	js.body.Store(`"nope"`)
+	if _, _, err := o.Fetch(ctx, cfg, nil); err == nil {
+		t.Error("invalid document accepted")
+	}
+}
+
+func TestHTTPBodyLimitAndTimeout(t *testing.T) {
+	js := newJSONServer(t, `[`+strings.Repeat(`{"id":"x","title":"y"},`, 100)+`{"id":"z","title":"z"}]`)
+	o := NewOffers(HTTPOptions{MaxBytes: 256})
+	_, _, err := o.Fetch(context.Background(), json.RawMessage(`{"url":"`+js.srv.URL+`"}`), nil)
+	if fe, ok := IsFetchError(err); !ok || !strings.Contains(fe.Message, "zu groß") {
+		t.Fatalf("size limit: %v", err)
+	}
+
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer slow.Close()
+	s := NewStatus(HTTPOptions{HTTPClient: &http.Client{Timeout: 50 * time.Millisecond}})
+	_, _, err = s.Fetch(context.Background(), json.RawMessage(`{"url":"`+slow.URL+`"}`), nil)
+	if _, ok := IsFetchError(err); !ok {
+		t.Fatalf("timeout: %v", err)
+	}
+}
