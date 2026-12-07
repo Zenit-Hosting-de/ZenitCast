@@ -1,0 +1,443 @@
+# ZenitCast – Benutzerhandbuch
+
+Dieses Handbuch führt dich durch die tägliche Arbeit mit ZenitCast: von der Ersteinrichtung über Quellen, Ideen und
+Entwürfe bis zur Veröffentlichung und Auswertung. Installation und Betrieb (Compose, Kubernetes, Backups) stehen in
+[DEPLOYMENT.md](DEPLOYMENT.md), die REST-Schnittstelle in [API.md](API.md), rechtliche Hinweise in [LEGAL.md](LEGAL.md).
+
+Funktionen, die noch nicht fertig sind, sind mit **(geplant)** markiert.
+
+## Inhalt
+
+1. [Erster Start mit dem Setup-Key](#1-erster-start-mit-dem-setup-key)
+2. [Benutzer und Rollen](#2-benutzer-und-rollen)
+3. [LLM-CLIs installieren und anmelden](#3-llm-clis-installieren-und-anmelden)
+4. [Markenstimme und Einstellungen](#4-markenstimme-und-einstellungen)
+5. [Quellen](#5-quellen)
+6. [Von der Idee zum Entwurf](#6-von-der-idee-zum-entwurf)
+7. [Freigabe](#7-freigabe)
+8. [Planen: Zeitslots und Wiederholungen](#8-planen-zeitslots-und-wiederholungen)
+9. [Veröffentlichen](#9-veröffentlichen)
+10. [Plattformen verbinden](#10-plattformen-verbinden)
+11. [Kampagnen und UTM-Links](#11-kampagnen-und-utm-links)
+12. [Übersicht und Kennzahlen](#12-übersicht-und-kennzahlen)
+13. [Fehlerbehebung](#13-fehlerbehebung)
+
+---
+
+## 1. Erster Start mit dem Setup-Key
+
+Solange es keinen Benutzer gibt, ist die Instanz im **Setup-Modus**: Nur `/setup` ist erreichbar.
+
+1. Hol dir den Setup-Key. Hast du `ZENITCAST_SETUP_KEY` gesetzt, ist es dieser Wert. Sonst hat die App beim Start einen
+   zufälligen Key erzeugt und **einmalig** ins Log geschrieben:
+   ```sh
+   docker compose -f compose.json logs app | grep -i "setup key"
+   ```
+2. Öffne die Adresse aus `ZENITCAST_PUBLIC_URL` (z. B. <http://localhost:8080>). Du landest automatisch auf `/setup`.
+3. Gib den Key ein und lege das erste **Admin-Konto** an (Benutzername, Anzeigename, Passwort).
+4. Danach ist der Setup-Modus dauerhaft beendet. Der Key ist ab jetzt wertlos, auch wenn die Variable gesetzt bleibt.
+
+Alle Admin-Zugänge verloren? Setz im App-Container ein neues Passwort:
+
+```sh
+zenitcast admin reset --user <name>
+```
+
+## 2. Benutzer und Rollen
+
+Unter **Einstellungen** legt ein Admin weitere Benutzer an, ändert Rollen, setzt Passwörter zurück oder deaktiviert
+Konten.
+
+| Rolle | Darf |
+|---|---|
+| **Admin** | alles: Benutzer, Konfiguration, LLM-CLIs, Plattform-Konten, Quellen, Zeitslots, Audit-Log |
+| **Editor** | Ideen anlegen und annehmen, Entwürfe bearbeiten, neu erzeugen und zur Freigabe einreichen, Kampagnen pflegen, Quellen manuell abrufen |
+| **Reviewer** | Entwürfe freigeben oder ablehnen, planen, Termine verschieben, fehlgeschlagene Veröffentlichungen erneut anstoßen |
+
+Lesen dürfen alle angemeldeten Benutzer. Die genaue Zuordnung pro Endpunkt steht in [API.md](API.md).
+
+Tipp: Gib dir selbst als Admin nicht automatisch jede Arbeit. Trenn Schreiben (Editor) und Freigeben (Reviewer), dann
+gilt wirklich das Vier-Augen-Prinzip.
+
+Anmeldung per OIDC/SSO ist **(geplant)**.
+
+## 3. LLM-CLIs installieren und anmelden
+
+ZenitCast schreibt Texte nicht selbst, sondern ruft **Agent-CLIs** auf, die mit deinem eigenen Konto beim Anbieter
+angemeldet sind. Das Image enthält keine CLI – du installierst sie über die UI direkt beim Anbieter. Mitgeliefert sind
+Presets für **Claude Code** (Anthropic) und die **Antigravity-CLI** (Google).
+
+Alles passiert unter **LLM → Adapter** und ist nur für Admins sichtbar.
+
+### 3.1 Installieren
+
+1. Klick beim gewünschten Adapter auf **Installieren**.
+2. Die UI zeigt den Anbieter und einen Link zu dessen Nutzungsbedingungen. Lies sie und bestätige ausdrücklich, dass die
+   Software beim Anbieter heruntergeladen wird und dessen Bedingungen gelten. Diese Bestätigung wird mit deinem Namen
+   und der Uhrzeit im Audit-Log gespeichert.
+3. Der Worker führt den offiziellen Installationsbefehl aus dem Preset aus. Die Ausgabe siehst du live. Die CLI landet
+   auf dem Worker-Volume (`/data/tools`) und überlebt Neustarts und Image-Updates.
+4. Danach wird die installierte Version angezeigt. Aktualisieren und Entfernen funktionieren genauso.
+
+**Antigravity:** Das Preset enthält keine fest eingetragene Installationsadresse. Trag unter **LLM** im Adapter
+`antigravity` bei `install.env.AGY_INSTALL_URL` die offizielle Installationsadresse von Google ein, bevor du
+installierst. Sonst bricht die Installation mit einem Hinweis ab.
+
+### 3.2 Anmelden
+
+Klick auf **Anmelden**. Der Worker startet den Login-Befehl des Presets in einem Terminal, das in deinen Browser
+gestreamt wird:
+
+- **Claude Code:** `claude setup-token`. Öffne den angezeigten Link, melde dich bei Anthropic an und füg den Code ins
+  Terminal ein.
+- **Antigravity:** `agy` startet den Login-Dialog der CLI. Folge den Anweisungen im Terminal.
+
+Die Sitzung endet automatisch nach 10 Minuten und wird protokolliert. Die Login-Daten schreibt die CLI selbst nach
+`/data/cli-home` auf dem Worker.
+
+Wenn das nicht klappt, gibt es zwei Alternativen:
+
+- **Anmeldedaten hochladen:** Manche CLIs melden sich nur per Browser-Weiterleitung auf `localhost` an, was im Container
+  nicht funktioniert. Melde dich dann lokal auf deinem Rechner an und lade das Konfigurationsverzeichnis der CLI als
+  `tar.gz` oder `zip` hoch.
+- **Token eintragen:** Wo die CLI einen langlebigen Token unterstützt (z. B. Claude Code), trägst du ihn ein. Er wird
+  verschlüsselt in der Datenbank gespeichert und nur für den einzelnen Aufruf an den Worker übergeben.
+
+Ohne UI geht es auch direkt im Container:
+
+```sh
+docker compose -f compose.json exec worker claude
+kubectl exec -it -n zenitcast deploy/worker -- claude
+```
+
+### 3.3 Status und Routing
+
+Nach jeder Anmeldung prüft eine Health-Probe sofort, ob der Adapter antwortet. Die Übersicht zeigt pro Adapter:
+
+| Status | Bedeutung |
+|---|---|
+| `UP` | bereit |
+| `PAUSED` | Nutzungslimit erreicht, pausiert bis zur Reset-Zeit (siehe [13](#13-fehlerbehebung)) |
+| `NOT_LOGGED_IN` | installiert, aber nicht (mehr) angemeldet |
+| `NOT_INSTALLED` | noch nicht installiert |
+| `UNREACHABLE` | Worker antwortet nicht |
+| `DISABLED` | in der Konfiguration abgeschaltet |
+
+Unter **LLM** legst du im Dokument `llm` fest, welcher Adapter für welche Aufgabe zuerst gefragt wird (`ideas`,
+`drafts`, `draft-variants`). Fällt der erste aus, springt der nächste ein. Unter **LLM** siehst du außerdem Statistiken,
+Jobs und – als Admin – die einzelnen Aufrufe mit Prompt und Antwort.
+
+## 4. Markenstimme und Einstellungen
+
+Unter **Einstellungen** pflegst du die fachliche Konfiguration. Jedes Dokument hat ein Formular für die üblichen Felder,
+einen JSON-Editor für alles, eine Versionshistorie (mit Zurücksetzen) sowie Export und Import.
+
+| Dokument | Was du einstellst |
+|---|---|
+| `brand` | Tonalität, Anrede (Du/Sie), verbotene Formulierungen, Standard-Hashtags, Produkte mit Links, Calls-to-Action, Beispieltexte |
+| `platforms` | pro Plattform Länge, Ton, Hashtag-Regeln, Standard-Zeitslots |
+| `prompts` | eigene Prompt-Vorlagen (überschreiben die mitgelieferten) |
+| `general` | Zeitzone (Standard `Europe/Berlin`), Sprache, Aufbewahrung der LLM-Logs in Tagen (Standard 90) |
+| `llm` | Adapter, Modelle, Timeouts, Routing, Warteschlange |
+
+Ein ausgefülltes Beispiel für eine Markenstimme liegt in `defaults/examples/`. Übernimm es nicht 1:1, sondern
+beschreib deine eigene Marke: Je konkreter die Beispiele und Verbote, desto weniger musst du später nachbessern.
+
+Änderungen gelten sofort. Gibt es zwischen Laden und Speichern eine neuere Version, bekommst du einen Konflikt
+gemeldet und lädst neu.
+
+## 5. Quellen
+
+Unter **Quellen** legst du fest, woraus ZenitCast Ideen macht. Quellen anlegen und ändern darf nur ein Admin,
+manuell abrufen auch ein Editor.
+
+| Typ | Liest |
+|---|---|
+| `rss` | RSS- oder Atom-Feed, z. B. dein Blog |
+| `changelog` | Release Notes als JSON Feed/Atom/RSS oder GitHub-Releases über die offizielle GitHub-API |
+| `status` | Statuspage-kompatible API (`/api/v2/incidents.json`), neue und behobene Störungen, filterbar nach Schweregrad |
+| `offers` | einen JSON-Endpunkt mit deinen Angeboten (`id`, `title`, `description`, `url`, `validFrom`, `validUntil`, optional `price`); abgelaufene Angebote werden übersprungen |
+| `manual` | Ideen, die du selbst in der UI eingibst |
+
+Pro Quelle stellst du ein:
+
+- **Abrufintervall** – neue Einträge werden über eine stabile ID erkannt, nichts wird doppelt übernommen.
+- **Ideen automatisch erzeugen** (Standard an).
+- **Auto-Freigabe** (Standard **aus**). Lass sie aus, solange du der Quelle nicht vollständig vertraust. Automatisch
+  freigegebene Entwürfe tragen im Audit den Akteur `system:auto-approve`.
+- **Standard-Kampagne** und **Zielplattformen**.
+
+Mit **Jetzt abrufen** holst du neue Einträge sofort.
+
+ZenitCast liest nur Feeds und APIs, die du angibst. Webseiten werden nicht ausgelesen (kein Scraping).
+
+## 6. Von der Idee zum Entwurf
+
+**Ideen:** Aus jedem neuen Quelleneintrag erzeugt das LLM Ideen (Titel, Blickwinkel, Notizen). Du kannst auch selbst
+eine Idee anlegen, mit optionaler Kampagne, Ziel-URL und Plattformen.
+
+Unter **Ideen** entscheidest du:
+
+- **Annehmen:** Du wählst die Zielplattformen und ob du **zwei Varianten** nebeneinander haben willst. Für jede
+  Plattform wird ein Entwurf erzeugt.
+- **Verwerfen:** Die Idee verschwindet aus der Liste.
+
+**Entwürfe** entstehen asynchron. Den Fortschritt siehst du unter **LLM → Jobs**. Ein Entwurf enthält Text, Hashtags,
+den Link und gegebenenfalls Warnungen (z. B. zu lang für die Plattform).
+
+Links schreibt nie das LLM. Es setzt nur einen Platzhalter, den ZenitCast durch den echten Link mit UTM-Parametern
+ersetzt (siehe [11](#11-kampagnen-und-utm-links)).
+
+Im Entwurf kannst du:
+
+- Text, Hashtags, Link und Konto **bearbeiten**,
+- mit einem Hinweis **neu erzeugen** lassen (z. B. „kürzer, ohne Emojis“),
+- bei Varianten eine **auswählen**,
+- ihn **zur Freigabe einreichen**.
+
+## 7. Freigabe
+
+Ohne Freigabe wird nichts veröffentlicht. Unter **Freigabe** siehst du alle Entwürfe im Status `IN_REVIEW`, mit
+Vorschau, Varianten, Prüfhinweisen der Plattform und dem Verlauf.
+
+- **Freigeben** (Reviewer): optional mit Kommentar.
+- **Ablehnen** (Reviewer): mit Kommentar, damit der Editor weiß, was zu ändern ist.
+
+Eine Freigabe gilt für **genau diese Version**. Ändert danach jemand den Text, geht der Entwurf automatisch zurück auf
+`IN_REVIEW` und muss neu freigegeben werden. Jeder Schritt steht mit Person, Zeit und Kommentar im Verlauf.
+
+Statusablauf eines Entwurfs:
+
+```
+DRAFT → IN_REVIEW → APPROVED → SCHEDULED → PUBLISHING → PUBLISHED
+            ↓                                   ↓
+         REJECTED                             FAILED → (erneut) → SCHEDULED
+```
+
+## 8. Planen: Zeitslots und Wiederholungen
+
+Ein freigegebener Entwurf wird geplant (Reviewer):
+
+- **Nächster freier Slot:** ZenitCast schlägt den nächsten passenden Zeitslot für Plattform und Konto vor.
+- **Fester Zeitpunkt:** du wählst Datum und Uhrzeit selbst.
+- **Wiederholung:** du gibst eine Regel im RRULE-Format an, optional mit Enddatum oder maximaler Anzahl. Termine werden
+  rollierend 30 Tage im Voraus angelegt.
+
+Beispiele für Wiederholungen:
+
+| Regel | Bedeutung |
+|---|---|
+| `FREQ=WEEKLY;BYDAY=MO;BYHOUR=9;BYMINUTE=0` | jeden Montag um 9:00 |
+| `FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=10` | am Monatsersten um 10:00 |
+
+**Zeitslots** pflegt ein Admin unter **Termine**: pro Plattform und optional pro Konto ein Wochentag, eine Uhrzeit und
+eine Zeitzone. Standard-Slots je Plattform kommen aus dem Dokument `platforms`.
+
+Unter **Termine** siehst du alle geplanten Veröffentlichungen. Du kannst sie verschieben oder streichen.
+**Zurückziehen** setzt den Entwurf auf `DRAFT` zurück und streicht alle offenen Termine.
+
+## 9. Veröffentlichen
+
+Das passiert automatisch: Der Scheduler prüft alle 15 Sekunden, welche Termine fällig sind, und übergibt sie an die
+Plattform. Veröffentlicht wird nur, wenn die freigegebene Version noch aktuell ist.
+
+- Bei Netzfehlern, Serverfehlern und Rate-Limits versucht ZenitCast es später erneut (unter Beachtung von
+  `Retry-After` bzw. den Rate-Limit-Headern der Plattform).
+- Bei anderen Fehlern (z. B. Text abgelehnt, Konto getrennt) landet der Termin auf `FAILED`, mit Fehlermeldung.
+- Doppelte Posts werden so weit wie möglich verhindert: Mastodon bekommt einen Idempotency-Key; bei LinkedIn und X
+  wird ein als Duplikat abgelehnter Wiederholungsversuch dem ursprünglichen Post zugeordnet. Bei Meta gibt es keinen
+  solchen Mechanismus – siehe [13](#13-fehlerbehebung).
+
+Nach der Veröffentlichung siehst du den Link zum Post direkt am Termin.
+
+## 10. Plattformen verbinden
+
+Konten verbindest du als Admin unter **Konten**. Zugangsdaten (Webhook-URLs, Tokens, OAuth-Secrets) werden mit
+`ZENITCAST_ENCRYPTION_KEY` verschlüsselt gespeichert und nie an den Browser geschickt; du siehst nur „verbunden“ und
+gegebenenfalls das Ablaufdatum. Mit **Testen** prüfst du die Verbindung.
+
+Für OAuth-Plattformen gilt:
+
+- Du registrierst **deine eigene App** beim Anbieter. ZenitCast bringt keine App mit.
+- Als Redirect-/Callback-URL trägst du dort ein: `${ZENITCAST_PUBLIC_URL}/api/oauth/<plattform>/callback`, also z. B.
+  `https://cast.example.com/api/oauth/linkedin/callback`. `ZENITCAST_PUBLIC_URL` muss von außen per HTTPS erreichbar sein.
+- Client-ID und Client-Secret trägst du in ZenitCast pro Plattform ein (verschlüsselt gespeichert).
+- Tokens werden vor Ablauf automatisch erneuert.
+
+### Stand der Plattformen
+
+| Plattform | Anmeldung | Stand |
+|---|---|---|
+| Discord | Webhook-URL | MVP |
+| Mastodon | OAuth pro Instanz | MVP |
+| Bluesky | Handle + App-Passwort | Connector vorhanden, Einbindung in die UI **(geplant)** |
+| LinkedIn | OAuth 2.0 (Organisationsseite) | Connector vorhanden, Einbindung in die UI **(geplant)** |
+| X | OAuth 2.0 mit PKCE | Connector vorhanden, Einbindung in die UI **(geplant)** |
+| Reddit | OAuth 2.0 | Connector vorhanden, Einbindung in die UI **(geplant)** |
+| Meta (Facebook-Seite / Instagram) | Facebook Login (OAuth) | Connector vorhanden, Einbindung in die UI **(geplant)** |
+
+Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten**.
+
+### Discord
+
+- **Was du brauchst:** einen Webhook für den Zielkanal. In Discord: Servereinstellungen → Integrationen → Webhooks →
+  Neuer Webhook, Kanal wählen, URL kopieren. Dafür brauchst du die Berechtigung „Webhooks verwalten“.
+- **In ZenitCast:** Konto anlegen, Plattform Discord, Webhook-URL einfügen. Es werden nur Discord-Adressen akzeptiert.
+- **Metriken:** keine.
+- Doku: [Discord Webhooks](https://discord.com/developers/docs/resources/webhook),
+  [Webhooks einrichten](https://support.discord.com/hc/de/articles/228383668)
+
+### Mastodon
+
+- **Was du brauchst:** ein Konto auf einer Mastodon-Instanz. Eine App musst du nicht selbst anlegen: ZenitCast
+  registriert sich beim Verbinden automatisch bei deiner Instanz (Scopes `read:accounts read:statuses write:statuses`).
+- **In ZenitCast:** Konto verbinden, Instanz-URL angeben (z. B. `https://mastodon.social`), bei der Instanz anmelden und
+  den Zugriff erlauben.
+- **Wichtig:** Markiere das Konto in Mastodon unter Profil bearbeiten als **Bot** („Dies ist ein automatisiertes Konto“),
+  wenn es überwiegend automatisch postet, und beachte die Regeln deiner Instanz.
+- **Metriken:** Favoriten, Boosts, Antworten.
+- Doku: [Mastodon: OAuth-Token holen](https://docs.joinmastodon.org/client/token/),
+  [Statuses API](https://docs.joinmastodon.org/methods/statuses/)
+
+### Bluesky **(UI geplant)**
+
+- **Was du brauchst:** ein **App-Passwort**, nicht dein Hauptpasswort. In Bluesky: Einstellungen → Datenschutz und
+  Sicherheit → App-Passwörter → neues App-Passwort anlegen.
+- **Anmeldung:** Handle (z. B. `name.bsky.social`) + App-Passwort. Anmeldung per OAuth ist **(geplant)**.
+- **Metriken:** Likes, Reposts, Antworten.
+- Doku: [Bluesky API: Get Started](https://docs.bsky.app/docs/get-started),
+  [Posts erstellen](https://docs.bsky.app/docs/advanced-guides/posts)
+
+### LinkedIn **(UI geplant)**
+
+- **Was du brauchst:** eine App im [LinkedIn Developer Portal](https://www.linkedin.com/developers/apps), verknüpft mit
+  deiner Unternehmensseite, mit Zugriff auf die **Community Management API**. Diesen Zugriff musst du bei LinkedIn
+  beantragen. Scopes: `w_organization_social r_organization_social`. Dein LinkedIn-Konto braucht eine Admin- bzw.
+  Content-Rolle auf der Seite.
+- **Gepostet wird** als Organisationsseite, nicht als Person.
+- **Metriken:** Share Statistics der Organisation.
+- Doku: [Posts API](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api),
+  [Community Management API](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/community-management-overview)
+
+### X **(UI geplant)**
+
+- **Was du brauchst:** ein Projekt mit App im [X Developer Portal](https://developer.x.com/), OAuth 2.0 aktiviert,
+  App-Typ „Web App“ (vertraulicher Client), Berechtigung **Read and write**. Scopes:
+  `tweet.read tweet.write users.read offline.access`. Welche Endpunkte (z. B. Metriken) du nutzen darfst, hängt von
+  deinem API-Tarif ab.
+- **Wichtig:** Kennzeichne automatisierte Konten mit dem **Automated-Label** in den Kontoeinstellungen und halte dich an
+  die Automatisierungsregeln (siehe [LEGAL.md](LEGAL.md)).
+- **Metriken:** `public_metrics`, je nach Tarif.
+- Doku: [X API v2](https://docs.x.com/x-api/introduction),
+  [OAuth 2.0 mit PKCE](https://docs.x.com/resources/fundamentals/authentication/oauth-2-0/authorization-code)
+
+### Reddit **(UI geplant)**
+
+- **Was du brauchst:** eine App vom Typ **web app** unter <https://www.reddit.com/prefs/apps>. Scopes:
+  `identity read submit`. Beachte die Data-API-Bedingungen von Reddit; für manche Nutzungen musst du API-Zugang erst
+  beantragen.
+- **Einstellungen pro Konto:** Subreddit, ggf. Flair (manche Subreddits verlangen eines) und ein eindeutiger
+  **User-Agent** im Format `<plattform>:<app-id>:<version> (by /u/<benutzername>)`. Reddit verlangt das.
+- **Rate-Limits:** ZenitCast liest die Rate-Limit-Header und wartet, bis das Fenster zurückgesetzt ist.
+- **Metriken:** Score, Kommentare, Upvote-Anteil.
+- Doku: [Reddit API](https://www.reddit.com/dev/api/), [OAuth2](https://github.com/reddit-archive/reddit/wiki/OAuth2),
+  [Data API Wiki](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki)
+
+### Meta: Facebook-Seite und Instagram **(UI geplant)**
+
+- **Was du brauchst:** eine App im [Meta for Developers](https://developers.facebook.com/apps/)-Portal (Typ Business)
+  mit Facebook Login, eine Facebook-Seite und für Instagram ein **professionelles Instagram-Konto** (Business oder
+  Creator), das mit dieser Seite verknüpft ist. Berechtigungen: `pages_show_list`, `pages_read_engagement`,
+  `pages_manage_posts`, `read_insights`, `instagram_basic`, `instagram_content_publish`, `instagram_manage_insights`,
+  `business_management`. Für den Einsatz außerhalb deiner eigenen Testrollen braucht die App das **App Review** von Meta.
+- **Ziel pro Konto:** `page` (Standard) oder `instagram`.
+- **Instagram braucht ein Bild.** Reine Textposts gibt es dort nicht. Trag in den Kontoeinstellungen eine öffentliche
+  HTTPS-Bild-URL (JPEG) ein, z. B. ein Markenbild. Bilder pro Entwurf sind **(geplant)**.
+- **Metriken:** Reaktionen, Kommentare, Shares und Insights (wenn erlaubt).
+- Doku: [Pages API: Posts](https://developers.facebook.com/docs/pages-api/posts),
+  [Instagram Content Publishing](https://developers.facebook.com/docs/instagram-platform/content-publishing),
+  [App Review](https://developers.facebook.com/docs/resp-plat-initiatives/individual-processes/app-review)
+
+## 11. Kampagnen und UTM-Links
+
+Unter **Kampagnen** (Editor) legst du Kampagnen mit Namen, Kürzel (Slug), Beschreibung und Zeitraum an. Ideen, Posts
+und Quellen können einer Kampagne zugeordnet werden.
+
+Jeder Link in einem Post bekommt automatisch UTM-Parameter:
+
+| Parameter | Wert |
+|---|---|
+| `utm_source` | Plattform, z. B. `mastodon` |
+| `utm_medium` | `social` |
+| `utm_campaign` | Kürzel der Kampagne (nur wenn eine zugeordnet ist) |
+
+Vorhandene UTM-Parameter in der Ziel-URL werden ersetzt, alle anderen Parameter bleiben erhalten. So siehst du in
+deinem Analytics-System, welche Plattform und Kampagne wie viele Besuche gebracht hat.
+
+Der **Kampagnenbericht** zeigt pro Plattform Anzahl der Posts, Likes, Shares, Kommentare, Impressionen und Klicks.
+Klickzahlen direkt aus deinem Analytics-System abzurufen ist **(geplant)**.
+
+## 12. Übersicht und Kennzahlen
+
+Die **Übersicht** zeigt auf einen Blick:
+
+- wie viele Entwürfe auf Freigabe warten,
+- die nächsten geplanten Posts,
+- fehlgeschlagene Veröffentlichungen,
+- den Status der LLM-Adapter,
+- die zuletzt veröffentlichten Posts.
+
+**Plattform-Metriken** werden nach 1 Stunde, 24 Stunden, 7 Tagen und danach wöchentlich bis 30 Tage abgefragt und als
+Momentaufnahmen gespeichert. Was es gibt, hängt von der Plattform ab (siehe [10](#10-plattformen-verbinden)).
+
+Für den Betrieb gibt es `GET /metrics` im Prometheus-Format sowie `/healthz` und `/readyz`.
+
+## 13. Fehlerbehebung
+
+### Adapter steht auf `PAUSED`
+
+Der Anbieter hat ein Nutzungslimit gemeldet. ZenitCast pausiert den Adapter bis zur gemeldeten Reset-Zeit (sonst 60
+Minuten) und leitet Aufträge an den nächsten Adapter im Routing weiter.
+
+- Warte die Reset-Zeit ab – der Adapter läuft danach von selbst wieder.
+- Ist das Limit schon früher wieder frei (z. B. nach einem Tarifwechsel), klick auf **Pause aufheben**.
+- Pausiert es oft: Verteil die Aufgaben im Routing auf mehrere Adapter oder senk die Parallelität im Dokument `llm`.
+
+### Adapter steht auf `NOT_LOGGED_IN`
+
+Die Anmeldung der CLI ist abgelaufen oder ungültig. Melde dich unter **LLM → Adapter** neu an (siehe
+[3.2](#32-anmelden)) und klick danach auf **Prüfen**. Fehlgeschlagene Jobs kannst du unter **LLM → Jobs** erneut starten.
+
+### Plattform-Token abgelaufen oder Konto getrennt
+
+Tokens werden normalerweise automatisch erneuert. Hat jemand den Zugriff der App widerrufen, das Passwort geändert oder
+die Seitenrolle verloren, schlagen Veröffentlichungen mit einem Berechtigungsfehler fehl.
+
+1. Unter **Konten** auf **Testen** klicken.
+2. Schlägt der Test fehl: Konto neu verbinden.
+3. Danach die fehlgeschlagenen Termine erneut anstoßen.
+
+### Veröffentlichung fehlgeschlagen
+
+Unter **Termine** bzw. in der Übersicht siehst du Termine mit Status `FAILED` und die Fehlermeldung.
+
+- **Inhalt abgelehnt** (zu lang, Bild fehlt, Subreddit verlangt Flair): Entwurf anpassen. Danach muss er neu
+  freigegeben und geplant werden.
+- **Berechtigung/Token:** siehe oben.
+- **Vorübergehender Fehler:** ZenitCast hat bereits automatisch wiederholt. Ist die Ursache behoben, klick auf
+  **Erneut versuchen** (Reviewer).
+
+Vorsicht bei **Meta**: Die Graph API kennt keinen Idempotency-Key. Ist ein Versuch nach einem Timeout auf der Plattform
+doch angekommen, entsteht beim erneuten Versuch ein Duplikat. Prüf die Seite, bevor du einen Meta-Post wiederholst.
+
+### Keine neuen Ideen
+
+- Ist die Quelle aktiv und läuft der Abruf ohne Fehler? Die letzte Fehlermeldung steht an der Quelle.
+- Ist „Ideen automatisch erzeugen“ an?
+- Ist mindestens ein Adapter `UP`?
+
+### Weitere Hilfe
+
+Logs der App und des Workers (`docker compose -f compose.json logs app worker`) und das Audit-Log (Admin) helfen bei der
+Ursachensuche. Fehler im Projekt meldest du auf GitHub; Sicherheitslücken bitte vertraulich, siehe
+[SECURITY.md](../SECURITY.md).
