@@ -66,6 +66,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.authFail(w, r, err)
 		return
 	}
+	// End the session the browser still holds (another user's, or a stale
+	// one of the same user) before the new cookie replaces it, so that it
+	// cannot be used any more.
+	if old := s.opts.Auth.SessionToken(r); old != "" && old != ns.Token {
+		if err := s.opts.Auth.Logout(r.Context(), old); err != nil {
+			_ = s.opts.Auth.Logout(r.Context(), ns.Token)
+			s.authFail(w, r, err)
+			return
+		}
+	}
 	s.opts.Auth.SetSessionCookie(w, ns)
 	writeJSON(w, http.StatusOK, sessionInfo{User: *u, CSRFToken: ns.CSRFToken})
 }
