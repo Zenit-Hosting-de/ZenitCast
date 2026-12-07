@@ -1,0 +1,595 @@
+package meta
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+)
+
+const (
+	pageToken = "page-token-SECRET-123"
+	appSecret = "app-secret-SECRET-456"
+	pageID    = "1111"
+	igID      = "17841400000000000"
+)
+
+// fakeGraph records requests and dispatches "METHOD /path" (path without
+// the version prefix) to handlers.
+type fakeGraph struct {
+	t        *testing.T
+	mu       sync.Mutex
+	handlers map[string]http.HandlerFunc
+	calls    []*http.Request
+	forms    []url.Values
+}
+
+func newFake(t *testing.T) (*fakeGraph, *httptest.Server) {
+	f := &fakeGraph{t: t, handlers: map[string]http.HandlerFunc{}}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	return f, srv
+}
+
+func (f *fakeGraph) on(key string, h http.HandlerFunc) { f.handlers[key] = h }
+
+func (f *fakeGraph) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		f.t.Errorf("parse form: %v", err)
+	}
+	f.mu.Lock()
+	f.calls = append(f.calls, r)
+	f.forms = append(f.forms, r.Form)
+	f.mu.Unlock()
+	path, ok := strings.CutPrefix(r.URL.Path, "/v24.0")
+	if !ok {
+		f.t.Errorf("missing version prefix: %s", r.URL.Path)
+	}
+	h, ok := f.handlers[r.Method+" "+path]
+	if !ok {
+		f.t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	h(w, r)
+}
+
+func (f *fakeGraph) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func jsonReply(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+func graphErr(status int, body string, hdr map[string]string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		for k, v := range hdr {
+			w.Header().Set(k, v)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+func newConn(srv *httptest.Server, mod ...func(*Options)) *Connector {
+	o := Options{
+		ClientID: "app-id", ClientSecret: appSecret,
+		GraphBaseURL: srv.URL, DialogBaseURL: "https://dialog.example",
+		ContainerPollInterval: time.Millisecond,
+		ContainerPollAttempts: 3,
+	}
+	for _, m := range mod {
+		m(&o)
+	}
+	return New(o)
+}
+
+func account(st Settings) publish.Account {
+	if st.PageID == "" {
+		st.PageID = pageID
+	}
+	s, _ := json.Marshal(st)
+	c, _ := json.Marshal(Credentials{PageAccessToken: pageToken})
+	return publish.Account{Platform: "meta", Settings: s, Credentials: c}
+}
+
+func igAccount(img string) publish.Account {
+	return account(Settings{Target: TargetInstagram, InstagramUserID: igID, InstagramUsername: "brand", ImageURL: img})
+}
+
+func checkAuth(t *testing.T, r *http.Request) {
+	t.Helper()
+	if got := r.Header.Get("Authorization"); got != "Bearer "+pageToken {
+		t.Errorf("Authorization = %q", got)
+	}
+	if strings.Contains(r.URL.RawQuery, pageToken) {
+		t.Errorf("token in URL: %s", r.URL.RawQuery)
+	}
+	if got := r.Form.Get("appsecret_proof"); got != appSecretProof(appSecret, pageToken) {
+		t.Errorf("appsecret_proof = %q", got)
+	}
+}
+
+func TestPublishPageSuccess(t *testing.T) {
+	f, srv := newFake(t)
+	var form url.Values
+	f.on("POST /"+pageID+"/feed", func(w http.ResponseWriter, r *http.Request) {
+		checkAuth(t, r)
+		if ct := r.Header.Get("Content-Type"); ct != "application/x-www-form-urlencoded" {
+			t.Errorf("content type %q", ct)
+		}
+		form = r.PostForm
+		jsonReply(`{"id":"1111_2222"}`)(w, r)
+	})
+	c := newConn(srv)
+	res, err := c.Publish(context.Background(), account(Settings{}),
+		publish.PostContent{Text: "Neu", LinkURL: "https://ex.com/a", Hashtags: []string{"news"}}, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExternalID != "1111_2222" || res.URL != "https://www.facebook.com/1111_2222" {
+		t.Fatalf("res %+v", res)
+	}
+	if form.Get("message") != "Neu\n\nhttps://ex.com/a\n\n#news" || form.Get("link") != "https://ex.com/a" {
+		t.Fatalf("form %v", form)
+	}
+}
+
+func TestPublishPageWithoutLink(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("POST /"+pageID+"/feed", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := r.PostForm["link"]; ok {
+			t.Errorf("unexpected link param")
+		}
+		jsonReply(`{"id":"1111_3"}`)(w, r)
+	})
+	if _, err := newConn(srv).Publish(context.Background(), account(Settings{}), publish.PostContent{Text: "Hallo"}, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublishErrors(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    int
+		hdr       map[string]string
+		body      string
+		transient bool
+		code      string
+		retry     time.Duration
+		msg       string
+	}{
+		{"400 invalid param", 400, nil, `{"error":{"message":"Invalid parameter","type":"OAuthException","code":100}}`,
+			false, publish.CodeRejected, 0, "Invalid parameter (#100)"},
+		{"400 duplicate", 400, nil, `{"error":{"message":"Duplicate status message","code":506,"error_user_msg":"Doppelter Beitrag"}}`,
+			false, publish.CodeRejected, 0, "Doppelter Beitrag (#506)"},
+		{"token expired", 400, nil, `{"error":{"message":"Error validating access token: Session has expired","type":"OAuthException","code":190,"error_subcode":463}}`,
+			false, publish.CodeAuth, 0, "#190"},
+		{"permission", 403, nil, `{"error":{"message":"(#200) Requires pages_manage_posts","code":200}}`,
+			false, publish.CodeAuth, 0, "pages_manage_posts"},
+		{"object missing", 400, nil, `{"error":{"message":"Object does not exist","code":100,"error_subcode":33}}`,
+			false, publish.CodeNotFound, 0, ""},
+		{"429 retry-after", 429, map[string]string{"Retry-After": "30"}, `{"error":{"message":"slow down"}}`,
+			true, publish.CodeRateLimit, 30 * time.Second, ""},
+		{"app rate limit via BUC", 400, map[string]string{"X-Business-Use-Case-Usage": `{"1111":[{"type":"pages","call_count":100,"estimated_time_to_regain_access":5}]}`},
+			`{"error":{"message":"Application request limit reached","code":4}}`, true, publish.CodeRateLimit, 5 * time.Minute, "#4"},
+		{"page rate limit no hint", 400, nil, `{"error":{"message":"Page request limit reached","code":32}}`,
+			true, publish.CodeRateLimit, 0, ""},
+		{"500", 500, nil, `{"error":{"message":"An unexpected error has occurred","code":1,"is_transient":true}}`,
+			true, publish.CodeServer, 0, ""},
+		{"transient flag", 400, nil, `{"error":{"message":"temporarily unavailable","code":2,"is_transient":true}}`,
+			true, publish.CodeServer, 0, ""},
+		{"502 html", 502, nil, `<html>bad gateway</html>`, true, publish.CodeServer, 0, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, srv := newFake(t)
+			f.on("POST /"+pageID+"/feed", graphErr(tt.status, tt.body, tt.hdr))
+			_, err := newConn(srv).Publish(context.Background(), account(Settings{}), publish.PostContent{Text: "x"}, "k")
+			if err == nil || publish.IsTransient(err) != tt.transient || publish.ErrorCode(err) != tt.code {
+				t.Fatalf("got %v transient=%v code=%s", err, publish.IsTransient(err), publish.ErrorCode(err))
+			}
+			if d, _ := publish.RetryAfter(err); d != tt.retry {
+				t.Fatalf("retry after %v, want %v", d, tt.retry)
+			}
+			if tt.msg != "" && !strings.Contains(err.Error(), tt.msg) {
+				t.Fatalf("message %q lacks %q", err.Error(), tt.msg)
+			}
+			for _, s := range []string{pageToken, appSecret, appSecretProof(appSecret, pageToken)} {
+				if strings.Contains(err.Error(), s) {
+					t.Fatalf("secret leaked: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestPublishPageTooLong(t *testing.T) {
+	_, srv := newFake(t)
+	c := newConn(srv)
+	pc := publish.PostContent{Text: strings.Repeat("a", FacebookMaxLength+1)}
+	issues := c.Validate(pc)
+	if len(issues) != 1 || issues[0].Code != publish.IssueTooLong {
+		t.Fatalf("issues %+v", issues)
+	}
+	_, err := c.Publish(context.Background(), account(Settings{}), pc, "k")
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || publish.IsTransient(err) {
+		t.Fatalf("err %v", err)
+	}
+	if issues := c.Validate(publish.PostContent{Text: strings.Repeat("a", FacebookMaxLength)}); len(issues) != 0 {
+		t.Fatalf("issues at limit %+v", issues)
+	}
+	if issues := c.Validate(publish.PostContent{Text: "x", LinkURL: "ftp://x"}); len(issues) != 1 || issues[0].Code != publish.IssueLink {
+		t.Fatalf("link issues %+v", issues)
+	}
+	if issues := c.Validate(publish.PostContent{}); len(issues) != 1 || issues[0].Code != publish.IssueEmpty {
+		t.Fatalf("empty issues %+v", issues)
+	}
+}
+
+func TestInstagramValidation(t *testing.T) {
+	_, srv := newFake(t)
+	c := newConn(srv)
+	ctx := context.Background()
+
+	caps := c.CapabilitiesFor(ctx, igAccount(""))
+	if caps.MaxLength != InstagramMaxLength || caps.DisplayName != "Instagram" {
+		t.Fatalf("caps %+v", caps)
+	}
+	if caps := c.CapabilitiesFor(ctx, account(Settings{})); caps.MaxLength != FacebookMaxLength || caps.DisplayName != "Facebook" {
+		t.Fatalf("page caps %+v", caps)
+	}
+
+	issues := c.ValidateFor(ctx, igAccount(""), publish.PostContent{Text: "Hallo"})
+	if len(issues) != 1 || issues[0].Code != IssueMediaRequired {
+		t.Fatalf("no image issues %+v", issues)
+	}
+	issues = c.ValidateFor(ctx, igAccount("http://img.example/a.jpg"), publish.PostContent{Text: "Hallo"})
+	if len(issues) != 1 || issues[0].Code != IssueMediaInvalid {
+		t.Fatalf("http image issues %+v", issues)
+	}
+	ok := igAccount("https://img.example/a.jpg")
+	if issues := c.ValidateFor(ctx, ok, publish.PostContent{Text: strings.Repeat("a", InstagramMaxLength)}); len(issues) != 0 {
+		t.Fatalf("at limit %+v", issues)
+	}
+	issues = c.ValidateFor(ctx, ok, publish.PostContent{Text: strings.Repeat("a", InstagramMaxLength+1)})
+	if len(issues) != 1 || issues[0].Code != publish.IssueTooLong {
+		t.Fatalf("too long %+v", issues)
+	}
+	tags := make([]string, InstagramMaxHashtags+1)
+	for i := range tags {
+		tags[i] = "t" + strings.Repeat("x", i+1)
+	}
+	issues = c.ValidateFor(ctx, ok, publish.PostContent{Text: "Hallo", Hashtags: tags})
+	if len(issues) != 1 || issues[0].Code != IssueTooManyHashtags {
+		t.Fatalf("hashtags %+v", issues)
+	}
+	// Facebook accounts have no image requirement.
+	if issues := c.ValidateFor(ctx, account(Settings{}), publish.PostContent{Text: "Hallo"}); len(issues) != 0 {
+		t.Fatalf("page issues %+v", issues)
+	}
+	// publish.ValidateFor dispatches to the account-aware validation.
+	acc := igAccount("")
+	if issues := publish.ValidateFor(ctx, c, &acc, publish.PostContent{Text: "x"}); len(issues) != 1 {
+		t.Fatalf("publish.ValidateFor %+v", issues)
+	}
+}
+
+func TestPublishInstagramWithoutImage(t *testing.T) {
+	f, srv := newFake(t)
+	_, err := newConn(srv).Publish(context.Background(), igAccount(""), publish.PostContent{Text: "Hallo"}, "k")
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || publish.IsTransient(err) {
+		t.Fatalf("err %v", err)
+	}
+	if f.count() != 0 {
+		t.Fatalf("made %d requests", f.count())
+	}
+}
+
+func TestPublishInstagramSuccess(t *testing.T) {
+	f, srv := newFake(t)
+	var container url.Values
+	polls := 0
+	f.on("POST /"+igID+"/media", func(w http.ResponseWriter, r *http.Request) {
+		checkAuth(t, r)
+		container = r.PostForm
+		jsonReply(`{"id":"900"}`)(w, r)
+	})
+	f.on("GET /900", func(w http.ResponseWriter, r *http.Request) {
+		checkAuth(t, r)
+		if r.Form.Get("fields") != "status_code,status" {
+			t.Errorf("fields %q", r.Form.Get("fields"))
+		}
+		polls++
+		if polls == 1 {
+			jsonReply(`{"status_code":"IN_PROGRESS","id":"900"}`)(w, r)
+			return
+		}
+		jsonReply(`{"status_code":"FINISHED","id":"900"}`)(w, r)
+	})
+	f.on("POST /"+igID+"/media_publish", func(w http.ResponseWriter, r *http.Request) {
+		if r.PostForm.Get("creation_id") != "900" {
+			t.Errorf("creation_id %q", r.PostForm.Get("creation_id"))
+		}
+		jsonReply(`{"id":"901"}`)(w, r)
+	})
+	f.on("GET /901", jsonReply(`{"permalink":"https://www.instagram.com/p/abc/","id":"901"}`))
+
+	var slept []time.Duration
+	c := newConn(srv, func(o *Options) {
+		o.Sleep = func(_ context.Context, d time.Duration) error { slept = append(slept, d); return nil }
+		o.ContainerPollInterval = 7 * time.Second
+	})
+	res, err := c.Publish(context.Background(), igAccount("https://img.example/a.jpg"),
+		publish.PostContent{Text: "Neu", LinkURL: "https://ex.com", Hashtags: []string{"news"}}, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExternalID != "901" || res.URL != "https://www.instagram.com/p/abc/" {
+		t.Fatalf("res %+v", res)
+	}
+	if container.Get("image_url") != "https://img.example/a.jpg" || container.Get("caption") != "Neu\n\nhttps://ex.com\n\n#news" {
+		t.Fatalf("container %v", container)
+	}
+	if polls != 2 || len(slept) != 1 || slept[0] != 7*time.Second {
+		t.Fatalf("polls=%d slept=%v", polls, slept)
+	}
+}
+
+func TestPublishInstagramPermalinkFailureIgnored(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("POST /"+igID+"/media", jsonReply(`{"id":"900"}`))
+	f.on("GET /900", jsonReply(`{"status_code":"FINISHED"}`))
+	f.on("POST /"+igID+"/media_publish", jsonReply(`{"id":"901"}`))
+	f.on("GET /901", graphErr(500, `{"error":{"message":"boom","code":1}}`, nil))
+	res, err := newConn(srv).Publish(context.Background(), igAccount("https://img.example/a.jpg"), publish.PostContent{Text: "x"}, "k")
+	if err != nil || res.ExternalID != "901" || res.URL != "" {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
+func TestPublishInstagramContainerStates(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    string
+		transient bool
+		code      string
+	}{
+		{"error", `{"status_code":"ERROR","status":"Error: Media download has failed"}`, false, publish.CodeRejected},
+		{"expired", `{"status_code":"EXPIRED"}`, false, publish.CodeRejected},
+		{"stuck", `{"status_code":"IN_PROGRESS"}`, true, publish.CodeServer},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, srv := newFake(t)
+			f.on("POST /"+igID+"/media", jsonReply(`{"id":"900"}`))
+			f.on("GET /900", jsonReply(tt.status))
+			f.on("POST /"+igID+"/media_publish", func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("media_publish must not be called")
+			})
+			_, err := newConn(srv).Publish(context.Background(), igAccount("https://img.example/a.jpg"), publish.PostContent{Text: "x"}, "k")
+			if err == nil || publish.IsTransient(err) != tt.transient || publish.ErrorCode(err) != tt.code {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
+
+func TestPublishInstagramContainerRateLimited(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("POST /"+igID+"/media", graphErr(400, `{"error":{"message":"Application request limit reached","code":4}}`,
+		map[string]string{"Retry-After": "12"}))
+	_, err := newConn(srv).Publish(context.Background(), igAccount("https://img.example/a.jpg"), publish.PostContent{Text: "x"}, "k")
+	if publish.ErrorCode(err) != publish.CodeRateLimit {
+		t.Fatalf("err %v", err)
+	}
+	if d, ok := publish.RetryAfter(err); !ok || d != 12*time.Second {
+		t.Fatalf("retry %v", d)
+	}
+}
+
+func TestSessionErrors(t *testing.T) {
+	_, srv := newFake(t)
+	c := newConn(srv)
+	ctx := context.Background()
+	noCreds := account(Settings{})
+	noCreds.Credentials = nil
+	emptyToken := account(Settings{})
+	emptyToken.Credentials = json.RawMessage(`{"pageAccessToken":""}`)
+	badPage := account(Settings{PageID: "abc/../x"})
+	noIG := account(Settings{Target: TargetInstagram, ImageURL: "https://img.example/a.jpg"})
+	for name, acc := range map[string]publish.Account{"no creds": noCreds, "empty token": emptyToken, "bad page": badPage, "no ig": noIG} {
+		if _, err := c.Publish(ctx, acc, publish.PostContent{Text: "x"}, "k"); err == nil || publish.IsTransient(err) {
+			t.Errorf("%s: err %v", name, err)
+		}
+	}
+	if _, err := c.FetchMetrics(ctx, account(Settings{}), "../x"); publish.ErrorCode(err) != publish.CodeNotFound {
+		t.Errorf("bad id: %v", err)
+	}
+}
+
+func TestFetchMetricsPage(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("GET /1111_2222", func(w http.ResponseWriter, r *http.Request) {
+		checkAuth(t, r)
+		if !strings.Contains(r.Form.Get("fields"), "reactions.summary(total_count)") {
+			t.Errorf("fields %q", r.Form.Get("fields"))
+		}
+		jsonReply(`{"id":"1111_2222","shares":{"count":3},"reactions":{"data":[],"summary":{"total_count":12}},"comments":{"data":[],"summary":{"total_count":4}}}`)(w, r)
+	})
+	f.on("GET /1111_2222/insights", func(w http.ResponseWriter, r *http.Request) {
+		if r.Form.Get("metric") != "post_impressions,post_impressions_unique" {
+			t.Errorf("metric %q", r.Form.Get("metric"))
+		}
+		jsonReply(`{"data":[{"name":"post_impressions","period":"lifetime","values":[{"value":250}]},{"name":"post_impressions_unique","period":"lifetime","values":[{"value":180}]}]}`)(w, r)
+	})
+	m, err := newConn(srv).FetchMetrics(context.Background(), account(Settings{}), "1111_2222")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *m.Likes != 12 || *m.Comments != 4 || *m.Shares != 3 || *m.Impressions != 250 || *m.Reach != 180 || m.Clicks != nil {
+		t.Fatalf("metrics %+v", m)
+	}
+	var raw map[string]int64
+	if err := json.Unmarshal(m.Raw, &raw); err != nil || raw["post_impressions"] != 250 || raw["reactions"] != 12 {
+		t.Fatalf("raw %s", m.Raw)
+	}
+}
+
+func TestFetchMetricsPageInsightsNotPermitted(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("GET /1111_2222", jsonReply(`{"id":"1111_2222","reactions":{"summary":{"total_count":1}},"comments":{"summary":{"total_count":0}}}`))
+	f.on("GET /1111_2222/insights", graphErr(403, `{"error":{"message":"(#10) requires read_insights","code":10}}`, nil))
+	m, err := newConn(srv).FetchMetrics(context.Background(), account(Settings{}), "1111_2222")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *m.Likes != 1 || *m.Shares != 0 || m.Impressions != nil {
+		t.Fatalf("metrics %+v", m)
+	}
+}
+
+func TestFetchMetricsInsightsTransient(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("GET /1111_2222", jsonReply(`{"id":"1111_2222"}`))
+	f.on("GET /1111_2222/insights", graphErr(429, `{}`, map[string]string{"Retry-After": "3"}))
+	_, err := newConn(srv).FetchMetrics(context.Background(), account(Settings{}), "1111_2222")
+	if publish.ErrorCode(err) != publish.CodeRateLimit {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestFetchMetricsPostDeleted(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("GET /1111_2222", graphErr(400, `{"error":{"message":"Unsupported get request. Object does not exist","code":100,"error_subcode":33}}`, nil))
+	_, err := newConn(srv).FetchMetrics(context.Background(), account(Settings{}), "1111_2222")
+	if publish.ErrorCode(err) != publish.CodeNotFound || publish.IsTransient(err) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestFetchMetricsInstagram(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("GET /901", jsonReply(`{"id":"901","like_count":40,"comments_count":5}`))
+	f.on("GET /901/insights", func(w http.ResponseWriter, r *http.Request) {
+		if r.Form.Get("metric") != "views,reach,shares" {
+			t.Errorf("metric %q", r.Form.Get("metric"))
+		}
+		jsonReply(`{"data":[{"name":"views","values":[{"value":900}]},{"name":"reach","total_value":{"value":700}},{"name":"shares","values":[{"value":6}]}]}`)(w, r)
+	})
+	m, err := newConn(srv).FetchMetrics(context.Background(), igAccount("https://img.example/a.jpg"), "901")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *m.Likes != 40 || *m.Comments != 5 || *m.Impressions != 900 || *m.Reach != 700 || *m.Shares != 6 {
+		t.Fatalf("metrics %+v", m)
+	}
+}
+
+func TestFetchMetricsWithoutInsights(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("GET /901", jsonReply(`{"id":"901","like_count":1}`))
+	c := newConn(srv, func(o *Options) { o.InstagramMetrics = []string{} })
+	m, err := c.FetchMetrics(context.Background(), igAccount("https://img.example/a.jpg"), "901")
+	if err != nil || *m.Likes != 1 || m.Comments != nil || f.count() != 1 {
+		t.Fatalf("m %+v err %v calls %d", m, err, f.count())
+	}
+}
+
+func TestTestConnection(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("GET /"+pageID, jsonReply(`{"id":"1111","name":"Zenit"}`))
+	f.on("GET /"+igID, jsonReply(`{"id":"`+igID+`","username":"zenit"}`))
+	c := newConn(srv)
+	msg, err := c.TestConnection(context.Background(), account(Settings{}))
+	if err != nil || msg != "Verbunden mit der Facebook-Seite „Zenit“" {
+		t.Fatalf("msg %q err %v", msg, err)
+	}
+	msg, err = c.TestConnection(context.Background(), igAccount(""))
+	if err != nil || msg != "Verbunden als @zenit (Instagram)" {
+		t.Fatalf("msg %q err %v", msg, err)
+	}
+}
+
+func TestTestConnectionTokenInvalid(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("GET /"+pageID, graphErr(401, `{"error":{"message":"Error validating access token","code":190}}`, nil))
+	_, err := newConn(srv).TestConnection(context.Background(), account(Settings{}))
+	if publish.ErrorCode(err) != publish.CodeAuth {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestGraphVersion(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Path
+		_, _ = w.Write([]byte(`{"id":"1111_1"}`))
+	}))
+	defer srv.Close()
+	c := New(Options{GraphBaseURL: srv.URL + "/", GraphVersion: "v22.0"})
+	if _, err := c.Publish(context.Background(), account(Settings{}), publish.PostContent{Text: "x"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got != "/v22.0/1111/feed" {
+		t.Fatalf("path %q", got)
+	}
+	if New(Options{GraphVersion: "../evil"}).version != DefaultGraphVersion {
+		t.Fatal("invalid version accepted")
+	}
+}
+
+func TestNoAppSecretProofWithoutSecret(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("POST /"+pageID+"/feed", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := r.Form["appsecret_proof"]; ok {
+			t.Errorf("unexpected appsecret_proof")
+		}
+		jsonReply(`{"id":"1111_1"}`)(w, r)
+	})
+	c := newConn(srv, func(o *Options) { o.ClientSecret = "" })
+	if _, err := c.Publish(context.Background(), account(Settings{}), publish.PostContent{Text: "x"}, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlatformAndCapabilities(t *testing.T) {
+	c := New(Options{})
+	if c.Platform() != "meta" {
+		t.Fatal(c.Platform())
+	}
+	caps := c.Capabilities()
+	if !caps.OAuth || caps.Auth != publish.AuthOAuth || !caps.Metrics || caps.MaxLength != FacebookMaxLength {
+		t.Fatalf("caps %+v", caps)
+	}
+	reg := publish.NewRegistry(c)
+	if _, ok := reg.OAuth("meta"); !ok {
+		t.Fatal("not an OAuth connector")
+	}
+}
+
+func TestUsageRetryAfter(t *testing.T) {
+	h := http.Header{}
+	h.Set("X-App-Usage", `{"call_count":100,"total_time":20,"total_cputime":20}`)
+	if d := usageRetryAfter(h); d != 0 {
+		t.Fatalf("d %v", d)
+	}
+	h.Set("X-Page-Usage", `{"call_count":100,"estimated_time_to_regain_access":2}`)
+	if d := usageRetryAfter(h); d != 2*time.Minute {
+		t.Fatalf("d %v", d)
+	}
+}

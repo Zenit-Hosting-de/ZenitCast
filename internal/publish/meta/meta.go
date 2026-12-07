@@ -1,0 +1,539 @@
+// Package meta implements the Meta connector for Facebook Pages and Instagram
+// professional (business/creator) accounts via the official Graph API.
+//
+// Target: each account is either a Facebook Page or the Instagram account
+// linked to a Page, chosen by Settings.Target ("page", the default, or
+// "instagram"). Both are connected through Facebook Login (OAuth): the code is
+// exchanged for a user token, that is exchanged for a long-lived user token,
+// and the long-lived token is used to read the Page access token from
+// /me/accounts. Page tokens obtained this way do not expire; they become
+// invalid when the user changes the password, removes the app or loses the
+// Page role, which surfaces as publish.CodeAuth ("reconnect").
+//
+// Publishing:
+//   - Facebook Page: POST /{page-id}/feed with message and link.
+//   - Instagram: POST /{ig-user-id}/media (image_url + caption), wait until
+//     the container is FINISHED, then POST /{ig-user-id}/media_publish.
+//     Instagram cannot publish text-only posts. PostContent has no media yet,
+//     so the image is taken from Settings.ImageURL (a public https JPEG, e.g.
+//     a brand image). Without it ValidateFor reports IssueMediaRequired and
+//     Publish fails permanently with publish.CodeInvalidContent.
+//
+// The Graph API has no idempotency key: a retry after a timeout whose request
+// actually succeeded posts twice. The Graph API version is configurable
+// (Options.GraphVersion).
+//
+// Metrics: reactions, comments and shares of Page posts plus the Page post
+// insights in Options.PageMetrics (default post_impressions,
+// post_impressions_unique); like_count and comments_count of Instagram media
+// plus the media insights in Options.InstagramMetrics (default views, reach,
+// shares). Insights need read_insights / instagram_manage_insights; when
+// they are not permitted the remaining numbers are still returned.
+package meta
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+)
+
+// Limits.
+const (
+	// FacebookMaxLength is the maximum length of a Page post message.
+	FacebookMaxLength = 63206
+	// InstagramMaxLength is the maximum caption length.
+	InstagramMaxLength = 2200
+	// InstagramMaxHashtags is the maximum number of hashtags in a caption.
+	InstagramMaxHashtags = 30
+)
+
+// Defaults.
+const (
+	DefaultGraphVersion  = "v24.0"
+	DefaultGraphBaseURL  = "https://graph.facebook.com"
+	DefaultDialogBaseURL = "https://www.facebook.com"
+	// DefaultScopes cover both targets: listing Pages, posting to and
+	// reading insights of Pages, and publishing to and reading insights of
+	// the linked Instagram account.
+	DefaultScopes = "pages_show_list,pages_read_engagement,pages_manage_posts,read_insights," +
+		"instagram_basic,instagram_content_publish,instagram_manage_insights,business_management"
+	DefaultContainerPollInterval = 2 * time.Second
+	DefaultContainerPollAttempts = 10
+)
+
+// Account targets.
+const (
+	TargetPage      = "page"
+	TargetInstagram = "instagram"
+)
+
+// Issue codes of this connector.
+const (
+	// IssueMediaRequired: Instagram needs an image and none is configured.
+	IssueMediaRequired = "media-required"
+	// IssueMediaInvalid: the configured image URL is not a public https URL.
+	IssueMediaInvalid = "invalid-media"
+	// IssueTooManyHashtags: Instagram allows at most 30 hashtags.
+	IssueTooManyHashtags = "too-many-hashtags"
+)
+
+// Settings are the non-secret settings of a Meta account.
+type Settings struct {
+	// Target is TargetPage (default) or TargetInstagram.
+	Target string `json:"target,omitempty"`
+	// PageID selects the Page when connecting. When empty the first Page
+	// the user manages is used; AvailablePages lists all of them so the UI
+	// can offer a reconnect with another Page.
+	PageID   string `json:"pageId,omitempty"`
+	PageName string `json:"pageName,omitempty"`
+	// InstagramUserID and InstagramUsername identify the Instagram account
+	// linked to the Page (filled when connecting with TargetInstagram).
+	InstagramUserID   string `json:"instagramUserId,omitempty"`
+	InstagramUsername string `json:"instagramUsername,omitempty"`
+	// ImageURL is the image every Instagram post uses (public https URL of
+	// a JPEG). Required for TargetInstagram until media is supported.
+	ImageURL string `json:"imageUrl,omitempty"`
+	// AvailablePages is informational, filled when connecting.
+	AvailablePages []PageRef `json:"availablePages,omitempty"`
+}
+
+// PageRef names a Page the user manages.
+type PageRef struct {
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	InstagramUsername string `json:"instagramUsername,omitempty"`
+}
+
+func (s Settings) target() string {
+	if strings.EqualFold(strings.TrimSpace(s.Target), TargetInstagram) {
+		return TargetInstagram
+	}
+	return TargetPage
+}
+
+// Credentials is the decrypted credential blob of a Meta account.
+type Credentials struct {
+	// PageAccessToken is the (non-expiring) Page token; it is used for the
+	// Page and for the linked Instagram account.
+	PageAccessToken string `json:"pageAccessToken"`
+}
+
+// ClientConfig is the Meta app (App ID and App Secret) entered in the UI.
+type ClientConfig struct {
+	ClientID     string
+	ClientSecret string
+}
+
+// Options configure the connector.
+type Options struct {
+	// HTTPOptions configure the connector's HTTP client. The connector
+	// builds its own publish.HTTP because it installs a transport that
+	// classifies Graph API error codes (rate limits arrive as HTTP 400).
+	HTTPOptions publish.HTTPOptions
+	// Client returns the Meta app configured in the UI. It is called for
+	// every operation so that changes take effect immediately. When nil,
+	// ClientID and ClientSecret are used. The secret is also used for
+	// appsecret_proof on API calls.
+	Client       func(ctx context.Context) (ClientConfig, error)
+	ClientID     string
+	ClientSecret string
+	// Scopes requested on connect (comma-separated), default DefaultScopes.
+	Scopes string
+	// GraphVersion like "v24.0", default DefaultGraphVersion.
+	GraphVersion string
+	// GraphBaseURL and DialogBaseURL override the endpoints (tests only).
+	GraphBaseURL  string
+	DialogBaseURL string
+	// PageMetrics and InstagramMetrics are the insights metrics read by
+	// FetchMetrics. Set to an empty non-nil slice to skip insights.
+	PageMetrics      []string
+	InstagramMetrics []string
+	// ContainerPollInterval and ContainerPollAttempts control waiting for
+	// an Instagram media container to become FINISHED.
+	ContainerPollInterval time.Duration
+	ContainerPollAttempts int
+	// Sleep waits between container polls, default a context-aware timer.
+	Sleep func(ctx context.Context, d time.Duration) error
+}
+
+// Connector talks to the Graph API. Safe for concurrent use.
+type Connector struct {
+	http       *publish.HTTP
+	client     func(ctx context.Context) (ClientConfig, error)
+	scopes     string
+	version    string
+	graphBase  string
+	dialogBase string
+	pageMet    []string
+	igMet      []string
+	pollEvery  time.Duration
+	pollTries  int
+	sleep      func(ctx context.Context, d time.Duration) error
+}
+
+var (
+	_ publish.Connector        = (*Connector)(nil)
+	_ publish.ConnectionTester = (*Connector)(nil)
+	_ publish.OAuthConnector   = (*Connector)(nil)
+	_ publish.AccountValidator = (*Connector)(nil)
+)
+
+var graphVersionRe = regexp.MustCompile(`^v[0-9]{1,3}\.[0-9]{1,2}$`)
+
+// New returns a Meta connector. An invalid GraphVersion falls back to
+// DefaultGraphVersion.
+func New(o Options) *Connector {
+	if o.Client == nil {
+		cfg := ClientConfig{ClientID: o.ClientID, ClientSecret: o.ClientSecret}
+		o.Client = func(context.Context) (ClientConfig, error) { return cfg, nil }
+	}
+	if o.Scopes == "" {
+		o.Scopes = DefaultScopes
+	}
+	if !graphVersionRe.MatchString(o.GraphVersion) {
+		o.GraphVersion = DefaultGraphVersion
+	}
+	if o.GraphBaseURL == "" {
+		o.GraphBaseURL = DefaultGraphBaseURL
+	}
+	if o.DialogBaseURL == "" {
+		o.DialogBaseURL = DefaultDialogBaseURL
+	}
+	if o.PageMetrics == nil {
+		o.PageMetrics = []string{"post_impressions", "post_impressions_unique"}
+	}
+	if o.InstagramMetrics == nil {
+		o.InstagramMetrics = []string{"views", "reach", "shares"}
+	}
+	if o.ContainerPollInterval <= 0 {
+		o.ContainerPollInterval = DefaultContainerPollInterval
+	}
+	if o.ContainerPollAttempts <= 0 {
+		o.ContainerPollAttempts = DefaultContainerPollAttempts
+	}
+	if o.Sleep == nil {
+		o.Sleep = sleepCtx
+	}
+	return &Connector{
+		http:       newHTTP(o.HTTPOptions),
+		client:     o.Client,
+		scopes:     o.Scopes,
+		version:    o.GraphVersion,
+		graphBase:  strings.TrimRight(o.GraphBaseURL, "/"),
+		dialogBase: strings.TrimRight(o.DialogBaseURL, "/"),
+		pageMet:    o.PageMetrics,
+		igMet:      o.InstagramMetrics,
+		pollEvery:  o.ContainerPollInterval,
+		pollTries:  o.ContainerPollAttempts,
+		sleep:      o.Sleep,
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func (c *Connector) Platform() string { return domain.PlatformMeta }
+
+// Capabilities returns the Facebook Page limits; see CapabilitiesFor for
+// Instagram accounts.
+func (c *Connector) Capabilities() publish.Capabilities {
+	return publish.Capabilities{
+		DisplayName: "Facebook/Instagram",
+		MaxLength:   FacebookMaxLength,
+		Media:       false, // media upload not implemented yet
+		Metrics:     true,
+		OAuth:       true,
+		Auth:        publish.AuthOAuth,
+	}
+}
+
+func instagramCaps() publish.Capabilities {
+	return publish.Capabilities{
+		DisplayName: "Instagram",
+		MaxLength:   InstagramMaxLength,
+		Media:       false,
+		Metrics:     true,
+		OAuth:       true,
+		Auth:        publish.AuthOAuth,
+	}
+}
+
+// CapabilitiesFor returns the Instagram limits for Instagram accounts and the
+// Facebook Page limits otherwise. It performs no I/O.
+func (c *Connector) CapabilitiesFor(_ context.Context, acc publish.Account) publish.Capabilities {
+	var st Settings
+	if acc.DecodeSettings(&st) == nil && st.target() == TargetInstagram {
+		return instagramCaps()
+	}
+	caps := c.Capabilities()
+	caps.DisplayName = "Facebook"
+	return caps
+}
+
+// Validate checks content against the Facebook Page limits without I/O.
+func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
+	return validatePage(pc, c.Capabilities())
+}
+
+// ValidateFor checks content against the limits of the account's target,
+// including the Instagram image requirement. It performs no I/O.
+func (c *Connector) ValidateFor(_ context.Context, acc publish.Account, pc publish.PostContent) []publish.Issue {
+	var st Settings
+	if err := acc.DecodeSettings(&st); err != nil {
+		return c.Validate(pc)
+	}
+	if st.target() == TargetInstagram {
+		return validateInstagram(pc, st)
+	}
+	caps := c.Capabilities()
+	caps.DisplayName = "Facebook"
+	return validatePage(pc, caps)
+}
+
+func validatePage(pc publish.PostContent, caps publish.Capabilities) []publish.Issue {
+	issues := publish.ValidateLength(pc.Render(), caps)
+	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l, false) {
+		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
+	}
+	return issues
+}
+
+func validateInstagram(pc publish.PostContent, st Settings) []publish.Issue {
+	text := pc.Render()
+	issues := publish.ValidateLength(text, instagramCaps())
+	if n := countHashtags(text); n > InstagramMaxHashtags {
+		issues = append(issues, publish.Issue{
+			Code:    IssueTooManyHashtags,
+			Message: fmt.Sprintf("Instagram erlaubt höchstens %d Hashtags, der Beitrag enthält %d.", InstagramMaxHashtags, n),
+		})
+	}
+	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l, false) {
+		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
+	}
+	img := strings.TrimSpace(st.ImageURL)
+	switch {
+	case img == "":
+		issues = append(issues, publish.Issue{
+			Code: IssueMediaRequired,
+			Message: "Instagram veröffentlicht nur Beiträge mit Bild. Hinterlege in den Kontoeinstellungen eine " +
+				"öffentliche Bild-URL (JPEG, https), bis Medien unterstützt werden.",
+		})
+	case !validLink(img, true):
+		issues = append(issues, publish.Issue{Code: IssueMediaInvalid, Message: "Die Bild-URL für Instagram muss eine öffentliche https-URL sein."})
+	}
+	return issues
+}
+
+var hashtagRe = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_&/])#[\p{L}\p{N}_]+`)
+
+func countHashtags(s string) int { return len(hashtagRe.FindAllStringIndex(s, -1)) }
+
+func validLink(l string, httpsOnly bool) bool {
+	u, err := url.Parse(l)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return u.Scheme == "https" || (!httpsOnly && u.Scheme == "http")
+}
+
+var (
+	idRe     = regexp.MustCompile(`^[0-9]{1,30}$`)
+	postIDRe = regexp.MustCompile(`^[0-9]{1,30}(_[0-9]{1,30})?$`)
+)
+
+type session struct {
+	settings Settings
+	token    string
+	proof    string
+}
+
+func (s session) call(method, path string, params url.Values) graphCall {
+	return graphCall{method: method, path: path, params: params, token: s.token, proof: s.proof}
+}
+
+// proof returns the appsecret_proof for token, or "" when no app secret is
+// configured.
+func (c *Connector) proof(ctx context.Context, token string) string {
+	cfg, err := c.client(ctx)
+	if err != nil || cfg.ClientSecret == "" {
+		return ""
+	}
+	return appSecretProof(cfg.ClientSecret, token)
+}
+
+func (c *Connector) session(ctx context.Context, acc publish.Account) (session, error) {
+	var st Settings
+	var creds Credentials
+	if err := acc.DecodeSettings(&st); err != nil {
+		return session{}, err
+	}
+	if err := acc.DecodeCredentials(&creds); err != nil {
+		return session{}, err
+	}
+	if creds.PageAccessToken == "" {
+		return session{}, publish.Permanent(publish.CodeAuth, "Für das Meta-Konto ist kein Zugriffstoken hinterlegt", nil)
+	}
+	st.Target = st.target()
+	if !idRe.MatchString(st.PageID) {
+		return session{}, publish.Permanent(publish.CodeInvalidAccount, "Für das Meta-Konto ist keine gültige Seiten-ID hinterlegt", nil)
+	}
+	if st.Target == TargetInstagram && !idRe.MatchString(st.InstagramUserID) {
+		return session{}, publish.Permanent(publish.CodeInvalidAccount,
+			"Für das Meta-Konto ist kein Instagram-Konto hinterlegt, bitte neu verbinden", nil)
+	}
+	return session{settings: st, token: creds.PageAccessToken, proof: c.proof(ctx, creds.PageAccessToken)}, nil
+}
+
+type idResponse struct {
+	ID     string `json:"id"`
+	PostID string `json:"post_id"`
+}
+
+// Publish posts to the Page feed or the Instagram account, depending on the
+// account's target. The Graph API has no idempotency key, so
+// idempotencyKey is not sent.
+func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, _ string) (publish.PublishResult, error) {
+	s, err := c.session(ctx, acc)
+	if err != nil {
+		return publish.PublishResult{}, err
+	}
+	if s.settings.Target == TargetInstagram {
+		return c.publishInstagram(ctx, s, pc)
+	}
+	return c.publishPage(ctx, s, pc)
+}
+
+func (c *Connector) publishPage(ctx context.Context, s session, pc publish.PostContent) (publish.PublishResult, error) {
+	caps := c.Capabilities()
+	caps.DisplayName = "Facebook"
+	if issues := validatePage(pc, caps); len(issues) > 0 {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
+	}
+	params := url.Values{"message": {pc.Render()}}
+	if l := strings.TrimSpace(pc.LinkURL); l != "" {
+		params.Set("link", l)
+	}
+	var res idResponse
+	if _, err := c.do(ctx, s.call(http.MethodPost, "/"+s.settings.PageID+"/feed", params), &res); err != nil {
+		return publish.PublishResult{}, err
+	}
+	if !postIDRe.MatchString(res.ID) {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Facebook hat keine Beitrags-ID zurückgegeben", nil)
+	}
+	return publish.PublishResult{ExternalID: res.ID, URL: "https://www.facebook.com/" + res.ID}, nil
+}
+
+func (c *Connector) publishInstagram(ctx context.Context, s session, pc publish.PostContent) (publish.PublishResult, error) {
+	if issues := validateInstagram(pc, s.settings); len(issues) > 0 {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
+	}
+	igID := s.settings.InstagramUserID
+	var container idResponse
+	params := url.Values{"image_url": {strings.TrimSpace(s.settings.ImageURL)}, "caption": {pc.Render()}}
+	if _, err := c.do(ctx, s.call(http.MethodPost, "/"+igID+"/media", params), &container); err != nil {
+		return publish.PublishResult{}, err
+	}
+	if !idRe.MatchString(container.ID) {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Instagram hat keine Container-ID zurückgegeben", nil)
+	}
+	if err := c.waitForContainer(ctx, s, container.ID); err != nil {
+		return publish.PublishResult{}, err
+	}
+	var media idResponse
+	if _, err := c.do(ctx, s.call(http.MethodPost, "/"+igID+"/media_publish", url.Values{"creation_id": {container.ID}}), &media); err != nil {
+		return publish.PublishResult{}, err
+	}
+	if !idRe.MatchString(media.ID) {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Instagram hat keine Medien-ID zurückgegeben", nil)
+	}
+	res := publish.PublishResult{ExternalID: media.ID}
+	// The permalink is best effort: the post exists, so a failure here
+	// must not turn the publication into an error.
+	var pl struct {
+		Permalink string `json:"permalink"`
+	}
+	if _, err := c.do(ctx, s.call(http.MethodGet, "/"+media.ID, url.Values{"fields": {"permalink"}}), &pl); err == nil &&
+		validLink(pl.Permalink, true) {
+		res.URL = pl.Permalink
+	}
+	return res, nil
+}
+
+// waitForContainer polls status_code until FINISHED. ERROR and EXPIRED are
+// permanent; still IN_PROGRESS after all attempts is transient.
+func (c *Connector) waitForContainer(ctx context.Context, s session, id string) error {
+	for i := 0; i < c.pollTries; i++ {
+		var st struct {
+			StatusCode string `json:"status_code"`
+			Status     string `json:"status"`
+		}
+		if _, err := c.do(ctx, s.call(http.MethodGet, "/"+id, url.Values{"fields": {"status_code,status"}}), &st); err != nil {
+			return err
+		}
+		switch st.StatusCode {
+		case "FINISHED", "PUBLISHED":
+			return nil
+		case "ERROR", "EXPIRED":
+			msg := "Instagram konnte das Bild nicht verarbeiten"
+			if d := strings.TrimSpace(st.Status); d != "" && utf8.RuneCountInString(d) < 300 {
+				msg += ": " + d
+			}
+			return publish.Permanent(publish.CodeRejected, msg, nil)
+		}
+		if i < c.pollTries-1 {
+			if err := c.sleep(ctx, c.pollEvery); err != nil {
+				return publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen", err)
+			}
+		}
+	}
+	return publish.Transient(publish.CodeServer, "Instagram hat das Bild noch nicht verarbeitet", nil)
+}
+
+// TestConnection reads the Page or Instagram account the token belongs to.
+func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+	s, err := c.session(ctx, acc)
+	if err != nil {
+		return "", err
+	}
+	if s.settings.Target == TargetInstagram {
+		var ig struct {
+			ID       string `json:"id"`
+			Username string `json:"username"`
+		}
+		gc := s.call(http.MethodGet, "/"+s.settings.InstagramUserID, url.Values{"fields": {"id,username"}})
+		if _, err := c.do(ctx, gc, &ig); err != nil {
+			return "", err
+		}
+		if ig.ID == "" {
+			return "", publish.Permanent(publish.CodeInvalidResponse, "Instagram hat kein Konto zurückgegeben", nil)
+		}
+		return fmt.Sprintf("Verbunden als @%s (Instagram)", ig.Username), nil
+	}
+	var page struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if _, err := c.do(ctx, s.call(http.MethodGet, "/"+s.settings.PageID, url.Values{"fields": {"id,name"}}), &page); err != nil {
+		return "", err
+	}
+	if page.ID == "" {
+		return "", publish.Permanent(publish.CodeInvalidResponse, "Facebook hat keine Seite zurückgegeben", nil)
+	}
+	return fmt.Sprintf("Verbunden mit der Facebook-Seite „%s“", page.Name), nil
+}
