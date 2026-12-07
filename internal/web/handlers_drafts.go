@@ -1,0 +1,266 @@
+package web
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/schedule"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+)
+
+func (s *Server) listDrafts(w http.ResponseWriter, r *http.Request) {
+	limit, err := queryInt(r, "limit", 100, 500)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	post, err := queryUUID(r, "postId")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	campaign, err := queryUUID(r, "campaignId")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	f := store.DraftFilter{Platform: r.URL.Query().Get("platform"), PostID: post, CampaignID: campaign, Limit: limit}
+	for _, st := range r.URL.Query()["status"] {
+		if st != "" {
+			f.Statuses = append(f.Statuses, domain.DraftStatus(st))
+		}
+	}
+	list, err := s.st.ListDrafts(r.Context(), f)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+// draftDetail is the answer of GET /api/drafts/{id}.
+type draftDetail struct {
+	Draft      domain.PlatformDraft   `json:"draft"`
+	Post       domain.Post            `json:"post"`
+	Idea       domain.Idea            `json:"idea"`
+	Variants   []domain.PlatformDraft `json:"variants"`
+	Events     []domain.ReviewEvent   `json:"events"`
+	Validation []domain.Warning       `json:"validation"`
+}
+
+func (s *Server) getDraft(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	d, err := s.st.GetDraft(ctx, id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	post, err := s.st.GetPost(ctx, d.PostID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	idea, err := s.st.GetIdea(ctx, post.IdeaID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	siblings, err := s.st.ListDraftsByPost(ctx, d.PostID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	variants := []domain.PlatformDraft{}
+	for _, v := range siblings {
+		if v.Platform == d.Platform && v.ID != d.ID {
+			variants = append(variants, v)
+		}
+	}
+	events, err := s.st.ListReviewEvents(ctx, id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	validation := d.Warnings
+	if s.opts.Pipeline != nil {
+		validation = s.opts.Pipeline.Validate(ctx, d)
+	}
+	if validation == nil {
+		validation = []domain.Warning{}
+	}
+	writeJSON(w, http.StatusOK, draftDetail{Draft: *d, Post: *post, Idea: *idea, Variants: variants,
+		Events: events, Validation: validation})
+}
+
+func (s *Server) patchDraft(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var in struct {
+		Text      *string          `json:"text"`
+		Hashtags  *[]string        `json:"hashtags"`
+		LinkURL   *string          `json:"linkUrl"`
+		AccountID optionalUUID     `json:"accountId"`
+		Media     *json.RawMessage `json:"media"`
+		Version   int              `json:"version"`
+		Comment   string           `json:"comment"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	edit := review.EditInput{Version: in.Version, Text: in.Text, Hashtags: in.Hashtags, LinkURL: in.LinkURL,
+		Media: in.Media, Comment: in.Comment}
+	if in.AccountID.Set {
+		if in.AccountID.Value == nil {
+			edit.ClearAccount = true
+		} else {
+			d, err := s.st.GetDraft(r.Context(), id)
+			if err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			acc, err := s.st.GetPlatformAccount(r.Context(), *in.AccountID.Value)
+			if err != nil || acc.Platform != d.Platform {
+				s.fail(w, r, invalid("accountId", "Dieses Konto passt nicht zur Plattform des Entwurfs."))
+				return
+			}
+			edit.AccountID = in.AccountID.Value
+		}
+	}
+	if in.Hashtags != nil && *in.Hashtags == nil {
+		empty := []string{}
+		edit.Hashtags = &empty
+	}
+	d, err := s.review.Edit(r.Context(), id, edit, auth.Actor(r.Context()))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+type commentBody struct {
+	Comment string `json:"comment"`
+	Version *int   `json:"version"`
+}
+
+func (s *Server) draftAction(w http.ResponseWriter, r *http.Request, fn func(id uuid.UUID, actor string, body commentBody) (*domain.PlatformDraft, error)) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var in commentBody
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	d, err := fn(id, auth.Actor(r.Context()), in)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) submitDraft(w http.ResponseWriter, r *http.Request) {
+	s.draftAction(w, r, func(id uuid.UUID, actor string, _ commentBody) (*domain.PlatformDraft, error) {
+		return s.review.Submit(r.Context(), id, actor)
+	})
+}
+
+func (s *Server) approveDraft(w http.ResponseWriter, r *http.Request) {
+	s.draftAction(w, r, func(id uuid.UUID, actor string, b commentBody) (*domain.PlatformDraft, error) {
+		return s.review.ApproveVersion(r.Context(), id, b.Version, actor, b.Comment)
+	})
+}
+
+func (s *Server) rejectDraft(w http.ResponseWriter, r *http.Request) {
+	s.draftAction(w, r, func(id uuid.UUID, actor string, b commentBody) (*domain.PlatformDraft, error) {
+		return s.review.Reject(r.Context(), id, actor, b.Comment)
+	})
+}
+
+func (s *Server) selectDraft(w http.ResponseWriter, r *http.Request) {
+	s.draftAction(w, r, func(id uuid.UUID, actor string, _ commentBody) (*domain.PlatformDraft, error) {
+		return s.review.SelectVariant(r.Context(), id, actor)
+	})
+}
+
+func (s *Server) unscheduleDraft(w http.ResponseWriter, r *http.Request) {
+	s.draftAction(w, r, func(id uuid.UUID, actor string, b commentBody) (*domain.PlatformDraft, error) {
+		return s.review.Unschedule(r.Context(), id, actor, b.Comment)
+	})
+}
+
+func (s *Server) regenerateDraft(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Pipeline == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var in struct {
+		Hint string `json:"hint"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if len([]rune(in.Hint)) > 2000 {
+		s.fail(w, r, invalid("hint", "Der Hinweis darf höchstens 2000 Zeichen lang sein."))
+		return
+	}
+	job, err := s.opts.Pipeline.Regenerate(r.Context(), id, in.Hint, auth.Actor(r.Context()))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]uuid.UUID{"jobId": job.ID})
+}
+
+func (s *Server) scheduleDraft(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Schedule == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var in schedule.Request
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if in.MaxCount != nil && *in.MaxCount < 1 {
+		s.fail(w, r, invalid("maxCount", "Die Anzahl muss mindestens 1 sein."))
+		return
+	}
+	entries, err := s.opts.Schedule.Schedule(r.Context(), id, in, auth.Actor(r.Context()))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if entries == nil {
+		entries = []domain.ScheduleEntry{}
+	}
+	writeJSON(w, http.StatusOK, entries)
+}
