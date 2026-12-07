@@ -43,9 +43,9 @@ func TestDeployGracePeriodCoversPublishTimeout(t *testing.T) {
 	}
 	check("k8s app", time.Duration(k8s.Spec.Template.Spec.Grace)*time.Second)
 
-	m := regexp.MustCompile(`(?m)^app:\n(?:  .*\n|\n)*?  terminationGracePeriodSeconds: (\d+)`).FindSubmatch(read("../../deploy/helm/zenitcast/values.yaml"))
+	m := regexp.MustCompile(`(?m)^\s*terminationGracePeriodSeconds: (\d+)\s*$`).FindSubmatch(read("../../deploy/helm/zenitcast/templates/deployment-app.yaml"))
 	if m == nil {
-		t.Fatal("helm: app.terminationGracePeriodSeconds not found")
+		t.Fatal("helm: terminationGracePeriodSeconds not found in the app deployment template")
 	}
 	n, _ := strconv.Atoi(string(m[1]))
 	check("helm app", time.Duration(n)*time.Second)
