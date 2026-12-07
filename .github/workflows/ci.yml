@@ -281,15 +281,17 @@ jobs:
         run: |
           helm lint --strict deploy/helm/zenitcast
           helm lint --strict deploy/helm/zenitcast -f deploy/helm/zenitcast/ci/all-features-values.yaml
+          helm lint --strict deploy/helm/zenitcast -f deploy/helm/zenitcast/ci/external-deps-values.yaml
       - name: helm template + kubeconform
         run: |
           out="$(mktemp -d)"
           helm template zc deploy/helm/zenitcast > "$out/default.yaml"
           helm template zc deploy/helm/zenitcast -f deploy/helm/zenitcast/ci/all-features-values.yaml > "$out/all.yaml"
+          helm template zc deploy/helm/zenitcast -f deploy/helm/zenitcast/ci/external-deps-values.yaml > "$out/external.yaml"
           kubeconform -strict -summary \
             -schema-location default \
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-            "$out/default.yaml" "$out/all.yaml"
+            "$out/default.yaml" "$out/all.yaml" "$out/external.yaml"
 
   helm-install:
     name: Helm install (kind)
