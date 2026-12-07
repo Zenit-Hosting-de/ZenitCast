@@ -188,6 +188,10 @@ func (p *Poller) poll(ctx context.Context, src domain.Source) (int, error) {
 		}
 	}
 
+	// Stored items are known from now on and never enqueued again, so
+	// their ideas are enqueued even on shutdown.
+	defer p.enqueueIdeas(context.WithoutCancel(ctx), src, created)
+
 	lastErr := ""
 	if fetchErr != nil {
 		if ctx.Err() != nil {
@@ -202,14 +206,18 @@ func (p *Poller) poll(ctx context.Context, src domain.Source) (int, error) {
 	if n > 0 {
 		p.log.Info("new source items", "source", src.ID, "count", n)
 	}
-	if src.AutoGenerateIdeas && p.opts.Ideas != nil {
-		for _, item := range created {
-			if _, err := p.opts.Ideas.GenerateIdeas(ctx, item); err != nil {
-				p.log.Warn("enqueue ideas job", "source", src.ID, "item", item.ID, "err", err)
-			}
+	return n, fetchErr
+}
+
+func (p *Poller) enqueueIdeas(ctx context.Context, src domain.Source, created []domain.SourceItem) {
+	if !src.AutoGenerateIdeas || p.opts.Ideas == nil {
+		return
+	}
+	for _, item := range created {
+		if _, err := p.opts.Ideas.GenerateIdeas(ctx, item); err != nil {
+			p.log.Warn("enqueue ideas job", "source", src.ID, "item", item.ID, "err", err)
 		}
 	}
-	return n, fetchErr
 }
 
 func (p *Poller) fetch(ctx context.Context, src domain.Source) (items []ItemDraft, cursor []byte, err error) {
