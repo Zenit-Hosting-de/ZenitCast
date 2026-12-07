@@ -277,7 +277,7 @@ neuen `OutputParser`.
 |---|---|
 | `claude-json` | Liest das Ergebnisobjekt von `--output-format json` (`type`, `is_error`, `result`). Bei `is_error=true` folgt die Prüfung auf Limit- und Auth-Fehler. Antworttext ist `result`. |
 | `plain-text` | stdout komplett als Antworttext. |
-| `json-events` | JSON-Events zeilenweise. Ignoriert `init`, Status- und Tool-Events, sammelt Text-Events bzw. nimmt das Ergebnis-Event; Fehler-Events führen zur Limit-/Auth-Prüfung. Eventtyp-Namen sind konfigurierbar. |
+| `json-events` | JSON-Events zeilenweise. Ignoriert `init`, Status- und Tool-Events, sammelt Text-Events bzw. nimmt das Ergebnis-Event; Fehler-Events führen zur Limit-/Auth-Prüfung. Geprüft werden dann nur stderr und die Texte der Fehler-Events (und Ergebnisse mit `is_error`), nie die Rohausgabe: Text-Events mit der Antwort des Modells oder Nutzungszahlen (etwa `429` Tokens) lösen keine Pause und kein „nicht angemeldet“ aus. Eventtyp-Namen sind konfigurierbar. |
 | `auto-text-or-events` | Sind die ersten nicht-leeren Zeilen JSON-Objekte mit `type`-Feld, gilt `json-events`, sonst `plain-text`. Für `agy`. |
 
 Anschließend holt ein `JSONExtractor` das Antwort-JSON aus dem Text (verträgt ```` ```json ````-Blöcke und Text

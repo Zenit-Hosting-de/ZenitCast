@@ -211,15 +211,18 @@ func (a *CLIAdapter) classify(ctx context.Context, req Request, pr ProcessResult
 		errText = strings.TrimSpace(errText + " " + perr.Error())
 	}
 
-	// Claude's JSON result marks errors with is_error and carries usage
-	// numbers, so only its texts (never the raw JSON) are matched, and an
-	// answer it does not flag as an error is the model's own text.
-	structured := perr == nil && parsed.Format == "claude-json"
+	// Structured output (Claude's JSON result, a JSON event stream) marks
+	// errors itself and carries usage numbers and the model's own text, so
+	// only its error texts (never the raw output) are matched against the
+	// limit and login patterns, and an answer it does not flag as an error
+	// is the model's own text. For an event stream that means only the
+	// error events (and error results) collected in errText.
+	structured := perr == nil && (parsed.Format == "claude-json" || parsed.Format == "events")
 	if pr.ExitCode != 0 || parsed.IsError || perr != nil {
 		texts := []string{pr.StderrTail, errText}
-		if structured {
+		if structured && parsed.Format == "claude-json" {
 			texts = append(texts, parsed.Text)
-		} else if len(pr.Stdout) <= 4096 {
+		} else if !structured && len(pr.Stdout) <= 4096 {
 			texts = append(texts, string(pr.Stdout))
 		}
 		switch {

@@ -508,3 +508,31 @@ func TestCLIClaudeJSONAnswerIsNotLimitOrAuth(t *testing.T) {
 		}
 	}
 }
+
+// In a JSON event stream only error events count for limit and login
+// detection: the model's own text events (or usage numbers) that mention
+// a limit or 401 must not pause the adapter or mark it as logged out.
+func TestCLIJSONEventsMatchOnlyErrorEvents(t *testing.T) {
+	p := fakePreset(ParserJSONEvents, PromptViaStdin)
+	p.AuthErrorPatterns = append(p.AuthErrorPatterns, `\b401\b`, "unauthorized")
+	a, _ := newFakeAdapter(t, p, nil)
+	for _, tc := range []struct {
+		name   string
+		exit   int
+		stdout string
+		want   Status
+	}{
+		{"text mentions limit", 0, `{"type":"text","text":"Die API hat ein Rate Limit (HTTP 429), usage limit reached ist ein Fehlertext."}`, StatusInvalidOutput},
+		{"text mentions limit, exit 1", 1, `{"type":"text","text":"usage limit reached"}` + "\n" + `{"type":"error","message":"API Error: 500"}`, StatusFailed},
+		{"text mentions 401, exit 1", 1, `{"type":"text","text":"Was bedeutet 401 Unauthorized?"}` + "\n" + `{"type":"error","message":"boom"}`, StatusFailed},
+		{"usage numbers", 1, `{"type":"error","message":"API Error: 500","usage":{"input_tokens":429,"output_tokens":401}}`, StatusFailed},
+		{"limit in error event", 1, `{"type":"text","text":"x"}` + "\n" + `{"type":"error","message":"usage limit reached"}`, StatusLimitReached},
+		{"auth in error event", 1, `{"type":"error","message":"401 Unauthorized"}`, StatusAuthError},
+	} {
+		var res Result
+		a.classify(context.Background(), Request{ExpectJSON: true}, ProcessResult{ExitCode: tc.exit, Stdout: []byte(tc.stdout)}, &res)
+		if res.Status != tc.want {
+			t.Errorf("%s: status %s, want %s (err=%v)", tc.name, res.Status, tc.want, res.Err)
+		}
+	}
+}
