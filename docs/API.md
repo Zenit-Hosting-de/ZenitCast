@@ -54,6 +54,7 @@ with the value from `GET /api/auth/me`. Roles: A = admin, E = editor, R = review
 | Method | Path | Role | Body / Result |
 |---|---|---|---|
 | GET/POST | `/api/sources` | any / A | `Source[]` / create Source (without id) |
+| GET | `/api/sources/types` | any | `[{"type", "schema"}]`: every source type with the JSON schema of its `config` (draft 2020-12), for rendering the form |
 | GET/PATCH/DELETE | `/api/sources/{id}` | any / A / A | |
 | POST | `/api/sources/{id}/poll` | E | `{"newItems": n}` |
 | GET | `/api/sources/{id}/items?limit` | any | `SourceItem[]` |
