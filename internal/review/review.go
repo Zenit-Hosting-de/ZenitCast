@@ -1,0 +1,508 @@
+// Package review owns the status machine of platform drafts (ARCHITECTURE
+// section 8). Every status change of a draft goes through a Service: it
+// checks that the transition is allowed, performs it as a conditional update
+// in the store (so concurrent requests or app instances cannot race), and
+// writes a review_event plus an audit entry in the same transaction.
+//
+// Status machine:
+//
+//	DRAFT      -> IN_REVIEW (submit), APPROVED (auto-approve)
+//	IN_REVIEW  -> APPROVED (approve, auto-approve), REJECTED (reject)
+//	APPROVED   -> SCHEDULED (schedule), DRAFT (unschedule), IN_REVIEW (edit)
+//	REJECTED   -> DRAFT (reopen, edit)
+//	SCHEDULED  -> PUBLISHING (scheduler), DRAFT (unschedule), IN_REVIEW (edit),
+//	              APPROVED (last planned entry cancelled; approval kept)
+//	PUBLISHING -> PUBLISHED, FAILED, SCHEDULED (retry later / next occurrence)
+//	FAILED     -> SCHEDULED (retry), DRAFT (unschedule), IN_REVIEW (edit)
+//	PUBLISHED  -> (final)
+//
+// An approval is valid for exactly one version (approved_version). Editing an
+// APPROVED, SCHEDULED or FAILED draft increments the version, clears the
+// approval, cancels its planned schedule entries, removes its recurrences and
+// moves it back to IN_REVIEW.
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+)
+
+// Well-known actors used by automatic transitions.
+const (
+	ActorAutoApprove = "system:auto-approve"
+	ActorScheduler   = "system:scheduler"
+)
+
+// Review actions as stored in review_event.action. The audit action is
+// "draft." + action.
+const (
+	ActionSubmit      = "submit"
+	ActionApprove     = "approve"
+	ActionAutoApprove = "auto-approve"
+	ActionReject      = "reject"
+	ActionEdit        = "edit"
+	ActionSelect      = "select"
+	ActionReopen      = "reopen"
+	ActionSchedule    = "schedule"
+	ActionUnschedule  = "unschedule"
+	ActionPublishing  = "publishing"
+	ActionPublished   = "published"
+	ActionRequeue     = "requeue"
+	ActionFailed      = "failed"
+	ActionRetry       = "retry"
+	ActionUnplanned   = "unplanned"
+)
+
+// AuditTargetType is the audit_log.target_type of draft transitions.
+const AuditTargetType = "draft"
+
+var (
+	// ErrInvalidTransition is returned when the draft's current status does
+	// not allow the requested action.
+	ErrInvalidTransition = errors.New("review: transition not allowed")
+	// ErrCommentRequired is returned by Reject without a comment.
+	ErrCommentRequired = errors.New("review: comment required")
+	// ErrNotApproved is returned when an action needs a valid approval of
+	// the current version (approved_version == version) and there is none.
+	ErrNotApproved = errors.New("review: current version is not approved")
+	// ErrActorRequired is returned when no actor is given.
+	ErrActorRequired = errors.New("review: actor required")
+)
+
+// TransitionError describes a rejected transition. It matches
+// ErrInvalidTransition with errors.Is.
+type TransitionError struct {
+	Action string
+	From   domain.DraftStatus
+	To     domain.DraftStatus
+}
+
+func (e *TransitionError) Error() string {
+	if e.To == "" {
+		return fmt.Sprintf("review: %s not allowed in status %s", e.Action, e.From)
+	}
+	return fmt.Sprintf("review: %s not allowed: %s -> %s", e.Action, e.From, e.To)
+}
+
+func (e *TransitionError) Is(target error) bool { return target == ErrInvalidTransition }
+
+var transitions = map[domain.DraftStatus][]domain.DraftStatus{
+	domain.DraftDraft:      {domain.DraftInReview, domain.DraftApproved},
+	domain.DraftInReview:   {domain.DraftApproved, domain.DraftRejected},
+	domain.DraftApproved:   {domain.DraftScheduled, domain.DraftDraft, domain.DraftInReview},
+	domain.DraftRejected:   {domain.DraftDraft},
+	domain.DraftScheduled:  {domain.DraftPublishing, domain.DraftDraft, domain.DraftInReview, domain.DraftApproved},
+	domain.DraftPublishing: {domain.DraftPublished, domain.DraftFailed, domain.DraftScheduled},
+	domain.DraftFailed:     {domain.DraftScheduled, domain.DraftDraft, domain.DraftInReview},
+	domain.DraftPublished:  nil,
+}
+
+// CanTransition reports whether the status machine allows from -> to.
+func CanTransition(from, to domain.DraftStatus) bool {
+	for _, s := range transitions[from] {
+		if s == to {
+			return true
+		}
+	}
+	return false
+}
+
+// IsApproved reports whether the draft's current version is approved.
+func IsApproved(d *domain.PlatformDraft) bool {
+	return d.ApprovedVersion != nil && *d.ApprovedVersion == d.Version
+}
+
+// Validator computes warnings for a draft (e.g. connector validation and
+// forbidden phrases). It must not perform slow I/O.
+type Validator func(ctx context.Context, d *domain.PlatformDraft) []domain.Warning
+
+// Options configure a Service.
+type Options struct {
+	// Validate, when set, recomputes the warnings stored on a draft on
+	// every Edit.
+	Validate Validator
+}
+
+// Service performs draft transitions. It is safe for concurrent use.
+type Service struct {
+	st   *store.Store
+	opts Options
+}
+
+// New returns a review service on st.
+func New(st *store.Store, opts Options) *Service {
+	return &Service{st: st, opts: opts}
+}
+
+// WithStore returns a copy of the service that uses q, typically a store
+// bound to a transaction (store.WithTx), so that transitions take part in
+// the caller's transaction.
+func (s *Service) WithStore(q *store.Store) *Service {
+	return &Service{st: q, opts: s.opts}
+}
+
+// change describes one transition.
+type change struct {
+	action  string
+	actor   string
+	comment string
+	// allowedFrom restricts the start statuses (nil = any start status that
+	// may reach to).
+	allowedFrom []domain.DraftStatus
+	to          domain.DraftStatus
+	// expectVersion requires the current version (approve exactly what was seen).
+	expectVersion *int
+	// needApproval requires approved_version == version before the change.
+	needApproval bool
+	setApproved  bool
+	clearApprove bool
+	// cancelEntries cancels PLANNED/DUE entries and removes recurrences.
+	cancelEntries bool
+	details       map[string]any
+}
+
+func (c *change) fromAllowed(from domain.DraftStatus) bool {
+	if c.allowedFrom == nil {
+		return true
+	}
+	for _, s := range c.allowedFrom {
+		if s == from {
+			return true
+		}
+	}
+	return false
+}
+
+// apply runs c inside a transaction.
+func (s *Service) apply(ctx context.Context, id uuid.UUID, c change) (*domain.PlatformDraft, error) {
+	if strings.TrimSpace(c.actor) == "" {
+		return nil, ErrActorRequired
+	}
+	var out *domain.PlatformDraft
+	err := s.st.WithTx(ctx, func(q *store.Store) error {
+		cur, err := q.GetDraftForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !c.fromAllowed(cur.Status) || !CanTransition(cur.Status, c.to) {
+			return &TransitionError{Action: c.action, From: cur.Status, To: c.to}
+		}
+		if c.expectVersion != nil && *c.expectVersion != cur.Version {
+			return fmt.Errorf("%w: draft is at version %d, not %d", store.ErrVersionConflict, cur.Version, *c.expectVersion)
+		}
+		if c.needApproval && !IsApproved(cur) {
+			return ErrNotApproved
+		}
+		v := cur.Version
+		upd, err := q.UpdateDraftStatus(ctx, id, cur.Status, c.to, store.DraftStatusUpdate{
+			By: c.actor, ExpectVersion: &v, SetApprovedVersion: c.setApproved, ClearApprovedVersion: c.clearApprove,
+		})
+		if err != nil {
+			return err
+		}
+		if c.cancelEntries {
+			if err := cancelSchedule(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		if err := record(ctx, q, upd, c.actor, c.action, cur.Status, c.to, c.comment, c.details); err != nil {
+			return err
+		}
+		out = upd
+		return nil
+	})
+	return out, err
+}
+
+// cancelSchedule cancels open entries and removes the recurrences of a draft
+// so that the rolling generator does not extend them when the draft is
+// scheduled again.
+func cancelSchedule(ctx context.Context, q *store.Store, draftID uuid.UUID) error {
+	if _, err := q.CancelDraftEntries(ctx, draftID); err != nil {
+		return err
+	}
+	recs, err := q.ListRecurrencesByDraft(ctx, draftID)
+	if err != nil {
+		return err
+	}
+	for _, r := range recs {
+		if err := q.DeleteRecurrence(ctx, r.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+// record writes the review event and the audit entry of a transition.
+func record(ctx context.Context, q *store.Store, d *domain.PlatformDraft, actor, action string,
+	from, to domain.DraftStatus, comment string, extra map[string]any) error {
+	if err := q.InsertReviewEvent(ctx, &domain.ReviewEvent{
+		DraftID: d.ID, Actor: actor, Action: action, FromStatus: from, ToStatus: to,
+		Comment: comment, DraftVersion: d.Version,
+	}); err != nil {
+		return err
+	}
+	details := map[string]any{"from": from, "to": to, "version": d.Version, "platform": d.Platform}
+	if comment != "" {
+		details["comment"] = comment
+	}
+	for k, v := range extra {
+		details[k] = v
+	}
+	raw, err := json.Marshal(details)
+	if err != nil {
+		return err
+	}
+	return q.InsertAudit(ctx, &domain.AuditEntry{
+		Actor: actor, Action: "draft." + action, TargetType: AuditTargetType, TargetID: d.ID.String(), Details: raw,
+	})
+}
+
+// Submit moves a DRAFT to IN_REVIEW.
+func (s *Service) Submit(ctx context.Context, id uuid.UUID, actor string) (*domain.PlatformDraft, error) {
+	return s.apply(ctx, id, change{action: ActionSubmit, actor: actor, to: domain.DraftInReview,
+		allowedFrom: []domain.DraftStatus{domain.DraftDraft}})
+}
+
+// Approve approves the current version of an IN_REVIEW draft and sets
+// approved_version = version.
+func (s *Service) Approve(ctx context.Context, id uuid.UUID, actor, comment string) (*domain.PlatformDraft, error) {
+	return s.ApproveVersion(ctx, id, nil, actor, comment)
+}
+
+// ApproveVersion is Approve with an optimistic version check: when version
+// is non-nil the draft must still be at that version (the one the reviewer
+// saw), otherwise store.ErrVersionConflict is returned.
+func (s *Service) ApproveVersion(ctx context.Context, id uuid.UUID, version *int, actor, comment string) (*domain.PlatformDraft, error) {
+	return s.apply(ctx, id, change{action: ActionApprove, actor: actor, comment: comment, to: domain.DraftApproved,
+		allowedFrom: []domain.DraftStatus{domain.DraftInReview}, expectVersion: version, setApproved: true})
+}
+
+// AutoApprove approves a DRAFT or IN_REVIEW draft with the actor
+// system:auto-approve (sources with autoApprove). The event is visible in the
+// review history and the audit log.
+func (s *Service) AutoApprove(ctx context.Context, id uuid.UUID, comment string) (*domain.PlatformDraft, error) {
+	return s.apply(ctx, id, change{action: ActionAutoApprove, actor: ActorAutoApprove, comment: comment,
+		to: domain.DraftApproved, allowedFrom: []domain.DraftStatus{domain.DraftDraft, domain.DraftInReview}, setApproved: true})
+}
+
+// Reject moves an IN_REVIEW draft to REJECTED. A comment is required.
+func (s *Service) Reject(ctx context.Context, id uuid.UUID, actor, comment string) (*domain.PlatformDraft, error) {
+	if strings.TrimSpace(comment) == "" {
+		return nil, ErrCommentRequired
+	}
+	return s.apply(ctx, id, change{action: ActionReject, actor: actor, comment: comment, to: domain.DraftRejected,
+		allowedFrom: []domain.DraftStatus{domain.DraftInReview}, clearApprove: true})
+}
+
+// Reopen moves a REJECTED draft back to DRAFT (e.g. before regenerating).
+func (s *Service) Reopen(ctx context.Context, id uuid.UUID, actor, comment string) (*domain.PlatformDraft, error) {
+	return s.apply(ctx, id, change{action: ActionReopen, actor: actor, comment: comment, to: domain.DraftDraft,
+		allowedFrom: []domain.DraftStatus{domain.DraftRejected}})
+}
+
+// Unschedule withdraws an APPROVED, SCHEDULED or FAILED draft back to DRAFT:
+// the approval is cleared, open schedule entries are cancelled and the
+// draft's recurrences are removed.
+func (s *Service) Unschedule(ctx context.Context, id uuid.UUID, actor, comment string) (*domain.PlatformDraft, error) {
+	return s.apply(ctx, id, change{action: ActionUnschedule, actor: actor, comment: comment, to: domain.DraftDraft,
+		allowedFrom:  []domain.DraftStatus{domain.DraftApproved, domain.DraftScheduled, domain.DraftFailed},
+		clearApprove: true, cancelEntries: true})
+}
+
+// MarkScheduled moves an APPROVED draft with a valid approval to SCHEDULED.
+// A draft that is already SCHEDULED is returned unchanged (adding further
+// entries). Used by package schedule inside its transaction (WithStore).
+func (s *Service) MarkScheduled(ctx context.Context, id uuid.UUID, actor string, details map[string]any) (*domain.PlatformDraft, error) {
+	d, err := s.st.GetDraft(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if d.Status == domain.DraftScheduled {
+		if !IsApproved(d) {
+			return nil, ErrNotApproved
+		}
+		return d, nil
+	}
+	return s.apply(ctx, id, change{action: ActionSchedule, actor: actor, to: domain.DraftScheduled,
+		allowedFrom: []domain.DraftStatus{domain.DraftApproved}, needApproval: true, details: details})
+}
+
+// MarkUnplanned moves a SCHEDULED draft back to APPROVED, keeping the
+// approval. Package schedule calls it when the last open entry of a draft
+// was cancelled and no recurrence remains.
+func (s *Service) MarkUnplanned(ctx context.Context, id uuid.UUID, actor, comment string) (*domain.PlatformDraft, error) {
+	return s.apply(ctx, id, change{action: ActionUnplanned, actor: actor, comment: comment, to: domain.DraftApproved,
+		allowedFrom: []domain.DraftStatus{domain.DraftScheduled}})
+}
+
+// StartPublishing moves a SCHEDULED draft to PUBLISHING. version must equal
+// both the draft's current version and its approved_version; otherwise
+// store.ErrVersionConflict or ErrNotApproved is returned.
+func (s *Service) StartPublishing(ctx context.Context, id uuid.UUID, version int, details map[string]any) (*domain.PlatformDraft, error) {
+	return s.apply(ctx, id, change{action: ActionPublishing, actor: ActorScheduler, to: domain.DraftPublishing,
+		allowedFrom: []domain.DraftStatus{domain.DraftScheduled}, expectVersion: &version, needApproval: true, details: details})
+}
+
+// FinishPublishing ends a PUBLISHING phase. to is PUBLISHED (done),
+// SCHEDULED (transient error retried later, or further occurrences of a
+// recurring draft remain) or FAILED.
+func (s *Service) FinishPublishing(ctx context.Context, id uuid.UUID, to domain.DraftStatus, action, comment string, details map[string]any) (*domain.PlatformDraft, error) {
+	if action == "" {
+		switch to {
+		case domain.DraftPublished:
+			action = ActionPublished
+		case domain.DraftFailed:
+			action = ActionFailed
+		default:
+			action = ActionRequeue
+		}
+	}
+	return s.apply(ctx, id, change{action: action, actor: ActorScheduler, comment: comment, to: to,
+		allowedFrom: []domain.DraftStatus{domain.DraftPublishing}, details: details})
+}
+
+// Retry moves a FAILED draft with a valid approval back to SCHEDULED.
+func (s *Service) Retry(ctx context.Context, id uuid.UUID, actor string, details map[string]any) (*domain.PlatformDraft, error) {
+	return s.apply(ctx, id, change{action: ActionRetry, actor: actor, to: domain.DraftScheduled,
+		allowedFrom: []domain.DraftStatus{domain.DraftFailed}, needApproval: true, details: details})
+}
+
+// SelectVariant marks the draft as the selected variant of its post and
+// platform (the other variants are deselected). The status is unchanged.
+func (s *Service) SelectVariant(ctx context.Context, id uuid.UUID, actor string) (*domain.PlatformDraft, error) {
+	if strings.TrimSpace(actor) == "" {
+		return nil, ErrActorRequired
+	}
+	var out *domain.PlatformDraft
+	err := s.st.WithTx(ctx, func(q *store.Store) error {
+		cur, err := q.GetDraftForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		if cur.Status == domain.DraftPublishing || cur.Status == domain.DraftPublished {
+			return &TransitionError{Action: ActionSelect, From: cur.Status}
+		}
+		if err := q.SelectDraftVariant(ctx, id); err != nil {
+			return err
+		}
+		cur.Selected = true
+		if err := record(ctx, q, cur, actor, ActionSelect, cur.Status, cur.Status, "", nil); err != nil {
+			return err
+		}
+		out = cur
+		return nil
+	})
+	return out, err
+}
+
+// EditInput is a partial update of a draft's content. Nil fields keep the
+// current value.
+type EditInput struct {
+	// Version, when non-zero, must equal the draft's current version
+	// (optimistic locking); otherwise store.ErrVersionConflict.
+	Version  int
+	Text     *string
+	Hashtags *[]string
+	LinkURL  *string
+	// AccountID sets the account; ClearAccount removes it.
+	AccountID    *uuid.UUID
+	ClearAccount bool
+	Media        *json.RawMessage
+	// Warnings replaces the stored warnings unless Options.Validate is set
+	// (then warnings are recomputed).
+	Warnings *[]domain.Warning
+	Comment  string
+}
+
+// Edit changes the content of a draft and increments its version. PUBLISHING
+// and PUBLISHED drafts cannot be edited. APPROVED, SCHEDULED and FAILED
+// drafts go back to IN_REVIEW (approval cleared, open entries cancelled,
+// recurrences removed); REJECTED drafts go back to DRAFT; DRAFT and
+// IN_REVIEW keep their status.
+func (s *Service) Edit(ctx context.Context, id uuid.UUID, in EditInput, actor string) (*domain.PlatformDraft, error) {
+	if strings.TrimSpace(actor) == "" {
+		return nil, ErrActorRequired
+	}
+	var out *domain.PlatformDraft
+	err := s.st.WithTx(ctx, func(q *store.Store) error {
+		cur, err := q.GetDraftForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		if cur.Status == domain.DraftPublishing || cur.Status == domain.DraftPublished {
+			return &TransitionError{Action: ActionEdit, From: cur.Status}
+		}
+		if in.Version != 0 && in.Version != cur.Version {
+			return fmt.Errorf("%w: draft is at version %d, not %d", store.ErrVersionConflict, cur.Version, in.Version)
+		}
+		next := *cur
+		if in.Text != nil {
+			next.Text = *in.Text
+		}
+		if in.Hashtags != nil {
+			next.Hashtags = append([]string{}, (*in.Hashtags)...)
+		}
+		if in.LinkURL != nil {
+			next.LinkURL = *in.LinkURL
+		}
+		if in.ClearAccount {
+			next.AccountID = nil
+		} else if in.AccountID != nil {
+			a := *in.AccountID
+			next.AccountID = &a
+		}
+		if in.Media != nil {
+			next.Media = *in.Media
+		}
+		if in.Warnings != nil {
+			next.Warnings = *in.Warnings
+		}
+		if s.opts.Validate != nil {
+			next.Warnings = s.opts.Validate(ctx, &next)
+		}
+		upd, err := q.UpdateDraftContent(ctx, id, cur.Version, store.DraftContent{
+			Text: next.Text, Hashtags: next.Hashtags, LinkURL: next.LinkURL, AccountID: next.AccountID,
+			Media: next.Media, Warnings: next.Warnings,
+		}, actor)
+		if err != nil {
+			return err
+		}
+		to := cur.Status
+		switch cur.Status {
+		case domain.DraftApproved, domain.DraftScheduled, domain.DraftFailed:
+			to = domain.DraftInReview
+		case domain.DraftRejected:
+			to = domain.DraftDraft
+		}
+		if to != cur.Status || upd.ApprovedVersion != nil {
+			v := upd.Version
+			upd, err = q.UpdateDraftStatus(ctx, id, cur.Status, to, store.DraftStatusUpdate{
+				By: actor, ExpectVersion: &v, ClearApprovedVersion: true,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		if cur.Status == domain.DraftApproved || cur.Status == domain.DraftScheduled || cur.Status == domain.DraftFailed {
+			if err := cancelSchedule(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		if err := record(ctx, q, upd, actor, ActionEdit, cur.Status, to, in.Comment,
+			map[string]any{"previousVersion": cur.Version}); err != nil {
+			return err
+		}
+		out = upd
+		return nil
+	})
+	return out, err
+}
