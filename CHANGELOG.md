@@ -49,6 +49,16 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   capped, clearly delimited background knowledge to idea and draft prompts. See `docs/CONTEXT_FEED.md`.
 - `zenitcast admin check-context-feed` validates a context feed file or URL, and `examples/context-feed/` has an
   example document and a minimal feed server.
+- Context feeds are fetched with conditional requests (ETag and Last-Modified); the background knowledge is also
+  used when a draft is rewritten or regenerated, and the source list shows how old it is.
+- Source entries without ideas can be sent to the LLM again with „Ideen erzeugen“.
+- Admins see the default time slots of each platform read-only on the schedule page.
+- Audit log retention, default 365 days (`general.auditLogRetentionDays`, 30–3650).
+- Configurable frontend coverage run (`npm run test:coverage`).
+- Own database schemas via `search_path` and PgBouncer transaction pooling with `default_query_exec_mode=exec`.
+- Releases: only from tags on `main` or `release/*` with a green CI run; only the highest version gets `latest`;
+  the Helm chart is published and signed as an OCI artifact; base images are pinned by digest; SBOMs per binary
+  and image platform; `SHA256SUMS` covers every asset.
 
 ### Changed
 
@@ -65,6 +75,16 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   failed publications show their time on the overview; layout fixes for panels, filters and the narrow header.
 - Releases: only semver tags are released, the image is tagged only after signing and attestation, and one SBOM
   is generated and attested per image platform; Kubernetes and Helm always pull the image.
+- Deployment manifests pin the release version instead of `:latest`; CI checks that all of them agree.
+- The app gets 90 s to stop (Kubernetes, Helm, Compose), so a publish in flight is never cut off.
+- Only the selected variant of a post can be approved, scheduled or published; published posts are final.
+- „Neu erzeugen“ on an approved or scheduled draft first withdraws the approval and plan after confirmation.
+- The review list loads short rows page by page; the calendar and the ideas list say when entries are not shown;
+  the campaign report pages its posts.
+- A campaign slug cannot change once a draft carries its tracking link; clicks are collected for 30 days after a
+  campaign ends and missed days are caught up after a restart.
+- Disabled platforms get no drafts; requesting one explicitly is refused.
+- Labels: „Idee anlegen“ and „Erneut versuchen“ everywhere.
 
 ### Fixed
 
@@ -104,6 +124,11 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   unescaped characters in the password.
 - Web interface: rejected role, lock and time slot changes switch their controls back; a stale client ID error
   is cleared; tables keep working when campaigns or platforms fail to load.
+- Reject and unschedule check the draft version the reviewer saw; leaving the editor with unsaved text asks first.
+- An account with scheduled posts cannot be disconnected, so its posts are never sent from another account.
+- Limit and login patterns only match the CLI's error output; dropped terminal input and trimmed session output
+  are shown to the user; saved or removed CLI tokens reach the worker at once.
+- A blank access key field keeps the stored key; only the explicit remove action deletes it.
 
 ### Security
 
@@ -121,5 +146,7 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - A stored source access key is not sent to a new host after the source URL moves to another origin.
 - Adapter overrides and extra arguments are rejected when they contain `--dangerously-skip-permissions` or the
   `bypassPermissions` permission mode, in any quoting.
+- Logins wait at most 2 s for a password hashing slot and are additionally limited per user name.
+- Brand check folds ß, ẞ and SS together and removes duplicate and invisible phrases from prompts.
 
 [Unreleased]: https://github.com/Zenit-Hosting-de/ZenitCast/commits/main
