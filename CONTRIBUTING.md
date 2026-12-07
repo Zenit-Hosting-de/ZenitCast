@@ -18,8 +18,8 @@ Thanks for your interest in improving ZenitCast! This document explains how to p
 1. For larger changes, open an issue first so we can agree on the approach.
 2. Fork the repository and create a branch from `main`.
 3. Make your change with tests (see below) and update `CHANGELOG.md` under **Unreleased** if users will notice it.
-4. Open a pull request. CI must be green (formatting, vet, staticcheck, tests, frontend build, Docker build,
-   license check, secret scan).
+4. Open a pull request. CI must be green (formatting, vet, staticcheck, tests, govulncheck, frontend lint, tests,
+   npm audit and end-to-end tests, hadolint and Docker build, actionlint, license check, secret scan).
 
 ## Commit messages
 
@@ -39,13 +39,32 @@ should follow the same format.
 
 ## Development and tests
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the local setup. In short:
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the local setup. Common tasks are Make targets (`make help` lists
+all of them; each is a short command you can also run by hand):
+
+| Target | What it does |
+|---|---|
+| `make build` | Build `bin/zenitcast` with version and commit ldflags (embeds whatever is in `internal/web/dist`) |
+| `make web` | Install frontend dependencies if needed and build the frontend into `internal/web/dist` |
+| `make build-all` | `make web`, then `make build` |
+| `make run` | Run the role from `ZENITCAST_ROLE` (default `all`); needs the `ZENITCAST_*` environment variables |
+| `make test` | Go unit tests with the race detector; integration tests skip without services |
+| `make test-integration` | All Go tests against the local PostgreSQL and Redis from `make deps-up` |
+| `make web-test` | Frontend unit tests |
+| `make e2e` | Playwright end-to-end tests against the mock API (`E2E_CHROMIUM=/path/to/chrome` for a local browser) |
+| `make lint` | gofmt check, `go vet`, staticcheck |
+| `make lint-web` | ESLint and Stylelint |
+| `make lint-ci` | actionlint for the workflows, hadolint for the Dockerfile |
+| `make vuln` | govulncheck (known vulnerabilities in reachable Go code) |
+| `make docker` | Build the container image for the local platform |
+| `make deps-up` / `make deps-down` | Start / remove throwaway PostgreSQL and Redis containers |
+
+A typical round before opening a pull request:
 
 ```sh
-make fmt vet test            # unit tests; integration tests skip without services
-make deps-up                 # local PostgreSQL and Redis via Docker Compose
-make test-integration        # all tests against them
-make web-install web-test    # frontend tests
+make deps-up                       # local PostgreSQL and Redis containers
+make lint test-integration         # Go
+make lint-web web-test e2e         # frontend
 ```
 
 - Every change in behaviour needs a test. LLM adapters are tested against `tools/fakecli`, never against real CLIs.
@@ -58,6 +77,30 @@ make web-install web-test    # frontend tests
 
 Only dependencies under permissive licenses (MIT, BSD, ISC, Apache-2.0 and similar) are accepted; CI checks Go and
 npm dependencies. Prefer the standard library and keep the dependency list short.
+
+## CI and supply chain
+
+- Third-party GitHub Actions are pinned to full commit SHAs with the version as a comment
+  (`uses: owner/action@<sha> # vX.Y.Z`). Dependabot updates the SHA and the comment together; do not replace a
+  pin with a tag.
+- Tool versions used in CI (staticcheck, govulncheck, actionlint, hadolint) are set in `.github/workflows/ci.yml`
+  and mirrored in the `Makefile`. The Go version of the workflows (`GO_VERSION`, latest patch of the minor
+  version) and the `golang` image tag in the `Dockerfile` follow the minor version in `go.mod`.
+- `npm audit` fails the build for high or critical advisories in runtime dependencies, which ship in the bundle.
+  Advisories in build tooling are reported but do not fail the build.
+
+## Releases
+
+Maintainers release by moving the **Unreleased** entries of `CHANGELOG.md` to a new version section
+(`## [1.2.0] - YYYY-MM-DD`) and pushing a tag `v1.2.0` on `main`. The release workflow then:
+
+- builds the multi-arch image (`linux/amd64`, `linux/arm64`), pushes it to `ghcr.io/<owner>/zenitcast` with OCI
+  labels, SBOM and SLSA provenance attestations, and signs the digest with cosign (keyless, GitHub OIDC);
+- builds `-trimpath` Linux binaries for amd64 and arm64 with version and commit set, writes `SHA256SUMS` and signs
+  it with cosign;
+- creates the GitHub release with the notes of that version from `CHANGELOG.md` and the verification commands.
+
+Tags with a suffix (`v1.2.0-rc.1`) become pre-releases and do not move the `latest` image tag.
 
 ## License of contributions
 
