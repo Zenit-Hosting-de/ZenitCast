@@ -94,7 +94,8 @@ On first start, without any user, the instance is in **setup mode** and only `/s
 3. Setup mode ends for good; the key is worthless afterwards, even if the variable stays set.
 
 Further users (roles admin, editor, reviewer) are created by an admin in the UI. Lost all admin access? Run
-`zenitcast admin reset --user <name>` inside the app container.
+`zenitcast admin reset --user <name>` inside the app container (add `--password-stdin` to read the new
+password from stdin, e.g. in scripts). All sessions of that user are ended.
 
 ### Installing and logging in the CLIs
 
