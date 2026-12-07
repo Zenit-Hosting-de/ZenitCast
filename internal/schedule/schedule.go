@@ -128,6 +128,12 @@ type Config struct {
 	Retry               RetryPolicy   // (5 attempts, 30s, x2, max 30m)
 }
 
+// DefaultPublishTimeout bounds one connector call. Shutdown waits for a
+// publish in flight (aborting it could post twice on retry), so the
+// deployment's stop grace period (terminationGracePeriodSeconds,
+// stop_grace_period) must exceed it with some margin.
+const DefaultPublishTimeout = 60 * time.Second
+
 func (c *Config) defaults() {
 	def := func(d *time.Duration, v time.Duration) {
 		if *d <= 0 {
@@ -148,7 +154,7 @@ func (c *Config) defaults() {
 	def(&c.FallbackPoll, time.Minute)
 	def(&c.Horizon, 30*24*time.Hour)
 	def(&c.SlotHorizon, 8*7*24*time.Hour)
-	def(&c.PublishTimeout, 60*time.Second)
+	def(&c.PublishTimeout, DefaultPublishTimeout)
 	def(&c.LockTTL, 5*time.Minute)
 	def(&c.StuckAfter, 2*time.Minute)
 	def(&c.PastTolerance, time.Minute)

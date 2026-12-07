@@ -4,6 +4,7 @@
     "app": {
       "image": "${ZENITCAST_IMAGE:-ghcr.io/zenit-hosting-de/zenitcast}:${ZENITCAST_VERSION:-latest}",
       "restart": "unless-stopped",
+      "stop_grace_period": "90s",
       "environment": {
         "ZENITCAST_ROLE": "app",
         "ZENITCAST_DATABASE_URL": "${ZENITCAST_DATABASE_URL:-postgres://zenitcast:${POSTGRES_PASSWORD:-zenitcast}@postgres:5432/zenitcast?sslmode=disable}",
@@ -36,6 +37,7 @@
     "worker": {
       "image": "${ZENITCAST_IMAGE:-ghcr.io/zenit-hosting-de/zenitcast}:${ZENITCAST_VERSION:-latest}",
       "restart": "unless-stopped",
+      "stop_grace_period": "60s",
       "environment": {
         "ZENITCAST_ROLE": "worker",
         "TZ": "${ZENITCAST_WORKER_TZ:-}",

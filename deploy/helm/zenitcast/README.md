@@ -110,7 +110,7 @@ every option in use (dummy values; CI renders and validates it).
 | `app.replicaCount` | `1` | Number of app replicas. The app can be scaled. |
 | `app.resources` | `{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"memory":"512Mi"}}` | App resources. |
 | `app.tmpSizeLimit` | `"256Mi"` | Size limit of the /tmp emptyDir. |
-| `app.terminationGracePeriodSeconds` | `30` | Termination grace period. |
+| `app.terminationGracePeriodSeconds` | `90` | Termination grace period. Keep it at least 30s above the 60s publish timeout, so a publish in flight finishes on shutdown instead of being retried (possible double post). |
 | `app.nodeSelector` | `{}` | Per-component nodeSelector (overrides nodeSelector). |
 | `app.tolerations` | `[]` | Per-component tolerations (overrides tolerations). |
 | `app.affinity` | `{}` | Per-component affinity (overrides affinity). |

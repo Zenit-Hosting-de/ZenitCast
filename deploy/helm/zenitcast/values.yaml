@@ -153,8 +153,8 @@ app:
       memory: 512Mi
   # -- Size limit of the /tmp emptyDir.
   tmpSizeLimit: 256Mi
-  # -- Termination grace period.
-  terminationGracePeriodSeconds: 30
+  # -- Termination grace period. Keep it at least 30s above the 60s publish timeout, so a publish in flight finishes on shutdown instead of being retried (possible double post).
+  terminationGracePeriodSeconds: 90
   # -- Per-component nodeSelector (overrides nodeSelector).
   nodeSelector: {}
   # -- Per-component tolerations (overrides tolerations).

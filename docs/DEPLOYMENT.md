@@ -60,6 +60,42 @@ parallel API clients: median response time 303 ms with the default (4 connection
 Every app replica opens its own pool, so keep replicas × `pool_max_conns` (plus other clients such as backups) below
 the server's `max_connections`.
 
+### Own schema (search_path)
+
+ZenitCast can share a database with other applications in its own schema. Create the schema first, owned by the
+ZenitCast role, and name it in the URL:
+
+```sql
+CREATE SCHEMA zenitcast AUTHORIZATION zenitcast;
+```
+
+`postgres://zenitcast:pw@db:5432/shared?sslmode=require&search_path=zenitcast`
+
+All tables, the migration bookkeeping (`goose_db_version`) and the migration lock (`goose_lock`) are created in that
+schema; nothing is written to `public`. If the schema does not exist, startup fails with "no schema of search_path
+exists; create the schema first" instead of migrating somewhere else. The test suite runs every test in its own
+non-public schema this way. For backups of a shared database see [Backup and restore](#backup-and-restore).
+
+### PgBouncer and other connection poolers
+
+- **Session pooling** works without changes.
+- **Transaction pooling** works if you add `default_query_exec_mode=exec` to `ZENITCAST_DATABASE_URL`, e.g.
+  `postgres://zenitcast:pw@pgbouncer:6432/zenitcast?sslmode=require&default_query_exec_mode=exec`. pgx otherwise
+  caches named prepared statements per connection, which a transaction pooler hands to other server connections
+  (`prepared statement "stmtcache_..." does not exist`). `default_query_exec_mode=cache_describe` also works and
+  saves one round trip per query, but after a schema change the cached descriptions can be stale until the app is
+  restarted; prefer `exec` unless you measured a need. In these modes ZenitCast sets no session state (it skips its
+  `SET plan_cache_mode`), so nothing leaks to other clients of the pooler. A test
+  (`internal/store/migrate_schema_test.go`) checks that the URL parameter takes effect.
+- **Migrations** need no direct connection: the migration lock is a row in the `goose_lock` table with a lease and
+  heartbeat (not a session advisory lock), so it is released correctly behind a transaction pooler. If a replica dies
+  while migrating, the next one takes over after the 30s lease.
+- **Own schema behind PgBouncer:** PgBouncer rejects `search_path` as a startup parameter unless it is listed in
+  `track_extra_parameters` (PgBouncer 1.20 or newer). Alternatively leave it out of the URL and set it on the role:
+  `ALTER ROLE zenitcast SET search_path = zenitcast;`. Never put `search_path` into `ignore_startup_parameters`:
+  PgBouncer would then drop it silently and ZenitCast would migrate into `public`.
+- Size `pool_max_conns` against the pooler's `default_pool_size`, not against PostgreSQL's `max_connections`.
+
 ### Source fetches and private networks
 
 Admins configure the URLs that sources fetch, so the app makes HTTP requests to addresses chosen in the UI. The app
@@ -144,6 +180,16 @@ volume `zenitcast-data` at `/data` on the worker only; `./presets` is mounted re
 make sure it forwards WebSocket upgrades on `/api/ws/` (used for the install and login consoles).
 
 Update: change `ZENITCAST_VERSION` in `.env`, then `docker compose -f compose.json pull && docker compose -f compose.json up -d`.
+
+### Stop grace period
+
+The app runs the scheduler. On shutdown (SIGTERM) it does not abort a publish that is already talking to a platform:
+the platform has usually posted already, and an aborted call would be retried and could post twice. One connector call
+is bounded by the publish timeout (60s, `schedule.DefaultPublishTimeout`), followed by a few database updates. The
+shipped deployments therefore give the app **90s** before it is killed: `stop_grace_period: 90s` in the compose file,
+`terminationGracePeriodSeconds: 90` in `30-deployment-app.json` and `app.terminationGracePeriodSeconds: 90` in the
+Helm chart (the worker keeps 60s). Do not lower the app's value below about 80s; a test
+(`internal/schedule/deploy_grace_test.go`) checks the shipped files.
 
 ## Kubernetes
 
