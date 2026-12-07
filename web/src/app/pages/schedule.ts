@@ -179,7 +179,7 @@ export class SlotDialog {
       title="Termine"
       sub="Geplante und veröffentlichte Posts im gewählten Zeitraum."
     />
-    <div class="app-row">
+    <div class="app-row app-row--top">
       <z-field label="Von" for="sched-from">
         <input
           zInput

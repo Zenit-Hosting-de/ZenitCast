@@ -53,6 +53,11 @@
   margin: 0;
 }
 
+/* Fields with and without hints side by side keep their labels and inputs on one line. */
+.app-row--top {
+  align-items: start;
+}
+
 .app-row > z-field {
   flex: 1 1 24ch;
 }
