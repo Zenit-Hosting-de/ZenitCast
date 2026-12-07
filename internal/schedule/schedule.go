@@ -218,6 +218,11 @@ func (s *Service) location() *time.Location {
 // IndexKey is the Redis ZSET with planned entries.
 func (s *Service) IndexKey() string { return s.cfg.Prefix + "schedule" }
 
+// attemptsKey counts the attempts of an entry that has no publication yet.
+func (s *Service) attemptsKey(entryID uuid.UUID) string {
+	return s.cfg.Prefix + "schedule:attempts:" + entryID.String()
+}
+
 func (s *Service) lockKey(draftID uuid.UUID) string {
 	return s.cfg.Prefix + "schedule:lock:" + draftID.String()
 }
@@ -394,7 +399,8 @@ func (s *Service) CancelEntry(ctx context.Context, entryID uuid.UUID, actor stri
 }
 
 // RetryEntry re-plans a FAILED entry for now (POST /api/schedule/{id}/retry).
-// Its publication is reset (same idempotency key, attempts 0) and a FAILED
+// Its publication (same idempotency key) or, without one, the attempt
+// counter in Redis is reset to 0 attempts, and a FAILED
 // draft goes back to SCHEDULED; the draft's current version must still be
 // approved.
 func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor string) (*domain.ScheduleEntry, error) {
@@ -447,6 +453,9 @@ func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor strin
 	})
 	if err != nil {
 		return nil, err
+	}
+	if err := s.cfg.Redis.Del(ctx, s.attemptsKey(entryID)).Err(); err != nil {
+		s.log.Warn("reset attempt counter", "entry", entryID, "err", err)
 	}
 	s.indexAdd(ctx, *out)
 	return out, nil

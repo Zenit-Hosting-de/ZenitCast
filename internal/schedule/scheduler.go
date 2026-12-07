@@ -344,7 +344,7 @@ func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *do
 	} else if publish.IsTransient(perr) {
 		// No publication yet (e.g. the account could not be resolved):
 		// count the attempts in Redis.
-		key := s.cfg.Prefix + "schedule:attempts:" + e.ID.String()
+		key := s.attemptsKey(e.ID)
 		if n, err := s.cfg.Redis.Incr(ctx, key).Result(); err == nil {
 			s.cfg.Redis.Expire(ctx, key, 7*24*time.Hour)
 			attempts = int(n)
