@@ -116,14 +116,27 @@ export class CliSession {
     this.state.set('connecting');
     const socket = this.createSocket(this.api.sessionSocketUrl(id));
     this.socket = socket;
-    socket.onopen = () => this.state.set('running');
-    socket.onmessage = (event: MessageEvent) => this.receive(event.data);
+    // Events of a replaced socket must not touch the current session's state.
+    const current = () => this.socket === socket;
+    socket.onopen = () => {
+      if (current()) {
+        this.state.set('running');
+      }
+    };
+    socket.onmessage = (event: MessageEvent) => {
+      if (current()) {
+        this.receive(event.data);
+      }
+    };
     socket.onerror = () => {
-      if (this.state() !== 'ended') {
+      if (current() && this.state() !== 'ended') {
         this.state.set('failed');
       }
     };
     socket.onclose = () => {
+      if (!current()) {
+        return;
+      }
       this.flush();
       if (this.state() !== 'ended') {
         this.state.set('failed');
