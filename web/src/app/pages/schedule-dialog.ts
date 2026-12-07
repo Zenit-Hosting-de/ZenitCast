@@ -18,7 +18,7 @@ export interface ScheduleDialogData {
     <z-dialog title="Post einplanen">
       <div class="app-form">
         @if (error()) {
-          <z-alert status="danger" title="Nicht eingeplant" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht eingeplant" icon="error">{{ error() }}</z-alert>
         }
         <z-segment [options]="modes" [(value)]="mode" ariaLabel="Zeitpunkt" />
         @if (mode() === 'slot') {

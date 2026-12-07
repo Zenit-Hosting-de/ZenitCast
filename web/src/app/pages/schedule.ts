@@ -52,7 +52,7 @@ interface SlotDialogData {
     <z-dialog title="Zeitslot anlegen">
       <div class="app-form">
         @if (error()) {
-          <z-alert status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
         }
         <z-field label="Plattform" for="slot-platform">
           <z-select>

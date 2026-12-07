@@ -46,7 +46,7 @@ interface AcceptData {
     <z-dialog [title]="'Idee annehmen: ' + data.idea.title">
       <div class="app-form">
         @if (error()) {
-          <z-alert status="danger" title="Nicht angenommen" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht angenommen" icon="error">{{ error() }}</z-alert>
         }
         <p class="app-text z-muted">Für jede Plattform entsteht ein Entwurf, den du danach in der Freigabe prüfst.</p>
         <app-platform-picker [platforms]="data.platforms" [(value)]="selected" />
@@ -99,7 +99,7 @@ interface NewIdeaData {
     <z-dialog title="Eigene Idee">
       <div class="app-form">
         @if (error()) {
-          <z-alert status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
         }
         <z-field label="Titel" for="idea-title" [error]="err(f.title())">
           <input zInput id="idea-title" [formField]="f.title" />

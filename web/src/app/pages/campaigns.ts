@@ -53,7 +53,7 @@ export function slugify(text: string): string {
     <z-dialog [title]="data ? 'Kampagne bearbeiten' : 'Kampagne anlegen'">
       <div class="app-form">
         @if (error()) {
-          <z-alert status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
+          <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{ error() }}</z-alert>
         }
         <z-field label="Name" for="camp-name" [error]="err(f.name())">
           <input zInput id="camp-name" [formField]="f.name" (blur)="suggestSlug()" />

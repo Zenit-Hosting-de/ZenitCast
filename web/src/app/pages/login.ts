@@ -14,12 +14,12 @@ import { fieldError } from '../shared/forms';
     <main id="inhalt" tabindex="-1" class="z-container app-auth">
       <z-page-header title="Anmelden" sub="Melde dich mit deinem ZenitCast-Konto an." />
       @if (error()) {
-        <z-alert status="danger" title="Die Anmeldung ist fehlgeschlagen" icon="error">
+        <z-alert role="alert" status="danger" title="Die Anmeldung ist fehlgeschlagen" icon="error">
           {{ error() }}
         </z-alert>
       }
       <z-panel title="Zugangsdaten" headingLevel="2">
-        <form class="app-form" (submit)="$event.preventDefault(); login()">
+        <form class="app-form" novalidate (submit)="$event.preventDefault(); login()">
           <z-field label="Benutzername" for="login-user" [error]="err(f.username())">
             <input zInput id="login-user" autocomplete="username" [formField]="f.username" />
           </z-field>

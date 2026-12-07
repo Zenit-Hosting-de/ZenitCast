@@ -7,7 +7,7 @@ import { errorMessage } from '../core/api-client';
   selector: 'app-load-error',
   imports: [ZAlert, ZAlertAction, ZButton],
   template: `
-    <z-alert status="danger" [title]="title()" icon="error">
+    <z-alert role="alert" status="danger" [title]="title()" icon="error">
       {{ message() }} Lade die Daten neu oder prüfe die Server-Logs.
       <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="retry.emit()">
         Erneut laden
