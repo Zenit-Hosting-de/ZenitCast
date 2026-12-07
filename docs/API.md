@@ -61,7 +61,7 @@ configured and enabled.
 | POST | `/api/llm/adapters/{id}/unpause` | A | `204` |
 | POST | `/api/llm/adapters/{id}/probe` | A | `AdapterState` |
 | GET | `/api/llm/stats?days=7` | any | `[{"adapter","calls","success","errors","limit","timeouts","avgDurationMs"}]` |
-| GET | `/api/llm/calls?adapter&status&limit&before` | A | `LLMCall[]` |
+| GET | `/api/llm/calls?adapter&status&limit&before&beforeId` | A | `LLMCall[]` |
 | GET | `/api/llm/jobs?status&limit` | any | `LLMJob[]` |
 | POST | `/api/llm/jobs/{id}/retry` | E | `LLMJob` |
 | WS | `/api/ws/sessions/{sessionId}` | A | server → `{"type":"output","text"}`, `{"type":"exit","code"}`; client → `{"type":"input","text"}` |

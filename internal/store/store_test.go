@@ -452,6 +452,36 @@ func TestPublicationIdempotencyAndReport(t *testing.T) {
 	}
 }
 
+func TestListLLMCallsCursorWithSameTimestamp(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	job := &domain.LLMJob{Task: domain.TaskDrafts, Request: json.RawMessage(`{"x":1}`)}
+	must(t, s.CreateLLMJob(c, job))
+	// Fan-out calls can start in the same microsecond.
+	at := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
+	for range 3 {
+		must(t, s.InsertLLMCall(c, &domain.LLMCall{JobID: job.ID, Task: job.Task, Adapter: "claude",
+			Status: domain.CallSuccess, CreatedAt: at}))
+	}
+	first, err := s.ListLLMCalls(c, store.LLMCallFilter{JobID: &job.ID, Limit: 2})
+	must(t, err)
+	if len(first) != 2 {
+		t.Fatalf("first page %d", len(first))
+	}
+	last := first[len(first)-1]
+	rest, err := s.ListLLMCalls(c, store.LLMCallFilter{JobID: &job.ID, Limit: 2, Before: &last.CreatedAt, BeforeID: &last.ID})
+	must(t, err)
+	if len(rest) != 1 {
+		t.Fatalf("second page has %d calls, want the remaining 1", len(rest))
+	}
+	for _, x := range first {
+		if x.ID == rest[0].ID {
+			t.Fatalf("call %s listed twice", x.ID)
+		}
+	}
+}
+
 func TestLLMJobsCallsStats(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)

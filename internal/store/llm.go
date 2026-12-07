@@ -193,16 +193,19 @@ type LLMCallFilter struct {
 	Status  domain.LLMCallStatus
 	JobID   *uuid.UUID
 	Before  *time.Time // created_at < Before (pagination)
-	Limit   int        // default 100
+	// BeforeID, with Before, continues after the call (Before, BeforeID):
+	// calls with the same created_at and a smaller id are included.
+	BeforeID *uuid.UUID
+	Limit    int // default 100
 }
 
 // ListLLMCalls returns calls, newest first.
 func (s *Store) ListLLMCalls(ctx context.Context, f LLMCallFilter) ([]domain.LLMCall, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+callCols+` FROM llm_call
 		WHERE ($1 = '' OR adapter = $1) AND ($2 = '' OR status = $2) AND ($3::uuid IS NULL OR job_id = $3)
-			AND ($4::timestamptz IS NULL OR created_at < $4)
+			AND ($4::timestamptz IS NULL OR created_at < $4 OR ($6::uuid IS NOT NULL AND created_at = $4 AND id < $6))
 		ORDER BY created_at DESC, id DESC LIMIT $5`,
-		f.Adapter, string(f.Status), f.JobID, f.Before, limitOr(f.Limit, 100))
+		f.Adapter, string(f.Status), f.JobID, f.Before, limitOr(f.Limit, 100), f.BeforeID)
 	if err != nil {
 		return nil, err
 	}

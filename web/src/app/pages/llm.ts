@@ -484,7 +484,7 @@ export class LlmPage {
   }));
   protected readonly callAdapter = signal('');
   protected readonly callStatus = signal('');
-  private readonly callBefore = signal<string | undefined>(undefined);
+  private readonly callBefore = signal<{ createdAt: string; id: string } | undefined>(undefined);
   private readonly olderPages = signal<LLMCall[]>([]);
 
   protected readonly adapters = resource({
@@ -503,7 +503,8 @@ export class LlmPage {
         ? {
             adapter: this.callAdapter() || undefined,
             status: this.callStatus() || undefined,
-            before: this.callBefore(),
+            before: this.callBefore()?.createdAt,
+            beforeId: this.callBefore()?.id,
             limit: LlmPage.PAGE,
           }
         : undefined,
@@ -558,7 +559,7 @@ export class LlmPage {
     const last = current[current.length - 1];
     if (last) {
       this.olderPages.update((old) => [...old, ...current]);
-      this.callBefore.set(last.createdAt);
+      this.callBefore.set({ createdAt: last.createdAt, id: last.id });
     }
   }
 

@@ -156,7 +156,14 @@ export class Api {
     return this.http.get('/llm/stats', { query: { days }, signal });
   }
   llmCalls(
-    filter: { adapter?: string; status?: string; limit?: number; before?: string } = {},
+    filter: {
+      adapter?: string;
+      status?: string;
+      limit?: number;
+      /** Cursor: createdAt and id of the last call of the previous page. */
+      before?: string;
+      beforeId?: string;
+    } = {},
     signal?: AbortSignal,
   ): Promise<LLMCall[]> {
     return this.http.get('/llm/calls', { query: filter, signal });

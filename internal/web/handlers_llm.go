@@ -404,6 +404,11 @@ func (s *Server) llmCalls(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	beforeID, err := queryUUID(r, "beforeId")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	jobID, err := queryUUID(r, "jobId")
 	if err != nil {
 		s.fail(w, r, err)
@@ -411,7 +416,7 @@ func (s *Server) llmCalls(w http.ResponseWriter, r *http.Request) {
 	}
 	calls, err := s.st.ListLLMCalls(r.Context(), store.LLMCallFilter{
 		Adapter: r.URL.Query().Get("adapter"), Status: domain.LLMCallStatus(r.URL.Query().Get("status")),
-		JobID: jobID, Before: before, Limit: limit,
+		JobID: jobID, Before: before, BeforeID: beforeID, Limit: limit,
 	})
 	if err != nil {
 		s.fail(w, r, err)

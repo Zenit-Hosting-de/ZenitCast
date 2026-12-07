@@ -100,3 +100,50 @@ describe('LlmPage statistics', () => {
     expect(el.textContent).toContain('Die Nutzung ist nicht geladen');
   });
 });
+
+describe('LlmPage calls', () => {
+  it('pages older calls with createdAt and id, so equal timestamps are not skipped', async () => {
+    const at = '2026-12-07T09:00:00.123456Z';
+    const call = (i: number) => ({
+      id: `c${String(i).padStart(3, '0')}`,
+      jobId: 'j1',
+      task: 'drafts',
+      adapter: 'claude',
+      attempt: 1,
+      isCorrection: false,
+      prompt: '',
+      status: 'SUCCESS',
+      durationMs: 10,
+      createdAt: at,
+    });
+    const fake = fakeFetch({
+      'GET /api/llm/adapters': () => jsonResponse([]),
+      'GET /api/llm/stats': () => jsonResponse([]),
+      'GET /api/llm/jobs': () => jsonResponse([]),
+      'GET /api/llm/calls': () => jsonResponse(Array.from({ length: 50 }, (_, i) => call(i))),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({ ...editor, role: 'ADMIN' });
+    const fixture = TestBed.createComponent(LlmPage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const el = fixture.nativeElement as HTMLElement;
+    const more = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Ältere Aufrufe laden'),
+    );
+    expect(more).toBeDefined();
+    more!.click();
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const older = fake.requests.filter((r) => r.url.startsWith('/api/llm/calls?')).at(-1)!;
+    const query = new URLSearchParams(older.url.split('?')[1]);
+    expect(query.get('before')).toBe(at);
+    expect(query.get('beforeId')).toBe('c049');
+  });
+});
