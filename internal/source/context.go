@@ -292,8 +292,7 @@ func (c *ContextFeed) ParseDocument(body []byte) (*ContextFeedDocument, error) {
 		dup[id] = true
 		text := strings.TrimSpace(it.Text)
 		var published *time.Time
-		if t, err := time.Parse(time.RFC3339, it.PublishedAt); err == nil {
-			t = t.UTC()
+		if t, ok := parseFeedTime(it.PublishedAt); ok {
 			published = &t
 		}
 		raw := map[string]any{}
@@ -322,13 +321,36 @@ func (c *ContextFeed) ParseDocument(body []byte) (*ContextFeedDocument, error) {
 		seen[id] = true
 		entry := domain.ContextEntry{ID: id, Title: strings.TrimSpace(e.Title), Text: strings.TrimSpace(e.Text),
 			URL: strings.TrimSpace(e.URL)}
-		if t, err := time.Parse(time.RFC3339, e.ValidUntil); err == nil {
-			t = t.UTC()
+		if e.ValidUntil != "" {
+			t, ok := parseFeedTime(e.ValidUntil)
+			if !ok {
+				// Fail closed: an entry with a validUntil that cannot be
+				// read counts as expired instead of valid forever.
+				t = time.Unix(0, 0).UTC()
+			}
 			entry.ValidUntil = &t
 		}
 		out.Context = append(out.Context, entry)
 	}
 	return out, nil
+}
+
+// parseFeedTime parses an RFC 3339 date-time as the schema accepts it:
+// also with lower-case "t"/"z" and with a leap second (":60", read as
+// ":59"), which time.Parse refuses.
+func parseFeedTime(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, false
+	}
+	s = strings.ToUpper(s)
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil && len(s) >= 19 && s[16:19] == ":60" {
+		t, err = time.Parse(time.RFC3339, s[:17]+"59"+s[19:])
+	}
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
 }
 
 // parse validates body against the feed schema and decodes it.

@@ -302,3 +302,23 @@ func TestPollerPassesAccessKey(t *testing.T) {
 		t.Fatalf("Authorization = %q", auth.Load())
 	}
 }
+
+// validUntil in a form the schema accepts but time.Parse(RFC3339) refuses
+// (lower-case t/z, leap second) must still expire the entry.
+func TestContextValidUntilLenientFormsExpire(t *testing.T) {
+	c := NewContextFeed(HTTPOptions{})
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	for _, v := range []string{"2020-01-01t00:00:00z", "2016-12-31T23:59:60Z"} {
+		doc, err := c.ParseDocument([]byte(`{"version":1,"context":[{"id":"a","title":"t","text":"x","validUntil":"` + v + `"}]}`))
+		if err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		if len(doc.Context) != 1 || doc.Context[0].ValidUntil == nil || doc.Context[0].Active(now) {
+			t.Fatalf("%s: entry not expired: %+v", v, doc.Context)
+		}
+	}
+	doc, err := c.ParseDocument([]byte(`{"version":1,"context":[{"id":"a","title":"t","text":"x","validUntil":"2099-01-01t00:00:00z"}]}`))
+	if err != nil || doc.Context[0].ValidUntil == nil || !doc.Context[0].Active(now) {
+		t.Fatalf("future lower-case validUntil: %+v %v", doc, err)
+	}
+}
