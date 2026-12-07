@@ -155,10 +155,13 @@ async function toApiError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, code, message, details);
 }
 
-/** Readable message for any error thrown by the API layer. */
+/** Readable message for any error thrown by the API layer, including field details. */
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) {
-    return err.message;
+    const extra = [...new Set(err.details.map((d) => d.message))].filter(
+      (m) => m && m !== err.message,
+    );
+    return [err.message, ...extra].join(' ');
   }
   if (err instanceof Error) {
     return err.message;

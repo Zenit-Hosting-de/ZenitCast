@@ -68,7 +68,18 @@ describe('ApiClient', () => {
     expect(apiErr.code).toBe('invalid');
     expect(apiErr.message).toBe('Ungültig');
     expect(apiErr.details).toEqual([{ path: '/voice', message: 'fehlt' }]);
-    expect(errorMessage(err)).toBe('Ungültig');
+    expect(errorMessage(err)).toBe('Ungültig fehlt');
+  });
+
+  it('adds field details to the generic validation message', () => {
+    const err = new ApiError(422, 'invalid', 'Bitte prüfe deine Eingaben.', [
+      { path: 'timezone', message: 'Diese Zeitzone ist unbekannt.' },
+    ]);
+    expect(errorMessage(err)).toBe('Bitte prüfe deine Eingaben. Diese Zeitzone ist unbekannt.');
+    const same = new ApiError(422, 'invalid', 'Bitte gib eine Begründung an.', [
+      { path: 'comment', message: 'Bitte gib eine Begründung an.' },
+    ]);
+    expect(errorMessage(same)).toBe('Bitte gib eine Begründung an.');
   });
 
   it('falls back to a generic error for non-JSON bodies', async () => {
