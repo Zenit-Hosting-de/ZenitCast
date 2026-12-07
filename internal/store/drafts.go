@@ -148,12 +148,24 @@ func (s *Store) ListDrafts(ctx context.Context, f DraftFilter) ([]DraftWithConte
 	for i, st := range f.Statuses {
 		statuses[i] = string(st)
 	}
+	// One status is compared with "=": the index (status, updated_at DESC,
+	// id) then yields the rows in list order, which "= ANY" cannot.
+	var statusCond string
+	var statusArg any
+	switch len(statuses) {
+	case 0:
+		statusCond, statusArg = `$1::text IS NULL`, nil
+	case 1:
+		statusCond, statusArg = `d.status = $1`, statuses[0]
+	default:
+		statusCond, statusArg = `d.status = ANY($1::text[])`, statuses
+	}
 	rows, err := s.db.Query(ctx, `SELECT `+draftCols+`, `+prefixed("p", postCols)+`, `+prefixed("i", ideaCols)+`
 		FROM platform_draft d JOIN post p ON p.id = d.post_id JOIN idea i ON i.id = p.idea_id
-		WHERE (cardinality($1::text[]) = 0 OR d.status = ANY($1)) AND ($2 = '' OR d.platform = $2)
+		WHERE `+statusCond+` AND ($2 = '' OR d.platform = $2)
 			AND ($3::uuid IS NULL OR d.post_id = $3) AND ($4::uuid IS NULL OR p.campaign_id = $4)
 		ORDER BY d.updated_at DESC, d.id LIMIT $5`,
-		statuses, f.Platform, f.PostID, f.CampaignID, limitOr(f.Limit, 100))
+		statusArg, f.Platform, f.PostID, f.CampaignID, limitOr(f.Limit, 100))
 	if err != nil {
 		return nil, err
 	}

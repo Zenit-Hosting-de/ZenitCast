@@ -1,0 +1,125 @@
+package store_test
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
+)
+
+// queryTracer records the last query whose SQL contains match.
+type queryTracer struct {
+	mu    sync.Mutex
+	match string
+	sql   string
+	args  []any
+}
+
+func (q *queryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	q.mu.Lock()
+	if q.match != "" && strings.Contains(d.SQL, q.match) {
+		q.sql, q.args = d.SQL, d.Args
+	}
+	q.mu.Unlock()
+	return ctx
+}
+
+func (q *queryTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// tracedStore returns a migrated store whose queries are recorded by the
+// returned tracer.
+func tracedStore(t *testing.T) (*store.Store, *queryTracer) {
+	t.Helper()
+	_, url := storetest.NewUnmigrated(t)
+	c := ctx(t)
+	cfg, err := pgxpool.ParseConfig(url)
+	must(t, err)
+	tr := &queryTracer{}
+	cfg.ConnConfig.Tracer = tr
+	s, err := store.OpenConfig(c, cfg)
+	must(t, err)
+	t.Cleanup(s.Close)
+	must(t, s.Migrate(c))
+	return s, tr
+}
+
+// planOf runs call, then returns the EXPLAIN output of the last query it
+// sent that contains match. Sequential and bitmap scans are disabled, so
+// the plan shows whether an index yields the rows in the wanted order
+// even on the tiny test tables.
+func planOf(t *testing.T, s *store.Store, tr *queryTracer, match string, call func() error) string {
+	t.Helper()
+	c := ctx(t)
+	tr.mu.Lock()
+	tr.match, tr.sql, tr.args = match, "", nil
+	tr.mu.Unlock()
+	must(t, call())
+	tr.mu.Lock()
+	sql, args := tr.sql, tr.args
+	tr.match = ""
+	tr.mu.Unlock()
+	if sql == "" {
+		t.Fatalf("no query containing %q", match)
+	}
+	conn, err := s.Pool().Acquire(c)
+	must(t, err)
+	defer conn.Release()
+	_, err = conn.Exec(c, `SET enable_seqscan = off; SET enable_bitmapscan = off`)
+	must(t, err)
+	defer func() { _, _ = conn.Exec(c, `RESET enable_seqscan; RESET enable_bitmapscan`) }()
+	rows, err := conn.Query(c, "EXPLAIN "+sql, args...)
+	must(t, err)
+	var plan []string
+	for rows.Next() {
+		var line string
+		must(t, rows.Scan(&line))
+		plan = append(plan, line)
+	}
+	must(t, rows.Err())
+	return strings.Join(plan, "\n")
+}
+
+// The review list must walk an index in (updated_at DESC, id) order and
+// stop at the limit instead of sorting every draft (top-N sort over the
+// whole table at 300k drafts: 200 ms).
+func TestListDraftsReadsIndexInOrder(t *testing.T) {
+	t.Parallel()
+	s, tr := tracedStore(t)
+	c := ctx(t)
+	newDraft(t, s, domain.PlatformMastodon, domain.DraftInReview, nil)
+	newDraft(t, s, domain.PlatformBluesky, domain.DraftApproved, nil)
+	newDraft(t, s, domain.PlatformMastodon, domain.DraftDraft, nil)
+	for _, tc := range []struct {
+		name  string
+		f     store.DraftFilter
+		index string
+		want  int
+	}{
+		{"all", store.DraftFilter{}, "platform_draft_updated_idx", 3},
+		{"one status", store.DraftFilter{Statuses: []domain.DraftStatus{domain.DraftInReview}}, "platform_draft_status_idx", 1},
+	} {
+		var got []store.DraftWithContext
+		plan := planOf(t, s, tr, "FROM platform_draft d JOIN post", func() (err error) {
+			got, err = s.ListDrafts(c, tc.f)
+			return err
+		})
+		if len(got) != tc.want {
+			t.Errorf("%s: %d drafts, want %d", tc.name, len(got), tc.want)
+		}
+		if !strings.Contains(plan, "using "+tc.index+" on platform_draft") || strings.Contains(plan, "Sort") {
+			t.Errorf("%s: drafts not read in list order from %s:\n%s", tc.name, tc.index, plan)
+		}
+	}
+	got, err := s.ListDrafts(c, store.DraftFilter{Statuses: []domain.DraftStatus{domain.DraftInReview, domain.DraftApproved}})
+	must(t, err)
+	if len(got) != 2 {
+		t.Fatalf("two statuses: %d drafts, want 2", len(got))
+	}
+}
