@@ -1,0 +1,387 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/source"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
+)
+
+var _ source.IdeaGenerator = (*Service)(nil)
+
+// fakeJobs stores the job rows like jobs.Client does, without Redis.
+type fakeJobs struct {
+	st    *store.Store
+	mu    sync.Mutex
+	specs []jobs.Spec
+	rows  []*domain.LLMJob
+}
+
+func (f *fakeJobs) EnqueueSpec(ctx context.Context, s jobs.Spec) (*domain.LLMJob, error) {
+	corr, err := json.Marshal(s.Correlation)
+	if err != nil {
+		return nil, err
+	}
+	row := &domain.LLMJob{Task: s.Task, Status: domain.JobQueued, Strategy: "primary-fallback", Correlation: corr}
+	if err := f.st.CreateLLMJob(ctx, row); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	f.specs = append(f.specs, s)
+	f.rows = append(f.rows, row)
+	f.mu.Unlock()
+	return row, nil
+}
+
+type registrar map[string]jobs.Handler
+
+func (r registrar) Register(task string, h jobs.Handler) { r[task] = h }
+
+type fixture struct {
+	ctx  context.Context
+	st   *store.Store
+	jobs *fakeJobs
+	svc  *Service
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	st := storetest.New(t)
+	fj := &fakeJobs{st: st}
+	svc, err := New(Options{Store: st, Jobs: fj, Config: testConfig(), Registry: testRegistry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fixture{ctx: context.Background(), st: st, jobs: fj, svc: svc}
+}
+
+func (f *fixture) source(t *testing.T, autoApprove bool) (*domain.Source, *domain.SourceItem, *domain.Campaign) {
+	t.Helper()
+	camp := &domain.Campaign{Slug: "fruehling-2026", Name: "Frühling", Active: true}
+	if err := f.st.CreateCampaign(f.ctx, camp); err != nil {
+		t.Fatal(err)
+	}
+	src := &domain.Source{Type: "rss", Name: "Blog", Config: json.RawMessage(`{"url":"https://example.org/feed"}`),
+		Enabled: true, PollInterval: time.Hour, AutoGenerateIdeas: true, AutoApprove: autoApprove,
+		DefaultCampaignID: &camp.ID, TargetPlatforms: []string{"mastodon", "discord"}}
+	if err := f.st.CreateSource(f.ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	item := &domain.SourceItem{SourceID: src.ID, ExternalID: "a1", Title: "Neue Backup-Funktion",
+		URL: "https://example.org/blog/backup?ref=feed", Summary: "Backups jetzt stündlich.", Fingerprint: uuid.NewString()}
+	if _, err := f.st.InsertSourceItem(f.ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	return src, item, camp
+}
+
+func (f *fixture) finish(t *testing.T, row *domain.LLMJob, res jobs.Result) domain.LLMJob {
+	t.Helper()
+	res.JobID, res.Task = row.ID, row.Task
+	if res.Status == "" {
+		res.Status = domain.JobDone
+	}
+	job, err := f.st.UpdateLLMJobStatus(f.ctx, row.ID, domain.JobQueued, res.Status, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *job
+}
+
+func TestIdeasFlow(t *testing.T) {
+	f := newFixture(t)
+	_, item, camp := f.source(t, false)
+	reg := registrar{}
+	f.svc.Register(reg)
+	for _, task := range []string{"ideas", "drafts", "draft-variants", "rewrite"} {
+		if reg[task] == nil {
+			t.Fatalf("no handler for %s", task)
+		}
+	}
+
+	row, err := f.svc.GenerateIdeas(f.ctx, *item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := f.jobs.specs[0]
+	if spec.Task != domain.TaskIdeas || !spec.ExpectJSON || len(spec.Schema) == 0 {
+		t.Fatalf("spec = %+v", spec)
+	}
+	for _, want := range []string{"Neue Backup-Funktion", "Frühling", "Mastodon, Discord", "schlage 3"} {
+		if !strings.Contains(spec.Prompt, want) {
+			t.Errorf("ideas prompt lacks %q", want)
+		}
+	}
+
+	answer := json.RawMessage(`{"ideas":[{"title":"Stündliche Backups","angle":"Weniger Datenverlust"},` +
+		`{"title":"stündliche backups","angle":"Duplikat"},{"title":"Wiederherstellen in 3 Klicks","angle":"Praxis","notes":"Screenshot"}]}`)
+	job := f.finish(t, row, jobs.Result{Adapter: "claude", JSON: answer})
+	res := jobs.Result{JobID: row.ID, Task: row.Task, Status: domain.JobDone, Adapter: "claude", JSON: answer}
+	if err := reg["ideas"](f.ctx, job, res); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.HandleIdeas(f.ctx, job, res); err != nil { // duplicate delivery
+		t.Fatal(err)
+	}
+	ideas, err := f.st.ListIdeas(f.ctx, store.IdeaFilter{SourceItemID: &item.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ideas) != 2 {
+		t.Fatalf("got %d ideas, want 2", len(ideas))
+	}
+	for _, i := range ideas {
+		if i.Status != domain.IdeaNew || i.Origin != domain.OriginLLM || i.LLMJobID == nil || *i.LLMJobID != row.ID ||
+			i.CampaignID == nil || *i.CampaignID != camp.ID {
+			t.Errorf("idea = %+v", i)
+		}
+	}
+
+	// A failed job creates nothing.
+	row2, _ := f.svc.GenerateIdeas(f.ctx, *item)
+	job2 := f.finish(t, row2, jobs.Result{Status: domain.JobFailed, Error: "limit"})
+	if err := f.svc.HandleIdeas(f.ctx, job2, jobs.Result{Status: domain.JobFailed}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) idea(t *testing.T, item *domain.SourceItem, camp *domain.Campaign) *domain.Idea {
+	t.Helper()
+	idea := &domain.Idea{SourceItemID: &item.ID, CampaignID: &camp.ID, Title: "Stündliche Backups",
+		Angle: "Weniger Datenverlust", Status: domain.IdeaNew, Origin: domain.OriginLLM, CreatedBy: ActorPipeline}
+	if err := f.st.CreateIdea(f.ctx, idea); err != nil {
+		t.Fatal(err)
+	}
+	return idea
+}
+
+func TestAcceptAndDrafts(t *testing.T) {
+	f := newFixture(t)
+	_, item, camp := f.source(t, false)
+	idea := f.idea(t, item, camp)
+
+	if _, err := f.svc.AcceptIdea(f.ctx, idea.ID, []string{"myspace"}, false, "alice"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("unknown platform: %v", err)
+	}
+	ar, err := f.svc.AcceptIdea(f.ctx, idea.ID, nil, true, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ar.JobIDs) != 2 || len(f.jobs.specs) != 2 {
+		t.Fatalf("accept result = %+v", ar)
+	}
+	if _, err := f.svc.AcceptIdea(f.ctx, idea.ID, nil, true, "alice"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("second accept: %v", err)
+	}
+	got, _ := f.st.GetIdea(f.ctx, idea.ID)
+	if got.Status != domain.IdeaAccepted {
+		t.Fatalf("idea status %s", got.Status)
+	}
+	post, err := f.st.GetPost(f.ctx, ar.PostID)
+	if err != nil || post.TargetURL != item.URL || post.CampaignID == nil {
+		t.Fatalf("post = %+v, %v", post, err)
+	}
+	var mastodonRow, discordRow *domain.LLMJob
+	for i, s := range f.jobs.specs {
+		if s.Task != domain.TaskDraftVariants {
+			t.Fatalf("task = %s", s.Task)
+		}
+		var c DraftsCorrelation
+		_ = json.Unmarshal(f.jobs.rows[i].Correlation, &c)
+		switch c.Platform {
+		case "mastodon":
+			mastodonRow = f.jobs.rows[i]
+			if !strings.Contains(s.Prompt, "zählt mit 23 Zeichen") {
+				t.Error("mastodon prompt without link length")
+			}
+		case "discord":
+			discordRow = f.jobs.rows[i]
+		}
+	}
+
+	wantLink := "https://example.org/blog/backup?ref=feed&utm_source=mastodon&utm_medium=social&utm_campaign=fruehling-2026"
+	res := jobs.Result{Status: domain.JobDone, Adapter: "claude", Variants: []jobs.Variant{
+		{Adapter: "claude", JSON: json.RawMessage(`{"text":"Backups laufen jetzt stündlich. Mehr: {{link}}","hashtags":["Backup","#backup","Hosting","Extra"]}`)},
+		{Adapter: "antigravity", JSON: json.RawMessage(`{"text":"Revolutionär: stündliche Backups! https://example.org/blog/backup?ref=feed"}`)},
+		{Adapter: "broken", JSON: json.RawMessage(`{"nope":1}`)},
+	}}
+	job := f.finish(t, mastodonRow, res)
+	if err := f.svc.HandleDrafts(f.ctx, job, res); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.HandleDrafts(f.ctx, job, res); err != nil {
+		t.Fatal(err)
+	}
+	drafts, err := f.st.ListDraftsByPost(f.ctx, post.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(drafts) != 2 {
+		t.Fatalf("got %d drafts, want 2", len(drafts))
+	}
+	d1, d2 := drafts[0], drafts[1]
+	if d1.VariantNo != 1 || d2.VariantNo != 2 || !d1.Selected || d2.Selected {
+		t.Errorf("variants: %d/%v %d/%v", d1.VariantNo, d1.Selected, d2.VariantNo, d2.Selected)
+	}
+	if d1.Adapter != "claude" || d2.Adapter != "antigravity" || d1.Status != domain.DraftInReview || d2.Status != domain.DraftInReview {
+		t.Errorf("adapter/status: %s %s %s %s", d1.Adapter, d1.Status, d2.Adapter, d2.Status)
+	}
+	if d1.LinkURL != wantLink {
+		t.Errorf("link = %s", d1.LinkURL)
+	}
+	if strings.Join(d1.Hashtags, " ") != "#Backup #Hosting" {
+		t.Errorf("hashtags = %v", d1.Hashtags)
+	}
+	if len(d1.Warnings) != 0 {
+		t.Errorf("unexpected warnings %v", d1.Warnings)
+	}
+	if !strings.Contains(d2.Text, "{{link}}") || strings.Contains(d2.Text, "example.org") {
+		t.Errorf("literal link not replaced: %q", d2.Text)
+	}
+	if len(d2.Warnings) != 1 || d2.Warnings[0].Code != "forbidden-phrase" {
+		t.Errorf("warnings = %v", d2.Warnings)
+	}
+	events, _ := f.st.ListReviewEvents(f.ctx, d1.ID)
+	if len(events) != 1 || events[0].Action != review.ActionSubmit || events[0].Actor != ActorPipeline {
+		t.Errorf("events = %+v", events)
+	}
+
+	// Discord: no link, no hashtags, long text warning from the rules.
+	res = jobs.Result{Status: domain.JobDone, Adapter: "claude",
+		JSON: json.RawMessage(`{"text":"` + strings.Repeat("a", 2100) + ` {{link}}","hashtags":["x"]}`)}
+	job = f.finish(t, discordRow, res)
+	if err := f.svc.HandleDrafts(f.ctx, job, res); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := f.st.ListDrafts(f.ctx, store.DraftFilter{Platform: "discord"})
+	if len(all) != 1 {
+		t.Fatalf("discord drafts = %d", len(all))
+	}
+	dd := all[0]
+	if dd.LinkURL != "" || len(dd.Hashtags) != 0 || !dd.Selected {
+		t.Errorf("discord draft = %+v", dd.PlatformDraft)
+	}
+	if len(dd.Warnings) == 0 || dd.Warnings[0].Code != "too-long" {
+		t.Errorf("discord warnings = %v", dd.Warnings)
+	}
+}
+
+func TestAutoApprove(t *testing.T) {
+	f := newFixture(t)
+	_, item, camp := f.source(t, true)
+	idea := f.idea(t, item, camp)
+	ar, err := f.svc.AcceptIdea(f.ctx, idea.ID, []string{"mastodon"}, false, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.jobs.specs[0].Task != domain.TaskDrafts {
+		t.Fatalf("task = %s", f.jobs.specs[0].Task)
+	}
+	res := jobs.Result{Status: domain.JobDone, Adapter: "claude", Text: "```json\n{\"text\":\"Backups stündlich: {{link}}\"}\n```"}
+	job := f.finish(t, f.jobs.rows[0], res)
+	if err := f.svc.HandleDrafts(f.ctx, job, res); err != nil {
+		t.Fatal(err)
+	}
+	drafts, _ := f.st.ListDraftsByPost(f.ctx, ar.PostID)
+	if len(drafts) != 1 || drafts[0].Status != domain.DraftApproved || !review.IsApproved(&drafts[0]) {
+		t.Fatalf("drafts = %+v", drafts)
+	}
+	events, _ := f.st.ListReviewEvents(f.ctx, drafts[0].ID)
+	auto := 0
+	for _, e := range events {
+		if e.Actor == review.ActorAutoApprove && e.ToStatus == domain.DraftApproved {
+			auto++
+		}
+	}
+	if len(events) != 2 || auto != 1 {
+		t.Errorf("events = %+v", events)
+	}
+}
+
+func TestManualIdeaAndRegenerate(t *testing.T) {
+	f := newFixture(t)
+	if _, _, err := f.svc.CreateManualIdea(f.ctx, ManualIdeaInput{Title: " "}, "alice"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty title: %v", err)
+	}
+	if _, _, err := f.svc.CreateManualIdea(f.ctx, ManualIdeaInput{Title: "x", TargetURL: "ftp://a"}, "alice"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("bad url: %v", err)
+	}
+	idea, ar, err := f.svc.CreateManualIdea(f.ctx, ManualIdeaInput{Title: "Wartung am Sonntag", Angle: "Kurz informieren",
+		TargetURL: "https://status.example.org", Platforms: []string{"mastodon"}}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idea.Status != domain.IdeaAccepted || idea.Origin != domain.OriginManual || idea.CreatedBy != "alice" || len(ar.JobIDs) != 1 {
+		t.Fatalf("idea = %+v, result = %+v", idea, ar)
+	}
+	res := jobs.Result{Status: domain.JobDone, Adapter: "claude", JSON: json.RawMessage(`{"text":"Am Sonntag ist Wartung. {{link}}"}`)}
+	job := f.finish(t, f.jobs.rows[0], res)
+	if err := f.svc.HandleDrafts(f.ctx, job, res); err != nil {
+		t.Fatal(err)
+	}
+	drafts, _ := f.st.ListDraftsByPost(f.ctx, ar.PostID)
+	d := drafts[0]
+	if d.LinkURL != "https://status.example.org?utm_source=mastodon&utm_medium=social" {
+		t.Errorf("link = %s", d.LinkURL)
+	}
+	rv := review.New(f.st, review.Options{})
+	if _, err := rv.Reject(f.ctx, d.ID, "bob", "Zu knapp"); err != nil {
+		t.Fatal(err)
+	}
+
+	row, err := f.svc.Regenerate(f.ctx, d.ID, "Nenne die Uhrzeit", "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := f.jobs.specs[len(f.jobs.specs)-1]
+	if spec.Task != domain.TaskRewrite || !strings.Contains(spec.Prompt, "Nenne die Uhrzeit") ||
+		!strings.Contains(spec.Prompt, "Zu knapp") || !strings.Contains(spec.Prompt, "Am Sonntag ist Wartung.") {
+		t.Errorf("rewrite prompt:\n%s", spec.Prompt)
+	}
+	// A second regenerate supersedes the first.
+	row2, err := f.svc.Regenerate(f.ctx, d.ID, "Nenne die Uhrzeit", "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := jobs.Result{Status: domain.JobDone, Adapter: "claude", JSON: json.RawMessage(`{"text":"Veraltet"}`)}
+	if err := f.svc.HandleRewrite(f.ctx, f.finish(t, row, old), old); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := f.st.GetDraft(f.ctx, d.ID)
+	if cur.Text != d.Text {
+		t.Fatalf("superseded result applied: %q", cur.Text)
+	}
+	res = jobs.Result{Status: domain.JobDone, Adapter: "antigravity", JSON: json.RawMessage(`{"text":"Am Sonntag von 2 bis 4 Uhr ist Wartung. {{link}}","hashtags":["Wartung"]}`)}
+	job2 := f.finish(t, row2, res)
+	if err := f.svc.HandleRewrite(f.ctx, job2, res); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.HandleRewrite(f.ctx, job2, res); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ = f.st.GetDraft(f.ctx, d.ID)
+	if cur.Status != domain.DraftInReview || cur.Version != d.Version+1 || !strings.Contains(cur.Text, "2 bis 4 Uhr") ||
+		cur.Adapter != "antigravity" || cur.LinkURL != d.LinkURL || strings.Join(cur.Hashtags, ",") != "#Wartung" {
+		t.Fatalf("draft after rewrite = %+v", cur)
+	}
+
+	// Published drafts cannot be regenerated.
+	if _, err := f.st.UpdateDraftStatus(f.ctx, d.ID, domain.DraftInReview, domain.DraftPublished, store.DraftStatusUpdate{By: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Regenerate(f.ctx, d.ID, "", "bob"); !errors.Is(err, review.ErrInvalidTransition) {
+		t.Fatalf("regenerate published: %v", err)
+	}
+}
