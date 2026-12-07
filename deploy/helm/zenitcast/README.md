@@ -99,10 +99,11 @@ Secret has no passwords for.
 ## Upgrade
 
 ```sh
-helm upgrade zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast --reuse-values
+helm upgrade zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast --reset-then-reuse-values
 ```
 
-Back up the database first (see below): the app migrates the schema on start and migrations only move forward. The
+`--reset-then-reuse-values` (Helm 3.14+) keeps your settings and takes the new chart's defaults; plain
+`--reuse-values` keeps the old chart's defaults and fails on options added since. Back up the database first (see below): the app migrates the schema on start and migrations only move forward. The
 bundled PostgreSQL stays on major version 17; a new major version needs a dump and restore, not just a new image tag.
 After switching between bundled and external services, restart app and worker
 (`kubectl -n zenitcast rollout restart deploy`), since the URLs in the Secret changed.

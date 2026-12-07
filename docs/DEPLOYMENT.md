@@ -237,7 +237,8 @@ Using a built image:
   in the summary of its Image workflow run (Actions → Image → the run → Summary). These are semver pre-releases, so
   Helm only picks them with `--version` or `--devel`; `helm install … --devel` (without `--version`) installs the
   newest one, `helm show chart oci://ghcr.io/zenit-hosting-de/charts/zenitcast --devel` shows which that is. Upgrade
-  with `helm upgrade zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version <new> -n zenitcast`.
+  with `helm upgrade zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version <new> -n zenitcast
+  --reset-then-reuse-values`.
   While the package is private, create the `ghcr` pull secret above first, log Helm in
   (`echo "$GHCR_TOKEN" | helm registry login ghcr.io -u <github-user> --password-stdin`) and add
   `--set 'imagePullSecrets[0].name=ghcr'` to the install. Verify the chart:
@@ -392,7 +393,7 @@ kubectl -n zenitcast exec zenitcast-postgresql-0 -- \
   sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > zenitcast.dump
 ```
 
-Upgrade with `helm upgrade zenitcast <chart> -n zenitcast --reuse-values` after a database backup (see
+Upgrade with `helm upgrade zenitcast <chart> -n zenitcast --reset-then-reuse-values` after a database backup (see
 [Updates and rollback](#updates-and-rollback)). The bundled PostgreSQL stays on major version 17; a new major version
 needs a dump and restore.
 
