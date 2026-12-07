@@ -1,56 +1,36 @@
 {{- $ns := .Release.Namespace }}
 {{- $full := include "zenitcast.fullname" . }}
-{{- $secret := include "zenitcast.secretName" . }}
-{{- $mode := include "zenitcast.secretMode" . -}}
+{{- $secret := include "zenitcast.secretName" . -}}
 ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }}.
 
 1. Open the web UI
 {{- if .Values.ingress.enabled }}
-   {{ include "zenitcast.publicUrl" . }} (Ingress, class {{ default "cluster default" .Values.ingress.className }})
+   {{ include "zenitcast.publicUrl" . }}
 {{- else }}
-   kubectl -n {{ $ns }} port-forward svc/{{ $full }}-app 8080:{{ .Values.service.port }}
+   kubectl -n {{ $ns }} port-forward svc/{{ $full }}-app 8080:80
    then open http://localhost:8080
 {{- end }}
-   Public URL configured in the app: {{ include "zenitcast.publicUrl" . }}
 
-2. First login: the setup key
-{{- if $s := .Values.secrets.setupKey.secretName }}
-   kubectl -n {{ $ns }} get secret {{ $s }} -o jsonpath='{.data.{{ .Values.secrets.setupKey.key }}}' | base64 -d; echo
-{{- else }}
-   kubectl -n {{ $ns }} get secret {{ $secret }} -o jsonpath='{.data.{{ .Values.secrets.setupKey.key }}}' | base64 -d; echo
-{{- end }}
-{{- if ne $mode "generate" }}
-   Without a setup key in the Secret the app generates one and logs it once:
+2. First login with the setup key (it works only until the first admin exists)
+   kubectl -n {{ $ns }} get secret {{ $secret }} -o jsonpath='{.data.setup-key}' | base64 -d; echo
+{{- if not (include "zenitcast.generateSecret" .) }}
+   Without a setup-key in the Secret the app generates one and logs it once:
    kubectl -n {{ $ns }} logs deploy/{{ $full }}-app | grep -i "setup key"
 {{- end }}
 
-3. Back up the encryption key NOW
+3. Back up the encryption key NOW (Secret {{ $secret }}, key encryption-key)
    Stored credentials cannot be decrypted without it. Keep a copy outside the cluster:
-   kubectl -n {{ $ns }} get secret {{ default $secret .Values.secrets.encryptionKey.secretName }} -o yaml > zenitcast-secret-backup.yaml
-{{- if eq $mode "generate" }}
-   The chart generated the Secret {{ $secret }}; it is kept on helm upgrade and helm uninstall.
-{{- else if not $mode }}
-
-   The pods read their configuration from the Secret "{{ $secret }}" (keys {{ .Values.secrets.databaseUrl.key }}, {{ .Values.secrets.redisUrl.key }},
-   {{ .Values.secrets.encryptionKey.key }}; optional {{ .Values.secrets.setupKey.key }}, {{ .Values.secrets.githubToken.key }}, {{ .Values.secrets.encryptionKeyOld.key }}
-   {{- if .Values.postgresql.enabled }}; postgres-password for the bundled PostgreSQL{{ end }}
-   {{- if .Values.redis.enabled }}; redis-password for the bundled Valkey{{ end }}).
-   Create it before the pods can start.
+   kubectl -n {{ $ns }} get secret {{ $secret }} -o yaml > zenitcast-secret-backup.yaml
+{{- if include "zenitcast.generateSecret" . }}
+   The chart generated this Secret; it is kept on helm upgrade and helm uninstall.
+{{- else if not .Values.secrets.existingSecret }}
+   The Secret {{ $secret }} was not created by this release; the pods use it as it is.
 {{- end }}
-{{- if or .Values.postgresql.enabled .Values.redis.enabled }}
-
-4. Bundled services
 {{- if .Values.postgresql.enabled }}
-   PostgreSQL: {{ include "zenitcast.postgresql.fullname" . }}:5432 (StatefulSet, PVC {{ .Values.postgresql.persistence.size }})
-   Backup: kubectl -n {{ $ns }} exec {{ include "zenitcast.postgresql.fullname" . }}-0 -- sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > zenitcast.dump
-{{- end }}
-{{- if .Values.redis.enabled }}
-   Valkey (Redis-compatible): {{ include "zenitcast.redis.fullname" . }}:6379 (StatefulSet, PVC {{ .Values.redis.persistence.size }})
-{{- end }}
-   They suit small installations. For production use a managed PostgreSQL/Redis
-   (postgresql.enabled=false, redis.enabled=false and the URLs in the Secret).
-   helm uninstall keeps the Secret and the data PVCs on purpose; see the chart README.
+
+4. Back up the bundled PostgreSQL regularly
+   kubectl -n {{ $ns }} exec {{ include "zenitcast.postgresql.fullname" . }}-0 -- sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > zenitcast.dump
+   For production use a managed PostgreSQL (postgresql.enabled=false, secrets.existingSecret).
 {{- end }}
 
 Check the installation: helm test {{ .Release.Name }} -n {{ $ns }} --logs
-Do not scale the worker. The app can be scaled with app.replicaCount.

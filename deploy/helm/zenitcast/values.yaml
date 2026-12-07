@@ -1,160 +1,76 @@
-# Default values for the ZenitCast chart.
-# The chart deploys the app and the worker. By default it also deploys a small
-# PostgreSQL and a Valkey (Redis-compatible) instance and generates all secrets,
-# so `helm install` works without any preparation. For production, disable the
-# bundled services (postgresql.enabled=false, redis.enabled=false) and point the
-# pods at managed instances via the Secret.
+# ZenitCast chart values. The defaults give a working installation without any
+# preparation: app, worker, a small PostgreSQL and Valkey, generated secrets.
+# Security settings (Pod Security Standard "restricted", NetworkPolicies,
+# no ServiceAccount token) are fixed in the templates.
 
-# -- Override the chart name used in resource names.
-nameOverride: ""
-# -- Override the full resource name prefix.
+# -- Override the resource name prefix (default: the release name, plus "-zenitcast" unless it contains it).
 fullnameOverride: ""
 
+# --- Image -------------------------------------------------------------------
 image:
   # -- Container image repository.
   repository: ghcr.io/zenit-hosting-de/zenitcast
-  # -- Image tag. Defaults to the chart appVersion.
+  # -- Image tag. Empty: the chart appVersion.
   tag: ""
-  # -- Image digest (sha256:...). Takes precedence over the tag when set.
+  # -- Image digest (sha256:...). Takes precedence over the tag.
   digest: ""
-  # -- Image pull policy. Empty uses the Kubernetes default: `IfNotPresent`
-  # for a version tag (the default appVersion) or digest, `Always` for `latest`.
+  # -- Pull policy. Empty: Kubernetes default (IfNotPresent for a version tag or digest).
   pullPolicy: ""
-
-# -- Image pull secrets (list of {name: ...}).
+# -- Pull secrets for private registries, e.g. [{name: ghcr}].
 imagePullSecrets: []
 
-# -- Public base URL of the installation (ZENITCAST_PUBLIC_URL). Empty: https://<first ingress host> (http:// without
-# a TLS entry for it) with ingress.enabled, else http://localhost:8080 (for kubectl port-forward).
+# --- Access ------------------------------------------------------------------
+# -- Public URL of the installation. Empty: https://<ingress.host> (http:// without TLS), else http://localhost:8080.
 publicUrl: ""
-# -- Trusted reverse proxy CIDRs (ZENITCAST_TRUSTED_PROXIES), e.g. the pod CIDR of your ingress controller.
+# -- Trusted reverse proxy CIDRs for the client IP, e.g. the pod CIDR of your ingress controller.
 trustedProxies: ""
-# -- Redis key prefix (ZENITCAST_REDIS_PREFIX).
-redisPrefix: "zc:"
-# -- Log level (ZENITCAST_LOG_LEVEL).
-logLevel: info
-# -- Log format (ZENITCAST_LOG_FORMAT).
-logFormat: json
-# -- Also refuse source fetches to private ranges (ZENITCAST_SOURCES_BLOCK_PRIVATE, app only): RFC 1918,
-# fc00::/7, 100.64.0.0/10. Breaks feeds on in-cluster Services or other intranet hosts.
-sourcesBlockPrivate: false
 
-# Extra LLM CLI presets, mounted read-only at /data/presets in app and worker
-# (the app validates adapter configurations against the same presets).
-# Default: none, only the built-in presets.
-presets:
-  # -- Name of an existing ConfigMap whose keys are preset files (<id>.json). Takes precedence over files.
-  configMap: ""
-  # -- Preset files rendered into a ConfigMap (file name -> JSON content), e.g. {"my-cli.json": "{...}"}.
-  files: {}
-
-# Secret references. By default (secrets.autoGenerate) the chart creates the
-# Secret <fullname> with generated values (encryption key, setup key and, for the
-# bundled services, their passwords and URLs). The values are kept across
-# upgrades and the Secret is kept on uninstall (helm.sh/resource-policy: keep).
-# With secrets.existingSecret nothing is generated: the pods reference keys in
-# that Secret.
-secrets:
-  # -- Name of an existing Secret that holds all keys. When set, nothing is generated. Empty: the chart manages
-  # the Secret <fullname> (see autoGenerate).
-  existingSecret: ""
-  # -- Generate the Secret <fullname> (keys encryption-key, setup-key; with the bundled services also
-  # postgres-password, redis-password, database-url, redis-url). Generated values survive upgrades.
-  # Ignored when existingSecret is set. A Secret <fullname> that was created outside of Helm is left alone.
-  autoGenerate: true
-  # -- Create the Secret from the values below. Not recommended outside of tests; prefer
-  # kubectl create secret, Sealed Secrets, External Secrets or SOPS. Empty values are generated
-  # like with autoGenerate (database/redis URL only for the bundled services).
-  create: false
-  # Each entry: secretName overrides existingSecret for this key only; key is the
-  # key in the Secret; value is used only when create is true.
-  databaseUrl:
-    # -- Secret name for ZENITCAST_DATABASE_URL (app only). Empty: existingSecret.
+ingress:
+  # -- Create an Ingress for the app.
+  enabled: false
+  # -- IngressClass (e.g. nginx, traefik). Empty: cluster default. With nginx, upload and WebSocket limits are raised.
+  className: ""
+  # -- Host name, e.g. cast.example.org (required with enabled).
+  host: ""
+  tls:
+    # -- Existing TLS Secret for the host.
     secretName: ""
-    # -- Secret key for ZENITCAST_DATABASE_URL.
-    key: database-url
-    # -- Value, only used with secrets.create.
-    value: ""
-  redisUrl:
-    # -- Secret name for ZENITCAST_REDIS_URL (app and worker). Empty: existingSecret.
-    secretName: ""
-    # -- Secret key for ZENITCAST_REDIS_URL.
-    key: redis-url
-    # -- Value, only used with secrets.create.
-    value: ""
-  encryptionKey:
-    # -- Secret name for ZENITCAST_ENCRYPTION_KEY (app only). Empty: existingSecret.
-    secretName: ""
-    # -- Secret key for ZENITCAST_ENCRYPTION_KEY.
-    key: encryption-key
-    # -- Value, only used with secrets.create.
-    value: ""
-  encryptionKeyOld:
-    # -- Secret name for ZENITCAST_ENCRYPTION_KEY_OLD (app only, optional). Empty: existingSecret.
-    secretName: ""
-    # -- Secret key for ZENITCAST_ENCRYPTION_KEY_OLD.
-    key: encryption-key-old
-    # -- Value, only used with secrets.create.
-    value: ""
-  setupKey:
-    # -- Secret name for ZENITCAST_SETUP_KEY (app only, optional). Empty: existingSecret.
-    secretName: ""
-    # -- Secret key for ZENITCAST_SETUP_KEY.
-    key: setup-key
-    # -- Value, only used with secrets.create.
-    value: ""
-  githubToken:
-    # -- Secret name for ZENITCAST_GITHUB_TOKEN (app only, optional). Empty: existingSecret.
-    secretName: ""
-    # -- Secret key for ZENITCAST_GITHUB_TOKEN.
-    key: github-token
-    # -- Value, only used with secrets.create.
-    value: ""
-
-serviceAccount:
-  # -- Create a ServiceAccount for both pods.
-  create: true
-  # -- ServiceAccount name. Defaults to the fullname (or "default" when create is false).
-  name: ""
-  # -- ServiceAccount annotations.
+    # -- cert-manager ClusterIssuer that issues the certificate (Secret <fullname>-tls unless secretName is set).
+    clusterIssuer: ""
+  # -- Extra Ingress annotations.
   annotations: {}
 
-# -- Pod security context (both pods).
-podSecurityContext:
-  runAsNonRoot: true
-  runAsUser: 10001
-  runAsGroup: 10001
-  fsGroup: 10001
-  fsGroupChangePolicy: OnRootMismatch
-  seccompProfile:
-    type: RuntimeDefault
+# --- Secrets -----------------------------------------------------------------
+secrets:
+  # -- Existing Secret with all keys (encryption-key, database-url, redis-url; optional setup-key, github-token,
+  # encryption-key-old). Empty: the chart generates the Secret <fullname> once and keeps it on upgrade and uninstall.
+  existingSecret: ""
 
-# -- Container security context (both containers).
-securityContext:
-  runAsNonRoot: true
-  runAsUser: 10001
-  runAsGroup: 10001
-  allowPrivilegeEscalation: false
-  readOnlyRootFilesystem: true
-  capabilities:
-    drop:
-      - ALL
-  seccompProfile:
-    type: RuntimeDefault
+# --- Database and Redis --------------------------------------------------------
+postgresql:
+  # -- Run a bundled single-instance PostgreSQL 17. false: database-url comes from secrets.existingSecret.
+  enabled: true
+  persistence:
+    # -- Size of the PostgreSQL volume.
+    size: 8Gi
+  # -- PostgreSQL image, pinned by digest. Stay on major version 17.
+  image: docker.io/library/postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
 
-# -- Pod annotations (both pods).
-podAnnotations: {}
-# -- Extra pod labels (both pods).
-podLabels: {}
-# -- Default nodeSelector (both pods; app.nodeSelector / worker.nodeSelector override).
-nodeSelector: {}
-# -- Default tolerations (both pods; per-component values override).
-tolerations: []
-# -- Default affinity (both pods; per-component values override).
-affinity: {}
+redis:
+  # -- Run a bundled single-instance Valkey 8 (Redis-compatible). false: redis-url comes from secrets.existingSecret.
+  enabled: true
+  persistence:
+    # -- Size of the Valkey volume.
+    size: 1Gi
+  # -- Valkey image, pinned by digest.
+  image: docker.io/valkey/valkey:8-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7
 
+# -- StorageClass of all volumes. Empty: cluster default.
+storageClass: ""
+
+# --- App and worker ------------------------------------------------------------
 app:
-  # -- Number of app replicas. The app can be scaled.
+  # -- App replicas (the app can be scaled; the worker always runs once).
   replicaCount: 1
   # -- App resources.
   resources:
@@ -163,24 +79,8 @@ app:
       memory: 128Mi
     limits:
       memory: 512Mi
-  # -- Size limit of the /tmp emptyDir.
-  tmpSizeLimit: 256Mi
-  # -- Termination grace period. Keep it at least 30s above the 60s publish timeout, so a publish in flight finishes on shutdown instead of being retried (possible double post).
-  terminationGracePeriodSeconds: 90
-  # -- Per-component nodeSelector (overrides nodeSelector).
-  nodeSelector: {}
-  # -- Per-component tolerations (overrides tolerations).
-  tolerations: []
-  # -- Per-component affinity (overrides affinity).
-  affinity: {}
-  # -- Extra environment variables (list of EnvVar).
-  extraEnv: []
 
 worker:
-  # -- Allow custom CLI commands (ZENITCAST_ALLOW_CUSTOM_COMMANDS, set on app and worker). The worker always runs with 1 replica.
-  allowCustomCommands: false
-  # -- Time zone of the worker (IANA name, e.g. Europe/Berlin; sets TZ). Limit reset times printed without a zone are read in it. Empty = UTC.
-  timezone: ""
   # -- Worker resources.
   resources:
     requests:
@@ -188,194 +88,64 @@ worker:
       memory: 512Mi
     limits:
       memory: 2Gi
-  # -- Size limit of the /tmp emptyDir.
-  tmpSizeLimit: 1Gi
-  # -- Termination grace period.
-  terminationGracePeriodSeconds: 60
-  # -- Per-component nodeSelector (overrides nodeSelector).
-  nodeSelector: {}
-  # -- Per-component tolerations (overrides tolerations).
-  tolerations: []
-  # -- Per-component affinity (overrides affinity).
-  affinity: {}
-  # -- Extra environment variables (list of EnvVar). Do not add DB credentials or the encryption key.
-  extraEnv: []
-
-persistence:
-  # -- Persist the worker data dir (/data: installed CLIs and their logins). Without it an emptyDir is used.
-  enabled: true
-  # -- Use an existing PVC instead of creating one.
-  existingClaim: ""
-  # -- StorageClass of the PVC ("" = cluster default).
-  storageClass: ""
-  # -- Access modes of the PVC.
-  accessModes:
-    - ReadWriteOnce
-  # -- Size of the PVC.
-  size: 5Gi
-  # -- PVC annotations (e.g. helm.sh/resource-policy: keep).
-  annotations: {}
-
-# Bundled PostgreSQL (official postgres image, PostgreSQL License). Meant for small
-# installations; use a managed PostgreSQL for production (postgresql.enabled=false
-# and the database URL in the Secret). Its PVC is kept on uninstall.
-postgresql:
-  # -- Deploy a single-instance PostgreSQL StatefulSet (<fullname>-postgresql) and point the app at it.
-  enabled: true
-  image:
-    # -- PostgreSQL image repository.
-    repository: docker.io/library/postgres
-    # -- PostgreSQL image tag, pinned by digest. Stay on major version 17: a new major needs a dump and restore.
-    tag: "17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
-    # -- Image pull policy.
-    pullPolicy: IfNotPresent
-  auth:
-    # -- Database name (only applied when the volume is initialized).
-    database: zenitcast
-    # -- Database user (only applied when the volume is initialized). The password is generated (Secret key postgres-password).
-    username: zenitcast
   persistence:
-    # -- Size of the data PVC.
-    size: 8Gi
-    # -- StorageClass of the data PVC ("" = cluster default).
-    storageClass: ""
-    # -- Access modes of the data PVC.
-    accessModes:
-      - ReadWriteOnce
-  # -- PostgreSQL resources.
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-    limits:
-      memory: 1Gi
-  # -- nodeSelector (overrides nodeSelector).
-  nodeSelector: {}
-  # -- Tolerations (overrides tolerations).
-  tolerations: []
-  # -- Affinity (overrides affinity).
-  affinity: {}
+    # -- Size of the worker volume (installed CLIs and their logins).
+    size: 5Gi
+  # -- Allow custom CLI commands besides the presets (app and worker).
+  allowCustomCommands: false
 
-# Bundled Valkey (BSD-3-Clause, Redis-compatible; used instead of Redis 7.4+,
-# whose licenses are not permissive). Meant for small installations. Its PVC is
-# kept on uninstall.
-redis:
-  # -- Deploy a single-instance Valkey StatefulSet (<fullname>-redis) with a password and AOF persistence and point app and worker at it.
-  enabled: true
-  image:
-    # -- Valkey image repository.
-    repository: docker.io/valkey/valkey
-    # -- Valkey image tag, pinned by digest.
-    tag: "8-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7"
-    # -- Image pull policy.
-    pullPolicy: IfNotPresent
-  persistence:
-    # -- Size of the data PVC.
-    size: 1Gi
-    # -- StorageClass of the data PVC ("" = cluster default).
-    storageClass: ""
-    # -- Access modes of the data PVC.
-    accessModes:
-      - ReadWriteOnce
-  # -- Valkey resources.
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      memory: 512Mi
-  # -- nodeSelector (overrides nodeSelector).
-  nodeSelector: {}
-  # -- Tolerations (overrides tolerations).
-  tolerations: []
-  # -- Affinity (overrides affinity).
-  affinity: {}
+# -- Time zone of the worker (IANA name, e.g. Europe/Berlin). Empty: UTC.
+timezone: ""
+# -- Log level: debug, info, warn or error.
+logLevel: info
+# -- Also refuse source fetches to private ranges (RFC 1918 and similar). Breaks intranet and in-cluster feeds.
+sourcesBlockPrivate: false
+# -- Extra LLM CLI presets (file name -> JSON), mounted read-only at /data/presets in app and worker.
+presets: {}
 
-service:
-  # -- Service type of the app.
-  type: ClusterIP
-  # -- Service port (targets container port http/8080).
-  port: 80
+# -- nodeSelector for all pods.
+nodeSelector: {}
+# -- Tolerations for all pods.
+tolerations: []
 
-ingress:
-  # -- Create an Ingress for the app. The login console uses WebSockets on /api/ws/.
-  enabled: false
-  # -- IngressClass name.
-  className: ""
-  # -- Ingress annotations.
-  annotations: {}
-  # -- Hosts and paths.
-  hosts:
-    - host: zenitcast.example.com
-      paths:
-        - path: /
-          pathType: Prefix
-  # -- TLS entries (list of {secretName, hosts}).
-  tls: []
+# --- Monitoring ---------------------------------------------------------------
+metrics:
+  podMonitor:
+    # -- Create a Prometheus Operator PodMonitor for app and worker (port 9090).
+    enabled: false
+    # -- Labels of the PodMonitor, e.g. {release: prometheus}.
+    labels: {}
 
+# --- Network -------------------------------------------------------------------
 networkPolicy:
-  # -- Create NetworkPolicies for app and worker.
+  # -- Create NetworkPolicies (least privilege for every pod).
   enabled: true
-  # -- Also create a default-deny policy for all pods of the release namespace.
+  # -- Also deny all traffic of other pods in the namespace. Disable in a shared namespace.
   defaultDeny: true
-  # -- Pod labels of the cluster DNS (namespaceSelector: any namespace).
-  dnsPodLabels:
-    k8s-app: kube-dns
-  # -- Peers (NetworkPolicyPeer list) allowed to reach the metrics port 9090.
+  # -- Who may scrape metrics (NetworkPolicyPeer list).
   metricsFrom:
     - namespaceSelector: {}
-  # -- Egress destinations for an external PostgreSQL (postgresql.enabled=false). Narrow to your instance.
-  # With the bundled PostgreSQL the app may only reach its pods.
-  postgresTo:
-    - namespaceSelector: {}
-    - ipBlock:
-        cidr: 10.0.0.0/8
-    - ipBlock:
-        cidr: 172.16.0.0/12
-    - ipBlock:
-        cidr: 192.168.0.0/16
-  # -- Port of the external PostgreSQL.
-  postgresPort: 5432
-  # -- Egress destinations for an external Redis (redis.enabled=false). Narrow to your instance.
-  # With the bundled Valkey app and worker may only reach its pods.
-  redisTo:
-    - namespaceSelector: {}
-    - ipBlock:
-        cidr: 10.0.0.0/8
-    - ipBlock:
-        cidr: 172.16.0.0/12
-    - ipBlock:
-        cidr: 192.168.0.0/16
-  # -- Port of the external Redis.
-  redisPort: 6379
-  # -- Destinations for outbound HTTPS (443).
-  httpsTo:
-    - ipBlock:
-        cidr: 0.0.0.0/0
-    - ipBlock:
-        cidr: ::/0
-  # -- Additional egress rules for the app.
-  appExtraEgress: []
-  # -- Additional egress rules for the worker.
-  workerExtraEgress: []
+  # -- Egress rules (to + ports) of the app to an external PostgreSQL. Narrow to your instance.
+  postgresEgress:
+    - to:
+        - namespaceSelector: {}
+        - ipBlock: {cidr: 10.0.0.0/8}
+        - ipBlock: {cidr: 172.16.0.0/12}
+        - ipBlock: {cidr: 192.168.0.0/16}
+      ports:
+        - {protocol: TCP, port: 5432}
+  # -- Egress rules (to + ports) of app and worker to an external Redis. Narrow to your instance.
+  redisEgress:
+    - to:
+        - namespaceSelector: {}
+        - ipBlock: {cidr: 10.0.0.0/8}
+        - ipBlock: {cidr: 172.16.0.0/12}
+        - ipBlock: {cidr: 192.168.0.0/16}
+      ports:
+        - {protocol: TCP, port: 6379}
+  # -- Extra egress rules of app and worker (e.g. plain HTTP feeds on port 80). Never add database destinations.
+  extraEgress: []
 
 tests:
-  # -- Image of the helm test pod (needs sh and curl). Empty: the app image (image.*), which ships both.
+  # -- Image of the helm test pod (needs sh and curl). Empty: the app image.
   image: ""
-  # -- Resources of the helm test pod.
-  resources:
-    requests:
-      cpu: 10m
-      memory: 16Mi
-    limits:
-      memory: 64Mi
-
-podMonitor:
-  # -- Create a Prometheus Operator PodMonitor for app and worker (port metrics).
-  enabled: false
-  # -- Extra labels (e.g. for the Prometheus podMonitorSelector).
-  labels: {}
-  # -- Scrape interval ("" = Prometheus default).
-  interval: ""
-  # -- Scrape timeout ("" = Prometheus default).
-  scrapeTimeout: ""

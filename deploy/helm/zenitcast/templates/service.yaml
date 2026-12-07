@@ -6,12 +6,12 @@ metadata:
     {{- include "zenitcast.labels" . | nindent 4 }}
     app.kubernetes.io/component: app
 spec:
-  type: {{ .Values.service.type }}
+  type: ClusterIP
   selector:
     {{- include "zenitcast.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: app
   ports:
     - name: http
-      port: {{ .Values.service.port }}
+      port: 80
       targetPort: http
       protocol: TCP

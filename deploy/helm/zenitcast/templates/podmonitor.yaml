@@ -1,11 +1,11 @@
-{{- if .Values.podMonitor.enabled }}
+{{- if .Values.metrics.podMonitor.enabled }}
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
   name: {{ include "zenitcast.fullname" . }}
   labels:
     {{- include "zenitcast.labels" . | nindent 4 }}
-    {{- with .Values.podMonitor.labels }}
+    {{- with .Values.metrics.podMonitor.labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
@@ -15,10 +15,4 @@ spec:
   podMetricsEndpoints:
     - port: metrics
       path: /metrics
-      {{- with .Values.podMonitor.interval }}
-      interval: {{ . }}
-      {{- end }}
-      {{- with .Values.podMonitor.scrapeTimeout }}
-      scrapeTimeout: {{ . }}
-      {{- end }}
 {{- end }}

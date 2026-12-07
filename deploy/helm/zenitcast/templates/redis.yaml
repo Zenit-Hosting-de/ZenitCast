@@ -42,31 +42,18 @@ spec:
       labels:
         {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "redis") | nindent 8 }}
         app.kubernetes.io/part-of: zenitcast
-        {{- with .Values.podLabels }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      {{- with .Values.podAnnotations }}
-      annotations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
     spec:
       serviceAccountName: {{ include "zenitcast.serviceAccountName" . }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 999
-        runAsGroup: 1000
-        fsGroup: 1000
-        fsGroupChangePolicy: OnRootMismatch
-        seccompProfile:
-          type: RuntimeDefault
+        {{- include "zenitcast.restrictedPod" (dict "uid" 999 "gid" 1000) | nindent 8 }}
       terminationGracePeriodSeconds: 30
-      {{- include "zenitcast.scheduling" (dict "root" . "c" $r) | nindent 6 }}
+      {{- include "zenitcast.scheduling" . | nindent 6 }}
       containers:
         - name: redis
-          image: {{ printf "%s:%s" $r.image.repository $r.image.tag | quote }}
-          imagePullPolicy: {{ $r.image.pullPolicy }}
+          image: {{ $r.image | quote }}
+          imagePullPolicy: IfNotPresent
           # The password is passed as configuration on stdin ("-"), so it does
           # not show up in the process list.
           command:
@@ -104,7 +91,11 @@ spec:
             timeoutSeconds: 3
             failureThreshold: 3
           resources:
-            {{- toYaml $r.resources | nindent 12 }}
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 512Mi
           securityContext:
             {{- include "zenitcast.restrictedContainer" (dict "uid" 999 "gid" 1000) | nindent 12 }}
           volumeMounts:
@@ -123,8 +114,8 @@ spec:
           {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "redis") | nindent 10 }}
       spec:
         accessModes:
-          {{- toYaml $r.persistence.accessModes | nindent 10 }}
-        {{- with $r.persistence.storageClass }}
+          - ReadWriteOnce
+        {{- with $.Values.storageClass }}
         storageClassName: {{ . | quote }}
         {{- end }}
         resources:

@@ -1,5 +1,18 @@
 {{- if .Values.ingress.enabled }}
-{{- $svc := printf "%s-app" (include "zenitcast.fullname" .) }}
+{{- $in := .Values.ingress }}
+{{- $host := required "ingress.host is required with ingress.enabled" $in.host }}
+{{- $tls := include "zenitcast.tlsSecret" . }}
+{{- $ann := dict }}
+{{- if eq $in.className "nginx" }}
+{{- /* Credential archive uploads are up to 16 MiB; the login console keeps a WebSocket open. */}}
+{{- $_ := set $ann "nginx.ingress.kubernetes.io/proxy-body-size" "17m" }}
+{{- $_ := set $ann "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600" }}
+{{- $_ := set $ann "nginx.ingress.kubernetes.io/proxy-send-timeout" "3600" }}
+{{- end }}
+{{- with $in.tls.clusterIssuer }}
+{{- $_ := set $ann "cert-manager.io/cluster-issuer" . }}
+{{- end }}
+{{- $ann = merge (deepCopy (default (dict) $in.annotations)) $ann }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -7,37 +20,29 @@ metadata:
   labels:
     {{- include "zenitcast.labels" . | nindent 4 }}
     app.kubernetes.io/component: app
-  {{- with .Values.ingress.annotations }}
+  {{- with $ann }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  {{- with .Values.ingress.className }}
+  {{- with $in.className }}
   ingressClassName: {{ . }}
   {{- end }}
-  {{- with .Values.ingress.tls }}
+  {{- if $tls }}
   tls:
-    {{- range . }}
     - hosts:
-        {{- toYaml .hosts | nindent 8 }}
-      {{- with .secretName }}
-      secretName: {{ . }}
-      {{- end }}
-    {{- end }}
+        - {{ $host | quote }}
+      secretName: {{ $tls }}
   {{- end }}
   rules:
-    {{- range .Values.ingress.hosts }}
-    - host: {{ .host | quote }}
+    - host: {{ $host | quote }}
       http:
         paths:
-          {{- range .paths }}
-          - path: {{ .path }}
-            pathType: {{ default "Prefix" .pathType }}
+          - path: /
+            pathType: Prefix
             backend:
               service:
-                name: {{ $svc }}
+                name: {{ include "zenitcast.fullname" . }}-app
                 port:
                   name: http
-          {{- end }}
-    {{- end }}
 {{- end }}

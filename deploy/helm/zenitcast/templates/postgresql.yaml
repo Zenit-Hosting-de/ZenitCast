@@ -42,37 +42,24 @@ spec:
       labels:
         {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "postgresql") | nindent 8 }}
         app.kubernetes.io/part-of: zenitcast
-        {{- with .Values.podLabels }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      {{- with .Values.podAnnotations }}
-      annotations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
     spec:
       serviceAccountName: {{ include "zenitcast.serviceAccountName" . }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 70
-        runAsGroup: 70
-        fsGroup: 70
-        fsGroupChangePolicy: OnRootMismatch
-        seccompProfile:
-          type: RuntimeDefault
+        {{- include "zenitcast.restrictedPod" (dict "uid" 70 "gid" 70) | nindent 8 }}
       # Fast shutdown (SIGTERM = smart shutdown) needs a little time to checkpoint.
       terminationGracePeriodSeconds: 60
-      {{- include "zenitcast.scheduling" (dict "root" . "c" $pg) | nindent 6 }}
+      {{- include "zenitcast.scheduling" . | nindent 6 }}
       containers:
         - name: postgresql
-          image: {{ printf "%s:%s" $pg.image.repository $pg.image.tag | quote }}
-          imagePullPolicy: {{ $pg.image.pullPolicy }}
+          image: {{ $pg.image | quote }}
+          imagePullPolicy: IfNotPresent
           env:
             - name: POSTGRES_USER
-              value: {{ $pg.auth.username | quote }}
+              value: zenitcast
             - name: POSTGRES_DB
-              value: {{ $pg.auth.database | quote }}
+              value: zenitcast
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -103,7 +90,11 @@ spec:
             timeoutSeconds: 3
             failureThreshold: 3
           resources:
-            {{- toYaml $pg.resources | nindent 12 }}
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
           securityContext:
             {{- include "zenitcast.restrictedContainer" (dict "uid" 70 "gid" 70) | nindent 12 }}
           volumeMounts:
@@ -127,8 +118,8 @@ spec:
           {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "postgresql") | nindent 10 }}
       spec:
         accessModes:
-          {{- toYaml $pg.persistence.accessModes | nindent 10 }}
-        {{- with $pg.persistence.storageClass }}
+          - ReadWriteOnce
+        {{- with $.Values.storageClass }}
         storageClassName: {{ . | quote }}
         {{- end }}
         resources:

@@ -1,4 +1,3 @@
-{{- $s := .Values.secrets }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,19 +23,10 @@ spec:
         {{- include "zenitcast.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: app
         app.kubernetes.io/part-of: zenitcast
-        {{- with .Values.podLabels }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- if .Values.presets }}
       annotations:
-        {{- if $s.create }}
-        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        {{- end }}
-        {{- if and .Values.presets.files (not .Values.presets.configMap) }}
         checksum/presets: {{ include (print $.Template.BasePath "/configmap-presets.yaml") . | sha256sum }}
-        {{- end }}
-        {{- with .Values.podAnnotations }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "zenitcast.serviceAccountName" . }}
       automountServiceAccountToken: false
@@ -46,9 +36,11 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      terminationGracePeriodSeconds: {{ .Values.app.terminationGracePeriodSeconds }}
-      {{- include "zenitcast.scheduling" (dict "root" . "c" .Values.app) | nindent 6 }}
+        {{- include "zenitcast.restrictedPod" (dict "uid" 10001 "gid" 10001) | nindent 8 }}
+      # At least 30s above the 60s publish timeout, so a publish in flight
+      # finishes on shutdown instead of being retried (possible double post).
+      terminationGracePeriodSeconds: 90
+      {{- include "zenitcast.scheduling" . | nindent 6 }}
       containers:
         - name: app
           image: {{ include "zenitcast.image" . | quote }}
@@ -58,12 +50,12 @@ spec:
           env:
             - name: ZENITCAST_ROLE
               value: app
-            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_DATABASE_URL" "ref" $s.databaseUrl) | nindent 12 }}
-            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_REDIS_URL" "ref" $s.redisUrl) | nindent 12 }}
-            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_ENCRYPTION_KEY" "ref" $s.encryptionKey) | nindent 12 }}
-            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_ENCRYPTION_KEY_OLD" "ref" $s.encryptionKeyOld "optional" true) | nindent 12 }}
-            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_SETUP_KEY" "ref" $s.setupKey "optional" true) | nindent 12 }}
-            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_GITHUB_TOKEN" "ref" $s.githubToken "optional" true) | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_DATABASE_URL" "key" "database-url") | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_REDIS_URL" "key" "redis-url") | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_ENCRYPTION_KEY" "key" "encryption-key") | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_ENCRYPTION_KEY_OLD" "key" "encryption-key-old" "optional" true) | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_SETUP_KEY" "key" "setup-key" "optional" true) | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_GITHUB_TOKEN" "key" "github-token" "optional" true) | nindent 12 }}
             - name: ZENITCAST_PUBLIC_URL
               value: {{ include "zenitcast.publicUrl" . | quote }}
             - name: ZENITCAST_TRUSTED_PROXIES
@@ -74,14 +66,11 @@ spec:
             - name: ZENITCAST_SOURCES_BLOCK_PRIVATE
               value: {{ .Values.sourcesBlockPrivate | toString | quote }}
             {{- include "zenitcast.commonEnv" . | nindent 12 }}
-            {{- with .Values.app.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
           {{- include "zenitcast.portsAndProbes" . | nindent 10 }}
           resources:
             {{- toYaml .Values.app.resources | nindent 12 }}
           securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
+            {{- include "zenitcast.restrictedContainer" (dict "uid" 10001 "gid" 10001) | nindent 12 }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -94,7 +83,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir:
-            sizeLimit: {{ .Values.app.tmpSizeLimit | quote }}
+            sizeLimit: 256Mi
         {{- with include "zenitcast.presetsConfigMap" . }}
         - name: presets
           configMap:

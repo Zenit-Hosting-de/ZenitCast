@@ -2,7 +2,7 @@ apiVersion: v2
 name: zenitcast
 description: ZenitCast app and worker, with optional bundled PostgreSQL and Valkey and generated secrets
 type: application
-version: 0.1.0
+version: 0.2.0
 # Image tag used when image.tag is empty. Set to the release tag on every
 # release; the release workflow checks it matches the git tag.
 appVersion: "v0.1.0"

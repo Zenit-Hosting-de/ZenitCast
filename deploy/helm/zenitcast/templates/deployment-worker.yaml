@@ -21,19 +21,10 @@ spec:
         {{- include "zenitcast.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: worker
         app.kubernetes.io/part-of: zenitcast
-        {{- with .Values.podLabels }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- if .Values.presets }}
       annotations:
-        {{- if .Values.secrets.create }}
-        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        {{- end }}
-        {{- if and .Values.presets.files (not .Values.presets.configMap) }}
         checksum/presets: {{ include (print $.Template.BasePath "/configmap-presets.yaml") . | sha256sum }}
-        {{- end }}
-        {{- with .Values.podAnnotations }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "zenitcast.serviceAccountName" . }}
       automountServiceAccountToken: false
@@ -43,9 +34,9 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
-      {{- include "zenitcast.scheduling" (dict "root" . "c" .Values.worker) | nindent 6 }}
+        {{- include "zenitcast.restrictedPod" (dict "uid" 10001 "gid" 10001) | nindent 8 }}
+      terminationGracePeriodSeconds: 60
+      {{- include "zenitcast.scheduling" . | nindent 6 }}
       containers:
         - name: worker
           image: {{ include "zenitcast.image" . | quote }}
@@ -56,24 +47,21 @@ spec:
           env:
             - name: ZENITCAST_ROLE
               value: worker
-            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_REDIS_URL" "ref" .Values.secrets.redisUrl) | nindent 12 }}
+            {{- include "zenitcast.secretEnv" (dict "root" . "env" "ZENITCAST_REDIS_URL" "key" "redis-url") | nindent 12 }}
             - name: ZENITCAST_DATA_DIR
               value: /data
             - name: ZENITCAST_ALLOW_CUSTOM_COMMANDS
               value: {{ .Values.worker.allowCustomCommands | toString | quote }}
-            {{- with .Values.worker.timezone }}
+            {{- with .Values.timezone }}
             - name: TZ
               value: {{ . | quote }}
             {{- end }}
             {{- include "zenitcast.commonEnv" . | nindent 12 }}
-            {{- with .Values.worker.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
           {{- include "zenitcast.portsAndProbes" . | nindent 10 }}
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
           securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
+            {{- include "zenitcast.restrictedContainer" (dict "uid" 10001 "gid" 10001) | nindent 12 }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -88,14 +76,10 @@ spec:
       volumes:
         - name: tmp
           emptyDir:
-            sizeLimit: {{ .Values.worker.tmpSizeLimit | quote }}
+            sizeLimit: 1Gi
         - name: data
-          {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:
             claimName: {{ include "zenitcast.dataClaimName" . }}
-          {{- else }}
-          emptyDir: {}
-          {{- end }}
         - name: presets
           {{- with include "zenitcast.presetsConfigMap" . }}
           configMap:

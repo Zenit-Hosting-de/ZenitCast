@@ -1,4 +1,4 @@
-{{- if and .Values.presets.files (not .Values.presets.configMap) }}
+{{- if .Values.presets }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "zenitcast.labels" . | nindent 4 }}
 data:
-  {{- range $name, $content := .Values.presets.files }}
+  {{- range $name, $content := .Values.presets }}
   {{ $name }}: {{ $content | toString | quote }}
   {{- end }}
 {{- end }}

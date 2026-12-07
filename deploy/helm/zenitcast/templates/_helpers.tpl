@@ -1,6 +1,6 @@
 {{/* Chart name. */}}
 {{- define "zenitcast.name" -}}
-{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
+{{- .Chart.Name | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
 {{/* Fully qualified name prefix. */}}
@@ -8,7 +8,7 @@
 {{- if .Values.fullnameOverride }}
 {{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
 {{- else }}
-{{- $name := default .Chart.Name .Values.nameOverride }}
+{{- $name := .Chart.Name }}
 {{- if contains $name .Release.Name }}
 {{- .Release.Name | trunc 63 | trimSuffix "-" }}
 {{- else }}
@@ -38,11 +38,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{- define "zenitcast.serviceAccountName" -}}
-{{- if .Values.serviceAccount.create }}
-{{- default (include "zenitcast.fullname" .) .Values.serviceAccount.name }}
-{{- else }}
-{{- default "default" .Values.serviceAccount.name }}
-{{- end }}
+{{- include "zenitcast.fullname" . }}
 {{- end }}
 
 {{- define "zenitcast.image" -}}
@@ -53,28 +49,17 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 
-{{/* Name of the presets ConfigMap, empty when no extra presets are configured. */}}
-{{- define "zenitcast.presetsConfigMap" -}}
-{{- if .Values.presets.configMap -}}
-{{- .Values.presets.configMap -}}
-{{- else if .Values.presets.files -}}
-{{- include "zenitcast.fullname" . }}-presets
-{{- end -}}
-{{- end }}
-
 {{- define "zenitcast.dataClaimName" -}}
-{{- default (printf "%s-data" (include "zenitcast.fullname" .)) .Values.persistence.existingClaim }}
+{{- printf "%s-data" (include "zenitcast.fullname" .) }}
 {{- end }}
 
-{{/*
-Secret env var. Args: dict "root" $ "env" NAME "ref" .Values.secrets.<item> "optional" bool
-*/}}
+{{/* Secret env var. Args: dict "root" $ "env" NAME "key" KEY "optional" bool */}}
 {{- define "zenitcast.secretEnv" -}}
 - name: {{ .env }}
   valueFrom:
     secretKeyRef:
-      name: {{ default (default (include "zenitcast.fullname" .root) .root.Values.secrets.existingSecret) .ref.secretName | quote }}
-      key: {{ required (printf "secrets key for %s is required" .env) .ref.key | quote }}
+      name: {{ include "zenitcast.secretName" .root | quote }}
+      key: {{ .key | quote }}
       {{- if .optional }}
       optional: true
       {{- end }}
@@ -83,7 +68,7 @@ Secret env var. Args: dict "root" $ "env" NAME "ref" .Values.secrets.<item> "opt
 {{/* Env shared by app and worker. */}}
 {{- define "zenitcast.commonEnv" -}}
 - name: ZENITCAST_REDIS_PREFIX
-  value: {{ .Values.redisPrefix | quote }}
+  value: "zc:"
 - name: ZENITCAST_LISTEN_ADDR
   value: ":8080"
 - name: ZENITCAST_METRICS_ADDR
@@ -91,7 +76,7 @@ Secret env var. Args: dict "root" $ "env" NAME "ref" .Values.secrets.<item> "opt
 - name: ZENITCAST_LOG_LEVEL
   value: {{ .Values.logLevel | quote }}
 - name: ZENITCAST_LOG_FORMAT
-  value: {{ .Values.logFormat | quote }}
+  value: json
 {{- end }}
 
 {{/* Ports and probes shared by app and worker. */}}
@@ -127,18 +112,14 @@ readinessProbe:
   failureThreshold: 3
 {{- end }}
 
-{{/* Scheduling. Args: dict "root" $ "c" .Values.<component> */}}
+{{/* Scheduling of all pods. */}}
 {{- define "zenitcast.scheduling" -}}
-{{- with (default .root.Values.nodeSelector .c.nodeSelector) }}
+{{- with .Values.nodeSelector }}
 nodeSelector:
   {{- toYaml . | nindent 2 }}
 {{- end }}
-{{- with (default .root.Values.tolerations .c.tolerations) }}
+{{- with .Values.tolerations }}
 tolerations:
-  {{- toYaml . | nindent 2 }}
-{{- end }}
-{{- with (default .root.Values.affinity .c.affinity) }}
-affinity:
   {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end }}
@@ -149,7 +130,7 @@ affinity:
     - namespaceSelector: {}
       podSelector:
         matchLabels:
-          {{- toYaml .Values.networkPolicy.dnsPodLabels | nindent 10 }}
+          k8s-app: kube-dns
   ports:
     - protocol: UDP
       port: 53
@@ -157,26 +138,22 @@ affinity:
       port: 53
 {{- end }}
 
-{{/* Name of the Secret that holds all keys without their own secretName. */}}
+{{/* Name of the Secret with all keys. */}}
 {{- define "zenitcast.secretName" -}}
 {{- default (include "zenitcast.fullname" .) .Values.secrets.existingSecret }}
 {{- end }}
 
 {{/*
-How the chart handles the Secret: "create" (secrets.create, values from
-values.yaml, empty ones generated), "generate" (secrets.autoGenerate without
-existingSecret) or "" (the Secret is managed outside of the chart). A Secret
-<fullname> that already exists and was not created by this release (e.g. made
-with kubectl for chart 0.1) is never taken over.
+"true" when the chart generates the Secret <fullname>: no existingSecret, and no
+Secret <fullname> that this release did not create (e.g. made with kubectl for
+chart 0.1; it is never taken over, the pods simply use it).
 */}}
-{{- define "zenitcast.secretMode" -}}
-{{- if .Values.secrets.create -}}
-create
-{{- else if and .Values.secrets.autoGenerate (not .Values.secrets.existingSecret) -}}
+{{- define "zenitcast.generateSecret" -}}
+{{- if not .Values.secrets.existingSecret -}}
 {{- $cur := lookup "v1" "Secret" .Release.Namespace (include "zenitcast.fullname" .) -}}
 {{- $ann := dig "metadata" "annotations" (dict) $cur -}}
 {{- if or (not $cur) (eq (get $ann "meta.helm.sh/release-name") .Release.Name) -}}
-generate
+true
 {{- end -}}
 {{- end -}}
 {{- end }}
@@ -195,7 +172,18 @@ generate
 app.kubernetes.io/component: {{ .component }}
 {{- end }}
 
-{{/* Restricted container security context for the bundled services. Args: uid gid */}}
+{{/* Restricted pod security context. Args: uid gid */}}
+{{- define "zenitcast.restrictedPod" -}}
+runAsNonRoot: true
+runAsUser: {{ .uid }}
+runAsGroup: {{ .gid }}
+fsGroup: {{ .gid }}
+fsGroupChangePolicy: OnRootMismatch
+seccompProfile:
+  type: RuntimeDefault
+{{- end }}
+
+{{/* Restricted container security context. Args: uid gid */}}
 {{- define "zenitcast.restrictedContainer" -}}
 runAsNonRoot: true
 runAsUser: {{ .uid }}
@@ -209,7 +197,24 @@ seccompProfile:
   type: RuntimeDefault
 {{- end }}
 
-{{/* Redis egress rule of app and worker: the bundled Valkey pods or networkPolicy.redisTo. */}}
+{{/* Name of the presets ConfigMap, empty without extra presets. */}}
+{{- define "zenitcast.presetsConfigMap" -}}
+{{- if .Values.presets -}}
+{{- include "zenitcast.fullname" . }}-presets
+{{- end -}}
+{{- end }}
+
+{{/* TLS Secret of the Ingress, empty without TLS. */}}
+{{- define "zenitcast.tlsSecret" -}}
+{{- $t := .Values.ingress.tls -}}
+{{- if $t.secretName -}}
+{{- $t.secretName -}}
+{{- else if $t.clusterIssuer -}}
+{{- include "zenitcast.fullname" . }}-tls
+{{- end -}}
+{{- end }}
+
+{{/* Redis egress of app and worker: the bundled Valkey pods or networkPolicy.redisEgress. */}}
 {{- define "zenitcast.redisEgress" -}}
 {{- if .Values.redis.enabled }}
 - to:
@@ -220,23 +225,31 @@ seccompProfile:
     - protocol: TCP
       port: 6379
 {{- else }}
-- to:
-    {{- toYaml .Values.networkPolicy.redisTo | nindent 4 }}
-  ports:
-    - protocol: TCP
-      port: {{ .Values.networkPolicy.redisPort }}
+{{- toYaml .Values.networkPolicy.redisEgress }}
 {{- end }}
 {{- end }}
 
-{{/* Public URL: publicUrl, else derived from the first ingress host, else the port-forward URL. */}}
+{{/* HTTPS egress and networkPolicy.extraEgress of app and worker. */}}
+{{- define "zenitcast.httpsEgress" -}}
+- to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+    - ipBlock:
+        cidr: ::/0
+  ports:
+    - protocol: TCP
+      port: 443
+{{- with .Values.networkPolicy.extraEgress }}
+{{ toYaml . }}
+{{- end }}
+{{- end }}
+
+{{/* Public URL: publicUrl, else from ingress.host, else the port-forward URL. */}}
 {{- define "zenitcast.publicUrl" -}}
 {{- if .Values.publicUrl -}}
 {{- .Values.publicUrl -}}
-{{- else if and .Values.ingress.enabled .Values.ingress.hosts -}}
-{{- $host := (first .Values.ingress.hosts).host -}}
-{{- $tls := false -}}
-{{- range .Values.ingress.tls }}{{ if has $host (default list .hosts) }}{{ $tls = true }}{{ end }}{{ end -}}
-{{- printf "%s://%s" (ternary "https" "http" $tls) (required "ingress.hosts[0].host is required" $host) -}}
+{{- else if .Values.ingress.enabled -}}
+{{- printf "%s://%s" (ternary "https" "http" (ne (include "zenitcast.tlsSecret" .) "")) (required "ingress.host is required with ingress.enabled" .Values.ingress.host) -}}
 {{- else -}}
 http://localhost:8080
 {{- end -}}

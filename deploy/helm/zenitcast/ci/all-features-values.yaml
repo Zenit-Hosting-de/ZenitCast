@@ -5,26 +5,34 @@ image:
 imagePullSecrets:
   - name: ghcr
 trustedProxies: 10.244.0.0/16
-sourcesBlockPrivate: true
-presets:
-  files:
-    example-cli.json: |
-      {"id": "example-cli", "displayName": "Example CLI", "invoke": {"command": "example-cli", "args": ["--print"], "promptVia": "stdin", "parser": "plain-text"}}
-# Bundled PostgreSQL and Valkey; database and Redis URLs and passwords are generated.
-secrets:
-  create: true
-  encryptionKey:
-    value: ZHVtbXlkdW1teWR1bW15ZHVtbXlkdW1teWR1bW15MDA=
-  setupKey:
-    value: dummy-setup-key
-  githubToken:
-    secretName: zenitcast-github
-    key: token
-serviceAccount:
+ingress:
+  enabled: true
+  className: nginx
+  host: cast.example.org
+  tls:
+    clusterIssuer: letsencrypt
   annotations:
     example.org/owner: platform
-podAnnotations:
-  example.org/team: cast
+# Bundled PostgreSQL and Valkey; all secrets are generated.
+postgresql:
+  persistence:
+    size: 20Gi
+redis:
+  persistence:
+    size: 2Gi
+storageClass: fast
+app:
+  replicaCount: 2
+worker:
+  persistence:
+    size: 10Gi
+  allowCustomCommands: true
+timezone: Europe/Berlin
+logLevel: debug
+sourcesBlockPrivate: true
+presets:
+  example-cli.json: |
+    {"id": "example-cli", "displayName": "Example CLI", "invoke": {"command": "example-cli", "args": ["--print"], "promptVia": "stdin", "parser": "plain-text"}}
 nodeSelector:
   kubernetes.io/os: linux
 tolerations:
@@ -32,84 +40,20 @@ tolerations:
     operator: Equal
     value: zenitcast
     effect: NoSchedule
-app:
-  replicaCount: 2
-  affinity:
-    podAntiAffinity:
-      preferredDuringSchedulingIgnoredDuringExecution:
-        - weight: 100
-          podAffinityTerm:
-            topologyKey: kubernetes.io/hostname
-            labelSelector:
-              matchLabels:
-                app.kubernetes.io/component: app
-  extraEnv:
-    - name: ZENITCAST_EXAMPLE
-      value: "1"
-worker:
-  allowCustomCommands: true
-  timezone: Europe/Berlin
-persistence:
-  storageClass: fast
-  size: 10Gi
-  annotations:
-    helm.sh/resource-policy: keep
-postgresql:
-  auth:
-    database: cast
-    username: cast
-  persistence:
-    size: 20Gi
-    storageClass: fast
-  resources:
-    requests:
-      cpu: 200m
-      memory: 512Mi
-    limits:
-      memory: 2Gi
-  nodeSelector:
-    kubernetes.io/os: linux
-redis:
-  persistence:
-    size: 2Gi
-    storageClass: fast
-ingress:
-  enabled: true
-  className: nginx
-  annotations:
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-    nginx.ingress.kubernetes.io/proxy-body-size: "17m"
-  hosts:
-    - host: cast.example.org
-      paths:
-        - path: /
-          pathType: Prefix
-  tls:
-    - secretName: zenitcast-tls
-      hosts:
-        - cast.example.org
+metrics:
+  podMonitor:
+    enabled: true
+    labels:
+      release: prometheus
 networkPolicy:
   metricsFrom:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: monitoring
-  postgresTo:
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: db
-  redisTo:
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: cache
-  workerExtraEgress:
+  extraEgress:
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
       ports:
         - protocol: TCP
           port: 80
-podMonitor:
-  enabled: true
-  labels:
-    release: prometheus
-  interval: 30s

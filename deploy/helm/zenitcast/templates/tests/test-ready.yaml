@@ -1,4 +1,4 @@
-{{- $url := printf "http://%s-app:%v/readyz" (include "zenitcast.fullname" .) .Values.service.port }}
+{{- $url := printf "http://%s-app:%v/readyz" (include "zenitcast.fullname" .) 80 }}
 # helm test: the app reports ready (database and Redis reachable) through its Service.
 apiVersion: v1
 kind: Pod
@@ -26,7 +26,7 @@ spec:
     runAsGroup: 10001
     seccompProfile:
       type: RuntimeDefault
-  {{- include "zenitcast.scheduling" (dict "root" . "c" .Values.app) | nindent 2 }}
+  {{- include "zenitcast.scheduling" . | nindent 2 }}
   containers:
     - name: test
       {{- if .Values.tests.image }}
@@ -52,6 +52,10 @@ spec:
         - name: URL
           value: {{ $url | quote }}
       resources:
-        {{- toYaml .Values.tests.resources | nindent 8 }}
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          memory: 64Mi
       securityContext:
         {{- include "zenitcast.restrictedContainer" (dict "uid" 10001 "gid" 10001) | nindent 8 }}
