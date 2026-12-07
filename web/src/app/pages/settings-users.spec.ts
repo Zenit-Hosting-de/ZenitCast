@@ -97,6 +97,7 @@ describe('SettingsUsers', () => {
       role: 'REVIEWER',
     });
     expect(toast.success).toHaveBeenCalledWith('Rolle von eva geändert');
+    expect(sent('GET', '/api/users').length).toBe(2);
   });
 
   it('locks a user with the toggle', async () => {
@@ -111,6 +112,18 @@ describe('SettingsUsers', () => {
     expect(toast.success).toHaveBeenCalledWith('rolf gesperrt');
   });
 
+  it('switches a rejected lock back on', async () => {
+    const { fixture, row, toast } = await render({
+      'PATCH /api/users/rolf': () =>
+        jsonResponse({ error: { code: 'conflict', message: 'Nicht erlaubt.' } }, 409),
+    });
+    const toggle = () => row('rolf').querySelector('input') as HTMLInputElement;
+    toggle().click();
+    await settle(fixture);
+    expect(toast.error).toHaveBeenCalledWith('Nicht erlaubt.');
+    expect(toggle().checked).toBe(true);
+  });
+
   it('reports a rejected change', async () => {
     const { fixture, row, toast } = await render({
       'PATCH /api/users/eva': () =>
@@ -122,6 +135,7 @@ describe('SettingsUsers', () => {
     await settle(fixture);
     expect(toast.error).toHaveBeenCalledWith('Letzter Admin.');
     expect(toast.success).not.toHaveBeenCalled();
+    expect((row('eva').querySelector('select') as HTMLSelectElement).value).toBe('EDITOR');
   });
 
   it('sets the password entered in the dialog', async () => {

@@ -237,10 +237,12 @@ export class SettingsUsers {
   }
 
   protected async setRole(user: User, role: Role): Promise<void> {
+    this.show(user, { role });
     await this.patch(user, { role }, `Rolle von ${user.displayName} geändert`);
   }
 
   protected async setActive(user: User, active: boolean): Promise<void> {
+    this.show(user, { active });
     await this.patch(
       user,
       { active },
@@ -292,6 +294,14 @@ export class SettingsUsers {
           this.toast.error(errorMessage(e));
         }
       });
+  }
+
+  /**
+   * Takes over what the control already shows, so the reload after a rejected
+   * change sets select and toggle back to the stored value.
+   */
+  private show(user: User, change: Pick<Partial<User>, 'role' | 'active'>): void {
+    this.users.update((all) => all?.map((u) => (u.id === user.id ? { ...u, ...change } : u)));
   }
 
   private async patch(
