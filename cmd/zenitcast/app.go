@@ -18,6 +18,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/source"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/web"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/worker"
@@ -51,6 +52,12 @@ type Options struct {
 	HousekeepingInt time.Duration
 	WorkerProbeTick time.Duration
 	WorkerName      string
+	// TokenProbeTick is how often the app checks whether the worker needs
+	// the stored adapter tokens (default 15s, < 0 disables).
+	TokenProbeTick time.Duration
+	// JobRecoveryInterval is how often lost LLM jobs (QUEUED/RUNNING in the
+	// database, missing in Redis) are looked for (default 5m, < 0 disables).
+	JobRecoveryInterval time.Duration
 }
 
 // Run starts the configured role(s) and blocks until ctx is cancelled or a
@@ -65,6 +72,9 @@ func Run(ctx context.Context, o Options) error {
 	cfg, log := o.Config, o.Logger
 	if !cfg.Role.Valid() {
 		return fmt.Errorf("invalid role %q", cfg.Role)
+	}
+	if o.Version != "" {
+		source.Version = o.Version
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

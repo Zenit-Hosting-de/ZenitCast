@@ -40,6 +40,7 @@ type ClientOptions struct {
 type Client struct {
 	opts ClientOptions
 	log  *slog.Logger
+	rec  recovery
 }
 
 // NewClient validates the options.

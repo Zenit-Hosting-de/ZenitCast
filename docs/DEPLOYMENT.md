@@ -38,6 +38,7 @@ secrets).
 | `ZENITCAST_PUBLIC_URL` | app | yes | | public base URL, e.g. `https://zenitcast.example.com` |
 | `ZENITCAST_LISTEN_ADDR` | all | no | `:8080` | HTTP listen address (the worker serves only health and metrics) |
 | `ZENITCAST_DATA_DIR` | worker | no | `/data` | volume for `tools/` (installed CLIs), `cli-home/` (login data) and `presets/` (extra presets) |
+| `ZENITCAST_GITHUB_TOKEN` | app | no | | GitHub token for the changelog source (GitHub releases API); raises the rate limit, read-only access is enough |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | worker | no | `false` | allow CLI commands that are not defined by a preset |
 | `ZENITCAST_LOG_LEVEL` | all | no | `info` | `info` or `debug` |
 | `ZENITCAST_LOG_FORMAT` | all | no | `json` | `json` or `text` |
@@ -109,6 +110,7 @@ kubectl -n zenitcast create secret generic zenitcast \
   --from-literal=redis-url='redis://:...@redis.cache.svc:6379/0' \
   --from-literal=encryption-key="$(openssl rand -base64 32)" \
   --from-literal=setup-key="$(openssl rand -hex 24)"
+# optional: --from-literal=github-token='github_pat_...'   (changelog source)
 
 # Adjust before applying: image tag, ZENITCAST_PUBLIC_URL, Ingress host/TLS/class,
 # NetworkPolicy destinations of your PostgreSQL and Redis.
@@ -136,8 +138,23 @@ The image contains no LLM CLI. Install them in the UI under **LLM → Adapter** 
 2. Click "Anmelden". A terminal session (PTY) runs the preset's login command, e.g. `claude setup-token`. Follow the
    instructions and paste the code back into the console. The session ends after 10 minutes at the latest.
 3. Alternatives: upload the CLI config directory as an archive ("Anmeldedaten importieren"), or enter a long-lived
-   token ("Token hinterlegen") if the CLI supports it.
+   token ("Token hinterlegen") if the CLI supports it. The app hands a stored token to the worker with every job and
+   health probe (also after a worker restart); it is never written to the worker volume.
 4. The adapter state changes to `UP` once the health probe succeeds.
+
+**Credential archives.** CLIs run with `HOME=/data/cli-home`. The preset field `credentials.dir` names the CLI's
+config directory relative to that HOME; the archive replaces it:
+
+| Preset | `credentials.dir` | Archive example | Lands in |
+|---|---|---|---|
+| `claude` | `.claude` | `tar czf claude.tgz -C ~ .claude` (or the content of `~/.claude`) | `/data/cli-home/.claude/` |
+| `antigravity` | empty (open, see F7) | `tar czf agy.tgz -C ~ <config dirs>` with paths relative to `~` | merged into `/data/cli-home/` |
+
+With an empty `credentials.dir` the archive is merged into HOME file by file (existing files of the same name are
+replaced, nothing else is removed); entries below `.local/bin` are rejected. Absolute paths, `..`, links and special
+files are always rejected, and the size and file count are limited. The target directory of the `antigravity` preset is
+still open (F7) until the CLI's config location is confirmed. Changing `credentials.dir` in an adapter override counts
+as a custom command (`ZENITCAST_ALLOW_CUSTOM_COMMANDS`).
 
 Manual fallback:
 
