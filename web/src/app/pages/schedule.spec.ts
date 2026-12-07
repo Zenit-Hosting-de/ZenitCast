@@ -234,6 +234,19 @@ describe('SchedulePage actions', () => {
     expect(toast.error).toHaveBeenCalledWith('Läuft schon.');
   });
 
+  it('points a failed entry without publication to the draft history', async () => {
+    const { el } = await renderPage('REVIEWER');
+    const rows = [...el.querySelectorAll('tbody tr')];
+    const failed = rows.find((r) => r.textContent?.includes('Text f1'))!;
+    expect(failed.textContent).toContain('Nicht an die Plattform gesendet');
+    const link = [...failed.querySelectorAll('a')].find((a) =>
+      a.textContent?.includes('Verlauf des Entwurfs'),
+    )!;
+    expect(link.getAttribute('href')).toBe('/review/d-f1');
+    const planned = rows.find((r) => r.textContent?.includes('Text p1'))!;
+    expect(planned.textContent).not.toContain('Nicht an die Plattform gesendet');
+  });
+
   it('switches a time slot off', async () => {
     const { fixture, toggle, sent } = await renderPage('ADMIN', {
       'PATCH /api/slots/slot1': () => jsonResponse({ ...SLOT, active: false }),

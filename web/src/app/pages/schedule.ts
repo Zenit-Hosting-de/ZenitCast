@@ -22,6 +22,7 @@ import {
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
+import { actionErrorMessage } from '../shared/action-error';
 import {
   PUBLICATION_STATUS,
   SCHEDULE_STATUS,
@@ -289,6 +290,17 @@ export class SlotDialog {
                         @if (p.lastError) {
                           <div class="z-muted">{{ p.lastError }}</div>
                         }
+                      } @else if (e.status === 'FAILED') {
+                        <!-- Failed before a publication existed (e.g. platform disabled,
+                             account missing): the reason is in the draft's history. -->
+                        <div class="z-muted">
+                          Nicht an die Plattform gesendet. Den Grund zeigt der
+                          <a [routerLink]="['/review', e.draftId]"
+                            >Verlauf des Entwurfs<span class="z-visually-hidden">
+                              {{ rowName(e) }}</span
+                            ></a
+                          >.
+                        </div>
                       } @else {
                         <span class="z-subtle">–</span>
                       }
@@ -547,7 +559,7 @@ export class SchedulePage {
       this.toast.success('Veröffentlichung wird erneut versucht');
       this.entries.reload();
     } catch (e) {
-      this.toast.error(errorMessage(e));
+      this.toast.error(actionErrorMessage(e));
     }
   }
 
