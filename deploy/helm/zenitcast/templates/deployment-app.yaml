@@ -31,6 +31,9 @@ spec:
         {{- if $s.create }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
         {{- end }}
+        {{- if and .Values.presets.files (not .Values.presets.configMap) }}
+        checksum/presets: {{ include (print $.Template.BasePath "/configmap-presets.yaml") . | sha256sum }}
+        {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -66,6 +69,8 @@ spec:
             # The app validates adapter configurations with the same flag.
             - name: ZENITCAST_ALLOW_CUSTOM_COMMANDS
               value: {{ .Values.worker.allowCustomCommands | toString | quote }}
+            - name: ZENITCAST_SOURCES_BLOCK_PRIVATE
+              value: {{ .Values.sourcesBlockPrivate | toString | quote }}
             {{- include "zenitcast.commonEnv" . | nindent 12 }}
             {{- with .Values.app.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -78,7 +83,18 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if include "zenitcast.presetsConfigMap" . }}
+            # Extra presets; the app validates adapter configurations against them.
+            - name: presets
+              mountPath: /data/presets
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: {{ .Values.app.tmpSizeLimit | quote }}
+        {{- with include "zenitcast.presetsConfigMap" . }}
+        - name: presets
+          configMap:
+            name: {{ . }}
+        {{- end }}

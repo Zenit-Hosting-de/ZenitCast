@@ -162,6 +162,11 @@
               {
                 "name": "data",
                 "mountPath": "/data"
+              },
+              {
+                "name": "presets",
+                "mountPath": "/data/presets",
+                "readOnly": true
               }
             ]
           }
@@ -177,6 +182,13 @@
             "name": "data",
             "persistentVolumeClaim": {
               "claimName": "zenitcast-data"
+            }
+          },
+          {
+            "name": "presets",
+            "configMap": {
+              "name": "zenitcast-presets",
+              "optional": true
             }
           }
         ]

@@ -6,6 +6,11 @@ imagePullSecrets:
   - name: ghcr
 publicUrl: https://cast.example.org
 trustedProxies: 10.244.0.0/16
+sourcesBlockPrivate: true
+presets:
+  files:
+    example-cli.json: |
+      {"id": "example-cli", "displayName": "Example CLI", "invoke": {"command": "example-cli", "args": ["--print"], "promptVia": "stdin", "parser": "plain-text"}}
 secrets:
   create: true
   databaseUrl:

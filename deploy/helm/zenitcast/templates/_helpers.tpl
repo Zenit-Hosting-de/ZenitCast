@@ -53,6 +53,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 
+{{/* Name of the presets ConfigMap, empty when no extra presets are configured. */}}
+{{- define "zenitcast.presetsConfigMap" -}}
+{{- if .Values.presets.configMap -}}
+{{- .Values.presets.configMap -}}
+{{- else if .Values.presets.files -}}
+{{- include "zenitcast.fullname" . }}-presets
+{{- end -}}
+{{- end }}
+
 {{- define "zenitcast.dataClaimName" -}}
 {{- default (printf "%s-data" (include "zenitcast.fullname" .)) .Values.persistence.existingClaim }}
 {{- end }}

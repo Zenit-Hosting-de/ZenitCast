@@ -1,0 +1,19 @@
+{
+  "apiVersion": "v1",
+  "kind": "ConfigMap",
+  "metadata": {
+    "name": "zenitcast-presets",
+    "namespace": "zenitcast",
+    "labels": {
+      "app.kubernetes.io/name": "zenitcast",
+      "app.kubernetes.io/component": "presets",
+      "app.kubernetes.io/part-of": "zenitcast"
+    },
+    "annotations": {
+      "zenitcast.io/note": "Example only (not applied by kubectl apply -f deploy/k8s/). One key per preset file (<id>.json); app and worker mount it read-only at /data/presets. Restart both Deployments after changes."
+    }
+  },
+  "data": {
+    "example-cli.json": "{\"id\": \"example-cli\", \"displayName\": \"Example CLI\", \"invoke\": {\"command\": \"example-cli\", \"args\": [\"--print\"], \"promptVia\": \"stdin\", \"parser\": \"plain-text\"}}"
+  }
+}

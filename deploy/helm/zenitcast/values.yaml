@@ -30,6 +30,18 @@ redisPrefix: "zc:"
 logLevel: info
 # -- Log format (ZENITCAST_LOG_FORMAT).
 logFormat: json
+# -- Also refuse source fetches to private ranges (ZENITCAST_SOURCES_BLOCK_PRIVATE, app only): RFC 1918,
+# fc00::/7, 100.64.0.0/10. Breaks feeds on in-cluster Services or other intranet hosts.
+sourcesBlockPrivate: false
+
+# Extra LLM CLI presets, mounted read-only at /data/presets in app and worker
+# (the app validates adapter configurations against the same presets).
+# Default: none, only the built-in presets.
+presets:
+  # -- Name of an existing ConfigMap whose keys are preset files (<id>.json). Takes precedence over files.
+  configMap: ""
+  # -- Preset files rendered into a ConfigMap (file name -> JSON content), e.g. {"my-cli.json": "{...}"}.
+  files: {}
 
 # Secret references. By default the chart expects an existing Secret named
 # after the release (see existingSecret) with the keys below; it never puts

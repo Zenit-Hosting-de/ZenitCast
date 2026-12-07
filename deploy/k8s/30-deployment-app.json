@@ -140,6 +140,10 @@
                 "value": "false"
               },
               {
+                "name": "ZENITCAST_SOURCES_BLOCK_PRIVATE",
+                "value": "false"
+              },
+              {
                 "name": "ZENITCAST_LOG_LEVEL",
                 "value": "info"
               },
@@ -214,6 +218,11 @@
               {
                 "name": "tmp",
                 "mountPath": "/tmp"
+              },
+              {
+                "name": "presets",
+                "mountPath": "/data/presets",
+                "readOnly": true
               }
             ]
           }
@@ -223,6 +232,13 @@
             "name": "tmp",
             "emptyDir": {
               "sizeLimit": "256Mi"
+            }
+          },
+          {
+            "name": "presets",
+            "configMap": {
+              "name": "zenitcast-presets",
+              "optional": true
             }
           }
         ]

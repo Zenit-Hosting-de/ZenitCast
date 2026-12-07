@@ -28,6 +28,9 @@ spec:
         {{- if .Values.secrets.create }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
         {{- end }}
+        {{- if and .Values.presets.files (not .Values.presets.configMap) }}
+        checksum/presets: {{ include (print $.Template.BasePath "/configmap-presets.yaml") . | sha256sum }}
+        {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -70,6 +73,12 @@ spec:
               mountPath: /tmp
             - name: data
               mountPath: /data
+            {{- if include "zenitcast.presetsConfigMap" . }}
+            # Extra presets; the app validates adapter configurations against them.
+            - name: presets
+              mountPath: /data/presets
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -81,3 +90,8 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- with include "zenitcast.presetsConfigMap" . }}
+        - name: presets
+          configMap:
+            name: {{ . }}
+        {{- end }}

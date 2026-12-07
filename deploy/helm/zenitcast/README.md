@@ -46,6 +46,13 @@ every option in use (dummy values; CI renders and validates it).
 - **NetworkPolicies.** `networkPolicy.defaultDeny` applies to *all* pods of the namespace; disable it when the
   namespace is shared. Narrow `networkPolicy.postgresTo` / `redisTo` to your instances. The worker needs outbound
   HTTPS to the LLM vendors and the CLI installers' download hosts.
+- **Extra presets.** `presets.files` (rendered into a ConfigMap) or `presets.configMap` (existing ConfigMap, one
+  `<id>.json` key per preset) is mounted read-only at `/data/presets` in app *and* worker, because the app validates
+  adapter configurations against its own presets. The mount hides `/data/presets` on the worker volume. Pods restart
+  on changes to `presets.files`; after changing an external ConfigMap, restart both Deployments. Default: none
+  (built-in presets only).
+- **Source fetches.** Sources may reach private addresses (intranet feeds, in-cluster Services) unless
+  `sourcesBlockPrivate=true`; loopback, link-local and metadata addresses are always refused.
 - **Ingress.** The login console uses WebSockets on `/api/ws/`; raise the proxy read timeout of your ingress
   controller if needed. Set `trustedProxies` to the pod CIDR of the ingress controller.
 
@@ -65,6 +72,9 @@ every option in use (dummy values; CI renders and validates it).
 | `redisPrefix` | `"zc:"` | Redis key prefix (ZENITCAST_REDIS_PREFIX). |
 | `logLevel` | `"info"` | Log level (ZENITCAST_LOG_LEVEL). |
 | `logFormat` | `"json"` | Log format (ZENITCAST_LOG_FORMAT). |
+| `sourcesBlockPrivate` | `false` | Also refuse source fetches to private ranges (ZENITCAST_SOURCES_BLOCK_PRIVATE, app only): RFC 1918, fc00::/7, 100.64.0.0/10. Breaks feeds on in-cluster Services or other intranet hosts. |
+| `presets.configMap` | `""` | Name of an existing ConfigMap whose keys are preset files (<id>.json). Takes precedence over files. |
+| `presets.files` | `{}` | Preset files rendered into a ConfigMap (file name -> JSON content), e.g. {"my-cli.json": "{...}"}. |
 | `secrets.existingSecret` | `""` | Name of an existing Secret that holds all keys. Defaults to the release fullname. |
 | `secrets.create` | `false` | Create the Secret from the values below. Not recommended outside of tests; prefer kubectl create secret, Sealed Secrets, External Secrets or SOPS. |
 | `secrets.databaseUrl.secretName` | `""` | Secret name for ZENITCAST_DATABASE_URL (app only). Empty: existingSecret. |

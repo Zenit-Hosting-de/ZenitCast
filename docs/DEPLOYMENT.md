@@ -62,7 +62,8 @@ who took one over) cannot use sources to probe internal HTTP services such as th
 API or admin panels on private addresses. The trade-off: feeds on private addresses, including in-cluster Services,
 stop working and their polls fail with "address not allowed". Requests through an HTTP proxy from `HTTPS_PROXY`/
 `HTTP_PROXY` are not checked by the app; the proxy decides. Egress NetworkPolicies or firewall rules are a useful
-second layer either way.
+second layer either way. The Kubernetes NetworkPolicies allow the app only outbound HTTPS (443); an intranet feed on
+another port needs an additional egress rule (`networkPolicy.appExtraEgress` in the Helm chart).
 
 ## Generating the encryption key
 
@@ -120,7 +121,8 @@ docker compose -f compose.json logs app | grep -i "setup key"
 ```
 
 The compose file runs both services read-only with `/tmp` as tmpfs, drops all capabilities and mounts the named
-volume `zenitcast-data` at `/data` on the worker only. Put a TLS-terminating reverse proxy in front of port 8080 and
+volume `zenitcast-data` at `/data` on the worker only; `./presets` is mounted read-only at `/data/presets` in both
+(extra presets, see [Installing and logging in the CLIs](#installing-and-logging-in-the-clis)). Put a TLS-terminating reverse proxy in front of port 8080 and
 make sure it forwards WebSocket upgrades on `/api/ws/` (used for the install and login consoles).
 
 Update: change `ZENITCAST_VERSION` in `.env`, then `docker compose -f compose.json pull && docker compose -f compose.json up -d`.
@@ -139,6 +141,7 @@ Manifests in [`deploy/k8s/`](../deploy/k8s) (JSON, applied with `kubectl apply -
 | `50-ingress.json` | Ingress with placeholder host `zenitcast.example.com` |
 | `60-62-networkpolicy-*.json` | default deny; app: DNS, PostgreSQL, Redis, HTTPS; worker: DNS, Redis, HTTPS only; metrics port 9090 only from inside the cluster |
 | `templates/secret.json` | Secret template **without values** (not applied by `kubectl apply -f deploy/k8s/`) |
+| `templates/presets-configmap.json` | example ConfigMap `zenitcast-presets` with extra presets (optional, not applied by `kubectl apply -f deploy/k8s/`) |
 
 Both pods run as uid 10001 with `runAsNonRoot`, `readOnlyRootFilesystem`, no capabilities, `RuntimeDefault` seccomp
 and an `emptyDir` at `/tmp`. Probes: startup and liveness on `/healthz`, readiness on `/readyz`. Both serve
@@ -234,9 +237,19 @@ docker compose -f compose.json exec worker claude            # Compose
 kubectl exec -it -n zenitcast deploy/worker -- claude         # Kubernetes
 ```
 
-Additional presets can be dropped as JSON files into `/data/presets/`. With separate app and worker containers the app
+Additional presets are JSON files (`<id>.json`) in `/data/presets/`. With separate app and worker containers the app
 validates adapter configurations against its own `ZENITCAST_DATA_DIR/presets/`, so an extra preset must be present
-there as well (e.g. a ConfigMap or volume mounted at `/data/presets` in both). Commands outside presets are rejected
+in both. The deployment files therefore mount one shared, read-only presets directory at `/data/presets` in app and
+worker (it hides `/data/presets` on the worker volume, so move files you put there before):
+
+- **Compose:** the directory `deploy/compose/presets/` next to `compose.json` (bind mount, empty by default).
+- **Kubernetes manifests:** the ConfigMap `zenitcast-presets`, mounted as `optional`, so the pods start without it.
+  [`templates/presets-configmap.json`](../deploy/k8s/templates/presets-configmap.json) is an example; apply your own
+  with `kubectl apply -f` or `kubectl -n zenitcast create configmap zenitcast-presets --from-file=my-cli.json`.
+- **Helm:** `presets.files` (rendered into a ConfigMap) or `presets.configMap` (an existing one); default none.
+
+Presets are read at startup: restart app and worker after changes. Without extra presets only the built-in ones are
+available. Commands outside presets are rejected
 unless `ZENITCAST_ALLOW_CUSTOM_COMMANDS=true` is set on app and worker, which allows anyone with admin access to the UI to run
 arbitrary commands in the worker. Without it, adapters also cannot use `extraArgs`, override `invoke.args` or
 `invoke.modelArg`, or add environment variables the preset does not define (values of defined ones, such as a pinned

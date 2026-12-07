@@ -18,10 +18,12 @@
         "ZENITCAST_METRICS_ADDR": "${ZENITCAST_METRICS_ADDR:-}",
         "ZENITCAST_TRUSTED_PROXIES": "${ZENITCAST_TRUSTED_PROXIES:-}",
         "ZENITCAST_ALLOW_CUSTOM_COMMANDS": "${ZENITCAST_ALLOW_CUSTOM_COMMANDS:-false}",
+        "ZENITCAST_SOURCES_BLOCK_PRIVATE": "${ZENITCAST_SOURCES_BLOCK_PRIVATE:-false}",
         "ZENITCAST_LOG_LEVEL": "${ZENITCAST_LOG_LEVEL:-info}",
         "ZENITCAST_LOG_FORMAT": "${ZENITCAST_LOG_FORMAT:-json}"
       },
       "ports": ["${ZENITCAST_HTTP_PORT:-8080}:8080"],
+      "volumes": ["./presets:/data/presets:ro"],
       "read_only": true,
       "tmpfs": ["/tmp"],
       "security_opt": ["no-new-privileges:true"],
@@ -45,7 +47,7 @@
         "ZENITCAST_LOG_LEVEL": "${ZENITCAST_LOG_LEVEL:-info}",
         "ZENITCAST_LOG_FORMAT": "${ZENITCAST_LOG_FORMAT:-json}"
       },
-      "volumes": ["zenitcast-data:/data"],
+      "volumes": ["zenitcast-data:/data", "./presets:/data/presets:ro"],
       "read_only": true,
       "tmpfs": ["/tmp"],
       "security_opt": ["no-new-privileges:true"],
