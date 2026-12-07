@@ -92,6 +92,22 @@ describe('SourceDialog', () => {
     expect(patch).toBeTruthy();
     expect(JSON.parse(String(patch!.body))).toHaveProperty('autoApprove', true);
   });
+
+  it('keeps a rejected enabled change in the open form so it can be sent again', async () => {
+    const { el, save, closed, fixture } = await contextDialog(contextSource(), () =>
+      jsonResponse({ error: { code: 'internal', message: 'Nicht gespeichert.' } }, 500),
+    );
+    const toggle = () => el.querySelector('input[aria-label="Aktiv"]') as HTMLInputElement;
+    expect(toggle().checked).toBe(true);
+    toggle().click();
+    await settle(fixture);
+    await save();
+    // Nothing is saved: the dialog stays open, the list keeps the stored value.
+    expect(closed).toEqual([]);
+    expect(el.textContent).toContain('Nicht gespeichert.');
+    // The form still holds the edit, so "Speichern" can send it again.
+    expect(toggle().checked).toBe(false);
+  });
 });
 
 const CONTEXT_TYPE = {
