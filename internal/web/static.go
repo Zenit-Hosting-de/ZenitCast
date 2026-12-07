@@ -42,11 +42,14 @@ const placeholderPage = `<!doctype html>
 // served directly (hashed assets cached for a year); unknown paths without
 // a file extension get index.html so that client-side routes work. Without
 // a build, a plain placeholder page is served.
-func (s *Server) frontend() http.Handler {
+func (s *Server) frontend() http.Handler { return spaHandler(s.frontendFS()) }
+
+// frontendFS is the file system of the frontend build.
+func (s *Server) frontendFS() fs.FS {
 	if s.opts.Frontend != nil {
-		return spaHandler(httpFS{s.opts.Frontend})
+		return httpFS{s.opts.Frontend}
 	}
-	return spaHandler(Dist())
+	return Dist()
 }
 
 type httpFS struct{ fs http.FileSystem }

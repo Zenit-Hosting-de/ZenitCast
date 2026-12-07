@@ -11,8 +11,10 @@ package web
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -96,6 +98,10 @@ type Server struct {
 	mux     *http.ServeMux
 	handler http.Handler
 	metrics *httpMetrics
+
+	origin string // scheme://host of PublicURL ("" when unset)
+	hsts   bool   // PublicURL uses https
+	spaCSP string // Content-Security-Policy of the frontend
 }
 
 // New validates the options and builds the handler.
@@ -131,7 +137,11 @@ func New(opts Options) (*Server, error) {
 	if opts.Metrics == nil {
 		opts.Metrics = NewMetricsRegistry()
 	}
-	s := &Server{opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault}
+	s := &Server{opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault,
+		origin: publicOrigin(opts.PublicURL)}
+	s.hsts = strings.HasPrefix(s.origin, "https://")
+	index, _ := fs.ReadFile(s.frontendFS(), "index.html")
+	s.spaCSP = spaCSP(index, opts.PublicURL)
 	s.review = opts.Review
 	if s.review == nil {
 		ro := review.Options{}
@@ -157,21 +167,25 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
 
-// chain wraps the router: recovery and logging outermost, then auth (puts
-// the principal into the context) and CSRF.
+// chain wraps the router: recovery and logging outermost, then security
+// headers, the origin check and body limit, auth (puts the principal into
+// the context) and CSRF.
 func (s *Server) chain(h http.Handler) http.Handler {
 	h = csrfExempt(auth.RequireCSRF(h), h)
 	h = s.opts.Auth.Middleware(h)
-	h = securityHeaders(h)
+	h = s.limitBody(h)
+	h = s.checkOrigin(h)
+	h = s.securityHeaders(h)
 	h = s.metrics.middleware(h)
 	h = s.recoverer(h)
 	h = s.logRequests(h)
 	return h
 }
 
-// csrfExempt sends login and setup past the CSRF check: they authenticate
-// with credentials instead of the session (a stale session cookie must not
-// block a new login) and are protected by SameSite cookies.
+// csrfExempt sends login and setup past the CSRF token check: they
+// authenticate with credentials instead of the session (a stale session
+// cookie must not block a new login). Cross-site requests to them are
+// rejected by checkOrigin (login CSRF).
 func csrfExempt(checked, plain http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && (r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/setup") {
@@ -184,16 +198,32 @@ func csrfExempt(checked, plain http.Handler) http.Handler {
 
 func (s *Server) now() time.Time { return s.opts.Now().UTC() }
 
+// Server timeouts and limits. There is no WriteTimeout: LLM probes and
+// exports may take long, and WebSockets clear all deadlines on hijack.
+const (
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = 2 * time.Minute // whole request incl. a 16 MiB upload
+	idleTimeout       = 120 * time.Second
+	maxHeaderBytes    = 64 << 10
+)
+
+// newHTTPServer returns the http.Server used by ListenAndServe.
+func newHTTPServer(addr string, h http.Handler, log *slog.Logger) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+}
+
 // ListenAndServe serves h on addr until ctx is cancelled, then shuts down
 // gracefully within grace.
 func ListenAndServe(ctx context.Context, addr string, h http.Handler, grace time.Duration, log *slog.Logger) error {
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           h,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
-	}
+	srv := newHTTPServer(addr, h, log)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	select {
