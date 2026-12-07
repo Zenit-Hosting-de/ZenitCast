@@ -274,9 +274,20 @@ const SOURCE_TYPES = [
       title: 'Changelog / Releases',
       type: 'object',
       properties: {
-        mode: { type: 'string', title: 'Art', enum: ['feed', 'github'], default: 'feed', description: 'feed: JSON Feed, Atom oder RSS. github: Releases eines GitHub-Repositorys.' },
+        mode: {
+          type: 'string',
+          title: 'Art',
+          enum: ['feed', 'github'],
+          default: 'feed',
+          description: 'feed: JSON Feed, Atom oder RSS. github: Releases eines GitHub-Repositorys.',
+        },
         url: { type: 'string', title: 'Feed-Adresse', pattern: '^https?://\\S+$' },
-        repository: { type: 'string', title: 'GitHub-Repository', description: 'Im Format owner/repo, z. B. golang/go.', pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' },
+        repository: {
+          type: 'string',
+          title: 'GitHub-Repository',
+          description: 'Im Format owner/repo, z. B. golang/go.',
+          pattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$',
+        },
         includePrereleases: { type: 'boolean', title: 'Vorabversionen übernehmen', default: false },
       },
       if: { required: ['mode'], properties: { mode: { const: 'github' } } },
@@ -289,15 +300,41 @@ const SOURCE_TYPES = [
     schema: {
       $schema: 'https://json-schema.org/draft/2020-12/schema',
       title: 'Kontext-Feed (JSON)',
-      description: 'JSON-Endpunkt eines anderen Systems im Format „ZenitCast Kontext-Feed v1“ (siehe docs/CONTEXT_FEED.md). „items“ werden zu Ideen, „context“ ist Hintergrundwissen für die Prompts. Ein optionaler Zugangsschlüssel wird als Bearer-Token und nur über HTTPS gesendet.',
+      description:
+        'JSON-Endpunkt eines anderen Systems im Format „ZenitCast Kontext-Feed v1“ (siehe docs/CONTEXT_FEED.md). „items“ werden zu Ideen, „context“ ist Hintergrundwissen für die Prompts. Ein optionaler Zugangsschlüssel wird als Bearer-Token und nur über HTTPS gesendet.',
       type: 'object',
       required: ['url'],
       additionalProperties: false,
       properties: {
-        url: { type: 'string', title: 'URL des Kontext-Feeds', pattern: '^https?://\\S+$', maxLength: 2048 },
-        initialItems: { type: 'integer', title: 'Einträge beim ersten Abruf', description: 'Wie viele der neuesten Einträge beim ersten Abruf zu Ideen werden. Ältere Einträge gelten als bekannt.', minimum: 0, maximum: 100, default: 3 },
-        maxItems: { type: 'integer', title: 'Höchstens neue Einträge pro Abruf', minimum: 1, maximum: 200, default: 20 },
-        timeoutSeconds: { type: 'integer', title: 'Zeitlimit des Abrufs (Sekunden)', minimum: 1, maximum: 30, default: 30 },
+        url: {
+          type: 'string',
+          title: 'URL des Kontext-Feeds',
+          pattern: '^https?://\\S+$',
+          maxLength: 2048,
+        },
+        initialItems: {
+          type: 'integer',
+          title: 'Einträge beim ersten Abruf',
+          description:
+            'Wie viele der neuesten Einträge beim ersten Abruf zu Ideen werden. Ältere Einträge gelten als bekannt.',
+          minimum: 0,
+          maximum: 100,
+          default: 3,
+        },
+        maxItems: {
+          type: 'integer',
+          title: 'Höchstens neue Einträge pro Abruf',
+          minimum: 1,
+          maximum: 200,
+          default: 20,
+        },
+        timeoutSeconds: {
+          type: 'integer',
+          title: 'Zeitlimit des Abrufs (Sekunden)',
+          minimum: 1,
+          maximum: 30,
+          default: 30,
+        },
       },
     },
   },
@@ -308,7 +345,9 @@ const SOURCE_TYPES = [
       title: 'Angebote (JSON)',
       type: 'object',
       required: ['url'],
-      properties: { url: { type: 'string', title: 'Adresse der Angebotsliste', pattern: '^https?://\\S+$' } },
+      properties: {
+        url: { type: 'string', title: 'Adresse der Angebotsliste', pattern: '^https?://\\S+$' },
+      },
     },
   },
   {
@@ -319,7 +358,13 @@ const SOURCE_TYPES = [
       required: ['url'],
       properties: {
         url: { type: 'string', title: 'Feed-Adresse', pattern: '^https?://\\S+$' },
-        initialItems: { type: 'integer', title: 'Einträge beim ersten Abruf', minimum: 0, maximum: 100, default: 3 },
+        initialItems: {
+          type: 'integer',
+          title: 'Einträge beim ersten Abruf',
+          minimum: 0,
+          maximum: 100,
+          default: 3,
+        },
       },
     },
   },
@@ -327,14 +372,31 @@ const SOURCE_TYPES = [
     type: 'status',
     schema: {
       title: 'Statusseite',
-      description: 'Statusseite mit Statuspage-kompatibler JSON-API. Erzeugt Einträge für neue und behobene Störungen.',
+      description:
+        'Statusseite mit Statuspage-kompatibler JSON-API. Erzeugt Einträge für neue und behobene Störungen.',
       type: 'object',
       required: ['url'],
       properties: {
         url: { type: 'string', title: 'Adresse der Statusseite', pattern: '^https?://\\S+$' },
-        minImpact: { type: 'string', title: 'Mindest-Schweregrad', enum: ['none', 'minor', 'major', 'critical'], default: 'none' },
-        includeResolved: { type: 'boolean', title: 'Behobene Störungen melden', description: 'Zusätzlich einen Eintrag erzeugen, sobald eine Störung behoben ist.', default: true },
-        maxItems: { type: 'integer', title: 'Höchstens neue Einträge pro Abruf', minimum: 1, maximum: 200, default: 20 },
+        minImpact: {
+          type: 'string',
+          title: 'Mindest-Schweregrad',
+          enum: ['none', 'minor', 'major', 'critical'],
+          default: 'none',
+        },
+        includeResolved: {
+          type: 'boolean',
+          title: 'Behobene Störungen melden',
+          description: 'Zusätzlich einen Eintrag erzeugen, sobald eine Störung behoben ist.',
+          default: true,
+        },
+        maxItems: {
+          type: 'integer',
+          title: 'Höchstens neue Einträge pro Abruf',
+          minimum: 1,
+          maximum: 200,
+          default: 20,
+        },
       },
     },
   },
@@ -416,7 +478,10 @@ function resolveAccessKey(
         return { error: 'Der Zugangsschlüssel ist zu lang (höchstens 4096 Zeichen).' };
       }
       if (!/^[\x21-\x7e]+$/.test(key)) {
-        return { error: 'Der Zugangsschlüssel darf nur sichtbare ASCII-Zeichen ohne Leerzeichen enthalten.' };
+        return {
+          error:
+            'Der Zugangsschlüssel darf nur sichtbare ASCII-Zeichen ohne Leerzeichen enthalten.',
+        };
       }
     }
     change = key;
@@ -424,7 +489,8 @@ function resolveAccessKey(
   const hasKey = change === undefined ? stored : change !== '';
   if (hasKey && !url.startsWith('https://')) {
     return {
-      error: 'Ein Zugangsschlüssel wird nur über HTTPS gesendet. Verwende eine https://-Adresse oder entferne den Schlüssel.',
+      error:
+        'Ein Zugangsschlüssel wird nur über HTTPS gesendet. Verwende eine https://-Adresse oder entferne den Schlüssel.',
     };
   }
   return { change };
@@ -542,7 +608,8 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         recentPublications: [],
         newIdeas: 0,
         // All PLANNED and DUE entries (store.DashboardCounts).
-        scheduled: state.schedule.filter((s) => s.status === 'PLANNED' || s.status === 'DUE').length,
+        scheduled: state.schedule.filter((s) => s.status === 'PLANNED' || s.status === 'DUE')
+          .length,
         failedEntries: 0,
         publishedLastWeek: 0,
         runningJobs: 0,
@@ -614,7 +681,12 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       // Simulates the provider round trip: the callback redirects back to /accounts.
       const platform = m[1];
       if (platform !== 'mastodon' && !state.oauthClients[platform]) {
-        return error(route, 422, 'oauth_failed', 'Für diese Plattform ist keine OAuth-App hinterlegt.');
+        return error(
+          route,
+          422,
+          'oauth_failed',
+          'Für diese Plattform ist keine OAuth-App hinterlegt.',
+        );
       }
       state.accounts.push({
         id: `acc-${state.accounts.length + 1}`,
@@ -643,16 +715,24 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         }
         state.oauthClients[platform] = {
           clientId: String(b['clientId']),
-          clientSecret: typeof b['clientSecret'] === 'string' ? b['clientSecret'] : cur.clientSecret,
+          clientSecret:
+            typeof b['clientSecret'] === 'string' ? b['clientSecret'] : cur.clientSecret,
         };
       }
       const c = state.oauthClients[platform] ?? cur;
-      return json(route, { clientId: c.clientId, configured: !!(c.clientId && c.clientSecret), redirectUri });
+      return json(route, {
+        clientId: c.clientId,
+        configured: !!(c.clientId && c.clientSecret),
+        redirectUri,
+      });
     }
 
     // Sources
     if (key === 'GET /sources') {
-      return json(route, state.sources.map((x) => sourceView(state, x)));
+      return json(
+        route,
+        state.sources.map((x) => sourceView(state, x)),
+      );
     }
     if ((m = path.match(/^\/sources\/([^/]+)\/context$/)) && method === 'GET') {
       const ctx = state.sourceContexts[m[1]];
@@ -683,9 +763,13 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       delete state.sourceContexts[id];
       return noContent(route);
     }
-    if (key === 'POST /sources' || ((m = path.match(/^\/sources\/([^/]+)$/)) && method === 'PATCH')) {
+    if (
+      key === 'POST /sources' ||
+      ((m = path.match(/^\/sources\/([^/]+)$/)) && method === 'PATCH')
+    ) {
       const config = (b['config'] ?? {}) as Record<string, unknown>;
-      const type = method === 'POST' ? String(b['type']) : state.sources.find((x) => x.id === m![1])?.type;
+      const type =
+        method === 'POST' ? String(b['type']) : state.sources.find((x) => x.id === m![1])?.type;
       if (method === 'PATCH' && 'type' in b) {
         return error(route, 422, 'invalid', 'Der Typ lässt sich nicht ändern.');
       }
@@ -693,7 +777,12 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         return error(route, 422, 'invalid', 'Die Konfiguration ist ungültig: url fehlt.');
       }
       const id = method === 'POST' ? `src-${state.sources.length + 1}` : m![1];
-      const keyResult = resolveAccessKey(b, String(type), String(config['url'] ?? ''), !!state.sourceKeys[id]);
+      const keyResult = resolveAccessKey(
+        b,
+        String(type),
+        String(config['url'] ?? ''),
+        !!state.sourceKeys[id],
+      );
       if ('error' in keyResult) {
         return error(route, 422, 'invalid', 'Prüfe deine Eingaben.', [
           { path: 'accessKey', message: keyResult.error },
@@ -803,7 +892,11 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         );
       if (method === 'PATCH' && !action) {
         // review.Edit: a non-zero version must match the current one.
-        if (typeof b['version'] === 'number' && b['version'] !== 0 && b['version'] !== draft.version) {
+        if (
+          typeof b['version'] === 'number' &&
+          b['version'] !== 0 &&
+          b['version'] !== draft.version
+        ) {
           return versionConflict();
         }
         if (typeof b['text'] === 'string') draft.text = b['text'];
@@ -951,14 +1044,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       }
     }
     // Pages that only need a list to render (empty states).
-    if (
-      [
-        'GET /ideas',
-        'GET /schedule',
-        'GET /slots',
-        'GET /campaigns',
-      ].includes(key)
-    ) {
+    if (['GET /ideas', 'GET /schedule', 'GET /slots', 'GET /campaigns'].includes(key)) {
       return json(route, []);
     }
     if (key === 'GET /users') {
