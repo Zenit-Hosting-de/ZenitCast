@@ -145,7 +145,8 @@ Manifests in [`deploy/k8s/`](../deploy/k8s) (JSON, applied with `kubectl apply -
 | `templates/presets-configmap.json` | example ConfigMap `zenitcast-presets` with extra presets (optional, not applied by `kubectl apply -f deploy/k8s/`) |
 
 Both pods run as uid 10001 with `runAsNonRoot`, `readOnlyRootFilesystem`, no capabilities, `RuntimeDefault` seccomp
-and an `emptyDir` at `/tmp`. Probes: startup and liveness on `/healthz`, readiness on `/readyz`. Both serve
+and an `emptyDir` at `/tmp`. Probes: startup and liveness on `/healthz`, readiness on `/readyz`; the startup probe allows 600s because the app
+runs migrations (and may wait up to 300s for another replica's migration lock) before it listens. Both serve
 `/metrics` on the separate container port `metrics` (9090, `ZENITCAST_METRICS_ADDR`), which the NetworkPolicies
 open only to in-cluster sources and which neither the Service nor the Ingress exposes.
 

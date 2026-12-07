@@ -108,7 +108,9 @@ startupProbe:
     path: /healthz
     port: http
   periodSeconds: 2
-  failureThreshold: 30
+  # 600s: the app migrates (and may wait up to 300s for the migration lock)
+  # before its HTTP listener starts.
+  failureThreshold: 300
 livenessProbe:
   httpGet:
     path: /healthz
