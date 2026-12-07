@@ -1,0 +1,129 @@
+package schedule
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+)
+
+// ErrNoSlot is returned when no free time slot exists within the slot
+// horizon (or no active slot is configured for the platform).
+var ErrNoSlot = errors.New("schedule: no free time slot")
+
+// ParseLocalTime parses "HH:MM" (24h) into hour and minute.
+func ParseLocalTime(s string) (hour, minute int, err error) {
+	h, m, ok := strings.Cut(strings.TrimSpace(s), ":")
+	if !ok {
+		return 0, 0, fmt.Errorf("schedule: invalid local time %q (want HH:MM)", s)
+	}
+	hour, err1 := strconv.Atoi(h)
+	minute, err2 := strconv.Atoi(m)
+	if err1 != nil || err2 != nil || hour < 0 || hour > 23 || minute < 0 || minute > 59 {
+		return 0, 0, fmt.Errorf("schedule: invalid local time %q (want HH:MM)", s)
+	}
+	return hour, minute, nil
+}
+
+// slotLocation returns the slot's own timezone or def.
+func slotLocation(slot domain.TimeSlot, def *time.Location) (*time.Location, error) {
+	if slot.Timezone == "" {
+		return def, nil
+	}
+	loc, err := time.LoadLocation(slot.Timezone)
+	if err != nil {
+		return nil, fmt.Errorf("schedule: slot %s: timezone %q: %w", slot.ID, slot.Timezone, err)
+	}
+	return loc, nil
+}
+
+// SlotTimes returns the occurrences of the given slots in [from, to), sorted
+// and de-duplicated, computed in each slot's timezone (default def).
+func SlotTimes(slots []domain.TimeSlot, def *time.Location, from, to time.Time) ([]time.Time, error) {
+	seen := map[int64]bool{}
+	var out []time.Time
+	for _, slot := range slots {
+		loc, err := slotLocation(slot, def)
+		if err != nil {
+			return nil, err
+		}
+		hh, mm, err := ParseLocalTime(slot.LocalTime)
+		if err != nil {
+			return nil, err
+		}
+		start := from.In(loc)
+		day := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, loc)
+		for ; day.Before(to); day = time.Date(day.Year(), day.Month(), day.Day()+1, 0, 0, 0, 0, loc) {
+			if day.Weekday() != slot.Weekday {
+				continue
+			}
+			t := time.Date(day.Year(), day.Month(), day.Day(), hh, mm, 0, 0, loc).UTC()
+			if t.Before(from) || !t.Before(to) || seen[t.Unix()] {
+				continue
+			}
+			seen[t.Unix()] = true
+			out = append(out, t)
+		}
+	}
+	sortTimes(out)
+	return out, nil
+}
+
+func sortTimes(v []time.Time) {
+	for i := 1; i < len(v); i++ {
+		for j := i; j > 0 && v[j].Before(v[j-1]); j-- {
+			v[j], v[j-1] = v[j-1], v[j]
+		}
+	}
+}
+
+// NextSlot returns the next free slot time strictly after `after` for the
+// platform (and account). A slot is taken when a PLANNED, DUE or DONE entry
+// of a draft for the same platform (and, with an account, the same account
+// or no account) is planned in the same minute.
+func (s *Service) NextSlot(ctx context.Context, platform string, accountID *uuid.UUID, after time.Time) (time.Time, error) {
+	slots, err := s.st.ListActiveTimeSlots(ctx, platform, accountID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if len(slots) == 0 {
+		return time.Time{}, ErrNoSlot
+	}
+	from := after.Truncate(time.Minute)
+	if !from.After(after) {
+		from = from.Add(time.Minute)
+	}
+	to := from.Add(s.cfg.SlotHorizon)
+	times, err := SlotTimes(slots, s.location(), from, to)
+	if err != nil {
+		return time.Time{}, err
+	}
+	entries, err := s.st.ListScheduleEntries(ctx, store.ScheduleFilter{
+		From: from, To: to.Add(time.Minute), Platform: platform,
+		Statuses: []domain.ScheduleStatus{domain.SchedulePlanned, domain.ScheduleDue, domain.ScheduleDone},
+		Limit:    100000,
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	taken := map[int64]bool{}
+	for _, e := range entries {
+		if accountID != nil && e.Draft.AccountID != nil && *e.Draft.AccountID != *accountID {
+			continue
+		}
+		taken[e.PlannedAt.Truncate(time.Minute).Unix()] = true
+	}
+	for _, t := range times {
+		if !taken[t.Unix()] {
+			return t, nil
+		}
+	}
+	return time.Time{}, ErrNoSlot
+}
