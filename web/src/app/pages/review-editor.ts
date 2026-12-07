@@ -552,6 +552,8 @@ export class ReviewEditorPage {
   }
 
   protected approve(): void {
+    // The version on screen: the server refuses the approval if it changed meanwhile.
+    const version = this.detail.value()?.draft.version;
     this.textDialog({
       title: 'Entwurf freigeben?',
       body: 'Nach der Freigabe kann der Post eingeplant werden. Spätere Änderungen setzen ihn zurück in die Prüfung.',
@@ -563,7 +565,7 @@ export class ReviewEditorPage {
         return;
       }
       try {
-        await this.api.approveDraft(this.id(), comment || undefined);
+        await this.api.approveDraft(this.id(), comment || undefined, version);
         this.toast.success('Entwurf freigegeben');
         this.detail.reload();
       } catch (e) {

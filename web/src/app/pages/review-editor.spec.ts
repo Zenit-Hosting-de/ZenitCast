@@ -196,4 +196,22 @@ describe('ReviewEditorPage', () => {
     const { el } = await setup(draft({}));
     expect(el.querySelector('.app-compare')).toBeNull();
   });
+
+  it('approves only the version the reviewer saw', async () => {
+    const main = draft({ version: 3 });
+    const { fixture, el, requests } = await setup(main, {
+      routes: {
+        'POST /api/drafts/d1/approve': () => jsonResponse({ ...main, status: 'APPROVED' }),
+      },
+    });
+    button(el, 'Freigeben').click();
+    await settle(fixture);
+    const confirm = [...document.querySelectorAll('app-text-dialog button')].find(
+      (b) => b.textContent?.trim() === 'Freigeben',
+    ) as HTMLButtonElement;
+    confirm.click();
+    await settle(fixture);
+    const approve = requests.find((r) => r.url === '/api/drafts/d1/approve');
+    expect(JSON.parse(String(approve?.body))).toEqual({ version: 3 });
+  });
 });

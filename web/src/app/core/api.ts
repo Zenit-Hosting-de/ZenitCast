@@ -215,8 +215,9 @@ export class Api {
   submitDraft(id: string): Promise<PlatformDraft> {
     return this.http.post(`/drafts/${enc(id)}/submit`);
   }
-  approveDraft(id: string, comment?: string): Promise<PlatformDraft> {
-    return this.http.post(`/drafts/${enc(id)}/approve`, { comment });
+  /** Approves a draft; with version, only if it is still at that version (else 409). */
+  approveDraft(id: string, comment?: string, version?: number): Promise<PlatformDraft> {
+    return this.http.post(`/drafts/${enc(id)}/approve`, { comment, version });
   }
   rejectDraft(id: string, comment: string): Promise<PlatformDraft> {
     return this.http.post(`/drafts/${enc(id)}/reject`, { comment });
