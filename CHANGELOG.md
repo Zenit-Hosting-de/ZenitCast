@@ -68,6 +68,11 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   Secret that survives upgrades and uninstall, restricts the bundled services with NetworkPolicies, ships a
   `helm test` that checks `/readyz` and a `values.schema.json`; every pod meets the Pod Security Standard
   `restricted`.
+- `deploy/install.sh` (`make install`) installs or upgrades ZenitCast in one command: namespace with Pod Security
+  Standard `restricted`, chart with optional Ingress (`--domain`, TLS Secret or cert-manager), external database
+  (`--external-db`), then URL, setup key and backup command. The chart values were cut to what operators set
+  (chart 0.2: `ingress.host`, `ingress.tls.*`, `storageClass`, `timezone`, `metrics.podMonitor.*`); fixed security
+  settings moved into the templates. The chart README lists the changes for chart 0.1 values.
 
 ### Changed
 
