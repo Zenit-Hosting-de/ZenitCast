@@ -255,6 +255,40 @@ jobs:
         run: |
           ZENITCAST_ENCRYPTION_KEY=dummy docker compose -f deploy/compose/compose.json --profile deps config --quiet
 
+  helm:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      # helm and kubeconform are built from pinned module versions; the Go checksum
+      # database verifies the sources.
+      - name: Install helm and kubeconform
+        run: |
+          go_bin="$(mktemp -d)"
+          GOBIN="$go_bin" go install helm.sh/helm/v3/cmd/helm@v3.19.0
+          GOBIN="$go_bin" go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
+          echo "$go_bin" >> "$GITHUB_PATH"
+      - name: helm lint
+        run: |
+          helm lint --strict deploy/helm/zenitcast
+          helm lint --strict deploy/helm/zenitcast -f deploy/helm/zenitcast/ci/all-features-values.yaml
+      - name: helm template + kubeconform
+        run: |
+          out="$(mktemp -d)"
+          helm template zc deploy/helm/zenitcast > "$out/default.yaml"
+          helm template zc deploy/helm/zenitcast -f deploy/helm/zenitcast/ci/all-features-values.yaml > "$out/all.yaml"
+          kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            "$out/default.yaml" "$out/all.yaml"
+
   gitleaks:
     name: Secret scan
     runs-on: ubuntu-latest

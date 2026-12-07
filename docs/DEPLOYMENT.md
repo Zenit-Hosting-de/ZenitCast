@@ -160,6 +160,27 @@ CLI installers' download hosts.
 The app can be scaled (`kubectl -n zenitcast scale deploy/app --replicas=2`); the scheduler claims entries with
 conditional updates, so posts are not published twice. Do **not** scale the worker.
 
+## Helm
+
+The chart in [`deploy/helm/zenitcast`](../deploy/helm/zenitcast) renders the same objects as the manifests above
+(app and worker Deployments, Service, NetworkPolicies, worker PVC, ServiceAccount, optional Ingress and
+`PodMonitor`) into an existing namespace. PostgreSQL and Redis stay external.
+
+```sh
+kubectl create namespace zenitcast
+kubectl label namespace zenitcast pod-security.kubernetes.io/enforce=restricted
+# Create the Secret "zenitcast" as shown above (or set secrets.existingSecret / per-key secretName).
+helm upgrade --install zenitcast deploy/helm/zenitcast -n zenitcast \
+  --set publicUrl=https://cast.example.org --set trustedProxies=10.244.0.0/16 \
+  --set ingress.enabled=true --set ingress.className=nginx \
+  --set 'ingress.hosts[0].host=cast.example.org' --set 'ingress.hosts[0].paths[0].path=/'
+```
+
+The image tag defaults to the chart's `appVersion`. Secrets are referenced, not rendered, unless
+`secrets.create=true` (tests only). As in the manifests, the worker gets no database URL and no encryption key.
+All values are listed in the [chart README](../deploy/helm/zenitcast/README.md). CI runs `helm lint` and validates
+the rendered output with `kubeconform`.
+
 ## Installing and logging in the CLIs
 
 The image contains no LLM CLI. Install them in the UI under **LLM → Adapter** (admin only):
