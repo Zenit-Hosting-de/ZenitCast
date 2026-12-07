@@ -123,3 +123,25 @@ func TestListDraftsReadsIndexInOrder(t *testing.T) {
 		t.Fatalf("two statuses: %d drafts, want 2", len(got))
 	}
 }
+
+// The unfiltered LLM job list must stop at the limit instead of sorting
+// every job (400k jobs: 200 ms).
+func TestListLLMJobsReadsIndexInOrder(t *testing.T) {
+	t.Parallel()
+	s, tr := tracedStore(t)
+	c := ctx(t)
+	for i := 0; i < 3; i++ {
+		must(t, s.CreateLLMJob(c, &domain.LLMJob{Task: domain.TaskDrafts, Request: []byte(`{}`)}))
+	}
+	var got []domain.LLMJob
+	plan := planOf(t, s, tr, "FROM llm_job", func() (err error) {
+		got, err = s.ListLLMJobs(c, store.LLMJobFilter{Limit: 2})
+		return err
+	})
+	if len(got) != 2 {
+		t.Fatalf("%d jobs, want 2", len(got))
+	}
+	if !strings.Contains(plan, "using llm_job_created_idx on llm_job") || strings.Contains(plan, "Sort") {
+		t.Errorf("jobs not read in list order:\n%s", plan)
+	}
+}
