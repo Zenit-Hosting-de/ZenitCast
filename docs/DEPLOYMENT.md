@@ -39,9 +39,9 @@ secrets).
 | `ZENITCAST_LISTEN_ADDR` | all | no | `:8080` | HTTP listen address (the worker serves only health and metrics) |
 | `ZENITCAST_METRICS_ADDR` | all | no | | separate listen address for `/metrics`, e.g. `:9090`; when set, `/metrics` is no longer served on `ZENITCAST_LISTEN_ADDR` |
 | `ZENITCAST_TRUSTED_PROXIES` | app | no | | comma-separated IP addresses or CIDRs of reverse proxies, e.g. `10.0.0.0/8,fd00::/8`; their `X-Forwarded-For` header determines the client IP (login rate limits, audit log, request log). Empty: no proxy is trusted |
-| `ZENITCAST_DATA_DIR` | worker | no | `/data` | volume for `tools/` (installed CLIs), `cli-home/` (login data) and `presets/` (extra presets) |
+| `ZENITCAST_DATA_DIR` | worker, app | no | `/data` | volume for `tools/` (installed CLIs), `cli-home/` (login data) and `presets/` (extra presets); the app only reads `presets/` |
 | `ZENITCAST_GITHUB_TOKEN` | app | no | | GitHub token for the changelog source (GitHub releases API); raises the rate limit, read-only access is enough |
-| `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | worker | no | `false` | allow CLI commands that are not defined by a preset |
+| `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | app, worker | no | `false` | allow CLI commands that are not defined by a preset; set it to the same value on app and worker (the app validates adapter configurations with it) |
 | `ZENITCAST_LOG_LEVEL` | all | no | `info` | `info` or `debug` |
 | `ZENITCAST_LOG_FORMAT` | all | no | `json` | `json` or `text` |
 
@@ -218,8 +218,10 @@ docker compose -f compose.json exec worker claude            # Compose
 kubectl exec -it -n zenitcast deploy/worker -- claude         # Kubernetes
 ```
 
-Additional presets can be dropped as JSON files into `/data/presets/`. Commands outside presets are rejected unless
-`ZENITCAST_ALLOW_CUSTOM_COMMANDS=true` is set on the worker, which allows anyone with admin access to the UI to run
+Additional presets can be dropped as JSON files into `/data/presets/`. With separate app and worker containers the app
+validates adapter configurations against its own `ZENITCAST_DATA_DIR/presets/`, so an extra preset must be present
+there as well (e.g. a ConfigMap or volume mounted at `/data/presets` in both). Commands outside presets are rejected
+unless `ZENITCAST_ALLOW_CUSTOM_COMMANDS=true` is set on app and worker, which allows anyone with admin access to the UI to run
 arbitrary commands in the worker. Without it, adapters also cannot use `extraArgs`, override `invoke.args` or
 `invoke.modelArg`, or add environment variables the preset does not define (values of defined ones, such as a pinned
 version, may be changed).

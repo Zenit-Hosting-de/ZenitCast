@@ -136,6 +136,10 @@
                 "value": ""
               },
               {
+                "name": "ZENITCAST_ALLOW_CUSTOM_COMMANDS",
+                "value": "false"
+              },
+              {
                 "name": "ZENITCAST_LOG_LEVEL",
                 "value": "info"
               },

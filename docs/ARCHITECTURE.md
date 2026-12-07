@@ -144,7 +144,7 @@ die den Wert aus einer Datei liest (Docker-/Kubernetes-Secrets).
 | `ZENITCAST_TRUSTED_PROXIES` | app | nein (leer) | kommagetrennte IPs/CIDRs von Reverse-Proxys, deren `X-Forwarded-For` für die Client-IP (Rate-Limits, Audit, Logs) gilt; leer = keinem Proxy vertrauen |
 | `ZENITCAST_DATA_DIR` | worker | nein (`/data`) | Volume für `tools/` (installierte CLIs) und `cli-home/` (Login-Daten) |
 | `ZENITCAST_GITHUB_TOKEN` | app | nein | GitHub-Token für die Changelog-Quelle (GitHub-Releases-API, höheres Rate-Limit); nur Lesezugriff nötig |
-| `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | worker | nein (`false`) | eigene CLI-Befehle außerhalb der Presets erlauben (siehe 5.5) |
+| `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | app, worker | nein (`false`) | eigene CLI-Befehle außerhalb der Presets erlauben (siehe 5.5) |
 | `ZENITCAST_LOG_LEVEL`, `ZENITCAST_LOG_FORMAT` | alle | nein | `info`/`debug`, `json`/`text` |
 
 ### 4.2 Fachliche Konfiguration (UI + DB)

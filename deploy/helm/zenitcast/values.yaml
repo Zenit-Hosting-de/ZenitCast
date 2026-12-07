@@ -151,7 +151,7 @@ app:
   extraEnv: []
 
 worker:
-  # -- Allow custom CLI commands (ZENITCAST_ALLOW_CUSTOM_COMMANDS). The worker always runs with 1 replica.
+  # -- Allow custom CLI commands (ZENITCAST_ALLOW_CUSTOM_COMMANDS, set on app and worker). The worker always runs with 1 replica.
   allowCustomCommands: false
   # -- Worker resources.
   resources:

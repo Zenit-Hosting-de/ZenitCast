@@ -103,7 +103,7 @@ every option in use (dummy values; CI renders and validates it).
 | `app.tolerations` | `[]` | Per-component tolerations (overrides tolerations). |
 | `app.affinity` | `{}` | Per-component affinity (overrides affinity). |
 | `app.extraEnv` | `[]` | Extra environment variables (list of EnvVar). |
-| `worker.allowCustomCommands` | `false` | Allow custom CLI commands (ZENITCAST_ALLOW_CUSTOM_COMMANDS). The worker always runs with 1 replica. |
+| `worker.allowCustomCommands` | `false` | Allow custom CLI commands (ZENITCAST_ALLOW_CUSTOM_COMMANDS, set on app and worker). The worker always runs with 1 replica. |
 | `worker.resources` | `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"memory":"2Gi"}}` | Worker resources. |
 | `worker.tmpSizeLimit` | `"1Gi"` | Size limit of the /tmp emptyDir. |
 | `worker.terminationGracePeriodSeconds` | `60` | Termination grace period. |
