@@ -1,0 +1,132 @@
+name: Image
+
+# Builds and publishes a container image for every commit on main and on the
+# working branches (claude/**) once CI has passed for that commit. Release
+# images (vX.Y.Z, latest) come only from release.yml.
+#
+# Tags:
+#   main          -> edge, sha-<short>
+#   other branch  -> <branch with / replaced by ->, sha-<short>
+#
+# workflow_run always runs this file from the default branch, with write
+# permissions; it is therefore limited to pushes and pull requests from this
+# repository (never forks) and to the allowed branches.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main, "claude/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.event.workflow_run.head_branch || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/zenitcast
+
+jobs:
+  image:
+    name: Build and publish image
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       contains(fromJSON('["push","pull_request","workflow_dispatch"]'), github.event.workflow_run.event))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write   # cosign keyless signing via GitHub OIDC
+    steps:
+      - name: Commit and tags
+        id: ref
+        env:
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          DISPATCH_SHA: ${{ github.sha }}
+          DISPATCH_BRANCH: ${{ github.ref_name }}
+        run: |
+          sha="${RUN_SHA:-$DISPATCH_SHA}"
+          branch="${RUN_BRANCH:-$DISPATCH_BRANCH}"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::unexpected commit '${sha}'"
+            exit 1
+          fi
+          if [ "$branch" = main ]; then
+            moving=edge
+          else
+            # Docker tags: [A-Za-z0-9_.-], at most 128 characters.
+            moving="$(printf '%s' "$branch" | tr '/' '-' | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-120)"
+          fi
+          {
+            echo "sha=${sha}"
+            echo "short=${sha:0:7}"
+            echo "moving=${moving}"
+            echo "image=${IMAGE,,}"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.ref.outputs.sha }}
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          # Push by digest only; tags are added after signing, so no unsigned
+          # image is ever tagged.
+          outputs: type=image,name=${{ steps.ref.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.title=ZenitCast
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ steps.ref.outputs.moving }}-${{ steps.ref.outputs.short }}
+            org.opencontainers.image.revision=${{ steps.ref.outputs.sha }}
+          build-args: |
+            VERSION=${{ steps.ref.outputs.moving }}-${{ steps.ref.outputs.short }}
+            COMMIT=${{ steps.ref.outputs.sha }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign and verify (keyless)
+        env:
+          IMAGE_NAME: ${{ steps.ref.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
+          cosign verify "${IMAGE_NAME}@${DIGEST}" \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+      - name: Tag
+        env:
+          IMAGE_NAME: ${{ steps.ref.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          MOVING: ${{ steps.ref.outputs.moving }}
+          SHORT: ${{ steps.ref.outputs.short }}
+        run: |
+          docker buildx imagetools create \
+            -t "${IMAGE_NAME}:${MOVING}" \
+            -t "${IMAGE_NAME}:sha-${SHORT}" \
+            "${IMAGE_NAME}@${DIGEST}"
+          {
+            echo "### Image"
+            echo
+            echo "\`${IMAGE_NAME}:${MOVING}\`, \`${IMAGE_NAME}:sha-${SHORT}\`"
+            echo
+            echo "Digest: \`${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
