@@ -420,7 +420,7 @@ To go back, stop app and worker, restore the dump taken before the update into a
 (new drafts, publications, audit entries) is lost, so roll back only if the new version cannot be fixed forward;
 posts published in the meantime stay on the platforms. Keep the encryption key unchanged across the rollback.
 
-## Bewusst offen / braucht Repo-Einstellungen
+## Left open on purpose: repository settings and platform approvals
 
 These points cannot be settled in code. They need a setting in the GitHub repository or an approval by a platform,
 and are left open on purpose:

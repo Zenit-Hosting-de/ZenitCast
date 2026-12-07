@@ -125,11 +125,12 @@ a detail on `accessKey`, so the key never goes to another server unnoticed. The 
 | PATCH | `/api/schedule/{id}` | R | `{"plannedAt"}` |
 | DELETE | `/api/schedule/{id}` | R | cancel |
 | POST | `/api/schedule/{id}/retry` | R | retry a FAILED entry |
-
-Transient publish errors put the entry back to PLANNED at the later of the retry backoff and the retry time the platform reported (Retry-After or rate-limit reset), up to the configured number of attempts; then it is FAILED.
 | GET/POST | `/api/slots` | any / A | `TimeSlot[]` / create |
 | PATCH/DELETE | `/api/slots/{id}` | A | |
 | GET | `/api/slots/next?platform&accountId` | any | `{"plannedAt"}` |
+
+Transient publish errors put the entry back to PLANNED at the later of the retry backoff and the retry time the
+platform reported (Retry-After or rate-limit reset), up to the configured number of attempts; then it is FAILED.
 
 ## Accounts, campaigns, metrics
 
@@ -138,14 +139,15 @@ Transient publish errors put the entry back to PLANNED at the later of the retry
 | GET | `/api/platforms?accountId` | any | `[{"id","displayName","capabilities": {...}, "auth": "webhook"|"oauth"|"app-password"}]`; with `accountId` the entry of that account's platform carries the account-specific capabilities (e.g. Mastodon instance `maxLength`/`linkLength`); unknown account → 422 |
 | GET | `/api/accounts` | any | `PlatformAccount[]` (never credentials) |
 | POST | `/api/accounts` | A | webhook platforms: `{"platform","displayName","settings","credentials": {"webhookUrl"}}`; app-password platforms (Bluesky): see below. → 201 `PlatformAccount` |
+| GET/PUT | `/api/platforms/{platform}/oauth-client` | A | OAuth app of a platform: `{"clientId","configured": bool,"redirectUri"}` (never the secret); PUT `{"clientId","clientSecret"?}` (absent `clientSecret` keeps the stored one) → same shape; 404 for platforms not connected via OAuth |
 | POST | `/api/accounts/oauth/{platform}/start` | A | `{"displayName","settings": {"instanceUrl"}}` → `{"authorizeUrl"}` |
 | GET | `/api/oauth/{platform}/callback` | public (state-checked) | redirect to `/accounts` |
 | DELETE | `/api/accounts/{id}` | A | 409 `account_scheduled` while drafts of the account are `SCHEDULED`/`PUBLISHING`; 409 `conflict` if publications reference it. `APPROVED` and `FAILED` drafts of the account lose their approval and go back to `IN_REVIEW` without account |
 | POST | `/api/accounts/{id}/test` | A | `{"ok": bool, "message"}` |
 | GET/POST | `/api/campaigns` | any / E | |
 | PATCH/DELETE | `/api/campaigns/{id}` | E | |
-| GET | `/api/campaigns/{id}/report` | any | `?limit=` (Standard 50, max. 200), `?offset=`. `{"campaign", "byPlatform": [{"platform","posts","likes","shares","comments","impressions","clicks","impressionMetrics"}], "posts": [...], "totalPosts", "offset", "limit"}`; `byPlatform` summiert alle Posts, `posts` ist eine Seite (neueste zuerst). `impressionMetrics` nennt die Art der Impressionen (Meta: `views`/`impressions`), zwei Einträge = gemischte Summe. PATCH antwortet 409 `slug_in_use`, wenn ein neuer Slug gesetzt wird, obwohl Entwürfe der Kampagne schon Links mit dem alten haben. |
-| GET | `/api/dashboard` | any | `{"pendingReview": n, "scheduledNext": [...], "failed": n, "adapters": [...], "recentPublications": [...]}` |
+| GET | `/api/campaigns/{id}/report` | any | `?limit=` (default 50, max 200), `?offset=`. `{"campaign", "byPlatform": [{"platform","posts","likes","shares","comments","impressions","clicks","impressionMetrics"}], "posts": [...], "totalPosts", "offset", "limit"}`; `byPlatform` sums all posts of the campaign, `posts` is one page (newest first). `impressionMetrics` names the kind of impression numbers summed (Meta: `views`/`impressions`); two entries mean a mixed sum. `PATCH /api/campaigns/{id}` answers 409 `slug_in_use` when it sets a new slug while drafts of the campaign already carry links with the old one |
+| GET | `/api/dashboard` | any | `{"pendingReview": n, "scheduled": n, "scheduledNext": [...], "failed": n, "adapters": [...], "recentPublications": [...], "newIdeas": n, "failedEntries": n, "publishedLastWeek": n, "runningJobs": n, "failedJobs": n, "workerAlive": bool}` |
 
 ### App-password accounts (Bluesky)
 

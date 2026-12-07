@@ -135,8 +135,8 @@ Schlüsselbund des Betriebssystems (unter Linux über D-Bus und einen laufenden 
 Verzeichnis enthält dann keine Anmeldedaten. Für Headless-Betrieb nennt die Doku als Alternativen einen Gemini-API-Key
 (Anbieter in `~/.gemini/antigravity-cli/settings.json` eintragen) oder Application Default Credentials mit
 `AGY_ADC_AUTH=true`. Eine hochgeladene `settings.json` übernimmt ZenitCast nur, wenn
-`ZENITCAST_ALLOW_CUSTOM_COMMANDS` gesetzt ist, weil diese Datei Befehle starten kann. Nicht geprüft sind außerdem: der genaue Login-Ablauf im Container (Code einfügen oder Weiterleitung
-auf `localhost`), die Ausgabe von `agy -p` bei Limit- und Login-Fehlern und ob `agy -p` ohne echtes Terminal überhaupt
+`ZENITCAST_ALLOW_CUSTOM_COMMANDS` gesetzt ist, weil diese Datei Befehle starten kann. Nicht geprüft sind außerdem: der
+genaue Login-Ablauf im Container (Code einfügen oder Weiterleitung auf `localhost`), die Ausgabe von `agy -p` bei Limit- und Login-Fehlern und ob `agy -p` ohne echtes Terminal überhaupt
 etwas ausgibt. Das Preset ruft `agy -p <Prompt>` mit Textausgabe auf und erkennt Limits und Login-Fehler über allgemeine
 Muster, die du im Adapter anpassen kannst.
 
@@ -337,6 +337,7 @@ keinen aktiven Zeitslot hat, und zwar in der Zeitzone der Konfiguration. Admins 
 Unter **Termine** siehst du alle geplanten Veröffentlichungen. Du kannst sie verschieben oder streichen. Die Liste zeigt
 höchstens 1000 Termine (die frühesten im Zeitraum). Gibt es mehr, steht darüber der Hinweis „Nicht alle Termine
 angezeigt“. Wähle dann einen kürzeren Zeitraum oder eine Plattform.
+
 **Planung aufheben** im Review-Editor eines eingeplanten Entwurfs setzt ihn auf `DRAFT` zurück und streicht alle
 offenen Termine.
 
@@ -374,8 +375,9 @@ Für OAuth-Plattformen gilt:
 
 **Konto trennen:** Solange für ein Konto Posts geplant sind oder gerade veröffentlicht werden, lässt es sich nicht
 trennen. Geplante Posts gehen nie still über ein anderes Konto derselben Plattform raus. Nimm sie zuerst unter
-**Termine** aus der Planung, dann trenne das Konto. Ein Konto, über das schon veröffentlicht wurde, bleibt wegen der
-Veröffentlichungshistorie bestehen.
+**Termine** aus der Planung, dann trenne das Konto. Freigegebene und fehlgeschlagene Entwürfe des Kontos verlieren beim
+Trennen ihre Freigabe und gehen ohne Konto zurück in die Prüfung. Ein Konto, über das schon veröffentlicht wurde, bleibt
+wegen der Veröffentlichungshistorie bestehen.
 
 ### Stand der Plattformen
 
@@ -578,5 +580,5 @@ doch angekommen, entsteht beim erneuten Versuch ein Duplikat. Prüf die Seite, b
 ### Weitere Hilfe
 
 Logs der App und des Workers (`docker compose -f compose.json logs app worker`) und das Audit-Log (Admin) helfen bei der
-Ursachensuche. Fehler im Projekt meldest du auf GitHub; Sicherheitslücken bitte vertraulich, siehe
+Ursachensuche. Fehler im Projekt meldest du auf GitHub; Sicherheitslücken meldest du vertraulich, siehe
 [SECURITY.md](../SECURITY.md).

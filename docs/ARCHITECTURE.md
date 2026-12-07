@@ -100,7 +100,7 @@ ZenitCast/
 │   ├── pipeline/               Ideen, Entwürfe, UTM-Builder
 │   ├── review/                 Statusmaschine, Audit
 │   ├── schedule/               Zeitslots, Wiederholungen, Scheduler
-│   ├── publish/                Connector-Interface + discord/, mastodon/ (später meta/, linkedin/, x/, reddit/, bluesky/)
+│   ├── publish/                Connector-Interface + discord/, mastodon/, meta/, linkedin/, x/, reddit/, bluesky/
 │   ├── analytics/              Metrik-Sammler, AnalyticsProvider
 │   ├── store/                  sqlc-Code, Queries, migrations/ (SQL)
 │   └── web/                    REST, WebSocket, OpenAPI, eingebettetes Frontend
@@ -416,7 +416,7 @@ Danach prüft eine Health-Probe sofort, ob der Adapter einsatzbereit ist.
 
 ```go
 type SourcePlugin interface {
-    Type() string // "rss", "manual", später "changelog", "status", "offers"
+    Type() string // "rss", "manual", "changelog", "status", "offers", "context"
     ConfigSchema() *jsonschema.Schema
     Fetch(ctx context.Context, cfg json.RawMessage, cursor Cursor) ([]ItemDraft, Cursor, error) // nur Neues
 }
@@ -791,7 +791,7 @@ Compose oder eigener Namespace · Ersteinrichtung per Setup-Key.
 | F4 | Go oder C#? | **Go**: ein statisches Binary, kleines Image, sehr gute Steuerung von Unterprozessen. C# (ASP.NET Core) wäre ebenso möglich, ergibt aber ein größeres Image und mehr Laufzeit. |
 | F3 | Welches Analytics-System nutzt ihr, und hat es eine API? | Anbindung als Plugin in Phase 2. |
 | F5 | Sollen Posts im MVP Bilder enthalten können? Für Instagram später nötig. | MVP: Text + Link; Medien in Phase 2. |
-| F6 | Formate der weiteren Quellen (Changelog, Statusseite, Spiele/Angebote)? | Nach dem MVP klären. |
+| F6 | Formate der weiteren Quellen (Changelog, Statusseite, Spiele/Angebote)? | Umgesetzt als `changelog`, `status` und `offers` (siehe 7). |
 | F7 | Hast du für `agy` die offizielle Installationsmethode, den Login-Ablauf (Code einfügen oder Browser-Weiterleitung auf localhost?) und eine Beispielausgabe von `agy -p` (Klartext, Events, Limit-/Auth-Fehler)? | Bis dahin ein Preset mit konfigurierbaren Mustern und der Import der Anmeldedaten als Fallback. |
 | F9 | Mehrere Konten pro Plattform? | Ja, das Datenmodell kann es bereits. |
 | F10 | Standard `Europe/Berlin` / Deutsch? | Ja, in der UI änderbar. |
