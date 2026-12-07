@@ -1,0 +1,16 @@
+{
+  "name": "",
+  "description": "",
+  "language": "de",
+  "tone": "freundlich, klar und hilfsbereit",
+  "address": "du",
+  "guidelines": [
+    "Schreibe konkret und ehrlich, ohne Übertreibungen.",
+    "Ein Beitrag hat genau eine Kernaussage."
+  ],
+  "forbiddenPhrases": [],
+  "defaultHashtags": [],
+  "products": [],
+  "ctas": [],
+  "examples": []
+}

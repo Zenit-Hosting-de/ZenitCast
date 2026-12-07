@@ -1,0 +1,125 @@
+package settings
+
+import (
+	"strings"
+	"time"
+)
+
+// Platforms is the "platforms" configuration document: per-platform rules
+// for generation and default time slots.
+type Platforms struct {
+	Platforms map[string]PlatformRules `json:"platforms"`
+}
+
+// PlatformRules are the rules of one platform.
+type PlatformRules struct {
+	Enabled bool `json:"enabled"`
+	// MaxLength in characters (0 = connector default).
+	MaxLength int    `json:"maxLength,omitempty"`
+	Tone      string `json:"tone,omitempty"`
+	// Hashtags: Max = 0 and/or Position "none" means no hashtags.
+	Hashtags     HashtagRules  `json:"hashtags"`
+	IncludeLink  bool          `json:"includeLink"`
+	Notes        string        `json:"notes,omitempty"`
+	DefaultSlots []DefaultSlot `json:"defaultSlots,omitempty"`
+}
+
+// Hashtag positions.
+const (
+	HashtagsEnd    = "end"
+	HashtagsInline = "inline"
+	HashtagsNone   = "none"
+)
+
+// HashtagRules limit the hashtags of a platform.
+type HashtagRules struct {
+	Max      int    `json:"max"`
+	Position string `json:"position,omitempty"`
+}
+
+// Allowed reports whether hashtags may be used at all.
+func (h HashtagRules) Allowed() bool { return h.Max > 0 && h.Position != HashtagsNone }
+
+// DefaultSlot is a suggested weekly time slot.
+type DefaultSlot struct {
+	Weekday time.Weekday `json:"weekday"` // 0 = Sunday
+	Time    string       `json:"time"`    // "18:30"
+}
+
+// Rules returns the rules of a platform.
+func (p Platforms) Rules(platform string) (PlatformRules, bool) {
+	r, ok := p.Platforms[platform]
+	return r, ok
+}
+
+// Enabled returns the ids of all enabled platforms (unsorted).
+func (p Platforms) Enabled() []string {
+	out := []string{}
+	for id, r := range p.Platforms {
+		if r.Enabled {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// Prompts is the "prompts" configuration document. Templates override the
+// shipped prompt templates per task (domain.Task*); a missing task means
+// the shipped template is used.
+type Prompts struct {
+	Templates map[string]string `json:"templates"`
+}
+
+// Template returns the override for a task, if any (blank templates do not
+// count).
+func (p Prompts) Template(task string) (string, bool) {
+	t, ok := p.Templates[task]
+	if !ok || strings.TrimSpace(t) == "" {
+		return "", false
+	}
+	return t, true
+}
+
+// General is the "general" configuration document.
+type General struct {
+	Timezone            string `json:"timezone"`
+	Language            string `json:"language"`
+	LLMLogRetentionDays int    `json:"llmLogRetentionDays"`
+}
+
+// Defaults applied by the typed accessor when a field is missing.
+const (
+	DefaultTimezone         = "Europe/Berlin"
+	DefaultLanguage         = "de"
+	DefaultLLMRetentionDays = 90
+)
+
+func (g *General) applyDefaults() {
+	if g.Timezone == "" {
+		g.Timezone = DefaultTimezone
+	}
+	if g.Language == "" {
+		g.Language = DefaultLanguage
+	}
+	if g.LLMLogRetentionDays <= 0 {
+		g.LLMLogRetentionDays = DefaultLLMRetentionDays
+	}
+}
+
+// Location returns the configured time zone (UTC if it cannot be loaded).
+func (g General) Location() *time.Location {
+	loc, err := time.LoadLocation(g.Timezone)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// LLMLogRetention returns the retention period of LLM call logs.
+func (g General) LLMLogRetention() time.Duration {
+	days := g.LLMLogRetentionDays
+	if days <= 0 {
+		days = DefaultLLMRetentionDays
+	}
+	return time.Duration(days) * 24 * time.Hour
+}

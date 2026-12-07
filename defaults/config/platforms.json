@@ -1,0 +1,67 @@
+{
+  "platforms": {
+    "discord": {
+      "enabled": true,
+      "maxLength": 2000,
+      "tone": "community-nah und direkt",
+      "hashtags": { "max": 0, "position": "none" },
+      "includeLink": true,
+      "notes": "Markdown ist erlaubt. Kein @everyone.",
+      "defaultSlots": [{ "weekday": 2, "time": "18:00" }, { "weekday": 4, "time": "18:00" }]
+    },
+    "mastodon": {
+      "enabled": true,
+      "maxLength": 500,
+      "tone": "sachlich und freundlich",
+      "hashtags": { "max": 3, "position": "end" },
+      "includeLink": true,
+      "notes": "Links zählen als 23 Zeichen. Hashtags in CamelCase für Screenreader.",
+      "defaultSlots": [{ "weekday": 1, "time": "10:00" }, { "weekday": 3, "time": "10:00" }]
+    },
+    "bluesky": {
+      "enabled": false,
+      "maxLength": 300,
+      "tone": "locker",
+      "hashtags": { "max": 2, "position": "end" },
+      "includeLink": true,
+      "notes": "",
+      "defaultSlots": []
+    },
+    "linkedin": {
+      "enabled": false,
+      "maxLength": 3000,
+      "tone": "professionell",
+      "hashtags": { "max": 5, "position": "end" },
+      "includeLink": true,
+      "notes": "",
+      "defaultSlots": []
+    },
+    "x": {
+      "enabled": false,
+      "maxLength": 280,
+      "tone": "knapp",
+      "hashtags": { "max": 2, "position": "inline" },
+      "includeLink": true,
+      "notes": "",
+      "defaultSlots": []
+    },
+    "meta": {
+      "enabled": false,
+      "maxLength": 2200,
+      "tone": "locker und bildhaft",
+      "hashtags": { "max": 10, "position": "end" },
+      "includeLink": false,
+      "notes": "",
+      "defaultSlots": []
+    },
+    "reddit": {
+      "enabled": false,
+      "maxLength": 10000,
+      "tone": "sachlich, ohne Werbesprache",
+      "hashtags": { "max": 0, "position": "none" },
+      "includeLink": true,
+      "notes": "",
+      "defaultSlots": []
+    }
+  }
+}
