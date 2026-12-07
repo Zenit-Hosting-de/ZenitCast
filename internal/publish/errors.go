@@ -45,6 +45,7 @@ type Error struct {
 	Code       string
 	Status     int           // HTTP status, 0 if none
 	RetryAfter time.Duration // suggested wait before retrying, 0 if unknown
+	RetryAt    time.Time     // RetryAfter as an absolute time, zero if unknown
 	Message    string
 	Err        error // underlying cause, already redacted
 }
@@ -99,6 +100,22 @@ func RetryAfter(err error) (time.Duration, bool) {
 		return pe.RetryAfter, true
 	}
 	return 0, false
+}
+
+// RetryAt returns the earliest time the platform allows a retry, if known.
+// Errors that only carry RetryAfter are resolved against now.
+func RetryAt(err error, now time.Time) (time.Time, bool) {
+	var pe *Error
+	if !errors.As(err, &pe) {
+		return time.Time{}, false
+	}
+	if !pe.RetryAt.IsZero() {
+		return pe.RetryAt, true
+	}
+	if pe.RetryAfter > 0 {
+		return now.Add(pe.RetryAfter), true
+	}
+	return time.Time{}, false
 }
 
 // ErrorCode returns the Code of a connector error, or "" for other errors.

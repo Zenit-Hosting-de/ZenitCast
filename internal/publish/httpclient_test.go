@@ -3,8 +3,10 @@ package publish
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,10 +70,86 @@ func TestDoClassification(t *testing.T) {
 			if d, _ := RetryAfter(err); d != tt.retry {
 				t.Fatalf("retry after = %v, want %v", d, tt.retry)
 			}
+			if at, ok := RetryAt(err, time.Time{}); tt.retry > 0 && (!ok || !at.Equal(now.Add(tt.retry))) {
+				t.Fatalf("retry at = %v %v, want %v", at, ok, now.Add(tt.retry))
+			} else if tt.retry == 0 && ok {
+				t.Fatalf("retry at = %v, want none", at)
+			}
 			if strings.Contains(err.Error(), "supersecrettoken") {
 				t.Fatalf("token leaked: %v", err)
 			}
 		})
+	}
+}
+
+func TestDoRateLimitHeaders(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	h := NewHTTP(HTTPOptions{Now: func() time.Time { return now }})
+	epoch := func(d time.Duration) string { return strconv.FormatInt(now.Add(d).Unix(), 10) }
+
+	tests := []struct {
+		name   string
+		status int
+		header map[string]string
+		retry  time.Duration
+	}{
+		{"retry-after seconds", 429, map[string]string{"Retry-After": "120"}, 2 * time.Minute},
+		{"retry-after date", 429, map[string]string{"Retry-After": now.Add(10 * time.Minute).Format(http.TimeFormat)}, 10 * time.Minute},
+		{"retry-after date in past", 429, map[string]string{"Retry-After": now.Add(-time.Minute).Format(http.TimeFormat)}, 0},
+		{"retry-after wins", 429, map[string]string{"Retry-After": "5", "X-RateLimit-Reset": epoch(time.Hour)}, 5 * time.Second},
+		{"ratelimit-reset delta", 429, map[string]string{"RateLimit-Reset": "42"}, 42 * time.Second},
+		{"ratelimit-reset epoch", 429, map[string]string{"RateLimit-Reset": epoch(3 * time.Minute)}, 3 * time.Minute},
+		{"ratelimit structured reset", 429, map[string]string{"RateLimit": "limit=100, remaining=0, reset=17"}, 17 * time.Second},
+		{"ratelimit structured t", 429, map[string]string{"RateLimit": `"default";r=0;t=25`}, 25 * time.Second},
+		{"x-ratelimit-reset epoch", 429, map[string]string{"X-RateLimit-Reset": epoch(4 * time.Minute)}, 4 * time.Minute},
+		{"x-ratelimit-reset epoch ms", 429, map[string]string{"X-RateLimit-Reset": strconv.FormatInt(now.Add(90*time.Second).UnixMilli(), 10)}, 90 * time.Second},
+		{"x-ratelimit-reset fractional epoch", 429, map[string]string{"X-RateLimit-Reset": strconv.FormatInt(now.Unix()+2, 10) + ".5"}, 2500 * time.Millisecond},
+		{"x-ratelimit-reset delta", 429, map[string]string{"X-RateLimit-Reset": "60"}, time.Minute},
+		{"x-ratelimit-reset iso", 429, map[string]string{"X-RateLimit-Reset": now.Add(2 * time.Minute).Format(time.RFC3339Nano)}, 2 * time.Minute},
+		{"x-ratelimit-reset past epoch", 429, map[string]string{"X-RateLimit-Reset": epoch(-time.Minute)}, 0},
+		{"x x-rate-limit-reset", 429, map[string]string{"x-rate-limit-reset": epoch(15 * time.Minute)}, 15 * time.Minute},
+		{"503 ratelimit-reset", 503, map[string]string{"RateLimit-Reset": "9"}, 9 * time.Second},
+		{"capped", 429, map[string]string{"X-RateLimit-Reset": epoch(30 * 24 * time.Hour)}, maxRetryWait},
+		{"garbage", 429, map[string]string{"Retry-After": "soon", "RateLimit-Reset": "-3", "X-Rate-Limit-Reset": "NaN"}, 0},
+		{"500 ignores headers", 500, map[string]string{"Retry-After": "9"}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := doStatus(t, h, func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range tt.header {
+					w.Header()[k] = []string{v} // keep the exact header spelling
+				}
+				w.WriteHeader(tt.status)
+			})
+			e := asError(t, err)
+			if !IsTransient(err) {
+				t.Fatalf("want transient, got %v", e)
+			}
+			if e.RetryAfter != tt.retry {
+				t.Fatalf("retry after = %v, want %v", e.RetryAfter, tt.retry)
+			}
+			at, ok := RetryAt(err, now.Add(time.Hour))
+			if tt.retry == 0 {
+				if ok || !e.RetryAt.IsZero() {
+					t.Fatalf("retry at = %v, want none", at)
+				}
+				return
+			}
+			if !ok || !at.Equal(now.Add(tt.retry)) {
+				t.Fatalf("retry at = %v, want %v", at, now.Add(tt.retry))
+			}
+		})
+	}
+}
+
+func TestRetryAtFallsBackToRetryAfter(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	err := fmt.Errorf("wrapped: %w", &Error{Kind: KindTransient, RetryAfter: time.Minute})
+	if at, ok := RetryAt(err, now); !ok || !at.Equal(now.Add(time.Minute)) {
+		t.Fatalf("got %v %v", at, ok)
+	}
+	if _, ok := RetryAt(errors.New("plain"), now); ok {
+		t.Fatal("plain error has no retry time")
 	}
 }
 

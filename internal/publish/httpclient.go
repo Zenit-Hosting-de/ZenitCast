@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -97,8 +98,8 @@ type Response struct {
 // Do sends req and returns the response for 2xx statuses. When out is
 // non-nil the body is JSON-decoded into it. Every other outcome is an *Error:
 //   - network failures, timeouts, 408, 425, 429 and 5xx are transient; 429 and
-//     503 carry RetryAfter from Retry-After, X-RateLimit-Reset(-After) or a
-//     JSON "retry_after" field;
+//     503 carry RetryAfter and RetryAt from Retry-After, the rate-limit reset
+//     headers of the platforms (see retryAfter) or a JSON "retry_after" field;
 //   - 401/403 → CodeAuth, 404/410 → CodeNotFound, other 4xx → CodeRejected,
 //     all permanent;
 //   - a 2xx body that cannot be decoded → CodeInvalidResponse, permanent
@@ -183,44 +184,123 @@ func (h *HTTP) statusError(host string, status int, hdr http.Header, body []byte
 		e.Kind, e.Code = KindPermanent, CodeRejected
 		e.Message = fmt.Sprintf("%s: Anfrage abgelehnt (HTTP %d)", host, status)
 	}
+	if e.RetryAfter > 0 {
+		e.RetryAt = h.now().Add(e.RetryAfter)
+	}
 	if detail != "" {
 		e.Message += ": " + detail
 	}
 	return e
 }
 
-// retryAfter evaluates, in order: Retry-After (seconds or HTTP date),
-// X-RateLimit-Reset-After (seconds, Discord), X-RateLimit-Reset (ISO 8601 as
-// Mastodon sends it, or Unix seconds) and a JSON body field "retry_after"
-// (seconds, Discord).
+// maxRetryWait bounds every wait derived from response headers or bodies so
+// a bogus value (a reset far in the future, a misread timestamp) cannot park
+// a publication for months.
+const maxRetryWait = 7 * 24 * time.Hour
+
+// epochThreshold separates Unix timestamps from deltas in reset headers:
+// values above it (2001-09-09) are absolute times, smaller ones are seconds
+// from now.
+const epochThreshold = 1e9
+
+// retryAfter evaluates, in order:
+//   - Retry-After: seconds or HTTP date (RFC 9110);
+//   - X-RateLimit-Reset-After: seconds (Discord);
+//   - RateLimit-Reset: seconds (IETF draft) or Unix seconds;
+//   - RateLimit: the structured IETF field ("limit=100, remaining=0, t=30" or
+//     "reset=30");
+//   - X-RateLimit-Reset: ISO 8601 (Mastodon), Unix seconds or seconds;
+//   - X-Rate-Limit-Reset: Unix seconds (X), or seconds;
+//   - a JSON body field "retry_after" in seconds (Discord).
+//
+// Numeric reset values above epochThreshold are Unix timestamps (or Unix
+// milliseconds above 1e12), smaller ones are deltas in seconds.
 func (h *HTTP) retryAfter(hdr http.Header, body []byte) time.Duration {
 	now := h.now()
-	if v := strings.TrimSpace(hdr.Get("Retry-After")); v != "" {
-		if d, ok := parseSeconds(v); ok {
+	d := func() time.Duration {
+		if v := strings.TrimSpace(hdr.Get("Retry-After")); v != "" {
+			if d, ok := parseSeconds(v); ok {
+				return d
+			}
+			if t, err := http.ParseTime(v); err == nil {
+				return clampPositive(t.Sub(now))
+			}
+		}
+		if d, ok := parseSeconds(hdr.Get("X-RateLimit-Reset-After")); ok {
 			return d
 		}
-		if t, err := http.ParseTime(v); err == nil {
-			return clampPositive(t.Sub(now))
+		if d, ok := parseReset(hdr.Get("RateLimit-Reset"), now); ok {
+			return d
+		}
+		if d, ok := parseRateLimitField(hdr.Get("RateLimit")); ok {
+			return d
+		}
+		if v := strings.TrimSpace(hdr.Get("X-RateLimit-Reset")); v != "" {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+				return clampPositive(t.Sub(now))
+			}
+			if d, ok := parseReset(v, now); ok {
+				return d
+			}
+		}
+		if d, ok := parseReset(hdr.Get("X-Rate-Limit-Reset"), now); ok {
+			return d
+		}
+		var b struct {
+			RetryAfter *float64 `json:"retry_after"`
+		}
+		if json.Unmarshal(body, &b) == nil && b.RetryAfter != nil && *b.RetryAfter > 0 && *b.RetryAfter < 1e7 {
+			return time.Duration(*b.RetryAfter * float64(time.Second))
+		}
+		return 0
+	}()
+	return min(d, maxRetryWait)
+}
+
+// parseReset reads a numeric rate-limit reset value: a Unix timestamp in
+// seconds (or milliseconds) when it exceeds epochThreshold, otherwise a delta
+// in seconds.
+func parseReset(v string, now time.Time) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f < 0 || math.IsInf(f, 0) || math.IsNaN(f) {
+		return 0, false
+	}
+	switch {
+	case f > 1e12: // Unix milliseconds
+		return clampPositive(time.UnixMilli(int64(f)).Sub(now)), true
+	case f > epochThreshold:
+		sec, frac := math.Modf(f)
+		return clampPositive(time.Unix(int64(sec), int64(frac*1e9)).Sub(now)), true
+	default:
+		return time.Duration(f * float64(time.Second)), true
+	}
+}
+
+// parseRateLimitField reads the reset delta from the structured IETF
+// "RateLimit" header. Draft 07 and earlier use "reset=<seconds>", later drafts
+// a policy item with a "t=<seconds>" parameter, e.g.
+// `"default";r=0;t=30`. Only deltas are accepted.
+func parseRateLimitField(v string) (time.Duration, bool) {
+	if strings.TrimSpace(v) == "" {
+		return 0, false
+	}
+	for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ';' }) {
+		k, val, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "reset", "t":
+			if d, ok := parseSeconds(val); ok {
+				return d, true
+			}
 		}
 	}
-	if d, ok := parseSeconds(hdr.Get("X-RateLimit-Reset-After")); ok {
-		return d
-	}
-	if v := strings.TrimSpace(hdr.Get("X-RateLimit-Reset")); v != "" {
-		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
-			return clampPositive(t.Sub(now))
-		}
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 1e9 {
-			return clampPositive(time.Unix(0, int64(f*1e9)).Sub(now))
-		}
-	}
-	var b struct {
-		RetryAfter *float64 `json:"retry_after"`
-	}
-	if json.Unmarshal(body, &b) == nil && b.RetryAfter != nil && *b.RetryAfter > 0 {
-		return time.Duration(*b.RetryAfter * float64(time.Second))
-	}
-	return 0
+	return 0, false
 }
 
 func parseSeconds(v string) (time.Duration, bool) {
