@@ -2,9 +2,12 @@ package llm
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/defaults"
 )
 
 func TestDefaultConfigValid(t *testing.T) {
@@ -77,5 +80,76 @@ func TestBackoff(t *testing.T) {
 		if got := r.Backoff(i + 1); got != w {
 			t.Errorf("Backoff(%d)=%v want %v", i+1, got, w)
 		}
+	}
+}
+
+// A newly added adapter that is only listed in routing.default must be used
+// for the built-in tasks, since the shipped config does not pin task routes
+// to specific adapters.
+func TestDefaultTaskRoutesInheritDefaultAdapters(t *testing.T) {
+	raw, err := defaults.FS.ReadFile("config/llm.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := ParseConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Adapters["claude"] = AdapterConfig{Preset: "claude", Enabled: false}
+	c.Adapters["antigravity"] = AdapterConfig{Preset: "antigravity", Enabled: false}
+	c.Adapters["fake"] = AdapterConfig{Preset: "claude", Enabled: true}
+	c.Routing.Default.Adapters = append(c.Routing.Default.Adapters, "fake")
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]Strategy{"ideas": StrategyPrimaryFallback, "drafts": StrategyPrimaryFallback, "draft-variants": StrategyFanOut}
+	for task, strat := range want {
+		rc := c.Route(task)
+		if rc.Strategy != strat {
+			t.Errorf("%s: strategy %q, want %q", task, rc.Strategy, strat)
+		}
+		if !slices.Contains(rc.Adapters, "fake") {
+			t.Errorf("%s: adapters %v miss the new adapter", task, rc.Adapters)
+		}
+	}
+}
+
+func TestRouteFallsBackWhenTaskHasNoUsableAdapter(t *testing.T) {
+	c := Config{
+		Adapters: map[string]AdapterConfig{
+			"claude": {Preset: "claude", Enabled: false},
+			"fake":   {Preset: "claude", Enabled: true},
+		},
+		Routing: RoutingConfig{
+			Default: RouteConfig{Strategy: StrategyPrimaryFallback, Adapters: []string{"fake"}},
+			Tasks: map[string]RouteConfig{
+				"drafts":         {Strategy: StrategyPrimaryFallback, Adapters: []string{"claude"}},
+				"draft-variants": {Strategy: StrategyFanOut, Adapters: []string{"claude", "gone"}},
+				"ideas":          {Strategy: StrategyRoundRobin},
+			},
+		},
+	}
+	for task, strat := range map[string]Strategy{"drafts": StrategyPrimaryFallback, "draft-variants": StrategyFanOut, "ideas": StrategyRoundRobin} {
+		rc := c.Route(task)
+		if rc.Strategy != strat || strings.Join(rc.Adapters, ",") != "fake" {
+			t.Errorf("%s: %+v", task, rc)
+		}
+	}
+	// A task route with at least one usable adapter is kept as configured.
+	c.Adapters["claude"] = AdapterConfig{Preset: "claude", Enabled: true}
+	if rc := c.Route("drafts"); strings.Join(rc.Adapters, ",") != "claude" {
+		t.Errorf("drafts: %+v", rc)
+	}
+}
+
+func TestParseConfigTaskRouteWithoutAdapters(t *testing.T) {
+	doc := `{"adapters":{"a":{"preset":"claude","enabled":true}},
+	  "routing":{"tasks":{"draft-variants":{"strategy":"fan-out"}}}}`
+	c, err := ParseConfig([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := c.Route("draft-variants"); rc.Strategy != StrategyFanOut || strings.Join(rc.Adapters, ",") != "a" {
+		t.Fatalf("%+v", rc)
 	}
 }

@@ -10,9 +10,9 @@
   "routing": {
     "default": { "strategy": "primary-fallback", "adapters": ["claude", "antigravity"] },
     "tasks": {
-      "ideas": { "strategy": "primary-fallback", "adapters": ["antigravity", "claude"] },
-      "drafts": { "strategy": "primary-fallback", "adapters": ["claude", "antigravity"] },
-      "draft-variants": { "strategy": "fan-out", "adapters": ["claude", "antigravity"] }
+      "ideas": { "strategy": "primary-fallback" },
+      "drafts": { "strategy": "primary-fallback" },
+      "draft-variants": { "strategy": "fan-out" }
     }
   }
 }

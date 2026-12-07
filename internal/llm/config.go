@@ -92,9 +92,11 @@ type RoutingConfig struct {
 	Tasks   map[string]RouteConfig `json:"tasks,omitempty"`
 }
 
+// RouteConfig is one route. In routing.tasks, Adapters may be empty: the
+// task then uses the adapters of routing.default (see Config.Route).
 type RouteConfig struct {
 	Strategy Strategy `json:"strategy"`
-	Adapters []string `json:"adapters"`
+	Adapters []string `json:"adapters,omitempty"`
 }
 
 // DefaultTimeout applies when neither request nor adapter set a timeout.
@@ -114,9 +116,9 @@ func DefaultConfig() Config {
 		Routing: RoutingConfig{
 			Default: RouteConfig{Strategy: StrategyPrimaryFallback, Adapters: []string{"claude", "antigravity"}},
 			Tasks: map[string]RouteConfig{
-				"ideas":          {Strategy: StrategyPrimaryFallback, Adapters: []string{"antigravity", "claude"}},
-				"drafts":         {Strategy: StrategyPrimaryFallback, Adapters: []string{"claude", "antigravity"}},
-				"draft-variants": {Strategy: StrategyFanOut, Adapters: []string{"claude", "antigravity"}},
+				"ideas":          {Strategy: StrategyPrimaryFallback},
+				"drafts":         {Strategy: StrategyPrimaryFallback},
+				"draft-variants": {Strategy: StrategyFanOut},
 			},
 		},
 	}
@@ -203,11 +205,11 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("adapters.%s.override: %w", id, ErrDangerousFlag))
 		}
 	}
-	check := func(name string, rc RouteConfig) {
+	check := func(name string, rc RouteConfig, inherit bool) {
 		if !rc.Strategy.Valid() {
 			errs = append(errs, fmt.Errorf("%s.strategy %q is invalid", name, rc.Strategy))
 		}
-		if len(rc.Adapters) == 0 {
+		if len(rc.Adapters) == 0 && !inherit {
 			errs = append(errs, fmt.Errorf("%s.adapters is empty", name))
 		}
 		for _, id := range rc.Adapters {
@@ -217,10 +219,10 @@ func (c *Config) Validate() error {
 		}
 	}
 	if len(c.Adapters) > 0 {
-		check("routing.default", c.Routing.Default)
+		check("routing.default", c.Routing.Default, false)
 	}
 	for task, rc := range c.Routing.Tasks {
-		check("routing.tasks."+task, rc)
+		check("routing.tasks."+task, rc, true) // empty: inherit routing.default
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("llm config: %w", errors.Join(errs...))
@@ -228,10 +230,31 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// Route returns the route for a task (falls back to routing.default).
+// Route returns the route for a task. Tasks without an own route use
+// routing.default. A task route keeps its strategy but inherits the adapters
+// of routing.default when it lists none or none of them is a configured,
+// enabled adapter, so an adapter added only to routing.default is not
+// silently ignored by tasks that still name the old adapters.
 func (c *Config) Route(task string) RouteConfig {
-	if rc, ok := c.Routing.Tasks[task]; ok {
-		return rc
+	rc, ok := c.Routing.Tasks[task]
+	if !ok {
+		return c.Routing.Default
 	}
-	return c.Routing.Default
+	if rc.Strategy == "" {
+		rc.Strategy = c.Routing.Default.Strategy
+	}
+	if !c.anyEnabled(rc.Adapters) {
+		rc.Adapters = c.Routing.Default.Adapters
+	}
+	return rc
+}
+
+// anyEnabled reports whether ids contains a configured, enabled adapter.
+func (c *Config) anyEnabled(ids []string) bool {
+	for _, id := range ids {
+		if a, ok := c.Adapters[id]; ok && a.Enabled {
+			return true
+		}
+	}
+	return false
 }

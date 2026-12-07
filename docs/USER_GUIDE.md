@@ -124,7 +124,10 @@ Nach jeder Anmeldung prüft eine Health-Probe sofort, ob der Adapter antwortet. 
 | `DISABLED` | in der Konfiguration abgeschaltet |
 
 Unter **LLM** legst du im Dokument `llm` fest, welcher Adapter für welche Aufgabe zuerst gefragt wird (`ideas`,
-`drafts`, `draft-variants`). Fällt der erste aus, springt der nächste ein. Unter **LLM** siehst du außerdem Statistiken,
+`drafts`, `draft-variants`). Fällt der erste aus, springt der nächste ein. Ab Werk legen die Aufgaben unter
+`routing.tasks` nur ihre Strategie fest und nutzen die Adapter aus `routing.default` – ein neuer Adapter muss also nur
+dort eingetragen werden. Nennt eine Aufgabe eigene `adapters`, von denen keiner aktiviert ist, greift ebenfalls
+`routing.default` (mit der Strategie der Aufgabe). Unter **LLM** siehst du außerdem Statistiken,
 Jobs und – als Admin – die einzelnen Aufrufe mit Prompt und Antwort.
 
 ## 4. Markenstimme und Einstellungen
