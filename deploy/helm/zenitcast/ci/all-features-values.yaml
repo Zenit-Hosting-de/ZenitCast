@@ -63,6 +63,7 @@ ingress:
   className: nginx
   annotations:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "17m"
   hosts:
     - host: cast.example.org
       paths:

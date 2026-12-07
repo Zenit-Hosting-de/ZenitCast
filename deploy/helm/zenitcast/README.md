@@ -54,7 +54,9 @@ every option in use (dummy values; CI renders and validates it).
 - **Source fetches.** Sources may reach private addresses (intranet feeds, in-cluster Services) unless
   `sourcesBlockPrivate=true`; loopback, link-local and metadata addresses are always refused.
 - **Ingress.** The login console uses WebSockets on `/api/ws/`; raise the proxy read timeout of your ingress
-  controller if needed. Set `trustedProxies` to the pod CIDR of the ingress controller.
+  controller if needed. Credential archive uploads ("Zugangsdaten hochladen") are up to 16 MiB, so raise the request
+  body limit above that (ingress-nginx defaults to 1m: `nginx.ingress.kubernetes.io/proxy-body-size: "17m"` in
+  `ingress.annotations`). Set `trustedProxies` to the pod CIDR of the ingress controller.
 
 ## Values
 
