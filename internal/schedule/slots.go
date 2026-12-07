@@ -21,7 +21,7 @@ var ErrNoSlot = errors.New("schedule: no free time slot")
 // ParseLocalTime parses "HH:MM" (24h) into hour and minute.
 func ParseLocalTime(s string) (hour, minute int, err error) {
 	h, m, ok := strings.Cut(strings.TrimSpace(s), ":")
-	if !ok {
+	if !ok || !twoDigits(h) || !twoDigits(m) {
 		return 0, 0, fmt.Errorf("schedule: invalid local time %q (want HH:MM)", s)
 	}
 	hour, err1 := strconv.Atoi(h)
@@ -30,6 +30,10 @@ func ParseLocalTime(s string) (hour, minute int, err error) {
 		return 0, 0, fmt.Errorf("schedule: invalid local time %q (want HH:MM)", s)
 	}
 	return hour, minute, nil
+}
+
+func twoDigits(s string) bool {
+	return len(s) == 2 && s[0] >= '0' && s[0] <= '9' && s[1] >= '0' && s[1] <= '9'
 }
 
 // slotLocation returns the slot's own timezone or def.
