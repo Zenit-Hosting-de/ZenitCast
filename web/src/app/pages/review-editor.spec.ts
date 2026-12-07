@@ -197,6 +197,13 @@ describe('ReviewEditorPage', () => {
     expect(el.querySelector('textarea')?.value).toBe('Ungespeichert');
   });
 
+  it('does not regenerate over unsaved text', async () => {
+    const { fixture, el } = await setup(draft({}));
+    expect(button(el, 'Neu erzeugen').disabled).toBe(false);
+    await type(fixture, 'Ungespeichert');
+    expect(button(el, 'Neu erzeugen').disabled).toBe(true);
+  });
+
   it('compares variants side by side and selects one', async () => {
     const main = draft({ id: 'd1', variantNo: 1, selected: true, text: 'Erste Fassung' });
     const other = draft({

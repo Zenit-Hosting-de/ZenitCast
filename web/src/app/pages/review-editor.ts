@@ -229,7 +229,9 @@ interface VariantView {
                 <button zBtn="ghost" type="button" [disabled]="!dirty()" (click)="discard()">
                   Verwerfen
                 </button>
-                <button zBtn="ghost" type="button" (click)="regenerate()">Neu erzeugen</button>
+                <button zBtn="ghost" type="button" [disabled]="dirty()" (click)="regenerate()">
+                  Neu erzeugen
+                </button>
               </div>
             }
           </div>
