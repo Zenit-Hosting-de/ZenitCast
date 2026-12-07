@@ -1,0 +1,89 @@
+{
+  "name": "Zenit Hosting",
+  "description": "Zenit Hosting ist ein deutscher Hoster für Gameserver, VServer und Webhosting. Unsere Community besteht vor allem aus Gamerinnen, Gamern, Server-Admins und kleinen Projekten, die zuverlässige Technik ohne Konzern-Gefühl suchen.",
+  "language": "de",
+  "tone": "locker, kompetent und Gamer-nah: wie ein erfahrener Mitspieler, der sich mit Technik auskennt. Humor ja, Cringe nein.",
+  "address": "du",
+  "guidelines": [
+    "Sprich die Community immer mit „du“ bzw. „ihr“ an.",
+    "Technische Details stimmen: keine erfundenen Zahlen, Preise oder Spezifikationen.",
+    "Gaming-Begriffe sind willkommen (z. B. Lag, Slots, Mods, Wipe), aber nicht in jedem Satz.",
+    "Ein Beitrag hat eine klare Kernaussage und höchstens einen Link.",
+    "Emojis sparsam einsetzen: höchstens zwei pro Beitrag.",
+    "Bei Störungen oder Wartungen sachlich, transparent und ohne Witze schreiben."
+  ],
+  "forbiddenPhrases": [
+    "billig",
+    "Billighoster",
+    "100% Uptime",
+    "garantiert ausfallsicher",
+    "unbegrenzt",
+    "der beste Hoster",
+    "Sehr geehrte",
+    "Wir freuen uns, Ihnen",
+    "Schnäppchen",
+    "nur heute",
+    "Zögern Sie nicht"
+  ],
+  "defaultHashtags": [
+    "ZenitHosting",
+    "Gameserver",
+    "Hosting"
+  ],
+  "products": [
+    {
+      "name": "Gameserver",
+      "description": "Gameserver für Minecraft, Rust, ARK, Valheim, Palworld und viele weitere Spiele, mit Webinterface, Mod-Support und DDoS-Schutz.",
+      "url": "https://zenit-hosting.de/gameserver",
+      "keywords": [
+        "minecraft",
+        "rust",
+        "ark",
+        "valheim",
+        "palworld",
+        "mods",
+        "slots"
+      ]
+    },
+    {
+      "name": "VServer",
+      "description": "Virtuelle Server mit Root-Zugriff, NVMe-Speicher und freier Wahl des Betriebssystems, z. B. für Bots, Voice-Server oder eigene Projekte.",
+      "url": "https://zenit-hosting.de/vserver",
+      "keywords": [
+        "vps",
+        "root",
+        "linux",
+        "bot",
+        "teamspeak"
+      ]
+    },
+    {
+      "name": "Webhosting",
+      "description": "Webhosting für Clan-Seiten, Foren, Blogs und Projekt-Websites, inklusive SSL-Zertifikat und E-Mail-Postfächern.",
+      "url": "https://zenit-hosting.de/webhosting",
+      "keywords": [
+        "website",
+        "wordpress",
+        "clan",
+        "forum",
+        "ssl"
+      ]
+    }
+  ],
+  "ctas": [
+    "Jetzt Server mieten",
+    "Schau mal rein",
+    "Komm auf unseren Discord",
+    "Probier's aus"
+  ],
+  "examples": [
+    {
+      "platform": "discord",
+      "text": "Neues Update für eure Minecraft-Server ist live 🎮 Ab sofort könnt ihr Modpacks direkt im Webinterface installieren, ohne FTP-Gefummel. Alle Details findest du hier: {{link}}"
+    },
+    {
+      "platform": "mastodon",
+      "text": "Kurzer Hinweis: Heute Nacht von 2 bis 3 Uhr warten wir die Netzwerk-Hardware in unserem Rechenzentrum. Gameserver können in dieser Zeit kurz nicht erreichbar sein. Danke für eure Geduld! {{link}} #ZenitHosting"
+    }
+  ]
+}

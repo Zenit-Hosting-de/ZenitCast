@@ -1,0 +1,18 @@
+{
+  "queue": {
+    "maxParallel": 1,
+    "retry": { "maxAttempts": 3, "initialBackoffSeconds": 10, "multiplier": 3, "maxBackoffSeconds": 300 }
+  },
+  "adapters": {
+    "claude": { "preset": "claude", "enabled": true, "model": null, "timeoutSeconds": 180 },
+    "antigravity": { "preset": "antigravity", "enabled": true, "model": null, "timeoutSeconds": 240 }
+  },
+  "routing": {
+    "default": { "strategy": "primary-fallback", "adapters": ["claude", "antigravity"] },
+    "tasks": {
+      "ideas": { "strategy": "primary-fallback", "adapters": ["antigravity", "claude"] },
+      "drafts": { "strategy": "primary-fallback", "adapters": ["claude", "antigravity"] },
+      "draft-variants": { "strategy": "fan-out", "adapters": ["claude", "antigravity"] }
+    }
+  }
+}

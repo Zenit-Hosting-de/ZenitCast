@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zenitcast.invalid/schemas/config/llm.schema.json",
+  "title": "LLM",
+  "description": "LLM-Adapter, Routing und Job-Queue.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "queue": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxParallel": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1 },
+        "retry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 20, "default": 3 },
+            "initialBackoffSeconds": { "type": "integer", "minimum": 0, "maximum": 86400, "default": 10 },
+            "multiplier": { "type": "number", "minimum": 1, "maximum": 100, "default": 3 },
+            "maxBackoffSeconds": { "type": "integer", "minimum": 0, "maximum": 86400, "default": 300 }
+          }
+        }
+      }
+    },
+    "adapters": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[^\\s/:]{1,64}$" },
+      "additionalProperties": { "$ref": "#/$defs/adapter" }
+    },
+    "routing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": { "$ref": "#/$defs/route" },
+        "tasks": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+          "additionalProperties": { "$ref": "#/$defs/route" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "adapter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": { "type": "string", "maxLength": 64 },
+        "enabled": { "type": "boolean" },
+        "model": { "type": ["string", "null"], "maxLength": 200 },
+        "timeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
+        "extraArgs": { "type": "array", "items": { "type": "string", "maxLength": 1000 }, "maxItems": 64 },
+        "override": { "type": ["object", "null"] }
+      }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["strategy", "adapters"],
+      "properties": {
+        "strategy": { "enum": ["primary-fallback", "round-robin", "fan-out"] },
+        "adapters": { "type": "array", "items": { "type": "string" }, "minItems": 1, "uniqueItems": true }
+      }
+    }
+  }
+}
