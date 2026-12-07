@@ -4,14 +4,14 @@
 # The image ships no LLM CLIs; operators install them at runtime via the UI
 # onto the worker volume (/data/tools).
 
-ARG NODE_VERSION=24
-ARG GO_VERSION=1.26
-ARG DEBIAN_RELEASE=trixie
+# Base image tags are written out in the FROM lines (not via ARG) so Dependabot
+# can propose updates. Keep the Go minor version in step with go.mod and the
+# GO_VERSION of the GitHub workflows.
 
 # ---------------------------------------------------------------------------
 # Stage 1: frontend build (web/ -> internal/web/dist)
 # ---------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-${DEBIAN_RELEASE}-slim AS web
+FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
@@ -22,7 +22,7 @@ RUN mkdir -p /src/internal/web/dist && npm run build
 # ---------------------------------------------------------------------------
 # Stage 2: Go build with the embedded frontend
 # ---------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-${DEBIAN_RELEASE} AS build
+FROM --platform=$BUILDPLATFORM golang:1.26-trixie AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
@@ -42,7 +42,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # ---------------------------------------------------------------------------
 # Stage 3: runtime
 # ---------------------------------------------------------------------------
-FROM debian:${DEBIAN_RELEASE}-slim AS runtime
+FROM debian:trixie-slim AS runtime
 ARG VERSION=dev
 ARG COMMIT=unknown
 
@@ -55,6 +55,9 @@ LABEL org.opencontainers.image.title="ZenitCast" \
 
 # Free runtime only: CA certificates, tini, curl, git, bash and Node.js/npm,
 # which CLI installers may need. No proprietary software, no LLM CLIs.
+# Package versions follow the Debian release; security updates arrive with a
+# rebuild on a fresh base image, so they are deliberately not pinned (DL3008).
+# hadolint ignore=DL3008
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates tini curl git bash nodejs npm tzdata \
@@ -65,7 +68,7 @@ RUN apt-get update \
  && mkdir -p /data/tools/bin /data/cli-home \
  && chown -R 10001:10001 /data
 
-COPY --from=build /out/zenitcast /usr/local/bin/zenitcast
+COPY --from=build --chmod=0755 /out/zenitcast /usr/local/bin/zenitcast
 
 ENV ZENITCAST_ROLE=all \
     ZENITCAST_LISTEN_ADDR=:8080 \
@@ -74,6 +77,10 @@ ENV ZENITCAST_ROLE=all \
     PATH=/data/tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     TMPDIR=/tmp
 
+# Everything the process writes lives under /data (one volume: runtime data,
+# installed CLIs in /data/tools, CLI logins in /data/cli-home) and /tmp. The
+# image therefore runs with a read-only root file system, for example
+#   docker run --read-only --tmpfs /tmp -v zenitcast-data:/data ...
 USER 10001:10001
 WORKDIR /data
 VOLUME ["/data"]
