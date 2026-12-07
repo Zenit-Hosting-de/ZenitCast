@@ -129,6 +129,7 @@ func TestFailMapping(t *testing.T) {
 		{"not schedulable", schedule.ErrNotSchedulable, 409, "not_approved", ""},
 		{"past time", schedule.ErrPastTime, 422, "invalid", "plannedAt"},
 		{"bad rrule", schedule.ErrInvalidRule, 422, "invalid", "rrule"},
+		{"platform disabled", schedule.ErrPlatformDisabled, 409, "platform_disabled", ""},
 		{"dense rrule", fmt.Errorf("%w: %w", schedule.ErrInvalidRule, schedule.ErrRuleTooDense), 422, "invalid", "rrule"},
 		{"entry state", schedule.ErrEntryState, 409, "invalid_transition", ""},
 		{"unknown config key", settings.ErrUnknownKey, 404, "not_found", ""},

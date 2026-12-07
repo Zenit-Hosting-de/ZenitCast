@@ -114,7 +114,7 @@ a detail on `accessKey`, so the key never goes to another server unnoticed. The 
 | POST | `/api/drafts/{id}/reject` | R | `{"comment", "version"?}`; `version` as for approve |
 | POST | `/api/drafts/{id}/select` | E | mark variant as selected; 409 `invalid_transition` while the selected sibling is SCHEDULED, FAILED, PUBLISHING or PUBLISHED |
 | POST | `/api/drafts/{id}/regenerate` | E | `{"hint"?, "resetApproval"?, "version"?}` → `{"jobId"}`; for APPROVED/SCHEDULED/FAILED drafts `"resetApproval": true` is required (else 409 `reset_required`): the approval and plan are withdrawn (like unschedule, `version` checked) before the job is enqueued; 409 `invalid_transition` for PUBLISHING/PUBLISHED |
-| POST | `/api/drafts/{id}/schedule` | R | `{"plannedAt"?, "useNextSlot"?: bool, "rrule"?, "until"?, "maxCount"?}` → `ScheduleEntry[]`; 409 `not_selected` for a variant that is not selected |
+| POST | `/api/drafts/{id}/schedule` | R | `{"plannedAt"?, "useNextSlot"?: bool, "rrule"?, "until"?, "maxCount"?}` → `ScheduleEntry[]`; 409 `not_selected` for a variant that is not selected; 409 `platform_disabled` when the platform is turned off (a due entry of a platform turned off later fails with code `platform-disabled` instead of being published) |
 | POST | `/api/drafts/{id}/unschedule` | R | `{"comment"?, "version"?}`; back to DRAFT, cancels entries; `version` as for approve |
 
 ## Schedule

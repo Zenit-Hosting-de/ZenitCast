@@ -164,6 +164,10 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 				out = append(out, domain.TimeSlot{Platform: platform, Weekday: d.Weekday, LocalTime: d.Time, Active: true})
 			}
 			return out
+		},
+		PlatformEnabled: func(platform string) bool {
+			rules, ok := cfgSvc.Platforms().Rules(platform)
+			return !ok || rules.Enabled
 		}})
 	if err != nil {
 		return parts, err

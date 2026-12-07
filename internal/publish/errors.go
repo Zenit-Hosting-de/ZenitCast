@@ -28,15 +28,16 @@ func (k Kind) String() string {
 // Error codes. They let callers react without parsing messages, e.g. mark an
 // account "expired" on CodeAuth.
 const (
-	CodeNetwork         = "network"          // connection failed or timed out
-	CodeRateLimit       = "rate-limit"       // HTTP 429
-	CodeServer          = "server"           // HTTP 5xx, 408
-	CodeAuth            = "auth"             // HTTP 401/403: credentials invalid or revoked
-	CodeNotFound        = "not-found"        // HTTP 404/410: e.g. post or webhook deleted
-	CodeRejected        = "rejected"         // other HTTP 4xx: content refused
-	CodeInvalidResponse = "invalid-response" // 2xx with an unreadable body
-	CodeInvalidAccount  = "invalid-account"  // missing or malformed credentials/settings
-	CodeInvalidContent  = "invalid-content"  // content failed local validation
+	CodeNetwork          = "network"           // connection failed or timed out
+	CodeRateLimit        = "rate-limit"        // HTTP 429
+	CodeServer           = "server"            // HTTP 5xx, 408
+	CodeAuth             = "auth"              // HTTP 401/403: credentials invalid or revoked
+	CodeNotFound         = "not-found"         // HTTP 404/410: e.g. post or webhook deleted
+	CodeRejected         = "rejected"          // other HTTP 4xx: content refused
+	CodeInvalidResponse  = "invalid-response"  // 2xx with an unreadable body
+	CodeInvalidAccount   = "invalid-account"   // missing or malformed credentials/settings
+	CodeInvalidContent   = "invalid-content"   // content failed local validation
+	CodePlatformDisabled = "platform-disabled" // platform turned off in the platforms document
 )
 
 // Error is the error type returned by connectors. Message is safe to show in

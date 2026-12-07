@@ -135,6 +135,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeErr(w, http.StatusUnprocessableEntity, "invalid", msg, []Detail{{Path: "rrule", Message: msg}})
 	case errors.Is(err, schedule.ErrInvalidRule):
 		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Die Wiederholungsregel ist ungültig.", []Detail{{Path: "rrule", Message: "Die Wiederholungsregel ist ungültig."}})
+	case errors.Is(err, schedule.ErrPlatformDisabled):
+		writeErr(w, http.StatusConflict, "platform_disabled", "Die Plattform ist deaktiviert. Aktiviere sie, bevor du den Entwurf einplanst.", nil)
 	case errors.Is(err, schedule.ErrNoSlot):
 		writeErr(w, http.StatusConflict, "no_slot", "Es gibt keinen freien Zeitslot. Lege Zeitslots an oder wähle einen Zeitpunkt.", nil)
 	case errors.Is(err, schedule.ErrEntryState):

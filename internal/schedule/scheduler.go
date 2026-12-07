@@ -309,6 +309,12 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 		}
 	}
 
+	// A platform turned off after the draft was planned never gets posts:
+	// the entry fails with a reason the user sees in the schedule.
+	if !s.platformEnabled(d.Platform) {
+		return s.handleError(dbctx, e, d, pub, publish.Permanent(publish.CodePlatformDisabled,
+			fmt.Sprintf("Die Plattform „%s“ ist deaktiviert. Aktiviere sie und plane den Post erneut.", d.Platform), nil))
+	}
 	acc, err := s.cfg.Accounts.ResolveAccount(ctx, d.Platform, d.AccountID)
 	if err != nil {
 		return s.handleError(dbctx, e, d, pub, err)

@@ -113,6 +113,10 @@ type Config struct {
 	// DefaultSlots returns the platform's default slots, used by NextSlot
 	// when no active time slot is configured for it (none). Re-read on use.
 	DefaultSlots func(platform string) []domain.TimeSlot
+	// PlatformEnabled reports whether a platform is turned on in the
+	// platforms document (nil: all are). Drafts of a disabled platform are
+	// neither scheduled nor published. Re-read on use.
+	PlatformEnabled func(platform string) bool
 
 	Tick                time.Duration // scheduler tick (15s)
 	MaintenanceInterval time.Duration // materialise, rebuild index, recover (5m)
@@ -184,6 +188,9 @@ var (
 	// ErrEntryState is returned when an entry is not in the status the
 	// operation requires (e.g. reschedule of a DONE entry).
 	ErrEntryState = errors.New("schedule: entry status does not allow this")
+	// ErrPlatformDisabled is returned when the draft's platform is turned
+	// off in the platforms document.
+	ErrPlatformDisabled = errors.New("schedule: platform is disabled")
 )
 
 // Service plans and publishes schedule entries. Safe for concurrent use.
@@ -214,6 +221,12 @@ func New(cfg Config) (*Service, error) {
 }
 
 func (s *Service) now() time.Time { return s.cfg.Clock.Now().UTC() }
+
+// platformEnabled reports whether drafts of platform may be scheduled and
+// published.
+func (s *Service) platformEnabled(platform string) bool {
+	return s.cfg.PlatformEnabled == nil || s.cfg.PlatformEnabled(platform)
+}
 
 func (s *Service) location() *time.Location {
 	if s.cfg.Location != nil {
@@ -267,6 +280,9 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 	}
 	if (d.Status != domain.DraftApproved && d.Status != domain.DraftScheduled) || !review.IsApproved(d) {
 		return nil, fmt.Errorf("%w (status %s)", ErrNotSchedulable, d.Status)
+	}
+	if !s.platformEnabled(d.Platform) {
+		return nil, ErrPlatformDisabled
 	}
 	now := s.now()
 	explicit := req.PlannedAt != nil && !req.UseNextSlot
