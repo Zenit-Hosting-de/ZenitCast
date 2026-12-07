@@ -572,6 +572,21 @@ func (q *Queue) SaveSessionMeta(ctx context.Context, m SessionMeta) error {
 	return q.rdb.Set(ctx, q.keys.SessionMeta(m.ID), b, SessionTTL).Err()
 }
 
+// AddRunningSession records that the worker runs a session.
+func (q *Queue) AddRunningSession(ctx context.Context, id string) error {
+	return q.rdb.SAdd(ctx, q.keys.Prefix+"worker:sessions", id).Err()
+}
+
+// RemoveRunningSession removes a session recorded by AddRunningSession.
+func (q *Queue) RemoveRunningSession(ctx context.Context, id string) error {
+	return q.rdb.SRem(ctx, q.keys.Prefix+"worker:sessions", id).Err()
+}
+
+// RunningSessions returns the sessions recorded by AddRunningSession.
+func (q *Queue) RunningSessions(ctx context.Context) ([]string, error) {
+	return q.rdb.SMembers(ctx, q.keys.Prefix+"worker:sessions").Result()
+}
+
 // ErrUnknownSession means the session does not exist (or expired).
 var ErrUnknownSession = errors.New("jobs: unknown session")
 

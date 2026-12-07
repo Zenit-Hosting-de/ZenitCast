@@ -97,6 +97,23 @@ func (w *Worker) sessionError(ctx context.Context, id, msg string) {
 	_ = w.q.AppendSessionEvent(ctx, id, jobs.SessionEvent{Type: jobs.EventExit, Code: -1})
 }
 
+// endOrphanedSessions ends the sessions a previous worker was running when
+// it was killed: no exit event was written for them, so their web
+// terminals would wait until the session expires. It runs at start, before
+// any command is read; there is only one worker.
+func (w *Worker) endOrphanedSessions(ctx context.Context) {
+	ids, err := w.q.RunningSessions(ctx)
+	if err != nil {
+		w.log.Warn("list running sessions", "err", err)
+		return
+	}
+	for _, id := range ids {
+		w.log.Warn("ending session of a stopped worker", "session", id)
+		w.sessionError(ctx, id, "Der Worker wurde neu gestartet; die Sitzung wurde abgebrochen.")
+		_ = w.q.RemoveRunningSession(ctx, id)
+	}
+}
+
 // runSession runs an install, uninstall or login session to completion.
 func (w *Worker) runSession(ctx context.Context, cmd jobs.Command) {
 	id := cmd.SessionID
@@ -146,10 +163,14 @@ func (w *Worker) runSession(ctx context.Context, cmd jobs.Command) {
 	}
 	w.sessions[id] = s
 	w.sessMu.Unlock()
+	if err := w.q.AddRunningSession(ctx, id); err != nil {
+		log.Warn("record running session", "err", err)
+	}
 	defer func() {
 		w.sessMu.Lock()
 		delete(w.sessions, id)
 		w.sessMu.Unlock()
+		_ = w.q.RemoveRunningSession(context.WithoutCancel(ctx), id)
 	}()
 
 	// Output must still be written after the session context ended.

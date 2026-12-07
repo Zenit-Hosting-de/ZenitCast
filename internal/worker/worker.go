@@ -192,6 +192,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		}
 	}
 	w.log.Info("worker started", "consumer", w.opts.ConsumerName, "dataDir", w.opts.DataDir)
+	w.endOrphanedSessions(ctx)
 	w.goLoop(func() { w.q.RunMover(ctx, time.Second) })
 	w.goLoop(func() { w.heartbeatLoop(ctx) })
 	w.goLoop(func() { w.reclaimLoop(ctx) })
