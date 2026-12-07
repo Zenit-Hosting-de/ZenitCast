@@ -63,7 +63,7 @@ configured and enabled.
 | GET | `/api/llm/stats?days=7` | any | `[{"adapter","calls","success","errors","limit","timeouts","avgDurationMs"}]` |
 | GET | `/api/llm/calls?adapter&status&limit&before&beforeId` | A | `LLMCall[]` |
 | GET | `/api/llm/jobs?status&task&limit&before&beforeId` | any | `LLMJob[]` |
-| POST | `/api/llm/jobs/{id}/retry` | E | `LLMJob` |
+| POST | `/api/llm/jobs/{id}/retry` | E | `LLMJob`; 409 `conflict` unless FAILED, 409 `no_adapters` when the task routes to no adapter (the job stays FAILED) |
 | WS | `/api/ws/sessions/{sessionId}` | A | server → `{"type":"output","text"}`, `{"type":"exit","code"}`; client → `{"type":"input","text"}` |
 
 ## Sources and ideas
