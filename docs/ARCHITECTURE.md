@@ -399,7 +399,9 @@ type SourcePlugin interface {
 - `offers`: JSON-Endpunkt des Betreibers, `[{id, title, description, url, validFrom, validUntil, price?}]`;
   abgelaufene Angebote werden übersprungen, noch nicht gültige später übernommen.
 - Alle HTTP-Quellen: Timeout, Größenlimit der Antwort, User-Agent `ZenitCast/<version>`, Deduplizierung über
-  stabile externe IDs im Cursor.
+  stabile externe IDs im Cursor. Verbindungen zu Loopback-, Link-Local- (u. a. `169.254.169.254`) und bekannten
+  Cloud-Metadaten-Adressen werden beim Verbindungsaufbau abgelehnt, auch nach Weiterleitungen; private Netze bleiben
+  für Intranet-Feeds erreichbar.
 - Pro Quelle einstellbar: Ideen automatisch erzeugen (Standard an), **Auto-Freigabe (Standard aus)**,
   Standard-Kampagne, Zielplattformen.
 

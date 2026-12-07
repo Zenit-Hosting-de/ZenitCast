@@ -84,7 +84,8 @@ type RSSCursor struct {
 
 // RSSOptions configure the rss plugin.
 type RSSOptions struct {
-	// HTTPClient (default: client with DefaultRSSTimeout).
+	// HTTPClient (default: client with DefaultRSSTimeout that refuses
+	// loopback, link-local and metadata addresses, see newSourceClient).
 	HTTPClient *http.Client
 	// UserAgent sent with every request.
 	UserAgent string
@@ -104,7 +105,7 @@ type RSS struct {
 // NewRSS returns the rss plugin.
 func NewRSS(opts RSSOptions) *RSS {
 	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{Timeout: DefaultRSSTimeout}
+		opts.HTTPClient = newSourceClient(DefaultRSSTimeout)
 	}
 	if opts.UserAgent == "" {
 		opts.UserAgent = DefaultUserAgent()

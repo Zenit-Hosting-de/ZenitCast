@@ -28,7 +28,8 @@ const (
 
 // HTTPOptions configure an HTTP based source plugin.
 type HTTPOptions struct {
-	// HTTPClient (default: client with DefaultHTTPTimeout).
+	// HTTPClient (default: client with DefaultHTTPTimeout that refuses
+	// loopback, link-local and metadata addresses, see newSourceClient).
 	HTTPClient *http.Client
 	// UserAgent sent with every request (default DefaultUserAgent()).
 	UserAgent string
@@ -40,7 +41,7 @@ type HTTPOptions struct {
 
 func (o HTTPOptions) withDefaults() HTTPOptions {
 	if o.HTTPClient == nil {
-		o.HTTPClient = &http.Client{Timeout: DefaultHTTPTimeout}
+		o.HTTPClient = newSourceClient(DefaultHTTPTimeout)
 	}
 	if o.UserAgent == "" {
 		o.UserAgent = DefaultUserAgent()
