@@ -172,7 +172,14 @@ func (h *HTTP) statusError(host string, status int, hdr http.Header, body []byte
 		e.Kind, e.Code = KindTransient, CodeServer
 		e.Message = fmt.Sprintf("%s: Serverfehler (HTTP %d)", host, status)
 		if status == http.StatusServiceUnavailable {
-			e.RetryAfter = h.retryAfter(hdr, body)
+			// Platforms send their rate-limit window headers on every
+			// response; with quota left, the window reset says nothing
+			// about when the server recovers.
+			if quotaLeft(hdr) {
+				e.RetryAfter = h.retryAfter(http.Header{"Retry-After": hdr.Values("Retry-After")}, nil)
+			} else {
+				e.RetryAfter = h.retryAfter(hdr, body)
+			}
 		}
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		e.Kind, e.Code = KindPermanent, CodeAuth
@@ -255,6 +262,30 @@ func (h *HTTP) retryAfter(hdr http.Header, body []byte) time.Duration {
 		return 0
 	}()
 	return min(d, maxRetryWait)
+}
+
+// quotaLeft reports whether a rate-limit remaining header (RateLimit-Remaining,
+// X-RateLimit-Remaining, X-Rate-Limit-Remaining or the remaining/r parameter
+// of the structured RateLimit field) says requests are left in the window.
+func quotaLeft(hdr http.Header) bool {
+	for _, k := range []string{"RateLimit-Remaining", "X-RateLimit-Remaining", "X-Rate-Limit-Remaining"} {
+		if n, err := strconv.ParseFloat(strings.TrimSpace(hdr.Get(k)), 64); err == nil && n > 0 {
+			return true
+		}
+	}
+	for _, part := range strings.FieldsFunc(hdr.Get("RateLimit"), func(r rune) bool { return r == ',' || r == ';' }) {
+		k, val, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "remaining", "r":
+			if n, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil && n > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // parseReset reads a numeric rate-limit reset value: a Unix timestamp in
