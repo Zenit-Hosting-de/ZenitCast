@@ -1,0 +1,370 @@
+// Package domain holds the shared types of ZenitCast: entities, status values and
+// the small set of identifiers every other package agrees on. It has no
+// dependencies on storage, transport or LLM code.
+package domain
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Role of a user account.
+type Role string
+
+const (
+	RoleAdmin    Role = "ADMIN"
+	RoleEditor   Role = "EDITOR"
+	RoleReviewer Role = "REVIEWER"
+)
+
+// Platform identifiers. Connectors register under these names.
+const (
+	PlatformDiscord  = "discord"
+	PlatformMastodon = "mastodon"
+	PlatformBluesky  = "bluesky"
+	PlatformMeta     = "meta"
+	PlatformLinkedIn = "linkedin"
+	PlatformX        = "x"
+	PlatformReddit   = "reddit"
+)
+
+// LLM task identifiers used for routing.
+const (
+	TaskIdeas         = "ideas"
+	TaskDrafts        = "drafts"
+	TaskDraftVariants = "draft-variants"
+	TaskRewrite       = "rewrite"
+	TaskHealthProbe   = "health-probe"
+)
+
+// Configuration document keys (table config_document).
+const (
+	ConfigLLM       = "llm"
+	ConfigBrand     = "brand"
+	ConfigPlatforms = "platforms"
+	ConfigPrompts   = "prompts"
+	ConfigGeneral   = "general"
+)
+
+type User struct {
+	ID           uuid.UUID  `json:"id"`
+	Username     string     `json:"username"`
+	DisplayName  string     `json:"displayName"`
+	PasswordHash string     `json:"-"`
+	Role         Role       `json:"role"`
+	Active       bool       `json:"active"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	LastLoginAt  *time.Time `json:"lastLoginAt,omitempty"`
+}
+
+type ConfigDocument struct {
+	Key       string          `json:"key"`
+	Version   int             `json:"version"`
+	Data      json.RawMessage `json:"data"`
+	UpdatedBy string          `json:"updatedBy"`
+	UpdatedAt time.Time       `json:"updatedAt"`
+}
+
+type Source struct {
+	ID                uuid.UUID       `json:"id"`
+	Type              string          `json:"type"` // "rss", "manual", …
+	Name              string          `json:"name"`
+	Config            json.RawMessage `json:"config"`
+	Enabled           bool            `json:"enabled"`
+	PollInterval      time.Duration   `json:"pollInterval"`
+	AutoGenerateIdeas bool            `json:"autoGenerateIdeas"`
+	AutoApprove       bool            `json:"autoApprove"` // default false
+	DefaultCampaignID *uuid.UUID      `json:"defaultCampaignId,omitempty"`
+	TargetPlatforms   []string        `json:"targetPlatforms"`
+	Cursor            json.RawMessage `json:"cursor,omitempty"`
+	LastPolledAt      *time.Time      `json:"lastPolledAt,omitempty"`
+	LastError         string          `json:"lastError,omitempty"`
+}
+
+type SourceItem struct {
+	ID          uuid.UUID       `json:"id"`
+	SourceID    uuid.UUID       `json:"sourceId"`
+	ExternalID  string          `json:"externalId"`
+	Title       string          `json:"title"`
+	URL         string          `json:"url"`
+	Summary     string          `json:"summary"`
+	Content     string          `json:"content"`
+	PublishedAt *time.Time      `json:"publishedAt,omitempty"`
+	Fingerprint string          `json:"fingerprint"`
+	Raw         json.RawMessage `json:"raw,omitempty"`
+	CreatedAt   time.Time       `json:"createdAt"`
+}
+
+type Campaign struct {
+	ID          uuid.UUID  `json:"id"`
+	Slug        string     `json:"slug"` // = utm_campaign
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	StartsAt    *time.Time `json:"startsAt,omitempty"`
+	EndsAt      *time.Time `json:"endsAt,omitempty"`
+	Active      bool       `json:"active"`
+}
+
+type IdeaStatus string
+
+const (
+	IdeaNew       IdeaStatus = "NEW"
+	IdeaAccepted  IdeaStatus = "ACCEPTED"
+	IdeaDiscarded IdeaStatus = "DISCARDED"
+)
+
+type IdeaOrigin string
+
+const (
+	OriginLLM    IdeaOrigin = "LLM"
+	OriginManual IdeaOrigin = "MANUAL"
+)
+
+type Idea struct {
+	ID           uuid.UUID  `json:"id"`
+	SourceItemID *uuid.UUID `json:"sourceItemId,omitempty"`
+	CampaignID   *uuid.UUID `json:"campaignId,omitempty"`
+	Title        string     `json:"title"`
+	Angle        string     `json:"angle"`
+	Notes        string     `json:"notes"`
+	Status       IdeaStatus `json:"status"`
+	Origin       IdeaOrigin `json:"origin"`
+	LLMJobID     *uuid.UUID `json:"llmJobId,omitempty"`
+	CreatedBy    string     `json:"createdBy"`
+	CreatedAt    time.Time  `json:"createdAt"`
+}
+
+type Post struct {
+	ID         uuid.UUID  `json:"id"`
+	IdeaID     uuid.UUID  `json:"ideaId"`
+	CampaignID *uuid.UUID `json:"campaignId,omitempty"`
+	TargetURL  string     `json:"targetUrl"`
+	CreatedAt  time.Time  `json:"createdAt"`
+}
+
+// DraftStatus is the review state of a platform draft. Transitions are owned
+// by package review; nothing else may change a draft's status.
+type DraftStatus string
+
+const (
+	DraftDraft      DraftStatus = "DRAFT"
+	DraftInReview   DraftStatus = "IN_REVIEW"
+	DraftApproved   DraftStatus = "APPROVED"
+	DraftRejected   DraftStatus = "REJECTED"
+	DraftScheduled  DraftStatus = "SCHEDULED"
+	DraftPublishing DraftStatus = "PUBLISHING"
+	DraftPublished  DraftStatus = "PUBLISHED"
+	DraftFailed     DraftStatus = "FAILED"
+)
+
+type PlatformDraft struct {
+	ID              uuid.UUID       `json:"id"`
+	PostID          uuid.UUID       `json:"postId"`
+	Platform        string          `json:"platform"`
+	AccountID       *uuid.UUID      `json:"accountId,omitempty"`
+	VariantNo       int             `json:"variantNo"`
+	Adapter         string          `json:"adapter"`
+	LLMJobID        *uuid.UUID      `json:"llmJobId,omitempty"`
+	Text            string          `json:"text"`
+	Hashtags        []string        `json:"hashtags"`
+	LinkURL         string          `json:"linkUrl"`
+	Media           json.RawMessage `json:"media,omitempty"`
+	Status          DraftStatus     `json:"status"`
+	Version         int             `json:"version"`
+	ApprovedVersion *int            `json:"approvedVersion,omitempty"`
+	Selected        bool            `json:"selected"`
+	Warnings        []Warning       `json:"warnings"`
+	CreatedAt       time.Time       `json:"createdAt"`
+	UpdatedAt       time.Time       `json:"updatedAt"`
+	UpdatedBy       string          `json:"updatedBy"`
+}
+
+type Warning struct {
+	Code    string `json:"code"` // "forbidden-phrase", "too-long", …
+	Message string `json:"message"`
+}
+
+type ReviewEvent struct {
+	ID           uuid.UUID   `json:"id"`
+	DraftID      uuid.UUID   `json:"draftId"`
+	Actor        string      `json:"actor"`
+	Action       string      `json:"action"`
+	FromStatus   DraftStatus `json:"fromStatus"`
+	ToStatus     DraftStatus `json:"toStatus"`
+	Comment      string      `json:"comment"`
+	DraftVersion int         `json:"draftVersion"`
+	CreatedAt    time.Time   `json:"createdAt"`
+}
+
+type TimeSlot struct {
+	ID        uuid.UUID    `json:"id"`
+	Platform  string       `json:"platform"`
+	AccountID *uuid.UUID   `json:"accountId,omitempty"`
+	Weekday   time.Weekday `json:"weekday"`
+	LocalTime string       `json:"localTime"` // "18:30"
+	Timezone  string       `json:"timezone"`
+	Active    bool         `json:"active"`
+}
+
+type Recurrence struct {
+	ID       uuid.UUID  `json:"id"`
+	DraftID  uuid.UUID  `json:"draftId"`
+	RRule    string     `json:"rrule"`
+	Timezone string     `json:"timezone"`
+	Until    *time.Time `json:"until,omitempty"`
+	MaxCount *int       `json:"maxCount,omitempty"`
+}
+
+type ScheduleStatus string
+
+const (
+	SchedulePlanned   ScheduleStatus = "PLANNED"
+	ScheduleDue       ScheduleStatus = "DUE"
+	ScheduleDone      ScheduleStatus = "DONE"
+	ScheduleCancelled ScheduleStatus = "CANCELLED"
+	ScheduleFailed    ScheduleStatus = "FAILED"
+)
+
+type ScheduleEntry struct {
+	ID           uuid.UUID      `json:"id"`
+	DraftID      uuid.UUID      `json:"draftId"`
+	RecurrenceID *uuid.UUID     `json:"recurrenceId,omitempty"`
+	PlannedAt    time.Time      `json:"plannedAt"`
+	Status       ScheduleStatus `json:"status"`
+	CreatedAt    time.Time      `json:"createdAt"`
+}
+
+type PublicationStatus string
+
+const (
+	PublicationPending   PublicationStatus = "PENDING"
+	PublicationPublished PublicationStatus = "PUBLISHED"
+	PublicationFailed    PublicationStatus = "FAILED"
+)
+
+type Publication struct {
+	ID              uuid.UUID         `json:"id"`
+	ScheduleEntryID uuid.UUID         `json:"scheduleEntryId"`
+	DraftID         uuid.UUID         `json:"draftId"`
+	Platform        string            `json:"platform"`
+	AccountID       uuid.UUID         `json:"accountId"`
+	IdempotencyKey  string            `json:"idempotencyKey"`
+	ExternalPostID  string            `json:"externalPostId,omitempty"`
+	ExternalURL     string            `json:"externalUrl,omitempty"`
+	Status          PublicationStatus `json:"status"`
+	Attempts        int               `json:"attempts"`
+	LastError       string            `json:"lastError,omitempty"`
+	PublishedAt     *time.Time        `json:"publishedAt,omitempty"`
+}
+
+type PlatformAccount struct {
+	ID             uuid.UUID       `json:"id"`
+	Platform       string          `json:"platform"`
+	DisplayName    string          `json:"displayName"`
+	Settings       json.RawMessage `json:"settings"` // non-secret, e.g. instance URL
+	CredentialsEnc []byte          `json:"-"`
+	Nonce          []byte          `json:"-"`
+	KeyVersion     int             `json:"-"`
+	TokenExpiresAt *time.Time      `json:"tokenExpiresAt,omitempty"`
+	Status         string          `json:"status"` // "connected", "expired", "error"
+	CreatedAt      time.Time       `json:"createdAt"`
+}
+
+type MetricSnapshot struct {
+	ID            uuid.UUID       `json:"id"`
+	PublicationID uuid.UUID       `json:"publicationId"`
+	FetchedAt     time.Time       `json:"fetchedAt"`
+	Impressions   *int64          `json:"impressions,omitempty"`
+	Reach         *int64          `json:"reach,omitempty"`
+	Likes         *int64          `json:"likes,omitempty"`
+	Shares        *int64          `json:"shares,omitempty"`
+	Comments      *int64          `json:"comments,omitempty"`
+	Clicks        *int64          `json:"clicks,omitempty"`
+	Raw           json.RawMessage `json:"raw,omitempty"`
+}
+
+type LLMJobStatus string
+
+const (
+	JobQueued  LLMJobStatus = "QUEUED"
+	JobRunning LLMJobStatus = "RUNNING"
+	JobDone    LLMJobStatus = "DONE"
+	JobFailed  LLMJobStatus = "FAILED"
+)
+
+type LLMJob struct {
+	ID          uuid.UUID       `json:"id"`
+	Task        string          `json:"task"`
+	Status      LLMJobStatus    `json:"status"`
+	Strategy    string          `json:"strategy"`
+	Request     json.RawMessage `json:"request"`
+	Result      json.RawMessage `json:"result,omitempty"`
+	Correlation json.RawMessage `json:"correlation,omitempty"` // e.g. {"ideaId": "..."}
+	CreatedAt   time.Time       `json:"createdAt"`
+	FinishedAt  *time.Time      `json:"finishedAt,omitempty"`
+}
+
+type LLMCallStatus string
+
+const (
+	CallSuccess     LLMCallStatus = "SUCCESS"
+	CallInvalidJSON LLMCallStatus = "INVALID_JSON"
+	CallTimeout     LLMCallStatus = "TIMEOUT"
+	CallLimit       LLMCallStatus = "LIMIT"
+	CallAuth        LLMCallStatus = "AUTH"
+	CallError       LLMCallStatus = "ERROR"
+)
+
+type LLMCall struct {
+	ID            uuid.UUID       `json:"id"`
+	JobID         uuid.UUID       `json:"jobId"`
+	Task          string          `json:"task"`
+	Adapter       string          `json:"adapter"`
+	Model         string          `json:"model,omitempty"`
+	Attempt       int             `json:"attempt"`
+	IsCorrection  bool            `json:"isCorrection"`
+	Prompt        string          `json:"prompt"`
+	ResponseRaw   string          `json:"responseRaw"`
+	ResponseJSON  json.RawMessage `json:"responseJson,omitempty"`
+	StderrExcerpt string          `json:"stderrExcerpt,omitempty"`
+	Status        LLMCallStatus   `json:"status"`
+	Error         string          `json:"error,omitempty"`
+	DurationMs    int64           `json:"durationMs"`
+	CreatedAt     time.Time       `json:"createdAt"`
+}
+
+// AdapterHealth is the externally visible state of one LLM adapter.
+type AdapterHealth string
+
+const (
+	HealthNotInstalled AdapterHealth = "NOT_INSTALLED"
+	HealthNotLoggedIn  AdapterHealth = "NOT_LOGGED_IN"
+	HealthUp           AdapterHealth = "UP"
+	HealthPaused       AdapterHealth = "PAUSED"
+	HealthUnreachable  AdapterHealth = "UNREACHABLE"
+	HealthDisabled     AdapterHealth = "DISABLED"
+)
+
+type AdapterState struct {
+	Adapter            string        `json:"adapter"`
+	InstalledVersion   string        `json:"installedVersion,omitempty"`
+	InstallConfirmedBy string        `json:"installConfirmedBy,omitempty"`
+	InstallConfirmedAt *time.Time    `json:"installConfirmedAt,omitempty"`
+	Health             AdapterHealth `json:"health"`
+	PausedUntil        *time.Time    `json:"pausedUntil,omitempty"`
+	PauseReason        string        `json:"pauseReason,omitempty"`
+	LastProbeAt        *time.Time    `json:"lastProbeAt,omitempty"`
+	UpdatedAt          time.Time     `json:"updatedAt"`
+}
+
+type AuditEntry struct {
+	ID         uuid.UUID       `json:"id"`
+	Actor      string          `json:"actor"`
+	Action     string          `json:"action"`
+	TargetType string          `json:"targetType"`
+	TargetID   string          `json:"targetId"`
+	Details    json.RawMessage `json:"details,omitempty"`
+	CreatedAt  time.Time       `json:"createdAt"`
+}
