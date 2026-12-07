@@ -1,6 +1,18 @@
 // Package mastodon implements the Mastodon connector: posting statuses with
 // an Idempotency-Key, reading favourites/reblogs/replies and connecting
 // accounts through OAuth with a per-instance app registration.
+//
+// The character limit differs between instances. Validate and Capabilities
+// report the stock limits (500 characters, URLs count as 23); callers that
+// know the target account should use publish.ValidateFor and
+// publish.CapabilitiesFor (implemented here as ValidateFor/CapabilitiesFor),
+// which read configuration.statuses from GET /api/v2/instance (fallback
+// /api/v1/instance, then the stock limits) and cache it per instance. Publish
+// always checks against the instance limits.
+//
+// Registered OAuth apps are cached per (instance URL, redirect URI) in an
+// AppStore (Options.Apps, in-memory by default) so BeginOAuth registers an
+// app only once per instance.
 package mastodon
 
 import (
@@ -12,6 +24,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -60,6 +74,16 @@ type Options struct {
 	Website    string
 	// Scopes requested on connect, default DefaultScopes.
 	Scopes string
+	// Apps caches registered OAuth apps; nil selects a MemoryAppStore.
+	Apps AppStore
+	// InstanceTTL is how long instance limits are cached, default
+	// DefaultInstanceTTL. InstanceFailureTTL is how long the fallback limits
+	// are cached after an instance could not be queried, default
+	// DefaultInstanceFailureTTL.
+	InstanceTTL        time.Duration
+	InstanceFailureTTL time.Duration
+	// Now is the clock used for cache expiry, default time.Now (tests).
+	Now func() time.Time
 }
 
 // Connector talks to Mastodon instances.
@@ -69,12 +93,23 @@ type Connector struct {
 	clientName string
 	website    string
 	scopes     string
+	apps       AppStore
+
+	instanceTTL        time.Duration
+	instanceFailureTTL time.Duration
+	now                func() time.Time
+	limits             limitsCache
+
+	// appLocks serializes app registration per AppStore key so concurrent
+	// connects to one instance register a single app.
+	appLocks sync.Map // appKey -> *sync.Mutex
 }
 
 var (
 	_ publish.Connector        = (*Connector)(nil)
 	_ publish.ConnectionTester = (*Connector)(nil)
 	_ publish.OAuthConnector   = (*Connector)(nil)
+	_ publish.AccountValidator = (*Connector)(nil)
 )
 
 // New returns a Mastodon connector.
@@ -88,11 +123,28 @@ func New(o Options) *Connector {
 	if o.Scopes == "" {
 		o.Scopes = DefaultScopes
 	}
-	return &Connector{http: o.HTTP, allowHTTP: o.AllowInsecureHTTP, clientName: o.ClientName, website: o.Website, scopes: o.Scopes}
+	if o.Apps == nil {
+		o.Apps = NewMemoryAppStore()
+	}
+	if o.InstanceTTL <= 0 {
+		o.InstanceTTL = DefaultInstanceTTL
+	}
+	if o.InstanceFailureTTL <= 0 {
+		o.InstanceFailureTTL = DefaultInstanceFailureTTL
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return &Connector{
+		http: o.HTTP, allowHTTP: o.AllowInsecureHTTP, clientName: o.ClientName, website: o.Website, scopes: o.Scopes,
+		apps: o.Apps, instanceTTL: o.InstanceTTL, instanceFailureTTL: o.InstanceFailureTTL, now: o.Now,
+	}
 }
 
 func (c *Connector) Platform() string { return domain.PlatformMastodon }
 
+// Capabilities returns the stock limits (MaxLength, LinkLength); see
+// CapabilitiesFor for the limits of a specific account's instance.
 func (c *Connector) Capabilities() publish.Capabilities {
 	return publish.Capabilities{
 		DisplayName: "Mastodon",
@@ -106,8 +158,14 @@ func (c *Connector) Capabilities() publish.Capabilities {
 	}
 }
 
+// Validate checks content against the stock limits without I/O. Use
+// ValidateFor (or publish.ValidateFor) when the account is known.
 func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
-	issues := publish.ValidateLength(pc.Render(), c.Capabilities())
+	return c.validate(pc, c.Capabilities())
+}
+
+func (c *Connector) validate(pc publish.PostContent, caps publish.Capabilities) []publish.Issue {
+	issues := publish.ValidateLength(pc.Render(), caps)
 	if l := strings.TrimSpace(pc.LinkURL); l != "" {
 		if u, err := url.Parse(l); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-URL."})
@@ -208,7 +266,8 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		return publish.PublishResult{}, err
 	}
 	text := pc.Render()
-	if issues := publish.ValidateLength(text, c.Capabilities()); len(issues) > 0 {
+	caps := capsWithLimits(c.Capabilities(), c.accountLimits(ctx, acc))
+	if issues := publish.ValidateLength(text, caps); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
 	body, _ := json.Marshal(statusBody{Status: text, Visibility: s.settings.Visibility, Language: s.settings.Language})

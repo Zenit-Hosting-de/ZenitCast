@@ -17,7 +17,15 @@ const accessToken = "access-token-SECRET"
 
 func setup(t *testing.T, h http.HandlerFunc) (*Connector, publish.Account, string) {
 	t.Helper()
-	srv := httptest.NewServer(h)
+	// Instance metadata is not part of these tests: answer 404 so the
+	// connector falls back to the stock limits.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/instance" || r.URL.Path == "/api/v1/instance" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		h(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	settings, _ := json.Marshal(Settings{InstanceURL: srv.URL + "/", Visibility: "unlisted", Language: "de"})
 	creds, _ := json.Marshal(Credentials{AccessToken: accessToken})
