@@ -23,6 +23,7 @@ Inhalt:
 7. [So wird das Hintergrundwissen genutzt](#7-so-wird-das-hintergrundwissen-genutzt)
 8. [Sicherheit](#8-sicherheit)
 9. [Fehlermeldungen](#9-fehlermeldungen)
+10. [Feed prüfen und Beispiele](#10-feed-prüfen-und-beispiele)
 
 ---
 
@@ -149,7 +150,9 @@ curl -sS \
 - Weiterleitungen werden gefolgt; mit Zugangsschlüssel aber nur zu `https://` auf demselben Host, damit der Schlüssel
   den Server nicht verlässt.
 
-So prüfst du deinen Endpunkt vorab gegen das Schema, z. B. mit
+Am einfachsten prüfst du deinen Endpunkt mit `zenitcast admin check-context-feed` (siehe
+[Abschnitt 10](#10-feed-prüfen-und-beispiele)). Ohne ZenitCast-Binary geht es auch mit einem beliebigen
+JSON-Schema-Validator, z. B. mit
 [`check-jsonschema`](https://github.com/python-jsonschema/check-jsonschema):
 
 ```sh
@@ -236,3 +239,84 @@ Ein fehlgeschlagener Abruf steht an der Quelle (Feld `lastError`), zum Beispiel:
 | `Der Kontext-Feed entspricht nicht dem Format v1 (Stelle /items/0/url, Regel „pattern“).` | Schemaverletzung; die Stelle zeigt auf das Feld im Dokument |
 | `Ein Zugangsschlüssel wird nur über HTTPS gesendet. …` | Schlüssel gesetzt, URL ist `http://` |
 | `Der Zugangsschlüssel der Quelle konnte nicht gelesen werden.` | Schlüssel lässt sich nicht entschlüsseln (z. B. falscher `ZENITCAST_ENCRYPTION_KEY`) |
+
+## 10. Feed prüfen und Beispiele
+
+### `zenitcast admin check-context-feed`
+
+Der Befehl prüft ein Dokument mit **demselben Code**, den die Quelle beim Abruf verwendet (Schema v1 inklusive der
+Formate `date-time` und `uri`, Deduplizierung, Gültigkeit von `validUntil`), und fasst das Ergebnis zusammen. Er
+braucht weder Datenbank noch Konfiguration.
+
+```sh
+zenitcast admin check-context-feed feed.json                          # Datei
+zenitcast admin check-context-feed - < feed.json                      # Standardeingabe
+ZC_FEED_KEY='<Zugangsschlüssel>' \
+  zenitcast admin check-context-feed https://backend.example.com/zenitcast/context.json --key-env ZC_FEED_KEY
+```
+
+- Eine **URL** wird wie beim Abruf durch die Quelle geladen: gleicher SSRF-Schutz (inklusive
+  `ZENITCAST_SOURCES_BLOCK_PRIVATE`), höchstens 10 MiB, Zeitlimit 30 s, gleiche Header.
+- Der **Zugangsschlüssel** wird nie als Argument übergeben (er stünde sonst in der Shell-Historie und in der
+  Prozessliste). `--key-env NAME` nennt die Umgebungsvariable, aus der er gelesen wird. Er wird nur über HTTPS und nur
+  an denselben Host gesendet und erscheint nicht in der Ausgabe.
+- Im Container: `docker compose exec app zenitcast admin check-context-feed <URL>` bzw.
+  `kubectl -n zenitcast exec deploy/app -- zenitcast admin check-context-feed <URL>`. So prüfst du auch, ob die App
+  den Endpunkt aus ihrem Netz erreicht (NetworkPolicy, Firewall).
+- Exit-Code `0`: Dokument gültig. Exit-Code `1`: Fehler (ungültig, nicht erreichbar, falscher Aufruf).
+
+Die Ausgabe ist deutsch und nennt bei einem Fehler die Stelle im Dokument als JSON-Pointer, zum Beispiel:
+
+```text
+Kontext-Feed: feed.json
+Ergebnis: Fehler – Der Kontext-Feed entspricht nicht dem Format v1 (Stelle /items/0/url, Regel „pattern“).
+```
+
+Bei einem gültigen Dokument listet sie die `items` (neueste zuerst; doppelte `id` werden als ignoriert gezählt), die
+`context`-Einträge mit Länge und Status (gültig, gültig bis, abgelaufen) und wie viele Zeichen der aktiven Einträge
+in die Prompts gingen, verglichen mit der Grenze von 8 000 Zeichen:
+
+```text
+Hintergrundwissen (context): 4
+  - tarife-vps  Aktuelle VPS-Tarife  (256 Zeichen, gültig)
+  …
+  aktiv: 4, abgelaufen: 0
+
+Zeichen für Prompts: 862 von höchstens 8000 (Titel und Text der aktiven Einträge)
+```
+
+Passt das Hintergrundwissen nicht in die Grenze, sagt eine Warnung, wie viele Einträge in den Prompt kämen. Die
+Grenze gilt für alle aktiven Kontext-Feeds zusammen; prüfst du einen einzelnen Feed, zeigt die Zahl also den
+günstigsten Fall.
+
+### Beispiele im Repository
+
+Unter [`examples/context-feed/`](../examples/context-feed/) liegen:
+
+| Datei | Inhalt |
+|---|---|
+| [`example.json`](../examples/context-feed/example.json) | Gültiges Beispiel-Dokument eines Hosting-Anbieters mit erfundenen Daten: Anlässe (neue Funktion, Wartungsfenster, neuer Standort, neue Anleitung) und Hintergrundwissen (Tarife, Unternehmensfakten, befristete Aktion mit `validUntil`). Ein Test stellt sicher, dass es gültig bleibt. |
+| [`server/main.go`](../examples/context-feed/server/main.go) | Kleiner Endpunkt in Go, nur Standardbibliothek: liefert ein JSON-Dokument unter `GET /zenitcast/context.json` aus, prüft `Authorization: Bearer <ZC_FEED_KEY>` in konstanter Zeit und antwortet bei ungültigem JSON mit `500` statt ein kaputtes Dokument auszuliefern. |
+
+Den Beispiel-Server lokal starten und prüfen:
+
+```sh
+export ZC_FEED_KEY="$(openssl rand -hex 32)"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 \
+  -subj /CN=localhost -keyout key.pem -out cert.pem
+go run ./examples/context-feed/server -file examples/context-feed/example.json \
+  -tls-cert cert.pem -tls-key key.pem -addr 127.0.0.1:8090
+curl -sS --cacert cert.pem -H "Authorization: Bearer $ZC_FEED_KEY" https://localhost:8090/zenitcast/context.json
+```
+
+Ohne `-tls-cert`/`-tls-key` spricht der Server reines HTTP, zum Beispiel hinter einem Reverse Proxy, der TLS
+terminiert; ZenitCast sendet einen Zugangsschlüssel nur an eine `https://`-URL. Ist `ZC_FEED_KEY` leer, liefert der
+Server das Dokument ohne Schlüssel aus und warnt beim Start.
+
+`zenitcast admin check-context-feed` lehnt Adressen auf Loopback (`localhost`, `127.0.0.1`) wie die Quelle selbst ab.
+Den lokal laufenden Beispiel-Server prüfst du deshalb mit `curl … > feed.json` und
+`zenitcast admin check-context-feed feed.json`; einen echten Endpunkt prüfst du direkt über seine URL.
+
+Für dein eigenes Backend: Baue das Dokument aus deinen Daten, vergib stabile `id`s, liefere in `context` immer den
+vollständigen aktuellen Stand (wichtigstes zuerst) und stelle einen eigenen, nur lesenden Schlüssel für ZenitCast
+aus. Prüfe das Ergebnis vor dem Anlegen der Quelle mit `zenitcast admin check-context-feed`.
