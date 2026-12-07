@@ -263,6 +263,10 @@ Im Entwurf kannst du:
 - bei Varianten eine **auswählen**,
 - ihn **zur Freigabe einreichen**.
 
+**Ungespeicherte Änderungen:** Verlässt du den Entwurf mit ungespeichertem Text (andere Seite, andere Variante, andere
+Plattform), fragt ZenitCast nach. Mit **Weiter bearbeiten** bleibst du im Entwurf, mit **Verwerfen und verlassen**
+gehen die Änderungen verloren. Beim Neuladen oder Schließen des Tabs warnt der Browser.
+
 **Varianten:** Pro Idee und Plattform wird immer nur **die gewählte Variante** freigegeben, eingeplant und
 veröffentlicht. Einen A/B-Test mit mehreren Varianten gibt es nicht. Die anderen Varianten kannst du ansehen und
 bearbeiten, aber nicht freigeben. Ist die gewählte Variante eingeplant oder fehlgeschlagen, hebe erst ihre Planung auf,

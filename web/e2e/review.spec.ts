@@ -217,3 +217,33 @@ test('Freigabe: compare variants side by side, select one, keep X posts within 2
   await expect(page.getByText('Prüfung für X')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Freigeben' })).toBeEnabled();
 });
+
+test('Freigabe: leaving the editor with unsaved text asks first', async ({ page, api }) => {
+  await api({ loggedIn: true });
+  await page.goto('/review/draft-1');
+  const text = page.getByLabel('Post-Text');
+  await expect(text).toHaveValue(/Mit Zeitslots/);
+
+  // Without changes there is no question.
+  await page.getByRole('link', { name: 'Zur Liste' }).click();
+  await expect(page).toHaveURL(/\/review$/);
+  await page.goBack();
+  await expect(text).toHaveValue(/Mit Zeitslots/);
+
+  await text.fill('Meine ungespeicherte Fassung');
+  await page.getByRole('link', { name: 'Zur Liste' }).click();
+  const ask = page.getByRole('dialog', { name: 'Ungespeicherte Änderungen verwerfen?' });
+  await expect(ask).toBeVisible();
+  await checkPage(page, 'Dialog ungespeicherte Änderungen');
+
+  // Keep editing: the page and the text stay.
+  await ask.getByRole('button', { name: 'Weiter bearbeiten' }).click();
+  await expect(ask).toBeHidden();
+  await expect(page).toHaveURL(/\/review\/draft-1$/);
+  await expect(text).toHaveValue('Meine ungespeicherte Fassung');
+
+  // Discard and leave.
+  await page.getByRole('link', { name: 'Zur Liste' }).click();
+  await ask.getByRole('button', { name: 'Verwerfen und verlassen' }).click();
+  await expect(page).toHaveURL(/\/review$/);
+});

@@ -1,5 +1,6 @@
 import { Component, computed, inject, input, linkedSignal, resource, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { Observable } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
@@ -54,6 +55,7 @@ interface VariantView {
  */
 @Component({
   selector: 'app-review-editor-page',
+  host: { '(window:beforeunload)': 'warnBeforeUnload($event)' },
   imports: [
     LoadError,
     Loading,
@@ -523,6 +525,30 @@ export class ReviewEditorPage {
   protected readonly platformLabel = platformName;
   protected statusLabel(s: string) {
     return statusOf(DRAFT_STATUS, s);
+  }
+
+  /**
+   * CanDeactivate (app.routes.ts): leaving with unsaved text asks first, so a
+   * click on another variant, platform or page does not lose the edit.
+   */
+  canLeave(): boolean | Observable<boolean> {
+    if (!this.dirty() || !this.canEdit()) {
+      return true;
+    }
+    return this.dialog.confirm({
+      title: 'Ungespeicherte Änderungen verwerfen?',
+      body: 'Du hast den Text geändert, aber nicht gespeichert. Wenn du die Seite verlässt, gehen die Änderungen verloren.',
+      confirmLabel: 'Verwerfen und verlassen',
+      cancelLabel: 'Weiter bearbeiten',
+      danger: true,
+    });
+  }
+
+  /** Reload or closing the tab: the browser shows its own warning. */
+  protected warnBeforeUnload(event: BeforeUnloadEvent): void {
+    if (this.dirty() && this.canEdit()) {
+      event.preventDefault();
+    }
   }
 
   protected update(field: keyof EditorModel, value: string): void {

@@ -1,7 +1,7 @@
 import { Provider } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { Observable, of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
 import { PlatformDraft, User } from '../core/models';
@@ -577,5 +577,53 @@ describe('ReviewEditorPage unschedule', () => {
     await settle(fixture);
     expect(requests.some((r) => r.url === '/api/drafts/d1/unschedule')).toBe(false);
     expect(el.querySelector('textarea')?.value).toBe('Ungespeichert');
+  });
+});
+
+describe('ReviewEditorPage leaving with unsaved text', () => {
+  it('lets you leave without asking when nothing changed', async () => {
+    const mocks = actionMocks();
+    const { fixture } = await setup(draft({}), { providers: mocks.providers });
+    expect(fixture.componentInstance.canLeave()).toBe(true);
+    expect(mocks.zDialog.confirm).not.toHaveBeenCalled();
+  });
+
+  it('asks in a danger dialog and stays when you keep editing', async () => {
+    const mocks = actionMocks({ confirm: false });
+    const { fixture } = await setup(draft({}), { providers: mocks.providers });
+    await type(fixture, 'Ungespeichert');
+    const answer = fixture.componentInstance.canLeave();
+    expect(answer).not.toBe(true);
+    let leave: boolean | undefined;
+    (answer as Observable<boolean>).subscribe((v) => (leave = v));
+    expect(leave).toBe(false);
+    expect(mocks.zDialog.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Ungespeicherte Änderungen verwerfen?',
+        confirmLabel: 'Verwerfen und verlassen',
+        cancelLabel: 'Weiter bearbeiten',
+        danger: true,
+      }),
+    );
+  });
+
+  it('leaves when you confirm discarding', async () => {
+    const mocks = actionMocks({ confirm: true });
+    const { fixture } = await setup(draft({}), { providers: mocks.providers });
+    await type(fixture, 'Ungespeichert');
+    let leave: boolean | undefined;
+    (fixture.componentInstance.canLeave() as Observable<boolean>).subscribe((v) => (leave = v));
+    expect(leave).toBe(true);
+  });
+
+  it('asks the browser to warn before a reload with unsaved text', async () => {
+    const { fixture } = await setup(draft({}));
+    const clean = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(clean);
+    expect(clean.defaultPrevented).toBe(false);
+    await type(fixture, 'Ungespeichert');
+    const dirty = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirty);
+    expect(dirty.defaultPrevented).toBe(true);
   });
 });

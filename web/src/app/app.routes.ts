@@ -1,4 +1,5 @@
 import { Routes } from '@angular/router';
+import { Observable } from 'rxjs';
 import { authGuard, guestGuard, roleGuard, setupGuard, setupPageGuard } from './core/guards';
 import { Shell } from './layout/shell';
 
@@ -44,6 +45,8 @@ export const routes: Routes = [
       {
         path: 'review/:id',
         title: 'Entwurf · ZenitCast',
+        // Asks before unsaved text is lost (also when switching variants or platforms).
+        canDeactivate: [(page: { canLeave(): boolean | Observable<boolean> }) => page.canLeave()],
         loadComponent: () => import('./pages/review-editor').then((m) => m.ReviewEditorPage),
       },
       {
