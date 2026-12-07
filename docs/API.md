@@ -86,7 +86,9 @@ Source responses (list, detail, create, update) never contain `cursor` or an acc
 not expired) and `"contextUpdatedAt": time` (last stored snapshot; absent before the first successful poll).
 `POST`/`PATCH` accept the write-only field `"accessKey"` (type `context` only): a non-empty string sets or replaces
 the key, `""` or `null` removes it, an absent field keeps it. A key requires an `https://` URL; otherwise the request
-fails with `422` and a detail on `accessKey`. The read-only fields `accessKeySet`, `contextCount` and
+fails with `422` and a detail on `accessKey`. A `PATCH` that moves the URL of a source with a stored key to another
+origin (scheme or host) must also send `accessKey` (the key again, or `""`/`null`); otherwise it fails with `422` and
+a detail on `accessKey`, so the key never goes to another server unnoticed. The read-only fields `accessKeySet`, `contextCount` and
 `contextUpdatedAt` are ignored in requests. Format of context feeds: [CONTEXT_FEED.md](CONTEXT_FEED.md).
 
 ## Posts, drafts and review

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -155,6 +156,22 @@ func (s *Server) resolveAccessKey(src *domain.Source, in sourceInput, stored boo
 		}
 	}
 	return change, nil
+}
+
+// configOrigin returns scheme and host of the "url" of a source config in
+// lower case ("" without a parsable URL).
+func configOrigin(cfg json.RawMessage) string {
+	var c struct {
+		URL string `json:"url"`
+	}
+	if json.Unmarshal(cfg, &c) != nil {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(c.URL))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 }
 
 func keyAuditValue(change *string) string {
@@ -408,6 +425,7 @@ func (s *Server) updateSource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, invalid("type", "Der Typ einer Quelle lässt sich nicht ändern."))
 		return
 	}
+	oldConfig := src.Config
 	if err := s.applySource(r, src, in); err != nil {
 		s.fail(w, r, err)
 		return
@@ -415,6 +433,13 @@ func (s *Server) updateSource(w http.ResponseWriter, r *http.Request) {
 	keys, err := s.vault.SourcesWithAccessKey(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	// A stored key must not silently go to another server: when the URL
+	// points to another origin, the key has to be entered again or removed.
+	if keys[src.ID] && !in.AccessKey.Set && configOrigin(oldConfig) != configOrigin(src.Config) {
+		s.fail(w, r, invalid("accessKey", "Die URL zeigt auf einen anderen Server. Bitte gib den Zugangsschlüssel "+
+			"erneut ein oder entferne ihn."))
 		return
 	}
 	keyChange, err := s.resolveAccessKey(src, in, keys[src.ID])

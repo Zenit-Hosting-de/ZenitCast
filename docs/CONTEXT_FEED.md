@@ -175,6 +175,9 @@ check-jsonschema --schemafile defaults/schemas/context-feed.v1.schema.json feed.
   mitgelöscht; bei einer Schlüsselrotation (`ZENITCAST_ENCRYPTION_KEY_OLD`) wird er mit neu verschlüsselt.
 - **Nur über HTTPS:** Ist ein Schlüssel gesetzt, lehnt ZenitCast eine `http://`-URL ab (beim Speichern und beim
   Abruf).
+- **Anderer Server:** Änderst du die URL einer Quelle mit Schlüssel so, dass sie auf einen anderen Server zeigt
+  (anderes Schema oder anderer Host), musst du den Schlüssel im selben Schritt erneut eingeben oder entfernen. So geht
+  der Schlüssel nie unbemerkt an einen anderen Server. Ein anderer Pfad auf demselben Server behält den Schlüssel.
 - Abgerufen wird in der Rolle `app`, die Datenbank und Verschlüsselungsschlüssel hat. Der `worker` braucht weder den
   Schlüssel noch Zugriff auf den Endpunkt.
 - Empfehlung für dein Backend: einen eigenen, nur lesenden Schlüssel nur für ZenitCast ausstellen, damit du ihn

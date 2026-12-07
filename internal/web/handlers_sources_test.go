@@ -117,6 +117,21 @@ func TestContextSourceAccessKeyWriteOnly(t *testing.T) {
 	if c != 200 || !strings.Contains(string(raw), `"accessKeySet":true`) || strings.Contains(string(raw), key) {
 		t.Fatalf("patch name: %d %s", c, raw)
 	}
+	// Moving the URL to another server keeps no key silently: it must be
+	// entered again (or removed); the same server keeps it.
+	c, raw, _ = e.req("PATCH", "/api/sources/"+id, map[string]any{"config": map[string]any{"url": "https://evil.example.net/feed"}}, true)
+	if c != 422 || !strings.Contains(string(raw), "accessKey") {
+		t.Fatalf("patch to other origin: %d %s", c, raw)
+	}
+	c, raw, _ = e.req("PATCH", "/api/sources/"+id, map[string]any{"config": map[string]any{"url": "https://CTX.example.org/other"}}, true)
+	if c != 200 || !strings.Contains(string(raw), `"accessKeySet":true`) {
+		t.Fatalf("patch path on same origin: %d %s", c, raw)
+	}
+	c, raw, _ = e.req("PATCH", "/api/sources/"+id, map[string]any{"config": map[string]any{"url": "https://new.example.org/feed"},
+		"accessKey": key}, true)
+	if stored, _ := e.vault.SourceAccessKey(ctx, created.ID); c != 200 || stored != key {
+		t.Fatalf("patch to other origin with key: %d %s", c, raw)
+	}
 	// Replace, then clear together with the switch to http.
 	c, raw, _ = e.req("PATCH", "/api/sources/"+id, map[string]any{"accessKey": "neu-456"}, true)
 	if stored, _ := e.vault.SourceAccessKey(ctx, created.ID); c != 200 || stored != "neu-456" || strings.Contains(string(raw), "neu-456") {
