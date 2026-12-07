@@ -104,9 +104,9 @@ npm ci
 npm start                 # ng serve on http://localhost:4200
 ```
 
-The dev server proxies backend requests to `http://localhost:8080` via `web/proxy.conf.json`: `/api` (including the
-WebSocket endpoints under `/api/ws`, with `"ws": true`), `/healthz`, `/readyz` and `/metrics`. Session cookies work
-because the browser only talks to `localhost:4200`. Set `ZENITCAST_PUBLIC_URL=http://localhost:4200` so OAuth
+The dev server proxies `/api` to `http://localhost:8080` via `web/proxy.conf.json` (including the WebSocket
+endpoints under `/api/ws`, with `"ws": true`). `/healthz`, `/readyz` and `/metrics` are not proxied: query them on
+`:8080` directly. Session cookies work because the browser only talks to `localhost:4200`. Set `ZENITCAST_PUBLIC_URL=http://localhost:4200` so OAuth
 callbacks and links point at the dev server.
 
 A production build (`npm run build`) writes to `internal/web/dist`, which the Go binary embeds.
