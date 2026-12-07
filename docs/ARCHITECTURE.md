@@ -180,12 +180,17 @@ Beispiel `llm` (gekürzt):
     "default": { "strategy": "primary-fallback", "adapters": ["claude", "antigravity"] },
     "tasks": {
       "ideas":          { "strategy": "primary-fallback", "adapters": ["antigravity", "claude"] },
-      "drafts":         { "strategy": "primary-fallback", "adapters": ["claude", "antigravity"] },
-      "draft-variants": { "strategy": "fan-out",          "adapters": ["claude", "antigravity"] }
+      "drafts":         { "strategy": "primary-fallback" },
+      "draft-variants": { "strategy": "fan-out" }
     }
   }
 }
 ```
+
+Eine Aufgaben-Route unter `routing.tasks` braucht eine `strategy`, darf `adapters` aber weglassen; dann gilt die
+Adapterliste aus `routing.default`. Dasselbe gilt, wenn keiner der genannten Adapter konfiguriert und aktiv ist: Die Route behält ihre
+Strategie und übernimmt die Adapterliste von `routing.default`. So wird ein Adapter, der nur in `routing.default`
+ergänzt wird, auch von diesen Aufgaben genutzt.
 
 Ein **Preset** (`defaults/presets/claude.json`) beschreibt alles, was zu einer CLI gehört; ein Adapter kann jedes Feld
 überschreiben:
@@ -296,7 +301,7 @@ Job aus Redis ─▶ Router wählt Kandidaten (Strategie; pausierte und ausgelog
 | `primary-fallback` | Adapter in Listenreihenfolge; der nächste nur bei Fehler, Limit, Timeout oder ungültiger Antwort. |
 | `round-robin` | Startadapter rotiert pro Aufgabe (Zähler in Redis), der Rest der Liste dient als Fallback. |
 | `fan-out` | Gleicher Prompt an alle Adapter der Liste; jedes Ergebnis wird eine Variante (zwei Varianten zur Auswahl). |
-| pro Aufgabe | `routing.tasks.<aufgabe>` mit einer der Strategien oben. |
+| pro Aufgabe | `routing.tasks.<aufgabe>` mit einer der Strategien oben; ohne `adapters` (oder ohne aktiven Adapter darin) gilt die Adapterliste von `routing.default`. |
 
 ### 5.5 Isolation
 
