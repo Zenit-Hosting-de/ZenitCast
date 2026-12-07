@@ -13,7 +13,9 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -89,7 +91,10 @@ type Options struct {
 	UTM UTMBuilder
 	// IdeasPerItem (default 3).
 	IdeasPerItem int
-	Logger       *slog.Logger
+	// BackgroundLimit caps the background knowledge from context feeds
+	// in one prompt (characters; default DefaultBackgroundLimit).
+	BackgroundLimit int
+	Logger          *slog.Logger
 }
 
 // Service runs the idea and draft flows.
@@ -109,6 +114,9 @@ func New(opts Options) (*Service, error) {
 	}
 	if opts.Prompts == nil {
 		opts.Prompts = &PromptBuilder{Registry: opts.Registry}
+	}
+	if opts.BackgroundLimit <= 0 {
+		opts.BackgroundLimit = DefaultBackgroundLimit
 	}
 	if opts.IdeasPerItem <= 0 {
 		opts.IdeasPerItem = DefaultIdeasPerItem
@@ -215,6 +223,34 @@ func truncate(s string, n int) string {
 	return strings.TrimSpace(string(r[:n-1])) + "…"
 }
 
+// background returns the active background knowledge of the enabled
+// context feed sources for a prompt, newest snapshot first and capped at
+// BackgroundLimit. Errors are logged: a prompt without background
+// knowledge is better than no idea at all.
+func (s *Service) background(ctx context.Context) []BackgroundEntry {
+	list, err := s.st.ListSourceContexts(ctx, true)
+	if err != nil {
+		s.log.Warn("load background knowledge", "err", err)
+		return nil
+	}
+	sort.SliceStable(list, func(i, j int) bool { return list[i].UpdatedAt.After(list[j].UpdatedAt) })
+	now := time.Now()
+	var entries []BackgroundEntry
+	for _, c := range list {
+		for _, e := range c.Entries {
+			if e.Active(now) {
+				entries = append(entries, BackgroundEntry{Source: c.SourceName, Title: e.Title, Text: e.Text, URL: e.URL})
+			}
+		}
+	}
+	out, dropped, shortened := CapBackground(entries, s.opts.BackgroundLimit)
+	if dropped > 0 || shortened {
+		s.log.Info("background knowledge truncated", "entries", len(entries), "kept", len(out), "dropped", dropped,
+			"shortened", shortened, "limit", s.opts.BackgroundLimit)
+	}
+	return out
+}
+
 // ---- ideas ----------------------------------------------------------------
 
 // GenerateIdeas enqueues an ideas job for a source item. The source's
@@ -252,7 +288,8 @@ func (s *Service) GenerateIdeas(ctx context.Context, item domain.SourceItem) (*d
 		Campaign        *promptCampaign `json:"campaign,omitempty"`
 		TargetPlatforms []string        `json:"targetPlatforms,omitempty"`
 	}{sourceData(src, &item), campaignData(campaign), platforms}
-	prompt, err := s.opts.Prompts.Build(s.opts.Config, PromptRequest{Task: domain.TaskIdeas, Vars: vars, Data: data})
+	prompt, err := s.opts.Prompts.Build(s.opts.Config, PromptRequest{Task: domain.TaskIdeas, Vars: vars, Data: data,
+		Background: s.background(ctx)})
 	if err != nil {
 		return nil, err
 	}
@@ -621,9 +658,11 @@ func (s *Service) enqueueDrafts(ctx context.Context, post domain.Post, idea doma
 		Campaign  *promptCampaign `json:"campaign,omitempty"`
 		TargetURL string          `json:"targetUrl,omitempty"`
 	}{promptIdea{idea.Title, idea.Angle, idea.Notes}, sourceData(src, item), campaignData(campaign), post.TargetURL}
+	background := s.background(ctx)
 	for _, p := range platforms {
 		link, _ := s.draftLink(post, p, campaign)
-		prompt, err := s.opts.Prompts.Build(s.opts.Config, PromptRequest{Task: task, Platform: p, Data: data, Link: link})
+		prompt, err := s.opts.Prompts.Build(s.opts.Config, PromptRequest{Task: task, Platform: p, Data: data, Link: link,
+			Background: background})
 		if err != nil {
 			return res, queued, err
 		}
