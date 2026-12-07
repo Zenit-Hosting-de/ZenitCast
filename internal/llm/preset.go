@@ -38,6 +38,33 @@ type Preset struct {
 	LimitDetection    LimitDetection `json:"limitDetection"`
 	AuthErrorPatterns []string       `json:"authErrorPatterns,omitempty"`
 	HealthProbe       HealthProbe    `json:"healthProbe"`
+	Credentials       CredentialSpec `json:"credentials,omitzero"`
+}
+
+// CredentialSpec describes where an imported credential archive goes. Dir
+// is the CLI's configuration directory relative to the CLI HOME
+// (<dataDir>/cli-home), e.g. ".claude": the archive content replaces that
+// directory. An empty Dir extracts the archive into HOME itself (entries are
+// merged file by file).
+type CredentialSpec struct {
+	Dir string `json:"dir,omitempty"`
+}
+
+// CheckCredentialDir validates CredentialSpec.Dir: a relative,
+// slash-separated, clean path without ".." components ("" is allowed).
+func CheckCredentialDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if strings.ContainsAny(dir, "\\\x00:") || strings.HasPrefix(dir, "/") || path.Clean(dir) != dir || dir == "." {
+		return fmt.Errorf("credentials.dir %q must be a clean relative path", dir)
+	}
+	for _, part := range strings.Split(dir, "/") {
+		if part == ".." || part == "." || part == "" {
+			return fmt.Errorf("credentials.dir %q must not contain \".\" or \"..\"", dir)
+		}
+	}
+	return nil
 }
 
 type Vendor struct {
@@ -115,6 +142,9 @@ func (p *Preset) Validate() error {
 		if _, err := compilePattern(pat); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := CheckCredentialDir(p.Credentials.Dir); err != nil {
+		errs = append(errs, err)
 	}
 	if p.LimitDetection.ResetTimePattern != "" {
 		if _, err := regexp.Compile(p.LimitDetection.ResetTimePattern); err != nil {
@@ -284,8 +314,8 @@ type ResolveOptions struct {
 // effective preset. The adapter's "override" object is applied as a JSON
 // merge patch (RFC 7386) onto the preset JSON, then extraArgs are appended
 // to invoke.args. The result id is adapterID. Adapters without a preset, or
-// overrides that change invoke.command, install/uninstall/login commands or
-// install.versionCommand, are rejected with ErrCustomCommand unless
+// overrides that change invoke.command, install/uninstall/login commands,
+// install.versionCommand or credentials.dir, are rejected with ErrCustomCommand unless
 // opts.AllowCustomCommands is true. --dangerously-skip-permissions is always
 // rejected.
 func (r *PresetRegistry) Resolve(adapterID string, ac AdapterConfig, opts ResolveOptions) (Preset, error) {
@@ -346,7 +376,8 @@ func commandsChanged(a, b Preset) bool {
 		!eq(a.Install.Command, b.Install.Command) ||
 		!eq(a.Install.VersionCommand, b.Install.VersionCommand) ||
 		!eq(a.Uninstall.Command, b.Uninstall.Command) ||
-		!eq(a.Login.Command, b.Login.Command)
+		!eq(a.Login.Command, b.Login.Command) ||
+		a.Credentials.Dir != b.Credentials.Dir
 }
 
 // MergePatch applies an RFC 7386 JSON merge patch to target.

@@ -44,21 +44,38 @@ func (l ArchiveLimits) withDefaults() ArchiveLimits {
 var ErrUnsafeArchive = errors.New("worker: unsafe credential archive")
 
 // ImportArchive extracts a tar.gz or zip archive with a CLI's
-// configuration directory into <dataDir>/cli-home/<adapter>. The archive is
-// extracted into a temporary directory first; only when every entry passed
-// the checks does it replace the previous directory. Absolute paths, ".."
-// components, symlinks, hard links and device files are rejected; files
-// are written with mode 0600 (0700 if executable), directories 0700.
-func ImportArchive(dataDir, adapter string, data []byte, limits ArchiveLimits) error {
+// configuration into the CLI HOME (<dataDir>/cli-home), where the CLIs
+// look for it. dir is the preset's credentials.dir (llm.CredentialSpec):
+//
+//   - dir != "" (e.g. ".claude"): the archive content replaces
+//     HOME/<dir>. An archive whose entries all live below <dir> (or below a
+//     single top-level directory named like the last element of dir, e.g.
+//     "tar czf x.tgz -C ~ .claude") is unwrapped first.
+//   - dir == "": the archive is merged into HOME file by file; existing
+//     files with the same name are replaced, everything else is kept.
+//     Entries below .local/bin (the CLIs' executables) are rejected.
+//
+// The archive is extracted into a temporary directory first; only when
+// every entry passed the checks is anything changed. Absolute paths, ".."
+// components, symlinks, hard links and device files are rejected, as is
+// writing through an existing symlink below HOME; files are written with
+// mode 0600 (0700 if executable), directories 0700.
+func ImportArchive(dataDir, adapter, dir string, data []byte, limits ArchiveLimits) error {
 	if adapter == "" || strings.ContainsAny(adapter, `/\:`) || adapter == "." || adapter == ".." || strings.HasPrefix(adapter, ".") {
 		return fmt.Errorf("worker: invalid adapter id %q", adapter)
+	}
+	if err := llm.CheckCredentialDir(dir); err != nil {
+		return fmt.Errorf("worker: %w", err)
+	}
+	if dir != "" && reservedTop(dir) {
+		return fmt.Errorf("worker: credentials.dir %q is reserved", dir)
 	}
 	limits = limits.withDefaults()
 	home := llm.CLIHomeDir(dataDir)
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(home, ".import-"+adapter+"-")
+	tmp, err := os.MkdirTemp(home, importPrefix+adapter+"-")
 	if err != nil {
 		return err
 	}
@@ -76,16 +93,95 @@ func ImportArchive(dataDir, adapter string, data []byte, limits ArchiveLimits) e
 	if err != nil {
 		return err
 	}
+	if dir == "" {
+		return mergeInto(home, tmp)
+	}
+	return replaceDir(home, dir, unwrap(tmp, dir), adapter)
+}
 
-	target := filepath.Join(home, adapter)
+// Temporary names below HOME used by imports.
+const (
+	importPrefix = ".import-"
+	oldPrefix    = ".old-"
+)
+
+// reservedTop reports whether the first element of a slash-separated
+// relative path is one of the import's temporary names.
+func reservedTop(rel string) bool {
+	top, _, _ := strings.Cut(rel, "/")
+	return strings.HasPrefix(top, importPrefix) || strings.HasPrefix(top, oldPrefix)
+}
+
+// unwrap returns the directory below tmp whose content is the CLI's
+// configuration directory dir.
+func unwrap(tmp, dir string) string {
+	// Whole path present as the only chain of entries: <tmp>/<dir>.
+	cur := tmp
+	full := true
+	for _, part := range strings.Split(dir, "/") {
+		if !onlyDir(cur, part) {
+			full = false
+			break
+		}
+		cur = filepath.Join(cur, part)
+	}
+	if full {
+		return cur
+	}
+	if base := path.Base(dir); onlyDir(tmp, base) {
+		return filepath.Join(tmp, base)
+	}
+	return tmp
+}
+
+// onlyDir reports whether dir contains exactly one entry, a directory
+// called name.
+func onlyDir(dir, name string) bool {
+	es, err := os.ReadDir(dir)
+	return err == nil && len(es) == 1 && es[0].Name() == name && es[0].IsDir()
+}
+
+// ensureDirs creates HOME/<rel>'s parent directories (mode 0700) and fails
+// if one of them exists but is not a real directory (e.g. a symlink).
+func ensureDirs(home, rel string) error {
+	cur := home
+	parts := strings.Split(rel, "/")
+	for _, part := range parts[:len(parts)-1] {
+		cur = filepath.Join(cur, part)
+		if err := ensureDir(cur, rel); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureDir(p, rel string) error {
+	fi, err := os.Lstat(p)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return os.Mkdir(p, 0o700)
+	case err != nil:
+		return err
+	case !fi.IsDir():
+		return unsafeErr("%q: %s exists and is not a directory", rel, p)
+	}
+	return nil
+}
+
+// replaceDir replaces HOME/<dir> with src.
+func replaceDir(home, dir, src, adapter string) error {
+	if err := ensureDirs(home, dir); err != nil {
+		return err
+	}
+	target := filepath.Join(home, filepath.FromSlash(dir))
 	old := ""
 	if _, err := os.Lstat(target); err == nil {
-		old = filepath.Join(home, ".old-"+adapter+"-"+strconv.FormatInt(time.Now().UnixNano(), 36))
+		old = filepath.Join(home, oldPrefix+adapter+"-"+strconv.FormatInt(time.Now().UnixNano(), 36))
 		if err := os.Rename(target, old); err != nil {
 			return err
 		}
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	if err := os.Rename(src, target); err != nil {
 		if old != "" {
 			_ = os.Rename(old, target)
 		}
@@ -96,6 +192,67 @@ func ImportArchive(dataDir, adapter string, data []byte, limits ArchiveLimits) e
 	}
 	if old != "" {
 		_ = os.RemoveAll(old)
+	}
+	return nil
+}
+
+// mergeInto moves every file below src to the same relative path below
+// home, replacing existing files. All entries are checked before anything
+// is moved.
+func mergeInto(home, src string) error {
+	type entry struct {
+		rel string
+		dir bool
+	}
+	var entries []entry
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == src {
+			return nil
+		}
+		r, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		rel := filepath.ToSlash(r)
+		if reservedTop(rel) {
+			return unsafeErr("entry %q uses a reserved name", rel)
+		}
+		if rel == ".local/bin" || strings.HasPrefix(rel, ".local/bin/") {
+			return unsafeErr("entry %q would replace an installed program", rel)
+		}
+		entries = append(entries, entry{rel: rel, dir: d.IsDir()})
+		dest := filepath.Join(home, r)
+		fi, err := os.Lstat(dest)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return err
+		case d.IsDir() && !fi.IsDir():
+			return unsafeErr("%q exists and is not a directory", rel)
+		case !d.IsDir() && fi.IsDir():
+			return unsafeErr("%q exists and is a directory", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	// WalkDir visits a directory before its content.
+	for _, e := range entries {
+		dest := filepath.Join(home, filepath.FromSlash(e.rel))
+		if e.dir {
+			if err := ensureDir(dest, e.rel); err != nil {
+				return err
+			}
+			continue
+		}
+		// Rename replaces a file or symlink itself; it never follows one.
+		if err := os.Rename(filepath.Join(src, filepath.FromSlash(e.rel)), dest); err != nil {
+			return err
+		}
 	}
 	return nil
 }

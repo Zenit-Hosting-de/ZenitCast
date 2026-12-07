@@ -148,3 +148,40 @@ func TestNewCLIAdapterFromConfig(t *testing.T) {
 		t.Fatalf("args %v", args)
 	}
 }
+
+func TestCredentialsDir(t *testing.T) {
+	reg, err := LoadPresets("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := reg.Get("claude")
+	if c.Credentials.Dir != ".claude" {
+		t.Fatalf("claude credentials dir %q", c.Credentials.Dir)
+	}
+	g, _ := reg.Get("antigravity")
+	if g.Credentials.Dir != "" {
+		t.Fatalf("antigravity credentials dir %q", g.Credentials.Dir)
+	}
+	for dir, ok := range map[string]bool{
+		"": true, ".claude": true, ".config/agy": true,
+		"/abs": false, "../x": false, "a/../b": false, "./a": false, "a/": false, ".": false, `a\b`: false, "c:x": false,
+	} {
+		if err := CheckCredentialDir(dir); (err == nil) != ok {
+			t.Errorf("CheckCredentialDir(%q) = %v", dir, err)
+		}
+	}
+	// Changing the target is a custom command (it decides where uploaded
+	// files land).
+	ac := AdapterConfig{Preset: "claude", Enabled: true, Override: json.RawMessage(`{"credentials":{"dir":".local/bin"}}`)}
+	if _, err := reg.Resolve("c", ac, ResolveOptions{}); !errors.Is(err, ErrCustomCommand) {
+		t.Fatalf("credentials override: %v", err)
+	}
+	p, err := reg.Resolve("c", ac, ResolveOptions{AllowCustomCommands: true})
+	if err != nil || p.Credentials.Dir != ".local/bin" {
+		t.Fatalf("allowed override: %+v %v", p.Credentials, err)
+	}
+	ac.Override = json.RawMessage(`{"credentials":{"dir":"../etc"}}`)
+	if _, err := reg.Resolve("c", ac, ResolveOptions{AllowCustomCommands: true}); err == nil {
+		t.Fatal("invalid credentials dir accepted")
+	}
+}
