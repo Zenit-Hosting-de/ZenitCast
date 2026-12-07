@@ -517,7 +517,7 @@ export class AccountsPage implements OnInit {
     this.dialog
       .confirm({
         title: `Konto ${account.displayName} trennen?`,
-        body: 'Die gespeicherten Zugangsdaten werden gelöscht. Geplante Posts für dieses Konto schlagen fehl.',
+        body: 'Die gespeicherten Zugangsdaten werden gelöscht. Geplante Posts für dieses Konto gehen über ein anderes verbundenes Konto dieser Plattform raus; gibt es keins, schlagen sie fehl. Ein Konto, über das schon veröffentlicht wurde, lässt sich nicht trennen.',
         confirmLabel: 'Konto trennen',
         cancelLabel: 'Abbrechen',
         danger: true,
