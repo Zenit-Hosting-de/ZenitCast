@@ -12,7 +12,7 @@
     ],
     "versionCommand": ["claude", "--version"],
     "env": {
-      "CLAUDE_CODE_VERSION": "2.1.0"
+      "CLAUDE_CODE_VERSION": "2.1.337"
     }
   },
   "uninstall": {
@@ -31,7 +31,9 @@
       "-p",
       "--output-format", "json",
       "--max-turns", "1",
-      "--disallowedTools", "Bash,Edit,Write,MultiEdit,Read,Glob,Grep,LS,WebFetch,WebSearch,NotebookEdit,NotebookRead,Task,TodoWrite"
+      "--tools", "",
+      "--strict-mcp-config",
+      "--disallowedTools", "mcp__*"
     ],
     "promptVia": "stdin",
     "modelArg": "--model",
@@ -43,7 +45,16 @@
     }
   },
   "limitDetection": {
-    "patterns": ["usage limit reached", "rate limit", "quota", "\\b429\\b", "limit will reset"],
+    "patterns": [
+      "usage limit reached",
+      "hit your [\\w'\u2019 ]{0,40}limit",
+      "spend limit reached",
+      "temporarily limiting requests",
+      "rate limit",
+      "quota",
+      "\\b429\\b",
+      "limit will reset"
+    ],
     "resetTimePattern": "\\|(\\d{10,13})",
     "defaultPauseMinutes": 60
   },
@@ -54,6 +65,11 @@
     "unauthorized",
     "\\b401\\b",
     "oauth token has expired",
+    "token has expired",
+    "oauth token revoked",
+    "login expired",
+    "login reached its time limit",
+    "authentication required",
     "authentication_error"
   ],
   "healthProbe": {

@@ -23,10 +23,14 @@ func TestEmbeddedPresets(t *testing.T) {
 		t.Fatalf("claude %+v", c.Invoke)
 	}
 	args := strings.Join(c.Invoke.Args, " ")
-	for _, want := range []string{"-p", "--output-format json", "--max-turns 1", "--disallowedTools"} {
+	for _, want := range []string{"-p", "--output-format json", "--max-turns 1", "--strict-mcp-config", "--disallowedTools mcp__*"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("claude args miss %q", want)
 		}
+	}
+	// --tools "" disables every built-in tool (code.claude.com/docs/en/cli-reference).
+	if i := slices.Index(c.Invoke.Args, "--tools"); i < 0 || i+1 >= len(c.Invoke.Args) || c.Invoke.Args[i+1] != "" {
+		t.Errorf("claude args %q: want --tools \"\"", c.Invoke.Args)
 	}
 	if !slices.Equal(c.Login.Command, []string{"claude", "setup-token"}) || c.Login.Mode != "pty" {
 		t.Errorf("claude login %+v", c.Login)
@@ -216,5 +220,61 @@ func TestResolveRejectsArgAndEnvOverrides(t *testing.T) {
 	ok := AdapterConfig{Preset: "claude", Override: json.RawMessage(`{"install":{"env":{"CLAUDE_CODE_VERSION":"2.2.0"}},"invoke":{"env":{"DISABLE_TELEMETRY":"0"}}}`)}
 	if p, err := reg.Resolve("x", ok, ResolveOptions{}); err != nil || p.Install.Env["CLAUDE_CODE_VERSION"] != "2.2.0" {
 		t.Fatalf("preset env value override: %v", err)
+	}
+}
+
+// TestClaudePresetDetectsDocumentedErrors checks the bundled Claude Code
+// preset against the limit and login messages listed in the official error
+// reference (code.claude.com/docs/en/errors).
+func TestClaudePresetDetectsDocumentedErrors(t *testing.T) {
+	reg, err := LoadPresets("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := reg.Get("claude")
+	d, err := NewDetector(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []string{
+		"You've hit your session limit · resets 3:45pm",
+		"You\u2019ve hit your weekly limit · resets Mon 12:00am",
+		"You've hit your Opus limit · resets 3:45pm",
+		"You've hit your Sonnet limit · resets 3:45pm",
+		"You've hit your org's monthly spend limit",
+		"You've hit your individual usage limit",
+		"spend limit reached · resets Dec 1",
+		"API Error: Server is temporarily limiting requests (not your usage limit)",
+		"API Error: Request rejected (429) · this may be a temporary capacity issue.",
+		"Claude AI usage limit reached|1767225600",
+	} {
+		if !d.IsLimit(1, msg) {
+			t.Errorf("limit not detected: %q", msg)
+		}
+		if d.IsAuth(msg) && !d.IsLimit(1, msg) {
+			t.Errorf("limit message classified as auth: %q", msg)
+		}
+	}
+	for _, msg := range []string{
+		"Not logged in · Please run /login",
+		"Login expired · Please run /login",
+		"Login reached its time limit · Please run /login",
+		"Authentication required · Sign in again to continue",
+		"Invalid API key · Fix external API key",
+		"OAuth token revoked",
+		"API Error: 401 OAuth authentication is currently not supported. token has expired",
+		"Failed to authenticate: OAuth token revoked",
+	} {
+		if !d.IsAuth(msg) {
+			t.Errorf("auth error not detected: %q", msg)
+		}
+		if d.IsLimit(1, msg) {
+			t.Errorf("auth error classified as limit: %q", msg)
+		}
+	}
+	for _, msg := range []string{"OK", "Hier ist dein Entwurf zum Thema Ratenbegrenzung."} {
+		if d.IsLimit(0, msg) || d.IsAuth(msg) {
+			t.Errorf("plain answer misclassified: %q", msg)
+		}
 	}
 }
