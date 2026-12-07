@@ -4,6 +4,7 @@ package publishtest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 
@@ -31,6 +32,9 @@ type Fake struct {
 	Metrics *publish.Metrics
 	// MetricsErr is returned by FetchMetrics when set.
 	MetricsErr error
+	// SaveStates are saved by successive Publish calls via
+	// publish.Attempt.SaveState (nil entries save nothing).
+	SaveStates []json.RawMessage
 
 	mu    sync.Mutex
 	calls []Call
@@ -58,6 +62,15 @@ func (f *Fake) Publish(ctx context.Context, acc publish.Account, c publish.PostC
 	defer f.mu.Unlock()
 	at, _ := publish.AttemptFrom(ctx)
 	f.calls = append(f.calls, Call{Account: acc, Content: c, IdempotencyKey: key, Attempt: at})
+	if len(f.SaveStates) > 0 {
+		st := f.SaveStates[0]
+		f.SaveStates = f.SaveStates[1:]
+		if st != nil && at.SaveState != nil {
+			if err := at.SaveState(ctx, st); err != nil {
+				return publish.PublishResult{}, err
+			}
+		}
+	}
 	if len(f.Errors) > 0 {
 		err := f.Errors[0]
 		f.Errors = f.Errors[1:]

@@ -334,7 +334,9 @@ type recordRef struct {
 // idempotency header: when an attempt with the same idempotencyKey ended
 // with a transient error (the record may exist), the retry first looks for
 // a recent record with identical text and createdAt and returns it;
-// otherwise it posts with a fresh createdAt.
+// otherwise it posts with a fresh createdAt. The createdAt is persisted via
+// publish.Attempt (SaveState) when available, so this also works across
+// instances and restarts.
 func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, idempotencyKey string) (publish.PublishResult, error) {
 	cfg, err := c.config(acc)
 	if err != nil {
@@ -352,7 +354,10 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		}
 	}
 
-	createdAt, retry := c.beginAttempt(idempotencyKey)
+	createdAt, retry, err := c.beginAttempt(ctx, idempotencyKey)
+	if err != nil {
+		return publish.PublishResult{}, err
+	}
 	var res publish.PublishResult
 	err = c.withSession(ctx, acc, cfg, func(s *authState) error {
 		if retry {
@@ -366,7 +371,9 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 			}
 			// The earlier attempt created nothing: post with the current
 			// time so that a post delayed by backoff is not backdated.
-			createdAt = c.restartAttempt(idempotencyKey)
+			if createdAt, err = c.restartAttempt(ctx, idempotencyKey); err != nil {
+				return err
+			}
 		}
 		post := Post{Type: PostCollection, Text: rt.Text, CreatedAt: createdAt, Facets: rt.Facets, Langs: cfg.settings.Languages}
 		if cardLink != "" && boolOr(cfg.settings.LinkCard, true) {
@@ -387,7 +394,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		res = c.result(s, ref)
 		return nil
 	})
-	c.endAttempt(idempotencyKey, err)
+	c.endAttempt(ctx, idempotencyKey, err)
 	if err != nil {
 		return publish.PublishResult{}, err
 	}
@@ -397,39 +404,85 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 // maxAttempts bounds the in-memory idempotency map.
 const maxAttempts = 1000
 
+// attemptState is the connector state persisted with publish.Attempt.
+type attemptState struct {
+	// CreatedAt of the record the latest attempt created or tried to
+	// create.
+	CreatedAt string `json:"createdAt"`
+}
+
+// persistentAttempt returns the attempt from ctx if its state can be
+// persisted.
+func persistentAttempt(ctx context.Context, key string) (publish.Attempt, bool) {
+	at, ok := publish.AttemptFrom(ctx)
+	return at, ok && key != "" && at.SaveState != nil
+}
+
+func (c *Connector) timestamp() string {
+	return c.now().UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+// saveAttempt persists createdAt before the record is created, so that a
+// retry on any instance can look for it. Without it a lost response could
+// lead to a duplicate post, so a failure aborts the attempt.
+func saveAttempt(ctx context.Context, at publish.Attempt, createdAt string) error {
+	b, err := json.Marshal(attemptState{CreatedAt: createdAt})
+	if err == nil {
+		err = at.SaveState(ctx, b)
+	}
+	if err != nil {
+		return publish.Transient(publish.CodeServer, "Bluesky: Versuchsstatus konnte nicht gespeichert werden", err)
+	}
+	return nil
+}
+
 // beginAttempt returns the createdAt to use and whether an earlier attempt
-// with the same key may have created the record.
-func (c *Connector) beginAttempt(key string) (string, bool) {
-	now := c.now().UTC().Format("2006-01-02T15:04:05.000Z")
+// with the same key may have created the record. The createdAt is kept in
+// the attempt state (publish.Attempt) when the caller can persist it,
+// otherwise in memory.
+func (c *Connector) beginAttempt(ctx context.Context, key string) (string, bool, error) {
+	now := c.timestamp()
+	if at, ok := persistentAttempt(ctx, key); ok {
+		var st attemptState
+		if len(at.State) > 0 && json.Unmarshal(at.State, &st) == nil && st.CreatedAt != "" {
+			return st.CreatedAt, true, nil
+		}
+		return now, false, saveAttempt(ctx, at, now)
+	}
 	if key == "" {
-		return now, false
+		return now, false, nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if at, ok := c.attempts[key]; ok {
-		return at, true
+		return at, true, nil
 	}
 	if len(c.attempts) >= maxAttempts {
 		c.attempts = map[string]string{}
 	}
 	c.attempts[key] = now
-	return now, false
+	return now, false, nil
 }
 
 // restartAttempt records a new createdAt for key after a retry found no
 // record of the earlier attempt, and returns it.
-func (c *Connector) restartAttempt(key string) string {
-	now := c.now().UTC().Format("2006-01-02T15:04:05.000Z")
+func (c *Connector) restartAttempt(ctx context.Context, key string) (string, error) {
+	now := c.timestamp()
+	if at, ok := persistentAttempt(ctx, key); ok {
+		return now, saveAttempt(ctx, at, now)
+	}
 	c.mu.Lock()
 	c.attempts[key] = now
 	c.mu.Unlock()
-	return now
+	return now, nil
 }
 
-// endAttempt forgets the attempt unless it failed transiently, in which case
-// the request may have reached the server.
-func (c *Connector) endAttempt(key string, err error) {
-	if key == "" || (err != nil && publish.IsTransient(err)) {
+// endAttempt forgets the in-memory attempt unless it failed transiently, in
+// which case the request may have reached the server. Persisted attempt
+// state is kept: a later retry (e.g. after a manual retry of a failed
+// entry) still looks for the record first.
+func (c *Connector) endAttempt(ctx context.Context, key string, err error) {
+	if _, ok := persistentAttempt(ctx, key); ok || key == "" || (err != nil && publish.IsTransient(err)) {
 		return
 	}
 	c.mu.Lock()

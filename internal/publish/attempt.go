@@ -2,6 +2,7 @@ package publish
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -19,6 +20,14 @@ type Attempt struct {
 	// post can ignore older posts (e.g. of an earlier repetition of a
 	// recurring draft).
 	FirstAttemptAt time.Time
+	// State is what an earlier attempt of the idempotency key stored with
+	// SaveState (nil if nothing), e.g. the createdAt of a record that may
+	// exist although the attempt failed.
+	State json.RawMessage
+	// SaveState persists connector state for later attempts of the
+	// idempotency key, which may run on another instance or after a
+	// restart. Nil when the caller cannot persist state.
+	SaveState func(ctx context.Context, state json.RawMessage) error
 }
 
 type attemptKey struct{}

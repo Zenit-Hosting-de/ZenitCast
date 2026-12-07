@@ -2,6 +2,7 @@ package schedule_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -85,5 +86,47 @@ func TestPublishAttemptInContext(t *testing.T) {
 	// can ignore posts older than this publication.
 	if !calls[0].Attempt.FirstAttemptAt.Equal(at) || !calls[1].Attempt.FirstAttemptAt.Equal(at) {
 		t.Fatalf("first attempt times %v, %v, want %v", calls[0].Attempt.FirstAttemptAt, calls[1].Attempt.FirstAttemptAt, at)
+	}
+}
+
+// Connector state saved during an attempt (publish.Attempt.SaveState) is
+// stored with the publication and handed to the next attempt, which may run
+// on another instance.
+func TestPublishAttemptStatePersisted(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.conn.Errors = []error{publish.Transient(publish.CodeServer, "boom", nil)}
+	e.conn.SaveStates = []json.RawMessage{json.RawMessage(`{"createdAt":"x"}`)}
+	cfg := func(c *schedule.Config) {
+		c.Retry = schedule.RetryPolicy{MaxAttempts: 3, InitialBackoff: time.Minute, Multiplier: 2, MaxBackoff: time.Hour}
+	}
+	s := e.service(cfg)
+	d := e.approvedDraft()
+	at := e.clock.Now()
+	entries, err := s.Schedule(context.Background(), d.ID, schedule.Request{PlannedAt: &at}, "rita")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTick(t, s)
+	pub, err := e.st.GetPublicationByIdempotencyKey(context.Background(), schedule.IdempotencyKey(entries[0].ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pub.AttemptState) != `{"createdAt": "x"}` && string(pub.AttemptState) != `{"createdAt":"x"}` {
+		t.Fatalf("stored attempt state %s", pub.AttemptState)
+	}
+	// The retry runs on another scheduler instance.
+	e.clock.Advance(time.Hour)
+	mustTick(t, e.service(cfg))
+	calls := e.conn.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("calls %d", len(calls))
+	}
+	if calls[0].Attempt.State != nil {
+		t.Fatalf("first attempt state %s", calls[0].Attempt.State)
+	}
+	var st struct{ CreatedAt string }
+	if err := json.Unmarshal(calls[1].Attempt.State, &st); err != nil || st.CreatedAt != "x" {
+		t.Fatalf("retry state %s (%v)", calls[1].Attempt.State, err)
 	}
 }

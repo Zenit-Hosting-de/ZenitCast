@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -322,7 +323,7 @@ func (s *Store) ListPlannedEntries(ctx context.Context, before time.Time) ([]dom
 // --- publications ----------------------------------------------------------
 
 const publicationCols = `id, schedule_entry_id, draft_id, platform, account_id, idempotency_key, external_post_id,
-	external_url, status, attempts, last_error, published_at, created_at`
+	external_url, status, attempts, last_error, published_at, created_at, attempt_state`
 
 // nullPublication scans an optional (LEFT JOIN) publication.
 type nullPublication struct {
@@ -332,11 +333,12 @@ type nullPublication struct {
 	attempts                        *int
 	publishedAt                     *time.Time
 	createdAt                       *time.Time
+	attemptState                    json.RawMessage
 }
 
 func (n *nullPublication) dest() []any {
 	return []any{&n.id, &n.entryID, &n.draftID, &n.platform, &n.accountID, &n.key, &n.extID, &n.extURL, &n.status,
-		&n.attempts, &n.lastError, &n.publishedAt, &n.createdAt}
+		&n.attempts, &n.lastError, &n.publishedAt, &n.createdAt, &n.attemptState}
 }
 
 func (n *nullPublication) value() *domain.Publication {
@@ -346,12 +348,12 @@ func (n *nullPublication) value() *domain.Publication {
 	return &domain.Publication{ID: *n.id, ScheduleEntryID: *n.entryID, DraftID: *n.draftID, Platform: *n.platform,
 		AccountID: *n.accountID, IdempotencyKey: *n.key, ExternalPostID: *n.extID, ExternalURL: *n.extURL,
 		Status: domain.PublicationStatus(*n.status), Attempts: *n.attempts, LastError: *n.lastError, PublishedAt: n.publishedAt,
-		CreatedAt: *n.createdAt}
+		CreatedAt: *n.createdAt, AttemptState: n.attemptState}
 }
 
 func publicationDest(x *domain.Publication, status *string) []any {
 	return []any{&x.ID, &x.ScheduleEntryID, &x.DraftID, &x.Platform, &x.AccountID, &x.IdempotencyKey,
-		&x.ExternalPostID, &x.ExternalURL, status, &x.Attempts, &x.LastError, &x.PublishedAt, &x.CreatedAt}
+		&x.ExternalPostID, &x.ExternalURL, status, &x.Attempts, &x.LastError, &x.PublishedAt, &x.CreatedAt, &x.AttemptState}
 }
 
 func scanPublication(row pgx.Row) (*domain.Publication, error) {
@@ -372,9 +374,9 @@ func (s *Store) CreatePublication(ctx context.Context, x *domain.Publication) er
 		x.Status = domain.PublicationPending
 	}
 	return mapErr(s.db.QueryRow(ctx, `INSERT INTO publication (`+publicationCols+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13, now())) RETURNING created_at`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13, now()), $14) RETURNING created_at`,
 		x.ID, x.ScheduleEntryID, x.DraftID, x.Platform, x.AccountID, x.IdempotencyKey, x.ExternalPostID, x.ExternalURL,
-		string(x.Status), x.Attempts, x.LastError, x.PublishedAt, tsOrNil(x.CreatedAt)).Scan(&x.CreatedAt))
+		string(x.Status), x.Attempts, x.LastError, x.PublishedAt, tsOrNil(x.CreatedAt), jsonParam(x.AttemptState)).Scan(&x.CreatedAt))
 }
 
 // GetPublication loads a publication.
@@ -399,6 +401,12 @@ func (s *Store) UpdatePublication(ctx context.Context, x *domain.Publication) er
 	return execOne(ctx, s.db, `UPDATE publication SET external_post_id = $2, external_url = $3, status = $4, attempts = $5,
 		last_error = $6, published_at = $7, updated_at = now() WHERE id = $1`,
 		x.ID, x.ExternalPostID, x.ExternalURL, string(x.Status), x.Attempts, x.LastError, x.PublishedAt)
+}
+
+// SetPublicationAttemptState stores the connector state of the latest
+// attempt (see publish.Attempt.State); UpdatePublication leaves it alone.
+func (s *Store) SetPublicationAttemptState(ctx context.Context, id uuid.UUID, state json.RawMessage) error {
+	return execOne(ctx, s.db, `UPDATE publication SET attempt_state = $2, updated_at = now() WHERE id = $1`, id, jsonParam(state))
 }
 
 // ListStuckPublications returns PENDING publications not updated since

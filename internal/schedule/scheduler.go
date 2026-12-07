@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -290,7 +291,14 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	pub.Attempts++
 	// A publication that existed before this run belongs to a retry: an
 	// earlier attempt may have posted (RetryEntry resets Attempts).
-	attempt := publish.Attempt{Number: 1, FirstAttemptAt: pub.CreatedAt}
+	attempt := publish.Attempt{Number: 1, FirstAttemptAt: pub.CreatedAt, State: pub.AttemptState,
+		SaveState: func(ctx context.Context, state json.RawMessage) error {
+			if err := s.st.SetPublicationAttemptState(ctx, pub.ID, state); err != nil {
+				return err
+			}
+			pub.AttemptState = state
+			return nil
+		}}
 	if !created {
 		attempt.Number = max(pub.Attempts, 2)
 	}

@@ -260,6 +260,9 @@ type Publication struct {
 	// CreatedAt is when the publication was created, right before its
 	// first publishing attempt.
 	CreatedAt time.Time `json:"createdAt"`
+	// AttemptState is connector state of the latest attempt
+	// (publish.Attempt.State), internal only.
+	AttemptState json.RawMessage `json:"-"`
 }
 
 type PlatformAccount struct {

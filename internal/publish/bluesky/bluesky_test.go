@@ -665,3 +665,81 @@ func TestCapabilities(t *testing.T) {
 		t.Fatalf("caps %+v", caps)
 	}
 }
+
+// attemptStore emulates the publication row's attempt state.
+type attemptStore struct {
+	state json.RawMessage
+	saves int
+}
+
+func (s *attemptStore) ctx(number int) context.Context {
+	return publish.WithAttempt(context.Background(), publish.Attempt{Number: number, State: s.state,
+		SaveState: func(_ context.Context, st json.RawMessage) error {
+			s.state, s.saves = append(json.RawMessage(nil), st...), s.saves+1
+			return nil
+		}})
+}
+
+// The createdAt of an attempt is persisted through publish.Attempt, so a
+// retry on another instance (or after a restart) still finds the record a
+// lost response created instead of posting it twice.
+func TestRetryOnAnotherInstanceFindsRecord(t *testing.T) {
+	c1, acc, pds, _ := setup(t, setupOpts{})
+	pds.override["com.atproto.repo.createRecord"] = func(w http.ResponseWriter, r *http.Request) {
+		var in createRecordInput
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		pds.records = append(pds.records, map[string]any{"uri": postURI, "cid": "bafy", "value": in.Record})
+		xrpcError(w, 502, "")
+	}
+	var st attemptStore
+	pc := publish.PostContent{Text: "einmalig"}
+	if _, err := c1.Publish(st.ctx(1), acc, pc, "same"); !publish.IsTransient(err) {
+		t.Fatalf("first attempt: %v", err)
+	}
+	if st.saves != 1 {
+		t.Fatalf("attempt state saved %d times", st.saves)
+	}
+	delete(pds.override, "com.atproto.repo.createRecord")
+
+	c2 := New(Options{AllowInsecureHTTP: true, Now: func() time.Time { return now.Add(time.Hour) }})
+	res, err := c2.Publish(st.ctx(2), acc, pc, "same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExternalID != postURI || len(pds.records) != 1 {
+		t.Fatalf("res=%+v records=%d calls=%v", res, len(pds.records), pds.calls)
+	}
+}
+
+// A retry whose earlier attempt created nothing posts with a fresh
+// createdAt and persists it for the next retry, on any instance.
+func TestRetryPersistsFreshCreatedAt(t *testing.T) {
+	c1, acc, pds, _ := setup(t, setupOpts{})
+	var st attemptStore
+	pc := publish.PostContent{Text: "später"}
+	pds.createStatus = []int{429}
+	if _, err := c1.Publish(st.ctx(1), acc, pc, "k"); !publish.IsTransient(err) {
+		t.Fatalf("got %v", err)
+	}
+	// Second attempt on another instance: nothing found, a fresh createdAt
+	// is saved before the record is created (the response is lost).
+	c2 := New(Options{AllowInsecureHTTP: true, Now: func() time.Time { return now.Add(time.Hour) }})
+	pds.override["com.atproto.repo.createRecord"] = func(w http.ResponseWriter, r *http.Request) {
+		var in createRecordInput
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		pds.records = append(pds.records, map[string]any{"uri": postURI, "cid": "bafy", "value": in.Record})
+		xrpcError(w, 502, "")
+	}
+	if _, err := c2.Publish(st.ctx(2), acc, pc, "k"); !publish.IsTransient(err) {
+		t.Fatalf("got %v", err)
+	}
+	delete(pds.override, "com.atproto.repo.createRecord")
+	if got := pds.records[0]["value"].(Post).CreatedAt; got != "2026-12-07T11:00:00.000Z" {
+		t.Fatalf("createdAt %s", got)
+	}
+	c3 := New(Options{AllowInsecureHTTP: true, Now: func() time.Time { return now.Add(2 * time.Hour) }})
+	res, err := c3.Publish(st.ctx(3), acc, pc, "k")
+	if err != nil || res.ExternalID != postURI || len(pds.records) != 1 {
+		t.Fatalf("res=%+v err=%v records=%d", res, err, len(pds.records))
+	}
+}
