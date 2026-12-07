@@ -628,10 +628,16 @@ export class ReviewEditorPage {
         data: { draft },
       })
       .closed.subscribe((entries) => {
-        if (entries?.length) {
-          this.toast.success(`Eingeplant für ${formatDateTime(entries[0].plannedAt)}`);
-          this.detail.reload();
+        if (!entries) {
+          return;
         }
+        // A recurring plan may have no entry within the horizon yet; it is planned anyway.
+        this.toast.success(
+          entries.length
+            ? `Eingeplant für ${formatDateTime(entries[0].plannedAt)}`
+            : 'Serie eingeplant. Die Termine werden rechtzeitig angelegt.',
+        );
+        this.detail.reload();
       });
   }
 

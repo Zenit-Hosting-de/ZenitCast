@@ -228,4 +228,24 @@ describe('ReviewEditorPage', () => {
       expect.objectContaining({ text: 'Neuer Text', version: 4 }),
     );
   });
+
+  it('reloads after planning a series with no entry in the horizon yet', async () => {
+    const main = draft({ status: 'APPROVED', approvedVersion: 1 } as Partial<PlatformDraft>);
+    const { fixture, el, requests } = await setup(main, {
+      routes: {
+        'GET /api/slots/next': () => jsonResponse({ plannedAt: '2027-01-20T18:00:00Z' }),
+        'POST /api/drafts/d1/schedule': () => jsonResponse([]),
+      },
+    });
+    button(el, 'Einplanen').click();
+    await settle(fixture);
+    const confirm = [...document.querySelectorAll('app-schedule-dialog button')].find(
+      (b) => b.textContent?.trim() === 'Einplanen',
+    ) as HTMLButtonElement;
+    confirm.click();
+    await settle(fixture);
+    expect(requests.some((r) => r.url === '/api/drafts/d1/schedule')).toBe(true);
+    const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
+    expect(loads.length).toBe(2);
+  });
 });
