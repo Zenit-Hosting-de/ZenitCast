@@ -333,7 +333,8 @@ export class SlotDialog {
         <app-load-error [error]="slots.error()" (retry)="slots.reload()" />
       } @else if ((slots.value() ?? []).length === 0) {
         <z-empty-state title="Keine Zeitslots">
-          Zeitslots legen fest, wann Posts mit „Nächster Zeitslot“ erscheinen.
+          Zeitslots legen fest, wann Posts mit „Nächster Zeitslot“ erscheinen. Ohne aktiven Zeitslot
+          nutzt eine Plattform ihre Standard-Slots aus der Konfiguration.
         </z-empty-state>
       } @else {
         <z-table-container ariaLabel="Zeitslots">
@@ -381,6 +382,39 @@ export class SlotDialog {
         </z-table-container>
       }
     </z-panel>
+
+    @if (defaultSlots().length > 0) {
+      <z-panel title="Standard-Slots" headingLevel="2" flush>
+        <z-table-container ariaLabel="Standard-Slots">
+          <table zTable>
+            <caption class="z-muted">
+              Aus dem Konfigurationsdokument „platforms“, nur lesbar. Sie gelten in der Zeitzone der
+              Konfiguration und nur für Plattformen ohne aktiven Zeitslot.
+            </caption>
+            <thead>
+              <tr>
+                <th>Plattform</th>
+                <th>Wochentag</th>
+                <th>Uhrzeit</th>
+                <th>Verwendet</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (d of defaultSlots(); track $index) {
+                <tr>
+                  <td>
+                    {{ platformLabel(d.platform) }} <z-badge status="neutral">Standard</z-badge>
+                  </td>
+                  <td>{{ weekdays[d.weekday] }}</td>
+                  <td class="z-mono">{{ d.time }}</td>
+                  <td>{{ d.used ? 'Ja' : 'Nein, eigene Zeitslots aktiv' }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      </z-panel>
+    }
   `,
 })
 export class SchedulePage {
@@ -400,6 +434,25 @@ export class SchedulePage {
     loader: ({ abortSignal }) => this.api.platforms(abortSignal),
   });
   protected readonly slots = resource({ loader: ({ abortSignal }) => this.api.slots(abortSignal) });
+  /** Default slots of the "platforms" document (admins only, read-only; empty if unreadable). */
+  private readonly platformConfig = resource({
+    params: () => (this.isAdmin() ? 'platforms' : undefined),
+    loader: ({ params, abortSignal }) =>
+      this.api.configDocument(params, abortSignal).catch(() => undefined),
+  });
+  protected readonly defaultSlots = computed(() => {
+    const doc = this.platformConfig.value()?.data as
+      | { platforms?: Record<string, { defaultSlots?: { weekday: number; time: string }[] }> }
+      | undefined;
+    const active = new Set(
+      (this.slots.value() ?? []).filter((s) => s.active).map((s) => s.platform),
+    );
+    return Object.entries(doc?.platforms ?? {})
+      .sort(([a], [b]) => a.localeCompare(b))
+      .flatMap(([platform, rules]) =>
+        (rules.defaultSlots ?? []).map((d) => ({ platform, ...d, used: !active.has(platform) })),
+      );
+  });
   protected readonly entries = resource({
     params: () => ({
       from: fromLocalInput(this.from()) || undefined,

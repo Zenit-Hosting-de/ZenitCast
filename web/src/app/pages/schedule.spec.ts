@@ -365,3 +365,41 @@ describe('SchedulePage limit', () => {
     expect(el.textContent).not.toContain('Nicht alle Termine angezeigt');
   });
 });
+
+describe('SchedulePage default slots', () => {
+  const platformsDoc = {
+    key: 'platforms',
+    version: 1,
+    updatedBy: 'admin',
+    updatedAt: '2026-12-07T09:00:00Z',
+    data: {
+      platforms: {
+        x: { defaultSlots: [{ weekday: 2, time: '09:00' }] },
+        mastodon: { defaultSlots: [{ weekday: 3, time: '12:30' }] },
+      },
+    },
+  };
+
+  it('shows the default slots read-only to admins and marks which ones apply', async () => {
+    const { el } = await renderPage('ADMIN', {
+      'GET /api/config/platforms': () => jsonResponse(platformsDoc),
+    });
+    const text = el.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(text).toContain('Standard-Slots');
+    expect(text).toContain('12:30');
+    // x has the active slot SLOT, so its default is not used.
+    expect(text).toContain('Nein, eigene Zeitslots aktiv');
+    expect(text).toContain('Ja');
+  });
+
+  it('hides them from reviewers and when the document cannot be read', async () => {
+    const reviewer = await renderPage('REVIEWER', {
+      'GET /api/config/platforms': () => jsonResponse(platformsDoc),
+    });
+    expect(reviewer.el.textContent).not.toContain('Standard-Slots');
+    expect(reviewer.sent('GET', '/api/config/platforms')).toEqual([]);
+    TestBed.resetTestingModule();
+    const admin = await renderPage('ADMIN');
+    expect(admin.el.textContent).not.toContain('Standard-Slots');
+  });
+});
