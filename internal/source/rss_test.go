@@ -182,3 +182,32 @@ func TestHelpers(t *testing.T) {
 		t.Error("rss schema missing")
 	}
 }
+
+// maxItems bounds the new items per poll; the rest is deferred to the next
+// poll instead of being marked as seen.
+func TestRSSMaxItemsDefersRest(t *testing.T) {
+	fs := newFeedServer(t, 2)
+	r := NewRSS(RSSOptions{})
+	ctx := context.Background()
+	cfg := cfgJSON(fs.srv.URL, `,"initialItems":2,"maxItems":2`)
+	_, cur, err := r.Fetch(ctx, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Five new posts after an outage; two per poll.
+	fs.body.Store(feedXML(7))
+	var got []string
+	for range 4 {
+		items, next, err := r.Fetch(ctx, cfg, cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range items {
+			got = append(got, it.ExternalID)
+		}
+		cur = next
+	}
+	if strings.Join(got, ",") != "post-6,post-7,post-4,post-5,post-3" {
+		t.Fatalf("items over four polls = %v", got)
+	}
+}

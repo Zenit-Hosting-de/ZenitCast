@@ -399,3 +399,30 @@ func TestHTTPBodyLimitAndTimeout(t *testing.T) {
 		t.Fatalf("timeout: %v", err)
 	}
 }
+
+func TestSelectNewMaxItemsDefersRest(t *testing.T) {
+	draft := func(ids ...string) []ItemDraft {
+		out := make([]ItemDraft, len(ids))
+		for i, id := range ids {
+			out[i] = ItemDraft{ExternalID: id}
+		}
+		return out
+	}
+	l := limits{MaxItems: 2}
+	cur := seenCursor{Initialized: true, Seen: []string{"a"}}
+	resp := &httpResponse{ETag: `"e1"`, LastModified: "Mon, 05 Jan 2026 10:00:00 GMT"}
+	items, raw, err := selectNew(draft("e", "d", "c", "b", "a"), cur, l, resp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqIDs(t, "first", items, "d", "e")
+	next := parseSeenCursor(raw)
+	if next.ETag != "" || next.LastModified != "" {
+		t.Errorf("validators kept although items were deferred: %+v", next)
+	}
+	items, _, err = selectNew(draft("e", "d", "c", "b", "a"), next, l, resp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqIDs(t, "second", items, "b", "c")
+}

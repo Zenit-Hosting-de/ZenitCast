@@ -217,7 +217,15 @@ func (r *RSS) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Curso
 		}
 		limit = min(limit, initial)
 	}
+	// On the first poll older items count as known; later, items beyond
+	// maxItems are deferred to the next poll.
+	deferred := map[string]bool{}
 	if len(fresh) > limit {
+		if cur.Initialized {
+			for _, it := range fresh[limit:] {
+				deferred[it.ExternalID] = true
+			}
+		}
 		fresh = fresh[:limit]
 	}
 	// Return oldest first, so ideas are created in publication order.
@@ -225,15 +233,15 @@ func (r *RSS) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Curso
 		fresh[i], fresh[j] = fresh[j], fresh[i]
 	}
 
-	next := RSSCursor{
-		ETag:         resp.Header.Get("ETag"),
-		LastModified: resp.Header.Get("Last-Modified"),
-		Initialized:  true,
+	next := RSSCursor{Initialized: true}
+	if len(deferred) == 0 {
+		// Without validators the next poll gets the full feed again.
+		next.ETag, next.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
 	}
 	ids := make([]string, 0, len(all)+len(cur.Seen))
 	added := map[string]bool{}
 	for _, it := range all {
-		if !added[it.ExternalID] {
+		if !added[it.ExternalID] && !deferred[it.ExternalID] {
 			added[it.ExternalID] = true
 			ids = append(ids, it.ExternalID)
 		}

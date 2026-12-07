@@ -154,7 +154,8 @@ type limits struct {
 }
 
 // selectNew returns the unseen items of all (newest first) oldest first,
-// bounded by the limits, and the next cursor. extraSeen are ids that are
+// bounded by the limits, and the next cursor. Unseen items beyond maxItems
+// stay unseen for the next poll. extraSeen are ids that are
 // remembered as seen without being returned.
 func selectNew(all []ItemDraft, cur seenCursor, l limits, resp *httpResponse, extraSeen []string) ([]ItemDraft, Cursor, error) {
 	seen := make(map[string]bool, len(cur.Seen))
@@ -178,7 +179,15 @@ func selectNew(all []ItemDraft, cur seenCursor, l limits, resp *httpResponse, ex
 		}
 		limit = min(limit, initial)
 	}
+	// On the first poll older items count as known; later, items beyond
+	// maxItems are deferred to the next poll.
+	deferred := map[string]bool{}
 	if len(fresh) > limit {
+		if cur.Initialized {
+			for _, it := range fresh[limit:] {
+				deferred[it.ExternalID] = true
+			}
+		}
 		fresh = fresh[:limit]
 	}
 	for i, j := 0, len(fresh)-1; i < j; i, j = i+1, j-1 {
@@ -186,13 +195,14 @@ func selectNew(all []ItemDraft, cur seenCursor, l limits, resp *httpResponse, ex
 	}
 
 	next := seenCursor{Initialized: true}
-	if resp != nil {
+	if resp != nil && len(deferred) == 0 {
+		// Without validators the next poll gets the full document again.
 		next.ETag, next.LastModified = resp.ETag, resp.LastModified
 	}
 	ids := make([]string, 0, len(all)+len(extraSeen)+len(cur.Seen))
 	added := map[string]bool{}
 	add := func(id string) {
-		if !added[id] {
+		if !added[id] && !deferred[id] {
 			added[id] = true
 			ids = append(ids, id)
 		}
