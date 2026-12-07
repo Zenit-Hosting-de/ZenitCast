@@ -67,7 +67,7 @@ with the value from `GET /api/auth/me`. Roles: A = admin, E = editor, R = review
 | Method | Path | Role | Body / Result |
 |---|---|---|---|
 | GET | `/api/drafts?status&platform&limit` | any | `[PlatformDraft & {"post": Post, "idea": Idea}]` |
-| GET | `/api/drafts/{id}` | any | `{"draft": PlatformDraft, "post", "idea", "variants": PlatformDraft[], "events": ReviewEvent[], "validation": [{"code","message"}]}` |
+| GET | `/api/drafts/{id}` | any | `{"draft": PlatformDraft, "post", "idea", "variants": PlatformDraft[], "events": ReviewEvent[], "validation": [{"code","message"}]}`; validation (also the stored `warnings`) uses the limits of the draft's `accountId` when set (e.g. Mastodon instance character limit) |
 | PATCH | `/api/drafts/{id}` | E | `{"text"?,"hashtags"?,"linkUrl"?,"accountId"?}` → `PlatformDraft` (version+1, status back to IN_REVIEW if it was APPROVED/SCHEDULED) |
 | POST | `/api/drafts/{id}/submit` | E | DRAFT → IN_REVIEW |
 | POST | `/api/drafts/{id}/approve` | R | `{"comment"?}` |
@@ -85,6 +85,8 @@ with the value from `GET /api/auth/me`. Roles: A = admin, E = editor, R = review
 | PATCH | `/api/schedule/{id}` | R | `{"plannedAt"}` |
 | DELETE | `/api/schedule/{id}` | R | cancel |
 | POST | `/api/schedule/{id}/retry` | R | retry a FAILED entry |
+
+Transient publish errors put the entry back to PLANNED at the later of the retry backoff and the retry time the platform reported (Retry-After or rate-limit reset), up to the configured number of attempts; then it is FAILED.
 | GET/POST | `/api/slots` | any / A | `TimeSlot[]` / create |
 | PATCH/DELETE | `/api/slots/{id}` | A | |
 | GET | `/api/slots/next?platform&accountId` | any | `{"plannedAt"}` |
@@ -93,9 +95,9 @@ with the value from `GET /api/auth/me`. Roles: A = admin, E = editor, R = review
 
 | Method | Path | Role | Body / Result |
 |---|---|---|---|
-| GET | `/api/platforms` | any | `[{"id","displayName","capabilities": {...}, "auth": "webhook"|"oauth"}]` |
+| GET | `/api/platforms?accountId` | any | `[{"id","displayName","capabilities": {...}, "auth": "webhook"|"oauth"|"app-password"}]`; with `accountId` the entry of that account's platform carries the account-specific capabilities (e.g. Mastodon instance `maxLength`/`linkLength`); unknown account → 422 |
 | GET | `/api/accounts` | any | `PlatformAccount[]` (never credentials) |
-| POST | `/api/accounts` | A | webhook platforms: `{"platform","displayName","settings","credentials": {"webhookUrl"}}` |
+| POST | `/api/accounts` | A | webhook platforms: `{"platform","displayName","settings","credentials": {"webhookUrl"}}`; app-password platforms (Bluesky): see below. → 201 `PlatformAccount` |
 | POST | `/api/accounts/oauth/{platform}/start` | A | `{"displayName","settings": {"instanceUrl"}}` → `{"authorizeUrl"}` |
 | GET | `/api/oauth/{platform}/callback` | public (state-checked) | redirect to `/accounts` |
 | DELETE | `/api/accounts/{id}` | A | |
@@ -104,6 +106,21 @@ with the value from `GET /api/auth/me`. Roles: A = admin, E = editor, R = review
 | PATCH/DELETE | `/api/campaigns/{id}` | E | |
 | GET | `/api/campaigns/{id}/report` | any | `{"campaign", "byPlatform": [{"platform","posts","likes","shares","comments","impressions","clicks"}], "posts": [...]}` |
 | GET | `/api/dashboard` | any | `{"pendingReview": n, "scheduledNext": [...], "failed": n, "adapters": [...], "recentPublications": [...]}` |
+
+### App-password accounts (Bluesky)
+
+Platforms with `"auth": "app-password"` are connected with `POST /api/accounts`:
+
+```json
+{"platform": "bluesky", "displayName": "optional",
+ "settings": {"serviceUrl": "https://bsky.social"},
+ "credentials": {"identifier": "name.bsky.social", "appPassword": "xxxx-xxxx-xxxx-xxxx"}}
+```
+
+- `settings.serviceUrl` (PDS or entryway) is optional, default `https://bsky.social`; `settings.service` is accepted as an alias. Other Bluesky settings (`appViewUrl`, `languages`, `linkCard`, `shortenLinks`) may be passed as well.
+- The server verifies the input by logging in (`com.atproto.server.createSession`) before anything is stored. Only the connector's credentials are stored, encrypted with the keyring: the session tokens and the app password (needed to log in again when the refresh token has expired). Credentials are never returned.
+- `displayName` defaults to `@handle`; the stored settings get the normalized `serviceUrl`, `did` and `handle`.
+- Errors: missing input → 422 `invalid` (`credentials.identifier`, `credentials.appPassword`); login refused (wrong app password, inactive account, invalid service URL) → 422 `connect_failed`; service unreachable → 502 `upstream_unavailable`.
 
 ## Health (no `/api` prefix)
 
