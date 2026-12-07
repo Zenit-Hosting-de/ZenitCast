@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -752,21 +753,33 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 }
 
 // cleanText trims the text and replaces a link the model wrote anyway
-// (the target URL or the final link) with the {{link}} placeholder.
+// (the target URL or the final link) with the {{link}} placeholder. A URL
+// that merely starts with one of them (trailing slash, sub-page, anchor,
+// extra query) is replaced as a whole, so no leftover is glued onto the
+// UTM parameters.
 func (s *Service) cleanText(text, targetURL, link string) string {
 	text = strings.TrimSpace(text)
 	for _, u := range []string{link, targetURL} {
-		if u != "" && strings.Contains(text, u) {
-			if strings.Contains(text, publish.LinkPlaceholder) {
-				text = strings.ReplaceAll(text, u, "")
-			} else {
-				text = strings.Replace(text, u, publish.LinkPlaceholder, 1)
-				text = strings.ReplaceAll(text, u, "")
-			}
+		if u == "" || !strings.Contains(text, u) {
+			continue
 		}
+		placed := strings.Contains(text, publish.LinkPlaceholder)
+		re := regexp.MustCompile(regexp.QuoteMeta(u) + `[^\s<>"]*`)
+		text = re.ReplaceAllStringFunc(text, func(m string) string {
+			tail := m[len(u):]
+			rest := tail[len(strings.TrimRight(tail, urlTrailingPunct)):]
+			if placed {
+				return rest
+			}
+			placed = true
+			return publish.LinkPlaceholder + rest
+		})
 	}
 	return strings.TrimSpace(text)
 }
+
+// urlTrailingPunct is punctuation that ends a sentence rather than a URL.
+const urlTrailingPunct = ".,;:!?)]}'\"’”…"
 
 // cleanHashtags normalises hashtags ("#tag"), removes duplicates and caps
 // them at the platform's maximum (none when the platform allows none).

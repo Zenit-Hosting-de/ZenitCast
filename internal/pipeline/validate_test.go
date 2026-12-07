@@ -94,3 +94,25 @@ func TestValidateUsesAccountCapabilities(t *testing.T) {
 		t.Fatalf("account of another platform: %+v", ws)
 	}
 }
+
+// A URL the model wrote that continues the target URL (trailing slash,
+// sub-page, anchor) is replaced as a whole, so no leftover path ends up
+// glued to the UTM parameters.
+func TestCleanTextReplacesWholeURL(t *testing.T) {
+	s := &Service{}
+	const target = "https://zenit.de/vserver"
+	const link = target + "?utm_source=mastodon&utm_medium=social"
+	cases := []struct{ in, want string }{
+		{"Alle Details: https://zenit.de/vserver – jetzt testen.", "Alle Details: {{link}} – jetzt testen."},
+		{"Alle Details: https://zenit.de/vserver/ – jetzt testen.", "Alle Details: {{link}} – jetzt testen."},
+		{"Preise: https://zenit.de/vserver/preise.", "Preise: {{link}}."},
+		{"Mehr (https://zenit.de/vserver#faq)!", "Mehr ({{link}})!"},
+		{"Hier: " + link + "&x=1 und " + target + "/", "Hier: {{link}} und"},
+		{"Ohne Link.", "Ohne Link."},
+	}
+	for _, c := range cases {
+		if got := s.cleanText(c.in, target, link); got != c.want {
+			t.Errorf("cleanText(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
