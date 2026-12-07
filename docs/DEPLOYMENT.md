@@ -1,0 +1,186 @@
+# Deployment
+
+ZenitCast ships as one image, `ghcr.io/zenit-hosting-de/zenitcast` (`linux/amd64`, `linux/arm64`), with tags
+`vX.Y.Z`, `X.Y` and `latest`. The same image runs in two roles:
+
+- **app** (`ZENITCAST_ROLE=app`): web UI, REST API, scheduler, publishing. Needs PostgreSQL, Redis and the encryption
+  key. Can run with several replicas.
+- **worker** (`ZENITCAST_ROLE=worker`): runs the LLM CLIs. Needs only Redis and a persistent volume at `/data`.
+  Runs with **exactly one** replica, because the volume holds the CLI installations and login data.
+- **all**: both in one process, for quick tests only (no isolation between the roles).
+
+Pin a version tag (`vX.Y.Z`) in production instead of `latest`.
+
+## Requirements
+
+- PostgreSQL 15 or newer (own database, or own schema via `search_path` in the URL)
+- Redis 7 or newer (can be shared; use `ZENITCAST_REDIS_PREFIX` to separate keys)
+- A public HTTPS address for the UI and OAuth callbacks (`ZENITCAST_PUBLIC_URL`)
+- Outbound HTTPS from both roles (platform APIs from the app, LLM vendors and CLI installers from the worker)
+
+Database migrations run automatically when the app starts (`zenitcast migrate` runs them manually).
+
+## Environment variables
+
+Only infrastructure and secrets are configured via the environment. Everything else is configured in the web UI.
+Every variable can also be read from a file: set `NAME_FILE=/path/to/file` instead of `NAME` (Docker and Kubernetes
+secrets).
+
+| Variable | Role | Required | Default | Meaning |
+|---|---|---|---|---|
+| `ZENITCAST_ROLE` | all | no | `all` | `app`, `worker` or `all` |
+| `ZENITCAST_REDIS_URL` | all | yes | | e.g. `redis://:password@redis:6379/0` (`rediss://` for TLS) |
+| `ZENITCAST_REDIS_PREFIX` | all | no | `zc:` | key prefix, to share an existing Redis instance |
+| `ZENITCAST_DATABASE_URL` | app | yes | | PostgreSQL URL, e.g. `postgres://zenitcast:pw@db:5432/zenitcast?sslmode=require` |
+| `ZENITCAST_ENCRYPTION_KEY` | app | yes | | 32 random bytes, base64; encrypts tokens and secrets in the database |
+| `ZENITCAST_ENCRYPTION_KEY_OLD` | app | no | | previous key during a rotation |
+| `ZENITCAST_SETUP_KEY` | app | no | generated | key for the first admin account; if unset, one is generated and logged once |
+| `ZENITCAST_PUBLIC_URL` | app | yes | | public base URL, e.g. `https://zenitcast.example.com` |
+| `ZENITCAST_LISTEN_ADDR` | all | no | `:8080` | HTTP listen address (the worker serves only health and metrics) |
+| `ZENITCAST_DATA_DIR` | worker | no | `/data` | volume for `tools/` (installed CLIs), `cli-home/` (login data) and `presets/` (extra presets) |
+| `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | worker | no | `false` | allow CLI commands that are not defined by a preset |
+| `ZENITCAST_LOG_LEVEL` | all | no | `info` | `info` or `debug` |
+| `ZENITCAST_LOG_FORMAT` | all | no | `json` | `json` or `text` |
+
+Never give the worker `ZENITCAST_DATABASE_URL` or `ZENITCAST_ENCRYPTION_KEY`; everything it needs arrives with the
+job via Redis.
+
+## Generating the encryption key
+
+```sh
+openssl rand -base64 32
+# or, without openssl:
+head -c 32 /dev/urandom | base64
+```
+
+Store the key in a secret manager. **Without it, encrypted values (platform tokens, webhook URLs, OAuth secrets, CLI
+tokens) cannot be decrypted**; back it up separately from the database.
+
+**Rotation:** set the new key as `ZENITCAST_ENCRYPTION_KEY` and the previous one as `ZENITCAST_ENCRYPTION_KEY_OLD`,
+restart the app and keep `ZENITCAST_ENCRYPTION_KEY_OLD` until all stored values have been re-encrypted with the new
+key; then remove it and restart again. Values are tagged with a key version, so old and new values can coexist
+during the rotation.
+
+## Docker Compose
+
+Files: [`deploy/compose/compose.json`](../deploy/compose/compose.json) and
+[`deploy/compose/example.env`](../deploy/compose/example.env).
+
+```sh
+cd deploy/compose
+cp example.env .env           # fill in ZENITCAST_ENCRYPTION_KEY, ZENITCAST_PUBLIC_URL, POSTGRES_PASSWORD
+docker compose -f compose.json --profile deps up -d    # with bundled PostgreSQL and Redis
+docker compose -f compose.json up -d                   # with existing instances (set the URLs in .env)
+docker compose -f compose.json logs app | grep -i "setup key"
+```
+
+The compose file runs both services read-only with `/tmp` as tmpfs, drops all capabilities and mounts the named
+volume `zenitcast-data` at `/data` on the worker only. Put a TLS-terminating reverse proxy in front of port 8080 and
+make sure it forwards WebSocket upgrades on `/api/ws/` (used for the install and login consoles).
+
+Update: change `ZENITCAST_VERSION` in `.env`, then `docker compose -f compose.json pull && docker compose -f compose.json up -d`.
+
+## Kubernetes
+
+Manifests in [`deploy/k8s/`](../deploy/k8s) (JSON, applied with `kubectl apply -f`):
+
+| File | Object |
+|---|---|
+| `00-namespace.json` | Namespace `zenitcast` (Pod Security Standard `restricted`) |
+| `20-pvc.json` | PVC `zenitcast-data` (RWO, 5 Gi) for the worker |
+| `30-deployment-app.json` | Deployment `app` (scalable, rolling update) |
+| `31-deployment-worker.json` | Deployment `worker` (`replicas: 1`, `strategy: Recreate`) |
+| `40-service.json` | Service `app` (port 80 → 8080) |
+| `50-ingress.json` | Ingress with placeholder host `zenitcast.example.com` |
+| `60-62-networkpolicy-*.json` | default deny; app: DNS, PostgreSQL, Redis, HTTPS; worker: DNS, Redis, HTTPS only |
+| `templates/secret.json` | Secret template **without values** (not applied by `kubectl apply -f deploy/k8s/`) |
+
+Both pods run as uid 10001 with `runAsNonRoot`, `readOnlyRootFilesystem`, no capabilities, `RuntimeDefault` seccomp
+and an `emptyDir` at `/tmp`. Probes: startup and liveness on `/healthz`, readiness on `/readyz`.
+
+Steps:
+
+```sh
+kubectl apply -f deploy/k8s/00-namespace.json
+
+# Create the secret outside of git (or use Sealed Secrets / External Secrets / SOPS with templates/secret.json):
+kubectl -n zenitcast create secret generic zenitcast \
+  --from-literal=database-url='postgres://zenitcast:...@postgres.db.svc:5432/zenitcast?sslmode=require' \
+  --from-literal=redis-url='redis://:...@redis.cache.svc:6379/0' \
+  --from-literal=encryption-key="$(openssl rand -base64 32)" \
+  --from-literal=setup-key="$(openssl rand -hex 24)"
+
+# Adjust before applying: image tag, ZENITCAST_PUBLIC_URL, Ingress host/TLS/class,
+# NetworkPolicy destinations of your PostgreSQL and Redis.
+kubectl apply -f deploy/k8s/
+kubectl -n zenitcast rollout status deploy/app deploy/worker
+```
+
+For your own installation you only need to change the image tag, the public URL, the Ingress host and the Secret.
+Keep these changes in your own GitOps repository (for example a Kustomize overlay that references this directory);
+nothing installation-specific belongs in this repository.
+
+The NetworkPolicies allow PostgreSQL (5432) and Redis (6379) to any in-cluster pod and private address ranges.
+Narrow the `to` selectors to your actual instances. The worker needs outbound HTTPS to the LLM vendors and to the
+CLI installers' download hosts.
+
+The app can be scaled (`kubectl -n zenitcast scale deploy/app --replicas=2`); the scheduler claims entries with
+conditional updates, so posts are not published twice. Do **not** scale the worker.
+
+## Installing and logging in the CLIs
+
+The image contains no LLM CLI. Install them in the UI under **LLM → Adapter** (admin only):
+
+1. Click "Installieren", read the vendor's terms and confirm. The worker runs the preset's install command and puts
+   the CLI into `/data/tools`. Output is streamed live.
+2. Click "Anmelden". A terminal session (PTY) runs the preset's login command, e.g. `claude setup-token`. Follow the
+   instructions and paste the code back into the console. The session ends after 10 minutes at the latest.
+3. Alternatives: upload the CLI config directory as an archive ("Anmeldedaten importieren"), or enter a long-lived
+   token ("Token hinterlegen") if the CLI supports it.
+4. The adapter state changes to `UP` once the health probe succeeds.
+
+Manual fallback:
+
+```sh
+docker compose -f compose.json exec worker claude            # Compose
+kubectl exec -it -n zenitcast deploy/worker -- claude         # Kubernetes
+```
+
+Additional presets can be dropped as JSON files into `/data/presets/`. Commands outside presets are rejected unless
+`ZENITCAST_ALLOW_CUSTOM_COMMANDS=true` is set on the worker, which allows anyone with admin access to the UI to run
+arbitrary commands in the worker.
+
+Check the vendor's terms for automated, server-side use of the CLI before enabling an adapter (see README, legal
+notes).
+
+## Health and monitoring
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /healthz` | liveness: the process is running (independent of CLIs and limits) |
+| `GET /readyz` | readiness: app checks PostgreSQL and Redis, worker checks Redis |
+| `GET /metrics` | Prometheus metrics, e.g. `zenitcast_llm_calls_total`, `zenitcast_llm_duration_seconds` |
+| `GET /api/health/llm` | per-adapter state (`UP`, `PAUSED`, `NOT_LOGGED_IN`, ...) |
+
+The image's `HEALTHCHECK` runs `zenitcast healthcheck`, which queries the local `/healthz`.
+
+## Backup and restore
+
+| What | Where | How |
+|---|---|---|
+| Database | PostgreSQL | `pg_dump -Fc "$ZENITCAST_DATABASE_URL" > zenitcast.dump`; restore with `pg_restore --clean --if-exists -d ...` |
+| Encryption key | your secret store | back it up separately; the database dump is useless for secrets without it |
+| CLI installations and logins | worker volume `/data` | volume snapshot, or `tar` of `/data/cli-home` and `/data/presets` (CLIs in `/data/tools` can be reinstalled from the UI) |
+| Configuration | database | additionally exportable as one JSON file in the UI (Einstellungen → Export) |
+
+Redis only holds queues, caches and short-lived state; it is rebuilt from PostgreSQL on start and does not need a
+backup. Treat the worker volume as sensitive: it contains the CLIs' login credentials.
+
+Example volume backup with Compose:
+
+```sh
+docker compose -f compose.json stop worker
+docker run --rm -v zenitcast_zenitcast-data:/data -v "$PWD":/backup debian:trixie-slim \
+  tar czf /backup/zenitcast-data.tgz -C /data --exclude=./tools .
+docker compose -f compose.json start worker
+```
