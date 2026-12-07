@@ -491,6 +491,8 @@ export class SchedulePage {
   }
 
   protected async toggleSlot(slot: TimeSlot, active: boolean): Promise<void> {
+    // Take over what the toggle shows, so the reload after an error switches it back.
+    this.slots.update((all) => all?.map((s) => (s.id === slot.id ? { ...s, active } : s)));
     try {
       await this.api.updateSlot(slot.id, { active });
       this.slots.reload();

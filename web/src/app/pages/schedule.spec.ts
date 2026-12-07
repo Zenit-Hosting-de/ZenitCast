@@ -245,6 +245,17 @@ describe('SchedulePage actions', () => {
     });
   });
 
+  it('switches a rejected slot change back', async () => {
+    const { fixture, toggle, toast } = await renderPage('ADMIN', {
+      'PATCH /api/slots/slot1': () =>
+        jsonResponse({ error: { code: 'internal', message: 'Nicht gespeichert.' } }, 500),
+    });
+    toggle().click();
+    await settle(fixture);
+    expect(toast.error).toHaveBeenCalledWith('Nicht gespeichert.');
+    expect(toggle().checked).toBe(true);
+  });
+
   it('deletes a time slot after confirmation', async () => {
     const { click, sent, zDialog } = await renderPage('ADMIN', {
       'DELETE /api/slots/slot1': () => emptyResponse(),
