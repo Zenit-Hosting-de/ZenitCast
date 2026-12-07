@@ -105,7 +105,8 @@ a detail on `accessKey`, so the key never goes to another server unnoticed. The 
 
 | Method | Path | Role | Body / Result |
 |---|---|---|---|
-| GET | `/api/drafts?status&platform&limit` | any | `[PlatformDraft & {"post": Post, "idea": Idea}]` |
+| GET | `/api/drafts?status&platform&limit` | any | `[PlatformDraft & {"post": Post, "idea": Idea}]`; `limit` default 100, max 500 |
+| GET | `/api/drafts?view=summary&status&platform&limit` | any | `{"items": [{"id","postId","platform","variantNo","adapter","status","version","selected","excerpt","warningCount","updatedAt","ideaId","ideaTitle"}], "hasMore": bool}`; short rows for the review list (`excerpt` = first 100 characters + "…"), newest first; `hasMore` is true when more drafts match than `limit` |
 | GET | `/api/drafts/{id}` | any | `{"draft": PlatformDraft, "post", "idea", "variants": PlatformDraft[], "events": ReviewEvent[], "validation": [{"code","message"}]}`; validation (also the stored `warnings`) uses the limits of the draft's `accountId` when set (e.g. Mastodon instance character limit) |
 | PATCH | `/api/drafts/{id}` | E | `{"text"?,"hashtags"?,"linkUrl"?,"accountId"?}` → `PlatformDraft` (version+1, status back to IN_REVIEW if it was APPROVED/SCHEDULED) |
 | POST | `/api/drafts/{id}/submit` | E | DRAFT → IN_REVIEW |

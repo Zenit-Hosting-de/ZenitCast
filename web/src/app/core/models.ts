@@ -298,6 +298,30 @@ export interface DraftListItem extends PlatformDraft {
   idea: Idea;
 }
 
+/** A row of GET /api/drafts?view=summary: only what the review list shows. */
+export interface DraftSummary {
+  id: string;
+  postId: string;
+  platform: string;
+  variantNo: number;
+  adapter: string;
+  status: DraftStatus;
+  version: number;
+  selected: boolean;
+  /** The first 100 characters of the text, with "…" when cut. */
+  excerpt: string;
+  warningCount: number;
+  updatedAt: string;
+  ideaId: string;
+  ideaTitle: string;
+}
+
+export interface DraftSummaryPage {
+  items: DraftSummary[];
+  /** More drafts match than the limit. */
+  hasMore: boolean;
+}
+
 export interface ReviewEvent {
   id: string;
   draftId: string;

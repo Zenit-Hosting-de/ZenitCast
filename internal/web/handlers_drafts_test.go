@@ -265,3 +265,53 @@ func TestDraftRegenerateWithdrawsApproval(t *testing.T) {
 		t.Fatalf("approval must be withdrawn before the job runs: %v %+v", err, got)
 	}
 }
+
+func TestDraftListSummary(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	d := e.newDraft("hook")
+	long := strings.Repeat("ä", 150)
+	if _, err := e.st.Pool().Exec(ctx, `UPDATE platform_draft SET text = $2,
+		warnings = '[{"code":"A","message":"a"},{"code":"B","message":"b"}]' WHERE id = $1`, d.ID, long); err != nil {
+		t.Fatal(err)
+	}
+	e.newDraft("fakeoauth")
+
+	type page struct {
+		Items []map[string]any `json:"items"`
+		More  bool             `json:"hasMore"`
+	}
+	get := func(path string) page {
+		t.Helper()
+		c, raw, _ := e.req("GET", path, nil, false)
+		var p page
+		if c != 200 || json.Unmarshal(raw, &p) != nil || p.Items == nil {
+			t.Fatalf("%s: %d %s", path, c, raw)
+		}
+		return p
+	}
+	all := get("/api/drafts?view=summary")
+	if len(all.Items) != 2 || all.More {
+		t.Fatalf("all: %+v", all)
+	}
+	first := get("/api/drafts?view=summary&limit=1")
+	if len(first.Items) != 1 || !first.More {
+		t.Fatalf("limit 1 must say there are more: %+v", first)
+	}
+	hook := get("/api/drafts?view=summary&platform=hook").Items
+	if len(hook) != 1 {
+		t.Fatalf("hook: %+v", hook)
+	}
+	it := hook[0]
+	if it["id"] != d.ID.String() || it["ideaTitle"] != "Idee" || it["warningCount"] != float64(2) {
+		t.Fatalf("summary fields: %+v", it)
+	}
+	if ex, _ := it["excerpt"].(string); ex != strings.Repeat("ä", 100)+"…" {
+		t.Fatalf("excerpt must be cut at 100 characters: %q", ex)
+	}
+	for _, k := range []string{"text", "post", "idea", "warnings", "hashtags", "media"} {
+		if _, ok := it[k]; ok {
+			t.Fatalf("summary must not contain %q: %+v", k, it)
+		}
+	}
+}

@@ -1,7 +1,8 @@
-import { Component, inject, resource, signal } from '@angular/core';
+import { Component, computed, inject, linkedSignal, resource, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZBadge,
+  ZButton,
   ZEmptyState,
   ZField,
   ZPageHeader,
@@ -26,6 +27,7 @@ import { Loading } from '../shared/loading';
     Loading,
     RouterLink,
     ZBadge,
+    ZButton,
     ZEmptyState,
     ZField,
     ZPageHeader,
@@ -67,7 +69,7 @@ import { Loading } from '../shared/loading';
       <app-loading label="Entwürfe werden geladen" />
     } @else {
       <z-panel title="Entwürfe" headingLevel="2" flush>
-        @if ((drafts.value() ?? []).length === 0) {
+        @if (items().length === 0) {
           <z-empty-state title="Keine Entwürfe mit diesem Status">
             Nimm auf der Seite Ideen eine Idee an, damit Entwürfe entstehen.
           </z-empty-state>
@@ -85,11 +87,11 @@ import { Loading } from '../shared/loading';
                 </tr>
               </thead>
               <tbody>
-                @for (d of drafts.value(); track d.id) {
+                @for (d of items(); track d.id) {
                   <tr>
                     <td>
-                      <a [routerLink]="['/review', d.id]">{{ d.idea.title || '(ohne Titel)' }}</a>
-                      <div class="z-muted">{{ excerpt(d.text) }}</div>
+                      <a [routerLink]="['/review', d.id]">{{ d.ideaTitle || '(ohne Titel)' }}</a>
+                      <div class="z-muted">{{ d.excerpt }}</div>
                     </td>
                     <td>{{ platformLabel(d.platform) }}</td>
                     <td class="z-mono">{{ d.variantNo }} · {{ d.adapter }}</td>
@@ -99,10 +101,10 @@ import { Loading } from '../shared/loading';
                       }}</z-badge>
                     </td>
                     <td>
-                      @if (d.warnings.length) {
+                      @if (d.warningCount) {
                         <z-badge status="warning"
-                          >{{ d.warnings.length }}
-                          {{ d.warnings.length === 1 ? 'Hinweis' : 'Hinweise' }}</z-badge
+                          >{{ d.warningCount }}
+                          {{ d.warningCount === 1 ? 'Hinweis' : 'Hinweise' }}</z-badge
                         >
                       } @else {
                         <span class="z-subtle">keine</span>
@@ -114,6 +116,30 @@ import { Loading } from '../shared/loading';
               </tbody>
             </table>
           </z-table-container>
+          @if (hasMore()) {
+            <div class="app-content">
+              @if (limit() < maxLimit) {
+                <p class="app-text z-subtle">
+                  Es werden die {{ items().length }} zuletzt geänderten Entwürfe angezeigt.
+                </p>
+                <div class="z-cluster">
+                  <button
+                    zBtn="secondary"
+                    type="button"
+                    [loading]="drafts.isLoading()"
+                    (click)="showMore()"
+                  >
+                    Weitere Entwürfe anzeigen
+                  </button>
+                </div>
+              } @else {
+                <p class="app-text z-subtle">
+                  Es werden die {{ items().length }} zuletzt geänderten Entwürfe angezeigt. Grenze
+                  die Liste mit Status oder Plattform ein, um ältere Entwürfe zu sehen.
+                </p>
+              }
+            </div>
+          }
         }
       </z-panel>
     }
@@ -132,6 +158,14 @@ export class ReviewListPage {
   ];
   protected readonly status = signal<string>('IN_REVIEW');
   protected readonly platform = signal('');
+  /** Page size; "Weitere Entwürfe anzeigen" raises it up to maxLimit (the server cap). */
+  protected readonly pageSize = 100;
+  protected readonly maxLimit = 500;
+  /** Resets to one page whenever the filter changes. */
+  protected readonly limit = linkedSignal({
+    source: () => [this.status(), this.platform()],
+    computation: () => this.pageSize,
+  });
 
   protected readonly platforms = resource({
     loader: ({ abortSignal }) => this.api.platforms(abortSignal),
@@ -140,16 +174,24 @@ export class ReviewListPage {
     params: () => ({
       status: this.status() as DraftStatus,
       platform: this.platform() || undefined,
+      limit: this.limit(),
     }),
-    loader: ({ params, abortSignal }) => this.api.drafts({ ...params, limit: 200 }, abortSignal),
+    loader: ({ params, abortSignal }) => this.api.draftSummaries(params, abortSignal),
   });
+  protected readonly items = computed(() =>
+    this.drafts.hasValue() ? this.drafts.value().items : [],
+  );
+  protected readonly hasMore = computed(
+    () => this.drafts.hasValue() && this.drafts.value().hasMore,
+  );
+
+  protected showMore(): void {
+    this.limit.update((l) => Math.min(l + this.pageSize, this.maxLimit));
+  }
 
   protected readonly date = formatDateTime;
   protected readonly platformLabel = platformName;
   protected statusLabel(s: string) {
     return statusOf(DRAFT_STATUS, s);
-  }
-  protected excerpt(text: string): string {
-    return text.length > 100 ? text.slice(0, 100) + '…' : text;
   }
 }

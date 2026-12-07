@@ -278,6 +278,10 @@ die Prüfung. Gelingt sie nicht, bleibt der bisherige Text als Entwurf erhalten.
 Ohne Freigabe wird nichts veröffentlicht. Unter **Freigabe** siehst du alle Entwürfe im Status `IN_REVIEW`, mit
 Vorschau, Varianten, Prüfhinweisen der Plattform und dem Verlauf.
 
+Die Liste zeigt zuerst die 100 zuletzt geänderten Entwürfe mit dem Anfang des Textes. Gibt es mehr, steht das unter der
+Liste; mit **Weitere Entwürfe anzeigen** lädst du jeweils 100 nach, bis zu 500. Für ältere Entwürfe grenze die Liste mit
+Status oder Plattform ein.
+
 - **Freigeben** (Reviewer): optional mit Kommentar.
 - **Ablehnen** (Reviewer): mit Kommentar, damit der Editor weiß, was zu ändern ist.
 

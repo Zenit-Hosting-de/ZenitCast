@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -36,12 +37,67 @@ func (s *Server) listDrafts(w http.ResponseWriter, r *http.Request) {
 			f.Statuses = append(f.Statuses, domain.DraftStatus(st))
 		}
 	}
+	summary := r.URL.Query().Get("view") == "summary"
+	if summary {
+		f.Limit = limit + 1 // one more tells whether there are more
+	}
 	list, err := s.st.ListDrafts(r.Context(), f)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, list)
+	if !summary {
+		writeJSON(w, http.StatusOK, list)
+		return
+	}
+	page := draftSummaryPage{Items: make([]draftSummary, 0, len(list)), HasMore: len(list) > limit}
+	if page.HasMore {
+		list = list[:limit]
+	}
+	for _, d := range list {
+		page.Items = append(page.Items, summarizeDraft(&d))
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+// draftSummary is one row of GET /api/drafts?view=summary: what the review
+// list shows, without the full text, post and idea (the full list was
+// several hundred kilobytes for 200 drafts).
+type draftSummary struct {
+	ID           uuid.UUID          `json:"id"`
+	PostID       uuid.UUID          `json:"postId"`
+	Platform     string             `json:"platform"`
+	VariantNo    int                `json:"variantNo"`
+	Adapter      string             `json:"adapter"`
+	Status       domain.DraftStatus `json:"status"`
+	Version      int                `json:"version"`
+	Selected     bool               `json:"selected"`
+	Excerpt      string             `json:"excerpt"`
+	WarningCount int                `json:"warningCount"`
+	UpdatedAt    time.Time          `json:"updatedAt"`
+	IdeaID       uuid.UUID          `json:"ideaId"`
+	IdeaTitle    string             `json:"ideaTitle"`
+}
+
+// draftSummaryPage is the answer of GET /api/drafts?view=summary. HasMore
+// is true when more drafts match than limit; the list is never cut off
+// without saying so.
+type draftSummaryPage struct {
+	Items   []draftSummary `json:"items"`
+	HasMore bool           `json:"hasMore"`
+}
+
+// excerptLen is the length of draftSummary.Excerpt in characters.
+const excerptLen = 100
+
+func summarizeDraft(d *store.DraftWithContext) draftSummary {
+	excerpt := d.Text
+	if r := []rune(excerpt); len(r) > excerptLen {
+		excerpt = string(r[:excerptLen]) + "…"
+	}
+	return draftSummary{ID: d.ID, PostID: d.PostID, Platform: d.Platform, VariantNo: d.VariantNo, Adapter: d.Adapter,
+		Status: d.Status, Version: d.Version, Selected: d.Selected, Excerpt: excerpt, WarningCount: len(d.Warnings),
+		UpdatedAt: d.UpdatedAt, IdeaID: d.Idea.ID, IdeaTitle: d.Idea.Title}
 }
 
 // draftDetail is the answer of GET /api/drafts/{id}.

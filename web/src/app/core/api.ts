@@ -20,6 +20,7 @@ import {
   DraftListItem,
   DraftPatch,
   DraftStatus,
+  DraftSummaryPage,
   Idea,
   IdeaStatus,
   LLMCall,
@@ -224,6 +225,13 @@ export class Api {
     signal?: AbortSignal,
   ): Promise<DraftListItem[]> {
     return this.http.get('/drafts', { query: filter, signal });
+  }
+  /** The review list: short rows and whether more drafts match than limit. */
+  draftSummaries(
+    filter: { status?: DraftStatus; platform?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<DraftSummaryPage> {
+    return this.http.get('/drafts', { query: { ...filter, view: 'summary' }, signal });
   }
   draft(id: string, signal?: AbortSignal): Promise<DraftDetail> {
     return this.http.get(`/drafts/${enc(id)}`, { signal });

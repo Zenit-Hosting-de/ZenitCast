@@ -723,11 +723,35 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     if (key === 'GET /drafts') {
       const status = url.searchParams.get('status');
       const platform = url.searchParams.get('platform');
+      const matching = state.drafts.filter(
+        (d) => (!status || d.status === status) && (!platform || d.platform === platform),
+      );
+      if (url.searchParams.get('view') === 'summary') {
+        // Like listDrafts with view=summary: short rows and whether more match than limit.
+        const limit = Number(url.searchParams.get('limit') ?? 100);
+        const text = (t: string) => ([...t].length > 100 ? [...t].slice(0, 100).join('') + '…' : t);
+        return json(route, {
+          items: matching.slice(0, limit).map((d) => ({
+            id: d.id,
+            postId: d.postId,
+            platform: d.platform,
+            variantNo: d.variantNo,
+            adapter: d.adapter,
+            status: d.status,
+            version: d.version,
+            selected: d.selected,
+            excerpt: text(d.text),
+            warningCount: d.warnings.length,
+            updatedAt: d.updatedAt,
+            ideaId: IDEA.id,
+            ideaTitle: IDEA.title,
+          })),
+          hasMore: matching.length > limit,
+        });
+      }
       return json(
         route,
-        state.drafts
-          .filter((d) => (!status || d.status === status) && (!platform || d.platform === platform))
-          .map((d) => ({ ...d, post: POST, idea: IDEA })),
+        matching.map((d) => ({ ...d, post: POST, idea: IDEA })),
       );
     }
     if ((m = path.match(/^\/drafts\/([^/]+)(?:\/(\w+))?$/))) {
