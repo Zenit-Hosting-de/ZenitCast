@@ -313,10 +313,12 @@ type ResolveOptions struct {
 // Resolve merges the adapter configuration onto its preset and returns the
 // effective preset. The adapter's "override" object is applied as a JSON
 // merge patch (RFC 7386) onto the preset JSON, then extraArgs are appended
-// to invoke.args. The result id is adapterID. Adapters without a preset, or
-// overrides that change invoke.command, install/uninstall/login commands,
-// install.versionCommand or credentials.dir, are rejected with ErrCustomCommand unless
-// opts.AllowCustomCommands is true. --dangerously-skip-permissions is always
+// to invoke.args. The result id is adapterID. Adapters without a preset,
+// extraArgs, or overrides that change invoke.command, invoke.args,
+// invoke.modelArg, install/uninstall/login commands, install.versionCommand
+// or credentials.dir, or that add environment variables the preset does not
+// define, are rejected with ErrCustomCommand unless opts.AllowCustomCommands
+// is true. --dangerously-skip-permissions is always
 // rejected.
 func (r *PresetRegistry) Resolve(adapterID string, ac AdapterConfig, opts ResolveOptions) (Preset, error) {
 	var base Preset
@@ -346,13 +348,13 @@ func (r *PresetRegistry) Resolve(adapterID string, ac AdapterConfig, opts Resolv
 			return Preset{}, fmt.Errorf("adapter %q override: %w", adapterID, err)
 		}
 	}
+	if !opts.AllowCustomCommands && ac.Preset != "" && (len(ac.ExtraArgs) > 0 || commandsChanged(base, merged)) {
+		return Preset{}, fmt.Errorf("adapter %q overrides a command: %w", adapterID, ErrCustomCommand)
+	}
 	merged.Invoke.Args = append(merged.Invoke.Args, ac.ExtraArgs...)
 	merged.ID = adapterID
 	if merged.DisplayName == "" {
 		merged.DisplayName = adapterID
-	}
-	if !opts.AllowCustomCommands && ac.Preset != "" && commandsChanged(base, merged) {
-		return Preset{}, fmt.Errorf("adapter %q overrides a command: %w", adapterID, ErrCustomCommand)
 	}
 	if err := merged.Validate(); err != nil {
 		return Preset{}, err
@@ -372,7 +374,24 @@ func commandsChanged(a, b Preset) bool {
 		}
 		return true
 	}
+	// newEnv reports variables that b sets but a does not define: a new
+	// variable such as NODE_OPTIONS, LD_PRELOAD or BASH_ENV can make the
+	// CLI or its install command load arbitrary code. Values of variables
+	// the preset defines (e.g. a pinned version) may be changed.
+	newEnv := func(x, y map[string]string) bool {
+		for k := range y {
+			if _, ok := x[k]; !ok {
+				return true
+			}
+		}
+		return false
+	}
 	return a.Invoke.Command != b.Invoke.Command ||
+		!eq(a.Invoke.Args, b.Invoke.Args) ||
+		a.Invoke.ModelArg != b.Invoke.ModelArg ||
+		newEnv(a.Invoke.Env, b.Invoke.Env) ||
+		newEnv(a.Install.Env, b.Install.Env) ||
+		newEnv(a.Uninstall.Env, b.Uninstall.Env) ||
 		!eq(a.Install.Command, b.Install.Command) ||
 		!eq(a.Install.VersionCommand, b.Install.VersionCommand) ||
 		!eq(a.Uninstall.Command, b.Uninstall.Command) ||

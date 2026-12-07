@@ -119,13 +119,26 @@ func FakePreset(t testing.TB) llm.Preset {
 		Uninstall: llm.CommandSpec{Command: []string{"sh", "-c", `rm -f "$ZENITCAST_TOOLS_BIN/fakecli"; echo entfernt`}},
 		Login: llm.LoginSpec{Mode: "pty", Command: []string{"sh", "-c",
 			`printf '\033]8;;https://example.org/login\033\\Code: \033]8;;\033\\'; read code; echo "Danke $code"; exit 3`}},
-		Invoke: llm.InvokeSpec{Command: "fakecli", PromptVia: llm.PromptViaStdin, Parser: llm.ParserPlainText},
+		Invoke: llm.InvokeSpec{Command: "fakecli", PromptVia: llm.PromptViaStdin, Parser: llm.ParserPlainText,
+			Env: fakeEnvDefaults()},
 		LimitDetection: llm.LimitDetection{
 			Patterns: []string{"usage limit reached"}, ResetTimePattern: `\|(\d{10,13})`, DefaultPauseMinutes: 30,
 		},
 		AuthErrorPatterns: []string{"invalid api key", "please run /login"},
 		HealthProbe:       llm.HealthProbe{Prompt: "Antworte nur mit OK.", IntervalMinutes: 60},
 	}
+}
+
+// fakeEnvDefaults declares every FAKECLI_* variable (empty means the
+// fakecli default), so adapter overrides may set them without
+// AllowCustomCommands.
+func fakeEnvDefaults() map[string]string {
+	env := map[string]string{}
+	for _, k := range []string{"MODE", "OUTPUT", "PROMPT_FILE", "STATE", "SLEEP", "IGNORE_TERM",
+		"PID_FILE", "RESET", "LIMIT_IN", "SIZE", "EXIT"} {
+		env["FAKECLI_"+k] = ""
+	}
+	return env
 }
 
 // FakeAdapterConfig returns an adapter config for preset "fake" with the

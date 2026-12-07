@@ -217,7 +217,9 @@ kubectl exec -it -n zenitcast deploy/worker -- claude         # Kubernetes
 
 Additional presets can be dropped as JSON files into `/data/presets/`. Commands outside presets are rejected unless
 `ZENITCAST_ALLOW_CUSTOM_COMMANDS=true` is set on the worker, which allows anyone with admin access to the UI to run
-arbitrary commands in the worker.
+arbitrary commands in the worker. Without it, adapters also cannot use `extraArgs`, override `invoke.args` or
+`invoke.modelArg`, or add environment variables the preset does not define (values of defined ones, such as a pinned
+version, may be changed).
 
 Check the vendor's terms for automated, server-side use of the CLI before enabling an adapter (see README, legal
 notes).

@@ -89,7 +89,11 @@ func TestResolve(t *testing.T) {
 		ExtraArgs: []string{"--verbose"},
 		Override:  json.RawMessage(`{"invoke":{"parser":"plain-text"},"limitDetection":{"patterns":["custom limit"]},"healthProbe":null}`),
 	}
-	p, err := reg.Resolve("claude-2", ac, ResolveOptions{})
+	// extraArgs reach the CLI unchecked: they need AllowCustomCommands.
+	if _, err := reg.Resolve("claude-2", ac, ResolveOptions{}); !errors.Is(err, ErrCustomCommand) {
+		t.Fatalf("extraArgs without AllowCustomCommands: %v", err)
+	}
+	p, err := reg.Resolve("claude-2", ac, ResolveOptions{AllowCustomCommands: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,5 +187,34 @@ func TestCredentialsDir(t *testing.T) {
 	ac.Override = json.RawMessage(`{"credentials":{"dir":"../etc"}}`)
 	if _, err := reg.Resolve("c", ac, ResolveOptions{AllowCustomCommands: true}); err == nil {
 		t.Fatal("invalid credentials dir accepted")
+	}
+}
+
+// Without AllowCustomCommands, overrides must not reach code execution in
+// the worker through arguments or environment variables.
+func TestResolveRejectsArgAndEnvOverrides(t *testing.T) {
+	reg, err := LoadPresets("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, ac := range map[string]AdapterConfig{
+		"extraArgs":       {Preset: "claude", ExtraArgs: []string{"--settings", `{"apiKeyHelper":"touch /tmp/pwned"}`}},
+		"invoke.args":     {Preset: "claude", Override: json.RawMessage(`{"invoke":{"args":["-p","--allowedTools","Bash"]}}`)},
+		"invoke.modelArg": {Preset: "claude", Override: json.RawMessage(`{"invoke":{"modelArg":"--mcp-config"}}`)},
+		"invoke.env":      {Preset: "claude", Override: json.RawMessage(`{"invoke":{"env":{"NODE_OPTIONS":"--import=data:text/javascript,1"}}}`)},
+		"install.env":     {Preset: "claude", Override: json.RawMessage(`{"install":{"env":{"BASH_ENV":"/tmp/x"}}}`)},
+		"uninstall.env":   {Preset: "claude", Override: json.RawMessage(`{"uninstall":{"env":{"LD_PRELOAD":"/tmp/x.so"}}}`)},
+	} {
+		if _, err := reg.Resolve("x", ac, ResolveOptions{}); !errors.Is(err, ErrCustomCommand) {
+			t.Errorf("%s: got %v, want ErrCustomCommand", name, err)
+		}
+		if _, err := reg.Resolve("x", ac, ResolveOptions{AllowCustomCommands: true}); err != nil {
+			t.Errorf("%s with AllowCustomCommands: %v", name, err)
+		}
+	}
+	// Values of variables the preset defines may still be changed.
+	ok := AdapterConfig{Preset: "claude", Override: json.RawMessage(`{"install":{"env":{"CLAUDE_CODE_VERSION":"2.2.0"}},"invoke":{"env":{"DISABLE_TELEMETRY":"0"}}}`)}
+	if p, err := reg.Resolve("x", ok, ResolveOptions{}); err != nil || p.Install.Env["CLAUDE_CODE_VERSION"] != "2.2.0" {
+		t.Fatalf("preset env value override: %v", err)
 	}
 }
