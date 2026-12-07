@@ -63,6 +63,12 @@ type Options struct {
 	// ProbeTick is how often due health probes are checked (default 1m);
 	// < 0 disables periodic probes.
 	ProbeTick time.Duration
+	// ProbeStartDelay postpones the first periodic probe after start
+	// (default 45s, < 0 = none). It gives the app time to send the stored
+	// adapter tokens with its own probes (the worker keeps them only in
+	// memory), so token-based adapters are not reported as NOT_LOGGED_IN
+	// after a restart.
+	ProbeStartDelay time.Duration
 	// ArchiveLimits for credential imports.
 	ArchiveLimits ArchiveLimits
 	// MaxArchiveBytes bounds the compressed archive (default 16 MiB).
@@ -131,6 +137,7 @@ func New(opts Options) (*Worker, error) {
 	def(&opts.LoginTimeout, 10*time.Minute)
 	def(&opts.InstallTimeout, 30*time.Minute)
 	def(&opts.ProbeTick, time.Minute)
+	def(&opts.ProbeStartDelay, 45*time.Second)
 	if opts.MaxDeliveries <= 0 {
 		opts.MaxDeliveries = 3
 	}

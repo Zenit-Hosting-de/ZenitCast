@@ -77,19 +77,20 @@ func zipArchive(t *testing.T, names ...string) []byte {
 
 func TestImportArchive(t *testing.T) {
 	dataDir := t.TempDir()
-	target := filepath.Join(dataDir, "cli-home", "claude")
+	home := filepath.Join(dataDir, "cli-home")
+	target := filepath.Join(home, ".claude")
 	good := tarGz(t,
 		tar.Header{Name: ".claude/", Typeflag: tar.TypeDir},
 		tar.Header{Name: ".claude/.credentials.json", Typeflag: tar.TypeReg},
 	)
-	if err := ImportArchive(dataDir, "claude", good, ArchiveLimits{}); err != nil {
+	if err := ImportArchive(dataDir, "claude", ".claude", good, ArchiveLimits{}); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(target, ".claude", ".credentials.json"))
+	b, err := os.ReadFile(filepath.Join(target, ".credentials.json"))
 	if err != nil || string(b) != "data:.claude/.credentials.json" {
 		t.Fatalf("content %q %v", b, err)
 	}
-	if fi, _ := os.Stat(filepath.Join(target, ".claude", ".credentials.json")); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(filepath.Join(target, ".credentials.json")); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", fi.Mode())
 	}
 
@@ -103,42 +104,133 @@ func TestImportArchive(t *testing.T) {
 		"zip-backslash": zipArchive(t, `..\evil.txt`),
 	}
 	for name, data := range bad {
-		err := ImportArchive(dataDir, "claude", data, ArchiveLimits{})
-		if !errors.Is(err, ErrUnsafeArchive) {
-			t.Errorf("%s: err = %v", name, err)
+		for _, dir := range []string{".claude", ""} {
+			err := ImportArchive(dataDir, "claude", dir, data, ArchiveLimits{})
+			if !errors.Is(err, ErrUnsafeArchive) {
+				t.Errorf("%s (dir %q): err = %v", name, dir, err)
+			}
 		}
 	}
 	// The previous import is untouched and nothing escaped.
-	if _, err := os.Stat(filepath.Join(target, ".claude", ".credentials.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(target, ".credentials.json")); err != nil {
 		t.Fatal("previous credentials were removed")
 	}
-	for _, p := range []string{filepath.Join(dataDir, "evil"), filepath.Join(dataDir, "cli-home", "evil"), filepath.Join(dataDir, "cli-home", "evil.txt")} {
+	for _, p := range []string{filepath.Join(dataDir, "evil"), filepath.Join(home, "evil"), filepath.Join(home, "evil.txt"),
+		filepath.Join(home, "ok.txt")} {
 		if _, err := os.Lstat(p); err == nil {
 			t.Fatalf("%s escaped", p)
 		}
 	}
-	entries, _ := os.ReadDir(filepath.Join(dataDir, "cli-home"))
+	entries, _ := os.ReadDir(home)
 	if len(entries) != 1 {
 		t.Fatalf("leftovers in cli-home: %v", entries)
 	}
 
+	// A re-import replaces the directory (stale files are removed); an
+	// archive of the directory's content is not unwrapped.
+	if err := ImportArchive(dataDir, "claude", ".claude", tarGz(t, tar.Header{Name: "settings.json", Typeflag: tar.TypeReg}), ArchiveLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "settings.json")); err != nil {
+		t.Fatal("content archive not imported into .claude")
+	}
+	if _, err := os.Stat(filepath.Join(target, ".credentials.json")); err == nil {
+		t.Fatal("stale file survived the replacement")
+	}
+
 	// Size limit.
 	big := tarGz(t, tar.Header{Name: "a", Typeflag: tar.TypeReg}, tar.Header{Name: "b", Typeflag: tar.TypeReg})
-	if err := ImportArchive(dataDir, "claude", big, ArchiveLimits{MaxBytes: 10}); !errors.Is(err, ErrUnsafeArchive) {
+	if err := ImportArchive(dataDir, "claude", ".claude", big, ArchiveLimits{MaxBytes: 10}); !errors.Is(err, ErrUnsafeArchive) {
 		t.Fatalf("size limit: %v", err)
 	}
-	if err := ImportArchive(dataDir, "claude", big, ArchiveLimits{MaxFiles: 1}); !errors.Is(err, ErrUnsafeArchive) {
+	if err := ImportArchive(dataDir, "claude", "", big, ArchiveLimits{MaxFiles: 1}); !errors.Is(err, ErrUnsafeArchive) {
 		t.Fatalf("file limit: %v", err)
 	}
-	if err := ImportArchive(dataDir, "../x", good, ArchiveLimits{}); err == nil {
+	if err := ImportArchive(dataDir, "../x", ".claude", good, ArchiveLimits{}); err == nil {
 		t.Fatal("invalid adapter id accepted")
 	}
-	if err := ImportArchive(dataDir, "claude", []byte("plain"), ArchiveLimits{}); err == nil {
+	for _, dir := range []string{"../x", "/abs", "a/../b", ".import-x", "a//b"} {
+		if err := ImportArchive(dataDir, "claude", dir, good, ArchiveLimits{}); err == nil {
+			t.Fatalf("credentials dir %q accepted", dir)
+		}
+	}
+	if err := ImportArchive(dataDir, "claude", ".claude", []byte("plain"), ArchiveLimits{}); err == nil {
 		t.Fatal("unknown format accepted")
 	}
-	// zip works too.
-	if err := ImportArchive(dataDir, "agy", zipArchive(t, "dir/file.json"), ArchiveLimits{}); err != nil {
+	// zip works too, with a nested directory that is unwrapped.
+	if err := ImportArchive(dataDir, "agy", ".config/agy", zipArchive(t, ".config/agy/file.json"), ArchiveLimits{}); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "agy", "file.json")); err != nil {
+		t.Fatal("nested credentials dir not unwrapped")
+	}
+}
+
+func TestImportArchiveIntoHome(t *testing.T) {
+	dataDir := t.TempDir()
+	home := filepath.Join(dataDir, "cli-home")
+	if err := os.MkdirAll(filepath.Join(home, ".local", "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(home, ".local", "bin", "agy")
+	if err := os.WriteFile(keep, []byte("bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".gemini", "old.json"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	arch := tarGz(t,
+		tar.Header{Name: ".gemini/", Typeflag: tar.TypeDir},
+		tar.Header{Name: ".gemini/oauth_creds.json", Typeflag: tar.TypeReg},
+		tar.Header{Name: ".gemini/old.json", Typeflag: tar.TypeReg},
+	)
+	if err := ImportArchive(dataDir, "agy", "", arch, ArchiveLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{
+		filepath.Join(home, ".gemini", "oauth_creds.json"): "data:.gemini/oauth_creds.json",
+		filepath.Join(home, ".gemini", "old.json"):         "data:.gemini/old.json",
+		keep: "bin",
+	} {
+		if b, err := os.ReadFile(p); err != nil || string(b) != want {
+			t.Fatalf("%s = %q %v", p, b, err)
+		}
+	}
+
+	// Executables in PATH cannot be replaced.
+	err := ImportArchive(dataDir, "agy", "", tarGz(t, tar.Header{Name: ".local/bin/agy", Typeflag: tar.TypeReg}), ArchiveLimits{})
+	if !errors.Is(err, ErrUnsafeArchive) {
+		t.Fatalf(".local/bin: %v", err)
+	}
+	// No writing through a symlink that already exists below HOME.
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(home, ".evil")); err != nil {
+		t.Fatal(err)
+	}
+	err = ImportArchive(dataDir, "agy", "", tarGz(t, tar.Header{Name: ".evil/x", Typeflag: tar.TypeReg}), ArchiveLimits{})
+	if !errors.Is(err, ErrUnsafeArchive) {
+		t.Fatalf("symlink dir: %v", err)
+	}
+	err = ImportArchive(dataDir, "agy", ".evil/sub", tarGz(t, tar.Header{Name: "x", Typeflag: tar.TypeReg}), ArchiveLimits{})
+	if !errors.Is(err, ErrUnsafeArchive) {
+		t.Fatalf("symlink parent of credentials dir: %v", err)
+	}
+	if es, _ := os.ReadDir(outside); len(es) != 0 {
+		t.Fatalf("wrote through symlink: %v", es)
+	}
+	// A conflicting check fails before anything is changed.
+	err = ImportArchive(dataDir, "agy", "", tarGz(t,
+		tar.Header{Name: "a-new-file", Typeflag: tar.TypeReg},
+		tar.Header{Name: ".gemini", Typeflag: tar.TypeReg},
+	), ArchiveLimits{})
+	if !errors.Is(err, ErrUnsafeArchive) {
+		t.Fatalf("conflict: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "a-new-file")); err == nil {
+		t.Fatal("partial merge on conflict")
 	}
 }
 

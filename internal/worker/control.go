@@ -101,8 +101,13 @@ func (w *Worker) dispatch(ctx context.Context, cmd jobs.Command) {
 }
 
 func (w *Worker) importCredentials(cmd jobs.Command) error {
-	if _, ok := w.opts.Config().Adapters[cmd.Adapter]; !ok {
+	ac, ok := w.opts.Config().Adapters[cmd.Adapter]
+	if !ok {
 		return fmt.Errorf("unbekannter Adapter %q", cmd.Adapter)
+	}
+	p, err := w.resolve(cmd.Adapter, ac)
+	if err != nil {
+		return err
 	}
 	if len(cmd.Data) == 0 {
 		return errors.New("leeres Archiv")
@@ -110,12 +115,16 @@ func (w *Worker) importCredentials(cmd jobs.Command) error {
 	if len(cmd.Data) > w.opts.MaxArchiveBytes {
 		return fmt.Errorf("%w: archive larger than %d bytes", ErrUnsafeArchive, w.opts.MaxArchiveBytes)
 	}
-	return ImportArchive(w.opts.DataDir, cmd.Adapter, cmd.Data, w.opts.ArchiveLimits)
+	return ImportArchive(w.opts.DataDir, cmd.Adapter, p.Credentials.Dir, cmd.Data, w.opts.ArchiveLimits)
 }
 
 // probeLoop runs health probes when they are due (per preset interval,
-// default 60 minutes), starting with all adapters at startup.
+// default 60 minutes), starting with all adapters after ProbeStartDelay
+// (adapters the app probed in the meantime are not due).
 func (w *Worker) probeLoop(ctx context.Context) {
+	if w.opts.ProbeStartDelay > 0 {
+		sleep(ctx, w.opts.ProbeStartDelay)
+	}
 	t := time.NewTicker(w.opts.ProbeTick)
 	defer t.Stop()
 	for {

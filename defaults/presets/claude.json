@@ -59,5 +59,8 @@
   "healthProbe": {
     "prompt": "Antworte nur mit OK.",
     "intervalMinutes": 60
+  },
+  "credentials": {
+    "dir": ".claude"
   }
 }
