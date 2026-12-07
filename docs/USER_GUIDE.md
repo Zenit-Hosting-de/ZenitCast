@@ -79,9 +79,19 @@ Alles passiert unter **LLM → Adapter** und ist nur für Admins sichtbar.
    auf dem Worker-Volume (`/data/tools`) und überlebt Neustarts und Image-Updates.
 4. Danach wird die installierte Version angezeigt. Aktualisieren und Entfernen funktionieren genauso.
 
+**Claude Code:** Das Preset installiert mit dem offiziellen Installer (`curl -fsSL https://claude.ai/install.sh | bash -s
+<Version>`) eine fest eingetragene Version (`install.env.CLAUDE_CODE_VERSION`, ab Werk `2.1.337`). Automatische
+Updates sind abgeschaltet (`DISABLE_AUTOUPDATER=1`). Aufgerufen wird `claude -p --output-format json --max-turns 1
+--tools "" --strict-mcp-config --disallowedTools "mcp__*"`: Claude bekommt keine eingebauten Werkzeuge (kein Shell-,
+Datei- oder Web-Zugriff) und keine MCP-Server, der Prompt kommt über stdin.
+
 **Antigravity:** Das Preset enthält keine fest eingetragene Installationsadresse. Trag unter **LLM** im Adapter
 `antigravity` bei `install.env.AGY_INSTALL_URL` die offizielle Installationsadresse von Google ein, bevor du
-installierst. Sonst bricht die Installation mit einem Hinweis ab.
+installierst. Sonst bricht die Installation mit einem Hinweis ab. Laut Suchergebnissen zur offiziellen Doku
+(`antigravity.google/docs/install`) und laut README im GitHub-Repo `google-antigravity/antigravity-cli` lautet sie
+`https://antigravity.google/cli/install.sh`; der Installer legt `agy` unter `~/.local/bin` ab. Die Doku-Seiten selbst
+konnten wir nicht direkt abrufen – prüf die Adresse deshalb vor dem Eintragen auf
+[antigravity.google](https://antigravity.google/docs/install) (offene Frage F7).
 
 ### 3.2 Anmelden
 
@@ -89,19 +99,32 @@ Klick auf **Anmelden**. Der Worker startet den Login-Befehl des Presets in einem
 gestreamt wird:
 
 - **Claude Code:** `claude setup-token`. Öffne den angezeigten Link, melde dich bei Anthropic an und füg den Code ins
-  Terminal ein.
+  Terminal ein. Der Befehl **speichert nichts**: Er gibt am Ende einen ein Jahr gültigen Token aus. Kopier ihn und
+  trag ihn beim Adapter unter **Token eintragen** ein (siehe unten). ZenitCast übergibt ihn als
+  `CLAUDE_CODE_OAUTH_TOKEN`. Dafür brauchst du ein Pro-, Max-, Ultra-, Team- oder Enterprise-Abo.
 - **Antigravity:** `agy` startet den Login-Dialog der CLI. Folge den Anweisungen im Terminal.
 
-Die Sitzung endet automatisch nach 10 Minuten und wird protokolliert. Die Login-Daten schreibt die CLI selbst nach
-`/data/cli-home` auf dem Worker.
+Die Sitzung endet automatisch nach 10 Minuten und wird protokolliert. Login-Daten, die eine CLI selbst speichert, landen
+in `/data/cli-home` auf dem Worker.
 
 Wenn das nicht klappt, gibt es zwei Alternativen:
 
 - **Anmeldedaten hochladen:** Manche CLIs melden sich nur per Browser-Weiterleitung auf `localhost` an, was im Container
   nicht funktioniert. Melde dich dann lokal auf deinem Rechner an und lade das Konfigurationsverzeichnis der CLI als
-  `tar.gz` oder `zip` hoch.
+  `tar.gz` oder `zip` hoch. Bei Claude Code ist das `~/.claude` (unter Linux liegt der Login in
+  `~/.claude/.credentials.json`; unter macOS steckt er im Schlüsselbund, das Hochladen hilft dort also nicht).
 - **Token eintragen:** Wo die CLI einen langlebigen Token unterstützt (z. B. Claude Code), trägst du ihn ein. Er wird
   verschlüsselt in der Datenbank gespeichert und nur für den einzelnen Aufruf an den Worker übergeben.
+
+**Antigravity – noch nicht geprüft (F7):** Nach den Suchergebnissen zur offiziellen Doku speichert `agy` den Login im
+Schlüsselbund des Betriebssystems (unter Linux über D-Bus und einen laufenden Keyring-Dienst), Einstellungen liegen in
+`~/.gemini/antigravity-cli/`. Im Container ohne Keyring kann der Login deshalb scheitern, und ein hochgeladenes
+Verzeichnis enthält dann keine Anmeldedaten. Für Headless-Betrieb nennt die Doku als Alternativen einen Gemini-API-Key
+(Anbieter in `~/.gemini/antigravity-cli/settings.json` eintragen) oder Application Default Credentials mit
+`AGY_ADC_AUTH=true`. Nicht geprüft sind außerdem: der genaue Login-Ablauf im Container (Code einfügen oder Weiterleitung
+auf `localhost`), die Ausgabe von `agy -p` bei Limit- und Login-Fehlern und ob `agy -p` ohne echtes Terminal überhaupt
+etwas ausgibt. Das Preset ruft `agy -p <Prompt>` mit Textausgabe auf und erkennt Limits und Login-Fehler über allgemeine
+Muster, die du im Adapter anpassen kannst.
 
 Ohne UI geht es auch direkt im Container:
 
