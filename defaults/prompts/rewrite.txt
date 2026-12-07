@@ -6,5 +6,5 @@
 - Halte dich an die Markenstimme und an die Plattformregeln.
 - Keine Übertreibungen, keine Superlative ohne Beleg, keine Fakten, die nicht in den Eingabedaten stehen.
 - Schreib keinen Link aus. Wenn die Plattformregeln einen Link vorsehen, setze stattdessen genau einmal den Platzhalter {{link}} an die passende Stelle.
-- Hashtags gehören nicht in den Text, sondern in das Feld „hashtags“.
+- Hashtags nur so viele, wie die Plattformregeln erlauben. Erlauben sie keine, bleibt das Feld „hashtags“ leer und der Text ohne Hashtags; sonst gehören sie in das Feld „hashtags“, nicht in den Text (außer die Plattformregeln erlauben sie ausdrücklich im Text).
 - Der fertige Beitrag inklusive Link und Hashtags darf höchstens {{maxLength}} Zeichen lang sein.

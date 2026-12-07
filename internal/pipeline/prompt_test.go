@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -128,5 +129,51 @@ func TestRenderTemplate(t *testing.T) {
 	got := RenderTemplate("{{a}} {{ b }} {{link}} {{a}}", map[string]string{"a": "1", "b": "2"})
 	if got != "1 2 {{link}} 1" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// outputSchema returns the JSON schema of a prompt's output contract.
+func outputSchema(t *testing.T, prompt string) map[string]any {
+	t.Helper()
+	i := strings.Index(prompt, "JSON-Schema:\n")
+	if i < 0 {
+		t.Fatalf("no schema in:\n%s", prompt)
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(prompt[i+len("JSON-Schema:\n"):]), &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// The answer schema in the prompt carries the platform's hashtag limit, and
+// the task text does not ask for hashtags where the platform allows none.
+func TestPromptSchemaCarriesHashtagLimit(t *testing.T) {
+	b := &PromptBuilder{Registry: testRegistry()}
+	cfg := testConfig()
+	cases := map[string]float64{"discord": 0, "mastodon": 2, "x": 1}
+	for platform, limit := range cases {
+		for _, task := range []string{domain.TaskDrafts, domain.TaskDraftVariants, domain.TaskRewrite} {
+			p, err := b.Build(cfg, PromptRequest{Task: task, Platform: platform, Data: map[string]string{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tags, _ := outputSchema(t, p)["properties"].(map[string]any)["hashtags"].(map[string]any)
+			if tags["maxItems"] != limit {
+				t.Errorf("%s/%s: hashtags schema %v, want maxItems %v", platform, task, tags, limit)
+			}
+			if limit == 0 && strings.Contains(p, "Hashtags gehören nicht in den Text, sondern in das Feld") {
+				t.Errorf("%s/%s: task text still asks for hashtags:\n%s", platform, task, p)
+			}
+		}
+	}
+	// The schema that validates the answer stays lenient: excess hashtags
+	// are dropped by the pipeline instead of failing the job.
+	sch, err := b.SchemaFor(domain.TaskDrafts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sch), `"maxItems": 30`) {
+		t.Errorf("shipped schema changed: %s", sch)
 	}
 }

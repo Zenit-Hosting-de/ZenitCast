@@ -276,6 +276,11 @@ func TestAcceptAndDrafts(t *testing.T) {
 	if len(dd.Warnings) == 0 || dd.Warnings[0].Code != "too-long" {
 		t.Errorf("discord warnings = %v", dd.Warnings)
 	}
+	for _, w := range dd.Warnings {
+		if w.Code == WarningTooManyHashtags {
+			t.Errorf("hashtags the pipeline dropped still warn: %v", dd.Warnings)
+		}
+	}
 }
 
 func TestAutoApprove(t *testing.T) {
