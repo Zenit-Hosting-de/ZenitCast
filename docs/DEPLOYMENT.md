@@ -9,7 +9,12 @@ ZenitCast ships as one image, `ghcr.io/zenit-hosting-de/zenitcast` (`linux/amd64
   Runs with **exactly one** replica, because the volume holds the CLI installations and login data.
 - **all**: both in one process, for quick tests only (no isolation between the roles).
 
-Pin a version tag (`vX.Y.Z`) in production instead of `latest`.
+Pin a version tag (`vX.Y.Z`) in production instead of `latest`. The shipped files already do: the Kubernetes
+manifests, the compose default (`ZENITCAST_VERSION` in `example.env`) and the Helm chart's `appVersion` name the
+current release, with `imagePullPolicy: IfNotPresent`, so a pod restart never pulls a different version. They are
+raised together with every release; `.github/scripts/check-deploy-version.sh` (run in CI and by the release
+workflow) fails when they disagree or do not match the release tag. To update, raise the tag on purpose after a
+backup (see [Updates and rollback](#updates-and-rollback)).
 
 ## Requirements
 

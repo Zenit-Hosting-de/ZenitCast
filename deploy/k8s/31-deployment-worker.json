@@ -47,8 +47,8 @@
         "containers": [
           {
             "name": "worker",
-            "image": "ghcr.io/zenit-hosting-de/zenitcast:latest",
-            "imagePullPolicy": "Always",
+            "image": "ghcr.io/zenit-hosting-de/zenitcast:v0.1.0",
+            "imagePullPolicy": "IfNotPresent",
             "env": [
               {
                 "name": "ZENITCAST_ROLE",

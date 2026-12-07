@@ -14,9 +14,8 @@ image:
   tag: ""
   # -- Image digest (sha256:...). Takes precedence over the tag when set.
   digest: ""
-  # -- Image pull policy. Empty uses the Kubernetes default: `Always` for the
-  # `latest` tag (the default appVersion), so every node runs the same image,
-  # `IfNotPresent` for a version tag or digest.
+  # -- Image pull policy. Empty uses the Kubernetes default: `IfNotPresent`
+  # for a version tag (the default appVersion) or digest, `Always` for `latest`.
   pullPolicy: ""
 
 # -- Image pull secrets (list of {name: ...}).

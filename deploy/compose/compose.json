@@ -2,7 +2,7 @@
   "name": "zenitcast",
   "services": {
     "app": {
-      "image": "${ZENITCAST_IMAGE:-ghcr.io/zenit-hosting-de/zenitcast}:${ZENITCAST_VERSION:-latest}",
+      "image": "${ZENITCAST_IMAGE:-ghcr.io/zenit-hosting-de/zenitcast}:${ZENITCAST_VERSION:-v0.1.0}",
       "restart": "unless-stopped",
       "stop_grace_period": "90s",
       "environment": {
@@ -35,7 +35,7 @@
       }
     },
     "worker": {
-      "image": "${ZENITCAST_IMAGE:-ghcr.io/zenit-hosting-de/zenitcast}:${ZENITCAST_VERSION:-latest}",
+      "image": "${ZENITCAST_IMAGE:-ghcr.io/zenit-hosting-de/zenitcast}:${ZENITCAST_VERSION:-v0.1.0}",
       "restart": "unless-stopped",
       "stop_grace_period": "60s",
       "environment": {

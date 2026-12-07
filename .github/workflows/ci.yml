@@ -254,6 +254,8 @@ jobs:
       - name: Compose config
         run: |
           ZENITCAST_ENCRYPTION_KEY=dummy docker compose -f deploy/compose/compose.json --profile deps config --quiet
+      - name: Image version pinned consistently
+        run: .github/scripts/check-deploy-version.sh
 
   helm:
     name: Helm chart

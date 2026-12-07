@@ -67,7 +67,7 @@ every option in use (dummy values; CI renders and validates it).
 | `image.repository` | `"ghcr.io/zenit-hosting-de/zenitcast"` | Container image repository. |
 | `image.tag` | `""` | Image tag. Defaults to the chart appVersion. |
 | `image.digest` | `""` | Image digest (sha256:...). Takes precedence over the tag when set. |
-| `image.pullPolicy` | `""` | Image pull policy. Empty uses the Kubernetes default: `Always` for the `latest` tag (the default appVersion), so every node runs the same image, `IfNotPresent` for a version tag or digest. |
+| `image.pullPolicy` | `""` | Image pull policy. Empty uses the Kubernetes default: `IfNotPresent` for a version tag (the default appVersion) or digest, `Always` for `latest`. |
 | `imagePullSecrets` | `[]` | Image pull secrets (list of {name: ...}). |
 | `publicUrl` | `"https://zenitcast.example.com"` | Public base URL of the installation (ZENITCAST_PUBLIC_URL). |
 | `trustedProxies` | `""` | Trusted reverse proxy CIDRs (ZENITCAST_TRUSTED_PROXIES), e.g. the pod CIDR of your ingress controller. |
