@@ -368,6 +368,17 @@ func (s *Service) Reschedule(ctx context.Context, entryID uuid.UUID, plannedAt t
 func (s *Service) CancelEntry(ctx context.Context, entryID uuid.UUID, actor string) (*domain.ScheduleEntry, error) {
 	var out *domain.ScheduleEntry
 	err := s.st.WithTx(ctx, func(q *store.Store) error {
+		cur, err := q.GetScheduleEntry(ctx, entryID)
+		if err != nil {
+			return err
+		}
+		// Lock the draft first (before the entry row, like Edit and
+		// Unschedule) and before counting its open entries: a concurrent
+		// Schedule holds the lock while it adds entries.
+		d, err := q.GetDraftForUpdate(ctx, cur.DraftID)
+		if err != nil {
+			return err
+		}
 		e, err := q.UpdateScheduleEntryStatus(ctx, entryID, domain.SchedulePlanned, domain.ScheduleCancelled)
 		if errors.Is(err, store.ErrConflict) {
 			return fmt.Errorf("%w: only planned entries can be cancelled", ErrEntryState)
@@ -377,12 +388,6 @@ func (s *Service) CancelEntry(ctx context.Context, entryID uuid.UUID, actor stri
 		}
 		out = e
 		if err := audit(ctx, q, actor, "schedule.cancel", e, nil); err != nil {
-			return err
-		}
-		// Lock the draft before counting its open entries: a concurrent
-		// Schedule holds the lock while it adds entries.
-		d, err := q.GetDraftForUpdate(ctx, e.DraftID)
-		if err != nil {
 			return err
 		}
 		if d.Status != domain.DraftScheduled {
