@@ -608,14 +608,33 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           draft,
           post: POST,
           idea: IDEA,
+          // Like getDraft: the other drafts of this post and platform, without this one.
           variants: state.drafts.filter(
-            (d) => d.postId === draft.postId && d.platform === draft.platform,
+            (d) => d.postId === draft.postId && d.platform === draft.platform && d.id !== draft.id,
           ),
           events: state.events.filter((e) => e.draftId === draft.id),
           validation: state.validation[draft.id] ?? [],
         });
       }
+      const versionConflict = () =>
+        error(
+          route,
+          409,
+          'version_conflict',
+          'Der Datensatz wurde inzwischen geändert. Bitte lade ihn neu.',
+        );
+      const invalidTransition = () =>
+        error(
+          route,
+          409,
+          'invalid_transition',
+          'Dieser Schritt ist im aktuellen Status nicht möglich.',
+        );
       if (method === 'PATCH' && !action) {
+        // review.Edit: a non-zero version must match the current one.
+        if (typeof b['version'] === 'number' && b['version'] !== 0 && b['version'] !== draft.version) {
+          return versionConflict();
+        }
         if (typeof b['text'] === 'string') draft.text = b['text'];
         if (Array.isArray(b['hashtags'])) draft.hashtags = b['hashtags'] as string[];
         if (typeof b['linkUrl'] === 'string') draft.linkUrl = b['linkUrl'];
@@ -636,7 +655,10 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       }
       if (method === 'POST' && action === 'approve') {
         if (draft.status !== 'IN_REVIEW') {
-          return error(route, 409, 'conflict', 'Der Entwurf ist nicht in Prüfung.');
+          return invalidTransition();
+        }
+        if (typeof b['version'] === 'number' && b['version'] !== draft.version) {
+          return versionConflict();
         }
         event('approve', 'APPROVED', typeof b['comment'] === 'string' ? b['comment'] : '');
         draft.approvedVersion = draft.version;
@@ -644,7 +666,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       }
       if (method === 'POST' && action === 'schedule') {
         if (draft.status !== 'APPROVED') {
-          return error(route, 409, 'conflict', 'Nur freigegebene Entwürfe lassen sich einplanen.');
+          return error(route, 409, 'not_approved', 'Die aktuelle Version ist nicht freigegeben.');
         }
         const plannedAt = b['useNextSlot'] ? NEXT_SLOT : String(b['plannedAt']);
         const entry = {

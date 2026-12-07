@@ -108,6 +108,40 @@ test('Freigabe: edit a draft, approve with comment, schedule into the next slot'
   expect(state.requests.every((r) => r.csrf === 'csrf-test-token')).toBe(true);
 });
 
+test('Freigabe: edits and approvals of an outdated version are refused with 409', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true });
+  await page.goto('/review/draft-1');
+  const text = page.getByLabel('Post-Text');
+  await expect(text).toHaveValue(/Mit Zeitslots/);
+
+  // Someone else saves the draft meanwhile.
+  state.drafts.find((d) => d.id === 'draft-1')!.version = 2;
+
+  await text.fill('Meine Fassung');
+  await page.getByRole('button', { name: 'Speichern' }).click();
+  await expect(
+    page.getByText('Nicht gespeichert: Der Datensatz wurde inzwischen geändert.', {
+      exact: false,
+    }),
+  ).toBeVisible();
+  expect(state.drafts.find((d) => d.id === 'draft-1')!.text).not.toBe('Meine Fassung');
+
+  // The approval of the version on screen (1) is refused as well.
+  await page.getByRole('button', { name: 'Verwerfen' }).click();
+  await page.getByRole('button', { name: 'Freigeben' }).click();
+  const approve = page.getByRole('dialog', { name: 'Entwurf freigeben?' });
+  await approve.getByRole('button', { name: 'Freigeben' }).click();
+  await expect(
+    page.getByText('Der Datensatz wurde inzwischen geändert. Bitte lade ihn neu.', {
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(state.drafts.find((d) => d.id === 'draft-1')!.status).toBe('IN_REVIEW');
+});
+
 test('Freigabe: compare variants side by side, select one, keep X posts within 280', async ({
   page,
   api,
