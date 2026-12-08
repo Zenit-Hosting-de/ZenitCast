@@ -215,7 +215,7 @@ snapshots of the PVC `data-zenitcast-postgresql-0` are an alternative if your st
 ## Uninstall
 
 ```sh
-helm uninstall zenitcast -n zenitcast
+./deploy/install.sh --uninstall            # or: helm uninstall zenitcast -n zenitcast
 ```
 
 On purpose, this keeps the Secret `zenitcast` (encryption key, passwords) and the PVCs of the bundled services
@@ -226,6 +226,7 @@ On purpose, this keeps the Secret `zenitcast` (encryption key, passwords) and th
 kubectl -n zenitcast delete secret zenitcast
 kubectl -n zenitcast delete pvc data-zenitcast-postgresql-0 data-zenitcast-redis-0
 kubectl delete namespace zenitcast   # if the namespace only held ZenitCast
+# or all of it at once, after typing the namespace name: ./deploy/install.sh --uninstall --purge
 ```
 
 Delete the Secret and the PostgreSQL PVC together: a new installation with an old database but a new encryption key

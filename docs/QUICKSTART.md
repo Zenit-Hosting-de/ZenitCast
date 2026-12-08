@@ -151,9 +151,54 @@ helm install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --devel -
 
 Der Setup-Key gilt nur, bis das erste Admin-Konto angelegt ist. Sichere das Secret gleich nach der Installation
 außerhalb des Clusters (der Befehl steht in der Ausgabe): Ohne den Verschlüsselungsschlüssel darin lassen sich
-gespeicherte Zugangsdaten nicht mehr entschlüsseln. Zum Aktualisieren startest du das Skript einfach noch einmal;
-deine Einstellungen bleiben erhalten. Den Zugriff änderst du dabei mit `--reconfigure`. `helm uninstall` lässt
-Secret und Datenbank-Volumes absichtlich stehen. Die mitgelieferte Datenbank ist für kleine Installationen gedacht;
-für verwaltete PostgreSQL (`--external-db`), Backups und Updates siehe [DEPLOYMENT.md](DEPLOYMENT.md#helm).
+gespeicherte Zugangsdaten nicht mehr entschlüsseln. Die mitgelieferte Datenbank ist für kleine Installationen
+gedacht; für verwaltete PostgreSQL (`--external-db`) und Backups siehe [DEPLOYMENT.md](DEPLOYMENT.md#helm).
+
+Die öffentliche URL (für Links, OAuth-Callbacks und Login-Cookies) passt das Skript an den Zugriff an: Mit Ingress
+ist es `https://<Domain>` (ohne TLS `http://<Domain>`), ohne Zugriff von außen der Standard des Charts. Bei NodePort
+und LoadBalancer kennt es die Adresse erst nach der Installation. Dann fragt es `Set public URL to http://…? [Y/n]`
+und trägt sie mit einem zweiten `helm upgrade` ein; mit `--yes` macht es das ohne Frage. Willst du eine eigene
+Adresse, etwa einen DNS-Namen für den Knoten, gib sie mit `--public-url` an.
+
+Nach jeder Installation prüft das Skript mit `helm test`, ob die App bereit ist und Datenbank und Valkey erreicht.
+Schlägt das fehl, zeigt es die Befehle für die Logs und endet mit einem Fehler. Mit `--skip-test` lässt du die
+Prüfung weg.
+
+### Aktualisieren
+
+Starte das Skript einfach noch einmal (mit `curl … | bash` oder aus dem Checkout). Es erkennt die bestehende
+Installation, deine Einstellungen bleiben erhalten und die Zugriffsfragen entfallen. Den Zugriff änderst du mit
+`--reconfigure` oder direkt mit Optionen wie `--domain` oder `--service-type`. Gibst du beim Update nur `--domain`
+an, übernimmt das Skript das TLS des bestehenden Ingress, also `http://` für einen Ingress ohne TLS. Mach vor dem
+Update ein Backup der Datenbank, siehe [DEPLOYMENT.md](DEPLOYMENT.md#helm).
+
+### Status
+
+```sh
+bash install.sh --status                  # oder: curl … | bash -s -- --status
+```
+
+Zeigt Release, Chart- und App-Version, die Pods und die Adresse der Weboberfläche. Für einen anderen Namespace
+hängst du `--namespace NAME` an.
+
+### Deinstallieren
+
+```sh
+bash install.sh --uninstall               # fragt nach; --yes ohne Rückfrage
+```
+
+Das entfernt App, Worker, PostgreSQL und Valkey. Absichtlich bleiben stehen: das Secret mit dem
+Verschlüsselungsschlüssel und die Volumes von PostgreSQL und Valkey. So findet eine neue Installation im selben
+Namespace ihre Daten wieder. Das Skript zeigt dir die genauen `kubectl`-Befehle, falls du auch diese Reste löschen
+willst. Lösch Secret und Volumes immer zusammen: Eine alte Datenbank lässt sich mit einem neuen Schlüssel nicht lesen.
+
+Alles auf einmal löschen, also auch Secret, Volumes und den Namespace, geht mit `--purge`:
+
+```sh
+bash install.sh --uninstall --purge
+```
+
+Dabei sind **alle Daten weg**. Zur Bestätigung tippst du den Namen des Namespace ein. In Skripten ohne Terminal
+brauchst du `--uninstall --purge --yes`; `--yes` allein löscht nie Daten.
 
 Ausführlich: [USER_GUIDE.md](USER_GUIDE.md) (Bedienung), [DEPLOYMENT.md](DEPLOYMENT.md) (Betrieb).

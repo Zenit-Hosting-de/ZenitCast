@@ -83,6 +83,16 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - Chart 0.3.0: `service.type` (`ClusterIP`, `NodePort`, `LoadBalancer`) and `service.nodePort` for access without
   an Ingress, install notes for each access mode, and nginx annotations for every class whose name contains
   `nginx`.
+- `deploy/install.sh --status` shows release, chart and app version, pods and the address of the web UI;
+  `--uninstall` removes the release after a confirmation and lists what stays on purpose (the Secret with the
+  encryption key, the PostgreSQL and Valkey volumes) with the commands to delete it; `--uninstall --purge` also
+  deletes those and the namespace after the namespace name is typed (`--purge --yes` without a terminal).
+- `deploy/install.sh` keeps `publicUrl` in step with the access mode, also on upgrades and `--reconfigure`: Ingress
+  `https://HOST` (`http://HOST` without TLS; with only `--domain` the TLS of the installed release decides), the
+  chart default without external access, and for NodePort and LoadBalancer the address found after the install
+  (asked with a terminal, skipped with `--public-url`). `--public-url` accepts ports and IPv6 addresses.
+- `deploy/install.sh` runs `helm test` after every install or upgrade and fails with the log commands if the app
+  is not ready (`--skip-test` skips it).
 
 ### Changed
 

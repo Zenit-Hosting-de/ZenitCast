@@ -337,8 +337,8 @@ key, the setup key and the service passwords.
 
 [`deploy/install.sh`](../deploy/install.sh) wraps it: it checks `kubectl`, `helm` (3.14+) and cluster access, creates
 the namespace with the Pod Security Standard `restricted`, runs `helm upgrade --install --reset-then-reuse-values
---wait`, and prints the URL (or the port-forward command), the setup key and where the encryption key lives with the
-backup command. It writes no secrets to files. It needs no checkout:
+--wait`, checks the result with `helm test`, and prints the URL (or the port-forward command), the setup key and
+where the encryption key lives with the backup command. It writes no secrets to files. It needs no checkout:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/install.sh | bash
@@ -362,9 +362,18 @@ Access modes (the menu lists what the cluster has):
 - The menu offers each IngressClass of the cluster (the default class is preselected), then NodePort, LoadBalancer
   and none. For TLS it offers each cert-manager ClusterIssuer, an existing TLS Secret, or no TLS.
 - `--domain` sets `ingress.enabled=true`, `ingress.host` and `publicUrl` (`https://HOST`, `http://HOST` with
-  `--no-tls`). TLS and class options need `--domain`; `--domain` cannot be combined with `--no-ingress`.
-- With NodePort and LoadBalancer the public URL is not known at install time. The script prints the address and a
-  ready command with `--public-url URL`; set it before connecting OAuth platforms, because the callbacks need it.
+  `--no-tls`). TLS and class options need `--domain`; `--domain` cannot be combined with `--no-ingress`. On an
+  upgrade with `--domain` but no TLS option, the TLS of the installed release is kept and decides the scheme: read
+  from `helm get values`, a ClusterIssuer or TLS Secret gives `https://`, an Ingress without TLS gives `http://`
+  (`https://` if its public URL already was https, i.e. TLS ends in front of the cluster). Explicit options win.
+- `publicUrl` always follows the access mode, also on upgrades and with `--reconfigure`, so no stale
+  `https://old-host` of an earlier Ingress stays behind. Without an Ingress and without `--public-url`, the access
+  mode `none` resets it to the chart default (`http://localhost:8080`). With NodePort and LoadBalancer the address is
+  known only after the install: the script then sets `publicUrl` to `http://<node address>:<port>` or
+  `http://<external address>` with a second `helm upgrade --reuse-values --set-string publicUrl=…` (with a terminal
+  it asks `Set public URL to …? [Y/n]`; `--yes` sets it unless `--public-url` was given). If the address cannot be
+  found (e.g. no LoadBalancer yet), it prints a ready command with `--public-url URL`; set it before connecting OAuth
+  platforms, because the callbacks need it. A public URL of your own on an upgrade without access options is kept.
 - Chart values behind the options: `ingress.*`, `publicUrl`, `service.type`, `service.nodePort`; see the
   [chart README](../deploy/helm/zenitcast/README.md#access).
 
@@ -377,6 +386,23 @@ Upgrades: when the release exists, a run is an upgrade with `--reset-then-reuse-
 kept. The access questions are skipped and the access stays as it is, unless you pass access options or
 `--reconfigure` (ask the access questions again).
 
+After every install or upgrade the script runs `helm test zenitcast -n NAMESPACE` (the app reports ready with database
+and Valkey reachable). If it fails, the script prints the commands for the logs of the test pod and the app and exits
+non-zero; `--skip-test` skips the check.
+
+Status and removal (these take only `--namespace`, `--yes` and `--dry-run`):
+
+- `--status` shows release, revision and state, chart and app version, the pods and the address of the web UI;
+  it exits non-zero when the release is missing or not `deployed`.
+- `--uninstall` runs `helm uninstall --wait` after a confirmation (`--yes` skips it; without a terminal `--yes` is
+  required). It keeps the generated Secret (`helm.sh/resource-policy: keep`, holds the encryption key) and the PVCs
+  of PostgreSQL and Valkey, lists them and prints the exact `kubectl` commands to back up and delete them. It also
+  removes the leftover `helm test` pod.
+- `--uninstall --purge` deletes that Secret, the PVCs and the namespace as well: all data is lost. With a terminal
+  you confirm by typing the namespace name; without one, `--purge --yes` is needed (`--yes` alone never purges).
+  System namespaces (`default`, `kube-*`) are never deleted. A Secret given with `--external-db` is not touched,
+  except that it goes with the namespace on `--purge`.
+
 ```sh
 ./deploy/install.sh                                    # guided; bundled services
 ./deploy/install.sh --domain cast.example.org --ingress-class nginx --cert-manager-issuer letsencrypt --yes
@@ -384,11 +410,14 @@ kept. The access questions are skipped and the access stays as it is, unless you
 ./deploy/install.sh --service-type LoadBalancer --yes
 ./deploy/install.sh --external-db zenitcast-prod       # managed PostgreSQL/Redis, see below
 ./deploy/install.sh --reconfigure                      # upgrade and choose the access again
+./deploy/install.sh --status                           # release, versions, pods, address
+./deploy/install.sh --uninstall                        # keeps Secret and database volumes
+./deploy/install.sh --uninstall --purge                # removes everything, all data is lost
 make install ARGS="--dry-run"                          # same via make; --help lists all options
 ```
 
 Other options: `--namespace` (default `zenitcast`), `--public-url URL`, `--image-tag`, `--external-db SECRET`,
-`--pull-secret`, `--values FILE`, `--dry-run`. With Helm directly:
+`--pull-secret`, `--values FILE`, `--skip-test`, `--dry-run`. With Helm directly:
 
 ```sh
 kubectl create namespace zenitcast
@@ -401,8 +430,9 @@ kubectl -n zenitcast get secret zenitcast -o yaml > zenitcast-secret-backup.yaml
 
 Every pod meets the Pod Security Standard `restricted`. The bundled PostgreSQL accepts connections only from the app,
 Valkey only from app and worker. Generated values are read back on every upgrade and never change; the Secret
-(`helm.sh/resource-policy: keep`) and the PVCs of PostgreSQL and Valkey survive `helm uninstall` on purpose. To
-remove them deliberately: `kubectl -n zenitcast delete secret zenitcast` and
+(`helm.sh/resource-policy: keep`) and the PVCs of PostgreSQL and Valkey survive `helm uninstall` (and
+`install.sh --uninstall`) on purpose. To remove them deliberately: `./deploy/install.sh --uninstall --purge`, or
+`kubectl -n zenitcast delete secret zenitcast` and
 `kubectl -n zenitcast delete pvc data-zenitcast-postgresql-0 data-zenitcast-redis-0` (always both: an old database
 cannot be read with a new encryption key and password).
 
