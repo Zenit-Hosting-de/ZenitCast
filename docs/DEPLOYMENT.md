@@ -368,9 +368,10 @@ Access modes (the menu lists what the cluster has):
   (`https://` if its public URL already was https, i.e. TLS ends in front of the cluster). Explicit options win.
 - `publicUrl` always follows the access mode, also on upgrades and with `--reconfigure`, so no stale
   `https://old-host` of an earlier Ingress stays behind. Without an Ingress and without `--public-url`, the access
-  mode `none` resets it to the chart default (`http://localhost:8080`). With NodePort and LoadBalancer the address is
-  known only after the install: the script then sets `publicUrl` to `http://<node address>:<port>` or
-  `http://<external address>` with a second `helm upgrade --reuse-values --set-string publicUrl=…` (with a terminal
+  mode `none` resets it to the chart default (`http://localhost:8080`); `--no-ingress` alone on an upgrade keeps a
+  NodePort or LoadBalancer and its address. A `publicUrl` in a `--values` file counts like `--public-url`. With
+  NodePort and LoadBalancer the address is known only after the install: the script then sets `publicUrl` to
+  `http://<node address>:<port>` or `http://<external address>` with a second `helm upgrade --reuse-values --set-string publicUrl=…` (with a terminal
   it asks `Set public URL to …? [Y/n]`; `--yes` sets it unless `--public-url` was given). If the address cannot be
   found (e.g. no LoadBalancer yet), it prints a ready command with `--public-url URL`; set it before connecting OAuth
   platforms, because the callbacks need it. A public URL of your own on an upgrade without access options is kept.
@@ -400,8 +401,10 @@ Status and removal (these take only `--namespace`, `--yes` and `--dry-run`):
   removes the leftover `helm test` pod.
 - `--uninstall --purge` deletes that Secret, the PVCs and the namespace as well: all data is lost. With a terminal
   you confirm by typing the namespace name; without one, `--purge --yes` is needed (`--yes` alone never purges).
-  System namespaces (`default`, `kube-*`) are never deleted. A Secret given with `--external-db` is not touched,
-  except that it goes with the namespace on `--purge`.
+  System namespaces (`default`, `kube-*`) are never deleted, and neither is a namespace that holds anything else:
+  another Helm release, pods or PVCs without the release label, or a Secret with an `encryption-key` that the chart
+  did not generate (e.g. the `--external-db` Secret, which is never touched). A namespace without any ZenitCast
+  release, Secret or volume is left alone.
 
 ```sh
 ./deploy/install.sh                                    # guided; bundled services

@@ -29,6 +29,10 @@ cp "$installer" "$work/outside/install.sh"
 #   STUB_TEST_FAIL       yes: helm test fails
 #   STUB_KEPT_SECRETS    Secrets labelled with the release, space separated
 #   STUB_KEPT_PVCS       PVCs labelled with the release, space separated
+#   STUB_KEY_SECRETS     Secrets with an encryption-key (default: STUB_KEPT_SECRETS)
+#   STUB_FOREIGN         pods/PVCs without the release label, e.g. "pod/other-1"
+#   STUB_OTHER_RELEASES  other Helm releases in the namespace, space separated
+#   STUB_LIST_FAIL       yes: "helm list -q" fails (RBAC)
 #   STUB_STABLE          newest release version (empty: none published)
 #   STUB_DEVEL           newest pre-release version
 #   STUB_SVC_TYPE        type of the installed Service
@@ -73,6 +77,12 @@ case "$*" in
   *"get pvc -l app.kubernetes.io/instance=zenitcast -o name")
     for e in ${STUB_KEPT_PVCS:-}; do echo "persistentvolumeclaim/$e"; done
     ;;
+  *"get pods,pvc -l app.kubernetes.io/instance!=zenitcast -o name")
+    for e in ${STUB_FOREIGN:-}; do echo "$e"; done
+    ;;
+  *"get secrets -o go-template="*)
+    for e in ${STUB_KEY_SECRETS-${STUB_KEPT_SECRETS:-}}; do echo "$e"; done
+    ;;
   *"get pods -l app.kubernetes.io/instance=zenitcast")
     printf 'NAME READY STATUS\nzenitcast-app-1 1/1 Running\n'
     ;;
@@ -110,6 +120,14 @@ case "$1" in
     esac
     ;;
   list)
+    case "$*" in
+      *" -q"*)
+        [ "${STUB_LIST_FAIL:-no}" != yes ] || exit 1
+        [ "${STUB_RELEASE:-no}" != yes ] || echo zenitcast
+        for e in ${STUB_OTHER_RELEASES:-}; do echo "$e"; done
+        exit 0
+        ;;
+    esac
     echo '[{"name":"zenitcast","namespace":"zenitcast","revision":"4","updated":"2026-12-01 10:00:00 +0000 UTC","status":"deployed","chart":"zenitcast-0.3.0","app_version":"v0.1.0"}]'
     ;;
   get) echo "${STUB_VALUES:-"{}"}" ;;
@@ -634,7 +652,7 @@ case_upgrade_domain_explicit_tls_wins() {
 case_upgrade_stale_ingress_url() {
   # An earlier run switched to NodePort but kept https://old-host: it is replaced.
   run STUB_RELEASE=yes STUB_SVC_TYPE=NodePort STUB_NODEPORT=30080 STUB_PUBLIC_URL=https://old.example.org \
-    STUB_VALUES='{"ingress":{"annotations":{},"className":"","enabled":false,"host":"old.example.org","tls":{"clusterIssuer":"","secretName":""}},"publicUrl":"https://old.example.org"}' \
+    STUB_VALUES='{"ingress":{"annotations":{},"className":"","enabled":false,"host":"old.example.org","tls":{"clusterIssuer":"","secretName":""}},"publicUrl":"https://old.example.org","service":{"nodePort":30080,"type":"NodePort"}}' \
     -- --yes
   expect_status 0
   expect_install --set-string publicUrl=
@@ -803,6 +821,66 @@ case_uninstall_no_namespace() {
   expect_no_cmd "helm uninstall"
 }
 
+case_uninstall_purge_keeps_shared_namespace() {
+  # Another release, a foreign pod or a Secret of your own: the namespace stays.
+  local env
+  for env in STUB_OTHER_RELEASES=other STUB_FOREIGN=pod/other-1 "STUB_KEY_SECRETS=zenitcast my-db" STUB_LIST_FAIL=yes; do
+    run STUB_RELEASE=yes "${kept[@]}" "$env" -- --uninstall --purge --yes
+    expect_status 0
+    expect_cmd "kubectl -n zenitcast delete secret zenitcast --ignore-not-found"
+    expect_no_cmd "delete secret zenitcast my-db"
+    expect_no_cmd "delete namespace"
+    expect_out "namespace zenitcast is kept (it holds other objects:"
+  done
+}
+
+case_uninstall_purge_nothing_ours() {
+  # A namespace without anything of ZenitCast is never deleted.
+  run STUB_NS=yes -- --uninstall --purge --yes --namespace other
+  expect_status 0
+  expect_out "nothing to uninstall"
+  expect_no_cmd "delete"
+}
+
+case_uninstall_external_secret_untouched() {
+  # The --external-db Secret carries the release label: it is still not deleted.
+  run STUB_RELEASE=yes "STUB_KEPT_SECRETS=zenitcast my-db" STUB_KEPT_PVCS= \
+    STUB_VALUES='{"publicUrl":"","secrets":{"existingSecret":"my-db"}}' -- --uninstall --purge --yes
+  expect_status 0
+  expect_cmd "kubectl -n zenitcast delete secret zenitcast --ignore-not-found"
+  expect_no_cmd "my-db --ignore-not-found"
+  expect_no_cmd "delete namespace"
+  expect_out "Not touched: Secret my-db (--external-db)"
+}
+
+case_upgrade_no_ingress_keeps_nodeport_url() {
+  # --no-ingress alone leaves the NodePort: its address stays the public URL.
+  run STUB_RELEASE=yes STUB_SVC_TYPE=NodePort STUB_NODEPORT=30080 STUB_PUBLIC_URL=http://10.0.0.5:30080 \
+    STUB_VALUES='{"ingress":{"annotations":{},"className":"","enabled":true,"host":"old.example.org","tls":{"clusterIssuer":"","secretName":""}},"publicUrl":"http://10.0.0.5:30080","service":{"nodePort":30080,"type":"NodePort"}}' \
+    -- --yes --no-ingress
+  expect_status 0
+  expect_install --set ingress.enabled=false
+  expect_no_install_arg publicUrl=
+  expect_no_cmd "--reuse-values"
+  # The Ingress URL of before is replaced by the node address.
+  run STUB_RELEASE=yes STUB_SVC_TYPE=NodePort STUB_NODEPORT=30080 STUB_PUBLIC_URL=https://old.example.org \
+    STUB_VALUES='{"ingress":{"annotations":{},"className":"","enabled":true,"host":"old.example.org","tls":{"clusterIssuer":"le","secretName":""}},"publicUrl":"https://old.example.org","service":{"nodePort":30080,"type":"NodePort"}}' \
+    -- --yes --no-ingress
+  expect_status 0
+  expect_install --set-string publicUrl=
+  expect_cmd "--reuse-values --set-string publicUrl=http://10.0.0.5:30080"
+}
+
+case_values_file_public_url() {
+  # publicUrl from --values is neither reset nor replaced by the address.
+  local f="$work/values-url.yaml"
+  printf 'publicUrl: https://cast.example.org\n' >"$f"
+  run STUB_SVC_TYPE=NodePort STUB_NODEPORT=30080 -- --yes --service-type NodePort --values "$f"
+  expect_status 0
+  expect_no_install_arg publicUrl=
+  expect_no_cmd "--reuse-values"
+}
+
 case_purge_needs_uninstall() {
   run -- --purge --yes
   expect_fail
@@ -866,6 +944,11 @@ t "--uninstall: release gone, leftovers listed" case_uninstall_leftovers
 t "--uninstall --dry-run" case_uninstall_dry_run
 t "--uninstall: no namespace" case_uninstall_no_namespace
 t "invalid: --purge without --uninstall" case_purge_needs_uninstall
+t "--uninstall --purge keeps a shared namespace" case_uninstall_purge_keeps_shared_namespace
+t "--uninstall --purge: nothing of ZenitCast in namespace" case_uninstall_purge_nothing_ours
+t "--uninstall --purge: --external-db Secret untouched" case_uninstall_external_secret_untouched
+t "upgrade: --no-ingress with NodePort" case_upgrade_no_ingress_keeps_nodeport_url
+t "--values with publicUrl" case_values_file_public_url
 t "interactive: no IngressClass in cluster" case_interactive_no_ingressclass
 t "interactive: answer no at confirmation" case_interactive_abort
 t "interactive: input closed" case_interactive_input_closed

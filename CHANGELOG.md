@@ -86,7 +86,8 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - `deploy/install.sh --status` shows release, chart and app version, pods and the address of the web UI;
   `--uninstall` removes the release after a confirmation and lists what stays on purpose (the Secret with the
   encryption key, the PostgreSQL and Valkey volumes) with the commands to delete it; `--uninstall --purge` also
-  deletes those and the namespace after the namespace name is typed (`--purge --yes` without a terminal).
+  deletes those and the namespace after the namespace name is typed (`--purge --yes` without a terminal); a
+  namespace that holds anything else (other releases, pods, PVCs, the `--external-db` Secret) is kept.
 - `deploy/install.sh` keeps `publicUrl` in step with the access mode, also on upgrades and `--reconfigure`: Ingress
   `https://HOST` (`http://HOST` without TLS; with only `--domain` the TLS of the installed release decides), the
   chart default without external access, and for NodePort and LoadBalancer the address found after the install

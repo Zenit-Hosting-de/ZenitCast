@@ -70,12 +70,14 @@ Access to the web UI (default: no Ingress, reach it with kubectl port-forward):
   --cert-manager-issuer NAME  let the cert-manager ClusterIssuer NAME issue the certificate
   --tls-secret NAME           existing TLS Secret for HOST
   --no-tls                    plain HTTP on the Ingress, public URL http://HOST
-  --no-ingress                remove/skip the Ingress; the public URL falls back to the
-                              chart default (http://localhost:8080, port-forward)
+  --no-ingress                remove/skip the Ingress; without NodePort or LoadBalancer
+                              the public URL falls back to the chart default
+                              (http://localhost:8080, port-forward)
   --service-type TYPE         ClusterIP (default), NodePort or LoadBalancer
   --node-port N               fixed NodePort 30000-32767 ("auto": let Kubernetes pick);
                               implies --service-type NodePort
-  --public-url URL            public URL of the web UI if it differs from the above.
+  --public-url URL            public URL of the web UI if it differs from the above
+                              (a publicUrl in the --values file counts as given).
                               Without it, NodePort and LoadBalancer get the address
                               found after the install (asked with a terminal)
 
@@ -108,7 +110,9 @@ Status and removal (only --namespace, --yes and --dry-run apply):
                               them are printed
   --purge                     with --uninstall: also delete that Secret, the volumes
                               and the namespace; ALL DATA IS LOST. With a terminal you
-                              confirm by typing the namespace name
+                              confirm by typing the namespace name. The namespace is
+                              kept if it holds anything else (other releases, pods,
+                              PVCs, the --external-db Secret)
 
 Environment:
   ZENITCAST_INSTALL_TTY       file the answers are read from (default: /dev/tty)
@@ -417,6 +421,7 @@ old_issuer=""
 old_tls_secret=""
 old_public_url=""
 old_existing_secret=""
+old_service_type=""
 if [ "$upgrade" = true ]; then
   existing_values="$(helm get values "$release" -n "$namespace" --all -o json 2>/dev/null || true)"
   _ing="$(printf '%s' "$existing_values" | sed -n 's/.*"ingress":{//p' | sed 's/^"annotations":{[^}]*},//' || true)"
@@ -429,6 +434,7 @@ if [ "$upgrade" = true ]; then
   old_tls_secret="$(json_str "$_tls" secretName)"
   old_public_url="$(json_str "$existing_values" publicUrl)"
   old_existing_secret="$(json_str "$existing_values" existingSecret)"
+  old_service_type="$(json_str "$(printf '%s' "$existing_values" | sed -n 's/.*"service":{\([^}]*\)}.*/\1/p' || true)" type)"
 fi
 
 # First ExternalIP of a node, else the first InternalIP.
@@ -558,7 +564,9 @@ find_kept() {
   kept_secrets=()
   kept_pvcs=()
   while IFS= read -r _n; do
-    [ -z "$_n" ] || kept_secrets+=("${_n#*/}")
+    _n="${_n#*/}"
+    # A Secret given with --external-db is never ZenitCast's to delete.
+    [ -z "$_n" ] || [ "$_n" = "$old_existing_secret" ] || kept_secrets+=("$_n")
   done <<EOF
 $(kubectl -n "$namespace" get secrets -l "app.kubernetes.io/instance=${release}" -o name 2>/dev/null || true)
 EOF
@@ -571,6 +579,50 @@ EOF
   done <<EOF
 $(kubectl -n "$namespace" get pvc -l "app.kubernetes.io/instance=${release}" -o name 2>/dev/null || true)
 EOF
+}
+
+# Objects in the namespace that are not ZenitCast's: --purge keeps the namespace
+# then. Other Helm releases, pods and PVCs without the release label, and
+# Secrets with an encryption-key that helm did not generate (--external-db).
+# Anything that cannot be listed counts as foreign.
+foreign=()
+find_foreign() {
+  local _n _out _x _ours
+  foreign=()
+  if _out="$(helm list -n "$namespace" -a -q 2>/dev/null)"; then
+    while IFS= read -r _n; do
+      [ -z "$_n" ] || [ "$_n" = "$release" ] || foreign+=("Helm release ${_n}")
+    done <<EOF
+$_out
+EOF
+  else
+    foreign+=("(Helm releases could not be listed)")
+  fi
+  if _out="$(kubectl -n "$namespace" get pods,pvc -l "app.kubernetes.io/instance!=${release}" -o name 2>/dev/null)"; then
+    while IFS= read -r _n; do
+      [ -z "$_n" ] || foreign+=("$_n")
+    done <<EOF
+$_out
+EOF
+  else
+    foreign+=("(pods and PVCs could not be listed)")
+  fi
+  # shellcheck disable=SC2016 # a Go template, not a shell expansion
+  if _out="$(kubectl -n "$namespace" get secrets \
+    -o go-template='{{range .items}}{{$n := .metadata.name}}{{with .data}}{{if index . "encryption-key"}}{{$n}}{{"\n"}}{{end}}{{end}}{{end}}' 2>/dev/null)"; then
+    while IFS= read -r _n; do
+      [ -n "$_n" ] || continue
+      _ours=false
+      for _x in ${kept_secrets[@]+"${kept_secrets[@]}"}; do
+        [ "$_x" != "$_n" ] || _ours=true
+      done
+      [ "$_ours" = true ] || foreign+=("secret/${_n} (holds an encryption-key)")
+    done <<EOF
+$_out
+EOF
+  else
+    foreign+=("(Secrets could not be listed)")
+  fi
 }
 
 pvc_desc() {
@@ -608,15 +660,27 @@ print_kept() {
 }
 
 uninstall() {
-  local _keep_ns=false _typed _x
+  local _keep_ns=false _ns_why="system namespace" _typed _x
   if [ "$ns_exists" = false ]; then
     echo "Namespace ${namespace} does not exist: nothing to uninstall."
     return 0
   fi
   case "$namespace" in
-    default | kube-system | kube-public | kube-node-lease) _keep_ns=true ;;
+    default | kube-* ) _keep_ns=true ;;
   esac
   find_kept
+  if [ "$upgrade" = false ] && [ ${#kept_secrets[@]} -eq 0 ] && [ ${#kept_pvcs[@]} -eq 0 ]; then
+    # Nothing of ZenitCast here: never delete a namespace that is not ours.
+    echo "Namespace ${namespace} holds no ZenitCast release, Secret or volume: nothing to uninstall."
+    return 0
+  fi
+  if [ "$purge" = true ] && [ "$_keep_ns" = false ]; then
+    find_foreign
+    if [ ${#foreign[@]} -gt 0 ]; then
+      _keep_ns=true
+      _ns_why="it holds other objects: ${foreign[*]}"
+    fi
+  fi
 
   echo
   echo "Uninstall"
@@ -630,7 +694,7 @@ uninstall() {
     for _x in ${kept_secrets[@]+"${kept_secrets[@]}"}; do echo "  Delete:      Secret ${_x} (encryption key)"; done
     for _x in ${kept_pvcs[@]+"${kept_pvcs[@]}"}; do echo "  Delete:      PVC ${_x} ($(pvc_desc "$_x"))"; done
     if [ "$_keep_ns" = true ]; then
-      echo "  Namespace:   ${namespace} is kept (system namespace)"
+      echo "  Namespace:   ${namespace} is kept (${_ns_why})"
     else
       echo "  Delete:      namespace ${namespace} with everything else in it"
     fi
@@ -640,7 +704,7 @@ uninstall() {
     for _x in ${kept_pvcs[@]+"${kept_pvcs[@]}"}; do echo "  Kept:        PVC ${_x} ($(pvc_desc "$_x"))"; done
   fi
   [ -z "$old_existing_secret" ] ||
-    echo "  Not touched: Secret ${old_existing_secret} (--external-db)$([ "$purge" = false ] || [ "$_keep_ns" = true ] || echo ", but deleted with the namespace")"
+    echo "  Not touched: Secret ${old_existing_secret} (--external-db)"
 
   if [ "$upgrade" = false ] && [ "$purge" = false ]; then
     echo
@@ -685,7 +749,7 @@ uninstall() {
   [ ${#kept_secrets[@]} -eq 0 ] || kubectl -n "$namespace" delete secret "${kept_secrets[@]}" --ignore-not-found >/dev/null
   [ ${#kept_pvcs[@]} -eq 0 ] || kubectl -n "$namespace" delete pvc "${kept_pvcs[@]}" --ignore-not-found >/dev/null
   if [ "$_keep_ns" = true ]; then
-    echo "ZenitCast and its data are removed; namespace ${namespace} is kept."
+    echo "ZenitCast and its data are removed; namespace ${namespace} is kept (${_ns_why})."
   else
     echo "Deleting namespace ${namespace} ..."
     kubectl delete namespace "$namespace" --ignore-not-found --timeout=5m >/dev/null
@@ -962,12 +1026,17 @@ set_args=()
 #   Ingress       https://HOST, http://HOST without TLS
 #   none          empty, so the chart default applies
 #   NodePort/LB   empty, then the address found after the install (auto_public)
+# A publicUrl in the --values file counts as given.
 reset_public=false
 auto_public=false
 tls_kept=""
+values_public=false
+if [ -n "$values_file" ] && grep -Eq '^publicUrl:' "$values_file"; then
+  values_public=true
+fi
 if [ -n "$domain" ]; then
   set_args+=(--set ingress.enabled=true --set-string "ingress.host=${domain}")
-  if [ -z "$public_url" ]; then
+  if [ -z "$public_url" ] && [ "$values_public" = false ]; then
     scheme=https
     if [ "$no_tls" = true ]; then
       scheme=http
@@ -998,24 +1067,34 @@ if [ -n "$domain" ]; then
 elif [ "$no_ingress" = false ] && [ "$upgrade" = true ] && [ "$old_ingress" = true ]; then
   ingress_after=true
 fi
-if [ "$ingress_after" = false ] && [ -z "$public_url" ]; then
+# keep_public: an upgrade that leaves the Service as it is keeps publicUrl,
+# unless it is empty or left over from an earlier Ingress that is gone; then
+# a NodePort or LoadBalancer address is taken once it is known.
+keep_public() {
+  local _auto=false
+  case "$old_service_type" in NodePort | LoadBalancer) _auto=true ;; esac
+  if [ -z "$old_public_url" ]; then
+    auto_public="$_auto"
+  elif [ -n "$old_host" ] && { [ "$old_public_url" = "https://${old_host}" ] || [ "$old_public_url" = "http://${old_host}" ]; }; then
+    reset_public=true
+    auto_public="$_auto"
+  fi
+}
+if [ "$ingress_after" = false ] && [ -z "$public_url" ] && [ "$values_public" = false ]; then
   case "$access" in
-    none) reset_public=true ;;
+    none)
+      if [ "$upgrade" = true ] && [ -z "$service_type" ]; then
+        # Only --no-ingress: a NodePort or LoadBalancer stays.
+        keep_public
+      else
+        reset_public=true
+      fi
+      ;;
     nodeport | loadbalancer)
       reset_public=true
       auto_public=true
       ;;
-    "")
-      if [ "$upgrade" = true ]; then
-        if [ -z "$old_public_url" ]; then
-          auto_public=true
-        elif [ -n "$old_host" ] && { [ "$old_public_url" = "https://${old_host}" ] || [ "$old_public_url" = "http://${old_host}" ]; }; then
-          # Left over from an earlier Ingress that is gone.
-          reset_public=true
-          auto_public=true
-        fi
-      fi
-      ;;
+    "") [ "$upgrade" = false ] || keep_public ;;
   esac
 fi
 [ "$reset_public" = false ] || set_args+=(--set-string publicUrl=)

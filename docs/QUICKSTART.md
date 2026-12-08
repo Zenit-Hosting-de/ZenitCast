@@ -199,6 +199,7 @@ bash install.sh --uninstall --purge
 ```
 
 Dabei sind **alle Daten weg**. Zur Bestätigung tippst du den Namen des Namespace ein. In Skripten ohne Terminal
-brauchst du `--uninstall --purge --yes`; `--yes` allein löscht nie Daten.
+brauchst du `--uninstall --purge --yes`; `--yes` allein löscht nie Daten. Liegt im Namespace noch etwas anderes
+(ein anderes Helm-Release, fremde Pods oder Volumes, dein `--external-db`-Secret), bleibt der Namespace stehen.
 
 Ausführlich: [USER_GUIDE.md](USER_GUIDE.md) (Bedienung), [DEPLOYMENT.md](DEPLOYMENT.md) (Betrieb).
