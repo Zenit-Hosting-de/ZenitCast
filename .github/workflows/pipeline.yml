@@ -17,7 +17,9 @@ name: Pipeline
 #                                 (highest stable only)
 #               Pull requests build only; nothing is pushed.
 #   3. Kind     installs the Helm chart with deploy/install.sh and a locally
-#               built image on a kind cluster and runs `helm test` (every event).
+#               built image on a kind cluster (the installer runs `helm test`),
+#               upgrades to NodePort, then --status, --uninstall and --purge
+#               (every event).
 #   4. Chart    on push events after Image and Kind: the chart, with the image
 #               pinned by digest, as signed OCI artifact
 #               oci://ghcr.io/<owner>/charts/zenitcast, version X.Y.Z for tags,
@@ -615,14 +617,34 @@ jobs:
           GOBIN="$go_bin" go install "helm.sh/helm/v3/cmd/helm@${HELM_VERSION}"
           echo "$go_bin" >> "$GITHUB_PATH"
       # One-command install through the installer (chart of this checkout,
-      # bundled PostgreSQL and Valkey, release zenitcast), then the chart's own
-      # test (readiness of the app).
-      - name: install.sh + helm test
+      # bundled PostgreSQL and Valkey, release zenitcast); the installer runs
+      # the chart's own test (readiness of the app) at the end.
+      - name: install.sh
         run: |
           values="$(mktemp --suffix=.yaml)"
           printf 'image:\n  repository: zenitcast\n  pullPolicy: Never\n' > "$values"
           ./deploy/install.sh --yes --namespace zc --image-tag ci --values "$values"
-          helm test zenitcast -n zc --logs
+      # Upgrade to NodePort: the public URL must follow the node address.
+      - name: install.sh upgrade to NodePort, --status
+        run: |
+          ./deploy/install.sh --yes --namespace zc --service-type NodePort
+          url="$(helm get values zenitcast -n zc -o json | jq -r '.publicUrl // ""')"
+          if ! [[ "$url" =~ ^http://[^/]+:3[0-9]{4}$ ]]; then
+            echo "::error::publicUrl is not the NodePort address: '${url}'"
+            exit 1
+          fi
+          ./deploy/install.sh --status --namespace zc
+      # Uninstall keeps the Secret and the database volume; --purge removes all.
+      - name: install.sh --uninstall, --purge
+        run: |
+          ./deploy/install.sh --uninstall --yes --namespace zc
+          kubectl -n zc get secret zenitcast -o name
+          kubectl -n zc get pvc data-zenitcast-postgresql-0 -o name
+          ./deploy/install.sh --uninstall --purge --yes --namespace zc
+          if kubectl get namespace zc >/dev/null 2>&1; then
+            echo "::error::namespace zc still exists after --purge"
+            exit 1
+          fi
       # Diagnostics only; Secrets are listed by name, never printed.
       - name: Dump cluster state
         if: failure()
