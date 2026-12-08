@@ -132,6 +132,16 @@ via `-ldflags "-X main.version=... -X main.commit=..."`) and copies it into a De
 - CI checks licenses with `go-licenses` and `license-checker-rseidelsohn`.
 - Dependabot opens weekly update PRs for Go, npm, GitHub Actions and the Docker base images.
 
+## Branches
+
+| Branch | Purpose | Published by the pipeline |
+|---|---|---|
+| `develop` | integration branch; feature branches and Dependabot open their pull requests here | image `develop`, chart `<version>-develop.<run>` |
+| `main` | stable state; only `develop` (or a hotfix) is merged in, releases are tagged here | image `edge`, chart `<version>-edge.<run>` |
+| `release/X.Y` | backports for an older minor version | image `release-X.Y` |
+
+Feature branches are short-lived and deleted after merging; pull requests from them are checked, never published.
+
 ## Releases
 
 1. Move the entries under **Unreleased** in `CHANGELOG.md` to a new `## [X.Y.Z] - YYYY-MM-DD` section.
@@ -139,7 +149,7 @@ via `-ldflags "-X main.version=... -X main.commit=..."`) and copies it into a De
    `deploy/k8s/31-deployment-worker.json`, the `ZENITCAST_VERSION` default in `deploy/compose/compose.json`,
    `deploy/compose/example.env` and `appVersion` in `deploy/helm/zenitcast/Chart.yaml`.
    `.github/scripts/check-deploy-version.sh vX.Y.Z` must pass.
-3. Merge to `main` and wait until the pipeline is green for that commit.
+3. Merge `develop` into `main` and wait until the pipeline is green for that commit.
 4. Tag that commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
 The pipeline (`.github/workflows/pipeline.yml`) then runs all checks again for the tag and:

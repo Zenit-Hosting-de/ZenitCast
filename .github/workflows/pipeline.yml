@@ -7,10 +7,11 @@ name: Pipeline
 #               deployment files pin the version, which moving tags it may take).
 #   1. Checks   in parallel: Go, Frontend, E2E, Lint, CodeQL.
 #   2. Image    multi-arch build once all checks passed. On push events (main,
-#               release/**, claude/**, v* tags) pushed by digest, signed with
+#               develop, release/**, v* tags) pushed by digest, signed with
 #               cosign (keyless), verified, then tagged:
 #                 main         -> edge, sha-<short>
-#                 other branch -> <branch slug>, sha-<short>
+#                 develop      -> develop, sha-<short>
+#                 release/X.Y  -> release-X.Y, sha-<short>
 #                 vX.Y.Z tag   -> vX.Y.Z, X.Y (highest patch only), latest
 #                                 (highest stable only)
 #               Pull requests build only; nothing is pushed.
@@ -31,7 +32,7 @@ name: Pipeline
 on:
   pull_request:
   push:
-    branches: [main, "release/**", "claude/**"]
+    branches: [main, develop, "release/**"]
     # Only semver-shaped tags; the plan job checks the exact format.
     tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
   schedule:

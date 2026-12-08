@@ -16,7 +16,7 @@ Thanks for your interest in improving ZenitCast! This document explains how to p
 ## Workflow
 
 1. For larger changes, open an issue first so we can agree on the approach.
-2. Fork the repository and create a branch from `main`.
+2. Fork the repository and create a branch from `develop`; open the pull request against `develop`.
 3. Make your change with tests (see below) and update `CHANGELOG.md` under **Unreleased** if users will notice it.
 4. Open a pull request. CI must be green (formatting, vet, staticcheck, tests, govulncheck, frontend lint, tests,
    npm audit and end-to-end tests, hadolint and Docker build, actionlint, license check, secret scan).

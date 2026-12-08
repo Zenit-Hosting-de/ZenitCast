@@ -169,15 +169,16 @@ limits are kept in memory per instance.
 ## Images built by GitHub
 
 The pipeline ([`.github/workflows/pipeline.yml`](../.github/workflows/pipeline.yml)) builds the release images
-(`vX.Y.Z`, `latest`) and an image for every commit pushed to `main`, `release/**` and the working branches
-(`claude/**`), once all checks of that commit have passed. The image is multi-arch (amd64, arm64), carries an
+(`vX.Y.Z`, `latest`) and an image for every commit pushed to `main`, `develop` and `release/**`, once all checks
+of that commit have passed. Image and chart are public: pulls need no login. The image is multi-arch (amd64, arm64), carries an
 SBOM and SLSA provenance, is signed with cosign (keyless) and is only tagged after signing:
 
 | Commit on | Tags |
 |---|---|
 | `main` | `edge`, `sha-<7-char commit>` |
 | a tag `vX.Y.Z` | `vX.Y.Z`, `X.Y` (highest patch of that minor version), `latest` (highest stable version) |
-| another branch | branch name with `/` replaced by `-` (e.g. `claude-friendly-edison-ot8uu8`), `sha-<7-char commit>` |
+| `develop` | `develop`, `sha-<7-char commit>` |
+| `release/X.Y` | `release-X.Y`, `sha-<7-char commit>` |
 
 `edge` and branch tags move with every commit (only while the commit is still the head of its branch); `sha-…` tags
 never change. Use `sha-…` in Kubernetes and Helm, so a pod restart never pulls different code, and a moving tag only
@@ -192,32 +193,15 @@ cosign verify ghcr.io/zenit-hosting-de/zenitcast:edge \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-**Private repository:** while the repository and the ghcr.io package are private, pulls need a login with a GitHub
-token that has `read:packages` (a classic personal access token, or a fine-grained token of an account with access to
-the package). Making the package public (see [Left open on purpose](#left-open-on-purpose-repository-settings-and-platform-approvals))
-removes this step.
-
-```sh
-# Docker / Compose host
-echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
-
-# Kubernetes (namespace zenitcast); then reference the secret, see below
-kubectl -n zenitcast create secret docker-registry ghcr \
-  --docker-server=ghcr.io --docker-username=<github-user> --docker-password="$GHCR_TOKEN"
-```
-
 Using a built image:
 
 - **Compose:** in `.env` set `ZENITCAST_VERSION=edge` (or a branch or `sha-…` tag), then
   `docker compose -f compose.json pull && docker compose -f compose.json --profile deps up -d`.
-- **Kubernetes manifests:** after `kubectl apply -f deploy/k8s/`, point both Deployments at the image and the pull
-  secret (or do the same in your Kustomize overlay):
+- **Kubernetes manifests:** after `kubectl apply -f deploy/k8s/`, point both Deployments at the image (or do the
+  same in your Kustomize overlay):
 
   ```sh
   TAG=sha-1234567
-  PULL='[{"op":"add","path":"/spec/template/spec/imagePullSecrets","value":[{"name":"ghcr"}]}]'
-  kubectl -n zenitcast patch deploy/app --type=json -p "$PULL"
-  kubectl -n zenitcast patch deploy/worker --type=json -p "$PULL"
   kubectl -n zenitcast set image deploy/app app=ghcr.io/zenit-hosting-de/zenitcast:$TAG
   kubectl -n zenitcast set image deploy/worker worker=ghcr.io/zenit-hosting-de/zenitcast:$TAG
   kubectl -n zenitcast rollout status deploy/app deploy/worker
@@ -234,15 +218,13 @@ Using a built image:
   ```
 
   The version is `<chart version>-<edge or branch>.<run number>` (branch with every character other than
-  `A-Z a-z 0-9 -` replaced by `-`), e.g. `0.2.0-claude-friendly-edison-ot8uu8.57`. The exact command for a commit is
+  `A-Z a-z 0-9 -` replaced by `-`), e.g. `0.2.0-develop.57`. The exact command for a commit is
   in the summary of its pipeline run (Actions → Pipeline → the run → Summary). These are semver pre-releases, so
   Helm only picks them with `--version` or `--devel`; `helm install … --devel` (without `--version`) installs the
   newest one, `helm show chart oci://ghcr.io/zenit-hosting-de/charts/zenitcast --devel` shows which that is. Upgrade
   with `helm upgrade zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version <new> -n zenitcast
   --reset-then-reuse-values`.
-  While the package is private, create the `ghcr` pull secret above first, log Helm in
-  (`echo "$GHCR_TOKEN" | helm registry login ghcr.io -u <github-user> --password-stdin`) and add
-  `--set 'imagePullSecrets[0].name=ghcr'` to the install. Verify the chart:
+  Verify the chart:
 
   ```sh
   cosign verify ghcr.io/zenit-hosting-de/charts/zenitcast:0.2.0-edge.123 \
@@ -250,7 +232,7 @@ Using a built image:
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
 
-- **Helm, release chart with a built image:** `--set image.tag=sha-1234567 --set 'imagePullSecrets[0].name=ghcr'`.
+- **Helm, release chart with a built image:** `--set image.tag=sha-1234567`.
   For a moving tag such as `edge` also set `--set image.pullPolicy=Always`. Every published chart pins its image by
   digest; to run another tag with it, also set `--set image.digest=`.
 
@@ -564,8 +546,7 @@ and are left open on purpose:
 
 | Topic | What is needed | Why |
 |---|---|---|
-| Default branch `main` | Repository settings → default branch `main`; protect `main` (and `release/*`) with required status checks from `pipeline.yml`, no force pushes, no deletion | The pipeline (checks, CodeQL) and Dependabot target `main`; the pipeline releases only tagged commits on `main` or `release/*` whose checks in the same run are green. Restrict who may push `v*` tags with a tag ruleset |
+| Default branch `main` | Repository settings → default branch `main`; protect `main`, `develop` (and `release/*`) with required status checks from `pipeline.yml`, no force pushes, no deletion | The pipeline runs on `main`, `develop` and `release/*`; Dependabot targets `develop`; the pipeline releases only tagged commits on `main` or `release/*` whose checks in the same run are green. Restrict who may push `v*` tags with a tag ruleset |
 | Public repository for CodeQL | Keep the repository public, or buy GitHub Advanced Security for a private one | The CodeQL job of `pipeline.yml` uploads code scanning results; while the repository is private it skips its steps |
 | Commit signing | Ruleset "Require signed commits" on `main` and `release/*`; maintainers sign with SSH or GPG keys registered on GitHub | Only GitHub can enforce it; signed tags (`git tag -s`) are recommended but not checked by the pipeline |
-| Packages on ghcr.io | Make the `zenitcast` image and the `charts/zenitcast` package public after the first release (package settings) | New ghcr.io packages start private; pulls without login fail until then |
 | LinkedIn `rw_organization_admin` | Approval of the **Community Management API** for your LinkedIn app (LinkedIn Developer Portal → Products) | ZenitCast requests only `w_organization_social r_organization_social`. These and `rw_organization_admin` (page administration and statistics) are only granted after LinkedIn approved the app for the Community Management API; without the approval the connection fails with a scope error. ZenitCast does not work around this (no scraping, no browser automation) |

@@ -56,7 +56,7 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - Audit log retention, default 365 days (`general.auditLogRetentionDays`, 30–3650).
 - Configurable frontend coverage run (`npm run test:coverage`).
 - One GitHub Actions pipeline (`.github/workflows/pipeline.yml`) runs all checks, then builds, signs and publishes
-  a multi-arch image for every commit on `main` (`edge`), `release/**` and working branches, tagged with the branch
+  a multi-arch image for every commit on `main` (`edge`), `develop`, `release/**`, tagged with the branch
   and `sha-<commit>`, tests the Helm install on kind, publishes the signed chart, and releases tags; see "Images
   built by GitHub" in `docs/DEPLOYMENT.md`.
 - Own database schemas via `search_path` and PgBouncer transaction pooling with `default_query_exec_mode=exec`.
