@@ -244,12 +244,16 @@ seccompProfile:
 {{- end }}
 {{- end }}
 
-{{/* Public URL: publicUrl, else from ingress.host, else the port-forward URL. */}}
+{{/*
+Public URL: publicUrl, else from ingress.host, else the port-forward URL. With
+service.type NodePort or LoadBalancer the address is only known after the
+install; NOTES.txt asks to set publicUrl then.
+*/}}
 {{- define "zenitcast.publicUrl" -}}
 {{- if .Values.publicUrl -}}
 {{- .Values.publicUrl -}}
 {{- else if .Values.ingress.enabled -}}
-{{- printf "%s://%s" (ternary "https" "http" (ne (include "zenitcast.tlsSecret" .) "")) (required "ingress.host is required with ingress.enabled" .Values.ingress.host) -}}
+{{- printf "%s://%s" (ternary "https" "http" (ne (include "zenitcast.tlsSecret" .) "")) (required "ingress.host is required with ingress.enabled=true (e.g. --set ingress.host=cast.example.org)" .Values.ingress.host) -}}
 {{- else -}}
 http://localhost:8080
 {{- end -}}

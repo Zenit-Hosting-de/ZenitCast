@@ -22,7 +22,7 @@ metadata:
     {{- include "zenitcast.labels" . | nindent 4 }}
     app.kubernetes.io/component: app
   annotations:
-    zenitcast.io/note: "Ingress: HTTP (8080) from anywhere, metrics (9090) only from networkPolicy.metricsFrom. Egress: DNS, PostgreSQL, Redis (bundled: only their pods), HTTPS, networkPolicy.extraEgress."
+    zenitcast.io/note: "Ingress: HTTP (8080) from anywhere (ingress controller, NodePort, LoadBalancer, port-forward), metrics (9090) only from networkPolicy.metricsFrom. Egress: DNS, PostgreSQL, Redis (bundled: only their pods), HTTPS, networkPolicy.extraEgress."
 spec:
   podSelector:
     matchLabels:
@@ -32,6 +32,9 @@ spec:
     - Ingress
     - Egress
   ingress:
+    {{- /* No "from": the web UI must stay reachable through an ingress controller in
+         another namespace and through NodePort / LoadBalancer traffic, whose source
+         is an external or node address. */}}
     - ports:
         - protocol: TCP
           port: 8080

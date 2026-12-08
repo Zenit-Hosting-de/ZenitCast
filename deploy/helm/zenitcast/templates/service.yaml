@@ -1,3 +1,9 @@
+{{- $svc := .Values.service }}
+{{- $type := default "ClusterIP" $svc.type }}
+{{- $nodePort := $svc.nodePort }}
+{{- if and $nodePort (ne $type "NodePort") }}
+{{- fail (printf "service.nodePort (%v) is only used with service.type=NodePort, but service.type is %s. Set service.type=NodePort or unset service.nodePort." $nodePort $type) }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -6,7 +12,7 @@ metadata:
     {{- include "zenitcast.labels" . | nindent 4 }}
     app.kubernetes.io/component: app
 spec:
-  type: ClusterIP
+  type: {{ $type }}
   selector:
     {{- include "zenitcast.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: app
@@ -15,3 +21,6 @@ spec:
       port: 80
       targetPort: http
       protocol: TCP
+      {{- if $nodePort }}
+      nodePort: {{ int $nodePort }}
+      {{- end }}

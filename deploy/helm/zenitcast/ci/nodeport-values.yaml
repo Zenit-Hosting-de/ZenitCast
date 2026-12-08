@@ -1,0 +1,5 @@
+# Used by CI: access through a NodePort with a fixed port, no Ingress. Dummy values only.
+service:
+  type: NodePort
+  nodePort: 30080
+publicUrl: http://192.0.2.10:30080

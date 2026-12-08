@@ -52,6 +52,36 @@
     "trustedProxies": {
       "type": "string"
     },
+    "service": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "ClusterIP",
+            "NodePort",
+            "LoadBalancer"
+          ]
+        },
+        "nodePort": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 30000,
+              "maximum": 32767
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "maxLength": 0
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "ingress": {
       "type": "object",
       "properties": {

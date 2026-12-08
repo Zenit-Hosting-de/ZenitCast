@@ -1,14 +1,46 @@
 {{- $ns := .Release.Namespace }}
 {{- $full := include "zenitcast.fullname" . }}
-{{- $secret := include "zenitcast.secretName" . -}}
+{{- $secret := include "zenitcast.secretName" . }}
+{{- $svcType := default "ClusterIP" .Values.service.type -}}
 ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }}.
 
 1. Open the web UI
 {{- if .Values.ingress.enabled }}
    {{ include "zenitcast.publicUrl" . }}
+   (Ingress host {{ .Values.ingress.host }}{{ with .Values.ingress.className }}, class {{ . }}{{ end }}{{ if not (include "zenitcast.tlsSecret" .) }}, plain HTTP without TLS{{ end }}.
+   Point the DNS name to your ingress controller.{{ with .Values.ingress.tls.clusterIssuer }} cert-manager ({{ . }}) issues the certificate into Secret {{ include "zenitcast.tlsSecret" $ }}.{{ end }})
+{{- end }}
+{{- if eq $svcType "NodePort" }}
+   {{- if .Values.ingress.enabled }}
+   Also reachable through the NodePort:
+   {{- end }}
+   Node address:
+     kubectl get nodes -o wide        (INTERNAL-IP or EXTERNAL-IP of any node)
+{{- if .Values.service.nodePort }}
+   Node port: {{ .Values.service.nodePort }}, so open http://<node-ip>:{{ .Values.service.nodePort }}
 {{- else }}
-   kubectl -n {{ $ns }} port-forward svc/{{ $full }}-app 8080:80
+   Node port (chosen by Kubernetes):
+     kubectl -n {{ $ns }} get svc {{ $full }}-app -o jsonpath='{.spec.ports[0].nodePort}'; echo
+   then open http://<node-ip>:<node-port>
+{{- end }}
+{{- else if eq $svcType "LoadBalancer" }}
+   {{- if .Values.ingress.enabled }}
+   Also reachable through the LoadBalancer:
+   {{- end }}
+   Wait for the EXTERNAL-IP of the Service (may take a minute; "<pending>" without a load balancer):
+     kubectl -n {{ $ns }} get svc {{ $full }}-app -w
+   then open http://<external-ip>
+{{- else if not .Values.ingress.enabled }}
+   No Ingress, NodePort or LoadBalancer: forward a local port
+     kubectl -n {{ $ns }} port-forward svc/{{ $full }}-app 8080:80
    then open http://localhost:8080
+{{- end }}
+{{- if and (not .Values.ingress.enabled) (ne $svcType "ClusterIP") (not .Values.publicUrl) }}
+
+   IMPORTANT: publicUrl is not set (now {{ include "zenitcast.publicUrl" . }}). Once the address is known,
+   set it so OAuth callbacks and links work, e.g.:
+     helm upgrade {{ .Release.Name }} oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version {{ .Chart.Version }} -n {{ $ns }} \
+        --reset-then-reuse-values --set publicUrl=http://<address>{{ if and (eq $svcType "NodePort") .Values.service.nodePort }}:{{ .Values.service.nodePort }}{{ end }}
 {{- end }}
 
 2. First login with the setup key (it works only until the first admin exists)

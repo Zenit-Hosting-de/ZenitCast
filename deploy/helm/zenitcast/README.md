@@ -1,6 +1,7 @@
 # ZenitCast Helm chart
 
-Deploys ZenitCast into one namespace: the **app** and **worker** Deployments, the app Service, an optional Ingress,
+Deploys ZenitCast into one namespace: the **app** and **worker** Deployments, the app Service (ClusterIP, NodePort
+or LoadBalancer), an optional Ingress,
 NetworkPolicies (default deny, least privilege), the worker data PVC, a ServiceAccount without token automount, an
 optional Prometheus Operator `PodMonitor` and a `helm test` pod.
 
@@ -38,20 +39,76 @@ kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.setup-key}' | base
 The bundled services are meant for small installations and tests. For production use a managed PostgreSQL (and
 Redis/Valkey) with backups, see [External PostgreSQL and Redis](#external-postgresql-and-redis).
 
-## Ingress
+## Access
+
+Choose one way to reach the web UI when installing. The app Service is always `<fullname>-app` on port 80
+(`zenitcast-app` for release `zenitcast`); `helm install` prints the matching instructions for the chosen mode.
+
+| Mode | Values | URL |
+|---|---|---|
+| Ingress (recommended) | `ingress.enabled=true`, `ingress.host`, optional `ingress.className`, `ingress.tls.*` | `https://<host>` (`http://` without TLS) |
+| NodePort | `service.type=NodePort`, optional `service.nodePort` (30000-32767), `publicUrl` | `http://<node-ip>:<node-port>` |
+| LoadBalancer | `service.type=LoadBalancer`, `publicUrl` | `http://<external-ip>` |
+| none (default) | nothing | `kubectl port-forward`, `http://localhost:8080` |
+
+**Ingress** with a certificate from cert-manager (or an existing TLS Secret, or no TLS):
 
 ```sh
-helm upgrade --install zenitcast deploy/helm/zenitcast -n zenitcast --reset-then-reuse-values \
-  --set ingress.enabled=true --set ingress.className=nginx --set ingress.host=cast.example.org \
-  --set ingress.tls.clusterIssuer=letsencrypt        # or: --set ingress.tls.secretName=zenitcast-tls
+helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast \
+  --reset-then-reuse-values --set ingress.enabled=true --set ingress.className=nginx \
+  --set ingress.host=cast.example.org --set ingress.tls.clusterIssuer=letsencrypt
+# existing certificate: --set ingress.tls.secretName=zenitcast-tls; no TLS: omit both (http://)
 ```
 
-- `publicUrl` defaults to `https://<ingress.host>` with TLS (`http://` without) and to `http://localhost:8080`
-  without an Ingress; set it when the app is reached under another URL.
-- With `ingress.className=nginx` the chart raises the body size limit to 17m (credential archive uploads are up to
-  16 MiB) and the proxy timeouts for the WebSocket of the login console (`/api/ws/`). For other controllers, set the
-  equivalent `ingress.annotations`.
+- `ingress.host` is required with `ingress.enabled=true`. An empty `ingress.className` uses the cluster's default
+  IngressClass.
+- With `ingress.tls.clusterIssuer` the chart adds the `cert-manager.io/cluster-issuer` annotation and cert-manager
+  stores the certificate in the Secret `<fullname>-tls` (or `ingress.tls.secretName` if set).
+- With an nginx class (`className` containing `nginx`) the chart raises the body size limit to 17m (credential
+  archive uploads are up to 16 MiB) and the proxy timeouts for the WebSocket of the login console (`/api/ws/`).
+  Other controllers such as traefik get no extra annotations; they need no change for these limits by default,
+  otherwise set the equivalent `ingress.annotations`.
 - Set `trustedProxies` to the pod CIDR of the ingress controller, so the app sees the client IP.
+
+**NodePort** (e.g. bare metal or k3s without an ingress controller):
+
+```sh
+helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast \
+  --reset-then-reuse-values --set service.type=NodePort --set service.nodePort=30080 \
+  --set publicUrl=http://192.0.2.10:30080
+kubectl get nodes -o wide     # node addresses
+```
+
+Without `service.nodePort` Kubernetes picks a free port; read it with
+`kubectl -n zenitcast get svc zenitcast-app -o jsonpath='{.spec.ports[0].nodePort}'`. `service.nodePort` is only
+allowed with `service.type=NodePort`; the chart fails otherwise.
+
+**LoadBalancer** (cloud providers, MetalLB, k3s ServiceLB):
+
+```sh
+helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast \
+  --reset-then-reuse-values --set service.type=LoadBalancer
+kubectl -n zenitcast get svc zenitcast-app -w     # wait for EXTERNAL-IP
+helm upgrade zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast \
+  --reset-then-reuse-values --set publicUrl=http://<external-ip>
+```
+
+The LoadBalancer serves plain HTTP on port 80; for HTTPS use an Ingress.
+
+**None / port-forward** (default, for tests and a first look):
+
+```sh
+helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast
+kubectl -n zenitcast port-forward svc/zenitcast-app 8080:80     # open http://localhost:8080
+```
+
+**publicUrl.** It defaults to `https://<ingress.host>` with TLS (`http://` without) and to `http://localhost:8080`
+otherwise. With NodePort or LoadBalancer the address is only known after the installation: set `publicUrl` to it
+then (OAuth callbacks and links use it). Set it also when the app is reached under another URL.
+
+**NetworkPolicy.** The app accepts HTTP (container port 8080) from any source, so the ingress controller (any
+namespace), NodePort and LoadBalancer traffic and port-forward all work with `networkPolicy.enabled=true`. Metrics
+(9090) stay limited to `networkPolicy.metricsFrom`.
 
 ## Secrets
 
@@ -132,7 +189,7 @@ are migrated. Resource names, the Secret and its keys and all volumes stay the s
 | `networkPolicy.postgresTo` + `postgresPort`, `redisTo` + `redisPort` | `networkPolicy.postgresEgress`, `redisEgress` (rules with `to` and `ports`) |
 | `networkPolicy.appExtraEgress`, `workerExtraEgress` | `networkPolicy.extraEgress` (app and worker) |
 | `secrets.<item>.secretName` / `.key`, `secrets.create`, `secrets.autoGenerate` | removed: all keys live in one Secret with fixed key names, either generated or `secrets.existingSecret` |
-| `nameOverride`, `serviceAccount.*`, `podSecurityContext`, `securityContext`, `podAnnotations`, `podLabels`, `affinity`, per-component `nodeSelector` / `tolerations` / `affinity`, `*.extraEnv`, `*.tmpSizeLimit`, `*.terminationGracePeriodSeconds`, `service.*`, `redisPrefix`, `logFormat`, `persistence.enabled` / `existingClaim` / `accessModes` / `annotations`, `presets.configMap`, `postgresql.auth.*`, `postgresql.resources`, `redis.resources`, `networkPolicy.dnsPodLabels`, `httpsTo`, `podMonitor.interval` / `scrapeTimeout`, `tests.resources` | removed (fixed in the templates) |
+| `nameOverride`, `serviceAccount.*`, `podSecurityContext`, `securityContext`, `podAnnotations`, `podLabels`, `affinity`, per-component `nodeSelector` / `tolerations` / `affinity`, `*.extraEnv`, `*.tmpSizeLimit`, `*.terminationGracePeriodSeconds`, `service.*` (chart 0.3 adds `service.type` and `service.nodePort`), `redisPrefix`, `logFormat`, `persistence.enabled` / `existingClaim` / `accessModes` / `annotations`, `presets.configMap`, `postgresql.auth.*`, `postgresql.resources`, `redis.resources`, `networkPolicy.dnsPodLabels`, `httpsTo`, `podMonitor.interval` / `scrapeTimeout`, `tests.resources` | removed (fixed in the templates) |
 
 Check before upgrading: the bundled PostgreSQL always uses database and user `zenitcast` (as the 0.1 defaults), the
 worker always gets a PVC, and a Secret key with another name than the fixed ones must be renamed. A changed
@@ -195,8 +252,8 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 - **Images.** PostgreSQL and Valkey are pinned by tag and digest. The test pod uses the app image (it ships `curl`);
   `tests.image` overrides it.
 - **Validation.** `values.schema.json` checks types and rejects unknown keys. Keep your values in your own GitOps
-  repository; [`ci/all-features-values.yaml`](ci/all-features-values.yaml) shows every option in use (dummy values;
-  CI renders and validates it).
+  repository; [`ci/all-features-values.yaml`](ci/all-features-values.yaml) shows every option in use and
+  [`ci/nodeport-values.yaml`](ci/nodeport-values.yaml) the NodePort mode (dummy values; CI renders and validates them).
 
 ## Values
 
@@ -208,10 +265,12 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `image.digest` | `""` | Image digest (sha256:...). Takes precedence over the tag. |
 | `image.pullPolicy` | `""` | Pull policy. Empty: Kubernetes default (IfNotPresent for a version tag or digest). |
 | `imagePullSecrets` | `[]` | Pull secrets for private registries, e.g. [{name: ghcr}]. |
-| `publicUrl` | `""` | Public URL of the installation. Empty: https://<ingress.host> (http:// without TLS), else http://localhost:8080. |
+| `publicUrl` | `""` | Public URL of the installation (OAuth callbacks and links use it). Empty: https://<ingress.host> (http:// without TLS), else http://localhost:8080. Set it for NodePort and LoadBalancer. |
 | `trustedProxies` | `""` | Trusted reverse proxy CIDRs for the client IP, e.g. the pod CIDR of your ingress controller. |
+| `service.type` | `"ClusterIP"` | Type of the app Service <fullname>-app (port 80): ClusterIP, NodePort or LoadBalancer. |
+| `service.nodePort` | `null` | Fixed node port (30000-32767) with type NodePort. Empty: Kubernetes picks one. |
 | `ingress.enabled` | `false` | Create an Ingress for the app. |
-| `ingress.className` | `""` | IngressClass (e.g. nginx, traefik). Empty: cluster default. With nginx, upload and WebSocket limits are raised. |
+| `ingress.className` | `""` | IngressClass (e.g. nginx, traefik). Empty: cluster default. With an nginx class, upload and WebSocket limits are raised. |
 | `ingress.host` | `""` | Host name, e.g. cast.example.org (required with enabled). |
 | `ingress.tls.secretName` | `""` | Existing TLS Secret for the host. |
 | `ingress.tls.clusterIssuer` | `""` | cert-manager ClusterIssuer that issues the certificate (Secret <fullname>-tls unless secretName is set). |
