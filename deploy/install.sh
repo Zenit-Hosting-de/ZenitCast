@@ -3,6 +3,11 @@
 # namespace (Pod Security Standard "restricted"), Helm chart with bundled
 # PostgreSQL and Valkey and generated secrets, then prints how to log in.
 #
+# With a terminal it asks a few questions (namespace, how the web UI is
+# reached: Ingress, NodePort, LoadBalancer or port-forward, TLS, chart
+# version); every answer can also be given as an option, and --yes skips all
+# questions (for scripts and CI).
+#
 # Run it again to upgrade: earlier settings are kept, new options are added.
 # Nothing secret is written to files; the setup key is shown on the terminal
 # of the admin running this script.
@@ -12,50 +17,93 @@ set -euo pipefail
 
 release=zenitcast
 oci_chart=oci://ghcr.io/zenit-hosting-de/charts/zenitcast
+raw_url=https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/install.sh
 
 namespace=zenitcast
+namespace_given=false
 domain=""
 ingress_class=""
 tls_secret=""
 issuer=""
+no_tls=false
+no_ingress=false
+service_type=""
+node_port=""
+public_url=""
 version=""
+devel=false
 image_tag=""
 external_secret=""
 pull_secret=""
 values_file=""
 dry_run=false
+assume_yes=false
+reconfigure=false
 
 usage() {
-  cat <<'EOF'
+  cat <<EOF
 Install or upgrade ZenitCast with Helm (app, worker, PostgreSQL, Valkey, secrets).
 
 Usage: install.sh [options]
 
-  --namespace NAME            namespace (default: zenitcast)
+Without options and with a terminal, the script asks for everything it needs
+(Enter accepts the default shown in [brackets]). Options answer the matching
+question in advance; --yes asks nothing and uses defaults for the rest.
+
+Access to the web UI (default: no Ingress, reach it with kubectl port-forward):
   --domain HOST               create an Ingress for HOST, public URL https://HOST
   --ingress-class NAME        IngressClass, e.g. nginx or traefik (default: cluster default)
-  --tls-secret NAME           existing TLS Secret for HOST
   --cert-manager-issuer NAME  let the cert-manager ClusterIssuer NAME issue the certificate
+  --tls-secret NAME           existing TLS Secret for HOST
+  --no-tls                    plain HTTP on the Ingress, public URL http://HOST
+  --no-ingress                remove/skip the Ingress
+  --service-type TYPE         ClusterIP (default), NodePort or LoadBalancer
+  --node-port N               fixed NodePort 30000-32767 ("auto": let Kubernetes pick);
+                              implies --service-type NodePort
+  --public-url URL            public URL of the web UI if it differs from the above,
+                              e.g. http://203.0.113.10:30080 for NodePort
+
+Chart and images:
   --version X.Y.Z             chart version from ghcr.io (default: the chart of this
-                              checkout, outside a checkout the latest release)
+                              checkout, outside a checkout the newest release, or the
+                              newest pre-release if no release exists yet)
+  --devel                     use the newest pre-release chart from ghcr.io
   --image-tag TAG             image tag (default: the chart's appVersion)
+  --pull-secret NAME          image pull secret for a private registry
+  --values FILE               further chart values (see deploy/helm/zenitcast/README.md)
+
+Other:
+  --namespace NAME            namespace (default: zenitcast)
   --external-db SECRET        use an external PostgreSQL and Redis: SECRET must hold
                               database-url, redis-url and encryption-key (optional
                               setup-key); the bundled services are not installed
-  --pull-secret NAME          image pull secret for a private registry
-  --values FILE               further chart values (see deploy/helm/zenitcast/README.md)
+  --reconfigure               on upgrade, ask the access questions again
+  -y, --yes, --non-interactive
+                              ask nothing, use options and defaults
   --dry-run                   show what would be done, change nothing
   -h, --help                  show this help
 
+Environment:
+  ZENITCAST_INSTALL_TTY       file the answers are read from (default: /dev/tty)
+
 Examples:
+  curl -fsSL ${raw_url} | bash
+  curl -fsSL ${raw_url} | bash -s -- --domain cast.example.org --cert-manager-issuer letsencrypt --yes
   ./deploy/install.sh
   ./deploy/install.sh --domain cast.example.org --ingress-class nginx --cert-manager-issuer letsencrypt
+  ./deploy/install.sh --service-type NodePort --node-port 30080 --yes
+  ./deploy/install.sh --service-type LoadBalancer --yes
+  ./deploy/install.sh --reconfigure        (upgrade and choose the access again)
 EOF
 }
 
 die() {
   echo "error: $*" >&2
   exit 1
+}
+
+warn() {
+  echo "warning: $*" >&2
 }
 
 # Reads the value of an option given as "--opt value" or "--opt=value".
@@ -78,19 +126,30 @@ while [ $# -gt 0 ]; do
       usage
       exit 0
       ;;
-    --dry-run)
-      dry_run=true
+    --dry-run | --no-tls | --no-ingress | --devel | -y | --yes | --non-interactive | --reconfigure)
+      case "$opt" in
+        --dry-run) dry_run=true ;;
+        --no-tls) no_tls=true ;;
+        --no-ingress) no_ingress=true ;;
+        --devel) devel=true ;;
+        --reconfigure) reconfigure=true ;;
+        *) assume_yes=true ;;
+      esac
       shift
       continue
       ;;
-    --namespace | --domain | --ingress-class | --tls-secret | --cert-manager-issuer | --version | --image-tag | --external-db | --pull-secret | --values)
+    --namespace | --domain | --ingress-class | --tls-secret | --cert-manager-issuer | --version | \
+      --image-tag | --external-db | --pull-secret | --values | --service-type | --node-port | --public-url)
       need_value "$opt" "${2:-}"
       ;;
     *) die "unknown option $opt (see --help)" ;;
   esac
   case "$opt" in
-    --namespace) namespace="$2" ;;
-    --domain) domain="$2" ;;
+    --namespace)
+      namespace="$2"
+      namespace_given=true
+      ;;
+    --domain) domain="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ;;
     --ingress-class) ingress_class="$2" ;;
     --tls-secret) tls_secret="$2" ;;
     --cert-manager-issuer) issuer="$2" ;;
@@ -99,6 +158,9 @@ while [ $# -gt 0 ]; do
     --external-db) external_secret="$2" ;;
     --pull-secret) pull_secret="$2" ;;
     --values) values_file="$2" ;;
+    --service-type) service_type="$2" ;;
+    --node-port) node_port="$2" ;;
+    --public-url) public_url="$2" ;;
   esac
   shift 2
 done
@@ -107,24 +169,132 @@ done
 check_name() {
   printf '%s' "$2" | grep -Eq "$3" || die "invalid $1: $2"
 }
+matches() {
+  printf '%s' "$1" | grep -Eq "$2"
+}
 dns_label='^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
 dns_name='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$'
+host_re='^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)*[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
+version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+node_port_re='^(auto|3[0-2][0-9]{3})$'
+
+valid_node_port() {
+  matches "$1" "$node_port_re" || return 1
+  [ "$1" = auto ] || { [ "$1" -ge 30000 ] && [ "$1" -le 32767 ]; }
+}
+
 check_name --namespace "$namespace" "$dns_label"
-[ -z "$domain" ] || check_name --domain "$domain" '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'
+[ -z "$domain" ] || check_name --domain "$domain" "$host_re"
 [ -z "$ingress_class" ] || check_name --ingress-class "$ingress_class" "$dns_name"
 [ -z "$tls_secret" ] || check_name --tls-secret "$tls_secret" "$dns_name"
 [ -z "$issuer" ] || check_name --cert-manager-issuer "$issuer" "$dns_name"
-[ -z "$version" ] || check_name --version "$version" '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+[ -z "$version" ] || check_name --version "$version" "$version_re"
 [ -z "$image_tag" ] || check_name --image-tag "$image_tag" '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
 [ -z "$external_secret" ] || check_name --external-db "$external_secret" "$dns_name"
 [ -z "$pull_secret" ] || check_name --pull-secret "$pull_secret" "$dns_name"
+[ -z "$public_url" ] || check_name --public-url "$public_url" '^https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?$'
 [ -z "$values_file" ] || [ -f "$values_file" ] || die "--values: file not found: $values_file"
-if [ -n "$tls_secret" ] && [ -n "$issuer" ]; then
-  die "use either --tls-secret or --cert-manager-issuer"
+[ -z "$node_port" ] || valid_node_port "$node_port" || die "invalid --node-port: $node_port (30000-32767 or auto)"
+case "$service_type" in
+  "" | ClusterIP | NodePort | LoadBalancer) ;;
+  *) die "invalid --service-type: $service_type (ClusterIP, NodePort or LoadBalancer)" ;;
+esac
+if [ -n "$node_port" ]; then
+  [ -n "$service_type" ] || service_type=NodePort
+  [ "$service_type" = NodePort ] || die "--node-port needs --service-type NodePort"
 fi
-if [ -z "$domain" ] && [ -n "$ingress_class$tls_secret$issuer" ]; then
-  die "--ingress-class, --tls-secret and --cert-manager-issuer need --domain"
+if { [ -n "$tls_secret" ] && [ -n "$issuer" ]; } || { [ -n "$tls_secret$issuer" ] && [ "$no_tls" = true ]; }; then
+  die "use only one of --tls-secret, --cert-manager-issuer and --no-tls"
 fi
+if [ -z "$domain" ] && { [ -n "$ingress_class$tls_secret$issuer" ] || [ "$no_tls" = true ]; }; then
+  die "--ingress-class, --tls-secret, --cert-manager-issuer and --no-tls need --domain"
+fi
+if [ -n "$domain" ] && [ "$no_ingress" = true ]; then
+  die "use either --domain or --no-ingress"
+fi
+if [ -n "$version" ] && [ "$devel" = true ]; then
+  die "use either --version or --devel"
+fi
+
+# Was the access to the web UI given as options?
+access=""
+if [ -n "$domain" ]; then
+  access=ingress
+elif [ "$service_type" = NodePort ]; then
+  access=nodeport
+elif [ "$service_type" = LoadBalancer ]; then
+  access=loadbalancer
+elif [ "$no_ingress" = true ] || [ "$service_type" = ClusterIP ]; then
+  access=none
+fi
+
+# --- Questions -----------------------------------------------------------------
+# Answers are read from the terminal (fd 3), also when the script itself comes
+# from a pipe (curl ... | bash). ZENITCAST_INSTALL_TTY names another file.
+interactive=false
+tty_file="${ZENITCAST_INSTALL_TTY:-/dev/tty}"
+if [ "$assume_yes" = false ] && { exec 3<"$tty_file"; } 2>/dev/null; then
+  interactive=true
+fi
+echo_answers=false
+[ "$interactive" = false ] || [ -t 3 ] || echo_answers=true
+
+# ask VAR QUESTION [DEFAULT]: Enter keeps DEFAULT.
+ask() {
+  local _q="$2" _def="${3:-}" _a=""
+  if [ -n "$_def" ]; then printf '%s [%s]: ' "$_q" "$_def"; else printf '%s: ' "$_q"; fi
+  if ! IFS= read -r _a <&3; then
+    if [ -z "$_a" ]; then
+      echo
+      die "no answer (input closed); use --yes to install without questions"
+    fi
+  fi
+  _a="$(printf '%s' "$_a" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  [ "$echo_answers" = false ] || echo "$_a"
+  [ -n "$_a" ] || _a="$_def"
+  printf -v "$1" '%s' "$_a"
+}
+
+# ask_yn QUESTION Y|N: succeeds for yes.
+ask_yn() {
+  local _yn _hint=y/N
+  [ "$2" = Y ] && _hint=Y/n
+  while :; do
+    ask _yn "$1 [${_hint}]" ""
+    [ -n "$_yn" ] || _yn="$2"
+    case "$_yn" in
+      [Yy] | [Yy][Ee][Ss] | [Jj] | [Jj][Aa]) return 0 ;;
+      [Nn] | [Nn][Oo] | [Nn][Ee][Ii][Nn]) return 1 ;;
+    esac
+    echo "  please answer y or n"
+  done
+}
+
+# menu TITLE DEFAULT_INDEX ITEM...: sets menu_choice (1-based).
+menu_choice=0
+menu() {
+  local _title="$1" _def="$2" _i=1 _item _sel
+  shift 2
+  echo
+  echo "$_title"
+  for _item in "$@"; do
+    printf '  %d) %s\n' "$_i" "$_item"
+    _i=$((_i + 1))
+  done
+  while :; do
+    ask _sel "Choose 1-$#" "$_def"
+    case "$_sel" in
+      "" | *[!0-9]*) ;;
+      *)
+        if [ "$_sel" -ge 1 ] && [ "$_sel" -le $# ]; then
+          menu_choice="$_sel"
+          return 0
+        fi
+        ;;
+    esac
+    echo "  please enter a number between 1 and $#"
+  done
+}
 
 # --- Tools and cluster ---------------------------------------------------------
 command -v kubectl >/dev/null 2>&1 || die "kubectl not found (https://kubernetes.io/docs/tasks/tools/)"
@@ -142,46 +312,338 @@ fi
 context="$(kubectl config current-context 2>/dev/null || true)"
 kubectl version --request-timeout=15s >/dev/null 2>&1 ||
   die "cannot reach the cluster of kube context '${context:-none}' (check kubectl config)"
-echo "Cluster: kube context '${context:-default}', namespace '${namespace}'"
+echo "Cluster: kube context '${context:-default}'"
+
+if [ "$interactive" = true ]; then
+  echo "Answer the questions below; Enter accepts the default in [brackets]."
+  echo
+fi
+
+# --- Namespace and existing installation ---------------------------------------
+if [ "$interactive" = true ] && [ "$namespace_given" = false ]; then
+  while :; do
+    ask namespace "Namespace" "$namespace"
+    matches "$namespace" "$dns_label" && break
+    echo "  not a valid namespace name (lower case letters, digits and -)"
+    namespace=zenitcast
+  done
+fi
+
+ns_exists=false
+if kubectl get namespace "$namespace" >/dev/null 2>&1; then
+  ns_exists=true
+fi
+upgrade=false
+if [ "$ns_exists" = true ] && helm status "$release" -n "$namespace" >/dev/null 2>&1; then
+  upgrade=true
+fi
+
+# Bundled PostgreSQL and Valkey store their data in PersistentVolumeClaims
+# without a storageClassName: they need a default StorageClass.
+if [ "$upgrade" = false ] && [ -z "$external_secret" ]; then
+  default_sc="$(kubectl get storageclasses.storage.k8s.io \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}{.metadata.annotations.storageclass\.beta\.kubernetes\.io/is-default-class}{"\n"}{end}' \
+    2>/dev/null | awk '$2 == "true" {print $1; exit}' || true)"
+  if [ -z "$default_sc" ]; then
+    echo
+    warn "no default StorageClass found: the volumes of the bundled PostgreSQL and Valkey"
+    warn "stay Pending until one exists (or set persistence storage classes with --values)."
+    if [ "$interactive" = true ] && [ "$dry_run" = false ]; then
+      ask_yn "Continue anyway?" N || die "aborted, nothing changed"
+    fi
+  fi
+fi
+
+# --- Access to the web UI --------------------------------------------------------
+# IngressClasses as lines "name<TAB>controller<TAB>default-annotation".
+ingress_classes() {
+  kubectl get ingressclasses.networking.k8s.io \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.controller}{"\t"}{.metadata.annotations.ingressclass\.kubernetes\.io/is-default-class}{"\n"}{end}' \
+    2>/dev/null || true
+}
+
+# cert-manager ClusterIssuers, one name per line (nothing without cert-manager).
+cluster_issuers() {
+  kubectl get clusterissuers.cert-manager.io \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true
+}
+
+class_names=()
+class_labels=()
+default_class=0
+load_ingress_classes() {
+  local _name _ctrl _def
+  class_names=()
+  class_labels=()
+  default_class=0
+  while IFS="$(printf '\t')" read -r _name _ctrl _def; do
+    [ -n "$_name" ] || continue
+    matches "$_name" "$dns_name" || continue
+    class_names+=("$_name")
+    if [ "$_def" = true ]; then
+      class_labels+=("Ingress via IngressClass ${_name} (${_ctrl:-unknown controller}, cluster default)")
+      [ "$default_class" -ne 0 ] || default_class=${#class_names[@]}
+    else
+      class_labels+=("Ingress via IngressClass ${_name} (${_ctrl:-unknown controller})")
+    fi
+  done <<EOF
+$(ingress_classes)
+EOF
+  if [ "$default_class" -eq 0 ] && [ ${#class_names[@]} -eq 1 ]; then
+    default_class=1
+  fi
+}
+
+ask_host() {
+  while :; do
+    ask domain "Host name for the web UI (DNS name pointing to the ingress controller, e.g. cast.example.org)" "$domain"
+    domain="$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')"
+    if [ -n "$domain" ] && matches "$domain" "$host_re"; then
+      return 0
+    fi
+    echo "  not a valid host name"
+  done
+}
+
+ask_tls() {
+  local _issuers=() _labels=() _n _def
+  while IFS= read -r _n; do
+    [ -n "$_n" ] || continue
+    matches "$_n" "$dns_name" || continue
+    _issuers+=("$_n")
+    _labels+=("certificate from cert-manager ClusterIssuer ${_n}")
+  done <<EOF
+$(cluster_issuers)
+EOF
+  _labels+=("existing TLS Secret" "no TLS (http only)")
+  _def=${#_labels[@]}
+  [ ${#_issuers[@]} -ne 1 ] || _def=1
+  if [ ${#_issuers[@]} -eq 0 ]; then
+    echo
+    echo "No cert-manager ClusterIssuer found (cert-manager not installed or not configured)."
+  fi
+  menu "TLS for https://${domain}:" "$_def" "${_labels[@]}"
+  if [ "$menu_choice" -le ${#_issuers[@]} ]; then
+    issuer="${_issuers[$((menu_choice - 1))]}"
+  elif [ "$menu_choice" -eq $((${#_issuers[@]} + 1)) ]; then
+    while :; do
+      ask tls_secret "Name of the TLS Secret in namespace ${namespace}" "${release}-tls"
+      matches "$tls_secret" "$dns_name" && break
+      echo "  not a valid Secret name"
+    done
+  else
+    no_tls=true
+  fi
+}
+
+ask_node_port() {
+  local _p
+  while :; do
+    ask _p "NodePort 30000-32767 (empty: Kubernetes picks a free one)" ""
+    if [ -z "$_p" ]; then
+      # On upgrade drop a fixed port of the earlier installation.
+      [ "$upgrade" = false ] || node_port=auto
+      return 0
+    fi
+    if valid_node_port "$_p" && [ "$_p" != auto ]; then
+      node_port="$_p"
+      return 0
+    fi
+    echo "  enter a number between 30000 and 32767 or leave it empty"
+  done
+}
+
+ask_access() {
+  local _labels _n
+  load_ingress_classes
+  _n=${#class_names[@]}
+  _labels=(${class_labels[@]+"${class_labels[@]}"}
+    "NodePort (http://<node address>:<port>)"
+    "LoadBalancer (external IP from the cloud provider or MetalLB)"
+    "none: reach it with kubectl port-forward only")
+  local _def=$((_n + 3))
+  [ "$default_class" -eq 0 ] || _def=$default_class
+  if [ "$_n" -eq 0 ]; then
+    echo
+    echo "No IngressClass found in the cluster: install an ingress controller (e.g."
+    echo "ingress-nginx or Traefik) to use a host name, or choose one of these."
+  fi
+  menu "How should the web UI be reached?" "$_def" "${_labels[@]}"
+  if [ "$menu_choice" -le "$_n" ]; then
+    access=ingress
+    ingress_class="${class_names[$((menu_choice - 1))]}"
+    service_type=ClusterIP
+    ask_host
+    ask_tls
+  elif [ "$menu_choice" -eq $((_n + 1)) ]; then
+    access=nodeport
+    no_ingress=true
+    service_type=NodePort
+    ask_node_port
+  elif [ "$menu_choice" -eq $((_n + 2)) ]; then
+    access=loadbalancer
+    no_ingress=true
+    service_type=LoadBalancer
+  else
+    access=none
+    no_ingress=true
+    service_type=ClusterIP
+  fi
+}
+
+if [ "$interactive" = true ]; then
+  if [ "$upgrade" = true ] && [ "$reconfigure" = false ] && [ -z "$access" ]; then
+    echo
+    echo "ZenitCast is already installed in namespace ${namespace}: this is an upgrade,"
+    echo "the access settings stay as they are (use --reconfigure to change them)."
+  elif [ -z "$access" ]; then
+    ask_access
+  elif [ "$access" = ingress ]; then
+    # Host given as an option: ask only for what is missing.
+    if [ -z "$ingress_class" ]; then
+      load_ingress_classes
+      if [ ${#class_names[@]} -gt 1 ]; then
+        [ "$default_class" -ne 0 ] || default_class=1
+        menu "IngressClass for ${domain}:" "$default_class" "${class_labels[@]}"
+        ingress_class="${class_names[$((menu_choice - 1))]}"
+      fi
+    fi
+    [ -n "$tls_secret$issuer" ] || [ "$no_tls" = true ] || ask_tls
+  elif [ "$access" = nodeport ] && [ -z "$node_port" ]; then
+    ask_node_port
+  fi
+fi
 
 # --- Chart -------------------------------------------------------------------
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+local_chart=""
+if [ -n "$script_dir" ] && [ -f "$script_dir/helm/zenitcast/Chart.yaml" ]; then
+  local_chart="$script_dir/helm/zenitcast"
+fi
+
+# newest_chart [--devel]: newest published chart version (empty if none).
+newest_chart() {
+  helm show chart "$oci_chart" "$@" 2>/dev/null | sed -n 's/^version:[[:space:]]*//p' | head -n 1 | tr -d '"' || true
+}
+
+# Newest release, or the newest pre-release if no release exists yet.
+newest=""
+newest_kind=""
+resolve_newest() {
+  if [ "$devel" = false ]; then
+    newest="$(newest_chart)"
+    newest_kind="newest release"
+  fi
+  if [ -z "$newest" ]; then
+    newest="$(newest_chart --devel)"
+    newest_kind="newest pre-release"
+    [ "$devel" = true ] || [ -z "$newest" ] || echo "No chart release published yet, using the newest pre-release ${newest}."
+  fi
+  [ -n "$newest" ] || die "cannot read the chart versions from ${oci_chart} (network?); give --version"
+  matches "$newest" "$version_re" || die "unexpected chart version from ${oci_chart}: ${newest}"
+}
+
+if [ -z "$version" ]; then
+  if [ -n "$local_chart" ] && [ "$devel" = false ]; then
+    if [ "$interactive" = true ]; then
+      echo
+      while :; do
+        ask version "Chart version from ghcr.io (local: the chart of this checkout)" local
+        [ "$version" != local ] || break
+        version="${version#v}"
+        matches "$version" "$version_re" && break
+        echo "  enter a version like 0.2.0 or 0.2.0-edge.15, or local"
+      done
+      [ "$version" != local ] || version=""
+    fi
+  else
+    resolve_newest
+    version="$newest"
+    if [ "$interactive" = true ]; then
+      echo
+      while :; do
+        ask version "Chart version (${newest_kind})" "$newest"
+        version="${version#v}"
+        matches "$version" "$version_re" && break
+        echo "  enter a version like 0.2.0 or 0.2.0-edge.15"
+      done
+    fi
+  fi
+fi
+
 chart_args=()
 if [ -n "$version" ]; then
   chart_args=("$oci_chart" --version "$version")
-  echo "Chart: ${oci_chart} ${version}"
-elif [ -n "$script_dir" ] && [ -f "$script_dir/helm/zenitcast/Chart.yaml" ]; then
-  chart_args=("$script_dir/helm/zenitcast")
-  echo "Chart: ${script_dir}/helm/zenitcast (this checkout)"
+  chart_desc="${oci_chart} ${version}"
 else
-  chart_args=("$oci_chart")
-  echo "Chart: ${oci_chart} (latest release)"
+  chart_args=("$local_chart")
+  chart_desc="${local_chart} (this checkout)"
 fi
 
 # --- Values ------------------------------------------------------------------
-# Only options given on the command line are set; everything else keeps the
-# value of the previous installation (--reset-then-reuse-values).
+# Only options given on the command line (or answers) are set; everything else
+# keeps the value of the previous installation (--reset-then-reuse-values).
 set_args=()
 [ -z "$values_file" ] || set_args+=(-f "$values_file")
 if [ -n "$domain" ]; then
-  set_args+=(--set ingress.enabled=true --set-string "ingress.host=${domain}" --set-string "publicUrl=https://${domain}")
+  set_args+=(--set ingress.enabled=true --set-string "ingress.host=${domain}")
+  if [ -z "$public_url" ]; then
+    if [ "$no_tls" = true ]; then
+      public_url="http://${domain}"
+    else
+      public_url="https://${domain}"
+    fi
+  fi
 fi
+[ "$no_ingress" = false ] || set_args+=(--set ingress.enabled=false)
 [ -z "$ingress_class" ] || set_args+=(--set-string "ingress.className=${ingress_class}")
 [ -z "$tls_secret" ] || set_args+=(--set-string "ingress.tls.secretName=${tls_secret}" --set-string ingress.tls.clusterIssuer=)
 [ -z "$issuer" ] || set_args+=(--set-string "ingress.tls.clusterIssuer=${issuer}" --set-string ingress.tls.secretName=)
+[ "$no_tls" = false ] || set_args+=(--set-string ingress.tls.secretName= --set-string ingress.tls.clusterIssuer=)
+[ -z "$service_type" ] || set_args+=(--set-string "service.type=${service_type}")
+case "$node_port" in
+  "") ;;
+  auto) set_args+=(--set service.nodePort=null) ;;
+  *) set_args+=(--set "service.nodePort=${node_port}") ;;
+esac
+[ -z "$public_url" ] || set_args+=(--set-string "publicUrl=${public_url}")
 [ -z "$image_tag" ] || set_args+=(--set-string "image.tag=${image_tag}")
 [ -z "$pull_secret" ] || set_args+=(--set-string "imagePullSecrets[0].name=${pull_secret}")
 if [ -n "$external_secret" ]; then
   set_args+=(--set postgresql.enabled=false --set redis.enabled=false --set-string "secrets.existingSecret=${external_secret}")
 fi
 
-# --- Namespace -----------------------------------------------------------------
-ns_exists=false
-if kubectl get namespace "$namespace" >/dev/null 2>&1; then
-  ns_exists=true
+# The same installation without questions.
+cmd_flags=()
+[ -z "$domain" ] || cmd_flags+=(--domain "$domain")
+[ -z "$ingress_class" ] || cmd_flags+=(--ingress-class "$ingress_class")
+[ -z "$issuer" ] || cmd_flags+=(--cert-manager-issuer "$issuer")
+[ -z "$tls_secret" ] || cmd_flags+=(--tls-secret "$tls_secret")
+[ "$no_tls" = false ] || cmd_flags+=(--no-tls)
+[ "$no_ingress" = false ] || cmd_flags+=(--no-ingress)
+[ -z "$service_type" ] || cmd_flags+=(--service-type "$service_type")
+[ -z "$node_port" ] || cmd_flags+=(--node-port "$node_port")
+if [ -n "$public_url" ] && [ "$public_url" != "https://${domain}" ] && [ "$public_url" != "http://${domain}" ]; then
+  cmd_flags+=(--public-url "$public_url")
 fi
-pss_labels="pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/warn=restricted pod-security.kubernetes.io/audit=restricted"
+[ -z "$version" ] || cmd_flags+=(--version "$version")
+[ -z "$image_tag" ] || cmd_flags+=(--image-tag "$image_tag")
+[ -z "$external_secret" ] || cmd_flags+=(--external-db "$external_secret")
+[ -z "$pull_secret" ] || cmd_flags+=(--pull-secret "$pull_secret")
+[ -z "$values_file" ] || cmd_flags+=(--values "$values_file")
+cmd_flags+=(--yes)
+if [ -n "$local_chart" ]; then
+  cmd_base="$(printf '%q' "$0")"
+else
+  cmd_base="curl -fsSL ${raw_url} | bash -s --"
+fi
+[ "$namespace" = zenitcast ] || cmd_base="${cmd_base} --namespace ${namespace}"
+cmd_line="$cmd_base"
+for f in "${cmd_flags[@]}"; do
+  cmd_line="${cmd_line} $(printf '%q' "$f")"
+done
 
+# --- Preflight -------------------------------------------------------------------
 if [ -n "$external_secret" ]; then
   # Key names only; values are never read here.
   # shellcheck disable=SC2016 # a Go template, not a shell expansion
@@ -192,6 +654,67 @@ if [ -n "$external_secret" ]; then
     printf '%s\n' "$keys" | grep -qx "$k" || die "Secret '${external_secret}' has no key '${k}'"
   done
 fi
+
+# --- Summary -----------------------------------------------------------------------
+case "$access" in
+  ingress)
+    access_desc="Ingress ${domain}"
+    [ -z "$ingress_class" ] || access_desc="${access_desc} (IngressClass ${ingress_class})"
+    if [ -n "$issuer" ]; then
+      tls_desc="certificate from ClusterIssuer ${issuer}"
+    elif [ -n "$tls_secret" ]; then
+      tls_desc="TLS Secret ${tls_secret}"
+    elif [ "$no_tls" = true ]; then
+      tls_desc="none (http only)"
+    else
+      tls_desc="unchanged / terminated in front of the cluster"
+    fi
+    ;;
+  nodeport) access_desc="NodePort ${node_port:-auto}" ;;
+  loadbalancer) access_desc="LoadBalancer" ;;
+  none) access_desc="none (kubectl port-forward)" ;;
+  *)
+    if [ "$upgrade" = true ]; then
+      access_desc="unchanged"
+    else
+      access_desc="none (kubectl port-forward)"
+    fi
+    ;;
+esac
+
+echo
+echo "Summary"
+if [ "$upgrade" = true ]; then
+  echo "  Action:      upgrade of release ${release}"
+else
+  echo "  Action:      new installation"
+fi
+echo "  Namespace:   ${namespace}"
+echo "  Access:      ${access_desc}"
+[ "$access" != ingress ] || echo "  TLS:         ${tls_desc}"
+[ -z "$public_url" ] || echo "  Public URL:  ${public_url}"
+echo "  Chart:       ${chart_desc}"
+if [ -n "$external_secret" ]; then
+  echo "  Database:    external (Secret ${external_secret})"
+elif [ "$upgrade" = false ]; then
+  echo "  Database:    bundled PostgreSQL and Valkey"
+fi
+echo
+echo "Same installation without questions:"
+echo "  ${cmd_line}"
+
+if [ "$interactive" = true ] && [ "$dry_run" = false ]; then
+  echo
+  if [ "$upgrade" = true ]; then
+    ask_yn "Upgrade?" Y || die "aborted, nothing changed"
+  else
+    ask_yn "Install?" Y || die "aborted, nothing changed"
+  fi
+fi
+[ "$interactive" = false ] || exec 3<&-
+echo
+
+pss_labels="pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/warn=restricted pod-security.kubernetes.io/audit=restricted"
 
 if [ "$dry_run" = true ]; then
   if [ "$ns_exists" = true ]; then
@@ -212,6 +735,7 @@ if [ "$dry_run" = true ]; then
   exit 0
 fi
 
+# --- Namespace -----------------------------------------------------------------
 if [ "$ns_exists" = false ]; then
   kubectl create namespace "$namespace" >/dev/null
   # shellcheck disable=SC2086 # word splitting of the label list is intended
@@ -224,7 +748,7 @@ else
     kubectl label namespace "$namespace" $pss_labels >/dev/null
     echo "Namespace ${namespace}: Pod Security Standard restricted enforced"
   elif [ "$enforce" != restricted ]; then
-    echo "warning: namespace ${namespace} enforces Pod Security Standard '${enforce}', not 'restricted'; left unchanged" >&2
+    warn "namespace ${namespace} enforces Pod Security Standard '${enforce}', not 'restricted'; left unchanged"
   fi
 fi
 
@@ -233,6 +757,7 @@ echo "Installing (this can take a few minutes) ..."
 helm upgrade --install "$release" ${chart_args[@]+"${chart_args[@]}"} -n "$namespace" \
   --reset-then-reuse-values ${set_args[@]+"${set_args[@]}"} \
   --wait --timeout 10m >/dev/null
+echo "Waiting for the app to become ready ..."
 kubectl -n "$namespace" rollout status "deploy/${release}-app" --timeout=5m >/dev/null
 kubectl -n "$namespace" rollout status "deploy/${release}-worker" --timeout=5m >/dev/null
 echo "ZenitCast is running ($(helm -n "$namespace" list --filter "^${release}\$" -o json |
@@ -243,18 +768,67 @@ secret="$(helm -n "$namespace" get values "$release" --all -o json |
   sed -n 's/.*"existingSecret":"\([^"]*\)".*/\1/p')"
 secret="${secret:-$release}"
 url="$(kubectl -n "$namespace" get deploy "${release}-app" \
-  -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="ZENITCAST_PUBLIC_URL")].value}')"
+  -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="ZENITCAST_PUBLIC_URL")].value}' 2>/dev/null || true)"
+svc="${release}-app"
+svc_type="$(kubectl -n "$namespace" get svc "$svc" -o jsonpath='{.spec.type}' 2>/dev/null || true)"
 has_ingress=false
 if kubectl -n "$namespace" get ingress "${release}-app" >/dev/null 2>&1; then
   has_ingress=true
 fi
 
+# First ExternalIP of a node, else the first InternalIP.
+node_address() {
+  kubectl get nodes \
+    -o jsonpath='{range .items[*]}{range .status.addresses[*]}{.type}{" "}{.address}{"\n"}{end}{end}' 2>/dev/null |
+    awk '$1 == "ExternalIP" && ext == "" {ext = $2} $1 == "InternalIP" && in_ip == "" {in_ip = $2}
+      END {if (ext != "") print ext; else print in_ip}' || true
+}
+
+# Suggests setting publicUrl to the address found (unless already set to it).
+public_hint() {
+  [ "$url" != "$1" ] || return 0
+  echo "   Tell ZenitCast its public URL (used in links and for login cookies):"
+  echo "   ${cmd_base}${version:+ --version ${version}} --public-url $1 --yes"
+}
+
 echo
 echo "1. Open the web UI"
 if [ "$has_ingress" = true ]; then
+  if [ -z "$url" ]; then
+    host="$(kubectl -n "$namespace" get ingress "${release}-app" -o jsonpath='{.spec.rules[0].host}' 2>/dev/null || true)"
+    url="http://${host}"
+  fi
   echo "   ${url}"
+  echo "   (the host name must point to your ingress controller)"
+elif [ "$svc_type" = NodePort ]; then
+  port="$(kubectl -n "$namespace" get svc "$svc" -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null || true)"
+  addr="$(node_address)"
+  address="http://${addr:-<node address>}:${port:-<node port>}"
+  echo "   ${address}"
+  echo "   (any node address works; open port ${port:-<node port>} in the firewall if needed)"
+  public_hint "$address"
+elif [ "$svc_type" = LoadBalancer ]; then
+  lb_wait="${ZENITCAST_INSTALL_LB_WAIT:-120}"
+  case "$lb_wait" in "" | *[!0-9]*) lb_wait=120 ;; esac
+  echo "   Waiting up to ${lb_wait}s for the external address of the LoadBalancer ..."
+  lb=""
+  waited=0
+  while :; do
+    lb="$(kubectl -n "$namespace" get svc "$svc" \
+      -o jsonpath='{.status.loadBalancer.ingress[0].ip}{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
+    [ -z "$lb" ] && [ "$waited" -lt "$lb_wait" ] || break
+    sleep 5
+    waited=$((waited + 5))
+  done
+  if [ -n "$lb" ]; then
+    echo "   http://${lb}"
+    public_hint "http://${lb}"
+  else
+    echo "   No external address yet (does the cluster provide LoadBalancers, e.g. MetalLB?). Look it up with:"
+    echo "   kubectl -n ${namespace} get svc ${svc} -o wide"
+  fi
 else
-  echo "   kubectl -n ${namespace} port-forward svc/${release}-app 8080:80"
+  echo "   kubectl -n ${namespace} port-forward svc/${svc} 8080:80"
   echo "   then open http://localhost:8080"
 fi
 
