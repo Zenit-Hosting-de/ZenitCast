@@ -68,6 +68,10 @@ vuln: ## Report known vulnerabilities in reachable Go code (govulncheck)
 test: ## Run unit tests (integration tests skip without services)
 	go test -race ./...
 
+.PHONY: test-install
+test-install: ## Run the scenario tests of deploy/install.sh (stub kubectl and helm, no cluster)
+	bash deploy/test/install_test.sh
+
 .PHONY: test-integration
 test-integration: ## Run all tests against local Postgres and Redis
 	ZENITCAST_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' ZENITCAST_TEST_REDIS_URL='$(TEST_REDIS_URL)' go test -race -count=1 ./...

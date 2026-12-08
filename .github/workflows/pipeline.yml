@@ -16,8 +16,8 @@ name: Pipeline
 #                 vX.Y.Z tag   -> vX.Y.Z, X.Y (highest patch only), latest
 #                                 (highest stable only)
 #               Pull requests build only; nothing is pushed.
-#   3. Kind     installs the Helm chart with a locally built image on a kind
-#               cluster and runs `helm test` (every event).
+#   3. Kind     installs the Helm chart with deploy/install.sh and a locally
+#               built image on a kind cluster and runs `helm test` (every event).
 #   4. Chart    on push events after Image and Kind: the chart, with the image
 #               pinned by digest, as signed OCI artifact
 #               oci://ghcr.io/<owner>/charts/zenitcast, version X.Y.Z for tags,
@@ -330,6 +330,12 @@ jobs:
         run: ZENITCAST_ENCRYPTION_KEY=dummy docker compose -f deploy/compose/compose.json --profile deps config --quiet
       - name: Deployment files pin one image version
         run: .github/scripts/check-deploy-version.sh
+      # shellcheck is preinstalled on ubuntu-latest; the tests use stub kubectl
+      # and helm, no cluster.
+      - name: Installer (shellcheck + scenario tests)
+        run: |
+          shellcheck deploy/install.sh deploy/test/install_test.sh
+          bash deploy/test/install_test.sh
       # Default values and every CI values file in deploy/helm/zenitcast/ci.
       - name: helm lint + template + kubeconform
         run: |
@@ -608,14 +614,15 @@ jobs:
           go_bin="$(mktemp -d)"
           GOBIN="$go_bin" go install "helm.sh/helm/v3/cmd/helm@${HELM_VERSION}"
           echo "$go_bin" >> "$GITHUB_PATH"
-      # One-command install with the bundled PostgreSQL and Valkey, then the
-      # chart's own test (readiness of the app).
-      - name: helm install + helm test
+      # One-command install through the installer (chart of this checkout,
+      # bundled PostgreSQL and Valkey, release zenitcast), then the chart's own
+      # test (readiness of the app).
+      - name: install.sh + helm test
         run: |
-          helm install zc deploy/helm/zenitcast -n zc --create-namespace \
-            --set image.repository=zenitcast --set image.tag=ci --set image.pullPolicy=Never \
-            --wait --timeout 10m
-          helm test zc -n zc --logs
+          values="$(mktemp --suffix=.yaml)"
+          printf 'image:\n  repository: zenitcast\n  pullPolicy: Never\n' > "$values"
+          ./deploy/install.sh --yes --namespace zc --image-tag ci --values "$values"
+          helm test zenitcast -n zc --logs
       # Diagnostics only; Secrets are listed by name, never printed.
       - name: Dump cluster state
         if: failure()
@@ -628,7 +635,7 @@ jobs:
             kubectl logs -n zc "$pod" --all-containers --prefix --previous --tail=100 2>/dev/null || true
             echo "::endgroup::"
           done
-          helm status zc -n zc || true
+          helm status zenitcast -n zc || true
 
   # --------------------------------------------------------------- 4. Chart
   chart:
