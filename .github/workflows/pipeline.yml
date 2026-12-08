@@ -5,7 +5,8 @@ name: Pipeline
 #   0. Plan     names, versions and image tags for this run; for a release tag
 #               also the release gate (tag format, commit on main or release/*,
 #               deployment files pin the version, which moving tags it may take).
-#   1. Checks   in parallel: Go, Frontend, E2E, Lint, CodeQL.
+#   1. Checks   in parallel: Go, Frontend, E2E, Lint. CodeQL runs as GitHub's
+#               default setup (repository settings), not in this file.
 #   2. Image    multi-arch build once all checks passed. On push events (main,
 #               develop, release/**, v* tags) pushed by digest, signed with
 #               cosign (keyless), verified, then tagged:
@@ -36,7 +37,7 @@ on:
     # Only semver-shaped tags; the plan job checks the exact format.
     tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
   schedule:
-    - cron: "23 4 * * 1"   # weekly: CodeQL, govulncheck and npm audit on main
+    - cron: "23 4 * * 1"   # weekly: govulncheck and npm audit on main
   workflow_dispatch:
 
 permissions:
@@ -375,51 +376,10 @@ jobs:
           docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.0 \
             git /repo --redact --verbose --exit-code 1
 
-  codeql:
-    name: CodeQL (${{ matrix.language }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      security-events: write
-      actions: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - language: go
-            build-mode: autobuild
-          - language: javascript-typescript
-            build-mode: none
-          - language: actions
-            build-mode: none
-    # Code scanning needs a public repository (or GitHub Advanced Security).
-    # While the repository is private the steps are skipped; the job itself
-    # always runs so the jobs that need it are not skipped.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ !github.event.repository.private }}
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: ${{ !github.event.repository.private && matrix.language == 'go' }}
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        if: ${{ !github.event.repository.private }}
-        with:
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
-          queries: security-extended
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        if: ${{ !github.event.repository.private }}
-        with:
-          category: /language:${{ matrix.language }}
-
   # --------------------------------------------------------------- 2. Image
   image:
     name: Image
-    needs: [plan, go, frontend, e2e, lint, codeql]
+    needs: [plan, go, frontend, e2e, lint]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # Write access is used only on push events (this repository's branches and
