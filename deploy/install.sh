@@ -9,6 +9,8 @@
 # questions (for scripts and CI).
 #
 # Run it again to upgrade: earlier settings are kept, new options are added.
+# --status shows the installation, --uninstall removes it (data is kept unless
+# --purge is given as well).
 # Nothing secret is written to files; the setup key is shown on the terminal
 # of the admin running this script.
 #
@@ -44,12 +46,17 @@ values_file=""
 dry_run=false
 assume_yes=false
 reconfigure=false
+skip_test=false
+action=install
+purge=false
 
 usage() {
   cat <<EOF
 Install or upgrade ZenitCast with Helm (app, worker, PostgreSQL, Valkey, secrets).
 
 Usage: install.sh [options]
+       install.sh --status [--namespace NAME]
+       install.sh --uninstall [--purge] [--namespace NAME] [--yes]
 
 Without options and with a terminal, the script asks for everything it needs
 (Enter accepts the default shown in [brackets]). Options answer the matching
@@ -57,16 +64,20 @@ question in advance; --yes asks nothing and uses defaults for the rest.
 
 Access to the web UI (default: no Ingress, reach it with kubectl port-forward):
   --domain HOST               create an Ingress for HOST, public URL https://HOST
+                              (on upgrade the TLS of the existing Ingress decides
+                              between https:// and http://)
   --ingress-class NAME        IngressClass, e.g. nginx or traefik (default: cluster default)
   --cert-manager-issuer NAME  let the cert-manager ClusterIssuer NAME issue the certificate
   --tls-secret NAME           existing TLS Secret for HOST
   --no-tls                    plain HTTP on the Ingress, public URL http://HOST
-  --no-ingress                remove/skip the Ingress
+  --no-ingress                remove/skip the Ingress; the public URL falls back to the
+                              chart default (http://localhost:8080, port-forward)
   --service-type TYPE         ClusterIP (default), NodePort or LoadBalancer
   --node-port N               fixed NodePort 30000-32767 ("auto": let Kubernetes pick);
                               implies --service-type NodePort
-  --public-url URL            public URL of the web UI if it differs from the above,
-                              e.g. http://203.0.113.10:30080 for NodePort
+  --public-url URL            public URL of the web UI if it differs from the above.
+                              Without it, NodePort and LoadBalancer get the address
+                              found after the install (asked with a terminal)
 
 Chart and images:
   --version X.Y.Z             chart version from ghcr.io (default: the chart of this
@@ -83,10 +94,21 @@ Other:
                               database-url, redis-url and encryption-key (optional
                               setup-key); the bundled services are not installed
   --reconfigure               on upgrade, ask the access questions again
+  --skip-test                 do not run "helm test" after the install
   -y, --yes, --non-interactive
                               ask nothing, use options and defaults
   --dry-run                   show what would be done, change nothing
   -h, --help                  show this help
+
+Status and removal (only --namespace, --yes and --dry-run apply):
+  --status                    show release, chart and app version, pods and the address
+  --uninstall                 remove the release (asks first; --yes skips the question).
+                              The Secret with the encryption key and the volumes of
+                              PostgreSQL and Valkey are kept; the commands to delete
+                              them are printed
+  --purge                     with --uninstall: also delete that Secret, the volumes
+                              and the namespace; ALL DATA IS LOST. With a terminal you
+                              confirm by typing the namespace name
 
 Environment:
   ZENITCAST_INSTALL_TTY       file the answers are read from (default: /dev/tty)
@@ -99,6 +121,8 @@ Examples:
   ./deploy/install.sh --service-type NodePort --node-port 30080 --yes
   ./deploy/install.sh --service-type LoadBalancer --yes
   ./deploy/install.sh --reconfigure        (upgrade and choose the access again)
+  ./deploy/install.sh --status
+  ./deploy/install.sh --uninstall
 EOF
 }
 
@@ -131,13 +155,20 @@ while [ $# -gt 0 ]; do
       usage
       exit 0
       ;;
-    --dry-run | --no-tls | --no-ingress | --devel | -y | --yes | --non-interactive | --reconfigure)
+    --dry-run | --no-tls | --no-ingress | --devel | -y | --yes | --non-interactive | --reconfigure | \
+      --skip-test | --status | --uninstall | --purge)
       case "$opt" in
         --dry-run) dry_run=true ;;
         --no-tls) no_tls=true ;;
         --no-ingress) no_ingress=true ;;
         --devel) devel=true ;;
         --reconfigure) reconfigure=true ;;
+        --skip-test) skip_test=true ;;
+        --purge) purge=true ;;
+        --status | --uninstall)
+          [ "$action" = install ] || [ "$action" = "${opt#--}" ] || die "use either --status or --uninstall"
+          action="${opt#--}"
+          ;;
         *) assume_yes=true ;;
       esac
       shift
@@ -197,7 +228,7 @@ check_name --namespace "$namespace" "$dns_label"
 [ -z "$image_tag" ] || check_name --image-tag "$image_tag" '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
 [ -z "$external_secret" ] || check_name --external-db "$external_secret" "$dns_name"
 [ -z "$pull_secret" ] || check_name --pull-secret "$pull_secret" "$dns_name"
-[ -z "$public_url" ] || check_name --public-url "$public_url" '^https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?$'
+[ -z "$public_url" ] || check_name --public-url "$public_url" '^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$'
 [ -z "$values_file" ] || [ -f "$values_file" ] || die "--values: file not found: $values_file"
 [ -z "$node_port" ] || valid_node_port "$node_port" || die "invalid --node-port: $node_port (30000-32767 or auto)"
 case "$service_type" in
@@ -219,6 +250,15 @@ if [ -n "$domain" ] && [ "$no_ingress" = true ]; then
 fi
 if [ -n "$version" ] && [ "$devel" = true ]; then
   die "use either --version or --devel"
+fi
+if [ "$purge" = true ] && [ "$action" != uninstall ]; then
+  die "--purge needs --uninstall"
+fi
+if [ "$action" != install ]; then
+  if [ -n "${domain}${ingress_class}${tls_secret}${issuer}${service_type}${node_port}${public_url}${version}${image_tag}${external_secret}${pull_secret}${values_file}" ] ||
+    [ "$no_tls" = true ] || [ "$no_ingress" = true ] || [ "$devel" = true ] || [ "$reconfigure" = true ] || [ "$skip_test" = true ]; then
+    die "--${action} takes only --namespace, --yes and --dry-run"
+  fi
 fi
 
 # Was the access to the web UI given as options?
@@ -319,13 +359,13 @@ kubectl version --request-timeout=15s >/dev/null 2>&1 ||
   die "cannot reach the cluster of kube context '${context:-none}' (check kubectl config)"
 echo "Cluster: kube context '${context:-default}'"
 
-if [ "$interactive" = true ]; then
+if [ "$interactive" = true ] && [ "$action" = install ]; then
   echo "Answer the questions below; Enter accepts the default in [brackets]."
   echo
 fi
 
 # --- Namespace and existing installation ---------------------------------------
-if [ "$interactive" = true ] && [ "$namespace_given" = false ]; then
+if [ "$interactive" = true ] && [ "$namespace_given" = false ] && [ "$action" = install ]; then
   while :; do
     ask namespace "Namespace" "$namespace"
     matches "$namespace" "$dns_label" && break
@@ -342,6 +382,327 @@ upgrade=false
 if [ "$ns_exists" = true ] && helm status "$release" -n "$namespace" >/dev/null 2>&1; then
   upgrade=true
 fi
+
+# --- Checkout, installed values and address --------------------------------------
+# BASH_SOURCE is empty with "curl ... | bash": then there is no checkout (and $0
+# is just "bash", so the current directory must not be taken for one).
+script_path="${BASH_SOURCE[0]:-}"
+script_dir=""
+[ -z "$script_path" ] || [ ! -f "$script_path" ] ||
+  script_dir="$(cd "$(dirname "$script_path")" 2>/dev/null && pwd || true)"
+local_chart=""
+if [ -n "$script_dir" ] && [ -f "$script_dir/helm/zenitcast/Chart.yaml" ]; then
+  local_chart="$script_dir/helm/zenitcast"
+fi
+# This script as a command, for the hints printed at the end.
+if [ -n "$local_chart" ]; then
+  cmd_base="$(printf '%q' "$script_path")"
+else
+  cmd_base="curl -fsSL ${raw_url} | bash -s --"
+fi
+[ "$namespace" = zenitcast ] || cmd_base="${cmd_base} --namespace ${namespace}"
+
+# json_str JSON KEY: the first string value of "KEY" in the compact JSON that
+# helm prints with -o json (empty if there is none).
+json_str() {
+  printf '%s' "$1" | grep -o "\"$2\":\"[^\"]*\"" | head -n 1 | sed 's/^"[^"]*":"//; s/"$//' || true
+}
+
+# Values of the installed release (all values, defaults included). Keys in
+# helm's JSON are sorted, and ingress.tls is the only "tls" object.
+existing_values=""
+old_ingress=false
+old_host=""
+old_issuer=""
+old_tls_secret=""
+old_public_url=""
+old_existing_secret=""
+if [ "$upgrade" = true ]; then
+  existing_values="$(helm get values "$release" -n "$namespace" --all -o json 2>/dev/null || true)"
+  _ing="$(printf '%s' "$existing_values" | sed -n 's/.*"ingress":{//p' | sed 's/^"annotations":{[^}]*},//' || true)"
+  case "$(printf '%s' "$_ing" | grep -o '"enabled":[a-z]*' | head -n 1 || true)" in
+    *true) old_ingress=true ;;
+  esac
+  old_host="$(json_str "$_ing" host)"
+  _tls="$(printf '%s' "$_ing" | grep -o '"tls":{[^}]*}' | head -n 1 || true)"
+  old_issuer="$(json_str "$_tls" clusterIssuer)"
+  old_tls_secret="$(json_str "$_tls" secretName)"
+  old_public_url="$(json_str "$existing_values" publicUrl)"
+  old_existing_secret="$(json_str "$existing_values" existingSecret)"
+fi
+
+# First ExternalIP of a node, else the first InternalIP.
+node_address() {
+  kubectl get nodes \
+    -o jsonpath='{range .items[*]}{range .status.addresses[*]}{.type}{" "}{.address}{"\n"}{end}{end}' 2>/dev/null |
+    awk '$1 == "ExternalIP" && ext == "" {ext = $2} $1 == "InternalIP" && in_ip == "" {in_ip = $2}
+      END {if (ext != "") print ext; else print in_ip}' || true
+}
+
+# url_host ADDRESS: IPv6 addresses in brackets.
+url_host() {
+  case "$1" in
+    *:*) printf '[%s]' "$1" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# detect_access [SECONDS]: reads how the web UI is reached and sets url (public
+# URL the app uses), svc_type, has_ingress, ingress_host, and for NodePort and
+# LoadBalancer address (http://... once known, else empty) and address_shown
+# (with placeholders). Waits up to SECONDS for the external address of a
+# LoadBalancer.
+detect_access() {
+  local _wait="${1:-0}" _waited=0 _port _addr _lb
+  url="$(kubectl -n "$namespace" get deploy "${release}-app" \
+    -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="ZENITCAST_PUBLIC_URL")].value}' 2>/dev/null || true)"
+  svc_type="$(kubectl -n "$namespace" get svc "${release}-app" -o jsonpath='{.spec.type}' 2>/dev/null || true)"
+  has_ingress=false
+  ingress_host=""
+  if kubectl -n "$namespace" get ingress "${release}-app" >/dev/null 2>&1; then
+    has_ingress=true
+    ingress_host="$(kubectl -n "$namespace" get ingress "${release}-app" -o jsonpath='{.spec.rules[0].host}' 2>/dev/null || true)"
+  fi
+  address=""
+  address_shown=""
+  case "$svc_type" in
+    NodePort)
+      _port="$(kubectl -n "$namespace" get svc "${release}-app" -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null || true)"
+      _addr="$(node_address)"
+      [ -z "$_addr" ] || _addr="$(url_host "$_addr")"
+      address_shown="http://${_addr:-<node address>}:${_port:-<node port>}"
+      [ -z "$_port" ] || [ -z "$_addr" ] || address="$address_shown"
+      ;;
+    LoadBalancer)
+      case "$_wait" in "" | *[!0-9]*) _wait=0 ;; esac
+      [ "$_wait" -eq 0 ] || echo "Waiting up to ${_wait}s for the external address of the LoadBalancer ..."
+      while :; do
+        _lb="$(kubectl -n "$namespace" get svc "${release}-app" \
+          -o jsonpath='{.status.loadBalancer.ingress[0].ip}{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
+        [ -z "$_lb" ] && [ "$_waited" -lt "$_wait" ] || break
+        sleep 5
+        _waited=$((_waited + 5))
+      done
+      [ -z "$_lb" ] || address="http://$(url_host "$_lb")"
+      address_shown="${address:-http://<external address>}"
+      ;;
+  esac
+}
+
+# Suggests setting publicUrl to ADDRESS (unless the app already uses it).
+public_hint() {
+  [ "$url" != "$1" ] || return 0
+  echo "   Tell ZenitCast its public URL (used in links, OAuth callbacks and login cookies):"
+  echo "   ${cmd_base}${version:+ --version ${version}} --public-url $1 --yes"
+}
+
+# Prints how to open the web UI (after detect_access).
+print_access() {
+  if [ "$has_ingress" = true ]; then
+    echo "   ${url:-http://${ingress_host}}"
+    echo "   (the host name must point to your ingress controller)"
+  elif [ "$svc_type" = NodePort ]; then
+    echo "   ${address_shown}"
+    echo "   (any node address works; open the node port in the firewall if needed)"
+    public_hint "$address_shown"
+  elif [ "$svc_type" = LoadBalancer ]; then
+    if [ -n "$address" ]; then
+      echo "   ${address}"
+    else
+      echo "   No external address yet (does the cluster provide LoadBalancers, e.g. MetalLB?). Look it up with:"
+      echo "   kubectl -n ${namespace} get svc ${release}-app -o wide"
+    fi
+    public_hint "$address_shown"
+  else
+    echo "   kubectl -n ${namespace} port-forward svc/${release}-app 8080:80"
+    echo "   then open http://localhost:8080"
+  fi
+}
+
+# --- Status --------------------------------------------------------------------
+show_status() {
+  local _list _st _rev
+  if [ "$upgrade" = false ]; then
+    echo "ZenitCast is not installed in namespace ${namespace} (no Helm release ${release})."
+    return 1
+  fi
+  _list="$(helm list -n "$namespace" --filter "^${release}\$" -o json 2>/dev/null || true)"
+  _st="$(json_str "$_list" status)"
+  _rev="$(printf '%s' "$_list" | sed -n 's/.*"revision":"\{0,1\}\([0-9][0-9]*\).*/\1/p' || true)"
+  detect_access 0
+  echo
+  echo "ZenitCast in namespace ${namespace}"
+  echo "  Release:     ${release}, revision ${_rev:-?}, ${_st:-unknown}"
+  echo "  Updated:     $(json_str "$_list" updated)"
+  echo "  Chart:       $(json_str "$_list" chart) (app $(json_str "$_list" app_version))"
+  echo "  Public URL:  ${url:-unknown}"
+  echo
+  echo "Pods:"
+  kubectl -n "$namespace" get pods -l "app.kubernetes.io/instance=${release}" 2>&1 | sed 's/^/   /' || true
+  echo
+  echo "Web UI:"
+  print_access
+  echo
+  echo "Check: helm test ${release} -n ${namespace} --logs"
+  echo "Upgrade: ${cmd_base}    Uninstall: ${cmd_base} --uninstall"
+  [ "$_st" = deployed ]
+}
+
+# --- Uninstall -----------------------------------------------------------------
+# What helm uninstall leaves on purpose: the generated Secret
+# (helm.sh/resource-policy keep) and the PVCs of the StatefulSets.
+kept_secrets=()
+kept_pvcs=()
+find_kept() {
+  local _n
+  kept_secrets=()
+  kept_pvcs=()
+  while IFS= read -r _n; do
+    [ -z "$_n" ] || kept_secrets+=("${_n#*/}")
+  done <<EOF
+$(kubectl -n "$namespace" get secrets -l "app.kubernetes.io/instance=${release}" -o name 2>/dev/null || true)
+EOF
+  while IFS= read -r _n; do
+    _n="${_n#*/}"
+    [ -n "$_n" ] || continue
+    # The worker volume belongs to the release and goes with it.
+    [ "$upgrade" = false ] || [ "$_n" != "${release}-data" ] || continue
+    kept_pvcs+=("$_n")
+  done <<EOF
+$(kubectl -n "$namespace" get pvc -l "app.kubernetes.io/instance=${release}" -o name 2>/dev/null || true)
+EOF
+}
+
+pvc_desc() {
+  case "$1" in
+    *postgresql*) echo "database of the bundled PostgreSQL" ;;
+    *redis*) echo "queues of the bundled Valkey" ;;
+    *) echo "ZenitCast data" ;;
+  esac
+}
+
+print_kept() {
+  local _x
+  if [ ${#kept_secrets[@]} -eq 0 ] && [ ${#kept_pvcs[@]} -eq 0 ]; then
+    echo "Nothing of ZenitCast is left in namespace ${namespace}. If it held nothing else:"
+    echo "  kubectl delete namespace ${namespace}"
+    return 0
+  fi
+  echo "Kept on purpose, so a new installation in namespace ${namespace} finds its data again:"
+  for _x in ${kept_secrets[@]+"${kept_secrets[@]}"}; do
+    echo "  Secret ${_x}: encryption key, setup key and passwords"
+  done
+  for _x in ${kept_pvcs[@]+"${kept_pvcs[@]}"}; do
+    echo "  PVC ${_x}: $(pvc_desc "$_x")"
+  done
+  echo
+  echo "To remove everything (ALL DATA IS LOST; delete the Secret and the volumes together,"
+  echo "an old database cannot be read with a new key):"
+  for _x in ${kept_secrets[@]+"${kept_secrets[@]}"}; do
+    echo "  kubectl -n ${namespace} get secret ${_x} -o yaml > zenitcast-secret-backup.yaml   # backup first"
+  done
+  [ ${#kept_secrets[@]} -eq 0 ] || echo "  kubectl -n ${namespace} delete secret ${kept_secrets[*]}"
+  [ ${#kept_pvcs[@]} -eq 0 ] || echo "  kubectl -n ${namespace} delete pvc ${kept_pvcs[*]}"
+  echo "  kubectl delete namespace ${namespace}   # if it held nothing else"
+  echo "or all at once: ${cmd_base} --uninstall --purge"
+}
+
+uninstall() {
+  local _keep_ns=false _typed _x
+  if [ "$ns_exists" = false ]; then
+    echo "Namespace ${namespace} does not exist: nothing to uninstall."
+    return 0
+  fi
+  case "$namespace" in
+    default | kube-system | kube-public | kube-node-lease) _keep_ns=true ;;
+  esac
+  find_kept
+
+  echo
+  echo "Uninstall"
+  echo "  Namespace:   ${namespace}"
+  if [ "$upgrade" = true ]; then
+    echo "  Release:     ${release} (helm uninstall: app, worker, bundled services, worker volume)"
+  else
+    echo "  Release:     ${release} is not installed"
+  fi
+  if [ "$purge" = true ]; then
+    for _x in ${kept_secrets[@]+"${kept_secrets[@]}"}; do echo "  Delete:      Secret ${_x} (encryption key)"; done
+    for _x in ${kept_pvcs[@]+"${kept_pvcs[@]}"}; do echo "  Delete:      PVC ${_x} ($(pvc_desc "$_x"))"; done
+    if [ "$_keep_ns" = true ]; then
+      echo "  Namespace:   ${namespace} is kept (system namespace)"
+    else
+      echo "  Delete:      namespace ${namespace} with everything else in it"
+    fi
+    echo "  ALL DATA IS LOST."
+  else
+    for _x in ${kept_secrets[@]+"${kept_secrets[@]}"}; do echo "  Kept:        Secret ${_x} (encryption key)"; done
+    for _x in ${kept_pvcs[@]+"${kept_pvcs[@]}"}; do echo "  Kept:        PVC ${_x} ($(pvc_desc "$_x"))"; done
+  fi
+  [ -z "$old_existing_secret" ] ||
+    echo "  Not touched: Secret ${old_existing_secret} (--external-db)$([ "$purge" = false ] || [ "$_keep_ns" = true ] || echo ", but deleted with the namespace")"
+
+  if [ "$upgrade" = false ] && [ "$purge" = false ]; then
+    echo
+    print_kept
+    return 0
+  fi
+  if [ "$dry_run" = true ]; then
+    echo
+    echo "Dry run: nothing changed."
+    return 0
+  fi
+
+  echo
+  if [ "$interactive" = true ]; then
+    if [ "$purge" = true ]; then
+      ask _typed "Type the namespace name (${namespace}) to delete ZenitCast with all its data" ""
+      [ "$_typed" = "$namespace" ] || die "aborted, nothing changed (the name did not match)"
+    else
+      ask_yn "Uninstall ZenitCast from namespace ${namespace}?" N || die "aborted, nothing changed"
+    fi
+    exec 3<&-
+  elif [ "$assume_yes" = false ]; then
+    if [ "$purge" = true ]; then
+      die "no terminal to confirm: add --yes to uninstall and delete all data"
+    fi
+    die "no terminal to confirm: add --yes to uninstall"
+  fi
+
+  if [ "$upgrade" = true ]; then
+    echo "Uninstalling release ${release} ..."
+    helm uninstall "$release" -n "$namespace" --wait --timeout 10m >/dev/null
+  fi
+  # The helm test pod is a hook, not part of the release.
+  kubectl -n "$namespace" delete pod "${release}-test-ready" --ignore-not-found >/dev/null 2>&1 || true
+
+  if [ "$purge" = false ]; then
+    echo "ZenitCast is uninstalled from namespace ${namespace}."
+    echo
+    print_kept
+    return 0
+  fi
+  [ ${#kept_secrets[@]} -eq 0 ] || kubectl -n "$namespace" delete secret "${kept_secrets[@]}" --ignore-not-found >/dev/null
+  [ ${#kept_pvcs[@]} -eq 0 ] || kubectl -n "$namespace" delete pvc "${kept_pvcs[@]}" --ignore-not-found >/dev/null
+  if [ "$_keep_ns" = true ]; then
+    echo "ZenitCast and its data are removed; namespace ${namespace} is kept."
+  else
+    echo "Deleting namespace ${namespace} ..."
+    kubectl delete namespace "$namespace" --ignore-not-found --timeout=5m >/dev/null
+    echo "ZenitCast, its data and namespace ${namespace} are removed."
+  fi
+}
+
+case "$action" in
+  status)
+    show_status
+    exit $?
+    ;;
+  uninstall)
+    uninstall
+    exit 0
+    ;;
+esac
 
 # Bundled PostgreSQL and Valkey store their data in PersistentVolumeClaims
 # without a storageClassName: they need a default StorageClass.
@@ -533,17 +894,6 @@ if [ "$interactive" = true ]; then
 fi
 
 # --- Chart -------------------------------------------------------------------
-# BASH_SOURCE is empty with "curl ... | bash": then there is no checkout (and $0
-# is just "bash", so the current directory must not be taken for one).
-script_path="${BASH_SOURCE[0]:-}"
-script_dir=""
-[ -z "$script_path" ] || [ ! -f "$script_path" ] ||
-  script_dir="$(cd "$(dirname "$script_path")" 2>/dev/null && pwd || true)"
-local_chart=""
-if [ -n "$script_dir" ] && [ -f "$script_dir/helm/zenitcast/Chart.yaml" ]; then
-  local_chart="$script_dir/helm/zenitcast"
-fi
-
 # newest_chart [--devel]: newest published chart version (empty if none).
 newest_chart() {
   helm show chart "$oci_chart" "$@" 2>/dev/null | sed -n 's/^version:[[:space:]]*//p' | head -n 1 | tr -d '"' || true
@@ -608,16 +958,67 @@ fi
 # keeps the value of the previous installation (--reset-then-reuse-values).
 set_args=()
 [ -z "$values_file" ] || set_args+=(-f "$values_file")
+# publicUrl follows the access mode unless --public-url is given:
+#   Ingress       https://HOST, http://HOST without TLS
+#   none          empty, so the chart default applies
+#   NodePort/LB   empty, then the address found after the install (auto_public)
+reset_public=false
+auto_public=false
+tls_kept=""
 if [ -n "$domain" ]; then
   set_args+=(--set ingress.enabled=true --set-string "ingress.host=${domain}")
   if [ -z "$public_url" ]; then
+    scheme=https
     if [ "$no_tls" = true ]; then
-      public_url="http://${domain}"
-    else
-      public_url="https://${domain}"
+      scheme=http
+    elif [ -z "${tls_secret}${issuer}" ] && [ "$upgrade" = true ]; then
+      # No TLS option: the TLS of the installed release is kept
+      # (--reset-then-reuse-values), so the scheme follows it.
+      if [ -n "$old_issuer" ]; then
+        tls_kept="certificate from ClusterIssuer ${old_issuer} (unchanged)"
+      elif [ -n "$old_tls_secret" ]; then
+        tls_kept="TLS Secret ${old_tls_secret} (unchanged)"
+      elif [ "$old_ingress" = true ]; then
+        case "$old_public_url" in
+          https://*) tls_kept="terminated in front of the cluster (unchanged)" ;;
+          *)
+            scheme=http
+            tls_kept="none (http only, unchanged)"
+            ;;
+        esac
+      fi
     fi
+    public_url="${scheme}://${domain}"
   fi
 fi
+# Will the release have an Ingress after this run?
+ingress_after=false
+if [ -n "$domain" ]; then
+  ingress_after=true
+elif [ "$no_ingress" = false ] && [ "$upgrade" = true ] && [ "$old_ingress" = true ]; then
+  ingress_after=true
+fi
+if [ "$ingress_after" = false ] && [ -z "$public_url" ]; then
+  case "$access" in
+    none) reset_public=true ;;
+    nodeport | loadbalancer)
+      reset_public=true
+      auto_public=true
+      ;;
+    "")
+      if [ "$upgrade" = true ]; then
+        if [ -z "$old_public_url" ]; then
+          auto_public=true
+        elif [ -n "$old_host" ] && { [ "$old_public_url" = "https://${old_host}" ] || [ "$old_public_url" = "http://${old_host}" ]; }; then
+          # Left over from an earlier Ingress that is gone.
+          reset_public=true
+          auto_public=true
+        fi
+      fi
+      ;;
+  esac
+fi
+[ "$reset_public" = false ] || set_args+=(--set-string publicUrl=)
 [ "$no_ingress" = false ] || set_args+=(--set ingress.enabled=false)
 [ -z "$ingress_class" ] || set_args+=(--set-string "ingress.className=${ingress_class}")
 [ -z "$tls_secret" ] || set_args+=(--set-string "ingress.tls.secretName=${tls_secret}" --set-string ingress.tls.clusterIssuer=)
@@ -660,13 +1061,8 @@ fi
 [ -z "$external_secret" ] || cmd_flags+=(--external-db "$external_secret")
 [ -z "$pull_secret" ] || cmd_flags+=(--pull-secret "$pull_secret")
 [ -z "$values_file" ] || cmd_flags+=(--values "$values_file")
+[ "$skip_test" = false ] || cmd_flags+=(--skip-test)
 cmd_flags+=(--yes)
-if [ -n "$local_chart" ]; then
-  cmd_base="$(printf '%q' "$script_path")"
-else
-  cmd_base="curl -fsSL ${raw_url} | bash -s --"
-fi
-[ "$namespace" = zenitcast ] || cmd_base="${cmd_base} --namespace ${namespace}"
 cmd_line="$cmd_base"
 for f in "${cmd_flags[@]}"; do
   cmd_line="${cmd_line} $(printf '%q' "$f")"
@@ -695,8 +1091,10 @@ case "$access" in
       tls_desc="TLS Secret ${tls_secret}"
     elif [ "$no_tls" = true ]; then
       tls_desc="none (http only)"
+    elif [ -n "$tls_kept" ]; then
+      tls_desc="$tls_kept"
     else
-      tls_desc="unchanged / terminated in front of the cluster"
+      tls_desc="none on the Ingress (terminated in front of the cluster)"
     fi
     ;;
   nodeport) access_desc="NodePort ${node_port:-auto}" ;;
@@ -721,7 +1119,13 @@ fi
 echo "  Namespace:   ${namespace}"
 echo "  Access:      ${access_desc}"
 [ "$access" != ingress ] || echo "  TLS:         ${tls_desc}"
-[ -z "$public_url" ] || echo "  Public URL:  ${public_url}"
+if [ -n "$public_url" ]; then
+  echo "  Public URL:  ${public_url}"
+elif [ "$reset_public" = true ] && [ "$auto_public" = true ]; then
+  echo "  Public URL:  the address found after the install"
+elif [ "$reset_public" = true ]; then
+  echo "  Public URL:  chart default (http://localhost:8080, port-forward)"
+fi
 echo "  Chart:       ${chart_desc}"
 if [ -n "$external_secret" ]; then
   echo "  Database:    external (Secret ${external_secret})"
@@ -740,7 +1144,6 @@ if [ "$interactive" = true ] && [ "$dry_run" = false ]; then
     ask_yn "Install?" Y || die "aborted, nothing changed"
   fi
 fi
-[ "$interactive" = false ] || exec 3<&-
 echo
 
 pss_labels="pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/warn=restricted pod-security.kubernetes.io/audit=restricted"
@@ -760,6 +1163,8 @@ if [ "$dry_run" = true ]; then
     --reset-then-reuse-values ${set_args[@]+"${set_args[@]}"} \
     --dry-run="$mode" --hide-secret |
     awk '/^kind: /{kind=$2} /^  name: /{if (kind != "") print "   " kind " " $2; kind=""}'
+  [ "$reset_public" = false ] || [ "$auto_public" = false ] || echo "Dry run: publicUrl would be set to the NodePort/LoadBalancer address once it is known."
+  [ "$skip_test" = true ] || echo "Dry run: helm test ${release} would check the installation."
   echo "Run again without --dry-run to install."
   exit 0
 fi
@@ -789,77 +1194,49 @@ helm upgrade --install "$release" ${chart_args[@]+"${chart_args[@]}"} -n "$names
 echo "Waiting for the app to become ready ..."
 kubectl -n "$namespace" rollout status "deploy/${release}-app" --timeout=5m >/dev/null
 kubectl -n "$namespace" rollout status "deploy/${release}-worker" --timeout=5m >/dev/null
-echo "ZenitCast is running ($(helm -n "$namespace" list --filter "^${release}\$" -o json |
-  sed -n 's/.*"chart":"\([^"]*\)".*/\1/p'))."
+echo "ZenitCast is running ($(json_str "$(helm -n "$namespace" list --filter "^${release}\$" -o json 2>/dev/null || true)" chart))."
 
-# --- Next steps --------------------------------------------------------------
-secret="$(helm -n "$namespace" get values "$release" --all -o json |
-  sed -n 's/.*"existingSecret":"\([^"]*\)".*/\1/p')"
-secret="${secret:-$release}"
-url="$(kubectl -n "$namespace" get deploy "${release}-app" \
-  -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="ZENITCAST_PUBLIC_URL")].value}' 2>/dev/null || true)"
-svc="${release}-app"
-svc_type="$(kubectl -n "$namespace" get svc "$svc" -o jsonpath='{.spec.type}' 2>/dev/null || true)"
-has_ingress=false
-if kubectl -n "$namespace" get ingress "${release}-app" >/dev/null 2>&1; then
-  has_ingress=true
+# --- Public URL and check -------------------------------------------------------
+lb_wait="${ZENITCAST_INSTALL_LB_WAIT:-120}"
+case "$lb_wait" in "" | *[!0-9]*) lb_wait=120 ;; esac
+detect_access "$lb_wait"
+if [ "$auto_public" = true ] && [ "$has_ingress" = false ] && [ -n "$address" ] && [ "$url" != "$address" ]; then
+  set_public=true
+  if [ "$interactive" = true ]; then
+    echo
+    ask_yn "Set public URL to ${address}?" Y || set_public=false
+  fi
+  if [ "$set_public" = true ]; then
+    echo "Setting the public URL to ${address} ..."
+    helm upgrade "$release" ${chart_args[@]+"${chart_args[@]}"} -n "$namespace" \
+      --reuse-values --set-string "publicUrl=${address}" --wait --timeout 10m >/dev/null
+    kubectl -n "$namespace" rollout status "deploy/${release}-app" --timeout=5m >/dev/null
+    kubectl -n "$namespace" rollout status "deploy/${release}-worker" --timeout=5m >/dev/null
+    url="$address"
+  fi
+fi
+[ "$interactive" = false ] || exec 3<&-
+
+if [ "$skip_test" = false ]; then
+  echo "Checking the installation (helm test) ..."
+  if ! test_out="$(helm test "$release" -n "$namespace" --timeout 5m 2>&1)"; then
+    printf '%s\n' "$test_out" | tail -n 15 | sed 's/^/   /' >&2
+    echo "error: helm test failed: the app is not ready (database or Valkey not reachable?). Logs:" >&2
+    echo "   kubectl -n ${namespace} logs ${release}-test-ready" >&2
+    echo "   kubectl -n ${namespace} logs deploy/${release}-app" >&2
+    echo "   Status: ${cmd_base} --status" >&2
+    exit 1
+  fi
+  echo "Check passed."
 fi
 
-# First ExternalIP of a node, else the first InternalIP.
-node_address() {
-  kubectl get nodes \
-    -o jsonpath='{range .items[*]}{range .status.addresses[*]}{.type}{" "}{.address}{"\n"}{end}{end}' 2>/dev/null |
-    awk '$1 == "ExternalIP" && ext == "" {ext = $2} $1 == "InternalIP" && in_ip == "" {in_ip = $2}
-      END {if (ext != "") print ext; else print in_ip}' || true
-}
-
-# Suggests setting publicUrl to the address found (unless already set to it).
-public_hint() {
-  [ "$url" != "$1" ] || return 0
-  echo "   Tell ZenitCast its public URL (used in links and for login cookies):"
-  echo "   ${cmd_base}${version:+ --version ${version}} --public-url $1 --yes"
-}
+# --- Next steps --------------------------------------------------------------
+secret="$(json_str "$(helm -n "$namespace" get values "$release" --all -o json 2>/dev/null || true)" existingSecret)"
+secret="${secret:-$release}"
 
 echo
 echo "1. Open the web UI"
-if [ "$has_ingress" = true ]; then
-  if [ -z "$url" ]; then
-    host="$(kubectl -n "$namespace" get ingress "${release}-app" -o jsonpath='{.spec.rules[0].host}' 2>/dev/null || true)"
-    url="http://${host}"
-  fi
-  echo "   ${url}"
-  echo "   (the host name must point to your ingress controller)"
-elif [ "$svc_type" = NodePort ]; then
-  port="$(kubectl -n "$namespace" get svc "$svc" -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null || true)"
-  addr="$(node_address)"
-  address="http://${addr:-<node address>}:${port:-<node port>}"
-  echo "   ${address}"
-  echo "   (any node address works; open port ${port:-<node port>} in the firewall if needed)"
-  public_hint "$address"
-elif [ "$svc_type" = LoadBalancer ]; then
-  lb_wait="${ZENITCAST_INSTALL_LB_WAIT:-120}"
-  case "$lb_wait" in "" | *[!0-9]*) lb_wait=120 ;; esac
-  echo "   Waiting up to ${lb_wait}s for the external address of the LoadBalancer ..."
-  lb=""
-  waited=0
-  while :; do
-    lb="$(kubectl -n "$namespace" get svc "$svc" \
-      -o jsonpath='{.status.loadBalancer.ingress[0].ip}{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
-    [ -z "$lb" ] && [ "$waited" -lt "$lb_wait" ] || break
-    sleep 5
-    waited=$((waited + 5))
-  done
-  if [ -n "$lb" ]; then
-    echo "   http://${lb}"
-    public_hint "http://${lb}"
-  else
-    echo "   No external address yet (does the cluster provide LoadBalancers, e.g. MetalLB?). Look it up with:"
-    echo "   kubectl -n ${namespace} get svc ${svc} -o wide"
-  fi
-else
-  echo "   kubectl -n ${namespace} port-forward svc/${svc} 8080:80"
-  echo "   then open http://localhost:8080"
-fi
+print_access
 
 echo
 echo "2. Create the first admin account with the setup key"
@@ -885,7 +1262,9 @@ if [ -z "$external_secret" ] && kubectl -n "$namespace" get statefulset "${relea
   echo "   kubectl -n ${namespace} exec ${release}-postgresql-0 -- sh -c 'pg_dump -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -Fc' > zenitcast.dump"
 fi
 echo
-echo "Check: helm test ${release} -n ${namespace} --logs    Upgrade: run this script again."
+echo "Status:    ${cmd_base} --status"
+echo "Upgrade:   run this script again (${cmd_base})"
+echo "Uninstall: ${cmd_base} --uninstall"
 
 exit 0
 }

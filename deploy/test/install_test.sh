@@ -23,6 +23,12 @@ cp "$installer" "$work/outside/install.sh"
 #   STUB_ISSUERS         ClusterIssuer names, space separated (empty: no cert-manager)
 #   STUB_STORAGECLASSES  "name:true|" entries, space separated
 #   STUB_RELEASE         yes: namespace and release exist (upgrade)
+#   STUB_NS              yes: the namespace exists (without STUB_RELEASE: no release in it)
+#   STUB_VALUES          JSON of "helm get values --all -o json" (default: {})
+#   STUB_PUBLIC_URL      ZENITCAST_PUBLIC_URL of the app Deployment
+#   STUB_TEST_FAIL       yes: helm test fails
+#   STUB_KEPT_SECRETS    Secrets labelled with the release, space separated
+#   STUB_KEPT_PVCS       PVCs labelled with the release, space separated
 #   STUB_STABLE          newest release version (empty: none published)
 #   STUB_DEVEL           newest pre-release version
 #   STUB_SVC_TYPE        type of the installed Service
@@ -44,7 +50,7 @@ case "$*" in
   "config current-context") echo test-ctx ;;
   version*) ;;
   "get namespace "*)
-    [ "${STUB_RELEASE:-no}" = yes ] || exit 1
+    [ "${STUB_RELEASE:-no}" = yes ] || [ "${STUB_NS:-no}" = yes ] || exit 1
     case "$*" in *jsonpath*) echo restricted ;; esac
     ;;
   "get ingressclasses"*)
@@ -61,11 +67,27 @@ case "$*" in
   *"get svc zenitcast-app -o jsonpath={.spec.type}") echo "${STUB_SVC_TYPE:-ClusterIP}" ;;
   *"get svc zenitcast-app -o jsonpath={.spec.ports[0].nodePort}") echo "${STUB_NODEPORT:-}" ;;
   *"get svc zenitcast-app -o jsonpath={.status"*) echo "${STUB_LB:-}" ;;
+  *"get secrets -l app.kubernetes.io/instance=zenitcast -o name")
+    for e in ${STUB_KEPT_SECRETS:-}; do echo "secret/$e"; done
+    ;;
+  *"get pvc -l app.kubernetes.io/instance=zenitcast -o name")
+    for e in ${STUB_KEPT_PVCS:-}; do echo "persistentvolumeclaim/$e"; done
+    ;;
+  *"get pods -l app.kubernetes.io/instance=zenitcast")
+    printf 'NAME READY STATUS\nzenitcast-app-1 1/1 Running\n'
+    ;;
+  *"delete "*) ;;
   *"get ingress"*)
     [ -n "${STUB_INGRESS_HOST:-}" ] || exit 1
     case "$*" in *jsonpath*) echo "$STUB_INGRESS_HOST" ;; esac
     ;;
-  *"get deploy"*) [ -z "${STUB_INGRESS_HOST:-}" ] || echo "https://${STUB_INGRESS_HOST}" ;;
+  *"get deploy"*)
+    if [ -n "${STUB_PUBLIC_URL:-}" ]; then
+      echo "$STUB_PUBLIC_URL"
+    elif [ -n "${STUB_INGRESS_HOST:-}" ]; then
+      echo "https://${STUB_INGRESS_HOST}"
+    fi
+    ;;
   *"get secret"*) printf 'dGVzdC1zZXR1cC1rZXk=' ;;
 esac
 exit 0
@@ -73,9 +95,11 @@ STUB
 cat >"$stubs/helm" <<'STUB'
 #!/usr/bin/env bash
 echo "helm $*" >>"${STUB_LOG:?}"
+# "helm -n NS list ...": the subcommand after the namespace.
+[ "$1" != -n ] || shift 2
 case "$1" in
   version) echo v3.16.2 ;;
-  status) [ "${STUB_RELEASE:-no}" = yes ] ;;
+  status) [ "${STUB_RELEASE:-no}" = yes ] || exit 1 ;;
   show)
     case "$*" in
       *--devel*) echo "version: ${STUB_DEVEL:-0.3.0-edge.20}" ;;
@@ -85,8 +109,19 @@ case "$1" in
         ;;
     esac
     ;;
-  list) echo '[{"chart":"zenitcast-0.3.0"}]' ;;
-  get) echo '{}' ;;
+  list)
+    echo '[{"name":"zenitcast","namespace":"zenitcast","revision":"4","updated":"2026-12-01 10:00:00 +0000 UTC","status":"deployed","chart":"zenitcast-0.3.0","app_version":"v0.1.0"}]'
+    ;;
+  get) echo "${STUB_VALUES:-"{}"}" ;;
+  test)
+    if [ "${STUB_TEST_FAIL:-no}" = yes ]; then
+      echo "Phase: Failed"
+      echo "Error: pod zenitcast-test-ready failed" >&2
+      exit 1
+    fi
+    echo "Phase: Succeeded"
+    ;;
+  uninstall) echo 'release "zenitcast" uninstalled' ;;
 esac
 exit 0
 STUB
@@ -203,6 +238,8 @@ case_defaults() {
   expect_out "port-forward svc/zenitcast-app 8080:80"
   expect_out "Setup key: test-setup-key"
   expect_no_cmd "get ingressclasses"
+  expect_cmd "helm test zenitcast -n zenitcast"
+  expect_no_cmd "--reuse-values"
 }
 
 case_no_tty_without_yes() {
@@ -229,12 +266,30 @@ case_domain_no_tls() {
 }
 
 case_nodeport() {
+  # Non-interactive: publicUrl is set to the address found after the install.
   run STUB_SVC_TYPE=NodePort STUB_NODEPORT=30080 -- --yes --service-type NodePort --node-port 30080
   expect_status 0
-  expect_install --set-string service.type=NodePort --set service.nodePort=30080
-  expect_no_install_arg ingress.enabled publicUrl=
+  expect_install --set-string service.type=NodePort --set service.nodePort=30080 --set-string publicUrl=
+  expect_no_install_arg ingress.enabled
+  expect_out "Public URL:  the address found after the install"
+  expect_cmd "helm upgrade zenitcast $repo/deploy/helm/zenitcast -n zenitcast --reuse-values --set-string publicUrl=http://10.0.0.5:30080 --wait"
   expect_out "http://10.0.0.5:30080"
-  expect_out "--public-url http://10.0.0.5:30080"
+  expect_no_out "--public-url"
+}
+
+case_nodeport_explicit_url() {
+  run STUB_SVC_TYPE=NodePort STUB_NODEPORT=30080 -- --yes --node-port 30080 --public-url https://cast.lan
+  expect_status 0
+  expect_install --set-string publicUrl=https://cast.lan
+  expect_no_cmd "--reuse-values"
+}
+
+case_nodeport_unknown_address() {
+  # No node port reported: nothing set, the hint stays.
+  run STUB_SVC_TYPE=NodePort STUB_NODEPORT= -- --yes --service-type NodePort
+  expect_status 0
+  expect_no_cmd "--reuse-values"
+  expect_out "--public-url http://10.0.0.5:<node port> --yes"
 }
 
 case_node_port_implies_type() {
@@ -246,8 +301,23 @@ case_node_port_implies_type() {
 case_loadbalancer() {
   run_outside STUB_SVC_TYPE=LoadBalancer STUB_LB=203.0.113.7 STUB_STABLE=0.3.0 -- --yes --service-type LoadBalancer
   expect_status 0
-  expect_install --set-string service.type=LoadBalancer --version 0.3.0 --set service.nodePort=null
+  expect_install --set-string service.type=LoadBalancer --version 0.3.0 --set service.nodePort=null --set-string publicUrl=
+  expect_cmd "helm upgrade zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version 0.3.0 -n zenitcast --reuse-values --set-string publicUrl=http://203.0.113.7 --wait"
   expect_out "http://203.0.113.7"
+}
+
+case_loadbalancer_pending() {
+  run STUB_SVC_TYPE=LoadBalancer STUB_LB= -- --yes --service-type LoadBalancer
+  expect_status 0
+  expect_no_cmd "--reuse-values"
+  expect_out "No external address yet"
+  expect_out "--public-url http://<external address> --yes"
+}
+
+case_loadbalancer_ipv6() {
+  run STUB_SVC_TYPE=LoadBalancer STUB_LB=2001:db8::7 -- --yes --service-type LoadBalancer
+  expect_status 0
+  expect_cmd "--set-string publicUrl=http://[2001:db8::7] --wait"
 }
 
 case_upgrade_nodeport_to_loadbalancer() {
@@ -296,7 +366,7 @@ case_piped_script() {
 case_no_ingress() {
   run -- --yes --no-ingress
   expect_status 0
-  expect_install --set ingress.enabled=false
+  expect_install --set ingress.enabled=false --set-string publicUrl=
   expect_no_install_arg service.type ingress.host
   expect_out "port-forward"
 }
@@ -342,13 +412,38 @@ case_interactive_domain_given() {
 
 case_interactive_nodeport() {
   local a
-  # namespace, access 3 = NodePort (after two classes), bad port, port, version, confirm.
-  a="$(answers demo 3 99999 30080 "" "")"
+  # namespace, access 3 = NodePort (after two classes), bad port, port, version,
+  # confirm, public URL (Enter = yes).
+  a="$(answers demo 3 99999 30080 "" "" "")"
   run ZENITCAST_INSTALL_TTY="$a" STUB_SVC_TYPE=NodePort STUB_NODEPORT=30080 --
   expect_status 0
   expect_out "enter a number between 30000 and 32767"
   expect_install -n demo --set ingress.enabled=false --set-string service.type=NodePort --set service.nodePort=30080
+  expect_out "Set public URL to http://10.0.0.5:30080? [Y/n]"
+  expect_cmd "-n demo --reuse-values --set-string publicUrl=http://10.0.0.5:30080"
   expect_out "http://10.0.0.5:30080"
+}
+
+case_interactive_nodeport_keep_url() {
+  local a
+  # As above, but "n" to the public URL: the hint is printed instead.
+  a="$(answers "" 3 "" "" "" n)"
+  run ZENITCAST_INSTALL_TTY="$a" STUB_SVC_TYPE=NodePort STUB_NODEPORT=31234 --
+  expect_status 0
+  expect_no_cmd "--reuse-values"
+  expect_out "--public-url http://10.0.0.5:31234 --yes"
+}
+
+case_interactive_none_resets_url() {
+  local a
+  # Upgrade with --reconfigure to "none" (5): the old Ingress URL is dropped.
+  a="$(answers "" 5 "" "")"
+  run ZENITCAST_INSTALL_TTY="$a" STUB_RELEASE=yes \
+    STUB_VALUES='{"ingress":{"annotations":{},"className":"","enabled":true,"host":"old.example.org","tls":{"clusterIssuer":"le","secretName":""}},"publicUrl":"https://old.example.org"}' \
+    -- --reconfigure
+  expect_status 0
+  expect_install --set ingress.enabled=false --set-string service.type=ClusterIP --set-string publicUrl=
+  expect_out "Public URL:  chart default"
 }
 
 case_interactive_no_ingressclass() {
@@ -433,6 +528,14 @@ case_invalid_host() {
   expect_no_install
 }
 
+case_public_url_forms() {
+  run -- --yes --public-url "http://[2001:db8::1]:30080/zc" --dry-run
+  expect_status 0
+  run -- --yes --public-url "http://cast lan"
+  expect_fail
+  expect_out "invalid --public-url"
+}
+
 case_invalid_node_port() {
   run -- --yes --node-port 99999
   expect_fail
@@ -494,11 +597,227 @@ case_dry_run() {
   expect_no_cmd "rollout"
 }
 
+# Values of an installed release with an Ingress: $1 TLS object, $2 publicUrl.
+ingress_values() {
+  printf '{"image":{"tag":""},"ingress":{"annotations":{"a":"b"},"className":"nginx","enabled":true,"host":"old.example.org","tls":%s},"publicUrl":"%s","service":{"nodePort":null,"type":"ClusterIP"}}' "$1" "$2"
+}
+
+case_upgrade_domain_without_tls() {
+  # The existing Ingress has no TLS: the new host gets http://.
+  run STUB_RELEASE=yes STUB_VALUES="$(ingress_values '{"clusterIssuer":"","secretName":""}' "")" -- --yes --domain new.example.org
+  expect_status 0
+  expect_install --set-string ingress.host=new.example.org --set-string publicUrl=http://new.example.org
+  expect_no_install_arg ingress.tls
+  expect_out "TLS:         none (http only, unchanged)"
+}
+
+case_upgrade_domain_with_issuer() {
+  run STUB_RELEASE=yes STUB_VALUES="$(ingress_values '{"clusterIssuer":"letsencrypt","secretName":""}' "")" -- --yes --domain new.example.org
+  expect_status 0
+  expect_install --set-string publicUrl=https://new.example.org
+  expect_out "certificate from ClusterIssuer letsencrypt (unchanged)"
+}
+
+case_upgrade_domain_tls_in_front() {
+  # No TLS on the Ingress, but the old public URL was https: TLS ends in front.
+  run STUB_RELEASE=yes STUB_VALUES="$(ingress_values '{"clusterIssuer":"","secretName":""}' https://old.example.org)" -- --yes --domain new.example.org
+  expect_status 0
+  expect_install --set-string publicUrl=https://new.example.org
+}
+
+case_upgrade_domain_explicit_tls_wins() {
+  run STUB_RELEASE=yes STUB_VALUES="$(ingress_values '{"clusterIssuer":"","secretName":""}' "")" -- --yes --domain new.example.org --tls-secret cast-tls
+  expect_status 0
+  expect_install --set-string ingress.tls.secretName=cast-tls --set-string publicUrl=https://new.example.org
+}
+
+case_upgrade_stale_ingress_url() {
+  # An earlier run switched to NodePort but kept https://old-host: it is replaced.
+  run STUB_RELEASE=yes STUB_SVC_TYPE=NodePort STUB_NODEPORT=30080 STUB_PUBLIC_URL=https://old.example.org \
+    STUB_VALUES='{"ingress":{"annotations":{},"className":"","enabled":false,"host":"old.example.org","tls":{"clusterIssuer":"","secretName":""}},"publicUrl":"https://old.example.org"}' \
+    -- --yes
+  expect_status 0
+  expect_install --set-string publicUrl=
+  expect_cmd "--reuse-values --set-string publicUrl=http://10.0.0.5:30080"
+}
+
+case_upgrade_keeps_custom_url() {
+  # A public URL of your own (e.g. a DNS name for the node) is kept.
+  run STUB_RELEASE=yes STUB_SVC_TYPE=NodePort STUB_NODEPORT=30080 STUB_PUBLIC_URL=http://cast.lan:30080 \
+    STUB_VALUES='{"ingress":{"annotations":{},"className":"","enabled":false,"host":"","tls":{"clusterIssuer":"","secretName":""}},"publicUrl":"http://cast.lan:30080"}' \
+    -- --yes
+  expect_status 0
+  expect_no_install_arg publicUrl
+  expect_no_cmd "--reuse-values"
+  expect_out "--public-url http://10.0.0.5:30080 --yes"
+}
+
+case_upgrade_nodeport_keeps_ingress() {
+  # NodePort added while the Ingress stays: the Ingress URL stays.
+  run STUB_RELEASE=yes STUB_INGRESS_HOST=old.example.org STUB_SVC_TYPE=NodePort STUB_NODEPORT=30080 \
+    STUB_VALUES="$(ingress_values '{"clusterIssuer":"le","secretName":""}' https://old.example.org)" -- --yes --service-type NodePort
+  expect_status 0
+  expect_no_install_arg publicUrl
+  expect_no_cmd "--reuse-values"
+}
+
+case_helm_test_fails() {
+  run STUB_TEST_FAIL=yes -- --yes
+  expect_fail
+  expect_cmd "helm test zenitcast -n zenitcast"
+  expect_out "helm test failed"
+  expect_out "kubectl -n zenitcast logs zenitcast-test-ready"
+  expect_no_out "Setup key"
+}
+
+case_skip_test() {
+  run STUB_TEST_FAIL=yes -- --yes --skip-test
+  expect_status 0
+  expect_no_cmd "helm test"
+}
+
+case_status() {
+  run STUB_RELEASE=yes STUB_SVC_TYPE=LoadBalancer STUB_LB=203.0.113.7 STUB_PUBLIC_URL=http://203.0.113.7 -- --status
+  expect_status 0
+  expect_out "Release:     zenitcast, revision 4, deployed"
+  expect_out "Chart:       zenitcast-0.3.0 (app v0.1.0)"
+  expect_out "Public URL:  http://203.0.113.7"
+  expect_out "zenitcast-app-1 1/1 Running"
+  expect_out "   http://203.0.113.7"
+  expect_no_out "--public-url"
+  expect_no_out "Answer the questions"
+  expect_no_install
+  expect_no_cmd "helm upgrade"
+}
+
+case_status_not_installed() {
+  run -- --status --namespace demo
+  expect_status 1
+  expect_out "ZenitCast is not installed in namespace demo"
+  expect_no_install
+}
+
+case_status_with_install_option() {
+  run -- --status --domain cast.example.org
+  expect_fail
+  expect_out "--status takes only --namespace, --yes and --dry-run"
+}
+
+kept=(STUB_KEPT_SECRETS=zenitcast "STUB_KEPT_PVCS=data-zenitcast-postgresql-0 data-zenitcast-redis-0 zenitcast-data")
+
+case_uninstall_yes() {
+  run STUB_RELEASE=yes "${kept[@]}" -- --uninstall --yes
+  expect_status 0
+  expect_cmd "helm uninstall zenitcast -n zenitcast --wait"
+  expect_cmd "kubectl -n zenitcast delete pod zenitcast-test-ready --ignore-not-found"
+  expect_no_cmd "delete secret"
+  expect_no_cmd "delete pvc"
+  expect_no_cmd "delete namespace"
+  expect_out "Secret zenitcast: encryption key"
+  expect_out "kubectl -n zenitcast get secret zenitcast -o yaml > zenitcast-secret-backup.yaml"
+  expect_out "kubectl -n zenitcast delete secret zenitcast"
+  expect_out "kubectl -n zenitcast delete pvc data-zenitcast-postgresql-0 data-zenitcast-redis-0"
+  expect_no_out "zenitcast-redis-0 zenitcast-data"
+  expect_out "kubectl delete namespace zenitcast"
+  expect_out "--uninstall --purge"
+}
+
+case_uninstall_needs_confirmation() {
+  run STUB_RELEASE=yes "${kept[@]}" -- --uninstall
+  expect_fail
+  expect_out "add --yes to uninstall"
+  expect_no_cmd "helm uninstall"
+}
+
+case_uninstall_interactive() {
+  local a
+  a="$(answers n)"
+  run ZENITCAST_INSTALL_TTY="$a" STUB_RELEASE=yes "${kept[@]}" -- --uninstall
+  expect_fail
+  expect_out "Uninstall ZenitCast from namespace zenitcast? [y/N]"
+  expect_out "aborted, nothing changed"
+  expect_no_cmd "helm uninstall"
+  a="$(answers y)"
+  run ZENITCAST_INSTALL_TTY="$a" STUB_RELEASE=yes "${kept[@]}" -- --uninstall
+  expect_status 0
+  expect_cmd "helm uninstall zenitcast -n zenitcast"
+  expect_no_cmd "delete secret"
+}
+
+case_uninstall_purge_yes() {
+  run STUB_RELEASE=yes "${kept[@]}" -- --uninstall --purge --yes --namespace zenitcast
+  expect_status 0
+  expect_cmd "helm uninstall zenitcast -n zenitcast"
+  expect_cmd "kubectl -n zenitcast delete secret zenitcast --ignore-not-found"
+  expect_cmd "kubectl -n zenitcast delete pvc data-zenitcast-postgresql-0 data-zenitcast-redis-0 --ignore-not-found"
+  expect_cmd "kubectl delete namespace zenitcast --ignore-not-found"
+  expect_out "ALL DATA IS LOST"
+}
+
+case_uninstall_purge_typed() {
+  local a
+  a="$(answers zenit)"
+  run ZENITCAST_INSTALL_TTY="$a" STUB_RELEASE=yes "${kept[@]}" -- --uninstall --purge
+  expect_fail
+  expect_out "Type the namespace name (zenitcast)"
+  expect_out "the name did not match"
+  expect_no_cmd "helm uninstall"
+  expect_no_cmd "kubectl delete"
+  a="$(answers zenitcast)"
+  run ZENITCAST_INSTALL_TTY="$a" STUB_RELEASE=yes "${kept[@]}" -- --uninstall --purge
+  expect_status 0
+  expect_cmd "delete secret zenitcast"
+  expect_cmd "kubectl delete namespace zenitcast"
+}
+
+case_uninstall_purge_system_namespace() {
+  run STUB_RELEASE=yes "${kept[@]}" -- --uninstall --purge --yes --namespace default
+  expect_status 0
+  expect_cmd "kubectl -n default delete secret zenitcast"
+  expect_no_cmd "delete namespace"
+  expect_out "namespace default is kept"
+}
+
+case_uninstall_leftovers() {
+  # Release already gone, Secret and volumes left: only the commands are shown.
+  run STUB_NS=yes "${kept[@]}" -- --uninstall --yes
+  expect_status 0
+  expect_out "zenitcast is not installed"
+  expect_no_cmd "helm uninstall"
+  expect_no_cmd "kubectl -n zenitcast delete"
+  expect_out "kubectl -n zenitcast delete pvc data-zenitcast-postgresql-0 data-zenitcast-redis-0 zenitcast-data"
+}
+
+case_uninstall_dry_run() {
+  run STUB_RELEASE=yes "${kept[@]}" -- --uninstall --purge --dry-run
+  expect_status 0
+  expect_out "Dry run: nothing changed"
+  expect_no_cmd "helm uninstall"
+  expect_no_cmd "delete"
+}
+
+case_uninstall_no_namespace() {
+  run -- --uninstall --yes
+  expect_status 0
+  expect_out "does not exist: nothing to uninstall"
+  expect_no_cmd "helm uninstall"
+}
+
+case_purge_needs_uninstall() {
+  run -- --purge --yes
+  expect_fail
+  expect_out "--purge needs --uninstall"
+  expect_no_install
+}
+
 case_help() {
   run -- --help
   expect_status 0
   expect_out "ZENITCAST_INSTALL_TTY"
   expect_out "--service-type TYPE"
+  expect_out "--uninstall"
+  expect_out "--status"
+  expect_out "--skip-test"
   [ ! -s "$log" ] || fail "--help ran commands"
 }
 
@@ -508,8 +827,12 @@ t "no terminal behaves like --yes" case_no_tty_without_yes
 t "--domain with --cert-manager-issuer" case_domain_issuer
 t "--domain with --ingress-class and --no-tls" case_domain_no_tls
 t "--service-type NodePort --node-port 30080" case_nodeport
+t "NodePort with --public-url sets no address" case_nodeport_explicit_url
+t "NodePort without a known port keeps the hint" case_nodeport_unknown_address
 t "--node-port auto implies NodePort" case_node_port_implies_type
 t "LoadBalancer outside a checkout" case_loadbalancer
+t "LoadBalancer without an address yet" case_loadbalancer_pending
+t "LoadBalancer with an IPv6 address" case_loadbalancer_ipv6
 t "--no-ingress" case_no_ingress
 t "upgrade: NodePort to LoadBalancer drops the node port" case_upgrade_nodeport_to_loadbalancer
 t "interactive: upgrade with --reconfigure" case_interactive_reconfigure_ingress
@@ -519,6 +842,30 @@ t "interactive: IngressClass and issuer" case_interactive_ingress
 t "interactive: Enter accepts defaults" case_interactive_defaults
 t "interactive: --domain given, class and no TLS" case_interactive_domain_given
 t "interactive: NodePort" case_interactive_nodeport
+t "interactive: NodePort, public URL declined" case_interactive_nodeport_keep_url
+t "interactive: --reconfigure to none resets the public URL" case_interactive_none_resets_url
+t "upgrade: --domain, existing Ingress without TLS" case_upgrade_domain_without_tls
+t "upgrade: --domain, existing ClusterIssuer" case_upgrade_domain_with_issuer
+t "upgrade: --domain, TLS in front of the cluster" case_upgrade_domain_tls_in_front
+t "upgrade: --domain, explicit TLS option wins" case_upgrade_domain_explicit_tls_wins
+t "upgrade: stale Ingress URL with NodePort is replaced" case_upgrade_stale_ingress_url
+t "upgrade: own public URL is kept" case_upgrade_keeps_custom_url
+t "upgrade: NodePort beside the Ingress keeps the URL" case_upgrade_nodeport_keeps_ingress
+t "helm test fails" case_helm_test_fails
+t "--skip-test" case_skip_test
+t "--status" case_status
+t "--status: not installed" case_status_not_installed
+t "--status with install options" case_status_with_install_option
+t "--uninstall --yes keeps data" case_uninstall_yes
+t "--uninstall without terminal needs --yes" case_uninstall_needs_confirmation
+t "interactive: --uninstall" case_uninstall_interactive
+t "--uninstall --purge --yes" case_uninstall_purge_yes
+t "interactive: --uninstall --purge typed confirmation" case_uninstall_purge_typed
+t "--uninstall --purge in a system namespace" case_uninstall_purge_system_namespace
+t "--uninstall: release gone, leftovers listed" case_uninstall_leftovers
+t "--uninstall --dry-run" case_uninstall_dry_run
+t "--uninstall: no namespace" case_uninstall_no_namespace
+t "invalid: --purge without --uninstall" case_purge_needs_uninstall
 t "interactive: no IngressClass in cluster" case_interactive_no_ingressclass
 t "interactive: answer no at confirmation" case_interactive_abort
 t "interactive: input closed" case_interactive_input_closed
@@ -528,6 +875,7 @@ t "outside checkout: --devel fallback" case_devel_fallback
 t "outside checkout: newest release" case_stable_release
 t "explicit --version" case_explicit_version
 t "invalid: bad host" case_invalid_host
+t "--public-url with port and IPv6, invalid URL" case_public_url_forms
 t "invalid: node port 99999" case_invalid_node_port
 t "invalid: node port with LoadBalancer" case_node_port_wrong_type
 t "invalid: --tls-secret and --cert-manager-issuer" case_two_tls_options
