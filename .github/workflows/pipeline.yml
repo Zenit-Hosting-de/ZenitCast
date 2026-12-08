@@ -731,7 +731,13 @@ jobs:
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN"
-          out="$(helm push "$FILE" "oci://ghcr.io/${owner}/charts" 2>&1)"
+          # Show helm's message on failure too; with bash -e a failing $(...)
+          # would otherwise end the step before anything is printed.
+          if ! out="$(helm push "$FILE" "oci://ghcr.io/${owner}/charts" 2>&1)"; then
+            echo "$out"
+            echo "::error::helm push to oci://ghcr.io/${owner}/charts failed"
+            exit 1
+          fi
           echo "$out"
           digest="$(sed -n 's/^Digest: *//p' <<< "$out")"
           if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
