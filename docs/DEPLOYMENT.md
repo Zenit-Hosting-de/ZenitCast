@@ -214,11 +214,11 @@ Using a built image:
 
   ```sh
   helm install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast \
-    --version 0.2.0-edge.123 -n zenitcast --create-namespace
+    --version 0.3.0-edge.123 -n zenitcast --create-namespace
   ```
 
   The version is `<chart version>-<edge or branch>.<run number>` (branch with every character other than
-  `A-Z a-z 0-9 -` replaced by `-`), e.g. `0.2.0-develop.57`. The exact command for a commit is
+  `A-Z a-z 0-9 -` replaced by `-`), e.g. `0.3.0-develop.57`. The exact command for a commit is
   in the summary of its pipeline run (Actions → Pipeline → the run → Summary). These are semver pre-releases, so
   Helm only picks them with `--version` or `--devel`; `helm install … --devel` (without `--version`) installs the
   newest one, `helm show chart oci://ghcr.io/zenit-hosting-de/charts/zenitcast --devel` shows which that is. Upgrade
@@ -227,7 +227,7 @@ Using a built image:
   Verify the chart:
 
   ```sh
-  cosign verify ghcr.io/zenit-hosting-de/charts/zenitcast:0.2.0-edge.123 \
+  cosign verify ghcr.io/zenit-hosting-de/charts/zenitcast:0.3.0-edge.123 \
     --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/pipeline\.yml@refs/heads/' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
@@ -338,19 +338,57 @@ key, the setup key and the service passwords.
 [`deploy/install.sh`](../deploy/install.sh) wraps it: it checks `kubectl`, `helm` (3.14+) and cluster access, creates
 the namespace with the Pod Security Standard `restricted`, runs `helm upgrade --install --reset-then-reuse-values
 --wait`, and prints the URL (or the port-forward command), the setup key and where the encryption key lives with the
-backup command. It writes no secrets to files. Run it again to upgrade; earlier settings are kept.
+backup command. It writes no secrets to files. It needs no checkout:
 
 ```sh
-./deploy/install.sh                                    # bundled services, port-forward access
-./deploy/install.sh --domain cast.example.org --ingress-class nginx --cert-manager-issuer letsencrypt
+curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/install.sh | bash
+```
+
+With a terminal it asks for the namespace, the access mode, and for an Ingress the host and TLS, then shows a
+summary with the equivalent non-interactive command and asks before installing. Answers are read from `/dev/tty`
+(`ZENITCAST_INSTALL_TTY`), so this also works with `curl | bash`. Options answer the matching question in advance;
+`-y`/`--yes` asks nothing and uses defaults, as does a run without a terminal (CI). To read the script first,
+download it with `curl -fsSLO …`, read it, then run `bash install.sh`.
+
+Access modes (the menu lists what the cluster has):
+
+| Mode | Options | Address printed at the end |
+|---|---|---|
+| Ingress | `--domain HOST`, `--ingress-class NAME`, and one of `--cert-manager-issuer NAME`, `--tls-secret NAME`, `--no-tls` | `https://HOST` (`http://HOST` with `--no-tls`) |
+| NodePort | `--service-type NodePort` and/or `--node-port N` (30000-32767) or `auto` | `http://<node ExternalIP, else InternalIP>:<port>` |
+| LoadBalancer | `--service-type LoadBalancer` | `http://<external IP or hostname>` once assigned |
+| none | `--no-ingress` with the default `--service-type ClusterIP` | the `kubectl port-forward` command |
+
+- The menu offers each IngressClass of the cluster (the default class is preselected), then NodePort, LoadBalancer
+  and none. For TLS it offers each cert-manager ClusterIssuer, an existing TLS Secret, or no TLS.
+- `--domain` sets `ingress.enabled=true`, `ingress.host` and `publicUrl` (`https://HOST`, `http://HOST` with
+  `--no-tls`). TLS and class options need `--domain`; `--domain` cannot be combined with `--no-ingress`.
+- With NodePort and LoadBalancer the public URL is not known at install time. The script prints the address and a
+  ready command with `--public-url URL`; set it before connecting OAuth platforms, because the callbacks need it.
+- Chart values behind the options: `ingress.*`, `publicUrl`, `service.type`, `service.nodePort`; see the
+  [chart README](../deploy/helm/zenitcast/README.md#access).
+
+Chart version: in a checkout the default is the checkout's chart. Otherwise the script takes the newest release
+from `oci://ghcr.io/zenit-hosting-de/charts/zenitcast` and, while there is none, the newest pre-release (the same as
+`--devel`, i.e. the newest `-edge` build of `main`). `--version X.Y.Z` picks a version; `--version` and `--devel`
+cannot be combined. The version found is passed to Helm explicitly and shown in the summary.
+
+Upgrades: when the release exists, a run is an upgrade with `--reset-then-reuse-values`, so earlier settings are
+kept. The access questions are skipped and the access stays as it is, unless you pass access options or
+`--reconfigure` (ask the access questions again).
+
+```sh
+./deploy/install.sh                                    # guided; bundled services
+./deploy/install.sh --domain cast.example.org --ingress-class nginx --cert-manager-issuer letsencrypt --yes
+./deploy/install.sh --service-type NodePort --node-port 30080 --yes
+./deploy/install.sh --service-type LoadBalancer --yes
 ./deploy/install.sh --external-db zenitcast-prod       # managed PostgreSQL/Redis, see below
+./deploy/install.sh --reconfigure                      # upgrade and choose the access again
 make install ARGS="--dry-run"                          # same via make; --help lists all options
 ```
 
-Options: `--namespace` (default `zenitcast`), `--domain HOST` (Ingress, public URL `https://HOST`), `--ingress-class`,
-`--tls-secret` or `--cert-manager-issuer` (ClusterIssuer), `--version X.Y.Z` (chart from ghcr.io; default: the chart
-of the checkout, outside a checkout the latest release), `--image-tag`, `--external-db SECRET`, `--pull-secret`,
-`--values FILE`, `--dry-run`. With Helm directly:
+Other options: `--namespace` (default `zenitcast`), `--public-url URL`, `--image-tag`, `--external-db SECRET`,
+`--pull-secret`, `--values FILE`, `--dry-run`. With Helm directly:
 
 ```sh
 kubectl create namespace zenitcast

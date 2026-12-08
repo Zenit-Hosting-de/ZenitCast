@@ -73,6 +73,16 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   (`--external-db`), then URL, setup key and backup command. The chart values were cut to what operators set
   (chart 0.2: `ingress.host`, `ingress.tls.*`, `storageClass`, `timezone`, `metrics.podMonitor.*`); fixed security
   settings moved into the templates. The chart README lists the changes for chart 0.1 values.
+- Guided Kubernetes install: `deploy/install.sh` runs as `curl … | bash`, asks for namespace, access (an
+  IngressClass of the cluster, NodePort, LoadBalancer or port-forward only), host and TLS (a cert-manager
+  ClusterIssuer of the cluster, an existing TLS Secret or none), shows a summary with the equivalent
+  non-interactive command and prints the real address after install. New options `--service-type`, `--node-port`,
+  `--no-ingress`, `--no-tls`, `--public-url`, `--devel`, `--reconfigure` and `--yes`. Outside a checkout it
+  installs the newest chart release, or the newest pre-release while there is none; upgrades keep the access unless
+  `--reconfigure` or access options are given.
+- Chart 0.3.0: `service.type` (`ClusterIP`, `NodePort`, `LoadBalancer`) and `service.nodePort` for access without
+  an Ingress, install notes for each access mode, and nginx annotations for every class whose name contains
+  `nginx`.
 
 ### Changed
 

@@ -52,7 +52,7 @@ automatisch baut: Nach jedem Commit mit grüner Pipeline legt sie es in der GitH
 
 Image und Chart sind öffentlich, eine Anmeldung bei ghcr.io ist nicht nötig.
 
-Kubernetes und Helm: siehe [DEPLOYMENT.md, „Images built by GitHub“](DEPLOYMENT.md#images-built-by-github).
+Kubernetes und Helm: siehe [Kubernetes in einem Schritt](#kubernetes-in-einem-schritt).
 
 ## 3. Starten
 
@@ -102,29 +102,58 @@ Ein Zurück auf eine ältere Version geht nur über das Backup.
 ## Kubernetes in einem Schritt
 
 Statt Compose geht es auch mit einem Befehl in einen Kubernetes-Cluster. Du brauchst `kubectl` mit Zugriff auf den
-Cluster und `helm` (ab 3.14). Das Skript legt den Namespace `zenitcast` an (Pod Security Standard `restricted`),
-installiert das Chart mit einer kleinen PostgreSQL und Valkey (Redis-kompatibel), erzeugt alle Schlüssel und zeigt
-am Ende die Adresse, den Setup-Key und den Backup-Befehl:
+Cluster und `helm` (ab 3.14). Ein Checkout ist nicht nötig:
 
 ```sh
-./deploy/install.sh                                         # Zugriff per kubectl port-forward
-./deploy/install.sh --domain cast.example.org --ingress-class nginx --cert-manager-issuer letsencrypt
-./deploy/install.sh --help                                  # alle Optionen
+curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/install.sh | bash
 ```
 
-Ohne Checkout: Skript eines Releases herunterladen, lesen, dann ausführen (nicht direkt per `curl | bash`):
+Das Skript fragt nacheinander:
+
+1. **Namespace** (Standard `zenitcast`, mit Pod Security Standard `restricted`).
+2. **Zugriff:** eine Ingress-Klasse aus deinem Cluster, NodePort, LoadBalancer oder keiner (nur
+   `kubectl port-forward`).
+3. Mit Ingress: **Domain** und **TLS**, also einen cert-manager-Issuer aus dem Cluster, ein vorhandenes TLS-Secret
+   oder kein TLS (nur http).
+
+Enter übernimmt den Vorschlag in `[Klammern]`. Danach zeigt das Skript eine Zusammenfassung und denselben Aufruf
+ohne Rückfragen, den du später wiederverwenden kannst. Nach deinem `Y` installiert es das Chart mit einer kleinen
+PostgreSQL und Valkey (Redis-kompatibel) und erzeugt alle Schlüssel. Am Ende zeigt es die Adresse, den Setup-Key und
+den Backup-Befehl.
+
+Willst du das Skript vorher lesen, lad es herunter, lies es und start es dann:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/vX.Y.Z/deploy/install.sh
+curl -fsSLO https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/install.sh
 less install.sh
-bash install.sh --version X.Y.Z
+bash install.sh
+```
+
+Ohne Rückfragen, etwa in einer Pipeline, gibst du alles als Option mit und hängst `--yes` an:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/install.sh | \
+  bash -s -- --domain cast.example.org --ingress-class nginx --cert-manager-issuer letsencrypt --yes
+bash install.sh --service-type NodePort --node-port 30080 --yes    # ohne Ingress, http://<Knoten-IP>:30080
+bash install.sh --help                                             # alle Optionen
+```
+
+Das Skript nimmt das neueste Release des Charts von ghcr.io. Solange es noch keins gibt, nimmt es den neuesten
+Vorab-Stand von `main` (`--devel`). Mit `--version` wählst du eine bestimmte Version.
+
+Es geht auch direkt mit Helm, dann setzt du die Werte selbst (siehe
+[Chart-README](../deploy/helm/zenitcast/README.md#access)):
+
+```sh
+helm install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --devel -n zenitcast --create-namespace \
+  --set ingress.enabled=true --set ingress.host=cast.example.org --set ingress.tls.clusterIssuer=letsencrypt
 ```
 
 Der Setup-Key gilt nur, bis das erste Admin-Konto angelegt ist. Sichere das Secret gleich nach der Installation
 außerhalb des Clusters (der Befehl steht in der Ausgabe): Ohne den Verschlüsselungsschlüssel darin lassen sich
 gespeicherte Zugangsdaten nicht mehr entschlüsseln. Zum Aktualisieren startest du das Skript einfach noch einmal;
-deine Einstellungen bleiben erhalten. `helm uninstall` lässt Secret und Datenbank-Volumes absichtlich stehen. Die
-mitgelieferte Datenbank ist für kleine Installationen gedacht; für verwaltete PostgreSQL (`--external-db`), Backups
-und Updates siehe [DEPLOYMENT.md](DEPLOYMENT.md#helm) und die [Chart-README](../deploy/helm/zenitcast/README.md).
+deine Einstellungen bleiben erhalten. Den Zugriff änderst du dabei mit `--reconfigure`. `helm uninstall` lässt
+Secret und Datenbank-Volumes absichtlich stehen. Die mitgelieferte Datenbank ist für kleine Installationen gedacht;
+für verwaltete PostgreSQL (`--external-db`), Backups und Updates siehe [DEPLOYMENT.md](DEPLOYMENT.md#helm).
 
 Ausführlich: [USER_GUIDE.md](USER_GUIDE.md) (Bedienung), [DEPLOYMENT.md](DEPLOYMENT.md) (Betrieb).
