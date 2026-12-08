@@ -640,6 +640,11 @@ jobs:
           ./deploy/install.sh --uninstall --yes --namespace zc
           kubectl -n zc get secret zenitcast -o name
           kubectl -n zc get pvc data-zenitcast-postgresql-0 -o name
+          pods="$(kubectl -n zc get pods -o name)"
+          if [ -n "$pods" ]; then
+            echo "::error::pods left after --uninstall: ${pods}"
+            exit 1
+          fi
           ./deploy/install.sh --uninstall --purge --yes --namespace zc
           if kubectl get namespace zc >/dev/null 2>&1; then
             echo "::error::namespace zc still exists after --purge"
