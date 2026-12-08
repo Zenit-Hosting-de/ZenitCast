@@ -15,6 +15,11 @@
 # Usage: deploy/install.sh [options]   (see --help)
 set -euo pipefail
 
+# The whole script is one compound command: bash reads it completely before
+# running anything, so "curl ... | bash" never runs a truncated download and no
+# command can swallow the rest of the script from stdin.
+{
+
 release=zenitcast
 oci_chart=oci://ghcr.io/zenit-hosting-de/charts/zenitcast
 raw_url=https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/install.sh
@@ -340,10 +345,13 @@ fi
 
 # Bundled PostgreSQL and Valkey store their data in PersistentVolumeClaims
 # without a storageClassName: they need a default StorageClass.
-if [ "$upgrade" = false ] && [ -z "$external_secret" ]; then
-  default_sc="$(kubectl get storageclasses.storage.k8s.io \
+# Nothing is checked without permission to list StorageClasses (RBAC limited
+# to the namespace).
+if [ "$upgrade" = false ] && [ -z "$external_secret" ] &&
+  sc_list="$(kubectl get storageclasses.storage.k8s.io \
     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}{.metadata.annotations.storageclass\.beta\.kubernetes\.io/is-default-class}{"\n"}{end}' \
-    2>/dev/null | awk '$2 == "true" {print $1; exit}' || true)"
+    2>/dev/null)"; then
+  default_sc="$(printf '%s\n' "$sc_list" | awk '$2 == "true" {print $1; exit}')"
   if [ -z "$default_sc" ]; then
     echo
     warn "no default StorageClass found: the volumes of the bundled PostgreSQL and Valkey"
@@ -355,11 +363,12 @@ if [ "$upgrade" = false ] && [ -z "$external_secret" ]; then
 fi
 
 # --- Access to the web UI --------------------------------------------------------
-# IngressClasses as lines "name<TAB>controller<TAB>default-annotation".
+# IngressClasses as lines "name<TAB>controller<TAB>default-annotation"; fails
+# without permission to list them.
 ingress_classes() {
   kubectl get ingressclasses.networking.k8s.io \
     -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.controller}{"\t"}{.metadata.annotations.ingressclass\.kubernetes\.io/is-default-class}{"\n"}{end}' \
-    2>/dev/null || true
+    2>/dev/null
 }
 
 # cert-manager ClusterIssuers, one name per line (nothing without cert-manager).
@@ -372,10 +381,16 @@ class_names=()
 class_labels=()
 default_class=0
 load_ingress_classes() {
-  local _name _ctrl _def
+  local _name _ctrl _def _list
   class_names=()
   class_labels=()
   default_class=0
+  if ! _list="$(ingress_classes)"; then
+    # Not allowed to list them: still offer an Ingress with the default class.
+    class_names=("")
+    class_labels=("Ingress with the cluster's default IngressClass (IngressClasses could not be listed)")
+    return 0
+  fi
   while IFS="$(printf '\t')" read -r _name _ctrl _def; do
     [ -n "$_name" ] || continue
     matches "$_name" "$dns_name" || continue
@@ -387,7 +402,7 @@ load_ingress_classes() {
       class_labels+=("Ingress via IngressClass ${_name} (${_ctrl:-unknown controller})")
     fi
   done <<EOF
-$(ingress_classes)
+$_list
 EOF
   if [ "$default_class" -eq 0 ] && [ ${#class_names[@]} -eq 1 ]; then
     default_class=1
@@ -402,6 +417,7 @@ ask_host() {
       return 0
     fi
     echo "  not a valid host name"
+    domain=""
   done
 }
 
@@ -472,7 +488,9 @@ ask_access() {
   if [ "$menu_choice" -le "$_n" ]; then
     access=ingress
     ingress_class="${class_names[$((menu_choice - 1))]}"
-    service_type=ClusterIP
+    # ClusterIP is the chart default; on upgrade it replaces an earlier
+    # NodePort or LoadBalancer.
+    [ "$upgrade" = false ] || service_type=ClusterIP
     ask_host
     ask_tls
   elif [ "$menu_choice" -eq $((_n + 1)) ]; then
@@ -487,7 +505,7 @@ ask_access() {
   else
     access=none
     no_ingress=true
-    service_type=ClusterIP
+    [ "$upgrade" = false ] || service_type=ClusterIP
   fi
 }
 
@@ -515,7 +533,12 @@ if [ "$interactive" = true ]; then
 fi
 
 # --- Chart -------------------------------------------------------------------
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+# BASH_SOURCE is empty with "curl ... | bash": then there is no checkout (and $0
+# is just "bash", so the current directory must not be taken for one).
+script_path="${BASH_SOURCE[0]:-}"
+script_dir=""
+[ -z "$script_path" ] || [ ! -f "$script_path" ] ||
+  script_dir="$(cd "$(dirname "$script_path")" 2>/dev/null && pwd || true)"
 local_chart=""
 if [ -n "$script_dir" ] && [ -f "$script_dir/helm/zenitcast/Chart.yaml" ]; then
   local_chart="$script_dir/helm/zenitcast"
@@ -602,7 +625,13 @@ fi
 [ "$no_tls" = false ] || set_args+=(--set-string ingress.tls.secretName= --set-string ingress.tls.clusterIssuer=)
 [ -z "$service_type" ] || set_args+=(--set-string "service.type=${service_type}")
 case "$node_port" in
-  "") ;;
+  "")
+    # A fixed port of an earlier NodePort installation is kept by
+    # --reset-then-reuse-values, and the chart rejects it with another type.
+    if [ -n "$service_type" ] && [ "$service_type" != NodePort ]; then
+      set_args+=(--set service.nodePort=null)
+    fi
+    ;;
   auto) set_args+=(--set service.nodePort=null) ;;
   *) set_args+=(--set "service.nodePort=${node_port}") ;;
 esac
@@ -633,7 +662,7 @@ fi
 [ -z "$values_file" ] || cmd_flags+=(--values "$values_file")
 cmd_flags+=(--yes)
 if [ -n "$local_chart" ]; then
-  cmd_base="$(printf '%q' "$0")"
+  cmd_base="$(printf '%q' "$script_path")"
 else
   cmd_base="curl -fsSL ${raw_url} | bash -s --"
 fi
@@ -857,3 +886,6 @@ if [ -z "$external_secret" ] && kubectl -n "$namespace" get statefulset "${relea
 fi
 echo
 echo "Check: helm test ${release} -n ${namespace} --logs    Upgrade: run this script again."
+
+exit 0
+}

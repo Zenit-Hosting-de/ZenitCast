@@ -29,9 +29,17 @@ cp "$installer" "$work/outside/install.sh"
 #   STUB_INGRESS_HOST    host of the installed Ingress (empty: no Ingress)
 #   STUB_NODEPORT        node port of the installed Service
 #   STUB_LB              external address of the LoadBalancer
+#   STUB_FORBIDDEN       resource types kubectl may not list (RBAC), e.g. "ingressclasses storageclasses"
 cat >"$stubs/kubectl" <<'STUB'
 #!/usr/bin/env bash
 echo "kubectl $*" >>"${STUB_LOG:?}"
+for r in ${STUB_FORBIDDEN:-}; do
+  case "$*" in "get ${r}"*)
+    echo "Error from server (Forbidden): ${r} is forbidden" >&2
+    exit 1
+    ;;
+  esac
+done
 case "$*" in
   "config current-context") echo test-ctx ;;
   version*) ;;
@@ -238,8 +246,51 @@ case_node_port_implies_type() {
 case_loadbalancer() {
   run_outside STUB_SVC_TYPE=LoadBalancer STUB_LB=203.0.113.7 STUB_STABLE=0.3.0 -- --yes --service-type LoadBalancer
   expect_status 0
-  expect_install --set-string service.type=LoadBalancer --version 0.3.0
+  expect_install --set-string service.type=LoadBalancer --version 0.3.0 --set service.nodePort=null
   expect_out "http://203.0.113.7"
+}
+
+case_upgrade_nodeport_to_loadbalancer() {
+  # A fixed node port of the earlier installation must not be reused.
+  run STUB_RELEASE=yes -- --yes --service-type LoadBalancer
+  expect_status 0
+  expect_install --set-string service.type=LoadBalancer --set service.nodePort=null
+}
+
+case_interactive_reconfigure_ingress() {
+  local a
+  # Upgrade with --reconfigure: namespace, access 1 (nginx), host, TLS 1, version, confirm.
+  a="$(answers "" 1 cast.example.org 1 "" "")"
+  run ZENITCAST_INSTALL_TTY="$a" STUB_RELEASE=yes -- --reconfigure
+  expect_status 0
+  expect_out "How should the web UI be reached?"
+  expect_install --set ingress.enabled=true --set-string ingress.className=nginx \
+    --set-string service.type=ClusterIP --set service.nodePort=null
+}
+
+case_forbidden_lists() {
+  local a
+  # No permission for IngressClasses and StorageClasses: no StorageClass
+  # question, Ingress with the default class is still offered.
+  a="$(answers "" 1 cast.example.org "" "" "")"
+  run ZENITCAST_INSTALL_TTY="$a" STUB_FORBIDDEN="ingressclasses storageclasses" --
+  expect_status 0
+  expect_no_out "no default StorageClass"
+  expect_out "IngressClasses could not be listed"
+  expect_install --set ingress.enabled=true --set-string ingress.host=cast.example.org
+  expect_no_install_arg ingress.className service.
+}
+
+case_piped_script() {
+  # "curl ... | bash" from inside the checkout's deploy directory: no local chart.
+  log="$work/log"
+  : >"$log"
+  out="$(cd "$repo/deploy" && env PATH="$stubs:$PATH" STUB_LOG="$log" ZENITCAST_INSTALL_TTY="$work/no-tty" \
+    STUB_STABLE=0.3.0 STUB_STORAGECLASSES="local-path:true" timeout 20 bash -s -- --yes <"$installer" 2>&1)"
+  status=$?
+  expect_status 0
+  expect_install oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version 0.3.0
+  expect_out "curl -fsSL https://raw.githubusercontent.com/"
 }
 
 case_no_ingress() {
@@ -259,12 +310,13 @@ case_interactive_ingress() {
   expect_status 0
   expect_out "Ingress via IngressClass nginx (k8s.io/ingress-nginx, cluster default)"
   expect_out "not a valid host name"
+  expect_no_out "[bad_host!]"
   expect_out "certificate from cert-manager ClusterIssuer staging"
   expect_out "--ingress-class traefik --cert-manager-issuer letsencrypt"
   expect_install "$repo/deploy/helm/zenitcast" --set ingress.enabled=true \
     --set-string ingress.host=cast.example.org --set-string ingress.className=traefik \
-    --set-string ingress.tls.clusterIssuer=letsencrypt --set-string service.type=ClusterIP \
-    --set-string publicUrl=https://cast.example.org
+    --set-string ingress.tls.clusterIssuer=letsencrypt --set-string publicUrl=https://cast.example.org
+  expect_no_install_arg service.
 }
 
 case_interactive_defaults() {
@@ -307,7 +359,8 @@ case_interactive_no_ingressclass() {
   expect_status 0
   expect_out "No IngressClass found in the cluster"
   expect_no_out "Ingress via IngressClass"
-  expect_install --set ingress.enabled=false --set-string service.type=ClusterIP
+  expect_install --set ingress.enabled=false
+  expect_no_install_arg service.
 }
 
 case_interactive_abort() {
@@ -458,6 +511,10 @@ t "--service-type NodePort --node-port 30080" case_nodeport
 t "--node-port auto implies NodePort" case_node_port_implies_type
 t "LoadBalancer outside a checkout" case_loadbalancer
 t "--no-ingress" case_no_ingress
+t "upgrade: NodePort to LoadBalancer drops the node port" case_upgrade_nodeport_to_loadbalancer
+t "interactive: upgrade with --reconfigure" case_interactive_reconfigure_ingress
+t "interactive: IngressClasses and StorageClasses not listable" case_forbidden_lists
+t "piped script (curl | bash) inside the checkout" case_piped_script
 t "interactive: IngressClass and issuer" case_interactive_ingress
 t "interactive: Enter accepts defaults" case_interactive_defaults
 t "interactive: --domain given, class and no TLS" case_interactive_domain_given
