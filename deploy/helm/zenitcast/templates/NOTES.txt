@@ -38,9 +38,13 @@ ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }
 {{- if and (not .Values.ingress.enabled) (ne $svcType "ClusterIP") (not .Values.publicUrl) }}
 
    IMPORTANT: publicUrl is not set (now {{ include "zenitcast.publicUrl" . }}). Once the address is known,
-   set it so OAuth callbacks and links work, e.g.:
-     helm upgrade {{ .Release.Name }} oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version {{ .Chart.Version }} -n {{ $ns }} \
-        --reset-then-reuse-values --set publicUrl=http://<address>{{ if and (eq $svcType "NodePort") .Values.service.nodePort }}:{{ .Values.service.nodePort }}{{ end }}
+   set it so OAuth callbacks and links work.
+{{- if eq .Release.Name "zenitcast" }} Run deploy/install.sh again (or curl ... | bash) to upgrade:
+     deploy/install.sh{{ if ne $ns "zenitcast" }} --namespace {{ $ns }}{{ end }} --public-url http://<address>{{ if and (eq $svcType "NodePort") .Values.service.nodePort }}:{{ .Values.service.nodePort }}{{ end }} --yes
+   or with Helm, using the same chart as for this install:
+{{- else }} With Helm, using the same chart as for this install:
+{{- end }}
+     helm upgrade {{ .Release.Name }} <chart> -n {{ $ns }} --reuse-values --set-string publicUrl=http://<address>{{ if and (eq $svcType "NodePort") .Values.service.nodePort }}:{{ .Values.service.nodePort }}{{ end }}
 {{- end }}
 
 2. First login with the setup key (it works only until the first admin exists)
