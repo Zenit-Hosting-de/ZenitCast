@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -86,5 +87,47 @@ func TestDeleteLLMJobsBeforeInBatches(t *testing.T) {
 		if len(left) != 1 || left[0].ID != kept.ID {
 			t.Fatalf("%d old jobs: left %+v", n, left)
 		}
+	}
+}
+
+// LLM call retention deletes in batches of 5000; every old call must go
+// whether the count fills the last batch exactly or spills into one more,
+// and recent calls must stay.
+func TestDeleteLLMCallsBeforeInBatches(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{5000, 5001} {
+		s := storetest.New(t)
+		c := ctx(t)
+		job := &domain.LLMJob{Task: domain.TaskDrafts}
+		must(t, s.CreateLLMJob(c, job))
+		old := time.Now().Add(-200 * 24 * time.Hour)
+		_, err := s.Pool().Exec(c, `INSERT INTO llm_call (id, job_id, task, adapter, status, created_at)
+			SELECT gen_random_uuid(), $1, 'drafts', 'a', 'SUCCESS', $2::timestamptz + g * interval '1 second'
+			FROM generate_series(1, $3) AS g`, job.ID, old, n)
+		must(t, err)
+		recent := &domain.LLMCall{JobID: job.ID, Task: job.Task, Adapter: "a", Status: domain.CallSuccess}
+		must(t, s.InsertLLMCall(c, recent))
+
+		got, err := s.DeleteLLMCallsBefore(c, time.Now().Add(-90*24*time.Hour))
+		must(t, err)
+		if got != int64(n) {
+			t.Fatalf("%d old calls: deleted %d", n, got)
+		}
+		left, err := s.ListLLMCalls(c, store.LLMCallFilter{JobID: &job.ID})
+		must(t, err)
+		if len(left) != 1 || left[0].ID != recent.ID {
+			t.Fatalf("%d old calls: left %d calls", n, len(left))
+		}
+	}
+}
+
+// A cancelled context stops the retention instead of deleting on.
+func TestDeleteLLMCallsBeforeCancelled(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c, cancel := context.WithCancel(ctx(t))
+	cancel()
+	if _, err := s.DeleteLLMCallsBefore(c, time.Now()); err == nil {
+		t.Fatal("cancelled context: no error")
 	}
 }

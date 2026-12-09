@@ -216,11 +216,29 @@ func (s *Store) ListLLMCalls(ctx context.Context, f LLMCallFilter) ([]domain.LLM
 	return collect(rows, scanCall)
 }
 
-// DeleteLLMCallsBefore removes calls older than t (retention) and returns
-// the number of deleted rows.
+// llmCallDeleteBatch is the number of calls DeleteLLMCallsBefore deletes
+// per statement, so each statement holds its locks only briefly.
+const llmCallDeleteBatch = 5000
+
+// DeleteLLMCallsBefore removes calls older than t (retention) in batches
+// and returns the number of deleted rows.
 func (s *Store) DeleteLLMCallsBefore(ctx context.Context, t time.Time) (int64, error) {
-	tag, err := s.db.Exec(ctx, `DELETE FROM llm_call WHERE created_at < $1`, t)
-	return tag.RowsAffected(), err
+	return s.deleteLLMCallsBefore(ctx, t, llmCallDeleteBatch)
+}
+
+func (s *Store) deleteLLMCallsBefore(ctx context.Context, t time.Time, batch int64) (int64, error) {
+	var total int64
+	for {
+		tag, err := s.db.Exec(ctx, `DELETE FROM llm_call WHERE id IN (SELECT id FROM llm_call
+			WHERE created_at < $1 ORDER BY created_at LIMIT $2)`, t, batch)
+		total += tag.RowsAffected()
+		if err != nil || tag.RowsAffected() < batch {
+			return total, err
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+	}
 }
 
 // DeleteLLMJobsBefore removes finished jobs created before t (retention:
