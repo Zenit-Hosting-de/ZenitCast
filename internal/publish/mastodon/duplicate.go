@@ -1,0 +1,86 @@
+package mastodon
+
+import (
+	"context"
+	"html"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+)
+
+// idempotencyWindow is how long a retry relies on the Idempotency-Key alone.
+// Stock Mastodon keeps keys for one hour; after this margin an earlier status
+// is looked up instead.
+const idempotencyWindow = 50 * time.Minute
+
+// firstAttemptSkew tolerates clock differences between this server and the
+// instance when comparing created_at with the first attempt.
+const firstAttemptSkew = time.Minute
+
+// recentStatus is the part of a status the duplicate lookup reads.
+type recentStatus struct {
+	ID        string    `json:"id"`
+	URL       string    `json:"url"`
+	URI       string    `json:"uri"`
+	CreatedAt time.Time `json:"created_at"`
+	Content   string    `json:"content"`
+}
+
+// findEarlier looks for a status an earlier attempt created: among the
+// account's 20 latest statuses (no replies, no reblogs), one created at or
+// after firstAttempt (minus firstAttemptSkew) whose text equals text. It
+// returns ok=false when there is none. Errors of the lookup are returned
+// as they are.
+func (c *Connector) findEarlier(ctx context.Context, s session, text string, firstAttempt time.Time) (publish.PublishResult, bool, error) {
+	info, err := c.verify(ctx, s)
+	if err != nil {
+		return publish.PublishResult{}, false, err
+	}
+	path := "/api/v1/accounts/" + url.PathEscape(info.ID) + "/statuses?limit=20&exclude_replies=true&exclude_reblogs=true"
+	req, err := s.request(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return publish.PublishResult{}, false, err
+	}
+	var statuses []recentStatus
+	if _, err := c.http.Do(req, &statuses, s.token); err != nil {
+		return publish.PublishResult{}, false, err
+	}
+	want := normalizeText(text)
+	since := firstAttempt.Add(-firstAttemptSkew)
+	for _, st := range statuses {
+		if st.ID == "" || st.CreatedAt.IsZero() || st.CreatedAt.Before(since) {
+			continue
+		}
+		if normalizeText(statusText(st.Content)) == want {
+			u := st.URL
+			if u == "" {
+				u = st.URI
+			}
+			return publish.PublishResult{ExternalID: st.ID, URL: u}, true, nil
+		}
+	}
+	return publish.PublishResult{}, false, nil
+}
+
+var (
+	breakRe = regexp.MustCompile(`(?i)<\s*(br\s*/?|/p)\s*>`)
+	tagRe   = regexp.MustCompile(`(?s)<[^>]*>`)
+)
+
+// statusText converts the HTML content of a status to plain text: line and
+// paragraph breaks become newlines, other tags are dropped (link texts,
+// including the invisible parts of shortened URLs, are kept) and entities
+// are decoded.
+func statusText(content string) string {
+	s := breakRe.ReplaceAllString(content, "\n")
+	s = tagRe.ReplaceAllString(s, "")
+	return html.UnescapeString(s)
+}
+
+// normalizeText collapses all whitespace, so line breaks and paragraph
+// breaks compare equal.
+func normalizeText(s string) string { return strings.Join(strings.Fields(s), " ") }

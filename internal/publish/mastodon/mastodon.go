@@ -259,7 +259,9 @@ type statusBody struct {
 
 // Publish creates a status. idempotencyKey is sent as Idempotency-Key, so a
 // retry within the instance's idempotency window (1 h on stock Mastodon)
-// returns the original status instead of posting twice.
+// returns the original status instead of posting twice. A retry more than
+// 50 minutes after the first attempt first looks for a matching status
+// created since the first attempt and returns it instead of posting.
 func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, idempotencyKey string) (publish.PublishResult, error) {
 	s, err := c.session(acc)
 	if err != nil {
@@ -277,6 +279,21 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	}
 	if idempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	// Past the instance's idempotency window the key no longer protects a
+	// retry: look for a status an earlier attempt created first.
+	if at, ok := publish.AttemptFrom(ctx); ok && at.Number > 1 && !at.FirstAttemptAt.IsZero() &&
+		c.now().Sub(at.FirstAttemptAt) > idempotencyWindow {
+		res, found, err := c.findEarlier(ctx, s, text, at.FirstAttemptAt)
+		switch {
+		case found:
+			return res, nil
+		case publish.IsTransient(err):
+			// Posting now could duplicate the status; try again later.
+			return publish.PublishResult{}, err
+		}
+		// Not found, or the lookup is refused for good (e.g. a token
+		// without read scopes): post.
 	}
 	var st status
 	if _, err := c.http.Do(req, &st, s.token); err != nil {
