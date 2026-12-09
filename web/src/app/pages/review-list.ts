@@ -94,19 +94,29 @@ import { Loading } from '../shared/loading';
                       <div class="z-muted">{{ d.excerpt }}</div>
                     </td>
                     <td>{{ platformLabel(d.platform) }}</td>
-                    <td class="z-mono">{{ d.variantNo }} · {{ d.adapter }}</td>
+                    <td>
+                      <span class="z-mono">{{ d.variantNo }} · {{ d.adapter }}</span>
+                      @if (d.selected) {
+                        <div><z-badge status="success" dot>Gewählt</z-badge></div>
+                      } @else {
+                        <div class="z-subtle">Alternative – wird nicht veröffentlicht</div>
+                      }
+                    </td>
                     <td>
                       <z-badge [status]="statusLabel(d.status).badge" dot>{{
                         statusLabel(d.status).label
                       }}</z-badge>
                     </td>
                     <td>
+                      @if (d.overLimit) {
+                        <z-badge status="danger" dot>Zu lang</z-badge>
+                      }
                       @if (d.warningCount) {
                         <z-badge status="warning"
                           >{{ d.warningCount }}
                           {{ d.warningCount === 1 ? 'Hinweis' : 'Hinweise' }}</z-badge
                         >
-                      } @else {
+                      } @else if (!d.overLimit) {
                         <span class="z-subtle">keine</span>
                       }
                     </td>

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/schedule"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
@@ -54,8 +56,10 @@ func (s *Server) listDrafts(w http.ResponseWriter, r *http.Request) {
 	if page.HasMore {
 		list = list[:limit]
 	}
-	for _, d := range list {
-		page.Items = append(page.Items, summarizeDraft(&d))
+	for i := range list {
+		sum := summarizeDraft(&list[i])
+		sum.OverLimit = tooLong(s.draftValidation(r.Context(), &list[i].PlatformDraft))
+		page.Items = append(page.Items, sum)
 	}
 	writeJSON(w, http.StatusOK, page)
 }
@@ -74,9 +78,13 @@ type draftSummary struct {
 	Selected     bool               `json:"selected"`
 	Excerpt      string             `json:"excerpt"`
 	WarningCount int                `json:"warningCount"`
-	UpdatedAt    time.Time          `json:"updatedAt"`
-	IdeaID       uuid.UUID          `json:"ideaId"`
-	IdeaTitle    string             `json:"ideaTitle"`
+	// OverLimit is true when the saved text is longer than the platform
+	// (or the draft's account) allows, by the same validation as
+	// GET /api/drafts/{id}: such a draft cannot be approved.
+	OverLimit bool      `json:"overLimit"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	IdeaID    uuid.UUID `json:"ideaId"`
+	IdeaTitle string    `json:"ideaTitle"`
 }
 
 // draftSummaryPage is the answer of GET /api/drafts?view=summary. HasMore
@@ -148,6 +156,16 @@ func (s *Server) getDraft(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	validation := s.draftValidation(ctx, d)
+	writeJSON(w, http.StatusOK, draftDetail{Draft: *d, Post: *post, Idea: *idea, Variants: variants,
+		Events: events, Validation: validation})
+}
+
+// draftValidation returns the findings for the saved version of d: the
+// pipeline's validation (platform rules and the limits of the draft's
+// account) or, without a pipeline, the warnings stored on the draft. The
+// result is never nil.
+func (s *Server) draftValidation(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
 	validation := d.Warnings
 	if s.opts.Pipeline != nil {
 		validation = s.opts.Pipeline.Validate(ctx, d)
@@ -155,8 +173,17 @@ func (s *Server) getDraft(w http.ResponseWriter, r *http.Request) {
 	if validation == nil {
 		validation = []domain.Warning{}
 	}
-	writeJSON(w, http.StatusOK, draftDetail{Draft: *d, Post: *post, Idea: *idea, Variants: variants,
-		Events: events, Validation: validation})
+	return validation
+}
+
+// tooLong reports whether the findings include a text over the length limit.
+func tooLong(ws []domain.Warning) bool {
+	for _, w := range ws {
+		if w.Code == publish.IssueTooLong {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) patchDraft(w http.ResponseWriter, r *http.Request) {

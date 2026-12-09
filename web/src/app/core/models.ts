@@ -313,6 +313,11 @@ export interface DraftSummary {
   /** The first 100 characters of the text, with "…" when cut. */
   excerpt: string;
   warningCount: number;
+  /**
+   * The saved text is longer than the platform (or the draft's account)
+   * allows, by the same validation as GET /api/drafts/{id}.
+   */
+  overLimit: boolean;
   updatedAt: string;
   ideaId: string;
   ideaTitle: string;

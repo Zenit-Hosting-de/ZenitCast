@@ -9,6 +9,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/publishtest"
 )
 
 // newDraft stores an idea, a post and one DRAFT for platform.
@@ -313,5 +314,59 @@ func TestDraftListSummary(t *testing.T) {
 		if _, ok := it[k]; ok {
 			t.Fatalf("summary must not contain %q: %+v", k, it)
 		}
+	}
+}
+
+// The review list flags drafts that are too long by the same validation as
+// GET /api/drafts/{id}, so the reviewer sees them before opening each one.
+func TestDraftListSummaryOverLimit(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	conn, _ := e.srv.opts.Registry.Get("hook")
+	fake, ok := conn.(*publishtest.Fake)
+	if !ok {
+		t.Fatalf("hook connector is %T", conn)
+	}
+	fake.Caps.MaxLength = 20
+	pipe, err := pipeline.New(pipeline.Options{Store: e.st, Jobs: &countingJobs{st: e.st}, Config: e.srv.opts.Settings,
+		Review: e.srv.review, Registry: e.srv.opts.Registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.opts.Pipeline = pipe
+	short := e.newDraft("hook")
+	long := e.newDraft("hook")
+	if _, err := e.st.Pool().Exec(ctx, `UPDATE platform_draft SET text = $2 WHERE id = $1`,
+		long.ID, strings.Repeat("x", 30)); err != nil {
+		t.Fatal(err)
+	}
+
+	c, raw, _ := e.req("GET", "/api/drafts?view=summary&platform=hook", nil, false)
+	var page struct {
+		Items []struct {
+			ID        string `json:"id"`
+			OverLimit *bool  `json:"overLimit"`
+		} `json:"items"`
+	}
+	if c != 200 || json.Unmarshal(raw, &page) != nil || len(page.Items) != 2 {
+		t.Fatalf("summary: %d %s", c, raw)
+	}
+	for _, it := range page.Items {
+		if it.OverLimit == nil {
+			t.Fatalf("overLimit missing: %s", raw)
+		}
+		want := it.ID == long.ID.String()
+		if *it.OverLimit != want {
+			t.Fatalf("draft %s (short %s, long %s): overLimit %v", it.ID, short.ID, long.ID, *it.OverLimit)
+		}
+	}
+
+	// The detail of the long draft reports the same finding.
+	c, raw, _ = e.req("GET", "/api/drafts/"+long.ID.String(), nil, false)
+	var detail struct {
+		Validation []domain.Warning `json:"validation"`
+	}
+	if c != 200 || json.Unmarshal(raw, &detail) != nil || !tooLong(detail.Validation) {
+		t.Fatalf("detail: %d %s", c, raw)
 	}
 }

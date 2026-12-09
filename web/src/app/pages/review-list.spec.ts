@@ -17,6 +17,7 @@ function row(over: Partial<DraftSummary>): DraftSummary {
     selected: true,
     excerpt: 'Kurz.',
     warningCount: 0,
+    overLimit: false,
     updatedAt: '2026-12-07T09:00:00Z',
     ideaId: 'i1',
     ideaTitle: 'Idee',
@@ -100,5 +101,39 @@ describe('ReviewListPage', () => {
     }
     expect(el.textContent).not.toContain('Weitere Entwürfe anzeigen');
     expect(el.textContent).toContain('Grenze die Liste mit Status oder Plattform ein');
+  });
+
+  it('marks the chosen variant and the alternatives that do not go out', async () => {
+    const { el } = await setup(() =>
+      jsonResponse({
+        items: [
+          row({ id: 'd1', variantNo: 1, selected: true }),
+          row({ id: 'd2', variantNo: 2, selected: false }),
+        ],
+        hasMore: false,
+      }),
+    );
+    const rows = [...el.querySelectorAll('tbody tr')];
+    expect(rows.length).toBe(2);
+    expect(rows[0].querySelector('z-badge[status="success"]')?.textContent).toContain('Gewählt');
+    expect(rows[0].textContent).not.toContain('Alternative');
+    expect(rows[1].textContent).toContain('Alternative – wird nicht veröffentlicht');
+    expect(rows[1].textContent).not.toContain('Gewählt');
+  });
+
+  it('flags drafts that are too long for the platform', async () => {
+    const { el } = await setup(() =>
+      jsonResponse({
+        items: [row({ id: 'd1', overLimit: true }), row({ id: 'd2', overLimit: false })],
+        hasMore: false,
+      }),
+    );
+    const rows = [...el.querySelectorAll('tbody tr')];
+    const danger = rows[0].querySelector('z-badge[status="danger"]');
+    expect(danger?.textContent).toContain('Zu lang');
+    // The "keine" placeholder would contradict the badge.
+    expect(rows[0].textContent).not.toContain('keine');
+    expect(rows[1].textContent).not.toContain('Zu lang');
+    expect(rows[1].textContent).toContain('keine');
   });
 });
