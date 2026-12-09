@@ -7,6 +7,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
 // healthz is the liveness probe: it only reports that the process serves
@@ -15,14 +17,23 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// readyz checks the database and Redis.
+// readyz checks the database, Redis and that the configured encryption
+// keys can open every stored secret and account credential
+// (encryption_key: ok or mismatch). A mismatch keeps the instance unready:
+// it would otherwise serve while every platform token is unreadable, e.g.
+// after a database restore without the matching ZENITCAST_ENCRYPTION_KEY.
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	checks := map[string]string{"database": "ok", "redis": "ok"}
+	checks := map[string]string{"database": "ok", "redis": "ok", "encryption_key": "ok"}
 	ok := true
 	if err := s.st.Ping(ctx); err != nil {
 		checks["database"], ok = "unavailable", false
+		delete(checks, "encryption_key")
+	} else if mismatch, err := s.keyMismatch(ctx); err != nil {
+		checks["encryption_key"], ok = "unavailable", false
+	} else if mismatch {
+		checks["encryption_key"], ok = "mismatch", false
 	}
 	if err := s.opts.Redis.Ping(ctx).Err(); err != nil {
 		checks["redis"], ok = "unavailable", false
@@ -32,6 +43,21 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusServiceUnavailable
 	}
 	writeJSON(w, status, map[string]any{"status": map[bool]string{true: "ok", false: "unavailable"}[ok], "checks": checks})
+}
+
+// keyMismatch reports whether stored values are sealed with a key version
+// that none of the configured keys has.
+func (s *Server) keyMismatch(ctx context.Context) (bool, error) {
+	inUse, err := s.st.KeyVersionsInUse(ctx)
+	if err != nil {
+		return false, err
+	}
+	known := s.opts.KeyVersions
+	if len(known) == 0 {
+		known = []int{s.opts.Keyring.CurrentVersion()}
+	}
+	_, n := store.UnknownKeyVersions(inUse, known...)
+	return n > 0, nil
 }
 
 // WorkerHandler returns the HTTP handler of a worker-only process:

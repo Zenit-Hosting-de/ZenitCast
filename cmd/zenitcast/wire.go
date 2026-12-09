@@ -56,7 +56,9 @@ func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
 		}, Reload: func(ctx context.Context, acc publish.Account) (publish.Account, error) {
 			return v.ResolveAccount(ctx, acc.Platform, &acc.ID)
 		}},
-		Reddit: reddit.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (reddit.ClientConfig, error) {
+		// Accounts without their own User-Agent use
+		// "web:<host of ZENITCAST_PUBLIC_URL>:zenitcast:<version>".
+		Reddit: reddit.Options{UserAgent: reddit.DefaultUserAgent(cfg.PublicURL, version), OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (reddit.ClientConfig, error) {
 			id, sec, err := client(ctx, domain.PlatformReddit)
 			return reddit.ClientConfig{ClientID: id, ClientSecret: sec}, err
 		}},
@@ -122,6 +124,14 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	if cfg.EncryptionKeyOld != nil {
 		rotateKeys(ctx, vault, log)
 	}
+	if kc, err := checkStoredKeys(ctx, st, cfg); err != nil {
+		log.Warn("encryption key check failed", "err", err)
+	} else if kc.Unknown > 0 {
+		log.Error("stored secrets use an encryption key that is not configured; /readyz reports encryption_key=mismatch "+
+			"(restore the matching ZENITCAST_ENCRYPTION_KEY, see "+keyMismatchDoc+")",
+			"current_key_version", kc.Current, "old_key_version", kc.Old, "values_by_key_version", kc.InUse,
+			"unreadable_values", kc.Unknown)
+	}
 	jobsClient, err := jobs.NewClient(jobs.ClientOptions{Queue: queue, Store: st, Config: cfgSvc.LLM, Presets: presets,
 		AllowCustomCommands: cfg.AllowCustomCommands, Secrets: vault.AdapterEnv(cfgSvc.LLM), Logger: log})
 	if err != nil {
@@ -178,7 +188,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	}
 
 	server, err := web.New(web.Options{
-		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, Audit: auditLog,
+		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
 		Presets: presets, Registry: registry, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
@@ -214,6 +224,45 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return nil
 	})
 	return parts, nil
+}
+
+// keyMismatchDoc is where the operator documentation explains how to
+// restore a database together with its encryption key.
+const keyMismatchDoc = "docs/DEPLOYMENT.md#backup-and-restore"
+
+// knownKeyVersions returns the versions of the configured encryption keys
+// (current first, then the old key during a rotation).
+func knownKeyVersions(cfg *env.Config) []int {
+	out := []int{crypto.KeyVersion(cfg.EncryptionKey)}
+	if cfg.EncryptionKeyOld != nil {
+		out = append(out, crypto.KeyVersion(cfg.EncryptionKeyOld))
+	}
+	return out
+}
+
+// keyCheck is the result of checkStoredKeys.
+type keyCheck struct {
+	Current int            // version of ZENITCAST_ENCRYPTION_KEY
+	Old     int            // version of ZENITCAST_ENCRYPTION_KEY_OLD, 0 when unset
+	InUse   map[string]int // stored values per key version
+	Unknown int            // stored values no configured key can open
+}
+
+// checkStoredKeys compares the key versions of the stored secrets and
+// account credentials with the configured keys.
+func checkStoredKeys(ctx context.Context, st *store.Store, cfg *env.Config) (keyCheck, error) {
+	known := knownKeyVersions(cfg)
+	kc := keyCheck{Current: known[0]}
+	if len(known) > 1 {
+		kc.Old = known[1]
+	}
+	inUse, err := st.KeyVersionsInUse(ctx)
+	if err != nil {
+		return kc, err
+	}
+	kc.InUse = inUse
+	_, kc.Unknown = store.UnknownKeyVersions(inUse, known...)
+	return kc, nil
 }
 
 // rotateKeys re-encrypts every stored value that is not yet sealed with the

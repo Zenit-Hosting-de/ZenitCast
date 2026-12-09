@@ -181,3 +181,35 @@ func TestHasScope(t *testing.T) {
 		}
 	}
 }
+
+// With the installation-wide default User-Agent (set from
+// ZENITCAST_PUBLIC_URL by the app) an account may leave its own empty.
+func TestBeginOAuthDefaultUserAgent(t *testing.T) {
+	ua := DefaultUserAgent("https://cast.example.org:8443/", "1.2.3")
+	if ua != "web:cast.example.org:zenitcast:1.2.3" {
+		t.Fatalf("default ua %q", ua)
+	}
+	c := New(Options{ClientID: "client-id", ClientSecret: clientSecret, UserAgent: ua})
+	b, err := c.BeginOAuth(context.Background(), json.RawMessage(`{"subreddit":"zenit","userAgent":""}`), redirect, "s")
+	if err != nil {
+		t.Fatalf("BeginOAuth with empty per-account UA: %v", err)
+	}
+	var st Settings
+	_ = json.Unmarshal(b.Settings, &st)
+	if st.UserAgent != "" || st.Subreddit != "zenit" {
+		t.Fatalf("settings %s (the default must not be stored per account)", b.Settings)
+	}
+}
+
+func TestDefaultUserAgent(t *testing.T) {
+	for _, tc := range []struct{ url, version, want string }{
+		{"", "", "web:localhost:zenitcast:dev"},
+		{"http://localhost:8080", "dev", "web:localhost:zenitcast:dev"},
+		{"https://[::1]:8443", "v1.0.0+meta", "web:__1:zenitcast:v1.0.0_meta"},
+		{"::not a url", "1", "web:localhost:zenitcast:1"},
+	} {
+		if got := DefaultUserAgent(tc.url, tc.version); got != tc.want {
+			t.Errorf("DefaultUserAgent(%q, %q) = %q, want %q", tc.url, tc.version, got, tc.want)
+		}
+	}
+}

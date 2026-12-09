@@ -57,6 +57,11 @@ type Options struct {
 	Settings *settings.Service     // required
 	Keyring  *crypto.Keyring       // required (account credentials, tokens)
 	Audit    *audit.Logger         // optional
+	// KeyVersions lists the key versions the configured keys can open
+	// (current and, during a rotation, old; see crypto.KeyVersion). /readyz
+	// reports encryption_key=mismatch when stored values use any other
+	// version. Empty means the current key of Keyring only.
+	KeyVersions []int
 
 	Review   *review.Service   // default review.New(Store, {Validate: Pipeline.Validate})
 	Pipeline *pipeline.Service // ideas, drafts, regenerate

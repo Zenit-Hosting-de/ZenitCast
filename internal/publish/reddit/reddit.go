@@ -306,6 +306,37 @@ type session struct {
 	limitKey  string
 }
 
+// DefaultUserAgent returns the installation-wide fallback User-Agent
+// "web:<host>:zenitcast:<version>" for Options.UserAgent. host is taken
+// from publicURL (ZENITCAST_PUBLIC_URL, port dropped; "localhost" when it
+// is empty or invalid), version defaults to "dev". Characters other than
+// letters, digits, '.', '-' and '_' are replaced so that the result is a
+// valid header value.
+func DefaultUserAgent(publicURL, version string) string {
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(publicURL)); err == nil {
+		host = u.Hostname()
+	}
+	if host == "" {
+		host = "localhost"
+	}
+	version = strings.TrimSpace(version)
+	if version == "" {
+		version = "dev"
+	}
+	return "web:" + uaToken(host) + ":zenitcast:" + uaToken(version)
+}
+
+func uaToken(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+			return r
+		}
+		return '_'
+	}, s)
+}
+
 func (c *Connector) resolveUserAgent(st Settings) (string, error) {
 	ua := strings.TrimSpace(st.UserAgent)
 	if ua == "" {

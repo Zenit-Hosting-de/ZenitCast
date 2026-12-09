@@ -8,6 +8,7 @@
 //	                                        set a new password for a user (generated and
 //	                                        printed once, or read from stdin)
 //	zenitcast admin rotate-keys             re-encrypt stored secrets with the current key
+//	zenitcast admin check-key               check that the configured keys open the stored secrets
 //	zenitcast admin check-context-feed <file|URL|-> [--key-env NAME]
 //	                                        check a context feed document against format v1
 //	zenitcast version                       print the version
@@ -25,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -116,6 +118,9 @@ Commands:
                             ZENITCAST_ENCRYPTION_KEY (needs ZENITCAST_DATABASE_URL and
                             ZENITCAST_ENCRYPTION_KEY_OLD; applies pending migrations first;
                             exit code 1 if any value could not be re-encrypted)
+  admin check-key           print the versions of ZENITCAST_ENCRYPTION_KEY(_OLD) and how many
+                            stored values use each key version (needs ZENITCAST_DATABASE_URL;
+                            exit code 1 if stored values use a key that is not configured)
   admin check-context-feed FILE|URL|- [--key-env NAME]
                             check a context feed document against format v1 and
                             summarize it; --key-env names the environment variable
@@ -223,11 +228,12 @@ func cmdHealthcheck(stdout io.Writer) error {
 const adminResetUsage = "usage: zenitcast admin reset --user <name> [--password-stdin]"
 
 const adminUsage = "usage: zenitcast admin reset --user <name> [--password-stdin] | zenitcast admin rotate-keys | " +
-	"zenitcast admin check-context-feed <file|URL|-> [--key-env NAME]"
+	"zenitcast admin check-key | zenitcast admin check-context-feed <file|URL|-> [--key-env NAME]"
 
 var adminSubUsage = map[string]string{
 	"reset":              adminResetUsage,
 	"rotate-keys":        "usage: zenitcast admin rotate-keys",
+	"check-key":          "usage: zenitcast admin check-key",
 	"check-context-feed": checkContextFeedUsage,
 }
 
@@ -265,6 +271,11 @@ func cmdAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
 			return errors.New(adminSubUsage["rotate-keys"])
 		}
 		return cmdRotateKeys(stdout)
+	case "check-key":
+		if len(args) > 1 {
+			return errors.New(adminSubUsage["check-key"])
+		}
+		return cmdCheckKey(stdout)
 	case "check-context-feed":
 		return cmdCheckContextFeed(args[1:], stdin, stdout)
 	}
@@ -311,6 +322,56 @@ func cmdRotateKeys(stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "All values use the current key; %s can be removed.\n", env.VarEncryptionKeyOld)
+	return nil
+}
+
+// cmdCheckKey reports whether ZENITCAST_ENCRYPTION_KEY (and
+// ZENITCAST_ENCRYPTION_KEY_OLD) can open every stored secret and account
+// credential, e.g. after restoring a database dump. It does not migrate
+// and changes nothing.
+func cmdCheckKey(stdout io.Writer) error {
+	cfg, err := dbConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.EncryptionKey == nil {
+		return fmt.Errorf("%s is required", env.VarEncryptionKey)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	kc, err := checkStoredKeys(ctx, st, cfg)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Current key version (%s): %d\n", env.VarEncryptionKey, kc.Current)
+	if kc.Old != 0 {
+		fmt.Fprintf(stdout, "Old key version (%s): %d\n", env.VarEncryptionKeyOld, kc.Old)
+	} else {
+		fmt.Fprintf(stdout, "Old key version (%s): not set\n", env.VarEncryptionKeyOld)
+	}
+	if len(kc.InUse) == 0 {
+		fmt.Fprintln(stdout, "No encrypted values stored yet.")
+	}
+	for _, v := range store.SortedKeyVersions(kc.InUse) {
+		state := "unknown key"
+		switch v {
+		case strconv.Itoa(kc.Current):
+			state = "current key"
+		case strconv.Itoa(kc.Old):
+			state = "old key"
+		}
+		fmt.Fprintf(stdout, "Stored values with key version %s: %d (%s)\n", v, kc.InUse[v], state)
+	}
+	if kc.Unknown > 0 {
+		return fmt.Errorf("%d stored values use an encryption key that is not configured; "+
+			"set the %s the data was encrypted with (see %s)", kc.Unknown, env.VarEncryptionKey, keyMismatchDoc)
+	}
+	fmt.Fprintln(stdout, "ok: the configured keys open all stored values.")
 	return nil
 }
 
