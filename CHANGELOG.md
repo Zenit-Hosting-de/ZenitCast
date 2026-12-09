@@ -132,8 +132,8 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   encryption key check and the expand-only migration rule.
 - Users can change their own password under Einstellungen → „Mein Konto“ (`POST /api/auth/password`, `204`; a wrong
   current password gives `422` `invalid_password`); all other sessions of the user are ended and the change is
-  audited as `user.password_change`. The settings page is still admin-only, so other roles cannot reach the dialog
-  yet.
+  audited as `user.password_change`. Every role can open the settings page; editors and reviewers only see
+  „Mein Konto“.
 - `ZENITCAST_PUBLISH_MAX_LATENESS` (default `6h`, `0` turns it off): a post that was not sent and is overdue by more
   than this, for example after downtime, fails with code `missed` instead of going out late; „Erneut versuchen“
   still sends it.

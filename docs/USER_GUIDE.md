@@ -82,8 +82,7 @@ Anmeldung per OIDC/SSO ist **(geplant)**.
 aktuelles Passwort und zweimal das neue ein (mindestens 12 Zeichen). Danach bleibst du angemeldet, alle anderen
 Sitzungen deines Kontos werden abgemeldet („Passwort geändert. Andere Sitzungen wurden abgemeldet.“). Ein falsches
 aktuelles Passwort meldet „Das aktuelle Passwort stimmt nicht.“; zu viele Fehlversuche sperren wie bei der Anmeldung
-eine Weile. Die Seite **Einstellungen** öffnen derzeit nur Admins; Editoren und Reviewer lassen ihr Passwort von einem
-Admin zurücksetzen.
+eine Weile. Das geht in jeder Rolle: Editoren und Reviewer sehen unter **Einstellungen** nur **Mein Konto**.
 
 **Sitzungen:** Eine Anmeldung verlängert sich, solange du ZenitCast nutzt (nach 7 Tagen ohne Nutzung läuft sie ab),
 endet aber spätestens 30 Tage nach der Anmeldung. Danach meldest du dich neu an.

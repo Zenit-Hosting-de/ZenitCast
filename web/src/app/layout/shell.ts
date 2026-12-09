@@ -45,7 +45,7 @@ const NAV: NavGroup[] = [
     items: [
       { label: 'Konten', icon: 'link', route: '/accounts' },
       { label: 'LLM', icon: 'smart_toy', route: '/llm' },
-      { label: 'Einstellungen', icon: 'settings', route: '/settings', adminOnly: true },
+      { label: 'Einstellungen', icon: 'settings', route: '/settings' },
     ],
   },
 ];

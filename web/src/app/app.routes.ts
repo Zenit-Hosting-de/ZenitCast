@@ -1,6 +1,6 @@
 import { Routes } from '@angular/router';
 import { Observable } from 'rxjs';
-import { authGuard, guestGuard, roleGuard, setupGuard, setupPageGuard } from './core/guards';
+import { authGuard, guestGuard, setupGuard, setupPageGuard } from './core/guards';
 import { Shell } from './layout/shell';
 
 export const routes: Routes = [
@@ -72,7 +72,7 @@ export const routes: Routes = [
       {
         path: 'settings',
         title: 'Einstellungen · ZenitCast',
-        canActivate: [roleGuard('ADMIN')],
+        // Open to everyone for "Mein Konto"; the admin tabs check the role.
         loadComponent: () => import('./pages/settings').then((m) => m.SettingsPage),
       },
     ],
