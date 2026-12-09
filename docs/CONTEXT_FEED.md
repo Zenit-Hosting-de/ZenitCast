@@ -278,9 +278,10 @@ ZC_FEED_KEY='<Zugangsschlüssel>' \
 - Der **Zugangsschlüssel** wird nie als Argument übergeben (er stünde sonst in der Shell-Historie und in der
   Prozessliste). `--key-env NAME` nennt die Umgebungsvariable, aus der er gelesen wird. Er wird nur über HTTPS und nur
   an denselben Host gesendet und erscheint nicht in der Ausgabe.
-- Im Container: `docker compose exec app zenitcast admin check-context-feed <URL>` bzw.
-  `kubectl -n zenitcast exec deploy/app -- zenitcast admin check-context-feed <URL>`. So prüfst du auch, ob die App
-  den Endpunkt aus ihrem Netz erreicht (NetworkPolicy, Firewall).
+- Im Container: `docker compose exec app zenitcast admin check-context-feed <URL>`, mit Helm bzw. `install.sh`
+  (Release `zenitcast`) `kubectl -n zenitcast exec deploy/zenitcast-app -- zenitcast admin check-context-feed <URL>`
+  und mit den deploy/k8s manifests `kubectl -n zenitcast exec deploy/app -- zenitcast admin check-context-feed <URL>`.
+  So prüfst du auch, ob die App den Endpunkt aus ihrem Netz erreicht (NetworkPolicy, Firewall).
 - Exit-Code `0`: Dokument gültig. Exit-Code `1`: Fehler (ungültig, nicht erreichbar, falscher Aufruf).
 
 Die Ausgabe ist deutsch und nennt bei einem Fehler die Stelle im Dokument als JSON-Pointer, zum Beispiel:

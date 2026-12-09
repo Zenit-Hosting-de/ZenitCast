@@ -406,7 +406,9 @@ Das Image enthält **keine** LLM-CLIs (siehe 14). Der Betreiber installiert sie 
   deaktiviert oder entfernt, verwirft der Worker dessen Token, sobald er die geänderte Konfiguration sieht; beim
   Wiedereinschalten bringt die Probe der App ihn zurück. Ein Ablaufdatum hat der Cache nicht, weil die regelmäßigen
   Probes sonst einen gültigen Token verlieren würden; ein abgelaufener Token führt zu `NOT_LOGGED_IN`.
-- Ohne UI geht es weiterhin per `docker exec -it <worker> claude` bzw. `kubectl exec -it -n zenitcast deploy/worker -- claude`.
+- Ohne UI geht es weiterhin per `docker compose exec worker claude`, mit Helm bzw. `install.sh` (Release `zenitcast`)
+  per `kubectl -n zenitcast exec -it deploy/zenitcast-worker -- claude` und mit den deploy/k8s manifests per
+  `kubectl -n zenitcast exec -it deploy/worker -- claude` (deploy/k8s).
 
 Danach prüft eine Health-Probe sofort, ob der Adapter einsatzbereit ist.
 
@@ -625,14 +627,18 @@ REST-API unter `/api/**`, dokumentiert per OpenAPI; das Frontend generiert seine
   (Debian slim, weil die CLIs eine glibc- und Shell-Umgebung erwarten), Non-Root-User, `HEALTHCHECK`.
 - Enthalten: das ZenitCast-Binary, CA-Zertifikate, `tini`, `curl`, `git` und Node.js als freie Laufzeit, falls eine
   CLI sie zur Installation braucht. **Keine** LLM-CLIs.
-- Veröffentlicht auf `ghcr.io/zenit-hosting-de/zenitcast` für `amd64` und `arm64`, Tags `vX.Y.Z`, `X.Y`, `latest`.
+- Veröffentlicht auf `ghcr.io/zenit-hosting-de/zenitcast` für `amd64` und `arm64`, Tags `vX.Y.Z`, `X.Y`, `latest`
+  für Releases sowie `edge` und `sha-<Commit>` für jeden grünen Commit auf `main`.
 
 ### 13.2 Docker Compose
 
 `deploy/compose/compose.json`: Dienste `app` und `worker` aus demselben Image, Volume `zenitcast-data` am Worker.
-PostgreSQL und Redis über das Profil `deps` optional mitstartbar
-(`docker compose -f compose.json --profile deps up -d`); ohne Profil verbindet man sich per Umgebungsvariablen mit
-vorhandenen Instanzen.
+PostgreSQL und Redis über das Profil `deps` optional mitstartbar; ohne das Profil verbindet man sich per
+Umgebungsvariablen mit vorhandenen Instanzen. Das Profil `proxy` startet Caddy als HTTPS-Proxy für
+`ZENITCAST_DOMAIN`. Der Port der App ist standardmäßig nur auf `127.0.0.1` veröffentlicht (`ZENITCAST_HTTP_BIND`),
+das Netz hat ein festes Subnetz (`ZENITCAST_SUBNET`) für `ZENITCAST_TRUSTED_PROXIES`. `deploy/compose/setup.sh`
+lädt die Dateien, schreibt `.env` mit erzeugten Schlüsseln (darin auch `COMPOSE_FILE` und `COMPOSE_PROFILES`, sodass
+`docker compose up -d` ohne weitere Optionen reicht), startet alles und sichert vor jedem Update die Datenbank.
 
 ### 13.3 Kubernetes (Namespace `zenitcast`)
 

@@ -1,7 +1,8 @@
 # Deployment
 
-ZenitCast ships as one image, `ghcr.io/zenit-hosting-de/zenitcast` (`linux/amd64`, `linux/arm64`), with tags
-`vX.Y.Z`, `X.Y` and `latest`. The same image runs in two roles:
+ZenitCast ships as one image, `ghcr.io/zenit-hosting-de/zenitcast` (`linux/amd64`, `linux/arm64`). Releases are
+tagged `vX.Y.Z`, `X.Y` and `latest`; every green commit on `main` is tagged `edge` and `sha-<commit>` (see
+[Images built by GitHub](#images-built-by-github)). The same image runs in two roles:
 
 - **app** (`ZENITCAST_ROLE=app`): web UI, REST API, scheduler, publishing. Needs PostgreSQL, Redis and the encryption
   key. Can run with several replicas.
@@ -15,6 +16,12 @@ current release, with `imagePullPolicy: IfNotPresent`, so a pod restart never pu
 raised together with every release; `.github/scripts/check-deploy-version.sh` (run in every pipeline run, for
 release tags with the tag) fails when they disagree or do not match the release tag. To update, raise the tag on
 purpose after a backup (see [Updates and rollback](#updates-and-rollback)).
+
+**Before the first release.** No `v*` tag has been pushed yet, so the version the shipped files name does not exist
+on ghcr.io yet. Until it does, use the images and charts built from `main`: `deploy/compose/setup.sh` falls back to
+`edge` by itself (with a notice), `deploy/install.sh` outside a checkout installs the newest pre-release chart (the
+same as `--devel`), and for the manifests or a hand-written `.env` set a `sha-<commit>` tag (see [Images built by
+GitHub](#images-built-by-github)).
 
 ## Requirements
 
@@ -37,10 +44,10 @@ secrets).
 | `ZENITCAST_REDIS_URL` | all | yes | | e.g. `redis://:password@redis:6379/0` (`rediss://` for TLS) |
 | `ZENITCAST_REDIS_PREFIX` | all | no | `zc:` | key prefix, to share an existing Redis instance |
 | `ZENITCAST_DATABASE_URL` | app | yes | | PostgreSQL URL, e.g. `postgres://zenitcast:pw@db:5432/zenitcast?sslmode=require` |
-| `ZENITCAST_ENCRYPTION_KEY` | app | yes | | 32 random bytes, base64; encrypts tokens and secrets in the database |
+| `ZENITCAST_ENCRYPTION_KEY` | app | yes | | 32 random bytes, base64; encrypts tokens and secrets in the database (checked against the stored data at start, see [Encryption key check](#encryption-key-check)) |
 | `ZENITCAST_ENCRYPTION_KEY_OLD` | app | no | | previous key during a rotation (see below) |
 | `ZENITCAST_SETUP_KEY` | app | no | generated | key for the first admin account; if unset, one is generated and logged once |
-| `ZENITCAST_PUBLIC_URL` | app | yes | | public base URL, e.g. `https://zenitcast.example.com` |
+| `ZENITCAST_PUBLIC_URL` | app | yes | | public base URL, e.g. `https://zenitcast.example.com`; OAuth callbacks are `<URL>/api/oauth/<platform>/callback`, and its host is part of the default Reddit User-Agent `web:<host>:zenitcast:<version>` |
 | `ZENITCAST_LISTEN_ADDR` | all | no | `:8080` | HTTP listen address (the worker serves only health and metrics) |
 | `ZENITCAST_METRICS_ADDR` | all | no | | separate listen address for `/metrics`, e.g. `:9090`; when set, `/metrics` is no longer served on `ZENITCAST_LISTEN_ADDR` |
 | `ZENITCAST_TRUSTED_PROXIES` | app | no | | comma-separated IP addresses or CIDRs of reverse proxies, e.g. `10.0.0.0/8,fd00::/8`; their `X-Forwarded-For` header determines the client IP (login rate limits, audit log, request log). Empty: no proxy is trusted |
@@ -145,9 +152,56 @@ tokens) cannot be decrypted**; back it up separately from the database.
    taken after the rotation exists.
 
 ```sh
-docker compose -f compose.json exec app zenitcast admin rotate-keys                    # Compose
-kubectl -n zenitcast exec deploy/app -- zenitcast admin rotate-keys                     # Kubernetes
+docker compose exec app zenitcast admin rotate-keys                                     # Compose
+kubectl -n zenitcast exec deploy/zenitcast-app -- zenitcast admin rotate-keys           # Helm / install.sh, release zenitcast
+kubectl -n zenitcast exec deploy/app -- zenitcast admin rotate-keys                     # deploy/k8s manifests
 ```
+
+**Rotation with the Helm chart.** The chart keeps both keys in its Secret (`encryption-key`, `encryption-key-old`)
+and passes them to the app. Back up the Secret first (see [Kubernetes Secret](#kubernetes-secret)), then:
+
+```sh
+old="$(kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.encryption-key}')"
+new="$(openssl rand -base64 32 | tr -d '\n' | base64 | tr -d '\n')"
+# 1. the current key becomes encryption-key-old, a new key becomes encryption-key
+kubectl -n zenitcast patch secret zenitcast --type merge \
+  -p "{\"data\":{\"encryption-key-old\":\"$old\",\"encryption-key\":\"$new\"}}"
+# 2. restart: the app re-encrypts all values with the new key at start
+kubectl -n zenitcast rollout restart deploy/zenitcast-app deploy/zenitcast-worker
+kubectl -n zenitcast rollout status deploy/zenitcast-app
+# 3. finish and verify (exit code 1 if a value could not be re-encrypted)
+kubectl -n zenitcast exec deploy/zenitcast-app -- zenitcast admin rotate-keys
+# 4. remove the old key and restart again
+kubectl -n zenitcast patch secret zenitcast --type json -p '[{"op":"remove","path":"/data/encryption-key-old"}]'
+kubectl -n zenitcast rollout restart deploy/zenitcast-app deploy/zenitcast-worker
+kubectl -n zenitcast exec deploy/zenitcast-app -- zenitcast admin check-key
+```
+
+`data` values are base64 of the key, which itself is base64 of 32 random bytes, hence the second `base64`. With
+`secrets.existingSecret` patch that Secret instead. Back up the Secret again afterwards. The
+[chart README](../deploy/helm/zenitcast/README.md#key-rotation-with-the-chart) has the same steps.
+
+### Encryption key check
+
+Every stored value carries the version of the key that encrypted it. At start the app compares these versions with
+`ZENITCAST_ENCRYPTION_KEY` (and `ZENITCAST_ENCRYPTION_KEY_OLD` during a rotation). If stored values need a key that
+is not configured, typically a database restored without its key or a regenerated Secret, the app:
+
+- logs one ERROR `stored secrets use an encryption key that is not configured; /readyz reports
+  encryption_key=mismatch ...` with the configured versions and the number of values per version,
+- keeps running but is **not ready**: `GET /readyz` answers 503 with `"encryption_key":"mismatch"` in `checks`, so
+  Kubernetes sends it no traffic, `helm test` fails and `install.sh` points to `check-key`.
+
+`zenitcast admin check-key` shows the details and changes nothing; it exits 1 on a mismatch:
+
+```sh
+docker compose exec app zenitcast admin check-key                                       # Compose
+kubectl -n zenitcast exec deploy/zenitcast-app -- zenitcast admin check-key             # Helm / install.sh
+```
+
+It prints the current and old key version and, per stored key version, how many values use it, labelled `current
+key`, `old key` or `unknown key`. Fix a mismatch by configuring the key the data was encrypted with (restore the matching
+`.env` or Secret backup), not by generating a new one: values under an unknown key cannot be decrypted.
 
 ## Reverse proxy and client IP
 
@@ -158,6 +212,10 @@ network of the proxy container); otherwise all clients share the proxy's address
 `X-Forwarded-For` is only read when the direct peer is in that list, and the right-most address that is not a
 trusted proxy wins, so clients cannot spoof their IP by sending the header themselves. Never list ranges that
 clients can connect from directly.
+
+Defaults of the shipped deployments: the Helm chart with an Ingress trusts the private ranges
+`10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` unless `trustedProxies` is set (see [Helm](#helm)); `setup.sh --domain`
+sets the compose subnet (`ZENITCAST_SUBNET`, the Caddy container connects from it); everything else trusts no proxy.
 
 Login attempts are limited per client IP (10 at once, then one every 30 seconds) and per username across all IPs
 (20 at once, then one per minute; unknown usernames are limited the same way so the limit does not reveal which
@@ -195,16 +253,17 @@ cosign verify ghcr.io/zenit-hosting-de/zenitcast:edge \
 
 Using a built image:
 
-- **Compose:** in `.env` set `ZENITCAST_VERSION=edge` (or a branch or `sha-…` tag), then
-  `docker compose -f compose.json pull && docker compose -f compose.json --profile deps up -d`.
+- **Compose:** `setup.sh --version edge` (or a branch or `sha-…` tag), or set `ZENITCAST_VERSION` in `.env`, then
+  `docker compose pull && docker compose up -d`.
 - **Kubernetes manifests:** after `kubectl apply -f deploy/k8s/`, point both Deployments at the image (or do the
   same in your Kustomize overlay):
 
   ```sh
   TAG=sha-1234567
-  kubectl -n zenitcast set image deploy/app app=ghcr.io/zenit-hosting-de/zenitcast:$TAG
-  kubectl -n zenitcast set image deploy/worker worker=ghcr.io/zenit-hosting-de/zenitcast:$TAG
-  kubectl -n zenitcast rollout status deploy/app deploy/worker
+  # deploy/k8s manifests
+  kubectl -n zenitcast set image deploy/app app=ghcr.io/zenit-hosting-de/zenitcast:$TAG        # deploy/k8s
+  kubectl -n zenitcast set image deploy/worker worker=ghcr.io/zenit-hosting-de/zenitcast:$TAG  # deploy/k8s
+  kubectl -n zenitcast rollout status deploy/app deploy/worker                                 # deploy/k8s
   ```
 
 - **Helm chart of the same commit (one command):** next to every image, the workflow publishes the Helm chart of
@@ -241,28 +300,95 @@ rollback and needs the backup from before the update (see [Updates and rollback]
 
 ## Docker Compose
 
-Files: [`deploy/compose/compose.json`](../deploy/compose/compose.json) and
-[`deploy/compose/example.env`](../deploy/compose/example.env).
+Files: [`deploy/compose/compose.json`](../deploy/compose/compose.json),
+[`deploy/compose/example.env`](../deploy/compose/example.env),
+[`deploy/compose/Caddyfile`](../deploy/compose/Caddyfile) and the guided
+[`deploy/compose/setup.sh`](../deploy/compose/setup.sh). Step by step in German: [Schnellstart](QUICKSTART.md#ein-host-mit-docker-compose).
 
 ```sh
-cd deploy/compose
-cp example.env .env           # fill in ZENITCAST_ENCRYPTION_KEY, ZENITCAST_PUBLIC_URL, POSTGRES_PASSWORD
-docker compose -f compose.json --profile deps up -d    # with bundled PostgreSQL and Redis
-docker compose -f compose.json up -d                   # with existing instances (set the URLs in .env)
-docker compose -f compose.json logs app | grep -i "setup key"
+mkdir zenitcast && cd zenitcast && curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/compose/setup.sh | bash -s -- --dir .
 ```
 
-`POSTGRES_PASSWORD` is inserted into the database URL as is, so use URL-safe characters only (`openssl rand -hex 24`;
-the [quick start](QUICKSTART.md) generates one). In your own `ZENITCAST_DATABASE_URL`, percent-encode reserved
-characters in the user name and password (`@` → `%40`, `/` → `%2F`, `:` → `%3A`, `#` → `%23`, `?` → `%3F`); the start
-check reports an unparsable URL without quoting it, so the password does not end up in the log.
+`setup.sh` needs Docker Compose 2.20 or newer, `curl` and `openssl`. It downloads `compose.json`, `example.env` and
+the `Caddyfile` of the chosen release (in a checkout it uses the checkout's files and downloads nothing), creates
+`.env` with mode 600 and fills the empty secrets (`ZENITCAST_ENCRYPTION_KEY`, `POSTGRES_PASSWORD`,
+`ZENITCAST_SETUP_KEY`); secrets that are already set are never replaced. It pins `ZENITCAST_VERSION` to the newest
+`vX.Y.Z` on ghcr.io (`edge` with a notice while there is none; never a downgrade), runs `docker compose pull` and
+`up -d`, waits for `/readyz` (`ZENITCAST_SETUP_WAIT`, default 180 s) and prints the `/setup` address and the setup
+key. A fresh `.env` is refused when the volume `zenitcast_postgres-data` already exists, because new keys would not
+open the stored data. Options (`--help`): `--domain HOST`, `--port N`, `--version TAG`, `--external-db`
+(URLs asked or taken from `ZENITCAST_DATABASE_URL`/`ZENITCAST_REDIS_URL`), `--dir DIR`, `--yes`, and the actions
+`--status` and `--backup`. Running it again updates the installation: database backup first (a failed dump aborts),
+then the newest release.
 
-The compose file runs both services read-only with `/tmp` as tmpfs, drops all capabilities and mounts the named
+`.env` holds `COMPOSE_FILE=compose.json` and `COMPOSE_PROFILES`, so plain `docker compose up -d`, `docker compose
+logs app` and so on work in that directory without `-f` or `--profile`. Profiles:
+
+| Profile | Starts | Use |
+|---|---|---|
+| `deps` (default) | PostgreSQL 17 and Redis | bundled databases; empty `COMPOSE_PROFILES` (and set `ZENITCAST_DATABASE_URL`, `ZENITCAST_REDIS_URL`) to use your own |
+| `proxy` | Caddy 2 on ports 80 and 443 | HTTPS for `ZENITCAST_DOMAIN` with a Let's Encrypt certificate; `COMPOSE_PROFILES=deps,proxy` |
+
+Manual setup without the script: `cp example.env .env`, fill in `ZENITCAST_ENCRYPTION_KEY`
+(`openssl rand -base64 32`), `POSTGRES_PASSWORD` (`openssl rand -hex 24`, required by the compose file) and
+`ZENITCAST_SETUP_KEY`, then `docker compose up -d`.
+
+`POSTGRES_PASSWORD` is inserted into the database URL as is, so use URL-safe characters only (`openssl rand -hex 24`).
+In your own `ZENITCAST_DATABASE_URL`, percent-encode reserved characters in the user name and password (`@` → `%40`,
+`/` → `%2F`, `:` → `%3A`, `#` → `%23`, `?` → `%3F`); the start check reports an unparsable URL without quoting it, so
+the password does not end up in the log.
+
+### Network: loopback by default, Caddy or your own proxy
+
+The app port is published as `${ZENITCAST_HTTP_BIND}:${ZENITCAST_HTTP_PORT}:8080`, by default
+`127.0.0.1:8080`: the web UI is reachable on the host only (or through an SSH tunnel), never as plain HTTP on all
+interfaces. Choose one way in front of it:
+
+- **Bundled Caddy** (`setup.sh --domain cast.example.org`): sets `ZENITCAST_DOMAIN`,
+  `ZENITCAST_PUBLIC_URL=https://cast.example.org`, `ZENITCAST_TRUSTED_PROXIES` to the compose subnet and adds `proxy`
+  to `COMPOSE_PROFILES`. The DNS record must point to the host and ports 80 and 443 must be reachable.
+- **Your own reverse proxy on the host:** keep the loopback bind and proxy to `127.0.0.1:8080`. It connects from the
+  gateway of the compose network, so set `ZENITCAST_TRUSTED_PROXIES` to that address or to the subnet.
+- **Plain HTTP on all interfaces** (tests only): `ZENITCAST_HTTP_BIND=0.0.0.0`. Installations from before this default
+  that were reached from outside need this line, or a proxy, after the update.
+
+The default network has the fixed subnet `ZENITCAST_SUBNET` (`172.28.83.0/24`), so `ZENITCAST_TRUSTED_PROXIES` can
+name it (`ZENITCAST_TRUSTED_PROXIES=172.28.83.0/24`). Change it if it collides with a network of the host.
+
+The proxy must forward WebSocket upgrades on `/api/ws/` (install and login consoles) and allow request bodies up to
+17 MB (credential archives). Minimal nginx server block (TLS settings omitted):
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name cast.example.org;
+    client_max_body_size 17m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    location /api/ws/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+The compose file runs app and worker read-only with `/tmp` as tmpfs, drops all capabilities and mounts the named
 volume `zenitcast-data` at `/data` on the worker only; `./presets` is mounted read-only at `/data/presets` in both
-(extra presets, see [Installing and logging in the CLIs](#installing-and-logging-in-the-clis)). Put a TLS-terminating reverse proxy in front of port 8080 and
-make sure it forwards WebSocket upgrades on `/api/ws/` (used for the install and login consoles).
+(extra presets, see [Installing and logging in the CLIs](#installing-and-logging-in-the-clis)). Caddy also runs
+read-only with only `NET_BIND_SERVICE`.
 
-Update: change `ZENITCAST_VERSION` in `.env`, then `docker compose -f compose.json pull && docker compose -f compose.json up -d`.
+Update: run `setup.sh` again, or change `ZENITCAST_VERSION` in `.env` after a backup (see
+[Backup and restore](#backup-and-restore)), then `docker compose pull && docker compose up -d`.
 
 ### Stop grace period
 
@@ -313,7 +439,7 @@ kubectl -n zenitcast create secret generic zenitcast \
 # ZENITCAST_TRUSTED_PROXIES (pod CIDR of your ingress controller, e.g. 10.244.0.0/16),
 # NetworkPolicy destinations of your PostgreSQL and Redis.
 kubectl apply -f deploy/k8s/
-kubectl -n zenitcast rollout status deploy/app deploy/worker
+kubectl -n zenitcast rollout status deploy/app deploy/worker      # deploy/k8s manifests
 ```
 
 For your own installation you only need to change the image tag, the public URL, the Ingress host and the Secret.
@@ -324,7 +450,8 @@ The NetworkPolicies allow PostgreSQL (5432) and Redis (6379) to any in-cluster p
 Narrow the `to` selectors to your actual instances. The worker needs outbound HTTPS to the LLM vendors and to the
 CLI installers' download hosts.
 
-The app can be scaled (`kubectl -n zenitcast scale deploy/app --replicas=2`); the scheduler claims entries with
+The app can be scaled (`kubectl -n zenitcast scale deploy/app --replicas=2` for the deploy/k8s manifests,
+`app.replicaCount` in the Helm chart); the scheduler claims entries with
 conditional updates, so posts are not published twice. Do **not** scale the worker.
 
 ## Helm
@@ -354,13 +481,26 @@ Access modes (the menu lists what the cluster has):
 
 | Mode | Options | Address printed at the end |
 |---|---|---|
-| Ingress | `--domain HOST`, `--ingress-class NAME`, and one of `--cert-manager-issuer NAME`, `--tls-secret NAME`, `--no-tls` | `https://HOST` (`http://HOST` with `--no-tls`) |
+| Ingress | `--domain HOST`, `--ingress-class NAME`, and one of `--cert-manager-issuer NAME`, `--tls-secret NAME`, `--tls-upstream`, `--no-tls` | `https://HOST` (`http://HOST` with `--no-tls`) |
 | NodePort | `--service-type NodePort` and/or `--node-port N` (30000-32767) or `auto` | `http://<node ExternalIP, else InternalIP>:<port>` |
 | LoadBalancer | `--service-type LoadBalancer` | `http://<external IP or hostname>` once assigned |
 | none | `--no-ingress` with the default `--service-type ClusterIP` | the `kubectl port-forward` command |
 
 - The menu offers each IngressClass of the cluster (the default class is preselected), then NodePort, LoadBalancer
-  and none. For TLS it offers each cert-manager ClusterIssuer, an existing TLS Secret, or no TLS.
+  and none. For TLS it offers each cert-manager ClusterIssuer (marked "(not ready)" when it is not Ready), an
+  existing TLS Secret, TLS terminated in front of the cluster, or no TLS.
+- **TLS choice.** A new install with `--domain` and no TLS option takes the only Ready ClusterIssuer if there is
+  exactly one (and names it in the summary); otherwise it stops with "choose TLS: ...". `--tls-upstream` is for TLS
+  that ends in front of the cluster (e.g. a cloud load balancer): no TLS on the Ingress, public URL `https://HOST`.
+  Before installing, a given issuer is checked (cert-manager missing or issuer unknown: abort; not Ready: warning),
+  and `--tls-secret` warns if no Secret of type `kubernetes.io/tls` with that name exists. After the install the
+  script waits for the cert-manager Certificate up to `ZENITCAST_INSTALL_CERT_WAIT` seconds (default 180); on a
+  timeout it only warns and prints the Certificate message, `kubectl describe certificate` and the pending
+  challenges (usually DNS).
+- **IngressClass.** The class is always passed as `ingress.className`: `--ingress-class` (must exist), else on an
+  upgrade the current class, else the cluster default class, else the only class (with a warning). With several
+  classes and no default it warns and sets none. After the install it waits up to `ZENITCAST_INSTALL_LB_WAIT` seconds
+  (default 120) for an Ingress address and warns if none appears.
 - `--domain` sets `ingress.enabled=true`, `ingress.host` and `publicUrl` (`https://HOST`, `http://HOST` with
   `--no-tls`). TLS and class options need `--domain`; `--domain` cannot be combined with `--no-ingress`. On an
   upgrade with `--domain` but no TLS option, the TLS of the installed release is kept and decides the scheme: read
@@ -387,9 +527,32 @@ Upgrades: when the release exists, a run is an upgrade with `--reset-then-reuse-
 kept. The access questions are skipped and the access stays as it is, unless you pass access options or
 `--reconfigure` (ask the access questions again).
 
+Upgrades show "Chart: A -> B (app X -> Y)" in the summary and warn about a downgrade. Before `helm upgrade` the
+script dumps the bundled PostgreSQL to `./zenitcast-NAMESPACE-YYYY-MM-DD-HHMM.dump` (mode 600, never overwritten;
+with a terminal it asks, `--yes` dumps). `--backup FILE` chooses the file, `--no-backup` skips the dump; the two
+cannot be combined. A failed or empty dump aborts the upgrade. With `--external-db` it prints a reminder to back up
+the database yourself. `--dry-run` only prints the command.
+
+If `helm upgrade --install` fails, the script prints a diagnosis and exits 1: pods and PVCs of the release, every pod
+that is not Ready with its waiting reason (and the scheduling message of Pending pods), the last Warning events,
+`helm history`, and the likely fix: a Pending PVC needs a StorageClass (`--values`), `ImagePullBackOff` needs
+`--pull-secret`, `--image-tag` or `--devel`, `CrashLoopBackOff` means reading `kubectl logs deploy/zenitcast-app`,
+and with an external database the NetworkPolicy egress (private ranges, ports 5432 and 6379). When `/readyz`
+reports `"encryption_key":"mismatch"`, it points to `zenitcast admin check-key` (see
+[Encryption key check](#encryption-key-check)).
+
+**Interrupted releases.** A release left in `pending-install` is refused with the hint `helm uninstall zenitcast -n
+NAMESPACE` (nothing was installed completely; the kept Secret and volumes stay); `pending-upgrade` or
+`pending-rollback` is refused with `helm rollback zenitcast -n NAMESPACE`, which returns to the last deployed
+revision. Then run the script again.
+
 After every install or upgrade the script runs `helm test zenitcast -n NAMESPACE` (the app reports ready with database
 and Valkey reachable). If it fails, the script prints the commands for the logs of the test pod and the app and exits
 non-zero; `--skip-test` skips the check.
+
+At the end it prints the address, the setup key (or "Setup already done" when an admin account exists), the OAuth
+redirect URLs `<publicUrl>/api/oauth/{linkedin,x,reddit,meta}/callback` (Mastodon registers itself) with a warning
+when an `http://` URL is not localhost, and the Secret backup command.
 
 Status and removal (these take only `--namespace`, `--yes` and `--dry-run`):
 
@@ -420,7 +583,7 @@ make install ARGS="--dry-run"                          # same via make; --help l
 ```
 
 Other options: `--namespace` (default `zenitcast`), `--public-url URL`, `--image-tag`, `--external-db SECRET`,
-`--pull-secret`, `--values FILE`, `--skip-test`, `--dry-run`. With Helm directly:
+`--pull-secret`, `--values FILE`, `--backup FILE`, `--no-backup`, `--skip-test`, `--dry-run`. With Helm directly:
 
 ```sh
 kubectl create namespace zenitcast
@@ -428,7 +591,7 @@ kubectl label namespace zenitcast pod-security.kubernetes.io/enforce=restricted
 helm upgrade --install zenitcast deploy/helm/zenitcast -n zenitcast --reset-then-reuse-values --wait --timeout 10m
 helm test zenitcast -n zenitcast --logs
 kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.setup-key}' | base64 -d; echo
-kubectl -n zenitcast get secret zenitcast -o yaml > zenitcast-secret-backup.yaml   # keep outside the cluster
+kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json   # keep outside the cluster
 ```
 
 Every pod meets the Pod Security Standard `restricted`. The bundled PostgreSQL accepts connections only from the app,
@@ -438,6 +601,14 @@ Valkey only from app and worker. Generated values are read back on every upgrade
 `kubectl -n zenitcast delete secret zenitcast` and
 `kubectl -n zenitcast delete pvc data-zenitcast-postgresql-0 data-zenitcast-redis-0` (always both: an old database
 cannot be read with a new encryption key and password).
+
+**Ingress defaults.** `ingress.nginxAnnotations` (default `auto`) adds the ingress-nginx annotations for 17m
+request bodies and one-hour timeouts on the login console WebSocket when the IngressClass's controller is
+`k8s.io/ingress-nginx` (looked up in the cluster; without cluster access, as with `helm template`, a class name
+containing `nginx` counts); `true` or `false` force it. With an Ingress and an empty `trustedProxies`, the app trusts
+`X-Forwarded-For` from `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`, where ingress controller pods usually run; set
+`trustedProxies` to the pod CIDR of your controller to narrow it. Without an Ingress no proxy is trusted. Details:
+[chart README](../deploy/helm/zenitcast/README.md#access).
 
 The bundled services suit small installations. For production use a managed PostgreSQL (with its own backups) and
 Redis/Valkey: create a Secret with `database-url`, `redis-url`, `encryption-key` (optional `setup-key`,
@@ -449,12 +620,8 @@ values of chart 0.1; the [chart README](../deploy/helm/zenitcast/README.md#upgra
 mapping. An installation with a Secret created with kubectl keeps working: the chart never takes over a Secret it
 did not create.
 
-Backup of the bundled PostgreSQL (restore with `pg_restore --clean --if-exists` the same way, app scaled to 0):
-
-```sh
-kubectl -n zenitcast exec zenitcast-postgresql-0 -- \
-  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > zenitcast.dump
-```
+Backup and restore of the bundled PostgreSQL and the Secret, also into a new cluster: see
+[Backup and restore](#backup-and-restore).
 
 Upgrade with `./deploy/install.sh --version X.Y.Z` (or `helm upgrade ... --reset-then-reuse-values`) after a
 database backup (see [Updates and rollback](#updates-and-rollback)). The bundled PostgreSQL stays on major version
@@ -487,8 +654,11 @@ The image contains no LLM CLI. Install them in the UI under **LLM → Adapter** 
    (passed to the CLI as `CLAUDE_CODE_OAUTH_TOKEN`).
 3. Alternatives: upload the CLI config directory as an archive ("Zugangsdaten hochladen"), or enter a long-lived
    token ("Token hinterlegen") if the CLI supports it. The app hands a stored token to the worker with every job and
-   health probe (also after a worker restart); it is never written to the worker volume.
-4. The adapter state changes to `UP` once the health probe succeeds.
+   health probe (also after a worker restart); it is never written to the worker volume. The CLI gets it as
+   `CLAUDE_CODE_OAUTH_TOKEN` for the `claude` preset and as `ZENITCAST_CLI_TOKEN` for every other preset.
+4. The adapter state changes to `UP` once the health probe succeeds. While an adapter is `NOT_LOGGED_IN` or
+   `UNREACHABLE`, the UI shows the reason of the last probe ("Letzte Prüfung", stored redacted and cut to 300
+   characters) and the next step.
 
 **Credential archives.** CLIs run with `HOME=/data/cli-home`. The preset field `credentials.dir` names the CLI's
 config directory relative to that HOME; the archive replaces it:
@@ -510,8 +680,9 @@ as a custom command (`ZENITCAST_ALLOW_CUSTOM_COMMANDS`).
 Manual fallback:
 
 ```sh
-docker compose -f compose.json exec worker claude            # Compose
-kubectl exec -it -n zenitcast deploy/worker -- claude         # Kubernetes
+docker compose exec worker claude                                # Compose
+kubectl -n zenitcast exec -it deploy/zenitcast-worker -- claude  # Helm / install.sh, release zenitcast
+kubectl -n zenitcast exec -it deploy/worker -- claude            # deploy/k8s manifests
 ```
 
 Additional presets are JSON files (`<id>.json`) in `/data/presets/`. With separate app and worker containers the app
@@ -540,7 +711,7 @@ notes).
 | Endpoint | Purpose |
 |---|---|
 | `GET /healthz` | liveness: the process is running (independent of CLIs and limits) |
-| `GET /readyz` | readiness: app checks PostgreSQL and Redis, worker checks Redis |
+| `GET /readyz` | readiness: app checks PostgreSQL, Redis and the encryption key (`checks.encryption_key`: `ok`, `mismatch` or `unavailable`, see [Encryption key check](#encryption-key-check)); worker checks Redis. 503 when a check fails |
 | `GET /metrics` | Prometheus metrics, e.g. `zenitcast_llm_calls_total`, `zenitcast_llm_duration_seconds` (on `ZENITCAST_METRICS_ADDR` when set) |
 | `GET /api/health/llm` | per-adapter state (`UP`, `PAUSED`, `NOT_LOGGED_IN`, ...) |
 
@@ -569,29 +740,116 @@ The NetworkPolicies allow port 9090 from every namespace; narrow that rule to yo
 
 ## Backup and restore
 
+Back up the database **and** the encryption key, and keep them together: the dump without the key cannot decrypt the
+stored tokens, and a different key makes the app unready (see [Encryption key check](#encryption-key-check)).
+
 | What | Where | How |
 |---|---|---|
-| Database | PostgreSQL | `pg_dump -Fc "$ZENITCAST_DATABASE_URL" > zenitcast.dump`; restore with `pg_restore --clean --if-exists -d ...` |
-| Encryption key | your secret store | back it up separately; the database dump is useless for secrets without it |
+| Database | PostgreSQL | `pg_dump -Fc`; restore with `pg_restore --clean --if-exists` (commands below) |
+| Encryption key | Compose: `.env`; Helm: the Secret `zenitcast`; otherwise your secret store | back it up separately; the database dump is useless for secrets without it |
 | CLI installations and logins | worker volume `/data` | volume snapshot, or `tar` of `/data/cli-home` and `/data/presets` (CLIs in `/data/tools` can be reinstalled from the UI) |
 | Configuration | database | additionally exportable as one JSON file in the UI (Einstellungen → Export) |
-
-With an own schema (`search_path` in `ZENITCAST_DATABASE_URL`), `pg_dump` and `pg_restore` reject that URL
-(`invalid URI query parameter: "search_path"`). Give them the URL without `search_path` and limit the dump to the
-schema, e.g. `pg_dump -Fc -n zenitcast "postgres://user:pass@db:5432/shared?sslmode=require" > zenitcast.dump`;
-a restore with `--clean` then only touches the objects of that schema.
 
 Redis only holds queues, caches and short-lived state; it is rebuilt from PostgreSQL on start and does not need a
 backup. Treat the worker volume as sensitive: it contains the CLIs' login credentials.
 
-Example volume backup with Compose:
+### Docker Compose
+
+In the installation directory (the bundled PostgreSQL, profile `deps`):
 
 ```sh
-docker compose -f compose.json stop worker
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > zenitcast-$(date +%F).dump
+cp .env zenitcast-$(date +%F).env      # the key belongs to the dump; keep both private
+```
+
+`setup.sh --backup` does the same: it writes `backups/zenitcast-<date>.dump` and a copy of `.env` (both mode 600 in a
+mode 700 directory) and removes a partial dump. Every run of `setup.sh` on an existing installation (an update) makes
+this backup first. Restore, with the `.env` that belongs to the dump in place:
+
+```sh
+docker compose stop app
+docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < zenitcast-2026-12-09.dump
+docker compose start app
+docker compose exec app zenitcast admin check-key
+```
+
+Worker volume:
+
+```sh
+docker compose stop worker
 docker run --rm -v zenitcast_zenitcast-data:/data -v "$PWD":/backup debian:trixie-slim \
   tar czf /backup/zenitcast-data.tgz -C /data --exclude=./tools .
-docker compose -f compose.json start worker
+docker compose start worker
 ```
+
+### Kubernetes Secret
+
+With the Helm chart or `install.sh` the encryption key lives in the Secret `zenitcast` (release `zenitcast`). Back
+it up right after the installation and keep the file outside the cluster:
+
+```sh
+kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json
+```
+
+The `jq` filter removes the cluster-specific metadata, so `kubectl -n zenitcast apply -f zenitcast-secret-backup.json`
+restores it in this or a new cluster. `install.sh` and the chart notes print the same command (without `jq`,
+`install.sh` prints a `go-template` export to `zenitcast-secret-backup.env` and a `kubectl create secret generic
+--from-env-file` restore instead).
+
+### Bundled PostgreSQL in Kubernetes
+
+`install.sh` dumps it before every upgrade (see [Helm](#helm)). By hand:
+
+```sh
+kubectl -n zenitcast exec zenitcast-postgresql-0 -- \
+  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > zenitcast.dump
+```
+
+Restore into the running instance: stop the app, restore, bring back the same replica count:
+
+```sh
+replicas="$(kubectl -n zenitcast get deploy/zenitcast-app -o jsonpath='{.spec.replicas}')"
+kubectl -n zenitcast scale deploy/zenitcast-app --replicas=0
+kubectl -n zenitcast exec -i zenitcast-postgresql-0 -- \
+  sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < zenitcast.dump
+kubectl -n zenitcast scale deploy/zenitcast-app --replicas="$replicas"
+```
+
+### Restore to a new cluster
+
+Needs both backups: `zenitcast-secret-backup.json` and `zenitcast.dump`. Install with the same release name as
+before: the chart finds the Secret by its name and keeps its keys.
+
+```sh
+# 1. namespace and the old Secret (encryption key and database password)
+kubectl create namespace zenitcast
+kubectl label namespace zenitcast pod-security.kubernetes.io/enforce=restricted
+kubectl -n zenitcast apply -f zenitcast-secret-backup.json
+# 2. install with the same release name and options as before
+curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/install.sh | bash -s -- ...
+# 3. stop the app, saving its replica count, and restore the dump
+replicas="$(kubectl -n zenitcast get deploy/zenitcast-app -o jsonpath='{.spec.replicas}')"
+kubectl -n zenitcast scale deploy/zenitcast-app --replicas=0
+kubectl -n zenitcast exec -i zenitcast-postgresql-0 -- \
+  sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < zenitcast.dump
+# 4. start the app again with the saved replica count
+kubectl -n zenitcast scale deploy/zenitcast-app --replicas="$replicas"
+kubectl -n zenitcast rollout status deploy/zenitcast-app
+# 5. check: /readyz must report "encryption_key":"ok", check-key must exit 0
+kubectl -n zenitcast exec deploy/zenitcast-app -- curl -fsS http://127.0.0.1:8080/readyz; echo
+kubectl -n zenitcast exec deploy/zenitcast-app -- zenitcast admin check-key
+```
+
+If `check-key` reports a mismatch, the Secret does not belong to the dump: apply the matching backup and restart the app
+(`kubectl -n zenitcast rollout restart deploy/zenitcast-app`).
+
+### External database and own schema
+
+For a managed PostgreSQL use its own backups, or `pg_dump -Fc "$ZENITCAST_DATABASE_URL" > zenitcast.dump` and
+`pg_restore --clean --if-exists -d ...`. With an own schema (`search_path` in `ZENITCAST_DATABASE_URL`), `pg_dump` and
+`pg_restore` reject that URL (`invalid URI query parameter: "search_path"`). Give them the URL without `search_path`
+and limit the dump to the schema, e.g. `pg_dump -Fc -n zenitcast "postgres://user:pass@db:5432/shared?sslmode=require"
+> zenitcast.dump`; a restore with `--clean` then only touches the objects of that schema.
 
 ### Updates and rollback
 
@@ -600,9 +858,15 @@ command to undo them: the down sections of the migration files exist for the tes
 (`MigrateDownAll`/`MigrateTo` in `internal/store`). An older version does not know the newer schema and is not tested
 against it, so do not simply start the previous image after an update.
 
+Rolling updates (several app replicas, Kubernetes `RollingUpdate`) rely on expand-only migrations: while the new
+pods migrate and start, old pods keep serving on the migrated schema. Every migration therefore only adds (tables,
+nullable or defaulted columns, indexes); dropping or renaming something the previous release reads happens in a
+later release (see [DEVELOPMENT.md](DEVELOPMENT.md)).
+
 Before every update:
 
-1. Back up the database (`pg_dump -Fc`, see above) and note the running version (`zenitcast version`).
+1. Back up the database (`pg_dump -Fc`, see above; `setup.sh` and `install.sh` do it for the bundled PostgreSQL) and
+   note the running version (`zenitcast version`).
 2. Update the image tag (`ZENITCAST_VERSION`, the manifests or `image.tag`) and start the new version.
 
 To go back, stop app and worker, restore the dump taken before the update into an empty database (or with

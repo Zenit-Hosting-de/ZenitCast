@@ -94,6 +94,40 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   (asked with a terminal, skipped with `--public-url`). `--public-url` accepts ports and IPv6 addresses.
 - `deploy/install.sh` runs `helm test` after every install or upgrade and fails with the log commands if the app
   is not ready (`--skip-test` skips it).
+- `deploy/compose/setup.sh` installs or updates ZenitCast with Docker Compose in one command
+  (`curl … | bash`): downloads the compose files of the newest release (`edge` while there is none), writes `.env`
+  with generated encryption key, PostgreSQL password and setup key (mode 600, existing secrets are kept), starts the
+  stack, waits for `/readyz` and prints the setup address and key. Options `--domain`, `--port`, `--version`,
+  `--external-db`, `--dir`, `--yes`; `--status` shows the containers and readiness; `--backup` writes a database dump
+  and a copy of `.env` to `backups/`. Every re-run backs up the database before updating and never downgrades.
+- Compose profile `proxy`: Caddy serves `ZENITCAST_DOMAIN` over HTTPS with a Let's Encrypt certificate. The compose
+  network has a fixed subnet (`ZENITCAST_SUBNET`) for `ZENITCAST_TRUSTED_PROXIES`; `.env` names `COMPOSE_FILE` and
+  `COMPOSE_PROFILES`, so plain `docker compose up -d` works.
+- `zenitcast admin check-key` prints the configured key versions and how many stored values use each; it exits 1
+  when values need a key that is not configured.
+- `/readyz` checks that the configured encryption key opens the stored data (`checks.encryption_key`: `ok`,
+  `mismatch`, `unavailable`); on a mismatch the app logs one error with the counts and stays unready, and the Helm
+  test prints a `check-key` hint.
+- `deploy/install.sh`: `--tls-upstream` for TLS terminated in front of the cluster; `--backup FILE` and
+  `--no-backup` for the database dump it now takes before every upgrade of the bundled PostgreSQL; a failed install
+  prints the pods, events and likely fixes; it waits for the cert-manager certificate
+  (`ZENITCAST_INSTALL_CERT_WAIT`) and the Ingress address; the next steps list the OAuth redirect URLs and skip the
+  setup key once setup is done; upgrades show the old and new chart and app version and warn about downgrades.
+- Helm chart: `ingress.nginxAnnotations` (`auto` detects ingress-nginx by its controller, `true`/`false` force it);
+  with an Ingress and empty `trustedProxies` the app trusts the private ranges; the notes list the OAuth redirect
+  URLs and warn about a non-local `http://` public URL; the chart README documents key rotation and restoring into a
+  new cluster.
+- Overview: an „Erste Schritte“ panel for admins (LLM, platform account, optional source, first scheduled post), an
+  alert when the worker is not running and a „Neue Ideen“ metric. `GET /api/dashboard` adds `accountsConnected` and
+  `sources`.
+- LLM page: the reason of the last failed probe („Letzte Prüfung“, `lastProbeMessage` in the adapter state, redacted
+  and capped at 300 characters), a next-step hint per state and an explanation of install and login order.
+- Accounts: a warning under the redirect URL when it does not match the browser address or uses `http://` for a
+  host other than localhost; admins get a „Plattform wählen“ action in the empty state.
+- Reddit accounts work without a User-Agent of their own: the default is `web:<host>:zenitcast:<version>`.
+- Documentation: one install path per method through to a first published Discord post (README „Install“, German
+  „Schnellstart“), Compose reverse proxy and backup/restore, restoring into a new cluster, Helm key rotation, the
+  encryption key check and the expand-only migration rule.
 
 ### Changed
 
@@ -120,6 +154,17 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   campaign ends and missed days are caught up after a restart.
 - Disabled platforms get no drafts; requesting one explicitly is refused.
 - Labels: „Idee anlegen“ and „Erneut versuchen“ everywhere.
+- Compose publishes the web UI on `127.0.0.1` only (`ZENITCAST_HTTP_BIND`, default `127.0.0.1`), and
+  `POSTGRES_PASSWORD` is required; the fallback password `zenitcast` is gone. Installations that reached port 8080
+  from outside need `ZENITCAST_HTTP_BIND=0.0.0.0` or a proxy after updating.
+- `deploy/install.sh`: a new install with `--domain` and `--yes` needs a TLS choice unless exactly one Ready
+  ClusterIssuer exists; the IngressClass is always set explicitly; releases stuck in `pending-*` are refused with
+  the matching `helm uninstall` or `helm rollback` command; the Secret backup command writes
+  `zenitcast-secret-backup.json` that `kubectl apply` restores in a new cluster.
+- First setup: errors land on the step they belong to (setup key or user fields), and a setup completed elsewhere
+  leads to the login; the setup page explains where to find the key.
+- OAuth callback errors of the platforms are mapped to clear messages for a denied access, a missing scope and a
+  redirect URL mismatch; the provider's error is logged, never shown.
 
 ### Fixed
 

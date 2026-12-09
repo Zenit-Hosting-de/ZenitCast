@@ -3,6 +3,8 @@
 ## Supported versions
 
 Security fixes are made for the latest minor release. Please update to the newest `vX.Y.Z` image before reporting.
+Until the first release tag exists, only the newest build of `main` (image tag `edge`) is supported; name the
+`sha-<commit>` tag you run in the report.
 
 ## Reporting a vulnerability
 
@@ -44,6 +46,10 @@ cosign verify ghcr.io/zenit-hosting-de/zenitcast:vX.Y.Z \
   --certificate-identity-regexp '^https://github.com/Zenit-Hosting-de/ZenitCast/\.github/workflows/pipeline\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+Images built from `main` (`edge`, `sha-<commit>`), the only ones before the first release, are signed the same way
+with a branch identity: use `@refs/heads/` instead of `@refs/tags/v` in the regular expression (see "Images built by
+GitHub" in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#images-built-by-github)).
 
 ## Built-in protections
 
@@ -99,5 +105,10 @@ Operators can rely on the following defaults; the tests in `internal/web` and `i
   can point a source at any private address and use the app to reach internal HTTP services (the fetched content
   ends up in ideas and error messages). Blocking private ranges closes that path but breaks intranet feeds,
   including in-cluster Services. Restricting the app's egress with NetworkPolicies or a firewall helps in both modes.
+- **Keep the web UI port private.** The compose file publishes it on `127.0.0.1` only (`ZENITCAST_HTTP_BIND`); put
+  HTTPS in front of it (the `proxy` profile or your own proxy) instead of publishing plain HTTP on all interfaces.
+- **Back up the encryption key together with the database.** The app refuses readiness (`/readyz`
+  `encryption_key: mismatch`) when stored values need a key that is not configured; `zenitcast admin check-key`
+  shows which key versions are in use.
 - Keep `ZENITCAST_SETUP_KEY` unset after the first setup, or rotate it; it has no effect once setup is completed.
 - Ship logs to a store with restricted access: they contain client IPs, usernames and, once, a generated setup key.

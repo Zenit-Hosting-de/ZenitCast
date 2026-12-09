@@ -18,6 +18,36 @@ and approve every post, publishes on schedule through **official platform APIs**
 
 ZenitCast is open source under the [MIT License](LICENSE).
 
+## Install
+
+Pick one path. Both generate all secrets, start ZenitCast and print the address and the setup key for the first
+admin account.
+
+**Single host (Docker Compose).** Needs Docker with Compose v2.20 or newer, `curl` and `openssl`:
+
+```sh
+mkdir zenitcast && cd zenitcast && curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/compose/setup.sh | bash -s -- --dir .
+```
+
+The web UI listens on `http://127.0.0.1:8080` of that host; add `--domain cast.example.org` for HTTPS through the
+bundled Caddy proxy. Step by step (German): [Schnellstart: ein Host mit Docker
+Compose](docs/QUICKSTART.md#ein-host-mit-docker-compose).
+
+**Kubernetes.** Needs `kubectl` with access to the cluster and `helm` 3.14 or newer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/install.sh | bash
+```
+
+Step by step (German): [Schnellstart: Kubernetes in einem Schritt](docs/QUICKSTART.md#kubernetes-in-einem-schritt).
+
+Then publish a first post in about five minutes: [Erster Post](docs/QUICKSTART.md#erster-post-discord-ca-5-minuten).
+
+> **Before the first release.** There is no `v*` release tag yet. Until there is, `setup.sh` runs the `edge` image
+> (the newest build of `main`) and says so, and `install.sh` installs the newest pre-release chart (the same as
+> `--devel`). For a fixed state pin a `sha-<commit>` image tag (`--version sha-1234567` for `setup.sh`,
+> `--image-tag` for `install.sh`); see [Images built by GitHub](docs/DEPLOYMENT.md#images-built-by-github).
+
 ## Screenshots
 
 | Overview | Review with character counter and variants |
@@ -60,38 +90,19 @@ The worker deliberately gets no database credentials, no encryption key and no O
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (German) for the full design and [docs/API.md](docs/API.md) for the REST
 contract.
 
-## Quick start (Docker Compose)
-
-A step-by-step guide in German: [Schnellstart](docs/QUICKSTART.md).
-
-Requirements: Docker with Compose v2.20 or newer.
-
-```sh
-git clone https://github.com/Zenit-Hosting-de/ZenitCast.git
-cd ZenitCast/deploy/compose
-cp example.env .env
-# Generate the encryption key and put it into .env as ZENITCAST_ENCRYPTION_KEY:
-openssl rand -base64 32
-# Start app, worker, PostgreSQL and Redis:
-docker compose -f compose.json --profile deps up -d
-```
-
-Without the `deps` profile only `app` and `worker` start; point `ZENITCAST_DATABASE_URL` and `ZENITCAST_REDIS_URL` in
-`.env` at your existing instances.
-
-Open <http://localhost:8080> (or your `ZENITCAST_PUBLIC_URL`).
-
-### First setup with the setup key
+## First setup
 
 On first start, without any user, the instance is in **setup mode** and only `/setup` is reachable.
 
-1. Take the setup key from `ZENITCAST_SETUP_KEY`. If you did not set one, the app generated a random key and printed
-   it **once** to its log:
-   ```sh
-   docker compose -f compose.json logs app | grep -i "setup key"
-   ```
-2. Enter the key on `/setup` and create the first admin account.
+1. Take the setup key. Both installers print it at the end. Later you find it in `.env` as `ZENITCAST_SETUP_KEY`
+   (Compose) or in the Secret: `kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.setup-key}' | base64 -d`
+   (Helm and `install.sh`, release `zenitcast`). If no key was configured at all, the app generated one and logged
+   it **once**: `docker compose logs app | grep -i "setup key"`.
+2. Open `/setup` under your public URL, enter the key and create the first admin account.
 3. Setup mode ends for good; the key is worthless afterwards, even if the variable stays set.
+
+For admins the overview then shows the panel "Erste Schritte" (connect an LLM CLI, connect a platform account, optionally add
+a source, approve and schedule a first draft) until the required steps are done.
 
 Further users (roles admin, editor, reviewer) are created by an admin in the UI. Lost all admin access? Run
 `zenitcast admin reset --user <name>` inside the app container (add `--password-stdin` to read the new
@@ -105,7 +116,7 @@ The image contains no LLM CLI. In the UI, go to **LLM → Adapter**:
    vendor and that the vendor's terms apply (this is logged). The worker runs the preset's official install command;
    the CLI lands on the worker volume (`/data/tools`) and survives restarts and image updates. Output streams live into
    the UI.
-2. **Log in:** "Anmelden" starts the preset's login command in a terminal session that is streamed to the browser
+2. **Log in:** "Anmelden" starts the preset's login command in a terminal session that is streamed to the browser.
    Paste codes there as the CLI asks. CLIs that store their own login write it to `/data/cli-home`. Claude Code's
    `claude setup-token` stores nothing: it prints a long-lived token, which you enter via "Token hinterlegen"
    (encrypted in the database, passed to the CLI as `CLAUDE_CODE_OAUTH_TOKEN`). Alternative: upload the CLI's config
@@ -113,8 +124,13 @@ The image contains no LLM CLI. In the UI, go to **LLM → Adapter**:
 3. A health probe checks right away whether the adapter is ready. The overview shows each adapter as
    `UP`, `PAUSED`, `NOT_LOGGED_IN`, `NOT_INSTALLED`, `UNREACHABLE` or `DISABLED`.
 
-Without the UI you can still use the CLI directly, e.g. `docker compose -f compose.json exec worker claude` or
-`kubectl exec -it -n zenitcast deploy/worker -- claude`.
+Without the UI you can still use the CLI directly:
+
+```sh
+docker compose exec worker claude                                # Compose
+kubectl -n zenitcast exec -it deploy/zenitcast-worker -- claude  # Helm / install.sh, release zenitcast
+kubectl -n zenitcast exec -it deploy/worker -- claude            # deploy/k8s manifests
+```
 
 Usage limits are detected automatically: the adapter pauses until the reset time and the router falls back to the
 next adapter.
@@ -131,7 +147,10 @@ ship in [`defaults/`](defaults); a brand-voice example lives in `defaults/exampl
 
 ## Deployment
 
-- **Docker Compose:** [`deploy/compose/compose.json`](deploy/compose/compose.json)
+- **Docker Compose, one command:** [`deploy/compose/setup.sh`](deploy/compose/setup.sh) downloads
+  [`compose.json`](deploy/compose/compose.json), writes `.env` with generated secrets, starts app, worker, PostgreSQL
+  and Redis and prints the setup key. Run it again to update (it backs up the database first); `--backup`,
+  `--status` and `--domain` (HTTPS through the bundled Caddy proxy) are described with `--help`.
 - **Kubernetes** (own namespace `zenitcast`): [`deploy/k8s/`](deploy/k8s)
 - **Kubernetes, one command** (app, worker, bundled PostgreSQL and Valkey, generated secrets): the guided installer
   asks for namespace, access (Ingress class from the cluster, NodePort, LoadBalancer or port-forward), domain and
@@ -141,11 +160,14 @@ ship in [`defaults/`](defaults); a brand-voice example lives in `defaults/exampl
   curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/install.sh | bash
   ```
 
-  Step by step in German: [Schnellstart](docs/QUICKSTART.md#kubernetes-in-einem-schritt); options with `--help`,
+  Step by step in German: [Schnellstart](docs/QUICKSTART.md#kubernetes-in-einem-schritt); options with `--help`
+  (TLS: `--cert-manager-issuer`, `--tls-secret`, `--no-tls` or `--tls-upstream`; upgrades dump the bundled
+  PostgreSQL first),
   chart docs in [`deploy/helm/zenitcast`](deploy/helm/zenitcast/README.md). For production, use a managed
   PostgreSQL (`--external-db <secret>`).
-- Images: `ghcr.io/zenit-hosting-de/zenitcast` for `linux/amd64` and `linux/arm64`, tags `vX.Y.Z`, `X.Y` and
-  `latest`, signed with cosign (keyless) and published with an SBOM.
+- Images: `ghcr.io/zenit-hosting-de/zenitcast` for `linux/amd64` and `linux/arm64`, signed with cosign (keyless)
+  and published with an SBOM. Releases get the tags `vX.Y.Z`, `X.Y` and `latest`; every green commit on `main`
+  gets `edge` and `sha-<commit>` (the only tags until the first release).
 
 Details, backups and key rotation: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Local development:
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).

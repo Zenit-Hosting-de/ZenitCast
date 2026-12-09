@@ -28,14 +28,28 @@ Funktionen, die noch nicht fertig sind, sind mit **(geplant)** markiert.
 
 Solange es keinen Benutzer gibt, ist die Instanz im **Setup-Modus**: Nur `/setup` ist erreichbar.
 
-1. Hol dir den Setup-Key. Hast du `ZENITCAST_SETUP_KEY` gesetzt, ist es dieser Wert. Sonst hat die App beim Start einen
-   zufälligen Key erzeugt und **einmalig** ins Log geschrieben:
-   ```sh
-   docker compose -f compose.json logs app | grep -i "setup key"
-   ```
+1. Hol dir den Setup-Key:
+   - **Installationsskript:** `setup.sh` (Compose) und `install.sh` (Kubernetes) zeigen ihn am Ende an.
+   - **Helm/Kubernetes:** Er steht im Secret, Schlüssel `setup-key`:
+     ```sh
+     kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.setup-key}' | base64 -d; echo
+     ```
+   - **Compose:** Er steht in der `.env` als `ZENITCAST_SETUP_KEY` (`grep ZENITCAST_SETUP_KEY .env`).
+   - Ist kein Key gesetzt, hat die App beim Start einen zufälligen Key erzeugt und **einmalig** ins Log geschrieben
+     (Feld `setupKey`):
+     ```sh
+     docker compose logs app | grep -i "setup key"
+     ```
+
+   Kopier den Key ohne Leerzeichen; Groß- und Kleinschreibung zählt. Die Setup-Seite zeigt unter **Wo finde ich den
+   Setup-Key?** dieselben Befehle.
 2. Öffne die Adresse aus `ZENITCAST_PUBLIC_URL` (z. B. <http://localhost:8080>). Du landest automatisch auf `/setup`.
 3. Gib den Key ein und lege das erste **Admin-Konto** an (Benutzername, Anzeigename, Passwort).
 4. Danach ist der Setup-Modus dauerhaft beendet. Der Key ist ab jetzt wertlos, auch wenn die Variable gesetzt bleibt.
+
+Ist der Key falsch oder hast du zu oft probiert, bleibt die Seite beim Schritt mit dem Key. Fehler bei Benutzername
+oder Passwort stehen direkt am Feld. Hat inzwischen jemand anderes das Setup abgeschlossen, leitet dich die Seite zur
+Anmeldung weiter.
 
 Alle Admin-Zugänge verloren? Setz im App-Container ein neues Passwort:
 
@@ -127,7 +141,8 @@ Wenn das nicht klappt, gibt es zwei Alternativen:
   `tar.gz` oder `zip` hoch. Bei Claude Code ist das `~/.claude` (unter Linux liegt der Login in
   `~/.claude/.credentials.json`; unter macOS steckt er im Schlüsselbund, das Hochladen hilft dort also nicht).
 - **Token hinterlegen:** Wo die CLI einen langlebigen Token unterstützt (z. B. Claude Code), hinterlegst du ihn hier.
-  Er wird verschlüsselt in der Datenbank gespeichert und nur für den einzelnen Aufruf an den Worker übergeben.
+  Er wird verschlüsselt in der Datenbank gespeichert und nur für den einzelnen Aufruf an den Worker übergeben: beim
+  Preset `claude` als `CLAUDE_CODE_OAUTH_TOKEN`, bei allen anderen Presets als `ZENITCAST_CLI_TOKEN`.
 
 **Antigravity – noch nicht geprüft (F7):** Nach den Suchergebnissen zur offiziellen Doku speichert `agy` den Login im
 Schlüsselbund des Betriebssystems (unter Linux über D-Bus und einen laufenden Keyring-Dienst), Einstellungen liegen in
@@ -143,8 +158,9 @@ Muster, die du im Adapter anpassen kannst.
 Ohne UI geht es auch direkt im Container:
 
 ```sh
-docker compose -f compose.json exec worker claude
-kubectl exec -it -n zenitcast deploy/worker -- claude
+docker compose exec worker claude                                # Compose
+kubectl -n zenitcast exec -it deploy/zenitcast-worker -- claude  # Helm / install.sh, Release zenitcast
+kubectl -n zenitcast exec -it deploy/worker -- claude            # deploy/k8s manifests
 ```
 
 ### 3.3 Status und Routing
@@ -159,6 +175,12 @@ Nach jeder Anmeldung prüft eine Health-Probe sofort, ob der Adapter antwortet. 
 | `NOT_INSTALLED` | noch nicht installiert |
 | `UNREACHABLE` | Worker antwortet nicht |
 | `DISABLED` | in der Konfiguration abgeschaltet |
+
+Als Admin siehst du unter **LLM** bei jedem Adapter, der nicht `UP` ist, einen Hinweis auf den nächsten Schritt, z. B.
+bei `NOT_LOGGED_IN` „Klick auf Anmelden oder hinterlege ein Token.“ Bei `NOT_LOGGED_IN` und `UNREACHABLE` steht
+außerdem in der Zeile **Letzte Prüfung**, was die Probe gemeldet hat (Tokens und andere Geheimnisse sind darin
+unkenntlich gemacht, höchstens 300 Zeichen). Dieselbe Meldung zeigt die Benachrichtigung nach **Prüfen**. Ist noch
+kein Adapter `UP`, erklärt ein Hinweis oben die Reihenfolge: erst **Installieren**, dann **Anmelden**.
 
 Unter **LLM** legst du im Dokument `llm` fest, welcher Adapter für welche Aufgabe zuerst gefragt wird (`ideas`,
 `drafts`, `draft-variants`). Fällt der erste aus, springt der nächste ein. Ab Werk legen die Aufgaben unter
@@ -369,9 +391,25 @@ Für OAuth-Plattformen gilt:
 - Client-ID und Client-Secret trägst du unter **Konten → OAuth-Apps** pro Plattform ein (verschlüsselt gespeichert).
   Dort steht auch die fertige Redirect-URL zum Kopieren. Danach wählst du unter **Konto verbinden** die Plattform und
   meldest dich beim Anbieter an.
+- Passt die Redirect-URL nicht zu der Adresse, unter der du ZenitCast im Browser öffnest, oder nutzt sie `http://`
+  für einen anderen Host als `localhost`, zeigt die UI unter der Redirect-URL die Warnung **Prüfe die Redirect-URL**.
+  Setz dann `ZENITCAST_PUBLIC_URL` (Helm: `publicUrl`) auf die Adresse aus dem Browser; LinkedIn, X und Meta
+  verlangen HTTPS. Verbinden kannst du trotzdem, die Warnung ist nur ein Hinweis.
+- Die Installationsskripte zeigen die Redirect-URLs am Ende an:
+  `<ZENITCAST_PUBLIC_URL>/api/oauth/{linkedin,x,reddit,meta}/callback`. Mastodon registriert sich selbst.
 - Lässt sich der Stand einer OAuth-App nicht laden, steht dort **Nicht geladen** statt **Fehlt**. Deine gespeicherte
   App ist dann nicht weg. Klick auf **Erneut versuchen**.
 - Tokens werden vor Ablauf automatisch erneuert.
+
+**Fehlerbehebung beim Verbinden.** Lehnt der Anbieter die Anmeldung ab, kommst du mit einer Meldung zurück zu
+**Konten**:
+
+| Meldung | Ursache und Lösung |
+|---|---|
+| „Du hast den Zugriff nicht erlaubt.“ | Du hast beim Anbieter abgebrochen oder abgelehnt (`access_denied`). Verbinde erneut und erlaube den Zugriff. |
+| „Deiner App fehlt eine Berechtigung bzw. ein Produkt (siehe Anleitung der Plattform).“ | Der Anbieter verweigert einen Scope (`unauthorized_scope_error`, `invalid_scope`), z. B. LinkedIn ohne freigeschaltete Community Management API. Schalte das Produkt bzw. die Berechtigungen in deiner App frei (siehe die Plattform unten). |
+| „Die Redirect-URL in deiner App stimmt nicht mit … überein.“ | In der App beim Anbieter steht eine andere Redirect-URL (`redirect_uri_mismatch`). Trag genau die genannte URL ein; sie muss zu `ZENITCAST_PUBLIC_URL` passen. |
+| „Die Plattform hat die Anmeldung abgelehnt.“ | Ein anderer Fehler des Anbieters. Den Code und die Beschreibung des Anbieters schreibt die App ins Log (Warnung mit Plattform und Fehler). |
 
 **Konto trennen:** Solange für ein Konto Posts geplant sind oder gerade veröffentlicht werden, lässt es sich nicht
 trennen. Geplante Posts gehen nie still über ein anderes Konto derselben Plattform raus. Nimm sie zuerst unter
@@ -453,8 +491,11 @@ Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten
 - **Was du brauchst:** eine App vom Typ **web app** unter <https://www.reddit.com/prefs/apps>. Scopes:
   `identity read submit`. Beachte die Data-API-Bedingungen von Reddit; für manche Nutzungen musst du API-Zugang erst
   beantragen.
-- **Einstellungen pro Konto:** Subreddit, ggf. Flair (manche Subreddits verlangen eines) und ein eindeutiger
-  **User-Agent** im Format `<plattform>:<app-id>:<version> (by /u/<benutzername>)`. Reddit verlangt das.
+- **Einstellungen pro Konto:** Subreddit, ggf. Flair (manche Subreddits verlangen eines) und optional ein eigener
+  **User-Agent**. Reddit verlangt einen eindeutigen User-Agent. Lässt du das Feld leer, nimmt ZenitCast
+  `web:<Host>:zenitcast:<Version>`, also den Host aus `ZENITCAST_PUBLIC_URL` (ohne Port) und die ZenitCast-Version,
+  z. B. `web:cast.example.com:zenitcast:1.2.3`. Reddit bevorzugt eigene Angaben mit deinem Benutzernamen im Format
+  `<plattform>:<app-id>:<version> (by /u/<benutzername>)`.
 - **Rate-Limits:** ZenitCast liest die Rate-Limit-Header und wartet, bis das Fenster zurückgesetzt ist.
 - **Metriken:** Score, Kommentare, Upvote-Anteil.
 - Doku: [Reddit API](https://www.reddit.com/dev/api/), [OAuth2](https://github.com/reddit-archive/reddit/wiki/OAuth2),
@@ -522,8 +563,24 @@ Die **Übersicht** zeigt auf einen Blick:
 - wie viele Entwürfe auf Freigabe warten,
 - die nächsten geplanten Posts,
 - fehlgeschlagene Veröffentlichungen,
-- den Status der LLM-Adapter,
+- wie viele neue Ideen auf deine Entscheidung warten (**Neue Ideen**),
+- den Status der LLM-Adapter (nicht bereite und nicht installierte getrennt gezählt, mit Link zu **LLM**, wenn keiner
+  `UP` ist),
 - die zuletzt veröffentlichten Posts.
+
+**Erste Schritte** (nur für Admins): Solange die Einrichtung nicht fertig ist, zeigt die Übersicht oben eine Liste mit
+Links und dem Stand jedes Schritts (**Erledigt**, **Offen** oder **Optional**):
+
+1. LLM-CLI installieren und anmelden (erledigt, sobald ein Adapter `UP` ist),
+2. Plattform-Konto verbinden (erledigt, sobald ein Konto verbunden ist),
+3. Quelle anlegen (optional),
+4. Idee annehmen, Entwurf freigeben und planen (erledigt, sobald ein Post geplant oder veröffentlicht ist).
+
+Sind die Pflichtschritte erledigt, verschwindet die Liste.
+
+**Der Worker läuft nicht.** Meldet sich der Worker nicht mehr, zeigt die Übersicht oben eine rote Warnung: Quellen
+werden dann nicht abgerufen und geplante Posts nicht veröffentlicht. Prüf den Worker-Container und seine Logs
+(`docker compose logs worker` bzw. `kubectl -n zenitcast logs deploy/zenitcast-worker`).
 
 **Plattform-Metriken** werden nach 1 Stunde, 24 Stunden, 7 Tagen und danach wöchentlich bis 30 Tage abgefragt und als
 Momentaufnahmen gespeichert. Was es gibt, hängt von der Plattform ab (siehe [10](#10-plattformen-verbinden)).
@@ -582,6 +639,7 @@ doch angekommen, entsteht beim erneuten Versuch ein Duplikat. Prüf die Seite, b
 
 ### Weitere Hilfe
 
-Logs der App und des Workers (`docker compose -f compose.json logs app worker`) und das Audit-Log (Admin) helfen bei der
+Logs der App und des Workers (`docker compose logs app worker`, mit Helm `kubectl -n zenitcast logs
+deploy/zenitcast-app` und `deploy/zenitcast-worker`) und das Audit-Log (Admin) helfen bei der
 Ursachensuche. Fehler im Projekt meldest du auf GitHub; Sicherheitslücken meldest du vertraulich, siehe
 [SECURITY.md](../SECURITY.md).

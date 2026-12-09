@@ -66,6 +66,11 @@ Rules for tests:
 - **Migrations:** every file in `internal/store/migrations` needs a working `-- +goose Down` section, because
   `TestMigrateUpDownUp` runs all of them down and up again. Down migrations are for tests only; production rollback
   means restoring the backup taken before the update (see DEPLOYMENT.md, "Updates and rollback").
+- **Expand-only migrations:** the `-- +goose Up` section must leave a schema that the previous release can still read
+  and write, because during a rolling update old app pods keep running on the migrated database. Add tables, indexes
+  and columns that are nullable or have a default (e.g. `00015_adapter_probe_message.sql`: `text NOT NULL DEFAULT
+  ''`). Never drop, rename or retype a column or table that the previous release uses, and never add a `NOT NULL`
+  column without a default; do that in a later release, once no running version reads the old shape.
 
 Linting:
 

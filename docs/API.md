@@ -147,7 +147,7 @@ platform reported (Retry-After or rate-limit reset), up to the configured number
 | GET/POST | `/api/campaigns` | any / E | |
 | PATCH/DELETE | `/api/campaigns/{id}` | E | |
 | GET | `/api/campaigns/{id}/report` | any | `?limit=` (default 50, max 200), `?offset=`. `{"campaign", "byPlatform": [{"platform","posts","likes","shares","comments","impressions","clicks","impressionMetrics"}], "posts": [...], "totalPosts", "offset", "limit"}`; `byPlatform` sums all posts of the campaign, `posts` is one page (newest first). `impressionMetrics` names the kind of impression numbers summed (Meta: `views`/`impressions`); two entries mean a mixed sum. `PATCH /api/campaigns/{id}` answers 409 `slug_in_use` when it sets a new slug while drafts of the campaign already carry links with the old one |
-| GET | `/api/dashboard` | any | `{"pendingReview": n, "scheduled": n, "scheduledNext": [...], "failed": n, "adapters": [...], "recentPublications": [...], "newIdeas": n, "failedEntries": n, "publishedLastWeek": n, "runningJobs": n, "failedJobs": n, "workerAlive": bool}` |
+| GET | `/api/dashboard` | any | `{"pendingReview": n, "scheduled": n, "scheduledNext": [...], "failed": n, "adapters": [...], "recentPublications": [...], "newIdeas": n, "failedEntries": n, "publishedLastWeek": n, "runningJobs": n, "failedJobs": n, "workerAlive": bool, "accountsConnected": n, "sources": n}` |
 
 ### App-password accounts (Bluesky)
 
@@ -164,9 +164,25 @@ Platforms with `"auth": "app-password"` are connected with `POST /api/accounts`:
 - `displayName` defaults to `@handle`; the stored settings get the normalized `serviceUrl`, `did` and `handle`.
 - Errors: missing input → 422 `invalid` (`credentials.identifier`, `credentials.appPassword`); login refused (wrong app password, inactive account, invalid service URL) → 422 `connect_failed`; service unreachable → 502 `upstream_unavailable`.
 
+Dashboard fields used by the first-run panel and the worker alert of the overview: `workerAlive` is false when the
+worker has not reported recently (no LLM jobs run), `runningJobs` and `failedJobs` count LLM jobs, `newIdeas` counts
+ideas waiting for a decision, `accountsConnected` counts platform accounts with status `connected` (expired or
+disconnected ones are not counted) and `sources` counts all configured sources.
+
+`AdapterState` (in `/api/llm/adapters`, `/api/llm/adapters/{id}/probe` and the dashboard): `{"adapter", "health",
+"installedVersion", "installConfirmedBy", "installConfirmedAt", "pausedUntil", "pauseReason", "lastProbeAt",
+"lastProbeMessage", "updatedAt"}`. `health` is one of `UP`, `PAUSED`, `NOT_LOGGED_IN`, `NOT_INSTALLED`,
+`UNREACHABLE`, `DISABLED`. `lastProbeMessage` is the reason the last probe did not find the adapter `UP`, with
+secrets (such as the stored CLI token) redacted and cut to 300 characters; it is cleared when the adapter is `UP` and
+omitted when empty, like the other optional fields.
+
 ## Health (no `/api` prefix)
 
 `GET /healthz` (liveness), `GET /readyz` (readiness), `GET /metrics` (Prometheus), `GET /api/health/llm` (per adapter).
+`/readyz` of the app answers `{"status": "ok"|"unavailable", "checks": {"database", "redis", "encryption_key"}}`,
+each check `ok` or `unavailable`, `encryption_key` also `mismatch` when stored values need an encryption key that is
+not configured (left out while the database is unavailable); any failed check gives 503. The worker reports only
+`redis`.
 With `ZENITCAST_METRICS_ADDR` set, `/metrics` is only served on that separate listener and answers 404 on the main one.
 
 Saving, restoring or importing the `llm` configuration starts an immediate health probe (with the stored token) for
