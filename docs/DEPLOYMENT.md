@@ -49,7 +49,8 @@ secrets).
 | `ZENITCAST_SETUP_KEY` | app | no | generated | key for the first admin account; if unset, one is generated and logged once |
 | `ZENITCAST_PUBLIC_URL` | app | yes | | public base URL, e.g. `https://zenitcast.example.com`; OAuth callbacks are `<URL>/api/oauth/<platform>/callback`, and its host is part of the default Reddit User-Agent `web:<host>:zenitcast:<version>` |
 | `ZENITCAST_LISTEN_ADDR` | all | no | `:8080` | HTTP listen address (the worker serves only health and metrics) |
-| `ZENITCAST_METRICS_ADDR` | all | no | | separate listen address for `/metrics`, e.g. `:9090`; when set, `/metrics` is no longer served on `ZENITCAST_LISTEN_ADDR` |
+| `ZENITCAST_METRICS_ADDR` | all | no | (Compose: `:9090`) | separate listen address for `/metrics`, e.g. `:9090`; when set, `/metrics` is no longer served on `ZENITCAST_LISTEN_ADDR` |
+| `ZENITCAST_PUBLISH_MAX_LATENESS` | app | no | `6h` | how late a scheduled post may still be published, as a Go duration (`6h`, `90m`). A post that has not been sent and is overdue by more than this, for example after downtime, fails with code `missed` instead of going out late; users can still send it with „Erneut versuchen“. `0` turns the check off; negative or invalid values stop the start. The Compose file, the Kubernetes manifests and the Helm chart do not pass it yet, so the default applies there unless you add it to the app container's environment |
 | `ZENITCAST_TRUSTED_PROXIES` | app | no | | comma-separated IP addresses or CIDRs of reverse proxies, e.g. `10.0.0.0/8,fd00::/8`; their `X-Forwarded-For` header determines the client IP (login rate limits, audit log, request log). Empty: no proxy is trusted |
 | `ZENITCAST_DATA_DIR` | worker, app | no | `/data` | volume for `tools/` (installed CLIs), `cli-home/` (login data) and `presets/` (extra presets); the app only reads `presets/` |
 | `ZENITCAST_GITHUB_TOKEN` | app | no | | GitHub token for the changelog source (GitHub releases API); raises the rate limit, read-only access is enough |
@@ -107,6 +108,16 @@ non-public schema this way. For backups of a shared database see [Backup and res
   `ALTER ROLE zenitcast SET search_path = zenitcast;`. Never put `search_path` into `ignore_startup_parameters`:
   PgBouncer would then drop it silently and ZenitCast would migrate into `public`.
 - Size `pool_max_conns` against the pooler's `default_pool_size`, not against PostgreSQL's `max_connections`.
+
+### Publishing connections and private networks
+
+The connectors (Mastodon, Bluesky, Discord, LinkedIn, X, Reddit, Meta) check every connection on the connected socket
+address, like the source fetches below: loopback, link-local (including `169.254.169.254`), unspecified, multicast
+and known cloud metadata addresses are always refused, so an account's instance URL cannot be used to reach the
+server itself or the cloud metadata service. Private LAN addresses (RFC 1918, `fc00::/7`, `100.64.0.0/10`) are
+allowed, so a self-hosted Mastodon instance on your network keeps working; there is no switch to block them.
+A refused connection fails the post permanently with „Die Adresse des Servers ist nicht erlaubt (lokale oder interne
+Adresse).“ Connections to an HTTP proxy from `HTTPS_PROXY`/`HTTP_PROXY` are not checked; the proxy decides.
 
 ### Source fetches and private networks
 
@@ -721,6 +732,16 @@ notes).
 | `GET /api/health/llm` | per-adapter state (`UP`, `PAUSED`, `NOT_LOGGED_IN`, ...) |
 
 The image's `HEALTHCHECK` runs `zenitcast healthcheck`, which queries the local `/healthz`.
+
+`/api/health/llm` is public for monitoring, but anonymous callers get only the overall `status` (`UP`, `DEGRADED`,
+`DOWN`) and `adapter` and `health` per adapter; the installed version, pause end and last probe time need a valid
+session.
+
+**Docker Compose:** `example.env` and `setup.sh` set `ZENITCAST_METRICS_ADDR=:9090`, so `/metrics` is served on port
+9090 inside the compose network only (scrape `http://app:9090/metrics` and `http://worker:9090/metrics` from a
+container on that network); `compose.json` does not publish the port. The bundled Caddy also answers `/metrics` and
+`/metrics/*` with 404. When `setup.sh` adds the variable to an existing `.env`, it prints a warning; set
+`ZENITCAST_METRICS_ADDR=` (empty) to keep `/metrics` on the web port, where Caddy still blocks it.
 
 **Separate metrics port.** Set `ZENITCAST_METRICS_ADDR=:9090` (app and worker) to serve `/metrics` only on that
 port. The main listener then answers `/metrics` with 404, so a reverse proxy or ingress in front of port 8080 can

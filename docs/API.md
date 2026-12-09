@@ -5,7 +5,8 @@ Errors: `{"error": {"code": "not_found", "message": "…"}}` with a matching HTT
 Auth: session cookie `__Host-zc_session` when `ZENITCAST_PUBLIC_URL` is `https://` (HttpOnly, Secure, SameSite=Lax,
 `Path=/`), `zc_session` over plain `http://` (HttpOnly, SameSite=Lax); every non-GET request sends header
 `X-CSRF-Token` with the value from `GET /api/auth/me`. A successful login ends the session of the cookie the
-request still carries before the new cookie is set. Roles: A = admin, E = editor, R = reviewer; "any" = any logged-in user.
+request still carries before the new cookie is set. Sessions slide with use (7 days idle) but end at the latest 30
+days after login (absolute lifetime); an older session is rejected with `401` and deleted. Roles: A = admin, E = editor, R = reviewer; "any" = any logged-in user.
 
 ## Setup and auth
 
@@ -16,6 +17,7 @@ request still carries before the new cookie is set. Roles: A = admin, E = editor
 | POST | `/api/auth/login` | public | `{"username","password"}` → `{"user": User, "csrfToken"}` |
 | POST | `/api/auth/logout` | any | `204` |
 | GET | `/api/auth/me` | any | `{"user": User, "csrfToken"}` |
+| POST | `/api/auth/password` | any | `{"currentPassword","newPassword"}` → `204`; changes the caller's own password and ends all other sessions of the user (the current one stays). A wrong current password gives `422` `invalid_password` with a detail on `currentPassword`; a new password that is too short or too long gives `422` `invalid` with a detail on `newPassword`; shares the per-user-name rate limit with the login (`429`) |
 | GET/POST | `/api/users` | A | list / create `{"username","displayName","password","role"}` |
 | PATCH/DELETE | `/api/users/{id}` | A | `{"displayName"?,"role"?,"active"?,"password"?}` |
 
@@ -106,7 +108,7 @@ a detail on `accessKey`, so the key never goes to another server unnoticed. The 
 | Method | Path | Role | Body / Result |
 |---|---|---|---|
 | GET | `/api/drafts?status&platform&limit` | any | `[PlatformDraft & {"post": Post, "idea": Idea}]`; `limit` default 100, max 500 |
-| GET | `/api/drafts?view=summary&status&platform&limit` | any | `{"items": [{"id","postId","platform","variantNo","adapter","status","version","selected","excerpt","warningCount","updatedAt","ideaId","ideaTitle"}], "hasMore": bool}`; short rows for the review list (`excerpt` = first 100 characters + "…"), newest first; `hasMore` is true when more drafts match than `limit` |
+| GET | `/api/drafts?view=summary&status&platform&limit` | any | `{"items": [{"id","postId","platform","variantNo","adapter","status","version","selected","excerpt","warningCount","overLimit","updatedAt","ideaId","ideaTitle"}], "hasMore": bool}`; short rows for the review list (`excerpt` = first 100 characters + "…"), newest first; `overLimit` is true when the validation reports `too-long` (as on `GET /api/drafts/{id}`); `hasMore` is true when more drafts match than `limit` |
 | GET | `/api/drafts/{id}` | any | `{"draft": PlatformDraft, "post", "idea", "variants": PlatformDraft[], "events": ReviewEvent[], "validation": [{"code","message"}]}`; validation (also the stored `warnings`) uses the limits of the draft's `accountId` when set (e.g. Mastodon instance character limit) |
 | PATCH | `/api/drafts/{id}` | E | `{"text"?,"hashtags"?,"linkUrl"?,"accountId"?}` → `PlatformDraft` (version+1, status back to IN_REVIEW if it was APPROVED/SCHEDULED) |
 | POST | `/api/drafts/{id}/submit` | E | DRAFT → IN_REVIEW |
@@ -131,6 +133,13 @@ a detail on `accessKey`, so the key never goes to another server unnoticed. The 
 
 Transient publish errors put the entry back to PLANNED at the later of the retry backoff and the retry time the
 platform reported (Retry-After or rate-limit reset), up to the configured number of attempts; then it is FAILED.
+A 429 with a known reset time does not count as an attempt (up to 20 rate-limited runs per entry) and pauses the whole
+account until then: other due entries of that account go back to PLANNED at the reset time without calling the
+platform. An entry that has not been sent and is overdue by more than `ZENITCAST_PUBLISH_MAX_LATENESS` (default 6h)
+fails with error code `missed` (in the audit log; the reason is in the publication's `lastError`) instead of being
+published late; after an `auth` error the account is marked `expired`, and its further entries fail with `auth` at
+once until it is `connected` again. `POST /api/schedule/{id}/retry` still publishes a `missed` entry right away.
+Discord fails with `uncertain` instead of resending when an earlier attempt may have reached Discord.
 
 ## Accounts, campaigns, metrics
 
@@ -179,6 +188,9 @@ omitted when empty, like the other optional fields.
 ## Health (no `/api` prefix)
 
 `GET /healthz` (liveness), `GET /readyz` (readiness), `GET /metrics` (Prometheus), `GET /api/health/llm` (per adapter).
+`/api/health/llm` is public and answers `{"status": "UP"|"DEGRADED"|"DOWN", "adapters": [{"adapter", "health"}]}`;
+only with a valid session does each adapter also carry `version`, `pausedUntil` and `lastProbeAt` (each omitted when
+empty).
 `/readyz` of the app answers `{"status": "ok"|"unavailable", "checks": {"database", "redis", "encryption_key"}}`,
 each check `ok` or `unavailable`, `encryption_key` also `mismatch` when stored values need an encryption key that is
 not configured (left out while the database is unavailable); any failed check gives 503. The worker reports only

@@ -130,6 +130,20 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - Documentation: one install path per method through to a first published Discord post (README „Install“, German
   „Schnellstart“), Compose reverse proxy and backup/restore, restoring into a new cluster, Helm key rotation, the
   encryption key check and the expand-only migration rule.
+- Users can change their own password under Einstellungen → „Mein Konto“ (`POST /api/auth/password`, `204`; a wrong
+  current password gives `422` `invalid_password`); all other sessions of the user are ended and the change is
+  audited as `user.password_change`. The settings page is still admin-only, so other roles cannot reach the dialog
+  yet.
+- `ZENITCAST_PUBLISH_MAX_LATENESS` (default `6h`, `0` turns it off): a post that was not sent and is overdue by more
+  than this, for example after downtime, fails with code `missed` instead of going out late; „Erneut versuchen“
+  still sends it.
+- Review list: the selected variant shows „Gewählt“, the others „Alternative – wird nicht veröffentlicht“, and a „Zu
+  lang“ badge marks drafts over the character limit (`overLimit` in the draft summary).
+- Schedule: moving an entry opens a dialog with a fixed time (checked to be in the future) or the next free time
+  slot of the entry's platform and account.
+- Draft editor: Ctrl/Cmd+S saves unsaved text.
+- Audit log entries for time slots, campaigns, source polls, adapter probes, LLM job retries and account tests
+  (`slot.*`, `campaign.*`, `source.poll`, `llm.probe`, `llm.job_retry`, `account.test`).
 
 ### Changed
 
@@ -170,6 +184,18 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   leads to the login; the setup page explains where to find the key.
 - OAuth callback errors of the platforms are mapped to clear messages for a denied access, a missing scope and a
   redirect URL mismatch; the provider's error is logged, never shown.
+- Sessions end at the latest 30 days after login, however often they are used.
+- Compose: `setup.sh` and `example.env` set `ZENITCAST_METRICS_ADDR=:9090`, so `/metrics` stays inside the compose
+  network (an explicit empty value keeps the old behaviour), and the bundled Caddy answers `/metrics` with 404.
+- `GET /api/health/llm` returns only the overall status and each adapter's health to anonymous callers; version,
+  pause end and last probe time need a session.
+- Saving an approved, scheduled or failed draft asks first, because it withdraws the approval and cancels its
+  planned entries; a warning shows while such a draft has unsaved text.
+- A save conflict keeps your text: the editor loads the current state and lets you save your text over it or take
+  the current state.
+- Sources: internal poll errors show a fixed German text at the source and log the details.
+- LLM call retention deletes in batches of 5000 rows; new indexes on the account and campaign references and for
+  the recent publications list (migration `00016`).
 
 ### Fixed
 
@@ -214,6 +240,18 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - Limit and login patterns only match the CLI's error output; dropped terminal input and trimmed session output
   are shown to the user; saved or removed CLI tokens reach the worker at once.
 - A blank access key field keeps the stored key; only the explicit remove action deletes it.
+- Scheduling: a 429 with a known reset time no longer uses up attempts and pauses the whole account until then;
+  entries that had not started when the app stops go back to PLANNED; a post the platform accepted is recorded
+  in Redis first and the database write is retried, so a failed write never leads to a second post; an `auth`
+  error marks the account `expired`, and its further posts fail at once until it is connected again.
+- Discord: an automatic retry no longer resends a message whose earlier request may have reached Discord; it fails
+  with `uncertain` and asks you to check the channel.
+- Mastodon: a retry more than 50 minutes after the first attempt (outside the idempotency key window) first looks
+  for an earlier status with the same text and uses it instead of posting again.
+- Sources: feed item URLs are canonicalised (http/https, host case, default ports, fragments, `utm_*`/`mc_*`,
+  `fbclid`, `gclid`, query order, trailing slash), so a feed that moves to https or adds tracking parameters
+  creates no duplicates; items stored before are still recognised.
+- Schedule page: moving or cancelling an entry that changed meanwhile reloads the list.
 
 ### Security
 
@@ -233,5 +271,7 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   `bypassPermissions` permission mode, in any quoting.
 - Logins wait at most 2 s for a password hashing slot and are additionally limited per user name.
 - Brand check folds ß, ẞ and SS together and removes duplicate and invisible phrases from prompts.
+- Connectors refuse connections to loopback, link-local (including `169.254.169.254`), unspecified, multicast and
+  cloud metadata addresses, checked on the connected socket; private LAN addresses stay allowed.
 
 [Unreleased]: https://github.com/Zenit-Hosting-de/ZenitCast/commits/main

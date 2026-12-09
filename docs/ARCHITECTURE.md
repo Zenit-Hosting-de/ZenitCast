@@ -140,7 +140,8 @@ die den Wert aus einer Datei liest (Docker-/Kubernetes-Secrets).
 | `ZENITCAST_SETUP_KEY` | app | nein | Einrichtungsschlüssel (siehe 11.1); fehlt er, wird einer erzeugt und einmalig ins Log geschrieben |
 | `ZENITCAST_PUBLIC_URL` | app | ja | öffentliche Adresse, für OAuth-Callbacks und Links |
 | `ZENITCAST_LISTEN_ADDR` | alle | nein (`:8080`) | HTTP-Port (beim Worker nur Health/Metriken) |
-| `ZENITCAST_METRICS_ADDR` | alle | nein (leer) | eigene Adresse für `/metrics` (z. B. `:9090`); gesetzt, liefert `ZENITCAST_LISTEN_ADDR` kein `/metrics` mehr |
+| `ZENITCAST_METRICS_ADDR` | alle | nein (leer; Compose: `:9090`) | eigene Adresse für `/metrics` (z. B. `:9090`); gesetzt, liefert `ZENITCAST_LISTEN_ADDR` kein `/metrics` mehr |
+| `ZENITCAST_PUBLISH_MAX_LATENESS` | app | nein (`6h`) | wie spät ein geplanter Post höchstens noch gesendet wird (Go-Dauer, z. B. `6h`, `90m`); älter gilt er als verpasst (siehe 9); `0` schaltet die Prüfung ab |
 | `ZENITCAST_TRUSTED_PROXIES` | app | nein (leer) | kommagetrennte IPs/CIDRs von Reverse-Proxys, deren `X-Forwarded-For` für die Client-IP (Rate-Limits, Audit, Logs) gilt; leer = keinem Proxy vertrauen |
 | `ZENITCAST_DATA_DIR` | worker | nein (`/data`) | Volume für `tools/` (installierte CLIs) und `cli-home/` (Login-Daten) |
 | `ZENITCAST_GITHUB_TOKEN` | app | nein | GitHub-Token für die Changelog-Quelle (GitHub-Releases-API, höheres Rate-Limit); nur Lesezugriff nötig |
@@ -444,6 +445,14 @@ type SourcePlugin interface {
   stabile externe IDs im Cursor. Verbindungen zu Loopback-, Link-Local- (u. a. `169.254.169.254`) und bekannten
   Cloud-Metadaten-Adressen werden beim Verbindungsaufbau abgelehnt, auch nach Weiterleitungen; private Netze bleiben
   für Intranet-Feeds erreichbar, außer bei `ZENITCAST_SOURCES_BLOCK_PRIVATE=true`.
+- Feed-Einträge (`rss`, `changelog` im Feed-Modus) mit URL werden zusätzlich über die kanonische URL
+  dedupliziert: Schema und Host klein, `http` und `https` gleich, ohne Standardport, Benutzerangaben, Fragment,
+  `utm_*`-/`mc_*`-Parameter, `fbclid`, `gclid` und abschließenden Schrägstrich, restliche Parameter sortiert. Ein Feed,
+  der von `http` auf `https` umstellt oder Tracking-Parameter anhängt, liefert so keine Duplikate; vor dieser Änderung
+  gespeicherte Fingerabdrücke werden mitgeprüft (keine Migration).
+- Interne Fehler beim Abruf (z. B. Datenbankfehler, Panik eines Plugins) zeigen an der Quelle nur „Der Abruf ist
+  wegen eines internen Fehlers fehlgeschlagen. Details stehen im Server-Log.“; der vollständige Fehler steht mit
+  Quellen-ID und Typ im Log (`source poll failed`).
 - Pro Quelle einstellbar: Ideen automatisch erzeugen (Standard an), **Auto-Freigabe (Standard aus)**,
   Standard-Kampagne, Zielplattformen.
 
@@ -508,6 +517,32 @@ Status eines Plattform-Entwurfs:
 - **Idempotenz:** jede Veröffentlichung hat einen `idempotency_key` (Mastodon: Header `Idempotency-Key`). Hängt ein
   Eintrag nach einem Absturz in `PUBLISHING`, wird vor einem neuen Versuch geprüft, ob schon eine `external_post_id` existiert.
 - Retry bei 5xx, Netzfehlern und 429 (mit `Retry-After`), sonst `FAILED` mit Fehlermeldung in der UI.
+- **Verpasste Termine:** Liegt der geplante Zeitpunkt eines noch nicht gesendeten Eintrags (Entwurf noch `SCHEDULED`)
+  mehr als `ZENITCAST_PUBLISH_MAX_LATENESS` (Standard 6 h, `0` = aus) zurück, etwa nach einer Downtime, ruft der
+  Scheduler den Connector nicht auf: Der Eintrag schlägt endgültig mit Code `missed` fehl („Verpasst: ZenitCast war
+  zum geplanten Zeitpunkt (…) nicht erreichbar. …“), der Verlauf zeigt „publishing“ und dann „failed“. Das gilt auch
+  für nach einem Absturz wieder aufgenommene Einträge, für die noch nichts gesendet wurde. **Erneut versuchen**
+  (`POST /api/schedule/{id}/retry`) sendet den Post trotzdem sofort. Gemessen wird ab `planned_at`; ein Requeue nach
+  einem vorübergehenden Fehler oder Rate-Limit verschiebt diesen Zeitpunkt.
+- **Rate-Limits pro Konto:** Ein 429 mit bekannter Wartezeit setzt in Redis die Sperre
+  `<prefix>schedule:ratelimit:<platform>:<accountId>` bis zu diesem Zeitpunkt. Weitere fällige Einträge desselben
+  Kontos gehen ohne Connector-Aufruf, ohne Publication und ohne gezählten Versuch zurück auf `PLANNED` zum
+  Sperrzeitpunkt, mit dem Verlaufseintrag „Wartet auf das Rate-Limit von <Plattform> bis <Zeit>.“. Rate-limitierte
+  Läufe eines Eintrags (bis 20, Zähler `<prefix>schedule:ratelimited:<entryId>`) zählen nicht gegen die maximale
+  Versuchszahl. Mit mehreren Workern kann vor dem ersten 429 noch je ein paralleler Aufruf durchgehen.
+- **Abgelaufene Konten:** Ein Berechtigungsfehler (`auth`) setzt das Plattformkonto auf `expired`. Weitere Einträge
+  dieses Kontos schlagen danach sofort mit `auth` fehl, ohne Connector-Aufruf, bis das Konto wieder `connected` ist
+  (erneuerter Token oder erfolgreiches **Testen** auf der Seite Konten). Verbindet man die Plattform neu, entsteht
+  derzeit ein neues Konto; Entwürfe am alten Konto müssen dann neu geplant werden oder das alte Konto per **Testen**
+  wieder auf `connected` gebracht werden.
+- **Ergebnis sichern:** Nach einem erfolgreichen Post schreibt der Scheduler zuerst
+  `<prefix>schedule:posted:<idempotencyKey>` (`externalId`, URL, 7 Tage) in Redis und speichert dann die Publication;
+  dieser Schreibvorgang wird bis zu 6-mal mit wachsender Pause (ab 1 s, zusammen etwa 31 s) wiederholt. Scheitert die
+  Datenbank trotzdem, bleibt der Eintrag `DUE`; die Wiederaufnahme findet den Redis-Schlüssel und schließt den Eintrag
+  ab, ohne erneut zu posten.
+- **Herunterfahren:** Fällige Einträge, deren Veröffentlichung beim Stopp noch nicht begonnen hat, gehen ohne Versuch
+  und ohne Verlaufseintrag zurück auf `PLANNED` zu ihrer ursprünglichen Zeit; ein laufender Connector-Aufruf wird nicht
+  abgebrochen.
 - Uhrzeit überall über eine injizierte Clock (testbar).
 
 ### Connector-Interface
@@ -531,6 +566,23 @@ type Connector interface {
 | LinkedIn | OAuth2, Organisationsseite | Posts API | Share Statistics | Phase 2 |
 | X | OAuth2 (PKCE) | `POST /2/tweets` | public_metrics (je nach API-Tarif) | Phase 2 |
 | Reddit | OAuth2 | `/api/submit` | Score, Kommentare | Phase 2 |
+
+- **Discord** hat keinen Idempotency-Key. Vor dem POST speichert der Connector `sentAt` im Zustand der Publication.
+  Bricht die Verbindung ab, nachdem die Anfrage Discord erreicht haben kann, sendet der automatische Wiederholversuch
+  nicht noch einmal, sondern schlägt endgültig mit Code `uncertain` fehl („Discord hat nicht geantwortet; die
+  Nachricht wurde möglicherweise bereits gesendet. Prüfe den Kanal und sende sie bei Bedarf erneut.“). Kam keine
+  Verbindung zustande oder antwortete Discord mit 4xx (auch 429), wird der Zustand zurückgesetzt und normal
+  wiederholt. Ein manuelles **Erneut versuchen** sendet wieder.
+- **Mastodon:** Der Idempotency-Key gilt auf dem Server nur etwa eine Stunde. Ein automatischer Wiederholversuch mehr
+  als 50 Minuten nach dem ersten Versuch sucht deshalb zuerst unter den letzten 20 eigenen Posts
+  (`verify_credentials`, `/api/v1/accounts/:id/statuses`) einen seit dem ersten Versuch erstellten Post mit gleichem
+  Text und übernimmt ihn statt neu zu posten. Ein vorübergehender Fehler dieser Suche verschiebt den Versuch; ein
+  endgültiger (z. B. Token ohne Lese-Scope) führt zum normalen POST mit Idempotency-Key.
+- **Adressschutz:** Alle Connector-Clients prüfen jede Verbindung auf der aufgelösten Socket-Adresse und lehnen
+  Loopback, Link-Local (u. a. `169.254.169.254`), unspezifizierte, Multicast- und bekannte Cloud-Metadaten-Adressen
+  ab; private Netze (RFC 1918, `fc00::/7`, `100.64.0.0/10`) bleiben für selbst gehostete Instanzen erlaubt.
+  Verbindungen zu einem HTTP-Proxy aus `HTTPS_PROXY`/`HTTP_PROXY` werden nicht geprüft. Eine abgelehnte Verbindung
+  schlägt endgültig fehl: „Die Adresse des Servers ist nicht erlaubt (lokale oder interne Adresse).“
 
 OAuth-Client-IDs und -Secrets der Plattformen werden in der UI pro Plattform eingetragen und verschlüsselt gespeichert.
 Callback: `${ZENITCAST_PUBLIC_URL}/api/oauth/{platform}/callback`. Tokens werden vor Ablauf automatisch erneuert.
@@ -572,7 +624,10 @@ Callback: `${ZENITCAST_PUBLIC_URL}/api/oauth/{platform}/callback`. Tokens werden
    (Benutzername, Passwort mit Argon2id).
 4. Danach ist der Setup-Modus dauerhaft beendet; der Key ist wertlos, auch wenn die Variable gesetzt bleibt.
 5. Weitere Benutzer legt ein Admin in der UI an. Rollen: **Admin** (Konten, Konfiguration, CLIs), **Editor**
-   (Ideen, Entwürfe), **Reviewer** (Freigabe). Sessions per HttpOnly-/SameSite-Cookie mit CSRF-Schutz.
+   (Ideen, Entwürfe), **Reviewer** (Freigabe). Sessions per HttpOnly-/SameSite-Cookie mit CSRF-Schutz. Eine Sitzung
+   verlängert sich bei Nutzung (7 Tage Leerlauf), endet aber spätestens 30 Tage nach der Anmeldung.
+   Eigenes Passwort ändern: `POST /api/auth/password` mit dem aktuellen Passwort (gleiches Limit pro Benutzername wie
+   die Anmeldung); alle anderen Sitzungen des Benutzers werden beendet.
    OIDC kann später ergänzt werden.
 
 Wer alle Admin-Zugänge verliert, setzt per `zenitcast admin reset --user <name> [--password-stdin]` im Container ein neues
@@ -582,9 +637,15 @@ Passwort; alle Sitzungen dieses Benutzers werden beendet.
 
 - Tokens, Webhook-URLs und OAuth-Secrets: AES-256-GCM mit `ZENITCAST_ENCRYPTION_KEY`, zufälliger Nonce pro Wert,
   Schlüsselversion für die Rotation. Sie werden nie geloggt und nie ans Frontend geschickt (nur „verbunden, läuft ab am …“).
-- Audit-Log für Anmeldungen, Konfigurationsänderungen, Freigaben, CLI-Installationen und Login-Sitzungen. Einträge
+- Audit-Log für Anmeldungen, Passwortänderungen, Konfigurationsänderungen, Freigaben, CLI-Installationen und
+  Login-Sitzungen, Adapter-Prüfungen (`llm.probe`) und Job-Wiederholungen (`llm.job_retry`), Zeitslots
+  (`slot.create/update/delete`), Kampagnen (`campaign.create/update/delete`), Quellen (`source.create/update/delete`,
+  `source.poll`, `source.item.ideas`) und Kontotests (`account.test`). Einträge
   älter als `auditLogRetentionDays` (Dokument `general`, Standard 365 Tage, mindestens 30) löscht die stündliche
   Wartung der App in Stapeln zu 5000 Zeilen (Datensparsamkeit).
+- `GET /api/health/llm` ist für das Monitoring öffentlich, liefert ohne gültige Sitzung aber nur den Gesamtstatus
+  und pro Adapter `adapter` und `health`; Version, Pausenende und letzte Prüfung nur mit Sitzung.
+- Connector-Verbindungen sind gegen interne Adressen geschützt (siehe 9, Adressschutz).
 - Prompt-Injection aus Quellen: Inhalte sind im Prompt als Daten markiert; der Agent läuft ohne Werkzeuge, und jede
   Ausgabe wird von einem Menschen freigegeben.
 

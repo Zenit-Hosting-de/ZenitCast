@@ -71,6 +71,13 @@ Rules for tests:
   and columns that are nullable or have a default (e.g. `00015_adapter_probe_message.sql`: `text NOT NULL DEFAULT
   ''`). Never drop, rename or retype a column or table that the previous release uses, and never add a `NOT NULL`
   column without a default; do that in a later release, once no running version reads the old shape.
+- **Indexes on large tables:** a plain `CREATE INDEX` inside the migration transaction blocks writes to the table
+  until it is built. Migrations up to `00016_account_campaign_fk_indexes.sql` do that, which is fine for the table
+  sizes so far. Future index migrations on tables that can be large in production (`publication`, `platform_draft`,
+  `idea`, `source_item`, `llm_call`, `audit_log`, ...) should start the file with `-- +goose NO TRANSACTION` and use
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS` (and `DROP INDEX CONCURRENTLY IF EXISTS` in the Down section). Keep such a
+  file to index statements only, because nothing in it runs in a transaction. A failed concurrent build leaves an
+  `INVALID` index that `IF NOT EXISTS` would skip, so drop it before retrying.
 
 Linting:
 

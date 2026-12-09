@@ -78,6 +78,16 @@ gilt wirklich das Vier-Augen-Prinzip.
 
 Anmeldung per OIDC/SSO ist **(geplant)**.
 
+**Eigenes Passwort ändern:** Unter **Einstellungen → Mein Konto** klickst du auf **Passwort ändern** und gibst dein
+aktuelles Passwort und zweimal das neue ein (mindestens 12 Zeichen). Danach bleibst du angemeldet, alle anderen
+Sitzungen deines Kontos werden abgemeldet („Passwort geändert. Andere Sitzungen wurden abgemeldet.“). Ein falsches
+aktuelles Passwort meldet „Das aktuelle Passwort stimmt nicht.“; zu viele Fehlversuche sperren wie bei der Anmeldung
+eine Weile. Die Seite **Einstellungen** öffnen derzeit nur Admins; Editoren und Reviewer lassen ihr Passwort von einem
+Admin zurücksetzen.
+
+**Sitzungen:** Eine Anmeldung verlängert sich, solange du ZenitCast nutzt (nach 7 Tagen ohne Nutzung läuft sie ab),
+endet aber spätestens 30 Tage nach der Anmeldung. Danach meldest du dich neu an.
+
 ## 3. LLM-CLIs installieren und anmelden
 
 ZenitCast schreibt Texte nicht selbst, sondern ruft **Agent-CLIs** auf, die mit deinem eigenen Konto beim Anbieter
@@ -285,6 +295,19 @@ Im Entwurf kannst du:
 - bei Varianten eine **auswählen**,
 - ihn **zur Freigabe einreichen**.
 
+**Speichern:** Mit **Speichern** oder **Strg+S** (macOS: **Cmd+S**) sicherst du den Text, solange es ungespeicherte
+Änderungen gibt.
+
+- **Freigegebener, eingeplanter oder fehlgeschlagener Entwurf:** Speichern hebt die Freigabe auf. Solange du
+  ungespeicherten Text hast, warnt darüber der Hinweis „Speichern hebt die Freigabe auf“. Beim Speichern fragt
+  ZenitCast nach („Freigabe aufheben?“); mit **Speichern und Freigabe aufheben** geht der Text zurück in die Prüfung,
+  und geplante Termine werden abgesagt („Gespeichert – Freigabe aufgehoben, Entwurf ist wieder in Prüfung“). Mit
+  **Abbrechen** bleibt alles, wie es ist.
+- **Konflikt:** Hat jemand den Entwurf geändert, seit du ihn geöffnet hast, lädt ZenitCast den aktuellen Stand, behält
+  aber deinen Text im Editor und fragt („Entwurf wurde geändert“). **Meinen Text speichern** speichert deinen Text auf
+  den neuen Stand; **Aktuellen Stand übernehmen** verwirft deine Änderungen. Wurde der Entwurf inzwischen freigegeben,
+  fragt ZenitCast vor dem Speichern noch einmal, ob die Freigabe aufgehoben werden soll.
+
 **Ungespeicherte Änderungen:** Verlässt du den Entwurf mit ungespeichertem Text (andere Seite, andere Variante, andere
 Plattform), fragt ZenitCast nach. Mit **Weiter bearbeiten** bleibst du im Entwurf, mit **Verwerfen und verlassen**
 gehen die Änderungen verloren. Beim Neuladen oder Schließen des Tabs warnt der Browser.
@@ -307,6 +330,10 @@ Vorschau, Varianten, Prüfhinweisen der Plattform und dem Verlauf.
 Die Liste zeigt zuerst die 100 zuletzt geänderten Entwürfe mit dem Anfang des Textes. Gibt es mehr, steht das unter der
 Liste; mit **Weitere Entwürfe anzeigen** lädst du jeweils 100 nach, bis zu 500. Für ältere Entwürfe grenze die Liste mit
 Status oder Plattform ein.
+
+In der Spalte **Variante** trägt die gewählte Variante das Abzeichen **Gewählt**; die anderen sind als „Alternative –
+wird nicht veröffentlicht“ gekennzeichnet. Unter **Hinweise** steht **Zu lang**, wenn der Text das Zeichenlimit der
+Plattform bzw. des Kontos überschreitet; so einen Entwurf kürzt du, bevor du ihn freigibst.
 
 - **Freigeben** (Reviewer): optional mit Kommentar.
 - **Ablehnen** (Reviewer): mit Kommentar, damit der Editor weiß, was zu ändern ist.
@@ -356,7 +383,13 @@ keinen aktiven Zeitslot hat, und zwar in der Zeitzone der Konfiguration. Admins 
 **Standard-Slots**, nur lesbar und mit dem Hinweis, ob sie gerade verwendet werden. Ändern kannst du sie unter
 **Einstellungen** im Dokument `platforms`.
 
-Unter **Termine** siehst du alle geplanten Veröffentlichungen. Du kannst sie verschieben oder streichen. Die Liste zeigt
+Unter **Termine** siehst du alle geplanten Veröffentlichungen. Du kannst sie verschieben oder streichen.
+**Verschieben** öffnet den Dialog „Termin verschieben“: Wähle **Fester Zeitpunkt** und gib einen neuen Zeitpunkt in
+deiner Zeitzone ein (er muss in der Zukunft liegen), oder **Nächster freier Zeitslot**. Den nächsten freien Slot
+berechnet ZenitCast aus den aktiven Zeitslots der Plattform und des Kontos, die die Seite geladen hat, und überspringt
+Zeiten, die schon ein anderer geplanter Termin der Plattform belegt; Standard-Slots aus der Konfiguration zählen dabei
+nicht. Gibt es keinen, siehst du nur den festen Zeitpunkt. Lehnt der Server den Zeitpunkt ab, bleibt der Dialog mit der
+Meldung offen. Wurde der Termin inzwischen geändert, lädt die Liste neu. Die Liste zeigt
 höchstens 1000 Termine (die frühesten im Zeitraum). Gibt es mehr, steht darüber der Hinweis „Nicht alle Termine
 angezeigt“. Wähle dann einen kürzeren Zeitraum oder eine Plattform.
 
@@ -371,9 +404,26 @@ Plattform. Veröffentlicht wird nur, wenn die freigegebene Version noch aktuell 
 - Bei Netzfehlern, Serverfehlern und Rate-Limits versucht ZenitCast es später erneut (unter Beachtung von
   `Retry-After` bzw. den Rate-Limit-Headern der Plattform).
 - Bei anderen Fehlern (z. B. Text abgelehnt, Konto getrennt) landet der Termin auf `FAILED`, mit Fehlermeldung.
-- Doppelte Posts werden so weit wie möglich verhindert: Mastodon bekommt einen Idempotency-Key; bei LinkedIn und X
-  wird ein als Duplikat abgelehnter Wiederholungsversuch dem ursprünglichen Post zugeordnet. Bei Meta gibt es keinen
-  solchen Mechanismus – siehe [13](#13-fehlerbehebung).
+- **Rate-Limit:** Meldet die Plattform ein Rate-Limit (429), zählt das nicht als Fehlversuch. ZenitCast pausiert dann
+  das ganze Konto, bis die Plattform wieder Anfragen erlaubt; weitere fällige Termine dieses Kontos warten so lange,
+  ohne die Plattform zu fragen. Im Verlauf steht „Wartet auf das Rate-Limit von … bis …“.
+- **Verpasste Termine:** War ZenitCast zum geplanten Zeitpunkt nicht erreichbar (z. B. Wartung, Ausfall) und ist der
+  Termin mehr als 6 Stunden überfällig, wird er nicht mehr automatisch gesendet, damit keine veralteten Posts
+  rausgehen. Er landet auf `FAILED` mit „Verpasst: ZenitCast war zum geplanten Zeitpunkt (…) nicht erreichbar. Plane
+  den Post neu oder sende ihn jetzt.“ **Erneut versuchen** sendet ihn sofort. Die Grenze stellt der Betrieb mit
+  `ZENITCAST_PUBLISH_MAX_LATENESS` ein (`0` schaltet die Prüfung ab, siehe
+  [DEPLOYMENT.md](DEPLOYMENT.md#environment-variables)).
+- **Abgelaufenes Konto:** Lehnt die Plattform die Anmeldung ab, markiert ZenitCast das Konto als abgelaufen. Weitere
+  Termine dieses Kontos schlagen dann sofort fehl („Das Konto ist abgelaufen oder wurde getrennt. …“), ohne die
+  Plattform zu fragen, bis das Konto wieder verbunden ist (siehe [13](#13-fehlerbehebung)).
+- Ist ein Post gesendet, aber die Datenbank kurz nicht erreichbar, merkt sich ZenitCast das Ergebnis und trägt es nach,
+  ohne noch einmal zu posten.
+- Doppelte Posts werden so weit wie möglich verhindert: Mastodon bekommt einen Idempotency-Key, und ein später
+  Wiederholungsversuch (mehr als 50 Minuten nach dem ersten) sucht zuerst unter deinen letzten Posts einen mit gleichem
+  Text und übernimmt ihn, statt neu zu posten; bei LinkedIn und X wird ein als Duplikat abgelehnter
+  Wiederholungsversuch dem ursprünglichen Post zugeordnet. Bei Discord sendet ZenitCast nicht automatisch erneut, wenn
+  unklar ist, ob die Nachricht angekommen ist (siehe [Discord](#discord)). Bei Meta gibt es keinen solchen Mechanismus –
+  siehe [13](#13-fehlerbehebung).
 
 Nach der Veröffentlichung siehst du den Link zum Post direkt am Termin.
 
@@ -437,6 +487,10 @@ Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten
   Neuer Webhook, Kanal wählen, URL kopieren. Dafür brauchst du die Berechtigung „Webhooks verwalten“.
 - **In ZenitCast:** Konto anlegen, Plattform Discord, Webhook-URL einfügen. Es werden nur Discord-Adressen akzeptiert.
 - **Metriken:** keine.
+- **Unklare Zustellung:** Antwortet Discord nicht, nachdem die Nachricht schon gesendet sein kann, schickt ZenitCast sie
+  nicht automatisch noch einmal. Der Termin landet auf `FAILED` mit „Discord hat nicht geantwortet; die Nachricht wurde
+  möglicherweise bereits gesendet. Prüfe den Kanal und sende sie bei Bedarf erneut.“ Schau im Kanal nach und klick nur
+  dann auf **Erneut versuchen**, wenn die Nachricht fehlt.
 - Doku: [Discord Webhooks](https://discord.com/developers/docs/resources/webhook),
   [Webhooks einrichten](https://support.discord.com/hc/de/articles/228383668)
 
@@ -611,8 +665,12 @@ Die Anmeldung der CLI ist abgelaufen oder ungültig. Melde dich unter **LLM → 
 Tokens werden normalerweise automatisch erneuert. Hat jemand den Zugriff der App widerrufen, das Passwort geändert oder
 die Seitenrolle verloren, schlagen Veröffentlichungen mit einem Berechtigungsfehler fehl.
 
-1. Unter **Konten** auf **Testen** klicken.
-2. Schlägt der Test fehl: Konto neu verbinden.
+Nach so einem Fehler markiert ZenitCast das Konto als abgelaufen, und weitere Termine dieses Kontos schlagen sofort
+fehl, bis es wieder verbunden ist.
+
+1. Unter **Konten** auf **Testen** klicken. Gelingt der Test, ist das Konto wieder verbunden.
+2. Schlägt der Test fehl: Konto neu verbinden. Das legt derzeit ein neues Konto an; Entwürfe, die am alten Konto
+   hängen, stellst du im Entwurf auf das neue Konto um und planst sie neu.
 3. Danach die fehlgeschlagenen Termine erneut anstoßen.
 
 ### Veröffentlichung fehlgeschlagen
@@ -627,13 +685,24 @@ Unter **Termine** bzw. in der Übersicht siehst du Termine mit Status `FAILED` u
 - **Plattform deaktiviert / nicht gesendet:** Steht am Termin „Nicht an die Plattform gesendet“, ist der Post nie
   rausgegangen, z. B. weil die Plattform unter **Einstellungen → Konfiguration** (`platforms`) deaktiviert wurde. Den
   genauen Grund zeigt der **Verlauf** des Entwurfs. Aktiviere die Plattform und plane den Post erneut ein.
+- **Verpasst:** ZenitCast war zum geplanten Zeitpunkt nicht erreichbar, und der Termin war zu lange überfällig (siehe
+  [9](#9-veröffentlichen)). Plane ihn neu oder sende ihn mit **Erneut versuchen** sofort.
+- **Discord hat nicht geantwortet:** Prüfe den Kanal, bevor du erneut sendest (siehe [Discord](#discord)).
+- **„Die Adresse des Servers ist nicht erlaubt (lokale oder interne Adresse).“** ZenitCast verbindet sich nie mit
+  lokalen Adressen (z. B. `127.0.0.1`), Link-Local- oder Cloud-Metadaten-Adressen. Prüfe die Instanz-URL des Kontos.
+  Server in deinem privaten Netz (z. B. `192.168.x.x`, `10.x.x.x`) sind erlaubt.
 
 Vorsicht bei **Meta**: Die Graph API kennt keinen Idempotency-Key. Ist ein Versuch nach einem Timeout auf der Plattform
 doch angekommen, entsteht beim erneuten Versuch ein Duplikat. Prüf die Seite, bevor du einen Meta-Post wiederholst.
 
 ### Keine neuen Ideen
 
-- Ist die Quelle aktiv und läuft der Abruf ohne Fehler? Die letzte Fehlermeldung steht an der Quelle.
+- Ist die Quelle aktiv und läuft der Abruf ohne Fehler? Die letzte Fehlermeldung steht an der Quelle. Steht dort „Der
+  Abruf ist wegen eines internen Fehlers fehlgeschlagen. Details stehen im Server-Log.“, findet der Betrieb die
+  Ursache im Log der App (`source poll failed` mit der ID der Quelle).
+- Neue Einträge werden über ihre Adresse erkannt. Stellt ein Feed von `http` auf `https` um oder hängt
+  Tracking-Parameter (`utm_*` usw.) an, entstehen keine doppelten Einträge – aber auch keine neuen Ideen für schon
+  bekannte Artikel.
 - Ist „Ideen automatisch erzeugen“ an? Für einzelne Einträge ohne Ideen nutzt du **Ideen erzeugen** in der Quelle.
 - Ist mindestens ein Adapter **Bereit** (`UP`)?
 
