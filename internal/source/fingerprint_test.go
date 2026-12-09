@@ -14,7 +14,9 @@ func TestCanonicalURL(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://example.com/a":                               "https://example.com/a",
 		" HTTP://Example.COM:80/a/ ":                          "https://example.com/a",
-		"https://example.com:443/a#teil":                      "https://example.com/a",
+		"https://example.com:443/a#teil":                      "https://example.com/a#teil",
+		"https://example.com/a#:~:text=Update":                "https://example.com/a",
+		"https://example.com/a#teil:~:text=Update":            "https://example.com/a#teil",
 		"https://example.com:8443/a":                          "https://example.com:8443/a",
 		"https://example.com/a?utm_source=x&b=2&a=1&fbclid=z": "https://example.com/a?a=1&b=2",
 		"https://example.com/a?UTM_Medium=x&gclid=1&mc_cid=2": "https://example.com/a",
@@ -108,7 +110,7 @@ func TestPollerTrackingParamsAcrossSources(t *testing.T) {
 	}
 	a, b := newFeedServer(t, 0), newFeedServer(t, 0)
 	a.body.Store(item("https://news.example/update?utm_source=feed&amp;utm_medium=rss"))
-	b.body.Store(item("https://news.example/update?utm_source=newsletter&amp;mc_cid=42#oben"))
+	b.body.Store(item("https://news.example/update?utm_source=newsletter&amp;mc_cid=42#:~:text=Gro%C3%9Fes"))
 	for i, fs := range []*feedServer{a, b} {
 		src := &domain.Source{Type: TypeRSS, Name: "Feed", Config: cfgJSON(fs.srv.URL, `,"initialItems":10`),
 			Enabled: true, PollInterval: time.Hour}
@@ -122,6 +124,29 @@ func TestPollerTrackingParamsAcrossSources(t *testing.T) {
 		if n, err := p.PollNow(ctx, src.ID); err != nil || n != want {
 			t.Fatalf("source %d: PollNow = %d, %v, want %d", i, n, err, want)
 		}
+	}
+}
+
+// Changelog entries that share a title and link to anchors of one page are
+// separate items.
+func TestPollerSameTitleDifferentAnchors(t *testing.T) {
+	p, st, _ := newPoller(t)
+	ctx := context.Background()
+	fs := newFeedServer(t, 0)
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0"?><rss version="2.0"><channel><title>Changelog</title>`)
+	for _, d := range []string{"2026-12-01", "2026-12-08"} {
+		fmt.Fprintf(&b, `<item><title>Update</title><link>https://x.example/changelog#%s</link><guid>%s</guid></item>`, d, d)
+	}
+	b.WriteString(`</channel></rss>`)
+	fs.body.Store(b.String())
+	src := &domain.Source{Type: TypeRSS, Name: "Changelog", Config: cfgJSON(fs.srv.URL, `,"initialItems":10`),
+		Enabled: true, PollInterval: time.Hour}
+	if err := st.CreateSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := p.PollNow(ctx, src.ID); err != nil || n != 2 {
+		t.Fatalf("PollNow = %d, %v, want 2", n, err)
 	}
 }
 

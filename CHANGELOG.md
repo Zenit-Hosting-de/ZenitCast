@@ -248,7 +248,7 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   with `uncertain` and asks you to check the channel.
 - Mastodon: a retry more than 50 minutes after the first attempt (outside the idempotency key window) first looks
   for an earlier status with the same text and uses it instead of posting again.
-- Sources: feed item URLs are canonicalised (http/https, host case, default ports, fragments, `utm_*`/`mc_*`,
+- Sources: feed item URLs are canonicalised (http/https, host case, default ports, text fragments, `utm_*`/`mc_*`,
   `fbclid`, `gclid`, query order, trailing slash), so a feed that moves to https or adds tracking parameters
   creates no duplicates; items stored before are still recognised.
 - Schedule page: moving or cancelling an entry that changed meanwhile reloads the list.

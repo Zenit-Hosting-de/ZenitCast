@@ -304,9 +304,11 @@ func trackingParam(key string) bool {
 
 // canonicalURL normalises an item URL for duplicate detection: scheme and
 // host are lowercased, http and https count as the same (https), default
-// ports, user info, the fragment, tracking parameters and a trailing slash
-// are dropped, and the remaining query parameters are sorted. Values that
-// are not absolute http(s) URLs are only trimmed.
+// ports, user info, text fragments (#:~:text=…), tracking parameters and a
+// trailing slash are dropped, and the remaining query parameters are
+// sorted. Other fragments are kept: feeds such as changelogs link their
+// entries to anchors of one page (/changelog#2026-12-01), often under the
+// same title. Values that are not absolute http(s) URLs are only trimmed.
 func canonicalURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
@@ -333,6 +335,13 @@ func canonicalURL(raw string) string {
 	out := "https://" + host + strings.TrimRight(u.EscapedPath(), "/")
 	if enc := q.Encode(); enc != "" {
 		out += "?" + enc
+	}
+	frag := u.EscapedFragment()
+	if i := strings.Index(frag, ":~:"); i >= 0 {
+		frag = frag[:i]
+	}
+	if frag != "" {
+		out += "#" + frag
 	}
 	return out
 }

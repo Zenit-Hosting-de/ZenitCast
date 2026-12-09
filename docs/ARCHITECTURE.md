@@ -446,8 +446,9 @@ type SourcePlugin interface {
   Cloud-Metadaten-Adressen werden beim Verbindungsaufbau abgelehnt, auch nach Weiterleitungen; private Netze bleiben
   für Intranet-Feeds erreichbar, außer bei `ZENITCAST_SOURCES_BLOCK_PRIVATE=true`.
 - Feed-Einträge (`rss`, `changelog` im Feed-Modus) mit URL werden zusätzlich über die kanonische URL
-  dedupliziert: Schema und Host klein, `http` und `https` gleich, ohne Standardport, Benutzerangaben, Fragment,
-  `utm_*`-/`mc_*`-Parameter, `fbclid`, `gclid` und abschließenden Schrägstrich, restliche Parameter sortiert. Ein Feed,
+  dedupliziert: Schema und Host klein, `http` und `https` gleich, ohne Standardport, Benutzerangaben, Text-Fragment
+  (`#:~:text=…`), `utm_*`-/`mc_*`-Parameter, `fbclid`, `gclid` und abschließenden Schrägstrich, restliche Parameter sortiert. Andere Fragmente bleiben (Changelog-Einträge
+  mit gleichem Titel, die auf verschiedene Anker einer Seite zeigen, sind verschiedene Einträge). Ein Feed,
   der von `http` auf `https` umstellt oder Tracking-Parameter anhängt, liefert so keine Duplikate; vor dieser Änderung
   gespeicherte Fingerabdrücke werden mitgeprüft (keine Migration).
 - Interne Fehler beim Abruf (z. B. Datenbankfehler, Panik eines Plugins) zeigen an der Quelle nur „Der Abruf ist
