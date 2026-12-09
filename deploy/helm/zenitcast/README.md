@@ -64,11 +64,22 @@ helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast
   IngressClass.
 - With `ingress.tls.clusterIssuer` the chart adds the `cert-manager.io/cluster-issuer` annotation and cert-manager
   stores the certificate in the Secret `<fullname>-tls` (or `ingress.tls.secretName` if set).
-- With an nginx class (`className` containing `nginx`) the chart raises the body size limit to 17m (credential
-  archive uploads are up to 16 MiB) and the proxy timeouts for the WebSocket of the login console (`/api/ws/`).
+- With ingress-nginx the chart raises the body size limit to 17m (credential archive uploads are up to 16 MiB) and
+  the proxy timeouts for the WebSocket of the login console (`/api/ws/`). `ingress.nginxAnnotations` decides:
+  - `auto` (default): the chart looks up the IngressClass (`ingress.className`, or the class marked as cluster
+    default) and adds the annotations when its controller is `k8s.io/ingress-nginx`, whatever the class is called.
+    Without cluster access (`helm template`, Argo CD, dry runs) the lookup is empty and a class name containing
+    `nginx` counts instead.
+  - `true` / `false`: always / never add them, e.g. `true` for an ingress-nginx class named `public` rendered by a
+    GitOps tool ([`ci/ingress-nginx-values.yaml`](ci/ingress-nginx-values.yaml)).
+
   Other controllers such as traefik get no extra annotations; they need no change for these limits by default,
   otherwise set the equivalent `ingress.annotations`.
-- Set `trustedProxies` to the pod CIDR of the ingress controller, so the app sees the client IP.
+- **Client IP behind the Ingress.** With `ingress.enabled=true` and an empty `trustedProxies` the app trusts
+  `X-Forwarded-For` from the private ranges `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`, where ingress controller pods
+  usually run, so the login rate limit and the audit log see the real client IP. An explicit `trustedProxies`
+  (comma-separated IPs/CIDRs) always wins: narrow it to the pod CIDR of your controller, e.g.
+  `--set trustedProxies=10.244.0.0/16`. Without an Ingress no proxy is trusted by default.
 
 **NodePort** (e.g. bare metal or k3s without an ingress controller):
 
@@ -126,8 +137,14 @@ Without `secrets.existingSecret` the chart creates the Secret `<fullname>` (`zen
 - The Secret carries `helm.sh/resource-policy: keep`: `helm uninstall` leaves it in place, because without the
   encryption key the stored credentials cannot be decrypted. A reinstall with the same release name takes it over
   again.
-- **Back up the encryption key** right after the installation:
-  `kubectl -n zenitcast get secret zenitcast -o yaml > zenitcast-secret-backup.yaml` (store it outside the cluster).
+- **Back up the encryption key** right after the installation and store the file outside the cluster:
+
+  ```sh
+  kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json
+  ```
+
+  The `jq` filter drops the cluster-specific metadata, so `kubectl apply -f zenitcast-secret-backup.json` restores it
+  in this or a new cluster (see [Restore to a new cluster](#restore-to-a-new-cluster)).
 - Tools that render without cluster access (`helm template`, Argo CD) cannot read the Secret back and would generate
   new values on every render. With them, create the Secret yourself and set `secrets.existingSecret`.
 - `secrets.existingSecret=<name>`: nothing is generated; the pods read all keys from that Secret (`encryption-key`,
@@ -137,6 +154,36 @@ Without `secrets.existingSecret` the chart creates the Secret `<fullname>` (`zen
   `redis://:<pw>@<fullname>-redis:6379/0`).
 - A Secret `<fullname>` that already exists and was not created by this release (for example made with kubectl for
   chart 0.1) is never taken over; the pods simply use it.
+- If the stored data was encrypted with another key than `encryption-key` (for example a database restored without
+  its Secret), the app logs an error at start and `/readyz` reports `"encryption_key":"mismatch"`: the pods stay
+  unready and `helm test` fails. `kubectl -n zenitcast exec deploy/zenitcast-app -- zenitcast admin check-key` shows
+  the configured key versions and how many stored values use each one.
+
+### Key rotation with the chart
+
+Replace the encryption key without losing the stored credentials (release `zenitcast`; with
+`secrets.existingSecret` patch that Secret instead):
+
+```sh
+kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json
+old="$(kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.encryption-key}')"
+new="$(openssl rand -base64 32 | tr -d '\n' | base64 | tr -d '\n')"
+# 1. the current key becomes encryption-key-old, a new key becomes encryption-key
+kubectl -n zenitcast patch secret zenitcast --type merge \
+  -p "{\"data\":{\"encryption-key-old\":\"$old\",\"encryption-key\":\"$new\"}}"
+# 2. restart: the app re-encrypts all values with the new key at start
+kubectl -n zenitcast rollout restart deploy/zenitcast-app deploy/zenitcast-worker
+kubectl -n zenitcast rollout status deploy/zenitcast-app
+# 3. finish and verify (exit code 1 if a value could not be re-encrypted)
+kubectl -n zenitcast exec deploy/zenitcast-app -- zenitcast admin rotate-keys
+# 4. remove the old key and restart again
+kubectl -n zenitcast patch secret zenitcast --type json -p '[{"op":"remove","path":"/data/encryption-key-old"}]'
+kubectl -n zenitcast rollout restart deploy/zenitcast-app deploy/zenitcast-worker
+kubectl -n zenitcast exec deploy/zenitcast-app -- zenitcast admin check-key
+```
+
+`data` values are base64 of the key, which itself is base64 of 32 random bytes, hence the second `base64`. The chart
+keeps both keys on `helm upgrade` (values are read back with `lookup`). Back up the Secret again afterwards.
 
 ## External PostgreSQL and Redis
 
@@ -155,7 +202,25 @@ kubectl -n zenitcast create secret generic zenitcast-prod \
 ```
 
 Narrow `networkPolicy.postgresEgress` / `redisEgress` to your instances (egress rules with `to` and `ports`);
-[`ci/external-deps-values.yaml`](ci/external-deps-values.yaml) shows this layout.
+[`ci/external-deps-values.yaml`](ci/external-deps-values.yaml) shows this layout. The defaults only allow private
+ranges and in-cluster Services on the standard ports. A hosted PostgreSQL on a public address and a Redis on a
+custom port need their own rules, for example:
+
+```yaml
+networkPolicy:
+  postgresEgress:
+    - to:
+        - ipBlock: {cidr: 203.0.113.17/32}     # public address of the hosted PostgreSQL
+      ports:
+        - {protocol: TCP, port: 5432}
+  redisEgress:
+    - to:
+        - ipBlock: {cidr: 198.51.100.0/28}     # hosted Redis
+      ports:
+        - {protocol: TCP, port: 16379}         # custom Redis/TLS port
+```
+
+Use the provider's published address ranges if the address can change; NetworkPolicies match IPs, not host names.
 
 ## Upgrade
 
@@ -202,15 +267,43 @@ allow it).
 # dump (custom format) to the local machine
 kubectl -n zenitcast exec zenitcast-postgresql-0 -- \
   sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > zenitcast.dump
-# restore into the running instance (stop the app first)
+# restore into the running instance: stop the app first and bring back the same replica count afterwards
+replicas="$(kubectl -n zenitcast get deploy/zenitcast-app -o jsonpath='{.spec.replicas}')"
 kubectl -n zenitcast scale deploy/zenitcast-app --replicas=0
 kubectl -n zenitcast exec -i zenitcast-postgresql-0 -- \
   sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < zenitcast.dump
-kubectl -n zenitcast scale deploy/zenitcast-app --replicas=1
+kubectl -n zenitcast scale deploy/zenitcast-app --replicas="$replicas"
 ```
 
 Back up the Secret (encryption key) as well; Valkey only holds queues and caches and needs no backup. Volume
 snapshots of the PVC `data-zenitcast-postgresql-0` are an alternative if your storage supports them.
+
+### Restore to a new cluster
+
+Needs both backups: `zenitcast-secret-backup.json` (see [Secrets](#secrets)) and `zenitcast.dump`.
+
+```sh
+# 1. namespace and the old Secret (with the encryption key and the database password)
+kubectl create namespace zenitcast
+kubectl -n zenitcast apply -f zenitcast-secret-backup.json
+# 2. install with the same release name and values; lookup finds the Secret and keeps its keys
+./deploy/install.sh ...        # or: helm upgrade --install zenitcast ... -n zenitcast --wait
+# 3. stop the app and restore the dump
+replicas="$(kubectl -n zenitcast get deploy/zenitcast-app -o jsonpath='{.spec.replicas}')"
+kubectl -n zenitcast scale deploy/zenitcast-app --replicas=0
+kubectl -n zenitcast exec -i zenitcast-postgresql-0 -- \
+  sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < zenitcast.dump
+# 4. start the app again with the saved replica count
+kubectl -n zenitcast scale deploy/zenitcast-app --replicas="$replicas"
+kubectl -n zenitcast rollout status deploy/zenitcast-app
+# 5. check: /readyz must report "encryption_key":"ok"
+kubectl -n zenitcast exec deploy/zenitcast-app -- curl -fsS http://127.0.0.1:8080/readyz; echo
+kubectl -n zenitcast exec deploy/zenitcast-app -- zenitcast admin check-key
+```
+
+The chart finds the Secret by its name `<fullname>`, so install with the same release name (and `fullnameOverride`)
+as before. If `check-key` reports a mismatch, the Secret does not belong to the dump: apply the matching backup and
+restart the app (`kubectl -n zenitcast rollout restart deploy/zenitcast-app`).
 
 ## Uninstall
 
@@ -267,11 +360,12 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `image.pullPolicy` | `""` | Pull policy. Empty: Kubernetes default (IfNotPresent for a version tag or digest). |
 | `imagePullSecrets` | `[]` | Pull secrets for private registries, e.g. [{name: ghcr}]. |
 | `publicUrl` | `""` | Public URL of the installation (OAuth callbacks and links use it). Empty: https://<ingress.host> (http:// without TLS), else http://localhost:8080. Set it for NodePort and LoadBalancer. |
-| `trustedProxies` | `""` | Trusted reverse proxy CIDRs for the client IP, e.g. the pod CIDR of your ingress controller. |
+| `trustedProxies` | `""` | Trusted reverse proxy IPs/CIDRs (comma-separated) for the client IP, e.g. the pod CIDR of your ingress controller. Empty with `ingress.enabled=true`: `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`; empty without Ingress: none. An explicit value always wins. |
 | `service.type` | `"ClusterIP"` | Type of the app Service <fullname>-app (port 80): ClusterIP, NodePort or LoadBalancer. |
 | `service.nodePort` | `null` | Fixed node port (30000-32767) with type NodePort. Empty: Kubernetes picks one. |
 | `ingress.enabled` | `false` | Create an Ingress for the app. |
-| `ingress.className` | `""` | IngressClass (e.g. nginx, traefik). Empty: cluster default. With an nginx class, upload and WebSocket limits are raised. |
+| `ingress.className` | `""` | IngressClass (e.g. nginx, traefik). Empty: cluster default. With ingress-nginx, upload and WebSocket limits are raised. |
+| `ingress.nginxAnnotations` | `"auto"` | ingress-nginx annotations (proxy-body-size 17m, proxy-read/send-timeout 3600): `auto` (IngressClass lookup of the controller, fallback: class name contains "nginx"), `true` or `false`. |
 | `ingress.host` | `""` | Host name, e.g. cast.example.org (required with enabled). |
 | `ingress.tls.secretName` | `""` | Existing TLS Secret for the host. |
 | `ingress.tls.clusterIssuer` | `""` | cert-manager ClusterIssuer that issues the certificate (Secret <fullname>-tls unless secretName is set). |

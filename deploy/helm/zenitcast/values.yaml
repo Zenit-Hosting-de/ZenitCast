@@ -28,7 +28,10 @@ imagePullSecrets: []
 
 # -- Public URL of the installation (OAuth callbacks and links use it). Empty: https://<ingress.host> (http:// without TLS), else http://localhost:8080. Set it for NodePort and LoadBalancer.
 publicUrl: ""
-# -- Trusted reverse proxy CIDRs for the client IP, e.g. the pod CIDR of your ingress controller.
+# -- Trusted reverse proxy IPs/CIDRs (comma-separated) whose X-Forwarded-For is used as client IP (login rate limit,
+# audit log), e.g. the pod CIDR of your ingress controller. Empty with ingress.enabled=true:
+# 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 (private ranges where controller pods usually run). Empty without Ingress:
+# no proxy is trusted. An explicit value always wins; narrow it to your controller's pod CIDR if you can.
 trustedProxies: ""
 
 service:
@@ -40,8 +43,12 @@ service:
 ingress:
   # -- Create an Ingress for the app.
   enabled: false
-  # -- IngressClass (e.g. nginx, traefik). Empty: cluster default. With an nginx class, upload and WebSocket limits are raised.
+  # -- IngressClass (e.g. nginx, traefik). Empty: cluster default. With ingress-nginx, upload and WebSocket limits are raised.
   className: ""
+  # -- ingress-nginx annotations (proxy-body-size 17m, proxy-read/send-timeout 3600): auto, true or false.
+  # auto checks whether the IngressClass (className or the cluster default) uses the controller k8s.io/ingress-nginx;
+  # without cluster access (helm template) any class name containing "nginx" counts. true/false force it.
+  nginxAnnotations: auto
   # -- Host name, e.g. cast.example.org (required with enabled).
   host: ""
   tls:

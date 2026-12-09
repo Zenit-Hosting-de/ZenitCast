@@ -3,8 +3,8 @@
 {{- $host := required "ingress.host is required with ingress.enabled=true (e.g. --set ingress.host=cast.example.org)" $in.host }}
 {{- $tls := include "zenitcast.tlsSecret" . }}
 {{- $ann := dict }}
-{{- /* Only for ingress-nginx classes (nginx, nginx-public, ...); traefik and others get no extra annotations. */}}
-{{- if contains "nginx" (default "" $in.className) }}
+{{- /* Only for ingress-nginx (see ingress.nginxAnnotations); traefik and others get no extra annotations. */}}
+{{- if include "zenitcast.ingressNginx" . }}
 {{- /* Credential archive uploads are up to 16 MiB; the login console keeps a WebSocket open. */}}
 {{- $_ := set $ann "nginx.ingress.kubernetes.io/proxy-body-size" "17m" }}
 {{- $_ := set $ann "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600" }}

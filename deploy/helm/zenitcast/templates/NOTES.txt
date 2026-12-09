@@ -47,6 +47,17 @@ ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }
      helm upgrade {{ .Release.Name }} <chart> -n {{ $ns }} --reuse-values --set-string publicUrl=http://<address>{{ if and (eq $svcType "NodePort") .Values.service.nodePort }}:{{ .Values.service.nodePort }}{{ end }}
 {{- end }}
 
+{{- $pub := include "zenitcast.publicUrl" . }}
+{{- $u := urlParse $pub }}
+{{- $local := or (eq $u.hostname "localhost") (eq $u.hostname "127.0.0.1") (eq $u.hostname "::1") }}
+{{- if and (eq $u.scheme "http") (not $local) }}
+
+   WARNING: publicUrl {{ $pub }} uses plain HTTP. Passwords and session cookies travel
+   unencrypted (cookies are not marked Secure), and most platforms refuse http:// OAuth
+   redirect URIs except for localhost. Use TLS (ingress.tls.* or a TLS-terminating load
+   balancer) and an https:// publicUrl.
+{{- end }}
+
 2. First login with the setup key (it works only until the first admin exists)
    kubectl -n {{ $ns }} get secret {{ $secret }} -o jsonpath='{.data.setup-key}' | base64 -d; echo
 {{- if not (include "zenitcast.generateSecret" .) }}
@@ -56,17 +67,29 @@ ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }
 
 3. Back up the encryption key NOW (Secret {{ $secret }}, key encryption-key)
    Stored credentials cannot be decrypted without it. Keep a copy outside the cluster:
-   kubectl -n {{ $ns }} get secret {{ $secret }} -o yaml > zenitcast-secret-backup.yaml
+   kubectl -n {{ $ns }} get secret {{ $secret }} -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json
+   Restore it (also into a new cluster) with: kubectl -n {{ $ns }} apply -f zenitcast-secret-backup.json
 {{- if include "zenitcast.generateSecret" . }}
    The chart generated this Secret; it is kept on helm upgrade and helm uninstall.
 {{- else if not .Values.secrets.existingSecret }}
    The Secret {{ $secret }} was not created by this release; the pods use it as it is.
 {{- end }}
+
+4. Connect platforms
+   Register these OAuth redirect URIs in each platform's developer portal, then enter
+   the client ID and secret in the web UI:
+     {{ $pub }}/api/oauth/linkedin/callback
+     {{ $pub }}/api/oauth/x/callback
+     {{ $pub }}/api/oauth/reddit/callback
+     {{ $pub }}/api/oauth/meta/callback
+   They change with publicUrl; update them in the portals when it changes.
 {{- if .Values.postgresql.enabled }}
 
-4. Back up the bundled PostgreSQL regularly
+5. Back up the bundled PostgreSQL regularly
    kubectl -n {{ $ns }} exec {{ include "zenitcast.postgresql.fullname" . }}-0 -- sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > zenitcast.dump
    For production use a managed PostgreSQL (postgresql.enabled=false, secrets.existingSecret).
 {{- end }}
 
 Check the installation: helm test {{ .Release.Name }} -n {{ $ns }} --logs
+Check that the encryption key opens the stored data (e.g. after a restore):
+  kubectl -n {{ $ns }} exec deploy/{{ $full }}-app -- zenitcast admin check-key

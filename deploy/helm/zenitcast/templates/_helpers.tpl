@@ -258,3 +258,53 @@ install; NOTES.txt asks to set publicUrl then.
 http://localhost:8080
 {{- end -}}
 {{- end }}
+
+{{/*
+"true" when the Ingress needs the ingress-nginx annotations (body size,
+timeouts), else "". ingress.nginxAnnotations: true/false force it; auto
+(default) asks the cluster for the IngressClass (ingress.className or the
+default class) and checks for the ingress-nginx controller. Without cluster
+access (helm template, dry runs) the lookup is empty and the class name
+decides: any name containing "nginx".
+*/}}
+{{- define "zenitcast.ingressNginx" -}}
+{{- $mode := "auto" -}}
+{{- if not (kindIs "invalid" .Values.ingress.nginxAnnotations) -}}
+{{- $mode = toString .Values.ingress.nginxAnnotations -}}
+{{- end -}}
+{{- if eq $mode "true" -}}
+true
+{{- else if eq $mode "auto" -}}
+{{- $name := default "" .Values.ingress.className -}}
+{{- $controller := "" -}}
+{{- if $name -}}
+{{- with lookup "networking.k8s.io/v1" "IngressClass" "" $name -}}
+{{- $controller = dig "spec" "controller" "" . -}}
+{{- end -}}
+{{- else -}}
+{{- range (dig "items" (list) (lookup "networking.k8s.io/v1" "IngressClass" "" "")) -}}
+{{- if eq (dig "metadata" "annotations" "ingressclass.kubernetes.io/is-default-class" "" .) "true" -}}
+{{- $controller = dig "spec" "controller" "" . -}}
+{{- $name = dig "metadata" "name" "" . -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if or (eq $controller "k8s.io/ingress-nginx") (and (not $controller) (contains "nginx" $name)) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+ZENITCAST_TRUSTED_PROXIES: trustedProxies when set; with an Ingress and no
+explicit value the private ranges (RFC 1918) where ingress controller pods
+usually run, so the client IP comes from X-Forwarded-For. Comma-separated
+CIDRs, the format ZENITCAST_TRUSTED_PROXIES accepts.
+*/}}
+{{- define "zenitcast.trustedProxies" -}}
+{{- if .Values.trustedProxies -}}
+{{- .Values.trustedProxies -}}
+{{- else if .Values.ingress.enabled -}}
+10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+{{- end -}}
+{{- end }}

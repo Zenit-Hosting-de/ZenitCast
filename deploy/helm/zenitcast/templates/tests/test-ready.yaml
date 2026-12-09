@@ -1,5 +1,6 @@
 {{- $url := printf "http://%s-app:%v/readyz" (include "zenitcast.fullname" .) 80 }}
-# helm test: the app reports ready (database and Redis reachable) through its Service.
+# helm test: the app reports ready (database and Redis reachable, the encryption key opens the stored data)
+# through its Service.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -42,10 +43,15 @@ spec:
         - -c
         - |
           set -eu
-          body="$(curl -fsS --max-time 10 --retry 5 --retry-delay 3 --retry-all-errors "$URL")"
+          # No -f: a 503 body names the failing check. --retry also retries 503.
+          body="$(curl -sS --max-time 10 --retry 5 --retry-delay 3 --retry-all-errors "$URL")"
           echo "GET $URL: $body"
           case "$body" in
             *'"status":"ok"'*) echo "ready: ok" ;;
+            *'"encryption_key":"mismatch"'*)
+              echo "not ready: the stored data was encrypted with another key than the Secret's encryption-key." >&2
+              echo "Restore the matching Secret, then run: kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "zenitcast.fullname" . }}-app -- zenitcast admin check-key" >&2
+              exit 1 ;;
             *) echo "not ready" >&2; exit 1 ;;
           esac
       env:

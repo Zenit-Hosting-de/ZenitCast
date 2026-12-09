@@ -91,6 +91,15 @@
         "className": {
           "type": "string"
         },
+        "nginxAnnotations": {
+          "enum": [
+            "auto",
+            true,
+            false,
+            "true",
+            "false"
+          ]
+        },
         "host": {
           "type": "string",
           "pattern": "^([A-Za-z0-9*]([A-Za-z0-9.-]*[A-Za-z0-9])?)?$"

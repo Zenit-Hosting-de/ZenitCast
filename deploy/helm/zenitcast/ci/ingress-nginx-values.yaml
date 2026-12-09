@@ -1,0 +1,10 @@
+# Used by CI: an ingress-nginx controller behind a class whose name does not
+# contain "nginx"; nginxAnnotations=true forces the upload/WebSocket limits.
+# No explicit trustedProxies: the chart trusts the private ranges.
+ingress:
+  enabled: true
+  className: public
+  nginxAnnotations: true
+  host: cast.example.org
+  tls:
+    secretName: cast-example-org-tls

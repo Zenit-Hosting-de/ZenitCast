@@ -59,7 +59,7 @@ spec:
             - name: ZENITCAST_PUBLIC_URL
               value: {{ include "zenitcast.publicUrl" . | quote }}
             - name: ZENITCAST_TRUSTED_PROXIES
-              value: {{ .Values.trustedProxies | quote }}
+              value: {{ include "zenitcast.trustedProxies" . | quote }}
             # The app validates adapter configurations with the same flag.
             - name: ZENITCAST_ALLOW_CUSTOM_COMMANDS
               value: {{ .Values.worker.allowCustomCommands | toString | quote }}
