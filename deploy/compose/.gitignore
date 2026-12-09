@@ -1,0 +1,4 @@
+# Written by setup.sh: database dumps with copies of .env, and the ref of
+# downloaded files.
+/backups/
+/.setup-ref

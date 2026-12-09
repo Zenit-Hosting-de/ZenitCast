@@ -72,6 +72,14 @@ test: ## Run unit tests (integration tests skip without services)
 test-install: ## Run the scenario tests of deploy/install.sh (stub kubectl and helm, no cluster)
 	bash deploy/test/install_test.sh
 
+.PHONY: test-compose-setup
+test-compose-setup: ## Run the scenario tests of deploy/compose/setup.sh (stub docker, openssl and curl)
+	bash deploy/test/compose_setup_test.sh
+
+.PHONY: compose-install
+compose-install: ## Set up or update ZenitCast with Docker Compose in deploy/compose (guided; ARGS="--domain HOST --yes")
+	deploy/compose/setup.sh $(ARGS)
+
 .PHONY: test-integration
 test-integration: ## Run all tests against local Postgres and Redis
 	ZENITCAST_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' ZENITCAST_TEST_REDIS_URL='$(TEST_REDIS_URL)' go test -race -count=1 ./...

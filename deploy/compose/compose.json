@@ -7,7 +7,7 @@
       "stop_grace_period": "90s",
       "environment": {
         "ZENITCAST_ROLE": "app",
-        "ZENITCAST_DATABASE_URL": "${ZENITCAST_DATABASE_URL:-postgres://zenitcast:${POSTGRES_PASSWORD:-zenitcast}@postgres:5432/zenitcast?sslmode=disable}",
+        "ZENITCAST_DATABASE_URL": "${ZENITCAST_DATABASE_URL:-postgres://zenitcast:${POSTGRES_PASSWORD:-}@postgres:5432/zenitcast?sslmode=disable}",
         "ZENITCAST_REDIS_URL": "${ZENITCAST_REDIS_URL:-redis://redis:6379/0}",
         "ZENITCAST_REDIS_PREFIX": "${ZENITCAST_REDIS_PREFIX:-zc:}",
         "ZENITCAST_ENCRYPTION_KEY": "${ZENITCAST_ENCRYPTION_KEY:?set ZENITCAST_ENCRYPTION_KEY (openssl rand -base64 32)}",
@@ -23,7 +23,7 @@
         "ZENITCAST_LOG_LEVEL": "${ZENITCAST_LOG_LEVEL:-info}",
         "ZENITCAST_LOG_FORMAT": "${ZENITCAST_LOG_FORMAT:-json}"
       },
-      "ports": ["${ZENITCAST_HTTP_PORT:-8080}:8080"],
+      "ports": ["${ZENITCAST_HTTP_BIND:-127.0.0.1}:${ZENITCAST_HTTP_PORT:-8080}:8080"],
       "volumes": ["./presets:/data/presets:ro"],
       "read_only": true,
       "tmpfs": ["/tmp"],
@@ -66,7 +66,7 @@
       "environment": {
         "POSTGRES_DB": "zenitcast",
         "POSTGRES_USER": "zenitcast",
-        "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-zenitcast}"
+        "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 24)}"
       },
       "volumes": ["postgres-data:/var/lib/postgresql/data"],
       "healthcheck": {
@@ -88,11 +88,38 @@
         "timeout": "3s",
         "retries": 20
       }
+    },
+    "caddy": {
+      "image": "caddy:2-alpine",
+      "profiles": ["proxy"],
+      "restart": "unless-stopped",
+      "environment": {
+        "ZENITCAST_DOMAIN": "${ZENITCAST_DOMAIN:-localhost}"
+      },
+      "ports": ["80:80", "443:443", "443:443/udp"],
+      "volumes": ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy-data:/data", "caddy-config:/config"],
+      "read_only": true,
+      "tmpfs": ["/tmp"],
+      "security_opt": ["no-new-privileges:true"],
+      "cap_drop": ["ALL"],
+      "cap_add": ["NET_BIND_SERVICE"],
+      "depends_on": {
+        "app": { "condition": "service_started" }
+      }
+    }
+  },
+  "networks": {
+    "default": {
+      "ipam": {
+        "config": [{ "subnet": "${ZENITCAST_SUBNET:-172.28.83.0/24}" }]
+      }
     }
   },
   "volumes": {
     "zenitcast-data": {},
     "postgres-data": {},
-    "redis-data": {}
+    "redis-data": {},
+    "caddy-data": {},
+    "caddy-config": {}
   }
 }

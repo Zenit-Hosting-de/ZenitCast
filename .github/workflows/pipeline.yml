@@ -329,7 +329,12 @@ jobs:
       - name: Kubernetes manifests (kubeconform)
         run: kubeconform -strict -summary deploy/k8s/*.json deploy/k8s/templates/*.json
       - name: Compose config
-        run: ZENITCAST_ENCRYPTION_KEY=dummy docker compose -f deploy/compose/compose.json --profile deps config --quiet
+        env:
+          ZENITCAST_ENCRYPTION_KEY: dummy
+          POSTGRES_PASSWORD: dummy
+        run: |
+          docker compose -f deploy/compose/compose.json --profile deps config --quiet
+          docker compose -f deploy/compose/compose.json --profile deps --profile proxy config --quiet
       - name: Deployment files pin one image version
         run: .github/scripts/check-deploy-version.sh
       # shellcheck is preinstalled on ubuntu-latest; the tests use stub kubectl
@@ -338,6 +343,11 @@ jobs:
         run: |
           shellcheck deploy/install.sh deploy/test/install_test.sh
           bash deploy/test/install_test.sh
+      # Stub docker, openssl and curl; no Docker daemon or network needed.
+      - name: Compose setup (shellcheck + scenario tests)
+        run: |
+          shellcheck deploy/compose/setup.sh deploy/test/compose_setup_test.sh
+          bash deploy/test/compose_setup_test.sh
       # Default values and every CI values file in deploy/helm/zenitcast/ci.
       - name: helm lint + template + kubeconform
         run: |
