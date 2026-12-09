@@ -645,3 +645,193 @@ describe('ReviewEditorPage leaving with unsaved text', () => {
     expect(dirty.defaultPrevented).toBe(true);
   });
 });
+
+function detailOf(d: PlatformDraft) {
+  return jsonResponse({
+    draft: d,
+    post: { id: 'p1', ideaId: 'i1', targetUrl: '', createdAt: NOW },
+    idea: { id: 'i1', title: 'Idee' },
+    variants: [d],
+    events: [],
+    validation: [],
+  });
+}
+
+describe('ReviewEditorPage save', () => {
+  function patches(requests: RecordedRequest[]) {
+    return requests.filter((r) => r.method === 'PATCH' && r.url === '/api/drafts/d1');
+  }
+
+  it('warns while editing an approved draft and asks before withdrawing the approval', async () => {
+    const mocks = actionMocks({ confirm: false });
+    const main = draft({ status: 'APPROVED', approvedVersion: 1 } as Partial<PlatformDraft>);
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: { 'PATCH /api/drafts/d1': () => jsonResponse({ ...main, status: 'IN_REVIEW' }) },
+    });
+    expect(el.querySelector('[data-testid="withdraw-warning"]')).toBeNull();
+    await type(fixture, 'Geändert');
+    expect(el.querySelector('[data-testid="withdraw-warning"]')?.textContent).toContain(
+      'zurück in die Prüfung',
+    );
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    expect(mocks.zDialog.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: 'Freigabe aufheben und speichern? Der Text geht zurück in die Prüfung. Geplante Termine werden abgesagt.',
+        confirmLabel: 'Speichern und Freigabe aufheben',
+        danger: true,
+      }),
+    );
+    expect(patches(requests).length).toBe(0);
+    expect(el.querySelector('textarea')?.value).toBe('Geändert');
+  });
+
+  it('saves after the confirmation and says that the approval is withdrawn', async () => {
+    const mocks = actionMocks({ confirm: true });
+    const main = draft({ status: 'SCHEDULED', approvedVersion: 1 } as Partial<PlatformDraft>);
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: { 'PATCH /api/drafts/d1': () => jsonResponse({ ...main, status: 'IN_REVIEW' }) },
+    });
+    await type(fixture, 'Geändert');
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    expect(patches(requests).length).toBe(1);
+    expect(mocks.toast.success).toHaveBeenCalledWith(
+      'Gespeichert – Freigabe aufgehoben, Entwurf ist wieder in Prüfung',
+    );
+  });
+
+  it('saves a draft in review without asking', async () => {
+    const mocks = actionMocks({ confirm: false });
+    const main = draft({});
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: { 'PATCH /api/drafts/d1': () => jsonResponse({ ...main, version: 2 }) },
+    });
+    expect(el.querySelector('[data-testid="withdraw-warning"]')).toBeNull();
+    await type(fixture, 'Geändert');
+    expect(el.querySelector('[data-testid="withdraw-warning"]')).toBeNull();
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    expect(mocks.zDialog.confirm).not.toHaveBeenCalled();
+    expect(patches(requests).length).toBe(1);
+    expect(mocks.toast.success).toHaveBeenCalledWith('Entwurf gespeichert');
+  });
+
+  it('saves with Ctrl+S only when there is unsaved text', async () => {
+    const mocks = actionMocks();
+    const main = draft({});
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: { 'PATCH /api/drafts/d1': () => jsonResponse({ ...main, version: 2 }) },
+    });
+    expect(button(el, 'Speichern').getAttribute('aria-keyshortcuts')).toContain('Control+S');
+    const clean = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true });
+    document.dispatchEvent(clean);
+    await settle(fixture);
+    expect(patches(requests).length).toBe(0);
+    expect(clean.defaultPrevented).toBe(false);
+
+    await type(fixture, 'Geändert');
+    const dirty = new KeyboardEvent('keydown', { key: 's', metaKey: true, cancelable: true });
+    document.dispatchEvent(dirty);
+    await settle(fixture);
+    expect(dirty.defaultPrevented).toBe(true);
+    expect(patches(requests).length).toBe(1);
+  });
+
+  function conflictRoutes(main: PlatformDraft, current: PlatformDraft) {
+    let loads = 0;
+    let saves = 0;
+    return {
+      'GET /api/drafts/d1': () => detailOf(loads++ === 0 ? main : current),
+      'PATCH /api/drafts/d1': () =>
+        saves++ === 0
+          ? jsonResponse({ error: { code: 'version_conflict', message: 'Geändert.' } }, 409)
+          : jsonResponse({ ...current, version: current.version + 1 }),
+    };
+  }
+
+  it('keeps your text on a version conflict and saves it over the new version', async () => {
+    const mocks = actionMocks({ confirm: true });
+    const main = draft({ version: 1 });
+    const current = draft({ version: 2, text: 'Fremder Text' });
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: conflictRoutes(main, current),
+    });
+    await type(fixture, 'Mein Text');
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    expect(mocks.zDialog.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: 'Der Entwurf wurde inzwischen geändert. Deinen Text behalten und erneut speichern?',
+        confirmLabel: 'Meinen Text speichern',
+        cancelLabel: 'Aktuellen Stand übernehmen',
+      }),
+    );
+    const sent = patches(requests).map((r) => JSON.parse(String(r.body)));
+    expect(sent.length).toBe(2);
+    expect(sent[1]).toEqual(expect.objectContaining({ text: 'Mein Text', version: 2 }));
+    expect(mocks.toast.success).toHaveBeenCalledWith('Entwurf gespeichert');
+  });
+
+  it('takes the current state on a version conflict when you choose it', async () => {
+    const mocks = actionMocks({ confirm: false });
+    const main = draft({ version: 1 });
+    const current = draft({ version: 2, text: 'Fremder Text' });
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: conflictRoutes(main, current),
+    });
+    await type(fixture, 'Mein Text');
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    expect(patches(requests).length).toBe(1);
+    expect(el.querySelector('textarea')?.value).toBe('Fremder Text');
+    expect(button(el, 'Speichern').disabled).toBe(true);
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+  });
+
+  it('asks again before withdrawing an approval given during the conflict', async () => {
+    const mocks = actionMocks({ confirm: true });
+    const main = draft({ version: 1 });
+    const current = draft({
+      version: 2,
+      status: 'APPROVED',
+      approvedVersion: 2,
+    } as Partial<PlatformDraft>);
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: conflictRoutes(main, current),
+    });
+    await type(fixture, 'Mein Text');
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    expect(mocks.zDialog.confirm).toHaveBeenCalledTimes(2);
+    expect(mocks.zDialog.confirm).toHaveBeenLastCalledWith(
+      expect.objectContaining({ confirmLabel: 'Speichern und Freigabe aufheben' }),
+    );
+    expect(patches(requests).length).toBe(2);
+  });
+
+  it('shows clearer texts for other save errors and keeps the text', async () => {
+    const mocks = actionMocks();
+    const { fixture, el } = await setup(draft({}), {
+      providers: mocks.providers,
+      routes: {
+        'PATCH /api/drafts/d1': () =>
+          jsonResponse({ error: { code: 'platform_disabled', message: 'aus' } }, 409),
+      },
+    });
+    await type(fixture, 'Mein Text');
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    expect(mocks.toast.error).toHaveBeenCalledWith(
+      expect.stringContaining('Die Plattform ist in den Einstellungen deaktiviert'),
+    );
+    expect(el.querySelector('textarea')?.value).toBe('Mein Text');
+  });
+});

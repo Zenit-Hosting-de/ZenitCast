@@ -1,6 +1,6 @@
 import { Component, computed, inject, input, linkedSignal, resource, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { Observable } from 'rxjs';
+import { Observable, firstValueFrom } from 'rxjs';
 import {
   ZAlert,
   ZBadge,
@@ -28,7 +28,7 @@ import {
   splitList,
   statusOf,
 } from '../core/format';
-import { DraftListItem, PlatformDraft, ScheduleEntry, Warning } from '../core/models';
+import { DraftListItem, DraftStatus, PlatformDraft, ScheduleEntry, Warning } from '../core/models';
 import { PostCount, countPost, linkLengthFor, renderPost } from '../core/post-text';
 import { Session } from '../core/session';
 import { LoadError } from '../shared/load-error';
@@ -56,7 +56,10 @@ interface VariantView {
  */
 @Component({
   selector: 'app-review-editor-page',
-  host: { '(window:beforeunload)': 'warnBeforeUnload($event)' },
+  host: {
+    '(window:beforeunload)': 'warnBeforeUnload($event)',
+    '(document:keydown)': 'saveShortcut($event)',
+  },
   imports: [
     LoadError,
     Loading,
@@ -186,6 +189,17 @@ interface VariantView {
       <div class="app-columns">
         <z-panel title="Text" headingLevel="2">
           <div class="app-form">
+            @if (dirty() && withdrawsApproval(d.draft.status)) {
+              <z-alert
+                status="warning"
+                title="Speichern hebt die Freigabe auf"
+                icon="warning"
+                data-testid="withdraw-warning"
+              >
+                Wenn du speicherst, geht der Text zurück in die Prüfung. Geplante Termine werden
+                abgesagt.
+              </z-alert>
+            }
             <z-field
               label="Post-Text"
               for="draft-text"
@@ -237,6 +251,7 @@ interface VariantView {
                 <button
                   zBtn="primary"
                   type="button"
+                  aria-keyshortcuts="Control+S Meta+S"
                   [disabled]="!dirty()"
                   [loading]="saving()"
                   (click)="save()"
@@ -560,7 +575,59 @@ export class ReviewEditorPage {
     this.model.set(this.original());
   }
 
-  protected async save(): Promise<void> {
+  /** Saving these withdraws the approval: the draft goes back to review. */
+  protected withdrawsApproval(status: DraftStatus | undefined): boolean {
+    return status === 'APPROVED' || status === 'SCHEDULED' || status === 'FAILED';
+  }
+
+  /** Ctrl+S or Cmd+S saves unsaved text instead of saving the page. */
+  protected saveShortcut(event: KeyboardEvent): void {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') {
+      return;
+    }
+    if (this.dirty() && this.canEdit()) {
+      event.preventDefault();
+      void this.save();
+    }
+  }
+
+  /** True while a save, with its confirmations, is under way. */
+  private saveInFlight = false;
+
+  /**
+   * Saves the text. On an approved, planned or failed draft this withdraws
+   * the approval, so it asks first. confirmedWithdraw skips that question
+   * when it was already answered for this save (after a version conflict).
+   */
+  protected async save(confirmedWithdraw = false): Promise<void> {
+    if (this.saveInFlight || !this.dirty()) {
+      return;
+    }
+    this.saveInFlight = true;
+    try {
+      await this.saveFlow(confirmedWithdraw);
+    } finally {
+      this.saveInFlight = false;
+    }
+  }
+
+  private async saveFlow(confirmedWithdraw: boolean): Promise<void> {
+    const draft = this.detail.value()?.draft;
+    const withdraws = this.withdrawsApproval(draft?.status);
+    if (withdraws && !confirmedWithdraw) {
+      const ok = await firstValueFrom(
+        this.dialog.confirm({
+          title: 'Freigabe aufheben?',
+          body: 'Freigabe aufheben und speichern? Der Text geht zurück in die Prüfung. Geplante Termine werden abgesagt.',
+          confirmLabel: 'Speichern und Freigabe aufheben',
+          cancelLabel: 'Abbrechen',
+          danger: true,
+        }),
+      );
+      if (!ok) {
+        return;
+      }
+    }
     const m = this.model();
     this.saving.set(true);
     try {
@@ -568,15 +635,61 @@ export class ReviewEditorPage {
         text: m.text,
         hashtags: splitList(m.hashtags).map((t) => t.replace(/^#/, '')),
         linkUrl: m.linkUrl,
-        version: this.detail.value()?.draft.version,
+        version: draft?.version,
       });
-      this.toast.success('Entwurf gespeichert');
+      this.toast.success(
+        withdraws
+          ? 'Gespeichert – Freigabe aufgehoben, Entwurf ist wieder in Prüfung'
+          : 'Entwurf gespeichert',
+      );
       this.detail.reload();
     } catch (e) {
-      this.toast.error(`Nicht gespeichert: ${errorMessage(e)}`);
+      this.saving.set(false);
+      if (isStaleError(e)) {
+        await this.resolveConflict(m, withdraws);
+      } else {
+        this.toast.error(`Nicht gespeichert: ${actionErrorMessage(e)}`);
+      }
     } finally {
       this.saving.set(false);
     }
+  }
+
+  /**
+   * The draft changed since it was loaded: load the current state but keep
+   * the user's text, then let them save it over the new version or take
+   * the current state.
+   */
+  private async resolveConflict(mine: EditorModel, confirmedWithdraw: boolean): Promise<void> {
+    try {
+      this.detail.set(await this.api.draft(this.id()));
+    } catch (e) {
+      this.toast.error(`Nicht gespeichert: ${actionErrorMessage(e)}`);
+      return;
+    }
+    this.siblings.reload();
+    // The reload resets the editor to the current state; show the user's text again.
+    this.model.set(mine);
+    const keep = await firstValueFrom(
+      this.dialog.confirm({
+        title: 'Entwurf wurde geändert',
+        body: 'Der Entwurf wurde inzwischen geändert. Deinen Text behalten und erneut speichern?',
+        confirmLabel: 'Meinen Text speichern',
+        cancelLabel: 'Aktuellen Stand übernehmen',
+      }),
+    );
+    if (!keep) {
+      this.model.set(this.original());
+      return;
+    }
+    this.model.set(mine);
+    if (!this.dirty()) {
+      // The current state already has this text.
+      return;
+    }
+    // Ask again if the draft was approved meanwhile and the first save did not confirm it.
+    const status = this.detail.value()?.draft.status;
+    await this.saveFlow(confirmedWithdraw && this.withdrawsApproval(status));
   }
 
   protected async submit(): Promise<void> {
