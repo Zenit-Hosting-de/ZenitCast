@@ -3,7 +3,6 @@ package reddit
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -54,22 +53,7 @@ func baseTransport(o publish.HTTPOptions) http.RoundTripper {
 	if o.Transport != nil {
 		return o.Transport
 	}
-	dial, hdr := o.DialTimeout, o.HeaderTimeout
-	if dial <= 0 {
-		dial = 10 * time.Second
-	}
-	if hdr <= 0 {
-		hdr = 20 * time.Second
-	}
-	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: dial, KeepAlive: 30 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   dial,
-		ResponseHeaderTimeout: hdr,
-		IdleConnTimeout:       90 * time.Second,
-		MaxIdleConnsPerHost:   4,
-		ForceAttemptHTTP2:     true,
-	}
+	return publish.NewTransport(o)
 }
 
 // defaultRateLimitWait is used for a 429 without any reset information.

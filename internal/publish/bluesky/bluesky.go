@@ -98,7 +98,9 @@ type SessionUpdateFunc func(ctx context.Context, accountID uuid.UUID, credential
 type Options struct {
 	// HTTP is the shared client; nil creates one with RateLimitTransport.
 	HTTP *publish.HTTP
-	// AllowInsecureHTTP permits http:// service URLs (tests only).
+	// AllowInsecureHTTP permits http:// service URLs and, when HTTP is nil,
+	// turns off the address guard of the default client so loopback
+	// services are reachable (tests only).
 	AllowInsecureHTTP bool
 	// DefaultServiceURL is used when an account has no ServiceURL.
 	DefaultServiceURL string
@@ -139,7 +141,11 @@ var (
 // New returns a Bluesky connector.
 func New(o Options) *Connector {
 	if o.HTTP == nil {
-		o.HTTP = publish.NewHTTP(publish.HTTPOptions{Transport: RateLimitTransport(nil)})
+		var rt http.RoundTripper
+		if o.AllowInsecureHTTP {
+			rt = publish.NewTransport(publish.HTTPOptions{AllowInternalAddresses: true})
+		}
+		o.HTTP = publish.NewHTTP(publish.HTTPOptions{Transport: RateLimitTransport(rt)})
 	}
 	if o.DefaultServiceURL == "" {
 		o.DefaultServiceURL = DefaultService

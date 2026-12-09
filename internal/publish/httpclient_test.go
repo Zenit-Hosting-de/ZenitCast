@@ -6,11 +6,84 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+// TestMain lets the client reach httptest servers on loopback; the tests of
+// the address guard switch it back on.
+func TestMain(m *testing.M) {
+	TestingAllowInternalAddresses.Store(true)
+	os.Exit(m.Run())
+}
+
+// withAddressGuard turns the production address guard on for one test.
+func withAddressGuard(t *testing.T) {
+	t.Helper()
+	TestingAllowInternalAddresses.Store(false)
+	t.Cleanup(func() { TestingAllowInternalAddresses.Store(true) })
+}
+
+// Account URLs pointing at the server itself or the cloud metadata
+// endpoint are refused before a connection is made, with a permanent error.
+func TestDoRefusesInternalAddresses(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits++ }))
+	defer srv.Close()
+	withAddressGuard(t)
+	h := NewHTTP(HTTPOptions{DialTimeout: 2 * time.Second})
+	for _, u := range []string{
+		"https://127.0.0.1/api/v1/statuses",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://0.0.0.0/",
+		srv.URL + "/api/webhooks/123/supersecrettoken",
+	} {
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, u, nil)
+		_, err := h.Do(req, nil)
+		var e *Error
+		if !errors.As(err, &e) || e.Code != CodeInvalidAccount || IsTransient(err) ||
+			e.Message != "Die Adresse des Servers ist nicht erlaubt (lokale oder interne Adresse)." {
+			t.Fatalf("%s: err = %#v", u, err)
+		}
+		if strings.Contains(err.Error(), "supersecrettoken") {
+			t.Fatalf("token leaked: %v", err)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("internal server got %d requests", hits)
+	}
+}
+
+// Public and private addresses pass the guard: self-hosted instances on a
+// LAN must keep working.
+func TestCheckAddrAllowsPublicAndPrivate(t *testing.T) {
+	withAddressGuard(t)
+	for _, a := range []string{"93.184.216.34", "2606:2800:220:1::", "10.0.0.5", "192.168.1.10", "fd12::1"} {
+		if err := checkAddr(netip.AddrPortFrom(netip.MustParseAddr(a), 443)); err != nil {
+			t.Errorf("%s: %v", a, err)
+		}
+	}
+	for _, a := range []string{"127.0.0.1", "169.254.169.254", "::ffff:127.0.0.1", "fd00:ec2::254"} {
+		if err := checkAddr(netip.AddrPortFrom(netip.MustParseAddr(a), 443)); err == nil {
+			t.Errorf("%s allowed", a)
+		}
+	}
+}
+
+// AllowInternalAddresses turns the guard off for one client only.
+func TestNewHTTPAllowInternalAddresses(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }))
+	defer srv.Close()
+	withAddressGuard(t)
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+	if _, err := NewHTTP(HTTPOptions{AllowInternalAddresses: true}).Do(req, nil); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func doStatus(t *testing.T, h *HTTP, handler http.HandlerFunc) error {
 	t.Helper()

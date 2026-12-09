@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -162,23 +161,7 @@ func usageRetryAfter(h http.Header) time.Duration {
 func newHTTP(o publish.HTTPOptions) *publish.HTTP {
 	base := o.Transport
 	if base == nil {
-		dial := o.DialTimeout
-		if dial <= 0 {
-			dial = 10 * time.Second
-		}
-		hdr := o.HeaderTimeout
-		if hdr <= 0 {
-			hdr = 20 * time.Second
-		}
-		base = &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
-			DialContext:           (&net.Dialer{Timeout: dial, KeepAlive: 30 * time.Second}).DialContext,
-			TLSHandshakeTimeout:   dial,
-			ResponseHeaderTimeout: hdr,
-			IdleConnTimeout:       90 * time.Second,
-			MaxIdleConnsPerHost:   4,
-			ForceAttemptHTTP2:     true,
-		}
+		base = publish.NewTransport(o)
 	}
 	o.Transport = graphTransport{base: base}
 	return publish.NewHTTP(o)

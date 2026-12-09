@@ -35,8 +35,9 @@ type Settings struct {
 type Options struct {
 	// HTTP is the shared client; nil selects publish.DefaultHTTP().
 	HTTP *publish.HTTP
-	// AllowAnyHost disables the check that webhook URLs point to Discord.
-	// Only for tests and self-hosted compatible endpoints.
+	// AllowAnyHost disables the check that webhook URLs point to Discord
+	// and, when HTTP is nil, the address guard of the default client (so
+	// loopback endpoints are reachable). Only for tests.
 	AllowAnyHost bool
 	// WebURL is the base for message links, default "https://discord.com".
 	WebURL string
@@ -57,7 +58,11 @@ var (
 // New returns a Discord connector.
 func New(o Options) *Connector {
 	if o.HTTP == nil {
-		o.HTTP = publish.DefaultHTTP()
+		if o.AllowAnyHost {
+			o.HTTP = publish.NewHTTP(publish.HTTPOptions{AllowInternalAddresses: true})
+		} else {
+			o.HTTP = publish.DefaultHTTP()
+		}
 	}
 	if o.WebURL == "" {
 		o.WebURL = "https://discord.com"

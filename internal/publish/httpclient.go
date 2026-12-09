@@ -9,11 +9,15 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/netguard"
 )
 
 // HTTPOptions configures NewHTTP. Zero values select the defaults.
@@ -24,7 +28,13 @@ type HTTPOptions struct {
 	UserAgent     string           // default "ZenitCast"
 	MaxBodyBytes  int64            // response body limit, default 1 MiB
 	Now           func() time.Time // clock for Retry-After dates, default time.Now
-	Transport     http.RoundTripper
+	// Transport replaces the default transport (NewTransport). A custom
+	// transport is responsible for its own address checks.
+	Transport http.RoundTripper
+	// AllowInternalAddresses turns off the address guard of the default
+	// transport so that tests can reach httptest servers on loopback. Never
+	// set it in production.
+	AllowInternalAddresses bool
 }
 
 // HTTP is the shared HTTP client of all connectors: timeouts, a body size
@@ -59,15 +69,7 @@ func NewHTTP(o HTTPOptions) *HTTP {
 	}
 	rt := o.Transport
 	if rt == nil {
-		rt = &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
-			DialContext:           (&net.Dialer{Timeout: o.DialTimeout, KeepAlive: 30 * time.Second}).DialContext,
-			TLSHandshakeTimeout:   o.DialTimeout,
-			ResponseHeaderTimeout: o.HeaderTimeout,
-			IdleConnTimeout:       90 * time.Second,
-			MaxIdleConnsPerHost:   4,
-			ForceAttemptHTTP2:     true,
-		}
+		rt = NewTransport(o)
 	}
 	return &HTTP{
 		client: &http.Client{
@@ -82,6 +84,56 @@ func NewHTTP(o HTTPOptions) *HTTP {
 		now:          o.Now,
 	}
 }
+
+// NewTransport returns the default transport of the connectors with the
+// dial and header timeouts of o (defaults 10s and 20s). Unless
+// o.AllowInternalAddresses is set, every connection it opens is checked on
+// the resolved socket address: loopback, link-local (including the
+// 169.254.169.254 cloud metadata endpoint), unspecified, multicast and other
+// cloud metadata addresses are refused, so an account URL cannot be used to
+// reach the server itself or its cloud metadata. Private ranges stay allowed
+// for self-hosted instances on a LAN. Connections to an HTTP proxy from the
+// environment are not checked.
+func NewTransport(o HTTPOptions) *http.Transport {
+	if o.DialTimeout <= 0 {
+		o.DialTimeout = 10 * time.Second
+	}
+	if o.HeaderTimeout <= 0 {
+		o.HeaderTimeout = 20 * time.Second
+	}
+	dialer := &net.Dialer{Timeout: o.DialTimeout, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   o.DialTimeout,
+		ResponseHeaderTimeout: o.HeaderTimeout,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   4,
+		ForceAttemptHTTP2:     true,
+	}
+	if !o.AllowInternalAddresses {
+		netguard.Guard(tr, dialer, checkAddr)
+	}
+	return tr
+}
+
+// TestingAllowInternalAddresses turns off the address guard of every
+// transport from NewTransport while it is set. Only for tests (usually set in
+// TestMain) that reach httptest servers on loopback; never set it in
+// production code.
+var TestingAllowInternalAddresses atomic.Bool
+
+// checkAddr refuses addresses a platform API is never reachable on.
+func checkAddr(ap netip.AddrPort) error {
+	if TestingAllowInternalAddresses.Load() {
+		return nil
+	}
+	return netguard.Check(ap, false)
+}
+
+// blockedAddressMessage is the UI text for a connection refused by the
+// address guard.
+const blockedAddressMessage = "Die Adresse des Servers ist nicht erlaubt (lokale oder interne Adresse)."
 
 var defaultHTTP = NewHTTP(HTTPOptions{})
 
@@ -148,6 +200,9 @@ func networkError(ctx context.Context, host string, err error, secrets []string)
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		err = ue.Err // drop the URL, it may contain a webhook token
+	}
+	if errors.Is(err, netguard.ErrBlocked) {
+		return Permanent(CodeInvalidAccount, blockedAddressMessage, nil)
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return Transient(CodeNetwork, fmt.Sprintf("Anfrage an %s abgebrochen.", host), ctxErr)

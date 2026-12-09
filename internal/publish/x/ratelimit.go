@@ -1,11 +1,12 @@
 package x
 
 import (
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
 
 // DefaultRateLimitWait is used as RetryAfter for an HTTP 429 that carries no
@@ -29,15 +30,7 @@ type RateLimitTransport struct {
 }
 
 func defaultTransport() http.RoundTripper {
-	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 20 * time.Second,
-		IdleConnTimeout:       90 * time.Second,
-		MaxIdleConnsPerHost:   4,
-		ForceAttemptHTTP2:     true,
-	}
+	return publish.NewTransport(publish.HTTPOptions{})
 }
 
 // RoundTrip implements http.RoundTripper.
