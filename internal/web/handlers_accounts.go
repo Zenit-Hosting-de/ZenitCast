@@ -503,6 +503,31 @@ func (s *Server) oauthRedirect(w http.ResponseWriter, r *http.Request, query str
 	http.Redirect(w, r, s.opts.PublicURL+"/accounts?"+query, http.StatusSeeOther)
 }
 
+// oauthProviderMessage maps the error code a platform sends to the OAuth
+// callback onto a German hint. Only known codes are mapped; the provider's
+// own text is never shown.
+func oauthProviderMessage(code, redirectURI string) string {
+	switch code {
+	case "access_denied", "user_denied":
+		return "Du hast den Zugriff nicht erlaubt."
+	case "unauthorized_scope_error", "invalid_scope":
+		return "Deiner App fehlt eine Berechtigung bzw. ein Produkt (siehe Anleitung der Plattform)."
+	case "redirect_uri_mismatch":
+		return "Die Redirect-URL in deiner App stimmt nicht mit " + redirectURI + " überein."
+	}
+	return "Die Plattform hat die Anmeldung abgelehnt."
+}
+
+// truncateRunes shortens s to at most n runes (n >= 1), the last of them
+// "…" when s was cut.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
 func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	platform := r.PathValue("platform")
 	q := r.URL.Query()
@@ -525,7 +550,13 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e := q.Get("error"); e != "" {
-		fail("Die Plattform hat die Anmeldung abgelehnt.")
+		desc := q.Get("error_description")
+		if desc == "" {
+			desc = q.Get("error_reason")
+		}
+		s.log.Warn("oauth provider error", "platform", platform, "error", truncateRunes(e, 64),
+			"description", truncateRunes(desc, 200))
+		fail(oauthProviderMessage(e, s.redirectURI(platform)))
 		return
 	}
 	code := q.Get("code")
@@ -788,6 +819,11 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	setup, err := s.st.DashboardSetupCounts(ctx)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	workerAlive := false
 	if s.opts.Queue != nil {
 		workerAlive, _ = s.opts.Queue.WorkerAlive(ctx)
@@ -805,5 +841,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		"runningJobs":        counts.RunningJobs,
 		"failedJobs":         counts.FailedJobs,
 		"workerAlive":        workerAlive,
+		"accountsConnected":  setup.AccountsConnected,
+		"sources":            setup.Sources,
 	})
 }

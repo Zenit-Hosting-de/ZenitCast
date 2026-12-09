@@ -14,6 +14,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/sessions"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
@@ -214,6 +215,26 @@ func (s *Server) confirmInstall(ctx context.Context, adapter, actor string) erro
 	return s.st.UpsertAdapterState(ctx, st)
 }
 
+// maxProbeMessage bounds the probe message stored and shown on the LLM page.
+const maxProbeMessage = 300
+
+// probeMessage returns the message of a state update as stored in
+// lastProbeMessage: empty for UP, otherwise redacted (the adapter's token
+// and well-known secret patterns) and shortened to maxProbeMessage runes.
+func (s *Server) probeMessage(ctx context.Context, adapter string, u *jobs.AdapterStateUpdate) string {
+	if u.Health == domain.HealthUp || u.Message == "" {
+		return ""
+	}
+	var secrets []string
+	if env, err := s.vault.AdapterEnv(s.opts.Settings.LLM)(ctx, adapter); err == nil {
+		for _, v := range env {
+			secrets = append(secrets, v)
+		}
+	}
+	msg := strings.TrimSpace(publish.Redact(u.Message, secrets...))
+	return truncateRunes(msg, maxProbeMessage)
+}
+
 // applyState persists a state update reported by the worker and returns
 // the stored state.
 func (s *Server) applyState(ctx context.Context, adapter string, u *jobs.AdapterStateUpdate) (*domain.AdapterState, error) {
@@ -223,6 +244,11 @@ func (s *Server) applyState(ctx context.Context, adapter string, u *jobs.Adapter
 		}
 		if err := jobs.ApplyState(ctx, s.st, *u); err != nil {
 			return nil, err
+		}
+		if u.Health != "" && (u.Health == domain.HealthUp || u.Message != "" || u.ProbedAt != nil) {
+			if err := s.st.SetAdapterProbeMessage(ctx, adapter, s.probeMessage(ctx, adapter, u)); err != nil {
+				return nil, err
+			}
 		}
 	}
 	st, err := s.st.GetAdapterState(ctx, adapter)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -307,5 +308,96 @@ func TestDeleteAccountWithPublications(t *testing.T) {
 	d, err := e.st.GetDraft(ctx, approved.ID)
 	if err != nil || d.Status != domain.DraftApproved || d.ApprovedVersion == nil || d.AccountID == nil {
 		t.Fatalf("refused delete changed the draft: %v %+v", err, d)
+	}
+}
+
+func TestDashboardSetupCounts(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	get := func() map[string]any {
+		t.Helper()
+		c, raw, _ := e.req("GET", "/api/dashboard", nil, false)
+		if c != 200 {
+			t.Fatalf("dashboard: %d %s", c, raw)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	d := get()
+	for _, k := range []string{"workerAlive", "runningJobs", "failedJobs", "failedEntries", "newIdeas", "accountsConnected", "sources"} {
+		if _, ok := d[k]; !ok {
+			t.Fatalf("dashboard misses %q: %v", k, d)
+		}
+	}
+	if d["accountsConnected"] != float64(0) || d["sources"] != float64(0) || d["workerAlive"] != false {
+		t.Fatalf("fresh dashboard: %v", d)
+	}
+
+	ok := &domain.PlatformAccount{Platform: "hook", DisplayName: "A"}
+	expired := &domain.PlatformAccount{Platform: "hook", DisplayName: "B", Status: "expired"}
+	for _, a := range []*domain.PlatformAccount{ok, expired} {
+		if err := e.st.CreatePlatformAccount(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.st.CreateSource(ctx, &domain.Source{Type: "manual", Name: "Notizen", PollInterval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	d = get()
+	if d["accountsConnected"] != float64(1) || d["sources"] != float64(1) {
+		t.Fatalf("dashboard counts: %v", d)
+	}
+}
+
+func TestOAuthProviderMessage(t *testing.T) {
+	const redirect = "https://zc.example.org/api/oauth/linkedin/callback"
+	for _, tc := range []struct{ code, want string }{
+		{"access_denied", "Du hast den Zugriff nicht erlaubt."},
+		{"user_denied", "Du hast den Zugriff nicht erlaubt."},
+		{"unauthorized_scope_error", "Deiner App fehlt eine Berechtigung bzw. ein Produkt (siehe Anleitung der Plattform)."},
+		{"invalid_scope", "Deiner App fehlt eine Berechtigung bzw. ein Produkt (siehe Anleitung der Plattform)."},
+		{"redirect_uri_mismatch", "Die Redirect-URL in deiner App stimmt nicht mit " + redirect + " überein."},
+		{"server_error", "Die Plattform hat die Anmeldung abgelehnt."},
+		{"<script>alert(1)</script>", "Die Plattform hat die Anmeldung abgelehnt."},
+	} {
+		if got := oauthProviderMessage(tc.code, redirect); got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.code, got, tc.want)
+		}
+	}
+	if got := truncateRunes("äöüäöü", 3); got != "äö…" {
+		t.Errorf("truncate: %q", got)
+	}
+}
+
+func TestOAuthCallbackProviderError(t *testing.T) {
+	e := newEnv(t)
+	for _, tc := range []struct{ query, want string }{
+		{"error=access_denied&error_description=The+user+denied", "Du hast den Zugriff nicht erlaubt."},
+		{"error=redirect_uri_mismatch", "Die Redirect-URL in deiner App stimmt nicht mit " + e.ts.URL + "/api/oauth/fakeoauth/callback überein."},
+		{"error=weird&error_description=Provider+says+secret-text", "Die Plattform hat die Anmeldung abgelehnt."},
+	} {
+		var start struct {
+			AuthorizeURL string `json:"authorizeUrl"`
+		}
+		c, raw, _ := e.req("POST", "/api/accounts/oauth/fakeoauth/start", map[string]any{"displayName": ""}, true)
+		if c != 200 {
+			t.Fatalf("oauth start: %d %s", c, raw)
+		}
+		_ = json.Unmarshal(raw, &start)
+		u, _ := url.Parse(start.AuthorizeURL)
+		_, _, hdr := e.reqAs("", "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(u.Query().Get("state"))+"&"+tc.query, nil, false)
+		loc, err := url.Parse(hdr.Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := loc.Query().Get("error"); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.query, got, tc.want)
+		}
+		if strings.Contains(hdr.Get("Location"), "secret-text") || strings.Contains(hdr.Get("Location"), "denied+the") {
+			t.Fatalf("provider text echoed: %s", hdr.Get("Location"))
+		}
 	}
 }

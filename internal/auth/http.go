@@ -210,7 +210,7 @@ func WriteServiceError(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, ErrInvalidCredentials):
 		WriteError(w, http.StatusUnauthorized, "invalid_credentials", "Benutzername oder Passwort ist falsch.")
 	case errors.Is(err, ErrInvalidSetupKey):
-		WriteError(w, http.StatusUnauthorized, "invalid_setup_key", "Der Setup-Key ist falsch.")
+		WriteError(w, http.StatusUnauthorized, "invalid_setup_key", "Der Setup-Key ist falsch. Kopiere ihn ohne Leerzeichen; Groß-/Kleinschreibung zählt.")
 	case errors.Is(err, ErrUnauthenticated):
 		WriteError(w, http.StatusUnauthorized, "unauthorized", "Melde dich an.")
 	case errors.Is(err, ErrSetupNotRequired):

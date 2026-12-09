@@ -386,7 +386,10 @@ type AdapterState struct {
 	PausedUntil        *time.Time    `json:"pausedUntil,omitempty"`
 	PauseReason        string        `json:"pauseReason,omitempty"`
 	LastProbeAt        *time.Time    `json:"lastProbeAt,omitempty"`
-	UpdatedAt          time.Time     `json:"updatedAt"`
+	// LastProbeMessage is the redacted reason of the last probe that did
+	// not find the adapter UP (at most 300 characters).
+	LastProbeMessage string    `json:"lastProbeMessage,omitempty"`
+	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
 type AuditEntry struct {

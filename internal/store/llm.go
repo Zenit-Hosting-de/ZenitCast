@@ -290,13 +290,13 @@ func (s *Store) LLMStatsByAdapter(ctx context.Context, now time.Time, days int) 
 // --- llm_adapter_state -----------------------------------------------------
 
 const adapterStateCols = `adapter, installed_version, install_confirmed_by, install_confirmed_at, health, paused_until,
-	pause_reason, last_probe_at, updated_at`
+	pause_reason, last_probe_at, last_probe_message, updated_at`
 
 func scanAdapterState(row pgx.Row) (*domain.AdapterState, error) {
 	var x domain.AdapterState
 	var health string
 	if err := row.Scan(&x.Adapter, &x.InstalledVersion, &x.InstallConfirmedBy, &x.InstallConfirmedAt, &health,
-		&x.PausedUntil, &x.PauseReason, &x.LastProbeAt, &x.UpdatedAt); err != nil {
+		&x.PausedUntil, &x.PauseReason, &x.LastProbeAt, &x.LastProbeMessage, &x.UpdatedAt); err != nil {
 		return nil, notFound(err)
 	}
 	x.Health = domain.AdapterHealth(health)
@@ -326,15 +326,23 @@ func (s *Store) UpsertAdapterState(ctx context.Context, x *domain.AdapterState) 
 	}
 	return mapErr(s.db.QueryRow(ctx, `
 		INSERT INTO llm_adapter_state (adapter, installed_version, install_confirmed_by, install_confirmed_at, health,
-			paused_until, pause_reason, last_probe_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+			paused_until, pause_reason, last_probe_at, last_probe_message, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
 		ON CONFLICT (adapter) DO UPDATE SET installed_version = EXCLUDED.installed_version,
 			install_confirmed_by = EXCLUDED.install_confirmed_by, install_confirmed_at = EXCLUDED.install_confirmed_at,
 			health = EXCLUDED.health, paused_until = EXCLUDED.paused_until, pause_reason = EXCLUDED.pause_reason,
-			last_probe_at = EXCLUDED.last_probe_at, updated_at = now()
+			last_probe_at = EXCLUDED.last_probe_at, last_probe_message = EXCLUDED.last_probe_message, updated_at = now()
 		RETURNING updated_at`,
 		x.Adapter, x.InstalledVersion, x.InstallConfirmedBy, x.InstallConfirmedAt, string(x.Health), x.PausedUntil,
-		x.PauseReason, x.LastProbeAt).Scan(&x.UpdatedAt))
+		x.PauseReason, x.LastProbeAt, x.LastProbeMessage).Scan(&x.UpdatedAt))
+}
+
+// SetAdapterProbeMessage stores the message of the last health probe of an
+// adapter (empty clears it). Callers redact and shorten it; it is not
+// written for an adapter without a stored state.
+func (s *Store) SetAdapterProbeMessage(ctx context.Context, adapter, msg string) error {
+	_, err := s.db.Exec(ctx, `UPDATE llm_adapter_state SET last_probe_message = $2 WHERE adapter = $1`, adapter, msg)
+	return err
 }
 
 // SetAdapterHealth updates only the health (and last probe time) of an
