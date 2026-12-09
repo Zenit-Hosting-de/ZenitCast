@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -366,8 +367,8 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 
 	if missed {
 		return s.handleError(dbctx, e, d, pub, publish.Permanent(publish.CodeMissed, fmt.Sprintf(
-			"Verpasst: ZenitCast war zum geplanten Zeitpunkt (%s) nicht erreichbar. Plane den Post neu oder sende ihn jetzt.",
-			e.PlannedAt.In(s.location()).Format("02.01.2006 15:04")), nil))
+			"Verpasst: Der Termin (%s) war beim Senden schon mehr als %s überfällig, der Post wurde nicht gesendet. Plane ihn neu oder klick auf „Erneut versuchen“, um ihn sofort zu senden.",
+			e.PlannedAt.In(s.location()).Format("02.01.2006 15:04"), lateness(s.cfg.MaxLateness)), nil))
 	}
 
 	// A platform turned off after the draft was planned never gets posts:
@@ -384,7 +385,7 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	// again until it is reconnected, which sets it back to connected.
 	if stored, err := s.st.GetPlatformAccount(dbctx, acc.ID); err == nil && stored.Status == accountExpired {
 		return s.handleError(dbctx, e, d, pub, publish.Permanent(publish.CodeAuth,
-			"Das Konto ist abgelaufen oder wurde getrennt. Verbinde es auf der Seite Konten neu und sende den Post dann erneut.", nil))
+			accountExpiredMessage, nil))
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.log.Warn("account status unavailable", "account", acc.ID, "err", err)
 	}
@@ -514,6 +515,9 @@ func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *do
 	rateLimited := false
 	free := 0 // rate-limited runs of the entry that are no attempts
 	if pub != nil {
+		// Earlier rate-limited runs with a known retry time stay exempt,
+		// whatever this run's error is (also a 429 without retry time).
+		free = s.rateLimitedRuns(ctx, e.ID)
 		switch code {
 		case publish.CodeRateLimit:
 			if at, ok := publish.RetryAt(perr, s.now()); ok {
@@ -525,11 +529,14 @@ func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *do
 		case publish.CodeAuth:
 			// The platform rejected the credentials: mark the account so
 			// further posts fail at once instead of hitting the platform.
-			if err := s.st.SetPlatformAccountStatus(ctx, pub.AccountID, accountExpired); err != nil && !errors.Is(err, store.ErrNotFound) {
-				s.log.Warn("marking account expired failed", "account", pub.AccountID, "err", err)
+			// A 403 often refuses only this post or target (content,
+			// missing role on one page) while the credentials still work,
+			// so it fails just this post.
+			if credentialsRejected(perr) {
+				if err := s.st.SetPlatformAccountStatus(ctx, pub.AccountID, accountExpired); err != nil && !errors.Is(err, store.ErrNotFound) {
+					s.log.Warn("marking account expired failed", "account", pub.AccountID, "err", err)
+				}
 			}
-		default:
-			free = s.rateLimitedRuns(ctx, e.ID)
 		}
 	}
 	attempts := 1
@@ -611,6 +618,41 @@ func (s *Service) requeue(ctx context.Context, e domain.ScheduleEntry, d *domain
 	}
 	s.indexAdd(ctx, *planned)
 	return nil
+}
+
+// accountExpiredMessage is the failure reason of a post whose account is
+// marked expired. Reconnecting creates a new account, so it names the
+// steps that actually help.
+const accountExpiredMessage = "Das Konto ist abgelaufen oder wurde getrennt. Klick auf der Seite Konten bei diesem Konto auf „Testen“ und danach hier auf „Erneut versuchen“. " +
+	"Schlägt der Test fehl, verbinde das Konto neu, stell den Entwurf auf das neue Konto um und plane ihn neu."
+
+// lateness formats a duration for the missed-post message in German.
+func lateness(d time.Duration) string {
+	switch {
+	case d%time.Hour == 0 && d >= time.Hour:
+		if h := int(d / time.Hour); h != 1 {
+			return fmt.Sprintf("%d Stunden", h)
+		}
+		return "1 Stunde"
+	case d%time.Minute == 0 && d >= time.Minute:
+		if m := int(d / time.Minute); m != 1 {
+			return fmt.Sprintf("%d Minuten", m)
+		}
+		return "1 Minute"
+	default:
+		return d.String()
+	}
+}
+
+// credentialsRejected reports whether an auth error means the account's
+// credentials are no longer valid: an HTTP 401 or a connector's own
+// token-expired error (no HTTP status), but not an HTTP 403.
+func credentialsRejected(err error) bool {
+	var pe *publish.Error
+	if !errors.As(err, &pe) {
+		return true
+	}
+	return pe.Status != http.StatusForbidden
 }
 
 // accountExpired is the account status (web.AccountExpired) of an account

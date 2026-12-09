@@ -516,6 +516,12 @@ func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor strin
 			if err := q.UpdatePublication(ctx, pub); err != nil {
 				return err
 			}
+			// A manual retry sends again: drop the connector state of the
+			// failed run (e.g. Discord's "sent" marker, which would make
+			// the retry stop as uncertain without sending).
+			if err := q.SetPublicationAttemptState(ctx, pub.ID, nil); err != nil {
+				return err
+			}
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}

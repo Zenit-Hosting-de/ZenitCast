@@ -62,7 +62,8 @@ func TestAuthErrorMarksAccountExpired(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := events[len(events)-1]
-	want := "Das Konto ist abgelaufen oder wurde getrennt. Verbinde es auf der Seite Konten neu und sende den Post dann erneut."
+	want := "Das Konto ist abgelaufen oder wurde getrennt. Klick auf der Seite Konten bei diesem Konto auf „Testen“ und danach hier auf „Erneut versuchen“. " +
+		"Schlägt der Test fehl, verbinde das Konto neu, stell den Entwurf auf das neue Konto um und plane ihn neu."
 	if last.Action != review.ActionFailed || last.Comment != want {
 		t.Fatalf("last event: %+v", last)
 	}
