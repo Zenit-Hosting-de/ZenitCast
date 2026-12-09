@@ -240,6 +240,19 @@ func (s *Store) SourceItemFingerprintExists(ctx context.Context, fingerprint str
 	return ok, err
 }
 
+// SourceItemFingerprintExistsAny reports whether an item of any source,
+// including the item's own, has one of the given fingerprints.
+func (s *Store) SourceItemFingerprintExistsAny(ctx context.Context, fingerprints ...string) (bool, error) {
+	if len(fingerprints) == 0 {
+		return false, nil
+	}
+	var ok bool
+	err := s.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM source_item WHERE fingerprint = ANY($1))`,
+		fingerprints).Scan(&ok)
+	return ok, err
+}
+
 // --- campaigns -------------------------------------------------------------
 
 const campaignCols = `id, slug, name, description, starts_at, ends_at, active`

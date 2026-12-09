@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"net"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -271,11 +273,73 @@ func compileSchema(name string, doc []byte) *jsonschema.Schema {
 var wsRe = regexp.MustCompile(`\s+`)
 
 // Fingerprint returns a content fingerprint (hex SHA-256) of an item from
-// its normalised title and URL; when both are empty the content is used.
-// Items from different sources with the same fingerprint are duplicates.
-func Fingerprint(title, url, content string) string {
+// its normalised title and canonical URL (see canonicalURL); when both are
+// empty the content is used. Items from different sources with the same
+// fingerprint are duplicates.
+func Fingerprint(title, rawURL, content string) string {
+	return fingerprint(title, canonicalURL(rawURL), content)
+}
+
+// legacyFingerprints are the fingerprints earlier versions stored for an
+// item (the URL only trimmed, and the same with the other of http/https), so
+// rows written before canonicalURL still match.
+func legacyFingerprints(title, rawURL, content string) []string {
+	u := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	fps := []string{fingerprint(title, u, content)}
+	if rest, ok := strings.CutPrefix(u, "http://"); ok {
+		fps = append(fps, fingerprint(title, "https://"+rest, content))
+	} else if rest, ok := strings.CutPrefix(u, "https://"); ok {
+		fps = append(fps, fingerprint(title, "http://"+rest, content))
+	}
+	return fps
+}
+
+// trackingParam reports whether a query parameter only tracks the click
+// (utm_*, mc_* of Mailchimp, fbclid, gclid) and is dropped from canonical
+// URLs.
+func trackingParam(key string) bool {
+	k := strings.ToLower(key)
+	return strings.HasPrefix(k, "utm_") || strings.HasPrefix(k, "mc_") || k == "fbclid" || k == "gclid"
+}
+
+// canonicalURL normalises an item URL for duplicate detection: scheme and
+// host are lowercased, http and https count as the same (https), default
+// ports, user info, the fragment, tracking parameters and a trailing slash
+// are dropped, and the remaining query parameters are sorted. Values that
+// are not absolute http(s) URLs are only trimmed.
+func canonicalURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return strings.TrimRight(raw, "/")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+	default:
+		return strings.TrimRight(raw, "/")
+	}
+	host := strings.ToLower(u.Hostname())
+	if p := u.Port(); p != "" && p != "80" && p != "443" {
+		host = net.JoinHostPort(host, p)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	q := u.Query()
+	for k := range q {
+		if trackingParam(k) {
+			delete(q, k)
+		}
+	}
+	out := "https://" + host + strings.TrimRight(u.EscapedPath(), "/")
+	if enc := q.Encode(); enc != "" {
+		out += "?" + enc
+	}
+	return out
+}
+
+func fingerprint(title, u, content string) string {
 	norm := func(s string) string { return strings.ToLower(strings.TrimSpace(wsRe.ReplaceAllString(s, " "))) }
-	t, u := norm(title), strings.TrimRight(strings.TrimSpace(url), "/")
+	t := norm(title)
 	var in string
 	if t == "" && u == "" {
 		in = "content\n" + norm(content)

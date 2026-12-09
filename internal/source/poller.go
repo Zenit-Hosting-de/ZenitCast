@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -280,14 +281,26 @@ func (p *Poller) fetch(ctx context.Context, src domain.Source) (res FetchResult,
 
 // store deduplicates by content fingerprint (across sources) and by
 // (source, external id), and inserts the item. Within a source the external
-// id alone decides; a fingerprint of a title without URL is too weak to
-// drop an item of another source.
+// id decides, except for feed items with a URL (rss, changelog feeds): a
+// feed that changes its GUIDs (e.g. from http to https) must not repeat its
+// items, so their fingerprint (also in the form earlier versions stored)
+// counts within the source too. A fingerprint of a title without URL is too
+// weak to drop an item of another source.
 func (p *Poller) store(ctx context.Context, src domain.Source, it ItemDraft) (domain.SourceItem, bool, error) {
 	if it.ExternalID == "" {
 		it.ExternalID = "fp:" + Fingerprint(it.Title, it.URL, it.Content)
 	}
 	fp := Fingerprint(it.Title, it.URL, it.Content)
-	if strings.TrimSpace(it.URL) != "" || strings.TrimSpace(it.Title) == "" {
+	if strings.TrimSpace(it.URL) != "" && feedSource(src) {
+		fps := append([]string{fp}, legacyFingerprints(it.Title, it.URL, it.Content)...)
+		exists, err := p.st.SourceItemFingerprintExistsAny(ctx, fps...)
+		if err != nil {
+			return domain.SourceItem{}, false, err
+		}
+		if exists {
+			return domain.SourceItem{}, false, nil
+		}
+	} else if strings.TrimSpace(it.URL) != "" || strings.TrimSpace(it.Title) == "" {
 		exists, err := p.st.SourceItemFingerprintExists(ctx, fp, src.ID)
 		if err != nil {
 			return domain.SourceItem{}, false, err
@@ -312,6 +325,20 @@ func (p *Poller) store(ctx context.Context, src domain.Source, it ItemDraft) (do
 		return domain.SourceItem{}, false, err
 	}
 	return item, inserted, nil
+}
+
+// feedSource reports whether src is a feed: an rss source or a changelog
+// source in feed mode.
+func feedSource(src domain.Source) bool {
+	switch src.Type {
+	case TypeRSS:
+		return true
+	case TypeChangelog:
+		var cfg ChangelogConfig
+		_ = json.Unmarshal(src.Config, &cfg)
+		return cfg.Mode == "" || cfg.Mode == ChangelogModeFeed
+	}
+	return false
 }
 
 var unlockScript = redis.NewScript(`
