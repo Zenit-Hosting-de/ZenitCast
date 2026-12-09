@@ -1,6 +1,7 @@
 import { Component, computed, inject, resource } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
+  ZAlert,
   ZBadge,
   ZButton,
   ZEmptyAction,
@@ -10,6 +11,11 @@ import {
   ZPageHeader,
   ZPanel,
   ZPanelActions,
+  ZRow,
+  ZRowMain,
+  ZRowMeta,
+  ZRowTitle,
+  ZRows,
   ZTable,
   ZTableContainer,
 } from 'zenit-ui';
@@ -22,11 +28,59 @@ import {
   platformName,
   statusOf,
 } from '../core/format';
+import { Dashboard } from '../core/models';
 import { formatRelative } from '../core/relative-time';
+import { Session } from '../core/session';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { excerpt } from '../shared/report';
 import { Time } from '../shared/time';
+
+interface SetupStep {
+  n: number;
+  title: string;
+  hint: string;
+  link: string;
+  extra?: { link: string; label: string };
+  done: boolean;
+  optional?: boolean;
+}
+
+/** The steps from a fresh installation to the first published post. */
+function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
+  return [
+    {
+      n: 1,
+      title: 'LLM-CLI installieren und anmelden',
+      hint: 'Ohne bereiten Adapter entstehen keine Texte.',
+      link: '/llm',
+      done: adapterUp,
+    },
+    {
+      n: 2,
+      title: 'Plattform-Konto verbinden',
+      hint: 'Dorthin veröffentlicht ZenitCast deine Posts.',
+      link: '/accounts',
+      done: (d.accountsConnected ?? 0) > 0,
+    },
+    {
+      n: 3,
+      title: 'Quelle anlegen',
+      hint: 'Optional: Feeds und Seiten liefern Ideen automatisch.',
+      link: '/sources',
+      done: (d.sources ?? 0) > 0,
+      optional: true,
+    },
+    {
+      n: 4,
+      title: 'Idee annehmen, Entwurf freigeben und planen',
+      hint: 'Ein freigegebener Entwurf wird zum geplanten Post.',
+      link: '/ideas',
+      extra: { link: '/review', label: 'Zur Freigabe' },
+      done: d.scheduled > 0 || d.recentPublications.length > 0,
+    },
+  ];
+}
 
 /** Overview: open reviews, next posts, figures and adapter state. */
 @Component({
@@ -36,6 +90,7 @@ import { Time } from '../shared/time';
     Loading,
     RouterLink,
     Time,
+    ZAlert,
     ZBadge,
     ZButton,
     ZEmptyAction,
@@ -45,11 +100,17 @@ import { Time } from '../shared/time';
     ZPageHeader,
     ZPanel,
     ZPanelActions,
+    ZRow,
+    ZRowMain,
+    ZRowMeta,
+    ZRowTitle,
+    ZRows,
     ZTable,
     ZTableContainer,
   ],
   template: `
     <z-page-header title="Übersicht" [sub]="sub()">
+      <a zBtn="secondary" routerLink="/ideas">Zu den Ideen</a>
       <a zBtn="primary" routerLink="/review">Zur Freigabe</a>
     </z-page-header>
     @if (data.error()) {
@@ -62,6 +123,40 @@ import { Time } from '../shared/time';
       <app-loading label="Übersicht wird geladen" />
     } @else if (data.value(); as d) {
       <div class="app-content">
+        @if (d.workerAlive === false) {
+          <z-alert status="danger" icon="error" title="Der Worker läuft nicht.">
+            Quellen werden nicht abgerufen und geplante Posts nicht veröffentlicht. Prüfe den
+            Worker-Container (Logs).
+          </z-alert>
+        }
+        @if (steps(); as list) {
+          <z-panel title="Erste Schritte" headingLevel="2" flush>
+            <z-rows columns="minmax(0, 1fr) 112px">
+              @for (step of list; track step.n) {
+                <div zRow>
+                  <z-row-main [title]="step.title" [thumb]="false">
+                    <a zRowTitle [routerLink]="step.link">{{ step.n }}. {{ step.title }}</a>
+                    <div zRowMeta>
+                      {{ step.hint }}
+                      @if (step.extra; as extra) {
+                        · <a [routerLink]="extra.link">{{ extra.label }}</a>
+                      }
+                    </div>
+                  </z-row-main>
+                  <span>
+                    @if (step.done) {
+                      <z-badge status="success" dot>Erledigt</z-badge>
+                    } @else if (step.optional) {
+                      <z-badge dot>Optional</z-badge>
+                    } @else {
+                      <z-badge status="info" dot>Offen</z-badge>
+                    }
+                  </span>
+                </div>
+              }
+            </z-rows>
+          </z-panel>
+        }
         <z-panel flush>
           <z-metrics>
             <z-metric
@@ -74,6 +169,11 @@ import { Time } from '../shared/time';
               label="Fehlgeschlagen"
               [value]="num(d.failed)"
               [sub]="d.failed === 0 ? 'Keine Fehler' : 'Prüfe die Veröffentlichungen'"
+            />
+            <z-metric
+              label="Neue Ideen"
+              [value]="num(d.newIdeas ?? 0)"
+              [sub]="(d.newIdeas ?? 0) === 0 ? 'Keine neuen Ideen' : 'Unter Ideen prüfen'"
             />
             <z-metric
               label="Adapter bereit"
@@ -133,6 +233,12 @@ import { Time } from '../shared/time';
                 <a zEmptyAction zBtn="secondary" routerLink="/llm">Zu den Adaptern</a>
               </z-empty-state>
             } @else {
+              @if (upCount() === 0) {
+                <p class="app-text">
+                  Kein Adapter ist bereit, darum entstehen keine Texte.
+                  <a routerLink="/llm">Adapter installieren und anmelden</a>
+                </p>
+              }
               <z-table-container ariaLabel="LLM-Adapter">
                 <table zTable>
                   <thead>
@@ -210,6 +316,7 @@ import { Time } from '../shared/time';
 })
 export class OverviewPage {
   private readonly api = inject(Api);
+  private readonly session = inject(Session);
 
   protected readonly data = resource({
     loader: ({ abortSignal }) => this.api.dashboard(abortSignal),
@@ -231,17 +338,35 @@ export class OverviewPage {
       : `${formatNumber(n)} Entwürfe warten auf deine Freigabe.`;
   });
 
-  private readonly upCount = computed(
+  protected readonly upCount = computed(
     () => this.value()?.adapters.filter((a) => a.state.health === 'UP').length ?? 0,
   );
   protected readonly adaptersUp = computed(() => formatNumber(this.upCount()));
   protected readonly adapterSub = computed(() => {
-    const total = this.value()?.adapters.length ?? 0;
-    if (total === 0) {
+    const adapters = this.value()?.adapters ?? [];
+    if (adapters.length === 0) {
       return 'Kein Adapter eingerichtet';
     }
-    const down = total - this.upCount();
-    return down === 0 ? 'Alle bereit' : `${formatNumber(down)} nicht bereit`;
+    const missing = adapters.filter((a) => a.state.health === 'NOT_INSTALLED').length;
+    const down = adapters.length - this.upCount() - missing;
+    const parts: string[] = [];
+    if (down > 0) {
+      parts.push(`${formatNumber(down)} nicht bereit`);
+    }
+    if (missing > 0) {
+      parts.push(`${formatNumber(missing)} nicht installiert`);
+    }
+    return parts.length === 0 ? 'Alle bereit' : parts.join(' · ');
+  });
+
+  /** The first-steps checklist for admins, or null when it is done or not for this user. */
+  protected readonly steps = computed<SetupStep[] | null>(() => {
+    const d = this.value();
+    if (!d || !this.session.isAdmin()) {
+      return null;
+    }
+    const list = setupSteps(d, this.upCount() > 0);
+    return list.some((s) => !s.done && !s.optional) ? list : null;
   });
   protected readonly nextSub = computed(() => {
     const next = this.value()?.scheduledNext[0];

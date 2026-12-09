@@ -88,6 +88,8 @@ export interface AdapterState {
   pausedUntil?: string;
   pauseReason?: string;
   lastProbeAt?: string;
+  /** Redacted reason of the last probe that did not find the adapter UP. */
+  lastProbeMessage?: string;
   updatedAt: string;
 }
 
@@ -534,6 +536,20 @@ export interface Dashboard {
   failed: number;
   adapters: Adapter[];
   recentPublications: Publication[];
+  /** Whether a worker sent a heartbeat recently. */
+  workerAlive: boolean;
+  /** LLM jobs QUEUED or RUNNING. */
+  runningJobs: number;
+  /** LLM jobs FAILED in the last 7 days. */
+  failedJobs: number;
+  /** Schedule entries in status FAILED. */
+  failedEntries?: number;
+  /** Ideas in status NEW. */
+  newIdeas: number;
+  /** Platform accounts with status "connected". */
+  accountsConnected: number;
+  /** Number of sources (enabled or not). */
+  sources: number;
 }
 
 /** One schema violation returned with status 422. */

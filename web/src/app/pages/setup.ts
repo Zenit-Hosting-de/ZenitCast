@@ -1,19 +1,33 @@
 import { Component, inject, signal } from '@angular/core';
-import { FormField, form, minLength, required, submit, validate } from '@angular/forms/signals';
+import {
+  FormField,
+  ValidationError,
+  form,
+  minLength,
+  pattern,
+  required,
+  submit,
+  validate,
+} from '@angular/forms/signals';
 import { Router } from '@angular/router';
 import {
   ZAlert,
   ZButton,
+  ZDisclosure,
   ZField,
   ZInput,
   ZPageHeader,
   ZWizard,
   ZWizardActions,
   ZWizardStep,
+  ZToast,
 } from 'zenit-ui';
-import { errorMessage } from '../core/api-client';
+import { ApiError, errorMessage } from '../core/api-client';
 import { Session } from '../core/session';
 import { fieldError } from '../shared/forms';
+
+/** Usernames the server accepts. */
+const USERNAME = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
 /** First setup: setup key from the server log, then the first admin account. */
 @Component({
@@ -22,6 +36,7 @@ import { fieldError } from '../shared/forms';
     FormField,
     ZAlert,
     ZButton,
+    ZDisclosure,
     ZField,
     ZInput,
     ZPageHeader,
@@ -56,18 +71,33 @@ import { fieldError } from '../shared/forms';
           <z-field
             label="Setup-Key"
             for="setup-key"
-            hint="Steht in ZENITCAST_SETUP_KEY oder einmalig im Log des App-Containers."
+            hint="Das Installationsskript zeigt ihn am Ende an. Bei Helm steht er im Secret (Schlüssel setup-key), bei Compose in ZENITCAST_SETUP_KEY in der .env oder einmalig im Log des App-Containers."
             [error]="err(f.setupKey())"
           >
             <input zInput mono id="setup-key" autocomplete="off" [formField]="f.setupKey" />
           </z-field>
+          <z-disclosure title="Wo finde ich den Setup-Key?" summary="Befehle für Helm und Compose">
+            <p class="app-text">Helm (Namespace und Release-Name ggf. anpassen):</p>
+            <pre class="app-pre">{{ helmCommand }}</pre>
+            <p class="app-text">Compose, im Verzeichnis mit compose.json:</p>
+            <pre class="app-pre">{{ composeCommand }}</pre>
+            <p class="app-text">
+              Ohne gesetzten Key erzeugt die App einen und schreibt ihn einmalig ins Log:
+            </p>
+            <pre class="app-pre">{{ logCommand }}</pre>
+          </z-disclosure>
           <button zWizardActions zBtn="secondary" type="button" (click)="next()">
             Weiter zum Admin-Konto
           </button>
         </z-wizard-step>
         <z-wizard-step headingLevel="2" title="Admin-Konto" [state]="state(2)" (edit)="step.set(2)">
           <form class="app-form" novalidate (submit)="$event.preventDefault(); finish()">
-            <z-field label="Benutzername" for="setup-user" [error]="err(f.username())">
+            <z-field
+              label="Benutzername"
+              for="setup-user"
+              hint="Kleinbuchstaben a–z, Ziffern, Punkt, Binde- und Unterstrich; 2–64 Zeichen."
+              [error]="err(f.username())"
+            >
               <input zInput id="setup-user" autocomplete="username" [formField]="f.username" />
             </z-field>
             <z-field label="Anzeigename" for="setup-name" [error]="err(f.displayName())">
@@ -110,6 +140,12 @@ import { fieldError } from '../shared/forms';
 export class SetupPage {
   private readonly session = inject(Session);
   private readonly router = inject(Router);
+  private readonly toast = inject(ZToast);
+
+  protected readonly helmCommand =
+    "kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.setup-key}' | base64 -d; echo";
+  protected readonly composeCommand = 'grep ZENITCAST_SETUP_KEY .env';
+  protected readonly logCommand = 'docker compose -f compose.json logs app | grep -i "setup key"';
 
   protected readonly step = signal(1);
   protected readonly busy = signal(false);
@@ -127,6 +163,9 @@ export class SetupPage {
   protected readonly f = form(this.model, (p) => {
     required(p.setupKey, { message: 'Gib den Setup-Key ein.' });
     required(p.username, { message: 'Gib einen Benutzernamen ein.' });
+    pattern(p.username, USERNAME, {
+      message: 'Kleinbuchstaben a–z, Ziffern, Punkt, Binde- und Unterstrich; 2–64 Zeichen.',
+    });
     required(p.displayName, { message: 'Gib einen Anzeigenamen ein.' });
     required(p.password, { message: 'Gib ein Passwort ein.' });
     minLength(p.password, 12, { message: 'Das Passwort braucht mindestens 12 Zeichen.' });
@@ -162,12 +201,61 @@ export class SetupPage {
         const { setupKey, username, displayName, password } = this.model();
         await this.session.completeSetup({ setupKey, username, displayName, password });
         await this.router.navigate(['/']);
+        return undefined;
       } catch (err) {
-        this.error.set(errorMessage(err));
-        this.step.set(1);
+        return this.handleError(err);
       } finally {
         this.busy.set(false);
       }
     });
+  }
+
+  /**
+   * Shows a failed setup on the step that can fix it: key errors and rate
+   * limits on the key step, field errors on the account step. Returns the
+   * field errors for Signal Forms.
+   */
+  private async handleError(err: unknown): Promise<ValidationError.WithOptionalFieldTree[]> {
+    const code = err instanceof ApiError ? err.code : '';
+    switch (code) {
+      case 'setup_completed':
+        await this.session.checkSetup(true).catch(() => undefined);
+        this.toast.info('Die Einrichtung ist bereits abgeschlossen. Melde dich an.');
+        await this.router.navigate(['/login']);
+        return [];
+      case 'invalid':
+      case 'conflict': {
+        this.step.set(2);
+        const errors = this.fieldErrors(err as ApiError);
+        // Without a field to show it on, the message goes into the alert.
+        this.error.set(errors.length ? '' : errorMessage(err));
+        return errors;
+      }
+      default:
+        // invalid_setup_key, rate_limited and anything unexpected: back to the key.
+        this.error.set(errorMessage(err));
+        this.step.set(1);
+        return [];
+    }
+  }
+
+  private fieldErrors(err: ApiError): ValidationError.WithOptionalFieldTree[] {
+    const fields = {
+      username: this.f.username,
+      password: this.f.password,
+      displayName: this.f.displayName,
+    } as const;
+    const details =
+      err.details.length || err.code !== 'conflict'
+        ? err.details
+        : [{ path: 'username', message: err.message }];
+    const out: ValidationError.WithOptionalFieldTree[] = [];
+    for (const d of details) {
+      const field = fields[d.path as keyof typeof fields];
+      if (field) {
+        out.push({ kind: 'server', message: d.message, fieldTree: field });
+      }
+    }
+    return out;
   }
 }

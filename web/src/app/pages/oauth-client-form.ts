@@ -1,14 +1,45 @@
 import { Component, inject, input, linkedSignal, output, signal } from '@angular/core';
-import { ZBadge, ZButton, ZField, ZInput, ZToast } from 'zenit-ui';
+import { ZAlert, ZBadge, ZButton, ZField, ZInput, ZToast } from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
 import { OAuthClientInfo, PlatformInfo } from '../core/models';
 import { guideRef, platformSetup } from './account-setup';
 
+/**
+ * Warns when the redirect URI the server builds from ZENITCAST_PUBLIC_URL
+ * does not fit the address in the browser (`origin`), or uses plain HTTP
+ * for a host other than localhost. Returns '' when there is nothing to say.
+ * Only a hint: connecting stays possible.
+ */
+export function redirectWarning(redirectUri: string, origin: string): string {
+  let url: URL;
+  try {
+    url = new URL(redirectUri);
+  } catch {
+    return '';
+  }
+  const out: string[] = [];
+  if (origin && url.origin !== origin) {
+    out.push(
+      `Du nutzt ZenitCast unter ${origin}, die Redirect-URL zeigt auf ${url.origin}. ` +
+        'Setz ZENITCAST_PUBLIC_URL bzw. publicUrl auf die Adresse, die du im Browser nutzt.',
+    );
+  }
+  if (url.protocol === 'http:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
+    out.push('Die Redirect-URL nutzt http://. LinkedIn, X und Meta verlangen HTTPS.');
+  }
+  return out.join(' ');
+}
+
+/** The address of the app in the browser. */
+export function browserOrigin(): string {
+  return globalThis.location?.origin ?? '';
+}
+
 /** Client ID and secret of the own OAuth app of one platform (admin). The secret is write-only. */
 @Component({
   selector: 'app-oauth-client-form',
-  imports: [ZBadge, ZButton, ZField, ZInput],
+  imports: [ZAlert, ZBadge, ZButton, ZField, ZInput],
   template: `
     <form class="app-form" novalidate (submit)="$event.preventDefault(); save()">
       <div class="app-row">
@@ -29,6 +60,11 @@ import { guideRef, platformSetup } from './account-setup';
         >
           <input zInput mono readonly [id]="id('redirect')" [value]="uri" />
         </z-field>
+        @if (warning(uri); as text) {
+          <z-alert status="warning" title="Prüfe die Redirect-URL" icon="warning">
+            {{ text }}
+          </z-alert>
+        }
       }
       <z-field label="Client-ID" [for]="id('client-id')" [error]="idError()">
         <input
@@ -89,6 +125,10 @@ export class OAuthClientForm {
   protected readonly idError = signal('');
   protected readonly error = signal('');
   protected readonly busy = signal(false);
+
+  protected warning(uri: string): string {
+    return redirectWarning(uri, browserOrigin());
+  }
 
   protected id(part: string): string {
     return `oauth-${this.platform().id}-${part}`;

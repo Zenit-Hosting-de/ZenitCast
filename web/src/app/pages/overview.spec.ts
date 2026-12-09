@@ -1,14 +1,26 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { FETCH } from '../core/api-client';
+import { Role } from '../core/models';
+import { Session } from '../core/session';
 import { Responder, fakeFetch, jsonResponse } from '../core/testing';
 import { OverviewPage } from './overview';
 
-async function setup(dashboard: Responder) {
+async function setup(dashboard: Responder, role?: Role) {
   const fake = fakeFetch({ 'GET /api/dashboard': dashboard });
   TestBed.configureTestingModule({
     providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
   });
+  if (role) {
+    TestBed.inject(Session).user.set({
+      id: 'u1',
+      username: 'admin',
+      displayName: 'Admin',
+      role,
+      active: true,
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+  }
   const fixture = TestBed.createComponent(OverviewPage);
   for (let i = 0; i < 4; i++) {
     await fixture.whenStable();
@@ -83,6 +95,99 @@ describe('OverviewPage', () => {
     expect(text).toContain('Kein Post geplant');
     expect(text).toContain('Kein Adapter eingerichtet');
     expect(text).toContain('Noch nichts veröffentlicht');
+  });
+
+  const fresh = {
+    pendingReview: 0,
+    scheduled: 0,
+    failed: 0,
+    scheduledNext: [],
+    adapters: [
+      { id: 'claude', displayName: 'Claude', state: { health: 'NOT_INSTALLED' } },
+      { id: 'codex', displayName: 'Codex', state: { health: 'NOT_INSTALLED' } },
+      { id: 'gemini', displayName: 'Gemini', state: { health: 'NOT_LOGGED_IN' } },
+    ],
+    recentPublications: [],
+    workerAlive: true,
+    runningJobs: 0,
+    failedJobs: 0,
+    newIdeas: 3,
+    accountsConnected: 0,
+    sources: 0,
+  };
+
+  it('guides an admin through the first steps on a fresh installation', async () => {
+    const el = await setup(() => jsonResponse(fresh), 'ADMIN');
+    const panel = [...el.querySelectorAll('z-panel')].find((p) =>
+      p.textContent?.includes('Erste Schritte'),
+    );
+    expect(panel).toBeTruthy();
+    const links = [...(panel?.querySelectorAll('a') ?? [])].map((a) => a.getAttribute('href'));
+    expect(links).toEqual(['/llm', '/accounts', '/sources', '/ideas', '/review']);
+    const text = panel?.textContent ?? '';
+    expect(text).toContain('LLM-CLI installieren und anmelden');
+    expect(text).toContain('Plattform-Konto verbinden');
+    expect(text).toContain('Quelle anlegen');
+    expect(text).toContain('Idee annehmen, Entwurf freigeben und planen');
+    expect(text).toContain('Offen');
+    expect(text).toContain('Optional');
+    expect(text).not.toContain('Erledigt');
+    const all = el.textContent ?? '';
+    expect(all).toContain('1 nicht bereit · 2 nicht installiert');
+    expect(all).toContain('Kein Adapter ist bereit');
+    const ideas = [...el.querySelectorAll('z-metric')].find((m) =>
+      m.textContent?.includes('Neue Ideen'),
+    );
+    expect(ideas?.textContent).toContain('3');
+    expect(el.querySelector('a[href="/ideas"]')).toBeTruthy();
+    expect(el.querySelector('z-alert')).toBeNull();
+  });
+
+  it('hides the first steps from editors', async () => {
+    const el = await setup(() => jsonResponse(fresh), 'EDITOR');
+    expect(el.textContent).not.toContain('Erste Schritte');
+  });
+
+  it('hides the first steps once everything is done', async () => {
+    const el = await setup(
+      () =>
+        jsonResponse({
+          ...fresh,
+          scheduled: 1,
+          adapters: [{ id: 'claude', displayName: 'Claude', state: { health: 'UP' } }],
+          accountsConnected: 1,
+          sources: 0,
+        }),
+      'ADMIN',
+    );
+    const text = el.textContent ?? '';
+    expect(text).not.toContain('Erste Schritte');
+    expect(text).not.toContain('Kein Adapter ist bereit');
+    expect(text).toContain('Alle bereit');
+  });
+
+  it('marks finished steps as done', async () => {
+    const el = await setup(
+      () =>
+        jsonResponse({
+          ...fresh,
+          adapters: [{ id: 'claude', displayName: 'Claude', state: { health: 'UP' } }],
+          accountsConnected: 2,
+        }),
+      'ADMIN',
+    );
+    const badges = [...el.querySelectorAll('z-panel z-rows z-badge')].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(badges).toEqual(['Erledigt', 'Erledigt', 'Optional', 'Offen']);
+  });
+
+  it('warns when the worker is not running', async () => {
+    const el = await setup(() => jsonResponse({ ...fresh, workerAlive: false }), 'ADMIN');
+    const alert = el.querySelector('z-alert');
+    expect(alert?.getAttribute('class')).toContain('z-alert--danger');
+    expect(alert?.textContent).toContain('Der Worker läuft nicht.');
+    expect(alert?.textContent).toContain('Prüfe den Worker-Container (Logs).');
   });
 
   it('offers a retry when loading fails', async () => {

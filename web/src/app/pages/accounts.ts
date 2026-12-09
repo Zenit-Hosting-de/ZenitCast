@@ -15,6 +15,7 @@ import {
   ZBadge,
   ZButton,
   ZDialog,
+  ZEmptyAction,
   ZEmptyState,
   ZField,
   ZInput,
@@ -33,7 +34,7 @@ import { Session } from '../core/session';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { AUTH_LABELS, SetupSetting, guideRef, platformSetup } from './account-setup';
-import { OAuthClientForm } from './oauth-client-form';
+import { OAuthClientForm, browserOrigin, redirectWarning } from './oauth-client-form';
 
 /** Platform accounts: connect via webhook, app password or OAuth; OAuth apps; test and disconnect. */
 /** Marks an OAuth app whose state could not be loaded (not the same as "not configured"). */
@@ -49,6 +50,7 @@ const LOAD_FAILED = 'load-failed';
     ZAlertAction,
     ZBadge,
     ZButton,
+    ZEmptyAction,
     ZEmptyState,
     ZField,
     ZInput,
@@ -77,9 +79,19 @@ const LOAD_FAILED = 'load-failed';
     } @else {
       <z-panel title="Verbundene Konten" headingLevel="2" flush>
         @if ((accounts.value() ?? []).length === 0) {
-          <z-empty-state title="Noch kein Konto verbunden">
-            Verbinde ein Konto, damit ZenitCast veröffentlichen kann.
-          </z-empty-state>
+          @if (isAdmin()) {
+            <z-empty-state title="Noch kein Konto verbunden">
+              Verbinde ein Konto, damit ZenitCast veröffentlichen kann. Für OAuth-Plattformen legst
+              du zuerst die OAuth-App an; die Callback-URL zeigen wir dir dort.
+              <button zEmptyAction zBtn="secondary" type="button" (click)="pickPlatform()">
+                Plattform wählen
+              </button>
+            </z-empty-state>
+          } @else {
+            <z-empty-state title="Noch kein Konto verbunden">
+              Bitte einen Admin, ein Konto zu verbinden.
+            </z-empty-state>
+          }
         } @else {
           <z-table-container ariaLabel="Konten">
             <table zTable>
@@ -182,6 +194,10 @@ const LOAD_FAILED = 'load-failed';
                   >
                     Erneut versuchen
                   </button>
+                </z-alert>
+              } @else if (p.auth === 'oauth' && redirectHint(); as hint) {
+                <z-alert status="warning" title="Prüfe die Redirect-URL" icon="warning">
+                  {{ hint }}
                 </z-alert>
               }
               <z-field
@@ -389,6 +405,13 @@ export class AccountsPage implements OnInit {
     return c !== undefined && c !== LOAD_FAILED && !c.configured;
   });
   protected readonly clientUnknown = computed(() => this.selectedClient() === LOAD_FAILED);
+  /** Warning about the redirect URI of the selected platform's app; never blocks connecting. */
+  protected readonly redirectHint = computed(() => {
+    const c = this.selectedClient();
+    return c && c !== LOAD_FAILED && c.redirectUri
+      ? redirectWarning(c.redirectUri, browserOrigin())
+      : '';
+  });
   private readonly selectedClient = computed(() => {
     const p = this.selected();
     return p ? this.clients.value()?.[p.id] : undefined;
@@ -410,6 +433,13 @@ export class AccountsPage implements OnInit {
     if (error !== undefined || connected !== undefined) {
       void this.router.navigate([], { relativeTo: this.route, queryParams: {}, replaceUrl: true });
     }
+  }
+
+  /** Moves the focus to the platform picker of "Konto verbinden". */
+  protected pickPlatform(): void {
+    const select = globalThis.document?.getElementById('acc-platform');
+    select?.scrollIntoView?.({ block: 'center' });
+    select?.focus();
   }
 
   protected authLabel(p: PlatformInfo): string {

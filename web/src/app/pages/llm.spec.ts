@@ -280,6 +280,69 @@ describe('LlmPage actions', () => {
     });
   });
 
+  it('shows why an adapter is not logged in and what to do', async () => {
+    const { el } = await render('ADMIN', 'NOT_LOGGED_IN', {
+      'GET /api/llm/adapters': () =>
+        jsonResponse([
+          {
+            id: 'claude',
+            displayName: 'Claude Code',
+            preset: 'claude',
+            enabled: true,
+            vendor: { name: 'Anthropic', termsUrl: 'https://example.invalid' },
+            state: {
+              adapter: 'claude',
+              health: 'NOT_LOGGED_IN',
+              lastProbeMessage: 'Invalid API key · Please run /login',
+              updatedAt: '2026-12-07T09:00:00Z',
+            },
+          },
+        ]),
+    });
+    const facts = el.querySelector('dl.app-facts')?.textContent ?? '';
+    expect(facts).toContain('Letzte Prüfung');
+    expect(facts).toContain('Invalid API key · Please run /login');
+    const text = el.textContent ?? '';
+    expect(text).toContain('Klick auf Anmelden oder hinterlege ein Token.');
+    const alert = el.querySelector('z-alert');
+    expect(alert?.getAttribute('class')).toContain('z-alert--info');
+    expect(alert?.textContent).toContain('Installieren');
+    expect(alert?.textContent).toContain('Anmelden');
+  });
+
+  it('hides the probe reason and the order hint while the adapter is up', async () => {
+    const { el } = await render('ADMIN', 'UP');
+    expect(el.textContent).not.toContain('Letzte Prüfung');
+    expect(el.querySelector('z-alert')).toBeNull();
+  });
+
+  it('includes the probe message in the toast', async () => {
+    const { click, toast } = await render('ADMIN', 'UP', {
+      'POST /api/llm/adapters/claude/probe': () =>
+        jsonResponse({
+          adapter: 'claude',
+          health: 'UNREACHABLE',
+          lastProbeMessage: 'exec: claude: not found',
+          updatedAt: '2026-12-07T09:00:00Z',
+        }),
+    });
+    await click('Prüfen');
+    expect(toast.show).toHaveBeenCalledWith(
+      'Claude Code: Nicht erreichbar – exec: claude: not found',
+      { status: 'warning' },
+    );
+  });
+
+  it('points admins to the settings when no adapter is configured', async () => {
+    const admin = await render('ADMIN', 'UP', { 'GET /api/llm/adapters': () => jsonResponse([]) });
+    expect(admin.el.querySelector('a[href="/settings"]')).toBeTruthy();
+    TestBed.resetTestingModule();
+
+    const other = await render('EDITOR', 'UP', { 'GET /api/llm/adapters': () => jsonResponse([]) });
+    expect(other.el.querySelector('a[href="/settings"]')).toBeNull();
+    expect(other.el.textContent).toContain('Bitte einen Admin,');
+  });
+
   it('lifts a pause', async () => {
     const { click, sent, toast } = await render('ADMIN', 'PAUSED', {
       'POST /api/llm/adapters/claude/unpause': () => emptyResponse(),

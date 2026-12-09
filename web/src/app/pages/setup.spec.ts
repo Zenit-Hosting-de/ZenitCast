@@ -101,6 +101,121 @@ describe('SetupPage', () => {
     expect(navigate).toHaveBeenCalledWith(['/']);
   });
 
+  it('checks the username format before calling the server', async () => {
+    const { el, type, click, requests } = render(done);
+    type('setup-key', 'schluessel');
+    await click('Weiter zum Admin-Konto');
+    type('setup-user', 'Admin Name');
+    type('setup-name', 'Admin');
+    type('setup-pass', 'sehr-geheim-12');
+    type('setup-pass2', 'sehr-geheim-12');
+    await click('Einrichtung abschließen');
+    expect(step(el, 'Admin-Konto').querySelector('z-field')?.textContent).toContain(
+      'Kleinbuchstaben a–z, Ziffern, Punkt, Binde- und Unterstrich; 2–64 Zeichen.',
+    );
+    expect(requests).toEqual([]);
+  });
+
+  it('explains where the setup key is', () => {
+    const { el } = render(done);
+    const text = el.textContent ?? '';
+    expect(text).toContain('Das Installationsskript zeigt ihn am Ende an.');
+    expect(text).toContain('Wo finde ich den Setup-Key?');
+    expect(text).toContain("jsonpath='{.data.setup-key}'");
+  });
+
+  it('keeps the account step and marks the username on 422', async () => {
+    const { el, type, click, fillAccount, navigate } = render({
+      'POST /api/setup': () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'invalid',
+              message: 'Prüfe deine Eingaben.',
+              details: [{ path: 'username', message: 'Der Benutzername ist ungültig.' }],
+            },
+          },
+          422,
+        ),
+    });
+    type('setup-key', 'schluessel');
+    await click('Weiter zum Admin-Konto');
+    fillAccount();
+    await click('Einrichtung abschließen');
+    const account = step(el, 'Admin-Konto');
+    expect(account.querySelector('#setup-user')).not.toBeNull();
+    expect(account.textContent).toContain('Der Benutzername ist ungültig.');
+    expect(el.querySelector('#setup-key')).toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the account step when the username is taken (409)', async () => {
+    const { el, type, click, fillAccount } = render({
+      'POST /api/setup': () =>
+        jsonResponse(
+          { error: { code: 'conflict', message: 'Dieser Benutzername ist bereits vergeben.' } },
+          409,
+        ),
+    });
+    type('setup-key', 'schluessel');
+    await click('Weiter zum Admin-Konto');
+    fillAccount();
+    await click('Einrichtung abschließen');
+    const account = step(el, 'Admin-Konto');
+    expect(account.querySelector('#setup-user')).not.toBeNull();
+    expect(account.textContent).toContain('Dieser Benutzername ist bereits vergeben.');
+  });
+
+  it('sends a finished setup to the login', async () => {
+    let setupRequired = true;
+    const { type, click, fillAccount, navigate } = render({
+      'POST /api/setup': () => {
+        setupRequired = false;
+        return jsonResponse(
+          {
+            error: {
+              code: 'setup_completed',
+              message: 'Die Einrichtung ist bereits abgeschlossen.',
+            },
+          },
+          409,
+        );
+      },
+      'GET /api/setup/status': () => jsonResponse({ setupRequired }),
+    });
+    type('setup-key', 'schluessel');
+    await click('Weiter zum Admin-Konto');
+    fillAccount();
+    await click('Einrichtung abschließen');
+    expect(TestBed.inject(Session).setupRequired()).toBe(false);
+    expect(navigate).toHaveBeenCalledWith(['/login']);
+  });
+
+  it('shows a wrong setup key and returns to the key step', async () => {
+    const { el, type, click, fillAccount, navigate } = render({
+      'POST /api/setup': () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'invalid_setup_key',
+              message:
+                'Der Setup-Key ist falsch. Kopiere ihn ohne Leerzeichen; Groß-/Kleinschreibung zählt.',
+            },
+          },
+          401,
+        ),
+    });
+    type('setup-key', 'falsch');
+    await click('Weiter zum Admin-Konto');
+    fillAccount();
+    await click('Einrichtung abschließen');
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'Kopiere ihn ohne Leerzeichen',
+    );
+    expect(step(el, 'Setup-Key').querySelector('#setup-key')).not.toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it('shows the server error and returns to the key step', async () => {
     const { el, type, click, fillAccount, navigate } = render({
       'POST /api/setup': () =>

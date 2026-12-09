@@ -13,6 +13,7 @@ import {
   jsonResponse,
 } from '../core/testing';
 import { AccountsPage } from './accounts';
+import { redirectWarning } from './oauth-client-form';
 
 const NOW = '2026-12-07T09:00:00Z';
 
@@ -344,6 +345,78 @@ describe('AccountsPage', () => {
     expect(navigate).toHaveBeenCalledWith(
       [],
       expect.objectContaining({ queryParams: {}, replaceUrl: true }),
+    );
+  });
+
+  it('points admins to the platform picker when no account is connected', async () => {
+    const { el, button } = await render({
+      routes: { 'GET /api/accounts': () => jsonResponse([]) },
+    });
+    const empty = el.querySelector('z-empty-state')?.textContent ?? '';
+    expect(empty).toContain('Für OAuth-Plattformen legst du zuerst die OAuth-App an');
+    button('Plattform wählen')!.click();
+    expect(document.activeElement?.id).toBe('acc-platform');
+  });
+
+  it('asks non-admins to have an account connected', async () => {
+    const { el, button } = await render({
+      role: 'EDITOR',
+      routes: { 'GET /api/accounts': () => jsonResponse([]) },
+    });
+    expect(el.textContent).toContain('Bitte einen Admin, ein Konto zu verbinden.');
+    expect(button('Plattform wählen')).toBeUndefined();
+  });
+
+  it('warns about a redirect URL that does not fit the browser address, without blocking', async () => {
+    const redirectUri = 'http://zenitcast.internal:8080/api/oauth/x/callback';
+    const { el, choose, submit, sent } = await render({
+      routes: {
+        'GET /api/platforms/x/oauth-client': () =>
+          jsonResponse({ clientId: 'cid', configured: true, redirectUri }),
+        'POST /api/accounts/oauth/x/start': () =>
+          jsonResponse({ authorizeUrl: 'about:blank#authorize' }),
+      },
+    });
+    choose('x');
+    const alerts = [...el.querySelectorAll('z-alert')].map((a) => a.textContent ?? '');
+    const origin = globalThis.location.origin;
+    // One in "Konto verbinden", one next to the app's redirect URL.
+    expect(alerts.filter((t) => t.includes('Prüfe die Redirect-URL')).length).toBe(2);
+    expect(alerts.join(' ')).toContain(
+      `Du nutzt ZenitCast unter ${origin}, die Redirect-URL zeigt auf http://zenitcast.internal:8080.`,
+    );
+    expect(alerts.join(' ')).toContain('LinkedIn, X und Meta verlangen HTTPS.');
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...globalThis.location, origin, assign });
+    try {
+      await submit();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(sent('POST', '/api/accounts/oauth/x/start').length).toBe(1);
+    expect(assign).toHaveBeenCalledWith('about:blank#authorize');
+  });
+});
+
+describe('redirectWarning', () => {
+  const cb = '/api/oauth/linkedin/callback';
+  it('is silent when the redirect URL fits the browser', () => {
+    expect(redirectWarning('https://zc.example.org' + cb, 'https://zc.example.org')).toBe('');
+    expect(redirectWarning('http://localhost:8080' + cb, 'http://localhost:8080')).toBe('');
+    expect(redirectWarning('http://127.0.0.1:8080' + cb, 'http://127.0.0.1:8080')).toBe('');
+    expect(redirectWarning('kaputt', 'https://zc.example.org')).toBe('');
+  });
+
+  it('names both addresses on a mismatch', () => {
+    expect(redirectWarning('https://zc.example.org' + cb, 'https://zenitcast.example.org')).toBe(
+      'Du nutzt ZenitCast unter https://zenitcast.example.org, die Redirect-URL zeigt auf https://zc.example.org. ' +
+        'Setz ZENITCAST_PUBLIC_URL bzw. publicUrl auf die Adresse, die du im Browser nutzt.',
+    );
+  });
+
+  it('asks for HTTPS outside localhost', () => {
+    expect(redirectWarning('http://zc.lan' + cb, 'http://zc.lan')).toBe(
+      'Die Redirect-URL nutzt http://. LinkedIn, X und Meta verlangen HTTPS.',
     );
   });
 });

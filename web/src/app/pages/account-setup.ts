@@ -96,7 +96,7 @@ const SETUPS: Record<string, PlatformSetup> = {
       {
         key: 'userAgent',
         label: 'User-Agent',
-        hint: 'Format: web:de.example.zenitcast:1.0 (by /u/deinname). Leer lassen, wenn der Server einen vorgibt.',
+        hint: 'Optional; Standard: web:<Host>:zenitcast:<Version>. Mit (by /u/deinname) bevorzugt Reddit eigene Angaben.',
         kind: 'text',
       },
       {

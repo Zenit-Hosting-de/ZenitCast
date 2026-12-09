@@ -8,6 +8,14 @@ describe('platformSetup', () => {
     expect(platformSetup('x', 'oauth').needsClient).toBe(true);
   });
 
+  it('describes the default Reddit user agent', () => {
+    const ua = platformSetup('reddit', 'oauth').settings.find((s) => s.key === 'userAgent');
+    expect(ua?.required).toBeFalsy();
+    expect(ua?.hint).toBe(
+      'Optional; Standard: web:<Host>:zenitcast:<Version>. Mit (by /u/deinname) bevorzugt Reddit eigene Angaben.',
+    );
+  });
+
   it('falls back to the texts of the auth kind for unknown platforms', () => {
     expect(platformSetup('neu', 'oauth').needsClient).toBe(true);
     expect(platformSetup('neu', 'app-password').intro).toContain('App-Passwort');

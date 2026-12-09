@@ -1,6 +1,8 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { Component, computed, inject, resource, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import {
+  ZAlert,
   ZBadge,
   ZButton,
   ZCheckbox,
@@ -8,6 +10,7 @@ import {
   ZDialogActions,
   ZDialogLayout,
   ZDisclosure,
+  ZEmptyAction,
   ZEmptyState,
   ZField,
   ZMetric,
@@ -34,7 +37,7 @@ import {
   formatNumber,
   statusOf,
 } from '../core/format';
-import { Adapter, AdapterStats, LLMCall, LLMJob } from '../core/models';
+import { Adapter, AdapterHealth, AdapterStats, LLMCall, LLMJob } from '../core/models';
 import { Session } from '../core/session';
 import { CliSession } from '../shared/cli-session';
 import { LoadError } from '../shared/load-error';
@@ -79,6 +82,15 @@ export class InstallDialog {
   protected readonly accepted = signal(false);
 }
 
+/** Next step for an admin per adapter state. */
+const HEALTH_HINT: Partial<Record<AdapterHealth, string>> = {
+  NOT_INSTALLED: 'Klick auf Installieren; danach meldest du die CLI an.',
+  NOT_LOGGED_IN: 'Klick auf Anmelden oder hinterlege ein Token.',
+  UNREACHABLE: 'Die CLI antwortet nicht. Lies die letzte Prüfung und prüfe die Logs des Workers.',
+  PAUSED: 'Das Nutzungslimit ist erreicht. Der Adapter läuft nach der Pause von selbst weiter.',
+  DISABLED: 'Der Adapter ist im Konfigurationsdokument llm unter Einstellungen deaktiviert.',
+};
+
 interface ActiveSession {
   id: string;
   title: string;
@@ -91,10 +103,13 @@ interface ActiveSession {
     CliSession,
     LoadError,
     Loading,
+    RouterLink,
     Time,
+    ZAlert,
     ZBadge,
     ZButton,
     ZDisclosure,
+    ZEmptyAction,
     ZEmptyState,
     ZField,
     ZMetric,
@@ -129,11 +144,24 @@ interface ActiveSession {
       <app-loading label="Adapter werden geladen" />
     } @else if ((adapters.value() ?? []).length === 0) {
       <z-panel title="Adapter" headingLevel="2">
-        <z-empty-state title="Kein Adapter konfiguriert">
-          Lege Adapter im Konfigurationsdokument llm unter Einstellungen an.
-        </z-empty-state>
+        @if (isAdmin()) {
+          <z-empty-state title="Kein Adapter konfiguriert">
+            Lege Adapter im Konfigurationsdokument llm unter Einstellungen an.
+            <a zEmptyAction zBtn="secondary" routerLink="/settings">Zu den Einstellungen</a>
+          </z-empty-state>
+        } @else {
+          <z-empty-state title="Kein Adapter konfiguriert">
+            Bitte einen Admin, einen Adapter im Konfigurationsdokument llm anzulegen.
+          </z-empty-state>
+        }
       </z-panel>
     } @else {
+      @if (isAdmin() && noneUp()) {
+        <z-alert status="info" icon="info" title="Noch ist kein Adapter bereit.">
+          Klick zuerst bei einem Adapter auf Installieren und danach auf Anmelden (oder hinterlege
+          ein Token). Sobald die Prüfung „Bereit“ meldet, schreibt ZenitCast Ideen und Entwürfe.
+        </z-alert>
+      }
       <div class="app-columns">
         @for (a of adapters.value(); track a.id) {
           <z-panel [title]="a.displayName" headingLevel="2">
@@ -153,6 +181,10 @@ interface ActiveSession {
                 <dd class="z-mono">{{ a.state.installedVersion || '–' }}</dd>
                 <dt>Zuletzt geprüft</dt>
                 <dd class="z-mono">{{ date(a.state.lastProbeAt) }}</dd>
+                @if (a.state.health === 'NOT_LOGGED_IN' || a.state.health === 'UNREACHABLE') {
+                  <dt>Letzte Prüfung</dt>
+                  <dd>{{ a.state.lastProbeMessage || '–' }}</dd>
+                }
                 @if (a.state.health === 'PAUSED') {
                   <dt>Pausiert bis</dt>
                   <dd class="z-mono">{{ date(a.state.pausedUntil) }}</dd>
@@ -167,6 +199,9 @@ interface ActiveSession {
                   </dd>
                 }
               </dl>
+              @if (isAdmin() && hint(a); as text) {
+                <p class="app-text">{{ text }}</p>
+              }
               @if (isAdmin()) {
                 <div class="z-cluster">
                   @if (a.state.health === 'NOT_INSTALLED') {
@@ -470,6 +505,11 @@ export class LlmPage {
 
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
+  /** Adapters exist, but none of them is UP. */
+  protected readonly noneUp = computed(() => {
+    const list = this.adapters.hasValue() ? this.adapters.value() : [];
+    return list.length > 0 && !list.some((a) => a.state.health === 'UP');
+  });
   protected readonly active = signal<ActiveSession | null>(null);
   protected readonly probing = signal<string | null>(null);
   protected readonly uploadFor = signal<Adapter | null>(null);
@@ -525,6 +565,10 @@ export class LlmPage {
   protected readonly duration = formatDuration;
   protected health(a: Adapter) {
     return statusOf(ADAPTER_HEALTH, a.state.health);
+  }
+  /** What an admin does next for an adapter in its state, or '' when nothing is needed. */
+  protected hint(a: Adapter): string {
+    return a.enabled ? (HEALTH_HINT[a.state.health] ?? '') : (HEALTH_HINT.DISABLED ?? '');
   }
   protected jobStatus(s: string) {
     return statusOf(JOB_STATUS, s);
@@ -659,7 +703,9 @@ export class LlmPage {
     this.probing.set(adapter.id);
     try {
       const state = await this.api.probeAdapter(adapter.id);
-      this.toast.show(`${adapter.displayName}: ${statusOf(ADAPTER_HEALTH, state.health).label}`, {
+      const label = `${adapter.displayName}: ${statusOf(ADAPTER_HEALTH, state.health).label}`;
+      const reason = state.health !== 'UP' ? state.lastProbeMessage : '';
+      this.toast.show(reason ? `${label} – ${reason}` : label, {
         status: state.health === 'UP' ? 'success' : 'warning',
       });
       this.adapters.reload();
