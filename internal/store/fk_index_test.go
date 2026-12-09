@@ -9,7 +9,8 @@ import (
 // Deleting a referenced row runs the ON DELETE action of each foreign key
 // once per row; without an index on the referencing column every run is a
 // sequential scan of the referencing table. These columns are hit by bulk
-// deletes (LLM job retention, deleting a source with its items).
+// deletes (LLM job retention, deleting a source with its items) or by
+// deleting an account or a campaign.
 func TestForeignKeysOfBulkDeletesAreIndexed(t *testing.T) {
 	t.Parallel()
 	s := storetest.New(t)
@@ -18,6 +19,9 @@ func TestForeignKeysOfBulkDeletesAreIndexed(t *testing.T) {
 		{"idea", "llm_job_id"},
 		{"platform_draft", "llm_job_id"},
 		{"idea", "source_item_id"},
+		{"platform_draft", "account_id"},
+		{"publication", "account_id"},
+		{"idea", "campaign_id"},
 	} {
 		var ok bool
 		must(t, s.Pool().QueryRow(c, `

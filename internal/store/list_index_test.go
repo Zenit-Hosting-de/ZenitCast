@@ -196,3 +196,41 @@ func TestLatestMetricSnapshotReadsIndexInOrder(t *testing.T) {
 		t.Errorf("latest snapshot not read in order:\n%s", plan)
 	}
 }
+
+// The ideas of one campaign must come from an index in list order, not
+// from a sequential scan of every idea.
+func TestListIdeasOfCampaignUsesIndex(t *testing.T) {
+	t.Parallel()
+	s, tr := tracedStore(t)
+	c := ctx(t)
+	camp := &domain.Campaign{Slug: "spring", Name: "Spring", Active: true}
+	must(t, s.CreateCampaign(c, camp))
+	must(t, s.CreateIdea(c, &domain.Idea{Title: "In", Status: domain.IdeaNew, Origin: domain.OriginManual, CampaignID: &camp.ID}))
+	must(t, s.CreateIdea(c, &domain.Idea{Title: "Out", Status: domain.IdeaNew, Origin: domain.OriginManual}))
+	var got []domain.Idea
+	plan := planOf(t, s, tr, "FROM idea", func() (err error) {
+		got, err = s.ListIdeas(c, store.IdeaFilter{CampaignID: &camp.ID})
+		return err
+	})
+	if len(got) != 1 || got[0].Title != "In" {
+		t.Fatalf("ideas %+v", got)
+	}
+	if strings.Contains(plan, "Seq Scan on idea") || !strings.Contains(plan, "using idea_campaign_idx on idea") || strings.Contains(plan, "Sort") {
+		t.Errorf("ideas of a campaign not read from idea_campaign_idx in list order:\n%s", plan)
+	}
+}
+
+// The recent publications must be read in list order and stop at the
+// limit instead of sorting every publication.
+func TestRecentPublicationsReadIndexInOrder(t *testing.T) {
+	t.Parallel()
+	s, tr := tracedStore(t)
+	c := ctx(t)
+	plan := planOf(t, s, tr, "FROM publication", func() error {
+		_, err := s.RecentPublications(c, 10)
+		return err
+	})
+	if !strings.Contains(plan, "using publication_recent_idx on publication") || strings.Contains(plan, "Sort") {
+		t.Errorf("recent publications not read in list order:\n%s", plan)
+	}
+}
