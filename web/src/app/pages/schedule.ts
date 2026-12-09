@@ -22,7 +22,8 @@ import {
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
-import { actionErrorMessage } from '../shared/action-error';
+import { actionErrorMessage, isStaleError } from '../shared/action-error';
+import { MoveDialog, MoveDialogData, MoveResult } from './move-dialog';
 import {
   PUBLICATION_STATUS,
   SCHEDULE_STATUS,
@@ -38,7 +39,6 @@ import { Session } from '../core/session';
 import { DatePreview } from '../shared/date-preview';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
-import { TextDialog, TextDialogData } from '../shared/text-dialog';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -503,30 +503,23 @@ export class SchedulePage {
 
   protected move(entry: ScheduleListItem): void {
     this.dialog
-      .open<string, TextDialogData, TextDialog>(TextDialog, {
+      .open<MoveResult, MoveDialogData, MoveDialog>(MoveDialog, {
         data: {
-          title: 'Termin verschieben',
-          label: 'Neuer Zeitpunkt',
-          hint: 'In deiner Zeitzone.',
-          confirmLabel: 'Verschieben',
-          inputType: 'datetime-local',
-          mono: true,
-          initial: toLocalInput(entry.plannedAt),
-          requiredMessage: 'Wähle Datum und Uhrzeit.',
+          entry,
+          slots: this.slots.value() ?? [],
+          entries: this.entries.value() ?? [],
         },
       })
-      .closed.subscribe(async (value) => {
-        const plannedAt = value ? fromLocalInput(value) : '';
-        if (!plannedAt) {
+      .closed.subscribe((result) => {
+        if (!result) {
           return;
         }
-        try {
-          await this.api.moveScheduleEntry(entry.id, plannedAt);
-          this.toast.success(`Verschoben auf ${formatDateTime(plannedAt)}`);
-          this.entries.reload();
-        } catch (e) {
-          this.toast.error(errorMessage(e));
+        if ('error' in result) {
+          this.actionFailed(result.error);
+          return;
         }
+        this.toast.success(`Verschoben auf ${formatDateTime(result.entry.plannedAt)}`);
+        this.entries.reload();
       });
   }
 
@@ -548,9 +541,17 @@ export class SchedulePage {
           this.toast.success('Termin abgesagt');
           this.entries.reload();
         } catch (e) {
-          this.toast.error(errorMessage(e));
+          this.actionFailed(e);
         }
       });
+  }
+
+  /** Shows why an action failed and reloads the entries when the list is outdated. */
+  private actionFailed(e: unknown): void {
+    this.toast.error(actionErrorMessage(e));
+    if (isStaleError(e)) {
+      this.entries.reload();
+    }
   }
 
   protected async retry(entry: ScheduleListItem): Promise<void> {

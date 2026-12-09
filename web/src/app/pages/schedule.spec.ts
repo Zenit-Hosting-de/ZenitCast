@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
-import { FETCH } from '../core/api-client';
+import { ApiError, FETCH } from '../core/api-client';
 import { Role, ScheduleListItem, TimeSlot, User } from '../core/models';
 import { Session } from '../core/session';
 import {
@@ -13,6 +13,7 @@ import {
   fakeFetch,
   jsonResponse,
 } from '../core/testing';
+import { MoveDialog } from './move-dialog';
 import { SCHEDULE_LIMIT, SchedulePage, SlotDialog } from './schedule';
 
 const admin: User = {
@@ -190,24 +191,66 @@ describe('SchedulePage actions', () => {
     expect(toggle().disabled).toBe(true);
   });
 
-  it('moves an entry to the chosen local time', async () => {
+  it('moves an entry in the move dialog with the loaded slots and entries', async () => {
+    const plannedAt = '2026-12-10T09:30:00Z';
     const { click, sent, toast, zDialog } = await renderPage(
       'REVIEWER',
-      { 'PATCH /api/schedule/p1': () => jsonResponse({}) },
-      { open: '2026-12-10T10:30' },
+      {},
+      {
+        open: { entry: { id: 'p1', plannedAt } },
+      },
     );
     await click('Verschieben');
-    expect(zDialog.open).toHaveBeenCalled();
-    const plannedAt = new Date('2026-12-10T10:30').toISOString();
-    expect(JSON.parse(String(sent('PATCH', '/api/schedule/p1')[0].body))).toEqual({ plannedAt });
-    expect(toast.success).toHaveBeenCalled();
+    expect(zDialog.open).toHaveBeenCalledWith(
+      MoveDialog,
+      expect.objectContaining({
+        data: expect.objectContaining({
+          entry: expect.objectContaining({ id: 'p1' }),
+          slots: [SLOT],
+          entries: expect.arrayContaining([expect.objectContaining({ id: 'f1' })]),
+        }),
+      }),
+    );
+    // The dialog sends the move itself.
+    expect(sent('PATCH', '/api/schedule/p1')).toEqual([]);
+    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('Verschoben auf'));
     expect(sent('GET', '/api/schedule').length).toBe(2);
   });
 
-  it('does not move an entry when the dialog is cancelled', async () => {
-    const { click, sent } = await renderPage('REVIEWER', {}, { open: undefined });
+  it('does not reload when the move dialog is cancelled', async () => {
+    const { click, sent, toast } = await renderPage('REVIEWER', {}, { open: undefined });
     await click('Verschieben');
-    expect(sent('PATCH', '/api/schedule/p1')).toEqual([]);
+    expect(sent('GET', '/api/schedule').length).toBe(1);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('reloads the entries when a move fails because the entry changed', async () => {
+    const stale = new ApiError(409, 'invalid_transition', 'Der Termin kann nicht geändert werden.');
+    const { click, sent, toast } = await renderPage('REVIEWER', {}, { open: { error: stale } });
+    await click('Verschieben');
+    expect(toast.error).toHaveBeenCalledWith('Der Termin kann nicht geändert werden.');
+    expect(sent('GET', '/api/schedule').length).toBe(2);
+  });
+
+  it('keeps the list when a move fails for another reason', async () => {
+    const other = new ApiError(500, 'internal', 'Kaputt.');
+    const { click, sent, toast } = await renderPage('REVIEWER', {}, { open: { error: other } });
+    await click('Verschieben');
+    expect(toast.error).toHaveBeenCalledWith('Kaputt.');
+    expect(sent('GET', '/api/schedule').length).toBe(1);
+  });
+
+  it('reloads the entries when a cancel fails because the entry changed', async () => {
+    const { click, sent, toast } = await renderPage('REVIEWER', {
+      'DELETE /api/schedule/p1': () =>
+        jsonResponse(
+          { error: { code: 'invalid_transition', message: 'Schon veröffentlicht.' } },
+          409,
+        ),
+    });
+    await click('Absagen');
+    expect(toast.error).toHaveBeenCalledWith('Schon veröffentlicht.');
+    expect(sent('GET', '/api/schedule').length).toBe(2);
   });
 
   it('cancels an entry only after confirmation', async () => {
