@@ -1117,13 +1117,18 @@ fi
 
 # The IngressClass is always named on the Ingress: --ingress-class, else the
 # class of the installed release, else the cluster default, else the only one.
+# ingress_nginx (true/false, empty: unknown) is the controller check for the
+# chosen class, so the chart never needs its cluster-scoped IngressClass lookup.
+ingress_nginx=""
 if [ "$access" = ingress ] && _list="$(ingress_classes)"; then
   _names=()
+  _ctrls=()
   _default=""
   while IFS="$(printf '\t')" read -r _n _ctrl _def; do
     [ -n "$_n" ] || continue
     matches "$_n" "$dns_name" || continue
     _names+=("$_n")
+    _ctrls+=("$_ctrl")
     [ "$_def" != true ] || [ -n "$_default" ] || _default="$_n"
   done <<EOF
 $_list
@@ -1153,6 +1158,13 @@ EOF
     warn "no IngressClass given and none is the cluster default (available: ${_avail});"
     warn "the Ingress may not be served by any controller; give --ingress-class NAME"
   fi
+  _i=0
+  for _n in ${_names[@]+"${_names[@]}"}; do
+    if [ -n "$ingress_class" ] && [ "$_n" = "$ingress_class" ]; then
+      if [ "${_ctrls[$_i]}" = k8s.io/ingress-nginx ]; then ingress_nginx=true; else ingress_nginx=false; fi
+    fi
+    _i=$((_i + 1))
+  done
 fi
 
 # --- Chart -------------------------------------------------------------------
@@ -1298,6 +1310,10 @@ fi
 [ "$reset_public" = false ] || set_args+=(--set-string publicUrl=)
 [ "$no_ingress" = false ] || set_args+=(--set ingress.enabled=false)
 [ -z "$ingress_class" ] || set_args+=(--set-string "ingress.className=${ingress_class}")
+# A --values file that sets ingress.nginxAnnotations keeps its own choice.
+if [ -n "$ingress_nginx" ] && { [ -z "$values_file" ] || ! grep -q 'nginxAnnotations' "$values_file"; }; then
+  set_args+=(--set-string "ingress.nginxAnnotations=${ingress_nginx}")
+fi
 [ -z "$tls_secret" ] || set_args+=(--set-string "ingress.tls.secretName=${tls_secret}" --set-string ingress.tls.clusterIssuer=)
 [ -z "$issuer" ] || set_args+=(--set-string "ingress.tls.clusterIssuer=${issuer}" --set-string ingress.tls.secretName=)
 if [ "$no_tls" = true ] || [ "$tls_upstream" = true ]; then

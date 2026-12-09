@@ -45,10 +45,12 @@ ingress:
   enabled: false
   # -- IngressClass (e.g. nginx, traefik). Empty: cluster default. With ingress-nginx, upload and WebSocket limits are raised.
   className: ""
-  # -- ingress-nginx annotations (proxy-body-size 17m, proxy-read/send-timeout 3600): auto, true or false.
-  # auto checks whether the IngressClass (className or the cluster default) uses the controller k8s.io/ingress-nginx;
-  # without cluster access (helm template) any class name containing "nginx" counts. true/false force it.
-  nginxAnnotations: auto
+  # -- ingress-nginx annotations (proxy-body-size 17m, proxy-read/send-timeout 3600): name, auto, true or false.
+  # name (default) needs no cluster access: a className containing "nginx" counts. auto looks up the IngressClass
+  # (className or the cluster default) and checks for the controller k8s.io/ingress-nginx; it needs get/list on the
+  # cluster-scoped IngressClasses (a namespace admin has neither, and helm then fails with "forbidden").
+  # true/false force it.
+  nginxAnnotations: name
   # -- Host name, e.g. cast.example.org (required with enabled).
   host: ""
   tls:

@@ -93,6 +93,7 @@
         },
         "nginxAnnotations": {
           "enum": [
+            "name",
             "auto",
             true,
             false,

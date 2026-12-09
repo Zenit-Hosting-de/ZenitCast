@@ -72,6 +72,7 @@ case "$*" in
     case "$*" in *jsonpath*) echo restricted ;; esac
     ;;
   "get ingressclasses"*)
+    [ "${STUB_INGRESSCLASSES_FORBIDDEN:-no}" = no ] || { echo "Error from server (Forbidden): ingressclasses.networking.k8s.io is forbidden" >&2; exit 1; }
     for e in ${STUB_INGRESSCLASSES:-}; do printf '%s\n' "$e" | tr ':' '\t'; done
     ;;
   "get clusterissuers"*)
@@ -345,8 +346,8 @@ case_domain_issuer() {
   expect_status 0
   expect_install --set ingress.enabled=true --set-string ingress.host=cast.example.org \
     --set-string ingress.tls.clusterIssuer=letsencrypt --set-string publicUrl=https://cast.example.org
-  # The cluster default class is named explicitly.
-  expect_install --set-string ingress.className=nginx
+  # The cluster default class is named explicitly, with its controller check.
+  expect_install --set-string ingress.className=nginx --set-string ingress.nginxAnnotations=true
   expect_no_install_arg service.type
   expect_out "https://cast.example.org"
   expect_cmd "kubectl -n zenitcast wait certificate/zenitcast-tls --for=condition=Ready --timeout=1s"
@@ -356,7 +357,8 @@ case_domain_issuer() {
 case_domain_no_tls() {
   run -- --yes --domain cast.example.org --ingress-class traefik --no-tls
   expect_status 0
-  expect_install --set-string ingress.className=traefik --set-string publicUrl=http://cast.example.org \
+  expect_install --set-string ingress.className=traefik --set-string ingress.nginxAnnotations=false \
+    --set-string publicUrl=http://cast.example.org \
     --set-string ingress.tls.secretName= --set-string ingress.tls.clusterIssuer=
 }
 
@@ -502,7 +504,8 @@ case_interactive_domain_given() {
   expect_status 0
   expect_out "IngressClass for cast.example.org:"
   expect_no_out "How should the web UI be reached?"
-  expect_install --set-string ingress.className=traefik --set-string publicUrl=http://cast.example.org \
+  expect_install --set-string ingress.className=traefik --set-string ingress.nginxAnnotations=false \
+    --set-string publicUrl=http://cast.example.org \
     --set-string ingress.tls.secretName= --set-string ingress.tls.clusterIssuer=
 }
 
@@ -1121,7 +1124,13 @@ case_ingress_class_resolution() {
   run STUB_INGRESSCLASSES="a:x: b:y:" -- --yes --domain cast.example.org --no-tls
   expect_status 0
   expect_out "none is the cluster default (available: a b)"
-  expect_no_install_arg ingress.className
+  expect_no_install_arg ingress.className ingress.nginxAnnotations
+  # IngressClasses not readable (namespace admin): the chart's name-based
+  # default decides, so it never needs the cluster-scoped lookup.
+  run STUB_INGRESSCLASSES_FORBIDDEN=yes -- --yes --domain cast.example.org --ingress-class nginx --no-tls
+  expect_status 0
+  expect_install --set-string ingress.className=nginx
+  expect_no_install_arg ingress.nginxAnnotations
 }
 
 case_ingress_not_picked_up() {

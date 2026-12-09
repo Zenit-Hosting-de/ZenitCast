@@ -261,19 +261,24 @@ http://localhost:8080
 
 {{/*
 "true" when the Ingress needs the ingress-nginx annotations (body size,
-timeouts), else "". ingress.nginxAnnotations: true/false force it; auto
-(default) asks the cluster for the IngressClass (ingress.className or the
-default class) and checks for the ingress-nginx controller. Without cluster
-access (helm template, dry runs) the lookup is empty and the class name
-decides: any name containing "nginx".
+timeouts), else "". ingress.nginxAnnotations: true/false force it; name
+(default) needs no cluster access: any ingress.className containing "nginx"
+counts. auto (opt-in, needs get/list on the cluster-scoped IngressClasses)
+asks the cluster for the IngressClass (ingress.className or the default
+class) and checks for the ingress-nginx controller; without cluster access
+(helm template, dry runs) the lookup is empty and the class name decides.
 */}}
 {{- define "zenitcast.ingressNginx" -}}
-{{- $mode := "auto" -}}
+{{- $mode := "name" -}}
 {{- if not (kindIs "invalid" .Values.ingress.nginxAnnotations) -}}
 {{- $mode = toString .Values.ingress.nginxAnnotations -}}
 {{- end -}}
 {{- if eq $mode "true" -}}
 true
+{{- else if eq $mode "name" -}}
+{{- if contains "nginx" (default "" .Values.ingress.className) -}}
+true
+{{- end -}}
 {{- else if eq $mode "auto" -}}
 {{- $name := default "" .Values.ingress.className -}}
 {{- $controller := "" -}}

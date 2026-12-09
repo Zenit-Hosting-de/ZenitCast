@@ -66,10 +66,14 @@ helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast
   stores the certificate in the Secret `<fullname>-tls` (or `ingress.tls.secretName` if set).
 - With ingress-nginx the chart raises the body size limit to 17m (credential archive uploads are up to 16 MiB) and
   the proxy timeouts for the WebSocket of the login console (`/api/ws/`). `ingress.nginxAnnotations` decides:
-  - `auto` (default): the chart looks up the IngressClass (`ingress.className`, or the class marked as cluster
-    default) and adds the annotations when its controller is `k8s.io/ingress-nginx`, whatever the class is called.
-    Without cluster access (`helm template`, Argo CD, dry runs) the lookup is empty and a class name containing
-    `nginx` counts instead.
+  - `name` (default): the annotations are added when `ingress.className` contains `nginx`. This needs no cluster
+    access. `install.sh` sets `true` or `false` itself from the controller of the chosen class.
+  - `auto`: the chart looks up the IngressClass (`ingress.className`, or the class marked as cluster default) and
+    adds the annotations when its controller is `k8s.io/ingress-nginx`, whatever the class is called. IngressClasses
+    are cluster-scoped: `auto` needs `get` and `list` on `ingressclasses.networking.k8s.io`, which a namespace admin
+    (the `admin` ClusterRole bound by a RoleBinding) does not have; helm then fails with "forbidden". Without
+    cluster access (`helm template`, Argo CD, dry runs) the lookup is empty and a class name containing `nginx`
+    counts instead.
   - `true` / `false`: always / never add them, e.g. `true` for an ingress-nginx class named `public` rendered by a
     GitOps tool ([`ci/ingress-nginx-values.yaml`](ci/ingress-nginx-values.yaml)).
 
@@ -365,7 +369,7 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `service.nodePort` | `null` | Fixed node port (30000-32767) with type NodePort. Empty: Kubernetes picks one. |
 | `ingress.enabled` | `false` | Create an Ingress for the app. |
 | `ingress.className` | `""` | IngressClass (e.g. nginx, traefik). Empty: cluster default. With ingress-nginx, upload and WebSocket limits are raised. |
-| `ingress.nginxAnnotations` | `"auto"` | ingress-nginx annotations (proxy-body-size 17m, proxy-read/send-timeout 3600): `auto` (IngressClass lookup of the controller, fallback: class name contains "nginx"), `true` or `false`. |
+| `ingress.nginxAnnotations` | `"name"` | ingress-nginx annotations (proxy-body-size 17m, proxy-read/send-timeout 3600): `name` (class name contains "nginx"), `auto` (IngressClass lookup of the controller; needs get/list on IngressClasses), `true` or `false`. |
 | `ingress.host` | `""` | Host name, e.g. cast.example.org (required with enabled). |
 | `ingress.tls.secretName` | `""` | Existing TLS Secret for the host. |
 | `ingress.tls.clusterIssuer` | `""` | cert-manager ClusterIssuer that issues the certificate (Secret <fullname>-tls unless secretName is set). |
