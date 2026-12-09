@@ -519,8 +519,9 @@ Status eines Plattform-Entwurfs:
 - Retry bei 5xx, Netzfehlern und 429 (mit `Retry-After`), sonst `FAILED` mit Fehlermeldung in der UI.
 - **Verpasste Termine:** Liegt der geplante Zeitpunkt eines noch nicht gesendeten Eintrags (Entwurf noch `SCHEDULED`)
   mehr als `ZENITCAST_PUBLISH_MAX_LATENESS` (Standard 6 h, `0` = aus) zurück, etwa nach einer Downtime, ruft der
-  Scheduler den Connector nicht auf: Der Eintrag schlägt endgültig mit Code `missed` fehl („Verpasst: ZenitCast war
-  zum geplanten Zeitpunkt (…) nicht erreichbar. …“), der Verlauf zeigt „publishing“ und dann „failed“. Das gilt auch
+  Scheduler den Connector nicht auf: Der Eintrag schlägt endgültig mit Code `missed` fehl („Verpasst: Der Termin (…)
+  war beim Senden schon mehr als … überfällig …“), der Verlauf zeigt „publishing“ und dann „failed“. Es entsteht keine
+  Publication; der Grund steht nur im Verlauf des Entwurfs. Das gilt auch
   für nach einem Absturz wieder aufgenommene Einträge, für die noch nichts gesendet wurde. **Erneut versuchen**
   (`POST /api/schedule/{id}/retry`) sendet den Post trotzdem sofort. Gemessen wird ab `planned_at`; ein Requeue nach
   einem vorübergehenden Fehler oder Rate-Limit verschiebt diesen Zeitpunkt.
@@ -529,8 +530,9 @@ Status eines Plattform-Entwurfs:
   Kontos gehen ohne Connector-Aufruf, ohne Publication und ohne gezählten Versuch zurück auf `PLANNED` zum
   Sperrzeitpunkt, mit dem Verlaufseintrag „Wartet auf das Rate-Limit von <Plattform> bis <Zeit>.“. Rate-limitierte
   Läufe eines Eintrags (bis 20, Zähler `<prefix>schedule:ratelimited:<entryId>`) zählen nicht gegen die maximale
-  Versuchszahl. Mit mehreren Workern kann vor dem ersten 429 noch je ein paralleler Aufruf durchgehen.
-- **Abgelaufene Konten:** Ein Berechtigungsfehler (`auth`) setzt das Plattformkonto auf `expired`. Weitere Einträge
+  Versuchszahl, auch wenn ein späterer 429 keine Wartezeit nennt (der zählt selbst als Versuch). Mit mehreren Workern kann vor dem ersten 429 noch je ein paralleler Aufruf durchgehen.
+- **Abgelaufene Konten:** Ein Berechtigungsfehler (`auth`, HTTP 401 oder ein Token-Fehler des Connectors) setzt das
+  Plattformkonto auf `expired`; ein HTTP 403 lässt nur diesen Post scheitern. Weitere Einträge
   dieses Kontos schlagen danach sofort mit `auth` fehl, ohne Connector-Aufruf, bis das Konto wieder `connected` ist
   (erneuerter Token oder erfolgreiches **Testen** auf der Seite Konten). Verbindet man die Plattform neu, entsteht
   derzeit ein neues Konto; Entwürfe am alten Konto müssen dann neu geplant werden oder das alte Konto per **Testen**
@@ -572,7 +574,7 @@ type Connector interface {
   nicht noch einmal, sondern schlägt endgültig mit Code `uncertain` fehl („Discord hat nicht geantwortet; die
   Nachricht wurde möglicherweise bereits gesendet. Prüfe den Kanal und sende sie bei Bedarf erneut.“). Kam keine
   Verbindung zustande oder antwortete Discord mit 4xx (auch 429), wird der Zustand zurückgesetzt und normal
-  wiederholt. Ein manuelles **Erneut versuchen** sendet wieder.
+  wiederholt. Ein manuelles **Erneut versuchen** löscht den Zustand der Publication und sendet wieder.
 - **Mastodon:** Der Idempotency-Key gilt auf dem Server nur etwa eine Stunde. Ein automatischer Wiederholversuch mehr
   als 50 Minuten nach dem ersten Versuch sucht deshalb zuerst unter den letzten 20 eigenen Posts
   (`verify_credentials`, `/api/v1/accounts/:id/statuses`) einen seit dem ersten Versuch erstellten Post mit gleichem

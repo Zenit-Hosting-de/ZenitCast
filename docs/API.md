@@ -136,9 +136,11 @@ platform reported (Retry-After or rate-limit reset), up to the configured number
 A 429 with a known reset time does not count as an attempt (up to 20 rate-limited runs per entry) and pauses the whole
 account until then: other due entries of that account go back to PLANNED at the reset time without calling the
 platform. An entry that has not been sent and is overdue by more than `ZENITCAST_PUBLISH_MAX_LATENESS` (default 6h)
-fails with error code `missed` (in the audit log; the reason is in the publication's `lastError`) instead of being
-published late; after an `auth` error the account is marked `expired`, and its further entries fail with `auth` at
-once until it is `connected` again. `POST /api/schedule/{id}/retry` still publishes a `missed` entry right away.
+fails with error code `missed` instead of being published late; no publication is created, so the reason is in the
+draft history (the `failed` review event's comment and `code` detail). After an `auth` error other than HTTP 403 the
+account is marked `expired`, and its further entries fail with `auth` at once (again without a publication) until it
+is `connected` again (a successful account test). A 429 without a reset time counts as a normal attempt.
+`POST /api/schedule/{id}/retry` clears the connector's attempt state, so a retried entry is sent again. `POST /api/schedule/{id}/retry` still publishes a `missed` entry right away.
 Discord fails with `uncertain` instead of resending when an earlier attempt may have reached Discord.
 
 ## Accounts, campaigns, metrics

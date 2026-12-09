@@ -404,18 +404,20 @@ Plattform. Veröffentlicht wird nur, wenn die freigegebene Version noch aktuell 
 - Bei Netzfehlern, Serverfehlern und Rate-Limits versucht ZenitCast es später erneut (unter Beachtung von
   `Retry-After` bzw. den Rate-Limit-Headern der Plattform).
 - Bei anderen Fehlern (z. B. Text abgelehnt, Konto getrennt) landet der Termin auf `FAILED`, mit Fehlermeldung.
-- **Rate-Limit:** Meldet die Plattform ein Rate-Limit (429), zählt das nicht als Fehlversuch. ZenitCast pausiert dann
-  das ganze Konto, bis die Plattform wieder Anfragen erlaubt; weitere fällige Termine dieses Kontos warten so lange,
-  ohne die Plattform zu fragen. Im Verlauf steht „Wartet auf das Rate-Limit von … bis …“.
-- **Verpasste Termine:** War ZenitCast zum geplanten Zeitpunkt nicht erreichbar (z. B. Wartung, Ausfall) und ist der
-  Termin mehr als 6 Stunden überfällig, wird er nicht mehr automatisch gesendet, damit keine veralteten Posts
-  rausgehen. Er landet auf `FAILED` mit „Verpasst: ZenitCast war zum geplanten Zeitpunkt (…) nicht erreichbar. Plane
-  den Post neu oder sende ihn jetzt.“ **Erneut versuchen** sendet ihn sofort. Die Grenze stellt der Betrieb mit
+- **Rate-Limit:** Meldet die Plattform ein Rate-Limit (429) mit einer Wartezeit, zählt das (bis zu 20-mal pro Termin)
+  nicht als Fehlversuch. ZenitCast pausiert dann das ganze Konto, bis die Plattform wieder Anfragen erlaubt; weitere
+  fällige Termine dieses Kontos warten so lange, ohne die Plattform zu fragen. Im Verlauf steht „Wartet auf das
+  Rate-Limit von … bis …“. Ein Rate-Limit ohne Wartezeit gilt als normaler Fehlversuch.
+- **Verpasste Termine:** Ist ein Termin beim Senden mehr als 6 Stunden überfällig (z. B. nach Wartung oder einem
+  Ausfall), wird er nicht mehr automatisch gesendet, damit keine veralteten Posts rausgehen. Er landet auf `FAILED`;
+  am Termin steht „Nicht an die Plattform gesendet“, und der **Verlauf** des Entwurfs zeigt „Verpasst: Der Termin (…)
+  war beim Senden schon mehr als 6 Stunden überfällig …“. **Erneut versuchen** sendet ihn sofort. Die Grenze stellt der Betrieb mit
   `ZENITCAST_PUBLISH_MAX_LATENESS` ein (`0` schaltet die Prüfung ab, siehe
   [DEPLOYMENT.md](DEPLOYMENT.md#environment-variables)).
 - **Abgelaufenes Konto:** Lehnt die Plattform die Anmeldung ab, markiert ZenitCast das Konto als abgelaufen. Weitere
-  Termine dieses Kontos schlagen dann sofort fehl („Das Konto ist abgelaufen oder wurde getrennt. …“), ohne die
-  Plattform zu fragen, bis das Konto wieder verbunden ist (siehe [13](#13-fehlerbehebung)).
+  Termine dieses Kontos schlagen dann sofort fehl, ohne die Plattform zu fragen, bis ein **Testen** des Kontos gelingt
+  (siehe [13](#13-fehlerbehebung)). Der Grund („Das Konto ist abgelaufen oder wurde getrennt. …“) steht im **Verlauf**
+  des Entwurfs. Ein HTTP-403, das nur diesen einen Post ablehnt, markiert das Konto nicht.
 - Ist ein Post gesendet, aber die Datenbank kurz nicht erreichbar, merkt sich ZenitCast das Ergebnis und trägt es nach,
   ohne noch einmal zu posten.
 - Doppelte Posts werden so weit wie möglich verhindert: Mastodon bekommt einen Idempotency-Key, und ein später
@@ -685,8 +687,8 @@ Unter **Termine** bzw. in der Übersicht siehst du Termine mit Status `FAILED` u
 - **Plattform deaktiviert / nicht gesendet:** Steht am Termin „Nicht an die Plattform gesendet“, ist der Post nie
   rausgegangen, z. B. weil die Plattform unter **Einstellungen → Konfiguration** (`platforms`) deaktiviert wurde. Den
   genauen Grund zeigt der **Verlauf** des Entwurfs. Aktiviere die Plattform und plane den Post erneut ein.
-- **Verpasst:** ZenitCast war zum geplanten Zeitpunkt nicht erreichbar, und der Termin war zu lange überfällig (siehe
-  [9](#9-veröffentlichen)). Plane ihn neu oder sende ihn mit **Erneut versuchen** sofort.
+- **Verpasst:** Der Termin war beim Senden zu lange überfällig (siehe [9](#9-veröffentlichen)); der Grund steht im
+  **Verlauf** des Entwurfs. Plane ihn neu oder sende ihn mit **Erneut versuchen** sofort.
 - **Discord hat nicht geantwortet:** Prüfe den Kanal, bevor du erneut sendest (siehe [Discord](#discord)).
 - **„Die Adresse des Servers ist nicht erlaubt (lokale oder interne Adresse).“** ZenitCast verbindet sich nie mit
   lokalen Adressen (z. B. `127.0.0.1`), Link-Local- oder Cloud-Metadaten-Adressen. Prüfe die Instanz-URL des Kontos.
