@@ -305,7 +305,8 @@ Im Entwurf kannst du:
   **Abbrechen** bleibt alles, wie es ist.
 - **Konflikt:** Hat jemand den Entwurf geändert, seit du ihn geöffnet hast, lädt ZenitCast den aktuellen Stand, behält
   aber deinen Text im Editor und fragt („Entwurf wurde geändert“). **Meinen Text speichern** speichert deinen Text auf
-  den neuen Stand; **Aktuellen Stand übernehmen** verwirft deine Änderungen. Wurde der Entwurf inzwischen freigegeben,
+  den neuen Stand. **Nicht speichern** (auch Esc oder ein Klick neben den Dialog) lässt deinen Text ungespeichert im
+  Editor; erst **Aktuellen Stand übernehmen** in der Meldung danach oder **Verwerfen** verwirft ihn. Wurde der Entwurf inzwischen freigegeben,
   fragt ZenitCast vor dem Speichern noch einmal, ob die Freigabe aufgehoben werden soll.
 
 **Ungespeicherte Änderungen:** Verlässt du den Entwurf mit ungespeichertem Text (andere Seite, andere Variante, andere

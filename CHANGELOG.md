@@ -191,8 +191,8 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   pause end and last probe time need a session.
 - Saving an approved, scheduled or failed draft asks first, because it withdraws the approval and cancels its
   planned entries; a warning shows while such a draft has unsaved text.
-- A save conflict keeps your text: the editor loads the current state and lets you save your text over it or take
-  the current state.
+- A save conflict keeps your text: the editor loads the current state and lets you save your text over it; closing
+  the dialog keeps your text unsaved in the editor, and only an explicit action takes the current state.
 - Sources: internal poll errors show a fixed German text at the source and log the details.
 - LLM call retention deletes in batches of 5000 rows; new indexes on the account and campaign references and for
   the recent publications list (migration `00016`).

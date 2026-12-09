@@ -657,8 +657,9 @@ export class ReviewEditorPage {
 
   /**
    * The draft changed since it was loaded: load the current state but keep
-   * the user's text, then let them save it over the new version or take
-   * the current state.
+   * the user's text, then let them save it over the new version. Cancel,
+   * Escape and a click outside the dialog all keep the text unsaved in the
+   * editor; only the toast action (or "Verwerfen") takes the current state.
    */
   private async resolveConflict(mine: EditorModel, confirmedWithdraw: boolean): Promise<void> {
     try {
@@ -673,13 +674,21 @@ export class ReviewEditorPage {
     const keep = await firstValueFrom(
       this.dialog.confirm({
         title: 'Entwurf wurde geändert',
-        body: 'Der Entwurf wurde inzwischen geändert. Deinen Text behalten und erneut speichern?',
+        body:
+          'Der Entwurf wurde inzwischen geändert. Deinen Text darüber speichern? ' +
+          'Wenn nicht, bleibt dein Text ungespeichert im Editor.',
         confirmLabel: 'Meinen Text speichern',
-        cancelLabel: 'Aktuellen Stand übernehmen',
+        cancelLabel: 'Nicht speichern',
       }),
     );
     if (!keep) {
-      this.model.set(this.original());
+      // Keep the text: it stays dirty, so the leave guard still warns.
+      this.model.set(mine);
+      this.toast.show('Nicht gespeichert – dein Text ist noch im Editor.', {
+        status: 'info',
+        actionLabel: 'Aktuellen Stand übernehmen',
+        action: () => this.discard(),
+      });
       return;
     }
     this.model.set(mine);

@@ -767,9 +767,8 @@ describe('ReviewEditorPage save', () => {
     await settle(fixture);
     expect(mocks.zDialog.confirm).toHaveBeenCalledWith(
       expect.objectContaining({
-        body: 'Der Entwurf wurde inzwischen geändert. Deinen Text behalten und erneut speichern?',
         confirmLabel: 'Meinen Text speichern',
-        cancelLabel: 'Aktuellen Stand übernehmen',
+        cancelLabel: 'Nicht speichern',
       }),
     );
     const sent = patches(requests).map((r) => JSON.parse(String(r.body)));
@@ -778,7 +777,8 @@ describe('ReviewEditorPage save', () => {
     expect(mocks.toast.success).toHaveBeenCalledWith('Entwurf gespeichert');
   });
 
-  it('takes the current state on a version conflict when you choose it', async () => {
+  it('keeps your text when the conflict dialog is dismissed', async () => {
+    // Cancel, Escape and a click on the backdrop all close the dialog with false.
     const mocks = actionMocks({ confirm: false });
     const main = draft({ version: 1 });
     const current = draft({ version: 2, text: 'Fremder Text' });
@@ -790,9 +790,32 @@ describe('ReviewEditorPage save', () => {
     button(el, 'Speichern').click();
     await settle(fixture);
     expect(patches(requests).length).toBe(1);
+    expect(el.querySelector('textarea')?.value).toBe('Mein Text');
+    expect(button(el, 'Speichern').disabled).toBe(false);
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+    expect(mocks.toast.show).toHaveBeenCalledWith(
+      'Nicht gespeichert – dein Text ist noch im Editor.',
+      expect.objectContaining({ actionLabel: 'Aktuellen Stand übernehmen' }),
+    );
+  });
+
+  it('takes the current state only through the explicit toast action', async () => {
+    const mocks = actionMocks({ confirm: false });
+    const main = draft({ version: 1 });
+    const current = draft({ version: 2, text: 'Fremder Text' });
+    const { fixture, el, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: conflictRoutes(main, current),
+    });
+    await type(fixture, 'Mein Text');
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    const options = mocks.toast.show.mock.calls[0][1] as { action: () => void };
+    options.action();
+    await settle(fixture);
+    expect(patches(requests).length).toBe(1);
     expect(el.querySelector('textarea')?.value).toBe('Fremder Text');
     expect(button(el, 'Speichern').disabled).toBe(true);
-    expect(mocks.toast.error).not.toHaveBeenCalled();
   });
 
   it('asks again before withdrawing an approval given during the conflict', async () => {
