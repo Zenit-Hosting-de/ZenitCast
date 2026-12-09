@@ -65,6 +65,10 @@ spec:
               value: {{ .Values.worker.allowCustomCommands | toString | quote }}
             - name: ZENITCAST_SOURCES_BLOCK_PRIVATE
               value: {{ .Values.sourcesBlockPrivate | toString | quote }}
+            {{- with .Values.app.publishMaxLateness }}
+            - name: ZENITCAST_PUBLISH_MAX_LATENESS
+              value: {{ . | quote }}
+            {{- end }}
             {{- include "zenitcast.commonEnv" . | nindent 12 }}
           {{- include "zenitcast.portsAndProbes" . | nindent 10 }}
           resources:

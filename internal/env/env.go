@@ -106,7 +106,7 @@ type Config struct {
 	// private ranges (RFC 1918, unique local IPv6, 100.64.0.0/10). Off by
 	// default so intranet feeds keep working.
 	SourcesBlockPrivate bool
-	// PublishMaxLateness (worker role) is how late a scheduled post may
+	// PublishMaxLateness (app role) is how late a scheduled post may
 	// still go out, e.g. after downtime; later ones fail as missed. 0
 	// turns the check off. Default DefaultPublishMaxLateness.
 	PublishMaxLateness time.Duration

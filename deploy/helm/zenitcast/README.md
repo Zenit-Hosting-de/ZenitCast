@@ -384,6 +384,7 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `storageClass` | `""` | StorageClass of all volumes. Empty: cluster default. |
 | `app.replicaCount` | `1` | App replicas (the app can be scaled; the worker always runs once). |
 | `app.resources` | `{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"memory":"512Mi"}}` | App resources. |
+| `app.publishMaxLateness` | `""` | How late a scheduled post may still be published (Go duration such as 6h or 90m; "0" turns the check off). Empty: the app default (6h). |
 | `worker.resources` | `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"memory":"2Gi"}}` | Worker resources. |
 | `worker.persistence.size` | `"5Gi"` | Size of the worker volume (installed CLIs and their logins). |
 | `worker.allowCustomCommands` | `false` | Allow custom CLI commands besides the presets (app and worker). |
