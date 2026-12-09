@@ -353,7 +353,8 @@ describe('AccountsPage', () => {
       routes: { 'GET /api/accounts': () => jsonResponse([]) },
     });
     const empty = el.querySelector('z-empty-state')?.textContent ?? '';
-    expect(empty).toContain('Für OAuth-Plattformen legst du zuerst die OAuth-App an');
+    expect(empty).toContain('Für OAuth-Plattformen legst du zuerst unter OAuth-Apps die App an');
+    expect(empty).toContain('Redirect-URL');
     button('Plattform wählen')!.click();
     expect(document.activeElement?.id).toBe('acc-platform');
   });

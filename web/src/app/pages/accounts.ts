@@ -82,7 +82,7 @@ const LOAD_FAILED = 'load-failed';
           @if (isAdmin()) {
             <z-empty-state title="Noch kein Konto verbunden">
               Verbinde ein Konto, damit ZenitCast veröffentlichen kann. Für OAuth-Plattformen legst
-              du zuerst die OAuth-App an; die Callback-URL zeigen wir dir dort.
+              du zuerst unter OAuth-Apps die App an; dort steht auch die Redirect-URL zum Kopieren.
               <button zEmptyAction zBtn="secondary" type="button" (click)="pickPlatform()">
                 Plattform wählen
               </button>
