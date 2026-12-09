@@ -66,7 +66,7 @@
       "environment": {
         "POSTGRES_DB": "zenitcast",
         "POSTGRES_USER": "zenitcast",
-        "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 24)}"
+        "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env - new install: openssl rand -hex 24, existing install that had none: zenitcast (the old default the database was created with), external database: any value}"
       },
       "volumes": ["postgres-data:/var/lib/postgresql/data"],
       "healthcheck": {

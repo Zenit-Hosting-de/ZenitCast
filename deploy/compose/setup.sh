@@ -469,6 +469,47 @@ if [ "$external_db" = true ]; then
   valid_url "$redis_url" || die "invalid ZENITCAST_REDIS_URL (redis://...; no spaces or quotes)"
 fi
 
+# --- .env completion -----------------------------------------------------------
+generated=""
+# complete_env: settings that older .env files lack. COMPOSE_FILE and
+# COMPOSE_PROFILES make plain "docker compose" commands (and the backup) find
+# compose.json and the bundled database; POSTGRES_PASSWORD is required by
+# compose.json. Only missing or empty values are set.
+complete_env() {
+  if ! env_has COMPOSE_FILE; then
+    env_set COMPOSE_FILE compose.json
+  fi
+  if ! env_has COMPOSE_PROFILES; then
+    if [ -n "$(env_get ZENITCAST_DATABASE_URL)" ]; then
+      env_set COMPOSE_PROFILES ""
+    else
+      env_set COMPOSE_PROFILES deps
+    fi
+  fi
+  if [ -z "$(env_get POSTGRES_PASSWORD)" ]; then
+    if docker volume inspect zenitcast_postgres-data >/dev/null 2>&1; then
+      # Earlier versions of compose.json used "zenitcast" for an empty password;
+      # the existing database keeps that password.
+      warn "POSTGRES_PASSWORD was empty; setting the earlier default 'zenitcast' that the existing database uses (change it with ALTER USER and in .env)"
+      env_set POSTGRES_PASSWORD zenitcast
+    else
+      env_set POSTGRES_PASSWORD "$(openssl rand -hex 24)"
+      generated="${generated} postgres-password"
+    fi
+  fi
+}
+
+# update_backup: the backup before an update. A stopped bundled PostgreSQL is
+# started first, so the forward-only migrations never run without a dump.
+update_backup() {
+  if profile_on deps && ! postgres_running; then
+    echo "Starting the bundled PostgreSQL for the backup ..."
+    docker compose up -d --wait postgres ||
+      die "could not start the bundled PostgreSQL for the backup; nothing was updated (see: docker compose logs postgres)"
+  fi
+  backup strict
+}
+
 # --- Summary -------------------------------------------------------------------
 if [ "$fresh" = true ]; then
   if [ -n "$domain" ]; then
@@ -503,7 +544,9 @@ else
     exit 0
   fi
   echo
-  backup
+  chmod 600 .env
+  complete_env
+  update_backup
 fi
 
 # --- Files ---------------------------------------------------------------------
@@ -539,6 +582,9 @@ elif [ -f .setup-ref ] && [ "$(cat .setup-ref)" != "$ref" ]; then
   fetch_files
 fi
 mkdir -p presets
+if [ -n "$domain" ] && { [ ! -f Caddyfile ] || ! grep -q '"caddy"' compose.json; }; then
+  die "--domain needs the Caddyfile and the caddy service in compose.json, which ${dir} lacks; update the checkout (git pull) or delete compose.json so this script downloads the current files. .env was not changed for the domain."
+fi
 
 # --- .env ----------------------------------------------------------------------
 if [ "$fresh" = true ]; then
@@ -547,38 +593,16 @@ if [ "$fresh" = true ]; then
 fi
 chmod 600 .env
 
-# Old .env files: Compose settings that make plain "docker compose" commands work.
-if ! env_has COMPOSE_FILE; then
-  env_set COMPOSE_FILE compose.json
-fi
-if ! env_has COMPOSE_PROFILES; then
-  if [ -n "$(env_get ZENITCAST_DATABASE_URL)" ]; then
-    env_set COMPOSE_PROFILES ""
-  else
-    env_set COMPOSE_PROFILES deps
-  fi
-fi
+complete_env
 if [ "$fresh" = false ] && ! env_has ZENITCAST_HTTP_BIND; then
   warn "the web UI port is now published on 127.0.0.1 only; set ZENITCAST_HTTP_BIND=0.0.0.0 in .env to publish it on all interfaces again"
 fi
 
 # Secrets: only empty values are filled, existing ones are never replaced.
-generated=""
 if [ -z "$(env_get ZENITCAST_ENCRYPTION_KEY)" ]; then
   # The app does not start without a key, so no data can be encrypted yet.
   env_set ZENITCAST_ENCRYPTION_KEY "$(openssl rand -base64 32)"
   generated="${generated} encryption-key"
-fi
-if [ -z "$(env_get POSTGRES_PASSWORD)" ]; then
-  if docker volume inspect zenitcast_postgres-data >/dev/null 2>&1; then
-    # Earlier versions of compose.json used "zenitcast" for an empty password;
-    # the existing database keeps that password.
-    warn "POSTGRES_PASSWORD was empty; setting the earlier default 'zenitcast' that the existing database uses (change it with ALTER USER and in .env)"
-    env_set POSTGRES_PASSWORD zenitcast
-  else
-    env_set POSTGRES_PASSWORD "$(openssl rand -hex 24)"
-    generated="${generated} postgres-password"
-  fi
 fi
 if [ "$fresh" = true ] && [ -z "$(env_get ZENITCAST_SETUP_KEY)" ]; then
   env_set ZENITCAST_SETUP_KEY "$(openssl rand -hex 24)"
@@ -607,7 +631,6 @@ if [ -n "$domain" ]; then
   env_set ZENITCAST_PUBLIC_URL "https://${domain}"
   env_set ZENITCAST_TRUSTED_PROXIES "$subnet"
   profile_add proxy
-  [ -f Caddyfile ] || die "Caddyfile missing in ${dir} (needed for --domain)"
 elif [ -z "$existing_domain" ] && { [ "$fresh" = true ] || [ -n "$port" ]; }; then
   env_set ZENITCAST_PUBLIC_URL "http://localhost:$(env_get ZENITCAST_HTTP_PORT | grep . || echo 8080)"
 fi

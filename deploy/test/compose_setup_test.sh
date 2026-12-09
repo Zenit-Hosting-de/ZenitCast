@@ -24,6 +24,7 @@ cp "$compose_dir/setup.sh" "$work/outside/setup.sh"
 #   STUB_RUNNING          running services, space separated (default: app worker postgres redis)
 #   STUB_VOLUME           yes: the volume zenitcast_postgres-data exists
 #   STUB_DUMP_FAIL        yes: pg_dump fails
+#   STUB_PG_START_FAIL    yes: "docker compose up -d --wait postgres" fails
 #   STUB_REGISTRY         down: ghcr.io is not reachable
 #   STUB_TAGS             tags of the image (default: v0.1.0 v0.2.0 v0.10.0 edge)
 #   STUB_NOT_READY        yes: /readyz fails
@@ -37,6 +38,11 @@ case "$*" in
   "compose version") echo "Docker Compose version v${STUB_COMPOSE_VERSION:-2.29.1}" ;;
   "compose ps --status running --services")
     for s in ${STUB_RUNNING-app worker postgres redis}; do echo "$s"; done
+    # A started database counts as running from then on.
+    ! grep -qF "docker compose up -d --wait postgres" "$STUB_LOG" || echo postgres
+    ;;
+  "compose up -d --wait postgres")
+    [ "${STUB_PG_START_FAIL:-no}" != yes ] || { echo "postgres failed to start" >&2; exit 1; }
     ;;
   "compose ps") printf 'NAME STATUS\nzenitcast-app-1 Up\n' ;;
   "compose exec -T postgres sh -c "*)
@@ -498,6 +504,43 @@ case_old_env_upgraded() {
   expect_env ZENITCAST_PUBLIC_URL https://old.example.org
   expect_out "published on 127.0.0.1 only"
   expect_no_cmd "raw.githubusercontent.com"
+  # The bundled database is dumped before the update although the old .env
+  # had no COMPOSE_PROFILES.
+  expect_cmd "docker compose exec -T postgres"
+  expect_no_out "External database"
+  ls "$inst"/backups/zenitcast-*.dump >/dev/null 2>&1 || fail "no database dump"
+  [ "$(grep -n 'pg_dump' "$log" | cut -d: -f1)" -lt "$(grep -n 'compose pull' "$log" | cut -d: -f1)" ] ||
+    fail "backup not before pull"
+}
+
+case_update_starts_stopped_postgres() {
+  run -- --yes
+  run STUB_RUNNING="" -- --yes
+  expect_status 0
+  expect_cmd "docker compose up -d --wait postgres"
+  expect_cmd "docker compose exec -T postgres"
+  ls "$inst"/backups/zenitcast-*.dump >/dev/null 2>&1 || fail "no database dump"
+  [ "$(grep -n 'pg_dump' "$log" | cut -d: -f1)" -lt "$(grep -n 'compose pull' "$log" | cut -d: -f1)" ] ||
+    fail "backup not before pull"
+  # The database does not start: no update without a dump.
+  run STUB_RUNNING="" STUB_PG_START_FAIL=yes -- --yes
+  expect_fail
+  expect_out "could not start the bundled PostgreSQL"
+  expect_no_cmd "compose pull"
+}
+
+case_domain_without_caddy() {
+  # A checkout without a Caddyfile: --domain stops before changing .env.
+  mkdir -p "$inst"
+  cp "$compose_dir/compose.json" "$compose_dir/example.env" "$inst/"
+  run -- --yes --dir "$inst"
+  expect_status 0
+  run -- --yes --dir "$inst" --domain cast.example.org
+  expect_fail
+  expect_out "needs the Caddyfile"
+  expect_env ZENITCAST_PUBLIC_URL http://localhost:8080
+  expect_env COMPOSE_PROFILES deps
+  expect_no_cmd "compose pull"
 }
 
 case_checkout_no_download() {
@@ -571,6 +614,8 @@ t "--external-db needs URLs" case_external_db_needs_urls
 t "existing volume without .env is refused" case_existing_volume_without_env
 t "old .env is completed, secrets kept" case_old_env_upgraded
 t "checkout files are not downloaded" case_checkout_no_download
+t "update starts a stopped PostgreSQL for the dump" case_update_starts_stopped_postgres
+t "--domain without Caddyfile leaves .env alone" case_domain_without_caddy
 t "app not ready fails" case_not_ready
 t "setup already done" case_setup_done
 t "unknown option" case_unknown_option

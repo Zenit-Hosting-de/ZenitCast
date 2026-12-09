@@ -113,7 +113,9 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
   prints the pods, events and likely fixes; it waits for the cert-manager certificate
   (`ZENITCAST_INSTALL_CERT_WAIT`) and the Ingress address; the next steps list the OAuth redirect URLs and skip the
   setup key once setup is done; upgrades show the old and new chart and app version and warn about downgrades.
-- Helm chart: `ingress.nginxAnnotations` (`auto` detects ingress-nginx by its controller, `true`/`false` force it);
+- Helm chart: `ingress.nginxAnnotations` (default `name`: a class name containing "nginx"; opt-in `auto` detects
+  ingress-nginx by its controller and needs read access to IngressClasses; `true`/`false` force it; `install.sh`
+  sets it from the controller of the chosen class);
   with an Ingress and empty `trustedProxies` the app trusts the private ranges; the notes list the OAuth redirect
   URLs and warn about a non-local `http://` public URL; the chart README documents key rotation and restoring into a
   new cluster.
@@ -156,7 +158,10 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 - Labels: „Idee anlegen“ and „Erneut versuchen“ everywhere.
 - Compose publishes the web UI on `127.0.0.1` only (`ZENITCAST_HTTP_BIND`, default `127.0.0.1`), and
   `POSTGRES_PASSWORD` is required; the fallback password `zenitcast` is gone. Installations that reached port 8080
-  from outside need `ZENITCAST_HTTP_BIND=0.0.0.0` or a proxy after updating.
+  from outside need `ZENITCAST_HTTP_BIND=0.0.0.0` or a proxy after updating. `setup.sh` fills the password itself;
+  when you update `compose.json` by hand, an existing bundled database that had no `POSTGRES_PASSWORD` needs
+  `POSTGRES_PASSWORD=zenitcast` (the password it was created with, not a new random value), and setups with an
+  external database (empty `COMPOSE_PROFILES`) need any non-empty dummy value.
 - `deploy/install.sh`: a new install with `--domain` and `--yes` needs a TLS choice unless exactly one Ready
   ClusterIssuer exists; the IngressClass is always set explicitly; releases stuck in `pending-*` are refused with
   the matching `helm uninstall` or `helm rollback` command; the Secret backup command writes

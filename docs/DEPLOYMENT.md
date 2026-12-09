@@ -318,8 +318,8 @@ the `Caddyfile` of the chosen release (in a checkout it uses the checkout's file
 key. A fresh `.env` is refused when the volume `zenitcast_postgres-data` already exists, because new keys would not
 open the stored data. Options (`--help`): `--domain HOST`, `--port N`, `--version TAG`, `--external-db`
 (URLs asked or taken from `ZENITCAST_DATABASE_URL`/`ZENITCAST_REDIS_URL`), `--dir DIR`, `--yes`, and the actions
-`--status` and `--backup`. Running it again updates the installation: database backup first (a failed dump aborts),
-then the newest release.
+`--status` and `--backup`. Running it again updates the installation: database backup first (a stopped bundled
+PostgreSQL is started for it; a failed dump aborts), then the newest release.
 
 `.env` holds `COMPOSE_FILE=compose.json` and `COMPOSE_PROFILES`, so plain `docker compose up -d`, `docker compose
 logs app` and so on work in that directory without `-f` or `--profile`. Profiles:
@@ -331,7 +331,11 @@ logs app` and so on work in that directory without `-f` or `--profile`. Profiles
 
 Manual setup without the script: `cp example.env .env`, fill in `ZENITCAST_ENCRYPTION_KEY`
 (`openssl rand -base64 32`), `POSTGRES_PASSWORD` (`openssl rand -hex 24`, required by the compose file) and
-`ZENITCAST_SETUP_KEY`, then `docker compose up -d`.
+`ZENITCAST_SETUP_KEY`, then `docker compose up -d`. Compose checks `POSTGRES_PASSWORD` even when the `deps`
+profile is off: with an external database, set any non-empty dummy value. An existing bundled database that was
+created without `POSTGRES_PASSWORD` (older releases fell back to `zenitcast`) keeps that password: set
+`POSTGRES_PASSWORD=zenitcast`, not a new random value, because PostgreSQL only applies the variable when it creates
+the volume.
 
 `POSTGRES_PASSWORD` is inserted into the database URL as is, so use URL-safe characters only (`openssl rand -hex 24`).
 In your own `ZENITCAST_DATABASE_URL`, percent-encode reserved characters in the user name and password (`@` → `%40`,
@@ -602,10 +606,11 @@ Valkey only from app and worker. Generated values are read back on every upgrade
 `kubectl -n zenitcast delete pvc data-zenitcast-postgresql-0 data-zenitcast-redis-0` (always both: an old database
 cannot be read with a new encryption key and password).
 
-**Ingress defaults.** `ingress.nginxAnnotations` (default `auto`) adds the ingress-nginx annotations for 17m
-request bodies and one-hour timeouts on the login console WebSocket when the IngressClass's controller is
-`k8s.io/ingress-nginx` (looked up in the cluster; without cluster access, as with `helm template`, a class name
-containing `nginx` counts); `true` or `false` force it. With an Ingress and an empty `trustedProxies`, the app trusts
+**Ingress defaults.** `ingress.nginxAnnotations` adds the ingress-nginx annotations for 17m request bodies and
+one-hour timeouts on the login console WebSocket. The default `name` adds them when `ingress.className` contains
+`nginx`; `install.sh` sets `true` or `false` from the controller of the chosen IngressClass. `auto` looks up the
+controller (`k8s.io/ingress-nginx`) in the cluster and needs `get`/`list` on the cluster-scoped IngressClasses,
+which a namespace admin lacks (helm then fails with "forbidden"); `true` or `false` force it. With an Ingress and an empty `trustedProxies`, the app trusts
 `X-Forwarded-For` from `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`, where ingress controller pods usually run; set
 `trustedProxies` to the pod CIDR of your controller to narrow it. Without an Ingress no proxy is trusted. Details:
 [chart README](../deploy/helm/zenitcast/README.md#access).
