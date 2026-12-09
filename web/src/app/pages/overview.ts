@@ -139,7 +139,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
                     <div zRowMeta>
                       {{ step.hint }}
                       @if (step.extra; as extra) {
-                        · <a [routerLink]="extra.link">{{ extra.label }}</a>
+                        <a zBtn="ghost" size="sm" [routerLink]="extra.link">{{ extra.label }}</a>
                       }
                     </div>
                   </z-row-main>
