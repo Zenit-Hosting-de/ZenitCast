@@ -293,7 +293,7 @@ Admin angemeldet; die Übersicht zeigt dir unter **Erste Schritte**, was noch of
 1. **LLM-CLI installieren und anmelden:** Unter **LLM** beim Adapter (z. B. Claude Code) auf **Installieren** klicken,
    die Bedingungen des Anbieters bestätigen und warten, bis die Installation durch ist. Dann **Anmelden** und den
    Anweisungen im Terminal folgen; bei Claude Code den ausgegebenen Token über **Token hinterlegen** eintragen.
-   Warte, bis der Adapter `UP` zeigt. Steht er auf `NOT_LOGGED_IN` oder `UNREACHABLE`, nennt die Zeile **Letzte
+   Warte, bis der Adapter **Bereit** zeigt. Steht er auf **Nicht angemeldet** oder **Nicht erreichbar**, nennt die Zeile **Letzte
    Prüfung** den Grund (Details: [USER_GUIDE.md, 3.2](USER_GUIDE.md#32-anmelden)).
 2. **Discord verbinden:** In Discord unter Servereinstellungen → Integrationen → Webhooks einen Webhook anlegen und
    die URL kopieren. In ZenitCast unter **Konten** → **Konto verbinden** die Plattform Discord wählen, einen

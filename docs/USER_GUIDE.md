@@ -167,20 +167,20 @@ kubectl -n zenitcast exec -it deploy/worker -- claude            # deploy/k8s ma
 
 Nach jeder Anmeldung prüft eine Health-Probe sofort, ob der Adapter antwortet. Die Übersicht zeigt pro Adapter:
 
-| Status | Bedeutung |
-|---|---|
-| `UP` | bereit |
-| `PAUSED` | Nutzungslimit erreicht, pausiert bis zur Reset-Zeit (siehe [13](#13-fehlerbehebung)) |
-| `NOT_LOGGED_IN` | installiert, aber nicht (mehr) angemeldet |
-| `NOT_INSTALLED` | noch nicht installiert |
-| `UNREACHABLE` | Worker antwortet nicht |
-| `DISABLED` | in der Konfiguration abgeschaltet |
+| Anzeige | Status | Bedeutung |
+|---|---|---|
+| **Bereit** | `UP` | bereit |
+| **Pausiert** | `PAUSED` | Nutzungslimit erreicht, pausiert bis zur Reset-Zeit (siehe [13](#13-fehlerbehebung)) |
+| **Nicht angemeldet** | `NOT_LOGGED_IN` | installiert, aber nicht (mehr) angemeldet |
+| **Nicht installiert** | `NOT_INSTALLED` | noch nicht installiert |
+| **Nicht erreichbar** | `UNREACHABLE` | Worker antwortet nicht |
+| **Deaktiviert** | `DISABLED` | in der Konfiguration abgeschaltet |
 
-Als Admin siehst du unter **LLM** bei jedem Adapter, der nicht `UP` ist, einen Hinweis auf den nächsten Schritt, z. B.
-bei `NOT_LOGGED_IN` „Klick auf Anmelden oder hinterlege ein Token.“ Bei `NOT_LOGGED_IN` und `UNREACHABLE` steht
+Als Admin siehst du unter **LLM** bei jedem Adapter, der nicht **Bereit** ist, einen Hinweis auf den nächsten Schritt,
+z. B. bei **Nicht angemeldet** „Klick auf Anmelden oder hinterlege ein Token.“ Bei **Nicht angemeldet** und **Nicht erreichbar** steht
 außerdem in der Zeile **Letzte Prüfung**, was die Probe gemeldet hat (Tokens und andere Geheimnisse sind darin
 unkenntlich gemacht, höchstens 300 Zeichen). Dieselbe Meldung zeigt die Benachrichtigung nach **Prüfen**. Ist noch
-kein Adapter `UP`, erklärt ein Hinweis oben die Reihenfolge: erst **Installieren**, dann **Anmelden**.
+kein Adapter **Bereit**, erklärt ein Hinweis oben die Reihenfolge: erst **Installieren**, dann **Anmelden**.
 
 Unter **LLM** legst du im Dokument `llm` fest, welcher Adapter für welche Aufgabe zuerst gefragt wird (`ideas`,
 `drafts`, `draft-variants`). Fällt der erste aus, springt der nächste ein. Ab Werk legen die Aufgaben unter
@@ -494,8 +494,8 @@ Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten
 - **Einstellungen pro Konto:** Subreddit, ggf. Flair (manche Subreddits verlangen eines) und optional ein eigener
   **User-Agent**. Reddit verlangt einen eindeutigen User-Agent. Lässt du das Feld leer, nimmt ZenitCast
   `web:<Host>:zenitcast:<Version>`, also den Host aus `ZENITCAST_PUBLIC_URL` (ohne Port) und die ZenitCast-Version,
-  z. B. `web:cast.example.com:zenitcast:1.2.3`. Reddit bevorzugt eigene Angaben mit deinem Benutzernamen im Format
-  `<plattform>:<app-id>:<version> (by /u/<benutzername>)`.
+  z. B. `web:cast.example.com:zenitcast:v1.2.3` (Builds aus `main` melden z. B. `edge-<Commit>`). Reddit bevorzugt
+  eigene Angaben mit deinem Benutzernamen im Format `<plattform>:<app-id>:<version> (by /u/<benutzername>)`.
 - **Rate-Limits:** ZenitCast liest die Rate-Limit-Header und wartet, bis das Fenster zurückgesetzt ist.
 - **Metriken:** Score, Kommentare, Upvote-Anteil.
 - Doku: [Reddit API](https://www.reddit.com/dev/api/), [OAuth2](https://github.com/reddit-archive/reddit/wiki/OAuth2),
@@ -565,13 +565,13 @@ Die **Übersicht** zeigt auf einen Blick:
 - fehlgeschlagene Veröffentlichungen,
 - wie viele neue Ideen auf deine Entscheidung warten (**Neue Ideen**),
 - den Status der LLM-Adapter (nicht bereite und nicht installierte getrennt gezählt, mit Link zu **LLM**, wenn keiner
-  `UP` ist),
+  **Bereit** ist),
 - die zuletzt veröffentlichten Posts.
 
 **Erste Schritte** (nur für Admins): Solange die Einrichtung nicht fertig ist, zeigt die Übersicht oben eine Liste mit
 Links und dem Stand jedes Schritts (**Erledigt**, **Offen** oder **Optional**):
 
-1. LLM-CLI installieren und anmelden (erledigt, sobald ein Adapter `UP` ist),
+1. LLM-CLI installieren und anmelden (erledigt, sobald ein Adapter **Bereit** (`UP`) ist),
 2. Plattform-Konto verbinden (erledigt, sobald ein Konto verbunden ist),
 3. Quelle anlegen (optional),
 4. Idee annehmen, Entwurf freigeben und planen (erledigt, sobald ein Post geplant oder veröffentlicht ist).
@@ -635,7 +635,7 @@ doch angekommen, entsteht beim erneuten Versuch ein Duplikat. Prüf die Seite, b
 
 - Ist die Quelle aktiv und läuft der Abruf ohne Fehler? Die letzte Fehlermeldung steht an der Quelle.
 - Ist „Ideen automatisch erzeugen“ an? Für einzelne Einträge ohne Ideen nutzt du **Ideen erzeugen** in der Quelle.
-- Ist mindestens ein Adapter `UP`?
+- Ist mindestens ein Adapter **Bereit** (`UP`)?
 
 ### Weitere Hilfe
 
