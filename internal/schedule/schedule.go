@@ -130,7 +130,19 @@ type Config struct {
 	StuckAfter          time.Duration // DUE entries older than this are recovered (2m)
 	PastTolerance       time.Duration // how far in the past plannedAt may lie (1m)
 	Retry               RetryPolicy   // (5 attempts, 30s, x2, max 30m)
+	// MaxLateness is how far past its planned time an entry may still be
+	// published, e.g. after downtime; later entries fail with
+	// publish.CodeMissed without being posted. 0 turns the check off (the
+	// zero value; deployments use DefaultMaxLateness via the environment).
+	MaxLateness time.Duration
+	// PersistBackoff is the first wait between retries of storing a
+	// publish result in the database; it doubles per retry (1s, 6 tries).
+	PersistBackoff time.Duration
 }
+
+// DefaultMaxLateness is the MaxLateness deployments use unless configured
+// otherwise (ZENITCAST_PUBLISH_MAX_LATENESS).
+const DefaultMaxLateness = 6 * time.Hour
 
 // DefaultPublishTimeout bounds one connector call. Shutdown waits for a
 // publish in flight (aborting it could post twice on retry), so the
@@ -162,6 +174,7 @@ func (c *Config) defaults() {
 	def(&c.LockTTL, 5*time.Minute)
 	def(&c.StuckAfter, 2*time.Minute)
 	def(&c.PastTolerance, time.Minute)
+	def(&c.PersistBackoff, time.Second)
 	if c.ClaimBatch <= 0 {
 		c.ClaimBatch = 10
 	}
@@ -243,6 +256,24 @@ func (s *Service) IndexKey() string { return s.cfg.Prefix + "schedule" }
 // attemptsKey counts the attempts of an entry that has no publication yet.
 func (s *Service) attemptsKey(entryID uuid.UUID) string {
 	return s.cfg.Prefix + "schedule:attempts:" + entryID.String()
+}
+
+// rateLimitedKey counts the rate-limited runs of an entry, which do not
+// count as attempts.
+func (s *Service) rateLimitedKey(entryID uuid.UUID) string {
+	return s.cfg.Prefix + "schedule:ratelimited:" + entryID.String()
+}
+
+// rateLimitGateKey holds the Unix time (seconds) until which a platform
+// account is rate limited.
+func (s *Service) rateLimitGateKey(platform string, accountID uuid.UUID) string {
+	return s.cfg.Prefix + "schedule:ratelimit:" + platform + ":" + accountID.String()
+}
+
+// postedKey keeps the result of a successful connector call until it is
+// stored in the database.
+func (s *Service) postedKey(idempotencyKey string) string {
+	return s.cfg.Prefix + "schedule:posted:" + idempotencyKey
 }
 
 func (s *Service) lockKey(draftID uuid.UUID) string {
@@ -493,7 +524,7 @@ func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor strin
 	if err != nil {
 		return nil, err
 	}
-	if err := s.cfg.Redis.Del(ctx, s.attemptsKey(entryID)).Err(); err != nil {
+	if err := s.cfg.Redis.Del(ctx, s.attemptsKey(entryID), s.rateLimitedKey(entryID)).Err(); err != nil {
 		s.log.Warn("reset attempt counter", "entry", entryID, "err", err)
 	}
 	s.indexAdd(ctx, *out)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -200,8 +201,24 @@ func (s *Service) Tick(ctx context.Context) (int, error) {
 func (s *Service) processAll(ctx context.Context, entries []domain.ScheduleEntry, recovering bool) {
 	sem := make(chan struct{}, s.cfg.Workers)
 	var wg sync.WaitGroup
-	for _, e := range entries {
-		sem <- struct{}{}
+	for i, e := range entries {
+		acquired := false
+		select {
+		case sem <- struct{}{}:
+			acquired = true
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			// Shutdown: entries that have not started go back to PLANNED
+			// (recovered entries simply stay DUE).
+			if acquired {
+				<-sem
+			}
+			if !recovering {
+				s.unclaim(ctx, entries[i:]...)
+			}
+			break
+		}
 		wg.Add(1)
 		go func(e domain.ScheduleEntry) {
 			defer func() { <-sem; wg.Done() }()
@@ -211,6 +228,24 @@ func (s *Service) processAll(ctx context.Context, entries []domain.ScheduleEntry
 		}(e)
 	}
 	wg.Wait()
+}
+
+// unclaim puts claimed entries that were not processed back from DUE to
+// PLANNED, without counting an attempt.
+func (s *Service) unclaim(ctx context.Context, entries ...domain.ScheduleEntry) {
+	dbctx := context.WithoutCancel(ctx)
+	planned := make([]domain.ScheduleEntry, 0, len(entries))
+	for _, e := range entries {
+		x, err := s.st.UpdateScheduleEntryStatus(dbctx, e.ID, domain.ScheduleDue, domain.SchedulePlanned)
+		if err != nil {
+			if !errors.Is(err, store.ErrConflict) {
+				s.log.Warn("putting back unprocessed entry failed; it is recovered later", "entry", e.ID, "err", err)
+			}
+			continue
+		}
+		planned = append(planned, *x)
+	}
+	s.indexAdd(dbctx, planned...)
 }
 
 // RecoverStuck processes DUE entries planned more than StuckAfter ago whose
@@ -234,10 +269,21 @@ func (s *Service) RecoverStuck(ctx context.Context) (int, error) {
 // process publishes one DUE entry. Fresh entries come from ClaimDue;
 // recovering entries were found DUE by RecoverStuck.
 func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recovering bool) error {
+	if ctx.Err() != nil {
+		if !recovering {
+			s.unclaim(ctx, e)
+		}
+		return nil
+	}
 	release, ok, err := s.lockDraft(ctx, e.DraftID)
 	if err != nil {
 		if recovering {
 			return nil // never recover without the lock
+		}
+		if ctx.Err() != nil {
+			// Shutting down, not a Redis failure: do not start.
+			s.unclaim(ctx, e)
+			return nil
 		}
 		s.log.Warn("draft lock unavailable, publishing without lock", "draft", e.DraftID, "err", err)
 	} else if !ok {
@@ -270,14 +316,20 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 		return err
 	}
 
-	// Already posted (crash after the connector call): finalise only.
-	if pub != nil && (pub.Status == domain.PublicationPublished || pub.ExternalPostID != "") {
+	// Already posted (crash after the connector call, or the result could
+	// not be stored, see succeed): finalise only.
+	posted, havePosted := s.postedResult(dbctx, key)
+	if pub != nil && (pub.Status == domain.PublicationPublished || pub.ExternalPostID != "" || havePosted) {
+		res := publish.PublishResult{ExternalID: pub.ExternalPostID, URL: pub.ExternalURL}
+		if havePosted && pub.ExternalPostID == "" && pub.Status != domain.PublicationPublished {
+			res = posted
+		}
 		if d.Status == domain.DraftScheduled && review.IsApproved(d) {
 			if d, err = s.rv.StartPublishing(dbctx, d.ID, d.Version, map[string]any{"entryId": e.ID, "recovered": true}); err != nil {
 				return err
 			}
 		}
-		return s.succeed(dbctx, e, d, pub, publish.PublishResult{ExternalID: pub.ExternalPostID, URL: pub.ExternalURL})
+		return s.succeed(dbctx, e, d, pub, res)
 	}
 
 	switch d.Status {
@@ -292,6 +344,9 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	if !review.IsApproved(d) {
 		return s.cancel(dbctx, e, "draft version is not approved")
 	}
+	// Not started yet: a post far past its planned time (e.g. after
+	// downtime) is not sent any more.
+	missed := d.Status == domain.DraftScheduled && s.cfg.MaxLateness > 0 && s.now().Sub(e.PlannedAt) > s.cfg.MaxLateness
 	if d.Status == domain.DraftScheduled {
 		d, err = s.rv.StartPublishing(dbctx, d.ID, d.Version, map[string]any{"entryId": e.ID})
 		if err != nil {
@@ -309,19 +364,47 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 		}
 	}
 
+	if missed {
+		return s.handleError(dbctx, e, d, pub, publish.Permanent(publish.CodeMissed, fmt.Sprintf(
+			"Verpasst: ZenitCast war zum geplanten Zeitpunkt (%s) nicht erreichbar. Plane den Post neu oder sende ihn jetzt.",
+			e.PlannedAt.In(s.location()).Format("02.01.2006 15:04")), nil))
+	}
+
 	// A platform turned off after the draft was planned never gets posts:
 	// the entry fails with a reason the user sees in the schedule.
 	if !s.platformEnabled(d.Platform) {
 		return s.handleError(dbctx, e, d, pub, publish.Permanent(publish.CodePlatformDisabled,
 			fmt.Sprintf("Die Plattform „%s“ ist deaktiviert. Aktiviere sie und plane den Post erneut.", d.Platform), nil))
 	}
-	acc, err := s.cfg.Accounts.ResolveAccount(ctx, d.Platform, d.AccountID)
+	acc, err := s.cfg.Accounts.ResolveAccount(dbctx, d.Platform, d.AccountID)
 	if err != nil {
 		return s.handleError(dbctx, e, d, pub, err)
+	}
+	// An account the platform rejected (see handleError) is not tried
+	// again until it is reconnected, which sets it back to connected.
+	if stored, err := s.st.GetPlatformAccount(dbctx, acc.ID); err == nil && stored.Status == accountExpired {
+		return s.handleError(dbctx, e, d, pub, publish.Permanent(publish.CodeAuth,
+			"Das Konto ist abgelaufen oder wurde getrennt. Verbinde es auf der Seite Konten neu und sende den Post dann erneut.", nil))
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.log.Warn("account status unavailable", "account", acc.ID, "err", err)
 	}
 	conn, err := s.cfg.Registry.MustGet(d.Platform)
 	if err != nil {
 		return s.handleError(dbctx, e, d, pub, err)
+	}
+	// The account is rate limited: wait without calling the platform and
+	// without counting an attempt.
+	if until, ok := s.rateLimitGate(dbctx, d.Platform, acc.ID); ok && until.After(s.now()) {
+		name := conn.Capabilities().DisplayName
+		if name == "" {
+			name = d.Platform
+		}
+		msg := fmt.Sprintf("Wartet auf das Rate-Limit von %s bis %s.", name, until.In(s.location()).Format("02.01.2006 15:04"))
+		if err := s.requeue(dbctx, e, d, until, msg, map[string]any{"entryId": e.ID, "rateLimitedUntil": until}); err != nil {
+			return err
+		}
+		s.log.Info("account rate limited, entry waits", "entry", e.ID, "account", acc.ID, "until", until)
+		return nil
 	}
 	created := false
 	if pub == nil {
@@ -377,7 +460,19 @@ func (s *Service) succeed(ctx context.Context, e domain.ScheduleEntry, d *domain
 	if pub.PublishedAt == nil {
 		pub.PublishedAt = &now
 	}
-	if err := s.st.UpdatePublication(ctx, pub); err != nil {
+	// The post exists now: keep the result in Redis too, so a failed
+	// database write is finalised by recovery instead of posting again.
+	var redisErr error
+	if raw, err := json.Marshal(postedResult{ExternalID: res.ExternalID, URL: res.URL}); err == nil {
+		redisErr = s.cfg.Redis.Set(ctx, s.postedKey(pub.IdempotencyKey), raw, postedTTL).Err()
+	} else {
+		redisErr = err
+	}
+	if err := s.persist(ctx, func() error { return s.st.UpdatePublication(ctx, pub) }); err != nil {
+		if redisErr != nil {
+			s.log.Error("publish result lost: posted but neither the database nor Redis stored it; check the platform before retrying",
+				"entry", e.ID, "draft", d.ID, "externalId", res.ExternalID, "url", res.URL, "err", err, "redisErr", redisErr)
+		}
 		return err
 	}
 	return s.st.WithTx(ctx, func(q *store.Store) error {
@@ -415,9 +510,34 @@ func nextAttempt(now time.Time, backoff time.Duration, perr error) time.Time {
 // handleError retries transient errors with backoff or fails the entry.
 func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *domain.PlatformDraft, pub *domain.Publication, perr error) error {
 	msg := perr.Error()
+	code := publish.ErrorCode(perr)
+	rateLimited := false
+	free := 0 // rate-limited runs of the entry that are no attempts
+	if pub != nil {
+		switch code {
+		case publish.CodeRateLimit:
+			if at, ok := publish.RetryAt(perr, s.now()); ok {
+				s.setRateLimitGate(ctx, pub.Platform, pub.AccountID, at)
+				var n int
+				n, rateLimited = s.countRateLimited(ctx, e.ID)
+				free = min(n, maxRateLimitedRuns)
+			}
+		case publish.CodeAuth:
+			// The platform rejected the credentials: mark the account so
+			// further posts fail at once instead of hitting the platform.
+			if err := s.st.SetPlatformAccountStatus(ctx, pub.AccountID, accountExpired); err != nil && !errors.Is(err, store.ErrNotFound) {
+				s.log.Warn("marking account expired failed", "account", pub.AccountID, "err", err)
+			}
+		default:
+			free = s.rateLimitedRuns(ctx, e.ID)
+		}
+	}
 	attempts := 1
 	if pub != nil {
-		attempts = pub.Attempts
+		// pub.Attempts counts every connector call; rate-limited runs
+		// with a known retry time (up to maxRateLimitedRuns) do not count
+		// against Retry.MaxAttempts.
+		attempts = max(pub.Attempts-free, 0)
 		pub.LastError = msg
 	} else if publish.IsTransient(perr) {
 		// No publication yet (e.g. the account could not be resolved):
@@ -427,33 +547,21 @@ func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *do
 			s.cfg.Redis.Expire(ctx, key, 7*24*time.Hour)
 			attempts = int(n)
 		} else {
-			attempts = s.cfg.Retry.MaxAttempts
+			// Redis is unavailable: count this as the first attempt rather
+			// than failing the entry for good.
+			s.log.Warn("attempt counter unavailable", "entry", e.ID, "err", err)
 		}
 	}
-	if publish.IsTransient(perr) && attempts < s.cfg.Retry.MaxAttempts {
-		next := nextAttempt(s.now(), s.cfg.Retry.Backoff(attempts), perr)
+	if publish.IsTransient(perr) && (rateLimited || attempts < s.cfg.Retry.MaxAttempts) {
+		next := nextAttempt(s.now(), s.cfg.Retry.Backoff(max(attempts, 1)), perr)
 		if pub != nil {
 			if err := s.st.UpdatePublication(ctx, pub); err != nil {
 				return err
 			}
 		}
-		var planned *domain.ScheduleEntry
-		err := s.st.WithTx(ctx, func(q *store.Store) error {
-			if _, err := q.UpdateScheduleEntryStatus(ctx, e.ID, domain.ScheduleDue, domain.SchedulePlanned); err != nil {
-				return err
-			}
-			var err error
-			if planned, err = q.RescheduleEntry(ctx, e.ID, next); err != nil {
-				return err
-			}
-			_, err = s.rv.WithStore(q).FinishPublishing(ctx, d.ID, domain.DraftScheduled, review.ActionRequeue, msg,
-				map[string]any{"entryId": e.ID, "attempt": attempts, "retryAt": next})
-			return err
-		})
-		if err != nil {
+		if err := s.requeue(ctx, e, d, next, msg, map[string]any{"entryId": e.ID, "attempt": attempts, "retryAt": next}); err != nil {
 			return err
 		}
-		s.indexAdd(ctx, *planned)
 		s.log.Warn("publishing failed, will retry", "entry", e.ID, "attempt", attempts, "retryAt", next, "err", msg)
 		return nil
 	}
@@ -481,6 +589,138 @@ func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *do
 			map[string]any{"entryId": e.ID, "code": publish.ErrorCode(perr)})
 		return err
 	})
+}
+
+// requeue puts a DUE entry of a PUBLISHING draft back to PLANNED at next
+// and the draft back to SCHEDULED, noting msg in the draft history.
+func (s *Service) requeue(ctx context.Context, e domain.ScheduleEntry, d *domain.PlatformDraft, next time.Time, msg string, details map[string]any) error {
+	var planned *domain.ScheduleEntry
+	err := s.st.WithTx(ctx, func(q *store.Store) error {
+		if _, err := q.UpdateScheduleEntryStatus(ctx, e.ID, domain.ScheduleDue, domain.SchedulePlanned); err != nil {
+			return err
+		}
+		var err error
+		if planned, err = q.RescheduleEntry(ctx, e.ID, next); err != nil {
+			return err
+		}
+		_, err = s.rv.WithStore(q).FinishPublishing(ctx, d.ID, domain.DraftScheduled, review.ActionRequeue, msg, details)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	s.indexAdd(ctx, *planned)
+	return nil
+}
+
+// accountExpired is the account status (web.AccountExpired) of an account
+// whose credentials the platform rejected.
+const accountExpired = "expired"
+
+// maxRateLimitedRuns bounds the rate-limited runs of an entry that are not
+// counted as attempts; later ones count.
+const maxRateLimitedRuns = 20
+
+// countRateLimited counts a rate-limited run of an entry and returns the
+// number of such runs and whether this one is within maxRateLimitedRuns.
+func (s *Service) countRateLimited(ctx context.Context, entryID uuid.UUID) (int, bool) {
+	key := s.rateLimitedKey(entryID)
+	n, err := s.cfg.Redis.Incr(ctx, key).Result()
+	if err != nil {
+		s.log.Warn("rate limit counter unavailable", "entry", entryID, "err", err)
+		return 0, false
+	}
+	s.cfg.Redis.Expire(ctx, key, 7*24*time.Hour)
+	return int(n), n <= maxRateLimitedRuns
+}
+
+// rateLimitedRuns returns how many rate-limited runs of an entry do not
+// count as attempts.
+func (s *Service) rateLimitedRuns(ctx context.Context, entryID uuid.UUID) int {
+	n, err := s.cfg.Redis.Get(ctx, s.rateLimitedKey(entryID)).Int()
+	if err != nil {
+		return 0
+	}
+	return min(n, maxRateLimitedRuns)
+}
+
+// setRateLimitGate records that an account is rate limited until at. The
+// key expires at that time.
+func (s *Service) setRateLimitGate(ctx context.Context, platform string, accountID uuid.UUID, at time.Time) {
+	sec := at.Unix()
+	if at.After(time.Unix(sec, 0)) {
+		sec++ // round up to whole seconds
+	}
+	ttl := time.Unix(sec, 0).Sub(s.now())
+	if ttl <= 0 {
+		return
+	}
+	if err := s.cfg.Redis.Set(ctx, s.rateLimitGateKey(platform, accountID), sec, ttl).Err(); err != nil {
+		s.log.Warn("storing rate limit failed", "platform", platform, "account", accountID, "err", err)
+	}
+}
+
+// rateLimitGate returns until when an account is rate limited, if known.
+func (s *Service) rateLimitGate(ctx context.Context, platform string, accountID uuid.UUID) (time.Time, bool) {
+	sec, err := s.cfg.Redis.Get(ctx, s.rateLimitGateKey(platform, accountID)).Int64()
+	if err != nil {
+		if !errors.Is(err, redis.Nil) {
+			s.log.Warn("reading rate limit failed", "platform", platform, "account", accountID, "err", err)
+		}
+		return time.Time{}, false
+	}
+	return time.Unix(sec, 0).UTC(), true
+}
+
+// postedTTL is how long a publish result is kept in Redis.
+const postedTTL = 7 * 24 * time.Hour
+
+type postedResult struct {
+	ExternalID string `json:"externalId"`
+	URL        string `json:"url"`
+}
+
+// postedResult returns the result of a connector call kept in Redis by
+// succeed, if any.
+func (s *Service) postedResult(ctx context.Context, idempotencyKey string) (publish.PublishResult, bool) {
+	raw, err := s.cfg.Redis.Get(ctx, s.postedKey(idempotencyKey)).Bytes()
+	if err != nil {
+		if !errors.Is(err, redis.Nil) {
+			s.log.Warn("reading publish result failed", "key", idempotencyKey, "err", err)
+		}
+		return publish.PublishResult{}, false
+	}
+	var r postedResult
+	if err := json.Unmarshal(raw, &r); err != nil {
+		s.log.Warn("invalid publish result in Redis", "key", idempotencyKey, "err", err)
+		return publish.PublishResult{}, false
+	}
+	return publish.PublishResult{ExternalID: r.ExternalID, URL: r.URL}, true
+}
+
+// persistTries bounds persist: with the default PersistBackoff of 1s the
+// waits are 1+2+4+8+16 = 31s.
+const persistTries = 6
+
+// persist runs a database write with bounded exponential backoff. ctx
+// must not be cancelled by shutdown (dbctx).
+func (s *Service) persist(ctx context.Context, write func() error) error {
+	wait := s.cfg.PersistBackoff
+	var err error
+	for try := 1; ; try++ {
+		if err = write(); err == nil || errors.Is(err, store.ErrNotFound) || try == persistTries {
+			return err
+		}
+		s.log.Warn("storing publish result failed, retrying", "try", try, "err", err)
+		t := time.NewTimer(wait)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return err
+		}
+		wait *= 2
+	}
 }
 
 // cancel marks a DUE entry CANCELLED because its draft cannot be published.

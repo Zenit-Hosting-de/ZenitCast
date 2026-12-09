@@ -16,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Variable names (ARCHITECTURE section 4.1).
@@ -37,6 +38,7 @@ const (
 	VarTrustedProxies      = "ZENITCAST_TRUSTED_PROXIES"
 	VarMetricsAddr         = "ZENITCAST_METRICS_ADDR"
 	VarSourcesBlockPrivate = "ZENITCAST_SOURCES_BLOCK_PRIVATE"
+	VarPublishMaxLateness  = "ZENITCAST_PUBLISH_MAX_LATENESS"
 
 	// FileSuffix is appended to a variable name to read its value from a file.
 	FileSuffix = "_FILE"
@@ -49,6 +51,8 @@ const (
 	DefaultDataDir     = "/data"
 	DefaultLogLevel    = "info"
 	DefaultLogFormat   = "json"
+	// DefaultPublishMaxLateness is used when VarPublishMaxLateness is unset.
+	DefaultPublishMaxLateness = 6 * time.Hour
 )
 
 // KeySize is the required length of an encryption key in bytes.
@@ -102,6 +106,10 @@ type Config struct {
 	// private ranges (RFC 1918, unique local IPv6, 100.64.0.0/10). Off by
 	// default so intranet feeds keep working.
 	SourcesBlockPrivate bool
+	// PublishMaxLateness (worker role) is how late a scheduled post may
+	// still go out, e.g. after downtime; later ones fail as missed. 0
+	// turns the check off. Default DefaultPublishMaxLateness.
+	PublishMaxLateness time.Duration
 }
 
 // Source abstracts the process environment and the file system so tests
@@ -206,6 +214,15 @@ func Parse(src Source) (*Config, error) {
 			errs = append(errs, fmt.Errorf("%s: %q is not a boolean", VarSourcesBlockPrivate, s))
 		}
 		c.SourcesBlockPrivate = b
+	}
+	c.PublishMaxLateness = DefaultPublishMaxLateness
+	if s := get(VarPublishMaxLateness); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d < 0 {
+			errs = append(errs, fmt.Errorf("%s: %q is not a duration such as 6h (0 turns the check off)", VarPublishMaxLateness, s))
+		} else {
+			c.PublishMaxLateness = d
+		}
 	}
 	var err error
 	if s := get(VarEncryptionKey); s != "" {
@@ -334,10 +351,10 @@ func (c *Config) String() string {
 		}
 		return "<unset>"
 	}
-	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s publicURL=%q listen=%q metrics=%q trustedProxies=%q dataDir=%q allowCustomCommands=%t sourcesBlockPrivate=%t log=%s/%s",
+	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s publicURL=%q listen=%q metrics=%q trustedProxies=%q dataDir=%q allowCustomCommands=%t sourcesBlockPrivate=%t publishMaxLateness=%s log=%s/%s",
 		c.Role, redact(c.RedisURL != ""), c.RedisPrefix, redact(c.DatabaseURL != ""), redact(c.EncryptionKey != nil),
 		redact(c.EncryptionKeyOld != nil), redact(c.SetupKey != ""), redact(c.GitHubToken != ""), c.PublicURL, c.ListenAddr,
-		c.MetricsAddr, strings.Join(c.TrustedProxies, ","), c.DataDir, c.AllowCustomCommands, c.SourcesBlockPrivate, c.LogLevel, c.LogFormat)
+		c.MetricsAddr, strings.Join(c.TrustedProxies, ","), c.DataDir, c.AllowCustomCommands, c.SourcesBlockPrivate, c.PublishMaxLateness, c.LogLevel, c.LogFormat)
 }
 
 // ParseKey decodes a base64 (standard or URL alphabet, padded or not)

@@ -165,7 +165,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return parts, err
 	}
 	sched, err := schedule.New(schedule.Config{Store: st, Redis: rdb, Registry: registry, Accounts: vault, Review: rv,
-		Prefix: cfg.RedisPrefix, Logger: log, Tick: o.SchedulerTick,
+		Prefix: cfg.RedisPrefix, Logger: log, Tick: o.SchedulerTick, MaxLateness: cfg.PublishMaxLateness,
 		Location: func() *time.Location { return cfgSvc.General().Location() },
 		DefaultSlots: func(platform string) []domain.TimeSlot {
 			rules, _ := cfgSvc.Platforms().Rules(platform)
