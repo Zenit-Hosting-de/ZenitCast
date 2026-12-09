@@ -1,8 +1,10 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -188,4 +190,68 @@ func TestPollerFingerprintDedupScope(t *testing.T) {
 	if n, err := p.PollNow(ctx, src2.ID); err != nil || n != 1 {
 		t.Fatalf("title-only item of another source: PollNow = %d, %v", n, err)
 	}
+}
+
+// Failures that are not fetch errors (database errors, plugin panics) are
+// shown with a fixed text; the details go to the log only.
+func TestPollerInternalErrorsAreNotShown(t *testing.T) {
+	st := storetest.New(t)
+	rdb, prefix := jobstest.Redis(t)
+	var logs syncBuffer
+	reg := NewRegistry(
+		fakePlugin{typ: "panics", fetch: func() ([]ItemDraft, Cursor, error) { panic("geheimes Detail") }},
+		// PostgreSQL refuses NUL bytes in text: the insert fails.
+		fakePlugin{typ: "badrow", fetch: func() ([]ItemDraft, Cursor, error) {
+			return []ItemDraft{{ExternalID: "1", Title: "a\x00b", URL: "https://example.com/a"}}, nil, nil
+		}},
+	)
+	p, err := NewPoller(PollerOptions{Store: st, Redis: rdb, Prefix: prefix, Registry: reg,
+		Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct{ typ, logged string }{
+		{"panics", "geheimes Detail"},
+		{"badrow", "SQLSTATE"},
+	} {
+		t.Run(tc.typ, func(t *testing.T) {
+			src := &domain.Source{Type: tc.typ, Name: tc.typ, Enabled: true, PollInterval: time.Hour}
+			if err := st.CreateSource(ctx, src); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.PollNow(ctx, src.ID); err == nil {
+				t.Fatal("expected an error")
+			}
+			got, err := st.GetSource(ctx, src.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.LastError != internalErrorText {
+				t.Fatalf("last error = %q", got.LastError)
+			}
+			out := logs.String()
+			if !strings.Contains(out, src.ID.String()) || !strings.Contains(out, tc.logged) {
+				t.Fatalf("log lacks source id or details: %s", out)
+			}
+		})
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for the concurrent writes of a logger.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

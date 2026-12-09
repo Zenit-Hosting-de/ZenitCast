@@ -291,8 +291,8 @@ func TestErrorText(t *testing.T) {
 		{"invalid config", fmt.Errorf("%w: url fehlt", ErrInvalidConfig), "Die Konfiguration der Quelle ist ungültig: "},
 		{"unknown type", fmt.Errorf("%w %q", ErrUnknownType, "x"), "Unbekannter Quellentyp."},
 		{"deadline", fmt.Errorf("get: %w", context.DeadlineExceeded), "Der Abruf hat zu lange gedauert."},
-		{"other", errors.New("boom"), "Der Abruf ist fehlgeschlagen: boom"},
-		{"long is truncated", errors.New(long), "Der Abruf ist fehlgeschlagen: ää"},
+		{"other", errors.New("boom"), internalErrorText},
+		{"long internal error", errors.New(long), internalErrorText},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

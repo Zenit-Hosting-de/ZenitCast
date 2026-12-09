@@ -227,6 +227,8 @@ func (p *Poller) poll(ctx context.Context, src domain.Source) (int, error) {
 			return n, ctx.Err()
 		}
 		lastErr = errorText(fetchErr)
+		// last_error is UI text; the log keeps the full error.
+		p.log.Warn("source poll failed", "source", src.ID, "type", src.Type, "err", fetchErr)
 		cursor = nil
 	}
 	if err := p.st.UpdateSourcePollResult(ctx, src.ID, cursor, now, lastErr); err != nil {
@@ -367,6 +369,10 @@ func (p *Poller) lock(ctx context.Context, id uuid.UUID) (release func(), ok boo
 	}, true, nil
 }
 
+// internalErrorText is the last_error of failures that are not meant for
+// the UI (database errors, plugin panics, …); the details are logged.
+const internalErrorText = "Der Abruf ist wegen eines internen Fehlers fehlgeschlagen. Details stehen im Server-Log."
+
 // errorText returns a UI-safe German error text for last_error.
 func errorText(err error) string {
 	var msg string
@@ -380,7 +386,7 @@ func errorText(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		msg = "Der Abruf hat zu lange gedauert."
 	default:
-		msg = "Der Abruf ist fehlgeschlagen: " + err.Error()
+		msg = internalErrorText
 	}
 	return Truncate(msg, maxErrorRunes)
 }
