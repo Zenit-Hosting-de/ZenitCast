@@ -33,6 +33,7 @@ func TestWriteServiceErrorMapping(t *testing.T) {
 		{"wrapped rate limit", fmt.Errorf("ctx: %w", &RateLimitError{RetryAfter: 30 * time.Second}), 429, "rate_limited", "30"},
 		{"validation", &ValidationError{Fields: []FieldError{{"username", "x"}}}, 422, "invalid", ""},
 		{"credentials", ErrInvalidCredentials, 401, "invalid_credentials", ""},
+		{"current password", ErrInvalidPassword, 422, "invalid_password", ""},
 		{"setup key", ErrInvalidSetupKey, 401, "invalid_setup_key", ""},
 		{"unauthenticated", ErrUnauthenticated, 401, "unauthorized", ""},
 		{"setup done", ErrSetupNotRequired, 409, "setup_completed", ""},

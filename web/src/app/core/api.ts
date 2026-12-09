@@ -73,6 +73,10 @@ export class Api {
   me(signal?: AbortSignal): Promise<SessionInfo> {
     return this.http.get('/auth/me', { signal });
   }
+  /** Changes the own password; every other session of the user ends. */
+  changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    return this.http.post('/auth/password', { currentPassword, newPassword });
+  }
   users(signal?: AbortSignal): Promise<User[]> {
     return this.http.get('/users', { signal });
   }

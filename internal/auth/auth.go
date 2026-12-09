@@ -35,6 +35,7 @@ var (
 	ErrLastAdmin          = errors.New("auth: the last active admin cannot be removed, demoted or deactivated") // 409
 	ErrUserExists         = errors.New("auth: username already taken")                                          // 409
 	ErrNotFound           = store.ErrNotFound                                                                   // 404
+	ErrInvalidPassword    = errors.New("auth: current password is wrong")                                       // 422
 )
 
 // RateLimitError wraps ErrRateLimited with the time until the next attempt.
@@ -81,7 +82,10 @@ var usernameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
 // Defaults.
 const (
 	DefaultSessionTTL = 7 * 24 * time.Hour
-	DefaultCookieName = "zc_session"
+	// DefaultSessionMaxAge is the absolute lifetime of a session: sliding
+	// expiry never keeps a session alive longer than this after login.
+	DefaultSessionMaxAge = 30 * 24 * time.Hour
+	DefaultCookieName    = "zc_session"
 	// SecureCookieName is the default with SecureCookies: the __Host-
 	// prefix makes browsers insist on Secure, Path=/ and no Domain, so a
 	// sibling subdomain or a plain-HTTP response cannot plant the cookie.
@@ -103,6 +107,9 @@ type Options struct {
 	SetupKey string
 	// SessionTTL is the idle lifetime of a session (sliding).
 	SessionTTL time.Duration
+	// SessionMaxAge is the absolute lifetime of a session, counted from its
+	// creation; zero means DefaultSessionMaxAge.
+	SessionMaxAge time.Duration
 	// CookieName defaults to "zc_session" ("__Host-zc_session" with
 	// SecureCookies).
 	CookieName string
@@ -169,6 +176,7 @@ type Service struct {
 	log        *slog.Logger
 	setupKey   string
 	ttl        time.Duration
+	maxAge     time.Duration
 	cookieName string
 	secure     bool
 	proxies    proxyList
@@ -195,6 +203,9 @@ func New(opts Options) (*Service, error) {
 	}
 	if opts.SessionTTL <= 0 {
 		opts.SessionTTL = DefaultSessionTTL
+	}
+	if opts.SessionMaxAge <= 0 {
+		opts.SessionMaxAge = DefaultSessionMaxAge
 	}
 	if opts.CookieName == "" {
 		opts.CookieName = DefaultCookieName
@@ -227,7 +238,7 @@ func New(opts Options) (*Service, error) {
 	}
 	return &Service{
 		st: opts.Store, audit: opts.Audit, log: opts.Logger.With("component", "auth"),
-		setupKey: strings.TrimSpace(opts.SetupKey), ttl: opts.SessionTTL, cookieName: opts.CookieName,
+		setupKey: strings.TrimSpace(opts.SetupKey), ttl: opts.SessionTTL, maxAge: opts.SessionMaxAge, cookieName: opts.CookieName,
 		secure: opts.SecureCookies, proxies: proxies, argon: opts.Argon2, now: opts.Now,
 		loginLim: NewLimiter(opts.LoginLimit, opts.Now), userLim: NewLimiter(opts.LoginUserLimit, opts.Now), setupLim: NewLimiter(opts.SetupLimit, opts.Now),
 		dummyHash: dummy,
@@ -491,7 +502,7 @@ func (s *Service) createSession(ctx context.Context, u *domain.User, client Clie
 	now := s.now().UTC()
 	sess := &store.Session{
 		UserID: u.ID, TokenHash: crypto.HashToken(token), CSRFToken: csrf,
-		ExpiresAt: now.Add(s.ttl), CreatedAt: now, IP: client.IP, UserAgent: truncate(client.UserAgent, 512),
+		ExpiresAt: s.expiry(now, now), CreatedAt: now, IP: client.IP, UserAgent: truncate(client.UserAgent, 512),
 	}
 	if err := s.st.CreateSession(ctx, sess); err != nil {
 		return nil, err
@@ -499,9 +510,20 @@ func (s *Service) createSession(ctx context.Context, u *domain.User, client Clie
 	return &NewSession{Token: token, CSRFToken: csrf, ExpiresAt: sess.ExpiresAt}, nil
 }
 
-// Authenticate resolves a session token. Expired sessions are deleted.
-// Inactive users are rejected. The session is extended (sliding expiry) at
-// most once per hour. Error: ErrUnauthenticated.
+// expiry returns the idle expiry of a session created at created when it is
+// used at now: now plus the TTL, but never past created plus the maximum age.
+func (s *Service) expiry(created, now time.Time) time.Time {
+	exp := now.Add(s.ttl)
+	if limit := created.Add(s.maxAge); exp.After(limit) {
+		return limit
+	}
+	return exp
+}
+
+// Authenticate resolves a session token. Expired sessions and sessions
+// older than the maximum age are deleted. Inactive users are rejected. The
+// session is extended (sliding expiry) at most once per hour, but never
+// past its creation plus the maximum age. Error: ErrUnauthenticated.
 func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, error) {
 	if token == "" {
 		return nil, ErrUnauthenticated
@@ -515,7 +537,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		return nil, err
 	}
 	now := s.now().UTC()
-	if !now.Before(sess.ExpiresAt) {
+	if !now.Before(sess.ExpiresAt) || now.Sub(sess.CreatedAt) >= s.maxAge {
 		_ = s.st.DeleteSession(ctx, sess.ID)
 		return nil, ErrUnauthenticated
 	}
@@ -530,8 +552,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		return nil, ErrUnauthenticated
 	}
 	p := &Principal{User: *u, SessionID: sess.ID, CSRFToken: sess.CSRFToken, ExpiresAt: sess.ExpiresAt}
-	if sess.ExpiresAt.Sub(now) < s.ttl-time.Hour {
-		exp := now.Add(s.ttl)
+	if exp := s.expiry(sess.CreatedAt, now); sess.ExpiresAt.Sub(now) < s.ttl-time.Hour && exp.After(sess.ExpiresAt) {
 		if err := s.st.ExtendSession(ctx, sess.ID, exp); err == nil {
 			p.ExpiresAt, p.Extended = exp, true
 		}
@@ -558,6 +579,84 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 	if u, err := s.st.GetUser(ctx, sess.UserID); err == nil {
 		_ = s.audit.Log(ctx, u.Username, audit.ActionLogout, audit.TargetUser, u.ID.String(), nil)
 	}
+	return nil
+}
+
+// ChangePassword lets the user of p replace their own password. token is
+// the session token of the request; that session stays valid while every
+// other session of the user ends. The current password is checked against
+// the per-username login limit. Errors: *RateLimitError, ErrInvalidPassword,
+// *ValidationError, ErrUnauthenticated.
+func (s *Service) ChangePassword(ctx context.Context, p *Principal, token, current, next string, client ClientInfo) error {
+	if p == nil || token == "" {
+		return ErrUnauthenticated
+	}
+	userKey := truncate(normalizeUsername(p.User.Username), 128)
+	if ok, wait := s.userLim.Allow(userKey); !ok {
+		return &RateLimitError{RetryAfter: wait}
+	}
+	u, err := s.st.GetUser(ctx, p.User.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return ErrUnauthenticated
+	}
+	if err != nil {
+		return err
+	}
+	match, err := verifyPasswordWait(ctx, current, u.PasswordHash)
+	if err != nil {
+		s.userLim.Refund(userKey)
+		if errors.Is(err, errArgonBusy) {
+			return &RateLimitError{RetryAfter: argonWait}
+		}
+		return err
+	}
+	if !match {
+		return ErrInvalidPassword
+	}
+	s.userLim.Refund(userKey)
+	verr := &ValidationError{}
+	validatePassword(verr, "newPassword", next)
+	if err := verr.orNil(); err != nil {
+		return err
+	}
+	hash, err := HashPassword(next, s.argon)
+	if err != nil {
+		return err
+	}
+	var ended int64
+	err = s.st.WithTx(ctx, func(q *store.Store) error {
+		sess, err := q.GetSessionByTokenHash(ctx, crypto.HashToken(token))
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrUnauthenticated
+		}
+		if err != nil {
+			return err
+		}
+		if sess.ID != p.SessionID || sess.UserID != u.ID {
+			return ErrUnauthenticated
+		}
+		cur, err := q.GetUser(ctx, u.ID)
+		if err != nil {
+			return err
+		}
+		cur.PasswordHash = hash
+		if err := q.UpdateUser(ctx, cur); err != nil {
+			return err
+		}
+		// The store has no "all but one" delete: remove every session and
+		// put the current one back unchanged, all in one transaction.
+		n, err := q.DeleteUserSessions(ctx, u.ID)
+		if err != nil {
+			return err
+		}
+		ended = max(n-1, 0)
+		return q.CreateSession(ctx, sess)
+	})
+	if err != nil {
+		return err
+	}
+	_ = s.audit.Log(ctx, u.Username, audit.ActionUserPasswordChange, audit.TargetUser, u.ID.String(),
+		map[string]any{"ip": client.IP, "sessionsEnded": ended})
 	return nil
 }
 

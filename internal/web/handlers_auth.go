@@ -94,6 +94,26 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sessionInfo{User: p.User, CSRFToken: p.CSRFToken})
 }
 
+// changePassword lets the signed-in user replace their own password. Every
+// other session of the user ends; the current one stays.
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	p, _ := auth.PrincipalFrom(r.Context())
+	err := s.opts.Auth.ChangePassword(r.Context(), p, s.opts.Auth.SessionToken(r), in.CurrentPassword, in.NewPassword, s.opts.Auth.Client(r))
+	if err != nil {
+		s.authFail(w, r, err)
+		return
+	}
+	noContent(w)
+}
+
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := s.opts.Auth.ListUsers(r.Context())
 	if err != nil {

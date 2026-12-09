@@ -1,9 +1,24 @@
+import { DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
-import { fakeFetch, jsonResponse } from '../core/testing';
-import { SettingsPage } from './settings';
+import { Role } from '../core/models';
+import { Session } from '../core/session';
+import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
+import { PasswordDialog, SettingsPage } from './settings';
+
+function signIn(role: Role): void {
+  TestBed.inject(Session).user.set({
+    id: 'u1',
+    username: 'u1',
+    displayName: 'U1',
+    role,
+    active: true,
+    createdAt: '2026-12-07T09:00:00Z',
+  });
+}
 
 describe('SettingsPage', () => {
   it('reports only the documents the import actually changed', async () => {
@@ -14,11 +29,13 @@ describe('SettingsPage', () => {
     const toast = { success: vi.fn(), error: vi.fn() };
     TestBed.configureTestingModule({
       providers: [
+        provideRouter([]),
         { provide: FETCH, useValue: fake.fetch },
         { provide: ZDialog, useValue: { confirm: () => of(true) } },
         { provide: ZToast, useValue: toast },
       ],
     });
+    signIn('ADMIN');
     const fixture = TestBed.createComponent(SettingsPage);
     fixture.detectChanges();
     const file = new File(
@@ -47,11 +64,13 @@ describe('SettingsPage import', () => {
     const confirm = vi.fn(() => of(options.confirm ?? true));
     TestBed.configureTestingModule({
       providers: [
+        provideRouter([]),
         { provide: FETCH, useValue: fake.fetch },
         { provide: ZDialog, useValue: { confirm } },
         { provide: ZToast, useValue: toast },
       ],
     });
+    signIn('ADMIN');
     const fixture = TestBed.createComponent(SettingsPage);
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
@@ -136,5 +155,156 @@ describe('SettingsPage import', () => {
     });
     expect(problems()).toEqual([]);
     expect(toast.error).toHaveBeenCalledWith('Kaputt.');
+  });
+});
+
+describe('SettingsPage own account', () => {
+  async function renderPage(role: Role, closed: unknown) {
+    const toast = { success: vi.fn(), error: vi.fn() };
+    const open = vi.fn(() => ({ closed: of(closed) }));
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        {
+          provide: FETCH,
+          useValue: fakeFetch({ 'GET /api/config': () => jsonResponse([]) }).fetch,
+        },
+        { provide: ZDialog, useValue: { open, confirm: () => of(true) } },
+        { provide: ZToast, useValue: toast },
+      ],
+    });
+    signIn(role);
+    const fixture = TestBed.createComponent(SettingsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const tabs = () => [...el.querySelectorAll('[role="tab"]')].map((t) => t.textContent?.trim());
+    return { fixture, el, tabs, toast, open };
+  }
+
+  for (const role of ['EDITOR', 'REVIEWER'] as Role[]) {
+    it(`shows only the own account to ${role}`, async () => {
+      const { el, tabs } = await renderPage(role, undefined);
+      expect(tabs()).toEqual(['Mein Konto']);
+      expect(el.textContent).toContain('Passwort ändern');
+    });
+  }
+
+  it('offers the password change to admins too and confirms it', async () => {
+    const { fixture, el, tabs, toast, open } = await renderPage('ADMIN', true);
+    expect(tabs()).toContain('Mein Konto');
+    [...el.querySelectorAll('[role="tab"]')]
+      .find((t) => t.textContent?.includes('Mein Konto'))!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    fixture.detectChanges();
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.includes('Passwort ändern'))!
+      .click();
+    expect(open).toHaveBeenCalledWith(PasswordDialog);
+    expect(toast.success).toHaveBeenCalledWith(
+      'Passwort geändert. Andere Sitzungen wurden abgemeldet.',
+    );
+  });
+
+  it('shows no toast when the dialog is cancelled', async () => {
+    const { el, toast } = await renderPage('EDITOR', undefined);
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.includes('Passwort ändern'))!
+      .click();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+});
+
+describe('PasswordDialog', () => {
+  async function renderDialog(response: Responder) {
+    const fake = fakeFetch({ 'POST /api/auth/password': response });
+    const ref = { close: vi.fn() };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(PasswordDialog);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const type = (id: string, value: string) => {
+      const input = el.querySelector(`#${id}`) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    };
+    const save = async () => {
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.includes('Passwort ändern'))!
+        .click();
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        await new Promise((r) => setTimeout(r));
+        fixture.detectChanges();
+      }
+    };
+    const calls = () => fake.requests.filter((r) => r.url === '/api/auth/password');
+    return { el, type, save, ref, calls };
+  }
+
+  it('has the three password fields', async () => {
+    const { el } = await renderDialog(() => emptyResponse());
+    const labels = [...el.querySelectorAll('label')].map((l) => l.textContent?.trim());
+    expect(labels).toEqual(
+      expect.arrayContaining([
+        'Aktuelles Passwort',
+        'Neues Passwort',
+        'Neues Passwort wiederholen',
+      ]),
+    );
+  });
+
+  it('sends current and new password and closes with true', async () => {
+    const { type, save, ref, calls } = await renderDialog(() => emptyResponse());
+    type('pw-current', 'altes-passwort-1');
+    type('pw-new', 'neues-passwort-12');
+    type('pw-repeat', 'neues-passwort-12');
+    await save();
+    expect(calls().length).toBe(1);
+    expect(JSON.parse(String(calls()[0].body))).toEqual({
+      currentPassword: 'altes-passwort-1',
+      newPassword: 'neues-passwort-12',
+    });
+    expect(ref.close).toHaveBeenCalledWith(true);
+  });
+
+  it('does not send when the repetition differs', async () => {
+    const { el, type, save, ref, calls } = await renderDialog(() => emptyResponse());
+    type('pw-current', 'altes-passwort-1');
+    type('pw-new', 'neues-passwort-12');
+    type('pw-repeat', 'neues-passwort-13');
+    await save();
+    expect(calls()).toEqual([]);
+    expect(ref.close).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('Die Passwörter stimmen nicht überein.');
+  });
+
+  it('shows a wrong current password and stays open', async () => {
+    const { el, type, save, ref } = await renderDialog(() =>
+      jsonResponse(
+        {
+          error: {
+            code: 'invalid_password',
+            message: 'Das aktuelle Passwort stimmt nicht.',
+            details: [{ path: 'currentPassword', message: 'Das aktuelle Passwort stimmt nicht.' }],
+          },
+        },
+        422,
+      ),
+    );
+    type('pw-current', 'falsches-passwort');
+    type('pw-new', 'neues-passwort-12');
+    type('pw-repeat', 'neues-passwort-12');
+    await save();
+    expect(ref.close).not.toHaveBeenCalled();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'Das aktuelle Passwort stimmt nicht.',
+    );
   });
 });

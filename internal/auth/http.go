@@ -209,6 +209,9 @@ func WriteServiceError(w http.ResponseWriter, err error) bool {
 		writeErrorDetails(w, http.StatusUnprocessableEntity, "invalid", "Prüfe deine Eingaben.", ve.Fields)
 	case errors.Is(err, ErrInvalidCredentials):
 		WriteError(w, http.StatusUnauthorized, "invalid_credentials", "Benutzername oder Passwort ist falsch.")
+	case errors.Is(err, ErrInvalidPassword):
+		writeErrorDetails(w, http.StatusUnprocessableEntity, "invalid_password", "Das aktuelle Passwort stimmt nicht.",
+			[]FieldError{{Path: "currentPassword", Message: "Das aktuelle Passwort stimmt nicht."}})
 	case errors.Is(err, ErrInvalidSetupKey):
 		WriteError(w, http.StatusUnauthorized, "invalid_setup_key", "Der Setup-Key ist falsch. Kopiere ihn ohne Leerzeichen; Groß-/Kleinschreibung zählt.")
 	case errors.Is(err, ErrUnauthenticated):

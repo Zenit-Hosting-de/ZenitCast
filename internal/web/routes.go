@@ -52,6 +52,7 @@ func (s *Server) routes() {
 	s.handle("POST /api/auth/login", public, s.login)
 	s.handle("POST /api/auth/logout", anyUser, s.logout)
 	s.handle("GET /api/auth/me", anyUser, s.me)
+	s.handle("POST /api/auth/password", anyUser, s.changePassword)
 	s.handle("GET /api/users", admin, s.listUsers)
 	s.handle("POST /api/users", admin, s.createUser)
 	s.handle("PATCH /api/users/{id}", admin, s.updateUser)
