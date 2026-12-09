@@ -33,6 +33,7 @@ ingress_class=""
 tls_secret=""
 issuer=""
 no_tls=false
+tls_upstream=false
 no_ingress=false
 service_type=""
 node_port=""
@@ -49,6 +50,8 @@ reconfigure=false
 skip_test=false
 action=install
 purge=false
+backup_file=""
+no_backup=false
 
 usage() {
   cat <<EOF
@@ -66,10 +69,16 @@ Access to the web UI (default: no Ingress, reach it with kubectl port-forward):
   --domain HOST               create an Ingress for HOST, public URL https://HOST
                               (on upgrade the TLS of the existing Ingress decides
                               between https:// and http://)
-  --ingress-class NAME        IngressClass, e.g. nginx or traefik (default: cluster default)
+  --ingress-class NAME        IngressClass, e.g. nginx or traefik (default: the cluster
+                              default class, else the only class)
   --cert-manager-issuer NAME  let the cert-manager ClusterIssuer NAME issue the certificate
   --tls-secret NAME           existing TLS Secret for HOST
   --no-tls                    plain HTTP on the Ingress, public URL http://HOST
+  --tls-upstream              no TLS on the Ingress, TLS is terminated in front of the
+                              cluster (e.g. a load balancer); public URL https://HOST
+                              A new installation with --domain and --yes needs one of
+                              the four TLS options, unless exactly one cert-manager
+                              ClusterIssuer is Ready (then that one is used)
   --no-ingress                remove/skip the Ingress; without NodePort or LoadBalancer
                               the public URL falls back to the chart default
                               (http://localhost:8080, port-forward)
@@ -96,6 +105,10 @@ Other:
                               database-url, redis-url and encryption-key (optional
                               setup-key); the bundled services are not installed
   --reconfigure               on upgrade, ask the access questions again
+  --backup FILE               on upgrade, dump the bundled PostgreSQL to FILE first
+                              (default: ./zenitcast-NAMESPACE-YYYY-MM-DD-HHMM.dump; with a
+                              terminal you are asked, --yes dumps; a failed dump aborts)
+  --no-backup                 on upgrade, skip the database dump
   --skip-test                 do not run "helm test" after the install
   -y, --yes, --non-interactive
                               ask nothing, use options and defaults
@@ -116,6 +129,8 @@ Status and removal (only --namespace, --yes and --dry-run apply):
 
 Environment:
   ZENITCAST_INSTALL_TTY       file the answers are read from (default: /dev/tty)
+  ZENITCAST_INSTALL_LB_WAIT   seconds to wait for a LoadBalancer or Ingress address (120)
+  ZENITCAST_INSTALL_CERT_WAIT seconds to wait for the cert-manager certificate (180)
 
 Examples:
   curl -fsSL ${raw_url} | bash
@@ -159,11 +174,13 @@ while [ $# -gt 0 ]; do
       usage
       exit 0
       ;;
-    --dry-run | --no-tls | --no-ingress | --devel | -y | --yes | --non-interactive | --reconfigure | \
-      --skip-test | --status | --uninstall | --purge)
+    --dry-run | --no-tls | --tls-upstream | --no-ingress | --devel | -y | --yes | --non-interactive | \
+      --reconfigure | --skip-test | --status | --uninstall | --purge | --no-backup)
       case "$opt" in
         --dry-run) dry_run=true ;;
         --no-tls) no_tls=true ;;
+        --tls-upstream) tls_upstream=true ;;
+        --no-backup) no_backup=true ;;
         --no-ingress) no_ingress=true ;;
         --devel) devel=true ;;
         --reconfigure) reconfigure=true ;;
@@ -179,7 +196,8 @@ while [ $# -gt 0 ]; do
       continue
       ;;
     --namespace | --domain | --ingress-class | --tls-secret | --cert-manager-issuer | --version | \
-      --image-tag | --external-db | --pull-secret | --values | --service-type | --node-port | --public-url)
+      --image-tag | --external-db | --pull-secret | --values | --service-type | --node-port | --public-url | \
+      --backup)
       need_value "$opt" "${2:-}"
       ;;
     *) die "unknown option $opt (see --help)" ;;
@@ -201,6 +219,7 @@ while [ $# -gt 0 ]; do
     --service-type) service_type="$2" ;;
     --node-port) node_port="$2" ;;
     --public-url) public_url="$2" ;;
+    --backup) backup_file="$2" ;;
   esac
   shift 2
 done
@@ -243,11 +262,23 @@ if [ -n "$node_port" ]; then
   [ -n "$service_type" ] || service_type=NodePort
   [ "$service_type" = NodePort ] || die "--node-port needs --service-type NodePort"
 fi
-if { [ -n "$tls_secret" ] && [ -n "$issuer" ]; } || { [ -n "$tls_secret$issuer" ] && [ "$no_tls" = true ]; }; then
-  die "use only one of --tls-secret, --cert-manager-issuer and --no-tls"
+# count_tls: sets tls_options, the number of TLS choices given (0 or 1 is valid).
+count_tls() {
+  tls_options=0
+  [ -z "$tls_secret" ] || tls_options=$((tls_options + 1))
+  [ -z "$issuer" ] || tls_options=$((tls_options + 1))
+  [ "$no_tls" = false ] || tls_options=$((tls_options + 1))
+  [ "$tls_upstream" = false ] || tls_options=$((tls_options + 1))
+}
+count_tls
+if [ "$tls_options" -gt 1 ]; then
+  die "use only one of --tls-secret, --cert-manager-issuer, --no-tls and --tls-upstream"
 fi
-if [ -z "$domain" ] && { [ -n "$ingress_class$tls_secret$issuer" ] || [ "$no_tls" = true ]; }; then
-  die "--ingress-class, --tls-secret, --cert-manager-issuer and --no-tls need --domain"
+if [ -z "$domain" ] && { [ -n "$ingress_class" ] || [ "$tls_options" -gt 0 ]; }; then
+  die "--ingress-class, --tls-secret, --cert-manager-issuer, --no-tls and --tls-upstream need --domain"
+fi
+if [ -n "$backup_file" ] && [ "$no_backup" = true ]; then
+  die "use either --backup or --no-backup"
 fi
 if [ -n "$domain" ] && [ "$no_ingress" = true ]; then
   die "use either --domain or --no-ingress"
@@ -260,7 +291,8 @@ if [ "$purge" = true ] && [ "$action" != uninstall ]; then
 fi
 if [ "$action" != install ]; then
   if [ -n "${domain}${ingress_class}${tls_secret}${issuer}${service_type}${node_port}${public_url}${version}${image_tag}${external_secret}${pull_secret}${values_file}" ] ||
-    [ "$no_tls" = true ] || [ "$no_ingress" = true ] || [ "$devel" = true ] || [ "$reconfigure" = true ] || [ "$skip_test" = true ]; then
+    [ "$no_tls" = true ] || [ "$tls_upstream" = true ] || [ "$no_ingress" = true ] || [ "$devel" = true ] ||
+    [ "$reconfigure" = true ] || [ "$skip_test" = true ] || [ -n "$backup_file" ] || [ "$no_backup" = true ]; then
     die "--${action} takes only --namespace, --yes and --dry-run"
   fi
 fi
@@ -383,8 +415,33 @@ if kubectl get namespace "$namespace" >/dev/null 2>&1; then
   ns_exists=true
 fi
 upgrade=false
-if [ "$ns_exists" = true ] && helm status "$release" -n "$namespace" >/dev/null 2>&1; then
+release_status=""
+if [ "$ns_exists" = true ] && release_json="$(helm status "$release" -n "$namespace" -o json 2>/dev/null)"; then
   upgrade=true
+  # .info.status; "info" comes before any other object with a status key.
+  release_status="$(printf '%s' "$release_json" | sed -n 's/.*"info":{//p' |
+    grep -o '"status":"[^"]*"' | head -n 1 | sed 's/^"status":"//; s/"$//' || true)"
+fi
+# A release that is still pending (an interrupted helm run, or one running right
+# now) blocks every further helm upgrade: say how to get out of it.
+if [ "$action" = install ]; then
+  case "$release_status" in
+    pending-install)
+      echo "error: release ${release} in namespace ${namespace} is pending-install: its first installation" >&2
+      echo "never completed (interrupted, or another helm run is still busy). If no helm run is" >&2
+      echo "active, remove the incomplete release and run this script again:" >&2
+      echo "  helm uninstall ${release} -n ${namespace}" >&2
+      exit 1
+      ;;
+    pending-upgrade | pending-rollback)
+      echo "error: release ${release} in namespace ${namespace} is ${release_status}: an earlier helm run" >&2
+      echo "was interrupted (or is still busy). If no helm run is active, return to the last good" >&2
+      echo "revision and run this script again:" >&2
+      echo "  helm rollback ${release} -n ${namespace}" >&2
+      echo "  (helm history ${release} -n ${namespace} lists the revisions)" >&2
+      exit 1
+      ;;
+  esac
 fi
 
 # --- Checkout, installed values and address --------------------------------------
@@ -412,11 +469,26 @@ json_str() {
   printf '%s' "$1" | grep -o "\"$2\":\"[^\"]*\"" | head -n 1 | sed 's/^"[^"]*":"//; s/"$//' || true
 }
 
+# secret_backup_hint SECRET INDENT: prints how to save SECRET to a file that
+# can be applied again (kubectl apply -f / kubectl create secret).
+secret_backup_hint() {
+  if command -v jq >/dev/null 2>&1; then
+    echo "${2}kubectl -n ${namespace} get secret ${1} -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json"
+    echo "${2}(restore: kubectl -n ${namespace} apply -f zenitcast-secret-backup.json)"
+  else
+    # Without jq: KEY=VALUE lines that kubectl create secret reads back.
+    printf '%s\n' "${2}kubectl -n ${namespace} get secret ${1} -o go-template='{{range \$k, \$v := .data}}{{\$k}}={{\$v | base64decode}}{{\"\\n\"}}{{end}}' > zenitcast-secret-backup.env"
+    echo "${2}(restore: kubectl -n ${namespace} create secret generic ${1} --from-env-file=zenitcast-secret-backup.env,"
+    echo "${2} the same as one --from-literal=KEY=VALUE per line)"
+  fi
+}
+
 # Values of the installed release (all values, defaults included). Keys in
 # helm's JSON are sorted, and ingress.tls is the only "tls" object.
 existing_values=""
 old_ingress=false
 old_host=""
+old_class=""
 old_issuer=""
 old_tls_secret=""
 old_public_url=""
@@ -429,6 +501,7 @@ if [ "$upgrade" = true ]; then
     *true) old_ingress=true ;;
   esac
   old_host="$(json_str "$_ing" host)"
+  old_class="$(json_str "$_ing" className)"
   _tls="$(printf '%s' "$_ing" | grep -o '"tls":{[^}]*}' | head -n 1 || true)"
   old_issuer="$(json_str "$_tls" clusterIssuer)"
   old_tls_secret="$(json_str "$_tls" secretName)"
@@ -651,7 +724,8 @@ print_kept() {
   echo "To remove everything (ALL DATA IS LOST; delete the Secret and the volumes together,"
   echo "an old database cannot be read with a new key):"
   for _x in ${kept_secrets[@]+"${kept_secrets[@]}"}; do
-    echo "  kubectl -n ${namespace} get secret ${_x} -o yaml > zenitcast-secret-backup.yaml   # backup first"
+    echo "  # back up first:"
+    secret_backup_hint "$_x" "  "
   done
   [ ${#kept_secrets[@]} -eq 0 ] || echo "  kubectl -n ${namespace} delete secret ${kept_secrets[*]}"
   [ ${#kept_pvcs[@]} -eq 0 ] || echo "  kubectl -n ${namespace} delete pvc ${kept_pvcs[*]}"
@@ -796,10 +870,43 @@ ingress_classes() {
     2>/dev/null
 }
 
-# cert-manager ClusterIssuers, one name per line (nothing without cert-manager).
-cluster_issuers() {
-  kubectl get clusterissuers.cert-manager.io \
-    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true
+# cert-manager ClusterIssuers: sets issuers_state (ok, missing: cert-manager
+# is not installed, unknown: not allowed to list them), issuer_names and
+# issuer_ready (True when the Ready condition is True).
+issuers_state=""
+issuer_names=()
+issuer_ready=()
+load_issuers() {
+  local _out _n _r
+  issuer_names=()
+  issuer_ready=()
+  if ! _out="$(kubectl get clusterissuers.cert-manager.io \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>&1)"; then
+    case "$_out" in
+      *"doesn't have a resource type"* | *"no matches for kind"* | *"could not find the requested resource"*)
+        issuers_state=missing ;;
+      *) issuers_state=unknown ;;
+    esac
+    return 0
+  fi
+  issuers_state=ok
+  while IFS="$(printf '\t')" read -r _n _r; do
+    [ -n "$_n" ] || continue
+    matches "$_n" "$dns_name" || continue
+    issuer_names+=("$_n")
+    issuer_ready+=("${_r:-Unknown}")
+  done <<EOF
+$_out
+EOF
+}
+
+# ready_issuers: the names of all Ready ClusterIssuers (after load_issuers).
+ready_issuers() {
+  local _i=0
+  while [ "$_i" -lt ${#issuer_names[@]} ]; do
+    [ "${issuer_ready[$_i]}" != True ] || printf '%s\n' "${issuer_names[$_i]}"
+    _i=$((_i + 1))
+  done
 }
 
 class_names=()
@@ -847,17 +954,20 @@ ask_host() {
 }
 
 ask_tls() {
-  local _issuers=() _labels=() _n _def
-  while IFS= read -r _n; do
-    [ -n "$_n" ] || continue
-    matches "$_n" "$dns_name" || continue
-    _issuers+=("$_n")
-    _labels+=("certificate from cert-manager ClusterIssuer ${_n}")
-  done <<EOF
-$(cluster_issuers)
-EOF
-  _labels+=("existing TLS Secret" "no TLS (http only)")
-  _def=${#_labels[@]}
+  local _issuers=() _labels=() _i=0 _def
+  load_issuers
+  while [ "$_i" -lt ${#issuer_names[@]} ]; do
+    _issuers+=("${issuer_names[$_i]}")
+    if [ "${issuer_ready[$_i]}" = True ]; then
+      _labels+=("certificate from cert-manager ClusterIssuer ${issuer_names[$_i]}")
+    else
+      _labels+=("certificate from cert-manager ClusterIssuer ${issuer_names[$_i]} (not ready)")
+    fi
+    _i=$((_i + 1))
+  done
+  _labels+=("existing TLS Secret" "no TLS (http only)"
+    "no TLS on the Ingress, TLS is terminated in front of the cluster (https)")
+  _def=$((${#_labels[@]} - 1))
   [ ${#_issuers[@]} -ne 1 ] || _def=1
   if [ ${#_issuers[@]} -eq 0 ]; then
     echo
@@ -872,8 +982,10 @@ EOF
       matches "$tls_secret" "$dns_name" && break
       echo "  not a valid Secret name"
     done
-  else
+  elif [ "$menu_choice" -eq $((${#_issuers[@]} + 2)) ]; then
     no_tls=true
+  else
+    tls_upstream=true
   fi
 }
 
@@ -951,9 +1063,95 @@ if [ "$interactive" = true ]; then
         ingress_class="${class_names[$((menu_choice - 1))]}"
       fi
     fi
-    [ -n "$tls_secret$issuer" ] || [ "$no_tls" = true ] || ask_tls
+    [ "$tls_options" -gt 0 ] || ask_tls
   elif [ "$access" = nodeport ] && [ -z "$node_port" ]; then
     ask_node_port
+  fi
+fi
+
+# --- TLS and IngressClass ----------------------------------------------------------
+# A new installation with a host name and no TLS answer: an Ingress without TLS
+# is rarely what was meant, so it is never chosen silently.
+count_tls
+tls_auto=""
+if [ "$access" = ingress ] && [ "$upgrade" = false ] && [ "$tls_options" -eq 0 ] && [ "$tls_upstream" = false ]; then
+  load_issuers
+  _ready="$(ready_issuers)"
+  if [ -n "$_ready" ] && [ "$(printf '%s\n' "$_ready" | wc -l)" -eq 1 ]; then
+    issuer="$_ready"
+    tls_auto="certificate from ClusterIssuer ${issuer} (the only Ready ClusterIssuer)"
+    echo "TLS: using cert-manager ClusterIssuer ${issuer}, the only Ready one."
+  else
+    die "choose TLS: --cert-manager-issuer NAME, --tls-secret NAME, --no-tls, or --tls-upstream (TLS terminated in front of the cluster)"
+  fi
+fi
+
+# cert-manager must exist and know the issuer; a dry run checks nothing.
+if [ -n "$issuer" ] && [ -z "$tls_auto" ] && [ "$dry_run" = false ]; then
+  load_issuers
+  case "$issuers_state" in
+    missing) die "cert-manager is not installed (no ClusterIssuer resource type); install it or choose another TLS option" ;;
+    unknown) warn "ClusterIssuers cannot be listed (permissions?): ClusterIssuer ${issuer} is not checked" ;;
+    *)
+      _found=""
+      _i=0
+      while [ "$_i" -lt ${#issuer_names[@]} ]; do
+        [ "${issuer_names[$_i]}" != "$issuer" ] || _found="${issuer_ready[$_i]}"
+        _i=$((_i + 1))
+      done
+      if [ -z "$_found" ]; then
+        _avail="${issuer_names[*]+"${issuer_names[*]}"}"
+        die "ClusterIssuer ${issuer} not found (available: ${_avail:-none})"
+      fi
+      [ "$_found" = True ] ||
+        warn "ClusterIssuer ${issuer} is not Ready: the certificate is issued once it is (kubectl describe clusterissuer ${issuer})"
+      ;;
+  esac
+fi
+
+if [ -n "$tls_secret" ] &&
+  [ "$(kubectl -n "$namespace" get secret "$tls_secret" -o jsonpath='{.type}' 2>/dev/null || true)" != kubernetes.io/tls ]; then
+  warn "no Secret ${tls_secret} of type kubernetes.io/tls in namespace ${namespace}: the Ingress"
+  warn "serves the controller's default certificate until you create it (kubectl -n ${namespace} create secret tls ${tls_secret} --cert=... --key=...)"
+fi
+
+# The IngressClass is always named on the Ingress: --ingress-class, else the
+# class of the installed release, else the cluster default, else the only one.
+if [ "$access" = ingress ] && _list="$(ingress_classes)"; then
+  _names=()
+  _default=""
+  while IFS="$(printf '\t')" read -r _n _ctrl _def; do
+    [ -n "$_n" ] || continue
+    matches "$_n" "$dns_name" || continue
+    _names+=("$_n")
+    [ "$_def" != true ] || [ -n "$_default" ] || _default="$_n"
+  done <<EOF
+$_list
+EOF
+  _avail="${_names[*]+"${_names[*]}"}"
+  _known=false
+  for _n in ${_names[@]+"${_names[@]}"}; do
+    [ "$_n" != "$ingress_class" ] || _known=true
+  done
+  if [ -n "$ingress_class" ]; then
+    [ "$_known" = true ] || die "IngressClass ${ingress_class} not found (available: ${_avail:-none}; see kubectl get ingressclass)"
+  elif [ -n "$old_class" ]; then
+    ingress_class="$old_class"
+    _known=false
+    for _n in ${_names[@]+"${_names[@]}"}; do
+      [ "$_n" != "$ingress_class" ] || _known=true
+    done
+    [ "$_known" = true ] || warn "IngressClass ${ingress_class} of the installed release no longer exists (available: ${_avail:-none})"
+  elif [ -n "$_default" ]; then
+    ingress_class="$_default"
+  elif [ ${#_names[@]} -eq 1 ]; then
+    ingress_class="${_names[0]}"
+    warn "no IngressClass is marked as cluster default: using the only one, ${ingress_class}"
+  elif [ ${#_names[@]} -eq 0 ]; then
+    warn "no IngressClass in the cluster: no ingress controller will serve ${domain} until one is installed"
+  else
+    warn "no IngressClass given and none is the cluster default (available: ${_avail});"
+    warn "the Ingress may not be served by any controller; give --ingress-class NAME"
   fi
 fi
 
@@ -1040,7 +1238,7 @@ if [ -n "$domain" ]; then
     scheme=https
     if [ "$no_tls" = true ]; then
       scheme=http
-    elif [ -z "${tls_secret}${issuer}" ] && [ "$upgrade" = true ]; then
+    elif [ "$tls_options" -eq 0 ] && [ -z "$issuer" ] && [ "$upgrade" = true ]; then
       # No TLS option: the TLS of the installed release is kept
       # (--reset-then-reuse-values), so the scheme follows it.
       if [ -n "$old_issuer" ]; then
@@ -1102,7 +1300,9 @@ fi
 [ -z "$ingress_class" ] || set_args+=(--set-string "ingress.className=${ingress_class}")
 [ -z "$tls_secret" ] || set_args+=(--set-string "ingress.tls.secretName=${tls_secret}" --set-string ingress.tls.clusterIssuer=)
 [ -z "$issuer" ] || set_args+=(--set-string "ingress.tls.clusterIssuer=${issuer}" --set-string ingress.tls.secretName=)
-[ "$no_tls" = false ] || set_args+=(--set-string ingress.tls.secretName= --set-string ingress.tls.clusterIssuer=)
+if [ "$no_tls" = true ] || [ "$tls_upstream" = true ]; then
+  set_args+=(--set-string ingress.tls.secretName= --set-string ingress.tls.clusterIssuer=)
+fi
 [ -z "$service_type" ] || set_args+=(--set-string "service.type=${service_type}")
 case "$node_port" in
   "")
@@ -1129,6 +1329,7 @@ cmd_flags=()
 [ -z "$issuer" ] || cmd_flags+=(--cert-manager-issuer "$issuer")
 [ -z "$tls_secret" ] || cmd_flags+=(--tls-secret "$tls_secret")
 [ "$no_tls" = false ] || cmd_flags+=(--no-tls)
+[ "$tls_upstream" = false ] || cmd_flags+=(--tls-upstream)
 [ "$no_ingress" = false ] || cmd_flags+=(--no-ingress)
 [ -z "$service_type" ] || cmd_flags+=(--service-type "$service_type")
 [ -z "$node_port" ] || cmd_flags+=(--node-port "$node_port")
@@ -1159,12 +1360,94 @@ if [ -n "$external_secret" ]; then
   done
 fi
 
+# --- Upgrade: versions and database backup ----------------------------------------
+# semver_lt A B: succeeds when version A is lower than B (a pre-release is lower
+# than its release).
+semver_lt() {
+  local _a="${1%%-*}" _b="${2%%-*}" _ap="" _bp="" _i _x _y
+  [ "$_a" = "$1" ] || _ap="${1#*-}"
+  [ "$_b" = "$2" ] || _bp="${2#*-}"
+  for _i in 1 2 3; do
+    _x="$(printf '%s' "$_a" | cut -d. -f"$_i")"
+    _y="$(printf '%s' "$_b" | cut -d. -f"$_i")"
+    [ "${_x:-0}" -eq "${_y:-0}" ] || { [ "${_x:-0}" -lt "${_y:-0}" ]; return; }
+  done
+  [ "$_ap" != "$_bp" ] || return 1
+  [ -n "$_ap" ] || return 1
+  [ -n "$_bp" ] || return 0
+  [ "$(printf '%s\n%s\n' "$_ap" "$_bp" | sort -V | head -n 1)" = "$_ap" ]
+}
+
+# chart_field TEXT KEY: the value of "KEY: value" in Chart.yaml text.
+chart_field() {
+  printf '%s\n' "$1" | sed -n "s/^$2:[[:space:]]*//p" | head -n 1 | tr -d "\"'" || true
+}
+
+version_desc=""
+downgrade=false
+if [ "$upgrade" = true ]; then
+  _list="$(helm list -n "$namespace" --filter "^${release}\$" -o json 2>/dev/null || true)"
+  old_chart_version="$(json_str "$_list" chart | sed 's/^[a-z0-9-]*-\([0-9]\)/\1/')"
+  old_app_version="$(json_str "$_list" app_version)"
+  if [ -n "$version" ]; then
+    _chart_yaml="$(helm show chart ${chart_args[@]+"${chart_args[@]}"} 2>/dev/null || true)"
+  else
+    _chart_yaml="$(cat "$local_chart/Chart.yaml" 2>/dev/null || true)"
+  fi
+  new_chart_version="${version:-$(chart_field "$_chart_yaml" version)}"
+  new_app_version="${image_tag:-$(chart_field "$_chart_yaml" appVersion)}"
+  version_desc="${old_chart_version:-?} -> ${new_chart_version:-?} (app ${old_app_version:-?} -> ${new_app_version:-?})"
+  if matches "$old_chart_version" "$version_re" && matches "$new_chart_version" "$version_re" &&
+    semver_lt "$new_chart_version" "$old_chart_version"; then
+    downgrade=true
+  fi
+fi
+
+# The bundled PostgreSQL is dumped before every upgrade (database migrations
+# only go forward). backup_mode: dump, skip (--no-backup or declined),
+# external (--external-db) or empty (new installation, no bundled database).
+backup_mode=""
+backup_why=""
+pg_pod="${release}-postgresql-0"
+# shellcheck disable=SC2016 # expanded in the PostgreSQL container
+pg_dump_cmd='pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc'
+# shellcheck disable=SC2016
+pg_restore_cmd='pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists'
+if [ "$upgrade" = true ]; then
+  if [ -n "${external_secret}${old_existing_secret}" ]; then
+    backup_mode=external
+  elif kubectl -n "$namespace" get statefulset "${release}-postgresql" >/dev/null 2>&1; then
+    if [ "$no_backup" = true ]; then
+      backup_mode=skip
+      backup_why="--no-backup"
+    else
+      backup_mode=dump
+      [ -n "$backup_file" ] || backup_file="./zenitcast-${namespace}-$(date +%Y-%m-%d-%H%M).dump"
+      if [ "$interactive" = true ] && [ "$dry_run" = false ]; then
+        echo
+        if ! ask_yn "Back up the database to ${backup_file} before the upgrade?" Y; then
+          backup_mode=skip
+          backup_why="declined"
+        fi
+      fi
+      if [ "$backup_mode" = dump ] && [ "$dry_run" = false ] && [ -e "$backup_file" ]; then
+        die "backup file ${backup_file} exists already (give another with --backup FILE)"
+      fi
+    fi
+  fi
+fi
+if [ -n "$backup_file" ] && [ "$backup_mode" != dump ] && [ "$backup_mode" != skip ]; then
+  warn "--backup applies only to an upgrade with the bundled PostgreSQL: ignored"
+fi
+
 # --- Summary -----------------------------------------------------------------------
 case "$access" in
   ingress)
     access_desc="Ingress ${domain}"
     [ -z "$ingress_class" ] || access_desc="${access_desc} (IngressClass ${ingress_class})"
-    if [ -n "$issuer" ]; then
+    if [ -n "$tls_auto" ]; then
+      tls_desc="$tls_auto"
+    elif [ -n "$issuer" ]; then
       tls_desc="certificate from ClusterIssuer ${issuer}"
     elif [ -n "$tls_secret" ]; then
       tls_desc="TLS Secret ${tls_secret}"
@@ -1205,7 +1488,17 @@ elif [ "$reset_public" = true ] && [ "$auto_public" = true ]; then
 elif [ "$reset_public" = true ]; then
   echo "  Public URL:  chart default (http://localhost:8080, port-forward)"
 fi
-echo "  Chart:       ${chart_desc}"
+if [ "$upgrade" = true ]; then
+  echo "  Chart:       ${version_desc}"
+  echo "  Source:      ${chart_desc}"
+else
+  echo "  Chart:       ${chart_desc}"
+fi
+case "$backup_mode" in
+  dump) echo "  Backup:      database dump to ${backup_file} before the upgrade" ;;
+  skip) echo "  Backup:      none (${backup_why})" ;;
+  external) echo "  Backup:      external database: back it up yourself before the upgrade" ;;
+esac
 if [ -n "$external_secret" ]; then
   echo "  Database:    external (Secret ${external_secret})"
 elif [ "$upgrade" = false ]; then
@@ -1214,6 +1507,12 @@ fi
 echo
 echo "Same installation without questions:"
 echo "  ${cmd_line}"
+if [ "$downgrade" = true ]; then
+  echo
+  warn "this is a downgrade (chart ${old_chart_version} -> ${new_chart_version}): database migrations only"
+  warn "go forward, an older app may not start on the newer schema. Restore a dump of the old"
+  warn "version instead, or give --version ${old_chart_version} or newer."
+fi
 
 if [ "$interactive" = true ] && [ "$dry_run" = false ]; then
   echo
@@ -1244,9 +1543,33 @@ if [ "$dry_run" = true ]; then
     awk '/^kind: /{kind=$2} /^  name: /{if (kind != "") print "   " kind " " $2; kind=""}'
   [ "$reset_public" = false ] || [ "$auto_public" = false ] || echo "Dry run: publicUrl would be set to the NodePort/LoadBalancer address once it is known."
   [ "$skip_test" = true ] || echo "Dry run: helm test ${release} would check the installation."
+  if [ "$backup_mode" = dump ]; then
+    echo "Dry run: the database would be backed up first with:"
+    echo "   (umask 077; kubectl -n ${namespace} exec ${pg_pod} -- sh -c '${pg_dump_cmd}' > ${backup_file})"
+  fi
   echo "Run again without --dry-run to install."
   exit 0
 fi
+
+# --- Database backup -------------------------------------------------------------
+case "$backup_mode" in
+  dump)
+    echo "Backing up the database to ${backup_file} ..."
+    if ! (
+      umask 077
+      set -C
+      kubectl -n "$namespace" exec "$pg_pod" -- sh -c "$pg_dump_cmd" >"$backup_file"
+    ) || [ ! -s "$backup_file" ]; then
+      [ ! -f "$backup_file" ] || rm -f -- "$backup_file"
+      die "database backup failed: upgrade aborted, nothing changed (check: kubectl -n ${namespace} get pod ${pg_pod}; skip with --no-backup)"
+    fi
+    echo "Database backup: ${backup_file} (only readable by you; keep it outside the cluster)"
+    echo "   Restore: kubectl -n ${namespace} exec -i ${pg_pod} -- sh -c '${pg_restore_cmd}' < ${backup_file}"
+    ;;
+  external)
+    echo "Reminder: back up your external database before the upgrade (migrations only go forward)."
+    ;;
+esac
 
 # --- Namespace -----------------------------------------------------------------
 if [ "$ns_exists" = false ]; then
@@ -1266,13 +1589,97 @@ else
 fi
 
 # --- Install -----------------------------------------------------------------
+# diagnose: why helm upgrade --wait failed, with the usual causes and fixes.
+diagnose() {
+  local _pods _name _phase _ready _reasons _sched _pvc _readyz
+  local _pull=false _crash=false _pending_pvc=false _unscheduled=false
+  echo
+  echo "Diagnosis:"
+  echo "--- kubectl -n ${namespace} get pods,pvc -l app.kubernetes.io/instance=${release}"
+  kubectl -n "$namespace" get pods,pvc -l "app.kubernetes.io/instance=${release}" 2>&1 | sed 's/^/   /' || true
+  _pods="$(kubectl -n "$namespace" get pods -l "app.kubernetes.io/instance=${release}" \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{.status.phase}{"|"}{.status.containerStatuses[*].ready}{"|"}{.status.initContainerStatuses[*].state.waiting.reason}{" "}{.status.containerStatuses[*].state.waiting.reason}{"|"}{.status.conditions[?(@.type=="PodScheduled")].message}{"\n"}{end}' \
+    2>/dev/null || true)"
+  echo "--- pods that are not ready"
+  # "|" separates the fields: read would merge empty fields between tabs.
+  while IFS='|' read -r _name _phase _ready _reasons _sched; do
+    [ -n "$_name" ] || continue
+    [ "$_phase" != Succeeded ] || continue
+    case " $_ready " in *false* | "  ") ;; *) continue ;; esac
+    _reasons="$(printf '%s' "$_reasons" | tr -s ' ' | sed 's/^ //; s/ $//')"
+    echo "   ${_name}: ${_reasons:-not ready} (${_phase:-unknown})"
+    case "$_reasons" in *ErrImagePull* | *ImagePullBackOff* | *InvalidImageName*) _pull=true ;; esac
+    case "$_reasons" in *CrashLoopBackOff*) _crash=true ;; esac
+    if [ "$_phase" = Pending ] && [ -n "$_sched" ]; then
+      _unscheduled=true
+      echo "     FailedScheduling: ${_sched}"
+    fi
+  done <<EOF
+$_pods
+EOF
+  _pvc="$(kubectl -n "$namespace" get pvc -l "app.kubernetes.io/instance=${release}" \
+    -o jsonpath='{.items[*].status.phase}' 2>/dev/null || true)"
+  case " $_pvc " in *" Pending "*) _pending_pvc=true ;; esac
+  echo "--- last Warning events"
+  kubectl -n "$namespace" get events --field-selector type=Warning --sort-by=.lastTimestamp 2>&1 |
+    tail -n 10 | sed 's/^/   /' || true
+  echo "--- helm history ${release} -n ${namespace} --max 3"
+  helm history "$release" -n "$namespace" --max 3 2>&1 | sed 's/^/   /' || true
+  _readyz="$(kubectl -n "$namespace" exec "deploy/${release}-app" -- \
+    curl -sS --max-time 5 "http://127.0.0.1:${app_port}/readyz" 2>/dev/null || true)"
+
+  echo
+  echo "Likely causes:"
+  [ "$_pending_pvc" = false ] ||
+    echo "   - PVC Pending: no (default) StorageClass; create one or set the storage classes with --values"
+  [ "$_unscheduled" = false ] ||
+    echo "   - Pod Pending: not enough CPU or memory, or a node selector/taint (see FailedScheduling above)"
+  [ "$_pull" = false ] ||
+    echo "   - ImagePullBackOff: private registry (--pull-secret NAME), a tag that does not exist (--image-tag TAG) or no release yet (--devel)"
+  [ "$_crash" = false ] ||
+    echo "   - CrashLoopBackOff: the app stops at start, see kubectl -n ${namespace} logs deploy/${release}-app"
+  case "$_readyz" in
+    *'"encryption_key":"mismatch"'*)
+      echo "   - The encryption key does not match the database (Secret replaced?). Check it with:"
+      echo "     kubectl -n ${namespace} exec deploy/${release}-app -- zenitcast admin check-key"
+      ;;
+  esac
+  if [ -n "${external_secret}${old_existing_secret}" ]; then
+    echo "   - External database: the NetworkPolicy lets the app reach PostgreSQL and Redis only in private"
+    echo "     networks on ports 5432 and 6379 (networkPolicy.postgresEgress / redisEgress in --values)"
+  fi
+  echo "   Logs: kubectl -n ${namespace} logs deploy/${release}-app"
+  echo "   Status: ${cmd_base} --status"
+}
+
+# helm_or_diagnose ARGS...: runs helm, and on failure explains why and exits.
+helm_or_diagnose() {
+  if ! helm "$@" >/dev/null; then
+    echo "error: helm upgrade failed (see above)" >&2
+    diagnose >&2
+    exit 1
+  fi
+}
+
+# lb_address KIND SECONDS: the load balancer address of ${release}-app (KIND
+# svc or ingress), waiting up to SECONDS for it.
+lb_address() {
+  local _waited=0 _lb
+  while :; do
+    _lb="$(kubectl -n "$namespace" get "$1" "${release}-app" \
+      -o jsonpath='{.status.loadBalancer.ingress[0].ip}{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
+    [ -z "$_lb" ] && [ "$_waited" -lt "$2" ] || break
+    sleep 5
+    _waited=$((_waited + 5))
+  done
+  printf '%s' "$_lb"
+}
+
+app_port=8080
 echo "Installing (this can take a few minutes) ..."
-helm upgrade --install "$release" ${chart_args[@]+"${chart_args[@]}"} -n "$namespace" \
+helm_or_diagnose upgrade --install "$release" ${chart_args[@]+"${chart_args[@]}"} -n "$namespace" \
   --reset-then-reuse-values ${set_args[@]+"${set_args[@]}"} \
-  --wait --timeout 10m >/dev/null
-echo "Waiting for the app to become ready ..."
-kubectl -n "$namespace" rollout status "deploy/${release}-app" --timeout=5m >/dev/null
-kubectl -n "$namespace" rollout status "deploy/${release}-worker" --timeout=5m >/dev/null
+  --wait --timeout 10m
 echo "ZenitCast is running ($(json_str "$(helm -n "$namespace" list --filter "^${release}\$" -o json 2>/dev/null || true)" chart))."
 
 # --- Public URL and check -------------------------------------------------------
@@ -1287,14 +1694,47 @@ if [ "$auto_public" = true ] && [ "$has_ingress" = false ] && [ -n "$address" ] 
   fi
   if [ "$set_public" = true ]; then
     echo "Setting the public URL to ${address} ..."
-    helm upgrade "$release" ${chart_args[@]+"${chart_args[@]}"} -n "$namespace" \
-      --reuse-values --set-string "publicUrl=${address}" --wait --timeout 10m >/dev/null
-    kubectl -n "$namespace" rollout status "deploy/${release}-app" --timeout=5m >/dev/null
-    kubectl -n "$namespace" rollout status "deploy/${release}-worker" --timeout=5m >/dev/null
+    helm_or_diagnose upgrade "$release" ${chart_args[@]+"${chart_args[@]}"} -n "$namespace" \
+      --reuse-values --set-string "publicUrl=${address}" --wait --timeout 10m
     url="$address"
   fi
 fi
 [ "$interactive" = false ] || exec 3<&-
+
+if [ "$has_ingress" = true ]; then
+  [ "$lb_wait" -eq 0 ] || echo "Waiting up to ${lb_wait}s for an ingress controller to pick up the Ingress ..."
+  if [ -z "$(lb_address ingress "$lb_wait")" ]; then
+    warn "the Ingress ${release}-app has no address yet: no ingress controller has picked it up"
+    warn "(is the IngressClass${ingress_class:+ ${ingress_class}} served by a running controller?):"
+    warn "  kubectl get ingressclass"
+    warn "  kubectl -n ${namespace} describe ingress ${release}-app"
+  fi
+fi
+
+# cert-manager issues the certificate after the Ingress exists; DNS has to point
+# to the ingress controller for the ACME HTTP-01 challenge.
+cert_issuer="$issuer"
+if [ -z "$cert_issuer" ] && [ "$tls_options" -eq 0 ] && [ "$ingress_after" = true ]; then
+  cert_issuer="$old_issuer"
+fi
+if [ -n "$cert_issuer" ] && [ "$has_ingress" = true ]; then
+  cert_name="$(kubectl -n "$namespace" get ingress "${release}-app" -o jsonpath='{.spec.tls[0].secretName}' 2>/dev/null || true)"
+  cert_name="${cert_name:-${release}-tls}"
+  cert_wait="${ZENITCAST_INSTALL_CERT_WAIT:-180}"
+  case "$cert_wait" in "" | *[!0-9]*) cert_wait=180 ;; esac
+  echo "Waiting up to ${cert_wait}s for the certificate ${cert_name} (ClusterIssuer ${cert_issuer}) ..."
+  if kubectl -n "$namespace" wait "certificate/${cert_name}" --for=condition=Ready "--timeout=${cert_wait}s" >/dev/null 2>&1; then
+    echo "Certificate ${cert_name} is ready."
+  else
+    cert_msg="$(kubectl -n "$namespace" get certificate "$cert_name" \
+      -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}' 2>/dev/null || true)"
+    warn "the certificate ${cert_name} is not ready yet${cert_msg:+: ${cert_msg}}"
+    warn "https://${ingress_host:-${domain}} works once DNS points to the ingress controller and the"
+    warn "certificate is issued. Follow it with:"
+    warn "  kubectl -n ${namespace} describe certificate ${cert_name}"
+    warn "  kubectl -n ${namespace} get challenges"
+  fi
+fi
 
 if [ "$skip_test" = false ]; then
   echo "Checking the installation (helm test) ..."
@@ -1312,33 +1752,66 @@ fi
 # --- Next steps --------------------------------------------------------------
 secret="$(json_str "$(helm -n "$namespace" get values "$release" --all -o json 2>/dev/null || true)" existingSecret)"
 secret="${secret:-$release}"
+base_url="${url:-http://localhost:8080}"
+base_url="${base_url%/}"
 
 echo
 echo "1. Open the web UI"
 print_access
 
 echo
-echo "2. Create the first admin account with the setup key"
-setup_key="$(kubectl -n "$namespace" get secret "$secret" -o jsonpath='{.data.setup-key}' 2>/dev/null |
-  base64 --decode 2>/dev/null || true)"
-if [ -n "$setup_key" ]; then
-  echo "   Setup key: ${setup_key}"
-  echo "   It works only once, as long as no admin account exists."
-else
-  echo "   No setup-key in Secret ${secret}: the app generated one and logged it once:"
-  echo "   kubectl -n ${namespace} logs deploy/${release}-app | grep -i 'setup key'"
-fi
-setup_key=""
+setup_status="$(kubectl -n "$namespace" exec "deploy/${release}-app" -- \
+  curl -fsS --max-time 10 "http://127.0.0.1:${app_port}/api/setup/status" 2>/dev/null || true)"
+case "$setup_status" in
+  *'"setupRequired":false'*)
+    echo "2. Setup already done: sign in with your admin account"
+    ;;
+  *)
+    echo "2. Create the first admin account with the setup key"
+    setup_key="$(kubectl -n "$namespace" get secret "$secret" -o jsonpath='{.data.setup-key}' 2>/dev/null |
+      base64 --decode 2>/dev/null || true)"
+    if [ -n "$setup_key" ]; then
+      echo "   Setup key: ${setup_key}"
+      echo "   It works only once, as long as no admin account exists."
+    else
+      echo "   No setup-key in Secret ${secret}: the app generated one and logged it once:"
+      echo "   kubectl -n ${namespace} logs deploy/${release}-app | grep -i 'setup key'"
+    fi
+    setup_key=""
+    ;;
+esac
 
 echo
-echo "3. Back up the encryption key now"
+echo "3. Connect platforms"
+echo "   Register these redirect URLs in the developer portals of the platforms:"
+for p in linkedin x reddit meta; do
+  echo "   ${base_url}/api/oauth/${p}/callback"
+done
+echo "   Mastodon registers itself on the instance. Details: docs/USER_GUIDE.md, section 10."
+case "$base_url" in
+  http://*)
+    url_rest="${base_url#http://}"
+    url_hostport="${url_rest%%/*}"
+    case "$url_hostport" in
+      \[*) url_hostname="${url_hostport%%]*}]" ;;
+      *) url_hostname="${url_hostport%%:*}" ;;
+    esac
+    case "$url_hostname" in
+      localhost | 127.0.0.1) ;;
+      *) warn "LinkedIn, X and Meta need an HTTPS redirect URL; ${base_url} is http (use TLS, see --help)" ;;
+    esac
+    ;;
+esac
+
+echo
+echo "4. Back up the encryption key now"
 echo "   It is stored in Secret ${secret} (key encryption-key) in namespace ${namespace}."
 echo "   Without it, stored credentials cannot be decrypted. Keep a copy outside the cluster:"
-echo "   kubectl -n ${namespace} get secret ${secret} -o yaml > zenitcast-secret-backup.yaml"
+secret_backup_hint "$secret" "   "
 if [ -z "$external_secret" ] && kubectl -n "$namespace" get statefulset "${release}-postgresql" >/dev/null 2>&1; then
   echo
-  echo "4. Back up the database regularly"
-  echo "   kubectl -n ${namespace} exec ${release}-postgresql-0 -- sh -c 'pg_dump -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -Fc' > zenitcast.dump"
+  echo "5. Back up the database regularly"
+  echo "   kubectl -n ${namespace} exec ${pg_pod} -- sh -c '${pg_dump_cmd}' > zenitcast.dump"
 fi
 echo
 echo "Status:    ${cmd_base} --status"

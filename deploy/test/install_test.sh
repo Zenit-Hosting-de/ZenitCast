@@ -20,7 +20,8 @@ cp "$installer" "$work/outside/install.sh"
 # --- Stubs -------------------------------------------------------------------
 # Configuration (all optional):
 #   STUB_INGRESSCLASSES  "name:controller:true|" entries, space separated
-#   STUB_ISSUERS         ClusterIssuer names, space separated (empty: no cert-manager)
+#   STUB_ISSUERS         ClusterIssuers "name" (Ready) or "name:False", space separated
+#                        (empty: cert-manager is not installed)
 #   STUB_STORAGECLASSES  "name:true|" entries, space separated
 #   STUB_RELEASE         yes: namespace and release exist (upgrade)
 #   STUB_NS              yes: the namespace exists (without STUB_RELEASE: no release in it)
@@ -40,6 +41,19 @@ cp "$installer" "$work/outside/install.sh"
 #   STUB_NODEPORT        node port of the installed Service
 #   STUB_LB              external address of the LoadBalancer
 #   STUB_FORBIDDEN       resource types kubectl may not list (RBAC), e.g. "ingressclasses storageclasses"
+#   STUB_RELEASE_STATUS  .info.status of "helm status" (default: deployed)
+#   STUB_CHART           chart of the installed release (default: zenitcast-0.3.0)
+#   STUB_APP_VERSION     appVersion of "helm show chart --version" (default: v0.2.0)
+#   STUB_INSTALL_FAIL    yes: helm upgrade --install fails
+#   STUB_PODS            pod lines "name|phase|ready|reasons|scheduling message", space separated
+#   STUB_PVC_PHASES      phases of the release's PVCs (default: Bound)
+#   STUB_READYZ          body of /readyz
+#   STUB_TLS_SECRET_TYPE type of the Secret asked for with -o jsonpath={.type} (empty: none)
+#   STUB_NO_PG           yes: no bundled PostgreSQL StatefulSet
+#   STUB_DUMP_FAIL       yes: pg_dump fails
+#   STUB_SETUP           setupRequired of /api/setup/status: true (default), false or error
+#   STUB_INGRESS_LB      address of the Ingress (default: 192.0.2.10)
+#   STUB_CERT_FAIL       yes: the certificate does not become Ready
 cat >"$stubs/kubectl" <<'STUB'
 #!/usr/bin/env bash
 echo "kubectl $*" >>"${STUB_LOG:?}"
@@ -61,8 +75,13 @@ case "$*" in
     for e in ${STUB_INGRESSCLASSES:-}; do printf '%s\n' "$e" | tr ':' '\t'; done
     ;;
   "get clusterissuers"*)
-    [ -n "${STUB_ISSUERS:-}" ] || { echo "error: the server doesn't have a resource type" >&2; exit 1; }
-    for e in $STUB_ISSUERS; do printf '%s\n' "$e"; done
+    [ -n "${STUB_ISSUERS:-}" ] || { echo "error: the server doesn't have a resource type \"clusterissuers\"" >&2; exit 1; }
+    for e in $STUB_ISSUERS; do
+      case "$e" in
+        *:*) printf '%s\t%s\n' "${e%%:*}" "${e#*:}" ;;
+        *) printf '%s\tTrue\n' "$e" ;;
+      esac
+    done
     ;;
   "get storageclasses"*)
     for e in ${STUB_STORAGECLASSES:-}; do printf '%s\n' "$e" | tr ':' ' '; done
@@ -85,6 +104,37 @@ case "$*" in
     ;;
   *"get pods -l app.kubernetes.io/instance=zenitcast")
     printf 'NAME READY STATUS\nzenitcast-app-1 1/1 Running\n'
+    ;;
+  *"get pods,pvc -l app.kubernetes.io/instance=zenitcast")
+    printf 'NAME READY STATUS\npod/zenitcast-app-1 0/1 Pending\n'
+    ;;
+  *"get pods -l app.kubernetes.io/instance=zenitcast -o jsonpath="*)
+    for e in ${STUB_PODS:-}; do printf '%s\n' "$e" | tr '_' ' '; done
+    ;;
+  *"get pvc -l app.kubernetes.io/instance=zenitcast -o jsonpath="*) echo "${STUB_PVC_PHASES:-Bound}" ;;
+  *"get events "*)
+    printf 'LAST SEEN TYPE REASON OBJECT MESSAGE\n1m Warning FailedScheduling pod/zenitcast-app-1 0/1 nodes are available\n'
+    ;;
+  *"get statefulset zenitcast-postgresql"*) [ "${STUB_NO_PG:-no}" != yes ] || exit 1 ;;
+  *"exec zenitcast-postgresql-0 -- sh -c pg_dump"*)
+    [ "${STUB_DUMP_FAIL:-no}" != yes ] || { echo "error: unable to upgrade connection" >&2; exit 1; }
+    printf 'PGDMP-test'
+    ;;
+  *"exec deploy/zenitcast-app -- curl"*"/api/setup/status")
+    case "${STUB_SETUP:-true}" in
+      error) exit 1 ;;
+      *) printf '{"setupRequired":%s}' "${STUB_SETUP:-true}" ;;
+    esac
+    ;;
+  *"exec deploy/zenitcast-app -- curl"*"/readyz") printf '%s' "${STUB_READYZ:-}" ;;
+  *"get ingress zenitcast-app -o jsonpath={.status"*) echo "${STUB_INGRESS_LB-192.0.2.10}" ;;
+  *"get ingress zenitcast-app -o jsonpath={.spec.tls"*) echo zenitcast-tls ;;
+  *"wait certificate/"*) [ "${STUB_CERT_FAIL:-no}" != yes ] || { echo "error: timed out" >&2; exit 1; } ;;
+  *"get certificate "*) echo "Issuing certificate as Secret does not exist" ;;
+  *"get secret my-db -o go-template="*) printf 'database-url\nencryption-key\nredis-url\n' ;;
+  *"get secret "*" -o jsonpath={.type}")
+    [ -n "${STUB_TLS_SECRET_TYPE:-}" ] || exit 1
+    echo "$STUB_TLS_SECRET_TYPE"
     ;;
   *"delete "*) ;;
   *"get ingress"*)
@@ -109,9 +159,16 @@ echo "helm $*" >>"${STUB_LOG:?}"
 [ "$1" != -n ] || shift 2
 case "$1" in
   version) echo v3.16.2 ;;
-  status) [ "${STUB_RELEASE:-no}" = yes ] || exit 1 ;;
+  status)
+    [ "${STUB_RELEASE:-no}" = yes ] || exit 1
+    printf '{"name":"zenitcast","info":{"first_deployed":"x","description":"Upgrade complete","status":"%s","notes":"x"},"version":4}\n' "${STUB_RELEASE_STATUS:-deployed}"
+    ;;
   show)
     case "$*" in
+      *"--version "*)
+        v="${*##*--version }"
+        printf 'version: %s\nappVersion: "%s"\n' "${v%% *}" "${STUB_APP_VERSION:-v0.2.0}"
+        ;;
       *--devel*) echo "version: ${STUB_DEVEL:-0.3.0-edge.20}" ;;
       *)
         [ -n "${STUB_STABLE:-}" ] || { echo 'Error: no chart version found' >&2; exit 1; }
@@ -128,8 +185,20 @@ case "$1" in
         exit 0
         ;;
     esac
-    echo '[{"name":"zenitcast","namespace":"zenitcast","revision":"4","updated":"2026-12-01 10:00:00 +0000 UTC","status":"deployed","chart":"zenitcast-0.3.0","app_version":"v0.1.0"}]'
+    printf '[{"name":"zenitcast","namespace":"zenitcast","revision":"4","updated":"2026-12-01 10:00:00 +0000 UTC","status":"deployed","chart":"%s","app_version":"v0.1.0"}]\n' "${STUB_CHART:-zenitcast-0.3.0}"
     ;;
+  upgrade)
+    case "$*" in
+      *--dry-run*) ;;
+      *"--install"*)
+        if [ "${STUB_INSTALL_FAIL:-no}" = yes ]; then
+          echo "Error: UPGRADE FAILED: context deadline exceeded" >&2
+          exit 1
+        fi
+        ;;
+    esac
+    ;;
+  history) printf 'REVISION STATUS CHART\n3 superseded zenitcast-0.3.0\n4 failed zenitcast-0.3.0\n' ;;
   get) echo "${STUB_VALUES:-"{}"}" ;;
   test)
     if [ "${STUB_TEST_FAIL:-no}" = yes ]; then
@@ -154,6 +223,7 @@ case_ok=true
 out=""
 status=0
 log=""
+cwd=""
 
 # run [ENV=VALUE ...] -- ARGS...: runs the installer from the checkout with the
 # stubs; "run_outside" runs the copy without a chart beside it.
@@ -167,8 +237,11 @@ run_with() {
   [ $# -eq 0 ] || shift
   log="$work/log"
   : >"$log"
-  out="$(env PATH="$stubs:$PATH" STUB_LOG="$log" ZENITCAST_INSTALL_TTY="$work/no-tty" \
-    ZENITCAST_INSTALL_LB_WAIT=0 \
+  # A fresh working directory per run: database dumps land there.
+  cwd="$work/cwd.$RANDOM$RANDOM"
+  mkdir -p "$cwd"
+  out="$(cd "$cwd" && env PATH="$stubs:$PATH" STUB_LOG="$log" ZENITCAST_INSTALL_TTY="$work/no-tty" \
+    ZENITCAST_INSTALL_LB_WAIT=0 ZENITCAST_INSTALL_CERT_WAIT=1 \
     STUB_INGRESSCLASSES="nginx:k8s.io/ingress-nginx:true traefik:traefik.io/ingress-controller:" \
     STUB_ISSUERS="letsencrypt" STUB_STORAGECLASSES="local-path:true other:" \
     ${envs[@]+"${envs[@]}"} timeout 20 bash "$script" "$@" 2>&1)"
@@ -272,8 +345,12 @@ case_domain_issuer() {
   expect_status 0
   expect_install --set ingress.enabled=true --set-string ingress.host=cast.example.org \
     --set-string ingress.tls.clusterIssuer=letsencrypt --set-string publicUrl=https://cast.example.org
-  expect_no_install_arg service.type ingress.className
+  # The cluster default class is named explicitly.
+  expect_install --set-string ingress.className=nginx
+  expect_no_install_arg service.type
   expect_out "https://cast.example.org"
+  expect_cmd "kubectl -n zenitcast wait certificate/zenitcast-tls --for=condition=Ready --timeout=1s"
+  expect_out "Certificate zenitcast-tls is ready."
 }
 
 case_domain_no_tls() {
@@ -347,8 +424,9 @@ case_upgrade_nodeport_to_loadbalancer() {
 
 case_interactive_reconfigure_ingress() {
   local a
-  # Upgrade with --reconfigure: namespace, access 1 (nginx), host, TLS 1, version, confirm.
-  a="$(answers "" 1 cast.example.org 1 "" "")"
+  # Upgrade with --reconfigure: namespace, access 1 (nginx), host, TLS 1, version,
+  # database backup, confirm.
+  a="$(answers "" 1 cast.example.org 1 "" "" "")"
   run ZENITCAST_INSTALL_TTY="$a" STUB_RELEASE=yes -- --reconfigure
   expect_status 0
   expect_out "How should the web UI be reached?"
@@ -455,7 +533,7 @@ case_interactive_nodeport_keep_url() {
 case_interactive_none_resets_url() {
   local a
   # Upgrade with --reconfigure to "none" (5): the old Ingress URL is dropped.
-  a="$(answers "" 5 "" "")"
+  a="$(answers "" 5 "" "" "")"
   run ZENITCAST_INSTALL_TTY="$a" STUB_RELEASE=yes \
     STUB_VALUES='{"ingress":{"annotations":{},"className":"","enabled":true,"host":"old.example.org","tls":{"clusterIssuer":"le","secretName":""}},"publicUrl":"https://old.example.org"}' \
     -- --reconfigure
@@ -506,8 +584,8 @@ case_no_storageclass_warning() {
 
 case_upgrade_keeps_access() {
   local a
-  # namespace, chart version, confirm: no access menu on upgrade.
-  a="$(answers "" "" "")"
+  # namespace, chart version, database backup, confirm: no access menu on upgrade.
+  a="$(answers "" "" "" "")"
   run ZENITCAST_INSTALL_TTY="$a" STUB_RELEASE=yes --
   expect_status 0
   expect_out "upgrade of release zenitcast"
@@ -570,7 +648,10 @@ case_node_port_wrong_type() {
 case_two_tls_options() {
   run -- --yes --domain cast.example.org --tls-secret tls --cert-manager-issuer letsencrypt
   expect_fail
-  expect_out "use only one of --tls-secret, --cert-manager-issuer and --no-tls"
+  expect_out "use only one of --tls-secret, --cert-manager-issuer, --no-tls and --tls-upstream"
+  run -- --yes --domain cast.example.org --no-tls --tls-upstream
+  expect_fail
+  expect_out "use only one of"
   expect_no_install
 }
 
@@ -732,7 +813,7 @@ case_uninstall_yes() {
   expect_no_cmd "delete pvc"
   expect_no_cmd "delete namespace"
   expect_out "Secret zenitcast: encryption key"
-  expect_out "kubectl -n zenitcast get secret zenitcast -o yaml > zenitcast-secret-backup.yaml"
+  expect_out "kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json"
   expect_out "kubectl -n zenitcast delete secret zenitcast"
   expect_out "kubectl -n zenitcast delete pvc data-zenitcast-postgresql-0 data-zenitcast-redis-0"
   expect_no_out "zenitcast-redis-0 zenitcast-data"
@@ -896,7 +977,284 @@ case_help() {
   expect_out "--uninstall"
   expect_out "--status"
   expect_out "--skip-test"
+  expect_out "--tls-upstream"
+  expect_out "--backup FILE"
+  expect_out "--no-backup"
+  expect_out "ZENITCAST_INSTALL_CERT_WAIT"
   [ ! -s "$log" ] || fail "--help ran commands"
+}
+
+# --- Failures, TLS, IngressClass, upgrades and next steps ----------------------
+case_install_fails_diagnose() {
+  run STUB_INSTALL_FAIL=yes STUB_PVC_PHASES="Bound Pending" \
+    "STUB_PODS=zenitcast-app-1|Running|false|_CrashLoopBackOff| zenitcast-worker-1|Pending||_|0/1_nodes_are_available:_insufficient_memory. zenitcast-redis-0|Running|false|_ImagePullBackOff|" \
+    STUB_READYZ='{"checks":{"database":"ok","encryption_key":"mismatch","redis":"ok"},"status":"unavailable"}' \
+    -- --yes
+  expect_fail
+  expect_out "error: helm upgrade failed"
+  expect_cmd "kubectl -n zenitcast get pods,pvc -l app.kubernetes.io/instance=zenitcast"
+  expect_out "zenitcast-app-1: CrashLoopBackOff (Running)"
+  expect_out "zenitcast-redis-0: ImagePullBackOff (Running)"
+  expect_out "FailedScheduling: 0/1 nodes are available: insufficient memory."
+  expect_cmd "get events --field-selector type=Warning --sort-by=.lastTimestamp"
+  expect_cmd "helm history zenitcast -n zenitcast --max 3"
+  expect_out "PVC Pending: no (default) StorageClass"
+  expect_out "--pull-secret NAME"
+  expect_out "kubectl -n zenitcast logs deploy/zenitcast-app"
+  expect_out "kubectl -n zenitcast exec deploy/zenitcast-app -- zenitcast admin check-key"
+  expect_no_out "NetworkPolicy"
+  expect_no_cmd "rollout status"
+  expect_no_cmd "helm test"
+  expect_no_out "Setup key"
+}
+
+case_install_fails_external_db() {
+  run STUB_INSTALL_FAIL=yes STUB_NS=yes -- --yes --external-db my-db
+  expect_fail
+  expect_out "NetworkPolicy lets the app reach PostgreSQL and Redis only in private"
+  expect_no_out "check-key"
+}
+
+case_pending_release() {
+  run STUB_RELEASE=yes STUB_RELEASE_STATUS=pending-upgrade -- --yes
+  expect_fail
+  expect_out "is pending-upgrade"
+  expect_out "helm rollback zenitcast -n zenitcast"
+  expect_no_install
+  expect_no_cmd "exec zenitcast-postgresql-0"
+  run STUB_RELEASE=yes STUB_RELEASE_STATUS=pending-install -- --yes
+  expect_fail
+  expect_out "helm uninstall zenitcast -n zenitcast"
+  expect_no_install
+  # --status still reports a pending release.
+  run STUB_RELEASE=yes STUB_RELEASE_STATUS=pending-upgrade -- --status
+  expect_no_out "helm rollback"
+}
+
+case_tls_choice_required() {
+  # Two Ready issuers, none chosen: no silent http-only Ingress.
+  run STUB_ISSUERS="letsencrypt staging" -- --yes --domain cast.example.org
+  expect_fail
+  expect_out "choose TLS: --cert-manager-issuer NAME, --tls-secret NAME, --no-tls, or --tls-upstream (TLS terminated in front of the cluster)"
+  expect_no_install
+  # No cert-manager at all.
+  run STUB_ISSUERS= -- --yes --domain cast.example.org
+  expect_fail
+  expect_out "choose TLS:"
+}
+
+case_tls_single_ready_issuer() {
+  # Only one issuer is Ready: it is used and named in the summary.
+  run STUB_ISSUERS="letsencrypt staging:False" -- --yes --domain cast.example.org
+  expect_status 0
+  expect_out "TLS:         certificate from ClusterIssuer letsencrypt (the only Ready ClusterIssuer)"
+  expect_install --set-string ingress.tls.clusterIssuer=letsencrypt --set-string publicUrl=https://cast.example.org
+  expect_out "--cert-manager-issuer letsencrypt --yes"
+}
+
+case_tls_upstream() {
+  run -- --yes --domain cast.example.org --tls-upstream
+  expect_status 0
+  expect_out "TLS:         none on the Ingress (terminated in front of the cluster)"
+  expect_install --set-string publicUrl=https://cast.example.org --set-string ingress.tls.secretName= \
+    --set-string ingress.tls.clusterIssuer=
+  expect_out "--tls-upstream --yes"
+  expect_no_cmd "wait certificate"
+}
+
+case_issuer_checks() {
+  run STUB_ISSUERS="letsencrypt staging" -- --yes --domain cast.example.org --cert-manager-issuer prod
+  expect_fail
+  expect_out "ClusterIssuer prod not found (available: letsencrypt staging)"
+  expect_no_install
+  run STUB_ISSUERS= -- --yes --domain cast.example.org --cert-manager-issuer letsencrypt
+  expect_fail
+  expect_out "cert-manager is not installed"
+  expect_no_install
+  run STUB_ISSUERS="letsencrypt:False" -- --yes --domain cast.example.org --cert-manager-issuer letsencrypt
+  expect_status 0
+  expect_out "warning: ClusterIssuer letsencrypt is not Ready"
+  # A dry run checks nothing.
+  run STUB_ISSUERS= -- --yes --dry-run --domain cast.example.org --cert-manager-issuer letsencrypt
+  expect_status 0
+}
+
+case_issuer_not_ready_label() {
+  local a
+  a="$(answers "" "" cast.example.org 1 "" "")"
+  run ZENITCAST_INSTALL_TTY="$a" STUB_ISSUERS="letsencrypt:False staging" --
+  expect_status 0
+  expect_out "certificate from cert-manager ClusterIssuer letsencrypt (not ready)"
+  expect_out "certificate from cert-manager ClusterIssuer staging"
+  expect_no_out "ClusterIssuer staging (not ready)"
+}
+
+case_certificate_timeout() {
+  run STUB_INGRESS_HOST=cast.example.org STUB_CERT_FAIL=yes -- --yes --domain cast.example.org --cert-manager-issuer letsencrypt
+  expect_status 0
+  expect_out "certificate zenitcast-tls is not ready yet: Issuing certificate as Secret does not exist"
+  expect_out "kubectl -n zenitcast describe certificate zenitcast-tls"
+  expect_out "kubectl -n zenitcast get challenges"
+  expect_out "works once DNS points to the ingress controller"
+}
+
+case_tls_secret_missing() {
+  run -- --yes --domain cast.example.org --tls-secret cast-tls
+  expect_status 0
+  expect_out "warning: no Secret cast-tls of type kubernetes.io/tls in namespace zenitcast"
+  run STUB_TLS_SECRET_TYPE=kubernetes.io/tls -- --yes --domain cast.example.org --tls-secret cast-tls
+  expect_status 0
+  expect_no_out "no Secret cast-tls"
+}
+
+case_ingress_class_resolution() {
+  run -- --yes --domain cast.example.org --ingress-class haproxy --no-tls
+  expect_fail
+  expect_out "IngressClass haproxy not found (available: nginx traefik"
+  expect_no_install
+  # No default class: the only class is used, with a warning.
+  run STUB_INGRESSCLASSES="traefik:traefik.io/ingress-controller:" -- --yes --domain cast.example.org --no-tls
+  expect_status 0
+  expect_install --set-string ingress.className=traefik
+  expect_out "no IngressClass is marked as cluster default: using the only one, traefik"
+  # Two classes, none the default: warn, no class set.
+  run STUB_INGRESSCLASSES="a:x: b:y:" -- --yes --domain cast.example.org --no-tls
+  expect_status 0
+  expect_out "none is the cluster default (available: a b)"
+  expect_no_install_arg ingress.className
+}
+
+case_ingress_not_picked_up() {
+  run STUB_INGRESS_HOST=cast.example.org STUB_INGRESS_LB= -- --yes --domain cast.example.org --no-tls
+  expect_status 0
+  expect_out "no ingress controller has picked it up"
+  expect_out "kubectl get ingressclass"
+  run STUB_INGRESS_HOST=cast.example.org -- --yes --domain cast.example.org --no-tls
+  expect_no_out "no ingress controller has picked it up"
+}
+
+case_upgrade_backup() {
+  run STUB_RELEASE=yes -- --yes
+  expect_status 0
+  expect_out "Chart:       0.3.0 -> 0.3.0 (app v0.1.0 -> v0.1.0)"
+  expect_cmd "kubectl -n zenitcast exec zenitcast-postgresql-0 -- sh -c pg_dump -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -Fc"
+  local f
+  f="$(find "$cwd" -name 'zenitcast-zenitcast-*.dump' | head -n 1)"
+  if [ -z "$f" ]; then
+    fail "no dump file in the working directory"
+  else
+    case "$(basename "$f")" in
+      zenitcast-zenitcast-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9].dump) ;;
+      *) fail "unexpected dump name $(basename "$f")" ;;
+    esac
+    [ "$(stat -c %a "$f")" = 600 ] || fail "dump mode $(stat -c %a "$f"), expected 600"
+    [ "$(cat "$f")" = PGDMP-test ] || fail "dump content"
+  fi
+  expect_out "Database backup: ./zenitcast-zenitcast-"
+  expect_out "pg_restore -U"
+  # The dump comes before the upgrade.
+  local dump_line install_line_no
+  dump_line="$(grep -n 'exec zenitcast-postgresql-0' "$log" | head -n 1 | cut -d: -f1)"
+  install_line_no="$(grep -n '^helm upgrade --install' "$log" | head -n 1 | cut -d: -f1)"
+  [ -n "$dump_line" ] && [ -n "$install_line_no" ] && [ "$dump_line" -lt "$install_line_no" ] ||
+    fail "dump not before helm upgrade"
+}
+
+case_upgrade_backup_options() {
+  run STUB_RELEASE=yes -- --yes --backup "$work/my.dump"
+  expect_status 0
+  [ -f "$work/my.dump" ] || fail "--backup file missing"
+  expect_out "Backup:      database dump to $work/my.dump"
+  # An existing file is never overwritten.
+  run STUB_RELEASE=yes -- --yes --backup "$work/my.dump"
+  expect_fail
+  expect_out "exists already"
+  expect_no_install
+  run STUB_RELEASE=yes -- --yes --no-backup
+  expect_status 0
+  expect_out "Backup:      none (--no-backup)"
+  expect_no_cmd "pg_dump"
+  run STUB_RELEASE=yes -- --yes --dry-run
+  expect_status 0
+  expect_out "Dry run: the database would be backed up first"
+  expect_no_cmd "exec zenitcast-postgresql-0"
+  [ -z "$(ls "$cwd")" ] || fail "dry run wrote a file"
+  run STUB_RELEASE=yes STUB_DUMP_FAIL=yes -- --yes
+  expect_fail
+  expect_out "database backup failed: upgrade aborted"
+  expect_no_install
+  [ -z "$(ls "$cwd")" ] || fail "failed dump left a file"
+  run STUB_RELEASE=yes -- --yes --backup x.dump --no-backup
+  expect_fail
+  expect_out "use either --backup or --no-backup"
+}
+
+case_upgrade_backup_interactive() {
+  local a
+  # namespace, chart version, backup: n, confirm.
+  a="$(answers "" "" n "")"
+  run ZENITCAST_INSTALL_TTY="$a" STUB_RELEASE=yes --
+  expect_status 0
+  expect_out "before the upgrade? [Y/n]"
+  expect_out "Backup:      none (declined)"
+  expect_no_cmd "pg_dump"
+}
+
+case_upgrade_external_db_reminder() {
+  run STUB_RELEASE=yes STUB_NO_PG=yes STUB_VALUES='{"publicUrl":"","secrets":{"existingSecret":"my-db"}}' -- --yes
+  expect_status 0
+  expect_out "external database: back it up yourself"
+  expect_out "Reminder: back up your external database"
+  expect_no_cmd "pg_dump"
+}
+
+case_upgrade_downgrade_warning() {
+  run STUB_RELEASE=yes STUB_CHART=zenitcast-0.4.0 -- --yes --version 0.3.0 --no-backup
+  expect_status 0
+  expect_out "Chart:       0.4.0 -> 0.3.0 (app v0.1.0 -> v0.2.0)"
+  expect_out "warning: this is a downgrade (chart 0.4.0 -> 0.3.0)"
+  run STUB_RELEASE=yes STUB_CHART=zenitcast-0.3.0-edge.9 -- --yes --version 0.3.0-edge.20 --no-backup
+  expect_no_out "downgrade"
+  run STUB_RELEASE=yes STUB_CHART=zenitcast-0.3.0 -- --yes --version 0.3.0-edge.20 --no-backup
+  expect_out "this is a downgrade"
+}
+
+case_setup_status() {
+  run STUB_SETUP=false -- --yes
+  expect_status 0
+  expect_cmd "kubectl -n zenitcast exec deploy/zenitcast-app -- curl -fsS --max-time 10 http://127.0.0.1:8080/api/setup/status"
+  expect_out "2. Setup already done: sign in with your admin account"
+  expect_no_out "test-setup-key"
+  expect_no_cmd "jsonpath={.data.setup-key}"
+  run STUB_SETUP=true -- --yes
+  expect_out "Setup key: test-setup-key"
+  # Status unknown: the key is shown.
+  run STUB_SETUP=error -- --yes
+  expect_out "Setup key: test-setup-key"
+}
+
+case_redirect_uris() {
+  run STUB_INGRESS_HOST=cast.example.org -- --yes --domain cast.example.org --cert-manager-issuer letsencrypt
+  expect_status 0
+  expect_out "3. Connect platforms"
+  local p
+  for p in linkedin x reddit meta; do
+    expect_out "https://cast.example.org/api/oauth/${p}/callback"
+  done
+  expect_out "Mastodon registers itself"
+  expect_out "docs/USER_GUIDE.md, section 10"
+  expect_no_out "need an HTTPS redirect URL"
+  # Port-forward (localhost): no warning.
+  run -- --yes
+  expect_out "http://localhost:8080/api/oauth/linkedin/callback"
+  expect_no_out "need an HTTPS redirect URL"
+}
+
+case_http_redirect_warning() {
+  run STUB_SVC_TYPE=NodePort STUB_NODEPORT=30080 -- --yes --service-type NodePort --node-port 30080
+  expect_status 0
+  expect_out "http://10.0.0.5:30080/api/oauth/x/callback"
+  expect_out "warning: LinkedIn, X and Meta need an HTTPS redirect URL"
 }
 
 start=$SECONDS
@@ -969,6 +1327,26 @@ t "invalid: service type" case_bad_service_type
 t "invalid: unknown option" case_unknown_option
 t "--dry-run changes nothing" case_dry_run
 t "--help" case_help
+t "helm install fails: diagnosis" case_install_fails_diagnose
+t "helm install fails with --external-db: NetworkPolicy hint" case_install_fails_external_db
+t "pending release is refused with the recovery command" case_pending_release
+t "--yes --domain needs a TLS choice" case_tls_choice_required
+t "--yes --domain uses the single Ready ClusterIssuer" case_tls_single_ready_issuer
+t "--tls-upstream" case_tls_upstream
+t "cert-manager: unknown issuer, missing CRD, not Ready" case_issuer_checks
+t "interactive: not-ready ClusterIssuer is marked" case_issuer_not_ready_label
+t "certificate not ready in time: warning" case_certificate_timeout
+t "--tls-secret that does not exist: warning" case_tls_secret_missing
+t "IngressClass: unknown, only class, no default" case_ingress_class_resolution
+t "Ingress without an address: warning" case_ingress_not_picked_up
+t "upgrade: database dump before helm upgrade" case_upgrade_backup
+t "upgrade: --backup, --no-backup, --dry-run, failed dump" case_upgrade_backup_options
+t "interactive: upgrade, backup declined" case_upgrade_backup_interactive
+t "upgrade with an external database: reminder" case_upgrade_external_db_reminder
+t "upgrade: downgrade warning" case_upgrade_downgrade_warning
+t "next steps: setupRequired true, false, unknown" case_setup_status
+t "next steps: OAuth redirect URIs" case_redirect_uris
+t "next steps: http public URL warning" case_http_redirect_warning
 
 echo
 echo "$passed passed, $failed failed ($((SECONDS - start))s)"
