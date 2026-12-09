@@ -105,7 +105,7 @@ func (s *Server) putOAuthClient(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "oauth.client.update", "platform", p, map[string]any{"secretChanged": in.ClientSecret != nil})
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionOAuthClientUpdate, audit.TargetPlatform, p, map[string]any{"secretChanged": in.ClientSecret != nil})
 	writeJSON(w, http.StatusOK, map[string]any{"clientId": c.ClientID, "configured": c.ClientSecret != "", "redirectUri": s.redirectURI(p)})
 }
 
@@ -373,35 +373,46 @@ func (s *Server) testAccount(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	conn, ok := s.opts.Registry.Get(stored.Platform)
-	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": "Für diese Plattform ist kein Connector verfügbar."})
-		return
+	ok, msg, status := s.runAccountTest(r.Context(), stored)
+	details := map[string]any{"platform": stored.Platform, "ok": ok}
+	if status != "" {
+		details["status"] = status
 	}
-	tester, ok := conn.(publish.ConnectionTester)
-	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Diese Plattform bietet keinen Verbindungstest. Die Zugangsdaten sind gespeichert."})
-		return
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAccountTest, audit.TargetAccount, id.String(), details)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "message": msg})
+}
+
+// runAccountTest checks the stored credentials with the platform's
+// connection test and updates the account status. status is the new
+// status when it changed, else "".
+func (s *Server) runAccountTest(ctx context.Context, stored *domain.PlatformAccount) (ok bool, msg, status string) {
+	conn, found := s.opts.Registry.Get(stored.Platform)
+	if !found {
+		return false, "Für diese Plattform ist kein Connector verfügbar.", ""
+	}
+	tester, can := conn.(publish.ConnectionTester)
+	if !can {
+		return true, "Diese Plattform bietet keinen Verbindungstest. Die Zugangsdaten sind gespeichert.", ""
 	}
 	acc, err := s.vault.Account(stored)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": publishMessage(err)})
-		return
+		return false, publishMessage(err), ""
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	msg, err := tester.TestConnection(ctx, acc)
+	msg, err = tester.TestConnection(tctx, acc)
 	if err != nil {
 		if publish.ErrorCode(err) == publish.CodeAuth {
-			_ = s.st.SetPlatformAccountStatus(r.Context(), id, AccountExpired)
+			_ = s.st.SetPlatformAccountStatus(ctx, stored.ID, AccountExpired)
+			status = AccountExpired
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": publishMessage(err)})
-		return
+		return false, publishMessage(err), status
 	}
 	if stored.Status != AccountConnected {
-		_ = s.st.SetPlatformAccountStatus(r.Context(), id, AccountConnected)
+		_ = s.st.SetPlatformAccountStatus(ctx, stored.ID, AccountConnected)
+		status = AccountConnected
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+	return true, msg, status
 }
 
 func publishMessage(err error) string {
@@ -704,6 +715,8 @@ func (s *Server) createCampaign(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionCampaignCreate, audit.TargetCampaign, c.ID.String(),
+		map[string]any{"slug": c.Slug, "name": c.Name, "active": c.Active})
 	writeJSON(w, http.StatusCreated, c)
 }
 
@@ -749,7 +762,33 @@ func (s *Server) updateCampaign(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionCampaignUpdate, audit.TargetCampaign, c.ID.String(),
+		campaignChanges(c, in))
 	writeJSON(w, http.StatusOK, c)
+}
+
+// campaignChanges lists the fields a PATCH sent, with their new values.
+func campaignChanges(c *domain.Campaign, in campaignInput) map[string]any {
+	ch := map[string]any{}
+	if in.Slug != nil {
+		ch["slug"] = c.Slug
+	}
+	if in.Name != nil {
+		ch["name"] = c.Name
+	}
+	if in.Description != nil {
+		ch["description"] = "changed"
+	}
+	if in.StartsAt.Set {
+		ch["startsAt"] = c.StartsAt
+	}
+	if in.EndsAt.Set {
+		ch["endsAt"] = c.EndsAt
+	}
+	if in.Active != nil {
+		ch["active"] = c.Active
+	}
+	return ch
 }
 
 func (s *Server) deleteCampaign(w http.ResponseWriter, r *http.Request) {
@@ -766,6 +805,7 @@ func (s *Server) deleteCampaign(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionCampaignDelete, audit.TargetCampaign, id.String(), nil)
 	noContent(w)
 }
 

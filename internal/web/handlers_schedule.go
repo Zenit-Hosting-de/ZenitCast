@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/schedule"
@@ -155,6 +156,26 @@ func (s *Server) applySlot(r *http.Request, ts *domain.TimeSlot, in slotInput) e
 	return nil
 }
 
+// slotDetails describes a slot in the audit log.
+func slotDetails(ts *domain.TimeSlot) map[string]any {
+	return map[string]any{"platform": ts.Platform, "accountId": ts.AccountID, "weekday": int(ts.Weekday),
+		"localTime": ts.LocalTime, "timezone": ts.Timezone, "active": ts.Active}
+}
+
+// slotChanges lists the fields a PATCH sent, with their new values.
+func slotChanges(ts *domain.TimeSlot, in slotInput) map[string]any {
+	all := slotDetails(ts)
+	sent := map[string]bool{"platform": in.Platform != nil, "accountId": in.AccountID.Set, "weekday": in.Weekday != nil,
+		"localTime": in.LocalTime != nil, "timezone": in.Timezone != nil, "active": in.Active != nil}
+	ch := map[string]any{}
+	for k, ok := range sent {
+		if ok {
+			ch[k] = all[k]
+		}
+	}
+	return ch
+}
+
 func (s *Server) listSlots(w http.ResponseWriter, r *http.Request) {
 	list, err := s.st.ListTimeSlots(r.Context(), r.URL.Query().Get("platform"))
 	if err != nil {
@@ -179,6 +200,7 @@ func (s *Server) createSlot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionSlotCreate, audit.TargetSlot, ts.ID.String(), slotDetails(ts))
 	writeJSON(w, http.StatusCreated, ts)
 }
 
@@ -206,6 +228,7 @@ func (s *Server) updateSlot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionSlotUpdate, audit.TargetSlot, ts.ID.String(), slotChanges(ts, in))
 	writeJSON(w, http.StatusOK, ts)
 }
 
@@ -219,6 +242,7 @@ func (s *Server) deleteSlot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionSlotDelete, audit.TargetSlot, id.String(), nil)
 	noContent(w)
 }
 

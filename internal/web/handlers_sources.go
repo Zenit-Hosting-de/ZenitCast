@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
@@ -348,7 +349,7 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 	if keyChange != nil && *keyChange != "" {
 		details["accessKey"] = "set"
 	}
-	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "source.create", "source", src.ID.String(), details)
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionSourceCreate, audit.TargetSource, src.ID.String(), details)
 	view, err := s.sourceView(r.Context(), src)
 	if err != nil {
 		s.fail(w, r, err)
@@ -477,7 +478,7 @@ func (s *Server) updateSource(w http.ResponseWriter, r *http.Request) {
 	if a := keyAuditValue(keyChange); a != "" {
 		details["accessKey"] = a
 	}
-	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "source.update", "source", src.ID.String(), details)
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionSourceUpdate, audit.TargetSource, src.ID.String(), details)
 	view, err := s.sourceView(r.Context(), src)
 	if err != nil {
 		s.fail(w, r, err)
@@ -503,7 +504,7 @@ func (s *Server) deleteSource(w http.ResponseWriter, r *http.Request) {
 	if err := s.vault.SetSourceAccessKey(r.Context(), id, ""); err != nil {
 		s.log.Warn("remove access key of deleted source", "source", id, "err", err)
 	}
-	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "source.delete", "source", id.String(), nil)
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionSourceDelete, audit.TargetSource, id.String(), nil)
 	noContent(w)
 }
 
@@ -522,6 +523,8 @@ func (s *Server) pollSource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionSourcePoll, audit.TargetSource, id.String(),
+		map[string]any{"newItems": n})
 	writeJSON(w, http.StatusOK, map[string]int{"newItems": n})
 }
 
@@ -582,7 +585,7 @@ func (s *Server) generateItemIdeas(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "source.item.ideas", "source_item", item.ID.String(),
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionSourceItemIdeas, audit.TargetSourceItem, item.ID.String(),
 		map[string]any{"source": id.String(), "job": job.ID.String()})
 	writeJSON(w, http.StatusAccepted, map[string]string{"jobId": job.ID.String()})
 }

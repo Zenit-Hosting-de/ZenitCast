@@ -395,7 +395,7 @@ func (s *Server) unpauseAdapter(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), "llm.unpause", audit.TargetAdapter, id, nil)
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAdapterUnpause, audit.TargetAdapter, id, nil)
 	noContent(w)
 }
 
@@ -424,6 +424,8 @@ func (s *Server) probeAdapter(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAdapterProbe, audit.TargetAdapter, id,
+		map[string]any{"health": st.Health})
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -519,6 +521,8 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionJobRetry, audit.TargetJob, id.String(),
+		map[string]any{"task": job.Task})
 	writeJSON(w, http.StatusOK, job)
 }
 

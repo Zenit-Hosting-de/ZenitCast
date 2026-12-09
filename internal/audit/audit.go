@@ -12,6 +12,7 @@ import (
 )
 
 // Common action names. Other packages may use their own "area.verb" names.
+// Stored values must never change: the audit filter matches old rows by them.
 const (
 	ActionSetupComplete     = "setup.complete"
 	ActionLogin             = "auth.login"
@@ -34,16 +35,38 @@ const (
 	ActionAdapterToken       = "llm.token"
 	ActionAccountCreate      = "account.create"
 	ActionAccountDelete      = "account.delete"
+	ActionAccountTest        = "account.test"
+	ActionOAuthClientUpdate  = "oauth.client.update"
+	ActionAdapterUnpause     = "llm.unpause"
+	ActionAdapterProbe       = "llm.probe"
+	ActionJobRetry           = "llm.job_retry"
+	ActionSlotCreate         = "slot.create"
+	ActionSlotUpdate         = "slot.update"
+	ActionSlotDelete         = "slot.delete"
+	ActionCampaignCreate     = "campaign.create"
+	ActionCampaignUpdate     = "campaign.update"
+	ActionCampaignDelete     = "campaign.delete"
+	ActionSourceCreate       = "source.create"
+	ActionSourceUpdate       = "source.update"
+	ActionSourceDelete       = "source.delete"
+	ActionSourcePoll         = "source.poll"
+	ActionSourceItemIdeas    = "source.item.ideas"
 )
 
 // Common target types.
 const (
-	TargetUser    = "user"
-	TargetConfig  = "config"
-	TargetDraft   = "draft"
-	TargetAdapter = "adapter"
-	TargetAccount = "account"
-	TargetSystem  = "system"
+	TargetUser       = "user"
+	TargetConfig     = "config"
+	TargetDraft      = "draft"
+	TargetAdapter    = "adapter"
+	TargetAccount    = "account"
+	TargetSystem     = "system"
+	TargetPlatform   = "platform"
+	TargetSlot       = "slot"
+	TargetCampaign   = "campaign"
+	TargetSource     = "source"
+	TargetSourceItem = "source_item"
+	TargetJob        = "llm_job"
 )
 
 // Inserter is the part of the store the logger needs
