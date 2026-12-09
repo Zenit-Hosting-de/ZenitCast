@@ -2,9 +2,14 @@ package discord
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
@@ -92,5 +97,127 @@ func TestTestConnectionErrors(t *testing.T) {
 	}
 	if _, err := New(Options{}).TestConnection(context.Background(), publish.Account{}); publish.ErrorCode(err) != publish.CodeInvalidAccount {
 		t.Fatalf("missing credentials: %v", err)
+	}
+}
+
+// recorder keeps what Publish stores with Attempt.SaveState.
+type recorder struct{ state json.RawMessage }
+
+func (r *recorder) attempt(n int, state json.RawMessage) publish.Attempt {
+	return publish.Attempt{Number: n, FirstAttemptAt: time.Now(), State: state,
+		SaveState: func(_ context.Context, s json.RawMessage) error { r.state = s; return nil }}
+}
+
+func publishAttempt(c *Connector, acc publish.Account, a publish.Attempt) (publish.PublishResult, error) {
+	ctx := publish.WithAttempt(context.Background(), a)
+	return c.Publish(ctx, acc, publish.PostContent{Text: "Hallo"}, "key")
+}
+
+// Discord created the message but the answer was lost: the automatic retry
+// must not post again and asks the user to check the channel instead.
+func TestPublishLostAnswerIsNotRetried(t *testing.T) {
+	var posts atomic.Int32
+	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			return
+		}
+		posts.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	})
+	rec := &recorder{}
+	_, err := publishAttempt(c, acc, rec.attempt(1, nil))
+	if !publish.IsTransient(err) || posts.Load() != 1 {
+		t.Fatalf("first attempt: err %v posts %d", err, posts.Load())
+	}
+	var st attemptState
+	if json.Unmarshal(rec.state, &st) != nil || st.SentAt == "" {
+		t.Fatalf("state %s", rec.state)
+	}
+
+	_, err = publishAttempt(c, acc, rec.attempt(2, rec.state))
+	var e *publish.Error
+	if !errors.As(err, &e) || e.Code != CodeUncertain || publish.IsTransient(err) ||
+		!strings.Contains(e.Message, "möglicherweise bereits gesendet") {
+		t.Fatalf("retry: err %#v", err)
+	}
+	if posts.Load() != 1 {
+		t.Fatalf("retry posted again: %d posts", posts.Load())
+	}
+
+	// A manual resend starts again at attempt 1 and posts.
+	_, _ = publishAttempt(c, acc, rec.attempt(1, rec.state))
+	if posts.Load() != 2 {
+		t.Fatalf("manual resend: %d posts", posts.Load())
+	}
+}
+
+// A request that never left the client (dial failure) or that Discord
+// refused (429) is safe to retry: the retry posts exactly once.
+func TestPublishRetryAfterUnsentRequest(t *testing.T) {
+	var posts atomic.Int32
+	limited := true
+	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			return
+		}
+		if limited {
+			limited = false
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"retry_after":1}`))
+			return
+		}
+		posts.Add(1)
+		_, _ = w.Write([]byte(`{"id":"999"}`))
+	})
+	var dials atomic.Int32
+	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if dials.Add(1) == 1 {
+			return nil, errors.New("dial tcp: connection refused")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}}
+	c.http = publish.NewHTTP(publish.HTTPOptions{Transport: tr})
+
+	rec := &recorder{}
+	if _, err := publishAttempt(c, acc, rec.attempt(1, nil)); !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeNetwork {
+		t.Fatalf("dial failure: %v", err)
+	}
+	if earlierSent(rec.state) {
+		t.Fatalf("dial failure kept sentAt: %s", rec.state)
+	}
+	if _, err := publishAttempt(c, acc, rec.attempt(2, rec.state)); publish.ErrorCode(err) != publish.CodeRateLimit {
+		t.Fatalf("rate limit: %v", err)
+	}
+	if earlierSent(rec.state) {
+		t.Fatalf("429 kept sentAt: %s", rec.state)
+	}
+	res, err := publishAttempt(c, acc, rec.attempt(3, rec.state))
+	if err != nil || res.ExternalID != "999" || posts.Load() != 1 {
+		t.Fatalf("retry: res %+v err %v posts %d", res, err, posts.Load())
+	}
+}
+
+// Without a way to store state (SaveState nil) Publish still posts.
+func TestPublishWithoutSaveState(t *testing.T) {
+	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"999"}`))
+	})
+	res, err := publishAttempt(c, acc, publish.Attempt{Number: 1})
+	if err != nil || res.ExternalID != "999" {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	if _, err := publishAttempt(c, acc, publish.Attempt{Number: 1}); err != nil {
+		t.Fatal(err)
+	}
+	bad := &recorder{}
+	a := bad.attempt(1, nil)
+	a.SaveState = func(context.Context, json.RawMessage) error { return errors.New("db down") }
+	if _, err := publishAttempt(c, acc, a); !publish.IsTransient(err) {
+		t.Fatalf("SaveState failure: %v", err)
 	}
 }

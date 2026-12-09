@@ -6,10 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -17,6 +21,21 @@ import (
 
 // MaxLength is the Discord message content limit.
 const MaxLength = 2000
+
+// CodeUncertain is the error code of a retry that is not sent because an
+// earlier attempt's request reached Discord without a usable answer: the
+// message may exist already.
+const CodeUncertain = "uncertain"
+
+// uncertainMessage is the UI text of CodeUncertain.
+const uncertainMessage = "Discord hat nicht geantwortet; die Nachricht wurde möglicherweise bereits gesendet. " +
+	"Prüfe den Kanal und sende sie bei Bedarf erneut."
+
+// attemptState is what Publish stores with publish.Attempt.SaveState.
+type attemptState struct {
+	// SentAt is set (RFC 3339) once a request may have reached Discord.
+	SentAt string `json:"sentAt,omitempty"`
+}
 
 // Credentials is the decrypted credential blob of a Discord account.
 type Credentials struct {
@@ -159,8 +178,16 @@ type executeBody struct {
 }
 
 // Publish executes the webhook with wait=true and returns the message id.
-// Mentions (@everyone, roles, users) are never resolved. Discord webhooks have
-// no idempotency support; the key is ignored.
+// Mentions (@everyone, roles, users) are never resolved.
+//
+// Discord webhooks have no idempotency support and no way to look up an
+// earlier message, so the key is ignored and duplicates are prevented with
+// the attempt state instead: before the request, sentAt is stored with
+// Attempt.SaveState. A retry (Attempt.Number > 1) whose state carries
+// sentAt is not sent and fails permanently with CodeUncertain; the user
+// checks the channel and resends manually (a manual retry starts again at
+// attempt 1). When the request provably never left the client (DNS or dial
+// failure), sentAt is cleared again so the automatic retry is safe.
 func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, _ string) (publish.PublishResult, error) {
 	u, raw, st, err := c.webhook(acc)
 	if err != nil {
@@ -188,8 +215,33 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	att, _ := publish.AttemptFrom(ctx)
+	if att.Number > 1 && earlierSent(att.State) {
+		return publish.PublishResult{}, publish.Permanent(CodeUncertain, uncertainMessage, nil)
+	}
+	if att.SaveState != nil {
+		st, _ := json.Marshal(attemptState{SentAt: time.Now().UTC().Format(time.RFC3339)})
+		if err := att.SaveState(ctx, st); err != nil {
+			// Without the marker a failed request could not be told apart
+			// from one that never left; do not send.
+			return publish.PublishResult{}, publish.Transient(publish.CodeServer,
+				"Der Sendeversuch konnte nicht vorgemerkt werden.", err)
+		}
+	}
+	// gotConn is set once a connection to the server exists: from then on
+	// the request may have been (partly) written.
+	var gotConn atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
+	}))
+
 	var msg message
 	if _, err := c.http.Do(req, &msg, raw); err != nil {
+		if att.SaveState != nil && (!gotConn.Load() || notCreated(err)) {
+			// The request never left the client, or Discord answered that
+			// it did not create the message: a retry is safe.
+			_ = att.SaveState(context.WithoutCancel(ctx), json.RawMessage(`{}`))
+		}
 		return publish.PublishResult{}, err
 	}
 	if msg.ID == "" {
@@ -205,6 +257,20 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		res.URL = fmt.Sprintf("%s/channels/%s/%s/%s", c.webURL, msg.GuildID, msg.ChannelID, msg.ID)
 	}
 	return res, nil
+}
+
+// notCreated reports whether err is a 4xx answer (including 429): Discord
+// refused the request, so no message exists.
+func notCreated(err error) bool {
+	var e *publish.Error
+	return errors.As(err, &e) && e.Status >= 400 && e.Status < 500
+}
+
+// earlierSent reports whether an earlier attempt's state says its request
+// may have reached Discord.
+func earlierSent(state json.RawMessage) bool {
+	var st attemptState
+	return len(state) > 0 && json.Unmarshal(state, &st) == nil && st.SentAt != ""
 }
 
 // webhookGuildID reads guild_id from the webhook object (GET on the webhook
