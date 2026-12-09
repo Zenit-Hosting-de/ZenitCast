@@ -128,14 +128,19 @@ test('Freigabe: edits and approvals of an outdated version are refused with 409'
 
   await text.fill('Meine Fassung');
   await page.getByRole('button', { name: 'Speichern' }).click();
+  // The editor loads the current state, keeps the text and asks.
+  const conflict = page.getByRole('dialog', { name: 'Entwurf wurde geändert' });
+  await expect(conflict).toBeVisible();
+  // Closing without saving keeps the text unsaved in the editor.
+  await conflict.getByRole('button', { name: 'Nicht speichern' }).click();
   await expect(
-    page.getByText('Nicht gespeichert: Der Datensatz wurde inzwischen geändert.', {
-      exact: false,
-    }),
+    page.getByText('Nicht gespeichert – dein Text ist noch im Editor.', { exact: false }),
   ).toBeVisible();
+  await expect(text).toHaveValue('Meine Fassung');
   expect(state.drafts.find((d) => d.id === 'draft-1')!.text).not.toBe('Meine Fassung');
 
-  // The approval of the version on screen (1) is refused as well.
+  // Someone saves again; the approval of the version on screen (2) is refused as well.
+  state.drafts.find((d) => d.id === 'draft-1')!.version = 3;
   await page.getByRole('button', { name: 'Verwerfen' }).click();
   await page.getByRole('button', { name: 'Freigeben' }).click();
   const approve = page.getByRole('dialog', { name: 'Entwurf freigeben?' });
@@ -149,7 +154,7 @@ test('Freigabe: edits and approvals of an outdated version are refused with 409'
       },
     ),
   ).toBeVisible();
-  await expect(page.getByText('Version 2', { exact: false })).toBeVisible();
+  await expect(page.getByText('Version 3', { exact: false })).toBeVisible();
   expect(state.drafts.find((d) => d.id === 'draft-1')!.status).toBe('IN_REVIEW');
 });
 
