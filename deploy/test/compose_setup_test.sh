@@ -227,6 +227,8 @@ case_fresh() {
   expect_env COMPOSE_FILE compose.json
   expect_env COMPOSE_PROFILES deps
   expect_env ZENITCAST_HTTP_BIND 127.0.0.1
+  expect_env ZENITCAST_METRICS_ADDR :9090
+  expect_no_out "/metrics is now served"
   expect_cmd "openssl rand -base64 32"
   expect_cmd "openssl rand -hex 24"
   expect_cmd "raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/v0.10.0/deploy/compose/compose.json"
@@ -503,6 +505,8 @@ case_old_env_upgraded() {
   expect_env COMPOSE_PROFILES deps
   expect_env ZENITCAST_PUBLIC_URL https://old.example.org
   expect_out "published on 127.0.0.1 only"
+  expect_env ZENITCAST_METRICS_ADDR :9090
+  expect_out "/metrics is now served on port 9090"
   expect_no_cmd "raw.githubusercontent.com"
   # The bundled database is dumped before the update although the old .env
   # had no COMPOSE_PROFILES.
@@ -511,6 +515,29 @@ case_old_env_upgraded() {
   ls "$inst"/backups/zenitcast-*.dump >/dev/null 2>&1 || fail "no database dump"
   [ "$(grep -n 'pg_dump' "$log" | cut -d: -f1)" -lt "$(grep -n 'compose pull' "$log" | cut -d: -f1)" ] ||
     fail "backup not before pull"
+}
+
+case_metrics_opt_out_kept() {
+  # An explicit empty ZENITCAST_METRICS_ADDR keeps /metrics on the web port.
+  run -- --yes
+  sed -i.bak 's/^ZENITCAST_METRICS_ADDR=.*/ZENITCAST_METRICS_ADDR=/' "$inst/.env" && rm -f "$inst/.env.bak"
+  run -- --yes
+  expect_status 0
+  expect_env ZENITCAST_METRICS_ADDR ""
+  expect_no_out "/metrics is now served"
+}
+
+case_caddy_blocks_metrics() {
+  local caddy="$compose_dir/Caddyfile"
+  grep -qE '^[[:space:]]*@metrics path /metrics /metrics/\*[[:space:]]*$' "$caddy" || fail "Caddyfile lacks the @metrics matcher"
+  grep -qE '^[[:space:]]*respond @metrics 404[[:space:]]*$' "$caddy" || fail "Caddyfile does not answer @metrics with 404"
+  local respond proxy
+  respond="$(grep -nE 'respond @metrics' "$caddy" | head -n 1 | cut -d: -f1)"
+  proxy="$(grep -nE 'reverse_proxy' "$caddy" | head -n 1 | cut -d: -f1)"
+  [ -n "$respond" ] && [ -n "$proxy" ] && [ "$respond" -lt "$proxy" ] || fail "respond @metrics must come before reverse_proxy"
+  grep -qE '^ZENITCAST_METRICS_ADDR=:9090$' "$compose_dir/example.env" || fail "example.env does not set ZENITCAST_METRICS_ADDR=:9090"
+  grep -qF '9090' "$compose_dir/compose.json" && fail "compose.json publishes the metrics port"
+  return 0
 }
 
 case_update_starts_stopped_postgres() {
@@ -615,6 +642,8 @@ t "existing volume without .env is refused" case_existing_volume_without_env
 t "old .env is completed, secrets kept" case_old_env_upgraded
 t "checkout files are not downloaded" case_checkout_no_download
 t "update starts a stopped PostgreSQL for the dump" case_update_starts_stopped_postgres
+t "explicit empty metrics address is kept" case_metrics_opt_out_kept
+t "Caddyfile blocks /metrics, metrics port stays internal" case_caddy_blocks_metrics
 t "--domain without Caddyfile leaves .env alone" case_domain_without_caddy
 t "app not ready fails" case_not_ready
 t "setup already done" case_setup_done

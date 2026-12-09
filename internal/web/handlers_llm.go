@@ -524,7 +524,9 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request) {
 
 // healthLLM serves GET /api/health/llm: the overall status (UP, DEGRADED
 // when an enabled adapter is not UP, DOWN when none is usable) and the
-// state of every adapter.
+// health of every adapter. The route is public for monitoring, so an
+// anonymous caller gets only id and health per adapter; installed version,
+// pause end and last probe need a valid session.
 func (s *Server) healthLLM(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -544,10 +546,14 @@ func (s *Server) healthLLM(w http.ResponseWriter, r *http.Request) {
 		Status   string  `json:"status"`
 		Adapters []entry `json:"adapters"`
 	}{Status: "UP", Adapters: make([]entry, 0, len(states))}
+	_, detail := auth.PrincipalFrom(r.Context())
 	up, enabled := 0, 0
 	for _, st := range states {
-		out.Adapters = append(out.Adapters, entry{Adapter: st.Adapter, Health: st.Health, PausedUntil: st.PausedUntil,
-			Version: st.InstalledVersion, LastProbeAt: st.LastProbeAt})
+		e := entry{Adapter: st.Adapter, Health: st.Health}
+		if detail {
+			e.PausedUntil, e.Version, e.LastProbeAt = st.PausedUntil, st.InstalledVersion, st.LastProbeAt
+		}
+		out.Adapters = append(out.Adapters, e)
 		if st.Health == domain.HealthDisabled {
 			continue
 		}

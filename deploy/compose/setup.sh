@@ -471,6 +471,8 @@ fi
 
 # --- .env completion -----------------------------------------------------------
 generated=""
+# metrics_moved: complete_env added ZENITCAST_METRICS_ADDR to an existing .env.
+metrics_moved=false
 # complete_env: settings that older .env files lack. COMPOSE_FILE and
 # COMPOSE_PROFILES make plain "docker compose" commands (and the backup) find
 # compose.json and the bundled database; POSTGRES_PASSWORD is required by
@@ -485,6 +487,13 @@ complete_env() {
     else
       env_set COMPOSE_PROFILES deps
     fi
+  fi
+  if ! env_has ZENITCAST_METRICS_ADDR; then
+    # /metrics moves off the web port to its own address, which compose.json
+    # does not publish: only the compose network can scrape it. An explicit
+    # empty value in .env keeps /metrics on the web port.
+    env_set ZENITCAST_METRICS_ADDR ":9090"
+    metrics_moved=true
   fi
   if [ -z "$(env_get POSTGRES_PASSWORD)" ]; then
     if docker volume inspect zenitcast_postgres-data >/dev/null 2>&1; then
@@ -596,6 +605,9 @@ chmod 600 .env
 complete_env
 if [ "$fresh" = false ] && ! env_has ZENITCAST_HTTP_BIND; then
   warn "the web UI port is now published on 127.0.0.1 only; set ZENITCAST_HTTP_BIND=0.0.0.0 in .env to publish it on all interfaces again"
+fi
+if [ "$fresh" = false ] && [ "$metrics_moved" = true ]; then
+  warn "/metrics is now served on port 9090 inside the compose network only (ZENITCAST_METRICS_ADDR=:9090 in .env); point your scraper there or set ZENITCAST_METRICS_ADDR= to keep it on the web port"
 fi
 
 # Secrets: only empty values are filled, existing ones are never replaced.

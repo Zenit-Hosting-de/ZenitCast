@@ -1,7 +1,11 @@
 # HTTPS reverse proxy for the "proxy" profile. Caddy gets and renews the
 # Let's Encrypt certificate for ZENITCAST_DOMAIN (ports 80 and 443 must be
-# reachable from the internet and the DNS name must point to this host) and
-# passes WebSocket upgrades through.
+# reachable from the internet and the DNS name must point to this host),
+# passes WebSocket upgrades through and blocks /metrics.
 {$ZENITCAST_DOMAIN} {
+	# Metrics are for the compose network only (ZENITCAST_METRICS_ADDR); never
+	# pass them to the internet, even when the app still serves them on 8080.
+	@metrics path /metrics /metrics/*
+	respond @metrics 404
 	reverse_proxy app:8080
 }
