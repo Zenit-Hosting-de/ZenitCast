@@ -597,6 +597,13 @@ Status and removal (these take only `--namespace`, `--yes` and `--dry-run`):
 make install ARGS="--dry-run"                          # same via make; --help lists all options
 ```
 
+**Moving an older installation** (for example a plain `helm install` of chart 0.2.x): `deploy/migrate.sh` backs up the
+Secret, the Helm values and the bundled PostgreSQL into a 0700 folder, reads the dump back with `pg_restore --list`,
+writes `RESTORE.txt`, then runs the current installer with `--no-backup` and finally runs `zenitcast admin check-key`.
+Options: `-n/--namespace`, `--release`, `--dir`, `--ref`, `--dry-run`; anything else (or after `--`) goes to
+`install.sh`, e.g. `--reconfigure` or `--domain`.
+
+
 Other options: `--namespace` (default `zenitcast`), `--public-url URL`, `--image-tag`, `--external-db SECRET`,
 `--pull-secret`, `--values FILE`, `--backup FILE`, `--no-backup`, `--skip-test`, `--dry-run`. With Helm directly:
 

@@ -341,8 +341,9 @@ jobs:
       # and helm, no cluster.
       - name: Installer (shellcheck + scenario tests)
         run: |
-          shellcheck deploy/install.sh deploy/test/install_test.sh
+          shellcheck deploy/install.sh deploy/test/install_test.sh deploy/migrate.sh deploy/test/migrate_test.sh
           bash deploy/test/install_test.sh
+          bash deploy/test/migrate_test.sh
       # Stub docker, openssl and curl; no Docker daemon or network needed.
       - name: Compose setup (shellcheck + scenario tests)
         run: |
