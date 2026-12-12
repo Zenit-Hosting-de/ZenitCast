@@ -740,7 +740,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         });
       }
       account.status = 'connected';
-      account.tokenExpiresAt = '2027-02-07T09:00:00Z';
+      account.tokenExpiresAt = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString();
       return json(route, {
         ok: true,
         refreshed: true,
