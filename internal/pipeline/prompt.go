@@ -227,6 +227,7 @@ var platformNames = map[string]string{
 	domain.PlatformLinkedIn: "LinkedIn",
 	domain.PlatformX:        "X",
 	domain.PlatformReddit:   "Reddit",
+	domain.PlatformTikTok:   "TikTok",
 }
 
 // limits returns the effective maximum length (0 = unknown) and the length
