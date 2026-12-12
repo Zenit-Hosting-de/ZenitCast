@@ -3,7 +3,7 @@ import { ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
 import { OAuthClientInfo, PlatformInfo } from '../core/models';
 import { Responder, fakeFetch, jsonResponse } from '../core/testing';
-import { OAuthClientForm } from './oauth-client-form';
+import { OAuthClientForm, redirectWarning } from './oauth-client-form';
 
 const x: PlatformInfo = { id: 'x', displayName: 'X', capabilities: {}, auth: 'oauth' };
 const stored: OAuthClientInfo = {
@@ -106,5 +106,29 @@ describe('OAuthClientForm', () => {
     expect(el.querySelector('[role="alert"]')?.textContent).toContain('Client-ID ist ungültig.');
     expect(input('client-secret').value).toBe('s3cret');
     expect(saved).toEqual([]);
+  });
+
+  it('copies the redirect URL with 1 click and shows a toast', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
+    try {
+      const { el, fixture, toast } = render(stored);
+      const copyBtn = el.querySelector(
+        'button[aria-label="Redirect-URL für X kopieren"]',
+      ) as HTMLButtonElement;
+      expect(copyBtn).not.toBeNull();
+      copyBtn.click();
+      await settle(fixture);
+      expect(writeText).toHaveBeenCalledWith(stored.redirectUri);
+      expect(toast.success).toHaveBeenCalledWith('Redirect-URL kopiert');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('warns on http redirect URLs for LinkedIn, X, Meta and TikTok', () => {
+    expect(redirectWarning('http://zc.lan/cb', 'http://zc.lan')).toContain(
+      'LinkedIn, X, Meta und TikTok verlangen HTTPS.',
+    );
   });
 });

@@ -4,6 +4,7 @@ import {
   formatDateTime,
   formatDuration,
   fromLocalInput,
+  platformName,
   splitList,
   statusOf,
   DRAFT_STATUS,
@@ -39,8 +40,15 @@ describe('format', () => {
 
   it('prefers capability limits over defaults', () => {
     expect(characterLimit('mastodon')).toBe(500);
+    expect(characterLimit('tiktok')).toBe(2200);
     expect(characterLimit('mastodon', { maxLength: 1000 })).toBe(1000);
     expect(characterLimit('unbekannt')).toBeNull();
+  });
+
+  it('names known platforms including TikTok', () => {
+    expect(platformName('tiktok')).toBe('TikTok');
+    expect(platformName('meta')).toBe('Meta');
+    expect(platformName('custom')).toBe('custom');
   });
 
   it('labels statuses as words with a neutral fallback', () => {

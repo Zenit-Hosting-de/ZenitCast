@@ -469,6 +469,30 @@ export interface OAuthStartRequest {
 export interface AccountTestResult {
   ok: boolean;
   message: string;
+  status?: string;
+  accountName?: string;
+  tokenExpiresAt?: string;
+  canRefresh?: boolean;
+  needsRefresh?: boolean;
+  checkedAt?: string;
+}
+
+export interface AccountRefreshResult {
+  ok: boolean;
+  refreshed: boolean;
+  message: string;
+  status?: string;
+  tokenExpiresAt?: string;
+}
+
+export interface AccountVerifyEntry extends AccountTestResult {
+  accountId: string;
+  platform: string;
+  displayName: string;
+}
+
+export interface AccountsVerifyAllResult {
+  results: AccountVerifyEntry[];
 }
 
 export interface Campaign {

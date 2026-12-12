@@ -4,24 +4,21 @@ import {
   computed,
   inject,
   input,
-  linkedSignal,
   resource,
   signal,
+  viewChild,
 } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import {
   ZAlert,
-  ZAlertAction,
   ZBadge,
   ZButton,
   ZDialog,
   ZEmptyAction,
   ZEmptyState,
-  ZField,
-  ZInput,
   ZPageHeader,
   ZPanel,
-  ZSelect,
+  ZPanelActions,
   ZTable,
   ZTableContainer,
   ZToast,
@@ -29,34 +26,32 @@ import {
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
 import { accountStatus, formatDateTime, platformName } from '../core/format';
-import { OAuthClientInfo, PlatformAccount, PlatformInfo } from '../core/models';
+import { AccountTestResult, OAuthClientInfo, PlatformAccount, PlatformInfo } from '../core/models';
 import { Session } from '../core/session';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
-import { AUTH_LABELS, SetupSetting, guideRef, platformSetup } from './account-setup';
-import { OAuthClientForm, browserOrigin, redirectWarning } from './oauth-client-form';
+import { platformSetup } from './account-setup';
+import { AccountWizard, OAUTH_LOAD_FAILED } from './account-wizard';
+import { OAuthClientForm } from './oauth-client-form';
 
-/** Platform accounts: connect via webhook, app password or OAuth; OAuth apps; test and disconnect. */
-/** Marks an OAuth app whose state could not be loaded (not the same as "not configured"). */
-const LOAD_FAILED = 'load-failed';
+const EXPIRING_SOON_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** Platform accounts: guided connect wizard, OAuth apps, health checks, token refresh and disconnect. */
 @Component({
   selector: 'app-accounts-page',
   imports: [
+    AccountWizard,
     LoadError,
     Loading,
     OAuthClientForm,
     ZAlert,
-    ZAlertAction,
     ZBadge,
     ZButton,
     ZEmptyAction,
     ZEmptyState,
-    ZField,
-    ZInput,
     ZPageHeader,
     ZPanel,
-    ZSelect,
+    ZPanelActions,
     ZTable,
     ZTableContainer,
   ],
@@ -78,11 +73,24 @@ const LOAD_FAILED = 'load-failed';
       <app-loading label="Konten werden geladen" />
     } @else {
       <z-panel title="Verbundene Konten" headingLevel="2" flush>
+        @if (isAdmin() && (accounts.value() ?? []).length > 0) {
+          <button
+            zPanelActions
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="verifyingAll()"
+            (click)="verifyAll()"
+          >
+            Alle prüfen
+          </button>
+        }
         @if ((accounts.value() ?? []).length === 0) {
           @if (isAdmin()) {
             <z-empty-state title="Noch kein Konto verbunden">
-              Verbinde ein Konto, damit ZenitCast veröffentlichen kann. Für OAuth-Plattformen legst
-              du zuerst unter OAuth-Apps die App an; dort steht auch die Redirect-URL zum Kopieren.
+              Verbinde ein Konto mit dem Assistenten, damit ZenitCast veröffentlichen kann. Für
+              OAuth-Plattformen hinterlegst du Client-ID und Secret direkt im Assistenten oder unter
+              OAuth-Apps.
               <button zEmptyAction zBtn="secondary" type="button" (click)="pickPlatform()">
                 Plattform wählen
               </button>
@@ -110,9 +118,24 @@ const LOAD_FAILED = 'load-failed';
                     <td>{{ a.displayName }}</td>
                     <td>{{ platformLabel(a.platform) }}</td>
                     <td>
-                      <z-badge [status]="status(a.status).badge" dot>{{
-                        status(a.status).label
-                      }}</z-badge>
+                      <div class="app-status-stack">
+                        <div class="app-inline-badges">
+                          <z-badge [status]="status(a.status).badge" dot>{{
+                            status(a.status).label
+                          }}</z-badge>
+                          @if (needsRefreshBadge(a)) {
+                            <z-badge status="warning">Token erneuern</z-badge>
+                          }
+                        </div>
+                        @if (healthCheck(a.id); as check) {
+                          <span class="body-sm z-muted">
+                            {{ check.message }}
+                            @if (check.checkedAt) {
+                              · {{ date(check.checkedAt) }}
+                            }
+                          </span>
+                        }
+                      </div>
                     </td>
                     <td class="z-mono">
                       {{ a.tokenExpiresAt ? date(a.tokenExpiresAt) : 'kein Ablauf' }}
@@ -130,6 +153,18 @@ const LOAD_FAILED = 'load-failed';
                           >
                             Testen
                           </button>
+                          @if (canRefresh(a)) {
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              [attr.aria-label]="'Token für ' + a.displayName + ' erneuern'"
+                              [loading]="refreshing() === a.id"
+                              (click)="refresh(a)"
+                            >
+                              Token erneuern
+                            </button>
+                          }
                           <button
                             zBtn="ghost"
                             size="sm"
@@ -155,153 +190,16 @@ const LOAD_FAILED = 'load-failed';
       <z-panel title="Konto verbinden" headingLevel="2">
         @if (platforms.error()) {
           <app-load-error [error]="platforms.error()" (retry)="platforms.reload()" />
+        } @else if (platforms.isLoading() && !platforms.hasValue()) {
+          <app-loading label="Plattformen werden geladen" />
         } @else {
-          <form class="app-form" novalidate (submit)="$event.preventDefault(); connect()">
-            <z-field label="Plattform" for="acc-platform">
-              <z-select>
-                <select
-                  id="acc-platform"
-                  [value]="platform()"
-                  (change)="selectPlatform($any($event.target).value)"
-                >
-                  @for (p of platforms.hasValue() ? platforms.value() : []; track p.id) {
-                    <option [value]="p.id" [selected]="p.id === platform()">
-                      {{ p.displayName }} ({{ authLabel(p) }})
-                    </option>
-                  }
-                </select>
-              </z-select>
-            </z-field>
-            @if (selected(); as p) {
-              <p class="app-text">{{ setup().intro }}</p>
-              <p class="app-text z-muted">
-                Anleitung: <span class="z-mono">{{ guide() }}</span>
-              </p>
-              @if (p.auth === 'oauth' && setup().needsClient && clientMissing()) {
-                <z-alert status="warning" title="OAuth-App fehlt" icon="warning">
-                  Hinterlege zuerst Client-ID und Client-Secret deiner {{ p.displayName }}-App unter
-                  „OAuth-Apps“.
-                </z-alert>
-              } @else if (p.auth === 'oauth' && setup().needsClient && clientUnknown()) {
-                <z-alert status="warning" title="OAuth-App nicht geladen" icon="warning">
-                  Ob eine {{ p.displayName }}-App hinterlegt ist, ließ sich nicht laden.
-                  <button
-                    zAlertAction
-                    zBtn="secondary"
-                    size="sm"
-                    type="button"
-                    (click)="clients.reload()"
-                  >
-                    Erneut versuchen
-                  </button>
-                </z-alert>
-              } @else if (p.auth === 'oauth' && redirectHint(); as hint) {
-                <z-alert status="warning" title="Prüfe die Redirect-URL" icon="warning">
-                  {{ hint }}
-                </z-alert>
-              }
-              <z-field
-                [label]="p.auth === 'webhook' ? 'Anzeigename' : 'Anzeigename (optional)'"
-                for="acc-name"
-                [hint]="
-                  p.auth === 'webhook'
-                    ? 'Zum Beispiel der Kanal.'
-                    : 'Leer lassen, um den Namen des Kontos zu übernehmen.'
-                "
-              >
-                <input
-                  zInput
-                  id="acc-name"
-                  [value]="displayName()"
-                  (input)="displayName.set($any($event.target).value)"
-                />
-              </z-field>
-              @if (p.auth === 'webhook') {
-                <z-field
-                  label="Webhook-Adresse"
-                  for="acc-webhook"
-                  hint="Wird verschlüsselt gespeichert und nie wieder angezeigt."
-                >
-                  <input
-                    zInput
-                    mono
-                    id="acc-webhook"
-                    type="url"
-                    autocomplete="off"
-                    [value]="webhookUrl()"
-                    (input)="webhookUrl.set($any($event.target).value)"
-                  />
-                </z-field>
-              } @else if (p.auth === 'app-password') {
-                <z-field label="Handle" for="acc-identifier" hint="Zum Beispiel name.bsky.social.">
-                  <input
-                    zInput
-                    mono
-                    id="acc-identifier"
-                    autocomplete="username"
-                    [value]="identifier()"
-                    (input)="identifier.set($any($event.target).value)"
-                  />
-                </z-field>
-                <z-field
-                  label="App-Passwort"
-                  for="acc-app-password"
-                  hint="Nicht dein Hauptpasswort. Wird verschlüsselt gespeichert und nie wieder angezeigt."
-                >
-                  <input
-                    zInput
-                    mono
-                    id="acc-app-password"
-                    type="password"
-                    autocomplete="new-password"
-                    [value]="appPassword()"
-                    (input)="appPassword.set($any($event.target).value)"
-                  />
-                </z-field>
-              }
-              @for (s of setup().settings; track s.key) {
-                <z-field [label]="s.label" [for]="'acc-set-' + s.key" [hint]="s.hint">
-                  @if (s.kind === 'select') {
-                    <z-select>
-                      <select
-                        [id]="'acc-set-' + s.key"
-                        [value]="setting(s)"
-                        (change)="setSetting(s.key, $any($event.target).value)"
-                      >
-                        @for (o of s.options ?? []; track o.value) {
-                          <option [value]="o.value" [selected]="o.value === setting(s)">
-                            {{ o.label }}
-                          </option>
-                        }
-                      </select>
-                    </z-select>
-                  } @else {
-                    <input
-                      zInput
-                      mono
-                      [id]="'acc-set-' + s.key"
-                      [type]="s.kind === 'url' ? 'url' : 'text'"
-                      autocomplete="off"
-                      [value]="setting(s)"
-                      (input)="setSetting(s.key, $any($event.target).value)"
-                    />
-                  }
-                </z-field>
-              }
-              @if (formError()) {
-                <span class="z-field__error" role="alert">{{ formError() }}</span>
-              }
-              <div>
-                <button zBtn="primary" type="submit" [loading]="busy()">
-                  {{
-                    p.auth === 'oauth'
-                      ? 'Weiter zur Anmeldung bei ' + p.displayName
-                      : 'Konto verbinden'
-                  }}
-                </button>
-              </div>
-            }
-          </form>
+          <app-account-wizard
+            [platforms]="platforms.hasValue() ? platforms.value() : []"
+            [clients]="clients.hasValue() ? clients.value() : undefined"
+            (connected)="accounts.reload()"
+            (clientSaved)="clientSaved($event.platform, $event.info)"
+            (retryClients)="clients.reload()"
+          />
         }
       </z-panel>
 
@@ -340,6 +238,8 @@ export class AccountsPage implements OnInit {
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
 
+  private readonly wizard = viewChild(AccountWizard);
+
   /** Query parameters set by the OAuth callback redirect; read once, then removed from the URL. */
   readonly error = input<string>();
   readonly connected = input<string>();
@@ -347,19 +247,23 @@ export class AccountsPage implements OnInit {
   protected readonly callbackError = signal('');
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly testing = signal<string | null>(null);
-  protected readonly busy = signal(false);
-  protected readonly formError = signal('');
-  protected readonly displayName = signal('');
-  protected readonly webhookUrl = signal('');
-  protected readonly identifier = signal('');
-  protected readonly appPassword = signal('');
-  protected readonly settings = signal<Record<string, string>>({});
+  protected readonly refreshing = signal<string | null>(null);
+  protected readonly verifyingAll = signal(false);
+  protected readonly healthChecks = signal<Record<string, AccountTestResult>>({});
 
   protected readonly accounts = resource({
     loader: ({ abortSignal }) => this.api.accounts(abortSignal),
   });
   protected readonly platforms = resource({
     loader: ({ abortSignal }) => this.api.platforms(abortSignal),
+  });
+
+  private readonly platformsById = computed(() => {
+    const map = new Map<string, PlatformInfo>();
+    for (const p of this.platforms.hasValue() ? this.platforms.value() : []) {
+      map.set(p.id, p);
+    }
+    return map;
   });
 
   /** OAuth platforms that need an app of their own (not Mastodon, which registers itself). */
@@ -369,52 +273,26 @@ export class AccountsPage implements OnInit {
     ),
   );
 
-  protected readonly loadFailed = LOAD_FAILED;
+  protected readonly loadFailed = OAUTH_LOAD_FAILED;
 
-  /** OAuth app per platform id; LOAD_FAILED where it could not be read. Admin only. */
+  /** OAuth app per platform id; OAUTH_LOAD_FAILED where it could not be read. Admin only. */
   protected readonly clients = resource({
     params: () => (this.isAdmin() ? this.clientPlatforms().map((p) => p.id) : undefined),
     loader: async ({ params, abortSignal }) => {
       const entries = await Promise.all(
         params.map(
           async (id) =>
-            [id, await this.api.oauthClient(id, abortSignal).catch(() => LOAD_FAILED)] as const,
+            [
+              id,
+              await this.api.oauthClient(id, abortSignal).catch(() => OAUTH_LOAD_FAILED),
+            ] as const,
         ),
       );
-      return Object.fromEntries(entries) as Record<string, OAuthClientInfo | typeof LOAD_FAILED>;
+      return Object.fromEntries(entries) as Record<
+        string,
+        OAuthClientInfo | typeof OAUTH_LOAD_FAILED
+      >;
     },
-  });
-
-  /** Selected platform, defaulting to the first one. */
-  protected readonly platform = linkedSignal(() =>
-    this.platforms.hasValue() ? (this.platforms.value()[0]?.id ?? '') : '',
-  );
-  protected readonly selected = computed(() =>
-    this.platforms.hasValue()
-      ? this.platforms.value().find((p) => p.id === this.platform())
-      : undefined,
-  );
-  protected readonly setup = computed(() => {
-    const p = this.selected();
-    return platformSetup(p?.id ?? '', p?.auth ?? 'webhook');
-  });
-  protected readonly guide = computed(() => guideRef(this.setup()));
-  /** The app is known to be missing; a failed load is not "missing". */
-  protected readonly clientMissing = computed(() => {
-    const c = this.selectedClient();
-    return c !== undefined && c !== LOAD_FAILED && !c.configured;
-  });
-  protected readonly clientUnknown = computed(() => this.selectedClient() === LOAD_FAILED);
-  /** Warning about the redirect URI of the selected platform's app; never blocks connecting. */
-  protected readonly redirectHint = computed(() => {
-    const c = this.selectedClient();
-    return c && c !== LOAD_FAILED && c.redirectUri
-      ? redirectWarning(c.redirectUri, browserOrigin())
-      : '';
-  });
-  private readonly selectedClient = computed(() => {
-    const p = this.selected();
-    return p ? this.clients.value()?.[p.id] : undefined;
   });
 
   protected readonly date = formatDateTime;
@@ -435,125 +313,70 @@ export class AccountsPage implements OnInit {
     }
   }
 
-  /** Moves the focus to the platform picker of "Konto verbinden". */
+  /** Moves focus to step 1 of the connect wizard. */
   protected pickPlatform(): void {
-    const select = globalThis.document?.getElementById('acc-platform');
-    select?.scrollIntoView?.({ block: 'center' });
-    select?.focus();
-  }
-
-  protected authLabel(p: PlatformInfo): string {
-    return AUTH_LABELS[p.auth] ?? p.auth;
-  }
-
-  protected selectPlatform(id: string): void {
-    this.platform.set(id);
-    this.settings.set({});
-    this.formError.set('');
-  }
-
-  protected setting(s: SetupSetting): string {
-    return this.settings()[s.key] ?? (s.kind === 'select' ? (s.options?.[0]?.value ?? '') : '');
-  }
-
-  protected setSetting(key: string, value: string): void {
-    this.settings.update((all) => ({ ...all, [key]: value }));
+    this.wizard()?.focusStepOne();
   }
 
   protected clientInfo(platform: string): OAuthClientInfo | null {
     const c = this.clients.value()?.[platform];
-    return c && c !== LOAD_FAILED ? c : null;
+    return c && c !== OAUTH_LOAD_FAILED ? c : null;
   }
 
   protected clientSaved(platform: string, info: OAuthClientInfo): void {
     this.clients.update((all) => ({ ...(all ?? {}), [platform]: info }));
   }
 
-  /** Non-empty settings of the selected platform, trimmed. Returns an error message for missing or invalid values. */
-  private collectSettings(): { settings: Record<string, string>; error?: string } {
-    const settings: Record<string, string> = {};
-    for (const s of this.setup().settings) {
-      const v = this.setting(s).trim();
-      if (!v) {
-        if (s.required) {
-          return { settings, error: `Fülle „${s.label}“ aus.` };
-        }
-        continue;
-      }
-      if (s.kind === 'url' && !/^https:\/\/\S+$/.test(v)) {
-        return { settings, error: `Gib bei „${s.label}“ eine Adresse mit https:// ein.` };
-      }
-      settings[s.key] = v;
-    }
-    return { settings };
+  protected healthCheck(accountId: string): AccountTestResult | undefined {
+    return this.healthChecks()[accountId];
   }
 
-  protected async connect(): Promise<void> {
-    const p = this.selected();
-    const displayName = this.displayName().trim();
-    if (!p) {
-      this.formError.set('Wähle eine Plattform.');
-      return;
+  protected canRefresh(account: PlatformAccount): boolean {
+    const check = this.healthChecks()[account.id];
+    if (check?.canRefresh !== undefined) {
+      return check.canRefresh;
     }
-    const { settings, error } = this.collectSettings();
-    if (error) {
-      this.formError.set(error);
-      return;
+    const auth = this.platformsById().get(account.platform)?.auth;
+    return auth === 'oauth' || auth === 'app-password';
+  }
+
+  protected needsRefreshBadge(account: PlatformAccount): boolean {
+    if (account.status === 'expired') {
+      return false;
     }
-    let invalid = '';
-    if (p.auth === 'webhook') {
-      if (!displayName) {
-        invalid = 'Gib einen Anzeigenamen ein.';
-      } else if (!/^https:\/\//.test(this.webhookUrl().trim())) {
-        invalid = 'Gib die Webhook-Adresse mit https:// ein.';
-      }
-    } else if (p.auth === 'app-password') {
-      if (!this.identifier().trim()) {
-        invalid = 'Gib den Handle des Kontos ein.';
-      } else if (!this.appPassword().trim()) {
-        invalid = 'Gib ein App-Passwort ein.';
-      }
+    if (this.healthChecks()[account.id]?.needsRefresh) {
+      return true;
     }
-    if (invalid) {
-      this.formError.set(invalid);
-      return;
+    if (!account.tokenExpiresAt) {
+      return false;
     }
-    this.formError.set('');
-    this.busy.set(true);
+    const expiresMs = Date.parse(account.tokenExpiresAt);
+    return !Number.isNaN(expiresMs) && expiresMs - Date.now() <= EXPIRING_SOON_MS;
+  }
+
+  protected async verifyAll(): Promise<void> {
+    this.verifyingAll.set(true);
     try {
-      if (p.auth === 'oauth') {
-        const { authorizeUrl } = await this.api.startOAuth(p.id, { displayName, settings });
-        globalThis.location.assign(authorizeUrl);
-        return;
+      const { results } = await this.api.verifyAllAccounts();
+      const next: Record<string, AccountTestResult> = { ...this.healthChecks() };
+      for (const entry of results) {
+        next[entry.accountId] = entry;
       }
-      const account =
-        p.auth === 'app-password'
-          ? await this.api.createAppPasswordAccount({
-              platform: p.id,
-              displayName,
-              settings,
-              credentials: {
-                identifier: this.identifier().trim(),
-                appPassword: this.appPassword().trim(),
-              },
-            })
-          : await this.api.createWebhookAccount({
-              platform: p.id,
-              displayName,
-              settings,
-              credentials: { webhookUrl: this.webhookUrl().trim() },
-            });
-      this.toast.success(`Konto ${account.displayName} verbunden`);
-      this.displayName.set('');
-      this.webhookUrl.set('');
-      this.identifier.set('');
-      this.appPassword.set('');
-      this.settings.set({});
+      this.healthChecks.set(next);
+      const okCount = results.filter((r) => r.ok).length;
+      const failCount = results.length - okCount;
+      if (results.length === 0) {
+        this.toast.success('Keine Konten zum Prüfen vorhanden');
+      } else if (failCount === 0) {
+        this.toast.success(`Alle ${okCount} Konten geprüft: alle erreichbar`);
+      } else {
+        this.toast.error(`${okCount} erreichbar, ${failCount} mit Problemen`);
+      }
       this.accounts.reload();
     } catch (e) {
-      this.formError.set(errorMessage(e));
+      this.toast.error(errorMessage(e));
     } finally {
-      this.busy.set(false);
+      this.verifyingAll.set(false);
     }
   }
 
@@ -561,6 +384,7 @@ export class AccountsPage implements OnInit {
     this.testing.set(account.id);
     try {
       const result = await this.api.testAccount(account.id);
+      this.healthChecks.update((all) => ({ ...all, [account.id]: result }));
       if (result.ok) {
         this.toast.success(result.message || `Konto ${account.displayName} funktioniert`);
       } else {
@@ -571,6 +395,40 @@ export class AccountsPage implements OnInit {
       this.toast.error(errorMessage(e));
     } finally {
       this.testing.set(null);
+    }
+  }
+
+  protected async refresh(account: PlatformAccount): Promise<void> {
+    this.refreshing.set(account.id);
+    try {
+      const result = await this.api.refreshAccount(account.id);
+      this.healthChecks.update((all) => {
+        const prev = all[account.id];
+        return {
+          ...all,
+          [account.id]: {
+            ...prev,
+            ok: result.ok,
+            message: result.message,
+            status: result.status ?? prev?.status,
+            tokenExpiresAt: result.tokenExpiresAt ?? prev?.tokenExpiresAt,
+            needsRefresh: result.ok ? false : prev?.needsRefresh,
+            checkedAt: new Date().toISOString(),
+          },
+        };
+      });
+      if (result.ok) {
+        this.toast.success(result.message || `Token für ${account.displayName} erneuert`);
+      } else {
+        this.toast.error(
+          result.message || `Token für ${account.displayName} konnte nicht erneuert werden`,
+        );
+      }
+      this.accounts.reload();
+    } catch (e) {
+      this.toast.error(errorMessage(e));
+    } finally {
+      this.refreshing.set(null);
     }
   }
 

@@ -25,6 +25,7 @@ const PLATFORMS = [
   platform('discord', 'Discord', 'webhook'),
   platform('bluesky', 'Bluesky', 'app-password'),
   platform('mastodon', 'Mastodon', 'oauth'),
+  platform('tiktok', 'TikTok', 'oauth'),
   platform('x', 'X', 'oauth'),
 ];
 
@@ -34,6 +35,16 @@ const ACCOUNT: PlatformAccount = {
   displayName: 'Ankündigungen',
   settings: {},
   status: 'connected',
+  createdAt: NOW,
+};
+
+const TIKTOK_ACCOUNT: PlatformAccount = {
+  id: 'a2',
+  platform: 'tiktok',
+  displayName: 'Zenit Studio',
+  settings: { privacyLevel: 'PUBLIC_TO_EVERYONE' },
+  status: 'connected',
+  tokenExpiresAt: '2027-06-01T00:00:00Z',
   createdAt: NOW,
 };
 
@@ -55,8 +66,10 @@ async function render(options: Options = {}) {
   const fake = fakeFetch({
     'GET /api/accounts': () => jsonResponse([ACCOUNT]),
     'GET /api/platforms': () => jsonResponse(PLATFORMS),
+    'GET /api/platforms/tiktok/oauth-client': () =>
+      jsonResponse({ clientId: '', configured: false, redirectUri: 'https://z/cb/tiktok' }),
     'GET /api/platforms/x/oauth-client': () =>
-      jsonResponse({ clientId: '', configured: false, redirectUri: 'https://z/cb' }),
+      jsonResponse({ clientId: '', configured: false, redirectUri: 'https://z/cb/x' }),
     ...options.routes,
   });
   const toast = { success: vi.fn(), error: vi.fn() };
@@ -90,23 +103,37 @@ async function render(options: Options = {}) {
     field(id).dispatchEvent(new Event('input'));
     fixture.detectChanges();
   };
-  const choose = (value: string) => {
-    const select = field('acc-platform') as unknown as HTMLSelectElement;
-    select.value = value;
-    select.dispatchEvent(new Event('change'));
-    fixture.detectChanges();
-  };
-  const submit = async () => {
-    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle(fixture);
-  };
   const button = (label: string) =>
     [...el.querySelectorAll('button')].find(
       (b) => b.getAttribute('aria-label') === label || b.textContent?.trim() === label,
     );
+  const choose = (value: string) => {
+    const backToStep1 = button('Zurück zur Plattformwahl');
+    if (backToStep1) {
+      backToStep1.click();
+      fixture.detectChanges();
+    } else if (button('Zurück')) {
+      button('Zurück')!.click();
+      fixture.detectChanges();
+      button('Zurück zur Plattformwahl')?.click();
+      fixture.detectChanges();
+    }
+    const card = el.querySelector(`button[data-platform="${value}"]`) as HTMLButtonElement;
+    card.click();
+    fixture.detectChanges();
+    button('Weiter zu Schritt 3')!.click();
+    fixture.detectChanges();
+  };
+  const submit = async () => {
+    el.querySelector('app-account-wizard form')!.dispatchEvent(
+      new Event('submit', { cancelable: true }),
+    );
+    await settle(fixture);
+  };
   const sent = (method: string, url: string): RecordedRequest[] =>
     fake.requests.filter((r) => r.method === method && r.url === url);
-  const formError = () => el.querySelector('form [role="alert"]')?.textContent?.trim() ?? '';
+  const formError = () =>
+    el.querySelector('app-account-wizard form [role="alert"]')?.textContent?.trim() ?? '';
   return {
     fixture,
     el,
@@ -133,15 +160,17 @@ describe('AccountsPage', () => {
     const { el, button, sent } = await render({ role: 'EDITOR' });
     expect(el.textContent).toContain('Ankündigungen');
     expect(el.textContent).toContain('Verbunden');
+    expect(button('Alle prüfen')).toBeUndefined();
     expect(button('Konto Ankündigungen testen')).toBeUndefined();
     expect(button('Konto Ankündigungen trennen')).toBeUndefined();
-    expect(el.querySelector('form')).toBeNull();
+    expect(el.querySelector('app-account-wizard')).toBeNull();
     expect(el.textContent).not.toContain('OAuth-Apps');
     expect(sent('GET', '/api/platforms/x/oauth-client')).toEqual([]);
   });
 
   it('validates a webhook account before connecting it', async () => {
-    const { type, submit, sent, formError } = await render();
+    const { choose, type, submit, sent, formError } = await render();
+    choose('discord');
     await submit();
     expect(formError()).toBe('Gib einen Anzeigenamen ein.');
     type('acc-name', 'Kanal');
@@ -151,12 +180,13 @@ describe('AccountsPage', () => {
     expect(sent('POST', '/api/accounts')).toEqual([]);
   });
 
-  it('connects a webhook account with trimmed values and resets the form', async () => {
-    const { field, type, submit, sent, toast } = await render({
+  it('connects a webhook account with trimmed values and reloads the list', async () => {
+    const { choose, type, submit, sent, toast } = await render({
       routes: {
         'POST /api/accounts': () => jsonResponse({ ...ACCOUNT, id: 'a2', displayName: 'Kanal' }),
       },
     });
+    choose('discord');
     type('acc-name', ' Kanal ');
     type('acc-webhook', ' https://discord.example/hook ');
     await submit();
@@ -167,8 +197,6 @@ describe('AccountsPage', () => {
       credentials: { webhookUrl: 'https://discord.example/hook' },
     });
     expect(toast.success).toHaveBeenCalledWith('Konto Kanal verbunden');
-    expect(field('acc-name').value).toBe('');
-    expect(field('acc-webhook').value).toBe('');
     expect(sent('GET', '/api/accounts').length).toBe(2);
   });
 
@@ -197,7 +225,7 @@ describe('AccountsPage', () => {
   });
 
   it('shows the server error when connecting fails', async () => {
-    const { type, submit, formError, toast } = await render({
+    const { choose, type, submit, formError, toast } = await render({
       routes: {
         'POST /api/accounts': () =>
           jsonResponse(
@@ -206,6 +234,7 @@ describe('AccountsPage', () => {
           ),
       },
     });
+    choose('discord');
     type('acc-name', 'Kanal');
     type('acc-webhook', 'https://discord.example/hook');
     await submit();
@@ -224,7 +253,7 @@ describe('AccountsPage', () => {
         },
       });
       choose('mastodon');
-      expect(button('Weiter zur Anmeldung bei Mastodon')).toBeDefined();
+      expect(button('Mit Mastodon verbinden')).toBeDefined();
       await submit();
       expect(formError()).toBe('Fülle „Instanz-Adresse“ aus.');
       type('acc-set-instanceUrl', 'https://mastodon.social');
@@ -260,13 +289,16 @@ describe('AccountsPage', () => {
     choose('x');
     expect(el.textContent).toContain('OAuth-App nicht geladen');
     expect(el.textContent).not.toContain('OAuth-App fehlt');
-    expect(el.querySelector('app-oauth-client-form')?.textContent).toContain('Nicht geladen');
+    const xForm = [...el.querySelectorAll('app-oauth-client-form')].find((f) =>
+      f.textContent?.includes('App von X speichern'),
+    );
+    expect(xForm?.textContent).toContain('Nicht geladen');
     fail = false;
     button('Erneut versuchen')!.click();
     await settle(fixture);
     expect(sent('GET', '/api/platforms/x/oauth-client').length).toBe(2);
     expect(el.textContent).not.toContain('OAuth-App nicht geladen');
-    expect(el.querySelector('app-oauth-client-form')?.textContent).toContain('Eingerichtet');
+    expect(xForm?.textContent).toContain('Eingerichtet');
   });
 
   it('clears the settings and error when another platform is chosen', async () => {
@@ -278,15 +310,84 @@ describe('AccountsPage', () => {
     expect(formError()).toBe('');
   });
 
-  it('reports the account test result', async () => {
-    const { button, fixture, toast } = await render({
+  it('reports the account test result and displays health details in the table', async () => {
+    const { el, button, fixture, toast } = await render({
       routes: {
-        'POST /api/accounts/a1/test': () => jsonResponse({ ok: false, message: '' }),
+        'POST /api/accounts/a1/test': () =>
+          jsonResponse({ ok: false, message: '', needsRefresh: true, checkedAt: NOW }),
       },
     });
     button('Konto Ankündigungen testen')!.click();
     await settle(fixture);
     expect(toast.error).toHaveBeenCalledWith('Konto Ankündigungen antwortet nicht');
+    expect(el.textContent).toContain('Token erneuern');
+  });
+
+  it('verifies all accounts via the header button and summarizes issues', async () => {
+    const { el, button, fixture, sent, toast } = await render({
+      routes: {
+        'GET /api/accounts': () => jsonResponse([ACCOUNT, TIKTOK_ACCOUNT]),
+        'POST /api/accounts/verify-all': () =>
+          jsonResponse({
+            results: [
+              {
+                accountId: 'a1',
+                platform: 'discord',
+                displayName: 'Ankündigungen',
+                ok: true,
+                message: 'Webhook OK',
+                canRefresh: false,
+                checkedAt: NOW,
+              },
+              {
+                accountId: 'a2',
+                platform: 'tiktok',
+                displayName: 'Zenit Studio',
+                ok: false,
+                message: 'Token läuft bald ab',
+                canRefresh: true,
+                needsRefresh: true,
+                checkedAt: NOW,
+              },
+            ],
+          }),
+      },
+    });
+
+    button('Alle prüfen')!.click();
+    await settle(fixture);
+
+    expect(sent('POST', '/api/accounts/verify-all').length).toBe(1);
+    expect(toast.error).toHaveBeenCalledWith('1 erreichbar, 1 mit Problemen');
+    expect(el.textContent).toContain('Webhook OK');
+    expect(el.textContent).toContain('Token läuft bald ab');
+  });
+
+  it('refreshes tokens only for refreshable accounts and reloads the list', async () => {
+    const { button, fixture, sent, toast } = await render({
+      routes: {
+        'GET /api/accounts': () => jsonResponse([ACCOUNT, TIKTOK_ACCOUNT]),
+        'POST /api/accounts/a2/refresh': () =>
+          jsonResponse({
+            ok: true,
+            refreshed: true,
+            message: 'TikTok-Token erneuert.',
+            status: 'connected',
+            tokenExpiresAt: '2027-09-01T00:00:00Z',
+          }),
+      },
+    });
+
+    expect(button('Token für Ankündigungen erneuern')).toBeUndefined();
+    const refreshBtn = button('Token für Zenit Studio erneuern');
+    expect(refreshBtn).toBeDefined();
+
+    refreshBtn!.click();
+    await settle(fixture);
+
+    expect(sent('POST', '/api/accounts/a2/refresh').length).toBe(1);
+    expect(toast.success).toHaveBeenCalledWith('TikTok-Token erneuert.');
+    expect(sent('GET', '/api/accounts').length).toBe(2);
   });
 
   it('disconnects an account only after confirmation', async () => {
@@ -348,15 +449,24 @@ describe('AccountsPage', () => {
     );
   });
 
+  it('shows TikTok connected toast and removes query parameters', async () => {
+    const { toast, navigate } = await render({ inputs: { connected: 'tiktok' } });
+    expect(toast.success).toHaveBeenCalledWith('Konto bei TikTok verbunden');
+    expect(navigate).toHaveBeenCalledWith(
+      [],
+      expect.objectContaining({ queryParams: {}, replaceUrl: true }),
+    );
+  });
+
   it('points admins to the platform picker when no account is connected', async () => {
-    const { el, button } = await render({
+    const { el, button, fixture } = await render({
       routes: { 'GET /api/accounts': () => jsonResponse([]) },
     });
     const empty = el.querySelector('z-empty-state')?.textContent ?? '';
-    expect(empty).toContain('Für OAuth-Plattformen legst du zuerst unter OAuth-Apps die App an');
-    expect(empty).toContain('Redirect-URL');
+    expect(empty).toContain('Verbinde ein Konto mit dem Assistenten');
     button('Plattform wählen')!.click();
-    expect(document.activeElement?.id).toBe('acc-platform');
+    await settle(fixture);
+    expect(document.activeElement?.getAttribute('data-platform')).toBe('discord');
   });
 
   it('asks non-admins to have an account connected', async () => {
@@ -370,8 +480,15 @@ describe('AccountsPage', () => {
 
   it('warns about a redirect URL that does not fit the browser address, without blocking', async () => {
     const redirectUri = 'http://zenitcast.internal:8080/api/oauth/x/callback';
+    const origin = globalThis.location.origin;
     const { el, choose, submit, sent } = await render({
       routes: {
+        'GET /api/platforms/tiktok/oauth-client': () =>
+          jsonResponse({
+            clientId: '',
+            configured: false,
+            redirectUri: `${origin}/api/oauth/tiktok/callback`,
+          }),
         'GET /api/platforms/x/oauth-client': () =>
           jsonResponse({ clientId: 'cid', configured: true, redirectUri }),
         'POST /api/accounts/oauth/x/start': () =>
@@ -380,13 +497,12 @@ describe('AccountsPage', () => {
     });
     choose('x');
     const alerts = [...el.querySelectorAll('z-alert')].map((a) => a.textContent ?? '');
-    const origin = globalThis.location.origin;
-    // One in "Konto verbinden", one next to the app's redirect URL.
+    // One in step 3 of the wizard, one next to the app's redirect URL in "OAuth-Apps".
     expect(alerts.filter((t) => t.includes('Prüfe die Redirect-URL')).length).toBe(2);
     expect(alerts.join(' ')).toContain(
       `Du nutzt ZenitCast unter ${origin}, die Redirect-URL zeigt auf http://zenitcast.internal:8080.`,
     );
-    expect(alerts.join(' ')).toContain('LinkedIn, X und Meta verlangen HTTPS.');
+    expect(alerts.join(' ')).toContain('LinkedIn, X, Meta und TikTok verlangen HTTPS.');
     const assign = vi.fn();
     vi.stubGlobal('location', { ...globalThis.location, origin, assign });
     try {
@@ -417,7 +533,7 @@ describe('redirectWarning', () => {
 
   it('asks for HTTPS outside localhost', () => {
     expect(redirectWarning('http://zc.lan' + cb, 'http://zc.lan')).toBe(
-      'Die Redirect-URL nutzt http://. LinkedIn, X und Meta verlangen HTTPS.',
+      'Die Redirect-URL nutzt http://. LinkedIn, X, Meta und TikTok verlangen HTTPS.',
     );
   });
 });

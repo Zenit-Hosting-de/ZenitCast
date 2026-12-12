@@ -72,4 +72,57 @@ describe('Api', () => {
       api.sessionSocketUrl('abc', { protocol: 'http:', host: 'localhost:8080' } as Location),
     ).toBe('ws://localhost:8080/api/ws/sessions/abc');
   });
+
+  it('tests, refreshes and verifies all accounts', async () => {
+    const { api, requests } = setup({
+      'POST /api/accounts/a%2F1/test': () =>
+        jsonResponse({
+          ok: true,
+          message: 'OK',
+          status: 'connected',
+          canRefresh: true,
+          needsRefresh: false,
+          checkedAt: '2026-12-12T10:00:00Z',
+        }),
+      'POST /api/accounts/a%2F1/refresh': () =>
+        jsonResponse({
+          ok: true,
+          refreshed: true,
+          message: 'Token erneuert.',
+          status: 'connected',
+          tokenExpiresAt: '2027-01-01T00:00:00Z',
+        }),
+      'POST /api/accounts/verify-all': () =>
+        jsonResponse({
+          results: [
+            {
+              accountId: 'a/1',
+              platform: 'tiktok',
+              displayName: 'Studio',
+              ok: true,
+              message: 'Verbunden',
+            },
+          ],
+        }),
+    });
+
+    await expect(api.testAccount('a/1')).resolves.toMatchObject({
+      ok: true,
+      canRefresh: true,
+      needsRefresh: false,
+    });
+    await expect(api.refreshAccount('a/1')).resolves.toMatchObject({
+      ok: true,
+      refreshed: true,
+      tokenExpiresAt: '2027-01-01T00:00:00Z',
+    });
+    await expect(api.verifyAllAccounts()).resolves.toMatchObject({
+      results: [{ accountId: 'a/1', platform: 'tiktok', ok: true }],
+    });
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      'POST /api/accounts/a%2F1/test',
+      'POST /api/accounts/a%2F1/refresh',
+      'POST /api/accounts/verify-all',
+    ]);
+  });
 });

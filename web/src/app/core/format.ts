@@ -193,6 +193,7 @@ const PLATFORM_NAMES: Record<string, string> = {
   linkedin: 'LinkedIn',
   x: 'X',
   reddit: 'Reddit',
+  tiktok: 'TikTok',
 };
 
 export function platformName(id: string): string {
@@ -218,6 +219,7 @@ const DEFAULT_LIMITS: Record<string, number> = {
   linkedin: 3000,
   meta: 2200,
   reddit: 40000,
+  tiktok: 2200,
 };
 
 /** Character limit from the capabilities of `/api/platforms`, falling back to known defaults. */

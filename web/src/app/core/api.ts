@@ -2,7 +2,9 @@ import { Injectable, inject } from '@angular/core';
 import { ApiClient } from './api-client';
 import {
   AcceptIdeaResult,
+  AccountRefreshResult,
   AccountTestResult,
+  AccountsVerifyAllResult,
   AppPasswordAccountRequest,
   Adapter,
   AdapterState,
@@ -349,6 +351,12 @@ export class Api {
   }
   testAccount(id: string): Promise<AccountTestResult> {
     return this.http.post(`/accounts/${enc(id)}/test`);
+  }
+  refreshAccount(id: string): Promise<AccountRefreshResult> {
+    return this.http.post(`/accounts/${enc(id)}/refresh`);
+  }
+  verifyAllAccounts(): Promise<AccountsVerifyAllResult> {
+    return this.http.post('/accounts/verify-all');
   }
   campaigns(signal?: AbortSignal): Promise<Campaign[]> {
     return this.http.get('/campaigns', { signal });
