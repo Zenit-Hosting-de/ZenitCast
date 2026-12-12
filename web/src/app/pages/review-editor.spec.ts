@@ -858,3 +858,65 @@ describe('ReviewEditorPage save', () => {
     expect(el.querySelector('textarea')?.value).toBe('Mein Text');
   });
 });
+
+describe('ReviewEditorPage media integration', () => {
+  it('shows media preview in the preview panel and disables media mutations while text is dirty', async () => {
+    const withMedia = draft({
+      platform: 'tiktok',
+      media: {
+        aspectRatio: '9:16',
+        prompts: { imagePrompt: 'Studio', aspectRatio: '9:16' },
+        assets: [
+          {
+            id: 'a1',
+            kind: 'image',
+            mimeType: 'image/png',
+            url: '/api/media/assets/a1',
+            altText: 'TikTok Bild',
+            aspectRatio: '9:16',
+          },
+        ],
+      },
+    });
+    const { fixture, el } = await setup(withMedia);
+    const previewStrip = el.querySelector('[data-testid="preview-media"]');
+    expect(previewStrip?.querySelector('img')?.getAttribute('src')).toBe('/api/media/assets/a1');
+    expect(el.querySelector('app-draft-media-panel')).toBeTruthy();
+
+    expect(button(el, 'Bild neu generieren').disabled).toBe(false);
+    await type(fixture, 'Geänderter Text');
+    expect(button(el, 'Bild neu generieren').disabled).toBe(true);
+  });
+
+  it('reloads the draft when media is updated and keeps reviewer read-only', async () => {
+    const withMedia = draft({
+      platform: 'instagram',
+      media: {
+        aspectRatio: '4:5',
+        prompts: { imagePrompt: 'Reels Cover' },
+        assets: [
+          {
+            id: 'a1',
+            kind: 'image',
+            mimeType: 'image/png',
+            url: '/api/media/assets/a1',
+          },
+        ],
+      },
+    });
+    const { fixture, el, requests } = await setup(withMedia, {
+      routes: {
+        'POST /api/drafts/d1/media/regenerate': () => jsonResponse({ ...withMedia, version: 2 }),
+      },
+    });
+    button(el, 'Bild neu generieren').click();
+    await settle(fixture);
+    const loads = requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1');
+    expect(loads.length).toBe(2);
+
+    TestBed.resetTestingModule();
+    const asReviewer = await setup(withMedia, { user: reviewer });
+    expect(() => button(asReviewer.el, 'Bild neu generieren')).toThrow();
+    expect(asReviewer.el.querySelector('app-draft-media-panel img')).toBeTruthy();
+  });
+});

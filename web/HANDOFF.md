@@ -1,17 +1,22 @@
-# Frontend Handoff – MCP-Client & Media-Provider-Anbindung
+# Frontend Handoff – Multi-Modal Content-Pipeline & Review-UI (inkl. Ticket 1 Basis)
 
-## Umgesetzte Änderungen
-- **`src/app/core/models.ts`**: TypeScript-Typen für `/api/mcp/*` ergänzt (`MCPTransport`, `MediaCapability`, `MCPToolMapping`, `MCPProviderPreset`, `MCPServerView`, `MCPServerInput`, `MCPServerPatch`, `MCPTool`, `MCPServerInfo`, `MCPTestResult`).
-- **`src/app/core/api.ts`**: API-Client-Methoden ergänzt (`mcpPresets`, `mcpServers`, `mcpServer`, `createMcpServer`, `updateMcpServer`, `deleteMcpServer`, `testMcpServer`, `mcpServerTools`).
-- **`src/app/core/format.ts`**: Deutsche Labels und Konstanten für Transports (`HTTP`, `SSE`, `Stdio`) und Media-Capabilities (`Bild`, `Video`, `Audio`) ergänzt.
-- **`src/app/pages/mcp-server-dialog.ts`**: `McpServerDialog` zum Anlegen und Bearbeiten von MCP-Servern (aus Presets oder benutzerdefiniert) mit Angular Signal Forms, Validierung (Name, `http(s)://`-URL für `http`/`sse`, Befehl für `stdio`, Timeout > 0), Capabilities, Tool-Mapping (inkl. optionalem Abruf erkannter Tools), erweiterten Header-/Env-Einstellungen sowie sicherem API-Key-Handling (`type="password"`, kein Klartext-Pre-Fill, Ersetzen/Entfernen/Behalten).
-- **`src/app/pages/settings-mcp.ts`**: `SettingsMcp` mit Preset-Schnellstartbereich (OpenArt, ElevenLabs, Custom MCP-Server), Übersicht konfigurierter Server, Aktivieren/Deaktivieren, Löschen mit Bestätigung sowie 1-Klick-Verbindungstest & Tool-Scan inkl. Live-Diagnose und 1-Klick-Tool-Zuweisung (`image` / `video` / `audio`).
-- **`src/app/pages/settings.ts`**: Admin-Tab `<z-tab-panel value="mcp" label="MCP & Medien">` mit `<app-settings-mcp />` integriert.
-- **`src/styles.css`**: Token-basierte Hilfsklassen `.app-split` und `.z-table td.app-wrap` ergänzt.
-- **Tests**: `src/app/pages/settings-mcp.spec.ts` neu angelegt; `src/app/core/api.spec.ts` und `src/app/pages/settings.spec.ts` erweitert.
+## Umgesetzte Änderungen (Ticket 2)
+- **`src/app/core/models.ts`**: Typen für Multi-Modal-Drafts ergänzt (`AspectRatio`, `MediaPrompts`, `MediaAttachment`, `MediaError`, `DraftMedia`, `RegenerateMediaRequest`) sowie `PlatformDraft.media?: DraftMedia` und `DraftPatch.media?: DraftMedia` typisiert.
+- **`src/app/core/api.ts`**: API-Client-Methoden für Entwurfs-Medien ergänzt (`regenerateDraftMedia`, `uploadDraftMedia` per `FormData`, `deleteDraftMedia`, `mediaAssetUrl`).
+- **`src/app/core/format.ts`**: Plattform-Namen und Default-Limits für `tiktok` („TikTok“), `instagram` („Instagram“) und `youtube` („YouTube“), Seitenverhältnis-Konstanten (`ASPECT_RATIOS`, `ASPECT_RATIO_LABEL`) sowie `formatBytes`, `safeMediaUrl` und `withdrawsDraftApproval` ergänzt.
+- **`src/app/pages/draft-media-panel.ts`**: Eigenständige Standalone-Komponente `DraftMediaPanel` auf Basis von Angular 22 Signals und `zenit-ui` implementiert:
+  - Anzeige generierter Bilder (`<img>`), Videos (`<video controls playsinline>`) im passenden Seitenverhältnis-Rahmen (`9:16`, `4:5`, `1:1`, `16:9`) und Voiceover (`<audio controls>`) inkl. Provider-Badge, Dateigröße und Alt-Text.
+  - Darstellung nicht-fataler `media.errors` als `<z-alert status="warning">`.
+  - Bearbeitung von `aspectRatio`, `imagePrompt`, `videoPrompt` und `voiceoverScript` (Speichern über `PATCH /api/drafts/{id}` oder direkt beim Neu-Generieren).
+  - Neu-Generierung für Bild, Video und Voiceover (inkl. optionaler Auswahl aktivierter MCP-Server aus `api.mcpServers()` nach Capability und gezieltem Asset-Ersatz über `replaceAssetId`).
+  - Datei-Upload (`accept="image/*,video/*,audio/*"`) für neue Assets und gezielten Austausch bestehender Assets sowie Entfernen-Aktion (`deleteDraftMedia`), jeweils mit Bestätigungsdialog bei Freigabe-Entzug (`APPROVED`/`SCHEDULED`/`FAILED`).
+  - Read-Only-Modus bei fehlender `EDITOR`-Rolle sowie Deaktivierung von Mutationen bei ungespeicherten Textänderungen (`dirty`).
+- **`src/app/pages/review-editor.ts`**: `DraftMediaPanel` eingebunden und kompakte Medien-Vorschau im Vorschau-Panel ergänzt.
+- **`src/styles.css`**: Token-basierte Layout- und Aspect-Ratio-Klassen für das Medien-Grid, die Vorschau-Streifen und die Asset-Rahmen ergänzt.
+- **Tests**: `src/app/pages/draft-media-panel.spec.ts` neu angelegt; `src/app/core/api.spec.ts`, `src/app/core/format.spec.ts` und `src/app/pages/review-editor.spec.ts` erweitert.
 
 ## Verifikation
 Ausgeführt in `web/`:
 - `npm run lint` (`eslint "src/**/*.ts" && stylelint "src/**/*.css"`): bestanden
-- `npm test` (`ng test --watch=false`): 37 Testdateien, 356 Tests bestanden
+- `npm test` (`ng test --watch=false`): 38 Testdateien, 372 Tests bestanden
 - `npm run build` (`ng build && node scripts/keep-dist.mjs`): bestanden

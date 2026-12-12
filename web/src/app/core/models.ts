@@ -284,7 +284,7 @@ export interface PlatformDraft {
   text: string;
   hashtags: string[];
   linkUrl: string;
-  media?: unknown;
+  media?: DraftMedia;
   status: DraftStatus;
   version: number;
   approvedVersion?: number;
@@ -355,6 +355,7 @@ export interface DraftPatch {
   hashtags?: string[];
   linkUrl?: string;
   accountId?: string;
+  media?: DraftMedia;
   /** Version the edit is based on; the server answers 409 if the draft changed meanwhile. */
   version?: number;
 }
@@ -632,4 +633,52 @@ export interface MCPTestResult {
   serverInfo?: MCPServerInfo;
   tools: MCPTool[];
   error?: string;
+}
+
+export type AspectRatio = '9:16' | '4:5' | '1:1' | '16:9';
+
+export interface MediaPrompts {
+  imagePrompt?: string;
+  videoPrompt?: string;
+  voiceoverScript?: string;
+  aspectRatio?: string;
+}
+
+export interface MediaAttachment {
+  id: string;
+  kind: MediaCapability;
+  mimeType: string;
+  sizeBytes?: number;
+  url: string;
+  altText?: string;
+  aspectRatio?: string;
+  prompt?: string;
+  providerId?: string;
+  toolName?: string;
+  status?: 'ready' | 'failed';
+  error?: string;
+  createdAt?: string;
+}
+
+export interface MediaError {
+  kind: MediaCapability;
+  providerId?: string;
+  message: string;
+  at?: string;
+}
+
+export interface DraftMedia {
+  aspectRatio?: string;
+  prompts?: MediaPrompts;
+  assets?: MediaAttachment[];
+  errors?: MediaError[];
+}
+
+export interface RegenerateMediaRequest {
+  kind: MediaCapability;
+  prompt?: string;
+  aspectRatio?: string;
+  providerId?: string;
+  replaceAssetId?: string;
+  version?: number;
 }
