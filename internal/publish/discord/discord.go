@@ -70,8 +70,10 @@ type Connector struct {
 }
 
 var (
-	_ publish.Connector        = (*Connector)(nil)
-	_ publish.ConnectionTester = (*Connector)(nil)
+	_ publish.Connector          = (*Connector)(nil)
+	_ publish.ConnectionTester   = (*Connector)(nil)
+	_ publish.ConnectionVerifier = (*Connector)(nil)
+	_ publish.TokenRefresher     = (*Connector)(nil)
 )
 
 // New returns a Discord connector.
@@ -294,26 +296,79 @@ func (c *Connector) FetchMetrics(context.Context, publish.Account, string) (*pub
 	return nil, nil
 }
 
-// TestConnection fetches the webhook object (GET on the webhook URL needs no
-// further authentication) and reports its name.
-func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+// VerifyConnection fetches the Discord webhook object and returns structured
+// health details.
+func (c *Connector) VerifyConnection(ctx context.Context, acc publish.Account) (publish.VerifyResult, error) {
+	now := time.Now().UTC()
 	u, raw, _, err := c.webhook(acc)
 	if err != nil {
-		return "", err
+		return publish.VerifyResult{
+			OK:          false,
+			Status:      publish.VerifyStatusForError(err),
+			Message:     publish.VerifyErrorMessage(err),
+			AccountName: acc.DisplayName,
+			CanRefresh:  false,
+			CheckedAt:   now,
+		}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse ist ungültig.", nil)
+		perr := publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse ist ungültig.", nil)
+		return publish.VerifyResult{
+			OK:          false,
+			Status:      publish.StatusError,
+			Message:     perr.Message,
+			AccountName: acc.DisplayName,
+			CanRefresh:  false,
+			CheckedAt:   now,
+		}, perr
 	}
 	var wh struct {
 		Name      string `json:"name"`
 		ChannelID string `json:"channel_id"`
 	}
 	if _, err := c.http.Do(req, &wh, raw); err != nil {
+		return publish.VerifyResult{
+			OK:          false,
+			Status:      publish.VerifyStatusForError(err),
+			Message:     publish.VerifyErrorMessage(err),
+			AccountName: acc.DisplayName,
+			CanRefresh:  false,
+			CheckedAt:   now,
+		}, err
+	}
+	msg := "Webhook erreichbar"
+	name := acc.DisplayName
+	if wh.Name != "" {
+		msg = fmt.Sprintf("Webhook „%s“ erreichbar", wh.Name)
+		name = wh.Name
+	}
+	return publish.VerifyResult{
+		OK:          true,
+		Status:      publish.StatusConnected,
+		Message:     msg,
+		AccountName: name,
+		CanRefresh:  false,
+		CheckedAt:   now,
+	}, nil
+}
+
+// TestConnection fetches the webhook object (GET on the webhook URL needs no
+// further authentication) and reports its name.
+func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+	res, err := c.VerifyConnection(ctx, acc)
+	if err != nil {
 		return "", err
 	}
-	if wh.Name == "" {
-		return "Webhook erreichbar", nil
+	return res.Message, nil
+}
+
+// RefreshToken implements publish.TokenRefresher: validates the webhook and
+// reports CodeRefreshUnsupported because webhooks do not require token refresh.
+func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+	if _, err := c.VerifyConnection(ctx, acc); err != nil {
+		return publish.OAuthResult{}, err
 	}
-	return fmt.Sprintf("Webhook „%s“ erreichbar", wh.Name), nil
+	return publish.OAuthResult{}, publish.Permanent(publish.CodeRefreshUnsupported,
+		"Discord-Webhooks laufen nicht ab und benötigen keine Token-Erneuerung.", nil)
 }

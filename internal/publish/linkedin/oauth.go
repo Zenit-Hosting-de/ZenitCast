@@ -101,11 +101,11 @@ func (c *Connector) ExchangeCode(ctx context.Context, redirectURI, code string) 
 	return c.token(ctx, form, code, cfg.ClientSecret)
 }
 
-// RefreshToken renews the access token with the refresh token (available
+// refreshToken renews the access token with the refresh token (available
 // to apps approved for programmatic refresh tokens). A rejected refresh
 // token (HTTP 400/401) is a permanent CodeAuth error: the account must be
 // reconnected.
-func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Credentials, error) {
+func (c *Connector) refreshToken(ctx context.Context, creds Credentials) (Credentials, error) {
 	if creds.RefreshToken == "" {
 		return Credentials{}, publish.Permanent(publish.CodeAuth,
 			"Das LinkedIn-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
@@ -132,18 +132,24 @@ func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Creden
 	return tok.credentials(c.now(), creds), nil
 }
 
-// RefreshCredentials renews the account's tokens and returns the result to
-// store, e.g. from a background job that refreshes tokens before expiry.
-func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+// RefreshToken implements publish.TokenRefresher: renews the account's tokens
+// and returns the result to store.
+func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
 	var creds Credentials
 	if err := acc.DecodeCredentials(&creds); err != nil {
 		return publish.OAuthResult{}, err
 	}
-	nc, err := c.RefreshToken(ctx, creds)
+	nc, err := c.refreshToken(ctx, creds)
 	if err != nil {
 		return publish.OAuthResult{}, err
 	}
 	return publish.OAuthResult{Credentials: mustJSON(nc), Settings: acc.Settings, DisplayName: acc.DisplayName, ExpiresAt: nc.ExpiresAt}, nil
+}
+
+// RefreshCredentials renews the account's tokens and returns the result to
+// store, e.g. from a background job that refreshes tokens before expiry.
+func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+	return c.RefreshToken(ctx, acc)
 }
 
 // postingRoles may create organic posts for an organization.

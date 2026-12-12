@@ -218,7 +218,7 @@ func TestRefreshCredentials(t *testing.T) {
 
 func TestRefreshServerErrorIsTransient(t *testing.T) {
 	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) })
-	_, err := f.c.RefreshToken(context.Background(), Credentials{RefreshToken: refreshToken})
+	_, err := f.c.refreshToken(context.Background(), Credentials{RefreshToken: refreshToken})
 	if !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeServer {
 		t.Fatalf("err %v", err)
 	}

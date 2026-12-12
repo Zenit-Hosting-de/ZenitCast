@@ -130,10 +130,12 @@ type Connector struct {
 }
 
 var (
-	_ publish.Connector        = (*Connector)(nil)
-	_ publish.ConnectionTester = (*Connector)(nil)
-	_ publish.Renderer         = (*Connector)(nil)
-	_ publish.AccountValidator = (*Connector)(nil)
+	_ publish.Connector          = (*Connector)(nil)
+	_ publish.ConnectionTester   = (*Connector)(nil)
+	_ publish.ConnectionVerifier = (*Connector)(nil)
+	_ publish.TokenRefresher     = (*Connector)(nil)
+	_ publish.Renderer           = (*Connector)(nil)
+	_ publish.AccountValidator   = (*Connector)(nil)
 
 	_ publish.AppPasswordConnector = (*Connector)(nil)
 )
@@ -633,24 +635,127 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 	return &publish.Metrics{Likes: &likes, Shares: &shares, Comments: &comments, Raw: raw}, nil
 }
 
-// TestConnection checks the session with com.atproto.server.getSession:
-// "Verbunden als @handle".
-func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+// VerifyConnection checks the Bluesky session with com.atproto.server.getSession
+// and returns structured health details.
+func (c *Connector) VerifyConnection(ctx context.Context, acc publish.Account) (publish.VerifyResult, error) {
+	now := c.now().UTC()
+	var rawCreds Credentials
+	_ = acc.DecodeCredentials(&rawCreds)
+	rawCanRefresh := rawCreds.RefreshJwt != "" || (rawCreds.Identifier != "" && rawCreds.AppPassword != "")
+	var rawExp *time.Time
+	if t, ok := jwtExpiry(rawCreds.AccessJwt); ok {
+		u := t.UTC()
+		rawExp = &u
+	}
+
 	cfg, err := c.config(acc)
 	if err != nil {
-		return "", err
+		return publish.VerifyResult{
+			OK:             false,
+			Status:         publish.VerifyStatusForError(err),
+			Message:        publish.VerifyErrorMessage(err),
+			AccountName:    acc.DisplayName,
+			TokenExpiresAt: rawExp,
+			CanRefresh:     rawCanRefresh,
+			NeedsRefresh:   rawExp != nil && !now.Add(15*time.Minute).Before(*rawExp),
+			CheckedAt:      now,
+		}, err
 	}
 	var out sessionResponse
+	var exp *time.Time
+	canRefresh := rawCanRefresh
 	err = c.withSession(ctx, acc, cfg, func(s *authState) error {
+		if !s.expiry.IsZero() {
+			u := s.expiry.UTC()
+			exp = &u
+		}
+		canRefresh = s.creds.RefreshJwt != "" || (s.creds.Identifier != "" && s.creds.AppPassword != "")
 		return c.xrpc(ctx, http.MethodGet, s.base, "com.atproto.server.getSession", nil, nil, s.access, &out, s.secrets()...)
 	})
 	if err != nil {
-		return "", err
+		return publish.VerifyResult{
+			OK:             false,
+			Status:         publish.VerifyStatusForError(err),
+			Message:        publish.VerifyErrorMessage(err),
+			AccountName:    acc.DisplayName,
+			TokenExpiresAt: exp,
+			CanRefresh:     canRefresh,
+			NeedsRefresh:   exp != nil && !now.Add(15*time.Minute).Before(*exp),
+			CheckedAt:      now,
+		}, err
 	}
 	if out.Handle == "" {
-		return "", publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat kein Konto zurückgegeben.", nil)
+		err := publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat kein Konto zurückgegeben.", nil)
+		return publish.VerifyResult{
+			OK:             false,
+			Status:         publish.StatusError,
+			Message:        err.Message,
+			AccountName:    acc.DisplayName,
+			TokenExpiresAt: exp,
+			CanRefresh:     canRefresh,
+			CheckedAt:      now,
+		}, err
 	}
-	return "Verbunden als @" + out.Handle, nil
+	name := "@" + out.Handle
+	return publish.VerifyResult{
+		OK:             true,
+		Status:         publish.StatusConnected,
+		Message:        "Verbunden als " + name,
+		AccountName:    name,
+		TokenExpiresAt: exp,
+		CanRefresh:     canRefresh,
+		NeedsRefresh:   exp != nil && !now.Add(15*time.Minute).Before(*exp),
+		CheckedAt:      now,
+	}, nil
+}
+
+// TestConnection checks the session with com.atproto.server.getSession:
+// "Verbunden als @handle".
+func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+	res, err := c.VerifyConnection(ctx, acc)
+	if err != nil {
+		return "", err
+	}
+	return res.Message, nil
+}
+
+// RefreshToken implements publish.TokenRefresher: renews the Bluesky session
+// (via refreshSession or re-login with app password) and returns updated credentials.
+func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+	cfg, err := c.config(acc)
+	if err != nil {
+		return publish.OAuthResult{}, err
+	}
+	e := c.entry(acc.ID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	fp := fingerprint(cfg.base, cfg.creds)
+	if e.state == nil || e.fingerprint != fp {
+		e.fingerprint = fp
+		e.state = &authState{base: cfg.base, creds: cfg.creds, access: cfg.creds.AccessJwt}
+		e.state.expiry, _ = jwtExpiry(cfg.creds.AccessJwt)
+	}
+	if err := c.renew(ctx, acc.ID, e.state); err != nil {
+		return publish.OAuthResult{}, err
+	}
+	e.fingerprint = fingerprint(cfg.base, e.state.creds)
+	blob, _ := json.Marshal(e.state.creds)
+	var exp *time.Time
+	if !e.state.expiry.IsZero() {
+		u := e.state.expiry.UTC()
+		exp = &u
+	}
+	name := acc.DisplayName
+	if name == "" && e.state.creds.Handle != "" {
+		name = "@" + e.state.creds.Handle
+	}
+	return publish.OAuthResult{
+		Credentials: blob,
+		Settings:    acc.Settings,
+		DisplayName: name,
+		ExpiresAt:   exp,
+	}, nil
 }
 
 // Connect logs in with handle (or DID/e-mail) and app password and returns

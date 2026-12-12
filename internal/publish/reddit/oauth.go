@@ -127,9 +127,9 @@ func (c *Connector) refreshToken(ctx context.Context, userAgent string, creds Cr
 	return tok.credentials(c.now(), creds), nil
 }
 
-// RefreshCredentials renews the account's tokens and returns the result to
-// store, e.g. from a background job that refreshes tokens before expiry.
-func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+// RefreshToken implements publish.TokenRefresher: renews the account's tokens
+// and returns the result to store.
+func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
 	var st Settings
 	var creds Credentials
 	if err := acc.DecodeSettings(&st); err != nil {
@@ -147,6 +147,12 @@ func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account)
 		return publish.OAuthResult{}, err
 	}
 	return publish.OAuthResult{Credentials: mustJSON(nc), Settings: acc.Settings, DisplayName: acc.DisplayName, ExpiresAt: nc.ExpiresAt}, nil
+}
+
+// RefreshCredentials renews the account's tokens and returns the result to
+// store, e.g. from a background job that refreshes tokens before expiry.
+func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+	return c.RefreshToken(ctx, acc)
 }
 
 // BeginOAuth implements publish.OAuthConnector. settings must contain

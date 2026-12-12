@@ -12,7 +12,7 @@ import (
 
 func TestRegistry(t *testing.T) {
 	r := connectors.NewRegistry(connectors.Options{})
-	want := []string{"bluesky", "discord", "linkedin", "mastodon", "meta", "reddit", "x"}
+	want := []string{"bluesky", "discord", "linkedin", "mastodon", "meta", "reddit", "tiktok", "x"}
 	got := r.Platforms()
 	if len(got) != len(want) {
 		t.Fatalf("platforms = %v", got)
@@ -22,8 +22,19 @@ func TestRegistry(t *testing.T) {
 			t.Fatalf("platforms = %v", got)
 		}
 	}
+	for _, p := range want {
+		if _, ok := r.Verifier(p); !ok {
+			t.Fatalf("%s must implement ConnectionVerifier", p)
+		}
+		if _, ok := r.Refresher(p); !ok {
+			t.Fatalf("%s must implement TokenRefresher", p)
+		}
+	}
 	if _, ok := r.OAuth("mastodon"); !ok {
 		t.Fatal("mastodon must support oauth")
+	}
+	if _, ok := r.OAuth("tiktok"); !ok {
+		t.Fatal("tiktok must support oauth")
 	}
 	if _, ok := r.OAuth("discord"); ok {
 		t.Fatal("discord must not support oauth")

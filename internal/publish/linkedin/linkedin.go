@@ -113,10 +113,12 @@ type Connector struct {
 }
 
 var (
-	_ publish.Connector        = (*Connector)(nil)
-	_ publish.ConnectionTester = (*Connector)(nil)
-	_ publish.OAuthConnector   = (*Connector)(nil)
-	_ publish.Renderer         = (*Connector)(nil)
+	_ publish.Connector          = (*Connector)(nil)
+	_ publish.ConnectionTester   = (*Connector)(nil)
+	_ publish.ConnectionVerifier = (*Connector)(nil)
+	_ publish.TokenRefresher     = (*Connector)(nil)
+	_ publish.OAuthConnector     = (*Connector)(nil)
+	_ publish.Renderer           = (*Connector)(nil)
 )
 
 // New returns a LinkedIn connector.
@@ -263,7 +265,7 @@ func (c *Connector) canRefresh(creds Credentials) bool {
 }
 
 func (c *Connector) refreshSession(ctx context.Context, s *session) error {
-	creds, err := c.RefreshToken(ctx, s.creds)
+	creds, err := c.refreshToken(ctx, s.creds)
 	if err != nil {
 		return err
 	}
@@ -513,21 +515,69 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 	return m, nil
 }
 
-// TestConnection checks the token by reading the organization's latest
-// post: "Verbunden mit LinkedIn-Organisation <name>".
-func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+func (c *Connector) needsRefresh(creds Credentials) bool {
+	if creds.AccessToken == "" {
+		return true
+	}
+	return creds.ExpiresAt != nil && !c.now().Add(24*time.Hour).Before(*creds.ExpiresAt)
+}
+
+// VerifyConnection checks the token by reading the organization's latest post
+// and returns structured health information.
+func (c *Connector) VerifyConnection(ctx context.Context, acc publish.Account) (publish.VerifyResult, error) {
+	now := c.now().UTC()
+	var rawCreds Credentials
+	_ = acc.DecodeCredentials(&rawCreds)
+
 	s, err := c.session(ctx, acc)
 	if err != nil {
-		return "", err
+		return publish.VerifyResult{
+			OK:             false,
+			Status:         publish.VerifyStatusForError(err),
+			Message:        publish.VerifyErrorMessage(err),
+			AccountName:    acc.DisplayName,
+			TokenExpiresAt: rawCreds.ExpiresAt,
+			CanRefresh:     c.canRefresh(rawCreds),
+			NeedsRefresh:   c.needsRefresh(rawCreds),
+			CheckedAt:      now,
+		}, err
 	}
 	q := "author=" + url.QueryEscape(OrganizationURN(s.orgID)) + "&q=author&count=1"
 	hdr := http.Header{"X-Restli-Method": {"FINDER"}}
 	if _, err := c.do(ctx, s, http.MethodGet, "/rest/posts?"+q, nil, nil, hdr); err != nil {
-		return "", err
+		return publish.VerifyResult{
+			OK:             false,
+			Status:         publish.VerifyStatusForError(err),
+			Message:        publish.VerifyErrorMessage(err),
+			AccountName:    acc.DisplayName,
+			TokenExpiresAt: s.creds.ExpiresAt,
+			CanRefresh:     c.canRefresh(s.creds),
+			NeedsRefresh:   c.needsRefresh(s.creds),
+			CheckedAt:      now,
+		}, err
 	}
 	name := s.settings.OrganizationName
 	if name == "" {
 		name = s.orgID
 	}
-	return fmt.Sprintf("Verbunden mit LinkedIn-Organisation %s", name), nil
+	return publish.VerifyResult{
+		OK:             true,
+		Status:         publish.StatusConnected,
+		Message:        fmt.Sprintf("Verbunden mit LinkedIn-Organisation %s", name),
+		AccountName:    name,
+		TokenExpiresAt: s.creds.ExpiresAt,
+		CanRefresh:     c.canRefresh(s.creds),
+		NeedsRefresh:   c.needsRefresh(s.creds),
+		CheckedAt:      now,
+	}, nil
+}
+
+// TestConnection checks the token by reading the organization's latest
+// post: "Verbunden mit LinkedIn-Organisation <name>".
+func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+	res, err := c.VerifyConnection(ctx, acc)
+	if err != nil {
+		return "", err
+	}
+	return res.Message, nil
 }
