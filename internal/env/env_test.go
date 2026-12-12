@@ -240,3 +240,46 @@ func TestMetricsAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestMediaInboxAndVoiceoverEnv(t *testing.T) {
+	m := appEnv()
+	c, err := LoadFrom(MapSource(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MediaInboxDir != "" || c.MediaInboxMaxBytes != DefaultMediaInboxMaxBytes || c.MediaInboxPollInterval != DefaultMediaInboxPollInterval {
+		t.Fatalf("unexpected media inbox defaults: %+v", c)
+	}
+	if !strings.Contains(c.String(), "elevenLabsKey=<unset>") {
+		t.Fatalf("expected unset elevenLabsKey in String(): %s", c.String())
+	}
+
+	m[VarMediaInboxDir] = "/tmp/zc-inbox"
+	m[VarMediaInboxMaxBytes] = "52428800"
+	m[VarMediaInboxPollInterval] = "2s"
+	m[VarElevenLabsVoiceID] = "voice-demo-01"
+	const sampleVal = "el-dummy-redaction-check-val"
+	m[VarElevenLabsAPIKey] = sampleVal
+	c, err = LoadFrom(MapSource(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MediaInboxDir != "/tmp/zc-inbox" || c.MediaInboxMaxBytes != 52428800 || c.MediaInboxPollInterval.String() != "2s" || c.ElevenLabsVoiceID != "voice-demo-01" {
+		t.Fatalf("unexpected media inbox config: %+v", c)
+	}
+	if s := c.String(); strings.Contains(s, sampleVal) || !strings.Contains(s, "elevenLabsKey=<set>") {
+		t.Fatalf("String() leaked or missed redaction: %s", s)
+	}
+
+	for name, bad := range map[string]string{
+		VarMediaInboxMaxBytes:     "100",
+		VarMediaInboxPollInterval: "100ms",
+		VarElevenLabsAPIKey:       "has space",
+	} {
+		badEnv := appEnv()
+		badEnv[name] = bad
+		if _, err := LoadFrom(MapSource(badEnv)); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=%q: expected error naming variable, got %v", name, bad, err)
+		}
+	}
+}

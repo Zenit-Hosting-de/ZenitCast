@@ -51,22 +51,30 @@ const (
 	ActionSourceDelete       = "source.delete"
 	ActionSourcePoll         = "source.poll"
 	ActionSourceItemIdeas    = "source.item.ideas"
+	ActionFlowPromptCreate   = "flow.prompt.create"
+	ActionFlowPromptDelete   = "flow.prompt.delete"
+	ActionMediaInboxUpload   = "media.inbox.upload"
+	ActionMediaInboxAssign   = "media.inbox.assign"
+	ActionMediaInboxProcess  = "media.inbox.process"
+	ActionMediaInboxDelete   = "media.inbox.delete"
 )
 
 // Common target types.
 const (
-	TargetUser       = "user"
-	TargetConfig     = "config"
-	TargetDraft      = "draft"
-	TargetAdapter    = "adapter"
-	TargetAccount    = "account"
-	TargetSystem     = "system"
-	TargetPlatform   = "platform"
-	TargetSlot       = "slot"
-	TargetCampaign   = "campaign"
-	TargetSource     = "source"
-	TargetSourceItem = "source_item"
-	TargetJob        = "llm_job"
+	TargetUser           = "user"
+	TargetConfig         = "config"
+	TargetDraft          = "draft"
+	TargetAdapter        = "adapter"
+	TargetAccount        = "account"
+	TargetSystem         = "system"
+	TargetPlatform       = "platform"
+	TargetSlot           = "slot"
+	TargetCampaign       = "campaign"
+	TargetSource         = "source"
+	TargetSourceItem     = "source_item"
+	TargetJob            = "llm_job"
+	TargetFlowPrompt     = "flow_prompt"
+	TargetMediaInboxItem = "media_inbox_item"
 )
 
 // Inserter is the part of the store the logger needs

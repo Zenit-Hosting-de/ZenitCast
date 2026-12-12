@@ -143,6 +143,26 @@ func (s *Server) routes() {
 	s.handle("GET /api/campaigns/{id}/report", anyUser, s.campaignReport)
 	s.handle("GET /api/dashboard", anyUser, s.dashboard)
 
+	// Google Flow Prompt-Studio.
+	s.handle("GET /api/flow/presets", anyUser, s.flowPresets)
+	s.handle("GET /api/flow/context-items", anyUser, s.flowContextItems)
+	s.handle("GET /api/flow/prompts", anyUser, s.listFlowPrompts)
+	s.handle("POST /api/flow/prompts", editor, s.createFlowPrompt)
+	s.handle("GET /api/flow/prompts/{id}", anyUser, s.getFlowPrompt)
+	s.handle("DELETE /api/flow/prompts/{id}", editor, s.deleteFlowPrompt)
+
+	// Automatic Media-Inbox (Watch-Folder + HTTP Upload).
+	s.handle("GET /api/media/inbox/status", anyUser, s.mediaInboxStatus)
+	s.handle("GET /api/media/inbox", anyUser, s.listMediaInbox)
+	s.handle("POST /api/media/inbox/upload", editor, s.uploadMediaInbox)
+	s.handle("POST /api/media/inbox/scan", editor, s.scanMediaInbox)
+	s.handle("GET /api/media/inbox/{id}", anyUser, s.getMediaInbox)
+	s.handle("GET /api/media/inbox/{id}/file", anyUser, s.serveMediaInboxFile)
+	s.handle("GET /api/media/inbox/{id}/voiceover", anyUser, s.serveMediaInboxVoiceover)
+	s.handle("POST /api/media/inbox/{id}/assign", editor, s.assignMediaInbox)
+	s.handle("POST /api/media/inbox/{id}/process", editor, s.processMediaInbox)
+	s.handle("DELETE /api/media/inbox/{id}", editor, s.deleteMediaInbox)
+
 	// Unknown API paths answer JSON 404; everything else is the frontend.
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "Diesen API-Endpunkt gibt es nicht.", nil)

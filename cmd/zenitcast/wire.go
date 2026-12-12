@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -12,11 +13,13 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/analytics"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/content"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/inbox"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/bluesky"
@@ -187,10 +190,36 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return parts, err
 	}
 
+	flowStudio := content.NewFlowStudio(content.Options{Store: st, Brand: cfgSvc.Brand})
+	mediaStorageDir := filepath.Join(cfg.DataDir, "media-inbox")
+	voClient := inbox.NewElevenLabsClient(inbox.ElevenLabsOptions{
+		Credential:     cfg.ElevenLabsAPIKey,
+		DefaultVoiceID: cfg.ElevenLabsVoiceID,
+		StorageDir:     mediaStorageDir,
+	})
+	mediaInbox, err := inbox.New(inbox.Options{
+		Store:        st,
+		Review:       rv,
+		Captions:     pipe,
+		Voiceover:    voClient,
+		Brand:        cfgSvc.Brand,
+		Platforms:    cfgSvc.Platforms,
+		Registry:     registry,
+		StorageDir:   mediaStorageDir,
+		WatchDir:     cfg.MediaInboxDir,
+		MaxBytes:     cfg.MediaInboxMaxBytes,
+		PollInterval: cfg.MediaInboxPollInterval,
+		SettleDelay:  2 * time.Second,
+		Logger:       log,
+	})
+	if err != nil {
+		return parts, err
+	}
+
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
-		Presets: presets, Registry: registry, Vault: vault, PublicURL: cfg.PublicURL,
+		Presets: presets, Registry: registry, Vault: vault, FlowStudio: flowStudio, MediaInbox: mediaInbox, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {
@@ -202,6 +231,9 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	g.go_("poller", func() error { return ignoreCanceled(poller.Run(ctx)) })
 	g.go_("scheduler", func() error { return ignoreCanceled(sched.Run(ctx)) })
 	g.go_("metrics", func() error { return ignoreCanceled(collector.Run(ctx)) })
+	if cfg.MediaInboxDir != "" {
+		g.go_("media-inbox", func() error { return ignoreCanceled(mediaInbox.Run(ctx)) })
+	}
 	if o.JobRecoveryInterval >= 0 {
 		g.go_("job-recovery", func() error {
 			jobsClient.RunRecovery(ctx, jobs.RecoveryOptions{Interval: o.JobRecoveryInterval})

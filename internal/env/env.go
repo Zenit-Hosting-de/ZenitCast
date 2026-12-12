@@ -21,24 +21,29 @@ import (
 
 // Variable names (ARCHITECTURE section 4.1).
 const (
-	VarRole                = "ZENITCAST_ROLE"
-	VarRedisURL            = "ZENITCAST_REDIS_URL"
-	VarRedisPrefix         = "ZENITCAST_REDIS_PREFIX"
-	VarDatabaseURL         = "ZENITCAST_DATABASE_URL"
-	VarEncryptionKey       = "ZENITCAST_ENCRYPTION_KEY"
-	VarEncryptionKeyOld    = "ZENITCAST_ENCRYPTION_KEY_OLD"
-	VarSetupKey            = "ZENITCAST_SETUP_KEY"
-	VarPublicURL           = "ZENITCAST_PUBLIC_URL"
-	VarListenAddr          = "ZENITCAST_LISTEN_ADDR"
-	VarDataDir             = "ZENITCAST_DATA_DIR"
-	VarAllowCustomCommands = "ZENITCAST_ALLOW_CUSTOM_COMMANDS"
-	VarLogLevel            = "ZENITCAST_LOG_LEVEL"
-	VarLogFormat           = "ZENITCAST_LOG_FORMAT"
-	VarGitHubToken         = "ZENITCAST_GITHUB_TOKEN"
-	VarTrustedProxies      = "ZENITCAST_TRUSTED_PROXIES"
-	VarMetricsAddr         = "ZENITCAST_METRICS_ADDR"
-	VarSourcesBlockPrivate = "ZENITCAST_SOURCES_BLOCK_PRIVATE"
-	VarPublishMaxLateness  = "ZENITCAST_PUBLISH_MAX_LATENESS"
+	VarRole                   = "ZENITCAST_ROLE"
+	VarRedisURL               = "ZENITCAST_REDIS_URL"
+	VarRedisPrefix            = "ZENITCAST_REDIS_PREFIX"
+	VarDatabaseURL            = "ZENITCAST_DATABASE_URL"
+	VarEncryptionKey          = "ZENITCAST_ENCRYPTION_KEY"
+	VarEncryptionKeyOld       = "ZENITCAST_ENCRYPTION_KEY_OLD"
+	VarSetupKey               = "ZENITCAST_SETUP_KEY"
+	VarPublicURL              = "ZENITCAST_PUBLIC_URL"
+	VarListenAddr             = "ZENITCAST_LISTEN_ADDR"
+	VarDataDir                = "ZENITCAST_DATA_DIR"
+	VarAllowCustomCommands    = "ZENITCAST_ALLOW_CUSTOM_COMMANDS"
+	VarLogLevel               = "ZENITCAST_LOG_LEVEL"
+	VarLogFormat              = "ZENITCAST_LOG_FORMAT"
+	VarGitHubToken            = "ZENITCAST_GITHUB_TOKEN"
+	VarTrustedProxies         = "ZENITCAST_TRUSTED_PROXIES"
+	VarMetricsAddr            = "ZENITCAST_METRICS_ADDR"
+	VarSourcesBlockPrivate    = "ZENITCAST_SOURCES_BLOCK_PRIVATE"
+	VarPublishMaxLateness     = "ZENITCAST_PUBLISH_MAX_LATENESS"
+	VarMediaInboxDir          = "ZENITCAST_MEDIA_INBOX_DIR"
+	VarMediaInboxMaxBytes     = "ZENITCAST_MEDIA_INBOX_MAX_BYTES"
+	VarMediaInboxPollInterval = "ZENITCAST_MEDIA_INBOX_POLL_INTERVAL"
+	VarElevenLabsAPIKey       = "ZENITCAST_ELEVENLABS_API_KEY"
+	VarElevenLabsVoiceID      = "ZENITCAST_ELEVENLABS_VOICE_ID"
 
 	// FileSuffix is appended to a variable name to read its value from a file.
 	FileSuffix = "_FILE"
@@ -53,6 +58,10 @@ const (
 	DefaultLogFormat   = "json"
 	// DefaultPublishMaxLateness is used when VarPublishMaxLateness is unset.
 	DefaultPublishMaxLateness = 6 * time.Hour
+	// DefaultMediaInboxMaxBytes is the default maximum size of a media inbox file (100 MiB).
+	DefaultMediaInboxMaxBytes int64 = 100 << 20
+	// DefaultMediaInboxPollInterval is how often the watch folder is scanned.
+	DefaultMediaInboxPollInterval = 5 * time.Second
 )
 
 // KeySize is the required length of an encryption key in bytes.
@@ -110,6 +119,17 @@ type Config struct {
 	// still go out, e.g. after downtime; later ones fail as missed. 0
 	// turns the check off. Default DefaultPublishMaxLateness.
 	PublishMaxLateness time.Duration
+	// MediaInboxDir (optional, app role) is a local watch folder scanned
+	// automatically for rendered media assets (MP4, WebM, PNG, JPG).
+	MediaInboxDir string
+	// MediaInboxMaxBytes bounds uploaded and watched media files.
+	MediaInboxMaxBytes int64
+	// MediaInboxPollInterval controls how often MediaInboxDir is polled.
+	MediaInboxPollInterval time.Duration
+	// ElevenLabsAPIKey (optional, app role) enables automatic voiceover synthesis.
+	ElevenLabsAPIKey string
+	// ElevenLabsVoiceID (optional, app role) selects the default voice for voiceovers.
+	ElevenLabsVoiceID string
 }
 
 // Source abstracts the process environment and the file system so tests
@@ -166,18 +186,21 @@ func Parse(src Source) (*Config, error) {
 	}
 
 	c := &Config{
-		Role:        Role(strings.ToLower(get(VarRole))),
-		RedisURL:    get(VarRedisURL),
-		RedisPrefix: get(VarRedisPrefix),
-		DatabaseURL: get(VarDatabaseURL),
-		SetupKey:    get(VarSetupKey),
-		PublicURL:   strings.TrimRight(get(VarPublicURL), "/"),
-		ListenAddr:  get(VarListenAddr),
-		DataDir:     get(VarDataDir),
-		LogLevel:    strings.ToLower(get(VarLogLevel)),
-		LogFormat:   strings.ToLower(get(VarLogFormat)),
-		GitHubToken: get(VarGitHubToken),
-		MetricsAddr: get(VarMetricsAddr),
+		Role:              Role(strings.ToLower(get(VarRole))),
+		RedisURL:          get(VarRedisURL),
+		RedisPrefix:       get(VarRedisPrefix),
+		DatabaseURL:       get(VarDatabaseURL),
+		SetupKey:          get(VarSetupKey),
+		PublicURL:         strings.TrimRight(get(VarPublicURL), "/"),
+		ListenAddr:        get(VarListenAddr),
+		DataDir:           get(VarDataDir),
+		LogLevel:          strings.ToLower(get(VarLogLevel)),
+		LogFormat:         strings.ToLower(get(VarLogFormat)),
+		GitHubToken:       get(VarGitHubToken),
+		MetricsAddr:       get(VarMetricsAddr),
+		MediaInboxDir:     get(VarMediaInboxDir),
+		ElevenLabsAPIKey:  get(VarElevenLabsAPIKey),
+		ElevenLabsVoiceID: get(VarElevenLabsVoiceID),
 	}
 	if c.Role == "" {
 		c.Role = RoleAll
@@ -223,6 +246,27 @@ func Parse(src Source) (*Config, error) {
 		} else {
 			c.PublishMaxLateness = d
 		}
+	}
+	c.MediaInboxMaxBytes = DefaultMediaInboxMaxBytes
+	if s := get(VarMediaInboxMaxBytes); s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 1<<20 || n > 1<<30 {
+			errs = append(errs, fmt.Errorf("%s: %q must be an integer byte count between %d and %d", VarMediaInboxMaxBytes, s, 1<<20, 1<<30))
+		} else {
+			c.MediaInboxMaxBytes = n
+		}
+	}
+	c.MediaInboxPollInterval = DefaultMediaInboxPollInterval
+	if s := get(VarMediaInboxPollInterval); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d < 500*time.Millisecond {
+			errs = append(errs, fmt.Errorf("%s: %q must be a duration of at least 500ms", VarMediaInboxPollInterval, s))
+		} else {
+			c.MediaInboxPollInterval = d
+		}
+	}
+	if strings.ContainsAny(c.ElevenLabsAPIKey, " \t\r\n\x00") {
+		errs = append(errs, fmt.Errorf("%s: must not contain whitespace", VarElevenLabsAPIKey))
 	}
 	var err error
 	if s := get(VarEncryptionKey); s != "" {
@@ -351,10 +395,11 @@ func (c *Config) String() string {
 		}
 		return "<unset>"
 	}
-	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s publicURL=%q listen=%q metrics=%q trustedProxies=%q dataDir=%q allowCustomCommands=%t sourcesBlockPrivate=%t publishMaxLateness=%s log=%s/%s",
+	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s elevenLabsKey=%s publicURL=%q listen=%q metrics=%q trustedProxies=%q dataDir=%q mediaInboxDir=%q mediaInboxMaxBytes=%d mediaInboxPoll=%s allowCustomCommands=%t sourcesBlockPrivate=%t publishMaxLateness=%s log=%s/%s",
 		c.Role, redact(c.RedisURL != ""), c.RedisPrefix, redact(c.DatabaseURL != ""), redact(c.EncryptionKey != nil),
-		redact(c.EncryptionKeyOld != nil), redact(c.SetupKey != ""), redact(c.GitHubToken != ""), c.PublicURL, c.ListenAddr,
-		c.MetricsAddr, strings.Join(c.TrustedProxies, ","), c.DataDir, c.AllowCustomCommands, c.SourcesBlockPrivate, c.PublishMaxLateness, c.LogLevel, c.LogFormat)
+		redact(c.EncryptionKeyOld != nil), redact(c.SetupKey != ""), redact(c.GitHubToken != ""), redact(c.ElevenLabsAPIKey != ""), c.PublicURL, c.ListenAddr,
+		c.MetricsAddr, strings.Join(c.TrustedProxies, ","), c.DataDir, c.MediaInboxDir, c.MediaInboxMaxBytes, c.MediaInboxPollInterval,
+		c.AllowCustomCommands, c.SourcesBlockPrivate, c.PublishMaxLateness, c.LogLevel, c.LogFormat)
 }
 
 // ParseKey decodes a base64 (standard or URL alphabet, padded or not)

@@ -401,3 +401,120 @@ type AuditEntry struct {
 	Details    json.RawMessage `json:"details,omitempty"`
 	CreatedAt  time.Time       `json:"createdAt"`
 }
+
+// FlowPrompt is a structured Google Flow / Veo-3 video prompt generated from
+// Zenit-Hosting context feed items or manual briefs.
+type FlowPrompt struct {
+	ID                   uuid.UUID       `json:"id"`
+	SourceID             *uuid.UUID      `json:"sourceId,omitempty"`
+	SourceItemID         *uuid.UUID      `json:"sourceItemId,omitempty"`
+	ContextEntryID       string          `json:"contextEntryId,omitempty"`
+	CampaignID           *uuid.UUID      `json:"campaignId,omitempty"`
+	Title                string          `json:"title"`
+	TargetPlatform       string          `json:"targetPlatform"`
+	AspectRatio          string          `json:"aspectRatio"`
+	DurationSec          int             `json:"durationSec"`
+	Scene                string          `json:"scene"`
+	CameraMovement       string          `json:"cameraMovement"`
+	Lighting             string          `json:"lighting"`
+	Style                string          `json:"style"`
+	AudioCue             string          `json:"audioCue,omitempty"`
+	NegativePrompt       string          `json:"negativePrompt,omitempty"`
+	FullPrompt           string          `json:"fullPrompt"`
+	VoiceoverScript      string          `json:"voiceoverScript,omitempty"`
+	SuggestedHashtags    []string        `json:"suggestedHashtags"`
+	SourceContextSummary string          `json:"sourceContextSummary,omitempty"`
+	Metadata             json.RawMessage `json:"metadata,omitempty"`
+	CreatedBy            string          `json:"createdBy"`
+	CreatedAt            time.Time       `json:"createdAt"`
+}
+
+// MediaKind classifies an ingested media file.
+type MediaKind string
+
+const (
+	MediaKindVideo MediaKind = "video"
+	MediaKindImage MediaKind = "image"
+)
+
+// MediaInboxSource records how a media file entered the inbox.
+type MediaInboxSource string
+
+const (
+	MediaSourceUpload      MediaInboxSource = "upload"
+	MediaSourceWatchFolder MediaInboxSource = "watch_folder"
+)
+
+// MediaInboxStatus is the processing lifecycle state of a media inbox item.
+type MediaInboxStatus string
+
+const (
+	MediaInboxPending    MediaInboxStatus = "PENDING"
+	MediaInboxProcessing MediaInboxStatus = "PROCESSING"
+	MediaInboxReady      MediaInboxStatus = "READY"
+	MediaInboxAssigned   MediaInboxStatus = "ASSIGNED"
+	MediaInboxQueued     MediaInboxStatus = "QUEUED"
+	MediaInboxFailed     MediaInboxStatus = "FAILED"
+)
+
+// MediaInboxOptions controls optional automatic processing steps on ingest.
+type MediaInboxOptions struct {
+	AutoMatch      bool   `json:"autoMatch"`
+	AutoVoiceover  bool   `json:"autoVoiceover"`
+	AutoCaptions   bool   `json:"autoCaptions"`
+	AutoQueue      bool   `json:"autoQueue"`
+	TargetPlatform string `json:"targetPlatform,omitempty"`
+	VoiceID        string `json:"voiceId,omitempty"`
+	Title          string `json:"title,omitempty"`
+}
+
+// MediaTriggerState describes the outcome of one optional automation step.
+type MediaTriggerState struct {
+	Status    string     `json:"status"` // "PENDING", "COMPLETED", "TRIGGERED", "QUEUED", "SKIPPED", "FAILED"
+	Message   string     `json:"message,omitempty"`
+	AudioURL  string     `json:"audioUrl,omitempty"`
+	JobID     *uuid.UUID `json:"jobId,omitempty"`
+	DraftID   *uuid.UUID `json:"draftId,omitempty"`
+	PostID    *uuid.UUID `json:"postId,omitempty"`
+	IdeaID    *uuid.UUID `json:"ideaId,omitempty"`
+	Caption   string     `json:"caption,omitempty"`
+	Hashtags  []string   `json:"hashtags,omitempty"`
+	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
+}
+
+// MediaInboxTriggers collects the live status of optional automation steps.
+type MediaInboxTriggers struct {
+	Voiceover   *MediaTriggerState `json:"voiceover,omitempty"`
+	Captions    *MediaTriggerState `json:"captions,omitempty"`
+	ReviewQueue *MediaTriggerState `json:"reviewQueue,omitempty"`
+}
+
+// MediaInboxItem represents one validated media file in the automatic inbox.
+type MediaInboxItem struct {
+	ID            uuid.UUID          `json:"id"`
+	Filename      string             `json:"filename"`
+	OriginalName  string             `json:"originalName"`
+	MimeType      string             `json:"mimeType"`
+	MediaKind     MediaKind          `json:"mediaKind"`
+	SizeBytes     int64              `json:"sizeBytes"`
+	SHA256Hash    string             `json:"sha256Hash"`
+	StoragePath   string             `json:"-"`
+	VoiceoverPath string             `json:"-"`
+	Width         int                `json:"width,omitempty"`
+	Height        int                `json:"height,omitempty"`
+	DurationSec   float64            `json:"durationSec,omitempty"`
+	AspectRatio   string             `json:"aspectRatio,omitempty"`
+	Source        MediaInboxSource   `json:"source"`
+	Status        MediaInboxStatus   `json:"status"`
+	StatusMessage string             `json:"statusMessage,omitempty"`
+	DraftID       *uuid.UUID         `json:"draftId,omitempty"`
+	CampaignID    *uuid.UUID         `json:"campaignId,omitempty"`
+	FlowPromptID  *uuid.UUID         `json:"flowPromptId,omitempty"`
+	Options       MediaInboxOptions  `json:"options"`
+	Triggers      MediaInboxTriggers `json:"triggers"`
+	FileURL       string             `json:"fileUrl,omitempty"`
+	VoiceoverURL  string             `json:"voiceoverUrl,omitempty"`
+	CreatedBy     string             `json:"createdBy"`
+	CreatedAt     time.Time          `json:"createdAt"`
+	UpdatedAt     time.Time          `json:"updatedAt"`
+}
