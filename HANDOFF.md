@@ -15,12 +15,12 @@ Im Go-Backend (`feat/agent-pipe-1424ef21-backend`) wurden das **Google Flow / Ve
   - `ZENITCAST_ELEVENLABS_API_KEY` (redacted) & `ZENITCAST_ELEVENLABS_VOICE_ID`: Optionale ElevenLabs-Voiceover-Konfiguration.
 - **Flow-Prompt-Studio (`internal/content/flow.go` + `flow_test.go`)**:
   - Aggregiert Zenit-Hosting `source_item`- und aktive `source_context`-Einträge (`ListContextItems`).
-  - Generiert strukturierte Google-Flow / Veo-3 Prompts (`scene`, `cameraMovement`, `lighting`, `style`, `audioCue`, `negativePrompt`, `fullPrompt`, `voiceoverScript`, `suggestedHashtags`) mit Plattform-Defaults (`9:16` für `tiktok`/`instagram`/`youtube_shorts`/`meta`, `16:9` für `linkedin`/`youtube`/`discord`/`mastodon`/`bluesky`/`x`, optional `1:1`), Dauer (`3..15s`, Default `8s`) und Brand-Filterung (`forbiddenPhrases`).
+  - Generiert strukturierte Google-Flow / Veo-3 Prompts (`scene`, `cameraMovement`, `lighting`, `style`, `audioCue`, `negativePrompt`, `fullPrompt`, `voiceoverScript`, `suggestedHashtags`) mit Plattform-Defaults (`9:16` für `tiktok`/`instagram`/`youtube_shorts`/`meta`, `16:9` für `linkedin`/`youtube`/`discord`/`mastodon`/`bluesky`/`x`, optional `1:1`), Dauer (`3..15s`, Default `8s`), strikter Preset-/Längen-Validierung und Unicode-sicherer Brand-Filterung (`forbiddenPhrases` auf Szene & Voiceover).
 - **Automatische Media-Inbox (`internal/media/inbox/`)**:
-  - `validate.go`: Magic-Bytes-Prüfung (MP4 `ftyp`, WebM EBML+`webm`, PNG, JPEG), Streaming-Größenlimit, SHA-256 Duplikat-Prüfung, Pure-Go Metadaten-Extraktion (Auflösung, Dauer, Seitenverhältnis).
-  - `watcher.go`: Watch-Folder-Poller (`Run`/`ScanOnce`), ignoriert Dotfiles, Symlinks & `.part`/`.tmp`/`.crdownload`, wartet `SettleDelay` ab, verschiebt nach `processed/` bzw. `rejected/`.
-  - `voiceover.go`: `ElevenLabsClient` mit Secret-Redaction (gibt `SKIPPED` zurück, wenn kein Key gesetzt ist).
-  - `inbox.go`: Auto-Matching (Draft-UUID/Kampagnen-Slug im Dateinamen oder offene Drafts ohne Media), JSONB-Merge in `platform_draft.media` (`{attachments, voiceover}`), optionale Auto-Trigger (`autoVoiceover`, `autoCaptions`, `autoQueue`).
+  - `validate.go`: Magic-Bytes-Prüfung (MP4 `ftyp` inkl. Ausschluss von AVIF/HEIC/M4A, WebM EBML+`webm`, PNG, JPEG), Streaming-Größenlimit, SHA-256 Duplikat-Prüfung, Pure-Go Metadaten-Extraktion (Auflösung inkl. MP4-90°/270°-Rotationsmatrix, Dauer mit `NaN`/`Inf`- & Overflow-Schutz, Seitenverhältnis).
+  - `watcher.go`: Watch-Folder-Poller (`Run`/`ScanOnce`, per `scanMu` gegen parallele Scans serialisiert), ignoriert Dotfiles, Symlinks & `.part`/`.tmp`/`.crdownload`, wartet `SettleDelay` ab, verschiebt nach `processed/` bzw. `rejected/`.
+  - `voiceover.go`: `ElevenLabsClient` mit Secret-Redaction, Voice-ID-Validierung und atomarem MP3-Write (gibt `SKIPPED` zurück, wenn kein Key gesetzt ist).
+  - `inbox.go`: Auto-Matching (Draft-/FlowPrompt-UUID & längste Kampagnen-Slugs zuerst im Dateinamen oder offene Drafts ohne Media), Path-Containment-Prüfung beim Streaming/Löschen, Schutz gegen Bearbeitung von `PUBLISHING`/`PUBLISHED`-Drafts, JSONB-Merge in `platform_draft.media` (`{attachments, voiceover}`), idempotente optionale Auto-Trigger (`autoVoiceover`, `autoCaptions`, `autoQueue`) inkl. sauberer Fehlerbehandlung bei `Submit`/Attach-Fehlern.
 - **HTTP-API & Sicherheit (`internal/web/`, `cmd/zenitcast/wire.go`)**:
   - `internal/web/handlers_flow_media.go` (+ `handlers_flow_media_test.go`) & `routes.go` & `respond.go`.
   - `internal/web/middleware.go`: `spaCSP` um `media-src 'self' blob:` erweitert; `limitBody` erlaubt für `POST /api/media/inbox/upload` das höhere Media-Limit (`MaxMediaUploadBytes`, Default 101 MiB).
@@ -72,12 +72,14 @@ Im Go-Backend (`feat/agent-pipe-1424ef21-backend`) wurden das **Google Flow / Ve
 - `GET /api/media/inbox/{id}/file` (`anyUser`) → Streaming-Auslieferung inkl. `Accept-Ranges` (`http.ServeContent`).
 - `GET /api/media/inbox/{id}/voiceover` (`anyUser`) → MP3-Audio-Stream (falls Voiceover generiert).
 - `POST /api/media/inbox/{id}/assign` (`editor`) → Body `{ draftId?, campaignId?, flowPromptId?, targetPlatform?, title?, voiceId?, autoVoiceover?, autoCaptions?, autoQueue? }` → `200 OK` (`MediaInboxItem`).
-- `POST /api/media/inbox/{id}/process` (`editor`) → Direkt-Übergabe in den Publishing-Workflow (default `autoQueue: true`, erstellt bei Bedarf Idea/Post/Draft und überführt in `IN_REVIEW`) → `200 OK` (`MediaInboxItem`).
+- `POST /api/media/inbox/{id}/process` (`editor`) → Body `{ draftId?, campaignId?, flowPromptId?, targetPlatform?, title?, voiceId?, autoVoiceover?, autoCaptions?, autoQueue? }` → Direkt-Übergabe in den Publishing-Workflow (default `autoQueue: true`, erstellt bei Bedarf Idea/Post/Draft und überführt in `IN_REVIEW`) → `200 OK` (`MediaInboxItem`).
 - `DELETE /api/media/inbox/{id}` (`editor`) → `204 No Content` (entfernt DB-Eintrag + gespeicherte Dateien).
 
 ## Verifikation
 - `gofmt -l cmd/ internal/` → sauber (0 unformatierte Dateien)
 - `go vet ./...` → bestanden
-- `go test -race -count=1 ./...` → bestanden (alle Pakete grün)
-- `go build ./cmd/zenitcast` → bestanden
-- Secret-Literal-Scan → keine hartcodierten Secrets
+- `staticcheck ./...` (`2026.2.2`) → bestanden (0 Befunde)
+- `go mod verify && go mod tidy -diff` → sauber
+- `go test -race -count=1 ./...` → bestanden (alle Pakete grün, inkl. Parser-, Concurrency-, RBAC-, Range-Streaming- & MaxBytes-Tests)
+- `CGO_ENABLED=0 go build -trimpath ./cmd/zenitcast` → bestanden
+- Secret-Literal-Scan über Gesamtdiff ab `origin/main` → keine hartcodierten Secrets oder secret-artigen Test-Literale

@@ -263,7 +263,8 @@ func (m *memRepo) GetFlowPrompt(_ context.Context, id uuid.UUID) (*domain.FlowPr
 }
 
 type fakeEditor struct {
-	repo *memRepo
+	repo      *memRepo
+	submitErr error
 }
 
 func (f *fakeEditor) Edit(_ context.Context, id uuid.UUID, in review.EditInput, actor string) (*domain.PlatformDraft, error) {
@@ -289,6 +290,9 @@ func (f *fakeEditor) Edit(_ context.Context, id uuid.UUID, in review.EditInput, 
 }
 
 func (f *fakeEditor) Submit(_ context.Context, id uuid.UUID, actor string) (*domain.PlatformDraft, error) {
+	if f.submitErr != nil {
+		return nil, f.submitErr
+	}
 	f.repo.mu.Lock()
 	defer f.repo.mu.Unlock()
 	d, ok := f.repo.drafts[id]
@@ -474,9 +478,11 @@ func TestIngestDuplicateSizeLimitAndAutoTriggers(t *testing.T) {
 	storageDir := t.TempDir()
 
 	// Mock ElevenLabs server returning synthetic MP3 bytes.
-	const testHeaderVal = "el-mock-header-001"
+	testHeaderVal := uuid.NewString()
 	var gotHeader string
+	var ttsCalls int
 	ttsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ttsCalls++
 		gotHeader = r.Header.Get("xi-api-key")
 		w.Header().Set("Content-Type", "audio/mpeg")
 		_, _ = w.Write([]byte("ID3\x03\x00\x00\x00\x00\x00\x00mock-mp3-data"))
@@ -543,6 +549,23 @@ func TestIngestDuplicateSizeLimitAndAutoTriggers(t *testing.T) {
 	}
 	if gotHeader != testHeaderVal {
 		t.Fatalf("ElevenLabs header mismatch: got %q", gotHeader)
+	}
+	if ttsCalls != 1 {
+		t.Fatalf("expected 1 ElevenLabs call, got %d", ttsCalls)
+	}
+	// Re-processing without changing voiceId must not call ElevenLabs a second time.
+	if _, err := svc.Process(context.Background(), item.ID, ProcessRequest{AutoVoiceover: true}, "editor1"); err != nil {
+		t.Fatalf("idempotent Process failed: %v", err)
+	}
+	if ttsCalls != 1 {
+		t.Fatalf("expected idempotent voiceover (1 call), got %d", ttsCalls)
+	}
+	// Explicitly changing voiceId re-synthesizes.
+	if _, err := svc.Assign(context.Background(), item.ID, AssignRequest{AutoVoiceover: true, VoiceID: "voice-alt"}, "editor1"); err != nil {
+		t.Fatalf("voice change Assign failed: %v", err)
+	}
+	if ttsCalls != 2 {
+		t.Fatalf("expected 2 ElevenLabs calls after voice change, got %d", ttsCalls)
 	}
 	if item.Triggers.Voiceover == nil || item.Triggers.Voiceover.Status != "COMPLETED" || item.VoiceoverURL == "" {
 		t.Fatalf("expected completed voiceover trigger: %+v", item.Triggers.Voiceover)
@@ -679,7 +702,7 @@ func TestWatchFolderScanAndAutoMatch(t *testing.T) {
 }
 
 func TestElevenLabsErrorRedactsCredential(t *testing.T) {
-	const testVal = "el-redaction-probe-999"
+	testVal := uuid.NewString()
 	client := NewElevenLabsClient(ElevenLabsOptions{
 		Credential: testVal,
 		BaseURL:    "http://127.0.0.1:1/" + testVal,
@@ -694,5 +717,167 @@ func TestElevenLabsErrorRedactsCredential(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), testVal) {
 		t.Fatalf("error leaked credential: %v", err)
+	}
+}
+
+func TestHardenedParsersAndSecurityGuards(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1) Non-MP4 ISO-BMFF (AVIF / HEIC) must be rejected.
+	for _, brand := range []string{"avif", "heic", "M4A "} {
+		hdr := mp4Box("ftyp", []byte(brand+"\x00\x00\x00\x00"+brand))
+		if _, _, _, err := DetectMediaType(hdr); !errors.Is(err, ErrUnsupportedMedia) {
+			t.Errorf("brand %q: expected ErrUnsupportedMedia, got %v", brand, err)
+		}
+	}
+
+	// 2) WebM with +Inf / NaN duration must sanitize to 0 and stay JSON-marshalable.
+	for name, dur := range map[string]float32{
+		"posInf": float32(math.Inf(1)),
+		"nan":    float32(math.NaN()),
+	} {
+		p := filepath.Join(dir, name+".webm")
+		if err := os.WriteFile(p, makeWebM(1080, 1920, dur), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		meta := ExtractMetadata(p, "video/webm")
+		if meta.DurationSec != 0 || meta.Width != 1080 || meta.Height != 1920 {
+			t.Fatalf("%s: unexpected metadata %+v", name, meta)
+		}
+		if _, err := json.Marshal(meta); err != nil {
+			t.Fatalf("%s: json.Marshal failed: %v", name, err)
+		}
+	}
+
+	// 3) MP4 with 90-degree tkhd rotation matrix: 1920x1080 stored -> 1080x1920 (9:16).
+	ftyp := mp4Box("ftyp", []byte("isom\x00\x00\x02\x00isommp41"))
+	tkhdPayload := make([]byte, 84)
+	// Matrix at offset 40: [a=0, b=0x00010000, u=0, c=0xffff0000, d=0, ...]
+	binary.BigEndian.PutUint32(tkhdPayload[44:48], 0x00010000)
+	binary.BigEndian.PutUint32(tkhdPayload[52:56], 0xffff0000)
+	binary.BigEndian.PutUint32(tkhdPayload[76:80], 1920<<16)
+	binary.BigEndian.PutUint32(tkhdPayload[80:84], 1080<<16)
+	rotMP4 := append(ftyp, mp4Box("moov", mp4Box("trak", mp4Box("tkhd", tkhdPayload)))...)
+	rotPath := filepath.Join(dir, "rotated.mp4")
+	if err := os.WriteFile(rotPath, rotMP4, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	rotMeta := ExtractMetadata(rotPath, "video/mp4")
+	if rotMeta.Width != 1080 || rotMeta.Height != 1920 || rotMeta.AspectRatio != "9:16" {
+		t.Fatalf("rotated MP4 metadata = %+v, want 1080x1920 9:16", rotMeta)
+	}
+
+	// 4) Crafted MP4 with 64-bit huge box size must terminate cleanly without panic/overflow.
+	var hugeBox bytes.Buffer
+	_ = binary.Write(&hugeBox, binary.BigEndian, uint32(1))
+	hugeBox.WriteString("moov")
+	_ = binary.Write(&hugeBox, binary.BigEndian, uint64(math.MaxUint64))
+	hugePath := filepath.Join(dir, "hugebox.mp4")
+	if err := os.WriteFile(hugePath, append(ftyp, hugeBox.Bytes()...), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	_ = ExtractMetadata(hugePath, "video/mp4")
+
+	// 5) Path traversal outside storageDir must be refused by OpenFile / OpenVoiceover.
+	repo := newMemRepo()
+	storageDir := filepath.Join(dir, "storage")
+	svc, err := New(Options{Store: repo, StorageDir: storageDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(dir, "outside.mp4")
+	_ = os.WriteFile(outsideFile, makeMP4(1080, 1920, 4, 0x77), 0o640)
+	badID := uuid.New()
+	repo.items[badID] = domain.MediaInboxItem{
+		ID:            badID,
+		StoragePath:   outsideFile,
+		VoiceoverPath: outsideFile,
+	}
+	if _, _, err := svc.OpenFile(context.Background(), badID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for outside StoragePath, got %v", err)
+	}
+	if _, _, err := svc.OpenVoiceover(context.Background(), badID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for outside VoiceoverPath, got %v", err)
+	}
+}
+
+func TestConcurrentWatchScanAndSubmitFailureAndPublishedGuard(t *testing.T) {
+	repo := newMemRepo()
+	editor := &fakeEditor{repo: repo}
+	storageDir := t.TempDir()
+	watchDir := t.TempDir()
+
+	// Seed a FlowPrompt so filename UUID auto-matches it.
+	campID := uuid.New()
+	repo.camps[campID] = domain.Campaign{ID: campID, Slug: "flow-camp", Name: "Flow Camp", Active: true}
+	fpID := uuid.New()
+	repo.prompts[fpID] = domain.FlowPrompt{
+		ID:             fpID,
+		CampaignID:     &campID,
+		Title:          "Gameserver Showcase",
+		TargetPlatform: "tiktok",
+		AspectRatio:    "9:16",
+	}
+
+	svc, err := New(Options{
+		Store:       repo,
+		Review:      editor,
+		StorageDir:  storageDir,
+		WatchDir:    watchDir,
+		SettleDelay: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Place one file named after fpID and run concurrent ScanOnce calls under -race.
+	fpFile := filepath.Join(watchDir, "veo_"+fpID.String()+".mp4")
+	if err := os.WriteFile(fpFile, makeMP4(1080, 1920, 8, 0x88), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var totalIngested int
+	var mu sync.Mutex
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sum, err := svc.ScanOnce(context.Background())
+			if err != nil {
+				t.Errorf("ScanOnce failed: %v", err)
+				return
+			}
+			mu.Lock()
+			totalIngested += sum.Ingested
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if totalIngested != 1 {
+		t.Fatalf("concurrent ScanOnce ingested %d times, want 1", totalIngested)
+	}
+	items, _ := svc.List(context.Background(), store.MediaInboxFilter{})
+	if len(items) != 1 || items[0].FlowPromptID == nil || *items[0].FlowPromptID != fpID || items[0].CampaignID == nil || *items[0].CampaignID != campID {
+		t.Fatalf("expected FlowPrompt UUID auto-match, got %+v", items)
+	}
+
+	// Assigning to a PUBLISHED draft must return ErrInvalidInput.
+	pubDraftID := uuid.New()
+	repo.drafts[pubDraftID] = domain.PlatformDraft{ID: pubDraftID, Status: domain.DraftPublished, Version: 1}
+	if _, err := svc.Assign(context.Background(), items[0].ID, AssignRequest{DraftID: &pubDraftID}, "editor"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for PUBLISHED draft, got %v", err)
+	}
+
+	// Submit failure during Process must NOT mark item QUEUED.
+	editor.submitErr = errors.New("db hiccup")
+	res, err := svc.Process(context.Background(), items[0].ID, ProcessRequest{}, "editor")
+	if err != nil {
+		t.Fatalf("Process returned unexpected error: %v", err)
+	}
+	if res.Status == domain.MediaInboxQueued {
+		t.Fatalf("expected non-QUEUED status on submit failure, got %s", res.Status)
+	}
+	if res.Triggers.ReviewQueue == nil || res.Triggers.ReviewQueue.Status != "FAILED" {
+		t.Fatalf("expected FAILED reviewQueue trigger, got %+v", res.Triggers.ReviewQueue)
 	}
 }

@@ -66,6 +66,31 @@ var SupportedMimeTypes = []string{
 	"image/jpeg",
 }
 
+// IsSupportedMimeType reports whether mimeType is one of the canonical
+// media types accepted and served inline by the inbox.
+func IsSupportedMimeType(mimeType string) bool {
+	for _, m := range SupportedMimeTypes {
+		if m == mimeType {
+			return true
+		}
+	}
+	return false
+}
+
+var nonMP4Brands = map[string]bool{
+	"avif": true,
+	"avis": true,
+	"heic": true,
+	"heix": true,
+	"hevc": true,
+	"hevx": true,
+	"mif1": true,
+	"msf1": true,
+	"M4A ": true,
+	"M4B ": true,
+	"M4P ": true,
+}
+
 // DetectMediaType inspects magic bytes (never trusting file extension or HTTP
 // Content-Type) and returns the canonical MIME type, file extension and kind.
 func DetectMediaType(header []byte) (mimeType, ext string, kind domain.MediaKind, err error) {
@@ -83,15 +108,15 @@ func DetectMediaType(header []byte) (mimeType, ext string, kind domain.MediaKind
 	// MP4 / ISO-BMFF: [size:4][ftyp:4][major_brand:4]
 	if len(header) >= 12 && bytes.Equal(header[4:8], []byte("ftyp")) {
 		boxSize := binary.BigEndian.Uint32(header[:4])
-		if (boxSize == 0 || boxSize == 1 || boxSize >= 12) && isPrintableASCII(header[8:12]) {
+		if (boxSize == 0 || boxSize == 1 || boxSize >= 12) && isPrintableASCII(header[8:12]) && !nonMP4Brands[string(header[8:12])] {
 			return "video/mp4", ".mp4", domain.MediaKindVideo, nil
 		}
 	}
 	// WebM: EBML header 1A 45 DF A3 with "webm" DocType inside the EBML header.
 	if len(header) >= 4 && bytes.Equal(header[:4], []byte{0x1a, 0x45, 0xdf, 0xa3}) {
 		scanLen := len(header)
-		if scanLen > 128 {
-			scanLen = 128
+		if scanLen > 512 {
+			scanLen = 512
 		}
 		if bytes.Contains(bytes.ToLower(header[:scanLen]), []byte("webm")) {
 			return "video/webm", ".webm", domain.MediaKindVideo, nil
@@ -219,8 +244,10 @@ func ExtractMetadata(path, mimeType string) MediaMetadata {
 	if meta.Width > 0 && meta.Height > 0 {
 		meta.AspectRatio = FormatAspectRatio(meta.Width, meta.Height)
 	}
-	if meta.DurationSec > 0 {
+	if !math.IsNaN(meta.DurationSec) && !math.IsInf(meta.DurationSec, 0) && meta.DurationSec > 0 {
 		meta.DurationSec = math.Round(meta.DurationSec*100) / 100
+	} else {
+		meta.DurationSec = 0
 	}
 	return meta
 }
@@ -332,12 +359,16 @@ func walkMP4Boxes(r io.ReaderAt, offset, end int64, depth int, meta *MediaMetada
 			if _, err := r.ReadAt(hdr[8:16], pos+8); err != nil {
 				return
 			}
-			size = int64(binary.BigEndian.Uint64(hdr[8:16]))
+			rawSize := binary.BigEndian.Uint64(hdr[8:16])
+			if rawSize > math.MaxInt64 {
+				return
+			}
+			size = int64(rawSize)
 			headerSize = 16
 		} else if size == 0 {
 			size = end - pos
 		}
-		if size < headerSize || pos+size > end {
+		if size < headerSize || size > end-pos {
 			return
 		}
 		bodyStart := pos + headerSize
@@ -394,16 +425,24 @@ func parseMP4Tkhd(r io.ReaderAt, start, end int64, meta *MediaMetadata) {
 		return
 	}
 	version := buf[0]
-	var wOff, hOff int
+	var mOff, wOff, hOff int
 	if version == 0 && n >= 84 {
-		wOff, hOff = 76, 80
+		mOff, wOff, hOff = 40, 76, 80
 	} else if version == 1 && n >= 96 {
-		wOff, hOff = 88, 92
+		mOff, wOff, hOff = 52, 88, 92
 	} else {
 		return
 	}
 	w := int(binary.BigEndian.Uint32(buf[wOff:wOff+4]) >> 16)
 	h := int(binary.BigEndian.Uint32(buf[hOff:hOff+4]) >> 16)
+	// Respect 90°/270° display rotation matrix [a, b, u, c, d, v, x, y, w].
+	a := binary.BigEndian.Uint32(buf[mOff : mOff+4])
+	b := binary.BigEndian.Uint32(buf[mOff+4 : mOff+8])
+	c := binary.BigEndian.Uint32(buf[mOff+12 : mOff+16])
+	d := binary.BigEndian.Uint32(buf[mOff+16 : mOff+20])
+	if a == 0 && d == 0 && b != 0 && c != 0 {
+		w, h = h, w
+	}
 	if w > 0 && h > 0 && (meta.Width == 0 || w*h > meta.Width*meta.Height) {
 		meta.Width, meta.Height = w, h
 	}
@@ -419,8 +458,8 @@ func parseWebMMetadata(path string) MediaMetadata {
 	defer f.Close()
 	// Metadata (Segment -> Info & Tracks) sits in the first 256 KiB of WebM files.
 	buf := make([]byte, 256<<10)
-	n, err := f.Read(buf)
-	if err != nil && !errors.Is(err, io.EOF) {
+	n, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return MediaMetadata{}
 	}
 	data := buf[:n]
@@ -428,7 +467,7 @@ func parseWebMMetadata(path string) MediaMetadata {
 	var timecodeScale uint64 = 1_000_000 // default 1ms in ns
 	var rawDuration float64
 	walkEBML(data, 0, &meta, &timecodeScale, &rawDuration)
-	if rawDuration > 0 && timecodeScale > 0 {
+	if !math.IsNaN(rawDuration) && !math.IsInf(rawDuration, 0) && rawDuration > 0 && timecodeScale > 0 {
 		meta.DurationSec = (rawDuration * float64(timecodeScale)) / 1e9
 	}
 	return meta
@@ -450,8 +489,9 @@ func walkEBML(data []byte, depth int, meta *MediaMetadata, tcScale *uint64, rawD
 			return
 		}
 		pos += sizeLen
+		rem := uint64(len(data) - pos)
 		var body []byte
-		if unknown || pos+int(size) > len(data) {
+		if unknown || size > rem {
 			body = data[pos:]
 		} else {
 			body = data[pos : pos+int(size)]
@@ -468,22 +508,19 @@ func walkEBML(data []byte, depth int, meta *MediaMetadata, tcScale *uint64, rawD
 				*tcScale = v
 			}
 		case 0x4489: // Duration (float32 or float64)
-			if v, ok := readEBMLFloat(body); ok && v > 0 {
+			if v, ok := readEBMLFloat(body); ok && !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
 				*rawDur = v
 			}
 		case 0xb0: // PixelWidth
-			if v, ok := readEBMLUint(body); ok && v > 0 {
+			if v, ok := readEBMLUint(body); ok && v > 0 && v <= math.MaxInt32 {
 				meta.Width = int(v)
 			}
 		case 0xba: // PixelHeight
-			if v, ok := readEBMLUint(body); ok && v > 0 {
+			if v, ok := readEBMLUint(body); ok && v > 0 && v <= math.MaxInt32 {
 				meta.Height = int(v)
 			}
 		}
-		if unknown {
-			return
-		}
-		if int(size) < 0 || pos+int(size) > len(data) {
+		if unknown || size > rem {
 			return
 		}
 		pos += int(size)

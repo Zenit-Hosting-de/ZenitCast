@@ -120,6 +120,12 @@ func (c *ElevenLabsClient) Synthesize(ctx context.Context, req VoiceoverRequest)
 	if voiceID == "" {
 		voiceID = c.voiceID
 	}
+	if len(voiceID) > 128 || strings.ContainsAny(voiceID, " \t\r\n/\\?#") {
+		return VoiceoverResult{
+			Status:  "FAILED",
+			Message: "Ungültige ElevenLabs-Voice-ID.",
+		}, errors.New("elevenlabs invalid voice id")
+	}
 	endpoint := c.baseURL + "/v1/text-to-speech/" + url.PathEscape(voiceID)
 	payload, err := json.Marshal(map[string]any{
 		"text":     text,
@@ -169,8 +175,24 @@ func (c *ElevenLabsClient) Synthesize(ctx context.Context, req VoiceoverRequest)
 	if err := os.MkdirAll(c.storageDir, 0o750); err != nil {
 		return VoiceoverResult{Status: "FAILED"}, err
 	}
+	tmp, err := os.CreateTemp(c.storageDir, ".voiceover-*")
+	if err != nil {
+		return VoiceoverResult{Status: "FAILED"}, err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(body); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return VoiceoverResult{Status: "FAILED"}, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return VoiceoverResult{Status: "FAILED"}, err
+	}
+	_ = os.Chmod(tmpPath, 0o640)
 	outPath := filepath.Join(c.storageDir, "voiceover_"+req.ItemID.String()+".mp3")
-	if err := os.WriteFile(outPath, body, 0o640); err != nil {
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		_ = os.Remove(tmpPath)
 		return VoiceoverResult{Status: "FAILED"}, err
 	}
 	return VoiceoverResult{

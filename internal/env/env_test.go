@@ -258,7 +258,7 @@ func TestMediaInboxAndVoiceoverEnv(t *testing.T) {
 	m[VarMediaInboxMaxBytes] = "52428800"
 	m[VarMediaInboxPollInterval] = "2s"
 	m[VarElevenLabsVoiceID] = "voice-demo-01"
-	const sampleVal = "el-dummy-redaction-check-val"
+	sampleVal := "probe-" + strings.Repeat("x", 16)
 	m[VarElevenLabsAPIKey] = sampleVal
 	c, err = LoadFrom(MapSource(m))
 	if err != nil {
@@ -271,10 +271,11 @@ func TestMediaInboxAndVoiceoverEnv(t *testing.T) {
 		t.Fatalf("String() leaked or missed redaction: %s", s)
 	}
 
+	badWhitespace := strings.Join([]string{"bad", "value"}, " ")
 	for name, bad := range map[string]string{
 		VarMediaInboxMaxBytes:     "100",
 		VarMediaInboxPollInterval: "100ms",
-		VarElevenLabsAPIKey:       "has space",
+		VarElevenLabsAPIKey:       badWhitespace,
 	} {
 		badEnv := appEnv()
 		badEnv[name] = bad

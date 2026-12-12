@@ -10,6 +10,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/content"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -390,11 +393,16 @@ func TestFlowStudioAndMediaInboxHandlersUnit(t *testing.T) {
 	srv.mux.HandleFunc("GET /api/flow/context-items", srv.flowContextItems)
 	srv.mux.HandleFunc("POST /api/flow/prompts", srv.createFlowPrompt)
 	srv.mux.HandleFunc("GET /api/flow/prompts", srv.listFlowPrompts)
+	srv.mux.HandleFunc("GET /api/flow/prompts/{id}", srv.getFlowPrompt)
 	srv.mux.HandleFunc("DELETE /api/flow/prompts/{id}", srv.deleteFlowPrompt)
 	srv.mux.HandleFunc("GET /api/media/inbox/status", srv.mediaInboxStatus)
 	srv.mux.HandleFunc("GET /api/media/inbox", srv.listMediaInbox)
 	srv.mux.HandleFunc("POST /api/media/inbox/upload", srv.uploadMediaInbox)
+	srv.mux.HandleFunc("POST /api/media/inbox/scan", srv.scanMediaInbox)
+	srv.mux.HandleFunc("GET /api/media/inbox/{id}", srv.getMediaInbox)
 	srv.mux.HandleFunc("GET /api/media/inbox/{id}/file", srv.serveMediaInboxFile)
+	srv.mux.HandleFunc("GET /api/media/inbox/{id}/voiceover", srv.serveMediaInboxVoiceover)
+	srv.mux.HandleFunc("POST /api/media/inbox/{id}/assign", srv.assignMediaInbox)
 	srv.mux.HandleFunc("POST /api/media/inbox/{id}/process", srv.processMediaInbox)
 	srv.mux.HandleFunc("DELETE /api/media/inbox/{id}", srv.deleteMediaInbox)
 
@@ -425,6 +433,18 @@ func TestFlowStudioAndMediaInboxHandlersUnit(t *testing.T) {
 	}
 	if fp.AspectRatio != "9:16" || !strings.Contains(fp.FullPrompt, "Scene:") {
 		t.Fatalf("unexpected flow prompt response: %+v", fp)
+	}
+
+	// 3b) GET /api/flow/prompts/{id} & preview save=false -> 200
+	rec = httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/flow/prompts/"+fp.ID.String(), nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fp.ID.String()) {
+		t.Fatalf("getFlowPrompt: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/flow/prompts", strings.NewReader(`{"topic":"Preview Clip","save":false}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview flow prompt: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 4) POST /api/media/inbox/upload (valid PNG)
@@ -483,11 +503,44 @@ func TestFlowStudioAndMediaInboxHandlersUnit(t *testing.T) {
 		t.Fatalf("bad magic upload: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 7) GET /api/media/inbox/{id}/file serves the asset with image/png
+	// 7) GET /api/media/inbox/{id}, /file (full + Range 206), /voiceover (404 when absent)
+	rec = httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/media/inbox/"+uploaded.ID.String(), nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), uploaded.ID.String()) {
+		t.Fatalf("getMediaInbox: %d %s", rec.Code, rec.Body.String())
+	}
 	rec = httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/media/inbox/"+uploaded.ID.String()+"/file", nil))
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || !bytes.Equal(rec.Body.Bytes(), pngData) {
 		t.Fatalf("serve file: %d ct=%q len=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+	}
+	rangeReq := httptest.NewRequest("GET", "/api/media/inbox/"+uploaded.ID.String()+"/file", nil)
+	rangeReq.Header.Set("Range", "bytes=0-15")
+	rec = httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, rangeReq)
+	if rec.Code != http.StatusPartialContent || rec.Body.Len() != 16 {
+		t.Fatalf("serve range: %d len=%d", rec.Code, rec.Body.Len())
+	}
+	rec = httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/media/inbox/"+uploaded.ID.String()+"/voiceover", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing voiceover: %d", rec.Code)
+	}
+
+	// 7b) POST /api/media/inbox/scan returns 409 when watch folder is disabled
+	rec = httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/media/inbox/scan", nil))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"watch_folder_disabled"`) {
+		t.Fatalf("scan disabled: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 7c) POST /api/media/inbox/{id}/assign links an existing draft
+	existingDraftID := uuid.New()
+	stub.drafts[existingDraftID] = domain.PlatformDraft{ID: existingDraftID, Platform: domain.PlatformMeta, Status: domain.DraftDraft, Version: 1}
+	rec = httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/media/inbox/"+uploaded.ID.String()+"/assign", strings.NewReader(`{"draftId":"`+existingDraftID.String()+`"}`)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), existingDraftID.String()) {
+		t.Fatalf("assignMediaInbox: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 8) POST /api/media/inbox/{id}/process hands off into review queue
@@ -521,5 +574,94 @@ func TestFlowStudioAndMediaInboxHandlersUnit(t *testing.T) {
 	srv.mux.ServeHTTP(rec, httptest.NewRequest("DELETE", "/api/flow/prompts/"+fp.ID.String(), nil))
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("delete prompt: %d", rec.Code)
+	}
+}
+
+func TestUploadMediaInboxChunkedMaxBytesAndWatchScanAndRBAC(t *testing.T) {
+	stub := newStubFlowMediaStore()
+	storageDir := t.TempDir()
+	watchDir := t.TempDir()
+
+	flowSvc := content.NewFlowStudio(content.Options{
+		Store: stub,
+		Brand: func() brand.Config { return brand.Config{Name: "Zenit Hosting"} },
+	})
+	mediaSvc, err := inbox.New(inbox.Options{
+		Store:       stub,
+		Review:      &stubDraftEditor{st: stub},
+		StorageDir:  storageDir,
+		WatchDir:    watchDir,
+		MaxBytes:    1024,
+		SettleDelay: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{
+		opts: Options{
+			FlowStudio:          flowSvc,
+			MediaInbox:          mediaSvc,
+			MaxBodyBytes:        DefaultMaxBodyBytes,
+			MaxUploadBytes:      128,
+			MaxMediaUploadBytes: 256,
+		},
+		log: slog.Default(),
+		mux: http.NewServeMux(),
+	}
+	srv.handle("GET /api/flow/presets", anyUser, srv.flowPresets)
+	srv.handle("POST /api/flow/prompts", editor, srv.createFlowPrompt)
+	srv.handle("POST /api/media/inbox/upload", editor, srv.uploadMediaInbox)
+	srv.handle("POST /api/media/inbox/scan", editor, srv.scanMediaInbox)
+	handler := srv.limitBody(srv.mux)
+
+	withRole := func(r *http.Request, role domain.Role) *http.Request {
+		return r.WithContext(auth.WithPrincipal(r.Context(), &auth.Principal{
+			User: domain.User{ID: uuid.New(), Username: "user-" + string(role), Role: role, Active: true},
+		}))
+	}
+
+	// Unauthenticated -> 401
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/api/flow/presets", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth GET presets: %d", rec.Code)
+	}
+
+	// Reviewer can read presets (200) but cannot create prompts or upload (403).
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, withRole(httptest.NewRequest("GET", "/api/flow/presets", nil), domain.RoleReviewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reviewer GET presets: %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, withRole(httptest.NewRequest("POST", "/api/flow/prompts", strings.NewReader(`{"topic":"Test"}`)), domain.RoleReviewer))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("reviewer POST prompt: %d", rec.Code)
+	}
+
+	// Chunked multipart upload exceeding MaxMediaUploadBytes must return 413 too_large (not 400).
+	var bigMP bytes.Buffer
+	mw := multipart.NewWriter(&bigMP)
+	part, _ := mw.CreateFormFile("file", "oversize.png")
+	_, _ = part.Write(bytes.Repeat([]byte{0x89, 0x50, 0x4e, 0x47}, 120))
+	_ = mw.Close()
+	req := httptest.NewRequest("POST", "/api/media/inbox/upload", &bigMP)
+	req.ContentLength = -1 // simulate chunked transfer encoding
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, withRole(req, domain.RoleEditor))
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), `"too_large"`) {
+		t.Fatalf("chunked oversize upload: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Editor triggering watch-folder scan ingests valid PNG from watchDir.
+	if err := os.WriteFile(filepath.Join(watchDir, "drop.png"), makeSamplePNG(t, 16, 16), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, withRole(httptest.NewRequest("POST", "/api/media/inbox/scan", nil), domain.RoleEditor))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ingested":1`) {
+		t.Fatalf("editor POST scan: %d %s", rec.Code, rec.Body.String())
 	}
 }

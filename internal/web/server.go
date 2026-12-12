@@ -156,15 +156,15 @@ func New(opts Options) (*Server, error) {
 			opts.MaxMediaUploadBytes = DefaultMaxMediaUploadBytes
 		}
 	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	if opts.FlowStudio == nil {
 		opts.FlowStudio = content.NewFlowStudio(content.Options{
 			Store: opts.Store,
 			Brand: opts.Settings.Brand,
 			Now:   opts.Now,
 		})
-	}
-	if opts.Now == nil {
-		opts.Now = time.Now
 	}
 	if opts.Sources == nil {
 		if opts.Poller != nil {

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -429,6 +430,35 @@ func (s *FlowStudio) Generate(ctx context.Context, req GenerateRequest, actor st
 	if len([]rune(title)) > 200 {
 		return nil, &ValidationError{Path: "topic", Message: "Das Thema darf höchstens 200 Zeichen lang sein."}
 	}
+	if len([]rune(req.Brief)) > 2000 {
+		return nil, &ValidationError{Path: "brief", Message: "Das Briefing darf höchstens 2000 Zeichen lang sein."}
+	}
+	for _, ov := range []struct {
+		path string
+		val  string
+	}{
+		{"sceneOverride", req.SceneOverride},
+		{"cameraOverride", req.CameraOverride},
+		{"lightingOverride", req.LightingOverride},
+		{"styleOverride", req.StyleOverride},
+		{"audioCueOverride", req.AudioCueOverride},
+	} {
+		if len([]rune(strings.TrimSpace(ov.val))) > 1000 {
+			return nil, &ValidationError{Path: ov.path, Message: "Dieser Wert darf höchstens 1000 Zeichen lang sein."}
+		}
+	}
+	req.StylePreset = strings.ToLower(strings.TrimSpace(req.StylePreset))
+	req.CameraPreset = strings.ToLower(strings.TrimSpace(req.CameraPreset))
+	req.LightingPreset = strings.ToLower(strings.TrimSpace(req.LightingPreset))
+	if req.StylePreset != "" && !validPresetID(stylePresets, req.StylePreset) {
+		return nil, &ValidationError{Path: "stylePreset", Message: fmt.Sprintf("Unbekanntes Stil-Preset „%s“.", req.StylePreset)}
+	}
+	if req.CameraPreset != "" && !validPresetID(cameraPresets, req.CameraPreset) {
+		return nil, &ValidationError{Path: "cameraPreset", Message: fmt.Sprintf("Unbekanntes Kamera-Preset „%s“.", req.CameraPreset)}
+	}
+	if req.LightingPreset != "" && !validPresetID(lightingPresets, req.LightingPreset) {
+		return nil, &ValidationError{Path: "lightingPreset", Message: fmt.Sprintf("Unbekanntes Licht-Preset „%s“.", req.LightingPreset)}
+	}
 
 	preset, err := resolvePlatformPreset(req.TargetPlatform, title+" "+contextText, targetPlats)
 	if err != nil {
@@ -460,7 +490,7 @@ func (s *FlowStudio) Generate(ctx context.Context, req GenerateRequest, actor st
 
 	scene := strings.TrimSpace(req.SceneOverride)
 	if scene == "" {
-		scene = buildScene(title, req.Brief, contextText, campaign, br, theme, aspectRatio)
+		scene = stripForbiddenPhrases(buildScene(title, req.Brief, contextText, campaign, br, theme, aspectRatio), br.ForbiddenPhrases)
 	}
 	camera := strings.TrimSpace(req.CameraOverride)
 	if camera == "" {
@@ -609,6 +639,15 @@ func resolvePlatformPreset(requested, text string, sourcePlatforms []string) (Pl
 
 func validAspectRatio(ar string) bool {
 	return ar == AspectRatio9x16 || ar == AspectRatio16x9 || ar == AspectRatio1x1
+}
+
+func validPresetID(presets []PresetOption, id string) bool {
+	for _, p := range presets {
+		if p.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func recommendFormat(text string, sourcePlatforms []string) (platform, aspect string) {
@@ -897,16 +936,11 @@ func stripForbiddenPhrases(text string, forbidden []string) string {
 		if p == "" {
 			continue
 		}
-		lowerOut := strings.ToLower(out)
-		lowerP := strings.ToLower(p)
-		for {
-			idx := strings.Index(lowerOut, lowerP)
-			if idx < 0 {
-				break
-			}
-			out = strings.TrimSpace(out[:idx] + " " + out[idx+len(p):])
-			lowerOut = strings.ToLower(out)
+		re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(p))
+		if err != nil {
+			continue
 		}
+		out = re.ReplaceAllString(out, " ")
 	}
 	return strings.Join(strings.Fields(out), " ")
 }

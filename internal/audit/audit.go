@@ -54,6 +54,7 @@ const (
 	ActionFlowPromptCreate   = "flow.prompt.create"
 	ActionFlowPromptDelete   = "flow.prompt.delete"
 	ActionMediaInboxUpload   = "media.inbox.upload"
+	ActionMediaInboxScan     = "media.inbox.scan"
 	ActionMediaInboxAssign   = "media.inbox.assign"
 	ActionMediaInboxProcess  = "media.inbox.process"
 	ActionMediaInboxDelete   = "media.inbox.delete"

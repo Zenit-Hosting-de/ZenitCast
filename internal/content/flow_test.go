@@ -269,9 +269,42 @@ func TestFlowStudioContextEntryAndValidation(t *testing.T) {
 		"short duration": {Topic: "Test", DurationSec: 1},
 		"long duration":  {Topic: "Test", DurationSec: 60},
 		"bad platform":   {Topic: "Test", TargetPlatform: "myspace"},
+		"bad style":      {Topic: "Test", StylePreset: "unknown_style"},
+		"bad camera":     {Topic: "Test", CameraPreset: "unknown_camera"},
+		"bad lighting":   {Topic: "Test", LightingPreset: "unknown_light"},
+		"long brief":     {Topic: "Test", Brief: strings.Repeat("a", 2001)},
+		"long override":  {Topic: "Test", SceneOverride: strings.Repeat("b", 1001)},
 	} {
 		if _, err := studio.Generate(context.Background(), req, "editor"); !errors.Is(err, ErrInvalidInput) {
 			t.Errorf("%s: expected ErrInvalidInput, got %v", name, err)
+		}
+	}
+}
+
+func TestStripForbiddenPhrasesUnicodeAndScene(t *testing.T) {
+	// Turkish dotted capital I (İ, U+0130) changes byte length on strings.ToLower.
+	got := stripForbiddenPhrases("İstanbul Hosting ist nicht billig, sondern stabil mit 100% Uptime.", []string{"billig", "100% Uptime"})
+	if strings.Contains(strings.ToLower(got), "billig") || strings.Contains(strings.ToLower(got), "100% uptime") {
+		t.Fatalf("forbidden phrases remained: %q", got)
+	}
+	if !strings.Contains(got, "İstanbul") {
+		t.Fatalf("unexpectedly mangled unicode prefix: %q", got)
+	}
+
+	studio := NewFlowStudio(Options{Brand: testBrand})
+	saveFalse := false
+	fp, err := studio.Generate(context.Background(), GenerateRequest{
+		Topic: "İstanbul VServer ohne billig Hosting",
+		Brief: "Keine 100% Uptime Versprechen, sondern transparente Qualität.",
+		Save:  &saveFalse,
+	}, "editor")
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+	for _, field := range []string{fp.Scene, fp.FullPrompt, fp.VoiceoverScript} {
+		lower := strings.ToLower(field)
+		if strings.Contains(lower, "billig") || strings.Contains(lower, "100% uptime") {
+			t.Errorf("forbidden phrase leaked into prompt output: %q", field)
 		}
 	}
 }

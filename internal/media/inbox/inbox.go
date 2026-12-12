@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -129,6 +131,7 @@ type Service struct {
 	watchDefs    domain.MediaInboxOptions
 	log          *slog.Logger
 	now          func() time.Time
+	scanMu       sync.Mutex
 }
 
 // New validates opts and builds a media inbox Service.
@@ -170,7 +173,7 @@ func New(opts Options) (*Service, error) {
 		brand:        opts.Brand,
 		platforms:    opts.Platforms,
 		registry:     opts.Registry,
-		storageDir:   opts.StorageDir,
+		storageDir:   filepath.Clean(opts.StorageDir),
 		watchDir:     strings.TrimSpace(opts.WatchDir),
 		maxBytes:     opts.MaxBytes,
 		pollInterval: opts.PollInterval,
@@ -263,6 +266,9 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (*domain.MediaI
 		if err != nil {
 			return nil, err
 		}
+		if d.Status == domain.DraftPublishing || d.Status == domain.DraftPublished {
+			return nil, fmt.Errorf("%w: Entwurf im Status %s kann nicht mehr bearbeitet werden", ErrInvalidInput, d.Status)
+		}
 		if req.CampaignID == nil {
 			if post, err := s.st.GetPost(ctx, d.PostID); err == nil && post.CampaignID != nil {
 				req.CampaignID = post.CampaignID
@@ -316,13 +322,13 @@ func (s *Service) Ingest(ctx context.Context, req IngestRequest) (*domain.MediaI
 		return nil, err
 	}
 
-	// Automatic matching (campaign slug / draft UUID in filename, or open draft).
+	// Automatic matching (campaign slug / draft UUID / flow prompt UUID in filename, or open draft).
 	if item.DraftID == nil && item.Options.AutoMatch {
 		s.autoMatch(ctx, item)
 	}
 
 	// Run attachment + optional automation triggers.
-	s.runPipeline(ctx, item, linkedPrompt, actor)
+	s.runPipeline(ctx, item, linkedPrompt, actor, false)
 	if err := s.st.UpdateMediaInboxItem(ctx, item); err != nil {
 		return nil, err
 	}
@@ -361,6 +367,12 @@ func (s *Service) Assign(ctx context.Context, id uuid.UUID, req AssignRequest, a
 		}
 		item.FlowPromptID = req.FlowPromptID
 		linkedPrompt = fp
+		if req.CampaignID == nil && item.CampaignID == nil && fp.CampaignID != nil {
+			item.CampaignID = fp.CampaignID
+		}
+		if strings.TrimSpace(req.TargetPlatform) == "" && item.Options.TargetPlatform == "" && fp.TargetPlatform != "" {
+			item.Options.TargetPlatform = fp.TargetPlatform
+		}
 	} else if item.FlowPromptID != nil {
 		linkedPrompt, _ = s.st.GetFlowPrompt(ctx, *item.FlowPromptID)
 	}
@@ -380,6 +392,9 @@ func (s *Service) Assign(ctx context.Context, id uuid.UUID, req AssignRequest, a
 		if err != nil {
 			return nil, err
 		}
+		if d.Status == domain.DraftPublishing || d.Status == domain.DraftPublished {
+			return nil, fmt.Errorf("%w: Entwurf im Status %s kann nicht mehr bearbeitet werden", ErrInvalidInput, d.Status)
+		}
 		item.DraftID = req.DraftID
 		if item.CampaignID == nil {
 			if post, err := s.st.GetPost(ctx, d.PostID); err == nil && post.CampaignID != nil {
@@ -390,8 +405,12 @@ func (s *Service) Assign(ctx context.Context, id uuid.UUID, req AssignRequest, a
 	if strings.TrimSpace(req.TargetPlatform) != "" {
 		item.Options.TargetPlatform = strings.TrimSpace(req.TargetPlatform)
 	}
-	if strings.TrimSpace(req.VoiceID) != "" {
-		item.Options.VoiceID = strings.TrimSpace(req.VoiceID)
+	forceVoiceover := false
+	if v := strings.TrimSpace(req.VoiceID); v != "" {
+		if v != item.Options.VoiceID {
+			forceVoiceover = true
+		}
+		item.Options.VoiceID = v
 	}
 	if strings.TrimSpace(req.Title) != "" {
 		item.Options.Title = strings.TrimSpace(req.Title)
@@ -409,7 +428,7 @@ func (s *Service) Assign(ctx context.Context, id uuid.UUID, req AssignRequest, a
 	if actor == "" {
 		actor = ActorMediaInbox
 	}
-	s.runPipeline(ctx, item, linkedPrompt, actor)
+	s.runPipeline(ctx, item, linkedPrompt, actor, forceVoiceover)
 	if err := s.st.UpdateMediaInboxItem(ctx, item); err != nil {
 		return nil, err
 	}
@@ -422,6 +441,7 @@ type ProcessRequest struct {
 	TargetPlatform string     `json:"targetPlatform,omitempty"`
 	CampaignID     *uuid.UUID `json:"campaignId,omitempty"`
 	DraftID        *uuid.UUID `json:"draftId,omitempty"`
+	FlowPromptID   *uuid.UUID `json:"flowPromptId,omitempty"`
 	Title          string     `json:"title,omitempty"`
 	AutoVoiceover  bool       `json:"autoVoiceover,omitempty"`
 	AutoCaptions   bool       `json:"autoCaptions,omitempty"`
@@ -439,6 +459,7 @@ func (s *Service) Process(ctx context.Context, id uuid.UUID, req ProcessRequest,
 	return s.Assign(ctx, id, AssignRequest{
 		DraftID:        req.DraftID,
 		CampaignID:     req.CampaignID,
+		FlowPromptID:   req.FlowPromptID,
 		TargetPlatform: req.TargetPlatform,
 		Title:          req.Title,
 		AutoVoiceover:  req.AutoVoiceover,
@@ -479,11 +500,11 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := s.st.DeleteMediaInboxItem(ctx, id); err != nil {
 		return err
 	}
-	if item.StoragePath != "" {
-		_ = os.Remove(item.StoragePath)
+	if safe, err := s.resolveStoredPath(item.StoragePath); err == nil {
+		_ = os.Remove(safe)
 	}
-	if item.VoiceoverPath != "" {
-		_ = os.Remove(item.VoiceoverPath)
+	if safe, err := s.resolveStoredPath(item.VoiceoverPath); err == nil {
+		_ = os.Remove(safe)
 	}
 	return nil
 }
@@ -520,16 +541,48 @@ func (s *Service) Status(ctx context.Context) (*InboxStatus, error) {
 	}, nil
 }
 
+// resolveStoredPath verifies that storedPath is a regular file strictly inside
+// s.storageDir (defense-in-depth against path traversal or symlink escapes).
+func (s *Service) resolveStoredPath(storedPath string) (string, error) {
+	if strings.TrimSpace(storedPath) == "" {
+		return "", store.ErrNotFound
+	}
+	base, err := filepath.Abs(s.storageDir)
+	if err != nil {
+		return "", err
+	}
+	target, err := filepath.Abs(storedPath)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", store.ErrNotFound
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", store.ErrNotFound
+		}
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", store.ErrNotFound
+	}
+	return target, nil
+}
+
 // OpenFile opens the stored primary media asset for HTTP streaming.
 func (s *Service) OpenFile(ctx context.Context, id uuid.UUID) (*os.File, *domain.MediaInboxItem, error) {
 	item, err := s.st.GetMediaInboxItem(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
-	if item.StoragePath == "" {
-		return nil, nil, store.ErrNotFound
+	safePath, err := s.resolveStoredPath(item.StoragePath)
+	if err != nil {
+		return nil, nil, err
 	}
-	f, err := os.Open(item.StoragePath)
+	f, err := os.Open(safePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, store.ErrNotFound
@@ -546,10 +599,11 @@ func (s *Service) OpenVoiceover(ctx context.Context, id uuid.UUID) (*os.File, *d
 	if err != nil {
 		return nil, nil, err
 	}
-	if item.VoiceoverPath == "" {
-		return nil, nil, store.ErrNotFound
+	safePath, err := s.resolveStoredPath(item.VoiceoverPath)
+	if err != nil {
+		return nil, nil, err
 	}
-	f, err := os.Open(item.VoiceoverPath)
+	f, err := os.Open(safePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, store.ErrNotFound
@@ -565,26 +619,43 @@ func (s *Service) OpenVoiceover(ctx context.Context, id uuid.UUID) (*os.File, *d
 var uuidRe = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 
 func (s *Service) autoMatch(ctx context.Context, item *domain.MediaInboxItem) {
-	// 1) Explicit draft UUID embedded in filename (e.g. "draft_<uuid>.mp4").
+	// 1) Explicit draft or flow-prompt UUID embedded in filename.
 	for _, raw := range uuidRe.FindAllString(item.OriginalName, -1) {
-		if id, err := uuid.Parse(raw); err == nil {
-			if d, err := s.st.GetDraft(ctx, id); err == nil {
-				did := d.ID
-				item.DraftID = &did
-				if item.CampaignID == nil {
-					if post, err := s.st.GetPost(ctx, d.PostID); err == nil && post.CampaignID != nil {
-						item.CampaignID = post.CampaignID
-					}
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if d, err := s.st.GetDraft(ctx, id); err == nil && d.Status != domain.DraftPublishing && d.Status != domain.DraftPublished {
+			did := d.ID
+			item.DraftID = &did
+			if item.CampaignID == nil {
+				if post, err := s.st.GetPost(ctx, d.PostID); err == nil && post.CampaignID != nil {
+					item.CampaignID = post.CampaignID
 				}
-				return
+			}
+			return
+		}
+		if item.FlowPromptID == nil {
+			if fp, err := s.st.GetFlowPrompt(ctx, id); err == nil {
+				fpid := fp.ID
+				item.FlowPromptID = &fpid
+				if item.CampaignID == nil && fp.CampaignID != nil {
+					item.CampaignID = fp.CampaignID
+				}
+				if item.Options.TargetPlatform == "" && fp.TargetPlatform != "" {
+					item.Options.TargetPlatform = fp.TargetPlatform
+				}
 			}
 		}
 	}
 
-	// 2) Match campaign slug from filename when campaignId is not yet set.
+	// 2) Match campaign slug from filename (longest slug first to avoid prefix collisions).
 	if item.CampaignID == nil {
 		lowerName := strings.ToLower(item.OriginalName)
 		if camps, err := s.st.ListCampaigns(ctx, true); err == nil {
+			sort.SliceStable(camps, func(i, j int) bool {
+				return len(camps[i].Slug) > len(camps[j].Slug)
+			})
 			for _, c := range camps {
 				slug := strings.ToLower(strings.TrimSpace(c.Slug))
 				if slug != "" && strings.Contains(lowerName, slug) {
@@ -602,8 +673,15 @@ func (s *Service) autoMatch(ctx context.Context, item *domain.MediaInboxItem) {
 		CampaignID: item.CampaignID,
 		Limit:      25,
 	}
-	if p := s.resolvePublishPlatform(item.Options.TargetPlatform, item.AspectRatio); item.Options.TargetPlatform != "" && p != "" {
-		f.Platform = p
+	if item.Options.TargetPlatform != "" {
+		if p := s.resolvePublishPlatform(item.Options.TargetPlatform, item.AspectRatio); p != "" {
+			f.Platform = p
+		}
+	} else if item.CampaignID == nil && item.AspectRatio != "" {
+		// Narrow unmatched media by orientation platform so 9:16 clips do not attach to 16:9 drafts.
+		if p := s.resolvePublishPlatform("", item.AspectRatio); p != "" {
+			f.Platform = p
+		}
 	}
 	candidates, err := s.st.ListDrafts(ctx, f)
 	if err != nil {
@@ -621,49 +699,60 @@ func (s *Service) autoMatch(ctx context.Context, item *domain.MediaInboxItem) {
 	}
 }
 
-func (s *Service) runPipeline(ctx context.Context, item *domain.MediaInboxItem, prompt *domain.FlowPrompt, actor string) {
+func (s *Service) runPipeline(ctx context.Context, item *domain.MediaInboxItem, prompt *domain.FlowPrompt, actor string, forceVoiceover bool) {
 	now := s.now().UTC()
 	if prompt == nil && item.FlowPromptID != nil {
 		prompt, _ = s.st.GetFlowPrompt(ctx, *item.FlowPromptID)
 	}
 
-	// Step A: Optional ElevenLabs Voiceover.
+	// Step A: Optional ElevenLabs Voiceover (idempotent unless voiceId changed).
 	if item.Options.AutoVoiceover {
-		if s.voiceover == nil || !s.voiceover.Configured() {
-			item.Triggers.Voiceover = &domain.MediaTriggerState{
-				Status:    "SKIPPED",
-				Message:   "ElevenLabs ist nicht konfiguriert (ZENITCAST_ELEVENLABS_API_KEY fehlt).",
-				UpdatedAt: &now,
+		alreadyReady := !forceVoiceover &&
+			item.Triggers.Voiceover != nil &&
+			item.Triggers.Voiceover.Status == "COMPLETED" &&
+			item.VoiceoverPath != ""
+		if alreadyReady {
+			if _, err := s.resolveStoredPath(item.VoiceoverPath); err != nil {
+				alreadyReady = false
 			}
-		} else {
-			script := s.voiceoverText(item, prompt)
-			res, err := s.voiceover.Synthesize(ctx, VoiceoverRequest{
-				ItemID:   item.ID,
-				DraftID:  item.DraftID,
-				Text:     script,
-				VoiceID:  item.Options.VoiceID,
-				Language: "de",
-			})
-			if err != nil {
-				s.log.Warn("voiceover synthesis failed", "item", item.ID, "err", err)
+		}
+		if !alreadyReady {
+			if s.voiceover == nil || !s.voiceover.Configured() {
 				item.Triggers.Voiceover = &domain.MediaTriggerState{
-					Status:    "FAILED",
-					Message:   nonEmpty(res.Message, "Voiceover-Generierung fehlgeschlagen."),
+					Status:    "SKIPPED",
+					Message:   "ElevenLabs ist nicht konfiguriert (ZENITCAST_ELEVENLABS_API_KEY fehlt).",
 					UpdatedAt: &now,
 				}
 			} else {
-				if res.AudioPath != "" {
-					item.VoiceoverPath = res.AudioPath
-				}
-				audioURL := ""
-				if item.VoiceoverPath != "" {
-					audioURL = fmt.Sprintf("/api/media/inbox/%s/voiceover", item.ID)
-				}
-				item.Triggers.Voiceover = &domain.MediaTriggerState{
-					Status:    res.Status,
-					Message:   res.Message,
-					AudioURL:  audioURL,
-					UpdatedAt: &now,
+				script := s.voiceoverText(item, prompt)
+				res, err := s.voiceover.Synthesize(ctx, VoiceoverRequest{
+					ItemID:   item.ID,
+					DraftID:  item.DraftID,
+					Text:     script,
+					VoiceID:  item.Options.VoiceID,
+					Language: "de",
+				})
+				if err != nil {
+					s.log.Warn("voiceover synthesis failed", "item", item.ID, "err", err)
+					item.Triggers.Voiceover = &domain.MediaTriggerState{
+						Status:    "FAILED",
+						Message:   nonEmpty(res.Message, "Voiceover-Generierung fehlgeschlagen."),
+						UpdatedAt: &now,
+					}
+				} else {
+					if res.AudioPath != "" {
+						item.VoiceoverPath = res.AudioPath
+					}
+					audioURL := ""
+					if item.VoiceoverPath != "" {
+						audioURL = fmt.Sprintf("/api/media/inbox/%s/voiceover", item.ID)
+					}
+					item.Triggers.Voiceover = &domain.MediaTriggerState{
+						Status:    res.Status,
+						Message:   res.Message,
+						AudioURL:  audioURL,
+						UpdatedAt: &now,
+					}
 				}
 			}
 		}
@@ -671,6 +760,7 @@ func (s *Service) runPipeline(ctx context.Context, item *domain.MediaInboxItem, 
 
 	// Step B: If AutoQueue is requested and no draft is assigned yet, create Idea + Post + Draft.
 	var createdPostID, createdIdeaID *uuid.UUID
+	createdDraft := false
 	if item.Options.AutoQueue && item.DraftID == nil {
 		draftID, postID, ideaID, err := s.createDraftForItem(ctx, item, prompt, actor)
 		if err != nil {
@@ -687,67 +777,115 @@ func (s *Service) runPipeline(ctx context.Context, item *domain.MediaInboxItem, 
 		item.DraftID = &draftID
 		createdPostID = &postID
 		createdIdeaID = &ideaID
+		createdDraft = true
 	}
 
-	// Step C: Optional Captions & Hashtags.
+	// Step C: Optional Captions & Hashtags (avoid duplicate LLM jobs for the same draft).
 	var generatedCaption string
 	var generatedTags []string
 	if item.Options.AutoCaptions {
-		generatedCaption, generatedTags = s.buildCaptionAndHashtags(item, prompt)
-		state := &domain.MediaTriggerState{
-			Status:    "GENERATED",
-			Message:   "Captions & Hashtags generiert.",
-			Caption:   generatedCaption,
-			Hashtags:  generatedTags,
-			DraftID:   item.DraftID,
-			UpdatedAt: &now,
-		}
-		if item.DraftID != nil && s.captions != nil {
-			hint := fmt.Sprintf("Erstelle prägnante Social-Media-Captions und passende Hashtags für das hochgeladene %s-Medium (%s, Seitenverhältnis %s).",
-				item.MediaKind, item.Filename, nonEmpty(item.AspectRatio, "auto"))
-			if job, err := s.captions.Regenerate(ctx, *item.DraftID, hint, actor); err == nil && job != nil {
-				jid := job.ID
-				state.Status = "TRIGGERED"
-				state.JobID = &jid
-				state.Message = "LLM-Job für Captions & Hashtags gestartet."
+		alreadyTriggered := item.Triggers.Captions != nil &&
+			item.Triggers.Captions.Status == "TRIGGERED" &&
+			item.Triggers.Captions.JobID != nil &&
+			item.Triggers.Captions.DraftID != nil &&
+			item.DraftID != nil &&
+			*item.Triggers.Captions.DraftID == *item.DraftID
+		if !alreadyTriggered {
+			generatedCaption, generatedTags = s.buildCaptionAndHashtags(item, prompt)
+			state := &domain.MediaTriggerState{
+				Status:    "GENERATED",
+				Message:   "Captions & Hashtags generiert.",
+				Caption:   generatedCaption,
+				Hashtags:  generatedTags,
+				DraftID:   item.DraftID,
+				UpdatedAt: &now,
 			}
+			if item.DraftID != nil && s.captions != nil {
+				hint := fmt.Sprintf("Erstelle prägnante Social-Media-Captions und passende Hashtags für das hochgeladene %s-Medium (%s, Seitenverhältnis %s).",
+					item.MediaKind, item.Filename, nonEmpty(item.AspectRatio, "auto"))
+				if job, err := s.captions.Regenerate(ctx, *item.DraftID, hint, actor); err == nil && job != nil {
+					jid := job.ID
+					state.Status = "TRIGGERED"
+					state.JobID = &jid
+					state.Message = "LLM-Job für Captions & Hashtags gestartet."
+				}
+			}
+			item.Triggers.Captions = state
 		}
-		item.Triggers.Captions = state
 	}
 
-	// Step D: Attach media (and voiceover / captions) to the linked draft.
-	if item.DraftID != nil {
+	// Step D: Attach media (and voiceover / captions) to an existing linked draft.
+	if item.DraftID != nil && !createdDraft {
 		if err := s.attachMediaToDraft(ctx, item, generatedCaption, generatedTags, actor); err != nil {
 			s.log.Warn("attach media to draft failed", "item", item.ID, "draft", *item.DraftID, "err", err)
+			item.Status = domain.MediaInboxFailed
+			item.StatusMessage = "Medium konnte nicht an den Entwurf angehängt werden."
+			if item.Options.AutoQueue {
+				item.Triggers.ReviewQueue = &domain.MediaTriggerState{
+					Status:    "FAILED",
+					Message:   "Übergabe in die Review-Queue fehlgeschlagen, da das Medium nicht angehängt werden konnte.",
+					DraftID:   item.DraftID,
+					UpdatedAt: &now,
+				}
+			}
+			return
 		}
 	}
 
 	// Step E: Review / Publishing Queue handoff.
 	if item.Options.AutoQueue && item.DraftID != nil {
 		d, err := s.st.GetDraft(ctx, *item.DraftID)
-		if err == nil {
-			if d.Status == domain.DraftDraft && s.review != nil {
-				if sub, serr := s.review.Submit(ctx, d.ID, actor); serr == nil {
-					d = sub
-				}
-			}
-			did := d.ID
-			pid := d.PostID
-			if createdPostID != nil {
-				pid = *createdPostID
-			}
-			item.Status = domain.MediaInboxQueued
-			item.StatusMessage = fmt.Sprintf("An Entwurf angehängt und in die Review-Queue übergeben (%s).", d.Status)
+		if err != nil {
+			s.log.Warn("load draft for review queue failed", "item", item.ID, "draft", *item.DraftID, "err", err)
+			item.Status = domain.MediaInboxFailed
+			item.StatusMessage = "Entwurf für die Review-Queue konnte nicht geladen werden."
 			item.Triggers.ReviewQueue = &domain.MediaTriggerState{
-				Status:    "QUEUED",
-				Message:   fmt.Sprintf("Entwurf befindet sich im Status %s.", d.Status),
-				DraftID:   &did,
-				PostID:    &pid,
-				IdeaID:    createdIdeaID,
+				Status:    "FAILED",
+				Message:   "Entwurf konnte nicht geladen werden.",
+				DraftID:   item.DraftID,
 				UpdatedAt: &now,
 			}
 			return
 		}
+		if d.Status == domain.DraftDraft && s.review != nil {
+			sub, serr := s.review.Submit(ctx, d.ID, actor)
+			if serr != nil {
+				s.log.Warn("submit draft to review failed", "item", item.ID, "draft", d.ID, "err", serr)
+				item.Status = domain.MediaInboxAssigned
+				item.StatusMessage = "Medium zugeordnet, aber Übergabe in die Review-Queue fehlgeschlagen."
+				did := d.ID
+				pid := d.PostID
+				if createdPostID != nil {
+					pid = *createdPostID
+				}
+				item.Triggers.ReviewQueue = &domain.MediaTriggerState{
+					Status:    "FAILED",
+					Message:   "Übergabe in die Review-Queue fehlgeschlagen.",
+					DraftID:   &did,
+					PostID:    &pid,
+					IdeaID:    createdIdeaID,
+					UpdatedAt: &now,
+				}
+				return
+			}
+			d = sub
+		}
+		did := d.ID
+		pid := d.PostID
+		if createdPostID != nil {
+			pid = *createdPostID
+		}
+		item.Status = domain.MediaInboxQueued
+		item.StatusMessage = fmt.Sprintf("An Entwurf angehängt und in die Review-Queue übergeben (%s).", d.Status)
+		item.Triggers.ReviewQueue = &domain.MediaTriggerState{
+			Status:    "QUEUED",
+			Message:   fmt.Sprintf("Entwurf befindet sich im Status %s.", d.Status),
+			DraftID:   &did,
+			PostID:    &pid,
+			IdeaID:    createdIdeaID,
+			UpdatedAt: &now,
+		}
+		return
 	}
 
 	if item.DraftID != nil {

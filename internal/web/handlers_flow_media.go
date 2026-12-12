@@ -1,6 +1,8 @@
 package web
 
 import (
+	"errors"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -65,7 +67,7 @@ func (s *Server) listFlowPrompts(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := s.opts.FlowStudio.List(r.Context(), store.FlowPromptFilter{
 		CampaignID:     campaignID,
-		TargetPlatform: strings.TrimSpace(r.URL.Query().Get("targetPlatform")),
+		TargetPlatform: strings.ToLower(strings.TrimSpace(r.URL.Query().Get("targetPlatform"))),
 		AspectRatio:    strings.TrimSpace(r.URL.Query().Get("aspectRatio")),
 		Limit:          limit,
 	})
@@ -194,6 +196,11 @@ func (s *Server) uploadMediaInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			s.fail(w, r, err)
+			return
+		}
 		s.fail(w, r, &apiError{status: http.StatusBadRequest, code: "bad_request", message: "Die Anfrage muss als multipart/form-data mit einer Datei gesendet werden."})
 		return
 	}
@@ -267,6 +274,8 @@ func (s *Server) scanMediaInbox(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionMediaInboxScan, audit.TargetMediaInboxItem, summary.WatchDir,
+		map[string]any{"ingested": summary.Ingested, "duplicates": summary.Duplicates, "rejected": summary.Rejected, "skipped": summary.Skipped})
 	writeJSON(w, http.StatusOK, summary)
 }
 
@@ -309,8 +318,16 @@ func (s *Server) serveMediaInboxFile(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", item.MimeType)
-	w.Header().Set("Content-Disposition", "inline; filename=\""+item.Filename+"\"")
+	ct := "application/octet-stream"
+	dispType := "attachment"
+	if inbox.IsSupportedMimeType(item.MimeType) {
+		ct = item.MimeType
+		dispType = "inline"
+	}
+	w.Header().Set("Content-Type", ct)
+	if cd := mime.FormatMediaType(dispType, map[string]string{"filename": item.Filename}); cd != "" {
+		w.Header().Set("Content-Disposition", cd)
+	}
 	http.ServeContent(w, r, item.Filename, stat.ModTime(), f)
 }
 
@@ -336,7 +353,9 @@ func (s *Server) serveMediaInboxVoiceover(w http.ResponseWriter, r *http.Request
 		return
 	}
 	w.Header().Set("Content-Type", "audio/mpeg")
-	w.Header().Set("Content-Disposition", "inline; filename=\"voiceover-"+item.ID.String()+".mp3\"")
+	if cd := mime.FormatMediaType("inline", map[string]string{"filename": "voiceover-" + item.ID.String() + ".mp3"}); cd != "" {
+		w.Header().Set("Content-Disposition", cd)
+	}
 	http.ServeContent(w, r, "voiceover.mp3", stat.ModTime(), f)
 }
 

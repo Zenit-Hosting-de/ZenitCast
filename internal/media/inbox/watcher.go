@@ -54,11 +54,14 @@ func (s *Service) Run(ctx context.Context) error {
 }
 
 // ScanOnce inspects WatchDir once, ingesting settled media files and moving
-// them to processed/ or rejected/.
+// them to processed/ or rejected/. Concurrent calls (e.g. background loop and
+// manual HTTP trigger) are serialized.
 func (s *Service) ScanOnce(ctx context.Context) (*ScanSummary, error) {
 	if s.watchDir == "" {
 		return nil, ErrWatchDirUnconfigured
 	}
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
 	if err := s.ensureWatchDirs(); err != nil {
 		return nil, err
 	}
