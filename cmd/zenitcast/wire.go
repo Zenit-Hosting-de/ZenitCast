@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -18,6 +19,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/bluesky"
@@ -147,12 +149,34 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	}
 	registry := newRegistry(vault, cfg)
 
+	mediaReg := media.NewRegistry()
+	mediaStorageDir := strings.TrimSpace(cfgSvc.Media().AssetStorage.Dir)
+	if mediaStorageDir == "" {
+		mediaStorageDir = filepath.Join(cfg.DataDir, "media")
+	}
+	var mediaStore media.AssetStore
+	if mediaStorageDir != "" {
+		if as, merr := media.NewLocalAssetStore(media.LocalAssetStoreOptions{
+			Dir:           mediaStorageDir,
+			MaxAssetBytes: cfgSvc.Media().AssetStorage.MaxAssetBytes,
+		}); merr == nil {
+			mediaStore = as
+		} else {
+			log.Warn("media asset store unavailable", "dir", mediaStorageDir, "err", merr)
+		}
+	}
+	mediaGen := pipeline.NewMediaOrchestrator(pipeline.MediaOrchestratorOptions{
+		Registry: mediaReg,
+		Store:    mediaStore,
+		Logger:   log,
+	})
+
 	var pipe *pipeline.Service
 	rv := review.New(st, review.Options{Validate: func(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
 		return pipe.Validate(ctx, d)
 	}})
 	pipe, err = pipeline.New(pipeline.Options{Store: st, Jobs: jobsClient, Config: cfgSvc, Review: rv,
-		Registry: registry, Logger: log})
+		Registry: registry, Media: mediaGen, Logger: log})
 	if err != nil {
 		return parts, err
 	}
@@ -193,7 +217,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
 		Presets: presets, Registry: registry, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, AllowCustomCommands: cfg.AllowCustomCommands,
-		MediaStorageDir: filepath.Join(cfg.DataDir, "media"),
+		MediaStorageDir: mediaStorageDir, Media: mediaReg, AssetStore: mediaStore,
 		Metrics:         reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {

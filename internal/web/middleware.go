@@ -196,6 +196,7 @@ func spaCSP(index []byte, publicURL string) string {
 		"script-src " + strings.Join(scripts, " "),
 		"style-src 'self' 'unsafe-inline'",
 		"img-src 'self' data: blob:",
+		"media-src 'self' data: blob:",
 		"font-src 'self' data:",
 		"connect-src " + strings.Join(connect, " "),
 		"object-src 'none'",

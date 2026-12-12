@@ -180,3 +180,124 @@ func TestPromptSchemaCarriesHashtagLimit(t *testing.T) {
 		t.Errorf("shipped schema changed: %s", sch)
 	}
 }
+
+func TestPlatformMediaSpecAndNames(t *testing.T) {
+	b := &PromptBuilder{}
+	for platform, wantName := range map[string]string{
+		"tiktok":    "TikTok",
+		"instagram": "Instagram",
+		"youtube":   "YouTube",
+		"linkedin":  "LinkedIn",
+	} {
+		if got := b.PlatformName(platform); got != wantName {
+			t.Errorf("PlatformName(%q) = %q, want %q", platform, got, wantName)
+		}
+	}
+
+	cases := []struct {
+		platform       string
+		wantRatio      string
+		wantSupported  []string
+		wantVideo      bool
+		wantVoiceover  bool
+	}{
+		{"tiktok", "9:16", []string{"9:16"}, true, true},
+		{"reels", "9:16", []string{"9:16", "4:5", "1:1"}, true, true},
+		{"instagram", "4:5", []string{"9:16", "4:5", "1:1"}, true, true},
+		{"meta", "4:5", []string{"9:16", "4:5", "1:1"}, true, true},
+		{"youtube_shorts", "9:16", []string{"9:16"}, true, true},
+		{"linkedin", "16:9", []string{"16:9", "1:1"}, true, false},
+		{"youtube", "16:9", []string{"16:9", "9:16"}, true, true},
+		{"x", "16:9", []string{"16:9", "1:1"}, false, false},
+		{"bluesky", "16:9", []string{"16:9", "1:1"}, false, false},
+		{"mastodon", "16:9", []string{"16:9", "1:1"}, false, false},
+		{"discord", "16:9", []string{"16:9", "1:1"}, false, false},
+		{"reddit", "16:9", []string{"16:9", "1:1"}, false, false},
+	}
+	for _, tc := range cases {
+		spec := PlatformMediaSpec(tc.platform)
+		if spec.AspectRatio != tc.wantRatio {
+			t.Errorf("PlatformMediaSpec(%q).AspectRatio = %q, want %q", tc.platform, spec.AspectRatio, tc.wantRatio)
+		}
+		if spec.RecommendVideo != tc.wantVideo || spec.RecommendVoiceover != tc.wantVoiceover {
+			t.Errorf("PlatformMediaSpec(%q) video/voiceover = %v/%v, want %v/%v",
+				tc.platform, spec.RecommendVideo, spec.RecommendVoiceover, tc.wantVideo, tc.wantVoiceover)
+		}
+		for _, wantSup := range tc.wantSupported {
+			found := false
+			for _, gotSup := range spec.SupportedRatios {
+				if gotSup == wantSup {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("PlatformMediaSpec(%q).SupportedRatios = %v, missing %q", tc.platform, spec.SupportedRatios, wantSup)
+			}
+		}
+	}
+}
+
+func TestPromptMediaGuidanceAndSchemaCompatibility(t *testing.T) {
+	b := &PromptBuilder{Registry: testRegistry()}
+	cfg := testConfig()
+
+	for _, tc := range []struct {
+		platform  string
+		wantRatio string
+	}{
+		{"tiktok", "9:16"},
+		{"instagram", "4:5"},
+		{"linkedin", "16:9"},
+		{"youtube", "16:9"},
+	} {
+		for _, task := range []string{domain.TaskDrafts, domain.TaskRewrite} {
+			p, err := b.Build(cfg, PromptRequest{Task: task, Platform: tc.platform, Data: map[string]string{"title": "Test"}})
+			if err != nil {
+				t.Fatalf("%s/%s: %v", tc.platform, task, err)
+			}
+			if strings.Contains(p, "{{aspectRatio}}") || strings.Contains(p, "{{mediaGuidance}}") {
+				t.Errorf("%s/%s: media placeholders not replaced:\n%s", tc.platform, task, p)
+			}
+			if !strings.Contains(p, "Ziel-Seitenverhältnis "+tc.wantRatio) {
+				t.Errorf("%s/%s: missing aspect ratio %q in prompt:\n%s", tc.platform, task, tc.wantRatio, p)
+			}
+			if !strings.Contains(p, `"imagePrompt"`) || !strings.Contains(p, `"videoPrompt"`) || !strings.Contains(p, `"voiceoverScript"`) {
+				t.Errorf("%s/%s: schema missing media prompt fields", tc.platform, task)
+			}
+		}
+	}
+
+	// Verify draft.schema.json accepts both legacy text-only responses and full media responses,
+	// and rejects invalid aspect ratios.
+	rawSchema, err := b.SchemaFor(domain.TaskDrafts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := llm.CompileSchema(rawSchema)
+	if err != nil {
+		t.Fatalf("compile draft schema: %v", err)
+	}
+
+	validDocs := []string{
+		`{"text":"Nur Text ohne Medien"}`,
+		`{"text":"Mit Hashtags","hashtags":["go","cloud"]}`,
+		`{"text":"TikTok Post","media":{"imagePrompt":"Modern datacenter","videoPrompt":"Smooth zoom","voiceoverScript":"Hallo Welt","aspectRatio":"9:16"}}`,
+		`{"text":"Instagram Post","media":{"imagePrompt":"Clean visual","aspectRatio":"4:5"}}`,
+	}
+	for _, raw := range validDocs {
+		var v any
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			t.Fatal(err)
+		}
+		if err := compiled.Validate(v); err != nil {
+			t.Errorf("valid draft answer rejected (%s): %v", raw, err)
+		}
+	}
+
+	var badRatio any
+	_ = json.Unmarshal([]byte(`{"text":"Ungültig","media":{"aspectRatio":"3:2"}}`), &badRatio)
+	if err := compiled.Validate(badRatio); err == nil {
+		t.Error("expected schema to reject unsupported aspectRatio 3:2")
+	}
+}

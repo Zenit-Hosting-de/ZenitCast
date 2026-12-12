@@ -220,13 +220,110 @@ func (b *PromptBuilder) PlatformName(platform string) string {
 }
 
 var platformNames = map[string]string{
-	domain.PlatformDiscord:  "Discord",
-	domain.PlatformMastodon: "Mastodon",
-	domain.PlatformBluesky:  "Bluesky",
-	domain.PlatformMeta:     "Facebook/Instagram",
-	domain.PlatformLinkedIn: "LinkedIn",
-	domain.PlatformX:        "X",
-	domain.PlatformReddit:   "Reddit",
+	domain.PlatformDiscord:   "Discord",
+	domain.PlatformMastodon:  "Mastodon",
+	domain.PlatformBluesky:   "Bluesky",
+	domain.PlatformMeta:      "Facebook/Instagram",
+	domain.PlatformLinkedIn:  "LinkedIn",
+	domain.PlatformX:         "X",
+	domain.PlatformReddit:    "Reddit",
+	domain.PlatformTikTok:    "TikTok",
+	domain.PlatformInstagram: "Instagram",
+	domain.PlatformYouTube:   "YouTube",
+	"reels":                  "Instagram Reels",
+	"instagram_reels":        "Instagram Reels",
+	"youtube_shorts":         "YouTube Shorts",
+}
+
+// MediaSpec describes the target aspect ratio, supported aspect ratios and
+// preferred media modalities for a platform.
+type MediaSpec struct {
+	AspectRatio        string
+	SupportedRatios    []string
+	RecommendImage     bool
+	RecommendVideo     bool
+	RecommendVoiceover bool
+	Guidance           string
+}
+
+// ValidAspectRatio reports whether ratio is one of the supported aspect ratios.
+func ValidAspectRatio(ratio string) bool {
+	switch strings.TrimSpace(ratio) {
+	case "9:16", "4:5", "1:1", "16:9":
+		return true
+	default:
+		return false
+	}
+}
+
+// PlatformMediaSpec returns the platform-specific media profile (aspect ratio
+// and guidance for image, video and voiceover prompt generation).
+func PlatformMediaSpec(platform string) MediaSpec {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case domain.PlatformTikTok:
+		return MediaSpec{
+			AspectRatio:        "9:16",
+			SupportedRatios:    []string{"9:16"},
+			RecommendImage:     true,
+			RecommendVideo:     true,
+			RecommendVoiceover: true,
+			Guidance:           "Hochformat 9:16 für TikTok: Erzeuge imagePrompt (starkes Cover-Visual), videoPrompt (dynamischer 9:16-Kurzclip mit starkem Einstieg) und voiceoverScript (knackiger, gesprochener Sprechertext).",
+		}
+	case "reels", "instagram_reels":
+		return MediaSpec{
+			AspectRatio:        "9:16",
+			SupportedRatios:    []string{"9:16", "4:5", "1:1"},
+			RecommendImage:     true,
+			RecommendVideo:     true,
+			RecommendVoiceover: true,
+			Guidance:           "Hochformat 9:16 für Reels (unterstützt auch 4:5 und 1:1): Erzeuge imagePrompt, videoPrompt für ein vertikales Reel und voiceoverScript als gesprochenen Begleittext.",
+		}
+	case domain.PlatformInstagram, domain.PlatformMeta:
+		return MediaSpec{
+			AspectRatio:        "4:5",
+			SupportedRatios:    []string{"9:16", "4:5", "1:1"},
+			RecommendImage:     true,
+			RecommendVideo:     true,
+			RecommendVoiceover: true,
+			Guidance:           "Hochformat 4:5 (oder 1:1 für Feed, 9:16 für Reels): Erzeuge imagePrompt für ein klares Feed-Visual sowie optional videoPrompt und voiceoverScript für Reels-Varianten.",
+		}
+	case "youtube_shorts":
+		return MediaSpec{
+			AspectRatio:        "9:16",
+			SupportedRatios:    []string{"9:16"},
+			RecommendImage:     true,
+			RecommendVideo:     true,
+			RecommendVoiceover: true,
+			Guidance:           "Hochformat 9:16 für YouTube Shorts: Erzeuge imagePrompt, videoPrompt für einen vertikalen Kurzclip und voiceoverScript als kompakten Sprechertext.",
+		}
+	case domain.PlatformLinkedIn:
+		return MediaSpec{
+			AspectRatio:        "16:9",
+			SupportedRatios:    []string{"16:9", "1:1"},
+			RecommendImage:     true,
+			RecommendVideo:     true,
+			RecommendVoiceover: false,
+			Guidance:           "Querformat 16:9 für LinkedIn: Erzeuge imagePrompt für eine sachliche, hochwertige Grafik/Illustration und optional einen kurzen videoPrompt.",
+		}
+	case domain.PlatformYouTube:
+		return MediaSpec{
+			AspectRatio:        "16:9",
+			SupportedRatios:    []string{"16:9", "9:16"},
+			RecommendImage:     true,
+			RecommendVideo:     true,
+			RecommendVoiceover: true,
+			Guidance:           "Querformat 16:9 für YouTube (9:16 für Shorts): Erzeuge imagePrompt (Thumbnail-Konzept), videoPrompt und voiceoverScript.",
+		}
+	default:
+		return MediaSpec{
+			AspectRatio:        "16:9",
+			SupportedRatios:    []string{"16:9", "1:1"},
+			RecommendImage:     true,
+			RecommendVideo:     false,
+			RecommendVoiceover: false,
+			Guidance:           "Querformat 16:9: Erzeuge einen passenden imagePrompt zum Beitrag (videoPrompt und voiceoverScript optional).",
+		}
+	}
 }
 
 // limits returns the effective maximum length (0 = unknown) and the length
@@ -286,10 +383,13 @@ func (b *PromptBuilder) Build(cfg Config, req PromptRequest) (string, error) {
 	if maxLen <= 0 {
 		maxLen = FallbackMaxLength
 	}
+	mediaSpec := PlatformMediaSpec(req.Platform)
 	setDefault(vars, "platform", req.Platform)
 	setDefault(vars, "platformName", b.PlatformName(req.Platform))
 	setDefault(vars, "maxLength", strconv.Itoa(maxLen))
 	setDefault(vars, "brandName", strings.TrimSpace(br.Name))
+	setDefault(vars, "aspectRatio", mediaSpec.AspectRatio)
+	setDefault(vars, "mediaGuidance", mediaSpec.Guidance)
 
 	var sb strings.Builder
 	// [1] brand voice
@@ -368,6 +468,9 @@ func (b *PromptBuilder) platformBlock(cfg Config, platform, link string) string 
 			fmt.Fprintf(&sb, "- Hinweise: %s\n", n)
 		}
 	}
+	spec := PlatformMediaSpec(platform)
+	fmt.Fprintf(&sb, "- Medienformat: Ziel-Seitenverhältnis %s (unterstützt: %s). %s\n",
+		spec.AspectRatio, strings.Join(spec.SupportedRatios, ", "), spec.Guidance)
 	return sb.String()
 }
 

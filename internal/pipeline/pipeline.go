@@ -6,6 +6,7 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -85,6 +86,9 @@ type Options struct {
 	// Registry (optional) supplies connector validation, limits and
 	// display names.
 	Registry *publish.Registry
+	// Media (optional) generates image, video and audio assets for drafts via
+	// configured MCP media providers.
+	Media MediaGenerator
 	// Prompts (default &PromptBuilder{Registry: Registry}).
 	Prompts *PromptBuilder
 	// UTM builds the links of drafts.
@@ -129,6 +133,9 @@ func New(opts Options) (*Service, error) {
 
 // Prompts returns the prompt builder.
 func (s *Service) Prompts() *PromptBuilder { return s.opts.Prompts }
+
+// Media returns the configured media generator (may be nil).
+func (s *Service) Media() MediaGenerator { return s.opts.Media }
 
 // Register registers the result handlers of the tasks ideas, drafts,
 // draft-variants and rewrite.
@@ -717,8 +724,9 @@ func (s *Service) enqueueDrafts(ctx context.Context, post domain.Post, idea doma
 // ---- drafts ----------------------------------------------------------------
 
 type draftAnswer struct {
-	Text     string   `json:"text"`
-	Hashtags []string `json:"hashtags"`
+	Text     string                `json:"text"`
+	Hashtags []string              `json:"hashtags"`
+	Media    *publish.MediaPrompts `json:"media,omitempty"`
 }
 
 type answer struct {
@@ -796,6 +804,20 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 		link = "" // Validate warns that the link is missing
 	}
 
+	// Skip duplicate deliveries before invoking external media providers.
+	if existing, err := s.st.ListDraftsByPost(ctx, post.ID); err == nil {
+		for _, e := range existing {
+			if e.LLMJobID != nil && *e.LLMJobID == job.ID {
+				return nil // already handled
+			}
+			if e.Platform == corr.Platform {
+				if origin, oerr := draftOrigin(ctx, s.st, e.LLMJobID); oerr == nil && origin != nil && *origin == job.ID {
+					return nil // already handled, draft regenerated since
+				}
+			}
+		}
+	}
+
 	var drafts []domain.PlatformDraft
 	for _, a := range answers(res) {
 		var ans draftAnswer
@@ -811,6 +833,12 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 		d := domain.PlatformDraft{PostID: post.ID, Platform: corr.Platform, Adapter: adapter, LLMJobID: &jobID,
 			Text: s.cleanText(ans.Text, post.TargetURL, link), Hashtags: s.cleanHashtags(corr.Platform, ans.Hashtags),
 			LinkURL: link, UpdatedBy: ActorPipeline}
+		dm := s.prepareDraftMedia(ctx, corr.Platform, ans.Media)
+		if encoded, merr := publish.EncodeDraftMedia(dm); merr != nil {
+			s.log.Warn("encode draft media failed", "job", job.ID, "platform", corr.Platform, "err", merr)
+		} else {
+			d.Media = encoded
+		}
 		d.Warnings = s.Validate(ctx, &d)
 		drafts = append(drafts, d)
 	}
@@ -1083,7 +1111,21 @@ func (s *Service) HandleRewrite(ctx context.Context, job domain.LLMJob, res jobs
 	next := *d
 	next.Text = s.cleanText(ans.Text, targetURL, d.LinkURL)
 	next.Hashtags = s.cleanHashtags(d.Platform, ans.Hashtags)
-	if next.Text == d.Text && equalStrings(next.Hashtags, d.Hashtags) {
+	var updatedMedia *json.RawMessage
+	if ans.Media != nil {
+		existingDM, _ := publish.ParseDraftMedia(d.Media)
+		merged, changed := mergeRewriteMedia(existingDM, d.Platform, ans.Media)
+		if s.opts.Media != nil && len(changed) > 0 {
+			merged = s.generateRewriteMedia(ctx, d.Platform, merged, changed)
+		}
+		if encoded, merr := publish.EncodeDraftMedia(merged); merr != nil {
+			s.log.Warn("encode rewritten draft media failed", "job", job.ID, "draft", d.ID, "err", merr)
+		} else {
+			next.Media = encoded
+			updatedMedia = &next.Media
+		}
+	}
+	if next.Text == d.Text && equalStrings(next.Hashtags, d.Hashtags) && bytes.Equal(next.Media, d.Media) {
 		return nil // already applied
 	}
 	warnings := s.Validate(ctx, &next)
@@ -1098,7 +1140,7 @@ func (s *Service) HandleRewrite(ctx context.Context, job domain.LLMJob, res jobs
 	err = s.st.WithTx(ctx, func(q *store.Store) error {
 		rv := s.opts.Review.WithStore(q)
 		upd, err := rv.Edit(ctx, d.ID, review.EditInput{Text: &next.Text, Hashtags: &next.Hashtags,
-			Warnings: &warnings, Comment: comment}, actor)
+			Media: updatedMedia, Warnings: &warnings, Comment: comment}, actor)
 		if err != nil {
 			return err
 		}

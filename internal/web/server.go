@@ -90,6 +90,9 @@ type Options struct {
 	MediaStorageDir string
 	// Media holds registered media providers (optional; created when nil).
 	Media *media.Registry
+	// AssetStore overrides local media asset storage (optional; created from
+	// MediaStorageDir / settings when nil).
+	AssetStore media.AssetStore
 	// MediaPresets overrides the built-in MCP media presets.
 	MediaPresets *media.PresetRegistry
 	// MCPClientFactory overrides mcpclient.Dial (tests).
@@ -130,6 +133,8 @@ type Server struct {
 	mcpDial    media.ClientDialer
 	mediaReg   *media.Registry
 	assetStore media.AssetStore
+	mediaGen   pipeline.MediaGenerator
+	draftMedia draftMediaStore
 
 	origin string // scheme://host of PublicURL ("" when unset)
 	hsts   bool   // PublicURL uses https
@@ -192,20 +197,32 @@ func New(opts Options) (*Server, error) {
 	if opts.MCPClientFactory == nil {
 		opts.MCPClientFactory = mcpclient.Dial
 	}
-	var assetStore media.AssetStore
-	storageDir := strings.TrimSpace(opts.Settings.Media().AssetStorage.Dir)
-	if storageDir == "" {
-		storageDir = strings.TrimSpace(opts.MediaStorageDir)
-	}
-	if storageDir != "" {
-		if as, err := media.NewLocalAssetStore(media.LocalAssetStoreOptions{
-			Dir:           storageDir,
-			MaxAssetBytes: opts.Settings.Media().AssetStorage.MaxAssetBytes,
-		}); err == nil {
-			assetStore = as
-		} else {
-			opts.Logger.Warn("media asset store unavailable", "dir", storageDir, "err", err)
+	assetStore := opts.AssetStore
+	if assetStore == nil {
+		storageDir := strings.TrimSpace(opts.Settings.Media().AssetStorage.Dir)
+		if storageDir == "" {
+			storageDir = strings.TrimSpace(opts.MediaStorageDir)
 		}
+		if storageDir != "" {
+			if as, err := media.NewLocalAssetStore(media.LocalAssetStoreOptions{
+				Dir:           storageDir,
+				MaxAssetBytes: opts.Settings.Media().AssetStorage.MaxAssetBytes,
+			}); err == nil {
+				assetStore = as
+			} else {
+				opts.Logger.Warn("media asset store unavailable", "dir", storageDir, "err", err)
+			}
+		}
+	}
+	var mediaGen pipeline.MediaGenerator
+	if opts.Pipeline != nil && opts.Pipeline.Media() != nil {
+		mediaGen = opts.Pipeline.Media()
+	} else {
+		mediaGen = pipeline.NewMediaOrchestrator(pipeline.MediaOrchestratorOptions{
+			Registry: opts.Media,
+			Store:    assetStore,
+			Logger:   opts.Logger,
+		})
 	}
 	s := &Server{
 		opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault,
@@ -216,6 +233,7 @@ func New(opts Options) (*Server, error) {
 		mcpDial:    opts.MCPClientFactory,
 		mediaReg:   opts.Media,
 		assetStore: assetStore,
+		mediaGen:   mediaGen,
 	}
 	s.syncMediaRegistry(opts.Settings.Media())
 	s.hsts = strings.HasPrefix(s.origin, "https://")
@@ -235,6 +253,7 @@ func New(opts Options) (*Server, error) {
 		}
 		s.review = review.New(opts.Store, ro)
 	}
+	s.draftMedia = prodDraftMediaStore{st: opts.Store, rv: s.review}
 	m, err := newHTTPMetrics(opts.Metrics, s)
 	if err != nil {
 		return nil, err

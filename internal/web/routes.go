@@ -110,6 +110,9 @@ func (s *Server) routes() {
 	s.handle("POST /api/drafts/{id}/reject", reviewer, s.rejectDraft)
 	s.handle("POST /api/drafts/{id}/select", editor, s.selectDraft)
 	s.handle("POST /api/drafts/{id}/regenerate", editor, s.regenerateDraft)
+	s.handle("POST /api/drafts/{id}/media/regenerate", editor, s.regenerateDraftMedia)
+	s.handle("POST /api/drafts/{id}/media/upload", editor, s.uploadDraftMedia)
+	s.handle("DELETE /api/drafts/{id}/media/{assetId}", editor, s.deleteDraftMedia)
 	s.handle("POST /api/drafts/{id}/schedule", reviewer, s.scheduleDraft)
 	s.handle("POST /api/drafts/{id}/unschedule", reviewer, s.unscheduleDraft)
 
@@ -143,7 +146,8 @@ func (s *Server) routes() {
 	s.handle("GET /api/campaigns/{id}/report", anyUser, s.campaignReport)
 	s.handle("GET /api/dashboard", anyUser, s.dashboard)
 
-	// MCP servers & media presets.
+	// MCP servers, media presets & assets.
+	s.handle("GET /api/media/assets/{id}", anyUser, s.getMediaAsset)
 	s.handle("GET /api/mcp/presets", anyUser, s.listMCPPresets)
 	s.handle("GET /api/mcp/servers", anyUser, s.listMCPServers)
 	s.handle("GET /api/mcp/servers/{id}", anyUser, s.getMCPServer)
