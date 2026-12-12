@@ -152,6 +152,45 @@ func (c *Connector) renew(ctx context.Context, id uuid.UUID, s *authState) error
 	return nil
 }
 
+// RefreshToken implements publish.TokenRefresher by renewing the account's AT
+// Protocol session (refreshSession, falling back to createSession with the app
+// password) and returning the updated credentials and JWT expiry time.
+func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+	cfg, err := c.config(acc)
+	if err != nil {
+		return publish.OAuthResult{}, err
+	}
+	e := c.entry(acc.ID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	fp := fingerprint(cfg.base, cfg.creds)
+	if e.state == nil || e.fingerprint != fp {
+		e.fingerprint = fp
+		e.state = &authState{base: cfg.base, creds: cfg.creds, access: cfg.creds.AccessJwt}
+		e.state.expiry, _ = jwtExpiry(cfg.creds.AccessJwt)
+	}
+	if err := c.renew(ctx, acc.ID, e.state); err != nil {
+		return publish.OAuthResult{}, err
+	}
+	e.fingerprint = fingerprint(cfg.base, e.state.creds)
+	blob, err := json.Marshal(e.state.creds)
+	if err != nil {
+		return publish.OAuthResult{}, err
+	}
+	var expiresAt *time.Time
+	if !e.state.expiry.IsZero() {
+		t := e.state.expiry.UTC()
+		expiresAt = &t
+	}
+	return publish.OAuthResult{
+		Credentials: blob,
+		Settings:    acc.Settings,
+		DisplayName: acc.DisplayName,
+		ExpiresAt:   expiresAt,
+	}, nil
+}
+
 func (c *Connector) createSession(ctx context.Context, base, identifier, password string, secrets ...string) (sessionResponse, error) {
 	body := map[string]string{"identifier": identifier, "password": password}
 	var resp sessionResponse

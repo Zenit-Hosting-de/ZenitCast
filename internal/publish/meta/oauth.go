@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
@@ -74,6 +75,39 @@ func (c *Connector) ExchangeLongLived(ctx context.Context, cfg ClientConfig, use
 		"fb_exchange_token": {userToken},
 	}
 	return c.tokenCall(ctx, params, userToken, cfg.ClientSecret)
+}
+
+// RefreshToken implements publish.TokenRefresher by exchanging the account's
+// stored token for a refreshed long-lived Meta token.
+func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+	var creds Credentials
+	if err := acc.DecodeCredentials(&creds); err != nil {
+		return publish.OAuthResult{}, err
+	}
+	if strings.TrimSpace(creds.PageAccessToken) == "" {
+		return publish.OAuthResult{}, publish.Permanent(publish.CodeAuth,
+			"Für das Meta-Konto ist kein Zugriffstoken hinterlegt.", nil)
+	}
+	cfg, err := c.clientConfig(ctx)
+	if err != nil {
+		return publish.OAuthResult{}, err
+	}
+	tok, err := c.ExchangeLongLived(ctx, cfg, creds.PageAccessToken)
+	if err != nil {
+		return publish.OAuthResult{}, err
+	}
+	var expiresAt *time.Time
+	if tok.ExpiresIn > 0 {
+		t := c.now().Add(time.Duration(tok.ExpiresIn) * time.Second).UTC()
+		expiresAt = &t
+	}
+	rawCreds, _ := json.Marshal(Credentials{PageAccessToken: tok.AccessToken})
+	return publish.OAuthResult{
+		Credentials: rawCreds,
+		Settings:    acc.Settings,
+		DisplayName: acc.DisplayName,
+		ExpiresAt:   expiresAt,
+	}, nil
 }
 
 func (c *Connector) tokenCall(ctx context.Context, params url.Values, secrets ...string) (Token, error) {

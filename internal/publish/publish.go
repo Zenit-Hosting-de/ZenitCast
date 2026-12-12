@@ -162,6 +162,53 @@ type ConnectionTester interface {
 	TestConnection(ctx context.Context, acc Account) (message string, err error)
 }
 
+// TokenRefresher is implemented by connectors that can programmatically renew
+// an account's access credentials and return the updated OAuthResult to store.
+type TokenRefresher interface {
+	RefreshToken(ctx context.Context, acc Account) (OAuthResult, error)
+}
+
+// CredentialsRefresher is implemented by connectors that expose account-level
+// token renewal as RefreshCredentials (e.g. when RefreshToken takes connector-
+// specific Credentials).
+type CredentialsRefresher interface {
+	RefreshCredentials(ctx context.Context, acc Account) (OAuthResult, error)
+}
+
+// SupportsTokenRefresh reports whether conn supports programmatic token
+// refresh via TokenRefresher or CredentialsRefresher.
+func SupportsTokenRefresh(conn Connector) bool {
+	if conn == nil {
+		return false
+	}
+	if _, ok := conn.(TokenRefresher); ok {
+		return true
+	}
+	_, ok := conn.(CredentialsRefresher)
+	return ok
+}
+
+// RefreshToken renews credentials for acc through conn. Connectors that use
+// static credentials (such as webhooks or non-expiring OAuth tokens without
+// refresh) return a permanent CodeRefreshUnsupported error.
+func RefreshToken(ctx context.Context, conn Connector, acc Account) (OAuthResult, error) {
+	if conn == nil {
+		return OAuthResult{}, Permanent(CodeInvalidAccount, "Für die Plattform ist kein Connector verfügbar.", nil)
+	}
+	if tr, ok := conn.(TokenRefresher); ok {
+		return tr.RefreshToken(ctx, acc)
+	}
+	if cr, ok := conn.(CredentialsRefresher); ok {
+		return cr.RefreshCredentials(ctx, acc)
+	}
+	name := conn.Capabilities().DisplayName
+	if name == "" {
+		name = conn.Platform()
+	}
+	return OAuthResult{}, Permanent(CodeRefreshUnsupported,
+		fmt.Sprintf("Die Plattform „%s“ unterstützt keine automatische Token-Erneuerung.", name), nil)
+}
+
 // Renderer is implemented by connectors whose final post text differs from
 // PostContent.Render. Use Render to get the text a connector will post.
 type Renderer interface {

@@ -163,6 +163,8 @@ type Options struct {
 	ContainerPollAttempts int
 	// Sleep waits between container polls, default a context-aware timer.
 	Sleep func(ctx context.Context, d time.Duration) error
+	// Now is the clock used to compute refreshed token expiry (default time.Now).
+	Now func() time.Time
 }
 
 // Connector talks to the Graph API. Safe for concurrent use.
@@ -178,6 +180,7 @@ type Connector struct {
 	pollEvery  time.Duration
 	pollTries  int
 	sleep      func(ctx context.Context, d time.Duration) error
+	now        func() time.Time
 }
 
 var (
@@ -185,6 +188,7 @@ var (
 	_ publish.ConnectionTester = (*Connector)(nil)
 	_ publish.OAuthConnector   = (*Connector)(nil)
 	_ publish.AccountValidator = (*Connector)(nil)
+	_ publish.TokenRefresher   = (*Connector)(nil)
 )
 
 var graphVersionRe = regexp.MustCompile(`^v[0-9]{1,3}\.[0-9]{1,2}$`)
@@ -225,6 +229,9 @@ func New(o Options) *Connector {
 	if o.Sleep == nil {
 		o.Sleep = sleepCtx
 	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
 	return &Connector{
 		http:       newHTTP(o.HTTPOptions),
 		client:     o.Client,
@@ -237,6 +244,7 @@ func New(o Options) *Connector {
 		pollEvery:  o.ContainerPollInterval,
 		pollTries:  o.ContainerPollAttempts,
 		sleep:      o.Sleep,
+		now:        o.Now,
 	}
 }
 

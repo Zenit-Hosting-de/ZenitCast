@@ -134,6 +134,7 @@ var (
 	_ publish.ConnectionTester = (*Connector)(nil)
 	_ publish.Renderer         = (*Connector)(nil)
 	_ publish.AccountValidator = (*Connector)(nil)
+	_ publish.TokenRefresher   = (*Connector)(nil)
 
 	_ publish.AppPasswordConnector = (*Connector)(nil)
 )

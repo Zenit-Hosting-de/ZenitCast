@@ -128,9 +128,10 @@ type rotation struct {
 }
 
 var (
-	_ publish.Connector        = (*Connector)(nil)
-	_ publish.ConnectionTester = (*Connector)(nil)
-	_ publish.OAuthConnector   = (*Connector)(nil)
+	_ publish.Connector            = (*Connector)(nil)
+	_ publish.ConnectionTester     = (*Connector)(nil)
+	_ publish.OAuthConnector       = (*Connector)(nil)
+	_ publish.CredentialsRefresher = (*Connector)(nil)
 )
 
 // New returns an X connector.

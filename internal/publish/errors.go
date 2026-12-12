@@ -37,8 +37,9 @@ const (
 	CodeInvalidResponse  = "invalid-response"  // 2xx with an unreadable body
 	CodeInvalidAccount   = "invalid-account"   // missing or malformed credentials/settings
 	CodeInvalidContent   = "invalid-content"   // content failed local validation
-	CodePlatformDisabled = "platform-disabled" // platform turned off in the platforms document
-	CodeMissed           = "missed"            // planned time lies too far back (downtime), not posted
+	CodePlatformDisabled   = "platform-disabled"   // platform turned off in the platforms document
+	CodeMissed             = "missed"              // planned time lies too far back (downtime), not posted
+	CodeRefreshUnsupported = "refresh-unsupported" // connector uses static credentials without token refresh
 )
 
 // Error is the error type returned by connectors. Message is safe to show in

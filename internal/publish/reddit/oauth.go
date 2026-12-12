@@ -127,6 +127,12 @@ func (c *Connector) refreshToken(ctx context.Context, userAgent string, creds Cr
 	return tok.credentials(c.now(), creds), nil
 }
 
+// RefreshToken implements publish.TokenRefresher by renewing the account's
+// access token via its permanent refresh token.
+func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+	return c.RefreshCredentials(ctx, acc)
+}
+
 // RefreshCredentials renews the account's tokens and returns the result to
 // store, e.g. from a background job that refreshes tokens before expiry.
 func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {

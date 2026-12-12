@@ -78,6 +78,16 @@ func (r *Registry) AppPassword(platform string) (AppPasswordConnector, bool) {
 	return ac, ok
 }
 
+// SupportsRefresh reports whether the connector for platform supports
+// programmatic token refresh.
+func (r *Registry) SupportsRefresh(platform string) bool {
+	c, ok := r.Get(platform)
+	if !ok {
+		return false
+	}
+	return SupportsTokenRefresh(c)
+}
+
 // Platforms returns the registered platform ids, sorted.
 func (r *Registry) Platforms() []string {
 	r.mu.RLock()
