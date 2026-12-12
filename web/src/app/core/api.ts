@@ -25,6 +25,12 @@ import {
   IdeaStatus,
   LLMCall,
   LLMJob,
+  MCPProviderPreset,
+  MCPServerInput,
+  MCPServerPatch,
+  MCPServerView,
+  MCPTestResult,
+  MCPTool,
   ManualIdeaRequest,
   OAuthClientInfo,
   OAuthClientInput,
@@ -372,6 +378,32 @@ export class Api {
   }
   dashboard(signal?: AbortSignal): Promise<Dashboard> {
     return this.http.get('/dashboard', { signal });
+  }
+
+  // MCP servers and media providers
+  mcpPresets(signal?: AbortSignal): Promise<MCPProviderPreset[]> {
+    return this.http.get('/mcp/presets', { signal });
+  }
+  mcpServers(signal?: AbortSignal): Promise<MCPServerView[]> {
+    return this.http.get('/mcp/servers', { signal });
+  }
+  mcpServer(id: string, signal?: AbortSignal): Promise<MCPServerView> {
+    return this.http.get(`/mcp/servers/${enc(id)}`, { signal });
+  }
+  createMcpServer(body: MCPServerInput): Promise<MCPServerView> {
+    return this.http.post('/mcp/servers', body);
+  }
+  updateMcpServer(id: string, body: MCPServerPatch): Promise<MCPServerView> {
+    return this.http.patch(`/mcp/servers/${enc(id)}`, body);
+  }
+  deleteMcpServer(id: string): Promise<void> {
+    return this.http.delete(`/mcp/servers/${enc(id)}`);
+  }
+  testMcpServer(id: string): Promise<MCPTestResult> {
+    return this.http.post(`/mcp/servers/${enc(id)}/test`);
+  }
+  mcpServerTools(id: string, signal?: AbortSignal): Promise<MCPTool[]> {
+    return this.http.get(`/mcp/servers/${enc(id)}/tools`, { signal });
   }
 
   /** WebSocket URL of a CLI session (install, login, uninstall). */

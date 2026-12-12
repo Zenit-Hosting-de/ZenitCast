@@ -214,6 +214,39 @@ describe('SettingsPage own account', () => {
       .click();
     expect(toast.success).not.toHaveBeenCalled();
   });
+
+  it('shows the MCP & Medien tab to admins and loads presets and servers', async () => {
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([]),
+      'GET /api/mcp/presets': () => jsonResponse([]),
+      'GET /api/mcp/servers': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZDialog, useValue: { open: () => ({ closed: of(undefined) }), confirm: () => of(true) } },
+        { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn() } },
+      ],
+    });
+    signIn('ADMIN');
+    const fixture = TestBed.createComponent(SettingsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const mcpTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('MCP & Medien'),
+    );
+    expect(mcpTab).toBeDefined();
+    mcpTab!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.textContent).toContain('Konfigurierte MCP-Server');
+    expect(fake.requests.some((r) => r.url === '/api/mcp/presets')).toBe(true);
+    expect(fake.requests.some((r) => r.url === '/api/mcp/servers')).toBe(true);
+  });
 });
 
 describe('PasswordDialog', () => {
