@@ -43,6 +43,7 @@ const NAV: NavGroup[] = [
   {
     label: 'Betrieb',
     items: [
+      { label: 'Autopilot', icon: 'autorenew', route: '/autopilot' },
       { label: 'Konten', icon: 'link', route: '/accounts' },
       { label: 'LLM', icon: 'smart_toy', route: '/llm' },
       { label: 'Einstellungen', icon: 'settings', route: '/settings' },

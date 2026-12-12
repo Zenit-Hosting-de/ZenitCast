@@ -1113,6 +1113,121 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       return json(route, []);
     }
 
+    // Autopilot
+    if (key === 'GET /autopilot/status') {
+      const relIso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+      return json(route, {
+        enabled: true,
+        workerAlive: true,
+        schedulerRunning: true,
+        updatedAt: relIso(-15_000),
+        summary: {
+          healthyAccounts: Math.max(1, state.accounts.filter((a) => a.status === 'connected').length),
+          expiringAccounts: 1,
+          expiredOrErrorAccounts: 0,
+          scheduledCount: state.schedule.filter((s) => s.status === 'PLANNED').length,
+          retryQueueCount: 1,
+          failedCount: 1,
+          activeRateLimits: 0,
+        },
+        tokenRefresh: {
+          enabled: true,
+          leadTimeSeconds: 3600,
+          lastRunAt: relIso(-300_000),
+          refreshedCount: 2,
+          failedCount: 0,
+          expiringSoonCount: 1,
+        },
+        platformHealth: [
+          {
+            accountId: 'acc-demo-1',
+            platform: 'mastodon',
+            displayName: '@zenit@social.example',
+            status: 'connected',
+            tokenExpiresAt: relIso(7 * 24 * 3600_000),
+            expiresInSeconds: 7 * 24 * 3600,
+            refreshSupported: true,
+          },
+          {
+            accountId: 'acc-demo-2',
+            platform: 'tiktok',
+            displayName: '@zenitcast',
+            status: 'expiring',
+            tokenExpiresAt: relIso(45 * 60_000),
+            expiresInSeconds: 45 * 60,
+            refreshSupported: true,
+            lastRefreshedAt: relIso(-12 * 3600_000),
+          },
+        ],
+        rateLimits: [],
+        retryQueue: [
+          {
+            entryId: 'sched-retry-demo',
+            draftId: 'draft-1',
+            platform: 'x',
+            excerpt: 'Autopilot Smart-Retry Demo',
+            attempt: 1,
+            maxAttempts: 5,
+            nextRetryAt: relIso(10 * 60_000),
+            rateLimited: false,
+            errorCode: 'timeout',
+            lastError: 'Netzwerk-Timeout beim Senden',
+          },
+        ],
+        failedPublications: [
+          {
+            entryId: 'sched-fail-demo',
+            draftId: 'draft-1',
+            platform: 'linkedin',
+            excerpt: 'Fehlgeschlagener LinkedIn-Beitrag',
+            plannedAt: relIso(-30 * 60_000),
+            attempts: 3,
+            lastError: 'API antwortete mit 502',
+            canRetry: true,
+          },
+        ],
+      });
+    }
+    if (key === 'POST /autopilot/token-refresh') {
+      const relIso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+      const accountId = typeof b['accountId'] === 'string' ? b['accountId'] : 'acc-demo-2';
+      return json(route, {
+        checked: typeof b['accountId'] === 'string' ? 1 : 2,
+        refreshed: 1,
+        failed: 0,
+        results: [
+          {
+            accountId,
+            platform: accountId === 'acc-demo-1' ? 'mastodon' : 'tiktok',
+            displayName: accountId === 'acc-demo-1' ? '@zenit@social.example' : '@zenitcast',
+            status: 'refreshed',
+            tokenExpiresAt: relIso(30 * 24 * 3600_000),
+          },
+        ],
+      });
+    }
+    if (key === 'POST /autopilot/crosspost') {
+      const platforms = Array.isArray(b['platforms']) ? (b['platforms'] as string[]) : [];
+      return json(route, {
+        ideaId: 'idea-crosspost-1',
+        postId: 'post-crosspost-1',
+        jobIds: platforms.map((_, i) => `job-cp-${i + 1}`),
+        platforms: platforms.map((p) => ({
+          platform: p,
+          mediaFormat: p === 'tiktok' || p === 'meta' ? 'vertical-9x16' : 'feed-post',
+          aspectRatio: p === 'tiktok' || p === 'meta' ? '9:16' : undefined,
+        })),
+        autoApprove: b['autoApprove'] === true,
+        autoSchedule: b['autoSchedule'] === true,
+      });
+    }
+    if (key === 'POST /autopilot/retry-failed') {
+      const entryIds = Array.isArray(b['entryIds'])
+        ? (b['entryIds'] as string[])
+        : ['sched-fail-demo'];
+      return json(route, { retried: entryIds, failed: [] });
+    }
+
     state.unhandled.push(key);
     return error(route, 404, 'not_found', `Nicht im Mock: ${key}`);
   });

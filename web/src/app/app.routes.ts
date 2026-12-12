@@ -55,6 +55,11 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/schedule').then((m) => m.SchedulePage),
       },
       {
+        path: 'autopilot',
+        title: 'Autopilot · ZenitCast',
+        loadComponent: () => import('./pages/autopilot').then((m) => m.AutopilotPage),
+      },
+      {
         path: 'campaigns',
         title: 'Kampagnen · ZenitCast',
         loadComponent: () => import('./pages/campaigns').then((m) => m.CampaignsPage),

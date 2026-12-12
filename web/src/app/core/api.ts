@@ -8,6 +8,7 @@ import {
   AdapterState,
   AdapterStats,
   AuditEntry,
+  AutopilotStatus,
   Campaign,
   CampaignInput,
   CampaignReport,
@@ -15,6 +16,8 @@ import {
   ConfigExport,
   ConfigHistoryEntry,
   CreateUserRequest,
+  CrosspostRequest,
+  CrosspostResult,
   Dashboard,
   DraftDetail,
   DraftListItem,
@@ -32,6 +35,7 @@ import {
   PlatformAccount,
   PlatformDraft,
   PlatformInfo,
+  RetryFailedResult,
   ScheduleEntry,
   ScheduleListItem,
   ScheduleRequest,
@@ -45,6 +49,7 @@ import {
   SourceItem,
   SourceType,
   TimeSlot,
+  TokenRefreshRunResult,
   UpdateUserRequest,
   User,
   WebhookAccountRequest,
@@ -372,6 +377,25 @@ export class Api {
   }
   dashboard(signal?: AbortSignal): Promise<Dashboard> {
     return this.http.get('/dashboard', { signal });
+  }
+
+  // Autopilot
+  autopilotStatus(signal?: AbortSignal): Promise<AutopilotStatus> {
+    return this.http.get('/autopilot/status', { signal });
+  }
+  triggerTokenRefresh(
+    body: { accountId?: string; force?: boolean } = {},
+  ): Promise<TokenRefreshRunResult> {
+    return this.http.post('/autopilot/token-refresh', body);
+  }
+  startCrosspost(body: CrosspostRequest): Promise<CrosspostResult> {
+    return this.http.post('/autopilot/crosspost', body);
+  }
+  retryFailedPublications(body: {
+    entryIds?: string[];
+    all?: boolean;
+  }): Promise<RetryFailedResult> {
+    return this.http.post('/autopilot/retry-failed', body);
   }
 
   /** WebSocket URL of a CLI session (install, login, uninstall). */

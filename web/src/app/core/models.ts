@@ -562,3 +562,133 @@ export interface ValidationDetail {
   path: string;
   message: string;
 }
+
+export type PlatformHealthStatus = 'connected' | 'expiring' | 'expired' | 'error';
+
+export interface PlatformHealthItem {
+  accountId: string;
+  platform: string;
+  displayName: string;
+  status: PlatformHealthStatus;
+  tokenExpiresAt?: string;
+  expiresInSeconds?: number;
+  refreshSupported: boolean;
+  lastRefreshedAt?: string;
+  rateLimitedUntil?: string;
+  lastError?: string;
+}
+
+export interface RetryQueueItem {
+  entryId: string;
+  draftId: string;
+  platform: string;
+  accountId?: string;
+  excerpt: string;
+  attempt: number;
+  maxAttempts: number;
+  nextRetryAt: string;
+  rateLimited: boolean;
+  errorCode?: string;
+  lastError: string;
+}
+
+export interface FailedPublicationItem {
+  entryId: string;
+  draftId: string;
+  publicationId?: string;
+  platform: string;
+  accountId?: string;
+  excerpt: string;
+  plannedAt: string;
+  attempts: number;
+  lastError: string;
+  canRetry: boolean;
+}
+
+export interface RateLimitGateItem {
+  platform: string;
+  accountId: string;
+  until: string;
+}
+
+export interface TokenRefreshSummary {
+  enabled: boolean;
+  leadTimeSeconds: number;
+  lastRunAt?: string;
+  refreshedCount: number;
+  failedCount: number;
+  expiringSoonCount: number;
+}
+
+export interface AutopilotSummary {
+  healthyAccounts: number;
+  expiringAccounts: number;
+  expiredOrErrorAccounts: number;
+  scheduledCount: number;
+  retryQueueCount: number;
+  failedCount: number;
+  activeRateLimits: number;
+}
+
+export interface AutopilotStatus {
+  enabled: boolean;
+  workerAlive: boolean;
+  schedulerRunning: boolean;
+  updatedAt: string;
+  summary: AutopilotSummary;
+  tokenRefresh: TokenRefreshSummary;
+  platformHealth: PlatformHealthItem[];
+  rateLimits: RateLimitGateItem[];
+  retryQueue: RetryQueueItem[];
+  failedPublications: FailedPublicationItem[];
+}
+
+export interface TokenRefreshItemResult {
+  accountId: string;
+  platform: string;
+  displayName: string;
+  status: 'refreshed' | 'skipped' | 'unsupported' | 'failed';
+  tokenExpiresAt?: string;
+  message?: string;
+}
+
+export interface TokenRefreshRunResult {
+  checked: number;
+  refreshed: number;
+  failed: number;
+  results: TokenRefreshItemResult[];
+}
+
+export interface CrosspostRequest {
+  title?: string;
+  angle?: string;
+  notes?: string;
+  targetUrl?: string;
+  campaignId?: string;
+  sourceItemId?: string;
+  platforms: string[];
+  autoApprove?: boolean;
+  autoSchedule?: boolean;
+  qualityMinScore?: number;
+}
+
+export interface CrosspostPlatformResult {
+  platform: string;
+  mediaFormat: 'vertical-9x16' | 'feed-post';
+  aspectRatio?: string;
+}
+
+export interface CrosspostResult {
+  ideaId: string;
+  postId: string;
+  jobIds: string[];
+  platforms: CrosspostPlatformResult[];
+  skippedPlatforms?: string[];
+  autoApprove: boolean;
+  autoSchedule: boolean;
+}
+
+export interface RetryFailedResult {
+  retried: string[];
+  failed: Array<{ entryId: string; error: string }>;
+}
