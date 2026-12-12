@@ -130,7 +130,7 @@ func TestCompleteOAuthPage(t *testing.T) {
 	}
 	var creds Credentials
 	_ = json.Unmarshal(res.Credentials, &creds)
-	if creds.PageAccessToken != pageToken {
+	if creds.PageAccessToken != pageToken || creds.UserAccessToken != longToken || creds.UserTokenExpiresAt == nil {
 		t.Fatalf("creds %+v", creds)
 	}
 	var st Settings
@@ -139,7 +139,7 @@ func TestCompleteOAuthPage(t *testing.T) {
 		st.AvailablePages[1].InstagramUsername != "zenitshop" {
 		t.Fatalf("settings %+v", st)
 	}
-	if res.DisplayName != "Zenit" || res.ExpiresAt != nil {
+	if res.DisplayName != "Zenit" || res.ExpiresAt == nil || !res.ExpiresAt.Equal(*creds.UserTokenExpiresAt) {
 		t.Fatalf("res %+v", res)
 	}
 	for _, s := range []string{pageToken, shortToken, longToken} {
