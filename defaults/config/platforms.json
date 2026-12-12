@@ -62,6 +62,15 @@
       "includeLink": true,
       "notes": "",
       "defaultSlots": []
+    },
+    "tiktok": {
+      "enabled": false,
+      "maxLength": 2200,
+      "tone": "dynamisch, direkt und authentisch",
+      "hashtags": { "max": 5, "position": "end" },
+      "includeLink": false,
+      "notes": "Kurzformat für Video- und Foto-Beiträge (9:16).",
+      "defaultSlots": []
     }
   }
 }

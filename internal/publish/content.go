@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"unicode"
@@ -9,6 +10,26 @@ import (
 
 // LinkPlaceholder marks where the link is inserted into the text.
 const LinkPlaceholder = "{{link}}"
+
+// MediaKind identifies the type of a media attachment.
+type MediaKind string
+
+const (
+	MediaImage MediaKind = "image"
+	MediaVideo MediaKind = "video"
+	MediaAudio MediaKind = "audio"
+)
+
+// MediaItem is one media attachment of a post (image, video, or audio).
+type MediaItem struct {
+	Kind      MediaKind `json:"kind"`
+	URL       string    `json:"url,omitempty"`
+	LocalPath string    `json:"localPath,omitempty"`
+	Data      []byte    `json:"-"`
+	MimeType  string    `json:"mimeType,omitempty"`
+	AltText   string    `json:"altText,omitempty"`
+	CoverURL  string    `json:"coverUrl,omitempty"`
+}
 
 // PostContent is the platform-neutral content of one post.
 type PostContent struct {
@@ -19,6 +40,40 @@ type PostContent struct {
 	// LinkURL (usually with UTM parameters) replaces LinkPlaceholder or is
 	// appended after the text when there is no placeholder.
 	LinkURL string `json:"linkUrl,omitempty"`
+	// Media holds optional image, video, or audio attachments.
+	Media []MediaItem `json:"media,omitempty"`
+}
+
+// ParseMedia decodes a draft's Media JSON blob into []MediaItem. It accepts
+// either a JSON array of MediaItem or an object containing "items" or "assets".
+// Empty, null or unrecognized values return nil.
+func ParseMedia(raw json.RawMessage) []MediaItem {
+	raw = []byte(strings.TrimSpace(string(raw)))
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	if raw[0] == '[' {
+		var items []MediaItem
+		if json.Unmarshal(raw, &items) == nil && len(items) > 0 {
+			return items
+		}
+		return nil
+	}
+	if raw[0] == '{' {
+		var env struct {
+			Items  []MediaItem `json:"items"`
+			Assets []MediaItem `json:"assets"`
+		}
+		if json.Unmarshal(raw, &env) == nil {
+			if len(env.Items) > 0 {
+				return env.Items
+			}
+			if len(env.Assets) > 0 {
+				return env.Assets
+			}
+		}
+	}
+	return nil
 }
 
 // Render builds the final post text:

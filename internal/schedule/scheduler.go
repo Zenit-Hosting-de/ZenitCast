@@ -446,7 +446,12 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	// Run waits for it (bounded by PublishTimeout).
 	pctx, cancel := context.WithTimeout(dbctx, s.cfg.PublishTimeout)
 	pctx = publish.WithAttempt(pctx, attempt)
-	res, perr := conn.Publish(pctx, acc, publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}, key)
+	res, perr := conn.Publish(pctx, acc, publish.PostContent{
+		Text:     d.Text,
+		Hashtags: d.Hashtags,
+		LinkURL:  d.LinkURL,
+		Media:    publish.ParseMedia(d.Media),
+	}, key)
 	cancel()
 	if perr != nil {
 		return s.handleError(dbctx, e, d, pub, perr)
