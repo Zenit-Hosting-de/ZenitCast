@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -191,7 +192,9 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
 		Presets: presets, Registry: registry, Vault: vault, PublicURL: cfg.PublicURL,
-		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
+		AllowAnyWebhookHost: o.AllowAnyWebhookHost, AllowCustomCommands: cfg.AllowCustomCommands,
+		MediaStorageDir: filepath.Join(cfg.DataDir, "media"),
+		Metrics:         reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {
 		return parts, err

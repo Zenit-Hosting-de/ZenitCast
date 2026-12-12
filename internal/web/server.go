@@ -26,6 +26,8 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcpclient"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
@@ -81,6 +83,19 @@ type Options struct {
 	// AllowAnyWebhookHost skips the Discord webhook host check when
 	// accounts are created (tests and compatible self-hosted endpoints).
 	AllowAnyWebhookHost bool
+	// AllowCustomCommands (ZENITCAST_ALLOW_CUSTOM_COMMANDS) permits stdio
+	// MCP server configurations and execution.
+	AllowCustomCommands bool
+	// MediaStorageDir is the base directory for local media asset storage.
+	MediaStorageDir string
+	// Media holds registered media providers (optional; created when nil).
+	Media *media.Registry
+	// MediaPresets overrides the built-in MCP media presets.
+	MediaPresets *media.PresetRegistry
+	// MCPClientFactory overrides mcpclient.Dial (tests).
+	MCPClientFactory media.ClientDialer
+	// AllowLocalhostMCP permits loopback HTTP MCP endpoints (tests).
+	AllowLocalhostMCP bool
 
 	// Metrics is the Prometheus registry served at /metrics. nil creates a
 	// private registry with the Go and process collectors.
@@ -108,6 +123,13 @@ type Server struct {
 	mux     *http.ServeMux
 	handler http.Handler
 	metrics *httpMetrics
+
+	mcpCfg     mcpConfigStore
+	mcpSecrets mcpSecretStore
+	mcpPresets *media.PresetRegistry
+	mcpDial    media.ClientDialer
+	mediaReg   *media.Registry
+	assetStore media.AssetStore
 
 	origin string // scheme://host of PublicURL ("" when unset)
 	hsts   bool   // PublicURL uses https
@@ -161,8 +183,41 @@ func New(opts Options) (*Server, error) {
 	if opts.Metrics == nil {
 		opts.Metrics = NewMetricsRegistry()
 	}
-	s := &Server{opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault,
-		origin: publicOrigin(opts.PublicURL)}
+	if opts.Media == nil {
+		opts.Media = media.NewRegistry()
+	}
+	if opts.MediaPresets == nil {
+		opts.MediaPresets = media.DefaultPresetRegistry()
+	}
+	if opts.MCPClientFactory == nil {
+		opts.MCPClientFactory = mcpclient.Dial
+	}
+	var assetStore media.AssetStore
+	storageDir := strings.TrimSpace(opts.Settings.Media().AssetStorage.Dir)
+	if storageDir == "" {
+		storageDir = strings.TrimSpace(opts.MediaStorageDir)
+	}
+	if storageDir != "" {
+		if as, err := media.NewLocalAssetStore(media.LocalAssetStoreOptions{
+			Dir:           storageDir,
+			MaxAssetBytes: opts.Settings.Media().AssetStorage.MaxAssetBytes,
+		}); err == nil {
+			assetStore = as
+		} else {
+			opts.Logger.Warn("media asset store unavailable", "dir", storageDir, "err", err)
+		}
+	}
+	s := &Server{
+		opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault,
+		origin:     publicOrigin(opts.PublicURL),
+		mcpCfg:     settingsMCPConfig{svc: opts.Settings},
+		mcpSecrets: opts.Vault,
+		mcpPresets: opts.MediaPresets,
+		mcpDial:    opts.MCPClientFactory,
+		mediaReg:   opts.Media,
+		assetStore: assetStore,
+	}
+	s.syncMediaRegistry(opts.Settings.Media())
 	s.hsts = strings.HasPrefix(s.origin, "https://")
 	s.probeDelay, s.probeRetry = autoProbeDelay, autoProbeRetry
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())

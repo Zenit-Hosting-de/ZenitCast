@@ -51,6 +51,10 @@ const (
 	ActionSourceDelete       = "source.delete"
 	ActionSourcePoll         = "source.poll"
 	ActionSourceItemIdeas    = "source.item.ideas"
+	ActionMCPServerCreate    = "mcp.server.create"
+	ActionMCPServerUpdate    = "mcp.server.update"
+	ActionMCPServerDelete    = "mcp.server.delete"
+	ActionMCPServerTest      = "mcp.server.test"
 )
 
 // Common target types.
@@ -67,6 +71,7 @@ const (
 	TargetSource     = "source"
 	TargetSourceItem = "source_item"
 	TargetJob        = "llm_job"
+	TargetMCPServer  = "mcp_server"
 )
 
 // Inserter is the part of the store the logger needs

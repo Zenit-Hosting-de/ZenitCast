@@ -24,6 +24,7 @@ const (
 	ScopeLLMToken     = "llm.token"    // name = adapter id, value = token
 	ScopeMastodonApps = "mastodon.app" // name = instance + " " + redirect URI, value = mastodon.App
 	ScopeSourceKey    = "source.key"   // name = source id, value = access key of a context feed
+	ScopeMCPAPIKey    = "mcp.apikey"   // name = mcp server id, value = API key / bearer token
 )
 
 // Account status values.
@@ -268,6 +269,46 @@ func (v *Vault) SourcesWithAccessKey(ctx context.Context) (map[uuid.UUID]bool, e
 		if id, err := uuid.Parse(sec.Name); err == nil {
 			out[id] = true
 		}
+	}
+	return out, nil
+}
+
+// PutMCPAPIKey encrypts and stores the API key of an MCP server. An empty key
+// removes any stored secret.
+func (v *Vault) PutMCPAPIKey(ctx context.Context, serverID, apiKey string) error {
+	if apiKey == "" {
+		return v.DeleteMCPAPIKey(ctx, serverID)
+	}
+	return v.PutSecret(ctx, ScopeMCPAPIKey, serverID, []byte(apiKey))
+}
+
+// MCPAPIKey returns the decrypted API key of an MCP server ("" when none is stored).
+func (v *Vault) MCPAPIKey(ctx context.Context, serverID string) (string, error) {
+	raw, err := v.GetSecret(ctx, ScopeMCPAPIKey, serverID)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// DeleteMCPAPIKey removes the stored API key of an MCP server.
+func (v *Vault) DeleteMCPAPIKey(ctx context.Context, serverID string) error {
+	return v.DeleteSecret(ctx, ScopeMCPAPIKey, serverID)
+}
+
+// MCPServersWithAPIKey returns the IDs of MCP servers that have an API key
+// stored in the vault, without decrypting anything.
+func (v *Vault) MCPServersWithAPIKey(ctx context.Context) (map[string]bool, error) {
+	list, err := v.st.ListSecrets(ctx, ScopeMCPAPIKey)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(list))
+	for _, sec := range list {
+		out[sec.Name] = true
 	}
 	return out, nil
 }

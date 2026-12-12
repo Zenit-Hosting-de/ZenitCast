@@ -46,6 +46,7 @@ const (
 	ConfigPlatforms = "platforms"
 	ConfigPrompts   = "prompts"
 	ConfigGeneral   = "general"
+	ConfigMedia     = "media"
 )
 
 type User struct {

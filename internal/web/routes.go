@@ -143,6 +143,16 @@ func (s *Server) routes() {
 	s.handle("GET /api/campaigns/{id}/report", anyUser, s.campaignReport)
 	s.handle("GET /api/dashboard", anyUser, s.dashboard)
 
+	// MCP servers & media presets.
+	s.handle("GET /api/mcp/presets", anyUser, s.listMCPPresets)
+	s.handle("GET /api/mcp/servers", anyUser, s.listMCPServers)
+	s.handle("GET /api/mcp/servers/{id}", anyUser, s.getMCPServer)
+	s.handle("POST /api/mcp/servers", admin, s.createMCPServer)
+	s.handle("PATCH /api/mcp/servers/{id}", admin, s.patchMCPServer)
+	s.handle("DELETE /api/mcp/servers/{id}", admin, s.deleteMCPServer)
+	s.handle("POST /api/mcp/servers/{id}/test", admin, s.testMCPServer)
+	s.handle("GET /api/mcp/servers/{id}/tools", admin, s.listMCPServerTools)
+
 	// Unknown API paths answer JSON 404; everything else is the frontend.
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "Diesen API-Endpunkt gibt es nicht.", nil)

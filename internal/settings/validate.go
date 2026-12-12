@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcpclient"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 )
 
 // FieldError is one validation problem. Path is the dotted location in the
@@ -210,6 +213,8 @@ func germanMessage(k jsonschema.ErrorKind) string {
 		return "Darf höchstens " + strconv.Itoa(k.Want) + " Einträge haben."
 	case *kind.UniqueItems:
 		return "Enthält doppelte Einträge."
+	case *kind.MaxProperties:
+		return "Darf höchstens " + strconv.Itoa(k.Want) + " Einträge haben."
 	case *kind.FalseSchema:
 		return "Dieses Feld ist nicht erlaubt."
 	}
@@ -252,6 +257,59 @@ func validateSemantic(key string, data []byte, opts semanticOptions, verr *Valid
 		var p Prompts
 		if err := json.Unmarshal(data, &p); err != nil {
 			verr.add("", err.Error())
+		}
+	case KeyMedia:
+		validateMedia(data, opts, verr)
+	}
+}
+
+func validateMedia(data []byte, opts semanticOptions, verr *ValidationError) {
+	var m MediaConfig
+	if err := json.Unmarshal(data, &m); err != nil {
+		verr.add("", err.Error())
+		return
+	}
+	presets := media.DefaultPresetRegistry()
+	seenIDs := map[string]struct{}{}
+	for i, srv := range m.Servers {
+		prefix := fmt.Sprintf("servers.%d", i)
+		if _, dup := seenIDs[srv.ID]; dup {
+			verr.add(prefix+".id", fmt.Sprintf("Doppelte Server-ID „%s“.", srv.ID))
+		}
+		seenIDs[srv.ID] = struct{}{}
+
+		if srv.Preset != "" {
+			if _, ok := presets.Get(srv.Preset); !ok {
+				verr.add(prefix+".preset", fmt.Sprintf("Unbekanntes Preset „%s“.", srv.Preset))
+			}
+		}
+
+		switch srv.Transport {
+		case mcpclient.TransportHTTP, mcpclient.TransportSSE:
+			ep := strings.TrimSpace(srv.Endpoint)
+			u, err := url.Parse(ep)
+			if err != nil || ep == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+				verr.add(prefix+".endpoint", "Gib eine gültige http(s)-Endpoint-URL an.")
+			}
+		case mcpclient.TransportStdio:
+			if !opts.allowCustom {
+				verr.add(prefix+".transport", "Stdio-MCP-Server sind nur mit ZENITCAST_ALLOW_CUSTOM_COMMANDS=true erlaubt.")
+			}
+			cmd := strings.TrimSpace(srv.Command)
+			if cmd == "" || strings.ContainsAny(cmd, "\x00\r\n") {
+				verr.add(prefix+".command", "Gib einen gültigen Befehl für den Stdio-MCP-Server an.")
+			}
+		}
+
+		for k, v := range srv.Headers {
+			if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "\r\n:\x00") || strings.ContainsAny(v, "\r\n\x00") {
+				verr.add(prefix+".headers."+k, "Ungültiger HTTP-Header.")
+			}
+		}
+		for k, v := range srv.Env {
+			if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "=\r\n\x00") || strings.ContainsRune(v, 0) {
+				verr.add(prefix+".env."+k, "Ungültige Umgebungsvariable.")
+			}
 		}
 	}
 }

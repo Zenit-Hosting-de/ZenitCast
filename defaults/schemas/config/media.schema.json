@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zenitcast.invalid/schemas/config/media.schema.json",
+  "title": "MCP & Medien",
+  "description": "MCP-Server-Konfigurationen für Bild-, Video- und Audio-Provider sowie Asset-Speicher.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "assetStorage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dir": { "type": "string", "maxLength": 500 },
+        "maxAssetBytes": { "type": "integer", "minimum": 0, "maximum": 1073741824, "default": 52428800 }
+      }
+    },
+    "servers": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/mcpServer" }
+    }
+  },
+  "$defs": {
+    "mcpServer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "transport"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "preset": { "type": "string", "maxLength": 64 },
+        "enabled": { "type": "boolean" },
+        "transport": { "enum": ["http", "sse", "stdio"] },
+        "endpoint": { "type": "string", "maxLength": 2048 },
+        "command": { "type": "string", "maxLength": 500 },
+        "args": { "type": "array", "items": { "type": "string", "maxLength": 1000 }, "maxItems": 64 },
+        "headers": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": { "type": "string", "maxLength": 2048 }
+        },
+        "env": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": { "type": "string", "maxLength": 2048 }
+        },
+        "capabilities": {
+          "type": "array",
+          "items": { "enum": ["image", "video", "audio"] },
+          "uniqueItems": true
+        },
+        "timeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 600 },
+        "secretHeader": { "type": "string", "maxLength": 128 },
+        "secretPrefix": { "type": "string", "maxLength": 64 },
+        "secretEnvVar": { "type": "string", "maxLength": 128 },
+        "toolMapping": {
+          "type": "object",
+          "propertyNames": { "enum": ["image", "video", "audio"] },
+          "additionalProperties": { "type": "string", "maxLength": 200 }
+        }
+      }
+    }
+  }
+}

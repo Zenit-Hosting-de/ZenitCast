@@ -3,6 +3,8 @@ package settings
 import (
 	"strings"
 	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 )
 
 // Platforms is the "platforms" configuration document: per-platform rules
@@ -139,4 +141,44 @@ func (g General) AuditLogRetention() time.Duration {
 		days = DefaultAuditRetentionDays
 	}
 	return time.Duration(days) * 24 * time.Hour
+}
+
+// MCPServerConfig is one configured MCP server entry in the "media" document.
+// Plaintext API keys are never stored here; they live encrypted in the Vault.
+type MCPServerConfig = media.ServerConfig
+
+// AssetStorageConfig configures local storage for generated media assets.
+type AssetStorageConfig struct {
+	Dir           string `json:"dir,omitempty"`
+	MaxAssetBytes int64  `json:"maxAssetBytes,omitempty"`
+}
+
+// MediaConfig is the "media" configuration document.
+type MediaConfig struct {
+	AssetStorage AssetStorageConfig `json:"assetStorage"`
+	Servers      []MCPServerConfig  `json:"servers"`
+}
+
+func (m *MediaConfig) applyDefaults() {
+	if m.AssetStorage.MaxAssetBytes <= 0 {
+		m.AssetStorage.MaxAssetBytes = media.DefaultMaxAssetBytes
+	}
+	if m.Servers == nil {
+		m.Servers = []MCPServerConfig{}
+	}
+	for i := range m.Servers {
+		if m.Servers[i].Capabilities == nil {
+			m.Servers[i].Capabilities = []media.Capability{}
+		}
+	}
+}
+
+// Server returns the configured MCP server with id, if present.
+func (m MediaConfig) Server(id string) (MCPServerConfig, bool) {
+	for _, s := range m.Servers {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return MCPServerConfig{}, false
 }
