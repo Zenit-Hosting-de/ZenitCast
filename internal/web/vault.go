@@ -15,6 +15,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/mastodon"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/schedule"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
@@ -164,6 +165,37 @@ func (v *Vault) OnRefresh(ctx context.Context, acc publish.Account, res publish.
 // OnSessionUpdate persists renewed Bluesky session credentials.
 func (v *Vault) OnSessionUpdate(ctx context.Context, accountID uuid.UUID, credentials json.RawMessage) {
 	_ = v.UpdateCredentials(ctx, accountID, credentials, nil)
+}
+
+// TokenRefresher returns a schedule.TokenRefresher that decrypts an account's
+// credentials, renews them via reg and persists the updated credentials and
+// expiry time encrypted back to the vault.
+func (v *Vault) TokenRefresher(reg *publish.Registry) schedule.TokenRefresher {
+	return schedule.TokenRefresherFunc(func(ctx context.Context, acc domain.PlatformAccount) (*time.Time, error) {
+		if reg == nil {
+			return nil, publish.Permanent(publish.CodeInvalidAccount, "Es sind keine Plattform-Connectoren registriert.", nil)
+		}
+		conn, err := reg.MustGet(acc.Platform)
+		if err != nil {
+			return nil, err
+		}
+		pubAcc, err := v.Account(&acc)
+		if err != nil {
+			return nil, err
+		}
+		res, err := publish.RefreshToken(ctx, conn, pubAcc)
+		if err != nil {
+			return nil, err
+		}
+		if len(res.Credentials) > 0 {
+			if err := v.UpdateCredentials(ctx, acc.ID, res.Credentials, res.ExpiresAt); err != nil {
+				return nil, err
+			}
+		} else if err := v.st.SetPlatformAccountStatus(ctx, acc.ID, AccountConnected); err != nil {
+			return nil, err
+		}
+		return res.ExpiresAt, nil
+	})
 }
 
 // --- generic secrets ----------------------------------------------------------

@@ -49,8 +49,11 @@ const (
 	ActionSourceCreate       = "source.create"
 	ActionSourceUpdate       = "source.update"
 	ActionSourceDelete       = "source.delete"
-	ActionSourcePoll         = "source.poll"
-	ActionSourceItemIdeas    = "source.item.ideas"
+	ActionSourcePoll            = "source.poll"
+	ActionSourceItemIdeas       = "source.item.ideas"
+	ActionAutopilotTokenRefresh = "autopilot.token_refresh"
+	ActionAutopilotCrosspost    = "autopilot.crosspost"
+	ActionAutopilotRetryFailed  = "autopilot.retry_failed"
 )
 
 // Common target types.
@@ -67,6 +70,7 @@ const (
 	TargetSource     = "source"
 	TargetSourceItem = "source_item"
 	TargetJob        = "llm_job"
+	TargetPost       = "post"
 )
 
 // Inserter is the part of the store the logger needs
