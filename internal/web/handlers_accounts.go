@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -362,6 +363,41 @@ var errAccountHasPublications = newError(http.StatusConflict, "account_has_publi
 // withdrawn because their account was disconnected.
 const accountRemovedComment = "Das Konto wurde getrennt. Wähle ein Konto und gib den Entwurf erneut frei."
 
+type accountTestResponse struct {
+	OK             bool       `json:"ok"`
+	Message        string     `json:"message"`
+	Status         string     `json:"status"`
+	AccountName    string     `json:"accountName,omitempty"`
+	TokenExpiresAt *time.Time `json:"tokenExpiresAt,omitempty"`
+	CanRefresh     bool       `json:"canRefresh"`
+	NeedsRefresh   bool       `json:"needsRefresh"`
+	CheckedAt      time.Time  `json:"checkedAt"`
+}
+
+type accountRefreshResponse struct {
+	OK             bool       `json:"ok"`
+	Refreshed      bool       `json:"refreshed"`
+	Message        string     `json:"message"`
+	Status         string     `json:"status"`
+	TokenExpiresAt *time.Time `json:"tokenExpiresAt,omitempty"`
+}
+
+type accountVerifyAllItem struct {
+	AccountID      uuid.UUID  `json:"accountId"`
+	Platform       string     `json:"platform"`
+	DisplayName    string     `json:"displayName"`
+	OK             bool       `json:"ok"`
+	Status         string     `json:"status"`
+	Message        string     `json:"message"`
+	AccountName    string     `json:"accountName,omitempty"`
+	TokenExpiresAt *time.Time `json:"tokenExpiresAt,omitempty"`
+	CanRefresh     bool       `json:"canRefresh"`
+	NeedsRefresh   bool       `json:"needsRefresh"`
+	CheckedAt      time.Time  `json:"checkedAt"`
+}
+
+const maxVerifyAllConcurrency = 6
+
 func (s *Server) testAccount(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r, "id")
 	if err != nil {
@@ -373,46 +409,242 @@ func (s *Server) testAccount(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	ok, msg, status := s.runAccountTest(r.Context(), stored)
-	details := map[string]any{"platform": stored.Platform, "ok": ok}
-	if status != "" {
-		details["status"] = status
+	res, changedStatus := s.runAccountVerify(r.Context(), stored, 30*time.Second)
+	details := map[string]any{"platform": stored.Platform, "ok": res.OK}
+	if changedStatus != "" {
+		details["status"] = changedStatus
 	}
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAccountTest, audit.TargetAccount, id.String(), details)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "message": msg})
+	writeJSON(w, http.StatusOK, accountTestResponse{
+		OK:             res.OK,
+		Message:        res.Message,
+		Status:         res.Status,
+		AccountName:    res.AccountName,
+		TokenExpiresAt: res.TokenExpiresAt,
+		CanRefresh:     res.CanRefresh,
+		NeedsRefresh:   res.NeedsRefresh,
+		CheckedAt:      res.CheckedAt,
+	})
 }
 
-// runAccountTest checks the stored credentials with the platform's
-// connection test and updates the account status. status is the new
-// status when it changed, else "".
-func (s *Server) runAccountTest(ctx context.Context, stored *domain.PlatformAccount) (ok bool, msg, status string) {
+func (s *Server) refreshAccount(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	stored, err := s.st.GetPlatformAccount(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	resp, persistErr := s.runAccountRefresh(r.Context(), stored, 30*time.Second)
+	if persistErr != nil {
+		s.fail(w, r, persistErr)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAccountRefresh, audit.TargetAccount, id.String(),
+		map[string]any{"platform": stored.Platform, "ok": resp.OK, "refreshed": resp.Refreshed, "status": resp.Status})
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) verifyAllAccounts(w http.ResponseWriter, r *http.Request) {
+	list, err := s.st.ListPlatformAccounts(r.Context(), "")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	results := make([]accountVerifyAllItem, len(list))
+	sem := make(chan struct{}, maxVerifyAllConcurrency)
+	var wg sync.WaitGroup
+	for i := range list {
+		wg.Add(1)
+		go func(idx int, acc domain.PlatformAccount) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-r.Context().Done():
+				results[idx] = accountVerifyAllItem{
+					AccountID:      acc.ID,
+					Platform:       acc.Platform,
+					DisplayName:    acc.DisplayName,
+					OK:             false,
+					Status:         AccountError,
+					Message:        "Verbindungsprüfung abgebrochen.",
+					TokenExpiresAt: acc.TokenExpiresAt,
+					CheckedAt:      time.Now().UTC(),
+				}
+				return
+			}
+			res, _ := s.runAccountVerify(r.Context(), &acc, 20*time.Second)
+			results[idx] = accountVerifyAllItem{
+				AccountID:      acc.ID,
+				Platform:       acc.Platform,
+				DisplayName:    acc.DisplayName,
+				OK:             res.OK,
+				Status:         res.Status,
+				Message:        res.Message,
+				AccountName:    res.AccountName,
+				TokenExpiresAt: res.TokenExpiresAt,
+				CanRefresh:     res.CanRefresh,
+				NeedsRefresh:   res.NeedsRefresh,
+				CheckedAt:      res.CheckedAt,
+			}
+		}(i, list[i])
+	}
+	wg.Wait()
+
+	connected, expired, failed := 0, 0, 0
+	for _, item := range results {
+		switch item.Status {
+		case AccountConnected:
+			connected++
+		case AccountExpired:
+			expired++
+		default:
+			failed++
+		}
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionAccountVerifyAll, audit.TargetSystem, "accounts",
+		map[string]any{"total": len(results), "connected": connected, "expired": expired, "errors": failed})
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+// runAccountVerify checks stored credentials with the platform's
+// ConnectionVerifier (falling back to ConnectionTester) and persists status
+// changes. changedStatus is the new status when it changed, else "".
+func (s *Server) runAccountVerify(ctx context.Context, stored *domain.PlatformAccount, timeout time.Duration) (res publish.VerifyResult, changedStatus string) {
+	now := time.Now().UTC()
 	conn, found := s.opts.Registry.Get(stored.Platform)
 	if !found {
-		return false, "Für diese Plattform ist kein Connector verfügbar.", ""
-	}
-	tester, can := conn.(publish.ConnectionTester)
-	if !can {
-		return true, "Diese Plattform bietet keinen Verbindungstest. Die Zugangsdaten sind gespeichert.", ""
+		return publish.VerifyResult{
+			OK:             false,
+			Status:         AccountError,
+			Message:        "Für diese Plattform ist kein Connector verfügbar.",
+			AccountName:    stored.DisplayName,
+			TokenExpiresAt: stored.TokenExpiresAt,
+			CheckedAt:      now,
+		}, ""
 	}
 	acc, err := s.vault.Account(stored)
 	if err != nil {
-		return false, publishMessage(err), ""
+		return publish.VerifyResult{
+			OK:             false,
+			Status:         AccountError,
+			Message:        publishMessage(err),
+			AccountName:    stored.DisplayName,
+			TokenExpiresAt: stored.TokenExpiresAt,
+			CheckedAt:      now,
+		}, ""
 	}
-	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	msg, err = tester.TestConnection(tctx, acc)
+	res, err = publish.VerifyConnection(tctx, conn, acc)
+	if res.TokenExpiresAt == nil && stored.TokenExpiresAt != nil {
+		res.TokenExpiresAt = stored.TokenExpiresAt
+	}
+	if res.CheckedAt.IsZero() {
+		res.CheckedAt = now
+	}
 	if err != nil {
+		newStatus := AccountError
 		if publish.ErrorCode(err) == publish.CodeAuth {
-			_ = s.st.SetPlatformAccountStatus(ctx, stored.ID, AccountExpired)
-			status = AccountExpired
+			newStatus = AccountExpired
 		}
-		return false, publishMessage(err), status
+		res.OK = false
+		res.Status = newStatus
+		if res.Message == "" {
+			res.Message = publishMessage(err)
+		}
+		if stored.Status != newStatus && s.st != nil {
+			_ = s.st.SetPlatformAccountStatus(ctx, stored.ID, newStatus)
+			changedStatus = newStatus
+		}
+		return res, changedStatus
 	}
-	if stored.Status != AccountConnected {
+	res.OK = true
+	res.Status = AccountConnected
+	if stored.Status != AccountConnected && s.st != nil {
 		_ = s.st.SetPlatformAccountStatus(ctx, stored.ID, AccountConnected)
-		status = AccountConnected
+		changedStatus = AccountConnected
 	}
-	return true, msg, status
+	return res, changedStatus
+}
+
+// runAccountRefresh runs TokenRefresher on stored, updates encrypted
+// credentials in the vault, and returns the API response. persistErr is only
+// non-nil on internal database/crypto persistence failures.
+func (s *Server) runAccountRefresh(ctx context.Context, stored *domain.PlatformAccount, timeout time.Duration) (accountRefreshResponse, error) {
+	conn, found := s.opts.Registry.Get(stored.Platform)
+	if !found {
+		return accountRefreshResponse{
+			OK:             false,
+			Refreshed:      false,
+			Message:        "Für diese Plattform ist kein Connector verfügbar.",
+			Status:         AccountError,
+			TokenExpiresAt: stored.TokenExpiresAt,
+		}, nil
+	}
+	acc, err := s.vault.Account(stored)
+	if err != nil {
+		return accountRefreshResponse{
+			OK:             false,
+			Refreshed:      false,
+			Message:        publishMessage(err),
+			Status:         AccountError,
+			TokenExpiresAt: stored.TokenExpiresAt,
+		}, nil
+	}
+	tctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	res, err := publish.RefreshToken(tctx, conn, acc)
+	if err != nil {
+		if publish.ErrorCode(err) == publish.CodeRefreshUnsupported {
+			if stored.Status != AccountConnected && s.st != nil {
+				_ = s.st.SetPlatformAccountStatus(ctx, stored.ID, AccountConnected)
+			}
+			return accountRefreshResponse{
+				OK:             true,
+				Refreshed:      false,
+				Message:        publishMessage(err),
+				Status:         AccountConnected,
+				TokenExpiresAt: stored.TokenExpiresAt,
+			}, nil
+		}
+		newStatus := AccountError
+		if publish.ErrorCode(err) == publish.CodeAuth {
+			newStatus = AccountExpired
+		}
+		if stored.Status != newStatus && s.st != nil {
+			_ = s.st.SetPlatformAccountStatus(ctx, stored.ID, newStatus)
+		}
+		return accountRefreshResponse{
+			OK:             false,
+			Refreshed:      false,
+			Message:        publishMessage(err),
+			Status:         newStatus,
+			TokenExpiresAt: stored.TokenExpiresAt,
+		}, nil
+	}
+	if len(res.Credentials) > 0 {
+		if err := s.vault.UpdateCredentials(ctx, stored.ID, res.Credentials, res.ExpiresAt); err != nil {
+			return accountRefreshResponse{}, err
+		}
+	} else if stored.Status != AccountConnected && s.st != nil {
+		_ = s.st.SetPlatformAccountStatus(ctx, stored.ID, AccountConnected)
+	}
+	exp := res.ExpiresAt
+	if exp == nil {
+		exp = stored.TokenExpiresAt
+	}
+	return accountRefreshResponse{
+		OK:             true,
+		Refreshed:      true,
+		Message:        "Zugriffstoken erfolgreich erneuert.",
+		Status:         AccountConnected,
+		TokenExpiresAt: exp,
+	}, nil
 }
 
 func publishMessage(err error) string {
