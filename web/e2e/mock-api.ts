@@ -641,9 +641,21 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           auth: 'oauth',
         },
         {
+          id: 'meta',
+          displayName: 'Meta',
+          capabilities: { maxLength: 2200, supportsImages: true, supportsVideo: true },
+          auth: 'oauth',
+        },
+        {
           id: 'reddit',
           displayName: 'Reddit',
           capabilities: { maxLength: 40000 },
+          auth: 'oauth',
+        },
+        {
+          id: 'tiktok',
+          displayName: 'TikTok',
+          capabilities: { maxLength: 2200, supportsImages: true, supportsVideo: true },
           auth: 'oauth',
         },
         {
@@ -702,7 +714,57 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       return json(route, { authorizeUrl: `/accounts?connected=${platform}` });
     }
     if ((m = path.match(/^\/accounts\/([^/]+)\/test$/)) && method === 'POST') {
-      return json(route, { ok: true, message: 'Verbindung funktioniert.' });
+      const account = state.accounts.find((a) => a.id === m![1]);
+      return json(route, {
+        ok: true,
+        message: 'Verbindung funktioniert.',
+        status: account?.status ?? 'connected',
+        accountName: account?.displayName ?? '',
+        tokenExpiresAt: account?.tokenExpiresAt,
+        canRefresh: account ? account.platform !== 'discord' : true,
+        needsRefresh: account?.status === 'expired',
+        checkedAt: NOW,
+      });
+    }
+    if ((m = path.match(/^\/accounts\/([^/]+)\/refresh$/)) && method === 'POST') {
+      const account = state.accounts.find((a) => a.id === m![1]);
+      if (!account) {
+        return error(route, 404, 'not_found', 'Konto nicht gefunden.');
+      }
+      if (account.platform === 'discord') {
+        return json(route, {
+          ok: false,
+          refreshed: false,
+          message: 'Webhooks haben keinen Token zum Erneuern.',
+          status: account.status,
+        });
+      }
+      account.status = 'connected';
+      account.tokenExpiresAt = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString();
+      return json(route, {
+        ok: true,
+        refreshed: true,
+        message: 'Token erneuert.',
+        status: account.status,
+        tokenExpiresAt: account.tokenExpiresAt,
+      });
+    }
+    if (key === 'POST /accounts/verify-all') {
+      return json(route, {
+        results: state.accounts.map((a) => ({
+          accountId: a.id,
+          platform: a.platform,
+          displayName: a.displayName,
+          ok: a.status !== 'error',
+          message: a.status === 'error' ? 'Verbindung fehlgeschlagen.' : 'Verbindung funktioniert.',
+          status: a.status,
+          accountName: a.displayName,
+          tokenExpiresAt: a.tokenExpiresAt,
+          canRefresh: a.platform !== 'discord',
+          needsRefresh: a.status === 'expired',
+          checkedAt: NOW,
+        })),
+      });
     }
     if ((m = path.match(/^\/accounts\/([^/]+)$/)) && method === 'DELETE') {
       state.accounts = state.accounts.filter((a) => a.id !== m![1]);

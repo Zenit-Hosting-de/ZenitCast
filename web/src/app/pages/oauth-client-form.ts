@@ -1,5 +1,5 @@
 import { Component, inject, input, linkedSignal, output, signal } from '@angular/core';
-import { ZAlert, ZBadge, ZButton, ZField, ZInput, ZToast } from 'zenit-ui';
+import { ZAlert, ZBadge, ZButton, ZField, ZIcon, ZInput, ZToast } from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
 import { OAuthClientInfo, PlatformInfo } from '../core/models';
@@ -26,7 +26,7 @@ export function redirectWarning(redirectUri: string, origin: string): string {
     );
   }
   if (url.protocol === 'http:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
-    out.push('Die Redirect-URL nutzt http://. LinkedIn, X und Meta verlangen HTTPS.');
+    out.push('Die Redirect-URL nutzt http://. LinkedIn, X, Meta und TikTok verlangen HTTPS.');
   }
   return out.join(' ');
 }
@@ -39,7 +39,7 @@ export function browserOrigin(): string {
 /** Client ID and secret of the own OAuth app of one platform (admin). The secret is write-only. */
 @Component({
   selector: 'app-oauth-client-form',
-  imports: [ZAlert, ZBadge, ZButton, ZField, ZInput],
+  imports: [ZAlert, ZBadge, ZButton, ZField, ZIcon, ZInput],
   template: `
     <form class="app-form" novalidate (submit)="$event.preventDefault(); save()">
       <div class="app-row">
@@ -58,7 +58,19 @@ export function browserOrigin(): string {
           [for]="id('redirect')"
           hint="Trage diese Adresse in deiner App beim Anbieter als Redirect- bzw. Callback-URL ein."
         >
-          <input zInput mono readonly [id]="id('redirect')" [value]="uri" />
+          <div class="app-copy-row">
+            <input zInput mono readonly [id]="id('redirect')" [value]="uri" />
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [attr.aria-label]="'Redirect-URL für ' + platform().displayName + ' kopieren'"
+              (click)="copyRedirectUri(uri)"
+            >
+              <z-icon name="content_copy" size="sm" />
+              Kopieren
+            </button>
+          </div>
         </z-field>
         @if (warning(uri); as text) {
           <z-alert status="warning" title="Prüfe die Redirect-URL" icon="warning">
@@ -118,6 +130,8 @@ export class OAuthClientForm {
   readonly client = input<OAuthClientInfo | null>(null);
   /** The state of the app could not be loaded: it is unknown, not missing. */
   readonly loadFailed = input(false);
+  /** Prefix for DOM ids so multiple instances for the same platform never collide. */
+  readonly idPrefix = input('oauth');
   readonly saved = output<OAuthClientInfo>();
 
   protected readonly clientId = linkedSignal(() => this.client()?.clientId ?? '');
@@ -131,12 +145,25 @@ export class OAuthClientForm {
   }
 
   protected id(part: string): string {
-    return `oauth-${this.platform().id}-${part}`;
+    return `${this.idPrefix()}-${this.platform().id}-${part}`;
   }
 
   protected guide(): string {
     const p = this.platform();
     return guideRef(platformSetup(p.id, p.auth));
+  }
+
+  protected async copyRedirectUri(uri: string): Promise<void> {
+    try {
+      const writeText = globalThis.navigator?.clipboard?.writeText;
+      if (typeof writeText !== 'function') {
+        throw new Error('clipboard unavailable');
+      }
+      await writeText.call(globalThis.navigator.clipboard, uri);
+      this.toast.success('Redirect-URL kopiert');
+    } catch {
+      this.toast.error('Redirect-URL konnte nicht automatisch kopiert werden.');
+    }
   }
 
   protected async save(): Promise<void> {

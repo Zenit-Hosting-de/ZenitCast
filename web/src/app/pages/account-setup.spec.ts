@@ -1,4 +1,4 @@
-import { AUTH_LABELS, guideRef, platformSetup } from './account-setup';
+import { AUTH_LABELS, guideRef, platformFeatureTags, platformSetup } from './account-setup';
 
 describe('platformSetup', () => {
   it('knows platform specific texts and settings', () => {
@@ -6,6 +6,46 @@ describe('platformSetup', () => {
     expect(mastodon.needsClient).toBe(false);
     expect(mastodon.settings.map((s) => [s.key, s.required])).toEqual([['instanceUrl', true]]);
     expect(platformSetup('x', 'oauth').needsClient).toBe(true);
+  });
+
+  it('configures TikTok with OAuth client, checklist and privacyLevel select', () => {
+    const tiktok = platformSetup('tiktok', 'oauth');
+    expect(tiktok.needsClient).toBe(true);
+    expect(tiktok.portalHint).toBe('TikTok for Developers');
+    expect(tiktok.mediaTags).toContain('Video & Foto');
+    expect(tiktok.checklist.length).toBeGreaterThanOrEqual(2);
+    const privacy = tiktok.settings.find((s) => s.key === 'privacyLevel');
+    expect(privacy?.kind).toBe('select');
+    expect(privacy?.options?.map((o) => o.value)).toEqual([
+      'PUBLIC_TO_EVERYONE',
+      'MUTUAL_FOLLOW_FRIENDS',
+      'FOLLOWER_OF_CREATOR',
+      'SELF_ONLY',
+    ]);
+  });
+
+  it('describes Meta Reels, Carousel and optional fallback imageUrl', () => {
+    const meta = platformSetup('meta', 'oauth');
+    expect(meta.needsClient).toBe(true);
+    expect(meta.intro).toContain('Reels');
+    expect(meta.intro).toContain('Carousel');
+    expect(meta.mediaTags).toContain('Reels & Carousel');
+    const imageUrl = meta.settings.find((s) => s.key === 'imageUrl');
+    expect(imageUrl?.label).toContain('optional');
+    expect(imageUrl?.hint).toContain('ohne eigenes Medium');
+  });
+
+  it('derives concise feature tags including metrics capability when present', () => {
+    const tags = platformFeatureTags(
+      {
+        id: 'tiktok',
+        displayName: 'TikTok',
+        capabilities: { supportsMetrics: true },
+        auth: 'oauth',
+      },
+      platformSetup('tiktok', 'oauth'),
+    );
+    expect(tags).toEqual(['Video & Foto', 'Metriken']);
   });
 
   it('describes the default Reddit user agent', () => {

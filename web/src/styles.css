@@ -340,3 +340,110 @@ z-tab-group {
   background: var(--bg);
   object-fit: cover;
 }
+
+.app-copy-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.app-copy-row > input {
+  flex: 1 1 20ch;
+  min-width: 0;
+}
+
+.app-platform-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 26ch), 1fr));
+}
+
+.app-platform-card {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+  inline-size: 100%;
+  padding: var(--space-4);
+  border: 0.0625rem solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.app-platform-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-control);
+}
+
+.app-platform-card:focus-visible {
+  outline: 0.125rem solid var(--focus);
+  outline-offset: 0.125rem;
+}
+
+.app-platform-card--selected {
+  border-color: var(--accent);
+}
+
+.app-platform-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.app-platform-card__title {
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+.app-platform-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.app-wizard-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.app-wizard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  padding-block-start: var(--space-2);
+}
+
+.app-checklist {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+
+.app-status-stack {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+}
+
+.app-inline-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
