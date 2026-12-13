@@ -10,6 +10,7 @@ package publish
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -160,6 +161,119 @@ type Connector interface {
 // message is German UI copy, e.g. "Verbunden als @name@host".
 type ConnectionTester interface {
 	TestConnection(ctx context.Context, acc Account) (message string, err error)
+}
+
+// Account health status values returned in VerifyResult.Status.
+const (
+	StatusConnected = "connected"
+	StatusExpired   = "expired"
+	StatusError     = "error"
+)
+
+// VerifyResult is the structured outcome of VerifyConnection.
+type VerifyResult struct {
+	OK             bool       `json:"ok"`
+	Status         string     `json:"status"`
+	Message        string     `json:"message"`
+	AccountName    string     `json:"accountName,omitempty"`
+	TokenExpiresAt *time.Time `json:"tokenExpiresAt,omitempty"`
+	CanRefresh     bool       `json:"canRefresh"`
+	NeedsRefresh   bool       `json:"needsRefresh"`
+	CheckedAt      time.Time  `json:"checkedAt"`
+}
+
+// ConnectionVerifier is implemented by connectors that verify an account's
+// credentials and return structured health information including token expiry
+// and refresh capability.
+type ConnectionVerifier interface {
+	VerifyConnection(ctx context.Context, acc Account) (VerifyResult, error)
+}
+
+// TokenRefresher is implemented by connectors that support explicit token or
+// session renewal (POST /api/accounts/{id}/refresh). Connectors with static
+// credentials (e.g. webhooks or non-expiring personal tokens) return a
+// permanent Error with CodeRefreshUnsupported.
+type TokenRefresher interface {
+	RefreshToken(ctx context.Context, acc Account) (OAuthResult, error)
+}
+
+// VerifyStatusForError maps a connector error to a VerifyResult status
+// ("expired" for authentication errors, "error" otherwise).
+func VerifyStatusForError(err error) string {
+	if ErrorCode(err) == CodeAuth {
+		return StatusExpired
+	}
+	return StatusError
+}
+
+// VerifyErrorMessage returns a UI-safe German message for err.
+func VerifyErrorMessage(err error) string {
+	var pe *Error
+	if errors.As(err, &pe) && pe.Message != "" {
+		return pe.Message
+	}
+	return "Die Verbindung konnte nicht geprüft werden."
+}
+
+// VerifyConnection runs a structured connection check on conn for acc. It
+// uses ConnectionVerifier when implemented, falling back to ConnectionTester
+// and finally a static OK result for connectors without a test.
+func VerifyConnection(ctx context.Context, conn Connector, acc Account) (VerifyResult, error) {
+	now := time.Now().UTC()
+	if v, ok := conn.(ConnectionVerifier); ok {
+		res, err := v.VerifyConnection(ctx, acc)
+		if res.CheckedAt.IsZero() {
+			res.CheckedAt = now
+		}
+		if res.Status == "" {
+			if err != nil {
+				res.Status = VerifyStatusForError(err)
+			} else if res.OK {
+				res.Status = StatusConnected
+			} else {
+				res.Status = StatusError
+			}
+		}
+		if res.Message == "" && err != nil {
+			res.Message = VerifyErrorMessage(err)
+		}
+		return res, err
+	}
+	if t, ok := conn.(ConnectionTester); ok {
+		msg, err := t.TestConnection(ctx, acc)
+		if err != nil {
+			return VerifyResult{
+				OK:          false,
+				Status:      VerifyStatusForError(err),
+				Message:     VerifyErrorMessage(err),
+				AccountName: acc.DisplayName,
+				CheckedAt:   now,
+			}, err
+		}
+		return VerifyResult{
+			OK:          true,
+			Status:      StatusConnected,
+			Message:     msg,
+			AccountName: acc.DisplayName,
+			CheckedAt:   now,
+		}, nil
+	}
+	return VerifyResult{
+		OK:          true,
+		Status:      StatusConnected,
+		Message:     "Diese Plattform bietet keinen Verbindungstest. Die Zugangsdaten sind gespeichert.",
+		AccountName: acc.DisplayName,
+		CheckedAt:   now,
+	}, nil
+}
+
+// RefreshToken renews the credentials of acc using conn when conn implements
+// TokenRefresher; otherwise it returns a permanent CodeRefreshUnsupported error.
+func RefreshToken(ctx context.Context, conn Connector, acc Account) (OAuthResult, error) {
+	if r, ok := conn.(TokenRefresher); ok {
+		return r.RefreshToken(ctx, acc)
+	}
+	return OAuthResult{}, Permanent(CodeRefreshUnsupported, "Diese Plattform unterstützt keine automatische Token-Erneuerung.", nil)
 }
 
 // Renderer is implemented by connectors whose final post text differs from

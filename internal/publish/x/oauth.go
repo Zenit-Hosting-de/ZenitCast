@@ -126,12 +126,12 @@ func (c *Connector) ExchangeCode(ctx context.Context, redirectURI, code, codeVer
 	return c.token(ctx, cfg, form, code, codeVerifier)
 }
 
-// RefreshToken renews the access token. X rotates refresh tokens: the
+// refreshToken renews the access token. X rotates refresh tokens: the
 // returned credentials carry a new refresh token and the old one becomes
 // invalid. Concurrent refreshes with the same refresh token are serialized
 // and share one result. A rejected refresh token (HTTP 400/401) is a
 // permanent CodeAuth error: the account must be reconnected.
-func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Credentials, error) {
+func (c *Connector) refreshToken(ctx context.Context, creds Credentials) (Credentials, error) {
 	if creds.RefreshToken == "" {
 		return Credentials{}, publish.Permanent(publish.CodeAuth, "Das X-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
 	}
@@ -169,9 +169,9 @@ func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Creden
 	return nc, nil
 }
 
-// RefreshCredentials renews the account's tokens and returns the result to
-// store, e.g. from a background job that refreshes tokens before expiry.
-func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+// RefreshToken implements publish.TokenRefresher: renews the account's tokens
+// and returns the result to store.
+func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
 	var creds Credentials
 	if err := acc.DecodeCredentials(&creds); err != nil {
 		return publish.OAuthResult{}, err
@@ -181,6 +181,12 @@ func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account)
 		return publish.OAuthResult{}, err
 	}
 	return publish.OAuthResult{Credentials: mustJSON(nc), Settings: acc.Settings, DisplayName: acc.DisplayName, ExpiresAt: nc.ExpiresAt}, nil
+}
+
+// RefreshCredentials renews the account's tokens and returns the result to
+// store, e.g. from a background job that refreshes tokens before expiry.
+func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+	return c.RefreshToken(ctx, acc)
 }
 
 // BeginOAuth implements publish.OAuthConnector. It creates a PKCE verifier

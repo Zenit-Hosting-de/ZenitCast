@@ -68,6 +68,9 @@ func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domai
 	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
 	if dm, err := publish.ParseDraftMedia(d.Media); err == nil {
 		content.Media = dm.ReadyAssets()
+		if len(content.Media) == 0 && len(dm.Assets) == 0 {
+			content.Media = publish.ParseMedia(d.Media)
+		}
 	}
 	var conn publish.Connector
 	if s.opts.Registry != nil {

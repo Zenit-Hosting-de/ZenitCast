@@ -449,6 +449,9 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
 	if dm, err := publish.ParseDraftMedia(d.Media); err == nil {
 		content.Media = dm.ReadyAssets()
+		if len(content.Media) == 0 && len(dm.Assets) == 0 {
+			content.Media = publish.ParseMedia(d.Media)
+		}
 	} else {
 		s.log.Warn("invalid draft media json", "draft", d.ID, "err", err)
 	}

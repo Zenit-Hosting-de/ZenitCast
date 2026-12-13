@@ -14,6 +14,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/bluesky"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/linkedin"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/tiktok"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/x"
 )
 
@@ -74,13 +75,21 @@ func TestNewRegistryRegistersEveryBuiltinConnector(t *testing.T) {
 	reg := NewRegistry(Options{})
 	got := reg.Platforms()
 	slices.Sort(got)
-	want := []string{"bluesky", "discord", "linkedin", "mastodon", "meta", "reddit", "x"}
+	want := []string{"bluesky", "discord", "linkedin", "mastodon", "meta", "reddit", "tiktok", "x"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("platforms = %v, want %v", got, want)
 	}
-	for _, p := range []string{"linkedin", "mastodon", "meta", "reddit", "x"} {
+	for _, p := range []string{"linkedin", "mastodon", "meta", "reddit", "tiktok", "x"} {
 		if _, ok := reg.OAuth(p); !ok {
 			t.Errorf("%s is not an OAuth connector", p)
+		}
+	}
+	for _, p := range want {
+		if _, ok := reg.Verifier(p); !ok {
+			t.Errorf("%s is not a ConnectionVerifier", p)
+		}
+		if _, ok := reg.Refresher(p); !ok {
+			t.Errorf("%s is not a TokenRefresher", p)
 		}
 	}
 	if _, ok := reg.AppPassword("bluesky"); !ok {
@@ -120,6 +129,7 @@ func TestNewRegistrySharesHTTPClient(t *testing.T) {
 		Website:  "https://zenitcast.example",
 		LinkedIn: linkedin.Options{Client: clientCfg},
 		X:        x.Options{ClientID: "xid", ClientSecret: "xsec"},
+		TikTok:   tiktok.Options{ClientID: "ttid", ClientSecret: "ttsec"},
 	})
 	ctx := context.Background()
 
@@ -143,8 +153,11 @@ func TestNewRegistrySharesHTTPClient(t *testing.T) {
 	xc, _ := reg.OAuth("x")
 	_, _ = xc.CompleteOAuth(ctx, nil, json.RawMessage(`{"codeVerifier":"v"}`), "https://zenitcast.example/cb", "code")
 
+	tt, _ := reg.OAuth("tiktok")
+	_, _ = tt.CompleteOAuth(ctx, nil, json.RawMessage(`{"codeVerifier":"v"}`), "https://zenitcast.example/cb", "code")
+
 	hosts := rt.hosts()
-	for _, h := range []string{"discord.com", "social.example", "bsky.social", "www.linkedin.com", "api.x.com"} {
+	for _, h := range []string{"discord.com", "social.example", "bsky.social", "www.linkedin.com", "api.x.com", "open.tiktokapis.com"} {
 		found := false
 		for _, got := range hosts {
 			found = found || got == h || strings.HasSuffix(got, "."+h)

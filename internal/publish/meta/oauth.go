@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
@@ -203,9 +204,77 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, _ json.RawMessa
 		display = "@" + st.InstagramUsername
 	}
 	stJSON, _ := json.Marshal(st)
-	creds, _ := json.Marshal(Credentials{PageAccessToken: page.AccessToken})
-	// Page tokens derived from a long-lived user token do not expire.
-	return publish.OAuthResult{Credentials: creds, Settings: stJSON, DisplayName: display, ExpiresAt: nil}, nil
+	var userExpiresAt *time.Time
+	if long.ExpiresIn > 0 {
+		at := c.now().Add(time.Duration(long.ExpiresIn) * time.Second).UTC()
+		userExpiresAt = &at
+	}
+	creds, _ := json.Marshal(Credentials{
+		PageAccessToken:    page.AccessToken,
+		UserAccessToken:    long.AccessToken,
+		UserTokenExpiresAt: userExpiresAt,
+	})
+	return publish.OAuthResult{Credentials: creds, Settings: stJSON, DisplayName: display, ExpiresAt: userExpiresAt}, nil
+}
+
+// refreshCredentials exchanges the stored long-lived user access token for a
+// new one and reloads the Page access token via /me/accounts.
+func (c *Connector) refreshCredentials(ctx context.Context, st Settings, creds Credentials) (Credentials, error) {
+	if strings.TrimSpace(creds.UserAccessToken) == "" {
+		return Credentials{}, publish.Permanent(publish.CodeAuth,
+			"Für dieses Meta-Konto ist kein erneuerbares Benutzer-Token hinterlegt. Verbinde das Konto neu.", nil)
+	}
+	cfg, err := c.clientConfig(ctx)
+	if err != nil {
+		return Credentials{}, err
+	}
+	long, err := c.ExchangeLongLived(ctx, cfg, creds.UserAccessToken)
+	if err != nil {
+		return Credentials{}, err
+	}
+	pages, err := c.Pages(ctx, cfg, long.AccessToken)
+	if err != nil {
+		return Credentials{}, err
+	}
+	page, err := selectPage(pages, st)
+	if err != nil {
+		return Credentials{}, err
+	}
+	var exp *time.Time
+	if long.ExpiresIn > 0 {
+		at := c.now().Add(time.Duration(long.ExpiresIn) * time.Second).UTC()
+		exp = &at
+	}
+	return Credentials{
+		PageAccessToken:    page.AccessToken,
+		UserAccessToken:    long.AccessToken,
+		UserTokenExpiresAt: exp,
+	}, nil
+}
+
+// RefreshToken implements publish.TokenRefresher: exchanges the long-lived
+// user token and refreshes the Page access token from /me/accounts.
+func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+	var st Settings
+	var creds Credentials
+	if err := acc.DecodeSettings(&st); err != nil {
+		return publish.OAuthResult{}, err
+	}
+	if err := acc.DecodeCredentials(&creds); err != nil {
+		return publish.OAuthResult{}, err
+	}
+	st.Target = st.target()
+	nc, err := c.refreshCredentials(ctx, st, creds)
+	if err != nil {
+		return publish.OAuthResult{}, err
+	}
+	raw, _ := json.Marshal(nc)
+	return publish.OAuthResult{
+		Credentials: raw,
+		Settings:    acc.Settings,
+		DisplayName: acc.DisplayName,
+		ExpiresAt:   nc.UserTokenExpiresAt,
+	}, nil
 }
 
 func selectPage(pages []Page, st Settings) (Page, error) {

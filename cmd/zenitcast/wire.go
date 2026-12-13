@@ -27,6 +27,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/linkedin"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/meta"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/reddit"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/tiktok"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/x"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/schedule"
@@ -65,9 +66,13 @@ func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
 			id, sec, err := client(ctx, domain.PlatformReddit)
 			return reddit.ClientConfig{ClientID: id, ClientSecret: sec}, err
 		}},
-		Meta: meta.Options{Client: func(ctx context.Context) (meta.ClientConfig, error) {
+		Meta: meta.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (meta.ClientConfig, error) {
 			id, sec, err := client(ctx, domain.PlatformMeta)
 			return meta.ClientConfig{ClientID: id, ClientSecret: sec}, err
+		}},
+		TikTok: tiktok.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (tiktok.ClientConfig, error) {
+			id, sec, err := client(ctx, domain.PlatformTikTok)
+			return tiktok.ClientConfig{ClientID: id, ClientSecret: sec}, err
 		}},
 	})
 }

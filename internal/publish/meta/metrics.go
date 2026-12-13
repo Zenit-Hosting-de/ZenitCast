@@ -46,7 +46,7 @@ type summary struct {
 	} `json:"summary"`
 }
 
-func (c *Connector) pageMetrics(ctx context.Context, s session, id string) (*publish.Metrics, error) {
+func (c *Connector) pageMetrics(ctx context.Context, s *session, id string) (*publish.Metrics, error) {
 	var post struct {
 		ID     string `json:"id"`
 		Shares *struct {
@@ -56,7 +56,7 @@ func (c *Connector) pageMetrics(ctx context.Context, s session, id string) (*pub
 		Comments  *summary `json:"comments"`
 	}
 	fields := "id,shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)"
-	if _, err := c.do(ctx, s.call(http.MethodGet, "/"+id, url.Values{"fields": {fields}}), &post); err != nil {
+	if _, err := c.doSession(ctx, s, http.MethodGet, "/"+id, url.Values{"fields": {fields}}, &post); err != nil {
 		return nil, err
 	}
 	raw := map[string]any{}
@@ -105,14 +105,13 @@ func (c *Connector) pageMetrics(ctx context.Context, s session, id string) (*pub
 	return m, nil
 }
 
-func (c *Connector) instagramMetrics(ctx context.Context, s session, id string) (*publish.Metrics, error) {
+func (c *Connector) instagramMetrics(ctx context.Context, s *session, id string) (*publish.Metrics, error) {
 	var media struct {
 		ID            string `json:"id"`
 		LikeCount     *int64 `json:"like_count"`
 		CommentsCount *int64 `json:"comments_count"`
 	}
-	gc := s.call(http.MethodGet, "/"+id, url.Values{"fields": {"id,like_count,comments_count"}})
-	if _, err := c.do(ctx, gc, &media); err != nil {
+	if _, err := c.doSession(ctx, s, http.MethodGet, "/"+id, url.Values{"fields": {"id,like_count,comments_count"}}, &media); err != nil {
 		return nil, err
 	}
 	raw := map[string]any{}
@@ -150,7 +149,7 @@ func (c *Connector) instagramMetrics(ctx context.Context, s session, id string) 
 // insights reads GET /{id}/insights?metric=…. Permanent errors (missing
 // permission, unsupported metric) yield no values; transient ones are
 // returned.
-func (c *Connector) insights(ctx context.Context, s session, id string, metrics []string) (map[string]int64, error) {
+func (c *Connector) insights(ctx context.Context, s *session, id string, metrics []string) (map[string]int64, error) {
 	out := map[string]int64{}
 	if len(metrics) == 0 {
 		return out, nil
@@ -166,8 +165,7 @@ func (c *Connector) insights(ctx context.Context, s session, id string, metrics 
 			} `json:"total_value"`
 		} `json:"data"`
 	}
-	gc := s.call(http.MethodGet, "/"+id+"/insights", url.Values{"metric": {strings.Join(metrics, ",")}})
-	if _, err := c.do(ctx, gc, &resp); err != nil {
+	if _, err := c.doSession(ctx, s, http.MethodGet, "/"+id+"/insights", url.Values{"metric": {strings.Join(metrics, ",")}}, &resp); err != nil {
 		if publish.IsTransient(err) {
 			return nil, err
 		}

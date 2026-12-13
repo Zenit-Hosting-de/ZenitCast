@@ -12,12 +12,19 @@ import (
 // LinkPlaceholder marks where the link is inserted into the text.
 const LinkPlaceholder = "{{link}}"
 
+// MediaKind identifies the type of a media attachment.
+type MediaKind = string
+
 // Media kind and status values shared between DraftMedia, PostContent and the
 // web API.
 const (
-	MediaKindImage = "image"
-	MediaKindVideo = "video"
-	MediaKindAudio = "audio"
+	MediaKindImage MediaKind = "image"
+	MediaKindVideo MediaKind = "video"
+	MediaKindAudio MediaKind = "audio"
+
+	MediaImage MediaKind = MediaKindImage
+	MediaVideo MediaKind = MediaKindVideo
+	MediaAudio MediaKind = MediaKindAudio
 
 	MediaStatusReady  = "ready"
 	MediaStatusFailed = "failed"
@@ -43,28 +50,37 @@ func (p MediaPrompts) IsZero() bool {
 // MediaAttachment describes one generated or uploaded media asset attached to
 // a draft or post.
 type MediaAttachment struct {
-	ID          string `json:"id"`
-	Kind        string `json:"kind"`
-	MimeType    string `json:"mimeType"`
-	SizeBytes   int64  `json:"sizeBytes,omitempty"`
-	URL         string `json:"url"`
-	AltText     string `json:"altText,omitempty"`
-	AspectRatio string `json:"aspectRatio,omitempty"`
-	Prompt      string `json:"prompt,omitempty"`
-	ProviderID  string `json:"providerId,omitempty"`
-	ToolName    string `json:"toolName,omitempty"`
-	Status      string `json:"status,omitempty"`
-	Error       string `json:"error,omitempty"`
-	CreatedAt   string `json:"createdAt,omitempty"`
+	ID          string    `json:"id,omitempty"`
+	Kind        MediaKind `json:"kind"`
+	MimeType    string    `json:"mimeType,omitempty"`
+	SizeBytes   int64     `json:"sizeBytes,omitempty"`
+	URL         string    `json:"url,omitempty"`
+	LocalPath   string    `json:"localPath,omitempty"`
+	Data        []byte    `json:"-"`
+	AltText     string    `json:"altText,omitempty"`
+	CoverURL    string    `json:"coverUrl,omitempty"`
+	AspectRatio string    `json:"aspectRatio,omitempty"`
+	Prompt      string    `json:"prompt,omitempty"`
+	ProviderID  string    `json:"providerId,omitempty"`
+	ToolName    string    `json:"toolName,omitempty"`
+	Status      string    `json:"status,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	CreatedAt   string    `json:"createdAt,omitempty"`
 }
 
+// MediaItem is an alias for MediaAttachment used by publishing connectors.
+type MediaItem = MediaAttachment
+
 // IsReady reports whether the attachment is ready to be published (status
-// "ready" or unset, with a non-empty ID or URL).
+// "ready" or unset, with a non-empty ID, URL, LocalPath, or Data).
 func (a MediaAttachment) IsReady() bool {
 	if a.Status != "" && a.Status != MediaStatusReady {
 		return false
 	}
-	return strings.TrimSpace(a.ID) != "" || strings.TrimSpace(a.URL) != ""
+	return strings.TrimSpace(a.ID) != "" ||
+		strings.TrimSpace(a.URL) != "" ||
+		strings.TrimSpace(a.LocalPath) != "" ||
+		len(a.Data) > 0
 }
 
 // MediaError records a non-fatal media generation failure for display in the
@@ -161,6 +177,38 @@ func (c PostContent) MediaByKind(kind string) []MediaAttachment {
 		}
 	}
 	return out
+}
+
+// ParseMedia decodes a draft's Media JSON blob into []MediaItem. It accepts
+// either a JSON array of MediaItem or an object containing "items" or "assets".
+// Empty, null or unrecognized values return nil.
+func ParseMedia(raw json.RawMessage) []MediaItem {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	if raw[0] == '[' {
+		var items []MediaItem
+		if json.Unmarshal(raw, &items) == nil && len(items) > 0 {
+			return items
+		}
+		return nil
+	}
+	if raw[0] == '{' {
+		var env struct {
+			Items  []MediaItem `json:"items"`
+			Assets []MediaItem `json:"assets"`
+		}
+		if json.Unmarshal(raw, &env) == nil {
+			if len(env.Items) > 0 {
+				return env.Items
+			}
+			if len(env.Assets) > 0 {
+				return env.Assets
+			}
+		}
+	}
+	return nil
 }
 
 // Render builds the final post text:

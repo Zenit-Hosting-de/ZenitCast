@@ -36,6 +36,8 @@ const (
 	ActionAccountCreate      = "account.create"
 	ActionAccountDelete      = "account.delete"
 	ActionAccountTest        = "account.test"
+	ActionAccountRefresh     = "account.refresh"
+	ActionAccountVerifyAll   = "account.verify_all"
 	ActionOAuthClientUpdate  = "oauth.client.update"
 	ActionAdapterUnpause     = "llm.unpause"
 	ActionAdapterProbe       = "llm.probe"

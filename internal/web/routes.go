@@ -136,7 +136,9 @@ func (s *Server) routes() {
 	s.handle("POST /api/accounts/oauth/{platform}/start", admin, s.oauthStart)
 	s.handle("GET /api/oauth/{platform}/callback", public, s.oauthCallback)
 	s.handle("DELETE /api/accounts/{id}", admin, s.deleteAccount)
+	s.handle("POST /api/accounts/verify-all", admin, s.verifyAllAccounts)
 	s.handle("POST /api/accounts/{id}/test", admin, s.testAccount)
+	s.handle("POST /api/accounts/{id}/refresh", admin, s.refreshAccount)
 
 	// Campaigns, reports, dashboard.
 	s.handle("GET /api/campaigns", anyUser, s.listCampaigns)

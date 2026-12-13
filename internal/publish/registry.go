@@ -78,6 +78,49 @@ func (r *Registry) AppPassword(platform string) (AppPasswordConnector, bool) {
 	return ac, ok
 }
 
+// Verifier returns the connector for platform if it implements ConnectionVerifier.
+func (r *Registry) Verifier(platform string) (ConnectionVerifier, bool) {
+	c, ok := r.Get(platform)
+	if !ok {
+		return nil, false
+	}
+	vc, ok := c.(ConnectionVerifier)
+	return vc, ok
+}
+
+// Refresher returns the connector for platform if it implements TokenRefresher.
+func (r *Registry) Refresher(platform string) (TokenRefresher, bool) {
+	c, ok := r.Get(platform)
+	if !ok {
+		return nil, false
+	}
+	rc, ok := c.(TokenRefresher)
+	return rc, ok
+}
+
+// VerifyConnection runs VerifyConnection on the registered connector for acc.Platform.
+func (r *Registry) VerifyConnection(ctx context.Context, acc Account) (VerifyResult, error) {
+	c, err := r.MustGet(acc.Platform)
+	if err != nil {
+		return VerifyResult{
+			OK:          false,
+			Status:      StatusError,
+			Message:     VerifyErrorMessage(err),
+			AccountName: acc.DisplayName,
+		}, err
+	}
+	return VerifyConnection(ctx, c, acc)
+}
+
+// RefreshToken runs RefreshToken on the registered connector for acc.Platform.
+func (r *Registry) RefreshToken(ctx context.Context, acc Account) (OAuthResult, error) {
+	c, err := r.MustGet(acc.Platform)
+	if err != nil {
+		return OAuthResult{}, err
+	}
+	return RefreshToken(ctx, c, acc)
+}
+
 // Platforms returns the registered platform ids, sorted.
 func (r *Registry) Platforms() []string {
 	r.mu.RLock()

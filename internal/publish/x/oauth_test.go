@@ -237,11 +237,11 @@ func TestTokenServerError(t *testing.T) {
 	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 	})
-	_, err := f.c.RefreshToken(context.Background(), validCreds())
+	_, err := f.c.refreshToken(context.Background(), validCreds())
 	if publish.ErrorCode(err) != publish.CodeServer || !publish.IsTransient(err) {
 		t.Fatalf("err %v", err)
 	}
-	if _, err := f.c.RefreshToken(context.Background(), Credentials{}); publish.ErrorCode(err) != publish.CodeAuth {
+	if _, err := f.c.refreshToken(context.Background(), Credentials{}); publish.ErrorCode(err) != publish.CodeAuth {
 		t.Fatalf("err %v", err)
 	}
 }

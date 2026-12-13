@@ -106,10 +106,12 @@ type Connector struct {
 }
 
 var (
-	_ publish.Connector        = (*Connector)(nil)
-	_ publish.ConnectionTester = (*Connector)(nil)
-	_ publish.OAuthConnector   = (*Connector)(nil)
-	_ publish.AccountValidator = (*Connector)(nil)
+	_ publish.Connector          = (*Connector)(nil)
+	_ publish.ConnectionTester   = (*Connector)(nil)
+	_ publish.ConnectionVerifier = (*Connector)(nil)
+	_ publish.TokenRefresher     = (*Connector)(nil)
+	_ publish.OAuthConnector     = (*Connector)(nil)
+	_ publish.AccountValidator   = (*Connector)(nil)
 )
 
 // New returns a Mastodon connector.
@@ -378,15 +380,58 @@ func (c *Connector) verify(ctx context.Context, s session) (AccountInfo, error) 
 	return info, nil
 }
 
-// TestConnection verifies the token: "Verbunden als @user@host".
-func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+// VerifyConnection verifies the Mastodon token via verify_credentials and
+// returns structured health details.
+func (c *Connector) VerifyConnection(ctx context.Context, acc publish.Account) (publish.VerifyResult, error) {
+	now := c.now().UTC()
 	s, err := c.session(acc)
 	if err != nil {
-		return "", err
+		return publish.VerifyResult{
+			OK:          false,
+			Status:      publish.VerifyStatusForError(err),
+			Message:     publish.VerifyErrorMessage(err),
+			AccountName: acc.DisplayName,
+			CanRefresh:  false,
+			CheckedAt:   now,
+		}, err
 	}
 	info, err := c.verify(ctx, s)
 	if err != nil {
+		return publish.VerifyResult{
+			OK:          false,
+			Status:      publish.VerifyStatusForError(err),
+			Message:     publish.VerifyErrorMessage(err),
+			AccountName: acc.DisplayName,
+			CanRefresh:  false,
+			CheckedAt:   now,
+		}, err
+	}
+	handle := info.Handle(s.base)
+	return publish.VerifyResult{
+		OK:          true,
+		Status:      publish.StatusConnected,
+		Message:     fmt.Sprintf("Verbunden als %s", handle),
+		AccountName: handle,
+		CanRefresh:  false,
+		CheckedAt:   now,
+	}, nil
+}
+
+// TestConnection verifies the token: "Verbunden als @user@host".
+func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+	res, err := c.VerifyConnection(ctx, acc)
+	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Verbunden als %s", info.Handle(s.base)), nil
+	return res.Message, nil
+}
+
+// RefreshToken implements publish.TokenRefresher: validates the static token
+// and reports CodeRefreshUnsupported because Mastodon tokens do not expire.
+func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {
+	if _, err := c.VerifyConnection(ctx, acc); err != nil {
+		return publish.OAuthResult{}, err
+	}
+	return publish.OAuthResult{}, publish.Permanent(publish.CodeRefreshUnsupported,
+		"Mastodon-Zugriffstoken laufen nicht ab und benötigen keine Erneuerung.", nil)
 }

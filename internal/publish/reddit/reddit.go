@@ -154,11 +154,13 @@ type Connector struct {
 }
 
 var (
-	_ publish.Connector        = (*Connector)(nil)
-	_ publish.ConnectionTester = (*Connector)(nil)
-	_ publish.OAuthConnector   = (*Connector)(nil)
-	_ publish.Renderer         = (*Connector)(nil)
-	_ publish.AccountValidator = (*Connector)(nil)
+	_ publish.Connector          = (*Connector)(nil)
+	_ publish.ConnectionTester   = (*Connector)(nil)
+	_ publish.ConnectionVerifier = (*Connector)(nil)
+	_ publish.TokenRefresher     = (*Connector)(nil)
+	_ publish.OAuthConnector     = (*Connector)(nil)
+	_ publish.Renderer           = (*Connector)(nil)
+	_ publish.AccountValidator   = (*Connector)(nil)
 )
 
 // New returns a Reddit connector.
@@ -697,17 +699,66 @@ func (c *Connector) me(ctx context.Context, s *session) (Me, error) {
 	return m, nil
 }
 
-// TestConnection verifies the token: "Verbunden als u/name (r/subreddit)".
-func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+func (c *Connector) needsRefresh(creds Credentials) bool {
+	if creds.AccessToken == "" {
+		return true
+	}
+	return creds.ExpiresAt != nil && !c.now().Add(15*time.Minute).Before(*creds.ExpiresAt)
+}
+
+// VerifyConnection checks the Reddit token via /api/v1/me and returns
+// structured health details.
+func (c *Connector) VerifyConnection(ctx context.Context, acc publish.Account) (publish.VerifyResult, error) {
+	now := c.now().UTC()
+	var rawCreds Credentials
+	_ = acc.DecodeCredentials(&rawCreds)
+
 	s, err := c.session(ctx, acc)
 	if err != nil {
-		return "", err
+		return publish.VerifyResult{
+			OK:             false,
+			Status:         publish.VerifyStatusForError(err),
+			Message:        publish.VerifyErrorMessage(err),
+			AccountName:    acc.DisplayName,
+			TokenExpiresAt: rawCreds.ExpiresAt,
+			CanRefresh:     rawCreds.RefreshToken != "",
+			NeedsRefresh:   c.needsRefresh(rawCreds),
+			CheckedAt:      now,
+		}, err
 	}
 	m, err := c.me(ctx, s)
 	if err != nil {
+		return publish.VerifyResult{
+			OK:             false,
+			Status:         publish.VerifyStatusForError(err),
+			Message:        publish.VerifyErrorMessage(err),
+			AccountName:    acc.DisplayName,
+			TokenExpiresAt: s.creds.ExpiresAt,
+			CanRefresh:     s.creds.RefreshToken != "",
+			NeedsRefresh:   c.needsRefresh(s.creds),
+			CheckedAt:      now,
+		}, err
+	}
+	name := "u/" + m.Name
+	return publish.VerifyResult{
+		OK:             true,
+		Status:         publish.StatusConnected,
+		Message:        fmt.Sprintf("Verbunden als %s (%s)", name, subredditLabel(s.subreddit)),
+		AccountName:    name,
+		TokenExpiresAt: s.creds.ExpiresAt,
+		CanRefresh:     s.creds.RefreshToken != "",
+		NeedsRefresh:   c.needsRefresh(s.creds),
+		CheckedAt:      now,
+	}, nil
+}
+
+// TestConnection verifies the token: "Verbunden als u/name (r/subreddit)".
+func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+	res, err := c.VerifyConnection(ctx, acc)
+	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Verbunden als u/%s (%s)", m.Name, subredditLabel(s.subreddit)), nil
+	return res.Message, nil
 }
 
 func subredditLabel(sr string) string {
