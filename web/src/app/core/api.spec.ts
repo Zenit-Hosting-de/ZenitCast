@@ -230,4 +230,42 @@ describe('Api', () => {
       'POST /api/accounts/verify-all',
     ]);
   });
+
+  it('calls autopilot status, token refresh, crosspost and retry-failed endpoints', async () => {
+    const { api, requests } = setup({
+      'GET /api/autopilot/status': () => jsonResponse({ enabled: true }),
+      'POST /api/autopilot/token-refresh': () => jsonResponse({ checked: 2, refreshed: 1, failed: 0, results: [] }),
+      'POST /api/autopilot/crosspost': () =>
+        jsonResponse({
+          ideaId: 'i1',
+          postId: 'p1',
+          jobIds: ['j1'],
+          platforms: [{ platform: 'tiktok', mediaFormat: 'vertical-9x16' }],
+          autoApprove: true,
+          autoSchedule: false,
+        }),
+      'POST /api/autopilot/retry-failed': () => jsonResponse({ retried: ['e1'], failed: [] }),
+    });
+
+    await expect(api.autopilotStatus()).resolves.toMatchObject({ enabled: true });
+    await expect(api.triggerTokenRefresh({ accountId: 'a1', force: true })).resolves.toMatchObject({
+      refreshed: 1,
+    });
+    expect(JSON.parse(String(requests[1].body))).toEqual({ accountId: 'a1', force: true });
+
+    await expect(
+      api.startCrosspost({ title: 'Test', platforms: ['tiktok'], autoApprove: true }),
+    ).resolves.toMatchObject({ postId: 'p1' });
+    expect(JSON.parse(String(requests[2].body))).toEqual({
+      title: 'Test',
+      platforms: ['tiktok'],
+      autoApprove: true,
+    });
+
+    await expect(api.retryFailedPublications({ entryIds: ['e1'] })).resolves.toEqual({
+      retried: ['e1'],
+      failed: [],
+    });
+    expect(JSON.parse(String(requests[3].body))).toEqual({ entryIds: ['e1'] });
+  });
 });

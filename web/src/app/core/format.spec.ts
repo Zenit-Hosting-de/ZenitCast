@@ -1,4 +1,6 @@
 import {
+  ACCOUNT_HEALTH,
+  accountStatus,
   characterLimit,
   countCharacters,
   formatBytes,
@@ -82,5 +84,13 @@ describe('format', () => {
     expect(withdrawsDraftApproval('SCHEDULED')).toBe(true);
     expect(withdrawsDraftApproval('FAILED')).toBe(true);
     expect(withdrawsDraftApproval('IN_REVIEW')).toBe(false);
+  });
+
+  it('maps account health states and tiktok platform name', () => {
+    expect(statusOf(ACCOUNT_HEALTH, 'connected')).toEqual({ label: 'Verbunden', badge: 'success' });
+    expect(accountStatus('expiring')).toEqual({ label: 'Läuft bald ab', badge: 'warning' });
+    expect(accountStatus('expired')).toEqual({ label: 'Abgelaufen', badge: 'danger' });
+    expect(accountStatus('error')).toEqual({ label: 'Fehler', badge: 'danger' });
+    expect(platformName('tiktok')).toBe('TikTok');
   });
 });

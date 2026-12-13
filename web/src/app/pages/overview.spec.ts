@@ -1,16 +1,22 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { FETCH } from '../core/api-client';
+import { ZToast } from 'zenit-ui';
+import { ApiClient, FETCH } from '../core/api-client';
 import { Role } from '../core/models';
 import { Session } from '../core/session';
 import { Responder, fakeFetch, jsonResponse } from '../core/testing';
 import { OverviewPage } from './overview';
 
-async function setup(dashboard: Responder, role?: Role) {
-  const fake = fakeFetch({ 'GET /api/dashboard': dashboard });
+async function setup(
+  dashboard: Responder,
+  role?: Role,
+  extraRoutes: Record<string, Responder> = {},
+) {
+  const fake = fakeFetch({ 'GET /api/dashboard': dashboard, ...extraRoutes });
   TestBed.configureTestingModule({
     providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
   });
+  TestBed.inject(ApiClient).csrfToken.set('csrf');
   if (role) {
     TestBed.inject(Session).user.set({
       id: 'u1',
@@ -22,11 +28,17 @@ async function setup(dashboard: Responder, role?: Role) {
     });
   }
   const fixture = TestBed.createComponent(OverviewPage);
-  for (let i = 0; i < 4; i++) {
-    await fixture.whenStable();
-    fixture.detectChanges();
-  }
-  return fixture.nativeElement as HTMLElement;
+  const settle = async () => {
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+  };
+  await settle();
+  return Object.assign(fixture.nativeElement as HTMLElement, {
+    requests: fake.requests,
+    settle,
+  });
 }
 
 const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
@@ -200,5 +212,82 @@ describe('OverviewPage', () => {
     expect(
       [...el.querySelectorAll('button')].some((b) => b.textContent?.includes('Erneut versuchen')),
     ).toBe(true);
+  });
+
+  it('shows platform health & autopilot summary and retries failed publications', async () => {
+    const el = await setup(() => jsonResponse(fresh), 'REVIEWER', {
+      'GET /api/autopilot/status': () =>
+        jsonResponse({
+          enabled: true,
+          workerAlive: true,
+          schedulerRunning: true,
+          updatedAt: inHours(0),
+          summary: {
+            healthyAccounts: 2,
+            expiringAccounts: 1,
+            expiredOrErrorAccounts: 0,
+            scheduledCount: 3,
+            retryQueueCount: 1,
+            failedCount: 1,
+            activeRateLimits: 0,
+          },
+          tokenRefresh: {
+            enabled: true,
+            leadTimeSeconds: 3600,
+            refreshedCount: 1,
+            failedCount: 0,
+            expiringSoonCount: 1,
+          },
+          platformHealth: [],
+          rateLimits: [],
+          retryQueue: [],
+          failedPublications: [
+            {
+              entryId: 'entry-fail-1',
+              draftId: 'draft-fail-1',
+              platform: 'tiktok',
+              excerpt: 'Video-Teaser',
+              plannedAt: inHours(-1),
+              attempts: 3,
+              lastError: 'Upload fehlgeschlagen',
+              canRetry: true,
+            },
+          ],
+        }),
+      'POST /api/autopilot/retry-failed': () =>
+        jsonResponse({ retried: ['entry-fail-1'], failed: [] }),
+    });
+
+    const text = el.textContent ?? '';
+    expect(text).toContain('Plattform-Health & Autopilot');
+    expect(text).toContain('2 verbunden');
+    expect(text).toContain('1 Tokens laufen bald ab');
+    expect(text).toContain('1 aktive Retries');
+    expect(text).toContain('Video-Teaser');
+    expect(text).toContain('Upload fehlgeschlagen');
+    expect(el.querySelector('a[href="/autopilot"]')).toBeTruthy();
+
+    const retryBtn = el.querySelector(
+      'button[aria-label="Veröffentlichung TikTok erneut versuchen"]',
+    ) as HTMLButtonElement;
+    expect(retryBtn).toBeTruthy();
+    retryBtn.click();
+    await el.settle();
+
+    const retryCall = el.requests.find((r) => r.url === '/api/autopilot/retry-failed');
+    expect(retryCall).toBeTruthy();
+    expect(JSON.parse(String(retryCall!.body))).toEqual({ entryIds: ['entry-fail-1'] });
+    expect(TestBed.inject(ZToast).toasts().at(-1)?.text).toContain(
+      'Veröffentlichung wird erneut versucht',
+    );
+  });
+
+  it('stays stable when autopilot status fails and hides retry from editors', async () => {
+    const el = await setup(() => jsonResponse(fresh), 'EDITOR', {
+      'GET /api/autopilot/status': () =>
+        jsonResponse({ error: { code: 'internal', message: 'Autopilot aus' } }, 500),
+    });
+    expect(el.textContent).toContain('Übersicht');
+    expect(el.textContent).not.toContain('Plattform-Health & Autopilot');
   });
 });

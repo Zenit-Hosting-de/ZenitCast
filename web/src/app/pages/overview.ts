@@ -1,4 +1,4 @@
-import { Component, computed, inject, resource } from '@angular/core';
+import { Component, computed, inject, resource, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -18,6 +18,7 @@ import {
   ZRows,
   ZTable,
   ZTableContainer,
+  ZToast,
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import {
@@ -28,9 +29,10 @@ import {
   platformName,
   statusOf,
 } from '../core/format';
-import { Dashboard } from '../core/models';
+import { Dashboard, FailedPublicationItem } from '../core/models';
 import { formatRelative } from '../core/relative-time';
 import { Session } from '../core/session';
+import { actionErrorMessage } from '../shared/action-error';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { excerpt } from '../shared/report';
@@ -224,6 +226,104 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
           }
         </z-panel>
 
+        @if (autopilotValue(); as ap) {
+          <z-panel title="Plattform-Health & Autopilot" headingLevel="2" flush>
+            <a zPanelActions zBtn="ghost" size="sm" routerLink="/autopilot">Autopilot öffnen</a>
+            <div class="app-panel-inset">
+              <div class="z-cluster">
+                <z-badge [status]="ap.enabled ? 'success' : 'neutral'" dot>
+                  {{ ap.enabled ? 'Autopilot aktiv' : 'Autopilot deaktiviert' }}
+                </z-badge>
+                <z-badge status="success" dot>
+                  {{ num(ap.summary.healthyAccounts) }} verbunden
+                </z-badge>
+                @if (ap.summary.expiringAccounts > 0) {
+                  <z-badge status="warning" dot>
+                    {{ num(ap.summary.expiringAccounts) }} Tokens laufen bald ab
+                  </z-badge>
+                }
+                @if (ap.summary.expiredOrErrorAccounts > 0) {
+                  <z-badge status="danger" dot>
+                    {{ num(ap.summary.expiredOrErrorAccounts) }} fehlerhaft
+                  </z-badge>
+                }
+                @if (ap.summary.retryQueueCount > 0) {
+                  <z-badge status="info" dot>
+                    {{ num(ap.summary.retryQueueCount) }} aktive Retries
+                  </z-badge>
+                }
+                @if (ap.summary.activeRateLimits > 0) {
+                  <z-badge status="warning" dot>
+                    {{ num(ap.summary.activeRateLimits) }} Rate-Limits
+                  </z-badge>
+                }
+              </div>
+              @if (
+                ap.summary.expiringAccounts > 0 ||
+                ap.summary.expiredOrErrorAccounts > 0 ||
+                ap.summary.retryQueueCount > 0
+              ) {
+                <p class="app-text z-muted">
+                  @if (ap.summary.expiringAccounts > 0 || ap.summary.expiredOrErrorAccounts > 0) {
+                    Prüfe ablaufende oder fehlerhafte Plattform-Tokens im Autopilot.
+                  }
+                  @if (ap.summary.retryQueueCount > 0) {
+                    {{ num(ap.summary.retryQueueCount) }} Veröffentlichungen warten in der
+                    Smart-Retry-Queue.
+                  }
+                </p>
+              }
+            </div>
+            @if (ap.failedPublications.length > 0) {
+              <z-table-container ariaLabel="Fehlgeschlagene Veröffentlichungen im Autopilot">
+                <table zTable>
+                  <thead>
+                    <tr>
+                      <th scope="col">Plattform</th>
+                      <th scope="col">Text</th>
+                      <th scope="col">Fehler</th>
+                      <th scope="col"><span class="z-visually-hidden">Aktionen</span></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (item of ap.failedPublications; track item.entryId) {
+                      <tr>
+                        <td>{{ platform(item.platform) }}</td>
+                        <td>
+                          <a [routerLink]="['/review', item.draftId]">{{
+                            item.excerpt || '(ohne Text)'
+                          }}</a>
+                        </td>
+                        <td>{{ item.lastError }}</td>
+                        <td>
+                          @if (canReview() && item.canRetry) {
+                            <div class="app-actions">
+                              <button
+                                zBtn="secondary"
+                                size="sm"
+                                type="button"
+                                [loading]="retryingEntry() === item.entryId"
+                                [attr.aria-label]="
+                                  'Veröffentlichung ' +
+                                  platform(item.platform) +
+                                  ' erneut versuchen'
+                                "
+                                (click)="retryFailedEntry(item)"
+                              >
+                                Erneut versuchen
+                              </button>
+                            </div>
+                          }
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </z-table-container>
+            }
+          </z-panel>
+        }
+
         <div class="app-columns">
           <z-panel title="LLM-Adapter" headingLevel="2" flush>
             <a zPanelActions zBtn="ghost" size="sm" routerLink="/llm">Verwalten</a>
@@ -317,13 +417,24 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
 export class OverviewPage {
   private readonly api = inject(Api);
   private readonly session = inject(Session);
+  private readonly toast = inject(ZToast);
 
   protected readonly data = resource({
     loader: ({ abortSignal }) => this.api.dashboard(abortSignal),
   });
+  /** Loaded independently so an unavailable autopilot endpoint never breaks the overview. */
+  protected readonly autopilot = resource({
+    loader: ({ abortSignal }) => this.api.autopilotStatus(abortSignal).catch(() => undefined),
+  });
+
+  protected readonly canReview = computed(() => this.session.hasRole('REVIEWER'));
+  protected readonly retryingEntry = signal<string | null>(null);
 
   /** The dashboard, or undefined while loading or after an error (value() throws then). */
   private readonly value = computed(() => (this.data.hasValue() ? this.data.value() : undefined));
+  protected readonly autopilotValue = computed(() =>
+    this.autopilot.hasValue() ? this.autopilot.value() : undefined,
+  );
 
   protected readonly sub = computed(() => {
     const n = this.value()?.pendingReview;
@@ -386,5 +497,23 @@ export class OverviewPage {
   }
   protected excerpt(text: string): string {
     return excerpt(text);
+  }
+
+  protected async retryFailedEntry(item: FailedPublicationItem): Promise<void> {
+    this.retryingEntry.set(item.entryId);
+    try {
+      const res = await this.api.retryFailedPublications({ entryIds: [item.entryId] });
+      if (res.failed.length > 0) {
+        this.toast.error(res.failed[0].error || 'Wiederholung fehlgeschlagen');
+      } else {
+        this.toast.success('Veröffentlichung wird erneut versucht');
+      }
+      this.autopilot.reload();
+      this.data.reload();
+    } catch (err) {
+      this.toast.error(actionErrorMessage(err));
+    } finally {
+      this.retryingEntry.set(null);
+    }
   }
 }

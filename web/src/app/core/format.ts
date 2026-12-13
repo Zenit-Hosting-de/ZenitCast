@@ -7,6 +7,7 @@ import {
   LLMJobStatus,
   MCPTransport,
   MediaCapability,
+  PlatformHealthStatus,
   PublicationStatus,
   Role,
   ScheduleStatus,
@@ -216,18 +217,15 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${dec.format(bytes / (1024 * 1024 * 1024))}\u00a0GB`;
 }
 
+export const ACCOUNT_HEALTH: Record<PlatformHealthStatus, StatusLabel> = {
+  connected: { label: 'Verbunden', badge: 'success' },
+  expiring: { label: 'Läuft bald ab', badge: 'warning' },
+  expired: { label: 'Abgelaufen', badge: 'danger' },
+  error: { label: 'Fehler', badge: 'danger' },
+};
 /** Status of a platform account as a word. */
 export function accountStatus(status: string): StatusLabel {
-  switch (status) {
-    case 'connected':
-      return { label: 'Verbunden', badge: 'success' };
-    case 'expired':
-      return { label: 'Abgelaufen', badge: 'warning' };
-    case 'error':
-      return { label: 'Fehler', badge: 'danger' };
-    default:
-      return { label: status || 'Unbekannt', badge: 'neutral' };
-  }
+  return statusOf(ACCOUNT_HEALTH, status);
 }
 
 /** Fallback lookup with neutral badge for unknown values. */
@@ -248,6 +246,7 @@ const PLATFORM_NAMES: Record<string, string> = {
   mastodon: 'Mastodon',
   bluesky: 'Bluesky',
   meta: 'Meta',
+  tiktok: 'TikTok',
   linkedin: 'LinkedIn',
   x: 'X',
   reddit: 'Reddit',
@@ -278,6 +277,7 @@ const DEFAULT_LIMITS: Record<string, number> = {
   x: 280,
   linkedin: 3000,
   meta: 2200,
+  tiktok: 2200,
   reddit: 40000,
   tiktok: 2200,
   instagram: 2200,

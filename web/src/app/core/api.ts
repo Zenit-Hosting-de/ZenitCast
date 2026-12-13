@@ -10,6 +10,7 @@ import {
   AdapterState,
   AdapterStats,
   AuditEntry,
+  AutopilotStatus,
   Campaign,
   CampaignInput,
   CampaignReport,
@@ -17,6 +18,8 @@ import {
   ConfigExport,
   ConfigHistoryEntry,
   CreateUserRequest,
+  CrosspostRequest,
+  CrosspostResult,
   Dashboard,
   DraftDetail,
   DraftListItem,
@@ -42,6 +45,7 @@ import {
   PlatformDraft,
   PlatformInfo,
   RegenerateMediaRequest,
+  RetryFailedResult,
   ScheduleEntry,
   ScheduleListItem,
   ScheduleRequest,
@@ -55,6 +59,7 @@ import {
   SourceItem,
   SourceType,
   TimeSlot,
+  TokenRefreshRunResult,
   UpdateUserRequest,
   User,
   WebhookAccountRequest,
@@ -455,6 +460,25 @@ export class Api {
   }
   mcpServerTools(id: string, signal?: AbortSignal): Promise<MCPTool[]> {
     return this.http.get(`/mcp/servers/${enc(id)}/tools`, { signal });
+  }
+
+  // Autopilot
+  autopilotStatus(signal?: AbortSignal): Promise<AutopilotStatus> {
+    return this.http.get('/autopilot/status', { signal });
+  }
+  triggerTokenRefresh(
+    body: { accountId?: string; force?: boolean } = {},
+  ): Promise<TokenRefreshRunResult> {
+    return this.http.post('/autopilot/token-refresh', body);
+  }
+  startCrosspost(body: CrosspostRequest): Promise<CrosspostResult> {
+    return this.http.post('/autopilot/crosspost', body);
+  }
+  retryFailedPublications(body: {
+    entryIds?: string[];
+    all?: boolean;
+  }): Promise<RetryFailedResult> {
+    return this.http.post('/autopilot/retry-failed', body);
   }
 
   /** WebSocket URL of a CLI session (install, login, uninstall). */
