@@ -21,3 +21,7 @@
 - Multi-Plattform-Crosspost (`internal/pipeline/crosspost.go`) mit Formatprofilen (`vertical-9x16`, `feed-post`), Quality-Check, Auto-Approve & Auto-Schedule.
 - Autopilot-Status & Retry-Failed (`internal/schedule/autopilot.go`, `internal/web/handlers_autopilot.go`, `/api/autopilot/*`).
 - Metrics-Worker & Observability (`internal/worker/metrics.go`, `internal/web/metrics.go`).
+
+## Ticket 5 – Google Flow Prompt-Studio & Media-Inbox
+- Google Flow Prompt-Studio (`internal/content/flow.go`, `/api/flow/*`).
+- Automatic Media-Inbox (`internal/media/inbox/`, Watch-Folder + HTTP Upload + ElevenLabs Voiceover, `/api/media/inbox/*`, Migration `00017_flow_and_media_inbox.sql`).

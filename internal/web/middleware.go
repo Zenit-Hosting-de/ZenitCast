@@ -248,16 +248,21 @@ func (s *Server) checkOrigin(next http.Handler) http.Handler {
 	})
 }
 
-// limitBody caps every request body at the upload limit. Handlers apply
+// limitBody caps every request body at the upload limit (or the higher
+// media-inbox limit for POST /api/media/inbox/upload). Handlers apply
 // their own, smaller limits on top (JSON bodies).
 func (s *Server) limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength > s.opts.MaxUploadBytes {
+		limit := s.opts.MaxUploadBytes
+		if r.Method == http.MethodPost && r.URL.Path == "/api/media/inbox/upload" && s.opts.MaxMediaUploadBytes > limit {
+			limit = s.opts.MaxMediaUploadBytes
+		}
+		if r.ContentLength > limit {
 			writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "Die Anfrage ist zu groß.", nil)
 			return
 		}
 		if r.Body != nil && r.Body != http.NoBody {
-			r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxUploadBytes)
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})

@@ -23,11 +23,13 @@ import (
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/content"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcpclient"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/inbox"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
@@ -44,6 +46,8 @@ const (
 	DefaultMaxBodyBytes = 1 << 20
 	// DefaultMaxUploadBytes bounds multipart uploads (credential archives).
 	DefaultMaxUploadBytes = 16 << 20
+	// DefaultMaxMediaUploadBytes bounds multipart uploads to /api/media/inbox/upload.
+	DefaultMaxMediaUploadBytes = inbox.DefaultMaxFileBytes + (1 << 20)
 	// OAuthStateTTL is how long an OAuth state stays valid.
 	OAuthStateTTL = 15 * time.Minute
 )
@@ -65,17 +69,19 @@ type Options struct {
 	// version. Empty means the current key of Keyring only.
 	KeyVersions []int
 
-	Review   *review.Service   // default review.New(Store, {Validate: Pipeline.Validate})
-	Pipeline *pipeline.Service // ideas, drafts, regenerate
-	Schedule *schedule.Service // planning endpoints
-	Poller   *source.Poller    // POST /api/sources/{id}/poll
-	Sources  *source.Registry  // default Poller.Registry() or source.DefaultRegistry()
-	Jobs     *jobs.Client      // POST /api/llm/jobs/{id}/retry
-	Queue    *jobs.Queue       // queue statistics
-	Sessions *sessions.Hub     // CLI sessions, probes, unpause
-	Presets  *llm.PresetRegistry
-	Registry *publish.Registry // platform connectors
-	Vault    *Vault            // default NewVault(Store, Keyring)
+	Review     *review.Service   // default review.New(Store, {Validate: Pipeline.Validate})
+	Pipeline   *pipeline.Service // ideas, drafts, regenerate
+	Schedule   *schedule.Service // planning endpoints
+	Poller     *source.Poller    // POST /api/sources/{id}/poll
+	Sources    *source.Registry  // default Poller.Registry() or source.DefaultRegistry()
+	Jobs       *jobs.Client      // POST /api/llm/jobs/{id}/retry
+	Queue      *jobs.Queue       // queue statistics
+	Sessions   *sessions.Hub     // CLI sessions, probes, unpause
+	Presets    *llm.PresetRegistry
+	Registry   *publish.Registry // platform connectors
+	Vault      *Vault            // default NewVault(Store, Keyring)
+	FlowStudio *content.FlowStudio
+	MediaInbox *inbox.Service
 
 	// PublicURL is ZENITCAST_PUBLIC_URL without trailing slash (OAuth
 	// redirect URIs).
@@ -110,10 +116,11 @@ type Options struct {
 	// Frontend overrides the embedded Angular build (tests).
 	Frontend http.FileSystem
 
-	Logger         *slog.Logger
-	MaxBodyBytes   int64
-	MaxUploadBytes int64
-	Now            func() time.Time
+	Logger              *slog.Logger
+	MaxBodyBytes        int64
+	MaxUploadBytes      int64
+	MaxMediaUploadBytes int64
+	Now                 func() time.Time
 }
 
 // Server serves the API, the frontend and the health endpoints.
@@ -169,8 +176,22 @@ func New(opts Options) (*Server, error) {
 	if opts.MaxUploadBytes <= 0 {
 		opts.MaxUploadBytes = DefaultMaxUploadBytes
 	}
+	if opts.MaxMediaUploadBytes <= 0 {
+		if opts.MediaInbox != nil {
+			opts.MaxMediaUploadBytes = opts.MediaInbox.MaxBytes() + (1 << 20)
+		} else {
+			opts.MaxMediaUploadBytes = DefaultMaxMediaUploadBytes
+		}
+	}
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.FlowStudio == nil {
+		opts.FlowStudio = content.NewFlowStudio(content.Options{
+			Store: opts.Store,
+			Brand: opts.Settings.Brand,
+			Now:   opts.Now,
+		})
 	}
 	if opts.Sources == nil {
 		if opts.Poller != nil {

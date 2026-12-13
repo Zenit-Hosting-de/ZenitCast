@@ -120,6 +120,26 @@ func TestLimitBody(t *testing.T) {
 	if c := do(strings.Repeat("x", 17), true); c != http.StatusRequestEntityTooLarge {
 		t.Fatalf("chunked too large: %d", c)
 	}
+
+	// Media inbox upload uses MaxMediaUploadBytes while other endpoints stay at MaxUploadBytes.
+	sMedia := &Server{opts: Options{MaxUploadBytes: 16, MaxMediaUploadBytes: 64}}
+	hm := sMedia.limitBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	rec := httptest.NewRecorder()
+	hm.ServeHTTP(rec, httptest.NewRequest("POST", "/api/media/inbox/upload", strings.NewReader(strings.Repeat("m", 32))))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("media upload within media limit: %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	hm.ServeHTTP(rec, httptest.NewRequest("POST", "/api/media/inbox/upload", strings.NewReader(strings.Repeat("m", 65))))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("media upload above media limit: %d", rec.Code)
+	}
 }
 
 func TestHTTPServerTimeouts(t *testing.T) {

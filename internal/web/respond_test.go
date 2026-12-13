@@ -13,6 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/content"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/inbox"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/schedule"
@@ -138,6 +142,13 @@ func TestFailMapping(t *testing.T) {
 		{"platform error", publish.Permanent(publish.CodeAuth, "Zugang abgelaufen", nil), 502, "platform_error", ""},
 		{"body too large", &http.MaxBytesError{Limit: 10}, 413, "too_large", ""},
 		{"api error", invalid("x", "kaputt"), 422, "invalid", "x"},
+		{"flow validation", &content.ValidationError{Path: "topic", Message: "fehlt"}, 422, "invalid", "topic"},
+		{"duplicate media", &inbox.DuplicateError{ExistingID: uuid.New(), SHA256Hash: "abc"}, 409, "duplicate_media", "existingId"},
+		{"empty media", inbox.ErrEmptyFile, 422, "invalid", "file"},
+		{"media too large", inbox.ErrFileTooLarge, 413, "too_large", ""},
+		{"unsupported media", inbox.ErrUnsupportedMedia, 415, "unsupported_media_type", "file"},
+		{"invalid media input", fmt.Errorf("%w: ungültige voiceId", inbox.ErrInvalidInput), 422, "invalid", ""},
+		{"watch folder disabled", inbox.ErrWatchDirUnconfigured, 409, "watch_folder_disabled", ""},
 		{"unavailable", errUnavailable, 503, "unavailable", ""},
 		{"unknown", errors.New("pq: password=hunter2 connection refused"), 500, "internal", ""},
 		// Cancelled by the server, not the client: still an internal error.

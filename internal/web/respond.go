@@ -13,7 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/content"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/inbox"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
@@ -90,6 +92,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ae *apiError
 	var sve *settings.ValidationError
 	var ie *pipeline.InputError
+	var cve *content.ValidationError
+	var dup *inbox.DuplicateError
 	var fe *source.FetchError
 	var pe *publish.Error
 	var mbe *http.MaxBytesError
@@ -98,6 +102,26 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeErr(w, ae.status, ae.code, ae.message, ae.details)
 	case errors.As(err, &mbe):
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "Die Anfrage ist zu groß.", nil)
+	case errors.As(err, &cve):
+		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Prüfe deine Eingaben.", []Detail{{Path: cve.Path, Message: cve.Message}})
+	case errors.Is(err, content.ErrInvalidInput):
+		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Prüfe deine Eingaben.", nil)
+	case errors.As(err, &dup):
+		var details []Detail
+		if dup.ExistingID != uuid.Nil {
+			details = []Detail{{Path: "existingId", Message: dup.ExistingID.String()}}
+		}
+		writeErr(w, http.StatusConflict, "duplicate_media", "Diese Datei befindet sich bereits in der Media-Inbox.", details)
+	case errors.Is(err, inbox.ErrEmptyFile):
+		writeErr(w, http.StatusUnprocessableEntity, "invalid", "Die hochgeladene Datei ist leer.", []Detail{{Path: "file", Message: "Die Datei darf nicht leer sein."}})
+	case errors.Is(err, inbox.ErrFileTooLarge):
+		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "Die Mediendatei überschreitet das Größenlimit.", nil)
+	case errors.Is(err, inbox.ErrUnsupportedMedia):
+		writeErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Nicht unterstütztes Dateiformat. Erlaubt sind MP4, WebM, PNG und JPG.", []Detail{{Path: "file", Message: "Nur MP4, WebM, PNG und JPG werden unterstützt."}})
+	case errors.Is(err, inbox.ErrInvalidInput):
+		writeErr(w, http.StatusUnprocessableEntity, "invalid", trimPrefix(err.Error()), nil)
+	case errors.Is(err, inbox.ErrWatchDirUnconfigured):
+		writeErr(w, http.StatusConflict, "watch_folder_disabled", "Es ist kein Watch-Folder konfiguriert (ZENITCAST_MEDIA_INBOX_DIR).", nil)
 	case errors.As(err, &sve):
 		details := make([]Detail, 0, len(sve.Fields))
 		for _, f := range sve.Fields {
