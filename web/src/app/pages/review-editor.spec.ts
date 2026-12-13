@@ -863,6 +863,9 @@ describe('ReviewEditorPage save', () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     const createObjectURL = vi.fn(() => 'blob:sub-1');
     const revokeObjectURL = vi.fn();
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
     URL.createObjectURL = createObjectURL;
@@ -936,8 +939,18 @@ describe('ReviewEditorPage save', () => {
 
       button(el, 'Herunterladen').click();
       expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(anchorClick).toHaveBeenCalledTimes(1);
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:sub-1');
+
+      const formatSelect = el.querySelector('#sub-format') as HTMLSelectElement;
+      formatSelect.value = 'vtt';
+      formatSelect.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      expect(el.querySelector('[data-testid="subtitle-preview"]')?.textContent).toContain(
+        'WEBVTT',
+      );
     } finally {
+      anchorClick.mockRestore();
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
       vi.unstubAllGlobals();

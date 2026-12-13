@@ -211,6 +211,35 @@ describe('AnalyticsPage', () => {
     expect(el.querySelector('a[href="/review"]')).toBeTruthy();
   });
 
+  it('handles null arrays from the backend gracefully', async () => {
+    const partial = {
+      windowDays: 30,
+      platform: '',
+      generatedAt: '2026-12-12T10:00:00Z',
+      summary: {
+        totalPosts: 2,
+        totalImpressions: 500,
+        totalLikes: 20,
+        totalComments: 3,
+        totalShares: 2,
+        totalClicks: 10,
+        avgEngagementRate: 5.0,
+      },
+      byPlatform: null,
+      byHookPattern: null,
+      byPostingTime: null,
+      byMediaFormat: null,
+      topPosts: null,
+      learnings: null,
+      promptPreview: '',
+    };
+    const { el } = await setup({
+      'GET /api/analytics/performance': () => jsonResponse(partial),
+    });
+    expect(el.textContent).toContain('500');
+    expect(el.textContent).toContain('Keine Plattform-Daten');
+  });
+
   it('offers retry when loading performance data fails', async () => {
     let fail = true;
     const { fixture, el } = await setup({

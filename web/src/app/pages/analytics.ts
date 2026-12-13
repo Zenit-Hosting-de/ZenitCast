@@ -152,19 +152,22 @@ export function formatPostingSlot(weekday: number, hour: number): string {
           <z-metrics>
             <z-metric
               label="Veröffentlichte Posts"
-              [value]="num(r.summary.totalPosts)"
+              [value]="num(r.summary?.totalPosts ?? 0)"
               [sub]="windowSub(r)"
             />
-            <z-metric label="Impressionen / Views" [value]="num(r.summary.totalImpressions)" />
+            <z-metric
+              label="Impressionen / Views"
+              [value]="num(r.summary?.totalImpressions ?? 0)"
+            />
             <z-metric
               label="Interaktionen"
               [value]="num(summaryInteractions(r.summary))"
               [sub]="interactionSub(r.summary)"
             />
-            <z-metric label="Klicks" [value]="num(r.summary.totalClicks)" />
+            <z-metric label="Klicks" [value]="num(r.summary?.totalClicks ?? 0)" />
             <z-metric
               label="Ø Engagement-Rate"
-              [value]="rate(r.summary.avgEngagementRate)"
+              [value]="rate(r.summary?.avgEngagementRate)"
               [sub]="r.generatedAt ? 'Stand ' + date(r.generatedAt) : ''"
             />
           </z-metrics>
@@ -172,13 +175,13 @@ export function formatPostingSlot(weekday: number, hour: number): string {
 
         <z-panel title="Top-Learnings für künftige Prompts" headingLevel="2">
           <div class="app-content">
-            @if (r.learnings.length === 0) {
+            @if ((r.learnings ?? []).length === 0) {
               <p class="app-text z-muted">
                 Noch nicht genug Daten für abgeleitete Prompt-Learnings in diesem Zeitraum.
               </p>
             } @else {
               <ul class="app-list">
-                @for (learning of r.learnings; track $index) {
+                @for (learning of r.learnings ?? []; track $index) {
                   <li>{{ learning }}</li>
                 }
               </ul>
@@ -195,7 +198,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
         </z-panel>
 
         <z-panel title="Plattform-Vergleich" headingLevel="2" flush>
-          @if (r.byPlatform.length === 0) {
+          @if ((r.byPlatform ?? []).length === 0) {
             <z-empty-state title="Keine Plattform-Daten">
               Für den gewählten Filter liegen noch keine Plattform-Auswertungen vor.
             </z-empty-state>
@@ -216,7 +219,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
                   </tr>
                 </thead>
                 <tbody>
-                  @for (p of r.byPlatform; track p.platform) {
+                  @for (p of r.byPlatform ?? []; track p.platform) {
                     <tr>
                       <th scope="row">{{ platformLabel(p.platform) }}</th>
                       <td class="z-mono" zNum>{{ num(p.posts) }}</td>
@@ -237,7 +240,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
 
         <div class="app-columns">
           <z-panel title="Hook-Muster-Performance" headingLevel="2" flush>
-            @if (r.byHookPattern.length === 0) {
+            @if ((r.byHookPattern ?? []).length === 0) {
               <z-empty-state title="Noch keine Hook-Muster">
                 Hook-Muster werden aus den Einstiegen veröffentlichter Posts ermittelt.
               </z-empty-state>
@@ -253,7 +256,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
                     </tr>
                   </thead>
                   <tbody>
-                    @for (h of r.byHookPattern; track h.pattern) {
+                    @for (h of r.byHookPattern ?? []; track h.pattern) {
                       <tr>
                         <td>
                           <div>{{ h.label || h.pattern }}</div>
@@ -273,7 +276,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
           </z-panel>
 
           <z-panel title="Medienformat-Performance" headingLevel="2" flush>
-            @if (r.byMediaFormat.length === 0) {
+            @if ((r.byMediaFormat ?? []).length === 0) {
               <z-empty-state title="Noch keine Medienformate">
                 Sobald Posts mit verschiedenen Medienformaten ausgewertet sind, erscheinen sie hier.
               </z-empty-state>
@@ -289,7 +292,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
                     </tr>
                   </thead>
                   <tbody>
-                    @for (m of r.byMediaFormat; track m.format) {
+                    @for (m of r.byMediaFormat ?? []; track m.format) {
                       <tr>
                         <th scope="row">{{ m.label || m.format }}</th>
                         <td class="z-mono" zNum>{{ num(m.posts) }}</td>
@@ -305,7 +308,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
         </div>
 
         <z-panel title="Beste Posting-Zeiten" headingLevel="2" flush>
-          @if (r.byPostingTime.length === 0) {
+          @if ((r.byPostingTime ?? []).length === 0) {
             <z-empty-state title="Noch keine Zeitfenster-Daten">
               Sobald genügend veröffentlichte Posts vorliegen, zeigt diese Übersicht die besten
               Wochentage und Uhrzeiten.
@@ -322,7 +325,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
                   </tr>
                 </thead>
                 <tbody>
-                  @for (t of r.byPostingTime; track t.weekday + '-' + t.hour) {
+                  @for (t of r.byPostingTime ?? []; track t.weekday + '-' + t.hour) {
                     <tr>
                       <th scope="row">{{ slot(t.weekday, t.hour) }}</th>
                       <td class="z-mono" zNum>{{ num(t.posts) }}</td>
@@ -337,7 +340,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
         </z-panel>
 
         <z-panel title="Top-Posts" headingLevel="2" flush>
-          @if (r.topPosts.length === 0) {
+          @if ((r.topPosts ?? []).length === 0) {
             <z-empty-state title="Noch keine Top-Posts">
               Veröffentlichte Posts mit abgerufenen Kennzahlen erscheinen hier nach Score sortiert.
             </z-empty-state>
@@ -358,7 +361,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
                   </tr>
                 </thead>
                 <tbody>
-                  @for (post of r.topPosts; track post.publicationId) {
+                  @for (post of r.topPosts ?? []; track post.publicationId) {
                     <tr>
                       <td><app-time [value]="post.publishedAt" withDate /></td>
                       <td>
@@ -464,12 +467,12 @@ export class AnalyticsPage {
     return `${r.windowDays} Tage · ${scope}`;
   }
 
-  protected summaryInteractions(s: PerformanceSummary): number {
-    return (s.totalLikes ?? 0) + (s.totalComments ?? 0) + (s.totalShares ?? 0);
+  protected summaryInteractions(s: PerformanceSummary | undefined): number {
+    return (s?.totalLikes ?? 0) + (s?.totalComments ?? 0) + (s?.totalShares ?? 0);
   }
 
-  protected interactionSub(s: PerformanceSummary): string {
-    return `${formatNumber(s.totalLikes)} Likes · ${formatNumber(s.totalComments)} Komm. · ${formatNumber(s.totalShares)} Shares`;
+  protected interactionSub(s: PerformanceSummary | undefined): string {
+    return `${formatNumber(s?.totalLikes ?? 0)} Likes · ${formatNumber(s?.totalComments ?? 0)} Komm. · ${formatNumber(s?.totalShares ?? 0)} Shares`;
   }
 
   protected postInteractions(p: TopPerformancePost): number {

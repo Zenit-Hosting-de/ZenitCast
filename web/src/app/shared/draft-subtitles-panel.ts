@@ -201,16 +201,28 @@ export class DraftSubtitlesPanel {
     if (!res) {
       return '';
     }
+    const chosen = this.format();
+    if (res.subtitleAttachment?.format === chosen && res.subtitleAttachment.content) {
+      return res.subtitleAttachment.content;
+    }
     return (
+      (chosen === 'vtt' ? res.vtt : res.srt) ||
       res.subtitleAttachment?.content ||
-      (this.format() === 'vtt' ? res.vtt : res.srt) ||
       res.srt ||
-      res.vtt
+      res.vtt ||
+      ''
     );
   });
 
   protected attachmentFormat(res: SubtitleResult): string {
-    return res.subtitleAttachment?.format || this.format();
+    const chosen = this.format();
+    if (chosen === 'vtt' && res.vtt) {
+      return 'vtt';
+    }
+    if (chosen === 'srt' && res.srt) {
+      return 'srt';
+    }
+    return res.subtitleAttachment?.format || chosen;
   }
 
   protected async generate(): Promise<void> {
@@ -258,8 +270,12 @@ export class DraftSubtitlesPanel {
   }
 
   protected async copy(text: string): Promise<void> {
+    if (!globalThis.navigator?.clipboard?.writeText) {
+      this.toast.error('Untertitel konnten nicht kopiert werden');
+      return;
+    }
     try {
-      await globalThis.navigator?.clipboard?.writeText(text);
+      await globalThis.navigator.clipboard.writeText(text);
       this.toast.success('Untertitel kopiert');
     } catch {
       this.toast.error('Untertitel konnten nicht kopiert werden');
@@ -268,7 +284,10 @@ export class DraftSubtitlesPanel {
 
   protected download(res: SubtitleResult, text: string): void {
     const ext = this.attachmentFormat(res);
-    const filename = res.subtitleAttachment?.filename || `subtitles-${this.draftId()}.${ext}`;
+    const filename =
+      res.subtitleAttachment?.format === ext && res.subtitleAttachment?.filename
+        ? res.subtitleAttachment.filename
+        : `subtitles-${this.draftId()}.${ext}`;
     const mime = ext === 'vtt' ? 'text/vtt;charset=utf-8' : 'application/x-subrip;charset=utf-8';
     const blob = new Blob([text], { type: mime });
     const url = URL.createObjectURL(blob);

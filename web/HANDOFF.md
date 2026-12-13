@@ -18,5 +18,9 @@
 ## Verifikation
 - `cd web && npm run lint && npm test && npm run build`:
   - `eslint "src/**/*.ts" && stylelint "src/**/*.css"`: ohne Fehler/Warnungen grün.
-  - `ng test --watch=false`: **37 Testdateien / 353 Tests bestanden** (u. a. `format.spec.ts`, `api.spec.ts`, `account-setup.spec.ts`, `oauth-client-form.spec.ts`, `accounts.spec.ts`, `review-editor.spec.ts`, `overview.spec.ts`, `analytics.spec.ts`).
+  - `ng test --watch=false`: **37 Testdateien / 354 Tests bestanden** (ohne Konsole-/jsdom-Warnungen; u. a. `format.spec.ts`, `api.spec.ts`, `account-setup.spec.ts`, `oauth-client-form.spec.ts`, `accounts.spec.ts`, `review-editor.spec.ts`, `overview.spec.ts`, `analytics.spec.ts`).
   - `ng build && node scripts/keep-dist.mjs`: Production-Build ohne Fehler abgeschlossen.
+- Zusätzliche Härtung in dieser Runde:
+  - Null-Sicherheit in `analytics.ts` für optionale/leere Backend-Listen (`?? []`) inkl. Unit-Test.
+  - Reaktives SRT/VTT-Format-Umschalten in `draft-subtitles-panel.ts` (Vorschau & Download passen sich dem gewählten Format an) sowie Clipboard-Feature-Guard in `draft-subtitles-panel.ts`, `accounts.ts` und `oauth-client-form.ts`.
+  - Sauberer Anchor-Click-Stub im Download-Test (`review-editor.spec.ts`), sodass `ng test` ohne jsdom-Navigationswarnung durchläuft.

@@ -151,8 +151,12 @@ export class OAuthClientForm {
   }
 
   protected async copyRedirect(uri: string): Promise<void> {
+    if (!globalThis.navigator?.clipboard?.writeText) {
+      this.toast.error('Redirect-URL konnte nicht kopiert werden');
+      return;
+    }
     try {
-      await globalThis.navigator?.clipboard?.writeText(uri);
+      await globalThis.navigator.clipboard.writeText(uri);
       this.toast.success('Redirect-URL kopiert');
     } catch {
       this.toast.error('Redirect-URL konnte nicht kopiert werden');
