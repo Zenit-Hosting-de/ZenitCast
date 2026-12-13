@@ -249,8 +249,10 @@ describe('AccountsPage', () => {
     const { el, choose } = await render();
     choose('mastodon');
     expect(el.textContent).not.toContain('OAuth-App fehlt');
+    expect(el.textContent).not.toContain('Schritt 2');
     choose('x');
     expect(el.textContent).toContain('OAuth-App fehlt');
+    expect(el.textContent).toContain('Schritt 2');
     expect(el.querySelector('app-oauth-client-form')).not.toBeNull();
   });
 
@@ -475,6 +477,28 @@ describe('AccountsPage', () => {
           categoryId: '28',
         },
       });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows an error toast when copying the redirect URL without clipboard support', async () => {
+    vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: undefined });
+    try {
+      const { choose, button, toast } = await render({
+        routes: {
+          'GET /api/platforms/youtube/oauth-client': () =>
+            jsonResponse({
+              clientId: '',
+              configured: false,
+              redirectUri: 'https://z/api/oauth/youtube/callback',
+            }),
+        },
+      });
+      choose('youtube');
+      button('Redirect-URL kopieren')!.click();
+      await Promise.resolve();
+      expect(toast.error).toHaveBeenCalledWith('Redirect-URL konnte nicht kopiert werden');
     } finally {
       vi.unstubAllGlobals();
     }

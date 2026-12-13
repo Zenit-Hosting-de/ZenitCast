@@ -18,9 +18,10 @@
 ## Verifikation
 - `cd web && npm run lint && npm test && npm run build`:
   - `eslint "src/**/*.ts" && stylelint "src/**/*.css"`: ohne Fehler/Warnungen grün.
-  - `ng test --watch=false`: **37 Testdateien / 354 Tests bestanden** (ohne Konsole-/jsdom-Warnungen; u. a. `format.spec.ts`, `api.spec.ts`, `account-setup.spec.ts`, `oauth-client-form.spec.ts`, `accounts.spec.ts`, `review-editor.spec.ts`, `overview.spec.ts`, `analytics.spec.ts`).
+  - `ng test --watch=false`: **38 Testdateien / 363 Tests bestanden** (ohne Konsole-/jsdom-Warnungen; u. a. `format.spec.ts`, `api.spec.ts`, `account-setup.spec.ts`, `oauth-client-form.spec.ts`, `accounts.spec.ts`, `draft-subtitles-panel.spec.ts`, `review-editor.spec.ts`, `overview.spec.ts`, `analytics.spec.ts`).
   - `ng build && node scripts/keep-dist.mjs`: Production-Build ohne Fehler abgeschlossen.
-- Zusätzliche Härtung in dieser Runde:
-  - Null-Sicherheit in `analytics.ts` für optionale/leere Backend-Listen (`?? []`) inkl. Unit-Test.
-  - Reaktives SRT/VTT-Format-Umschalten in `draft-subtitles-panel.ts` (Vorschau & Download passen sich dem gewählten Format an) sowie Clipboard-Feature-Guard in `draft-subtitles-panel.ts`, `accounts.ts` und `oauth-client-form.ts`.
-  - Sauberer Anchor-Click-Stub im Download-Test (`review-editor.spec.ts`), sodass `ng test` ohne jsdom-Navigationswarnung durchläuft.
+- Zusätzliche Härtung & Abdeckung:
+  - Null-Sicherheit in `analytics.ts` für optionale/leere Backend-Listen (`?? []`), endliche Zahlenwerte (`Number.isFinite`), sichere `http(s)`-URL-Prüfung (`isSafeExternalUrl`), barrierefreie Link-Fallbacks (`Entwurf öffnen`), duplikatsichere `@for`-`track`-Ausdrücke und Plattformfilter-Reset im Empty-State inkl. Unit-Tests.
+  - Reaktives SRT/VTT-Format-Umschalten, `instagram`-Preset-Erkennung (`reels`), Race-Condition-Schutz bei `draftId`-Wechsel und `try/finally`-Blob-Cleanup in `draft-subtitles-panel.ts` inkl. eigener Unit-Test-Suite `src/app/shared/draft-subtitles-panel.spec.ts`.
+  - OAuth-1-Klick-Wizard in `accounts.ts` & `styles.css`: `Schritt 2`-Label nur bei Plattformen mit eigener OAuth-App, Umbruch-/Overflow-Schutz (`min-width: 0`, `overflow-wrap: anywhere`) gegen horizontales Scrollen auf schmalen Viewports, zentrierte Badge-/Toggle-Zeilen (`.app-row--center`) sowie Clipboard-Feature-Guards.
+  - E2E-Mock (`e2e/mock-api.ts`) und E2E-Specs (`e2e/pages.spec.ts`, `e2e/accounts.spec.ts`) um YouTube Shorts, `POST /api/drafts/{id}/subtitles` und `GET /api/analytics/performance` (`/analytics`) ergänzt.

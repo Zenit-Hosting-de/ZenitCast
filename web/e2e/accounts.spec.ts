@@ -21,6 +21,7 @@ test('Konten: Bluesky connects with handle and app password', async ({ page, api
     'Mastodon (OAuth)',
     'Reddit (OAuth)',
     'X (OAuth)',
+    'YouTube Shorts (OAuth)',
     'Discord (Webhook)',
   ]);
   await platform.selectOption('bluesky');
@@ -69,7 +70,12 @@ test('Konten: OAuth app is stored before connecting LinkedIn', async ({ page, ap
   await page.goto('/accounts');
   const apps = page.locator('z-panel').filter({ has: page.getByRole('heading', { name: 'OAuth-Apps' }) });
   // Mastodon registers itself and needs no app.
-  await expect(apps.getByRole('heading', { level: 3 })).toHaveText(['LinkedIn', 'Reddit', 'X']);
+  await expect(apps.getByRole('heading', { level: 3 })).toHaveText([
+    'LinkedIn',
+    'Reddit',
+    'X',
+    'YouTube Shorts',
+  ]);
   await expect(apps.getByLabel('Redirect-URL').first()).toHaveValue(
     'https://cast.example.com/api/oauth/linkedin/callback',
   );

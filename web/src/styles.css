@@ -238,10 +238,22 @@ z-tab-group {
   min-width: 0;
 }
 
+/* Vertically centered flex row for badges, toggles and inline step labels. */
+.app-row--center {
+  align-items: center;
+}
+
+/* Prevents long URLs or paths from causing horizontal overflow inside flex/grid items. */
+.app-break {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Compact status card for the OAuth 1-click wizard step. */
 .app-wizard-step {
   display: grid;
   gap: var(--space-2);
+  min-width: 0;
   padding: var(--space-3) var(--space-4);
   background: var(--surface-raised);
   border: thin solid var(--border);

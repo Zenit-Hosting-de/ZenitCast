@@ -652,6 +652,12 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           capabilities: { maxLength: 280, linkLength: 23 },
           auth: 'oauth',
         },
+        {
+          id: 'youtube',
+          displayName: 'YouTube Shorts',
+          capabilities: { maxLength: 5000 },
+          auth: 'oauth',
+        },
         { id: 'discord', displayName: 'Discord', capabilities: {}, auth: 'webhook' },
       ]);
     }
@@ -1003,6 +1009,25 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         event('schedule', 'SCHEDULED');
         return json(route, [entry]);
       }
+      if (method === 'POST' && action === 'subtitles') {
+        const script = typeof b['script'] === 'string' && b['script'].trim() ? b['script'].trim() : draft.text;
+        const format = b['format'] === 'vtt' ? 'vtt' : 'srt';
+        const srt = `1\n00:00:00,000 --> 00:00:03,000\n${script}\n`;
+        const vtt = `WEBVTT\n\n00:00:00.000 --> 00:00:03.000\n${script}\n`;
+        return json(route, {
+          srt,
+          vtt,
+          cueCount: 1,
+          burnedIn: false,
+          ...(b['burnIn'] ? { fallbackReason: 'ffmpeg_not_found' } : {}),
+          ffmpegAvailable: false,
+          subtitleAttachment: {
+            format,
+            filename: `${draft.id}.${format}`,
+            content: format === 'vtt' ? vtt : srt,
+          },
+        });
+      }
     }
     if (key === 'GET /slots/next') {
       return json(route, { plannedAt: NEXT_SLOT });
@@ -1105,6 +1130,86 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     // Pages that only need a list to render (empty states).
     if (['GET /ideas', 'GET /schedule', 'GET /slots', 'GET /campaigns'].includes(key)) {
       return json(route, []);
+    }
+    if (key === 'GET /analytics/performance') {
+      const days = Number(url.searchParams.get('days') ?? 30);
+      const platform = url.searchParams.get('platform') ?? '';
+      return json(route, {
+        windowDays: days,
+        platform,
+        generatedAt: NOW,
+        summary: {
+          totalPosts: 3,
+          totalImpressions: 4200,
+          totalLikes: 190,
+          totalComments: 24,
+          totalShares: 16,
+          totalClicks: 85,
+          avgEngagementRate: 5.5,
+        },
+        byPlatform: [
+          {
+            platform: platform || 'youtube',
+            posts: 3,
+            impressions: 4200,
+            likes: 190,
+            comments: 24,
+            shares: 16,
+            clicks: 85,
+            avgScore: 86.2,
+            avgEngagementRate: 5.5,
+          },
+        ],
+        byHookPattern: [
+          {
+            pattern: 'question',
+            label: 'Frage-Hook',
+            posts: 2,
+            avgScore: 88.0,
+            avgEngagementRate: 5.8,
+            exampleHook: 'Warum sparen Zeitslots jede Woche eine Stunde?',
+          },
+        ],
+        byPostingTime: [
+          {
+            weekday: 2,
+            hour: 18,
+            posts: 2,
+            avgScore: 87.5,
+            avgEngagementRate: 5.7,
+          },
+        ],
+        byMediaFormat: [
+          {
+            format: 'short_video',
+            label: '9:16 Video',
+            posts: 3,
+            avgScore: 86.2,
+            avgEngagementRate: 5.5,
+          },
+        ],
+        topPosts: [
+          {
+            publicationId: 'pub-1',
+            draftId: 'draft-1',
+            platform: platform || 'youtube',
+            ideaTitle: IDEA.title,
+            hookExcerpt: 'Warum sparen Zeitslots jede Woche eine Stunde?',
+            hookPattern: 'Frage-Hook',
+            mediaFormat: '9:16 Video',
+            publishedAt: NOW,
+            impressions: 2400,
+            likes: 110,
+            comments: 14,
+            shares: 10,
+            clicks: 50,
+            score: 91.0,
+            engagementRate: 5.6,
+          },
+        ],
+        learnings: ['Frage-Hooks erzielen die höchste Interaktionsrate.'],
+        promptPreview: 'Top-Learnings:\n- Bevorzuge prägnante Frage-Hooks.',
+      });
     }
     if (key === 'GET /users') {
       return json(route, state.users);

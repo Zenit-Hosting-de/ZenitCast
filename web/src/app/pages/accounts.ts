@@ -193,7 +193,7 @@ const LOAD_FAILED = 'load-failed';
                 </z-alert>
                 @if (selectedRedirectUri(); as uri) {
                   <div class="app-wizard-step" data-testid="oauth-step-1">
-                    <div class="app-row">
+                    <div class="app-row app-row--center">
                       <span class="z-mono">Schritt 1 · Redirect-URL</span>
                       <button
                         zBtn="ghost"
@@ -204,7 +204,7 @@ const LOAD_FAILED = 'load-failed';
                         Redirect-URL kopieren
                       </button>
                     </div>
-                    <span class="z-mono z-muted">{{ uri }}</span>
+                    <span class="z-mono z-muted app-break">{{ uri }}</span>
                   </div>
                 }
               } @else if (p.auth === 'oauth' && setup().needsClient && clientUnknown()) {
@@ -222,7 +222,7 @@ const LOAD_FAILED = 'load-failed';
                 </z-alert>
               } @else if (p.auth === 'oauth' && setup().needsClient && clientConfigured()) {
                 <div class="app-wizard-step" data-testid="oauth-step-1">
-                  <div class="app-row">
+                  <div class="app-row app-row--center">
                     <span class="z-mono">Schritt 1</span>
                     <z-badge status="success" dot>OAuth-App konfiguriert</z-badge>
                     <button
@@ -343,8 +343,10 @@ const LOAD_FAILED = 'load-failed';
                 <span class="z-field__error" role="alert">{{ formError() }}</span>
               }
               @if (p.auth === 'oauth') {
-                <div class="app-row">
-                  <span class="z-mono z-muted">Schritt 2</span>
+                <div class="app-row app-row--center">
+                  @if (setup().needsClient) {
+                    <span class="z-mono z-muted">Schritt 2</span>
+                  }
                   <button
                     zBtn="primary"
                     type="submit"

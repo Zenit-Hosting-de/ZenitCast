@@ -68,7 +68,7 @@ type SubtitlePreset = 'shorts' | 'reels' | 'tiktok';
           </z-field>
         </div>
 
-        <div class="app-row">
+        <div class="app-row app-row--center">
           <z-toggle
             [(checked)]="burnIn"
             ariaLabel="ffmpeg-Burn-in in Video einbrennen"
@@ -106,9 +106,9 @@ type SubtitlePreset = 'shorts' | 'reels' | 'tiktok';
 
         @if (result(); as res) {
           <div class="app-content" data-testid="subtitle-result">
-            <div class="app-row">
+            <div class="app-row app-row--center">
               <z-badge status="info">
-                {{ res.cueCount }} {{ res.cueCount === 1 ? 'Cue' : 'Cues' }}
+                {{ res.cueCount ?? 0 }} {{ (res.cueCount ?? 0) === 1 ? 'Cue' : 'Cues' }}
               </z-badge>
               @if (res.burnedIn) {
                 <z-badge status="success" dot>Eingebrannt</z-badge>
@@ -118,7 +118,7 @@ type SubtitlePreset = 'shorts' | 'reels' | 'tiktok';
                 </z-badge>
               }
               @if (res.outputVideoPath) {
-                <span class="z-mono z-muted">{{ res.outputVideoPath }}</span>
+                <span class="z-mono z-muted app-break">{{ res.outputVideoPath }}</span>
               }
             </div>
 
@@ -175,6 +175,7 @@ export class DraftSubtitlesPanel {
   protected readonly preset = linkedSignal<SubtitlePreset>(() => {
     switch (this.platform()) {
       case 'meta':
+      case 'instagram':
         return 'reels';
       case 'tiktok':
         return 'tiktok';
@@ -185,7 +186,10 @@ export class DraftSubtitlesPanel {
   protected readonly durationSeconds = signal('');
   protected readonly burnIn = signal(false);
   protected readonly videoPath = signal('');
-  protected readonly busy = signal(false);
+  protected readonly busy = linkedSignal<string, boolean>({
+    source: () => this.draftId(),
+    computation: () => false,
+  });
 
   protected readonly result = linkedSignal<string, SubtitleResult | null>({
     source: () => this.draftId(),
@@ -256,16 +260,25 @@ export class DraftSubtitlesPanel {
       body.videoPath = video;
     }
 
+    const targetDraftId = this.draftId();
     this.error.set('');
     this.busy.set(true);
     try {
-      const res = await this.api.generateDraftSubtitles(this.draftId(), body);
+      const res = await this.api.generateDraftSubtitles(targetDraftId, body);
+      if (this.draftId() !== targetDraftId) {
+        return;
+      }
       this.result.set(res);
-      this.toast.success(`Untertitel erzeugt (${res.cueCount} Cues)`);
+      this.toast.success(`Untertitel erzeugt (${res.cueCount ?? 0} Cues)`);
     } catch (e) {
+      if (this.draftId() !== targetDraftId) {
+        return;
+      }
       this.error.set(errorMessage(e));
     } finally {
-      this.busy.set(false);
+      if (this.draftId() === targetDraftId) {
+        this.busy.set(false);
+      }
     }
   }
 
@@ -292,12 +305,15 @@ export class DraftSubtitlesPanel {
     const blob = new Blob([text], { type: mime });
     const url = URL.createObjectURL(blob);
     const anchor = globalThis.document.createElement('a');
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.style.display = 'none';
-    globalThis.document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
+    try {
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.style.display = 'none';
+      globalThis.document.body.appendChild(anchor);
+      anchor.click();
+    } finally {
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    }
   }
 }

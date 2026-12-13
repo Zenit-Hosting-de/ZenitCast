@@ -3,7 +3,13 @@ import { provideRouter } from '@angular/router';
 import { FETCH } from '../core/api-client';
 import { PerformanceReport } from '../core/models';
 import { Responder, fakeFetch, jsonResponse } from '../core/testing';
-import { AnalyticsPage, formatEngagementRate, formatPostingSlot, formatScore } from './analytics';
+import {
+  AnalyticsPage,
+  formatEngagementRate,
+  formatPostingSlot,
+  formatScore,
+  isSafeExternalUrl,
+} from './analytics';
 
 const REPORT: PerformanceReport = {
   windowDays: 30,
@@ -127,13 +133,19 @@ async function setup(routes: Record<string, Responder> = {}) {
 }
 
 describe('AnalyticsPage', () => {
-  it('formats engagement rates, scores, and posting slots', () => {
+  it('formats engagement rates, scores, posting slots, and validates external URLs', () => {
     expect(formatEngagementRate(4.9)).toBe('4,9\u00a0%');
     expect(formatEngagementRate(undefined)).toBe('–');
+    expect(formatEngagementRate(Number.POSITIVE_INFINITY)).toBe('–');
     expect(formatScore(88.4)).toBe('88,4');
     expect(formatScore(null)).toBe('–');
+    expect(formatScore(Number.NaN)).toBe('–');
     expect(formatPostingSlot(2, 18)).toBe('Dienstag, 18:00\u00a0Uhr');
     expect(formatPostingSlot(0, 9)).toBe('Sonntag, 09:00\u00a0Uhr');
+    expect(formatPostingSlot(1, Number.NaN)).toBe('Montag, 00:00\u00a0Uhr');
+    expect(isSafeExternalUrl('https://youtube.com/shorts/abc')).toBe(true);
+    expect(isSafeExternalUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeExternalUrl(undefined)).toBe(false);
   });
 
   it('renders KPIs, learnings, prompt preview, breakdowns, and top posts', async () => {
@@ -255,5 +267,77 @@ describe('AnalyticsPage', () => {
     retryBtn!.click();
     await settle(fixture);
     expect(el.textContent).toContain('24.500');
+  });
+
+  it('offers resetting the platform filter when a filtered view is empty', async () => {
+    const empty: PerformanceReport = {
+      windowDays: 30,
+      platform: 'youtube',
+      generatedAt: '',
+      summary: {
+        totalPosts: 0,
+        totalImpressions: 0,
+        totalLikes: 0,
+        totalComments: 0,
+        totalShares: 0,
+        totalClicks: 0,
+        avgEngagementRate: 0,
+      },
+      byPlatform: [],
+      byHookPattern: [],
+      byPostingTime: [],
+      byMediaFormat: [],
+      topPosts: [],
+      learnings: [],
+      promptPreview: '',
+    };
+    const { fixture, el } = await setup({
+      'GET /api/analytics/performance': (req) =>
+        req.url.includes('platform=youtube') ? jsonResponse(empty) : jsonResponse(REPORT),
+    });
+
+    const platform = el.querySelector('#analytics-platform') as HTMLSelectElement;
+    platform.value = 'youtube';
+    platform.dispatchEvent(new Event('change'));
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Für YouTube Shorts liegen im gewählten Zeitraum');
+    const resetBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Alle Plattformen anzeigen'),
+    );
+    expect(resetBtn).toBeDefined();
+    resetBtn!.click();
+    await settle(fixture);
+    expect(el.textContent).toContain('24.500');
+  });
+
+  it('keeps accessible link fallbacks and drops unsafe external URLs in top posts', async () => {
+    const custom: PerformanceReport = {
+      ...REPORT,
+      topPosts: [
+        {
+          ...REPORT.topPosts[0],
+          publicationId: 'pub-fallback',
+          draftId: 'draft-2',
+          ideaTitle: '',
+          hookExcerpt: '',
+          externalUrl: 'javascript:alert(1)',
+        },
+        {
+          ...REPORT.topPosts[0],
+          publicationId: 'pub-nodraft',
+          draftId: '',
+          ideaTitle: 'Ohne Draft-ID',
+          externalUrl: undefined,
+        },
+      ],
+    };
+    const { el } = await setup({
+      'GET /api/analytics/performance': () => jsonResponse(custom),
+    });
+    const draftLink = el.querySelector('a[href="/review/draft-2"]');
+    expect(draftLink?.textContent?.trim()).toBe('Entwurf öffnen');
+    expect(el.querySelector('a[href^="javascript:"]')).toBeNull();
+    expect(el.textContent).toContain('Ohne Draft-ID');
   });
 });

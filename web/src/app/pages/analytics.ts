@@ -37,7 +37,7 @@ const decimal = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
 
 /** Format an engagement rate percentage (`4,2 %`), `–` when absent. */
 export function formatEngagementRate(rate: number | null | undefined): string {
-  if (rate === null || rate === undefined || Number.isNaN(rate)) {
+  if (rate === null || rate === undefined || !Number.isFinite(rate)) {
     return '–';
   }
   return `${decimal.format(rate)}\u00a0%`;
@@ -45,7 +45,7 @@ export function formatEngagementRate(rate: number | null | undefined): string {
 
 /** Format a numeric performance score (`84,5`), `–` when absent. */
 export function formatScore(score: number | null | undefined): string {
-  if (score === null || score === undefined || Number.isNaN(score)) {
+  if (score === null || score === undefined || !Number.isFinite(score)) {
     return '–';
   }
   return decimal.format(score);
@@ -54,8 +54,14 @@ export function formatScore(score: number | null | undefined): string {
 /** Format weekday (0 = Sunday) + hour as `Montag, 09:00 Uhr`. */
 export function formatPostingSlot(weekday: number, hour: number): string {
   const day = WEEKDAYS[weekday] ?? `Tag ${weekday}`;
-  const hh = String(Math.max(0, Math.min(23, Math.trunc(hour)))).padStart(2, '0');
+  const safeHour = Number.isFinite(hour) ? Math.max(0, Math.min(23, Math.trunc(hour))) : 0;
+  const hh = String(safeHour).padStart(2, '0');
   return `${day}, ${hh}:00\u00a0Uhr`;
+}
+
+/** True only for http(s) URLs so untrusted schemes are never rendered as external links. */
+export function isSafeExternalUrl(url: string | null | undefined): url is string {
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
 }
 
 /** Performance KPIs, patterns, best posting times, top posts, and prompt learnings. */
@@ -88,7 +94,9 @@ export function formatPostingSlot(weekday: number, hour: number): string {
       title="Performance"
       sub="Auswertung veröffentlichter Posts, beste Hook-Muster, Posting-Zeiten und Top-Learnings für künftige Prompts."
     >
-      <button zBtn="ghost" type="button" (click)="report.reload()">Aktualisieren</button>
+      <button zBtn="ghost" type="button" [loading]="report.isLoading()" (click)="report.reload()">
+        Aktualisieren
+      </button>
     </z-page-header>
 
     <div class="app-row">
@@ -141,11 +149,21 @@ export function formatPostingSlot(weekday: number, hour: number): string {
     } @else if (report.value(); as r) {
       @if (isEmpty(r)) {
         <z-panel title="Performance" headingLevel="2" flush>
-          <z-empty-state title="Noch keine Performance-Daten">
-            Sobald Posts veröffentlicht und erste Kennzahlen abgerufen wurden, erscheinen hier
-            KPIs, Hook-Muster, beste Posting-Zeiten und Top-Learnings.
-            <a zEmptyAction zBtn="secondary" routerLink="/review">Zur Freigabe</a>
-          </z-empty-state>
+          @if (platform()) {
+            <z-empty-state title="Noch keine Performance-Daten">
+              Für {{ platformLabel(platform()) }} liegen im gewählten Zeitraum noch keine
+              Performance-Daten vor.
+              <button zEmptyAction zBtn="secondary" type="button" (click)="platform.set('')">
+                Alle Plattformen anzeigen
+              </button>
+            </z-empty-state>
+          } @else {
+            <z-empty-state title="Noch keine Performance-Daten">
+              Sobald Posts veröffentlicht und erste Kennzahlen abgerufen wurden, erscheinen hier
+              KPIs, Hook-Muster, beste Posting-Zeiten und Top-Learnings.
+              <a zEmptyAction zBtn="secondary" routerLink="/review">Zur Freigabe</a>
+            </z-empty-state>
+          }
         </z-panel>
       } @else {
         <z-panel flush>
@@ -219,7 +237,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
                   </tr>
                 </thead>
                 <tbody>
-                  @for (p of r.byPlatform ?? []; track p.platform) {
+                  @for (p of r.byPlatform ?? []; track p.platform + '-' + $index) {
                     <tr>
                       <th scope="row">{{ platformLabel(p.platform) }}</th>
                       <td class="z-mono" zNum>{{ num(p.posts) }}</td>
@@ -256,7 +274,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
                     </tr>
                   </thead>
                   <tbody>
-                    @for (h of r.byHookPattern ?? []; track h.pattern) {
+                    @for (h of r.byHookPattern ?? []; track h.pattern + '-' + $index) {
                       <tr>
                         <td>
                           <div>{{ h.label || h.pattern }}</div>
@@ -292,7 +310,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
                     </tr>
                   </thead>
                   <tbody>
-                    @for (m of r.byMediaFormat ?? []; track m.format) {
+                    @for (m of r.byMediaFormat ?? []; track m.format + '-' + $index) {
                       <tr>
                         <th scope="row">{{ m.label || m.format }}</th>
                         <td class="z-mono" zNum>{{ num(m.posts) }}</td>
@@ -325,7 +343,7 @@ export function formatPostingSlot(weekday: number, hour: number): string {
                   </tr>
                 </thead>
                 <tbody>
-                  @for (t of r.byPostingTime ?? []; track t.weekday + '-' + t.hour) {
+                  @for (t of r.byPostingTime ?? []; track t.weekday + '-' + t.hour + '-' + $index) {
                     <tr>
                       <th scope="row">{{ slot(t.weekday, t.hour) }}</th>
                       <td class="z-mono" zNum>{{ num(t.posts) }}</td>
@@ -361,11 +379,11 @@ export function formatPostingSlot(weekday: number, hour: number): string {
                   </tr>
                 </thead>
                 <tbody>
-                  @for (post of r.topPosts ?? []; track post.publicationId) {
+                  @for (post of r.topPosts ?? []; track post.publicationId || post.draftId || $index) {
                     <tr>
                       <td><app-time [value]="post.publishedAt" withDate /></td>
                       <td>
-                        @if (post.externalUrl) {
+                        @if (safeUrl(post.externalUrl)) {
                           <a [href]="post.externalUrl" target="_blank" rel="noopener">
                             {{ platformLabel(post.platform) }}
                             <span class="z-visually-hidden">(öffnet den Post in neuem Tab)</span>
@@ -375,9 +393,19 @@ export function formatPostingSlot(weekday: number, hour: number): string {
                         }
                       </td>
                       <td>
-                        <a [routerLink]="['/review', post.draftId]">{{
-                          post.ideaTitle || short(post.hookExcerpt, 60)
-                        }}</a>
+                        @if (post.draftId) {
+                          <a [routerLink]="['/review', post.draftId]">{{
+                            post.ideaTitle ||
+                              (post.hookExcerpt ? short(post.hookExcerpt, 60) : '') ||
+                              'Entwurf öffnen'
+                          }}</a>
+                        } @else {
+                          <span>{{
+                            post.ideaTitle ||
+                              (post.hookExcerpt ? short(post.hookExcerpt, 60) : '') ||
+                              'Beitrag'
+                          }}</span>
+                        }
                         @if (post.hookExcerpt) {
                           <div class="z-muted">{{ short(post.hookExcerpt, 80) }}</div>
                         }
@@ -439,6 +467,10 @@ export class AnalyticsPage {
         }
       }
     }
+    const current = this.platform();
+    if (current && !map.has(current)) {
+      map.set(current, platformName(current));
+    }
     return [...map.entries()].map(([id, label]) => ({ id, label }));
   });
 
@@ -448,6 +480,7 @@ export class AnalyticsPage {
   protected readonly rate = formatEngagementRate;
   protected readonly score = formatScore;
   protected readonly slot = formatPostingSlot;
+  protected readonly safeUrl = isSafeExternalUrl;
   protected readonly short = excerpt;
 
   protected isEmpty(r: PerformanceReport): boolean {
@@ -458,13 +491,15 @@ export class AnalyticsPage {
       (r.byPostingTime?.length ?? 0) === 0 &&
       (r.byMediaFormat?.length ?? 0) === 0 &&
       (r.topPosts?.length ?? 0) === 0 &&
-      (r.learnings?.length ?? 0) === 0
+      (r.learnings?.length ?? 0) === 0 &&
+      !r.promptPreview
     );
   }
 
   protected windowSub(r: PerformanceReport): string {
     const scope = r.platform ? platformName(r.platform) : 'Alle Plattformen';
-    return `${r.windowDays} Tage · ${scope}`;
+    const days = r.windowDays || this.days();
+    return `${days} Tage · ${scope}`;
   }
 
   protected summaryInteractions(s: PerformanceSummary | undefined): number {
