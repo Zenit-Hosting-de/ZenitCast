@@ -562,3 +562,74 @@ export interface ValidationDetail {
   path: string;
   message: string;
 }
+
+export type MCPTransport = 'http' | 'sse' | 'stdio';
+
+export type MediaCapability = 'image' | 'video' | 'audio';
+
+export type MCPToolMapping = Partial<Record<MediaCapability, string>>;
+
+export interface MCPProviderPreset {
+  id: string;
+  name: string;
+  description: string;
+  capabilities: MediaCapability[];
+  defaultTransport: MCPTransport;
+  defaultEndpoint: string;
+  defaultCommand: string;
+  defaultArgs: string[];
+  defaultSecretHeader: string;
+  defaultSecretPrefix: string;
+  defaultSecretEnvVar: string;
+  requiresApiKey: boolean;
+  docsUrl: string;
+}
+
+export interface MCPServerView {
+  id: string;
+  name: string;
+  preset: string;
+  enabled: boolean;
+  transport: MCPTransport;
+  endpoint: string;
+  command: string;
+  args: string[];
+  headers: Record<string, string>;
+  env: Record<string, string>;
+  capabilities: MediaCapability[];
+  timeoutSeconds: number;
+  secretHeader: string;
+  secretPrefix: string;
+  secretEnvVar: string;
+  hasApiKey: boolean;
+  toolMapping: MCPToolMapping;
+}
+
+export interface MCPServerInput extends Omit<MCPServerView, 'id' | 'hasApiKey'> {
+  id?: string;
+  apiKey?: string;
+}
+
+export interface MCPServerPatch extends Partial<MCPServerInput> {
+  clearApiKey?: boolean;
+}
+
+export interface MCPTool {
+  name: string;
+  description?: string;
+  inputSchema?: unknown;
+}
+
+export interface MCPServerInfo {
+  name: string;
+  version?: string;
+}
+
+export interface MCPTestResult {
+  ok: boolean;
+  latencyMs: number;
+  protocolVersion?: string;
+  serverInfo?: MCPServerInfo;
+  tools: MCPTool[];
+  error?: string;
+}

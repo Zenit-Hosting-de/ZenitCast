@@ -4,6 +4,8 @@ import {
   IdeaStatus,
   LLMCallStatus,
   LLMJobStatus,
+  MCPTransport,
+  MediaCapability,
   PublicationStatus,
   Role,
   ScheduleStatus,
@@ -156,6 +158,22 @@ export const ROLE_LABEL: Record<Role, string> = {
   ADMIN: 'Admin',
   EDITOR: 'Redaktion',
   REVIEWER: 'Freigabe',
+};
+
+export const MCP_TRANSPORTS: readonly MCPTransport[] = ['http', 'sse', 'stdio'];
+
+export const MCP_TRANSPORT_LABEL: Record<MCPTransport, string> = {
+  http: 'HTTP',
+  sse: 'SSE',
+  stdio: 'Stdio',
+};
+
+export const MEDIA_CAPABILITIES: readonly MediaCapability[] = ['image', 'video', 'audio'];
+
+export const MEDIA_CAPABILITY_LABEL: Record<MediaCapability, string> = {
+  image: 'Bild',
+  video: 'Video',
+  audio: 'Audio',
 };
 
 /** Status of a platform account as a word. */

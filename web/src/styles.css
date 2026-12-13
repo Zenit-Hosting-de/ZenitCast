@@ -151,6 +151,19 @@
   font-weight: 600;
 }
 
+.app-split {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.z-table td.app-wrap {
+  white-space: normal;
+  min-width: 24ch;
+}
+
 /* Every routed page lays out its own children in the same rhythm. */
 .app-main > :not(router-outlet) {
   display: grid;

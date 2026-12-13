@@ -22,6 +22,7 @@ import { Session } from '../core/session';
 import { fieldError } from '../shared/forms';
 import { SettingsAudit } from './settings-audit';
 import { SettingsConfig, parseJson } from './settings-config';
+import { SettingsMcp } from './settings-mcp';
 import { SettingsUsers } from './settings-users';
 
 /** Changes the password of the logged-in user. Closes with `true` on success. */
@@ -128,6 +129,7 @@ export class PasswordDialog {
   imports: [
     SettingsAudit,
     SettingsConfig,
+    SettingsMcp,
     SettingsUsers,
     ZAlert,
     ZButton,
@@ -139,13 +141,18 @@ export class PasswordDialog {
   template: `
     <z-page-header
       title="Einstellungen"
-      [sub]="isAdmin() ? 'Fachliche Konfiguration, Benutzer und Audit-Log.' : 'Dein Konto.'"
+      [sub]="isAdmin() ? 'Fachliche Konfiguration, MCP-Server, Benutzer und Audit-Log.' : 'Dein Konto.'"
     />
     <z-tab-group ariaLabel="Bereiche der Einstellungen" [(value)]="tab">
       @if (isAdmin()) {
         <z-tab-panel value="config" label="Konfiguration">
           @if (tab() === 'config') {
             <app-settings-config />
+          }
+        </z-tab-panel>
+        <z-tab-panel value="mcp" label="MCP & Medien">
+          @if (tab() === 'mcp') {
+            <app-settings-mcp />
           }
         </z-tab-panel>
         <z-tab-panel value="transfer" label="Export und Import">
