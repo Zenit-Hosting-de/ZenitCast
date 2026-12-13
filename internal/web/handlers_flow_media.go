@@ -177,8 +177,8 @@ func (s *Server) listMediaInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list, err := s.opts.MediaInbox.List(r.Context(), store.MediaInboxFilter{
-		Status:     domain.MediaInboxStatus(strings.TrimSpace(r.URL.Query().Get("status"))),
-		MediaKind:  domain.MediaKind(strings.TrimSpace(r.URL.Query().Get("mediaKind"))),
+		Status:     domain.MediaInboxStatus(strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))),
+		MediaKind:  domain.MediaKind(strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mediaKind")))),
 		DraftID:    draftID,
 		CampaignID: campaignID,
 		Limit:      limit,

@@ -264,10 +264,14 @@ func (m *memRepo) GetFlowPrompt(_ context.Context, id uuid.UUID) (*domain.FlowPr
 
 type fakeEditor struct {
 	repo      *memRepo
+	editErr   error
 	submitErr error
 }
 
 func (f *fakeEditor) Edit(_ context.Context, id uuid.UUID, in review.EditInput, actor string) (*domain.PlatformDraft, error) {
+	if f.editErr != nil {
+		return nil, f.editErr
+	}
 	f.repo.mu.Lock()
 	defer f.repo.mu.Unlock()
 	d, ok := f.repo.drafts[id]
@@ -577,10 +581,13 @@ func TestIngestDuplicateSizeLimitAndAutoTriggers(t *testing.T) {
 		t.Fatalf("expected review queue trigger: %+v", item.Triggers.ReviewQueue)
 	}
 
-	// Draft must be IN_REVIEW and contain the media attachment + voiceover.
+	// Draft must be IN_REVIEW and contain the media attachment + voiceover + normalized hashtags.
 	draft := repo.drafts[*item.DraftID]
 	if draft.Status != domain.DraftInReview {
 		t.Fatalf("draft status = %s, want IN_REVIEW", draft.Status)
+	}
+	if len(draft.Hashtags) == 0 || !strings.HasPrefix(draft.Hashtags[0], "#") {
+		t.Fatalf("expected normalized hashtags with '#', got %v", draft.Hashtags)
 	}
 	var dm DraftMedia
 	if err := json.Unmarshal(draft.Media, &dm); err != nil {
@@ -879,5 +886,213 @@ func TestConcurrentWatchScanAndSubmitFailureAndPublishedGuard(t *testing.T) {
 	}
 	if res.Triggers.ReviewQueue == nil || res.Triggers.ReviewQueue.Status != "FAILED" {
 		t.Fatalf("expected FAILED reviewQueue trigger, got %+v", res.Triggers.ReviewQueue)
+	}
+}
+
+type fakeCaptionRegen struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *fakeCaptionRegen) Regenerate(_ context.Context, _ uuid.UUID, _, _ string) (*domain.LLMJob, error) {
+	f.mu.Lock()
+	f.calls++
+	f.mu.Unlock()
+	return &domain.LLMJob{ID: uuid.New()}, nil
+}
+
+func TestHardeningSymlinkEscapeRedirectsConcurrencyAndOrdering(t *testing.T) {
+	dir := t.TempDir()
+	storageDir := filepath.Join(dir, "storage")
+	outsideDir := filepath.Join(dir, "outside")
+	if err := os.MkdirAll(storageDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) WatchDir == StorageDir must be rejected by New.
+	repo := newMemRepo()
+	if _, err := New(Options{Store: repo, StorageDir: storageDir, WatchDir: storageDir}); err == nil {
+		t.Fatal("expected error when WatchDir equals StorageDir")
+	}
+
+	// 2) Intermediate symlink directory inside storageDir pointing outside must be blocked.
+	outsideFile := filepath.Join(outsideDir, "external.mp4")
+	if err := os.WriteFile(outsideFile, makeMP4(1080, 1920, 4, 0x91), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(storageDir, "escape")
+	if err := os.Symlink(outsideDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(Options{Store: repo, Review: &fakeEditor{repo: repo}, StorageDir: storageDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	escID := uuid.New()
+	repo.items[escID] = domain.MediaInboxItem{
+		ID:            escID,
+		StoragePath:   filepath.Join(linkDir, "external.mp4"),
+		VoiceoverPath: filepath.Join(linkDir, "external.mp4"),
+	}
+	if _, _, err := svc.OpenFile(context.Background(), escID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for intermediate symlink escape, got %v", err)
+	}
+	if _, _, err := svc.OpenVoiceover(context.Background(), escID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for voiceover intermediate symlink escape, got %v", err)
+	}
+
+	// 3) Extended 64-bit ftyp box (size == 1) checks major_brand at offset 16.
+	extAVIF := make([]byte, 24)
+	binary.BigEndian.PutUint32(extAVIF[0:4], 1)
+	copy(extAVIF[4:8], "ftyp")
+	binary.BigEndian.PutUint64(extAVIF[8:16], 24)
+	copy(extAVIF[16:20], "avif")
+	if _, _, _, err := DetectMediaType(extAVIF); !errors.Is(err, ErrUnsupportedMedia) {
+		t.Fatalf("extended 64-bit avif ftyp should be rejected, got %v", err)
+	}
+	extMP4 := append([]byte(nil), extAVIF...)
+	copy(extMP4[16:20], "isom")
+	if mime, _, _, err := DetectMediaType(extMP4); err != nil || mime != "video/mp4" {
+		t.Fatalf("extended 64-bit isom ftyp: mime=%q err=%v", mime, err)
+	}
+
+	// 4) ElevenLabs client must reject traversal voice IDs, HTML responses, nil item ID, and HTTP redirects.
+	redirectHit := false
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectHit = true
+		w.Header().Set("Content-Type", "audio/mpeg")
+		_, _ = w.Write([]byte("should-never-reach"))
+	}))
+	defer targetSrv.Close()
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/html-voice") {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html>oops</html>"))
+			return
+		}
+		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	headerVal := uuid.NewString()
+	voClient := NewElevenLabsClient(ElevenLabsOptions{
+		Credential: headerVal,
+		BaseURL:    redirSrv.URL,
+		StorageDir: storageDir,
+	})
+	if _, err := voClient.Synthesize(context.Background(), VoiceoverRequest{ItemID: uuid.New(), Text: "Hi", VoiceID: ".."}); err == nil {
+		t.Fatal("expected error for traversal voice ID '..'")
+	}
+	if _, err := voClient.Synthesize(context.Background(), VoiceoverRequest{ItemID: uuid.Nil, Text: "Hi", VoiceID: "valid_voice"}); err == nil {
+		t.Fatal("expected error for uuid.Nil item ID")
+	}
+	if _, err := voClient.Synthesize(context.Background(), VoiceoverRequest{ItemID: uuid.New(), Text: "Hi", VoiceID: "html-voice"}); err == nil {
+		t.Fatal("expected error for non-audio Content-Type")
+	}
+	if _, err := voClient.Synthesize(context.Background(), VoiceoverRequest{ItemID: uuid.New(), Text: "Hi", VoiceID: "redir-voice"}); err == nil {
+		t.Fatal("expected error when ElevenLabs redirects")
+	}
+	if redirectHit {
+		t.Fatal("ElevenLabs client followed HTTP redirect and could leak xi-api-key")
+	}
+
+	// 5) Option validation rejects invalid platform, bad voiceId, or overly long title.
+	for name, opts := range map[string]domain.MediaInboxOptions{
+		"bad platform": {TargetPlatform: "unknown_net"},
+		"bad voiceId":  {VoiceID: "../etc"},
+		"long title":   {Title: strings.Repeat("a", 201)},
+	} {
+		if _, err := svc.Ingest(context.Background(), IngestRequest{
+			Reader:       bytes.NewReader(makeMP4(1080, 1920, 4, 0x92)),
+			OriginalName: "opt.mp4",
+			Options:      opts,
+		}); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("%s: expected ErrInvalidInput, got %v", name, err)
+		}
+	}
+
+	// 6) Concurrent Process calls on the same item must create only one draft.
+	item, err := svc.Ingest(context.Background(), IngestRequest{
+		Reader:       bytes.NewReader(makeMP4(1080, 1920, 6, 0x93)),
+		OriginalName: "concurrent_clip.mp4",
+		Options:      domain.MediaInboxOptions{AutoMatch: false},
+		Actor:        "editor",
+	})
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := svc.Process(context.Background(), item.ID, ProcessRequest{}, "editor"); err != nil {
+				t.Errorf("concurrent Process failed: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	repo.mu.Lock()
+	draftCount := len(repo.drafts)
+	createdDraftID := *repo.items[item.ID].DraftID
+	repo.mu.Unlock()
+	if draftCount != 1 {
+		t.Fatalf("concurrent Process created %d drafts, want 1", draftCount)
+	}
+
+	// 7) Once the linked draft becomes PUBLISHED, re-processing without a new draftId must fail.
+	repo.mu.Lock()
+	d := repo.drafts[createdDraftID]
+	d.Status = domain.DraftPublished
+	repo.drafts[createdDraftID] = d
+	repo.mu.Unlock()
+	if _, err := svc.Process(context.Background(), item.ID, ProcessRequest{}, "editor"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when linked draft is PUBLISHED, got %v", err)
+	}
+
+	// 8) Attach failure must NOT trigger an orphan LLM caption rewrite job.
+	failEditor := &fakeEditor{repo: repo, editErr: errors.New("edit failed")}
+	capRegen := &fakeCaptionRegen{}
+	svcOrder, err := New(Options{Store: repo, Review: failEditor, Captions: capRegen, StorageDir: storageDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openDraftID := uuid.New()
+	repo.mu.Lock()
+	repo.drafts[openDraftID] = domain.PlatformDraft{
+		ID:       openDraftID,
+		Platform: domain.PlatformMeta,
+		Status:   domain.DraftDraft,
+		Version:  1,
+		Media:    json.RawMessage(`{"prompts":{"image":"keep-me"}}`),
+	}
+	repo.mu.Unlock()
+	resItem, err := svcOrder.Ingest(context.Background(), IngestRequest{
+		Reader:       bytes.NewReader(makeMP4(1080, 1920, 5, 0x94)),
+		OriginalName: "order_test.mp4",
+		DraftID:      &openDraftID,
+		Options:      domain.MediaInboxOptions{AutoCaptions: true},
+		Actor:        "editor",
+	})
+	if err != nil {
+		t.Fatalf("Ingest with attach failure: %v", err)
+	}
+	if resItem.Status != domain.MediaInboxFailed {
+		t.Fatalf("expected FAILED status on attach error, got %s", resItem.Status)
+	}
+	if capRegen.calls != 0 {
+		t.Fatalf("expected 0 caption LLM calls when attach fails, got %d", capRegen.calls)
+	}
+
+	// 9) mergeDraftMedia preserves existing sibling JSON keys (e.g. prompts).
+	merged, err := mergeDraftMedia(json.RawMessage(`{"prompts":{"image":"keep-me"}}`), resItem)
+	if err != nil {
+		t.Fatalf("mergeDraftMedia: %v", err)
+	}
+	if !strings.Contains(string(merged), `"keep-me"`) || !strings.Contains(string(merged), `"attachments"`) {
+		t.Fatalf("mergeDraftMedia dropped sibling keys: %s", string(merged))
 	}
 }

@@ -103,6 +103,13 @@ func (s *Service) ScanOnce(ctx context.Context) (*ScanSummary, error) {
 			sum.Skipped++
 			continue
 		}
+		finfo, statErr := f.Stat()
+		if statErr != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+			_ = f.Close()
+			s.log.Warn("watch folder entry changed before open; skipping", "file", name)
+			sum.Skipped++
+			continue
+		}
 		item, ingestErr := s.Ingest(ctx, IngestRequest{
 			Reader:       f,
 			OriginalName: name,
@@ -121,7 +128,7 @@ func (s *Service) ScanOnce(ctx context.Context) (*ScanSummary, error) {
 			sum.Duplicates++
 			s.log.Info("duplicate media in watch folder skipped", "file", name)
 			s.moveWatchFile(fullPath, filepath.Join(s.watchDir, "processed"), name)
-		case errors.Is(ingestErr, ErrUnsupportedMedia), errors.Is(ingestErr, ErrEmptyFile), errors.Is(ingestErr, ErrFileTooLarge):
+		case errors.Is(ingestErr, ErrUnsupportedMedia), errors.Is(ingestErr, ErrEmptyFile), errors.Is(ingestErr, ErrFileTooLarge), errors.Is(ingestErr, ErrInvalidInput):
 			sum.Rejected++
 			s.log.Warn("rejected invalid file in watch folder", "file", name, "err", ingestErr)
 			s.moveWatchFile(fullPath, filepath.Join(s.watchDir, "rejected"), name)
@@ -148,10 +155,11 @@ func (s *Service) ensureWatchDirs() error {
 }
 
 func (s *Service) moveWatchFile(srcPath, destDir, name string) {
-	dst := filepath.Join(destDir, name)
+	baseName := filepath.Base(name)
+	dst := filepath.Join(destDir, baseName)
 	if _, err := os.Stat(dst); err == nil {
-		ext := filepath.Ext(name)
-		stem := strings.TrimSuffix(name, ext)
+		ext := filepath.Ext(baseName)
+		stem := strings.TrimSuffix(baseName, ext)
 		dst = filepath.Join(destDir, fmt.Sprintf("%s_%s%s", stem, uuid.NewString()[:8], ext))
 	}
 	if err := os.Rename(srcPath, dst); err != nil {

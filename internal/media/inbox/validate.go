@@ -105,11 +105,20 @@ func DetectMediaType(header []byte) (mimeType, ext string, kind domain.MediaKind
 	if len(header) >= 3 && header[0] == 0xff && header[1] == 0xd8 && header[2] == 0xff {
 		return "image/jpeg", ".jpg", domain.MediaKindImage, nil
 	}
-	// MP4 / ISO-BMFF: [size:4][ftyp:4][major_brand:4]
+	// MP4 / ISO-BMFF: [size:4][ftyp:4][major_brand:4] (or 64-bit extended size when size == 1).
 	if len(header) >= 12 && bytes.Equal(header[4:8], []byte("ftyp")) {
 		boxSize := binary.BigEndian.Uint32(header[:4])
-		if (boxSize == 0 || boxSize == 1 || boxSize >= 12) && isPrintableASCII(header[8:12]) && !nonMP4Brands[string(header[8:12])] {
-			return "video/mp4", ".mp4", domain.MediaKindVideo, nil
+		brandOff := 8
+		validSize := boxSize == 0 || boxSize >= 12
+		if boxSize == 1 {
+			brandOff = 16
+			validSize = len(header) >= 20
+		}
+		if validSize && len(header) >= brandOff+4 {
+			brand := header[brandOff : brandOff+4]
+			if isPrintableASCII(brand) && !nonMP4Brands[string(brand)] {
+				return "video/mp4", ".mp4", domain.MediaKindVideo, nil
+			}
 		}
 	}
 	// WebM: EBML header 1A 45 DF A3 with "webm" DocType inside the EBML header.
@@ -443,7 +452,7 @@ func parseMP4Tkhd(r io.ReaderAt, start, end int64, meta *MediaMetadata) {
 	if a == 0 && d == 0 && b != 0 && c != 0 {
 		w, h = h, w
 	}
-	if w > 0 && h > 0 && (meta.Width == 0 || w*h > meta.Width*meta.Height) {
+	if w > 0 && h > 0 && (meta.Width == 0 || int64(w)*int64(h) > int64(meta.Width)*int64(meta.Height)) {
 		meta.Width, meta.Height = w, h
 	}
 }

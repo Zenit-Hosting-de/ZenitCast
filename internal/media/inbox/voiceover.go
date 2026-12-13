@@ -11,11 +11,18 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+var voiceIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+func isValidVoiceID(id string) bool {
+	return voiceIDRe.MatchString(id)
+}
 
 // DefaultElevenLabsBaseURL is the production ElevenLabs REST API base URL.
 const DefaultElevenLabsBaseURL = "https://api.elevenlabs.io"
@@ -83,7 +90,12 @@ func NewElevenLabsClient(opts ElevenLabsOptions) *ElevenLabsClient {
 	}
 	hc := opts.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: 45 * time.Second}
+		hc = &http.Client{
+			Timeout: 45 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	return &ElevenLabsClient{
 		cred:       strings.TrimSpace(opts.Credential),
@@ -109,6 +121,12 @@ func (c *ElevenLabsClient) Synthesize(ctx context.Context, req VoiceoverRequest)
 			Message: "ElevenLabs ist nicht konfiguriert (ZENITCAST_ELEVENLABS_API_KEY fehlt).",
 		}, nil
 	}
+	if req.ItemID == uuid.Nil {
+		return VoiceoverResult{
+			Status:  "FAILED",
+			Message: "Ungültige Media-Inbox-ID für Voiceover.",
+		}, errors.New("elevenlabs missing item id")
+	}
 	text := strings.TrimSpace(req.Text)
 	if text == "" {
 		return VoiceoverResult{
@@ -120,7 +138,7 @@ func (c *ElevenLabsClient) Synthesize(ctx context.Context, req VoiceoverRequest)
 	if voiceID == "" {
 		voiceID = c.voiceID
 	}
-	if len(voiceID) > 128 || strings.ContainsAny(voiceID, " \t\r\n/\\?#") {
+	if !isValidVoiceID(voiceID) {
 		return VoiceoverResult{
 			Status:  "FAILED",
 			Message: "Ungültige ElevenLabs-Voice-ID.",
@@ -164,6 +182,13 @@ func (c *ElevenLabsClient) Synthesize(ctx context.Context, req VoiceoverRequest)
 			Status:  "FAILED",
 			Message: fmt.Sprintf("ElevenLabs antwortete mit HTTP %d.", resp.StatusCode),
 		}, fmt.Errorf("elevenlabs http %d", resp.StatusCode)
+	}
+	if ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))); ct != "" &&
+		!strings.HasPrefix(ct, "audio/") && !strings.HasPrefix(ct, "application/octet-stream") {
+		return VoiceoverResult{
+			Status:  "FAILED",
+			Message: "Unerwarteter Inhaltstyp von ElevenLabs.",
+		}, errors.New("elevenlabs unexpected content type")
 	}
 	if len(body) == 0 || int64(len(body)) > maxAudioBytes {
 		return VoiceoverResult{

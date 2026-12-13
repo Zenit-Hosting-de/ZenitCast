@@ -216,7 +216,10 @@ func (s *FlowStudio) ListContextItems(ctx context.Context, sourceID *uuid.UUID, 
 	}
 	choices := make([]ContextFeedChoice, 0, len(items))
 	for _, it := range items {
-		src := srcByID[it.SourceID]
+		src, hasSrc := srcByID[it.SourceID]
+		if sourceID == nil && hasSrc && !src.Enabled {
+			continue
+		}
 		id := it.ID
 		tags := extractTags(it.Raw)
 		recPlat, recRatio := recommendFormat(it.Title+" "+it.Summary, src.TargetPlatforms)
@@ -245,7 +248,7 @@ func (s *FlowStudio) ListContextItems(ctx context.Context, sourceID *uuid.UUID, 
 		})
 	}
 
-	contexts, err := s.st.ListSourceContexts(ctx, false)
+	contexts, err := s.st.ListSourceContexts(ctx, sourceID == nil)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +257,10 @@ func (s *FlowStudio) ListContextItems(ctx context.Context, sourceID *uuid.UUID, 
 		if sourceID != nil && sc.SourceID != *sourceID {
 			continue
 		}
-		src := srcByID[sc.SourceID]
+		src, hasSrc := srcByID[sc.SourceID]
+		if sourceID == nil && hasSrc && !src.Enabled {
+			continue
+		}
 		updated := sc.UpdatedAt
 		for _, entry := range sc.Entries {
 			if !entry.Active(now) || strings.TrimSpace(entry.Title) == "" {
@@ -405,6 +411,19 @@ func (s *FlowStudio) Generate(ctx context.Context, req GenerateRequest, actor st
 			if campaignID == nil {
 				campaignID = src.DefaultCampaignID
 			}
+		}
+	} else if req.SourceID != nil && s.st != nil {
+		src, err := s.st.GetSource(ctx, *req.SourceID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, &ValidationError{Path: "sourceId", Message: "Die ausgewählte Quelle existiert nicht."}
+		}
+		if err != nil {
+			return nil, err
+		}
+		sourceName = src.Name
+		targetPlats = src.TargetPlatforms
+		if campaignID == nil {
+			campaignID = src.DefaultCampaignID
 		}
 	}
 

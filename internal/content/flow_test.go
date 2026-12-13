@@ -308,3 +308,61 @@ func TestStripForbiddenPhrasesUnicodeAndScene(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowStudioSourceValidationAndDisabledFiltering(t *testing.T) {
+	ms := newMemFlowStore()
+	now := time.Date(2026, 12, 13, 0, 30, 0, 0, time.UTC)
+	campID := uuid.New()
+	ms.camps[campID] = domain.Campaign{ID: campID, Slug: "infra", Name: "Infra", Active: true}
+
+	enabledSrcID := uuid.New()
+	disabledSrcID := uuid.New()
+	ms.sources[enabledSrcID] = domain.Source{
+		ID:                enabledSrcID,
+		Type:              "context",
+		Name:              "Aktiv",
+		Enabled:           true,
+		DefaultCampaignID: &campID,
+		TargetPlatforms:   []string{"linkedin"},
+	}
+	ms.sources[disabledSrcID] = domain.Source{
+		ID:      disabledSrcID,
+		Type:    "context",
+		Name:    "Deaktiviert",
+		Enabled: false,
+	}
+	ms.items[uuid.New()] = domain.SourceItem{ID: uuid.New(), SourceID: enabledSrcID, Title: "Aktives Item", CreatedAt: now}
+	ms.items[uuid.New()] = domain.SourceItem{ID: uuid.New(), SourceID: disabledSrcID, Title: "Deaktiviertes Item", CreatedAt: now}
+	ms.contexts[disabledSrcID] = domain.SourceContext{
+		SourceID:   disabledSrcID,
+		SourceName: "Deaktiviert",
+		UpdatedAt:  now,
+		Entries:    []domain.ContextEntry{{ID: "off-1", Title: "Aus", Text: "Sollte ausgeblendet sein"}},
+	}
+
+	studio := NewFlowStudio(Options{Store: ms, Brand: testBrand, Now: func() time.Time { return now }})
+
+	// Listing all context items excludes disabled sources.
+	choices, err := studio.ListContextItems(context.Background(), nil, 20)
+	if err != nil {
+		t.Fatalf("ListContextItems: %v", err)
+	}
+	if len(choices) != 1 || choices[0].SourceID != enabledSrcID {
+		t.Fatalf("expected only enabled source items, got %+v", choices)
+	}
+
+	// Standalone unknown sourceId returns ErrInvalidInput (422) instead of DB FK error.
+	missingID := uuid.New()
+	if _, err := studio.Generate(context.Background(), GenerateRequest{SourceID: &missingID, Topic: "Test"}, "editor"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for unknown sourceId, got %v", err)
+	}
+
+	// Standalone valid sourceId inherits default campaign and target platform.
+	fp, err := studio.Generate(context.Background(), GenerateRequest{SourceID: &enabledSrcID, Topic: "Rechenzentrum Tour"}, "editor")
+	if err != nil {
+		t.Fatalf("Generate with sourceId: %v", err)
+	}
+	if fp.CampaignID == nil || *fp.CampaignID != campID || fp.TargetPlatform != "linkedin" || fp.AspectRatio != AspectRatio16x9 {
+		t.Fatalf("expected inherited campaign/platform from source, got %+v", fp)
+	}
+}
