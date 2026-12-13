@@ -51,3 +51,21 @@
   - `go test -count=1 -race ./...` — alle Pakete grün (inkl. neuer Sicherheits- & Edge-Case-Tests)
   - `go build ./...` — grün
   - `web/` blieb vollständig unverändert.
+
+## Weitere Härtung & Fehlerbehebung (Fix-Loop 2)
+- **YouTube Shorts & HTTP-Download (`internal/publish/youtube/`, `internal/publish/httpclient.go`, `cmd/zenitcast/wire.go`)**:
+  - Strikte Trennung lokaler Pfade vs. Remote-URLs (`videoSourceKind`): `videoUrl` liest niemals lokale Dateien und `videoPath` löst niemals ausgehende HTTP-Anfragen aus; `Validate` prüft ungültige `videoUrl` (`invalid-media`) und `Publish` erzwingt `MaxDescriptionLength` auch für `meta.Description`.
+  - Lexikalische Pfad-Eingrenzung vor `EvalSymlinks` in `resolveLocalVideoPath` (kein Existenz-Orakel außerhalb `AllowedMediaDir`, unterstützt symlinked `AllowedMediaDir`), Fail-Closed-Default `resolveMediaDir` (`env.DefaultDataDir/media`) in `cmd/zenitcast/wire.go`.
+  - Strikte `Range: bytes=0-<end>`-Prüfung bei 308-Antworten, Userinfo-Sperre in `validateUploadURL`, Tag-Sanierung (`<`/`>`) inkl. 500-Zeichen-Limit in `collectTags`, Array-`draft.Media`-Unterstützung sowie transiente Fehlerklassifikation bei Netzwerk-/EOF-Abbruch während `publish.HTTP.Download`.
+- **Auto-Untertitel-Pipeline (`internal/media/subtitles/`, `internal/web/handlers_subtitles.go`)**:
+  - Fix für symlinked `AllowedDir` in `resolveInputVideo`/`resolveOutputVideo` (Standard-Burn-in-Ausgabepfad funktionierte sonst nicht), lexikalische Vorabprüfung auch für Ausgabepfade, Schutz gegen bestehende Nicht-Datei-Ziele (`os.Lstat`), atomare Burn-in-Ausgabe via Temp-Datei + `os.Rename`.
+  - Strikte `FontName`-Allowlist (`[A-Za-z0-9 _.-]`, max. 64 Zeichen) gegen FFmpeg/ASS-Filter-Injection; Grenzen für `WordsPerMinute` (`10..1000`) und `Segment.EndMs` (`<= MaxDurationMs`) gegen `int64`-Überlauf.
+  - Array-`draft.Media`-Unterstützung in `extractDraftVideoPath` und saubere Durchreichung von `context.Canceled` in `mapSubtitlesError`.
+- **Performance-Feedback-Loop (`internal/analytics/feedback.go`, `internal/store/metrics.go`, `internal/pipeline/prompt.go`)**:
+  - Normalisierung von `Platform` in `Store.ListPerformanceSamples` und `AnalyzePerformance` (kein Case-Split in `byPlatform`), Schutz vor Überschreiben von `exampleHook` durch leere Posts, URL-Stripping vor `?`-Hook-Erkennung, Wortgrenzen-Regex für `#Shorts` (kein False-Positive bei `#shortstory`), Array-`draft.Media`-Erkennung und Control-Char-Bereinigung in `singleLine`.
+- **Verifikation (Fix-Loop 2)**:
+  - `make fmt-check` & `make validate-json` — grün
+  - `make lint` (`go vet ./...` + `staticcheck ./...`) — grün (0 Warnungen)
+  - `go test -count=1 -race ./...` — alle Pakete grün (inkl. realem `ffmpeg`-Burn-in und neuer Regressions-/Sicherheitstests)
+  - `go build ./...` — grün
+  - `web/` blieb vollständig unverändert.
