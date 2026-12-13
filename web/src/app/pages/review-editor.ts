@@ -25,15 +25,24 @@ import {
   formatDateTime,
   formatNumber,
   platformName,
+  safeMediaUrl,
   splitList,
   statusOf,
+  withdrawsDraftApproval,
 } from '../core/format';
-import { DraftListItem, DraftStatus, PlatformDraft, ScheduleEntry, Warning } from '../core/models';
+import {
+  DraftListItem,
+  MediaAttachment,
+  PlatformDraft,
+  ScheduleEntry,
+  Warning,
+} from '../core/models';
 import { PostCount, countPost, linkLengthFor, renderPost } from '../core/post-text';
 import { Session } from '../core/session';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { TextDialog, TextDialogData } from '../shared/text-dialog';
+import { DraftMediaPanel } from './draft-media-panel';
 import { ScheduleDialog, ScheduleDialogData } from './schedule-dialog';
 
 interface EditorModel {
@@ -61,6 +70,7 @@ interface VariantView {
     '(document:keydown)': 'saveShortcut($event)',
   },
   imports: [
+    DraftMediaPanel,
     LoadError,
     Loading,
     RouterLink,
@@ -272,6 +282,34 @@ interface VariantView {
         <z-panel title="Vorschau" headingLevel="2">
           <div class="app-content">
             <p class="app-pre app-preview">{{ rendered() }}</p>
+            @if (mediaAssets().length) {
+              <div class="app-media-preview-strip" data-testid="preview-media">
+                @for (asset of mediaAssets(); track asset.id) {
+                  @if (asset.kind === 'image') {
+                    <img
+                      class="app-media-thumb"
+                      [src]="mediaUrl(asset)"
+                      [alt]="asset.altText || 'Vorschaubild'"
+                    />
+                  } @else if (asset.kind === 'video') {
+                    <video
+                      class="app-media-thumb"
+                      controls
+                      playsinline
+                      [src]="mediaUrl(asset)"
+                      [attr.aria-label]="asset.altText || 'Vorschauvideo'"
+                    ></video>
+                  } @else {
+                    <audio
+                      class="app-media-audio"
+                      controls
+                      [src]="mediaUrl(asset)"
+                      [attr.aria-label]="asset.altText || 'Vorschau-Voiceover'"
+                    ></audio>
+                  }
+                }
+              </div>
+            }
             <p class="app-text z-subtle">
               Version {{ d.draft.version }}
               @if (d.draft.approvedVersion) {
@@ -282,6 +320,13 @@ interface VariantView {
           </div>
         </z-panel>
       </div>
+
+      <app-draft-media-panel
+        [draft]="d.draft"
+        [canEdit]="canEdit()"
+        [disabled]="dirty()"
+        (draftUpdated)="onMediaUpdated()"
+      />
 
       @if (variants().length > 1) {
         <section class="app-content" aria-labelledby="variants-heading">
@@ -415,6 +460,7 @@ export class ReviewEditorPage {
 
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
   protected readonly canReview = computed(() => this.session.hasRole('REVIEWER'));
+  protected readonly mediaAssets = computed(() => this.detail.value()?.draft.media?.assets ?? []);
 
   protected readonly sub = computed(() => {
     const d = this.detail.value();
@@ -543,6 +589,15 @@ export class ReviewEditorPage {
     return statusOf(DRAFT_STATUS, s);
   }
 
+  protected mediaUrl(asset: MediaAttachment): string {
+    return safeMediaUrl(asset.url, this.api.mediaAssetUrl(asset.id));
+  }
+
+  protected onMediaUpdated(): void {
+    this.detail.reload();
+    this.siblings.reload();
+  }
+
   /**
    * CanDeactivate (app.routes.ts): leaving with unsaved text asks first, so a
    * click on another variant, platform or page does not lose the edit.
@@ -576,9 +631,7 @@ export class ReviewEditorPage {
   }
 
   /** Saving these withdraws the approval: the draft goes back to review. */
-  protected withdrawsApproval(status: DraftStatus | undefined): boolean {
-    return status === 'APPROVED' || status === 'SCHEDULED' || status === 'FAILED';
-  }
+  protected readonly withdrawsApproval = withdrawsDraftApproval;
 
   /** Ctrl+S or Cmd+S saves unsaved text instead of saving the page. */
   protected saveShortcut(event: KeyboardEvent): void {

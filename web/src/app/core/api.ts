@@ -32,12 +32,14 @@ import {
   MCPTestResult,
   MCPTool,
   ManualIdeaRequest,
+  MediaCapability,
   OAuthClientInfo,
   OAuthClientInput,
   OAuthStartRequest,
   PlatformAccount,
   PlatformDraft,
   PlatformInfo,
+  RegenerateMediaRequest,
   ScheduleEntry,
   ScheduleListItem,
   ScheduleRequest,
@@ -293,6 +295,47 @@ export class Api {
   /** Withdraws approval and plan; with version, only if it is still at that version (else 409). */
   unscheduleDraft(id: string, version?: number): Promise<PlatformDraft> {
     return this.http.post(`/drafts/${enc(id)}/unschedule`, { version });
+  }
+  regenerateDraftMedia(id: string, body: RegenerateMediaRequest): Promise<PlatformDraft> {
+    return this.http.post(`/drafts/${enc(id)}/media/regenerate`, body);
+  }
+  uploadDraftMedia(
+    id: string,
+    file: File,
+    opts?: {
+      kind?: MediaCapability;
+      altText?: string;
+      aspectRatio?: string;
+      replaceAssetId?: string;
+      version?: number;
+    },
+  ): Promise<PlatformDraft> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    if (opts?.kind) {
+      form.append('kind', opts.kind);
+    }
+    if (opts?.altText !== undefined) {
+      form.append('altText', opts.altText);
+    }
+    if (opts?.aspectRatio) {
+      form.append('aspectRatio', opts.aspectRatio);
+    }
+    if (opts?.replaceAssetId) {
+      form.append('replaceAssetId', opts.replaceAssetId);
+    }
+    if (opts?.version !== undefined) {
+      form.append('version', String(opts.version));
+    }
+    return this.http.post(`/drafts/${enc(id)}/media/upload`, undefined, { form });
+  }
+  deleteDraftMedia(id: string, assetId: string, version?: number): Promise<PlatformDraft> {
+    return this.http.delete(`/drafts/${enc(id)}/media/${enc(assetId)}`, {
+      query: version !== undefined ? { version } : undefined,
+    });
+  }
+  mediaAssetUrl(assetId: string): string {
+    return this.http.url(`/media/assets/${enc(assetId)}`);
   }
 
   // Schedule

@@ -122,4 +122,59 @@ describe('Api', () => {
     await expect(api.testMcpServer('srv/1')).resolves.toMatchObject({ ok: true, latencyMs: 42 });
     await expect(api.mcpServerTools('srv/1')).resolves.toEqual([{ name: 'generate_image' }]);
   });
+
+  it('calls the draft media endpoints and builds asset URLs', async () => {
+    const updated = { id: 'd1', version: 2 };
+    const { api, requests } = setup({
+      'POST /api/drafts/d%2F1/media/regenerate': () => jsonResponse(updated),
+      'POST /api/drafts/d%2F1/media/upload': () => jsonResponse(updated),
+      'DELETE /api/drafts/d%2F1/media/a%2F1': () => jsonResponse(updated),
+    });
+
+    await expect(
+      api.regenerateDraftMedia('d/1', {
+        kind: 'image',
+        prompt: 'Neon city',
+        aspectRatio: '9:16',
+        providerId: 'openart',
+        replaceAssetId: 'a/0',
+        version: 1,
+      }),
+    ).resolves.toEqual(updated);
+    expect(JSON.parse(String(requests[0].body))).toEqual({
+      kind: 'image',
+      prompt: 'Neon city',
+      aspectRatio: '9:16',
+      providerId: 'openart',
+      replaceAssetId: 'a/0',
+      version: 1,
+    });
+
+    const file = new File(['hello'], 'clip.mp4', { type: 'video/mp4' });
+    await expect(
+      api.uploadDraftMedia('d/1', file, {
+        kind: 'video',
+        altText: 'Teaser',
+        aspectRatio: '9:16',
+        replaceAssetId: 'a/1',
+        version: 2,
+      }),
+    ).resolves.toEqual(updated);
+    const form = requests[1].body as FormData;
+    expect(form).toBeInstanceOf(FormData);
+    expect((form.get('file') as File).name).toBe('clip.mp4');
+    expect(form.get('kind')).toBe('video');
+    expect(form.get('altText')).toBe('Teaser');
+    expect(form.get('aspectRatio')).toBe('9:16');
+    expect(form.get('replaceAssetId')).toBe('a/1');
+    expect(form.get('version')).toBe('2');
+
+    await expect(api.deleteDraftMedia('d/1', 'a/1', 2)).resolves.toEqual(updated);
+    expect(requests[2].url).toBe('/api/drafts/d%2F1/media/a%2F1?version=2');
+
+    await expect(api.deleteDraftMedia('d/1', 'a/1')).resolves.toEqual(updated);
+    expect(requests[3].url).toBe('/api/drafts/d%2F1/media/a%2F1');
+
+    expect(api.mediaAssetUrl('a/1')).toBe('/api/media/assets/a%2F1');
+  });
 });

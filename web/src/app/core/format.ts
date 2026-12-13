@@ -1,5 +1,6 @@
 import {
   AdapterHealth,
+  AspectRatio,
   DraftStatus,
   IdeaStatus,
   LLMCallStatus,
@@ -176,6 +177,45 @@ export const MEDIA_CAPABILITY_LABEL: Record<MediaCapability, string> = {
   audio: 'Audio',
 };
 
+export const ASPECT_RATIOS: readonly AspectRatio[] = ['9:16', '4:5', '1:1', '16:9'];
+
+export const ASPECT_RATIO_LABEL: Record<AspectRatio, string> = {
+  '9:16': '9:16 (Hochformat / TikTok & Reels)',
+  '4:5': '4:5 (Instagram-Portrait)',
+  '1:1': '1:1 (Quadrat)',
+  '16:9': '16:9 (Querformat / YouTube & LinkedIn)',
+};
+
+const SAFE_MEDIA_URL_RE = /^(?:https?:\/\/|\/|blob:|data:)/i;
+
+/** Returns `url` if it uses a safe scheme/relative path, otherwise `fallback`. */
+export function safeMediaUrl(url: string | undefined, fallback: string): string {
+  return url && SAFE_MEDIA_URL_RE.test(url) ? url : fallback;
+}
+
+/** True when mutating a draft in this status withdraws an existing approval/schedule. */
+export function withdrawsDraftApproval(status: DraftStatus | undefined): boolean {
+  return status === 'APPROVED' || status === 'SCHEDULED' || status === 'FAILED';
+}
+
+/** Formats byte counts using German locale and non-breaking spaces before units. */
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
+    return '–';
+  }
+  if (bytes < 1024) {
+    return `${number.format(Math.round(bytes))}\u00a0B`;
+  }
+  const dec = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
+  if (bytes < 1024 * 1024) {
+    return `${dec.format(bytes / 1024)}\u00a0KB`;
+  }
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${dec.format(bytes / (1024 * 1024))}\u00a0MB`;
+  }
+  return `${dec.format(bytes / (1024 * 1024 * 1024))}\u00a0GB`;
+}
+
 /** Status of a platform account as a word. */
 export function accountStatus(status: string): StatusLabel {
   switch (status) {
@@ -211,6 +251,9 @@ const PLATFORM_NAMES: Record<string, string> = {
   linkedin: 'LinkedIn',
   x: 'X',
   reddit: 'Reddit',
+  tiktok: 'TikTok',
+  instagram: 'Instagram',
+  youtube: 'YouTube',
 };
 
 export function platformName(id: string): string {
@@ -236,6 +279,9 @@ const DEFAULT_LIMITS: Record<string, number> = {
   linkedin: 3000,
   meta: 2200,
   reddit: 40000,
+  tiktok: 2200,
+  instagram: 2200,
+  youtube: 5000,
 };
 
 /** Character limit from the capabilities of `/api/platforms`, falling back to known defaults. */

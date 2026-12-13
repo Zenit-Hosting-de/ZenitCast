@@ -1,13 +1,17 @@
 import {
   characterLimit,
   countCharacters,
+  formatBytes,
   formatDateTime,
   formatDuration,
   fromLocalInput,
+  platformName,
+  safeMediaUrl,
   splitList,
   statusOf,
   DRAFT_STATUS,
   toLocalInput,
+  withdrawsDraftApproval,
 } from './format';
 
 describe('format', () => {
@@ -46,5 +50,30 @@ describe('format', () => {
   it('labels statuses as words with a neutral fallback', () => {
     expect(statusOf(DRAFT_STATUS, 'IN_REVIEW')).toEqual({ label: 'In Prüfung', badge: 'info' });
     expect(statusOf(DRAFT_STATUS, 'NEU')).toEqual({ label: 'NEU', badge: 'neutral' });
+  });
+
+  it('names and limits tiktok, instagram and youtube', () => {
+    expect(platformName('tiktok')).toBe('TikTok');
+    expect(platformName('instagram')).toBe('Instagram');
+    expect(platformName('youtube')).toBe('YouTube');
+    expect(characterLimit('tiktok')).toBe(2200);
+    expect(characterLimit('instagram')).toBe(2200);
+    expect(characterLimit('youtube')).toBe(5000);
+  });
+
+  it('formats byte sizes with units', () => {
+    expect(formatBytes(undefined)).toBe('–');
+    expect(formatBytes(512)).toBe('512\u00a0B');
+    expect(formatBytes(1536)).toBe('1,5\u00a0KB');
+    expect(formatBytes(2.5 * 1024 * 1024)).toBe('2,5\u00a0MB');
+  });
+
+  it('validates media urls and approval withdrawal statuses', () => {
+    expect(safeMediaUrl('/api/media/assets/a1', '/fallback')).toBe('/api/media/assets/a1');
+    expect(safeMediaUrl('javascript:alert(1)', '/fallback')).toBe('/fallback');
+    expect(withdrawsDraftApproval('APPROVED')).toBe(true);
+    expect(withdrawsDraftApproval('SCHEDULED')).toBe(true);
+    expect(withdrawsDraftApproval('FAILED')).toBe(true);
+    expect(withdrawsDraftApproval('IN_REVIEW')).toBe(false);
   });
 });
