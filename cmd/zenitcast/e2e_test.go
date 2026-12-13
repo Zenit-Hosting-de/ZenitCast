@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -446,6 +447,225 @@ func TestEndToEnd(t *testing.T) {
 	admin.call("POST", "/api/auth/logout", nil, 204, nil)
 	if code, _ := admin.do("GET", "/api/auth/me", nil, true); code != 401 {
 		t.Fatalf("me after logout: %d", code)
+	}
+}
+
+// TestZenitHostingFeedToPublishE2E tests the full-stack Zenit-Hosting flow:
+// JSON-v1 context feed with Bearer auth -> RSS-2.0 fallback without token leak ->
+// cross-format deduplication & syncHealth -> automatic campaign suggestions &
+// template campaign -> draft with media -> review approval -> webhook publish
+// (with transient retry) -> Prometheus /metrics.
+func TestZenitHostingFeedToPublishE2E(t *testing.T) {
+	const bearerKey = "e2e-zenit-bearer-key-777"
+	var primaryFail atomic.Bool
+	primaryDoc := `{
+	  "version": 1,
+	  "items": [
+	    {
+	      "id": "e2e-gs-1",
+	      "title": "Minecraft GameServer Launch auf Ryzen 9950X",
+	      "text": "Sofortiges Deployment mit NVMe und DDoS-Schutz.",
+	      "url": "https://zenit-hosting.de/news/mc-launch",
+	      "publishedAt": "2026-12-10T09:00:00Z",
+	      "tags": ["gameserver", "launch"]
+	    }
+	  ],
+	  "context": [
+	    {"id": "ctx-1", "title": "Nodes", "text": "Ryzen 9950X in Frankfurt."}
+	  ]
+	}`
+	primarySrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+bearerKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if primaryFail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(primaryDoc))
+	}))
+	defer primarySrv.Close()
+
+	var fallbackSawAuth atomic.Bool
+	fallbackRSS := `<?xml version="1.0" encoding="UTF-8"?>
+	<rss version="2.0"><channel><title>Zenit-Hosting</title>
+	  <item>
+	    <guid>rss-e2e-gs-1</guid>
+	    <title>Minecraft GameServer Launch auf Ryzen 9950X</title>
+	    <link>https://zenit-hosting.de/news/mc-launch?utm_source=rss</link>
+	    <description>Sofortiges Deployment mit NVMe und DDoS-Schutz.</description>
+	    <category>GameServer</category>
+	    <pubDate>Thu, 10 Dec 2026 09:00:00 GMT</pubDate>
+	  </item>
+	  <item>
+	    <guid>rss-e2e-uptime-2</guid>
+	    <title>99,99% Uptime im Rechenzentrum Frankfurt</title>
+	    <link>https://zenit-hosting.de/news/uptime-frankfurt</link>
+	    <description>Kein Ausfall im gesamten Monat dank DDoS-Schutz.</description>
+	    <category>Uptime</category>
+	    <pubDate>Fri, 11 Dec 2026 10:00:00 GMT</pubDate>
+	  </item>
+	</channel></rss>`
+	fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			fallbackSawAuth.Store(true)
+		}
+		_, _ = w.Write([]byte(fallbackRSS))
+	}))
+	defer fallbackSrv.Close()
+
+	in := startInstanceWith(t, func(_ *env.Config, o *Options) {
+		o.SourceHTTPClient = primarySrv.Client()
+	})
+	fakecli := jobstest.FakeCLI(t)
+	hook := &webhook{}
+	hookSrv := httptest.NewServer(hook)
+	defer hookSrv.Close()
+
+	admin := in.client()
+	admin.call("POST", "/api/setup", map[string]string{
+		"setupKey": testSetupKey, "username": "admin", "displayName": "Admin", "password": "sehr-geheimes-passwort",
+	}, 204, nil)
+	admin.login("admin", "sehr-geheimes-passwort")
+
+	// Configure fake LLM CLI and Discord webhook account.
+	var llmDoc struct {
+		Version int `json:"version"`
+	}
+	admin.call("GET", "/api/config/llm", nil, 200, &llmDoc)
+	admin.call("PUT", "/api/config/llm", map[string]any{"data": fakeLLMConfig(fakecli), "version": llmDoc.Version, "comment": "e2e-feed"}, 200, &llmDoc)
+	admin.call("POST", "/api/accounts", map[string]any{
+		"platform": "discord", "displayName": "Zenit-Discord",
+		"credentials": map[string]string{"webhookUrl": hookSrv.URL + "/api/webhooks/1/token"},
+	}, 201, nil)
+
+	// 1. Verify all 5 Zenit-Hosting campaign templates are available.
+	var templates []struct {
+		ID string `json:"id"`
+	}
+	admin.call("GET", "/api/campaigns/templates", nil, 200, &templates)
+	if len(templates) != 5 {
+		t.Fatalf("templates = %d, want 5", len(templates))
+	}
+
+	// 2. Create Zenit-Hosting context source with Bearer key and fallbackRssUrl.
+	var createdSrc struct {
+		ID           string `json:"id"`
+		AccessKeySet bool   `json:"accessKeySet"`
+		SyncHealth   *struct {
+			Status string `json:"status"`
+		} `json:"syncHealth"`
+	}
+	admin.call("POST", "/api/sources", map[string]any{
+		"type":              "context",
+		"name":              "Zenit-Hosting Feed",
+		"enabled":           true,
+		"autoGenerateIdeas": false,
+		"config": map[string]any{
+			"url":                  primarySrv.URL,
+			"fallbackRssUrl":       fallbackSrv.URL,
+			"autoSuggestCampaigns": true,
+			"initialItems":         10,
+		},
+		"accessKey": bearerKey,
+	}, 201, &createdSrc)
+	if !createdSrc.AccessKeySet || createdSrc.SyncHealth == nil || createdSrc.SyncHealth.Status != "idle" {
+		t.Fatalf("created source = %+v", createdSrc)
+	}
+
+	// 3. Poll 1 (primary JSON-v1) -> 1 item, healthy, 1 automatic suggestion.
+	var pollRes struct {
+		NewItems int `json:"newItems"`
+	}
+	admin.call("POST", "/api/sources/"+createdSrc.ID+"/poll", nil, 200, &pollRes)
+	if pollRes.NewItems != 1 {
+		t.Fatalf("poll 1 newItems = %d, want 1", pollRes.NewItems)
+	}
+
+	// 4. Poll 2 (primary 500 -> RSS-2.0 fallback) -> 1 deduplicated, 1 new item, degraded health.
+	primaryFail.Store(true)
+	admin.call("POST", "/api/sources/"+createdSrc.ID+"/poll", nil, 200, &pollRes)
+	if pollRes.NewItems != 1 {
+		t.Fatalf("poll 2 (fallback) newItems = %d, want 1", pollRes.NewItems)
+	}
+	if fallbackSawAuth.Load() {
+		t.Fatal("Bearer token leaked to RSS fallback")
+	}
+	var srcDetail struct {
+		SyncHealth *struct {
+			Status             string `json:"status"`
+			UsingFallback      bool   `json:"usingFallback"`
+			TotalFallbackSyncs int    `json:"totalFallbackSyncs"`
+			TotalDeduplicated  int    `json:"totalDeduplicated"`
+		} `json:"syncHealth"`
+	}
+	admin.call("GET", "/api/sources/"+createdSrc.ID, nil, 200, &srcDetail)
+	if srcDetail.SyncHealth == nil || srcDetail.SyncHealth.Status != "degraded" || !srcDetail.SyncHealth.UsingFallback ||
+		srcDetail.SyncHealth.TotalFallbackSyncs != 1 || srcDetail.SyncHealth.TotalDeduplicated < 1 {
+		t.Fatalf("syncHealth after fallback = %+v", srcDetail.SyncHealth)
+	}
+
+	// 5. Accept automatic campaign suggestion -> creates campaign.
+	var suggestions []struct {
+		ID         string `json:"id"`
+		TemplateID string `json:"templateId"`
+	}
+	admin.call("GET", "/api/campaigns/suggestions", nil, 200, &suggestions)
+	if len(suggestions) != 2 {
+		t.Fatalf("pending suggestions = %d, want 2", len(suggestions))
+	}
+	var accepted struct {
+		Campaign struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"campaign"`
+	}
+	admin.call("POST", "/api/campaigns/suggestions/"+suggestions[0].ID+"/accept", nil, 201, &accepted)
+	if accepted.Campaign.ID == "" || accepted.Campaign.Slug == "" {
+		t.Fatalf("accepted campaign = %+v", accepted)
+	}
+
+	// 6. Create idea tied to the campaign, wait for draft, attach Media metadata, approve & publish.
+	admin.call("POST", "/api/ideas", map[string]any{
+		"title":      "Zenit-Hosting Launch",
+		"angle":      "Neue Ryzen-Nodes",
+		"campaignId": accepted.Campaign.ID,
+		"targetUrl":  "https://zenit-hosting.de/news/mc-launch",
+		"platforms":  []string{"discord"},
+	}, 201, nil)
+
+	var draft struct {
+		ID      string `json:"id"`
+		Version int    `json:"version"`
+		Status  string `json:"status"`
+	}
+	waitFor(t, "draft in review", 60*time.Second, func() bool {
+		var list []struct {
+			ID      string `json:"id"`
+			Version int    `json:"version"`
+			Status  string `json:"status"`
+		}
+		admin.call("GET", "/api/drafts?status=IN_REVIEW&platform=discord", nil, 200, &list)
+		if len(list) > 0 {
+			draft = list[0]
+			return true
+		}
+		return false
+	})
+	admin.call("PATCH", "/api/drafts/"+draft.ID, map[string]any{
+		"version": draft.Version,
+		"media":   []map[string]string{{"type": "image", "assetId": "banner-ryzen-01", "alt": "Zenit-Hosting Banner"}},
+	}, 200, &draft)
+	admin.call("POST", "/api/drafts/"+draft.ID+"/approve", map[string]string{"comment": "Freigegeben"}, 200, nil)
+	admin.call("POST", "/api/drafts/"+draft.ID+"/schedule", map[string]any{"plannedAt": time.Now().UTC().Format(time.RFC3339)}, 200, nil)
+
+	waitFor(t, "webhook publish", 60*time.Second, func() bool { return len(hook.received()) == 1 })
+
+	// 7. Verify Prometheus /metrics includes feed sync health & counters.
+	code, raw := admin.do("GET", "/metrics", nil, false)
+	if code != 200 || !bytes.Contains(raw, []byte("zenitcast_feed_sync_total")) || !bytes.Contains(raw, []byte("zenitcast_feed_sync_healthy")) {
+		t.Fatalf("/metrics missing feed sync metrics: status=%d", code)
 	}
 }
 

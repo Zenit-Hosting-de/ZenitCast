@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mmcdole/gofeed"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 
@@ -53,6 +54,19 @@ const contextSchema = `{
       "pattern": "^https?://\\S+$",
       "maxLength": 2048
     },
+    "fallbackRssUrl": {
+      "type": "string",
+      "title": "Fallback-RSS-URL (RSS 2.0 / Atom)",
+      "description": "Optionaler RSS-2.0-/Atom-Feed als automatischer Fallback, falls der primäre JSON-Kontext-Feed nicht erreichbar oder ungültig ist. Der Zugangsschlüssel wird niemals an die Fallback-URL gesendet.",
+      "pattern": "^https?://\\S+$",
+      "maxLength": 2048
+    },
+    "autoSuggestCampaigns": {
+      "type": "boolean",
+      "title": "Kampagnen-Vorschläge automatisch erstellen",
+      "description": "Erstellt für neue Feed-Einträge automatisch passende Kampagnen-Vorschläge zur manuellen Freigabe.",
+      "default": true
+    },
     "initialItems": {
       "type": "integer",
       "title": "Einträge beim ersten Abruf",
@@ -80,9 +94,17 @@ const contextSchema = `{
 
 // ContextFeedConfig is the config of a context source.
 type ContextFeedConfig struct {
-	URL            string `json:"url"`
-	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
+	URL                  string `json:"url"`
+	FallbackRSSURL       string `json:"fallbackRssUrl,omitempty"`
+	AutoSuggestCampaigns *bool  `json:"autoSuggestCampaigns,omitempty"`
+	TimeoutSeconds       int    `json:"timeoutSeconds,omitempty"`
 	limits
+}
+
+// AutoSuggestEnabled reports whether automatic campaign suggestions are enabled
+// for this context feed (default true).
+func (c ContextFeedConfig) AutoSuggestEnabled() bool {
+	return c.AutoSuggestCampaigns == nil || *c.AutoSuggestCampaigns
 }
 
 // contextFeedDoc is the decoded feed document (version 1). Unknown fields
@@ -197,24 +219,53 @@ func (c *ContextFeed) Fetch(ctx context.Context, cfg json.RawMessage, cursor Cur
 
 // FetchRequest implements RequestFetcher. It returns the new items oldest
 // first and the complete background knowledge of the document (expired
-// entries included; they are filtered where the knowledge is used).
+// entries included; they are filtered where the knowledge is used). When the
+// primary JSON-v1 feed fails and fallbackRssUrl is configured, it automatically
+// falls back to the RSS 2.0 / Atom endpoint without ever forwarding the Bearer
+// access key.
 func (c *ContextFeed) FetchRequest(ctx context.Context, req FetchRequest) (FetchResult, error) {
 	var cfg ContextFeedConfig
 	if err := decodeConfig(c, req.Config, &cfg); err != nil {
 		return FetchResult{}, err
+	}
+	key := strings.TrimSpace(req.AccessKey)
+	if key != "" && !isHTTPS(cfg.URL) {
+		return FetchResult{}, &FetchError{Message: errKeyNeedsHTTPS}
 	}
 	timeout := DefaultContextTimeout
 	if cfg.TimeoutSeconds > 0 && cfg.TimeoutSeconds <= maxContextTimeoutSeconds {
 		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
 	}
 	cur := parseSeenCursor(req.Cursor)
+	res, primaryErr := c.fetchPrimary(ctx, cfg, cur, key, timeout)
+	if primaryErr == nil {
+		return res, nil
+	}
+	fallbackURL := strings.TrimSpace(cfg.FallbackRSSURL)
+	if fallbackURL == "" || ctx.Err() != nil {
+		return FetchResult{}, primaryErr
+	}
+	primaryErr = redactKey(primaryErr, key)
+	primaryMsg := errorText(primaryErr)
+	fbRes, fbErr := c.fetchFallbackRSS(ctx, cfg, fallbackURL, cur, timeout, primaryMsg)
+	if fbErr != nil {
+		fbErr = redactKey(fbErr, key)
+		return FetchResult{}, &FetchError{
+			Message: Truncate(primaryMsg+" Fallback-RSS fehlgeschlagen: "+errorText(fbErr), maxErrorRunes),
+			Err:     fbErr,
+		}
+	}
+	return fbRes, nil
+}
+
+func (c *ContextFeed) fetchPrimary(ctx context.Context, cfg ContextFeedConfig, cur seenCursor, key string, timeout time.Duration) (FetchResult, error) {
 	hreq := httpRequest{URL: cfg.URL}
 	// Validators are only sent to the URL they came from: after a URL
-	// change the document is loaded completely.
+	// change (or fallback switch) the document is loaded completely.
 	if cur.Initialized && cur.URL == cfg.URL {
 		hreq.ETag, hreq.LastModified = cur.ETag, cur.LastModified
 	}
-	resp, err := c.fetch(ctx, hreq, req.AccessKey, timeout)
+	resp, err := c.fetch(ctx, hreq, key, timeout)
 	if err != nil {
 		return FetchResult{}, err
 	}
@@ -234,7 +285,67 @@ func (c *ContextFeed) FetchRequest(ctx context.Context, req FetchRequest) (Fetch
 	if cursor, err = withCursorURL(cursor, cfg.URL); err != nil {
 		return FetchResult{}, err
 	}
-	return FetchResult{Items: items, Cursor: cursor, Context: doc.Context}, nil
+	return FetchResult{
+		Items:        items,
+		Cursor:       cursor,
+		Context:      doc.Context,
+		Deduplicated: doc.SkippedItems,
+	}, nil
+}
+
+const rssFallbackAccept = "application/rss+xml, application/atom+xml, application/feed+json, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5"
+
+// fetchFallbackRSS loads the configured fallbackRssUrl through the SSRF-guarded
+// HTTP client without any Authorization header so a Bearer token can never leak
+// to another origin or over plain HTTP.
+func (c *ContextFeed) fetchFallbackRSS(ctx context.Context, cfg ContextFeedConfig, fallbackURL string, cur seenCursor, timeout time.Duration, primaryMsg string) (FetchResult, error) {
+	if timeout <= 0 {
+		timeout = DefaultContextTimeout
+	}
+	fctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	hreq := httpRequest{
+		URL:    fallbackURL,
+		Accept: rssFallbackAccept,
+		Label:  "Der Fallback-RSS-Feed",
+	}
+	if cur.Initialized && cur.URL == fallbackURL {
+		hreq.ETag, hreq.LastModified = cur.ETag, cur.LastModified
+	}
+	resp, err := c.opts.get(fctx, hreq)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return FetchResult{}, &FetchError{Message: "Der Fallback-RSS-Feed hat nicht rechtzeitig geantwortet."}
+		}
+		return FetchResult{}, err
+	}
+	if resp.NotModified {
+		return FetchResult{
+			ContextUnchanged: true,
+			UsedFallback:     true,
+			PrimaryError:     primaryMsg,
+		}, nil
+	}
+	feed, err := gofeed.NewParser().ParseString(string(resp.Body))
+	if err != nil {
+		return FetchResult{}, &FetchError{Message: "Der Fallback-RSS-Feed ist kein gültiges RSS, Atom oder JSON Feed.", Err: err}
+	}
+	all, skipped := convertFeedItems(feed, fallbackURL)
+	items, cursor, err := selectNew(all, cur, cfg.limits, resp, nil)
+	if err != nil {
+		return FetchResult{}, err
+	}
+	if cursor, err = withCursorURL(cursor, fallbackURL); err != nil {
+		return FetchResult{}, err
+	}
+	return FetchResult{
+		Items:        items,
+		Cursor:       cursor,
+		UsedFallback: true,
+		PrimaryError: primaryMsg,
+		Deduplicated: skipped,
+	}, nil
 }
 
 // withCursorURL records the URL the validators of a cursor belong to.

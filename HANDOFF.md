@@ -35,3 +35,7 @@
 - YouTube Shorts Connector (`internal/publish/youtube/`): OAuth2, Resumable Upload, Shorts Validation, Metrics, `VerifyConnection`, `RefreshToken`.
 - Subtitles & Burn-in (`internal/media/subtitles/`, `POST /api/drafts/{id}/subtitles`).
 - Analytics Feedback Loop (`internal/analytics/feedback.go`, `internal/web/handlers_analytics.go`).
+
+## Ticket 8 – Feed Sync Health, Campaign Templates & Suggestions
+- Feed Sync Health & Fallback (`internal/source/`, `internal/store/sync_health.go`, Prometheus `descFeedSyncHealthy`).
+- Campaign Templates & Auto-Suggestions (`internal/campaigns/`, `internal/store/campaign_suggestions.go`, Migration `00018_feed_sync_health_and_campaign_suggestions.sql`).

@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/source"
 )
 
 // NewMetricsRegistry returns a Prometheus registry with the Go runtime and
@@ -30,8 +31,11 @@ func MetricsHandler(reg *prometheus.Registry) http.Handler {
 type routeKey struct{}
 
 type httpMetrics struct {
-	requests *prometheus.CounterVec
-	duration *prometheus.HistogramVec
+	requests         *prometheus.CounterVec
+	duration         *prometheus.HistogramVec
+	feedSyncTotal    *prometheus.CounterVec
+	feedSyncItems    *prometheus.CounterVec
+	feedSyncDuration *prometheus.HistogramVec
 }
 
 func newHTTPMetrics(reg *prometheus.Registry, s *Server) (*httpMetrics, error) {
@@ -43,13 +47,51 @@ func newHTTPMetrics(reg *prometheus.Registry, s *Server) (*httpMetrics, error) {
 			Name: "zenitcast_http_request_duration_seconds", Help: "HTTP request duration by route.",
 			Buckets: prometheus.DefBuckets,
 		}, []string{"method", "route"}),
+		feedSyncTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "zenitcast_feed_sync_total", Help: "Completed feed sync runs by source type, mode (primary/fallback) and result.",
+		}, []string{"source_type", "mode", "result"}),
+		feedSyncItems: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "zenitcast_feed_sync_items_total", Help: "Feed items processed during sync by source type and outcome (inserted/deduplicated).",
+		}, []string{"source_type", "outcome"}),
+		feedSyncDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "zenitcast_feed_sync_duration_seconds", Help: "Duration of feed sync runs by source type and mode.",
+			Buckets: prometheus.DefBuckets,
+		}, []string{"source_type", "mode"}),
 	}
-	for _, c := range []prometheus.Collector{m.requests, m.duration, &stateCollector{s: s}} {
+	collectorsList := []prometheus.Collector{
+		m.requests, m.duration, m.feedSyncTotal, m.feedSyncItems, m.feedSyncDuration,
+		&stateCollector{s: s},
+	}
+	for _, c := range collectorsList {
 		if err := reg.Register(c); err != nil {
 			return nil, err
 		}
 	}
 	return m, nil
+}
+
+// observeFeedSync records one completed source poll in Prometheus counters and
+// histograms.
+func (m *httpMetrics) observeFeedSync(ev source.SyncEvent) {
+	if m == nil {
+		return
+	}
+	mode := ev.Mode
+	if mode == "" {
+		mode = "primary"
+	}
+	result := ev.Result
+	if result == "" {
+		result = "ok"
+	}
+	m.feedSyncTotal.WithLabelValues(ev.SourceType, mode, result).Inc()
+	m.feedSyncDuration.WithLabelValues(ev.SourceType, mode).Observe(ev.Duration.Seconds())
+	if ev.Inserted > 0 {
+		m.feedSyncItems.WithLabelValues(ev.SourceType, "inserted").Add(float64(ev.Inserted))
+	}
+	if ev.Deduplicated > 0 {
+		m.feedSyncItems.WithLabelValues(ev.SourceType, "deduplicated").Add(float64(ev.Deduplicated))
+	}
 }
 
 // middleware records request counts by the matched route pattern (never the
@@ -101,6 +143,9 @@ var (
 		"Scheduled entries currently waiting in the smart retry queue.", nil, nil)
 	descRateLimits = prometheus.NewDesc("zenitcast_autopilot_active_rate_limits",
 		"Active per-account rate-limit gates.", nil, nil)
+	descFeedSyncHealthy = prometheus.NewDesc("zenitcast_feed_sync_healthy",
+		"1 when a source's latest feed sync is healthy, 0 when degraded, error or idle.",
+		[]string{"source_id", "source_name", "source_type"}, nil)
 )
 
 func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
@@ -111,9 +156,13 @@ func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- descTokenRefresh
 	ch <- descRetryQueue
 	ch <- descRateLimits
+	ch <- descFeedSyncHealthy
 }
 
 func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
+	if c.s == nil || c.s.st == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	s := c.s
@@ -154,6 +203,24 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 		if rls, err := s.opts.Schedule.ListActiveRateLimits(ctx); err == nil {
 			ch <- prometheus.MustNewConstMetric(descRateLimits, prometheus.GaugeValue, float64(len(rls)))
+		}
+	}
+	if sources, err := s.st.ListSources(ctx); err == nil {
+		healthByID, _ := s.st.ListSourceSyncHealth(ctx)
+		for _, src := range sources {
+			h, ok := healthByID[src.ID]
+			if !ok && s.opts.Poller != nil {
+				h, ok = s.opts.Poller.SyncHealth(src.ID)
+			}
+			if !ok {
+				h = *defaultSyncHealth(src)
+			}
+			v := 0.0
+			if h.Status == domain.SyncHealthHealthy {
+				v = 1
+			}
+			ch <- prometheus.MustNewConstMetric(descFeedSyncHealthy, prometheus.GaugeValue, v,
+				src.ID.String(), src.Name, src.Type)
 		}
 	}
 }

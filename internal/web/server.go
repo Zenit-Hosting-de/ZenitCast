@@ -351,6 +351,9 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s.metrics = m
+	if opts.Poller != nil {
+		opts.Poller.AddSyncObserver(m.observeFeedSync)
+	}
 	s.mux = http.NewServeMux()
 	s.routes()
 	s.handler = s.chain(captureRoute(s.mux))

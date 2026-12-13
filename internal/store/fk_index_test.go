@@ -22,6 +22,9 @@ func TestForeignKeysOfBulkDeletesAreIndexed(t *testing.T) {
 		{"platform_draft", "account_id"},
 		{"publication", "account_id"},
 		{"idea", "campaign_id"},
+		{"campaign_suggestion", "source_id"},
+		{"campaign_suggestion", "source_item_id"},
+		{"campaign_suggestion", "campaign_id"},
 	} {
 		var ok bool
 		must(t, s.Pool().QueryRow(c, `

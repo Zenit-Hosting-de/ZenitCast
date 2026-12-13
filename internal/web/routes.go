@@ -141,9 +141,14 @@ func (s *Server) routes() {
 	s.handle("POST /api/accounts/{id}/test", admin, s.testAccount)
 	s.handle("POST /api/accounts/{id}/refresh", admin, s.refreshAccount)
 
-	// Campaigns, reports, dashboard.
+	// Campaigns, templates, suggestions, reports, dashboard.
 	s.handle("GET /api/campaigns", anyUser, s.listCampaigns)
 	s.handle("POST /api/campaigns", editor, s.createCampaign)
+	s.handle("GET /api/campaigns/templates", anyUser, s.listCampaignTemplates)
+	s.handle("POST /api/campaigns/from-template", editor, s.createCampaignFromTemplate)
+	s.handle("GET /api/campaigns/suggestions", anyUser, s.listCampaignSuggestions)
+	s.handle("POST /api/campaigns/suggestions/{id}/accept", editor, s.acceptCampaignSuggestion)
+	s.handle("POST /api/campaigns/suggestions/{id}/dismiss", editor, s.dismissCampaignSuggestion)
 	s.handle("PATCH /api/campaigns/{id}", editor, s.updateCampaign)
 	s.handle("DELETE /api/campaigns/{id}", editor, s.deleteCampaign)
 	s.handle("GET /api/campaigns/{id}/report", anyUser, s.campaignReport)

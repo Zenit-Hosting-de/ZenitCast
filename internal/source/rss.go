@@ -266,12 +266,21 @@ func (r *RSS) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Curso
 
 // convert maps feed items to drafts, newest first, without duplicates.
 func (r *RSS) convert(feed *gofeed.Feed, feedURL string) []ItemDraft {
+	items, _ := convertFeedItems(feed, feedURL)
+	return items
+}
+
+// convertFeedItems converts a parsed RSS/Atom/JSON feed into ItemDrafts,
+// newest first, deduplicating repeated GUIDs/links within the document and
+// returning the count of skipped duplicates.
+func convertFeedItems(feed *gofeed.Feed, feedURL string) ([]ItemDraft, int) {
 	type entry struct {
 		item ItemDraft
 		pos  int
 	}
 	entries := make([]entry, 0, len(feed.Items))
 	dup := map[string]bool{}
+	skipped := 0
 	for i, it := range feed.Items {
 		if it == nil {
 			continue
@@ -306,6 +315,7 @@ func (r *RSS) convert(feed *gofeed.Feed, feedURL string) []ItemDraft {
 			id = "fp:" + Fingerprint(title, "", content)
 		}
 		if dup[id] {
+			skipped++
 			continue
 		}
 		dup[id] = true
@@ -346,7 +356,7 @@ func (r *RSS) convert(feed *gofeed.Feed, feedURL string) []ItemDraft {
 	for i, e := range entries {
 		out[i] = e.item
 	}
-	return out
+	return out, skipped
 }
 
 func resolveLink(base, link string) string {

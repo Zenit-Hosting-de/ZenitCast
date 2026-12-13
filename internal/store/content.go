@@ -177,12 +177,12 @@ func (s *Store) GetSourceContext(ctx context.Context, sourceID uuid.UUID) (*doma
 
 // --- source items ----------------------------------------------------------
 
-const sourceItemCols = `id, source_id, external_id, title, url, summary, content, published_at, fingerprint, raw, created_at`
+const sourceItemCols = `id, source_id, external_id, title, url, summary, content, published_at, fingerprint, content_hash, raw, created_at`
 
 func scanSourceItem(row pgx.Row) (*domain.SourceItem, error) {
 	var x domain.SourceItem
 	if err := row.Scan(&x.ID, &x.SourceID, &x.ExternalID, &x.Title, &x.URL, &x.Summary, &x.Content, &x.PublishedAt,
-		&x.Fingerprint, &x.Raw, &x.CreatedAt); err != nil {
+		&x.Fingerprint, &x.ContentHash, &x.Raw, &x.CreatedAt); err != nil {
 		return nil, notFound(err)
 	}
 	return &x, nil
@@ -194,10 +194,10 @@ func scanSourceItem(row pgx.Row) (*domain.SourceItem, error) {
 func (s *Store) InsertSourceItem(ctx context.Context, x *domain.SourceItem) (bool, error) {
 	newID(&x.ID)
 	err := s.db.QueryRow(ctx, `
-		INSERT INTO source_item (id, source_id, external_id, title, url, summary, content, published_at, fingerprint, raw, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11, now()))
+		INSERT INTO source_item (id, source_id, external_id, title, url, summary, content, published_at, fingerprint, content_hash, raw, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, now()))
 		ON CONFLICT (source_id, external_id) DO NOTHING RETURNING created_at`,
-		x.ID, x.SourceID, x.ExternalID, x.Title, x.URL, x.Summary, x.Content, x.PublishedAt, x.Fingerprint,
+		x.ID, x.SourceID, x.ExternalID, x.Title, x.URL, x.Summary, x.Content, x.PublishedAt, x.Fingerprint, x.ContentHash,
 		jsonParam(x.Raw), tsOrNil(x.CreatedAt)).Scan(&x.CreatedAt)
 	if err == nil {
 		return true, nil
@@ -250,6 +250,32 @@ func (s *Store) SourceItemFingerprintExistsAny(ctx context.Context, fingerprints
 	err := s.db.QueryRow(ctx,
 		`SELECT EXISTS (SELECT 1 FROM source_item WHERE fingerprint = ANY($1))`,
 		fingerprints).Scan(&ok)
+	return ok, err
+}
+
+// SourceItemFingerprintExistsInSource reports whether an item of sourceID has
+// one of the given fingerprints.
+func (s *Store) SourceItemFingerprintExistsInSource(ctx context.Context, sourceID uuid.UUID, fingerprints ...string) (bool, error) {
+	if len(fingerprints) == 0 {
+		return false, nil
+	}
+	var ok bool
+	err := s.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM source_item WHERE source_id = $1 AND fingerprint = ANY($2))`,
+		sourceID, fingerprints).Scan(&ok)
+	return ok, err
+}
+
+// SourceItemContentHashExists reports whether an item of sourceID already has
+// the given normalized content hash.
+func (s *Store) SourceItemContentHashExists(ctx context.Context, sourceID uuid.UUID, contentHash string) (bool, error) {
+	if contentHash == "" {
+		return false, nil
+	}
+	var ok bool
+	err := s.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM source_item WHERE source_id = $1 AND content_hash = $2)`,
+		sourceID, contentHash).Scan(&ok)
 	return ok, err
 }
 
