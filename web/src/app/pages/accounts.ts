@@ -179,9 +179,34 @@ const LOAD_FAILED = 'load-failed';
               </p>
               @if (p.auth === 'oauth' && setup().needsClient && clientMissing()) {
                 <z-alert status="warning" title="OAuth-App fehlt" icon="warning">
-                  Hinterlege zuerst Client-ID und Client-Secret deiner {{ p.displayName }}-App unter
-                  „OAuth-Apps“.
+                  Schritt 1: Hinterlege zuerst Client-ID und Client-Secret deiner
+                  {{ p.displayName }}-App unter „OAuth-Apps“.
+                  <button
+                    zAlertAction
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    (click)="focusOAuthClient(p.id)"
+                  >
+                    OAuth-App einrichten
+                  </button>
                 </z-alert>
+                @if (selectedRedirectUri(); as uri) {
+                  <div class="app-wizard-step" data-testid="oauth-step-1">
+                    <div class="app-row">
+                      <span class="z-mono">Schritt 1 · Redirect-URL</span>
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="copyRedirectUri(uri)"
+                      >
+                        Redirect-URL kopieren
+                      </button>
+                    </div>
+                    <span class="z-mono z-muted">{{ uri }}</span>
+                  </div>
+                }
               } @else if (p.auth === 'oauth' && setup().needsClient && clientUnknown()) {
                 <z-alert status="warning" title="OAuth-App nicht geladen" icon="warning">
                   Ob eine {{ p.displayName }}-App hinterlegt ist, ließ sich nicht laden.
@@ -195,7 +220,33 @@ const LOAD_FAILED = 'load-failed';
                     Erneut versuchen
                   </button>
                 </z-alert>
-              } @else if (p.auth === 'oauth' && redirectHint(); as hint) {
+              } @else if (p.auth === 'oauth' && setup().needsClient && clientConfigured()) {
+                <div class="app-wizard-step" data-testid="oauth-step-1">
+                  <div class="app-row">
+                    <span class="z-mono">Schritt 1</span>
+                    <z-badge status="success" dot>OAuth-App konfiguriert</z-badge>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="focusOAuthClient(p.id)"
+                    >
+                      App bearbeiten
+                    </button>
+                    @if (selectedRedirectUri(); as uri) {
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="copyRedirectUri(uri)"
+                      >
+                        Redirect-URL kopieren
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
+              @if (p.auth === 'oauth' && redirectHint(); as hint) {
                 <z-alert status="warning" title="Prüfe die Redirect-URL" icon="warning">
                   {{ hint }}
                 </z-alert>
@@ -291,15 +342,23 @@ const LOAD_FAILED = 'load-failed';
               @if (formError()) {
                 <span class="z-field__error" role="alert">{{ formError() }}</span>
               }
-              <div>
-                <button zBtn="primary" type="submit" [loading]="busy()">
-                  {{
-                    p.auth === 'oauth'
-                      ? 'Weiter zur Anmeldung bei ' + p.displayName
-                      : 'Konto verbinden'
-                  }}
-                </button>
-              </div>
+              @if (p.auth === 'oauth') {
+                <div class="app-row">
+                  <span class="z-mono z-muted">Schritt 2</span>
+                  <button
+                    zBtn="primary"
+                    type="submit"
+                    [loading]="busy()"
+                    [disabled]="setup().needsClient && clientMissing()"
+                  >
+                    Mit {{ p.displayName }} verbinden
+                  </button>
+                </div>
+              } @else {
+                <div>
+                  <button zBtn="primary" type="submit" [loading]="busy()">Konto verbinden</button>
+                </div>
+              }
             }
           </form>
         }
@@ -404,7 +463,15 @@ export class AccountsPage implements OnInit {
     const c = this.selectedClient();
     return c !== undefined && c !== LOAD_FAILED && !c.configured;
   });
+  protected readonly clientConfigured = computed(() => {
+    const c = this.selectedClient();
+    return c !== undefined && c !== LOAD_FAILED && c.configured;
+  });
   protected readonly clientUnknown = computed(() => this.selectedClient() === LOAD_FAILED);
+  protected readonly selectedRedirectUri = computed(() => {
+    const c = this.selectedClient();
+    return c && c !== LOAD_FAILED ? c.redirectUri : '';
+  });
   /** Warning about the redirect URI of the selected platform's app; never blocks connecting. */
   protected readonly redirectHint = computed(() => {
     const c = this.selectedClient();
@@ -440,6 +507,22 @@ export class AccountsPage implements OnInit {
     const select = globalThis.document?.getElementById('acc-platform');
     select?.scrollIntoView?.({ block: 'center' });
     select?.focus();
+  }
+
+  /** Jumps directly to the OAuth client form of the selected platform. */
+  protected focusOAuthClient(platformId: string): void {
+    const input = globalThis.document?.getElementById(`oauth-${platformId}-client-id`);
+    input?.scrollIntoView?.({ block: 'center' });
+    input?.focus();
+  }
+
+  protected async copyRedirectUri(uri: string): Promise<void> {
+    try {
+      await globalThis.navigator?.clipboard?.writeText(uri);
+      this.toast.success('Redirect-URL kopiert');
+    } catch {
+      this.toast.error('Redirect-URL konnte nicht kopiert werden');
+    }
   }
 
   protected authLabel(p: PlatformInfo): string {
@@ -493,6 +576,11 @@ export class AccountsPage implements OnInit {
     const displayName = this.displayName().trim();
     if (!p) {
       this.formError.set('Wähle eine Plattform.');
+      return;
+    }
+    if (p.auth === 'oauth' && this.setup().needsClient && this.clientMissing()) {
+      this.formError.set('Hinterlege zuerst unter Schritt 1 die OAuth-App.');
+      this.focusOAuthClient(p.id);
       return;
     }
     const { settings, error } = this.collectSettings();

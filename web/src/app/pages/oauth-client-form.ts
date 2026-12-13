@@ -58,7 +58,18 @@ export function browserOrigin(): string {
           [for]="id('redirect')"
           hint="Trage diese Adresse in deiner App beim Anbieter als Redirect- bzw. Callback-URL ein."
         >
-          <input zInput mono readonly [id]="id('redirect')" [value]="uri" />
+          <div class="app-row">
+            <input zInput mono readonly class="app-grow" [id]="id('redirect')" [value]="uri" />
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              [attr.aria-label]="'Redirect-URL für ' + platform().displayName + ' kopieren'"
+              (click)="copyRedirect(uri)"
+            >
+              Kopieren
+            </button>
+          </div>
         </z-field>
         @if (warning(uri); as text) {
           <z-alert status="warning" title="Prüfe die Redirect-URL" icon="warning">
@@ -137,6 +148,15 @@ export class OAuthClientForm {
   protected guide(): string {
     const p = this.platform();
     return guideRef(platformSetup(p.id, p.auth));
+  }
+
+  protected async copyRedirect(uri: string): Promise<void> {
+    try {
+      await globalThis.navigator?.clipboard?.writeText(uri);
+      this.toast.success('Redirect-URL kopiert');
+    } catch {
+      this.toast.error('Redirect-URL konnte nicht kopiert werden');
+    }
   }
 
   protected async save(): Promise<void> {

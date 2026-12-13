@@ -201,4 +201,11 @@ describe('OverviewPage', () => {
       [...el.querySelectorAll('button')].some((b) => b.textContent?.includes('Erneut versuchen')),
     ).toBe(true);
   });
+
+  it('links to the performance analytics page', async () => {
+    const el = await setup(() => jsonResponse(fresh), 'ADMIN');
+    const links = [...el.querySelectorAll('a[href="/analytics"]')];
+    expect(links.length).toBeGreaterThanOrEqual(1);
+    expect(el.textContent).toContain('Performance & Learnings');
+  });
 });

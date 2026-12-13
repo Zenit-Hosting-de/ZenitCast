@@ -25,6 +25,20 @@ describe('platformSetup', () => {
   it('falls back to webhook for an unknown auth kind', () => {
     expect(platformSetup('neu', 'magic' as never)).toBe(platformSetup('neu', 'webhook'));
   });
+
+  it('defines YouTube Shorts setup with OAuth client and Shorts settings', () => {
+    const yt = platformSetup('youtube', 'oauth');
+    expect(yt.needsClient).toBe(true);
+    expect(yt.intro).toContain('YouTube Data API v3');
+    expect(guideRef(yt)).toMatch(/„YouTube Shorts“$/);
+    expect(yt.settings.map((s) => [s.key, s.kind])).toEqual([
+      ['visibility', 'select'],
+      ['autoShortsTag', 'select'],
+      ['categoryId', 'text'],
+    ]);
+    const visibility = yt.settings.find((s) => s.key === 'visibility');
+    expect(visibility?.options?.map((o) => o.value)).toEqual(['public', 'unlisted', 'private']);
+  });
 });
 
 describe('guideRef', () => {

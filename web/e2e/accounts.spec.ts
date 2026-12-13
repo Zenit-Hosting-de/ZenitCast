@@ -97,7 +97,7 @@ test('Konten: OAuth app is stored before connecting LinkedIn', async ({ page, ap
     .toEqual({ clientId: 'li-client-2' });
 
   await page.getByLabel('Unternehmensseite (optional)').fill('12345');
-  await page.getByRole('button', { name: 'Weiter zur Anmeldung bei LinkedIn' }).click();
+  await page.getByRole('button', { name: 'Mit LinkedIn verbinden' }).click();
   await expect(page.getByText('Konto bei LinkedIn verbunden')).toBeVisible();
   await expect(page).toHaveURL(/\/accounts$/);
   await expect(page.getByRole('row', { name: /LinkedIn Verbunden/ })).toBeVisible();
@@ -111,10 +111,10 @@ test('Konten: Mastodon asks for the instance address', async ({ page, api }) => 
   const state = await api({ loggedIn: true });
   await page.goto('/accounts');
   await page.getByLabel('Plattform').selectOption('mastodon');
-  await page.getByRole('button', { name: 'Weiter zur Anmeldung bei Mastodon' }).click();
+  await page.getByRole('button', { name: 'Mit Mastodon verbinden' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Fülle „Instanz-Adresse“ aus.' })).toBeVisible();
   await page.getByLabel('Instanz-Adresse').fill('https://mastodon.social');
-  await page.getByRole('button', { name: 'Weiter zur Anmeldung bei Mastodon' }).click();
+  await page.getByRole('button', { name: 'Mit Mastodon verbinden' }).click();
   await expect(page.getByText('Konto bei Mastodon verbunden')).toBeVisible();
   expect(state.requests.find((r) => r.path === '/accounts/oauth/mastodon/start')?.body).toEqual({
     displayName: '',
@@ -136,7 +136,7 @@ test('Konten: Reddit sends subreddit and flair settings', async ({ page, api }) 
   await page.getByLabel('Flair-ID (optional)').fill('  fl-123 ');
   await page.getByLabel('Flair-Text (optional)').fill('Ankündigung');
   await checkPage(page, 'Konten, Reddit');
-  await page.getByRole('button', { name: 'Weiter zur Anmeldung bei Reddit' }).click();
+  await page.getByRole('button', { name: 'Mit Reddit verbinden' }).click();
   await expect(page.getByText('Konto bei Reddit verbunden')).toBeVisible();
   expect(state.requests.find((r) => r.path === '/accounts/oauth/reddit/start')?.body).toEqual({
     displayName: '',

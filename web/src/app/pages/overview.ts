@@ -265,6 +265,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
           </z-panel>
 
           <z-panel title="Letzte Veröffentlichungen" headingLevel="2" flush>
+            <a zPanelActions zBtn="ghost" size="sm" routerLink="/analytics">Performance</a>
             @if (d.recentPublications.length === 0) {
               <z-empty-state title="Noch nichts veröffentlicht">
                 Veröffentlichte Posts erscheinen hier mit Link.
@@ -310,6 +311,16 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
             }
           </z-panel>
         </div>
+
+        <z-panel title="Performance &amp; Learnings" headingLevel="2">
+          <a zPanelActions zBtn="secondary" size="sm" routerLink="/analytics">
+            Performance öffnen
+          </a>
+          <p class="app-text">
+            Auswertung nach Plattform, Hook-Muster, Posting-Zeit und Medienformat sowie
+            Top-Learnings für künftige Prompts.
+          </p>
+        </z-panel>
       </div>
     }
   `,

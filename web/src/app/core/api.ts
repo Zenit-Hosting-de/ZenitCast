@@ -21,6 +21,7 @@ import {
   DraftPatch,
   DraftStatus,
   DraftSummaryPage,
+  GenerateSubtitlesRequest,
   Idea,
   IdeaStatus,
   LLMCall,
@@ -29,6 +30,7 @@ import {
   OAuthClientInfo,
   OAuthClientInput,
   OAuthStartRequest,
+  PerformanceReport,
   PlatformAccount,
   PlatformDraft,
   PlatformInfo,
@@ -44,6 +46,7 @@ import {
   SourceInput,
   SourceItem,
   SourceType,
+  SubtitleResult,
   TimeSlot,
   UpdateUserRequest,
   User,
@@ -288,6 +291,9 @@ export class Api {
   unscheduleDraft(id: string, version?: number): Promise<PlatformDraft> {
     return this.http.post(`/drafts/${enc(id)}/unschedule`, { version });
   }
+  generateDraftSubtitles(id: string, body: GenerateSubtitlesRequest): Promise<SubtitleResult> {
+    return this.http.post(`/drafts/${enc(id)}/subtitles`, body);
+  }
 
   // Schedule
   schedule(
@@ -372,6 +378,12 @@ export class Api {
   }
   dashboard(signal?: AbortSignal): Promise<Dashboard> {
     return this.http.get('/dashboard', { signal });
+  }
+  performanceReport(
+    filter: { days?: number; platform?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<PerformanceReport> {
+    return this.http.get('/analytics/performance', { query: filter, signal });
   }
 
   /** WebSocket URL of a CLI session (install, login, uninstall). */

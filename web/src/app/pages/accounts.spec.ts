@@ -26,6 +26,7 @@ const PLATFORMS = [
   platform('bluesky', 'Bluesky', 'app-password'),
   platform('mastodon', 'Mastodon', 'oauth'),
   platform('x', 'X', 'oauth'),
+  platform('youtube', 'YouTube Shorts', 'oauth'),
 ];
 
 const ACCOUNT: PlatformAccount = {
@@ -57,6 +58,12 @@ async function render(options: Options = {}) {
     'GET /api/platforms': () => jsonResponse(PLATFORMS),
     'GET /api/platforms/x/oauth-client': () =>
       jsonResponse({ clientId: '', configured: false, redirectUri: 'https://z/cb' }),
+    'GET /api/platforms/youtube/oauth-client': () =>
+      jsonResponse({
+        clientId: '',
+        configured: false,
+        redirectUri: `${globalThis.location.origin}/api/oauth/youtube/callback`,
+      }),
     ...options.routes,
   });
   const toast = { success: vi.fn(), error: vi.fn() };
@@ -224,7 +231,7 @@ describe('AccountsPage', () => {
         },
       });
       choose('mastodon');
-      expect(button('Weiter zur Anmeldung bei Mastodon')).toBeDefined();
+      expect(button('Mit Mastodon verbinden')).toBeDefined();
       await submit();
       expect(formError()).toBe('Fülle „Instanz-Adresse“ aus.');
       type('acc-set-instanceUrl', 'https://mastodon.social');
@@ -396,6 +403,81 @@ describe('AccountsPage', () => {
     }
     expect(sent('POST', '/api/accounts/oauth/x/start').length).toBe(1);
     expect(assign).toHaveBeenCalledWith('about:blank#authorize');
+  });
+
+  it('guides YouTube Shorts through the 1-click OAuth wizard', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const assign = vi.fn();
+    vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
+    vi.stubGlobal('location', { ...globalThis.location, assign });
+    try {
+      const { el, choose, button, toast } = await render({
+        routes: {
+          'GET /api/platforms/youtube/oauth-client': () =>
+            jsonResponse({
+              clientId: '',
+              configured: false,
+              redirectUri: 'https://z/api/oauth/youtube/callback',
+            }),
+          'POST /api/accounts/oauth/youtube/start': () =>
+            jsonResponse({ authorizeUrl: 'https://accounts.google.com/o/oauth2/auth' }),
+        },
+      });
+      choose('youtube');
+      expect(el.textContent).toContain('OAuth-App fehlt');
+      expect(button('Mit YouTube Shorts verbinden')?.disabled).toBe(true);
+
+      button('Redirect-URL kopieren')!.click();
+      await Promise.resolve();
+      expect(writeText).toHaveBeenCalledWith('https://z/api/oauth/youtube/callback');
+      expect(toast.success).toHaveBeenCalledWith('Redirect-URL kopiert');
+
+      button('OAuth-App einrichten')!.click();
+      expect(document.activeElement?.id).toBe('oauth-youtube-client-id');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    TestBed.resetTestingModule();
+    vi.stubGlobal('location', { ...globalThis.location, assign: vi.fn() });
+    try {
+      const { el, choose, button, type, submit, sent } = await render({
+        routes: {
+          'GET /api/platforms/youtube/oauth-client': () =>
+            jsonResponse({
+              clientId: 'yt-client',
+              configured: true,
+              redirectUri: 'https://z/api/oauth/youtube/callback',
+            }),
+          'POST /api/accounts/oauth/youtube/start': () =>
+            jsonResponse({ authorizeUrl: 'https://accounts.google.com/o/oauth2/auth' }),
+        },
+      });
+      choose('youtube');
+      expect(el.querySelector('[data-testid="oauth-step-1"]')?.textContent).toContain(
+        'OAuth-App konfiguriert',
+      );
+      expect(button('Mit YouTube Shorts verbinden')?.disabled).toBe(false);
+
+      const vis = el.querySelector('#acc-set-visibility') as HTMLSelectElement;
+      vis.value = 'unlisted';
+      vis.dispatchEvent(new Event('change'));
+      type('acc-set-categoryId', '28');
+      await submit();
+
+      expect(
+        JSON.parse(String(sent('POST', '/api/accounts/oauth/youtube/start')[0].body)),
+      ).toEqual({
+        displayName: '',
+        settings: {
+          visibility: 'unlisted',
+          autoShortsTag: 'true',
+          categoryId: '28',
+        },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

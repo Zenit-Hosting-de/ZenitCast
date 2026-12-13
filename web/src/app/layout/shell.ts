@@ -38,6 +38,7 @@ const NAV: NavGroup[] = [
       { label: 'Freigabe', icon: 'fact_check', route: '/review' },
       { label: 'Termine', icon: 'event', route: '/schedule' },
       { label: 'Kampagnen', icon: 'campaign', route: '/campaigns' },
+      { label: 'Performance', icon: 'insights', route: '/analytics' },
     ],
   },
   {

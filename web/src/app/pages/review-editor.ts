@@ -31,6 +31,7 @@ import {
 import { DraftListItem, DraftStatus, PlatformDraft, ScheduleEntry, Warning } from '../core/models';
 import { PostCount, countPost, linkLengthFor, renderPost } from '../core/post-text';
 import { Session } from '../core/session';
+import { DraftSubtitlesPanel } from '../shared/draft-subtitles-panel';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { TextDialog, TextDialogData } from '../shared/text-dialog';
@@ -61,6 +62,7 @@ interface VariantView {
     '(document:keydown)': 'saveShortcut($event)',
   },
   imports: [
+    DraftSubtitlesPanel,
     LoadError,
     Loading,
     RouterLink,
@@ -282,6 +284,12 @@ interface VariantView {
           </div>
         </z-panel>
       </div>
+
+      <app-draft-subtitles-panel
+        [draftId]="d.draft.id"
+        [platform]="d.draft.platform"
+        [script]="model().text"
+      />
 
       @if (variants().length > 1) {
         <section class="app-content" aria-labelledby="variants-heading">

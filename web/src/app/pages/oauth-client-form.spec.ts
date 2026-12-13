@@ -107,4 +107,22 @@ describe('OAuthClientForm', () => {
     expect(input('client-secret').value).toBe('s3cret');
     expect(saved).toEqual([]);
   });
+
+  it('copies the redirect URL to the clipboard', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
+    try {
+      const { el, toast } = render(stored);
+      const copyBtn = [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Kopieren',
+      );
+      expect(copyBtn).toBeDefined();
+      copyBtn!.click();
+      await Promise.resolve();
+      expect(writeText).toHaveBeenCalledWith(stored.redirectUri);
+      expect(toast.success).toHaveBeenCalledWith('Redirect-URL kopiert');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

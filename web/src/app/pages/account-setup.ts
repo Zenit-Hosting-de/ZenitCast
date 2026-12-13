@@ -143,6 +143,41 @@ const SETUPS: Record<string, PlatformSetup> = {
       },
     ],
   },
+  youtube: {
+    intro:
+      'Du brauchst ein Google-Cloud-Projekt mit aktivierter YouTube Data API v3 und einem OAuth-2.0-Client vom Typ „Webanwendung“.',
+    guide: 'YouTube Shorts',
+    needsClient: true,
+    settings: [
+      {
+        key: 'visibility',
+        label: 'Standard-Sichtbarkeit',
+        hint: 'Sichtbarkeit hochgeladener Shorts auf YouTube (Standard: Öffentlich).',
+        kind: 'select',
+        options: [
+          { value: 'public', label: 'Öffentlich (public)' },
+          { value: 'unlisted', label: 'Nicht gelistet (unlisted)' },
+          { value: 'private', label: 'Privat (private)' },
+        ],
+      },
+      {
+        key: 'autoShortsTag',
+        label: '#Shorts-Tag automatisch ergänzen',
+        hint: 'Hängt #Shorts an Titel oder Beschreibung an, falls noch nicht vorhanden.',
+        kind: 'select',
+        options: [
+          { value: 'true', label: 'Ja, #Shorts automatisch ergänzen (Standard)' },
+          { value: 'false', label: 'Nein, nur manuelle Hashtags' },
+        ],
+      },
+      {
+        key: 'categoryId',
+        label: 'Kategorie-ID (optional)',
+        hint: 'YouTube-Videokategorie, z. B. 22 (People & Blogs) oder 28 (Science & Technology).',
+        kind: 'text',
+      },
+    ],
+  },
 };
 
 const GENERIC: Record<PlatformAuth, PlatformSetup> = {

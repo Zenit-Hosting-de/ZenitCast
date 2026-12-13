@@ -4,6 +4,7 @@ import {
   formatDateTime,
   formatDuration,
   fromLocalInput,
+  platformName,
   splitList,
   statusOf,
   DRAFT_STATUS,
@@ -40,7 +41,14 @@ describe('format', () => {
   it('prefers capability limits over defaults', () => {
     expect(characterLimit('mastodon')).toBe(500);
     expect(characterLimit('mastodon', { maxLength: 1000 })).toBe(1000);
+    expect(characterLimit('youtube')).toBe(5000);
     expect(characterLimit('unbekannt')).toBeNull();
+  });
+
+  it('names YouTube Shorts and known platforms', () => {
+    expect(platformName('youtube')).toBe('YouTube Shorts');
+    expect(platformName('mastodon')).toBe('Mastodon');
+    expect(platformName('neu')).toBe('neu');
   });
 
   it('labels statuses as words with a neutral fallback', () => {
