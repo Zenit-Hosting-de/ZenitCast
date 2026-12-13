@@ -12,6 +12,9 @@ drafted by LLM command-line tools, reviewed by people and published on a schedul
 
 ### Added
 
+- `deploy/migrate.sh` moves an existing Kubernetes installation to the current version: verified backup of the
+  Secret, Helm values and bundled PostgreSQL, then the installer, then an encryption key check.
+
 - **Sources:** RSS/Atom feeds, changelogs and GitHub releases, status pages, JSON offers and manual ideas, polled
   on a schedule; config forms are generated from each source type's schema, and sources can be polled on demand.
 - **LLM drafting:** generic adapter for LLM command-line tools (presets, answer parsers, German prompt templates and

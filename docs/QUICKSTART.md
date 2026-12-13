@@ -252,6 +252,27 @@ Vor dem Update sichert das Skript die mitgelieferte PostgreSQL automatisch in
 das Update ab. Mit einer externen Datenbank (`--external-db`) erinnert es dich nur daran, selbst ein Backup zu machen.
 Zurückspielen: [DEPLOYMENT.md](DEPLOYMENT.md#backup-and-restore).
 
+### Umsteigen von einer älteren Installation
+
+Hast du ZenitCast früher mit einem einfachen `helm install` eingerichtet (zum Beispiel Chart 0.2.x), nimm für den
+Umstieg `migrate.sh`. Es sichert vorher alles in einen Ordner (Rechte 0700) und prüft das Backup:
+
+- das Secret mit dem Verschlüsselungsschlüssel (`secret.yaml`, `secret.env`),
+- die Helm-Werte (`values.yaml`, `values-all.yaml`),
+- die mitgelieferte PostgreSQL (`postgresql.dump`, wird mit `pg_restore --list` zurückgelesen),
+- eine Anleitung zum Zurückspielen (`RESTORE.txt`).
+
+Danach startet es den aktuellen Installer (Einstellungen bleiben erhalten) und prüft am Ende, ob der Schlüssel zu den
+gespeicherten Daten passt (`zenitcast admin check-key`).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Zenit-Hosting-de/ZenitCast/main/deploy/migrate.sh | bash
+```
+
+Mit `| bash -s -- --reconfigure` wählst du dabei Ingress, Domain und TLS neu, mit `--dry-run` machst du nur das Backup.
+Andere Namespaces: `-n NAME`. Der Backup-Ordner enthält Geheimnisse: bewahr ihn sicher auf und lösch ihn, wenn du ihn
+nicht mehr brauchst.
+
 Steht ein Release nach einem Abbruch noch auf `pending-install`, `pending-upgrade` oder `pending-rollback`, startet
 das Skript nicht und zeigt den passenden Befehl (`helm uninstall` bzw. `helm rollback`).
 

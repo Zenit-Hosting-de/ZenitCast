@@ -71,6 +71,7 @@ test: ## Run unit tests (integration tests skip without services)
 .PHONY: test-install
 test-install: ## Run the scenario tests of deploy/install.sh (stub kubectl and helm, no cluster)
 	bash deploy/test/install_test.sh
+	bash deploy/test/migrate_test.sh
 
 .PHONY: test-compose-setup
 test-compose-setup: ## Run the scenario tests of deploy/compose/setup.sh (stub docker, openssl and curl)
