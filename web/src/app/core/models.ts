@@ -153,6 +153,21 @@ export interface LLMJob {
 /** Message on the WebSocket of a CLI session. */
 export type SessionMessage = { type: 'output'; text: string } | { type: 'exit'; code: number };
 
+export type SourceSyncHealthStatus = 'healthy' | 'degraded' | 'error' | 'idle';
+
+export interface SourceSyncHealth {
+  status: SourceSyncHealthStatus;
+  usingFallback: boolean;
+  consecutiveFailures: number;
+  totalSyncs: number;
+  totalErrors: number;
+  totalFallbackSyncs: number;
+  totalDeduplicated: number;
+  lastSuccessAt?: string;
+  lastFallbackAt?: string;
+  lastDurationMs?: number;
+}
+
 export interface Source {
   id: string;
   type: string;
@@ -173,11 +188,19 @@ export interface Source {
   contextCount?: number;
   /** Context feeds only: time of the last stored snapshot; absent before the first successful poll. */
   contextUpdatedAt?: string;
+  /** Feed auto-sync health and metrics. */
+  syncHealth?: SourceSyncHealth;
 }
 
 export type SourceInput = Omit<
   Source,
-  'id' | 'lastPolledAt' | 'lastError' | 'accessKeySet' | 'contextCount' | 'contextUpdatedAt'
+  | 'id'
+  | 'lastPolledAt'
+  | 'lastError'
+  | 'accessKeySet'
+  | 'contextCount'
+  | 'contextUpdatedAt'
+  | 'syncHealth'
 > & {
   /** Write-only, context feeds only: a string sets or replaces the key, null removes it, absent keeps it. */
   accessKey?: string | null;
@@ -486,6 +509,63 @@ export type CampaignInput = Omit<Campaign, 'id' | 'startsAt' | 'endsAt'> & {
   startsAt?: string | null;
   endsAt?: string | null;
 };
+
+export interface CampaignTemplate {
+  id: string;
+  name: string;
+  slugPrefix: string;
+  category: string;
+  description: string;
+  defaultDurationDays: number;
+  recommendedPlatforms: string[];
+  hashtags: string[];
+  promptHints: string;
+  matchTags: string[];
+}
+
+export interface CreateCampaignFromTemplateRequest {
+  templateId: string;
+  name?: string;
+  slug?: string;
+  description?: string;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  active?: boolean;
+  suggestionId?: string;
+}
+
+export type CampaignSuggestionStatus = 'PENDING' | 'ACCEPTED' | 'DISMISSED';
+
+export interface CampaignSuggestion {
+  id: string;
+  sourceId: string;
+  sourceItemId: string;
+  templateId: string;
+  templateName: string;
+  suggestedName: string;
+  suggestedSlug: string;
+  description: string;
+  reason: string;
+  tags: string[];
+  status: CampaignSuggestionStatus;
+  campaignId?: string;
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+export interface AcceptCampaignSuggestionRequest {
+  name?: string;
+  slug?: string;
+  description?: string;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  active?: boolean;
+}
+
+export interface AcceptCampaignSuggestionResult {
+  campaign: Campaign;
+  suggestion: CampaignSuggestion;
+}
 
 export interface PlatformReport {
   platform: string;

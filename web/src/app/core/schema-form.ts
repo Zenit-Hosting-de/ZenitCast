@@ -12,6 +12,7 @@ export interface JsonSchema {
   title?: string;
   description?: string;
   type?: string | string[];
+  format?: string;
   properties?: Record<string, JsonSchema>;
   required?: string[];
   enum?: unknown[];
@@ -75,7 +76,13 @@ export function schemaFields(schema: JsonSchema | null | undefined): SchemaField
     } else if (t === 'boolean' || t === 'integer' || t === 'number') {
       kind = t;
     } else if (t === 'string') {
-      kind = s.pattern?.startsWith('^https?://') ? 'url' : 'string';
+      kind =
+        s.format === 'uri' ||
+        s.format === 'url' ||
+        s.pattern?.startsWith('^https?://') ||
+        s.pattern?.includes('https?://')
+          ? 'url'
+          : 'string';
     } else {
       return [];
     }

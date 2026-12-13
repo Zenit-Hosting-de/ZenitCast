@@ -447,4 +447,196 @@ describe('SourcesPage', () => {
     await settle(fixture);
     expect(document.querySelector('app-source-dialog')).not.toBeNull();
   });
+
+  it('shows syncHealth badges and metrics for healthy, degraded, error and idle sources', async () => {
+    const sources: Source[] = [
+      contextSource({
+        id: 's-healthy',
+        name: 'Feed Gesund',
+        syncHealth: {
+          status: 'healthy',
+          usingFallback: false,
+          consecutiveFailures: 0,
+          totalSyncs: 12,
+          totalErrors: 0,
+          totalFallbackSyncs: 0,
+          totalDeduplicated: 4,
+          lastSuccessAt: '2026-12-07T09:00:00Z',
+          lastDurationMs: 120,
+        },
+      }),
+      contextSource({
+        id: 's-degraded',
+        name: 'Feed Fallback',
+        syncHealth: {
+          status: 'degraded',
+          usingFallback: true,
+          consecutiveFailures: 1,
+          totalSyncs: 8,
+          totalErrors: 1,
+          totalFallbackSyncs: 2,
+          totalDeduplicated: 3,
+          lastSuccessAt: '2026-12-07T08:00:00Z',
+          lastFallbackAt: '2026-12-07T09:00:00Z',
+          lastDurationMs: 450,
+        },
+      }),
+      contextSource({
+        id: 's-error',
+        name: 'Feed Fehler',
+        syncHealth: {
+          status: 'error',
+          usingFallback: false,
+          consecutiveFailures: 4,
+          totalSyncs: 5,
+          totalErrors: 4,
+          totalFallbackSyncs: 0,
+          totalDeduplicated: 0,
+        },
+      }),
+      contextSource({
+        id: 's-idle',
+        name: 'Feed Wartet',
+        syncHealth: {
+          status: 'idle',
+          usingFallback: false,
+          consecutiveFailures: 0,
+          totalSyncs: 0,
+          totalErrors: 0,
+          totalFallbackSyncs: 0,
+          totalDeduplicated: 0,
+        },
+      }),
+    ];
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse(sources),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+      'GET /api/sources/s-degraded/items': () => jsonResponse([]),
+      'GET /api/sources/s-degraded/context': () =>
+        jsonResponse({ entries: [], updatedAt: '2026-12-07T08:00:00Z' }),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const bodyText = el.querySelector('tbody')!.textContent ?? '';
+    expect(bodyText).toContain('Gesund');
+    expect(bodyText).toContain('12 Syncs · 4 dedupliziert');
+    expect(bodyText).toContain('RSS-Fallback aktiv');
+    expect(bodyText).toContain('8 Syncs · 2 Fallback · 3 dedupliziert · 1 Fehler');
+    expect(bodyText).toContain('Fehler');
+    expect(bodyText).toContain('(4×)');
+    expect(bodyText).toContain('Wartet');
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Feed Fallback')!
+      .click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Sync-Health');
+    expect(el.textContent).toContain('RSS-2.0-Fallback aktiv');
+    expect(el.textContent).toContain('Fehlversuche in Folge');
+    expect(el.textContent).toContain('Letzter Fallback');
+  });
+});
+
+describe('SourceDialog Zenit-Hosting preset', () => {
+  const HOSTING_CONTEXT_TYPE = {
+    type: 'context',
+    schema: {
+      title: 'Kontext-Feed (JSON)',
+      type: 'object',
+      required: ['url'],
+      properties: {
+        url: { type: 'string', title: 'URL des Kontext-Feeds', pattern: '^https?://\\S+$' },
+        fallbackRssUrl: {
+          type: 'string',
+          title: 'RSS-2.0-Fallback-URL',
+          pattern: '^https?://\\S+$',
+        },
+        autoSuggestCampaigns: {
+          type: 'boolean',
+          title: 'Kampagnen automatisch vorschlagen',
+          default: false,
+        },
+      },
+    },
+  };
+
+  it('applies Zenit-Hosting preset defaults and validates fallbackRssUrl', async () => {
+    const fake = fakeFetch({ 'POST /api/sources': () => jsonResponse(contextSource(), 201) });
+    const closed: unknown[] = [];
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        {
+          provide: DIALOG_DATA,
+          useValue: {
+            source: null,
+            campaigns: [],
+            types: [{ type: 'rss' }, HOSTING_CONTEXT_TYPE],
+          },
+        },
+        { provide: DialogRef, useValue: { close: (v: unknown) => closed.push(v) } },
+      ],
+    });
+    const fixture = TestBed.createComponent(SourceDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+
+    const presetBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Vorlage: Zenit-Hosting Kontext-Feed'),
+    )!;
+    presetBtn.click();
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Vorlage Zenit-Hosting Kontext-Feed aktiv');
+    expect((el.querySelector('#src-name') as HTMLInputElement).value).toBe(
+      'Zenit-Hosting Kontext-Feed',
+    );
+    expect((el.querySelector('#src-interval') as HTMLInputElement).value).toBe('15');
+    expect((el.querySelector('#src-cfg-url') as HTMLInputElement).placeholder).toContain(
+      'context.json',
+    );
+    expect((el.querySelector('#src-cfg-fallbackRssUrl') as HTMLInputElement).placeholder).toContain(
+      'feed.xml',
+    );
+
+    const urlInput = el.querySelector('#src-cfg-url') as HTMLInputElement;
+    urlInput.value = 'https://zenit-hosting.de/api/zenitcast/context.json';
+    urlInput.dispatchEvent(new Event('input'));
+    const fallbackInput = el.querySelector('#src-cfg-fallbackRssUrl') as HTMLInputElement;
+    fallbackInput.value = 'ftp://invalid';
+    fallbackInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    const saveBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Speichern',
+    )!;
+    saveBtn.click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Gib eine Adresse mit http:// oder https:// ein.');
+    expect(fake.requests.length).toBe(0);
+
+    fallbackInput.value = 'https://zenit-hosting.de/feed.xml';
+    fallbackInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    saveBtn.click();
+    await settle(fixture);
+
+    expect(closed.length).toBe(1);
+    const post = fake.requests.find((r) => r.method === 'POST');
+    expect(JSON.parse(String(post?.body))).toMatchObject({
+      type: 'context',
+      name: 'Zenit-Hosting Kontext-Feed',
+      pollInterval: 15 * 60 * 1e9,
+      autoGenerateIdeas: true,
+      config: {
+        url: 'https://zenit-hosting.de/api/zenitcast/context.json',
+        fallbackRssUrl: 'https://zenit-hosting.de/feed.xml',
+        autoSuggestCampaigns: true,
+      },
+    });
+  });
 });

@@ -122,4 +122,48 @@ describe('schema-form', () => {
       schemaConfig(fields, { ...values, initialItems: '' }, { initialItems: 3 }),
     ).not.toHaveProperty('initialItems');
   });
+
+  it('validates and serializes optional fallbackRssUrl and autoSuggestCampaigns', () => {
+    const contextSchema: JsonSchema = {
+      title: 'Kontext-Feed',
+      type: 'object',
+      required: ['url'],
+      properties: {
+        url: { type: 'string', title: 'Feed-URL', format: 'uri' },
+        fallbackRssUrl: {
+          type: ['string', 'null'],
+          title: 'RSS-2.0-Fallback-URL',
+          format: 'uri',
+        },
+        autoSuggestCampaigns: {
+          type: 'boolean',
+          title: 'Kampagnen vorschlagen',
+          default: false,
+        },
+      },
+    };
+    const fields = schemaFields(contextSchema);
+    expect(fields.map((f) => [f.key, f.kind, f.required])).toEqual([
+      ['url', 'url', true],
+      ['fallbackRssUrl', 'url', false],
+      ['autoSuggestCampaigns', 'boolean', false],
+    ]);
+
+    const values = schemaValues(fields, { url: 'https://hosting.example.com/context.json' });
+    expect(schemaErrors(fields, values)).toEqual({});
+    expect(schemaErrors(fields, { ...values, fallbackRssUrl: 'ftp://ungueltig' })).toEqual({
+      fallbackRssUrl: 'Gib eine Adresse mit http:// oder https:// ein.',
+    });
+
+    const cfg = schemaConfig(fields, {
+      ...values,
+      fallbackRssUrl: ' https://hosting.example.com/feed.xml ',
+      autoSuggestCampaigns: true,
+    });
+    expect(cfg).toEqual({
+      url: 'https://hosting.example.com/context.json',
+      fallbackRssUrl: 'https://hosting.example.com/feed.xml',
+      autoSuggestCampaigns: true,
+    });
+  });
 });

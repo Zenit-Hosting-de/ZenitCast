@@ -229,3 +229,64 @@ test('Quellen: a context feed keeps its access key write-only and shows its back
   await expect(panel.getByRole('row', { name: /Herbstaktion .* Abgelaufen/ })).toBeVisible();
   await checkPage(page, 'Quellen, Hintergrundwissen');
 });
+
+test('Quellen: Zenit-Hosting preset sets defaults and list shows syncHealth metrics', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true });
+  state.sources.push({
+    id: 'src-degraded',
+    type: 'context',
+    name: 'Hosting Feed Fallback',
+    config: {
+      url: 'https://hosting.example.com/context.json',
+      fallbackRssUrl: 'https://hosting.example.com/feed.xml',
+      autoSuggestCampaigns: true,
+    },
+    enabled: true,
+    pollInterval: 15 * 60_000_000_000,
+    autoGenerateIdeas: true,
+    autoApprove: false,
+    targetPlatforms: ['discord'],
+    lastPolledAt: '2026-12-07T09:00:00Z',
+    syncHealth: {
+      status: 'degraded',
+      usingFallback: true,
+      consecutiveFailures: 1,
+      totalSyncs: 10,
+      totalErrors: 1,
+      totalFallbackSyncs: 2,
+      totalDeduplicated: 4,
+      lastSuccessAt: '2026-12-07T08:45:00Z',
+      lastFallbackAt: '2026-12-07T09:00:00Z',
+      lastDurationMs: 210,
+    },
+  });
+
+  await page.goto('/sources');
+  const degradedRow = page.getByRole('row', { name: /Hosting Feed Fallback/ });
+  await expect(degradedRow).toContainText('RSS-Fallback aktiv');
+  await expect(degradedRow).toContainText('10 Syncs · 2 Fallback · 4 dedupliziert · 1 Fehler');
+  await checkPage(page, 'Quellen mit Sync-Health');
+
+  await page.getByRole('button', { name: 'Quelle anlegen' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Vorlage: Zenit-Hosting Kontext-Feed' }).click();
+  await expect(dialog.getByText('Vorlage Zenit-Hosting Kontext-Feed aktiv')).toBeVisible();
+  await expect(dialog.getByLabel('Name')).toHaveValue('Zenit-Hosting Kontext-Feed');
+  await expect(dialog.getByLabel('Abrufintervall in Minuten')).toHaveValue('15');
+  await expect(dialog.getByRole('checkbox', { name: 'Kampagnen automatisch vorschlagen' })).toBeChecked();
+
+  await dialog.getByLabel('URL des Kontext-Feeds').fill('https://zenit-hosting.de/api/zenitcast/context.json');
+  await dialog.getByLabel('RSS-2.0-Fallback-URL (optional)').fill('https://zenit-hosting.de/feed.xml');
+  await dialog.getByRole('button', { name: 'Speichern' }).click();
+  await expect(page.getByText('Quelle Zenit-Hosting Kontext-Feed gespeichert')).toBeVisible();
+  const created = state.requests.find((r) => r.method === 'POST' && r.path === '/sources')
+    ?.body as Record<string, unknown>;
+  expect(created['config']).toEqual({
+    url: 'https://zenit-hosting.de/api/zenitcast/context.json',
+    fallbackRssUrl: 'https://zenit-hosting.de/feed.xml',
+    autoSuggestCampaigns: true,
+  });
+});

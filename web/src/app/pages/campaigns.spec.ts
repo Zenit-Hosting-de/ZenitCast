@@ -7,7 +7,7 @@ import { FETCH } from '../core/api-client';
 import { Role, User } from '../core/models';
 import { Session } from '../core/session';
 import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
-import { CampaignDialog, CampaignsPage } from './campaigns';
+import { CampaignDialog, CampaignsPage, FALLBACK_CAMPAIGN_TEMPLATES } from './campaigns';
 
 const editor: User = {
   id: 'u1',
@@ -351,5 +351,228 @@ describe('CampaignsPage actions', () => {
     expect(zDialog.open).toHaveBeenCalledWith(CampaignDialog, { data: campaign });
     expect(toast.success).toHaveBeenCalledWith('Kampagne Sommer gespeichert');
     expect(count('GET', '/api/campaigns')).toBe(2);
+  });
+});
+
+describe('CampaignsPage templates and suggestions', () => {
+  const suggestion = {
+    id: 'sug-1',
+    sourceId: 'src-1',
+    sourceItemId: 'item-1',
+    templateId: 'gameserver-launch',
+    templateName: 'GameServer-Launch',
+    suggestedName: 'Hytale Server Launch',
+    suggestedSlug: 'gameserver-launch-hytale',
+    description: 'Neue GameServer-Reihe',
+    reason: 'Hosting-Feed meldet neues Spiel',
+    tags: ['gameserver', 'launch'],
+    status: 'PENDING' as const,
+    createdAt: '2026-12-07T09:00:00Z',
+  };
+
+  async function renderPage(
+    role: Role,
+    routes: Record<string, Responder> = {},
+    dialogResult?: unknown,
+  ) {
+    const fake = fakeFetch({
+      'GET /api/campaigns': () => jsonResponse([campaign]),
+      'GET /api/campaigns/templates': () => jsonResponse(FALLBACK_CAMPAIGN_TEMPLATES),
+      'GET /api/campaigns/suggestions': () => jsonResponse([suggestion]),
+      ...routes,
+    });
+    const toast = { success: vi.fn(), error: vi.fn() };
+    const zDialog = {
+      open: vi.fn(() => ({ closed: of(dialogResult) })),
+      confirm: vi.fn(() => of(true)),
+    };
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZToast, useValue: toast },
+        { provide: ZDialog, useValue: zDialog },
+      ],
+    });
+    TestBed.inject(Session).user.set({ ...editor, role });
+    const fixture = TestBed.createComponent(CampaignsPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    return { el, fake, toast, zDialog, fixture };
+  }
+
+  it('shows all 5 Zenit-Hosting templates even when the templates endpoint fails', async () => {
+    const { el } = await renderPage('EDITOR', {
+      'GET /api/campaigns/templates': () =>
+        jsonResponse({ error: { code: 'unavailable', message: 'Offline' } }, 503),
+    });
+    const text = el.textContent ?? '';
+    for (const name of [
+      'GameServer-Launch',
+      'Promo/Rabatt',
+      'Feature-Release',
+      'Tech-Tipp',
+      'Status/Uptime-Highlight',
+    ]) {
+      expect(text).toContain(name);
+    }
+  });
+
+  it('opens the campaign dialog prefilled when an editor selects a template', async () => {
+    const created = {
+      id: 'c-tpl',
+      slug: 'gameserver-launch-20261213',
+      name: 'GameServer-Launch',
+      description: 'Neues GameServer-Produkt',
+      active: true,
+    };
+    const { el, fake, toast, zDialog, fixture } = await renderPage('EDITOR', {}, created);
+    const btn = [...el.querySelectorAll('button')].find(
+      (b) =>
+        b.textContent?.includes('Template verwenden') &&
+        b.textContent?.includes('GameServer-Launch'),
+    )!;
+    btn.click();
+    await settle(fixture);
+    expect(zDialog.open).toHaveBeenCalledWith(CampaignDialog, {
+      data: { template: FALLBACK_CAMPAIGN_TEMPLATES[0] },
+    });
+    expect(toast.success).toHaveBeenCalledWith('Kampagne GameServer-Launch gespeichert');
+    expect(fake.requests.filter((r) => r.url === '/api/campaigns').length).toBe(2);
+  });
+
+  it('hides template and suggestion action buttons from reviewers (RBAC)', async () => {
+    const { el } = await renderPage('REVIEWER');
+    expect(el.textContent).toContain('GameServer-Launch');
+    expect(el.textContent).toContain('Hytale Server Launch');
+    const buttons = [...el.querySelectorAll('button')].map((b) => b.textContent?.trim() ?? '');
+    expect(buttons.some((t) => t.startsWith('Template verwenden'))).toBe(false);
+    expect(buttons.some((t) => t.startsWith('Übernehmen'))).toBe(false);
+    expect(buttons.some((t) => t.startsWith('Verwerfen'))).toBe(false);
+  });
+
+  it('accepts a pending campaign suggestion and reloads campaigns and suggestions', async () => {
+    let accepted = false;
+    const { el, fake, toast, fixture } = await renderPage('EDITOR', {
+      'GET /api/campaigns/suggestions': () => jsonResponse(accepted ? [] : [suggestion]),
+      'POST /api/campaigns/suggestions/sug-1/accept': () => {
+        accepted = true;
+        return jsonResponse({
+          campaign: {
+            id: 'c-sug',
+            slug: suggestion.suggestedSlug,
+            name: suggestion.suggestedName,
+            description: suggestion.description,
+            active: true,
+          },
+          suggestion: { ...suggestion, status: 'ACCEPTED', campaignId: 'c-sug' },
+        });
+      },
+    });
+    expect(el.textContent).toContain('Hytale Server Launch');
+    expect(el.textContent).toContain('Hosting-Feed meldet neues Spiel');
+    expect(el.textContent).toContain('gameserver');
+
+    const acceptBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.trim().startsWith('Übernehmen'),
+    )!;
+    acceptBtn.click();
+    await settle(fixture);
+    expect(
+      fake.requests.some(
+        (r) => r.method === 'POST' && r.url === '/api/campaigns/suggestions/sug-1/accept',
+      ),
+    ).toBe(true);
+    expect(toast.success).toHaveBeenCalledWith(
+      'Kampagne Hytale Server Launch aus Vorschlag übernommen',
+    );
+    expect(el.textContent).toContain('Keine offenen Vorschläge');
+  });
+
+  it('dismisses a pending campaign suggestion and surfaces errors', async () => {
+    const { el, fake, toast, fixture } = await renderPage('EDITOR', {
+      'POST /api/campaigns/suggestions/sug-1/dismiss': () =>
+        jsonResponse({ ...suggestion, status: 'DISMISSED' }),
+    });
+    const dismissBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.trim().startsWith('Verwerfen'),
+    )!;
+    dismissBtn.click();
+    await settle(fixture);
+    expect(
+      fake.requests.some(
+        (r) => r.method === 'POST' && r.url === '/api/campaigns/suggestions/sug-1/dismiss',
+      ),
+    ).toBe(true);
+    expect(toast.success).toHaveBeenCalledWith('Vorschlag Hytale Server Launch verworfen');
+    expect(el.textContent).toContain('Keine offenen Vorschläge');
+
+    TestBed.resetTestingModule();
+    const fail = await renderPage('EDITOR', {
+      'POST /api/campaigns/suggestions/sug-1/accept': () =>
+        jsonResponse({ error: { code: 'conflict', message: 'Slug bereits vergeben.' } }, 409),
+    });
+    const acceptBtn = [...fail.el.querySelectorAll('button')].find((b) =>
+      b.textContent?.trim().startsWith('Übernehmen'),
+    )!;
+    acceptBtn.click();
+    await settle(fail.fixture);
+    expect(fail.toast.error).toHaveBeenCalledWith('Slug bereits vergeben.');
+  });
+
+  it('creates a campaign from a template in CampaignDialog and shows slug conflict errors', async () => {
+    let failConflict = true;
+    const fake = fakeFetch({
+      'POST /api/campaigns/from-template': () =>
+        failConflict
+          ? jsonResponse({ error: { code: 'conflict', message: 'Slug bereits vergeben.' } }, 409)
+          : jsonResponse({
+              id: 'c-new',
+              slug: 'gameserver-launch-neu',
+              name: 'GameServer-Launch',
+              description: '',
+              active: true,
+            }),
+    });
+    const closed: unknown[] = [];
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { template: FALLBACK_CAMPAIGN_TEMPLATES[0] } },
+        { provide: DialogRef, useValue: { close: (v: unknown) => closed.push(v) } },
+      ],
+    });
+    const fixture = TestBed.createComponent(CampaignDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const nameInput = el.querySelector('#camp-name') as HTMLInputElement;
+    const slugInput = el.querySelector('#camp-slug') as HTMLInputElement;
+    const startInput = el.querySelector('#camp-start') as HTMLInputElement;
+    const endInput = el.querySelector('#camp-end') as HTMLInputElement;
+    expect(nameInput.value).toBe('GameServer-Launch');
+    expect(slugInput.value).toMatch(/^gameserver-launch-\d{8}$/);
+    expect(startInput.value).not.toBe('');
+    expect(endInput.value).not.toBe('');
+
+    const saveBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Speichern',
+    )!;
+    saveBtn.click();
+    await settle(fixture);
+    expect(closed).toEqual([]);
+    expect(el.textContent).toContain('Slug bereits vergeben.');
+
+    failConflict = false;
+    slugInput.value = 'gameserver-launch-neu';
+    slugInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    saveBtn.click();
+    await settle(fixture);
+    expect(closed.length).toBe(1);
+    const post = fake.requests.filter((r) => r.method === 'POST').at(-1);
+    expect(JSON.parse(String(post?.body))).toMatchObject({
+      templateId: 'gameserver-launch',
+      slug: 'gameserver-launch-neu',
+    });
   });
 });

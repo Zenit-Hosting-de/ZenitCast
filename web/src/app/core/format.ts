@@ -7,6 +7,7 @@ import {
   PublicationStatus,
   Role,
   ScheduleStatus,
+  SourceSyncHealthStatus,
 } from './models';
 
 export type BadgeStatus = 'neutral' | 'success' | 'warning' | 'danger' | 'info';
@@ -150,6 +151,13 @@ export const JOB_STATUS: Record<LLMJobStatus, StatusLabel> = {
   RUNNING: { label: 'Läuft', badge: 'info' },
   DONE: { label: 'Fertig', badge: 'success' },
   FAILED: { label: 'Fehlgeschlagen', badge: 'danger' },
+};
+
+export const SOURCE_SYNC_HEALTH: Record<SourceSyncHealthStatus, StatusLabel> = {
+  healthy: { label: 'Gesund', badge: 'success' },
+  degraded: { label: 'RSS-Fallback aktiv', badge: 'warning' },
+  error: { label: 'Fehler', badge: 'danger' },
+  idle: { label: 'Wartet', badge: 'neutral' },
 };
 
 export const ROLE_LABEL: Record<Role, string> = {
