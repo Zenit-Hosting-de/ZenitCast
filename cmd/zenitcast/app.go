@@ -51,6 +51,8 @@ type Options struct {
 	Registry func(v *web.Vault, cfg *env.Config) *publish.Registry
 	// AllowAnyWebhookHost skips the Discord webhook host check.
 	AllowAnyWebhookHost bool
+	// SourceHTTPClient overrides the HTTP client of source plugins (tests).
+	SourceHTTPClient *http.Client
 
 	// Loop intervals (0 = package defaults).
 	SchedulerTick   time.Duration

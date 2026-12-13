@@ -48,6 +48,7 @@ type sourceInput struct {
 	AccessKeySet     *json.RawMessage `json:"accessKeySet"`     // ignored (read-only)
 	ContextCount     *json.RawMessage `json:"contextCount"`     // ignored (read-only)
 	ContextUpdatedAt *json.RawMessage `json:"contextUpdatedAt"` // ignored (read-only)
+	SyncHealth       *json.RawMessage `json:"syncHealth"`       // ignored (read-only)
 }
 
 // optionalString distinguishes an absent field from null or a value.
@@ -86,6 +87,8 @@ type sourceView struct {
 	ContextCount *int `json:"contextCount,omitempty"`
 	// ContextUpdatedAt is the time of the last stored snapshot.
 	ContextUpdatedAt *time.Time `json:"contextUpdatedAt,omitempty"`
+	// SyncHealth reports feed sync health, fallback state and counters.
+	SyncHealth *domain.SourceSyncHealth `json:"syncHealth,omitempty"`
 }
 
 // sourceViews converts sources for the API.
@@ -101,6 +104,10 @@ func (s *Server) sourceViews(ctx context.Context, list []domain.Source) ([]sourc
 	byID := make(map[uuid.UUID]domain.SourceContext, len(contexts))
 	for _, c := range contexts {
 		byID[c.SourceID] = c
+	}
+	healthByID, err := s.st.ListSourceSyncHealth(ctx)
+	if err != nil {
+		return nil, err
 	}
 	now := time.Now()
 	out := make([]sourceView, 0, len(list))
@@ -120,9 +127,41 @@ func (s *Server) sourceViews(ctx context.Context, list []domain.Source) ([]sourc
 			}
 			v.ContextCount = &n
 		}
+		if h, ok := healthByID[src.ID]; ok {
+			hc := h
+			v.SyncHealth = &hc
+		} else if s.opts.Poller != nil {
+			if h, ok := s.opts.Poller.SyncHealth(src.ID); ok {
+				hc := h
+				v.SyncHealth = &hc
+			}
+		}
+		if v.SyncHealth == nil {
+			v.SyncHealth = defaultSyncHealth(src)
+		}
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+func defaultSyncHealth(src domain.Source) *domain.SourceSyncHealth {
+	if src.LastPolledAt == nil {
+		return &domain.SourceSyncHealth{Status: domain.SyncHealthIdle}
+	}
+	if src.LastError != "" {
+		return &domain.SourceSyncHealth{
+			Status:              domain.SyncHealthError,
+			ConsecutiveFailures: 1,
+			TotalSyncs:          1,
+			TotalErrors:         1,
+		}
+	}
+	at := *src.LastPolledAt
+	return &domain.SourceSyncHealth{
+		Status:        domain.SyncHealthHealthy,
+		TotalSyncs:    1,
+		LastSuccessAt: &at,
+	}
 }
 
 func (s *Server) sourceView(ctx context.Context, src *domain.Source) (sourceView, error) {

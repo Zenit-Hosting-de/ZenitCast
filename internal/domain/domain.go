@@ -117,8 +117,35 @@ type SourceItem struct {
 	Content     string          `json:"content"`
 	PublishedAt *time.Time      `json:"publishedAt,omitempty"`
 	Fingerprint string          `json:"fingerprint"`
+	ContentHash string          `json:"contentHash,omitempty"`
 	Raw         json.RawMessage `json:"raw,omitempty"`
 	CreatedAt   time.Time       `json:"createdAt"`
+}
+
+// SyncHealthStatus describes the health of a source's periodic sync.
+type SyncHealthStatus string
+
+const (
+	SyncHealthIdle     SyncHealthStatus = "idle"
+	SyncHealthHealthy  SyncHealthStatus = "healthy"
+	SyncHealthDegraded SyncHealthStatus = "degraded"
+	SyncHealthError    SyncHealthStatus = "error"
+)
+
+// SourceSyncHealth tracks per-source feed sync health, fallback mode and
+// deduplication counters.
+type SourceSyncHealth struct {
+	SourceID            uuid.UUID        `json:"-"`
+	Status              SyncHealthStatus `json:"status"`
+	UsingFallback       bool             `json:"usingFallback"`
+	ConsecutiveFailures int              `json:"consecutiveFailures"`
+	TotalSyncs          int              `json:"totalSyncs"`
+	TotalErrors         int              `json:"totalErrors"`
+	TotalFallbackSyncs  int              `json:"totalFallbackSyncs"`
+	TotalDeduplicated   int              `json:"totalDeduplicated"`
+	LastSuccessAt       *time.Time       `json:"lastSuccessAt,omitempty"`
+	LastFallbackAt      *time.Time       `json:"lastFallbackAt,omitempty"`
+	LastDurationMs      *int64           `json:"lastDurationMs,omitempty"`
 }
 
 type Campaign struct {
@@ -129,6 +156,49 @@ type Campaign struct {
 	StartsAt    *time.Time `json:"startsAt,omitempty"`
 	EndsAt      *time.Time `json:"endsAt,omitempty"`
 	Active      bool       `json:"active"`
+}
+
+// CampaignTemplate is a preconfigured Zenit-Hosting campaign template.
+type CampaignTemplate struct {
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name"`
+	SlugPrefix           string   `json:"slugPrefix"`
+	Category             string   `json:"category"`
+	Description          string   `json:"description"`
+	DefaultDurationDays  int      `json:"defaultDurationDays"`
+	RecommendedPlatforms []string `json:"recommendedPlatforms"`
+	Hashtags             []string `json:"hashtags"`
+	PromptHints          string   `json:"promptHints"`
+	MatchTags            []string `json:"matchTags"`
+}
+
+// CampaignSuggestionStatus is the lifecycle state of an automatic campaign
+// suggestion generated from a feed item.
+type CampaignSuggestionStatus string
+
+const (
+	SuggestionPending   CampaignSuggestionStatus = "PENDING"
+	SuggestionAccepted  CampaignSuggestionStatus = "ACCEPTED"
+	SuggestionDismissed CampaignSuggestionStatus = "DISMISSED"
+)
+
+// CampaignSuggestion is a human-in-the-loop campaign proposal derived from a
+// newly imported source item.
+type CampaignSuggestion struct {
+	ID            uuid.UUID                `json:"id"`
+	SourceID      uuid.UUID                `json:"sourceId"`
+	SourceItemID  uuid.UUID                `json:"sourceItemId"`
+	TemplateID    string                   `json:"templateId"`
+	TemplateName  string                   `json:"templateName"`
+	SuggestedName string                   `json:"suggestedName"`
+	SuggestedSlug string                   `json:"suggestedSlug"`
+	Description   string                   `json:"description"`
+	Reason        string                   `json:"reason"`
+	Tags          []string                 `json:"tags"`
+	Status        CampaignSuggestionStatus `json:"status"`
+	CampaignID    *uuid.UUID               `json:"campaignId,omitempty"`
+	CreatedAt     time.Time                `json:"createdAt"`
+	ResolvedAt    *time.Time               `json:"resolvedAt,omitempty"`
 }
 
 type IdeaStatus string

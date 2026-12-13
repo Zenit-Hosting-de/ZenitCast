@@ -77,6 +77,14 @@ type FetchResult struct {
 	// last poll (HTTP 304): the stored background knowledge stays and is
 	// marked as confirmed now.
 	ContextUnchanged bool
+	// UsedFallback reports that the fetch succeeded via fallbackRssUrl after
+	// the primary feed failed.
+	UsedFallback bool
+	// PrimaryError holds the UI-safe, redacted reason why the primary feed
+	// failed when UsedFallback is true.
+	PrimaryError string
+	// Deduplicated counts items dropped as duplicates during parsing/selection.
+	Deduplicated int
 }
 
 // RequestFetcher is implemented by plugins that need more than Fetch
@@ -278,6 +286,23 @@ var wsRe = regexp.MustCompile(`\s+`)
 // fingerprint are duplicates.
 func Fingerprint(title, rawURL, content string) string {
 	return fingerprint(title, canonicalURL(rawURL), content)
+}
+
+// ContentHash returns a stable SHA-256 hex digest of normalized title and
+// non-empty body content (HTML stripped, whitespace collapsed, lowercased).
+// It returns "" when content is empty so items that only share a generic title
+// with distinct URL anchors are not conflated.
+func ContentHash(title, content string) string {
+	norm := func(s string) string {
+		return strings.ToLower(strings.TrimSpace(wsRe.ReplaceAllString(HTMLToText(s), " ")))
+	}
+	c := norm(content)
+	if c == "" {
+		return ""
+	}
+	t := norm(title)
+	sum := sha256.Sum256([]byte("contenthash\n" + t + "\n" + c))
+	return hex.EncodeToString(sum[:])
 }
 
 // legacyFingerprints are the fingerprints earlier versions stored for an
