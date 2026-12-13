@@ -32,9 +32,22 @@
 - Prompt-Injection in `internal/pipeline/prompt.go` (`PromptRequest.PerformanceLearnings` → `[Performance-Learnings]`-Abschnitt) und `internal/pipeline/pipeline.go` (`PerformanceFeedback`-Interface für Ideen, Drafts, Draft-Varianten und Rewrites mit Graceful Fallback), verdrahtet in `cmd/zenitcast/wire.go`.
 - Endpunkt `GET /api/analytics/performance` (Rolle: `anyUser`, Query `days`, `platform`, `limit`) in `internal/web/routes.go` & `internal/web/handlers_analytics.go`.
 
-## Verifikation
-- `gofmt` auf alle geänderten/neuen Go-Dateien angewendet
-- `go vet ./...` — grün (0 Warnungen)
-- `go test -count=1 -race ./...` — alle Pakete grün (inkl. Unit- & HTTP-Tests für `youtube`, `subtitles` inkl. echtem `ffmpeg`-Burn-in und Fallback, `analytics`, `pipeline`, `schedule`, `web`, `connectors`, `publish`, `settings`)
-- `go build ./...` — grün
-- `web/` blieb vollständig unverändert.
+## Verifikation & Hardening-Nachbesserung (Fix-Loop 1)
+- **YouTube Shorts Connector & HTTP-Download (`internal/publish/httpclient.go`, `internal/publish/youtube/`)**:
+  - Streaming-Download (`publish.HTTP.Download`) in temporäre Datei statt 1-MiB-Trunkierung bei `videoUrl`, konfigurierbares `MaxVideoBytes` (Default 256 MiB) mit hartem Fehler bei Überschreitung.
+  - Host-/Schema-Validierung für Resumable-Upload-`Location`-Header und gespeicherte `Attempt.State`-URLs (kein Bearer-Token-Leak an fremde Hosts oder HTTP-Downgrade).
+  - Pfad-Eingrenzung (`AllowedMediaDir` via `ZENITCAST_DATA_DIR/media` in `cmd/zenitcast/wire.go`) inkl. Symlink-Auflösung, `..`-Blockierung und `IsRegular()`-Prüfung gegen beliebige lokale Dateizugriffe.
+  - Korrektur bei `ScheduledAt`-Priorität (abgelaufenes `e.PlannedAt` überschattet künftiges `media.scheduledAt` nicht mehr), 401-Refresh umgeht Rotations-Cache bei identischem abgelehntem Access-Token, strikte `Content-Range`/`Range`- und `meta.Description`-Prüfung.
+- **Auto-Untertitel-Pipeline (`internal/media/subtitles/`, `internal/web/handlers_subtitles.go`, `internal/web/server.go`)**:
+  - Pfad-Eingrenzung (`AllowedDir` via `web.Options.MediaDir` = `ZENITCAST_DATA_DIR/media`) inkl. lexikalischer Vorabprüfung, Symlink-Auflösung für Ein- und Ausgabepfad, Verbot von In-Place-Überschreibung, `IsRegular()`-Prüfung und `ffmpeg -nostdin` + 2-Minuten-Timeout im HTTP-Handler.
+  - Validierung negativer/NaN/Inf/übergroßer `durationSeconds`, chronologische Sortierung von `segments`, Bereinigung von `-->` im Cue-Text, Erhalt von Array-`draft.Media` unter `attachments` und Video-Pfad-Fallback aus `attachments`.
+- **Performance-Feedback-Loop & Scheduler (`internal/store/metrics.go`, `internal/analytics/feedback.go`, `internal/pipeline/`, `internal/schedule/scheduler.go`)**:
+  - Nil-Receiver-Schutz in `FeedbackAnalyzer.Analyze`, Korrektur der `How to ...`-Hook-Klassifizierung, Berücksichtigung von `platform_draft.link_url` für `text_link`, Case-insensitive Plattform-Filterung.
+  - Prompt-Injection-Härtung für `[Performance-Learnings]` (einzeilige Sanierung von Beispiel-Hooks/Titeln, hash-getaggte Begrenzer `<<<LEARNINGS-...>>>` als reine Statistikdaten, 5-s-Timeout + Nil-Logger-Schutz).
+  - Pre-Publish-Token-Refresh im Scheduler unterstützt sowohl `publish.TokenRefresher` als auch `RefreshCredentials` bestehender OAuth-Konnektoren.
+- **Verifikation**:
+  - `make fmt-check` & `make validate-json` — grün
+  - `make lint` (`go vet ./...` + `staticcheck ./...`) — grün (0 Warnungen)
+  - `go test -count=1 -race ./...` — alle Pakete grün (inkl. neuer Sicherheits- & Edge-Case-Tests)
+  - `go build ./...` — grün
+  - `web/` blieb vollständig unverändert.
