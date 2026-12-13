@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -78,6 +79,24 @@ func (c RoutingConfig) WithDefaults() RoutingConfig {
 		Audio:           c.PriorityFor(CapabilityAudio),
 		FallbackOnError: &fb,
 	}
+}
+
+// MarshalJSON ensures image, video and audio are always serialized as JSON
+// arrays (never omitted or null) and fallbackOnError is always a boolean,
+// matching the REST API contract and JSON schema.
+func (c RoutingConfig) MarshalJSON() ([]byte, error) {
+	n := c.WithDefaults()
+	return json.Marshal(struct {
+		Image           []string `json:"image"`
+		Video           []string `json:"video"`
+		Audio           []string `json:"audio"`
+		FallbackOnError bool     `json:"fallbackOnError"`
+	}{
+		Image:           n.Image,
+		Video:           n.Video,
+		Audio:           n.Audio,
+		FallbackOnError: n.FallbackEnabled(),
+	})
 }
 
 // FallbackAttempt records one failed or budget-blocked provider attempt inside

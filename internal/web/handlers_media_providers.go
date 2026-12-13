@@ -637,7 +637,7 @@ func validateGeminiProviderInput(g media.GeminiConfig, apiKey *string) error {
 			return invalid("baseUrl", "Die Basis-URL darf höchstens 2048 Zeichen lang sein.")
 		}
 		u, err := url.Parse(g.BaseURL)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			return invalid("baseUrl", "Gib eine gültige http(s)-Basis-URL für die Gemini API an.")
 		}
 		if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -674,7 +674,7 @@ func validateGeminiProviderInput(g media.GeminiConfig, apiKey *string) error {
 func sameOriginURLStrings(rawA, rawB string) bool {
 	a, errA := url.Parse(strings.TrimSpace(rawA))
 	b, errB := url.Parse(strings.TrimSpace(rawB))
-	if errA != nil || errB != nil || a.Host == "" || b.Host == "" {
+	if errA != nil || errB != nil || a.Hostname() == "" || b.Hostname() == "" {
 		return false
 	}
 	portOf := func(u *url.URL) string {

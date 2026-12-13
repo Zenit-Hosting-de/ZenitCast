@@ -213,6 +213,17 @@ func TestMediaSettingsGeminiVaultEnvRoutingAndBudgets(t *testing.T) {
 	if !initial.Gemini.HasAPIKey || initial.Gemini.APIKeySource != "env" {
 		t.Fatalf("expected env apiKeySource, got %+v", initial.Gemini)
 	}
+	// Verify empty routing arrays are always serialized as explicit JSON arrays for the frontend.
+	var rawSettings map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawSettings); err != nil {
+		t.Fatal(err)
+	}
+	rawRouting, _ := rawSettings["routing"].(map[string]any)
+	for _, k := range []string{"image", "video", "audio"} {
+		if _, ok := rawRouting[k].([]any); !ok {
+			t.Fatalf("expected GET /api/media/settings routing.%s to be JSON array, got %#v (%s)", k, rawRouting[k], rec.Body.String())
+		}
+	}
 
 	for _, tc := range []struct {
 		method, path, body string
@@ -299,6 +310,13 @@ func TestMediaSettingsGeminiVaultEnvRoutingAndBudgets(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT routing status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	var rawPutRouting map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawPutRouting); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rawPutRouting["audio"].([]any); !ok {
+		t.Fatalf("expected PUT /api/media/routing to include empty audio array, got %s", rec.Body.String())
+	}
 	imgOrder := h.router.OrderedProviders(media.CapabilityImage)
 	if len(imgOrder) != 2 || imgOrder[0].ID() != "openart" || imgOrder[1].ID() != "gemini" {
 		t.Fatalf("routing not synced to image order: %v", imgOrder)
@@ -371,6 +389,9 @@ func TestMediaSettingsGeminiVaultEnvRoutingAndBudgets(t *testing.T) {
 	}
 	if rec := h.do(http.MethodPatch, "/api/media/providers/gemini", domain.RoleAdmin, `{"baseUrl":"https://user:pass@generativelanguage.googleapis.com/v1beta"}`); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("userinfo in baseUrl = %d, want 422", rec.Code)
+	}
+	if rec := h.do(http.MethodPatch, "/api/media/providers/gemini", domain.RoleAdmin, `{"baseUrl":"https://:443/v1beta"}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("empty hostname in baseUrl = %d, want 422", rec.Code)
 	}
 	if rec := h.do(http.MethodPut, "/api/media/budgets/nonexistent-provider", domain.RoleAdmin, `{"monthlyCostLimitUsd":5}`); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown budget provider = %d, want 404 (%s)", rec.Code, rec.Body.String())

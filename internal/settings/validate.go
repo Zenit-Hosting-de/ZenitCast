@@ -326,7 +326,7 @@ var mediaProviderIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 func validateGeminiMediaConfig(g GeminiMediaConfig, verr *ValidationError) {
 	if ep := strings.TrimSpace(g.BaseURL); ep != "" {
 		u, err := url.Parse(ep)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			verr.add("gemini.baseUrl", "Gib eine gültige http(s)-Basis-URL für die Gemini API an.")
 		} else if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			verr.add("gemini.baseUrl", "Die Gemini-Basis-URL darf keine Zugangsdaten, Query-Parameter oder Fragmente enthalten.")

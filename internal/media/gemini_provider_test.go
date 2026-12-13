@@ -692,4 +692,34 @@ func TestGeminiProviderHardeningRedirectsContentTypeAndSafetyFilter(t *testing.T
 			})
 		}
 	})
+
+	t.Run("immediate LRO error in start response classified before op name check", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"done": false,
+				"error": map[string]any{
+					"code":    8,
+					"status":  "RESOURCE_EXHAUSTED",
+					"message": "Veo quota exhausted for key " + sampleKey,
+				},
+			})
+		}))
+		defer srv.Close()
+
+		store, _ := NewLocalAssetStore(LocalAssetStoreOptions{Dir: filepath.Join(t.TempDir(), "assets")})
+		p := NewGeminiProvider(GeminiProviderOptions{
+			Config:         GeminiConfig{Enabled: true, BaseURL: srv.URL},
+			Store:          store,
+			ResolveAPIKey:  func(context.Context) (string, error) { return sampleKey, nil },
+			AllowLocalhost: true,
+		})
+		_, err := p.Generate(ctx, GenerateRequest{Capability: CapabilityVideo, Prompt: "immediate lro error"})
+		if !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("expected ErrRateLimited for immediate LRO RESOURCE_EXHAUSTED, got %v", err)
+		}
+		if strings.Contains(err.Error(), sampleKey) {
+			t.Fatalf("secret leaked in immediate LRO error: %v", err)
+		}
+	})
 }

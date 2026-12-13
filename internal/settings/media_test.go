@@ -137,6 +137,11 @@ func TestMediaDefaultsAndValidation(t *testing.T) {
 			paths: []string{"gemini.baseUrl"},
 		},
 		{
+			name:  "gemini baseUrl with empty hostname rejected",
+			doc:   `{"gemini":{"enabled":true,"baseUrl":"https://:443/v1beta"}}`,
+			paths: []string{"gemini.baseUrl"},
+		},
+		{
 			name:  "invalid budget provider key rejected",
 			doc:   `{"budgets":{"Bad Provider!":{"monthlyCostLimitUsd":10}}}`,
 			paths: []string{"budgets.Bad Provider!"},

@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -401,5 +402,24 @@ func TestBudgetGuardHardeningReentrantWarningSoftModeSymlinkAndTimeout(t *testin
 	}
 	if got := (ProviderBudgetConfig{}).EstimateAssetCost(CapabilityImage, math.NaN()); got != DefaultEstimatedCostUSD(CapabilityImage) {
 		t.Fatalf("NaN estimate = %v, want default %v", got, DefaultEstimatedCostUSD(CapabilityImage))
+	}
+
+	// 7. RoutingConfig.MarshalJSON always emits empty arrays (never omitted or null).
+	rawDefault, err := json.Marshal(RoutingConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDefault := `{"image":[],"video":[],"audio":[],"fallbackOnError":true}`
+	if string(rawDefault) != wantDefault {
+		t.Fatalf("empty RoutingConfig JSON = %s, want %s", string(rawDefault), wantDefault)
+	}
+	fbFalse := false
+	rawPartial, err := json.Marshal(RoutingConfig{Video: []string{"gemini"}, FallbackOnError: &fbFalse})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPartial := `{"image":[],"video":["gemini"],"audio":[],"fallbackOnError":false}`
+	if string(rawPartial) != wantPartial {
+		t.Fatalf("partial RoutingConfig JSON = %s, want %s", string(rawPartial), wantPartial)
 	}
 }

@@ -39,7 +39,6 @@ const (
 	geminiAPIKeyHeader   = "x-goog-api-key"
 	maxGeminiJSONBytes   = 40 << 20 // 40 MiB (base64 Imagen 4 payloads)
 	maxGeminiProbeBytes  = 4 << 20  // 4 MiB for /models listing responses
-	maxGeminiErrorBytes  = 1 << 20  // 1 MiB for error/LRO status responses
 	maxDownloadRedirects = 5
 )
 
@@ -866,6 +865,10 @@ func (p *GeminiProvider) generateVideo(ctx context.Context, apiKey string, redac
 		}
 	}
 
+	if op.Error != nil {
+		return nil, p.classifyGeminiAPIError(op.Error, redactor)
+	}
+
 	// Step 2: Poll operation until done, error, or timeout.
 	pollCount := 0
 	if !op.Done {
@@ -1101,7 +1104,7 @@ func (p *GeminiProvider) pollOperation(ctx context.Context, apiKey string, redac
 
 func (p *GeminiProvider) downloadVideo(ctx context.Context, apiKey string, redactor *mcpclient.Redactor, rawURL, fallbackMime string) (Asset, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return Asset{}, &ProviderError{
 			ProviderID: p.id,
 			Code:       "invalid_response",
