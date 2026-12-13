@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"os"
@@ -19,6 +20,7 @@ import (
 const (
 	DefaultBudgetWarnThresholdPct = 80
 	BudgetMonthLayout             = "2006-01"
+	maxBudgetFileBytes            = 16 << 20
 )
 
 // DefaultEstimatedCostUSD provides sensible fallback per-asset USD estimates
@@ -82,11 +84,11 @@ func (c ProviderBudgetConfig) HasLimits() bool {
 // and finally falling back to DefaultEstimatedCostUSD.
 func (c ProviderBudgetConfig) EstimateAssetCost(cap Capability, providerEstimate float64) float64 {
 	if c.CostPerAssetUSD != nil {
-		if v, ok := c.CostPerAssetUSD[string(cap)]; ok && v >= 0 {
+		if v, ok := c.CostPerAssetUSD[string(cap)]; ok && isFiniteNonNeg(v) {
 			return roundUSD(v)
 		}
 	}
-	if providerEstimate > 0 {
+	if isFinitePos(providerEstimate) {
 		return roundUSD(providerEstimate)
 	}
 	return DefaultEstimatedCostUSD(cap)
@@ -242,22 +244,53 @@ func NewFileBudgetStore(path string) (*FileBudgetStore, error) {
 
 func (s *FileBudgetStore) readLocked() (budgetFileDocument, error) {
 	doc := budgetFileDocument{Version: 1, Entries: map[string]MonthlyUsage{}}
-	fi, err := os.Lstat(s.path)
+	root, err := os.OpenRoot(s.dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return doc, nil
 		}
 		return doc, err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
+	defer root.Close()
+
+	base := filepath.Base(s.path)
+	lfi, err := root.Lstat(base)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return doc, nil
+		}
+		return doc, err
+	}
+	if lfi.Mode()&os.ModeSymlink != 0 {
 		return budgetFileDocument{}, errors.New("media: Budget-Datei darf kein Symlink sein")
 	}
-	b, err := os.ReadFile(s.path)
+	if !lfi.Mode().IsRegular() {
+		return budgetFileDocument{}, errors.New("media: Budget-Datei muss eine reguläre Datei sein")
+	}
+
+	f, err := root.Open(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return doc, nil
 		}
 		return doc, err
+	}
+	defer f.Close()
+
+	ffi, err := f.Stat()
+	if err != nil {
+		return budgetFileDocument{}, err
+	}
+	if !ffi.Mode().IsRegular() || !os.SameFile(lfi, ffi) {
+		return budgetFileDocument{}, errors.New("media: Budget-Datei wurde während des Lesens unerwartet geändert")
+	}
+
+	b, err := io.ReadAll(io.LimitReader(f, maxBudgetFileBytes+1))
+	if err != nil {
+		return doc, err
+	}
+	if int64(len(b)) > maxBudgetFileBytes {
+		return budgetFileDocument{}, fmt.Errorf("media: Budget-Datei überschreitet das Größenlimit (%d Bytes)", maxBudgetFileBytes)
 	}
 	if len(strings.TrimSpace(string(b))) == 0 {
 		return doc, nil
@@ -272,6 +305,16 @@ func (s *FileBudgetStore) readLocked() (budgetFileDocument, error) {
 }
 
 func (s *FileBudgetStore) writeLocked(doc budgetFileDocument) error {
+	if fi, err := os.Lstat(s.path); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return errors.New("media: Budget-Datei darf kein Symlink sein")
+		}
+		if !fi.Mode().IsRegular() {
+			return errors.New("media: Budget-Datei muss eine reguläre Datei sein")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	doc.Version = 1
 	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -589,7 +632,7 @@ func (r *BudgetReservation) Commit(ctx context.Context, assetCount int, actualCo
 		if assetCount <= 0 {
 			assetCount = 1
 		}
-		if actualCostUSD < 0 {
+		if !isFiniteNonNeg(actualCostUSD) {
 			actualCostUSD = 0
 		}
 		policy := g.policies[r.providerID]
@@ -598,7 +641,7 @@ func (r *BudgetReservation) Commit(ctx context.Context, assetCount int, actualCo
 			hasOverride bool
 		)
 		if policy.CostPerAssetUSD != nil {
-			if override, ok := policy.CostPerAssetUSD[string(r.cap)]; ok && override >= 0 {
+			if override, ok := policy.CostPerAssetUSD[string(r.cap)]; ok && isFiniteNonNeg(override) {
 				cost = override * float64(assetCount)
 				hasOverride = true
 			}
@@ -846,10 +889,24 @@ func cloneBudgetPolicy(p ProviderBudgetConfig) ProviderBudgetConfig {
 	return cp
 }
 
+func isFiniteNonNeg(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+}
+
+func isFinitePos(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
+}
+
 func roundUSD(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
 	return math.Round(v*10000) / 10000
 }
 
 func roundPct(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
 	return math.Round(v*10) / 10
 }

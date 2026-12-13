@@ -364,7 +364,7 @@ func (r *Router) Generate(ctx context.Context, req GenerateRequest, preferredPro
 	)
 	for idx, p := range candidates {
 		if ctx.Err() != nil {
-			return nil, attempts, ctx.Err()
+			return nil, attempts, wrapContextErr(ctx.Err())
 		}
 
 		var providerEst float64
@@ -381,7 +381,7 @@ func (r *Router) Generate(ctx context.Context, req GenerateRequest, preferredPro
 			resv, budgetStatus, berr = r.budget.Reserve(ctx, p.ID(), req.Capability, providerEst)
 			if berr != nil {
 				if ctx.Err() != nil {
-					return nil, attempts, ctx.Err()
+					return nil, attempts, wrapContextErr(ctx.Err())
 				}
 				isBudgetStop := errors.Is(berr, ErrBudgetExceeded)
 				reason := "budget_error"
@@ -451,7 +451,7 @@ func (r *Router) Generate(ctx context.Context, req GenerateRequest, preferredPro
 			resv.Release()
 		}
 		if ctx.Err() != nil {
-			return nil, attempts, ctx.Err()
+			return nil, attempts, wrapContextErr(ctx.Err())
 		}
 		if err == nil {
 			err = errors.New("Provider lieferte kein Media-Asset zurück")
@@ -533,6 +533,13 @@ func classifyAttemptFailure(err error) (reason string, rateLimited bool) {
 		return "rate_limited", true
 	}
 	return "upstream_error", false
+}
+
+func wrapContextErr(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", ErrTimeout, err)
+	}
+	return err
 }
 
 func extractResultCostUSD(res *GenerateResult) float64 {

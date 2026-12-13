@@ -37,13 +37,28 @@ type settingsMCPConfig struct {
 	svc *settings.Service
 }
 
+func normalizeMediaConfig(cfg *settings.MediaConfig) {
+	if cfg == nil {
+		return
+	}
+	if cfg.Budgets == nil {
+		cfg.Budgets = map[string]settings.ProviderBudgetConfig{}
+	}
+	if cfg.Servers == nil {
+		cfg.Servers = []settings.MCPServerConfig{}
+	}
+	for i := range cfg.Servers {
+		if cfg.Servers[i].Capabilities == nil {
+			cfg.Servers[i].Capabilities = []media.Capability{}
+		}
+	}
+}
+
 func (c settingsMCPConfig) LoadMedia(ctx context.Context) (settings.MediaConfig, int, error) {
 	doc, err := c.svc.Get(ctx, settings.KeyMedia)
 	if errors.Is(err, settings.ErrNotFound) || errors.Is(err, store.ErrNotFound) {
 		cfg := c.svc.Media()
-		if cfg.Servers == nil {
-			cfg.Servers = []settings.MCPServerConfig{}
-		}
+		normalizeMediaConfig(&cfg)
 		return cfg, 0, nil
 	}
 	if err != nil {
@@ -53,16 +68,12 @@ func (c settingsMCPConfig) LoadMedia(ctx context.Context) (settings.MediaConfig,
 	if err := json.Unmarshal(doc.Data, &cfg); err != nil {
 		return settings.MediaConfig{}, 0, err
 	}
-	if cfg.Servers == nil {
-		cfg.Servers = []settings.MCPServerConfig{}
-	}
+	normalizeMediaConfig(&cfg)
 	return cfg, doc.Version, nil
 }
 
 func (c settingsMCPConfig) SaveMedia(ctx context.Context, cfg settings.MediaConfig, expectedVersion int, by, comment string) error {
-	if cfg.Servers == nil {
-		cfg.Servers = []settings.MCPServerConfig{}
-	}
+	normalizeMediaConfig(&cfg)
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -454,6 +465,7 @@ func (s *Server) deleteMCPServer(w http.ResponseWriter, r *http.Request) {
 	cfg.Routing.Image = removeStringItem(cfg.Routing.Image, id)
 	cfg.Routing.Video = removeStringItem(cfg.Routing.Video, id)
 	cfg.Routing.Audio = removeStringItem(cfg.Routing.Audio, id)
+	delete(cfg.Budgets, id)
 	if err := s.mcpCfg.SaveMedia(r.Context(), cfg, version, auth.Actor(r.Context()), "MCP-Server entfernt: "+id); err != nil {
 		s.fail(w, r, err)
 		return

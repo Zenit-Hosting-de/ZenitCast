@@ -38,6 +38,7 @@ const (
 
 	geminiAPIKeyHeader   = "x-goog-api-key"
 	maxGeminiJSONBytes   = 40 << 20 // 40 MiB (base64 Imagen 4 payloads)
+	maxGeminiProbeBytes  = 4 << 20  // 4 MiB for /models listing responses
 	maxGeminiErrorBytes  = 1 << 20  // 1 MiB for error/LRO status responses
 	maxDownloadRedirects = 5
 )
@@ -66,7 +67,11 @@ func AvailableGeminiVideoModels() []string {
 
 // ValidateGeminiModel reports whether model is a safe Gemini model identifier.
 func ValidateGeminiModel(model string) bool {
-	return geminiModelIDRe.MatchString(strings.TrimSpace(model))
+	m := strings.TrimSpace(model)
+	if m == "" || strings.Contains(m, "..") {
+		return false
+	}
+	return geminiModelIDRe.MatchString(m)
 }
 
 // GeminiConfig holds non-secret settings for the official Google Gemini media
@@ -230,13 +235,18 @@ func stripCredsOnCrossOriginRedirect(req *http.Request, via []*http.Request) err
 	if scheme != "http" && scheme != "https" {
 		return fmt.Errorf("nicht unterstütztes Weiterleitungs-Schema %q", req.URL.Scheme)
 	}
-	if len(via) > 0 {
-		// Compare against the initial request origin (via[0]) because net/http
-		// re-copies custom headers from the initial request on every hop, and
-		// against the previous hop to guard against scheme downgrades or host/port hops.
-		if !sameURLOrigin(via[0].URL, req.URL) || !sameURLOrigin(via[len(via)-1].URL, req.URL) {
+	// Strip credentials whenever ANY previous hop in the redirect chain had a
+	// different origin than the current target. This prevents both direct
+	// cross-origin leaks, scheme downgrades, and multi-hop bounce-back attacks
+	// (Origin A -> Untrusted B -> Origin A) where net/http re-copies headers
+	// from via[0].
+	for _, prev := range via {
+		if !sameURLOrigin(prev.URL, req.URL) {
 			req.Header.Del(geminiAPIKeyHeader)
 			req.Header.Del("Authorization")
+			req.Header.Del("Proxy-Authorization")
+			req.Header.Del("Cookie")
+			break
 		}
 	}
 	return nil
@@ -375,7 +385,15 @@ func (p *GeminiProvider) TestConnection(ctx context.Context) mcpclient.ProbeResu
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxGeminiErrorBytes))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxGeminiProbeBytes+1))
+	if readErr != nil {
+		return mcpclient.ProbeResult{
+			OK:        false,
+			LatencyMs: time.Since(start).Milliseconds(),
+			Tools:     []mcpclient.Tool{},
+			Error:     redactor.Redact(readErr.Error()),
+		}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		perr := p.classifyHTTPError(resp.StatusCode, resp.Header, body, redactor)
 		return mcpclient.ProbeResult{
@@ -383,6 +401,36 @@ func (p *GeminiProvider) TestConnection(ctx context.Context) mcpclient.ProbeResu
 			LatencyMs: time.Since(start).Milliseconds(),
 			Tools:     []mcpclient.Tool{},
 			Error:     perr.Error(),
+		}
+	}
+	if int64(len(body)) > maxGeminiProbeBytes {
+		return mcpclient.ProbeResult{
+			OK:        false,
+			LatencyMs: time.Since(start).Milliseconds(),
+			Tools:     []mcpclient.Tool{},
+			Error:     "Antwort der Google Gemini API überschreitet das Größenlimit.",
+		}
+	}
+
+	var rawObj map[string]json.RawMessage
+	if err := json.Unmarshal(body, &rawObj); err != nil || rawObj == nil {
+		return mcpclient.ProbeResult{
+			OK:        false,
+			LatencyMs: time.Since(start).Milliseconds(),
+			Tools:     []mcpclient.Tool{},
+			Error:     "Ungültige JSON-Antwort von der Google Gemini API.",
+		}
+	}
+	if len(rawObj) > 0 {
+		_, hasModels := rawObj["models"]
+		_, hasNext := rawObj["nextPageToken"]
+		if !hasModels && !hasNext {
+			return mcpclient.ProbeResult{
+				OK:        false,
+				LatencyMs: time.Since(start).Milliseconds(),
+				Tools:     []mcpclient.Tool{},
+				Error:     "Unerwartete Antwortstruktur von der Google Gemini API (Feld „models“ fehlt).",
+			}
 		}
 	}
 
@@ -621,6 +669,7 @@ func (p *GeminiProvider) generateImage(ctx context.Context, apiKey string, redac
 		Predictions []struct {
 			BytesBase64Encoded string `json:"bytesBase64Encoded"`
 			MimeType           string `json:"mimeType"`
+			RAIFilteredReason  string `json:"raiFilteredReason"`
 		} `json:"predictions"`
 	}
 	if err := json.Unmarshal(respBody, &predictResp); err != nil {
@@ -633,12 +682,16 @@ func (p *GeminiProvider) generateImage(ctx context.Context, apiKey string, redac
 	}
 
 	assets := make([]Asset, 0, len(predictResp.Predictions))
+	var filteredReasons []string
 	cleanupAssets := func() {
 		for _, a := range assets {
 			_ = p.store.Delete(context.WithoutCancel(ctx), a.ID)
 		}
 	}
 	for _, pred := range predictResp.Predictions {
+		if r := strings.TrimSpace(pred.RAIFilteredReason); r != "" {
+			filteredReasons = append(filteredReasons, r)
+		}
 		if strings.TrimSpace(pred.BytesBase64Encoded) == "" {
 			continue
 		}
@@ -650,6 +703,14 @@ func (p *GeminiProvider) generateImage(ctx context.Context, apiKey string, redac
 				Code:       "invalid_response",
 				Message:    "Imagen 4 Bilddaten konnten nicht dekodiert werden.",
 				Cause:      err,
+			}
+		}
+		if len(raw) == 0 {
+			cleanupAssets()
+			return nil, &ProviderError{
+				ProviderID: p.id,
+				Code:       "invalid_response",
+				Message:    "Gemini Imagen 4 lieferte leere Bilddaten.",
 			}
 		}
 		if int64(len(raw)) > p.maxDownload {
@@ -673,11 +734,23 @@ func (p *GeminiProvider) generateImage(ctx context.Context, apiKey string, redac
 		})
 		if err != nil {
 			cleanupAssets()
-			return nil, err
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ictx.Err() != nil {
+				return nil, p.classifyTransportError(err, ictx, redactor)
+			}
+			return nil, redactor.RedactError(err)
 		}
 		assets = append(assets, asset)
 	}
 	if len(assets) == 0 {
+		if len(filteredReasons) > 0 {
+			reasonText := redactor.Redact(strings.Join(filteredReasons, "; "))
+			return nil, &ProviderError{
+				ProviderID: p.id,
+				Code:       "content_filtered",
+				Message:    "Gemini Imagen 4 hat das Bild durch Sicherheitsfilter blockiert: " + reasonText,
+				Retryable:  false,
+			}
+		}
 		return nil, &ProviderError{
 			ProviderID: p.id,
 			Code:       "empty_result",
@@ -861,6 +934,14 @@ func (p *GeminiProvider) generateVideo(ctx context.Context, apiKey string, redac
 					Cause:      derr,
 				}
 			}
+			if len(raw) == 0 {
+				cleanupAssets()
+				return nil, &ProviderError{
+					ProviderID: p.id,
+					Code:       "invalid_response",
+					Message:    "Gemini Veo 3.1 lieferte leere Videodaten.",
+				}
+			}
 			if int64(len(raw)) > p.maxDownload {
 				cleanupAssets()
 				return nil, fmt.Errorf("%w (Limit: %d Bytes)", ErrAssetTooLarge, p.maxDownload)
@@ -880,6 +961,9 @@ func (p *GeminiProvider) generateVideo(ctx context.Context, apiKey string, redac
 				MimeType:   mimeType,
 				Data:       bytes.NewReader(raw),
 			})
+			if serr != nil && (errors.Is(serr, context.DeadlineExceeded) || errors.Is(serr, context.Canceled) || vctx.Err() != nil) {
+				serr = p.classifyTransportError(serr, vctx, redactor)
+			}
 		case strings.TrimSpace(sample.URI) != "":
 			asset, serr = p.downloadVideo(vctx, apiKey, redactor, sample.URI, firstNonEmpty(sample.MimeType, req.MimeType, "video/mp4"))
 		default:
@@ -953,6 +1037,9 @@ func (p *GeminiProvider) pollOperation(ctx context.Context, apiKey string, redac
 			if ctx.Err() != nil {
 				return geminiOperation{}, polls, p.classifyTransportError(ctx.Err(), ctx, redactor)
 			}
+			if errors.Is(err, netguard.ErrBlocked) {
+				return geminiOperation{}, polls, p.classifyTransportError(err, ctx, redactor)
+			}
 			transientFailures++
 			if transientFailures >= maxTransientPollFailures {
 				return geminiOperation{}, polls, p.classifyTransportError(err, ctx, redactor)
@@ -1006,7 +1093,7 @@ func (p *GeminiProvider) pollOperation(ctx context.Context, apiKey string, redac
 		if op.Name == "" {
 			op.Name = opName
 		}
-		if op.Done {
+		if op.Done || op.Error != nil {
 			return op, polls, nil
 		}
 	}
@@ -1029,7 +1116,7 @@ func (p *GeminiProvider) downloadVideo(ctx context.Context, apiKey string, redac
 	isOfficialHTTPS := strings.EqualFold(u.Scheme, "https") &&
 		strings.EqualFold(u.Hostname(), "generativelanguage.googleapis.com") &&
 		effectiveURLPort(u) == "443"
-	if sameURLOrigin(u, p.baseURL) || isOfficialHTTPS {
+	if u.User == nil && (sameURLOrigin(u, p.baseURL) || isOfficialHTTPS) {
 		dlReq.Header.Set(geminiAPIKeyHeader, apiKey)
 	}
 
@@ -1055,8 +1142,10 @@ func (p *GeminiProvider) downloadVideo(ctx context.Context, apiKey string, redac
 		return Asset{}, fmt.Errorf("%w (Limit: %d Bytes)", ErrAssetTooLarge, p.maxDownload)
 	}
 
-	mimeType := normalizeMimeType(resp.Header.Get("Content-Type"))
-	if mimeType == "" || mimeType == "application/octet-stream" {
+	rawCT := normalizeMimeType(resp.Header.Get("Content-Type"))
+	genericCT := rawCT == "" || rawCT == "application/octet-stream"
+	mimeType := rawCT
+	if genericCT {
 		mimeType = normalizeMimeType(fallbackMime)
 	}
 	if !strings.HasPrefix(mimeType, "video/") {
@@ -1067,14 +1156,55 @@ func (p *GeminiProvider) downloadVideo(ctx context.Context, apiKey string, redac
 		}
 	}
 
+	limited := io.LimitReader(resp.Body, p.maxDownload+1)
+	head := make([]byte, 512)
+	n, headErr := io.ReadFull(limited, head)
+	if headErr != nil && !errors.Is(headErr, io.EOF) && !errors.Is(headErr, io.ErrUnexpectedEOF) {
+		return Asset{}, p.classifyTransportError(headErr, ctx, redactor)
+	}
+	head = head[:n]
+	if len(head) == 0 {
+		return Asset{}, &ProviderError{
+			ProviderID: p.id,
+			Code:       "invalid_response",
+			Message:    "Gemini Veo 3.1 lieferte eine leere Videodatei beim Download.",
+			Retryable:  true,
+		}
+	}
+	if genericCT {
+		sniffed := normalizeMimeType(http.DetectContentType(head))
+		if strings.HasPrefix(sniffed, "text/") || sniffed == "application/xml" {
+			return Asset{}, &ProviderError{
+				ProviderID: p.id,
+				Code:       "invalid_response",
+				Message:    fmt.Sprintf("Unerwarteter Dateiinhalt beim Veo-Video-Download (%q).", sniffed),
+			}
+		}
+	}
+
 	asset, err := p.store.Save(ctx, SaveAssetInput{
 		ProviderID: p.id,
 		Kind:       CapabilityVideo,
 		MimeType:   mimeType,
-		Data:       io.LimitReader(resp.Body, p.maxDownload+1),
+		Data:       io.MultiReader(bytes.NewReader(head), limited),
 	})
 	if err != nil {
-		return Asset{}, err
+		if errors.Is(err, ErrAssetTooLarge) || errors.Is(err, ErrUnsupportedMimeType) {
+			return Asset{}, err
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return Asset{}, p.classifyTransportError(err, ctx, redactor)
+		}
+		return Asset{}, redactor.RedactError(err)
+	}
+	if asset.SizeBytes == 0 {
+		_ = p.store.Delete(context.WithoutCancel(ctx), asset.ID)
+		return Asset{}, &ProviderError{
+			ProviderID: p.id,
+			Code:       "invalid_response",
+			Message:    "Gemini Veo 3.1 lieferte eine leere Videodatei beim Download.",
+			Retryable:  true,
+		}
 	}
 	if asset.SizeBytes > p.maxDownload {
 		_ = p.store.Delete(context.WithoutCancel(ctx), asset.ID)
@@ -1147,6 +1277,9 @@ func (p *GeminiProvider) classifyHTTPError(status int, header http.Header, body 
 		detail = redactor.Redact(strings.TrimSpace(envelope.Error.Message))
 	} else if txt := strings.TrimSpace(string(body)); txt != "" && len(txt) < 300 {
 		detail = redactor.Redact(txt)
+	}
+	if runes := []rune(detail); len(runes) > 500 {
+		detail = string(runes[:500]) + "…"
 	}
 
 	retryAfter := parseRetryAfter(header.Get("Retry-After"))

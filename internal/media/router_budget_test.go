@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -376,5 +377,29 @@ func TestBudgetGuardHardeningReentrantWarningSoftModeSymlinkAndTimeout(t *testin
 	_, _, err = router.Generate(ctx, GenerateRequest{Capability: CapabilityVideo, Prompt: "timeout test"}, "")
 	if !errors.Is(err, ErrAllProvidersFailed) || !errors.Is(err, ErrTimeout) {
 		t.Fatalf("expected both ErrAllProvidersFailed and ErrTimeout, got %v", err)
+	}
+
+	// 5. Parent context deadline wraps both ErrTimeout and context.DeadlineExceeded.
+	parentCtx, cancel := context.WithTimeout(ctx, 15*time.Millisecond)
+	defer cancel()
+	_, _, err = router.Generate(parentCtx, GenerateRequest{Capability: CapabilityVideo, Prompt: "parent deadline"}, "")
+	if !errors.Is(err, ErrTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected parent deadline to wrap ErrTimeout and context.DeadlineExceeded, got %v", err)
+	}
+
+	// 6. FileBudgetStore rejects non-regular directory at budget path, and NaN/Inf estimates fall back cleanly.
+	dirBudgetPath := filepath.Join(t.TempDir(), "budget-dir")
+	if err := os.Mkdir(dirBudgetPath, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	dirFBS, err := NewFileBudgetStore(dirBudgetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dirFBS.Load(ctx, "2026-12", "gemini"); err == nil {
+		t.Fatal("expected FileBudgetStore to reject directory at budget path")
+	}
+	if got := (ProviderBudgetConfig{}).EstimateAssetCost(CapabilityImage, math.NaN()); got != DefaultEstimatedCostUSD(CapabilityImage) {
+		t.Fatalf("NaN estimate = %v, want default %v", got, DefaultEstimatedCostUSD(CapabilityImage))
 	}
 }

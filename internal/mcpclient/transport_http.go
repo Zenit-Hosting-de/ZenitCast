@@ -100,12 +100,23 @@ func NewGuardedHTTPClient(allowLocalhost, blockPrivate bool) *http.Client {
 			if len(via) >= 5 {
 				return errors.New("zu viele Weiterleitungen")
 			}
-			// Strip potentially sensitive headers when redirecting to a different origin.
-			if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
-				req.Header.Del("Authorization")
-				req.Header.Del("xi-api-key")
-				req.Header.Del("X-API-Key")
-				req.Header.Del("x-goog-api-key")
+			scheme := strings.ToLower(req.URL.Scheme)
+			if scheme != "http" && scheme != "https" {
+				return fmt.Errorf("nicht unterstütztes Weiterleitungs-Schema %q", req.URL.Scheme)
+			}
+			// Strip potentially sensitive headers whenever any prior hop in the
+			// redirect chain differed in origin from the current target (blocks
+			// multi-hop cross-origin bounce-back credential re-attachment).
+			for _, prev := range via {
+				if !sameOrigin(prev.URL, req.URL) {
+					req.Header.Del("Authorization")
+					req.Header.Del("Proxy-Authorization")
+					req.Header.Del("Cookie")
+					req.Header.Del("xi-api-key")
+					req.Header.Del("X-API-Key")
+					req.Header.Del("x-goog-api-key")
+					break
+				}
 			}
 			return nil
 		},

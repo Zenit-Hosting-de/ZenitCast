@@ -581,5 +581,115 @@ func TestGeminiProviderHardeningRedirectsContentTypeAndSafetyFilter(t *testing.T
 		if !isSafeOperationName("models/veo-3.1-generate-preview/operations/abc-123") {
 			t.Error("valid operation name rejected")
 		}
+		if ValidateGeminiModel("imagen..bad") {
+			t.Error("expected double-dot model ID to be rejected")
+		}
+	})
+
+	t.Run("3-hop cross-origin bounce-back still strips credentials", func(t *testing.T) {
+		r0, _ := http.NewRequest(http.MethodGet, "https://generativelanguage.googleapis.com/files/a", nil)
+		r1, _ := http.NewRequest(http.MethodGet, "https://evil.example/bounce", nil)
+		r2, _ := http.NewRequest(http.MethodGet, "https://generativelanguage.googleapis.com/files/b", nil)
+		r3, _ := http.NewRequest(http.MethodGet, "https://generativelanguage.googleapis.com/files/c", nil)
+		r3.Header.Set(geminiAPIKeyHeader, sampleKey)
+		r3.Header.Set("Authorization", "Bearer "+sampleKey)
+
+		if err := stripCredsOnCrossOriginRedirect(r3, []*http.Request{r0, r1, r2}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if r3.Header.Get(geminiAPIKeyHeader) != "" || r3.Header.Get("Authorization") != "" {
+			t.Fatalf("3-hop bounce-back leaked credentials: %v", r3.Header)
+		}
+	})
+
+	t.Run("TestConnection rejects null and unrelated JSON objects", func(t *testing.T) {
+		for _, body := range []string{`null`, `{"ok":true}`, `[]`} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}))
+			p := NewGeminiProvider(GeminiProviderOptions{
+				Config:         GeminiConfig{Enabled: true, BaseURL: srv.URL},
+				ResolveAPIKey:  func(context.Context) (string, error) { return sampleKey, nil },
+				AllowLocalhost: true,
+			})
+			res := p.TestConnection(ctx)
+			srv.Close()
+			if res.OK {
+				t.Fatalf("expected TestConnection to reject body %s, got %+v", body, res)
+			}
+		}
+	})
+
+	t.Run("Imagen 4 RAI filter surfaced as content_filtered", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"predictions": []map[string]any{
+					{"raiFilteredReason": "Blocked policy (" + sampleKey + ")"},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		store, _ := NewLocalAssetStore(LocalAssetStoreOptions{Dir: filepath.Join(t.TempDir(), "assets")})
+		p := NewGeminiProvider(GeminiProviderOptions{
+			Config:         GeminiConfig{Enabled: true, BaseURL: srv.URL},
+			Store:          store,
+			ResolveAPIKey:  func(context.Context) (string, error) { return sampleKey, nil },
+			AllowLocalhost: true,
+		})
+		_, err := p.Generate(ctx, GenerateRequest{Capability: CapabilityImage, Prompt: "filtered image"})
+		var perr *ProviderError
+		if !errors.As(err, &perr) || perr.Code != "content_filtered" || perr.Retryable || strings.Contains(perr.Message, sampleKey) {
+			t.Fatalf("expected redacted non-retryable content_filtered error, got %v", err)
+		}
+	})
+
+	t.Run("Veo download rejects HTML masquerading as octet-stream and empty bodies", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{"html as octet-stream", "<!doctype html><html><body>Error</body></html>"},
+			{"empty body", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var srv *httptest.Server
+				srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPost {
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"name": "models/veo-3.1-generate-preview/operations/op-dl",
+							"done": true,
+							"response": map[string]any{
+								"generateVideoResponse": map[string]any{
+									"generatedSamples": []map[string]any{
+										{"video": map[string]any{"uri": srv.URL + "/files/bad", "mimeType": "video/mp4"}},
+									},
+								},
+							},
+						})
+						return
+					}
+					w.Header().Set("Content-Type", "application/octet-stream")
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+
+				store, _ := NewLocalAssetStore(LocalAssetStoreOptions{Dir: filepath.Join(t.TempDir(), "assets")})
+				p := NewGeminiProvider(GeminiProviderOptions{
+					Config:         GeminiConfig{Enabled: true, BaseURL: srv.URL},
+					Store:          store,
+					ResolveAPIKey:  func(context.Context) (string, error) { return sampleKey, nil },
+					AllowLocalhost: true,
+				})
+				_, err := p.Generate(ctx, GenerateRequest{Capability: CapabilityVideo, Prompt: "dl check"})
+				var perr *ProviderError
+				if !errors.As(err, &perr) || perr.Code != "invalid_response" {
+					t.Fatalf("expected invalid_response error for %s, got %v", tc.name, err)
+				}
+			})
+		}
 	})
 }

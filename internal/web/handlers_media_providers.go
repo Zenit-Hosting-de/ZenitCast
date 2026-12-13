@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -282,16 +283,26 @@ func (s *Server) patchGeminiProvider(w http.ResponseWriter, r *http.Request) {
 		g.TimeoutSeconds = *in.TimeoutSeconds
 	}
 
-	if in.ClearAPIKey && in.APIKey != nil && strings.TrimSpace(*in.APIKey) != "" {
+	var trimmedKeyPtr *string
+	if in.APIKey != nil {
+		if *in.APIKey != "" && strings.TrimSpace(*in.APIKey) == "" {
+			s.fail(w, r, invalid("apiKey", "Der Gemini API-Schlüssel darf nicht nur aus Leerzeichen bestehen."))
+			return
+		}
+		if k := strings.TrimSpace(*in.APIKey); k != "" {
+			trimmedKeyPtr = &k
+		}
+	}
+	if in.ClearAPIKey && trimmedKeyPtr != nil {
 		s.fail(w, r, invalid("apiKey", "apiKey und clearApiKey können nicht gleichzeitig gesetzt werden."))
 		return
 	}
-	if err := validateGeminiProviderInput(g, in.APIKey); err != nil {
+	if err := validateGeminiProviderInput(g, trimmedKeyPtr); err != nil {
 		s.fail(w, r, err)
 		return
 	}
 
-	wantsSecretWrite := in.ClearAPIKey || (in.APIKey != nil && strings.TrimSpace(*in.APIKey) != "")
+	wantsSecretWrite := in.ClearAPIKey || trimmedKeyPtr != nil
 	if wantsSecretWrite && s.mediaSecrets == nil {
 		s.fail(w, r, errUnavailable)
 		return
@@ -312,8 +323,8 @@ func (s *Server) patchGeminiProvider(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			secretChanged = true
-		} else if in.APIKey != nil && strings.TrimSpace(*in.APIKey) != "" {
-			if err := s.mediaSecrets.PutMediaAPIKey(r.Context(), media.ProviderIDGemini, strings.TrimSpace(*in.APIKey)); err != nil {
+		} else if trimmedKeyPtr != nil {
+			if err := s.mediaSecrets.PutMediaAPIKey(r.Context(), media.ProviderIDGemini, *trimmedKeyPtr); err != nil {
 				s.fail(w, r, err)
 				return
 			}
@@ -329,6 +340,7 @@ func (s *Server) patchGeminiProvider(w http.ResponseWriter, r *http.Request) {
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionMediaProviderUpdate, audit.TargetMediaProvider, media.ProviderIDGemini,
 		map[string]any{
 			"enabled":       g.Enabled,
+			"baseUrl":       g.BaseURL,
 			"imageModel":    g.ImageModel,
 			"videoModel":    g.VideoModel,
 			"useFastVideo":  g.UseFastVideo,
@@ -351,9 +363,12 @@ func (s *Server) testGeminiProvider(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	savedBaseURL := cfg.Gemini.WithDefaults().BaseURL
 	g := cfg.Gemini.WithDefaults()
+	baseURLOverridden := false
 	if strings.TrimSpace(in.BaseURL) != "" {
 		g.BaseURL = strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+		baseURLOverridden = true
 	}
 	if strings.TrimSpace(in.ImageModel) != "" {
 		g.ImageModel = strings.TrimSpace(in.ImageModel)
@@ -368,6 +383,10 @@ func (s *Server) testGeminiProvider(w http.ResponseWriter, r *http.Request) {
 		g.UseFastVideo = *in.UseFastVideo
 	}
 
+	if in.APIKey != "" && strings.TrimSpace(in.APIKey) == "" {
+		s.fail(w, r, invalid("apiKey", "Der Gemini API-Schlüssel darf nicht nur aus Leerzeichen bestehen."))
+		return
+	}
 	var keyPtr *string
 	if strings.TrimSpace(in.APIKey) != "" {
 		k := strings.TrimSpace(in.APIKey)
@@ -375,6 +394,13 @@ func (s *Server) testGeminiProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateGeminiProviderInput(g, keyPtr); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	// Never send the stored write-only Vault/Env API key to an unsaved third-party
+	// origin: changing the origin for a pre-save connection test requires an
+	// explicit apiKey override or saving the baseUrl first.
+	if baseURLOverridden && keyPtr == nil && !sameOriginURLStrings(g.BaseURL, savedBaseURL) {
+		s.fail(w, r, invalid("baseUrl", "Bei einer geänderten Basis-URL muss für den Verbindungstest ein API-Schlüssel angegeben oder die URL zuerst gespeichert werden."))
 		return
 	}
 
@@ -502,7 +528,7 @@ func (s *Server) putMediaBudget(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if in.MonthlyCostLimitUSD < 0 || in.MonthlyCostLimitUSD > 1_000_000 {
+	if math.IsNaN(in.MonthlyCostLimitUSD) || math.IsInf(in.MonthlyCostLimitUSD, 0) || in.MonthlyCostLimitUSD < 0 || in.MonthlyCostLimitUSD > 1_000_000 {
 		s.fail(w, r, invalid("monthlyCostLimitUsd", "Das monatliche Kostenlimit muss zwischen 0 und 1000000 USD liegen."))
 		return
 	}
@@ -519,7 +545,7 @@ func (s *Server) putMediaBudget(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, invalid("costPerAssetUsd."+k, "Erlaubte Schlüssel für costPerAssetUsd: image, video, audio."))
 			return
 		}
-		if v < 0 || v > 10_000 {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 10_000 {
 			s.fail(w, r, invalid("costPerAssetUsd."+k, "Die Kosten pro Asset müssen zwischen 0 und 10000 USD liegen."))
 			return
 		}
@@ -530,8 +556,20 @@ func (s *Server) putMediaBudget(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if providerID != media.ProviderIDGemini {
+		_, isMCP := cfg.Server(providerID)
+		_, hasExisting := cfg.Budgets[providerID]
+		if !isMCP && !hasExisting {
+			s.fail(w, r, errNotFound)
+			return
+		}
+	}
 	if cfg.Budgets == nil {
 		cfg.Budgets = map[string]settings.ProviderBudgetConfig{}
+	}
+	if _, exists := cfg.Budgets[providerID]; !exists && len(cfg.Budgets) >= 64 {
+		s.fail(w, r, invalid("providerId", "Es dürfen höchstens 64 Provider-Budgets konfiguriert werden."))
+		return
 	}
 	cfg.Budgets[providerID] = in
 	if err := s.mcpCfg.SaveMedia(r.Context(), cfg, version, auth.Actor(r.Context()), "Media-Budget aktualisiert: "+providerID); err != nil {
@@ -631,4 +669,28 @@ func validateGeminiProviderInput(g media.GeminiConfig, apiKey *string) error {
 		return invalid("apiKey", "Der Gemini API-Schlüssel darf keine Leer- oder Steuerzeichen enthalten.")
 	}
 	return nil
+}
+
+func sameOriginURLStrings(rawA, rawB string) bool {
+	a, errA := url.Parse(strings.TrimSpace(rawA))
+	b, errB := url.Parse(strings.TrimSpace(rawB))
+	if errA != nil || errB != nil || a.Host == "" || b.Host == "" {
+		return false
+	}
+	portOf := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			return "443"
+		case "http":
+			return "80"
+		default:
+			return ""
+		}
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		portOf(a) == portOf(b)
 }

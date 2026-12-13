@@ -24,6 +24,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
 )
 
 type encryptedMediaSecrets struct {
@@ -354,9 +355,16 @@ func TestMediaSettingsGeminiVaultEnvRoutingAndBudgets(t *testing.T) {
 		}
 	}
 
-	// 8. Validation hardening: conflicting apiKey + clearApiKey and query/userinfo in baseUrl rejected (422).
+	// 8. Validation hardening: conflicting apiKey + clearApiKey, whitespace-only apiKey,
+	// query/userinfo in baseUrl, unknown budget provider, and cross-origin test exfiltration blocked.
 	if rec := h.do(http.MethodPatch, "/api/media/providers/gemini", domain.RoleAdmin, `{"apiKey":"abc","clearApiKey":true}`); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("conflicting apiKey+clearApiKey = %d, want 422", rec.Code)
+	}
+	if rec := h.do(http.MethodPatch, "/api/media/providers/gemini", domain.RoleAdmin, `{"apiKey":"   "}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("whitespace-only apiKey = %d, want 422", rec.Code)
+	}
+	if rec := h.do(http.MethodPatch, "/api/media/providers/gemini", domain.RoleAdmin, `{"apiKey":"  `+vaultKey+`  "}`); rec.Code != http.StatusOK {
+		t.Fatalf("trimmed leading/trailing whitespace apiKey = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
 	if rec := h.do(http.MethodPatch, "/api/media/providers/gemini", domain.RoleAdmin, `{"baseUrl":"https://generativelanguage.googleapis.com/v1beta?key=secret"}`); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("query in baseUrl = %d, want 422", rec.Code)
@@ -364,8 +372,34 @@ func TestMediaSettingsGeminiVaultEnvRoutingAndBudgets(t *testing.T) {
 	if rec := h.do(http.MethodPatch, "/api/media/providers/gemini", domain.RoleAdmin, `{"baseUrl":"https://user:pass@generativelanguage.googleapis.com/v1beta"}`); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("userinfo in baseUrl = %d, want 422", rec.Code)
 	}
+	if rec := h.do(http.MethodPut, "/api/media/budgets/nonexistent-provider", domain.RoleAdmin, `{"monthlyCostLimitUsd":5}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown budget provider = %d, want 404 (%s)", rec.Code, rec.Body.String())
+	}
 
-	// 9. Deleting an MCP server prunes its stale ID from Smart-Fallback routing lists.
+	// Security: POST /api/media/providers/gemini/test must NEVER send the stored
+	// Vault/Env API key to an unsaved third-party origin without an explicit apiKey override.
+	exfilHits := 0
+	evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		exfilHits++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"models":[]}`))
+	}))
+	defer evilSrv.Close()
+	if rec := h.do(http.MethodPost, "/api/media/providers/gemini/test", domain.RoleAdmin, `{"baseUrl":"`+evilSrv.URL+`"}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("cross-origin test without apiKey = %d, want 422 (%s)", rec.Code, rec.Body.String())
+	}
+	if exfilHits != 0 {
+		t.Fatalf("stored API key was sent to unsaved third-party origin (%d hits)", exfilHits)
+	}
+	// With an explicit apiKey override, pre-save testing against a new baseUrl is allowed.
+	if rec := h.do(http.MethodPost, "/api/media/providers/gemini/test", domain.RoleAdmin, `{"baseUrl":"`+evilSrv.URL+`","apiKey":"explicit-test-key"}`); rec.Code != http.StatusOK {
+		t.Fatalf("cross-origin test with explicit apiKey = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 9. Deleting an MCP server prunes its stale ID from Smart-Fallback routing AND budgets.
+	if rec := h.do(http.MethodPut, "/api/media/budgets/openart", domain.RoleAdmin, `{"monthlyCostLimitUsd":20,"monthlyAssetLimit":50,"warnThresholdPct":80,"hardStop":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT openart budget = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
 	if rec := h.do(http.MethodDelete, "/api/mcp/servers/openart", domain.RoleAdmin, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE openart = %d, want 204 (%s)", rec.Code, rec.Body.String())
 	}
@@ -374,6 +408,29 @@ func TestMediaSettingsGeminiVaultEnvRoutingAndBudgets(t *testing.T) {
 		if id == "openart" {
 			t.Fatalf("expected deleted server openart pruned from routing, got %+v", routingAfterDelete)
 		}
+	}
+	rec = h.do(http.MethodGet, "/api/media/budgets", domain.RoleReviewer, "")
+	var budgetsAfterDelete []media.ProviderBudgetStatus
+	_ = json.Unmarshal(rec.Body.Bytes(), &budgetsAfterDelete)
+	for _, b := range budgetsAfterDelete {
+		if b.ProviderID == "openart" {
+			t.Fatalf("expected deleted server openart pruned from budgets, got %+v", budgetsAfterDelete)
+		}
+	}
+
+	// 10. Upgrade regression: legacy MediaConfig with nil Budgets / Capabilities normalizes to valid schema JSON.
+	legacy := settings.MediaConfig{
+		Servers: []settings.MCPServerConfig{
+			{ID: "legacy-srv", Name: "Legacy", Transport: "http", Endpoint: "https://mcp.example/mcp"},
+		},
+	}
+	normalizeMediaConfig(&legacy)
+	rawLegacy, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.cfg.svc.Validate(settings.KeyMedia, rawLegacy); err != nil {
+		t.Fatalf("normalized legacy MediaConfig failed schema validation: %v (%s)", err, string(rawLegacy))
 	}
 }
 
