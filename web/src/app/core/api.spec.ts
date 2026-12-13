@@ -327,4 +327,85 @@ describe('Api', () => {
     ).resolves.toEqual(perfReport);
     expect(requests[1].url).toBe('/api/analytics/performance?days=90&platform=youtube&limit=10');
   });
+
+  it('fetches campaign templates and creates a campaign from a template', async () => {
+    const template = {
+      id: 'gameserver-launch',
+      name: 'GameServer-Launch',
+      slugPrefix: 'gameserver-launch',
+      category: 'Launch',
+      description: 'Neues GameServer-Produkt',
+      defaultDurationDays: 14,
+      recommendedPlatforms: ['discord', 'mastodon'],
+      hashtags: ['GameServer'],
+      promptHints: 'Performance hervorheben',
+      matchTags: ['gameserver'],
+    };
+    const created = {
+      id: 'c2',
+      slug: 'gameserver-launch-hytale',
+      name: 'Hytale Launch',
+      description: 'Neues GameServer-Produkt',
+      active: true,
+    };
+    const { api, requests } = setup({
+      'GET /api/campaigns/templates': () => jsonResponse([template]),
+      'POST /api/campaigns/from-template': () => jsonResponse(created, 201),
+    });
+    await expect(api.campaignTemplates()).resolves.toEqual([template]);
+    await expect(
+      api.createCampaignFromTemplate({
+        templateId: 'gameserver-launch',
+        name: 'Hytale Launch',
+        slug: 'gameserver-launch-hytale',
+      }),
+    ).resolves.toEqual(created);
+    expect(JSON.parse(String(requests[1].body))).toEqual({
+      templateId: 'gameserver-launch',
+      name: 'Hytale Launch',
+      slug: 'gameserver-launch-hytale',
+    });
+  });
+
+  it('lists, accepts and dismisses campaign suggestions', async () => {
+    const suggestion = {
+      id: 'sug/1',
+      sourceId: 's1',
+      sourceItemId: 'i1',
+      templateId: 'promo-rabatt',
+      templateName: 'Promo/Rabatt',
+      suggestedName: 'Oster-Rabatt',
+      suggestedSlug: 'promo-ostern',
+      description: '20 % Rabatt',
+      reason: 'Angebot erkannt',
+      tags: ['promo'],
+      status: 'PENDING' as const,
+      createdAt: '2026-12-07T09:00:00Z',
+    };
+    const campaign = {
+      id: 'c3',
+      slug: 'promo-ostern',
+      name: 'Oster-Rabatt',
+      description: '20 % Rabatt',
+      active: true,
+    };
+    const { api, requests } = setup({
+      'GET /api/campaigns/suggestions': () => jsonResponse([suggestion]),
+      'POST /api/campaigns/suggestions/sug%2F1/accept': () =>
+        jsonResponse({ campaign, suggestion: { ...suggestion, status: 'ACCEPTED', campaignId: 'c3' } }),
+      'POST /api/campaigns/suggestions/sug%2F1/dismiss': () =>
+        jsonResponse({ ...suggestion, status: 'DISMISSED' }),
+    });
+    await expect(api.campaignSuggestions('PENDING')).resolves.toEqual([suggestion]);
+    expect(requests[0].url).toBe('/api/campaigns/suggestions?status=PENDING');
+
+    const accepted = await api.acceptCampaignSuggestion('sug/1', { active: true });
+    expect(accepted.campaign.id).toBe('c3');
+    expect(requests[1].url).toBe('/api/campaigns/suggestions/sug%2F1/accept');
+    expect(JSON.parse(String(requests[1].body))).toEqual({ active: true });
+
+    const dismissed = await api.dismissCampaignSuggestion('sug/1');
+    expect(dismissed.status).toBe('DISMISSED');
+    expect(requests[2].url).toBe('/api/campaigns/suggestions/sug%2F1/dismiss');
+  });
 });

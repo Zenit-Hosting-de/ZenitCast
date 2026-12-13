@@ -25,9 +25,14 @@ import {
   ZToggle,
 } from 'zenit-ui';
 import { Api } from '../core/api';
-import { errorMessage } from '../core/api-client';
+import { ApiError, errorMessage } from '../core/api-client';
 import { formatNumber, fromLocalInput, platformName, toLocalInput } from '../core/format';
-import { Campaign, CampaignInput } from '../core/models';
+import {
+  Campaign,
+  CampaignInput,
+  CampaignSuggestion,
+  CampaignTemplate,
+} from '../core/models';
 import { Session } from '../core/session';
 import { fieldError } from '../shared/forms';
 import { LoadError } from '../shared/load-error';
@@ -56,17 +61,121 @@ export function slugify(text: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+/** Built-in fallback definitions for the 5 Zenit-Hosting campaign templates. */
+export const FALLBACK_CAMPAIGN_TEMPLATES: CampaignTemplate[] = [
+  {
+    id: 'gameserver-launch',
+    name: 'GameServer-Launch',
+    slugPrefix: 'gameserver-launch',
+    category: 'Launch',
+    description: 'Neues GameServer-Produkt oder Spiel-Support ankündigen.',
+    defaultDurationDays: 14,
+    recommendedPlatforms: ['discord', 'mastodon', 'bluesky', 'x'],
+    hashtags: ['GameServer', 'ZenitHosting', 'Gaming'],
+    promptHints: 'Hebe Performance, DDoS-Schutz und sofortige Bereitstellung hervor.',
+    matchTags: ['gameserver', 'launch', 'release'],
+  },
+  {
+    id: 'promo-rabatt',
+    name: 'Promo/Rabatt',
+    slugPrefix: 'promo',
+    category: 'Promo',
+    description: 'Zeitlich begrenzte Rabattaktion oder Sonderangebot bewerben.',
+    defaultDurationDays: 7,
+    recommendedPlatforms: ['discord', 'mastodon', 'bluesky', 'x'],
+    hashtags: ['Angebot', 'Rabatt', 'ZenitHosting'],
+    promptHints: 'Nenne Rabattcode, Laufzeit und konkrete Ersparnis klar.',
+    matchTags: ['promo', 'rabatt', 'discount', 'sale'],
+  },
+  {
+    id: 'feature-release',
+    name: 'Feature-Release',
+    slugPrefix: 'feature',
+    category: 'Produkt',
+    description: 'Neue Funktion im Panel oder der Infrastruktur vorstellen.',
+    defaultDurationDays: 10,
+    recommendedPlatforms: ['mastodon', 'bluesky', 'linkedin', 'discord'],
+    hashtags: ['Feature', 'Update', 'ZenitHosting'],
+    promptHints: 'Erkläre den direkten Nutzen für Admins und Spieler.',
+    matchTags: ['feature', 'update', 'changelog'],
+  },
+  {
+    id: 'tech-tipp',
+    name: 'Tech-Tipp',
+    slugPrefix: 'tech-tipp',
+    category: 'Wissen',
+    description: 'Praxisnahen Technik-Tipp zu Server-Tuning, Mods oder Backups teilen.',
+    defaultDurationDays: 30,
+    recommendedPlatforms: ['mastodon', 'bluesky', 'linkedin'],
+    hashtags: ['TechTipp', 'ServerAdmin', 'ZenitHosting'],
+    promptHints: 'Gib einen konkreten, sofort umsetzbaren Tipp.',
+    matchTags: ['tipp', 'guide', 'tutorial', 'tech'],
+  },
+  {
+    id: 'status-uptime',
+    name: 'Status/Uptime-Highlight',
+    slugPrefix: 'uptime',
+    category: 'Vertrauen',
+    description: 'Verfügbarkeit, Wartungsabschluss oder Infrastruktur-Meilenstein teilen.',
+    defaultDurationDays: 7,
+    recommendedPlatforms: ['mastodon', 'bluesky', 'x'],
+    hashtags: ['Uptime', 'Status', 'ZenitHosting'],
+    promptHints: 'Betone Transparenz, Zuverlässigkeit und konkrete Messwerte.',
+    matchTags: ['status', 'uptime', 'maintenance'],
+  },
+];
+
+export type CampaignDialogData = Campaign | { template: CampaignTemplate } | null;
+
+function isCampaign(data: CampaignDialogData): data is Campaign {
+  return !!data && 'id' in data;
+}
+
+function isTemplateData(data: CampaignDialogData): data is { template: CampaignTemplate } {
+  return !!data && 'template' in data;
+}
+
+export function templateSlug(prefix: string, now: Date = new Date()): string {
+  const clean = slugify(prefix ?? '') || 'kampagne';
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const suffix = `-${y}${m}${d}`;
+  const head = clean.slice(0, 64 - suffix.length).replace(/-+$/, '') || 'kampagne';
+  return `${head}${suffix}`;
+}
+
+export function templateDescription(t: CampaignTemplate): string {
+  const parts = [(t.description ?? '').trim()];
+  const promptHints = (t.promptHints ?? '').trim();
+  if (promptHints) {
+    parts.push(`Prompt-Hinweis: ${promptHints}`);
+  }
+  const hashtags = t.hashtags ?? [];
+  if (hashtags.length > 0) {
+    const tags = hashtags.map((h) => (h.startsWith('#') ? h : `#${h}`)).join(' ');
+    parts.push(`Hashtags: ${tags}`);
+  }
+  return parts.filter(Boolean).join('\n\n');
+}
+
 /** Create or edit a campaign. */
 @Component({
   selector: 'app-campaign-dialog',
   imports: [FormField, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZToggle],
   template: `
-    <z-dialog [title]="data ? 'Kampagne bearbeiten' : 'Kampagne anlegen'">
+    <z-dialog [title]="dialogTitle()">
       <div class="app-form">
         @if (error()) {
           <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{
             error()
           }}</z-alert>
+        }
+        @if (template; as t) {
+          <z-alert status="info" [title]="'Vorlage: ' + t.name">
+            Empfohlene Plattformen:
+            {{ (t.recommendedPlatforms ?? []).map(platformLabel).join(', ') || 'Alle' }}.
+          </z-alert>
         }
         <z-field label="Name" for="camp-name" [error]="err(f.name())">
           <input zInput id="camp-name" [formField]="f.name" (blur)="suggestSlug()" />
@@ -103,20 +212,16 @@ export function slugify(text: string): string {
   `,
 })
 export class CampaignDialog {
-  protected readonly data = inject<Campaign | null>(DIALOG_DATA);
+  protected readonly data = inject<CampaignDialogData>(DIALOG_DATA);
   protected readonly ref = inject<DialogRef<Campaign>>(DialogRef);
   private readonly api = inject(Api);
   protected readonly err = fieldError;
+  protected readonly platformLabel = platformName;
   protected readonly busy = signal(false);
   protected readonly error = signal('');
-  protected readonly model = signal({
-    name: this.data?.name ?? '',
-    slug: this.data?.slug ?? '',
-    description: this.data?.description ?? '',
-    startsAt: toLocalInput(this.data?.startsAt),
-    endsAt: toLocalInput(this.data?.endsAt),
-    active: this.data?.active ?? true,
-  });
+  protected readonly existing = isCampaign(this.data) ? this.data : null;
+  protected readonly template = isTemplateData(this.data) ? this.data.template : null;
+  protected readonly model = signal(this.initialModel());
   protected readonly f = form(this.model, (p) => {
     required(p.name, { message: 'Gib der Kampagne einen Namen.' });
     required(p.slug, { message: 'Gib einen Slug ein.' });
@@ -125,6 +230,49 @@ export class CampaignDialog {
       message: 'Nur Kleinbuchstaben, Ziffern, - und _ (höchstens 64 Zeichen).',
     });
   });
+
+  protected dialogTitle(): string {
+    if (this.existing) {
+      return 'Kampagne bearbeiten';
+    }
+    return this.template ? 'Kampagne aus Template anlegen' : 'Kampagne anlegen';
+  }
+
+  private initialModel() {
+    if (this.existing) {
+      return {
+        name: this.existing.name,
+        slug: this.existing.slug,
+        description: this.existing.description,
+        startsAt: toLocalInput(this.existing.startsAt),
+        endsAt: toLocalInput(this.existing.endsAt),
+        active: this.existing.active,
+      };
+    }
+    if (this.template) {
+      const now = new Date();
+      const end =
+        this.template.defaultDurationDays > 0
+          ? new Date(now.getTime() + this.template.defaultDurationDays * 86_400_000)
+          : null;
+      return {
+        name: this.template.name,
+        slug: templateSlug(this.template.slugPrefix, now),
+        description: templateDescription(this.template),
+        startsAt: toLocalInput(now.toISOString()),
+        endsAt: end ? toLocalInput(end.toISOString()) : '',
+        active: true,
+      };
+    }
+    return {
+      name: '',
+      slug: '',
+      description: '',
+      startsAt: '',
+      endsAt: '',
+      active: true,
+    };
+  }
 
   protected suggestSlug(): void {
     if (!this.model().slug) {
@@ -146,13 +294,28 @@ export class CampaignDialog {
       this.busy.set(true);
       this.error.set('');
       try {
-        this.ref.close(
-          this.data
-            ? await this.api.updateCampaign(this.data.id, body)
-            : await this.api.createCampaign(body),
-        );
+        let saved: Campaign;
+        if (this.existing) {
+          saved = await this.api.updateCampaign(this.existing.id, body);
+        } else if (this.template) {
+          saved = await this.api.createCampaignFromTemplate({
+            templateId: this.template.id,
+            ...body,
+          });
+        } else {
+          saved = await this.api.createCampaign(body);
+        }
+        this.ref.close(saved);
       } catch (e) {
-        this.error.set(errorMessage(e));
+        if (e instanceof ApiError && e.status === 409) {
+          this.error.set(
+            e.code === 'http_409'
+              ? 'Dieser Slug wird bereits verwendet. Bitte wähle einen anderen Slug.'
+              : errorMessage(e),
+          );
+        } else {
+          this.error.set(errorMessage(e));
+        }
       } finally {
         this.busy.set(false);
       }
@@ -196,6 +359,120 @@ export const REPORT_PAGE = 50;
     } @else if (campaigns.isLoading() && !campaigns.hasValue()) {
       <app-loading label="Kampagnen werden geladen" />
     } @else {
+      <z-panel title="Zenit-Hosting Kampagnen-Templates" headingLevel="2">
+        <div class="app-card-grid">
+          @for (t of templates(); track t.id) {
+            <article class="app-card">
+              <div class="app-stack">
+                <div class="app-card__head">
+                  <h3 class="app-card__title">{{ t.name }}</h3>
+                  <z-badge status="info">{{ t.category }}</z-badge>
+                </div>
+                <p class="app-text z-muted">{{ t.description }}</p>
+                <div class="app-stack--tight">
+                  <span class="z-muted">
+                    Laufzeit: {{ num(t.defaultDurationDays) }}
+                    {{ t.defaultDurationDays === 1 ? 'Tag' : 'Tage' }}
+                    @if ((t.recommendedPlatforms ?? []).length > 0) {
+                      · {{ (t.recommendedPlatforms ?? []).map(platformLabel).join(', ') }}
+                    }
+                  </span>
+                  @if ((t.hashtags ?? []).length > 0) {
+                    <div class="app-tags">
+                      @for (tag of t.hashtags ?? []; track $index) {
+                        <z-badge status="neutral">#{{ tag.replace(/^#/, '') }}</z-badge>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+              @if (canEdit()) {
+                <div>
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    (click)="useTemplate(t)"
+                  >
+                    Template verwenden<span class="z-visually-hidden"> ({{ t.name }})</span>
+                  </button>
+                </div>
+              }
+            </article>
+          }
+        </div>
+      </z-panel>
+
+      <z-panel title="Kampagnen-Vorschläge aus dem Hosting-Feed" headingLevel="2">
+        @if (suggestionsResource.error()) {
+          <app-load-error
+            [error]="suggestionsResource.error()"
+            title="Vorschläge konnten nicht geladen werden"
+            (retry)="suggestionsResource.reload()"
+          />
+        } @else if (suggestionsResource.isLoading() && !suggestionsResource.hasValue()) {
+          <app-loading label="Vorschläge werden geladen" />
+        } @else if (openSuggestions().length === 0) {
+          <z-empty-state title="Keine offenen Vorschläge">
+            Neue Kampagnen-Vorschläge entstehen automatisch, sobald der Hosting-Feed passende
+            Einträge liefert.
+          </z-empty-state>
+        } @else {
+          <div class="app-stack">
+            @for (s of openSuggestions(); track s.id) {
+              <article class="app-card">
+                <div class="app-card__head">
+                  <div class="app-tags">
+                    <h3 class="app-card__title">{{ s.suggestedName }}</h3>
+                    <z-badge status="info">{{ s.templateName }}</z-badge>
+                  </div>
+                  <span class="z-mono z-muted">{{ s.suggestedSlug }}</span>
+                </div>
+                <p class="app-text">{{ s.reason }}</p>
+                @if (s.description && s.description !== s.reason) {
+                  <p class="app-text z-muted">{{ s.description }}</p>
+                }
+                @if ((s.tags ?? []).length > 0) {
+                  <div class="app-tags">
+                    @for (tag of s.tags ?? []; track $index) {
+                      <z-badge status="neutral">{{ tag }}</z-badge>
+                    }
+                  </div>
+                }
+                @if (canEdit()) {
+                  <div class="app-actions">
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [loading]="
+                        busySuggestion()?.id === s.id && busySuggestion()?.action === 'dismiss'
+                      "
+                      [disabled]="busySuggestion() !== null"
+                      (click)="dismissSuggestion(s)"
+                    >
+                      Verwerfen<span class="z-visually-hidden"> {{ s.suggestedName }}</span>
+                    </button>
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      [loading]="
+                        busySuggestion()?.id === s.id && busySuggestion()?.action === 'accept'
+                      "
+                      [disabled]="busySuggestion() !== null"
+                      (click)="acceptSuggestion(s)"
+                    >
+                      Übernehmen<span class="z-visually-hidden"> {{ s.suggestedName }}</span>
+                    </button>
+                  </div>
+                }
+              </article>
+            }
+          </div>
+        }
+      </z-panel>
+
       <z-panel title="Alle Kampagnen" headingLevel="2" flush>
         @if ((campaigns.value() ?? []).length === 0) {
           <z-empty-state title="Noch keine Kampagne">
@@ -219,7 +496,7 @@ export const REPORT_PAGE = 50;
                 </tr>
               </thead>
               <tbody>
-                @for (c of campaigns.value(); track c.id) {
+                @for (c of campaigns.value() ?? []; track c.id) {
                   <tr>
                     <td>{{ c.name }}</td>
                     <td class="z-mono">{{ c.slug }}</td>
@@ -437,9 +714,29 @@ export class CampaignsPage {
   protected readonly selected = signal<Campaign | null>(null);
   /** First post of the report page; the server returns REPORT_PAGE posts per page. */
   private readonly offset = signal(0);
+  protected readonly busySuggestion = signal<{ id: string; action: 'accept' | 'dismiss' } | null>(
+    null,
+  );
+  private readonly resolvedSuggestionIds = signal<Set<string>>(new Set());
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
   protected readonly campaigns = resource({
     loader: ({ abortSignal }) => this.api.campaigns(abortSignal),
+  });
+  protected readonly templatesResource = resource({
+    loader: ({ abortSignal }) => this.api.campaignTemplates(abortSignal),
+  });
+  protected readonly templates = computed(() => {
+    const server = this.templatesResource.hasValue() ? this.templatesResource.value() : null;
+    return Array.isArray(server) && server.length > 0 ? server : FALLBACK_CAMPAIGN_TEMPLATES;
+  });
+  protected readonly suggestionsResource = resource({
+    loader: ({ abortSignal }) => this.api.campaignSuggestions('PENDING', abortSignal),
+  });
+  protected readonly openSuggestions = computed(() => {
+    const raw = this.suggestionsResource.hasValue() ? this.suggestionsResource.value() : [];
+    const list = Array.isArray(raw) ? raw : [];
+    const resolved = this.resolvedSuggestionIds();
+    return list.filter((s) => s.status === 'PENDING' && !resolved.has(s.id));
   });
   protected readonly report = resource({
     params: () => {
@@ -486,13 +783,56 @@ export class CampaignsPage {
 
   protected edit(campaign: Campaign | null): void {
     this.dialog
-      .open<Campaign, Campaign | null, CampaignDialog>(CampaignDialog, { data: campaign })
+      .open<Campaign, CampaignDialogData, CampaignDialog>(CampaignDialog, { data: campaign })
       .closed.subscribe((saved) => {
         if (saved) {
           this.toast.success(`Kampagne ${saved.name} gespeichert`);
           this.campaigns.reload();
         }
       });
+  }
+
+  protected useTemplate(template: CampaignTemplate): void {
+    this.dialog
+      .open<Campaign, CampaignDialogData, CampaignDialog>(CampaignDialog, {
+        data: { template },
+      })
+      .closed.subscribe((saved) => {
+        if (saved) {
+          this.toast.success(`Kampagne ${saved.name} gespeichert`);
+          this.campaigns.reload();
+        }
+      });
+  }
+
+  protected async acceptSuggestion(suggestion: CampaignSuggestion): Promise<void> {
+    this.busySuggestion.set({ id: suggestion.id, action: 'accept' });
+    try {
+      const result = await this.api.acceptCampaignSuggestion(suggestion.id);
+      this.resolvedSuggestionIds.update((prev) => new Set(prev).add(suggestion.id));
+      const name = result.campaign?.name || suggestion.suggestedName;
+      this.toast.success(`Kampagne ${name} aus Vorschlag übernommen`);
+      this.campaigns.reload();
+      this.suggestionsResource.reload();
+    } catch (e) {
+      this.toast.error(errorMessage(e));
+    } finally {
+      this.busySuggestion.set(null);
+    }
+  }
+
+  protected async dismissSuggestion(suggestion: CampaignSuggestion): Promise<void> {
+    this.busySuggestion.set({ id: suggestion.id, action: 'dismiss' });
+    try {
+      await this.api.dismissCampaignSuggestion(suggestion.id);
+      this.resolvedSuggestionIds.update((prev) => new Set(prev).add(suggestion.id));
+      this.toast.success(`Vorschlag ${suggestion.suggestedName} verworfen`);
+      this.suggestionsResource.reload();
+    } catch (e) {
+      this.toast.error(errorMessage(e));
+    } finally {
+      this.busySuggestion.set(null);
+    }
   }
 
   protected remove(campaign: Campaign): void {

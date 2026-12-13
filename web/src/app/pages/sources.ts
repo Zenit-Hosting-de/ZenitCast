@@ -37,8 +37,23 @@ import {
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { ApiError, errorMessage } from '../core/api-client';
-import { formatDateTime, formatNumber, platformName, splitList } from '../core/format';
-import { Campaign, Source, SourceInput, SourceItem, SourceType } from '../core/models';
+import {
+  SOURCE_SYNC_HEALTH,
+  formatDateTime,
+  formatDuration,
+  formatNumber,
+  platformName,
+  splitList,
+  statusOf,
+} from '../core/format';
+import {
+  Campaign,
+  Source,
+  SourceInput,
+  SourceItem,
+  SourceSyncHealth,
+  SourceType,
+} from '../core/models';
 import {
   JsonSchema,
   SchemaField,
@@ -77,9 +92,60 @@ const KEY_LENGTH_ERROR = 'Der Zugangsschlüssel ist zu lang (höchstens 4096 Zei
 /** keep: leave the stored key as is; replace: send the typed key (if any); remove: delete it. */
 type KeyMode = 'keep' | 'replace' | 'remove';
 
+const FALLBACK_CONTEXT: JsonSchema = {
+  title: 'Kontext-Feed (JSON)',
+  description:
+    'JSON-Endpunkt eines anderen Systems im Format „ZenitCast Kontext-Feed v1“ (siehe docs/CONTEXT_FEED.md).',
+  type: 'object',
+  required: ['url'],
+  properties: {
+    url: {
+      type: 'string',
+      title: 'URL des Kontext-Feeds',
+      pattern: '^https?://\\S+$',
+      maxLength: 2048,
+    },
+    fallbackRssUrl: {
+      type: 'string',
+      title: 'RSS-2.0-Fallback-URL',
+      description: 'Optionaler RSS-2.0-Feed als Ausfall-Fallback.',
+      pattern: '^https?://\\S+$',
+      maxLength: 2048,
+    },
+    autoSuggestCampaigns: {
+      type: 'boolean',
+      title: 'Kampagnen automatisch vorschlagen',
+      description: 'Erzeugt Kampagnen-Vorschläge aus passenden Feed-Einträgen.',
+      default: false,
+    },
+    initialItems: {
+      type: 'integer',
+      title: 'Einträge beim ersten Abruf',
+      minimum: 0,
+      maximum: 100,
+      default: 3,
+    },
+    maxItems: {
+      type: 'integer',
+      title: 'Höchstens neue Einträge pro Abruf',
+      minimum: 1,
+      maximum: 200,
+      default: 20,
+    },
+    timeoutSeconds: {
+      type: 'integer',
+      title: 'Zeitlimit des Abrufs (Sekunden)',
+      minimum: 1,
+      maximum: 30,
+      default: 30,
+    },
+  },
+};
+
 const FALLBACK_TYPES: SourceType[] = [
   { type: 'rss', schema: FALLBACK_RSS },
   { type: 'manual', schema: { title: 'Manuell', type: 'object' } },
+  { type: 'context', schema: FALLBACK_CONTEXT },
 ];
 
 interface SourceDialogData {
@@ -118,6 +184,20 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
             error()
           }}</z-alert>
         }
+        @if (!data.source) {
+          <div class="app-row">
+            <button zBtn="secondary" size="sm" type="button" (click)="applyZenitHostingPreset()">
+              Vorlage: Zenit-Hosting Kontext-Feed
+            </button>
+          </div>
+          @if (presetApplied()) {
+            <z-alert status="info" title="Vorlage Zenit-Hosting Kontext-Feed aktiv">
+              Typ, 15-Minuten-Intervall, Ideen-Erzeugung und automatische Kampagnen-Vorschläge
+              sind vorkonfiguriert. Trage die JSON-Feed-URL und optional die RSS-2.0-Fallback-URL
+              ein.
+            </z-alert>
+          }
+        }
         <z-field label="Name" for="src-name" [error]="err(f.name())">
           <input zInput id="src-name" [formField]="f.name" />
         </z-field>
@@ -137,7 +217,7 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
               [value]="type()"
               (change)="setType($any($event.target).value)"
             >
-              @for (t of types; track t.type) {
+              @for (t of types(); track t.type) {
                 <option [value]="t.type" [selected]="t.type === type()">
                   {{ t.schema?.title || t.type }}
                 </option>
@@ -196,7 +276,7 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
                   [type]="c.kind === 'url' ? 'url' : c.kind === 'string' ? 'text' : 'number'"
                   [attr.min]="c.minimum ?? null"
                   [attr.max]="c.maximum ?? null"
-                  [attr.placeholder]="c.default !== undefined ? c.default : null"
+                  [attr.placeholder]="placeholder(c)"
                   [invalid]="!!configErrors()[c.key]"
                   [value]="config()[c.key]"
                   (input)="setValue(c.key, $any($event.target).value)"
@@ -316,14 +396,17 @@ export class SourceDialog {
   protected readonly err = fieldError;
   protected readonly busy = signal(false);
   protected readonly error = signal('');
+  protected readonly presetApplied = signal(false);
   protected readonly docRef = CONTEXT_FEED_DOC;
 
   /** Available types; a stored type the server no longer lists stays selectable. */
-  protected readonly types: SourceType[] = withFallbacks(this.data.types, this.data.source?.type);
+  protected readonly types = signal<SourceType[]>(
+    withFallbacks(this.data.types, this.data.source?.type),
+  );
 
-  protected readonly type = signal(this.data.source?.type ?? this.types[0]?.type ?? 'rss');
+  protected readonly type = signal(this.data.source?.type ?? this.types()[0]?.type ?? 'rss');
   protected readonly schema = computed(
-    () => this.types.find((t) => t.type === this.type())?.schema,
+    () => this.types().find((t) => t.type === this.type())?.schema,
   );
   protected readonly typeDescription = computed(() => this.schema()?.description ?? '');
   protected readonly fields = computed(() => schemaFields(this.schema()));
@@ -366,8 +449,43 @@ export class SourceDialog {
 
   protected setType(type: string): void {
     this.type.set(type);
+    this.presetApplied.set(false);
     this.configErrors.set({});
     this.keyError.set('');
+  }
+
+  protected applyZenitHostingPreset(): void {
+    if (!this.types().some((t) => t.type === 'context')) {
+      this.types.update((list) => [...list, { type: 'context', schema: FALLBACK_CONTEXT }]);
+    }
+    this.type.set('context');
+    this.presetApplied.set(true);
+    this.model.update((m) => ({
+      ...m,
+      name: m.name.trim() ? m.name : 'Zenit-Hosting Kontext-Feed',
+      minutes: 15,
+      autoIdeas: true,
+    }));
+    if (this.fields().some((f) => f.key === 'autoSuggestCampaigns')) {
+      this.config.update((c) => ({
+        ...c,
+        autoSuggestCampaigns: true,
+      }));
+    }
+    this.configErrors.set({});
+    this.keyError.set('');
+  }
+
+  protected placeholder(c: SchemaField): string | null {
+    if (this.type() === 'context') {
+      if (c.key === 'url') {
+        return 'https://zenit-hosting.de/api/zenitcast/context.json';
+      }
+      if (c.key === 'fallbackRssUrl') {
+        return 'https://zenit-hosting.de/feed.xml';
+      }
+    }
+    return c.default !== undefined ? String(c.default) : null;
   }
 
   protected setKey(value: string): void {
@@ -451,7 +569,12 @@ export class SourceDialog {
         return;
       }
       const m = this.model();
-      const base = this.type() === this.data.source?.type ? this.data.source.config : {};
+      const base =
+        this.type() === this.data.source?.type
+          ? this.data.source.config
+          : this.presetApplied() && this.fields().some((f) => f.key === 'autoSuggestCampaigns')
+            ? { autoSuggestCampaigns: true }
+            : {};
       const body: SourceInput = {
         name: m.name,
         type: this.type(),
@@ -495,21 +618,33 @@ export class SourceDialog {
   }
 }
 
-/** The server's types, or the fallbacks; rss without schema gets the built-in fields. */
+/** The server's types, or the fallbacks; rss/context without schema get the built-in fields. */
 function withFallbacks(types: SourceType[] | null, current?: string): SourceType[] {
-  const list = (types?.length ? types : FALLBACK_TYPES).map((t) =>
-    t.type === 'rss' && !t.schema?.properties
-      ? {
-          ...t,
-          schema: {
-            ...FALLBACK_RSS,
-            ...t.schema,
-            properties: FALLBACK_RSS.properties,
-            required: ['url'],
-          },
-        }
-      : t,
-  );
+  const list = (types?.length ? types : FALLBACK_TYPES).map((t) => {
+    if (t.type === 'rss' && !t.schema?.properties) {
+      return {
+        ...t,
+        schema: {
+          ...FALLBACK_RSS,
+          ...t.schema,
+          properties: FALLBACK_RSS.properties,
+          required: ['url'],
+        },
+      };
+    }
+    if (t.type === 'context' && !t.schema?.properties) {
+      return {
+        ...t,
+        schema: {
+          ...FALLBACK_CONTEXT,
+          ...t.schema,
+          properties: FALLBACK_CONTEXT.properties,
+          required: ['url'],
+        },
+      };
+    }
+    return t;
+  });
   if (current && !list.some((t) => t.type === current)) {
     list.push({ type: current });
   }
@@ -589,7 +724,27 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                       }
                     </td>
                     <td>
-                      @if (s.lastError) {
+                      @if (s.syncHealth; as h) {
+                        <div class="app-stack--tight">
+                          <div class="app-tags">
+                            <z-badge [status]="syncStatus(h).badge" dot>
+                              {{ syncStatus(h).label }}
+                              @if (h.status === 'error' && h.consecutiveFailures > 0) {
+                                ({{ count(h.consecutiveFailures) }}×)
+                              }
+                            </z-badge>
+                            @if (h.usingFallback && h.status !== 'degraded') {
+                              <z-badge status="warning" dot>RSS-Fallback</z-badge>
+                            }
+                            @if (!s.enabled) {
+                              <z-badge status="neutral" dot>Pausiert</z-badge>
+                            }
+                          </div>
+                          @if (hasSyncMetrics(h)) {
+                            <span class="z-muted">{{ syncSummary(h) }}</span>
+                          }
+                        </div>
+                      } @else if (s.lastError) {
                         <z-badge status="danger" dot>Fehler</z-badge>
                       } @else if (s.enabled) {
                         <z-badge status="success" dot>Aktiv</z-badge>
@@ -657,6 +812,39 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
             <p class="app-text z-muted app-panel-inset">
               Letzter Fehler: <span class="z-mono">{{ s.lastError }}</span>
             </p>
+          }
+          @if (s.syncHealth; as h) {
+            <div class="app-panel-inset">
+              <h3 class="app-subheading">Sync-Health</h3>
+              <dl class="app-facts">
+                <dt>Status</dt>
+                <dd>
+                  <z-badge [status]="syncStatus(h).badge" dot>{{ syncStatus(h).label }}</z-badge>
+                  @if (h.usingFallback) {
+                    <span class="z-muted"> (RSS-2.0-Fallback aktiv)</span>
+                  }
+                </dd>
+                @if (h.consecutiveFailures > 0) {
+                  <dt>Fehlversuche in Folge</dt>
+                  <dd class="z-mono">{{ count(h.consecutiveFailures) }}</dd>
+                }
+                <dt>Kennzahlen</dt>
+                <dd class="z-mono">{{ syncSummary(h) }}</dd>
+                <dt>Letzter Erfolg</dt>
+                <dd class="z-mono">{{ date(h.lastSuccessAt) }}</dd>
+                @if (h.lastFallbackAt) {
+                  <dt>Letzter Fallback</dt>
+                  <dd class="z-mono">{{ date(h.lastFallbackAt) }}</dd>
+                }
+                @if (
+                  h.lastDurationMs !== undefined &&
+                  (h.lastDurationMs > 0 || h.totalSyncs > 0 || h.totalErrors > 0)
+                ) {
+                  <dt>Letzte Dauer</dt>
+                  <dd class="z-mono">{{ duration(h.lastDurationMs) }}</dd>
+                }
+              </dl>
+            </div>
           }
           @if (s.contextCount !== undefined) {
             <div class="app-panel-inset">
@@ -820,8 +1008,43 @@ export class SourcesPage {
 
   protected readonly date = formatDateTime;
   protected readonly count = formatNumber;
+  protected readonly duration = formatDuration;
   protected readonly docRef = CONTEXT_FEED_DOC;
   protected readonly hasSources = computed(() => (this.sources.value() ?? []).length > 0);
+
+  protected syncStatus(h: SourceSyncHealth) {
+    return statusOf(SOURCE_SYNC_HEALTH, h.status);
+  }
+
+  protected hasSyncMetrics(h: SourceSyncHealth): boolean {
+    return (
+      h.totalSyncs > 0 ||
+      h.totalFallbackSyncs > 0 ||
+      h.totalDeduplicated > 0 ||
+      h.totalErrors > 0 ||
+      (h.lastDurationMs !== undefined && h.lastDurationMs > 0)
+    );
+  }
+
+  protected syncSummary(h: SourceSyncHealth): string {
+    const parts = [`${formatNumber(h.totalSyncs)} ${h.totalSyncs === 1 ? 'Sync' : 'Syncs'}`];
+    if (h.totalFallbackSyncs > 0) {
+      parts.push(`${formatNumber(h.totalFallbackSyncs)} Fallback`);
+    }
+    if (h.totalDeduplicated > 0) {
+      parts.push(`${formatNumber(h.totalDeduplicated)} dedupliziert`);
+    }
+    if (h.totalErrors > 0) {
+      parts.push(`${formatNumber(h.totalErrors)} Fehler`);
+    }
+    if (
+      h.lastDurationMs !== undefined &&
+      (h.lastDurationMs > 0 || h.totalSyncs > 0 || h.totalErrors > 0)
+    ) {
+      parts.push(formatDuration(h.lastDurationMs));
+    }
+    return parts.join(' · ');
+  }
 
   protected typeLabel(type: string): string {
     return sourceTypeLabel(this.types.hasValue() ? this.types.value() : null, type);
@@ -838,8 +1061,9 @@ export class SourcesPage {
     return s.lastError ? `${entries}, Stand vom ${formatDateTime(s.contextUpdatedAt)}` : entries;
   }
 
-  protected platforms(list: string[]): string {
-    return list.length ? list.map(platformName).join(', ') : '–';
+  protected platforms(list: string[] | null | undefined): string {
+    const items = list ?? [];
+    return items.length ? items.map(platformName).join(', ') : '–';
   }
 
   protected edit(source: Source | null): void {

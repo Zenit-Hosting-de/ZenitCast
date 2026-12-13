@@ -108,6 +108,55 @@ export interface MockState {
     targetPlatforms: string[];
     lastPolledAt?: string;
     lastError?: string;
+    syncHealth?: {
+      status: 'healthy' | 'degraded' | 'error' | 'idle';
+      usingFallback: boolean;
+      consecutiveFailures: number;
+      totalSyncs: number;
+      totalErrors: number;
+      totalFallbackSyncs: number;
+      totalDeduplicated: number;
+      lastSuccessAt?: string;
+      lastFallbackAt?: string;
+      lastDurationMs?: number;
+    };
+  }[];
+  campaigns: {
+    id: string;
+    slug: string;
+    name: string;
+    description: string;
+    startsAt?: string;
+    endsAt?: string;
+    active: boolean;
+  }[];
+  campaignTemplates: {
+    id: string;
+    name: string;
+    slugPrefix: string;
+    category: string;
+    description: string;
+    defaultDurationDays: number;
+    recommendedPlatforms: string[];
+    hashtags: string[];
+    promptHints: string;
+    matchTags: string[];
+  }[];
+  campaignSuggestions: {
+    id: string;
+    sourceId: string;
+    sourceItemId: string;
+    templateId: string;
+    templateName: string;
+    suggestedName: string;
+    suggestedSlug: string;
+    description: string;
+    reason: string;
+    tags: string[];
+    status: 'PENDING' | 'ACCEPTED' | 'DISMISSED';
+    campaignId?: string;
+    createdAt: string;
+    resolvedAt?: string;
   }[];
   /** Write-only access keys per source id (context feeds); never returned by the API. */
   sourceKeys: Record<string, string>;
@@ -158,6 +207,85 @@ function initialState(options: MockOptions): MockState {
     accounts: [],
     oauthClients: {},
     sources: [],
+    campaigns: [],
+    campaignTemplates: [
+      {
+        id: 'gameserver-launch',
+        name: 'GameServer-Launch',
+        slugPrefix: 'gameserver-launch',
+        category: 'Launch',
+        description: 'Neues GameServer-Produkt oder Spiel-Support ankündigen.',
+        defaultDurationDays: 14,
+        recommendedPlatforms: ['discord', 'mastodon', 'bluesky', 'x'],
+        hashtags: ['GameServer', 'ZenitHosting', 'Gaming'],
+        promptHints: 'Hebe Performance, DDoS-Schutz und sofortige Bereitstellung hervor.',
+        matchTags: ['gameserver', 'launch', 'release'],
+      },
+      {
+        id: 'promo-rabatt',
+        name: 'Promo/Rabatt',
+        slugPrefix: 'promo',
+        category: 'Promo',
+        description: 'Zeitlich begrenzte Rabattaktion oder Sonderangebot bewerben.',
+        defaultDurationDays: 7,
+        recommendedPlatforms: ['discord', 'mastodon', 'bluesky', 'x'],
+        hashtags: ['Angebot', 'Rabatt', 'ZenitHosting'],
+        promptHints: 'Nenne Rabattcode, Laufzeit und konkrete Ersparnis klar.',
+        matchTags: ['promo', 'rabatt', 'discount', 'sale'],
+      },
+      {
+        id: 'feature-release',
+        name: 'Feature-Release',
+        slugPrefix: 'feature',
+        category: 'Produkt',
+        description: 'Neue Funktion im Panel oder der Infrastruktur vorstellen.',
+        defaultDurationDays: 10,
+        recommendedPlatforms: ['mastodon', 'bluesky', 'linkedin', 'discord'],
+        hashtags: ['Feature', 'Update', 'ZenitHosting'],
+        promptHints: 'Erkläre den direkten Nutzen für Admins und Spieler.',
+        matchTags: ['feature', 'update', 'changelog'],
+      },
+      {
+        id: 'tech-tipp',
+        name: 'Tech-Tipp',
+        slugPrefix: 'tech-tipp',
+        category: 'Wissen',
+        description: 'Praxisnahen Technik-Tipp zu Server-Tuning, Mods oder Backups teilen.',
+        defaultDurationDays: 30,
+        recommendedPlatforms: ['mastodon', 'bluesky', 'linkedin'],
+        hashtags: ['TechTipp', 'ServerAdmin', 'ZenitHosting'],
+        promptHints: 'Gib einen konkreten, sofort umsetzbaren Tipp.',
+        matchTags: ['tipp', 'guide', 'tutorial', 'tech'],
+      },
+      {
+        id: 'status-uptime',
+        name: 'Status/Uptime-Highlight',
+        slugPrefix: 'uptime',
+        category: 'Vertrauen',
+        description: 'Verfügbarkeit, Wartungsabschluss oder Infrastruktur-Meilenstein teilen.',
+        defaultDurationDays: 7,
+        recommendedPlatforms: ['mastodon', 'bluesky', 'x'],
+        hashtags: ['Uptime', 'Status', 'ZenitHosting'],
+        promptHints: 'Betone Transparenz, Zuverlässigkeit und konkrete Messwerte.',
+        matchTags: ['status', 'uptime', 'maintenance'],
+      },
+    ],
+    campaignSuggestions: [
+      {
+        id: 'sug-1',
+        sourceId: 'src-hosting',
+        sourceItemId: 'item-1',
+        templateId: 'gameserver-launch',
+        templateName: 'GameServer-Launch',
+        suggestedName: 'Hytale Dedicated Server Launch',
+        suggestedSlug: 'gameserver-launch-hytale',
+        description: 'Neue GameServer-Instanzen mit NVMe-Storage und DDoS-Schutz.',
+        reason: 'Passender Feed-Eintrag im Zenit-Hosting Kontext-Feed erkannt.',
+        tags: ['gameserver', 'launch'],
+        status: 'PENDING',
+        createdAt: NOW,
+      },
+    ],
     sourceKeys: {},
     sourceContexts: {},
     setupRequired,
@@ -315,6 +443,19 @@ const SOURCE_TYPES = [
           pattern: '^https?://\\S+$',
           maxLength: 2048,
         },
+        fallbackRssUrl: {
+          type: 'string',
+          title: 'RSS-2.0-Fallback-URL',
+          description: 'Optionaler RSS-2.0-Feed, falls der JSON-Kontext-Feed nicht erreichbar ist.',
+          pattern: '^https?://\\S+$',
+          maxLength: 2048,
+        },
+        autoSuggestCampaigns: {
+          type: 'boolean',
+          title: 'Kampagnen automatisch vorschlagen',
+          description: 'Erzeugt aus passenden Feed-Einträgen automatisch Kampagnen-Vorschläge.',
+          default: false,
+        },
         initialItems: {
           type: 'integer',
           title: 'Einträge beim ersten Abruf',
@@ -446,6 +587,21 @@ function sourceView(state: MockState, src: MockState['sources'][number]): Record
     view['contextCount'] = (ctx?.entries ?? []).filter(contextActive).length;
     if (ctx) {
       view['contextUpdatedAt'] = ctx.updatedAt;
+    }
+    if (src.syncHealth) {
+      view['syncHealth'] = src.syncHealth;
+    } else if (src.lastPolledAt) {
+      view['syncHealth'] = {
+        status: 'healthy',
+        usingFallback: false,
+        consecutiveFailures: 0,
+        totalSyncs: 1,
+        totalErrors: 0,
+        totalFallbackSyncs: 0,
+        totalDeduplicated: 0,
+        lastSuccessAt: src.lastPolledAt,
+        lastDurationMs: 120,
+      };
     }
   }
   return view;
@@ -823,6 +979,17 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       if (src?.type === 'context') {
         // A successful poll replaces the stored snapshot.
         src.lastPolledAt = NOW;
+        src.syncHealth = {
+          status: 'healthy',
+          usingFallback: false,
+          consecutiveFailures: 0,
+          totalSyncs: (src.syncHealth?.totalSyncs ?? 0) + 1,
+          totalErrors: src.syncHealth?.totalErrors ?? 0,
+          totalFallbackSyncs: src.syncHealth?.totalFallbackSyncs ?? 0,
+          totalDeduplicated: (src.syncHealth?.totalDeduplicated ?? 0) + 2,
+          lastSuccessAt: NOW,
+          lastDurationMs: 145,
+        };
         state.sourceContexts[src.id] = { entries: CONTEXT_ENTRIES, updatedAt: NOW };
       }
       return json(route, { newItems: 3 });
@@ -864,7 +1031,9 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       } else if (keyResult.change === '') {
         delete state.sourceKeys[id];
       }
+      const existing = method === 'PATCH' ? state.sources.find((x) => x.id === id) : undefined;
       const source = {
+        ...existing,
         id,
         type: String(type),
         name: String(b['name']),
@@ -1189,8 +1358,125 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         return json(route, doc);
       }
     }
+    // Campaigns, templates and feed suggestions
+    if (key === 'GET /campaigns') {
+      return json(route, state.campaigns);
+    }
+    if (key === 'POST /campaigns') {
+      const slug = String(b['slug'] ?? '').trim();
+      if (state.campaigns.some((c) => c.slug === slug)) {
+        return error(route, 409, 'conflict', 'Dieser Slug wird bereits verwendet.');
+      }
+      const campaign = {
+        id: `camp-${state.campaigns.length + 1}`,
+        slug,
+        name: String(b['name'] ?? ''),
+        description: String(b['description'] ?? ''),
+        startsAt: typeof b['startsAt'] === 'string' ? b['startsAt'] : undefined,
+        endsAt: typeof b['endsAt'] === 'string' ? b['endsAt'] : undefined,
+        active: b['active'] !== false,
+      };
+      state.campaigns.push(campaign);
+      return json(route, campaign, 201);
+    }
+    if (key === 'GET /campaigns/templates') {
+      return json(route, state.campaignTemplates);
+    }
+    if (key === 'POST /campaigns/from-template') {
+      const tpl = state.campaignTemplates.find((t) => t.id === b['templateId']);
+      if (!tpl) {
+        return error(route, 404, 'not_found', 'Template nicht gefunden.');
+      }
+      const slug = String(b['slug'] ?? tpl.slugPrefix).trim();
+      if (state.campaigns.some((c) => c.slug === slug)) {
+        return error(route, 409, 'conflict', 'Dieser Slug wird bereits verwendet.');
+      }
+      const campaign = {
+        id: `camp-${state.campaigns.length + 1}`,
+        slug,
+        name: String(b['name'] || tpl.name),
+        description: String(b['description'] ?? tpl.description),
+        startsAt: typeof b['startsAt'] === 'string' ? b['startsAt'] : undefined,
+        endsAt: typeof b['endsAt'] === 'string' ? b['endsAt'] : undefined,
+        active: b['active'] !== false,
+      };
+      state.campaigns.push(campaign);
+      if (typeof b['suggestionId'] === 'string' && b['suggestionId']) {
+        const linked = state.campaignSuggestions.find((s) => s.id === b['suggestionId']);
+        if (linked) {
+          linked.status = 'ACCEPTED';
+          linked.campaignId = campaign.id;
+          linked.resolvedAt = NOW;
+        }
+      }
+      return json(route, campaign, 201);
+    }
+    if (key === 'GET /campaigns/suggestions') {
+      const status = url.searchParams.get('status');
+      const items = status
+        ? state.campaignSuggestions.filter((s) => s.status === status)
+        : state.campaignSuggestions;
+      return json(route, items);
+    }
+    if ((m = path.match(/^\/campaigns\/suggestions\/([^/]+)\/accept$/)) && method === 'POST') {
+      const id = decodeURIComponent(m[1]);
+      const sug = state.campaignSuggestions.find((s) => s.id === id);
+      if (!sug) {
+        return error(route, 404, 'not_found', 'Vorschlag nicht gefunden.');
+      }
+      if (sug.status !== 'PENDING') {
+        return error(route, 409, 'conflict', 'Vorschlag wurde bereits bearbeitet.');
+      }
+      const slug = String(b['slug'] ?? sug.suggestedSlug).trim();
+      if (state.campaigns.some((c) => c.slug === slug)) {
+        return error(route, 409, 'conflict', 'Dieser Slug wird bereits verwendet.');
+      }
+      const campaign = {
+        id: `camp-${state.campaigns.length + 1}`,
+        slug,
+        name: String(b['name'] || sug.suggestedName),
+        description: String(b['description'] ?? sug.description),
+        startsAt: typeof b['startsAt'] === 'string' ? b['startsAt'] : undefined,
+        endsAt: typeof b['endsAt'] === 'string' ? b['endsAt'] : undefined,
+        active: b['active'] !== false,
+      };
+      state.campaigns.push(campaign);
+      sug.status = 'ACCEPTED';
+      sug.campaignId = campaign.id;
+      sug.resolvedAt = NOW;
+      return json(route, { campaign, suggestion: sug });
+    }
+    if ((m = path.match(/^\/campaigns\/suggestions\/([^/]+)\/dismiss$/)) && method === 'POST') {
+      const id = decodeURIComponent(m[1]);
+      const sug = state.campaignSuggestions.find((s) => s.id === id);
+      if (!sug) {
+        return error(route, 404, 'not_found', 'Vorschlag nicht gefunden.');
+      }
+      if (sug.status !== 'PENDING') {
+        return error(route, 409, 'conflict', 'Vorschlag wurde bereits bearbeitet.');
+      }
+      sug.status = 'DISMISSED';
+      sug.resolvedAt = NOW;
+      return json(route, sug);
+    }
+    if ((m = path.match(/^\/campaigns\/([^/]+)$/)) && method === 'PATCH') {
+      const camp = state.campaigns.find((c) => c.id === m![1]);
+      if (!camp) {
+        return error(route, 404, 'not_found', 'Kampagne nicht gefunden.');
+      }
+      if (typeof b['name'] === 'string') camp.name = b['name'];
+      if (typeof b['slug'] === 'string') camp.slug = b['slug'];
+      if (typeof b['description'] === 'string') camp.description = b['description'];
+      if (typeof b['active'] === 'boolean') camp.active = b['active'];
+      return json(route, camp);
+    }
+    if ((m = path.match(/^\/campaigns\/([^/]+)$/)) && method === 'DELETE') {
+      state.campaigns = state.campaigns.filter((c) => c.id !== m![1]);
+      return noContent(route);
+    }
+
     // Pages that only need a list to render (empty states).
-    if (['GET /ideas', 'GET /schedule', 'GET /slots', 'GET /campaigns'].includes(key)) {
+    if (['GET /ideas', 'GET /schedule', 'GET /slots'].includes(key)) {
       return json(route, []);
     }
     if (key === 'GET /analytics/performance') {

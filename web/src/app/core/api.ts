@@ -1,6 +1,8 @@
 import { Injectable, inject } from '@angular/core';
 import { ApiClient } from './api-client';
 import {
+  AcceptCampaignSuggestionRequest,
+  AcceptCampaignSuggestionResult,
   AcceptIdeaResult,
   AccountRefreshResult,
   AccountTestResult,
@@ -14,9 +16,13 @@ import {
   Campaign,
   CampaignInput,
   CampaignReport,
+  CampaignSuggestion,
+  CampaignSuggestionStatus,
+  CampaignTemplate,
   ConfigDocument,
   ConfigExport,
   ConfigHistoryEntry,
+  CreateCampaignFromTemplateRequest,
   CreateUserRequest,
   CrosspostRequest,
   CrosspostResult,
@@ -421,8 +427,29 @@ export class Api {
   campaigns(signal?: AbortSignal): Promise<Campaign[]> {
     return this.http.get('/campaigns', { signal });
   }
+  campaignTemplates(signal?: AbortSignal): Promise<CampaignTemplate[]> {
+    return this.http.get('/campaigns/templates', { signal });
+  }
   createCampaign(body: CampaignInput): Promise<Campaign> {
     return this.http.post('/campaigns', body);
+  }
+  createCampaignFromTemplate(body: CreateCampaignFromTemplateRequest): Promise<Campaign> {
+    return this.http.post('/campaigns/from-template', body);
+  }
+  campaignSuggestions(
+    status?: CampaignSuggestionStatus,
+    signal?: AbortSignal,
+  ): Promise<CampaignSuggestion[]> {
+    return this.http.get('/campaigns/suggestions', { query: { status }, signal });
+  }
+  acceptCampaignSuggestion(
+    id: string,
+    body?: AcceptCampaignSuggestionRequest,
+  ): Promise<AcceptCampaignSuggestionResult> {
+    return this.http.post(`/campaigns/suggestions/${enc(id)}/accept`, body ?? {});
+  }
+  dismissCampaignSuggestion(id: string): Promise<CampaignSuggestion> {
+    return this.http.post(`/campaigns/suggestions/${enc(id)}/dismiss`);
   }
   updateCampaign(id: string, body: Partial<CampaignInput>): Promise<Campaign> {
     return this.http.patch(`/campaigns/${enc(id)}`, body);
