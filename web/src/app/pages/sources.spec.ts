@@ -639,4 +639,35 @@ describe('SourceDialog Zenit-Hosting preset', () => {
       },
     });
   });
+
+  it('adds fallback context schema reactively when context type was not initially listed', async () => {
+    const fake = fakeFetch({});
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        {
+          provide: DIALOG_DATA,
+          useValue: {
+            source: null,
+            campaigns: [],
+            types: [{ type: 'rss' }],
+          },
+        },
+        { provide: DialogRef, useValue: { close: () => undefined } },
+      ],
+    });
+    const fixture = TestBed.createComponent(SourceDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const presetBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Vorlage: Zenit-Hosting Kontext-Feed'),
+    )!;
+    presetBtn.click();
+    await settle(fixture);
+
+    expect(el.querySelector('#src-cfg-url')).not.toBeNull();
+    expect(el.querySelector('#src-cfg-fallbackRssUrl')).not.toBeNull();
+    const checkbox = el.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox?.checked).toBe(true);
+  });
 });

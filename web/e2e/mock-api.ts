@@ -963,7 +963,9 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       } else if (keyResult.change === '') {
         delete state.sourceKeys[id];
       }
+      const existing = method === 'PATCH' ? state.sources.find((x) => x.id === id) : undefined;
       const source = {
+        ...existing,
         id,
         type: String(type),
         name: String(b['name']),
@@ -1312,6 +1314,14 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         active: b['active'] !== false,
       };
       state.campaigns.push(campaign);
+      if (typeof b['suggestionId'] === 'string' && b['suggestionId']) {
+        const linked = state.campaignSuggestions.find((s) => s.id === b['suggestionId']);
+        if (linked) {
+          linked.status = 'ACCEPTED';
+          linked.campaignId = campaign.id;
+          linked.resolvedAt = NOW;
+        }
+      }
       return json(route, campaign, 201);
     }
     if (key === 'GET /campaigns/suggestions') {
@@ -1325,6 +1335,9 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       const sug = state.campaignSuggestions.find((s) => s.id === m![1]);
       if (!sug) {
         return error(route, 404, 'not_found', 'Vorschlag nicht gefunden.');
+      }
+      if (sug.status !== 'PENDING') {
+        return error(route, 409, 'conflict', 'Vorschlag wurde bereits bearbeitet.');
       }
       const slug = String(b['slug'] ?? sug.suggestedSlug).trim();
       if (state.campaigns.some((c) => c.slug === slug)) {

@@ -145,12 +145,14 @@ export function templateSlug(prefix: string, now: Date = new Date()): string {
 }
 
 export function templateDescription(t: CampaignTemplate): string {
-  const parts = [t.description.trim()];
-  if (t.promptHints.trim()) {
-    parts.push(`Prompt-Hinweis: ${t.promptHints.trim()}`);
+  const parts = [(t.description ?? '').trim()];
+  const promptHints = (t.promptHints ?? '').trim();
+  if (promptHints) {
+    parts.push(`Prompt-Hinweis: ${promptHints}`);
   }
-  if (t.hashtags.length > 0) {
-    const tags = t.hashtags.map((h) => (h.startsWith('#') ? h : `#${h}`)).join(' ');
+  const hashtags = t.hashtags ?? [];
+  if (hashtags.length > 0) {
+    const tags = hashtags.map((h) => (h.startsWith('#') ? h : `#${h}`)).join(' ');
     parts.push(`Hashtags: ${tags}`);
   }
   return parts.filter(Boolean).join('\n\n');
@@ -171,7 +173,7 @@ export function templateDescription(t: CampaignTemplate): string {
         @if (template; as t) {
           <z-alert status="info" [title]="'Vorlage: ' + t.name">
             Empfohlene Plattformen:
-            {{ t.recommendedPlatforms.map(platformLabel).join(', ') || 'Alle' }}.
+            {{ (t.recommendedPlatforms ?? []).map(platformLabel).join(', ') || 'Alle' }}.
           </z-alert>
         }
         <z-field label="Name" for="camp-name" [error]="err(f.name())">
@@ -367,12 +369,15 @@ export const REPORT_PAGE = 50;
                 <p class="app-text z-muted">{{ t.description }}</p>
                 <div class="app-stack--tight">
                   <span class="z-muted">
-                    Laufzeit: {{ num(t.defaultDurationDays) }} Tage ·
-                    {{ t.recommendedPlatforms.map(platformLabel).join(', ') }}
+                    Laufzeit: {{ num(t.defaultDurationDays) }}
+                    {{ t.defaultDurationDays === 1 ? 'Tag' : 'Tage' }}
+                    @if ((t.recommendedPlatforms ?? []).length > 0) {
+                      · {{ (t.recommendedPlatforms ?? []).map(platformLabel).join(', ') }}
+                    }
                   </span>
-                  @if (t.hashtags.length > 0) {
+                  @if ((t.hashtags ?? []).length > 0) {
                     <div class="app-tags">
-                      @for (tag of t.hashtags; track tag) {
+                      @for (tag of t.hashtags ?? []; track tag) {
                         <z-badge status="neutral">#{{ tag.replace(/^#/, '') }}</z-badge>
                       }
                     </div>
@@ -425,9 +430,9 @@ export const REPORT_PAGE = 50;
                 @if (s.description && s.description !== s.reason) {
                   <p class="app-text z-muted">{{ s.description }}</p>
                 }
-                @if (s.tags.length > 0) {
+                @if ((s.tags ?? []).length > 0) {
                   <div class="app-tags">
-                    @for (tag of s.tags; track tag) {
+                    @for (tag of s.tags ?? []; track tag) {
                       <z-badge status="neutral">{{ tag }}</z-badge>
                     }
                   </div>
@@ -713,13 +718,14 @@ export class CampaignsPage {
   });
   protected readonly templates = computed(() => {
     const server = this.templatesResource.hasValue() ? this.templatesResource.value() : null;
-    return server && server.length > 0 ? server : FALLBACK_CAMPAIGN_TEMPLATES;
+    return Array.isArray(server) && server.length > 0 ? server : FALLBACK_CAMPAIGN_TEMPLATES;
   });
   protected readonly suggestionsResource = resource({
     loader: ({ abortSignal }) => this.api.campaignSuggestions('PENDING', abortSignal),
   });
   protected readonly openSuggestions = computed(() => {
-    const list = this.suggestionsResource.hasValue() ? this.suggestionsResource.value() : [];
+    const raw = this.suggestionsResource.hasValue() ? this.suggestionsResource.value() : [];
+    const list = Array.isArray(raw) ? raw : [];
     const resolved = this.resolvedSuggestionIds();
     return list.filter((s) => s.status === 'PENDING' && !resolved.has(s.id));
   });

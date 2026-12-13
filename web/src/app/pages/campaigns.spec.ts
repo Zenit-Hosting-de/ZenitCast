@@ -575,4 +575,36 @@ describe('CampaignsPage templates and suggestions', () => {
       slug: 'gameserver-launch-neu',
     });
   });
+
+  it('handles null arrays from Go JSON responses safely for templates and suggestions', async () => {
+    const { el } = await renderPage('EDITOR', {
+      'GET /api/campaigns/templates': () =>
+        jsonResponse([
+          {
+            id: 'minimal-tpl',
+            name: 'Minimal Template',
+            slugPrefix: 'minimal',
+            category: 'Test',
+            description: 'Kurzbeschreibung',
+            defaultDurationDays: 1,
+            recommendedPlatforms: null,
+            hashtags: null,
+            promptHints: '',
+            matchTags: null,
+          },
+        ]),
+      'GET /api/campaigns/suggestions': () =>
+        jsonResponse([
+          {
+            ...suggestion,
+            id: 'sug-null-tags',
+            suggestedName: 'Ohne Tags Vorschlag',
+            tags: null,
+          },
+        ]),
+    });
+    expect(el.textContent).toContain('Minimal Template');
+    expect(el.textContent).toContain('1 Tag');
+    expect(el.textContent).toContain('Ohne Tags Vorschlag');
+  });
 });

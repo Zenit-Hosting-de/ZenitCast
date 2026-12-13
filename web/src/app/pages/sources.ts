@@ -217,7 +217,7 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
               [value]="type()"
               (change)="setType($any($event.target).value)"
             >
-              @for (t of types; track t.type) {
+              @for (t of types(); track t.type) {
                 <option [value]="t.type" [selected]="t.type === type()">
                   {{ t.schema?.title || t.type }}
                 </option>
@@ -400,11 +400,13 @@ export class SourceDialog {
   protected readonly docRef = CONTEXT_FEED_DOC;
 
   /** Available types; a stored type the server no longer lists stays selectable. */
-  protected readonly types: SourceType[] = withFallbacks(this.data.types, this.data.source?.type);
+  protected readonly types = signal<SourceType[]>(
+    withFallbacks(this.data.types, this.data.source?.type),
+  );
 
-  protected readonly type = signal(this.data.source?.type ?? this.types[0]?.type ?? 'rss');
+  protected readonly type = signal(this.data.source?.type ?? this.types()[0]?.type ?? 'rss');
   protected readonly schema = computed(
-    () => this.types.find((t) => t.type === this.type())?.schema,
+    () => this.types().find((t) => t.type === this.type())?.schema,
   );
   protected readonly typeDescription = computed(() => this.schema()?.description ?? '');
   protected readonly fields = computed(() => schemaFields(this.schema()));
@@ -453,8 +455,8 @@ export class SourceDialog {
   }
 
   protected applyZenitHostingPreset(): void {
-    if (!this.types.some((t) => t.type === 'context')) {
-      this.types.push({ type: 'context', schema: FALLBACK_CONTEXT });
+    if (!this.types().some((t) => t.type === 'context')) {
+      this.types.update((list) => [...list, { type: 'context', schema: FALLBACK_CONTEXT }]);
     }
     this.type.set('context');
     this.presetApplied.set(true);
@@ -614,21 +616,33 @@ export class SourceDialog {
   }
 }
 
-/** The server's types, or the fallbacks; rss without schema gets the built-in fields. */
+/** The server's types, or the fallbacks; rss/context without schema get the built-in fields. */
 function withFallbacks(types: SourceType[] | null, current?: string): SourceType[] {
-  const list = (types?.length ? types : FALLBACK_TYPES).map((t) =>
-    t.type === 'rss' && !t.schema?.properties
-      ? {
-          ...t,
-          schema: {
-            ...FALLBACK_RSS,
-            ...t.schema,
-            properties: FALLBACK_RSS.properties,
-            required: ['url'],
-          },
-        }
-      : t,
-  );
+  const list = (types?.length ? types : FALLBACK_TYPES).map((t) => {
+    if (t.type === 'rss' && !t.schema?.properties) {
+      return {
+        ...t,
+        schema: {
+          ...FALLBACK_RSS,
+          ...t.schema,
+          properties: FALLBACK_RSS.properties,
+          required: ['url'],
+        },
+      };
+    }
+    if (t.type === 'context' && !t.schema?.properties) {
+      return {
+        ...t,
+        schema: {
+          ...FALLBACK_CONTEXT,
+          ...t.schema,
+          properties: FALLBACK_CONTEXT.properties,
+          required: ['url'],
+        },
+      };
+    }
+    return t;
+  });
   if (current && !list.some((t) => t.type === current)) {
     list.push({ type: current });
   }
