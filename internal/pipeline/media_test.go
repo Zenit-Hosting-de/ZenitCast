@@ -31,10 +31,12 @@ type stubMediaProvider struct {
 	calls []media.GenerateRequest
 }
 
-func (p *stubMediaProvider) ID() string                     { return p.id }
-func (p *stubMediaProvider) Name() string                   { return p.name }
-func (p *stubMediaProvider) Preset() string                 { return p.preset }
-func (p *stubMediaProvider) Capabilities() []media.Capability { return append([]media.Capability(nil), p.caps...) }
+func (p *stubMediaProvider) ID() string     { return p.id }
+func (p *stubMediaProvider) Name() string   { return p.name }
+func (p *stubMediaProvider) Preset() string { return p.preset }
+func (p *stubMediaProvider) Capabilities() []media.Capability {
+	return append([]media.Capability(nil), p.caps...)
+}
 func (p *stubMediaProvider) Supports(c media.Capability) bool {
 	for _, have := range p.caps {
 		if have == c {

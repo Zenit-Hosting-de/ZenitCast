@@ -195,11 +195,11 @@ func TestPlatformMediaSpecAndNames(t *testing.T) {
 	}
 
 	cases := []struct {
-		platform       string
-		wantRatio      string
-		wantSupported  []string
-		wantVideo      bool
-		wantVoiceover  bool
+		platform      string
+		wantRatio     string
+		wantSupported []string
+		wantVideo     bool
+		wantVoiceover bool
 	}{
 		{"tiktok", "9:16", []string{"9:16"}, true, true},
 		{"reels", "9:16", []string{"9:16", "4:5", "1:1"}, true, true},

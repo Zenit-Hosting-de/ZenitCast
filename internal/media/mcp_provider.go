@@ -120,6 +120,14 @@ func (p *MCPProvider) Supports(cap Capability) bool {
 	return false
 }
 
+// TimeoutFor returns the configured per-call timeout of this MCP server when set.
+func (p *MCPProvider) TimeoutFor(Capability) time.Duration {
+	if p.cfg.TimeoutSeconds > 0 {
+		return time.Duration(p.cfg.TimeoutSeconds) * time.Second
+	}
+	return 0
+}
+
 // BuildClientConfig translates a media ServerConfig + decrypted API key into an
 // mcpclient.ServerConfig with secret injection and redaction configured.
 func BuildClientConfig(cfg ServerConfig, apiKey string, presets *PresetRegistry, allowLocalhost, blockPrivate bool) mcpclient.ServerConfig {

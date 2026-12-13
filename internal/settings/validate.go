@@ -328,6 +328,8 @@ func validateGeminiMediaConfig(g GeminiMediaConfig, verr *ValidationError) {
 		u, err := url.Parse(ep)
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			verr.add("gemini.baseUrl", "Gib eine gültige http(s)-Basis-URL für die Gemini API an.")
+		} else if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			verr.add("gemini.baseUrl", "Die Gemini-Basis-URL darf keine Zugangsdaten, Query-Parameter oder Fragmente enthalten.")
 		}
 	}
 	if m := strings.TrimSpace(g.ImageModel); m != "" && !media.ValidateGeminiModel(m) {

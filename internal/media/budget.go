@@ -242,6 +242,16 @@ func NewFileBudgetStore(path string) (*FileBudgetStore, error) {
 
 func (s *FileBudgetStore) readLocked() (budgetFileDocument, error) {
 	doc := budgetFileDocument{Version: 1, Entries: map[string]MonthlyUsage{}}
+	fi, err := os.Lstat(s.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return doc, nil
+		}
+		return doc, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return budgetFileDocument{}, errors.New("media: Budget-Datei darf kein Symlink sein")
+	}
 	b, err := os.ReadFile(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -433,13 +443,20 @@ func (g *BudgetGuard) Reserve(ctx context.Context, providerID string, cap Capabi
 	if g == nil {
 		return &BudgetReservation{}, ProviderBudgetStatus{ProviderID: providerID, Status: BudgetHealthUnlimited}, nil
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	var (
+		warnCallback func(ProviderBudgetStatus)
+		warnStatus   *ProviderBudgetStatus
+		resv         *BudgetReservation
+		retStatus    ProviderBudgetStatus
+		retErr       error
+	)
 
+	g.mu.Lock()
 	month := g.now().UTC().Format(BudgetMonthLayout)
 	policy := g.policies[providerID]
 	usage, err := g.store.Load(ctx, month, providerID)
 	if err != nil {
+		g.mu.Unlock()
 		return nil, ProviderBudgetStatus{}, err
 	}
 
@@ -458,6 +475,7 @@ func (g *BudgetGuard) Reserve(ctx context.Context, providerID string, cap Capabi
 		UpdatedAt:        usage.UpdatedAt,
 	})
 
+	blocked := false
 	if policy.EffectiveHardStop() {
 		if policy.MonthlyAssetLimit > 0 && effectiveAssets+1 > policy.MonthlyAssetLimit {
 			reason := fmt.Sprintf("Monatslimit für Provider „%s“ erreicht (%d/%d Assets in %s).",
@@ -468,16 +486,19 @@ func (g *BudgetGuard) Reserve(ctx context.Context, providerID string, cap Capabi
 			g.log.Warn("media provider blocked by monthly asset budget",
 				"provider", providerID, "month", month, "usedAssets", effectiveAssets, "limitAssets", policy.MonthlyAssetLimit)
 			if g.onWarning != nil {
-				g.onWarning(currentStatus)
+				stCopy := currentStatus
+				warnCallback = g.onWarning
+				warnStatus = &stCopy
 			}
-			return nil, currentStatus, &BudgetExceededError{
+			retStatus = currentStatus
+			retErr = &BudgetExceededError{
 				ProviderID: providerID,
 				Month:      month,
 				Status:     currentStatus,
 				Reason:     reason,
 			}
-		}
-		if policy.MonthlyCostLimitUSD > 0 && (effectiveCost >= policy.MonthlyCostLimitUSD-1e-9 || effectiveCost+estCost > policy.MonthlyCostLimitUSD+1e-9) {
+			blocked = true
+		} else if policy.MonthlyCostLimitUSD > 0 && (effectiveCost >= policy.MonthlyCostLimitUSD-1e-9 || effectiveCost+estCost > policy.MonthlyCostLimitUSD+1e-9) {
 			reason := fmt.Sprintf("Monatsbudget für Provider „%s“ erreicht ($%.2f/$%.2f in %s).",
 				providerID, effectiveCost, policy.MonthlyCostLimitUSD, month)
 			currentStatus.Status = BudgetHealthExceeded
@@ -486,46 +507,60 @@ func (g *BudgetGuard) Reserve(ctx context.Context, providerID string, cap Capabi
 			g.log.Warn("media provider blocked by monthly cost budget",
 				"provider", providerID, "month", month, "usedCostUsd", effectiveCost, "estimatedNextUsd", estCost, "limitCostUsd", policy.MonthlyCostLimitUSD)
 			if g.onWarning != nil {
-				g.onWarning(currentStatus)
+				stCopy := currentStatus
+				warnCallback = g.onWarning
+				warnStatus = &stCopy
 			}
-			return nil, currentStatus, &BudgetExceededError{
+			retStatus = currentStatus
+			retErr = &BudgetExceededError{
 				ProviderID: providerID,
 				Month:      month,
 				Status:     currentStatus,
 				Reason:     reason,
 			}
+			blocked = true
 		}
 	}
 
-	pending.assets++
-	pending.cost = roundUSD(pending.cost + estCost)
-	g.inFlight[key] = pending
+	if !blocked {
+		pending.assets++
+		pending.cost = roundUSD(pending.cost + estCost)
+		g.inFlight[key] = pending
 
-	projected := computeBudgetStatus(providerID, month, policy, MonthlyUsage{
-		Month:            month,
-		ProviderID:       providerID,
-		AssetsGenerated:  usage.AssetsGenerated + pending.assets,
-		AssetsByKind:     usage.AssetsByKind,
-		EstimatedCostUSD: roundUSD(usage.EstimatedCostUSD + pending.cost),
-		UpdatedAt:        usage.UpdatedAt,
-	})
-	if projected.Status == BudgetHealthWarning || projected.Status == BudgetHealthExceeded {
-		g.log.Warn("media provider budget warning",
-			"provider", providerID, "month", month, "utilizationPct", projected.UtilizationPct,
-			"usedCostUsd", projected.UsedCostUSD, "limitCostUsd", projected.MonthlyCostLimitUSD,
-			"usedAssets", projected.UsedAssets, "limitAssets", projected.MonthlyAssetLimit)
-		if g.onWarning != nil {
-			g.onWarning(projected)
+		projected := computeBudgetStatus(providerID, month, policy, MonthlyUsage{
+			Month:            month,
+			ProviderID:       providerID,
+			AssetsGenerated:  usage.AssetsGenerated + pending.assets,
+			AssetsByKind:     usage.AssetsByKind,
+			EstimatedCostUSD: roundUSD(usage.EstimatedCostUSD + pending.cost),
+			UpdatedAt:        usage.UpdatedAt,
+		})
+		if projected.Status == BudgetHealthWarning || projected.Status == BudgetHealthExceeded {
+			g.log.Warn("media provider budget warning",
+				"provider", providerID, "month", month, "utilizationPct", projected.UtilizationPct,
+				"usedCostUsd", projected.UsedCostUSD, "limitCostUsd", projected.MonthlyCostLimitUSD,
+				"usedAssets", projected.UsedAssets, "limitAssets", projected.MonthlyAssetLimit)
+			if g.onWarning != nil {
+				stCopy := projected
+				warnCallback = g.onWarning
+				warnStatus = &stCopy
+			}
 		}
+		resv = &BudgetReservation{
+			guard:        g,
+			month:        month,
+			providerID:   providerID,
+			cap:          cap,
+			reservedCost: estCost,
+		}
+		retStatus = projected
 	}
+	g.mu.Unlock()
 
-	return &BudgetReservation{
-		guard:        g,
-		month:        month,
-		providerID:   providerID,
-		cap:          cap,
-		reservedCost: estCost,
-	}, projected, nil
+	if warnCallback != nil && warnStatus != nil {
+		warnCallback(*warnStatus)
+	}
+	return resv, retStatus, retErr
 }
 
 // Commit finalizes the reservation after successful generation and persists the
@@ -535,26 +570,40 @@ func (r *BudgetReservation) Commit(ctx context.Context, assetCount int, actualCo
 		return ProviderBudgetStatus{}, nil
 	}
 	var (
-		status ProviderBudgetStatus
-		retErr error
+		status       ProviderBudgetStatus
+		retErr       error
+		warnCallback func(ProviderBudgetStatus)
+		warnStatus   *ProviderBudgetStatus
 	)
 	r.once.Do(func() {
 		g := r.guard
 		g.mu.Lock()
-		defer g.mu.Unlock()
+		defer func() {
+			g.mu.Unlock()
+			if warnCallback != nil && warnStatus != nil {
+				warnCallback(*warnStatus)
+			}
+		}()
 
 		g.releaseInFlightLocked(r.month, r.providerID, r.reservedCost)
 		if assetCount <= 0 {
 			assetCount = 1
 		}
+		if actualCostUSD < 0 {
+			actualCostUSD = 0
+		}
 		policy := g.policies[r.providerID]
-		var cost float64
+		var (
+			cost        float64
+			hasOverride bool
+		)
 		if policy.CostPerAssetUSD != nil {
 			if override, ok := policy.CostPerAssetUSD[string(r.cap)]; ok && override >= 0 {
 				cost = override * float64(assetCount)
+				hasOverride = true
 			}
 		}
-		if cost == 0 && (policy.CostPerAssetUSD == nil || func() bool { _, ok := policy.CostPerAssetUSD[string(r.cap)]; return !ok }()) {
+		if !hasOverride {
 			cost = actualCostUSD
 			if cost <= 0 {
 				cost = r.reservedCost * float64(assetCount)
@@ -586,7 +635,9 @@ func (r *BudgetReservation) Commit(ctx context.Context, assetCount int, actualCo
 				"provider", r.providerID, "month", r.month, "status", status.Status,
 				"utilizationPct", status.UtilizationPct, "usedCostUsd", status.UsedCostUSD, "usedAssets", status.UsedAssets)
 			if g.onWarning != nil {
-				g.onWarning(status)
+				stCopy := status
+				warnCallback = g.onWarning
+				warnStatus = &stCopy
 			}
 		}
 	})

@@ -190,6 +190,16 @@ func (s *Server) regenerateDraftMedia(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, newError(http.StatusTooManyRequests, "budget_exceeded", msg))
 			return
 		}
+		if errors.Is(err, media.ErrRateLimited) {
+			msg := mcpclient.RedactSecrets(err.Error())
+			s.fail(w, r, newError(http.StatusTooManyRequests, "rate_limited", msg))
+			return
+		}
+		if errors.Is(err, media.ErrTimeout) {
+			msg := mcpclient.RedactSecrets(err.Error())
+			s.fail(w, r, newError(http.StatusGatewayTimeout, "timeout", msg))
+			return
+		}
 		var ie *pipeline.InputError
 		if errors.As(err, &ie) {
 			s.fail(w, r, ie)

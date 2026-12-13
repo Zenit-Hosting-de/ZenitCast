@@ -112,9 +112,9 @@ type fakeMediaProvider struct {
 	fail   error
 }
 
-func (p *fakeMediaProvider) ID() string                     { return p.id }
-func (p *fakeMediaProvider) Name() string                   { return p.name }
-func (p *fakeMediaProvider) Preset() string                 { return p.preset }
+func (p *fakeMediaProvider) ID() string                       { return p.id }
+func (p *fakeMediaProvider) Name() string                     { return p.name }
+func (p *fakeMediaProvider) Preset() string                   { return p.preset }
 func (p *fakeMediaProvider) Capabilities() []media.Capability { return p.caps }
 func (p *fakeMediaProvider) Supports(c media.Capability) bool {
 	for _, have := range p.caps {

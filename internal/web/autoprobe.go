@@ -109,7 +109,12 @@ func (s *Server) waitBackground() { s.bg.Wait() }
 func (s *Server) Close() {
 	s.bgMu.Lock()
 	s.bgClosed = true
+	unsub := s.unsubMedia
+	s.unsubMedia = nil
 	s.bgMu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
 	s.bgCancel()
 	s.bg.Wait()
 }

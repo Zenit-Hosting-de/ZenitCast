@@ -127,6 +127,21 @@ func TestMediaDefaultsAndValidation(t *testing.T) {
 			paths: []string{"gemini.baseUrl"},
 		},
 		{
+			name:  "gemini baseUrl with query secret rejected",
+			doc:   `{"gemini":{"enabled":true,"baseUrl":"https://generativelanguage.googleapis.com/v1beta?key=secret"}}`,
+			paths: []string{"gemini.baseUrl"},
+		},
+		{
+			name:  "gemini baseUrl with userinfo rejected",
+			doc:   `{"gemini":{"enabled":true,"baseUrl":"https://user:pass@generativelanguage.googleapis.com/v1beta"}}`,
+			paths: []string{"gemini.baseUrl"},
+		},
+		{
+			name:  "invalid budget provider key rejected",
+			doc:   `{"budgets":{"Bad Provider!":{"monthlyCostLimitUsd":10}}}`,
+			paths: []string{"budgets.Bad Provider!"},
+		},
+		{
 			name:  "invalid gemini model name",
 			doc:   `{"gemini":{"enabled":true,"imageModel":"../bad/model"}}`,
 			paths: []string{"gemini.imageModel"},

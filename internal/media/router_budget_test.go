@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -286,5 +287,94 @@ func TestBudgetGuardFailedGenerationReleasesReservationAndConcurrentLimit(t *tes
 
 	if succeeded.Load() != 5 || blocked.Load() != 15 {
 		t.Fatalf("concurrent budget enforcement failed: succeeded=%d blocked=%d, want 5/15", succeeded.Load(), blocked.Load())
+	}
+}
+
+type timeoutStubProvider struct {
+	fakeRouterProvider
+	timeout time.Duration
+}
+
+func (p *timeoutStubProvider) TimeoutFor(Capability) time.Duration { return p.timeout }
+
+func TestBudgetGuardHardeningReentrantWarningSoftModeSymlinkAndTimeout(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Re-entrant OnWarning callback calling guard.Status() must NOT deadlock.
+	var guard *BudgetGuard
+	var callbackCalled atomic.Bool
+	hardStopTrue := true
+	guard = NewBudgetGuard(BudgetGuardOptions{
+		Policies: map[string]ProviderBudgetConfig{
+			"gemini": {MonthlyAssetLimit: 2, WarnThresholdPct: 50, HardStop: &hardStopTrue},
+		},
+		OnWarning: func(st ProviderBudgetStatus) {
+			callbackCalled.Store(true)
+			if _, err := guard.Status(context.Background(), st.ProviderID, st.Month); err != nil {
+				t.Errorf("re-entrant Status() failed: %v", err)
+			}
+		},
+	})
+	resv, _, err := guard.Reserve(ctx, "gemini", CapabilityImage, 0.04)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resv.Commit(ctx, 1, 0.04); err != nil {
+		t.Fatal(err)
+	}
+	if !callbackCalled.Load() {
+		t.Fatal("expected re-entrant OnWarning callback to fire")
+	}
+
+	// 2. Soft-warning mode (hardStop=false) warns on >100% without blocking.
+	hardStopFalse := false
+	softGuard := NewBudgetGuard(BudgetGuardOptions{
+		Policies: map[string]ProviderBudgetConfig{
+			"soft": {MonthlyAssetLimit: 1, WarnThresholdPct: 80, HardStop: &hardStopFalse},
+		},
+	})
+	r1, _, err := softGuard.Reserve(ctx, "soft", CapabilityImage, 0.04)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = r1.Commit(ctx, 1, 0.04)
+	r2, st2, err := softGuard.Reserve(ctx, "soft", CapabilityImage, 0.04)
+	if err != nil || st2.Blocked || st2.Status != BudgetHealthExceeded {
+		t.Fatalf("soft-stop should allow with exceeded warning, got st=%+v err=%v", st2, err)
+	}
+	_, _ = r2.Commit(ctx, 1, 0.04)
+
+	// 3. FileBudgetStore refuses symlink budget files.
+	tmpDir := t.TempDir()
+	target := filepath.Join(tmpDir, "outside.json")
+	if err := os.WriteFile(target, []byte(`{"version":1,"entries":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(tmpDir, "budget-usage.json")
+	if err := os.Symlink(target, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	fbs, err := NewFileBudgetStore(linkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fbs.Load(ctx, "2026-12", "gemini"); err == nil {
+		t.Fatal("expected FileBudgetStore to reject symlink")
+	}
+
+	// 4. Router honors provider TimeoutEstimator and FallbackError unwraps both ErrAllProvidersFailed & ErrTimeout.
+	slow := &timeoutStubProvider{
+		fakeRouterProvider: fakeRouterProvider{
+			id:    "slow-prov",
+			caps:  []Capability{CapabilityVideo},
+			delay: 200 * time.Millisecond,
+		},
+		timeout: 25 * time.Millisecond,
+	}
+	reg := NewRegistry(slow)
+	router := NewRouter(RouterOptions{Registry: reg})
+	_, _, err = router.Generate(ctx, GenerateRequest{Capability: CapabilityVideo, Prompt: "timeout test"}, "")
+	if !errors.Is(err, ErrAllProvidersFailed) || !errors.Is(err, ErrTimeout) {
+		t.Fatalf("expected both ErrAllProvidersFailed and ErrTimeout, got %v", err)
 	}
 }

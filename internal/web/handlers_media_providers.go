@@ -282,8 +282,18 @@ func (s *Server) patchGeminiProvider(w http.ResponseWriter, r *http.Request) {
 		g.TimeoutSeconds = *in.TimeoutSeconds
 	}
 
+	if in.ClearAPIKey && in.APIKey != nil && strings.TrimSpace(*in.APIKey) != "" {
+		s.fail(w, r, invalid("apiKey", "apiKey und clearApiKey können nicht gleichzeitig gesetzt werden."))
+		return
+	}
 	if err := validateGeminiProviderInput(g, in.APIKey); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+
+	wantsSecretWrite := in.ClearAPIKey || (in.APIKey != nil && strings.TrimSpace(*in.APIKey) != "")
+	if wantsSecretWrite && s.mediaSecrets == nil {
+		s.fail(w, r, errUnavailable)
 		return
 	}
 
@@ -292,9 +302,10 @@ func (s *Server) patchGeminiProvider(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	s.syncMediaRegistry(cfg)
 
 	secretChanged := false
-	if s.mediaSecrets != nil {
+	if wantsSecretWrite {
 		if in.ClearAPIKey {
 			if err := s.mediaSecrets.DeleteMediaAPIKey(r.Context(), media.ProviderIDGemini); err != nil {
 				s.fail(w, r, err)
@@ -308,9 +319,8 @@ func (s *Server) patchGeminiProvider(w http.ResponseWriter, r *http.Request) {
 			}
 			secretChanged = true
 		}
+		s.syncMediaRegistry(cfg)
 	}
-
-	s.syncMediaRegistry(cfg)
 	hasKey, keySrc, err := s.geminiAPIKeyState(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
@@ -380,6 +390,8 @@ func (s *Server) testGeminiProvider(w http.ResponseWriter, r *http.Request) {
 		ResolveAPIKey:  resolver,
 		HTTPClient:     s.opts.GeminiHTTPClient,
 		AllowLocalhost: s.opts.AllowLocalhostMCP,
+		BlockPrivate:   s.opts.BlockPrivateMedia,
+		MaxDownload:    cfg.AssetStorage.MaxAssetBytes,
 	})
 	res := provider.TestConnection(r.Context())
 	if res.Tools == nil {
@@ -401,16 +413,28 @@ func (s *Server) putMediaRouting(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	for field, list := range map[string][]string{"image": in.Image, "video": in.Video, "audio": in.Audio} {
+	routingFields := []struct {
+		name string
+		list []string
+	}{
+		{"image", in.Image},
+		{"video", in.Video},
+		{"audio", in.Audio},
+	}
+	for _, rf := range routingFields {
+		if len(rf.list) > 64 {
+			s.fail(w, r, invalid(rf.name, "Die Prioritätsliste darf höchstens 64 Einträge enthalten."))
+			return
+		}
 		seen := map[string]bool{}
-		for i, id := range list {
+		for i, id := range rf.list {
 			id = strings.TrimSpace(id)
 			if !mcpIDRe.MatchString(id) {
-				s.fail(w, r, invalid(fmt.Sprintf("%s.%d", field, i), "Ungültige Provider-ID in der Prioritätsliste."))
+				s.fail(w, r, invalid(fmt.Sprintf("%s.%d", rf.name, i), "Ungültige Provider-ID in der Prioritätsliste."))
 				return
 			}
 			if seen[id] {
-				s.fail(w, r, invalid(fmt.Sprintf("%s.%d", field, i), fmt.Sprintf("Doppelte Provider-ID „%s“ in der Prioritätsliste.", id)))
+				s.fail(w, r, invalid(fmt.Sprintf("%s.%d", rf.name, i), fmt.Sprintf("Doppelte Provider-ID „%s“ in der Prioritätsliste.", id)))
 				return
 			}
 			seen[id] = true
@@ -571,9 +595,15 @@ func (s *Server) resetMediaBudget(w http.ResponseWriter, r *http.Request) {
 
 func validateGeminiProviderInput(g media.GeminiConfig, apiKey *string) error {
 	if g.BaseURL != "" {
+		if len(g.BaseURL) > 2048 {
+			return invalid("baseUrl", "Die Basis-URL darf höchstens 2048 Zeichen lang sein.")
+		}
 		u, err := url.Parse(g.BaseURL)
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			return invalid("baseUrl", "Gib eine gültige http(s)-Basis-URL für die Gemini API an.")
+		}
+		if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return invalid("baseUrl", "Die Gemini-Basis-URL darf keine Zugangsdaten, Query-Parameter oder Fragmente enthalten.")
 		}
 	}
 	if g.ImageModel != "" && !media.ValidateGeminiModel(g.ImageModel) {

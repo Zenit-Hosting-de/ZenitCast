@@ -199,8 +199,13 @@ func (s *Server) syncMediaRegistry(cfg settings.MediaConfig) {
 			ResolveAPIKey:  s.resolveGeminiAPIKey,
 			HTTPClient:     s.opts.GeminiHTTPClient,
 			AllowLocalhost: s.opts.AllowLocalhostMCP,
+			BlockPrivate:   s.opts.BlockPrivateMedia,
 			MaxDownload:    cfg.AssetStorage.MaxAssetBytes,
 		}))
+	}
+	var resolveMCPSecret media.SecretResolver
+	if s.mcpSecrets != nil {
+		resolveMCPSecret = s.mcpSecrets.MCPAPIKey
 	}
 	for _, srv := range cfg.Servers {
 		if !srv.Enabled {
@@ -213,9 +218,11 @@ func (s *Server) syncMediaRegistry(cfg settings.MediaConfig) {
 			Config:         srv,
 			Presets:        s.mcpPresets,
 			Store:          s.assetStore,
-			ResolveSecret:  s.mcpSecrets.MCPAPIKey,
+			ResolveSecret:  resolveMCPSecret,
 			Dial:           s.mcpDial,
 			AllowLocalhost: s.opts.AllowLocalhostMCP,
+			BlockPrivate:   s.opts.BlockPrivateMedia,
+			MaxDownload:    cfg.AssetStorage.MaxAssetBytes,
 		}))
 	}
 	s.mediaReg.Replace(providers)
@@ -444,6 +451,9 @@ func (s *Server) deleteMCPServer(w http.ResponseWriter, r *http.Request) {
 
 	removed := cfg.Servers[idx]
 	cfg.Servers = append(cfg.Servers[:idx], cfg.Servers[idx+1:]...)
+	cfg.Routing.Image = removeStringItem(cfg.Routing.Image, id)
+	cfg.Routing.Video = removeStringItem(cfg.Routing.Video, id)
+	cfg.Routing.Audio = removeStringItem(cfg.Routing.Audio, id)
 	if err := s.mcpCfg.SaveMedia(r.Context(), cfg, version, auth.Actor(r.Context()), "MCP-Server entfernt: "+id); err != nil {
 		s.fail(w, r, err)
 		return
@@ -541,7 +551,7 @@ func (s *Server) prepareMCPServerCall(ctx context.Context, id string) (settings.
 	if err != nil {
 		return settings.MCPServerConfig{}, mcpclient.ServerConfig{}, err
 	}
-	clientCfg := media.BuildClientConfig(srv, apiKey, s.mcpPresets, s.opts.AllowLocalhostMCP, false)
+	clientCfg := media.BuildClientConfig(srv, apiKey, s.mcpPresets, s.opts.AllowLocalhostMCP, s.opts.BlockPrivateMedia)
 	return srv, clientCfg, nil
 }
 
@@ -769,6 +779,19 @@ func cloneStringMap(m map[string]string) map[string]string {
 	out := make(map[string]string, len(m))
 	for k, v := range m {
 		out[k] = v
+	}
+	return out
+}
+
+func removeStringItem(list []string, target string) []string {
+	if len(list) == 0 {
+		return list
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if item != target {
+			out = append(out, item)
+		}
 	}
 	return out
 }

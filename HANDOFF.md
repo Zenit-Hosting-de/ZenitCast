@@ -9,14 +9,15 @@ Auf Basis der MCP- & Multi-Modal-Media-Schicht (`feat/agent-pipe-5f901d0c-backen
      - **Authentifizierung**: Sendet API-Key ausschließlich im Header `x-goog-api-key` (niemals als URL-Query-Parameter), aufgelöst in der Reihenfolge **AES-GCM Vault (`ScopeMediaAPIKey = "media.apikey"`) -> `GEMINI_API_KEY` / `GEMINI_API_KEY_FILE` -> `ZENITCAST_GEMINI_API_KEY`**. Klartext-Keys erscheinen niemals in Settings, Logs, Fehlern, Audit-Logs oder HTTP-Antworten.
      - **Imagen 4 (`CapabilityImage`)**: Synchroner Aufruf von `POST {baseUrl}/models/{imageModel}:predict` (Standard `imagen-4.0-generate-001`; wählbar `imagen-4.0-fast-generate-001`, `imagen-4.0-ultra-generate-001`), Aspect-Ratio-Normalisierung (inkl. `4:5 -> 3:4`), Base64-Dekodierung & atomare Speicherung im `AssetStore`.
      - **Veo 3.1 / Veo 3.1 Fast (`CapabilityVideo`)**: Asynchroner Aufruf von `POST {baseUrl}/models/{videoModel}:predictLongRunning` (`veo-3.1-generate-preview` bzw. `veo-3.1-fast-generate-preview`), LRO-Operation-Polling (`GET {baseUrl}/{operationName}`) mit strikter Operation-Name-Validierung, konfigurierbarem Polling-Intervall & Timeout, Retry bei transienten 5xx-Polls, Unterstützung für Inline-Base64 & Files-API-URI-Download.
-     - **Download- & SSRF-Schutz**: `netguard`-geschützte HTTP-Clients, API-Requests ohne Redirects, Video-Download-Client entfernt `x-goog-api-key` & `Authorization` zwingend bei Cross-Host-Redirects (z. B. signierte Google-Storage-URLs) und begrenzt Downloadgröße (`MaxAssetBytes`).
-     - **Verbindungstest (`TestConnection`)**: Prüft `GET {baseUrl}/models?pageSize=100` und liefert `mcpclient.ProbeResult` mit Latenz, Modell-Tools und vollständig redigierten Fehlern.
-     - **Strukturierte Fehlerklassifikation**: `ErrRateLimited` (HTTP 429 / `RESOURCE_EXHAUSTED`), `ErrProviderAuth` (401/403), `ErrTimeout`, `ErrProviderUnavailable` (5xx), `ErrBudgetExceeded`, `ProviderError`.
+     - **Download- & SSRF-Schutz**: `netguard`-geschützte HTTP-Clients (inkl. `BlockPrivateMedia` aus `ZENITCAST_SOURCES_BLOCK_PRIVATE`), API-Requests ohne Redirects, Video-Download-Client prüft bei jedem Redirect-Hop gegen den ursprünglichen Request-Origin (`via[0]`, inkl. Schema-, Host- & Port-Abgleich sowie Ablehnung von Non-HTTP(S)-Schemas), entfernt `x-goog-api-key` & `Authorization` zwingend bei Cross-Origin-Weiterleitungen und Schema-Downgrades, validiert `Content-Type` (`video/*` / `image/*`) und begrenzt Download- sowie JSON-Antwortgrößen strikt (`MaxAssetBytes` / `maxGeminiJSONBytes`).
+     - **Verbindungstest (`TestConnection`)**: Prüft `GET {baseUrl}/models?pageSize=100` inkl. strikter JSON-Validierung und liefert `mcpclient.ProbeResult` mit Latenz, Modell-Tools und vollständig redigierten Fehlern.
+     - **Strukturierte Fehlerklassifikation**: `ErrRateLimited` (HTTP 429 / `RESOURCE_EXHAUSTED`), `ErrProviderAuth` (401/403), `ErrTimeout`, `ErrProviderUnavailable` (5xx), `ErrBudgetExceeded`, `content_filtered` (`raiMediaFilteredReasons`), `ProviderError`.
+     - **Provider-Timeouts**: Implementiert `media.TimeoutEstimator`, damit konfigurierte Gemini-`timeoutSeconds` (bis 1800 s) vom `media.Router` respektiert werden.
 
 2. **Budget-Guard (`internal/media/budget.go`)**:
    - `ProviderBudgetConfig` pro Provider: `monthlyCostLimitUsd`, `monthlyAssetLimit`, `warnThresholdPct` (1..99, Default 80 %), `hardStop` (Default `true`), optionale `costPerAssetUsd`-Overrides pro Capability (`image`, `video`, `audio`).
-   - Race-sichere `Reserve` -> `Commit` / `Release`-Buchung (verhindert parallele Budget-Überschreitungen; fehlgeschlagene Aufrufe geben ihre Reservierung sofort frei).
-   - `FileBudgetStore` (atomare JSON-Persistenz `<mediaDir>/budget-usage.json`, `0640`) + `MemoryBudgetStore` für Tests.
+   - Race-sichere `Reserve` -> `Commit` / `Release`-Buchung (verhindert parallele Budget-Überschreitungen; fehlgeschlagene Aufrufe geben ihre Reservierung sofort frei; `OnWarning`-Callbacks laufen deadlock-frei außerhalb des Locks; Budget-Commits laufen `WithoutCancel`-geschützt).
+   - `FileBudgetStore` (atomare JSON-Persistenz `<mediaDir>/budget-usage.json`, `0640`, inkl. Symlink-Schutz) + `MemoryBudgetStore` für Tests.
    - Liefert detaillierten `ProviderBudgetStatus` (`status`: `unlimited` | `ok` | `warning` | `exceeded`, `usedCostUsd`, `usedAssets`, `assetsByKind`, `costUtilizationPct`, `assetUtilizationPct`, `utilizationPct`, `warning`, `blocked`), Warn-Logging & Monats-Reset (`ResetMonth`).
 
 3. **Smart-Fallback-Chain (`internal/media/router.go`, `internal/pipeline/media.go`)**:
@@ -30,7 +31,8 @@ Auf Basis der MCP- & Multi-Modal-Media-Schicht (`feat/agent-pipe-5f901d0c-backen
    - `defaults/config/media.json`, `defaults/schemas/config/media.schema.json`, `internal/settings/`: Erweitert um `gemini`, `routing` und `budgets` (abwärtskompatibel; Klartext-`apiKey` im JSON-Schema verboten; MCP-Server-ID `"gemini"` reserviert).
    - `internal/web/vault.go`: Scope `ScopeMediaAPIKey = "media.apikey"` (`PutMediaAPIKey`, `MediaAPIKey`, `DeleteMediaAPIKey`, `MediaProvidersWithAPIKey`).
    - `internal/audit/audit.go`: `media.provider.update`, `media.provider.test`, `media.routing.update`, `media.budget.update`, `media.budget.reset` (`TargetMediaProvider = "media_provider"`).
-   - `cmd/zenitcast/wire.go` & `internal/web/server.go`: Gemeinsame Instanzen von `*media.Registry`, `*media.BudgetGuard` (`FileBudgetStore`), `*media.Router` und `GEMINI_API_KEY`-Fallback live synchronisiert über `/api/media/*`, `/api/mcp/*` und `/api/config/media`.
+   - `cmd/zenitcast/wire.go` & `internal/web/server.go`: Gemeinsame Instanzen von `*media.Registry`, `*media.BudgetGuard` (`FileBudgetStore`), `*media.Router`, `BlockPrivateMedia`-Wiring und `GEMINI_API_KEY`-Fallback live synchronisiert über `/api/media/*`, `/api/mcp/*`, `/api/config/media` sowie `settings.Service.Subscribe` (Multi-Instance-Pub/Sub).
+   - Zusätzliche API-Härtung: Ablehnung von Userinfo/Query/Fragment in `gemini.baseUrl`, Ablehnung widersprüchlicher `apiKey`+`clearApiKey`-Kombinationen (HTTP 422), Bereinigung gelöschter MCP-Server-IDs aus `routing`, HTTP-Mapping für `429 budget_exceeded`, `429 rate_limited` und `504 timeout` bei `/api/drafts/{id}/media/regenerate`.
 
 ## REST-API-Vertrag (für Frontend-Ebene `web/`)
 
@@ -100,12 +102,13 @@ Alle Endpunkte liegen unter `/api/media/*` (zusätzlich zu den bestehenden `/api
 - **`POST /api/media/budgets/{providerId}/reset`** (`admin`) → `200 OK` (`ProviderBudgetStatus`):
   Optionaler Body `{ month?: "YYYY-MM" }` (Standard aktueller UTC-Monat).
 - **`POST /api/drafts/{id}/media/regenerate`** (`editor`):
-  Antwortet zusätzlich mit HTTP `429` (`code: "budget_exceeded"`), falls der Budget-Guard alle Kandidaten blockiert.
+  Antwortet mit HTTP `429` (`code: "budget_exceeded"` bzw. `code: "rate_limited"`) oder `504` (`code: "timeout"`), falls Budget-Guard, Rate-Limits oder Timeouts alle Kandidaten blockieren.
 
 ## Verifikation
-- `gofmt -l` auf allen geänderten/neuen Go-Dateien: **PASS** (0 Abweichungen)
-- `go vet ./...`: **PASS**
-- `go test -race -count=1 ./...`: **PASS** (alle 31 Pakete grün, race-frei; inkl. Mock-HTTP-Server-Tests für Imagen 4, asynchrones Veo-3.1-LRO-Polling, Cross-Host-Redirect-Header-Strip, Timeout, 429/401-Klassifikation, SSRF-Block, Smart-Fallback-Chain, Budget-Guard mit Warnung/Hard-Stop/FileBudgetStore-Persistenz/20-Goroutine-Concurrency, Settings-Schema & RBAC/AES-GCM-Vault-Handler-Tests)
-- `go test -count=20 ./internal/settings/...`: **PASS**
+- `make fmt-check` (`gofmt -l` auf allen Go-Dateien im Repository): **PASS** (0 Abweichungen)
+- `make vet` (`go vet ./...`): **PASS**
+- `make validate-json`: **PASS**
+- `staticcheck ./...` (`honnef.co/go/tools/cmd/staticcheck@2026.2.2`): **PASS** (0 Befunde)
+- `go test -race -count=1 ./...`: **PASS** (alle Pakete grün, race-frei; inkl. Mock-HTTP-Server-Tests für Imagen 4, asynchrones Veo-3.1-LRO-Polling, 2-Hop-Cross-Origin- & Schema-Downgrade-Redirect-Header-Strip, Content-Type- & Safety-Filter-Prüfung, Non-JSON-Probe-Ablehnung, Timeout, 429/401-Klassifikation, SSRF-Block, Smart-Fallback-Chain inkl. `TimeoutEstimator` & `FallbackError`-Unwrap, Budget-Guard mit Warnung/Soft-Mode/Hard-Stop/Re-Entrant-Callback/FileBudgetStore-Persistenz & Symlink-Schutz/20-Goroutine-Concurrency, Settings-Schema & RBAC/AES-GCM-Vault-Handler-Tests)
 - `go mod verify`: **PASS**
 - `CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/zenitcast`: **PASS**

@@ -236,7 +236,8 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
 		Presets: presets, Registry: registry, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, AllowCustomCommands: cfg.AllowCustomCommands,
-		MediaStorageDir: mediaStorageDir, Media: mediaReg, MediaRouter: mediaRouter, MediaBudget: mediaBudget,
+		BlockPrivateMedia: cfg.SourcesBlockPrivate,
+		MediaStorageDir:   mediaStorageDir, Media: mediaReg, MediaRouter: mediaRouter, MediaBudget: mediaBudget,
 		AssetStore: mediaStore, GeminiAPIKey: cfg.GeminiAPIKey,
 		Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})

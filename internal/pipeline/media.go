@@ -129,10 +129,14 @@ func NewMediaOrchestrator(opts MediaOrchestratorOptions) *MediaOrchestrator {
 		reg = router.Registry()
 	}
 	if router == nil && reg != nil {
+		routerVideoTimeout := opts.VideoTimeout
+		if routerVideoTimeout <= 0 && opts.AssetTimeout > 0 && opts.AssetTimeout < DefaultAssetTimeout {
+			routerVideoTimeout = opts.AssetTimeout
+		}
 		router = media.NewRouter(media.RouterOptions{
 			Registry:     reg,
-			AssetTimeout: timeout,
-			VideoTimeout: videoTimeout,
+			AssetTimeout: opts.AssetTimeout,
+			VideoTimeout: routerVideoTimeout,
 			Logger:       log,
 			Now:          now,
 		})
@@ -213,6 +217,9 @@ func (o *MediaOrchestrator) GenerateAsset(ctx context.Context, req AssetGenerate
 
 	pid := strings.TrimSpace(req.ProviderID)
 	if pid != "" {
+		if o.registry == nil {
+			return publish.MediaAttachment{}, fmt.Errorf("%w: %s", ErrNoMediaProvider, pid)
+		}
 		p, ok := o.registry.Get(pid)
 		if !ok || !p.Supports(req.Kind) {
 			return publish.MediaAttachment{}, fmt.Errorf("%w: %s", ErrNoMediaProvider, pid)
@@ -225,6 +232,9 @@ func (o *MediaOrchestrator) GenerateAsset(ctx context.Context, req AssetGenerate
 	attachments, attempts, err := o.generateViaRouter(ctx, req.Platform, req.Kind, prompt, aspectRatio, pid)
 	if len(attachments) > 0 {
 		return attachments[0], nil
+	}
+	if errors.Is(err, media.ErrProviderNotFound) {
+		return publish.MediaAttachment{}, fmt.Errorf("%w: %s", ErrNoMediaProvider, req.Kind)
 	}
 	return publish.MediaAttachment{}, &MediaGenerationError{Kind: string(req.Kind), Attempts: attempts, Cause: err}
 }

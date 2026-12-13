@@ -159,6 +159,7 @@ func newMediaProviderHarness(t *testing.T, envGeminiKey string) *mediaProviderHa
 	s.handle("PUT /api/media/budgets/{providerId}", admin, s.putMediaBudget)
 	s.handle("POST /api/media/budgets/{providerId}/reset", admin, s.resetMediaBudget)
 	s.handle("POST /api/mcp/servers", admin, s.createMCPServer)
+	s.handle("DELETE /api/mcp/servers/{id}", admin, s.deleteMCPServer)
 	s.handle("POST /api/drafts/{id}/media/regenerate", editor, s.regenerateDraftMedia)
 
 	return &mediaProviderHarness{
@@ -352,6 +353,28 @@ func TestMediaSettingsGeminiVaultEnvRoutingAndBudgets(t *testing.T) {
 			t.Fatalf("secret leaked into audit entry %s: %s", e.Action, string(e.Details))
 		}
 	}
+
+	// 8. Validation hardening: conflicting apiKey + clearApiKey and query/userinfo in baseUrl rejected (422).
+	if rec := h.do(http.MethodPatch, "/api/media/providers/gemini", domain.RoleAdmin, `{"apiKey":"abc","clearApiKey":true}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("conflicting apiKey+clearApiKey = %d, want 422", rec.Code)
+	}
+	if rec := h.do(http.MethodPatch, "/api/media/providers/gemini", domain.RoleAdmin, `{"baseUrl":"https://generativelanguage.googleapis.com/v1beta?key=secret"}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("query in baseUrl = %d, want 422", rec.Code)
+	}
+	if rec := h.do(http.MethodPatch, "/api/media/providers/gemini", domain.RoleAdmin, `{"baseUrl":"https://user:pass@generativelanguage.googleapis.com/v1beta"}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("userinfo in baseUrl = %d, want 422", rec.Code)
+	}
+
+	// 9. Deleting an MCP server prunes its stale ID from Smart-Fallback routing lists.
+	if rec := h.do(http.MethodDelete, "/api/mcp/servers/openart", domain.RoleAdmin, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE openart = %d, want 204 (%s)", rec.Code, rec.Body.String())
+	}
+	routingAfterDelete := h.router.Routing()
+	for _, id := range append(append([]string{}, routingAfterDelete.Image...), routingAfterDelete.Video...) {
+		if id == "openart" {
+			t.Fatalf("expected deleted server openart pruned from routing, got %+v", routingAfterDelete)
+		}
+	}
 }
 
 func TestRegenerateDraftMediaReturns429WhenBudgetExceeded(t *testing.T) {
@@ -390,11 +413,33 @@ func TestRegenerateDraftMediaReturns429WhenBudgetExceeded(t *testing.T) {
 	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "budget_exceeded") {
 		t.Fatalf("expected 429 budget_exceeded, got %d: %s", rec.Code, rec.Body.String())
 	}
+
+	// Rate limit -> 429 rate_limited, Timeout -> 504 timeout.
+	h.srv.mediaReg.Upsert(&stubWebMediaProvider{
+		id:   "rate-limited",
+		caps: []media.Capability{media.CapabilityImage},
+		err:  &media.ProviderError{ProviderID: "rate-limited", Code: "rate_limited", StatusCode: 429, Message: "quota", Retryable: true, Cause: media.ErrRateLimited},
+	})
+	recRL := h.do(http.MethodPost, "/api/drafts/"+draftID.String()+"/media/regenerate", domain.RoleEditor, `{"kind":"image","providerId":"rate-limited","version":1}`)
+	if recRL.Code != http.StatusTooManyRequests || !strings.Contains(recRL.Body.String(), "rate_limited") {
+		t.Fatalf("expected 429 rate_limited, got %d: %s", recRL.Code, recRL.Body.String())
+	}
+
+	h.srv.mediaReg.Upsert(&stubWebMediaProvider{
+		id:   "timed-out",
+		caps: []media.Capability{media.CapabilityImage},
+		err:  &media.ProviderError{ProviderID: "timed-out", Code: "timeout", Message: "timed out", Retryable: true, Cause: media.ErrTimeout},
+	})
+	recTO := h.do(http.MethodPost, "/api/drafts/"+draftID.String()+"/media/regenerate", domain.RoleEditor, `{"kind":"image","providerId":"timed-out","version":1}`)
+	if recTO.Code != http.StatusGatewayTimeout || !strings.Contains(recTO.Body.String(), "timeout") {
+		t.Fatalf("expected 504 timeout, got %d: %s", recTO.Code, recTO.Body.String())
+	}
 }
 
 type stubWebMediaProvider struct {
 	id   string
 	caps []media.Capability
+	err  error
 }
 
 func (s *stubWebMediaProvider) ID() string                       { return s.id }
@@ -409,7 +454,7 @@ func (s *stubWebMediaProvider) Supports(c media.Capability) bool {
 	return false
 }
 func (s *stubWebMediaProvider) Generate(context.Context, media.GenerateRequest) (*media.GenerateResult, error) {
-	return nil, nil
+	return nil, s.err
 }
 func (s *stubWebMediaProvider) TestConnection(context.Context) mcpclient.ProbeResult {
 	return mcpclient.ProbeResult{OK: true}

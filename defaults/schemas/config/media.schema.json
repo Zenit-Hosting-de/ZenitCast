@@ -19,6 +19,7 @@
     "budgets": {
       "type": "object",
       "maxProperties": 64,
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
       "additionalProperties": { "$ref": "#/$defs/providerBudget" }
     },
     "servers": {
@@ -38,7 +39,7 @@
         "videoModel": { "type": "string", "maxLength": 128 },
         "fastVideoModel": { "type": "string", "maxLength": 128 },
         "useFastVideo": { "type": "boolean" },
-        "videoDurationSeconds": { "type": "integer", "minimum": 0, "maximum": 60 },
+        "videoDurationSeconds": { "type": "integer", "minimum": 0, "maximum": 8 },
         "videoResolution": { "enum": ["", "720p", "1080p"] },
         "pollIntervalSeconds": { "type": "integer", "minimum": 0, "maximum": 60 },
         "timeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 1800 }

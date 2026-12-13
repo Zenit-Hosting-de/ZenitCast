@@ -388,4 +388,198 @@ func TestGeminiProviderTestConnectionSuccessAndMissingKey(t *testing.T) {
 	if !res.OK || res.ServerInfo == nil || res.ServerInfo.Name != "Google Gemini API" || len(res.Tools) != 2 {
 		t.Fatalf("unexpected probe result: %+v", res)
 	}
+
+	// Non-JSON 200 OK (e.g. HTML proxy error page) must fail TestConnection!
+	htmlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html><body>Captive Portal</body></html>"))
+	}))
+	defer htmlSrv.Close()
+	badJSONProv := NewGeminiProvider(GeminiProviderOptions{
+		Config:         GeminiConfig{Enabled: true, BaseURL: htmlSrv.URL},
+		ResolveAPIKey:  func(context.Context) (string, error) { return sampleKey, nil },
+		AllowLocalhost: true,
+	})
+	if badRes := badJSONProv.TestConnection(context.Background()); badRes.OK || badRes.Error == "" {
+		t.Fatalf("expected non-JSON 200 OK to fail probe, got %+v", badRes)
+	}
+}
+
+func TestGeminiProviderHardeningRedirectsContentTypeAndSafetyFilter(t *testing.T) {
+	ctx := context.Background()
+	const sampleKey = "gemini-hardening-secret-key-88"
+	mp4Bytes := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0, 0, 0, 0, 'm', 'p', '4', '2', 'i', 's', 'o', 'm'}
+
+	t.Run("2-hop redirect on same host different port strips x-goog-api-key on every hop", func(t *testing.T) {
+		var step1Key, step2Key atomic.Value
+		step1Key.Store("")
+		step2Key.Store("")
+
+		var cdnSrv *httptest.Server
+		cdnSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/step1":
+				step1Key.Store(r.Header.Get(geminiAPIKeyHeader))
+				// Second hop stays on the same CDN host/port!
+				// Must STILL strip x-goog-api-key (which net/http copies from via[0]).
+				http.Redirect(w, r, cdnSrv.URL+"/step2", http.StatusFound)
+			case "/step2":
+				step2Key.Store(r.Header.Get(geminiAPIKeyHeader))
+				w.Header().Set("Content-Type", "video/mp4")
+				_, _ = w.Write(mp4Bytes)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer cdnSrv.Close()
+
+		var apiSrv *httptest.Server
+		apiSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(geminiAPIKeyHeader) != sampleKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			switch {
+			case r.Method == http.MethodPost:
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name": "models/veo-3.1-generate-preview/operations/op-2hop",
+					"done": true,
+					"response": map[string]any{
+						"generateVideoResponse": map[string]any{
+							"generatedSamples": []map[string]any{
+								{"video": map[string]any{"uri": apiSrv.URL + "/files/v1:download", "mimeType": "video/mp4"}},
+							},
+						},
+					},
+				})
+			case r.URL.Path == "/files/v1:download":
+				// Same hostname (127.0.0.1), different port -> cross-origin!
+				http.Redirect(w, r, cdnSrv.URL+"/step1", http.StatusFound)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer apiSrv.Close()
+
+		store, err := NewLocalAssetStore(LocalAssetStoreOptions{Dir: filepath.Join(t.TempDir(), "assets")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := NewGeminiProvider(GeminiProviderOptions{
+			Config:         GeminiConfig{Enabled: true, BaseURL: apiSrv.URL},
+			Store:          store,
+			ResolveAPIKey:  func(context.Context) (string, error) { return sampleKey, nil },
+			AllowLocalhost: true,
+		})
+		res, err := p.Generate(ctx, GenerateRequest{Capability: CapabilityVideo, Prompt: "two-hop test"})
+		if err != nil || len(res.Assets) != 1 {
+			t.Fatalf("expected video download to succeed, got res=%+v err=%v", res, err)
+		}
+		if got := step1Key.Load().(string); got != "" {
+			t.Fatalf("hop 1 leaked x-goog-api-key: %q", got)
+		}
+		if got := step2Key.Load().(string); got != "" {
+			t.Fatalf("hop 2 leaked x-goog-api-key: %q", got)
+		}
+	})
+
+	t.Run("scheme downgrade and non-http redirect policy", func(t *testing.T) {
+		origReq, _ := http.NewRequest(http.MethodGet, "https://generativelanguage.googleapis.com/files/v1", nil)
+		origReq.Header.Set(geminiAPIKeyHeader, sampleKey)
+		origReq.Header.Set("Authorization", "Bearer "+sampleKey)
+
+		downReq, _ := http.NewRequest(http.MethodGet, "http://generativelanguage.googleapis.com/files/v1", nil)
+		downReq.Header.Set(geminiAPIKeyHeader, sampleKey)
+		downReq.Header.Set("Authorization", "Bearer "+sampleKey)
+		if err := stripCredsOnCrossOriginRedirect(downReq, []*http.Request{origReq}); err != nil {
+			t.Fatalf("unexpected error on downgrade check: %v", err)
+		}
+		if downReq.Header.Get(geminiAPIKeyHeader) != "" || downReq.Header.Get("Authorization") != "" {
+			t.Fatalf("scheme downgrade MUST strip credentials, got headers=%v", downReq.Header)
+		}
+
+		fileReq, _ := http.NewRequest(http.MethodGet, "file:///etc/passwd", nil)
+		if err := stripCredsOnCrossOriginRedirect(fileReq, []*http.Request{origReq}); err == nil {
+			t.Fatal("expected non-http(s) redirect scheme to be rejected")
+		}
+	})
+
+	t.Run("non-video content-type on download is rejected", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name": "models/veo-3.1-generate-preview/operations/op-html",
+					"done": true,
+					"response": map[string]any{
+						"generateVideoResponse": map[string]any{
+							"generatedSamples": []map[string]any{
+								{"video": map[string]any{"uri": srv.URL + "/files/bad", "mimeType": "video/mp4"}},
+							},
+						},
+					},
+				})
+				return
+			}
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html>error</html>"))
+		}))
+		defer srv.Close()
+
+		store, _ := NewLocalAssetStore(LocalAssetStoreOptions{Dir: filepath.Join(t.TempDir(), "assets")})
+		p := NewGeminiProvider(GeminiProviderOptions{
+			Config:         GeminiConfig{Enabled: true, BaseURL: srv.URL},
+			Store:          store,
+			ResolveAPIKey:  func(context.Context) (string, error) { return sampleKey, nil },
+			AllowLocalhost: true,
+		})
+		_, err := p.Generate(ctx, GenerateRequest{Capability: CapabilityVideo, Prompt: "bad ct"})
+		var perr *ProviderError
+		if !errors.As(err, &perr) || perr.Code != "invalid_response" {
+			t.Fatalf("expected invalid_response ProviderError, got %v", err)
+		}
+	})
+
+	t.Run("Veo safety filter reasons surfaced as content_filtered", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "models/veo-3.1-generate-preview/operations/op-rai",
+				"done": true,
+				"response": map[string]any{
+					"generateVideoResponse": map[string]any{
+						"raiMediaFilteredCount":   1,
+						"raiMediaFilteredReasons": []string{"Safety policy violation"},
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		store, _ := NewLocalAssetStore(LocalAssetStoreOptions{Dir: filepath.Join(t.TempDir(), "assets")})
+		p := NewGeminiProvider(GeminiProviderOptions{
+			Config:         GeminiConfig{Enabled: true, BaseURL: srv.URL},
+			Store:          store,
+			ResolveAPIKey:  func(context.Context) (string, error) { return sampleKey, nil },
+			AllowLocalhost: true,
+		})
+		_, err := p.Generate(ctx, GenerateRequest{Capability: CapabilityVideo, Prompt: "filtered"})
+		var perr *ProviderError
+		if !errors.As(err, &perr) || perr.Code != "content_filtered" || perr.Retryable || !strings.Contains(perr.Message, "Safety policy violation") {
+			t.Fatalf("expected non-retryable content_filtered error, got %v", err)
+		}
+	})
+
+	t.Run("dot operation name segments rejected", func(t *testing.T) {
+		for _, bad := range []string{".", "models/./operations/1", "models/../operations/1", "/operations/1"} {
+			if isSafeOperationName(bad) {
+				t.Errorf("isSafeOperationName(%q) = true, want false", bad)
+			}
+		}
+		if !isSafeOperationName("models/veo-3.1-generate-preview/operations/abc-123") {
+			t.Error("valid operation name rejected")
+		}
+	})
 }

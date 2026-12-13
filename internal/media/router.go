@@ -16,6 +16,7 @@ import (
 const (
 	DefaultRouterAssetTimeout = 90 * time.Second
 	DefaultRouterVideoTimeout = 10 * time.Minute
+	MaxRouterTimeout          = 30 * time.Minute
 )
 
 // RoutingConfig defines the Smart-Fallback-Chain provider priority per media
@@ -96,6 +97,7 @@ type FallbackAttempt struct {
 type FallbackError struct {
 	Capability Capability
 	Attempts   []FallbackAttempt
+	lastErr    error
 }
 
 func (e *FallbackError) Error() string {
@@ -106,12 +108,14 @@ func (e *FallbackError) Error() string {
 	return fmt.Sprintf("Media-Generierung (%s) über %s fehlgeschlagen: %s", e.Capability, last.ProviderID, last.Error)
 }
 
-func (e *FallbackError) Unwrap() error {
+func (e *FallbackError) Unwrap() []error {
+	errs := []error{ErrAllProvidersFailed}
 	if len(e.Attempts) == 0 {
-		return ErrAllProvidersFailed
+		return errs
 	}
 	allBudget := true
 	allRateLimited := true
+	allTimeout := true
 	for _, a := range e.Attempts {
 		if !a.BudgetStop {
 			allBudget = false
@@ -119,14 +123,23 @@ func (e *FallbackError) Unwrap() error {
 		if !a.RateLimited {
 			allRateLimited = false
 		}
+		if a.Reason != "timeout" {
+			allTimeout = false
+		}
 	}
 	if allBudget {
-		return ErrBudgetExceeded
+		errs = append(errs, ErrBudgetExceeded)
 	}
 	if allRateLimited {
-		return ErrRateLimited
+		errs = append(errs, ErrRateLimited)
 	}
-	return ErrAllProvidersFailed
+	if allTimeout {
+		errs = append(errs, ErrTimeout)
+	}
+	if len(e.Attempts) == 1 && e.lastErr != nil {
+		errs = append(errs, e.lastErr)
+	}
+	return errs
 }
 
 // RouterOptions configures a Smart-Fallback-Chain Router.
@@ -144,24 +157,28 @@ type RouterOptions struct {
 // configurable priority chains, automatic fallback on rate limits / errors /
 // budget limits, and Budget-Guard enforcement. Safe for concurrent use.
 type Router struct {
-	mu           sync.RWMutex
-	registry     *Registry
-	budget       *BudgetGuard
-	routing      RoutingConfig
-	assetTimeout time.Duration
-	videoTimeout time.Duration
-	log          *slog.Logger
-	now          func() time.Time
+	mu                 sync.RWMutex
+	registry           *Registry
+	budget             *BudgetGuard
+	routing            RoutingConfig
+	assetTimeout       time.Duration
+	videoTimeout       time.Duration
+	customAssetTimeout bool
+	customVideoTimeout bool
+	log                *slog.Logger
+	now                func() time.Time
 }
 
 // NewRouter creates a new Smart-Fallback-Chain Router.
 func NewRouter(opts RouterOptions) *Router {
+	customAsset := opts.AssetTimeout > 0
 	assetTimeout := opts.AssetTimeout
-	if assetTimeout <= 0 {
+	if !customAsset {
 		assetTimeout = DefaultRouterAssetTimeout
 	}
+	customVideo := opts.VideoTimeout > 0
 	videoTimeout := opts.VideoTimeout
-	if videoTimeout <= 0 {
+	if !customVideo {
 		videoTimeout = DefaultRouterVideoTimeout
 	}
 	log := opts.Logger
@@ -173,13 +190,15 @@ func NewRouter(opts RouterOptions) *Router {
 		now = time.Now
 	}
 	return &Router{
-		registry:     opts.Registry,
-		budget:       opts.Budget,
-		routing:      opts.Routing.WithDefaults(),
-		assetTimeout: assetTimeout,
-		videoTimeout: videoTimeout,
-		log:          log.With("component", "media.router"),
-		now:          now,
+		registry:           opts.Registry,
+		budget:             opts.Budget,
+		routing:            opts.Routing.WithDefaults(),
+		assetTimeout:       assetTimeout,
+		videoTimeout:       videoTimeout,
+		customAssetTimeout: customAsset,
+		customVideoTimeout: customVideo,
+		log:                log.With("component", "media.router"),
+		now:                now,
 	}
 }
 
@@ -338,12 +357,11 @@ func (r *Router) Generate(ctx context.Context, req GenerateRequest, preferredPro
 	}
 
 	fallbackEnabled := !forced && r.Routing().FallbackEnabled()
-	timeout := r.assetTimeout
-	if req.Capability == CapabilityVideo {
-		timeout = r.videoTimeout
-	}
 
-	var attempts []FallbackAttempt
+	var (
+		attempts []FallbackAttempt
+		lastErr  error
+	)
 	for idx, p := range candidates {
 		if ctx.Err() != nil {
 			return nil, attempts, ctx.Err()
@@ -362,12 +380,23 @@ func (r *Router) Generate(ctx context.Context, req GenerateRequest, preferredPro
 			var berr error
 			resv, budgetStatus, berr = r.budget.Reserve(ctx, p.ID(), req.Capability, providerEst)
 			if berr != nil {
+				if ctx.Err() != nil {
+					return nil, attempts, ctx.Err()
+				}
+				isBudgetStop := errors.Is(berr, ErrBudgetExceeded)
+				reason := "budget_error"
+				if isBudgetStop {
+					reason = "budget_exceeded"
+				} else {
+					r.log.Warn("media budget reservation failed", "provider", p.ID(), "err", mcpclient.RedactSecrets(berr.Error()))
+				}
+				lastErr = berr
 				msg := mcpclient.RedactSecrets(berr.Error())
 				attempts = append(attempts, FallbackAttempt{
 					ProviderID: p.ID(),
-					Reason:     "budget_exceeded",
+					Reason:     reason,
 					Error:      msg,
-					BudgetStop: errors.Is(berr, ErrBudgetExceeded),
+					BudgetStop: isBudgetStop,
 					At:         r.now().UTC(),
 				})
 				if !fallbackEnabled {
@@ -377,6 +406,7 @@ func (r *Router) Generate(ctx context.Context, req GenerateRequest, preferredPro
 			}
 		}
 
+		timeout := r.effectiveTimeout(p, req.Capability)
 		start := time.Now()
 		actx, cancel := context.WithTimeout(ctx, timeout)
 		res, err := p.Generate(actx, req)
@@ -389,8 +419,14 @@ func (r *Router) Generate(ctx context.Context, req GenerateRequest, preferredPro
 				if actualCost <= 0 && providerEst > 0 {
 					actualCost = providerEst * float64(len(res.Assets))
 				}
-				if committed, cerr := resv.Commit(ctx, len(res.Assets), actualCost); cerr == nil {
+				commitCtx, commitCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				committed, cerr := resv.Commit(commitCtx, len(res.Assets), actualCost)
+				commitCancel()
+				if cerr == nil {
 					budgetStatus = committed
+				} else {
+					r.log.Warn("media budget commit failed after successful generation",
+						"provider", p.ID(), "capability", req.Capability, "err", mcpclient.RedactSecrets(cerr.Error()))
 				}
 			}
 			if res.Metadata == nil {
@@ -414,9 +450,13 @@ func (r *Router) Generate(ctx context.Context, req GenerateRequest, preferredPro
 		if resv != nil {
 			resv.Release()
 		}
+		if ctx.Err() != nil {
+			return nil, attempts, ctx.Err()
+		}
 		if err == nil {
 			err = errors.New("Provider lieferte kein Media-Asset zurück")
 		}
+		lastErr = err
 		reason, rateLimited := classifyAttemptFailure(err)
 		msg := mcpclient.RedactSecrets(err.Error())
 		r.log.Warn("media provider attempt failed",
@@ -430,7 +470,7 @@ func (r *Router) Generate(ctx context.Context, req GenerateRequest, preferredPro
 			At:          r.now().UTC(),
 		})
 
-		if ctx.Err() != nil || !fallbackEnabled {
+		if !fallbackEnabled {
 			break
 		}
 	}
@@ -438,7 +478,37 @@ func (r *Router) Generate(ctx context.Context, req GenerateRequest, preferredPro
 	return nil, attempts, &FallbackError{
 		Capability: req.Capability,
 		Attempts:   attempts,
+		lastErr:    lastErr,
 	}
+}
+
+func (r *Router) effectiveTimeout(p Provider, cap Capability) time.Duration {
+	if cap == CapabilityVideo {
+		if r.customVideoTimeout {
+			return r.videoTimeout
+		}
+		if te, ok := p.(TimeoutEstimator); ok {
+			if d := te.TimeoutFor(cap); d > 0 {
+				if d > MaxRouterTimeout {
+					return MaxRouterTimeout
+				}
+				return d
+			}
+		}
+		return r.videoTimeout
+	}
+	if r.customAssetTimeout {
+		return r.assetTimeout
+	}
+	if te, ok := p.(TimeoutEstimator); ok {
+		if d := te.TimeoutFor(cap); d > 0 {
+			if d > MaxRouterTimeout {
+				return MaxRouterTimeout
+			}
+			return d
+		}
+	}
+	return r.assetTimeout
 }
 
 func classifyAttemptFailure(err error) (reason string, rateLimited bool) {

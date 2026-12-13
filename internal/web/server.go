@@ -104,6 +104,9 @@ type Options struct {
 	MCPClientFactory media.ClientDialer
 	// AllowLocalhostMCP permits loopback HTTP MCP/Gemini endpoints (tests).
 	AllowLocalhostMCP bool
+	// BlockPrivateMedia refuses RFC 1918 / private IP targets for MCP & Gemini
+	// HTTP calls and downloads (wired from ZENITCAST_SOURCES_BLOCK_PRIVATE).
+	BlockPrivateMedia bool
 	// GeminiAPIKey is the optional environment fallback key (GEMINI_API_KEY)
 	// used when no encrypted Gemini key is stored in the Vault.
 	GeminiAPIKey string
@@ -157,6 +160,7 @@ type Server struct {
 	probe      probeFunc // nil without Sessions
 	probeDelay time.Duration
 	probeRetry time.Duration
+	unsubMedia func() // unsubscribes settings.KeyMedia live sync on Close
 	bg         sync.WaitGroup
 	bgCtx      context.Context // canceled by Close
 	bgCancel   context.CancelFunc
@@ -280,6 +284,11 @@ func New(opts Options) (*Server, error) {
 		mediaGen:     mediaGen,
 	}
 	s.syncMediaRegistry(mediaCfg)
+	s.unsubMedia = opts.Settings.Subscribe(func(c settings.Change) {
+		if c.Key == settings.KeyMedia {
+			s.syncMediaRegistry(opts.Settings.Media())
+		}
+	})
 	s.hsts = strings.HasPrefix(s.origin, "https://")
 	s.probeDelay, s.probeRetry = autoProbeDelay, autoProbeRetry
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())

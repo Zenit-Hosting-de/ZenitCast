@@ -44,7 +44,9 @@ const (
 )
 
 // Keys returns all document keys in a stable order.
-func Keys() []string { return []string{KeyBrand, KeyGeneral, KeyLLM, KeyMedia, KeyPlatforms, KeyPrompts} }
+func Keys() []string {
+	return []string{KeyBrand, KeyGeneral, KeyLLM, KeyMedia, KeyPlatforms, KeyPrompts}
+}
 
 // IsKey reports whether key is a known document key.
 func IsKey(key string) bool {
