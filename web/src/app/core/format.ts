@@ -246,13 +246,12 @@ const PLATFORM_NAMES: Record<string, string> = {
   mastodon: 'Mastodon',
   bluesky: 'Bluesky',
   meta: 'Meta',
-  tiktok: 'TikTok',
   linkedin: 'LinkedIn',
   x: 'X',
   reddit: 'Reddit',
   tiktok: 'TikTok',
   instagram: 'Instagram',
-  youtube: 'YouTube',
+  youtube: 'YouTube Shorts',
 };
 
 export function platformName(id: string): string {
@@ -277,7 +276,6 @@ const DEFAULT_LIMITS: Record<string, number> = {
   x: 280,
   linkedin: 3000,
   meta: 2200,
-  tiktok: 2200,
   reddit: 40000,
   tiktok: 2200,
   instagram: 2200,

@@ -8,6 +8,7 @@ const PAGES: [path: string, heading: string][] = [
   ['/schedule', 'Termine'],
   ['/autopilot', 'Autopilot'],
   ['/campaigns', 'Kampagnen'],
+  ['/analytics', 'Performance'],
   ['/accounts', 'Konten'],
   ['/llm', 'LLM'],
   ['/settings', 'Einstellungen'],

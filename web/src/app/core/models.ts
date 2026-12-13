@@ -836,3 +836,134 @@ export interface RetryFailedResult {
   retried: string[];
   failed: Array<{ entryId: string; error: string }>;
 }
+
+/** Timed cue of a generated subtitle track. */
+export interface SubtitleSegment {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+/** Styling presets and overrides for ffmpeg subtitle burn-in. */
+export interface SubtitleStyleOptions {
+  preset?: 'shorts' | 'reels' | 'tiktok';
+  fontSize?: number;
+  marginV?: number;
+}
+
+/** Request payload for POST /api/drafts/{id}/subtitles. */
+export interface GenerateSubtitlesRequest {
+  script?: string;
+  durationSeconds?: number;
+  segments?: SubtitleSegment[];
+  format?: 'srt' | 'vtt';
+  burnIn?: boolean;
+  videoPath?: string;
+  style?: SubtitleStyleOptions;
+}
+
+/** Downloadable subtitle attachment returned by the backend. */
+export interface SubtitleAttachment {
+  format: 'srt' | 'vtt';
+  filename: string;
+  content: string;
+}
+
+/** Result of POST /api/drafts/{id}/subtitles. */
+export interface SubtitleResult {
+  srt: string;
+  vtt: string;
+  cueCount: number;
+  burnedIn: boolean;
+  fallbackReason?: string;
+  outputVideoPath?: string;
+  ffmpegAvailable: boolean;
+  subtitleAttachment: SubtitleAttachment;
+}
+
+/** Aggregate KPIs of GET /api/analytics/performance. */
+export interface PerformanceSummary {
+  totalPosts: number;
+  totalImpressions: number;
+  totalLikes: number;
+  totalComments: number;
+  totalShares: number;
+  totalClicks: number;
+  avgEngagementRate: number;
+}
+
+/** Per-platform performance breakdown. */
+export interface PlatformPerformance {
+  platform: string;
+  posts: number;
+  impressions: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  clicks: number;
+  avgScore: number;
+  avgEngagementRate: number;
+}
+
+/** Performance grouped by detected hook pattern. */
+export interface HookPatternPerformance {
+  pattern: string;
+  label: string;
+  posts: number;
+  avgScore: number;
+  avgEngagementRate: number;
+  exampleHook: string;
+}
+
+/** Performance grouped by weekday (0 = Sunday) and hour (0-23). */
+export interface PostingTimePerformance {
+  weekday: number;
+  hour: number;
+  posts: number;
+  avgScore: number;
+  avgEngagementRate: number;
+}
+
+/** Performance grouped by media format. */
+export interface MediaFormatPerformance {
+  format: string;
+  label: string;
+  posts: number;
+  avgScore: number;
+  avgEngagementRate: number;
+}
+
+/** Top-performing published post with metrics and classification. */
+export interface TopPerformancePost {
+  publicationId: string;
+  draftId: string;
+  platform: string;
+  ideaTitle: string;
+  hookExcerpt: string;
+  hookPattern: string;
+  mediaFormat: string;
+  publishedAt: string;
+  externalUrl?: string;
+  impressions: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  clicks: number;
+  score: number;
+  engagementRate: number;
+}
+
+/** Full performance-feedback report from GET /api/analytics/performance. */
+export interface PerformanceReport {
+  windowDays: number;
+  platform: string;
+  generatedAt: string;
+  summary: PerformanceSummary;
+  byPlatform: PlatformPerformance[];
+  byHookPattern: HookPatternPerformance[];
+  byPostingTime: PostingTimePerformance[];
+  byMediaFormat: MediaFormatPerformance[];
+  topPosts: TopPerformancePost[];
+  learnings: string[];
+  promptPreview: string;
+}

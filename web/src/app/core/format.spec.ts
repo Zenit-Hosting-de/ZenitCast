@@ -47,12 +47,15 @@ describe('format', () => {
     expect(characterLimit('mastodon')).toBe(500);
     expect(characterLimit('tiktok')).toBe(2200);
     expect(characterLimit('mastodon', { maxLength: 1000 })).toBe(1000);
+    expect(characterLimit('youtube')).toBe(5000);
     expect(characterLimit('unbekannt')).toBeNull();
   });
 
-  it('names known platforms including TikTok', () => {
+  it('names known platforms including TikTok and YouTube Shorts', () => {
     expect(platformName('tiktok')).toBe('TikTok');
+    expect(platformName('youtube')).toBe('YouTube Shorts');
     expect(platformName('meta')).toBe('Meta');
+    expect(platformName('mastodon')).toBe('Mastodon');
     expect(platformName('custom')).toBe('custom');
   });
 
@@ -64,7 +67,7 @@ describe('format', () => {
   it('names and limits tiktok, instagram and youtube', () => {
     expect(platformName('tiktok')).toBe('TikTok');
     expect(platformName('instagram')).toBe('Instagram');
-    expect(platformName('youtube')).toBe('YouTube');
+    expect(platformName('youtube')).toBe('YouTube Shorts');
     expect(characterLimit('tiktok')).toBe(2200);
     expect(characterLimit('instagram')).toBe(2200);
     expect(characterLimit('youtube')).toBe(5000);

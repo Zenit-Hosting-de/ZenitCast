@@ -290,4 +290,11 @@ describe('OverviewPage', () => {
     expect(el.textContent).toContain('Übersicht');
     expect(el.textContent).not.toContain('Plattform-Health & Autopilot');
   });
+
+  it('links to the performance analytics page', async () => {
+    const el = await setup(() => jsonResponse(fresh), 'ADMIN');
+    const links = [...el.querySelectorAll('a[href="/analytics"]')];
+    expect(links.length).toBeGreaterThanOrEqual(1);
+    expect(el.textContent).toContain('Performance & Learnings');
+  });
 });

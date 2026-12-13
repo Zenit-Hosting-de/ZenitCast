@@ -857,6 +857,134 @@ describe('ReviewEditorPage save', () => {
     );
     expect(el.querySelector('textarea')?.value).toBe('Mein Text');
   });
+
+  it('generates auto-subtitles with fallback notice, preview, copy, and download', async () => {
+    const mocks = actionMocks();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const createObjectURL = vi.fn(() => 'blob:sub-1');
+    const revokeObjectURL = vi.fn();
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+    vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
+    try {
+      const { fixture, el, requests } = await setup(
+        draft({ platform: 'youtube', text: 'Kurzer Short-Text.' }),
+        {
+          providers: mocks.providers,
+          routes: {
+            'POST /api/drafts/d1/subtitles': () =>
+              jsonResponse({
+                srt: '1\n00:00:00,000 --> 00:00:03,000\nKurzer Short-Text.\n',
+                vtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:03.000\nKurzer Short-Text.\n',
+                cueCount: 1,
+                burnedIn: false,
+                fallbackReason: 'ffmpeg_not_found',
+                ffmpegAvailable: false,
+                subtitleAttachment: {
+                  format: 'srt',
+                  filename: 'd1.srt',
+                  content: '1\n00:00:00,000 --> 00:00:03,000\nKurzer Short-Text.\n',
+                },
+              }),
+          },
+        },
+      );
+
+      const toggle = el.querySelector(
+        'app-draft-subtitles-panel z-toggle [role="switch"]',
+      ) as HTMLElement;
+      toggle.click();
+      fixture.detectChanges();
+
+      const duration = el.querySelector('#sub-duration') as HTMLInputElement;
+      duration.value = '15';
+      duration.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      button(el, 'Untertitel erzeugen').click();
+      await settle(fixture);
+
+      const subReq = requests.find(
+        (r) => r.method === 'POST' && r.url === '/api/drafts/d1/subtitles',
+      );
+      expect(subReq).toBeDefined();
+      expect(JSON.parse(String(subReq!.body))).toEqual({
+        script: 'Kurzer Short-Text.',
+        durationSeconds: 15,
+        format: 'srt',
+        burnIn: true,
+        style: { preset: 'shorts' },
+      });
+
+      const resultEl = el.querySelector('[data-testid="subtitle-result"]');
+      expect(resultEl?.textContent).toContain('1 Cue');
+      expect(resultEl?.textContent).toContain(
+        'ffmpeg nicht verfügbar – SRT-Datei als Fallback erzeugt',
+      );
+      expect(el.querySelector('[data-testid="subtitle-preview"]')?.textContent).toContain(
+        'Kurzer Short-Text.',
+      );
+
+      button(el, 'Kopieren').click();
+      await Promise.resolve();
+      expect(writeText).toHaveBeenCalledWith(
+        '1\n00:00:00,000 --> 00:00:03,000\nKurzer Short-Text.\n',
+      );
+      expect(mocks.toast.success).toHaveBeenCalledWith('Untertitel kopiert');
+
+      button(el, 'Herunterladen').click();
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(anchorClick).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:sub-1');
+
+      const formatSelect = el.querySelector('#sub-format') as HTMLSelectElement;
+      formatSelect.value = 'vtt';
+      formatSelect.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      expect(el.querySelector('[data-testid="subtitle-preview"]')?.textContent).toContain(
+        'WEBVTT',
+      );
+    } finally {
+      anchorClick.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows the burned-in badge when ffmpeg burn-in succeeds', async () => {
+    const mocks = actionMocks();
+    const { fixture, el } = await setup(draft({ platform: 'youtube', text: 'Hallo' }), {
+      providers: mocks.providers,
+      routes: {
+        'POST /api/drafts/d1/subtitles': () =>
+          jsonResponse({
+            srt: '1\n00:00:00,000 --> 00:00:02,000\nHallo\n',
+            vtt: '',
+            cueCount: 2,
+            burnedIn: true,
+            outputVideoPath: '/media/d1_sub.mp4',
+            ffmpegAvailable: true,
+            subtitleAttachment: {
+              format: 'srt',
+              filename: 'd1.srt',
+              content: '1\n00:00:00,000 --> 00:00:02,000\nHallo\n',
+            },
+          }),
+      },
+    });
+    button(el, 'Untertitel erzeugen').click();
+    await settle(fixture);
+    const resultEl = el.querySelector('[data-testid="subtitle-result"]');
+    expect(resultEl?.textContent).toContain('2 Cues');
+    expect(resultEl?.textContent).toContain('Eingebrannt');
+    expect(resultEl?.textContent).toContain('/media/d1_sub.mp4');
+  });
 });
 
 describe('ReviewEditorPage media integration', () => {

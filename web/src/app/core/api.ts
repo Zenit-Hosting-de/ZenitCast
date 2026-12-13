@@ -26,6 +26,7 @@ import {
   DraftPatch,
   DraftStatus,
   DraftSummaryPage,
+  GenerateSubtitlesRequest,
   Idea,
   IdeaStatus,
   LLMCall,
@@ -41,6 +42,7 @@ import {
   OAuthClientInfo,
   OAuthClientInput,
   OAuthStartRequest,
+  PerformanceReport,
   PlatformAccount,
   PlatformDraft,
   PlatformInfo,
@@ -58,6 +60,7 @@ import {
   SourceInput,
   SourceItem,
   SourceType,
+  SubtitleResult,
   TimeSlot,
   TokenRefreshRunResult,
   UpdateUserRequest,
@@ -344,6 +347,9 @@ export class Api {
   mediaAssetUrl(assetId: string): string {
     return this.http.url(`/media/assets/${enc(assetId)}`);
   }
+  generateDraftSubtitles(id: string, body: GenerateSubtitlesRequest): Promise<SubtitleResult> {
+    return this.http.post(`/drafts/${enc(id)}/subtitles`, body);
+  }
 
   // Schedule
   schedule(
@@ -434,6 +440,12 @@ export class Api {
   }
   dashboard(signal?: AbortSignal): Promise<Dashboard> {
     return this.http.get('/dashboard', { signal });
+  }
+  performanceReport(
+    filter: { days?: number; platform?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<PerformanceReport> {
+    return this.http.get('/analytics/performance', { query: filter, signal });
   }
 
   // MCP servers and media providers

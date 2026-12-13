@@ -17,7 +17,7 @@ test('Konten: OAuth callback error is shown once and removed from the URL', asyn
 test('Konten: Bluesky connects with handle and app password', async ({ page, api }) => {
   const state = await api({ loggedIn: true });
   await page.goto('/accounts');
-  await expect(page.locator('button[data-platform]')).toHaveCount(8);
+  await expect(page.locator('button[data-platform]')).toHaveCount(9);
   await page.locator('button[data-platform="bluesky"]').click();
   await expect(
     page.getByText('Einstellungen → Datenschutz und Sicherheit → App-Passwörter'),
@@ -88,6 +88,7 @@ test('Konten: OAuth app is stored before connecting LinkedIn', async ({ page, ap
     'Reddit',
     'TikTok',
     'X',
+    'YouTube Shorts',
   ]);
   await expect(apps.getByLabel('Redirect-URL').first()).toHaveValue(
     'https://cast.example.com/api/oauth/linkedin/callback',
