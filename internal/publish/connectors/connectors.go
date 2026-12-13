@@ -11,6 +11,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/reddit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/tiktok"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/x"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/youtube"
 )
 
 // Options configure the built-in connectors.
@@ -35,10 +36,11 @@ type Options struct {
 	Reddit   reddit.Options
 	Meta     meta.Options
 	TikTok   tiktok.Options
+	YouTube  youtube.Options
 }
 
 // NewRegistry returns a registry with every built-in connector: discord,
-// mastodon, bluesky, linkedin, x, reddit, meta and tiktok.
+// mastodon, bluesky, linkedin, x, reddit, meta, tiktok and youtube.
 func NewRegistry(o Options) *publish.Registry {
 	if o.Bluesky.HTTP == nil {
 		o.Bluesky.HTTP = o.HTTP
@@ -52,6 +54,9 @@ func NewRegistry(o Options) *publish.Registry {
 	if o.TikTok.HTTP == nil {
 		o.TikTok.HTTP = o.HTTP
 	}
+	if o.YouTube.HTTP == nil {
+		o.YouTube.HTTP = o.HTTP
+	}
 	return publish.NewRegistry(
 		discord.New(discord.Options{HTTP: o.HTTP}),
 		mastodon.New(mastodon.Options{HTTP: o.HTTP, ClientName: o.ClientName, Website: o.Website}),
@@ -61,5 +66,6 @@ func NewRegistry(o Options) *publish.Registry {
 		reddit.New(o.Reddit),
 		meta.New(o.Meta),
 		tiktok.New(o.TikTok),
+		youtube.New(o.YouTube),
 	)
 }

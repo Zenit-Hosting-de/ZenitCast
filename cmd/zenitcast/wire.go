@@ -31,6 +31,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/reddit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/tiktok"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/x"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/youtube"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/schedule"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/sessions"
@@ -40,6 +41,16 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/web"
 )
 
+// resolveMediaDir returns the confined local media directory under cfg.DataDir,
+// defaulting to env.DefaultDataDir/media so local media access always fails closed.
+func resolveMediaDir(cfg *env.Config) string {
+	dataDir := env.DefaultDataDir
+	if cfg != nil && strings.TrimSpace(cfg.DataDir) != "" {
+		dataDir = strings.TrimSpace(cfg.DataDir)
+	}
+	return filepath.Join(dataDir, "media")
+}
+
 // DefaultRegistry returns every built-in connector; OAuth client ids and
 // secrets are read from the vault on each use, renewed tokens are stored
 // back encrypted.
@@ -48,6 +59,7 @@ func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
 		c, err := v.OAuthClient(ctx, platform)
 		return c.ClientID, c.ClientSecret, err
 	}
+	mediaDir := resolveMediaDir(cfg)
 	return connectors.NewRegistry(connectors.Options{
 		ClientName: "ZenitCast",
 		Website:    cfg.PublicURL,
@@ -75,6 +87,12 @@ func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
 		TikTok: tiktok.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (tiktok.ClientConfig, error) {
 			id, sec, err := client(ctx, domain.PlatformTikTok)
 			return tiktok.ClientConfig{ClientID: id, ClientSecret: sec}, err
+		}},
+		YouTube: youtube.Options{OnRefresh: v.OnRefresh, AllowedMediaDir: mediaDir, Client: func(ctx context.Context) (youtube.ClientConfig, error) {
+			id, sec, err := client(ctx, domain.PlatformYouTube)
+			return youtube.ClientConfig{ClientID: id, ClientSecret: sec}, err
+		}, Reload: func(ctx context.Context, acc publish.Account) (publish.Account, error) {
+			return v.ResolveAccount(ctx, acc.Platform, &acc.ID)
 		}},
 	})
 }
@@ -197,12 +215,17 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Logger:   log,
 	})
 
+	feedback := analytics.NewFeedbackAnalyzer(analytics.FeedbackConfig{
+		Source:   st,
+		Location: func() *time.Location { return cfgSvc.General().Location() },
+	})
+
 	var pipe *pipeline.Service
 	rv := review.New(st, review.Options{Validate: func(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
 		return pipe.Validate(ctx, d)
 	}})
 	pipe, err = pipeline.New(pipeline.Options{Store: st, Jobs: jobsClient, Config: cfgSvc, Review: rv,
-		Registry: registry, Media: mediaGen, Logger: log})
+		Registry: registry, Media: mediaGen, Feedback: feedback, Logger: log})
 	if err != nil {
 		return parts, err
 	}
@@ -217,6 +240,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	}
 	sched, err := schedule.New(schedule.Config{Store: st, Redis: rdb, Registry: registry, Accounts: vault, Review: rv,
 		TokenRefresher: vault.TokenRefresher(registry),
+		OnRefresh:      vault.OnRefresh,
 		Retry:          schedule.RetryPolicy{JitterFraction: schedule.DefaultJitterFraction},
 		Prefix:         cfg.RedisPrefix, Logger: log, Tick: o.SchedulerTick, MaxLateness: cfg.PublishMaxLateness,
 		Location: func() *time.Location { return cfgSvc.General().Location() },
@@ -267,10 +291,12 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return parts, err
 	}
 
+	mediaDir := resolveMediaDir(cfg)
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
-		Presets: presets, Registry: registry, Vault: vault, FlowStudio: flowStudio, MediaInbox: mediaInbox, PublicURL: cfg.PublicURL,
+		Presets: presets, Registry: registry, Vault: vault, FlowStudio: flowStudio, MediaInbox: mediaInbox,
+		MediaDir: mediaDir, Feedback: feedback, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, AllowCustomCommands: cfg.AllowCustomCommands,
 		BlockPrivateMedia: cfg.SourcesBlockPrivate,
 		MediaStorageDir:   mediaStorageDir, Media: mediaReg, MediaRouter: mediaRouter, MediaBudget: mediaBudget,

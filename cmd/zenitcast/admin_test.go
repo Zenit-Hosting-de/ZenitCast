@@ -247,11 +247,11 @@ func TestDefaultRegistry(t *testing.T) {
 	reg := DefaultRegistry(v, &env.Config{PublicURL: "https://zenitcast.example"})
 	got := reg.Platforms()
 	slices.Sort(got)
-	if want := []string{"bluesky", "discord", "linkedin", "mastodon", "meta", "reddit", "tiktok", "x"}; !slices.Equal(got, want) {
+	if want := []string{"bluesky", "discord", "linkedin", "mastodon", "meta", "reddit", "tiktok", "x", "youtube"}; !slices.Equal(got, want) {
 		t.Fatalf("platforms = %v", got)
 	}
 	ctx := context.Background()
-	for _, p := range []string{domain.PlatformLinkedIn, domain.PlatformX, domain.PlatformReddit, domain.PlatformMeta, domain.PlatformTikTok} {
+	for _, p := range []string{domain.PlatformLinkedIn, domain.PlatformX, domain.PlatformReddit, domain.PlatformMeta, domain.PlatformTikTok, domain.PlatformYouTube} {
 		oc, ok := reg.OAuth(p)
 		if !ok {
 			t.Fatalf("%s is not an OAuth connector", p)

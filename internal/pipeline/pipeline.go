@@ -73,6 +73,12 @@ type Registrar interface {
 	Register(task string, h jobs.Handler)
 }
 
+// PerformanceFeedback supplies condensed performance learnings from published
+// posts to enrich future LLM prompts; *analytics.FeedbackAnalyzer implements it.
+type PerformanceFeedback interface {
+	PromptLearnings(ctx context.Context, platform string) (string, error)
+}
+
 // Options configure a Service.
 type Options struct {
 	// Store (required).
@@ -92,6 +98,10 @@ type Options struct {
 	Media MediaGenerator
 	// Prompts (default &PromptBuilder{Registry: Registry}).
 	Prompts *PromptBuilder
+	// Feedback (optional) injects performance learnings into prompts for
+	// ideas, drafts, draft-variants and rewrites. Failures are logged and
+	// ignored (graceful fallback).
+	Feedback PerformanceFeedback
 	// UTM builds the links of drafts.
 	UTM UTMBuilder
 	// IdeasPerItem (default 3).
@@ -294,6 +304,26 @@ func (s *Service) background(ctx context.Context) []BackgroundEntry {
 	return out
 }
 
+const feedbackTimeout = 5 * time.Second
+
+// performanceLearnings fetches condensed learnings for platform ("" = all
+// platforms). Errors or missing feedback gracefully fall back to "".
+func (s *Service) performanceLearnings(ctx context.Context, platform string) string {
+	if s.opts.Feedback == nil {
+		return ""
+	}
+	fctx, cancel := context.WithTimeout(ctx, feedbackTimeout)
+	defer cancel()
+	text, err := s.opts.Feedback.PromptLearnings(fctx, platform)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("load performance learnings", "platform", platform, "err", err)
+		}
+		return ""
+	}
+	return strings.TrimSpace(text)
+}
+
 // ---- ideas ----------------------------------------------------------------
 
 // GenerateIdeas enqueues an ideas job for a source item. The source's
@@ -332,7 +362,7 @@ func (s *Service) GenerateIdeas(ctx context.Context, item domain.SourceItem) (*d
 		TargetPlatforms []string        `json:"targetPlatforms,omitempty"`
 	}{sourceData(src, &item), campaignData(campaign), platforms}
 	prompt, err := s.opts.Prompts.Build(s.opts.Config, PromptRequest{Task: domain.TaskIdeas, Vars: vars, Data: data,
-		Background: s.background(ctx)})
+		Background: s.background(ctx), PerformanceLearnings: s.performanceLearnings(ctx, "")})
 	if err != nil {
 		return nil, err
 	}
@@ -740,7 +770,7 @@ func (s *Service) enqueueDrafts(ctx context.Context, post domain.Post, idea doma
 	for _, p := range platforms {
 		link, _ := s.draftLink(post, p, campaign)
 		prompt, err := s.opts.Prompts.Build(s.opts.Config, PromptRequest{Task: task, Platform: p, Data: data, Link: link,
-			Background: background})
+			Background: background, PerformanceLearnings: s.performanceLearnings(ctx, p)})
 		if err != nil {
 			return res, queued, err
 		}
@@ -1102,7 +1132,8 @@ func (s *Service) Regenerate(ctx context.Context, draftID uuid.UUID, hint, actor
 	// A rewrite sees the same background knowledge as ideas and drafts
 	// (same cap), so facts like prices stay current.
 	prompt, err := s.opts.Prompts.Build(s.opts.Config, PromptRequest{Task: domain.TaskRewrite, Platform: d.Platform,
-		Vars: vars, Data: data, Link: link, Background: s.background(ctx)})
+		Vars: vars, Data: data, Link: link, Background: s.background(ctx),
+		PerformanceLearnings: s.performanceLearnings(ctx, d.Platform)})
 	if err != nil {
 		return nil, err
 	}

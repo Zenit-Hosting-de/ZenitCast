@@ -71,6 +71,15 @@
       "includeLink": false,
       "notes": "Kurzformat für Video- und Foto-Beiträge (9:16).",
       "defaultSlots": []
+    },
+    "youtube": {
+      "enabled": false,
+      "maxLength": 5000,
+      "tone": "prägnant, dynamisch und direkt",
+      "hashtags": { "max": 5, "position": "end" },
+      "includeLink": false,
+      "notes": "YouTube Shorts (9:16 Hochformat, max. 60 Sekunden). Erste Zeile dient als Titel (max. 100 Zeichen), #Shorts wird automatisch ergänzt.",
+      "defaultSlots": []
     }
   }
 }

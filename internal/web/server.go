@@ -22,6 +22,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/analytics"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/content"
@@ -31,6 +32,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcpclient"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/inbox"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/subtitles"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
@@ -83,6 +85,9 @@ type Options struct {
 	Vault      *Vault            // default NewVault(Store, Keyring)
 	FlowStudio *content.FlowStudio
 	MediaInbox *inbox.Service
+	Subtitles  *subtitles.Service          // default subtitles.NewService({AllowedDir: MediaDir})
+	MediaDir   string                      // optional base dir confining local subtitle video paths
+	Feedback   *analytics.FeedbackAnalyzer // default FeedbackAnalyzer on Store
 
 	// PublicURL is ZENITCAST_PUBLIC_URL without trailing slash (OAuth
 	// redirect URIs).
@@ -138,14 +143,16 @@ type Options struct {
 
 // Server serves the API, the frontend and the health endpoints.
 type Server struct {
-	opts    Options
-	st      *store.Store
-	log     *slog.Logger
-	review  *review.Service
-	vault   *Vault
-	mux     *http.ServeMux
-	handler http.Handler
-	metrics *httpMetrics
+	opts      Options
+	st        *store.Store
+	log       *slog.Logger
+	review    *review.Service
+	vault     *Vault
+	subtitles *subtitles.Service
+	feedback  *analytics.FeedbackAnalyzer
+	mux       *http.ServeMux
+	handler   http.Handler
+	metrics   *httpMetrics
 
 	mcpCfg       mcpConfigStore
 	mcpSecrets   mcpSecretStore
@@ -290,8 +297,19 @@ func New(opts Options) (*Server, error) {
 			Now:      opts.Now,
 		})
 	}
+	if opts.Subtitles == nil {
+		opts.Subtitles = subtitles.NewService(subtitles.ServiceOptions{AllowedDir: opts.MediaDir})
+	}
+	if opts.Feedback == nil {
+		opts.Feedback = analytics.NewFeedbackAnalyzer(analytics.FeedbackConfig{
+			Source:   opts.Store,
+			Location: func() *time.Location { return opts.Settings.General().Location() },
+		})
+	}
 	s := &Server{
 		opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault,
+		subtitles:    opts.Subtitles,
+		feedback:     opts.Feedback,
 		origin:       publicOrigin(opts.PublicURL),
 		mcpCfg:       settingsMCPConfig{svc: opts.Settings},
 		mcpSecrets:   opts.Vault,

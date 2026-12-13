@@ -1,9 +1,11 @@
 package publish
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -321,5 +323,55 @@ func TestIsTransient(t *testing.T) {
 	wrapped := errors.Join(errors.New("ctx"), Transient(CodeServer, "x", nil))
 	if !IsTransient(wrapped) {
 		t.Fatal("wrapped transient")
+	}
+}
+
+type failingReadCloser struct{ err error }
+
+func (f failingReadCloser) Read([]byte) (int, error) { return 0, f.err }
+func (f failingReadCloser) Close() error             { return nil }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDownloadTransientReadAndSizeLimit(t *testing.T) {
+	c := NewHTTP(HTTPOptions{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{},
+				ContentLength: -1,
+				Body:          failingReadCloser{err: io.ErrUnexpectedEOF},
+				Request:       r,
+			}, nil
+		}),
+	})
+	req, _ := http.NewRequest(http.MethodGet, "https://cdn.example/video.mp4?token=supersecret", nil)
+	var dst bytes.Buffer
+	_, _, err := c.Download(req, &dst, 1024)
+	if !IsTransient(err) {
+		t.Fatalf("expected transient error on mid-stream EOF, got %v", err)
+	}
+	if strings.Contains(err.Error(), "supersecret") {
+		t.Fatalf("query secret leaked in error: %v", err)
+	}
+
+	// Exceeding maxBytes without Content-Length must fail permanently with CodeInvalidContent.
+	c2 := NewHTTP(HTTPOptions{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{},
+				ContentLength: -1,
+				Body:          io.NopCloser(strings.NewReader(strings.Repeat("x", 20))),
+				Request:       r,
+			}, nil
+		}),
+	})
+	req2, _ := http.NewRequest(http.MethodGet, "https://cdn.example/big.mp4", nil)
+	dst.Reset()
+	if _, _, err := c2.Download(req2, &dst, 10); ErrorCode(err) != CodeInvalidContent {
+		t.Fatalf("expected CodeInvalidContent when streamed size exceeds maxBytes, got %v", err)
 	}
 }

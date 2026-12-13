@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -158,6 +159,12 @@ type PostContent struct {
 	LinkURL string `json:"linkUrl,omitempty"`
 	// Media holds ready media attachments (images, videos, audio) for the post.
 	Media []MediaAttachment `json:"media,omitempty"`
+	// MediaMeta holds raw platform media metadata (e.g. YouTube Shorts video
+	// path/URL, subtitles, visibility) from draft.Media.
+	MediaMeta json.RawMessage `json:"mediaMeta,omitempty"`
+	// ScheduledAt optionally specifies a future target publication time for
+	// platforms supporting native scheduled publish (e.g. YouTube publishAt).
+	ScheduledAt *time.Time `json:"scheduledAt,omitempty"`
 }
 
 // HasMedia reports whether c carries at least one media attachment.

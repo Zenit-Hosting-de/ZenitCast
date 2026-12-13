@@ -160,6 +160,13 @@ type Response struct {
 // secrets are additional strings (tokens, webhook URLs) redacted from every
 // error message; the request URL and Authorization header are always redacted.
 func (h *HTTP) Do(req *http.Request, out any, secrets ...string) (*Response, error) {
+	return h.DoStatus(req, func(code int) bool { return code >= 200 && code < 300 }, out, secrets...)
+}
+
+// DoStatus is like Do, but treats every status for which accept(status) is
+// true as a successful response (e.g. HTTP 308 Resume Incomplete during
+// resumable uploads). out is JSON-decoded only on 2xx responses when non-nil.
+func (h *HTTP) DoStatus(req *http.Request, accept func(status int) bool, out any, secrets ...string) (*Response, error) {
 	secrets = append(secrets, req.URL.String(), req.URL.Path, req.URL.RawQuery, req.Header.Get("Authorization"))
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", h.userAgent)
@@ -174,18 +181,19 @@ func (h *HTTP) Do(req *http.Request, out any, secrets ...string) (*Response, err
 		return nil, networkError(req.Context(), host, err, secrets)
 	}
 	defer resp.Body.Close()
+	okStatus := accept != nil && accept(resp.StatusCode)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, h.maxBodyBytes))
 	if err != nil {
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if okStatus {
 			return nil, Permanent(CodeInvalidResponse,
 				fmt.Sprintf("Antwort von %s konnte nicht gelesen werden.", host), redactErr(err, secrets))
 		}
 		body = nil
 	}
 
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if okStatus {
 		r := &Response{Status: resp.StatusCode, Header: resp.Header, Body: body}
-		if out != nil {
+		if out != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			if err := json.Unmarshal(body, out); err != nil {
 				return r, Permanent(CodeInvalidResponse,
 					fmt.Sprintf("Antwort von %s ist kein gültiges JSON.", host), nil)
@@ -194,6 +202,73 @@ func (h *HTTP) Do(req *http.Request, out any, secrets ...string) (*Response, err
 		return r, nil
 	}
 	return nil, h.statusError(host, resp.StatusCode, resp.Header, body, secrets)
+}
+
+// Download streams a 2xx response body into dst up to maxBytes (0 selects
+// h.maxBodyBytes), preserving the client's transport guards (netguard),
+// redirect policy, timeouts and secret redaction. If the response exceeds
+// maxBytes, it returns a permanent CodeInvalidContent error instead of
+// silently truncating the payload.
+func (h *HTTP) Download(req *http.Request, dst io.Writer, maxBytes int64, secrets ...string) (int64, *Response, error) {
+	secrets = append(secrets, req.URL.String(), req.URL.Path, req.URL.RawQuery, req.Header.Get("Authorization"))
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", h.userAgent)
+	}
+	if maxBytes <= 0 {
+		maxBytes = h.maxBodyBytes
+	}
+	host := req.URL.Host
+
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return 0, nil, networkError(req.Context(), host, err, secrets)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, h.maxBodyBytes))
+		return 0, nil, h.statusError(host, resp.StatusCode, resp.Header, body, secrets)
+	}
+	if resp.ContentLength > maxBytes {
+		return 0, nil, Permanent(CodeInvalidContent,
+			fmt.Sprintf("Die Mediendatei von %s überschreitet die maximal erlaubte Größe.", host), nil)
+	}
+	limit := maxBytes
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	dw := &downloadWriter{w: dst}
+	n, err := io.Copy(dw, io.LimitReader(resp.Body, limit))
+	if err != nil {
+		if dw.err != nil {
+			return 0, nil, Transient(CodeServer,
+				"Die heruntergeladene Mediendatei konnte nicht gespeichert werden.", redactErr(dw.err, secrets))
+		}
+		var ne net.Error
+		if req.Context().Err() != nil || errors.As(err, &ne) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return 0, nil, networkError(req.Context(), host, err, secrets)
+		}
+		return 0, nil, Permanent(CodeInvalidResponse,
+			fmt.Sprintf("Antwort von %s konnte nicht gelesen werden.", host), redactErr(err, secrets))
+	}
+	if n > maxBytes {
+		return 0, nil, Permanent(CodeInvalidContent,
+			fmt.Sprintf("Die Mediendatei von %s überschreitet die maximal erlaubte Größe.", host), nil)
+	}
+	return n, &Response{Status: resp.StatusCode, Header: resp.Header}, nil
+}
+
+type downloadWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (d *downloadWriter) Write(p []byte) (int, error) {
+	n, err := d.w.Write(p)
+	if err != nil {
+		d.err = err
+	}
+	return n, err
 }
 
 func networkError(ctx context.Context, host string, err error, secrets []string) error {

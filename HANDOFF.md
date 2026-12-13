@@ -14,7 +14,7 @@
 ## Ticket 3 – TikTok-Connector, Meta-Ausbau & Plattform-Health-Checks
 - Neuer TikTok-Connector (`internal/publish/tiktok/`): OAuth2 v2 PKCE, Content Posting API (Video URL/File Upload, Foto-Beiträge, Status-Polling), `FetchMetrics`, `VerifyConnection`, `RefreshToken`.
 - Meta-Ausbau (`internal/publish/meta/`): Instagram Reels, Carousel (2–10 Medien), Long-Lived-Token-Refresh.
-- Einheitliche `VerifyConnection()`- & `RefreshToken()`-Health-Checks für alle 8 Connectoren & REST-API (`/api/accounts/{id}/test`, `/api/accounts/{id}/refresh`, `/api/accounts/verify-all`).
+- Einheitliche `VerifyConnection()`- & `RefreshToken()`-Health-Checks für alle 9 Connectoren & REST-API (`/api/accounts/{id}/test`, `/api/accounts/{id}/refresh`, `/api/accounts/verify-all`).
 
 ## Ticket 4 – Publishing Autopilot, Crosspost & Proactive Token Refresh
 - Proaktiver Token-Refresh (`internal/schedule/token_refresh.go`, `internal/publish/publish.go`, `internal/web/vault.go`).
@@ -30,3 +30,8 @@
 - Google Gemini Media Provider (`internal/media/gemini_provider.go`, Imagen 4 & Veo 3.1).
 - Media Router & Budget Guard (`internal/media/router.go`, `internal/media/budget.go`).
 - REST-API (`/api/media/providers/*`, `/api/media/routing`, `/api/media/budget`, `internal/web/handlers_media_providers.go`).
+
+## Ticket 7 – YouTube Shorts, Subtitles & Analytics Feedback Loop
+- YouTube Shorts Connector (`internal/publish/youtube/`): OAuth2, Resumable Upload, Shorts Validation, Metrics, `VerifyConnection`, `RefreshToken`.
+- Subtitles & Burn-in (`internal/media/subtitles/`, `POST /api/drafts/{id}/subtitles`).
+- Analytics Feedback Loop (`internal/analytics/feedback.go`, `internal/web/handlers_analytics.go`).

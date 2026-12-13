@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -364,4 +365,81 @@ func (s *Store) RecentPublications(ctx context.Context, limit int) ([]domain.Pub
 		return nil, err
 	}
 	return collect(rows, scanPublication)
+}
+
+// --- performance feedback samples ------------------------------------------
+
+// PerformanceSample combines a published publication with its platform draft,
+// idea title and newest metric snapshot (nil when none was fetched yet).
+type PerformanceSample struct {
+	PublicationID uuid.UUID              `json:"publicationId"`
+	DraftID       uuid.UUID              `json:"draftId"`
+	Platform      string                 `json:"platform"`
+	PublishedAt   time.Time              `json:"publishedAt"`
+	ExternalURL   string                 `json:"externalUrl,omitempty"`
+	DraftText     string                 `json:"draftText"`
+	DraftHashtags []string               `json:"draftHashtags"`
+	DraftLinkURL  string                 `json:"draftLinkUrl,omitempty"`
+	DraftMedia    json.RawMessage        `json:"draftMedia,omitempty"`
+	IdeaTitle     string                 `json:"ideaTitle"`
+	Metrics       *domain.MetricSnapshot `json:"metrics,omitempty"`
+}
+
+// PerformanceQuery scopes ListPerformanceSamples.
+type PerformanceQuery struct {
+	Since    time.Time
+	Platform string // optional; empty = all platforms
+	Limit    int    // default 500, max 2000
+}
+
+// ListPerformanceSamples returns PUBLISHED publications since q.Since with
+// their platform_draft, idea title and latest metric_snapshot, newest first.
+func (s *Store) ListPerformanceSamples(ctx context.Context, q PerformanceQuery) ([]PerformanceSample, error) {
+	limit := limitOr(q.Limit, 500)
+	if limit > 2000 {
+		limit = 2000
+	}
+	platform := strings.ToLower(strings.TrimSpace(q.Platform))
+	rows, err := s.db.Query(ctx, `SELECT
+		p.id, p.draft_id, p.platform, COALESCE(p.published_at, p.created_at), p.external_url,
+		d.text, d.hashtags, d.link_url, d.media, i.title,
+		m.id, m.publication_id, m.fetched_at, m.impressions, m.reach, m.likes, m.shares, m.comments, m.clicks, m.raw
+		FROM publication p
+		JOIN platform_draft d ON d.id = p.draft_id
+		JOIN post po ON po.id = d.post_id
+		JOIN idea i ON i.id = po.idea_id
+		LEFT JOIN LATERAL (
+			SELECT `+metricCols+` FROM metric_snapshot m
+			WHERE m.publication_id = p.id
+			ORDER BY m.fetched_at DESC, m.id LIMIT 1
+		) m ON true
+		WHERE p.status = 'PUBLISHED'
+			AND COALESCE(p.published_at, p.created_at) >= $1
+			AND ($2 = '' OR p.platform = $2)
+		ORDER BY COALESCE(p.published_at, p.created_at) DESC, p.id
+		LIMIT $3`, q.Since, platform, limit)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, func(r pgx.Row) (*PerformanceSample, error) {
+		var x PerformanceSample
+		var mID, mPub *uuid.UUID
+		var mFetched *time.Time
+		var m domain.MetricSnapshot
+		if err := r.Scan(
+			&x.PublicationID, &x.DraftID, &x.Platform, &x.PublishedAt, &x.ExternalURL,
+			&x.DraftText, &x.DraftHashtags, &x.DraftLinkURL, &x.DraftMedia, &x.IdeaTitle,
+			&mID, &mPub, &mFetched, &m.Impressions, &m.Reach, &m.Likes, &m.Shares, &m.Comments, &m.Clicks, &m.Raw,
+		); err != nil {
+			return nil, err
+		}
+		if x.DraftHashtags == nil {
+			x.DraftHashtags = []string{}
+		}
+		if mID != nil {
+			m.ID, m.PublicationID, m.FetchedAt = *mID, *mPub, *mFetched
+			x.Metrics = &m
+		}
+		return &x, nil
+	})
 }
