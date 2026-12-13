@@ -1,6 +1,8 @@
 package publish
 
 import (
+	"bytes"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"unicode"
@@ -9,6 +11,124 @@ import (
 
 // LinkPlaceholder marks where the link is inserted into the text.
 const LinkPlaceholder = "{{link}}"
+
+// Media kind and status values shared between DraftMedia, PostContent and the
+// web API.
+const (
+	MediaKindImage = "image"
+	MediaKindVideo = "video"
+	MediaKindAudio = "audio"
+
+	MediaStatusReady  = "ready"
+	MediaStatusFailed = "failed"
+)
+
+// MediaPrompts holds LLM-generated or user-edited prompts for generating
+// platform-tailored images, videos and voiceovers.
+type MediaPrompts struct {
+	ImagePrompt     string `json:"imagePrompt,omitempty"`
+	VideoPrompt     string `json:"videoPrompt,omitempty"`
+	VoiceoverScript string `json:"voiceoverScript,omitempty"`
+	AspectRatio     string `json:"aspectRatio,omitempty"`
+}
+
+// IsZero reports whether all prompt fields are empty.
+func (p MediaPrompts) IsZero() bool {
+	return strings.TrimSpace(p.ImagePrompt) == "" &&
+		strings.TrimSpace(p.VideoPrompt) == "" &&
+		strings.TrimSpace(p.VoiceoverScript) == "" &&
+		strings.TrimSpace(p.AspectRatio) == ""
+}
+
+// MediaAttachment describes one generated or uploaded media asset attached to
+// a draft or post.
+type MediaAttachment struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	MimeType    string `json:"mimeType"`
+	SizeBytes   int64  `json:"sizeBytes,omitempty"`
+	URL         string `json:"url"`
+	AltText     string `json:"altText,omitempty"`
+	AspectRatio string `json:"aspectRatio,omitempty"`
+	Prompt      string `json:"prompt,omitempty"`
+	ProviderID  string `json:"providerId,omitempty"`
+	ToolName    string `json:"toolName,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Error       string `json:"error,omitempty"`
+	CreatedAt   string `json:"createdAt,omitempty"`
+}
+
+// IsReady reports whether the attachment is ready to be published (status
+// "ready" or unset, with a non-empty ID or URL).
+func (a MediaAttachment) IsReady() bool {
+	if a.Status != "" && a.Status != MediaStatusReady {
+		return false
+	}
+	return strings.TrimSpace(a.ID) != "" || strings.TrimSpace(a.URL) != ""
+}
+
+// MediaError records a non-fatal media generation failure for display in the
+// review UI.
+type MediaError struct {
+	Kind       string `json:"kind"`
+	ProviderID string `json:"providerId,omitempty"`
+	Message    string `json:"message"`
+	At         string `json:"at,omitempty"`
+}
+
+// DraftMedia is the structured JSON payload persisted in PlatformDraft.Media.
+type DraftMedia struct {
+	AspectRatio string            `json:"aspectRatio,omitempty"`
+	Prompts     MediaPrompts      `json:"prompts,omitzero"`
+	Assets      []MediaAttachment `json:"assets,omitempty"`
+	Errors      []MediaError      `json:"errors,omitempty"`
+}
+
+// ReadyAssets returns all attachments in m.Assets that are ready for
+// publishing. Returns nil when none are ready.
+func (m DraftMedia) ReadyAssets() []MediaAttachment {
+	var out []MediaAttachment
+	for _, a := range m.Assets {
+		if a.IsReady() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// ParseDraftMedia parses PlatformDraft.Media JSON into a DraftMedia struct.
+// Empty/null JSON yields a zero DraftMedia without error. Legacy JSON arrays
+// of MediaAttachment are accepted and wrapped into DraftMedia.Assets.
+func ParseDraftMedia(raw json.RawMessage) (DraftMedia, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return DraftMedia{}, nil
+	}
+	if trimmed[0] == '[' {
+		var assets []MediaAttachment
+		if err := json.Unmarshal(trimmed, &assets); err != nil {
+			return DraftMedia{}, err
+		}
+		if len(assets) == 0 {
+			return DraftMedia{}, nil
+		}
+		return DraftMedia{Assets: assets}, nil
+	}
+	var dm DraftMedia
+	if err := json.Unmarshal(trimmed, &dm); err != nil {
+		return DraftMedia{}, err
+	}
+	return dm, nil
+}
+
+// EncodeDraftMedia serializes a DraftMedia struct to JSON for PlatformDraft.Media.
+func EncodeDraftMedia(m DraftMedia) (json.RawMessage, error) {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(b), nil
+}
 
 // PostContent is the platform-neutral content of one post.
 type PostContent struct {
@@ -19,6 +139,28 @@ type PostContent struct {
 	// LinkURL (usually with UTM parameters) replaces LinkPlaceholder or is
 	// appended after the text when there is no placeholder.
 	LinkURL string `json:"linkUrl,omitempty"`
+	// Media holds ready media attachments (images, videos, audio) for the post.
+	Media []MediaAttachment `json:"media,omitempty"`
+}
+
+// HasMedia reports whether c carries at least one media attachment.
+func (c PostContent) HasMedia() bool {
+	return len(c.Media) > 0
+}
+
+// MediaByKind returns all media attachments matching kind (case-insensitive).
+func (c PostContent) MediaByKind(kind string) []MediaAttachment {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "" || len(c.Media) == 0 {
+		return nil
+	}
+	var out []MediaAttachment
+	for _, a := range c.Media {
+		if strings.ToLower(strings.TrimSpace(a.Kind)) == k {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // Render builds the final post text:

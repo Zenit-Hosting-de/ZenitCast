@@ -22,7 +22,7 @@ func TestSPACSP(t *testing.T) {
 
 	csp := spaCSP(index, "https://zc.example.org")
 	for _, want := range []string{
-		"default-src 'self'", "script-src 'self' " + hash + ";", "object-src 'none'", "base-uri 'self'",
+		"default-src 'self'", "script-src 'self' " + hash + ";", "media-src 'self' data: blob:", "object-src 'none'", "base-uri 'self'",
 		"frame-ancestors 'none'", "form-action 'self'", "connect-src 'self' wss://zc.example.org",
 	} {
 		if !strings.Contains(csp, want) {

@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -78,5 +79,95 @@ func TestValidateLength(t *testing.T) {
 	}
 	if is := ValidateLength("", caps); len(is) != 1 || is[0].Code != IssueEmpty {
 		t.Fatalf("got %v", is)
+	}
+}
+
+func TestDraftMediaParseEncodeAndPostContentHelpers(t *testing.T) {
+	// Empty, null and empty object parse to zero DraftMedia.
+	for _, raw := range []json.RawMessage{nil, json.RawMessage(``), json.RawMessage(`null`), json.RawMessage(`{}`), json.RawMessage(`[]`)} {
+		dm, err := ParseDraftMedia(raw)
+		if err != nil {
+			t.Fatalf("ParseDraftMedia(%s): %v", raw, err)
+		}
+		if dm.AspectRatio != "" || !dm.Prompts.IsZero() || len(dm.Assets) != 0 || len(dm.Errors) != 0 {
+			t.Fatalf("expected zero DraftMedia for %s, got %+v", raw, dm)
+		}
+	}
+
+	// Legacy JSON array is accepted and wrapped into DraftMedia.Assets.
+	legacy := json.RawMessage(`[{"id":"a1","kind":"image","mimeType":"image/png","url":"/api/media/assets/a1"}]`)
+	dm, err := ParseDraftMedia(legacy)
+	if err != nil {
+		t.Fatalf("legacy ParseDraftMedia: %v", err)
+	}
+	if len(dm.Assets) != 1 || dm.Assets[0].ID != "a1" || dm.Assets[0].Kind != MediaKindImage {
+		t.Fatalf("legacy assets = %+v", dm.Assets)
+	}
+
+	// Invalid JSON returns an error.
+	if _, err := ParseDraftMedia(json.RawMessage(`{broken`)); err == nil {
+		t.Fatal("expected error for invalid JSON")
+	}
+
+	// Full DraftMedia round-trip + ReadyAssets filtering.
+	orig := DraftMedia{
+		AspectRatio: "9:16",
+		Prompts: MediaPrompts{
+			ImagePrompt:     "Neon server room",
+			VideoPrompt:     "Slow pan across racks",
+			VoiceoverScript: "Willkommen bei ZenitCast.",
+			AspectRatio:     "9:16",
+		},
+		Assets: []MediaAttachment{
+			{ID: "img-1", Kind: MediaKindImage, MimeType: "image/png", SizeBytes: 1024, URL: "/api/media/assets/img-1", AspectRatio: "9:16", ProviderID: "openart", Status: MediaStatusReady, CreatedAt: "2026-12-12T12:00:00Z"},
+			{ID: "vid-1", Kind: MediaKindVideo, MimeType: "video/mp4", URL: "/api/media/assets/vid-1", Status: MediaStatusFailed, Error: "timeout"},
+			{ID: "aud-1", Kind: MediaKindAudio, MimeType: "audio/mpeg", URL: "/api/media/assets/aud-1", ProviderID: "elevenlabs"},
+		},
+		Errors: []MediaError{
+			{Kind: MediaKindVideo, ProviderID: "openart", Message: "timeout", At: "2026-12-12T12:00:01Z"},
+		},
+	}
+	encoded, err := EncodeDraftMedia(orig)
+	if err != nil {
+		t.Fatalf("EncodeDraftMedia: %v", err)
+	}
+	parsed, err := ParseDraftMedia(encoded)
+	if err != nil {
+		t.Fatalf("ParseDraftMedia(encoded): %v", err)
+	}
+	if parsed.AspectRatio != "9:16" || parsed.Prompts.VoiceoverScript != "Willkommen bei ZenitCast." || len(parsed.Assets) != 3 || len(parsed.Errors) != 1 {
+		t.Fatalf("round-trip mismatch: %+v", parsed)
+	}
+
+	ready := parsed.ReadyAssets()
+	if len(ready) != 2 || ready[0].ID != "img-1" || ready[1].ID != "aud-1" {
+		t.Fatalf("ReadyAssets = %+v, want img-1 and aud-1", ready)
+	}
+
+	// PostContent media helpers.
+	pc := PostContent{Text: "Hallo", Media: ready}
+	if !pc.HasMedia() {
+		t.Fatal("expected HasMedia() == true")
+	}
+	if imgs := pc.MediaByKind("IMAGE"); len(imgs) != 1 || imgs[0].ID != "img-1" {
+		t.Fatalf("MediaByKind(IMAGE) = %+v", imgs)
+	}
+	if auds := pc.MediaByKind(MediaKindAudio); len(auds) != 1 || auds[0].ID != "aud-1" {
+		t.Fatalf("MediaByKind(audio) = %+v", auds)
+	}
+	if vids := pc.MediaByKind(MediaKindVideo); len(vids) != 0 {
+		t.Fatalf("MediaByKind(video) = %+v, want empty", vids)
+	}
+	if (PostContent{Text: "ohne"}).HasMedia() {
+		t.Fatal("expected HasMedia() == false")
+	}
+
+	// Empty prompts are omitted from JSON via omitzero.
+	encEmpty, err := EncodeDraftMedia(DraftMedia{AspectRatio: "16:9"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encEmpty), `"prompts"`) {
+		t.Fatalf("expected empty prompts omitted, got %s", encEmpty)
 	}
 }

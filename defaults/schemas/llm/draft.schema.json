@@ -16,6 +16,32 @@
       "maxItems": 30,
       "items": { "type": "string", "minLength": 1, "maxLength": 100 },
       "description": "Hashtags ohne oder mit führendem #; sie werden am Ende angefügt."
+    },
+    "media": {
+      "type": "object",
+      "description": "Optionale plattformspezifische Prompts für automatisch generierte Bilder, Videos und Voiceovers.",
+      "properties": {
+        "imagePrompt": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Bildgenerierungs-Prompt passend zum Beitrag und zum Ziel-Seitenverhältnis."
+        },
+        "videoPrompt": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Szenen- und Bewegungsbeschreibung für ein kurzes Video im Ziel-Seitenverhältnis."
+        },
+        "voiceoverScript": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Gesprochener Voiceover-Text ohne Regieanweisungen für die Audio-/TTS-Generierung."
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": ["9:16", "4:5", "1:1", "16:9"],
+          "description": "Ziel-Seitenverhältnis für Bild und Video (9:16 für TikTok/Reels, 4:5 oder 1:1 für Instagram/Meta, 16:9 für LinkedIn/YouTube)."
+        }
+      }
     }
   }
 }

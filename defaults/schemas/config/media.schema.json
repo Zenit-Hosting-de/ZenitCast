@@ -55,8 +55,12 @@
         "secretEnvVar": { "type": "string", "maxLength": 128 },
         "toolMapping": {
           "type": "object",
-          "propertyNames": { "enum": ["image", "video", "audio"] },
-          "additionalProperties": { "type": "string", "maxLength": 200 }
+          "additionalProperties": false,
+          "properties": {
+            "image": { "type": "string", "maxLength": 200 },
+            "video": { "type": "string", "maxLength": 200 },
+            "audio": { "type": "string", "maxLength": 200 }
+          }
         }
       }
     }

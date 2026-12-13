@@ -446,7 +446,13 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	// Run waits for it (bounded by PublishTimeout).
 	pctx, cancel := context.WithTimeout(dbctx, s.cfg.PublishTimeout)
 	pctx = publish.WithAttempt(pctx, attempt)
-	res, perr := conn.Publish(pctx, acc, publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}, key)
+	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
+	if dm, err := publish.ParseDraftMedia(d.Media); err == nil {
+		content.Media = dm.ReadyAssets()
+	} else {
+		s.log.Warn("invalid draft media json", "draft", d.ID, "err", err)
+	}
+	res, perr := conn.Publish(pctx, acc, content, key)
 	cancel()
 	if perr != nil {
 		return s.handleError(dbctx, e, d, pub, perr)

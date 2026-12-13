@@ -66,6 +66,9 @@ func countHashtags(rendered string, tags []string) int {
 // review.Options.Validate.
 func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
 	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
+	if dm, err := publish.ParseDraftMedia(d.Media); err == nil {
+		content.Media = dm.ReadyAssets()
+	}
 	var conn publish.Connector
 	if s.opts.Registry != nil {
 		conn, _ = s.opts.Registry.Get(d.Platform)

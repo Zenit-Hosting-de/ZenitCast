@@ -21,13 +21,16 @@ const (
 
 // Platform identifiers. Connectors register under these names.
 const (
-	PlatformDiscord  = "discord"
-	PlatformMastodon = "mastodon"
-	PlatformBluesky  = "bluesky"
-	PlatformMeta     = "meta"
-	PlatformLinkedIn = "linkedin"
-	PlatformX        = "x"
-	PlatformReddit   = "reddit"
+	PlatformDiscord   = "discord"
+	PlatformMastodon  = "mastodon"
+	PlatformBluesky   = "bluesky"
+	PlatformMeta      = "meta"
+	PlatformLinkedIn  = "linkedin"
+	PlatformX         = "x"
+	PlatformReddit    = "reddit"
+	PlatformTikTok    = "tiktok"
+	PlatformInstagram = "instagram"
+	PlatformYouTube   = "youtube"
 )
 
 // LLM task identifiers used for routing.

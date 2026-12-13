@@ -72,6 +72,9 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	if isLLM {
 		s.llmChanged(before)
 	}
+	if key == settings.KeyMedia {
+		s.syncMediaRegistry(s.opts.Settings.Media())
+	}
 	writeJSON(w, http.StatusOK, doc)
 }
 
@@ -119,6 +122,9 @@ func (s *Server) restoreConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if isLLM {
 		s.llmChanged(before)
+	}
+	if key == settings.KeyMedia {
+		s.syncMediaRegistry(s.opts.Settings.Media())
 	}
 	writeJSON(w, http.StatusOK, doc)
 }

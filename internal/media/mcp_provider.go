@@ -101,8 +101,9 @@ func NewMCPProvider(opts MCPProviderOptions) *MCPProvider {
 	}
 }
 
-func (p *MCPProvider) ID() string   { return p.cfg.ID }
-func (p *MCPProvider) Name() string { return p.cfg.Name }
+func (p *MCPProvider) ID() string     { return p.cfg.ID }
+func (p *MCPProvider) Name() string   { return p.cfg.Name }
+func (p *MCPProvider) Preset() string { return p.cfg.Preset }
 
 func (p *MCPProvider) Capabilities() []Capability {
 	out := make([]Capability, len(p.cfg.Capabilities))
