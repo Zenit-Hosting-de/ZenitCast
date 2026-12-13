@@ -432,10 +432,10 @@ func TestHTTPTimeout(t *testing.T) {
 
 func TestRedactSecrets(t *testing.T) {
 	out := RedactSecrets(
-		"request failed: Authorization: Bearer eyJhbGci.12345 xi-api-key=xi_secret_abc https://user:pw123@host/p custom=my-key-value",
+		"request failed: Authorization: Bearer eyJhbGci.12345 xi-api-key=xi_secret_abc x-goog-api-key: goog-fixture-123 https://generativelanguage.googleapis.com/v1beta/models?key=query-fixture-456&alt=media https://user:pw123@host/p custom=my-key-value",
 		"my-key-value",
 	)
-	for _, leaked := range []string{"eyJhbGci.12345", "xi_secret_abc", "pw123", "my-key-value"} {
+	for _, leaked := range []string{"eyJhbGci.12345", "xi_secret_abc", "goog-fixture-123", "query-fixture-456", "pw123", "my-key-value"} {
 		if strings.Contains(out, leaked) {
 			t.Errorf("secret %q leaked in %q", leaked, out)
 		}

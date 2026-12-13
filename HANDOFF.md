@@ -1,40 +1,111 @@
-# Handoff – Backend (Ticket 1 & Ticket 2: MCP-Media & Multi-Modal Content-Pipeline)
+# Handoff – Backend (Google Gemini Veo 3.1 & Imagen 4 Media-Provider, Smart-Fallback & Budget-Guard)
 
-## Umgesetzte Änderungen (Ticket 2 – Multi-Modal Content-Pipeline)
-1. **Gemeinsames Datenmodell (`internal/publish/content.go`, `internal/schedule/scheduler.go`, `internal/pipeline/validate.go`)**:
-   - Strukturierte JSON-Typen für `PlatformDraft.Media` und `publish.PostContent`: `MediaPrompts` (`imagePrompt`, `videoPrompt`, `voiceoverScript`, `aspectRatio`), `MediaAttachment` (`id`, `kind`, `mimeType`, `sizeBytes`, `url`, `altText`, `aspectRatio`, `prompt`, `providerId`, `toolName`, `status`, `error`, `createdAt`), `MediaError` (`kind`, `providerId`, `message`, `at`) und `DraftMedia` (`aspectRatio`, `prompts`, `assets`, `errors`).
-   - `PostContent.Media []MediaAttachment` sowie Hilfsfunktionen `ParseDraftMedia` (inkl. leer/null & Legacy-Array), `EncodeDraftMedia`, `DraftMedia.ReadyAssets()`, `PostContent.HasMedia()` und `PostContent.MediaByKind(kind)`.
-   - Bereite Medien-Anhänge (`DraftMedia.ReadyAssets()`) werden im Scheduler (`internal/schedule/scheduler.go`) und im Pipeline-Validator (`internal/pipeline/validate.go`) an `publish.PostContent` weitergereicht.
+## Zusammenfassung
+Auf Basis der MCP- & Multi-Modal-Media-Schicht (`feat/agent-pipe-5f901d0c-backend` / `413fe4c`) wurden im Go-Backend der offizielle **Google Gemini API Media-Provider** (**Imagen 4** für Bilder & **Veo 3.1 / Veo 3.1 Fast** für asynchrone Videos), eine konfigurierbare **Smart-Fallback-Chain** (`media.Router`) sowie ein persistenter, konkurrenzsicherer **Budget-Guard** (`media.BudgetGuard`) inkl. verschlüsselter Vault-/Env-Schlüsselverwaltung und REST-API umgesetzt.
 
-2. **Prompt-, Plattformprofil- & Schema-Erweiterung (`internal/pipeline/prompt.go`, `internal/domain/domain.go`, `defaults/`)**:
-   - Plattform-Medienprofile (`PlatformMediaSpec`): `tiktok` -> `9:16`, `reels`/`instagram_reels` -> `9:16` (unterstützt `9:16`, `4:5`, `1:1`), `instagram`/`meta` -> `4:5` (unterstützt `9:16`, `4:5`, `1:1`), `youtube_shorts` -> `9:16`, `linkedin` -> `16:9`, `youtube` -> `16:9`, sonstige Plattformen -> `16:9`.
-   - Plattformnamen ergänzt um `tiktok` („TikTok“), `instagram` („Instagram“) und `youtube` („YouTube“).
-   - `PromptBuilder.Build` setzt Template-Variablen `aspectRatio` und `mediaGuidance` und ergänzt `platformBlock` um den Medienformat-Hinweis.
-   - `defaults/schemas/llm/draft.schema.json` abwärtskompatibel (`required: ["text"]`) um optionales `media`-Objekt erweitert; `defaults/prompts/drafts.txt` und `defaults/prompts/rewrite.txt` entsprechend ergänzt.
+## Neue & geänderte Komponenten
+1. **Google Gemini Provider (`internal/media/gemini_provider.go`, `internal/media/media.go`)**:
+   - `GeminiProvider` (ID `"gemini"`, Capabilities `image`, `video`, implementiert `media.Provider` & `media.CostEstimator`):
+     - **Authentifizierung**: Sendet API-Key ausschließlich im Header `x-goog-api-key` (niemals als URL-Query-Parameter), aufgelöst in der Reihenfolge **AES-GCM Vault (`ScopeMediaAPIKey = "media.apikey"`) -> `GEMINI_API_KEY` / `GEMINI_API_KEY_FILE` -> `ZENITCAST_GEMINI_API_KEY`**. Klartext-Keys erscheinen niemals in Settings, Logs, Fehlern, Audit-Logs oder HTTP-Antworten.
+     - **Imagen 4 (`CapabilityImage`)**: Synchroner Aufruf von `POST {baseUrl}/models/{imageModel}:predict` (Standard `imagen-4.0-generate-001`; wählbar `imagen-4.0-fast-generate-001`, `imagen-4.0-ultra-generate-001`), Aspect-Ratio-Normalisierung (inkl. `4:5 -> 3:4`), Base64-Dekodierung & atomare Speicherung im `AssetStore`.
+     - **Veo 3.1 / Veo 3.1 Fast (`CapabilityVideo`)**: Asynchroner Aufruf von `POST {baseUrl}/models/{videoModel}:predictLongRunning` (`veo-3.1-generate-preview` bzw. `veo-3.1-fast-generate-preview`), LRO-Operation-Polling (`GET {baseUrl}/{operationName}`) mit strikter Operation-Name-Validierung, konfigurierbarem Polling-Intervall & Timeout, Retry bei transienten 5xx-Polls, Unterstützung für Inline-Base64 & Files-API-URI-Download.
+     - **Download- & SSRF-Schutz**: `netguard`-geschützte HTTP-Clients, API-Requests ohne Redirects, Video-Download-Client entfernt `x-goog-api-key` & `Authorization` zwingend bei Cross-Host-Redirects (z. B. signierte Google-Storage-URLs) und begrenzt Downloadgröße (`MaxAssetBytes`).
+     - **Verbindungstest (`TestConnection`)**: Prüft `GET {baseUrl}/models?pageSize=100` und liefert `mcpclient.ProbeResult` mit Latenz, Modell-Tools und vollständig redigierten Fehlern.
+     - **Strukturierte Fehlerklassifikation**: `ErrRateLimited` (HTTP 429 / `RESOURCE_EXHAUSTED`), `ErrProviderAuth` (401/403), `ErrTimeout`, `ErrProviderUnavailable` (5xx), `ErrBudgetExceeded`, `ProviderError`.
 
-3. **Automatische Asset-Generierung mit Priorität, Fallback & Logging (`internal/pipeline/media.go`, `internal/pipeline/pipeline.go`, `internal/media/mcp_provider.go`, `cmd/zenitcast/wire.go`)**:
-   - `MediaGenerator` / `MediaOrchestrator` auf Basis von `*media.Registry` und `media.AssetStore`:
-     - Prioritätsreihenfolge (`OrderedProviders`): `image`/`video` zuerst OpenArt (Preset/ID/Name `openart`), `audio` zuerst ElevenLabs (Preset/ID/Name `elevenlabs`), danach automatisch alle weiteren aktivierten Provider mit passender Capability als Fallback.
-     - Übergibt `aspect_ratio`, `aspectRatio` und `platform` in `media.GenerateRequest.Params`.
-     - Per-Asset-Timeout (`DefaultAssetTimeout = 90s`), strukturiertes `slog.Warn`-Logging mit Secret-Redaction (`mcpclient.RedactSecrets`), nicht-fatale Fehler in `DraftMedia.Errors` ohne Abbruch der Text-Draft-Erstellung.
-   - `HandleDrafts` (inkl. Idempotenz-Precheck vor externen Provider-Aufrufen) und `HandleRewrite` (bei geänderten Medien-Prompts) erzeugen und speichern `DraftMedia` automatisch.
-   - Gemeinsame `*media.Registry` + `*media.LocalAssetStore` in `cmd/zenitcast/wire.go` für `pipeline.Service` und `web.Server` verdrahtet; Konfigurationsänderungen über `/api/mcp/servers` oder `/api/config/media` synchronisieren sofort.
+2. **Budget-Guard (`internal/media/budget.go`)**:
+   - `ProviderBudgetConfig` pro Provider: `monthlyCostLimitUsd`, `monthlyAssetLimit`, `warnThresholdPct` (1..99, Default 80 %), `hardStop` (Default `true`), optionale `costPerAssetUsd`-Overrides pro Capability (`image`, `video`, `audio`).
+   - Race-sichere `Reserve` -> `Commit` / `Release`-Buchung (verhindert parallele Budget-Überschreitungen; fehlgeschlagene Aufrufe geben ihre Reservierung sofort frei).
+   - `FileBudgetStore` (atomare JSON-Persistenz `<mediaDir>/budget-usage.json`, `0640`) + `MemoryBudgetStore` für Tests.
+   - Liefert detaillierten `ProviderBudgetStatus` (`status`: `unlimited` | `ok` | `warning` | `exceeded`, `usedCostUsd`, `usedAssets`, `assetsByKind`, `costUtilizationPct`, `assetUtilizationPct`, `utilizationPct`, `warning`, `blocked`), Warn-Logging & Monats-Reset (`ResetMonth`).
 
-4. **REST-API & CSP (`internal/web/handlers_media.go`, `internal/web/routes.go`, `internal/web/server.go`, `internal/web/middleware.go`, `internal/web/handlers_config.go`)**:
-   - `GET /api/media/assets/{id}` (`anyUser`): Auslieferung aus `LocalAssetStore` mit `Content-Type`, `X-Content-Type-Options: nosniff` und Range-Support (`http.ServeContent`), 404 bei unbekannter/ungültiger ID.
-   - `POST /api/drafts/{id}/media/regenerate` (`editor`): Einzel-Asset-Generierung (expliziter `providerId` oder automatischer Fallback), Aktualisierung von `draft.Media` über `review.Edit` (inkl. Versionsprüfung & Approval-Withdrawal), Statuscodes 200 / 409 / 422 / 502 / 503.
-   - `POST /api/drafts/{id}/media/upload` (`editor`): Multipart-Upload (`file`, optional `kind`, `altText`, `aspectRatio`, `replaceAssetId`, `version`) mit MIME-/Größenvalidierung via `LocalAssetStore` (`providerId: "upload"`), Cleanup bei Fehlern und Persistierung über `review.Edit`.
-   - `DELETE /api/drafts/{id}/media/{assetId}` (`editor`, optional `?version=N`): Entfernt Asset aus `draft.Media` über `review.Edit`.
-   - `spaCSP` (`internal/web/middleware.go`) um `media-src 'self' data: blob:` erweitert.
-   - Deterministische `toolMapping`-Schema-Validierung in `defaults/schemas/config/media.schema.json` gehärtet (behebt sporadisches `jsonschema/v6` `propertyNames`-Slice-Aliasing).
+3. **Smart-Fallback-Chain (`internal/media/router.go`, `internal/pipeline/media.go`)**:
+   - `RoutingConfig` pro Modalität (`image`, `video`, `audio`) mit expliziter Provider-Prioritätsliste (z. B. `["gemini", "openart", "custom-mcp"]`) und `fallbackOnError` (Default `true`).
+   - Automatischer Fallback bei Rate-Limits (`429`), Timeouts, Upstream-Fehlern und Budget-Hard-Stops (`ErrBudgetExceeded` überspringt den erschöpften Provider ohne API-Call und nutzt den nächsten Provider in der Kette).
+   - `pipeline.MediaOrchestrator` delegiert Priorität, Timeouts (`DefaultAssetTimeout = 90s`, `DefaultVideoTimeout = 10m`), Budget-Guard & Fallback vollständig an `*media.Router`.
 
-## Basis aus Ticket 1 (gemerged von `feat/agent-pipe-b736e3c9-backend`)
-- `internal/mcpclient/` (JSON-RPC 2.0 Stdio & HTTP/SSE Client, `netguard`, Secret-Redaction)
-- `internal/media/` (Provider-Abstraktion, Registry, OpenArt-/ElevenLabs-/Custom-Presets, `MCPProvider`, `LocalAssetStore`)
-- `media`-Settings, Vault-Scope `mcp.apikey`, Audit-Aktionen & `/api/mcp/*`-Endpunkte
+4. **Umgebungsvariablen, Secret-Redaction, Settings, Vault, Audit & Wiring**:
+   - `internal/env/env.go`: `GEMINI_API_KEY` (inkl. `GEMINI_API_KEY_FILE`) und `ZENITCAST_GEMINI_API_KEY` (Fallback), Whitespace-Validierung & Redaction in `Config.String()`.
+   - `internal/mcpclient/redact.go`: Redaction zusätzlich um `x-goog-api-key`-Header sowie `?key=`/`&api_key=`-Query-Parameter erweitert.
+   - `defaults/config/media.json`, `defaults/schemas/config/media.schema.json`, `internal/settings/`: Erweitert um `gemini`, `routing` und `budgets` (abwärtskompatibel; Klartext-`apiKey` im JSON-Schema verboten; MCP-Server-ID `"gemini"` reserviert).
+   - `internal/web/vault.go`: Scope `ScopeMediaAPIKey = "media.apikey"` (`PutMediaAPIKey`, `MediaAPIKey`, `DeleteMediaAPIKey`, `MediaProvidersWithAPIKey`).
+   - `internal/audit/audit.go`: `media.provider.update`, `media.provider.test`, `media.routing.update`, `media.budget.update`, `media.budget.reset` (`TargetMediaProvider = "media_provider"`).
+   - `cmd/zenitcast/wire.go` & `internal/web/server.go`: Gemeinsame Instanzen von `*media.Registry`, `*media.BudgetGuard` (`FileBudgetStore`), `*media.Router` und `GEMINI_API_KEY`-Fallback live synchronisiert über `/api/media/*`, `/api/mcp/*` und `/api/config/media`.
+
+## REST-API-Vertrag (für Frontend-Ebene `web/`)
+
+Alle Endpunkte liegen unter `/api/media/*` (zusätzlich zu den bestehenden `/api/mcp/*`-Endpunkten):
+
+- **`GET /api/media/settings`** (`anyUser`) → `200 OK`:
+  Liefert die konsolidierte, geheimnisfreie Ansicht für die Media-Settings:
+  ```json
+  {
+    "gemini": {
+      "id": "gemini",
+      "name": "Google Gemini (Veo 3.1 & Imagen 4)",
+      "enabled": true,
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "imageModel": "imagen-4.0-generate-001",
+      "videoModel": "veo-3.1-generate-preview",
+      "fastVideoModel": "veo-3.1-fast-generate-preview",
+      "useFastVideo": false,
+      "videoDurationSeconds": 8,
+      "videoResolution": "720p",
+      "pollIntervalSeconds": 5,
+      "timeoutSeconds": 600,
+      "hasApiKey": true,
+      "apiKeySource": "vault",
+      "capabilities": ["image", "video"],
+      "availableImageModels": ["imagen-4.0-generate-001", "imagen-4.0-fast-generate-001", "imagen-4.0-ultra-generate-001"],
+      "availableVideoModels": ["veo-3.1-generate-preview", "veo-3.1-fast-generate-preview"]
+    },
+    "routing": {
+      "image": ["gemini", "openart"],
+      "video": ["gemini", "openart"],
+      "audio": ["elevenlabs"],
+      "fallbackOnError": true
+    },
+    "providers": [
+      { "id": "gemini", "name": "Google Gemini (Veo 3.1 & Imagen 4)", "kind": "gemini", "preset": "gemini", "enabled": true, "capabilities": ["image", "video"], "hasApiKey": true, "apiKeySource": "vault" }
+    ],
+    "budgets": [
+      {
+        "providerId": "gemini",
+        "month": "2026-12",
+        "monthlyCostLimitUsd": 50,
+        "monthlyAssetLimit": 100,
+        "warnThresholdPct": 80,
+        "hardStop": true,
+        "usedCostUsd": 0,
+        "usedAssets": 0,
+        "assetsByKind": {},
+        "costUtilizationPct": 0,
+        "assetUtilizationPct": 0,
+        "utilizationPct": 0,
+        "status": "ok",
+        "blocked": false
+      }
+    ]
+  }
+  ```
+- **`PATCH /api/media/providers/gemini`** (`admin`) → `200 OK` (`GeminiProviderView`):
+  Body (alle Felder optional): `{ enabled, baseUrl, imageModel, videoModel, fastVideoModel, useFastVideo, videoDurationSeconds, videoResolution, pollIntervalSeconds, timeoutSeconds, apiKey, clearApiKey }`.
+- **`POST /api/media/providers/gemini/test`** (`admin`) → `200 OK` (`mcpclient.ProbeResult`):
+  Optionaler Body `{ apiKey?, baseUrl?, imageModel?, videoModel?, fastVideoModel?, useFastVideo? }` zum Testen vor dem Speichern (leerer Body testet den gespeicherten Vault-/Env-Key).
+- **`PUT /api/media/routing`** (`admin`) → `200 OK` (`RoutingConfig`):
+  Body: `{ image: string[], video: string[], audio: string[], fallbackOnError: boolean }`.
+- **`GET /api/media/budgets?month=YYYY-MM`** (`anyUser`) → `200 OK` (`ProviderBudgetStatus[]`).
+- **`PUT /api/media/budgets/{providerId}`** (`admin`) → `200 OK` (`ProviderBudgetStatus`):
+  Body: `{ monthlyCostLimitUsd, monthlyAssetLimit, warnThresholdPct, hardStop, costPerAssetUsd?: { image?, video?, audio? } }`.
+- **`POST /api/media/budgets/{providerId}/reset`** (`admin`) → `200 OK` (`ProviderBudgetStatus`):
+  Optionaler Body `{ month?: "YYYY-MM" }` (Standard aktueller UTC-Monat).
+- **`POST /api/drafts/{id}/media/regenerate`** (`editor`):
+  Antwortet zusätzlich mit HTTP `429` (`code: "budget_exceeded"`), falls der Budget-Guard alle Kandidaten blockiert.
 
 ## Verifikation
+- `gofmt -l` auf allen geänderten/neuen Go-Dateien: **PASS** (0 Abweichungen)
 - `go vet ./...`: **PASS**
-- `go test -count=1 -race ./...`: **PASS** (alle Pakete grün, race-frei; neue Unit-Tests für `publish.DraftMedia`/`PostContent`, `PromptBuilder`/`PlatformMediaSpec`/`draft.schema.json`, `pipeline.MediaOrchestrator` mit Priorität/Fallback/Timeout/Secret-Redaction/Validate-Propagation/Rewrite sowie `web` Media-Handler mit RBAC/Range/Upload/Delete/Versionskonflikt/Approval-Withdrawal/CSP vollständig ausgeführt)
+- `go test -race -count=1 ./...`: **PASS** (alle 31 Pakete grün, race-frei; inkl. Mock-HTTP-Server-Tests für Imagen 4, asynchrones Veo-3.1-LRO-Polling, Cross-Host-Redirect-Header-Strip, Timeout, 429/401-Klassifikation, SSRF-Block, Smart-Fallback-Chain, Budget-Guard mit Warnung/Hard-Stop/FileBudgetStore-Persistenz/20-Goroutine-Concurrency, Settings-Schema & RBAC/AES-GCM-Vault-Handler-Tests)
 - `go test -count=20 ./internal/settings/...`: **PASS**
-- `go build -o /dev/null ./cmd/zenitcast`: **PASS**
+- `go mod verify`: **PASS**
+- `CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/zenitcast`: **PASS**

@@ -13,8 +13,11 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
 
-// DefaultAssetTimeout bounds a single provider media-generation call.
+// DefaultAssetTimeout bounds a single provider image/audio generation call.
 const DefaultAssetTimeout = 90 * time.Second
+
+// DefaultVideoTimeout bounds an asynchronous video generation call (e.g. Veo 3.1).
+const DefaultVideoTimeout = 10 * time.Minute
 
 // Media prompt field length limits (runes).
 const (
@@ -35,6 +38,7 @@ var (
 type MediaGenerationError struct {
 	Kind     string
 	Attempts []publish.MediaError
+	Cause    error
 }
 
 func (e *MediaGenerationError) Error() string {
@@ -48,7 +52,12 @@ func (e *MediaGenerationError) Error() string {
 	return fmt.Sprintf("Media-Generierung (%s) fehlgeschlagen: %s", e.Kind, last.Message)
 }
 
-func (e *MediaGenerationError) Unwrap() error { return ErrMediaGenerationFailed }
+func (e *MediaGenerationError) Unwrap() []error {
+	if e.Cause != nil {
+		return []error{ErrMediaGenerationFailed, e.Cause}
+	}
+	return []error{ErrMediaGenerationFailed}
+}
 
 // AssetGenerateRequest describes a single-asset generation call (e.g. from the
 // review UI regenerate endpoint).
@@ -69,30 +78,42 @@ type MediaGenerator interface {
 // MediaOrchestratorOptions configures a MediaOrchestrator.
 type MediaOrchestratorOptions struct {
 	Registry     *media.Registry
+	Router       *media.Router
 	Store        media.AssetStore
 	AssetTimeout time.Duration
+	VideoTimeout time.Duration
 	Logger       *slog.Logger
 	Now          func() time.Time
 }
 
-// MediaOrchestrator resolves providers by priority (OpenArt for image/video,
-// ElevenLabs for audio, then all remaining enabled providers as fallback),
-// enforces per-asset timeouts, redacts secrets from logs/errors and produces
-// structured publish.MediaAttachment / publish.MediaError entries.
+// MediaOrchestrator resolves providers via media.Router (configurable
+// Smart-Fallback-Chain & Budget-Guard), enforces per-asset/video timeouts,
+// redacts secrets from logs/errors and produces structured
+// publish.MediaAttachment / publish.MediaError entries.
 type MediaOrchestrator struct {
 	registry     *media.Registry
+	router       *media.Router
 	store        media.AssetStore
 	assetTimeout time.Duration
+	videoTimeout time.Duration
 	log          *slog.Logger
 	now          func() time.Time
 }
 
 // NewMediaOrchestrator creates a MediaOrchestrator backed by a shared
-// *media.Registry and optional media.AssetStore.
+// *media.Router (or *media.Registry) and optional media.AssetStore.
 func NewMediaOrchestrator(opts MediaOrchestratorOptions) *MediaOrchestrator {
 	timeout := opts.AssetTimeout
 	if timeout <= 0 {
 		timeout = DefaultAssetTimeout
+	}
+	videoTimeout := opts.VideoTimeout
+	if videoTimeout <= 0 {
+		if opts.AssetTimeout > 0 && opts.AssetTimeout < DefaultAssetTimeout {
+			videoTimeout = opts.AssetTimeout
+		} else {
+			videoTimeout = DefaultVideoTimeout
+		}
 	}
 	log := opts.Logger
 	if log == nil {
@@ -102,60 +123,39 @@ func NewMediaOrchestrator(opts MediaOrchestratorOptions) *MediaOrchestrator {
 	if now == nil {
 		now = time.Now
 	}
+	reg := opts.Registry
+	router := opts.Router
+	if router != nil && reg == nil {
+		reg = router.Registry()
+	}
+	if router == nil && reg != nil {
+		router = media.NewRouter(media.RouterOptions{
+			Registry:     reg,
+			AssetTimeout: timeout,
+			VideoTimeout: videoTimeout,
+			Logger:       log,
+			Now:          now,
+		})
+	}
 	return &MediaOrchestrator{
-		registry:     opts.Registry,
+		registry:     reg,
+		router:       router,
 		store:        opts.Store,
 		assetTimeout: timeout,
+		videoTimeout: videoTimeout,
 		log:          log.With("component", "pipeline.media"),
 		now:          now,
 	}
 }
 
-// OrderedProviders returns all registered providers supporting cap in priority
-// order: OpenArt first for image/video, ElevenLabs first for audio, followed
-// by all remaining enabled providers supporting cap (sorted by ID).
+// OrderedProviders returns all registered providers supporting cap in default
+// priority order: Gemini -> OpenArt -> others for image/video, ElevenLabs ->
+// others for audio.
 func OrderedProviders(reg *media.Registry, cap media.Capability) []media.Provider {
 	if reg == nil {
 		return nil
 	}
-	all := reg.ByCapability(cap)
-	if len(all) <= 1 {
-		return all
-	}
-	preferred := make([]media.Provider, 0, len(all))
-	fallback := make([]media.Provider, 0, len(all))
-	for _, p := range all {
-		if isPreferredProvider(cap, p) {
-			preferred = append(preferred, p)
-		} else {
-			fallback = append(fallback, p)
-		}
-	}
-	return append(preferred, fallback...)
-}
-
-func isPreferredProvider(cap media.Capability, p media.Provider) bool {
-	if p == nil {
-		return false
-	}
-	preset := ""
-	if withPreset, ok := p.(interface{ Preset() string }); ok {
-		preset = strings.ToLower(strings.TrimSpace(withPreset.Preset()))
-	}
-	id := strings.ToLower(strings.TrimSpace(p.ID()))
-	name := strings.ToLower(strings.TrimSpace(p.Name()))
-
-	match := func(target string) bool {
-		return preset == target || strings.Contains(id, target) || strings.Contains(name, target)
-	}
-	switch cap {
-	case media.CapabilityImage, media.CapabilityVideo:
-		return match(media.PresetOpenArt)
-	case media.CapabilityAudio:
-		return match(media.PresetElevenLabs)
-	default:
-		return false
-	}
+	return media.NewRouter(media.RouterOptions{Registry: reg}).OrderedProviders(cap)
 }
 
 // GenerateForDraft generates assets for every non-empty prompt in dm for which
@@ -167,7 +167,7 @@ func (o *MediaOrchestrator) GenerateForDraft(ctx context.Context, platform strin
 	if !dm.Prompts.IsZero() {
 		dm.Prompts.AspectRatio = aspectRatio
 	}
-	if o == nil || o.registry == nil {
+	if o == nil || o.router == nil {
 		return dm
 	}
 
@@ -184,11 +184,10 @@ func (o *MediaOrchestrator) GenerateForDraft(ctx context.Context, platform strin
 		if t.prompt == "" {
 			continue
 		}
-		candidates := OrderedProviders(o.registry, t.cap)
-		if len(candidates) == 0 {
+		if len(o.router.OrderedProviders(t.cap)) == 0 {
 			continue
 		}
-		attachments, attempts := o.generateWithFallback(ctx, platform, t.cap, t.prompt, aspectRatio, candidates)
+		attachments, attempts, _ := o.generateViaRouter(ctx, platform, t.cap, t.prompt, aspectRatio, "")
 		if len(attachments) > 0 {
 			dm.Assets = append(dm.Assets, attachments...)
 		} else if len(attempts) > 0 {
@@ -199,7 +198,7 @@ func (o *MediaOrchestrator) GenerateForDraft(ctx context.Context, platform strin
 }
 
 // GenerateAsset generates a single asset using either req.ProviderID (when
-// set) or the prioritized provider chain with automatic fallback.
+// set) or the prioritized provider chain with automatic fallback and Budget-Guard.
 func (o *MediaOrchestrator) GenerateAsset(ctx context.Context, req AssetGenerateRequest) (publish.MediaAttachment, error) {
 	if !media.ValidCapability(req.Kind) {
 		return publish.MediaAttachment{}, &InputError{Path: "kind", Message: "Erlaubte Medientypen sind image, video oder audio."}
@@ -208,104 +207,90 @@ func (o *MediaOrchestrator) GenerateAsset(ctx context.Context, req AssetGenerate
 	if prompt == "" {
 		return publish.MediaAttachment{}, &InputError{Path: "prompt", Message: "Gib einen Prompt für die Generierung ein."}
 	}
-	if o == nil || o.registry == nil {
+	if o == nil || o.router == nil {
 		return publish.MediaAttachment{}, ErrNoMediaProvider
 	}
 
-	var candidates []media.Provider
-	if pid := strings.TrimSpace(req.ProviderID); pid != "" {
+	pid := strings.TrimSpace(req.ProviderID)
+	if pid != "" {
 		p, ok := o.registry.Get(pid)
 		if !ok || !p.Supports(req.Kind) {
 			return publish.MediaAttachment{}, fmt.Errorf("%w: %s", ErrNoMediaProvider, pid)
 		}
-		candidates = []media.Provider{p}
-	} else {
-		candidates = OrderedProviders(o.registry, req.Kind)
-		if len(candidates) == 0 {
-			return publish.MediaAttachment{}, fmt.Errorf("%w: %s", ErrNoMediaProvider, req.Kind)
-		}
+	} else if len(o.router.OrderedProviders(req.Kind)) == 0 {
+		return publish.MediaAttachment{}, fmt.Errorf("%w: %s", ErrNoMediaProvider, req.Kind)
 	}
 
 	aspectRatio := resolveAspectRatio(req.Platform, req.AspectRatio, "")
-	attachments, attempts := o.generateWithFallback(ctx, req.Platform, req.Kind, prompt, aspectRatio, candidates)
+	attachments, attempts, err := o.generateViaRouter(ctx, req.Platform, req.Kind, prompt, aspectRatio, pid)
 	if len(attachments) > 0 {
 		return attachments[0], nil
 	}
-	return publish.MediaAttachment{}, &MediaGenerationError{Kind: string(req.Kind), Attempts: attempts}
+	return publish.MediaAttachment{}, &MediaGenerationError{Kind: string(req.Kind), Attempts: attempts, Cause: err}
 }
 
-func (o *MediaOrchestrator) generateWithFallback(
+func (o *MediaOrchestrator) generateViaRouter(
 	ctx context.Context,
 	platform string,
 	cap media.Capability,
 	prompt string,
 	aspectRatio string,
-	candidates []media.Provider,
-) ([]publish.MediaAttachment, []publish.MediaError) {
-	var attempts []publish.MediaError
-	for idx, p := range candidates {
-		actx, cancel := context.WithTimeout(ctx, o.assetTimeout)
-		params := map[string]any{
-			"aspect_ratio": aspectRatio,
-			"aspectRatio":  aspectRatio,
-			"platform":     platform,
-		}
-		res, err := p.Generate(actx, media.GenerateRequest{
-			Capability: cap,
-			Prompt:     prompt,
-			Params:     params,
-		})
-		cancel()
+	preferredProviderID string,
+) ([]publish.MediaAttachment, []publish.MediaError, error) {
+	params := map[string]any{
+		"aspect_ratio": aspectRatio,
+		"aspectRatio":  aspectRatio,
+		"platform":     platform,
+	}
+	res, fallbackAttempts, err := o.router.Generate(ctx, media.GenerateRequest{
+		Capability: cap,
+		Prompt:     prompt,
+		Params:     params,
+	}, preferredProviderID)
 
-		if err == nil && res != nil && len(res.Assets) > 0 {
-			attachments := make([]publish.MediaAttachment, 0, len(res.Assets))
-			for _, a := range res.Assets {
-				providerID := strings.TrimSpace(res.ProviderID)
-				if providerID == "" {
-					providerID = strings.TrimSpace(a.ProviderID)
-				}
-				if providerID == "" {
-					providerID = p.ID()
-				}
-				createdAt := a.CreatedAt
-				if createdAt.IsZero() {
-					createdAt = o.now()
-				}
-				attachments = append(attachments, publish.MediaAttachment{
-					ID:          a.ID,
-					Kind:        string(cap),
-					MimeType:    a.MimeType,
-					SizeBytes:   a.SizeBytes,
-					URL:         "/api/media/assets/" + a.ID,
-					AspectRatio: aspectRatio,
-					Prompt:      prompt,
-					ProviderID:  providerID,
-					ToolName:    res.ToolName,
-					Status:      publish.MediaStatusReady,
-					CreatedAt:   createdAt.UTC().Format(time.RFC3339),
-				})
-			}
-			if idx > 0 {
-				o.log.Info("media generation succeeded via fallback provider",
-					"platform", platform, "kind", cap, "provider", p.ID(), "failedAttempts", len(attempts))
-			}
-			return attachments, attempts
+	attempts := make([]publish.MediaError, 0, len(fallbackAttempts))
+	for _, fa := range fallbackAttempts {
+		at := fa.At
+		if at.IsZero() {
+			at = o.now()
 		}
-
-		if err == nil {
-			err = errors.New("Provider lieferte kein Media-Asset zurück")
-		}
-		redacted := mcpclient.RedactSecrets(err.Error())
-		o.log.Warn("media asset generation failed",
-			"platform", platform, "kind", cap, "provider", p.ID(), "err", redacted)
 		attempts = append(attempts, publish.MediaError{
 			Kind:       string(cap),
-			ProviderID: p.ID(),
-			Message:    redacted,
-			At:         o.now().UTC().Format(time.RFC3339),
+			ProviderID: fa.ProviderID,
+			Message:    mcpclient.RedactSecrets(fa.Error),
+			At:         at.UTC().Format(time.RFC3339),
 		})
 	}
-	return nil, attempts
+
+	if err == nil && res != nil && len(res.Assets) > 0 {
+		attachments := make([]publish.MediaAttachment, 0, len(res.Assets))
+		for _, a := range res.Assets {
+			providerID := strings.TrimSpace(res.ProviderID)
+			if providerID == "" {
+				providerID = strings.TrimSpace(a.ProviderID)
+			}
+			createdAt := a.CreatedAt
+			if createdAt.IsZero() {
+				createdAt = o.now()
+			}
+			attachments = append(attachments, publish.MediaAttachment{
+				ID:          a.ID,
+				Kind:        string(cap),
+				MimeType:    a.MimeType,
+				SizeBytes:   a.SizeBytes,
+				URL:         "/api/media/assets/" + a.ID,
+				AspectRatio: aspectRatio,
+				Prompt:      prompt,
+				ProviderID:  providerID,
+				ToolName:    res.ToolName,
+				Status:      publish.MediaStatusReady,
+				CreatedAt:   createdAt.UTC().Format(time.RFC3339),
+			})
+		}
+		return attachments, attempts, nil
+	}
+
+	return nil, attempts, err
 }
 
 func resolveAspectRatio(platform string, preferred ...string) string {

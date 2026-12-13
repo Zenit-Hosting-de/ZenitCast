@@ -39,6 +39,8 @@ const (
 	VarMetricsAddr         = "ZENITCAST_METRICS_ADDR"
 	VarSourcesBlockPrivate = "ZENITCAST_SOURCES_BLOCK_PRIVATE"
 	VarPublishMaxLateness  = "ZENITCAST_PUBLISH_MAX_LATENESS"
+	VarGeminiAPIKey        = "GEMINI_API_KEY"
+	VarZenitGeminiAPIKey   = "ZENITCAST_GEMINI_API_KEY"
 
 	// FileSuffix is appended to a variable name to read its value from a file.
 	FileSuffix = "_FILE"
@@ -110,6 +112,11 @@ type Config struct {
 	// still go out, e.g. after downtime; later ones fail as missed. 0
 	// turns the check off. Default DefaultPublishMaxLateness.
 	PublishMaxLateness time.Duration
+	// GeminiAPIKey (optional, app role) authenticates Google Gemini API
+	// requests (Imagen 4 & Veo 3.1) when no encrypted key is stored in the
+	// Vault. Read from GEMINI_API_KEY (or ZENITCAST_GEMINI_API_KEY) and
+	// never logged or printed in plaintext.
+	GeminiAPIKey string
 }
 
 // Source abstracts the process environment and the file system so tests
@@ -166,18 +173,22 @@ func Parse(src Source) (*Config, error) {
 	}
 
 	c := &Config{
-		Role:        Role(strings.ToLower(get(VarRole))),
-		RedisURL:    get(VarRedisURL),
-		RedisPrefix: get(VarRedisPrefix),
-		DatabaseURL: get(VarDatabaseURL),
-		SetupKey:    get(VarSetupKey),
-		PublicURL:   strings.TrimRight(get(VarPublicURL), "/"),
-		ListenAddr:  get(VarListenAddr),
-		DataDir:     get(VarDataDir),
-		LogLevel:    strings.ToLower(get(VarLogLevel)),
-		LogFormat:   strings.ToLower(get(VarLogFormat)),
-		GitHubToken: get(VarGitHubToken),
-		MetricsAddr: get(VarMetricsAddr),
+		Role:         Role(strings.ToLower(get(VarRole))),
+		RedisURL:     get(VarRedisURL),
+		RedisPrefix:  get(VarRedisPrefix),
+		DatabaseURL:  get(VarDatabaseURL),
+		SetupKey:     get(VarSetupKey),
+		PublicURL:    strings.TrimRight(get(VarPublicURL), "/"),
+		ListenAddr:   get(VarListenAddr),
+		DataDir:      get(VarDataDir),
+		LogLevel:     strings.ToLower(get(VarLogLevel)),
+		LogFormat:    strings.ToLower(get(VarLogFormat)),
+		GitHubToken:  get(VarGitHubToken),
+		MetricsAddr:  get(VarMetricsAddr),
+		GeminiAPIKey: get(VarGeminiAPIKey),
+	}
+	if c.GeminiAPIKey == "" {
+		c.GeminiAPIKey = get(VarZenitGeminiAPIKey)
 	}
 	if c.Role == "" {
 		c.Role = RoleAll
@@ -262,6 +273,9 @@ func Parse(src Source) (*Config, error) {
 	}
 	if strings.ContainsAny(c.GitHubToken, " \t\r\n\x00") {
 		errs = append(errs, fmt.Errorf("%s: must not contain whitespace", VarGitHubToken))
+	}
+	if strings.ContainsAny(c.GeminiAPIKey, " \t\r\n\x00") {
+		errs = append(errs, fmt.Errorf("%s: must not contain whitespace", VarGeminiAPIKey))
 	}
 	if c.PublicURL != "" {
 		if u, err := url.Parse(c.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -351,9 +365,9 @@ func (c *Config) String() string {
 		}
 		return "<unset>"
 	}
-	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s publicURL=%q listen=%q metrics=%q trustedProxies=%q dataDir=%q allowCustomCommands=%t sourcesBlockPrivate=%t publishMaxLateness=%s log=%s/%s",
+	return fmt.Sprintf("role=%s redis=%s redisPrefix=%q database=%s encryptionKey=%s encryptionKeyOld=%s setupKey=%s githubToken=%s geminiApiKey=%s publicURL=%q listen=%q metrics=%q trustedProxies=%q dataDir=%q allowCustomCommands=%t sourcesBlockPrivate=%t publishMaxLateness=%s log=%s/%s",
 		c.Role, redact(c.RedisURL != ""), c.RedisPrefix, redact(c.DatabaseURL != ""), redact(c.EncryptionKey != nil),
-		redact(c.EncryptionKeyOld != nil), redact(c.SetupKey != ""), redact(c.GitHubToken != ""), c.PublicURL, c.ListenAddr,
+		redact(c.EncryptionKeyOld != nil), redact(c.SetupKey != ""), redact(c.GitHubToken != ""), redact(c.GeminiAPIKey != ""), c.PublicURL, c.ListenAddr,
 		c.MetricsAddr, strings.Join(c.TrustedProxies, ","), c.DataDir, c.AllowCustomCommands, c.SourcesBlockPrivate, c.PublishMaxLateness, c.LogLevel, c.LogFormat)
 }
 

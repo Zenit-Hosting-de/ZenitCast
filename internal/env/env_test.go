@@ -240,3 +240,46 @@ func TestMetricsAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestGeminiAPIKey(t *testing.T) {
+	m := appEnv()
+	c, err := LoadFrom(MapSource(m))
+	if err != nil || c.GeminiAPIKey != "" || !strings.Contains(c.String(), "geminiApiKey=<unset>") {
+		t.Fatalf("default gemini key: %q %v (%s)", c.GeminiAPIKey, err, c.String())
+	}
+
+	const sampleKey = "gemini-test-fixture-value-01"
+	p := filepath.Join(t.TempDir(), "gemini_key")
+	if err := os.WriteFile(p, []byte(sampleKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m[VarGeminiAPIKey+FileSuffix] = p
+	c, err = LoadFrom(MapSource(m))
+	if err != nil || c.GeminiAPIKey != sampleKey {
+		t.Fatalf("file gemini key: %q %v", c.GeminiAPIKey, err)
+	}
+	if s := c.String(); strings.Contains(s, sampleKey) || !strings.Contains(s, "geminiApiKey=<set>") {
+		t.Fatalf("String leaked or missed geminiApiKey: %s", s)
+	}
+
+	// Fallback to ZENITCAST_GEMINI_API_KEY when GEMINI_API_KEY is unset.
+	delete(m, VarGeminiAPIKey+FileSuffix)
+	m[VarZenitGeminiAPIKey] = "gemini-fallback-fixture-02"
+	c, err = LoadFrom(MapSource(m))
+	if err != nil || c.GeminiAPIKey != "gemini-fallback-fixture-02" {
+		t.Fatalf("fallback gemini key: %q %v", c.GeminiAPIKey, err)
+	}
+
+	// GEMINI_API_KEY takes precedence over ZENITCAST_GEMINI_API_KEY.
+	m[VarGeminiAPIKey] = sampleKey
+	c, err = LoadFrom(MapSource(m))
+	if err != nil || c.GeminiAPIKey != sampleKey {
+		t.Fatalf("primary gemini key precedence: %q %v", c.GeminiAPIKey, err)
+	}
+
+	// Reject whitespace in GEMINI_API_KEY.
+	m[VarGeminiAPIKey] = "bad key with spaces"
+	if _, err := LoadFrom(MapSource(m)); err == nil || !strings.Contains(err.Error(), VarGeminiAPIKey) {
+		t.Fatalf("expected whitespace error, got %v", err)
+	}
+}

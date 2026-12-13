@@ -49,11 +49,12 @@ func (s *Server) mediaGenerator() pipeline.MediaGenerator {
 	if s.mediaGen != nil {
 		return s.mediaGen
 	}
-	if s.mediaReg == nil {
+	if s.mediaReg == nil && s.mediaRouter == nil {
 		return nil
 	}
 	return pipeline.NewMediaOrchestrator(pipeline.MediaOrchestratorOptions{
 		Registry: s.mediaReg,
+		Router:   s.mediaRouter,
 		Store:    s.assetStore,
 		Logger:   s.log,
 	})
@@ -182,6 +183,11 @@ func (s *Server) regenerateDraftMedia(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, pipeline.ErrNoMediaProvider) {
 			s.fail(w, r, newError(http.StatusServiceUnavailable, "no_media_provider", "Kein passender Media-Provider konfiguriert."))
+			return
+		}
+		if errors.Is(err, media.ErrBudgetExceeded) {
+			msg := mcpclient.RedactSecrets(err.Error())
+			s.fail(w, r, newError(http.StatusTooManyRequests, "budget_exceeded", msg))
 			return
 		}
 		var ie *pipeline.InputError

@@ -149,24 +149,43 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	}
 	registry := newRegistry(vault, cfg)
 
+	mediaCfg := cfgSvc.Media()
 	mediaReg := media.NewRegistry()
-	mediaStorageDir := strings.TrimSpace(cfgSvc.Media().AssetStorage.Dir)
+	mediaStorageDir := strings.TrimSpace(mediaCfg.AssetStorage.Dir)
 	if mediaStorageDir == "" {
 		mediaStorageDir = filepath.Join(cfg.DataDir, "media")
 	}
 	var mediaStore media.AssetStore
+	var budgetStore media.BudgetStore
 	if mediaStorageDir != "" {
 		if as, merr := media.NewLocalAssetStore(media.LocalAssetStoreOptions{
 			Dir:           mediaStorageDir,
-			MaxAssetBytes: cfgSvc.Media().AssetStorage.MaxAssetBytes,
+			MaxAssetBytes: mediaCfg.AssetStorage.MaxAssetBytes,
 		}); merr == nil {
 			mediaStore = as
 		} else {
 			log.Warn("media asset store unavailable", "dir", mediaStorageDir, "err", merr)
 		}
+		if fbs, berr := media.NewFileBudgetStore(filepath.Join(mediaStorageDir, "budget-usage.json")); berr == nil {
+			budgetStore = fbs
+		} else {
+			log.Warn("media budget store unavailable, using in-memory tracker", "dir", mediaStorageDir, "err", berr)
+		}
 	}
+	mediaBudget := media.NewBudgetGuard(media.BudgetGuardOptions{
+		Store:    budgetStore,
+		Policies: mediaCfg.Budgets,
+		Logger:   log,
+	})
+	mediaRouter := media.NewRouter(media.RouterOptions{
+		Registry: mediaReg,
+		Budget:   mediaBudget,
+		Routing:  mediaCfg.Routing,
+		Logger:   log,
+	})
 	mediaGen := pipeline.NewMediaOrchestrator(pipeline.MediaOrchestratorOptions{
 		Registry: mediaReg,
+		Router:   mediaRouter,
 		Store:    mediaStore,
 		Logger:   log,
 	})
@@ -217,8 +236,9 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
 		Presets: presets, Registry: registry, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, AllowCustomCommands: cfg.AllowCustomCommands,
-		MediaStorageDir: mediaStorageDir, Media: mediaReg, AssetStore: mediaStore,
-		Metrics:         reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
+		MediaStorageDir: mediaStorageDir, Media: mediaReg, MediaRouter: mediaRouter, MediaBudget: mediaBudget,
+		AssetStore: mediaStore, GeminiAPIKey: cfg.GeminiAPIKey,
+		Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {
 		return parts, err

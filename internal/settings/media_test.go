@@ -111,6 +111,82 @@ func TestMediaDefaultsAndValidation(t *testing.T) {
 			doc:   `{"servers":[{"id":"Bad ID!","name":"A","transport":"http","endpoint":"https://a.example/mcp"}]}`,
 			paths: []string{"servers.0.id"},
 		},
+		{
+			name:  "reserved gemini id rejected for mcp server",
+			doc:   `{"servers":[{"id":"gemini","name":"G","transport":"http","endpoint":"https://a.example/mcp"}]}`,
+			paths: []string{"servers.0.id"},
+		},
+		{
+			name:  "plaintext gemini apiKey rejected by schema",
+			doc:   `{"gemini":{"enabled":true,"apiKey":"plain-secret"}}`,
+			paths: []string{"gemini.apiKey"},
+		},
+		{
+			name:  "invalid gemini baseUrl scheme",
+			doc:   `{"gemini":{"enabled":true,"baseUrl":"ftp://invalid.example"}}`,
+			paths: []string{"gemini.baseUrl"},
+		},
+		{
+			name:  "invalid gemini model name",
+			doc:   `{"gemini":{"enabled":true,"imageModel":"../bad/model"}}`,
+			paths: []string{"gemini.imageModel"},
+		},
+		{
+			name:  "invalid gemini video duration",
+			doc:   `{"gemini":{"enabled":true,"videoDurationSeconds":12}}`,
+			paths: []string{"gemini.videoDurationSeconds"},
+		},
+		{
+			name:  "duplicate routing priority id",
+			doc:   `{"routing":{"video":["gemini","gemini"]}}`,
+			paths: []string{"routing.video"},
+		},
+		{
+			name:  "invalid budget costPerAssetUsd capability",
+			doc:   `{"budgets":{"gemini":{"monthlyCostLimitUsd":25,"costPerAssetUsd":{"pdf":1}}}}`,
+			paths: []string{"budgets.gemini.costPerAssetUsd.pdf"},
+		},
+		{
+			name:  "invalid budget warnThresholdPct",
+			doc:   `{"budgets":{"gemini":{"warnThresholdPct":100}}}`,
+			paths: []string{"budgets.gemini.warnThresholdPct"},
+		},
+	}
+
+	// Valid full media config with gemini + routing + budgets passes validation.
+	validFull := `{
+		"assetStorage": {"dir": "/data/media", "maxAssetBytes": 52428800},
+		"gemini": {
+			"enabled": true,
+			"baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+			"imageModel": "imagen-4.0-generate-001",
+			"videoModel": "veo-3.1-generate-preview",
+			"fastVideoModel": "veo-3.1-fast-generate-preview",
+			"useFastVideo": true,
+			"videoDurationSeconds": 8,
+			"videoResolution": "1080p",
+			"pollIntervalSeconds": 5,
+			"timeoutSeconds": 600
+		},
+		"routing": {
+			"image": ["gemini", "openart"],
+			"video": ["gemini", "openart"],
+			"audio": ["elevenlabs"],
+			"fallbackOnError": true
+		},
+		"budgets": {
+			"gemini": {
+				"monthlyCostLimitUsd": 50,
+				"monthlyAssetLimit": 100,
+				"warnThresholdPct": 80,
+				"hardStop": true,
+				"costPerAssetUsd": {"image": 0.04, "video": 1.2}
+			}
+		},
+		"servers": []
+	}`
+	if err := s.Validate(KeyMedia, []byte(validFull)); err != nil {
+		t.Fatalf("valid full media config rejected: %v", err)
 	}
 
 	for _, tc := range cases {

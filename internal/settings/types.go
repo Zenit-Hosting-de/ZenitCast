@@ -147,6 +147,16 @@ func (g General) AuditLogRetention() time.Duration {
 // Plaintext API keys are never stored here; they live encrypted in the Vault.
 type MCPServerConfig = media.ServerConfig
 
+// GeminiMediaConfig configures the official Google Gemini media provider
+// (Imagen 4 + Veo 3.1 / Veo 3.1 Fast). API keys are stored only in Vault/Env.
+type GeminiMediaConfig = media.GeminiConfig
+
+// MediaRoutingConfig configures the Smart-Fallback-Chain provider priority.
+type MediaRoutingConfig = media.RoutingConfig
+
+// ProviderBudgetConfig configures monthly cost/asset limits for a provider.
+type ProviderBudgetConfig = media.ProviderBudgetConfig
+
 // AssetStorageConfig configures local storage for generated media assets.
 type AssetStorageConfig struct {
 	Dir           string `json:"dir,omitempty"`
@@ -155,13 +165,21 @@ type AssetStorageConfig struct {
 
 // MediaConfig is the "media" configuration document.
 type MediaConfig struct {
-	AssetStorage AssetStorageConfig `json:"assetStorage"`
-	Servers      []MCPServerConfig  `json:"servers"`
+	AssetStorage AssetStorageConfig              `json:"assetStorage"`
+	Gemini       GeminiMediaConfig               `json:"gemini"`
+	Routing      MediaRoutingConfig              `json:"routing"`
+	Budgets      map[string]ProviderBudgetConfig `json:"budgets"`
+	Servers      []MCPServerConfig               `json:"servers"`
 }
 
 func (m *MediaConfig) applyDefaults() {
 	if m.AssetStorage.MaxAssetBytes <= 0 {
 		m.AssetStorage.MaxAssetBytes = media.DefaultMaxAssetBytes
+	}
+	m.Gemini = m.Gemini.WithDefaults()
+	m.Routing = m.Routing.WithDefaults()
+	if m.Budgets == nil {
+		m.Budgets = map[string]ProviderBudgetConfig{}
 	}
 	if m.Servers == nil {
 		m.Servers = []MCPServerConfig{}
