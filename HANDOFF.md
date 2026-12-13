@@ -15,3 +15,9 @@
 - Neuer TikTok-Connector (`internal/publish/tiktok/`): OAuth2 v2 PKCE, Content Posting API (Video URL/File Upload, Foto-Beiträge, Status-Polling), `FetchMetrics`, `VerifyConnection`, `RefreshToken`.
 - Meta-Ausbau (`internal/publish/meta/`): Instagram Reels, Carousel (2–10 Medien), Long-Lived-Token-Refresh.
 - Einheitliche `VerifyConnection()`- & `RefreshToken()`-Health-Checks für alle 8 Connectoren & REST-API (`/api/accounts/{id}/test`, `/api/accounts/{id}/refresh`, `/api/accounts/verify-all`).
+
+## Ticket 4 – Publishing Autopilot, Crosspost & Proactive Token Refresh
+- Proaktiver Token-Refresh (`internal/schedule/token_refresh.go`, `internal/publish/publish.go`, `internal/web/vault.go`).
+- Multi-Plattform-Crosspost (`internal/pipeline/crosspost.go`) mit Formatprofilen (`vertical-9x16`, `feed-post`), Quality-Check, Auto-Approve & Auto-Schedule.
+- Autopilot-Status & Retry-Failed (`internal/schedule/autopilot.go`, `internal/web/handlers_autopilot.go`, `/api/autopilot/*`).
+- Metrics-Worker & Observability (`internal/worker/metrics.go`, `internal/web/metrics.go`).

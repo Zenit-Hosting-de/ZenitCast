@@ -94,6 +94,7 @@ type MediaError struct {
 
 // DraftMedia is the structured JSON payload persisted in PlatformDraft.Media.
 type DraftMedia struct {
+	MediaFormat string            `json:"mediaFormat,omitempty"`
 	AspectRatio string            `json:"aspectRatio,omitempty"`
 	Prompts     MediaPrompts      `json:"prompts,omitzero"`
 	Assets      []MediaAttachment `json:"assets,omitempty"`

@@ -189,12 +189,32 @@ type ConnectionVerifier interface {
 	VerifyConnection(ctx context.Context, acc Account) (VerifyResult, error)
 }
 
-// TokenRefresher is implemented by connectors that support explicit token or
-// session renewal (POST /api/accounts/{id}/refresh). Connectors with static
-// credentials (e.g. webhooks or non-expiring personal tokens) return a
-// permanent Error with CodeRefreshUnsupported.
+// TokenRefresher is implemented by connectors that can programmatically renew
+// an account's access credentials and return the updated OAuthResult to store.
+// Connectors with static credentials return a permanent Error with
+// CodeRefreshUnsupported.
 type TokenRefresher interface {
 	RefreshToken(ctx context.Context, acc Account) (OAuthResult, error)
+}
+
+// CredentialsRefresher is implemented by connectors that expose account-level
+// token renewal as RefreshCredentials (e.g. when RefreshToken takes connector-
+// specific Credentials).
+type CredentialsRefresher interface {
+	RefreshCredentials(ctx context.Context, acc Account) (OAuthResult, error)
+}
+
+// SupportsTokenRefresh reports whether conn supports programmatic token
+// refresh via TokenRefresher or CredentialsRefresher.
+func SupportsTokenRefresh(conn Connector) bool {
+	if conn == nil {
+		return false
+	}
+	if _, ok := conn.(TokenRefresher); ok {
+		return true
+	}
+	_, ok := conn.(CredentialsRefresher)
+	return ok
 }
 
 // VerifyStatusForError maps a connector error to a VerifyResult status
@@ -267,13 +287,25 @@ func VerifyConnection(ctx context.Context, conn Connector, acc Account) (VerifyR
 	}, nil
 }
 
-// RefreshToken renews the credentials of acc using conn when conn implements
-// TokenRefresher; otherwise it returns a permanent CodeRefreshUnsupported error.
+// RefreshToken renews credentials for acc through conn. Connectors that use
+// static credentials (such as webhooks or non-expiring OAuth tokens without
+// refresh) return a permanent CodeRefreshUnsupported error.
 func RefreshToken(ctx context.Context, conn Connector, acc Account) (OAuthResult, error) {
-	if r, ok := conn.(TokenRefresher); ok {
-		return r.RefreshToken(ctx, acc)
+	if conn == nil {
+		return OAuthResult{}, Permanent(CodeInvalidAccount, "Für die Plattform ist kein Connector verfügbar.", nil)
 	}
-	return OAuthResult{}, Permanent(CodeRefreshUnsupported, "Diese Plattform unterstützt keine automatische Token-Erneuerung.", nil)
+	if tr, ok := conn.(TokenRefresher); ok {
+		return tr.RefreshToken(ctx, acc)
+	}
+	if cr, ok := conn.(CredentialsRefresher); ok {
+		return cr.RefreshCredentials(ctx, acc)
+	}
+	name := conn.Capabilities().DisplayName
+	if name == "" {
+		name = conn.Platform()
+	}
+	return OAuthResult{}, Permanent(CodeRefreshUnsupported,
+		fmt.Sprintf("Die Plattform „%s“ unterstützt keine automatische Token-Erneuerung.", name), nil)
 }
 
 // Renderer is implemented by connectors whose final post text differs from

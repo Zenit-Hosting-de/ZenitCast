@@ -26,6 +26,8 @@ func (s *Service) Run(ctx context.Context) error {
 	if s.cfg.Registry == nil || s.cfg.Accounts == nil {
 		return errors.New("schedule: Registry and Accounts are required to run the scheduler")
 	}
+	s.running.Store(true)
+	defer s.running.Store(false)
 	if err := s.Maintain(ctx); err != nil {
 		s.log.Warn("schedule maintenance failed", "err", err)
 	}
@@ -33,6 +35,12 @@ func (s *Service) Run(ctx context.Context) error {
 	defer tick.Stop()
 	maint := time.NewTicker(s.cfg.MaintenanceInterval)
 	defer maint.Stop()
+	var refreshCh <-chan time.Time
+	if s.cfg.TokenRefresher != nil && s.cfg.TokenRefreshInterval > 0 {
+		rt := time.NewTicker(s.cfg.TokenRefreshInterval)
+		defer rt.Stop()
+		refreshCh = rt.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -45,20 +53,27 @@ func (s *Service) Run(ctx context.Context) error {
 			if err := s.Maintain(ctx); err != nil && ctx.Err() == nil {
 				s.log.Warn("schedule maintenance failed", "err", err)
 			}
+		case <-refreshCh:
+			if _, err := s.RefreshExpiringTokens(ctx); err != nil && ctx.Err() == nil {
+				s.log.Warn("proactive token refresh failed", "err", err)
+			}
 		}
 	}
 }
 
-// Maintain materialises recurrences, rebuilds the Redis index and recovers
-// stuck entries. Errors of the steps are joined.
+// Maintain materialises recurrences, rebuilds the Redis index, refreshes
+// expiring tokens and recovers stuck entries. Errors of the steps are joined.
 func (s *Service) Maintain(ctx context.Context) error {
 	_, err1 := s.MaterializeRecurrences(ctx)
 	err2 := s.RebuildIndex(ctx)
-	var err3 error
-	if s.cfg.Registry != nil && s.cfg.Accounts != nil {
-		_, err3 = s.RecoverStuck(ctx)
+	var err3, err4 error
+	if s.cfg.TokenRefresher != nil {
+		_, err3 = s.RefreshExpiringTokens(ctx)
 	}
-	return errors.Join(err1, err2, err3)
+	if s.cfg.Registry != nil && s.cfg.Accounts != nil {
+		_, err4 = s.RecoverStuck(ctx)
+	}
+	return errors.Join(err1, err2, err3, err4)
 }
 
 // materializeChunk is the number of recurrences MaterializeRecurrences
@@ -383,10 +398,14 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	}
 	// An account the platform rejected (see handleError) is not tried
 	// again until it is reconnected, which sets it back to connected.
-	if stored, err := s.st.GetPlatformAccount(dbctx, acc.ID); err == nil && stored.Status == accountExpired {
-		return s.handleError(dbctx, e, d, pub, publish.Permanent(publish.CodeAuth,
-			accountExpiredMessage, nil))
-	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+	var storedAcc *domain.PlatformAccount
+	if stored, err := s.st.GetPlatformAccount(dbctx, acc.ID); err == nil {
+		storedAcc = stored
+		if stored.Status == accountExpired {
+			return s.handleError(dbctx, e, d, pub, publish.Permanent(publish.CodeAuth,
+				accountExpiredMessage, nil))
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
 		s.log.Warn("account status unavailable", "account", acc.ID, "err", err)
 	}
 	conn, err := s.cfg.Registry.MustGet(d.Platform)
@@ -404,8 +423,28 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 		if err := s.requeue(dbctx, e, d, until, msg, map[string]any{"entryId": e.ID, "rateLimitedUntil": until}); err != nil {
 			return err
 		}
+		accID := acc.ID
+		s.setRetryQueueEntry(dbctx, RetryQueueEntry{
+			EntryID:     e.ID,
+			DraftID:     d.ID,
+			Platform:    d.Platform,
+			AccountID:   &accID,
+			Excerpt:     textExcerpt(d.Text, 140),
+			Attempt:     0,
+			MaxAttempts: s.cfg.Retry.MaxAttempts,
+			NextRetryAt: until,
+			RateLimited: true,
+			ErrorCode:   publish.CodeRateLimit,
+			LastError:   msg,
+		})
 		s.log.Info("account rate limited, entry waits", "entry", e.ID, "account", acc.ID, "until", until)
 		return nil
+	}
+	// Proactively renew an expiring/expired token right before Publish().
+	if refreshedAcc, rerr := s.prePublishRefresh(dbctx, storedAcc, acc, d.Platform); rerr != nil {
+		return s.handleError(dbctx, e, d, pub, rerr)
+	} else {
+		acc = refreshedAcc
 	}
 	created := false
 	if pub == nil {
@@ -485,7 +524,7 @@ func (s *Service) succeed(ctx context.Context, e domain.ScheduleEntry, d *domain
 		}
 		return err
 	}
-	return s.st.WithTx(ctx, func(q *store.Store) error {
+	err := s.st.WithTx(ctx, func(q *store.Store) error {
 		if _, err := q.UpdateScheduleEntryStatus(ctx, e.ID, domain.ScheduleDue, domain.ScheduleDone); err != nil {
 			return err
 		}
@@ -504,6 +543,10 @@ func (s *Service) succeed(ctx context.Context, e domain.ScheduleEntry, d *domain
 			map[string]any{"entryId": e.ID, "publicationId": pub.ID, "externalUrl": res.URL})
 		return err
 	})
+	if err == nil {
+		s.clearRetryQueueEntry(ctx, e.ID)
+	}
+	return err
 }
 
 // nextAttempt returns when a transiently failed entry is tried again: the
@@ -569,7 +612,7 @@ func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *do
 		}
 	}
 	if publish.IsTransient(perr) && (rateLimited || attempts < s.cfg.Retry.MaxAttempts) {
-		next := nextAttempt(s.now(), s.cfg.Retry.Backoff(max(attempts, 1)), perr)
+		next := nextAttempt(s.now(), s.cfg.Retry.BackoffWithRand(max(attempts, 1), s.cfg.RetryRand), perr)
 		if pub != nil {
 			if err := s.st.UpdatePublication(ctx, pub); err != nil {
 				return err
@@ -578,6 +621,26 @@ func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *do
 		if err := s.requeue(ctx, e, d, next, msg, map[string]any{"entryId": e.ID, "attempt": attempts, "retryAt": next}); err != nil {
 			return err
 		}
+		var accID *uuid.UUID
+		if pub != nil && pub.AccountID != uuid.Nil {
+			id := pub.AccountID
+			accID = &id
+		} else if d.AccountID != nil {
+			accID = d.AccountID
+		}
+		s.setRetryQueueEntry(ctx, RetryQueueEntry{
+			EntryID:     e.ID,
+			DraftID:     d.ID,
+			Platform:    d.Platform,
+			AccountID:   accID,
+			Excerpt:     textExcerpt(d.Text, 140),
+			Attempt:     attempts,
+			MaxAttempts: s.cfg.Retry.MaxAttempts,
+			NextRetryAt: next,
+			RateLimited: rateLimited || code == publish.CodeRateLimit,
+			ErrorCode:   code,
+			LastError:   msg,
+		})
 		s.log.Warn("publishing failed, will retry", "entry", e.ID, "attempt", attempts, "retryAt", next, "err", msg)
 		return nil
 	}
@@ -589,7 +652,7 @@ func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *do
 		}
 	}
 	s.log.Warn("publishing failed", "entry", e.ID, "draft", d.ID, "code", publish.ErrorCode(perr), "err", msg)
-	return s.st.WithTx(ctx, func(q *store.Store) error {
+	err := s.st.WithTx(ctx, func(q *store.Store) error {
 		if _, err := q.UpdateScheduleEntryStatus(ctx, e.ID, domain.ScheduleDue, domain.ScheduleFailed); err != nil {
 			return err
 		}
@@ -605,6 +668,10 @@ func (s *Service) handleError(ctx context.Context, e domain.ScheduleEntry, d *do
 			map[string]any{"entryId": e.ID, "code": publish.ErrorCode(perr)})
 		return err
 	})
+	if err == nil {
+		s.clearRetryQueueEntry(ctx, e.ID)
+	}
+	return err
 }
 
 // requeue puts a DUE entry of a PUBLISHING draft back to PLANNED at next
@@ -779,7 +846,11 @@ func (s *Service) cancel(ctx context.Context, e domain.ScheduleEntry, reason str
 	s.log.Warn("cancelling due entry", "entry", e.ID, "draft", e.DraftID, "reason", reason)
 	_, err := s.st.UpdateScheduleEntryStatus(ctx, e.ID, domain.ScheduleDue, domain.ScheduleCancelled)
 	if errors.Is(err, store.ErrConflict) {
+		s.clearRetryQueueEntry(ctx, e.ID)
 		return nil
+	}
+	if err == nil {
+		s.clearRetryQueueEntry(ctx, e.ID)
 	}
 	return err
 }

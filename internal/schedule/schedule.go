@@ -31,8 +31,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -74,6 +76,17 @@ func (f AccountResolverFunc) ResolveAccount(ctx context.Context, platform string
 	return f(ctx, platform, accountID)
 }
 
+// DefaultJitterFraction is the default symmetric jitter (±15%) applied when
+// deployments enable retry jitter.
+const DefaultJitterFraction = 0.15
+
+// Default token-refresh worker timings.
+const (
+	DefaultTokenRefreshInterval    = 5 * time.Minute
+	DefaultTokenRefreshLeadTime    = 30 * time.Minute
+	DefaultPrePublishRefreshWindow = 15 * time.Minute
+)
+
 // RetryPolicy controls retries of transient publish errors.
 type RetryPolicy struct {
 	// MaxAttempts is the total number of publish attempts per entry.
@@ -81,21 +94,56 @@ type RetryPolicy struct {
 	InitialBackoff time.Duration
 	Multiplier     float64
 	MaxBackoff     time.Duration
+	// JitterFraction adds symmetric jitter in [-JitterFraction, +JitterFraction]
+	// to the exponential backoff (e.g. 0.15 for ±15%). 0 disables jitter.
+	JitterFraction float64
 }
 
 // Backoff returns the wait after the given (1-based) failed attempt.
 func (p RetryPolicy) Backoff(attempt int) time.Duration {
+	return p.BackoffWithRand(attempt, nil)
+}
+
+// BackoffWithRand is Backoff using rnd (returning [0.0, 1.0)) for deterministic
+// jitter calculation in tests. When rnd is nil, math/rand/v2.Float64 is used.
+func (p RetryPolicy) BackoffWithRand(attempt int, rnd func() float64) time.Duration {
 	d := float64(p.InitialBackoff)
 	for i := 1; i < attempt; i++ {
 		d *= p.Multiplier
 		if time.Duration(d) >= p.MaxBackoff {
-			return p.MaxBackoff
+			d = float64(p.MaxBackoff)
+			break
 		}
 	}
 	if time.Duration(d) > p.MaxBackoff {
-		return p.MaxBackoff
+		d = float64(p.MaxBackoff)
 	}
-	return time.Duration(d)
+	base := time.Duration(d)
+	if p.JitterFraction <= 0 || base <= 0 {
+		return base
+	}
+	jf := p.JitterFraction
+	if jf > 0.5 {
+		jf = 0.5
+	}
+	if rnd == nil {
+		rnd = rand.Float64
+	}
+	r := rnd()
+	if r < 0 {
+		r = 0
+	} else if r >= 1 {
+		r = 0.999999999
+	}
+	factor := 1.0 + (r*2.0-1.0)*jf
+	jittered := time.Duration(float64(base) * factor)
+	if jittered < time.Second && base >= time.Second {
+		return time.Second
+	}
+	if jittered <= 0 {
+		return base
+	}
+	return jittered
 }
 
 // Config configures a Service. Zero durations take the defaults in
@@ -138,6 +186,21 @@ type Config struct {
 	// PersistBackoff is the first wait between retries of storing a
 	// publish result in the database; it doubles per retry (1s, 6 tries).
 	PersistBackoff time.Duration
+
+	// TokenRefresher renews expiring account tokens proactively and before
+	// publishing (optional; nil disables proactive token refresh).
+	TokenRefresher TokenRefresher
+	// TokenRefreshInterval is how often the background token-refresh worker
+	// checks expiring tokens (default 5m; < 0 disables the periodic ticker).
+	TokenRefreshInterval time.Duration
+	// TokenRefreshLeadTime refreshes tokens that expire within this window
+	// (default 30m).
+	TokenRefreshLeadTime time.Duration
+	// PrePublishRefreshWindow refreshes tokens of accounts with upcoming
+	// planned entries or right before Publish() within this window (default 15m).
+	PrePublishRefreshWindow time.Duration
+	// RetryRand overrides the jitter RNG (tests only).
+	RetryRand func() float64
 }
 
 // DefaultMaxLateness is the MaxLateness deployments use unless configured
@@ -175,6 +238,11 @@ func (c *Config) defaults() {
 	def(&c.StuckAfter, 2*time.Minute)
 	def(&c.PastTolerance, time.Minute)
 	def(&c.PersistBackoff, time.Second)
+	if c.TokenRefreshInterval == 0 {
+		c.TokenRefreshInterval = DefaultTokenRefreshInterval
+	}
+	def(&c.TokenRefreshLeadTime, DefaultTokenRefreshLeadTime)
+	def(&c.PrePublishRefreshWindow, DefaultPrePublishRefreshWindow)
 	if c.ClaimBatch <= 0 {
 		c.ClaimBatch = 10
 	}
@@ -215,6 +283,16 @@ type Service struct {
 
 	mu       sync.Mutex
 	lastPoll time.Time
+
+	running atomic.Bool
+
+	refreshMu          sync.Mutex
+	refreshLastRun     *time.Time
+	refreshTotalOK     int64
+	refreshTotalFailed int64
+	refreshLastOK      int
+	refreshLastFailed  int
+	accountRefresh     map[uuid.UUID]accountRefreshInfo
 }
 
 // New validates cfg and returns a Service.
@@ -230,7 +308,13 @@ func New(cfg Config) (*Service, error) {
 	if rv == nil {
 		rv = review.New(cfg.Store, review.Options{})
 	}
-	return &Service{cfg: cfg, st: cfg.Store, rv: rv, log: cfg.Logger.With("component", "scheduler")}, nil
+	return &Service{
+		cfg:            cfg,
+		st:             cfg.Store,
+		rv:             rv,
+		log:            cfg.Logger.With("component", "scheduler"),
+		accountRefresh: map[uuid.UUID]accountRefreshInfo{},
+	}, nil
 }
 
 func (s *Service) now() time.Time { return s.cfg.Clock.Now().UTC() }
@@ -268,6 +352,11 @@ func (s *Service) rateLimitedKey(entryID uuid.UUID) string {
 // account is rate limited.
 func (s *Service) rateLimitGateKey(platform string, accountID uuid.UUID) string {
 	return s.cfg.Prefix + "schedule:ratelimit:" + platform + ":" + accountID.String()
+}
+
+// retryQueueKey holds the structured retry state of a requeued entry.
+func (s *Service) retryQueueKey(entryID uuid.UUID) string {
+	return s.cfg.Prefix + "schedule:retry:" + entryID.String()
 }
 
 // postedKey keeps the result of a successful connector call until it is
@@ -465,6 +554,7 @@ func (s *Service) CancelEntry(ctx context.Context, entryID uuid.UUID, actor stri
 		return nil, err
 	}
 	s.indexRemove(ctx, entryID)
+	s.clearRetryQueueEntry(ctx, entryID)
 	return out, nil
 }
 
@@ -533,6 +623,7 @@ func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor strin
 	if err := s.cfg.Redis.Del(ctx, s.attemptsKey(entryID), s.rateLimitedKey(entryID)).Err(); err != nil {
 		s.log.Warn("reset attempt counter", "entry", entryID, "err", err)
 	}
+	s.clearRetryQueueEntry(ctx, entryID)
 	s.indexAdd(ctx, *out)
 	return out, nil
 }

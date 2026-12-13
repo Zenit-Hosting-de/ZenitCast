@@ -182,6 +182,7 @@ type Options struct {
 	// OnRefresh persists renewed tokens when automatic refresh runs.
 	OnRefresh RefreshFunc
 	// Now is the clock used for token expiry checks, default time.Now.
+	// Now is the clock used to compute refreshed token expiry (default time.Now).
 	Now func() time.Time
 	// Sleep waits between container polls, default a context-aware timer.
 	Sleep func(ctx context.Context, d time.Duration) error

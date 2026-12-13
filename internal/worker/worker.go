@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -108,6 +109,14 @@ type Worker struct {
 	lastProbe map[string]time.Time
 	probing   map[string]bool
 
+	startedAt     time.Time
+	hbMu          sync.Mutex
+	lastHeartbeat *time.Time
+	completedJobs atomic.Int64
+	failedJobs    atomic.Int64
+	deferredJobs  atomic.Int64
+	reclaimedJobs atomic.Int64
+
 	wg sync.WaitGroup
 }
 
@@ -160,6 +169,7 @@ func New(opts Options) (*Worker, error) {
 		sessions:  map[string]*session{},
 		lastProbe: map[string]time.Time{},
 		probing:   map[string]bool{},
+		startedAt: time.Now().UTC(),
 	}
 	w.rt = opts.Router
 	if w.rt == nil {
@@ -238,11 +248,17 @@ func (w *Worker) heartbeatLoop(ctx context.Context) {
 			}
 		}
 		if err := w.q.SetWorkerAlive(ctx, id, 3*w.opts.Heartbeat); err != nil {
+			w.opts.Metrics.observeHeartbeat(false)
 			if ctx.Err() == nil {
 				w.log.Warn("worker heartbeat", "err", err)
 			}
 		} else {
 			wrote = true
+			now := time.Now().UTC()
+			w.hbMu.Lock()
+			w.lastHeartbeat = &now
+			w.hbMu.Unlock()
+			w.opts.Metrics.observeHeartbeat(true)
 		}
 		select {
 		case <-ctx.Done():
@@ -271,10 +287,14 @@ func (w *Worker) jobLoop(ctx context.Context) {
 			continue
 		}
 		d := ds[0]
+		w.opts.Metrics.setRunning(w.Running())
 		w.wg.Add(1)
 		go func() {
 			defer w.wg.Done()
-			defer w.lim.release()
+			defer func() {
+				w.lim.release()
+				w.opts.Metrics.setRunning(w.Running())
+			}()
 			w.handle(ctx, d)
 		}()
 	}
@@ -306,6 +326,8 @@ func (w *Worker) reclaimOnce(ctx context.Context) {
 	for _, r := range rs {
 		if r.Deliveries > w.opts.MaxDeliveries {
 			w.log.Error("job exceeded max deliveries", "job", r.Job.ID, "deliveries", r.Deliveries)
+			w.opts.Metrics.observeReclaimed("exceeded")
+			w.failedJobs.Add(1)
 			if r.Err == nil {
 				w.publishFailure(ctx, r.Job, fmt.Sprintf("Job wurde %d-mal abgebrochen und wird nicht erneut versucht", r.Deliveries-1))
 			}
@@ -313,14 +335,20 @@ func (w *Worker) reclaimOnce(ctx context.Context) {
 			continue
 		}
 		w.log.Info("reclaimed stuck job", "job", r.Job.ID, "deliveries", r.Deliveries)
+		w.reclaimedJobs.Add(1)
+		w.opts.Metrics.observeReclaimed("reclaimed")
 		if !w.lim.acquire(ctx) {
 			return
 		}
+		w.opts.Metrics.setRunning(w.Running())
 		d := r.Delivery
 		w.wg.Add(1)
 		go func() {
 			defer w.wg.Done()
-			defer w.lim.release()
+			defer func() {
+				w.lim.release()
+				w.opts.Metrics.setRunning(w.Running())
+			}()
 			w.handle(ctx, d)
 		}()
 	}
@@ -375,6 +403,8 @@ func (w *Worker) handle(ctx context.Context, d jobs.Delivery) {
 			log.Warn("ack deferred job", "err", err)
 		}
 		_ = w.q.PublishMessage(ctx, jobs.Message{Kind: jobs.KindDeferred, JobID: job.ID, Task: job.Task, Until: out.ResumeAt, States: states, Calls: out.Calls})
+		w.deferredJobs.Add(1)
+		w.opts.Metrics.observeDeferred(job.Task)
 		log.Info("job deferred, all adapters paused", "until", out.ResumeAt)
 		return
 	}
@@ -384,6 +414,11 @@ func (w *Worker) handle(ctx context.Context, d jobs.Delivery) {
 	}
 	if err := w.q.Ack(ctx, d.StreamID); err != nil {
 		log.Warn("ack job", "err", err)
+	}
+	if res.Status == domain.JobDone {
+		w.completedJobs.Add(1)
+	} else {
+		w.failedJobs.Add(1)
 	}
 	w.opts.Metrics.observeJob(job.Task, res.Status, time.Since(started))
 	log.Info("job finished", "status", res.Status, "adapter", res.Adapter, "calls", len(res.Calls), "duration", time.Since(started).Round(time.Millisecond))
@@ -588,6 +623,28 @@ func (w *Worker) Running() int {
 	w.lim.mu.Lock()
 	defer w.lim.mu.Unlock()
 	return w.lim.running
+}
+
+// Status returns an in-memory telemetry snapshot of the worker's health and
+// retry/deferral counters.
+func (w *Worker) Status() WorkerStatus {
+	w.hbMu.Lock()
+	var hb *time.Time
+	if w.lastHeartbeat != nil {
+		t := *w.lastHeartbeat
+		hb = &t
+	}
+	w.hbMu.Unlock()
+	return WorkerStatus{
+		ConsumerName:    w.opts.ConsumerName,
+		RunningJobs:     w.Running(),
+		CompletedJobs:   w.completedJobs.Load(),
+		FailedJobs:      w.failedJobs.Load(),
+		DeferredJobs:    w.deferredJobs.Load(),
+		ReclaimedJobs:   w.reclaimedJobs.Load(),
+		LastHeartbeatAt: hb,
+		StartedAt:       w.startedAt,
+	}
 }
 
 func sleep(ctx context.Context, d time.Duration) {

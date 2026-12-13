@@ -195,7 +195,9 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return parts, err
 	}
 	sched, err := schedule.New(schedule.Config{Store: st, Redis: rdb, Registry: registry, Accounts: vault, Review: rv,
-		Prefix: cfg.RedisPrefix, Logger: log, Tick: o.SchedulerTick, MaxLateness: cfg.PublishMaxLateness,
+		TokenRefresher: vault.TokenRefresher(registry),
+		Retry:          schedule.RetryPolicy{JitterFraction: schedule.DefaultJitterFraction},
+		Prefix:         cfg.RedisPrefix, Logger: log, Tick: o.SchedulerTick, MaxLateness: cfg.PublishMaxLateness,
 		Location: func() *time.Location { return cfgSvc.General().Location() },
 		DefaultSlots: func(platform string) []domain.TimeSlot {
 			rules, _ := cfgSvc.Platforms().Rules(platform)
@@ -212,6 +214,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	if err != nil {
 		return parts, err
 	}
+	pipe.SetAutoScheduler(sched)
 	collector, err := analytics.New(analytics.Config{Store: st, Registry: registry, Accounts: vault, Logger: log})
 	if err != nil {
 		return parts, err

@@ -95,6 +95,12 @@ var (
 		"Current number of items by kind (review queue, schedule, failures).", []string{"kind"}, nil)
 	descWorker = prometheus.NewDesc("zenitcast_worker_alive",
 		"1 when a worker heartbeat is present.", nil, nil)
+	descTokenRefresh = prometheus.NewDesc("zenitcast_autopilot_token_refreshes_total",
+		"Proactive and on-demand account token refresh outcomes.", []string{"outcome"}, nil)
+	descRetryQueue = prometheus.NewDesc("zenitcast_autopilot_retry_queue_size",
+		"Scheduled entries currently waiting in the smart retry queue.", nil, nil)
+	descRateLimits = prometheus.NewDesc("zenitcast_autopilot_active_rate_limits",
+		"Active per-account rate-limit gates.", nil, nil)
 )
 
 func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
@@ -102,6 +108,9 @@ func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- descQueue
 	ch <- descCount
 	ch <- descWorker
+	ch <- descTokenRefresh
+	ch <- descRetryQueue
+	ch <- descRateLimits
 }
 
 func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
@@ -134,6 +143,17 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 			"running_jobs": dc.RunningJobs, "failed_jobs": dc.FailedJobs,
 		} {
 			ch <- prometheus.MustNewConstMetric(descCount, prometheus.GaugeValue, float64(v), kind)
+		}
+	}
+	if s.opts.Schedule != nil {
+		tm := s.opts.Schedule.TokenRefreshMetrics()
+		ch <- prometheus.MustNewConstMetric(descTokenRefresh, prometheus.CounterValue, float64(tm.TotalRefreshed), "refreshed")
+		ch <- prometheus.MustNewConstMetric(descTokenRefresh, prometheus.CounterValue, float64(tm.TotalFailed), "failed")
+		if rq, err := s.opts.Schedule.ListRetryQueue(ctx); err == nil {
+			ch <- prometheus.MustNewConstMetric(descRetryQueue, prometheus.GaugeValue, float64(len(rq)))
+		}
+		if rls, err := s.opts.Schedule.ListActiveRateLimits(ctx); err == nil {
+			ch <- prometheus.MustNewConstMetric(descRateLimits, prometheus.GaugeValue, float64(len(rls)))
 		}
 	}
 }

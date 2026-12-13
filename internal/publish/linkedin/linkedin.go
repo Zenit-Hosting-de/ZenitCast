@@ -113,12 +113,13 @@ type Connector struct {
 }
 
 var (
-	_ publish.Connector          = (*Connector)(nil)
-	_ publish.ConnectionTester   = (*Connector)(nil)
-	_ publish.ConnectionVerifier = (*Connector)(nil)
-	_ publish.TokenRefresher     = (*Connector)(nil)
-	_ publish.OAuthConnector     = (*Connector)(nil)
-	_ publish.Renderer           = (*Connector)(nil)
+	_ publish.Connector            = (*Connector)(nil)
+	_ publish.ConnectionTester     = (*Connector)(nil)
+	_ publish.ConnectionVerifier   = (*Connector)(nil)
+	_ publish.TokenRefresher       = (*Connector)(nil)
+	_ publish.CredentialsRefresher = (*Connector)(nil)
+	_ publish.OAuthConnector       = (*Connector)(nil)
+	_ publish.Renderer             = (*Connector)(nil)
 )
 
 // New returns a LinkedIn connector.

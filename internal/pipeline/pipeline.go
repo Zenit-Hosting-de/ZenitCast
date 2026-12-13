@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -98,7 +99,12 @@ type Options struct {
 	// BackgroundLimit caps the background knowledge from context feeds
 	// in one prompt (characters; default DefaultBackgroundLimit).
 	BackgroundLimit int
-	Logger          *slog.Logger
+	// AutoScheduler plans auto-approved crosspost drafts automatically
+	// (optional; *schedule.Service implements it).
+	AutoScheduler AutoScheduler
+	// Now returns the current time (default time.Now).
+	Now    func() time.Time
+	Logger *slog.Logger
 }
 
 // Service runs the idea and draft flows.
@@ -106,6 +112,9 @@ type Service struct {
 	opts Options
 	st   *store.Store
 	log  *slog.Logger
+
+	schedMu   sync.RWMutex
+	autoSched AutoScheduler
 }
 
 // New validates the options.
@@ -125,10 +134,32 @@ func New(opts Options) (*Service, error) {
 	if opts.IdeasPerItem <= 0 {
 		opts.IdeasPerItem = DefaultIdeasPerItem
 	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &Service{opts: opts, st: opts.Store, log: opts.Logger.With("component", "pipeline")}, nil
+	return &Service{
+		opts:      opts,
+		st:        opts.Store,
+		log:       opts.Logger.With("component", "pipeline"),
+		autoSched: opts.AutoScheduler,
+	}, nil
+}
+
+// SetAutoScheduler configures the AutoScheduler used for auto-scheduling
+// approved crosspost drafts. Safe for concurrent use.
+func (s *Service) SetAutoScheduler(a AutoScheduler) {
+	s.schedMu.Lock()
+	s.autoSched = a
+	s.schedMu.Unlock()
+}
+
+func (s *Service) autoScheduler() AutoScheduler {
+	s.schedMu.RLock()
+	defer s.schedMu.RUnlock()
+	return s.autoSched
 }
 
 // Prompts returns the prompt builder.
@@ -156,11 +187,16 @@ type (
 	}
 	// DraftsCorrelation belongs to a drafts or draft-variants job.
 	DraftsCorrelation struct {
-		PostID   uuid.UUID `json:"postId"`
-		IdeaID   uuid.UUID `json:"ideaId"`
-		Platform string    `json:"platform"`
-		Variants bool      `json:"variants,omitempty"`
-		Actor    string    `json:"actor,omitempty"`
+		PostID          uuid.UUID `json:"postId"`
+		IdeaID          uuid.UUID `json:"ideaId"`
+		Platform        string    `json:"platform"`
+		Variants        bool      `json:"variants,omitempty"`
+		Actor           string    `json:"actor,omitempty"`
+		MediaFormat     string    `json:"mediaFormat,omitempty"`
+		AspectRatio     string    `json:"aspectRatio,omitempty"`
+		AutoApprove     bool      `json:"autoApprove,omitempty"`
+		AutoSchedule    bool      `json:"autoSchedule,omitempty"`
+		QualityMinScore int       `json:"qualityMinScore,omitempty"`
 	}
 	// RewriteCorrelation belongs to a rewrite job.
 	RewriteCorrelation struct {
@@ -834,6 +870,12 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 			Text: s.cleanText(ans.Text, post.TargetURL, link), Hashtags: s.cleanHashtags(corr.Platform, ans.Hashtags),
 			LinkURL: link, UpdatedBy: ActorPipeline}
 		dm := s.prepareDraftMedia(ctx, corr.Platform, ans.Media)
+		if strings.TrimSpace(corr.MediaFormat) != "" {
+			dm.MediaFormat = strings.TrimSpace(corr.MediaFormat)
+		}
+		if strings.TrimSpace(corr.AspectRatio) != "" {
+			dm.AspectRatio = strings.TrimSpace(corr.AspectRatio)
+		}
 		if encoded, merr := publish.EncodeDraftMedia(dm); merr != nil {
 			s.log.Warn("encode draft media failed", "job", job.ID, "platform", corr.Platform, "err", merr)
 		} else {
@@ -847,7 +889,8 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 		return nil
 	}
 
-	return s.st.WithTx(ctx, func(q *store.Store) error {
+	var approvedForSchedule []domain.PlatformDraft
+	err = s.st.WithTx(ctx, func(q *store.Store) error {
 		// Hold the campaign key while the drafts are stored and use the slug
 		// as it is now: a slug change waits for this transaction and then
 		// sees the drafts with links, or it ran first and the links get the
@@ -898,14 +941,38 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 			if _, err := rv.Submit(ctx, d.ID, ActorPipeline); err != nil {
 				return fmt.Errorf("submit draft: %w", err)
 			}
-			if autoApprove && d.Selected && len(d.Warnings) == 0 {
-				if _, err := rv.AutoApprove(ctx, d.ID, "Automatisch freigegeben (Quelle mit Auto-Freigabe)"); err != nil {
-					return fmt.Errorf("auto-approve draft: %w", err)
+			if d.Selected {
+				if corr.AutoApprove {
+					report := s.QualityCheck(ctx, d, corr.QualityMinScore)
+					if report.Passed {
+						comment := fmt.Sprintf("Automatisch freigegeben (Autopilot-Qualitäts-Check: %d/100)", report.Score)
+						upd, err := rv.AutoApprove(ctx, d.ID, comment)
+						if err != nil {
+							return fmt.Errorf("auto-approve draft: %w", err)
+						}
+						approvedForSchedule = append(approvedForSchedule, *upd)
+					} else {
+						s.log.Info("crosspost draft held for manual review after quality check",
+							"draft", d.ID, "platform", d.Platform, "score", report.Score, "reasons", report.Reasons)
+					}
+				} else if autoApprove && len(d.Warnings) == 0 {
+					if _, err := rv.AutoApprove(ctx, d.ID, "Automatisch freigegeben (Quelle mit Auto-Freigabe)"); err != nil {
+						return fmt.Errorf("auto-approve draft: %w", err)
+					}
 				}
 			}
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if corr.AutoSchedule && len(approvedForSchedule) > 0 {
+		for i := range approvedForSchedule {
+			s.autoScheduleDraft(ctx, &approvedForSchedule[i])
+		}
+	}
+	return nil
 }
 
 // cleanText trims the text and replaces a link the model wrote anyway

@@ -159,6 +159,12 @@ func (s *Server) routes() {
 	s.handle("POST /api/mcp/servers/{id}/test", admin, s.testMCPServer)
 	s.handle("GET /api/mcp/servers/{id}/tools", admin, s.listMCPServerTools)
 
+	// Publishing autopilot.
+	s.handle("GET /api/autopilot/status", anyUser, s.autopilotStatus)
+	s.handle("POST /api/autopilot/token-refresh", admin, s.autopilotTokenRefresh)
+	s.handle("POST /api/autopilot/crosspost", editor, s.autopilotCrosspost)
+	s.handle("POST /api/autopilot/retry-failed", reviewer, s.autopilotRetryFailed)
+
 	// Unknown API paths answer JSON 404; everything else is the frontend.
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "Diesen API-Endpunkt gibt es nicht.", nil)
