@@ -292,3 +292,53 @@ func TestAllowedDirPreventsTraversalAndSymlinkEscape(t *testing.T) {
 		t.Fatalf("in-place OutputVideoPath: got %v, want ErrPathNotAllowed", err)
 	}
 }
+
+func TestGenerateBoundsWPMAndSegmentEndMs(t *testing.T) {
+	for _, wpm := range []float64{-10, 1e-20, 5, MaxWPM + 1, math.NaN(), math.Inf(1)} {
+		if _, err := Generate(Request{Script: "Hallo Welt", WordsPerMinute: wpm}); !errors.Is(err, ErrInvalidTiming) {
+			t.Errorf("WordsPerMinute=%v: got %v, want ErrInvalidTiming", wpm, err)
+		}
+	}
+	if _, err := Generate(Request{Segments: []Segment{{StartMs: 0, EndMs: MaxDurationMs + 1, Text: "Zu lang"}}}); !errors.Is(err, ErrInvalidTiming) {
+		t.Fatalf("expected ErrInvalidTiming for EndMs > MaxDurationMs, got %v", err)
+	}
+}
+
+func TestSymlinkedAllowedDirDefaultOutputAndFontSanitization(t *testing.T) {
+	root := t.TempDir()
+	realMedia := filepath.Join(root, "real-media")
+	if err := os.MkdirAll(realMedia, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkMedia := filepath.Join(root, "media-link")
+	if err := os.Symlink(realMedia, linkMedia); err != nil {
+		t.Fatal(err)
+	}
+	clip := filepath.Join(linkMedia, "clip.mp4")
+	if err := os.WriteFile(clip, []byte("vid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(realMedia, "existing-dir")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(ServiceOptions{AllowedDir: linkMedia})
+	realIn, err := svc.resolveInputVideo(clip)
+	if err != nil {
+		t.Fatalf("resolveInputVideo via symlinked AllowedDir: %v", err)
+	}
+	defaultOut := defaultBurnInOutputPath(realIn)
+	if _, err := svc.resolveOutputVideo(defaultOut, realIn); err != nil {
+		t.Fatalf("resolveOutputVideo for default output under symlinked AllowedDir failed: %v", err)
+	}
+	if _, err := svc.resolveOutputVideo(subDir, realIn); !errors.Is(err, ErrPathNotAllowed) {
+		t.Fatalf("expected directory output target rejected, got %v", err)
+	}
+
+	// FontName must strip filtergraph/ASS injection characters.
+	vf := BuildFilter("/tmp/a.srt", Style{FontName: `DejaVu\Sans=99[bad]:'evil'`})
+	if !strings.Contains(vf, "FontName=DejaVuSans99badevil,") || strings.Contains(vf, `=99`) || strings.Contains(vf, `[bad]`) || strings.Contains(vf, `\`) {
+		t.Fatalf("FontName was not sanitized properly: %s", vf)
+	}
+}

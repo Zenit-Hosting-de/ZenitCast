@@ -521,3 +521,123 @@ func TestValidateExplicitDescriptionLength(t *testing.T) {
 		t.Fatalf("expected %q for long explicit description, got %+v", publish.IssueTooLong, issues)
 	}
 }
+
+func TestVideoSourceTypeSeparationPreventsConfusedDeputy(t *testing.T) {
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	localFile := filepath.Join(dir, "secret.mp4")
+	if err := os.WriteFile(localFile, []byte("secret-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var httpHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	conn := New(Options{AllowedMediaDir: dir, UploadBaseURL: srv.URL, Now: func() time.Time { return now }})
+	future := now.Add(time.Hour)
+	acc := publish.Account{
+		ID:          uuid.New(),
+		Platform:    "youtube",
+		Credentials: mustJSON(Credentials{AccessToken: "tok", ExpiresAt: &future}),
+	}
+
+	// videoUrl set to a local path MUST NOT read local disk and MUST fail validation & Publish.
+	urlAsLocal, _ := json.Marshal(map[string]any{"videoUrl": localFile})
+	issues := conn.Validate(publish.PostContent{Text: "Test #Shorts", Media: urlAsLocal})
+	foundInvalid := false
+	for _, iss := range issues {
+		if iss.Code == IssueMediaInvalid {
+			foundInvalid = true
+		}
+	}
+	if !foundInvalid {
+		t.Fatalf("expected %q for local path in videoUrl, got %+v", IssueMediaInvalid, issues)
+	}
+	if _, err := conn.Publish(context.Background(), acc, publish.PostContent{Text: "Test #Shorts", Media: urlAsLocal}, "idem-1"); publish.ErrorCode(err) != publish.CodeInvalidContent {
+		t.Fatalf("expected CodeInvalidContent for local path in videoUrl, got %v", err)
+	}
+
+	// videoPath set to an http URL MUST NOT trigger an outbound HTTP request.
+	pathAsURL, _ := json.Marshal(map[string]any{"videoPath": srv.URL + "/internal"})
+	if _, err := conn.Publish(context.Background(), acc, publish.PostContent{Text: "Test #Shorts", Media: pathAsURL}, "idem-2"); publish.ErrorCode(err) != publish.CodeInvalidContent {
+		t.Fatalf("expected CodeInvalidContent for URL in videoPath, got %v", err)
+	}
+	if httpHits != 0 {
+		t.Fatalf("videoPath must never trigger HTTP requests, got %d hits", httpHits)
+	}
+
+	// Explicit description over MaxDescriptionLength must also be rejected in Publish.
+	longDesc, _ := json.Marshal(map[string]any{
+		"videoPath":   localFile,
+		"description": strings.Repeat("d", MaxDescriptionLength+5),
+	})
+	if _, err := conn.Publish(context.Background(), acc, publish.PostContent{Text: "Kurz", Media: longDesc}, "idem-3"); publish.ErrorCode(err) != publish.CodeInvalidContent {
+		t.Fatalf("expected CodeInvalidContent for oversized meta.Description, got %v", err)
+	}
+}
+
+func TestAllowedMediaDirSymlinkedBaseAndNoExistenceOracle(t *testing.T) {
+	root := t.TempDir()
+	realMedia := filepath.Join(root, "real-media")
+	if err := os.MkdirAll(realMedia, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkMedia := filepath.Join(root, "media-link")
+	if err := os.Symlink(realMedia, linkMedia); err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(realMedia, "ok.mp4")
+	if err := os.WriteFile(inside, []byte("vid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideExisting := filepath.Join(root, "existing.txt")
+	if err := os.WriteFile(outsideExisting, []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideMissing := filepath.Join(root, "missing.txt")
+
+	conn := New(Options{AllowedMediaDir: linkMedia})
+	// Both symlinked logical path and canonical path inside AllowedMediaDir succeed.
+	if _, err := conn.resolveLocalVideoPath(filepath.Join(linkMedia, "ok.mp4")); err != nil {
+		t.Fatalf("logical path inside symlinked AllowedMediaDir failed: %v", err)
+	}
+	if _, err := conn.resolveLocalVideoPath(inside); err != nil {
+		t.Fatalf("canonical path inside symlinked AllowedMediaDir failed: %v", err)
+	}
+	// Existing and non-existing files outside AllowedMediaDir must produce identical errors (no existence oracle).
+	_, errExist := conn.resolveLocalVideoPath(outsideExisting)
+	_, errMiss := conn.resolveLocalVideoPath(outsideMissing)
+	if errExist == nil || errMiss == nil || errExist.Error() != errMiss.Error() {
+		t.Fatalf("existence oracle detected: exist=%v miss=%v", errExist, errMiss)
+	}
+}
+
+func TestRangeParsingTagsAndUploadURLHardening(t *testing.T) {
+	if n, ok := parseResumeRange("bytes=0-15"); !ok || n != 16 {
+		t.Fatalf("parseResumeRange(bytes=0-15) = (%d, %v)", n, ok)
+	}
+	for _, bad := range []string{"", "invalid", "bytes=5-15", "bytes=0-abc", "bytes=0--1"} {
+		if n, ok := parseResumeRange(bad); ok {
+			t.Errorf("parseResumeRange(%q) unexpectedly succeeded with %d", bad, n)
+		}
+	}
+	if _, err := validateUploadURL(DefaultUploadBaseURL, "https://user:pass@www.googleapis.com/upload"); err == nil {
+		t.Fatal("expected userinfo in upload URL rejected")
+	}
+
+	tags := collectTags([]string{"<script>", "go>lang", strings.Repeat("a", 300), strings.Repeat("b", 300)}, []string{"#shorts", "video"})
+	joined := strings.Join(tags, ",")
+	if strings.ContainsAny(joined, "<>") {
+		t.Fatalf("tags must not contain angle brackets: %v", tags)
+	}
+	if len([]rune(joined)) > maxTotalTagsRunes {
+		t.Fatalf("tags exceed %d runes: %d", maxTotalTagsRunes, len([]rune(joined)))
+	}
+	if len(tags) == 0 || tags[0] != "Shorts" {
+		t.Fatalf("expected Shorts preserved in tags: %v", tags)
+	}
+}

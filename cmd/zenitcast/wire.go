@@ -37,6 +37,16 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/web"
 )
 
+// resolveMediaDir returns the confined local media directory under cfg.DataDir,
+// defaulting to env.DefaultDataDir/media so local media access always fails closed.
+func resolveMediaDir(cfg *env.Config) string {
+	dataDir := env.DefaultDataDir
+	if cfg != nil && strings.TrimSpace(cfg.DataDir) != "" {
+		dataDir = strings.TrimSpace(cfg.DataDir)
+	}
+	return filepath.Join(dataDir, "media")
+}
+
 // DefaultRegistry returns every built-in connector; OAuth client ids and
 // secrets are read from the vault on each use, renewed tokens are stored
 // back encrypted.
@@ -45,10 +55,7 @@ func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
 		c, err := v.OAuthClient(ctx, platform)
 		return c.ClientID, c.ClientSecret, err
 	}
-	mediaDir := ""
-	if cfg != nil && strings.TrimSpace(cfg.DataDir) != "" {
-		mediaDir = filepath.Join(cfg.DataDir, "media")
-	}
+	mediaDir := resolveMediaDir(cfg)
 	return connectors.NewRegistry(connectors.Options{
 		ClientName: "ZenitCast",
 		Website:    cfg.PublicURL,
@@ -205,10 +212,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return parts, err
 	}
 
-	mediaDir := ""
-	if strings.TrimSpace(cfg.DataDir) != "" {
-		mediaDir = filepath.Join(cfg.DataDir, "media")
-	}
+	mediaDir := resolveMediaDir(cfg)
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,

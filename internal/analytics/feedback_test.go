@@ -289,6 +289,49 @@ func TestAnalyzePerformanceDraftLinkURLAndSanitization(t *testing.T) {
 	}
 }
 
+func TestClassifyEdgeCasesAndCaseNormalization(t *testing.T) {
+	// Query string '?' inside a URL on the first line must not trigger HookQuestion.
+	if pat, _, _ := ClassifyHook("Schau dir das Update an: https://example.org/post?utm_source=x"); pat != HookStatement {
+		t.Fatalf("URL query '?' misclassified as %q, want statement", pat)
+	}
+	// Top-level JSON array media must be recognized.
+	if fmtID, _ := ClassifyMediaFormat(domain.PlatformMastodon, json.RawMessage(`[{"kind":"image","mimeType":"image/png"}]`), "Update"); fmtID != MediaImage {
+		t.Fatalf("array media classified as %q, want image", fmtID)
+	}
+	// '#shortstory' must not trigger short-form video classification.
+	if fmtID, _ := ClassifyMediaFormat(domain.PlatformLinkedIn, json.RawMessage(`{"videoPath":"/v.mp4","durationSeconds":120}`), "Unser #shortstory Clip"); fmtID != MediaVideo {
+		t.Fatalf("#shortstory misclassified as %q, want video", fmtID)
+	}
+
+	// Mixed-case platforms merge into one entry and empty hooks don't overwrite valid exampleHook.
+	now := time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC)
+	rep := AnalyzePerformance([]store.PerformanceSample{
+		{
+			PublicationID: uuid.New(),
+			DraftID:       uuid.New(),
+			Platform:      "YouTube",
+			PublishedAt:   now.Add(-2 * time.Hour),
+			DraftText:     "Release 3.0 ist live.",
+			Metrics:       &domain.MetricSnapshot{Impressions: int64Ptr(100), Likes: int64Ptr(10)},
+		},
+		{
+			PublicationID: uuid.New(),
+			DraftID:       uuid.New(),
+			Platform:      "youtube",
+			PublishedAt:   now.Add(-time.Hour),
+			DraftText:     "",
+			IdeaTitle:     "",
+			Metrics:       &domain.MetricSnapshot{Impressions: int64Ptr(5000), Likes: int64Ptr(200)},
+		},
+	}, PerformanceOptions{WindowDays: 30, Now: now})
+	if len(rep.ByPlatform) != 1 || rep.ByPlatform[0].Platform != domain.PlatformYouTube || rep.ByPlatform[0].Posts != 2 {
+		t.Fatalf("mixed-case platforms not merged: %+v", rep.ByPlatform)
+	}
+	if len(rep.ByHookPattern) != 1 || rep.ByHookPattern[0].ExampleHook == "" {
+		t.Fatalf("empty higher-scoring sample overwrote exampleHook: %+v", rep.ByHookPattern)
+	}
+}
+
 type clockFunc func() time.Time
 
 func (f clockFunc) Now() time.Time { return f() }

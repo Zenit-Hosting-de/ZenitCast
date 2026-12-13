@@ -190,12 +190,27 @@ func TestBuildSubtitlesRequestDefaults(t *testing.T) {
 		t.Fatalf("expected array preserved under attachments: %s", arrMerged)
 	}
 
-	// Path errors map to 422 invalid on videoPath.
+	// Top-level JSON array draft.Media extracts video path too.
+	d3 := &domain.PlatformDraft{
+		ID:       uuid.New(),
+		Platform: domain.PlatformYouTube,
+		Text:     "Array Media",
+		Media:    json.RawMessage(`[{"kind":"video","path":"/data/media/arr.mp4"}]`),
+	}
+	req3 := buildSubtitlesRequest(d3, draftSubtitlesInput{BurnIn: true})
+	if req3.VideoPath != "/data/media/arr.mp4" {
+		t.Fatalf("VideoPath from array media = %q, want /data/media/arr.mp4", req3.VideoPath)
+	}
+
+	// Path errors map to 422 invalid on videoPath; context.Canceled passes through.
 	if err := mapSubtitlesError(subtitles.ErrPathNotAllowed); err == nil {
 		t.Fatal("expected mapped error for ErrPathNotAllowed")
 	}
 	if err := mapSubtitlesError(subtitles.ErrVideoNotAccessible); err == nil {
 		t.Fatal("expected mapped error for ErrVideoNotAccessible")
+	}
+	if err := mapSubtitlesError(context.Canceled); err != context.Canceled {
+		t.Fatalf("mapSubtitlesError(context.Canceled) = %v, want context.Canceled", err)
 	}
 }
 

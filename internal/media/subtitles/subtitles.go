@@ -34,9 +34,12 @@ const (
 	MaxCharsPerLine    = 42
 	MaxLinesPerCue     = 2
 	DefaultWPM         = 150.0
+	MinWPM             = 10.0
+	MaxWPM             = 1000.0
 	MinCueDurationMs   = 700
 	MinTotalMs         = 1000
 	MaxDurationSeconds = 86400.0
+	MaxDurationMs      = int64(MaxDurationSeconds * 1000)
 )
 
 // Fallback reasons returned when BurnIn is requested but cannot execute.
@@ -118,7 +121,8 @@ func Generate(req Request) (Result, error) {
 	if req.DurationSeconds < 0 || math.IsNaN(req.DurationSeconds) || math.IsInf(req.DurationSeconds, 0) || req.DurationSeconds > MaxDurationSeconds {
 		return Result{}, fmt.Errorf("%w: durationSeconds=%v", ErrInvalidTiming, req.DurationSeconds)
 	}
-	if req.WordsPerMinute < 0 || math.IsNaN(req.WordsPerMinute) || math.IsInf(req.WordsPerMinute, 0) {
+	if req.WordsPerMinute < 0 || math.IsNaN(req.WordsPerMinute) || math.IsInf(req.WordsPerMinute, 0) ||
+		(req.WordsPerMinute > 0 && (req.WordsPerMinute < MinWPM || req.WordsPerMinute > MaxWPM)) {
 		return Result{}, fmt.Errorf("%w: wordsPerMinute=%v", ErrInvalidTiming, req.WordsPerMinute)
 	}
 
@@ -192,7 +196,7 @@ func sanitizeFilenameBase(s string) string {
 func cuesFromSegments(in []Segment) ([]Segment, error) {
 	valid := make([]Segment, 0, len(in))
 	for _, seg := range in {
-		if seg.StartMs < 0 || seg.EndMs <= seg.StartMs {
+		if seg.StartMs < 0 || seg.EndMs <= seg.StartMs || seg.EndMs > MaxDurationMs {
 			return nil, fmt.Errorf("%w: startMs=%d endMs=%d", ErrInvalidTiming, seg.StartMs, seg.EndMs)
 		}
 		text := normalizeScript(seg.Text)
@@ -244,6 +248,9 @@ func cuesFromScript(script string, durationSeconds, wpm float64) []Segment {
 	}
 	if totalMs < MinTotalMs && durationSeconds <= 0 {
 		totalMs = MinTotalMs
+	}
+	if totalMs > MaxDurationMs {
+		totalMs = MaxDurationMs
 	}
 	if totalMs < int64(len(blocks)) {
 		totalMs = int64(len(blocks))

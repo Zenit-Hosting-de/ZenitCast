@@ -72,7 +72,9 @@ func (c *Connector) clientConfig(ctx context.Context) (ClientConfig, error) {
 	if err != nil {
 		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "YouTube-App-Zugangsdaten konnten nicht geladen werden.", nil)
 	}
-	if strings.TrimSpace(cfg.ClientID) == "" {
+	cfg.ClientID = strings.TrimSpace(cfg.ClientID)
+	cfg.ClientSecret = strings.TrimSpace(cfg.ClientSecret)
+	if cfg.ClientID == "" {
 		return ClientConfig{}, publish.Permanent(publish.CodeInvalidAccount, "Für YouTube ist keine Client-ID hinterlegt.", nil)
 	}
 	return cfg, nil

@@ -233,8 +233,21 @@ func (h *HTTP) Download(req *http.Request, dst io.Writer, maxBytes int64, secret
 		return 0, nil, Permanent(CodeInvalidContent,
 			fmt.Sprintf("Die Mediendatei von %s überschreitet die maximal erlaubte Größe.", host), nil)
 	}
-	n, err := io.Copy(dst, io.LimitReader(resp.Body, maxBytes+1))
+	limit := maxBytes
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	dw := &downloadWriter{w: dst}
+	n, err := io.Copy(dw, io.LimitReader(resp.Body, limit))
 	if err != nil {
+		if dw.err != nil {
+			return 0, nil, Transient(CodeServer,
+				"Die heruntergeladene Mediendatei konnte nicht gespeichert werden.", redactErr(dw.err, secrets))
+		}
+		var ne net.Error
+		if req.Context().Err() != nil || errors.As(err, &ne) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return 0, nil, networkError(req.Context(), host, err, secrets)
+		}
 		return 0, nil, Permanent(CodeInvalidResponse,
 			fmt.Sprintf("Antwort von %s konnte nicht gelesen werden.", host), redactErr(err, secrets))
 	}
@@ -243,6 +256,19 @@ func (h *HTTP) Download(req *http.Request, dst io.Writer, maxBytes int64, secret
 			fmt.Sprintf("Die Mediendatei von %s überschreitet die maximal erlaubte Größe.", host), nil)
 	}
 	return n, &Response{Status: resp.StatusCode, Header: resp.Header}, nil
+}
+
+type downloadWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (d *downloadWriter) Write(p []byte) (int, error) {
+	n, err := d.w.Write(p)
+	if err != nil {
+		d.err = err
+	}
+	return n, err
 }
 
 func networkError(ctx context.Context, host string, err error, secrets []string) error {

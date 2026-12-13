@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // ServiceOptions configure the subtitle processing service.
@@ -124,7 +125,8 @@ func (s *Service) burnInWithBinary(ctx context.Context, ffmpegPath, videoPath, s
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(realOut), 0o755); err != nil {
+	outDir := filepath.Dir(realOut)
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return "", fmt.Errorf("subtitles: create output directory: %w", err)
 	}
 
@@ -139,6 +141,23 @@ func (s *Service) burnInWithBinary(ctx context.Context, ffmpegPath, videoPath, s
 		return "", fmt.Errorf("subtitles: write temp srt: %w", err)
 	}
 
+	ext := filepath.Ext(realOut)
+	if ext == "" {
+		ext = ".mp4"
+	}
+	tmpOutFile, err := os.CreateTemp(outDir, ".zenitcast-sub-*"+ext)
+	if err != nil {
+		return "", fmt.Errorf("subtitles: create temp output: %w", err)
+	}
+	tmpOut := tmpOutFile.Name()
+	_ = tmpOutFile.Close()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmpOut)
+		}
+	}()
+
 	vf := BuildFilter(srtPath, resolvedStyle)
 	// Direct exec without shell interpolation; -nostdin avoids blocking on stdin.
 	cmd := exec.CommandContext(ctx, ffmpegPath,
@@ -151,7 +170,7 @@ func (s *Service) burnInWithBinary(ctx context.Context, ffmpegPath, videoPath, s
 		"-crf", "23",
 		"-c:a", "copy",
 		"-movflags", "+faststart",
-		realOut,
+		tmpOut,
 	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -165,6 +184,10 @@ func (s *Service) burnInWithBinary(ctx context.Context, ffmpegPath, videoPath, s
 		}
 		return "", fmt.Errorf("subtitles: ffmpeg burn-in failed: %w", err)
 	}
+	if err := os.Rename(tmpOut, realOut); err != nil {
+		return "", fmt.Errorf("subtitles: finalize burn-in output: %w", err)
+	}
+	committed = true
 	return realOut, nil
 }
 
@@ -187,14 +210,15 @@ func (s *Service) resolveInputVideo(videoPath string) (string, error) {
 		if err != nil {
 			return "", ErrPathNotAllowed
 		}
-		// Check lexical confinement BEFORE probing the filesystem so paths
-		// outside AllowedDir cannot be probed for existence.
-		if !isWithinDir(absBase, absVideo) {
-			return "", ErrPathNotAllowed
-		}
 		realBase = absBase
 		if rb, rerr := filepath.EvalSymlinks(absBase); rerr == nil {
 			realBase = rb
+		}
+		// Check lexical confinement BEFORE probing the filesystem so paths
+		// outside AllowedDir cannot be probed for existence (allowing both the
+		// logical AllowedDir and its symlink-resolved canonical path).
+		if !isWithinDir(absBase, absVideo) && !isWithinDir(realBase, absVideo) {
+			return "", ErrPathNotAllowed
 		}
 	}
 	realVideo, err := filepath.EvalSymlinks(absVideo)
@@ -224,24 +248,32 @@ func (s *Service) resolveOutputVideo(outputPath, realVideo string) (string, erro
 	if err != nil {
 		return "", ErrPathNotAllowed
 	}
+	var absBase, realBase string
+	if s.allowedDir != "" {
+		absBase, err = filepath.Abs(s.allowedDir)
+		if err != nil {
+			return "", ErrPathNotAllowed
+		}
+		realBase = absBase
+		if rb, rerr := filepath.EvalSymlinks(absBase); rerr == nil {
+			realBase = rb
+		}
+		// Check lexical confinement before touching the filesystem.
+		if !isWithinDir(absBase, absOut) && !isWithinDir(realBase, absOut) {
+			return "", ErrPathNotAllowed
+		}
+	}
 	resolvedOut, err := resolvePathWithSymlinks(absOut)
 	if err != nil {
 		return "", ErrPathNotAllowed
 	}
-	if s.allowedDir != "" {
-		absBase, err := filepath.Abs(s.allowedDir)
-		if err != nil {
-			return "", ErrPathNotAllowed
-		}
-		realBase := absBase
-		if rb, rerr := filepath.EvalSymlinks(absBase); rerr == nil {
-			realBase = rb
-		}
-		if !isWithinDir(absBase, absOut) || !isWithinDir(realBase, resolvedOut) {
-			return "", ErrPathNotAllowed
-		}
+	if s.allowedDir != "" && !isWithinDir(realBase, resolvedOut) {
+		return "", ErrPathNotAllowed
 	}
 	if resolvedOut == realVideo {
+		return "", ErrPathNotAllowed
+	}
+	if info, err := os.Lstat(resolvedOut); err == nil && !info.Mode().IsRegular() {
 		return "", ErrPathNotAllowed
 	}
 	return resolvedOut, nil
@@ -357,10 +389,21 @@ func clampInt(v, lo, hi int) int {
 	return v
 }
 
+const maxStyleValueRunes = 64
+
 func sanitizeStyleValue(s string) string {
-	s = strings.TrimSpace(s)
-	replacer := strings.NewReplacer("'", "", ",", "", ":", "", ";", "", "\n", "", "\r", "")
-	return replacer.Replace(s)
+	var b strings.Builder
+	count := 0
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == ' ' || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+			count++
+			if count >= maxStyleValueRunes {
+				break
+			}
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func escapeFFmpegFilterPath(p string) string {

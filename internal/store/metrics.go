@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -398,6 +399,7 @@ func (s *Store) ListPerformanceSamples(ctx context.Context, q PerformanceQuery) 
 	if limit > 2000 {
 		limit = 2000
 	}
+	platform := strings.ToLower(strings.TrimSpace(q.Platform))
 	rows, err := s.db.Query(ctx, `SELECT
 		p.id, p.draft_id, p.platform, COALESCE(p.published_at, p.created_at), p.external_url,
 		d.text, d.hashtags, d.link_url, d.media, i.title,
@@ -415,7 +417,7 @@ func (s *Store) ListPerformanceSamples(ctx context.Context, q PerformanceQuery) 
 			AND COALESCE(p.published_at, p.created_at) >= $1
 			AND ($2 = '' OR p.platform = $2)
 		ORDER BY COALESCE(p.published_at, p.created_at) DESC, p.id
-		LIMIT $3`, q.Since, q.Platform, limit)
+		LIMIT $3`, q.Since, platform, limit)
 	if err != nil {
 		return nil, err
 	}

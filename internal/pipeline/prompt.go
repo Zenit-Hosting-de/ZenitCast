@@ -52,8 +52,9 @@ var ErrNoTemplate = errors.New("pipeline: no prompt template for task")
 // PromptBuilder assembles prompts in the fixed order of the architecture:
 // [1] brand voice, [2] task template, [3] platform rules, [3b] background
 // knowledge from context feeds (marked as untrusted data, only when
-// present), [4] input data (marked as data), [5] output contract with the
-// JSON schema.
+// present), [3c] performance learnings from published posts (marked as
+// statistical data, only when present), [4] input data (marked as data),
+// [5] output contract with the JSON schema.
 type PromptBuilder struct {
 	// FS holds prompts/<task>.txt and schemas/llm/*.json (default
 	// defaults.FS).

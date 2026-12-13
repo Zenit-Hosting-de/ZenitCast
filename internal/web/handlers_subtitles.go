@@ -116,30 +116,44 @@ func defaultPresetForPlatform(platform string) subtitles.Preset {
 	}
 }
 
+type draftMediaAttachment struct {
+	Kind     string `json:"kind"`
+	Type     string `json:"type"`
+	Path     string `json:"path"`
+	MimeType string `json:"mimeType"`
+}
+
 func extractDraftVideoPath(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
 	}
 	var m struct {
-		VideoPath   string `json:"videoPath"`
-		Attachments []struct {
-			Kind     string `json:"kind"`
-			Type     string `json:"type"`
-			Path     string `json:"path"`
-			MimeType string `json:"mimeType"`
-		} `json:"attachments"`
+		VideoPath   string                 `json:"videoPath"`
+		Attachments []draftMediaAttachment `json:"attachments"`
 	}
 	if json.Unmarshal(raw, &m) == nil {
 		if p := strings.TrimSpace(m.VideoPath); p != "" {
 			return p
 		}
-		for _, a := range m.Attachments {
-			kind := strings.ToLower(strings.TrimSpace(a.Kind))
-			typ := strings.ToLower(strings.TrimSpace(a.Type))
-			if kind == "video" || typ == "video" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.MimeType)), "video/") {
-				if p := strings.TrimSpace(a.Path); p != "" {
-					return p
-				}
+		if p := findVideoAttachmentPath(m.Attachments); p != "" {
+			return p
+		}
+		return ""
+	}
+	var arr []draftMediaAttachment
+	if json.Unmarshal(raw, &arr) == nil {
+		return findVideoAttachmentPath(arr)
+	}
+	return ""
+}
+
+func findVideoAttachmentPath(atts []draftMediaAttachment) string {
+	for _, a := range atts {
+		kind := strings.ToLower(strings.TrimSpace(a.Kind))
+		typ := strings.ToLower(strings.TrimSpace(a.Type))
+		if kind == "video" || typ == "video" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.MimeType)), "video/") {
+			if p := strings.TrimSpace(a.Path); p != "" {
+				return p
 			}
 		}
 	}
@@ -162,6 +176,8 @@ func mapSubtitlesError(err error) error {
 		return invalid("videoPath", "Die angegebene Videodatei wurde nicht gefunden oder ist nicht lesbar.")
 	case errors.Is(err, context.DeadlineExceeded):
 		return context.DeadlineExceeded
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
 	default:
 		return nil
 	}

@@ -56,6 +56,7 @@ const (
 const (
 	IssueTitleTooLong      = "title-too-long"
 	IssueMediaRequired     = "media-required"
+	IssueMediaInvalid      = "invalid-media"
 	IssueShortsDuration    = "shorts-duration"
 	IssueShortsAspect      = "shorts-aspect-ratio"
 	IssueInvalidVisibility = "invalid-visibility"
@@ -262,10 +263,16 @@ func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
 			Message: fmt.Sprintf("Die erste Zeile (YouTube-Titel) ist %d Zeichen lang und wird auf %d Zeichen gekürzt.", utf8.RuneCountInString(first), MaxTitleLength),
 		})
 	}
-	if meta.resolveVideoSource() == "" {
+	src := meta.resolveVideoSource()
+	if src.empty() {
 		issues = append(issues, publish.Issue{
 			Code:    IssueMediaRequired,
 			Message: "Für YouTube Shorts wird ein Video (9:16 Hochformat, max. 60 Sekunden) benötigt.",
+		})
+	} else if src.kind == videoSourceURL && !validLink(src.value) {
+		issues = append(issues, publish.Issue{
+			Code:    IssueMediaInvalid,
+			Message: "Die Video-URL für YouTube Shorts ist keine gültige http(s)-Adresse.",
 		})
 	}
 	if meta.DurationSeconds > MaxShortsDurationSec {
@@ -329,8 +336,10 @@ func (c *Connector) session(ctx context.Context, acc publish.Account) (*session,
 		return nil, err
 	}
 	s := &session{acc: acc, settings: st, creds: creds}
-	expired := creds.ExpiresAt != nil && !c.now().Add(refreshLeeway).Before(*creds.ExpiresAt)
-	if creds.AccessToken == "" || expired {
+	now := c.now()
+	expired := creds.ExpiresAt != nil && !now.Before(*creds.ExpiresAt)
+	needsRefresh := creds.ExpiresAt != nil && !now.Add(refreshLeeway).Before(*creds.ExpiresAt)
+	if creds.AccessToken == "" || expired || (needsRefresh && creds.RefreshToken != "") {
 		if creds.RefreshToken == "" {
 			return nil, publish.Permanent(publish.CodeAuth, "Das YouTube-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
 		}

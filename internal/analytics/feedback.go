@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -347,7 +348,8 @@ func AnalyzePerformance(samples []store.PerformanceSample, opts PerformanceOptio
 	)
 
 	for _, s := range samples {
-		if opts.Platform != "" && strings.ToLower(strings.TrimSpace(s.Platform)) != opts.Platform {
+		plat := strings.ToLower(strings.TrimSpace(s.Platform))
+		if opts.Platform != "" && plat != opts.Platform {
 			continue
 		}
 		var impr, likes, comments, shares, clicks int64
@@ -366,7 +368,7 @@ func AnalyzePerformance(samples []store.PerformanceSample, opts PerformanceOptio
 		if hookExcerpt == "" {
 			hookExcerpt = truncateText(singleLine(s.IdeaTitle), 120)
 		}
-		mediaFmt, mediaLabel := ClassifyMediaFormat(s.Platform, s.DraftMedia, s.DraftText)
+		mediaFmt, mediaLabel := ClassifyMediaFormat(plat, s.DraftMedia, s.DraftText)
 		if mediaFmt == MediaTextOnly && strings.TrimSpace(s.DraftLinkURL) != "" {
 			mediaFmt = MediaTextLink
 			mediaLabel = mediaFormatLabel(MediaTextLink)
@@ -383,10 +385,10 @@ func AnalyzePerformance(samples []store.PerformanceSample, opts PerformanceOptio
 			totalRateCount++
 		}
 
-		pa := plats[s.Platform]
+		pa := plats[plat]
 		if pa == nil {
 			pa = &platAcc{}
-			plats[s.Platform] = pa
+			plats[plat] = pa
 		}
 		pa.posts++
 		pa.impressions += impr
@@ -411,7 +413,7 @@ func AnalyzePerformance(samples []store.PerformanceSample, opts PerformanceOptio
 			ha.rateSum += rate
 			ha.rateCount++
 		}
-		if score > ha.bestScore || ha.exampleHook == "" {
+		if hookExcerpt != "" && (score > ha.bestScore || ha.exampleHook == "") {
 			ha.bestScore = score
 			ha.exampleHook = hookExcerpt
 		}
@@ -445,7 +447,7 @@ func AnalyzePerformance(samples []store.PerformanceSample, opts PerformanceOptio
 		scoredPosts = append(scoredPosts, TopPostPerformance{
 			PublicationID:  s.PublicationID,
 			DraftID:        s.DraftID,
-			Platform:       s.Platform,
+			Platform:       plat,
 			IdeaTitle:      s.IdeaTitle,
 			HookExcerpt:    hookExcerpt,
 			HookPattern:    hookPat,
@@ -621,6 +623,7 @@ var (
 	boldClaimRe  = regexp.MustCompile(`(?i)(\b(achtung|stopp|niemals|nie\s+wieder|unpopulär|vergiss|mythos|geheimnis|überraschend|die\s+wahrheit|fehler|stop|never|secret|myth)\b|!)`)
 	storyRe      = regexp.MustCompile(`(?i)\b(ich\s+habe|wir\s+haben|gestern|letzte\s+woche|vor\s+einem\s+jahr|als\s+wir|hinter\s+den\s+kulissen|behind\s+the\s+scenes|fallstudie|case\s+study|erfahrung)\b`)
 	urlInTextRe  = regexp.MustCompile(`https?://\S+`)
+	shortsTagRe  = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}_])#shorts(?:$|[^\p{L}\p{N}_])`)
 )
 
 // ClassifyHook deterministically classifies the opening hook (first non-empty
@@ -638,8 +641,9 @@ func ClassifyHook(text string) (pattern, label, excerpt string) {
 	if first == "" {
 		return HookStatement, hookLabel(HookStatement), ""
 	}
+	noURL := urlInTextRe.ReplaceAllString(first, "")
 	switch {
-	case strings.Contains(first, "?"):
+	case strings.Contains(noURL, "?"):
 		return HookQuestion, hookLabel(HookQuestion), excerpt
 	case numberListRe.MatchString(first):
 		return HookNumberList, hookLabel(HookNumberList), excerpt
@@ -673,6 +677,12 @@ func hookLabel(pattern string) string {
 	}
 }
 
+type attachmentProbe struct {
+	Kind     string `json:"kind"`
+	Type     string `json:"type"`
+	MimeType string `json:"mimeType"`
+}
+
 type mediaProbe struct {
 	Kind            string  `json:"kind"`
 	Type            string  `json:"type"`
@@ -686,16 +696,13 @@ type mediaProbe struct {
 	Height          int     `json:"height"`
 	DurationSeconds float64 `json:"durationSeconds"`
 	Subtitles       *struct {
-		CueCount int    `json:"cueCount"`
-		BurnedIn bool   `json:"burnedIn"`
-		SRT      string `json:"srt"`
-		VTT      string `json:"vtt"`
+		CueCount        int    `json:"cueCount"`
+		BurnedIn        bool   `json:"burnedIn"`
+		OutputVideoPath string `json:"outputVideoPath"`
+		SRT             string `json:"srt"`
+		VTT             string `json:"vtt"`
 	} `json:"subtitles"`
-	Attachments []struct {
-		Kind     string `json:"kind"`
-		Type     string `json:"type"`
-		MimeType string `json:"mimeType"`
-	} `json:"attachments"`
+	Attachments []attachmentProbe `json:"attachments"`
 }
 
 // ClassifyMediaFormat derives the content's media format from draft.Media,
@@ -703,7 +710,12 @@ type mediaProbe struct {
 func ClassifyMediaFormat(platform string, media json.RawMessage, text string) (format, label string) {
 	var mp mediaProbe
 	if len(media) > 0 && string(media) != "null" {
-		_ = json.Unmarshal(media, &mp)
+		if err := json.Unmarshal(media, &mp); err != nil {
+			var arr []attachmentProbe
+			if json.Unmarshal(media, &arr) == nil {
+				mp.Attachments = arr
+			}
+		}
 	}
 	plat := strings.ToLower(strings.TrimSpace(platform))
 	kind := strings.ToLower(strings.TrimSpace(mp.Kind))
@@ -715,6 +727,7 @@ func ClassifyMediaFormat(platform string, media json.RawMessage, text string) (f
 	hasVideo := strings.TrimSpace(mp.VideoPath) != "" ||
 		strings.TrimSpace(mp.VideoURL) != "" ||
 		strings.TrimSpace(mp.OutputVideoPath) != "" ||
+		(mp.Subtitles != nil && strings.TrimSpace(mp.Subtitles.OutputVideoPath) != "") ||
 		kind == "video" || typ == "video" ||
 		plat == domain.PlatformYouTube || plat == "tiktok"
 
@@ -739,7 +752,7 @@ func ClassifyMediaFormat(platform string, media json.RawMessage, text string) (f
 		ar == "9:16" || ar == "vertical" || ar == "portrait" || ar == "shorts" ||
 		(mp.Height > mp.Width && mp.Width > 0) ||
 		(mp.DurationSeconds > 0 && mp.DurationSeconds <= 60) ||
-		strings.Contains(strings.ToLower(text), "#shorts")
+		shortsTagRe.MatchString(text)
 
 	switch {
 	case hasVideo && isShort && hasSubtitles:
@@ -807,7 +820,13 @@ func formatPostCount(n int) string {
 }
 
 func singleLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(cleaned), " ")
 }
 
 func buildLearnings(rep *PerformanceReport) []string {
