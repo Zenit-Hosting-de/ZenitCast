@@ -7,7 +7,12 @@ import { FETCH } from '../core/api-client';
 import { Role, User } from '../core/models';
 import { Session } from '../core/session';
 import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
-import { CampaignDialog, CampaignsPage, FALLBACK_CAMPAIGN_TEMPLATES } from './campaigns';
+import {
+  CampaignDialog,
+  CampaignsPage,
+  FALLBACK_CAMPAIGN_TEMPLATES,
+  templateSlug,
+} from './campaigns';
 
 const editor: User = {
   id: 'u1',
@@ -606,5 +611,77 @@ describe('CampaignsPage templates and suggestions', () => {
     expect(el.textContent).toContain('Minimal Template');
     expect(el.textContent).toContain('1 Tag');
     expect(el.textContent).toContain('Ohne Tags Vorschlag');
+  });
+
+  it('handles duplicate tags/hashtags and tracks dismiss loading state on the dismiss button', async () => {
+    let resolveDismiss!: (res: Response) => void;
+    const dismissPending = new Promise<Response>((resolve) => {
+      resolveDismiss = resolve;
+    });
+    const { el, toast, fixture } = await renderPage('EDITOR', {
+      'GET /api/campaigns/templates': () =>
+        jsonResponse([
+          {
+            ...FALLBACK_CAMPAIGN_TEMPLATES[0],
+            hashtags: ['Gaming', 'Gaming'],
+          },
+        ]),
+      'GET /api/campaigns/suggestions': () =>
+        jsonResponse([
+          {
+            ...suggestion,
+            tags: ['launch', 'launch'],
+          },
+        ]),
+      'POST /api/campaigns/suggestions/sug-1/dismiss': () => dismissPending,
+    });
+
+    const dismissBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.trim().startsWith('Verwerfen'),
+    )!;
+    const acceptBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.trim().startsWith('Übernehmen'),
+    )!;
+
+    dismissBtn.click();
+    fixture.detectChanges();
+    expect(dismissBtn.getAttribute('aria-busy')).toBe('true');
+    expect(acceptBtn.getAttribute('aria-busy')).not.toBe('true');
+    expect(acceptBtn.disabled).toBe(true);
+
+    resolveDismiss(jsonResponse({ ...suggestion, status: 'DISMISSED' }));
+    await new Promise((r) => setTimeout(r, 0));
+    await settle(fixture);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith('Vorschlag Hytale Server Launch verworfen');
+    expect(el.textContent).toContain('Keine offenen Vorschläge');
+  });
+
+  it('shows a clear slug conflict fallback on plain 409 responses and normalizes long template slugs', async () => {
+    const slug = templateSlug(`${'a'.repeat(54)}-extra`, new Date(2026, 11, 13));
+    expect(slug).toMatch(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+    expect(slug).not.toContain('--');
+
+    const fake = fakeFetch({
+      'POST /api/campaigns/from-template': () => new Response('', { status: 409 }),
+    });
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { template: FALLBACK_CAMPAIGN_TEMPLATES[0] } },
+        { provide: DialogRef, useValue: { close: () => undefined } },
+      ],
+    });
+    const fixture = TestBed.createComponent(CampaignDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const saveBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Speichern',
+    )!;
+    saveBtn.click();
+    await settle(fixture);
+    expect(el.textContent).toContain(
+      'Dieser Slug wird bereits verwendet. Bitte wähle einen anderen Slug.',
+    );
   });
 });

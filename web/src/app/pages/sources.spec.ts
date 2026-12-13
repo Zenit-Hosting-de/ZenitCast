@@ -539,6 +539,71 @@ describe('SourcesPage', () => {
     expect(el.textContent).toContain('Fehlversuche in Folge');
     expect(el.textContent).toContain('Letzter Fallback');
   });
+
+  it('handles singular sync count, zero idle duration, fallback flag on error, and null targetPlatforms', async () => {
+    const sources: Source[] = [
+      contextSource({
+        id: 's-one',
+        name: 'Einzel-Sync',
+        targetPlatforms: null as unknown as string[],
+        syncHealth: {
+          status: 'healthy',
+          usingFallback: false,
+          consecutiveFailures: 0,
+          totalSyncs: 1,
+          totalErrors: 0,
+          totalFallbackSyncs: 0,
+          totalDeduplicated: 0,
+          lastDurationMs: 85,
+        },
+      }),
+      contextSource({
+        id: 's-idle-zero',
+        name: 'Leerlauf Null',
+        syncHealth: {
+          status: 'idle',
+          usingFallback: false,
+          consecutiveFailures: 0,
+          totalSyncs: 0,
+          totalErrors: 0,
+          totalFallbackSyncs: 0,
+          totalDeduplicated: 0,
+          lastDurationMs: 0,
+        },
+      }),
+      contextSource({
+        id: 's-err-fb',
+        name: 'Fehler Mit Fallback',
+        syncHealth: {
+          status: 'error',
+          usingFallback: true,
+          consecutiveFailures: 2,
+          totalSyncs: 3,
+          totalErrors: 2,
+          totalFallbackSyncs: 1,
+          totalDeduplicated: 0,
+        },
+      }),
+    ];
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse(sources),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const rows = [...el.querySelectorAll('tbody tr')];
+    expect(rows[0].textContent).toContain('1 Sync · 85\u00a0ms');
+    expect(rows[0].textContent).not.toContain('1 Syncs');
+    expect(rows[1].textContent).toContain('Wartet');
+    expect(rows[1].textContent).not.toContain('0 Syncs');
+    expect(rows[2].textContent).toContain('Fehler');
+    expect(rows[2].textContent).toContain('(2×)');
+    expect(rows[2].textContent).toContain('RSS-Fallback');
+  });
 });
 
 describe('SourceDialog Zenit-Hosting preset', () => {

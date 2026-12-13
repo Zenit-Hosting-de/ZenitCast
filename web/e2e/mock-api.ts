@@ -1332,7 +1332,8 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       return json(route, items);
     }
     if ((m = path.match(/^\/campaigns\/suggestions\/([^/]+)\/accept$/)) && method === 'POST') {
-      const sug = state.campaignSuggestions.find((s) => s.id === m![1]);
+      const id = decodeURIComponent(m[1]);
+      const sug = state.campaignSuggestions.find((s) => s.id === id);
       if (!sug) {
         return error(route, 404, 'not_found', 'Vorschlag nicht gefunden.');
       }
@@ -1359,9 +1360,13 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       return json(route, { campaign, suggestion: sug });
     }
     if ((m = path.match(/^\/campaigns\/suggestions\/([^/]+)\/dismiss$/)) && method === 'POST') {
-      const sug = state.campaignSuggestions.find((s) => s.id === m![1]);
+      const id = decodeURIComponent(m[1]);
+      const sug = state.campaignSuggestions.find((s) => s.id === id);
       if (!sug) {
         return error(route, 404, 'not_found', 'Vorschlag nicht gefunden.');
+      }
+      if (sug.status !== 'PENDING') {
+        return error(route, 409, 'conflict', 'Vorschlag wurde bereits bearbeitet.');
       }
       sug.status = 'DISMISSED';
       sug.resolvedAt = NOW;

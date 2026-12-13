@@ -242,6 +242,8 @@ z-tab-group {
   display: grid;
   gap: var(--space-3);
   align-content: space-between;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: var(--space-4);
   border-width: thin;
   border-style: solid;

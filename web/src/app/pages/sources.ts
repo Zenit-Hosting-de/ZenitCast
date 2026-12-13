@@ -466,10 +466,12 @@ export class SourceDialog {
       minutes: 15,
       autoIdeas: true,
     }));
-    this.config.update((c) => ({
-      ...c,
-      autoSuggestCampaigns: true,
-    }));
+    if (this.fields().some((f) => f.key === 'autoSuggestCampaigns')) {
+      this.config.update((c) => ({
+        ...c,
+        autoSuggestCampaigns: true,
+      }));
+    }
     this.configErrors.set({});
     this.keyError.set('');
   }
@@ -731,6 +733,9 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                                 ({{ count(h.consecutiveFailures) }}×)
                               }
                             </z-badge>
+                            @if (h.usingFallback && h.status !== 'degraded') {
+                              <z-badge status="warning" dot>RSS-Fallback</z-badge>
+                            }
                             @if (!s.enabled) {
                               <z-badge status="neutral" dot>Pausiert</z-badge>
                             }
@@ -831,7 +836,10 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                   <dt>Letzter Fallback</dt>
                   <dd class="z-mono">{{ date(h.lastFallbackAt) }}</dd>
                 }
-                @if (h.lastDurationMs !== undefined) {
+                @if (
+                  h.lastDurationMs !== undefined &&
+                  (h.lastDurationMs > 0 || h.totalSyncs > 0 || h.totalErrors > 0)
+                ) {
                   <dt>Letzte Dauer</dt>
                   <dd class="z-mono">{{ duration(h.lastDurationMs) }}</dd>
                 }
@@ -1014,12 +1022,12 @@ export class SourcesPage {
       h.totalFallbackSyncs > 0 ||
       h.totalDeduplicated > 0 ||
       h.totalErrors > 0 ||
-      h.lastDurationMs !== undefined
+      (h.lastDurationMs !== undefined && h.lastDurationMs > 0)
     );
   }
 
   protected syncSummary(h: SourceSyncHealth): string {
-    const parts = [`${formatNumber(h.totalSyncs)} Syncs`];
+    const parts = [`${formatNumber(h.totalSyncs)} ${h.totalSyncs === 1 ? 'Sync' : 'Syncs'}`];
     if (h.totalFallbackSyncs > 0) {
       parts.push(`${formatNumber(h.totalFallbackSyncs)} Fallback`);
     }
@@ -1029,7 +1037,10 @@ export class SourcesPage {
     if (h.totalErrors > 0) {
       parts.push(`${formatNumber(h.totalErrors)} Fehler`);
     }
-    if (h.lastDurationMs !== undefined) {
+    if (
+      h.lastDurationMs !== undefined &&
+      (h.lastDurationMs > 0 || h.totalSyncs > 0 || h.totalErrors > 0)
+    ) {
       parts.push(formatDuration(h.lastDurationMs));
     }
     return parts.join(' · ');
@@ -1050,8 +1061,9 @@ export class SourcesPage {
     return s.lastError ? `${entries}, Stand vom ${formatDateTime(s.contextUpdatedAt)}` : entries;
   }
 
-  protected platforms(list: string[]): string {
-    return list.length ? list.map(platformName).join(', ') : '–';
+  protected platforms(list: string[] | null | undefined): string {
+    const items = list ?? [];
+    return items.length ? items.map(platformName).join(', ') : '–';
   }
 
   protected edit(source: Source | null): void {

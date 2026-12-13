@@ -136,12 +136,13 @@ function isTemplateData(data: CampaignDialogData): data is { template: CampaignT
 }
 
 export function templateSlug(prefix: string, now: Date = new Date()): string {
-  const clean = slugify(prefix) || 'kampagne';
+  const clean = slugify(prefix ?? '') || 'kampagne';
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   const suffix = `-${y}${m}${d}`;
-  return `${clean.slice(0, 64 - suffix.length)}${suffix}`;
+  const head = clean.slice(0, 64 - suffix.length).replace(/-+$/, '') || 'kampagne';
+  return `${head}${suffix}`;
 }
 
 export function templateDescription(t: CampaignTemplate): string {
@@ -308,8 +309,9 @@ export class CampaignDialog {
       } catch (e) {
         if (e instanceof ApiError && e.status === 409) {
           this.error.set(
-            errorMessage(e) ||
-              'Dieser Slug wird bereits verwendet. Bitte wähle einen anderen Slug.',
+            e.code === 'http_409'
+              ? 'Dieser Slug wird bereits verwendet. Bitte wähle einen anderen Slug.'
+              : errorMessage(e),
           );
         } else {
           this.error.set(errorMessage(e));
@@ -377,7 +379,7 @@ export const REPORT_PAGE = 50;
                   </span>
                   @if ((t.hashtags ?? []).length > 0) {
                     <div class="app-tags">
-                      @for (tag of t.hashtags ?? []; track tag) {
+                      @for (tag of t.hashtags ?? []; track $index) {
                         <z-badge status="neutral">#{{ tag.replace(/^#/, '') }}</z-badge>
                       }
                     </div>
@@ -432,7 +434,7 @@ export const REPORT_PAGE = 50;
                 }
                 @if ((s.tags ?? []).length > 0) {
                   <div class="app-tags">
-                    @for (tag of s.tags ?? []; track tag) {
+                    @for (tag of s.tags ?? []; track $index) {
                       <z-badge status="neutral">{{ tag }}</z-badge>
                     }
                   </div>
@@ -443,7 +445,10 @@ export const REPORT_PAGE = 50;
                       zBtn="ghost"
                       size="sm"
                       type="button"
-                      [disabled]="busySuggestionId() !== null"
+                      [loading]="
+                        busySuggestion()?.id === s.id && busySuggestion()?.action === 'dismiss'
+                      "
+                      [disabled]="busySuggestion() !== null"
                       (click)="dismissSuggestion(s)"
                     >
                       Verwerfen<span class="z-visually-hidden"> {{ s.suggestedName }}</span>
@@ -452,8 +457,10 @@ export const REPORT_PAGE = 50;
                       zBtn="primary"
                       size="sm"
                       type="button"
-                      [loading]="busySuggestionId() === s.id"
-                      [disabled]="busySuggestionId() !== null"
+                      [loading]="
+                        busySuggestion()?.id === s.id && busySuggestion()?.action === 'accept'
+                      "
+                      [disabled]="busySuggestion() !== null"
                       (click)="acceptSuggestion(s)"
                     >
                       Übernehmen<span class="z-visually-hidden"> {{ s.suggestedName }}</span>
@@ -489,7 +496,7 @@ export const REPORT_PAGE = 50;
                 </tr>
               </thead>
               <tbody>
-                @for (c of campaigns.value(); track c.id) {
+                @for (c of campaigns.value() ?? []; track c.id) {
                   <tr>
                     <td>{{ c.name }}</td>
                     <td class="z-mono">{{ c.slug }}</td>
@@ -707,7 +714,9 @@ export class CampaignsPage {
   protected readonly selected = signal<Campaign | null>(null);
   /** First post of the report page; the server returns REPORT_PAGE posts per page. */
   private readonly offset = signal(0);
-  protected readonly busySuggestionId = signal<string | null>(null);
+  protected readonly busySuggestion = signal<{ id: string; action: 'accept' | 'dismiss' } | null>(
+    null,
+  );
   private readonly resolvedSuggestionIds = signal<Set<string>>(new Set());
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
   protected readonly campaigns = resource({
@@ -797,22 +806,23 @@ export class CampaignsPage {
   }
 
   protected async acceptSuggestion(suggestion: CampaignSuggestion): Promise<void> {
-    this.busySuggestionId.set(suggestion.id);
+    this.busySuggestion.set({ id: suggestion.id, action: 'accept' });
     try {
       const result = await this.api.acceptCampaignSuggestion(suggestion.id);
       this.resolvedSuggestionIds.update((prev) => new Set(prev).add(suggestion.id));
-      this.toast.success(`Kampagne ${result.campaign.name} aus Vorschlag übernommen`);
+      const name = result.campaign?.name || suggestion.suggestedName;
+      this.toast.success(`Kampagne ${name} aus Vorschlag übernommen`);
       this.campaigns.reload();
       this.suggestionsResource.reload();
     } catch (e) {
       this.toast.error(errorMessage(e));
     } finally {
-      this.busySuggestionId.set(null);
+      this.busySuggestion.set(null);
     }
   }
 
   protected async dismissSuggestion(suggestion: CampaignSuggestion): Promise<void> {
-    this.busySuggestionId.set(suggestion.id);
+    this.busySuggestion.set({ id: suggestion.id, action: 'dismiss' });
     try {
       await this.api.dismissCampaignSuggestion(suggestion.id);
       this.resolvedSuggestionIds.update((prev) => new Set(prev).add(suggestion.id));
@@ -821,7 +831,7 @@ export class CampaignsPage {
     } catch (e) {
       this.toast.error(errorMessage(e));
     } finally {
-      this.busySuggestionId.set(null);
+      this.busySuggestion.set(null);
     }
   }
 
