@@ -15,6 +15,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/bluesky"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/linkedin"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/x"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/youtube"
 )
 
 // recorder is a transport that answers every request itself (no network)
@@ -74,11 +75,11 @@ func TestNewRegistryRegistersEveryBuiltinConnector(t *testing.T) {
 	reg := NewRegistry(Options{})
 	got := reg.Platforms()
 	slices.Sort(got)
-	want := []string{"bluesky", "discord", "linkedin", "mastodon", "meta", "reddit", "x"}
+	want := []string{"bluesky", "discord", "linkedin", "mastodon", "meta", "reddit", "x", "youtube"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("platforms = %v, want %v", got, want)
 	}
-	for _, p := range []string{"linkedin", "mastodon", "meta", "reddit", "x"} {
+	for _, p := range []string{"linkedin", "mastodon", "meta", "reddit", "x", "youtube"} {
 		if _, ok := reg.OAuth(p); !ok {
 			t.Errorf("%s is not an OAuth connector", p)
 		}
@@ -120,6 +121,7 @@ func TestNewRegistrySharesHTTPClient(t *testing.T) {
 		Website:  "https://zenitcast.example",
 		LinkedIn: linkedin.Options{Client: clientCfg},
 		X:        x.Options{ClientID: "xid", ClientSecret: "xsec"},
+		YouTube:  youtube.Options{ClientID: "ytid", ClientSecret: "ytsec"},
 	})
 	ctx := context.Background()
 
@@ -143,8 +145,11 @@ func TestNewRegistrySharesHTTPClient(t *testing.T) {
 	xc, _ := reg.OAuth("x")
 	_, _ = xc.CompleteOAuth(ctx, nil, json.RawMessage(`{"codeVerifier":"v"}`), "https://zenitcast.example/cb", "code")
 
+	yt, _ := reg.OAuth("youtube")
+	_, _ = yt.CompleteOAuth(ctx, nil, json.RawMessage(`{"codeVerifier":"v"}`), "https://zenitcast.example/cb", "code")
+
 	hosts := rt.hosts()
-	for _, h := range []string{"discord.com", "social.example", "bsky.social", "www.linkedin.com", "api.x.com"} {
+	for _, h := range []string{"discord.com", "social.example", "bsky.social", "www.linkedin.com", "api.x.com", "oauth2.googleapis.com"} {
 		found := false
 		for _, got := range hosts {
 			found = found || got == h || strings.HasSuffix(got, "."+h)

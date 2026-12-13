@@ -160,6 +160,13 @@ type Response struct {
 // secrets are additional strings (tokens, webhook URLs) redacted from every
 // error message; the request URL and Authorization header are always redacted.
 func (h *HTTP) Do(req *http.Request, out any, secrets ...string) (*Response, error) {
+	return h.DoStatus(req, func(code int) bool { return code >= 200 && code < 300 }, out, secrets...)
+}
+
+// DoStatus is like Do, but treats every status for which accept(status) is
+// true as a successful response (e.g. HTTP 308 Resume Incomplete during
+// resumable uploads). out is JSON-decoded only on 2xx responses when non-nil.
+func (h *HTTP) DoStatus(req *http.Request, accept func(status int) bool, out any, secrets ...string) (*Response, error) {
 	secrets = append(secrets, req.URL.String(), req.URL.Path, req.URL.RawQuery, req.Header.Get("Authorization"))
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", h.userAgent)
@@ -174,18 +181,19 @@ func (h *HTTP) Do(req *http.Request, out any, secrets ...string) (*Response, err
 		return nil, networkError(req.Context(), host, err, secrets)
 	}
 	defer resp.Body.Close()
+	okStatus := accept != nil && accept(resp.StatusCode)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, h.maxBodyBytes))
 	if err != nil {
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if okStatus {
 			return nil, Permanent(CodeInvalidResponse,
 				fmt.Sprintf("Antwort von %s konnte nicht gelesen werden.", host), redactErr(err, secrets))
 		}
 		body = nil
 	}
 
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if okStatus {
 		r := &Response{Status: resp.StatusCode, Header: resp.Header, Body: body}
-		if out != nil {
+		if out != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			if err := json.Unmarshal(body, out); err != nil {
 				return r, Permanent(CodeInvalidResponse,
 					fmt.Sprintf("Antwort von %s ist kein gültiges JSON.", host), nil)

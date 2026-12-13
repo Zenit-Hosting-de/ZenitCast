@@ -245,6 +245,12 @@ type OAuthConnector interface {
 	CompleteOAuth(ctx context.Context, settings, pending json.RawMessage, redirectURI, code string) (OAuthResult, error)
 }
 
+// TokenRefresher is implemented by OAuth connectors that can renew expiring or
+// expired access tokens proactively or right before publishing.
+type TokenRefresher interface {
+	RefreshToken(ctx context.Context, acc Account) (OAuthResult, error)
+}
+
 // AppPasswordConnector is implemented by connectors whose accounts are
 // connected with an identifier and an app password (AuthAppPassword).
 // Connect logs in once to verify the input and returns the credentials and

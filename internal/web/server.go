@@ -21,11 +21,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/analytics"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/subtitles"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
@@ -63,17 +65,19 @@ type Options struct {
 	// version. Empty means the current key of Keyring only.
 	KeyVersions []int
 
-	Review   *review.Service   // default review.New(Store, {Validate: Pipeline.Validate})
-	Pipeline *pipeline.Service // ideas, drafts, regenerate
-	Schedule *schedule.Service // planning endpoints
-	Poller   *source.Poller    // POST /api/sources/{id}/poll
-	Sources  *source.Registry  // default Poller.Registry() or source.DefaultRegistry()
-	Jobs     *jobs.Client      // POST /api/llm/jobs/{id}/retry
-	Queue    *jobs.Queue       // queue statistics
-	Sessions *sessions.Hub     // CLI sessions, probes, unpause
-	Presets  *llm.PresetRegistry
-	Registry *publish.Registry // platform connectors
-	Vault    *Vault            // default NewVault(Store, Keyring)
+	Review    *review.Service   // default review.New(Store, {Validate: Pipeline.Validate})
+	Pipeline  *pipeline.Service // ideas, drafts, regenerate
+	Schedule  *schedule.Service // planning endpoints
+	Poller    *source.Poller    // POST /api/sources/{id}/poll
+	Sources   *source.Registry  // default Poller.Registry() or source.DefaultRegistry()
+	Jobs      *jobs.Client      // POST /api/llm/jobs/{id}/retry
+	Queue     *jobs.Queue       // queue statistics
+	Sessions  *sessions.Hub     // CLI sessions, probes, unpause
+	Presets   *llm.PresetRegistry
+	Registry  *publish.Registry           // platform connectors
+	Vault     *Vault                      // default NewVault(Store, Keyring)
+	Subtitles *subtitles.Service          // default subtitles.NewService({})
+	Feedback  *analytics.FeedbackAnalyzer // default FeedbackAnalyzer on Store
 
 	// PublicURL is ZENITCAST_PUBLIC_URL without trailing slash (OAuth
 	// redirect URIs).
@@ -100,14 +104,16 @@ type Options struct {
 
 // Server serves the API, the frontend and the health endpoints.
 type Server struct {
-	opts    Options
-	st      *store.Store
-	log     *slog.Logger
-	review  *review.Service
-	vault   *Vault
-	mux     *http.ServeMux
-	handler http.Handler
-	metrics *httpMetrics
+	opts      Options
+	st        *store.Store
+	log       *slog.Logger
+	review    *review.Service
+	vault     *Vault
+	subtitles *subtitles.Service
+	feedback  *analytics.FeedbackAnalyzer
+	mux       *http.ServeMux
+	handler   http.Handler
+	metrics   *httpMetrics
 
 	origin string // scheme://host of PublicURL ("" when unset)
 	hsts   bool   // PublicURL uses https
@@ -161,8 +167,17 @@ func New(opts Options) (*Server, error) {
 	if opts.Metrics == nil {
 		opts.Metrics = NewMetricsRegistry()
 	}
+	if opts.Subtitles == nil {
+		opts.Subtitles = subtitles.NewService(subtitles.ServiceOptions{})
+	}
+	if opts.Feedback == nil {
+		opts.Feedback = analytics.NewFeedbackAnalyzer(analytics.FeedbackConfig{
+			Source:   opts.Store,
+			Location: func() *time.Location { return opts.Settings.General().Location() },
+		})
+	}
 	s := &Server{opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault,
-		origin: publicOrigin(opts.PublicURL)}
+		subtitles: opts.Subtitles, feedback: opts.Feedback, origin: publicOrigin(opts.PublicURL)}
 	s.hsts = strings.HasPrefix(s.origin, "https://")
 	s.probeDelay, s.probeRetry = autoProbeDelay, autoProbeRetry
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())

@@ -117,6 +117,13 @@ type Config struct {
 	// platforms document (nil: all are). Drafts of a disabled platform are
 	// neither scheduled nor published. Re-read on use.
 	PlatformEnabled func(platform string) bool
+	// OnRefresh persists renewed OAuth credentials after pre-publish token
+	// refresh (connectors implementing publish.TokenRefresher). When nil,
+	// Accounts is checked for an OnRefresh method (implemented by *web.Vault).
+	OnRefresh func(ctx context.Context, acc publish.Account, res publish.OAuthResult) error
+	// TokenRefreshLeeway triggers pre-publish token refresh when an account's
+	// TokenExpiresAt is within this duration of now (default 5m).
+	TokenRefreshLeeway time.Duration
 
 	Tick                time.Duration // scheduler tick (15s)
 	MaintenanceInterval time.Duration // materialise, rebuild index, recover (5m)
@@ -175,6 +182,7 @@ func (c *Config) defaults() {
 	def(&c.StuckAfter, 2*time.Minute)
 	def(&c.PastTolerance, time.Minute)
 	def(&c.PersistBackoff, time.Second)
+	def(&c.TokenRefreshLeeway, 5*time.Minute)
 	if c.ClaimBatch <= 0 {
 		c.ClaimBatch = 10
 	}

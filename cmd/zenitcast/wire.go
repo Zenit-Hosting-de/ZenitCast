@@ -25,6 +25,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/meta"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/reddit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/x"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/youtube"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/schedule"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/sessions"
@@ -65,6 +66,12 @@ func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
 		Meta: meta.Options{Client: func(ctx context.Context) (meta.ClientConfig, error) {
 			id, sec, err := client(ctx, domain.PlatformMeta)
 			return meta.ClientConfig{ClientID: id, ClientSecret: sec}, err
+		}},
+		YouTube: youtube.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (youtube.ClientConfig, error) {
+			id, sec, err := client(ctx, domain.PlatformYouTube)
+			return youtube.ClientConfig{ClientID: id, ClientSecret: sec}, err
+		}, Reload: func(ctx context.Context, acc publish.Account) (publish.Account, error) {
+			return v.ResolveAccount(ctx, acc.Platform, &acc.ID)
 		}},
 	})
 }
@@ -146,12 +153,17 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	}
 	registry := newRegistry(vault, cfg)
 
+	feedback := analytics.NewFeedbackAnalyzer(analytics.FeedbackConfig{
+		Source:   st,
+		Location: func() *time.Location { return cfgSvc.General().Location() },
+	})
+
 	var pipe *pipeline.Service
 	rv := review.New(st, review.Options{Validate: func(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
 		return pipe.Validate(ctx, d)
 	}})
 	pipe, err = pipeline.New(pipeline.Options{Store: st, Jobs: jobsClient, Config: cfgSvc, Review: rv,
-		Registry: registry, Logger: log})
+		Registry: registry, Feedback: feedback, Logger: log})
 	if err != nil {
 		return parts, err
 	}
@@ -165,7 +177,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return parts, err
 	}
 	sched, err := schedule.New(schedule.Config{Store: st, Redis: rdb, Registry: registry, Accounts: vault, Review: rv,
-		Prefix: cfg.RedisPrefix, Logger: log, Tick: o.SchedulerTick, MaxLateness: cfg.PublishMaxLateness,
+		OnRefresh: vault.OnRefresh, Prefix: cfg.RedisPrefix, Logger: log, Tick: o.SchedulerTick, MaxLateness: cfg.PublishMaxLateness,
 		Location: func() *time.Location { return cfgSvc.General().Location() },
 		DefaultSlots: func(platform string) []domain.TimeSlot {
 			rules, _ := cfgSvc.Platforms().Rules(platform)
@@ -190,7 +202,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
-		Presets: presets, Registry: registry, Vault: vault, PublicURL: cfg.PublicURL,
+		Presets: presets, Registry: registry, Vault: vault, Feedback: feedback, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {

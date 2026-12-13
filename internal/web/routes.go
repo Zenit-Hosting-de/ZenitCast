@@ -110,6 +110,7 @@ func (s *Server) routes() {
 	s.handle("POST /api/drafts/{id}/reject", reviewer, s.rejectDraft)
 	s.handle("POST /api/drafts/{id}/select", editor, s.selectDraft)
 	s.handle("POST /api/drafts/{id}/regenerate", editor, s.regenerateDraft)
+	s.handle("POST /api/drafts/{id}/subtitles", editor, s.generateDraftSubtitles)
 	s.handle("POST /api/drafts/{id}/schedule", reviewer, s.scheduleDraft)
 	s.handle("POST /api/drafts/{id}/unschedule", reviewer, s.unscheduleDraft)
 
@@ -141,6 +142,7 @@ func (s *Server) routes() {
 	s.handle("PATCH /api/campaigns/{id}", editor, s.updateCampaign)
 	s.handle("DELETE /api/campaigns/{id}", editor, s.deleteCampaign)
 	s.handle("GET /api/campaigns/{id}/report", anyUser, s.campaignReport)
+	s.handle("GET /api/analytics/performance", anyUser, s.performanceAnalytics)
 	s.handle("GET /api/dashboard", anyUser, s.dashboard)
 
 	// Unknown API paths answer JSON 404; everything else is the frontend.

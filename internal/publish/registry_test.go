@@ -12,7 +12,7 @@ import (
 
 func TestRegistry(t *testing.T) {
 	r := connectors.NewRegistry(connectors.Options{})
-	want := []string{"bluesky", "discord", "linkedin", "mastodon", "meta", "reddit", "x"}
+	want := []string{"bluesky", "discord", "linkedin", "mastodon", "meta", "reddit", "x", "youtube"}
 	got := r.Platforms()
 	if len(got) != len(want) {
 		t.Fatalf("platforms = %v", got)

@@ -65,7 +65,7 @@ func countHashtags(rendered string, tags []string) int {
 // instance). The result is never nil. It can be passed to
 // review.Options.Validate.
 func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
-	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
+	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL, Media: d.Media}
 	var conn publish.Connector
 	if s.opts.Registry != nil {
 		conn, _ = s.opts.Registry.Get(d.Platform)

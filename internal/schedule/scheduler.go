@@ -383,10 +383,14 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	}
 	// An account the platform rejected (see handleError) is not tried
 	// again until it is reconnected, which sets it back to connected.
-	if stored, err := s.st.GetPlatformAccount(dbctx, acc.ID); err == nil && stored.Status == accountExpired {
-		return s.handleError(dbctx, e, d, pub, publish.Permanent(publish.CodeAuth,
-			accountExpiredMessage, nil))
-	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+	var storedAcc *domain.PlatformAccount
+	if stored, err := s.st.GetPlatformAccount(dbctx, acc.ID); err == nil {
+		storedAcc = stored
+		if stored.Status == accountExpired {
+			return s.handleError(dbctx, e, d, pub, publish.Permanent(publish.CodeAuth,
+				accountExpiredMessage, nil))
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
 		s.log.Warn("account status unavailable", "account", acc.ID, "err", err)
 	}
 	conn, err := s.cfg.Registry.MustGet(d.Platform)
@@ -441,17 +445,78 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 		return err
 	}
 
+	// Pre-publish token refresh for OAuth connectors implementing
+	// publish.TokenRefresher when the stored token is expired or about to
+	// expire within TokenRefreshLeeway.
+	if storedAcc != nil && storedAcc.TokenExpiresAt != nil && !s.now().Add(s.cfg.TokenRefreshLeeway).Before(*storedAcc.TokenExpiresAt) {
+		refreshed, rerr := s.refreshAccountToken(dbctx, conn, acc)
+		if rerr != nil {
+			return s.handleError(dbctx, e, d, pub, rerr)
+		}
+		acc = refreshed
+	}
+
 	// The connector call is not aborted on shutdown either: the platform has
 	// usually posted already, and a retry after an abort would post again.
 	// Run waits for it (bounded by PublishTimeout).
 	pctx, cancel := context.WithTimeout(dbctx, s.cfg.PublishTimeout)
 	pctx = publish.WithAttempt(pctx, attempt)
-	res, perr := conn.Publish(pctx, acc, publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}, key)
+	content := publish.PostContent{
+		Text:     d.Text,
+		Hashtags: d.Hashtags,
+		LinkURL:  d.LinkURL,
+		Media:    d.Media,
+	}
+	if !e.PlannedAt.IsZero() {
+		planned := e.PlannedAt
+		content.ScheduledAt = &planned
+	}
+	res, perr := conn.Publish(pctx, acc, content, key)
 	cancel()
 	if perr != nil {
 		return s.handleError(dbctx, e, d, pub, perr)
 	}
 	return s.succeed(dbctx, e, d, pub, res)
+}
+
+type tokenPersister interface {
+	OnRefresh(ctx context.Context, acc publish.Account, res publish.OAuthResult) error
+}
+
+// refreshAccountToken refreshes an expiring account token via conn when conn
+// implements publish.TokenRefresher and persists the renewed credentials via
+// Config.OnRefresh (or Accounts if it implements OnRefresh).
+func (s *Service) refreshAccountToken(ctx context.Context, conn publish.Connector, acc publish.Account) (publish.Account, error) {
+	refresher, ok := conn.(publish.TokenRefresher)
+	if !ok {
+		return acc, nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, s.cfg.PublishTimeout)
+	defer cancel()
+	res, err := refresher.RefreshToken(rctx, acc)
+	if err != nil {
+		return acc, err
+	}
+	if len(res.Credentials) > 0 {
+		acc.Credentials = res.Credentials
+	}
+	if len(res.Settings) > 0 {
+		acc.Settings = res.Settings
+	}
+	if err := s.persistRefresh(ctx, acc, res); err != nil {
+		s.log.Warn("persisting refreshed token failed", "platform", acc.Platform, "account", acc.ID, "err", err)
+	}
+	return acc, nil
+}
+
+func (s *Service) persistRefresh(ctx context.Context, acc publish.Account, res publish.OAuthResult) error {
+	if s.cfg.OnRefresh != nil {
+		return s.cfg.OnRefresh(ctx, acc, res)
+	}
+	if p, ok := s.cfg.Accounts.(tokenPersister); ok {
+		return p.OnRefresh(ctx, acc, res)
+	}
+	return nil
 }
 
 func (s *Service) succeed(ctx context.Context, e domain.ScheduleEntry, d *domain.PlatformDraft, pub *domain.Publication, res publish.PublishResult) error {

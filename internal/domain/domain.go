@@ -28,6 +28,7 @@ const (
 	PlatformLinkedIn = "linkedin"
 	PlatformX        = "x"
 	PlatformReddit   = "reddit"
+	PlatformYouTube  = "youtube"
 )
 
 // LLM task identifiers used for routing.

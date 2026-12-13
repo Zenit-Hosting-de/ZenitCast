@@ -1,8 +1,10 @@
 package publish
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -19,6 +21,12 @@ type PostContent struct {
 	// LinkURL (usually with UTM parameters) replaces LinkPlaceholder or is
 	// appended after the text when there is no placeholder.
 	LinkURL string `json:"linkUrl,omitempty"`
+	// Media holds optional platform media metadata (e.g. video path/URL,
+	// subtitles, visibility, Shorts metadata) from draft.Media.
+	Media json.RawMessage `json:"media,omitempty"`
+	// ScheduledAt optionally specifies a future target publication time for
+	// platforms supporting native scheduled publish (e.g. YouTube publishAt).
+	ScheduledAt *time.Time `json:"scheduledAt,omitempty"`
 }
 
 // Render builds the final post text:

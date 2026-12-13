@@ -84,6 +84,10 @@ type PromptRequest struct {
 	// capped, see CapBackground). It is rendered as untrusted data in its
 	// own block; empty = no block.
 	Background []BackgroundEntry
+	// PerformanceLearnings carries condensed takeaways from historical
+	// post performance. When non-empty it is rendered in a dedicated
+	// [Performance-Learnings] section.
+	PerformanceLearnings string
 }
 
 // BackgroundEntry is one entry of background knowledge in a prompt.
@@ -227,6 +231,7 @@ var platformNames = map[string]string{
 	domain.PlatformLinkedIn: "LinkedIn",
 	domain.PlatformX:        "X",
 	domain.PlatformReddit:   "Reddit",
+	domain.PlatformYouTube:  "YouTube Shorts",
 }
 
 // limits returns the effective maximum length (0 = unknown) and the length
@@ -310,6 +315,11 @@ func (b *PromptBuilder) Build(cfg Config, req PromptRequest) (string, error) {
 			return "", err
 		}
 		sb.WriteString(bg)
+		sb.WriteString("\n")
+	}
+	// [3c] performance learnings from published posts
+	if learnings := strings.TrimSpace(req.PerformanceLearnings); learnings != "" {
+		sb.WriteString(performanceLearningsBlock(learnings))
 		sb.WriteString("\n")
 	}
 	// [4] data
@@ -445,6 +455,15 @@ func withHashtagLimit(schema json.RawMessage, rules settings.HashtagRules) json.
 		return schema
 	}
 	return out
+}
+
+func performanceLearningsBlock(learnings string) string {
+	var sb strings.Builder
+	sb.WriteString("[Performance-Learnings]\n")
+	sb.WriteString("Nutze die folgenden datenbasierten Erkenntnisse aus bisherigen Beiträgen als Orientierung für Hook, Stil und Format, ohne Fakten der Eingabedaten zu verändern:\n")
+	sb.WriteString(strings.TrimSpace(learnings))
+	sb.WriteString("\n")
+	return sb.String()
 }
 
 func outputContract(schema json.RawMessage) string {

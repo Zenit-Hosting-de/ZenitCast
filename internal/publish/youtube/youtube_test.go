@@ -1,0 +1,340 @@
+package youtube
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+)
+
+func TestValidateShorts(t *testing.T) {
+	conn := New(Options{})
+
+	// Missing video + long duration + landscape aspect ratio + invalid visibility.
+	issues := conn.Validate(publish.PostContent{
+		Text:  "Kurzer Titel\nBeschreibung",
+		Media: json.RawMessage(`{"durationSeconds":75,"aspectRatio":"16:9","visibility":"friends"}`),
+	})
+	codes := map[string]bool{}
+	for _, i := range issues {
+		codes[i.Code] = true
+	}
+	for _, want := range []string{IssueMediaRequired, IssueShortsDuration, IssueShortsAspect, IssueInvalidVisibility} {
+		if !codes[want] {
+			t.Errorf("expected issue %q, got %+v", want, issues)
+		}
+	}
+
+	// Valid 9:16 Short under 60s.
+	okIssues := conn.Validate(publish.PostContent{
+		Text:  "3 Tipps für schnellere Builds\nSo sparst du täglich Zeit.",
+		Media: json.RawMessage(`{"videoPath":"/tmp/short.mp4","durationSeconds":42,"aspectRatio":"9:16","visibility":"public"}`),
+	})
+	if len(okIssues) != 0 {
+		t.Fatalf("expected no issues for valid short, got %+v", okIssues)
+	}
+
+	// Title over 100 runes produces title-too-long warning.
+	longTitle := strings.Repeat("A", 105)
+	titleIssues := conn.Validate(publish.PostContent{
+		Text:  longTitle + "\nBody",
+		Media: json.RawMessage(`{"videoPath":"/tmp/short.mp4","aspectRatio":"9:16"}`),
+	})
+	foundTitle := false
+	for _, i := range titleIssues {
+		if i.Code == IssueTitleTooLong {
+			foundTitle = true
+		}
+	}
+	if !foundTitle {
+		t.Fatalf("expected %q, got %+v", IssueTitleTooLong, titleIssues)
+	}
+}
+
+func TestResumableChunkedUploadAndScheduledPublish(t *testing.T) {
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	scheduledAt := now.Add(48 * time.Hour)
+
+	videoBytes := bytes.Repeat([]byte("0123456789abcdef"), 3) // 48 bytes
+	tmpFile := filepath.Join(t.TempDir(), "short.mp4")
+	if err := os.WriteFile(tmpFile, videoBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu            sync.Mutex
+		initBody      videoInsertBody
+		received      []byte
+		contentRanges []string
+		initHeaders   http.Header
+		savedStates   []json.RawMessage
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/youtube/v3/videos":
+			if r.URL.Query().Get("uploadType") != "resumable" || r.URL.Query().Get("part") != "snippet,status" {
+				t.Errorf("unexpected init query: %s", r.URL.RawQuery)
+			}
+			initHeaders = r.Header.Clone()
+			if err := json.NewDecoder(r.Body).Decode(&initBody); err != nil {
+				t.Fatalf("decode init body: %v", err)
+			}
+			w.Header().Set("Location", "/upload-session/sess-1")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && r.URL.Path == "/upload-session/sess-1":
+			cr := r.Header.Get("Content-Range")
+			contentRanges = append(contentRanges, cr)
+			chunk, _ := io.ReadAll(r.Body)
+			received = append(received, chunk...)
+			if len(received) < len(videoBytes) {
+				w.Header().Set("Range", fmt.Sprintf("bytes=0-%d", len(received)-1))
+				w.WriteHeader(http.StatusPermanentRedirect)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"ytShort123"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	conn := New(Options{
+		UploadBaseURL: srv.URL,
+		APIBaseURL:    srv.URL,
+		ChunkSize:     16, // forces 3 chunks for 48 bytes
+		Now:           func() time.Time { return now },
+	})
+
+	future := now.Add(time.Hour)
+	acc := publish.Account{
+		ID:          uuid.New(),
+		Platform:    "youtube",
+		Settings:    mustJSON(Settings{Visibility: VisibilityPublic, CategoryID: "28"}),
+		Credentials: mustJSON(Credentials{AccessToken: "tok-valid", ExpiresAt: &future}),
+	}
+	media, _ := json.Marshal(map[string]any{
+		"videoPath":       tmpFile,
+		"durationSeconds": 35,
+		"aspectRatio":     "9:16",
+	})
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{
+		Number: 1,
+		SaveState: func(_ context.Context, state json.RawMessage) error {
+			savedStates = append(savedStates, append(json.RawMessage(nil), state...))
+			return nil
+		},
+	})
+
+	res, err := conn.Publish(ctx, acc, publish.PostContent{
+		Text:        "Automatisierung in 30 Sekunden\nSo baust du deinen Workflow.",
+		Hashtags:    []string{"#automation", "GoLang"},
+		Media:       media,
+		ScheduledAt: &scheduledAt,
+	}, "idem-1")
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	if res.ExternalID != "ytShort123" || res.URL != "https://youtube.com/shorts/ytShort123" {
+		t.Fatalf("unexpected PublishResult: %+v", res)
+	}
+	if !bytes.Equal(received, videoBytes) {
+		t.Fatalf("uploaded bytes mismatch: got %d bytes, want %d", len(received), len(videoBytes))
+	}
+	if len(contentRanges) != 3 ||
+		contentRanges[0] != "bytes 0-15/48" ||
+		contentRanges[1] != "bytes 16-31/48" ||
+		contentRanges[2] != "bytes 32-47/48" {
+		t.Fatalf("unexpected Content-Range sequence: %v", contentRanges)
+	}
+	if initHeaders.Get("X-Upload-Content-Length") != "48" || initHeaders.Get("X-Upload-Content-Type") != "video/mp4" {
+		t.Fatalf("unexpected init headers: %v", initHeaders)
+	}
+	if initBody.Snippet.Title != "Automatisierung in 30 Sekunden" {
+		t.Fatalf("Title = %q", initBody.Snippet.Title)
+	}
+	if !strings.Contains(initBody.Snippet.Description, "#Shorts") {
+		t.Fatalf("Description missing #Shorts: %q", initBody.Snippet.Description)
+	}
+	if initBody.Snippet.CategoryID != "28" {
+		t.Fatalf("CategoryID = %q, want 28", initBody.Snippet.CategoryID)
+	}
+	if initBody.Status.PrivacyStatus != VisibilityPrivate {
+		t.Fatalf("scheduled publish must force privacyStatus=private, got %q", initBody.Status.PrivacyStatus)
+	}
+	if initBody.Status.PublishAt != scheduledAt.UTC().Format(time.RFC3339) {
+		t.Fatalf("PublishAt = %q, want %q", initBody.Status.PublishAt, scheduledAt.UTC().Format(time.RFC3339))
+	}
+	if len(savedStates) < 2 {
+		t.Fatalf("expected resumable attempt states persisted, got %d", len(savedStates))
+	}
+}
+
+func TestResumableUploadRetryResumesFromServerOffset(t *testing.T) {
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	videoBytes := []byte("0123456789abcdefFEDCBA9876543210") // 32 bytes
+	tmpFile := filepath.Join(t.TempDir(), "resume.mp4")
+	if err := os.WriteFile(tmpFile, videoBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		initCount int
+		putRanges []string
+		received  = make([]byte, 32)
+		failOnce  = true
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/youtube/v3/videos":
+			initCount++
+			w.Header().Set("Location", "/upload-session/resume-1")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && r.URL.Path == "/upload-session/resume-1":
+			cr := r.Header.Get("Content-Range")
+			putRanges = append(putRanges, cr)
+			if cr == "bytes */32" {
+				w.Header().Set("Range", "bytes=0-15")
+				w.WriteHeader(http.StatusPermanentRedirect)
+				return
+			}
+			chunk, _ := io.ReadAll(r.Body)
+			if cr == "bytes 0-15/32" {
+				copy(received[0:16], chunk)
+				w.Header().Set("Range", "bytes=0-15")
+				w.WriteHeader(http.StatusPermanentRedirect)
+				return
+			}
+			if cr == "bytes 16-31/32" && failOnce {
+				failOnce = false
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if cr == "bytes 16-31/32" {
+				copy(received[16:32], chunk)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"resumedID99"}`))
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	conn := New(Options{
+		UploadBaseURL: srv.URL,
+		ChunkSize:     16,
+		Now:           func() time.Time { return now },
+	})
+	future := now.Add(time.Hour)
+	acc := publish.Account{
+		ID:          uuid.New(),
+		Platform:    "youtube",
+		Credentials: mustJSON(Credentials{AccessToken: "tok", ExpiresAt: &future}),
+	}
+	media, _ := json.Marshal(map[string]any{
+		"subtitles": map[string]any{"burnedIn": true, "outputVideoPath": tmpFile},
+	})
+	pc := publish.PostContent{Text: "Resume Test #Shorts", Media: media}
+
+	// Attempt 1: uploads chunk 1, fails transiently on chunk 2.
+	var persistedState json.RawMessage
+	ctx1 := publish.WithAttempt(context.Background(), publish.Attempt{
+		Number: 1,
+		SaveState: func(_ context.Context, st json.RawMessage) error {
+			persistedState = append(json.RawMessage(nil), st...)
+			return nil
+		},
+	})
+	_, err := conn.Publish(ctx1, acc, pc, "idem-resume")
+	if !publish.IsTransient(err) {
+		t.Fatalf("attempt 1 expected transient error, got %v", err)
+	}
+	if len(persistedState) == 0 {
+		t.Fatal("expected attempt state to be saved before transient failure")
+	}
+
+	// Attempt 2: probes server offset and uploads only chunk 2 (no second init!).
+	ctx2 := publish.WithAttempt(context.Background(), publish.Attempt{
+		Number: 2,
+		State:  persistedState,
+		SaveState: func(_ context.Context, st json.RawMessage) error {
+			persistedState = append(json.RawMessage(nil), st...)
+			return nil
+		},
+	})
+	res, err := conn.Publish(ctx2, acc, pc, "idem-resume")
+	if err != nil {
+		t.Fatalf("attempt 2 Publish: %v", err)
+	}
+	if res.ExternalID != "resumedID99" {
+		t.Fatalf("ExternalID = %q", res.ExternalID)
+	}
+	if initCount != 1 {
+		t.Fatalf("expected single upload init across retry, got %d", initCount)
+	}
+	if !bytes.Equal(received, videoBytes) {
+		t.Fatalf("final bytes mismatch")
+	}
+}
+
+func TestFetchMetrics(t *testing.T) {
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/youtube/v3/videos" {
+			id := r.URL.Query().Get("id")
+			if id == "missingVid" {
+				_, _ = w.Write([]byte(`{"items":[]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[{"id":"vid123","statistics":{"viewCount":"15420","likeCount":"890","commentCount":"42"}}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	conn := New(Options{APIBaseURL: srv.URL, Now: func() time.Time { return now }})
+	future := now.Add(time.Hour)
+	acc := publish.Account{
+		ID:          uuid.New(),
+		Platform:    "youtube",
+		Credentials: mustJSON(Credentials{AccessToken: "tok", ExpiresAt: &future}),
+	}
+
+	m, err := conn.FetchMetrics(context.Background(), acc, "vid123")
+	if err != nil {
+		t.Fatalf("FetchMetrics: %v", err)
+	}
+	if m.Impressions == nil || *m.Impressions != 15420 || m.Likes == nil || *m.Likes != 890 || m.Comments == nil || *m.Comments != 42 {
+		t.Fatalf("unexpected metrics: %+v", m)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(m.Raw, &raw); err != nil || raw["impressions_metric"] != "views" {
+		t.Fatalf("raw missing impressions_metric=views: %s", m.Raw)
+	}
+
+	if _, err := conn.FetchMetrics(context.Background(), acc, "missingVid"); publish.ErrorCode(err) != publish.CodeNotFound {
+		t.Fatalf("expected CodeNotFound for deleted video, got %v", err)
+	}
+	if _, err := conn.FetchMetrics(context.Background(), acc, "bad/id"); publish.ErrorCode(err) != publish.CodeNotFound {
+		t.Fatalf("expected CodeNotFound for invalid id, got %v", err)
+	}
+}
