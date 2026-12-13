@@ -426,6 +426,9 @@ func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (st
 	return res.Message, nil
 }
 
+// SupportsRefresh reports false because Mastodon OAuth tokens do not expire.
+func (*Connector) SupportsRefresh() bool { return false }
+
 // RefreshToken implements publish.TokenRefresher: validates the static token
 // and reports CodeRefreshUnsupported because Mastodon tokens do not expire.
 func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {

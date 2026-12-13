@@ -363,6 +363,9 @@ func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (st
 	return res.Message, nil
 }
 
+// SupportsRefresh reports false because Discord webhooks use static URLs.
+func (*Connector) SupportsRefresh() bool { return false }
+
 // RefreshToken implements publish.TokenRefresher: validates the webhook and
 // reports CodeRefreshUnsupported because webhooks do not require token refresh.
 func (c *Connector) RefreshToken(ctx context.Context, acc publish.Account) (publish.OAuthResult, error) {

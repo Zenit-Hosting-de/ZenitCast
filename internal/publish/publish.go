@@ -204,11 +204,20 @@ type CredentialsRefresher interface {
 	RefreshCredentials(ctx context.Context, acc Account) (OAuthResult, error)
 }
 
+// RefreshCapability may be implemented by connectors that satisfy
+// TokenRefresher only to return CodeRefreshUnsupported for static credentials.
+type RefreshCapability interface {
+	SupportsRefresh() bool
+}
+
 // SupportsTokenRefresh reports whether conn supports programmatic token
 // refresh via TokenRefresher or CredentialsRefresher.
 func SupportsTokenRefresh(conn Connector) bool {
 	if conn == nil {
 		return false
+	}
+	if rc, ok := conn.(RefreshCapability); ok {
+		return rc.SupportsRefresh()
 	}
 	if _, ok := conn.(TokenRefresher); ok {
 		return true
@@ -293,6 +302,14 @@ func VerifyConnection(ctx context.Context, conn Connector, acc Account) (VerifyR
 func RefreshToken(ctx context.Context, conn Connector, acc Account) (OAuthResult, error) {
 	if conn == nil {
 		return OAuthResult{}, Permanent(CodeInvalidAccount, "Für die Plattform ist kein Connector verfügbar.", nil)
+	}
+	if rc, ok := conn.(RefreshCapability); ok && !rc.SupportsRefresh() {
+		name := conn.Capabilities().DisplayName
+		if name == "" {
+			name = conn.Platform()
+		}
+		return OAuthResult{}, Permanent(CodeRefreshUnsupported,
+			fmt.Sprintf("Die Plattform „%s“ unterstützt keine automatische Token-Erneuerung.", name), nil)
 	}
 	if tr, ok := conn.(TokenRefresher); ok {
 		return tr.RefreshToken(ctx, acc)
@@ -389,12 +406,6 @@ type OAuthConnector interface {
 	Connector
 	BeginOAuth(ctx context.Context, settings json.RawMessage, redirectURI, state string) (OAuthBegin, error)
 	CompleteOAuth(ctx context.Context, settings, pending json.RawMessage, redirectURI, code string) (OAuthResult, error)
-}
-
-// TokenRefresher is implemented by OAuth connectors that can renew expiring or
-// expired access tokens proactively or right before publishing.
-type TokenRefresher interface {
-	RefreshToken(ctx context.Context, acc Account) (OAuthResult, error)
 }
 
 // AppPasswordConnector is implemented by connectors whose accounts are

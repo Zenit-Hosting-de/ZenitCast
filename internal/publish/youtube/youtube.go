@@ -471,7 +471,7 @@ func (c *Connector) VerifyConnection(ctx context.Context, acc publish.Account) (
 	var creds Credentials
 	_ = acc.DecodeCredentials(&creds)
 	canRefresh := creds.RefreshToken != ""
-	needsRefresh := creds.ExpiresAt != nil && !creds.ExpiresAt.After(now.Add(refreshMargin))
+	needsRefresh := creds.ExpiresAt != nil && !creds.ExpiresAt.After(now.Add(refreshLeeway))
 
 	s, err := c.session(ctx, acc)
 	if err != nil {
@@ -495,7 +495,7 @@ func (c *Connector) VerifyConnection(ctx context.Context, acc publish.Account) (
 			AccountName:    acc.DisplayName,
 			TokenExpiresAt: s.creds.ExpiresAt,
 			CanRefresh:     s.creds.RefreshToken != "",
-			NeedsRefresh:   s.creds.ExpiresAt != nil && !s.creds.ExpiresAt.After(now.Add(refreshMargin)),
+			NeedsRefresh:   s.creds.ExpiresAt != nil && !s.creds.ExpiresAt.After(now.Add(refreshLeeway)),
 			CheckedAt:      now,
 		}, err
 	}
@@ -506,7 +506,7 @@ func (c *Connector) VerifyConnection(ctx context.Context, acc publish.Account) (
 		AccountName:    ch.Title,
 		TokenExpiresAt: s.creds.ExpiresAt,
 		CanRefresh:     s.creds.RefreshToken != "",
-		NeedsRefresh:   s.creds.ExpiresAt != nil && !s.creds.ExpiresAt.After(now.Add(refreshMargin)),
+		NeedsRefresh:   s.creds.ExpiresAt != nil && !s.creds.ExpiresAt.After(now.Add(refreshLeeway)),
 		CheckedAt:      now,
 	}, nil
 }

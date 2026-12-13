@@ -186,7 +186,7 @@ func TestPlatformMediaSpecAndNames(t *testing.T) {
 	for platform, wantName := range map[string]string{
 		"tiktok":    "TikTok",
 		"instagram": "Instagram",
-		"youtube":   "YouTube",
+		"youtube":   "YouTube Shorts",
 		"linkedin":  "LinkedIn",
 	} {
 		if got := b.PlatformName(platform); got != wantName {

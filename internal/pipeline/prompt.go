@@ -234,7 +234,7 @@ var platformNames = map[string]string{
 	domain.PlatformReddit:    "Reddit",
 	domain.PlatformTikTok:    "TikTok",
 	domain.PlatformInstagram: "Instagram",
-	domain.PlatformYouTube:   "YouTube",
+	domain.PlatformYouTube:   "YouTube Shorts",
 	"reels":                  "Instagram Reels",
 	"instagram_reels":        "Instagram Reels",
 	"youtube_shorts":         "YouTube Shorts",

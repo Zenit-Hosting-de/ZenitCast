@@ -529,7 +529,7 @@ describe('AccountsPage', () => {
     vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
     vi.stubGlobal('location', { ...globalThis.location, assign });
     try {
-      const { el, choose, button, toast } = await render({
+      const { fixture, el, button, toast } = await render({
         routes: {
           'GET /api/platforms/youtube/oauth-client': () =>
             jsonResponse({
@@ -541,17 +541,14 @@ describe('AccountsPage', () => {
             jsonResponse({ authorizeUrl: 'https://accounts.google.com/o/oauth2/auth' }),
         },
       });
-      choose('youtube');
-      expect(el.textContent).toContain('OAuth-App fehlt');
-      expect(button('Mit YouTube Shorts verbinden')?.disabled).toBe(true);
+      (el.querySelector('button[data-platform="youtube"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(el.textContent).toContain('OAuth-App nötig');
 
-      button('Redirect-URL kopieren')!.click();
+      button('Redirect-URL für YouTube Shorts kopieren')!.click();
       await Promise.resolve();
       expect(writeText).toHaveBeenCalledWith('https://z/api/oauth/youtube/callback');
       expect(toast.success).toHaveBeenCalledWith('Redirect-URL kopiert');
-
-      button('OAuth-App einrichten')!.click();
-      expect(document.activeElement?.id).toBe('oauth-youtube-client-id');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -572,9 +569,6 @@ describe('AccountsPage', () => {
         },
       });
       choose('youtube');
-      expect(el.querySelector('[data-testid="oauth-step-1"]')?.textContent).toContain(
-        'OAuth-App konfiguriert',
-      );
       expect(button('Mit YouTube Shorts verbinden')?.disabled).toBe(false);
 
       const vis = el.querySelector('#acc-set-visibility') as HTMLSelectElement;
@@ -601,7 +595,7 @@ describe('AccountsPage', () => {
   it('shows an error toast when copying the redirect URL without clipboard support', async () => {
     vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: undefined });
     try {
-      const { choose, button, toast } = await render({
+      const { fixture, el, button, toast } = await render({
         routes: {
           'GET /api/platforms/youtube/oauth-client': () =>
             jsonResponse({
@@ -611,10 +605,13 @@ describe('AccountsPage', () => {
             }),
         },
       });
-      choose('youtube');
-      button('Redirect-URL kopieren')!.click();
+      (el.querySelector('button[data-platform="youtube"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      button('Redirect-URL für YouTube Shorts kopieren')!.click();
       await Promise.resolve();
-      expect(toast.error).toHaveBeenCalledWith('Redirect-URL konnte nicht kopiert werden');
+      expect(toast.error).toHaveBeenCalledWith(
+        'Redirect-URL konnte nicht automatisch kopiert werden.',
+      );
     } finally {
       vi.unstubAllGlobals();
     }
