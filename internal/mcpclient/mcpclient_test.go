@@ -431,16 +431,42 @@ func TestHTTPTimeout(t *testing.T) {
 }
 
 func TestRedactSecrets(t *testing.T) {
+	syntheticGoogleKey := "AIza" + strings.Repeat("Z", 35)
 	out := RedactSecrets(
-		"request failed: Authorization: Bearer eyJhbGci.12345 xi-api-key=xi_secret_abc https://user:pw123@host/p custom=my-key-value",
+		"request failed: Authorization: Bearer eyJhbGci.12345 xi-api-key=xi_secret_abc x-goog-api-key: goog-fixture-123 https://generativelanguage.googleapis.com/v1beta/models?key=query-fixture-456&alt=media https://user:pw123@host/p raw="+syntheticGoogleKey+" custom=my-key-value",
 		"my-key-value",
 	)
-	for _, leaked := range []string{"eyJhbGci.12345", "xi_secret_abc", "pw123", "my-key-value"} {
+	for _, leaked := range []string{"eyJhbGci.12345", "xi_secret_abc", "goog-fixture-123", "query-fixture-456", "pw123", syntheticGoogleKey, "my-key-value"} {
 		if strings.Contains(out, leaked) {
 			t.Errorf("secret %q leaked in %q", leaked, out)
 		}
 	}
 	if !strings.Contains(out, RedactedPlaceholder) {
 		t.Errorf("missing placeholder in %q", out)
+	}
+}
+
+func TestGuardedHTTPClientBounceBackRedirectStripsCredentials(t *testing.T) {
+	client := NewGuardedHTTPClient(true, false)
+	req0, _ := http.NewRequest(http.MethodGet, "https://api.example/start", nil)
+	req1, _ := http.NewRequest(http.MethodGet, "https://cdn.other/bounce", nil)
+	req2, _ := http.NewRequest(http.MethodGet, "https://api.example/return1", nil)
+	req3, _ := http.NewRequest(http.MethodGet, "https://api.example/return2", nil)
+	req3.Header.Set("Authorization", "Bearer top-secret")
+	req3.Header.Set("x-goog-api-key", "goog-secret")
+	req3.Header.Set("Cookie", "sid=1")
+
+	if err := client.CheckRedirect(req3, []*http.Request{req0, req1, req2}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, hdr := range []string{"Authorization", "x-goog-api-key", "Cookie"} {
+		if got := req3.Header.Get(hdr); got != "" {
+			t.Fatalf("3-hop bounce-back leaked %s=%q", hdr, got)
+		}
+	}
+
+	fileReq, _ := http.NewRequest(http.MethodGet, "file:///etc/passwd", nil)
+	if err := client.CheckRedirect(fileReq, []*http.Request{req0}); err == nil {
+		t.Fatal("expected non-http(s) redirect scheme to be rejected")
 	}
 }

@@ -26,6 +26,7 @@ const (
 	ScopeMastodonApps = "mastodon.app" // name = instance + " " + redirect URI, value = mastodon.App
 	ScopeSourceKey    = "source.key"   // name = source id, value = access key of a context feed
 	ScopeMCPAPIKey    = "mcp.apikey"   // name = mcp server id, value = API key / bearer token
+	ScopeMediaAPIKey  = "media.apikey" // name = native media provider id (e.g. "gemini"), value = API key
 )
 
 // Account status values.
@@ -335,6 +336,47 @@ func (v *Vault) DeleteMCPAPIKey(ctx context.Context, serverID string) error {
 // stored in the vault, without decrypting anything.
 func (v *Vault) MCPServersWithAPIKey(ctx context.Context) (map[string]bool, error) {
 	list, err := v.st.ListSecrets(ctx, ScopeMCPAPIKey)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(list))
+	for _, sec := range list {
+		out[sec.Name] = true
+	}
+	return out, nil
+}
+
+// PutMediaAPIKey encrypts and stores the API key of a native media provider
+// (e.g. "gemini"). An empty key removes any stored secret.
+func (v *Vault) PutMediaAPIKey(ctx context.Context, providerID, apiKey string) error {
+	if apiKey == "" {
+		return v.DeleteMediaAPIKey(ctx, providerID)
+	}
+	return v.PutSecret(ctx, ScopeMediaAPIKey, providerID, []byte(apiKey))
+}
+
+// MediaAPIKey returns the decrypted API key of a native media provider
+// ("" when none is stored in the vault).
+func (v *Vault) MediaAPIKey(ctx context.Context, providerID string) (string, error) {
+	raw, err := v.GetSecret(ctx, ScopeMediaAPIKey, providerID)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// DeleteMediaAPIKey removes the stored API key of a native media provider.
+func (v *Vault) DeleteMediaAPIKey(ctx context.Context, providerID string) error {
+	return v.DeleteSecret(ctx, ScopeMediaAPIKey, providerID)
+}
+
+// MediaProvidersWithAPIKey returns the IDs of native media providers that have
+// an API key stored in the vault, without decrypting anything.
+func (v *Vault) MediaProvidersWithAPIKey(ctx context.Context) (map[string]bool, error) {
+	list, err := v.st.ListSecrets(ctx, ScopeMediaAPIKey)
 	if err != nil {
 		return nil, err
 	}

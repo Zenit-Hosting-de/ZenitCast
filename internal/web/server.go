@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -96,6 +97,10 @@ type Options struct {
 	MediaStorageDir string
 	// Media holds registered media providers (optional; created when nil).
 	Media *media.Registry
+	// MediaRouter orchestrates Smart-Fallback-Chain routing across Media (optional; created when nil).
+	MediaRouter *media.Router
+	// MediaBudget tracks and enforces monthly per-provider cost/asset limits (optional; created when nil).
+	MediaBudget *media.BudgetGuard
 	// AssetStore overrides local media asset storage (optional; created from
 	// MediaStorageDir / settings when nil).
 	AssetStore media.AssetStore
@@ -103,8 +108,16 @@ type Options struct {
 	MediaPresets *media.PresetRegistry
 	// MCPClientFactory overrides mcpclient.Dial (tests).
 	MCPClientFactory media.ClientDialer
-	// AllowLocalhostMCP permits loopback HTTP MCP endpoints (tests).
+	// AllowLocalhostMCP permits loopback HTTP MCP/Gemini endpoints (tests).
 	AllowLocalhostMCP bool
+	// BlockPrivateMedia refuses RFC 1918 / private IP targets for MCP & Gemini
+	// HTTP calls and downloads (wired from ZENITCAST_SOURCES_BLOCK_PRIVATE).
+	BlockPrivateMedia bool
+	// GeminiAPIKey is the optional environment fallback key (GEMINI_API_KEY)
+	// used when no encrypted Gemini key is stored in the Vault.
+	GeminiAPIKey string
+	// GeminiHTTPClient overrides the HTTP client used by GeminiProvider (tests).
+	GeminiHTTPClient *http.Client
 
 	// Metrics is the Prometheus registry served at /metrics. nil creates a
 	// private registry with the Go and process collectors.
@@ -134,14 +147,17 @@ type Server struct {
 	handler http.Handler
 	metrics *httpMetrics
 
-	mcpCfg     mcpConfigStore
-	mcpSecrets mcpSecretStore
-	mcpPresets *media.PresetRegistry
-	mcpDial    media.ClientDialer
-	mediaReg   *media.Registry
-	assetStore media.AssetStore
-	mediaGen   pipeline.MediaGenerator
-	draftMedia draftMediaStore
+	mcpCfg       mcpConfigStore
+	mcpSecrets   mcpSecretStore
+	mediaSecrets mediaSecretStore
+	mcpPresets   *media.PresetRegistry
+	mcpDial      media.ClientDialer
+	mediaReg     *media.Registry
+	mediaRouter  *media.Router
+	budgetGuard  *media.BudgetGuard
+	assetStore   media.AssetStore
+	mediaGen     pipeline.MediaGenerator
+	draftMedia   draftMediaStore
 
 	origin string // scheme://host of PublicURL ("" when unset)
 	hsts   bool   // PublicURL uses https
@@ -151,6 +167,7 @@ type Server struct {
 	probe      probeFunc // nil without Sessions
 	probeDelay time.Duration
 	probeRetry time.Duration
+	unsubMedia func() // unsubscribes settings.KeyMedia live sync on Close
 	bg         sync.WaitGroup
 	bgCtx      context.Context // canceled by Close
 	bgCancel   context.CancelFunc
@@ -218,22 +235,48 @@ func New(opts Options) (*Server, error) {
 	if opts.MCPClientFactory == nil {
 		opts.MCPClientFactory = mcpclient.Dial
 	}
+	mediaCfg := opts.Settings.Media()
+	storageDir := strings.TrimSpace(mediaCfg.AssetStorage.Dir)
+	if storageDir == "" {
+		storageDir = strings.TrimSpace(opts.MediaStorageDir)
+	}
 	assetStore := opts.AssetStore
-	if assetStore == nil {
-		storageDir := strings.TrimSpace(opts.Settings.Media().AssetStorage.Dir)
-		if storageDir == "" {
-			storageDir = strings.TrimSpace(opts.MediaStorageDir)
+	if assetStore == nil && storageDir != "" {
+		if as, err := media.NewLocalAssetStore(media.LocalAssetStoreOptions{
+			Dir:           storageDir,
+			MaxAssetBytes: mediaCfg.AssetStorage.MaxAssetBytes,
+		}); err == nil {
+			assetStore = as
+		} else {
+			opts.Logger.Warn("media asset store unavailable", "dir", storageDir, "err", err)
 		}
+	}
+	budgetGuard := opts.MediaBudget
+	if budgetGuard == nil {
+		var bs media.BudgetStore
 		if storageDir != "" {
-			if as, err := media.NewLocalAssetStore(media.LocalAssetStoreOptions{
-				Dir:           storageDir,
-				MaxAssetBytes: opts.Settings.Media().AssetStorage.MaxAssetBytes,
-			}); err == nil {
-				assetStore = as
+			if fbs, err := media.NewFileBudgetStore(filepath.Join(storageDir, "budget-usage.json")); err == nil {
+				bs = fbs
 			} else {
-				opts.Logger.Warn("media asset store unavailable", "dir", storageDir, "err", err)
+				opts.Logger.Warn("media file budget store unavailable, falling back to memory", "dir", storageDir, "err", err)
 			}
 		}
+		budgetGuard = media.NewBudgetGuard(media.BudgetGuardOptions{
+			Store:    bs,
+			Policies: mediaCfg.Budgets,
+			Logger:   opts.Logger,
+			Now:      opts.Now,
+		})
+	}
+	mediaRouter := opts.MediaRouter
+	if mediaRouter == nil {
+		mediaRouter = media.NewRouter(media.RouterOptions{
+			Registry: opts.Media,
+			Budget:   budgetGuard,
+			Routing:  mediaCfg.Routing,
+			Logger:   opts.Logger,
+			Now:      opts.Now,
+		})
 	}
 	var mediaGen pipeline.MediaGenerator
 	if opts.Pipeline != nil && opts.Pipeline.Media() != nil {
@@ -241,22 +284,32 @@ func New(opts Options) (*Server, error) {
 	} else {
 		mediaGen = pipeline.NewMediaOrchestrator(pipeline.MediaOrchestratorOptions{
 			Registry: opts.Media,
+			Router:   mediaRouter,
 			Store:    assetStore,
 			Logger:   opts.Logger,
+			Now:      opts.Now,
 		})
 	}
 	s := &Server{
 		opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault,
-		origin:     publicOrigin(opts.PublicURL),
-		mcpCfg:     settingsMCPConfig{svc: opts.Settings},
-		mcpSecrets: opts.Vault,
-		mcpPresets: opts.MediaPresets,
-		mcpDial:    opts.MCPClientFactory,
-		mediaReg:   opts.Media,
-		assetStore: assetStore,
-		mediaGen:   mediaGen,
+		origin:       publicOrigin(opts.PublicURL),
+		mcpCfg:       settingsMCPConfig{svc: opts.Settings},
+		mcpSecrets:   opts.Vault,
+		mediaSecrets: opts.Vault,
+		mcpPresets:   opts.MediaPresets,
+		mcpDial:      opts.MCPClientFactory,
+		mediaReg:     opts.Media,
+		mediaRouter:  mediaRouter,
+		budgetGuard:  budgetGuard,
+		assetStore:   assetStore,
+		mediaGen:     mediaGen,
 	}
-	s.syncMediaRegistry(opts.Settings.Media())
+	s.syncMediaRegistry(mediaCfg)
+	s.unsubMedia = opts.Settings.Subscribe(func(c settings.Change) {
+		if c.Key == settings.KeyMedia {
+			s.syncMediaRegistry(opts.Settings.Media())
+		}
+	})
 	s.hsts = strings.HasPrefix(s.origin, "https://")
 	s.probeDelay, s.probeRetry = autoProbeDelay, autoProbeRetry
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())

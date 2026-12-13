@@ -25,3 +25,8 @@
 ## Ticket 5 – Google Flow Prompt-Studio & Media-Inbox
 - Google Flow Prompt-Studio (`internal/content/flow.go`, `/api/flow/*`).
 - Automatic Media-Inbox (`internal/media/inbox/`, Watch-Folder + HTTP Upload + ElevenLabs Voiceover, `/api/media/inbox/*`, Migration `00017_flow_and_media_inbox.sql`).
+
+## Ticket 6 – Gemini Media Provider, Router & Budget
+- Google Gemini Media Provider (`internal/media/gemini_provider.go`, Imagen 4 & Veo 3.1).
+- Media Router & Budget Guard (`internal/media/router.go`, `internal/media/budget.go`).
+- REST-API (`/api/media/providers/*`, `/api/media/routing`, `/api/media/budget`, `internal/web/handlers_media_providers.go`).

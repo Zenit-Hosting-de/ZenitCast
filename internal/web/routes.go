@@ -148,8 +148,15 @@ func (s *Server) routes() {
 	s.handle("GET /api/campaigns/{id}/report", anyUser, s.campaignReport)
 	s.handle("GET /api/dashboard", anyUser, s.dashboard)
 
-	// MCP servers, media presets & assets.
+	// MCP servers, media providers, routing, budgets & assets.
 	s.handle("GET /api/media/assets/{id}", anyUser, s.getMediaAsset)
+	s.handle("GET /api/media/settings", anyUser, s.getMediaSettings)
+	s.handle("PATCH /api/media/providers/gemini", admin, s.patchGeminiProvider)
+	s.handle("POST /api/media/providers/gemini/test", admin, s.testGeminiProvider)
+	s.handle("PUT /api/media/routing", admin, s.putMediaRouting)
+	s.handle("GET /api/media/budgets", anyUser, s.listMediaBudgets)
+	s.handle("PUT /api/media/budgets/{providerId}", admin, s.putMediaBudget)
+	s.handle("POST /api/media/budgets/{providerId}/reset", admin, s.resetMediaBudget)
 	s.handle("GET /api/mcp/presets", anyUser, s.listMCPPresets)
 	s.handle("GET /api/mcp/servers", anyUser, s.listMCPServers)
 	s.handle("GET /api/mcp/servers/{id}", anyUser, s.getMCPServer)

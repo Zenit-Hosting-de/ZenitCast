@@ -14,7 +14,9 @@ const RedactedPlaceholder = "[REDACTED]"
 
 var (
 	bearerPattern   = regexp.MustCompile(`(?i)\b(Bearer\s+)([^\s"',;]+)`)
-	apiKeyHeaderPat = regexp.MustCompile(`(?i)\b(xi-api-key|x-api-key|api-key|authorization)(\s*[:=]\s*)([^\s"',;]+)`)
+	apiKeyHeaderPat = regexp.MustCompile(`(?i)\b(x-goog-api-key|xi-api-key|x-api-key|api-key|authorization)(\s*[:=]\s*)([^\s"',;]+)`)
+	apiKeyQueryPat  = regexp.MustCompile(`(?i)([?&](?:key|api_key|apikey)=)([^&\s"',;]+)`)
+	googleAPIKeyPat = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}\b`)
 	basicAuthURLPat = regexp.MustCompile(`(https?://[^/\s:@]+:)([^/\s@]+)(@)`)
 )
 
@@ -86,6 +88,8 @@ func (r *Redactor) Redact(s string) string {
 	}
 	out = bearerPattern.ReplaceAllString(out, "${1}"+RedactedPlaceholder)
 	out = apiKeyHeaderPat.ReplaceAllString(out, "${1}${2}"+RedactedPlaceholder)
+	out = apiKeyQueryPat.ReplaceAllString(out, "${1}"+RedactedPlaceholder)
+	out = googleAPIKeyPat.ReplaceAllString(out, RedactedPlaceholder)
 	out = basicAuthURLPat.ReplaceAllString(out, "${1}"+RedactedPlaceholder+"${3}")
 	return out
 }

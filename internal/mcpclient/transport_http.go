@@ -38,14 +38,14 @@ type HTTPOptions struct {
 // JSON-RPC 2.0, supporting both application/json and text/event-stream (SSE)
 // responses and propagating Mcp-Session-Id across calls.
 type HTTPTransport struct {
-	endpoint   string
-	headers    map[string]string
-	client     *http.Client
-	maxBytes   int64
-	redactor   *Redactor
-	mu         sync.RWMutex
-	sessionID  string
-	closed     bool
+	endpoint  string
+	headers   map[string]string
+	client    *http.Client
+	maxBytes  int64
+	redactor  *Redactor
+	mu        sync.RWMutex
+	sessionID string
+	closed    bool
 }
 
 // NewHTTPTransport validates opts and returns an HTTPTransport with SSRF
@@ -100,11 +100,23 @@ func NewGuardedHTTPClient(allowLocalhost, blockPrivate bool) *http.Client {
 			if len(via) >= 5 {
 				return errors.New("zu viele Weiterleitungen")
 			}
-			// Strip potentially sensitive headers when redirecting to a different origin.
-			if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
-				req.Header.Del("Authorization")
-				req.Header.Del("xi-api-key")
-				req.Header.Del("X-API-Key")
+			scheme := strings.ToLower(req.URL.Scheme)
+			if scheme != "http" && scheme != "https" {
+				return fmt.Errorf("nicht unterstütztes Weiterleitungs-Schema %q", req.URL.Scheme)
+			}
+			// Strip potentially sensitive headers whenever any prior hop in the
+			// redirect chain differed in origin from the current target (blocks
+			// multi-hop cross-origin bounce-back credential re-attachment).
+			for _, prev := range via {
+				if !sameOrigin(prev.URL, req.URL) {
+					req.Header.Del("Authorization")
+					req.Header.Del("Proxy-Authorization")
+					req.Header.Del("Cookie")
+					req.Header.Del("xi-api-key")
+					req.Header.Del("X-API-Key")
+					req.Header.Del("x-goog-api-key")
+					break
+				}
 			}
 			return nil
 		},
@@ -115,7 +127,23 @@ func sameOrigin(a, b *url.URL) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
 }
 
 // SessionID returns the Mcp-Session-Id currently negotiated with the server.

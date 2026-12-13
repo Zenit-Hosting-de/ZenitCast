@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://zenitcast.invalid/schemas/config/media.schema.json",
   "title": "MCP & Medien",
-  "description": "MCP-Server-Konfigurationen für Bild-, Video- und Audio-Provider sowie Asset-Speicher.",
+  "description": "Konfiguration für Google Gemini (Veo 3.1 & Imagen 4), MCP-Media-Provider, Smart-Fallback-Prioritäten, Budget-Guard und Asset-Speicher.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -14,6 +14,14 @@
         "maxAssetBytes": { "type": "integer", "minimum": 0, "maximum": 1073741824, "default": 52428800 }
       }
     },
+    "gemini": { "$ref": "#/$defs/geminiProvider" },
+    "routing": { "$ref": "#/$defs/routingConfig" },
+    "budgets": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+      "additionalProperties": { "$ref": "#/$defs/providerBudget" }
+    },
     "servers": {
       "type": "array",
       "maxItems": 64,
@@ -21,6 +29,66 @@
     }
   },
   "$defs": {
+    "geminiProvider": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "baseUrl": { "type": "string", "maxLength": 2048 },
+        "imageModel": { "type": "string", "maxLength": 128 },
+        "videoModel": { "type": "string", "maxLength": 128 },
+        "fastVideoModel": { "type": "string", "maxLength": 128 },
+        "useFastVideo": { "type": "boolean" },
+        "videoDurationSeconds": { "type": "integer", "minimum": 0, "maximum": 8 },
+        "videoResolution": { "enum": ["", "720p", "1080p"] },
+        "pollIntervalSeconds": { "type": "integer", "minimum": 0, "maximum": 60 },
+        "timeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 1800 }
+      }
+    },
+    "routingConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" }
+        },
+        "video": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" }
+        },
+        "audio": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" }
+        },
+        "fallbackOnError": { "type": "boolean" }
+      }
+    },
+    "providerBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "monthlyCostLimitUsd": { "type": "number", "minimum": 0, "maximum": 1000000 },
+        "monthlyAssetLimit": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "warnThresholdPct": { "type": "integer", "minimum": 0, "maximum": 99 },
+        "hardStop": { "type": "boolean" },
+        "costPerAssetUsd": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": { "type": "number", "minimum": 0, "maximum": 10000 },
+            "video": { "type": "number", "minimum": 0, "maximum": 10000 },
+            "audio": { "type": "number", "minimum": 0, "maximum": 10000 }
+          }
+        }
+      }
+    },
     "mcpServer": {
       "type": "object",
       "additionalProperties": false,

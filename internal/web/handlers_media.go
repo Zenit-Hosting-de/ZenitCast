@@ -49,11 +49,12 @@ func (s *Server) mediaGenerator() pipeline.MediaGenerator {
 	if s.mediaGen != nil {
 		return s.mediaGen
 	}
-	if s.mediaReg == nil {
+	if s.mediaReg == nil && s.mediaRouter == nil {
 		return nil
 	}
 	return pipeline.NewMediaOrchestrator(pipeline.MediaOrchestratorOptions{
 		Registry: s.mediaReg,
+		Router:   s.mediaRouter,
 		Store:    s.assetStore,
 		Logger:   s.log,
 	})
@@ -180,8 +181,27 @@ func (s *Server) regenerateDraftMedia(w http.ResponseWriter, r *http.Request) {
 		ProviderID:  strings.TrimSpace(in.ProviderID),
 	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+			s.fail(w, r, err)
+			return
+		}
 		if errors.Is(err, pipeline.ErrNoMediaProvider) {
 			s.fail(w, r, newError(http.StatusServiceUnavailable, "no_media_provider", "Kein passender Media-Provider konfiguriert."))
+			return
+		}
+		if errors.Is(err, media.ErrBudgetExceeded) {
+			msg := mcpclient.RedactSecrets(err.Error())
+			s.fail(w, r, newError(http.StatusTooManyRequests, "budget_exceeded", msg))
+			return
+		}
+		if errors.Is(err, media.ErrRateLimited) {
+			msg := mcpclient.RedactSecrets(err.Error())
+			s.fail(w, r, newError(http.StatusTooManyRequests, "rate_limited", msg))
+			return
+		}
+		if errors.Is(err, media.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
+			msg := mcpclient.RedactSecrets(err.Error())
+			s.fail(w, r, newError(http.StatusGatewayTimeout, "timeout", msg))
 			return
 		}
 		var ie *pipeline.InputError
@@ -202,6 +222,9 @@ func (s *Server) regenerateDraftMedia(w http.ResponseWriter, r *http.Request) {
 
 	raw, err := publish.EncodeDraftMedia(dm)
 	if err != nil {
+		if s.assetStore != nil && att.ID != "" {
+			_ = s.assetStore.Delete(context.WithoutCancel(r.Context()), att.ID)
+		}
 		s.fail(w, r, err)
 		return
 	}
@@ -211,6 +234,9 @@ func (s *Server) regenerateDraftMedia(w http.ResponseWriter, r *http.Request) {
 		Comment: fmt.Sprintf("Medium (%s) neu generiert", cap),
 	}, auth.Actor(r.Context()))
 	if err != nil {
+		if s.assetStore != nil && att.ID != "" {
+			_ = s.assetStore.Delete(context.WithoutCancel(r.Context()), att.ID)
+		}
 		s.fail(w, r, err)
 		return
 	}

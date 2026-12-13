@@ -37,13 +37,28 @@ type settingsMCPConfig struct {
 	svc *settings.Service
 }
 
+func normalizeMediaConfig(cfg *settings.MediaConfig) {
+	if cfg == nil {
+		return
+	}
+	if cfg.Budgets == nil {
+		cfg.Budgets = map[string]settings.ProviderBudgetConfig{}
+	}
+	if cfg.Servers == nil {
+		cfg.Servers = []settings.MCPServerConfig{}
+	}
+	for i := range cfg.Servers {
+		if cfg.Servers[i].Capabilities == nil {
+			cfg.Servers[i].Capabilities = []media.Capability{}
+		}
+	}
+}
+
 func (c settingsMCPConfig) LoadMedia(ctx context.Context) (settings.MediaConfig, int, error) {
 	doc, err := c.svc.Get(ctx, settings.KeyMedia)
 	if errors.Is(err, settings.ErrNotFound) || errors.Is(err, store.ErrNotFound) {
 		cfg := c.svc.Media()
-		if cfg.Servers == nil {
-			cfg.Servers = []settings.MCPServerConfig{}
-		}
+		normalizeMediaConfig(&cfg)
 		return cfg, 0, nil
 	}
 	if err != nil {
@@ -53,16 +68,12 @@ func (c settingsMCPConfig) LoadMedia(ctx context.Context) (settings.MediaConfig,
 	if err := json.Unmarshal(doc.Data, &cfg); err != nil {
 		return settings.MediaConfig{}, 0, err
 	}
-	if cfg.Servers == nil {
-		cfg.Servers = []settings.MCPServerConfig{}
-	}
+	normalizeMediaConfig(&cfg)
 	return cfg, doc.Version, nil
 }
 
 func (c settingsMCPConfig) SaveMedia(ctx context.Context, cfg settings.MediaConfig, expectedVersion int, by, comment string) error {
-	if cfg.Servers == nil {
-		cfg.Servers = []settings.MCPServerConfig{}
-	}
+	normalizeMediaConfig(&cfg)
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -182,10 +193,31 @@ func toMCPServerView(srv settings.MCPServerConfig, hasKey bool) MCPServerView {
 }
 
 func (s *Server) syncMediaRegistry(cfg settings.MediaConfig) {
+	if s.budgetGuard != nil {
+		s.budgetGuard.UpdatePolicies(cfg.Budgets)
+	}
+	if s.mediaRouter != nil {
+		s.mediaRouter.UpdateRouting(cfg.Routing)
+	}
 	if s.mediaReg == nil {
 		return
 	}
-	providers := make([]media.Provider, 0, len(cfg.Servers))
+	providers := make([]media.Provider, 0, len(cfg.Servers)+1)
+	if cfg.Gemini.Enabled {
+		providers = append(providers, media.NewGeminiProvider(media.GeminiProviderOptions{
+			Config:         cfg.Gemini,
+			Store:          s.assetStore,
+			ResolveAPIKey:  s.resolveGeminiAPIKey,
+			HTTPClient:     s.opts.GeminiHTTPClient,
+			AllowLocalhost: s.opts.AllowLocalhostMCP,
+			BlockPrivate:   s.opts.BlockPrivateMedia,
+			MaxDownload:    cfg.AssetStorage.MaxAssetBytes,
+		}))
+	}
+	var resolveMCPSecret media.SecretResolver
+	if s.mcpSecrets != nil {
+		resolveMCPSecret = s.mcpSecrets.MCPAPIKey
+	}
 	for _, srv := range cfg.Servers {
 		if !srv.Enabled {
 			continue
@@ -197,9 +229,11 @@ func (s *Server) syncMediaRegistry(cfg settings.MediaConfig) {
 			Config:         srv,
 			Presets:        s.mcpPresets,
 			Store:          s.assetStore,
-			ResolveSecret:  s.mcpSecrets.MCPAPIKey,
+			ResolveSecret:  resolveMCPSecret,
 			Dial:           s.mcpDial,
 			AllowLocalhost: s.opts.AllowLocalhostMCP,
+			BlockPrivate:   s.opts.BlockPrivateMedia,
+			MaxDownload:    cfg.AssetStorage.MaxAssetBytes,
 		}))
 	}
 	s.mediaReg.Replace(providers)
@@ -428,6 +462,10 @@ func (s *Server) deleteMCPServer(w http.ResponseWriter, r *http.Request) {
 
 	removed := cfg.Servers[idx]
 	cfg.Servers = append(cfg.Servers[:idx], cfg.Servers[idx+1:]...)
+	cfg.Routing.Image = removeStringItem(cfg.Routing.Image, id)
+	cfg.Routing.Video = removeStringItem(cfg.Routing.Video, id)
+	cfg.Routing.Audio = removeStringItem(cfg.Routing.Audio, id)
+	delete(cfg.Budgets, id)
 	if err := s.mcpCfg.SaveMedia(r.Context(), cfg, version, auth.Actor(r.Context()), "MCP-Server entfernt: "+id); err != nil {
 		s.fail(w, r, err)
 		return
@@ -525,7 +563,7 @@ func (s *Server) prepareMCPServerCall(ctx context.Context, id string) (settings.
 	if err != nil {
 		return settings.MCPServerConfig{}, mcpclient.ServerConfig{}, err
 	}
-	clientCfg := media.BuildClientConfig(srv, apiKey, s.mcpPresets, s.opts.AllowLocalhostMCP, false)
+	clientCfg := media.BuildClientConfig(srv, apiKey, s.mcpPresets, s.opts.AllowLocalhostMCP, s.opts.BlockPrivateMedia)
 	return srv, clientCfg, nil
 }
 
@@ -602,7 +640,8 @@ func (s *Server) buildNewMCPServer(in MCPServerInput, existing []settings.MCPSer
 		srv.Transport = mcpclient.TransportHTTP
 	}
 
-	used := make(map[string]bool, len(existing))
+	used := make(map[string]bool, len(existing)+1)
+	used[media.ProviderIDGemini] = true
 	for _, ex := range existing {
 		used[ex.ID] = true
 	}
@@ -636,6 +675,9 @@ func (s *Server) buildNewMCPServer(in MCPServerInput, existing []settings.MCPSer
 func (s *Server) validateMCPServer(srv settings.MCPServerConfig) error {
 	if !mcpIDRe.MatchString(srv.ID) {
 		return invalid("id", "Die ID besteht aus Kleinbuchstaben, Ziffern, - und _ (höchstens 64 Zeichen).")
+	}
+	if srv.ID == media.ProviderIDGemini {
+		return invalid("id", "Die ID „gemini“ ist für den offiziellen Google-Gemini-Provider reserviert.")
 	}
 	if srv.Name == "" || len([]rune(srv.Name)) > 120 {
 		return invalid("name", "Gib einen Namen mit höchstens 120 Zeichen ein.")
@@ -749,6 +791,19 @@ func cloneStringMap(m map[string]string) map[string]string {
 	out := make(map[string]string, len(m))
 	for k, v := range m {
 		out[k] = v
+	}
+	return out
+}
+
+func removeStringItem(list []string, target string) []string {
+	if len(list) == 0 {
+		return list
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if item != target {
+			out = append(out, item)
+		}
 	}
 	return out
 }

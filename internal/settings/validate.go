@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -269,10 +270,16 @@ func validateMedia(data []byte, opts semanticOptions, verr *ValidationError) {
 		verr.add("", err.Error())
 		return
 	}
+	validateGeminiMediaConfig(m.Gemini, verr)
+	validateMediaBudgets(m.Budgets, verr)
+
 	presets := media.DefaultPresetRegistry()
 	seenIDs := map[string]struct{}{}
 	for i, srv := range m.Servers {
 		prefix := fmt.Sprintf("servers.%d", i)
+		if srv.ID == media.ProviderIDGemini {
+			verr.add(prefix+".id", "Die ID „gemini“ ist für den offiziellen Google-Gemini-Provider reserviert.")
+		}
 		if _, dup := seenIDs[srv.ID]; dup {
 			verr.add(prefix+".id", fmt.Sprintf("Doppelte Server-ID „%s“.", srv.ID))
 		}
@@ -310,6 +317,62 @@ func validateMedia(data []byte, opts semanticOptions, verr *ValidationError) {
 			if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "=\r\n\x00") || strings.ContainsRune(v, 0) {
 				verr.add(prefix+".env."+k, "Ungültige Umgebungsvariable.")
 			}
+		}
+	}
+}
+
+var mediaProviderIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+func validateGeminiMediaConfig(g GeminiMediaConfig, verr *ValidationError) {
+	if ep := strings.TrimSpace(g.BaseURL); ep != "" {
+		u, err := url.Parse(ep)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			verr.add("gemini.baseUrl", "Gib eine gültige http(s)-Basis-URL für die Gemini API an.")
+		} else if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			verr.add("gemini.baseUrl", "Die Gemini-Basis-URL darf keine Zugangsdaten, Query-Parameter oder Fragmente enthalten.")
+		}
+	}
+	if m := strings.TrimSpace(g.ImageModel); m != "" && !media.ValidateGeminiModel(m) {
+		verr.add("gemini.imageModel", "Ungültiger Gemini Imagen-Modellname.")
+	}
+	if m := strings.TrimSpace(g.VideoModel); m != "" && !media.ValidateGeminiModel(m) {
+		verr.add("gemini.videoModel", "Ungültiger Gemini Veo-Modellname.")
+	}
+	if m := strings.TrimSpace(g.FastVideoModel); m != "" && !media.ValidateGeminiModel(m) {
+		verr.add("gemini.fastVideoModel", "Ungültiger Gemini Veo-Fast-Modellname.")
+	}
+	if g.VideoDurationSeconds != 0 && (g.VideoDurationSeconds < 4 || g.VideoDurationSeconds > 8) {
+		verr.add("gemini.videoDurationSeconds", "Die Veo-Videodauer muss zwischen 4 und 8 Sekunden liegen.")
+	}
+	if r := strings.TrimSpace(g.VideoResolution); r != "" && r != "720p" && r != "1080p" {
+		verr.add("gemini.videoResolution", "Erlaubte Auflösungen sind 720p oder 1080p.")
+	}
+}
+
+func validateMediaBudgets(budgets map[string]ProviderBudgetConfig, verr *ValidationError) {
+	if len(budgets) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(budgets))
+	for k := range budgets {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, id := range keys {
+		p := "budgets." + id
+		if !mediaProviderIDRe.MatchString(id) {
+			verr.add(p, "Ungültige Provider-ID für Budget-Konfiguration.")
+			continue
+		}
+		b := budgets[id]
+		if b.MonthlyCostLimitUSD < 0 {
+			verr.add(p+".monthlyCostLimitUsd", "Das monatliche Kostenlimit darf nicht negativ sein.")
+		}
+		if b.MonthlyAssetLimit < 0 {
+			verr.add(p+".monthlyAssetLimit", "Das monatliche Asset-Limit darf nicht negativ sein.")
+		}
+		if b.WarnThresholdPct != 0 && (b.WarnThresholdPct < 1 || b.WarnThresholdPct > 99) {
+			verr.add(p+".warnThresholdPct", "Die Warnschwelle muss zwischen 1 und 99 Prozent liegen.")
 		}
 	}
 }

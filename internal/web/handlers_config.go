@@ -172,6 +172,12 @@ func (s *Server) importConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.llmChanged(before)
+	for _, k := range changed {
+		if k == settings.KeyMedia {
+			s.syncMediaRegistry(s.opts.Settings.Media())
+			break
+		}
+	}
 	// Documents equal to the current version are skipped; report which changed.
 	writeJSON(w, http.StatusOK, map[string]any{"changed": changed})
 }
