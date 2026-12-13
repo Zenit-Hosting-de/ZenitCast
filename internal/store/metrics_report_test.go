@@ -90,3 +90,36 @@ func TestCampaignReportMarksMixedImpressionMetrics(t *testing.T) {
 		t.Fatalf("impression metrics %v, impressions %d", got, r.ByPlatform[0].Impressions)
 	}
 }
+
+func TestListPerformanceSamples(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	acc := &domain.PlatformAccount{Platform: domain.PlatformYouTube, DisplayName: "YT", Status: "connected"}
+	must(t, s.CreatePlatformAccount(c, acc))
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	d := newDraft(t, s, domain.PlatformYouTube, domain.DraftPublished, nil)
+	e := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: now, Status: domain.ScheduleDone}
+	must(t, s.CreateScheduleEntry(c, e))
+	p := &domain.Publication{
+		ScheduleEntryID: e.ID, DraftID: d.ID, Platform: domain.PlatformYouTube, AccountID: acc.ID,
+		IdempotencyKey: d.ID.String(), Status: domain.PublicationPublished, PublishedAt: &now,
+		ExternalURL: "https://youtube.com/shorts/abc", Attempts: 1,
+	}
+	must(t, s.CreatePublication(c, p))
+	must(t, s.InsertMetricSnapshot(c, &domain.MetricSnapshot{PublicationID: p.ID, FetchedAt: now.Add(-time.Minute), Likes: i64(10)}))
+	must(t, s.InsertMetricSnapshot(c, &domain.MetricSnapshot{PublicationID: p.ID, FetchedAt: now, Impressions: i64(500), Likes: i64(42)}))
+
+	samples, err := s.ListPerformanceSamples(c, store.PerformanceQuery{Since: now.Add(-time.Hour), Platform: domain.PlatformYouTube})
+	must(t, err)
+	if len(samples) != 1 {
+		t.Fatalf("got %d samples, want 1", len(samples))
+	}
+	if samples[0].Metrics == nil || samples[0].Metrics.Likes == nil || *samples[0].Metrics.Likes != 42 {
+		t.Fatalf("expected latest snapshot likes=42, got %+v", samples[0].Metrics)
+	}
+	if samples[0].ExternalURL != "https://youtube.com/shorts/abc" {
+		t.Fatalf("ExternalURL = %q", samples[0].ExternalURL)
+	}
+}

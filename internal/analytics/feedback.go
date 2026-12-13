@@ -193,10 +193,14 @@ func (a *FeedbackAnalyzer) loc() *time.Location {
 
 // Analyze loads samples from the store and builds a PerformanceReport.
 func (a *FeedbackAnalyzer) Analyze(ctx context.Context, opts PerformanceOptions) (*PerformanceReport, error) {
-	opts = normalizePerformanceOptions(opts, a.clock.Now().UTC(), a.loc())
 	if a == nil || a.source == nil {
-		return AnalyzePerformance(nil, opts), nil
+		return AnalyzePerformance(nil, normalizePerformanceOptions(opts, time.Now().UTC(), time.UTC)), nil
 	}
+	clk := a.clock
+	if clk == nil {
+		clk = systemClock{}
+	}
+	opts = normalizePerformanceOptions(opts, clk.Now().UTC(), a.loc())
 	since := opts.Now.Add(-time.Duration(opts.WindowDays) * 24 * time.Hour)
 	samples, err := a.source.ListPerformanceSamples(ctx, store.PerformanceQuery{
 		Since:    since,
@@ -216,7 +220,7 @@ func (a *FeedbackAnalyzer) PromptLearnings(ctx context.Context, platform string)
 	if a == nil || a.source == nil {
 		return "", nil
 	}
-	platform = strings.TrimSpace(platform)
+	platform = strings.ToLower(strings.TrimSpace(platform))
 	rep, err := a.Analyze(ctx, PerformanceOptions{
 		WindowDays: a.windowDays,
 		Platform:   platform,
@@ -256,7 +260,7 @@ func normalizePerformanceOptions(opts PerformanceOptions, now time.Time, loc *ti
 	if opts.Limit > MaxTopPostsLimit {
 		opts.Limit = MaxTopPostsLimit
 	}
-	opts.Platform = strings.TrimSpace(opts.Platform)
+	opts.Platform = strings.ToLower(strings.TrimSpace(opts.Platform))
 	if opts.Now.IsZero() {
 		opts.Now = now.UTC()
 	} else {
@@ -343,7 +347,7 @@ func AnalyzePerformance(samples []store.PerformanceSample, opts PerformanceOptio
 	)
 
 	for _, s := range samples {
-		if opts.Platform != "" && s.Platform != opts.Platform {
+		if opts.Platform != "" && strings.ToLower(strings.TrimSpace(s.Platform)) != opts.Platform {
 			continue
 		}
 		var impr, likes, comments, shares, clicks int64
@@ -360,9 +364,13 @@ func AnalyzePerformance(samples []store.PerformanceSample, opts PerformanceOptio
 
 		hookPat, hookLabel, hookExcerpt := ClassifyHook(s.DraftText)
 		if hookExcerpt == "" {
-			hookExcerpt = truncateText(s.IdeaTitle, 120)
+			hookExcerpt = truncateText(singleLine(s.IdeaTitle), 120)
 		}
 		mediaFmt, mediaLabel := ClassifyMediaFormat(s.Platform, s.DraftMedia, s.DraftText)
+		if mediaFmt == MediaTextOnly && strings.TrimSpace(s.DraftLinkURL) != "" {
+			mediaFmt = MediaTextLink
+			mediaLabel = mediaFormatLabel(MediaTextLink)
+		}
 
 		rep.Summary.TotalPosts++
 		rep.Summary.TotalImpressions += impr
@@ -631,12 +639,14 @@ func ClassifyHook(text string) (pattern, label, excerpt string) {
 		return HookStatement, hookLabel(HookStatement), ""
 	}
 	switch {
-	case strings.Contains(first, "?") || questionRe.MatchString(first):
+	case strings.Contains(first, "?"):
 		return HookQuestion, hookLabel(HookQuestion), excerpt
 	case numberListRe.MatchString(first):
 		return HookNumberList, hookLabel(HookNumberList), excerpt
 	case howToRe.MatchString(first):
 		return HookHowTo, hookLabel(HookHowTo), excerpt
+	case questionRe.MatchString(first):
+		return HookQuestion, hookLabel(HookQuestion), excerpt
 	case boldClaimRe.MatchString(first):
 		return HookBoldClaim, hookLabel(HookBoldClaim), excerpt
 	case storyRe.MatchString(first):
@@ -789,6 +799,17 @@ func platformDisplayName(p string) string {
 	}
 }
 
+func formatPostCount(n int) string {
+	if n == 1 {
+		return "1 Beitrag"
+	}
+	return fmt.Sprintf("%d Beiträge", n)
+}
+
+func singleLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
 func buildLearnings(rep *PerformanceReport) []string {
 	if rep.Summary.TotalPosts == 0 {
 		return []string{}
@@ -800,9 +821,9 @@ func buildLearnings(rep *PerformanceReport) []string {
 		if best.AvgEngagementRate > 0 {
 			line += fmt.Sprintf(", Ø Engagement %.1f %%", best.AvgEngagementRate*100)
 		}
-		line += fmt.Sprintf(", %d Beiträge)", best.Posts)
-		if best.ExampleHook != "" {
-			line += fmt.Sprintf(" – Beispiel: „%s“", truncateText(best.ExampleHook, 70))
+		line += ", " + formatPostCount(best.Posts) + ")"
+		if ex := singleLine(best.ExampleHook); ex != "" {
+			line += fmt.Sprintf(" – Beispiel: „%s“", truncateText(ex, 70))
 		}
 		out = append(out, line+".")
 	}
@@ -812,14 +833,14 @@ func buildLearnings(rep *PerformanceReport) []string {
 		if best.AvgEngagementRate > 0 {
 			line += fmt.Sprintf(", Ø Engagement %.1f %%", best.AvgEngagementRate*100)
 		}
-		line += fmt.Sprintf(", %d Beiträge).", best.Posts)
+		line += ", " + formatPostCount(best.Posts) + ")."
 		out = append(out, line)
 	}
 	if len(rep.ByPostingTime) > 0 {
 		best := rep.ByPostingTime[0]
 		day := germanWeekdays[best.Weekday%7]
-		out = append(out, fmt.Sprintf("Beste Posting-Zeit: %s um %02d:00 Uhr (Ø Score %.1f über %d Beiträge).",
-			day, best.Hour, best.AvgScore, best.Posts))
+		out = append(out, fmt.Sprintf("Beste Posting-Zeit: %s um %02d:00 Uhr (Ø Score %.1f über %s).",
+			day, best.Hour, best.AvgScore, formatPostCount(best.Posts)))
 	}
 	if rep.Platform == "" && len(rep.ByPlatform) > 1 {
 		best := rep.ByPlatform[0]
@@ -828,9 +849,9 @@ func buildLearnings(rep *PerformanceReport) []string {
 	}
 	if len(rep.TopPosts) > 0 && rep.TopPosts[0].Score > 0 {
 		top := rep.TopPosts[0]
-		label := top.IdeaTitle
-		if strings.TrimSpace(label) == "" {
-			label = top.HookExcerpt
+		label := singleLine(top.IdeaTitle)
+		if label == "" {
+			label = singleLine(top.HookExcerpt)
 		}
 		out = append(out, fmt.Sprintf("Top-Beitrag (%s): „%s“ (Score %.1f, %d Likes, %d Kommentare).",
 			platformDisplayName(top.Platform), truncateText(label, 70), top.Score, top.Likes, top.Comments))
@@ -847,7 +868,7 @@ func buildPromptPreview(rep *PerformanceReport) string {
 	if rep.Platform != "" {
 		scope = platformDisplayName(rep.Platform)
 	}
-	fmt.Fprintf(&sb, "Auswertung der letzten %d Tage (%s, %d Beiträge):\n", rep.WindowDays, scope, rep.Summary.TotalPosts)
+	fmt.Fprintf(&sb, "Auswertung der letzten %d Tage (%s, %s):\n", rep.WindowDays, scope, formatPostCount(rep.Summary.TotalPosts))
 	for _, l := range rep.Learnings {
 		sb.WriteString("- ")
 		sb.WriteString(l)

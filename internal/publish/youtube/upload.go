@@ -192,16 +192,18 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if at.Number >= 2 && len(at.State) > 0 {
 		var st uploadAttemptState
 		if json.Unmarshal(at.State, &st) == nil && st.UploadURL != "" && st.TotalBytes == totalBytes {
-			res, nextOffset, done, rerr := c.probeUpload(ctx, s, st.UploadURL, totalBytes)
-			if rerr != nil {
-				return publish.PublishResult{}, rerr
-			}
-			if done {
-				return res, nil
-			}
-			if nextOffset >= 0 {
-				uploadURL = st.UploadURL
-				offset = nextOffset
+			if _, uerr := validateUploadURL(c.uploadBase, st.UploadURL); uerr == nil {
+				res, nextOffset, done, rerr := c.probeUpload(ctx, s, st.UploadURL, totalBytes)
+				if rerr != nil {
+					return publish.PublishResult{}, rerr
+				}
+				if done {
+					return res, nil
+				}
+				if nextOffset >= 0 && nextOffset < totalBytes {
+					uploadURL = st.UploadURL
+					offset = nextOffset
+				}
 			}
 		}
 	}
@@ -252,7 +254,7 @@ func buildVideoPayload(pc publish.PostContent, meta mediaMetadata, st Settings, 
 	if desc == "" {
 		desc = pc.Render()
 	}
-	desc = ensureShortsTag(desc, title)
+	desc = ensureShortsTag(desc)
 
 	visibility := normalizeVisibility(st.Visibility)
 	if strings.TrimSpace(meta.Visibility) != "" {
@@ -273,12 +275,14 @@ func buildVideoPayload(pc publish.PostContent, meta mediaMetadata, st Settings, 
 		madeForKids = *meta.MadeForKids
 	}
 
-	schedAt := pc.ScheduledAt
-	if schedAt == nil {
+	var schedAt *time.Time
+	if pc.ScheduledAt != nil && pc.ScheduledAt.After(now) {
+		schedAt = pc.ScheduledAt
+	} else if meta.ScheduledAt != nil && meta.ScheduledAt.After(now) {
 		schedAt = meta.ScheduledAt
 	}
 	var publishAt string
-	if schedAt != nil && schedAt.After(now) {
+	if schedAt != nil {
 		visibility = VisibilityPrivate
 		publishAt = schedAt.UTC().Format(time.RFC3339)
 	}
@@ -318,9 +322,9 @@ func truncateRunes(s string, maxLen int) string {
 	return strings.TrimSpace(string(r[:maxLen]))
 }
 
-func ensureShortsTag(desc, title string) string {
+func ensureShortsTag(desc string) string {
 	desc = strings.TrimSpace(desc)
-	if shortsTagRe.MatchString(desc) || shortsTagRe.MatchString(title) {
+	if shortsTagRe.MatchString(desc) {
 		return truncateRunes(desc, MaxDescriptionLength)
 	}
 	const suffix = "\n\n#Shorts"
@@ -366,26 +370,101 @@ func (c *Connector) openVideo(ctx context.Context, src string) (io.ReadSeeker, i
 			return nil, 0, func() {}, publish.Permanent(publish.CodeInvalidContent, "Ungültige Video-URL.", nil)
 		}
 		req.Header.Set("Accept", "*/*")
-		resp, err := c.http.Do(req, nil)
+		tmp, err := os.CreateTemp("", "zenitcast-yt-*")
 		if err != nil {
+			return nil, 0, func() {}, publish.Transient(publish.CodeServer,
+				"Temporäre Datei für Video-Download konnte nicht erstellt werden.", err)
+		}
+		cleanup := func() {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+		n, _, err := c.http.Download(req, tmp, c.maxVideoBytes)
+		if err != nil {
+			cleanup()
 			return nil, 0, func() {}, err
 		}
-		data := resp.Body
-		return bytes.NewReader(data), int64(len(data)), func() {}, nil
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			cleanup()
+			return nil, 0, func() {}, publish.Transient(publish.CodeServer,
+				"Heruntergeladene Videodatei konnte nicht gelesen werden.", err)
+		}
+		return tmp, n, cleanup, nil
 	}
-	clean := filepath.Clean(src)
-	f, err := os.Open(clean)
+	resolved, err := c.resolveLocalVideoPath(src)
+	if err != nil {
+		return nil, 0, func() {}, err
+	}
+	f, err := os.Open(resolved)
 	if err != nil {
 		return nil, 0, func() {}, publish.Permanent(publish.CodeInvalidContent,
 			"Die Videodatei für YouTube Shorts konnte nicht geöffnet werden.", nil)
 	}
 	info, err := f.Stat()
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		_ = f.Close()
 		return nil, 0, func() {}, publish.Permanent(publish.CodeInvalidContent,
 			"Der angegebene Videopfad ist keine gültige Datei.", nil)
 	}
+	if c.maxVideoBytes > 0 && info.Size() > c.maxVideoBytes {
+		_ = f.Close()
+		return nil, 0, func() {}, publish.Permanent(publish.CodeInvalidContent,
+			"Die Videodatei für YouTube Shorts überschreitet die maximal erlaubte Größe.", nil)
+	}
 	return f, info.Size(), func() { _ = f.Close() }, nil
+}
+
+func (c *Connector) resolveLocalVideoPath(src string) (string, error) {
+	if strings.ContainsRune(src, 0) || hasParentTraversal(src) {
+		return "", publish.Permanent(publish.CodeInvalidContent,
+			"Ungültiger Videopfad für YouTube Shorts.", nil)
+	}
+	target := src
+	if c.allowedMediaDir != "" && !filepath.IsAbs(target) {
+		target = filepath.Join(c.allowedMediaDir, target)
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", publish.Permanent(publish.CodeInvalidContent,
+			"Ungültiger Videopfad für YouTube Shorts.", nil)
+	}
+	realTarget, err := filepath.EvalSymlinks(absTarget)
+	if err != nil {
+		return "", publish.Permanent(publish.CodeInvalidContent,
+			"Die Videodatei für YouTube Shorts konnte nicht geöffnet werden.", nil)
+	}
+	if c.allowedMediaDir != "" {
+		absBase, err := filepath.Abs(c.allowedMediaDir)
+		if err != nil {
+			return "", publish.Permanent(publish.CodeInvalidContent,
+				"Der Videopfad liegt außerhalb des erlaubten Medienverzeichnisses.", nil)
+		}
+		if realBase, err := filepath.EvalSymlinks(absBase); err == nil {
+			absBase = realBase
+		}
+		if !isWithinDir(absBase, realTarget) {
+			return "", publish.Permanent(publish.CodeInvalidContent,
+				"Der Videopfad liegt außerhalb des erlaubten Medienverzeichnisses.", nil)
+		}
+	}
+	return realTarget, nil
+}
+
+func hasParentTraversal(p string) bool {
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isWithinDir(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
 }
 
 func (c *Connector) initResumableUpload(ctx context.Context, s *session, payload videoInsertBody, totalBytes int64, mimeType string) (string, error) {
@@ -438,14 +517,42 @@ func resolveLocation(base, loc string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if u.IsAbs() {
-		return u.String(), nil
-	}
 	bu, err := url.Parse(base)
 	if err != nil {
 		return "", err
 	}
-	return bu.ResolveReference(u).String(), nil
+	resolved := u
+	if !u.IsAbs() {
+		resolved = bu.ResolveReference(u)
+	}
+	return validateUploadURL(base, resolved.String())
+}
+
+// validateUploadURL ensures a resumable upload session URL keeps the expected
+// scheme and host of base (or a googleapis.com subdomain when base is on
+// googleapis.com) so Bearer tokens are never forwarded to untrusted hosts.
+func validateUploadURL(base, raw string) (string, error) {
+	bu, err := url.Parse(base)
+	if err != nil || bu.Host == "" {
+		return "", errors.New("invalid upload base")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", errors.New("invalid upload url")
+	}
+	if strings.EqualFold(bu.Scheme, "https") && !strings.EqualFold(u.Scheme, "https") {
+		return "", errors.New("upload url must use https")
+	}
+	baseHost := strings.ToLower(bu.Hostname())
+	targetHost := strings.ToLower(u.Hostname())
+	sameHost := strings.EqualFold(bu.Host, u.Host)
+	googleSubdomain := (baseHost == "googleapis.com" || strings.HasSuffix(baseHost, ".googleapis.com")) &&
+		(targetHost == "googleapis.com" || strings.HasSuffix(targetHost, ".googleapis.com")) &&
+		u.Port() == ""
+	if !sameHost && !googleSubdomain {
+		return "", errors.New("upload url host mismatch")
+	}
+	return u.String(), nil
 }
 
 // probeUpload asks YouTube how many bytes of an interrupted resumable session
@@ -501,6 +608,10 @@ func (c *Connector) uploadChunks(ctx context.Context, s *session, at publish.Att
 			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent,
 				"Videodatei konnte nicht gelesen werden.", err)
 		}
+		if n == 0 {
+			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent,
+				"Videodatei konnte nicht vollständig gelesen werden.", io.ErrUnexpectedEOF)
+		}
 		chunk := buf[:n]
 		end := offset + int64(n) - 1
 		contentRange := fmt.Sprintf("bytes %d-%d/%d", offset, end, totalBytes)
@@ -534,7 +645,12 @@ func (c *Connector) uploadChunks(ctx context.Context, s *session, at publish.Att
 			return publish.PublishResult{}, err
 		}
 		if resp.Status == http.StatusPermanentRedirect {
-			nextOffset := parseResumeRange(resp.Header.Get("Range"), end+1)
+			rangeHdr := strings.TrimSpace(resp.Header.Get("Range"))
+			nextOffset := parseResumeRange(rangeHdr, end+1)
+			if rangeHdr != "" && (nextOffset <= offset || nextOffset > totalBytes) {
+				return publish.PublishResult{}, publish.Transient(publish.CodeServer,
+					"YouTube hat einen unplausiblen Upload-Fortschritt zurückgegeben.", nil)
+			}
 			if nextOffset <= offset {
 				nextOffset = end + 1
 			}

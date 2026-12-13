@@ -16,17 +16,21 @@ type ServiceOptions struct {
 	FFmpegBin string
 	// LookPath resolves FFmpegBin (default exec.LookPath). Injectable in tests.
 	LookPath func(file string) (string, error)
-	// WorkDir holds temporary subtitle files and default burned-in videos
-	// (default os.TempDir()).
+	// WorkDir holds temporary subtitle files (default os.TempDir()).
 	WorkDir string
+	// AllowedDir, when non-empty, confines input VideoPath and output
+	// OutputVideoPath to this directory (symlinks resolved) to prevent
+	// path traversal and arbitrary filesystem access.
+	AllowedDir string
 }
 
 // Service generates SRT/WebVTT subtitles and optionally burns them into a
 // video via ffmpeg with graceful fallback when ffmpeg is not installed.
 type Service struct {
-	ffmpegBin string
-	lookPath  func(string) (string, error)
-	workDir   string
+	ffmpegBin  string
+	lookPath   func(string) (string, error)
+	workDir    string
+	allowedDir string
 }
 
 // NewService returns a subtitle Service with defaults applied.
@@ -43,7 +47,12 @@ func NewService(opts ServiceOptions) *Service {
 	if wd == "" {
 		wd = os.TempDir()
 	}
-	return &Service{ffmpegBin: bin, lookPath: lp, workDir: wd}
+	return &Service{
+		ffmpegBin:  bin,
+		lookPath:   lp,
+		workDir:    wd,
+		allowedDir: strings.TrimSpace(opts.AllowedDir),
+	}
 }
 
 // FFmpegAvailable reports whether the configured ffmpeg binary is installed.
@@ -79,14 +88,12 @@ func (s *Service) Process(ctx context.Context, req Request) (Result, error) {
 		return res, nil
 	}
 	outPath := strings.TrimSpace(req.OutputVideoPath)
-	if outPath == "" {
-		outPath = defaultBurnInOutputPath(videoPath)
-	}
-	if err := s.burnInWithBinary(ctx, ffmpegPath, videoPath, res.SRT, outPath, req.Style); err != nil {
+	resolvedOut, err := s.burnInWithBinary(ctx, ffmpegPath, videoPath, res.SRT, outPath, req.Style)
+	if err != nil {
 		return Result{}, err
 	}
 	res.BurnedIn = true
-	res.OutputVideoPath = outPath
+	res.OutputVideoPath = resolvedOut
 	return res, nil
 }
 
@@ -97,47 +104,54 @@ func (s *Service) BurnIn(ctx context.Context, videoPath, srtContent, outputPath 
 	if err != nil {
 		return fmt.Errorf("subtitles: ffmpeg not available: %w", err)
 	}
-	return s.burnInWithBinary(ctx, ffmpegPath, videoPath, srtContent, outputPath, style)
+	_, err = s.burnInWithBinary(ctx, ffmpegPath, videoPath, srtContent, outputPath, style)
+	return err
 }
 
-func (s *Service) burnInWithBinary(ctx context.Context, ffmpegPath, videoPath, srtContent, outputPath string, style Style) error {
+func (s *Service) burnInWithBinary(ctx context.Context, ffmpegPath, videoPath, srtContent, outputPath string, style Style) (string, error) {
 	resolvedStyle, err := normalizeStyle(style)
 	if err != nil {
-		return err
+		return "", err
 	}
-	cleanVideo := filepath.Clean(videoPath)
-	info, err := os.Stat(cleanVideo)
-	if err != nil || info.IsDir() {
-		return fmt.Errorf("subtitles: input video not accessible: %s", cleanVideo)
+	realVideo, err := s.resolveInputVideo(videoPath)
+	if err != nil {
+		return "", err
 	}
-	cleanOut := filepath.Clean(outputPath)
-	if err := os.MkdirAll(filepath.Dir(cleanOut), 0o755); err != nil {
-		return fmt.Errorf("subtitles: create output directory: %w", err)
+	if strings.TrimSpace(outputPath) == "" {
+		outputPath = defaultBurnInOutputPath(realVideo)
+	}
+	realOut, err := s.resolveOutputVideo(outputPath, realVideo)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(realOut), 0o755); err != nil {
+		return "", fmt.Errorf("subtitles: create output directory: %w", err)
 	}
 
 	tmpDir, err := os.MkdirTemp(s.workDir, "zenitcast-sub-*")
 	if err != nil {
-		return fmt.Errorf("subtitles: create temp dir: %w", err)
+		return "", fmt.Errorf("subtitles: create temp dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	srtPath := filepath.Join(tmpDir, "captions.srt")
 	if err := os.WriteFile(srtPath, []byte(srtContent), 0o600); err != nil {
-		return fmt.Errorf("subtitles: write temp srt: %w", err)
+		return "", fmt.Errorf("subtitles: write temp srt: %w", err)
 	}
 
 	vf := BuildFilter(srtPath, resolvedStyle)
-	// Direct exec without shell interpolation.
+	// Direct exec without shell interpolation; -nostdin avoids blocking on stdin.
 	cmd := exec.CommandContext(ctx, ffmpegPath,
+		"-nostdin",
 		"-y",
-		"-i", cleanVideo,
+		"-i", realVideo,
 		"-vf", vf,
 		"-c:v", "libx264",
 		"-preset", "veryfast",
 		"-crf", "23",
 		"-c:a", "copy",
 		"-movflags", "+faststart",
-		cleanOut,
+		realOut,
 	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -147,11 +161,130 @@ func (s *Service) burnInWithBinary(ctx context.Context, ffmpegPath, videoPath, s
 			excerpt = excerpt[len(excerpt)-400:]
 		}
 		if excerpt != "" {
-			return fmt.Errorf("subtitles: ffmpeg burn-in failed: %w (%s)", err, excerpt)
+			return "", fmt.Errorf("subtitles: ffmpeg burn-in failed: %w (%s)", err, excerpt)
 		}
-		return fmt.Errorf("subtitles: ffmpeg burn-in failed: %w", err)
+		return "", fmt.Errorf("subtitles: ffmpeg burn-in failed: %w", err)
 	}
-	return nil
+	return realOut, nil
+}
+
+func (s *Service) resolveInputVideo(videoPath string) (string, error) {
+	videoPath = strings.TrimSpace(videoPath)
+	if videoPath == "" || strings.ContainsRune(videoPath, 0) || hasParentTraversal(videoPath) {
+		return "", ErrPathNotAllowed
+	}
+	target := videoPath
+	if s.allowedDir != "" && !filepath.IsAbs(target) {
+		target = filepath.Join(s.allowedDir, target)
+	}
+	absVideo, err := filepath.Abs(target)
+	if err != nil {
+		return "", ErrPathNotAllowed
+	}
+	var absBase, realBase string
+	if s.allowedDir != "" {
+		absBase, err = filepath.Abs(s.allowedDir)
+		if err != nil {
+			return "", ErrPathNotAllowed
+		}
+		// Check lexical confinement BEFORE probing the filesystem so paths
+		// outside AllowedDir cannot be probed for existence.
+		if !isWithinDir(absBase, absVideo) {
+			return "", ErrPathNotAllowed
+		}
+		realBase = absBase
+		if rb, rerr := filepath.EvalSymlinks(absBase); rerr == nil {
+			realBase = rb
+		}
+	}
+	realVideo, err := filepath.EvalSymlinks(absVideo)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", ErrVideoNotAccessible, filepath.Base(absVideo))
+	}
+	if s.allowedDir != "" && !isWithinDir(realBase, realVideo) {
+		return "", ErrPathNotAllowed
+	}
+	info, err := os.Stat(realVideo)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: %s", ErrVideoNotAccessible, filepath.Base(absVideo))
+	}
+	return realVideo, nil
+}
+
+func (s *Service) resolveOutputVideo(outputPath, realVideo string) (string, error) {
+	outputPath = strings.TrimSpace(outputPath)
+	if outputPath == "" || strings.ContainsRune(outputPath, 0) || hasParentTraversal(outputPath) {
+		return "", ErrPathNotAllowed
+	}
+	target := outputPath
+	if s.allowedDir != "" && !filepath.IsAbs(target) {
+		target = filepath.Join(s.allowedDir, target)
+	}
+	absOut, err := filepath.Abs(target)
+	if err != nil {
+		return "", ErrPathNotAllowed
+	}
+	resolvedOut, err := resolvePathWithSymlinks(absOut)
+	if err != nil {
+		return "", ErrPathNotAllowed
+	}
+	if s.allowedDir != "" {
+		absBase, err := filepath.Abs(s.allowedDir)
+		if err != nil {
+			return "", ErrPathNotAllowed
+		}
+		realBase := absBase
+		if rb, rerr := filepath.EvalSymlinks(absBase); rerr == nil {
+			realBase = rb
+		}
+		if !isWithinDir(absBase, absOut) || !isWithinDir(realBase, resolvedOut) {
+			return "", ErrPathNotAllowed
+		}
+	}
+	if resolvedOut == realVideo {
+		return "", ErrPathNotAllowed
+	}
+	return resolvedOut, nil
+}
+
+// resolvePathWithSymlinks resolves symlinks on the deepest existing ancestor of
+// absPath and re-joins the remaining non-existent path components.
+func resolvePathWithSymlinks(absPath string) (string, error) {
+	cur := absPath
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return absPath, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func hasParentTraversal(p string) bool {
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isWithinDir(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
 }
 
 // BuildFilter constructs the ffmpeg libass subtitles video filter expression

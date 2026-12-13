@@ -42,8 +42,10 @@ func TestPromptBuilderIncludesPerformanceLearnings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build with learnings: %v", err)
 	}
-	if !strings.Contains(withLearnings, "[Performance-Learnings]") || !strings.Contains(withLearnings, "Stärkstes Hook-Muster") {
-		t.Fatalf("prompt missing [Performance-Learnings] block:\n%s", withLearnings)
+	if !strings.Contains(withLearnings, "[Performance-Learnings]") ||
+		!strings.Contains(withLearnings, "<<<LEARNINGS-") ||
+		!strings.Contains(withLearnings, "Stärkstes Hook-Muster") {
+		t.Fatalf("prompt missing hardened [Performance-Learnings] block:\n%s", withLearnings)
 	}
 
 	withoutLearnings, err := pb.Build(cfg, PromptRequest{
@@ -88,6 +90,12 @@ func TestServicePerformanceLearningsGracefulFallback(t *testing.T) {
 	}
 	if got := errSvc.performanceLearnings(context.Background(), ""); got != "" {
 		t.Fatalf("expected empty fallback on error, got %q", got)
+	}
+
+	// Nil logger on failing feedback provider must not panic.
+	nilLogErrSvc := &Service{opts: Options{Feedback: &stubFeedback{err: errors.New("db down")}}}
+	if got := nilLogErrSvc.performanceLearnings(context.Background(), ""); got != "" {
+		t.Fatalf("expected empty fallback with nil logger, got %q", got)
 	}
 
 	// Nil feedback provider returns "".

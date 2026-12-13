@@ -204,6 +204,47 @@ func (h *HTTP) DoStatus(req *http.Request, accept func(status int) bool, out any
 	return nil, h.statusError(host, resp.StatusCode, resp.Header, body, secrets)
 }
 
+// Download streams a 2xx response body into dst up to maxBytes (0 selects
+// h.maxBodyBytes), preserving the client's transport guards (netguard),
+// redirect policy, timeouts and secret redaction. If the response exceeds
+// maxBytes, it returns a permanent CodeInvalidContent error instead of
+// silently truncating the payload.
+func (h *HTTP) Download(req *http.Request, dst io.Writer, maxBytes int64, secrets ...string) (int64, *Response, error) {
+	secrets = append(secrets, req.URL.String(), req.URL.Path, req.URL.RawQuery, req.Header.Get("Authorization"))
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", h.userAgent)
+	}
+	if maxBytes <= 0 {
+		maxBytes = h.maxBodyBytes
+	}
+	host := req.URL.Host
+
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return 0, nil, networkError(req.Context(), host, err, secrets)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, h.maxBodyBytes))
+		return 0, nil, h.statusError(host, resp.StatusCode, resp.Header, body, secrets)
+	}
+	if resp.ContentLength > maxBytes {
+		return 0, nil, Permanent(CodeInvalidContent,
+			fmt.Sprintf("Die Mediendatei von %s überschreitet die maximal erlaubte Größe.", host), nil)
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return 0, nil, Permanent(CodeInvalidResponse,
+			fmt.Sprintf("Antwort von %s konnte nicht gelesen werden.", host), redactErr(err, secrets))
+	}
+	if n > maxBytes {
+		return 0, nil, Permanent(CodeInvalidContent,
+			fmt.Sprintf("Die Mediendatei von %s überschreitet die maximal erlaubte Größe.", host), nil)
+	}
+	return n, &Response{Status: resp.StatusCode, Header: resp.Header}, nil
+}
+
 func networkError(ctx context.Context, host string, err error, secrets []string) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {

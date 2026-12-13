@@ -378,6 +378,7 @@ type PerformanceSample struct {
 	ExternalURL   string                 `json:"externalUrl,omitempty"`
 	DraftText     string                 `json:"draftText"`
 	DraftHashtags []string               `json:"draftHashtags"`
+	DraftLinkURL  string                 `json:"draftLinkUrl,omitempty"`
 	DraftMedia    json.RawMessage        `json:"draftMedia,omitempty"`
 	IdeaTitle     string                 `json:"ideaTitle"`
 	Metrics       *domain.MetricSnapshot `json:"metrics,omitempty"`
@@ -399,7 +400,7 @@ func (s *Store) ListPerformanceSamples(ctx context.Context, q PerformanceQuery) 
 	}
 	rows, err := s.db.Query(ctx, `SELECT
 		p.id, p.draft_id, p.platform, COALESCE(p.published_at, p.created_at), p.external_url,
-		d.text, d.hashtags, d.media, i.title,
+		d.text, d.hashtags, d.link_url, d.media, i.title,
 		m.id, m.publication_id, m.fetched_at, m.impressions, m.reach, m.likes, m.shares, m.comments, m.clicks, m.raw
 		FROM publication p
 		JOIN platform_draft d ON d.id = p.draft_id
@@ -425,7 +426,7 @@ func (s *Store) ListPerformanceSamples(ctx context.Context, q PerformanceQuery) 
 		var m domain.MetricSnapshot
 		if err := r.Scan(
 			&x.PublicationID, &x.DraftID, &x.Platform, &x.PublishedAt, &x.ExternalURL,
-			&x.DraftText, &x.DraftHashtags, &x.DraftMedia, &x.IdeaTitle,
+			&x.DraftText, &x.DraftHashtags, &x.DraftLinkURL, &x.DraftMedia, &x.IdeaTitle,
 			&mID, &mPub, &mFetched, &m.Impressions, &m.Reach, &m.Likes, &m.Shares, &m.Comments, &m.Clicks, &m.Raw,
 		); err != nil {
 			return nil, err

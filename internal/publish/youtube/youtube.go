@@ -39,6 +39,7 @@ const (
 	DefaultVisibility    = VisibilityPublic
 	DefaultMimeType      = "video/mp4"
 	DefaultChunkSize     = 8 * 1024 * 1024 // 8 MiB (multiple of 256 KiB as recommended by Google)
+	DefaultMaxVideoBytes = 256 << 20       // 256 MiB max YouTube Short download/upload size
 
 	refreshLeeway = 5 * time.Minute
 	rotatedTTL    = 2 * time.Hour
@@ -112,23 +113,32 @@ type Options struct {
 	// ChunkSize controls the resumable upload chunk size in bytes
 	// (default DefaultChunkSize).
 	ChunkSize int
+	// MaxVideoBytes caps downloaded or local video size in bytes
+	// (default DefaultMaxVideoBytes).
+	MaxVideoBytes int64
+	// AllowedMediaDir, when non-empty, confines local video paths in
+	// PostContent.Media to this directory (symlinks resolved) to prevent
+	// arbitrary local file reads.
+	AllowedMediaDir string
 	// Now is the clock, default time.Now.
 	Now func() time.Time
 }
 
 // Connector talks to the YouTube Data API v3. Safe for concurrent use.
 type Connector struct {
-	http       *publish.HTTP
-	client     func(ctx context.Context) (ClientConfig, error)
-	onRefresh  RefreshFunc
-	reload     func(ctx context.Context, acc publish.Account) (publish.Account, error)
-	scopes     string
-	authBase   string
-	tokenBase  string
-	apiBase    string
-	uploadBase string
-	chunkSize  int
-	now        func() time.Time
+	http            *publish.HTTP
+	client          func(ctx context.Context) (ClientConfig, error)
+	onRefresh       RefreshFunc
+	reload          func(ctx context.Context, acc publish.Account) (publish.Account, error)
+	scopes          string
+	authBase        string
+	tokenBase       string
+	apiBase         string
+	uploadBase      string
+	chunkSize       int
+	maxVideoBytes   int64
+	allowedMediaDir string
+	now             func() time.Time
 
 	refreshMu sync.Mutex
 	rotated   map[string]rotation
@@ -176,19 +186,24 @@ func New(o Options) *Connector {
 	if o.ChunkSize <= 0 {
 		o.ChunkSize = DefaultChunkSize
 	}
+	if o.MaxVideoBytes <= 0 {
+		o.MaxVideoBytes = DefaultMaxVideoBytes
+	}
 	return &Connector{
-		http:       o.HTTP,
-		client:     o.Client,
-		onRefresh:  o.OnRefresh,
-		reload:     o.Reload,
-		scopes:     o.Scopes,
-		authBase:   strings.TrimRight(o.AuthBaseURL, "/"),
-		tokenBase:  strings.TrimRight(o.TokenBaseURL, "/"),
-		apiBase:    strings.TrimRight(o.APIBaseURL, "/"),
-		uploadBase: strings.TrimRight(o.UploadBaseURL, "/"),
-		chunkSize:  o.ChunkSize,
-		now:        o.Now,
-		rotated:    map[string]rotation{},
+		http:            o.HTTP,
+		client:          o.Client,
+		onRefresh:       o.OnRefresh,
+		reload:          o.Reload,
+		scopes:          o.Scopes,
+		authBase:        strings.TrimRight(o.AuthBaseURL, "/"),
+		tokenBase:       strings.TrimRight(o.TokenBaseURL, "/"),
+		apiBase:         strings.TrimRight(o.APIBaseURL, "/"),
+		uploadBase:      strings.TrimRight(o.UploadBaseURL, "/"),
+		chunkSize:       o.ChunkSize,
+		maxVideoBytes:   o.MaxVideoBytes,
+		allowedMediaDir: strings.TrimSpace(o.AllowedMediaDir),
+		now:             o.Now,
+		rotated:         map[string]rotation{},
 	}
 }
 
@@ -225,6 +240,15 @@ func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	meta := parseMediaMetadata(pc.Media)
+	if desc := strings.TrimSpace(meta.Description); desc != "" {
+		if n := utf8.RuneCountInString(desc); n > MaxDescriptionLength {
+			issues = append(issues, publish.Issue{
+				Code: publish.IssueTooLong,
+				Message: fmt.Sprintf("Die YouTube-Beschreibung ist %d Zeichen lang, YouTube Shorts erlaubt höchstens %d. Kürze sie um %d Zeichen.",
+					n, MaxDescriptionLength, n-MaxDescriptionLength),
+			})
+		}
+	}
 	if title := strings.TrimSpace(meta.Title); title != "" {
 		if n := utf8.RuneCountInString(title); n > MaxTitleLength {
 			issues = append(issues, publish.Issue{

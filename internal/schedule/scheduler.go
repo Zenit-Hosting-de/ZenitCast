@@ -483,17 +483,26 @@ type tokenPersister interface {
 	OnRefresh(ctx context.Context, acc publish.Account, res publish.OAuthResult) error
 }
 
+type credentialsRefresher interface {
+	RefreshCredentials(ctx context.Context, acc publish.Account) (publish.OAuthResult, error)
+}
+
 // refreshAccountToken refreshes an expiring account token via conn when conn
-// implements publish.TokenRefresher and persists the renewed credentials via
-// Config.OnRefresh (or Accounts if it implements OnRefresh).
+// implements publish.TokenRefresher (or RefreshCredentials) and persists the
+// renewed credentials via Config.OnRefresh (or Accounts if it implements OnRefresh).
 func (s *Service) refreshAccountToken(ctx context.Context, conn publish.Connector, acc publish.Account) (publish.Account, error) {
-	refresher, ok := conn.(publish.TokenRefresher)
-	if !ok {
+	var refreshFn func(context.Context, publish.Account) (publish.OAuthResult, error)
+	switch r := conn.(type) {
+	case publish.TokenRefresher:
+		refreshFn = r.RefreshToken
+	case credentialsRefresher:
+		refreshFn = r.RefreshCredentials
+	default:
 		return acc, nil
 	}
 	rctx, cancel := context.WithTimeout(ctx, s.cfg.PublishTimeout)
 	defer cancel()
-	res, err := refresher.RefreshToken(rctx, acc)
+	res, err := refreshFn(rctx, acc)
 	if err != nil {
 		return acc, err
 	}

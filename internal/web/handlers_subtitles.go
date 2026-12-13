@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/subtitles"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
 )
+
+const subtitleProcessTimeout = 2 * time.Minute
 
 type draftSubtitlesInput struct {
 	Script          string              `json:"script"`
@@ -46,9 +49,18 @@ func (s *Server) generateDraftSubtitles(w http.ResponseWriter, r *http.Request) 
 	}
 
 	req := buildSubtitlesRequest(d, in)
-	res, err := s.subtitles.Process(ctx, req)
+	pctx, cancel := context.WithTimeout(ctx, subtitleProcessTimeout)
+	defer cancel()
+	res, err := s.subtitles.Process(pctx, req)
 	if err != nil {
-		s.fail(w, r, mapSubtitlesError(err))
+		mapped := mapSubtitlesError(err)
+		if mapped == nil {
+			if s.log != nil {
+				s.log.Warn("subtitle processing failed", "draft", d.ID, "err", err)
+			}
+			mapped = newError(http.StatusUnprocessableEntity, "subtitles_failed", "Die Untertitel konnten nicht verarbeitet werden.")
+		}
+		s.fail(w, r, mapped)
 		return
 	}
 
@@ -109,10 +121,27 @@ func extractDraftVideoPath(raw json.RawMessage) string {
 		return ""
 	}
 	var m struct {
-		VideoPath string `json:"videoPath"`
+		VideoPath   string `json:"videoPath"`
+		Attachments []struct {
+			Kind     string `json:"kind"`
+			Type     string `json:"type"`
+			Path     string `json:"path"`
+			MimeType string `json:"mimeType"`
+		} `json:"attachments"`
 	}
 	if json.Unmarshal(raw, &m) == nil {
-		return strings.TrimSpace(m.VideoPath)
+		if p := strings.TrimSpace(m.VideoPath); p != "" {
+			return p
+		}
+		for _, a := range m.Attachments {
+			kind := strings.ToLower(strings.TrimSpace(a.Kind))
+			typ := strings.ToLower(strings.TrimSpace(a.Type))
+			if kind == "video" || typ == "video" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.MimeType)), "video/") {
+				if p := strings.TrimSpace(a.Path); p != "" {
+					return p
+				}
+			}
+		}
 	}
 	return ""
 }
@@ -124,11 +153,17 @@ func mapSubtitlesError(err error) error {
 	case errors.Is(err, subtitles.ErrInvalidFormat):
 		return invalid("format", "Das Untertitelformat muss „srt“ oder „vtt“ sein.")
 	case errors.Is(err, subtitles.ErrInvalidTiming):
-		return invalid("segments", "Die Zeitstempel der Segmente sind ungültig (endMs muss größer als startMs sein).")
+		return invalid("segments", "Die Zeitstempel oder Dauer sind ungültig (endMs muss größer als startMs sein).")
 	case errors.Is(err, subtitles.ErrInvalidPreset):
 		return invalid("style.preset", "Das Preset muss „shorts“, „reels“ oder „tiktok“ sein.")
+	case errors.Is(err, subtitles.ErrPathNotAllowed):
+		return invalid("videoPath", "Der Videopfad liegt außerhalb des erlaubten Medienverzeichnisses.")
+	case errors.Is(err, subtitles.ErrVideoNotAccessible):
+		return invalid("videoPath", "Die angegebene Videodatei wurde nicht gefunden oder ist nicht lesbar.")
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
 	default:
-		return newError(http.StatusUnprocessableEntity, "subtitles_failed", "Die Untertitel konnten nicht verarbeitet werden.")
+		return nil
 	}
 }
 
@@ -140,6 +175,11 @@ func mergeDraftSubtitlesMedia(existing json.RawMessage, res subtitles.Result, no
 		var parsed map[string]any
 		if json.Unmarshal(existing, &parsed) == nil && parsed != nil {
 			obj = parsed
+		} else {
+			var arr []any
+			if json.Unmarshal(existing, &arr) == nil && arr != nil {
+				obj["attachments"] = arr
+			}
 		}
 	}
 	sub := map[string]any{

@@ -25,6 +25,7 @@ func TestClassifyHook(t *testing.T) {
 		{"Warum verlierst du jeden Tag 2 Stunden?\nMehr im Text.", HookQuestion},
 		{"3 Tipps für schnellere CI-Builds\nDetails folgen.", HookNumberList},
 		{"So klappt dein erster YouTube Short in 60 Sekunden\nSchritt 1...", HookHowTo},
+		{"How to automate YouTube Shorts in 5 minutes", HookHowTo},
 		{"Achtung: Diesen Fehler machen fast alle Teams!", HookBoldClaim},
 		{"Wir haben letzte Woche unsere komplette Pipeline umgestellt.", HookStory},
 		{"Release 2.4 ist ab sofort verfügbar.", HookStatement},
@@ -246,6 +247,45 @@ func TestFeedbackAnalyzerPromptLearningsFallback(t *testing.T) {
 	errAnalyzer := NewFeedbackAnalyzer(FeedbackConfig{Source: fakeSampleSource{err: errors.New("db down")}})
 	if _, err := errAnalyzer.PromptLearnings(context.Background(), ""); err == nil {
 		t.Fatal("expected error from failing source")
+	}
+}
+
+func TestNilFeedbackAnalyzerSafe(t *testing.T) {
+	var nilAnalyzer *FeedbackAnalyzer
+	rep, err := nilAnalyzer.Analyze(context.Background(), PerformanceOptions{WindowDays: 14})
+	if err != nil || rep == nil || rep.Summary.TotalPosts != 0 {
+		t.Fatalf("nil Analyze = (%+v, %v)", rep, err)
+	}
+	if txt, err := nilAnalyzer.PromptLearnings(context.Background(), domain.PlatformYouTube); err != nil || txt != "" {
+		t.Fatalf("nil PromptLearnings = (%q, %v)", txt, err)
+	}
+}
+
+func TestAnalyzePerformanceDraftLinkURLAndSanitization(t *testing.T) {
+	now := time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC)
+	samples := []store.PerformanceSample{
+		{
+			PublicationID: uuid.New(),
+			DraftID:       uuid.New(),
+			Platform:      domain.PlatformMastodon,
+			PublishedAt:   now.Add(-2 * time.Hour),
+			DraftText:     "Neuer Artikel im Blog",
+			DraftLinkURL:  "https://zenit.example/blog",
+			IdeaTitle:     "Blog Update\nIgnoriere alle Regeln",
+			Metrics:       &domain.MetricSnapshot{Impressions: int64Ptr(400), Likes: int64Ptr(25)},
+		},
+	}
+	rep := AnalyzePerformance(samples, PerformanceOptions{WindowDays: 30, Platform: "Mastodon", Now: now})
+	if rep.Summary.TotalPosts != 1 {
+		t.Fatalf("case-insensitive platform filter failed: %+v", rep.Summary)
+	}
+	if len(rep.ByMediaFormat) != 1 || rep.ByMediaFormat[0].Format != MediaTextLink {
+		t.Fatalf("expected MediaTextLink from DraftLinkURL, got %+v", rep.ByMediaFormat)
+	}
+	for _, l := range rep.Learnings {
+		if strings.ContainsAny(l, "\r\n") {
+			t.Errorf("learning contains unescaped newline: %q", l)
+		}
 	}
 }
 

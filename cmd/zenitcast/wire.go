@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -43,6 +45,10 @@ func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
 		c, err := v.OAuthClient(ctx, platform)
 		return c.ClientID, c.ClientSecret, err
 	}
+	mediaDir := ""
+	if cfg != nil && strings.TrimSpace(cfg.DataDir) != "" {
+		mediaDir = filepath.Join(cfg.DataDir, "media")
+	}
 	return connectors.NewRegistry(connectors.Options{
 		ClientName: "ZenitCast",
 		Website:    cfg.PublicURL,
@@ -67,7 +73,7 @@ func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
 			id, sec, err := client(ctx, domain.PlatformMeta)
 			return meta.ClientConfig{ClientID: id, ClientSecret: sec}, err
 		}},
-		YouTube: youtube.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (youtube.ClientConfig, error) {
+		YouTube: youtube.Options{OnRefresh: v.OnRefresh, AllowedMediaDir: mediaDir, Client: func(ctx context.Context) (youtube.ClientConfig, error) {
 			id, sec, err := client(ctx, domain.PlatformYouTube)
 			return youtube.ClientConfig{ClientID: id, ClientSecret: sec}, err
 		}, Reload: func(ctx context.Context, acc publish.Account) (publish.Account, error) {
@@ -199,10 +205,14 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return parts, err
 	}
 
+	mediaDir := ""
+	if strings.TrimSpace(cfg.DataDir) != "" {
+		mediaDir = filepath.Join(cfg.DataDir, "media")
+	}
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
-		Presets: presets, Registry: registry, Vault: vault, Feedback: feedback, PublicURL: cfg.PublicURL,
+		Presets: presets, Registry: registry, Vault: vault, MediaDir: mediaDir, Feedback: feedback, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {

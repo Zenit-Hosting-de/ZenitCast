@@ -261,15 +261,21 @@ func (s *Service) background(ctx context.Context) []BackgroundEntry {
 	return out
 }
 
+const feedbackTimeout = 5 * time.Second
+
 // performanceLearnings fetches condensed learnings for platform ("" = all
 // platforms). Errors or missing feedback gracefully fall back to "".
 func (s *Service) performanceLearnings(ctx context.Context, platform string) string {
 	if s.opts.Feedback == nil {
 		return ""
 	}
-	text, err := s.opts.Feedback.PromptLearnings(ctx, platform)
+	fctx, cancel := context.WithTimeout(ctx, feedbackTimeout)
+	defer cancel()
+	text, err := s.opts.Feedback.PromptLearnings(fctx, platform)
 	if err != nil {
-		s.log.Warn("load performance learnings", "platform", platform, "err", err)
+		if s.log != nil {
+			s.log.Warn("load performance learnings", "platform", platform, "err", err)
+		}
 		return ""
 	}
 	return strings.TrimSpace(text)

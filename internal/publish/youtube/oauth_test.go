@@ -258,3 +258,59 @@ func TestRefreshReloadFallback(t *testing.T) {
 		t.Fatalf("unexpected credentials after reload: %s", res.Credentials)
 	}
 }
+
+func TestRefreshBypassesCacheWhenCachedTokenGets401(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	var tokenCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			n := tokenCalls.Add(1)
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"access_token":"ya29.first","expires_in":3600}`))
+			} else {
+				_, _ = w.Write([]byte(`{"access_token":"ya29.second","expires_in":3600}`))
+			}
+		case "/youtube/v3/channels":
+			if r.Header.Get("Authorization") != "Bearer ya29.second" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[{"id":"UC1","snippet":{"title":"Kanal 2"}}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	conn := New(Options{
+		ClientID:     "cid",
+		TokenBaseURL: srv.URL,
+		APIBaseURL:   srv.URL,
+		Now:          func() time.Time { return now },
+	})
+
+	expSoon := now.Add(time.Minute)
+	acc := publish.Account{
+		ID:          uuid.New(),
+		Platform:    "youtube",
+		Credentials: mustJSON(Credentials{AccessToken: "ya29.old", RefreshToken: "ref-same", ExpiresAt: &expSoon}),
+	}
+	// First refresh caches ya29.first under ref-same.
+	res, err := conn.RefreshToken(context.Background(), acc)
+	if err != nil {
+		t.Fatalf("RefreshToken: %v", err)
+	}
+	acc.Credentials = res.Credentials
+
+	// TestConnection sends ya29.first -> gets 401 -> must NOT reuse cached ya29.first, must call /token again!
+	msg, err := conn.TestConnection(context.Background(), acc)
+	if err != nil {
+		t.Fatalf("TestConnection after 401: %v", err)
+	}
+	if !strings.Contains(msg, "Kanal 2") || tokenCalls.Load() != 2 {
+		t.Fatalf("msg=%q tokenCalls=%d want 2", msg, tokenCalls.Load())
+	}
+}

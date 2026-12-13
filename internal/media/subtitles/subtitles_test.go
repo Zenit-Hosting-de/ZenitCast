@@ -3,6 +3,7 @@ package subtitles
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -210,5 +211,84 @@ func TestProcessRealFFmpegBurnIn(t *testing.T) {
 	info, err := os.Stat(outVideo)
 	if err != nil || info.Size() == 0 {
 		t.Fatalf("expected non-empty output video at %s (err=%v)", outVideo, err)
+	}
+}
+
+func TestGenerateEdgeCases(t *testing.T) {
+	// Invalid DurationSeconds (negative, NaN, Inf, excessive).
+	for _, dur := range []float64{-1, math.NaN(), math.Inf(1), MaxDurationSeconds + 1} {
+		if _, err := Generate(Request{Script: "Hallo", DurationSeconds: dur}); !errors.Is(err, ErrInvalidTiming) {
+			t.Errorf("DurationSeconds=%v: got %v, want ErrInvalidTiming", dur, err)
+		}
+	}
+
+	// Unsorted segments must be sorted chronologically and cue arrow tokens sanitized.
+	res, err := Generate(Request{
+		Segments: []Segment{
+			{StartMs: 3000, EndMs: 5000, Text: "Zweiter Satz"},
+			{StartMs: 0, EndMs: 2500, Text: "Schritt A --> Schritt B"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if len(res.Cues) != 2 || res.Cues[0].StartMs != 0 || res.Cues[1].StartMs != 3000 {
+		t.Fatalf("expected sorted cues, got %+v", res.Cues)
+	}
+	if strings.Contains(res.Cues[0].Text, "-->") {
+		t.Fatalf("cue text must not contain literal '-->': %q", res.Cues[0].Text)
+	}
+}
+
+func TestAllowedDirPreventsTraversalAndSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	allowed := filepath.Join(root, "media")
+	if err := os.MkdirAll(allowed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside.mp4")
+	if err := os.WriteFile(outside, []byte("not-a-video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(allowed, "inside.mp4")
+	if err := os.WriteFile(inside, []byte("not-a-video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(allowed, "link.mp4")
+	if err := os.Symlink(outside, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(ServiceOptions{
+		LookPath:   func(string) (string, error) { return "/usr/bin/ffmpeg", nil },
+		AllowedDir: allowed,
+	})
+
+	for _, bad := range []string{outside, "../outside.mp4", filepath.Join(allowed, "..", "outside.mp4"), escapeLink} {
+		if _, err := svc.Process(context.Background(), Request{
+			Script:    "Hallo",
+			BurnIn:    true,
+			VideoPath: bad,
+		}); !errors.Is(err, ErrPathNotAllowed) {
+			t.Errorf("VideoPath=%q: got %v, want ErrPathNotAllowed", bad, err)
+		}
+	}
+
+	// OutputVideoPath outside AllowedDir or equal to VideoPath must be rejected.
+	if _, err := svc.Process(context.Background(), Request{
+		Script:          "Hallo",
+		BurnIn:          true,
+		VideoPath:       inside,
+		OutputVideoPath: filepath.Join(root, "escaped_out.mp4"),
+	}); !errors.Is(err, ErrPathNotAllowed) {
+		t.Fatalf("OutputVideoPath outside AllowedDir: got %v, want ErrPathNotAllowed", err)
+	}
+	if _, err := svc.Process(context.Background(), Request{
+		Script:          "Hallo",
+		BurnIn:          true,
+		VideoPath:       inside,
+		OutputVideoPath: inside,
+	}); !errors.Is(err, ErrPathNotAllowed) {
+		t.Fatalf("in-place OutputVideoPath: got %v, want ErrPathNotAllowed", err)
 	}
 }

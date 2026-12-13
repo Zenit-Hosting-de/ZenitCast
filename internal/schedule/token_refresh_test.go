@@ -101,4 +101,33 @@ func TestRefreshAccountToken(t *testing.T) {
 	if err != nil || string(unchanged.Credentials) != string(acc.Credentials) {
 		t.Fatalf("non-refresher failed: %v, %s", err, unchanged.Credentials)
 	}
+
+	// Connector implementing RefreshCredentials (like x/linkedin/reddit) is also refreshed.
+	credConn := &credRefreshingConnector{
+		Fake: publishtest.New("x"),
+		result: publish.OAuthResult{
+			Credentials: json.RawMessage(`{"accessToken":"fresh-x"}`),
+			ExpiresAt:   &exp,
+		},
+	}
+	vaultLikeX := &resolverWithRefresh{}
+	svc3 := &Service{
+		cfg: Config{PublishTimeout: 5 * time.Second, Accounts: vaultLikeX},
+		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	updatedX, err := svc3.refreshAccountToken(context.Background(), credConn, acc)
+	if err != nil || credConn.called != 1 || vaultLikeX.persisted != 1 || string(updatedX.Credentials) != `{"accessToken":"fresh-x"}` {
+		t.Fatalf("RefreshCredentials fallback failed: err=%v called=%d persisted=%d creds=%s", err, credConn.called, vaultLikeX.persisted, updatedX.Credentials)
+	}
+}
+
+type credRefreshingConnector struct {
+	*publishtest.Fake
+	result publish.OAuthResult
+	called int
+}
+
+func (c *credRefreshingConnector) RefreshCredentials(_ context.Context, _ publish.Account) (publish.OAuthResult, error) {
+	c.called++
+	return c.result, nil
 }

@@ -76,7 +76,8 @@ type Options struct {
 	Presets   *llm.PresetRegistry
 	Registry  *publish.Registry           // platform connectors
 	Vault     *Vault                      // default NewVault(Store, Keyring)
-	Subtitles *subtitles.Service          // default subtitles.NewService({})
+	Subtitles *subtitles.Service          // default subtitles.NewService({AllowedDir: MediaDir})
+	MediaDir  string                      // optional base dir confining local subtitle video paths
 	Feedback  *analytics.FeedbackAnalyzer // default FeedbackAnalyzer on Store
 
 	// PublicURL is ZENITCAST_PUBLIC_URL without trailing slash (OAuth
@@ -168,7 +169,7 @@ func New(opts Options) (*Server, error) {
 		opts.Metrics = NewMetricsRegistry()
 	}
 	if opts.Subtitles == nil {
-		opts.Subtitles = subtitles.NewService(subtitles.ServiceOptions{})
+		opts.Subtitles = subtitles.NewService(subtitles.ServiceOptions{AllowedDir: opts.MediaDir})
 	}
 	if opts.Feedback == nil {
 		opts.Feedback = analytics.NewFeedbackAnalyzer(analytics.FeedbackConfig{

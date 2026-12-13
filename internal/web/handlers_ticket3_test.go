@@ -164,6 +164,39 @@ func TestBuildSubtitlesRequestDefaults(t *testing.T) {
 	if req.Style.Preset != subtitles.PresetShorts {
 		t.Fatalf("Preset = %q, want shorts", req.Style.Preset)
 	}
+
+	// Fallback to attachments video path.
+	d2 := &domain.PlatformDraft{
+		ID:       uuid.New(),
+		Platform: domain.PlatformMeta,
+		Text:     "Reels Text",
+		Media:    json.RawMessage(`{"attachments":[{"kind":"video","path":"/data/media/reel.mp4"}]}`),
+	}
+	req2 := buildSubtitlesRequest(d2, draftSubtitlesInput{BurnIn: true})
+	if req2.VideoPath != "/data/media/reel.mp4" || req2.Style.Preset != subtitles.PresetReels {
+		t.Fatalf("unexpected reels request: %+v", req2)
+	}
+
+	// JSON array draft.Media is preserved under attachments when merging subtitles.
+	arrMerged, err := mergeDraftSubtitlesMedia(json.RawMessage(`[{"kind":"image","url":"https://cdn.example/1.jpg"}]`), subtitles.Result{
+		CueCount:           1,
+		SubtitleAttachment: subtitles.Attachment{Format: subtitles.FormatSRT, Filename: "x.srt"},
+	}, time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var arrObj map[string]any
+	if err := json.Unmarshal(arrMerged, &arrObj); err != nil || arrObj["attachments"] == nil || arrObj["subtitles"] == nil {
+		t.Fatalf("expected array preserved under attachments: %s", arrMerged)
+	}
+
+	// Path errors map to 422 invalid on videoPath.
+	if err := mapSubtitlesError(subtitles.ErrPathNotAllowed); err == nil {
+		t.Fatal("expected mapped error for ErrPathNotAllowed")
+	}
+	if err := mapSubtitlesError(subtitles.ErrVideoNotAccessible); err == nil {
+		t.Fatal("expected mapped error for ErrVideoNotAccessible")
+	}
 }
 
 func TestYouTubeOAuthConnectorInRegistry(t *testing.T) {

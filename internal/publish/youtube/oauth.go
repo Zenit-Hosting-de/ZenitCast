@@ -144,6 +144,7 @@ func (c *Connector) refreshTokens(ctx context.Context, creds Credentials) (Crede
 		}
 	}
 	if r, ok := c.rotated[creds.RefreshToken]; ok &&
+		r.creds.AccessToken != creds.AccessToken &&
 		(r.creds.ExpiresAt == nil || now.Add(refreshLeeway).Before(*r.creds.ExpiresAt)) {
 		return r.creds, nil
 	}

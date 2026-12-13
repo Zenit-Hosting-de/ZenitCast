@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -30,11 +31,12 @@ const (
 
 // Formatting & timing defaults.
 const (
-	MaxCharsPerLine  = 42
-	MaxLinesPerCue   = 2
-	DefaultWPM       = 150.0
-	MinCueDurationMs = 700
-	MinTotalMs       = 1000
+	MaxCharsPerLine    = 42
+	MaxLinesPerCue     = 2
+	DefaultWPM         = 150.0
+	MinCueDurationMs   = 700
+	MinTotalMs         = 1000
+	MaxDurationSeconds = 86400.0
 )
 
 // Fallback reasons returned when BurnIn is requested but cannot execute.
@@ -45,10 +47,12 @@ const (
 
 // Validation errors.
 var (
-	ErrEmptyInput    = errors.New("subtitles: script or segments required")
-	ErrInvalidFormat = errors.New("subtitles: format must be srt or vtt")
-	ErrInvalidTiming = errors.New("subtitles: segment timing is invalid")
-	ErrInvalidPreset = errors.New("subtitles: preset must be shorts, reels or tiktok")
+	ErrEmptyInput         = errors.New("subtitles: script or segments required")
+	ErrInvalidFormat      = errors.New("subtitles: format must be srt or vtt")
+	ErrInvalidTiming      = errors.New("subtitles: segment timing is invalid")
+	ErrInvalidPreset      = errors.New("subtitles: preset must be shorts, reels or tiktok")
+	ErrPathNotAllowed     = errors.New("subtitles: video path is outside allowed directory")
+	ErrVideoNotAccessible = errors.New("subtitles: input video not accessible")
 )
 
 // Segment is one timed cue (in milliseconds).
@@ -110,6 +114,12 @@ func Generate(req Request) (Result, error) {
 	}
 	if _, err := normalizeStyle(req.Style); err != nil {
 		return Result{}, err
+	}
+	if req.DurationSeconds < 0 || math.IsNaN(req.DurationSeconds) || math.IsInf(req.DurationSeconds, 0) || req.DurationSeconds > MaxDurationSeconds {
+		return Result{}, fmt.Errorf("%w: durationSeconds=%v", ErrInvalidTiming, req.DurationSeconds)
+	}
+	if req.WordsPerMinute < 0 || math.IsNaN(req.WordsPerMinute) || math.IsInf(req.WordsPerMinute, 0) {
+		return Result{}, fmt.Errorf("%w: wordsPerMinute=%v", ErrInvalidTiming, req.WordsPerMinute)
 	}
 
 	var cues []Segment
@@ -180,16 +190,26 @@ func sanitizeFilenameBase(s string) string {
 }
 
 func cuesFromSegments(in []Segment) ([]Segment, error) {
-	var out []Segment
+	valid := make([]Segment, 0, len(in))
 	for _, seg := range in {
+		if seg.StartMs < 0 || seg.EndMs <= seg.StartMs {
+			return nil, fmt.Errorf("%w: startMs=%d endMs=%d", ErrInvalidTiming, seg.StartMs, seg.EndMs)
+		}
 		text := normalizeScript(seg.Text)
 		if text == "" {
 			continue
 		}
-		if seg.StartMs < 0 || seg.EndMs <= seg.StartMs {
-			return nil, fmt.Errorf("%w: startMs=%d endMs=%d", ErrInvalidTiming, seg.StartMs, seg.EndMs)
+		valid = append(valid, Segment{StartMs: seg.StartMs, EndMs: seg.EndMs, Text: text})
+	}
+	sort.SliceStable(valid, func(i, j int) bool {
+		if valid[i].StartMs != valid[j].StartMs {
+			return valid[i].StartMs < valid[j].StartMs
 		}
-		blocks := wrapIntoCueTexts(text)
+		return valid[i].EndMs < valid[j].EndMs
+	})
+	var out []Segment
+	for _, seg := range valid {
+		blocks := wrapIntoCueTexts(seg.Text)
 		if len(blocks) == 1 {
 			out = append(out, Segment{StartMs: seg.StartMs, EndMs: seg.EndMs, Text: blocks[0]})
 			continue
@@ -234,6 +254,8 @@ func cuesFromScript(script string, durationSeconds, wpm float64) []Segment {
 func normalizeScript(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
+	// Prevent literal SRT/WebVTT cue arrow tokens inside subtitle text.
+	s = strings.ReplaceAll(s, "-->", "→")
 	lines := strings.Split(s, "\n")
 	var cleaned []string
 	for _, l := range lines {

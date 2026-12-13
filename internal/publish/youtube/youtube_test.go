@@ -338,3 +338,186 @@ func TestFetchMetrics(t *testing.T) {
 		t.Fatalf("expected CodeNotFound for invalid id, got %v", err)
 	}
 }
+
+func TestVideoURLDownloadNoTruncationAndSizeLimit(t *testing.T) {
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	// Exceeds publish.HTTP's default 1 MiB JSON MaxBodyBytes limit.
+	payload := bytes.Repeat([]byte("abcd1234"), 192*1024) // 1.5 MiB
+
+	var uploaded int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/media/short.mp4":
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write(payload)
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/youtube/v3/videos":
+			w.Header().Set("Location", "/upload-session/big-1")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && r.URL.Path == "/upload-session/big-1":
+			n, _ := io.Copy(io.Discard, r.Body)
+			uploaded += n
+			if uploaded < int64(len(payload)) {
+				w.Header().Set("Range", fmt.Sprintf("bytes=0-%d", uploaded-1))
+				w.WriteHeader(http.StatusPermanentRedirect)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"bigVid1"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	future := now.Add(time.Hour)
+	acc := publish.Account{
+		ID:          uuid.New(),
+		Platform:    "youtube",
+		Credentials: mustJSON(Credentials{AccessToken: "tok", ExpiresAt: &future}),
+	}
+	media, _ := json.Marshal(map[string]any{"videoUrl": srv.URL + "/media/short.mp4"})
+
+	conn := New(Options{
+		UploadBaseURL: srv.URL,
+		ChunkSize:     512 * 1024,
+		Now:           func() time.Time { return now },
+	})
+	res, err := conn.Publish(context.Background(), acc, publish.PostContent{Text: "Big Short #Shorts", Media: media}, "idem-big")
+	if err != nil {
+		t.Fatalf("Publish 1.5 MiB URL video: %v", err)
+	}
+	if res.ExternalID != "bigVid1" || uploaded != int64(len(payload)) {
+		t.Fatalf("uploaded=%d want=%d res=%+v", uploaded, len(payload), res)
+	}
+
+	// Enforce MaxVideoBytes instead of silently truncating.
+	smallConn := New(Options{
+		UploadBaseURL: srv.URL,
+		MaxVideoBytes: 1024,
+		Now:           func() time.Time { return now },
+	})
+	if _, err := smallConn.Publish(context.Background(), acc, publish.PostContent{Text: "Too Big #Shorts", Media: media}, "idem-toobig"); publish.ErrorCode(err) != publish.CodeInvalidContent {
+		t.Fatalf("expected CodeInvalidContent when video exceeds MaxVideoBytes, got %v", err)
+	}
+}
+
+func TestUploadRejectsUntrustedLocationHostAndTamperedState(t *testing.T) {
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	tmpFile := filepath.Join(t.TempDir(), "short.mp4")
+	if err := os.WriteFile(tmpFile, []byte("video-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/upload/youtube/v3/videos" {
+			w.Header().Set("Location", "https://evil.example/steal-token")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	conn := New(Options{UploadBaseURL: srv.URL, Now: func() time.Time { return now }})
+	future := now.Add(time.Hour)
+	acc := publish.Account{
+		ID:          uuid.New(),
+		Platform:    "youtube",
+		Credentials: mustJSON(Credentials{AccessToken: "secret-tok", ExpiresAt: &future}),
+	}
+	media, _ := json.Marshal(map[string]any{"videoPath": tmpFile})
+	if _, err := conn.Publish(context.Background(), acc, publish.PostContent{Text: "Test #Shorts", Media: media}, "idem-evil"); publish.ErrorCode(err) != publish.CodeInvalidResponse {
+		t.Fatalf("expected CodeInvalidResponse for untrusted Location host, got %v", err)
+	}
+
+	// Unit check validateUploadURL for googleapis.com subdomains and scheme downgrade.
+	if _, err := validateUploadURL(DefaultUploadBaseURL, "https://upload.googleapis.com/upload/youtube/v3/videos?upload_id=1"); err != nil {
+		t.Fatalf("expected googleapis.com subdomain allowed, got %v", err)
+	}
+	if _, err := validateUploadURL(DefaultUploadBaseURL, "http://www.googleapis.com/upload/youtube/v3/videos"); err == nil {
+		t.Fatal("expected http downgrade rejected")
+	}
+	if _, err := validateUploadURL(DefaultUploadBaseURL, "https://googleapis.com.evil.example/upload"); err == nil {
+		t.Fatal("expected lookalike host rejected")
+	}
+}
+
+func TestAllowedMediaDirPreventsTraversalAndSymlinkEscape(t *testing.T) {
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	root := t.TempDir()
+	allowed := filepath.Join(root, "media")
+	if err := os.MkdirAll(allowed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "secret.txt")
+	if err := os.WriteFile(outside, []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(allowed, "escape.mp4")
+	if err := os.Symlink(outside, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+
+	conn := New(Options{AllowedMediaDir: allowed, Now: func() time.Time { return now }})
+	future := now.Add(time.Hour)
+	acc := publish.Account{
+		ID:          uuid.New(),
+		Platform:    "youtube",
+		Credentials: mustJSON(Credentials{AccessToken: "tok", ExpiresAt: &future}),
+	}
+
+	for _, bad := range []string{outside, "../secret.txt", filepath.Join(allowed, "..", "secret.txt"), escapeLink} {
+		media, _ := json.Marshal(map[string]any{"videoPath": bad})
+		if _, err := conn.Publish(context.Background(), acc, publish.PostContent{Text: "Test #Shorts", Media: media}, "idem-bad"); publish.ErrorCode(err) != publish.CodeInvalidContent {
+			t.Errorf("path %q expected CodeInvalidContent, got %v", bad, err)
+		}
+	}
+}
+
+func TestScheduledPublishFallsBackToMediaScheduledAtWhenPlannedAtIsPast(t *testing.T) {
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	pastPlanned := now.Add(-1 * time.Minute)
+	futurePublish := now.Add(24 * time.Hour)
+
+	payload := buildVideoPayload(
+		publish.PostContent{
+			Text:        "Geplanter Short",
+			ScheduledAt: &pastPlanned,
+		},
+		mediaMetadata{
+			ScheduledAt: &futurePublish,
+			Description: "Beschreibung ohne Tag",
+			Title:       "Titel mit #Shorts",
+		},
+		Settings{Visibility: VisibilityPublic},
+		now,
+	)
+	if payload.Status.PrivacyStatus != VisibilityPrivate {
+		t.Fatalf("PrivacyStatus = %q, want private", payload.Status.PrivacyStatus)
+	}
+	if payload.Status.PublishAt != futurePublish.UTC().Format(time.RFC3339) {
+		t.Fatalf("PublishAt = %q, want %q", payload.Status.PublishAt, futurePublish.UTC().Format(time.RFC3339))
+	}
+	if !strings.Contains(payload.Snippet.Description, "#Shorts") {
+		t.Fatalf("Description missing #Shorts: %q", payload.Snippet.Description)
+	}
+}
+
+func TestValidateExplicitDescriptionLength(t *testing.T) {
+	conn := New(Options{})
+	media, _ := json.Marshal(map[string]any{
+		"videoPath":   "/tmp/short.mp4",
+		"aspectRatio": "9:16",
+		"description": strings.Repeat("x", MaxDescriptionLength+10),
+	})
+	issues := conn.Validate(publish.PostContent{Text: "Kurzer Text", Media: media})
+	found := false
+	for _, iss := range issues {
+		if iss.Code == publish.IssueTooLong {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected %q for long explicit description, got %+v", publish.IssueTooLong, issues)
+	}
+}
