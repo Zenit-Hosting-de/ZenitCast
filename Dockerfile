@@ -13,7 +13,7 @@
 # ---------------------------------------------------------------------------
 # Stage 1: frontend build (web/ -> internal/web/dist)
 # ---------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS web
+FROM --platform=$BUILDPLATFORM node:26-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
@@ -24,7 +24,7 @@ RUN mkdir -p /src/internal/web/dist && npm run build
 # ---------------------------------------------------------------------------
 # Stage 2: Go build with the embedded frontend
 # ---------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM golang:1.26-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
