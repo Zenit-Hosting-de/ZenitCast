@@ -41,10 +41,12 @@ All secrets (provider API keys, MCP bearer tokens, custom headers, and stdio env
     "gemini": {
       "enabled": false,
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
-      "defaultImageModel": "",
-      "defaultVideoModel": "",
+      "defaultImageModel": "gemini-2.5-flash-image",
+      "defaultVideoModel": "veo-3.1-generate-preview",
       "defaultAudioModel": "",
       "defaultVoiceId": "",
+      "gcpProjectId": "",
+      "gcpLocation": "",
       "timeoutSeconds": 300,
       "allowPrivate": false
     },
@@ -165,7 +167,7 @@ Built-in adapters live in `internal/media/provider/`. Trailing version segments 
 | Provider ID | Display Name | Kinds | Default Base URL | Auth Header | Image-to-Video | Voices |
 |---|---|---|---|---|---|---|
 | `openart` | OpenArt | `image`, `video` | `https://api.openart.ai/v1` | `Authorization: Bearer <key>` | Yes | No |
-| `gemini` | Google Gemini (Imagen & Veo) | `image`, `video` | `https://generativelanguage.googleapis.com/v1beta` | `x-goog-api-key: <key>` | Yes | No |
+| `gemini` | Google Flow (Nano Banana & Veo) | `image`, `video` | `https://generativelanguage.googleapis.com/v1beta` | `Authorization: Bearer <token>` (OAuth) / `x-goog-api-key: <key>` (Fallback) | Yes | No |
 | `openai` | OpenAI & Compatible | `image`, `video`, `audio` (TTS) | `https://api.openai.com/v1` | `Authorization: Bearer <key>` | Yes | Yes (static list) |
 | `elevenlabs` | ElevenLabs | `audio` (TTS, SFX) | `https://api.elevenlabs.io/v1` | `xi-api-key: <key>` | No | Yes (`/v1/voices`) |
 | `custom` | Custom / ComfyUI / Webhook | `image`, `video`, `audio` | *(operator-supplied)* | Configurable (`Authorization: Bearer` default) | Yes | No |
@@ -269,14 +271,47 @@ Store the API key via `PUT /api/media/providers/elevenlabs/key`. Music generatio
 
 Set the MCP server's `ELEVENLABS_API_KEY` via `PUT /api/mcp/servers/elevenlabs-mcp/secret` with `{"env": {"ELEVENLABS_API_KEY": "..."}}`.
 
-### Google Gemini (Imagen & Veo)
+### Google Flow (Nano Banana & Veo) — Ein Google-Konto
 
-Supports image generation (`imagen-3.0-generate-002`, `gemini-2.5-flash-image`), text-to-video, and image-to-video (`veo-2.0-generate-001`, max duration 8 s) using the `x-goog-api-key` header.
+> **Transparent note:** The `flow.google.com` consumer web UI does not offer an official public REST API. ZenitCast deliberately does **not** scrape cookies or automate browser sessions. Instead, it uses the **official Google OAuth 2.0 (Authorization Code + PKCE S256) / Gemini API / Vertex AI** stack so a **single connected Google account** powers **both** Nano Banana image generation and Veo video / image-to-video generation.
 
-- Imagen models use `:predict`; Gemini image models use `:generateContent`.
-- Supported aspect ratios: `1:1`, `4:3`, `3:4`, `16:9`, `9:16`.
+#### Supported Models
 
-Store the API key via `PUT /api/media/providers/gemini/key`:
+| Stage / Kind | Model ID | Notes |
+|---|---|---|
+| **Nano Banana (Bild)** | `gemini-2.5-flash-image` | **Default** (`:generateContent`, supports optional reference image) |
+| **Nano Banana (Bild)** | `gemini-3-pro-image-preview` | High-quality Gemini image model (`:generateContent`) |
+| **Nano Banana (Bild)** | `gemini-nano-banana-3` | Nano Banana 3 image model (`:generateContent`) |
+| **Imagen (Bild)** | `imagen-3.0-generate-002` | Legacy Imagen model (`:predict`) |
+| **Veo (Video / Image-to-Video)** | `veo-3.1-generate-preview` | **Default** (`:predictLongRunning`, optional native `generateAudio`) |
+| **Veo (Video / Image-to-Video)** | `veo-3.0-generate-001` | Veo 3.0 (`:predictLongRunning`, optional native `generateAudio`) |
+| **Veo (Video / Image-to-Video)** | `veo-2.0-generate-001` | Veo 2.0 (`:predictLongRunning`) |
+
+- Supported aspect ratios: `1:1`, `4:3`, `3:4`, `16:9`, `9:16`. Max duration: `8 s`.
+- **Automatic Endpoint Routing:** When an OAuth access token **and** `gcpProjectId` are configured with the default Gemini base URL, requests route to Vertex AI (`https://<gcpLocation>-aiplatform.googleapis.com/v1/projects/<gcpProjectId>/locations/<gcpLocation>/publishers/google/models/<model>:<action>`, default location `us-central1`) using `Authorization: Bearer` and `x-goog-user-project`, and poll long-running Veo jobs via `:fetchPredictOperation`. Otherwise, requests target the Gemini API (`https://generativelanguage.googleapis.com/v1beta/models/<model>:<action>`) and poll via `GET /v1beta/<operationName>`.
+
+#### Google Cloud Console Setup (Step by Step)
+
+1. Open the Google Cloud Console and select (or create) your project.
+2. Enable the **Generative Language API** (and, if using Vertex AI routing, the **Vertex AI API**).
+3. Configure the **OAuth consent screen** and create an **OAuth 2.0 Client ID** of type **Web application**.
+4. Add the exact authorized redirect URI:
+   ```text
+   ${ZENITCAST_PUBLIC_URL}/api/media/google/oauth/callback
+   ```
+5. In ZenitCast under **`/media-ai`** (admin only), save `clientId`, `clientSecret`, and optionally `gcpProjectId` and `gcpLocation` (`PUT /api/media/google/oauth/client`).
+6. Click **Google-Konto verbinden** (`POST /api/media/google/oauth/start`). ZenitCast requests the following scopes with `access_type=offline`, `prompt=consent`, and PKCE `S256`:
+   - `openid`
+   - `email`
+   - `profile`
+   - `https://www.googleapis.com/auth/cloud-platform`
+   - `https://www.googleapis.com/auth/generative-language.retriever`
+7. **Fallback (Single API Key):** Alternatively, you can skip OAuth and store a single Google AI Studio API key via `PUT /api/media/providers/gemini/key` (also on `/media-ai`). If both an OAuth token and an API key exist, the OAuth token takes precedence.
+
+OAuth endpoints (`internal/media/provider/google_oauth.go`):
+- Authorization: `https://accounts.google.com/o/oauth2/v2/auth`
+- Token exchange & refresh: `https://oauth2.googleapis.com/token`
+- User info: `https://openidconnect.googleapis.com/v1/userinfo`
 
 ```json
 {
@@ -284,14 +319,35 @@ Store the API key via `PUT /api/media/providers/gemini/key`:
     "gemini": {
       "enabled": true,
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
-      "defaultImageModel": "imagen-3.0-generate-002",
-      "defaultVideoModel": "veo-2.0-generate-001",
+      "defaultImageModel": "gemini-2.5-flash-image",
+      "defaultVideoModel": "veo-3.1-generate-preview",
+      "gcpProjectId": "",
+      "gcpLocation": "us-central1",
       "timeoutSeconds": 300,
       "allowPrivate": false
     }
   }
 }
 ```
+
+#### 1-Click 2-Stage Pipeline (`Nano Banana Keyframe → Veo Image-to-Video`)
+
+`POST /api/drafts/{id}/media/google-flow` orchestrates both stages from a single request (`internal/media/google_flow.go`):
+
+1. Validates the draft has room for **2 assets** (`maxAssetsPerDraft`) and optionally loads a ready image `referenceAssetId` belonging to the same draft.
+2. Immediately creates two linked `MediaAsset` rows sharing a `jobId` and returns **`202 Accepted`**:
+   - **`keyframeAsset`** (`kind: "image"`, `status: "generating"`, `selected: false`, `sourceAssetId`: optional `referenceAssetId`).
+   - **`videoAsset`** (`kind: "video"`, `status: "queued"`, `selected: true`, `sourceAssetId`: `keyframeAsset.id`).
+3. **Stage 1 (Nano Banana):** Generates the keyframe image via the selected image model (default `gemini-2.5-flash-image`), optionally conditioned on the reference image, stores it, and marks `keyframeAsset` as `ready`.
+4. **Stage 2 (Veo Image-to-Video):** Marks `videoAsset` as `generating`, passes the Stage-1 keyframe to the selected Veo model (default `veo-3.1-generate-preview`) with the `videoPrompt` (plus optional `generateAudio: true` for Veo-3 native audio), stores the resulting clip, marks `videoAsset` as `ready`, and re-syncs draft media.
+5. **Graceful Stage-2 Error Handling:** If Stage 1 fails, both assets are marked `failed`. If Stage 2 fails after Stage 1 succeeded, **only** `videoAsset` is marked `failed` — the generated keyframe remains **`ready`** and usable for the draft (or for a retry).
+
+#### Security & Token Lifecycle
+
+- **Encrypted AES-256-GCM Vault Scopes:** OAuth client credentials and optional GCP project routing live under `media.google.oauth.client` (name `"default"`), and user tokens/profile metadata live under `media.google.oauth.token` (name `"default"`). Both are automatically covered by key rotation (`ZENITCAST_ENCRYPTION_KEY_OLD`).
+- **Silent Mutex-Serialized Auto-Refresh:** `RefreshableGoogleOAuth` (`internal/web/vault.go`) checks token expiry before use. When the access token is empty or expires within **2 minutes** (and a refresh token is present), it acquires a mutex, re-reads the Vault to share concurrent renewals, refreshes via `oauth2.googleapis.com/token`, preserves the existing refresh token/profile if omitted by Google, and persists the renewed token encrypted at rest.
+- **Single-Use PKCE State with Session Binding:** `POST /api/media/google/oauth/start` stores the PKCE verifier sealed with the keyring (AAD `google-oauth:<state>`) in Redis under `<prefix>google:oauth:state:<sha256(state)>` along with the initiating admin's `sessionId` and `userId`. The callback consumes it atomically via `GetDel` and rejects mismatches with `session_mismatch` or `invalid_state`.
+- **`netguard` SSRF Protection & Redaction:** All Google OAuth and Gemini/Vertex HTTP clients use `netguard.Guard`. `GoogleOAuthClient.String()`/`GoString()`, `GoogleOAuthToken.String()`/`GoString()`, `redactSecrets`, and `ProviderError` ensure client secrets, codes, verifiers, and tokens never appear in logs or responses.
 
 ### OpenAI & Compatible Gateways (LiteLLM, OpenRouter, fal.ai)
 
@@ -546,9 +602,9 @@ Every outgoing HTTP client in `internal/mcp` and `internal/media/provider` wraps
 
 ### 3. Encrypted Vault, RBAC & Redaction
 
-- **AES-256-GCM Vault:** Provider API keys are stored under scope `media.provider` (AAD `secret:media.provider:<providerId>`), MCP secrets under scope `media.mcp` (AAD `secret:media.mcp:<serverId>`), and S3 object storage credentials under scope `media.storage` (name `"s3"`, AAD `secret:media.storage:s3`). Key rotation (`ZENITCAST_ENCRYPTION_KEY_OLD`) covers all three scopes automatically.
-- **Write-only ADMIN-only API:** Only `ADMIN` users can set/delete keys, set/delete MCP secrets, set/delete S3 storage credentials, test S3 storage, or probe MCP servers. Secrets are never returned by any endpoint (only booleans such as `configured`).
-- **Audit Logging:** Setting/deleting keys, setting/deleting MCP secrets, probing MCP servers, managing S3 credentials, and testing storage write audit entries (`media.provider_key`, `mcp.secret`, `mcp.probe`, `media.storage.credentials`, `media.storage.test`) containing only metadata (`set`, `hasToken`, `hasSessionToken`, `headerCount`, `envCount`, `healthy`, `ok`, `latencyMs`, `toolCount`), never secret values.
+- **AES-256-GCM Vault:** Provider API keys are stored under scope `media.provider` (AAD `secret:media.provider:<providerId>`), MCP secrets under scope `media.mcp` (AAD `secret:media.mcp:<serverId>`), S3 object storage credentials under scope `media.storage` (name `"s3"`, AAD `secret:media.storage:s3`), and Google Flow OAuth credentials under scopes `media.google.oauth.client` and `media.google.oauth.token` (name `"default"`). Key rotation (`ZENITCAST_ENCRYPTION_KEY_OLD`) covers all of these scopes automatically.
+- **Write-only ADMIN-only API:** Only `ADMIN` users can set/delete keys, configure/start/disconnect Google Flow OAuth, set/delete MCP secrets, set/delete S3 storage credentials, test S3 storage, or probe MCP servers. Secrets are never returned by any endpoint (only booleans such as `configured` / `connected`).
+- **Audit Logging:** Setting/deleting keys, managing Google Flow OAuth and starting Google Flow jobs, setting/deleting MCP secrets, probing MCP servers, managing S3 credentials, and testing storage write audit entries (`media.provider_key`, `media.google_oauth.client`, `media.google_oauth.start`, `media.google_oauth.connect`, `media.google_oauth.delete`, `media.google_flow.start`, `mcp.secret`, `mcp.probe`, `media.storage.credentials`, `media.storage.test`) containing only metadata (`set`, `secretChanged`, `hasProject`, `connected`, `hasToken`, `hasSessionToken`, `headerCount`, `envCount`, `healthy`, `ok`, `latencyMs`, `toolCount`), never secret values.
 - **Redaction:** `ProviderConfig.String()`, `ProviderError`, and MCP error/status messages redact configured secrets before logging or returning to callers.
 
 ### 4. Storage Validation & Safe Serving
@@ -563,7 +619,7 @@ Every outgoing HTTP client in `internal/mcp` and `internal/media/provider` wraps
 Per-actor (falling back to client IP when unauthenticated) bounded-memory token-bucket limiters protect expensive media and MCP endpoints:
 
 - **`POST /api/drafts/{id}/media/generate` & `POST /api/drafts/{id}/media/prompt`:** `20` requests/min, burst `6`.
-- **`POST /api/mcp/servers/{id}/probe` & `POST /api/media/storage/test`:** `10` requests/min, burst `3`.
+- **`POST /api/drafts/{id}/media/google-flow`, `POST /api/mcp/servers/{id}/probe` & `POST /api/media/storage/test`:** `10` requests/min, burst `3`.
 - **`POST /api/autopilot/run`:** `6` requests/min, burst `2`.
 - Exceeding a limit returns **`429 rate_limited`** with a **`Retry-After`** header (seconds).
 - In tests or trusted internal deployments, rate limiting can be disabled via `web.Options.DisableMediaRateLimit`.
@@ -655,7 +711,8 @@ Exact limits enforced by the connectors in `internal/publish/*`:
 ## Web UI (Angular 22 + `zenit-ui`)
 
 - **Media Studio (`web/src/app/shared/media-studio.ts`):** Embedded inside the Review Editor for each draft. Provides:
-  - Tabs: **Bild**, **Video**, and **Audio (optional)** (audio controls are collapsed and disabled by default).
+  - Tabs: **Bild**, **Video**, **Google Flow (Bild → Video)**, and **Audio (optional)** (audio controls are collapsed and disabled by default).
+  - **Google Flow (Bild → Video):** 1-click 2-stage pipeline with keyframe prompt, video motion prompt, Nano Banana + Veo model selection, optional reference image, and optional Veo-3 native audio.
   - Provider / MCP tool selector (`provider:<id>` or `mcp:<serverId>:<tool>`).
   - LLM-assisted prompt & alt-text suggestion (`POST /api/drafts/{id}/media/prompt`).
   - **Image-to-Video** animation from any ready image asset (`Ausgangsbild (optional)`).
