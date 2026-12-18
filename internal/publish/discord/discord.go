@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
@@ -18,6 +20,9 @@ import (
 
 // MaxLength is the Discord message content limit.
 const MaxLength = 2000
+
+// MaxMedia is the maximum number of file attachments per Discord message.
+const MaxMedia = 10
 
 // CodeUncertain is the error code of a retry that is not sent because an
 // earlier attempt's request reached Discord without a usable answer: the
@@ -86,12 +91,19 @@ func (c *Connector) Capabilities() publish.Capabilities {
 	return publish.Capabilities{
 		DisplayName: "Discord",
 		MaxLength:   MaxLength,
+		Media:       true,
+		MaxMedia:    MaxMedia,
 		Auth:        publish.AuthWebhook,
 	}
 }
 
 func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
-	return publish.ValidateLength(pc.Render(), c.Capabilities())
+	issues := publish.ValidateLength(pc.Render(), c.Capabilities())
+	issues = append(issues, publish.ValidateMedia(pc.Media, publish.MediaCapabilities{
+		MaxItems: MaxMedia,
+		Kinds:    []string{"image", "video", "audio"},
+	})...)
+	return issues
 }
 
 var discordHosts = map[string]bool{
@@ -197,7 +209,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	}
 	hookURL := *u
 	text := pc.Render()
-	if issues := publish.ValidateLength(text, c.Capabilities()); len(issues) > 0 {
+	if issues := c.Validate(pc); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
 
@@ -211,11 +223,51 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		AvatarURL:       st.AvatarURL,
 		AllowedMentions: allowedMentions{Parse: []string{}},
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
-	if err != nil {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse ist ungültig.", nil)
+	var req *http.Request
+	if len(pc.Media) == 0 {
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+		if err != nil {
+			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse ist ungültig.", nil)
+		}
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		ph := make(textproto.MIMEHeader)
+		ph.Set("Content-Disposition", `form-data; name="payload_json"`)
+		ph.Set("Content-Type", "application/json")
+		pp, perr := mw.CreatePart(ph)
+		if perr != nil {
+			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Nachricht konnte nicht vorbereitet werden.", perr)
+		}
+		if _, perr := pp.Write(body); perr != nil {
+			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Nachricht konnte nicht vorbereitet werden.", perr)
+		}
+		for i, m := range pc.Media {
+			data, berr := m.Bytes()
+			if berr != nil {
+				return publish.PublishResult{}, berr
+			}
+			fh := make(textproto.MIMEHeader)
+			fh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files[%d]"; filename="%s"`, i, m.Filename(i)))
+			fh.Set("Content-Type", m.ContentType())
+			fp, ferr := mw.CreatePart(fh)
+			if ferr != nil {
+				return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", ferr)
+			}
+			if _, ferr := fp.Write(data); ferr != nil {
+				return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", ferr)
+			}
+		}
+		if cerr := mw.Close(); cerr != nil {
+			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Multipart-Anfrage konnte nicht abgeschlossen werden.", cerr)
+		}
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, u.String(), &buf)
+		if err != nil {
+			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse ist ungültig.", nil)
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
 	}
-	req.Header.Set("Content-Type", "application/json")
 
 	guard, err := publish.BeginAttemptGuard(ctx, time.Now, uncertainMessage)
 	if err != nil {

@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -210,6 +212,49 @@ func (c *Connector) do(ctx context.Context, gc graphCall, out any, secrets ...st
 	if body != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
+	if gc.token != "" {
+		req.Header.Set("Authorization", "Bearer "+gc.token)
+	}
+	secrets = append(secrets, gc.token, gc.proof)
+	return c.http.Do(req, out, secrets...)
+}
+
+// doMultipart sends a multipart/form-data POST request to the Graph API with a
+// single file field ("source").
+func (c *Connector) doMultipart(ctx context.Context, gc graphCall, field, filename, contentType string, data []byte, out any, secrets ...string) (*publish.Response, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, vals := range gc.params {
+		for _, v := range vals {
+			if err := mw.WriteField(k, v); err != nil {
+				return nil, publish.Permanent(publish.CodeInvalidContent, "Medienanfrage konnte nicht vorbereitet werden.", err)
+			}
+		}
+	}
+	if gc.proof != "" {
+		if err := mw.WriteField("appsecret_proof", gc.proof); err != nil {
+			return nil, publish.Permanent(publish.CodeInvalidContent, "Medienanfrage konnte nicht vorbereitet werden.", err)
+		}
+	}
+	fh := make(textproto.MIMEHeader)
+	fh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, field, filename))
+	fh.Set("Content-Type", contentType)
+	part, err := mw.CreatePart(fh)
+	if err != nil {
+		return nil, publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", err)
+	}
+	if _, err := part.Write(data); err != nil {
+		return nil, publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", err)
+	}
+	if err := mw.Close(); err != nil {
+		return nil, publish.Permanent(publish.CodeInvalidContent, "Multipart-Anfrage konnte nicht abgeschlossen werden.", err)
+	}
+	endpoint := c.graphBase + "/" + c.version + gc.path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &buf)
+	if err != nil {
+		return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
 	if gc.token != "" {
 		req.Header.Set("Authorization", "Bearer "+gc.token)
 	}

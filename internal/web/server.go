@@ -11,21 +11,26 @@ package web
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
@@ -35,6 +40,21 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/source"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
+
+// MediaService is the subset of *media.Service used by the HTTP handlers.
+type MediaService interface {
+	Capabilities(ctx context.Context) media.CapabilitiesResponse
+	SuggestPrompt(ctx context.Context, draftID uuid.UUID, req media.PromptSuggestInput) (domain.MediaPromptSuggestion, error)
+	Generate(ctx context.Context, draftID uuid.UUID, req media.GenerateInput, createdBy string) (media.GenerateJobResult, error)
+	Upload(ctx context.Context, draftID uuid.UUID, data []byte, kind domain.MediaKind, altText, createdBy string) (*domain.MediaAsset, error)
+	ListByDraft(ctx context.Context, draftID uuid.UUID) ([]domain.MediaAsset, error)
+	OpenAsset(ctx context.Context, id uuid.UUID) (*domain.MediaAsset, io.ReadSeekCloser, os.FileInfo, error)
+	PatchAsset(ctx context.Context, id uuid.UUID, patch media.AssetPatch) (*domain.MediaAsset, error)
+	DeleteAsset(ctx context.Context, id uuid.UUID) error
+	ListVoices(ctx context.Context, providerID string) ([]domain.MediaVoice, error)
+	ListMCPServers(ctx context.Context) []domain.MCPServerStatus
+	ProbeMCPServer(ctx context.Context, serverID string) (domain.MCPServerStatus, error)
+}
 
 // Default limits.
 const (
@@ -73,6 +93,7 @@ type Options struct {
 	Sessions *sessions.Hub     // CLI sessions, probes, unpause
 	Presets  *llm.PresetRegistry
 	Registry *publish.Registry // platform connectors
+	Media    MediaService      // AI media & MCP endpoints (optional; 503 when nil)
 	Vault    *Vault            // default NewVault(Store, Keyring)
 
 	// PublicURL is ZENITCAST_PUBLIC_URL without trailing slash (OAuth
@@ -92,10 +113,11 @@ type Options struct {
 	// Frontend overrides the embedded Angular build (tests).
 	Frontend http.FileSystem
 
-	Logger         *slog.Logger
-	MaxBodyBytes   int64
-	MaxUploadBytes int64
-	Now            func() time.Time
+	Logger              *slog.Logger
+	MaxBodyBytes        int64
+	MaxUploadBytes      int64
+	MaxMediaUploadBytes int64
+	Now                 func() time.Time
 }
 
 // Server serves the API, the frontend and the health endpoints.
@@ -204,7 +226,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.S
 func (s *Server) chain(h http.Handler) http.Handler {
 	h = csrfExempt(auth.RequireCSRF(h), h)
 	h = s.opts.Auth.Middleware(h)
-	h = s.limitBody(h)
+	h = s.limitBodyWithMedia(h)
 	h = s.checkOrigin(h)
 	h = s.securityHeaders(h)
 	h = s.metrics.middleware(h)

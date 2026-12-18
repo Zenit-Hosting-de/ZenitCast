@@ -14,6 +14,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/mastodon"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
@@ -21,10 +22,12 @@ import (
 
 // Secret scopes used by the Vault (table secret).
 const (
-	ScopeOAuthClient  = "oauth.client" // name = platform, value {"clientId","clientSecret"}
-	ScopeLLMToken     = "llm.token"    // name = adapter id, value = token
-	ScopeMastodonApps = "mastodon.app" // name = instance + " " + redirect URI, value = mastodon.App
-	ScopeSourceKey    = "source.key"   // name = source id, value = access key of a context feed
+	ScopeOAuthClient      = "oauth.client"   // name = platform, value {"clientId","clientSecret"}
+	ScopeLLMToken         = "llm.token"      // name = adapter id, value = token
+	ScopeMastodonApps     = "mastodon.app"   // name = instance + " " + redirect URI, value = mastodon.App
+	ScopeSourceKey        = "source.key"     // name = source id, value = access key of a context feed
+	ScopeMediaProviderKey = "media.provider" // name = provider id, value = API key
+	ScopeMCPSecret        = "media.mcp"      // name = MCP server id, value = JSON mcp.ServerSecret
 )
 
 // Account status values.
@@ -276,6 +279,80 @@ func (v *Vault) SourcesWithAccessKey(ctx context.Context) (map[uuid.UUID]bool, e
 		}
 	}
 	return out, nil
+}
+
+// --- media provider keys & MCP server secrets ---------------------------------
+
+// SetMediaProviderKey encrypts and stores the API key for providerID.
+func (v *Vault) SetMediaProviderKey(ctx context.Context, providerID, key string) error {
+	return v.PutSecret(ctx, ScopeMediaProviderKey, providerID, []byte(key))
+}
+
+// DeleteMediaProviderKey removes the API key for providerID.
+func (v *Vault) DeleteMediaProviderKey(ctx context.Context, providerID string) error {
+	return v.DeleteSecret(ctx, ScopeMediaProviderKey, providerID)
+}
+
+// MediaProviderKey returns the decrypted API key of providerID ("" when none is stored).
+func (v *Vault) MediaProviderKey(ctx context.Context, providerID string) (string, error) {
+	raw, err := v.GetSecret(ctx, ScopeMediaProviderKey, providerID)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// HasMediaProviderKey reports whether an API key is stored for providerID
+// without decrypting it.
+func (v *Vault) HasMediaProviderKey(ctx context.Context, providerID string) (bool, error) {
+	_, err := v.st.GetSecret(ctx, ScopeMediaProviderKey, providerID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// SetMCPSecret encrypts and stores the secret material for an MCP server.
+func (v *Vault) SetMCPSecret(ctx context.Context, serverID string, sec mcp.ServerSecret) error {
+	raw, err := json.Marshal(sec)
+	if err != nil {
+		return err
+	}
+	return v.PutSecret(ctx, ScopeMCPSecret, serverID, raw)
+}
+
+// DeleteMCPSecret removes the stored secret for an MCP server.
+func (v *Vault) DeleteMCPSecret(ctx context.Context, serverID string) error {
+	return v.DeleteSecret(ctx, ScopeMCPSecret, serverID)
+}
+
+// MCPSecret returns the decrypted secret for serverID (empty struct when none is stored).
+func (v *Vault) MCPSecret(ctx context.Context, serverID string) (mcp.ServerSecret, error) {
+	raw, err := v.GetSecret(ctx, ScopeMCPSecret, serverID)
+	if errors.Is(err, store.ErrNotFound) {
+		return mcp.ServerSecret{}, nil
+	}
+	if err != nil {
+		return mcp.ServerSecret{}, err
+	}
+	var sec mcp.ServerSecret
+	if err := json.Unmarshal(raw, &sec); err != nil {
+		return mcp.ServerSecret{}, err
+	}
+	return sec, nil
+}
+
+// HasMCPSecret reports whether a secret is stored for serverID without
+// decrypting it.
+func (v *Vault) HasMCPSecret(ctx context.Context, serverID string) (bool, error) {
+	_, err := v.st.GetSecret(ctx, ScopeMCPSecret, serverID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // --- key rotation -------------------------------------------------------------

@@ -8,6 +8,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/mastodon"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
@@ -165,5 +166,65 @@ func TestVaultRotateAccountKeepsConcurrentChange(t *testing.T) {
 	}
 	if _, err := st.GetPlatformAccount(ctx, deleted.ID); err != store.ErrNotFound {
 		t.Fatalf("deleted account still present: %v", err)
+	}
+}
+
+func TestVaultMediaAndMCPSecrets(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.New(t)
+	key, _ := crypto.RandomBytes(32)
+	kr, err := crypto.NewKeyring(key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := NewVault(st, kr)
+
+	// Provider API key round-trip.
+	if has, err := v.HasMediaProviderKey(ctx, "openai"); err != nil || has {
+		t.Fatalf("expected missing key: %v %v", has, err)
+	}
+	if got, err := v.MediaProviderKey(ctx, "openai"); err != nil || got != "" {
+		t.Fatalf("expected empty key: %q %v", got, err)
+	}
+	if err := v.SetMediaProviderKey(ctx, "openai", "sk-secret-123"); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := v.HasMediaProviderKey(ctx, "openai"); err != nil || !has {
+		t.Fatalf("expected key present: %v %v", has, err)
+	}
+	if got, err := v.MediaProviderKey(ctx, "openai"); err != nil || got != "sk-secret-123" {
+		t.Fatalf("got key %q %v", got, err)
+	}
+	if err := v.DeleteMediaProviderKey(ctx, "openai"); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := v.HasMediaProviderKey(ctx, "openai"); err != nil || has {
+		t.Fatalf("expected key deleted: %v %v", has, err)
+	}
+
+	// MCP server secret round-trip.
+	if has, err := v.HasMCPSecret(ctx, "fal"); err != nil || has {
+		t.Fatalf("expected missing mcp secret: %v %v", has, err)
+	}
+	sec := mcp.ServerSecret{
+		Token:   "tok-xyz",
+		Headers: map[string]string{"X-API-Key": "hdr-1"},
+		Env:     map[string]string{"API_KEY": "env-1"},
+	}
+	if err := v.SetMCPSecret(ctx, "fal", sec); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := v.HasMCPSecret(ctx, "fal"); err != nil || !has {
+		t.Fatalf("expected mcp secret present: %v %v", has, err)
+	}
+	got, err := v.MCPSecret(ctx, "fal")
+	if err != nil || got.Token != "tok-xyz" || got.Headers["X-API-Key"] != "hdr-1" || got.Env["API_KEY"] != "env-1" {
+		t.Fatalf("got mcp secret %+v %v", got, err)
+	}
+	if err := v.DeleteMCPSecret(ctx, "fal"); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := v.HasMCPSecret(ctx, "fal"); err != nil || has {
+		t.Fatalf("expected mcp secret deleted: %v %v", has, err)
 	}
 }

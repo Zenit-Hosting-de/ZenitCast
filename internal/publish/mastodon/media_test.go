@@ -1,0 +1,67 @@
+package mastodon
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+)
+
+func TestPublishWithMediaAndPolling(t *testing.T) {
+	polls := 0
+	var gotStatus statusBody
+	var gotDesc string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v2/instance" || r.URL.Path == "/api/v1/instance":
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/media":
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Errorf("parse multipart: %v", err)
+			}
+			gotDesc = r.FormValue("description")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"m42"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/media/m42":
+			polls++
+			if polls == 1 {
+				w.WriteHeader(http.StatusPartialContent)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"m42"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/statuses":
+			_ = json.NewDecoder(r.Body).Decode(&gotStatus)
+			_, _ = w.Write([]byte(`{"id":"999","url":"https://social.example/@me/999"}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	settings, _ := json.Marshal(Settings{InstanceURL: srv.URL})
+	creds, _ := json.Marshal(Credentials{AccessToken: accessToken})
+	acc := publish.Account{Platform: "mastodon", Settings: settings, Credentials: creds}
+	c := New(Options{AllowInsecureHTTP: true, MediaPollInterval: time.Millisecond, MediaPollAttempts: 3})
+
+	res, err := c.Publish(context.Background(), acc, publish.PostContent{
+		Text: "Podcast Clip",
+		Media: []publish.MediaAttachment{{
+			Kind: "audio", MIMEType: "audio/mpeg", AltText: "Folge 1", Data: []byte("ID3"),
+		}},
+	}, "k-media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExternalID != "999" || gotDesc != "Folge 1" || polls != 2 {
+		t.Fatalf("res=%+v desc=%q polls=%d", res, gotDesc, polls)
+	}
+	if len(gotStatus.MediaIDs) != 1 || gotStatus.MediaIDs[0] != "m42" {
+		t.Fatalf("media_ids=%v", gotStatus.MediaIDs)
+	}
+}

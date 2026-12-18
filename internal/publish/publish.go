@@ -42,7 +42,7 @@ type Capabilities struct {
 	// LinkLength is the fixed length every URL counts as, regardless of its
 	// real length (Mastodon: 23). 0 means URLs count with their real length.
 	LinkLength int `json:"linkLength"`
-	// Media reports whether images can be attached; MaxMedia how many.
+	// Media reports whether images/media can be attached; MaxMedia how many.
 	Media    bool `json:"media"`
 	MaxMedia int  `json:"maxMedia"`
 	// Metrics reports whether FetchMetrics returns data.
@@ -55,16 +55,79 @@ type Capabilities struct {
 	Delete bool `json:"delete"`
 }
 
+// MediaCapabilities describes the media constraints of a connector.
+type MediaCapabilities struct {
+	MaxItems      int
+	Kinds         []string
+	MaxImageBytes int64
+	MaxVideoBytes int64
+	MaxAudioBytes int64
+}
+
 // Issue is a validation finding shown before approval. It is the same shape
 // as domain.Warning so it can be stored on a draft directly.
 type Issue = domain.Warning
 
 // Issue codes produced by this package and its connectors.
 const (
-	IssueTooLong = "too-long"
-	IssueEmpty   = "empty"
-	IssueLink    = "invalid-link"
+	IssueTooLong          = "too-long"
+	IssueEmpty            = "empty"
+	IssueLink             = "invalid-link"
+	IssueMediaUnsupported = "media-unsupported"
+	IssueTooManyMedia     = "too-many-media"
+	IssueMediaInvalid     = "invalid-media"
 )
+
+// ValidateMedia checks media attachments against caps without performing I/O.
+func ValidateMedia(media []MediaAttachment, caps MediaCapabilities) []Issue {
+	if len(media) == 0 {
+		return nil
+	}
+	var issues []Issue
+	if caps.MaxItems <= 0 {
+		return []Issue{{Code: IssueMediaUnsupported, Message: "Diese Plattform unterstützt keine Medienanhänge."}}
+	}
+	if len(media) > caps.MaxItems {
+		issues = append(issues, Issue{
+			Code:    IssueTooManyMedia,
+			Message: fmt.Sprintf("Es sind höchstens %d Medienanhänge erlaubt (%d angegeben).", caps.MaxItems, len(media)),
+		})
+	}
+	allowed := make(map[string]bool, len(caps.Kinds))
+	for _, k := range caps.Kinds {
+		allowed[k] = true
+	}
+	for i, m := range media {
+		kind := m.Kind
+		if kind == "" {
+			issues = append(issues, Issue{Code: IssueMediaInvalid, Message: fmt.Sprintf("Medienanhang %d hat keinen gültigen Typ.", i+1)})
+			continue
+		}
+		if len(allowed) > 0 && !allowed[kind] {
+			issues = append(issues, Issue{
+				Code:    IssueMediaUnsupported,
+				Message: fmt.Sprintf("Der Medientyp „%s“ wird von dieser Plattform nicht unterstützt.", kind),
+			})
+			continue
+		}
+		var maxBytes int64
+		switch kind {
+		case "image":
+			maxBytes = caps.MaxImageBytes
+		case "video":
+			maxBytes = caps.MaxVideoBytes
+		case "audio":
+			maxBytes = caps.MaxAudioBytes
+		}
+		if maxBytes > 0 && len(m.Data) > 0 && int64(len(m.Data)) > maxBytes {
+			issues = append(issues, Issue{
+				Code:    IssueMediaInvalid,
+				Message: fmt.Sprintf("Medienanhang %d überschreitet die maximale Dateigröße von %d Bytes.", i+1, maxBytes),
+			})
+		}
+	}
+	return issues
+}
 
 // Account is a connected platform account as connectors see it. Credentials
 // hold the decrypted secret JSON blob (token, webhook URL, …); Settings the

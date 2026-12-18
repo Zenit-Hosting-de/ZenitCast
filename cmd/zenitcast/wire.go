@@ -17,6 +17,9 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/bluesky"
@@ -192,17 +195,40 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return parts, err
 	}
 
+	mediaStorage, err := media.NewLocalStorage(cfg.DataDir)
+	if err != nil {
+		return parts, fmt.Errorf("media storage: %w", err)
+	}
+	mcpPool := mcp.NewPool(mcp.PoolOptions{SecretFunc: vault.MCPSecret, Logger: log})
+	mediaSvc := media.NewService(media.ServiceOptions{
+		Store:   st,
+		Storage: mediaStorage,
+		Config:  func() media.Config { return mediaConfigFromSettings(cfgSvc.Media()) },
+		Secrets: vault,
+		Prompts: pipeline.NewMediaPromptSuggester(pipe),
+		MCP:     mcpPool,
+		Logger:  log,
+	})
+
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
-		Presets: presets, Registry: registry, Vault: vault, PublicURL: cfg.PublicURL,
+		Presets: presets, Registry: registry, Media: mediaSvc, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {
+		_ = mediaSvc.Close()
+		_ = mcpPool.Close()
 		return parts, err
 	}
 	parts.server = server
 
+	g.go_("media-shutdown", func() error {
+		<-ctx.Done()
+		_ = mediaSvc.Close()
+		_ = mcpPool.Close()
+		return nil
+	})
 	g.go_("results", func() error { return ignoreCanceled(consumer.Run(ctx)) })
 	g.go_("poller", func() error { return ignoreCanceled(poller.Run(ctx)) })
 	g.go_("scheduler", func() error { return ignoreCanceled(sched.Run(ctx)) })
@@ -229,6 +255,77 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return nil
 	})
 	return parts, nil
+}
+
+// mediaConfigFromSettings converts settings.MediaConfig into the cross-platform
+// media.Config struct used by internal/media.
+func mediaConfigFromSettings(sc settings.MediaConfig) media.Config {
+	providers := make(map[string]media.ProviderConfig, len(sc.Providers))
+	for id, p := range sc.Providers {
+		providers[id] = media.ProviderConfig{
+			Enabled:           p.Enabled,
+			BaseURL:           p.BaseURL,
+			DefaultImageModel: p.DefaultImageModel,
+			DefaultVideoModel: p.DefaultVideoModel,
+			DefaultAudioModel: p.DefaultAudioModel,
+			DefaultVoiceID:    p.DefaultVoiceID,
+			TimeoutSeconds:    p.TimeoutSeconds,
+			AllowPrivate:      p.AllowPrivate,
+		}
+	}
+	servers := make([]mcp.ServerConfig, 0, len(sc.MCPServers))
+	for _, s := range sc.MCPServers {
+		mappings := make(map[string]mcp.ToolMapping, len(s.ToolMappings))
+		for tool, m := range s.ToolMappings {
+			mappings[tool] = mcp.ToolMapping{
+				Kind:           m.Kind,
+				PromptArg:      m.PromptArg,
+				ImageArg:       m.ImageArg,
+				ModelArg:       m.ModelArg,
+				AspectRatioArg: m.AspectRatioArg,
+				DurationArg:    m.DurationArg,
+				VoiceArg:       m.VoiceArg,
+				ExtraArgs:      m.ExtraArgs,
+			}
+		}
+		timeout := time.Duration(s.TimeoutSeconds) * time.Second
+		servers = append(servers, mcp.ServerConfig{
+			ID:           s.ID,
+			Name:         s.Name,
+			Enabled:      s.Enabled,
+			Transport:    mcp.TransportKind(s.Transport),
+			URL:          s.URL,
+			Command:      s.Command,
+			Args:         s.Args,
+			AllowedTools: s.AllowedTools,
+			ToolMappings: mappings,
+			Timeout:      timeout,
+			AllowPrivate: s.AllowPrivate,
+		})
+	}
+	return media.Config{
+		Providers:  providers,
+		MCPServers: servers,
+		Routing: provider.RoutingConfig{
+			Image:        sc.Routing.Image,
+			Video:        sc.Routing.Video,
+			ImageToVideo: sc.Routing.ImageToVideo,
+			AudioTTS:     sc.Routing.AudioTTS,
+			AudioSFX:     sc.Routing.AudioSFX,
+			AudioMusic:   sc.Routing.AudioMusic,
+		},
+		Defaults: media.DefaultsConfig{
+			AspectRatios:          sc.Defaults.AspectRatios,
+			AudioEnabledByDefault: sc.Defaults.AudioEnabledByDefault,
+			AutoMuxAudioWithVideo: sc.Defaults.AutoMuxAudioWithVideo,
+			MaxImageMB:            sc.Defaults.MaxImageMB,
+			MaxVideoMB:            sc.Defaults.MaxVideoMB,
+			MaxAudioMB:            sc.Defaults.MaxAudioMB,
+			MaxAssetsPerDraft:     sc.Defaults.MaxAssetsPerDraft,
+			RetentionDays:         sc.Defaults.RetentionDays,
+			BrandVisualStyle:      sc.Defaults.BrandVisualStyle,
+		},
+	}
 }
 
 // keyMismatchDoc is where the operator documentation explains how to

@@ -196,11 +196,17 @@ func (c *Connector) Capabilities() publish.Capabilities {
 }
 
 // Validate checks the weighted length (URLs count 23, CJK and emoji count
-// twice) and the link.
+// twice), the link, and any attached media against X API v2 scope limits.
 func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
 	issues := validateLength(pc.Render())
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
+	}
+	if len(pc.Media) > 0 {
+		issues = append(issues, publish.Issue{
+			Code:    publish.IssueMediaUnsupported,
+			Message: "X unterstützt in diesem OAuth-2.0-Umfang derzeit keinen direkten Medien-Upload.",
+		})
 	}
 	return issues
 }
@@ -380,6 +386,10 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	}
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Der Link ist keine gültige http(s)-Adresse.", nil)
+	}
+	if len(pc.Media) > 0 {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent,
+			"X unterstützt in diesem OAuth-2.0-Umfang derzeit keinen direkten Medien-Upload (nur Textbeiträge).", nil)
 	}
 	s, err := c.session(ctx, acc)
 	if err != nil {

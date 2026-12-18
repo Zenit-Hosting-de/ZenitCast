@@ -259,7 +259,8 @@ func (c *Connector) Capabilities() publish.Capabilities {
 	return publish.Capabilities{
 		DisplayName: "Facebook/Instagram",
 		MaxLength:   FacebookMaxLength,
-		Media:       false, // media upload not implemented yet
+		Media:       true,
+		MaxMedia:    1,
 		Metrics:     true,
 		OAuth:       true,
 		Auth:        publish.AuthOAuth,
@@ -270,7 +271,8 @@ func instagramCaps() publish.Capabilities {
 	return publish.Capabilities{
 		DisplayName: "Instagram",
 		MaxLength:   InstagramMaxLength,
-		Media:       false,
+		Media:       true,
+		MaxMedia:    1,
 		Metrics:     true,
 		OAuth:       true,
 		Auth:        publish.AuthOAuth,
@@ -314,6 +316,10 @@ func validatePage(pc publish.PostContent, caps publish.Capabilities) []publish.I
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
+	issues = append(issues, publish.ValidateMedia(pc.Media, publish.MediaCapabilities{
+		MaxItems: 1,
+		Kinds:    []string{"image", "video"},
+	})...)
 	return issues
 }
 
@@ -328,6 +334,13 @@ func validateInstagram(pc publish.PostContent, st Settings) []publish.Issue {
 	}
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
+	}
+	if len(pc.Media) > 0 {
+		issues = append(issues, publish.ValidateMedia(pc.Media, publish.MediaCapabilities{
+			MaxItems: 1,
+			Kinds:    []string{"image", "video"},
+		})...)
+		return issues
 	}
 	img := strings.TrimSpace(st.ImageURL)
 	switch {
@@ -420,25 +433,48 @@ func (c *Connector) publishPage(ctx context.Context, s session, pc publish.PostC
 	if issues := validatePage(pc, caps); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
-	params := url.Values{"message": {pc.Render()}}
-	if l := strings.TrimSpace(pc.LinkURL); l != "" {
-		params.Set("link", l)
-	}
 	guard, err := publish.BeginAttemptGuard(ctx, nil,
 		"Der vorherige Sendeversuch an Facebook hat möglicherweise bereits funktioniert. Prüfe die Seite vor einem erneuten Senden.")
 	if err != nil {
 		return publish.PublishResult{}, err
 	}
 	var res idResponse
-	_, err = c.do(guard.TraceContext(ctx), s.call(http.MethodPost, "/"+s.settings.PageID+"/feed", params), &res)
+	if len(pc.Media) > 0 {
+		m := pc.Media[0]
+		data, berr := m.Bytes()
+		if berr != nil {
+			guard.Finish(ctx, berr)
+			return publish.PublishResult{}, berr
+		}
+		path := "/" + s.settings.PageID + "/photos"
+		params := url.Values{"caption": {pc.Render()}}
+		if alt := strings.TrimSpace(m.AltText); alt != "" {
+			params.Set("alt_text_custom", alt)
+		}
+		if m.Kind == "video" {
+			path = "/" + s.settings.PageID + "/videos"
+			params = url.Values{"description": {pc.Render()}}
+		}
+		_, err = c.doMultipart(guard.TraceContext(ctx), s.call(http.MethodPost, path, params), "source", m.Filename(0), m.ContentType(), data, &res)
+	} else {
+		params := url.Values{"message": {pc.Render()}}
+		if l := strings.TrimSpace(pc.LinkURL); l != "" {
+			params.Set("link", l)
+		}
+		_, err = c.do(guard.TraceContext(ctx), s.call(http.MethodPost, "/"+s.settings.PageID+"/feed", params), &res)
+	}
 	guard.Finish(ctx, err)
 	if err != nil {
 		return publish.PublishResult{}, err
 	}
-	if !postIDRe.MatchString(res.ID) {
+	id := res.PostID
+	if id == "" {
+		id = res.ID
+	}
+	if !postIDRe.MatchString(id) {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Facebook hat keine Beitrags-ID zurückgegeben.", nil)
 	}
-	return publish.PublishResult{ExternalID: res.ID, URL: "https://www.facebook.com/" + res.ID}, nil
+	return publish.PublishResult{ExternalID: id, URL: "https://www.facebook.com/" + id}, nil
 }
 
 // igAttemptState is the Instagram state persisted with publish.Attempt.
@@ -466,7 +502,29 @@ func (c *Connector) publishInstagram(ctx context.Context, s session, pc publish.
 	}
 	if containerID == "" {
 		var container idResponse
-		params := url.Values{"image_url": {strings.TrimSpace(s.settings.ImageURL)}, "caption": {caption}}
+		params := url.Values{"caption": {caption}}
+		if len(pc.Media) > 0 {
+			m := pc.Media[0]
+			mediaURL := strings.TrimSpace(m.Path)
+			if !publish.ValidLink(mediaURL, true) {
+				mediaURL = strings.TrimSpace(s.settings.ImageURL)
+			}
+			if !publish.ValidLink(mediaURL, true) {
+				return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent,
+					"Instagram benötigt eine öffentliche https-URL für Bild- oder Reel-Uploads.", nil)
+			}
+			if m.Kind == "video" {
+				params.Set("media_type", "REELS")
+				params.Set("video_url", mediaURL)
+			} else {
+				params.Set("image_url", mediaURL)
+				if alt := strings.TrimSpace(m.AltText); alt != "" {
+					params.Set("alt_text", alt)
+				}
+			}
+		} else {
+			params.Set("image_url", strings.TrimSpace(s.settings.ImageURL))
+		}
 		if _, err := c.do(ctx, s.call(http.MethodPost, "/"+igID+"/media", params), &container); err != nil {
 			return publish.PublishResult{}, err
 		}

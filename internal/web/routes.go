@@ -113,6 +113,23 @@ func (s *Server) routes() {
 	s.handle("POST /api/drafts/{id}/schedule", reviewer, s.scheduleDraft)
 	s.handle("POST /api/drafts/{id}/unschedule", reviewer, s.unscheduleDraft)
 
+	// Media and MCP.
+	s.handle("GET /api/media/capabilities", anyUser, s.mediaCapabilities)
+	s.handle("POST /api/drafts/{id}/media/prompt", editor, s.suggestMediaPrompt)
+	s.handle("POST /api/drafts/{id}/media/generate", editor, s.generateMedia)
+	s.handle("POST /api/drafts/{id}/media/upload", editor, s.uploadMedia)
+	s.handle("GET /api/drafts/{id}/media", anyUser, s.listDraftMedia)
+	s.handle("GET /api/media/{id}", anyUser, s.serveMedia)
+	s.handle("PATCH /api/media/{id}", editor, s.patchMedia)
+	s.handle("DELETE /api/media/{id}", editor, s.deleteMedia)
+	s.handle("PUT /api/media/providers/{id}/key", admin, s.putMediaProviderKey)
+	s.handle("DELETE /api/media/providers/{id}/key", admin, s.deleteMediaProviderKey)
+	s.handle("GET /api/media/providers/{id}/voices", anyUser, s.listMediaVoices)
+	s.handle("GET /api/mcp/servers", anyUser, s.listMCPServers)
+	s.handle("POST /api/mcp/servers/{id}/probe", admin, s.probeMCPServer)
+	s.handle("PUT /api/mcp/servers/{id}/secret", admin, s.putMCPSecret)
+	s.handle("DELETE /api/mcp/servers/{id}/secret", admin, s.deleteMCPSecret)
+
 	// Schedule and slots.
 	s.handle("GET /api/schedule", anyUser, s.listSchedule)
 	s.handle("PATCH /api/schedule/{id}", reviewer, s.moveEntry)

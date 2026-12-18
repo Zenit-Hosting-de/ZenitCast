@@ -161,7 +161,8 @@ func (c *Connector) Capabilities() publish.Capabilities {
 	return publish.Capabilities{
 		DisplayName: "LinkedIn",
 		MaxLength:   MaxLength,
-		Media:       false, // image upload not implemented yet
+		Media:       true,
+		MaxMedia:    1,
 		Metrics:     true,
 		OAuth:       true,
 		Auth:        publish.AuthOAuth,
@@ -182,6 +183,10 @@ func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
+	issues = append(issues, publish.ValidateMedia(pc.Media, publish.MediaCapabilities{
+		MaxItems: 1,
+		Kinds:    []string{"image"},
+	})...)
 	return issues
 }
 
@@ -331,12 +336,57 @@ type distribution struct {
 }
 
 type postContent struct {
-	Article *article `json:"article,omitempty"`
+	Article *article    `json:"article,omitempty"`
+	Media   *mediaEntry `json:"media,omitempty"`
+}
+
+type mediaEntry struct {
+	ID      string `json:"id"`
+	AltText string `json:"altText,omitempty"`
 }
 
 type article struct {
 	Source string `json:"source"`
 	Title  string `json:"title"`
+}
+
+// uploadImage uses LinkedIn's official Images API (initializeUpload + PUT).
+func (c *Connector) uploadImage(ctx context.Context, s *session, m publish.MediaAttachment) (string, error) {
+	if m.Kind != "image" {
+		return "", publish.Permanent(publish.CodeInvalidContent,
+			fmt.Sprintf("LinkedIn unterstützt aktuell nur Bildanhänge per API (erhalten: %s).", m.Kind), nil)
+	}
+	data, err := m.Bytes()
+	if err != nil {
+		return "", err
+	}
+	initReq := map[string]any{
+		"initializeUploadRequest": map[string]string{
+			"owner": OrganizationURN(s.orgID),
+		},
+	}
+	var initResp struct {
+		Value struct {
+			UploadURL string `json:"uploadUrl"`
+			Image     string `json:"image"`
+		} `json:"value"`
+	}
+	if _, err := c.do(ctx, s, http.MethodPost, "/rest/images?action=initializeUpload", initReq, &initResp, nil); err != nil {
+		return "", err
+	}
+	if initResp.Value.UploadURL == "" || initResp.Value.Image == "" {
+		return "", publish.Permanent(publish.CodeInvalidResponse, "LinkedIn hat keine Upload-URL oder Bild-ID zurückgegeben.", nil)
+	}
+	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, initResp.Value.UploadURL, bytes.NewReader(data))
+	if err != nil {
+		return "", publish.Permanent(publish.CodeInvalidResponse, "LinkedIn-Upload-URL ist ungültig.", nil)
+	}
+	putReq.Header.Set("Authorization", "Bearer "+s.creds.AccessToken)
+	putReq.Header.Set("Content-Type", m.ContentType())
+	if _, err := c.http.Do(putReq, nil, s.creds.AccessToken, s.creds.RefreshToken); err != nil {
+		return "", err
+	}
+	return initResp.Value.Image, nil
 }
 
 func (c *Connector) visibility(st Settings) string {
@@ -379,8 +429,21 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		},
 		LifecycleState: "PUBLISHED",
 	}
-	if link != "" {
+	if link != "" && len(pc.Media) == 0 {
 		body.Content = &postContent{Article: &article{Source: link, Title: articleTitle(pc.Text, link)}}
+	}
+	if len(pc.Media) > 0 {
+		if issues := publish.ValidateMedia(pc.Media, publish.MediaCapabilities{
+			MaxItems: 1,
+			Kinds:    []string{"image"},
+		}); len(issues) > 0 {
+			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
+		}
+		imgURN, uerr := c.uploadImage(ctx, s, pc.Media[0])
+		if uerr != nil {
+			return publish.PublishResult{}, uerr
+		}
+		body.Content = &postContent{Media: &mediaEntry{ID: imgURN, AltText: strings.TrimSpace(pc.Media[0].AltText)}}
 	}
 	resp, err := c.do(ctx, s, http.MethodPost, "/rest/posts", body, nil, nil)
 	if err != nil {

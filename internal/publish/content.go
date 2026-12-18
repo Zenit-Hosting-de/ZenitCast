@@ -1,6 +1,9 @@
 package publish
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
@@ -9,6 +12,96 @@ import (
 
 // LinkPlaceholder marks where the link is inserted into the text.
 const LinkPlaceholder = "{{link}}"
+
+// MediaAttachment carries a single image, video, or audio asset attached to a
+// post. Either Data holds the bytes directly or Path points to a local file.
+type MediaAttachment struct {
+	Kind       string `json:"kind"` // "image", "video", or "audio"
+	MIMEType   string `json:"mimeType,omitempty"`
+	AltText    string `json:"altText,omitempty"`
+	Transcript string `json:"transcript,omitempty"`
+	Data       []byte `json:"-"`
+	Path       string `json:"-"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+	DurationMS int64  `json:"durationMs,omitempty"`
+}
+
+// Bytes returns the attachment bytes from Data, or reads them from Path when
+// Data is empty.
+func (m MediaAttachment) Bytes() ([]byte, error) {
+	if len(m.Data) > 0 {
+		return m.Data, nil
+	}
+	if strings.TrimSpace(m.Path) == "" {
+		return nil, Permanent(CodeInvalidContent, "Der Medienanhang enthält keine Daten.", nil)
+	}
+	data, err := os.ReadFile(m.Path)
+	if err != nil {
+		return nil, Permanent(CodeInvalidContent, "Die Mediendatei konnte nicht gelesen werden.", err)
+	}
+	return data, nil
+}
+
+// ContentType returns the attachment MIME type, falling back to a sensible
+// default based on Kind.
+func (m MediaAttachment) ContentType() string {
+	if mt := strings.TrimSpace(m.MIMEType); mt != "" {
+		return mt
+	}
+	switch strings.ToLower(strings.TrimSpace(m.Kind)) {
+	case "image":
+		return "image/png"
+	case "video":
+		return "video/mp4"
+	case "audio":
+		return "audio/mpeg"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+// Filename returns a safe upload filename derived from index, MIMEType, Path,
+// or Kind.
+func (m MediaAttachment) Filename(index int) string {
+	if m.Path != "" && !strings.HasPrefix(m.Path, "http://") && !strings.HasPrefix(m.Path, "https://") {
+		if ext := strings.ToLower(filepath.Ext(m.Path)); ext != "" && len(ext) <= 8 {
+			return fmt.Sprintf("media-%d%s", index, ext)
+		}
+	}
+	ext := mediaExt(m.ContentType())
+	return fmt.Sprintf("media-%d%s", index, ext)
+}
+
+func mediaExt(mime string) string {
+	mime = strings.ToLower(strings.TrimSpace(strings.Split(mime, ";")[0]))
+	switch mime {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	case "video/mp4":
+		return ".mp4"
+	case "video/webm":
+		return ".webm"
+	case "audio/mpeg", "audio/mp3":
+		return ".mp3"
+	case "audio/wav", "audio/x-wav":
+		return ".wav"
+	case "audio/ogg":
+		return ".ogg"
+	case "audio/mp4", "audio/m4a":
+		return ".m4a"
+	case "audio/aac":
+		return ".aac"
+	default:
+		return ".bin"
+	}
+}
 
 // PostContent is the platform-neutral content of one post.
 type PostContent struct {
@@ -19,6 +112,8 @@ type PostContent struct {
 	// LinkURL (usually with UTM parameters) replaces LinkPlaceholder or is
 	// appended after the text when there is no placeholder.
 	LinkURL string `json:"linkUrl,omitempty"`
+	// Media holds optional image, video, or audio attachments.
+	Media []MediaAttachment `json:"media,omitempty"`
 }
 
 // Render builds the final post text:

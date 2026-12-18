@@ -31,6 +31,9 @@ const (
 	MaxLength      = 300  // graphemes
 	MaxTextBytes   = 3000 // UTF-8 bytes
 	MaxThumbBytes  = 1_000_000
+	MaxImages      = 4
+	MaxImageBytes  = 1_000_000
+	MaxVideoBytes  = 100 * 1024 * 1024
 	DefaultService = "https://bsky.social"
 	DefaultWebURL  = "https://bsky.app"
 	// PostCollection is the NSID of post records.
@@ -178,7 +181,8 @@ func (c *Connector) Capabilities() publish.Capabilities {
 	return publish.Capabilities{
 		DisplayName: "Bluesky",
 		MaxLength:   MaxLength,
-		Media:       false, // image upload not implemented yet
+		Media:       true,
+		MaxMedia:    MaxImages,
 		Metrics:     true,
 		OAuth:       false,
 		Auth:        AuthAppPassword,
@@ -215,6 +219,35 @@ func validate(pc publish.PostContent, shorten bool) []publish.Issue {
 	issues := validateText(BuildRichText(pc.Render(), shorten).Text)
 	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
+	}
+	issues = append(issues, validateMedia(pc.Media)...)
+	return issues
+}
+
+func validateMedia(media []publish.MediaAttachment) []publish.Issue {
+	if len(media) == 0 {
+		return nil
+	}
+	issues := publish.ValidateMedia(media, publish.MediaCapabilities{
+		MaxItems:      MaxImages,
+		Kinds:         []string{"image", "video"},
+		MaxImageBytes: MaxImageBytes,
+		MaxVideoBytes: MaxVideoBytes,
+	})
+	videos, images := 0, 0
+	for _, m := range media {
+		switch m.Kind {
+		case "video":
+			videos++
+		case "image":
+			images++
+		}
+	}
+	if videos > 0 && (videos > 1 || images > 0) {
+		issues = append(issues, publish.Issue{
+			Code:    publish.IssueMediaInvalid,
+			Message: "Bluesky erlaubt entweder bis zu 4 Bilder oder genau 1 Video pro Beitrag.",
+		})
 	}
 	return issues
 }
@@ -313,10 +346,27 @@ type External struct {
 	Thumb       json.RawMessage `json:"thumb,omitempty"`
 }
 
-// Embed is an app.bsky.embed.external embed.
+// AspectRatio is the optional width/height hint for image and video embeds.
+type AspectRatio struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// EmbedImage is one entry of app.bsky.embed.images.
+type EmbedImage struct {
+	Alt         string          `json:"alt"`
+	Image       json.RawMessage `json:"image"`
+	AspectRatio *AspectRatio    `json:"aspectRatio,omitempty"`
+}
+
+// Embed represents an AT Protocol post embed (external link card, images, or video).
 type Embed struct {
-	Type     string   `json:"$type"`
-	External External `json:"external"`
+	Type        string          `json:"$type"`
+	External    *External       `json:"external,omitempty"`
+	Images      []EmbedImage    `json:"images,omitempty"`
+	Video       json.RawMessage `json:"video,omitempty"`
+	Alt         string          `json:"alt,omitempty"`
+	AspectRatio *AspectRatio    `json:"aspectRatio,omitempty"`
 }
 
 // Post is the app.bsky.feed.post record ZenitCast writes.
@@ -356,6 +406,9 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if issues := validateText(rt.Text); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
+	if issues := validateMedia(pc.Media); len(issues) > 0 {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
+	}
 	cardLink := strings.TrimSpace(pc.LinkURL)
 	if !publish.ValidLink(cardLink, false) {
 		cardLink = ""
@@ -393,7 +446,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if err == nil && !found {
 		var baseEmbed *Embed
 		var thumb *thumbUpload
-		if cardLink != "" && boolOr(cfg.settings.LinkCard, true) {
+		if len(pc.Media) == 0 && cardLink != "" && boolOr(cfg.settings.LinkCard, true) {
 			baseEmbed, thumb = c.buildLinkEmbed(ctx, cardLink)
 		}
 		err = c.withSession(ctx, acc, cfg, func(s *authState) error {
@@ -401,16 +454,24 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 				return derr
 			}
 			post := Post{Type: PostCollection, Text: rt.Text, CreatedAt: createdAt, Facets: rt.Facets, Langs: cfg.settings.Languages}
-			if baseEmbed != nil {
+			if len(pc.Media) > 0 {
+				emb, merr := c.uploadMediaEmbed(ctx, s, pc.Media)
+				if merr != nil {
+					return merr
+				}
+				post.Embed = emb
+			} else if baseEmbed != nil {
 				emb := *baseEmbed
-				if thumb != nil {
+				if emb.External != nil && thumb != nil {
+					extCopy := *emb.External
 					blob, berr := c.uploadThumb(ctx, s, *thumb)
 					if isExpiredToken(berr) {
 						return berr
 					}
 					if berr == nil && len(blob) > 0 {
-						emb.External.Thumb = blob
+						extCopy.Thumb = blob
 					}
+					emb.External = &extCopy
 				}
 				post.Embed = &emb
 			}
@@ -612,16 +673,65 @@ func (c *Connector) buildLinkEmbed(ctx context.Context, link string) (*Embed, *t
 			}
 		}
 	}
-	return &Embed{Type: "app.bsky.embed.external", External: ext}, thumb
+	return &Embed{Type: "app.bsky.embed.external", External: &ext}, thumb
+}
+
+func (c *Connector) uploadMediaEmbed(ctx context.Context, s *authState, media []publish.MediaAttachment) (*Embed, error) {
+	if len(media) == 1 && media[0].Kind == "video" {
+		m := media[0]
+		data, err := m.Bytes()
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > MaxVideoBytes {
+			return nil, publish.Permanent(publish.CodeInvalidContent, "Das Video überschreitet die maximale Dateigröße für Bluesky.", nil)
+		}
+		blob, err := c.uploadBlob(ctx, s, data, m.ContentType())
+		if err != nil {
+			return nil, err
+		}
+		emb := &Embed{Type: "app.bsky.embed.video", Video: blob, Alt: strings.TrimSpace(m.AltText)}
+		if m.Width > 0 && m.Height > 0 {
+			emb.AspectRatio = &AspectRatio{Width: m.Width, Height: m.Height}
+		}
+		return emb, nil
+	}
+	images := make([]EmbedImage, 0, len(media))
+	for _, m := range media {
+		data, err := m.Bytes()
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > MaxImageBytes {
+			return nil, publish.Permanent(publish.CodeInvalidContent, "Das Bild überschreitet die maximale Dateigröße für Bluesky (1 MB).", nil)
+		}
+		blob, err := c.uploadBlob(ctx, s, data, m.ContentType())
+		if err != nil {
+			return nil, err
+		}
+		img := EmbedImage{Alt: strings.TrimSpace(m.AltText), Image: blob}
+		if m.Width > 0 && m.Height > 0 {
+			img.AspectRatio = &AspectRatio{Width: m.Width, Height: m.Height}
+		}
+		images = append(images, img)
+	}
+	return &Embed{Type: "app.bsky.embed.images", Images: images}, nil
 }
 
 func (c *Connector) uploadThumb(ctx context.Context, s *authState, thumb thumbUpload) (json.RawMessage, error) {
+	return c.uploadBlob(ctx, s, thumb.data, thumb.mime)
+}
+
+func (c *Connector) uploadBlob(ctx context.Context, s *authState, data []byte, contentType string) (json.RawMessage, error) {
 	var out struct {
 		Blob json.RawMessage `json:"blob"`
 	}
 	if err := c.xrpc(ctx, http.MethodPost, s.base, "com.atproto.repo.uploadBlob", nil,
-		rawBody{data: thumb.data, contentType: thumb.mime}, s.access, &out, s.secrets()...); err != nil {
+		rawBody{data: data, contentType: contentType}, s.access, &out, s.secrets()...); err != nil {
 		return nil, err
+	}
+	if len(out.Blob) == 0 {
+		return nil, publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat keinen Medien-Blob zurückgegeben.", nil)
 	}
 	return out.Blob, nil
 }

@@ -21,7 +21,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"sync"
@@ -33,9 +35,11 @@ import (
 
 // Default limits of a stock Mastodon instance.
 const (
-	MaxLength  = 500
-	LinkLength = 23
-	MaxMedia   = 4
+	MaxLength               = 500
+	LinkLength              = 23
+	MaxMedia                = 4
+	DefaultMediaPollEvery   = 2 * time.Second
+	DefaultMediaPollAttempt = 10
 )
 
 // DefaultScopes are requested when connecting an account.
@@ -84,6 +88,12 @@ type Options struct {
 	InstanceFailureTTL time.Duration
 	// Now is the clock used for cache expiry, default time.Now (tests).
 	Now func() time.Time
+	// MediaPollInterval and MediaPollAttempts control waiting for async media
+	// processing (HTTP 202 from POST /api/v2/media).
+	MediaPollInterval time.Duration
+	MediaPollAttempts int
+	// Sleep waits between media polls, default a context-aware timer.
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 // Connector talks to Mastodon instances.
@@ -97,6 +107,9 @@ type Connector struct {
 
 	instanceTTL        time.Duration
 	instanceFailureTTL time.Duration
+	mediaPollEvery     time.Duration
+	mediaPollTries     int
+	sleep              func(ctx context.Context, d time.Duration) error
 	now                func() time.Time
 	limits             limitsCache
 
@@ -142,9 +155,28 @@ func New(o Options) *Connector {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	if o.MediaPollInterval <= 0 {
+		o.MediaPollInterval = DefaultMediaPollEvery
+	}
+	if o.MediaPollAttempts <= 0 {
+		o.MediaPollAttempts = DefaultMediaPollAttempt
+	}
+	if o.Sleep == nil {
+		o.Sleep = func(ctx context.Context, d time.Duration) error {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-t.C:
+				return nil
+			}
+		}
+	}
 	return &Connector{
 		http: o.HTTP, allowHTTP: o.AllowInsecureHTTP, clientName: o.ClientName, website: o.Website, scopes: o.Scopes,
-		apps: o.Apps, instanceTTL: o.InstanceTTL, instanceFailureTTL: o.InstanceFailureTTL, now: o.Now,
+		apps: o.Apps, instanceTTL: o.InstanceTTL, instanceFailureTTL: o.InstanceFailureTTL,
+		mediaPollEvery: o.MediaPollInterval, mediaPollTries: o.MediaPollAttempts, sleep: o.Sleep, now: o.Now,
 	}
 }
 
@@ -157,8 +189,8 @@ func (c *Connector) Capabilities() publish.Capabilities {
 		DisplayName: "Mastodon",
 		MaxLength:   MaxLength,
 		LinkLength:  LinkLength,
-		Media:       false, // media upload not implemented yet
-		MaxMedia:    0,
+		Media:       true,
+		MaxMedia:    MaxMedia,
 		Metrics:     true,
 		OAuth:       true,
 		Auth:        publish.AuthOAuth,
@@ -178,6 +210,10 @@ func (c *Connector) validate(pc publish.PostContent, caps publish.Capabilities) 
 			issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 		}
 	}
+	issues = append(issues, publish.ValidateMedia(pc.Media, publish.MediaCapabilities{
+		MaxItems: MaxMedia,
+		Kinds:    []string{"image", "video", "audio"},
+	})...)
 	return issues
 }
 
@@ -259,9 +295,84 @@ type status struct {
 }
 
 type statusBody struct {
-	Status     string `json:"status"`
-	Visibility string `json:"visibility,omitempty"`
-	Language   string `json:"language,omitempty"`
+	Status     string   `json:"status"`
+	Visibility string   `json:"visibility,omitempty"`
+	Language   string   `json:"language,omitempty"`
+	MediaIDs   []string `json:"media_ids,omitempty"`
+}
+
+func (c *Connector) uploadMedia(ctx context.Context, s session, m publish.MediaAttachment, idx int) (string, error) {
+	data, err := m.Bytes()
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, m.Filename(idx)))
+	h.Set("Content-Type", m.ContentType())
+	part, err := mw.CreatePart(h)
+	if err != nil {
+		return "", publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", err)
+	}
+	if _, err := part.Write(data); err != nil {
+		return "", publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", err)
+	}
+	if alt := strings.TrimSpace(m.AltText); alt != "" {
+		if err := mw.WriteField("description", alt); err != nil {
+			return "", publish.Permanent(publish.CodeInvalidContent, "Alt-Text konnte nicht vorbereitet werden.", err)
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return "", publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht abgeschlossen werden.", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.base+"/api/v2/media", &buf)
+	if err != nil {
+		return "", publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
+	}
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	var media struct {
+		ID string `json:"id"`
+	}
+	resp, err := c.http.Do(req, &media, s.token)
+	if err != nil {
+		return "", err
+	}
+	if media.ID == "" {
+		return "", publish.Permanent(publish.CodeInvalidResponse, "Mastodon hat keine Medien-ID zurückgegeben.", nil)
+	}
+	if resp.Status == http.StatusAccepted {
+		if err := c.waitForMedia(ctx, s, media.ID); err != nil {
+			return "", err
+		}
+	}
+	return media.ID, nil
+}
+
+func (c *Connector) waitForMedia(ctx context.Context, s session, mediaID string) error {
+	for i := 0; i < c.mediaPollTries; i++ {
+		if i > 0 {
+			if err := c.sleep(ctx, c.mediaPollEvery); err != nil {
+				return publish.Transient(publish.CodeNetwork, "Warten auf Medienverarbeitung abgebrochen.", err)
+			}
+		}
+		req, err := s.request(ctx, http.MethodGet, "/api/v1/media/"+url.PathEscape(mediaID), nil)
+		if err != nil {
+			return err
+		}
+		resp, err := c.http.Do(req, nil, s.token)
+		if err != nil {
+			return err
+		}
+		if resp.Status == http.StatusOK {
+			return nil
+		}
+		if resp.Status != http.StatusPartialContent && resp.Status != http.StatusAccepted {
+			return publish.Permanent(publish.CodeInvalidResponse, "Mastodon konnte das Medium nicht verarbeiten.", nil)
+		}
+	}
+	return publish.Transient(publish.CodeServer, "Mastodon verarbeitet das Medium noch.", nil)
 }
 
 // Publish creates a status. idempotencyKey is sent as Idempotency-Key, so a
@@ -279,7 +390,21 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if issues := publish.ValidateLength(text, caps); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
-	body, _ := json.Marshal(statusBody{Status: text, Visibility: s.settings.Visibility, Language: s.settings.Language})
+	if issues := publish.ValidateMedia(pc.Media, publish.MediaCapabilities{
+		MaxItems: MaxMedia,
+		Kinds:    []string{"image", "video", "audio"},
+	}); len(issues) > 0 {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
+	}
+	var mediaIDs []string
+	for i, m := range pc.Media {
+		id, err := c.uploadMedia(ctx, s, m, i)
+		if err != nil {
+			return publish.PublishResult{}, err
+		}
+		mediaIDs = append(mediaIDs, id)
+	}
+	body, _ := json.Marshal(statusBody{Status: text, Visibility: s.settings.Visibility, Language: s.settings.Language, MediaIDs: mediaIDs})
 	req, err := s.request(ctx, http.MethodPost, "/api/v1/statuses", body)
 	if err != nil {
 		return publish.PublishResult{}, err
