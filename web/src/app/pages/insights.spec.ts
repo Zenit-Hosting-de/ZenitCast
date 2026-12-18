@@ -1,0 +1,431 @@
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { ZToast } from 'zenit-ui';
+import { FETCH } from '../core/api-client';
+import {
+  AutopilotRun,
+  AutopilotStatus,
+  PlatformInfo,
+  PostInsightsReport,
+  User,
+} from '../core/models';
+import { Session } from '../core/session';
+import { Responder, fakeFetch, jsonResponse } from '../core/testing';
+import { InsightsPage } from './insights';
+
+const NOW = '2026-12-18T12:00:00Z';
+
+const editor: User = {
+  id: 'u-editor',
+  username: 'eva',
+  displayName: 'Eva Editor',
+  role: 'EDITOR',
+  active: true,
+  createdAt: NOW,
+};
+
+const reviewer: User = {
+  id: 'u-reviewer',
+  username: 'rita',
+  displayName: 'Rita Reviewer',
+  role: 'REVIEWER',
+  active: true,
+  createdAt: NOW,
+};
+
+const samplePlatforms: PlatformInfo[] = [
+  { id: 'mastodon', displayName: 'Mastodon', capabilities: {}, auth: 'oauth' },
+  { id: 'bluesky', displayName: 'Bluesky', capabilities: {}, auth: 'app-password' },
+];
+
+const sampleReport: PostInsightsReport = {
+  windowDays: 60,
+  generatedAt: NOW,
+  totalPosts: 18,
+  totalImpressions: 24500,
+  totalEngagements: 1580,
+  avgScore: 82.4,
+  topPosts: [
+    {
+      publicationId: 'pub-1',
+      draftId: 'draft-1',
+      platform: 'mastodon',
+      externalUrl: 'https://mastodon.example/@zenitcast/1',
+      publishedAt: '2026-12-15T09:00:00Z',
+      textSnippet: 'Neue KI-Workflows für Redaktionen mit Zeitslots und Bildern.',
+      mediaKind: 'image',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      hashtags: ['zenitcast', 'ki'],
+      impressions: 5200,
+      reach: 4100,
+      likes: 210,
+      shares: 48,
+      comments: 29,
+      clicks: 95,
+      score: 94.5,
+      engagementRate: 0.073,
+    },
+    {
+      publicationId: 'pub-2',
+      draftId: 'draft-2',
+      platform: 'bluesky',
+      externalUrl: '',
+      publishedAt: '2026-12-12T17:00:00Z',
+      textSnippet: 'Kurzes Release-Video zu den neuen Medien-Tools.',
+      mediaKind: 'video',
+      provider: 'gemini',
+      model: 'veo-3',
+      hashtags: ['release'],
+      impressions: 3800,
+      reach: 3200,
+      likes: 150,
+      shares: 30,
+      comments: 18,
+      clicks: 62,
+      score: 88.2,
+      engagementRate: 0.068,
+    },
+  ],
+  byPlatform: [
+    {
+      platform: 'mastodon',
+      posts: 11,
+      impressions: 15000,
+      engagements: 980,
+      avgScore: 84.1,
+      avgEngagementRate: 0.065,
+    },
+    {
+      platform: 'bluesky',
+      posts: 7,
+      impressions: 9500,
+      engagements: 600,
+      avgScore: 79.8,
+      avgEngagementRate: 0.063,
+    },
+  ],
+  byMediaKind: [
+    {
+      mediaKind: 'image',
+      posts: 10,
+      impressions: 14500,
+      engagements: 990,
+      avgScore: 87.3,
+      avgEngagementRate: 0.068,
+    },
+    {
+      mediaKind: 'video',
+      posts: 5,
+      impressions: 7200,
+      engagements: 450,
+      avgScore: 81.5,
+      avgEngagementRate: 0.062,
+    },
+    {
+      mediaKind: 'none',
+      posts: 3,
+      impressions: 2800,
+      engagements: 140,
+      avgScore: 68.0,
+      avgEngagementRate: 0.05,
+    },
+  ],
+  byProvider: [
+    {
+      provider: 'openai',
+      posts: 10,
+      impressions: 14500,
+      engagements: 990,
+      avgScore: 87.3,
+    },
+    {
+      provider: 'gemini',
+      posts: 5,
+      impressions: 7200,
+      engagements: 450,
+      avgScore: 81.5,
+    },
+  ],
+  topHashtags: [
+    { tag: 'zenitcast', posts: 12, avgScore: 86.2, totalEngagements: 1120 },
+    { tag: '#release', posts: 5, avgScore: 83.0, totalEngagements: 460 },
+  ],
+  bestTimes: [
+    { weekday: 2, hour: 9, posts: 6, avgScore: 89.4 },
+    { weekday: 4, hour: 17, posts: 4, avgScore: 84.0 },
+  ],
+  dailyTrend: [
+    {
+      date: '2026-12-15',
+      posts: 2,
+      impressions: 5200,
+      engagements: 382,
+      avgScore: 91.0,
+    },
+  ],
+  recommendations: [
+    'Beiträge mit Bild erreichen aktuell den höchsten Ø Beliebtheits-Score (87,3).',
+    'Dienstags um 09:00 Uhr erzielen Posts überdurchschnittliche Interaktionen.',
+  ],
+};
+
+const emptyReport: PostInsightsReport = {
+  windowDays: 60,
+  generatedAt: NOW,
+  totalPosts: 0,
+  totalImpressions: 0,
+  totalEngagements: 0,
+  avgScore: 0,
+  topPosts: [],
+  byPlatform: [],
+  byMediaKind: [],
+  byProvider: [],
+  topHashtags: [],
+  bestTimes: [],
+  dailyTrend: [],
+  recommendations: [],
+};
+
+const sampleAutopilot: AutopilotStatus = {
+  enabled: true,
+  dailyTime: '08:30',
+  timezone: 'Europe/Berlin',
+  lookbackDays: 60,
+  maxPostsPerDay: 1,
+  targetPlatforms: ['mastodon', 'bluesky'],
+  preferredMediaKind: 'auto',
+  includeAudio: false,
+  autoApprove: false,
+  autoSchedule: false,
+  nextRunAt: '2026-12-19T07:30:00Z',
+  recentRuns: [
+    {
+      id: 'run-1',
+      runDate: '2026-12-18',
+      trigger: 'schedule',
+      status: 'completed',
+      selectedMediaKind: 'image',
+      summary: 'Entwurf mit Bild für Mastodon und Bluesky erstellt.',
+      startedAt: '2026-12-18T07:30:00Z',
+      finishedAt: '2026-12-18T07:31:12Z',
+    },
+    {
+      id: 'run-2',
+      runDate: '2026-12-17',
+      trigger: 'manual',
+      status: 'failed',
+      selectedMediaKind: 'video',
+      error: 'Provider-Limit erreicht.',
+      startedAt: '2026-12-17T10:00:00Z',
+      finishedAt: '2026-12-17T10:00:25Z',
+    },
+  ],
+};
+
+async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
+  for (let i = 0; i < 4; i++) {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+}
+
+async function setup(
+  options: {
+    user?: User;
+    report?: PostInsightsReport;
+    autopilot?: AutopilotStatus;
+    routes?: Record<string, Responder>;
+  } = {},
+) {
+  const fake = fakeFetch({
+    'GET /api/platforms': () => jsonResponse(samplePlatforms),
+    'GET /api/insights/posts': (req) => {
+      const url = new URL(req.url, 'http://localhost');
+      const days = Number(url.searchParams.get('days') ?? 60);
+      const platform = url.searchParams.get('platform') ?? undefined;
+      return jsonResponse({ ...(options.report ?? sampleReport), windowDays: days, platform });
+    },
+    'GET /api/autopilot/status': () => jsonResponse(options.autopilot ?? sampleAutopilot),
+    ...options.routes,
+  });
+  const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn(), show: vi.fn() };
+
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      { provide: FETCH, useValue: fake.fetch },
+      { provide: ZToast, useValue: toast },
+    ],
+  });
+  TestBed.inject(Session).user.set(options.user ?? editor);
+  const fixture = TestBed.createComponent(InsightsPage);
+  await settle(fixture);
+  return { fixture, el: fixture.nativeElement as HTMLElement, requests: fake.requests, toast };
+}
+
+function findButton(el: HTMLElement, text: string): HTMLButtonElement {
+  const btn = [...el.querySelectorAll('button')].find((b) =>
+    b.textContent?.trim().includes(text),
+  );
+  if (!btn) {
+    throw new Error(`Button not found: ${text}`);
+  }
+  return btn;
+}
+
+describe('InsightsPage', () => {
+  it('renders KPI strip, recommendations, top posts, comparisons and German weekdays without NG0956 warnings', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { el } = await setup();
+      const text = el.textContent ?? '';
+
+      // KPI strip
+      const kpi = el.querySelector('section[aria-label="Kennzahlen-Übersicht"]');
+      expect(kpi?.textContent).toContain('Veröffentlichte Posts');
+      expect(kpi?.textContent).toContain('18');
+      expect(kpi?.textContent).toContain('24.500');
+      expect(kpi?.textContent).toContain('1.580');
+      expect(kpi?.textContent).toContain('82,4');
+
+      // Recommendations
+      expect(text).toContain('Empfehlungen („Was am besten funktioniert“)');
+      expect(text).toContain('Beiträge mit Bild erreichen aktuell den höchsten');
+
+      // Top posts
+      expect(text).toContain('Beliebteste Beiträge (Top-Posts)');
+      expect(text).toContain('Neue KI-Workflows für Redaktionen');
+      expect(text).toContain('openai');
+      expect(text).toContain('7,3\u00a0%');
+
+      // Media-kind comparison
+      expect(text).toContain('Medientyp-Performance');
+      expect(text).toContain('Nur Text');
+      expect(text).toContain('87,3');
+
+      // Hashtags (normalized single #) and German weekday names
+      expect(text).toContain('#zenitcast');
+      expect(text).toContain('#release');
+      expect(text).not.toContain('##release');
+      expect(text).toContain('Dienstag');
+      expect(text).toContain('Donnerstag');
+      expect(text).toContain('09:00\u00a0Uhr');
+
+      // Autopilot badges and run history
+      expect(text).toContain('Aktiv');
+      expect(text).toContain('08:30 (Europe/Berlin)');
+      expect(text).toContain('Auto-Freigabe: Aus (Sicher)');
+      expect(text).toContain('Audio: Optional');
+      expect(text).toContain('Entwurf mit Bild für Mastodon und Bluesky erstellt.');
+      expect(text).toContain('Provider-Limit erreicht.');
+
+      const ng0956 = warnSpy.mock.calls.filter((args) =>
+        args.some((a) => String(a).includes('NG0956')),
+      );
+      expect(ng0956).toEqual([]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('reloads insights when the window selector or platform filter changes', async () => {
+    const { fixture, el, requests } = await setup();
+    const initialCalls = requests.filter((r) => r.url.startsWith('/api/insights/posts')).length;
+    expect(requests.some((r) => r.url.includes('days=60'))).toBe(true);
+
+    // Click 30 Tage segment option
+    const btn30 = [...el.querySelectorAll('z-segment button')].find((b) =>
+      b.textContent?.includes('30 Tage'),
+    ) as HTMLButtonElement | undefined;
+    expect(btn30).toBeTruthy();
+    btn30?.click();
+    await settle(fixture);
+
+    expect(
+      requests.some((r) => r.url.startsWith('/api/insights/posts') && r.url.includes('days=30')),
+    ).toBe(true);
+
+    // Select Mastodon platform filter
+    const select = el.querySelector('#insights-platform') as HTMLSelectElement;
+    select.value = 'mastodon';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+
+    const lastCall = requests.filter((r) => r.url.startsWith('/api/insights/posts')).at(-1);
+    expect(requests.filter((r) => r.url.startsWith('/api/insights/posts')).length).toBeGreaterThan(
+      initialCalls,
+    );
+    expect(lastCall?.url).toContain('days=30');
+    expect(lastCall?.url).toContain('platform=mastodon');
+  });
+
+  it('triggers autopilot manually with exact payload for EDITOR and refreshes status', async () => {
+    const createdRun: AutopilotRun = {
+      id: 'run-new',
+      runDate: '2026-12-18',
+      trigger: 'manual',
+      status: 'completed',
+      selectedMediaKind: 'video',
+      summary: 'Neuer täglicher Video-Beitrag erzeugt.',
+      startedAt: NOW,
+      finishedAt: NOW,
+    };
+    const { fixture, el, requests, toast } = await setup({
+      routes: {
+        'POST /api/autopilot/run': () => jsonResponse({ run: createdRun }, 202),
+      },
+    });
+
+    const topicInput = el.querySelector('#autopilot-topic') as HTMLInputElement;
+    topicInput.value = 'Winter-Release Tipps';
+    topicInput.dispatchEvent(new Event('input'));
+
+    const mediaSelect = el.querySelector('#autopilot-media-kind') as HTMLSelectElement;
+    mediaSelect.value = 'video';
+    mediaSelect.dispatchEvent(new Event('change'));
+
+    const toggles = [
+      ...el.querySelectorAll('z-toggle input[role="switch"]'),
+    ] as HTMLInputElement[];
+    expect(toggles.length).toBe(2);
+    toggles[0].click(); // Audio / Voiceover einbeziehen
+    toggles[1].click(); // Erzwingen
+    await settle(fixture);
+
+    findButton(el, 'Täglichen Post jetzt erzeugen').click();
+    await settle(fixture);
+
+    const postReq = requests.find((r) => r.method === 'POST' && r.url === '/api/autopilot/run');
+    expect(postReq).toBeTruthy();
+    expect(JSON.parse(String(postReq?.body))).toEqual({
+      mediaKind: 'video',
+      includeAudio: true,
+      force: true,
+      topicHint: 'Winter-Release Tipps',
+    });
+    expect(toast.success).toHaveBeenCalledWith('Neuer täglicher Video-Beitrag erzeugt.');
+    expect(topicInput.value).toBe('');
+  });
+
+  it('hides manual autopilot trigger form for REVIEWER while showing read-only status and runs', async () => {
+    const { el } = await setup({ user: reviewer });
+    expect(el.querySelector('#autopilot-topic')).toBeNull();
+    expect(el.querySelector('#autopilot-media-kind')).toBeNull();
+    expect(el.textContent).not.toContain('Täglichen Post jetzt erzeugen');
+    expect(el.textContent).toContain('Auto-Freigabe: Aus (Sicher)');
+    expect(el.textContent).toContain('Entwurf mit Bild für Mastodon und Bluesky erstellt.');
+  });
+
+  it('renders clean empty states when no posts or autopilot runs exist', async () => {
+    const { el } = await setup({
+      report: emptyReport,
+      autopilot: { ...sampleAutopilot, enabled: false, autoApprove: true, recentRuns: [] },
+    });
+    const text = el.textContent ?? '';
+    expect(text).toContain('Noch keine veröffentlichten Beiträge im gewählten Zeitraum');
+    expect(text).toContain('Noch keine Autopilot-Läufe');
+    expect(text).toContain('Pausiert');
+    expect(text).toContain('Auto-Freigabe: An');
+  });
+});

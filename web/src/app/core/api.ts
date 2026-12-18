@@ -8,6 +8,9 @@ import {
   AdapterState,
   AdapterStats,
   AuditEntry,
+  AutopilotRun,
+  AutopilotRunRequest,
+  AutopilotStatus,
   Campaign,
   CampaignInput,
   CampaignReport,
@@ -43,6 +46,7 @@ import {
   PlatformAccount,
   PlatformDraft,
   PlatformInfo,
+  PostInsightsReport,
   ScheduleEntry,
   ScheduleListItem,
   ScheduleRequest,
@@ -55,6 +59,9 @@ import {
   SourceInput,
   SourceItem,
   SourceType,
+  StorageCredentialsRequest,
+  StorageProbeResult,
+  StorageStatus,
   TimeSlot,
   UpdateUserRequest,
   User,
@@ -444,6 +451,44 @@ export class Api {
   }
   deleteMcpServerSecret(id: string): Promise<void> {
     return this.http.delete(`/mcp/servers/${enc(id)}/secret`);
+  }
+
+  // Media storage (S3 / local / hybrid)
+  mediaStorageStatus(signal?: AbortSignal): Promise<StorageStatus> {
+    return this.http.get('/media/storage/status', { signal });
+  }
+  testMediaStorage(): Promise<StorageProbeResult> {
+    return this.http.post('/media/storage/test');
+  }
+  setMediaStorageCredentials(body: StorageCredentialsRequest): Promise<void> {
+    return this.http.put('/media/storage/credentials', body);
+  }
+  deleteMediaStorageCredentials(): Promise<void> {
+    return this.http.delete('/media/storage/credentials');
+  }
+
+  // Insights & Autopilot
+  postInsights(
+    filter: { days?: number; platform?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<PostInsightsReport> {
+    return this.http.get('/insights/posts', {
+      query: {
+        days: filter.days,
+        platform: filter.platform || undefined,
+        limit: filter.limit,
+      },
+      signal,
+    });
+  }
+  autopilotStatus(signal?: AbortSignal): Promise<AutopilotStatus> {
+    return this.http.get('/autopilot/status', { signal });
+  }
+  runAutopilot(body: AutopilotRunRequest = {}): Promise<{ run: AutopilotRun }> {
+    return this.http.post('/autopilot/run', body);
+  }
+  autopilotRuns(limit = 20, signal?: AbortSignal): Promise<{ items: AutopilotRun[] }> {
+    return this.http.get('/autopilot/runs', { query: { limit }, signal });
   }
 
   /** WebSocket URL of a CLI session (install, login, uninstall). */

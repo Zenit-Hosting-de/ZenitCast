@@ -3,7 +3,7 @@ import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
-import { MCPServerStatus, MediaCapabilities, User } from '../core/models';
+import { MCPServerStatus, MediaCapabilities, StorageStatus, User } from '../core/models';
 import { Session } from '../core/session';
 import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
 import { MediaAiPage } from './media-ai';
@@ -93,6 +93,19 @@ const sampleServers: MCPServerStatus[] = [
   },
 ];
 
+const sampleStorage: StorageStatus = {
+  backend: 'hybrid',
+  configured: true,
+  bucket: 'zenitcast-media',
+  endpoint: 'https://fsn1.your-objectstorage.com',
+  region: 'fsn1',
+  prefix: 'media/',
+  retentionDays: 60,
+  localMirror: true,
+  healthy: true,
+  message: 'S3 bereit',
+};
+
 async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
   for (let i = 0; i < 4; i++) {
     await fixture.whenStable();
@@ -104,6 +117,7 @@ async function setup(
   options: {
     user?: User;
     caps?: MediaCapabilities;
+    storage?: StorageStatus;
     servers?: MCPServerStatus[];
     routes?: Record<string, Responder>;
     confirm?: boolean;
@@ -111,6 +125,7 @@ async function setup(
 ) {
   const fake = fakeFetch({
     'GET /api/media/capabilities': () => jsonResponse(options.caps ?? sampleCaps),
+    'GET /api/media/storage/status': () => jsonResponse(options.storage ?? sampleStorage),
     'GET /api/mcp/servers': () => jsonResponse({ servers: options.servers ?? sampleServers }),
     ...options.routes,
   });
@@ -364,10 +379,148 @@ describe('MediaAiPage', () => {
     const { el } = await setup({ user: editor });
     expect(el.querySelector('#provider-key-openai')).toBeNull();
     expect(el.querySelector('#mcp-token-mcp-media')).toBeNull();
+    expect(el.querySelector('#s3-access-key-id')).toBeNull();
+    expect(el.querySelector('#s3-secret-access-key')).toBeNull();
+    expect(el.querySelector('#s3-session-token')).toBeNull();
     expect(el.textContent).not.toContain('Verbindung & Tools testen');
     expect(el.textContent).not.toContain('Alle MCP-Server testen');
+    expect(el.textContent).not.toContain('S3-Verbindung testen');
     expect(el.textContent).not.toContain('Medien-Konfiguration öffnen');
     expect(el.textContent).not.toContain('Schlüssel speichern');
     expect(el.textContent).not.toContain('Secret speichern');
+    expect(el.textContent).not.toContain('Zugangsdaten speichern');
+    expect(el.textContent).not.toContain('Zugangsdaten löschen');
+  });
+
+  it('renders S3/Hybrid storage status panel with metadata, retention badge, and provider hint', async () => {
+    const { el } = await setup();
+    const section = el.querySelector('section[aria-labelledby="media-storage-heading"]');
+    expect(section).not.toBeNull();
+    const text = section?.textContent ?? '';
+    expect(text).toContain('S3 Object Storage & 60-Tage-Aufbewahrung');
+    expect(text).toContain('Hybrid (S3 + lokal)');
+    expect(text).toContain('Konfiguriert');
+    expect(text).toContain('Erreichbar');
+    expect(text).toContain('60 Tage Aufbewahrung');
+    expect(text).toContain('zenitcast-media');
+    expect(text).toContain('https://fsn1.your-objectstorage.com');
+    expect(text).toContain('fsn1');
+    expect(text).toContain('media/');
+    expect(text).toContain('Aktiv');
+    expect(text).toContain('S3 bereit');
+    expect(text).toContain('AWS S3, MinIO, Cloudflare R2 und Hetzner Object');
+  });
+
+  it('renders local storage backend and dynamic retention badge', async () => {
+    const { el } = await setup({
+      storage: {
+        backend: 'local',
+        configured: false,
+        retentionDays: 30,
+        localMirror: false,
+        message: 'Lokaler Datenträger',
+      },
+    });
+    const section = el.querySelector('section[aria-labelledby="media-storage-heading"]');
+    const text = section?.textContent ?? '';
+    expect(text).toContain('Lokal');
+    expect(text).toContain('Nicht konfiguriert');
+    expect(text).toContain('Nicht geprüft');
+    expect(text).toContain('30 Tage Aufbewahrung');
+    expect(text).toContain('Aus');
+    expect(text).toContain('Lokaler Datenträger');
+  });
+
+  it('allows ADMIN to test storage connection and shows latency toast and alert', async () => {
+    const { fixture, el, requests, toast } = await setup({
+      routes: {
+        'POST /api/media/storage/test': () =>
+          jsonResponse({
+            ok: true,
+            backend: 'hybrid',
+            latencyMs: 42,
+            message: 'HeadBucket OK',
+          }),
+      },
+    });
+
+    findButton(el, 'S3-Verbindung testen').click();
+    await settle(fixture);
+
+    expect(
+      requests.some((r) => r.method === 'POST' && r.url === '/api/media/storage/test'),
+    ).toBe(true);
+    expect(toast.show).toHaveBeenCalledWith('Speicher erreichbar (42 ms): HeadBucket OK', {
+      status: 'success',
+    });
+    const text = el.querySelector('section[aria-labelledby="media-storage-heading"]')?.textContent ?? '';
+    expect(text).toContain('Verbindungstest erfolgreich');
+    expect(text).toContain('42');
+    expect(text).toContain('HeadBucket OK');
+  });
+
+  it('allows ADMIN to save write-only S3 credentials (clearing inputs) and delete with confirmation', async () => {
+    const { fixture, el, requests, dialog, toast } = await setup({
+      routes: {
+        'PUT /api/media/storage/credentials': () => emptyResponse(204),
+        'DELETE /api/media/storage/credentials': () => emptyResponse(204),
+      },
+    });
+
+    const accessKey = el.querySelector('#s3-access-key-id') as HTMLInputElement;
+    const secretKey = el.querySelector('#s3-secret-access-key') as HTMLInputElement;
+    const sessionToken = el.querySelector('#s3-session-token') as HTMLInputElement;
+    expect(secretKey.type).toBe('password');
+    expect(sessionToken.type).toBe('password');
+
+    accessKey.value = 'AKIAEXAMPLE';
+    accessKey.dispatchEvent(new Event('input'));
+    secretKey.value = 'super-secret-key';
+    secretKey.dispatchEvent(new Event('input'));
+    sessionToken.value = 'sts-token-1';
+    sessionToken.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Zugangsdaten speichern').click();
+    await settle(fixture);
+
+    const putReq = requests.find(
+      (r) => r.method === 'PUT' && r.url === '/api/media/storage/credentials',
+    );
+    expect(JSON.parse(String(putReq?.body))).toEqual({
+      accessKeyId: 'AKIAEXAMPLE',
+      secretAccessKey: 'super-secret-key',
+      sessionToken: 'sts-token-1',
+    });
+    expect(accessKey.value).toBe('');
+    expect(secretKey.value).toBe('');
+    expect(sessionToken.value).toBe('');
+    expect(toast.success).toHaveBeenCalledWith('S3-Zugangsdaten gespeichert');
+
+    const statusLoadsAfterSave = requests.filter(
+      (r) => r.method === 'GET' && r.url === '/api/media/storage/status',
+    ).length;
+    expect(statusLoadsAfterSave).toBeGreaterThanOrEqual(2);
+
+    findButton(el, 'Zugangsdaten löschen').click();
+    await settle(fixture);
+    expect(dialog.confirm).toHaveBeenCalled();
+    expect(
+      requests.some((r) => r.method === 'DELETE' && r.url === '/api/media/storage/credentials'),
+    ).toBe(true);
+    expect(toast.success).toHaveBeenCalledWith('S3-Zugangsdaten gelöscht');
+  });
+
+  it('shows read-only storage metadata for non-ADMIN users', async () => {
+    const { el } = await setup({ user: editor });
+    const section = el.querySelector('section[aria-labelledby="media-storage-heading"]');
+    const text = section?.textContent ?? '';
+    expect(text).toContain('zenitcast-media');
+    expect(text).toContain('fsn1');
+    expect(text).toContain('60 Tage Aufbewahrung');
+    expect(el.querySelector('#s3-access-key-id')).toBeNull();
+    expect(el.textContent).not.toContain('S3-Verbindung testen');
+    expect(el.textContent).not.toContain('Zugangsdaten speichern');
+    expect(el.textContent).not.toContain('Zugangsdaten löschen');
   });
 });

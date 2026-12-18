@@ -710,3 +710,166 @@ export interface MCPServerSecretRequest {
   headers?: Record<string, string>;
   env?: Record<string, string>;
 }
+
+export type StorageBackend = 'local' | 's3' | 'hybrid';
+
+/** Current media storage status from GET /api/media/storage/status. */
+export interface StorageStatus {
+  backend: StorageBackend;
+  configured: boolean;
+  bucket?: string;
+  endpoint?: string;
+  region?: string;
+  prefix?: string;
+  retentionDays: number;
+  localMirror?: boolean;
+  healthy?: boolean;
+  message?: string;
+}
+
+/** Result of POST /api/media/storage/test. */
+export interface StorageProbeResult {
+  ok: boolean;
+  backend: string;
+  latencyMs: number;
+  message: string;
+}
+
+/** Write-only credentials body for PUT /api/media/storage/credentials. */
+export interface StorageCredentialsRequest {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+}
+
+export type AutopilotMediaKind = 'auto' | 'none' | 'image' | 'video' | 'audio';
+export type AutopilotTrigger = 'schedule' | 'manual';
+export type AutopilotRunStatus = 'running' | 'completed' | 'skipped' | 'failed';
+
+export interface TopPost {
+  publicationId: string;
+  draftId: string;
+  platform: string;
+  externalUrl: string;
+  publishedAt: string;
+  textSnippet: string;
+  mediaKind: string;
+  provider: string;
+  model: string;
+  hashtags: string[];
+  impressions: number;
+  reach: number;
+  likes: number;
+  shares: number;
+  comments: number;
+  clicks: number;
+  score: number;
+  engagementRate: number;
+}
+
+export interface PlatformPerformance {
+  platform: string;
+  posts: number;
+  impressions: number;
+  engagements: number;
+  avgScore: number;
+  avgEngagementRate: number;
+}
+
+export interface MediaKindPerformance {
+  mediaKind: string;
+  posts: number;
+  impressions: number;
+  engagements: number;
+  avgScore: number;
+  avgEngagementRate: number;
+}
+
+export interface ProviderPerformance {
+  provider: string;
+  posts: number;
+  impressions: number;
+  engagements: number;
+  avgScore: number;
+}
+
+export interface HashtagPerformance {
+  tag: string;
+  posts: number;
+  avgScore: number;
+  totalEngagements: number;
+}
+
+export interface BestTimeSlot {
+  weekday: number;
+  hour: number;
+  posts: number;
+  avgScore: number;
+}
+
+export interface DailyTrendPoint {
+  date: string;
+  posts: number;
+  impressions: number;
+  engagements: number;
+  avgScore: number;
+}
+
+export interface PostInsightsReport {
+  windowDays: number;
+  platform?: string;
+  generatedAt: string;
+  totalPosts: number;
+  totalImpressions: number;
+  totalEngagements: number;
+  avgScore: number;
+  topPosts: TopPost[];
+  byPlatform: PlatformPerformance[];
+  byMediaKind: MediaKindPerformance[];
+  byProvider: ProviderPerformance[];
+  topHashtags: HashtagPerformance[];
+  bestTimes: BestTimeSlot[];
+  dailyTrend: DailyTrendPoint[];
+  recommendations: string[];
+}
+
+export interface AutopilotRun {
+  id: string;
+  runDate: string;
+  trigger: AutopilotTrigger;
+  status: AutopilotRunStatus;
+  ideaId?: string;
+  postId?: string;
+  draftIds?: string[];
+  mediaAssetIds?: string[];
+  selectedMediaKind?: string;
+  summary?: string;
+  error?: string;
+  triggeredBy?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface AutopilotStatus {
+  enabled: boolean;
+  dailyTime: string;
+  timezone: string;
+  lookbackDays: number;
+  maxPostsPerDay: number;
+  targetPlatforms: string[];
+  preferredMediaKind: AutopilotMediaKind;
+  includeAudio: boolean;
+  autoApprove: boolean;
+  autoSchedule: boolean;
+  lastRun?: AutopilotRun;
+  nextRunAt?: string;
+  recentRuns: AutopilotRun[];
+}
+
+export interface AutopilotRunRequest {
+  force?: boolean;
+  platforms?: string[];
+  mediaKind?: AutopilotMediaKind;
+  includeAudio?: boolean;
+  topicHint?: string;
+}

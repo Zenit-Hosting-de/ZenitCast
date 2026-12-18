@@ -190,6 +190,48 @@ export interface MockState {
   }[];
   mcpServerSecrets: Record<string, unknown>;
   ffmpegAvailable: boolean;
+  storageStatus: {
+    backend: 'local' | 's3' | 'hybrid';
+    configured: boolean;
+    bucket?: string;
+    endpoint?: string;
+    region?: string;
+    prefix?: string;
+    retentionDays: number;
+    localMirror?: boolean;
+    healthy?: boolean;
+    message?: string;
+  };
+  storageCredentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string } | null;
+  autopilotStatus: {
+    enabled: boolean;
+    dailyTime: string;
+    timezone: string;
+    lookbackDays: number;
+    maxPostsPerDay: number;
+    targetPlatforms: string[];
+    preferredMediaKind: 'auto' | 'none' | 'image' | 'video' | 'audio';
+    includeAudio: boolean;
+    autoApprove: boolean;
+    autoSchedule: boolean;
+    nextRunAt?: string;
+  };
+  autopilotRuns: {
+    id: string;
+    runDate: string;
+    trigger: 'schedule' | 'manual';
+    status: 'running' | 'completed' | 'skipped' | 'failed';
+    ideaId?: string;
+    postId?: string;
+    draftIds?: string[];
+    mediaAssetIds?: string[];
+    selectedMediaKind?: string;
+    summary?: string;
+    error?: string;
+    triggeredBy?: string;
+    startedAt: string;
+    finishedAt?: string;
+  }[];
   unhandled: string[];
 }
 
@@ -400,6 +442,47 @@ function initialState(options: MockOptions): MockState {
     ],
     mcpServerSecrets: { 'mcp-studio': { token: 'mock-token' } },
     ffmpegAvailable: false,
+    storageStatus: {
+      backend: 'hybrid',
+      configured: true,
+      bucket: 'zenitcast-media',
+      endpoint: 'https://s3.example.org',
+      region: 'eu-central-1',
+      prefix: 'prod/',
+      retentionDays: 90,
+      localMirror: true,
+      healthy: true,
+      message: 'Speicher bereit',
+    },
+    storageCredentials: { accessKeyId: 'AKIA-MOCK', secretAccessKey: 'mock-secret' },
+    autopilotStatus: {
+      enabled: true,
+      dailyTime: '08:30',
+      timezone: 'Europe/Berlin',
+      lookbackDays: 60,
+      maxPostsPerDay: 1,
+      targetPlatforms: ['mastodon', 'bluesky'],
+      preferredMediaKind: 'auto',
+      includeAudio: false,
+      autoApprove: false,
+      autoSchedule: false,
+      nextRunAt: '2026-12-08T07:30:00Z',
+    },
+    autopilotRuns: [
+      {
+        id: 'run-1',
+        runDate: '2026-12-07',
+        trigger: 'schedule',
+        status: 'completed',
+        ideaId: IDEA.id,
+        postId: POST.id,
+        draftIds: ['draft-1'],
+        selectedMediaKind: 'image',
+        summary: 'Tagesbeitrag mit Bild erfolgreich als Entwurf erstellt.',
+        startedAt: '2026-12-07T07:30:00Z',
+        finishedAt: '2026-12-07T07:31:05Z',
+      },
+    ],
     unhandled: [],
   };
 }
@@ -1497,6 +1580,223 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         server.configured = false;
         return noContent(route);
       }
+    }
+
+    // Media storage (S3 / local / hybrid)
+    if (key === 'GET /media/storage/status') {
+      return json(route, state.storageStatus);
+    }
+    if (key === 'POST /media/storage/test') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen den Speicher testen.');
+      }
+      state.storageStatus.healthy = true;
+      state.storageStatus.message = 'S3-Bucket erreichbar';
+      return json(route, {
+        ok: true,
+        backend: state.storageStatus.backend,
+        latencyMs: 42,
+        message: 'S3-Bucket erreichbar',
+      });
+    }
+    if (key === 'PUT /media/storage/credentials') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Zugangsdaten speichern.');
+      }
+      state.storageCredentials = {
+        accessKeyId: String(b['accessKeyId'] ?? ''),
+        secretAccessKey: String(b['secretAccessKey'] ?? ''),
+        sessionToken: b['sessionToken'] ? String(b['sessionToken']) : undefined,
+      };
+      state.storageStatus.configured = true;
+      return noContent(route);
+    }
+    if (key === 'DELETE /media/storage/credentials') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Zugangsdaten löschen.');
+      }
+      state.storageCredentials = null;
+      state.storageStatus.configured = false;
+      return noContent(route);
+    }
+
+    // Insights & Autopilot
+    if (key === 'GET /insights/posts') {
+      const days = Number(url.searchParams.get('days') ?? 60);
+      const platformFilter = url.searchParams.get('platform') || undefined;
+      const limit = Number(url.searchParams.get('limit') ?? 15);
+      const allPosts = [
+        {
+          publicationId: 'pub-1',
+          draftId: 'draft-1',
+          platform: 'mastodon',
+          externalUrl: 'https://mastodon.example/@zenitcast/1',
+          publishedAt: '2026-12-06T08:00:00Z',
+          textSnippet: 'Mit Zeitslots plant ZenitCast Posts automatisch zur besten Zeit.',
+          mediaKind: 'image',
+          provider: 'openai',
+          model: 'gpt-image-1',
+          hashtags: ['zenitcast', 'social'],
+          impressions: 5200,
+          reach: 4100,
+          likes: 210,
+          shares: 48,
+          comments: 29,
+          clicks: 95,
+          score: 94.5,
+          engagementRate: 0.073,
+        },
+        {
+          publicationId: 'pub-2',
+          draftId: 'draft-1',
+          platform: 'bluesky',
+          externalUrl: 'https://bsky.app/profile/zenitcast/post/2',
+          publishedAt: '2026-12-04T16:00:00Z',
+          textSnippet: 'Kurzvideo: So beschleunigst du die Redaktionsplanung.',
+          mediaKind: 'video',
+          provider: 'gemini',
+          model: 'veo-3',
+          hashtags: ['release', 'zenitcast'],
+          impressions: 3800,
+          reach: 3200,
+          likes: 150,
+          shares: 30,
+          comments: 18,
+          clicks: 62,
+          score: 88.2,
+          engagementRate: 0.068,
+        },
+      ];
+      const topPosts = allPosts
+        .filter((p) => !platformFilter || p.platform === platformFilter)
+        .slice(0, limit);
+      const totalPosts = topPosts.length;
+      const totalImpressions = topPosts.reduce((s, p) => s + p.impressions, 0);
+      const totalEngagements = topPosts.reduce(
+        (s, p) => s + p.likes + p.shares + p.comments + p.clicks,
+        0,
+      );
+      const avgScore = totalPosts
+        ? topPosts.reduce((s, p) => s + p.score, 0) / totalPosts
+        : 0;
+      const byPlatform = ['mastodon', 'bluesky']
+        .filter((plat) => !platformFilter || plat === platformFilter)
+        .map((plat) => {
+          const rows = topPosts.filter((p) => p.platform === plat);
+          return {
+            platform: plat,
+            posts: rows.length,
+            impressions: rows.reduce((s, p) => s + p.impressions, 0),
+            engagements: rows.reduce((s, p) => s + p.likes + p.shares + p.comments + p.clicks, 0),
+            avgScore: rows.length ? rows.reduce((s, p) => s + p.score, 0) / rows.length : 0,
+            avgEngagementRate: rows.length
+              ? rows.reduce((s, p) => s + p.engagementRate, 0) / rows.length
+              : 0,
+          };
+        })
+        .filter((r) => r.posts > 0);
+      const byMediaKind = ['image', 'video']
+        .map((kind) => {
+          const rows = topPosts.filter((p) => p.mediaKind === kind);
+          return {
+            mediaKind: kind,
+            posts: rows.length,
+            impressions: rows.reduce((s, p) => s + p.impressions, 0),
+            engagements: rows.reduce((s, p) => s + p.likes + p.shares + p.comments + p.clicks, 0),
+            avgScore: rows.length ? rows.reduce((s, p) => s + p.score, 0) / rows.length : 0,
+            avgEngagementRate: rows.length
+              ? rows.reduce((s, p) => s + p.engagementRate, 0) / rows.length
+              : 0,
+          };
+        })
+        .filter((r) => r.posts > 0);
+      const byProvider = ['openai', 'gemini']
+        .map((prov) => {
+          const rows = topPosts.filter((p) => p.provider === prov);
+          return {
+            provider: prov,
+            posts: rows.length,
+            impressions: rows.reduce((s, p) => s + p.impressions, 0),
+            engagements: rows.reduce((s, p) => s + p.likes + p.shares + p.comments + p.clicks, 0),
+            avgScore: rows.length ? rows.reduce((s, p) => s + p.score, 0) / rows.length : 0,
+          };
+        })
+        .filter((r) => r.posts > 0);
+      return json(route, {
+        windowDays: days,
+        platform: platformFilter,
+        generatedAt: NOW,
+        totalPosts,
+        totalImpressions,
+        totalEngagements,
+        avgScore,
+        topPosts,
+        byPlatform,
+        byMediaKind,
+        byProvider,
+        topHashtags: [
+          { tag: 'zenitcast', posts: totalPosts, avgScore, totalEngagements },
+        ],
+        bestTimes: [{ weekday: 2, hour: 9, posts: totalPosts, avgScore }],
+        dailyTrend: totalPosts
+          ? [
+              {
+                date: '2026-12-06',
+                posts: totalPosts,
+                impressions: totalImpressions,
+                engagements: totalEngagements,
+                avgScore,
+              },
+            ]
+          : [],
+        recommendations: totalPosts
+          ? [
+              'Beiträge mit Bild erreichen den höchsten Ø Beliebtheits-Score (94,5).',
+              'Dienstags um 09:00 Uhr funktioniert besonders gut.',
+            ]
+          : [],
+      });
+    }
+    if (key === 'GET /autopilot/status') {
+      return json(route, {
+        ...state.autopilotStatus,
+        lastRun: state.autopilotRuns[0],
+        recentRuns: state.autopilotRuns.slice(0, 20),
+      });
+    }
+    if (key === 'GET /autopilot/runs') {
+      const limit = Number(url.searchParams.get('limit') ?? 20);
+      return json(route, { items: state.autopilotRuns.slice(0, limit) });
+    }
+    if (key === 'POST /autopilot/run') {
+      if (state.user.role === 'REVIEWER') {
+        return error(
+          route,
+          403,
+          'forbidden',
+          'Nur Redaktion und Admins dürfen den Autopiloten auslösen.',
+        );
+      }
+      const mediaKind = String(b['mediaKind'] ?? 'auto');
+      const topicHint = typeof b['topicHint'] === 'string' ? b['topicHint'].trim() : '';
+      const run = {
+        id: `run-${state.autopilotRuns.length + 1}`,
+        runDate: '2026-12-07',
+        trigger: 'manual' as const,
+        status: 'completed' as const,
+        ideaId: IDEA.id,
+        postId: POST.id,
+        draftIds: ['draft-1'],
+        selectedMediaKind: mediaKind === 'auto' ? 'image' : mediaKind,
+        summary: topicHint
+          ? `Manueller Lauf zu „${topicHint}“ erfolgreich abgeschlossen.`
+          : 'Manueller Lauf erfolgreich abgeschlossen.',
+        triggeredBy: state.user.username,
+        startedAt: NOW,
+        finishedAt: NOW,
+      };
+      state.autopilotRuns.unshift(run);
+      return json(route, { run }, 202);
     }
 
     state.unhandled.push(key);

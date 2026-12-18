@@ -25,6 +25,10 @@ import {
   MCPToolInfo,
   MediaKind,
   MediaProviderInfo,
+  StorageBackend,
+  StorageCredentialsRequest,
+  StorageProbeResult,
+  StorageStatus,
 } from '../core/models';
 import { Session } from '../core/session';
 import { actionErrorMessage } from '../shared/action-error';
@@ -48,6 +52,24 @@ const EMPTY_SECRET: SecretFormState = {
   token: '',
   headersJson: '',
   envJson: '',
+};
+
+interface StorageCredentialsFormState {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken: string;
+}
+
+const EMPTY_STORAGE_CREDENTIALS: StorageCredentialsFormState = {
+  accessKeyId: '',
+  secretAccessKey: '',
+  sessionToken: '',
+};
+
+const STORAGE_BACKEND_LABEL: Record<StorageBackend, string> = {
+  local: 'Lokal',
+  s3: 'S3',
+  hybrid: 'Hybrid (S3 + lokal)',
 };
 
 function parseStringMap(raw: string, fieldLabel: string): Record<string, string> | undefined {
@@ -311,6 +333,180 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
             </z-panel>
           }
         </div>
+      }
+    </section>
+
+    <section class="app-content" aria-labelledby="media-storage-heading">
+      <div class="app-row mcp-section-header">
+        <h2 id="media-storage-heading" class="app-subheading">
+          S3 Object Storage &amp; 60-Tage-Aufbewahrung
+        </h2>
+        <div class="z-cluster">
+          @if (isAdmin()) {
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="probingStorage()"
+              [disabled]="probingStorage() || !storageRes.hasValue()"
+              (click)="probeStorage()"
+            >
+              S3-Verbindung testen
+            </button>
+          }
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [loading]="storageRes.isLoading()"
+            [disabled]="probingStorage()"
+            (click)="refreshStorage()"
+          >
+            Aktualisieren
+          </button>
+        </div>
+      </div>
+
+      @if (storageRes.error()) {
+        <app-load-error
+          [error]="storageRes.error()"
+          title="Speicherstatus konnte nicht geladen werden"
+          (retry)="storageRes.reload()"
+        />
+      } @else if (storageRes.isLoading() && !storageRes.hasValue()) {
+        <app-loading label="Speicherstatus wird geladen" />
+      } @else if (storage(); as s) {
+        <z-panel title="Speicher-Backend &amp; Aufbewahrung" headingLevel="3">
+          <div class="app-content">
+            <div class="z-cluster">
+              <z-badge [status]="s.backend === 'local' ? 'neutral' : 'info'" dot>{{
+                storageBackendLabel(s.backend)
+              }}</z-badge>
+              <z-badge [status]="storageConfiguredBadge(s)" dot>{{
+                s.configured ? 'Konfiguriert' : 'Nicht konfiguriert'
+              }}</z-badge>
+              <z-badge [status]="storageHealthBadge(s)" dot>{{
+                storageHealthLabel(s)
+              }}</z-badge>
+              <z-badge status="info">{{ storageRetentionLabel(s.retentionDays) }}</z-badge>
+            </div>
+
+            <z-alert status="info" icon="info" title="S3-kompatible Speicher &amp; automatische Löschung">
+              Unterstützt S3-kompatible Anbieter wie AWS S3, MinIO, Cloudflare R2 und Hetzner Object
+              Storage.
+              @if (s.retentionDays > 0) {
+                Gespeicherte Medien werden nach {{ num(s.retentionDays) }}
+                {{ s.retentionDays === 1 ? 'Tag' : 'Tagen' }} automatisch gelöscht.
+              } @else {
+                Die automatische Löschung ist derzeit deaktiviert (Standard-Empfehlung: 60 Tage).
+              }
+            </z-alert>
+
+            @if (storageProbe(); as probe) {
+              <z-alert
+                [status]="probe.ok ? 'success' : 'warning'"
+                [icon]="probe.ok ? 'check' : 'warning'"
+                [title]="probe.ok ? 'Verbindungstest erfolgreich' : 'Verbindungstest fehlgeschlagen'"
+              >
+                Backend: <span class="z-mono">{{ probe.backend }}</span> · Latenz:
+                <span class="z-mono">{{ num(probe.latencyMs) }}&nbsp;ms</span>
+                @if (probe.message) {
+                  · {{ probe.message }}
+                }
+              </z-alert>
+            }
+
+            <dl class="app-facts">
+              <dt>Bucket</dt>
+              <dd class="z-mono">{{ s.bucket || '–' }}</dd>
+              <dt>Endpoint</dt>
+              <dd class="z-mono">{{ s.endpoint || '–' }}</dd>
+              <dt>Region</dt>
+              <dd class="z-mono">{{ s.region || '–' }}</dd>
+              <dt>Prefix</dt>
+              <dd class="z-mono">{{ s.prefix || '–' }}</dd>
+              <dt>Lokaler Spiegel</dt>
+              <dd>{{ s.localMirror ? 'Aktiv' : 'Aus' }}</dd>
+              <dt>Statusmeldung</dt>
+              <dd>{{ s.message || '–' }}</dd>
+            </dl>
+
+            @if (isAdmin()) {
+              <z-disclosure
+                title="S3-Zugangsdaten verwalten"
+                [summary]="s.configured ? 'Hinterlegt (write-only)' : 'Nicht hinterlegt'"
+              >
+                <div class="app-form">
+                  <p class="app-text z-subtle">
+                    Access Key ID, Secret Access Key und optionales Session Token werden
+                    verschlüsselt gespeichert und niemals wieder im Klartext angezeigt.
+                  </p>
+                  <z-field label="Access Key ID" for="s3-access-key-id">
+                    <input
+                      zInput
+                      mono
+                      type="text"
+                      autocomplete="off"
+                      id="s3-access-key-id"
+                      [value]="storageCredsDraft().accessKeyId"
+                      (input)="updateStorageCredsDraft('accessKeyId', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field label="Secret Access Key" for="s3-secret-access-key">
+                    <input
+                      zInput
+                      mono
+                      type="password"
+                      autocomplete="new-password"
+                      id="s3-secret-access-key"
+                      [value]="storageCredsDraft().secretAccessKey"
+                      (input)="updateStorageCredsDraft('secretAccessKey', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field
+                    label="Session Token (optional)"
+                    for="s3-session-token"
+                    hint="Nur für temporäre STS-Zugangsdaten erforderlich."
+                  >
+                    <input
+                      zInput
+                      mono
+                      type="password"
+                      autocomplete="new-password"
+                      id="s3-session-token"
+                      [value]="storageCredsDraft().sessionToken"
+                      (input)="updateStorageCredsDraft('sessionToken', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      [disabled]="!canSaveStorageCreds() || savingStorageCreds()"
+                      [loading]="savingStorageCreds()"
+                      (click)="saveStorageCredentials()"
+                    >
+                      Zugangsdaten speichern
+                    </button>
+                    @if (s.configured) {
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        [disabled]="deletingStorageCreds()"
+                        [loading]="deletingStorageCreds()"
+                        (click)="confirmDeleteStorageCredentials()"
+                      >
+                        Zugangsdaten löschen
+                      </button>
+                    }
+                  </div>
+                </div>
+              </z-disclosure>
+            }
+          </div>
+        </z-panel>
       }
     </section>
 
@@ -589,6 +785,9 @@ export class MediaAiPage {
   protected readonly caps = resource({
     loader: ({ abortSignal }) => this.api.mediaCapabilities(abortSignal),
   });
+  protected readonly storageRes = resource({
+    loader: ({ abortSignal }) => this.api.mediaStorageStatus(abortSignal),
+  });
   protected readonly serversRes = resource({
     loader: ({ abortSignal }) => this.api.mcpServers(abortSignal),
   });
@@ -596,6 +795,11 @@ export class MediaAiPage {
   // Live probe overrides keyed by server ID (cleared on manual refresh or secret change)
   private readonly serverOverrides = signal<Record<string, MCPServerStatus>>({});
   private readonly toolFilters = signal<Record<string, string>>({});
+  protected readonly storageProbe = signal<StorageProbeResult | null>(null);
+
+  protected readonly storage = computed<StorageStatus | null>(
+    () => resourceValue(this.storageRes) ?? null,
+  );
 
   protected readonly providers = computed<MediaProviderInfo[]>(
     () => resourceValue(this.caps)?.providers ?? [],
@@ -657,10 +861,16 @@ export class MediaAiPage {
   // Write-only form drafts (cleared immediately after save)
   private readonly keyDrafts = signal<Record<string, string>>({});
   private readonly secretDrafts = signal<Record<string, SecretFormState>>({});
+  protected readonly storageCredsDraft = signal<StorageCredentialsFormState>({
+    ...EMPTY_STORAGE_CREDENTIALS,
+  });
 
   // Busy guards
   protected readonly savingKeyId = signal<string | null>(null);
   protected readonly deletingKeyId = signal<string | null>(null);
+  protected readonly probingStorage = signal(false);
+  protected readonly savingStorageCreds = signal(false);
+  protected readonly deletingStorageCreds = signal(false);
   private readonly probingIds = signal<ReadonlySet<string>>(new Set());
   protected readonly bulkProbing = signal(false);
   protected readonly anyProbing = computed(
@@ -787,6 +997,140 @@ export class MediaAiPage {
       return 'neutral';
     }
     return s.healthy ? 'success' : 'danger';
+  }
+
+  protected storageBackendLabel(backend: StorageBackend): string {
+    return STORAGE_BACKEND_LABEL[backend] ?? backend;
+  }
+
+  protected storageConfiguredBadge(s: StorageStatus): 'success' | 'warning' | 'neutral' {
+    if (s.configured) {
+      return 'success';
+    }
+    return s.backend === 'local' ? 'neutral' : 'warning';
+  }
+
+  protected storageHealthBadge(s: StorageStatus): 'success' | 'danger' | 'neutral' {
+    const probe = this.storageProbe();
+    if (probe) {
+      return probe.ok ? 'success' : 'danger';
+    }
+    if (s.healthy === undefined) {
+      return 'neutral';
+    }
+    return s.healthy ? 'success' : 'danger';
+  }
+
+  protected storageHealthLabel(s: StorageStatus): string {
+    const probe = this.storageProbe();
+    if (probe) {
+      return probe.ok ? `Erreichbar (${formatNumber(probe.latencyMs)} ms)` : 'Nicht erreichbar';
+    }
+    if (s.healthy === undefined) {
+      return 'Nicht geprüft';
+    }
+    return s.healthy ? 'Erreichbar' : 'Nicht erreichbar';
+  }
+
+  protected storageRetentionLabel(days: number): string {
+    if (days <= 0) {
+      return 'Keine automatische Löschung';
+    }
+    return `${formatNumber(days)} ${days === 1 ? 'Tag' : 'Tage'} Aufbewahrung`;
+  }
+
+  protected refreshStorage(): void {
+    this.storageProbe.set(null);
+    this.storageRes.reload();
+  }
+
+  protected updateStorageCredsDraft(
+    field: keyof StorageCredentialsFormState,
+    value: string,
+  ): void {
+    this.storageCredsDraft.update((cur) => ({ ...cur, [field]: value }));
+  }
+
+  protected canSaveStorageCreds(): boolean {
+    const d = this.storageCredsDraft();
+    return !!(d.accessKeyId.trim() && d.secretAccessKey.trim());
+  }
+
+  protected async probeStorage(): Promise<void> {
+    if (this.probingStorage()) {
+      return;
+    }
+    this.probingStorage.set(true);
+    try {
+      const result = await this.api.testMediaStorage();
+      this.storageProbe.set(result);
+      const latency = `${formatNumber(result.latencyMs)} ms`;
+      this.toast.show(
+        result.ok
+          ? `Speicher erreichbar (${latency}): ${result.message || 'OK'}`
+          : `Speicher nicht erreichbar (${latency}): ${result.message || 'Fehler'}`,
+        { status: result.ok ? 'success' : 'warning' },
+      );
+      this.storageRes.reload();
+    } catch (e) {
+      this.toast.error(`Speichertest fehlgeschlagen: ${actionErrorMessage(e)}`);
+    } finally {
+      this.probingStorage.set(false);
+    }
+  }
+
+  protected async saveStorageCredentials(): Promise<void> {
+    if (this.savingStorageCreds() || !this.canSaveStorageCreds()) {
+      return;
+    }
+    const d = this.storageCredsDraft();
+    const body: StorageCredentialsRequest = {
+      accessKeyId: d.accessKeyId.trim(),
+      secretAccessKey: d.secretAccessKey.trim(),
+      sessionToken: d.sessionToken.trim() || undefined,
+    };
+    this.savingStorageCreds.set(true);
+    try {
+      await this.api.setMediaStorageCredentials(body);
+      this.storageCredsDraft.set({ ...EMPTY_STORAGE_CREDENTIALS });
+      this.storageProbe.set(null);
+      this.toast.success('S3-Zugangsdaten gespeichert');
+      this.storageRes.reload();
+    } catch (e) {
+      this.toast.error(`S3-Zugangsdaten nicht gespeichert: ${actionErrorMessage(e)}`);
+    } finally {
+      this.savingStorageCreds.set(false);
+    }
+  }
+
+  protected confirmDeleteStorageCredentials(): void {
+    if (this.deletingStorageCreds()) {
+      return;
+    }
+    this.dialog
+      .confirm({
+        title: 'S3-Zugangsdaten löschen?',
+        body: 'Die gespeicherten S3-Zugangsdaten werden entfernt. S3-Uploads und -Abrufe funktionieren erst nach erneuter Eingabe oder über Umgebungsvariablen.',
+        confirmLabel: 'Zugangsdaten löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      })
+      .subscribe(async (ok) => {
+        if (!ok || this.deletingStorageCreds()) {
+          return;
+        }
+        this.deletingStorageCreds.set(true);
+        try {
+          await this.api.deleteMediaStorageCredentials();
+          this.storageProbe.set(null);
+          this.toast.success('S3-Zugangsdaten gelöscht');
+          this.storageRes.reload();
+        } catch (e) {
+          this.toast.error(`S3-Zugangsdaten nicht gelöscht: ${actionErrorMessage(e)}`);
+        } finally {
+          this.deletingStorageCreds.set(false);
+        }
+      });
   }
 
   protected keyDraft(id: string): string {
