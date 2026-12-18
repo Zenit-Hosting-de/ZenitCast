@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // failingBody returns some bytes and then an error, like a connection that
@@ -173,5 +175,106 @@ func TestErrorFormatting(t *testing.T) {
 	}
 	if ErrorCode(errors.New("x")) != "" || ErrorCode(nil) != "" || ErrorCode(fmt.Errorf("w: %w", Transient(CodeServer, "", nil))) != CodeServer {
 		t.Fatal("ErrorCode")
+	}
+}
+
+func TestHTTPOptionsAndDefaults(t *testing.T) {
+	h := NewHTTP(HTTPOptions{})
+	o := h.Options()
+	if o.Timeout != 30*time.Second || o.DialTimeout != 10*time.Second || o.HeaderTimeout != 20*time.Second ||
+		o.UserAgent != "ZenitCast" || o.MaxBodyBytes != 1<<20 || o.Now == nil || o.Transport == nil {
+		t.Fatalf("unexpected effective options: %+v", o)
+	}
+}
+
+func TestRedactExpandedQueryTokens(t *testing.T) {
+	in := "fb_exchange_token=AAA&refresh_token=BBB&id_token=CCC&code_verifier=DDD&appsecret_proof=EEE&access_token=FFF"
+	got := Redact(in)
+	for _, leak := range []string{"AAA", "BBB", "CCC", "DDD", "EEE", "FFF"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("%q leaked in %q", leak, got)
+		}
+	}
+}
+
+func TestDo2xxOverLimitWithoutOutAndNon2xxTruncated(t *testing.T) {
+	// Valid JSON larger than maxBodyBytes must still fail on 2xx even without out.
+	h := NewHTTP(HTTPOptions{
+		MaxBodyBytes: 8,
+		Transport: staticTransport{
+			status: 200,
+			body:   func() io.ReadCloser { return io.NopCloser(strings.NewReader(`{"ok":true}`)) },
+		},
+	})
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.example/big", nil)
+	_, err := h.Do(req, nil)
+	e := asError(t, err)
+	if e.Code != CodeInvalidResponse || IsTransient(err) || !strings.Contains(e.Message, "zu groß") {
+		t.Fatalf("got %+v", e)
+	}
+
+	// Non-2xx larger than maxBodyBytes is truncated and keeps status classification.
+	h = NewHTTP(HTTPOptions{
+		MaxBodyBytes: 12,
+		Transport: staticTransport{
+			status: 422,
+			body:   func() io.ReadCloser { return io.NopCloser(strings.NewReader("0123456789ABCDEF")) },
+		},
+	})
+	req, _ = http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.example/err", nil)
+	_, err = h.Do(req, nil)
+	e = asError(t, err)
+	if e.Code != CodeRejected || e.Status != 422 || strings.Contains(e.Message, "CDEF") {
+		t.Fatalf("got %+v", e)
+	}
+}
+
+func TestDoDoesNotMutateCallerSecretsSlice(t *testing.T) {
+	h := NewHTTP(HTTPOptions{
+		Transport: staticTransport{
+			status: 200,
+			body:   func() io.ReadCloser { return io.NopCloser(strings.NewReader(`{}`)) },
+		},
+	})
+	backing := make([]string, 1, 8)
+	backing[0] = "caller-secret"
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.example/path?a=1", nil)
+	req.Header.Set("Authorization", "Bearer topsecret")
+	if _, err := h.Do(req, nil, backing...); err != nil {
+		t.Fatal(err)
+	}
+	full := backing[:cap(backing)]
+	for i := 1; i < len(full); i++ {
+		if full[i] != "" {
+			t.Fatalf("caller backing array mutated at index %d: %q", i, full[i])
+		}
+	}
+}
+
+func TestRetryAfterX24HourLimitAndParseResetOverflow(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	h := NewHTTP(HTTPOptions{Now: func() time.Time { return now }})
+
+	hdr := http.Header{}
+	hdr.Set("X-User-Limit-24hour-Remaining", "0")
+	hdr.Set("X-User-Limit-24hour-Reset", strconv.FormatInt(now.Add(5*time.Hour).Unix(), 10))
+	hdr.Set("X-Rate-Limit-Reset", strconv.FormatInt(now.Add(time.Minute).Unix(), 10))
+	if got := h.retryAfter(hdr, nil); got != 5*time.Hour {
+		t.Fatalf("24h reset = %v, want 5h", got)
+	}
+
+	hdr = http.Header{}
+	hdr.Set("X-User-Limit-24hour-Remaining", "0")
+	hdr.Set("X-User-Limit-24hour-Reset", "bad")
+	hdr.Set("X-Rate-Limit-Reset", strconv.FormatInt(now.Add(2*time.Minute).Unix(), 10))
+	if got := h.retryAfter(hdr, nil); got != 2*time.Minute {
+		t.Fatalf("24h fallback = %v, want 2m", got)
+	}
+
+	for _, huge := range []string{"1e30", "1e18", "1e15", "99999999999999999", "99999999999", "999999999"} {
+		d, ok := parseReset(huge, now)
+		if !ok || d != MaxRetryWait {
+			t.Fatalf("parseReset(%s) = (%v, %v), want (%v, true)", huge, d, ok, MaxRetryWait)
+		}
 	}
 }

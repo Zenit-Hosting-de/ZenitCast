@@ -637,7 +637,7 @@ func TestNormalizeServiceURL(t *testing.T) {
 			t.Errorf("%q: got %q %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"http://pds.example", "ftp://x", "https://u:p@host", "https://h/?q=1"} {
+	for _, in := range []string{"http://pds.example", "ftp://x", "https://u:p@host", "https://h/?q=1", "https://h/#frag"} {
 		if _, err := NormalizeServiceURL(in, DefaultService, false); err == nil {
 			t.Errorf("%q accepted", in)
 		}

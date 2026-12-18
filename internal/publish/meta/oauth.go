@@ -78,7 +78,7 @@ func (c *Connector) ExchangeLongLived(ctx context.Context, cfg ClientConfig, use
 
 func (c *Connector) tokenCall(ctx context.Context, params url.Values, secrets ...string) (Token, error) {
 	var tok Token
-	if _, err := c.do(ctx, graphCall{method: http.MethodGet, path: "/oauth/access_token", params: params}, &tok, secrets...); err != nil {
+	if _, err := c.do(ctx, graphCall{method: http.MethodPost, path: "/oauth/access_token", params: params}, &tok, secrets...); err != nil {
 		return Token{}, err
 	}
 	if tok.AccessToken == "" {

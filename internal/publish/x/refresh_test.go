@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -163,5 +165,168 @@ func TestRateLimitWait(t *testing.T) {
 				t.Fatalf("got %v %v, want %v %v", got, ok, tt.want, tt.ok)
 			}
 		})
+	}
+}
+
+func TestRateLimitTransportDefaultBlocksLoopback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	publish.TestingAllowInternalAddresses.Store(false)
+	t.Cleanup(func() { publish.TestingAllowInternalAddresses.Store(true) })
+
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+	if _, err := (&RateLimitTransport{}).RoundTrip(req); err == nil {
+		t.Fatal("expected loopback request to be blocked by default transport")
+	}
+	if defaultTransport() != defaultTransport() {
+		t.Fatal("defaultTransport must return a cached shared instance")
+	}
+}
+
+func TestRefreshTokenConcurrentDifferentAccounts(t *testing.T) {
+	entered := make(chan string, 2)
+	release := make(chan struct{})
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		rt := r.PostForm.Get("refresh_token")
+		entered <- rt
+		select {
+		case <-release:
+		case <-time.After(3 * time.Second):
+			t.Errorf("refresh for %s blocked waiting for another account", rt)
+		}
+		_, _ = fmt.Fprintf(w, `{"access_token":"acc-%s","expires_in":7200,"refresh_token":"next-%s"}`, rt, rt)
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		HTTP:       publish.NewHTTP(publish.HTTPOptions{Now: func() time.Time { return fixedNow }}),
+		ClientID:   "client-id",
+		APIBaseURL: srv.URL,
+		Now:        func() time.Time { return fixedNow },
+	})
+
+	errs := make(chan error, 2)
+	for _, rt := range []string{"rt-a", "rt-b"} {
+		go func(tok string) {
+			_, err := c.RefreshToken(context.Background(), Credentials{RefreshToken: tok})
+			errs <- err
+		}(rt)
+	}
+
+	seen := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		select {
+		case tok := <-entered:
+			seen[tok] = true
+		case <-time.After(2 * time.Second):
+			once.Do(func() { close(release) })
+			t.Fatalf("expected both accounts to refresh concurrently, saw %v", seen)
+		}
+	}
+	once.Do(func() { close(release) })
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.refreshLocksMu.Lock()
+	left := len(c.refreshLocks)
+	c.refreshLocksMu.Unlock()
+	if left != 0 {
+		t.Fatalf("expected refreshLocks map cleaned up, got %d entries", left)
+	}
+}
+
+func TestRotatedCacheCapped(t *testing.T) {
+	c := New(Options{})
+	base := fixedNow
+	for i := 0; i < maxRotatedEntries+50; i++ {
+		c.storeRotated(fmt.Sprintf("tok-%d", i), Credentials{AccessToken: "a"}, base.Add(time.Duration(i)*time.Second))
+	}
+	c.rotatedMu.Lock()
+	n := len(c.rotated)
+	_, hasOldest := c.rotated["tok-0"]
+	_, hasNewest := c.rotated[fmt.Sprintf("tok-%d", maxRotatedEntries+49)]
+	c.rotatedMu.Unlock()
+	if n != maxRotatedEntries || hasOldest || !hasNewest {
+		t.Fatalf("rotated cache cap broken: len=%d hasOldest=%v hasNewest=%v", n, hasOldest, hasNewest)
+	}
+}
+
+type cancelOnCloseBody struct {
+	rc interface {
+		Read([]byte) (int, error)
+		Close() error
+	}
+	cancel func()
+}
+
+func (b *cancelOnCloseBody) Read(p []byte) (int, error) { return b.rc.Read(p) }
+func (b *cancelOnCloseBody) Close() error {
+	err := b.rc.Close()
+	b.cancel()
+	return err
+}
+
+type cancelAfterResponseTransport struct {
+	base   http.RoundTripper
+	cancel func()
+}
+
+func (t cancelAfterResponseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err == nil && req.URL.Path == "/2/oauth2/token" {
+		resp.Body = &cancelOnCloseBody{rc: resp.Body, cancel: t.cancel}
+	}
+	return resp, err
+}
+
+func TestOnRefreshDetachedContextAndFallbackRetryAt(t *testing.T) {
+	var ctxErr error
+	var hasDeadline bool
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/2/oauth2/token":
+			_, _ = w.Write([]byte(`{"access_token":"new-acc","expires_in":7200,"refresh_token":"new-rt"}`))
+		case "/2/tweets":
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		HTTP: publish.NewHTTP(publish.HTTPOptions{
+			Now:       func() time.Time { return fixedNow },
+			Transport: cancelAfterResponseTransport{base: http.DefaultTransport, cancel: cancel},
+		}),
+		ClientID:   "client-id",
+		APIBaseURL: srv.URL,
+		Now:        func() time.Time { return fixedNow },
+		OnRefresh: func(rctx context.Context, _ publish.Account, _ publish.OAuthResult) error {
+			ctxErr = rctx.Err()
+			_, hasDeadline = rctx.Deadline()
+			return nil
+		},
+	})
+	expired := fixedNow
+	creds := validCreds()
+	creds.ExpiresAt = &expired
+	s := &session{acc: account(t, creds), creds: creds}
+	if err := c.refreshSession(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() == nil || ctxErr != nil || !hasDeadline {
+		t.Fatalf("onRefresh context must be detached with timeout: parentErr=%v ctxErr=%v hasDeadline=%v", ctx.Err(), ctxErr, hasDeadline)
+	}
+
+	_, err := c.Publish(context.Background(), account(t, validCreds()), publish.PostContent{Text: "hi"}, "")
+	var pe *publish.Error
+	if !errors.As(err, &pe) || pe.RetryAfter != DefaultRateLimitWait || !pe.RetryAt.Equal(fixedNow.Add(DefaultRateLimitWait)) {
+		t.Fatalf("fallback RetryAt not set: %+v", pe)
 	}
 }

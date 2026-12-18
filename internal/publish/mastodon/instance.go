@@ -1,6 +1,7 @@
 package mastodon
 
 import (
+	"container/list"
 	"context"
 	"net/http"
 	"sync"
@@ -35,33 +36,71 @@ func DefaultLimits() Limits {
 	return Limits{MaxCharacters: MaxLength, CharactersReservedPerURL: LinkLength}
 }
 
+// maxLimitsEntries bounds the in-memory instance limits cache.
+const maxLimitsEntries = 500
+
 type limitsEntry struct {
+	key     string
 	limits  Limits
 	expires time.Time
 }
 
 type limitsCache struct {
 	mu      sync.Mutex
-	entries map[string]limitsEntry
+	entries map[string]*list.Element
+	order   *list.List // front = most recently used
 }
 
 func (lc *limitsCache) get(key string, now time.Time) (Limits, bool) {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
-	e, ok := lc.entries[key]
-	if !ok || !now.Before(e.expires) {
+	el, ok := lc.entries[key]
+	if !ok {
 		return Limits{}, false
 	}
+	e := el.Value.(*limitsEntry)
+	if !now.Before(e.expires) {
+		lc.order.Remove(el)
+		delete(lc.entries, key)
+		return Limits{}, false
+	}
+	lc.order.MoveToFront(el)
 	return e.limits, true
 }
 
-func (lc *limitsCache) put(key string, l Limits, expires time.Time) {
+func (lc *limitsCache) put(key string, l Limits, expires, now time.Time) {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
 	if lc.entries == nil {
-		lc.entries = map[string]limitsEntry{}
+		lc.entries = map[string]*list.Element{}
 	}
-	lc.entries[key] = limitsEntry{limits: l, expires: expires}
+	if lc.order == nil {
+		lc.order = list.New()
+	}
+	if el, ok := lc.entries[key]; ok {
+		e := el.Value.(*limitsEntry)
+		e.limits = l
+		e.expires = expires
+		lc.order.MoveToFront(el)
+		return
+	}
+	if len(lc.entries) >= maxLimitsEntries {
+		for el := lc.order.Back(); el != nil; {
+			prev := el.Prev()
+			e := el.Value.(*limitsEntry)
+			if !now.Before(e.expires) {
+				lc.order.Remove(el)
+				delete(lc.entries, e.key)
+			}
+			el = prev
+		}
+		for len(lc.entries) >= maxLimitsEntries && lc.order.Len() > 0 {
+			oldest := lc.order.Back()
+			lc.order.Remove(oldest)
+			delete(lc.entries, oldest.Value.(*limitsEntry).key)
+		}
+	}
+	lc.entries[key] = lc.order.PushFront(&limitsEntry{key: key, limits: l, expires: expires})
 }
 
 // instanceDoc covers the relevant parts of GET /api/v2/instance and
@@ -111,7 +150,8 @@ func (c *Connector) InstanceLimits(ctx context.Context, instanceURL string) (Lim
 			return DefaultLimits(), nil
 		}
 		if l, ok := c.fetchLimits(ctx, base+path); ok {
-			c.limits.put(base, l, c.now().Add(c.instanceTTL))
+			now := c.now()
+			c.limits.put(base, l, now.Add(c.instanceTTL), now)
 			return l, nil
 		}
 	}
@@ -119,7 +159,8 @@ func (c *Connector) InstanceLimits(ctx context.Context, instanceURL string) (Lim
 		return DefaultLimits(), nil
 	}
 	l := DefaultLimits()
-	c.limits.put(base, l, c.now().Add(c.instanceFailureTTL))
+	now := c.now()
+	c.limits.put(base, l, now.Add(c.instanceFailureTTL), now)
 	return l, nil
 }
 

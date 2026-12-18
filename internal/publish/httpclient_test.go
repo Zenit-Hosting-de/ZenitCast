@@ -187,7 +187,7 @@ func TestDoRateLimitHeaders(t *testing.T) {
 		{"503 ratelimit-reset with quota left", 503, map[string]string{"RateLimit-Reset": "3600", "RateLimit-Remaining": "4999"}, 0},
 		{"503 structured with quota left", 503, map[string]string{"RateLimit": "limit=100, remaining=7, reset=600"}, 0},
 		{"503 retry-after with quota left", 503, map[string]string{"Retry-After": "4", "X-RateLimit-Reset": epoch(time.Hour), "X-RateLimit-Remaining": "3"}, 4 * time.Second},
-		{"capped", 429, map[string]string{"X-RateLimit-Reset": epoch(30 * 24 * time.Hour)}, maxRetryWait},
+		{"capped", 429, map[string]string{"X-RateLimit-Reset": epoch(30 * 24 * time.Hour)}, MaxRetryWait},
 		{"garbage", 429, map[string]string{"Retry-After": "soon", "RateLimit-Reset": "-3", "X-Rate-Limit-Reset": "NaN"}, 0},
 		{"500 ignores headers", 500, map[string]string{"Retry-After": "9"}, 0},
 	}

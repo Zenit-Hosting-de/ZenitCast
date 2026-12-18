@@ -21,7 +21,9 @@ import (
 // missing client configuration until one is supplied.
 type Options struct {
 	// HTTP is the shared client; nil selects publish.DefaultHTTP(). It is
-	// passed to every connector whose own options leave HTTP unset.
+	// passed to every connector whose own options leave HTTP unset, and its
+	// options (via HTTP.Options()) are propagated to Reddit.HTTP and
+	// Meta.HTTPOptions when those fields are completely zero.
 	HTTP *publish.HTTP
 	// ClientName and Website are used when registering OAuth apps
 	// (Mastodon). ClientName defaults to "ZenitCast".
@@ -47,6 +49,15 @@ func NewRegistry(o Options) *publish.Registry {
 	if o.X.HTTP == nil {
 		o.X.HTTP = o.HTTP
 	}
+	if o.HTTP != nil {
+		sharedOpts := o.HTTP.Options()
+		if isZeroHTTPOptions(o.Reddit.HTTP) {
+			o.Reddit.HTTP = sharedOpts
+		}
+		if isZeroHTTPOptions(o.Meta.HTTPOptions) {
+			o.Meta.HTTPOptions = sharedOpts
+		}
+	}
 	return publish.NewRegistry(
 		discord.New(discord.Options{HTTP: o.HTTP}),
 		mastodon.New(mastodon.Options{HTTP: o.HTTP, ClientName: o.ClientName, Website: o.Website}),
@@ -56,4 +67,15 @@ func NewRegistry(o Options) *publish.Registry {
 		reddit.New(o.Reddit),
 		meta.New(o.Meta),
 	)
+}
+
+func isZeroHTTPOptions(h publish.HTTPOptions) bool {
+	return h.Timeout == 0 &&
+		h.DialTimeout == 0 &&
+		h.HeaderTimeout == 0 &&
+		h.UserAgent == "" &&
+		h.MaxBodyBytes == 0 &&
+		h.Now == nil &&
+		h.Transport == nil &&
+		!h.AllowInternalAddresses
 }

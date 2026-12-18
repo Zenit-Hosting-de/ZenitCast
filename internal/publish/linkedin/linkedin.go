@@ -178,16 +178,11 @@ func (c *Connector) Render(pc publish.PostContent) string {
 }
 
 func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
-	issues := publish.ValidateLength(c.Render(pc), c.Capabilities())
-	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l) {
+	issues := publish.ValidateLength(EscapeCommentary(c.Render(pc)), c.Capabilities())
+	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	return issues
-}
-
-func validLink(l string) bool {
-	u, err := url.Parse(l)
-	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
 }
 
 var (
@@ -270,7 +265,7 @@ func (c *Connector) refreshSession(ctx context.Context, s *session) error {
 	s.creds = creds
 	s.refreshed = true
 	if c.onRefresh != nil {
-		res := publish.OAuthResult{Credentials: mustJSON(creds), Settings: s.acc.Settings,
+		res := publish.OAuthResult{Credentials: publish.MustJSON(creds), Settings: s.acc.Settings,
 			DisplayName: s.acc.DisplayName, ExpiresAt: creds.ExpiresAt}
 		// A failed save does not invalidate the new token: LinkedIn keeps
 		// the refresh token valid, so the next call can refresh again.
@@ -319,11 +314,6 @@ func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery str
 
 func asError(err error, target **publish.Error) bool { return errors.As(err, target) }
 
-func mustJSON(v any) json.RawMessage {
-	b, _ := json.Marshal(v)
-	return b
-}
-
 type postBody struct {
 	Author                    string       `json:"author"`
 	Commentary                string       `json:"commentary"`
@@ -356,10 +346,6 @@ func (c *Connector) visibility(st Settings) string {
 	return "PUBLIC"
 }
 
-// firstAttemptSkew tolerates clock differences to LinkedIn when comparing a
-// post's createdAt with publish.Attempt.FirstAttemptAt.
-const firstAttemptSkew = time.Minute
-
 // Publish creates an organization post. The rendered text becomes the
 // commentary (escaped as LinkedIn "little text"); LinkURL is attached as
 // article content. LinkedIn has no idempotency key: when a retry (see
@@ -370,11 +356,12 @@ const firstAttemptSkew = time.Minute
 // be taken for this post.
 func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, _ string) (publish.PublishResult, error) {
 	text := c.Render(pc)
-	if issues := publish.ValidateLength(text, c.Capabilities()); len(issues) > 0 {
+	escaped := EscapeCommentary(text)
+	if issues := publish.ValidateLength(escaped, c.Capabilities()); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
 	link := strings.TrimSpace(pc.LinkURL)
-	if link != "" && !validLink(link) {
+	if link != "" && !publish.ValidLink(link, false) {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Der Link ist keine gültige http(s)-Adresse.", nil)
 	}
 	s, err := c.session(ctx, acc)
@@ -383,7 +370,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	}
 	body := postBody{
 		Author:     OrganizationURN(s.orgID),
-		Commentary: EscapeCommentary(text),
+		Commentary: escaped,
 		Visibility: c.visibility(s.settings),
 		Distribution: distribution{
 			FeedDistribution:               "MAIN_FEED",
@@ -400,7 +387,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		var pe *publish.Error
 		if asError(err, &pe) && pe.Status == http.StatusUnprocessableEntity &&
 			strings.Contains(strings.ToLower(pe.Message), "duplicate") {
-			if at, ok := publish.AttemptFrom(ctx); !ok || at.Number > 1 {
+			if at, ok := publish.AttemptFrom(ctx); ok && at.Number > 1 {
 				if urn := postURNRe.FindString(pe.Message); urn != "" && c.createdSince(ctx, s, urn, at.FirstAttemptAt) {
 					return publish.PublishResult{ExternalID: urn, URL: PostURL(urn)}, nil
 				}
@@ -426,8 +413,8 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 }
 
 // createdSince reports whether the post urn was created since firstAttempt
-// (minus firstAttemptSkew). With a zero firstAttempt, or when the post's
-// createdAt cannot be read (best effort), it reports true.
+// (minus publish.FirstAttemptSkew). With a zero firstAttempt it reports true;
+// when the post's createdAt cannot be read it fails closed (returns false).
 func (c *Connector) createdSince(ctx context.Context, s *session, urn string, firstAttempt time.Time) bool {
 	if firstAttempt.IsZero() {
 		return true
@@ -436,9 +423,9 @@ func (c *Connector) createdSince(ctx context.Context, s *session, urn string, fi
 		CreatedAt int64 `json:"createdAt"`
 	}
 	if _, err := c.do(ctx, s, http.MethodGet, "/rest/posts/"+url.QueryEscape(urn), nil, &p, nil); err != nil || p.CreatedAt <= 0 {
-		return true
+		return false
 	}
-	return !time.UnixMilli(p.CreatedAt).Before(firstAttempt.Add(-firstAttemptSkew))
+	return !time.UnixMilli(p.CreatedAt).Before(firstAttempt.Add(-publish.FirstAttemptSkew))
 }
 
 // articleTitle derives a title for the article card from the first line of
@@ -508,7 +495,7 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 		st := resp.Elements[0].TotalShareStatistics
 		m.Impressions, m.Reach, m.Likes = st.ImpressionCount, st.UniqueImpressionsCount, st.LikeCount
 		m.Shares, m.Comments, m.Clicks = st.ShareCount, st.CommentCount, st.ClickCount
-		m.Raw = mustJSON(st)
+		m.Raw = publish.MustJSON(st)
 	}
 	return m, nil
 }

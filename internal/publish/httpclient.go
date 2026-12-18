@@ -42,9 +42,15 @@ type HTTPOptions struct {
 // logs. Safe for concurrent use.
 type HTTP struct {
 	client       *http.Client
+	opts         HTTPOptions
 	userAgent    string
 	maxBodyBytes int64
 	now          func() time.Time
+}
+
+// Options returns the effective options of h with defaults resolved.
+func (h *HTTP) Options() HTTPOptions {
+	return h.opts
 }
 
 // NewHTTP returns a client with the given options.
@@ -67,18 +73,18 @@ func NewHTTP(o HTTPOptions) *HTTP {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	rt := o.Transport
-	if rt == nil {
-		rt = NewTransport(o)
+	if o.Transport == nil {
+		o.Transport = NewTransport(o)
 	}
 	return &HTTP{
 		client: &http.Client{
 			Timeout:   o.Timeout,
-			Transport: rt,
+			Transport: o.Transport,
 			// Never follow redirects with credentials to other hosts; a
 			// redirect from a platform API is unexpected anyway.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		opts:         o,
 		userAgent:    o.UserAgent,
 		maxBodyBytes: o.MaxBodyBytes,
 		now:          o.Now,
@@ -160,7 +166,10 @@ type Response struct {
 // secrets are additional strings (tokens, webhook URLs) redacted from every
 // error message; the request URL and Authorization header are always redacted.
 func (h *HTTP) Do(req *http.Request, out any, secrets ...string) (*Response, error) {
-	secrets = append(secrets, req.URL.String(), req.URL.Path, req.URL.RawQuery, req.Header.Get("Authorization"))
+	allSecrets := make([]string, 0, len(secrets)+4)
+	allSecrets = append(allSecrets, secrets...)
+	allSecrets = append(allSecrets, req.URL.String(), req.URL.Path, req.URL.RawQuery, req.Header.Get("Authorization"))
+	secrets = allSecrets
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", h.userAgent)
 	}
@@ -174,13 +183,20 @@ func (h *HTTP) Do(req *http.Request, out any, secrets ...string) (*Response, err
 		return nil, networkError(req.Context(), host, err, secrets)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, h.maxBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, h.maxBodyBytes+1))
 	if err != nil {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return nil, Permanent(CodeInvalidResponse,
 				fmt.Sprintf("Antwort von %s konnte nicht gelesen werden.", host), redactErr(err, secrets))
 		}
 		body = nil
+	}
+	if int64(len(body)) > h.maxBodyBytes {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return nil, Permanent(CodeInvalidResponse,
+				fmt.Sprintf("Antwort von %s ist zu groß.", host), nil)
+		}
+		body = body[:h.maxBodyBytes]
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -261,10 +277,10 @@ func (h *HTTP) statusError(host string, status int, hdr http.Header, body []byte
 	return e
 }
 
-// maxRetryWait bounds every wait derived from response headers or bodies so
+// MaxRetryWait bounds every wait derived from response headers or bodies so
 // a bogus value (a reset far in the future, a misread timestamp) cannot park
 // a publication for months.
-const maxRetryWait = 7 * 24 * time.Hour
+const MaxRetryWait = 7 * 24 * time.Hour
 
 // epochThreshold separates Unix timestamps from deltas in reset headers:
 // values above it (2001-09-09) are absolute times, smaller ones are seconds
@@ -311,6 +327,11 @@ func (h *HTTP) retryAfter(hdr http.Header, body []byte) time.Duration {
 				return d
 			}
 		}
+		if strings.TrimSpace(hdr.Get("X-User-Limit-24hour-Remaining")) == "0" {
+			if d, ok := parseReset(hdr.Get("X-User-Limit-24hour-Reset"), now); ok {
+				return d
+			}
+		}
 		if d, ok := parseReset(hdr.Get("X-Rate-Limit-Reset"), now); ok {
 			return d
 		}
@@ -322,7 +343,7 @@ func (h *HTTP) retryAfter(hdr http.Header, body []byte) time.Duration {
 		}
 		return 0
 	}()
-	return min(d, maxRetryWait)
+	return min(d, MaxRetryWait)
 }
 
 // quotaLeft reports whether a rate-limit remaining header (RateLimit-Remaining,
@@ -361,13 +382,23 @@ func parseReset(v string, now time.Time) (time.Duration, bool) {
 	if err != nil || f < 0 || math.IsInf(f, 0) || math.IsNaN(f) {
 		return 0, false
 	}
+	maxAt := now.Add(MaxRetryWait)
 	switch {
 	case f > 1e12: // Unix milliseconds
+		if f >= float64(maxAt.UnixMilli()) {
+			return MaxRetryWait, true
+		}
 		return clampPositive(time.UnixMilli(int64(f)).Sub(now)), true
 	case f > epochThreshold:
+		if f >= float64(maxAt.Unix()) {
+			return MaxRetryWait, true
+		}
 		sec, frac := math.Modf(f)
 		return clampPositive(time.Unix(int64(sec), int64(frac*1e9)).Sub(now)), true
 	default:
+		if f >= MaxRetryWait.Seconds() {
+			return MaxRetryWait, true
+		}
 		return time.Duration(f * float64(time.Second)), true
 	}
 }
@@ -452,7 +483,7 @@ const Redacted = "[REDACTED]"
 var (
 	webhookPathRe = regexp.MustCompile(`/api/webhooks/[0-9]+/[A-Za-z0-9_.\-]+`)
 	bearerRe      = regexp.MustCompile(`(?i)\b(bearer|token)\s+[A-Za-z0-9_.~+/=\-]{8,}`)
-	queryTokenRe  = regexp.MustCompile(`(?i)\b(access_token|client_secret|code|token)=[^&\s"]+`)
+	queryTokenRe  = regexp.MustCompile(`(?i)\b(access_token|appsecret_proof|client_secret|code|code_verifier|fb_exchange_token|id_token|refresh_token|token)=[^&\s"]+`)
 )
 
 // Redact removes the given secrets (strings of at least 6 characters) and

@@ -143,7 +143,7 @@ func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account)
 	if err != nil {
 		return publish.OAuthResult{}, err
 	}
-	return publish.OAuthResult{Credentials: mustJSON(nc), Settings: acc.Settings, DisplayName: acc.DisplayName, ExpiresAt: nc.ExpiresAt}, nil
+	return publish.OAuthResult{Credentials: publish.MustJSON(nc), Settings: acc.Settings, DisplayName: acc.DisplayName, ExpiresAt: nc.ExpiresAt}, nil
 }
 
 // postingRoles may create organic posts for an organization.
@@ -224,7 +224,7 @@ func (c *Connector) BeginOAuth(ctx context.Context, settings json.RawMessage, re
 	if err != nil {
 		return publish.OAuthBegin{}, err
 	}
-	return publish.OAuthBegin{AuthorizeURL: c.AuthorizeURL(cfg.ClientID, redirectURI, state), Settings: mustJSON(st)}, nil
+	return publish.OAuthBegin{AuthorizeURL: c.AuthorizeURL(cfg.ClientID, redirectURI, state), Settings: publish.MustJSON(st)}, nil
 }
 
 // CompleteOAuth implements publish.OAuthConnector: it exchanges the code,
@@ -283,5 +283,5 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, _ json.RawMessa
 	if display == "" {
 		display = "LinkedIn-Organisation " + want
 	}
-	return publish.OAuthResult{Credentials: mustJSON(creds), Settings: mustJSON(st), DisplayName: display, ExpiresAt: creds.ExpiresAt}, nil
+	return publish.OAuthResult{Credentials: publish.MustJSON(creds), Settings: publish.MustJSON(st), DisplayName: display, ExpiresAt: creds.ExpiresAt}, nil
 }

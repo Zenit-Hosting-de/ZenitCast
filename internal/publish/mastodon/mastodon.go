@@ -100,9 +100,16 @@ type Connector struct {
 	now                func() time.Time
 	limits             limitsCache
 
-	// appLocks serializes app registration per AppStore key so concurrent
-	// connects to one instance register a single app.
-	appLocks sync.Map // appKey -> *sync.Mutex
+	// appLocks serializes app registration and deletion per AppStore key so
+	// concurrent connects to one instance register a single app. Entries are
+	// ref-counted and removed when no caller holds or waits on them.
+	appLocksMu sync.Mutex
+	appLocks   map[appKey]*refMutex
+}
+
+type refMutex struct {
+	mu   sync.Mutex
+	refs int
 }
 
 var (

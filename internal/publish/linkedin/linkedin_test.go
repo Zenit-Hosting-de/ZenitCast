@@ -178,12 +178,33 @@ func TestPublishDuplicateResolvesOriginal(t *testing.T) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = w.Write([]byte(`{"message":"Content is a duplicate of urn:li:share:123456","status":422}`))
 	})
-	res, err := f.c.Publish(context.Background(), account(t, validCreds()), publish.PostContent{Text: "x"}, "k")
+	// Without an explicit retry attempt in context, duplicate rejection is returned as-is.
+	if _, err := f.c.Publish(context.Background(), account(t, validCreds()), publish.PostContent{Text: "x"}, "k"); publish.ErrorCode(err) != publish.CodeRejected || publish.IsTransient(err) {
+		t.Fatalf("no attempt: err %v, want permanent rejection", err)
+	}
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2})
+	res, err := f.c.Publish(ctx, account(t, validCreds()), publish.PostContent{Text: "x"}, "k")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.ExternalID != "urn:li:share:123456" {
 		t.Fatalf("res %+v", res)
+	}
+}
+
+func TestValidateAndPublishCheckEscapedLength(t *testing.T) {
+	// 1600 '(' chars fit unescaped (<=3000) but expand to 3200 when escaped as '\('.
+	pc := publish.PostContent{Text: strings.Repeat("(", 1600)}
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s", r.Method, r.URL)
+	})
+	issues := f.c.Validate(pc)
+	if len(issues) != 1 || issues[0].Code != publish.IssueTooLong {
+		t.Fatalf("Validate issues = %v, want single IssueTooLong", issues)
+	}
+	_, err := f.c.Publish(context.Background(), account(t, validCreds()), pc, "k")
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || publish.IsTransient(err) {
+		t.Fatalf("Publish err = %v, want permanent CodeInvalidContent", err)
 	}
 }
 

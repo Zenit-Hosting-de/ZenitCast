@@ -113,6 +113,13 @@ func publishAttempt(c *Connector, acc publish.Account, a publish.Attempt) (publi
 	return c.Publish(ctx, acc, publish.PostContent{Text: "Hallo"}, "key")
 }
 
+func hasSentAt(state json.RawMessage) bool {
+	var st struct {
+		SentAt string `json:"sentAt"`
+	}
+	return len(state) > 0 && json.Unmarshal(state, &st) == nil && st.SentAt != ""
+}
+
 // Discord created the message but the answer was lost: the automatic retry
 // must not post again and asks the user to check the channel instead.
 func TestPublishLostAnswerIsNotRetried(t *testing.T) {
@@ -134,8 +141,7 @@ func TestPublishLostAnswerIsNotRetried(t *testing.T) {
 	if !publish.IsTransient(err) || posts.Load() != 1 {
 		t.Fatalf("first attempt: err %v posts %d", err, posts.Load())
 	}
-	var st attemptState
-	if json.Unmarshal(rec.state, &st) != nil || st.SentAt == "" {
+	if !hasSentAt(rec.state) {
 		t.Fatalf("state %s", rec.state)
 	}
 
@@ -187,13 +193,13 @@ func TestPublishRetryAfterUnsentRequest(t *testing.T) {
 	if _, err := publishAttempt(c, acc, rec.attempt(1, nil)); !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeNetwork {
 		t.Fatalf("dial failure: %v", err)
 	}
-	if earlierSent(rec.state) {
+	if hasSentAt(rec.state) {
 		t.Fatalf("dial failure kept sentAt: %s", rec.state)
 	}
 	if _, err := publishAttempt(c, acc, rec.attempt(2, rec.state)); publish.ErrorCode(err) != publish.CodeRateLimit {
 		t.Fatalf("rate limit: %v", err)
 	}
-	if earlierSent(rec.state) {
+	if hasSentAt(rec.state) {
 		t.Fatalf("429 kept sentAt: %s", rec.state)
 	}
 	res, err := publishAttempt(c, acc, rec.attempt(3, rec.state))

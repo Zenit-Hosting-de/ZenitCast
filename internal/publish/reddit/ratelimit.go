@@ -59,6 +59,9 @@ func baseTransport(o publish.HTTPOptions) http.RoundTripper {
 // defaultRateLimitWait is used for a 429 without any reset information.
 const defaultRateLimitWait = time.Minute
 
+// maxRateLimitEntries bounds the in-memory per-account rate-limit map.
+const maxRateLimitEntries = 1000
+
 // rateLimits tracks exhausted rate-limit windows per account.
 type rateLimits struct {
 	mu    sync.Mutex
@@ -68,11 +71,40 @@ type rateLimits struct {
 func newRateLimits() *rateLimits { return &rateLimits{until: map[string]time.Time{}} }
 
 func (r *rateLimits) block(key string, until time.Time) {
+	r.blockAt(key, until, time.Time{})
+}
+
+func (r *rateLimits) blockAt(key string, until, now time.Time) {
 	if key == "" {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.until == nil {
+		r.until = map[string]time.Time{}
+	}
+	if _, exists := r.until[key]; !exists && len(r.until) >= maxRateLimitEntries {
+		if !now.IsZero() {
+			for k, u := range r.until {
+				if !now.Before(u) {
+					delete(r.until, k)
+				}
+			}
+		}
+		for len(r.until) >= maxRateLimitEntries {
+			var (
+				minKey   string
+				minUntil time.Time
+				first    = true
+			)
+			for k, u := range r.until {
+				if first || u.Before(minUntil) {
+					minKey, minUntil, first = k, u, false
+				}
+			}
+			delete(r.until, minKey)
+		}
+	}
 	if until.After(r.until[key]) {
 		r.until[key] = until
 	}
@@ -98,6 +130,7 @@ func (r *rateLimits) check(key string, now time.Time) error {
 	e := publish.Transient(publish.CodeRateLimit,
 		fmt.Sprintf("Reddit: Rate-Limit erschöpft, nächster Versuch in %s.", wait.Round(time.Second)), nil)
 	e.RetryAfter = wait
+	e.RetryAt = until
 	return e
 }
 
@@ -138,7 +171,7 @@ func (r *rateLimits) observe(key string, h http.Header, now time.Time, err error
 		if wait <= 0 {
 			wait = defaultRateLimitWait
 		}
-		r.block(key, now.Add(wait))
+		r.blockAt(key, now.Add(wait), now)
 	}
 	if err == nil {
 		return nil
@@ -154,8 +187,11 @@ func (r *rateLimits) observe(key string, h http.Header, now time.Time, err error
 			if pe.RetryAfter <= 0 {
 				pe.RetryAfter = defaultRateLimitWait
 			}
+			pe.RetryAt = now.Add(pe.RetryAfter)
+		} else if pe.RetryAt.IsZero() {
+			pe.RetryAt = now.Add(pe.RetryAfter)
 		}
-		r.block(key, now.Add(pe.RetryAfter))
+		r.blockAt(key, pe.RetryAt, now)
 	case exhausted && pe.Status >= 400 && pe.Status < 500 && pe.Status != http.StatusUnauthorized &&
 		pe.Status != http.StatusForbidden && pe.Status != http.StatusNotFound:
 		wait := reset
@@ -163,7 +199,8 @@ func (r *rateLimits) observe(key string, h http.Header, now time.Time, err error
 			wait = defaultRateLimitWait
 		}
 		return &publish.Error{Kind: publish.KindTransient, Code: publish.CodeRateLimit, Status: pe.Status,
-			RetryAfter: wait, Message: "Reddit: Rate-Limit erschöpft (" + strings.TrimSuffix(pe.Message, ".") + ").", Err: pe.Err}
+			RetryAfter: wait, RetryAt: now.Add(wait),
+			Message: "Reddit: Rate-Limit erschöpft (" + strings.TrimSuffix(pe.Message, ".") + ").", Err: pe.Err}
 	}
 	return err
 }

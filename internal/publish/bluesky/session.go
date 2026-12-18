@@ -2,6 +2,7 @@ package bluesky
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -45,7 +46,16 @@ func (s *authState) secrets() []string {
 	return []string{s.creds.AppPassword, s.creds.AccessJwt, s.creds.RefreshJwt, s.access}
 }
 
+// maxSessions bounds the in-memory per-account session cache.
+const maxSessions = 500
+
+// onUpdateTimeout bounds the detached persistence callback after session renewal.
+const onUpdateTimeout = 10 * time.Second
+
 type sessionEntry struct {
+	id          uuid.UUID
+	elem        *list.Element
+	refs        int // protected by c.mu
 	mu          sync.Mutex
 	fingerprint string
 	state       *authState
@@ -70,15 +80,41 @@ func fingerprint(base string, c Credentials) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (c *Connector) entry(id uuid.UUID) *sessionEntry {
+func (c *Connector) acquireEntry(id uuid.UUID) *sessionEntry {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.sessions[id]
-	if !ok {
-		e = &sessionEntry{}
-		c.sessions[id] = e
+	if c.sessions == nil {
+		c.sessions = map[uuid.UUID]*sessionEntry{}
 	}
+	if c.sessionList == nil {
+		c.sessionList = list.New()
+	}
+	if e, ok := c.sessions[id]; ok {
+		e.refs++
+		c.sessionList.MoveToFront(e.elem)
+		return e
+	}
+	if len(c.sessions) >= maxSessions {
+		for el := c.sessionList.Back(); el != nil && len(c.sessions) >= maxSessions; {
+			prev := el.Prev()
+			cand := el.Value.(*sessionEntry)
+			if cand.refs == 0 {
+				c.sessionList.Remove(el)
+				delete(c.sessions, cand.id)
+			}
+			el = prev
+		}
+	}
+	e := &sessionEntry{id: id, refs: 1}
+	e.elem = c.sessionList.PushFront(e)
+	c.sessions[id] = e
 	return e
+}
+
+func (c *Connector) releaseEntry(e *sessionEntry) {
+	c.mu.Lock()
+	e.refs--
+	c.mu.Unlock()
 }
 
 // withSession runs fn with a valid session of the account. Calls of one
@@ -86,17 +122,25 @@ func (c *Connector) entry(id uuid.UUID) *sessionEntry {
 // When fn fails because the access token expired, the session is renewed
 // and fn runs once more.
 func (c *Connector) withSession(ctx context.Context, acc publish.Account, cfg config, fn func(*authState) error) error {
-	e := c.entry(acc.ID)
+	e := c.acquireEntry(acc.ID)
+	defer c.releaseEntry(e)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	fp := fingerprint(cfg.base, cfg.creds)
 	if e.state == nil || e.fingerprint != fp {
 		e.fingerprint = fp
-		e.state = &authState{base: cfg.base, creds: cfg.creds, access: cfg.creds.AccessJwt}
-		e.state.expiry, _ = jwtExpiry(cfg.creds.AccessJwt)
+		creds := cfg.creds
+		if creds.DID == "" && cfg.settings.DID != "" {
+			creds.DID = cfg.settings.DID
+		}
+		e.state = &authState{base: cfg.base, creds: creds, access: creds.AccessJwt}
+		e.state.expiry, _ = jwtExpiry(creds.AccessJwt)
 	}
 	s := e.state
+	if s.creds.DID == "" && cfg.settings.DID != "" {
+		s.creds.DID = cfg.settings.DID
+	}
 	if s.access == "" || (!s.expiry.IsZero() && c.now().Add(refreshMargin).After(s.expiry)) {
 		if err := c.renew(ctx, acc.ID, s); err != nil {
 			return err
@@ -147,7 +191,9 @@ func (c *Connector) renew(ctx context.Context, id uuid.UUID, s *authState) error
 	s.expiry, _ = jwtExpiry(resp.AccessJwt)
 	if c.onUpdate != nil {
 		blob, _ := json.Marshal(s.creds)
-		c.onUpdate(ctx, id, blob)
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onUpdateTimeout)
+		c.onUpdate(uctx, id, blob)
+		cancel()
 	}
 	return nil
 }

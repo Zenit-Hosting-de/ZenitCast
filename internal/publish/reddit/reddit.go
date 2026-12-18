@@ -13,10 +13,10 @@ package reddit
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -44,9 +44,6 @@ const (
 	// by the same user with the same title in the same subreddit that is
 	// younger than this is treated as the result of an earlier attempt.
 	DuplicateWindow = 24 * time.Hour
-	// firstAttemptSkew tolerates clock differences to Reddit (and its
-	// whole-second created_utc) when comparing with the first attempt time.
-	firstAttemptSkew = time.Minute
 	// refreshLeeway refreshes access tokens shortly before they expire.
 	refreshLeeway = 2 * time.Minute
 )
@@ -391,7 +388,7 @@ func (c *Connector) refreshSession(ctx context.Context, s *session) error {
 	s.creds = creds
 	s.refreshed = true
 	if c.onRefresh != nil {
-		res := publish.OAuthResult{Credentials: mustJSON(creds), Settings: s.acc.Settings,
+		res := publish.OAuthResult{Credentials: publish.MustJSON(creds), Settings: s.acc.Settings,
 			DisplayName: s.acc.DisplayName, ExpiresAt: creds.ExpiresAt}
 		// A failed save does not invalidate the new token: Reddit keeps the
 		// permanent refresh token valid, so the next call can refresh again.
@@ -435,11 +432,6 @@ func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery str
 	}
 }
 
-func mustJSON(v any) json.RawMessage {
-	b, _ := json.Marshal(v)
-	return b
-}
-
 // submitResponse is the api_type=json response of /api/submit.
 type submitResponse struct {
 	JSON struct {
@@ -475,8 +467,12 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		return publish.PublishResult{}, err
 	}
 	if at, ok := publish.AttemptFrom(ctx); idempotencyKey != "" && s.settings.Username != "" && (!ok || at.Number > 1) {
-		if res, ok := c.findExisting(ctx, s, p.Title, at.FirstAttemptAt); ok {
+		res, found, err := c.findExisting(ctx, s, p.Title, at.FirstAttemptAt)
+		switch {
+		case found:
 			return res, nil
+		case publish.IsTransient(err):
+			return publish.PublishResult{}, err
 		}
 	}
 	form := url.Values{
@@ -509,9 +505,10 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if _, err := c.do(ctx, s, http.MethodPost, "/api/submit", form, &resp); err != nil {
 		return publish.PublishResult{}, err
 	}
-	if err := submitError(resp); err != nil {
+	now := c.now()
+	if err := submitError(resp, now, s.creds.AccessToken, s.creds.RefreshToken); err != nil {
 		if pe := (*publish.Error)(nil); errors.As(err, &pe) && pe.Code == publish.CodeRateLimit && pe.RetryAfter > 0 {
-			c.limits.block(s.limitKey, c.now().Add(pe.RetryAfter))
+			c.limits.blockAt(s.limitKey, pe.RetryAt, now)
 		}
 		return publish.PublishResult{}, err
 	}
@@ -534,7 +531,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 var retryInRe = regexp.MustCompile(`(?i)(\d+)\s*(second|minute|hour)`)
 
 // submitError maps the errors array of a 200 response to *publish.Error.
-func submitError(resp submitResponse) error {
+func submitError(resp submitResponse, now time.Time, secrets ...string) error {
 	if len(resp.JSON.Errors) == 0 {
 		return nil
 	}
@@ -550,14 +547,19 @@ func submitError(resp submitResponse) error {
 	if msg != "" {
 		detail = code + ": " + msg
 	}
-	detail = publish.Redact(detail)
+	detail = publish.Redact(detail, secrets...)
 	switch code {
 	case "RATELIMIT":
 		pe := publish.Transient(publish.CodeRateLimit, "Reddit: Rate-Limit erreicht ("+detail+")", nil)
-		if r := resp.JSON.Ratelimit; r != nil && *r > 0 {
-			pe.RetryAfter = time.Duration(*r * float64(time.Second))
+		if r := resp.JSON.Ratelimit; r != nil && !math.IsNaN(*r) && !math.IsInf(*r, 0) && *r > 0 {
+			maxSec := float64(publish.MaxRetryWait / time.Second)
+			if *r >= maxSec {
+				pe.RetryAfter = publish.MaxRetryWait
+			} else {
+				pe.RetryAfter = time.Duration(*r * float64(time.Second))
+			}
 		} else if m := retryInRe.FindStringSubmatch(msg); m != nil {
-			n, _ := strconv.Atoi(m[1])
+			n, err := strconv.ParseInt(m[1], 10, 64)
 			unit := time.Second
 			switch strings.ToLower(m[2]) {
 			case "minute":
@@ -565,7 +567,14 @@ func submitError(resp submitResponse) error {
 			case "hour":
 				unit = time.Hour
 			}
-			pe.RetryAfter = time.Duration(n) * unit
+			if err != nil || n > int64(publish.MaxRetryWait/unit) {
+				pe.RetryAfter = publish.MaxRetryWait
+			} else if n > 0 {
+				pe.RetryAfter = time.Duration(n) * unit
+			}
+		}
+		if pe.RetryAfter > 0 {
+			pe.RetryAt = now.Add(pe.RetryAfter)
 		}
 		return pe
 	case "USER_REQUIRED", "NOT_AUTHORIZED":
@@ -609,17 +618,18 @@ func permalinkURL(p string) string {
 
 // findExisting looks for a post with the same title by the account's user
 // among the subreddit's newest posts. Only posts created since firstAttempt
-// (minus firstAttemptSkew) count; without a first attempt time, posts within
-// DuplicateWindow. Failures are ignored (best effort).
-func (c *Connector) findExisting(ctx context.Context, s *session, title string, firstAttempt time.Time) (publish.PublishResult, bool) {
+// (minus publish.FirstAttemptSkew) count; without a first attempt time, posts
+// within DuplicateWindow. Lookup errors are returned so callers can abort on
+// transient failures.
+func (c *Connector) findExisting(ctx context.Context, s *session, title string, firstAttempt time.Time) (publish.PublishResult, bool, error) {
 	var l listing
 	path := "/r/" + url.PathEscape(s.subreddit) + "/new?limit=50&raw_json=1"
 	if _, err := c.do(ctx, s, http.MethodGet, path, nil, &l); err != nil {
-		return publish.PublishResult{}, false
+		return publish.PublishResult{}, false, err
 	}
 	cutoff := c.now().Add(-DuplicateWindow)
 	if !firstAttempt.IsZero() {
-		cutoff = firstAttempt.Add(-firstAttemptSkew)
+		cutoff = firstAttempt.Add(-publish.FirstAttemptSkew)
 	}
 	for _, ch := range l.Data.Children {
 		d := ch.Data
@@ -633,9 +643,9 @@ func (c *Connector) findExisting(ctx context.Context, s *session, title string, 
 		if u == "" {
 			u = "https://www.reddit.com/comments/" + d.ID + "/"
 		}
-		return publish.PublishResult{ExternalID: d.Name, URL: u}, true
+		return publish.PublishResult{ExternalID: d.Name, URL: u}, true, nil
 	}
-	return publish.PublishResult{}, false
+	return publish.PublishResult{}, false, nil
 }
 
 // FetchMetrics reads score (as Likes) and num_comments (as Comments) from
@@ -675,7 +685,7 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 		if d.RemovedBy != nil && *d.RemovedBy != "" {
 			raw["removed_by_category"] = *d.RemovedBy
 		}
-		return &publish.Metrics{Likes: d.Score, Comments: d.NumComments, Raw: mustJSON(raw)}, nil
+		return &publish.Metrics{Likes: d.Score, Comments: d.NumComments, Raw: publish.MustJSON(raw)}, nil
 	}
 	return nil, publish.Permanent(publish.CodeNotFound, "Der Reddit-Beitrag wurde nicht gefunden.", nil)
 }

@@ -39,6 +39,7 @@ const (
 	CodeInvalidContent   = "invalid-content"   // content failed local validation
 	CodePlatformDisabled = "platform-disabled" // platform turned off in the platforms document
 	CodeMissed           = "missed"            // planned time lies too far back (downtime), not posted
+	CodeUncertain        = "uncertain"         // earlier attempt may have succeeded; manual check needed
 )
 
 // Error is the error type returned by connectors. Message is safe to show in

@@ -126,3 +126,51 @@ func TestRateLimitsBlock(t *testing.T) {
 		t.Fatal("expired block not removed")
 	}
 }
+
+func TestRateLimitsRetryAtAndBound(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	r := newRateLimits()
+
+	// check sets RetryAt == until.
+	until := now.Add(45 * time.Second)
+	r.blockAt("k1", until, now)
+	pe := r.check("k1", now).(*publish.Error)
+	if pe.RetryAfter != 45*time.Second || !pe.RetryAt.Equal(until) {
+		t.Fatalf("check: RetryAfter=%v RetryAt=%v", pe.RetryAfter, pe.RetryAt)
+	}
+
+	// observe 429 sets RetryAt.
+	h := http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"30"}}
+	e429 := r.observe("k2", h, now, &publish.Error{Kind: publish.KindTransient, Code: publish.CodeRateLimit, Status: 429}).(*publish.Error)
+	if e429.RetryAfter != 30*time.Second || !e429.RetryAt.Equal(now.Add(30*time.Second)) {
+		t.Fatalf("429: RetryAfter=%v RetryAt=%v", e429.RetryAfter, e429.RetryAt)
+	}
+
+	// observe exhausted-4xx sets RetryAt.
+	e400 := r.observe("k3", h, now, &publish.Error{Kind: publish.KindPermanent, Code: publish.CodeRejected, Status: 400}).(*publish.Error)
+	if e400.RetryAfter != 30*time.Second || !e400.RetryAt.Equal(now.Add(30*time.Second)) {
+		t.Fatalf("400 exhausted: RetryAfter=%v RetryAt=%v", e400.RetryAfter, e400.RetryAt)
+	}
+
+	// Bounding: expired entries are pruned first, then earliest-expiring evicted.
+	r2 := newRateLimits()
+	r2.blockAt("expired", now.Add(-time.Second), now)
+	r2.blockAt("soonest", now.Add(time.Minute), now)
+	for i := 0; i < maxRateLimitEntries-1; i++ {
+		r2.blockAt("k-"+string(rune(i/100+'a'))+"-"+time.Duration(i).String(), now.Add(time.Hour), now)
+	}
+	if _, ok := r2.until["expired"]; ok {
+		t.Fatal("expired entry not pruned")
+	}
+	if len(r2.until) != maxRateLimitEntries {
+		t.Fatalf("len = %d, want %d", len(r2.until), maxRateLimitEntries)
+	}
+	// Adding one more active key must evict "soonest".
+	r2.blockAt("overflow", now.Add(2*time.Hour), now)
+	if len(r2.until) != maxRateLimitEntries {
+		t.Fatalf("len after overflow = %d, want %d", len(r2.until), maxRateLimitEntries)
+	}
+	if _, ok := r2.until["soonest"]; ok {
+		t.Fatal("earliest-expiring entry was not evicted")
+	}
+}

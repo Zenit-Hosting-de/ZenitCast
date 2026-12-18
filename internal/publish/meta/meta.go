@@ -311,7 +311,7 @@ func (c *Connector) ValidateFor(_ context.Context, acc publish.Account, pc publi
 
 func validatePage(pc publish.PostContent, caps publish.Capabilities) []publish.Issue {
 	issues := publish.ValidateLength(pc.Render(), caps)
-	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l, false) {
+	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	return issues
@@ -326,7 +326,7 @@ func validateInstagram(pc publish.PostContent, st Settings) []publish.Issue {
 			Message: fmt.Sprintf("Instagram erlaubt höchstens %d Hashtags, der Beitrag enthält %d.", InstagramMaxHashtags, n),
 		})
 	}
-	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l, false) {
+	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	img := strings.TrimSpace(st.ImageURL)
@@ -337,7 +337,7 @@ func validateInstagram(pc publish.PostContent, st Settings) []publish.Issue {
 			Message: "Instagram veröffentlicht nur Beiträge mit Bild. Hinterlege in den Kontoeinstellungen eine " +
 				"öffentliche Bild-URL (JPEG, https), bis Medien unterstützt werden.",
 		})
-	case !validLink(img, true):
+	case !publish.ValidLink(img, true):
 		issues = append(issues, publish.Issue{Code: IssueMediaInvalid, Message: "Die Bild-URL für Instagram muss eine öffentliche https-Adresse sein."})
 	}
 	return issues
@@ -346,14 +346,6 @@ func validateInstagram(pc publish.PostContent, st Settings) []publish.Issue {
 var hashtagRe = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_&/])#[\p{L}\p{N}_]+`)
 
 func countHashtags(s string) int { return len(hashtagRe.FindAllStringIndex(s, -1)) }
-
-func validLink(l string, httpsOnly bool) bool {
-	u, err := url.Parse(l)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	return u.Scheme == "https" || (!httpsOnly && u.Scheme == "http")
-}
 
 var (
 	idRe     = regexp.MustCompile(`^[0-9]{1,30}$`)
@@ -432,8 +424,15 @@ func (c *Connector) publishPage(ctx context.Context, s session, pc publish.PostC
 	if l := strings.TrimSpace(pc.LinkURL); l != "" {
 		params.Set("link", l)
 	}
+	guard, err := publish.BeginAttemptGuard(ctx, nil,
+		"Der vorherige Sendeversuch an Facebook hat möglicherweise bereits funktioniert. Prüfe die Seite vor einem erneuten Senden.")
+	if err != nil {
+		return publish.PublishResult{}, err
+	}
 	var res idResponse
-	if _, err := c.do(ctx, s.call(http.MethodPost, "/"+s.settings.PageID+"/feed", params), &res); err != nil {
+	_, err = c.do(guard.TraceContext(ctx), s.call(http.MethodPost, "/"+s.settings.PageID+"/feed", params), &res)
+	guard.Finish(ctx, err)
+	if err != nil {
 		return publish.PublishResult{}, err
 	}
 	if !postIDRe.MatchString(res.ID) {
@@ -447,10 +446,6 @@ type igAttemptState struct {
 	// ContainerID of the media container the latest attempt created.
 	ContainerID string `json:"containerId"`
 }
-
-// igFirstAttemptSkew tolerates clock differences to Instagram when
-// comparing a media timestamp with publish.Attempt.FirstAttemptAt.
-const igFirstAttemptSkew = time.Minute
 
 // publishInstagram creates a media container and publishes it. The
 // container ID is persisted with publish.Attempt before media_publish, so
@@ -511,7 +506,7 @@ func (c *Connector) instagramResult(ctx context.Context, s session, id string) p
 		Permalink string `json:"permalink"`
 	}
 	if _, err := c.do(ctx, s.call(http.MethodGet, "/"+id, url.Values{"fields": {"permalink"}}), &pl); err == nil &&
-		validLink(pl.Permalink, true) {
+		publish.ValidLink(pl.Permalink, true) {
 		res.URL = pl.Permalink
 	}
 	return res
@@ -550,7 +545,7 @@ func (c *Connector) resumeInstagram(ctx context.Context, s session, at publish.A
 }
 
 // findInstagramMedia looks for the account's media with the given caption
-// published since firstAttempt (minus igFirstAttemptSkew). It is used for a
+// published since firstAttempt (minus publish.FirstAttemptSkew). It is used for a
 // container that is PUBLISHED, so a miss is a permanent error rather than a
 // reason to post again.
 func (c *Connector) findInstagramMedia(ctx context.Context, s session, caption string, firstAttempt time.Time) (string, error) {
@@ -571,7 +566,7 @@ func (c *Connector) findInstagramMedia(ctx context.Context, s session, caption s
 		}
 		if !firstAttempt.IsZero() {
 			ts, err := time.Parse("2006-01-02T15:04:05-0700", m.Timestamp)
-			if err != nil || ts.Before(firstAttempt.Add(-igFirstAttemptSkew)) {
+			if err != nil || ts.Before(firstAttempt.Add(-publish.FirstAttemptSkew)) {
 				continue
 			}
 		}

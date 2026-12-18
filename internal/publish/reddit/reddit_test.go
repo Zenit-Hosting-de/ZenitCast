@@ -3,6 +3,7 @@ package reddit
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -769,5 +770,79 @@ func TestPublishDuplicateCheckIgnoresPostsBeforeFirstAttempt(t *testing.T) {
 	res, err = f.c.Publish(ctx, acc, pc, "idem")
 	if err != nil || res.ExternalID != "t3_old" || submits.Load() != 1 {
 		t.Fatalf("late retry: %+v %v submits %d", res, err, submits.Load())
+	}
+}
+
+func TestSplitTitleEllipsis(t *testing.T) {
+	title, rest := splitTitle("Warten…\nZweite Zeile", TitleFirstSentence)
+	if title != "Warten…" || rest != "Zweite Zeile" {
+		t.Fatalf("end-of-line ellipsis: title=%q rest=%q", title, rest)
+	}
+	title, rest = splitTitle("Warten… Weiter geht es\nZweite Zeile", TitleFirstSentence)
+	if title != "Warten…" || rest != "Weiter geht es\nZweite Zeile" {
+		t.Fatalf("mid-line ellipsis: title=%q rest=%q", title, rest)
+	}
+}
+
+func TestPublishFindExistingTransientErrorAborts(t *testing.T) {
+	var submits atomic.Int32
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/r/zenit/new" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		submits.Add(1)
+		_, _ = w.Write([]byte(`{"json":{"errors":[],"data":{"url":"u","id":"n1","name":"t3_n1"}}}`))
+	})
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2, FirstAttemptAt: t0.Add(-time.Minute)})
+	_, err := f.c.Publish(ctx, defaultAccount(t), publish.PostContent{Text: "Big news\nbody"}, "idem")
+	if err == nil || !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeServer {
+		t.Fatalf("err = %v, want transient CodeServer", err)
+	}
+	if submits.Load() != 0 {
+		t.Fatalf("submit called %d times after transient findExisting error", submits.Load())
+	}
+}
+
+func TestSubmitErrorClampingRedactionAndRetryAt(t *testing.T) {
+	now := t0
+	floatPtr := func(v float64) *float64 { return &v }
+	makeResp := func(r *float64, msg string) submitResponse {
+		var resp submitResponse
+		resp.JSON.Ratelimit = r
+		resp.JSON.Errors = [][]any{{"RATELIMIT", msg}}
+		return resp
+	}
+
+	// Huge float clamps to MaxRetryWait and sets RetryAt.
+	err := submitError(makeResp(floatPtr(1e30), "slow down"), now, accessToken, refreshToken)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	pe := err.(*publish.Error)
+	if pe.RetryAfter != publish.MaxRetryWait || !pe.RetryAt.Equal(now.Add(publish.MaxRetryWait)) {
+		t.Fatalf("huge float: RetryAfter=%v RetryAt=%v", pe.RetryAfter, pe.RetryAt)
+	}
+
+	// NaN / +Inf / -Inf do not panic or set bogus RetryAfter.
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -5} {
+		pe = submitError(makeResp(floatPtr(bad), "no digit"), now).(*publish.Error)
+		if pe.RetryAfter != 0 || !pe.RetryAt.IsZero() {
+			t.Fatalf("float %v: RetryAfter=%v RetryAt=%v", bad, pe.RetryAfter, pe.RetryAt)
+		}
+	}
+
+	// Huge regex duration clamps to MaxRetryWait (no int64 overflow).
+	pe = submitError(makeResp(nil, "try again in 999999999999999999999 hours"), now).(*publish.Error)
+	if pe.RetryAfter != publish.MaxRetryWait || !pe.RetryAt.Equal(now.Add(publish.MaxRetryWait)) {
+		t.Fatalf("regex overflow: RetryAfter=%v RetryAt=%v", pe.RetryAfter, pe.RetryAt)
+	}
+
+	// Account tokens are redacted from submitError messages.
+	err = submitError(makeResp(floatPtr(10), "bad "+accessToken+" and "+refreshToken), now, accessToken, refreshToken)
+	assertNoSecret(t, err)
+	pe = err.(*publish.Error)
+	if pe.RetryAfter != 10*time.Second || !pe.RetryAt.Equal(now.Add(10*time.Second)) {
+		t.Fatalf("normal float: RetryAfter=%v RetryAt=%v", pe.RetryAfter, pe.RetryAt)
 	}
 }

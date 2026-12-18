@@ -3,6 +3,7 @@ package meta
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -168,7 +169,8 @@ func (c *Connector) insights(ctx context.Context, s session, id string, metrics 
 	}
 	gc := s.call(http.MethodGet, "/"+id+"/insights", url.Values{"metric": {strings.Join(metrics, ",")}})
 	if _, err := c.do(ctx, gc, &resp); err != nil {
-		if publish.IsTransient(err) {
+		var pe *publish.Error
+		if publish.IsTransient(err) || (errors.As(err, &pe) && pe.Status == http.StatusUnauthorized) {
 			return nil, err
 		}
 		return out, nil

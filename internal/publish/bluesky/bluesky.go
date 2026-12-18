@@ -10,6 +10,7 @@
 package bluesky
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -124,9 +125,16 @@ type Connector struct {
 	onUpdate       SessionUpdateFunc
 	now            func() time.Time
 
-	mu       sync.Mutex
-	sessions map[uuid.UUID]*sessionEntry
-	attempts map[string]string // idempotency key → createdAt of an unconfirmed attempt
+	mu          sync.Mutex
+	sessions    map[uuid.UUID]*sessionEntry
+	sessionList *list.List
+	attempts    map[string]*list.Element // idempotency key → attemptEntry
+	attemptList *list.List
+}
+
+type attemptEntry struct {
+	key       string
+	createdAt string
 }
 
 var (
@@ -159,7 +167,8 @@ func New(o Options) *Connector {
 	return &Connector{
 		http: o.HTTP, allowHTTP: o.AllowInsecureHTTP, defaultService: o.DefaultServiceURL,
 		webURL: strings.TrimRight(o.WebURL, "/"), previewer: o.Previewer, onUpdate: o.OnSessionUpdate, now: o.Now,
-		sessions: map[uuid.UUID]*sessionEntry{}, attempts: map[string]string{},
+		sessions: map[uuid.UUID]*sessionEntry{}, sessionList: list.New(),
+		attempts: map[string]*list.Element{}, attemptList: list.New(),
 	}
 }
 
@@ -204,15 +213,10 @@ func (c *Connector) ValidateFor(_ context.Context, acc publish.Account, pc publi
 
 func validate(pc publish.PostContent, shorten bool) []publish.Issue {
 	issues := validateText(BuildRichText(pc.Render(), shorten).Text)
-	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l) {
+	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	return issues
-}
-
-func validLink(l string) bool {
-	u, err := url.Parse(l)
-	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
 }
 
 // validateText checks the 300 grapheme and 3000 byte limits.
@@ -249,7 +253,7 @@ func NormalizeServiceURL(raw, def string, allowHTTP bool) (string, error) {
 		raw = "https://" + raw
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return "", publish.Permanent(publish.CodeInvalidAccount, "Die Adresse des Bluesky-Servers ist ungültig.", nil)
 	}
 	switch u.Scheme {
@@ -353,7 +357,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
 	cardLink := strings.TrimSpace(pc.LinkURL)
-	if !validLink(cardLink) {
+	if !publish.ValidLink(cardLink, false) {
 		cardLink = ""
 		if len(rt.Links) > 0 {
 			cardLink = rt.Links[0]
@@ -364,42 +368,64 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if err != nil {
 		return publish.PublishResult{}, err
 	}
-	var res publish.PublishResult
-	err = c.withSession(ctx, acc, cfg, func(s *authState) error {
-		if retry {
-			ref, err := c.findRecord(ctx, s, rt.Text, createdAt)
-			if err != nil {
-				return err
+	var (
+		res   publish.PublishResult
+		found bool
+	)
+	if retry {
+		err = c.withSession(ctx, acc, cfg, func(s *authState) error {
+			ref, ferr := c.findRecord(ctx, s, rt.Text, createdAt)
+			if ferr != nil {
+				return ferr
 			}
 			if ref != nil {
 				res = c.result(s, *ref)
-				return nil
+				found = true
 			}
+			return nil
+		})
+		if err == nil && !found {
 			// The earlier attempt created nothing: post with the current
 			// time so that a post delayed by backoff is not backdated.
-			if createdAt, err = c.restartAttempt(ctx, idempotencyKey); err != nil {
-				return err
-			}
+			createdAt, err = c.restartAttempt(ctx, idempotencyKey)
 		}
-		post := Post{Type: PostCollection, Text: rt.Text, CreatedAt: createdAt, Facets: rt.Facets, Langs: cfg.settings.Languages}
+	}
+	if err == nil && !found {
+		var baseEmbed *Embed
+		var thumb *thumbUpload
 		if cardLink != "" && boolOr(cfg.settings.LinkCard, true) {
-			embed, err := c.linkEmbed(ctx, s, cardLink)
-			if err != nil {
-				return err
+			baseEmbed, thumb = c.buildLinkEmbed(ctx, cardLink)
+		}
+		err = c.withSession(ctx, acc, cfg, func(s *authState) error {
+			if derr := requireDID(s); derr != nil {
+				return derr
 			}
-			post.Embed = embed
-		}
-		var ref recordRef
-		in := createRecordInput{Repo: s.creds.DID, Collection: PostCollection, Record: post}
-		if err := c.xrpc(ctx, http.MethodPost, s.base, "com.atproto.repo.createRecord", nil, in, s.access, &ref, s.secrets()...); err != nil {
-			return err
-		}
-		if ref.URI == "" {
-			return publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat keine Beitrags-URI zurückgegeben.", nil)
-		}
-		res = c.result(s, ref)
-		return nil
-	})
+			post := Post{Type: PostCollection, Text: rt.Text, CreatedAt: createdAt, Facets: rt.Facets, Langs: cfg.settings.Languages}
+			if baseEmbed != nil {
+				emb := *baseEmbed
+				if thumb != nil {
+					blob, berr := c.uploadThumb(ctx, s, *thumb)
+					if isExpiredToken(berr) {
+						return berr
+					}
+					if berr == nil && len(blob) > 0 {
+						emb.External.Thumb = blob
+					}
+				}
+				post.Embed = &emb
+			}
+			var ref recordRef
+			in := createRecordInput{Repo: s.creds.DID, Collection: PostCollection, Record: post}
+			if xerr := c.xrpc(ctx, http.MethodPost, s.base, "com.atproto.repo.createRecord", nil, in, s.access, &ref, s.secrets()...); xerr != nil {
+				return xerr
+			}
+			if ref.URI == "" {
+				return publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat keine Beitrags-URI zurückgegeben.", nil)
+			}
+			res = c.result(s, ref)
+			return nil
+		})
+	}
 	c.endAttempt(ctx, idempotencyKey, err)
 	if err != nil {
 		return publish.PublishResult{}, err
@@ -460,13 +486,23 @@ func (c *Connector) beginAttempt(ctx context.Context, key string) (string, bool,
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if at, ok := c.attempts[key]; ok {
-		return at, true, nil
+	if c.attempts == nil {
+		c.attempts = map[string]*list.Element{}
 	}
-	if len(c.attempts) >= maxAttempts {
-		c.attempts = map[string]string{}
+	if c.attemptList == nil {
+		c.attemptList = list.New()
 	}
-	c.attempts[key] = now
+	if el, ok := c.attempts[key]; ok {
+		c.attemptList.MoveToBack(el)
+		return el.Value.(*attemptEntry).createdAt, true, nil
+	}
+	for len(c.attempts) >= maxAttempts && c.attemptList.Len() > 0 {
+		oldest := c.attemptList.Front()
+		c.attemptList.Remove(oldest)
+		delete(c.attempts, oldest.Value.(*attemptEntry).key)
+	}
+	el := c.attemptList.PushBack(&attemptEntry{key: key, createdAt: now})
+	c.attempts[key] = el
 	return now, false, nil
 }
 
@@ -477,8 +513,27 @@ func (c *Connector) restartAttempt(ctx context.Context, key string) (string, err
 	if at, ok := persistentAttempt(ctx, key); ok {
 		return now, saveAttempt(ctx, at, now)
 	}
+	if key == "" {
+		return now, nil
+	}
 	c.mu.Lock()
-	c.attempts[key] = now
+	if c.attempts == nil {
+		c.attempts = map[string]*list.Element{}
+	}
+	if c.attemptList == nil {
+		c.attemptList = list.New()
+	}
+	if el, ok := c.attempts[key]; ok {
+		el.Value.(*attemptEntry).createdAt = now
+		c.attemptList.MoveToBack(el)
+	} else {
+		for len(c.attempts) >= maxAttempts && c.attemptList.Len() > 0 {
+			oldest := c.attemptList.Front()
+			c.attemptList.Remove(oldest)
+			delete(c.attempts, oldest.Value.(*attemptEntry).key)
+		}
+		c.attempts[key] = c.attemptList.PushBack(&attemptEntry{key: key, createdAt: now})
+	}
 	c.mu.Unlock()
 	return now, nil
 }
@@ -492,12 +547,25 @@ func (c *Connector) endAttempt(ctx context.Context, key string, err error) {
 		return
 	}
 	c.mu.Lock()
-	delete(c.attempts, key)
+	if el, ok := c.attempts[key]; ok {
+		c.attemptList.Remove(el)
+		delete(c.attempts, key)
+	}
 	c.mu.Unlock()
+}
+
+func requireDID(s *authState) error {
+	if s.creds.DID == "" {
+		return publish.Permanent(publish.CodeInvalidAccount, "Für das Bluesky-Konto ist keine DID hinterlegt.", nil)
+	}
+	return nil
 }
 
 // findRecord looks for a recent post with exactly this text and createdAt.
 func (c *Connector) findRecord(ctx context.Context, s *authState, text, createdAt string) (*recordRef, error) {
+	if err := requireDID(s); err != nil {
+		return nil, err
+	}
 	q := url.Values{"repo": {s.creds.DID}, "collection": {PostCollection}, "limit": {"25"}}
 	var out struct {
 		Records []struct {
@@ -520,14 +588,19 @@ func (c *Connector) findRecord(ctx context.Context, s *authState, text, createdA
 	return nil, nil
 }
 
-// linkEmbed builds the external link card. Preview and thumbnail failures
-// degrade to a card without them; only an expired session aborts so that the
-// call is retried with a fresh token.
-func (c *Connector) linkEmbed(ctx context.Context, s *authState, link string) (*Embed, error) {
+type thumbUpload struct {
+	data []byte
+	mime string
+}
+
+// buildLinkEmbed fetches link card metadata without holding the account
+// session lock. Preview failures degrade to a card without metadata.
+func (c *Connector) buildLinkEmbed(ctx context.Context, link string) (*Embed, *thumbUpload) {
 	ext := External{URI: link, Title: link}
 	if u, err := url.Parse(link); err == nil && u.Host != "" {
 		ext.Title = strings.TrimPrefix(u.Hostname(), "www.")
 	}
+	var thumb *thumbUpload
 	if c.previewer != nil {
 		if card, err := c.previewer.Preview(ctx, link); err == nil {
 			if t := strings.TrimSpace(card.Title); t != "" {
@@ -535,21 +608,22 @@ func (c *Connector) linkEmbed(ctx context.Context, s *authState, link string) (*
 			}
 			ext.Description = strings.TrimSpace(card.Description)
 			if len(card.Thumb) > 0 && len(card.Thumb) <= MaxThumbBytes && strings.HasPrefix(card.ThumbMIME, "image/") {
-				var out struct {
-					Blob json.RawMessage `json:"blob"`
-				}
-				err := c.xrpc(ctx, http.MethodPost, s.base, "com.atproto.repo.uploadBlob", nil,
-					rawBody{data: card.Thumb, contentType: card.ThumbMIME}, s.access, &out, s.secrets()...)
-				switch {
-				case isExpiredToken(err):
-					return nil, err
-				case err == nil && len(out.Blob) > 0:
-					ext.Thumb = out.Blob
-				}
+				thumb = &thumbUpload{data: card.Thumb, mime: card.ThumbMIME}
 			}
 		}
 	}
-	return &Embed{Type: "app.bsky.embed.external", External: ext}, nil
+	return &Embed{Type: "app.bsky.embed.external", External: ext}, thumb
+}
+
+func (c *Connector) uploadThumb(ctx context.Context, s *authState, thumb thumbUpload) (json.RawMessage, error) {
+	var out struct {
+		Blob json.RawMessage `json:"blob"`
+	}
+	if err := c.xrpc(ctx, http.MethodPost, s.base, "com.atproto.repo.uploadBlob", nil,
+		rawBody{data: thumb.data, contentType: thumb.mime}, s.access, &out, s.secrets()...); err != nil {
+		return nil, err
+	}
+	return out.Blob, nil
 }
 
 func (c *Connector) result(s *authState, ref recordRef) publish.PublishResult {

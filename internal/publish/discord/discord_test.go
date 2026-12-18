@@ -151,6 +151,9 @@ func TestValidateWebhookURL(t *testing.T) {
 		"https://discord.com:8443/api/webhooks/123/abc",
 		"https://discord.com/channels/1/2",
 		"https://discord.com/api/webhooks/123/",
+		"https://discord.com/api/webhooks//abc",
+		"https://user:pass@discord.com/api/webhooks/123/abc",
+		"https://discord.com/api/webhooks/123/abc#frag",
 		"not a url",
 	}
 	for _, u := range bad {
@@ -158,11 +161,38 @@ func TestValidateWebhookURL(t *testing.T) {
 			t.Errorf("%s accepted", u)
 		}
 	}
+	// Userinfo and fragment must also be rejected when anyHost is true.
+	for _, u := range []string{"http://user:pass@127.0.0.1/api/webhooks/1/x", "http://127.0.0.1/api/webhooks/1/x#frag"} {
+		if err := validateWebhookURL(u, true); err == nil {
+			t.Errorf("anyHost accepted %s", u)
+		}
+	}
 	// Without AllowAnyHost a non-Discord webhook is refused before any request.
 	creds, _ := json.Marshal(Credentials{WebhookURL: "https://127.0.0.1/api/webhooks/1/x"})
 	_, err := New(Options{}).Publish(context.Background(), publish.Account{Credentials: creds}, publish.PostContent{Text: "x"}, "")
 	if publish.ErrorCode(err) != publish.CodeInvalidAccount {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestCodeUncertainMatchesPublish(t *testing.T) {
+	if CodeUncertain != publish.CodeUncertain {
+		t.Fatalf("CodeUncertain=%q, want %q", CodeUncertain, publish.CodeUncertain)
+	}
+}
+
+func TestWebhookTokenRedactedInPublishAndTestConnection(t *testing.T) {
+	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"message":"bad isolated token ` + token + `"}`))
+	})
+	_, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "hi"}, "k")
+	if err == nil || strings.Contains(err.Error(), token) {
+		t.Fatalf("Publish leaked token: %v", err)
+	}
+	_, err = c.TestConnection(context.Background(), acc)
+	if err == nil || strings.Contains(err.Error(), token) {
+		t.Fatalf("TestConnection leaked token: %v", err)
 	}
 }
 

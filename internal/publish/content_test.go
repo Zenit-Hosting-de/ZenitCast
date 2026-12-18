@@ -80,3 +80,74 @@ func TestValidateLength(t *testing.T) {
 		t.Fatalf("got %v", is)
 	}
 }
+
+func TestRenderLinkBoundary(t *testing.T) {
+	tests := []struct {
+		name string
+		in   PostContent
+		want string
+	}{
+		{"prefix path does not match", PostContent{Text: "Siehe https://example.com/a/b", LinkURL: "https://example.com/a"}, "Siehe https://example.com/a/b\n\nhttps://example.com/a"},
+		{"prefix word does not match", PostContent{Text: "Siehe https://example.com/ab", LinkURL: "https://example.com/a"}, "Siehe https://example.com/ab\n\nhttps://example.com/a"},
+		{"prefix query does not match", PostContent{Text: "Siehe https://example.com/a?x=1", LinkURL: "https://example.com/a"}, "Siehe https://example.com/a?x=1\n\nhttps://example.com/a"},
+		{"exact with trailing dot matches", PostContent{Text: "Siehe https://example.com/a.", LinkURL: "https://example.com/a"}, "Siehe https://example.com/a."},
+		{"exact inside parens matches", PostContent{Text: "(https://example.com/a)", LinkURL: "https://example.com/a"}, "(https://example.com/a)"},
+		{"glued before url does not match", PostContent{Text: "foohttps://example.com/a", LinkURL: "https://example.com/a"}, "foohttps://example.com/a\n\nhttps://example.com/a"},
+		{"exact among multiple urls matches", PostContent{Text: "Siehe https://example.com/a/b und https://example.com/a", LinkURL: "https://example.com/a"}, "Siehe https://example.com/a/b und https://example.com/a"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.in.Render(); got != tt.want {
+				t.Fatalf("Render() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGraphemeLenEdgeCases(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want int
+	}{
+		{"flag pair", "🇩🇪", 1},
+		{"two flag pairs", "🇩🇪🇫🇷", 2},
+		{"RI reset on extending rune", "\U0001F1F7\u0301\U0001F1FA", 2},
+		{"latin ZWJ emoji counts 2", "a\u200d😀", 2},
+		{"latin extend ZWJ emoji counts 2", "a\u0301\u200d😀", 2},
+		{"emoji ZWJ emoji counts 1", "👨\u200d💻", 1},
+		{"emoji skin tone ZWJ emoji counts 1", "👩🏽\u200d💻", 1},
+		{"ZWJ interrupted by extend counts 2", "👨\u200d\u0301💻", 2},
+		{"double ZWJ counts 2", "👨\u200d\u200d💻", 2},
+		{"BMP copyright ZWJ fire counts 1", "©\u200d🔥", 1},
+		{"BMP watch ZWJ fire counts 1", "⌚\u200d🔥", 1},
+		{"BMP double exclamation VS16 ZWJ fire counts 1", "‼️\u200d🔥", 1},
+		{"BMP registered", "®️", 1},
+		{"BMP trademark", "™️", 1},
+		{"BMP info", "ℹ️", 1},
+		{"BMP arrow", "↔️", 1},
+		{"BMP media button", "▶️", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := GraphemeLen(tt.in); got != tt.want {
+				t.Fatalf("GraphemeLen(%q) = %d, want %d", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHelpers(t *testing.T) {
+	if !ValidLink("https://example.com/a", true) || ValidLink("http://example.com/a", true) || !ValidLink("http://example.com/a", false) {
+		t.Fatal("ValidLink scheme handling")
+	}
+	if ValidLink("https://:8080/a", false) || ValidLink("://bad", false) {
+		t.Fatal("ValidLink hostname check")
+	}
+	if got := string(MustJSON(map[string]int{"a": 1})); got != `{"a":1}` {
+		t.Fatalf("MustJSON = %q", got)
+	}
+	if got := NormalizeText("  hello \n\t  world  "); got != "hello world" {
+		t.Fatalf("NormalizeText = %q", got)
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
@@ -67,15 +66,37 @@ func (c *Connector) RegisterApp(ctx context.Context, instanceURL, redirectURI st
 	return App{ClientID: resp.ClientID, ClientSecret: resp.ClientSecret, Scopes: c.scopes}, nil
 }
 
+func (c *Connector) lockApp(key appKey) func() {
+	c.appLocksMu.Lock()
+	if c.appLocks == nil {
+		c.appLocks = map[appKey]*refMutex{}
+	}
+	rm, ok := c.appLocks[key]
+	if !ok {
+		rm = &refMutex{}
+		c.appLocks[key] = rm
+	}
+	rm.refs++
+	c.appLocksMu.Unlock()
+
+	rm.mu.Lock()
+	return func() {
+		rm.mu.Unlock()
+		c.appLocksMu.Lock()
+		rm.refs--
+		if rm.refs == 0 {
+			delete(c.appLocks, key)
+		}
+		c.appLocksMu.Unlock()
+	}
+}
+
 // app returns the cached app for (base, redirectURI) or registers and
 // caches a new one. AppStore read/write failures fall back to registering
 // without caching, so a broken store never blocks connecting.
 func (c *Connector) app(ctx context.Context, base, redirectURI string) (App, error) {
-	key := appKey{base, redirectURI}
-	mu, _ := c.appLocks.LoadOrStore(key, &sync.Mutex{})
-	lock := mu.(*sync.Mutex)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := c.lockApp(appKey{base, redirectURI})
+	defer unlock()
 
 	if app, ok, err := c.apps.GetApp(ctx, base, redirectURI); err == nil && ok &&
 		app.ClientID != "" && app.ClientSecret != "" && app.Scopes == c.scopes {
@@ -194,8 +215,10 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, pending json.Ra
 }
 
 // forgetApp deletes the cached app for (base, redirectURI) if it is still
-// the given one.
+// the given one. It holds the same per-key lock as app to prevent races.
 func (c *Connector) forgetApp(ctx context.Context, base, redirectURI string, app App) {
+	unlock := c.lockApp(appKey{base, redirectURI})
+	defer unlock()
 	cached, ok, err := c.apps.GetApp(ctx, base, redirectURI)
 	if err == nil && ok && cached.ClientID == app.ClientID {
 		_ = c.apps.DeleteApp(ctx, base, redirectURI)

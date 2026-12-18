@@ -6,13 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -25,17 +22,11 @@ const MaxLength = 2000
 // CodeUncertain is the error code of a retry that is not sent because an
 // earlier attempt's request reached Discord without a usable answer: the
 // message may exist already.
-const CodeUncertain = "uncertain"
+const CodeUncertain = publish.CodeUncertain
 
 // uncertainMessage is the UI text of CodeUncertain.
 const uncertainMessage = "Discord hat nicht geantwortet; die Nachricht wurde möglicherweise bereits gesendet. " +
 	"Prüfe den Kanal und sende sie bei Bedarf erneut."
-
-// attemptState is what Publish stores with publish.Attempt.SaveState.
-type attemptState struct {
-	// SentAt is set (RFC 3339) once a request may have reached Discord.
-	SentAt string `json:"sentAt,omitempty"`
-}
 
 // Credentials is the decrypted credential blob of a Discord account.
 type Credentials struct {
@@ -123,7 +114,7 @@ func ValidateWebhookURL(raw string) error {
 
 func validateWebhookURL(raw string, anyHost bool) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
 		return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse ist ungültig.", nil)
 	}
 	if anyHost {
@@ -137,10 +128,21 @@ func validateWebhookURL(raw string, anyHost bool) error {
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	// api/webhooks/{id}/{token} or api/v10/webhooks/{id}/{token}
-	if len(parts) < 4 || parts[0] != "api" || parts[len(parts)-3] != "webhooks" || parts[len(parts)-1] == "" {
+	if len(parts) < 4 || parts[0] != "api" || parts[len(parts)-3] != "webhooks" || parts[len(parts)-2] == "" || parts[len(parts)-1] == "" {
 		return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse muss mit https://discord.com/api/webhooks/ beginnen.", nil)
 	}
 	return nil
+}
+
+func webhookSecrets(u *url.URL, raw string) []string {
+	secrets := []string{raw}
+	if u != nil {
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) >= 4 && parts[0] == "api" && parts[len(parts)-3] == "webhooks" && parts[len(parts)-1] != "" {
+			secrets = append(secrets, parts[len(parts)-1])
+		}
+	}
+	return secrets
 }
 
 func (c *Connector) webhook(acc publish.Account) (*url.URL, string, Settings, error) {
@@ -215,33 +217,17 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	att, _ := publish.AttemptFrom(ctx)
-	if att.Number > 1 && earlierSent(att.State) {
-		return publish.PublishResult{}, publish.Permanent(CodeUncertain, uncertainMessage, nil)
+	guard, err := publish.BeginAttemptGuard(ctx, time.Now, uncertainMessage)
+	if err != nil {
+		return publish.PublishResult{}, err
 	}
-	if att.SaveState != nil {
-		st, _ := json.Marshal(attemptState{SentAt: time.Now().UTC().Format(time.RFC3339)})
-		if err := att.SaveState(ctx, st); err != nil {
-			// Without the marker a failed request could not be told apart
-			// from one that never left; do not send.
-			return publish.PublishResult{}, publish.Transient(publish.CodeServer,
-				"Der Sendeversuch konnte nicht vorgemerkt werden.", err)
-		}
-	}
-	// gotConn is set once a connection to the server exists: from then on
-	// the request may have been (partly) written.
-	var gotConn atomic.Bool
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
-	}))
+	req = guard.TraceRequest(req)
+	secrets := webhookSecrets(&hookURL, raw)
 
 	var msg message
-	if _, err := c.http.Do(req, &msg, raw); err != nil {
-		if att.SaveState != nil && (!gotConn.Load() || notCreated(err)) {
-			// The request never left the client, or Discord answered that
-			// it did not create the message: a retry is safe.
-			_ = att.SaveState(context.WithoutCancel(ctx), json.RawMessage(`{}`))
-		}
+	_, err = c.http.Do(req, &msg, secrets...)
+	guard.Finish(ctx, err)
+	if err != nil {
 		return publish.PublishResult{}, err
 	}
 	if msg.ID == "" {
@@ -251,7 +237,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if msg.GuildID == "" && msg.ChannelID != "" {
 		// REST message objects normally omit guild_id; the webhook object
 		// carries it. Best effort: without it the result just has no URL.
-		msg.GuildID = c.webhookGuildID(ctx, &hookURL, raw)
+		msg.GuildID = c.webhookGuildID(ctx, &hookURL, secrets)
 	}
 	if msg.GuildID != "" && msg.ChannelID != "" {
 		res.URL = fmt.Sprintf("%s/channels/%s/%s/%s", c.webURL, msg.GuildID, msg.ChannelID, msg.ID)
@@ -259,23 +245,9 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	return res, nil
 }
 
-// notCreated reports whether err is a 4xx answer (including 429): Discord
-// refused the request, so no message exists.
-func notCreated(err error) bool {
-	var e *publish.Error
-	return errors.As(err, &e) && e.Status >= 400 && e.Status < 500
-}
-
-// earlierSent reports whether an earlier attempt's state says its request
-// may have reached Discord.
-func earlierSent(state json.RawMessage) bool {
-	var st attemptState
-	return len(state) > 0 && json.Unmarshal(state, &st) == nil && st.SentAt != ""
-}
-
 // webhookGuildID reads guild_id from the webhook object (GET on the webhook
 // URL). It returns "" on any error.
-func (c *Connector) webhookGuildID(ctx context.Context, u *url.URL, raw string) string {
+func (c *Connector) webhookGuildID(ctx context.Context, u *url.URL, secrets []string) string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return ""
@@ -283,7 +255,7 @@ func (c *Connector) webhookGuildID(ctx context.Context, u *url.URL, raw string) 
 	var wh struct {
 		GuildID string `json:"guild_id"`
 	}
-	if _, err := c.http.Do(req, &wh, raw); err != nil {
+	if _, err := c.http.Do(req, &wh, secrets...); err != nil {
 		return ""
 	}
 	return wh.GuildID
@@ -309,7 +281,7 @@ func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (st
 		Name      string `json:"name"`
 		ChannelID string `json:"channel_id"`
 	}
-	if _, err := c.http.Do(req, &wh, raw); err != nil {
+	if _, err := c.http.Do(req, &wh, webhookSecrets(u, raw)...); err != nil {
 		return "", err
 	}
 	if wh.Name == "" {

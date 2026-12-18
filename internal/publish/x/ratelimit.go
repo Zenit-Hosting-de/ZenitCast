@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -29,15 +30,23 @@ type RateLimitTransport struct {
 	Now func() time.Time
 }
 
+var (
+	defaultTransportOnce sync.Once
+	cachedTransport      http.RoundTripper
+)
+
 func defaultTransport() http.RoundTripper {
-	return publish.NewTransport(publish.HTTPOptions{})
+	defaultTransportOnce.Do(func() {
+		cachedTransport = publish.NewTransport(publish.HTTPOptions{})
+	})
+	return cachedTransport
 }
 
 // RoundTrip implements http.RoundTripper.
 func (t *RateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	base := t.Base
 	if base == nil {
-		base = http.DefaultTransport
+		base = defaultTransport()
 	}
 	resp, err := base.RoundTrip(req)
 	if err != nil || resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "" {

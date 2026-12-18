@@ -14,6 +14,8 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/bluesky"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/linkedin"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/meta"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/reddit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/x"
 )
 
@@ -197,5 +199,62 @@ func TestNewRegistryClientNameAndOwnHTTP(t *testing.T) {
 		if strings.Contains(h, "bsky") {
 			t.Errorf("bluesky request went through the shared client: %v", shared.hosts())
 		}
+	}
+}
+
+func TestNewRegistryPropagatesHTTPOptionsToRedditAndMeta(t *testing.T) {
+	shared := &recorder{}
+	reg := NewRegistry(Options{
+		HTTP:   publish.NewHTTP(publish.HTTPOptions{Transport: shared}),
+		Reddit: reddit.Options{ClientID: "rid", ClientSecret: "rsec"},
+		Meta:   meta.Options{ClientID: "mid", ClientSecret: "msec"},
+	})
+	ctx := context.Background()
+
+	rc, _ := reg.OAuth("reddit")
+	_, _ = rc.CompleteOAuth(ctx, json.RawMessage(`{"userAgent":"ua"}`), nil, "https://zenitcast.example/cb", "code")
+
+	mc, _ := reg.OAuth("meta")
+	_, _ = mc.CompleteOAuth(ctx, nil, nil, "https://zenitcast.example/cb", "code")
+
+	hosts := shared.hosts()
+	for _, want := range []string{"www.reddit.com", "graph.facebook.com"} {
+		found := false
+		for _, got := range hosts {
+			if got == want || strings.HasSuffix(got, "."+want) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no request to %s through shared HTTPOptions (saw %v)", want, hosts)
+		}
+	}
+}
+
+func TestNewRegistryPreservesCustomRedditAndMetaHTTPOptions(t *testing.T) {
+	shared := &recorder{}
+	redditOwn := &recorder{}
+	metaOwn := &recorder{}
+	reg := NewRegistry(Options{
+		HTTP:   publish.NewHTTP(publish.HTTPOptions{Transport: shared}),
+		Reddit: reddit.Options{HTTP: publish.HTTPOptions{Transport: redditOwn}, ClientID: "rid", ClientSecret: "rsec"},
+		Meta:   meta.Options{HTTPOptions: publish.HTTPOptions{Transport: metaOwn}, ClientID: "mid", ClientSecret: "msec"},
+	})
+	ctx := context.Background()
+
+	rc, _ := reg.OAuth("reddit")
+	_, _ = rc.CompleteOAuth(ctx, json.RawMessage(`{"userAgent":"ua"}`), nil, "https://zenitcast.example/cb", "code")
+
+	mc, _ := reg.OAuth("meta")
+	_, _ = mc.CompleteOAuth(ctx, nil, nil, "https://zenitcast.example/cb", "code")
+
+	if len(redditOwn.hosts()) == 0 {
+		t.Error("reddit did not use its own HTTPOptions")
+	}
+	if len(metaOwn.hosts()) == 0 {
+		t.Error("meta did not use its own HTTPOptions")
+	}
+	if len(shared.hosts()) != 0 {
+		t.Errorf("expected no requests on shared transport, saw %v", shared.hosts())
 	}
 }

@@ -675,3 +675,79 @@ func TestUsageRetryAfter(t *testing.T) {
 		t.Fatalf("d %v", d)
 	}
 }
+
+func TestPublishPageAttemptGuard(t *testing.T) {
+	f, srv := newFake(t)
+	var saved json.RawMessage
+	status := http.StatusInternalServerError
+	body := `{"error":{"message":"err","code":1}}`
+	f.on("POST /"+pageID+"/feed", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	})
+	att := publish.Attempt{
+		Number: 1,
+		SaveState: func(_ context.Context, s json.RawMessage) error {
+			saved = s
+			return nil
+		},
+	}
+	c := newConn(srv)
+
+	// 500 after connection keeps sentAt, so retry fails with CodeUncertain without hitting API.
+	if _, err := c.Publish(publish.WithAttempt(context.Background(), att), account(Settings{}), publish.PostContent{Text: "hi"}, ""); err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(string(saved), `"sentAt"`) {
+		t.Fatalf("expected sentAt saved, got %s", saved)
+	}
+	calls := f.count()
+	att2 := att
+	att2.Number = 2
+	att2.State = saved
+	_, err := c.Publish(publish.WithAttempt(context.Background(), att2), account(Settings{}), publish.PostContent{Text: "hi"}, "")
+	if publish.ErrorCode(err) != publish.CodeUncertain || publish.IsTransient(err) {
+		t.Fatalf("got %v, want permanent CodeUncertain", err)
+	}
+	if f.count() != calls {
+		t.Fatalf("retry must not send HTTP request; calls %d -> %d", calls, f.count())
+	}
+
+	// 400 with Graph code 1 (unknown/transient -> mapped to 503) keeps sentAt.
+	status = http.StatusBadRequest
+	saved = nil
+	if _, err := c.Publish(publish.WithAttempt(context.Background(), att), account(Settings{}), publish.PostContent{Text: "hi"}, ""); err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(string(saved), `"sentAt"`) {
+		t.Fatalf("transient Graph code 1 must keep sentAt, got %s", saved)
+	}
+
+	// Permanent 400 (code 100 invalid parameter) clears sentAt.
+	status = http.StatusBadRequest
+	body = `{"error":{"message":"Invalid parameter","code":100}}`
+	saved = nil
+	if _, err := c.Publish(publish.WithAttempt(context.Background(), att), account(Settings{}), publish.PostContent{Text: "hi"}, ""); err == nil {
+		t.Fatal("expected 400 error")
+	}
+	if string(saved) != `{}` {
+		t.Fatalf("permanent 400 must clear sentAt, got %s", saved)
+	}
+}
+
+func TestFetchMetricsInsightsDoesNotSwallow401(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("GET /1111_2222", jsonReply(`{"id":"1111_2222","reactions":{"summary":{"total_count":1}}}`))
+	f.on("GET /1111_2222/insights", graphErr(400, `{"error":{"message":"Invalid OAuth access token","code":190}}`, nil))
+	_, err := newConn(srv).FetchMetrics(context.Background(), account(Settings{}), "1111_2222")
+	if publish.ErrorCode(err) != publish.CodeAuth {
+		t.Fatalf("page insights 190/401: got %v, want CodeAuth", err)
+	}
+
+	f.on("GET /901", jsonReply(`{"id":"901","like_count":1}`))
+	f.on("GET /901/insights", graphErr(401, `{"error":{"message":"Expired session","code":102}}`, nil))
+	_, err = newConn(srv).FetchMetrics(context.Background(), igAccount("https://img.example/a.jpg"), "901")
+	if publish.ErrorCode(err) != publish.CodeAuth {
+		t.Fatalf("instagram insights 102/401: got %v, want CodeAuth", err)
+	}
+}

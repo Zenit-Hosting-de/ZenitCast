@@ -126,26 +126,78 @@ func (c *Connector) ExchangeCode(ctx context.Context, redirectURI, code, codeVer
 	return c.token(ctx, cfg, form, code, codeVerifier)
 }
 
-// RefreshToken renews the access token. X rotates refresh tokens: the
-// returned credentials carry a new refresh token and the old one becomes
-// invalid. Concurrent refreshes with the same refresh token are serialized
-// and share one result. A rejected refresh token (HTTP 400/401) is a
-// permanent CodeAuth error: the account must be reconnected.
-func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Credentials, error) {
-	if creds.RefreshToken == "" {
-		return Credentials{}, publish.Permanent(publish.CodeAuth, "Das X-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
+func (c *Connector) lockRefreshToken(token string) func() {
+	c.refreshLocksMu.Lock()
+	tl := c.refreshLocks[token]
+	if tl == nil {
+		tl = &tokenLock{}
+		c.refreshLocks[token] = tl
 	}
-	c.refreshMu.Lock()
-	defer c.refreshMu.Unlock()
-	now := c.now()
+	tl.refs++
+	c.refreshLocksMu.Unlock()
+
+	tl.mu.Lock()
+	return func() {
+		tl.mu.Unlock()
+		c.refreshLocksMu.Lock()
+		tl.refs--
+		if tl.refs == 0 {
+			delete(c.refreshLocks, token)
+		}
+		c.refreshLocksMu.Unlock()
+	}
+}
+
+func (c *Connector) lookupRotated(oldToken string, now time.Time) (Credentials, bool) {
+	c.rotatedMu.Lock()
+	defer c.rotatedMu.Unlock()
 	for k, r := range c.rotated {
 		if now.Sub(r.at) > rotatedTTL {
 			delete(c.rotated, k)
 		}
 	}
-	if r, ok := c.rotated[creds.RefreshToken]; ok &&
+	if r, ok := c.rotated[oldToken]; ok &&
 		(r.creds.ExpiresAt == nil || now.Add(refreshLeeway).Before(*r.creds.ExpiresAt)) {
-		return r.creds, nil
+		return r.creds, true
+	}
+	return Credentials{}, false
+}
+
+func (c *Connector) storeRotated(oldToken string, creds Credentials, now time.Time) {
+	c.rotatedMu.Lock()
+	defer c.rotatedMu.Unlock()
+	c.rotated[oldToken] = rotation{creds: creds, at: now}
+	for len(c.rotated) > maxRotatedEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		first := true
+		for k, r := range c.rotated {
+			if first || r.at.Before(oldestAt) {
+				oldestKey, oldestAt, first = k, r.at, false
+			}
+		}
+		if first {
+			break
+		}
+		delete(c.rotated, oldestKey)
+	}
+}
+
+// RefreshToken renews the access token. X rotates refresh tokens: the
+// returned credentials carry a new refresh token and the old one becomes
+// invalid. Concurrent refreshes with the same refresh token are serialized
+// and share one result; refreshes for different tokens run concurrently. A
+// rejected refresh token (HTTP 400/401) is a permanent CodeAuth error: the
+// account must be reconnected.
+func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Credentials, error) {
+	if creds.RefreshToken == "" {
+		return Credentials{}, publish.Permanent(publish.CodeAuth, "Das X-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
+	}
+	unlock := c.lockRefreshToken(creds.RefreshToken)
+	defer unlock()
+	now := c.now()
+	if nc, ok := c.lookupRotated(creds.RefreshToken, now); ok {
+		return nc, nil
 	}
 	cfg, err := c.clientConfig(ctx)
 	if err != nil {
@@ -165,7 +217,7 @@ func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Creden
 		return Credentials{}, err
 	}
 	nc := tok.credentials(now, creds)
-	c.rotated[creds.RefreshToken] = rotation{creds: nc, at: now}
+	c.storeRotated(creds.RefreshToken, nc, now)
 	return nc, nil
 }
 
@@ -180,7 +232,7 @@ func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account)
 	if err != nil {
 		return publish.OAuthResult{}, err
 	}
-	return publish.OAuthResult{Credentials: mustJSON(nc), Settings: acc.Settings, DisplayName: acc.DisplayName, ExpiresAt: nc.ExpiresAt}, nil
+	return publish.OAuthResult{Credentials: publish.MustJSON(nc), Settings: acc.Settings, DisplayName: acc.DisplayName, ExpiresAt: nc.ExpiresAt}, nil
 }
 
 // BeginOAuth implements publish.OAuthConnector. It creates a PKCE verifier
@@ -197,8 +249,8 @@ func (c *Connector) BeginOAuth(ctx context.Context, _ json.RawMessage, redirectU
 	}
 	return publish.OAuthBegin{
 		AuthorizeURL: c.AuthorizeURL(cfg.ClientID, redirectURI, state, CodeChallenge(verifier)),
-		Settings:     mustJSON(Settings{}),
-		Pending:      mustJSON(Pending{CodeVerifier: verifier}),
+		Settings:     publish.MustJSON(Settings{}),
+		Pending:      publish.MustJSON(Pending{CodeVerifier: verifier}),
 	}, nil
 }
 
@@ -223,5 +275,5 @@ func (c *Connector) CompleteOAuth(ctx context.Context, _, pending json.RawMessag
 		return publish.OAuthResult{}, err
 	}
 	st := Settings{UserID: u.ID, Username: u.Username, Name: u.Name}
-	return publish.OAuthResult{Credentials: mustJSON(creds), Settings: mustJSON(st), DisplayName: "@" + u.Username, ExpiresAt: creds.ExpiresAt}, nil
+	return publish.OAuthResult{Credentials: publish.MustJSON(creds), Settings: publish.MustJSON(st), DisplayName: "@" + u.Username, ExpiresAt: creds.ExpiresAt}, nil
 }

@@ -37,7 +37,7 @@ func (c PostContent) Render() string {
 		if link == "" {
 			text = tidySpaces(text)
 		}
-	} else if link != "" && !strings.Contains(text, link) {
+	} else if link != "" && !containsLink(text, link) {
 		text = joinParagraphs(text, link)
 	}
 
@@ -104,6 +104,26 @@ func tidySpaces(s string) string {
 		lines[i] = strings.TrimSpace(l)
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+func containsLink(text, link string) bool {
+	if link == "" {
+		return false
+	}
+	for _, loc := range urlRe.FindAllStringIndex(text, -1) {
+		if loc[0] > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:loc[0]])
+			if unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_' {
+				continue
+			}
+		}
+		m := text[loc[0]:loc[1]]
+		trimmed := strings.TrimSuffix(m, trailingURLPunct(m))
+		if trimmed == link || m == link {
+			return true
+		}
+	}
+	return false
 }
 
 // trailingURLPunct returns the trailing punctuation of a urlRe match that

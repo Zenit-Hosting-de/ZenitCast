@@ -46,6 +46,8 @@ const (
 	// concurrent calls holding the same (now consumed) refresh token reuse
 	// it instead of failing.
 	rotatedTTL = 2 * time.Hour
+	// maxRotatedEntries caps the in-memory rotation cache size.
+	maxRotatedEntries = 1000
 )
 
 // Settings are the non-secret settings of an X account, filled after
@@ -118,8 +120,16 @@ type Connector struct {
 	authBase  string
 	now       func() time.Time
 
-	refreshMu sync.Mutex
+	refreshLocksMu sync.Mutex
+	refreshLocks   map[string]*tokenLock
+
+	rotatedMu sync.Mutex
 	rotated   map[string]rotation // keyed by the consumed refresh token
+}
+
+type tokenLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 type rotation struct {
@@ -158,15 +168,16 @@ func New(o Options) *Connector {
 		o.AuthBaseURL = DefaultAuthBaseURL
 	}
 	return &Connector{
-		http:      o.HTTP,
-		client:    o.Client,
-		onRefresh: o.OnRefresh,
-		reload:    o.Reload,
-		scopes:    o.Scopes,
-		apiBase:   strings.TrimRight(o.APIBaseURL, "/"),
-		authBase:  strings.TrimRight(o.AuthBaseURL, "/"),
-		now:       o.Now,
-		rotated:   map[string]rotation{},
+		http:         o.HTTP,
+		client:       o.Client,
+		onRefresh:    o.OnRefresh,
+		reload:       o.Reload,
+		scopes:       o.Scopes,
+		apiBase:      strings.TrimRight(o.APIBaseURL, "/"),
+		authBase:     strings.TrimRight(o.AuthBaseURL, "/"),
+		now:          o.Now,
+		refreshLocks: map[string]*tokenLock{},
+		rotated:      map[string]rotation{},
 	}
 }
 
@@ -188,7 +199,7 @@ func (c *Connector) Capabilities() publish.Capabilities {
 // twice) and the link.
 func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
 	issues := validateLength(pc.Render())
-	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l) {
+	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	return issues
@@ -207,11 +218,6 @@ func validateLength(text string) []publish.Issue {
 		})
 	}
 	return issues
-}
-
-func validLink(l string) bool {
-	u, err := url.Parse(l)
-	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
 }
 
 var postIDRe = regexp.MustCompile(`^[0-9]{1,25}$`)
@@ -262,11 +268,13 @@ func (c *Connector) refreshSession(ctx context.Context, s *session) error {
 	s.creds = creds
 	s.refreshed = true
 	if c.onRefresh != nil {
-		res := publish.OAuthResult{Credentials: mustJSON(creds), Settings: s.acc.Settings,
+		res := publish.OAuthResult{Credentials: publish.MustJSON(creds), Settings: s.acc.Settings,
 			DisplayName: s.acc.DisplayName, ExpiresAt: creds.ExpiresAt}
 		// The current call can continue with the new token even if saving
 		// fails; the in-memory rotation cache bridges until the next save.
-		_ = c.onRefresh(ctx, s.acc, res)
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_ = c.onRefresh(rctx, s.acc, res)
 	}
 	return nil
 }
@@ -328,14 +336,10 @@ func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery str
 		}
 		if pe != nil && pe.Code == publish.CodeRateLimit && pe.RetryAfter == 0 {
 			pe.RetryAfter = DefaultRateLimitWait
+			pe.RetryAt = c.now().Add(pe.RetryAfter)
 		}
 		return resp, err
 	}
-}
-
-func mustJSON(v any) json.RawMessage {
-	b, _ := json.Marshal(v)
-	return b
 }
 
 // apiProblem is one entry of the "errors" array X returns with HTTP 200
@@ -363,10 +367,6 @@ type tweet struct {
 	} `json:"entities,omitempty"`
 }
 
-// firstAttemptSkew tolerates clock differences to X when comparing a post's
-// created_at with publish.Attempt.FirstAttemptAt.
-const firstAttemptSkew = time.Minute
-
 // Publish creates a post with the rendered text. X has no idempotency key:
 // when a retry (see publish.Attempt) is rejected as duplicate content (HTTP
 // 403), the original post is looked up among the user's recent posts created
@@ -378,7 +378,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if issues := validateLength(text); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
-	if l := strings.TrimSpace(pc.LinkURL); l != "" && !validLink(l) {
+	if l := strings.TrimSpace(pc.LinkURL); l != "" && !publish.ValidLink(l, false) {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Der Link ist keine gültige http(s)-Adresse.", nil)
 	}
 	s, err := c.session(ctx, acc)
@@ -410,7 +410,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 
 // findDuplicate searches the user's recent posts for one whose text, with
 // t.co links expanded, equals text. Unless firstAttempt is zero, only posts
-// created since then (minus firstAttemptSkew) count. Any failure yields "".
+// created since then (minus publish.FirstAttemptSkew) count. Any failure yields "".
 func (c *Connector) findDuplicate(ctx context.Context, s *session, text string, firstAttempt time.Time) string {
 	if !postIDRe.MatchString(s.settings.UserID) {
 		return ""
@@ -422,9 +422,9 @@ func (c *Connector) findDuplicate(ctx context.Context, s *session, text string, 
 	if _, err := c.do(ctx, s, http.MethodGet, path, nil, &resp); err != nil {
 		return ""
 	}
-	want := normalizeText(text)
+	want := publish.NormalizeText(text)
 	for _, t := range resp.Data {
-		if !firstAttempt.IsZero() && (t.CreatedAt.IsZero() || t.CreatedAt.Before(firstAttempt.Add(-firstAttemptSkew))) {
+		if !firstAttempt.IsZero() && (t.CreatedAt.IsZero() || t.CreatedAt.Before(firstAttempt.Add(-publish.FirstAttemptSkew))) {
 			continue
 		}
 		got := html.UnescapeString(t.Text)
@@ -435,14 +435,12 @@ func (c *Connector) findDuplicate(ctx context.Context, s *session, text string, 
 				}
 			}
 		}
-		if normalizeText(got) == want && postIDRe.MatchString(t.ID) {
+		if publish.NormalizeText(got) == want && postIDRe.MatchString(t.ID) {
 			return t.ID
 		}
 	}
 	return ""
 }
-
-func normalizeText(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 type publicMetrics struct {
 	RetweetCount    *int64 `json:"retweet_count"`

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -405,5 +406,88 @@ func TestBeginOAuthBrokenStoreStillConnects(t *testing.T) {
 	settings, _ := json.Marshal(Settings{InstanceURL: base})
 	if _, err := c.BeginOAuth(context.Background(), settings, "https://zc.example/cb", "s"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAppLocksRefCountCleanupAndForgetAppConcurrency(t *testing.T) {
+	store := NewMemoryAppStore()
+	c := New(Options{Apps: store})
+	ctx := context.Background()
+	const base, redir = "https://social.example", "https://zc.example/cb"
+	app := App{ClientID: "c1", ClientSecret: "s1", Scopes: DefaultScopes}
+	_ = store.PutApp(ctx, base, redir, app)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if i%2 == 0 {
+				c.forgetApp(ctx, base, redir, app)
+			} else {
+				_ = store.PutApp(ctx, base, redir, App{ClientID: fmt.Sprintf("c%d", i), ClientSecret: "s", Scopes: DefaultScopes})
+			}
+		}(i)
+	}
+	wg.Wait()
+	c.appLocksMu.Lock()
+	n := len(c.appLocks)
+	c.appLocksMu.Unlock()
+	if n != 0 {
+		t.Fatalf("appLocks leaked %d entries", n)
+	}
+}
+
+func TestLimitsCachePruneAndLRUBound(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	var lc limitsCache
+	lc.put("expired", Limits{MaxCharacters: 1}, now.Add(-time.Second), now)
+	for i := 0; i < maxLimitsEntries-1; i++ {
+		lc.put(fmt.Sprintf("inst-%d", i), Limits{MaxCharacters: i}, now.Add(time.Hour), now)
+	}
+	// Touch inst-0 so inst-1 is LRU.
+	if _, ok := lc.get("inst-0", now); !ok {
+		t.Fatal("expected inst-0 hit")
+	}
+	// Adding inst-next prunes "expired" first, keeping inst-0 and inst-1.
+	lc.put("inst-next", Limits{MaxCharacters: 999}, now.Add(time.Hour), now)
+	if len(lc.entries) != maxLimitsEntries {
+		t.Fatalf("len = %d, want %d", len(lc.entries), maxLimitsEntries)
+	}
+	if _, ok := lc.entries["expired"]; ok {
+		t.Fatal("expired entry not pruned")
+	}
+	// Adding one more forces LRU eviction of inst-1.
+	lc.put("inst-overflow", Limits{MaxCharacters: 1000}, now.Add(time.Hour), now)
+	if len(lc.entries) != maxLimitsEntries {
+		t.Fatalf("len after overflow = %d, want %d", len(lc.entries), maxLimitsEntries)
+	}
+	if _, ok := lc.entries["inst-1"]; ok {
+		t.Fatal("LRU entry inst-1 was not evicted")
+	}
+	if _, ok := lc.entries["inst-0"]; !ok {
+		t.Fatal("recently used entry inst-0 was evicted")
+	}
+}
+
+func TestMemoryAppStoreLRUBound(t *testing.T) {
+	store := NewMemoryAppStore()
+	ctx := context.Background()
+	for i := 0; i < maxMemoryApps; i++ {
+		_ = store.PutApp(ctx, fmt.Sprintf("https://m-%d.example", i), "https://cb", App{ClientID: fmt.Sprintf("c-%d", i)})
+	}
+	// Touch m-0 so m-1 becomes LRU.
+	if _, ok, _ := store.GetApp(ctx, "https://m-0.example", "https://cb"); !ok {
+		t.Fatal("expected m-0 hit")
+	}
+	_ = store.PutApp(ctx, "https://m-new.example", "https://cb", App{ClientID: "c-new"})
+	if len(store.apps) != maxMemoryApps {
+		t.Fatalf("len = %d, want %d", len(store.apps), maxMemoryApps)
+	}
+	if _, ok, _ := store.GetApp(ctx, "https://m-1.example", "https://cb"); ok {
+		t.Fatal("LRU app m-1 was not evicted")
+	}
+	if _, ok, _ := store.GetApp(ctx, "https://m-0.example", "https://cb"); !ok {
+		t.Fatal("recently used app m-0 was evicted")
 	}
 }

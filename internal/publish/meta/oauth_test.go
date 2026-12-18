@@ -26,8 +26,14 @@ const pagesJSON = `{"data":[
 
 func oauthFake(t *testing.T, pages string) (*fakeGraph, *Connector) {
 	f, srv := newFake(t)
-	f.on("GET /oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
+	f.on("POST /oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			t.Errorf("secrets must not be in URL query: %s", r.URL.RawQuery)
+		}
+		if ct := r.Header.Get("Content-Type"); ct != "application/x-www-form-urlencoded" {
+			t.Errorf("content type %q", ct)
+		}
+		q := r.PostForm
 		if q.Get("client_id") != "app-id" || q.Get("client_secret") != appSecret {
 			t.Errorf("client credentials %v", q)
 		}
@@ -210,7 +216,7 @@ func TestCompleteOAuthNoPages(t *testing.T) {
 
 func TestCompleteOAuthPagination(t *testing.T) {
 	f, srv := newFake(t)
-	f.on("GET /oauth/access_token", jsonReply(`{"access_token":"`+longToken+`"}`))
+	f.on("POST /oauth/access_token", jsonReply(`{"access_token":"`+longToken+`"}`))
 	n := 0
 	f.on("GET /me/accounts", func(w http.ResponseWriter, r *http.Request) {
 		n++
@@ -236,7 +242,7 @@ func TestCompleteOAuthPagination(t *testing.T) {
 
 func TestCompleteOAuthCodeRejected(t *testing.T) {
 	f, srv := newFake(t)
-	f.on("GET /oauth/access_token", graphErr(400,
+	f.on("POST /oauth/access_token", graphErr(400,
 		`{"error":{"message":"This authorization code has been used.","type":"OAuthException","code":100,"error_subcode":36009}}`, nil))
 	_, err := newConn(srv).CompleteOAuth(context.Background(), nil, nil, redirectURI, authCode)
 	if err == nil || publish.IsTransient(err) {
@@ -251,7 +257,7 @@ func TestCompleteOAuthCodeRejected(t *testing.T) {
 
 func TestCompleteOAuthRateLimited(t *testing.T) {
 	f, srv := newFake(t)
-	f.on("GET /oauth/access_token", graphErr(429, `{}`, map[string]string{"Retry-After": "60"}))
+	f.on("POST /oauth/access_token", graphErr(429, `{}`, map[string]string{"Retry-After": "60"}))
 	_, err := newConn(srv).CompleteOAuth(context.Background(), nil, nil, redirectURI, authCode)
 	if publish.ErrorCode(err) != publish.CodeRateLimit || !publish.IsTransient(err) {
 		t.Fatalf("err %v", err)
@@ -260,7 +266,7 @@ func TestCompleteOAuthRateLimited(t *testing.T) {
 
 func TestCompleteOAuthEmptyToken(t *testing.T) {
 	f, srv := newFake(t)
-	f.on("GET /oauth/access_token", jsonReply(`{"token_type":"bearer"}`))
+	f.on("POST /oauth/access_token", jsonReply(`{"token_type":"bearer"}`))
 	_, err := newConn(srv).CompleteOAuth(context.Background(), nil, nil, redirectURI, authCode)
 	if publish.ErrorCode(err) != publish.CodeInvalidResponse {
 		t.Fatalf("err %v", err)

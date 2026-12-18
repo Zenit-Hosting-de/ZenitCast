@@ -2,7 +2,6 @@ package reddit
 
 import (
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -70,13 +69,15 @@ func splitTitle(text, source string) (string, string) {
 	}
 	line = strings.TrimSpace(line)
 	if source == TitleFirstSentence {
-		if loc := sentenceEndRe.FindStringIndex(line); loc != nil && loc[0]+1 < len(line) {
+		if loc := sentenceEndRe.FindStringIndex(line); loc != nil {
 			end := loc[0] + utf8RuneLenAt(line, loc[0])
-			sentence, tail := strings.TrimSpace(line[:end]), strings.TrimSpace(line[end:])
-			if tail != "" {
-				rest = strings.TrimSpace(tail + "\n" + rest)
+			if end < len(line) {
+				sentence, tail := strings.TrimSpace(line[:end]), strings.TrimSpace(line[end:])
+				if tail != "" {
+					rest = strings.TrimSpace(tail + "\n" + rest)
+				}
+				line = sentence
 			}
-			line = sentence
 		}
 	}
 	// A Markdown heading marker is not part of the title.
@@ -87,11 +88,6 @@ func splitTitle(text, source string) (string, string) {
 func utf8RuneLenAt(s string, i int) int {
 	_, n := utf8.DecodeRuneInString(s[i:])
 	return n
-}
-
-func validLink(l string) bool {
-	u, err := url.Parse(l)
-	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
 }
 
 // validate reports issues of the composed post.
@@ -115,7 +111,7 @@ func validate(p post, pc publish.PostContent) []publish.Issue {
 	switch {
 	case p.MissingLink:
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Für einen Reddit-Link-Beitrag fehlt der Link."})
-	case link != "" && !validLink(link):
+	case link != "" && !publish.ValidLink(link, false):
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
 	return issues
