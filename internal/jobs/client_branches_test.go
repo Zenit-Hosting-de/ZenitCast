@@ -321,12 +321,14 @@ func TestEnqueueSecretsRevocationAndTimestamp(t *testing.T) {
 	if err != nil || len(ds) != 1 || ds[0].Job.ID != row.ID {
 		t.Fatalf("consume = %+v, %v", ds, err)
 	}
-	env, ok := ds[0].Job.Env["a"]
-	if !ok || len(env) != 0 {
-		t.Fatalf("expected explicit empty map for revoked secret, got ok=%v env=%v (full=%+v)", ok, env, ds[0].Job.Env)
-	}
-	at := ds[0].Job.EnvAt["a"]
-	if at.Before(before) {
-		t.Fatalf("expected EnvAt >= %v, got %v", before, at)
+	for _, aid := range []string{"claude", "agy"} {
+		env, ok := ds[0].Job.Env[aid]
+		if !ok || len(env) != 0 {
+			t.Fatalf("expected explicit empty map for revoked secret %q, got ok=%v env=%v (full=%+v)", aid, ok, env, ds[0].Job.Env)
+		}
+		at := ds[0].Job.EnvAt[aid]
+		if at.Before(before) {
+			t.Fatalf("expected EnvAt[%q] >= %v, got %v", aid, before, at)
+		}
 	}
 }

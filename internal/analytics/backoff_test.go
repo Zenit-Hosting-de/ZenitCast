@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/analytics"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
 )
@@ -64,8 +65,12 @@ func TestCollectMetrics403DoesNotBlockAccount(t *testing.T) {
 	err403 := publish.Permanent(publish.CodeAuth, "forbidden", nil)
 	err403.Status = http.StatusForbidden
 	conn.MetricsErr = err403
-	newPublication(t, st, "o", published)
-	newPublication(t, st, "o", published)
+	acc := &domain.PlatformAccount{Platform: "o", DisplayName: "a"}
+	if err := st.CreatePlatformAccount(ctx, acc); err != nil {
+		t.Fatal(err)
+	}
+	newPublicationForAccount(t, st, "o", acc.ID, published)
+	newPublicationForAccount(t, st, "o", acc.ID, published)
 	clock := &fakeClock{}
 	clock.Set(published.Add(time.Hour))
 	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(conn), Accounts: resolver{},
@@ -88,8 +93,12 @@ func TestCollectMetrics401BlocksAccount(t *testing.T) {
 	err401 := publish.Permanent(publish.CodeAuth, "unauthorized", nil)
 	err401.Status = http.StatusUnauthorized
 	conn.MetricsErr = err401
-	newPublication(t, st, "o", published)
-	newPublication(t, st, "o", published)
+	acc := &domain.PlatformAccount{Platform: "o", DisplayName: "a"}
+	if err := st.CreatePlatformAccount(ctx, acc); err != nil {
+		t.Fatal(err)
+	}
+	newPublicationForAccount(t, st, "o", acc.ID, published)
+	newPublicationForAccount(t, st, "o", acc.ID, published)
 	clock := &fakeClock{}
 	clock.Set(published.Add(time.Hour))
 	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(conn), Accounts: resolver{},

@@ -24,6 +24,9 @@ func NewMetricsRegistry() *prometheus.Registry {
 
 // MetricsHandler serves the registry in the Prometheus text format.
 func MetricsHandler(reg *prometheus.Registry) http.Handler {
+	if reg == nil {
+		reg = prometheus.NewRegistry()
+	}
 	return promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg})
 }
 

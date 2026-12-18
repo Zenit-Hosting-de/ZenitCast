@@ -65,6 +65,11 @@ func TestDueCheckpoint(t *testing.T) {
 
 func newPublication(t *testing.T, st *store.Store, platform string, publishedAt time.Time) *domain.Publication {
 	t.Helper()
+	return newPublicationForAccount(t, st, platform, uuid.Nil, publishedAt)
+}
+
+func newPublicationForAccount(t *testing.T, st *store.Store, platform string, accID uuid.UUID, publishedAt time.Time) *domain.Publication {
+	t.Helper()
 	ctx := context.Background()
 	camp := &domain.Campaign{Slug: "c-" + uuid.NewString()[:8], Name: "Kampagne", Active: true}
 	if err := st.CreateCampaign(ctx, camp); err != nil {
@@ -82,15 +87,18 @@ func newPublication(t *testing.T, st *store.Store, platform string, publishedAt 
 	if err := st.CreateDraft(ctx, d); err != nil {
 		t.Fatal(err)
 	}
-	acc := &domain.PlatformAccount{Platform: platform, DisplayName: "a"}
-	if err := st.CreatePlatformAccount(ctx, acc); err != nil {
-		t.Fatal(err)
+	if accID == uuid.Nil {
+		acc := &domain.PlatformAccount{Platform: platform, DisplayName: "a"}
+		if err := st.CreatePlatformAccount(ctx, acc); err != nil {
+			t.Fatal(err)
+		}
+		accID = acc.ID
 	}
 	e := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: publishedAt, Status: domain.ScheduleDone}
 	if err := st.CreateScheduleEntry(ctx, e); err != nil {
 		t.Fatal(err)
 	}
-	p := &domain.Publication{ScheduleEntryID: e.ID, DraftID: d.ID, Platform: platform, AccountID: acc.ID,
+	p := &domain.Publication{ScheduleEntryID: e.ID, DraftID: d.ID, Platform: platform, AccountID: accID,
 		IdempotencyKey: uuid.NewString(), ExternalPostID: "ext-1", Status: domain.PublicationPublished, PublishedAt: &publishedAt}
 	if err := st.CreatePublication(ctx, p); err != nil {
 		t.Fatal(err)
