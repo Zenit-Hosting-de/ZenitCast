@@ -311,7 +311,11 @@ func TestStyleImportValidationAndRateLimit(t *testing.T) {
 		o.Now = func() time.Time { return now }
 	})
 
-	// Validation errors -> 422.
+	// Validation errors -> 422 (separate server so invalid requests do not
+	// consume the burst limiter bucket tested below).
+	sVal := newTestStudioServer(style, nil, nil, nil, func(o *Options) {
+		o.DisableMediaRateLimit = true
+	})
 	for _, body := range []string{
 		`{}`,
 		`{"accountId":"not-a-uuid"}`,
@@ -319,7 +323,7 @@ func TestStyleImportValidationAndRateLimit(t *testing.T) {
 		`{"limit":-1,"manualCaptions":["ok"]}`,
 	} {
 		r := httptest.NewRecorder()
-		s.mux.ServeHTTP(r, reqWithRole("POST", "/api/media/style/import", strings.NewReader(body), domain.RoleEditor))
+		sVal.mux.ServeHTTP(r, reqWithRole("POST", "/api/media/style/import", strings.NewReader(body), domain.RoleEditor))
 		if r.Code != http.StatusUnprocessableEntity {
 			t.Errorf("bad import body %s = %d %s, want 422", body, r.Code, r.Body.String())
 		}

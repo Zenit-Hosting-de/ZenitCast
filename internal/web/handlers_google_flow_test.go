@@ -133,7 +133,9 @@ func TestGoogleFlowRBAC(t *testing.T) {
 			VideoAsset:    domain.MediaAsset{ID: uuid.New(), Kind: domain.MediaKindVideo, Status: domain.MediaStatusQueued},
 		},
 	}
-	s := newTestGoogleFlowServer(t, svc, &memAuditInserter{}, nil)
+	s := newTestGoogleFlowServer(t, svc, &memAuditInserter{}, func(o *Options) {
+		o.Vault = NewVault(nil, o.Keyring)
+	})
 	flowPath := "/api/drafts/" + uuid.New().String() + "/media/google-flow"
 
 	// Unauthenticated -> 401 on protected routes.
@@ -466,13 +468,17 @@ func TestStartGoogleFlowValidationAndRateLimit(t *testing.T) {
 	})
 	path := "/api/drafts/" + draftID.String() + "/media/google-flow"
 
-	// Validation: empty prompts rejected.
+	// Validation: empty prompts rejected (separate server so invalid requests
+	// do not consume the burst limiter bucket tested below).
+	sVal := newTestGoogleFlowServer(t, svc, nil, func(o *Options) {
+		o.DisableMediaRateLimit = true
+	})
 	for _, body := range []string{
 		`{"imagePrompt":"","videoPrompt":"zoom"}`,
 		`{"imagePrompt":"hero","videoPrompt":"   "}`,
 	} {
 		rec := httptest.NewRecorder()
-		s.mux.ServeHTTP(rec, reqWithRole("POST", path, strings.NewReader(body), domain.RoleEditor))
+		sVal.mux.ServeHTTP(rec, reqWithRole("POST", path, strings.NewReader(body), domain.RoleEditor))
 		if rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("invalid body %s = %d %s, want 422", body, rec.Code, rec.Body.String())
 		}
