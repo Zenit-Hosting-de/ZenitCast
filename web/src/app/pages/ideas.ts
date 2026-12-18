@@ -48,7 +48,12 @@ interface AcceptData {
   imports: [PlatformPicker, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZToggle],
   template: `
     <z-dialog [title]="'Idee annehmen: ' + data.idea.title">
-      <div class="app-form">
+      <form
+        id="accept-idea-form"
+        class="app-form"
+        novalidate
+        (submit)="$event.preventDefault(); accept()"
+      >
         @if (error()) {
           <z-alert role="alert" status="danger" title="Nicht angenommen" icon="error">{{
             error()
@@ -63,10 +68,12 @@ interface AcceptData {
           <z-toggle [(checked)]="variants" ariaLabel="Varianten erzeugen" />
           <span>Zusätzlich Varianten von weiteren Adaptern erzeugen</span>
         </div>
-      </div>
+      </form>
       <ng-container zDialogActions>
-        <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="accept()">
+        <button zBtn="ghost" type="button" [disabled]="busy()" (click)="ref.close()">
+          Abbrechen
+        </button>
+        <button zBtn="primary" type="submit" form="accept-idea-form" [loading]="busy()">
           Entwürfe erzeugen
         </button>
       </ng-container>
@@ -83,7 +90,11 @@ export class AcceptIdeaDialog {
   protected readonly error = signal('');
 
   protected async accept(): Promise<void> {
+    if (this.busy()) {
+      return;
+    }
     this.busy.set(true);
+    this.ref.disableClose = true;
     this.error.set('');
     try {
       this.ref.close(
@@ -93,6 +104,7 @@ export class AcceptIdeaDialog {
       this.error.set(errorMessage(e));
     } finally {
       this.busy.set(false);
+      this.ref.disableClose = false;
     }
   }
 }
@@ -118,7 +130,12 @@ interface NewIdeaData {
   ],
   template: `
     <z-dialog title="Idee anlegen">
-      <div class="app-form">
+      <form
+        id="new-idea-form"
+        class="app-form"
+        novalidate
+        (submit)="$event.preventDefault(); save()"
+      >
         @if (error()) {
           <z-alert role="alert" status="danger" title="Nicht angelegt" icon="error">{{
             error()
@@ -145,12 +162,12 @@ interface NewIdeaData {
           />
         </z-field>
         <app-platform-picker [platforms]="data.platforms" [(value)]="platforms" />
-      </div>
+      </form>
       <ng-container zDialogActions>
         <button zBtn="ghost" type="button" [disabled]="busy()" (click)="ref.close()">
           Abbrechen
         </button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">
+        <button zBtn="primary" type="submit" form="new-idea-form" [loading]="busy()">
           Idee anlegen
         </button>
       </ng-container>
@@ -176,6 +193,9 @@ export class NewIdeaDialog {
   });
 
   protected async save(): Promise<void> {
+    if (this.busy()) {
+      return;
+    }
     await submit(this.f, async () => {
       // Closing while the request runs would hide an idea that is created anyway.
       this.busy.set(true);

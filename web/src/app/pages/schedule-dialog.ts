@@ -37,7 +37,12 @@ export interface ScheduleDialogData {
   ],
   template: `
     <z-dialog title="Post einplanen">
-      <div class="app-form">
+      <form
+        id="schedule-form"
+        class="app-form"
+        novalidate
+        (submit)="$event.preventDefault(); save()"
+      >
         @if (error()) {
           <z-alert role="alert" status="danger" title="Nicht eingeplant" icon="error">{{
             error()
@@ -112,12 +117,14 @@ export interface ScheduleDialogData {
             </z-field>
           </div>
         }
-      </div>
+      </form>
       <ng-container zDialogActions>
         <button zBtn="ghost" type="button" [disabled]="busy()" (click)="ref.close()">
           Abbrechen
         </button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">Einplanen</button>
+        <button zBtn="primary" type="submit" form="schedule-form" [loading]="busy()">
+          Einplanen
+        </button>
       </ng-container>
     </z-dialog>
   `,
@@ -155,6 +162,9 @@ export class ScheduleDialog {
   }
 
   protected async save(): Promise<void> {
+    if (this.busy()) {
+      return;
+    }
     const body: ScheduleRequest = {};
     if (this.mode() === 'slot') {
       body.useNextSlot = true;

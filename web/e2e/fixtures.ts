@@ -19,10 +19,27 @@ export const test = base.extend<{ api: (options?: MockOptions) => Promise<MockSt
   },
 });
 
+/** Waits for two animation frames and any running finite CSS/WAAPI animations to finish. */
+export async function waitForAnimations(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    const running = document.getAnimations({ subtree: true }).filter((a) => {
+      if (a.playState !== 'running') {
+        return false;
+      }
+      const timing = a.effect?.getComputedTiming();
+      return timing !== undefined && Number.isFinite(timing.endTime);
+    });
+    await Promise.allSettled(running.map((a) => a.finished));
+  });
+}
+
 /** Runs axe (WCAG 2.2 A/AA and best practices) and fails on serious or critical violations. */
 export async function expectAccessible(page: Page, label: string): Promise<void> {
   // Let animations (dialogs, toasts) settle so colours are measured at their final values.
-  await page.waitForTimeout(350);
+  await waitForAnimations(page);
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'])
     .analyze();

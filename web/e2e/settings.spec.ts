@@ -55,7 +55,9 @@ test('Einstellungen: a 409 version conflict offers to reload', async ({ page, ap
     JSON.stringify({ timezone: 'Europe/Berlin', language: 'de', llmLogRetentionDays: 30 }, null, 2),
   );
   await page.getByRole('button', { name: 'Speichern' }).click();
-  const alert = page.getByRole('alert').filter({ hasText: 'Das Dokument wurde inzwischen geändert' });
+  const alert = page
+    .getByRole('alert')
+    .filter({ hasText: 'Das Dokument wurde inzwischen geändert' });
   await expect(alert).toBeVisible();
   await alert.getByRole('button', { name: 'Neu laden' }).click();
   await expect(alert).toBeHidden();

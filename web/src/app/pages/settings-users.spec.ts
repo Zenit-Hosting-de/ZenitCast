@@ -264,4 +264,47 @@ describe('UserDialog', () => {
     expect(el.querySelector('[role="alert"]')?.textContent).toContain('Benutzername ist vergeben.');
     expect(ref.close).not.toHaveBeenCalled();
   });
+
+  it('disables close and ignores duplicate submits while creating', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const created = user('neu', 'EDITOR');
+    const fake = fakeFetch({
+      'POST /api/users': () => new Promise<Response>((r) => (finish = r)),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(UserDialog);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const set = (id: string, value: string) => {
+      const input = el.querySelector(`#${id}`) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    };
+    set('user-name', 'neu');
+    set('user-display', 'Neu');
+    set('user-pass', 'lang-genug-123');
+    fixture.detectChanges();
+    const form = el.querySelector('form')!;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(fake.requests.length).toBe(1));
+    fixture.detectChanges();
+    expect(ref.disableClose).toBe(true);
+    const cancel = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Abbrechen',
+    )!;
+    expect(cancel.disabled).toBe(true);
+
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(fake.requests.length).toBe(1);
+
+    finish(jsonResponse(created, 201));
+    await vi.waitFor(() => expect(ref.close).toHaveBeenCalledWith(created));
+    expect(ref.disableClose).toBe(false);
+  });
 });

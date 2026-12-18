@@ -136,4 +136,17 @@ describe('ReviewListPage', () => {
     expect(rows[1].textContent).not.toContain('Zu lang');
     expect(rows[1].textContent).toContain('keine');
   });
+
+  it('offers a PUBLISHED filter and queries published drafts', async () => {
+    const { el, requests, settle } = await setup(() =>
+      jsonResponse({ items: [row({ status: 'PUBLISHED' })], hasMore: false }),
+    );
+    const btn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Veröffentlicht',
+    );
+    expect(btn).toBeDefined();
+    btn!.click();
+    await settle();
+    expect(requests.some((r) => r.url.includes('status=PUBLISHED'))).toBe(true);
+  });
 });

@@ -108,6 +108,41 @@ describe('SourceDialog', () => {
     // The form still holds the edit, so "Speichern" can send it again.
     expect(toggle().checked).toBe(false);
   });
+
+  it('disables close and ignores duplicate submits while saving', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const source = contextSource();
+    const fake = fakeFetch({
+      'PATCH /api/sources/s2': () => new Promise<Response>((r) => (finish = r)),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { source, campaigns: [], types: [CONTEXT_TYPE] } },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(SourceDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const form = el.querySelector('form')!;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(fake.requests.length).toBe(1));
+    fixture.detectChanges();
+    expect(ref.disableClose).toBe(true);
+    const cancel = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Abbrechen',
+    )!;
+    expect(cancel.disabled).toBe(true);
+
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(fake.requests.length).toBe(1);
+
+    finish(jsonResponse(source));
+    await vi.waitFor(() => expect(ref.close).toHaveBeenCalledWith(source));
+    expect(ref.disableClose).toBe(false);
+  });
 });
 
 const CONTEXT_TYPE = {
@@ -272,6 +307,18 @@ describe('SourceDialog access key', () => {
     expect(field.textContent).toContain('Der Schlüssel passt nicht.');
   });
 
+  it('shows the error for an access key that exceeds MAX_KEY_LENGTH', async () => {
+    const d = await contextDialog(null, () => jsonResponse(contextSource()));
+    await d.type('#src-name', 'Zenit Hosting');
+    await d.type('#src-cfg-url', 'https://hosting.example.com/context');
+    await d.type('#src-key', 'a'.repeat(4097));
+    await d.save();
+    expect(d.sent()).toBeUndefined();
+    expect(d.el.textContent).toContain(
+      'Der Zugangsschlüssel ist zu lang (höchstens 4096 Zeichen).',
+    );
+  });
+
   it('offers no key field for other types', async () => {
     const fake = fakeFetch({});
     TestBed.configureTestingModule({
@@ -316,10 +363,13 @@ describe('SourcesPage', () => {
     await settle(fixture);
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('tbody')!.textContent).toContain('1 Hintergrund-Eintrag');
-    [...el.querySelectorAll('button')]
-      .find((b) => b.textContent?.trim() === 'Zenit Hosting')!
-      .click();
+    const selectBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Zenit Hosting',
+    )!;
+    expect(selectBtn.getAttribute('aria-pressed')).toBe('false');
+    selectBtn.click();
     await settle(fixture);
+    expect(selectBtn.getAttribute('aria-pressed')).toBe('true');
     expect(el.textContent).toContain('Anzahl Hintergrund-Einträge');
     expect(el.textContent).toContain('Wartung');
     expect(el.textContent).toContain('Abgelaufen');

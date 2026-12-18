@@ -1,6 +1,7 @@
 import { DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { Component, inject, signal, viewChild } from '@angular/core';
 import { FormField, form, minLength, required, submit, validate } from '@angular/forms/signals';
+import { Observable } from 'rxjs';
 import {
   ZAlert,
   ZButton,
@@ -125,6 +126,9 @@ export class PasswordDialog {
  */
 @Component({
   selector: 'app-settings-page',
+  host: {
+    '(window:beforeunload)': 'warnBeforeUnload($event)',
+  },
   imports: [
     SettingsAudit,
     SettingsConfig,
@@ -141,7 +145,11 @@ export class PasswordDialog {
       title="Einstellungen"
       [sub]="isAdmin() ? 'Fachliche Konfiguration, Benutzer und Audit-Log.' : 'Dein Konto.'"
     />
-    <z-tab-group ariaLabel="Bereiche der Einstellungen" [(value)]="tab">
+    <z-tab-group
+      ariaLabel="Bereiche der Einstellungen"
+      [value]="tab()"
+      (valueChange)="changeTab($event)"
+    >
       @if (isAdmin()) {
         <z-tab-panel value="config" label="Konfiguration">
           @if (tab() === 'config') {
@@ -248,10 +256,53 @@ export class SettingsPage {
   private readonly toast = inject(ZToast);
   private readonly session = inject(Session);
 
+  private readonly tabGroup = viewChild(ZTabGroup);
+  private readonly config = viewChild(SettingsConfig);
+
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly tab = signal(this.isAdmin() ? 'config' : 'account');
   protected readonly exporting = signal(false);
   protected readonly importProblems = signal<ValidationDetail[]>([]);
+
+  canLeave(): boolean | Observable<boolean> {
+    if (this.session.sessionExpired() || !this.config()?.dirty()) {
+      return true;
+    }
+    return this.confirmDiscard('die Seite verlässt');
+  }
+
+  protected warnBeforeUnload(event: BeforeUnloadEvent): void {
+    if (!this.session.sessionExpired() && this.config()?.dirty()) {
+      event.preventDefault();
+    }
+  }
+
+  protected changeTab(next: string): void {
+    if (next === this.tab()) {
+      return;
+    }
+    if (!this.config()?.dirty()) {
+      this.tab.set(next);
+      return;
+    }
+    // Keep the current tab selected and mounted while the user decides.
+    this.tabGroup()?.value.set(this.tab());
+    this.confirmDiscard('den Bereich wechselst').subscribe((ok) => {
+      if (ok) {
+        this.tab.set(next);
+      }
+    });
+  }
+
+  private confirmDiscard(action: string): Observable<boolean> {
+    return this.dialog.confirm({
+      title: 'Ungespeicherte Änderungen verwerfen?',
+      body: `Du hast die Konfiguration geändert, aber nicht gespeichert. Wenn du ${action}, gehen die Änderungen verloren.`,
+      confirmLabel: 'Verwerfen',
+      cancelLabel: 'Weiter bearbeiten',
+      danger: true,
+    });
+  }
 
   protected changePassword(): void {
     this.dialog
@@ -264,6 +315,9 @@ export class SettingsPage {
   }
 
   protected async export(): Promise<void> {
+    if (this.exporting()) {
+      return;
+    }
     this.exporting.set(true);
     try {
       const data = await this.api.exportConfig();
@@ -273,7 +327,7 @@ export class SettingsPage {
       link.href = url;
       link.download = `zenitcast-config-${new Date().toISOString().slice(0, 10)}.json`;
       link.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
       this.toast.error(errorMessage(e));
     } finally {
@@ -288,9 +342,24 @@ export class SettingsPage {
       return;
     }
     this.importProblems.set([]);
-    const parsed = parseJson(await file.text());
+    let text: string;
+    try {
+      text = await file.text();
+    } catch (e) {
+      this.importProblems.set([
+        { path: '', message: `Die Datei konnte nicht gelesen werden: ${errorMessage(e)}` },
+      ]);
+      return;
+    }
+    const parsed = parseJson(text);
     const data = parsed.value as ConfigExport | undefined;
-    if (parsed.error || !data || typeof data.documents !== 'object' || data.documents === null) {
+    if (
+      parsed.error ||
+      !data ||
+      typeof data.documents !== 'object' ||
+      data.documents === null ||
+      Array.isArray(data.documents)
+    ) {
       this.importProblems.set([
         {
           path: '',

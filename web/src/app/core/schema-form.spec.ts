@@ -97,6 +97,11 @@ describe('schema-form', () => {
     expect(schemaErrors(fields, { ...values, url: 'https://ok', initialItems: '1.5' })).toEqual({
       initialItems: 'Gib eine ganze Zahl ein.',
     });
+    const numFields = schemaFields({ properties: { ratio: { type: 'number', title: 'Faktor' } } });
+    expect(schemaErrors(numFields, { ratio: 'abc' })).toEqual({
+      ratio: 'Gib eine Zahl ein.',
+    });
+    expect(schemaErrors(numFields, { ratio: '1.5' })).toEqual({});
   });
 
   it('builds the config: drops empty values, converts numbers, keeps unknown keys', () => {

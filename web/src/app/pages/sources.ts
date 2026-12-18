@@ -72,7 +72,7 @@ const KEY_HTTPS_ERROR =
   'Ein Zugangsschlüssel wird nur über HTTPS gesendet. Verwende eine https://-Adresse oder entferne den Schlüssel.';
 const KEY_CHARS_ERROR =
   'Der Zugangsschlüssel darf nur sichtbare ASCII-Zeichen ohne Leerzeichen enthalten.';
-const KEY_LENGTH_ERROR = 'Der Zugangsschlüssel ist zu lang (höchstens 4096 Zeichen).';
+const KEY_LENGTH_ERROR = `Der Zugangsschlüssel ist zu lang (höchstens ${MAX_KEY_LENGTH} Zeichen).`;
 
 /** keep: leave the stored key as is; replace: send the typed key (if any); remove: delete it. */
 type KeyMode = 'keep' | 'replace' | 'remove';
@@ -112,7 +112,7 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
   ],
   template: `
     <z-dialog [title]="data.source ? 'Quelle bearbeiten' : 'Quelle anlegen'">
-      <div class="app-form">
+      <form id="source-form" class="app-form" novalidate (submit)="$event.preventDefault(); save()">
         @if (error()) {
           <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{
             error()
@@ -300,10 +300,14 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
           <z-toggle [formField]="f.autoApprove" ariaLabel="Auto-Freigabe" />
           <span>Auto-Freigabe (Entwürfe ohne Prüfung freigeben)</span>
         </div>
-      </div>
+      </form>
       <ng-container zDialogActions>
-        <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">Speichern</button>
+        <button zBtn="ghost" type="button" [disabled]="busy()" (click)="ref.close()">
+          Abbrechen
+        </button>
+        <button zBtn="primary" type="submit" form="source-form" [loading]="busy()">
+          Speichern
+        </button>
       </ng-container>
     </z-dialog>
   `,
@@ -442,6 +446,9 @@ export class SourceDialog {
   }
 
   protected async save(): Promise<void> {
+    if (this.busy()) {
+      return;
+    }
     const errors = schemaErrors(this.fields(), this.config());
     this.configErrors.set(errors);
     const key = this.keyChange();
@@ -468,6 +475,7 @@ export class SourceDialog {
         body.accessKey = key.value;
       }
       this.busy.set(true);
+      this.ref.disableClose = true;
       this.error.set('');
       try {
         let saved: Source;
@@ -490,6 +498,7 @@ export class SourceDialog {
         }
       } finally {
         this.busy.set(false);
+        this.ref.disableClose = false;
       }
     });
   }
@@ -578,7 +587,13 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                 @for (s of sources.value(); track s.id) {
                   <tr>
                     <td>
-                      <button zBtn="ghost" size="sm" type="button" (click)="selectedId.set(s.id)">
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        [attr.aria-pressed]="selectedId() === s.id"
+                        (click)="selectedId.set(s.id)"
+                      >
                         {{ s.name }}
                       </button>
                     </td>
@@ -682,7 +697,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
             </div>
             @if (context.error()) {
               <app-load-error [error]="context.error()" (retry)="context.reload()" />
-            } @else if (context.isLoading()) {
+            } @else if (context.isLoading() && !context.hasValue()) {
               <app-loading label="Hintergrundwissen wird geladen" />
             } @else if ((context.value()?.entries ?? []).length > 0) {
               <z-table-container ariaLabel="Hintergrundwissen der Quelle">
@@ -724,7 +739,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
           }
           @if (items.error()) {
             <app-load-error [error]="items.error()" (retry)="items.reload()" />
-          } @else if (items.isLoading()) {
+          } @else if (items.isLoading() && !items.hasValue()) {
             <app-loading label="Einträge werden geladen" />
           } @else if ((items.value() ?? []).length === 0) {
             <z-empty-state title="Keine Einträge"
@@ -821,7 +836,6 @@ export class SourcesPage {
   protected readonly date = formatDateTime;
   protected readonly count = formatNumber;
   protected readonly docRef = CONTEXT_FEED_DOC;
-  protected readonly hasSources = computed(() => (this.sources.value() ?? []).length > 0);
 
   protected typeLabel(type: string): string {
     return sourceTypeLabel(this.types.hasValue() ? this.types.value() : null, type);

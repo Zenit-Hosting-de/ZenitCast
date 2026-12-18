@@ -39,6 +39,8 @@ import { Session } from '../core/session';
 import { DatePreview } from '../shared/date-preview';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
+import { excerpt } from '../shared/report';
+import { resourceValue } from '../shared/resource';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -58,7 +60,7 @@ interface SlotDialogData {
   imports: [DatePreview, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect],
   template: `
     <z-dialog title="Zeitslot anlegen">
-      <div class="app-form">
+      <form id="slot-form" class="app-form" novalidate (submit)="$event.preventDefault(); save()">
         @if (error()) {
           <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{
             error()
@@ -113,10 +115,12 @@ interface SlotDialogData {
             (input)="timezone.set($any($event.target).value)"
           />
         </z-field>
-      </div>
+      </form>
       <ng-container zDialogActions>
-        <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">
+        <button zBtn="ghost" type="button" [disabled]="busy()" (click)="ref.close()">
+          Abbrechen
+        </button>
+        <button zBtn="primary" type="submit" form="slot-form" [loading]="busy()">
           Zeitslot anlegen
         </button>
       </ng-container>
@@ -136,11 +140,15 @@ export class SlotDialog {
   protected readonly error = signal('');
 
   protected async save(): Promise<void> {
+    if (this.busy()) {
+      return;
+    }
     if (!this.platform() || !/^\d{2}:\d{2}$/.test(this.time())) {
       this.error.set('Wähle Plattform und Uhrzeit.');
       return;
     }
     this.busy.set(true);
+    this.ref.disableClose = true;
     this.error.set('');
     try {
       this.ref.close(
@@ -155,6 +163,7 @@ export class SlotDialog {
     } catch (e) {
       this.error.set(errorMessage(e));
     } finally {
+      this.ref.disableClose = false;
       this.busy.set(false);
     }
   }
@@ -200,13 +209,18 @@ export class SlotDialog {
         />
         <app-date-preview id="sched-from-preview" [value]="from()" />
       </z-field>
-      <z-field label="Bis" for="sched-to">
+      <z-field
+        label="Bis"
+        for="sched-to"
+        [error]="rangeInvalid() ? 'Das Enddatum darf nicht vor dem Startdatum liegen.' : ''"
+      >
         <input
           zInput
           mono
           id="sched-to"
           type="datetime-local"
           aria-describedby="sched-to-preview"
+          [invalid]="rangeInvalid()"
           [value]="to()"
           (change)="to.set($any($event.target).value)"
         />
@@ -220,7 +234,7 @@ export class SlotDialog {
             (change)="platform.set($any($event.target).value)"
           >
             <option value="">Alle Plattformen</option>
-            @for (p of platforms.hasValue() ? platforms.value() : []; track p.id) {
+            @for (p of resourceValue(platforms) ?? []; track p.id) {
               <option [value]="p.id">{{ p.displayName }}</option>
             }
           </select>
@@ -228,7 +242,11 @@ export class SlotDialog {
       </z-field>
     </div>
 
-    @if (entries.error()) {
+    @if (rangeInvalid()) {
+      <z-alert role="alert" status="danger" title="Ungültiger Zeitraum" icon="error">
+        Das Startdatum darf nicht nach dem Enddatum liegen.
+      </z-alert>
+    } @else if (entries.error()) {
       <app-load-error [error]="entries.error()" (retry)="entries.reload()" />
     } @else if (entries.isLoading() && !entries.hasValue()) {
       <app-loading label="Termine werden geladen" />
@@ -317,7 +335,14 @@ export class SlotDialog {
                             </button>
                           }
                           @if (e.status === 'FAILED') {
-                            <button zBtn="secondary" size="sm" type="button" (click)="retry(e)">
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              [loading]="retrying() === e.id"
+                              [disabled]="retrying() !== null"
+                              (click)="retry(e)"
+                            >
                               Erneut versuchen<span class="z-visually-hidden">
                                 {{ rowName(e) }}</span
                               >
@@ -343,7 +368,7 @@ export class SlotDialog {
       }
       @if (slots.error()) {
         <app-load-error [error]="slots.error()" (retry)="slots.reload()" />
-      } @else if ((slots.value() ?? []).length === 0) {
+      } @else if ((resourceValue(slots) ?? []).length === 0) {
         <z-empty-state title="Keine Zeitslots">
           Zeitslots legen fest, wann Posts mit „Nächster Zeitslot“ erscheinen. Ohne aktiven Zeitslot
           nutzt eine Plattform ihre Standard-Slots aus der Konfiguration.
@@ -362,7 +387,7 @@ export class SlotDialog {
               </tr>
             </thead>
             <tbody>
-              @for (s of slots.value(); track s.id) {
+              @for (s of resourceValue(slots) ?? []; track s.id) {
                 <tr>
                   <td>{{ platformLabel(s.platform) }}</td>
                   <td>{{ weekdays[s.weekday] }}</td>
@@ -435,9 +460,16 @@ export class SchedulePage {
   private readonly toast = inject(ZToast);
   private readonly session = inject(Session);
 
+  protected readonly resourceValue = resourceValue;
   protected readonly from = signal(toLocalInput(new Date(Date.now() - DAY).toISOString()));
   protected readonly to = signal(toLocalInput(new Date(Date.now() + 30 * DAY).toISOString()));
   protected readonly platform = signal('');
+  protected readonly rangeInvalid = computed(() => {
+    const from = fromLocalInput(this.from());
+    const to = fromLocalInput(this.to());
+    return !!from && !!to && Date.parse(from) > Date.parse(to);
+  });
+  protected readonly retrying = signal<string | null>(null);
   protected readonly weekdays = WEEKDAYS;
   protected readonly canReview = computed(() => this.session.hasRole('REVIEWER'));
   protected readonly isAdmin = this.session.isAdmin;
@@ -453,11 +485,11 @@ export class SchedulePage {
       this.api.configDocument(params, abortSignal).catch(() => undefined),
   });
   protected readonly defaultSlots = computed(() => {
-    const doc = this.platformConfig.value()?.data as
+    const doc = resourceValue(this.platformConfig)?.data as
       | { platforms?: Record<string, { defaultSlots?: { weekday: number; time: string }[] }> }
       | undefined;
     const active = new Set(
-      (this.slots.value() ?? []).filter((s) => s.active).map((s) => s.platform),
+      (resourceValue(this.slots) ?? []).filter((s) => s.active).map((s) => s.platform),
     );
     return Object.entries(doc?.platforms ?? {})
       .sort(([a], [b]) => a.localeCompare(b))
@@ -466,27 +498,31 @@ export class SchedulePage {
       );
   });
   protected readonly entries = resource({
-    params: () => ({
-      from: fromLocalInput(this.from()) || undefined,
-      to: fromLocalInput(this.to()) || undefined,
-      platform: this.platform() || undefined,
-      limit: SCHEDULE_LIMIT + 1,
-    }),
+    params: () =>
+      this.rangeInvalid()
+        ? undefined
+        : {
+            from: fromLocalInput(this.from()) || undefined,
+            to: fromLocalInput(this.to()) || undefined,
+            platform: this.platform() || undefined,
+            limit: SCHEDULE_LIMIT + 1,
+          },
     loader: ({ params, abortSignal }) => this.api.schedule(params, abortSignal),
   });
   protected readonly limit = SCHEDULE_LIMIT;
   /** The server had more entries than the page shows (it sorts by planned time). */
   protected readonly truncated = computed(
-    () => (this.entries.value() ?? []).length > SCHEDULE_LIMIT,
+    () => (resourceValue(this.entries) ?? []).length > SCHEDULE_LIMIT,
   );
   protected readonly sorted = computed(() =>
-    [...(this.entries.value() ?? [])]
+    [...(resourceValue(this.entries) ?? [])]
       .sort((a, b) => a.plannedAt.localeCompare(b.plannedAt))
       .slice(0, SCHEDULE_LIMIT),
   );
 
   protected readonly date = formatDateTime;
   protected readonly platformLabel = platformName;
+  protected readonly excerpt = excerpt;
   protected scheduleStatus(s: string) {
     return statusOf(SCHEDULE_STATUS, s);
   }
@@ -497,17 +533,14 @@ export class SchedulePage {
   protected rowName(e: ScheduleListItem): string {
     return `Termin ${this.platformLabel(e.draft.platform)} ${this.date(e.plannedAt)}`;
   }
-  protected excerpt(text: string): string {
-    return text.length > 80 ? text.slice(0, 80) + '…' : text || '(ohne Text)';
-  }
 
   protected move(entry: ScheduleListItem): void {
     this.dialog
       .open<MoveResult, MoveDialogData, MoveDialog>(MoveDialog, {
         data: {
           entry,
-          slots: this.slots.value() ?? [],
-          entries: this.entries.value() ?? [],
+          slots: resourceValue(this.slots) ?? [],
+          entries: resourceValue(this.entries) ?? [],
         },
       })
       .closed.subscribe((result) => {
@@ -555,19 +588,25 @@ export class SchedulePage {
   }
 
   protected async retry(entry: ScheduleListItem): Promise<void> {
+    if (this.retrying()) {
+      return;
+    }
+    this.retrying.set(entry.id);
     try {
       await this.api.retryScheduleEntry(entry.id);
       this.toast.success('Veröffentlichung wird erneut versucht');
       this.entries.reload();
     } catch (e) {
       this.toast.error(actionErrorMessage(e));
+    } finally {
+      this.retrying.set(null);
     }
   }
 
   protected addSlot(): void {
     this.dialog
       .open<TimeSlot, SlotDialogData, SlotDialog>(SlotDialog, {
-        data: { platforms: this.platforms.hasValue() ? this.platforms.value() : [] },
+        data: { platforms: resourceValue(this.platforms) ?? [] },
       })
       .closed.subscribe((slot) => {
         if (slot) {

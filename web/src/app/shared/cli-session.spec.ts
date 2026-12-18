@@ -9,6 +9,7 @@ class FakeSocket {
   onclose: (() => void) | null = null;
   close(): void {
     this.readyState = 3;
+    this.onclose?.();
   }
   send(): void {
     // not needed

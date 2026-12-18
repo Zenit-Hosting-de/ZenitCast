@@ -55,8 +55,10 @@ interface ReviewEvent {
 export interface MockOptions {
   /** Start with setup still required and no user. */
   setupRequired?: boolean;
-  /** Start logged in as the admin. */
+  /** Start logged in as a user (default role: ADMIN). */
   loggedIn?: boolean;
+  /** Role of the initially logged-in user. */
+  role?: 'ADMIN' | 'EDITOR' | 'REVIEWER';
   /** Add a second Mastodon variant (draft-2) and an X draft over the limit (draft-3). */
   variants?: boolean;
 }
@@ -152,8 +154,39 @@ function admin(): User {
   };
 }
 
+function userForRole(role: 'ADMIN' | 'EDITOR' | 'REVIEWER'): User {
+  if (role === 'EDITOR') {
+    return {
+      id: 'user-editor',
+      username: 'editor',
+      displayName: 'Eva Editor',
+      role: 'EDITOR',
+      active: true,
+      createdAt: NOW,
+    };
+  }
+  if (role === 'REVIEWER') {
+    return {
+      id: 'user-reviewer',
+      username: 'reviewer',
+      displayName: 'Rita Reviewer',
+      role: 'REVIEWER',
+      active: true,
+      createdAt: NOW,
+    };
+  }
+  return admin();
+}
+
 function initialState(options: MockOptions): MockState {
   const setupRequired = options.setupRequired ?? false;
+  const activeUser =
+    options.loggedIn && !setupRequired ? userForRole(options.role ?? 'ADMIN') : null;
+  const users = setupRequired
+    ? []
+    : activeUser && activeUser.role !== 'ADMIN'
+      ? [admin(), activeUser]
+      : [admin()];
   return {
     accounts: [],
     oauthClients: {},
@@ -161,8 +194,8 @@ function initialState(options: MockOptions): MockState {
     sourceKeys: {},
     sourceContexts: {},
     setupRequired,
-    user: options.loggedIn && !setupRequired ? admin() : null,
-    users: setupRequired ? [] : [admin()],
+    user: activeUser,
+    users,
     drafts: [
       {
         id: 'draft-1',

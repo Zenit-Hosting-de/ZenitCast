@@ -33,12 +33,23 @@ import { OAuthClientInfo, PlatformAccount, PlatformInfo } from '../core/models';
 import { Session } from '../core/session';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
+import { resourceValue } from '../shared/resource';
 import { AUTH_LABELS, SetupSetting, guideRef, platformSetup } from './account-setup';
 import { OAuthClientForm, browserOrigin, redirectWarning } from './oauth-client-form';
 
-/** Platform accounts: connect via webhook, app password or OAuth; OAuth apps; test and disconnect. */
 /** Marks an OAuth app whose state could not be loaded (not the same as "not configured"). */
 const LOAD_FAILED = 'load-failed';
+
+function isHttpsUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Platform accounts: connect via webhook, app password or OAuth; OAuth apps; test and disconnect. */
 
 @Component({
   selector: 'app-accounts-page',
@@ -78,7 +89,7 @@ const LOAD_FAILED = 'load-failed';
       <app-loading label="Konten werden geladen" />
     } @else {
       <z-panel title="Verbundene Konten" headingLevel="2" flush>
-        @if ((accounts.value() ?? []).length === 0) {
+        @if ((resourceValue(accounts) ?? []).length === 0) {
           @if (isAdmin()) {
             <z-empty-state title="Noch kein Konto verbunden">
               Verbinde ein Konto, damit ZenitCast veröffentlichen kann. Für OAuth-Plattformen legst
@@ -105,7 +116,7 @@ const LOAD_FAILED = 'load-failed';
                 </tr>
               </thead>
               <tbody>
-                @for (a of accounts.value(); track a.id) {
+                @for (a of resourceValue(accounts) ?? []; track a.id) {
                   <tr>
                     <td>{{ a.displayName }}</td>
                     <td>{{ platformLabel(a.platform) }}</td>
@@ -157,14 +168,15 @@ const LOAD_FAILED = 'load-failed';
           <app-load-error [error]="platforms.error()" (retry)="platforms.reload()" />
         } @else {
           <form class="app-form" novalidate (submit)="$event.preventDefault(); connect()">
-            <z-field label="Plattform" for="acc-platform">
+            <z-field label="Plattform" for="acc-platform" [error]="fieldErrors()['platform'] ?? ''">
               <z-select>
                 <select
                   id="acc-platform"
                   [value]="platform()"
+                  [attr.aria-invalid]="fieldErrors()['platform'] ? 'true' : null"
                   (change)="selectPlatform($any($event.target).value)"
                 >
-                  @for (p of platforms.hasValue() ? platforms.value() : []; track p.id) {
+                  @for (p of resourceValue(platforms) ?? []; track p.id) {
                     <option [value]="p.id" [selected]="p.id === platform()">
                       {{ p.displayName }} ({{ authLabel(p) }})
                     </option>
@@ -208,12 +220,16 @@ const LOAD_FAILED = 'load-failed';
                     ? 'Zum Beispiel der Kanal.'
                     : 'Leer lassen, um den Namen des Kontos zu übernehmen.'
                 "
+                [error]="fieldErrors()['displayName'] ?? ''"
               >
                 <input
                   zInput
                   id="acc-name"
+                  [invalid]="!!fieldErrors()['displayName']"
                   [value]="displayName()"
-                  (input)="displayName.set($any($event.target).value)"
+                  (input)="
+                    displayName.set($any($event.target).value); clearFieldError('displayName')
+                  "
                 />
               </z-field>
               @if (p.auth === 'webhook') {
@@ -221,6 +237,7 @@ const LOAD_FAILED = 'load-failed';
                   label="Webhook-Adresse"
                   for="acc-webhook"
                   hint="Wird verschlüsselt gespeichert und nie wieder angezeigt."
+                  [error]="fieldErrors()['webhookUrl'] ?? ''"
                 >
                   <input
                     zInput
@@ -228,25 +245,37 @@ const LOAD_FAILED = 'load-failed';
                     id="acc-webhook"
                     type="url"
                     autocomplete="off"
+                    [invalid]="!!fieldErrors()['webhookUrl']"
                     [value]="webhookUrl()"
-                    (input)="webhookUrl.set($any($event.target).value)"
+                    (input)="
+                      webhookUrl.set($any($event.target).value); clearFieldError('webhookUrl')
+                    "
                   />
                 </z-field>
               } @else if (p.auth === 'app-password') {
-                <z-field label="Handle" for="acc-identifier" hint="Zum Beispiel name.bsky.social.">
+                <z-field
+                  label="Handle"
+                  for="acc-identifier"
+                  hint="Zum Beispiel name.bsky.social."
+                  [error]="fieldErrors()['identifier'] ?? ''"
+                >
                   <input
                     zInput
                     mono
                     id="acc-identifier"
                     autocomplete="username"
+                    [invalid]="!!fieldErrors()['identifier']"
                     [value]="identifier()"
-                    (input)="identifier.set($any($event.target).value)"
+                    (input)="
+                      identifier.set($any($event.target).value); clearFieldError('identifier')
+                    "
                   />
                 </z-field>
                 <z-field
                   label="App-Passwort"
                   for="acc-app-password"
                   hint="Nicht dein Hauptpasswort. Wird verschlüsselt gespeichert und nie wieder angezeigt."
+                  [error]="fieldErrors()['appPassword'] ?? ''"
                 >
                   <input
                     zInput
@@ -254,18 +283,27 @@ const LOAD_FAILED = 'load-failed';
                     id="acc-app-password"
                     type="password"
                     autocomplete="new-password"
+                    [invalid]="!!fieldErrors()['appPassword']"
                     [value]="appPassword()"
-                    (input)="appPassword.set($any($event.target).value)"
+                    (input)="
+                      appPassword.set($any($event.target).value); clearFieldError('appPassword')
+                    "
                   />
                 </z-field>
               }
               @for (s of setup().settings; track s.key) {
-                <z-field [label]="s.label" [for]="'acc-set-' + s.key" [hint]="s.hint">
+                <z-field
+                  [label]="s.label"
+                  [for]="'acc-set-' + s.key"
+                  [hint]="s.hint"
+                  [error]="fieldErrors()[s.key] ?? ''"
+                >
                   @if (s.kind === 'select') {
                     <z-select>
                       <select
                         [id]="'acc-set-' + s.key"
                         [value]="setting(s)"
+                        [attr.aria-invalid]="fieldErrors()[s.key] ? 'true' : null"
                         (change)="setSetting(s.key, $any($event.target).value)"
                       >
                         @for (o of s.options ?? []; track o.value) {
@@ -282,6 +320,7 @@ const LOAD_FAILED = 'load-failed';
                       [id]="'acc-set-' + s.key"
                       [type]="s.kind === 'url' ? 'url' : 'text'"
                       autocomplete="off"
+                      [invalid]="!!fieldErrors()[s.key]"
                       [value]="setting(s)"
                       (input)="setSetting(s.key, $any($event.target).value)"
                     />
@@ -321,7 +360,7 @@ const LOAD_FAILED = 'load-failed';
                 <app-oauth-client-form
                   [platform]="p"
                   [client]="clientInfo(p.id)"
-                  [loadFailed]="clients.value()?.[p.id] === loadFailed"
+                  [loadFailed]="resourceValue(clients)?.[p.id] === loadFailed"
                   (saved)="clientSaved(p.id, $event)"
                 />
               }
@@ -344,11 +383,13 @@ export class AccountsPage implements OnInit {
   readonly error = input<string>();
   readonly connected = input<string>();
 
+  protected readonly resourceValue = resourceValue;
   protected readonly callbackError = signal('');
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly testing = signal<string | null>(null);
   protected readonly busy = signal(false);
   protected readonly formError = signal('');
+  protected readonly fieldErrors = signal<Record<string, string>>({});
   protected readonly displayName = signal('');
   protected readonly webhookUrl = signal('');
   protected readonly identifier = signal('');
@@ -364,7 +405,7 @@ export class AccountsPage implements OnInit {
 
   /** OAuth platforms that need an app of their own (not Mastodon, which registers itself). */
   protected readonly clientPlatforms = computed(() =>
-    (this.platforms.hasValue() ? this.platforms.value() : []).filter(
+    (resourceValue(this.platforms) ?? []).filter(
       (p) => p.auth === 'oauth' && platformSetup(p.id, p.auth).needsClient,
     ),
   );
@@ -386,13 +427,9 @@ export class AccountsPage implements OnInit {
   });
 
   /** Selected platform, defaulting to the first one. */
-  protected readonly platform = linkedSignal(() =>
-    this.platforms.hasValue() ? (this.platforms.value()[0]?.id ?? '') : '',
-  );
+  protected readonly platform = linkedSignal(() => resourceValue(this.platforms)?.[0]?.id ?? '');
   protected readonly selected = computed(() =>
-    this.platforms.hasValue()
-      ? this.platforms.value().find((p) => p.id === this.platform())
-      : undefined,
+    resourceValue(this.platforms)?.find((p) => p.id === this.platform()),
   );
   protected readonly setup = computed(() => {
     const p = this.selected();
@@ -414,7 +451,7 @@ export class AccountsPage implements OnInit {
   });
   private readonly selectedClient = computed(() => {
     const p = this.selected();
-    return p ? this.clients.value()?.[p.id] : undefined;
+    return p ? resourceValue(this.clients)?.[p.id] : undefined;
   });
 
   protected readonly date = formatDateTime;
@@ -448,8 +485,22 @@ export class AccountsPage implements OnInit {
 
   protected selectPlatform(id: string): void {
     this.platform.set(id);
+    this.webhookUrl.set('');
+    this.identifier.set('');
+    this.appPassword.set('');
     this.settings.set({});
     this.formError.set('');
+    this.fieldErrors.set({});
+  }
+
+  protected clearFieldError(key: string): void {
+    if (this.fieldErrors()[key]) {
+      this.fieldErrors.update((all) => {
+        const next = { ...all };
+        delete next[key];
+        return next;
+      });
+    }
   }
 
   protected setting(s: SetupSetting): string {
@@ -458,10 +509,11 @@ export class AccountsPage implements OnInit {
 
   protected setSetting(key: string, value: string): void {
     this.settings.update((all) => ({ ...all, [key]: value }));
+    this.clearFieldError(key);
   }
 
   protected clientInfo(platform: string): OAuthClientInfo | null {
-    const c = this.clients.value()?.[platform];
+    const c = resourceValue(this.clients)?.[platform];
     return c && c !== LOAD_FAILED ? c : null;
   }
 
@@ -470,18 +522,22 @@ export class AccountsPage implements OnInit {
   }
 
   /** Non-empty settings of the selected platform, trimmed. Returns an error message for missing or invalid values. */
-  private collectSettings(): { settings: Record<string, string>; error?: string } {
+  private collectSettings(): { settings: Record<string, string>; field?: string; error?: string } {
     const settings: Record<string, string> = {};
     for (const s of this.setup().settings) {
       const v = this.setting(s).trim();
       if (!v) {
         if (s.required) {
-          return { settings, error: `Fülle „${s.label}“ aus.` };
+          return { settings, field: s.key, error: `Fülle „${s.label}“ aus.` };
         }
         continue;
       }
-      if (s.kind === 'url' && !/^https:\/\/\S+$/.test(v)) {
-        return { settings, error: `Gib bei „${s.label}“ eine Adresse mit https:// ein.` };
+      if (s.kind === 'url' && !isHttpsUrl(v)) {
+        return {
+          settings,
+          field: s.key,
+          error: `Gib bei „${s.label}“ eine Adresse mit https:// ein.`,
+        };
       }
       settings[s.key] = v;
     }
@@ -489,35 +545,42 @@ export class AccountsPage implements OnInit {
   }
 
   protected async connect(): Promise<void> {
+    if (this.busy()) {
+      return;
+    }
     const p = this.selected();
     const displayName = this.displayName().trim();
     if (!p) {
-      this.formError.set('Wähle eine Plattform.');
+      this.fieldErrors.set({ platform: 'Wähle eine Plattform.' });
+      this.formError.set('');
       return;
     }
-    const { settings, error } = this.collectSettings();
-    if (error) {
-      this.formError.set(error);
+    const { settings, field, error } = this.collectSettings();
+    if (error && field) {
+      this.fieldErrors.set({ [field]: error });
+      this.formError.set('');
       return;
     }
-    let invalid = '';
+    const errors: Record<string, string> = {};
     if (p.auth === 'webhook') {
       if (!displayName) {
-        invalid = 'Gib einen Anzeigenamen ein.';
-      } else if (!/^https:\/\//.test(this.webhookUrl().trim())) {
-        invalid = 'Gib die Webhook-Adresse mit https:// ein.';
+        errors['displayName'] = 'Gib einen Anzeigenamen ein.';
+      } else if (!isHttpsUrl(this.webhookUrl().trim())) {
+        errors['webhookUrl'] = 'Gib die Webhook-Adresse mit https:// ein.';
       }
     } else if (p.auth === 'app-password') {
       if (!this.identifier().trim()) {
-        invalid = 'Gib den Handle des Kontos ein.';
+        errors['identifier'] = 'Gib den Handle des Kontos ein.';
       } else if (!this.appPassword().trim()) {
-        invalid = 'Gib ein App-Passwort ein.';
+        errors['appPassword'] = 'Gib ein App-Passwort ein.';
       }
     }
-    if (invalid) {
-      this.formError.set(invalid);
+    if (Object.keys(errors).length > 0) {
+      this.fieldErrors.set(errors);
+      this.formError.set('');
       return;
     }
+    this.fieldErrors.set({});
     this.formError.set('');
     this.busy.set(true);
     try {
@@ -549,6 +612,7 @@ export class AccountsPage implements OnInit {
       this.identifier.set('');
       this.appPassword.set('');
       this.settings.set({});
+      this.fieldErrors.set({});
       this.accounts.reload();
     } catch (e) {
       this.formError.set(errorMessage(e));

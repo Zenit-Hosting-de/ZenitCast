@@ -20,7 +20,6 @@ interface NavItem {
   icon: string;
   route: string;
   exact?: boolean;
-  adminOnly?: boolean;
 }
 
 interface NavGroup {
@@ -78,9 +77,9 @@ const NAV: NavGroup[] = [
       </z-app-header>
     </div>
     <div class="z-container">
-      <div class="z-panel-shell app-shell">
+      <div class="z-panel-shell">
         <z-sidebar ariaLabel="Bereiche">
-          @for (group of nav(); track $index) {
+          @for (group of nav; track $index) {
             <z-sidebar-group [label]="group.label ?? ''">
               @for (item of group.items; track item.route) {
                 <a
@@ -109,13 +108,7 @@ export class Shell {
   private readonly router = inject(Router);
   private readonly toast = inject(ZToast);
 
-  protected readonly nav = computed(() => {
-    const admin = this.session.isAdmin();
-    return NAV.map((group) => ({
-      ...group,
-      items: group.items.filter((item) => admin || !item.adminOnly),
-    }));
-  });
+  protected readonly nav = NAV;
 
   protected readonly roleLabel = computed(() => {
     const role = this.session.role();

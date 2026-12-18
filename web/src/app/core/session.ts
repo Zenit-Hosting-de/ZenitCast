@@ -21,12 +21,15 @@ export class Session {
   readonly user = signal<User | null | undefined>(undefined);
   /** `undefined` while unknown. */
   readonly setupRequired = signal<boolean | undefined>(undefined);
+  /** True after a mid-session 401 forced a redirect to /login, so leave guards do not block it. */
+  readonly sessionExpired = signal(false);
   readonly role = computed(() => this.user()?.role ?? null);
   readonly isAdmin = computed(() => this.role() === 'ADMIN');
 
   constructor() {
     this.http.onUnauthorized(() => {
       if (this.user()) {
+        this.sessionExpired.set(true);
         this.clear();
         this.userRequest = Promise.resolve(null);
         void this.router.navigate(['/login'], {
@@ -68,6 +71,7 @@ export class Session {
     }
     const request = this.api.me().then(
       (info) => {
+        this.sessionExpired.set(false);
         this.http.csrfToken.set(info.csrfToken);
         this.user.set(info.user);
         return info.user;
@@ -88,6 +92,7 @@ export class Session {
 
   async login(username: string, password: string): Promise<User> {
     const info = await this.api.login(username, password);
+    this.sessionExpired.set(false);
     this.http.csrfToken.set(info.csrfToken);
     this.user.set(info.user);
     this.userRequest = Promise.resolve(info.user);

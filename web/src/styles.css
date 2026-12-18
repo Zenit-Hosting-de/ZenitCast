@@ -224,9 +224,9 @@ z-tab-group {
   margin-inline-start: calc(-1 * var(--space-3));
 }
 
-/* Below 900px the sidebar becomes a select right above the page; the shell
+/* Below 56rem the sidebar becomes a select right above the page; the shell
    gap already separates them, so the main area adds no extra top space. */
-@media (width < 56.25rem) {
+@media (width < 56rem) {
   .app-main {
     padding-block-start: 0;
   }

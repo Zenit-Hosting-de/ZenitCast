@@ -163,6 +163,7 @@ export class ReviewListPage {
     { value: 'DRAFT', label: 'Entwurf' },
     { value: 'APPROVED', label: 'Freigegeben' },
     { value: 'SCHEDULED', label: 'Geplant' },
+    { value: 'PUBLISHED', label: 'Veröffentlicht' },
     { value: 'REJECTED', label: 'Abgelehnt' },
     { value: 'FAILED', label: 'Fehlgeschlagen' },
   ];

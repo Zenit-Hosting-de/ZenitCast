@@ -644,6 +644,15 @@ describe('ReviewEditorPage leaving with unsaved text', () => {
     window.dispatchEvent(dirty);
     expect(dirty.defaultPrevented).toBe(true);
   });
+
+  it('bypasses canLeave when the session expired', async () => {
+    const mocks = actionMocks({ confirm: false });
+    const { fixture } = await setup(draft({}), { providers: mocks.providers });
+    await type(fixture, 'Ungespeichert');
+    TestBed.inject(Session).sessionExpired.set(true);
+    expect(fixture.componentInstance.canLeave()).toBe(true);
+    expect(mocks.zDialog.confirm).not.toHaveBeenCalled();
+  });
 });
 
 function detailOf(d: PlatformDraft) {
@@ -856,5 +865,52 @@ describe('ReviewEditorPage save', () => {
       expect.stringContaining('Die Plattform ist in den Einstellungen deaktiviert'),
     );
     expect(el.querySelector('textarea')?.value).toBe('Mein Text');
+  });
+
+  it('ignores stale conflict reload responses after navigating to another draft', async () => {
+    let resolveReload!: (res: Response) => void;
+    let loads = 0;
+    const d1 = draft({ id: 'd1', version: 1 });
+    const d2 = draft({ id: 'd2', version: 1, text: 'Anderer Entwurf' });
+    const mocks = actionMocks({ confirm: true });
+    const { fixture, el } = await setup(d1, {
+      providers: mocks.providers,
+      routes: {
+        'GET /api/drafts/d1': () =>
+          loads++ === 0
+            ? detailOf(d1)
+            : new Promise<Response>((resolve) => (resolveReload = resolve)),
+        'GET /api/drafts/d2': () => detailOf(d2),
+        'PATCH /api/drafts/d1': () =>
+          jsonResponse({ error: { code: 'version_conflict', message: 'Geändert.' } }, 409),
+      },
+    });
+    await type(fixture, 'Mein Text');
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    fixture.componentRef.setInput('id', 'd2');
+    await settle(fixture);
+    resolveReload(detailOf(draft({ id: 'd1', version: 2, text: 'Veraltet' })));
+    await settle(fixture);
+    expect(el.querySelector('textarea')?.value).toBe('Anderer Entwurf');
+    expect(mocks.zDialog.confirm).not.toHaveBeenCalled();
+  });
+
+  it('guards submit against duplicate clicks while in flight', async () => {
+    let resolveSubmit!: (res: Response) => void;
+    const main = draft({ status: 'DRAFT' as PlatformDraft['status'] });
+    const { fixture, el, requests } = await setup(main, {
+      routes: {
+        'POST /api/drafts/d1/submit': () => new Promise<Response>((r) => (resolveSubmit = r)),
+      },
+    });
+    const submitBtn = button(el, 'Zur Prüfung einreichen');
+    submitBtn.click();
+    fixture.detectChanges();
+    expect(submitBtn.disabled).toBe(true);
+    submitBtn.click();
+    expect(requests.filter((r) => r.url === '/api/drafts/d1/submit').length).toBe(1);
+    resolveSubmit(jsonResponse({ ...main, status: 'IN_REVIEW' }));
+    await settle(fixture);
   });
 });

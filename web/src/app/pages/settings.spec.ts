@@ -1,7 +1,7 @@
 import { DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { Observable, of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
 import { Role } from '../core/models';
@@ -105,6 +105,41 @@ describe('SettingsPage import', () => {
       '/: Die Datei braucht ein Objekt "documents" mit einem Eintrag pro Dokument.',
     ]);
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('rejects JSON where documents is an array', async () => {
+    const { problems, confirm } = await importFile('{"documents": []}');
+    expect(problems()).toEqual([
+      '/: Die Datei braucht ein Objekt "documents" mit einem Eintrag pro Dokument.',
+    ]);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('reports file read errors without throwing', async () => {
+    const fake = fakeFetch({ 'GET /api/config': () => jsonResponse([]) });
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZDialog, useValue: { confirm: () => of(true) } },
+        { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn() } },
+      ],
+    });
+    signIn('ADMIN');
+    const fixture = TestBed.createComponent(SettingsPage);
+    fixture.detectChanges();
+    const file = new File(['{}'], 'config.json');
+    vi.spyOn(file, 'text').mockRejectedValue(new Error('Lesefehler'));
+    const input = { files: [file], value: 'config.json' } as unknown as HTMLInputElement;
+    await (
+      fixture.componentInstance as unknown as { pick(i: HTMLInputElement): Promise<void> }
+    ).pick(input);
+    fixture.detectChanges();
+    expect(
+      (
+        fixture.componentInstance as unknown as { importProblems(): { message: string }[] }
+      ).importProblems()[0].message,
+    ).toContain('Lesefehler');
   });
 
   it('names the documents in the confirmation and imports nothing on cancel', async () => {
@@ -213,6 +248,81 @@ describe('SettingsPage own account', () => {
       .find((b) => b.textContent?.includes('Passwort ändern'))!
       .click();
     expect(toast.success).not.toHaveBeenCalled();
+  });
+});
+
+describe('SettingsPage unsaved config guards', () => {
+  async function renderDirtyConfig(confirmResult: boolean) {
+    const fake = fakeFetch({
+      'GET /api/config': () =>
+        jsonResponse([
+          {
+            key: 'llm',
+            version: 1,
+            data: { a: 1 },
+            updatedBy: 'admin',
+            updatedAt: '2026-12-07T09:00:00Z',
+          },
+        ]),
+      'GET /api/config/llm/history': () => jsonResponse([]),
+      'GET /api/config/llm/schema': () => jsonResponse({}),
+    });
+    const confirm = vi.fn(() => of(confirmResult));
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZDialog, useValue: { confirm } },
+      ],
+    });
+    signIn('ADMIN');
+    const fixture = TestBed.createComponent(SettingsPage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const el = fixture.nativeElement as HTMLElement;
+    const ta = el.querySelector('#cfg-json') as HTMLTextAreaElement;
+    ta.value = '{"a": 2}';
+    ta.dispatchEvent(new Event('input'));
+    for (let i = 0; i < 2; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    return { fixture, el, confirm };
+  }
+
+  it('guards tab switching when config is dirty and keeps the tab on cancel', async () => {
+    const { fixture, el, confirm } = await renderDirtyConfig(false);
+    const tabs = [...el.querySelectorAll('[role="tab"]')];
+    tabs
+      .find((t) => t.textContent?.includes('Mein Konto'))!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    fixture.detectChanges();
+    expect(confirm).toHaveBeenCalled();
+    expect(el.querySelector('#cfg-json')).not.toBeNull();
+    const activeTab = tabs.find((t) => t.getAttribute('aria-selected') === 'true');
+    expect(activeTab?.textContent?.trim()).toBe('Konfiguration');
+  });
+
+  it('blocks canLeave and warns beforeunload when dirty, unless sessionExpired', async () => {
+    const { fixture, confirm } = await renderDirtyConfig(false);
+    const dirtyUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+
+    let leave: boolean | undefined;
+    const result = fixture.componentInstance.canLeave();
+    expect(result).not.toBe(true);
+    (result as Observable<boolean>).subscribe((v) => (leave = v));
+    expect(leave).toBe(false);
+    expect(confirm).toHaveBeenCalled();
+
+    TestBed.inject(Session).sessionExpired.set(true);
+    expect(fixture.componentInstance.canLeave()).toBe(true);
+    const expiredUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(expiredUnload);
+    expect(expiredUnload.defaultPrevented).toBe(false);
   });
 });
 

@@ -59,7 +59,7 @@ describe('OAuthClientForm', () => {
   });
 
   it('requires client ID and, for a new app, the secret', async () => {
-    const { el, type, submit, requests } = render(null);
+    const { el, input, type, submit, requests } = render(null);
     expect(el.textContent).toContain('Fehlt');
     await submit();
     expect(el.textContent).toContain('Gib die Client-ID deiner App ein.');
@@ -68,7 +68,25 @@ describe('OAuthClientForm', () => {
     await submit();
     expect(el.textContent).toContain('Gib das Client-Secret deiner App ein.');
     expect(el.textContent).not.toContain('Gib die Client-ID deiner App ein.');
+    const secretField = input('client-secret').closest('z-field')!;
+    expect(secretField.textContent).toContain('Gib das Client-Secret deiner App ein.');
+    expect(input('client-secret').getAttribute('aria-invalid')).toBe('true');
     expect(requests).toEqual([]);
+  });
+
+  it('ignores duplicate submits while saving', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const { fixture, type, requests } = render(stored, {
+      'PUT /api/platforms/x/oauth-client': () => new Promise<Response>((r) => (finish = r)),
+    });
+    type('client-id', 'neu');
+    const form = fixture.nativeElement.querySelector('form') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(requests.length).toBe(1));
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(requests.length).toBe(1);
+    finish(jsonResponse(stored));
+    await settle(fixture);
   });
 
   it('keeps the stored secret when the field stays empty', async () => {

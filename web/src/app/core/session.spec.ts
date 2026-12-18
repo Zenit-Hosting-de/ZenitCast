@@ -101,14 +101,20 @@ describe('Session.logout', () => {
 });
 
 describe('Session expiry', () => {
-  it('sends a logged-in user to /login with the current URL on a 401', async () => {
-    const { session } = setup({ 'GET /api/drafts': failure(401) });
+  it('sends a logged-in user to /login with the current URL on a 401 and marks sessionExpired', async () => {
+    const { session } = setup({
+      'GET /api/drafts': failure(401),
+      'POST /api/auth/login': () => jsonResponse({ user: editor, csrfToken: 't2' }),
+    });
     session.user.set(editor);
     const router = TestBed.inject(Router);
     vi.spyOn(router, 'url', 'get').mockReturnValue('/review');
     const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
     await expect(TestBed.inject(ApiClient).get('/drafts')).rejects.toBeInstanceOf(ApiError);
+    expect(session.sessionExpired()).toBe(true);
     expect(navigate).toHaveBeenCalledWith(['/login'], { queryParams: { returnUrl: '/review' } });
+    await session.login('eva', 'geheim');
+    expect(session.sessionExpired()).toBe(false);
   });
 
   it('ignores 401 answers while nobody is logged in', async () => {
@@ -116,6 +122,7 @@ describe('Session expiry', () => {
     session.user.set(null);
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate');
     await expect(TestBed.inject(ApiClient).get('/drafts')).rejects.toBeInstanceOf(ApiError);
+    expect(session.sessionExpired()).toBe(false);
     expect(navigate).not.toHaveBeenCalled();
   });
 });

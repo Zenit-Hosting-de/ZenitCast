@@ -36,7 +36,7 @@ const ROLES: Role[] = ['ADMIN', 'EDITOR', 'REVIEWER'];
   imports: [FormField, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect],
   template: `
     <z-dialog title="Benutzer anlegen">
-      <div class="app-form">
+      <form id="user-form" class="app-form" novalidate (submit)="$event.preventDefault(); save()">
         @if (error()) {
           <z-alert role="alert" status="danger" title="Nicht angelegt" icon="error">{{
             error()
@@ -71,10 +71,12 @@ const ROLES: Role[] = ['ADMIN', 'EDITOR', 'REVIEWER'];
             [formField]="f.password"
           />
         </z-field>
-      </div>
+      </form>
       <ng-container zDialogActions>
-        <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">
+        <button zBtn="ghost" type="button" [disabled]="busy()" (click)="ref.close()">
+          Abbrechen
+        </button>
+        <button zBtn="primary" type="submit" form="user-form" [loading]="busy()">
           Benutzer anlegen
         </button>
       </ng-container>
@@ -103,8 +105,12 @@ export class UserDialog {
   });
 
   protected async save(): Promise<void> {
+    if (this.busy()) {
+      return;
+    }
     await submit(this.f, async () => {
       this.busy.set(true);
+      this.ref.disableClose = true;
       this.error.set('');
       try {
         const m = this.model();
@@ -113,6 +119,7 @@ export class UserDialog {
         this.error.set(errorMessage(e));
       } finally {
         this.busy.set(false);
+        this.ref.disableClose = false;
       }
     });
   }

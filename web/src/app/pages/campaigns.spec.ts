@@ -265,6 +265,72 @@ describe('CampaignsPage', () => {
       expect.objectContaining({ startsAt: null, endsAt: null }),
     );
   });
+
+  it('shows German date previews and rejects an end date before the start date', async () => {
+    const fake = fakeFetch({ 'POST /api/campaigns': () => jsonResponse(campaign) });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: null },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(CampaignDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const set = (id: string, value: string) => {
+      const input = el.querySelector(`#${id}`) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    };
+    set('camp-name', 'Herbst');
+    set('camp-slug', 'herbst');
+    set('camp-start', '2026-10-10T12:00');
+    set('camp-end', '2026-10-09T12:00');
+    await settle(fixture);
+    expect(el.querySelector('#camp-start-preview')?.textContent?.trim()).toContain('10.10.2026');
+    expect(el.querySelector('#camp-end-preview')?.textContent?.trim()).toContain('09.10.2026');
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+    expect(el.textContent).toContain('Das Ende darf nicht vor dem Beginn liegen.');
+    expect(fake.requests).toEqual([]);
+    expect(ref.close).not.toHaveBeenCalled();
+  });
+
+  it('disables close and ignores duplicate submits while saving', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const fake = fakeFetch({
+      'PATCH /api/campaigns/c1': () => new Promise<Response>((r) => (finish = r)),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: campaign },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(CampaignDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const form = el.querySelector('form')!;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(fake.requests.length).toBe(1));
+    fixture.detectChanges();
+    expect(ref.disableClose).toBe(true);
+    const cancel = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Abbrechen',
+    )!;
+    expect(cancel.disabled).toBe(true);
+
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(fake.requests.length).toBe(1);
+
+    finish(jsonResponse(campaign));
+    await vi.waitFor(() => expect(ref.close).toHaveBeenCalledWith(campaign));
+    expect(ref.disableClose).toBe(false);
+  });
 });
 
 describe('CampaignsPage actions', () => {

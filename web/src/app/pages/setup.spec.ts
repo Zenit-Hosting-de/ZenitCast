@@ -231,4 +231,12 @@ describe('SetupPage', () => {
     expect(step(el, 'Setup-Key').querySelector('#setup-key')).not.toBeNull();
     expect(navigate).not.toHaveBeenCalled();
   });
+
+  it('advances from step 1 when submitting the form with Enter', async () => {
+    const { el, type, fixture } = render(done);
+    type('setup-key', 'schluessel');
+    el.querySelector('#setup-step-1')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle(fixture);
+    expect(step(el, 'Admin-Konto').querySelector('#setup-user')).not.toBeNull();
+  });
 });

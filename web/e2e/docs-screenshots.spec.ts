@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { test, expect } from './fixtures';
+import { test, expect, waitForAnimations } from './fixtures';
 
 /** Durations in the API are Go nanoseconds. */
 const MINUTE_NS = 60_000_000_000;
@@ -13,6 +13,7 @@ const MINUTE_NS = 60_000_000_000;
 
 test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
 
+// eslint-disable-next-line no-empty-pattern -- Playwright requires the first fixture arg to be destructured.
 test.beforeEach(({}, testInfo) => {
   test.skip(
     !process.env['DOCS_SCREENSHOTS'],
@@ -93,7 +94,7 @@ test('docs: context feed source dialog and background knowledge', async ({
   await expect(stored).toBeVisible();
   // Show the access key section at the end of the dialog, with the description above it.
   await stored.evaluate((el) => el.scrollIntoView({ block: 'center' }));
-  await page.waitForTimeout(400);
+  await waitForAnimations(page);
   await page.screenshot({ path: join(images, 'context-feed-source.png') });
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
@@ -102,6 +103,6 @@ test('docs: context feed source dialog and background knowledge', async ({
   await row.getByRole('button', { name: 'Demo Hosting Backend', exact: true }).click();
   const panel = page.locator('z-panel', { hasText: 'Letzte Einträge: Demo Hosting Backend' });
   await expect(panel.getByRole('row', { name: /Herbstaktion .* Abgelaufen/ })).toBeVisible();
-  await page.waitForTimeout(400);
+  await waitForAnimations(page);
   await page.screenshot({ path: join(images, 'context-feed-background.png'), fullPage: true });
 });

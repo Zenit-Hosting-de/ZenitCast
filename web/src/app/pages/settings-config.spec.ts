@@ -106,4 +106,45 @@ describe('SettingsConfig', () => {
     expect((el.querySelector('#cfg-key') as HTMLSelectElement).disabled).toBe(true);
     expect(restore().disabled).toBe(true);
   });
+
+  it('clears syntax error when switching documents and ignores duplicate saves while saving', async () => {
+    let resolvePut!: (res: Response) => void;
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('llm', 1, { a: 1 }), doc('platforms', 1, {})]),
+      'GET /api/config/llm/history': () => jsonResponse([]),
+      'GET /api/config/platforms/history': () => jsonResponse([]),
+      'GET /api/config/llm/schema': () => jsonResponse({}),
+      'GET /api/config/platforms/schema': () => jsonResponse({}),
+      'PUT /api/config/llm': () => new Promise<Response>((r) => (resolvePut = r)),
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const ta = el.querySelector('#cfg-json') as HTMLTextAreaElement;
+    ta.value = '{invalid';
+    ta.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const saveBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Speichern',
+    )!;
+    saveBtn.click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Kein gültiges JSON');
+
+    // Discard to re-enable selector and switch document; syntax error resets via linkedSignal.
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Verwerfen')!.click();
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Kein gültiges JSON');
+
+    // Double submit guard on save().
+    ta.value = '{"a": 2}';
+    ta.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    saveBtn.click();
+    saveBtn.click();
+    expect(fake.requests.filter((r) => r.method === 'PUT').length).toBe(1);
+    resolvePut(jsonResponse(doc('llm', 2, { a: 2 })));
+    await settle(fixture);
+  });
 });

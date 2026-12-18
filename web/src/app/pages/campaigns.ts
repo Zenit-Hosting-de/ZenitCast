@@ -1,6 +1,6 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { Component, computed, inject, resource, signal } from '@angular/core';
-import { FormField, form, pattern, required, submit } from '@angular/forms/signals';
+import { FormField, form, pattern, required, submit, validate } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -29,6 +29,7 @@ import { errorMessage } from '../core/api-client';
 import { formatNumber, fromLocalInput, platformName, toLocalInput } from '../core/format';
 import { Campaign, CampaignInput } from '../core/models';
 import { Session } from '../core/session';
+import { DatePreview } from '../shared/date-preview';
 import { fieldError } from '../shared/forms';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
@@ -59,10 +60,20 @@ export function slugify(text: string): string {
 /** Create or edit a campaign. */
 @Component({
   selector: 'app-campaign-dialog',
-  imports: [FormField, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZToggle],
+  imports: [
+    DatePreview,
+    FormField,
+    ZAlert,
+    ZButton,
+    ZDialogActions,
+    ZDialogLayout,
+    ZField,
+    ZInput,
+    ZToggle,
+  ],
   template: `
     <z-dialog [title]="data ? 'Kampagne bearbeiten' : 'Kampagne anlegen'">
-      <div class="app-form">
+      <form id="camp-form" class="app-form" novalidate (submit)="$event.preventDefault(); save()">
         @if (error()) {
           <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{
             error()
@@ -84,20 +95,38 @@ export function slugify(text: string): string {
         </z-field>
         <div class="app-row">
           <z-field label="Beginn" for="camp-start">
-            <input zInput mono id="camp-start" type="datetime-local" [formField]="f.startsAt" />
+            <input
+              zInput
+              mono
+              id="camp-start"
+              type="datetime-local"
+              aria-describedby="camp-start-preview"
+              [formField]="f.startsAt"
+            />
+            <app-date-preview id="camp-start-preview" [value]="model().startsAt" />
           </z-field>
-          <z-field label="Ende" for="camp-end">
-            <input zInput mono id="camp-end" type="datetime-local" [formField]="f.endsAt" />
+          <z-field label="Ende" for="camp-end" [error]="err(f.endsAt())">
+            <input
+              zInput
+              mono
+              id="camp-end"
+              type="datetime-local"
+              aria-describedby="camp-end-preview"
+              [formField]="f.endsAt"
+            />
+            <app-date-preview id="camp-end-preview" [value]="model().endsAt" />
           </z-field>
         </div>
         <div class="app-row">
           <z-toggle [formField]="f.active" ariaLabel="Aktiv" />
           <span>Aktiv</span>
         </div>
-      </div>
+      </form>
       <ng-container zDialogActions>
-        <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">Speichern</button>
+        <button zBtn="ghost" type="button" [disabled]="busy()" (click)="ref.close()">
+          Abbrechen
+        </button>
+        <button zBtn="primary" type="submit" form="camp-form" [loading]="busy()">Speichern</button>
       </ng-container>
     </z-dialog>
   `,
@@ -124,6 +153,14 @@ export class CampaignDialog {
     pattern(p.slug, /^[a-z0-9][a-z0-9_-]{0,63}$/, {
       message: 'Nur Kleinbuchstaben, Ziffern, - und _ (höchstens 64 Zeichen).',
     });
+    validate(p.endsAt, ({ value, valueOf }) => {
+      const end = fromLocalInput(value());
+      const start = fromLocalInput(valueOf(p.startsAt));
+      if (start && end && new Date(end).getTime() < new Date(start).getTime()) {
+        return { kind: 'range', message: 'Das Ende darf nicht vor dem Beginn liegen.' };
+      }
+      return undefined;
+    });
   });
 
   protected suggestSlug(): void {
@@ -133,6 +170,9 @@ export class CampaignDialog {
   }
 
   protected async save(): Promise<void> {
+    if (this.busy()) {
+      return;
+    }
     await submit(this.f, async () => {
       const m = this.model();
       const body: CampaignInput = {
@@ -144,6 +184,7 @@ export class CampaignDialog {
         active: m.active,
       };
       this.busy.set(true);
+      this.ref.disableClose = true;
       this.error.set('');
       try {
         this.ref.close(
@@ -155,6 +196,7 @@ export class CampaignDialog {
         this.error.set(errorMessage(e));
       } finally {
         this.busy.set(false);
+        this.ref.disableClose = false;
       }
     });
   }

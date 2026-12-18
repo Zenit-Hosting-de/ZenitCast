@@ -228,4 +228,29 @@ describe('MoveDialog', () => {
     expect(input()).not.toBeNull();
     expect(el.textContent).toContain('kein freier Zeitslot');
   });
+
+  it('disables close and ignores duplicate submits while saving', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const moved = { id: 'e1', plannedAt: '2030-01-02T10:00:00Z' };
+    const { el, ref, fake, setAt, button, settle } = await open(
+      {},
+      { 'PATCH /api/schedule/e1': () => new Promise<Response>((r) => (finish = r)) },
+    );
+    await setAt(localInput(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000)));
+    const form = el.querySelector('form')!;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() =>
+      expect(fake.requests.filter((r) => r.method === 'PATCH').length).toBe(1),
+    );
+    await settle();
+    expect(ref.disableClose).toBe(true);
+    expect(button('Abbrechen').disabled).toBe(true);
+
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(fake.requests.filter((r) => r.method === 'PATCH').length).toBe(1);
+
+    finish(jsonResponse(moved));
+    await vi.waitFor(() => expect(ref.close).toHaveBeenCalledWith({ entry: moved }));
+    expect(ref.disableClose).toBe(false);
+  });
 });

@@ -74,12 +74,13 @@ export function browserOrigin(): string {
           [id]="id('client-id')"
           [invalid]="!!idError()"
           [value]="clientId()"
-          (input)="clientId.set($any($event.target).value)"
+          (input)="clientId.set($any($event.target).value); idError.set('')"
         />
       </z-field>
       <z-field
         label="Client-Secret"
         [for]="id('client-secret')"
+        [error]="secretError()"
         [hint]="
           client()?.configured
             ? 'Ist gespeichert und wird nie angezeigt. Leer lassen, um es zu behalten.'
@@ -92,8 +93,9 @@ export function browserOrigin(): string {
           type="password"
           autocomplete="new-password"
           [id]="id('client-secret')"
+          [invalid]="!!secretError()"
           [value]="clientSecret()"
-          (input)="clientSecret.set($any($event.target).value)"
+          (input)="clientSecret.set($any($event.target).value); secretError.set('')"
         />
       </z-field>
       <p class="app-text z-muted">
@@ -123,6 +125,7 @@ export class OAuthClientForm {
   protected readonly clientId = linkedSignal(() => this.client()?.clientId ?? '');
   protected readonly clientSecret = signal('');
   protected readonly idError = signal('');
+  protected readonly secretError = signal('');
   protected readonly error = signal('');
   protected readonly busy = signal(false);
 
@@ -140,6 +143,9 @@ export class OAuthClientForm {
   }
 
   protected async save(): Promise<void> {
+    if (this.busy()) {
+      return;
+    }
     const clientId = this.clientId().trim();
     if (!clientId) {
       this.idError.set('Gib die Client-ID deiner App ein.');
@@ -148,9 +154,10 @@ export class OAuthClientForm {
     this.idError.set('');
     const secret = this.clientSecret().trim();
     if (!secret && !this.client()?.configured) {
-      this.error.set('Gib das Client-Secret deiner App ein.');
+      this.secretError.set('Gib das Client-Secret deiner App ein.');
       return;
     }
+    this.secretError.set('');
     this.error.set('');
     this.busy.set(true);
     try {

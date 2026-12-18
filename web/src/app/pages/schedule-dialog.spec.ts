@@ -77,9 +77,13 @@ describe('ScheduleDialog', () => {
     cancel.click();
     expect(ref.close).not.toHaveBeenCalled();
 
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(fake.requests.filter((r) => r.method === 'POST').length).toBe(1);
+
     finish(jsonResponse([]));
     await vi.waitFor(() => expect(ref.close).toHaveBeenCalled());
     expect(ref.close).toHaveBeenCalledWith([]);
+    expect(ref.disableClose).toBe(false);
   });
 
   it('explains that the platform is disabled in the settings', async () => {

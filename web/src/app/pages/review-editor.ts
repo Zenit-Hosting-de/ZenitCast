@@ -1,4 +1,13 @@
-import { Component, computed, inject, input, linkedSignal, resource, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+  resource,
+  signal,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { Observable, firstValueFrom } from 'rxjs';
 import {
@@ -33,6 +42,7 @@ import { PostCount, countPost, linkLengthFor, renderPost } from '../core/post-te
 import { Session } from '../core/session';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
+import { resourceValue } from '../shared/resource';
 import { TextDialog, TextDialogData } from '../shared/text-dialog';
 import { ScheduleDialog, ScheduleDialogData } from './schedule-dialog';
 
@@ -84,22 +94,35 @@ interface VariantView {
     } @else if (detail.isLoading() && !detail.hasValue()) {
       <z-page-header title="Entwurf" />
       <app-loading label="Entwurf wird geladen" />
-    } @else if (detail.value(); as d) {
+    } @else if (resourceValue(detail); as d) {
       <z-page-header [title]="d.idea.title || 'Entwurf'" [sub]="sub()">
         <a zBtn="ghost" routerLink="/review">Zur Liste</a>
         @if (canEdit() && (d.draft.status === 'DRAFT' || d.draft.status === 'REJECTED')) {
-          <button zBtn="secondary" type="button" [disabled]="dirty()" (click)="submit()">
+          <button
+            zBtn="secondary"
+            type="button"
+            [disabled]="dirty() || actionBusy()"
+            [loading]="busyAction() === 'submit'"
+            (click)="submit()"
+          >
             Zur Prüfung einreichen
           </button>
         }
         @if (canReview() && d.draft.status === 'IN_REVIEW') {
-          <button zBtn="secondary" type="button" [disabled]="dirty()" (click)="reject()">
+          <button
+            zBtn="secondary"
+            type="button"
+            [disabled]="dirty() || actionBusy()"
+            [loading]="busyAction() === 'reject'"
+            (click)="reject()"
+          >
             Ablehnen
           </button>
           <button
             zBtn="primary"
             type="button"
-            [disabled]="dirty() || overLimit() || notSelected()"
+            [disabled]="dirty() || overLimit() || notSelected() || actionBusy()"
+            [loading]="busyAction() === 'approve'"
             (click)="approve()"
           >
             Freigeben
@@ -109,14 +132,20 @@ interface VariantView {
           <button
             zBtn="primary"
             type="button"
-            [disabled]="dirty() || notSelected()"
+            [disabled]="dirty() || notSelected() || actionBusy()"
             (click)="schedule()"
           >
             Einplanen
           </button>
         }
         @if (canReview() && d.draft.status === 'SCHEDULED') {
-          <button zBtn="secondary" type="button" [disabled]="dirty()" (click)="unschedule()">
+          <button
+            zBtn="secondary"
+            type="button"
+            [disabled]="dirty() || actionBusy()"
+            [loading]="busyAction() === 'unschedule'"
+            (click)="unschedule()"
+          >
             Planung aufheben
           </button>
         }
@@ -261,7 +290,13 @@ interface VariantView {
                 <button zBtn="ghost" type="button" [disabled]="!dirty()" (click)="discard()">
                   Verwerfen
                 </button>
-                <button zBtn="ghost" type="button" [disabled]="dirty()" (click)="regenerate()">
+                <button
+                  zBtn="ghost"
+                  type="button"
+                  [disabled]="dirty() || actionBusy()"
+                  [loading]="busyAction() === 'regenerate'"
+                  (click)="regenerate()"
+                >
                   Neu erzeugen
                 </button>
               </div>
@@ -372,6 +407,7 @@ interface VariantView {
 })
 export class ReviewEditorPage {
   private readonly api = inject(Api);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
   private readonly session = inject(Session);
@@ -379,14 +415,28 @@ export class ReviewEditorPage {
   /** Route parameter. */
   readonly id = input.required<string>();
 
+  protected readonly resourceValue = resourceValue;
   protected readonly saving = signal(false);
+  protected readonly busyAction = signal<
+    'submit' | 'approve' | 'reject' | 'regenerate' | 'unschedule' | null
+  >(null);
+  protected readonly actionBusy = computed(() => this.busyAction() !== null);
+  private destroyed = false;
+  private conflictAbort: AbortController | null = null;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.conflictAbort?.abort();
+    });
+  }
 
   protected readonly detail = resource({
     params: () => this.id(),
     loader: ({ params, abortSignal }) => this.api.draft(params, abortSignal),
   });
   private readonly siblings = resource({
-    params: () => this.detail.value()?.post.id,
+    params: () => resourceValue(this.detail)?.post.id,
     loader: async ({ params, abortSignal }): Promise<DraftListItem[]> =>
       (await this.api.drafts({ postId: params, limit: 500 }, abortSignal)).filter(
         (d) => d.postId === params,
@@ -394,13 +444,17 @@ export class ReviewEditorPage {
   });
   /** Limits as the server validates them: those of the draft's account, if it has one. */
   private readonly platforms = resource({
-    params: () =>
-      this.detail.hasValue() ? (this.detail.value().draft.accountId ?? '') : undefined,
+    params: () => {
+      const d = resourceValue(this.detail);
+      return d ? (d.draft.accountId ?? '') : undefined;
+    },
     loader: ({ params, abortSignal }) => this.api.platforms(abortSignal, params || undefined),
   });
 
-  protected readonly model = linkedSignal<EditorModel>(() => toModel(this.detail.value()?.draft));
-  private readonly original = computed(() => toModel(this.detail.value()?.draft));
+  protected readonly model = linkedSignal<EditorModel>(() =>
+    toModel(resourceValue(this.detail)?.draft),
+  );
+  private readonly original = computed(() => toModel(resourceValue(this.detail)?.draft));
   protected readonly dirty = computed(() => {
     const a = this.model();
     const b = this.original();
@@ -409,7 +463,7 @@ export class ReviewEditorPage {
 
   /** Another variant of this post and platform is the one that goes out. */
   protected readonly notSelected = computed(() => {
-    const d = this.detail.value();
+    const d = resourceValue(this.detail);
     return !!d && !d.draft.selected && d.variants.length > 0;
   });
 
@@ -417,7 +471,7 @@ export class ReviewEditorPage {
   protected readonly canReview = computed(() => this.session.hasRole('REVIEWER'));
 
   protected readonly sub = computed(() => {
-    const d = this.detail.value();
+    const d = resourceValue(this.detail);
     if (!d) {
       return '';
     }
@@ -429,8 +483,8 @@ export class ReviewEditorPage {
   );
 
   private readonly capabilities = computed(() => {
-    const platform = this.detail.value()?.draft.platform;
-    const platforms = this.platforms.hasValue() ? this.platforms.value() : [];
+    const platform = resourceValue(this.detail)?.draft.platform;
+    const platforms = resourceValue(this.platforms) ?? [];
     return platforms.find((p) => p.id === platform)?.capabilities;
   });
 
@@ -442,7 +496,7 @@ export class ReviewEditorPage {
 
   protected readonly count = computed<PostCount>(() => {
     const m = this.model();
-    return countPost(this.detail.value()?.draft.platform ?? '', this.capabilities(), {
+    return countPost(resourceValue(this.detail)?.draft.platform ?? '', this.capabilities(), {
       text: m.text,
       hashtags: this.hashtagList(),
       linkUrl: m.linkUrl,
@@ -459,7 +513,7 @@ export class ReviewEditorPage {
 
   protected readonly counterHint = computed(() => {
     const c = this.count();
-    const platform = this.detail.value()?.draft.platform ?? '';
+    const platform = resourceValue(this.detail)?.draft.platform ?? '';
     const links = linkLengthFor(platform, this.capabilities());
     const base = links
       ? `Gezählt wird der fertige Post mit Link und Hashtags. Links zählen pauschal ${links} Zeichen.`
@@ -492,20 +546,22 @@ export class ReviewEditorPage {
 
   /** Findings of the server for the saved version (GET /api/drafts/{id} "validation"). */
   protected readonly validation = computed<Warning[]>(() =>
-    dedupe(this.detail.value()?.validation ?? []),
+    dedupe(resourceValue(this.detail)?.validation ?? []),
   );
 
   /** Hints stored on the draft that the server validation does not repeat. */
   protected readonly warnings = computed<Warning[]>(() => {
     const known = new Set(this.validation().map(key));
-    return dedupe(this.detail.value()?.draft.warnings ?? []).filter((w) => !known.has(key(w)));
+    return dedupe(resourceValue(this.detail)?.draft.warnings ?? []).filter(
+      (w) => !known.has(key(w)),
+    );
   });
 
   protected readonly selecting = signal<string | null>(null);
 
   /** All variants of this post and platform, ordered by number; the open one shows the live text. */
   protected readonly variants = computed<VariantView[]>(() => {
-    const d = this.detail.value();
+    const d = resourceValue(this.detail);
     if (!d) {
       return [];
     }
@@ -528,7 +584,7 @@ export class ReviewEditorPage {
 
   protected readonly platformTabs = computed(() => {
     const byPlatform = new Map<string, PlatformDraft>();
-    for (const d of this.siblings.hasValue() ? this.siblings.value() : []) {
+    for (const d of resourceValue(this.siblings) ?? []) {
       const current = byPlatform.get(d.platform);
       if (!current || (d.selected && !current.selected) || d.id === this.id()) {
         byPlatform.set(d.platform, d);
@@ -548,7 +604,7 @@ export class ReviewEditorPage {
    * click on another variant, platform or page does not lose the edit.
    */
   canLeave(): boolean | Observable<boolean> {
-    if (!this.dirty() || !this.canEdit()) {
+    if (this.session.sessionExpired() || !this.dirty() || !this.canEdit()) {
       return true;
     }
     return this.dialog.confirm({
@@ -562,7 +618,7 @@ export class ReviewEditorPage {
 
   /** Reload or closing the tab: the browser shows its own warning. */
   protected warnBeforeUnload(event: BeforeUnloadEvent): void {
-    if (this.dirty() && this.canEdit()) {
+    if (!this.session.sessionExpired() && this.dirty() && this.canEdit()) {
       event.preventDefault();
     }
   }
@@ -612,7 +668,8 @@ export class ReviewEditorPage {
   }
 
   private async saveFlow(confirmedWithdraw: boolean): Promise<void> {
-    const draft = this.detail.value()?.draft;
+    const draftId = this.id();
+    const draft = resourceValue(this.detail)?.draft;
     const withdraws = this.withdrawsApproval(draft?.status);
     if (withdraws && !confirmedWithdraw) {
       const ok = await firstValueFrom(
@@ -624,19 +681,22 @@ export class ReviewEditorPage {
           danger: true,
         }),
       );
-      if (!ok) {
+      if (!ok || this.destroyed || this.id() !== draftId) {
         return;
       }
     }
     const m = this.model();
     this.saving.set(true);
     try {
-      await this.api.updateDraft(this.id(), {
+      await this.api.updateDraft(draftId, {
         text: m.text,
         hashtags: splitList(m.hashtags).map((t) => t.replace(/^#/, '')),
         linkUrl: m.linkUrl,
         version: draft?.version,
       });
+      if (this.destroyed || this.id() !== draftId) {
+        return;
+      }
       this.toast.success(
         withdraws
           ? 'Gespeichert – Freigabe aufgehoben, Entwurf ist wieder in Prüfung'
@@ -645,8 +705,11 @@ export class ReviewEditorPage {
       this.detail.reload();
     } catch (e) {
       this.saving.set(false);
+      if (this.destroyed || this.id() !== draftId) {
+        return;
+      }
       if (isStaleError(e)) {
-        await this.resolveConflict(m, withdraws);
+        await this.resolveConflict(draftId, m, withdraws);
       } else {
         this.toast.error(`Nicht gespeichert: ${actionErrorMessage(e)}`);
       }
@@ -661,13 +724,36 @@ export class ReviewEditorPage {
    * Escape and a click outside the dialog all keep the text unsaved in the
    * editor; only the toast action (or "Verwerfen") takes the current state.
    */
-  private async resolveConflict(mine: EditorModel, confirmedWithdraw: boolean): Promise<void> {
+  private async resolveConflict(
+    draftId: string,
+    mine: EditorModel,
+    confirmedWithdraw: boolean,
+  ): Promise<void> {
+    this.conflictAbort?.abort();
+    const controller = new AbortController();
+    this.conflictAbort = controller;
+    let latest;
     try {
-      this.detail.set(await this.api.draft(this.id()));
+      latest = await this.api.draft(draftId, controller.signal);
     } catch (e) {
+      if (
+        (e instanceof DOMException && e.name === 'AbortError') ||
+        this.destroyed ||
+        this.id() !== draftId
+      ) {
+        return;
+      }
       this.toast.error(`Nicht gespeichert: ${actionErrorMessage(e)}`);
       return;
+    } finally {
+      if (this.conflictAbort === controller) {
+        this.conflictAbort = null;
+      }
     }
+    if (this.destroyed || this.id() !== draftId) {
+      return;
+    }
+    this.detail.set(latest);
     this.siblings.reload();
     // The reload resets the editor to the current state; show the user's text again.
     this.model.set(mine);
@@ -681,13 +767,20 @@ export class ReviewEditorPage {
         cancelLabel: 'Nicht speichern',
       }),
     );
+    if (this.destroyed || this.id() !== draftId) {
+      return;
+    }
     if (!keep) {
       // Keep the text: it stays dirty, so the leave guard still warns.
       this.model.set(mine);
       this.toast.show('Nicht gespeichert – dein Text ist noch im Editor.', {
         status: 'info',
         actionLabel: 'Aktuellen Stand übernehmen',
-        action: () => this.discard(),
+        action: () => {
+          if (this.id() === draftId) {
+            this.discard();
+          }
+        },
       });
       return;
     }
@@ -697,11 +790,15 @@ export class ReviewEditorPage {
       return;
     }
     // Ask again if the draft was approved meanwhile and the first save did not confirm it.
-    const status = this.detail.value()?.draft.status;
+    const status = resourceValue(this.detail)?.draft.status;
     await this.saveFlow(confirmedWithdraw && this.withdrawsApproval(status));
   }
 
   protected async submit(): Promise<void> {
+    if (this.busyAction()) {
+      return;
+    }
+    this.busyAction.set('submit');
     try {
       await this.api.submitDraft(this.id());
       this.toast.success('Entwurf zur Prüfung eingereicht');
@@ -709,6 +806,8 @@ export class ReviewEditorPage {
       this.siblings.reload();
     } catch (e) {
       this.toast.error(errorMessage(e));
+    } finally {
+      this.busyAction.set(null);
     }
   }
 
@@ -731,8 +830,11 @@ export class ReviewEditorPage {
   }
 
   protected approve(): void {
+    if (this.busyAction()) {
+      return;
+    }
     // The version on screen: the server refuses the approval if it changed meanwhile.
-    const version = this.detail.value()?.draft.version;
+    const version = resourceValue(this.detail)?.draft.version;
     this.textDialog({
       title: 'Entwurf freigeben?',
       body: 'Nach der Freigabe kann der Post eingeplant werden. Spätere Änderungen setzen ihn zurück in die Prüfung.',
@@ -740,22 +842,28 @@ export class ReviewEditorPage {
       confirmLabel: 'Freigeben',
       multiline: true,
     }).subscribe(async (comment) => {
-      if (comment === undefined) {
+      if (comment === undefined || this.busyAction()) {
         return;
       }
+      this.busyAction.set('approve');
       try {
         await this.api.approveDraft(this.id(), comment || undefined, version);
         this.toast.success('Entwurf freigegeben');
         this.detail.reload();
       } catch (e) {
         this.actionFailed(e);
+      } finally {
+        this.busyAction.set(null);
       }
     });
   }
 
   protected reject(): void {
+    if (this.busyAction()) {
+      return;
+    }
     // The version on screen: the server refuses the rejection if it changed meanwhile.
-    const version = this.detail.value()?.draft.version;
+    const version = resourceValue(this.detail)?.draft.version;
     this.textDialog({
       title: 'Entwurf ablehnen?',
       label: 'Begründung',
@@ -765,21 +873,27 @@ export class ReviewEditorPage {
       multiline: true,
       danger: true,
     }).subscribe(async (comment) => {
-      if (!comment) {
+      if (!comment || this.busyAction()) {
         return;
       }
+      this.busyAction.set('reject');
       try {
         await this.api.rejectDraft(this.id(), comment, version);
         this.toast.success('Entwurf abgelehnt');
         this.detail.reload();
       } catch (e) {
         this.actionFailed(e);
+      } finally {
+        this.busyAction.set(null);
       }
     });
   }
 
   protected regenerate(): void {
-    const draft = this.detail.value()?.draft;
+    if (this.busyAction()) {
+      return;
+    }
+    const draft = resourceValue(this.detail)?.draft;
     const status = draft?.status;
     const resets = status === 'APPROVED' || status === 'SCHEDULED' || status === 'FAILED';
     this.textDialog({
@@ -794,9 +908,10 @@ export class ReviewEditorPage {
       multiline: true,
       danger: resets,
     }).subscribe(async (hint) => {
-      if (hint === undefined) {
+      if (hint === undefined || this.busyAction()) {
         return;
       }
+      this.busyAction.set('regenerate');
       try {
         await this.api.regenerateDraft(
           this.id(),
@@ -809,12 +924,14 @@ export class ReviewEditorPage {
         }
       } catch (e) {
         this.actionFailed(e);
+      } finally {
+        this.busyAction.set(null);
       }
     });
   }
 
   protected schedule(): void {
-    const draft = this.detail.value()?.draft;
+    const draft = resourceValue(this.detail)?.draft;
     if (!draft) {
       return;
     }
@@ -837,7 +954,10 @@ export class ReviewEditorPage {
   }
 
   protected unschedule(): void {
-    const version = this.detail.value()?.draft.version;
+    if (this.busyAction()) {
+      return;
+    }
+    const version = resourceValue(this.detail)?.draft.version;
     this.dialog
       .confirm({
         title: 'Planung aufheben?',
@@ -847,15 +967,18 @@ export class ReviewEditorPage {
         danger: true,
       })
       .subscribe(async (ok) => {
-        if (!ok) {
+        if (!ok || this.busyAction()) {
           return;
         }
+        this.busyAction.set('unschedule');
         try {
           await this.api.unscheduleDraft(this.id(), version);
           this.toast.success('Planung aufgehoben');
           this.detail.reload();
         } catch (e) {
           this.actionFailed(e);
+        } finally {
+          this.busyAction.set(null);
         }
       });
   }

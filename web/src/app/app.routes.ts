@@ -73,6 +73,7 @@ export const routes: Routes = [
         path: 'settings',
         title: 'Einstellungen · ZenitCast',
         // Open to everyone for "Mein Konto"; the admin tabs check the role.
+        canDeactivate: [(page: { canLeave(): boolean | Observable<boolean> }) => page.canLeave()],
         loadComponent: () => import('./pages/settings').then((m) => m.SettingsPage),
       },
     ],

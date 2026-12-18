@@ -134,7 +134,7 @@ export function schemaErrors(fields: SchemaField[], values: SchemaValues): Recor
     if (f.kind === 'integer' || f.kind === 'number') {
       const n = Number(s);
       if (!Number.isFinite(n) || (f.kind === 'integer' && !Number.isInteger(n))) {
-        errors[f.key] = 'Gib eine ganze Zahl ein.';
+        errors[f.key] = f.kind === 'integer' ? 'Gib eine ganze Zahl ein.' : 'Gib eine Zahl ein.';
       } else if (f.minimum !== undefined && n < f.minimum) {
         errors[f.key] = `Mindestens ${f.minimum}.`;
       } else if (f.maximum !== undefined && n > f.maximum) {

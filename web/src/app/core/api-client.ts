@@ -132,7 +132,18 @@ export class ApiClient {
       return undefined as T;
     }
     const text = await response.text();
-    return (text ? JSON.parse(text) : undefined) as T;
+    if (!text) {
+      return undefined as T;
+    }
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new ApiError(
+        response.status,
+        'invalid_response',
+        'Die Antwort des Servers konnte nicht verarbeitet werden.',
+      );
+    }
   }
 }
 

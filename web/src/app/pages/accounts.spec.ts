@@ -106,7 +106,9 @@ async function render(options: Options = {}) {
     );
   const sent = (method: string, url: string): RecordedRequest[] =>
     fake.requests.filter((r) => r.method === method && r.url === url);
-  const formError = () => el.querySelector('form [role="alert"]')?.textContent?.trim() ?? '';
+  const formError = () =>
+    el.querySelector('form [role="alert"], form .z-field__error')?.textContent?.trim() ?? '';
+  const fieldError = (id: string) => el.querySelector(`#${id}-error`)?.textContent?.trim() ?? '';
   return {
     fixture,
     el,
@@ -117,6 +119,7 @@ async function render(options: Options = {}) {
     button,
     sent,
     formError,
+    fieldError,
     toast,
     confirm,
     navigate,
@@ -141,13 +144,18 @@ describe('AccountsPage', () => {
   });
 
   it('validates a webhook account before connecting it', async () => {
-    const { type, submit, sent, formError } = await render();
+    const { field, type, submit, sent, fieldError } = await render();
     await submit();
-    expect(formError()).toBe('Gib einen Anzeigenamen ein.');
+    expect(fieldError('acc-name')).toBe('Gib einen Anzeigenamen ein.');
+    expect(field('acc-name').getAttribute('aria-invalid')).toBe('true');
     type('acc-name', 'Kanal');
     type('acc-webhook', 'http://discord.example/hook');
     await submit();
-    expect(formError()).toBe('Gib die Webhook-Adresse mit https:// ein.');
+    expect(fieldError('acc-webhook')).toBe('Gib die Webhook-Adresse mit https:// ein.');
+    expect(field('acc-webhook').getAttribute('aria-invalid')).toBe('true');
+    type('acc-webhook', 'https://');
+    await submit();
+    expect(fieldError('acc-webhook')).toBe('Gib die Webhook-Adresse mit https:// ein.');
     expect(sent('POST', '/api/accounts')).toEqual([]);
   });
 
@@ -269,13 +277,21 @@ describe('AccountsPage', () => {
     expect(el.querySelector('app-oauth-client-form')?.textContent).toContain('Eingerichtet');
   });
 
-  it('clears the settings and error when another platform is chosen', async () => {
-    const { choose, submit, formError } = await render();
+  it('clears credentials, settings and error when another platform is chosen', async () => {
+    const { field, type, choose, submit, formError } = await render();
+    type('acc-webhook', 'https://discord.example/secret-hook');
+    choose('bluesky');
+    type('acc-identifier', 'name.bsky.social');
+    type('acc-app-password', 'secret-password');
     choose('mastodon');
     await submit();
     expect(formError()).not.toBe('');
     choose('discord');
     expect(formError()).toBe('');
+    expect(field('acc-webhook').value).toBe('');
+    choose('bluesky');
+    expect(field('acc-identifier').value).toBe('');
+    expect(field('acc-app-password').value).toBe('');
   });
 
   it('reports the account test result', async () => {

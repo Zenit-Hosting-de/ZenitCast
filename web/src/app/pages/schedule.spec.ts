@@ -397,6 +397,66 @@ describe('SlotDialog validation', () => {
     expect(el.querySelector('[role="alert"]')?.textContent).toContain('Unbekannte Zeitzone.');
     expect(ref.close).not.toHaveBeenCalled();
   });
+
+  it('disables closing and ignores duplicate submits while saving', async () => {
+    let resolveReq!: (res: Response) => void;
+    const fake = fakeFetch({
+      'POST /api/slots': () => new Promise<Response>((r) => (resolveReq = r)),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { platforms: [{ id: 'x', displayName: 'X' }] } },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(SlotDialog);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const form = el.querySelector('form')!;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    fixture.detectChanges();
+    expect(ref.disableClose).toBe(true);
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(fake.requests.filter((r) => r.method === 'POST').length).toBe(1);
+    resolveReq(jsonResponse(SLOT, 201));
+    await settle(fixture);
+    expect(ref.disableClose).toBe(false);
+    expect(ref.close).toHaveBeenCalledWith(SLOT);
+  });
+});
+
+describe('SchedulePage validation and retry guard', () => {
+  it('shows an error and skips loading when from is after to', async () => {
+    const { fixture, el, sent } = await renderPage('REVIEWER');
+    const from = el.querySelector('#sched-from') as HTMLInputElement;
+    const to = el.querySelector('#sched-to') as HTMLInputElement;
+    from.value = '2026-12-20T10:00';
+    from.dispatchEvent(new Event('change'));
+    to.value = '2026-12-10T10:00';
+    to.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(el.textContent).toContain('Ungültiger Zeitraum');
+    expect(to.getAttribute('aria-invalid')).toBe('true');
+    expect(sent('GET', '/api/schedule').length).toBe(1);
+  });
+
+  it('guards retry against duplicate clicks while in flight', async () => {
+    let resolveReq!: (res: Response) => void;
+    const { fixture, buttons, sent } = await renderPage('REVIEWER', {
+      'POST /api/schedule/f1/retry': () => new Promise<Response>((r) => (resolveReq = r)),
+    });
+    const retryBtn = buttons('Erneut versuchen')[0];
+    retryBtn.click();
+    fixture.detectChanges();
+    expect(retryBtn.disabled).toBe(true);
+    retryBtn.click();
+    expect(sent('POST', '/api/schedule/f1/retry').length).toBe(1);
+    resolveReq(jsonResponse({ id: 'f1' }));
+    await settle(fixture);
+    await vi.waitFor(() => expect(sent('GET', '/api/schedule').length).toBe(2));
+  });
 });
 
 describe('SchedulePage limit', () => {

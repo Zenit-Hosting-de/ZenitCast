@@ -131,7 +131,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
         }
         @if (steps(); as list) {
           <z-panel title="Erste Schritte" headingLevel="2" flush>
-            <z-rows columns="minmax(0, 1fr) 112px">
+            <z-rows columns="minmax(0, 1fr) 7rem">
               @for (step of list; track step.n) {
                 <div zRow>
                   <z-row-main [title]="step.title" [thumb]="false">

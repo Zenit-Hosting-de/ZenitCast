@@ -84,3 +84,66 @@ test('login: plain login lands on the overview, logout returns to login', async 
   await page.getByRole('button', { name: 'Abmelden' }).click();
   await expect(page).toHaveURL(/\/login$/);
 });
+
+test('roles: EDITOR can edit campaigns and ideas, not admin-only actions', async ({
+  page,
+  api,
+}) => {
+  await api({ loggedIn: true, role: 'EDITOR' });
+  await page.goto('/campaigns');
+  await expect(page.getByText('Eva Editor · Redaktion')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Kampagne anlegen' })).toBeVisible();
+
+  await page.goto('/ideas');
+  await expect(page.getByRole('button', { name: 'Idee anlegen' })).toBeVisible();
+
+  await page.goto('/sources');
+  await expect(page.getByRole('heading', { level: 1, name: 'Quellen' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Quelle anlegen' })).toHaveCount(0);
+
+  await page.goto('/settings');
+  await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Benutzer' })).toHaveCount(0);
+  await checkPage(page, 'Einstellungen als Editor');
+});
+
+test('roles: REVIEWER has read-only access to campaigns, ideas, sources and settings', async ({
+  page,
+  api,
+}) => {
+  await api({ loggedIn: true, role: 'REVIEWER' });
+  await page.goto('/campaigns');
+  await expect(page.getByText('Rita Reviewer · Freigabe')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Kampagne anlegen' })).toHaveCount(0);
+
+  await page.goto('/ideas');
+  await expect(page.getByRole('heading', { level: 1, name: 'Ideen' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Idee anlegen' })).toHaveCount(0);
+
+  await page.goto('/sources');
+  await expect(page.getByRole('heading', { level: 1, name: 'Quellen' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Quelle anlegen' })).toHaveCount(0);
+
+  await page.goto('/settings');
+  await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Benutzer' })).toHaveCount(0);
+  await checkPage(page, 'Einstellungen als Reviewer');
+});
+
+test('session: mid-session 401 redirects to login even with unsaved draft changes', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true });
+  await page.goto('/review/draft-1');
+  const text = page.getByLabel('Post-Text');
+  await expect(text).toBeVisible();
+  await text.fill('Ungespeicherte Änderung vor Ablauf der Sitzung.');
+
+  // Simulate session expiry on the server before the next request.
+  state.user = null;
+  await page.getByRole('button', { name: 'Speichern' }).click();
+
+  await expect(page).toHaveURL(/\/login\?returnUrl=%2Freview%2Fdraft-1$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Anmelden' })).toBeVisible();
+});

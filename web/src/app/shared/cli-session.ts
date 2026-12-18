@@ -97,7 +97,7 @@ export class CliSession {
       const id = this.sessionId();
       untracked(() => this.connect(id));
     });
-    inject(DestroyRef).onDestroy(() => this.socket?.close());
+    inject(DestroyRef).onDestroy(() => this.closeSocket());
   }
 
   protected send(text: string): void {
@@ -108,8 +108,14 @@ export class CliSession {
     }
   }
 
+  private closeSocket(): void {
+    const socket = this.socket;
+    this.socket = null;
+    socket?.close();
+  }
+
   private connect(id: string): void {
-    this.socket?.close();
+    this.closeSocket();
     this.lines.set([]);
     this.partial = '';
     this.exitCode.set(null);
@@ -169,7 +175,7 @@ export class CliSession {
       this.state.set('ended');
       this.push(`Prozess beendet mit Code ${message.code}.`, message.code === 0 ? 'info' : 'error');
       this.exited.emit(message.code);
-      this.socket?.close();
+      this.closeSocket();
     }
   }
 

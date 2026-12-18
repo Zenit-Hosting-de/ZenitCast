@@ -89,6 +89,16 @@ describe('ApiClient', () => {
     expect(err.code).toBe('http_502');
   });
 
+  it('throws ApiError with invalid_response for malformed JSON on ok responses', async () => {
+    const { client } = setup({
+      'GET /api/x': () => new Response('{not json', { status: 200 }),
+    });
+    const err = (await client.get('/x').catch((e: unknown) => e)) as ApiError;
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(200);
+    expect(err.code).toBe('invalid_response');
+  });
+
   it('reports network failures as ApiError with status 0', async () => {
     TestBed.configureTestingModule({
       providers: [

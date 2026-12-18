@@ -40,7 +40,7 @@ export type MoveResult = { entry: ScheduleEntry } | { error: unknown };
   imports: [DatePreview, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSegment],
   template: `
     <z-dialog title="Termin verschieben">
-      <div class="app-form">
+      <form id="move-form" class="app-form" novalidate (submit)="$event.preventDefault(); save()">
         @if (error()) {
           <z-alert role="alert" status="danger" title="Nicht verschoben" icon="error">{{
             error()
@@ -78,12 +78,12 @@ export type MoveResult = { entry: ScheduleEntry } | { error: unknown };
             </p>
           }
         }
-      </div>
+      </form>
       <ng-container zDialogActions>
         <button zBtn="ghost" type="button" [disabled]="busy()" (click)="ref.close()">
           Abbrechen
         </button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">
+        <button zBtn="primary" type="submit" form="move-form" [loading]="busy()">
           Verschieben
         </button>
       </ng-container>
@@ -119,6 +119,9 @@ export class MoveDialog {
   }
 
   protected async save(): Promise<void> {
+    if (this.busy()) {
+      return;
+    }
     let plannedAt: string;
     if (this.mode() === 'slot' && this.nextFree()) {
       plannedAt = this.nextFree();

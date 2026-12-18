@@ -1,6 +1,9 @@
 import { checkPage, expect, test } from './fixtures';
 
-test('Quellen: a status page source is created and edited from its schema', async ({ page, api }) => {
+test('Quellen: a status page source is created and edited from its schema', async ({
+  page,
+  api,
+}) => {
   const state = await api({ loggedIn: true });
   await page.goto('/sources');
   await page.getByRole('button', { name: 'Quelle anlegen' }).first().click();
@@ -33,19 +36,23 @@ test('Quellen: a status page source is created and edited from its schema', asyn
   await dialog.getByLabel('Mindest-Schweregrad (optional)').selectOption('major');
   await dialog.getByRole('button', { name: 'Speichern' }).click();
   await expect(page.getByText('Quelle Status Zenit gespeichert')).toBeVisible();
-  const created = state.requests.find((r) => r.method === 'POST' && r.path === '/sources')?.body as Record<
-    string,
-    unknown
-  >;
+  const created = state.requests.find((r) => r.method === 'POST' && r.path === '/sources')
+    ?.body as Record<string, unknown>;
   expect(created['type']).toBe('status');
-  expect(created['config']).toEqual({ url: 'https://status.example.com', minImpact: 'major', maxItems: 50 });
+  expect(created['config']).toEqual({
+    url: 'https://status.example.com',
+    minImpact: 'major',
+    maxItems: 50,
+  });
   await expect(page.getByRole('row', { name: /Status Zenit Statusseite/ })).toBeVisible();
 
   // Editing keeps the type and prefills the config.
   await page.getByRole('button', { name: 'Weitere Aktionen für Status Zenit' }).click();
   await page.getByRole('menuitem', { name: 'Quelle bearbeiten' }).click();
   await expect(dialog.getByLabel('Typ')).toBeDisabled();
-  await expect(dialog.getByLabel('Adresse der Statusseite')).toHaveValue('https://status.example.com');
+  await expect(dialog.getByLabel('Adresse der Statusseite')).toHaveValue(
+    'https://status.example.com',
+  );
   await expect(dialog.getByLabel('Mindest-Schweregrad (optional)')).toHaveValue('major');
   await dialog.getByRole('checkbox', { name: 'Behobene Störungen melden' }).uncheck();
   await dialog.getByRole('button', { name: 'Speichern' }).click();
@@ -60,7 +67,10 @@ test('Quellen: a status page source is created and edited from its schema', asyn
   });
 });
 
-test('Quellen: changelog shows all fields and leaves if/then/else to the server', async ({ page, api }) => {
+test('Quellen: changelog shows all fields and leaves if/then/else to the server', async ({
+  page,
+  api,
+}) => {
   const state = await api({ loggedIn: true });
   await page.goto('/sources');
   await page.getByRole('button', { name: 'Quelle anlegen' }).first().click();
@@ -122,7 +132,9 @@ test('Quellen: row actions stay compact and work from the menu', async ({ page, 
 
   await poll.click();
   await expect(page.getByText(`3 neue Einträge aus ${name}`)).toBeVisible();
-  expect(state.requests.some((r) => r.method === 'POST' && r.path === '/sources/src-1/poll')).toBe(true);
+  expect(state.requests.some((r) => r.method === 'POST' && r.path === '/sources/src-1/poll')).toBe(
+    true,
+  );
 
   await more.click();
   const menu = page.getByRole('menu');

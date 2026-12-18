@@ -68,25 +68,35 @@ const USERNAME = /^[a-z0-9][a-z0-9._-]{1,63}$/;
           [state]="state(1)"
           (edit)="step.set(1)"
         >
-          <z-field
-            label="Setup-Key"
-            for="setup-key"
-            hint="Das Installationsskript zeigt ihn am Ende an. Bei Helm steht er im Secret (Schlüssel setup-key), bei Compose in ZENITCAST_SETUP_KEY in der .env oder einmalig im Log des App-Containers."
-            [error]="err(f.setupKey())"
+          <form
+            id="setup-step-1"
+            class="app-form"
+            novalidate
+            (submit)="$event.preventDefault(); next()"
           >
-            <input zInput mono id="setup-key" autocomplete="off" [formField]="f.setupKey" />
-          </z-field>
-          <z-disclosure title="Wo finde ich den Setup-Key?" summary="Befehle für Helm und Compose">
-            <p class="app-text">Helm (Namespace und Release-Name ggf. anpassen):</p>
-            <pre class="app-pre">{{ helmCommand }}</pre>
-            <p class="app-text">Compose, im Verzeichnis mit compose.json:</p>
-            <pre class="app-pre">{{ composeCommand }}</pre>
-            <p class="app-text">
-              Ohne gesetzten Key erzeugt die App einen und schreibt ihn einmalig ins Log:
-            </p>
-            <pre class="app-pre">{{ logCommand }}</pre>
-          </z-disclosure>
-          <button zWizardActions zBtn="secondary" type="button" (click)="next()">
+            <z-field
+              label="Setup-Key"
+              for="setup-key"
+              hint="Das Installationsskript zeigt ihn am Ende an. Bei Helm steht er im Secret (Schlüssel setup-key), bei Compose in ZENITCAST_SETUP_KEY in der .env oder einmalig im Log des App-Containers."
+              [error]="err(f.setupKey())"
+            >
+              <input zInput mono id="setup-key" autocomplete="off" [formField]="f.setupKey" />
+            </z-field>
+            <z-disclosure
+              title="Wo finde ich den Setup-Key?"
+              summary="Befehle für Helm und Compose"
+            >
+              <p class="app-text">Helm (Namespace und Release-Name ggf. anpassen):</p>
+              <pre class="app-pre">{{ helmCommand }}</pre>
+              <p class="app-text">Compose, im Verzeichnis mit compose.json:</p>
+              <pre class="app-pre">{{ composeCommand }}</pre>
+              <p class="app-text">
+                Ohne gesetzten Key erzeugt die App einen und schreibt ihn einmalig ins Log:
+              </p>
+              <pre class="app-pre">{{ logCommand }}</pre>
+            </z-disclosure>
+          </form>
+          <button zWizardActions zBtn="secondary" type="submit" form="setup-step-1">
             Weiter zum Admin-Konto
           </button>
         </z-wizard-step>

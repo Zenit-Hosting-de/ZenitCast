@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, linkedSignal, resource, signal } from '@angular/core';
+import { Component, computed, inject, linkedSignal, resource, signal } from '@angular/core';
 import {
   ZAlert,
   ZAlertAction,
@@ -21,6 +21,7 @@ import { formatDateTime } from '../core/format';
 import { ConfigDocument, ConfigHistoryEntry, ValidationDetail } from '../core/models';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
+import { resourceValue } from '../shared/resource';
 
 /** Parses JSON and reports the position of a syntax error in German. */
 export function parseJson(text: string): { value?: unknown; error?: string } {
@@ -55,7 +56,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
       <app-load-error [error]="docs.error()" (retry)="docs.reload()" />
     } @else if (docs.isLoading() && !docs.hasValue()) {
       <app-loading label="Konfiguration wird geladen" />
-    } @else if ((docs.value() ?? []).length === 0) {
+    } @else if ((resourceValue(docs) ?? []).length === 0) {
       <z-empty-state title="Keine Konfigurationsdokumente"
         >Der Server hat noch keine Dokumente angelegt.</z-empty-state
       >
@@ -77,7 +78,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
               [disabled]="dirty()"
               (change)="key.set($any($event.target).value)"
             >
-              @for (d of docs.value(); track d.key) {
+              @for (d of resourceValue(docs) ?? []; track d.key) {
                 <option [value]="d.key">{{ d.key }}</option>
               }
             </select>
@@ -160,7 +161,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                   <p class="app-text z-muted">
                     Das Schema ist nicht geladen: {{ message(schema.error()) }}
                   </p>
-                } @else if (schema.value(); as s) {
+                } @else if (resourceValue(schema); as s) {
                   <pre class="app-pre">{{ pretty(s) }}</pre>
                 } @else {
                   <app-loading label="Schema wird geladen" [rows]="1" />
@@ -172,7 +173,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
           <z-panel title="Historie" headingLevel="2" flush>
             @if (history.error()) {
               <app-load-error [error]="history.error()" (retry)="history.reload()" />
-            } @else if ((history.value() ?? []).length === 0) {
+            } @else if ((resourceValue(history) ?? []).length === 0) {
               <z-empty-state title="Keine früheren Versionen"
                 >Jede Änderung legt eine Version an.</z-empty-state
               >
@@ -189,7 +190,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                     </tr>
                   </thead>
                   <tbody>
-                    @for (h of history.value(); track h.version) {
+                    @for (h of resourceValue(history) ?? []; track h.version) {
                       <tr>
                         <td class="z-mono">{{ h.version }}</td>
                         <td class="z-mono">{{ date(h.changedAt) }}</td>
@@ -229,19 +230,23 @@ export class SettingsConfig {
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
 
+  protected readonly resourceValue = resourceValue;
+
   protected readonly docs = resource({
     loader: ({ abortSignal }) => this.api.configDocuments(abortSignal),
   });
-  protected readonly key = linkedSignal(() => this.docs.value()?.[0]?.key ?? '');
+  protected readonly key = linkedSignal(() => resourceValue(this.docs)?.[0]?.key ?? '');
   /** Documents saved, restored or reloaded since the list was loaded, by key. */
   private readonly latest = signal<Record<string, ConfigDocument>>({});
   /** Latest saved state of the selected document; updated after save and restore. */
   protected readonly current = computed<ConfigDocument | undefined>(
-    () => this.latest()[this.key()] ?? this.docs.value()?.find((d) => d.key === this.key()),
+    () => this.latest()[this.key()] ?? resourceValue(this.docs)?.find((d) => d.key === this.key()),
   );
   protected readonly history = resource({
-    params: () =>
-      this.current() ? { key: this.current()!.key, version: this.current()!.version } : undefined,
+    params: () => {
+      const doc = this.current();
+      return doc ? { key: doc.key, version: doc.version } : undefined;
+    },
     loader: ({ params, abortSignal }) => this.api.configHistory(params.key, abortSignal),
   });
   protected readonly schema = resource({
@@ -253,23 +258,23 @@ export class SettingsConfig {
   protected readonly text = linkedSignal(() => this.original());
   protected readonly comment = signal('');
   protected readonly saving = signal(false);
-  protected readonly problems = signal<ValidationDetail[]>([]);
-  protected readonly conflict = signal(false);
-  protected readonly syntaxError = signal('');
-  protected readonly dirty = computed(() => this.text() !== this.original());
+  // Reset validation and conflict messages whenever the selected document changes.
+  protected readonly problems = linkedSignal<string, ValidationDetail[]>({
+    source: () => this.key(),
+    computation: () => [],
+  });
+  protected readonly conflict = linkedSignal<string, boolean>({
+    source: () => this.key(),
+    computation: () => false,
+  });
+  protected readonly syntaxError = linkedSignal<string, string>({
+    source: () => this.key(),
+    computation: () => '',
+  });
+  readonly dirty = computed(() => this.text() !== this.original());
 
   protected readonly date = formatDateTime;
   protected readonly message = errorMessage;
-
-  constructor() {
-    // A different document clears the messages of the previous one.
-    effect(() => {
-      this.key();
-      this.problems.set([]);
-      this.conflict.set(false);
-      this.syntaxError.set('');
-    });
-  }
 
   protected pretty(value: unknown): string {
     return JSON.stringify(value, null, 2);
@@ -307,6 +312,9 @@ export class SettingsConfig {
   }
 
   protected async save(doc: ConfigDocument): Promise<void> {
+    if (this.saving()) {
+      return;
+    }
     const parsed = parseJson(this.text());
     if (parsed.error) {
       this.syntaxError.set(parsed.error);

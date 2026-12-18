@@ -7,7 +7,7 @@ import {
   provideRouter,
 } from '@angular/router';
 import { ApiClient, FETCH } from './api-client';
-import { authGuard, guestGuard, roleGuard, setupGuard, setupPageGuard } from './guards';
+import { authGuard, guestGuard, setupGuard, setupPageGuard } from './guards';
 import { User } from './models';
 import { Session } from './session';
 import { Responder, fakeFetch, jsonResponse } from './testing';
@@ -109,25 +109,6 @@ describe('guestGuard', () => {
   it('shows the login page to guests', async () => {
     setup({ 'GET /api/auth/me': unauthorized });
     expect(await run(guestGuard)).toBe(true);
-  });
-});
-
-describe('roleGuard', () => {
-  it('lets admins pass every role check', () => {
-    const { session } = setup({});
-    session.user.set(admin);
-    expect(
-      TestBed.runInInjectionContext(() => roleGuard('REVIEWER')({} as never, {} as never)),
-    ).toBe(true);
-  });
-
-  it('redirects users without the role', () => {
-    const { session, router } = setup({});
-    session.user.set({ ...admin, role: 'EDITOR' });
-    const result = TestBed.runInInjectionContext(() =>
-      roleGuard('ADMIN')({} as never, {} as never),
-    ) as UrlTree;
-    expect(router.serializeUrl(result)).toBe('/');
   });
 });
 

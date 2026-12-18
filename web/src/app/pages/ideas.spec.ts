@@ -43,6 +43,43 @@ describe('AcceptIdeaDialog', () => {
     const req = fake.requests.find((r) => r.method === 'POST')!;
     expect(JSON.parse(String(req.body))).toEqual({ platforms: [], variants: false });
   });
+
+  it('disables close and ignores duplicate submits while accepting', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const fake = fakeFetch({
+      'POST /api/ideas/i1/accept': () => new Promise<Response>((r) => (finish = r)),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        {
+          provide: DIALOG_DATA,
+          useValue: { idea: { id: 'i1', title: 'Idee' }, platforms: [] },
+        },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(AcceptIdeaDialog);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const form = el.querySelector('form')!;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(fake.requests.length).toBe(1));
+    fixture.detectChanges();
+    expect(ref.disableClose).toBe(true);
+    const cancel = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Abbrechen',
+    )!;
+    expect(cancel.disabled).toBe(true);
+
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(fake.requests.length).toBe(1);
+
+    finish(jsonResponse({ postId: 'p1', jobIds: [] }));
+    await vi.waitFor(() => expect(ref.close).toHaveBeenCalled());
+    expect(ref.disableClose).toBe(false);
+  });
 });
 
 describe('NewIdeaDialog', () => {
@@ -78,8 +115,12 @@ describe('NewIdeaDialog', () => {
     cancel.click();
     expect(ref.close).not.toHaveBeenCalled();
 
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(fake.requests.length).toBe(1);
+
     finish(jsonResponse({ id: 'i1', title: 'Eigene Idee' }));
     await vi.waitFor(() => expect(ref.close).toHaveBeenCalled());
+    expect(ref.disableClose).toBe(false);
   });
 });
 
