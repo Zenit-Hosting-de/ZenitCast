@@ -45,6 +45,15 @@ func (f *fakeJobs) EnqueueSpec(ctx context.Context, s jobs.Spec) (*domain.LLMJob
 	if err := f.st.CreateLLMJob(ctx, row); err != nil {
 		return nil, err
 	}
+	if s.BeforePublish != nil {
+		if err := s.BeforePublish(ctx, row); err != nil {
+			res, _ := json.Marshal(jobs.StoredResult{Error: err.Error()})
+			if updated, uerr := f.st.UpdateLLMJobStatus(context.WithoutCancel(ctx), row.ID, domain.JobQueued, domain.JobFailed, res); uerr == nil {
+				*row = *updated
+			}
+			return row, err
+		}
+	}
 	f.mu.Lock()
 	f.specs = append(f.specs, s)
 	f.rows = append(f.rows, row)
@@ -837,5 +846,63 @@ func TestDraftsWaitForSlugChangeAndUseNewSlug(t *testing.T) {
 	}
 	if !strings.Contains(drafts[0].LinkURL, "utm_campaign=sommer-2026") {
 		t.Fatalf("link = %q, want the new slug", drafts[0].LinkURL)
+	}
+}
+
+type orderCheckEnqueuer struct {
+	st           *store.Store
+	draftID      uuid.UUID
+	draftJobSeen *uuid.UUID
+}
+
+func (o *orderCheckEnqueuer) EnqueueSpec(ctx context.Context, s jobs.Spec) (*domain.LLMJob, error) {
+	corr, err := json.Marshal(s.Correlation)
+	if err != nil {
+		return nil, err
+	}
+	row := &domain.LLMJob{Task: s.Task, Status: domain.JobQueued, Strategy: "primary-fallback", Correlation: corr}
+	if err := o.st.CreateLLMJob(ctx, row); err != nil {
+		return nil, err
+	}
+	if s.BeforePublish != nil {
+		if err := s.BeforePublish(ctx, row); err != nil {
+			return row, err
+		}
+	}
+	// Simulate publish time: draft.llm_job_id must already point to row.ID.
+	d, err := o.st.GetDraft(ctx, o.draftID)
+	if err != nil {
+		return row, err
+	}
+	o.draftJobSeen = d.LLMJobID
+	return row, nil
+}
+
+func TestRegenerateSetsDraftJobBeforePublish(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.New(t)
+	idea := &domain.Idea{Title: "I", Status: domain.IdeaAccepted, Origin: domain.OriginManual, CreatedBy: "a"}
+	if err := st.CreateIdea(ctx, idea); err != nil {
+		t.Fatal(err)
+	}
+	post := &domain.Post{IdeaID: idea.ID, TargetURL: "https://example.org"}
+	if err := st.CreatePost(ctx, post); err != nil {
+		t.Fatal(err)
+	}
+	d := &domain.PlatformDraft{PostID: post.ID, Platform: "mastodon", Text: "alt", Status: domain.DraftInReview, UpdatedBy: "a"}
+	if err := st.CreateDraft(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	enq := &orderCheckEnqueuer{st: st, draftID: d.ID}
+	svc, err := New(Options{Store: st, Jobs: enq, Config: testConfig(), Registry: testRegistry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := svc.Regenerate(ctx, d.ID, "kürzer", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enq.draftJobSeen == nil || *enq.draftJobSeen != job.ID {
+		t.Fatalf("draft llm_job_id at publish time = %v, want %s", enq.draftJobSeen, job.ID)
 	}
 }

@@ -149,3 +149,80 @@ func TestValidateCountsHashtagsInText(t *testing.T) {
 		}
 	}
 }
+
+type trackingAccountLimited struct {
+	*publishtest.Fake
+	remoteCalls int
+	localCalls  int
+}
+
+func (c *trackingAccountLimited) CapabilitiesFor(context.Context, publish.Account) publish.Capabilities {
+	c.remoteCalls++
+	caps := c.Capabilities()
+	caps.MaxLength = 10
+	return caps
+}
+
+func (c *trackingAccountLimited) Validate(pc publish.PostContent) []publish.Issue {
+	c.localCalls++
+	return c.Fake.Validate(pc)
+}
+
+func (c *trackingAccountLimited) ValidateFor(context.Context, publish.Account, publish.PostContent) []publish.Issue {
+	c.remoteCalls++
+	return nil
+}
+
+func TestValidateLocalAndOptions(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.New(t)
+	conn := &trackingAccountLimited{Fake: publishtest.New("mastodon")}
+	conn.Caps = publish.Capabilities{DisplayName: "Mastodon", MaxLength: 500}
+	svc, err := New(Options{Store: st, Jobs: &fakeJobs{st: st}, Config: testConfig(), Registry: publish.NewRegistry(conn)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idea := &domain.Idea{Title: "I", Status: domain.IdeaAccepted, Origin: domain.OriginManual, CreatedBy: "a"}
+	if err := st.CreateIdea(ctx, idea); err != nil {
+		t.Fatal(err)
+	}
+	badPost := &domain.Post{IdeaID: idea.ID, TargetURL: "relative/not-a-url"}
+	if err := st.CreatePost(ctx, badPost); err != nil {
+		t.Fatal(err)
+	}
+	acc := &domain.PlatformAccount{Platform: "mastodon", DisplayName: "a", Settings: json.RawMessage(`{}`)}
+	if err := st.CreatePlatformAccount(ctx, acc); err != nil {
+		t.Fatal(err)
+	}
+	d := &domain.PlatformDraft{PostID: badPost.ID, Platform: "mastodon", AccountID: &acc.ID, Text: "Hallo Welt"}
+
+	// ValidateLocal must not call remote account-specific methods or query Post.
+	ws := svc.ValidateLocal(ctx, d)
+	if conn.remoteCalls != 0 {
+		t.Fatalf("ValidateLocal made %d remote calls", conn.remoteCalls)
+	}
+	if conn.localCalls == 0 {
+		t.Fatal("ValidateLocal did not call local Validate")
+	}
+	for _, w := range ws {
+		if w.Code == publish.IssueLink {
+			t.Fatalf("ValidateLocal queried store for post link: %+v", ws)
+		}
+	}
+
+	// ValidateWithOptions with explicit Post checks link without querying store.
+	svcNoStore := &Service{opts: Options{Config: testConfig(), Registry: publish.NewRegistry(conn)}}
+	ws = svcNoStore.ValidateWithOptions(ctx, d, ValidateOptions{LocalOnly: true, Post: badPost, SkipStore: true})
+	foundLink := false
+	for _, w := range ws {
+		if w.Code == publish.IssueLink {
+			foundLink = true
+		}
+	}
+	if !foundLink {
+		t.Fatalf("expected missing-link warning with opts.Post, got %+v", ws)
+	}
+	if conn.remoteCalls != 0 {
+		t.Fatalf("LocalOnly made %d remote calls", conn.remoteCalls)
+	}
+}

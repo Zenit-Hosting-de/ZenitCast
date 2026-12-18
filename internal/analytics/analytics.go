@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -429,6 +430,13 @@ func (c *Collector) fail(p *domain.Publication, key accountKey, err error, now t
 			c.accounts[key] = until
 		}
 	case publish.CodeAuth, publish.CodeInvalidAccount:
+		var pe *publish.Error
+		if errors.As(err, &pe) && pe.Status == http.StatusForbidden {
+			// HTTP 403 may apply only to this publication (e.g. restricted
+			// post), so keep the backoff scoped to the publication instead
+			// of blocking the whole account for an hour.
+			break
+		}
 		c.accounts[key] = now.Add(authBackoff)
 	case publish.CodeNotFound:
 		if next, ok := NextCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, now); ok && next.After(b.until) {

@@ -247,16 +247,37 @@ func (s *Server) checkOrigin(next http.Handler) http.Handler {
 	})
 }
 
-// limitBody caps every request body at the upload limit. Handlers apply
-// their own, smaller limits on top (JSON bodies).
+// uploadMultipartOverhead allows for multipart boundaries and form headers
+// around a file upload of MaxUploadBytes.
+const uploadMultipartOverhead = 64 << 10
+
+func isUploadPath(method, path string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	rest, ok := strings.CutPrefix(path, "/api/llm/adapters/")
+	if !ok {
+		return false
+	}
+	id, ok := strings.CutSuffix(rest, "/credentials")
+	return ok && id != "" && !strings.Contains(id, "/")
+}
+
+// limitBody caps every request body at the upload limit (plus multipart
+// overhead for the credential archive upload route). Handlers apply their
+// own, smaller limits on top (JSON bodies).
 func (s *Server) limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength > s.opts.MaxUploadBytes {
+		limit := s.opts.MaxUploadBytes
+		if isUploadPath(r.Method, r.URL.Path) {
+			limit += uploadMultipartOverhead
+		}
+		if r.ContentLength > limit {
 			writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "Die Anfrage ist zu groß.", nil)
 			return
 		}
 		if r.Body != nil && r.Body != http.NoBody {
-			r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxUploadBytes)
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})

@@ -100,6 +100,10 @@ type Worker struct {
 
 	envMu sync.RWMutex
 	env   map[string]map[string]string // last injected secrets per adapter
+	envAt map[string]time.Time         // timestamp of last applied secret state per adapter
+
+	importMu    sync.Mutex
+	importLocks map[string]*sync.Mutex // per-adapter serialization for CmdImport
 
 	sessMu   sync.Mutex
 	sessions map[string]*session
@@ -154,12 +158,14 @@ func New(opts Options) (*Worker, error) {
 	}
 	w := &Worker{
 		opts: opts, q: opts.Queue,
-		state:     router.NewRedisState(opts.Queue.Redis(), opts.Queue.Keys().Prefix),
-		log:       opts.Logger.With("component", "worker"),
-		env:       map[string]map[string]string{},
-		sessions:  map[string]*session{},
-		lastProbe: map[string]time.Time{},
-		probing:   map[string]bool{},
+		state:       router.NewRedisState(opts.Queue.Redis(), opts.Queue.Keys().Prefix),
+		log:         opts.Logger.With("component", "worker"),
+		env:         map[string]map[string]string{},
+		envAt:       map[string]time.Time{},
+		importLocks: map[string]*sync.Mutex{},
+		sessions:    map[string]*session{},
+		lastProbe:   map[string]time.Time{},
+		probing:     map[string]bool{},
 	}
 	w.rt = opts.Router
 	if w.rt == nil {
@@ -307,7 +313,10 @@ func (w *Worker) reclaimOnce(ctx context.Context) {
 		if r.Deliveries > w.opts.MaxDeliveries {
 			w.log.Error("job exceeded max deliveries", "job", r.Job.ID, "deliveries", r.Deliveries)
 			if r.Err == nil {
-				w.publishFailure(ctx, r.Job, fmt.Sprintf("Job wurde %d-mal abgebrochen und wird nicht erneut versucht", r.Deliveries-1))
+				if err := w.publishFailure(ctx, r.Job, fmt.Sprintf("Job wurde %d-mal abgebrochen und wird nicht erneut versucht", r.Deliveries-1)); err != nil {
+					w.log.Warn("leaving job unacked after publishFailure error", "job", r.Job.ID, "err", err)
+					continue
+				}
 			}
 			_ = w.q.Ack(ctx, r.StreamID)
 			continue
@@ -331,7 +340,10 @@ func (w *Worker) handle(ctx context.Context, d jobs.Delivery) {
 	if d.Err != nil {
 		w.log.Error("drop malformed job", "id", d.StreamID, "err", d.Err)
 		if d.Job.ID != [16]byte{} {
-			w.publishFailure(ctx, d.Job, "Job konnte nicht gelesen werden: "+d.Err.Error())
+			if err := w.publishFailure(ctx, d.Job, "Job konnte nicht gelesen werden: "+d.Err.Error()); err != nil {
+				w.log.Warn("leaving malformed job unacked after publishFailure error", "job", d.Job.ID, "err", err)
+				return
+			}
 		}
 		_ = w.q.Ack(ctx, d.StreamID)
 		return
@@ -392,13 +404,18 @@ func (w *Worker) handle(ctx context.Context, d jobs.Delivery) {
 // Execute runs a job through the router. It returns a nil Result when the
 // job should be deferred until out.ResumeAt.
 func (w *Worker) Execute(ctx context.Context, job jobs.Job) (*jobs.Result, router.Outcome) {
-	// The app attaches the current token of every enabled adapter; a missing
-	// entry means none is stored (anymore), so drop a cached one instead of
-	// letting probes and login sessions keep using a revoked token.
+	// The app includes every enabled adapter whose secret lookup succeeded;
+	// an empty map means the secret was cleared (revoked), while an omitted
+	// adapter keeps the cached worker secret. Older timestamps are ignored.
 	for _, ja := range job.Adapters {
-		if ja.Config.Enabled {
-			w.setEnv(ja.ID, job.Env[ja.ID])
+		if !ja.Config.Enabled {
+			continue
 		}
+		env, ok := job.Env[ja.ID]
+		if !ok {
+			continue
+		}
+		w.setEnvAt(ja.ID, env, envTimestamp(job, ja.ID))
 	}
 	fail := func(msg string) (*jobs.Result, router.Outcome) {
 		return &jobs.Result{JobID: job.ID, Task: job.Task, Status: domain.JobFailed, Error: msg, FinishedAt: time.Now().UTC()}, router.Outcome{}
@@ -421,7 +438,13 @@ func (w *Worker) Execute(ctx context.Context, job jobs.Job) (*jobs.Result, route
 		if !ja.Config.Enabled {
 			c.Err = errors.New("deaktiviert")
 		} else {
-			c.Adapter, c.Err = w.buildAdapter(ja, job.Env[ja.ID])
+			env, ok := job.Env[ja.ID]
+			if !ok {
+				env = w.getEnv(ja.ID)
+			} else if at := envTimestamp(job, ja.ID); !at.IsZero() && w.isEnvStale(ja.ID, at) {
+				env = w.getEnv(ja.ID)
+			}
+			c.Adapter, c.Err = w.buildAdapter(ja, env)
 		}
 		plan.Candidates = append(plan.Candidates, c)
 	}
@@ -464,11 +487,13 @@ func (w *Worker) Execute(ctx context.Context, job jobs.Job) (*jobs.Result, route
 	return res, out
 }
 
-func (w *Worker) publishFailure(ctx context.Context, job jobs.Job, msg string) {
+func (w *Worker) publishFailure(ctx context.Context, job jobs.Job, msg string) error {
 	res := &jobs.Result{JobID: job.ID, Task: job.Task, Status: domain.JobFailed, Error: msg, FinishedAt: time.Now().UTC()}
 	if err := w.q.PublishMessage(ctx, jobs.Message{Kind: jobs.KindResult, JobID: job.ID, Task: job.Task, Result: res}); err != nil {
 		w.log.Error("publish failure", "job", job.ID, "err", err)
+		return err
 	}
+	return nil
 }
 
 // resolve returns the resolved preset of a configured adapter.
@@ -497,9 +522,33 @@ func (w *Worker) newCLIAdapter(id string, ac llm.AdapterConfig, env map[string]s
 	})
 }
 
+func envTimestamp(job jobs.Job, adapterID string) time.Time {
+	if at := job.EnvAt[adapterID]; !at.IsZero() {
+		return at
+	}
+	return job.EnqueuedAt
+}
+
+func (w *Worker) isEnvStale(id string, at time.Time) bool {
+	w.envMu.RLock()
+	defer w.envMu.RUnlock()
+	prev, ok := w.envAt[id]
+	return ok && at.Before(prev)
+}
+
 func (w *Worker) setEnv(id string, env map[string]string) {
+	w.setEnvAt(id, env, time.Time{})
+}
+
+func (w *Worker) setEnvAt(id string, env map[string]string, at time.Time) {
 	w.envMu.Lock()
 	defer w.envMu.Unlock()
+	if prev, ok := w.envAt[id]; ok && !at.IsZero() && at.Before(prev) {
+		return
+	}
+	if !at.IsZero() {
+		w.envAt[id] = at
+	}
 	if len(env) == 0 {
 		delete(w.env, id)
 		return
@@ -517,6 +566,12 @@ func (w *Worker) pruneEnv(cfg llm.Config) {
 	for id := range w.env {
 		if ac, ok := cfg.Adapters[id]; !ok || !ac.Enabled {
 			delete(w.env, id)
+			delete(w.envAt, id)
+		}
+	}
+	for id := range w.envAt {
+		if ac, ok := cfg.Adapters[id]; !ok || !ac.Enabled {
+			delete(w.envAt, id)
 		}
 	}
 }
@@ -525,6 +580,17 @@ func (w *Worker) getEnv(id string) map[string]string {
 	w.envMu.RLock()
 	defer w.envMu.RUnlock()
 	return w.env[id]
+}
+
+func (w *Worker) importLock(adapter string) *sync.Mutex {
+	w.importMu.Lock()
+	defer w.importMu.Unlock()
+	mu, ok := w.importLocks[adapter]
+	if !ok {
+		mu = &sync.Mutex{}
+		w.importLocks[adapter] = mu
+	}
+	return mu
 }
 
 func changesToStates(cs []router.StateChange) []jobs.AdapterStateUpdate {

@@ -36,10 +36,17 @@ type Job struct {
 	// Timeout caps the whole job (0 = no overall cap; every call still has
 	// its adapter timeout).
 	Timeout time.Duration `json:"timeoutNs,omitempty"`
-	// Env holds injected secrets per adapter id (e.g. a CLI token). It is
-	// never persisted in the database and the stream entry is deleted
-	// after the job was processed.
+	// Env holds injected secrets per adapter id (e.g. a CLI token) for
+	// adapters whose secret lookup succeeded. An adapter present with an
+	// empty map means its secret was intentionally cleared (revoked); an
+	// omitted adapter means no lookup succeeded and workers keep their
+	// cached secrets. It is never persisted in the database and the stream
+	// entry is deleted after the job was processed.
 	Env map[string]map[string]string `json:"env,omitempty"`
+	// EnvAt records when the app read each adapter's secret state in Env.
+	// Workers ignore updates older than the last applied timestamp for an
+	// adapter so delayed or retried jobs cannot overwrite rotated secrets.
+	EnvAt map[string]time.Time `json:"envAt,omitempty"`
 	// Delivery is incremented whenever the job is re-queued (deferral,
 	// reclaim); informational.
 	Delivery   int       `json:"delivery,omitempty"`

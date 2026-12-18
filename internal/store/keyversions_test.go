@@ -21,6 +21,8 @@ func TestKeyVersionsInUse(t *testing.T) {
 
 	must(t, s.PutSecret(c, &store.Secret{Scope: "oauth", Name: "a", ValueEnc: []byte{1}, Nonce: []byte{1}, KeyVersion: 11}))
 	must(t, s.PutSecret(c, &store.Secret{Scope: "oauth", Name: "b", ValueEnc: []byte{1}, Nonce: []byte{1}, KeyVersion: 22}))
+	// Setup key hashes are not keyring-encrypted and must be ignored.
+	must(t, s.PutSecret(c, &store.Secret{Scope: "auth.setup-key", Name: "setup", ValueEnc: []byte{1}, Nonce: []byte{1}, KeyVersion: 0}))
 	must(t, s.CreatePlatformAccount(c, &domain.PlatformAccount{Platform: domain.PlatformX, DisplayName: "x",
 		CredentialsEnc: []byte{1}, Nonce: []byte{1}, KeyVersion: 11}))
 	// An account without credentials does not count, whatever its version.

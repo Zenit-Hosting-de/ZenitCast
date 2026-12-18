@@ -298,7 +298,7 @@ func cmdRotateKeys(stdout io.Writer) error {
 	if cfg.EncryptionKeyOld == nil {
 		return fmt.Errorf("%s is required (the key the values are currently encrypted with)", env.VarEncryptionKeyOld)
 	}
-	if string(cfg.EncryptionKey) == string(cfg.EncryptionKeyOld) {
+	if crypto.EqualBytes(cfg.EncryptionKey, cfg.EncryptionKeyOld) {
 		return fmt.Errorf("%s must differ from %s", env.VarEncryptionKeyOld, env.VarEncryptionKey)
 	}
 	kr, err := crypto.NewKeyring(cfg.EncryptionKey, cfg.EncryptionKeyOld)

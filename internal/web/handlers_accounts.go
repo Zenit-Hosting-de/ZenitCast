@@ -440,6 +440,8 @@ type pendingOAuth struct {
 	Settings    json.RawMessage `json:"settings,omitempty"`
 	Pending     *crypto.Sealed  `json:"pending,omitempty"`
 	Actor       string          `json:"actor"`
+	SessionID   string          `json:"sessionId"`
+	UserID      string          `json:"userId"`
 }
 
 func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
@@ -487,6 +489,10 @@ func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
 	}
 	p := pendingOAuth{Platform: platform, DisplayName: strings.TrimSpace(in.DisplayName), Settings: begin.Settings,
 		Actor: auth.Actor(r.Context())}
+	if pr, ok := auth.PrincipalFrom(r.Context()); ok {
+		p.SessionID = pr.SessionID.String()
+		p.UserID = pr.User.ID.String()
+	}
 	if len(p.Settings) == 0 {
 		p.Settings = in.Settings
 	}
@@ -558,6 +564,13 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	var p pendingOAuth
 	if err := json.Unmarshal(raw, &p); err != nil || p.Platform != platform {
 		fail("Die Anmeldung ist ungültig oder abgelaufen.")
+		return
+	}
+	pr, ok := auth.PrincipalFrom(r.Context())
+	if !ok || !pr.HasRole(domain.RoleAdmin) ||
+		p.SessionID == "" || !crypto.Equal(pr.SessionID.String(), p.SessionID) ||
+		p.UserID == "" || !crypto.Equal(pr.User.ID.String(), p.UserID) {
+		fail("Die Anmeldung gehört nicht zu dieser Sitzung.")
 		return
 	}
 	if e := q.Get("error"); e != "" {

@@ -192,6 +192,7 @@ func TestChangePasswordIsRateLimitedPerUser(t *testing.T) {
 	ctx := context.Background()
 	s, _, _ := newSvc(t, st, func(o *Options) {
 		o.LoginUserLimit = RateLimit{Burst: 2, Interval: time.Hour}
+		o.PasswordLimit = RateLimit{Burst: 2, Interval: time.Hour}
 	})
 	setupAdmin(t, s)
 	_, ns, err := s.Login(ctx, "admin", "supersecret1", client)
@@ -210,8 +211,8 @@ func TestChangePasswordIsRateLimitedPerUser(t *testing.T) {
 	if err := s.ChangePassword(ctx, p, ns.Token, "supersecret1", "brand-new-pass-1", client); !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("expected rate limit, got %v", err)
 	}
-	// The same bucket guards login by name.
-	if _, _, err := s.Login(ctx, "admin", "supersecret1", ClientInfo{IP: "198.51.100.3"}); !errors.Is(err, ErrRateLimited) {
-		t.Fatalf("login not limited after password guesses: %v", err)
+	// Login uses its own bucket, so password-change guesses do not lock out login.
+	if _, _, err := s.Login(ctx, "admin", "supersecret1", ClientInfo{IP: "198.51.100.3"}); err != nil {
+		t.Fatalf("login must not be limited by password-change bucket: %v", err)
 	}
 }

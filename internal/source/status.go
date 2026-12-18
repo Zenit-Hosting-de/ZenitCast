@@ -132,10 +132,11 @@ func (s *Status) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Cu
 	}
 	cur := parseSeenCursor(cursorRaw)
 	endpoint := statusEndpoint(cfg.URL)
-	resp, err := s.opts.get(ctx, httpRequest{
-		URL: endpoint, Accept: "application/json",
-		ETag: cur.ETag, LastModified: cur.LastModified, Label: "Die Statusseite",
-	})
+	hreq := httpRequest{URL: endpoint, Accept: "application/json", Label: "Die Statusseite"}
+	if cur.Initialized && cur.URL == endpoint {
+		hreq.ETag, hreq.LastModified = cur.ETag, cur.LastModified
+	}
+	resp, err := s.opts.get(ctx, hreq)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -206,7 +207,12 @@ func (s *Status) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Cu
 	sortNewestFirst(all)
 	// An incident seen as new must keep its new id remembered even when it
 	// later drops out of the incidents list; selectNew keeps old ids.
-	return selectNew(all, cur, cfg.limits, resp, extraSeen)
+	items, cursor, err := selectNew(all, cur, cfg.limits, resp, extraSeen)
+	if err != nil {
+		return nil, nil, err
+	}
+	cursor, err = withCursorURL(cursor, endpoint)
+	return items, cursor, err
 }
 
 func firstTime(ts ...*time.Time) *time.Time {

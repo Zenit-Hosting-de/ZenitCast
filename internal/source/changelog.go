@@ -163,16 +163,20 @@ type githubRelease struct {
 func (c *Changelog) fetchGitHub(ctx context.Context, cfg ChangelogConfig, cursorRaw Cursor) ([]ItemDraft, Cursor, error) {
 	cur := parseSeenCursor(cursorRaw)
 	owner, repo, _ := strings.Cut(cfg.Repository, "/")
+	if owner == "." || owner == ".." || repo == "." || repo == ".." {
+		return nil, nil, fmt.Errorf("%w: ungültiges GitHub-Repository %q", ErrInvalidConfig, cfg.Repository)
+	}
 	u := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=30", c.opts.GitHubAPIBase,
 		url.PathEscape(owner), url.PathEscape(repo))
 	hdr := map[string]string{"X-GitHub-Api-Version": "2022-11-28"}
 	if c.opts.GitHubToken != "" {
 		hdr["Authorization"] = "Bearer " + c.opts.GitHubToken
 	}
-	resp, err := c.opts.get(ctx, httpRequest{
-		URL: u, Accept: "application/vnd.github+json", Header: hdr,
-		ETag: cur.ETag, LastModified: cur.LastModified, Label: "Die GitHub-API",
-	})
+	hreq := httpRequest{URL: u, Accept: "application/vnd.github+json", Header: hdr, Label: "Die GitHub-API"}
+	if cur.Initialized && cur.URL == u {
+		hreq.ETag, hreq.LastModified = cur.ETag, cur.LastModified
+	}
+	resp, err := c.opts.get(ctx, hreq)
 	if err != nil {
 		if fe, ok := IsFetchError(err); ok {
 			switch fe.Status {
@@ -229,5 +233,10 @@ func (c *Changelog) fetchGitHub(ctx context.Context, cfg ChangelogConfig, cursor
 		})
 	}
 	sortNewestFirst(all)
-	return selectNew(all, cur, cfg.limits, resp, nil)
+	items, cursor, err := selectNew(all, cur, cfg.limits, resp, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	cursor, err = withCursorURL(cursor, u)
+	return items, cursor, err
 }

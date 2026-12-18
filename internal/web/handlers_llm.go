@@ -268,7 +268,7 @@ func (s *Server) importCredentials(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxUploadBytes+64<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxUploadBytes+uploadMultipartOverhead)
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {

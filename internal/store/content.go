@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -69,6 +70,15 @@ func (s *Store) CreateSource(ctx context.Context, x *domain.Source) error {
 // GetSource loads a source.
 func (s *Store) GetSource(ctx context.Context, id uuid.UUID) (*domain.Source, error) {
 	return scanSource(s.db.QueryRow(ctx, `SELECT `+sourceCols+` FROM source WHERE id = $1`, id))
+}
+
+// GetSourceForUpdate loads a source and locks its row until the transaction
+// ends (FOR UPDATE). It must be called inside a transaction.
+func (s *Store) GetSourceForUpdate(ctx context.Context, id uuid.UUID) (*domain.Source, error) {
+	if !s.inTx {
+		return nil, errors.New("store: GetSourceForUpdate outside a transaction")
+	}
+	return scanSource(s.db.QueryRow(ctx, `SELECT `+sourceCols+` FROM source WHERE id = $1 FOR UPDATE`, id))
 }
 
 // ListSources returns all sources ordered by name.

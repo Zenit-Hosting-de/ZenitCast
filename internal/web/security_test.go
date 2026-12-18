@@ -120,6 +120,24 @@ func TestLimitBody(t *testing.T) {
 	if c := do(strings.Repeat("x", 17), true); c != http.StatusRequestEntityTooLarge {
 		t.Fatalf("chunked too large: %d", c)
 	}
+
+	// Credential archive upload route allows multipart overhead above MaxUploadBytes.
+	doPath := func(method, path string, size int) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(strings.Repeat("x", size)))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	const uploadPath = "/api/llm/adapters/claude/credentials"
+	if c := doPath("POST", uploadPath, 16+256); c != http.StatusNoContent {
+		t.Fatalf("upload with multipart overhead rejected: %d", c)
+	}
+	if c := doPath("POST", uploadPath, 16+uploadMultipartOverhead+1); c != http.StatusRequestEntityTooLarge {
+		t.Fatalf("upload above overhead allowed: %d", c)
+	}
+	if c := doPath("PUT", uploadPath, 17); c != http.StatusRequestEntityTooLarge {
+		t.Fatalf("non-POST upload path got overhead: %d", c)
+	}
 }
 
 func TestHTTPServerTimeouts(t *testing.T) {

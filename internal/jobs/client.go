@@ -71,6 +71,10 @@ type Spec struct {
 	Delay time.Duration
 	// Timeout caps the whole job (0 = none).
 	Timeout time.Duration
+	// BeforePublish, when set, runs after the llm_job row is created (so its
+	// ID satisfies foreign keys) and strictly before publishing the job to
+	// Redis. On error the job row is marked FAILED and is not published.
+	BeforePublish func(ctx context.Context, job *domain.LLMJob) error
 }
 
 // storedRequest is persisted in llm_job.request (no secrets, no presets).
@@ -122,6 +126,15 @@ func (c *Client) EnqueueSpec(ctx context.Context, s Spec) (*domain.LLMJob, error
 	if err := c.opts.Store.CreateLLMJob(ctx, row); err != nil {
 		return nil, err
 	}
+	if s.BeforePublish != nil {
+		if err := s.BeforePublish(ctx, row); err != nil {
+			res, _ := json.Marshal(StoredResult{Error: "Job konnte nicht vorbereitet werden: " + err.Error()})
+			if updated, uerr := c.opts.Store.UpdateLLMJobStatus(context.WithoutCancel(ctx), row.ID, domain.JobQueued, domain.JobFailed, res); uerr == nil {
+				*row = *updated
+			}
+			return row, err
+		}
+	}
 	if err := c.publish(ctx, row, req, cfg, route, s.Delay); err != nil {
 		return row, err
 	}
@@ -170,11 +183,18 @@ func (c *Client) buildJob(ctx context.Context, id uuid.UUID, task string, req st
 			env, err := c.opts.Secrets(ctx, aid)
 			if err != nil {
 				c.log.Warn("load adapter secrets", "adapter", aid, "err", err)
-			} else if len(env) > 0 {
+			} else {
 				if job.Env == nil {
 					job.Env = map[string]map[string]string{}
 				}
+				if env == nil {
+					env = map[string]string{} // explicitly present = cleared/revoked
+				}
 				job.Env[aid] = env
+				if job.EnvAt == nil {
+					job.EnvAt = map[string]time.Time{}
+				}
+				job.EnvAt[aid] = time.Now().UTC()
 			}
 		}
 	}

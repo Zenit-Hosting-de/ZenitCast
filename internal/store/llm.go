@@ -268,6 +268,9 @@ func (s *Store) deleteLLMJobsBefore(ctx context.Context, t time.Time, batch int6
 		if err != nil || tag.RowsAffected() < batch {
 			return total, err
 		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
 	}
 }
 

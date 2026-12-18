@@ -3,6 +3,7 @@ package auth
 import (
 	"math"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -14,12 +15,21 @@ type RateLimit struct {
 	Interval time.Duration
 }
 
-// Default limits per client IP, and for logins also per username (so an
-// attacker rotating IP addresses still gets only a few guesses per account).
+// Default limits per client IP, for logins also per username (so an attacker
+// rotating IP addresses still gets only a few guesses per account), and for
+// password changes per user ID.
 var (
 	DefaultLoginLimit     = RateLimit{Burst: 10, Interval: 30 * time.Second}
 	DefaultLoginUserLimit = RateLimit{Burst: 20, Interval: time.Minute}
+	DefaultPasswordLimit  = RateLimit{Burst: 10, Interval: time.Minute}
 	DefaultSetupLimit     = RateLimit{Burst: 5, Interval: time.Minute}
+)
+
+const (
+	// defaultMaxBuckets caps the number of tracked keys in a Limiter so
+	// IP/username churn cannot exhaust memory.
+	defaultMaxBuckets = 10000
+	cleanupInterval   = 5 * time.Minute
 )
 
 type bucket struct {
@@ -29,11 +39,12 @@ type bucket struct {
 
 // Limiter is an in-memory per-key token-bucket limiter (per instance).
 type Limiter struct {
-	mu      sync.Mutex
-	limit   RateLimit
-	buckets map[string]*bucket
-	now     func() time.Time
-	sweep   time.Time
+	mu         sync.Mutex
+	limit      RateLimit
+	maxBuckets int
+	buckets    map[string]*bucket
+	now        func() time.Time
+	sweep      time.Time
 }
 
 // NewLimiter creates a limiter. now may be nil (time.Now).
@@ -47,7 +58,7 @@ func NewLimiter(l RateLimit, now func() time.Time) *Limiter {
 	if now == nil {
 		now = time.Now
 	}
-	return &Limiter{limit: l, buckets: map[string]*bucket{}, now: now}
+	return &Limiter{limit: l, maxBuckets: defaultMaxBuckets, buckets: map[string]*bucket{}, now: now}
 }
 
 // Allow consumes one token for key. When none is left it returns false and
@@ -59,6 +70,12 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	l.cleanup(now)
 	b, ok := l.buckets[key]
 	if !ok {
+		if l.maxBuckets > 0 && len(l.buckets) >= l.maxBuckets {
+			l.evictFull(now)
+			if len(l.buckets) >= l.maxBuckets {
+				l.evictOldest()
+			}
+		}
 		b = &bucket{tokens: float64(l.limit.Burst), last: now}
 		l.buckets[key] = b
 	}
@@ -100,15 +117,42 @@ func (b *bucket) refill(now time.Time, l RateLimit) {
 
 // cleanup drops full buckets now and then so the map does not grow forever.
 func (l *Limiter) cleanup(now time.Time) {
-	if now.Sub(l.sweep) < 5*time.Minute {
+	if now.Sub(l.sweep) < cleanupInterval {
 		return
 	}
+	l.evictFull(now)
+}
+
+func (l *Limiter) evictFull(now time.Time) {
 	l.sweep = now
 	for k, b := range l.buckets {
 		b.refill(now, l.limit)
 		if b.tokens >= float64(l.limit.Burst) {
 			delete(l.buckets, k)
 		}
+	}
+}
+
+// evictOldest drops the oldest 10% of buckets (at least 1) when every bucket
+// is still depleted and the size cap is reached.
+func (l *Limiter) evictOldest() {
+	type entry struct {
+		key  string
+		last time.Time
+	}
+	entries := make([]entry, 0, len(l.buckets))
+	for k, b := range l.buckets {
+		entries = append(entries, entry{key: k, last: b.last})
+	}
+	slices.SortFunc(entries, func(a, b entry) int {
+		return a.last.Compare(b.last)
+	})
+	drop := max(1, l.maxBuckets/10)
+	if drop > len(entries) {
+		drop = len(entries)
+	}
+	for _, e := range entries[:drop] {
+		delete(l.buckets, e.key)
 	}
 }
 

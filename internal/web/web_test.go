@@ -345,11 +345,11 @@ func TestAccountsAndOAuth(t *testing.T) {
 	if state == "" || u.Query().Get("redirect_uri") != e.ts.URL+"/api/oauth/fakeoauth/callback" {
 		t.Fatalf("authorize url %s", start.AuthorizeURL)
 	}
-	c, _, hdr := e.reqAs("", "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(state)+"&code=good-code", nil, false)
+	c, _, hdr := e.reqAs(e.cookie, "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(state)+"&code=good-code", nil, false)
 	if c != http.StatusSeeOther || !strings.HasSuffix(hdr.Get("Location"), "/accounts?connected=fakeoauth") {
 		t.Fatalf("callback: %d %s", c, hdr.Get("Location"))
 	}
-	c, _, hdr = e.reqAs("", "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(state)+"&code=good-code", nil, false)
+	c, _, hdr = e.reqAs(e.cookie, "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(state)+"&code=good-code", nil, false)
 	if c != http.StatusSeeOther || !strings.Contains(hdr.Get("Location"), "error=") {
 		t.Fatalf("replayed callback: %d %s", c, hdr.Get("Location"))
 	}
@@ -369,7 +369,7 @@ func TestAccountsAndOAuth(t *testing.T) {
 	_, raw, _ = e.req("POST", "/api/accounts/oauth/fakeoauth/start", map[string]any{"displayName": "X"}, true)
 	_ = json.Unmarshal(raw, &start)
 	u, _ = url.Parse(start.AuthorizeURL)
-	_, _, hdr = e.reqAs("", "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(u.Query().Get("state"))+"&code=bad", nil, false)
+	_, _, hdr = e.reqAs(e.cookie, "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(u.Query().Get("state"))+"&code=bad", nil, false)
 	if !strings.Contains(hdr.Get("Location"), "error=") {
 		t.Fatalf("bad code redirect %s", hdr.Get("Location"))
 	}

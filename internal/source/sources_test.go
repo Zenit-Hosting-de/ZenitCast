@@ -426,3 +426,53 @@ func TestSelectNewMaxItemsDefersRest(t *testing.T) {
 	}
 	eqIDs(t, "second", items, "b", "c")
 }
+
+func TestChangelogRejectsDotSegments(t *testing.T) {
+	c := NewChangelog(ChangelogOptions{})
+	for _, repo := range []string{"./tool", "../tool", "acme/.", "acme/.."} {
+		cfg := json.RawMessage(`{"mode":"github","repository":"` + repo + `"}`)
+		if _, _, err := c.Fetch(context.Background(), cfg, nil); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("repo %q: err = %v, want ErrInvalidConfig", repo, err)
+		}
+	}
+}
+
+func TestStatusAndChangelogDropValidatorsOnURLChange(t *testing.T) {
+	ctx := context.Background()
+
+	// Status plugin.
+	js := newJSONServer(t, `{"page":{"name":"S"},"incidents":[]}`)
+	js.etag.Store(`"s1"`)
+	s := NewStatus(HTTPOptions{})
+	_, cur, err := s.Fetch(ctx, json.RawMessage(`{"url":"`+js.srv.URL+`/one"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed := parseSeenCursor(cur); parsed.URL != js.srv.URL+"/one/api/v2/incidents.json" {
+		t.Fatalf("status cursor URL = %q", parsed.URL)
+	}
+	if _, _, err := s.Fetch(ctx, json.RawMessage(`{"url":"`+js.srv.URL+`/two"}`), cur); err != nil {
+		t.Fatal(err)
+	}
+	if got := js.req().Header.Get("If-None-Match"); got != "" {
+		t.Fatalf("status sent old If-None-Match %q after URL change", got)
+	}
+
+	// Changelog GitHub mode.
+	gh := newJSONServer(t, `[]`)
+	gh.etag.Store(`"g1"`)
+	c := NewChangelog(ChangelogOptions{GitHubAPIBase: gh.srv.URL})
+	_, cur, err = c.Fetch(ctx, json.RawMessage(`{"mode":"github","repository":"acme/one"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed := parseSeenCursor(cur); !strings.Contains(parsed.URL, "/repos/acme/one/releases") {
+		t.Fatalf("changelog cursor URL = %q", parsed.URL)
+	}
+	if _, _, err := c.Fetch(ctx, json.RawMessage(`{"mode":"github","repository":"acme/two"}`), cur); err != nil {
+		t.Fatal(err)
+	}
+	if got := gh.req().Header.Get("If-None-Match"); got != "" {
+		t.Fatalf("changelog sent old If-None-Match %q after repo change", got)
+	}
+}

@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 )
 
 // Variable names (ARCHITECTURE section 4.1).
@@ -308,7 +310,7 @@ func (c *Config) ValidateFor(role Role) error {
 			missing(VarPublicURL)
 		}
 	}
-	if c.EncryptionKeyOld != nil && c.EncryptionKey != nil && string(c.EncryptionKeyOld) == string(c.EncryptionKey) {
+	if c.EncryptionKeyOld != nil && c.EncryptionKey != nil && crypto.EqualBytes(c.EncryptionKeyOld, c.EncryptionKey) {
 		errs = append(errs, fmt.Errorf("%s must differ from %s", VarEncryptionKeyOld, VarEncryptionKey))
 	}
 	if len(errs) > 0 {

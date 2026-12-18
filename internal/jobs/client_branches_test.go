@@ -265,3 +265,68 @@ func TestRunRecoveryStops(t *testing.T) {
 		t.Fatal("RunRecovery did not stop")
 	}
 }
+
+func TestEnqueueSpecBeforePublishHook(t *testing.T) {
+	ctx := context.Background()
+	c, q, st := newClient(t)
+	var calledWith uuid.UUID
+	row, err := c.EnqueueSpec(ctx, jobs.Spec{
+		Task: "drafts", Prompt: "p",
+		BeforePublish: func(ctx context.Context, job *domain.LLMJob) error {
+			calledWith = job.ID
+			// Job row must already exist in the store.
+			if _, err := st.GetLLMJob(ctx, job.ID); err != nil {
+				return err
+			}
+			// Nothing may be published yet.
+			if s, _ := q.Stats(ctx); s.Waiting != 0 {
+				return errors.New("job already published before hook returned")
+			}
+			return nil
+		},
+	})
+	must(t, err)
+	if calledWith != row.ID {
+		t.Fatalf("hook job = %s, want %s", calledWith, row.ID)
+	}
+	if s, _ := q.Stats(ctx); s.Waiting != 1 {
+		t.Fatalf("waiting = %d, want 1", s.Waiting)
+	}
+
+	hookErr := errors.New("fk failed")
+	failed, err := c.EnqueueSpec(ctx, jobs.Spec{
+		Task: "drafts", Prompt: "p",
+		BeforePublish: func(context.Context, *domain.LLMJob) error { return hookErr },
+	})
+	if !errors.Is(err, hookErr) || failed == nil || failed.Status != domain.JobFailed {
+		t.Fatalf("failed hook: row=%+v err=%v", failed, err)
+	}
+	if s, _ := q.Stats(ctx); s.Waiting != 1 {
+		t.Fatalf("failed hook published job: %+v", s)
+	}
+}
+
+func TestEnqueueSecretsRevocationAndTimestamp(t *testing.T) {
+	ctx := context.Background()
+	q := newQueue(t)
+	c, err := jobs.NewClient(jobs.ClientOptions{
+		Queue: q, Store: storetest.New(t), Config: testConfig,
+		Secrets: func(context.Context, string) (map[string]string, error) { return nil, nil },
+	})
+	must(t, err)
+	before := time.Now().UTC().Add(-time.Second)
+	row, err := c.Enqueue(ctx, "drafts", "p", nil, nil)
+	must(t, err)
+	ds, err := q.Consume(ctx, "w", 1, time.Second)
+	if err != nil || len(ds) != 1 || ds[0].Job.ID != row.ID {
+		t.Fatalf("consume = %+v, %v", ds, err)
+	}
+	env, ok := ds[0].Job.Env["a"]
+	if !ok || len(env) != 0 {
+		t.Fatalf("expected explicit empty map for revoked secret, got ok=%v env=%v (full=%+v)", ok, env, ds[0].Job.Env)
+	}
+	at := ds[0].Job.EnvAt["a"]
+	if at.Before(before) {
+		t.Fatalf("expected EnvAt >= %v, got %v", before, at)
+	}
+}

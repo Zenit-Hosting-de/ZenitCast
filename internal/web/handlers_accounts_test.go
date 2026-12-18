@@ -388,7 +388,7 @@ func TestOAuthCallbackProviderError(t *testing.T) {
 		}
 		_ = json.Unmarshal(raw, &start)
 		u, _ := url.Parse(start.AuthorizeURL)
-		_, _, hdr := e.reqAs("", "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(u.Query().Get("state"))+"&"+tc.query, nil, false)
+		_, _, hdr := e.reqAs(e.cookie, "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(u.Query().Get("state"))+"&"+tc.query, nil, false)
 		loc, err := url.Parse(hdr.Get("Location"))
 		if err != nil {
 			t.Fatal(err)
@@ -399,5 +399,57 @@ func TestOAuthCallbackProviderError(t *testing.T) {
 		if strings.Contains(hdr.Get("Location"), "secret-text") || strings.Contains(hdr.Get("Location"), "denied+the") {
 			t.Fatalf("provider text echoed: %s", hdr.Get("Location"))
 		}
+	}
+}
+
+func TestOAuthCallbackCrossSessionRejected(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	otherTok, _, _ := e.loginAs("admin2", domain.RoleAdmin)
+
+	startFlow := func() string {
+		t.Helper()
+		var start struct {
+			AuthorizeURL string `json:"authorizeUrl"`
+		}
+		c, raw, _ := e.req("POST", "/api/accounts/oauth/fakeoauth/start", map[string]any{"displayName": "Bind"}, true)
+		if c != 200 || json.Unmarshal(raw, &start) != nil {
+			t.Fatalf("oauth start: %d %s", c, raw)
+		}
+		u, err := url.Parse(start.AuthorizeURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.Query().Get("state")
+	}
+
+	// Unauthenticated callback is rejected and creates no account.
+	state := startFlow()
+	c, _, hdr := e.reqAs("", "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(state)+"&code=good-code", nil, false)
+	if c != http.StatusSeeOther || !strings.Contains(hdr.Get("Location"), "error=") {
+		t.Fatalf("unauthenticated callback: %d %s", c, hdr.Get("Location"))
+	}
+	if list, _ := e.st.ListPlatformAccounts(ctx, "fakeoauth"); len(list) != 0 {
+		t.Fatalf("account created for unauthenticated callback: %+v", list)
+	}
+
+	// Callback from a different admin session is rejected and creates no account.
+	state = startFlow()
+	c, _, hdr = e.reqAs(otherTok, "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(state)+"&code=good-code", nil, false)
+	if c != http.StatusSeeOther || !strings.Contains(hdr.Get("Location"), "error=") {
+		t.Fatalf("cross-session callback: %d %s", c, hdr.Get("Location"))
+	}
+	if list, _ := e.st.ListPlatformAccounts(ctx, "fakeoauth"); len(list) != 0 {
+		t.Fatalf("account created for cross-session callback: %+v", list)
+	}
+
+	// Initiating admin session succeeds.
+	state = startFlow()
+	c, _, hdr = e.reqAs(e.cookie, "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(state)+"&code=good-code", nil, false)
+	if c != http.StatusSeeOther || !strings.HasSuffix(hdr.Get("Location"), "/accounts?connected=fakeoauth") {
+		t.Fatalf("same-session callback: %d %s", c, hdr.Get("Location"))
+	}
+	if list, _ := e.st.ListPlatformAccounts(ctx, "fakeoauth"); len(list) != 1 {
+		t.Fatalf("expected 1 account, got %+v", list)
 	}
 }

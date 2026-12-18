@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -76,6 +74,8 @@ type RSSConfig struct {
 type RSSCursor struct {
 	ETag         string `json:"etag,omitempty"`
 	LastModified string `json:"lastModified,omitempty"`
+	// URL is the address the validators belong to.
+	URL string `json:"url,omitempty"`
 	// Seen are the external ids of the last polls, newest first.
 	Seen []string `json:"seen,omitempty"`
 	// Initialized is set after the first successful fetch.
@@ -140,128 +140,37 @@ func (e *FetchError) Unwrap() error { return e.Err }
 
 // Fetch implements SourcePlugin. It returns the new items oldest first.
 func (r *RSS) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Cursor) ([]ItemDraft, Cursor, error) {
-	if err := validateConfig(r, cfgRaw); err != nil {
+	var cfg RSSConfig
+	if err := decodeConfig(r, cfgRaw, &cfg); err != nil {
 		return nil, nil, err
 	}
-	var cfg RSSConfig
-	if err := json.Unmarshal(cfgRaw, &cfg); err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	cur := parseSeenCursor(cursorRaw)
+	hreq := httpRequest{
+		URL:    cfg.URL,
+		Accept: "application/rss+xml, application/atom+xml, application/feed+json, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5",
+		Label:  "Der Feed",
 	}
-	var cur RSSCursor
-	if len(cursorRaw) > 0 && string(cursorRaw) != "null" {
-		if err := json.Unmarshal(cursorRaw, &cur); err != nil {
-			cur = RSSCursor{} // a broken cursor starts over
-		}
+	if cur.Initialized && cur.URL == cfg.URL {
+		hreq.ETag, hreq.LastModified = cur.ETag, cur.LastModified
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.URL, nil)
+	resp, err := HTTPOptions(r.opts).get(ctx, hreq)
 	if err != nil {
-		return nil, nil, &FetchError{Message: "Die Feed-Adresse ist ungültig.", Err: err}
+		return nil, nil, err
 	}
-	req.Header.Set("User-Agent", r.opts.UserAgent)
-	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/feed+json, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5")
-	if cur.ETag != "" {
-		req.Header.Set("If-None-Match", cur.ETag)
-	}
-	if cur.LastModified != "" {
-		req.Header.Set("If-Modified-Since", cur.LastModified)
-	}
-	resp, err := r.opts.HTTPClient.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		return nil, nil, &FetchError{Message: "Der Feed ist nicht erreichbar: " + hostOf(cfg.URL) + ".", Err: err}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotModified {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if resp.NotModified {
 		return nil, cursorRaw, nil
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return nil, nil, &FetchError{Status: resp.StatusCode,
-			Message: fmt.Sprintf("Der Feed-Abruf ist fehlgeschlagen (HTTP %d).", resp.StatusCode)}
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, r.opts.MaxBytes+1))
-	if err != nil {
-		return nil, nil, &FetchError{Message: "Der Feed konnte nicht vollständig gelesen werden.", Err: err}
-	}
-	if int64(len(body)) > r.opts.MaxBytes {
-		return nil, nil, &FetchError{Message: "Der Feed ist zu groß."}
-	}
-	feed, err := gofeed.NewParser().ParseString(string(body))
+	feed, err := gofeed.NewParser().ParseString(string(resp.Body))
 	if err != nil {
 		return nil, nil, &FetchError{Message: "Der Feed ist kein gültiges RSS, Atom oder JSON Feed.", Err: err}
 	}
-
 	all := r.convert(feed, cfg.URL)
-	seen := make(map[string]bool, len(cur.Seen))
-	for _, id := range cur.Seen {
-		seen[id] = true
-	}
-	var fresh []ItemDraft
-	for _, it := range all {
-		if !seen[it.ExternalID] {
-			fresh = append(fresh, it)
-		}
-	}
-	// all and fresh are newest first.
-	limit := cfg.MaxItems
-	if limit <= 0 {
-		limit = DefaultRSSMaxItems
-	}
-	if !cur.Initialized {
-		initial := DefaultRSSInitialItems
-		if cfg.InitialItems != nil {
-			initial = *cfg.InitialItems
-		}
-		limit = min(limit, initial)
-	}
-	// On the first poll older items count as known; later, items beyond
-	// maxItems are deferred to the next poll.
-	deferred := map[string]bool{}
-	if len(fresh) > limit {
-		if cur.Initialized {
-			for _, it := range fresh[limit:] {
-				deferred[it.ExternalID] = true
-			}
-		}
-		fresh = fresh[:limit]
-	}
-	// Return oldest first, so ideas are created in publication order.
-	for i, j := 0, len(fresh)-1; i < j; i, j = i+1, j-1 {
-		fresh[i], fresh[j] = fresh[j], fresh[i]
-	}
-
-	next := RSSCursor{Initialized: true}
-	if len(deferred) == 0 {
-		// Without validators the next poll gets the full feed again.
-		next.ETag, next.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
-	}
-	ids := make([]string, 0, len(all)+len(cur.Seen))
-	added := map[string]bool{}
-	for _, it := range all {
-		if !added[it.ExternalID] && !deferred[it.ExternalID] {
-			added[it.ExternalID] = true
-			ids = append(ids, it.ExternalID)
-		}
-	}
-	for _, id := range cur.Seen {
-		if !added[id] {
-			added[id] = true
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) > rssSeenLimit {
-		ids = ids[:rssSeenLimit]
-	}
-	next.Seen = ids
-	out, err := json.Marshal(next)
+	fresh, cursor, err := selectNew(all, cur, limits{InitialItems: cfg.InitialItems, MaxItems: cfg.MaxItems}, resp, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	return fresh, out, nil
+	cursor, err = withCursorURL(cursor, cfg.URL)
+	return fresh, cursor, err
 }
 
 // convert maps feed items to drafts, newest first, without duplicates.

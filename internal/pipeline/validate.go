@@ -55,6 +55,13 @@ func countHashtags(rendered string, tags []string) int {
 	return len(seen)
 }
 
+// ValidateOptions configures ValidateWithOptions.
+type ValidateOptions struct {
+	LocalOnly bool
+	Post      *domain.Post
+	SkipStore bool
+}
+
 // Validate computes the warnings of a draft: forbidden brand phrases in the
 // rendered text, the connector's Validate (length, empty text, …), the
 // stricter length limit of the platform rules, too many hashtags,
@@ -65,6 +72,17 @@ func countHashtags(rendered string, tags []string) int {
 // instance). The result is never nil. It can be passed to
 // review.Options.Validate.
 func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
+	return s.ValidateWithOptions(ctx, d, ValidateOptions{})
+}
+
+// ValidateLocal computes draft warnings without querying the store or remote
+// platform endpoints. It can be passed to review.Options.ValidateLocal.
+func (s *Service) ValidateLocal(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
+	return s.ValidateWithOptions(ctx, d, ValidateOptions{LocalOnly: true, SkipStore: true})
+}
+
+// ValidateWithOptions computes the warnings of a draft according to opts.
+func (s *Service) ValidateWithOptions(ctx context.Context, d *domain.PlatformDraft, opts ValidateOptions) []domain.Warning {
 	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
 	var conn publish.Connector
 	if s.opts.Registry != nil {
@@ -77,8 +95,12 @@ func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domai
 	defer cancel()
 	if conn != nil {
 		rendered = publish.Render(conn, content)
-		acc = s.validationAccount(vctx, d)
-		caps = publish.CapabilitiesFor(vctx, conn, acc)
+		if opts.LocalOnly {
+			caps = conn.Capabilities()
+		} else {
+			acc = s.validationAccount(vctx, d)
+			caps = publish.CapabilitiesFor(vctx, conn, acc)
+		}
 	}
 	cfg := s.opts.Config
 	out := brand.NewChecker(cfg.Brand().ForbiddenPhrases).Check(rendered)
@@ -98,13 +120,17 @@ func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domai
 		}
 	}
 	if conn != nil {
-		out = append(out, publish.ValidateFor(vctx, conn, acc, content)...)
+		if opts.LocalOnly {
+			out = append(out, conn.Validate(content)...)
+		} else {
+			out = append(out, publish.ValidateFor(vctx, conn, acc, content)...)
+		}
 	}
 	if m := leftoverRe.FindString(rendered); m != "" {
 		out = append(out, domain.Warning{Code: WarningPlaceholder,
 			Message: fmt.Sprintf("Der Text enthält einen nicht ersetzten Platzhalter: %s", m)})
 	}
-	if s.linkMissing(vctx, d) {
+	if s.linkMissing(vctx, d, opts) {
 		out = append(out, domain.Warning{Code: publish.IssueLink, Message: "Die Ziel-Adresse des Beitrags ist ungültig; der Link fehlt."})
 	}
 	return dedupWarnings(out)
@@ -113,15 +139,24 @@ func (s *Service) Validate(ctx context.Context, d *domain.PlatformDraft) []domai
 // linkMissing reports whether the draft has no link because the target URL
 // of its post is invalid (e.g. a relative source item URL), so the warning
 // is kept whenever the draft is validated again (edit, regenerate).
-func (s *Service) linkMissing(ctx context.Context, d *domain.PlatformDraft) bool {
-	if d.LinkURL != "" || d.PostID == uuid.Nil || s.st == nil {
+func (s *Service) linkMissing(ctx context.Context, d *domain.PlatformDraft, opts ValidateOptions) bool {
+	if d.LinkURL != "" {
 		return false
 	}
-	post, err := s.st.GetPost(ctx, d.PostID)
-	if err != nil {
-		return false
+	var post *domain.Post
+	if opts.Post != nil {
+		post = opts.Post
+	} else {
+		if opts.SkipStore || d.PostID == uuid.Nil || s.st == nil {
+			return false
+		}
+		var err error
+		post, err = s.st.GetPost(ctx, d.PostID)
+		if err != nil {
+			return false
+		}
 	}
-	_, err = s.draftLink(*post, d.Platform, nil)
+	_, err := s.draftLink(*post, d.Platform, nil)
 	return err != nil
 }
 

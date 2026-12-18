@@ -1022,16 +1022,20 @@ func (s *Service) Regenerate(ctx context.Context, draftID uuid.UUID, hint, actor
 	if err != nil {
 		return nil, err
 	}
-	job, err := s.opts.Jobs.EnqueueSpec(ctx, jobs.Spec{Task: domain.TaskRewrite, Prompt: prompt, Schema: schema,
-		ExpectJSON: true, Correlation: RewriteCorrelation{DraftID: d.ID, PostID: d.PostID, Platform: d.Platform,
-			Hint: hint, Actor: actor, OriginJobID: origin}})
-	if err != nil {
-		return job, err
-	}
-	if err := s.st.SetDraftJob(ctx, d.ID, &job.ID, d.Adapter); err != nil {
-		return job, err
-	}
-	return job, nil
+	job, err := s.opts.Jobs.EnqueueSpec(ctx, jobs.Spec{
+		Task:       domain.TaskRewrite,
+		Prompt:     prompt,
+		Schema:     schema,
+		ExpectJSON: true,
+		Correlation: RewriteCorrelation{
+			DraftID: d.ID, PostID: d.PostID, Platform: d.Platform,
+			Hint: hint, Actor: actor, OriginJobID: origin,
+		},
+		BeforePublish: func(ctx context.Context, job *domain.LLMJob) error {
+			return s.st.SetDraftJob(ctx, d.ID, &job.ID, d.Adapter)
+		},
+	})
+	return job, err
 }
 
 // HandleRewrite is the result handler of the rewrite task. It replaces the

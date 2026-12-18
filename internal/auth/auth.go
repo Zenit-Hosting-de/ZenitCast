@@ -122,9 +122,12 @@ type Options struct {
 	LoginLimit     RateLimit
 	// LoginUserLimit limits login attempts per username, across all IPs.
 	LoginUserLimit RateLimit
-	SetupLimit     RateLimit
-	Argon2         Argon2Params
-	Now            func() time.Time
+	// PasswordLimit limits ChangePassword attempts per user ID, independent
+	// of login rate limits.
+	PasswordLimit RateLimit
+	SetupLimit    RateLimit
+	Argon2        Argon2Params
+	Now           func() time.Time
 }
 
 // NewSession is a freshly created session. Token goes into the cookie and
@@ -171,21 +174,22 @@ type ClientInfo struct {
 
 // Service is safe for concurrent use.
 type Service struct {
-	st         *store.Store
-	audit      *audit.Logger
-	log        *slog.Logger
-	setupKey   string
-	ttl        time.Duration
-	maxAge     time.Duration
-	cookieName string
-	secure     bool
-	proxies    proxyList
-	argon      Argon2Params
-	now        func() time.Time
-	loginLim   *Limiter
-	userLim    *Limiter
-	setupLim   *Limiter
-	dummyHash  string
+	st          *store.Store
+	audit       *audit.Logger
+	log         *slog.Logger
+	setupKey    string
+	ttl         time.Duration
+	maxAge      time.Duration
+	cookieName  string
+	secure      bool
+	proxies     proxyList
+	argon       Argon2Params
+	now         func() time.Time
+	loginLim    *Limiter
+	userLim     *Limiter
+	passwordLim *Limiter
+	setupLim    *Limiter
+	dummyHash   string
 
 	setupDone atomic.Bool // cached: once true it stays true
 	keyOnce   sync.Mutex
@@ -219,6 +223,9 @@ func New(opts Options) (*Service, error) {
 	if opts.LoginUserLimit.Burst == 0 {
 		opts.LoginUserLimit = DefaultLoginUserLimit
 	}
+	if opts.PasswordLimit.Burst == 0 {
+		opts.PasswordLimit = DefaultPasswordLimit
+	}
 	if opts.SetupLimit.Burst == 0 {
 		opts.SetupLimit = DefaultSetupLimit
 	}
@@ -240,7 +247,8 @@ func New(opts Options) (*Service, error) {
 		st: opts.Store, audit: opts.Audit, log: opts.Logger.With("component", "auth"),
 		setupKey: strings.TrimSpace(opts.SetupKey), ttl: opts.SessionTTL, maxAge: opts.SessionMaxAge, cookieName: opts.CookieName,
 		secure: opts.SecureCookies, proxies: proxies, argon: opts.Argon2, now: opts.Now,
-		loginLim: NewLimiter(opts.LoginLimit, opts.Now), userLim: NewLimiter(opts.LoginUserLimit, opts.Now), setupLim: NewLimiter(opts.SetupLimit, opts.Now),
+		loginLim: NewLimiter(opts.LoginLimit, opts.Now), userLim: NewLimiter(opts.LoginUserLimit, opts.Now),
+		passwordLim: NewLimiter(opts.PasswordLimit, opts.Now), setupLim: NewLimiter(opts.SetupLimit, opts.Now),
 		dummyHash: dummy,
 	}, nil
 }
@@ -585,14 +593,14 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 // ChangePassword lets the user of p replace their own password. token is
 // the session token of the request; that session stays valid while every
 // other session of the user ends. The current password is checked against
-// the per-username login limit. Errors: *RateLimitError, ErrInvalidPassword,
-// *ValidationError, ErrUnauthenticated.
+// the per-user password-change limit (separate from login). Errors:
+// *RateLimitError, ErrInvalidPassword, *ValidationError, ErrUnauthenticated.
 func (s *Service) ChangePassword(ctx context.Context, p *Principal, token, current, next string, client ClientInfo) error {
 	if p == nil || token == "" {
 		return ErrUnauthenticated
 	}
-	userKey := truncate(normalizeUsername(p.User.Username), 128)
-	if ok, wait := s.userLim.Allow(userKey); !ok {
+	userKey := p.User.ID.String()
+	if ok, wait := s.passwordLim.Allow(userKey); !ok {
 		return &RateLimitError{RetryAfter: wait}
 	}
 	u, err := s.st.GetUser(ctx, p.User.ID)
@@ -604,7 +612,7 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, token, curre
 	}
 	match, err := verifyPasswordWait(ctx, current, u.PasswordHash)
 	if err != nil {
-		s.userLim.Refund(userKey)
+		s.passwordLim.Refund(userKey)
 		if errors.Is(err, errArgonBusy) {
 			return &RateLimitError{RetryAfter: argonWait}
 		}
@@ -613,7 +621,7 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, token, curre
 	if !match {
 		return ErrInvalidPassword
 	}
-	s.userLim.Refund(userKey)
+	s.passwordLim.Refund(userKey)
 	verr := &ValidationError{}
 	validatePassword(verr, "newPassword", next)
 	if err := verr.orNil(); err != nil {

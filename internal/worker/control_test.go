@@ -466,3 +466,16 @@ func TestEnvLookup(t *testing.T) {
 		})
 	}
 }
+
+func TestImportLockPerAdapter(t *testing.T) {
+	w, _ := newIdleWorker(t, nil, nil, nil)
+	a1 := w.importLock("a")
+	a2 := w.importLock("a")
+	b := w.importLock("b")
+	if a1 != a2 {
+		t.Fatal("expected same mutex for the same adapter")
+	}
+	if a1 == b {
+		t.Fatal("expected distinct mutexes for different adapters")
+	}
+}

@@ -242,3 +242,35 @@ func TestLoginBusyHashingAnswersRateLimited(t *testing.T) {
 		t.Fatalf("login after busy: %v", err)
 	}
 }
+
+func TestLimiterCapsBuckets(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	lim := NewLimiter(RateLimit{Burst: 1, Interval: time.Minute}, clock)
+	lim.maxBuckets = 10
+
+	// Fill with depleted keys and push well past the cap.
+	for i := range 50 {
+		now = now.Add(time.Millisecond)
+		key := fmt.Sprintf("ip-%d", i)
+		if ok, _ := lim.Allow(key); !ok {
+			t.Fatalf("fresh key %s rejected", key)
+		}
+		if len(lim.buckets) > lim.maxBuckets {
+			t.Fatalf("buckets grew to %d > %d", len(lim.buckets), lim.maxBuckets)
+		}
+	}
+
+	// Refill makes existing buckets full; inserting a new key must evict full
+	// buckets instead of dropping a fresh depleted key.
+	now = now.Add(2 * time.Minute)
+	if ok, _ := lim.Allow("fresh-active"); !ok {
+		t.Fatal("fresh-active rejected")
+	}
+	if len(lim.buckets) > lim.maxBuckets {
+		t.Fatalf("buckets after refill: %d > %d", len(lim.buckets), lim.maxBuckets)
+	}
+	if _, ok := lim.buckets["fresh-active"]; !ok {
+		t.Fatal("active bucket should remain")
+	}
+}

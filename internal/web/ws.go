@@ -73,12 +73,32 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // Accept has written the answer.
 	}
-	defer conn.CloseNow()
 	conn.SetReadLimit(64 << 10)
 
-	// The request context ends with the handler; use our own for the bridge.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	s.bgMu.Lock()
+	if s.bgClosed {
+		s.bgMu.Unlock()
+		_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+		return
+	}
+	s.bg.Add(1)
+	s.bgMu.Unlock()
+
+	// Derive from s.bgCtx so server shutdown cancels the socket, and cancel
+	// when the HTTP request context ends as well.
+	ctx, cancel := context.WithCancel(s.bgCtx)
+	stopReq := context.AfterFunc(r.Context(), cancel)
+	readerDone := make(chan struct{})
+	readerStarted := false
+	defer func() {
+		stopReq()
+		cancel()
+		_ = conn.CloseNow()
+		if readerStarted {
+			<-readerDone
+		}
+		s.bg.Done()
+	}()
 	actor := auth.Actor(r.Context())
 	token := s.opts.Auth.SessionToken(r)
 	// revoked closes the socket once the user lost access: the role is
@@ -96,7 +116,9 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Reader: client input.
+	readerStarted = true
 	go func() {
+		defer close(readerDone)
 		defer cancel()
 		for {
 			var m clientMessage

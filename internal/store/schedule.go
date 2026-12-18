@@ -1,10 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -237,7 +238,7 @@ func (s *Store) CreateRecurrenceEntries(ctx context.Context, occ []Occurrence) (
 	for i, id := range ids {
 		pos[id] = i
 	}
-	sort.Slice(out, func(i, j int) bool { return pos[out[i].ID] < pos[out[j].ID] })
+	slices.SortFunc(out, func(a, b domain.ScheduleEntry) int { return cmp.Compare(pos[a.ID], pos[b.ID]) })
 	return out, nil
 }
 
@@ -609,6 +610,17 @@ func (s *Store) UpdatePlatformAccount(ctx context.Context, x *domain.PlatformAcc
 func (s *Store) UpdatePlatformAccountCredentials(ctx context.Context, id uuid.UUID, enc, nonce []byte, keyVersion int, tokenExpiresAt *time.Time) error {
 	return execOne(ctx, s.db, `UPDATE platform_account SET credentials_enc = $2, nonce = $3, key_version = $4,
 		token_expires_at = $5 WHERE id = $1`, id, enc, nonce, keyVersion, tokenExpiresAt)
+}
+
+// ReplaceAccountCredentialsIfUnchanged replaces the encrypted credentials of
+// an account only while its stored ciphertext still equals oldEnc
+// (compare-and-swap, e.g. for key rotation). A nil expiresAt keeps the
+// existing token_expires_at value. It returns ErrNotFound when the account
+// was changed or deleted meanwhile.
+func (s *Store) ReplaceAccountCredentialsIfUnchanged(ctx context.Context, id uuid.UUID, enc, nonce []byte, keyVersion int, expiresAt *time.Time, oldEnc []byte) error {
+	return execOne(ctx, s.db, `UPDATE platform_account SET credentials_enc = $2, nonce = $3, key_version = $4,
+		token_expires_at = COALESCE($5, token_expires_at) WHERE id = $1 AND credentials_enc = $6`,
+		id, enc, nonce, keyVersion, expiresAt, oldEnc)
 }
 
 // SetPlatformAccountStatus changes the status ("connected", "expired", "error").

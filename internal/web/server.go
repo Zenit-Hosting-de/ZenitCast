@@ -177,6 +177,7 @@ func New(opts Options) (*Server, error) {
 		ro := review.Options{}
 		if opts.Pipeline != nil {
 			ro.Validate = opts.Pipeline.Validate
+			ro.ValidateLocal = opts.Pipeline.ValidateLocal
 		}
 		s.review = review.New(opts.Store, ro)
 	}

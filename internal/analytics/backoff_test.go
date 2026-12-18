@@ -2,6 +2,7 @@ package analytics_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -51,5 +52,53 @@ func TestCollectMetricsBackoffNeverShrinks(t *testing.T) {
 		if gap != want {
 			t.Fatalf("gap before fetch %d (failure %d) = %s, want %s", i+1, i, gap, want)
 		}
+	}
+}
+
+func TestCollectMetrics403DoesNotBlockAccount(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	published := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	conn := newCounting("o")
+	err403 := publish.Permanent(publish.CodeAuth, "forbidden", nil)
+	err403.Status = http.StatusForbidden
+	conn.MetricsErr = err403
+	newPublication(t, st, "o", published)
+	newPublication(t, st, "o", published)
+	clock := &fakeClock{}
+	clock.Set(published.Add(time.Hour))
+	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(conn), Accounts: resolver{},
+		Clock: clock, Interval: 5 * time.Minute, MaxBackoff: 6 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.CollectMetrics(ctx)
+	if got := conn.Calls(); got != 2 {
+		t.Fatalf("HTTP 403 blocked sibling publication on same account: calls = %d, want 2", got)
+	}
+}
+
+func TestCollectMetrics401BlocksAccount(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	published := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	conn := newCounting("o")
+	err401 := publish.Permanent(publish.CodeAuth, "unauthorized", nil)
+	err401.Status = http.StatusUnauthorized
+	conn.MetricsErr = err401
+	newPublication(t, st, "o", published)
+	newPublication(t, st, "o", published)
+	clock := &fakeClock{}
+	clock.Set(published.Add(time.Hour))
+	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(conn), Accounts: resolver{},
+		Clock: clock, Interval: 5 * time.Minute, MaxBackoff: 6 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.CollectMetrics(ctx)
+	if got := conn.Calls(); got != 1 {
+		t.Fatalf("HTTP 401 should block sibling publication on same account: calls = %d, want 1", got)
 	}
 }

@@ -222,6 +222,10 @@ func (o *optionalUUID) UnmarshalJSON(b []byte) error {
 }
 
 func (s *Server) applySource(r *http.Request, src *domain.Source, in sourceInput) error {
+	return s.applySourceWithStore(r.Context(), s.st, src, in)
+}
+
+func (s *Server) applySourceWithStore(ctx context.Context, st *store.Store, src *domain.Source, in sourceInput) error {
 	if in.Name != nil {
 		src.Name = strings.TrimSpace(*in.Name)
 	}
@@ -259,7 +263,7 @@ func (s *Server) applySource(r *http.Request, src *domain.Source, in sourceInput
 		src.DefaultCampaignID = in.DefaultCampaignID.Value
 	}
 	if src.DefaultCampaignID != nil {
-		if _, err := s.st.GetCampaign(r.Context(), *src.DefaultCampaignID); err != nil {
+		if _, err := st.GetCampaign(ctx, *src.DefaultCampaignID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return invalid("defaultCampaignId", "Diese Kampagne gibt es nicht.")
 			}
@@ -332,18 +336,17 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.st.CreateSource(r.Context(), src); err != nil {
+	if err := s.st.WithTx(r.Context(), func(q *store.Store) error {
+		if err := q.CreateSource(r.Context(), src); err != nil {
+			return err
+		}
+		if keyChange != nil && *keyChange != "" {
+			return s.vault.WithStore(q).SetSourceAccessKey(r.Context(), src.ID, *keyChange)
+		}
+		return nil
+	}); err != nil {
 		s.fail(w, r, err)
 		return
-	}
-	if keyChange != nil && *keyChange != "" {
-		if err := s.vault.SetSourceAccessKey(r.Context(), src.ID, *keyChange); err != nil {
-			if derr := s.st.DeleteSource(r.Context(), src.ID); derr != nil {
-				s.log.Warn("remove source after failed key save", "source", src.ID, "err", derr)
-			}
-			s.fail(w, r, err)
-			return
-		}
 	}
 	details := map[string]any{"type": src.Type, "name": src.Name}
 	if keyChange != nil && *keyChange != "" {
@@ -425,54 +428,47 @@ func (s *Server) updateSource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	src, err := s.st.GetSource(r.Context(), id)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if in.Type != nil && *in.Type != src.Type {
-		s.fail(w, r, invalid("type", "Der Typ einer Quelle lässt sich nicht ändern."))
-		return
-	}
-	oldConfig := src.Config
-	if err := s.applySource(r, src, in); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	keys, err := s.vault.SourcesWithAccessKey(r.Context())
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	// A stored key must not silently go to another server: when the URL
-	// points to another origin, the key has to be entered again or removed.
-	if keys[src.ID] && !in.AccessKey.Set && configOrigin(oldConfig) != configOrigin(src.Config) {
-		s.fail(w, r, invalid("accessKey", "Die Adresse zeigt auf einen anderen Server. Gib den Zugangsschlüssel "+
-			"erneut ein oder entferne ihn."))
-		return
-	}
-	keyChange, err := s.resolveAccessKey(src, in, keys[src.ID])
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	// A removed key goes before the update, a new key after it, so a failed
-	// step never leaves a key with a config it is not valid for.
-	if keyChange != nil && *keyChange == "" {
-		if err := s.vault.SetSourceAccessKey(r.Context(), src.ID, ""); err != nil {
-			s.fail(w, r, err)
-			return
+	var src *domain.Source
+	var keyChange *string
+	err = s.st.WithTx(r.Context(), func(q *store.Store) error {
+		var err error
+		src, err = q.GetSourceForUpdate(r.Context(), id)
+		if err != nil {
+			return err
 		}
-	}
-	if err := s.st.UpdateSource(r.Context(), src); err != nil {
+		if in.Type != nil && *in.Type != src.Type {
+			return invalid("type", "Der Typ einer Quelle lässt sich nicht ändern.")
+		}
+		oldConfig := src.Config
+		if err := s.applySourceWithStore(r.Context(), q, src, in); err != nil {
+			return err
+		}
+		_, keyErr := q.GetSecret(r.Context(), ScopeSourceKey, src.ID.String())
+		if keyErr != nil && !errors.Is(keyErr, store.ErrNotFound) {
+			return keyErr
+		}
+		hasKey := keyErr == nil
+		// A stored key must not silently go to another server: when the URL
+		// points to another origin, the key has to be entered again or removed.
+		if hasKey && !in.AccessKey.Set && configOrigin(oldConfig) != configOrigin(src.Config) {
+			return invalid("accessKey", "Die Adresse zeigt auf einen anderen Server. Gib den Zugangsschlüssel "+
+				"erneut ein oder entferne ihn.")
+		}
+		keyChange, err = s.resolveAccessKey(src, in, hasKey)
+		if err != nil {
+			return err
+		}
+		if err := q.UpdateSource(r.Context(), src); err != nil {
+			return err
+		}
+		if keyChange != nil {
+			return s.vault.WithStore(q).SetSourceAccessKey(r.Context(), src.ID, *keyChange)
+		}
+		return nil
+	})
+	if err != nil {
 		s.fail(w, r, err)
 		return
-	}
-	if keyChange != nil && *keyChange != "" {
-		if err := s.vault.SetSourceAccessKey(r.Context(), src.ID, *keyChange); err != nil {
-			s.fail(w, r, err)
-			return
-		}
 	}
 	details := map[string]any{"name": src.Name}
 	if a := keyAuditValue(keyChange); a != "" {
@@ -493,16 +489,19 @@ func (s *Server) deleteSource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.st.DeleteSource(r.Context(), id); err != nil {
+	err = s.st.WithTx(r.Context(), func(q *store.Store) error {
+		if err := q.DeleteSource(r.Context(), id); err != nil {
+			return err
+		}
+		return s.vault.WithStore(q).SetSourceAccessKey(r.Context(), id, "")
+	})
+	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeErr(w, http.StatusConflict, "conflict", "Die Quelle wird noch verwendet. Deaktiviere sie stattdessen.", nil)
 			return
 		}
 		s.fail(w, r, err)
 		return
-	}
-	if err := s.vault.SetSourceAccessKey(r.Context(), id, ""); err != nil {
-		s.log.Warn("remove access key of deleted source", "source", id, "err", err)
 	}
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), audit.ActionSourceDelete, audit.TargetSource, id.String(), nil)
 	noContent(w)

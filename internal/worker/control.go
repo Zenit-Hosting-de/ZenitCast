@@ -12,7 +12,10 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 )
 
+const maxConcurrentControl = 16
+
 func (w *Worker) controlLoop(ctx context.Context) {
+	sem := make(chan struct{}, maxConcurrentControl)
 	for ctx.Err() == nil {
 		ds, err := w.q.ConsumeCommands(ctx, w.opts.ConsumerName, 2*time.Second)
 		if err != nil {
@@ -33,9 +36,16 @@ func (w *Worker) controlLoop(ctx context.Context) {
 				w.dispatch(ctx, cmd)
 				continue
 			}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				w.stopSessions()
+				return
+			}
 			w.wg.Add(1)
 			go func() {
 				defer w.wg.Done()
+				defer func() { <-sem }()
 				w.dispatch(ctx, cmd)
 			}()
 		}
@@ -72,7 +82,7 @@ func (w *Worker) dispatch(ctx context.Context, cmd jobs.Command) {
 			return
 		}
 		// The app always sends the stored token; none means it was deleted.
-		w.setEnv(cmd.Adapter, cmd.Env)
+		w.setEnvAt(cmd.Adapter, cmd.Env, cmd.SentAt)
 		u, err := w.Probe(ctx, cmd.Adapter)
 		r := jobs.Reply{OK: err == nil, State: u}
 		if err != nil {
@@ -85,6 +95,8 @@ func (w *Worker) dispatch(ctx context.Context, cmd jobs.Command) {
 		if stale {
 			return
 		}
+		mu := w.importLock(cmd.Adapter)
+		mu.Lock()
 		r := jobs.Reply{OK: true}
 		if err := w.importCredentials(cmd); err != nil {
 			r = jobs.Reply{Error: err.Error()}
@@ -94,6 +106,7 @@ func (w *Worker) dispatch(ctx context.Context, cmd jobs.Command) {
 			u, _ := w.Probe(ctx, cmd.Adapter)
 			r.State = u
 		}
+		mu.Unlock()
 		if err := w.q.Reply(ctx, cmd.ID, r); err != nil {
 			log.Warn("reply", "err", err)
 		}

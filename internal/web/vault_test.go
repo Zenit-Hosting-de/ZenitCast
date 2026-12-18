@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/mastodon"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
 )
 
@@ -30,6 +32,10 @@ func TestVaultRotateKeys(t *testing.T) {
 	}
 	app := mastodon.App{ClientID: "mid", ClientSecret: "msecret"}
 	if err := v.MastodonApps().PutApp(ctx, "https://social.example.org", "https://zc.example.org/cb", app); err != nil {
+		t.Fatal(err)
+	}
+	// Setup key hashes are not keyring-encrypted and must be skipped.
+	if err := st.PutSecret(ctx, &store.Secret{Scope: auth.SetupKeyScope, Name: "setup", ValueEnc: []byte{1, 2, 3}, Nonce: []byte{4, 5, 6}, KeyVersion: 0}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -112,5 +118,52 @@ func TestVaultRotateSecretKeepsConcurrentChange(t *testing.T) {
 	}
 	if tok, err := vRot.LLMToken(ctx, "deleted"); err != nil || tok != "" {
 		t.Fatalf("deleted secret resurrected: %q %v", tok, err)
+	}
+}
+
+// Account credentials refreshed (or deleted) after RotateKeys listed them
+// must not be overwritten with the re-encrypted stale ciphertext.
+func TestVaultRotateAccountKeepsConcurrentChange(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.New(t)
+	oldKey, _ := crypto.RandomBytes(32)
+	newKey, _ := crypto.RandomBytes(32)
+	krOld, _ := crypto.NewKeyring(oldKey, nil)
+	krRot, err := crypto.NewKeyring(newKey, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vOld, vRot := NewVault(st, krOld), NewVault(st, krRot)
+	changed := &domain.PlatformAccount{Platform: "discord", DisplayName: "Changed"}
+	deleted := &domain.PlatformAccount{Platform: "discord", DisplayName: "Deleted"}
+	for _, acc := range []*domain.PlatformAccount{changed, deleted} {
+		if err := vOld.CreateAccount(ctx, acc, json.RawMessage(`{"webhookUrl":"https://example.org/stale"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed, err := st.ListPlatformAccounts(ctx, "")
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("list: %v %v", listed, err)
+	}
+	if err := vRot.UpdateCredentials(ctx, changed.ID, json.RawMessage(`{"webhookUrl":"https://example.org/fresh"}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeletePlatformAccount(ctx, deleted.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, acc := range listed {
+		if done, err := vRot.rotateAccount(ctx, acc); err != nil || done {
+			t.Fatalf("rotate %s: %v %v", acc.DisplayName, done, err)
+		}
+	}
+	got, err := st.GetPlatformAccount(ctx, changed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creds, err := vRot.Credentials(got); err != nil || string(creds) != `{"webhookUrl":"https://example.org/fresh"}` {
+		t.Fatalf("concurrent account refresh overwritten: %s %v", creds, err)
+	}
+	if _, err := st.GetPlatformAccount(ctx, deleted.ID); err != store.ErrNotFound {
+		t.Fatalf("deleted account still present: %v", err)
 	}
 }

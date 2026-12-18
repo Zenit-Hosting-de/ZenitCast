@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,11 +83,9 @@ func SlotTimes(slots []domain.TimeSlot, def *time.Location, from, to time.Time) 
 }
 
 func sortTimes(v []time.Time) {
-	for i := 1; i < len(v); i++ {
-		for j := i; j > 0 && v[j].Before(v[j-1]); j-- {
-			v[j], v[j-1] = v[j-1], v[j]
-		}
-	}
+	slices.SortFunc(v, func(a, b time.Time) int {
+		return a.Compare(b)
+	})
 }
 
 // NextSlot returns the next free slot time strictly after `after` for the

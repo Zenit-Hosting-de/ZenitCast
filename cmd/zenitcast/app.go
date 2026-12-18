@@ -93,6 +93,20 @@ func Run(ctx context.Context, o Options) error {
 	}
 	defer rdb.Close()
 
+	var app *appParts
+	defer func() {
+		// Cancel and drain background goroutines before closing server,
+		// store, and Redis (registered after rdb.Close so LIFO runs this first).
+		cancel()
+		g.wait()
+		if app != nil && app.server != nil {
+			app.server.Close()
+		}
+		if app != nil && app.st != nil {
+			app.st.Close()
+		}
+	}()
+
 	presets, err := llm.LoadPresets(filepath.Join(cfg.DataDir, "presets"))
 	if err != nil {
 		return fmt.Errorf("load presets: %w", err)
@@ -107,18 +121,8 @@ func Run(ctx context.Context, o Options) error {
 	var llmConfig func() llm.Config
 
 	if cfg.Role.RunsApp() {
-		app, err := startApp(ctx, g, o, rdb, queue, presets, reg)
-		if app != nil && app.st != nil {
-			defer app.st.Close()
-		}
-		if app != nil && app.server != nil {
-			// Runs before the store and Redis are closed (defers run in
-			// reverse) and after g.wait has stopped the HTTP server.
-			defer app.server.Close()
-		}
+		app, err = startApp(ctx, g, o, rdb, queue, presets, reg)
 		if err != nil {
-			cancel()
-			g.wait()
 			return err
 		}
 		handler = app.server.Handler()

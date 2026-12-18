@@ -97,6 +97,35 @@ func TestParsers(t *testing.T) {
 	if _, err := NewParser("nope", ParserOptions{}); err == nil {
 		t.Fatal("unknown parser accepted")
 	}
+
+	// ResultFields with spare capacity must not be mutated on is_error results.
+	resFields := make([]string, 1, 8)
+	resFields[0] = "result"
+	errFields := []string{"detail"}
+	aliasParser := JSONEventsParser{Options: ParserOptions{ResultFields: resFields, ErrorFields: errFields}}
+	out, err = aliasParser.Parse([]byte(`{"type":"result","is_error":true,"detail":"boom"}`))
+	if err != nil || !out.IsError || out.ErrorText != "boom" {
+		t.Fatalf("alias parse = %+v, %v", out, err)
+	}
+	if got := resFields[:cap(resFields)]; got[1] != "" {
+		t.Fatalf("ResultFields backing array mutated: %q", got)
+	}
+}
+
+func TestBuildArgsRejectsModelFlagInjection(t *testing.T) {
+	a, err := NewCLIAdapter(fakePreset(ParserPlainText, PromptViaStdin), CLIOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.BuildArgs("hello", "--settings=/tmp/evil.json"); err == nil {
+		t.Fatal("expected model starting with '-' to be rejected")
+	}
+	if _, err := a.BuildArgs("hello", "-x"); err == nil {
+		t.Fatal("expected model starting with '-' to be rejected")
+	}
+	if _, err := a.BuildArgs("hello", "claude-sonnet-4"); err != nil {
+		t.Fatalf("valid model rejected: %v", err)
+	}
 }
 
 func TestDetector(t *testing.T) {

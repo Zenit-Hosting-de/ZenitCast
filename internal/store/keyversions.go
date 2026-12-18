@@ -8,13 +8,14 @@ import (
 
 // KeyVersionsInUse returns, per encryption key version (decimal string),
 // how many stored values are sealed with it. It covers every encrypted
-// column: secret.value_enc and platform_account.credentials_enc (rows
-// without credentials are skipped). The result is empty when nothing is
-// encrypted yet.
+// column: secret.value_enc (excluding auth.setup-key, which holds salted
+// password-style hashes rather than keyring-encrypted secrets) and
+// platform_account.credentials_enc (rows without credentials are skipped).
+// The result is empty when nothing is encrypted yet.
 func (s *Store) KeyVersionsInUse(ctx context.Context) (map[string]int, error) {
 	rows, err := s.db.Query(ctx, `
 		SELECT key_version, count(*) FROM (
-			SELECT key_version FROM secret
+			SELECT key_version FROM secret WHERE scope <> 'auth.setup-key'
 			UNION ALL
 			SELECT key_version FROM platform_account WHERE credentials_enc IS NOT NULL
 		) v GROUP BY key_version`)

@@ -94,6 +94,9 @@ func (a *CLIAdapter) BuildArgs(prompt, model string) ([]string, error) {
 // prompt. Those are data and exempt from the dangerous-flag check, which is
 // applied to the templates before substitution instead.
 func (a *CLIAdapter) buildArgs(prompt, model string) ([]string, []int, error) {
+	if strings.HasPrefix(model, "-") {
+		return nil, nil, fmt.Errorf("llm: invalid model %q: must not start with '-'", model)
+	}
 	inv := a.preset.Invoke
 	if err := CheckCommand(append([]string{inv.Command, model}, inv.Args...)); err != nil {
 		return nil, nil, err

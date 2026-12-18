@@ -11,6 +11,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/schedule"
@@ -58,7 +59,7 @@ func (s *Server) listDrafts(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range list {
 		sum := summarizeDraft(&list[i])
-		sum.OverLimit = tooLong(s.draftValidation(r.Context(), &list[i].PlatformDraft))
+		sum.OverLimit = tooLong(s.draftSummaryValidation(r.Context(), &list[i]))
 		page.Items = append(page.Items, sum)
 	}
 	writeJSON(w, http.StatusOK, page)
@@ -169,6 +170,23 @@ func (s *Server) draftValidation(ctx context.Context, d *domain.PlatformDraft) [
 	validation := d.Warnings
 	if s.opts.Pipeline != nil {
 		validation = s.opts.Pipeline.Validate(ctx, d)
+	}
+	if validation == nil {
+		validation = []domain.Warning{}
+	}
+	return validation
+}
+
+// draftSummaryValidation computes local validation findings for a draft list
+// row using the already-loaded post, avoiding N+1 account/post lookups and
+// remote HTTP calls.
+func (s *Server) draftSummaryValidation(ctx context.Context, d *store.DraftWithContext) []domain.Warning {
+	validation := d.Warnings
+	if s.opts.Pipeline != nil {
+		validation = s.opts.Pipeline.ValidateWithOptions(ctx, &d.PlatformDraft, pipeline.ValidateOptions{
+			LocalOnly: true,
+			Post:      &d.Post,
+		})
 	}
 	if validation == nil {
 		validation = []domain.Warning{}

@@ -145,8 +145,12 @@ type Validator func(ctx context.Context, d *domain.PlatformDraft) []domain.Warni
 // Options configure a Service.
 type Options struct {
 	// Validate, when set, recomputes the warnings stored on a draft on
-	// every Edit.
+	// every Edit. It runs outside the draft row lock transaction.
 	Validate Validator
+	// ValidateLocal, when set, recomputes warnings without slow I/O inside
+	// a transaction (e.g. when the draft changed between pre-validation and
+	// locking, or when Validate is nil).
+	ValidateLocal Validator
 }
 
 // Service performs draft transitions. It is safe for concurrent use.
@@ -510,6 +514,34 @@ type EditInput struct {
 	Comment  string
 }
 
+var errEditRetry = errors.New("review: draft changed during edit pre-validation")
+
+func applyEdit(cur *domain.PlatformDraft, in EditInput) domain.PlatformDraft {
+	next := *cur
+	if in.Text != nil {
+		next.Text = *in.Text
+	}
+	if in.Hashtags != nil {
+		next.Hashtags = append([]string{}, (*in.Hashtags)...)
+	}
+	if in.LinkURL != nil {
+		next.LinkURL = *in.LinkURL
+	}
+	if in.ClearAccount {
+		next.AccountID = nil
+	} else if in.AccountID != nil {
+		a := *in.AccountID
+		next.AccountID = &a
+	}
+	if in.Media != nil {
+		next.Media = *in.Media
+	}
+	if in.Warnings != nil {
+		next.Warnings = *in.Warnings
+	}
+	return next
+}
+
 // Edit changes the content of a draft and increments its version. PUBLISHING
 // and PUBLISHED drafts cannot be edited. APPROVED, SCHEDULED and FAILED
 // drafts go back to IN_REVIEW (approval cleared, open entries cancelled,
@@ -519,84 +551,99 @@ func (s *Service) Edit(ctx context.Context, id uuid.UUID, in EditInput, actor st
 	if strings.TrimSpace(actor) == "" {
 		return nil, ErrActorRequired
 	}
-	var out *domain.PlatformDraft
-	err := s.st.WithTx(ctx, func(q *store.Store) error {
-		cur, err := q.GetDraftForUpdate(ctx, id)
-		if err != nil {
-			return err
-		}
-		if cur.Status == domain.DraftPublishing || cur.Status == domain.DraftPublished {
-			return &TransitionError{Action: ActionEdit, From: cur.Status}
-		}
-		if in.Version != 0 && in.Version != cur.Version {
-			return fmt.Errorf("%w: draft is at version %d, not %d", store.ErrVersionConflict, cur.Version, in.Version)
-		}
-		next := *cur
-		if in.Text != nil {
-			next.Text = *in.Text
-		}
-		if in.Hashtags != nil {
-			next.Hashtags = append([]string{}, (*in.Hashtags)...)
-		}
-		if in.LinkURL != nil {
-			next.LinkURL = *in.LinkURL
-		}
-		if in.ClearAccount {
-			next.AccountID = nil
-		} else if in.AccountID != nil {
-			a := *in.AccountID
-			next.AccountID = &a
-		}
-		if in.Media != nil {
-			next.Media = *in.Media
-		}
-		if in.Warnings != nil {
-			next.Warnings = *in.Warnings
-		}
+	const maxRetries = 2
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		var pre *domain.PlatformDraft
+		var preWarnings []domain.Warning
 		if s.opts.Validate != nil {
-			next.Warnings = s.opts.Validate(ctx, &next)
+			var err error
+			pre, err = s.st.GetDraft(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if pre.Status == domain.DraftPublishing || pre.Status == domain.DraftPublished {
+				return nil, &TransitionError{Action: ActionEdit, From: pre.Status}
+			}
+			if in.Version != 0 && in.Version != pre.Version {
+				return nil, fmt.Errorf("%w: draft is at version %d, not %d", store.ErrVersionConflict, pre.Version, in.Version)
+			}
+			candidate := applyEdit(pre, in)
+			preWarnings = s.opts.Validate(ctx, &candidate)
 		}
-		upd, err := q.UpdateDraftContent(ctx, id, cur.Version, store.DraftContent{
-			Text: next.Text, Hashtags: next.Hashtags, LinkURL: next.LinkURL, AccountID: next.AccountID,
-			Media: next.Media, Warnings: next.Warnings,
-		}, actor)
-		if err != nil {
-			return err
-		}
-		to := cur.Status
-		switch cur.Status {
-		case domain.DraftApproved, domain.DraftScheduled, domain.DraftFailed:
-			to = domain.DraftInReview
-		case domain.DraftRejected:
-			to = domain.DraftDraft
-		}
-		if to != cur.Status || upd.ApprovedVersion != nil {
-			v := upd.Version
-			upd, err = q.UpdateDraftStatus(ctx, id, cur.Status, to, store.DraftStatusUpdate{
-				By: actor, ExpectVersion: &v, ClearApprovedVersion: true,
-			})
+		var out *domain.PlatformDraft
+		err := s.st.WithTx(ctx, func(q *store.Store) error {
+			cur, err := q.GetDraftForUpdate(ctx, id)
 			if err != nil {
 				return err
 			}
-		}
-		if cur.Status == domain.DraftApproved || cur.Status == domain.DraftScheduled || cur.Status == domain.DraftFailed {
-			if err := cancelSchedule(ctx, q, id); err != nil {
+			if cur.Status == domain.DraftPublishing || cur.Status == domain.DraftPublished {
+				return &TransitionError{Action: ActionEdit, From: cur.Status}
+			}
+			if in.Version != 0 && in.Version != cur.Version {
+				return fmt.Errorf("%w: draft is at version %d, not %d", store.ErrVersionConflict, cur.Version, in.Version)
+			}
+			next := applyEdit(cur, in)
+			switch {
+			case s.opts.Validate != nil:
+				if pre != nil && cur.Version == pre.Version {
+					next.Warnings = preWarnings
+				} else if s.opts.ValidateLocal != nil {
+					next.Warnings = s.opts.ValidateLocal(ctx, &next)
+				} else {
+					return errEditRetry
+				}
+			case s.opts.ValidateLocal != nil:
+				next.Warnings = s.opts.ValidateLocal(ctx, &next)
+			}
+			upd, err := q.UpdateDraftContent(ctx, id, cur.Version, store.DraftContent{
+				Text: next.Text, Hashtags: next.Hashtags, LinkURL: next.LinkURL, AccountID: next.AccountID,
+				Media: next.Media, Warnings: next.Warnings,
+			}, actor)
+			if err != nil {
 				return err
 			}
+			to := cur.Status
+			switch cur.Status {
+			case domain.DraftApproved, domain.DraftScheduled, domain.DraftFailed:
+				to = domain.DraftInReview
+			case domain.DraftRejected:
+				to = domain.DraftDraft
+			}
+			if to != cur.Status || upd.ApprovedVersion != nil {
+				v := upd.Version
+				upd, err = q.UpdateDraftStatus(ctx, id, cur.Status, to, store.DraftStatusUpdate{
+					By: actor, ExpectVersion: &v, ClearApprovedVersion: true,
+				})
+				if err != nil {
+					return err
+				}
+			}
+			if cur.Status == domain.DraftApproved || cur.Status == domain.DraftScheduled || cur.Status == domain.DraftFailed {
+				if err := cancelSchedule(ctx, q, id); err != nil {
+					return err
+				}
+			}
+			extra := map[string]any{"previousVersion": cur.Version}
+			if cur.Status == domain.DraftApproved || cur.Status == domain.DraftScheduled || cur.Status == domain.DraftFailed {
+				// Visible in the history: the new text replaced an approved or
+				// planned one, whose approval and plan are gone with it.
+				extra["approvalWithdrawn"] = true
+			}
+			if err := record(ctx, q, upd, actor, ActionEdit, cur.Status, to, in.Comment, extra); err != nil {
+				return err
+			}
+			out = upd
+			return nil
+		})
+		if errors.Is(err, errEditRetry) {
+			if attempt < maxRetries {
+				continue
+			}
+			return nil, fmt.Errorf("%w: draft changed concurrently during edit", store.ErrVersionConflict)
 		}
-		extra := map[string]any{"previousVersion": cur.Version}
-		if cur.Status == domain.DraftApproved || cur.Status == domain.DraftScheduled || cur.Status == domain.DraftFailed {
-			// Visible in the history: the new text replaced an approved or
-			// planned one, whose approval and plan are gone with it.
-			extra["approvalWithdrawn"] = true
-		}
-		if err := record(ctx, q, upd, actor, ActionEdit, cur.Status, to, in.Comment, extra); err != nil {
-			return err
-		}
-		out = upd
-		return nil
-	})
-	return out, err
+		return out, err
+	}
+	return nil, fmt.Errorf("%w: draft changed concurrently during edit", store.ErrVersionConflict)
 }
 
 // PrepareRegenerate checks, with the draft row locked, whether a draft may be

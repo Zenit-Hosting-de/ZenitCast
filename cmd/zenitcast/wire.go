@@ -147,9 +147,14 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	registry := newRegistry(vault, cfg)
 
 	var pipe *pipeline.Service
-	rv := review.New(st, review.Options{Validate: func(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
-		return pipe.Validate(ctx, d)
-	}})
+	rv := review.New(st, review.Options{
+		Validate: func(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
+			return pipe.Validate(ctx, d)
+		},
+		ValidateLocal: func(ctx context.Context, d *domain.PlatformDraft) []domain.Warning {
+			return pipe.ValidateLocal(ctx, d)
+		},
+	})
 	pipe, err = pipeline.New(pipeline.Options{Store: st, Jobs: jobsClient, Config: cfgSvc, Review: rv,
 		Registry: registry, Logger: log})
 	if err != nil {

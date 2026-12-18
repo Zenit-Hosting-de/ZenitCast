@@ -601,9 +601,11 @@ func TestWorkerDropsDeletedToken(t *testing.T) {
 	if got := e.w.getEnv("ok"); got["ZENITCAST_CLI_TOKEN"] != "s3cret" {
 		t.Fatalf("env after job with token = %v", got)
 	}
-	e.w.Execute(ctx, e.job("drafts", llm.StrategyPrimaryFallback, "ok"))
+	del := e.job("drafts", llm.StrategyPrimaryFallback, "ok")
+	del.Env = map[string]map[string]string{"ok": {}}
+	e.w.Execute(ctx, del)
 	if got := e.w.getEnv("ok"); got != nil {
-		t.Fatalf("env after job without token = %v", got)
+		t.Fatalf("env after job with explicit empty env = %v", got)
 	}
 
 	e.w.setEnv("ok", tok)
@@ -647,5 +649,55 @@ func TestWorkerPrunesTokensOfDisabledAdapters(t *testing.T) {
 	}})
 	if w.getEnv("on") == nil || w.getEnv("off") != nil || w.getEnv("gone") != nil {
 		t.Fatalf("env after prune: on=%v off=%v gone=%v", w.getEnv("on"), w.getEnv("off"), w.getEnv("gone"))
+	}
+}
+
+func TestWorkerSecretVersioningAndOmission(t *testing.T) {
+	e := newTestEnv(t, map[string]llm.AdapterConfig{
+		"ok": jobstest.FakeAdapterConfig(map[string]string{"FAKECLI_MODE": "text", "FAKECLI_OUTPUT": `{"text":"eins"}`}),
+	}, true)
+	ctx := context.Background()
+	t1 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Hour)
+	t3 := t2.Add(time.Hour)
+
+	// Store rotated token at t2.
+	jNew := e.job("drafts", llm.StrategyPrimaryFallback, "ok")
+	jNew.Env = map[string]map[string]string{"ok": {"TOK": "new"}}
+	jNew.EnvAt = map[string]time.Time{"ok": t2}
+	e.w.Execute(ctx, jNew)
+	if got := e.w.getEnv("ok")["TOK"]; got != "new" {
+		t.Fatalf("env = %q, want new", got)
+	}
+
+	// Omitted adapter (transient DB error) keeps cached secret.
+	jOmit := e.job("drafts", llm.StrategyPrimaryFallback, "ok")
+	e.w.Execute(ctx, jOmit)
+	if got := e.w.getEnv("ok")["TOK"]; got != "new" {
+		t.Fatalf("omitted adapter overwrote env: %q", got)
+	}
+
+	// Delayed job from t1 must not overwrite newer token at t2.
+	jOld := e.job("drafts", llm.StrategyPrimaryFallback, "ok")
+	jOld.Env = map[string]map[string]string{"ok": {"TOK": "old"}}
+	jOld.EnvAt = map[string]time.Time{"ok": t1}
+	e.w.Execute(ctx, jOld)
+	if got := e.w.getEnv("ok")["TOK"]; got != "new" {
+		t.Fatalf("stale job overwrote env: %q", got)
+	}
+
+	// Explicit empty map at t3 revokes cached secret.
+	jRevoke := e.job("drafts", llm.StrategyPrimaryFallback, "ok")
+	jRevoke.Env = map[string]map[string]string{"ok": {}}
+	jRevoke.EnvAt = map[string]time.Time{"ok": t3}
+	e.w.Execute(ctx, jRevoke)
+	if got := e.w.getEnv("ok"); got != nil {
+		t.Fatalf("revoked env not cleared: %v", got)
+	}
+
+	// Stale job from t2 must not resurrect secret revoked at t3.
+	e.w.Execute(ctx, jNew)
+	if got := e.w.getEnv("ok"); got != nil {
+		t.Fatalf("stale job resurrected revoked env: %v", got)
 	}
 }

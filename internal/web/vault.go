@@ -1,16 +1,17 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -51,6 +52,9 @@ type Vault struct {
 
 // NewVault returns a Vault on st using kr.
 func NewVault(st *store.Store, kr *crypto.Keyring) *Vault { return &Vault{st: st, kr: kr} }
+
+// WithStore returns a copy of v bound to q (for use inside a store transaction).
+func (v *Vault) WithStore(q *store.Store) *Vault { return &Vault{st: q, kr: v.kr} }
 
 func accountAAD(id uuid.UUID) []byte { return []byte("account:" + id.String()) }
 
@@ -163,7 +167,9 @@ func (v *Vault) OnRefresh(ctx context.Context, acc publish.Account, res publish.
 
 // OnSessionUpdate persists renewed Bluesky session credentials.
 func (v *Vault) OnSessionUpdate(ctx context.Context, accountID uuid.UUID, credentials json.RawMessage) {
-	_ = v.UpdateCredentials(ctx, accountID, credentials, nil)
+	if err := v.UpdateCredentials(ctx, accountID, credentials, nil); err != nil {
+		slog.Warn("failed to persist updated session credentials", "account_id", accountID, "err", err)
+	}
 }
 
 // --- generic secrets ----------------------------------------------------------
@@ -289,9 +295,10 @@ type RotationResult struct {
 // joined error; the others are still rotated.
 //
 // Secrets and account credentials are only replaced while they still hold
-// the value that was read (secrets are swapped conditionally, accounts are
-// re-read right before the write), so a concurrently saved secret or
-// renewed token is never overwritten; a later run rotates them.
+// the ciphertext that was read (compare-and-swap), so a concurrently saved
+// secret or renewed token is never overwritten; a later run rotates them.
+// auth.setup-key entries are skipped because they hold salted hashes rather
+// than keyring-encrypted secrets.
 func (v *Vault) RotateKeys(ctx context.Context) (RotationResult, error) {
 	var res RotationResult
 	var errs []error
@@ -300,6 +307,9 @@ func (v *Vault) RotateKeys(ctx context.Context) (RotationResult, error) {
 		return res, err
 	}
 	for _, sec := range secrets {
+		if sec.Scope == auth.SetupKeyScope {
+			continue
+		}
 		old := crypto.Sealed{Ciphertext: sec.ValueEnc, Nonce: sec.Nonce, KeyVersion: sec.KeyVersion}
 		if !v.kr.NeedsRotation(old) {
 			continue
@@ -323,26 +333,35 @@ func (v *Vault) RotateKeys(ctx context.Context) (RotationResult, error) {
 		if len(acc.CredentialsEnc) == 0 || !v.kr.NeedsRotation(old) {
 			continue
 		}
-		sealed, _, err := v.kr.Rotate(old, accountAAD(acc.ID))
-		if err == nil {
-			var cur *domain.PlatformAccount
-			cur, err = v.st.GetPlatformAccount(ctx, acc.ID)
-			if errors.Is(err, store.ErrNotFound) || (err == nil && !bytes.Equal(cur.CredentialsEnc, acc.CredentialsEnc)) {
-				continue // deleted or refreshed meanwhile
-			}
-			if err == nil {
-				err = v.st.UpdatePlatformAccountCredentials(ctx, acc.ID, sealed.Ciphertext, sealed.Nonce, sealed.KeyVersion,
-					cur.TokenExpiresAt)
-			}
-		}
+		done, err := v.rotateAccount(ctx, acc)
 		if err != nil {
 			res.Failed++
 			errs = append(errs, fmt.Errorf("account %s: %w", acc.ID, err))
 			continue
 		}
-		res.Accounts++
+		if done {
+			res.Accounts++
+		}
 	}
 	return res, errors.Join(errs...)
+}
+
+// rotateAccount re-encrypts acc's credentials (as listed by RotateKeys) with
+// the current key using an atomic compare-and-swap. It reports false without
+// error when the stored value changed or the account was deleted since it was
+// listed.
+func (v *Vault) rotateAccount(ctx context.Context, acc domain.PlatformAccount) (bool, error) {
+	old := crypto.Sealed{Ciphertext: acc.CredentialsEnc, Nonce: acc.Nonce, KeyVersion: acc.KeyVersion}
+	sealed, _, err := v.kr.Rotate(old, accountAAD(acc.ID))
+	if err != nil {
+		return false, err
+	}
+	err = v.st.ReplaceAccountCredentialsIfUnchanged(ctx, acc.ID, sealed.Ciphertext, sealed.Nonce, sealed.KeyVersion,
+		nil, acc.CredentialsEnc)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil // deleted or refreshed meanwhile
+	}
+	return err == nil, err
 }
 
 // rotateSecret re-encrypts sec (as listed by RotateKeys) with the current

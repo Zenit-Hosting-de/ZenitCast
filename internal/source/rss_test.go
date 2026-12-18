@@ -211,3 +211,44 @@ func TestRSSMaxItemsDefersRest(t *testing.T) {
 		t.Fatalf("items over four polls = %v", got)
 	}
 }
+
+func TestRSSCursorURLDropsValidatorsOnURLChange(t *testing.T) {
+	fs := newFeedServer(t, 2)
+	r := NewRSS(RSSOptions{})
+	ctx := context.Background()
+	url1 := fs.srv.URL + "/a.xml"
+	url2 := fs.srv.URL + "/b.xml"
+	_, cur, err := r.Fetch(ctx, cfgJSON(url1, ""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c RSSCursor
+	if err := json.Unmarshal(cur, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.URL != url1 {
+		t.Fatalf("cursor URL = %q, want %q", c.URL, url1)
+	}
+	// Same URL uses conditional request -> 304.
+	if _, _, err := r.Fetch(ctx, cfgJSON(url1, ""), cur); err != nil {
+		t.Fatal(err)
+	}
+	if fs.notMod.Load() != 1 {
+		t.Fatalf("same URL notModified = %d, want 1", fs.notMod.Load())
+	}
+	// Changed URL must NOT send old validators -> full 200 fetch.
+	_, cur2, err := r.Fetch(ctx, cfgJSON(url2, ""), cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs.notMod.Load() != 1 {
+		t.Fatalf("changed URL sent old validators (notModified = %d)", fs.notMod.Load())
+	}
+	var c2 RSSCursor
+	if err := json.Unmarshal(cur2, &c2); err != nil {
+		t.Fatal(err)
+	}
+	if c2.URL != url2 {
+		t.Fatalf("new cursor URL = %q, want %q", c2.URL, url2)
+	}
+}

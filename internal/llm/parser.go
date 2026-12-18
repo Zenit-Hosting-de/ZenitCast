@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -179,7 +180,7 @@ func (p JSONEventsParser) Parse(stdout []byte) (ParsedOutput, error) {
 			}
 		case contains(o.ResultEventTypes, typ):
 			if isTrue(ev["is_error"]) {
-				errs = append(errs, firstText(ev, append(o.ResultFields, o.ErrorFields...)))
+				errs = append(errs, firstText(ev, slices.Concat(o.ResultFields, o.ErrorFields)))
 				continue
 			}
 			if s := firstText(ev, o.ResultFields); s != "" {
@@ -190,6 +191,9 @@ func (p JSONEventsParser) Parse(stdout []byte) (ParsedOutput, error) {
 				texts = append(texts, s)
 			}
 		}
+	}
+	if err := sc.Err(); err != nil {
+		return ParsedOutput{}, fmt.Errorf("json-events: %w", err)
 	}
 	if !sawEvent {
 		return ParsedOutput{}, errors.New("json-events: no events in output")

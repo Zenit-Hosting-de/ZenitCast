@@ -525,3 +525,108 @@ func TestPublishedIsFinal(t *testing.T) {
 		t.Fatalf("published draft changed: %v %+v", err, got)
 	}
 }
+
+func TestEditValidatesOutsideTxAndFallback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("uses ValidateLocal when version changes during pre-validation", func(t *testing.T) {
+		st := storetest.New(t)
+		d := newDraft(t, st, domain.DraftInReview)
+		var remoteCalls, localCalls int
+		svc := review.New(st, review.Options{
+			Validate: func(ctx context.Context, cand *domain.PlatformDraft) []domain.Warning {
+				remoteCalls++
+				// Simulate a concurrent edit incrementing version before Tx starts.
+				bumped := "concurrent"
+				if _, err := st.UpdateDraftContent(ctx, d.ID, d.Version, store.DraftContent{Text: bumped}, "bob"); err != nil {
+					t.Errorf("concurrent update: %v", err)
+				}
+				return []domain.Warning{{Code: "remote", Message: "stale"}}
+			},
+			ValidateLocal: func(_ context.Context, cand *domain.PlatformDraft) []domain.Warning {
+				localCalls++
+				return []domain.Warning{{Code: "local", Message: "fresh"}}
+			},
+		})
+		text := "mine"
+		got, err := svc.Edit(ctx, d.ID, review.EditInput{Text: &text}, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if remoteCalls != 1 || localCalls != 1 {
+			t.Fatalf("calls: remote=%d local=%d, want 1 and 1", remoteCalls, localCalls)
+		}
+		if len(got.Warnings) != 1 || got.Warnings[0].Code != "local" {
+			t.Fatalf("warnings = %+v, want local", got.Warnings)
+		}
+	})
+
+	t.Run("retries outer loop when ValidateLocal is nil", func(t *testing.T) {
+		st := storetest.New(t)
+		d := newDraft(t, st, domain.DraftInReview)
+		var remoteCalls int
+		svc := review.New(st, review.Options{
+			Validate: func(ctx context.Context, cand *domain.PlatformDraft) []domain.Warning {
+				remoteCalls++
+				if remoteCalls == 1 {
+					if _, err := st.UpdateDraftContent(ctx, d.ID, d.Version, store.DraftContent{Text: "bump"}, "bob"); err != nil {
+						t.Errorf("concurrent update: %v", err)
+					}
+				}
+				return []domain.Warning{{Code: "remote-v2", Message: "ok"}}
+			},
+		})
+		text := "mine"
+		got, err := svc.Edit(ctx, d.ID, review.EditInput{Text: &text}, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if remoteCalls != 2 {
+			t.Fatalf("remoteCalls = %d, want 2", remoteCalls)
+		}
+		if len(got.Warnings) != 1 || got.Warnings[0].Code != "remote-v2" {
+			t.Fatalf("warnings = %+v, want remote-v2", got.Warnings)
+		}
+	})
+
+	t.Run("fails with version conflict after max retries", func(t *testing.T) {
+		st := storetest.New(t)
+		d := newDraft(t, st, domain.DraftInReview)
+		var remoteCalls int
+		svc := review.New(st, review.Options{
+			Validate: func(ctx context.Context, cand *domain.PlatformDraft) []domain.Warning {
+				remoteCalls++
+				if _, err := st.UpdateDraftContent(ctx, d.ID, cand.Version, store.DraftContent{Text: "bump"}, "bob"); err != nil {
+					t.Errorf("concurrent update: %v", err)
+				}
+				return nil
+			},
+		})
+		text := "mine"
+		if _, err := svc.Edit(ctx, d.ID, review.EditInput{Text: &text}, "alice"); !errors.Is(err, store.ErrVersionConflict) {
+			t.Fatalf("err = %v, want ErrVersionConflict", err)
+		}
+		if remoteCalls != 3 {
+			t.Fatalf("remoteCalls = %d, want 3 (1 initial + 2 retries)", remoteCalls)
+		}
+	})
+
+	t.Run("uses ValidateLocal when Validate is nil", func(t *testing.T) {
+		st := storetest.New(t)
+		d := newDraft(t, st, domain.DraftInReview)
+		svc := review.New(st, review.Options{
+			ValidateLocal: func(_ context.Context, cand *domain.PlatformDraft) []domain.Warning {
+				return []domain.Warning{{Code: "only-local", Message: cand.Text}}
+			},
+		})
+		text := "local-only"
+		got, err := svc.Edit(ctx, d.ID, review.EditInput{Text: &text}, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Warnings) != 1 || got.Warnings[0].Code != "only-local" {
+			t.Fatalf("warnings = %+v, want only-local", got.Warnings)
+		}
+	})
+}
