@@ -349,6 +349,47 @@ func validateMedia(data []byte, verr *ValidationError) {
 	checkRoute("audioTts", c.Routing.AudioTTS)
 	checkRoute("audioSfx", c.Routing.AudioSFX)
 	checkRoute("audioMusic", c.Routing.AudioMusic)
+
+	switch c.Storage.Backend {
+	case "", StorageBackendLocal:
+		if c.Storage.S3.Endpoint != "" && !isValidHTTPURL(c.Storage.S3.Endpoint) {
+			verr.add("storage.s3.endpoint", "Muss eine gültige http- oder https-URL sein.")
+		}
+	case StorageBackendS3, StorageBackendHybrid:
+		if strings.TrimSpace(c.Storage.S3.Endpoint) == "" {
+			verr.add("storage.s3.endpoint", fmt.Sprintf("Für Speicher-Backend „%s“ ist ein Endpoint erforderlich.", c.Storage.Backend))
+		} else if !isValidHTTPURL(c.Storage.S3.Endpoint) {
+			verr.add("storage.s3.endpoint", "Muss eine gültige http- oder https-URL sein.")
+		}
+		if strings.TrimSpace(c.Storage.S3.Bucket) == "" {
+			verr.add("storage.s3.bucket", fmt.Sprintf("Für Speicher-Backend „%s“ ist ein Bucket erforderlich.", c.Storage.Backend))
+		}
+		if strings.TrimSpace(c.Storage.S3.Region) == "" {
+			verr.add("storage.s3.region", fmt.Sprintf("Für Speicher-Backend „%s“ ist eine Region erforderlich.", c.Storage.Backend))
+		}
+	default:
+		verr.add("storage.backend", fmt.Sprintf("Unbekanntes Speicher-Backend „%s“.", c.Storage.Backend))
+	}
+
+	if c.Autopilot.DailyTime != "" && !autopilotTimePattern.MatchString(c.Autopilot.DailyTime) {
+		verr.add("autopilot.dailyTime", "Ungültige Uhrzeit (erwartet HH:MM, z. B. 09:00).")
+	}
+	if c.Autopilot.LookbackDays != 0 && (c.Autopilot.LookbackDays < 7 || c.Autopilot.LookbackDays > 365) {
+		verr.add("autopilot.lookbackDays", "Muss zwischen 7 und 365 Tagen liegen.")
+	}
+	if c.Autopilot.MaxPostsPerDay != 0 && (c.Autopilot.MaxPostsPerDay < 1 || c.Autopilot.MaxPostsPerDay > 10) {
+		verr.add("autopilot.maxPostsPerDay", "Muss zwischen 1 und 10 Beiträgen pro Tag liegen.")
+	}
+	switch c.Autopilot.PreferredMediaKind {
+	case "", AutopilotMediaKindAuto, AutopilotMediaKindNone, AutopilotMediaKindImage, AutopilotMediaKindVideo, AutopilotMediaKindAudio:
+	default:
+		verr.add("autopilot.preferredMediaKind", fmt.Sprintf("Unbekannte bevorzugte Medienart „%s“.", c.Autopilot.PreferredMediaKind))
+	}
+	for i, plat := range c.Autopilot.TargetPlatforms {
+		if strings.TrimSpace(plat) == "" || !mediaPlatformPattern.MatchString(plat) {
+			verr.add(fmt.Sprintf("autopilot.targetPlatforms.%d", i), fmt.Sprintf("Ungültige Plattform-ID „%s“.", plat))
+		}
+	}
 }
 
 func validateLLM(data []byte, opts semanticOptions, verr *ValidationError) {

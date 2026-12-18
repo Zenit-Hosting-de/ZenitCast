@@ -25,29 +25,56 @@ const (
 	MediaToolKindAudio = "audio"
 )
 
+// Media storage backend modes.
+const (
+	StorageBackendLocal  = "local"
+	StorageBackendS3     = "s3"
+	StorageBackendHybrid = "hybrid"
+)
+
+// Autopilot preferred media kinds.
+const (
+	AutopilotMediaKindAuto  = "auto"
+	AutopilotMediaKindNone  = "none"
+	AutopilotMediaKindImage = "image"
+	AutopilotMediaKindVideo = "video"
+	AutopilotMediaKindAudio = "audio"
+)
+
 // Defaults applied by the typed accessor when a field is missing or zero.
 const (
-	DefaultMediaTimeoutSeconds = 120
-	DefaultMediaMaxImageMB     = 16
-	DefaultMediaMaxVideoMB     = 200
-	DefaultMediaMaxAudioMB     = 32
-	DefaultMediaMaxAssets      = 12
-	DefaultMediaRetentionDays  = 90
-	DefaultMediaAspectRatio    = "16:9"
+	DefaultMediaTimeoutSeconds     = 120
+	DefaultMediaMaxImageMB         = 16
+	DefaultMediaMaxVideoMB         = 200
+	DefaultMediaMaxAudioMB         = 32
+	DefaultMediaMaxAssets          = 12
+	DefaultMediaRetentionDays      = 60
+	DefaultMediaAspectRatio        = "16:9"
+	DefaultMediaS3Region           = "eu-central-1"
+	DefaultMediaS3TimeoutSeconds   = 60
+	DefaultAutopilotDailyTime      = "09:00"
+	DefaultAutopilotLookbackDays   = 60
+	DefaultAutopilotMaxPostsPerDay = 1
+	DefaultAutopilotPreferredKind  = AutopilotMediaKindAuto
 )
 
 var (
-	mediaIDPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	mediaToolPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	mediaIDPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	mediaToolPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	mediaPlatformPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	autopilotTimePattern = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
 )
 
 // MediaConfig is the "media" configuration document: AI media providers,
-// MCP servers, routing chains and generation/retention defaults.
+// MCP servers, routing chains, generation/retention defaults, object storage
+// and daily autopilot settings.
 type MediaConfig struct {
 	Providers  map[string]MediaProviderConfig `json:"providers"`
 	MCPServers []MCPServerConfig              `json:"mcpServers"`
 	Routing    MediaRoutingConfig             `json:"routing"`
 	Defaults   MediaDefaultsConfig            `json:"defaults"`
+	Storage    MediaStorageConfig             `json:"storage,omitempty"`
+	Autopilot  MediaAutopilotConfig           `json:"autopilot,omitempty"`
 }
 
 // MediaProviderConfig configures one built-in or custom media provider.
@@ -114,6 +141,41 @@ type MediaDefaultsConfig struct {
 	MaxAssetsPerDraft     int               `json:"maxAssetsPerDraft,omitempty"`
 	RetentionDays         int               `json:"retentionDays,omitempty"`
 	BrandVisualStyle      string            `json:"brandVisualStyle,omitempty"`
+}
+
+// MediaStorageConfig configures where generated media assets are stored and
+// how long they are retained.
+type MediaStorageConfig struct {
+	Backend       string        `json:"backend,omitempty"`
+	RetentionDays int           `json:"retentionDays,omitempty"`
+	S3            MediaS3Config `json:"s3,omitempty"`
+}
+
+// MediaS3Config configures an S3-compatible object storage backend (AWS S3,
+// MinIO, Cloudflare R2, etc.). Access credentials are kept outside this
+// document.
+type MediaS3Config struct {
+	Endpoint       string `json:"endpoint,omitempty"`
+	Region         string `json:"region,omitempty"`
+	Bucket         string `json:"bucket,omitempty"`
+	Prefix         string `json:"prefix,omitempty"`
+	PathStyle      bool   `json:"pathStyle"`
+	AllowPrivate   bool   `json:"allowPrivate,omitempty"`
+	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
+	LocalMirror    bool   `json:"localMirror"`
+}
+
+// MediaAutopilotConfig configures the daily autopilot drafting workflow.
+type MediaAutopilotConfig struct {
+	Enabled            bool     `json:"enabled"`
+	DailyTime          string   `json:"dailyTime,omitempty"`
+	LookbackDays       int      `json:"lookbackDays,omitempty"`
+	MaxPostsPerDay     int      `json:"maxPostsPerDay,omitempty"`
+	TargetPlatforms    []string `json:"targetPlatforms,omitempty"`
+	PreferredMediaKind string   `json:"preferredMediaKind,omitempty"`
+	IncludeAudio       bool     `json:"includeAudio"`
+	AutoApprove        bool     `json:"autoApprove"`
+	AutoSchedule       bool     `json:"autoSchedule"`
 }
 
 // MediaRouteTarget is a parsed entry from MediaRoutingConfig. Either Provider
@@ -187,6 +249,33 @@ func (c *MediaConfig) applyDefaults() {
 	}
 	if c.Defaults.RetentionDays <= 0 {
 		c.Defaults.RetentionDays = DefaultMediaRetentionDays
+	}
+	if c.Storage.Backend == "" {
+		c.Storage.Backend = StorageBackendLocal
+	}
+	if c.Storage.RetentionDays <= 0 {
+		c.Storage.RetentionDays = DefaultMediaRetentionDays
+	}
+	if c.Storage.S3.Region == "" {
+		c.Storage.S3.Region = DefaultMediaS3Region
+	}
+	if c.Storage.S3.TimeoutSeconds <= 0 {
+		c.Storage.S3.TimeoutSeconds = DefaultMediaS3TimeoutSeconds
+	}
+	if c.Autopilot.DailyTime == "" {
+		c.Autopilot.DailyTime = DefaultAutopilotDailyTime
+	}
+	if c.Autopilot.LookbackDays <= 0 {
+		c.Autopilot.LookbackDays = DefaultAutopilotLookbackDays
+	}
+	if c.Autopilot.MaxPostsPerDay <= 0 {
+		c.Autopilot.MaxPostsPerDay = DefaultAutopilotMaxPostsPerDay
+	}
+	if c.Autopilot.PreferredMediaKind == "" {
+		c.Autopilot.PreferredMediaKind = DefaultAutopilotPreferredKind
+	}
+	if c.Autopilot.TargetPlatforms == nil {
+		c.Autopilot.TargetPlatforms = []string{}
 	}
 }
 

@@ -1,11 +1,13 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,7 +28,7 @@ import (
 const (
 	DefaultMaxConcurrency    = 2
 	DefaultMaxAssetsPerDraft = 12
-	DefaultRetentionDays     = 90
+	DefaultRetentionDays     = 60
 	DefaultAspectRatio       = "16:9"
 	DefaultCleanupBatchSize  = 100
 )
@@ -41,6 +43,26 @@ type Config struct {
 	MCPServers []mcp.ServerConfig
 	Routing    provider.RoutingConfig
 	Defaults   DefaultsConfig
+	Storage    StorageConfig
+}
+
+// StorageConfig configures the media storage backend and retention window.
+type StorageConfig struct {
+	Backend       string
+	RetentionDays int
+	S3            S3StorageSettings
+}
+
+// S3StorageSettings configures an S3-compatible object storage backend.
+type S3StorageSettings struct {
+	Endpoint       string
+	Region         string
+	Bucket         string
+	Prefix         string
+	PathStyle      bool
+	AllowPrivate   bool
+	TimeoutSeconds int
+	LocalMirror    bool
 }
 
 // ProviderConfig configures one built-in or custom AI media provider.
@@ -83,6 +105,9 @@ func (c Config) maxAssetsPerDraft() int {
 }
 
 func (c Config) retentionDays() int {
+	if c.Storage.RetentionDays > 0 {
+		return c.Storage.RetentionDays
+	}
 	if c.Defaults.RetentionDays > 0 {
 		return c.Defaults.RetentionDays
 	}
@@ -118,6 +143,13 @@ type SecretResolver interface {
 	HasMediaProviderKey(ctx context.Context, providerID string) (bool, error)
 	MCPSecret(ctx context.Context, serverID string) (mcp.ServerSecret, error)
 	HasMCPSecret(ctx context.Context, serverID string) (bool, error)
+}
+
+// StorageSecretResolver retrieves write-only credentials for S3-compatible
+// media object storage. Implementations must never leak secrets in errors or logs.
+type StorageSecretResolver interface {
+	MediaStorageCredentials(ctx context.Context) (S3Credentials, error)
+	HasMediaStorageCredentials(ctx context.Context) (bool, error)
 }
 
 // PromptSuggestInput is the HTTP/caller payload for generating a media prompt.
@@ -191,6 +223,7 @@ type ServiceOptions struct {
 	Storage         Storage
 	Config          func() Config
 	Secrets         SecretResolver
+	StorageSecrets  StorageSecretResolver
 	Prompts         PromptSuggester
 	MCP             *mcp.Pool
 	Muxer           *Muxer
@@ -198,6 +231,8 @@ type ServiceOptions struct {
 	MaxConcurrency  int
 	ProviderOptions []provider.Option
 	UseStub         bool
+	// TestS3Client overrides the HTTP client used when building S3Storage (tests only).
+	TestS3Client *http.Client
 }
 
 // PublishAttachment holds metadata and raw bytes for a selected, ready media
@@ -243,6 +278,11 @@ type Service struct {
 	muxer     *Muxer
 	metricsMu sync.RWMutex
 	metrics   *mediaMetrics
+
+	storageMu    sync.Mutex
+	cachedS3Key  string
+	cachedS3     *S3Storage
+	cachedHybrid *HybridStorage
 
 	sem     chan struct{}
 	baseCtx context.Context
@@ -324,6 +364,278 @@ func (s *Service) syncMCPConfig() {
 	}
 	cfg := s.config()
 	s.mcpPool.Configure(cfg.MCPServers)
+}
+
+func normalizeStorageBackend(raw string) string {
+	b := strings.ToLower(strings.TrimSpace(raw))
+	if b == "" {
+		return "local"
+	}
+	return b
+}
+
+func (c Config) sizeLimits() SizeLimits {
+	return SizeLimits{
+		MaxImageBytes: c.maxBytesForKind(domain.MediaKindImage),
+		MaxVideoBytes: c.maxBytesForKind(domain.MediaKindVideo),
+		MaxAudioBytes: c.maxBytesForKind(domain.MediaKindAudio),
+	}
+}
+
+// activeStorage resolves the active Storage backend for the current config and
+// Vault credentials, caching constructed S3/Hybrid clients by config+creds
+// fingerprint. When backend is "local" (default), s.opts.Storage is returned
+// with nil S3/Hybrid pointers.
+func (s *Service) activeStorage(ctx context.Context) (Storage, *S3Storage, *HybridStorage, error) {
+	cfg := s.config()
+	backend := normalizeStorageBackend(cfg.Storage.Backend)
+	if backend == "local" {
+		return s.opts.Storage, nil, nil, nil
+	}
+	if backend != "s3" && backend != "hybrid" {
+		return nil, nil, nil, fmt.Errorf("%w: unsupported storage backend %q", ErrInvalidMedia, cfg.Storage.Backend)
+	}
+	if s.opts.StorageSecrets == nil {
+		return nil, nil, nil, fmt.Errorf("%w: s3 storage credentials resolver is not configured", ErrInvalidMedia)
+	}
+	creds, err := s.opts.StorageSecrets.MediaStorageCredentials(ctx)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("media: load s3 storage credentials: %s", redactSecrets(err.Error()))
+	}
+	if strings.TrimSpace(creds.AccessKeyID) == "" || strings.TrimSpace(creds.SecretAccessKey) == "" {
+		return nil, nil, nil, fmt.Errorf("%w: s3 storage credentials are not configured", ErrInvalidMedia)
+	}
+
+	s3Cfg := cfg.Storage.S3
+	limits := cfg.sizeLimits()
+	credHash := sha256Hex([]byte(creds.AccessKeyID + "\x00" + creds.SecretAccessKey + "\x00" + creds.SessionToken))
+	cacheKey := fmt.Sprintf("%s|%s|%s|%s|%s|%t|%t|%d|%t|%d|%d|%d|%s",
+		backend,
+		strings.TrimSpace(s3Cfg.Endpoint),
+		strings.TrimSpace(s3Cfg.Region),
+		strings.TrimSpace(s3Cfg.Bucket),
+		strings.Trim(strings.TrimSpace(s3Cfg.Prefix), "/"),
+		s3Cfg.PathStyle,
+		s3Cfg.AllowPrivate,
+		s3Cfg.TimeoutSeconds,
+		s3Cfg.LocalMirror,
+		limits.MaxImageBytes,
+		limits.MaxVideoBytes,
+		limits.MaxAudioBytes,
+		credHash,
+	)
+
+	s.storageMu.Lock()
+	defer s.storageMu.Unlock()
+	if s.cachedS3Key == cacheKey && s.cachedS3 != nil {
+		if backend == "hybrid" && s.cachedHybrid != nil {
+			return s.cachedHybrid, s.cachedS3, s.cachedHybrid, nil
+		}
+		if backend == "s3" {
+			return s.cachedS3, s.cachedS3, nil, nil
+		}
+	}
+
+	var timeout time.Duration
+	if s3Cfg.TimeoutSeconds > 0 {
+		timeout = time.Duration(s3Cfg.TimeoutSeconds) * time.Second
+	}
+	s3St, err := NewS3Storage(S3Config{
+		Endpoint:     s3Cfg.Endpoint,
+		Region:       s3Cfg.Region,
+		Bucket:       s3Cfg.Bucket,
+		Prefix:       s3Cfg.Prefix,
+		PathStyle:    s3Cfg.PathStyle,
+		AllowPrivate: s3Cfg.AllowPrivate,
+		Timeout:      timeout,
+		Credentials:  creds,
+		Limits:       limits,
+		HTTPClient:   s.opts.TestS3Client,
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	var hybridSt *HybridStorage
+	if backend == "hybrid" {
+		local, _ := s.opts.Storage.(*LocalStorage)
+		hybridSt = NewHybridStorage(s3St, local)
+	}
+	s.cachedS3Key = cacheKey
+	s.cachedS3 = s3St
+	s.cachedHybrid = hybridSt
+	if backend == "hybrid" {
+		return hybridSt, s3St, hybridSt, nil
+	}
+	return s3St, s3St, nil, nil
+}
+
+// StorageStatus returns the current media storage configuration and health
+// summary without exposing secrets or performing external network calls.
+func (s *Service) StorageStatus(ctx context.Context) domain.StorageStatus {
+	cfg := s.config()
+	backend := normalizeStorageBackend(cfg.Storage.Backend)
+	st := domain.StorageStatus{
+		Backend:       backend,
+		Bucket:        strings.TrimSpace(cfg.Storage.S3.Bucket),
+		Endpoint:      strings.TrimSpace(cfg.Storage.S3.Endpoint),
+		Region:        strings.TrimSpace(cfg.Storage.S3.Region),
+		Prefix:        strings.Trim(strings.TrimSpace(cfg.Storage.S3.Prefix), "/"),
+		RetentionDays: cfg.retentionDays(),
+		LocalMirror:   backend == "hybrid" || (backend == "s3" && cfg.Storage.S3.LocalMirror),
+	}
+
+	switch backend {
+	case "local":
+		st.Configured = s.opts.Storage != nil
+		st.Healthy = s.opts.Storage != nil
+		if st.Configured {
+			st.Message = "Lokaler Speicher aktiv."
+		} else {
+			st.Message = "Kein lokaler Speicher konfiguriert."
+		}
+		return st
+	case "s3", "hybrid":
+		if st.Endpoint == "" || st.Bucket == "" || st.Region == "" {
+			st.Message = "S3-Konfiguration unvollständig (Endpoint, Region und Bucket erforderlich)."
+			return st
+		}
+		if s.opts.StorageSecrets == nil {
+			st.Message = "Kein Zugangsdaten-Speicher für S3 konfiguriert."
+			return st
+		}
+		hasCreds, err := s.opts.StorageSecrets.HasMediaStorageCredentials(ctx)
+		if err != nil {
+			st.Message = fmt.Sprintf("S3-Zugangsdaten konnten nicht geprüft werden: %s", redactSecrets(err.Error()))
+			return st
+		}
+		if !hasCreds {
+			st.Message = "S3-Zugangsdaten fehlen."
+			return st
+		}
+		if _, _, _, err := s.activeStorage(ctx); err != nil {
+			st.Message = redactSecrets(err.Error())
+			return st
+		}
+		st.Configured = true
+		st.Healthy = true
+		if backend == "hybrid" {
+			st.Message = "Hybrid-Speicher (S3 + lokaler Cache) konfiguriert."
+		} else {
+			st.Message = "S3-Speicher konfiguriert."
+		}
+		return st
+	default:
+		st.Message = fmt.Sprintf("Unbekanntes Speicher-Backend %q.", backend)
+		return st
+	}
+}
+
+// TestStorage runs a live write/read/delete probe against the active storage
+// backend and reports latency and status.
+func (s *Service) TestStorage(ctx context.Context) (domain.StorageProbeResult, error) {
+	cfg := s.config()
+	backend := normalizeStorageBackend(cfg.Storage.Backend)
+	start := time.Now()
+
+	if backend == "local" {
+		if s.opts.Storage == nil {
+			err := fmt.Errorf("%w: local storage is not configured", ErrInvalidMedia)
+			return domain.StorageProbeResult{
+				OK:        false,
+				Backend:   "local",
+				LatencyMS: time.Since(start).Milliseconds(),
+				Message:   "Kein lokaler Speicher konfiguriert.",
+			}, err
+		}
+		ls, ok := s.opts.Storage.(*LocalStorage)
+		if !ok {
+			return domain.StorageProbeResult{
+				OK:        true,
+				Backend:   "local",
+				LatencyMS: time.Since(start).Milliseconds(),
+				Message:   "Lokaler Speicher konfiguriert.",
+			}, nil
+		}
+		payload := []byte("zenitcast-local-probe:" + uuid.NewString())
+		tmp, err := os.CreateTemp(ls.root, ".zenitcast-probe-*")
+		if err != nil {
+			return domain.StorageProbeResult{
+				OK:        false,
+				Backend:   "local",
+				LatencyMS: time.Since(start).Milliseconds(),
+				Message:   fmt.Sprintf("Lokaler Schreibtest fehlgeschlagen: %s", redactSecrets(err.Error())),
+			}, err
+		}
+		tmpPath := tmp.Name()
+		defer func() { _ = os.Remove(tmpPath) }()
+		if _, err := tmp.Write(payload); err != nil {
+			_ = tmp.Close()
+			return domain.StorageProbeResult{
+				OK:        false,
+				Backend:   "local",
+				LatencyMS: time.Since(start).Milliseconds(),
+				Message:   fmt.Sprintf("Lokaler Schreibtest fehlgeschlagen: %s", redactSecrets(err.Error())),
+			}, err
+		}
+		if err := tmp.Close(); err != nil {
+			return domain.StorageProbeResult{
+				OK:        false,
+				Backend:   "local",
+				LatencyMS: time.Since(start).Milliseconds(),
+				Message:   fmt.Sprintf("Lokaler Schreibtest fehlgeschlagen: %s", redactSecrets(err.Error())),
+			}, err
+		}
+		got, err := os.ReadFile(tmpPath)
+		if err != nil || !bytes.Equal(got, payload) {
+			if err == nil {
+				err = errors.New("media: local probe payload mismatch")
+			}
+			return domain.StorageProbeResult{
+				OK:        false,
+				Backend:   "local",
+				LatencyMS: time.Since(start).Milliseconds(),
+				Message:   "Lokaler Lesetest fehlgeschlagen.",
+			}, err
+		}
+		if err := os.Remove(tmpPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return domain.StorageProbeResult{
+				OK:        false,
+				Backend:   "local",
+				LatencyMS: time.Since(start).Milliseconds(),
+				Message:   fmt.Sprintf("Lokaler Löschtest fehlgeschlagen: %s", redactSecrets(err.Error())),
+			}, err
+		}
+		ms := time.Since(start).Milliseconds()
+		return domain.StorageProbeResult{
+			OK:        true,
+			Backend:   "local",
+			LatencyMS: ms,
+			Message:   fmt.Sprintf("Lokaler Speicher erreichbar (%d ms)", ms),
+		}, nil
+	}
+
+	_, s3St, hybridSt, err := s.activeStorage(ctx)
+	if err != nil {
+		return domain.StorageProbeResult{
+			OK:        false,
+			Backend:   backend,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Message:   redactSecrets(err.Error()),
+		}, err
+	}
+	var res StorageProbeResult
+	if hybridSt != nil {
+		res, err = hybridSt.Probe(ctx)
+	} else {
+		res, err = s3St.Probe(ctx)
+	}
+	return domain.StorageProbeResult{
+		OK:        res.OK,
+		Backend:   res.Backend,
+		LatencyMS: res.LatencyMS,
+		Message:   redactSecrets(res.Message),
+	}, err
 }
 
 // FFmpegAvailable reports whether optional host ffmpeg muxing is available.
@@ -478,8 +790,15 @@ func (s *Service) SuggestPrompt(ctx context.Context, draftID uuid.UUID, req Prom
 // row, schedules asynchronous generation within the concurrency pool, and
 // returns the queued asset and job ID immediately.
 func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateInput, createdBy string) (GenerateJobResult, error) {
-	if s.st == nil || s.opts.Storage == nil {
-		return GenerateJobResult{}, fmt.Errorf("%w: media service store or storage is not configured", ErrInvalidMedia)
+	if s.st == nil {
+		return GenerateJobResult{}, fmt.Errorf("%w: media service store is not configured", ErrInvalidMedia)
+	}
+	st, _, _, err := s.activeStorage(ctx)
+	if err != nil {
+		return GenerateJobResult{}, err
+	}
+	if st == nil {
+		return GenerateJobResult{}, fmt.Errorf("%w: media service storage is not configured", ErrInvalidMedia)
 	}
 	if !req.Kind.Valid() {
 		return GenerateJobResult{}, fmt.Errorf("%w: invalid media kind %q", ErrInvalidMedia, req.Kind)
@@ -691,7 +1010,17 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 		ext = ".bin"
 	}
 	key := buildStorageKey(asset.DraftID, asset.ID, ext)
-	stored, err := s.opts.Storage.Put(ctx, key, req.Kind, out.Data)
+	activeSt, _, _, err := s.activeStorage(ctx)
+	if err != nil || activeSt == nil {
+		if err == nil {
+			err = fmt.Errorf("%w: media storage is not configured", ErrInvalidMedia)
+		}
+		msg := redactSecrets(err.Error(), secretsUsed...)
+		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg)
+		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
+		return
+	}
+	stored, err := activeSt.Put(ctx, key, req.Kind, out.Data)
 	if err != nil {
 		msg := redactSecrets(err.Error(), secretsUsed...)
 		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg)
@@ -744,8 +1073,15 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 			if err != nil {
 				return provider.Output{}, fmt.Errorf("media: load source asset: %w", err)
 			}
+			activeSt, _, _, err := s.activeStorage(ctx)
+			if err != nil || activeSt == nil {
+				if err == nil {
+					err = fmt.Errorf("%w: media storage is not configured", ErrInvalidMedia)
+				}
+				return provider.Output{}, err
+			}
 			maxBytes := cfg.maxBytesForKind(srcAsset.Kind)
-			data, err := s.opts.Storage.Read(ctx, srcAsset.StorageKey, maxBytes)
+			data, err := activeSt.Read(ctx, srcAsset.StorageKey, maxBytes)
 			if err != nil {
 				return provider.Output{}, fmt.Errorf("media: read source asset: %w", err)
 			}
@@ -795,12 +1131,20 @@ func (s *Service) runMuxOnly(ctx context.Context, draftID uuid.UUID, req Generat
 		s.recordMux("error")
 		return provider.Output{}, fmt.Errorf("%w: attached asset must be a ready audio asset belonging to this draft", ErrInvalidMedia)
 	}
-	videoPath, err := s.opts.Storage.Path(videoAsset.StorageKey)
+	activeSt, _, _, err := s.activeStorage(ctx)
+	if err != nil || activeSt == nil {
+		if err == nil {
+			err = fmt.Errorf("%w: media storage is not configured", ErrInvalidMedia)
+		}
+		s.recordMux("error")
+		return provider.Output{}, err
+	}
+	videoPath, err := activeSt.Path(videoAsset.StorageKey)
 	if err != nil {
 		s.recordMux("error")
 		return provider.Output{}, err
 	}
-	audioPath, err := s.opts.Storage.Path(audioAsset.StorageKey)
+	audioPath, err := activeSt.Path(audioAsset.StorageKey)
 	if err != nil {
 		s.recordMux("error")
 		return provider.Output{}, err
@@ -852,7 +1196,15 @@ func (s *Service) tryMuxGeneratedVideo(ctx context.Context, video provider.Outpu
 		s.recordMux("error")
 		return nil, fmt.Errorf("%w: attached audio asset is not ready", ErrInvalidMedia)
 	}
-	audioPath, err := s.opts.Storage.Path(audioAsset.StorageKey)
+	activeSt, _, _, err := s.activeStorage(ctx)
+	if err != nil || activeSt == nil {
+		if err == nil {
+			err = fmt.Errorf("%w: media storage is not configured", ErrInvalidMedia)
+		}
+		s.recordMux("error")
+		return nil, err
+	}
+	audioPath, err := activeSt.Path(audioAsset.StorageKey)
 	if err != nil {
 		s.recordMux("error")
 		return nil, err
@@ -1060,8 +1412,15 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 		}
 		s.recordUpload(kind, status)
 	}()
-	if s.st == nil || s.opts.Storage == nil {
-		return nil, fmt.Errorf("%w: media service store or storage is not configured", ErrInvalidMedia)
+	if s.st == nil {
+		return nil, fmt.Errorf("%w: media service store is not configured", ErrInvalidMedia)
+	}
+	activeSt, _, _, err := s.activeStorage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if activeSt == nil {
+		return nil, fmt.Errorf("%w: media service storage is not configured", ErrInvalidMedia)
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("%w: empty upload payload", ErrInvalidMedia)
@@ -1098,7 +1457,7 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 	}
 	id := uuid.New()
 	key := buildStorageKey(draftID, id, ext)
-	stored, err := s.opts.Storage.Put(ctx, key, kind, data)
+	stored, err := activeSt.Put(ctx, key, kind, data)
 	if err != nil {
 		return nil, err
 	}
@@ -1119,7 +1478,7 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 		CreatedBy:  createdBy,
 	}
 	if err := s.st.CreateMediaAsset(ctx, asset); err != nil {
-		_ = s.opts.Storage.Delete(context.WithoutCancel(ctx), stored.Key)
+		_ = activeSt.Delete(context.WithoutCancel(ctx), stored.Key)
 		return nil, err
 	}
 	if err := s.st.SyncDraftMedia(ctx, draftID); err != nil {
@@ -1143,8 +1502,15 @@ func (s *Service) checkAssetLimit(ctx context.Context, draftID uuid.UUID, cfg Co
 // LoadPublishMedia loads all selected, ready media assets of draftID in
 // (sort_order, created_at) order together with their raw bytes from storage.
 func (s *Service) LoadPublishMedia(ctx context.Context, draftID uuid.UUID) ([]PublishAttachment, error) {
-	if s.st == nil || s.opts.Storage == nil {
-		return nil, fmt.Errorf("%w: media service store or storage is not configured", ErrInvalidMedia)
+	if s.st == nil {
+		return nil, fmt.Errorf("%w: media service store is not configured", ErrInvalidMedia)
+	}
+	activeSt, _, _, err := s.activeStorage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if activeSt == nil {
+		return nil, fmt.Errorf("%w: media service storage is not configured", ErrInvalidMedia)
 	}
 	assets, err := s.st.ListMediaAssetsByDraft(ctx, draftID)
 	if err != nil {
@@ -1174,7 +1540,7 @@ func (s *Service) LoadPublishMedia(ctx context.Context, draftID uuid.UUID) ([]Pu
 		if a.StorageKey == "" {
 			return nil, fmt.Errorf("media: selected asset %s has no storage key", a.ID)
 		}
-		data, err := s.opts.Storage.Read(ctx, a.StorageKey, cfg.maxBytesForKind(a.Kind))
+		data, err := activeSt.Read(ctx, a.StorageKey, cfg.maxBytesForKind(a.Kind))
 		if err != nil {
 			return nil, fmt.Errorf("media: read selected asset %s: %w", a.ID, err)
 		}
@@ -1222,7 +1588,14 @@ func (s *Service) OpenAsset(ctx context.Context, id uuid.UUID) (*domain.MediaAss
 	if asset.Status != domain.MediaStatusReady || asset.StorageKey == "" {
 		return nil, nil, nil, fmt.Errorf("%w: asset is not ready", ErrInvalidMedia)
 	}
-	rc, info, err := s.opts.Storage.Open(ctx, asset.StorageKey)
+	activeSt, _, _, err := s.activeStorage(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if activeSt == nil {
+		return nil, nil, nil, fmt.Errorf("%w: media storage is not configured", ErrInvalidMedia)
+	}
+	rc, info, err := activeSt.Open(ctx, asset.StorageKey)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1269,9 +1642,16 @@ func (s *Service) DeleteAsset(ctx context.Context, id uuid.UUID) error {
 	if err := s.st.DeleteMediaAsset(ctx, id); err != nil {
 		return err
 	}
-	if asset.StorageKey != "" && s.opts.Storage != nil {
-		if derr := s.opts.Storage.Delete(ctx, asset.StorageKey); derr != nil && !errors.Is(derr, os.ErrNotExist) {
-			s.log.Warn("delete media file failed", "assetId", id, "err", derr)
+	if asset.StorageKey != "" {
+		activeSt, _, _, aerr := s.activeStorage(ctx)
+		if aerr != nil {
+			s.log.Warn("resolve active storage for delete failed", "assetId", id, "err", redactSecrets(aerr.Error()))
+			activeSt = s.opts.Storage
+		}
+		if activeSt != nil {
+			if derr := activeSt.Delete(ctx, asset.StorageKey); derr != nil && !errors.Is(derr, os.ErrNotExist) {
+				s.log.Warn("delete media file failed", "assetId", id, "err", redactSecrets(derr.Error()))
+			}
 		}
 	}
 	if err := s.st.SyncDraftMedia(ctx, asset.DraftID); err != nil {
@@ -1397,14 +1777,21 @@ func mcpStatusToDomain(st mcp.ServerStatus) domain.MCPServerStatus {
 	}
 }
 
-// CleanupExpired deletes expired media assets and their local files based on
-// Defaults.RetentionDays, re-syncing affected drafts.
+// CleanupExpired deletes expired media assets and their backing objects based
+// on Storage.RetentionDays (fallback Defaults.RetentionDays, fallback 60),
+// re-syncing affected drafts and removing orphaned objects older than cutoff
+// from S3/Hybrid storage.
 func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error) {
 	if s.st == nil {
 		return 0, nil
 	}
 	cfg := s.config()
 	cutoff := now.Add(-time.Duration(cfg.retentionDays()) * 24 * time.Hour)
+	activeSt, s3St, hybridSt, activeErr := s.activeStorage(ctx)
+	if activeErr != nil {
+		s.log.Warn("resolve active storage for cleanup failed; falling back to local storage", "err", redactSecrets(activeErr.Error()))
+		activeSt = s.opts.Storage
+	}
 	deleted := 0
 	affectedDrafts := make(map[uuid.UUID]struct{})
 
@@ -1420,9 +1807,9 @@ func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error
 			break
 		}
 		for _, a := range batch {
-			if a.StorageKey != "" && s.opts.Storage != nil {
-				if derr := s.opts.Storage.Delete(ctx, a.StorageKey); derr != nil && !errors.Is(derr, os.ErrNotExist) {
-					s.log.Warn("cleanup expired media file failed", "assetId", a.ID, "err", derr)
+			if a.StorageKey != "" && activeSt != nil {
+				if derr := activeSt.Delete(ctx, a.StorageKey); derr != nil && !errors.Is(derr, os.ErrNotExist) {
+					s.log.Warn("cleanup expired media file failed", "assetId", a.ID, "err", redactSecrets(derr.Error()))
 				}
 			}
 			if derr := s.st.DeleteMediaAsset(ctx, a.ID); derr != nil {
@@ -1442,6 +1829,20 @@ func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error
 	for draftID := range affectedDrafts {
 		if err := s.st.SyncDraftMedia(ctx, draftID); err != nil {
 			s.log.Warn("sync draft media after cleanup failed", "draftId", draftID, "err", err)
+		}
+	}
+
+	if hybridSt != nil {
+		orphans, err := hybridSt.DeleteOlderThan(ctx, cutoff)
+		deleted += orphans
+		if err != nil {
+			return deleted, err
+		}
+	} else if s3St != nil {
+		orphans, err := s3St.DeleteOlderThan(ctx, cutoff)
+		deleted += orphans
+		if err != nil {
+			return deleted, err
 		}
 	}
 	return deleted, nil

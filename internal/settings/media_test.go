@@ -52,11 +52,23 @@ func TestMediaShippedDefaults(t *testing.T) {
 	if m.Defaults.MaxImageMB != 16 || m.Defaults.MaxVideoMB != 200 || m.Defaults.MaxAudioMB != 32 {
 		t.Errorf("unexpected size limits: %+v", m.Defaults)
 	}
-	if m.Defaults.MaxAssetsPerDraft != 12 || m.Defaults.RetentionDays != 90 {
+	if m.Defaults.MaxAssetsPerDraft != 12 || m.Defaults.RetentionDays != 60 {
 		t.Errorf("unexpected draft/retention limits: %+v", m.Defaults)
 	}
-	if m.Retention() != 90*24*time.Hour {
-		t.Errorf("Retention() = %v, want 90d", m.Retention())
+	if m.Retention() != 60*24*time.Hour {
+		t.Errorf("Retention() = %v, want 60d", m.Retention())
+	}
+	if m.Storage.Backend != StorageBackendLocal || m.Storage.RetentionDays != 60 {
+		t.Errorf("unexpected storage defaults: %+v", m.Storage)
+	}
+	if m.Storage.S3.Region != DefaultMediaS3Region || m.Storage.S3.Prefix != "zenitcast/media" || !m.Storage.S3.PathStyle || m.Storage.S3.AllowPrivate || m.Storage.S3.TimeoutSeconds != DefaultMediaS3TimeoutSeconds || !m.Storage.S3.LocalMirror {
+		t.Errorf("unexpected storage.s3 defaults: %+v", m.Storage.S3)
+	}
+	if m.Autopilot.Enabled || m.Autopilot.DailyTime != DefaultAutopilotDailyTime || m.Autopilot.LookbackDays != DefaultAutopilotLookbackDays || m.Autopilot.MaxPostsPerDay != DefaultAutopilotMaxPostsPerDay || m.Autopilot.PreferredMediaKind != DefaultAutopilotPreferredKind {
+		t.Errorf("unexpected autopilot defaults: %+v", m.Autopilot)
+	}
+	if len(m.Autopilot.TargetPlatforms) != 0 || m.Autopilot.IncludeAudio || m.Autopilot.AutoApprove || m.Autopilot.AutoSchedule {
+		t.Errorf("unexpected autopilot flags/platforms: %+v", m.Autopilot)
 	}
 	for plat, want := range map[string]string{
 		"meta":      "4:5",
@@ -176,7 +188,32 @@ func TestMediaValidation(t *testing.T) {
 			"maxVideoMB": 200,
 			"maxAudioMB": 32,
 			"maxAssetsPerDraft": 12,
-			"retentionDays": 90
+			"retentionDays": 60
+		},
+		"storage": {
+			"backend": "local",
+			"retentionDays": 60,
+			"s3": {
+				"endpoint": "",
+				"region": "eu-central-1",
+				"bucket": "",
+				"prefix": "zenitcast/media",
+				"pathStyle": true,
+				"allowPrivate": false,
+				"timeoutSeconds": 60,
+				"localMirror": true
+			}
+		},
+		"autopilot": {
+			"enabled": true,
+			"dailyTime": "08:30",
+			"lookbackDays": 60,
+			"maxPostsPerDay": 2,
+			"targetPlatforms": ["instagram", "linkedin"],
+			"preferredMediaKind": "image",
+			"includeAudio": false,
+			"autoApprove": false,
+			"autoSchedule": true
 		}
 	}`
 	if err := s.Validate(KeyMedia, []byte(valid)); err != nil {
@@ -267,6 +304,68 @@ func TestMediaValidation(t *testing.T) {
 			doc:   `{"bogus":true}`,
 			paths: []string{"bogus"},
 		},
+		{
+			name: "s3 backend missing endpoint bucket region",
+			doc:  `{"storage":{"backend":"s3","s3":{"region":""}}}`,
+			paths: []string{
+				"storage.s3.endpoint",
+				"storage.s3.bucket",
+				"storage.s3.region",
+			},
+		},
+		{
+			name: "hybrid backend missing endpoint and bucket",
+			doc:  `{"storage":{"backend":"hybrid","s3":{"region":"eu-central-1"}}}`,
+			paths: []string{
+				"storage.s3.endpoint",
+				"storage.s3.bucket",
+			},
+		},
+		{
+			name:  "s3 bad endpoint scheme",
+			doc:   `{"storage":{"backend":"s3","s3":{"endpoint":"ftp://minio.local:9000","bucket":"media","region":"us-east-1"}}}`,
+			paths: []string{"storage.s3.endpoint"},
+		},
+		{
+			name:  "local backend bad s3 endpoint scheme",
+			doc:   `{"storage":{"backend":"local","s3":{"endpoint":"ftp://minio.local:9000"}}}`,
+			paths: []string{"storage.s3.endpoint"},
+		},
+		{
+			name:  "invalid storage backend and timeout bounds",
+			doc:   `{"storage":{"backend":"gcs","retentionDays":0,"s3":{"timeoutSeconds":4}}}`,
+			paths: []string{"storage.backend", "storage.retentionDays", "storage.s3.timeoutSeconds"},
+		},
+		{
+			name:  "invalid autopilot dailyTime 25:00",
+			doc:   `{"autopilot":{"dailyTime":"25:00"}}`,
+			paths: []string{"autopilot.dailyTime"},
+		},
+		{
+			name:  "invalid autopilot dailyTime 9:00",
+			doc:   `{"autopilot":{"dailyTime":"9:00"}}`,
+			paths: []string{"autopilot.dailyTime"},
+		},
+		{
+			name:  "invalid autopilot preferredMediaKind",
+			doc:   `{"autopilot":{"preferredMediaKind":"gif"}}`,
+			paths: []string{"autopilot.preferredMediaKind"},
+		},
+		{
+			name:  "autopilot lookbackDays too low",
+			doc:   `{"autopilot":{"lookbackDays":6}}`,
+			paths: []string{"autopilot.lookbackDays"},
+		},
+		{
+			name:  "autopilot lookbackDays too high",
+			doc:   `{"autopilot":{"lookbackDays":366}}`,
+			paths: []string{"autopilot.lookbackDays"},
+		},
+		{
+			name:  "autopilot maxPostsPerDay and targetPlatforms",
+			doc:   `{"autopilot":{"maxPostsPerDay":11,"targetPlatforms":["","BadCaps"]}}`,
+			paths: []string{"autopilot.maxPostsPerDay", "autopilot.targetPlatforms.0", "autopilot.targetPlatforms.1"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -281,5 +380,113 @@ func TestMediaValidation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMediaStorageAndAutopilotValid(t *testing.T) {
+	s := newTestService(t, Options{Redis: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})})
+
+	cases := []struct {
+		name string
+		doc  string
+	}{
+		{
+			name: "MinIO s3 backend",
+			doc: `{
+				"storage": {
+					"backend": "s3",
+					"retentionDays": 60,
+					"s3": {
+						"endpoint": "http://127.0.0.1:9000",
+						"region": "us-east-1",
+						"bucket": "zenitcast-media",
+						"prefix": "dev/media",
+						"pathStyle": true,
+						"allowPrivate": true,
+						"timeoutSeconds": 60,
+						"localMirror": true
+					}
+				}
+			}`,
+		},
+		{
+			name: "AWS S3 hybrid backend",
+			doc: `{
+				"storage": {
+					"backend": "hybrid",
+					"retentionDays": 60,
+					"s3": {
+						"endpoint": "https://s3.eu-central-1.amazonaws.com",
+						"region": "eu-central-1",
+						"bucket": "my-prod-bucket",
+						"prefix": "zenitcast/media",
+						"pathStyle": false,
+						"allowPrivate": false,
+						"timeoutSeconds": 120,
+						"localMirror": true
+					}
+				}
+			}`,
+		},
+		{
+			name: "valid autopilot config",
+			doc: `{
+				"autopilot": {
+					"enabled": true,
+					"dailyTime": "09:00",
+					"lookbackDays": 60,
+					"maxPostsPerDay": 3,
+					"targetPlatforms": ["x", "linkedin", "bluesky"],
+					"preferredMediaKind": "auto",
+					"includeAudio": true,
+					"autoApprove": false,
+					"autoSchedule": true
+				}
+			}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := s.Validate(KeyMedia, []byte(tc.doc)); err != nil {
+				t.Fatalf("expected valid config for %s, got: %v", tc.name, err)
+			}
+		})
+	}
+
+	var cfg MediaConfig
+	cfg.applyDefaults()
+	if cfg.Storage.Backend != StorageBackendLocal || cfg.Storage.RetentionDays != 60 || cfg.Storage.S3.Region != "eu-central-1" || cfg.Storage.S3.TimeoutSeconds != 60 {
+		t.Errorf("applyDefaults() storage = %+v", cfg.Storage)
+	}
+	if cfg.Autopilot.DailyTime != "09:00" || cfg.Autopilot.LookbackDays != 60 || cfg.Autopilot.MaxPostsPerDay != 1 || cfg.Autopilot.PreferredMediaKind != "auto" || cfg.Autopilot.TargetPlatforms == nil {
+		t.Errorf("applyDefaults() autopilot = %+v", cfg.Autopilot)
+	}
+}
+
+func TestValidateMediaSemanticDirect(t *testing.T) {
+	// Ensures semantic validation catches invalid values even without schema pass.
+	verr := &ValidationError{Key: KeyMedia}
+	validateMedia([]byte(`{
+		"storage": {"backend": "s3", "s3": {"endpoint": "", "bucket": "", "region": ""}},
+		"autopilot": {"dailyTime": "24:00", "lookbackDays": 3, "maxPostsPerDay": 15, "preferredMediaKind": "bad", "targetPlatforms": ["Invalid!"]}
+	}`), verr)
+	err := verr.orNil()
+	if err == nil {
+		t.Fatal("expected semantic validation error")
+	}
+	for _, p := range []string{
+		"storage.s3.endpoint",
+		"storage.s3.bucket",
+		"storage.s3.region",
+		"autopilot.dailyTime",
+		"autopilot.lookbackDays",
+		"autopilot.maxPostsPerDay",
+		"autopilot.preferredMediaKind",
+		"autopilot.targetPlatforms.0",
+	} {
+		if !hasPath(err, p) {
+			t.Errorf("missing path %q in %v", p, fieldPaths(err))
+		}
 	}
 }

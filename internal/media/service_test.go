@@ -997,3 +997,218 @@ func TestServiceRecoverStuckJobsAndCleanupExpired(t *testing.T) {
 		t.Fatalf("expected expired file deleted, got %v", err)
 	}
 }
+
+type fakeStorageSecrets struct {
+	creds S3Credentials
+	err   error
+}
+
+func (f *fakeStorageSecrets) MediaStorageCredentials(_ context.Context) (S3Credentials, error) {
+	if f.err != nil {
+		return S3Credentials{}, f.err
+	}
+	return f.creds, nil
+}
+
+func (f *fakeStorageSecrets) HasMediaStorageCredentials(_ context.Context) (bool, error) {
+	if f.err != nil {
+		return false, f.err
+	}
+	return f.creds.AccessKeyID != "" && f.creds.SecretAccessKey != "", nil
+}
+
+func TestServiceStorageStatusAndProbe(t *testing.T) {
+	if DefaultRetentionDays != 60 {
+		t.Fatalf("DefaultRetentionDays = %d, want 60", DefaultRetentionDays)
+	}
+	ctx := context.Background()
+	local, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Local backend status & probe.
+	localSvc := NewService(ServiceOptions{
+		Storage: local,
+		Config:  func() Config { return Config{} },
+		Muxer:   NewMuxer(WithFFmpegBinary("")),
+	})
+	defer localSvc.Close()
+
+	lst := localSvc.StorageStatus(ctx)
+	if lst.Backend != "local" || !lst.Configured || !lst.Healthy || lst.RetentionDays != 60 {
+		t.Fatalf("unexpected local status: %+v", lst)
+	}
+	lprobe, err := localSvc.TestStorage(ctx)
+	if err != nil || !lprobe.OK || lprobe.Backend != "local" {
+		t.Fatalf("local probe failed: %+v %v", lprobe, err)
+	}
+
+	// Hybrid backend with fake S3 server.
+	fakeS3 := newFakeS3Server(t, "zenitcast-media", true, "")
+	const secretKey = "s3-super-secret-value-xyz"
+	secrets := &fakeStorageSecrets{}
+	cfg := Config{
+		Storage: StorageConfig{
+			Backend: "hybrid",
+			S3: S3StorageSettings{
+				Endpoint:     fakeS3.server.URL,
+				Region:       "eu-central-1",
+				Bucket:       "zenitcast-media",
+				Prefix:       "assets",
+				PathStyle:    true,
+				AllowPrivate: true,
+			},
+		},
+	}
+	svc := NewService(ServiceOptions{
+		Storage:        local,
+		StorageSecrets: secrets,
+		Config:         func() Config { return cfg },
+		TestS3Client:   fakeS3.server.Client(),
+		Muxer:          NewMuxer(WithFFmpegBinary("")),
+	})
+	defer svc.Close()
+
+	// Missing credentials reported cleanly as unconfigured.
+	stMissing := svc.StorageStatus(ctx)
+	if stMissing.Backend != "hybrid" || stMissing.Configured || stMissing.Healthy || !stMissing.LocalMirror || stMissing.RetentionDays != 60 {
+		t.Fatalf("unexpected unconfigured hybrid status: %+v", stMissing)
+	}
+
+	secrets.creds = S3Credentials{
+		AccessKeyID:     "AKIA-TEST-KEY",
+		SecretAccessKey: secretKey,
+	}
+	stOK := svc.StorageStatus(ctx)
+	if stOK.Backend != "hybrid" || !stOK.Configured || !stOK.Healthy || stOK.Bucket != "zenitcast-media" || stOK.Region != "eu-central-1" || stOK.Prefix != "assets" || !stOK.LocalMirror || stOK.RetentionDays != 60 {
+		t.Fatalf("unexpected hybrid status: %+v", stOK)
+	}
+	if strings.Contains(stOK.Message, secretKey) {
+		t.Fatalf("secret leaked in storage status message: %q", stOK.Message)
+	}
+
+	probe, err := svc.TestStorage(ctx)
+	if err != nil || !probe.OK || probe.Backend != "hybrid" {
+		t.Fatalf("hybrid probe failed: %+v %v", probe, err)
+	}
+}
+
+func TestServiceHybridS3RetentionCleanup60Days(t *testing.T) {
+	ctx := context.Background()
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: "mastodon", Text: "S3 retention"}
+	ms := newFakeMediaStore(draft)
+	local, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeS3 := newFakeS3Server(t, "zenitcast-media", true, "")
+	secrets := &fakeStorageSecrets{
+		creds: S3Credentials{
+			AccessKeyID:     "AKIA-TEST",
+			SecretAccessKey: "SECRET-TEST",
+		},
+	}
+	svc := NewService(ServiceOptions{
+		Storage:        local,
+		StorageSecrets: secrets,
+		TestS3Client:   fakeS3.server.Client(),
+		Config: func() Config {
+			return Config{
+				Storage: StorageConfig{
+					Backend: "hybrid",
+					S3: S3StorageSettings{
+						Endpoint:     fakeS3.server.URL,
+						Region:       "eu-central-1",
+						Bucket:       "zenitcast-media",
+						Prefix:       "media",
+						PathStyle:    true,
+						AllowPrivate: true,
+					},
+				},
+			}
+		},
+		Muxer: NewMuxer(WithFFmpegBinary("")),
+	}).withStore(ms)
+	defer svc.Close()
+
+	// Upload a fresh asset through HybridStorage (S3 + local mirror).
+	recentAsset, err := svc.Upload(ctx, draft.ID, testPNGBytes(t), domain.MediaKindImage, "recent", "tester")
+	if err != nil {
+		t.Fatalf("Upload recent: %v", err)
+	}
+	// Upload an asset that we age past 60 days.
+	expiredAsset, err := svc.Upload(ctx, draft.ID, testPNGBytes(t), domain.MediaKindImage, "expired", "tester")
+	if err != nil {
+		t.Fatalf("Upload expired: %v", err)
+	}
+	// Place an orphan object directly in S3 older than 60 days.
+	now := time.Now().UTC()
+	orphanFullKey := "media/drafts/" + draft.ID.String() + "/orphan.png"
+	fakeS3.mu.Lock()
+	fakeS3.objects[orphanFullKey] = fakeS3Object{
+		data:        testPNGBytes(t),
+		contentType: "image/png",
+		modTime:     now.Add(-75 * 24 * time.Hour),
+		etag:        "orphan-etag",
+	}
+	// Age expired DB row and S3 object timestamps.
+	expFullKey := "media/" + expiredAsset.StorageKey
+	if obj, ok := fakeS3.objects[expFullKey]; ok {
+		obj.modTime = now.Add(-65 * 24 * time.Hour)
+		fakeS3.objects[expFullKey] = obj
+	}
+	recFullKey := "media/" + recentAsset.StorageKey
+	if obj, ok := fakeS3.objects[recFullKey]; ok {
+		obj.modTime = now.Add(-10 * 24 * time.Hour)
+		fakeS3.objects[recFullKey] = obj
+	}
+	fakeS3.mu.Unlock()
+
+	ms.mu.Lock()
+	ms.assets[expiredAsset.ID].CreatedAt = now.Add(-65 * 24 * time.Hour)
+	ms.assets[expiredAsset.ID].UpdatedAt = now.Add(-65 * 24 * time.Hour)
+	ms.assets[recentAsset.ID].CreatedAt = now.Add(-10 * 24 * time.Hour)
+	ms.assets[recentAsset.ID].UpdatedAt = now.Add(-10 * 24 * time.Hour)
+	ms.mu.Unlock()
+
+	// Verify OpenAsset reads cleanly in hybrid mode.
+	_, rc, info, err := svc.OpenAsset(ctx, recentAsset.ID)
+	if err != nil {
+		t.Fatalf("OpenAsset recent: %v", err)
+	}
+	_ = rc.Close()
+	if info.Size() == 0 {
+		t.Fatal("expected non-empty recent asset")
+	}
+
+	deleted, err := svc.CleanupExpired(ctx, now)
+	if err != nil {
+		t.Fatalf("CleanupExpired: %v", err)
+	}
+	if deleted < 2 {
+		t.Fatalf("CleanupExpired deleted = %d, want >= 2 (expired asset + orphan)", deleted)
+	}
+
+	if _, err := svc.GetAsset(ctx, expiredAsset.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected expired DB row deleted, got %v", err)
+	}
+	if _, err := svc.GetAsset(ctx, recentAsset.ID); err != nil {
+		t.Fatalf("expected recent DB row retained, got %v", err)
+	}
+
+	fakeS3.mu.Lock()
+	_, expExists := fakeS3.objects[expFullKey]
+	_, orphanExists := fakeS3.objects[orphanFullKey]
+	_, recExists := fakeS3.objects[recFullKey]
+	fakeS3.mu.Unlock()
+	if expExists {
+		t.Fatalf("expected expired S3 object %q deleted", expFullKey)
+	}
+	if orphanExists {
+		t.Fatalf("expected orphan S3 object %q deleted", orphanFullKey)
+	}
+	if !recExists {
+		t.Fatalf("expected recent S3 object %q retained", recFullKey)
+	}
+}

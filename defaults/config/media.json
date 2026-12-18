@@ -76,7 +76,32 @@
     "maxVideoMB": 200,
     "maxAudioMB": 32,
     "maxAssetsPerDraft": 12,
-    "retentionDays": 90,
+    "retentionDays": 60,
     "brandVisualStyle": ""
+  },
+  "storage": {
+    "backend": "local",
+    "retentionDays": 60,
+    "s3": {
+      "endpoint": "",
+      "region": "eu-central-1",
+      "bucket": "",
+      "prefix": "zenitcast/media",
+      "pathStyle": true,
+      "allowPrivate": false,
+      "timeoutSeconds": 60,
+      "localMirror": true
+    }
+  },
+  "autopilot": {
+    "enabled": false,
+    "dailyTime": "09:00",
+    "lookbackDays": 60,
+    "maxPostsPerDay": 1,
+    "targetPlatforms": [],
+    "preferredMediaKind": "auto",
+    "includeAudio": false,
+    "autoApprove": false,
+    "autoSchedule": false
   }
 }
