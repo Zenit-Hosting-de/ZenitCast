@@ -15,6 +15,7 @@ Funktionen, die noch nicht fertig sind, sind mit **(geplant)** markiert.
 5. [Quellen](#5-quellen)
 6. [Von der Idee zum Entwurf](#6-von-der-idee-zum-entwurf)
    - [Medien-Studio (Bild, Video & optionales Audio)](#medien-studio-und-medien-ki)
+   - [Stil & Autonomie (`/studio`)](#stil-und-autonomie-studio)
 7. [Freigabe](#7-freigabe)
 8. [Planen: Zeitslots und Wiederholungen](#8-planen-zeitslots-und-wiederholungen)
 9. [Veröffentlichen](#9-veröffentlichen)
@@ -336,6 +337,15 @@ Im Entwurfs-Editor findest du das **Medien-Studio** für Bilder, Videos und opti
 - **Galerie, Auswahl & Barrierefreiheit:** Die Galerie zeigt oben den Badge **X ausgewählt für Post** (oder **0 ausgewählt**) sowie **Alt-Text fehlt** an ausgewählten Bildern/Videos ohne Alternativtext. Die Reihenfolge änderst du mit **Nach oben** / **Nach unten**, fehlgeschlagene Assets startest du direkt mit **Erneut versuchen** neu. Pflege den **Alt-Text** direkt bei der Generierung oder nachträglich an jedem Asset (**Alt-Text speichern**); Änderungen aktualisieren die Entwurfs-Validierung live.
 - **Verwaltung (`/media-ai`):** Auf der Seite **Medien-KI & MCP** sehen Admins oben eine KPI-Status-Übersicht (aktive Direkt-Provider, konfigurierte MCP-Server, freigegebene Tools, FFmpeg-Muxing) und den Schnelllink **Medien-Konfiguration öffnen** (`/settings`). API-Schlüssel (`media.provider`) und MCP-Secrets (`token`, `headers`, `env`) werden dort nur schreibend und verschlüsselt hinterlegt. Mit **Prüfen** (einzeln) oder **Alle MCP-Server testen** (alle aktiven Server auf einmal) fragen Admins verfügbare Tools inkl. Protokoll-/Latenz-Diagnose ab. Die Tool-Liste bietet das Feld **Tools filtern** sowie einen aufklappbaren **`inputSchema`**-Inspektor; ausführbar sind nur Tools, die in der Konfiguration `media` unter `allowedTools` stehen.
 - **S3 Object Storage & 60-Tage-Aufbewahrung (`/media-ai`):** Im Abschnitt **S3 Object Storage & 60-Tage-Aufbewahrung** siehst du das aktive Speicher-Backend (**Lokal**, **S3** oder **Hybrid (S3 + lokal)**), Bucket, Endpoint, Region, Präfix und die automatische Aufbewahrungsdauer (Standard **60 Tage** über S3 und lokalen Speicher). Admins können dort S3-Zugangsdaten (`accessKeyId`, `secretAccessKey`, optionales `sessionToken`) verschlüsselt hinterlegen oder entfernen und mit **S3-Verbindung testen** einen Live-Schreib-/Lese-/Lösch-Test auslösen.
+
+### Stil und Autonomie (`/studio`)
+
+Unter **`/studio` („Stil & Autonomie“)** bündelt ZenitCast Einrichtung, Markenstil-Import, Optimal-Standards und die Live-Übersicht aller Backend-Daten in vier Tabs (vollständige Copy-Paste-Referenz: [BACKEND_DATA_GUIDE.md](BACKEND_DATA_GUIDE.md)):
+
+1. **Übersicht & Assistent:** Zeigt die Gesamt-Bereitschaft in Prozent, Kennzahlen (**Bereitschaft**, **Schritte bereit**, **Autonom-Modus**, **Aufbewahrung**) sowie die 4 geführten Einrichtungsschritte (**Instagram- oder Social-Konto verbinden**, **Markenstil importieren**, **Google Flow (Bild- & Video-KI) verbinden**, **S3 60-Tage-Speicher & Täglicher Autopilot**) mit Status-Badge (**Bereit**, **Einrichten**, **Optional**) und Direktlinks.
+2. **Stil-Import (Instagram & Konten):** Analysiert die letzten Beiträge (Standard: 12, max. 25) eines verbundenen Instagram-Business-/Creator-Kontos (alternativ Bluesky/Mastodon) oder manuelle **Beispiel-Captions** samt **Stil-Hinweisen** — zunächst sicher als Vorschau (`POST /api/media/style/import`). Im **Stil-Profil-Editor** lassen sich Farbpalette (Hex), Bildstil, Lichtstimmung, Komposition, Seitenverhältnis, Medientyp, Tonalität, Schreibstil, Emoji-Nutzung, CTA-Stil, Marken-Hashtags sowie Do-/Don't-Regeln feinschleifen und per Admin speichern (`PUT /api/media/style`). Editoren sehen den Vorschau-Modus, Reviewer eine schreibgeschützte Ansicht.
+3. **Optimal-Konfiguration:** Ermöglicht Admins das Pflegen von **S3 Object Storage & 60-Tage-Aufbewahrung**, **Täglicher Post (Autopilot)** (inkl. **Sicherheitsmodus**: *Review-Queue (Optimal-Start)* vs. *Vollautonom (Auto-Freigabe & Einplanen)* mit Sicherheitsabfrage) sowie **Google Flow & Medien-Standards** (Nano-Banana-/Veo-Standardmodelle, optionales GCP-Projekt/Region, Größenlimits). Optimale Standardwerte lassen sich direkt ins Formular laden und mit **Konfiguration speichern** versioniert übernehmen.
+4. **Backend-Daten & Anleitung:** Live-Checklist aller Backend-Anforderungen nach Kategorien (**Infrastruktur**, **Instagram / Meta**, **Google Flow**, **S3-Speicher**, **Optionale Provider & MCP**, **Autopilot & Insights**) — inkl. Live-Konfigurationsstatus, Herkunft (`Env`, `Vault`, `OAuth`, `UI`), Verwendungszweck, Optimal-Standard sowie kopierbarer **Callback-URL** und **OAuth-Scopes**.
 
 ## 7. Freigabe
 

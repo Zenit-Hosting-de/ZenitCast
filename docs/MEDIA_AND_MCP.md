@@ -2,6 +2,8 @@
 
 ZenitCast supports generating, uploading, managing, and publishing **images**, **videos**, **image-to-video** animations, and **100% optional audio** (TTS voiceovers, sound effects, and music) directly inside the draft review workflow. Media can be created via built-in **direct provider adapters** or any external **Model Context Protocol (MCP)** server.
 
+> **Backend Data & Setup Reference (German):** For a single copy-paste guide covering every environment variable, Vault scope, OAuth callback URL, scope list, S3 option, and optimal default, see [docs/BACKEND_DATA_GUIDE.md](BACKEND_DATA_GUIDE.md).
+
 ## Overview
 
 - **Images:** Text-to-image generation (`png`, `jpeg`, `webp`, `gif`) and manual uploads.
@@ -130,6 +132,7 @@ All secrets (provider API keys, MCP bearer tokens, custom headers, and stdio env
     "maxPostsPerDay": 1,
     "targetPlatforms": [],
     "preferredMediaKind": "auto",
+    "useImportedStyle": true,
     "includeAudio": false,
     "autoApprove": false,
     "autoSchedule": false
@@ -156,7 +159,16 @@ All secrets (provider API keys, MCP bearer tokens, custom headers, and stdio env
 | `autopilot.dailyTime` | `"09:00"` | `HH:MM` | Wall-clock daily run time in configured timezone (`Europe/Berlin` default) |
 | `autopilot.lookbackDays` | `60` | `1..365` | Insights lookback window used when picking the winning media kind |
 | `autopilot.preferredMediaKind` | `"auto"` | `"auto"`, `"none"`, `"image"`, `"video"`, `"audio"` | `"auto"` chooses the top-performing kind from the 60-day report |
+| `autopilot.useImportedStyle` | `true` | boolean | Passes tone, writing style, signature hashtags, and do-rules from `brandStyle` into daily autopilot planning |
+| `brandStyle` | *(omitted)* | `BrandStyleProfile` object | Imported visual & editorial style profile (colors, lighting, composition, aspect ratio, tone, hashtags, rules, top samples) |
 | `mcpServers` | `[]` | up to 64 items | External MCP server definitions |
+
+### Brand Style (`brandStyle`), `useImportedStyle` & `OptimalMediaConfig()`
+
+- **`brandStyle` (`domain.BrandStyleProfile`):** Stored optionally in the versioned `media` document under `media.brandStyle`. Captures `sourceAccountId`, `sourcePlatform`, `sourceHandle`, `sampleCount`, `analyzedImages`, `visualStyle`, `colorPalette`, `lightingMood`, `composition`, `preferredAspectRatio`, `preferredMediaKind`, `tone`, `writingStyle`, `emojiUsage`, `ctaStyle`, `signatureHashtags`, `doRules`, `dontRules`, `topSamples`, and `importedAt`. Import previews run via `POST /api/media/style/import` (Instagram Business/Creator recommended; Bluesky, Mastodon, and manual captions/notes also supported) and persist via `PUT /api/media/style`.
+- **`autopilot.useImportedStyle`:** Enabled by default (`true`) in `OptimalMediaConfig()`. When `brandStyle` is present, saving via `PUT /api/media/style` with `applyToDefaults: true` also copies `visualStyle` to `defaults.brandVisualStyle` and valid `preferredAspectRatio` to `defaults.aspectRatios.meta`/`.instagram`; `applyToAutopilot: true` enables `useImportedStyle` and applies valid `preferredMediaKind`.
+- **`settings.OptimalMediaConfig()` (`internal/settings/media.go`):** Curated baseline returned by `GET /api/media/settings` (`optimalDefaults`) and applied by `PUT /api/media/settings` with `resetToOptimal: true` (preserving existing `brandStyle` and `defaults.brandVisualStyle`): Google Flow defaults (`gemini-2.5-flash-image` & `veo-3.1-generate-preview`), platform-native aspect ratios (`4:5` Meta/Instagram, `16:9` elsewhere), `audioEnabledByDefault: false`, `retentionDays: 60`, `storage.backend: "local"` (ready for `hybrid` S3 in `eu-central-1`, prefix `zenitcast/media`, `localMirror: true`), and review-first daily autopilot (`enabled: false`, `dailyTime: "09:00"`, `lookbackDays: 60`, `maxPostsPerDay: 1`, `preferredMediaKind: "auto"`, `useImportedStyle: true`, `includeAudio: false`, `autoApprove: false`, `autoSchedule: false`).
+- **Studio UI (`/studio`, „Stil & Autonomie“):** Interactive 4-tab control center (`Übersicht & Assistent`, `Stil-Import (Instagram & Konten)`, `Optimal-Konfiguration`, `Backend-Daten & Anleitung`) backed by `GET /api/media/setup-guide`, `GET/PUT /api/media/style`, `POST /api/media/style/import`, and `GET/PUT /api/media/settings`.
 
 ---
 
