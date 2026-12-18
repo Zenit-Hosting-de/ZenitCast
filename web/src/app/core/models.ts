@@ -602,6 +602,35 @@ export interface MediaAsset {
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
+  stage?: string;
+  events?: MediaProgressEvent[];
+}
+
+/** One timestamped step recorded while generating or suggesting media. */
+export interface MediaProgressEvent {
+  timestamp: string;
+  stage: string;
+  level: string;
+  message: string;
+  durationMs?: number;
+}
+
+/** Summary entry returned by GET /api/media/logs. */
+export interface MediaActivityEntry {
+  assetId: string;
+  draftId: string;
+  kind: MediaKind;
+  status: MediaStatus;
+  source: MediaSource;
+  stage?: string;
+  provider?: string;
+  model?: string;
+  error?: string;
+  durationMs?: number;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  events?: MediaProgressEvent[];
 }
 
 /** Direct media generation provider metadata from GET /api/media/capabilities. */

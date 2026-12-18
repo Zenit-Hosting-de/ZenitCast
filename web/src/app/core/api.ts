@@ -39,6 +39,7 @@ import {
   MCPServerStatus,
   ManualIdeaRequest,
   MediaAsset,
+  MediaActivityEntry,
   MediaCapabilities,
   MediaConfigDoc,
   MediaGenerateRequest,
@@ -408,6 +409,9 @@ export class Api {
   // Media Studio, AI providers & MCP
   mediaCapabilities(signal?: AbortSignal): Promise<MediaCapabilities> {
     return this.http.get('/media/capabilities', { signal });
+  }
+  mediaLogs(limit = 30, signal?: AbortSignal): Promise<{ items: MediaActivityEntry[] }> {
+    return this.http.get(`/media/logs?limit=${encodeURIComponent(String(limit))}`, { signal });
   }
   suggestMediaPrompt(draftId: string, body: MediaPromptRequest): Promise<MediaPromptSuggestion> {
     return this.http.post(`/drafts/${enc(draftId)}/media/prompt`, body);

@@ -115,6 +115,7 @@ func (s *Server) routes() {
 
 	// Media and MCP.
 	s.handle("GET /api/media/capabilities", anyUser, s.mediaCapabilities)
+	s.handle("GET /api/media/logs", anyUser, s.mediaLogs)
 	s.handle("GET /api/media/setup-guide", anyUser, s.mediaSetupGuide)
 	s.handle("GET /api/media/style", anyUser, s.getMediaStyle)
 	s.handle("POST /api/media/style/import", editor, s.importMediaStyle)

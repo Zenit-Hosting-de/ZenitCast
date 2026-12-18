@@ -35,6 +35,7 @@ type fakeMediaService struct {
 	voices    []domain.MediaVoice
 	servers   []domain.MCPServerStatus
 	probed    domain.MCPServerStatus
+	logs      []domain.MediaActivityEntry
 	err       error
 
 	lastUploadKind domain.MediaKind
@@ -43,6 +44,7 @@ type fakeMediaService struct {
 	lastPatch      media.AssetPatch
 	deletedID      uuid.UUID
 	probedID       string
+	lastLogsLimit  int
 }
 
 type bytesReadSeekCloser struct {
@@ -130,6 +132,11 @@ func (f *fakeMediaService) ListMCPServers(context.Context) []domain.MCPServerSta
 func (f *fakeMediaService) ProbeMCPServer(_ context.Context, serverID string) (domain.MCPServerStatus, error) {
 	f.probedID = serverID
 	return f.probed, f.err
+}
+
+func (f *fakeMediaService) RecentLogs(limit int) []domain.MediaActivityEntry {
+	f.lastLogsLimit = limit
+	return f.logs
 }
 
 func newTestMediaServer(svc MediaService) *Server {
@@ -511,5 +518,59 @@ func TestMediaRateLimiting(t *testing.T) {
 		if bypass.Code != http.StatusOK {
 			t.Fatalf("disabled limit probe %d = %d, want 200", i, bypass.Code)
 		}
+	}
+}
+
+func TestMediaLogsEndpoint(t *testing.T) {
+	assetID := uuid.New()
+	draftID := uuid.New()
+	fake := &fakeMediaService{
+		logs: []domain.MediaActivityEntry{
+			{
+				AssetID:  assetID,
+				DraftID:  draftID,
+				Kind:     domain.MediaKindImage,
+				Status:   domain.MediaStatusGenerating,
+				Source:   domain.MediaSourceAI,
+				Stage:    "generating",
+				Provider: "gemini",
+				Model:    "gemini-2.5-flash-image",
+				Events: []domain.MediaProgressEvent{
+					{Stage: "queued", Level: "info", Message: "Eingereiht"},
+					{Stage: "generating", Level: "info", Message: "Anfrage gesendet"},
+				},
+			},
+		},
+	}
+	s := newTestMediaServer(fake)
+
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/media/logs", nil, ""))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth logs = %d, want 401", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/media/logs?limit=15", nil, domain.RoleReviewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reviewer logs = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if fake.lastLogsLimit != 15 {
+		t.Fatalf("limit = %d, want 15", fake.lastLogsLimit)
+	}
+	var payload struct {
+		Items []domain.MediaActivityEntry `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Items) != 1 || payload.Items[0].AssetID != assetID || len(payload.Items[0].Events) != 2 {
+		t.Fatalf("unexpected logs payload: %+v", payload)
+	}
+
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/media/logs?limit=999", nil, domain.RoleAdmin))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid limit = %d, want 422", rec.Code)
 	}
 }

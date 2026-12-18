@@ -293,6 +293,27 @@ func (s *Server) mediaCapabilities(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, svc.Capabilities(r.Context()))
 }
 
+func (s *Server) mediaLogs(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireMedia(w, r)
+	if svc == nil {
+		return
+	}
+	limit := 30
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 100 {
+			s.fail(w, r, invalid("limit", "Gib eine Zahl zwischen 1 und 100 ein."))
+			return
+		}
+		limit = n
+	}
+	items := svc.RecentLogs(limit)
+	if items == nil {
+		items = []domain.MediaActivityEntry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (s *Server) suggestMediaPrompt(w http.ResponseWriter, r *http.Request) {
 	svc := s.requireMedia(w, r)
 	if svc == nil {

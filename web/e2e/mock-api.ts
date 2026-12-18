@@ -1929,6 +1929,44 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       });
     }
     // Studio: Setup Guide, Brand Style Import & Optimal Settings (6 endpoints)
+    if (key === 'GET /media/logs') {
+      const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit') ?? 30)));
+      const items = state.media.slice(0, limit).map((a) => ({
+        assetId: a.id,
+        draftId: a.draftId,
+        kind: a.kind,
+        status: a.status,
+        source: a.source,
+        stage: a.status === 'failed' ? 'failed' : a.status === 'ready' ? 'ready' : 'generating',
+        provider: a.provider,
+        model: a.model,
+        error: a.error,
+        durationMs: a.status === 'ready' ? 4200 : undefined,
+        createdAt: a.createdAt,
+        updatedAt: a.updatedAt,
+        events: [
+          {
+            timestamp: a.createdAt,
+            stage: 'queued',
+            level: 'info',
+            message: 'Auftrag in Warteschlange eingereiht',
+          },
+          {
+            timestamp: a.updatedAt,
+            stage: a.status === 'failed' ? 'failed' : a.status === 'ready' ? 'ready' : 'generating',
+            level: a.status === 'failed' ? 'error' : 'info',
+            message:
+              a.status === 'failed'
+                ? `Fehlgeschlagen: ${a.error ?? 'Unbekannter Fehler'}`
+                : a.status === 'ready'
+                  ? 'Fertiggestellt in 4.2 s'
+                  : 'Anfrage an Anbieter gesendet – warte auf Antwort …',
+            durationMs: a.status === 'ready' ? 4200 : undefined,
+          },
+        ],
+      }));
+      return json(route, { items });
+    }
     if (key === 'GET /media/setup-guide') {
       const hasInstagram = state.brandStyle.accounts.some(
         (a) => a.platform === 'meta' && a.target === 'instagram' && a.status === 'connected',

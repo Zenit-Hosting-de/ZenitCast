@@ -128,6 +128,10 @@ test('Medien-KI & MCP: ADMIN manages providers and probes MCP server; EDITOR is 
   await expect(page.getByText('OpenAI Media')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Studio MCP' })).toBeVisible();
   await expect(page.getByText('generate_poster')).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 2, name: 'Live-Status & Generierungs-Logs' }),
+  ).toBeVisible();
+  await expect(page.getByRole('switch', { name: /Anbieter aktiv/ }).first()).toBeVisible();
   await checkPage(page, 'Medien-KI & MCP (Admin)');
 
   await page.getByRole('button', { name: /Verbindung & Tools testen/ }).click();

@@ -116,11 +116,42 @@ type MediaAsset struct {
 	Selected             bool        `json:"selected"`
 	SortOrder            int         `json:"sortOrder"`
 	Error                string      `json:"error,omitempty"`
-	CostHint             string      `json:"costHint,omitempty"`
-	JobID                string      `json:"jobId,omitempty"`
-	CreatedBy            string      `json:"createdBy,omitempty"`
-	CreatedAt            time.Time   `json:"createdAt"`
-	UpdatedAt            time.Time   `json:"updatedAt"`
+	CostHint             string               `json:"costHint,omitempty"`
+	JobID                string               `json:"jobId,omitempty"`
+	CreatedBy            string               `json:"createdBy,omitempty"`
+	CreatedAt            time.Time            `json:"createdAt"`
+	UpdatedAt            time.Time            `json:"updatedAt"`
+	Stage                string               `json:"stage,omitempty"`
+	Events               []MediaProgressEvent `json:"events,omitempty"`
+}
+
+// MediaProgressEvent records one timestamped lifecycle step of a media
+// generation or prompt-suggestion operation for live UI status and logs.
+type MediaProgressEvent struct {
+	Timestamp  time.Time `json:"timestamp"`
+	Stage      string    `json:"stage"`
+	Level      string    `json:"level"`
+	Message    string    `json:"message"`
+	DurationMS int64     `json:"durationMs,omitempty"`
+}
+
+// MediaActivityEntry summarizes one tracked media generation job together with
+// its step-by-step progress events for GET /api/media/logs.
+type MediaActivityEntry struct {
+	AssetID    uuid.UUID            `json:"assetId"`
+	DraftID    uuid.UUID            `json:"draftId"`
+	Kind       MediaKind            `json:"kind"`
+	Status     MediaStatus          `json:"status"`
+	Source     MediaSource          `json:"source"`
+	Stage      string               `json:"stage,omitempty"`
+	Provider   string               `json:"provider,omitempty"`
+	Model      string               `json:"model,omitempty"`
+	Error      string               `json:"error,omitempty"`
+	DurationMS int64                `json:"durationMs,omitempty"`
+	CreatedBy  string               `json:"createdBy,omitempty"`
+	CreatedAt  time.Time            `json:"createdAt"`
+	UpdatedAt  time.Time            `json:"updatedAt"`
+	Events     []MediaProgressEvent `json:"events,omitempty"`
 }
 
 // MediaAttachment is the JSON-serialised item stored inside PlatformDraft.Media.

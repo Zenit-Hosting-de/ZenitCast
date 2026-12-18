@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
 const (
@@ -497,10 +498,12 @@ func (s *Service) Status(ctx context.Context) (domain.AutopilotStatus, error) {
 
 	if s.store != nil {
 		latest, err := s.store.LatestAutopilotRun(ctx)
-		if err != nil {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return status, fmt.Errorf("autopilot: latest run: %w", err)
 		}
-		status.LastRun = latest
+		if err == nil {
+			status.LastRun = latest
+		}
 
 		recent, err := s.store.ListAutopilotRuns(ctx, 10)
 		if err != nil {

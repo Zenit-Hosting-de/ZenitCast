@@ -292,6 +292,9 @@ type Service struct {
 	metricsMu sync.RWMutex
 	metrics   *mediaMetrics
 
+	progressOnce sync.Once
+	progress     *progressTracker
+
 	storageMu    sync.Mutex
 	cachedS3Key  string
 	cachedS3     *S3Storage
@@ -350,18 +353,66 @@ func NewService(opts ServiceOptions) *Service {
 
 	baseCtx, cancel := context.WithCancel(context.Background())
 	svc := &Service{
-		opts:    opts,
-		st:      ms,
-		log:     log,
-		mcpPool: pool,
-		ownsMCP: ownsMCP,
-		muxer:   muxer,
-		sem:     make(chan struct{}, maxConc),
-		baseCtx: baseCtx,
-		cancel:  cancel,
+		opts:     opts,
+		st:       ms,
+		log:      log,
+		mcpPool:  pool,
+		ownsMCP:  ownsMCP,
+		muxer:    muxer,
+		progress: newProgressTracker(),
+		sem:      make(chan struct{}, maxConc),
+		baseCtx:  baseCtx,
+		cancel:   cancel,
 	}
 	svc.syncMCPConfig()
 	return svc
+}
+
+func (s *Service) tracker() *progressTracker {
+	s.progressOnce.Do(func() {
+		if s.progress == nil {
+			s.progress = newProgressTracker()
+		}
+	})
+	return s.progress
+}
+
+// RecentLogs returns recent media generation activity and timestamped progress
+// events, newest first.
+func (s *Service) RecentLogs(limit int) []domain.MediaActivityEntry {
+	return s.tracker().Recent(limit)
+}
+
+func (s *Service) logStep(asset domain.MediaAsset, stage, level, message string, elapsed time.Duration, secrets ...string) {
+	safeMsg := redactSecrets(message, secrets...)
+	s.tracker().Record(asset, stage, level, safeMsg, elapsed, secrets...)
+	args := []any{
+		"assetId", asset.ID,
+		"draftId", asset.DraftID,
+		"kind", asset.Kind,
+		"source", asset.Source,
+		"stage", stage,
+	}
+	if asset.Provider != "" {
+		args = append(args, "provider", asset.Provider)
+	}
+	if asset.Model != "" {
+		args = append(args, "model", asset.Model)
+	}
+	if elapsed > 0 {
+		args = append(args, "durationMs", elapsed.Milliseconds())
+	}
+	if asset.Error != "" {
+		args = append(args, "err", redactSecrets(asset.Error, secrets...))
+	}
+	switch level {
+	case "error":
+		s.log.Error(safeMsg, args...)
+	case "warn":
+		s.log.Warn(safeMsg, args...)
+	default:
+		s.log.Info(safeMsg, args...)
+	}
 }
 
 func (s *Service) config() Config {
@@ -805,7 +856,14 @@ func (s *Service) SuggestPrompt(ctx context.Context, draftID uuid.UUID, req Prom
 		return domain.MediaPromptSuggestion{}, err
 	}
 	cfg := s.config()
-	return s.opts.Prompts.SuggestMediaPrompt(ctx, PromptSuggestRequest{
+	started := time.Now()
+	s.log.Info("media prompt suggestion started",
+		"draftId", draftID,
+		"kind", req.Kind,
+		"platform", draft.Platform,
+		"includeVoiceover", req.IncludeVoiceover,
+	)
+	res, err := s.opts.Prompts.SuggestMediaPrompt(ctx, PromptSuggestRequest{
 		Draft:            *draft,
 		Kind:             req.Kind,
 		IncludeVoiceover: req.IncludeVoiceover,
@@ -813,6 +871,22 @@ func (s *Service) SuggestPrompt(ctx context.Context, draftID uuid.UUID, req Prom
 		AspectRatio:      cfg.aspectRatio(draft.Platform),
 		BrandVisualStyle: strings.TrimSpace(cfg.Defaults.BrandVisualStyle),
 	})
+	if err != nil {
+		s.log.Warn("media prompt suggestion failed",
+			"draftId", draftID,
+			"kind", req.Kind,
+			"durationMs", time.Since(started).Milliseconds(),
+			"err", redactSecrets(err.Error()),
+		)
+		return domain.MediaPromptSuggestion{}, err
+	}
+	s.log.Info("media prompt suggestion finished",
+		"draftId", draftID,
+		"kind", req.Kind,
+		"aspectRatio", res.AspectRatio,
+		"durationMs", time.Since(started).Milliseconds(),
+	)
+	return res, nil
 }
 
 // Generate validates a media generation request, creates a queued MediaAsset
@@ -935,6 +1009,7 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 	if err := s.st.CreateMediaAsset(ctx, asset); err != nil {
 		return GenerateJobResult{}, err
 	}
+	s.logStep(*asset, "queued", "info", "Auftrag in Warteschlange eingereiht", 0)
 
 	s.closeMu.Lock()
 	closed := s.closed
@@ -944,6 +1019,9 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 	s.closeMu.Unlock()
 	if closed {
 		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, "media service shutting down")
+		asset.Status = domain.MediaStatusFailed
+		asset.Error = "media service shutting down"
+		s.logStep(*asset, "failed", "error", "Abgebrochen: Dienst wird beendet", 0)
 		return GenerateJobResult{}, context.Canceled
 	}
 
@@ -952,6 +1030,7 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 		s.runGenerate(reqCopy, assetCopy, isMuxOnly)
 	}(req, *asset, muxOnly)
 
+	s.tracker().Enrich(asset)
 	return GenerateJobResult{
 		Asset: *asset,
 		JobID: jobID,
@@ -977,6 +1056,9 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 		defer func() { <-s.sem }()
 	case <-s.baseCtx.Done():
 		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(s.baseCtx), asset.ID, domain.MediaStatusFailed, "generation canceled during shutdown")
+		asset.Status = domain.MediaStatusFailed
+		asset.Error = "generation canceled during shutdown"
+		s.logStep(asset, "failed", "error", "Abgebrochen: Dienst wird beendet", 0)
 		s.recordGeneration(asset.Kind, asset.Source, "error", 0)
 		return
 	}
@@ -988,6 +1070,8 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
 	}
+	asset.Status = domain.MediaStatusGenerating
+	s.logStep(asset, "starting", "info", "Verarbeitung gestartet (Worker-Slot erhalten)", time.Since(started))
 
 	cfg := s.config()
 	s.syncMCPConfig()
@@ -999,16 +1083,27 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	)
 
 	if muxOnly {
+		s.logStep(asset, "muxing", "info", "Video und Audio werden mit ffmpeg zusammengeführt …", time.Since(started))
 		out, err = s.runMuxOnly(ctx, asset.DraftID, req, cfg)
 	} else {
+		s.logStep(asset, "auth", "info", "Anbieter und Zugangsdaten werden geladen …", time.Since(started))
 		var reg *provider.Registry
 		reg, secretsUsed, err = s.buildRegistry(ctx, cfg)
 		if err == nil {
+			target := req.Provider
+			if target == "" {
+				target = "auto"
+			}
+			if req.Model != "" {
+				target = target + "/" + req.Model
+			}
+			s.logStep(asset, "generating", "info", fmt.Sprintf("Anfrage an %s gesendet – warte auf Antwort …", target), time.Since(started), secretsUsed...)
 			out, err = s.invokeRegistry(ctx, reg, req, cfg)
 		}
 		if err == nil && req.Kind == domain.MediaKindVideo && req.AttachAudioAssetID != nil && (req.MuxWithVideo || cfg.Defaults.AutoMuxAudioWithVideo) {
+			s.logStep(asset, "muxing", "info", "Optionales Audio-Muxing mit ffmpeg …", time.Since(started), secretsUsed...)
 			if muxed, muxErr := s.tryMuxGeneratedVideo(ctx, out, *req.AttachAudioAssetID, cfg); muxErr != nil {
-				s.log.Warn("optional ffmpeg mux skipped", "assetId", asset.ID, "err", redactSecrets(muxErr.Error(), secretsUsed...))
+				s.logStep(asset, "muxing", "warn", fmt.Sprintf("Optionales Muxing übersprungen: %s", redactSecrets(muxErr.Error(), secretsUsed...)), time.Since(started), secretsUsed...)
 			} else if muxed != nil {
 				out = *muxed
 			}
@@ -1017,6 +1112,9 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 
 	if err != nil {
 		msg := redactSecrets(err.Error(), secretsUsed...)
+		asset.Status = domain.MediaStatusFailed
+		asset.Error = msg
+		s.logStep(asset, "failed", "error", fmt.Sprintf("Fehlgeschlagen: %s", msg), time.Since(started), secretsUsed...)
 		if _, uerr := s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg); uerr != nil {
 			s.log.Warn("mark media asset failed error", "assetId", asset.ID, "err", redactSecrets(uerr.Error(), secretsUsed...))
 		}
@@ -1026,11 +1124,15 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 
 	if maxBytes := cfg.maxBytesForKind(req.Kind); maxBytes > 0 && int64(len(out.Data)) > maxBytes {
 		msg := fmt.Sprintf("%s: %d bytes exceeds %s limit of %d bytes", ErrTooLarge.Error(), len(out.Data), req.Kind, maxBytes)
+		asset.Status = domain.MediaStatusFailed
+		asset.Error = msg
+		s.logStep(asset, "failed", "error", fmt.Sprintf("Dateilimit überschritten: %s", msg), time.Since(started), secretsUsed...)
 		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg)
 		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
 	}
 
+	s.logStep(asset, "storing", "info", fmt.Sprintf("Medium wird geprüft und gespeichert (%d Bytes, %s) …", len(out.Data), out.MIMEType), time.Since(started), secretsUsed...)
 	ext := ExtensionForMIME(out.MIMEType)
 	if ext == "" {
 		ext = out.Extension
@@ -1045,6 +1147,9 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 			err = fmt.Errorf("%w: media storage is not configured", ErrInvalidMedia)
 		}
 		msg := redactSecrets(err.Error(), secretsUsed...)
+		asset.Status = domain.MediaStatusFailed
+		asset.Error = msg
+		s.logStep(asset, "failed", "error", fmt.Sprintf("Speicher nicht bereit: %s", msg), time.Since(started), secretsUsed...)
 		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg)
 		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
@@ -1052,6 +1157,9 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	stored, err := activeSt.Put(ctx, key, req.Kind, out.Data)
 	if err != nil {
 		msg := redactSecrets(err.Error(), secretsUsed...)
+		asset.Status = domain.MediaStatusFailed
+		asset.Error = msg
+		s.logStep(asset, "failed", "error", fmt.Sprintf("Speichern fehlgeschlagen: %s", msg), time.Since(started), secretsUsed...)
 		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg)
 		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
@@ -1069,13 +1177,21 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	})
 	if err != nil {
 		s.log.Warn("persist media asset result failed", "assetId", asset.ID, "err", redactSecrets(err.Error(), secretsUsed...))
+		asset.Status = domain.MediaStatusFailed
+		asset.Error = redactSecrets(err.Error(), secretsUsed...)
+		s.logStep(asset, "failed", "error", "Ergebnis konnte nicht in der Datenbank gespeichert werden", time.Since(started), secretsUsed...)
 		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
 	}
+	s.logStep(asset, "syncing", "info", "Entwurf wird mit dem Medium aktualisiert …", time.Since(started), secretsUsed...)
 	if err := s.st.SyncDraftMedia(context.WithoutCancel(ctx), asset.DraftID); err != nil {
 		s.log.Warn("sync draft media failed", "draftId", asset.DraftID, "err", redactSecrets(err.Error(), secretsUsed...))
 	}
-	s.recordGeneration(asset.Kind, asset.Source, "ok", time.Since(started))
+	asset.Status = domain.MediaStatusReady
+	asset.Error = ""
+	elapsed := time.Since(started)
+	s.logStep(asset, "ready", "info", fmt.Sprintf("Fertiggestellt in %.1f s (%d Bytes, %s)", elapsed.Seconds(), stored.SizeBytes, stored.MIMEType), elapsed, secretsUsed...)
+	s.recordGeneration(asset.Kind, asset.Source, "ok", elapsed)
 }
 
 func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, req GenerateInput, cfg Config) (provider.Output, error) {
@@ -1615,9 +1731,18 @@ func (s *Service) RecoverStuckJobs(ctx context.Context, olderThan time.Duration)
 	return s.st.FailStuckMediaAssets(ctx, time.Now().Add(-olderThan), "Erzeugung nach Neustart oder Timeout unterbrochen.")
 }
 
-// ListByDraft returns all media assets belonging to draftID.
+// ListByDraft returns all media assets belonging to draftID, enriched with
+// live progress stages and recent timestamped events.
 func (s *Service) ListByDraft(ctx context.Context, draftID uuid.UUID) ([]domain.MediaAsset, error) {
-	return s.st.ListMediaAssetsByDraft(ctx, draftID)
+	items, err := s.st.ListMediaAssetsByDraft(ctx, draftID)
+	if err != nil {
+		return nil, err
+	}
+	tr := s.tracker()
+	for i := range items {
+		tr.Enrich(&items[i])
+	}
+	return items, nil
 }
 
 // GetAsset loads a single media asset by ID.

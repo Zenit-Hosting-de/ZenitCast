@@ -57,6 +57,7 @@ type MediaService interface {
 	ListVoices(ctx context.Context, providerID string) ([]domain.MediaVoice, error)
 	ListMCPServers(ctx context.Context) []domain.MCPServerStatus
 	ProbeMCPServer(ctx context.Context, serverID string) (domain.MCPServerStatus, error)
+	RecentLogs(limit int) []domain.MediaActivityEntry
 }
 
 // MediaStorageService is the subset of *media.Service used by the storage HTTP handlers.

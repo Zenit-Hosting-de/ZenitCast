@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, inject, resource, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, computed, effect, inject, resource, signal } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -16,6 +16,7 @@ import {
   ZTable,
   ZTableContainer,
   ZToast,
+  ZToggle,
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { formatDateTime, formatNumber } from '../core/format';
@@ -26,8 +27,10 @@ import {
   MCPServerSecretRequest,
   MCPServerStatus,
   MCPToolInfo,
+  MediaActivityEntry,
   MediaKind,
   MediaProviderInfo,
+  MediaStatus,
   StorageBackend,
   StorageCredentialsRequest,
   StorageProbeResult,
@@ -143,6 +146,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
     ZPanel,
     ZTable,
     ZTableContainer,
+    ZToggle,
   ],
   styles: [
     `
@@ -180,6 +184,33 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
       .google-redirect-row input {
         flex: 1 1 28ch;
         min-inline-size: 0;
+      }
+
+      .provider-toggle-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+
+      .log-list {
+        display: grid;
+        gap: var(--space-2);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .log-entry {
+        display: grid;
+        gap: var(--space-1);
+        padding: var(--space-2) var(--space-3);
+        background: var(--surface-raised);
+        border-radius: var(--radius-sm);
+      }
+
+      .log-entry--error {
+        border-inline-start: 0.25rem solid var(--danger);
       }
     `,
   ],
@@ -545,6 +576,18 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                 </dl>
 
                 @if (isAdmin()) {
+                  <div class="provider-toggle-row">
+                    <z-toggle
+                      [checked]="p.enabled"
+                      [disabled]="togglingProviderId() === p.id"
+                      [ariaLabelledby]="'provider-enabled-' + p.id"
+                      (checkedChange)="toggleProviderEnabled(p, $event)"
+                    />
+                    <span [id]="'provider-enabled-' + p.id">
+                      {{ p.enabled ? 'Anbieter aktiv' : 'Anbieter aktivieren' }}
+                    </span>
+                  </div>
+
                   <z-disclosure
                     title="API-Schlüssel verwalten"
                     [summary]="p.configured ? 'Hinterlegt (write-only)' : 'Nicht hinterlegt'"
@@ -1036,6 +1079,102 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
         }
       }
     </section>
+
+    <section class="app-content" aria-labelledby="media-logs-heading">
+      <div class="app-row mcp-section-header">
+        <h2 id="media-logs-heading" class="app-subheading">
+          Live-Status &amp; Generierungs-Logs
+        </h2>
+        <div class="z-cluster">
+          @if (hasActiveLogs()) {
+            <z-badge status="info" dot>Erzeugung läuft (aktualisiert automatisch)</z-badge>
+          }
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [loading]="mediaLogsRes.isLoading()"
+            (click)="mediaLogsRes.reload()"
+          >
+            Aktualisieren
+          </button>
+        </div>
+      </div>
+
+      @if (mediaLogsRes.error()) {
+        <app-load-error
+          [error]="mediaLogsRes.error()"
+          title="Generierungs-Logs konnten nicht geladen werden"
+          (retry)="mediaLogsRes.reload()"
+        />
+      } @else if (mediaLogsRes.isLoading() && !mediaLogsRes.hasValue()) {
+        <app-loading label="Generierungs-Logs werden geladen" [rows]="2" />
+      } @else if (mediaLogs().length === 0) {
+        <z-panel title="Keine Einträge" headingLevel="3">
+          <z-empty-state title="Noch keine Generierungen protokolliert">
+            Sobald du ein Bild, Video oder Audio erzeugst, erscheinen hier Live-Status und
+            detaillierte Schritte.
+          </z-empty-state>
+        </z-panel>
+      } @else {
+        <div class="app-content">
+          @for (entry of mediaLogs(); track entry.assetId) {
+            <z-panel
+              [title]="kindLabel(entry.kind) + ' · ' + (entry.provider || entry.source)"
+              headingLevel="3"
+            >
+              <div class="app-content">
+                <div class="z-cluster">
+                  <z-badge [status]="activityStatusBadge(entry.status)" dot>{{
+                    activityStatusLabel(entry.status)
+                  }}</z-badge>
+                  @if (entry.stage) {
+                    <z-badge status="info">{{ entry.stage }}</z-badge>
+                  }
+                  @if (entry.model) {
+                    <span class="z-mono z-subtle">{{ entry.model }}</span>
+                  }
+                  @if (entry.durationMs) {
+                    <span class="z-mono z-subtle">{{ formatMs(entry.durationMs) }}</span>
+                  }
+                  <span class="z-mono z-subtle">{{ date(entry.updatedAt) }}</span>
+                </div>
+                @if (entry.error) {
+                  <z-alert status="danger" icon="error" title="Fehler">
+                    {{ entry.error }}
+                  </z-alert>
+                }
+                @if ((entry.events ?? []).length > 0) {
+                  <z-disclosure
+                    title="Schritte &amp; Protokoll"
+                    [summary]="(entry.events ?? []).length + ' Ereignisse'"
+                    [open]="entry.status === 'queued' || entry.status === 'generating' || entry.status === 'failed'"
+                  >
+                    <ul class="log-list">
+                      @for (ev of entry.events ?? []; track $index) {
+                        <li
+                          class="log-entry"
+                          [class.log-entry--error]="ev.level === 'error'"
+                        >
+                          <div class="z-cluster">
+                            <span class="z-mono z-subtle">{{ date(ev.timestamp) }}</span>
+                            <z-badge status="neutral">{{ ev.stage }}</z-badge>
+                            @if (ev.durationMs) {
+                              <span class="z-mono z-subtle">{{ formatMs(ev.durationMs) }}</span>
+                            }
+                          </div>
+                          <span>{{ ev.message }}</span>
+                        </li>
+                      }
+                    </ul>
+                  </z-disclosure>
+                }
+              </div>
+            </z-panel>
+          }
+        </div>
+      }
+    </section>
   `,
 })
 export class MediaAiPage implements OnInit {
@@ -1045,6 +1184,7 @@ export class MediaAiPage implements OnInit {
   private readonly session = inject(Session);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly destroyRef = inject(DestroyRef);
 
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly date = formatDateTime;
@@ -1062,6 +1202,43 @@ export class MediaAiPage implements OnInit {
   protected readonly serversRes = resource({
     loader: ({ abortSignal }) => this.api.mcpServers(abortSignal),
   });
+  protected readonly mediaLogsRes = resource({
+    loader: ({ abortSignal }) => this.api.mediaLogs(30, abortSignal),
+  });
+  protected readonly mediaLogs = computed<MediaActivityEntry[]>(
+    () => resourceValue(this.mediaLogsRes)?.items ?? [],
+  );
+  protected readonly hasActiveLogs = computed(() =>
+    this.mediaLogs().some((e) => e.status === 'queued' || e.status === 'generating'),
+  );
+  protected readonly togglingProviderId = signal<string | null>(null);
+  private logsPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private logsDestroyed = false;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.logsDestroyed = true;
+      if (this.logsPollTimer !== null) {
+        clearTimeout(this.logsPollTimer);
+        this.logsPollTimer = null;
+      }
+    });
+    effect(() => {
+      if (this.hasActiveLogs()) {
+        if (this.logsPollTimer === null && !this.logsDestroyed) {
+          this.logsPollTimer = setTimeout(() => {
+            this.logsPollTimer = null;
+            if (!this.logsDestroyed && this.hasActiveLogs()) {
+              this.mediaLogsRes.reload();
+            }
+          }, 3000);
+        }
+      } else if (this.logsPollTimer !== null) {
+        clearTimeout(this.logsPollTimer);
+        this.logsPollTimer = null;
+      }
+    });
+  }
 
   protected readonly googleStatus = computed<GoogleOAuthStatus | null>(
     () => resourceValue(this.googleRes) ?? null,
@@ -1205,6 +1382,61 @@ export class MediaAiPage implements OnInit {
 
   protected updateGoogleClientDraft(field: keyof GoogleClientFormState, value: string): void {
     this.googleClientDraft.update((cur) => ({ ...cur, [field]: value }));
+  }
+
+  protected async toggleProviderEnabled(p: MediaProviderInfo, enabled: boolean): Promise<void> {
+    if (this.togglingProviderId()) {
+      return;
+    }
+    this.togglingProviderId.set(p.id);
+    try {
+      const settings = await this.api.mediaSettings();
+      const next = structuredClone(settings.config);
+      next.providers = next.providers ?? {};
+      const existing = next.providers[p.id] ?? { enabled: false };
+      next.providers[p.id] = { ...existing, enabled };
+      await this.api.saveMediaSettings({ version: settings.version, config: next });
+      this.toast.success(
+        enabled ? `${p.displayName} aktiviert` : `${p.displayName} deaktiviert`,
+      );
+      this.caps.reload();
+    } catch (e) {
+      this.toast.error(`Status nicht geändert: ${actionErrorMessage(e)}`);
+    } finally {
+      this.togglingProviderId.set(null);
+    }
+  }
+
+  protected activityStatusLabel(status: MediaStatus): string {
+    switch (status) {
+      case 'queued':
+        return 'Wartet';
+      case 'generating':
+        return 'Wird erstellt';
+      case 'ready':
+        return 'Bereit';
+      case 'failed':
+        return 'Fehler';
+    }
+  }
+
+  protected activityStatusBadge(
+    status: MediaStatus,
+  ): 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
+    switch (status) {
+      case 'ready':
+        return 'success';
+      case 'generating':
+        return 'info';
+      case 'failed':
+        return 'danger';
+      default:
+        return 'neutral';
+    }
+  }
+
+  protected formatMs(ms: number): string {
+    return `${(ms / 1000).toFixed(1)} s`;
   }
 
   protected async copyGoogleRedirectUri(uri: string): Promise<void> {

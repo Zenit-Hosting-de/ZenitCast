@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
 type memRunStore struct {
@@ -684,5 +685,29 @@ func TestSelectBestMediaKind(t *testing.T) {
 				t.Fatalf("SelectBestMediaKind(%q) = %q, want %q", tc.preferred, got, tc.want)
 			}
 		})
+	}
+}
+
+type errNotFoundLatestStore struct {
+	memRunStore
+}
+
+func (e *errNotFoundLatestStore) LatestAutopilotRun(context.Context) (*domain.AutopilotRun, error) {
+	return nil, store.ErrNotFound
+}
+
+func TestStatusHandlesNoRunsErrNotFound(t *testing.T) {
+	svc := New(Options{
+		Store: &errNotFoundLatestStore{},
+	})
+	st, err := svc.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status() returned unexpected error on ErrNotFound: %v", err)
+	}
+	if st.LastRun != nil {
+		t.Fatalf("expected LastRun == nil, got %+v", st.LastRun)
+	}
+	if st.RecentRuns == nil {
+		t.Fatal("expected non-nil RecentRuns slice")
 	}
 }

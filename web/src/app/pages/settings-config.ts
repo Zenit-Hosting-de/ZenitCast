@@ -19,6 +19,7 @@ import { Api } from '../core/api';
 import { ApiError, errorMessage } from '../core/api-client';
 import { formatDateTime } from '../core/format';
 import { ConfigDocument, ConfigHistoryEntry, ValidationDetail } from '../core/models';
+import { ConfigForm, ConfigSchemaNode } from '../shared/config-form';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { resourceValue } from '../shared/resource';
@@ -36,6 +37,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
 @Component({
   selector: 'app-settings-config',
   imports: [
+    ConfigForm,
     LoadError,
     Loading,
     ZAlert,
@@ -122,12 +124,20 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 Version <span class="z-mono">{{ doc.version }}</span> · geändert
                 {{ date(doc.updatedAt) }} von {{ doc.updatedBy || '–' }}
               </p>
+              @if (parsedObject(); as obj) {
+                <app-config-form
+                  [value]="obj"
+                  [schema]="schemaNode()"
+                  [disabled]="saving()"
+                  (valueChange)="applyVisualChange($event)"
+                />
+              }
               <z-field label="JSON" for="cfg-json" [error]="syntaxError()">
                 <textarea
                   zInput
                   mono
                   id="cfg-json"
-                  rows="24"
+                  rows="16"
                   spellcheck="false"
                   [invalid]="!!syntaxError()"
                   [value]="text()"
@@ -272,9 +282,28 @@ export class SettingsConfig {
     computation: () => '',
   });
   readonly dirty = computed(() => this.text() !== this.original());
+  protected readonly parsedObject = computed<Record<string, unknown> | null>(() => {
+    const res = parseJson(this.text());
+    if (res.error || typeof res.value !== 'object' || res.value === null || Array.isArray(res.value)) {
+      return null;
+    }
+    return res.value as Record<string, unknown>;
+  });
+  protected readonly schemaNode = computed<ConfigSchemaNode | null>(() => {
+    const s = resourceValue(this.schema);
+    if (typeof s !== 'object' || s === null || Array.isArray(s)) {
+      return null;
+    }
+    return s as ConfigSchemaNode;
+  });
 
   protected readonly date = formatDateTime;
   protected readonly message = errorMessage;
+
+  protected applyVisualChange(next: unknown): void {
+    this.syntaxError.set('');
+    this.text.set(this.pretty(next));
+  }
 
   protected pretty(value: unknown): string {
     return JSON.stringify(value, null, 2);

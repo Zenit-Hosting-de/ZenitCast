@@ -6,6 +6,11 @@ test('Einstellungen: 422 validation errors are listed by path', async ({ page, a
   await expect(page.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeVisible();
   const json = page.getByLabel('JSON');
   await expect(json).toHaveValue(/"llmLogRetentionDays": 90/);
+  // Visual config form edits sync straight into JSON.
+  await page.getByLabel('LLM-Log-Aufbewahrung (Tage)').fill('120');
+  await expect(json).toHaveValue(/"llmLogRetentionDays": 120/);
+  await page.getByLabel('LLM-Log-Aufbewahrung (Tage)').fill('90');
+  await expect(json).toHaveValue(/"llmLogRetentionDays": 90/);
   await checkPage(page, 'Einstellungen');
 
   // Syntax errors are caught locally and never sent.

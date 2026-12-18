@@ -32,7 +32,7 @@ import {
   ZToggle,
 } from 'zenit-ui';
 import { Api } from '../core/api';
-import { formatDuration, formatNumber, statusOf, BadgeStatus } from '../core/format';
+import { formatDateTime, formatDuration, formatNumber, statusOf, BadgeStatus } from '../core/format';
 import {
   GoogleFlowRequest,
   GoogleOAuthStatus,
@@ -51,7 +51,22 @@ import { LoadError } from './load-error';
 import { Loading } from './loading';
 import { resourceValue } from './resource';
 
-const POLL_INTERVAL_MS = 2500;
+const POLL_INTERVAL_MS = 1500;
+
+const STAGE_LABEL: Record<string, string> = {
+  queued: 'In Warteschlange',
+  starting: 'Verarbeitung gestartet',
+  auth: 'Zugangsdaten werden geladen',
+  generating: 'Anfrage beim Anbieter läuft',
+  keyframe_generating: 'Stufe 1: Keyframe (Nano Banana)',
+  keyframe_ready: 'Stufe 1 abgeschlossen',
+  video_generating: 'Stufe 2: Video (Veo)',
+  muxing: 'Audio-Muxing (ffmpeg)',
+  storing: 'Speicherung läuft',
+  syncing: 'Entwurf wird aktualisiert',
+  ready: 'Fertig',
+  failed: 'Fehlgeschlagen',
+};
 
 const MEDIA_STATUS: Record<MediaStatus, { label: string; badge: BadgeStatus }> = {
   queued: { label: 'Wartet', badge: 'neutral' },
@@ -206,10 +221,34 @@ function formatFileSize(bytes: number): string {
         width: 100%;
       }
       .ms-pending {
+        display: grid;
+        gap: var(--space-2);
+        justify-items: center;
+        text-align: center;
+        padding: var(--space-2);
+        color: var(--text-muted);
+      }
+      .ms-pending-row {
         display: flex;
         align-items: center;
         gap: var(--space-2);
-        color: var(--text-muted);
+      }
+      .ms-log-list {
+        display: grid;
+        gap: var(--space-2);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .ms-log-item {
+        display: grid;
+        gap: var(--space-1);
+        padding: var(--space-2);
+        background: var(--surface-raised);
+        border-radius: var(--radius-sm);
+      }
+      .ms-log-item--error {
+        border-inline-start: 0.25rem solid var(--danger);
       }
       .ms-card-actions {
         display: flex;
@@ -635,6 +674,13 @@ function formatFileSize(bytes: number): string {
               </button>
             </div>
 
+            @if (suggesting()) {
+              <z-alert status="info" icon="info" title="Prompt-Vorschlag wird erstellt …">
+                Läuft seit <span class="z-mono">{{ suggestElapsedSec() }}</span>&nbsp;s (der
+                KI-Worker benötigt typischerweise 10–20 Sekunden).
+              </z-alert>
+            }
+
             <z-field
               [label]="mode() === 'audio' ? 'Audio-Beschreibung oder Sprechtext' : 'Prompt'"
               for="ms-prompt"
@@ -1002,10 +1048,16 @@ function formatFileSize(bytes: number): string {
                       }
                     } @else if (a.status === 'queued' || a.status === 'generating') {
                       <div class="ms-pending">
-                        <z-spinner size="sm" />
-                        <span>{{
-                          a.status === 'queued' ? 'In Warteschlange…' : 'Wird erstellt…'
-                        }}</span>
+                        <div class="ms-pending-row">
+                          <z-spinner size="sm" />
+                          <span><strong>{{ stageLabel(a) }}</strong></span>
+                        </div>
+                        <span class="z-mono z-subtle">
+                          Läuft seit {{ elapsedSeconds(a) }}&nbsp;s
+                        </span>
+                        @if (latestEventMessage(a); as msg) {
+                          <span class="z-subtle">{{ msg }}</span>
+                        }
                       </div>
                     } @else {
                       <z-alert status="danger" icon="error" title="Erstellung fehlgeschlagen">
@@ -1049,6 +1101,48 @@ function formatFileSize(bytes: number): string {
                         Hinweis: Ergänze für Barrierefreiheit ein Transkript oder Untertitel.
                       </p>
                     }
+                  }
+
+                  @if ((a.events ?? []).length > 0 || a.error) {
+                    <z-disclosure
+                      title="Generierungs-Protokoll"
+                      [summary]="logSummary(a)"
+                      [open]="a.status === 'queued' || a.status === 'generating' || a.status === 'failed'"
+                    >
+                      <div class="app-content">
+                        @if ((a.events ?? []).length > 0) {
+                          <ul class="ms-log-list">
+                            @for (ev of a.events ?? []; track $index) {
+                              <li
+                                class="ms-log-item"
+                                [class.ms-log-item--error]="ev.level === 'error'"
+                              >
+                                <div class="z-cluster">
+                                  <span class="z-mono z-subtle">{{ dateTime(ev.timestamp) }}</span>
+                                  <z-badge status="neutral">{{ stageName(ev.stage) }}</z-badge>
+                                  @if (ev.durationMs) {
+                                    <span class="z-mono z-subtle">{{ formatMs(ev.durationMs) }}</span>
+                                  }
+                                </div>
+                                <span>{{ ev.message }}</span>
+                              </li>
+                            }
+                          </ul>
+                        } @else if (a.error) {
+                          <p class="app-text z-subtle">{{ a.error }}</p>
+                        }
+                        <div>
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            (click)="copyAssetLog(a)"
+                          >
+                            Protokoll kopieren
+                          </button>
+                        </div>
+                      </div>
+                    </z-disclosure>
                   }
 
                   @if (canEdit()) {
@@ -1255,6 +1349,11 @@ export class MediaStudio {
   private dragDepth = 0;
   private lastPendingCount = 0;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private suggestTimer: ReturnType<typeof setInterval> | null = null;
+  protected readonly nowTick = signal(Date.now());
+  protected readonly suggestElapsedSec = signal(0);
+  protected readonly dateTime = formatDateTime;
   private destroyed = false;
 
   protected readonly caps = resource({
@@ -1509,20 +1608,115 @@ export class MediaStudio {
     this.destroyRef.onDestroy(() => {
       this.destroyed = true;
       this.stopPolling();
+      this.stopTickTimer();
+      this.stopSuggestTimer();
     });
 
     effect(() => {
       const pending = this.pendingCount();
       if (pending > 0) {
         this.schedulePoll();
+        this.startTickTimer();
       } else {
         this.stopPolling();
+        this.stopTickTimer();
       }
       if (this.lastPendingCount > 0 && pending < this.lastPendingCount) {
         this.mediaChanged.emit();
       }
       this.lastPendingCount = pending;
     });
+  }
+
+  private startTickTimer(): void {
+    if (this.destroyed || this.tickTimer !== null) {
+      return;
+    }
+    this.nowTick.set(Date.now());
+    this.tickTimer = setInterval(() => {
+      if (!this.destroyed) {
+        this.nowTick.set(Date.now());
+      }
+    }, 1000);
+  }
+
+  private stopTickTimer(): void {
+    if (this.tickTimer !== null) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+  }
+
+  private startSuggestTimer(): void {
+    this.stopSuggestTimer();
+    this.suggestElapsedSec.set(0);
+    const started = Date.now();
+    this.suggestTimer = setInterval(() => {
+      if (!this.destroyed) {
+        this.suggestElapsedSec.set(Math.max(0, Math.floor((Date.now() - started) / 1000)));
+      }
+    }, 1000);
+  }
+
+  private stopSuggestTimer(): void {
+    if (this.suggestTimer !== null) {
+      clearInterval(this.suggestTimer);
+      this.suggestTimer = null;
+    }
+  }
+
+  protected stageName(stage: string): string {
+    return STAGE_LABEL[stage] ?? stage;
+  }
+
+  protected stageLabel(asset: MediaAsset): string {
+    if (asset.stage) {
+      return this.stageName(asset.stage);
+    }
+    return asset.status === 'queued' ? 'In Warteschlange' : 'Wird erstellt…';
+  }
+
+  protected elapsedSeconds(asset: MediaAsset): number {
+    const start = Date.parse(asset.createdAt);
+    if (!Number.isFinite(start)) {
+      return 0;
+    }
+    return Math.max(0, Math.floor((this.nowTick() - start) / 1000));
+  }
+
+  protected latestEventMessage(asset: MediaAsset): string {
+    const events = asset.events;
+    if (!events || events.length === 0) {
+      return '';
+    }
+    return events[events.length - 1].message;
+  }
+
+  protected logSummary(asset: MediaAsset): string {
+    const n = (asset.events ?? []).length;
+    if (n > 0) {
+      return n === 1 ? '1 Schritt' : `${n} Schritte`;
+    }
+    return 'Fehlerdetails';
+  }
+
+  protected formatMs(ms: number): string {
+    return `${(ms / 1000).toFixed(1)} s`;
+  }
+
+  protected async copyAssetLog(asset: MediaAsset): Promise<void> {
+    const lines = (asset.events ?? []).map(
+      (ev) => `[${ev.timestamp}] [${ev.level}] ${ev.stage}: ${ev.message}`,
+    );
+    if (lines.length === 0 && asset.error) {
+      lines.push(`[error] ${asset.error}`);
+    }
+    try {
+      await globalThis.navigator?.clipboard?.writeText(lines.join('\n'));
+      this.toast.success('Protokoll kopiert');
+    } catch {
+      this.toast.error('Protokoll konnte nicht kopiert werden.');
+    }
   }
 
   private schedulePoll(): void {
@@ -1722,6 +1916,7 @@ export class MediaStudio {
       return;
     }
     this.suggesting.set(true);
+    this.startSuggestTimer();
     try {
       const suggestion = await this.api.suggestMediaPrompt(this.draftId(), {
         kind: currentMode,
@@ -1755,6 +1950,7 @@ export class MediaStudio {
     } catch (e) {
       this.toast.error(`Vorschlag fehlgeschlagen: ${actionErrorMessage(e)}`);
     } finally {
+      this.stopSuggestTimer();
       this.suggesting.set(false);
     }
   }

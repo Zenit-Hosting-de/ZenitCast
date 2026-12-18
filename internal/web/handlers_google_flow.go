@@ -16,6 +16,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
 )
 
 var (
@@ -321,9 +322,63 @@ func (s *Server) googleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		fail("store_failed")
 		return
 	}
+	s.autoEnableGeminiProvider(r.Context(), p.Actor)
 	_ = s.opts.Audit.Log(r.Context(), p.Actor, auditActionGoogleOAuthConnect, auditTargetGoogleOAuth, "token",
 		map[string]any{"connected": true, "email": tok.Email})
 	s.googleOAuthRedirect(w, r, "google=connected")
+}
+
+// autoEnableGeminiProvider turns on providers.gemini.enabled in the media
+// configuration after a successful Google OAuth connection so users can
+// generate images and videos immediately without editing JSON manually.
+// Failures are logged and never fail the OAuth callback.
+func (s *Server) autoEnableGeminiProvider(ctx context.Context, actor string) {
+	if s.opts.Settings == nil {
+		return
+	}
+	doc, err := s.opts.Settings.Get(ctx, "media")
+	if err != nil {
+		s.log.Warn("auto-enable gemini: load media config failed", "err", err)
+		return
+	}
+	var cfg settings.MediaConfig
+	if len(doc.Data) > 0 {
+		if err := json.Unmarshal(doc.Data, &cfg); err != nil {
+			s.log.Warn("auto-enable gemini: parse media config failed", "err", err)
+			return
+		}
+	}
+	if cfg.Providers == nil {
+		cfg.Providers = make(map[string]settings.MediaProviderConfig)
+	}
+	g := cfg.Providers["gemini"]
+	if g.Enabled {
+		return
+	}
+	g.Enabled = true
+	if strings.TrimSpace(g.BaseURL) == "" {
+		g.BaseURL = "https://generativelanguage.googleapis.com/v1beta"
+	}
+	if strings.TrimSpace(g.DefaultImageModel) == "" {
+		g.DefaultImageModel = "gemini-2.5-flash-image"
+	}
+	if strings.TrimSpace(g.DefaultVideoModel) == "" {
+		g.DefaultVideoModel = "veo-3.1-generate-preview"
+	}
+	if g.TimeoutSeconds <= 0 {
+		g.TimeoutSeconds = 300
+	}
+	cfg.Providers["gemini"] = g
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		s.log.Warn("auto-enable gemini: marshal media config failed", "err", err)
+		return
+	}
+	if _, err := s.opts.Settings.Save(ctx, "media", raw, doc.Version, actor, "Google Flow via OAuth verbunden"); err != nil {
+		s.log.Warn("auto-enable gemini: save media config failed", "err", err)
+		return
+	}
+	s.log.Info("auto-enabled gemini provider after google oauth login", "actor", actor)
 }
 
 func (s *Server) deleteGoogleOAuth(w http.ResponseWriter, r *http.Request) {
