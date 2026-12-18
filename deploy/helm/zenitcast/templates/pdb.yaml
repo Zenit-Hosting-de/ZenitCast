@@ -1,0 +1,23 @@
+{{- if and .Values.app.pdb.enabled (gt (int .Values.app.replicaCount) 1) }}
+{{- if and (not (kindIs "invalid" .Values.app.pdb.minAvailable)) (not (kindIs "invalid" .Values.app.pdb.maxUnavailable)) }}
+{{- fail "app.pdb.minAvailable and app.pdb.maxUnavailable cannot both be set" }}
+{{- end }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "zenitcast.fullname" . }}-app
+  labels:
+    {{- include "zenitcast.labels" . | nindent 4 }}
+    app.kubernetes.io/component: app
+spec:
+  {{- if not (kindIs "invalid" .Values.app.pdb.minAvailable) }}
+  minAvailable: {{ if kindIs "string" .Values.app.pdb.minAvailable }}{{ .Values.app.pdb.minAvailable | quote }}{{ else }}{{ int .Values.app.pdb.minAvailable }}{{ end }}
+  {{- else if not (kindIs "invalid" .Values.app.pdb.maxUnavailable) }}
+  maxUnavailable: {{ if kindIs "string" .Values.app.pdb.maxUnavailable }}{{ .Values.app.pdb.maxUnavailable | quote }}{{ else }}{{ int .Values.app.pdb.maxUnavailable }}{{ end }}
+  {{- else }}
+  minAvailable: 1
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "app") | nindent 6 }}
+{{- end }}

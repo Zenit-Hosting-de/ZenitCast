@@ -11,7 +11,9 @@
     },
     "annotations": {
       "zenitcast.io/note": "Replace host, TLS secret and ingressClassName for your cluster. The login console uses WebSockets on /api/ws/. Credential archive uploads are up to 16 MiB, so the body size limit is raised above the ingress-nginx default of 1m.",
-      "nginx.ingress.kubernetes.io/proxy-body-size": "17m"
+      "nginx.ingress.kubernetes.io/proxy-body-size": "17m",
+      "nginx.ingress.kubernetes.io/proxy-read-timeout": "3600",
+      "nginx.ingress.kubernetes.io/proxy-send-timeout": "3600"
     }
   },
   "spec": {

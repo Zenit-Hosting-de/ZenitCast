@@ -8,7 +8,7 @@
       "environment": {
         "ZENITCAST_ROLE": "app",
         "ZENITCAST_DATABASE_URL": "${ZENITCAST_DATABASE_URL:-postgres://zenitcast:${POSTGRES_PASSWORD:-}@postgres:5432/zenitcast?sslmode=disable}",
-        "ZENITCAST_REDIS_URL": "${ZENITCAST_REDIS_URL:-redis://redis:6379/0}",
+        "ZENITCAST_REDIS_URL": "${ZENITCAST_REDIS_URL:-redis://${REDIS_PASSWORD:+:${REDIS_PASSWORD}@}redis:6379/0}",
         "ZENITCAST_REDIS_PREFIX": "${ZENITCAST_REDIS_PREFIX:-zc:}",
         "ZENITCAST_ENCRYPTION_KEY": "${ZENITCAST_ENCRYPTION_KEY:?set ZENITCAST_ENCRYPTION_KEY (openssl rand -base64 32)}",
         "ZENITCAST_ENCRYPTION_KEY_OLD": "${ZENITCAST_ENCRYPTION_KEY_OLD:-}",
@@ -30,6 +30,14 @@
       "tmpfs": ["/tmp"],
       "security_opt": ["no-new-privileges:true"],
       "cap_drop": ["ALL"],
+      "mem_limit": "512m",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
       "depends_on": {
         "postgres": { "condition": "service_healthy", "required": false },
         "redis": { "condition": "service_healthy", "required": false }
@@ -42,7 +50,7 @@
       "environment": {
         "ZENITCAST_ROLE": "worker",
         "TZ": "${ZENITCAST_WORKER_TZ:-}",
-        "ZENITCAST_REDIS_URL": "${ZENITCAST_REDIS_URL:-redis://redis:6379/0}",
+        "ZENITCAST_REDIS_URL": "${ZENITCAST_REDIS_URL:-redis://${REDIS_PASSWORD:+:${REDIS_PASSWORD}@}redis:6379/0}",
         "ZENITCAST_REDIS_PREFIX": "${ZENITCAST_REDIS_PREFIX:-zc:}",
         "ZENITCAST_LISTEN_ADDR": ":8080",
         "ZENITCAST_METRICS_ADDR": "${ZENITCAST_METRICS_ADDR:-}",
@@ -56,6 +64,14 @@
       "tmpfs": ["/tmp"],
       "security_opt": ["no-new-privileges:true"],
       "cap_drop": ["ALL"],
+      "mem_limit": "2g",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
       "depends_on": {
         "redis": { "condition": "service_healthy", "required": false }
       }
@@ -70,6 +86,15 @@
         "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env - new install: openssl rand -hex 24, existing install that had none: zenitcast (the old default the database was created with), external database: any value}"
       },
       "volumes": ["postgres-data:/var/lib/postgresql/data"],
+      "security_opt": ["no-new-privileges:true"],
+      "mem_limit": "512m",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
       "healthcheck": {
         "test": ["CMD-SHELL", "pg_isready -U zenitcast -d zenitcast"],
         "interval": "5s",
@@ -81,10 +106,26 @@
       "image": "redis:7-alpine",
       "profiles": ["deps"],
       "restart": "unless-stopped",
-      "command": ["redis-server", "--appendonly", "yes"],
+      "environment": {
+        "REDIS_PASSWORD": "${REDIS_PASSWORD:-}"
+      },
+      "command": [
+        "sh",
+        "-c",
+        "if [ -n \"$$REDIS_PASSWORD\" ]; then esc=$$(printf '%s' \"$$REDIS_PASSWORD\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g'); exec redis-server - --appendonly yes <<EOF\nrequirepass \"$$esc\"\nEOF\nelse exec redis-server --appendonly yes; fi"
+      ],
       "volumes": ["redis-data:/data"],
+      "security_opt": ["no-new-privileges:true"],
+      "mem_limit": "512m",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
       "healthcheck": {
-        "test": ["CMD", "redis-cli", "ping"],
+        "test": ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping; else redis-cli ping; fi | grep -q PONG"],
         "interval": "5s",
         "timeout": "3s",
         "retries": 20
@@ -104,6 +145,14 @@
       "security_opt": ["no-new-privileges:true"],
       "cap_drop": ["ALL"],
       "cap_add": ["NET_BIND_SERVICE"],
+      "mem_limit": "256m",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
       "depends_on": {
         "app": { "condition": "service_started" }
       }

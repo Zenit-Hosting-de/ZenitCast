@@ -200,4 +200,4 @@ Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.m
 
 ## License
 
-[MIT](LICENSE) © Zenit-Hosting. Third-party licenses are listed in `THIRD_PARTY_NOTICES`, generated for each release.
+[MIT](LICENSE) © Zenit-Hosting. Third-party Go dependency licenses are listed in `THIRD_PARTY_NOTICES.csv`, generated with `go-licenses report` and published as a GitHub release asset.

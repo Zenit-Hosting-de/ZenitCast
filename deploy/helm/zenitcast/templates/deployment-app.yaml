@@ -41,6 +41,29 @@ spec:
       # finishes on shutdown instead of being retried (possible double post).
       terminationGracePeriodSeconds: 90
       {{- include "zenitcast.scheduling" . | nindent 6 }}
+      {{- if .Values.app.podAntiAffinity }}
+      affinity:
+        podAntiAffinity:
+          {{- if eq .Values.app.podAntiAffinity "hard" }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "app") | nindent 18 }}
+              topologyKey: kubernetes.io/hostname
+          {{- else if eq .Values.app.podAntiAffinity "soft" }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "zenitcast.componentSelectorLabels" (dict "root" . "component" "app") | nindent 20 }}
+                topologyKey: kubernetes.io/hostname
+          {{- end }}
+      {{- end }}
+      {{- with .Values.app.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: app
           image: {{ include "zenitcast.image" . | quote }}

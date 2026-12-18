@@ -1,7 +1,6 @@
 # ZenitCast – Architektur
 
-> Status: **Entwurf zur Abstimmung** (Revision 3). Offene Punkte stehen in [Abschnitt 17](#17-offene-fragen).
-> Bis zur Bestätigung wird kein Anwendungscode geschrieben.
+> Status: Lebende Architekturreferenz (umgesetzt). Ursprünglich offene Entwurfsfragen stehen historisch in [Abschnitt 17](#17-offene-fragen).
 
 ZenitCast erzeugt aus vorhandenen Quellen (Blog, Changelog, Status, Angebote, manuelle Ideen) Social-Media-Posts,
 lässt sie von Menschen freigeben, veröffentlicht sie zeitgesteuert über offizielle Plattform-APIs und misst den Erfolg.
@@ -103,7 +102,7 @@ ZenitCast/
 │   ├── publish/                Connector-Interface + discord/, mastodon/, meta/, linkedin/, x/, reddit/, bluesky/
 │   ├── analytics/              Metrik-Sammler, AnalyticsProvider
 │   ├── store/                  sqlc-Code, Queries, migrations/ (SQL)
-│   └── web/                    REST, WebSocket, OpenAPI, eingebettetes Frontend
+│   └── web/                    REST, WebSocket, eingebettetes Frontend
 ├── web/                        Angular-Projekt (zenit-ui)
 ├── defaults/                   Standardkonfiguration (JSON), beim ersten Start in die DB übernommen
 │   ├── schemas/                JSON-Schemas der Konfiguration und der LLM-Antworten
@@ -112,8 +111,11 @@ ZenitCast/
 │   └── examples/zenit-hosting/ Zenit-Markenstimme als Beispiel; der Kern bleibt neutral
 ├── tools/fakecli/              Fake-CLI für Tests
 ├── deploy/
-│   ├── compose/compose.json    Docker Compose (Postgres/Redis optional per Profil)
-│   └── k8s/                    Manifeste für Namespace zenitcast (JSON)
+│   ├── compose/                Docker Compose (compose.json, setup.sh, Caddyfile, example.env)
+│   ├── helm/zenitcast/         Helm-Chart (App, Worker, optional Postgres/Valkey, Ingress, NetworkPolicy, PDB, CI-Values)
+│   ├── install.sh              Geführtes Kubernetes-Installationsskript (Wrapper um das Helm-Chart)
+│   ├── k8s/                    Manifeste für Namespace zenitcast (JSON)
+│   └── test/                   Szenariotests für setup.sh und install.sh
 ├── Dockerfile
 ├── .github/                    Workflows, Dependabot, Issue-/PR-Vorlagen
 ├── LICENSE, README.md, CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md, CHANGELOG.md
@@ -147,7 +149,7 @@ die den Wert aus einer Datei liest (Docker-/Kubernetes-Secrets).
 | `ZENITCAST_GITHUB_TOKEN` | app | nein | GitHub-Token für die Changelog-Quelle (GitHub-Releases-API, höheres Rate-Limit); nur Lesezugriff nötig |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | app, worker | nein (`false`) | eigene CLI-Befehle außerhalb der Presets erlauben (siehe 5.5) |
 | `ZENITCAST_SOURCES_BLOCK_PRIVATE` | app | nein (`false`) | Quellen-Abrufe zusätzlich zu privaten Netzen (RFC 1918, `fc00::/7`, `100.64.0.0/10`) ablehnen; aus, damit Intranet-Feeds funktionieren (siehe 7) |
-| `ZENITCAST_LOG_LEVEL`, `ZENITCAST_LOG_FORMAT` | alle | nein | `info`/`debug`, `json`/`text` |
+| `ZENITCAST_LOG_LEVEL`, `ZENITCAST_LOG_FORMAT` | alle | nein | `debug`/`info`/`warn` (alias `warning`)/`error`, `json`/`text` |
 
 ### 4.2 Fachliche Konfiguration (UI + DB)
 
@@ -679,7 +681,7 @@ Passwort; alle Sitzungen dieses Benutzers werden beendet.
 | LLM | Adapter installieren/anmelden, Status, Pause aufheben, Aufruf-Log | `panel`, `console` (Installation, Login-Sitzung, Logs), `table`, `disclosure`, `pagination` |
 | Einstellungen | Konfigurationsdokumente (Formular + JSON), Historie, Export/Import, Benutzer | `tabs`, `field`, `setting`, `table`; JSON-Editor fehlt (Ersatz: `textarea[zInput]` mit Prüfung beim Speichern) |
 
-REST-API unter `/api/**`, dokumentiert per OpenAPI; das Frontend generiert seinen Client daraus.
+REST-API unter `/api/**`, dokumentiert in [docs/API.md](API.md); das Frontend nutzt einen handgeschriebenen Client.
 
 ---
 
@@ -726,7 +728,7 @@ GitLab ist nicht nötig. Alles läuft über GitHub Actions:
 
 | Workflow | Auslöser | Inhalt |
 |---|---|---|
-| `pipeline.yml` | Pull Requests (auch aus Forks), Push auf `main`, `develop`, `release/**`, Tags `v*`, wöchentlich | Prüfungen parallel (Go mit `go vet`, `staticcheck`, `go test`; Frontend; E2E; Lint mit Lizenzprüfung, `govulncheck`, `gitleaks`), dann Multi-Arch-Image (bei Pushes signiert nach `ghcr.io`, SBOM, Provenance), Helm-Installationstest auf kind, signiertes Helm-Chart (OCI) und für Tags das GitHub-Release mit Changelog; CodeQL läuft als Standard-Setup von GitHub |
+| `pipeline.yml` | Pull Requests (auch aus Forks), Push auf `main`, `develop`, `release/**`, Tags `v*`, wöchentlich | Prüfungen parallel (Go mit `go vet`, `staticcheck`, `go test`; Frontend; E2E; Lint mit Lizenzprüfung, `govulncheck`, `gitleaks`; Container-Scan mit lokalem amd64-Build, Smoke-Tests und Trivy), dann bei Pushes das Multi-Arch-Image (signiert nach `ghcr.io`, SBOM, Provenance), Helm-Installationstest auf kind (außer `schedule`), signiertes Helm-Chart (OCI, bei Pushes) und für Tags das GitHub-Release mit Changelog; CodeQL läuft als Standard-Setup von GitHub |
 | Dependabot | wöchentlich | Go-Module, npm, GitHub Actions, Docker-Basisimage |
 
 Das Deployment in euren Cluster ist bewusst kein Teil der öffentlichen CI: Ihr setzt nur den neuen Image-Tag
@@ -751,8 +753,8 @@ Das Deployment in euren Cluster ist bewusst kein Teil der öffentlichen CI: Ihr 
 - **Marke:** Name und Logo „Zenit-Hosting“ sind nicht von der MIT-Lizenz gedeckt (wie bei zenit-ui). Das Logo liegt
   nicht im Repo; die Zenit-Markenstimme liegt nur als Beispielkonfiguration bei. Forks dürfen nicht den Eindruck
   erwecken, von Zenit-Hosting zu stammen.
-- **Abhängigkeiten:** nur MIT-kompatible Lizenzen, automatisch geprüft. `THIRD_PARTY_NOTICES` wird beim Release erzeugt
-  und ins Image gelegt. Schriften (OFL) und Material Icons (Apache-2.0) bringen ihre Lizenztexte mit.
+- **Abhängigkeiten:** nur MIT-kompatible Lizenzen, automatisch geprüft. `THIRD_PARTY_NOTICES.csv` wird beim Release mit `go-licenses report` (Go-Abhängigkeiten) erzeugt
+  und als GitHub-Release-Asset veröffentlicht. Schriften (OFL) und Material Icons (Apache-2.0) bringen ihre Lizenztexte mit.
 - **Datenschutz:** ZenitCast verarbeitet vor allem eigene Inhalte. Benutzerkonten (Name, Passwort-Hash), Audit-Log und
   LLM-Logs haben einstellbare Löschfristen. Prompts gehen an den jeweiligen LLM-Anbieter; das steht in der Doku.
 - **Keine internen Details im Repo:** keine Hostnamen, Webhooks, Tokens; Secret-Scanning in der CI.

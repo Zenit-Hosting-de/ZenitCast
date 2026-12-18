@@ -106,7 +106,7 @@ web-build: web ## Alias for "web"
 
 .PHONY: web-test
 web-test: web/node_modules ## Run frontend unit tests
-	cd web && npm test -- --watch=false
+	cd web && npm test
 
 .PHONY: e2e
 e2e: web/node_modules ## Run Playwright end-to-end tests against the mock API (E2E_CHROMIUM=/path/to/chrome to use a local browser)

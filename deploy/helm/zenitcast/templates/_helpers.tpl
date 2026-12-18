@@ -126,16 +126,20 @@ tolerations:
 
 {{/* DNS egress rule. */}}
 {{- define "zenitcast.dnsEgress" -}}
+{{- with .Values.networkPolicy.dnsPodLabels }}
 - to:
+    {{- range . }}
     - namespaceSelector: {}
       podSelector:
         matchLabels:
-          k8s-app: kube-dns
+          {{- toYaml . | nindent 10 }}
+    {{- end }}
   ports:
     - protocol: UDP
       port: 53
     - protocol: TCP
       port: 53
+{{- end }}
 {{- end }}
 
 {{/* Name of the Secret with all keys. */}}

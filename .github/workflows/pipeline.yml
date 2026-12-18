@@ -5,21 +5,21 @@ name: Pipeline
 #   0. Plan     names, versions and image tags for this run; for a release tag
 #               also the release gate (tag format, commit on main or release/*,
 #               deployment files pin the version, which moving tags it may take).
-#   1. Checks   in parallel: Go, Frontend, E2E, Lint. CodeQL runs as GitHub's
-#               default setup (repository settings), not in this file.
-#   2. Image    multi-arch build once all checks passed. On push events (main,
-#               develop, release/**, v* tags) pushed by digest, signed with
-#               cosign (keyless), verified, then tagged:
+#   1. Checks   in parallel: Go, Frontend, E2E, Lint, Container scan (local
+#               amd64 build, smoke tests, Trivy CVE scan). CodeQL runs as
+#               GitHub's default setup (repository settings), not in this file.
+#   2. Image    push events only, once all checks (including Container scan)
+#               passed: multi-arch build pushed by digest, signed with cosign
+#               (keyless), verified, then tagged:
 #                 main         -> edge, sha-<short>
 #                 develop      -> develop, sha-<short>
 #                 release/X.Y  -> release-X.Y, sha-<short>
 #                 vX.Y.Z tag   -> vX.Y.Z, X.Y (highest patch only), latest
 #                                 (highest stable only)
-#               Pull requests build only; nothing is pushed.
 #   3. Kind     installs the Helm chart with deploy/install.sh and a locally
 #               built image on a kind cluster (the installer runs `helm test`),
 #               upgrades to NodePort, then --status, --uninstall and --purge
-#               (every event).
+#               (every event except schedule).
 #   4. Chart    on push events after Image and Kind: the chart, with the image
 #               pinned by digest, as signed OCI artifact
 #               oci://ghcr.io/<owner>/charts/zenitcast, version X.Y.Z for tags,
@@ -39,7 +39,7 @@ on:
     # Only semver-shaped tags; the plan job checks the exact format.
     tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
   schedule:
-    - cron: "23 4 * * 1"   # weekly: govulncheck and npm audit on main
+    - cron: "23 4 * * 1"   # weekly: govulncheck, npm audit and container Trivy scan on main
   workflow_dispatch:
 
 permissions:
@@ -254,7 +254,7 @@ jobs:
       - name: Lint
         run: npm run lint --if-present
       - name: Test
-        run: npm test -- --watch=false
+        run: npm test
         env:
           CI: "true"
       - name: Build
@@ -373,7 +373,7 @@ jobs:
         working-directory: web
         run: |
           npm ci --no-audit --no-fund --ignore-scripts
-          npx --yes license-checker-rseidelsohn@4 --production --excludePrivatePackages \
+          npx --yes license-checker-rseidelsohn@4.4.2 --production --excludePrivatePackages \
             --onlyAllow 'MIT;MIT-0;ISC;BSD-2-Clause;BSD-3-Clause;0BSD;Apache-2.0;Unlicense;CC0-1.0;BlueOak-1.0.0;Python-2.0;CC-BY-4.0;OFL-1.1'
       # Reports only vulnerabilities in code that is actually reachable, so a
       # finding is a real problem and fails the build.
@@ -394,15 +394,55 @@ jobs:
           docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.0 \
             git /repo --redact --verbose --exit-code 1
 
+  container-scan:
+    name: Container scan (Trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build image (amd64, local)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: zenitcast:ci
+          build-args: |
+            VERSION=ci
+            COMMIT=${{ github.sha }}
+          cache-from: |
+            type=gha,scope=container-scan
+            type=gha,scope=image
+          cache-to: type=gha,scope=container-scan,mode=max
+      - name: Smoke test image
+        run: |
+          docker run --rm zenitcast:ci version
+          test "$(docker image inspect zenitcast:ci --format '{{.Config.User}}')" = "10001:10001"
+          docker image inspect zenitcast:ci --format '{{json .Config.Healthcheck}}' | grep -q healthcheck
+          # Entrypoint (tini + binary) must start on a read-only root file system
+          # with only /data and /tmp writable.
+          docker run --rm --read-only --tmpfs /tmp -v zc-ci-scan-data:/data zenitcast:ci help >/dev/null
+      - name: Vulnerability scan (Trivy)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0 image --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 zenitcast:ci
+
   # --------------------------------------------------------------- 2. Image
   image:
     name: Image
-    needs: [plan, go, frontend, e2e, lint]
+    needs: [plan, go, frontend, e2e, lint, container-scan]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Write access is used only on push events (this repository's branches and
-    # tags); for pull requests the image is built and not pushed, and the token
-    # of a fork pull request is read-only anyway.
+    # Runs on push events only (this repository's branches and tags); pull
+    # requests, schedule and workflow_dispatch run only the read-only
+    # container-scan job.
     permissions:
       contents: read
       packages: write
@@ -410,7 +450,6 @@ jobs:
     outputs:
       digest: ${{ steps.build.outputs.digest }}
     env:
-      PUBLISH: ${{ needs.plan.outputs.publish }}
       IMAGE_NAME: ${{ needs.plan.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -419,7 +458,6 @@ jobs:
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: env.PUBLISH == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -454,7 +492,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          outputs: type=image,name=${{ needs.plan.outputs.image }},push-by-digest=true,name-canonical=true,push=${{ env.PUBLISH }}
+          outputs: type=image,name=${{ needs.plan.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
           build-args: |
@@ -466,9 +504,7 @@ jobs:
           cache-from: type=gha,scope=image
           cache-to: type=gha,scope=image,mode=max
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        if: env.PUBLISH == 'true'
       - name: Sign image (keyless)
-        if: env.PUBLISH == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
@@ -523,7 +559,6 @@ jobs:
           cosign attest --yes --type spdxjson --predicate zenitcast-image-linux-amd64.spdx.json "${IMAGE_NAME}@${AMD64_DIGEST}"
           cosign attest --yes --type spdxjson --predicate zenitcast-image-linux-arm64.spdx.json "${IMAGE_NAME}@${ARM64_DIGEST}"
       - name: Verify signature
-        if: env.PUBLISH == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
@@ -534,7 +569,6 @@ jobs:
       # commit is still the head of its branch, so a slower older run never
       # moves it back.
       - name: Tag image
-        if: env.PUBLISH == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           TAGS: ${{ needs.plan.outputs.tags }}
@@ -543,11 +577,11 @@ jobs:
         run: |
           tags="$TAGS"
           if [ -n "$MOVING" ]; then
-            head="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${GITHUB_REF_NAME}" --jq .object.sha || true)"
+            head="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${GITHUB_REF_NAME}" --jq .object.sha)"
             if [ "$head" = "$GITHUB_SHA" ]; then
               tags="${tags} ${MOVING}"
             else
-              echo "::warning::${GITHUB_REF_NAME} moved on to ${head:-?}; not moving ${MOVING}"
+              echo "::warning::${GITHUB_REF_NAME} moved on to ${head}; not moving ${MOVING}"
             fi
           fi
           args=()
@@ -578,6 +612,7 @@ jobs:
   # ---------------------------------------------------------------- 3. Kind
   kind:
     name: Helm install (kind)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -599,6 +634,7 @@ jobs:
             COMMIT=${{ github.sha }}
           cache-from: |
             type=gha,scope=kind
+            type=gha,scope=container-scan
             type=gha,scope=image
           cache-to: type=gha,scope=kind,mode=max
       - name: Smoke test image
@@ -619,6 +655,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
           cache: false
       # helm is built from a pinned module version, as in the Lint job.
       - name: Install helm

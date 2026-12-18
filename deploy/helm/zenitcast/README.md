@@ -144,7 +144,7 @@ Without `secrets.existingSecret` the chart creates the Secret `<fullname>` (`zen
 - **Back up the encryption key** right after the installation and store the file outside the cluster:
 
   ```sh
-  kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json
+  (umask 077; kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json)
   ```
 
   The `jq` filter drops the cluster-specific metadata, so `kubectl apply -f zenitcast-secret-backup.json` restores it
@@ -169,7 +169,7 @@ Replace the encryption key without losing the stored credentials (release `zenit
 `secrets.existingSecret` patch that Secret instead):
 
 ```sh
-kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json
+(umask 077; kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json)
 old="$(kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.encryption-key}')"
 new="$(openssl rand -base64 32 | tr -d '\n' | base64 | tr -d '\n')"
 # 1. the current key becomes encryption-key-old, a new key becomes encryption-key
@@ -367,6 +367,7 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `trustedProxies` | `""` | Trusted reverse proxy IPs/CIDRs (comma-separated) for the client IP, e.g. the pod CIDR of your ingress controller. Empty with `ingress.enabled=true`: `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`; empty without Ingress: none. An explicit value always wins. |
 | `service.type` | `"ClusterIP"` | Type of the app Service <fullname>-app (port 80): ClusterIP, NodePort or LoadBalancer. |
 | `service.nodePort` | `null` | Fixed node port (30000-32767) with type NodePort. Empty: Kubernetes picks one. |
+| `service.annotations` | `{}` | Extra annotations for the app Service. |
 | `ingress.enabled` | `false` | Create an Ingress for the app. |
 | `ingress.className` | `""` | IngressClass (e.g. nginx, traefik). Empty: cluster default. With ingress-nginx, upload and WebSocket limits are raised. |
 | `ingress.nginxAnnotations` | `"name"` | ingress-nginx annotations (proxy-body-size 17m, proxy-read/send-timeout 3600): `name` (class name contains "nginx"), `auto` (IngressClass lookup of the controller; needs get/list on IngressClasses), `true` or `false`. |
@@ -385,6 +386,11 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `app.replicaCount` | `1` | App replicas (the app can be scaled; the worker always runs once). |
 | `app.resources` | `{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"memory":"512Mi"}}` | App resources. |
 | `app.publishMaxLateness` | `""` | How late a scheduled post may still be published (Go duration such as 6h or 90m; "0" turns the check off). Empty: the app default (6h). |
+| `app.pdb.enabled` | `false` | Create a PodDisruptionBudget (`policy/v1`) for the app (only when `app.replicaCount > 1`). |
+| `app.pdb.minAvailable` | `1` | Minimum available app pods (integer or percentage; mutually exclusive with `maxUnavailable`). |
+| `app.pdb.maxUnavailable` | `null` | Maximum unavailable app pods (integer or percentage; mutually exclusive with `minAvailable`). |
+| `app.podAntiAffinity` | `""` | Pod anti-affinity for app replicas by hostname: `""`, `"soft"`, or `"hard"`. |
+| `app.topologySpreadConstraints` | `[]` | Optional `topologySpreadConstraints` for app pods. |
 | `worker.resources` | `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"memory":"2Gi"}}` | Worker resources. |
 | `worker.persistence.size` | `"5Gi"` | Size of the worker volume (installed CLIs and their logins). |
 | `worker.allowCustomCommands` | `false` | Allow custom CLI commands besides the presets (app and worker). |
@@ -399,6 +405,7 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `networkPolicy.enabled` | `true` | Create NetworkPolicies (least privilege for every pod). |
 | `networkPolicy.defaultDeny` | `true` | Also deny all traffic of other pods in the namespace. Disable in a shared namespace. |
 | `networkPolicy.metricsFrom` | `[{"namespaceSelector":{}}]` | Who may scrape metrics (NetworkPolicyPeer list). |
+| `networkPolicy.dnsPodLabels` | `[{"k8s-app":"kube-dns"},{"k8s-app":"coredns"}]` | Pod label selectors (list of label maps) for DNS egress rules. |
 | `networkPolicy.postgresEgress` | `[{"to":[{"namespaceSelector":{}},{"ipBlock":{"cidr":"10.0.0.0/8"}},{"ipBlock":{"cidr":"172.16.0.0/12"}},{"ipBlock":{"cidr":"192.168.0.0/16"}}],"ports":[{"protocol":"TCP","port":5432}]}]` | Egress rules (to + ports) of the app to an external PostgreSQL. Narrow to your instance. |
 | `networkPolicy.redisEgress` | `[{"to":[{"namespaceSelector":{}},{"ipBlock":{"cidr":"10.0.0.0/8"}},{"ipBlock":{"cidr":"172.16.0.0/12"}},{"ipBlock":{"cidr":"192.168.0.0/16"}}],"ports":[{"protocol":"TCP","port":6379}]}]` | Egress rules (to + ports) of app and worker to an external Redis. Narrow to your instance. |
 | `networkPolicy.extraEgress` | `[]` | Extra egress rules of app and worker (e.g. plain HTTP feeds on port 80). Never add database destinations. |

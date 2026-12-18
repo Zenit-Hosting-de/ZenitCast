@@ -19,6 +19,8 @@ LICENSE
 Makefile
 docs/
 deploy/
+tools/
+examples/
 
 # Build and test output
 /zenitcast
@@ -29,6 +31,8 @@ tmp/
 **/*.out
 coverage.*
 *.rdb
+*_test.go
+**/*_test.go
 
 # Dependencies are installed inside the image
 **/node_modules/
@@ -39,6 +43,8 @@ web/.angular/
 web/coverage/
 web/test-results/
 web/playwright-report/
+web/e2e/
+web/src/**/*.spec.ts
 internal/web/dist/*
 !internal/web/dist/.gitkeep
 

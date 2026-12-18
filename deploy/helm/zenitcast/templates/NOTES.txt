@@ -67,7 +67,7 @@ ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }
 
 3. Back up the encryption key NOW (Secret {{ $secret }}, key encryption-key)
    Stored credentials cannot be decrypted without it. Keep a copy outside the cluster:
-   kubectl -n {{ $ns }} get secret {{ $secret }} -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json
+   (umask 077; kubectl -n {{ $ns }} get secret {{ $secret }} -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json)
    Restore it (also into a new cluster) with: kubectl -n {{ $ns }} apply -f zenitcast-secret-backup.json
 {{- if include "zenitcast.generateSecret" . }}
    The chart generated this Secret; it is kept on helm upgrade and helm uninstall.

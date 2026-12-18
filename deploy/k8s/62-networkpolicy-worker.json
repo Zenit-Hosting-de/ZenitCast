@@ -53,6 +53,14 @@
                 "k8s-app": "kube-dns"
               }
             }
+          },
+          {
+            "namespaceSelector": {},
+            "podSelector": {
+              "matchLabels": {
+                "k8s-app": "coredns"
+              }
+            }
           }
         ],
         "ports": [

@@ -816,7 +816,7 @@ case_uninstall_yes() {
   expect_no_cmd "delete pvc"
   expect_no_cmd "delete namespace"
   expect_out "Secret zenitcast: encryption key"
-  expect_out "kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json"
+  expect_out "(umask 077; kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json)"
   expect_out "kubectl -n zenitcast delete secret zenitcast"
   expect_out "kubectl -n zenitcast delete pvc data-zenitcast-postgresql-0 data-zenitcast-redis-0"
   expect_no_out "zenitcast-redis-0 zenitcast-data"

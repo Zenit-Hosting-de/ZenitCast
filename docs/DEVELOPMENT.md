@@ -18,7 +18,7 @@ No LLM CLI and no LLM API key is needed for development: adapter tests use the f
 | `internal/web/dist` | frontend build output, embedded into the binary |
 | `web/` | Angular frontend with zenit-ui |
 | `defaults/` | embedded default configuration, schemas, presets, prompts, examples |
-| `deploy/` | Docker Compose and Kubernetes manifests |
+| `deploy/` | Docker Compose setup (`compose/`), Kubernetes manifests (`k8s/`), Helm chart (`helm/zenitcast/`), guided installer (`install.sh`), and scenario tests (`test/`) |
 
 ## Local PostgreSQL and Redis
 
@@ -90,7 +90,7 @@ Frontend tests:
 ```sh
 cd web
 npm ci
-npm test -- --watch=false
+npm test
 ```
 
 ## Running the app locally
@@ -171,7 +171,7 @@ The pipeline (`.github/workflows/pipeline.yml`) then runs all checks again for t
   moving tags: `latest` (image) and "Latest release" (GitHub) only for the highest stable version, `X.Y` only for
   the highest patch of its minor version. A backport such as `v1.2.5` after `v1.3.0` therefore gets `v1.2.5` and
   `1.2`, never `latest`. Prereleases get only `vX.Y.Z-...`.
-- **checks:** Go, Frontend, E2E and Lint (CodeQL runs separately as GitHub's default setup); nothing is published unless all of them pass for exactly the
+- **checks:** Go, Frontend, E2E, Lint and Container scan (Trivy) (CodeQL runs separately as GitHub's default setup); nothing is published unless all of them pass for exactly the
   tagged commit, and the Helm install test on kind must pass before the chart and the release.
 - **image:** multi-arch image pushed by digest, signed with cosign (keyless), one SBOM per platform attested, then
   tagged.

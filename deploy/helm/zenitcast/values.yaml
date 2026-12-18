@@ -39,6 +39,8 @@ service:
   type: ClusterIP
   # -- Fixed node port (30000-32767) with type NodePort. Empty: Kubernetes picks one.
   nodePort: null
+  # -- Extra annotations for the app Service.
+  annotations: {}
 
 ingress:
   # -- Create an Ingress for the app.
@@ -102,6 +104,17 @@ app:
       memory: 512Mi
   # -- How late a scheduled post may still be published (Go duration such as 6h or 90m; "0" turns the check off). Empty: the app default (6h).
   publishMaxLateness: ""
+  # -- Optional PodDisruptionBudget for the app (created only when enabled and replicaCount > 1).
+  pdb:
+    enabled: false
+    # -- Minimum available pods (integer or percentage; set either minAvailable or maxUnavailable, not both).
+    minAvailable: 1
+    # -- Maximum unavailable pods (integer or percentage; set either minAvailable or maxUnavailable, not both).
+    maxUnavailable: null
+  # -- Pod anti-affinity for app replicas: "", "soft" (preferred), or "hard" (required) by hostname.
+  podAntiAffinity: ""
+  # -- Optional topologySpreadConstraints for app pods.
+  topologySpreadConstraints: []
 
 worker:
   # -- Worker resources.
@@ -148,6 +161,10 @@ networkPolicy:
   # -- Who may scrape metrics (NetworkPolicyPeer list).
   metricsFrom:
     - namespaceSelector: {}
+  # -- Pod label selectors (list of label maps) for DNS egress rules (e.g. kube-dns, CoreDNS).
+  dnsPodLabels:
+    - k8s-app: kube-dns
+    - k8s-app: coredns
   # -- Egress rules (to + ports) of the app to an external PostgreSQL. Narrow to your instance.
   postgresEgress:
     - to:

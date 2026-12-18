@@ -152,7 +152,7 @@ nur Zahlen.
     ISC, Apache-2.0, 0BSD, Unlicense),
   - npm-Pakete des Frontends mit `license-checker-rseidelsohn` (zusätzlich u. a. MIT-0, CC0-1.0, BlueOak-1.0.0,
     CC-BY-4.0, OFL-1.1 für Schriften).
-- **Drittanbieter-Hinweise:** `THIRD_PARTY_NOTICES` wird bei jedem Release erzeugt und ins Image gelegt. Schriften (OFL)
+- **Drittanbieter-Hinweise:** `THIRD_PARTY_NOTICES.csv` wird bei jedem Release mit `go-licenses report` (Go-Abhängigkeiten) erzeugt und als Asset an das GitHub-Release angehängt. Schriften (OFL)
   und Material Icons (Apache-2.0) bringen ihre Lizenztexte mit.
 - **LLM-CLIs** sind nicht Bestandteil von ZenitCast und unterliegen ausschließlich den Bedingungen ihrer Anbieter
   (siehe 3).

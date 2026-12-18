@@ -13,3 +13,4 @@ coverage.*
 /tmp/
 dump.rdb
 /zenitcast
+.zenit-graph/

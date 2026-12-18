@@ -60,8 +60,9 @@ spec:
             - sh
             - -c
             - |
+              esc=$(printf '%s' "$VALKEY_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
               exec valkey-server - --dir /data --appendonly yes <<EOF
-              requirepass "$VALKEY_PASSWORD"
+              requirepass "$esc"
               EOF
           env:
             - name: VALKEY_PASSWORD

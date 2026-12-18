@@ -5,6 +5,9 @@ image:
 imagePullSecrets:
   - name: ghcr
 trustedProxies: 10.244.0.0/16
+service:
+  annotations:
+    example.org/service-owner: platform
 ingress:
   enabled: true
   className: nginx
@@ -23,6 +26,16 @@ redis:
 storageClass: fast
 app:
   replicaCount: 2
+  pdb:
+    enabled: true
+  podAntiAffinity: soft
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/component: app
 worker:
   persistence:
     size: 10Gi
@@ -50,6 +63,9 @@ networkPolicy:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: monitoring
+  dnsPodLabels:
+    - k8s-app: kube-dns
+    - k8s-app: coredns
   extraEgress:
     - to:
         - ipBlock:

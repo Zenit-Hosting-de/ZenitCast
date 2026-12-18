@@ -388,13 +388,37 @@ fresh=true
 [ ! -f .env ] || fresh=false
 current_version="$(env_get ZENITCAST_VERSION)"
 
+compose_project() {
+  local p
+  p="${COMPOSE_PROJECT_NAME:-$(env_get COMPOSE_PROJECT_NAME)}"
+  if [ -z "$p" ] && [ -f compose.json ]; then
+    p="$(sed -n 's/^[[:space:]]*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' compose.json | head -n 1)"
+  fi
+  printf '%s' "${p:-zenitcast}"
+}
+postgres_volume_name() {
+  local project found
+  project="$(compose_project)"
+  found="$(docker volume ls -q --filter "label=com.docker.compose.project=${project}" --filter "label=com.docker.compose.volume=postgres-data" 2>/dev/null | head -n 1 || true)"
+  if [ -n "$found" ]; then
+    printf '%s' "$found"
+    return 0
+  fi
+  if docker volume inspect "${project}_postgres-data" >/dev/null 2>&1; then
+    printf '%s' "${project}_postgres-data"
+    return 0
+  fi
+  return 1
+}
+
 # A new .env next to an existing database volume would get a new encryption
 # key and password that do not match the stored data.
 if [ "$fresh" = true ] && [ "$external_db" = false ] &&
-  docker volume inspect zenitcast_postgres-data >/dev/null 2>&1; then
-  die "found the database volume zenitcast_postgres-data of an earlier installation, but no .env in ${dir}.
+  pg_vol="$(postgres_volume_name)"; then
+  proj="$(compose_project)"
+  die "found the database volume ${pg_vol} of an earlier installation, but no .env in ${dir}.
        Restore the backed-up .env into ${dir} and run this script again (it then updates),
-       or, to start from scratch and LOSE ALL DATA: docker volume rm zenitcast_postgres-data zenitcast_redis-data zenitcast_zenitcast-data"
+       or, to start from scratch and LOSE ALL DATA: docker volume rm ${pg_vol} ${proj}_redis-data ${proj}_zenitcast-data"
 fi
 
 if [ -z "$version" ]; then
@@ -496,7 +520,7 @@ complete_env() {
     metrics_moved=true
   fi
   if [ -z "$(env_get POSTGRES_PASSWORD)" ]; then
-    if docker volume inspect zenitcast_postgres-data >/dev/null 2>&1; then
+    if postgres_volume_name >/dev/null; then
       # Earlier versions of compose.json used "zenitcast" for an empty password;
       # the existing database keeps that password.
       warn "POSTGRES_PASSWORD was empty; setting the earlier default 'zenitcast' that the existing database uses (change it with ALTER USER and in .env)"
@@ -505,6 +529,10 @@ complete_env() {
       env_set POSTGRES_PASSWORD "$(openssl rand -hex 24)"
       generated="${generated} postgres-password"
     fi
+  fi
+  if [ "$external_db" = false ] && profile_on deps && [ -z "$(env_get REDIS_PASSWORD)" ]; then
+    env_set REDIS_PASSWORD "$(openssl rand -hex 24)"
+    generated="${generated} redis-password"
   fi
 }
 
@@ -574,10 +602,7 @@ fetch_files() {
   echo "Downloading compose.json, example.env and Caddyfile (${ref}) ..."
   for f in compose.json example.env Caddyfile; do
     if ! download "$f"; then
-      [ "$ref" != main ] || die "download of ${raw_base}/main/deploy/compose/${f} failed"
-      warn "${f} not found for ${ref}; using the main branch"
-      ref=main
-      download "$f" || die "download of ${raw_base}/main/deploy/compose/${f} failed"
+      die "download of ${raw_base}/${ref}/deploy/compose/${f} failed (refusing to mix release ${ref} with files from main)"
     fi
   done
   printf '%s\n' "$ref" >.setup-ref

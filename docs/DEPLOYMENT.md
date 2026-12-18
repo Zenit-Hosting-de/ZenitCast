@@ -57,7 +57,7 @@ secrets).
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | app, worker | no | `false` | allow CLI commands that are not defined by a preset; set it to the same value on app and worker (the app validates adapter configurations with it) |
 | `ZENITCAST_SOURCES_BLOCK_PRIVATE` | app | no | `false` | also refuse source fetches (RSS, status, offers, changelog) to private ranges: RFC 1918, unique local IPv6 (`fc00::/7`) and `100.64.0.0/10`. Loopback, link-local and cloud metadata addresses are always refused. See [Source fetches and private networks](#source-fetches-and-private-networks) |
 | `TZ` | worker | no | UTC | IANA time zone of the worker, e.g. `Europe/Berlin`. Limit reset times that a CLI prints without a zone (`resets 2am`) are read in this zone, so set it to the zone of your CLI account. Compose: `ZENITCAST_WORKER_TZ` in `.env`; Kubernetes: the `TZ` entry in `31-deployment-worker.json`; Helm: `timezone` |
-| `ZENITCAST_LOG_LEVEL` | all | no | `info` | `info` or `debug` |
+| `ZENITCAST_LOG_LEVEL` | all | no | `info` | `debug`, `info`, `warn` (alias `warning`) or `error` |
 | `ZENITCAST_LOG_FORMAT` | all | no | `json` | `json` or `text` |
 
 Never give the worker `ZENITCAST_DATABASE_URL` or `ZENITCAST_ENCRYPTION_KEY`; everything it needs arrives with the
@@ -411,8 +411,8 @@ The app runs the scheduler. On shutdown (SIGTERM) it does not abort a publish th
 the platform has usually posted already, and an aborted call would be retried and could post twice. One connector call
 is bounded by the publish timeout (60s, `schedule.DefaultPublishTimeout`), followed by a few database updates. The
 shipped deployments therefore give the app **90s** before it is killed: `stop_grace_period: 90s` in the compose file,
-`terminationGracePeriodSeconds: 90` in `30-deployment-app.json` and `app.terminationGracePeriodSeconds: 90` in the
-Helm chart (the worker keeps 60s). Do not lower the app's value below about 80s; a test
+`terminationGracePeriodSeconds: 90` in `30-deployment-app.json` and fixed in `deploy/helm/zenitcast/templates/deployment-app.yaml`
+(not configurable via values; the worker keeps 60s). Do not lower the app's value below about 80s; a test
 (`internal/schedule/deploy_grace_test.go`) checks the shipped files.
 
 ## Kubernetes
@@ -606,7 +606,7 @@ kubectl label namespace zenitcast pod-security.kubernetes.io/enforce=restricted
 helm upgrade --install zenitcast deploy/helm/zenitcast -n zenitcast --reset-then-reuse-values --wait --timeout 10m
 helm test zenitcast -n zenitcast --logs
 kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.setup-key}' | base64 -d; echo
-kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json   # keep outside the cluster
+(umask 077; kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json)   # keep outside the cluster
 ```
 
 Every pod meets the Pod Security Standard `restricted`. The bundled PostgreSQL accepts connections only from the app,
@@ -814,7 +814,7 @@ With the Helm chart or `install.sh` the encryption key lives in the Secret `zeni
 it up right after the installation and keep the file outside the cluster:
 
 ```sh
-kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json
+(umask 077; kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json)
 ```
 
 The `jq` filter removes the cluster-specific metadata, so `kubectl -n zenitcast apply -f zenitcast-secret-backup.json`

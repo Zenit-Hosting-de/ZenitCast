@@ -419,8 +419,12 @@ release_status=""
 if [ "$ns_exists" = true ] && release_json="$(helm status "$release" -n "$namespace" -o json 2>/dev/null)"; then
   upgrade=true
   # .info.status; "info" comes before any other object with a status key.
-  release_status="$(printf '%s' "$release_json" | sed -n 's/.*"info":{//p' |
-    grep -o '"status":"[^"]*"' | head -n 1 | sed 's/^"status":"//; s/"$//' || true)"
+  if command -v jq >/dev/null 2>&1; then
+    release_status="$(printf '%s' "$release_json" | jq -r '.info.status // empty' 2>/dev/null || true)"
+  else
+    release_status="$(printf '%s' "$release_json" | sed -n 's/.*"info":{//p' |
+      grep -o '"status":"[^"]*"' | head -n 1 | sed 's/^"status":"//; s/"$//' || true)"
+  fi
 fi
 # A release that is still pending (an interrupted helm run, or one running right
 # now) blocks every further helm upgrade: say how to get out of it.
@@ -464,20 +468,29 @@ fi
 [ "$namespace" = zenitcast ] || cmd_base="${cmd_base} --namespace ${namespace}"
 
 # json_str JSON KEY: the first string value of "KEY" in the compact JSON that
-# helm prints with -o json (empty if there is none).
+# helm prints with -o json (empty if there is none). Prefers jq when available.
 json_str() {
-  printf '%s' "$1" | grep -o "\"$2\":\"[^\"]*\"" | head -n 1 | sed 's/^"[^"]*":"//; s/"$//' || true
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$1" | jq -r --arg k "$2" 'if type == "array" then (.[0][$k] // empty) else (.. | objects | select(has($k)) | .[$k] | strings) end' 2>/dev/null | head -n 1 || true
+  else
+    printf '%s' "$1" | grep -o "\"$2\":\"[^\"]*\"" | head -n 1 | sed 's/^"[^"]*":"//; s/"$//' || true
+  fi
+}
+
+# json_get JSON JQ_FILTER: evaluates JQ_FILTER when jq is available.
+json_get() {
+  printf '%s' "$1" | jq -r "$2" 2>/dev/null || true
 }
 
 # secret_backup_hint SECRET INDENT: prints how to save SECRET to a file that
 # can be applied again (kubectl apply -f / kubectl create secret).
 secret_backup_hint() {
   if command -v jq >/dev/null 2>&1; then
-    echo "${2}kubectl -n ${namespace} get secret ${1} -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json"
+    echo "${2}(umask 077; kubectl -n ${namespace} get secret ${1} -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json)"
     echo "${2}(restore: kubectl -n ${namespace} apply -f zenitcast-secret-backup.json)"
   else
     # Without jq: KEY=VALUE lines that kubectl create secret reads back.
-    printf '%s\n' "${2}kubectl -n ${namespace} get secret ${1} -o go-template='{{range \$k, \$v := .data}}{{\$k}}={{\$v | base64decode}}{{\"\\n\"}}{{end}}' > zenitcast-secret-backup.env"
+    printf '%s\n' "${2}(umask 077; kubectl -n ${namespace} get secret ${1} -o go-template='{{range \$k, \$v := .data}}{{\$k}}={{\$v | base64decode}}{{\"\\n\"}}{{end}}' > zenitcast-secret-backup.env)"
     echo "${2}(restore: kubectl -n ${namespace} create secret generic ${1} --from-env-file=zenitcast-secret-backup.env,"
     echo "${2} the same as one --from-literal=KEY=VALUE per line)"
   fi
@@ -496,18 +509,29 @@ old_existing_secret=""
 old_service_type=""
 if [ "$upgrade" = true ]; then
   existing_values="$(helm get values "$release" -n "$namespace" --all -o json 2>/dev/null || true)"
-  _ing="$(printf '%s' "$existing_values" | sed -n 's/.*"ingress":{//p' | sed 's/^"annotations":{[^}]*},//' || true)"
-  case "$(printf '%s' "$_ing" | grep -o '"enabled":[a-z]*' | head -n 1 || true)" in
-    *true) old_ingress=true ;;
-  esac
-  old_host="$(json_str "$_ing" host)"
-  old_class="$(json_str "$_ing" className)"
-  _tls="$(printf '%s' "$_ing" | grep -o '"tls":{[^}]*}' | head -n 1 || true)"
-  old_issuer="$(json_str "$_tls" clusterIssuer)"
-  old_tls_secret="$(json_str "$_tls" secretName)"
-  old_public_url="$(json_str "$existing_values" publicUrl)"
-  old_existing_secret="$(json_str "$existing_values" existingSecret)"
-  old_service_type="$(json_str "$(printf '%s' "$existing_values" | sed -n 's/.*"service":{\([^}]*\)}.*/\1/p' || true)" type)"
+  if command -v jq >/dev/null 2>&1; then
+    [ "$(json_get "$existing_values" '.ingress.enabled // false')" = true ] && old_ingress=true
+    old_host="$(json_get "$existing_values" '.ingress.host // empty')"
+    old_class="$(json_get "$existing_values" '.ingress.className // empty')"
+    old_issuer="$(json_get "$existing_values" '.ingress.tls.clusterIssuer // empty')"
+    old_tls_secret="$(json_get "$existing_values" '.ingress.tls.secretName // empty')"
+    old_public_url="$(json_get "$existing_values" '.publicUrl // empty')"
+    old_existing_secret="$(json_get "$existing_values" '.secrets.existingSecret // empty')"
+    old_service_type="$(json_get "$existing_values" '.service.type // empty')"
+  else
+    _ing="$(printf '%s' "$existing_values" | sed -n 's/.*"ingress":{//p' | sed 's/^"annotations":{[^}]*},//' || true)"
+    case "$(printf '%s' "$_ing" | grep -o '"enabled":[a-z]*' | head -n 1 || true)" in
+      *true) old_ingress=true ;;
+    esac
+    old_host="$(json_str "$_ing" host)"
+    old_class="$(json_str "$_ing" className)"
+    _tls="$(printf '%s' "$_ing" | grep -o '"tls":{[^}]*}' | head -n 1 || true)"
+    old_issuer="$(json_str "$_tls" clusterIssuer)"
+    old_tls_secret="$(json_str "$_tls" secretName)"
+    old_public_url="$(json_str "$existing_values" publicUrl)"
+    old_existing_secret="$(json_str "$existing_values" existingSecret)"
+    old_service_type="$(json_str "$(printf '%s' "$existing_values" | sed -n 's/.*"service":{\([^}]*\)}.*/\1/p' || true)" type)"
+  fi
 fi
 
 # First ExternalIP of a node, else the first InternalIP.
@@ -606,14 +630,25 @@ show_status() {
     return 1
   fi
   _list="$(helm list -n "$namespace" --filter "^${release}\$" -o json 2>/dev/null || true)"
-  _st="$(json_str "$_list" status)"
-  _rev="$(printf '%s' "$_list" | sed -n 's/.*"revision":"\{0,1\}\([0-9][0-9]*\).*/\1/p' || true)"
+  if command -v jq >/dev/null 2>&1; then
+    _st="$(json_get "$_list" '.[0].status // empty')"
+    _rev="$(json_get "$_list" '.[0].revision // empty')"
+    _updated="$(json_get "$_list" '.[0].updated // empty')"
+    _chart="$(json_get "$_list" '.[0].chart // empty')"
+    _app_ver="$(json_get "$_list" '.[0].app_version // empty')"
+  else
+    _st="$(json_str "$_list" status)"
+    _rev="$(printf '%s' "$_list" | sed -n 's/.*"revision":"\{0,1\}\([0-9][0-9]*\).*/\1/p' || true)"
+    _updated="$(json_str "$_list" updated)"
+    _chart="$(json_str "$_list" chart)"
+    _app_ver="$(json_str "$_list" app_version)"
+  fi
   detect_access 0
   echo
   echo "ZenitCast in namespace ${namespace}"
   echo "  Release:     ${release}, revision ${_rev:-?}, ${_st:-unknown}"
-  echo "  Updated:     $(json_str "$_list" updated)"
-  echo "  Chart:       $(json_str "$_list" chart) (app $(json_str "$_list" app_version))"
+  echo "  Updated:     ${_updated}"
+  echo "  Chart:       ${_chart} (app ${_app_ver})"
   echo "  Public URL:  ${url:-unknown}"
   echo
   echo "Pods:"
@@ -1654,12 +1689,16 @@ EOF
     echo "   - ImagePullBackOff: private registry (--pull-secret NAME), a tag that does not exist (--image-tag TAG) or no release yet (--devel)"
   [ "$_crash" = false ] ||
     echo "   - CrashLoopBackOff: the app stops at start, see kubectl -n ${namespace} logs deploy/${release}-app"
-  case "$_readyz" in
-    *'"encryption_key":"mismatch"'*)
-      echo "   - The encryption key does not match the database (Secret replaced?). Check it with:"
-      echo "     kubectl -n ${namespace} exec deploy/${release}-app -- zenitcast admin check-key"
-      ;;
-  esac
+  _key_state=""
+  if command -v jq >/dev/null 2>&1; then
+    _key_state="$(json_get "$_readyz" '.checks.encryption_key // empty')"
+  else
+    case "$_readyz" in *'"encryption_key":"mismatch"'*) _key_state=mismatch ;; esac
+  fi
+  if [ "$_key_state" = mismatch ]; then
+    echo "   - The encryption key does not match the database (Secret replaced?). Check it with:"
+    echo "     kubectl -n ${namespace} exec deploy/${release}-app -- zenitcast admin check-key"
+  fi
   if [ -n "${external_secret}${old_existing_secret}" ]; then
     echo "   - External database: the NetworkPolicy lets the app reach PostgreSQL and Redis only in private"
     echo "     networks on ports 5432 and 6379 (networkPolicy.postgresEgress / redisEgress in --values)"
@@ -1766,7 +1805,12 @@ if [ "$skip_test" = false ]; then
 fi
 
 # --- Next steps --------------------------------------------------------------
-secret="$(json_str "$(helm -n "$namespace" get values "$release" --all -o json 2>/dev/null || true)" existingSecret)"
+_vals="$(helm -n "$namespace" get values "$release" --all -o json 2>/dev/null || true)"
+if command -v jq >/dev/null 2>&1; then
+  secret="$(json_get "$_vals" '.secrets.existingSecret // empty')"
+else
+  secret="$(json_str "$_vals" existingSecret)"
+fi
 secret="${secret:-$release}"
 base_url="${url:-http://localhost:8080}"
 base_url="${base_url%/}"
@@ -1778,24 +1822,27 @@ print_access
 echo
 setup_status="$(kubectl -n "$namespace" exec "deploy/${release}-app" -- \
   curl -fsS --max-time 10 "http://127.0.0.1:${app_port}/api/setup/status" 2>/dev/null || true)"
-case "$setup_status" in
-  *'"setupRequired":false'*)
-    echo "2. Setup already done: sign in with your admin account"
-    ;;
-  *)
-    echo "2. Create the first admin account with the setup key"
-    setup_key="$(kubectl -n "$namespace" get secret "$secret" -o jsonpath='{.data.setup-key}' 2>/dev/null |
-      base64 --decode 2>/dev/null || true)"
-    if [ -n "$setup_key" ]; then
-      echo "   Setup key: ${setup_key}"
-      echo "   It works only once, as long as no admin account exists."
-    else
-      echo "   No setup-key in Secret ${secret}: the app generated one and logged it once:"
-      echo "   kubectl -n ${namespace} logs deploy/${release}-app | grep -i 'setup key'"
-    fi
-    setup_key=""
-    ;;
-esac
+setup_required=""
+if command -v jq >/dev/null 2>&1; then
+  setup_required="$(json_get "$setup_status" 'if has("setupRequired") then .setupRequired else empty end')"
+else
+  case "$setup_status" in *'"setupRequired":false'*) setup_required=false ;; esac
+fi
+if [ "$setup_required" = false ]; then
+  echo "2. Setup already done: sign in with your admin account"
+else
+  echo "2. Create the first admin account with the setup key"
+  setup_key="$(kubectl -n "$namespace" get secret "$secret" -o jsonpath='{.data.setup-key}' 2>/dev/null |
+    base64 --decode 2>/dev/null || true)"
+  if [ -n "$setup_key" ]; then
+    echo "   Setup key: ${setup_key}"
+    echo "   It works only once, as long as no admin account exists."
+  else
+    echo "   No setup-key in Secret ${secret}: the app generated one and logged it once:"
+    echo "   kubectl -n ${namespace} logs deploy/${release}-app | grep -i 'setup key'"
+  fi
+  setup_key=""
+fi
 
 echo
 echo "3. Connect platforms"

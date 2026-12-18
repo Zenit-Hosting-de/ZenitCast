@@ -60,6 +60,7 @@ configured and enabled.
 | POST | `/api/llm/adapters/{id}/login` | A | `{"sessionId"}` (interactive via WebSocket) |
 | POST | `/api/llm/adapters/{id}/credentials` | A | multipart `archive` (tar.gz/zip of the CLI config dir) → `204` |
 | PUT | `/api/llm/adapters/{id}/token` | A | `{"token"}` → `204` (stored encrypted) |
+| DELETE | `/api/llm/adapters/{id}/token` | A | `204` (deletes the stored token, logs to audit, triggers immediate probe so the worker drops it) |
 | POST | `/api/llm/adapters/{id}/unpause` | A | `204` |
 | POST | `/api/llm/adapters/{id}/probe` | A | `AdapterState` |
 | GET | `/api/llm/stats?days=7` | any | `[{"adapter","calls","success","errors","limit","timeouts","avgDurationMs"}]` |
@@ -187,7 +188,7 @@ disconnected ones are not counted) and `sources` counts all configured sources.
 secrets (such as the stored CLI token) redacted and cut to 300 characters; it is cleared when the adapter is `UP` and
 omitted when empty, like the other optional fields.
 
-## Health (no `/api` prefix)
+## Health and metrics
 
 `GET /healthz` (liveness), `GET /readyz` (readiness), `GET /metrics` (Prometheus), `GET /api/health/llm` (per adapter).
 `/api/health/llm` is public and answers `{"status": "UP"|"DEGRADED"|"DOWN", "adapters": [{"adapter", "health"}]}`;

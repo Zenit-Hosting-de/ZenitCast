@@ -49,7 +49,23 @@ case "$*" in
     [ "${STUB_DUMP_FAIL:-no}" != yes ] || { echo "pg_dump: error" >&2; exit 1; }
     printf 'PGDMP-test'
     ;;
-  "volume inspect "*) [ "${STUB_VOLUME:-no}" = yes ] || exit 1 ;;
+  "volume ls -q "*)
+    [ "${STUB_VOLUME:-no}" = yes ] || exit 0
+    proj_filter=""
+    for a in "$@"; do
+      case "$a" in
+        label=com.docker.compose.project=*) proj_filter="${a#label=com.docker.compose.project=}" ;;
+      esac
+    done
+    vol_name="${STUB_VOLUME_NAME:-zenitcast_postgres-data}"
+    if [ -z "$proj_filter" ] || [ "${vol_name#"$proj_filter"_}" != "$vol_name" ]; then
+      echo "$vol_name"
+    fi
+    ;;
+  "volume inspect "*)
+    [ "${STUB_VOLUME:-no}" = yes ] || exit 1
+    [ "$3" = "${STUB_VOLUME_NAME:-zenitcast_postgres-data}" ] || exit 1
+    ;;
 esac
 exit 0
 STUB
@@ -221,6 +237,7 @@ case_fresh() {
   [ -d "$inst/presets" ] || fail "presets directory missing"
   expect_env_set ZENITCAST_ENCRYPTION_KEY
   expect_env_set POSTGRES_PASSWORD
+  expect_env_set REDIS_PASSWORD
   expect_env_set ZENITCAST_SETUP_KEY
   expect_env ZENITCAST_VERSION v0.10.0
   expect_env ZENITCAST_PUBLIC_URL http://localhost:8080
@@ -246,14 +263,16 @@ case_fresh() {
 case_rerun_keeps_secrets() {
   run -- --yes
   expect_status 0
-  local key pw sk
+  local key pw rpw sk
   key="$(env_val "$inst/.env" ZENITCAST_ENCRYPTION_KEY)"
   pw="$(env_val "$inst/.env" POSTGRES_PASSWORD)"
+  rpw="$(env_val "$inst/.env" REDIS_PASSWORD)"
   sk="$(env_val "$inst/.env" ZENITCAST_SETUP_KEY)"
   run STUB_TAGS="v0.10.0 v0.11.0" -- --yes
   expect_status 0
   expect_env ZENITCAST_ENCRYPTION_KEY "$key"
   expect_env POSTGRES_PASSWORD "$pw"
+  expect_env REDIS_PASSWORD "$rpw"
   expect_env ZENITCAST_SETUP_KEY "$sk"
   expect_env ZENITCAST_VERSION v0.11.0
   expect_mode "$inst/.env" 600
@@ -352,12 +371,12 @@ case_version_flag() {
   expect_cmd "ZenitCast/v1.2.3/deploy/compose/compose.json"
 }
 
-case_tag_files_missing_fall_back_to_main() {
+case_tag_files_missing_fails() {
   run STUB_RAW_MISSING=v0.10.0 -- --yes
-  expect_status 0
-  expect_out "using the main branch"
-  expect_cmd "ZenitCast/main/deploy/compose/compose.json"
-  expect_env ZENITCAST_VERSION v0.10.0
+  expect_fail
+  expect_out "refusing to mix release v0.10.0 with files from main"
+  expect_no_cmd "ZenitCast/main/deploy/compose/compose.json"
+  [ ! -e "$inst/.env" ] || fail ".env written"
 }
 
 case_compose_too_old() {
@@ -475,6 +494,7 @@ case_external_db() {
   expect_env ZENITCAST_DATABASE_URL 'postgres://u:p@db.internal:5432/zc?sslmode=require'
   expect_env ZENITCAST_REDIS_URL 'redis://:p@redis.internal:6379/0'
   expect_env_set POSTGRES_PASSWORD
+  [ -z "$(env_val "$inst/.env" REDIS_PASSWORD)" ] || fail ".env REDIS_PASSWORD should stay empty for external db"
 }
 
 case_external_db_needs_urls() {
@@ -486,7 +506,12 @@ case_external_db_needs_urls() {
 case_existing_volume_without_env() {
   run STUB_VOLUME=yes -- --yes
   expect_fail
-  expect_out "found the database volume"
+  expect_out "found the database volume zenitcast_postgres-data"
+  [ ! -e "$inst/.env" ] || fail ".env written"
+  new_cwd
+  run COMPOSE_PROJECT_NAME=custom STUB_VOLUME=yes STUB_VOLUME_NAME=custom_postgres-data -- --yes
+  expect_fail
+  expect_out "found the database volume custom_postgres-data"
   [ ! -e "$inst/.env" ] || fail ".env written"
 }
 
@@ -501,6 +526,7 @@ case_old_env_upgraded() {
   expect_mode "$inst/.env" 600
   expect_env ZENITCAST_ENCRYPTION_KEY old-key
   expect_env POSTGRES_PASSWORD zenitcast
+  expect_env_set REDIS_PASSWORD
   expect_env COMPOSE_FILE compose.json
   expect_env COMPOSE_PROFILES deps
   expect_env ZENITCAST_PUBLIC_URL https://old.example.org
@@ -624,7 +650,7 @@ t "invalid --port is rejected" case_invalid_port
 t "registry unreachable falls back to edge" case_registry_down_edge
 t "no release tag falls back to edge" case_no_release_tag_edge
 t "--version pins the tag" case_version_flag
-t "missing tag files fall back to main" case_tag_files_missing_fall_back_to_main
+t "missing tag files fail instead of mixing main" case_tag_files_missing_fails
 t "Compose older than 2.20 is rejected" case_compose_too_old
 t "Compose v-prefixed and newer major accepted" case_compose_v_prefix_and_new_major
 t "Compose v1 is rejected" case_compose_1_rejected
