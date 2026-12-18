@@ -312,4 +312,226 @@ describe('MediaStudio', () => {
     resolveGen(jsonResponse({ asset: readyImage({ id: 'img-2', status: 'queued' }), jobId: 'job-1' }, 202));
     await settle(fixture);
   });
+
+  it('supports drag-and-drop upload and rejects unsupported MIME types', async () => {
+    const { fixture, el, requests, toast } = await setup({
+      routes: {
+        'POST /api/drafts/d1/media/upload': () =>
+          jsonResponse(readyImage({ id: 'img-up', source: 'upload', altText: '' }), 201),
+      },
+    });
+    const mediaChangedSpy = vi.fn();
+    fixture.componentInstance.mediaChanged.subscribe(mediaChangedSpy);
+
+    const dropzone = el.querySelector('.ms-dropzone') as HTMLElement;
+    expect(dropzone).not.toBeNull();
+
+    // Unsupported file shows German error toast and sends no upload request
+    const badFile = new File(['hello'], 'notes.txt', { type: 'text/plain' });
+    const badDrop = new Event('drop', { cancelable: true }) as DragEvent;
+    Object.defineProperty(badDrop, 'dataTransfer', { value: { files: [badFile] } });
+    dropzone.dispatchEvent(badDrop);
+    await settle(fixture);
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('nicht unterstützt'));
+    expect(
+      requests.some((r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/upload'),
+    ).toBe(false);
+
+    // Valid image file activates drag styling and uploads
+    const dragOver = new Event('dragover', { cancelable: true }) as DragEvent;
+    Object.defineProperty(dragOver, 'dataTransfer', { value: { dropEffect: '' } });
+    dropzone.dispatchEvent(dragOver);
+    fixture.detectChanges();
+    expect(dropzone.classList.contains('ms-dropzone--active')).toBe(true);
+
+    const goodFile = new File(['png-bytes'], 'hero.png', { type: 'image/png' });
+    const goodDrop = new Event('drop', { cancelable: true }) as DragEvent;
+    Object.defineProperty(goodDrop, 'dataTransfer', { value: { files: [goodFile] } });
+    dropzone.dispatchEvent(goodDrop);
+    await settle(fixture);
+    expect(dropzone.classList.contains('ms-dropzone--active')).toBe(false);
+    expect(
+      requests.some((r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/upload'),
+    ).toBe(true);
+    expect(mediaChangedSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('reorders gallery assets with Nach oben / Nach unten and emits mediaChanged', async () => {
+    const items = [
+      readyImage({ id: 'img-a', altText: 'Erstes Bild', sortOrder: 0 }),
+      readyImage({ id: 'img-b', altText: 'Zweites Bild', sortOrder: 1 }),
+    ];
+    const { fixture, el, requests } = await setup({
+      items,
+      routes: {
+        'PATCH /api/media/img-a': () => jsonResponse({ ...items[0], sortOrder: 1 }),
+        'PATCH /api/media/img-b': () => jsonResponse({ ...items[1], sortOrder: 0 }),
+      },
+    });
+    const mediaChangedSpy = vi.fn();
+    fixture.componentInstance.mediaChanged.subscribe(mediaChangedSpy);
+
+    const cards = [...el.querySelectorAll('.ms-card')];
+    expect(cards.length).toBe(2);
+    const firstUp = [...cards[0].querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Nach oben'),
+    ) as HTMLButtonElement;
+    const firstDown = [...cards[0].querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Nach unten'),
+    ) as HTMLButtonElement;
+    const secondDown = [...cards[1].querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Nach unten'),
+    ) as HTMLButtonElement;
+
+    expect(firstUp.disabled).toBe(true);
+    expect(firstDown.disabled).toBe(false);
+    expect(secondDown.disabled).toBe(true);
+
+    firstDown.click();
+    await settle(fixture);
+
+    const patchA = requests.find((r) => r.method === 'PATCH' && r.url === '/api/media/img-a');
+    const patchB = requests.find((r) => r.method === 'PATCH' && r.url === '/api/media/img-b');
+    expect(JSON.parse(String(patchA?.body))).toEqual({ sortOrder: 1 });
+    expect(JSON.parse(String(patchB?.body))).toEqual({ sortOrder: 0 });
+    expect(mediaChangedSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefills generator form and focuses prompt on Erneut versuchen for failed assets', async () => {
+    const failedVideo = readyImage({
+      id: 'vid-fail',
+      kind: 'video',
+      status: 'failed',
+      source: 'ai',
+      provider: 'gemini',
+      model: 'veo-3',
+      prompt: 'Kamerafahrt durch das Studio',
+      negativePrompt: 'unscharf',
+      aspectRatio: '9:16',
+      sourceAssetId: 'img-src',
+      altText: 'Studiofahrt',
+      error: 'Timeout beim Provider',
+      selected: false,
+      sortOrder: 1,
+    });
+    const sourceImg = readyImage({ id: 'img-src', altText: 'Quelle', sortOrder: 0 });
+    const { fixture, el } = await setup({ items: [sourceImg, failedVideo] });
+
+    findButton(el, 'Erneut versuchen').click();
+    await settle(fixture);
+
+    const promptArea = el.querySelector('#ms-prompt') as HTMLTextAreaElement;
+    expect(promptArea.value).toBe('Kamerafahrt durch das Studio');
+    expect((el.querySelector('#ms-negative') as HTMLInputElement).value).toBe('unscharf');
+    expect((el.querySelector('#ms-aspect') as HTMLSelectElement).value).toBe('9:16');
+    expect((el.querySelector('#ms-target') as HTMLSelectElement).value).toBe('provider:gemini');
+    expect((el.querySelector('#ms-model') as HTMLSelectElement).value).toBe('veo-3');
+    expect((el.querySelector('#ms-source-asset') as HTMLSelectElement).value).toBe('img-src');
+    expect(document.activeElement).toBe(promptArea);
+  });
+
+  it('submits standalone mux-only payload via Mit Audio zusammenführen', async () => {
+    const video = readyImage({
+      id: 'vid-1',
+      kind: 'video',
+      altText: 'Produktvideo',
+      sortOrder: 0,
+    });
+    const audio = readyImage({
+      id: 'aud-1',
+      kind: 'audio',
+      altText: 'Voiceover Spur',
+      sortOrder: 1,
+    });
+    const { fixture, el, requests } = await setup({
+      caps: { ...baseCaps, ffmpegAvailable: true },
+      items: [video, audio],
+      routes: {
+        'POST /api/drafts/d1/media/generate': () =>
+          jsonResponse({ asset: readyImage({ id: 'vid-mux', kind: 'video', source: 'mux' }), jobId: 'mux-1' }, 202),
+      },
+    });
+    const mediaChangedSpy = vi.fn();
+    fixture.componentInstance.mediaChanged.subscribe(mediaChangedSpy);
+
+    const muxSelect = el.querySelector('#ms-mux-audio-vid-1') as HTMLSelectElement;
+    expect(muxSelect).not.toBeNull();
+    expect(muxSelect.value).toBe('aud-1');
+
+    findButton(el, 'Mit Audio zusammenführen').click();
+    await settle(fixture);
+
+    const genReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/generate',
+    );
+    expect(JSON.parse(String(genReq?.body))).toEqual({
+      kind: 'video',
+      prompt: '',
+      sourceAssetId: 'vid-1',
+      attachAudioAssetId: 'aud-1',
+      muxWithVideo: true,
+    });
+    expect(mediaChangedSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows selected count badge and Alt-Text fehlt warning badge for selected image/video without alt text', async () => {
+    const items = [
+      readyImage({ id: 'img-no-alt', altText: '   ', selected: true, sortOrder: 0 }),
+      readyImage({ id: 'aud-no-alt', kind: 'audio', altText: '', selected: true, sortOrder: 1 }),
+    ];
+    const { fixture, el } = await setup({ items });
+    expect(el.textContent).toContain('2 ausgewählt für Post');
+    const cards = [...el.querySelectorAll('.ms-card')];
+    expect(cards[0].textContent).toContain('Alt-Text fehlt');
+    expect(cards[1].textContent).not.toContain('Alt-Text fehlt');
+
+    TestBed.resetTestingModule();
+    const empty = await setup({ items: [readyImage({ id: 'img-off', selected: false, altText: '' })] });
+    expect(empty.el.textContent).toContain('0 ausgewählt');
+    expect(empty.el.textContent).not.toContain('Alt-Text fehlt');
+    expect(fixture).toBeTruthy();
+  });
+
+  it('emits mediaChanged on selection toggle, alt-text save, generate, and delete', async () => {
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'PATCH /api/media/img-1': () => jsonResponse(readyImage({ altText: 'Neu', selected: false })),
+        'POST /api/drafts/d1/media/generate': () =>
+          jsonResponse({ asset: readyImage({ id: 'img-2', status: 'ready' }), jobId: 'j1' }, 202),
+        'DELETE /api/media/img-1': () => emptyResponse(204),
+      },
+    });
+    const mediaChangedSpy = vi.fn();
+    fixture.componentInstance.mediaChanged.subscribe(mediaChangedSpy);
+
+    // Selection toggle
+    const checkbox = el.querySelector('.ms-card z-checkbox input[type="checkbox"]') as HTMLInputElement;
+    checkbox.click();
+    await settle(fixture);
+    expect(mediaChangedSpy).toHaveBeenCalledTimes(1);
+
+    // Alt-text save
+    const altInput = el.querySelector('#ms-alt-img-1') as HTMLInputElement;
+    altInput.value = 'Neu';
+    altInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    findButton(el, 'Alt-Text speichern').click();
+    await settle(fixture);
+    expect(mediaChangedSpy).toHaveBeenCalledTimes(2);
+
+    // Generate
+    const promptArea = el.querySelector('#ms-prompt') as HTMLTextAreaElement;
+    promptArea.value = 'Testmotiv';
+    promptArea.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    findButton(el, 'Bild erzeugen').click();
+    await settle(fixture);
+    expect(mediaChangedSpy).toHaveBeenCalledTimes(3);
+
+    // Delete
+    findButton(el, 'Löschen').click();
+    await settle(fixture);
+    expect(requests.some((r) => r.method === 'DELETE' && r.url === '/api/media/img-1')).toBe(true);
+    expect(mediaChangedSpy).toHaveBeenCalledTimes(4);
+  });
 });

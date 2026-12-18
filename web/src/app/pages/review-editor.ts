@@ -320,7 +320,7 @@ interface VariantView {
         </z-panel>
       </div>
 
-      <app-media-studio [draftId]="d.draft.id" />
+      <app-media-studio [draftId]="d.draft.id" (mediaChanged)="reloadAfterMediaChange()" />
 
       @if (variants().length > 1) {
         <section class="app-content" aria-labelledby="variants-heading">
@@ -994,6 +994,29 @@ export class ReviewEditorPage {
       this.detail.reload();
       this.siblings.reload();
     }
+  }
+
+  /** Reloads draft detail after media changes so server validation stays in sync. */
+  protected reloadAfterMediaChange(): void {
+    if (!this.dirty()) {
+      this.detail.reload();
+      return;
+    }
+    const draftId = this.id();
+    const unsaved = this.model();
+    this.api
+      .draft(draftId)
+      .then((latest) => {
+        if (this.destroyed || this.id() !== draftId) {
+          return;
+        }
+        const currentUnsaved = this.dirty() ? this.model() : unsaved;
+        this.detail.set(latest);
+        this.model.set(currentUnsaved);
+      })
+      .catch(() => {
+        // Ignore transient refresh failures; the draft stays editable.
+      });
   }
 
   private textDialog(data: TextDialogData) {

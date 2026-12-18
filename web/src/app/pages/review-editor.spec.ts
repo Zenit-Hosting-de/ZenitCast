@@ -1,5 +1,6 @@
 import { Provider } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { Observable, of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
@@ -912,5 +913,41 @@ describe('ReviewEditorPage save', () => {
     expect(requests.filter((r) => r.url === '/api/drafts/d1/submit').length).toBe(1);
     resolveSubmit(jsonResponse({ ...main, status: 'IN_REVIEW' }));
     await settle(fixture);
+  });
+
+  it('reloads validation when MediaStudio emits mediaChanged and preserves unsaved edits', async () => {
+    let loads = 0;
+    const main = draft({ text: 'Ursprung' });
+    const { fixture, el, requests } = await setup(main, {
+      routes: {
+        'GET /api/drafts/d1': () =>
+          jsonResponse({
+            draft: main,
+            post: { id: 'p1', ideaId: 'i1', targetUrl: '', createdAt: NOW },
+            idea: { id: 'i1', title: 'Idee' },
+            variants: [main],
+            events: [],
+            validation:
+              loads++ === 0
+                ? []
+                : [{ code: 'missing-alt-text', message: 'Alt-Text fehlt für ein ausgewähltes Bild.' }],
+          }),
+      },
+    });
+    expect(el.textContent).not.toContain('missing-alt-text');
+
+    // Trigger mediaChanged while clean -> reloads draft detail
+    const studioDe = fixture.debugElement.query(By.css('app-media-studio'));
+    studioDe.triggerEventHandler('mediaChanged', undefined);
+    await settle(fixture);
+    expect(el.textContent).toContain('Alt-Text fehlt für ein ausgewähltes Bild.');
+    expect(requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1').length).toBe(2);
+
+    // Trigger mediaChanged while dirty -> refreshes validation without losing unsaved text
+    await type(fixture, 'Ungespeicherter Text');
+    studioDe.triggerEventHandler('mediaChanged', undefined);
+    await settle(fixture);
+    expect(el.querySelector('textarea')?.value).toBe('Ungespeicherter Text');
+    expect(requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1').length).toBe(3);
   });
 });

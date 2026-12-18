@@ -1320,21 +1320,35 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     if ((m = path.match(/^\/drafts\/([^/]+)\/media\/generate$/)) && method === 'POST') {
       const draftId = m[1];
       const kind = String(b['kind'] ?? 'image') as 'image' | 'video' | 'audio';
+      const isMuxOnly =
+        Boolean(b['muxWithVideo']) &&
+        Boolean(b['sourceAssetId']) &&
+        Boolean(b['attachAudioAssetId']) &&
+        !String(b['prompt'] ?? '').trim();
+      if (!isMuxOnly && !String(b['prompt'] ?? '').trim()) {
+        return error(route, 422, 'invalid', 'Prompt darf nicht leer sein.');
+      }
       const id = `media-${state.media.length + 1}`;
       const asset = {
         id,
         draftId,
         kind,
         status: 'ready' as const,
-        source: b['mcpServerId'] ? ('mcp' as const) : ('ai' as const),
+        source: isMuxOnly
+          ? ('mux' as const)
+          : b['mcpServerId']
+            ? ('mcp' as const)
+            : ('ai' as const),
         provider: b['provider'] ? String(b['provider']) : undefined,
         model: b['model'] ? String(b['model']) : undefined,
         mcpServerId: b['mcpServerId'] ? String(b['mcpServerId']) : undefined,
         mcpTool: b['mcpTool'] ? String(b['mcpTool']) : undefined,
         prompt: b['prompt'] ? String(b['prompt']) : undefined,
+        negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
         altText: b['altText'] ? String(b['altText']) : '',
         aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : undefined,
         sourceAssetId: b['sourceAssetId'] ? String(b['sourceAssetId']) : undefined,
+        attachedAudioAssetId: b['attachAudioAssetId'] ? String(b['attachAudioAssetId']) : undefined,
         audioMode: b['audioMode'] as 'none' | 'tts' | 'sfx' | 'music' | undefined,
         voiceId: b['voiceId'] ? String(b['voiceId']) : undefined,
         mimeType: kind === 'image' ? 'image/png' : kind === 'video' ? 'video/mp4' : 'audio/mpeg',
@@ -1375,7 +1389,14 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     }
     if ((m = path.match(/^\/drafts\/([^/]+)\/media$/)) && method === 'GET') {
       const draftId = m[1];
-      return json(route, { items: state.media.filter((a) => a.draftId === draftId) });
+      const items = state.media
+        .filter((a) => a.draftId === draftId)
+        .sort((a, b) =>
+          a.sortOrder !== b.sortOrder
+            ? a.sortOrder - b.sortOrder
+            : a.createdAt.localeCompare(b.createdAt),
+        );
+      return json(route, { items });
     }
     if ((m = path.match(/^\/media\/providers\/([^/]+)\/key$/))) {
       if (state.user.role !== 'ADMIN') {

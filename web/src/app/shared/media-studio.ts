@@ -6,6 +6,7 @@ import {
   effect,
   inject,
   input,
+  output,
   resource,
   signal,
   viewChild,
@@ -211,6 +212,34 @@ function formatFileSize(bytes: number): string {
         align-items: center;
         gap: var(--space-3);
       }
+      .ms-dropzone {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-3);
+        padding: var(--space-3) var(--space-4);
+        border: 0.0625rem dashed var(--border);
+        border-radius: var(--radius-md);
+        background: var(--surface-raised);
+        color: var(--text-muted);
+      }
+      .ms-dropzone--active {
+        border-color: var(--accent);
+        background: var(--accent-subtle);
+        color: var(--text);
+      }
+      .ms-dropzone:focus-within {
+        outline: 0.125rem solid var(--focus);
+        outline-offset: 0.125rem;
+      }
+      .ms-mux-row {
+        display: grid;
+        gap: var(--space-2);
+        padding: var(--space-3);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface-raised);
+      }
     `,
   ],
   template: `
@@ -289,10 +318,9 @@ function formatFileSize(bytes: number): string {
                 <z-select>
                   <select
                     id="ms-target"
-                    [value]="effectiveTarget()"
                     (change)="selectTarget($any($event.target).value)"
                   >
-                    <option value="">Bitte wählen…</option>
+                    <option value="" [selected]="!effectiveTarget()">Bitte wählen…</option>
                     @if (providersForMode().length > 0) {
                       <optgroup label="Direkt-Provider">
                         @for (p of providersForMode(); track p.id) {
@@ -334,11 +362,10 @@ function formatFileSize(bytes: number): string {
                     <z-select>
                       <select
                         id="ms-model"
-                        [value]="effectiveModel()"
                         (change)="selectedModel.set($any($event.target).value)"
                       >
-                        @for (m of prov.models; track m) {
-                          <option [value]="m">{{ m }}</option>
+                        @for (m of prov.models; track $index) {
+                          <option [value]="m" [selected]="effectiveModel() === m">{{ m }}</option>
                         }
                       </select>
                     </z-select>
@@ -437,11 +464,12 @@ function formatFileSize(bytes: number): string {
                   <z-select>
                     <select
                       id="ms-aspect"
-                      [value]="aspectRatio()"
                       (change)="aspectRatio.set($any($event.target).value)"
                     >
-                      @for (ratio of aspectRatioOptions(); track ratio) {
-                        <option [value]="ratio">{{ ratio }}</option>
+                      @for (ratio of aspectRatioOptions(); track $index) {
+                        <option [value]="ratio" [selected]="aspectRatio() === ratio">
+                          {{ ratio }}
+                        </option>
                       }
                     </select>
                   </z-select>
@@ -475,10 +503,11 @@ function formatFileSize(bytes: number): string {
                   <z-select>
                     <select
                       id="ms-source-asset"
-                      [value]="sourceAssetId()"
                       (change)="sourceAssetId.set($any($event.target).value)"
                     >
-                      <option value="">Kein Ausgangsbild (Text-to-Video)</option>
+                      <option value="" [selected]="!sourceAssetId()">
+                        Kein Ausgangsbild (Text-to-Video)
+                      </option>
                       @for (img of readyImages(); track img.id) {
                         <option [value]="img.id" [selected]="sourceAssetId() === img.id">
                           {{ img.altText || img.id }}
@@ -641,6 +670,17 @@ function formatFileSize(bytes: number): string {
               >
                 {{ generateButtonLabel() }}
               </button>
+            </div>
+            <div
+              class="ms-dropzone"
+              [class.ms-dropzone--active]="dragActive()"
+              role="region"
+              aria-label="Mediendatei hochladen oder hier ablegen"
+              (dragenter)="onDragEnter($event)"
+              (dragover)="onDragOver($event)"
+              (dragleave)="onDragLeave($event)"
+              (drop)="onDrop($event)"
+            >
               <button
                 zBtn="secondary"
                 type="button"
@@ -650,6 +690,9 @@ function formatFileSize(bytes: number): string {
               >
                 Datei hochladen
               </button>
+              <span class="app-text z-subtle">
+                oder Bild-, Video- bzw. Audiodatei hierher ziehen
+              </span>
               <input
                 #fileInput
                 type="file"
@@ -665,6 +708,11 @@ function formatFileSize(bytes: number): string {
         <section class="app-content" aria-labelledby="ms-gallery-heading">
           <div class="app-row">
             <h3 id="ms-gallery-heading" class="app-subheading">Medien-Galerie</h3>
+            @if (selectedCount() > 0) {
+              <z-badge status="info">{{ selectedCount() }} ausgewählt für Post</z-badge>
+            } @else {
+              <z-badge status="neutral">0 ausgewählt</z-badge>
+            }
             @if (hasPendingAssets()) {
               <z-badge status="info" dot>Erstellung läuft (aktualisiert automatisch)</z-badge>
             }
@@ -694,7 +742,7 @@ function formatFileSize(bytes: number): string {
             </z-empty-state>
           } @else {
             <div class="ms-gallery">
-              @for (a of assets(); track a.id) {
+              @for (a of assets(); track a.id; let idx = $index) {
                 <article class="ms-card" [attr.aria-label]="cardLabel(a)">
                   <div class="ms-preview">
                     @if (a.status === 'ready') {
@@ -741,6 +789,9 @@ function formatFileSize(bytes: number): string {
                     <z-badge status="neutral">{{ sourceLabel(a.source) }}</z-badge>
                     @if (a.costHint) {
                       <z-badge status="info">{{ a.costHint }}</z-badge>
+                    }
+                    @if (isMissingAltText(a)) {
+                      <z-badge status="warning" dot>Alt-Text fehlt</z-badge>
                     }
                   </div>
 
@@ -796,6 +847,16 @@ function formatFileSize(bytes: number): string {
                       </z-checkbox>
                     </div>
                     <div class="ms-card-actions">
+                      @if (a.status === 'failed') {
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          (click)="retryAsset(a)"
+                        >
+                          Erneut versuchen
+                        </button>
+                      }
                       @if (a.kind === 'image' && a.status === 'ready') {
                         <button
                           zBtn="ghost"
@@ -804,6 +865,28 @@ function formatFileSize(bytes: number): string {
                           (click)="animateFromImage(a)"
                         >
                           Aus Bild animieren (Image-to-Video)
+                        </button>
+                      }
+                      @if (assets().length >= 2) {
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [attr.aria-label]="moveLabel(a, 'up')"
+                          [disabled]="idx === 0 || reordering()"
+                          (click)="moveAsset(idx, -1)"
+                        >
+                          Nach oben
+                        </button>
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [attr.aria-label]="moveLabel(a, 'down')"
+                          [disabled]="idx === assets().length - 1 || reordering()"
+                          (click)="moveAsset(idx, 1)"
+                        >
+                          Nach unten
                         </button>
                       }
                       <button
@@ -817,6 +900,38 @@ function formatFileSize(bytes: number): string {
                         Löschen
                       </button>
                     </div>
+                    @if (a.kind === 'video' && a.status === 'ready' && ffmpegAvailable() && readyAudios().length > 0) {
+                      <div class="ms-mux-row">
+                        <z-field label="Audio zum Zusammenführen" [for]="'ms-mux-audio-' + a.id">
+                          <z-select>
+                            <select
+                              [id]="'ms-mux-audio-' + a.id"
+                              [value]="selectedMuxAudio(a.id)"
+                              (change)="setMuxAudio(a.id, $any($event.target).value)"
+                            >
+                              @for (aud of readyAudios(); track aud.id) {
+                                <option
+                                  [value]="aud.id"
+                                  [selected]="selectedMuxAudio(a.id) === aud.id"
+                                >
+                                  {{ aud.altText || aud.id }}
+                                </option>
+                              }
+                            </select>
+                          </z-select>
+                        </z-field>
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [loading]="muxingId() === a.id"
+                          [disabled]="muxingId() !== null || !selectedMuxAudio(a.id)"
+                          (click)="muxVideoWithAudio(a)"
+                        >
+                          Mit Audio zusammenführen
+                        </button>
+                      </div>
+                    }
                   } @else {
                     <p class="app-text">
                       <strong>Alt-Text:</strong> {{ a.altText || '–' }}
@@ -842,6 +957,8 @@ export class MediaStudio {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly draftId = input.required<string>();
+  /** Emitted after media mutations so the draft editor can reload server validation. */
+  readonly mediaChanged = output<void>();
   private readonly promptInput = viewChild<ElementRef<HTMLTextAreaElement>>('promptInput');
 
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
@@ -876,13 +993,20 @@ export class MediaStudio {
   protected readonly suggesting = signal(false);
   protected readonly generating = signal(false);
   protected readonly uploading = signal(false);
+  protected readonly dragActive = signal(false);
   protected readonly savingAltId = signal<string | null>(null);
   protected readonly togglingId = signal<string | null>(null);
   protected readonly deletingId = signal<string | null>(null);
+  protected readonly reordering = signal(false);
+  protected readonly muxingId = signal<string | null>(null);
+  private readonly statusMessage = signal('');
 
-  // Per-asset inline Alt-Text drafts
+  // Per-asset inline Alt-Text drafts and standalone mux audio selections
   private readonly altDrafts = signal<Record<string, string>>({});
+  private readonly muxAudioSelections = signal<Record<string, string>>({});
 
+  private dragDepth = 0;
+  private lastPendingCount = 0;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
 
@@ -895,20 +1019,27 @@ export class MediaStudio {
     loader: ({ params, abortSignal }) => this.api.draftMedia(params, abortSignal),
   });
 
-  protected readonly assets = computed<MediaAsset[]>(() => resourceValue(this.mediaRes)?.items ?? []);
+  protected readonly assets = computed<MediaAsset[]>(() => {
+    const items = resourceValue(this.mediaRes)?.items ?? [];
+    return [...items].sort((a, b) =>
+      a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.createdAt.localeCompare(b.createdAt),
+    );
+  });
 
-  protected readonly hasPendingAssets = computed(() =>
-    this.assets().some((a) => a.status === 'queued' || a.status === 'generating'),
+  protected readonly selectedCount = computed(() => this.assets().filter((a) => a.selected).length);
+
+  protected readonly pendingCount = computed(
+    () => this.assets().filter((a) => a.status === 'queued' || a.status === 'generating').length,
   );
 
+  protected readonly hasPendingAssets = computed(() => this.pendingCount() > 0);
+
   protected readonly statusAnnouncement = computed(() => {
-    const pending = this.assets().filter(
-      (a) => a.status === 'queued' || a.status === 'generating',
-    ).length;
+    const pending = this.pendingCount();
     if (pending > 0) {
       return `${pending} ${pending === 1 ? 'Medium wird' : 'Medien werden'} derzeit erstellt.`;
     }
-    return '';
+    return this.statusMessage();
   });
 
   protected readonly ffmpegAvailable = computed(
@@ -1089,11 +1220,16 @@ export class MediaStudio {
     });
 
     effect(() => {
-      if (this.hasPendingAssets()) {
+      const pending = this.pendingCount();
+      if (pending > 0) {
         this.schedulePoll();
       } else {
         this.stopPolling();
       }
+      if (this.lastPendingCount > 0 && pending < this.lastPendingCount) {
+        this.mediaChanged.emit();
+      }
+      this.lastPendingCount = pending;
     });
   }
 
@@ -1151,6 +1287,104 @@ export class MediaStudio {
     queueMicrotask(() => {
       this.promptInput()?.nativeElement.focus();
     });
+  }
+
+  protected retryAsset(asset: MediaAsset): void {
+    this.mode.set(asset.kind);
+    this.prompt.set(asset.prompt ?? '');
+    this.negativePrompt.set(asset.negativePrompt ?? '');
+    if (asset.aspectRatio) {
+      this.aspectRatio.set(asset.aspectRatio);
+    }
+    if (asset.altText) {
+      this.altText.set(asset.altText);
+    }
+    this.sourceAssetId.set(asset.sourceAssetId ?? '');
+    if (asset.source === 'mcp' && asset.mcpServerId && asset.mcpTool) {
+      this.targetValue.set(`mcp:${asset.mcpServerId}:${asset.mcpTool}`);
+    } else if (asset.provider) {
+      this.targetValue.set(`provider:${asset.provider}`);
+    } else {
+      this.targetValue.set('');
+    }
+    this.selectedModel.set(asset.model ?? '');
+    if (asset.kind === 'audio' && asset.audioMode && asset.audioMode !== 'none') {
+      this.audioMode.set(asset.audioMode);
+      if (asset.voiceId) {
+        this.voiceId.set(asset.voiceId);
+      }
+    }
+    queueMicrotask(() => {
+      this.promptInput()?.nativeElement.focus();
+    });
+  }
+
+  protected selectedMuxAudio(videoId: string): string {
+    const audios = this.readyAudios();
+    const chosen = this.muxAudioSelections()[videoId];
+    if (chosen && audios.some((a) => a.id === chosen)) {
+      return chosen;
+    }
+    return audios[0]?.id ?? '';
+  }
+
+  protected setMuxAudio(videoId: string, audioId: string): void {
+    this.muxAudioSelections.update((cur) => ({ ...cur, [videoId]: audioId }));
+  }
+
+  protected async muxVideoWithAudio(video: MediaAsset): Promise<void> {
+    const audioId = this.selectedMuxAudio(video.id);
+    if (!audioId || this.muxingId() || !this.ffmpegAvailable()) {
+      return;
+    }
+    this.muxingId.set(video.id);
+    try {
+      await this.api.generateMedia(this.draftId(), {
+        kind: 'video',
+        prompt: '',
+        sourceAssetId: video.id,
+        attachAudioAssetId: audioId,
+        muxWithVideo: true,
+      });
+      this.toast.success('Zusammenführen (Mux) gestartet');
+      this.mediaRes.reload();
+      this.mediaChanged.emit();
+    } catch (e) {
+      this.toast.error(`Zusammenführen fehlgeschlagen: ${actionErrorMessage(e)}`);
+    } finally {
+      this.muxingId.set(null);
+    }
+  }
+
+  protected async moveAsset(index: number, delta: -1 | 1): Promise<void> {
+    const list = this.assets();
+    const targetIndex = index + delta;
+    if (this.reordering() || index < 0 || targetIndex < 0 || targetIndex >= list.length) {
+      return;
+    }
+    const current = list[index];
+    const neighbor = list[targetIndex];
+    let nextCurrentOrder = neighbor.sortOrder;
+    let nextNeighborOrder = current.sortOrder;
+    if (nextCurrentOrder === nextNeighborOrder) {
+      nextCurrentOrder = targetIndex;
+      nextNeighborOrder = index;
+    }
+    this.reordering.set(true);
+    try {
+      await this.api.updateMedia(current.id, { sortOrder: nextCurrentOrder });
+      await this.api.updateMedia(neighbor.id, { sortOrder: nextNeighborOrder });
+      this.statusMessage.set(
+        `${this.kindLabel(current.kind)} nach ${delta < 0 ? 'oben' : 'unten'} verschoben.`,
+      );
+      this.mediaRes.reload();
+      this.mediaChanged.emit();
+    } catch (e) {
+      this.toast.error(`Reihenfolge nicht geändert: ${actionErrorMessage(e)}`);
+      this.mediaRes.reload();
+    } finally {
+      this.reordering.set(false);
+    }
   }
 
   protected async suggestPrompt(): Promise<void> {
@@ -1250,6 +1484,7 @@ export class MediaStudio {
       await this.api.generateMedia(this.draftId(), req);
       this.toast.success('Medienerzeugung gestartet');
       this.mediaRes.reload();
+      this.mediaChanged.emit();
     } catch (e) {
       this.toast.error(`Erzeugung fehlgeschlagen: ${actionErrorMessage(e)}`);
     } finally {
@@ -1257,10 +1492,59 @@ export class MediaStudio {
     }
   }
 
+  protected onDragEnter(event: DragEvent): void {
+    event.preventDefault();
+    this.dragDepth += 1;
+    this.dragActive.set(true);
+  }
+
+  protected onDragOver(event: DragEvent): void {
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'copy';
+    }
+    if (!this.dragActive()) {
+      this.dragActive.set(true);
+    }
+  }
+
+  protected onDragLeave(event: DragEvent): void {
+    event.preventDefault();
+    this.dragDepth = Math.max(0, this.dragDepth - 1);
+    if (this.dragDepth === 0) {
+      this.dragActive.set(false);
+    }
+  }
+
+  protected async onDrop(event: DragEvent): Promise<void> {
+    event.preventDefault();
+    this.dragDepth = 0;
+    this.dragActive.set(false);
+    const file = event.dataTransfer?.files?.[0];
+    if (!file) {
+      return;
+    }
+    await this.uploadBlob(file);
+  }
+
   protected async uploadFile(inputEl: HTMLInputElement): Promise<void> {
     const file = inputEl.files?.[0];
     inputEl.value = '';
-    if (!file || this.uploading()) {
+    if (!file) {
+      return;
+    }
+    await this.uploadBlob(file);
+  }
+
+  private async uploadBlob(file: File): Promise<void> {
+    if (this.uploading()) {
+      return;
+    }
+    const mime = file.type.toLowerCase();
+    if (!mime.startsWith('image/') && !mime.startsWith('video/') && !mime.startsWith('audio/')) {
+      this.toast.error(
+        `Dateityp „${file.type || file.name}“ wird nicht unterstützt. Erlaubt sind Bild-, Video- oder Audiodateien.`,
+      );
       return;
     }
     this.uploading.set(true);
@@ -1271,6 +1555,7 @@ export class MediaStudio {
       });
       this.toast.success(`Datei „${file.name}“ hochgeladen`);
       this.mediaRes.reload();
+      this.mediaChanged.emit();
     } catch (e) {
       this.toast.error(`Upload fehlgeschlagen: ${actionErrorMessage(e)}`);
     } finally {
@@ -1307,6 +1592,7 @@ export class MediaStudio {
       });
       this.toast.success('Alt-Text gespeichert');
       this.mediaRes.reload();
+      this.mediaChanged.emit();
     } catch (e) {
       this.toast.error(`Alt-Text nicht gespeichert: ${actionErrorMessage(e)}`);
     } finally {
@@ -1322,6 +1608,7 @@ export class MediaStudio {
     try {
       await this.api.updateMedia(asset.id, { selected });
       this.mediaRes.reload();
+      this.mediaChanged.emit();
     } catch (e) {
       this.toast.error(`Auswahl nicht geändert: ${actionErrorMessage(e)}`);
     } finally {
@@ -1356,6 +1643,7 @@ export class MediaStudio {
           }
           this.toast.success('Medium gelöscht');
           this.mediaRes.reload();
+          this.mediaChanged.emit();
         } catch (e) {
           this.toast.error(`Nicht gelöscht: ${actionErrorMessage(e)}`);
         } finally {
@@ -1387,6 +1675,15 @@ export class MediaStudio {
   }
   protected cardLabel(a: MediaAsset): string {
     return `${this.kindLabel(a.kind)}: ${a.altText || this.statusBadge(a.status).label}`;
+  }
+  protected isMissingAltText(a: MediaAsset): boolean {
+    return a.selected && (a.kind === 'image' || a.kind === 'video') && !a.altText.trim();
+  }
+  protected moveLabel(a: MediaAsset, direction: 'up' | 'down'): string {
+    const target = a.altText || a.id;
+    return direction === 'up'
+      ? `${this.kindLabel(a.kind)} ${target} nach oben verschieben`
+      : `${this.kindLabel(a.kind)} ${target} nach unten verschieben`;
   }
   protected readonly fileSize = formatFileSize;
   protected readonly duration = formatDuration;

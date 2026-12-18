@@ -50,6 +50,74 @@ test('Medien-Studio: suggest prompt, generate image, edit alt-text, hand off to 
   await checkPage(page, 'Medien-Studio Audio-Tab');
 });
 
+test('Medien-Studio: reorder, retry failed asset, missing alt-text warning and a11y', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true });
+  state.media.push(
+    {
+      id: 'media-1',
+      draftId: 'draft-1',
+      kind: 'image',
+      status: 'ready',
+      source: 'ai',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      altText: '',
+      mimeType: 'image/png',
+      sizeBytes: 2048,
+      width: 1024,
+      height: 1024,
+      selected: true,
+      sortOrder: 0,
+      createdAt: '2026-12-07T09:00:00Z',
+      updatedAt: '2026-12-07T09:00:00Z',
+    },
+    {
+      id: 'media-2',
+      draftId: 'draft-1',
+      kind: 'video',
+      status: 'failed',
+      source: 'ai',
+      provider: 'gemini',
+      model: 'veo-3',
+      prompt: 'Ruhige Studio-Kamerafahrt',
+      negativePrompt: 'unscharf',
+      aspectRatio: '9:16',
+      altText: 'Fehlgeschlagenes Video',
+      sizeBytes: 0,
+      selected: false,
+      sortOrder: 1,
+      error: 'Zeitüberschreitung beim Anbieter',
+      createdAt: '2026-12-07T09:01:00Z',
+      updatedAt: '2026-12-07T09:01:00Z',
+    },
+  );
+
+  await page.goto('/review/draft-1');
+  const gallery = page.locator('section', {
+    has: page.getByRole('heading', { level: 3, name: 'Medien-Galerie' }),
+  });
+  await expect(gallery.getByText('1 ausgewählt für Post')).toBeVisible();
+  await expect(gallery.getByText('Alt-Text fehlt')).toBeVisible();
+
+  // Reorder: move first card down
+  await gallery
+    .getByRole('button', { name: /Bild media-1 nach unten verschieben/ })
+    .click();
+  await expect.poll(() => state.media.find((m) => m.id === 'media-1')?.sortOrder).toBe(1);
+  await expect.poll(() => state.media.find((m) => m.id === 'media-2')?.sortOrder).toBe(0);
+
+  // Retry failed asset prefills Video form and focuses prompt
+  await gallery.getByRole('button', { name: 'Erneut versuchen' }).click();
+  await expect(page.getByLabel('Prompt', { exact: true })).toHaveValue('Ruhige Studio-Kamerafahrt');
+  await expect(page.getByLabel('Prompt', { exact: true })).toBeFocused();
+  await expect(page.getByLabel('Negativ-Prompt (optional)')).toHaveValue('unscharf');
+
+  await checkPage(page, 'Medien-Studio Reorder & Retry');
+});
+
 test('Medien-KI & MCP: ADMIN manages providers and probes MCP server; EDITOR is read-only', async ({
   page,
   api,

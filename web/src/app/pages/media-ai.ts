@@ -1,4 +1,5 @@
 import { Component, computed, inject, resource, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZBadge,
@@ -8,6 +9,8 @@ import {
   ZEmptyState,
   ZField,
   ZInput,
+  ZMetric,
+  ZMetrics,
   ZPageHeader,
   ZPanel,
   ZTable,
@@ -15,10 +18,11 @@ import {
   ZToast,
 } from 'zenit-ui';
 import { Api } from '../core/api';
-import { formatDateTime } from '../core/format';
+import { formatDateTime, formatNumber } from '../core/format';
 import {
   MCPServerSecretRequest,
   MCPServerStatus,
+  MCPToolInfo,
   MediaKind,
   MediaProviderInfo,
 } from '../core/models';
@@ -80,6 +84,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
   imports: [
     LoadError,
     Loading,
+    RouterLink,
     ZAlert,
     ZBadge,
     ZButton,
@@ -87,16 +92,94 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
     ZEmptyState,
     ZField,
     ZInput,
+    ZMetric,
+    ZMetrics,
     ZPageHeader,
     ZPanel,
     ZTable,
     ZTableContainer,
   ],
+  styles: [
+    `
+      .mcp-section-header {
+        justify-content: space-between;
+        align-items: center;
+      }
+
+      .metric-badge {
+        justify-self: start;
+      }
+
+      .tool-filter {
+        max-inline-size: 32ch;
+      }
+
+      .schema-cell {
+        white-space: normal;
+        min-inline-size: 18ch;
+      }
+
+      .schema-pre {
+        padding: var(--space-3);
+        background: var(--surface-raised);
+        border-radius: var(--radius-sm);
+      }
+    `,
+  ],
   template: `
     <z-page-header
       title="Medien-KI &amp; MCP"
       sub="Direkt-Provider für Bild, Video und Audio sowie angebundene MCP-Server-Tools."
-    />
+    >
+      @if (isAdmin()) {
+        <a zBtn="secondary" routerLink="/settings">Medien-Konfiguration öffnen</a>
+      }
+    </z-page-header>
+
+    @if (caps.hasValue() || serversRes.hasValue()) {
+      <section aria-label="Status-Übersicht">
+        <z-panel flush>
+          <z-metrics>
+            <z-metric
+              label="Aktive Direkt-Provider"
+              [value]="caps.hasValue() ? num(activeProvidersCount()) : '–'"
+              [unit]="caps.hasValue() ? '/ ' + num(providers().length) : ''"
+              [sub]="activeProvidersSub()"
+            />
+            <z-metric
+              label="Konfigurierte MCP-Server"
+              [value]="serversRes.hasValue() ? num(enabledServersCount()) : '–'"
+              [unit]="serversRes.hasValue() ? '/ ' + num(servers().length) : ''"
+              [sub]="healthyServersSub()"
+            />
+            <z-metric
+              label="Freigegebene MCP-Tools"
+              [value]="serversRes.hasValue() ? num(allowedToolsCount()) : '–'"
+              [unit]="discoveredToolsUnit()"
+              [sub]="allowedToolsSub()"
+            />
+            <div class="z-metric" role="group" aria-label="FFmpeg-Muxing">
+              <span class="z-metric__label">FFmpeg-Muxing</span>
+              @if (caps.hasValue()) {
+                <z-badge
+                  class="metric-badge"
+                  [status]="ffmpegAvailable() ? 'success' : 'neutral'"
+                  dot
+                >{{ ffmpegAvailable() ? 'Verfügbar' : 'Optional (fehlt)' }}</z-badge>
+                <span class="z-metric__sub">{{
+                  ffmpegAvailable()
+                    ? 'Video & Audio kombinieren'
+                    : 'Separate Spuren weiterhin möglich'
+                }}</span>
+              } @else {
+                <span class="z-metric__value">–</span>
+                <span class="z-metric__sub">Status wird geladen</span>
+              }
+            </div>
+          </z-metrics>
+        </z-panel>
+      </section>
+    }
 
     @if (caps.hasValue() && !ffmpegAvailable()) {
       <z-alert status="info" icon="info" title="ffmpeg ist auf dem Server nicht verfügbar">
@@ -232,17 +315,32 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
     </section>
 
     <section class="app-content" aria-labelledby="mcp-servers-heading">
-      <div class="app-row">
+      <div class="app-row mcp-section-header">
         <h2 id="mcp-servers-heading" class="app-subheading">MCP-Server</h2>
-        <button
-          zBtn="ghost"
-          size="sm"
-          type="button"
-          [loading]="serversRes.isLoading()"
-          (click)="serversRes.reload()"
-        >
-          Aktualisieren
-        </button>
+        <div class="z-cluster">
+          @if (isAdmin()) {
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="bulkProbing()"
+              [disabled]="anyProbing() || enabledServers().length === 0"
+              (click)="probeAllServers()"
+            >
+              Alle MCP-Server testen
+            </button>
+          }
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [loading]="serversRes.isLoading()"
+            [disabled]="bulkProbing()"
+            (click)="refreshServers()"
+          >
+            Aktualisieren
+          </button>
+        </div>
       </div>
 
       @if (serversRes.error()) {
@@ -299,8 +397,8 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                     zBtn="secondary"
                     size="sm"
                     type="button"
-                    [loading]="probingId() === s.id"
-                    [disabled]="probingId() === s.id"
+                    [loading]="isProbing(s.id)"
+                    [disabled]="isProbing(s.id) || bulkProbing()"
                     (click)="probeServer(s)"
                   >
                     Verbindung &amp; Tools testen<span class="z-visually-hidden">
@@ -316,34 +414,80 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                   <span class="z-mono">tools/list</span> abzurufen.
                 </p>
               } @else {
-                <z-table-container [ariaLabel]="'Entdeckte Tools von ' + s.name">
-                  <table zTable>
-                    <thead>
-                      <tr>
-                        <th scope="col">Tool</th>
-                        <th scope="col">Beschreibung</th>
-                        <th scope="col">Typ</th>
-                        <th scope="col">Freigabe</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      @for (t of s.tools; track t.name) {
+                <div class="tool-filter">
+                  <z-field label="Tools filtern" [for]="'mcp-tool-filter-' + s.id">
+                    <input
+                      zInput
+                      type="search"
+                      placeholder="Tools filtern…"
+                      [id]="'mcp-tool-filter-' + s.id"
+                      [attr.aria-label]="'Tools von ' + s.name + ' filtern'"
+                      [value]="toolFilter(s.id)"
+                      (input)="setToolFilter(s.id, $any($event.target).value)"
+                    />
+                  </z-field>
+                </div>
+                @let filtered = filteredTools(s);
+                @if (filtered.length === 0) {
+                  <div class="z-cluster">
+                    <p class="app-text z-subtle">
+                      Keine Tools entsprechen dem Filter „{{ toolFilter(s.id).trim() }}“.
+                    </p>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="setToolFilter(s.id, '')"
+                    >
+                      Filter zurücksetzen
+                    </button>
+                  </div>
+                } @else {
+                  <z-table-container [ariaLabel]="'Entdeckte Tools von ' + s.name">
+                    <table zTable>
+                      <thead>
                         <tr>
-                          <th scope="row" class="z-mono">{{ t.name }}</th>
-                          <td>{{ t.description || '–' }}</td>
-                          <td>
-                            <z-badge status="info">{{ kindLabel(t.kind) }}</z-badge>
-                          </td>
-                          <td>
-                            <z-badge [status]="t.allowed ? 'success' : 'neutral'" dot>{{
-                              t.allowed ? 'Erlaubt' : 'Nicht erlaubt'
-                            }}</z-badge>
-                          </td>
+                          <th scope="col">Tool</th>
+                          <th scope="col">Beschreibung</th>
+                          <th scope="col">Typ</th>
+                          <th scope="col">Freigabe</th>
+                          <th scope="col">Schema</th>
                         </tr>
-                      }
-                    </tbody>
-                  </table>
-                </z-table-container>
+                      </thead>
+                      <tbody>
+                        @for (t of filtered; track t.name) {
+                          <tr>
+                            <th scope="row" class="z-mono">{{ t.name }}</th>
+                            <td>{{ t.description || '–' }}</td>
+                            <td>
+                              <z-badge status="info">{{ kindLabel(t.kind) }}</z-badge>
+                            </td>
+                            <td>
+                              <z-badge [status]="t.allowed ? 'success' : 'neutral'" dot>{{
+                                t.allowed ? 'Erlaubt' : 'Nicht erlaubt'
+                              }}</z-badge>
+                            </td>
+                            <td class="schema-cell">
+                              @if (hasSchema(t.inputSchema)) {
+                                <z-disclosure
+                                  title="inputSchema"
+                                  titleMono
+                                  [summary]="schemaSummary(t.inputSchema)"
+                                >
+                                  <pre class="app-pre z-mono schema-pre">{{
+                                    formatSchema(t.inputSchema)
+                                  }}</pre>
+                                </z-disclosure>
+                              } @else {
+                                <span class="z-subtle">–</span>
+                              }
+                            </td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </z-table-container>
+                }
               }
 
               @if (isAdmin()) {
@@ -440,6 +584,7 @@ export class MediaAiPage {
 
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly date = formatDateTime;
+  protected readonly num = formatNumber;
 
   protected readonly caps = resource({
     loader: ({ abortSignal }) => this.api.mediaCapabilities(abortSignal),
@@ -448,15 +593,66 @@ export class MediaAiPage {
     loader: ({ abortSignal }) => this.api.mcpServers(abortSignal),
   });
 
+  // Live probe overrides keyed by server ID (cleared on manual refresh or secret change)
+  private readonly serverOverrides = signal<Record<string, MCPServerStatus>>({});
+  private readonly toolFilters = signal<Record<string, string>>({});
+
   protected readonly providers = computed<MediaProviderInfo[]>(
     () => resourceValue(this.caps)?.providers ?? [],
   );
   protected readonly ffmpegAvailable = computed(
     () => resourceValue(this.caps)?.ffmpegAvailable ?? false,
   );
-  protected readonly servers = computed<MCPServerStatus[]>(
-    () => resourceValue(this.serversRes)?.servers ?? [],
+  protected readonly servers = computed<MCPServerStatus[]>(() =>
+    (resourceValue(this.serversRes)?.servers ?? []).map((s) => this.serverOverrides()[s.id] ?? s),
   );
+  protected readonly enabledServers = computed<MCPServerStatus[]>(() =>
+    this.servers().filter((s) => s.enabled),
+  );
+
+  // KPI summary metrics
+  protected readonly activeProvidersCount = computed(
+    () => this.providers().filter((p) => p.enabled && p.configured).length,
+  );
+  protected readonly activeProvidersSub = computed(() => {
+    if (!this.caps.hasValue()) {
+      return 'Status wird geladen';
+    }
+    return this.providers().length === 0 ? 'Keine konfiguriert' : 'aktiv & konfiguriert';
+  });
+  protected readonly enabledServersCount = computed(() => this.enabledServers().length);
+  protected readonly healthyServersCount = computed(
+    () => this.enabledServers().filter((s) => Boolean(s.probedAt) && s.healthy).length,
+  );
+  protected readonly healthyServersSub = computed(() => {
+    if (!this.serversRes.hasValue()) {
+      return 'Status wird geladen';
+    }
+    if (this.servers().length === 0) {
+      return 'Keine konfiguriert';
+    }
+    return `${formatNumber(this.healthyServersCount())} erreichbar`;
+  });
+  protected readonly allowedToolsCount = computed(() =>
+    this.servers().reduce((sum, s) => sum + s.allowedTools.length, 0),
+  );
+  protected readonly discoveredToolsCount = computed(() =>
+    this.servers().reduce((sum, s) => sum + s.tools.length, 0),
+  );
+  protected readonly discoveredToolsUnit = computed(() => {
+    if (!this.serversRes.hasValue()) {
+      return '';
+    }
+    const discovered = this.discoveredToolsCount();
+    return discovered > 0 ? `/ ${formatNumber(discovered)}` : '';
+  });
+  protected readonly allowedToolsSub = computed(() => {
+    if (!this.serversRes.hasValue()) {
+      return 'Status wird geladen';
+    }
+    const discovered = this.discoveredToolsCount();
+    return discovered === 0 ? 'Keine Tools entdeckt' : `${formatNumber(discovered)} entdeckt`;
+  });
 
   // Write-only form drafts (cleared immediately after save)
   private readonly keyDrafts = signal<Record<string, string>>({});
@@ -465,9 +661,104 @@ export class MediaAiPage {
   // Busy guards
   protected readonly savingKeyId = signal<string | null>(null);
   protected readonly deletingKeyId = signal<string | null>(null);
-  protected readonly probingId = signal<string | null>(null);
+  private readonly probingIds = signal<ReadonlySet<string>>(new Set());
+  protected readonly bulkProbing = signal(false);
+  protected readonly anyProbing = computed(
+    () => this.bulkProbing() || this.probingIds().size > 0,
+  );
   protected readonly savingSecretId = signal<string | null>(null);
   protected readonly deletingSecretId = signal<string | null>(null);
+
+  protected isProbing(id: string): boolean {
+    return this.probingIds().has(id);
+  }
+
+  private setProbing(ids: string[], busy: boolean): void {
+    this.probingIds.update((cur) => {
+      const next = new Set(cur);
+      for (const id of ids) {
+        if (busy) {
+          next.add(id);
+        } else {
+          next.delete(id);
+        }
+      }
+      return next;
+    });
+  }
+
+  protected refreshServers(): void {
+    this.serverOverrides.set({});
+    this.serversRes.reload();
+  }
+
+  private clearServerOverride(id: string): void {
+    this.serverOverrides.update((cur) => {
+      if (!(id in cur)) {
+        return cur;
+      }
+      const next = { ...cur };
+      delete next[id];
+      return next;
+    });
+  }
+
+  protected toolFilter(serverId: string): string {
+    return this.toolFilters()[serverId] ?? '';
+  }
+
+  protected setToolFilter(serverId: string, value: string): void {
+    this.toolFilters.update((cur) => ({ ...cur, [serverId]: value }));
+  }
+
+  protected filteredTools(server: MCPServerStatus): MCPToolInfo[] {
+    const query = this.toolFilter(server.id).trim().toLowerCase();
+    if (!query) {
+      return server.tools;
+    }
+    return server.tools.filter((tool) => {
+      const kind = this.kindLabel(tool.kind).toLowerCase();
+      return (
+        tool.name.toLowerCase().includes(query) ||
+        (tool.description ?? '').toLowerCase().includes(query) ||
+        tool.kind.toLowerCase().includes(query) ||
+        kind.includes(query)
+      );
+    });
+  }
+
+  protected hasSchema(schema: unknown): boolean {
+    return schema !== undefined && schema !== null;
+  }
+
+  protected formatSchema(schema: unknown): string {
+    if (schema === undefined || schema === null) {
+      return '';
+    }
+    if (typeof schema === 'string') {
+      try {
+        return JSON.stringify(JSON.parse(schema), null, 2);
+      } catch {
+        return schema;
+      }
+    }
+    try {
+      return JSON.stringify(schema, null, 2);
+    } catch {
+      return String(schema);
+    }
+  }
+
+  protected schemaSummary(schema: unknown): string {
+    if (schema && typeof schema === 'object' && !Array.isArray(schema)) {
+      const props = (schema as { properties?: unknown }).properties;
+      if (props && typeof props === 'object' && !Array.isArray(props)) {
+        const count = Object.keys(props).length;
+        return count === 1 ? '1 Parameter' : `${formatNumber(count)} Parameter`;
+      }
+    }
+    return '';
+  }
 
   protected kindLabel(kind: MediaKind): string {
     return KIND_LABEL[kind] ?? kind;
@@ -554,24 +845,59 @@ export class MediaAiPage {
   }
 
   protected async probeServer(server: MCPServerStatus): Promise<void> {
-    if (this.probingId()) {
+    if (this.isProbing(server.id) || this.bulkProbing()) {
       return;
     }
-    this.probingId.set(server.id);
+    this.setProbing([server.id], true);
     try {
       const updated = await this.api.probeMcpServer(server.id);
+      this.serverOverrides.update((cur) => ({ ...cur, [server.id]: updated }));
       this.toast.show(
         updated.healthy
           ? `${server.name}: erreichbar (${updated.tools.length} Tools)`
           : `${server.name}: ${updated.message || 'nicht erreichbar'}`,
         { status: updated.healthy ? 'success' : 'warning' },
       );
-      this.serversRes.reload();
       this.caps.reload();
     } catch (e) {
       this.toast.error(`Prüfung fehlgeschlagen: ${actionErrorMessage(e)}`);
     } finally {
-      this.probingId.set(null);
+      this.setProbing([server.id], false);
+    }
+  }
+
+  protected async probeAllServers(): Promise<void> {
+    const targets = this.enabledServers();
+    if (this.anyProbing() || targets.length === 0) {
+      return;
+    }
+    this.bulkProbing.set(true);
+    this.setProbing(
+      targets.map((s) => s.id),
+      true,
+    );
+    try {
+      const results = await Promise.allSettled(
+        targets.map(async (server) => {
+          try {
+            const updated = await this.api.probeMcpServer(server.id);
+            this.serverOverrides.update((cur) => ({ ...cur, [server.id]: updated }));
+            return updated;
+          } finally {
+            this.setProbing([server.id], false);
+          }
+        }),
+      );
+      const healthyCount = results.filter(
+        (r) => r.status === 'fulfilled' && r.value.healthy,
+      ).length;
+      const total = targets.length;
+      this.toast.show(`${healthyCount} von ${total} MCP-Servern erreichbar`, {
+        status: healthyCount === total ? 'success' : healthyCount > 0 ? 'warning' : 'danger',
+      });
+      this.caps.reload();
+    } finally {
+      this.bulkProbing.set(false);
     }
   }
 
@@ -616,6 +942,7 @@ export class MediaAiPage {
       await this.api.setMcpServerSecret(server.id, body);
       this.secretDrafts.update((cur) => ({ ...cur, [server.id]: { ...EMPTY_SECRET } }));
       this.toast.success(`Secret für ${server.name} gespeichert`);
+      this.clearServerOverride(server.id);
       this.serversRes.reload();
       this.caps.reload();
     } catch (e) {
@@ -645,6 +972,7 @@ export class MediaAiPage {
         try {
           await this.api.deleteMcpServerSecret(server.id);
           this.toast.success(`Secret für ${server.name} gelöscht`);
+          this.clearServerOverride(server.id);
           this.serversRes.reload();
           this.caps.reload();
         } catch (e) {

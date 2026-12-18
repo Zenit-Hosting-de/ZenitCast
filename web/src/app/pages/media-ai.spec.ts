@@ -72,7 +72,20 @@ const sampleServers: MCPServerStatus[] = [
     message: 'Verbunden',
     probedAt: NOW,
     tools: [
-      { name: 'gen_img', description: 'Bild erstellen', kind: 'image', allowed: true },
+      {
+        name: 'gen_img',
+        description: 'Bild erstellen',
+        kind: 'image',
+        allowed: true,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prompt: { type: 'string' },
+            width: { type: 'number' },
+          },
+          required: ['prompt'],
+        },
+      },
       { name: 'gen_vid', description: 'Video erstellen', kind: 'video', allowed: false },
     ],
     allowedTools: ['gen_img'],
@@ -218,11 +231,142 @@ describe('MediaAiPage', () => {
     expect(tokenInput.value).toBe('');
   });
 
-  it('hides write-only key/secret controls and probe buttons from non-ADMIN users', async () => {
+  it('renders KPI summary values and FFmpeg available badge', async () => {
+    const { el } = await setup();
+    const kpi = el.querySelector('section[aria-label="Status-Übersicht"]');
+    expect(kpi).not.toBeNull();
+    const text = kpi?.textContent ?? '';
+    expect(text).toContain('Aktive Direkt-Provider');
+    expect(text).toContain('1');
+    expect(text).toContain('/ 2');
+    expect(text).toContain('Konfigurierte MCP-Server');
+    expect(text).toContain('1 erreichbar');
+    expect(text).toContain('Freigegebene MCP-Tools');
+    expect(text).toContain('2 entdeckt');
+    expect(text).toContain('FFmpeg-Muxing');
+    expect(text).toContain('Verfügbar');
+    const badge = kpi?.querySelector('.z-badge--success');
+    expect(badge?.textContent?.trim()).toBe('Verfügbar');
+  });
+
+  it('shows Optional (fehlt) neutral FFmpeg badge when ffmpeg is unavailable', async () => {
+    const { el } = await setup({ caps: { ...sampleCaps, ffmpegAvailable: false } });
+    const kpi = el.querySelector('section[aria-label="Status-Übersicht"]');
+    const badge = kpi?.querySelector('z-badge.z-badge');
+    expect(badge?.textContent?.trim()).toBe('Optional (fehlt)');
+    expect(badge?.classList.contains('z-badge--success')).toBe(false);
+    expect(badge?.classList.contains('z-badge--warning')).toBe(false);
+    expect(badge?.classList.contains('z-badge--danger')).toBe(false);
+    expect(badge?.classList.contains('z-badge--info')).toBe(false);
+  });
+
+  it('shows ADMIN-only quick link to media configuration', async () => {
+    const { el } = await setup({ user: admin });
+    const link = [...el.querySelectorAll('a')].find((a) =>
+      a.textContent?.includes('Medien-Konfiguration öffnen'),
+    );
+    expect(link).toBeTruthy();
+    expect(link?.getAttribute('href')).toBe('/settings');
+  });
+
+  it('probes all enabled MCP servers in bulk and shows a summary toast', async () => {
+    const servers: MCPServerStatus[] = [
+      { ...sampleServers[0], id: 'mcp-a', name: 'Server A', enabled: true, healthy: false },
+      { ...sampleServers[0], id: 'mcp-b', name: 'Server B', enabled: true, healthy: false },
+      { ...sampleServers[0], id: 'mcp-off', name: 'Server Off', enabled: false, healthy: false },
+    ];
+    const { fixture, el, requests, toast } = await setup({
+      servers,
+      routes: {
+        'POST /api/mcp/servers/mcp-a/probe': () =>
+          jsonResponse({ ...servers[0], healthy: true, probedAt: NOW, message: 'OK A' }),
+        'POST /api/mcp/servers/mcp-b/probe': () =>
+          jsonResponse({ ...servers[1], healthy: false, probedAt: NOW, message: 'Timeout B' }),
+      },
+    });
+
+    findButton(el, 'Alle MCP-Server testen').click();
+    await settle(fixture);
+
+    expect(
+      requests.some((r) => r.method === 'POST' && r.url === '/api/mcp/servers/mcp-a/probe'),
+    ).toBe(true);
+    expect(
+      requests.some((r) => r.method === 'POST' && r.url === '/api/mcp/servers/mcp-b/probe'),
+    ).toBe(true);
+    expect(
+      requests.some((r) => r.method === 'POST' && r.url === '/api/mcp/servers/mcp-off/probe'),
+    ).toBe(false);
+    expect(toast.show).toHaveBeenCalledWith('1 von 2 MCP-Servern erreichbar', {
+      status: 'warning',
+    });
+    expect(el.textContent).toContain('OK A');
+    expect(el.textContent).toContain('Timeout B');
+  });
+
+  it('disables bulk probe button when no MCP servers are enabled', async () => {
+    const { el } = await setup({
+      servers: [{ ...sampleServers[0], enabled: false }],
+    });
+    expect(findButton(el, 'Alle MCP-Server testen').disabled).toBe(true);
+  });
+
+  it('filters MCP tools by name, description, or kind and resets cleanly', async () => {
+    const { fixture, el } = await setup();
+    const filter = el.querySelector('#mcp-tool-filter-mcp-media') as HTMLInputElement;
+    expect(filter).not.toBeNull();
+
+    filter.value = 'video';
+    filter.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    expect(el.textContent).not.toContain('gen_img');
+    expect(el.textContent).toContain('gen_vid');
+
+    filter.value = 'bild';
+    filter.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    expect(el.textContent).toContain('gen_img');
+    expect(el.textContent).not.toContain('gen_vid');
+
+    filter.value = 'nonexistent-tool';
+    filter.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Keine Tools entsprechen dem Filter');
+    findButton(el, 'Filter zurücksetzen').click();
+    await settle(fixture);
+
+    expect(el.textContent).toContain('gen_img');
+    expect(el.textContent).toContain('gen_vid');
+  });
+
+  it('expands inputSchema inspector disclosure and renders formatted JSON', async () => {
+    const { fixture, el } = await setup();
+    const summary = [...el.querySelectorAll('summary')].find((s) =>
+      s.textContent?.includes('inputSchema'),
+    );
+    expect(summary).toBeTruthy();
+    expect(summary?.textContent).toContain('2 Parameter');
+
+    summary?.click();
+    await settle(fixture);
+
+    const details = summary?.closest('details');
+    expect(details?.open).toBe(true);
+    const pre = details?.querySelector('pre.z-mono');
+    expect(pre?.textContent).toContain('"prompt": {');
+    expect(pre?.textContent).toContain('"type": "string"');
+  });
+
+  it('hides write-only key/secret controls, probe buttons, and config link from non-ADMIN users', async () => {
     const { el } = await setup({ user: editor });
     expect(el.querySelector('#provider-key-openai')).toBeNull();
     expect(el.querySelector('#mcp-token-mcp-media')).toBeNull();
     expect(el.textContent).not.toContain('Verbindung & Tools testen');
+    expect(el.textContent).not.toContain('Alle MCP-Server testen');
+    expect(el.textContent).not.toContain('Medien-Konfiguration öffnen');
     expect(el.textContent).not.toContain('Schlüssel speichern');
     expect(el.textContent).not.toContain('Secret speichern');
   });
