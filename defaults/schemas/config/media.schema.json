@@ -84,11 +84,13 @@
           "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" }
         },
         "preferredMediaKind": { "enum": ["auto", "none", "image", "video", "audio"], "default": "auto" },
+        "useImportedStyle": { "type": "boolean", "default": true },
         "includeAudio": { "type": "boolean", "default": false },
         "autoApprove": { "type": "boolean", "default": false },
         "autoSchedule": { "type": "boolean", "default": false }
       }
-    }
+    },
+    "brandStyle": { "$ref": "#/$defs/brandStyle" }
   },
   "$defs": {
     "provider": {
@@ -156,6 +158,68 @@
       "items": {
         "type": "string",
         "pattern": "^(mcp:[a-z0-9][a-z0-9_-]{0,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9_-]{0,63})$"
+      }
+    },
+    "brandStyle": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "sourceAccountId": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "sourcePlatform": { "type": "string", "maxLength": 64 },
+        "sourceHandle": { "type": "string", "maxLength": 200 },
+        "sampleCount": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "analyzedImages": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "visualStyle": { "type": "string", "maxLength": 2000 },
+        "colorPalette": {
+          "type": ["array", "null"],
+          "maxItems": 12,
+          "items": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+        },
+        "lightingMood": { "type": "string", "maxLength": 200 },
+        "composition": { "type": "string", "maxLength": 200 },
+        "preferredAspectRatio": { "type": "string", "pattern": "^$|^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$" },
+        "preferredMediaKind": { "type": "string", "enum": ["", "auto", "none", "image", "video", "audio", "carousel"] },
+        "tone": { "type": "string", "maxLength": 300 },
+        "writingStyle": { "type": "string", "maxLength": 500 },
+        "emojiUsage": { "type": "string", "maxLength": 100 },
+        "ctaStyle": { "type": "string", "maxLength": 300 },
+        "signatureHashtags": {
+          "type": ["array", "null"],
+          "maxItems": 30,
+          "items": { "type": "string", "maxLength": 100 }
+        },
+        "doRules": {
+          "type": ["array", "null"],
+          "maxItems": 20,
+          "items": { "type": "string", "maxLength": 500 }
+        },
+        "dontRules": {
+          "type": ["array", "null"],
+          "maxItems": 20,
+          "items": { "type": "string", "maxLength": 500 }
+        },
+        "topSamples": {
+          "type": ["array", "null"],
+          "maxItems": 12,
+          "items": { "$ref": "#/$defs/brandStyleSample" }
+        },
+        "importedAt": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "brandStyleSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "maxLength": 200 },
+        "mediaType": { "type": "string", "maxLength": 32 },
+        "permalink": { "type": "string", "maxLength": 2000 },
+        "captionPreview": { "type": "string", "maxLength": 1000 },
+        "likes": { "type": "integer", "minimum": 0 },
+        "comments": { "type": "integer", "minimum": 0 },
+        "timestamp": { "type": "string", "maxLength": 64 }
       }
     }
   }

@@ -70,6 +70,9 @@ func TestMediaShippedDefaults(t *testing.T) {
 	if m.Autopilot.Enabled || m.Autopilot.DailyTime != DefaultAutopilotDailyTime || m.Autopilot.LookbackDays != DefaultAutopilotLookbackDays || m.Autopilot.MaxPostsPerDay != DefaultAutopilotMaxPostsPerDay || m.Autopilot.PreferredMediaKind != DefaultAutopilotPreferredKind {
 		t.Errorf("unexpected autopilot defaults: %+v", m.Autopilot)
 	}
+	if !m.Autopilot.UseImportedStyle {
+		t.Error("autopilot.useImportedStyle should be true by default")
+	}
 	if len(m.Autopilot.TargetPlatforms) != 0 || m.Autopilot.IncludeAudio || m.Autopilot.AutoApprove || m.Autopilot.AutoSchedule {
 		t.Errorf("unexpected autopilot flags/platforms: %+v", m.Autopilot)
 	}
@@ -508,6 +511,157 @@ func TestValidateMediaSemanticDirect(t *testing.T) {
 	} {
 		if !hasPath(err, p) {
 			t.Errorf("missing path %q in %v", p, fieldPaths(err))
+		}
+	}
+}
+
+func TestOptimalMediaConfigValid(t *testing.T) {
+	s := newTestService(t, Options{Redis: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})})
+
+	opt := OptimalMediaConfig()
+	raw, err := json.Marshal(opt)
+	if err != nil {
+		t.Fatalf("marshal OptimalMediaConfig: %v", err)
+	}
+	if err := s.Validate(KeyMedia, raw); err != nil {
+		t.Fatalf("OptimalMediaConfig invalid: %v", err)
+	}
+	if gem := opt.Providers["gemini"]; gem.Enabled || gem.DefaultImageModel != "gemini-2.5-flash-image" || gem.DefaultVideoModel != "veo-3.1-generate-preview" {
+		t.Errorf("unexpected optimal gemini config: %+v", gem)
+	}
+	if opt.Storage.Backend != StorageBackendLocal || opt.Storage.RetentionDays != 60 || opt.Storage.S3.Region != "eu-central-1" || opt.Storage.S3.Prefix != "zenitcast/media" || !opt.Storage.S3.PathStyle || !opt.Storage.S3.LocalMirror || opt.Storage.S3.TimeoutSeconds != 60 {
+		t.Errorf("unexpected optimal storage config: %+v", opt.Storage)
+	}
+	if opt.Autopilot.Enabled || opt.Autopilot.DailyTime != "09:00" || opt.Autopilot.LookbackDays != 60 || opt.Autopilot.MaxPostsPerDay != 1 || opt.Autopilot.PreferredMediaKind != AutopilotMediaKindAuto || !opt.Autopilot.UseImportedStyle || opt.Autopilot.IncludeAudio || opt.Autopilot.AutoApprove || opt.Autopilot.AutoSchedule {
+		t.Errorf("unexpected optimal autopilot config: %+v", opt.Autopilot)
+	}
+	if opt.Defaults.AspectRatios["meta"] != "4:5" || opt.Defaults.AspectRatios["instagram"] != "4:5" || opt.Defaults.AspectRatios["x"] != "16:9" || opt.Defaults.AudioEnabledByDefault || opt.Defaults.AutoMuxAudioWithVideo || opt.Defaults.MaxImageMB != 16 || opt.Defaults.MaxVideoMB != 200 || opt.Defaults.MaxAudioMB != 32 || opt.Defaults.MaxAssetsPerDraft != 12 || opt.Defaults.RetentionDays != 60 {
+		t.Errorf("unexpected optimal defaults config: %+v", opt.Defaults)
+	}
+	if opt.BrandStyle != nil {
+		t.Errorf("expected nil brandStyle in OptimalMediaConfig, got %+v", opt.BrandStyle)
+	}
+}
+
+func TestMediaBrandStyleValidation(t *testing.T) {
+	s := newTestService(t, Options{Redis: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})})
+
+	valid := `{
+		"brandStyle": {
+			"sourceAccountId": "11111111-2222-3333-4444-555555555555",
+			"sourcePlatform": "meta",
+			"sourceHandle": "@zenitcast",
+			"sampleCount": 12,
+			"analyzedImages": 8,
+			"visualStyle": "Hell, minimalistisch und markenkonform",
+			"colorPalette": ["#1A2B3C", "#F4A261", "#2A9D8F"],
+			"lightingMood": "Hell & luftig",
+			"composition": "Hochformat 4:5 mit ruhigem Fokus",
+			"preferredAspectRatio": "4:5",
+			"preferredMediaKind": "image",
+			"tone": "Direktes Du",
+			"writingStyle": "Kurze, prägnante Sätze",
+			"emojiUsage": "Sparsam",
+			"ctaStyle": "Frage am Ende",
+			"signatureHashtags": ["cloud", "hosting"],
+			"doRules": ["Natürliches Licht nutzen"],
+			"dontRules": ["Kein eingebetteter Text"],
+			"topSamples": [
+				{
+					"id": "ig-1",
+					"mediaType": "image",
+					"permalink": "https://www.instagram.com/p/abc123/",
+					"captionPreview": "Neues Update live!",
+					"likes": 120,
+					"comments": 14,
+					"timestamp": "2026-12-01T10:00:00Z"
+				}
+			],
+			"importedAt": "2026-12-18T12:00:00Z"
+		}
+	}`
+	if err := s.Validate(KeyMedia, []byte(valid)); err != nil {
+		t.Fatalf("valid brandStyle rejected: %v", err)
+	}
+	if err := s.Validate(KeyMedia, []byte(`{"brandStyle":null}`)); err != nil {
+		t.Fatalf("null brandStyle rejected: %v", err)
+	}
+
+	cases := []struct {
+		name  string
+		doc   string
+		paths []string
+	}{
+		{
+			name:  "invalid hex color",
+			doc:   `{"brandStyle":{"colorPalette":["#123456","not-a-color","#FFF"]}}`,
+			paths: []string{"brandStyle.colorPalette.1", "brandStyle.colorPalette.2"},
+		},
+		{
+			name:  "invalid aspect ratio and negative counts",
+			doc:   `{"brandStyle":{"sampleCount":-1,"analyzedImages":-2,"preferredAspectRatio":"tall"}}`,
+			paths: []string{"brandStyle.sampleCount", "brandStyle.analyzedImages", "brandStyle.preferredAspectRatio"},
+		},
+		{
+			name:  "unknown brandStyle field",
+			doc:   `{"brandStyle":{"extra":true}}`,
+			paths: []string{"brandStyle.extra"},
+		},
+		{
+			name:  "too many colors",
+			doc:   `{"brandStyle":{"colorPalette":["#000001","#000002","#000003","#000004","#000005","#000006","#000007","#000008","#000009","#00000A","#00000B","#00000C","#00000D"]}}`,
+			paths: []string{"brandStyle.colorPalette"},
+		},
+		{
+			name:  "invalid sample permalink",
+			doc:   `{"brandStyle":{"topSamples":[{"id":"1","permalink":"javascript:alert(1)"}]}}`,
+			paths: []string{"brandStyle.topSamples.0.permalink"},
+		},
+		{
+			name:  "negative sample engagement",
+			doc:   `{"brandStyle":{"topSamples":[{"id":"1","likes":-5,"comments":-1}]}}`,
+			paths: []string{"brandStyle.topSamples.0.likes", "brandStyle.topSamples.0.comments"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := s.Validate(KeyMedia, []byte(tc.doc))
+			if err == nil {
+				t.Fatalf("expected validation error for %s", tc.doc)
+			}
+			for _, p := range tc.paths {
+				if !hasPath(err, p) {
+					t.Errorf("missing path %q in %v (err: %v)", p, fieldPaths(err), err)
+				}
+			}
+		})
+	}
+
+	// Direct semantic check ensures hex colors and sample permalinks are rejected even without schema pass.
+	verr := &ValidationError{Key: KeyMedia}
+	validateMedia([]byte(`{
+		"brandStyle": {
+			"colorPalette": ["#GG0000"],
+			"preferredAspectRatio": "bad",
+			"sampleCount": -1,
+			"topSamples": [{"id":"1","permalink":"ftp://example.com/p","likes":-1,"comments":-2}]
+		}
+	}`), verr)
+	err := verr.orNil()
+	if err == nil {
+		t.Fatal("expected semantic validation error for brandStyle")
+	}
+	for _, p := range []string{
+		"brandStyle.colorPalette.0",
+		"brandStyle.preferredAspectRatio",
+		"brandStyle.sampleCount",
+		"brandStyle.topSamples.0.permalink",
+		"brandStyle.topSamples.0.likes",
+		"brandStyle.topSamples.0.comments",
+	} {
+		if !hasPath(err, p) {
+			t.Errorf("missing semantic path %q in %v", p, fieldPaths(err))
 		}
 	}
 }

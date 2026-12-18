@@ -1,0 +1,492 @@
+package brandstyle
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image/color"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/netguard"
+)
+
+type stubAccountResolver struct {
+	accounts []AccountRecord
+}
+
+func (s stubAccountResolver) ListAccounts(context.Context) ([]AccountRecord, error) {
+	return s.accounts, nil
+}
+
+func (s stubAccountResolver) ResolveAccount(_ context.Context, id uuid.UUID) (AccountRecord, error) {
+	for _, a := range s.accounts {
+		if a.ID == id {
+			return a, nil
+		}
+	}
+	return AccountRecord{}, errors.New("account not found")
+}
+
+func TestFetchInstagram_BearerOnlyAndDownloadsImages(t *testing.T) {
+	secret := "ig-super-secret-token-xyz"
+	imgBytes := makeSolidPNG(t, 400, 500, color.RGBA{R: 120, G: 160, B: 200, A: 255}, false)
+
+	var cdnAuthSeen atomic.Bool
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			cdnAuthSeen.Store(true)
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(imgBytes)
+	}))
+	defer cdnSrv.Close()
+
+	var apiCalled atomic.Bool
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiCalled.Store(true)
+		if r.URL.Path != "/v24.0/178414000000/media" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		if strings.Contains(r.URL.RawQuery, secret) {
+			t.Errorf("secret leaked in URL query: %s", r.URL.RawQuery)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+secret {
+			t.Errorf("expected Bearer auth header, got %q", got)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{
+					"id":             "m1",
+					"caption":        "Neuer Look für dich! ✨ #Style",
+					"media_type":     "IMAGE",
+					"media_url":      cdnSrv.URL + "/1.png",
+					"timestamp":      "2026-12-10T10:00:00+0000",
+					"like_count":     150,
+					"comments_count": 12,
+					"permalink":      "https://instagram.com/p/m1",
+				},
+				{
+					"id":             "m2",
+					"caption":        "Reel Preview #Video",
+					"media_type":     "VIDEO",
+					"media_url":      cdnSrv.URL + "/video.mp4",
+					"thumbnail_url":  cdnSrv.URL + "/thumb.png",
+					"timestamp":      "2026-12-09T10:00:00+0000",
+					"like_count":     300,
+					"comments_count": 20,
+					"permalink":      "https://instagram.com/reel/m2",
+				},
+				{
+					"id":             "m3",
+					"caption":        "Karussell",
+					"media_type":     "CAROUSEL_ALBUM",
+					"media_url":      cdnSrv.URL + "/c1.png",
+					"timestamp":      "2026-12-08T10:00:00+0000",
+					"like_count":     90,
+					"comments_count": 4,
+				},
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	igID := uuid.New()
+	svc := NewService(Options{
+		Accounts: stubAccountResolver{accounts: []AccountRecord{
+			{
+				ID:          igID,
+				Platform:    "meta",
+				DisplayName: "ZenitCast IG",
+				Status:      "connected",
+				Settings:    json.RawMessage(`{"target":"instagram","instagramUserId":"178414000000","instagramUsername":"zenitcast"}`),
+				Credentials: json.RawMessage(fmt.Sprintf(`{"pageAccessToken":%q}`, secret)),
+			},
+		}},
+		GraphBaseURL: apiSrv.URL,
+		HTTPClient:   apiSrv.Client(),
+		Now:          func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) },
+	})
+
+	profile, err := svc.ImportFromAccount(context.Background(), ImportRequest{
+		AccountID: &igID,
+		Limit:     10,
+	})
+	if err != nil {
+		t.Fatalf("ImportFromAccount failed: %v", err)
+	}
+	if !apiCalled.Load() {
+		t.Fatal("expected Instagram API to be called")
+	}
+	if cdnAuthSeen.Load() {
+		t.Fatal("Authorization header must NOT be sent to CDN image URLs")
+	}
+	if profile.SourcePlatform != "instagram" || profile.SourceHandle != "zenitcast" {
+		t.Fatalf("unexpected source metadata: %+v", profile)
+	}
+	if profile.SampleCount != 3 || profile.AnalyzedImages != 3 {
+		t.Fatalf("expected 3 samples & 3 analyzed images, got %d / %d", profile.SampleCount, profile.AnalyzedImages)
+	}
+	if profile.PreferredAspectRatio != "4:5" {
+		t.Fatalf("expected 4:5 aspect ratio, got %q", profile.PreferredAspectRatio)
+	}
+	if profile.PreferredMediaKind != "video" {
+		t.Fatalf("expected video to lead by engagement, got %q", profile.PreferredMediaKind)
+	}
+}
+
+func TestFetchFacebookPage_BearerOnly(t *testing.T) {
+	secret := "fb-page-secret-999"
+	imgBytes := makeSolidPNG(t, 400, 300, color.RGBA{R: 90, G: 130, B: 170, A: 255}, false)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v24.0/123456/posts":
+			if strings.Contains(r.URL.RawQuery, secret) {
+				t.Errorf("secret leaked in URL query: %s", r.URL.RawQuery)
+			}
+			if r.Header.Get("Authorization") != "Bearer "+secret {
+				t.Errorf("expected Bearer header, got %q", r.Header.Get("Authorization"))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{
+						"id":            "fb1",
+						"message":       "Hallo Facebook! #Neuigkeiten",
+						"created_time":  "2026-12-10T10:00:00+0000",
+						"permalink_url": "https://facebook.com/fb1",
+						"full_picture":  "http://" + r.Host + "/pic.png",
+					},
+				},
+			})
+		case "/pic.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(imgBytes)
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	fb := newFetcher(srv.Client(), srv.URL)
+	posts, source, handle, err := fb.FetchPosts(context.Background(), AccountRecord{
+		Platform:    "meta",
+		DisplayName: "Zenit Page",
+		Settings:    json.RawMessage(`{"target":"page","pageId":"123456","pageName":"ZenitCast Page"}`),
+		Credentials: json.RawMessage(fmt.Sprintf(`{"accessToken":%q}`, secret)),
+	}, 5)
+	if err != nil {
+		t.Fatalf("FetchPosts failed: %v", err)
+	}
+	if source != "facebook" || handle != "ZenitCast Page" {
+		t.Fatalf("unexpected source/handle: %q / %q", source, handle)
+	}
+	if len(posts) != 1 || len(posts[0].ImageBytes) == 0 {
+		t.Fatalf("expected 1 post with downloaded image, got %+v", posts)
+	}
+}
+
+func TestFetchBluesky_BearerOnly(t *testing.T) {
+	secret := "bsky-jwt-secret-abc"
+	imgBytes := makeSolidPNG(t, 640, 360, color.RGBA{R: 150, G: 110, B: 80, A: 255}, false)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/xrpc/app.bsky.feed.getAuthorFeed":
+			if strings.Contains(r.URL.RawQuery, secret) {
+				t.Errorf("secret leaked in URL query: %s", r.URL.RawQuery)
+			}
+			if r.Header.Get("Authorization") != "Bearer "+secret {
+				t.Errorf("expected Bearer header, got %q", r.Header.Get("Authorization"))
+			}
+			if r.URL.Query().Get("actor") != "did:plc:zenit123" {
+				t.Errorf("unexpected actor: %s", r.URL.Query().Get("actor"))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"feed": []map[string]any{
+					{
+						"post": map[string]any{
+							"uri":    "at://did:plc:zenit123/app.bsky.feed.post/3kxyz",
+							"author": map[string]any{"handle": "zenit.bsky.social"},
+							"record": map[string]any{
+								"text":      "Neuer Post auf Bluesky! #IndieDev",
+								"createdAt": "2026-12-15T12:00:00Z",
+							},
+							"embed": map[string]any{
+								"$type": "app.bsky.embed.images#view",
+								"images": []map[string]any{
+									{"thumb": "http://" + r.Host + "/img.png"},
+								},
+							},
+							"likeCount":  42,
+							"replyCount": 6,
+						},
+					},
+				},
+			})
+		case "/img.png":
+			_, _ = w.Write(imgBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	f := newFetcher(srv.Client(), "")
+	posts, source, handle, err := f.FetchPosts(context.Background(), AccountRecord{
+		Platform:    "bluesky",
+		DisplayName: "Zenit Bluesky",
+		Settings:    json.RawMessage(fmt.Sprintf(`{"serviceUrl":%q,"handle":"zenit.bsky.social"}`, srv.URL)),
+		Credentials: json.RawMessage(fmt.Sprintf(`{"did":"did:plc:zenit123","accessJwt":%q}`, secret)),
+	}, 5)
+	if err != nil {
+		t.Fatalf("FetchPosts failed: %v", err)
+	}
+	if source != "bluesky" || handle != "zenit.bsky.social" {
+		t.Fatalf("unexpected source/handle: %q / %q", source, handle)
+	}
+	if len(posts) != 1 || posts[0].MediaType != "image" || len(posts[0].ImageBytes) == 0 {
+		t.Fatalf("unexpected posts: %+v", posts)
+	}
+	if !strings.Contains(posts[0].Permalink, "bsky.app/profile/zenit.bsky.social/post/3kxyz") {
+		t.Fatalf("unexpected permalink: %q", posts[0].Permalink)
+	}
+}
+
+func TestFetchMastodon_BearerAndHTMLStrip(t *testing.T) {
+	secret := "masto-token-secret-777"
+	imgBytes := makeSolidPNG(t, 400, 400, color.RGBA{R: 70, G: 180, B: 140, A: 255}, false)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/accounts/verify_credentials":
+			if r.Header.Get("Authorization") != "Bearer "+secret {
+				t.Errorf("expected Bearer header, got %q", r.Header.Get("Authorization"))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       "42",
+				"username": "zenitcast",
+				"acct":     "zenitcast",
+			})
+		case "/api/v1/accounts/42/statuses":
+			if strings.Contains(r.URL.RawQuery, secret) {
+				t.Errorf("secret leaked in URL query: %s", r.URL.RawQuery)
+			}
+			if r.URL.Query().Get("exclude_replies") != "true" {
+				t.Errorf("expected exclude_replies=true, got %s", r.URL.RawQuery)
+			}
+			if r.Header.Get("Authorization") != "Bearer "+secret {
+				t.Errorf("expected Bearer header, got %q", r.Header.Get("Authorization"))
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"id":               "st1",
+					"content":          "<p>Hallo &amp; willkommen!<br>#Fediverse #OpenSource</p>",
+					"url":              "https://masto.example/@zenitcast/st1",
+					"created_at":       "2026-12-16T08:30:00Z",
+					"favourites_count": 19,
+					"replies_count":    3,
+					"media_attachments": []map[string]any{
+						{"type": "image", "preview_url": "http://" + r.Host + "/m.png"},
+					},
+				},
+			})
+		case "/m.png":
+			_, _ = w.Write(imgBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	f := newFetcher(srv.Client(), "")
+	posts, source, handle, err := f.FetchPosts(context.Background(), AccountRecord{
+		Platform:    "mastodon",
+		DisplayName: "Zenit Mastodon",
+		Settings:    json.RawMessage(fmt.Sprintf(`{"instanceUrl":%q}`, srv.URL)),
+		Credentials: json.RawMessage(fmt.Sprintf(`{"accessToken":%q}`, secret)),
+	}, 5)
+	if err != nil {
+		t.Fatalf("FetchPosts failed: %v", err)
+	}
+	if source != "mastodon" || handle != "zenitcast" {
+		t.Fatalf("unexpected source/handle: %q / %q", source, handle)
+	}
+	if len(posts) != 1 || posts[0].Caption != "Hallo & willkommen!\n#Fediverse #OpenSource" {
+		t.Fatalf("unexpected stripped caption: %+v", posts)
+	}
+	if len(posts[0].ImageBytes) == 0 {
+		t.Fatal("expected image bytes downloaded")
+	}
+}
+
+func TestFetcher_ImageDownloadCapAndSecretRedaction(t *testing.T) {
+	secret := "ultra-secret-token-401"
+	imgBytes := makeSolidPNG(t, 64, 64, color.RGBA{R: 100, G: 150, B: 200, A: 255}, false)
+
+	var imgHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v24.0/igcap/media":
+			items := make([]map[string]any, 0, 15)
+			for i := 0; i < 15; i++ {
+				items = append(items, map[string]any{
+					"id":         fmt.Sprintf("m%d", i),
+					"caption":    "Post",
+					"media_type": "IMAGE",
+					"media_url":  fmt.Sprintf("http://%s/img/%d.png", r.Host, i),
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": items})
+		case strings.HasPrefix(r.URL.Path, "/img/"):
+			imgHits.Add(1)
+			_, _ = w.Write(imgBytes)
+		case r.URL.Path == "/v24.0/ig401/media":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprintf(w, `{"error":{"message":"Invalid token %s"}}`, secret)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	f := newFetcher(srv.Client(), srv.URL)
+	posts, _, _, err := f.FetchPosts(context.Background(), AccountRecord{
+		Platform:    "meta",
+		Settings:    json.RawMessage(`{"target":"instagram","instagramUserId":"igcap"}`),
+		Credentials: json.RawMessage(`{"pageAccessToken":"ok-token"}`),
+	}, 20)
+	if err != nil {
+		t.Fatalf("FetchPosts failed: %v", err)
+	}
+	if len(posts) != 15 {
+		t.Fatalf("expected 15 posts, got %d", len(posts))
+	}
+	if imgHits.Load() != MaxDownloadedImages {
+		t.Fatalf("expected image downloads capped at %d, got %d", MaxDownloadedImages, imgHits.Load())
+	}
+
+	_, _, _, err = f.FetchPosts(context.Background(), AccountRecord{
+		Platform:    "meta",
+		Settings:    json.RawMessage(`{"target":"instagram","instagramUserId":"ig401"}`),
+		Credentials: json.RawMessage(fmt.Sprintf(`{"accessToken":%q}`, secret)),
+	}, 5)
+	if err == nil {
+		t.Fatal("expected error on HTTP 401")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("secret leaked in error message: %v", err)
+	}
+	if !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("expected redacted placeholder in error message: %v", err)
+	}
+}
+
+func TestFetcher_NetguardBlocksLoopbackWithoutTestClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("loopback server must NOT be reached when using guarded client")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer srv.Close()
+
+	// HTTPClient is nil -> production netguard client must block 127.0.0.1.
+	igID := uuid.New()
+	svc := NewService(Options{
+		Accounts: stubAccountResolver{accounts: []AccountRecord{
+			{
+				ID:          igID,
+				Platform:    "meta",
+				Settings:    json.RawMessage(`{"target":"instagram","instagramUserId":"123"}`),
+				Credentials: json.RawMessage(`{"accessToken":"tok"}`),
+			},
+		}},
+		GraphBaseURL: srv.URL,
+	})
+
+	_, err := svc.ImportFromAccount(context.Background(), ImportRequest{AccountID: &igID})
+	if err == nil {
+		t.Fatal("expected netguard to block loopback address")
+	}
+	if !strings.Contains(err.Error(), netguard.ErrBlocked.Error()) {
+		t.Fatalf("expected %q in error, got: %v", netguard.ErrBlocked, err)
+	}
+}
+
+func TestFetcher_MissingCredentialsAndUnsupportedPlatform(t *testing.T) {
+	f := newFetcher(http.DefaultClient, "https://graph.facebook.com")
+
+	_, _, _, err := f.FetchPosts(context.Background(), AccountRecord{
+		Platform:    "meta",
+		Settings:    json.RawMessage(`{"target":"instagram","instagramUserId":"123"}`),
+		Credentials: json.RawMessage(`{}`),
+	}, 5)
+	if err == nil || !strings.Contains(err.Error(), "Access-Token") {
+		t.Fatalf("expected German missing-token error, got %v", err)
+	}
+
+	_, _, _, err = f.FetchPosts(context.Background(), AccountRecord{
+		Platform: "tiktok",
+	}, 5)
+	if err == nil || !strings.Contains(err.Error(), "nicht unterstützt") {
+		t.Fatalf("expected German unsupported-platform error, got %v", err)
+	}
+}
+
+func TestService_ListEligibleAccountsSortsInstagramFirst(t *testing.T) {
+	fbID := uuid.New()
+	bskyID := uuid.New()
+	mastoID := uuid.New()
+	igID := uuid.New()
+	discordID := uuid.New()
+
+	svc := NewService(Options{
+		Accounts: stubAccountResolver{accounts: []AccountRecord{
+			{ID: mastoID, Platform: "mastodon", DisplayName: "Mastodon", Status: "connected", Settings: json.RawMessage(`{"username":"masto"}`)},
+			{ID: fbID, Platform: "meta", DisplayName: "Facebook Page", Status: "connected", Settings: json.RawMessage(`{"target":"page","pageName":"Zenit FB"}`)},
+			{ID: discordID, Platform: "discord", DisplayName: "Discord", Status: "connected"},
+			{ID: bskyID, Platform: "bluesky", DisplayName: "Bluesky", Status: "connected", Settings: json.RawMessage(`{"handle":"zenit.bsky.social"}`)},
+			{ID: igID, Platform: "meta", DisplayName: "Instagram", Status: "connected", Settings: json.RawMessage(`{"target":"instagram","instagramUsername":"@zenitcast"}`)},
+		}},
+	})
+
+	list, err := svc.ListEligibleAccounts(context.Background())
+	if err != nil {
+		t.Fatalf("ListEligibleAccounts failed: %v", err)
+	}
+	if len(list) != 4 {
+		t.Fatalf("expected 4 eligible accounts (discord excluded), got %d: %+v", len(list), list)
+	}
+	if list[0].ID != igID || !list[0].Recommended || list[0].Target != "instagram" || list[0].Handle != "zenitcast" {
+		t.Fatalf("expected Instagram account first and recommended, got %+v", list[0])
+	}
+	if list[1].ID != fbID {
+		t.Fatalf("expected Facebook page second, got %+v", list[1])
+	}
+}
+
+func TestService_ImportFromAccount_ManualFallback(t *testing.T) {
+	svc := NewService(Options{})
+
+	if _, err := svc.ImportFromAccount(context.Background(), ImportRequest{}); err == nil {
+		t.Fatal("expected error when neither account nor manual input provided")
+	}
+
+	profile, err := svc.ImportFromAccount(context.Background(), ImportRequest{
+		ManualCaptions: []string{"Zeig deinen Workflow! #Dev"},
+		StyleNotes:     "Minimalistisch",
+	})
+	if err != nil {
+		t.Fatalf("manual import failed: %v", err)
+	}
+	if profile.SourcePlatform != "manual" || profile.SampleCount != 1 {
+		t.Fatalf("unexpected manual profile: %+v", profile)
+	}
+}

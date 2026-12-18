@@ -396,6 +396,54 @@ func validateMedia(data []byte, verr *ValidationError) {
 			verr.add(fmt.Sprintf("autopilot.targetPlatforms.%d", i), fmt.Sprintf("Ungültige Plattform-ID „%s“.", plat))
 		}
 	}
+
+	if bs := c.BrandStyle; bs != nil {
+		if bs.SampleCount < 0 {
+			verr.add("brandStyle.sampleCount", "Darf nicht negativ sein.")
+		}
+		if bs.AnalyzedImages < 0 {
+			verr.add("brandStyle.analyzedImages", "Darf nicht negativ sein.")
+		}
+		if len(bs.ColorPalette) > 12 {
+			verr.add("brandStyle.colorPalette", "Darf höchstens 12 Einträge haben.")
+		}
+		for i, col := range bs.ColorPalette {
+			if !mediaHexColorPattern.MatchString(col) {
+				verr.add(fmt.Sprintf("brandStyle.colorPalette.%d", i), fmt.Sprintf("Ungültiger Hex-Farbwert „%s“ (erwartet #RRGGBB).", col))
+			}
+		}
+		if bs.PreferredAspectRatio != "" && !mediaAspectRatioPattern.MatchString(bs.PreferredAspectRatio) {
+			verr.add("brandStyle.preferredAspectRatio", "Ungültiges Seitenverhältnis (z. B. 4:5 oder 16:9).")
+		}
+		switch bs.PreferredMediaKind {
+		case "", AutopilotMediaKindAuto, AutopilotMediaKindNone, AutopilotMediaKindImage, AutopilotMediaKindVideo, AutopilotMediaKindAudio, "carousel":
+		default:
+			verr.add("brandStyle.preferredMediaKind", fmt.Sprintf("Unbekannte bevorzugte Medienart „%s“.", bs.PreferredMediaKind))
+		}
+		if len(bs.SignatureHashtags) > 30 {
+			verr.add("brandStyle.signatureHashtags", "Darf höchstens 30 Einträge haben.")
+		}
+		if len(bs.DoRules) > 20 {
+			verr.add("brandStyle.doRules", "Darf höchstens 20 Einträge haben.")
+		}
+		if len(bs.DontRules) > 20 {
+			verr.add("brandStyle.dontRules", "Darf höchstens 20 Einträge haben.")
+		}
+		if len(bs.TopSamples) > 12 {
+			verr.add("brandStyle.topSamples", "Darf höchstens 12 Einträge haben.")
+		}
+		for i, sample := range bs.TopSamples {
+			if sample.Likes < 0 {
+				verr.add(fmt.Sprintf("brandStyle.topSamples.%d.likes", i), "Darf nicht negativ sein.")
+			}
+			if sample.Comments < 0 {
+				verr.add(fmt.Sprintf("brandStyle.topSamples.%d.comments", i), "Darf nicht negativ sein.")
+			}
+			if sample.Permalink != "" && !isValidHTTPURL(sample.Permalink) {
+				verr.add(fmt.Sprintf("brandStyle.topSamples.%d.permalink", i), "Muss eine gültige http- oder https-URL sein.")
+			}
+		}
+	}
 }
 
 func validateLLM(data []byte, opts semanticOptions, verr *ValidationError) {

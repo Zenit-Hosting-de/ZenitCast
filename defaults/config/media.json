@@ -102,6 +102,7 @@
     "maxPostsPerDay": 1,
     "targetPlatforms": [],
     "preferredMediaKind": "auto",
+    "useImportedStyle": true,
     "includeAudio": false,
     "autoApprove": false,
     "autoSchedule": false

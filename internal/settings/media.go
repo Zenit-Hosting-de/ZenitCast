@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 )
 
 // KeyMedia is the document key for the AI media & MCP configuration.
@@ -65,11 +67,13 @@ var (
 	autopilotTimePattern    = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
 	mediaGCPProjectPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{4,29}$`)
 	mediaGCPLocationPattern = regexp.MustCompile(`^[a-z0-9-]{2,32}$`)
+	mediaHexColorPattern    = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
+	mediaAspectRatioPattern = regexp.MustCompile(`^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$`)
 )
 
 // MediaConfig is the "media" configuration document: AI media providers,
-// MCP servers, routing chains, generation/retention defaults, object storage
-// and daily autopilot settings.
+// MCP servers, routing chains, generation/retention defaults, object storage,
+// daily autopilot settings and an optional imported brand style profile.
 type MediaConfig struct {
 	Providers  map[string]MediaProviderConfig `json:"providers"`
 	MCPServers []MCPServerConfig              `json:"mcpServers"`
@@ -77,6 +81,7 @@ type MediaConfig struct {
 	Defaults   MediaDefaultsConfig            `json:"defaults"`
 	Storage    MediaStorageConfig             `json:"storage,omitempty"`
 	Autopilot  MediaAutopilotConfig           `json:"autopilot,omitempty"`
+	BrandStyle *domain.BrandStyleProfile      `json:"brandStyle,omitempty"`
 }
 
 // MediaProviderConfig configures one built-in or custom media provider.
@@ -177,9 +182,101 @@ type MediaAutopilotConfig struct {
 	MaxPostsPerDay     int      `json:"maxPostsPerDay,omitempty"`
 	TargetPlatforms    []string `json:"targetPlatforms,omitempty"`
 	PreferredMediaKind string   `json:"preferredMediaKind,omitempty"`
+	UseImportedStyle   bool     `json:"useImportedStyle"`
 	IncludeAudio       bool     `json:"includeAudio"`
 	AutoApprove        bool     `json:"autoApprove"`
 	AutoSchedule       bool     `json:"autoSchedule"`
+}
+
+// OptimalMediaConfig returns the curated optimal baseline media configuration:
+// Google Flow model defaults (disabled until credentials are connected), local
+// storage ready to switch to hybrid S3 with 60-day retention, platform-native
+// aspect ratios, disabled-by-default optional audio, and conservative daily
+// autopilot settings that honor imported brand style once configured.
+func OptimalMediaConfig() MediaConfig {
+	return MediaConfig{
+		Providers: map[string]MediaProviderConfig{
+			"openart": {
+				Enabled:        false,
+				BaseURL:        "https://api.openart.ai/v1",
+				TimeoutSeconds: 300,
+			},
+			"gemini": {
+				Enabled:           false,
+				BaseURL:           "https://generativelanguage.googleapis.com/v1beta",
+				DefaultImageModel: "gemini-2.5-flash-image",
+				DefaultVideoModel: "veo-3.1-generate-preview",
+				TimeoutSeconds:    300,
+			},
+			"openai": {
+				Enabled:        false,
+				BaseURL:        "https://api.openai.com/v1",
+				TimeoutSeconds: 180,
+			},
+			"elevenlabs": {
+				Enabled:        false,
+				BaseURL:        "https://api.elevenlabs.io/v1",
+				TimeoutSeconds: 120,
+			},
+			"custom": {
+				Enabled:        false,
+				TimeoutSeconds: 120,
+			},
+		},
+		MCPServers: []MCPServerConfig{},
+		Routing: MediaRoutingConfig{
+			Image:        []string{"gemini", "openai", "openart"},
+			Video:        []string{"gemini", "openart", "openai"},
+			ImageToVideo: []string{"openart", "gemini"},
+			AudioTTS:     []string{"elevenlabs", "openai"},
+			AudioSFX:     []string{"elevenlabs"},
+			AudioMusic:   []string{"elevenlabs"},
+		},
+		Defaults: MediaDefaultsConfig{
+			AspectRatios: map[string]string{
+				"meta":      "4:5",
+				"instagram": "4:5",
+				"facebook":  "16:9",
+				"x":         "16:9",
+				"linkedin":  "16:9",
+				"mastodon":  "16:9",
+				"bluesky":   "16:9",
+				"discord":   "16:9",
+				"reddit":    "16:9",
+			},
+			AudioEnabledByDefault: false,
+			AutoMuxAudioWithVideo: false,
+			MaxImageMB:            DefaultMediaMaxImageMB,
+			MaxVideoMB:            DefaultMediaMaxVideoMB,
+			MaxAudioMB:            DefaultMediaMaxAudioMB,
+			MaxAssetsPerDraft:     DefaultMediaMaxAssets,
+			RetentionDays:         DefaultMediaRetentionDays,
+		},
+		Storage: MediaStorageConfig{
+			Backend:       StorageBackendLocal,
+			RetentionDays: DefaultMediaRetentionDays,
+			S3: MediaS3Config{
+				Region:         DefaultMediaS3Region,
+				Prefix:         "zenitcast/media",
+				PathStyle:      true,
+				AllowPrivate:   false,
+				TimeoutSeconds: DefaultMediaS3TimeoutSeconds,
+				LocalMirror:    true,
+			},
+		},
+		Autopilot: MediaAutopilotConfig{
+			Enabled:            false,
+			DailyTime:          DefaultAutopilotDailyTime,
+			LookbackDays:       DefaultAutopilotLookbackDays,
+			MaxPostsPerDay:     DefaultAutopilotMaxPostsPerDay,
+			TargetPlatforms:    []string{},
+			PreferredMediaKind: DefaultAutopilotPreferredKind,
+			UseImportedStyle:   true,
+			IncludeAudio:       false,
+			AutoApprove:        false,
+			AutoSchedule:       false,
+		},
+	}
 }
 
 // MediaRouteTarget is a parsed entry from MediaRoutingConfig. Either Provider

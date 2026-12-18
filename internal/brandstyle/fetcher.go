@@ -1,0 +1,739 @@
+package brandstyle
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/netguard"
+)
+
+const (
+	// DefaultGraphBaseURL is the production Meta Graph API origin.
+	DefaultGraphBaseURL = "https://graph.facebook.com"
+	// GraphAPIVersion is the Meta Graph API version queried for posts/media.
+	GraphAPIVersion = "v24.0"
+	// DefaultBlueskyServiceURL is the default AT Protocol PDS origin.
+	DefaultBlueskyServiceURL = "https://bsky.social"
+	// DefaultFetchLimit is the default number of recent posts fetched.
+	DefaultFetchLimit = 12
+	// MaxFetchLimit caps the number of posts requested per import.
+	MaxFetchLimit = 50
+	// MaxJSONBytes caps JSON API responses read during import (4 MiB).
+	MaxJSONBytes = 4 << 20
+	// MaxImageBytes caps each downloaded image (4 MiB).
+	MaxImageBytes = 4 << 20
+	// MaxDownloadedImages caps the number of post images downloaded per import.
+	MaxDownloadedImages = 12
+	// DefaultRequestTimeout is the per-request HTTP timeout.
+	DefaultRequestTimeout = 20 * time.Second
+)
+
+// FetchedPost holds a normalized post retrieved from a social platform, along
+// with optional downloaded image bytes for visual style analysis.
+type FetchedPost struct {
+	ID         string
+	Caption    string
+	MediaType  string // "image" | "video" | "carousel" | "text"
+	ImageURL   string
+	Permalink  string
+	Likes      int64
+	Comments   int64
+	Timestamp  time.Time
+	ImageBytes []byte
+}
+
+// AccountRecord supplies the account metadata and decrypted credentials needed
+// to fetch recent posts without importing internal/store.
+type AccountRecord struct {
+	ID          uuid.UUID
+	Platform    string
+	DisplayName string
+	Status      string
+	Settings    json.RawMessage
+	Credentials json.RawMessage
+}
+
+type metaSettings struct {
+	Target            string `json:"target,omitempty"`
+	PageID            string `json:"pageId,omitempty"`
+	PageName          string `json:"pageName,omitempty"`
+	InstagramUserID   string `json:"instagramUserId,omitempty"`
+	InstagramUsername string `json:"instagramUsername,omitempty"`
+}
+
+type metaCredentials struct {
+	PageAccessToken string `json:"pageAccessToken,omitempty"`
+	AccessToken     string `json:"accessToken,omitempty"`
+}
+
+type blueskySettings struct {
+	ServiceURL string `json:"serviceUrl,omitempty"`
+	AppViewURL string `json:"appViewUrl,omitempty"`
+	DID        string `json:"did,omitempty"`
+	Handle     string `json:"handle,omitempty"`
+}
+
+type blueskyCredentials struct {
+	AccessJwt string `json:"accessJwt,omitempty"`
+	DID       string `json:"did,omitempty"`
+	Handle    string `json:"handle,omitempty"`
+}
+
+type mastodonSettings struct {
+	InstanceURL string `json:"instanceUrl,omitempty"`
+	AccountID   string `json:"accountId,omitempty"`
+	Username    string `json:"username,omitempty"`
+}
+
+type mastodonCredentials struct {
+	AccessToken string `json:"accessToken,omitempty"`
+}
+
+type fetcher struct {
+	client       *http.Client
+	graphBaseURL string
+}
+
+// NewGuardedHTTPClient returns an HTTP client whose transport blocks loopback,
+// link-local, metadata, unspecified, multicast, and private address ranges.
+func NewGuardedHTTPClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = DefaultRequestTimeout
+	}
+	tr := &http.Transport{
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          10,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	netguard.Guard(tr, dialer, func(ap netip.AddrPort) error {
+		return netguard.Check(ap, true)
+	})
+	return &http.Client{
+		Transport: tr,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("zu viele Weiterleitungen")
+			}
+			// Never forward bearer credentials across origins on redirect.
+			if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
+				req.Header.Del("Authorization")
+			}
+			return nil
+		},
+	}
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+}
+
+func newFetcher(client *http.Client, graphBaseURL string) *fetcher {
+	if client == nil {
+		client = NewGuardedHTTPClient(DefaultRequestTimeout)
+	}
+	base := strings.TrimRight(strings.TrimSpace(graphBaseURL), "/")
+	if base == "" {
+		base = DefaultGraphBaseURL
+	}
+	return &fetcher{
+		client:       client,
+		graphBaseURL: base,
+	}
+}
+
+func clampLimit(limit int) int {
+	if limit <= 0 {
+		return DefaultFetchLimit
+	}
+	if limit > MaxFetchLimit {
+		return MaxFetchLimit
+	}
+	return limit
+}
+
+// FetchPosts retrieves recent posts and up to MaxDownloadedImages images for
+// the given account. It returns the posts, source platform label, and handle.
+func (f *fetcher) FetchPosts(ctx context.Context, acc AccountRecord, limit int) ([]FetchedPost, string, string, error) {
+	limit = clampLimit(limit)
+	platform := strings.ToLower(strings.TrimSpace(acc.Platform))
+
+	var (
+		posts          []FetchedPost
+		sourcePlatform string
+		handle         string
+		err            error
+	)
+
+	switch platform {
+	case "meta":
+		var s metaSettings
+		_ = json.Unmarshal(acc.Settings, &s)
+		if strings.EqualFold(strings.TrimSpace(s.Target), "instagram") {
+			sourcePlatform = "instagram"
+			posts, handle, err = f.fetchInstagram(ctx, acc, s, limit)
+		} else {
+			sourcePlatform = "facebook"
+			posts, handle, err = f.fetchFacebookPage(ctx, acc, s, limit)
+		}
+	case "bluesky":
+		sourcePlatform = "bluesky"
+		posts, handle, err = f.fetchBluesky(ctx, acc, limit)
+	case "mastodon":
+		sourcePlatform = "mastodon"
+		posts, handle, err = f.fetchMastodon(ctx, acc, limit)
+	default:
+		return nil, "", "", fmt.Errorf("Plattform %q wird für den Stil-Import noch nicht unterstützt", acc.Platform)
+	}
+	if err != nil {
+		return nil, sourcePlatform, handle, err
+	}
+
+	f.downloadImages(ctx, posts)
+	return posts, sourcePlatform, handle, nil
+}
+
+func (f *fetcher) fetchInstagram(ctx context.Context, acc AccountRecord, s metaSettings, limit int) ([]FetchedPost, string, error) {
+	var c metaCredentials
+	if err := json.Unmarshal(acc.Credentials, &c); err != nil && len(acc.Credentials) > 0 {
+		return nil, "", errors.New("Instagram-Zugangsdaten konnten nicht gelesen werden")
+	}
+	token := firstNonEmpty(c.AccessToken, c.PageAccessToken)
+	if token == "" {
+		return nil, "", errors.New("Für diesen Instagram-Account fehlt ein gültiges Access-Token")
+	}
+	igUserID := strings.TrimSpace(s.InstagramUserID)
+	if igUserID == "" {
+		return nil, "", errors.New("Für diesen Instagram-Account fehlt die Instagram-User-ID in den Kontoeinstellungen")
+	}
+
+	q := url.Values{}
+	q.Set("fields", "id,caption,media_type,media_url,thumbnail_url,timestamp,like_count,comments_count,permalink")
+	q.Set("limit", strconv.Itoa(limit))
+	endpoint := fmt.Sprintf("%s/%s/%s/media?%s", f.graphBaseURL, GraphAPIVersion, url.PathEscape(igUserID), q.Encode())
+
+	var payload struct {
+		Data []struct {
+			ID            string `json:"id"`
+			Caption       string `json:"caption"`
+			MediaType     string `json:"media_type"`
+			MediaURL      string `json:"media_url"`
+			ThumbnailURL  string `json:"thumbnail_url"`
+			Timestamp     string `json:"timestamp"`
+			LikeCount     int64  `json:"like_count"`
+			CommentsCount int64  `json:"comments_count"`
+			Permalink     string `json:"permalink"`
+		} `json:"data"`
+	}
+	if err := f.getJSON(ctx, endpoint, token, &payload); err != nil {
+		return nil, "", fmt.Errorf("Instagram-Beiträge konnten nicht abgerufen werden: %w", err)
+	}
+
+	posts := make([]FetchedPost, 0, len(payload.Data))
+	for _, item := range payload.Data {
+		mediaType := normalizeMetaMediaType(item.MediaType, item.MediaURL, item.ThumbnailURL)
+		imageURL := item.MediaURL
+		if mediaType == "video" {
+			if item.ThumbnailURL != "" {
+				imageURL = item.ThumbnailURL
+			} else {
+				imageURL = ""
+			}
+		} else if imageURL == "" {
+			imageURL = item.ThumbnailURL
+		}
+		posts = append(posts, FetchedPost{
+			ID:        item.ID,
+			Caption:   strings.TrimSpace(item.Caption),
+			MediaType: mediaType,
+			ImageURL:  strings.TrimSpace(imageURL),
+			Permalink: strings.TrimSpace(item.Permalink),
+			Likes:     item.LikeCount,
+			Comments:  item.CommentsCount,
+			Timestamp: parseSocialTime(item.Timestamp),
+		})
+	}
+	handle := strings.TrimPrefix(strings.TrimSpace(s.InstagramUsername), "@")
+	if handle == "" {
+		handle = strings.TrimSpace(acc.DisplayName)
+	}
+	return posts, handle, nil
+}
+
+func (f *fetcher) fetchFacebookPage(ctx context.Context, acc AccountRecord, s metaSettings, limit int) ([]FetchedPost, string, error) {
+	var c metaCredentials
+	if err := json.Unmarshal(acc.Credentials, &c); err != nil && len(acc.Credentials) > 0 {
+		return nil, "", errors.New("Facebook-Zugangsdaten konnten nicht gelesen werden")
+	}
+	token := firstNonEmpty(c.AccessToken, c.PageAccessToken)
+	if token == "" {
+		return nil, "", errors.New("Für diese Facebook-Seite fehlt ein gültiges Access-Token")
+	}
+	pageID := strings.TrimSpace(s.PageID)
+	if pageID == "" {
+		return nil, "", errors.New("Für diese Facebook-Seite fehlt die Page-ID in den Kontoeinstellungen")
+	}
+
+	q := url.Values{}
+	q.Set("fields", "id,message,created_time,permalink_url,full_picture")
+	q.Set("limit", strconv.Itoa(limit))
+	endpoint := fmt.Sprintf("%s/%s/%s/posts?%s", f.graphBaseURL, GraphAPIVersion, url.PathEscape(pageID), q.Encode())
+
+	var payload struct {
+		Data []struct {
+			ID           string `json:"id"`
+			Message      string `json:"message"`
+			CreatedTime  string `json:"created_time"`
+			PermalinkURL string `json:"permalink_url"`
+			FullPicture  string `json:"full_picture"`
+		} `json:"data"`
+	}
+	if err := f.getJSON(ctx, endpoint, token, &payload); err != nil {
+		return nil, "", fmt.Errorf("Facebook-Beiträge konnten nicht abgerufen werden: %w", err)
+	}
+
+	posts := make([]FetchedPost, 0, len(payload.Data))
+	for _, item := range payload.Data {
+		mediaType := "text"
+		if strings.TrimSpace(item.FullPicture) != "" {
+			mediaType = "image"
+		}
+		posts = append(posts, FetchedPost{
+			ID:        item.ID,
+			Caption:   strings.TrimSpace(item.Message),
+			MediaType: mediaType,
+			ImageURL:  strings.TrimSpace(item.FullPicture),
+			Permalink: strings.TrimSpace(item.PermalinkURL),
+			Timestamp: parseSocialTime(item.CreatedTime),
+		})
+	}
+	handle := firstNonEmpty(s.PageName, acc.DisplayName)
+	return posts, handle, nil
+}
+
+func (f *fetcher) fetchBluesky(ctx context.Context, acc AccountRecord, limit int) ([]FetchedPost, string, error) {
+	var s blueskySettings
+	_ = json.Unmarshal(acc.Settings, &s)
+	var c blueskyCredentials
+	if err := json.Unmarshal(acc.Credentials, &c); err != nil && len(acc.Credentials) > 0 {
+		return nil, "", errors.New("Bluesky-Zugangsdaten konnten nicht gelesen werden")
+	}
+
+	token := strings.TrimSpace(c.AccessJwt)
+	if token == "" {
+		return nil, "", errors.New("Für diesen Bluesky-Account fehlt ein gültiges Access-JWT")
+	}
+	did := firstNonEmpty(c.DID, s.DID, c.Handle, s.Handle)
+	if did == "" {
+		return nil, "", errors.New("Für diesen Bluesky-Account fehlt die DID bzw. der Handle")
+	}
+
+	serviceURL := strings.TrimRight(firstNonEmpty(s.ServiceURL, DefaultBlueskyServiceURL), "/")
+	q := url.Values{}
+	q.Set("actor", did)
+	q.Set("limit", strconv.Itoa(limit))
+	endpoint := fmt.Sprintf("%s/xrpc/app.bsky.feed.getAuthorFeed?%s", serviceURL, q.Encode())
+
+	var payload struct {
+		Feed []struct {
+			Post struct {
+				URI    string `json:"uri"`
+				Author struct {
+					Handle string `json:"handle"`
+				} `json:"author"`
+				Record struct {
+					Text      string `json:"text"`
+					CreatedAt string `json:"createdAt"`
+				} `json:"record"`
+				Embed      json.RawMessage `json:"embed"`
+				LikeCount  int64           `json:"likeCount"`
+				ReplyCount int64           `json:"replyCount"`
+			} `json:"post"`
+		} `json:"feed"`
+	}
+	if err := f.getJSON(ctx, endpoint, token, &payload); err != nil {
+		return nil, "", fmt.Errorf("Bluesky-Beiträge konnten nicht abgerufen werden: %w", err)
+	}
+
+	posts := make([]FetchedPost, 0, len(payload.Feed))
+	handle := firstNonEmpty(c.Handle, s.Handle, acc.DisplayName)
+	for _, entry := range payload.Feed {
+		p := entry.Post
+		authorHandle := firstNonEmpty(p.Author.Handle, handle)
+		if handle == "" {
+			handle = authorHandle
+		}
+		mediaType, imageURL := extractBlueskyMedia(p.Embed)
+		posts = append(posts, FetchedPost{
+			ID:        p.URI,
+			Caption:   strings.TrimSpace(p.Record.Text),
+			MediaType: mediaType,
+			ImageURL:  imageURL,
+			Permalink: blueskyPermalink(p.URI, authorHandle),
+			Likes:     p.LikeCount,
+			Comments:  p.ReplyCount,
+			Timestamp: parseSocialTime(p.Record.CreatedAt),
+		})
+	}
+	return posts, strings.TrimPrefix(handle, "@"), nil
+}
+
+func extractBlueskyMedia(raw json.RawMessage) (string, string) {
+	if len(raw) == 0 {
+		return "text", ""
+	}
+	var env struct {
+		Type   string `json:"$type"`
+		Images []struct {
+			Thumb    string `json:"thumb"`
+			Fullsize string `json:"fullsize"`
+		} `json:"images"`
+		Thumbnail string `json:"thumbnail"`
+		External  struct {
+			Thumb string `json:"thumb"`
+		} `json:"external"`
+		Media json.RawMessage `json:"media"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return "text", ""
+	}
+	switch env.Type {
+	case "app.bsky.embed.images#view":
+		if len(env.Images) > 0 {
+			imgURL := firstNonEmpty(env.Images[0].Thumb, env.Images[0].Fullsize)
+			if len(env.Images) > 1 {
+				return "carousel", imgURL
+			}
+			return "image", imgURL
+		}
+	case "app.bsky.embed.video#view":
+		return "video", strings.TrimSpace(env.Thumbnail)
+	case "app.bsky.embed.external#view":
+		if thumb := strings.TrimSpace(env.External.Thumb); thumb != "" {
+			return "image", thumb
+		}
+	case "app.bsky.embed.recordWithMedia#view":
+		return extractBlueskyMedia(env.Media)
+	default:
+		if len(env.Images) > 0 {
+			return "image", firstNonEmpty(env.Images[0].Thumb, env.Images[0].Fullsize)
+		}
+		if thumb := strings.TrimSpace(env.Thumbnail); thumb != "" {
+			return "video", thumb
+		}
+	}
+	return "text", ""
+}
+
+func blueskyPermalink(uri, handle string) string {
+	if !strings.HasPrefix(uri, "at://") || handle == "" {
+		return ""
+	}
+	parts := strings.Split(strings.TrimPrefix(uri, "at://"), "/")
+	if len(parts) < 3 {
+		return ""
+	}
+	return fmt.Sprintf("https://bsky.app/profile/%s/post/%s", url.PathEscape(handle), url.PathEscape(parts[len(parts)-1]))
+}
+
+func (f *fetcher) fetchMastodon(ctx context.Context, acc AccountRecord, limit int) ([]FetchedPost, string, error) {
+	var s mastodonSettings
+	_ = json.Unmarshal(acc.Settings, &s)
+	var c mastodonCredentials
+	if err := json.Unmarshal(acc.Credentials, &c); err != nil && len(acc.Credentials) > 0 {
+		return nil, "", errors.New("Mastodon-Zugangsdaten konnten nicht gelesen werden")
+	}
+
+	instanceURL := strings.TrimRight(strings.TrimSpace(s.InstanceURL), "/")
+	if instanceURL == "" {
+		return nil, "", errors.New("Für diesen Mastodon-Account fehlt die Instanz-URL")
+	}
+	token := strings.TrimSpace(c.AccessToken)
+	if token == "" {
+		return nil, "", errors.New("Für diesen Mastodon-Account fehlt ein gültiges Access-Token")
+	}
+
+	var account struct {
+		ID       string `json:"id"`
+		Username string `json:"username"`
+		Acct     string `json:"acct"`
+	}
+	verifyURL := instanceURL + "/api/v1/accounts/verify_credentials"
+	if err := f.getJSON(ctx, verifyURL, token, &account); err != nil {
+		return nil, "", fmt.Errorf("Mastodon-Konto konnte nicht verifiziert werden: %w", err)
+	}
+	accountID := firstNonEmpty(account.ID, s.AccountID)
+	if accountID == "" {
+		return nil, "", errors.New("Mastodon hat keine Account-ID zurückgegeben")
+	}
+
+	q := url.Values{}
+	q.Set("limit", strconv.Itoa(limit))
+	q.Set("exclude_replies", "true")
+	statusURL := fmt.Sprintf("%s/api/v1/accounts/%s/statuses?%s", instanceURL, url.PathEscape(accountID), q.Encode())
+
+	var statuses []struct {
+		ID               string `json:"id"`
+		Content          string `json:"content"`
+		URL              string `json:"url"`
+		CreatedAt        string `json:"created_at"`
+		FavouritesCount  int64  `json:"favourites_count"`
+		RepliesCount     int64  `json:"replies_count"`
+		MediaAttachments []struct {
+			Type       string `json:"type"`
+			URL        string `json:"url"`
+			PreviewURL string `json:"preview_url"`
+		} `json:"media_attachments"`
+	}
+	if err := f.getJSON(ctx, statusURL, token, &statuses); err != nil {
+		return nil, "", fmt.Errorf("Mastodon-Beiträge konnten nicht abgerufen werden: %w", err)
+	}
+
+	posts := make([]FetchedPost, 0, len(statuses))
+	for _, st := range statuses {
+		mediaType := "text"
+		imageURL := ""
+		if len(st.MediaAttachments) > 0 {
+			att := st.MediaAttachments[0]
+			switch strings.ToLower(att.Type) {
+			case "video", "gifv":
+				mediaType = "video"
+				imageURL = strings.TrimSpace(att.PreviewURL)
+			case "image":
+				if len(st.MediaAttachments) > 1 {
+					mediaType = "carousel"
+				} else {
+					mediaType = "image"
+				}
+				imageURL = firstNonEmpty(att.PreviewURL, att.URL)
+			}
+		}
+		posts = append(posts, FetchedPost{
+			ID:        st.ID,
+			Caption:   stripHTML(st.Content),
+			MediaType: mediaType,
+			ImageURL:  imageURL,
+			Permalink: strings.TrimSpace(st.URL),
+			Likes:     st.FavouritesCount,
+			Comments:  st.RepliesCount,
+			Timestamp: parseSocialTime(st.CreatedAt),
+		})
+	}
+	handle := strings.TrimPrefix(firstNonEmpty(account.Acct, account.Username, s.Username, acc.DisplayName), "@")
+	return posts, handle, nil
+}
+
+func (f *fetcher) getJSON(ctx context.Context, rawURL, bearerToken string, dst any) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return errors.New("ungültige API-URL")
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, DefaultRequestTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return errors.New(redactSecret(err.Error(), bearerToken))
+	}
+	req.Header.Set("Accept", "application/json")
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return errors.New(redactSecret(err.Error(), bearerToken))
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxJSONBytes+1))
+	if err != nil {
+		return errors.New(redactSecret(err.Error(), bearerToken))
+	}
+	if len(body) > MaxJSONBytes {
+		return errors.New("API-Antwort überschreitet das Größenlimit von 4 MiB")
+	}
+	if resp.StatusCode >= 400 {
+		snippet := strings.TrimSpace(redactSecret(string(body), bearerToken))
+		if len(snippet) > 300 {
+			snippet = snippet[:300] + "..."
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			if snippet != "" {
+				return fmt.Errorf("Zugriff verweigert (HTTP %d): %s", resp.StatusCode, snippet)
+			}
+			return fmt.Errorf("Zugriff verweigert (HTTP %d): bitte Konto neu verbinden", resp.StatusCode)
+		}
+		if snippet != "" {
+			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet)
+		}
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
+		return fmt.Errorf("ungültige JSON-Antwort: %s", redactSecret(err.Error(), bearerToken))
+	}
+	return nil
+}
+
+func (f *fetcher) downloadImages(ctx context.Context, posts []FetchedPost) {
+	downloaded := 0
+	for i := range posts {
+		if downloaded >= MaxDownloadedImages {
+			return
+		}
+		rawURL := strings.TrimSpace(posts[i].ImageURL)
+		if rawURL == "" {
+			continue
+		}
+		data, err := f.downloadImage(ctx, rawURL)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		posts[i].ImageBytes = data
+		downloaded++
+	}
+}
+
+func (f *fetcher) downloadImage(ctx context.Context, rawURL string) ([]byte, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return nil, errors.New("ungültige Bild-URL")
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, DefaultRequestTimeout)
+	defer cancel()
+
+	// Do not attach Authorization headers when fetching CDN media assets.
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "image/*,*/*;q=0.5")
+
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > MaxImageBytes {
+		return nil, errors.New("Bild überschreitet 4 MiB")
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxImageBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxImageBytes {
+		return nil, errors.New("Bild überschreitet 4 MiB")
+	}
+	return data, nil
+}
+
+func normalizeMetaMediaType(raw, mediaURL, thumbURL string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "VIDEO", "REELS":
+		return "video"
+	case "CAROUSEL_ALBUM":
+		return "carousel"
+	case "IMAGE":
+		return "image"
+	default:
+		if strings.TrimSpace(mediaURL) != "" || strings.TrimSpace(thumbURL) != "" {
+			return "image"
+		}
+		return "text"
+	}
+}
+
+func parseSocialTime(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05-0700",
+		"2006-01-02T15:04:05+0000",
+		"2006-01-02 15:04:05",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func redactSecret(msg string, secrets ...string) string {
+	out := msg
+	for _, s := range secrets {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		out = strings.ReplaceAll(out, s, "[REDACTED]")
+		escaped := url.QueryEscape(s)
+		if escaped != s {
+			out = strings.ReplaceAll(out, escaped, "[REDACTED]")
+		}
+	}
+	return out
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+var (
+	htmlBreakRe = regexp.MustCompile(`(?i)<(?:br\s*/?|/p\s*)>`)
+	htmlTagRe   = regexp.MustCompile(`<[^>]+>`)
+)
+
+func stripHTML(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	s := htmlBreakRe.ReplaceAllString(raw, "\n")
+	s = htmlTagRe.ReplaceAllString(s, "")
+	s = html.UnescapeString(s)
+	lines := strings.Split(s, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		out = append(out, strings.TrimSpace(line))
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}

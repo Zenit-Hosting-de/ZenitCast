@@ -15,8 +15,13 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
+
+type mediaConfigProvider interface {
+	Media() settings.MediaConfig
+}
 
 const (
 	mediaPromptTemplatePath     = "prompts/media_prompt.txt"
@@ -56,6 +61,7 @@ func (s *Service) SuggestMediaPrompt(ctx context.Context, req media.PromptSugges
 	if aspect == "" && req.Kind != domain.MediaKindAudio {
 		aspect = "16:9"
 	}
+	req.BrandVisualStyle = s.enrichBrandVisualStyle(req.BrandVisualStyle)
 
 	prompt, err := s.buildMediaPromptText(req, aspect)
 	if err != nil {
@@ -183,6 +189,62 @@ func (s *Service) buildMediaPromptText(req media.PromptSuggestRequest, aspect st
 	}
 	sb.WriteString(block)
 	return sb.String(), nil
+}
+
+func (s *Service) enrichBrandVisualStyle(base string) string {
+	style := strings.TrimSpace(base)
+	if s.opts.Config == nil {
+		return style
+	}
+	mc, ok := s.opts.Config.(mediaConfigProvider)
+	if !ok {
+		return style
+	}
+	mediaCfg := mc.Media()
+	if style == "" {
+		style = strings.TrimSpace(mediaCfg.Defaults.BrandVisualStyle)
+	}
+	bs := mediaCfg.BrandStyle
+	if bs == nil {
+		return style
+	}
+	return mergeBrandStyleVisual(style, bs)
+}
+
+func mergeBrandStyleVisual(base string, bs *domain.BrandStyleProfile) string {
+	var parts []string
+	if base != "" {
+		parts = append(parts, base)
+	}
+	if vs := strings.TrimSpace(bs.VisualStyle); vs != "" && !strings.Contains(strings.ToLower(base), strings.ToLower(vs)) {
+		parts = append(parts, vs)
+	}
+	if colors := cleanNonEmpty(bs.ColorPalette); len(colors) > 0 {
+		parts = append(parts, "Farbpalette: "+strings.Join(colors, ", "))
+	}
+	if lm := strings.TrimSpace(bs.LightingMood); lm != "" {
+		parts = append(parts, "Licht & Stimmung: "+lm)
+	}
+	if comp := strings.TrimSpace(bs.Composition); comp != "" {
+		parts = append(parts, "Bildaufbau: "+comp)
+	}
+	if dos := cleanNonEmpty(bs.DoRules); len(dos) > 0 {
+		parts = append(parts, "Do: "+strings.Join(dos, "; "))
+	}
+	if donts := cleanNonEmpty(bs.DontRules); len(donts) > 0 {
+		parts = append(parts, "Don't: "+strings.Join(donts, "; "))
+	}
+	return strings.Join(parts, ". ")
+}
+
+func cleanNonEmpty(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // parseMediaPromptResult extracts and validates a MediaPromptSuggestion from a
