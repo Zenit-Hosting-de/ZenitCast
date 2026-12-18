@@ -1,0 +1,21 @@
+## Aufgabe
+Erstelle einen präzisen Generierungs-Prompt für {{mediaKind}} passend zum Social-Media-Beitrag für {{platformName}} unter „Eingabedaten“.
+
+- Zielplattform: {{platformName}}. Seitenverhältnis: {{aspectRatio}}.
+- Visueller Markenstil: {{brandVisualStyle}}
+- Hinweis der Redaktion: {{hint}}
+- Sprache für Alt-Text und (falls gewünscht) Voiceover: {{language}}.
+- Voiceover gewünscht: {{includeVoiceover}}.
+- Beschreibe Motiv, Bildaufbau, Licht, Stimmung und Kameraführung konkret und ohne Qualitäts-Floskeln oder Wasserzeichen.
+- Verlange keinen eingebetteten Text im Bild, sofern der Hinweis der Redaktion das nicht ausdrücklich fordert.
+- Schreibe einen sachlichen, barrierefreien Alt-Text in {{language}}, der den Bild- bzw. Videoinhalt prägnant beschreibt.
+- Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown-Fences oder Begleittext:
+  {
+    "prompt": "Konkreter englischsprachiger Generierungs-Prompt",
+    "negativePrompt": "Unerwünschte Elemente oder leerer String",
+    "altText": "Barrierefreie Beschreibung in {{language}}",
+    "aspectRatio": "{{aspectRatio}}",
+    "voiceoverScript": "Nur füllen, wenn Voiceover gewünscht ist, sonst leerer String",
+    "durationSeconds": 0
+  }
+- Wenn Voiceover gewünscht ist, setze „durationSeconds“ auf die realistische Sprechdauer in ganzen Sekunden; sonst 0.

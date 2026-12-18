@@ -37,6 +37,10 @@ const (
 	TaskDraftVariants = "draft-variants"
 	TaskRewrite       = "rewrite"
 	TaskHealthProbe   = "health-probe"
+	TaskMediaPrompt   = "media-prompt"
+	TaskGenerateImage = "generate-image"
+	TaskGenerateVideo = "generate-video"
+	TaskGenerateAudio = "generate-audio"
 )
 
 // Configuration document keys (table config_document).
@@ -46,6 +50,7 @@ const (
 	ConfigPlatforms = "platforms"
 	ConfigPrompts   = "prompts"
 	ConfigGeneral   = "general"
+	ConfigMedia     = "media"
 )
 
 type User struct {

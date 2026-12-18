@@ -1,0 +1,82 @@
+{
+  "providers": {
+    "openart": {
+      "enabled": false,
+      "baseUrl": "https://api.openart.ai/v1",
+      "defaultImageModel": "",
+      "defaultVideoModel": "",
+      "defaultAudioModel": "",
+      "defaultVoiceId": "",
+      "timeoutSeconds": 300,
+      "allowPrivate": false
+    },
+    "gemini": {
+      "enabled": false,
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "defaultImageModel": "",
+      "defaultVideoModel": "",
+      "defaultAudioModel": "",
+      "defaultVoiceId": "",
+      "timeoutSeconds": 300,
+      "allowPrivate": false
+    },
+    "openai": {
+      "enabled": false,
+      "baseUrl": "https://api.openai.com/v1",
+      "defaultImageModel": "",
+      "defaultVideoModel": "",
+      "defaultAudioModel": "",
+      "defaultVoiceId": "",
+      "timeoutSeconds": 180,
+      "allowPrivate": false
+    },
+    "elevenlabs": {
+      "enabled": false,
+      "baseUrl": "https://api.elevenlabs.io/v1",
+      "defaultAudioModel": "",
+      "defaultVoiceId": "",
+      "timeoutSeconds": 120,
+      "allowPrivate": false
+    },
+    "custom": {
+      "enabled": false,
+      "baseUrl": "",
+      "defaultImageModel": "",
+      "defaultVideoModel": "",
+      "defaultAudioModel": "",
+      "defaultVoiceId": "",
+      "timeoutSeconds": 120,
+      "allowPrivate": false
+    }
+  },
+  "mcpServers": [],
+  "routing": {
+    "image": ["gemini", "openai", "openart"],
+    "video": ["gemini", "openart", "openai"],
+    "imageToVideo": ["openart", "gemini"],
+    "audioTts": ["elevenlabs", "openai"],
+    "audioSfx": ["elevenlabs"],
+    "audioMusic": ["elevenlabs"]
+  },
+  "defaults": {
+    "aspectRatios": {
+      "meta": "4:5",
+      "instagram": "4:5",
+      "facebook": "16:9",
+      "x": "16:9",
+      "linkedin": "16:9",
+      "mastodon": "16:9",
+      "bluesky": "16:9",
+      "discord": "16:9",
+      "reddit": "16:9"
+    },
+    "audioEnabledByDefault": false,
+    "autoMuxAudioWithVideo": false,
+    "maxImageMB": 16,
+    "maxVideoMB": 200,
+    "maxAudioMB": 32,
+    "maxAssetsPerDraft": 12,
+    "retentionDays": 90,
+    "brandVisualStyle": ""
+  }
+}

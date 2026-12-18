@@ -1,0 +1,16 @@
+## Aufgabe
+Schreibe ein prägnantes, natürlich sprechbares Voiceover-Skript für den Social-Media-Beitrag auf {{platformName}} unter „Eingabedaten“.
+
+- Sprache: {{language}}.
+- Ziel-Dauer: etwa {{targetDurationSeconds}} Sekunden.
+- Hinweis der Redaktion: {{hint}}
+- Nutze kurze, klare Sätze ohne Klammerbemerkungen, Emojis, Hashtags oder ausgeschriebene URLs.
+- Bleib konkret und ehrlich: keine Übertreibungen, keine unbelegten Superlative, keine erfundenen Fakten.
+- Gib zusätzlich einen sachlichen, barrierefreien Alt-Text bzw. ein kurzes Transkript zurück.
+- Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown-Fences oder Begleittext:
+  {
+    "voiceoverScript": "Gesprochener Text in {{language}}",
+    "durationSeconds": 15,
+    "altText": "Barrierefreie Zusammenfassung bzw. Transkript in {{language}}"
+  }
+- Setze „durationSeconds“ auf die realistische Sprechdauer in ganzen Sekunden.

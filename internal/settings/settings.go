@@ -1,5 +1,5 @@
 // Package settings manages the configuration documents (llm, brand,
-// platforms, prompts, general) stored in PostgreSQL: JSON schema
+// platforms, prompts, media, general) stored in PostgreSQL: JSON schema
 // validation with field paths, optimistic versioning, history, restore,
 // export/import, seeding of the shipped defaults, change notification via
 // Redis pub/sub and an in-process cache with typed accessors.
@@ -43,7 +43,9 @@ const (
 )
 
 // Keys returns all document keys in a stable order.
-func Keys() []string { return []string{KeyBrand, KeyGeneral, KeyLLM, KeyPlatforms, KeyPrompts} }
+func Keys() []string {
+	return []string{KeyBrand, KeyGeneral, KeyLLM, KeyMedia, KeyPlatforms, KeyPrompts}
+}
 
 // IsKey reports whether key is a known document key.
 func IsKey(key string) bool {
@@ -128,6 +130,7 @@ type snapshot struct {
 	platforms Platforms
 	general   General
 	prompts   Prompts
+	media     MediaConfig
 }
 
 // Service is safe for concurrent use.
@@ -653,6 +656,14 @@ func (s *Service) Prompts() Prompts {
 	return s.snap.prompts
 }
 
+// Media returns the cached "media" document with defaults applied. Treat the
+// maps and slices as read-only.
+func (s *Service) Media() MediaConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snap.media
+}
+
 // internals ------------------------------------------------------------------
 
 // apply stores d in the cache. With fromRemote, listeners are notified
@@ -759,6 +770,13 @@ func (sn *snapshot) set(d domain.ConfigDocument) error {
 			p.Templates = map[string]string{}
 		}
 		sn.prompts = p
+	case KeyMedia:
+		var m MediaConfig
+		if err := json.Unmarshal(d.Data, &m); err != nil {
+			return err
+		}
+		m.applyDefaults()
+		sn.media = m
 	default:
 		return ErrUnknownKey
 	}

@@ -1,0 +1,230 @@
+package settings
+
+import (
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// KeyMedia is the document key for the AI media & MCP configuration.
+const KeyMedia = "media"
+
+// MCP server transport modes.
+const (
+	MCPTransportStreamableHTTP = "streamable-http"
+	MCPTransportSSE            = "sse"
+	MCPTransportStdio          = "stdio"
+)
+
+// Media tool mapping kinds.
+const (
+	MediaToolKindImage = "image"
+	MediaToolKindVideo = "video"
+	MediaToolKindAudio = "audio"
+)
+
+// Defaults applied by the typed accessor when a field is missing or zero.
+const (
+	DefaultMediaTimeoutSeconds = 120
+	DefaultMediaMaxImageMB     = 16
+	DefaultMediaMaxVideoMB     = 200
+	DefaultMediaMaxAudioMB     = 32
+	DefaultMediaMaxAssets      = 12
+	DefaultMediaRetentionDays  = 90
+	DefaultMediaAspectRatio    = "16:9"
+)
+
+var (
+	mediaIDPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	mediaToolPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+)
+
+// MediaConfig is the "media" configuration document: AI media providers,
+// MCP servers, routing chains and generation/retention defaults.
+type MediaConfig struct {
+	Providers  map[string]MediaProviderConfig `json:"providers"`
+	MCPServers []MCPServerConfig              `json:"mcpServers"`
+	Routing    MediaRoutingConfig             `json:"routing"`
+	Defaults   MediaDefaultsConfig            `json:"defaults"`
+}
+
+// MediaProviderConfig configures one built-in or custom media provider.
+// Credentials (API keys) are kept outside this document.
+type MediaProviderConfig struct {
+	Enabled           bool   `json:"enabled"`
+	BaseURL           string `json:"baseUrl,omitempty"`
+	DefaultImageModel string `json:"defaultImageModel,omitempty"`
+	DefaultVideoModel string `json:"defaultVideoModel,omitempty"`
+	DefaultAudioModel string `json:"defaultAudioModel,omitempty"`
+	DefaultVoiceID    string `json:"defaultVoiceId,omitempty"`
+	TimeoutSeconds    int    `json:"timeoutSeconds,omitempty"`
+	AllowPrivate      bool   `json:"allowPrivate,omitempty"`
+}
+
+// MCPServerConfig configures an MCP server exposing media generation tools.
+type MCPServerConfig struct {
+	ID             string                    `json:"id"`
+	Name           string                    `json:"name,omitempty"`
+	Enabled        bool                      `json:"enabled"`
+	Transport      string                    `json:"transport"`
+	URL            string                    `json:"url,omitempty"`
+	Command        string                    `json:"command,omitempty"`
+	Args           []string                  `json:"args,omitempty"`
+	AllowedTools   []string                  `json:"allowedTools,omitempty"`
+	ToolMappings   map[string]MCPToolMapping `json:"toolMappings,omitempty"`
+	TimeoutSeconds int                       `json:"timeoutSeconds,omitempty"`
+	AllowPrivate   bool                      `json:"allowPrivate,omitempty"`
+}
+
+// MCPToolMapping maps generic media generation parameters to an MCP tool's
+// argument names.
+type MCPToolMapping struct {
+	Kind           string         `json:"kind"`
+	PromptArg      string         `json:"promptArg,omitempty"`
+	ImageArg       string         `json:"imageArg,omitempty"`
+	ModelArg       string         `json:"modelArg,omitempty"`
+	AspectRatioArg string         `json:"aspectRatioArg,omitempty"`
+	DurationArg    string         `json:"durationArg,omitempty"`
+	VoiceArg       string         `json:"voiceArg,omitempty"`
+	ExtraArgs      map[string]any `json:"extraArgs,omitempty"`
+}
+
+// MediaRoutingConfig defines ordered fallback targets per media task. Each
+// entry is either a provider ID or "mcp:<serverId>:<tool>".
+type MediaRoutingConfig struct {
+	Image        []string `json:"image,omitempty"`
+	Video        []string `json:"video,omitempty"`
+	ImageToVideo []string `json:"imageToVideo,omitempty"`
+	AudioTTS     []string `json:"audioTts,omitempty"`
+	AudioSFX     []string `json:"audioSfx,omitempty"`
+	AudioMusic   []string `json:"audioMusic,omitempty"`
+}
+
+// MediaDefaultsConfig holds default aspect ratios, optional audio behavior,
+// file size caps, draft limits and retention.
+type MediaDefaultsConfig struct {
+	AspectRatios          map[string]string `json:"aspectRatios,omitempty"`
+	AudioEnabledByDefault bool              `json:"audioEnabledByDefault"`
+	AutoMuxAudioWithVideo bool              `json:"autoMuxAudioWithVideo"`
+	MaxImageMB            int               `json:"maxImageMB,omitempty"`
+	MaxVideoMB            int               `json:"maxVideoMB,omitempty"`
+	MaxAudioMB            int               `json:"maxAudioMB,omitempty"`
+	MaxAssetsPerDraft     int               `json:"maxAssetsPerDraft,omitempty"`
+	RetentionDays         int               `json:"retentionDays,omitempty"`
+	BrandVisualStyle      string            `json:"brandVisualStyle,omitempty"`
+}
+
+// MediaRouteTarget is a parsed entry from MediaRoutingConfig. Either Provider
+// is set or ServerID and Tool are set (IsMCP).
+type MediaRouteTarget struct {
+	Provider string
+	ServerID string
+	Tool     string
+}
+
+// IsMCP reports whether the target addresses an MCP server tool.
+func (t MediaRouteTarget) IsMCP() bool { return t.ServerID != "" }
+
+// String formats the target back to its canonical routing entry string.
+func (t MediaRouteTarget) String() string {
+	if t.IsMCP() {
+		return "mcp:" + t.ServerID + ":" + t.Tool
+	}
+	return t.Provider
+}
+
+// ParseMediaRouteTarget parses either a provider ID (e.g. "gemini") or an
+// MCP tool reference (e.g. "mcp:comfy:generate_image").
+func ParseMediaRouteTarget(s string) (MediaRouteTarget, error) {
+	if strings.HasPrefix(s, "mcp:") {
+		rest := strings.TrimPrefix(s, "mcp:")
+		serverID, tool, ok := strings.Cut(rest, ":")
+		if !ok || !mediaIDPattern.MatchString(serverID) || !mediaToolPattern.MatchString(tool) {
+			return MediaRouteTarget{}, fmt.Errorf("invalid MCP route target %q (expected mcp:<serverId>:<tool>)", s)
+		}
+		return MediaRouteTarget{ServerID: serverID, Tool: tool}, nil
+	}
+	if !mediaIDPattern.MatchString(s) {
+		return MediaRouteTarget{}, fmt.Errorf("invalid media provider target %q", s)
+	}
+	return MediaRouteTarget{Provider: s}, nil
+}
+
+func (c *MediaConfig) applyDefaults() {
+	if c.Providers == nil {
+		c.Providers = map[string]MediaProviderConfig{}
+	}
+	for id, p := range c.Providers {
+		if p.TimeoutSeconds <= 0 {
+			p.TimeoutSeconds = DefaultMediaTimeoutSeconds
+			c.Providers[id] = p
+		}
+	}
+	if c.MCPServers == nil {
+		c.MCPServers = []MCPServerConfig{}
+	}
+	for i := range c.MCPServers {
+		if c.MCPServers[i].TimeoutSeconds <= 0 {
+			c.MCPServers[i].TimeoutSeconds = DefaultMediaTimeoutSeconds
+		}
+	}
+	if c.Defaults.AspectRatios == nil {
+		c.Defaults.AspectRatios = map[string]string{}
+	}
+	if c.Defaults.MaxImageMB <= 0 {
+		c.Defaults.MaxImageMB = DefaultMediaMaxImageMB
+	}
+	if c.Defaults.MaxVideoMB <= 0 {
+		c.Defaults.MaxVideoMB = DefaultMediaMaxVideoMB
+	}
+	if c.Defaults.MaxAudioMB <= 0 {
+		c.Defaults.MaxAudioMB = DefaultMediaMaxAudioMB
+	}
+	if c.Defaults.MaxAssetsPerDraft <= 0 {
+		c.Defaults.MaxAssetsPerDraft = DefaultMediaMaxAssets
+	}
+	if c.Defaults.RetentionDays <= 0 {
+		c.Defaults.RetentionDays = DefaultMediaRetentionDays
+	}
+}
+
+// MCPServer returns the configured MCP server with the given ID.
+func (c MediaConfig) MCPServer(id string) (MCPServerConfig, bool) {
+	for _, s := range c.MCPServers {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return MCPServerConfig{}, false
+}
+
+// AspectRatio returns the configured aspect ratio for platform, or
+// DefaultMediaAspectRatio if none is set.
+func (c MediaConfig) AspectRatio(platform string) string {
+	if r, ok := c.Defaults.AspectRatios[platform]; ok && r != "" {
+		return r
+	}
+	return DefaultMediaAspectRatio
+}
+
+// Retention returns the configured media retention duration.
+func (c MediaConfig) Retention() time.Duration {
+	days := c.Defaults.RetentionDays
+	if days <= 0 {
+		days = DefaultMediaRetentionDays
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+func isValidHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	return u.Host != ""
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -253,7 +254,101 @@ func validateSemantic(key string, data []byte, opts semanticOptions, verr *Valid
 		if err := json.Unmarshal(data, &p); err != nil {
 			verr.add("", err.Error())
 		}
+	case KeyMedia:
+		validateMedia(data, verr)
 	}
+}
+
+func validateMedia(data []byte, verr *ValidationError) {
+	var c MediaConfig
+	if err := json.Unmarshal(data, &c); err != nil {
+		verr.add("", err.Error())
+		return
+	}
+
+	providerIDs := make([]string, 0, len(c.Providers))
+	for id := range c.Providers {
+		providerIDs = append(providerIDs, id)
+	}
+	sort.Strings(providerIDs)
+	for _, id := range providerIDs {
+		p := c.Providers[id]
+		if p.BaseURL != "" && !isValidHTTPURL(p.BaseURL) {
+			verr.add("providers."+id+".baseUrl", "Muss eine gültige http- oder https-URL sein.")
+		}
+	}
+
+	serversByID := make(map[string]MCPServerConfig, len(c.MCPServers))
+	seenIDs := make(map[string]int, len(c.MCPServers))
+	for i, srv := range c.MCPServers {
+		base := fmt.Sprintf("mcpServers.%d", i)
+		if prev, dup := seenIDs[srv.ID]; dup {
+			verr.add(base+".id", fmt.Sprintf("Doppelte MCP-Server-ID „%s“ (bereits unter mcpServers.%d definiert).", srv.ID, prev))
+		} else {
+			seenIDs[srv.ID] = i
+			serversByID[srv.ID] = srv
+		}
+		switch srv.Transport {
+		case MCPTransportStreamableHTTP, MCPTransportSSE:
+			if strings.TrimSpace(srv.URL) == "" {
+				verr.add(base+".url", fmt.Sprintf("Für Transport „%s“ ist eine URL erforderlich.", srv.Transport))
+			} else if !isValidHTTPURL(srv.URL) {
+				verr.add(base+".url", "Muss eine gültige http- oder https-URL sein.")
+			}
+		case MCPTransportStdio:
+			if strings.TrimSpace(srv.Command) == "" {
+				verr.add(base+".command", "Für Transport „stdio“ ist ein Befehl erforderlich.")
+			}
+		default:
+			verr.add(base+".transport", fmt.Sprintf("Unbekannter Transport „%s“.", srv.Transport))
+		}
+
+		toolNames := make([]string, 0, len(srv.ToolMappings))
+		for t := range srv.ToolMappings {
+			toolNames = append(toolNames, t)
+		}
+		sort.Strings(toolNames)
+		for _, tool := range toolNames {
+			if !slices.Contains(srv.AllowedTools, tool) {
+				verr.add(base+".toolMappings."+tool, fmt.Sprintf("Tool „%s“ muss in allowedTools freigegeben sein.", tool))
+			}
+			kind := srv.ToolMappings[tool].Kind
+			if kind != MediaToolKindImage && kind != MediaToolKindVideo && kind != MediaToolKindAudio {
+				verr.add(base+".toolMappings."+tool+".kind", fmt.Sprintf("Unbekannte Tool-Art „%s“.", kind))
+			}
+		}
+	}
+
+	checkRoute := func(field string, targets []string) {
+		for i, raw := range targets {
+			p := fmt.Sprintf("routing.%s.%d", field, i)
+			t, err := ParseMediaRouteTarget(raw)
+			if err != nil {
+				verr.add(p, fmt.Sprintf("Ungültiges Routing-Ziel „%s“.", raw))
+				continue
+			}
+			if t.IsMCP() {
+				srv, ok := serversByID[t.ServerID]
+				if !ok {
+					verr.add(p, fmt.Sprintf("Unbekannter MCP-Server „%s“.", t.ServerID))
+					continue
+				}
+				if !slices.Contains(srv.AllowedTools, t.Tool) {
+					verr.add(p, fmt.Sprintf("Tool „%s“ ist für MCP-Server „%s“ nicht in allowedTools freigegeben.", t.Tool, t.ServerID))
+				}
+				continue
+			}
+			if _, ok := c.Providers[t.Provider]; !ok {
+				verr.add(p, fmt.Sprintf("Unbekannter Medien-Provider „%s“.", t.Provider))
+			}
+		}
+	}
+	checkRoute("image", c.Routing.Image)
+	checkRoute("video", c.Routing.Video)
+	checkRoute("imageToVideo", c.Routing.ImageToVideo)
+	checkRoute("audioTts", c.Routing.AudioTTS)
+	checkRoute("audioSfx", c.Routing.AudioSFX)
+	checkRoute("audioMusic", c.Routing.AudioMusic)
 }
 
 func validateLLM(data []byte, opts semanticOptions, verr *ValidationError) {
