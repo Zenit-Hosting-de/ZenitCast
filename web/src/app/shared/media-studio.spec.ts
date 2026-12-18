@@ -3,7 +3,7 @@ import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
-import { MediaAsset, MediaCapabilities, User } from '../core/models';
+import { GoogleOAuthStatus, MediaAsset, MediaCapabilities, User } from '../core/models';
 import { Session } from '../core/session';
 import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
 import { MediaStudio } from './media-studio';
@@ -110,9 +110,28 @@ async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges()
   }
 }
 
+const defaultGoogleStatus: GoogleOAuthStatus = {
+  connected: true,
+  email: 'flow@example.org',
+  displayName: 'Zenit Flow',
+  authMode: 'oauth',
+  clientConfigured: true,
+  redirectUri: 'https://cast.example.org/api/media/google/oauth/callback',
+  models: {
+    image: [
+      'gemini-2.5-flash-image',
+      'gemini-3-pro-image-preview',
+      'gemini-nano-banana-3',
+      'imagen-3.0-generate-002',
+    ],
+    video: ['veo-3.1-generate-preview', 'veo-3.0-generate-001', 'veo-2.0-generate-001'],
+  },
+};
+
 async function setup(
   options: {
     caps?: MediaCapabilities;
+    google?: GoogleOAuthStatus;
     items?: MediaAsset[];
     user?: User;
     routes?: Record<string, Responder>;
@@ -122,6 +141,7 @@ async function setup(
   const items = options.items ?? [readyImage()];
   const fake = fakeFetch({
     'GET /api/media/capabilities': () => jsonResponse(options.caps ?? baseCaps),
+    'GET /api/media/google/oauth/status': () => jsonResponse(options.google ?? defaultGoogleStatus),
     'GET /api/drafts/d1/media': () => jsonResponse({ items }),
     'GET /api/media/providers/openai/voices': () =>
       jsonResponse({
@@ -533,5 +553,165 @@ describe('MediaStudio', () => {
     await settle(fixture);
     expect(requests.some((r) => r.method === 'DELETE' && r.url === '/api/media/img-1')).toBe(true);
     expect(mediaChangedSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it('supports Google Flow (Nano Banana -> Veo) tab with defaults, audio toggle off, 1-click submit and reload', async () => {
+    const { fixture, el, requests, toast } = await setup({
+      routes: {
+        'POST /api/drafts/d1/media/google-flow': () =>
+          jsonResponse(
+            {
+              keyframeAsset: readyImage({
+                id: 'img-kf',
+                status: 'queued',
+                provider: 'gemini',
+                model: 'gemini-3-pro-image-preview',
+              }),
+              videoAsset: readyImage({
+                id: 'vid-flow',
+                kind: 'video',
+                status: 'queued',
+                provider: 'gemini',
+                model: 'veo-3.1-generate-preview',
+                sourceAssetId: 'img-kf',
+              }),
+              jobId: 'flow-job-1',
+            },
+            202,
+          ),
+      },
+    });
+    const mediaChangedSpy = vi.fn();
+    fixture.componentInstance.mediaChanged.subscribe(mediaChangedSpy);
+
+    const flowTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Google Flow (Bild → Video)'),
+    ) as HTMLButtonElement;
+    expect(flowTab).toBeTruthy();
+    flowTab.click();
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Google Flow bereit (Verbunden via OAuth)');
+    expect(el.textContent).toContain('flow@example.org');
+
+    const imgModelSelect = el.querySelector('#ms-flow-image-model') as HTMLSelectElement;
+    const vidModelSelect = el.querySelector('#ms-flow-video-model') as HTMLSelectElement;
+    const refSelect = el.querySelector('#ms-flow-reference-asset') as HTMLSelectElement;
+    const audioSwitch = el.querySelector('z-toggle [role="switch"]') as HTMLElement;
+
+    expect([...imgModelSelect.options].map((o) => o.value)).toEqual([
+      'gemini-2.5-flash-image',
+      'gemini-3-pro-image-preview',
+      'gemini-nano-banana-3',
+      'imagen-3.0-generate-002',
+    ]);
+    expect([...vidModelSelect.options].map((o) => o.value)).toEqual([
+      'veo-3.1-generate-preview',
+      'veo-3.0-generate-001',
+      'veo-2.0-generate-001',
+    ]);
+    expect(audioSwitch).not.toBeNull();
+    expect(
+      audioSwitch.getAttribute('aria-checked') === 'false' ||
+        (audioSwitch as HTMLInputElement).checked === false,
+    ).toBe(true);
+
+    const imgPrompt = el.querySelector('#ms-flow-image-prompt') as HTMLTextAreaElement;
+    imgPrompt.value = 'Editorial Studio Keyframe';
+    imgPrompt.dispatchEvent(new Event('input'));
+
+    const vidPrompt = el.querySelector('#ms-flow-video-prompt') as HTMLTextAreaElement;
+    vidPrompt.value = 'Sanfter Kameraschwenk nach rechts';
+    vidPrompt.dispatchEvent(new Event('input'));
+
+    const negInput = el.querySelector('#ms-flow-negative') as HTMLInputElement;
+    negInput.value = 'Wasserzeichen';
+    negInput.dispatchEvent(new Event('input'));
+
+    const altInput = el.querySelector('#ms-flow-alt') as HTMLInputElement;
+    altInput.value = 'Studio-Keyframe und Video';
+    altInput.dispatchEvent(new Event('input'));
+
+    imgModelSelect.value = 'gemini-3-pro-image-preview';
+    imgModelSelect.dispatchEvent(new Event('change'));
+
+    vidModelSelect.value = 'veo-3.0-generate-001';
+    vidModelSelect.dispatchEvent(new Event('change'));
+
+    refSelect.value = 'img-1';
+    refSelect.dispatchEvent(new Event('change'));
+
+    const aspectSelect = el.querySelector('#ms-flow-aspect') as HTMLSelectElement;
+    aspectSelect.value = '9:16';
+    aspectSelect.dispatchEvent(new Event('change'));
+
+    const durationInput = el.querySelector('#ms-flow-duration') as HTMLInputElement;
+    durationInput.value = '6';
+    durationInput.dispatchEvent(new Event('input'));
+
+    await settle(fixture);
+
+    const mediaLoadsBefore = requests.filter(
+      (r) => r.method === 'GET' && r.url === '/api/drafts/d1/media',
+    ).length;
+
+    findButton(el, 'Google Flow starten (Nano Banana → Veo)').click();
+    await settle(fixture);
+
+    const flowReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/google-flow',
+    );
+    expect(JSON.parse(String(flowReq?.body))).toEqual({
+      imagePrompt: 'Editorial Studio Keyframe',
+      videoPrompt: 'Sanfter Kameraschwenk nach rechts',
+      negativePrompt: 'Wasserzeichen',
+      altText: 'Studio-Keyframe und Video',
+      imageModel: 'gemini-3-pro-image-preview',
+      videoModel: 'veo-3.0-generate-001',
+      aspectRatio: '9:16',
+      durationSeconds: 6,
+      generateAudio: false,
+      referenceAssetId: 'img-1',
+    });
+    expect(toast.success).toHaveBeenCalledWith(
+      'Google Flow gestartet (Keyframe & Video werden erstellt)',
+    );
+    const mediaLoadsAfter = requests.filter(
+      (r) => r.method === 'GET' && r.url === '/api/drafts/d1/media',
+    ).length;
+    expect(mediaLoadsAfter).toBeGreaterThan(mediaLoadsBefore);
+    expect(mediaChangedSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows warning and disables Google Flow button when not connected', async () => {
+    const { fixture, el } = await setup({
+      google: {
+        connected: false,
+        authMode: 'none',
+        clientConfigured: false,
+        redirectUri: 'https://cast.example.org/api/media/google/oauth/callback',
+        models: { image: [], video: [] },
+      },
+    });
+    const flowTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Google Flow (Bild → Video)'),
+    ) as HTMLButtonElement;
+    flowTab.click();
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Kein Google-Konto verbunden');
+    // Fallback models are still offered
+    const imgModelSelect = el.querySelector('#ms-flow-image-model') as HTMLSelectElement;
+    expect([...imgModelSelect.options].map((o) => o.value)).toContain('gemini-2.5-flash-image');
+
+    const imgPrompt = el.querySelector('#ms-flow-image-prompt') as HTMLTextAreaElement;
+    imgPrompt.value = 'Test';
+    imgPrompt.dispatchEvent(new Event('input'));
+    const vidPrompt = el.querySelector('#ms-flow-video-prompt') as HTMLTextAreaElement;
+    vidPrompt.value = 'Test';
+    vidPrompt.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    expect(findButton(el, 'Google Flow starten (Nano Banana → Veo)').disabled).toBe(true);
   });
 });

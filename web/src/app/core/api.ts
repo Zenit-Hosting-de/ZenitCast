@@ -24,6 +24,11 @@ import {
   DraftPatch,
   DraftStatus,
   DraftSummaryPage,
+  GoogleFlowRequest,
+  GoogleFlowResult,
+  GoogleOAuthClientRequest,
+  GoogleOAuthClientResponse,
+  GoogleOAuthStatus,
   Idea,
   IdeaStatus,
   LLMCall,
@@ -465,6 +470,23 @@ export class Api {
   }
   deleteMediaStorageCredentials(): Promise<void> {
     return this.http.delete('/media/storage/credentials');
+  }
+
+  // Google Flow (single-account OAuth / API-Key for Nano Banana & Veo)
+  googleOAuthStatus(signal?: AbortSignal): Promise<GoogleOAuthStatus> {
+    return this.http.get('/media/google/oauth/status', { signal });
+  }
+  setGoogleOAuthClient(body: GoogleOAuthClientRequest): Promise<GoogleOAuthClientResponse> {
+    return this.http.put('/media/google/oauth/client', body);
+  }
+  startGoogleOAuth(): Promise<{ authorizeUrl: string }> {
+    return this.http.post('/media/google/oauth/start');
+  }
+  disconnectGoogleOAuth(): Promise<void> {
+    return this.http.delete('/media/google/oauth');
+  }
+  startGoogleFlow(draftId: string, body: GoogleFlowRequest): Promise<GoogleFlowResult> {
+    return this.http.post(`/drafts/${enc(draftId)}/media/google-flow`, body);
   }
 
   // Insights & Autopilot

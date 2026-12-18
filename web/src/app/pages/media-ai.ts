@@ -1,5 +1,5 @@
-import { Component, computed, inject, resource, signal } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { Component, OnInit, computed, inject, resource, signal } from '@angular/core';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZBadge,
@@ -20,6 +20,9 @@ import {
 import { Api } from '../core/api';
 import { formatDateTime, formatNumber } from '../core/format';
 import {
+  GoogleAuthMode,
+  GoogleOAuthClientRequest,
+  GoogleOAuthStatus,
   MCPServerSecretRequest,
   MCPServerStatus,
   MCPToolInfo,
@@ -70,6 +73,26 @@ const STORAGE_BACKEND_LABEL: Record<StorageBackend, string> = {
   local: 'Lokal',
   s3: 'S3',
   hybrid: 'Hybrid (S3 + lokal)',
+};
+
+interface GoogleClientFormState {
+  clientId: string;
+  clientSecret: string;
+  gcpProjectId: string;
+  gcpLocation: string;
+}
+
+const EMPTY_GOOGLE_CLIENT: GoogleClientFormState = {
+  clientId: '',
+  clientSecret: '',
+  gcpProjectId: '',
+  gcpLocation: '',
+};
+
+const GOOGLE_AUTH_LABEL: Record<GoogleAuthMode, string> = {
+  oauth: 'Verbunden (OAuth)',
+  'api-key': 'API-Key aktiv',
+  none: 'Nicht verbunden',
 };
 
 function parseStringMap(raw: string, fieldLabel: string): Record<string, string> | undefined {
@@ -146,6 +169,18 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
         background: var(--surface-raised);
         border-radius: var(--radius-sm);
       }
+
+      .google-redirect-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+
+      .google-redirect-row input {
+        flex: 1 1 28ch;
+        min-inline-size: 0;
+      }
     `,
   ],
   template: `
@@ -209,6 +244,237 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
         von Video und Audio ist deaktiviert, bis ffmpeg installiert ist.
       </z-alert>
     }
+
+    <section class="app-content" aria-labelledby="google-flow-heading">
+      <div class="app-row mcp-section-header">
+        <h2 id="google-flow-heading" class="app-subheading">
+          Google Flow (Veo &amp; Nano Banana) — Ein Google-Konto
+        </h2>
+        <div class="z-cluster">
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [loading]="googleRes.isLoading()"
+            [disabled]="startingGoogleOAuth() || disconnectingGoogle()"
+            (click)="googleRes.reload()"
+          >
+            Aktualisieren
+          </button>
+        </div>
+      </div>
+
+      @if (googleRes.error()) {
+        <app-load-error
+          [error]="googleRes.error()"
+          title="Google-Flow-Status konnte nicht geladen werden"
+          (retry)="googleRes.reload()"
+        />
+      } @else if (googleRes.isLoading() && !googleRes.hasValue()) {
+        <app-loading label="Google-Flow-Status wird geladen" />
+      } @else if (googleStatus(); as g) {
+        <z-panel title="Google-Konto-Verbindung" headingLevel="3">
+          <div class="app-content">
+            <div class="z-cluster">
+              <z-badge [status]="googleAuthBadge(g)" dot>{{ googleAuthLabel(g) }}</z-badge>
+              <z-badge [status]="g.clientConfigured ? 'success' : 'warning'" dot>{{
+                g.clientConfigured ? 'OAuth-Client konfiguriert' : 'OAuth-Client fehlt'
+              }}</z-badge>
+              @if (g.gcpProjectId) {
+                <z-badge status="info">Vertex AI</z-badge>
+              }
+            </div>
+
+            <z-alert
+              status="info"
+              icon="info"
+              title="Ein einzelnes Google-Konto für Nano Banana &amp; Veo"
+            >
+              <strong>Ein einzelnes Google-Konto</strong> (OAuth 2.0 + PKCE oder AI Studio API-Key)
+              deckt sowohl <strong>Nano Banana</strong> (Bildgenerierung) als auch
+              <strong>Veo 2/3/3.1</strong> (Videogenerierung) offiziell über die Gemini API bzw.
+              Vertex AI ab.
+            </z-alert>
+
+            <dl class="app-facts">
+              <dt>Verbundenes Konto</dt>
+              <dd>{{ googleAccountLabel(g) }}</dd>
+              @if (g.expiresAt) {
+                <dt>Token gültig bis</dt>
+                <dd class="z-mono">{{ date(g.expiresAt) }}</dd>
+              }
+              @if (g.gcpProjectId) {
+                <dt>GCP-Projekt-ID</dt>
+                <dd class="z-mono">{{ g.gcpProjectId }}</dd>
+              }
+              @if (g.gcpLocation) {
+                <dt>GCP-Region / Location</dt>
+                <dd class="z-mono">{{ g.gcpLocation }}</dd>
+              }
+              <dt>Nano Banana (Bild)</dt>
+              <dd>
+                <span class="z-cluster">
+                  @for (m of g.models.image; track $index) {
+                    <z-badge status="neutral">{{ m }}</z-badge>
+                  } @empty {
+                    –
+                  }
+                </span>
+              </dd>
+              <dt>Veo (Video)</dt>
+              <dd>
+                <span class="z-cluster">
+                  @for (m of g.models.video; track $index) {
+                    <z-badge status="neutral">{{ m }}</z-badge>
+                  } @empty {
+                    –
+                  }
+                </span>
+              </dd>
+            </dl>
+
+            <z-field
+              label="Redirect-URI"
+              for="google-redirect-uri"
+              hint="Trage diese Adresse als autorisierte Weiterleitungs-URI in der Google Cloud Console ein."
+            >
+              <div class="google-redirect-row">
+                <input
+                  zInput
+                  mono
+                  readonly
+                  id="google-redirect-uri"
+                  [value]="g.redirectUri"
+                />
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [disabled]="!g.redirectUri"
+                  (click)="copyGoogleRedirectUri(g.redirectUri)"
+                >
+                  Kopieren
+                </button>
+              </div>
+            </z-field>
+
+            @if (isAdmin()) {
+              <div class="z-cluster">
+                <button
+                  zBtn="primary"
+                  size="sm"
+                  type="button"
+                  [loading]="startingGoogleOAuth()"
+                  [disabled]="!g.clientConfigured || startingGoogleOAuth() || disconnectingGoogle()"
+                  (click)="connectGoogleAccount()"
+                >
+                  Mit Google-Konto verbinden
+                </button>
+                @if (g.connected && g.authMode === 'oauth') {
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    [loading]="disconnectingGoogle()"
+                    [disabled]="disconnectingGoogle() || startingGoogleOAuth()"
+                    (click)="confirmDisconnectGoogle()"
+                  >
+                    Verbindung trennen
+                  </button>
+                }
+              </div>
+
+              <z-disclosure
+                title="OAuth-Client &amp; Vertex AI konfigurieren"
+                [summary]="g.clientConfigured ? 'Konfiguriert (Secret write-only)' : 'Nicht konfiguriert'"
+              >
+                <form
+                  class="app-form"
+                  novalidate
+                  (submit)="$event.preventDefault(); saveGoogleOAuthClient()"
+                >
+                  <p class="app-text z-subtle">
+                    Das Client Secret wird verschlüsselt gespeichert und niemals wieder im Klartext
+                    angezeigt. Leer lassen, um ein gespeichertes Secret zu behalten.
+                  </p>
+                  <z-field label="Client ID" for="google-client-id">
+                    <input
+                      zInput
+                      mono
+                      type="text"
+                      autocomplete="off"
+                      id="google-client-id"
+                      [value]="googleClientDraft().clientId"
+                      (input)="updateGoogleClientDraft('clientId', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field
+                    label="Client Secret"
+                    for="google-client-secret"
+                    [hint]="
+                      g.clientConfigured
+                        ? 'Gespeichert (write-only). Leer lassen, um es zu behalten.'
+                        : 'Wird verschlüsselt gespeichert.'
+                    "
+                  >
+                    <input
+                      zInput
+                      mono
+                      type="password"
+                      autocomplete="new-password"
+                      id="google-client-secret"
+                      [value]="googleClientDraft().clientSecret"
+                      (input)="updateGoogleClientDraft('clientSecret', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field
+                    label="GCP Project ID (optional)"
+                    for="google-gcp-project-id"
+                    hint="Optional für Vertex AI."
+                  >
+                    <input
+                      zInput
+                      mono
+                      type="text"
+                      autocomplete="off"
+                      id="google-gcp-project-id"
+                      [value]="googleClientDraft().gcpProjectId"
+                      (input)="updateGoogleClientDraft('gcpProjectId', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field
+                    label="Region / Location (optional)"
+                    for="google-gcp-location"
+                    hint="Optional für Vertex AI, z. B. us-central1 oder europe-west4."
+                  >
+                    <input
+                      zInput
+                      mono
+                      type="text"
+                      autocomplete="off"
+                      id="google-gcp-location"
+                      [value]="googleClientDraft().gcpLocation"
+                      (input)="updateGoogleClientDraft('gcpLocation', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="submit"
+                      [loading]="savingGoogleClient()"
+                      [disabled]="!googleClientDraft().clientId.trim() || savingGoogleClient()"
+                    >
+                      OAuth-Client speichern
+                    </button>
+                  </div>
+                </form>
+              </z-disclosure>
+            }
+          </div>
+        </z-panel>
+      }
+    </section>
 
     <section class="app-content" aria-labelledby="media-providers-heading">
       <h2 id="media-providers-heading" class="app-subheading">Direkt-Provider</h2>
@@ -772,16 +1038,21 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
     </section>
   `,
 })
-export class MediaAiPage {
+export class MediaAiPage implements OnInit {
   private readonly api = inject(Api);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
   private readonly session = inject(Session);
+  private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
 
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly date = formatDateTime;
   protected readonly num = formatNumber;
 
+  protected readonly googleRes = resource({
+    loader: ({ abortSignal }) => this.api.googleOAuthStatus(abortSignal),
+  });
   protected readonly caps = resource({
     loader: ({ abortSignal }) => this.api.mediaCapabilities(abortSignal),
   });
@@ -791,6 +1062,10 @@ export class MediaAiPage {
   protected readonly serversRes = resource({
     loader: ({ abortSignal }) => this.api.mcpServers(abortSignal),
   });
+
+  protected readonly googleStatus = computed<GoogleOAuthStatus | null>(
+    () => resourceValue(this.googleRes) ?? null,
+  );
 
   // Live probe overrides keyed by server ID (cleared on manual refresh or secret change)
   private readonly serverOverrides = signal<Record<string, MCPServerStatus>>({});
@@ -859,6 +1134,9 @@ export class MediaAiPage {
   });
 
   // Write-only form drafts (cleared immediately after save)
+  protected readonly googleClientDraft = signal<GoogleClientFormState>({
+    ...EMPTY_GOOGLE_CLIENT,
+  });
   private readonly keyDrafts = signal<Record<string, string>>({});
   private readonly secretDrafts = signal<Record<string, SecretFormState>>({});
   protected readonly storageCredsDraft = signal<StorageCredentialsFormState>({
@@ -866,6 +1144,9 @@ export class MediaAiPage {
   });
 
   // Busy guards
+  protected readonly savingGoogleClient = signal(false);
+  protected readonly startingGoogleOAuth = signal(false);
+  protected readonly disconnectingGoogle = signal(false);
   protected readonly savingKeyId = signal<string | null>(null);
   protected readonly deletingKeyId = signal<string | null>(null);
   protected readonly probingStorage = signal(false);
@@ -878,6 +1159,140 @@ export class MediaAiPage {
   );
   protected readonly savingSecretId = signal<string | null>(null);
   protected readonly deletingSecretId = signal<string | null>(null);
+
+  ngOnInit(): void {
+    const googleParam = this.route.snapshot.queryParamMap.get('google');
+    if (googleParam === 'connected') {
+      this.toast.success('Google-Konto erfolgreich verbunden (Nano Banana & Veo aktiv).');
+      this.googleRes.reload();
+      this.caps.reload();
+    } else if (googleParam === 'error') {
+      const reason = this.route.snapshot.queryParamMap.get('reason');
+      this.toast.error(
+        reason
+          ? `Google-Anmeldung fehlgeschlagen: ${reason}`
+          : 'Google-Anmeldung fehlgeschlagen. Bitte prüfe die OAuth-Client-Konfiguration.',
+      );
+    }
+    if (googleParam !== null) {
+      void this.router.navigate([], { relativeTo: this.route, queryParams: {}, replaceUrl: true });
+    }
+  }
+
+  protected googleAuthBadge(g: GoogleOAuthStatus): 'success' | 'info' | 'neutral' {
+    if (g.connected && g.authMode === 'oauth') {
+      return 'success';
+    }
+    if (g.connected && g.authMode === 'api-key') {
+      return 'info';
+    }
+    return 'neutral';
+  }
+
+  protected googleAuthLabel(g: GoogleOAuthStatus): string {
+    if (!g.connected) {
+      return GOOGLE_AUTH_LABEL.none;
+    }
+    return GOOGLE_AUTH_LABEL[g.authMode] ?? GOOGLE_AUTH_LABEL.none;
+  }
+
+  protected googleAccountLabel(g: GoogleOAuthStatus): string {
+    if (g.displayName && g.email) {
+      return `${g.displayName} (${g.email})`;
+    }
+    return g.email || g.displayName || '–';
+  }
+
+  protected updateGoogleClientDraft(field: keyof GoogleClientFormState, value: string): void {
+    this.googleClientDraft.update((cur) => ({ ...cur, [field]: value }));
+  }
+
+  protected async copyGoogleRedirectUri(uri: string): Promise<void> {
+    if (!uri) {
+      return;
+    }
+    try {
+      await globalThis.navigator?.clipboard?.writeText(uri);
+      this.toast.success('Redirect-URI kopiert');
+    } catch {
+      this.toast.error('Redirect-URI konnte nicht kopiert werden.');
+    }
+  }
+
+  protected async saveGoogleOAuthClient(): Promise<void> {
+    const d = this.googleClientDraft();
+    const clientId = d.clientId.trim();
+    if (!clientId || this.savingGoogleClient()) {
+      return;
+    }
+    const body: GoogleOAuthClientRequest = {
+      clientId,
+      clientSecret: d.clientSecret.trim() || undefined,
+      gcpProjectId: d.gcpProjectId.trim() || undefined,
+      gcpLocation: d.gcpLocation.trim() || undefined,
+    };
+    this.savingGoogleClient.set(true);
+    try {
+      await this.api.setGoogleOAuthClient(body);
+      this.googleClientDraft.update((cur) => ({ ...cur, clientSecret: '' }));
+      this.toast.success('Google OAuth-Client gespeichert');
+      this.googleRes.reload();
+    } catch (e) {
+      this.toast.error(`OAuth-Client nicht gespeichert: ${actionErrorMessage(e)}`);
+    } finally {
+      this.savingGoogleClient.set(false);
+    }
+  }
+
+  protected async connectGoogleAccount(): Promise<void> {
+    if (this.startingGoogleOAuth()) {
+      return;
+    }
+    this.startingGoogleOAuth.set(true);
+    try {
+      const { authorizeUrl } = await this.api.startGoogleOAuth();
+      this.navigateToGoogleAuth(authorizeUrl);
+    } catch (e) {
+      this.toast.error(`Google-Anmeldung nicht gestartet: ${actionErrorMessage(e)}`);
+    } finally {
+      this.startingGoogleOAuth.set(false);
+    }
+  }
+
+  /** Wrapped for unit tests so navigation does not trigger jsdom errors. */
+  protected navigateToGoogleAuth(url: string): void {
+    globalThis.location.assign(url);
+  }
+
+  protected confirmDisconnectGoogle(): void {
+    if (this.disconnectingGoogle()) {
+      return;
+    }
+    this.dialog
+      .confirm({
+        title: 'Google-Konto trennen?',
+        body: 'Die gespeicherte OAuth-Verbindung für Nano Banana & Veo wird entfernt.',
+        confirmLabel: 'Verbindung trennen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      })
+      .subscribe(async (ok) => {
+        if (!ok || this.disconnectingGoogle()) {
+          return;
+        }
+        this.disconnectingGoogle.set(true);
+        try {
+          await this.api.disconnectGoogleOAuth();
+          this.toast.success('Google-Konto getrennt');
+          this.googleRes.reload();
+          this.caps.reload();
+        } catch (e) {
+          this.toast.error(`Verbindung nicht getrennt: ${actionErrorMessage(e)}`);
+        } finally {
+          this.disconnectingGoogle.set(false);
+        }
+      });
+  }
 
   protected isProbing(id: string): boolean {
     return this.probingIds().has(id);

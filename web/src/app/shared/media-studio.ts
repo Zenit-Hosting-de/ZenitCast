@@ -34,6 +34,8 @@ import {
 import { Api } from '../core/api';
 import { formatDuration, formatNumber, statusOf, BadgeStatus } from '../core/format';
 import {
+  GoogleFlowRequest,
+  GoogleOAuthStatus,
   MCPServerStatus,
   MediaAsset,
   MediaAudioMode,
@@ -78,6 +80,21 @@ const AUDIO_MODE_LABEL: Record<Exclude<MediaAudioMode, 'none'>, string> = {
 };
 
 const DEFAULT_ASPECT_RATIOS = ['1:1', '16:9', '9:16', '4:5', '4:3'];
+
+const DEFAULT_NANO_BANANA_MODELS = [
+  'gemini-2.5-flash-image',
+  'gemini-3-pro-image-preview',
+  'gemini-nano-banana-3',
+  'imagen-3.0-generate-002',
+];
+
+const DEFAULT_VEO_MODELS = [
+  'veo-3.1-generate-preview',
+  'veo-3.0-generate-001',
+  'veo-2.0-generate-001',
+];
+
+type StudioMode = MediaKind | 'google-flow';
 
 interface SelectedTarget {
   type: 'provider' | 'mcp';
@@ -262,8 +279,217 @@ function formatFileSize(bytes: number): string {
             <z-tab-panel value="image" label="Bild" />
             <z-tab-panel value="video" label="Video" />
             <z-tab-panel value="audio" label="Audio (optional)" />
+            <z-tab-panel value="google-flow" label="Google Flow (Bild → Video)" />
           </z-tab-group>
 
+          @if (mode() === 'google-flow') {
+            @if (googleStatus(); as g) {
+              @if (g.connected) {
+                <z-alert
+                  status="info"
+                  icon="info"
+                  [title]="
+                    g.authMode === 'oauth'
+                      ? 'Google Flow bereit (Verbunden via OAuth)'
+                      : 'Google Flow bereit (API-Key aktiv)'
+                  "
+                >
+                  @if (g.email) {
+                    Aktives Google-Konto: <strong>{{ g.email }}</strong>.
+                  }
+                  Erzeugt in einem Schritt ein Keyframe-Bild mit <strong>Nano Banana</strong> und
+                  animiert es anschließend mit <strong>Veo</strong> zu einem Video.
+                </z-alert>
+              } @else {
+                <z-alert
+                  status="warning"
+                  icon="warning"
+                  title="Kein Google-Konto verbunden"
+                >
+                  Verbinde ein einzelnes Google-Konto (OAuth oder AI Studio API-Key) auf der Seite
+                  Medien-KI &amp; MCP, um Nano Banana &amp; Veo in einem Schritt zu starten.
+                  <a zAlertAction zBtn="secondary" size="sm" routerLink="/media-ai"
+                    >Zu Medien-KI &amp; MCP</a
+                  >
+                </z-alert>
+              }
+            } @else if (googleRes.error()) {
+              <z-alert
+                status="warning"
+                icon="warning"
+                title="Google-Flow-Status konnte nicht geladen werden"
+              >
+                Die Standardmodelle werden angezeigt. Prüfe die Verbindung auf Medien-KI &amp; MCP.
+                <a zAlertAction zBtn="secondary" size="sm" routerLink="/media-ai"
+                  >Zu Medien-KI &amp; MCP</a
+                >
+              </z-alert>
+            }
+
+            <div class="app-form">
+              <z-field
+                label="Keyframe-Bild-Prompt (Nano Banana)"
+                for="ms-flow-image-prompt"
+                hint="Beschreibt das Ausgangsbild, das Nano Banana zuerst erzeugt."
+              >
+                <textarea
+                  zInput
+                  id="ms-flow-image-prompt"
+                  rows="3"
+                  [value]="flowImagePrompt()"
+                  (input)="flowImagePrompt.set($any($event.target).value)"
+                ></textarea>
+              </z-field>
+
+              <z-field
+                label="Video-Bewegungs-Prompt (Veo)"
+                for="ms-flow-video-prompt"
+                hint="Beschreibt Kamerafahrt, Bewegung und Atmosphäre für Veo."
+              >
+                <textarea
+                  zInput
+                  id="ms-flow-video-prompt"
+                  rows="3"
+                  [value]="flowVideoPrompt()"
+                  (input)="flowVideoPrompt.set($any($event.target).value)"
+                ></textarea>
+              </z-field>
+
+              <z-field
+                label="Negativ-Prompt (optional)"
+                for="ms-flow-negative"
+                hint="Elemente, die weder im Bild noch im Video erscheinen sollen."
+              >
+                <input
+                  zInput
+                  id="ms-flow-negative"
+                  [value]="flowNegativePrompt()"
+                  (input)="flowNegativePrompt.set($any($event.target).value)"
+                />
+              </z-field>
+
+              <z-field
+                label="Alt-Text"
+                for="ms-flow-alt"
+                hint="Barrierefreie Beschreibung für Keyframe-Bild und Video."
+              >
+                <input
+                  zInput
+                  id="ms-flow-alt"
+                  [value]="flowAltText()"
+                  (input)="flowAltText.set($any($event.target).value)"
+                />
+              </z-field>
+
+              <div class="app-row app-row--top">
+                <z-field label="Bildmodell (Nano Banana)" for="ms-flow-image-model">
+                  <z-select>
+                    <select
+                      id="ms-flow-image-model"
+                      (change)="flowImageModel.set($any($event.target).value)"
+                    >
+                      @for (m of flowImageModelOptions(); track $index) {
+                        <option [value]="m" [selected]="effectiveFlowImageModel() === m">
+                          {{ m }}
+                        </option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field label="Videomodell (Veo)" for="ms-flow-video-model">
+                  <z-select>
+                    <select
+                      id="ms-flow-video-model"
+                      (change)="flowVideoModel.set($any($event.target).value)"
+                    >
+                      @for (m of flowVideoModelOptions(); track $index) {
+                        <option [value]="m" [selected]="effectiveFlowVideoModel() === m">
+                          {{ m }}
+                        </option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              </div>
+
+              <div class="app-row app-row--top">
+                <z-field label="Seitenverhältnis" for="ms-flow-aspect">
+                  <z-select>
+                    <select
+                      id="ms-flow-aspect"
+                      (change)="flowAspectRatio.set($any($event.target).value)"
+                    >
+                      @for (ratio of defaultAspectRatios; track $index) {
+                        <option [value]="ratio" [selected]="flowAspectRatio() === ratio">
+                          {{ ratio }}
+                        </option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <z-field
+                  label="Dauer (Sekunden)"
+                  for="ms-flow-duration"
+                  hint="Maximal 8&nbsp;Sekunden für Veo."
+                >
+                  <input
+                    zInput
+                    id="ms-flow-duration"
+                    type="number"
+                    min="1"
+                    max="8"
+                    [value]="flowDurationSeconds()"
+                    (input)="updateFlowDuration($any($event.target).value)"
+                  />
+                </z-field>
+
+                @if (readyImages().length > 0) {
+                  <z-field
+                    label="Referenzbild (optional)"
+                    for="ms-flow-reference-asset"
+                    hint="Optionales Stil- oder Motiv-Referenzbild für Nano Banana."
+                  >
+                    <z-select>
+                      <select
+                        id="ms-flow-reference-asset"
+                        (change)="flowReferenceAssetId.set($any($event.target).value)"
+                      >
+                        <option value="" [selected]="!flowReferenceAssetId()">
+                          Kein Referenzbild
+                        </option>
+                        @for (img of readyImages(); track img.id) {
+                          <option [value]="img.id" [selected]="flowReferenceAssetId() === img.id">
+                            {{ img.altText || img.id }}
+                          </option>
+                        }
+                      </select>
+                    </z-select>
+                  </z-field>
+                }
+              </div>
+
+              <z-toggle
+                [checked]="flowGenerateAudio()"
+                (checkedChange)="flowGenerateAudio.set($event)"
+              >
+                Veo-3-Audio erzeugen (optional)
+              </z-toggle>
+
+              <div class="z-cluster">
+                <button
+                  zBtn="primary"
+                  type="button"
+                  [loading]="startingFlow()"
+                  [disabled]="startingFlow() || !canStartGoogleFlow()"
+                  (click)="startFlow()"
+                >
+                  Google Flow starten (Nano Banana → Veo)
+                </button>
+              </div>
+            </div>
+          } @else {
           @if (mode() === 'audio') {
             <z-alert status="info" icon="info" title="Audio ist vollständig optional">
               Beiträge funktionieren auch ohne Ton. Erzeuge Sprachausgabe (TTS), Soundeffekte oder
@@ -671,6 +897,8 @@ function formatFileSize(bytes: number): string {
                 {{ generateButtonLabel() }}
               </button>
             </div>
+          </div>
+          }
             <div
               class="ms-dropzone"
               [class.ms-dropzone--active]="dragActive()"
@@ -702,7 +930,6 @@ function formatFileSize(bytes: number): string {
                 (change)="uploadFile($any($event.target))"
               />
             </div>
-          </div>
         }
 
         <section class="app-content" aria-labelledby="ms-gallery-heading">
@@ -962,7 +1189,8 @@ export class MediaStudio {
   private readonly promptInput = viewChild<ElementRef<HTMLTextAreaElement>>('promptInput');
 
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
-  protected readonly mode = signal<MediaKind>('image');
+  protected readonly mode = signal<StudioMode>('image');
+  protected readonly defaultAspectRatios = DEFAULT_ASPECT_RATIOS;
   protected readonly targetValue = signal('');
   protected readonly selectedModel = signal('');
   protected readonly style = signal('');
@@ -973,6 +1201,19 @@ export class MediaStudio {
   protected readonly durationSeconds = signal(5);
   protected readonly includeVoiceover = signal(false);
   protected readonly sourceAssetId = signal('');
+
+  // Google Flow (Nano Banana → Veo) form state
+  protected readonly flowImagePrompt = signal('');
+  protected readonly flowVideoPrompt = signal('');
+  protected readonly flowNegativePrompt = signal('');
+  protected readonly flowAltText = signal('');
+  protected readonly flowImageModel = signal('');
+  protected readonly flowVideoModel = signal('');
+  protected readonly flowAspectRatio = signal('16:9');
+  protected readonly flowDurationSeconds = signal(5);
+  protected readonly flowReferenceAssetId = signal('');
+  protected readonly flowGenerateAudio = signal(false);
+  protected readonly startingFlow = signal(false);
 
   // Optional audio section — collapsed and disabled by default!
   protected readonly audioSectionOpen = signal(false);
@@ -1014,6 +1255,43 @@ export class MediaStudio {
     loader: ({ abortSignal }) => this.api.mediaCapabilities(abortSignal),
   });
 
+  protected readonly googleRes = resource({
+    loader: ({ abortSignal }) => this.api.googleOAuthStatus(abortSignal),
+  });
+
+  protected readonly googleStatus = computed<GoogleOAuthStatus | null>(
+    () => resourceValue(this.googleRes) ?? null,
+  );
+
+  protected readonly flowImageModelOptions = computed<string[]>(() => {
+    const models = this.googleStatus()?.models?.image ?? [];
+    return models.length > 0 ? models : DEFAULT_NANO_BANANA_MODELS;
+  });
+
+  protected readonly flowVideoModelOptions = computed<string[]>(() => {
+    const models = this.googleStatus()?.models?.video ?? [];
+    return models.length > 0 ? models : DEFAULT_VEO_MODELS;
+  });
+
+  protected readonly effectiveFlowImageModel = computed(() => {
+    const opts = this.flowImageModelOptions();
+    const current = this.flowImageModel();
+    return opts.includes(current) ? current : (opts[0] ?? '');
+  });
+
+  protected readonly effectiveFlowVideoModel = computed(() => {
+    const opts = this.flowVideoModelOptions();
+    const current = this.flowVideoModel();
+    return opts.includes(current) ? current : (opts[0] ?? '');
+  });
+
+  protected readonly canStartGoogleFlow = computed(
+    () =>
+      this.flowImagePrompt().trim().length > 0 &&
+      this.flowVideoPrompt().trim().length > 0 &&
+      (!this.googleRes.hasValue() || Boolean(this.googleStatus()?.connected)),
+  );
+
   protected readonly mediaRes = resource({
     params: () => this.draftId(),
     loader: ({ params, abortSignal }) => this.api.draftMedia(params, abortSignal),
@@ -1048,11 +1326,17 @@ export class MediaStudio {
 
   protected readonly providersForMode = computed<MediaProviderInfo[]>(() => {
     const kind = this.mode();
+    if (kind === 'google-flow') {
+      return [];
+    }
     return (resourceValue(this.caps)?.providers ?? []).filter((p) => p.kinds.includes(kind));
   });
 
   protected readonly mcpOptionsForMode = computed(() => {
     const kind = this.mode();
+    if (kind === 'google-flow') {
+      return [];
+    }
     const servers: MCPServerStatus[] = resourceValue(this.caps)?.mcpServers ?? [];
     const options: { value: string; label: string; enabled: boolean }[] = [];
     for (const s of servers) {
@@ -1210,6 +1494,8 @@ export class MediaStudio {
         return 'Video erzeugen';
       case 'audio':
         return 'Audio erzeugen';
+      case 'google-flow':
+        return 'Google Flow starten (Nano Banana → Veo)';
     }
   });
 
@@ -1253,12 +1539,49 @@ export class MediaStudio {
   }
 
   protected switchMode(value: string): void {
-    if (value !== 'image' && value !== 'video' && value !== 'audio') {
+    if (value !== 'image' && value !== 'video' && value !== 'audio' && value !== 'google-flow') {
       return;
     }
     this.mode.set(value);
     this.targetValue.set('');
     this.selectedModel.set('');
+  }
+
+  protected updateFlowDuration(raw: string): void {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 1) {
+      this.flowDurationSeconds.set(Math.min(Math.round(n), 8));
+    }
+  }
+
+  protected async startFlow(): Promise<void> {
+    if (this.startingFlow() || !this.canStartGoogleFlow()) {
+      return;
+    }
+    const req: GoogleFlowRequest = {
+      imagePrompt: this.flowImagePrompt().trim(),
+      videoPrompt: this.flowVideoPrompt().trim(),
+      negativePrompt: this.flowNegativePrompt().trim() || undefined,
+      altText: this.flowAltText().trim() || undefined,
+      imageModel: this.effectiveFlowImageModel() || undefined,
+      videoModel: this.effectiveFlowVideoModel() || undefined,
+      aspectRatio: this.flowAspectRatio() || undefined,
+      durationSeconds: this.flowDurationSeconds(),
+      generateAudio: this.flowGenerateAudio(),
+      referenceAssetId: this.flowReferenceAssetId() || undefined,
+    };
+    this.startingFlow.set(true);
+    try {
+      await this.api.startGoogleFlow(this.draftId(), req);
+      this.toast.success('Google Flow gestartet (Keyframe & Video werden erstellt)');
+      this.mediaRes.reload();
+      this.schedulePoll();
+      this.mediaChanged.emit();
+    } catch (e) {
+      this.toast.error(`Google Flow fehlgeschlagen: ${actionErrorMessage(e)}`);
+    } finally {
+      this.startingFlow.set(false);
+    }
   }
 
   protected selectTarget(value: string): void {
@@ -1388,15 +1711,16 @@ export class MediaStudio {
   }
 
   protected async suggestPrompt(): Promise<void> {
-    if (this.suggesting()) {
+    const currentMode = this.mode();
+    if (this.suggesting() || currentMode === 'google-flow') {
       return;
     }
     this.suggesting.set(true);
     try {
       const suggestion = await this.api.suggestMediaPrompt(this.draftId(), {
-        kind: this.mode(),
+        kind: currentMode,
         includeVoiceover:
-          (this.mode() === 'video' || this.mode() === 'audio') && this.includeVoiceover(),
+          (currentMode === 'video' || currentMode === 'audio') && this.includeVoiceover(),
         style: this.style().trim() || undefined,
       });
       this.prompt.set(suggestion.prompt);
@@ -1430,7 +1754,8 @@ export class MediaStudio {
   }
 
   protected async generate(): Promise<void> {
-    if (this.generating() || !this.canGenerate()) {
+    const currentMode = this.mode();
+    if (this.generating() || !this.canGenerate() || currentMode === 'google-flow') {
       return;
     }
     const parsed = parseTarget(this.effectiveTarget());
@@ -1438,7 +1763,7 @@ export class MediaStudio {
       return;
     }
     const req: MediaGenerateRequest = {
-      kind: this.mode(),
+      kind: currentMode,
       prompt: this.prompt().trim(),
       altText: this.altText().trim() || undefined,
     };

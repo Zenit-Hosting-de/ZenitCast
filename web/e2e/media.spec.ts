@@ -141,5 +141,40 @@ test('Medien-KI & MCP: EDITOR cannot see write-only key or probe actions', async
   await expect(page.getByRole('button', { name: /Verbindung & Tools testen/ })).toHaveCount(0);
   await expect(page.getByText('API-Schlüssel verwalten')).toHaveCount(0);
   await expect(page.getByText('Secret / Zugangsdaten verwalten')).toHaveCount(0);
+  await expect(page.getByText('OAuth-Client & Vertex AI konfigurieren')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Mit Google-Konto verbinden' })).toHaveCount(0);
   await checkPage(page, 'Medien-KI & MCP (Editor)');
+});
+
+test('Medien-KI & MCP: ADMIN manages Google Flow single-account OAuth status and MediaStudio 1-click flow', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true, role: 'ADMIN' });
+  await page.goto('/media-ai?google=connected');
+  await expect(
+    page.getByText('Google-Konto erfolgreich verbunden (Nano Banana & Veo aktiv).'),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 2, name: /Google Flow \(Veo & Nano Banana\)/ }),
+  ).toBeVisible();
+  await expect(page.getByText('Verbunden (OAuth)')).toBeVisible();
+  await expect(page.getByText('Zenit Flow (flow@example.org)')).toBeVisible();
+  await checkPage(page, 'Google Flow auf Medien-KI & MCP');
+
+  await page.goto('/review/draft-1');
+  await page.getByRole('tab', { name: 'Google Flow (Bild → Video)' }).click();
+  await expect(page.getByText('Google Flow bereit (Verbunden via OAuth)')).toBeVisible();
+  const veoAudioSwitch = page.getByRole('switch', { name: 'Veo-3-Audio erzeugen (optional)' });
+  await expect(veoAudioSwitch).toHaveAttribute('aria-checked', 'false');
+
+  await page.getByLabel('Keyframe-Bild-Prompt (Nano Banana)').fill('Helles Editorial-Studio');
+  await page.getByLabel('Video-Bewegungs-Prompt (Veo)').fill('Langsame Kamerafahrt nach vorne');
+  await page.getByLabel('Alt-Text', { exact: true }).fill('Studio-Keyframe und Clip');
+  await page.getByRole('button', { name: 'Google Flow starten (Nano Banana → Veo)' }).click();
+  await expect(
+    page.getByText('Google Flow gestartet (Keyframe & Video werden erstellt)'),
+  ).toBeVisible();
+  expect(state.media.length).toBe(2);
+  await checkPage(page, 'Medien-Studio Google Flow Tab');
 });

@@ -1,9 +1,16 @@
+import { EnvironmentProviders, Provider } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
-import { MCPServerStatus, MediaCapabilities, StorageStatus, User } from '../core/models';
+import {
+  GoogleOAuthStatus,
+  MCPServerStatus,
+  MediaCapabilities,
+  StorageStatus,
+  User,
+} from '../core/models';
 import { Session } from '../core/session';
 import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
 import { MediaAiPage } from './media-ai';
@@ -106,6 +113,22 @@ const sampleStorage: StorageStatus = {
   message: 'S3 bereit',
 };
 
+const sampleGoogleStatus: GoogleOAuthStatus = {
+  connected: true,
+  email: 'flow@example.org',
+  displayName: 'Zenit Flow',
+  authMode: 'oauth',
+  clientConfigured: true,
+  redirectUri: 'https://cast.example.org/api/media/google/oauth/callback',
+  gcpProjectId: 'zenit-gcp-prod',
+  gcpLocation: 'us-central1',
+  expiresAt: NOW,
+  models: {
+    image: ['gemini-2.5-flash-image', 'gemini-3-pro-image-preview'],
+    video: ['veo-3.1-generate-preview', 'veo-3.0-generate-001'],
+  },
+};
+
 async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
   for (let i = 0; i < 4; i++) {
     await fixture.whenStable();
@@ -118,12 +141,15 @@ async function setup(
     user?: User;
     caps?: MediaCapabilities;
     storage?: StorageStatus;
+    google?: GoogleOAuthStatus;
     servers?: MCPServerStatus[];
     routes?: Record<string, Responder>;
     confirm?: boolean;
+    queryParams?: Record<string, string>;
   } = {},
 ) {
   const fake = fakeFetch({
+    'GET /api/media/google/oauth/status': () => jsonResponse(options.google ?? sampleGoogleStatus),
     'GET /api/media/capabilities': () => jsonResponse(options.caps ?? sampleCaps),
     'GET /api/media/storage/status': () => jsonResponse(options.storage ?? sampleStorage),
     'GET /api/mcp/servers': () => jsonResponse({ servers: options.servers ?? sampleServers }),
@@ -131,19 +157,37 @@ async function setup(
   });
   const dialog = { confirm: vi.fn(() => of(options.confirm ?? true)) };
   const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn(), show: vi.fn() };
+  const providers: (Provider | EnvironmentProviders)[] = [
+    provideRouter([]),
+    { provide: FETCH, useValue: fake.fetch },
+    { provide: ZDialog, useValue: dialog },
+    { provide: ZToast, useValue: toast },
+  ];
+  if (options.queryParams) {
+    providers.push({
+      provide: ActivatedRoute,
+      useValue: {
+        snapshot: {
+          queryParamMap: convertToParamMap(options.queryParams),
+        },
+      },
+    });
+  }
 
-  TestBed.configureTestingModule({
-    providers: [
-      provideRouter([]),
-      { provide: FETCH, useValue: fake.fetch },
-      { provide: ZDialog, useValue: dialog },
-      { provide: ZToast, useValue: toast },
-    ],
-  });
+  TestBed.configureTestingModule({ providers });
+  const router = TestBed.inject(Router);
+  vi.spyOn(router, 'navigate').mockResolvedValue(true);
   TestBed.inject(Session).user.set(options.user ?? admin);
   const fixture = TestBed.createComponent(MediaAiPage);
   await settle(fixture);
-  return { fixture, el: fixture.nativeElement as HTMLElement, requests: fake.requests, dialog, toast };
+  return {
+    fixture,
+    el: fixture.nativeElement as HTMLElement,
+    requests: fake.requests,
+    dialog,
+    toast,
+    router,
+  };
 }
 
 function findButton(el: HTMLElement, text: string): HTMLButtonElement {
@@ -522,5 +566,152 @@ describe('MediaAiPage', () => {
     expect(el.textContent).not.toContain('S3-Verbindung testen');
     expect(el.textContent).not.toContain('Zugangsdaten speichern');
     expect(el.textContent).not.toContain('Zugangsdaten löschen');
+  });
+
+  it('renders Google Flow OAuth status, API-Key mode, and disconnected mode', async () => {
+    const oauth = await setup({ google: sampleGoogleStatus });
+    const oauthText =
+      oauth.el.querySelector('section[aria-labelledby="google-flow-heading"]')?.textContent ?? '';
+    expect(oauthText).toContain('Google Flow (Veo & Nano Banana) — Ein Google-Konto');
+    expect(oauthText).toContain('Verbunden (OAuth)');
+    expect(oauthText).toContain('Zenit Flow (flow@example.org)');
+    expect(oauthText).toContain('zenit-gcp-prod');
+    expect(oauthText).toContain('us-central1');
+    expect(oauthText).toContain('gemini-2.5-flash-image');
+    expect(oauthText).toContain('veo-3.1-generate-preview');
+    expect(oauthText).toContain('Ein einzelnes Google-Konto');
+    expect((oauth.el.querySelector('#google-redirect-uri') as HTMLInputElement).value).toBe(
+      sampleGoogleStatus.redirectUri,
+    );
+
+    TestBed.resetTestingModule();
+    const apiKey = await setup({
+      google: {
+        ...sampleGoogleStatus,
+        authMode: 'api-key',
+        email: undefined,
+        displayName: undefined,
+        gcpProjectId: undefined,
+        gcpLocation: undefined,
+      },
+    });
+    const apiKeyText =
+      apiKey.el.querySelector('section[aria-labelledby="google-flow-heading"]')?.textContent ?? '';
+    expect(apiKeyText).toContain('API-Key aktiv');
+    expect(apiKeyText).not.toContain('Verbindung trennen');
+
+    TestBed.resetTestingModule();
+    const none = await setup({
+      google: {
+        connected: false,
+        authMode: 'none',
+        clientConfigured: false,
+        redirectUri: 'https://cast.example.org/api/media/google/oauth/callback',
+        models: { image: [], video: [] },
+      },
+    });
+    const noneText =
+      none.el.querySelector('section[aria-labelledby="google-flow-heading"]')?.textContent ?? '';
+    expect(noneText).toContain('Nicht verbunden');
+    expect(noneText).toContain('OAuth-Client fehlt');
+    expect(findButton(none.el, 'Mit Google-Konto verbinden').disabled).toBe(true);
+  });
+
+  it('allows ADMIN to save Google OAuth client, start OAuth, and disconnect with confirmation', async () => {
+    const { fixture, el, requests, dialog, toast } = await setup({
+      routes: {
+        'PUT /api/media/google/oauth/client': () =>
+          jsonResponse({
+            clientId: 'client-123.apps.googleusercontent.com',
+            configured: true,
+            redirectUri: sampleGoogleStatus.redirectUri,
+          }),
+        'POST /api/media/google/oauth/start': () =>
+          jsonResponse({ authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=abc' }),
+        'DELETE /api/media/google/oauth': () => emptyResponse(204),
+      },
+    });
+
+    const navSpy = vi
+      .spyOn(
+        fixture.componentInstance as unknown as { navigateToGoogleAuth(url: string): void },
+        'navigateToGoogleAuth',
+      )
+      .mockImplementation(() => {});
+
+    const clientIdInput = el.querySelector('#google-client-id') as HTMLInputElement;
+    const clientSecretInput = el.querySelector('#google-client-secret') as HTMLInputElement;
+    const projectInput = el.querySelector('#google-gcp-project-id') as HTMLInputElement;
+    const locationInput = el.querySelector('#google-gcp-location') as HTMLInputElement;
+
+    expect(clientSecretInput.type).toBe('password');
+    clientIdInput.value = 'client-123.apps.googleusercontent.com';
+    clientIdInput.dispatchEvent(new Event('input'));
+    clientSecretInput.value = 'super-google-secret';
+    clientSecretInput.dispatchEvent(new Event('input'));
+    projectInput.value = 'my-gcp-project';
+    projectInput.dispatchEvent(new Event('input'));
+    locationInput.value = 'europe-west4';
+    locationInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'OAuth-Client speichern').click();
+    await settle(fixture);
+
+    const putReq = requests.find(
+      (r) => r.method === 'PUT' && r.url === '/api/media/google/oauth/client',
+    );
+    expect(JSON.parse(String(putReq?.body))).toEqual({
+      clientId: 'client-123.apps.googleusercontent.com',
+      clientSecret: 'super-google-secret',
+      gcpProjectId: 'my-gcp-project',
+      gcpLocation: 'europe-west4',
+    });
+    expect(clientSecretInput.value).toBe('');
+    expect(toast.success).toHaveBeenCalledWith('Google OAuth-Client gespeichert');
+
+    findButton(el, 'Mit Google-Konto verbinden').click();
+    await settle(fixture);
+    expect(
+      requests.some((r) => r.method === 'POST' && r.url === '/api/media/google/oauth/start'),
+    ).toBe(true);
+    expect(navSpy).toHaveBeenCalledWith(
+      'https://accounts.google.com/o/oauth2/v2/auth?state=abc',
+    );
+
+    findButton(el, 'Verbindung trennen').click();
+    await settle(fixture);
+    expect(dialog.confirm).toHaveBeenCalled();
+    expect(
+      requests.some((r) => r.method === 'DELETE' && r.url === '/api/media/google/oauth'),
+    ).toBe(true);
+    expect(toast.success).toHaveBeenCalledWith('Google-Konto getrennt');
+  });
+
+  it('shows German toast on ?google=connected and ?google=error query params', async () => {
+    const ok = await setup({ queryParams: { google: 'connected' } });
+    expect(ok.toast.success).toHaveBeenCalledWith(
+      'Google-Konto erfolgreich verbunden (Nano Banana & Veo aktiv).',
+    );
+    expect(ok.router.navigate).toHaveBeenCalled();
+
+    TestBed.resetTestingModule();
+    const err = await setup({ queryParams: { google: 'error' } });
+    expect(err.toast.error).toHaveBeenCalledWith(
+      'Google-Anmeldung fehlgeschlagen. Bitte prüfe die OAuth-Client-Konfiguration.',
+    );
+  });
+
+  it('shows read-only Google Flow status for non-ADMIN users', async () => {
+    const { el } = await setup({ user: editor });
+    const section = el.querySelector('section[aria-labelledby="google-flow-heading"]');
+    const text = section?.textContent ?? '';
+    expect(text).toContain('Verbunden (OAuth)');
+    expect(text).toContain('Zenit Flow (flow@example.org)');
+    expect(el.querySelector('#google-client-id')).toBeNull();
+    expect(el.querySelector('#google-client-secret')).toBeNull();
+    expect(text).not.toContain('Mit Google-Konto verbinden');
+    expect(text).not.toContain('Verbindung trennen');
+    expect(text).not.toContain('OAuth-Client speichern');
   });
 });

@@ -203,6 +203,24 @@ export interface MockState {
     message?: string;
   };
   storageCredentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string } | null;
+  googleOAuthStatus: {
+    connected: boolean;
+    email?: string;
+    displayName?: string;
+    authMode: 'oauth' | 'api-key' | 'none';
+    clientConfigured: boolean;
+    redirectUri: string;
+    gcpProjectId?: string;
+    gcpLocation?: string;
+    expiresAt?: string;
+    models: { image: string[]; video: string[] };
+  };
+  googleOAuthClient: {
+    clientId: string;
+    clientSecret?: string;
+    gcpProjectId?: string;
+    gcpLocation?: string;
+  } | null;
   autopilotStatus: {
     enabled: boolean;
     dailyTime: string;
@@ -455,6 +473,32 @@ function initialState(options: MockOptions): MockState {
       message: 'Speicher bereit',
     },
     storageCredentials: { accessKeyId: 'AKIA-MOCK', secretAccessKey: 'mock-secret' },
+    googleOAuthStatus: {
+      connected: true,
+      email: 'flow@example.org',
+      displayName: 'Zenit Flow',
+      authMode: 'oauth',
+      clientConfigured: true,
+      redirectUri: 'http://localhost:4200/api/media/google/oauth/callback',
+      gcpProjectId: 'zenit-gcp',
+      gcpLocation: 'us-central1',
+      expiresAt: NOW,
+      models: {
+        image: [
+          'gemini-2.5-flash-image',
+          'gemini-3-pro-image-preview',
+          'gemini-nano-banana-3',
+          'imagen-3.0-generate-002',
+        ],
+        video: ['veo-3.1-generate-preview', 'veo-3.0-generate-001', 'veo-2.0-generate-001'],
+      },
+    },
+    googleOAuthClient: {
+      clientId: 'mock-google-client-id',
+      clientSecret: 'mock-google-secret',
+      gcpProjectId: 'zenit-gcp',
+      gcpLocation: 'us-central1',
+    },
     autopilotStatus: {
       enabled: true,
       dailyTime: '08:30',
@@ -1618,6 +1662,122 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       state.storageCredentials = null;
       state.storageStatus.configured = false;
       return noContent(route);
+    }
+
+    // Google Flow (single-account OAuth / API-Key for Nano Banana & Veo)
+    if (key === 'GET /media/google/oauth/status') {
+      return json(route, state.googleOAuthStatus);
+    }
+    if (key === 'PUT /media/google/oauth/client') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen den Google OAuth-Client ändern.');
+      }
+      const clientId = String(b['clientId'] ?? '').trim();
+      if (!clientId) {
+        return error(route, 422, 'invalid', 'Client ID darf nicht leer sein.');
+      }
+      const prevSecret = state.googleOAuthClient?.clientSecret;
+      state.googleOAuthClient = {
+        clientId,
+        clientSecret: b['clientSecret'] ? String(b['clientSecret']) : prevSecret,
+        gcpProjectId: b['gcpProjectId'] ? String(b['gcpProjectId']) : undefined,
+        gcpLocation: b['gcpLocation'] ? String(b['gcpLocation']) : undefined,
+      };
+      state.googleOAuthStatus.clientConfigured = true;
+      state.googleOAuthStatus.gcpProjectId = state.googleOAuthClient.gcpProjectId;
+      state.googleOAuthStatus.gcpLocation = state.googleOAuthClient.gcpLocation;
+      return json(route, {
+        clientId,
+        configured: true,
+        redirectUri: state.googleOAuthStatus.redirectUri,
+      });
+    }
+    if (key === 'POST /media/google/oauth/start') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Google OAuth starten.');
+      }
+      return json(route, {
+        authorizeUrl: 'http://localhost:4200/media-ai?google=connected',
+      });
+    }
+    if (key === 'GET /media/google/oauth/callback') {
+      state.googleOAuthStatus.connected = true;
+      state.googleOAuthStatus.authMode = 'oauth';
+      return route.fulfill({
+        status: 302,
+        headers: { Location: '/media-ai?google=connected' },
+      });
+    }
+    if (key === 'DELETE /media/google/oauth') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen das Google-Konto trennen.');
+      }
+      state.googleOAuthStatus.connected = false;
+      state.googleOAuthStatus.authMode = 'none';
+      state.googleOAuthStatus.email = undefined;
+      state.googleOAuthStatus.displayName = undefined;
+      state.googleOAuthStatus.expiresAt = undefined;
+      return noContent(route);
+    }
+    if ((m = path.match(/^\/drafts\/([^/]+)\/media\/google-flow$/)) && method === 'POST') {
+      const draftId = m[1];
+      const imagePrompt = String(b['imagePrompt'] ?? '').trim();
+      const videoPrompt = String(b['videoPrompt'] ?? '').trim();
+      if (!imagePrompt || !videoPrompt) {
+        return error(route, 422, 'invalid', 'Bild-Prompt und Video-Prompt sind erforderlich.');
+      }
+      const kfId = `media-${state.media.length + 1}`;
+      const vidId = `media-${state.media.length + 2}`;
+      const jobId = `job-flow-${state.media.length + 1}`;
+      const keyframeAsset = {
+        id: kfId,
+        draftId,
+        kind: 'image' as const,
+        status: 'ready' as const,
+        source: 'ai' as const,
+        provider: 'gemini',
+        model: b['imageModel'] ? String(b['imageModel']) : 'gemini-2.5-flash-image',
+        prompt: imagePrompt,
+        negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
+        altText: b['altText'] ? String(b['altText']) : 'Google Flow Keyframe',
+        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
+        sourceAssetId: b['referenceAssetId'] ? String(b['referenceAssetId']) : undefined,
+        mimeType: 'image/png',
+        sizeBytes: 4096,
+        width: 1280,
+        height: 720,
+        selected: false,
+        sortOrder: state.media.length,
+        jobId,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      const videoAsset = {
+        id: vidId,
+        draftId,
+        kind: 'video' as const,
+        status: 'ready' as const,
+        source: 'ai' as const,
+        provider: 'gemini',
+        model: b['videoModel'] ? String(b['videoModel']) : 'veo-3.1-generate-preview',
+        prompt: videoPrompt,
+        negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
+        altText: b['altText'] ? String(b['altText']) : 'Google Flow Video',
+        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
+        sourceAssetId: kfId,
+        mimeType: 'video/mp4',
+        sizeBytes: 8192,
+        width: 1280,
+        height: 720,
+        durationMs: typeof b['durationSeconds'] === 'number' ? b['durationSeconds'] * 1000 : 5000,
+        selected: true,
+        sortOrder: state.media.length + 1,
+        jobId,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      state.media.push(keyframeAsset, videoAsset);
+      return json(route, { keyframeAsset, videoAsset, jobId }, 202);
     }
 
     // Insights & Autopilot

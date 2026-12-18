@@ -873,3 +873,57 @@ export interface AutopilotRunRequest {
   includeAudio?: boolean;
   topicHint?: string;
 }
+
+export type GoogleAuthMode = 'oauth' | 'api-key' | 'none';
+
+/** Single-account Google Flow OAuth/API-Key connection status (GET /api/media/google/oauth/status). */
+export interface GoogleOAuthStatus {
+  connected: boolean;
+  email?: string;
+  displayName?: string;
+  authMode: GoogleAuthMode;
+  clientConfigured: boolean;
+  redirectUri: string;
+  gcpProjectId?: string;
+  gcpLocation?: string;
+  expiresAt?: string;
+  models: {
+    image: string[];
+    video: string[];
+  };
+}
+
+/** OAuth client & optional Vertex AI settings (PUT /api/media/google/oauth/client). */
+export interface GoogleOAuthClientRequest {
+  clientId: string;
+  /** Write-only: omit to keep the stored secret. */
+  clientSecret?: string;
+  gcpProjectId?: string;
+  gcpLocation?: string;
+}
+
+export interface GoogleOAuthClientResponse {
+  clientId: string;
+  configured: boolean;
+  redirectUri: string;
+}
+
+/** 1-click Nano Banana → Veo pipeline request (POST /api/drafts/{id}/media/google-flow). */
+export interface GoogleFlowRequest {
+  imagePrompt: string;
+  videoPrompt: string;
+  negativePrompt?: string;
+  altText?: string;
+  imageModel?: string;
+  videoModel?: string;
+  aspectRatio?: string;
+  durationSeconds?: number;
+  generateAudio?: boolean;
+  referenceAssetId?: string;
+}
+
+export interface GoogleFlowResult {
+  keyframeAsset: MediaAsset;
+  videoAsset: MediaAsset;
+  jobId: string;
+}
