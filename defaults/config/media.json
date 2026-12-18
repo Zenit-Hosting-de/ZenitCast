@@ -13,10 +13,12 @@
     "gemini": {
       "enabled": false,
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
-      "defaultImageModel": "",
-      "defaultVideoModel": "",
+      "defaultImageModel": "gemini-2.5-flash-image",
+      "defaultVideoModel": "veo-3.1-generate-preview",
       "defaultAudioModel": "",
       "defaultVoiceId": "",
+      "gcpProjectId": "",
+      "gcpLocation": "",
       "timeoutSeconds": 300,
       "allowPrivate": false
     },

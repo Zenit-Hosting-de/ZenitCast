@@ -59,10 +59,12 @@ const (
 )
 
 var (
-	mediaIDPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	mediaToolPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
-	mediaPlatformPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
-	autopilotTimePattern = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+	mediaIDPattern          = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	mediaToolPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	mediaPlatformPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	autopilotTimePattern    = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+	mediaGCPProjectPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{4,29}$`)
+	mediaGCPLocationPattern = regexp.MustCompile(`^[a-z0-9-]{2,32}$`)
 )
 
 // MediaConfig is the "media" configuration document: AI media providers,
@@ -86,6 +88,8 @@ type MediaProviderConfig struct {
 	DefaultVideoModel string `json:"defaultVideoModel,omitempty"`
 	DefaultAudioModel string `json:"defaultAudioModel,omitempty"`
 	DefaultVoiceID    string `json:"defaultVoiceId,omitempty"`
+	GCPProjectID      string `json:"gcpProjectId,omitempty"`
+	GCPLocation       string `json:"gcpLocation,omitempty"`
 	TimeoutSeconds    int    `json:"timeoutSeconds,omitempty"`
 	AllowPrivate      bool   `json:"allowPrivate,omitempty"`
 }

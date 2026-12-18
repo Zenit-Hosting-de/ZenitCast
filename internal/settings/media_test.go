@@ -40,6 +40,9 @@ func TestMediaShippedDefaults(t *testing.T) {
 			t.Errorf("provider %q timeoutSeconds = %d, want > 0", id, p.TimeoutSeconds)
 		}
 	}
+	if gem := m.Providers["gemini"]; gem.DefaultImageModel != "gemini-2.5-flash-image" || gem.DefaultVideoModel != "veo-3.1-generate-preview" || gem.GCPProjectID != "" || gem.GCPLocation != "" {
+		t.Errorf("unexpected gemini defaults: %+v", gem)
+	}
 	if len(m.MCPServers) != 0 {
 		t.Errorf("mcpServers should be empty by default, got %d", len(m.MCPServers))
 	}
@@ -148,7 +151,7 @@ func TestMediaValidation(t *testing.T) {
 
 	valid := `{
 		"providers": {
-			"gemini": {"enabled": true, "baseUrl": "https://generativelanguage.googleapis.com/v1beta", "timeoutSeconds": 180},
+			"gemini": {"enabled": true, "baseUrl": "https://generativelanguage.googleapis.com/v1beta", "defaultImageModel": "gemini-2.5-flash-image", "defaultVideoModel": "veo-3.1-generate-preview", "gcpProjectId": "my-gcp-project-1", "gcpLocation": "us-central1", "timeoutSeconds": 180},
 			"comfy": {"enabled": true, "baseUrl": "http://127.0.0.1:8188", "allowPrivate": true, "timeoutSeconds": 300}
 		},
 		"mcpServers": [
@@ -254,6 +257,21 @@ func TestMediaValidation(t *testing.T) {
 			name:  "invalid provider baseUrl",
 			doc:   `{"providers":{"custom":{"baseUrl":"ftp://example.com"}}}`,
 			paths: []string{"providers.custom.baseUrl"},
+		},
+		{
+			name:  "invalid provider gcpProjectId uppercase",
+			doc:   `{"providers":{"gemini":{"gcpProjectId":"MyProject"}}}`,
+			paths: []string{"providers.gemini.gcpProjectId"},
+		},
+		{
+			name:  "invalid provider gcpProjectId too short",
+			doc:   `{"providers":{"gemini":{"gcpProjectId":"abcd"}}}`,
+			paths: []string{"providers.gemini.gcpProjectId"},
+		},
+		{
+			name:  "invalid provider gcpLocation",
+			doc:   `{"providers":{"gemini":{"gcpLocation":"US_CENTRAL1"}}}`,
+			paths: []string{"providers.gemini.gcpLocation"},
 		},
 		{
 			name:  "toolMapping not in allowedTools",
@@ -468,6 +486,7 @@ func TestValidateMediaSemanticDirect(t *testing.T) {
 	// Ensures semantic validation catches invalid values even without schema pass.
 	verr := &ValidationError{Key: KeyMedia}
 	validateMedia([]byte(`{
+		"providers": {"gemini": {"gcpProjectId": "BAD!", "gcpLocation": "x"}},
 		"storage": {"backend": "s3", "s3": {"endpoint": "", "bucket": "", "region": ""}},
 		"autopilot": {"dailyTime": "24:00", "lookbackDays": 3, "maxPostsPerDay": 15, "preferredMediaKind": "bad", "targetPlatforms": ["Invalid!"]}
 	}`), verr)
@@ -476,6 +495,8 @@ func TestValidateMediaSemanticDirect(t *testing.T) {
 		t.Fatal("expected semantic validation error")
 	}
 	for _, p := range []string{
+		"providers.gemini.gcpProjectId",
+		"providers.gemini.gcpLocation",
 		"storage.s3.endpoint",
 		"storage.s3.bucket",
 		"storage.s3.region",

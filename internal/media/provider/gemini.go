@@ -6,21 +6,56 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 )
 
-// DefaultGeminiBaseURL is the default Google Generative Language API endpoint.
-const DefaultGeminiBaseURL = "https://generativelanguage.googleapis.com"
+var (
+	gcpProjectIDRe = regexp.MustCompile(`^[a-z][a-z0-9-]{4,29}$`)
+	gcpLocationRe  = regexp.MustCompile(`^[a-z0-9-]{2,32}$`)
+)
 
-// Gemini implements Google Imagen/Gemini image generation and Veo text-to-video
-// / image-to-video generation using the x-goog-api-key header.
+const (
+	// DefaultGeminiBaseURL is the default Google Generative Language API endpoint.
+	DefaultGeminiBaseURL = "https://generativelanguage.googleapis.com"
+	// DefaultGCPLocation is the default Vertex AI region for OAuth routing.
+	DefaultGCPLocation = "us-central1"
+	// DefaultVeoModel is the default Veo model for video generation.
+	DefaultVeoModel = "veo-3.1-generate-preview"
+)
+
+// Gemini implements Google Flow (Nano Banana / Imagen image generation and
+// Veo 2/3/3.1 text-to-video / image-to-video generation) over either the
+// Gemini API or Vertex AI OAuth.
 type Gemini struct {
 	cfg    ProviderConfig
 	client *http.Client
 	poll   PollConfig
 }
 
-// NewGemini constructs a Google Gemini (Imagen & Veo) provider adapter.
+type geminiEndpointTarget struct {
+	baseURL  string
+	isVertex bool
+	location string
+	project  string
+}
+
+func (t geminiEndpointTarget) modelURL(model, action string) string {
+	escapedModel := url.PathEscape(model)
+	if t.isVertex {
+		return fmt.Sprintf("%s/v1/projects/%s/locations/%s/publishers/google/models/%s:%s",
+			t.baseURL,
+			url.PathEscape(t.project),
+			url.PathEscape(t.location),
+			escapedModel,
+			action,
+		)
+	}
+	return fmt.Sprintf("%s/v1beta/models/%s:%s", t.baseURL, escapedModel, action)
+}
+
+// NewGemini constructs a Google Flow (Nano Banana & Veo) provider adapter.
 func NewGemini(cfg ProviderConfig, opts ...Option) *Gemini {
 	o := applyOptions(opts)
 	if cfg.ID == "" {
@@ -41,7 +76,7 @@ func NewGemini(cfg ProviderConfig, opts ...Option) *Gemini {
 }
 
 func (p *Gemini) ID() string          { return "gemini" }
-func (p *Gemini) DisplayName() string { return "Google Gemini (Imagen & Veo)" }
+func (p *Gemini) DisplayName() string { return "Google Flow (Nano Banana & Veo)" }
 
 func (p *Gemini) Capabilities() Capabilities {
 	return Capabilities{
@@ -49,8 +84,17 @@ func (p *Gemini) Capabilities() Capabilities {
 		DisplayName: p.DisplayName(),
 		Kinds:       []string{KindImage, KindVideo},
 		Models: map[string][]string{
-			KindImage: {"imagen-3.0-generate-002", "gemini-2.5-flash-image"},
-			KindVideo: {"veo-2.0-generate-001"},
+			KindImage: {
+				"gemini-2.5-flash-image",
+				"gemini-3-pro-image-preview",
+				"gemini-nano-banana-3",
+				"imagen-3.0-generate-002",
+			},
+			KindVideo: {
+				"veo-3.1-generate-preview",
+				"veo-3.0-generate-001",
+				"veo-2.0-generate-001",
+			},
 		},
 		AspectRatios:         []string{"1:1", "4:3", "3:4", "16:9", "9:16"},
 		MaxDurationSeconds:   8,
@@ -60,23 +104,74 @@ func (p *Gemini) Capabilities() Capabilities {
 	}
 }
 
-func (p *Gemini) ready() (string, error) {
-	if strings.TrimSpace(p.cfg.APIKey) == "" {
-		return "", fmt.Errorf("%w: gemini API key missing", ErrNotConfigured)
+func isDefaultGeminiBaseURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
 	}
-	return validateOriginBaseURL(p.cfg.BaseURL, "/v1beta", "/v1")
+	origin, err := validateOriginBaseURL(trimmed, "/v1beta", "/v1")
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(origin, DefaultGeminiBaseURL)
+}
+
+func (p *Gemini) ready() (geminiEndpointTarget, error) {
+	accessToken := strings.TrimSpace(p.cfg.AccessToken)
+	apiKey := strings.TrimSpace(p.cfg.APIKey)
+	if accessToken == "" && apiKey == "" {
+		return geminiEndpointTarget{}, fmt.Errorf("%w: gemini OAuth token and API key missing", ErrNotConfigured)
+	}
+	project := strings.TrimSpace(p.cfg.GCPProjectID)
+	if accessToken != "" && project != "" && isDefaultGeminiBaseURL(p.cfg.BaseURL) {
+		if !gcpProjectIDRe.MatchString(project) {
+			return geminiEndpointTarget{}, fmt.Errorf("%w: invalid GCP project ID", ErrNotConfigured)
+		}
+		loc := strings.TrimSpace(p.cfg.GCPLocation)
+		if loc == "" {
+			loc = DefaultGCPLocation
+		}
+		if !gcpLocationRe.MatchString(loc) {
+			return geminiEndpointTarget{}, fmt.Errorf("%w: invalid GCP location", ErrNotConfigured)
+		}
+		vertexBase := fmt.Sprintf("https://%s-aiplatform.googleapis.com", loc)
+		validated, err := validateOriginBaseURL(vertexBase, "/v1")
+		if err != nil {
+			return geminiEndpointTarget{}, err
+		}
+		return geminiEndpointTarget{
+			baseURL:  validated,
+			isVertex: true,
+			location: loc,
+			project:  project,
+		}, nil
+	}
+	baseURL, err := validateOriginBaseURL(p.cfg.BaseURL, "/v1beta", "/v1")
+	if err != nil {
+		return geminiEndpointTarget{}, err
+	}
+	return geminiEndpointTarget{baseURL: baseURL}, nil
 }
 
 func (p *Gemini) headers() map[string]string {
+	if tok := strings.TrimSpace(p.cfg.AccessToken); tok != "" {
+		h := map[string]string{
+			"Authorization": "Bearer " + tok,
+		}
+		if proj := strings.TrimSpace(p.cfg.GCPProjectID); proj != "" {
+			h["x-goog-user-project"] = proj
+		}
+		return h
+	}
 	return map[string]string{
 		"x-goog-api-key": p.cfg.APIKey,
 	}
 }
 
-// GenerateImage generates an image via Imagen (`:predict`) or Gemini
-// (`:generateContent`) depending on the selected model name.
+// GenerateImage generates an image via Nano Banana / Gemini (`:generateContent`)
+// or Imagen (`:predict`) depending on the selected model name.
 func (p *Gemini) GenerateImage(ctx context.Context, req ImageRequest) (Output, error) {
-	baseURL, err := p.ready()
+	target, err := p.ready()
 	if err != nil {
 		return Output{}, err
 	}
@@ -89,12 +184,12 @@ func (p *Gemini) GenerateImage(ctx context.Context, req ImageRequest) (Output, e
 	}
 
 	if strings.HasPrefix(strings.ToLower(model), "gemini-") {
-		return p.generateGeminiContentImage(ctx, baseURL, model, req)
+		return p.generateGeminiContentImage(ctx, target, model, req)
 	}
-	return p.generateImagenImage(ctx, baseURL, model, req)
+	return p.generateImagenImage(ctx, target, model, req)
 }
 
-func (p *Gemini) generateImagenImage(ctx context.Context, baseURL, model string, req ImageRequest) (Output, error) {
+func (p *Gemini) generateImagenImage(ctx context.Context, target geminiEndpointTarget, model string, req ImageRequest) (Output, error) {
 	params := map[string]any{
 		"sampleCount": 1,
 	}
@@ -113,7 +208,7 @@ func (p *Gemini) generateImagenImage(ctx context.Context, baseURL, model string,
 	}
 
 	secrets := p.cfg.secrets()
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:predict", baseURL, model)
+	endpoint := target.modelURL(model, "predict")
 	body, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodPost, endpoint, p.headers(), payload, DefaultMaxResponseBytes, secrets...)
 	if err != nil {
 		return Output{}, err
@@ -159,26 +254,51 @@ func (p *Gemini) generateImagenImage(ctx context.Context, baseURL, model string,
 	return out, nil
 }
 
-func (p *Gemini) generateGeminiContentImage(ctx context.Context, baseURL, model string, req ImageRequest) (Output, error) {
+func (p *Gemini) generateGeminiContentImage(ctx context.Context, target geminiEndpointTarget, model string, req ImageRequest) (Output, error) {
 	promptText := req.Prompt
 	if req.NegativePrompt != "" {
 		promptText = promptText + "\nAvoid: " + req.NegativePrompt
 	}
+
+	parts := make([]map[string]any, 0, 2)
+	if len(req.SourceImage) > 0 {
+		srcMIME := strings.TrimSpace(req.SourceMIME)
+		if srcMIME == "" {
+			srcMIME = detectMIME(req.SourceImage)
+		}
+		if srcMIME == "" {
+			srcMIME = "image/png"
+		}
+		parts = append(parts, map[string]any{
+			"inlineData": map[string]any{
+				"mimeType": srcMIME,
+				"data":     base64.StdEncoding.EncodeToString(req.SourceImage),
+			},
+		})
+	}
+	parts = append(parts, map[string]any{"text": promptText})
+
+	genConfig := map[string]any{
+		"responseModalities": []string{"IMAGE"},
+	}
+	if ar := strings.TrimSpace(req.AspectRatio); ar != "" {
+		genConfig["imageConfig"] = map[string]any{
+			"aspectRatio": ar,
+		}
+	}
+
 	payload := map[string]any{
 		"contents": []map[string]any{
 			{
-				"parts": []map[string]any{
-					{"text": promptText},
-				},
+				"role":  "user",
+				"parts": parts,
 			},
 		},
-		"generationConfig": map[string]any{
-			"responseModalities": []string{"IMAGE"},
-		},
+		"generationConfig": genConfig,
 	}
 
 	secrets := p.cfg.secrets()
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", baseURL, model)
+	endpoint := target.modelURL(model, "generateContent")
 	body, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodPost, endpoint, p.headers(), payload, DefaultMaxResponseBytes, secrets...)
 	if err != nil {
 		return Output{}, err
@@ -237,7 +357,7 @@ func (p *Gemini) generateGeminiContentImage(ctx context.Context, baseURL, model 
 // GenerateVideo generates a text-to-video or image-to-video clip using Veo's
 // predictLongRunning endpoint and polls until completion.
 func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, error) {
-	baseURL, err := p.ready()
+	target, err := p.ready()
 	if err != nil {
 		return Output{}, err
 	}
@@ -246,7 +366,7 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		model = strings.TrimSpace(p.cfg.DefaultVideoModel)
 	}
 	if model == "" {
-		model = "veo-2.0-generate-001"
+		model = DefaultVeoModel
 	}
 	duration := req.DurationSeconds
 	if duration <= 0 {
@@ -257,7 +377,7 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		"prompt": req.Prompt,
 	}
 	if len(req.SourceImage) > 0 {
-		srcMIME := req.SourceMIME
+		srcMIME := strings.TrimSpace(req.SourceMIME)
 		if srcMIME == "" {
 			srcMIME = detectMIME(req.SourceImage)
 		}
@@ -288,7 +408,7 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 	}
 
 	secrets := p.cfg.secrets()
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:predictLongRunning", baseURL, model)
+	endpoint := target.modelURL(model, "predictLongRunning")
 	body, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodPost, endpoint, p.headers(), payload, DefaultMaxResponseBytes, secrets...)
 	if err != nil {
 		return Output{}, err
@@ -303,9 +423,19 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		if op.Name == "" {
 			return Output{}, newProviderError(p.ID(), 0, "Veo response missing operation name", ErrInvalidResponse, secrets...)
 		}
-		pollURL := baseURL + "/v1beta/" + strings.TrimLeft(op.Name, "/")
+		opName := op.Name
+		var pollMethod, pollURL string
+		var pollPayload any
+		if target.isVertex {
+			pollMethod = http.MethodPost
+			pollURL = target.modelURL(model, "fetchPredictOperation")
+			pollPayload = map[string]any{"operationName": opName}
+		} else {
+			pollMethod = http.MethodGet
+			pollURL = target.baseURL + "/v1beta/" + strings.TrimLeft(opName, "/")
+		}
 		op, err = pollOperation(ctx, p.poll, func(ctx context.Context) (geminiOperation, bool, error) {
-			pollBody, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodGet, pollURL, p.headers(), nil, DefaultMaxResponseBytes, secrets...)
+			pollBody, _, err := doJSONRequest(ctx, p.client, p.ID(), pollMethod, pollURL, p.headers(), pollPayload, DefaultMaxResponseBytes, secrets...)
 			if err != nil {
 				return geminiOperation{}, false, err
 			}
@@ -353,9 +483,13 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		}
 		data = raw
 	case videoURI != "":
-		fullURL := resolveURL(baseURL, videoURI)
+		fullURL := resolveURL(target.baseURL, videoURI)
+		var dlHeaders map[string]string
+		if shouldSendGoogleAuthHeaders(target.baseURL, fullURL) {
+			dlHeaders = p.headers()
+		}
 		var dlErr error
-		data, mime, dlErr = downloadMediaWithHeaders(ctx, p.client, fullURL, p.headers(), DefaultMaxVideoBytes, KindVideo, secrets...)
+		data, mime, dlErr = downloadMediaWithHeaders(ctx, p.client, fullURL, dlHeaders, DefaultMaxVideoBytes, KindVideo, secrets...)
 		if dlErr != nil {
 			return Output{}, newProviderError(p.ID(), 0, dlErr.Error(), dlErr, secrets...)
 		}
@@ -380,6 +514,20 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 	return out, nil
 }
 
+func shouldSendGoogleAuthHeaders(baseURL, targetURL string) bool {
+	tu, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil || tu.Host == "" {
+		return false
+	}
+	if bu, err := url.Parse(strings.TrimSpace(baseURL)); err == nil && bu.Host != "" &&
+		strings.EqualFold(tu.Scheme, bu.Scheme) && strings.EqualFold(tu.Host, bu.Host) {
+		return true
+	}
+	host := strings.ToLower(tu.Hostname())
+	return strings.EqualFold(tu.Scheme, "https") &&
+		(host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com"))
+}
+
 type geminiOperation struct {
 	Name  string `json:"name"`
 	Done  bool   `json:"done"`
@@ -402,22 +550,33 @@ type geminiOperation struct {
 				} `json:"video"`
 			} `json:"generatedVideos"`
 		} `json:"generateVideoResponse"`
+		Videos []struct {
+			URI                string `json:"uri"`
+			BytesBase64Encoded string `json:"bytesBase64Encoded"`
+		} `json:"videos"`
 	} `json:"response"`
 }
 
 func (o geminiOperation) extractVideo() (uri, b64 string) {
-	if o.Response == nil || o.Response.GenerateVideoResponse == nil {
+	if o.Response == nil {
 		return "", ""
 	}
-	gvr := o.Response.GenerateVideoResponse
-	for _, s := range gvr.GeneratedSamples {
-		if s.Video != nil && (s.Video.URI != "" || s.Video.BytesBase64Encoded != "") {
-			return s.Video.URI, s.Video.BytesBase64Encoded
+	if o.Response.GenerateVideoResponse != nil {
+		gvr := o.Response.GenerateVideoResponse
+		for _, s := range gvr.GeneratedSamples {
+			if s.Video != nil && (s.Video.URI != "" || s.Video.BytesBase64Encoded != "") {
+				return s.Video.URI, s.Video.BytesBase64Encoded
+			}
+		}
+		for _, v := range gvr.GeneratedVideos {
+			if v.Video != nil && (v.Video.URI != "" || v.Video.BytesBase64Encoded != "") {
+				return v.Video.URI, v.Video.BytesBase64Encoded
+			}
 		}
 	}
-	for _, v := range gvr.GeneratedVideos {
-		if v.Video != nil && (v.Video.URI != "" || v.Video.BytesBase64Encoded != "") {
-			return v.Video.URI, v.Video.BytesBase64Encoded
+	for _, v := range o.Response.Videos {
+		if v.URI != "" || v.BytesBase64Encoded != "" {
+			return v.URI, v.BytesBase64Encoded
 		}
 	}
 	return "", ""

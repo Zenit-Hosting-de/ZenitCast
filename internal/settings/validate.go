@@ -276,6 +276,12 @@ func validateMedia(data []byte, verr *ValidationError) {
 		if p.BaseURL != "" && !isValidHTTPURL(p.BaseURL) {
 			verr.add("providers."+id+".baseUrl", "Muss eine gültige http- oder https-URL sein.")
 		}
+		if p.GCPProjectID != "" && !mediaGCPProjectPattern.MatchString(p.GCPProjectID) {
+			verr.add("providers."+id+".gcpProjectId", "Ungültige GCP-Projekt-ID (5–30 Zeichen, Beginn mit Kleinbuchstabe, nur a-z, 0-9 und -).")
+		}
+		if p.GCPLocation != "" && !mediaGCPLocationPattern.MatchString(p.GCPLocation) {
+			verr.add("providers."+id+".gcpLocation", "Ungültige GCP-Region (2–32 Zeichen, nur a-z, 0-9 und -).")
+		}
 	}
 
 	serversByID := make(map[string]MCPServerConfig, len(c.MCPServers))

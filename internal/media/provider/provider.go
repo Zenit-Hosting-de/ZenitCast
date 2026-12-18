@@ -54,6 +54,9 @@ type ProviderConfig struct {
 	Enabled           bool
 	BaseURL           string
 	APIKey            string
+	AccessToken       string
+	GCPProjectID      string
+	GCPLocation       string
 	DefaultImageModel string
 	DefaultVideoModel string
 	DefaultAudioModel string
@@ -69,8 +72,12 @@ func (c ProviderConfig) String() string {
 	if c.APIKey != "" {
 		key = "[REDACTED]"
 	}
-	return fmt.Sprintf("ProviderConfig{ID:%q Enabled:%t BaseURL:%q APIKey:%q Timeout:%s AllowPrivate:%t}",
-		c.ID, c.Enabled, c.BaseURL, key, c.Timeout, c.AllowPrivate)
+	accessToken := ""
+	if c.AccessToken != "" {
+		accessToken = "[REDACTED]"
+	}
+	return fmt.Sprintf("ProviderConfig{ID:%q Enabled:%t BaseURL:%q APIKey:%q AccessToken:%q GCPProjectID:%q GCPLocation:%q Timeout:%s AllowPrivate:%t}",
+		c.ID, c.Enabled, c.BaseURL, key, accessToken, c.GCPProjectID, c.GCPLocation, c.Timeout, c.AllowPrivate)
 }
 
 // GoString redacts secrets for %#v formatting.
@@ -82,6 +89,9 @@ func (c ProviderConfig) secrets() []string {
 	var out []string
 	if c.APIKey != "" {
 		out = append(out, c.APIKey)
+	}
+	if c.AccessToken != "" {
+		out = append(out, c.AccessToken)
 	}
 	keys := make([]string, 0, len(c.Extra))
 	for k := range c.Extra {
@@ -130,7 +140,7 @@ type Capabilities struct {
 	AllowPrivate         bool
 }
 
-// ImageRequest describes a text-to-image generation request.
+// ImageRequest describes a text-to-image or reference/edit image generation request.
 type ImageRequest struct {
 	Prompt         string
 	NegativePrompt string
@@ -138,6 +148,8 @@ type ImageRequest struct {
 	AspectRatio    string
 	Width          int
 	Height         int
+	SourceImage    []byte
+	SourceMIME     string
 	Params         map[string]any
 }
 
@@ -262,8 +274,9 @@ func newProviderError(providerID string, status int, msg string, base error, sec
 }
 
 type providerOptions struct {
-	httpClient *http.Client
-	pollConfig *PollConfig
+	httpClient           *http.Client
+	pollConfig           *PollConfig
+	googleOAuthEndpoints *GoogleOAuthEndpoints
 }
 
 // Option configures optional behavior on concrete provider constructors.
@@ -284,6 +297,16 @@ func WithPollConfig(cfg PollConfig) Option {
 	return func(o *providerOptions) {
 		cp := cfg
 		o.pollConfig = &cp
+	}
+}
+
+// WithGoogleOAuthEndpoints overrides the Google OAuth 2.0 endpoints used by
+// ExchangeGoogleCode, RefreshGoogleToken, and FetchGoogleUserInfo. Intended
+// for unit tests (e.g. httptest.Server).
+func WithGoogleOAuthEndpoints(ep GoogleOAuthEndpoints) Option {
+	return func(o *providerOptions) {
+		cp := ep
+		o.googleOAuthEndpoints = &cp
 	}
 }
 
