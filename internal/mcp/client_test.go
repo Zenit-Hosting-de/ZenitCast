@@ -205,7 +205,7 @@ func TestSecretRedaction(t *testing.T) {
 		Headers: map[string]string{"Authorization": "Bearer hdr-secret-2"},
 		Env:     map[string]string{"API_KEY": "env-secret-3"},
 	}
-	if got := fmt.Sprintf("%s", sec); got != "[REDACTED]" {
+	if got := sec.String(); got != "[REDACTED]" {
 		t.Fatalf("String() leaked: %q", got)
 	}
 	if got := fmt.Sprintf("%#v", sec); got != "[REDACTED]" {

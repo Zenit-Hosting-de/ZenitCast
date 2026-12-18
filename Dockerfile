@@ -24,7 +24,7 @@ RUN mkdir -p /src/internal/web/dist && npm run build
 # ---------------------------------------------------------------------------
 # Stage 2: Go build with the embedded frontend
 # ---------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM golang:1.26-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d AS build
+FROM --platform=$BUILDPLATFORM golang:1.26-trixie@sha256:d4ca7b1da911392371dfaa6475e733b7a6426da36ab8d28ccc7b0899c8191cf9 AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
@@ -59,8 +59,9 @@ LABEL org.opencontainers.image.title="ZenitCast" \
 # which CLI installers may need. No proprietary software, no LLM CLIs.
 # Package versions follow the Debian release; security updates arrive with a
 # rebuild on a fresh base image, so they are deliberately not pinned (DL3008).
-# hadolint ignore=DL3008
+# hadolint ignore=DL3008,DL3005
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends \
       ca-certificates tini curl git bash nodejs npm tzdata \
  && rm -rf /var/lib/apt/lists/* \

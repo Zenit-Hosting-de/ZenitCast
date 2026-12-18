@@ -207,7 +207,7 @@ func (f *fetcher) FetchPosts(ctx context.Context, acc AccountRecord, limit int) 
 		sourcePlatform = "mastodon"
 		posts, handle, err = f.fetchMastodon(ctx, acc, limit)
 	default:
-		return nil, "", "", fmt.Errorf("Plattform %q wird für den Stil-Import noch nicht unterstützt", acc.Platform)
+		return nil, "", "", fmt.Errorf("plattform %q wird für den Stil-Import noch nicht unterstützt", acc.Platform)
 	}
 	if err != nil {
 		return nil, sourcePlatform, handle, err
@@ -224,11 +224,11 @@ func (f *fetcher) fetchInstagram(ctx context.Context, acc AccountRecord, s metaS
 	}
 	token := firstNonEmpty(c.AccessToken, c.PageAccessToken)
 	if token == "" {
-		return nil, "", errors.New("Für diesen Instagram-Account fehlt ein gültiges Access-Token")
+		return nil, "", errors.New("für diesen Instagram-Account fehlt ein gültiges Access-Token")
 	}
 	igUserID := strings.TrimSpace(s.InstagramUserID)
 	if igUserID == "" {
-		return nil, "", errors.New("Für diesen Instagram-Account fehlt die Instagram-User-ID in den Kontoeinstellungen")
+		return nil, "", errors.New("für diesen Instagram-Account fehlt die Instagram-User-ID in den Kontoeinstellungen")
 	}
 
 	q := url.Values{}
@@ -291,11 +291,11 @@ func (f *fetcher) fetchFacebookPage(ctx context.Context, acc AccountRecord, s me
 	}
 	token := firstNonEmpty(c.AccessToken, c.PageAccessToken)
 	if token == "" {
-		return nil, "", errors.New("Für diese Facebook-Seite fehlt ein gültiges Access-Token")
+		return nil, "", errors.New("für diese Facebook-Seite fehlt ein gültiges Access-Token")
 	}
 	pageID := strings.TrimSpace(s.PageID)
 	if pageID == "" {
-		return nil, "", errors.New("Für diese Facebook-Seite fehlt die Page-ID in den Kontoeinstellungen")
+		return nil, "", errors.New("für diese Facebook-Seite fehlt die Page-ID in den Kontoeinstellungen")
 	}
 
 	q := url.Values{}
@@ -345,11 +345,11 @@ func (f *fetcher) fetchBluesky(ctx context.Context, acc AccountRecord, limit int
 
 	token := strings.TrimSpace(c.AccessJwt)
 	if token == "" {
-		return nil, "", errors.New("Für diesen Bluesky-Account fehlt ein gültiges Access-JWT")
+		return nil, "", errors.New("für diesen Bluesky-Account fehlt ein gültiges Access-JWT")
 	}
 	did := firstNonEmpty(c.DID, s.DID, c.Handle, s.Handle)
 	if did == "" {
-		return nil, "", errors.New("Für diesen Bluesky-Account fehlt die DID bzw. der Handle")
+		return nil, "", errors.New("für diesen Bluesky-Account fehlt die DID bzw. der Handle")
 	}
 
 	serviceURL := strings.TrimRight(firstNonEmpty(s.ServiceURL, DefaultBlueskyServiceURL), "/")
@@ -470,11 +470,11 @@ func (f *fetcher) fetchMastodon(ctx context.Context, acc AccountRecord, limit in
 
 	instanceURL := strings.TrimRight(strings.TrimSpace(s.InstanceURL), "/")
 	if instanceURL == "" {
-		return nil, "", errors.New("Für diesen Mastodon-Account fehlt die Instanz-URL")
+		return nil, "", errors.New("für diesen Mastodon-Account fehlt die Instanz-URL")
 	}
 	token := strings.TrimSpace(c.AccessToken)
 	if token == "" {
-		return nil, "", errors.New("Für diesen Mastodon-Account fehlt ein gültiges Access-Token")
+		return nil, "", errors.New("für diesen Mastodon-Account fehlt ein gültiges Access-Token")
 	}
 
 	var account struct {
@@ -488,7 +488,7 @@ func (f *fetcher) fetchMastodon(ctx context.Context, acc AccountRecord, limit in
 	}
 	accountID := firstNonEmpty(account.ID, s.AccountID)
 	if accountID == "" {
-		return nil, "", errors.New("Mastodon hat keine Account-ID zurückgegeben")
+		return nil, "", errors.New("mastodon hat keine Account-ID zurückgegeben")
 	}
 
 	q := url.Values{}
@@ -585,9 +585,9 @@ func (f *fetcher) getJSON(ctx context.Context, rawURL, bearerToken string, dst a
 		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			if snippet != "" {
-				return fmt.Errorf("Zugriff verweigert (HTTP %d): %s", resp.StatusCode, snippet)
+				return fmt.Errorf("zugriff verweigert (HTTP %d): %s", resp.StatusCode, snippet)
 			}
-			return fmt.Errorf("Zugriff verweigert (HTTP %d): bitte Konto neu verbinden", resp.StatusCode)
+			return fmt.Errorf("zugriff verweigert (HTTP %d): bitte Konto neu verbinden", resp.StatusCode)
 		}
 		if snippet != "" {
 			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet)
@@ -645,14 +645,14 @@ func (f *fetcher) downloadImage(ctx context.Context, rawURL string) ([]byte, err
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength > MaxImageBytes {
-		return nil, errors.New("Bild überschreitet 4 MiB")
+		return nil, errors.New("bild überschreitet 4 MiB")
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxImageBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > MaxImageBytes {
-		return nil, errors.New("Bild überschreitet 4 MiB")
+		return nil, errors.New("bild überschreitet 4 MiB")
 	}
 	return data, nil
 }

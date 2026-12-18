@@ -92,7 +92,9 @@ test('roles: EDITOR can edit campaigns and ideas, not admin-only actions', async
   await api({ loggedIn: true, role: 'EDITOR' });
   await page.goto('/campaigns');
   await expect(page.getByText('Eva Editor · Redaktion')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Kampagne anlegen' })).toBeVisible();
+  await expect(
+    page.locator('z-page-header').getByRole('button', { name: 'Kampagne anlegen' }),
+  ).toBeVisible();
 
   await page.goto('/ideas');
   await expect(page.getByRole('button', { name: 'Idee anlegen' })).toBeVisible();

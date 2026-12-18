@@ -111,13 +111,13 @@ func (s *Service) ImportFromAccount(ctx context.Context, req ImportRequest) (dom
 			}
 		}
 		if !hasCaption && strings.TrimSpace(req.StyleNotes) == "" {
-			return domain.BrandStyleProfile{}, errors.New("Bitte ein Konto auswählen oder mindestens einen Beispieltext bzw. Stilhinweis angeben")
+			return domain.BrandStyleProfile{}, errors.New("bitte ein Konto auswählen oder mindestens einen Beispieltext bzw. Stilhinweis angeben")
 		}
 		return AnalyzeManual(req.ManualCaptions, req.StyleNotes, s.now()), nil
 	}
 
 	if s.accounts == nil {
-		return domain.BrandStyleProfile{}, errors.New("Kein Konten-Resolver konfiguriert")
+		return domain.BrandStyleProfile{}, errors.New("kein Konten-Resolver konfiguriert")
 	}
 
 	acc, err := s.accounts.ResolveAccount(ctx, *req.AccountID)
@@ -130,7 +130,7 @@ func (s *Service) ImportFromAccount(ctx context.Context, req ImportRequest) (dom
 		return domain.BrandStyleProfile{}, err
 	}
 	if len(posts) == 0 {
-		return domain.BrandStyleProfile{}, errors.New("Es wurden keine Beiträge zum Analysieren gefunden")
+		return domain.BrandStyleProfile{}, errors.New("es wurden keine Beiträge zum Analysieren gefunden")
 	}
 
 	profile := Analyze(posts, req.StyleNotes, s.now())

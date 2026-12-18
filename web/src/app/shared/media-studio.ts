@@ -470,12 +470,14 @@ function formatFileSize(bytes: number): string {
                 }
               </div>
 
-              <z-toggle
-                [checked]="flowGenerateAudio()"
-                (checkedChange)="flowGenerateAudio.set($event)"
-              >
-                Veo-3-Audio erzeugen (optional)
-              </z-toggle>
+              <div class="z-cluster">
+                <z-toggle
+                  [checked]="flowGenerateAudio()"
+                  ariaLabelledby="ms-flow-audio-label"
+                  (checkedChange)="flowGenerateAudio.set($event)"
+                />
+                <span id="ms-flow-audio-label">Veo-3-Audio erzeugen (optional)</span>
+              </div>
 
               <div class="z-cluster">
                 <button
@@ -796,12 +798,14 @@ function formatFileSize(bytes: number): string {
                 [(open)]="audioSectionOpen"
               >
                 <div class="app-form">
-                  <z-toggle
-                    [checked]="audioEnabled()"
-                    (checkedChange)="audioEnabled.set($event)"
-                  >
-                    Audio / Voiceover hinzufügen
-                  </z-toggle>
+                  <div class="z-cluster">
+                    <z-toggle
+                      [checked]="audioEnabled()"
+                      ariaLabelledby="ms-audio-enable-label"
+                      (checkedChange)="audioEnabled.set($event)"
+                    />
+                    <span id="ms-audio-enable-label">Audio / Voiceover hinzufügen</span>
+                  </div>
 
                   @if (audioEnabled()) {
                     <div class="app-row app-row--top">
@@ -874,13 +878,15 @@ function formatFileSize(bytes: number): string {
                       </z-alert>
                     }
 
-                    <z-toggle
-                      [checked]="muxWithVideo() && ffmpegAvailable()"
-                      [disabled]="!ffmpegAvailable()"
-                      (checkedChange)="muxWithVideo.set($event)"
-                    >
-                      Mit Video zusammenführen (Mux)
-                    </z-toggle>
+                    <div class="z-cluster">
+                      <z-toggle
+                        [checked]="muxWithVideo() && ffmpegAvailable()"
+                        [disabled]="!ffmpegAvailable()"
+                        ariaLabelledby="ms-mux-label"
+                        (checkedChange)="muxWithVideo.set($event)"
+                      />
+                      <span id="ms-mux-label">Mit Video zusammenführen (Mux)</span>
+                    </div>
                   }
                 </div>
               </z-disclosure>

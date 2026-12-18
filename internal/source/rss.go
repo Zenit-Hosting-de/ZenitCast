@@ -55,8 +55,6 @@ const (
 	DefaultRSSMaxItems     = 20
 	DefaultRSSTimeout      = 30 * time.Second
 	DefaultRSSMaxBytes     = 10 << 20
-	// rssSeenLimit bounds the remembered external ids in the cursor.
-	rssSeenLimit = 1000
 	// Content limits of stored items (runes).
 	maxSummaryRunes = 2000
 	maxContentRunes = 20000

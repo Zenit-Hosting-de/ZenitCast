@@ -138,6 +138,17 @@
   overflow-wrap: anywhere;
 }
 
+@media (width < 32rem) {
+  .app-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+
+  .app-facts dd {
+    margin-block-end: var(--space-2);
+  }
+}
+
 /* Text and fact lists inside a flush panel keep the panel's inner spacing. */
 .app-panel-inset {
   display: grid;

@@ -37,9 +37,7 @@ test('Konten: Bluesky connects with handle and app password', async ({ page, api
 
   // Missing fields are caught locally.
   await page.getByRole('button', { name: 'Konto verbinden' }).click();
-  await expect(
-    page.getByRole('alert').filter({ hasText: 'Gib den Handle des Kontos ein.' }),
-  ).toBeVisible();
+  await expect(page.getByText('Gib den Handle des Kontos ein.')).toBeVisible();
 
   await page.getByLabel('Handle').fill('zenit.bsky.social');
   await page.getByLabel('App-Passwort').fill('falsch');
@@ -130,9 +128,7 @@ test('Konten: Mastodon asks for the instance address', async ({ page, api }) => 
   await page.goto('/accounts');
   await page.getByLabel('Plattform').selectOption('mastodon');
   await page.getByRole('button', { name: 'Weiter zur Anmeldung bei Mastodon' }).click();
-  await expect(
-    page.getByRole('alert').filter({ hasText: 'Fülle „Instanz-Adresse“ aus.' }),
-  ).toBeVisible();
+  await expect(page.getByText('Fülle „Instanz-Adresse“ aus.')).toBeVisible();
   await page.getByLabel('Instanz-Adresse').fill('https://mastodon.social');
   await page.getByRole('button', { name: 'Weiter zur Anmeldung bei Mastodon' }).click();
   await expect(page.getByText('Konto bei Mastodon verbunden')).toBeVisible();

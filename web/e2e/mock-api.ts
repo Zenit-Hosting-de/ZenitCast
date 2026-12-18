@@ -1928,233 +1928,6 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         ],
       });
     }
-    if ((m = path.match(/^\/media\/([^/]+)$/))) {
-      const id = m[1];
-      const asset = state.media.find((a) => a.id === id);
-      if (!asset) {
-        return error(route, 404, 'not_found', 'Medium nicht gefunden.');
-      }
-      if (method === 'GET') {
-        // 1x1 transparent PNG so <img> renders cleanly without console errors.
-        const png = Buffer.from(
-          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
-          'base64',
-        );
-        return route.fulfill({
-          status: 200,
-          contentType: asset.mimeType ?? 'image/png',
-          body: png,
-        });
-      }
-      if (method === 'PATCH') {
-        if ('altText' in b) {
-          asset.altText = String(b['altText'] ?? '');
-        }
-        if ('selected' in b) {
-          asset.selected = Boolean(b['selected']);
-        }
-        if ('sortOrder' in b && typeof b['sortOrder'] === 'number') {
-          asset.sortOrder = b['sortOrder'];
-        }
-        asset.updatedAt = NOW;
-        return json(route, asset);
-      }
-      if (method === 'DELETE') {
-        state.media = state.media.filter((a) => a.id !== id);
-        return noContent(route);
-      }
-    }
-    if (key === 'GET /mcp/servers') {
-      return json(route, { servers: state.mcpServers });
-    }
-    if ((m = path.match(/^\/mcp\/servers\/([^/]+)\/probe$/)) && method === 'POST') {
-      if (state.user.role !== 'ADMIN') {
-        return error(route, 403, 'forbidden', 'Nur Admins dürfen MCP-Server prüfen.');
-      }
-      const server = state.mcpServers.find((s) => s.id === m![1]);
-      if (!server) {
-        return error(route, 404, 'not_found', 'MCP-Server nicht gefunden.');
-      }
-      server.healthy = true;
-      server.message = 'Verbindung erfolgreich geprüft';
-      server.probedAt = NOW;
-      return json(route, server);
-    }
-    if ((m = path.match(/^\/mcp\/servers\/([^/]+)\/secret$/))) {
-      if (state.user.role !== 'ADMIN') {
-        return error(route, 403, 'forbidden', 'Nur Admins dürfen MCP-Secrets ändern.');
-      }
-      const id = m[1];
-      const server = state.mcpServers.find((s) => s.id === id);
-      if (!server) {
-        return error(route, 404, 'not_found', 'MCP-Server nicht gefunden.');
-      }
-      if (method === 'PUT') {
-        state.mcpServerSecrets[id] = b;
-        server.configured = true;
-        return noContent(route);
-      }
-      if (method === 'DELETE') {
-        delete state.mcpServerSecrets[id];
-        server.configured = false;
-        return noContent(route);
-      }
-    }
-
-    // Media storage (S3 / local / hybrid)
-    if (key === 'GET /media/storage/status') {
-      return json(route, state.storageStatus);
-    }
-    if (key === 'POST /media/storage/test') {
-      if (state.user.role !== 'ADMIN') {
-        return error(route, 403, 'forbidden', 'Nur Admins dürfen den Speicher testen.');
-      }
-      state.storageStatus.healthy = true;
-      state.storageStatus.message = 'S3-Bucket erreichbar';
-      return json(route, {
-        ok: true,
-        backend: state.storageStatus.backend,
-        latencyMs: 42,
-        message: 'S3-Bucket erreichbar',
-      });
-    }
-    if (key === 'PUT /media/storage/credentials') {
-      if (state.user.role !== 'ADMIN') {
-        return error(route, 403, 'forbidden', 'Nur Admins dürfen Zugangsdaten speichern.');
-      }
-      state.storageCredentials = {
-        accessKeyId: String(b['accessKeyId'] ?? ''),
-        secretAccessKey: String(b['secretAccessKey'] ?? ''),
-        sessionToken: b['sessionToken'] ? String(b['sessionToken']) : undefined,
-      };
-      state.storageStatus.configured = true;
-      return noContent(route);
-    }
-    if (key === 'DELETE /media/storage/credentials') {
-      if (state.user.role !== 'ADMIN') {
-        return error(route, 403, 'forbidden', 'Nur Admins dürfen Zugangsdaten löschen.');
-      }
-      state.storageCredentials = null;
-      state.storageStatus.configured = false;
-      return noContent(route);
-    }
-
-    // Google Flow (single-account OAuth / API-Key for Nano Banana & Veo)
-    if (key === 'GET /media/google/oauth/status') {
-      return json(route, state.googleOAuthStatus);
-    }
-    if (key === 'PUT /media/google/oauth/client') {
-      if (state.user.role !== 'ADMIN') {
-        return error(route, 403, 'forbidden', 'Nur Admins dürfen den Google OAuth-Client ändern.');
-      }
-      const clientId = String(b['clientId'] ?? '').trim();
-      if (!clientId) {
-        return error(route, 422, 'invalid', 'Client ID darf nicht leer sein.');
-      }
-      const prevSecret = state.googleOAuthClient?.clientSecret;
-      state.googleOAuthClient = {
-        clientId,
-        clientSecret: b['clientSecret'] ? String(b['clientSecret']) : prevSecret,
-        gcpProjectId: b['gcpProjectId'] ? String(b['gcpProjectId']) : undefined,
-        gcpLocation: b['gcpLocation'] ? String(b['gcpLocation']) : undefined,
-      };
-      state.googleOAuthStatus.clientConfigured = true;
-      state.googleOAuthStatus.gcpProjectId = state.googleOAuthClient.gcpProjectId;
-      state.googleOAuthStatus.gcpLocation = state.googleOAuthClient.gcpLocation;
-      return json(route, {
-        clientId,
-        configured: true,
-        redirectUri: state.googleOAuthStatus.redirectUri,
-      });
-    }
-    if (key === 'POST /media/google/oauth/start') {
-      if (state.user.role !== 'ADMIN') {
-        return error(route, 403, 'forbidden', 'Nur Admins dürfen Google OAuth starten.');
-      }
-      return json(route, {
-        authorizeUrl: 'http://localhost:4200/media-ai?google=connected',
-      });
-    }
-    if (key === 'GET /media/google/oauth/callback') {
-      state.googleOAuthStatus.connected = true;
-      state.googleOAuthStatus.authMode = 'oauth';
-      return route.fulfill({
-        status: 302,
-        headers: { Location: '/media-ai?google=connected' },
-      });
-    }
-    if (key === 'DELETE /media/google/oauth') {
-      if (state.user.role !== 'ADMIN') {
-        return error(route, 403, 'forbidden', 'Nur Admins dürfen das Google-Konto trennen.');
-      }
-      state.googleOAuthStatus.connected = false;
-      state.googleOAuthStatus.authMode = 'none';
-      state.googleOAuthStatus.email = undefined;
-      state.googleOAuthStatus.displayName = undefined;
-      state.googleOAuthStatus.expiresAt = undefined;
-      return noContent(route);
-    }
-    if ((m = path.match(/^\/drafts\/([^/]+)\/media\/google-flow$/)) && method === 'POST') {
-      const draftId = m[1];
-      const imagePrompt = String(b['imagePrompt'] ?? '').trim();
-      const videoPrompt = String(b['videoPrompt'] ?? '').trim();
-      if (!imagePrompt || !videoPrompt) {
-        return error(route, 422, 'invalid', 'Bild-Prompt und Video-Prompt sind erforderlich.');
-      }
-      const kfId = `media-${state.media.length + 1}`;
-      const vidId = `media-${state.media.length + 2}`;
-      const jobId = `job-flow-${state.media.length + 1}`;
-      const keyframeAsset = {
-        id: kfId,
-        draftId,
-        kind: 'image' as const,
-        status: 'ready' as const,
-        source: 'ai' as const,
-        provider: 'gemini',
-        model: b['imageModel'] ? String(b['imageModel']) : 'gemini-2.5-flash-image',
-        prompt: imagePrompt,
-        negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
-        altText: b['altText'] ? String(b['altText']) : 'Google Flow Keyframe',
-        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
-        sourceAssetId: b['referenceAssetId'] ? String(b['referenceAssetId']) : undefined,
-        mimeType: 'image/png',
-        sizeBytes: 4096,
-        width: 1280,
-        height: 720,
-        selected: false,
-        sortOrder: state.media.length,
-        jobId,
-        createdAt: NOW,
-        updatedAt: NOW,
-      };
-      const videoAsset = {
-        id: vidId,
-        draftId,
-        kind: 'video' as const,
-        status: 'ready' as const,
-        source: 'ai' as const,
-        provider: 'gemini',
-        model: b['videoModel'] ? String(b['videoModel']) : 'veo-3.1-generate-preview',
-        prompt: videoPrompt,
-        negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
-        altText: b['altText'] ? String(b['altText']) : 'Google Flow Video',
-        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
-        sourceAssetId: kfId,
-        mimeType: 'video/mp4',
-        sizeBytes: 8192,
-        width: 1280,
-        height: 720,
-        durationMs: typeof b['durationSeconds'] === 'number' ? b['durationSeconds'] * 1000 : 5000,
-        selected: true,
-        sortOrder: state.media.length + 1,
-        jobId,
-        createdAt: NOW,
-        updatedAt: NOW,
-      };
-      state.media.push(keyframeAsset, videoAsset);
-      return json(route, { keyframeAsset, videoAsset, jobId }, 202);
-    }
-
     // Studio: Setup Guide, Brand Style Import & Optimal Settings (6 endpoints)
     if (key === 'GET /media/setup-guide') {
       const hasInstagram = state.brandStyle.accounts.some(
@@ -2438,6 +2211,233 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         autoSchedule: next.autopilot.autoSchedule,
       };
       return json(route, { version: state.mediaConfigVersion, config: state.mediaConfig });
+    }
+
+    if ((m = path.match(/^\/media\/([^/]+)$/))) {
+      const id = m[1];
+      const asset = state.media.find((a) => a.id === id);
+      if (!asset) {
+        return error(route, 404, 'not_found', 'Medium nicht gefunden.');
+      }
+      if (method === 'GET') {
+        // 1x1 transparent PNG so <img> renders cleanly without console errors.
+        const png = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+          'base64',
+        );
+        return route.fulfill({
+          status: 200,
+          contentType: asset.mimeType ?? 'image/png',
+          body: png,
+        });
+      }
+      if (method === 'PATCH') {
+        if ('altText' in b) {
+          asset.altText = String(b['altText'] ?? '');
+        }
+        if ('selected' in b) {
+          asset.selected = Boolean(b['selected']);
+        }
+        if ('sortOrder' in b && typeof b['sortOrder'] === 'number') {
+          asset.sortOrder = b['sortOrder'];
+        }
+        asset.updatedAt = NOW;
+        return json(route, asset);
+      }
+      if (method === 'DELETE') {
+        state.media = state.media.filter((a) => a.id !== id);
+        return noContent(route);
+      }
+    }
+    if (key === 'GET /mcp/servers') {
+      return json(route, { servers: state.mcpServers });
+    }
+    if ((m = path.match(/^\/mcp\/servers\/([^/]+)\/probe$/)) && method === 'POST') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen MCP-Server prüfen.');
+      }
+      const server = state.mcpServers.find((s) => s.id === m![1]);
+      if (!server) {
+        return error(route, 404, 'not_found', 'MCP-Server nicht gefunden.');
+      }
+      server.healthy = true;
+      server.message = 'Verbindung erfolgreich geprüft';
+      server.probedAt = NOW;
+      return json(route, server);
+    }
+    if ((m = path.match(/^\/mcp\/servers\/([^/]+)\/secret$/))) {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen MCP-Secrets ändern.');
+      }
+      const id = m[1];
+      const server = state.mcpServers.find((s) => s.id === id);
+      if (!server) {
+        return error(route, 404, 'not_found', 'MCP-Server nicht gefunden.');
+      }
+      if (method === 'PUT') {
+        state.mcpServerSecrets[id] = b;
+        server.configured = true;
+        return noContent(route);
+      }
+      if (method === 'DELETE') {
+        delete state.mcpServerSecrets[id];
+        server.configured = false;
+        return noContent(route);
+      }
+    }
+
+    // Media storage (S3 / local / hybrid)
+    if (key === 'GET /media/storage/status') {
+      return json(route, state.storageStatus);
+    }
+    if (key === 'POST /media/storage/test') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen den Speicher testen.');
+      }
+      state.storageStatus.healthy = true;
+      state.storageStatus.message = 'S3-Bucket erreichbar';
+      return json(route, {
+        ok: true,
+        backend: state.storageStatus.backend,
+        latencyMs: 42,
+        message: 'S3-Bucket erreichbar',
+      });
+    }
+    if (key === 'PUT /media/storage/credentials') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Zugangsdaten speichern.');
+      }
+      state.storageCredentials = {
+        accessKeyId: String(b['accessKeyId'] ?? ''),
+        secretAccessKey: String(b['secretAccessKey'] ?? ''),
+        sessionToken: b['sessionToken'] ? String(b['sessionToken']) : undefined,
+      };
+      state.storageStatus.configured = true;
+      return noContent(route);
+    }
+    if (key === 'DELETE /media/storage/credentials') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Zugangsdaten löschen.');
+      }
+      state.storageCredentials = null;
+      state.storageStatus.configured = false;
+      return noContent(route);
+    }
+
+    // Google Flow (single-account OAuth / API-Key for Nano Banana & Veo)
+    if (key === 'GET /media/google/oauth/status') {
+      return json(route, state.googleOAuthStatus);
+    }
+    if (key === 'PUT /media/google/oauth/client') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen den Google OAuth-Client ändern.');
+      }
+      const clientId = String(b['clientId'] ?? '').trim();
+      if (!clientId) {
+        return error(route, 422, 'invalid', 'Client ID darf nicht leer sein.');
+      }
+      const prevSecret = state.googleOAuthClient?.clientSecret;
+      state.googleOAuthClient = {
+        clientId,
+        clientSecret: b['clientSecret'] ? String(b['clientSecret']) : prevSecret,
+        gcpProjectId: b['gcpProjectId'] ? String(b['gcpProjectId']) : undefined,
+        gcpLocation: b['gcpLocation'] ? String(b['gcpLocation']) : undefined,
+      };
+      state.googleOAuthStatus.clientConfigured = true;
+      state.googleOAuthStatus.gcpProjectId = state.googleOAuthClient.gcpProjectId;
+      state.googleOAuthStatus.gcpLocation = state.googleOAuthClient.gcpLocation;
+      return json(route, {
+        clientId,
+        configured: true,
+        redirectUri: state.googleOAuthStatus.redirectUri,
+      });
+    }
+    if (key === 'POST /media/google/oauth/start') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Google OAuth starten.');
+      }
+      return json(route, {
+        authorizeUrl: 'http://localhost:4200/media-ai?google=connected',
+      });
+    }
+    if (key === 'GET /media/google/oauth/callback') {
+      state.googleOAuthStatus.connected = true;
+      state.googleOAuthStatus.authMode = 'oauth';
+      return route.fulfill({
+        status: 302,
+        headers: { Location: '/media-ai?google=connected' },
+      });
+    }
+    if (key === 'DELETE /media/google/oauth') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen das Google-Konto trennen.');
+      }
+      state.googleOAuthStatus.connected = false;
+      state.googleOAuthStatus.authMode = 'none';
+      state.googleOAuthStatus.email = undefined;
+      state.googleOAuthStatus.displayName = undefined;
+      state.googleOAuthStatus.expiresAt = undefined;
+      return noContent(route);
+    }
+    if ((m = path.match(/^\/drafts\/([^/]+)\/media\/google-flow$/)) && method === 'POST') {
+      const draftId = m[1];
+      const imagePrompt = String(b['imagePrompt'] ?? '').trim();
+      const videoPrompt = String(b['videoPrompt'] ?? '').trim();
+      if (!imagePrompt || !videoPrompt) {
+        return error(route, 422, 'invalid', 'Bild-Prompt und Video-Prompt sind erforderlich.');
+      }
+      const kfId = `media-${state.media.length + 1}`;
+      const vidId = `media-${state.media.length + 2}`;
+      const jobId = `job-flow-${state.media.length + 1}`;
+      const keyframeAsset = {
+        id: kfId,
+        draftId,
+        kind: 'image' as const,
+        status: 'ready' as const,
+        source: 'ai' as const,
+        provider: 'gemini',
+        model: b['imageModel'] ? String(b['imageModel']) : 'gemini-2.5-flash-image',
+        prompt: imagePrompt,
+        negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
+        altText: b['altText'] ? String(b['altText']) : 'Google Flow Keyframe',
+        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
+        sourceAssetId: b['referenceAssetId'] ? String(b['referenceAssetId']) : undefined,
+        mimeType: 'image/png',
+        sizeBytes: 4096,
+        width: 1280,
+        height: 720,
+        selected: false,
+        sortOrder: state.media.length,
+        jobId,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      const videoAsset = {
+        id: vidId,
+        draftId,
+        kind: 'video' as const,
+        status: 'ready' as const,
+        source: 'ai' as const,
+        provider: 'gemini',
+        model: b['videoModel'] ? String(b['videoModel']) : 'veo-3.1-generate-preview',
+        prompt: videoPrompt,
+        negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
+        altText: b['altText'] ? String(b['altText']) : 'Google Flow Video',
+        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
+        sourceAssetId: kfId,
+        mimeType: 'video/mp4',
+        sizeBytes: 8192,
+        width: 1280,
+        height: 720,
+        durationMs: typeof b['durationSeconds'] === 'number' ? b['durationSeconds'] * 1000 : 5000,
+        selected: true,
+        sortOrder: state.media.length + 1,
+        jobId,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      state.media.push(keyframeAsset, videoAsset);
+      return json(route, { keyframeAsset, videoAsset, jobId }, 202);
     }
 
     // Insights & Autopilot

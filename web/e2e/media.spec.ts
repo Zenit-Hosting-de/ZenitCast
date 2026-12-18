@@ -126,7 +126,7 @@ test('Medien-KI & MCP: ADMIN manages providers and probes MCP server; EDITOR is 
   await page.goto('/media-ai');
   await expect(page.getByRole('heading', { level: 1, name: 'Medien-KI & MCP' })).toBeVisible();
   await expect(page.getByText('OpenAI Media')).toBeVisible();
-  await expect(page.getByText('Studio MCP')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Studio MCP' })).toBeVisible();
   await expect(page.getByText('generate_poster')).toBeVisible();
   await checkPage(page, 'Medien-KI & MCP (Admin)');
 
@@ -166,7 +166,7 @@ test('Medien-KI & MCP: ADMIN manages Google Flow single-account OAuth status and
   await page.getByRole('tab', { name: 'Google Flow (Bild → Video)' }).click();
   await expect(page.getByText('Google Flow bereit (Verbunden via OAuth)')).toBeVisible();
   const veoAudioSwitch = page.getByRole('switch', { name: 'Veo-3-Audio erzeugen (optional)' });
-  await expect(veoAudioSwitch).toHaveAttribute('aria-checked', 'false');
+  await expect(veoAudioSwitch).not.toBeChecked();
 
   await page.getByLabel('Keyframe-Bild-Prompt (Nano Banana)').fill('Helles Editorial-Studio');
   await page.getByLabel('Video-Bewegungs-Prompt (Veo)').fill('Langsame Kamerafahrt nach vorne');
