@@ -15,6 +15,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/autopilot"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/brandstyle"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
@@ -250,13 +251,16 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return parts, err
 	}
 	insightsSvc := analytics.NewInsightsService(st, time.Now)
+	styleSvc := brandstyle.NewService(brandstyle.Options{
+		Accounts: &styleAccountResolver{st: st, vault: vault},
+	})
 	autopilotSvc := autopilot.New(autopilot.Options{
 		Config: func() autopilot.Config {
 			return autopilotConfigFromSettings(cfgSvc.Media().Autopilot, cfgSvc.General().Timezone)
 		},
 		Store:     st,
 		Insights:  insightsSvc,
-		Planner:   &autopilotPlanner{st: st, pipe: pipe},
+		Planner:   &autopilotPlanner{st: st, pipe: pipe, cfg: cfgSvc},
 		Media:     &autopilotMedia{media: mediaSvc},
 		Scheduler: &autopilotScheduler{rv: rv, sched: sched},
 		Logger:    log,
@@ -265,7 +269,8 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
-		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, GoogleFlow: mediaSvc, Insights: insightsSvc, Autopilot: autopilotSvc, Vault: vault, PublicURL: cfg.PublicURL,
+		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, GoogleFlow: mediaSvc, Insights: insightsSvc, Autopilot: autopilotSvc,
+		BrandStyle: styleSvc, DataDir: cfg.DataDir, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {
@@ -412,9 +417,52 @@ func autopilotConfigFromSettings(ac settings.MediaAutopilotConfig, timezone stri
 	}
 }
 
+type styleAccountResolver struct {
+	st    *store.Store
+	vault *web.Vault
+}
+
+func (r *styleAccountResolver) ListAccounts(ctx context.Context) ([]brandstyle.AccountRecord, error) {
+	list, err := r.st.ListPlatformAccounts(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]brandstyle.AccountRecord, 0, len(list))
+	for _, acc := range list {
+		out = append(out, brandstyle.AccountRecord{
+			ID:          acc.ID,
+			Platform:    acc.Platform,
+			DisplayName: acc.DisplayName,
+			Status:      acc.Status,
+			Settings:    acc.Settings,
+		})
+	}
+	return out, nil
+}
+
+func (r *styleAccountResolver) ResolveAccount(ctx context.Context, id uuid.UUID) (brandstyle.AccountRecord, error) {
+	acc, err := r.st.GetPlatformAccount(ctx, id)
+	if err != nil {
+		return brandstyle.AccountRecord{}, err
+	}
+	creds, err := r.vault.Credentials(acc)
+	if err != nil {
+		return brandstyle.AccountRecord{}, err
+	}
+	return brandstyle.AccountRecord{
+		ID:          acc.ID,
+		Platform:    acc.Platform,
+		DisplayName: acc.DisplayName,
+		Status:      acc.Status,
+		Settings:    acc.Settings,
+		Credentials: creds,
+	}, nil
+}
+
 type autopilotPlanner struct {
 	st   *store.Store
 	pipe *pipeline.Service
+	cfg  *settings.Service
 }
 
 func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.PlanRequest) (autopilot.PlanResult, error) {
@@ -434,6 +482,24 @@ func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.Plan
 			tags = append(tags, h.Tag)
 		}
 		notes += " Starke Hashtags: " + strings.Join(tags, ", ")
+	}
+	if p.cfg != nil {
+		mediaCfg := p.cfg.Media()
+		if mediaCfg.Autopilot.UseImportedStyle && mediaCfg.BrandStyle != nil {
+			bs := mediaCfg.BrandStyle
+			if v := strings.TrimSpace(bs.Tone); v != "" {
+				notes += " Marken-Tonalität: " + v + "."
+			}
+			if v := strings.TrimSpace(bs.WritingStyle); v != "" {
+				notes += " Schreibstil: " + v + "."
+			}
+			if len(bs.SignatureHashtags) > 0 {
+				notes += " Marken-Hashtags: " + strings.Join(bs.SignatureHashtags, ", ") + "."
+			}
+			if len(bs.DoRules) > 0 {
+				notes += " Stil-Regeln (Do): " + strings.Join(bs.DoRules, "; ") + "."
+			}
+		}
 	}
 	idea := &domain.Idea{
 		Title:     title,

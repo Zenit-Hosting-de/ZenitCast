@@ -27,6 +27,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/autopilot"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/brandstyle"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
@@ -82,6 +83,12 @@ type AutopilotService interface {
 	ListRuns(ctx context.Context, limit int) ([]domain.AutopilotRun, error)
 }
 
+// BrandStyleService is the subset of *brandstyle.Service used by the HTTP handlers.
+type BrandStyleService interface {
+	ListEligibleAccounts(ctx context.Context) ([]domain.StyleImportAccount, error)
+	ImportFromAccount(ctx context.Context, req brandstyle.ImportRequest) (domain.BrandStyleProfile, error)
+}
+
 // Default limits.
 const (
 	// DefaultMaxBodyBytes bounds JSON request bodies.
@@ -124,9 +131,11 @@ type Options struct {
 	GoogleFlow   GoogleFlowService   // Google Flow & Google OAuth endpoints (optional; 503 when nil)
 	// GoogleOAuthOptions configures Google OAuth token/userinfo calls (tests only; nil in prod).
 	GoogleOAuthOptions []provider.Option
-	Insights           InsightsService  // post popularity insights endpoints (optional; 503 when nil)
-	Autopilot          AutopilotService // daily autopilot endpoints (optional; 503 when nil)
-	Vault              *Vault           // default NewVault(Store, Keyring)
+	Insights           InsightsService   // post popularity insights endpoints (optional; 503 when nil)
+	Autopilot          AutopilotService  // daily autopilot endpoints (optional; 503 when nil)
+	BrandStyle         BrandStyleService // account brand style importer (optional; import returns 503 when nil)
+	DataDir            string            // optional data directory path shown in setup guide
+	Vault              *Vault            // default NewVault(Store, Keyring)
 
 	// PublicURL is ZENITCAST_PUBLIC_URL without trailing slash (OAuth
 	// redirect URIs).
@@ -183,13 +192,15 @@ type Server struct {
 	wsRecheck time.Duration
 
 	// Per-actor token-bucket limiters for media generation/prompt, MCP/storage probes, and autopilot runs.
-	mediaLimitOnce      sync.Once
-	mediaGenLimiter     *mediaLimiter
-	mediaProbeLimiter   *mediaLimiter
-	storageProbeLimiter *mediaLimiter
-	autopilotLimiter    *mediaLimiter
-	googleFlowLimitOnce sync.Once
-	googleFlowLimiter   *mediaLimiter
+	mediaLimitOnce       sync.Once
+	mediaGenLimiter      *mediaLimiter
+	mediaProbeLimiter    *mediaLimiter
+	storageProbeLimiter  *mediaLimiter
+	autopilotLimiter     *mediaLimiter
+	styleImportLimitOnce sync.Once
+	styleImportLimiter   *mediaLimiter
+	googleFlowLimitOnce  sync.Once
+	googleFlowLimiter    *mediaLimiter
 }
 
 // New validates the options and builds the handler.

@@ -115,6 +115,12 @@ func (s *Server) routes() {
 
 	// Media and MCP.
 	s.handle("GET /api/media/capabilities", anyUser, s.mediaCapabilities)
+	s.handle("GET /api/media/setup-guide", anyUser, s.mediaSetupGuide)
+	s.handle("GET /api/media/style", anyUser, s.getMediaStyle)
+	s.handle("POST /api/media/style/import", editor, s.importMediaStyle)
+	s.handle("PUT /api/media/style", admin, s.putMediaStyle)
+	s.handle("GET /api/media/settings", anyUser, s.getMediaSettings)
+	s.handle("PUT /api/media/settings", admin, s.putMediaSettings)
 	s.handle("GET /api/media/storage/status", anyUser, s.mediaStorageStatus)
 	s.handle("POST /api/media/storage/test", admin, s.testMediaStorage)
 	s.handle("PUT /api/media/storage/credentials", admin, s.putMediaStorageCredentials)
