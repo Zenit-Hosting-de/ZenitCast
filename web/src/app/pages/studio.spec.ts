@@ -1,0 +1,572 @@
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+import { ZDialog, ZToast } from 'zenit-ui';
+import { FETCH } from '../core/api-client';
+import {
+  BrandStyleProfile,
+  BrandStyleState,
+  MediaConfigDoc,
+  MediaSettingsResponse,
+  SetupGuideResponse,
+  User,
+} from '../core/models';
+import { Session } from '../core/session';
+import { Responder, fakeFetch, jsonResponse } from '../core/testing';
+import { StudioPage } from './studio';
+
+const NOW = '2026-12-18T12:00:00Z';
+
+const admin: User = {
+  id: 'u-admin',
+  username: 'anna',
+  displayName: 'Anna Admin',
+  role: 'ADMIN',
+  active: true,
+  createdAt: NOW,
+};
+
+const editor: User = {
+  id: 'u-editor',
+  username: 'eva',
+  displayName: 'Eva Editor',
+  role: 'EDITOR',
+  active: true,
+  createdAt: NOW,
+};
+
+const reviewer: User = {
+  id: 'u-reviewer',
+  username: 'rita',
+  displayName: 'Rita Reviewer',
+  role: 'REVIEWER',
+  active: true,
+  createdAt: NOW,
+};
+
+const sampleGuide: SetupGuideResponse = {
+  readinessPercent: 50,
+  completedSteps: 2,
+  totalSteps: 4,
+  autonomousReady: false,
+  steps: [
+    {
+      id: 'account',
+      title: 'Instagram-Konto verbinden',
+      status: 'ready',
+      summary: 'Instagram Business-Konto @zenit.hosting ist verbunden.',
+      route: '/accounts',
+    },
+    {
+      id: 'style',
+      title: 'Markenstil importieren',
+      status: 'action_needed',
+      summary: 'Importiere deinen visuellen Stil aus Instagram.',
+      route: '/studio?tab=style',
+      optimalDefault: '4:5 Feed-Format, ruhige Technik-Ästhetik',
+    },
+    {
+      id: 'google',
+      title: 'Google Flow verbinden',
+      status: 'ready',
+      summary: 'OAuth 2.0 ist aktiv.',
+      route: '/media-ai',
+    },
+    {
+      id: 'autonomous',
+      title: 'S3 & Täglicher Autopilot',
+      status: 'optional',
+      summary: '60-Tage-Aufbewahrung und Review-Queue aktivieren.',
+      route: '/studio?tab=settings',
+      optimalDefault: '60 Tage, Review-Queue zuerst',
+    },
+  ],
+  requirements: [
+    {
+      id: 'public-url',
+      category: 'infrastructure',
+      name: 'Öffentliche Basis-URL',
+      required: true,
+      configured: true,
+      source: 'env',
+      keyName: 'ZENITCAST_PUBLIC_URL',
+      whereToGet: 'Domain deines Servers (HTTPS).',
+      howBackendUsesIt: 'Basis für OAuth-Callbacks und sichere Links.',
+      optimalDefault: 'https://cast.zenit.hosting',
+    },
+    {
+      id: 'meta-oauth',
+      category: 'instagram',
+      name: 'Instagram / Meta OAuth',
+      required: true,
+      configured: false,
+      source: 'oauth',
+      keyName: 'META_APP_ID / META_APP_SECRET',
+      whereToGet: 'Meta for Developers → App-Dashboard.',
+      howBackendUsesIt: 'Verbindet Instagram Business zum Veröffentlichen und Stil-Import.',
+      optimalDefault: 'Business-Konto mit Facebook-Seite verknüpft',
+      callbackUrl: 'https://cast.zenit.hosting/api/accounts/oauth/meta/callback',
+      scopes: ['instagram_basic', 'instagram_content_publish', 'pages_show_list'],
+    },
+    {
+      id: 'google-oauth',
+      category: 'google_flow',
+      name: 'Google Flow OAuth 2.0',
+      required: false,
+      configured: true,
+      source: 'vault',
+      keyName: 'media.google.oauth.client',
+      whereToGet: 'Google Cloud Console → OAuth-Client (Webanwendung).',
+      howBackendUsesIt: 'Aktiviert Nano Banana (Bild) und Veo (Video) mit einem Konto.',
+      callbackUrl: 'https://cast.zenit.hosting/api/media/google/oauth/callback',
+      scopes: ['openid', 'email', 'https://www.googleapis.com/auth/cloud-platform'],
+    },
+    {
+      id: 's3-bucket',
+      category: 's3_storage',
+      name: 'S3-Bucket (60 Tage)',
+      required: false,
+      configured: false,
+      source: 'ui',
+      keyName: 'storage.s3.bucket',
+      whereToGet: 'AWS S3, Cloudflare R2 oder MinIO.',
+      howBackendUsesIt: 'Speichert generierte Medien mit 60-Tage-Aufbewahrung.',
+      optimalDefault: 'hybrid mit lokaler Spiegelung',
+    },
+  ],
+};
+
+const importedProfile: BrandStyleProfile = {
+  sourceAccountId: 'acc-ig',
+  sourcePlatform: 'meta',
+  sourceHandle: '@zenit.hosting',
+  sampleCount: 12,
+  analyzedImages: 10,
+  visualStyle: 'Dunkle, kontrastreiche Tech-Ästhetik mit klaren Akzenten.',
+  colorPalette: ['#0E0E11', '#E11D48', '#3987E5'],
+  lightingMood: 'Dunkel & kontrastreich',
+  composition: 'Zentriert mit großzügigem Negativraum',
+  preferredAspectRatio: '4:5',
+  preferredMediaKind: 'video',
+  tone: 'Direkte Du-Ansprache',
+  writingStyle: 'Kompakt und praxisnah',
+  emojiUsage: 'Sparsam',
+  ctaStyle: 'Kurze Rückfrage am Ende',
+  signatureHashtags: ['zenitcast', 'hosting'],
+  doRules: ['Klare Headlines nutzen', 'Hohen Kontrast wahren'],
+  dontRules: ['Keine überladenen Hintergründe'],
+  topSamples: [
+    {
+      id: 's-1',
+      mediaType: 'video',
+      permalink: 'https://instagram.com/p/abc',
+      captionPreview: 'Neues Release mit Veo-Video-Pipeline!',
+      likes: 240,
+      comments: 18,
+      timestamp: NOW,
+    },
+  ],
+  importedAt: NOW,
+};
+
+const sampleStyleState: BrandStyleState = {
+  brandVisualStyle: 'Standard-Stil',
+  accounts: [
+    {
+      id: 'acc-bsky',
+      platform: 'bluesky',
+      displayName: 'Zenit Bluesky',
+      handle: '@zenit.bsky.social',
+      status: 'connected',
+      recommended: false,
+    },
+    {
+      id: 'acc-ig',
+      platform: 'meta',
+      target: 'instagram',
+      displayName: 'Zenit Instagram',
+      handle: '@zenit.hosting',
+      status: 'connected',
+      recommended: true,
+    },
+  ],
+};
+
+const currentConfig: MediaConfigDoc = {
+  providers: {
+    gemini: {
+      enabled: true,
+      defaultImageModel: 'gemini-2.5-flash-image',
+      defaultVideoModel: 'veo-3.1-generate-preview',
+    },
+  },
+  mcpServers: [],
+  routing: {},
+  defaults: {
+    audioEnabledByDefault: false,
+    autoMuxAudioWithVideo: false,
+    maxImageMB: 16,
+    maxVideoMB: 200,
+    maxAudioMB: 32,
+    maxAssetsPerDraft: 12,
+    retentionDays: 60,
+    brandVisualStyle: 'Alt',
+  },
+  storage: {
+    backend: 'local',
+    retentionDays: 60,
+    s3: {
+      endpoint: '',
+      region: 'eu-central-1',
+      bucket: '',
+      prefix: 'zenitcast/media',
+      pathStyle: true,
+      allowPrivate: false,
+      timeoutSeconds: 60,
+      localMirror: true,
+    },
+  },
+  autopilot: {
+    enabled: false,
+    dailyTime: '09:00',
+    lookbackDays: 60,
+    maxPostsPerDay: 1,
+    preferredMediaKind: 'auto',
+    useImportedStyle: true,
+    includeAudio: false,
+    autoApprove: false,
+    autoSchedule: false,
+  },
+};
+
+const optimalConfig: MediaConfigDoc = {
+  ...currentConfig,
+  defaults: {
+    ...currentConfig.defaults,
+    brandVisualStyle: 'Optimaler Markenstil',
+    retentionDays: 60,
+  },
+  storage: {
+    backend: 'hybrid',
+    retentionDays: 60,
+    s3: {
+      endpoint: 'https://s3.eu-central-1.amazonaws.com',
+      region: 'eu-central-1',
+      bucket: 'zenitcast-optimal',
+      prefix: 'zenitcast/media',
+      pathStyle: true,
+      allowPrivate: false,
+      timeoutSeconds: 60,
+      localMirror: true,
+    },
+  },
+  autopilot: {
+    enabled: true,
+    dailyTime: '08:30',
+    lookbackDays: 60,
+    maxPostsPerDay: 1,
+    preferredMediaKind: 'auto',
+    useImportedStyle: true,
+    includeAudio: false,
+    autoApprove: false,
+    autoSchedule: false,
+  },
+};
+
+const sampleSettings: MediaSettingsResponse = {
+  version: 3,
+  config: currentConfig,
+  optimalDefaults: optimalConfig,
+};
+
+async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
+  for (let i = 0; i < 4; i++) {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+}
+
+function findButton(el: HTMLElement, text: string): HTMLButtonElement {
+  const btn = [...el.querySelectorAll('button')].find(
+    (b) => b.textContent?.trim() === text || b.getAttribute('aria-label') === text,
+  );
+  if (!btn) {
+    throw new Error(`Button "${text}" not found`);
+  }
+  return btn;
+}
+
+function clickTab(el: HTMLElement, label: string): void {
+  const tab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+    t.textContent?.trim().includes(label),
+  ) as HTMLElement | undefined;
+  if (!tab) {
+    throw new Error(`Tab "${label}" not found`);
+  }
+  tab.click();
+}
+
+async function setup(
+  opts: {
+    user?: User;
+    confirmResult?: boolean;
+    guide?: SetupGuideResponse;
+    styleState?: BrandStyleState;
+    settings?: MediaSettingsResponse;
+    routes?: Record<string, Responder>;
+  } = {},
+) {
+  const fake = fakeFetch({
+    'GET /api/media/setup-guide': () => jsonResponse(opts.guide ?? sampleGuide),
+    'GET /api/media/style': () => jsonResponse(opts.styleState ?? sampleStyleState),
+    'GET /api/media/settings': () => jsonResponse(opts.settings ?? sampleSettings),
+    ...opts.routes,
+  });
+  const toast = { success: vi.fn(), error: vi.fn() };
+  const confirm = vi.fn(() => of(opts.confirmResult ?? false));
+
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      { provide: FETCH, useValue: fake.fetch },
+      { provide: ZToast, useValue: toast },
+      { provide: ZDialog, useValue: { confirm } },
+    ],
+  });
+  TestBed.inject(Session).user.set(opts.user ?? admin);
+
+  const fixture = TestBed.createComponent(StudioPage);
+  await settle(fixture);
+  return {
+    fixture,
+    el: fixture.nativeElement as HTMLElement,
+    requests: fake.requests,
+    toast,
+    confirm,
+  };
+}
+
+describe('StudioPage', () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    const ng0956 = (warnSpy.mock.calls as unknown[][]).filter((call) =>
+      call.some((arg) => String(arg).includes('NG0956')),
+    );
+    warnSpy.mockRestore();
+    expect(ng0956).toEqual([]);
+  });
+
+  it('renders overview checklist and readiness KPI strip', async () => {
+    const { el } = await setup();
+    const text = el.textContent ?? '';
+    expect(text).toContain('Stil & Autonomie');
+    expect(text).toContain('50 %');
+    expect(text).toContain('2 / 4');
+    expect(text).toContain('60 Tage');
+    expect(text).toContain('Instagram-Konto verbinden');
+    expect(text).toContain('Markenstil importieren');
+    expect(text).toContain('4:5 Feed-Format, ruhige Technik-Ästhetik');
+  });
+
+  it('imports Instagram style preview, edits fields, and saves as ADMIN', async () => {
+    const { fixture, el, requests, toast } = await setup({
+      routes: {
+        'POST /api/media/style/import': () => jsonResponse({ profile: importedProfile }),
+        'PUT /api/media/style': (req) => {
+          const body = JSON.parse(String(req.body)) as { profile: BrandStyleProfile };
+          return jsonResponse({ profile: body.profile, configVersion: 4 });
+        },
+      },
+    });
+
+    clickTab(el, 'Stil-Import');
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Empfohlen');
+    findButton(el, 'Stil aus Konto analysieren').click();
+    await settle(fixture);
+
+    const importReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/media/style/import',
+    );
+    expect(importReq).toBeTruthy();
+    expect(JSON.parse(String(importReq?.body))).toEqual({
+      accountId: 'acc-ig',
+      limit: 12,
+    });
+    expect(el.textContent).toContain('Vorschau (noch nicht gespeichert)');
+    expect(el.textContent).toContain('#E11D48');
+
+    const visualInput = el.querySelector('#style-visual-style') as HTMLTextAreaElement;
+    visualInput.value = 'Minimalistisch mit klarem Marken-Rot.';
+    visualInput.dispatchEvent(new Event('input'));
+
+    const colorInput = el.querySelector('#style-add-color') as HTMLInputElement;
+    colorInput.value = '#12AB34';
+    colorInput.dispatchEvent(new Event('input'));
+    findButton(el, 'Farbe hinzufügen').click();
+    await settle(fixture);
+
+    findButton(el, 'Stil speichern & aktivieren').click();
+    await settle(fixture);
+
+    const saveReq = requests.find((r) => r.method === 'PUT' && r.url === '/api/media/style');
+    expect(saveReq).toBeTruthy();
+    const payload = JSON.parse(String(saveReq?.body)) as {
+      profile: BrandStyleProfile;
+      applyToDefaults: boolean;
+      applyToAutopilot: boolean;
+    };
+    expect(payload.applyToDefaults).toBe(true);
+    expect(payload.applyToAutopilot).toBe(true);
+    expect(payload.profile.visualStyle).toBe('Minimalistisch mit klarem Marken-Rot.');
+    expect(payload.profile.colorPalette).toContain('#12AB34');
+    expect(toast.success).toHaveBeenCalled();
+  });
+
+  it('supports manual captions import fallback', async () => {
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'POST /api/media/style/import': () => jsonResponse({ profile: importedProfile }),
+      },
+    });
+
+    clickTab(el, 'Stil-Import');
+    await settle(fixture);
+
+    const textarea = el.querySelector('#style-manual-captions') as HTMLTextAreaElement;
+    textarea.value = 'Erster Beispielpost #zenit\nZweiter Post mit Tipp!';
+    textarea.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Captions analysieren').click();
+    await settle(fixture);
+
+    const importReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/media/style/import',
+    );
+    expect(JSON.parse(String(importReq?.body))).toEqual({
+      manualCaptions: ['Erster Beispielpost #zenit', 'Zweiter Post mit Tipp!'],
+    });
+  });
+
+  it('loads optimal defaults and saves settings with version check', async () => {
+    const { fixture, el, requests, toast } = await setup({
+      routes: {
+        'PUT /api/media/settings': () => jsonResponse({ version: 4, config: optimalConfig }),
+      },
+    });
+
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+
+    findButton(el, 'Optimal-Standard laden').click();
+    await settle(fixture);
+
+    expect((el.querySelector('#cfg-s3-bucket') as HTMLInputElement).value).toBe(
+      'zenitcast-optimal',
+    );
+    expect((el.querySelector('#cfg-ap-time') as HTMLInputElement).value).toBe('08:30');
+
+    findButton(el, 'Konfiguration speichern').click();
+    await settle(fixture);
+
+    const putReq = requests.find((r) => r.method === 'PUT' && r.url === '/api/media/settings');
+    expect(putReq).toBeTruthy();
+    const body = JSON.parse(String(putReq?.body)) as { version: number; config: MediaConfigDoc };
+    expect(body.version).toBe(3);
+    expect(body.config.storage?.backend).toBe('hybrid');
+    expect(body.config.storage?.s3?.bucket).toBe('zenitcast-optimal');
+    expect(toast.success).toHaveBeenCalled();
+  });
+
+  it('shows German 409 conflict toast and reloads settings', async () => {
+    const { fixture, el, requests, toast } = await setup({
+      routes: {
+        'PUT /api/media/settings': () =>
+          jsonResponse({ error: { code: 'version_conflict', message: 'stale' } }, 409),
+      },
+    });
+
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+    const initialGets = requests.filter((r) => r.url === '/api/media/settings').length;
+
+    findButton(el, 'Konfiguration speichern').click();
+    await settle(fixture);
+
+    expect(toast.error).toHaveBeenCalledWith(
+      'Die Konfiguration wurde inzwischen von jemand anderem geändert. Die aktuellen Werte werden neu geladen.',
+    );
+    expect(
+      requests.filter((r) => r.method === 'GET' && r.url === '/api/media/settings').length,
+    ).toBeGreaterThan(initialGets);
+  });
+
+  it('requires ZDialog confirmation before switching autopilot to vollautonom', async () => {
+    const { fixture, el, confirm } = await setup({ confirmResult: false });
+
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+
+    const radios = [
+      ...el.querySelectorAll('input[name="autopilot-safety-mode"]'),
+    ] as HTMLInputElement[];
+    const autoRadio = radios.find((r) => r.value === 'autonomous')!;
+    autoRadio.click();
+    autoRadio.dispatchEvent(new Event('change'));
+    await settle(fixture);
+
+    expect(confirm).toHaveBeenCalled();
+    expect(autoRadio.checked).toBe(false);
+  });
+
+  it('renders grouped backend data requirements with callback URLs and scopes', async () => {
+    const { fixture, el } = await setup();
+
+    clickTab(el, 'Backend-Daten & Anleitung');
+    await settle(fixture);
+
+    const text = el.textContent ?? '';
+    expect(text).toContain('Infrastruktur');
+    expect(text).toContain('Instagram / Meta');
+    expect(text).toContain('Google Flow');
+    expect(text).toContain('S3-Speicher');
+    expect(text).toContain('ZENITCAST_PUBLIC_URL');
+    expect(
+      (el.querySelector('#req-scopes-meta-oauth') as HTMLInputElement).value,
+    ).toContain('instagram_content_publish');
+    expect(
+      (el.querySelector('#req-cb-meta-oauth') as HTMLInputElement).value,
+    ).toBe('https://cast.zenit.hosting/api/accounts/oauth/meta/callback');
+  });
+
+  it('enforces read-only guards for EDITOR and REVIEWER', async () => {
+    const ed = await setup({
+      user: editor,
+      styleState: { ...sampleStyleState, profile: importedProfile },
+    });
+    clickTab(ed.el, 'Stil-Import');
+    await settle(ed.fixture);
+    expect(ed.el.textContent).toContain('Vorschau-Modus (Redaktion)');
+    expect(ed.el.textContent).not.toContain('Stil speichern & aktivieren');
+
+    clickTab(ed.el, 'Optimal-Konfiguration');
+    await settle(ed.fixture);
+    const buttons = [...ed.el.querySelectorAll('button')].map((b) => b.textContent?.trim());
+    expect(buttons).not.toContain('Konfiguration speichern');
+    expect((ed.el.querySelector('#cfg-s3-bucket') as HTMLInputElement).readOnly).toBe(true);
+
+    TestBed.resetTestingModule();
+    const rev = await setup({ user: reviewer });
+    clickTab(rev.el, 'Stil-Import');
+    await settle(rev.fixture);
+    expect(rev.el.textContent).toContain('Schreibgeschützte Ansicht');
+    expect(findButton(rev.el, 'Stil aus Konto analysieren').disabled).toBe(true);
+  });
+});

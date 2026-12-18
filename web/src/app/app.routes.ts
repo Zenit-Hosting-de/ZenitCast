@@ -65,6 +65,11 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/insights').then((m) => m.InsightsPage),
       },
       {
+        path: 'studio',
+        title: 'Stil & Autonomie · ZenitCast',
+        loadComponent: () => import('./pages/studio').then((m) => m.StudioPage),
+      },
+      {
         path: 'accounts',
         title: 'Konten · ZenitCast',
         loadComponent: () => import('./pages/accounts').then((m) => m.AccountsPage),

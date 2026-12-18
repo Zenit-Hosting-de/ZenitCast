@@ -927,3 +927,196 @@ export interface GoogleFlowResult {
   videoAsset: MediaAsset;
   jobId: string;
 }
+
+/** One analyzed post sample returned by the brand style importer. */
+export interface BrandStyleSample {
+  id: string;
+  mediaType: string;
+  permalink?: string;
+  captionPreview?: string;
+  likes?: number;
+  comments?: number;
+  timestamp?: string;
+}
+
+/** Extracted or edited brand visual & editorial style profile. */
+export interface BrandStyleProfile {
+  sourceAccountId?: string;
+  sourcePlatform?: string;
+  sourceHandle?: string;
+  sampleCount: number;
+  analyzedImages: number;
+  visualStyle: string;
+  colorPalette: string[];
+  lightingMood?: string;
+  composition?: string;
+  preferredAspectRatio?: string;
+  preferredMediaKind?: string;
+  tone?: string;
+  writingStyle?: string;
+  emojiUsage?: string;
+  ctaStyle?: string;
+  signatureHashtags: string[];
+  doRules: string[];
+  dontRules: string[];
+  topSamples: BrandStyleSample[];
+  importedAt: string;
+}
+
+/** Connected social account eligible for brand style import. */
+export interface StyleImportAccount {
+  id: string;
+  platform: string;
+  target?: string;
+  displayName: string;
+  handle?: string;
+  status: string;
+  recommended?: boolean;
+}
+
+/** Answer of GET /api/media/style. */
+export interface BrandStyleState {
+  profile?: BrandStyleProfile;
+  brandVisualStyle: string;
+  accounts: StyleImportAccount[];
+}
+
+export type SetupGuideStepStatus = 'ready' | 'action_needed' | 'optional';
+
+/** One step card of the interactive /studio setup assistant. */
+export interface SetupGuideStep {
+  id: string;
+  title: string;
+  status: SetupGuideStepStatus;
+  summary: string;
+  route?: string;
+  optimalDefault?: string;
+}
+
+/** Live backend configuration requirement displayed in the /studio guide tab. */
+export interface BackendDataRequirement {
+  id: string;
+  category: string;
+  name: string;
+  required: boolean;
+  configured: boolean;
+  source: string;
+  keyName: string;
+  whereToGet: string;
+  howBackendUsesIt: string;
+  optimalDefault?: string;
+  callbackUrl?: string;
+  scopes?: string[];
+}
+
+/** Answer of GET /api/media/setup-guide. */
+export interface SetupGuideResponse {
+  readinessPercent: number;
+  completedSteps: number;
+  totalSteps: number;
+  autonomousReady: boolean;
+  steps: SetupGuideStep[];
+  requirements: BackendDataRequirement[];
+}
+
+export interface MediaProviderConfigDoc {
+  enabled: boolean;
+  baseUrl?: string;
+  defaultImageModel?: string;
+  defaultVideoModel?: string;
+  defaultAudioModel?: string;
+  defaultVoiceId?: string;
+  gcpProjectId?: string;
+  gcpLocation?: string;
+  timeoutSeconds?: number;
+  allowPrivate?: boolean;
+}
+
+export interface MediaRoutingConfigDoc {
+  image?: string[];
+  video?: string[];
+  imageToVideo?: string[];
+  audioTts?: string[];
+  audioSfx?: string[];
+  audioMusic?: string[];
+}
+
+export interface MediaDefaultsConfigDoc {
+  aspectRatios?: Record<string, string>;
+  audioEnabledByDefault: boolean;
+  autoMuxAudioWithVideo: boolean;
+  maxImageMB?: number;
+  maxVideoMB?: number;
+  maxAudioMB?: number;
+  maxAssetsPerDraft?: number;
+  retentionDays?: number;
+  brandVisualStyle?: string;
+}
+
+export interface MediaS3ConfigDoc {
+  endpoint?: string;
+  region?: string;
+  bucket?: string;
+  prefix?: string;
+  pathStyle: boolean;
+  allowPrivate?: boolean;
+  timeoutSeconds?: number;
+  localMirror: boolean;
+}
+
+export interface MediaStorageConfigDoc {
+  backend?: StorageBackend;
+  retentionDays?: number;
+  s3?: MediaS3ConfigDoc;
+}
+
+export interface MediaAutopilotConfigDoc {
+  enabled: boolean;
+  dailyTime?: string;
+  lookbackDays?: number;
+  maxPostsPerDay?: number;
+  targetPlatforms?: string[];
+  preferredMediaKind?: AutopilotMediaKind;
+  useImportedStyle?: boolean;
+  includeAudio: boolean;
+  autoApprove: boolean;
+  autoSchedule: boolean;
+}
+
+/** Typed mirror of the Go settings.MediaConfig document (zero secrets). */
+export interface MediaConfigDoc {
+  providers: Record<string, MediaProviderConfigDoc>;
+  mcpServers: Record<string, unknown>[];
+  routing: MediaRoutingConfigDoc;
+  defaults: MediaDefaultsConfigDoc;
+  storage?: MediaStorageConfigDoc;
+  autopilot?: MediaAutopilotConfigDoc;
+  brandStyle?: BrandStyleProfile;
+}
+
+/** Answer of GET /api/media/settings. */
+export interface MediaSettingsResponse {
+  version: number;
+  config: MediaConfigDoc;
+  optimalDefaults: MediaConfigDoc;
+}
+
+export interface StyleImportRequest {
+  accountId?: string;
+  limit?: number;
+  manualCaptions?: string[];
+  styleNotes?: string;
+}
+
+export interface SaveStyleRequest {
+  profile: BrandStyleProfile;
+  applyToDefaults?: boolean;
+  applyToAutopilot?: boolean;
+}
+
+export interface SaveMediaSettingsRequest {
+  version: number;
+  config?: MediaConfigDoc;
+  resetToOptimal?: boolean;
+  comment?: string;
+}

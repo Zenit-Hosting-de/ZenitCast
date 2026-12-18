@@ -250,7 +250,358 @@ export interface MockState {
     startedAt: string;
     finishedAt?: string;
   }[];
+  brandStyle: {
+    profile?: MockBrandStyleProfile;
+    brandVisualStyle: string;
+    accounts: MockStyleImportAccount[];
+  };
+  mediaConfigVersion: number;
+  mediaConfig: MockMediaConfigDoc;
   unhandled: string[];
+}
+
+interface MockBrandStyleSample {
+  id: string;
+  mediaType: string;
+  permalink?: string;
+  captionPreview?: string;
+  likes?: number;
+  comments?: number;
+  timestamp?: string;
+}
+
+interface MockBrandStyleProfile {
+  sourceAccountId?: string;
+  sourcePlatform?: string;
+  sourceHandle?: string;
+  sampleCount: number;
+  analyzedImages: number;
+  visualStyle: string;
+  colorPalette: string[];
+  lightingMood?: string;
+  composition?: string;
+  preferredAspectRatio?: string;
+  preferredMediaKind?: string;
+  tone?: string;
+  writingStyle?: string;
+  emojiUsage?: string;
+  ctaStyle?: string;
+  signatureHashtags: string[];
+  doRules: string[];
+  dontRules: string[];
+  topSamples: MockBrandStyleSample[];
+  importedAt: string;
+}
+
+interface MockStyleImportAccount {
+  id: string;
+  platform: string;
+  target?: string;
+  displayName: string;
+  handle?: string;
+  status: string;
+  recommended?: boolean;
+}
+
+interface MockMediaConfigDoc {
+  providers: Record<
+    string,
+    {
+      enabled: boolean;
+      baseUrl: string;
+      defaultImageModel?: string;
+      defaultVideoModel?: string;
+      defaultAudioModel?: string;
+      defaultVoiceId?: string;
+      gcpProjectId?: string;
+      gcpLocation?: string;
+      timeoutSeconds: number;
+      allowPrivate: boolean;
+    }
+  >;
+  mcpServers: Record<string, unknown>[];
+  routing: {
+    image: string[];
+    video: string[];
+    imageToVideo: string[];
+    audioTts: string[];
+    audioSfx: string[];
+    audioMusic: string[];
+  };
+  defaults: {
+    aspectRatios: Record<string, string>;
+    audioEnabledByDefault: boolean;
+    autoMuxAudioWithVideo: boolean;
+    maxImageMB: number;
+    maxVideoMB: number;
+    maxAudioMB: number;
+    maxAssetsPerDraft: number;
+    retentionDays: number;
+    brandVisualStyle: string;
+  };
+  storage: {
+    backend: 'local' | 's3' | 'hybrid';
+    retentionDays: number;
+    s3: {
+      endpoint: string;
+      region: string;
+      bucket: string;
+      prefix: string;
+      pathStyle: boolean;
+      allowPrivate: boolean;
+      timeoutSeconds: number;
+      localMirror: boolean;
+    };
+  };
+  autopilot: {
+    enabled: boolean;
+    dailyTime: string;
+    lookbackDays: number;
+    maxPostsPerDay: number;
+    targetPlatforms: string[];
+    preferredMediaKind: 'auto' | 'none' | 'image' | 'video' | 'audio';
+    useImportedStyle: boolean;
+    includeAudio: boolean;
+    autoApprove: boolean;
+    autoSchedule: boolean;
+  };
+  brandStyle?: MockBrandStyleProfile;
+}
+
+function optimalMediaConfig(): MockMediaConfigDoc {
+  return {
+    providers: {
+      openart: {
+        enabled: false,
+        baseUrl: 'https://api.openart.ai/v1',
+        defaultImageModel: '',
+        defaultVideoModel: '',
+        defaultAudioModel: '',
+        defaultVoiceId: '',
+        timeoutSeconds: 300,
+        allowPrivate: false,
+      },
+      gemini: {
+        enabled: false,
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        defaultImageModel: 'gemini-2.5-flash-image',
+        defaultVideoModel: 'veo-3.1-generate-preview',
+        defaultAudioModel: '',
+        defaultVoiceId: '',
+        gcpProjectId: '',
+        gcpLocation: 'us-central1',
+        timeoutSeconds: 300,
+        allowPrivate: false,
+      },
+      openai: {
+        enabled: false,
+        baseUrl: 'https://api.openai.com/v1',
+        defaultImageModel: '',
+        defaultVideoModel: '',
+        defaultAudioModel: '',
+        defaultVoiceId: '',
+        timeoutSeconds: 180,
+        allowPrivate: false,
+      },
+      elevenlabs: {
+        enabled: false,
+        baseUrl: 'https://api.elevenlabs.io/v1',
+        defaultAudioModel: '',
+        defaultVoiceId: '',
+        timeoutSeconds: 120,
+        allowPrivate: false,
+      },
+      custom: {
+        enabled: false,
+        baseUrl: '',
+        defaultImageModel: '',
+        defaultVideoModel: '',
+        defaultAudioModel: '',
+        defaultVoiceId: '',
+        timeoutSeconds: 120,
+        allowPrivate: false,
+      },
+    },
+    mcpServers: [],
+    routing: {
+      image: ['gemini', 'openai', 'openart'],
+      video: ['gemini', 'openart', 'openai'],
+      imageToVideo: ['openart', 'gemini'],
+      audioTts: ['elevenlabs', 'openai'],
+      audioSfx: ['elevenlabs'],
+      audioMusic: ['elevenlabs'],
+    },
+    defaults: {
+      aspectRatios: {
+        meta: '4:5',
+        instagram: '4:5',
+        facebook: '16:9',
+        x: '16:9',
+        linkedin: '16:9',
+        mastodon: '16:9',
+        bluesky: '16:9',
+        discord: '16:9',
+        reddit: '16:9',
+      },
+      audioEnabledByDefault: false,
+      autoMuxAudioWithVideo: false,
+      maxImageMB: 16,
+      maxVideoMB: 200,
+      maxAudioMB: 32,
+      maxAssetsPerDraft: 12,
+      retentionDays: 60,
+      brandVisualStyle: '',
+    },
+    storage: {
+      backend: 'local',
+      retentionDays: 60,
+      s3: {
+        endpoint: '',
+        region: 'eu-central-1',
+        bucket: '',
+        prefix: 'zenitcast/media',
+        pathStyle: true,
+        allowPrivate: false,
+        timeoutSeconds: 60,
+        localMirror: true,
+      },
+    },
+    autopilot: {
+      enabled: false,
+      dailyTime: '09:00',
+      lookbackDays: 60,
+      maxPostsPerDay: 1,
+      targetPlatforms: ['mastodon', 'bluesky'],
+      preferredMediaKind: 'auto',
+      useImportedStyle: true,
+      includeAudio: false,
+      autoApprove: false,
+      autoSchedule: false,
+    },
+  };
+}
+
+function buildInitialMediaConfig(): MockMediaConfigDoc {
+  const cfg = optimalMediaConfig();
+  cfg.providers['gemini'].enabled = true;
+  cfg.providers['gemini'].gcpProjectId = 'zenit-gcp';
+  cfg.providers['gemini'].gcpLocation = 'us-central1';
+  cfg.storage = {
+    backend: 'hybrid',
+    retentionDays: 60,
+    s3: {
+      endpoint: 'https://s3.example.org',
+      region: 'eu-central-1',
+      bucket: 'zenitcast-media',
+      prefix: 'prod/',
+      pathStyle: true,
+      allowPrivate: false,
+      timeoutSeconds: 60,
+      localMirror: true,
+    },
+  };
+  cfg.autopilot = {
+    enabled: true,
+    dailyTime: '08:30',
+    lookbackDays: 60,
+    maxPostsPerDay: 1,
+    targetPlatforms: ['mastodon', 'bluesky'],
+    preferredMediaKind: 'auto',
+    useImportedStyle: true,
+    includeAudio: false,
+    autoApprove: false,
+    autoSchedule: false,
+  };
+  return cfg;
+}
+
+function buildImportedStyleProfile(
+  account: MockStyleImportAccount | undefined,
+  styleNotes: string,
+  manualCaptions: string[],
+): MockBrandStyleProfile {
+  if (!account && manualCaptions.length > 0) {
+    return {
+      sourcePlatform: 'manual',
+      sourceHandle: 'manuell',
+      sampleCount: manualCaptions.length,
+      analyzedImages: 0,
+      visualStyle:
+        styleNotes ||
+        'Moderner, aufgeräumter Tech-Editorial-Stil mit klaren Flächen und hohem Kontrast.',
+      colorPalette: ['#0F172A', '#2563EB', '#38BDF8', '#10B981', '#F8FAFC'],
+      lightingMood: 'Klar & ausgewogen',
+      composition: 'Ruhige Bildaufteilung mit Fokus auf Produkt und Typografie',
+      preferredAspectRatio: '4:5',
+      preferredMediaKind: 'image',
+      tone: 'Direkt & per Du',
+      writingStyle: 'Kompakte Sätze mit klarem Nutzenfokus',
+      emojiUsage: 'Sparsam',
+      ctaStyle: 'Frage oder kurzer Link-Hinweis',
+      signatureHashtags: ['zenitcast', 'hosting', 'cloud', 'devtools'],
+      doRules: ['Klaren Nutzen im ersten Satz nennen', 'Ruhigen Hintergrund mit Fokus nutzen'],
+      dontRules: ['Keine überladenen Textblöcke', 'Keine grellen Neon-Effekte'],
+      topSamples: manualCaptions.slice(0, 5).map((cap, idx) => ({
+        id: `manual-${idx + 1}`,
+        mediaType: 'text',
+        captionPreview: cap.slice(0, 120),
+        timestamp: NOW,
+      })),
+      importedAt: NOW,
+    };
+  }
+
+  return {
+    sourceAccountId: account?.id ?? '11111111-1111-4111-8111-111111111111',
+    sourcePlatform: account?.platform ?? 'meta',
+    sourceHandle: account?.handle ?? '@zenit.hosting',
+    sampleCount: 12,
+    analyzedImages: 10,
+    visualStyle:
+      styleNotes ||
+      'Kühler, kontrastreicher Cloud-Editorial-Stil mit klaren blauen Akzenten, aufgeräumten Produktansichten und ruhiger Typografie.',
+    colorPalette: ['#0F172A', '#1D4ED8', '#38BDF8', '#14B8A6', '#E2E8F0'],
+    lightingMood: 'Dunkel & kontrastreich',
+    composition: 'Hochformat-Karten mit klarer Mitte und großzügigem Rand',
+    preferredAspectRatio: '4:5',
+    preferredMediaKind: 'video',
+    tone: 'Direkt, freundlich & per Du',
+    writingStyle: 'Kurze Hook-Zeile, 2–3 prägnante Nutzenpunkte',
+    emojiUsage: 'Sparsam',
+    ctaStyle: 'Direkter Link- & Kommentar-Impuls',
+    signatureHashtags: ['zenithosting', 'cloud', 'devops', 'performance', 'socialmedia'],
+    doRules: [
+      '4:5 Hochformat für Reels und Feed-Grafiken bevorzugen',
+      'Kühles Tiefblau (#0F172A) mit cyanfarbenen Akzenten kombinieren',
+      'Kurze, aktive Sätze per Du im Einstieg verwenden',
+    ],
+    dontRules: [
+      'Keine überladenen Collagen mit mehr als zwei Fokus-Elementen',
+      'Keine aggressiven Werbe-Versprechen oder durchgehende Großschreibung',
+      'Keine mehr als 5 Hashtags pro Beitrag stapeln',
+    ],
+    topSamples: [
+      {
+        id: 'ig-1',
+        mediaType: 'video',
+        permalink: 'https://instagram.com/p/zenit-reel-1',
+        captionPreview: 'So deployen wir neue Server-Cluster in unter 60 Sekunden.',
+        likes: 412,
+        comments: 38,
+        timestamp: '2026-12-05T10:00:00Z',
+      },
+      {
+        id: 'ig-2',
+        mediaType: 'image',
+        permalink: 'https://instagram.com/p/zenit-post-2',
+        captionPreview: '3 Performance-Tipps für dein Hosting-Setup.',
+        likes: 298,
+        comments: 21,
+        timestamp: '2026-12-02T14:30:00Z',
+      },
+    ],
+    importedAt: NOW,
+  };
 }
 
 const IDEA = {
@@ -527,6 +878,30 @@ function initialState(options: MockOptions): MockState {
         finishedAt: '2026-12-07T07:31:05Z',
       },
     ],
+    brandStyle: {
+      brandVisualStyle: '',
+      accounts: [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          platform: 'meta',
+          target: 'instagram',
+          displayName: 'Zenit Hosting Instagram',
+          handle: '@zenit.hosting',
+          status: 'connected',
+          recommended: true,
+        },
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          platform: 'bluesky',
+          displayName: 'ZenitCast Bluesky',
+          handle: 'zenitcast.bsky.social',
+          status: 'connected',
+          recommended: false,
+        },
+      ],
+    },
+    mediaConfigVersion: 1,
+    mediaConfig: buildInitialMediaConfig(),
     unhandled: [],
   };
 }
@@ -1778,6 +2153,291 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       };
       state.media.push(keyframeAsset, videoAsset);
       return json(route, { keyframeAsset, videoAsset, jobId }, 202);
+    }
+
+    // Studio: Setup Guide, Brand Style Import & Optimal Settings (6 endpoints)
+    if (key === 'GET /media/setup-guide') {
+      const hasInstagram = state.brandStyle.accounts.some(
+        (a) => a.platform === 'meta' && a.target === 'instagram' && a.status === 'connected',
+      );
+      const hasStyle = Boolean(state.brandStyle.profile || state.brandStyle.brandVisualStyle);
+      const hasGoogle = state.googleOAuthStatus.connected;
+      const hasS3 = state.storageStatus.configured && state.storageStatus.backend !== 'local';
+      const autopilotReady = state.autopilotStatus.enabled;
+      const autonomousReady = hasS3 && autopilotReady;
+      const steps = [
+        {
+          id: 'account',
+          title: 'Instagram / Social-Konto verbinden',
+          status: hasInstagram ? 'ready' : 'action_needed',
+          summary: hasInstagram
+            ? 'Instagram-Business-Konto @zenit.hosting ist verbunden.'
+            : 'Verbinde ein Instagram-Business- oder Bluesky-Konto für Stil-Import und Veröffentlichung.',
+          route: '/accounts',
+          optimalDefault: 'Instagram Professional + Bluesky',
+        },
+        {
+          id: 'style',
+          title: 'Markenstil importieren',
+          status: hasStyle ? 'ready' : 'action_needed',
+          summary: hasStyle
+            ? 'Importiertes Farb- und Textprofil ist für KI-Prompts aktiv.'
+            : 'Analysiere deine letzten Posts und übernimm Farben, Tonalität und Hashtags.',
+          optimalDefault: 'Instagram-Analyse (12 Beiträge)',
+        },
+        {
+          id: 'google',
+          title: 'Google Flow (Bild- & Video-KI) verbinden',
+          status: hasGoogle ? 'ready' : 'action_needed',
+          summary: hasGoogle
+            ? 'Google-Konto ist über OAuth 2.0 verbunden (Nano Banana & Veo aktiv).'
+            : 'Verbinde ein Google-Konto für Nano Banana (Bilder) und Veo 3.1 (Videos).',
+          route: '/media-ai',
+          optimalDefault: 'gemini-2.5-flash-image + veo-3.1-generate-preview',
+        },
+        {
+          id: 'autonomous',
+          title: 'S3 60-Tage-Speicher & Täglicher Autopilot',
+          status: autonomousReady ? 'ready' : 'optional',
+          summary: autonomousReady
+            ? 'S3-Hybrid-Speicher (60 Tage) und täglicher Autopilot sind einsatzbereit.'
+            : 'Optional: S3-Speicher und täglichen Autopilot für autonomen Betrieb aktivieren.',
+          route: '/insights',
+          optimalDefault: 'Hybrid-Speicher (60 Tage) + Review-First um 09:00',
+        },
+      ];
+      const completedSteps = steps.filter((s) => s.status === 'ready').length;
+      const totalSteps = steps.length;
+      const readinessPercent = Math.round((completedSteps / totalSteps) * 100);
+      return json(route, {
+        readinessPercent,
+        completedSteps,
+        totalSteps,
+        autonomousReady,
+        steps,
+        requirements: [
+          {
+            id: 'infra-public-url',
+            category: 'infrastructure',
+            name: 'Öffentliche Basis-URL',
+            required: true,
+            configured: true,
+            source: 'env',
+            keyName: 'ZENITCAST_PUBLIC_URL',
+            whereToGet: 'Deine HTTPS-Domain der ZenitCast-Installation (z. B. https://cast.example.com).',
+            howBackendUsesIt: 'Erzeugt OAuth-Redirect-URIs und öffentliche Medienlinks für Instagram/Meta.',
+            optimalDefault: 'https://cast.example.com',
+          },
+          {
+            id: 'infra-data-dir',
+            category: 'infrastructure',
+            name: 'Lokales Datenverzeichnis',
+            required: true,
+            configured: true,
+            source: 'env',
+            keyName: 'ZENITCAST_DATA_DIR',
+            whereToGet: 'Server-Pfad mit Schreibrechten für den ZenitCast-Dienst.',
+            howBackendUsesIt: 'Speichert lokale Medien-Spiegelkopien und temporäre Artefakte.',
+            optimalDefault: '/var/lib/zenitcast',
+          },
+          {
+            id: 'meta-oauth',
+            category: 'instagram',
+            name: 'Meta / Instagram OAuth-App',
+            required: true,
+            configured: hasInstagram,
+            source: 'oauth',
+            keyName: 'META_APP_ID / META_APP_SECRET',
+            whereToGet: 'Meta for Developers → Eigene App → Facebook Login & Instagram Graph API.',
+            howBackendUsesIt: 'Liest Posts für den Stil-Import und veröffentlicht 4:5-Bilder/Reels.',
+            optimalDefault: 'Instagram Professional Konto (4:5)',
+            callbackUrl: 'https://cast.example.com/api/oauth/meta/callback',
+            scopes: [
+              'pages_show_list',
+              'pages_read_engagement',
+              'pages_manage_posts',
+              'read_insights',
+              'instagram_basic',
+              'instagram_content_publish',
+              'instagram_manage_insights',
+              'business_management',
+            ],
+          },
+          {
+            id: 'google-oauth',
+            category: 'google_flow',
+            name: 'Google Flow OAuth 2.0 Client (PKCE)',
+            required: true,
+            configured: state.googleOAuthStatus.connected,
+            source: 'oauth',
+            keyName: 'media.google.oauth.client',
+            whereToGet: 'Google Cloud Console → APIs & Dienste → Anmeldedaten → OAuth-Client-ID.',
+            howBackendUsesIt: 'Authentifiziert ein einzelnes Google-Konto für Nano Banana & Veo 3.1.',
+            optimalDefault: 'gemini-2.5-flash-image + veo-3.1-generate-preview',
+            callbackUrl: state.googleOAuthStatus.redirectUri,
+            scopes: [
+              'openid',
+              'email',
+              'profile',
+              'https://www.googleapis.com/auth/cloud-platform',
+              'https://www.googleapis.com/auth/generative-language.retriever',
+            ],
+          },
+          {
+            id: 's3-credentials',
+            category: 's3_storage',
+            name: 'S3 Object Storage (60-Tage-Aufbewahrung)',
+            required: false,
+            configured: hasS3,
+            source: 'vault',
+            keyName: 'media.storage',
+            whereToGet: 'AWS S3, Hetzner Object Storage, Cloudflare R2 oder MinIO.',
+            howBackendUsesIt: 'Archiviert Medien verschlüsselt im Hybrid-/S3-Modus mit automatischer 60-Tage-Bereinigung.',
+            optimalDefault: 'hybrid, eu-central-1, retentionDays: 60',
+          },
+          {
+            id: 'providers-openai',
+            category: 'providers_mcp',
+            name: 'Optionale Anbieter & MCP-Server',
+            required: false,
+            configured: state.mediaProviders.some((p) => p.configured),
+            source: 'vault',
+            keyName: 'media.provider.*',
+            whereToGet: 'OpenAI-, ElevenLabs- oder eigene MCP-Server-Zugangsdaten.',
+            howBackendUsesIt: 'Ergänzt Fallback-Bild-/Audio-Generierung und spezialisierte MCP-Tools.',
+            optimalDefault: 'Optional als Fallback hinter Google Flow',
+          },
+          {
+            id: 'autopilot-config',
+            category: 'autopilot',
+            name: 'Täglicher Autopilot & 60-Tage-Insights',
+            required: false,
+            configured: autopilotReady,
+            source: 'ui',
+            keyName: 'media.autopilot',
+            whereToGet: 'Direkt hier im Tab „Optimal-Konfiguration“ einstellbar.',
+            howBackendUsesIt: 'Erzeugt täglich eine Idee samt Entwurf auf Basis der besten 60-Tage-Posts.',
+            optimalDefault: '09:00 Uhr, lookbackDays: 60, Review-First',
+          },
+        ],
+      });
+    }
+    if (key === 'GET /media/style') {
+      return json(route, {
+        profile: state.brandStyle.profile,
+        brandVisualStyle: state.brandStyle.brandVisualStyle,
+        accounts: state.brandStyle.accounts,
+      });
+    }
+    if (key === 'POST /media/style/import') {
+      if (state.user.role === 'REVIEWER') {
+        return error(
+          route,
+          403,
+          'forbidden',
+          'Nur Redaktion und Admins dürfen den Markenstil analysieren.',
+        );
+      }
+      const accountId = typeof b['accountId'] === 'string' ? b['accountId'] : undefined;
+      const styleNotes = typeof b['styleNotes'] === 'string' ? b['styleNotes'].trim() : '';
+      const manualCaptions = Array.isArray(b['manualCaptions'])
+        ? b['manualCaptions'].map((c) => String(c).trim()).filter(Boolean)
+        : [];
+      const account = accountId
+        ? state.brandStyle.accounts.find((a) => a.id === accountId)
+        : undefined;
+      const profile = buildImportedStyleProfile(account, styleNotes, manualCaptions);
+      return json(route, { profile });
+    }
+    if (key === 'PUT /media/style') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen den Markenstil speichern.');
+      }
+      const profile = b['profile'] as MockBrandStyleProfile | undefined;
+      if (!profile || !Array.isArray(profile.colorPalette)) {
+        return error(route, 422, 'invalid', 'Stil-Profil ist unvollständig.');
+      }
+      state.brandStyle.profile = profile;
+      state.mediaConfig.brandStyle = profile;
+      const applyToDefaults = b['applyToDefaults'] !== false;
+      if (applyToDefaults) {
+        state.brandStyle.brandVisualStyle = profile.visualStyle;
+        state.mediaConfig.defaults.brandVisualStyle = profile.visualStyle;
+        if (profile.preferredAspectRatio) {
+          state.mediaConfig.defaults.aspectRatios['meta'] = profile.preferredAspectRatio;
+          state.mediaConfig.defaults.aspectRatios['instagram'] = profile.preferredAspectRatio;
+        }
+      }
+      if (b['applyToAutopilot'] === true) {
+        state.mediaConfig.autopilot.useImportedStyle = true;
+        if (
+          profile.preferredMediaKind === 'image' ||
+          profile.preferredMediaKind === 'video' ||
+          profile.preferredMediaKind === 'audio'
+        ) {
+          state.mediaConfig.autopilot.preferredMediaKind = profile.preferredMediaKind;
+          state.autopilotStatus.preferredMediaKind = profile.preferredMediaKind;
+        }
+      }
+      state.mediaConfigVersion += 1;
+      return json(route, { profile, configVersion: state.mediaConfigVersion });
+    }
+    if (key === 'GET /media/settings') {
+      return json(route, {
+        version: state.mediaConfigVersion,
+        config: state.mediaConfig,
+        optimalDefaults: optimalMediaConfig(),
+      });
+    }
+    if (key === 'PUT /media/settings') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Medien-Einstellungen speichern.');
+      }
+      if (b['version'] !== state.mediaConfigVersion) {
+        return error(
+          route,
+          409,
+          'version_conflict',
+          'Die Medien-Konfiguration wurde inzwischen geändert. Lade sie neu.',
+        );
+      }
+      let next: MockMediaConfigDoc;
+      if (b['resetToOptimal'] === true) {
+        next = optimalMediaConfig();
+        if (state.mediaConfig.brandStyle) {
+          next.brandStyle = state.mediaConfig.brandStyle;
+        }
+      } else {
+        if (!b['config'] || typeof b['config'] !== 'object') {
+          return error(route, 422, 'invalid', 'Konfiguration fehlt.');
+        }
+        next = structuredClone(b['config'] as MockMediaConfigDoc);
+      }
+      state.mediaConfig = next;
+      state.mediaConfigVersion += 1;
+      state.storageStatus = {
+        ...state.storageStatus,
+        backend: next.storage.backend,
+        bucket: next.storage.s3.bucket || undefined,
+        endpoint: next.storage.s3.endpoint || undefined,
+        region: next.storage.s3.region || undefined,
+        prefix: next.storage.s3.prefix || undefined,
+        retentionDays: next.storage.retentionDays,
+        localMirror: next.storage.s3.localMirror,
+      };
+      state.autopilotStatus = {
+        ...state.autopilotStatus,
+        enabled: next.autopilot.enabled,
+        dailyTime: next.autopilot.dailyTime,
+        lookbackDays: next.autopilot.lookbackDays,
+        maxPostsPerDay: next.autopilot.maxPostsPerDay,
+        targetPlatforms: next.autopilot.targetPlatforms,
+        preferredMediaKind: next.autopilot.preferredMediaKind,
+        includeAudio: next.autopilot.includeAudio,
+        autoApprove: next.autopilot.autoApprove,
+        autoSchedule: next.autopilot.autoSchedule,
+      };
+      return json(route, { version: state.mediaConfigVersion, config: state.mediaConfig });
     }
 
     // Insights & Autopilot

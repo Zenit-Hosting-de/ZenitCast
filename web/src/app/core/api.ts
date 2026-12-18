@@ -11,6 +11,8 @@ import {
   AutopilotRun,
   AutopilotRunRequest,
   AutopilotStatus,
+  BrandStyleProfile,
+  BrandStyleState,
   Campaign,
   CampaignInput,
   CampaignReport,
@@ -38,12 +40,14 @@ import {
   ManualIdeaRequest,
   MediaAsset,
   MediaCapabilities,
+  MediaConfigDoc,
   MediaGenerateRequest,
   MediaGenerateResult,
   MediaKind,
   MediaPatch,
   MediaPromptRequest,
   MediaPromptSuggestion,
+  MediaSettingsResponse,
   MediaVoice,
   OAuthClientInfo,
   OAuthClientInput,
@@ -52,11 +56,14 @@ import {
   PlatformDraft,
   PlatformInfo,
   PostInsightsReport,
+  SaveMediaSettingsRequest,
+  SaveStyleRequest,
   ScheduleEntry,
   ScheduleListItem,
   ScheduleRequest,
   SessionInfo,
   SessionStarted,
+  SetupGuideResponse,
   SetupRequest,
   SetupStatus,
   Source,
@@ -67,6 +74,7 @@ import {
   StorageCredentialsRequest,
   StorageProbeResult,
   StorageStatus,
+  StyleImportRequest,
   TimeSlot,
   UpdateUserRequest,
   User,
@@ -487,6 +495,30 @@ export class Api {
   }
   startGoogleFlow(draftId: string, body: GoogleFlowRequest): Promise<GoogleFlowResult> {
     return this.http.post(`/drafts/${enc(draftId)}/media/google-flow`, body);
+  }
+
+  // Media Studio, Style Import, Optimal Settings & Setup Guide
+  mediaSetupGuide(signal?: AbortSignal): Promise<SetupGuideResponse> {
+    return this.http.get('/media/setup-guide', { signal });
+  }
+  mediaStyle(signal?: AbortSignal): Promise<BrandStyleState> {
+    return this.http.get('/media/style', { signal });
+  }
+  importMediaStyle(body: StyleImportRequest): Promise<{ profile: BrandStyleProfile }> {
+    return this.http.post('/media/style/import', body);
+  }
+  saveMediaStyle(
+    body: SaveStyleRequest,
+  ): Promise<{ profile: BrandStyleProfile; configVersion: number }> {
+    return this.http.put('/media/style', body);
+  }
+  mediaSettings(signal?: AbortSignal): Promise<MediaSettingsResponse> {
+    return this.http.get('/media/settings', { signal });
+  }
+  saveMediaSettings(
+    body: SaveMediaSettingsRequest,
+  ): Promise<{ version: number; config: MediaConfigDoc }> {
+    return this.http.put('/media/settings', body);
   }
 
   // Insights & Autopilot

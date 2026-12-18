@@ -1,0 +1,1992 @@
+import { Component, OnInit, computed, effect, inject, resource, signal } from '@angular/core';
+import { ActivatedRoute, Router } from '@angular/router';
+import {
+  ZAlert,
+  ZBadge,
+  ZButton,
+  ZDialog,
+  ZDisclosure,
+  ZEmptyState,
+  ZField,
+  ZInput,
+  ZMetric,
+  ZMetrics,
+  ZNum,
+  ZPageHeader,
+  ZPanel,
+  ZSelect,
+  ZTabGroup,
+  ZTabPanel,
+  ZTable,
+  ZTableContainer,
+  ZToast,
+  ZToggle,
+} from 'zenit-ui';
+import { Api } from '../core/api';
+import { ApiError } from '../core/api-client';
+import { BadgeStatus, formatDateTime, formatNumber, platformName, splitList } from '../core/format';
+import {
+  AutopilotMediaKind,
+  BackendDataRequirement,
+  BrandStyleProfile,
+  MediaConfigDoc,
+  MediaProviderConfigDoc,
+  SetupGuideStep,
+  SetupGuideStepStatus,
+  StorageBackend,
+  StyleImportAccount,
+} from '../core/models';
+import { Session } from '../core/session';
+import { actionErrorMessage } from '../shared/action-error';
+import { LoadError } from '../shared/load-error';
+import { Loading } from '../shared/loading';
+import { resourceValue } from '../shared/resource';
+
+type StudioTab = 'overview' | 'style' | 'settings' | 'guide';
+
+const VALID_TABS = new Set<StudioTab>(['overview', 'style', 'settings', 'guide']);
+
+const CATEGORY_ORDER: { key: string; label: string }[] = [
+  { key: 'infrastructure', label: 'Infrastruktur' },
+  { key: 'instagram', label: 'Instagram / Meta' },
+  { key: 'google_flow', label: 'Google Flow' },
+  { key: 's3_storage', label: 'S3-Speicher' },
+  { key: 'providers_mcp', label: 'Optionale Provider & MCP' },
+  { key: 'autopilot', label: 'Autopilot & Insights' },
+];
+
+const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+
+const STEP_STATUS_LABEL: Record<SetupGuideStepStatus, { label: string; badge: BadgeStatus }> = {
+  ready: { label: 'Bereit', badge: 'success' },
+  action_needed: { label: 'Einrichten', badge: 'warning' },
+  optional: { label: 'Optional', badge: 'neutral' },
+};
+
+const SOURCE_LABEL: Record<string, string> = {
+  env: 'Env',
+  vault: 'Vault',
+  oauth: 'OAuth',
+  ui: 'UI',
+};
+
+const IMAGE_MODELS = [
+  'gemini-2.5-flash-image',
+  'gemini-3-pro-image-preview',
+  'gemini-nano-banana-3',
+  'imagen-3.0-generate-002',
+];
+
+const VIDEO_MODELS = [
+  'veo-3.1-generate-preview',
+  'veo-3.0-generate-001',
+  'veo-2.0-generate-001',
+];
+
+interface SettingsFormState {
+  storageBackend: StorageBackend;
+  s3Endpoint: string;
+  s3Region: string;
+  s3Bucket: string;
+  s3Prefix: string;
+  retentionDays: number;
+  s3PathStyle: boolean;
+  s3AllowPrivate: boolean;
+  s3LocalMirror: boolean;
+  autopilotEnabled: boolean;
+  autopilotDailyTime: string;
+  autopilotLookbackDays: number;
+  autopilotMaxPostsPerDay: number;
+  autopilotMediaKind: AutopilotMediaKind;
+  autopilotUseImportedStyle: boolean;
+  autopilotIncludeAudio: boolean;
+  autopilotAutoApprove: boolean;
+  autopilotAutoSchedule: boolean;
+  defaultImageModel: string;
+  defaultVideoModel: string;
+  gcpProjectId: string;
+  gcpLocation: string;
+  brandVisualStyle: string;
+  audioEnabledByDefault: boolean;
+  autoMuxAudioWithVideo: boolean;
+  maxImageMB: number;
+  maxVideoMB: number;
+  maxAudioMB: number;
+  maxAssetsPerDraft: number;
+}
+
+const DEFAULT_SETTINGS_FORM: SettingsFormState = {
+  storageBackend: 'local',
+  s3Endpoint: '',
+  s3Region: 'eu-central-1',
+  s3Bucket: '',
+  s3Prefix: 'zenitcast/media',
+  retentionDays: 60,
+  s3PathStyle: true,
+  s3AllowPrivate: false,
+  s3LocalMirror: true,
+  autopilotEnabled: false,
+  autopilotDailyTime: '09:00',
+  autopilotLookbackDays: 60,
+  autopilotMaxPostsPerDay: 1,
+  autopilotMediaKind: 'auto',
+  autopilotUseImportedStyle: true,
+  autopilotIncludeAudio: false,
+  autopilotAutoApprove: false,
+  autopilotAutoSchedule: false,
+  defaultImageModel: 'gemini-2.5-flash-image',
+  defaultVideoModel: 'veo-3.1-generate-preview',
+  gcpProjectId: '',
+  gcpLocation: '',
+  brandVisualStyle: '',
+  audioEnabledByDefault: false,
+  autoMuxAudioWithVideo: false,
+  maxImageMB: 16,
+  maxVideoMB: 200,
+  maxAudioMB: 32,
+  maxAssetsPerDraft: 12,
+};
+
+function formFromConfig(cfg: MediaConfigDoc): SettingsFormState {
+  const gemini: Partial<MediaProviderConfigDoc> = cfg.providers?.['gemini'] ?? {};
+  const storage = cfg.storage;
+  const s3 = storage?.s3;
+  const ap = cfg.autopilot;
+  const d = cfg.defaults;
+  return {
+    storageBackend: storage?.backend ?? 'local',
+    s3Endpoint: s3?.endpoint ?? '',
+    s3Region: s3?.region ?? 'eu-central-1',
+    s3Bucket: s3?.bucket ?? '',
+    s3Prefix: s3?.prefix ?? '',
+    retentionDays: storage?.retentionDays ?? d?.retentionDays ?? 60,
+    s3PathStyle: s3?.pathStyle ?? true,
+    s3AllowPrivate: s3?.allowPrivate ?? false,
+    s3LocalMirror: s3?.localMirror ?? true,
+    autopilotEnabled: ap?.enabled ?? false,
+    autopilotDailyTime: ap?.dailyTime ?? '09:00',
+    autopilotLookbackDays: ap?.lookbackDays ?? 60,
+    autopilotMaxPostsPerDay: ap?.maxPostsPerDay ?? 1,
+    autopilotMediaKind: ap?.preferredMediaKind ?? 'auto',
+    autopilotUseImportedStyle: ap?.useImportedStyle ?? true,
+    autopilotIncludeAudio: ap?.includeAudio ?? false,
+    autopilotAutoApprove: ap?.autoApprove ?? false,
+    autopilotAutoSchedule: ap?.autoSchedule ?? false,
+    defaultImageModel: gemini.defaultImageModel ?? 'gemini-2.5-flash-image',
+    defaultVideoModel: gemini.defaultVideoModel ?? 'veo-3.1-generate-preview',
+    gcpProjectId: gemini.gcpProjectId ?? '',
+    gcpLocation: gemini.gcpLocation ?? '',
+    brandVisualStyle: d?.brandVisualStyle ?? '',
+    audioEnabledByDefault: d?.audioEnabledByDefault ?? false,
+    autoMuxAudioWithVideo: d?.autoMuxAudioWithVideo ?? false,
+    maxImageMB: d?.maxImageMB ?? 16,
+    maxVideoMB: d?.maxVideoMB ?? 200,
+    maxAudioMB: d?.maxAudioMB ?? 32,
+    maxAssetsPerDraft: d?.maxAssetsPerDraft ?? 12,
+  };
+}
+
+function mergeFormIntoConfig(base: MediaConfigDoc, f: SettingsFormState): MediaConfigDoc {
+  const existingGemini = base.providers?.['gemini'] ?? { enabled: false };
+  const nextGemini: MediaProviderConfigDoc = {
+    ...existingGemini,
+    defaultImageModel: f.defaultImageModel.trim() || undefined,
+    defaultVideoModel: f.defaultVideoModel.trim() || undefined,
+    gcpProjectId: f.gcpProjectId.trim() || undefined,
+    gcpLocation: f.gcpLocation.trim() || undefined,
+  };
+  return {
+    ...base,
+    providers: {
+      ...(base.providers ?? {}),
+      gemini: nextGemini,
+    },
+    mcpServers: base.mcpServers ?? [],
+    routing: base.routing ?? {},
+    defaults: {
+      ...(base.defaults ?? {}),
+      audioEnabledByDefault: f.audioEnabledByDefault,
+      autoMuxAudioWithVideo: f.autoMuxAudioWithVideo,
+      maxImageMB: f.maxImageMB,
+      maxVideoMB: f.maxVideoMB,
+      maxAudioMB: f.maxAudioMB,
+      maxAssetsPerDraft: f.maxAssetsPerDraft,
+      retentionDays: f.retentionDays,
+      brandVisualStyle: f.brandVisualStyle.trim() || undefined,
+    },
+    storage: {
+      backend: f.storageBackend,
+      retentionDays: f.retentionDays,
+      s3: {
+        endpoint: f.s3Endpoint.trim() || undefined,
+        region: f.s3Region.trim() || undefined,
+        bucket: f.s3Bucket.trim() || undefined,
+        prefix: f.s3Prefix.trim() || undefined,
+        pathStyle: f.s3PathStyle,
+        allowPrivate: f.s3AllowPrivate,
+        timeoutSeconds: base.storage?.s3?.timeoutSeconds ?? 60,
+        localMirror: f.s3LocalMirror,
+      },
+    },
+    autopilot: {
+      ...(base.autopilot ?? {}),
+      enabled: f.autopilotEnabled,
+      dailyTime: f.autopilotDailyTime.trim() || '09:00',
+      lookbackDays: f.autopilotLookbackDays,
+      maxPostsPerDay: f.autopilotMaxPostsPerDay,
+      preferredMediaKind: f.autopilotMediaKind,
+      useImportedStyle: f.autopilotUseImportedStyle,
+      includeAudio: f.autopilotIncludeAudio,
+      autoApprove: f.autopilotAutoApprove,
+      autoSchedule: f.autopilotAutoSchedule,
+    },
+  };
+}
+
+function splitLines(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
+  return {
+    ...p,
+    colorPalette: [...(p.colorPalette ?? [])],
+    signatureHashtags: [...(p.signatureHashtags ?? [])],
+    doRules: [...(p.doRules ?? [])],
+    dontRules: [...(p.dontRules ?? [])],
+    topSamples: [...(p.topSamples ?? [])],
+  };
+}
+
+/**
+ * Interactive /studio ("Stil & Autonomie") control center:
+ * readiness assistant, Instagram/account brand style importer,
+ * visual optimal-settings editor, and live backend data guide.
+ */
+@Component({
+  selector: 'app-studio-page',
+  imports: [
+    LoadError,
+    Loading,
+    ZAlert,
+    ZBadge,
+    ZButton,
+    ZDisclosure,
+    ZEmptyState,
+    ZField,
+    ZInput,
+    ZMetric,
+    ZMetrics,
+    ZNum,
+    ZPageHeader,
+    ZPanel,
+    ZSelect,
+    ZTabGroup,
+    ZTabPanel,
+    ZTable,
+    ZTableContainer,
+    ZToggle,
+  ],
+  styles: [
+    `
+      .studio-step-grid {
+        display: grid;
+        gap: var(--space-4);
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 34ch), 1fr));
+      }
+
+      .studio-step-card {
+        display: grid;
+        gap: var(--space-3);
+        padding: var(--space-4);
+        background: var(--surface-raised);
+        border: thin solid var(--border);
+        border-radius: var(--radius-md);
+        align-content: space-between;
+      }
+
+      .studio-card-head {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .studio-metric-badge {
+        justify-self: start;
+      }
+
+      .studio-account-list {
+        display: grid;
+        gap: var(--space-2);
+      }
+
+      .studio-account-card {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-3);
+        align-items: center;
+        justify-content: space-between;
+        padding: var(--space-3);
+        background: var(--surface-raised);
+        border: thin solid var(--border);
+        border-radius: var(--radius-sm);
+        cursor: pointer;
+      }
+
+      .studio-account-card--selected {
+        border-color: var(--accent);
+      }
+
+      .studio-account-radio {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2);
+        min-inline-size: 0;
+      }
+
+      .studio-palette-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+
+      .studio-swatch-item {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2);
+        padding: var(--space-1) var(--space-2);
+        background: var(--surface-raised);
+        border: thin solid var(--border);
+        border-radius: var(--radius-sm);
+      }
+
+      .studio-swatch {
+        inline-size: var(--space-5);
+        block-size: var(--space-5);
+        border-radius: var(--radius-sm);
+        border: thin solid var(--border);
+        flex: 0 0 auto;
+      }
+
+      .studio-color-input {
+        max-inline-size: 16ch;
+      }
+
+      .studio-limit-select {
+        max-inline-size: 24ch;
+      }
+
+      .studio-toggle-row {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .studio-copy-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+
+      .studio-copy-row input {
+        flex: 1 1 28ch;
+        min-inline-size: 0;
+      }
+
+      .studio-radio-group {
+        display: grid;
+        gap: var(--space-2);
+      }
+
+      .studio-radio-option {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--space-2);
+        padding: var(--space-3);
+        background: var(--surface-raised);
+        border: thin solid var(--border);
+        border-radius: var(--radius-sm);
+        cursor: pointer;
+      }
+
+      .studio-radio-option--selected {
+        border-color: var(--accent);
+      }
+
+      .studio-radio-option input {
+        margin-block-start: var(--space-1);
+      }
+
+      .studio-req-grid {
+        display: grid;
+        gap: var(--space-4);
+      }
+
+      .studio-req-card {
+        display: grid;
+        gap: var(--space-3);
+        padding: var(--space-4);
+        background: var(--surface-raised);
+        border: thin solid var(--border);
+        border-radius: var(--radius-md);
+      }
+
+      .studio-divider {
+        padding-block-start: var(--space-3);
+        border-block-start: thin solid var(--border);
+      }
+
+      .studio-snippet {
+        white-space: normal;
+        min-inline-size: 20ch;
+        max-inline-size: 40ch;
+      }
+    `,
+  ],
+  template: `
+    <z-page-header
+      title="Stil &amp; Autonomie"
+      sub="Einrichtungsassistent, Instagram-/Konto-Stilimport, Optimal-Konfiguration und Backend-Daten-Anleitung."
+    >
+      <button
+        zBtn="ghost"
+        type="button"
+        [loading]="guideRes.isLoading() || styleRes.isLoading() || settingsRes.isLoading()"
+        (click)="reloadAll()"
+      >
+        Aktualisieren
+      </button>
+    </z-page-header>
+
+    <z-tab-group
+      ariaLabel="Bereiche von Stil & Autonomie"
+      [value]="tab()"
+      (valueChange)="changeTab($event)"
+    >
+      <z-tab-panel value="overview" label="Übersicht & Assistent">
+        @if (guideRes.error()) {
+          <app-load-error
+            title="Der Einrichtungsassistent konnte nicht geladen werden"
+            [error]="guideRes.error()"
+            (retry)="guideRes.reload()"
+          />
+        } @else if (guideRes.isLoading() && !guideRes.hasValue()) {
+          <app-loading label="Einrichtungsstatus wird geladen" />
+        } @else if (guide(); as g) {
+          <div class="app-content">
+            <section aria-label="Bereitschafts-Kennzahlen">
+              <z-panel flush>
+                <z-metrics>
+                  <z-metric
+                    label="Bereitschaft"
+                    [value]="num(g.readinessPercent) + ' %'"
+                    [sub]="g.autonomousReady ? 'Voll einsatzbereit' : 'Schritte offen'"
+                  />
+                  <z-metric
+                    label="Schritte bereit"
+                    [value]="num(g.completedSteps) + ' / ' + num(g.totalSteps)"
+                    sub="Einrichtungs-Checkliste"
+                  />
+                  <div class="z-metric" role="group" aria-label="Autonom-Modus">
+                    <span class="z-metric__label">Autonom-Modus</span>
+                    <z-badge
+                      class="studio-metric-badge"
+                      [status]="g.autonomousReady ? 'success' : 'warning'"
+                      dot
+                      >{{ g.autonomousReady ? 'Bereit' : 'Einrichten' }}</z-badge
+                    >
+                    <span class="z-metric__sub">{{
+                      g.autonomousReady
+                        ? 'Täglicher Autopilot startklar'
+                        : 'Empfohlene Schritte prüfen'
+                    }}</span>
+                  </div>
+                  <z-metric
+                    label="Aufbewahrung"
+                    [value]="num(currentRetentionDays()) + ' Tage'"
+                    sub="Optimal-Standard: 60 Tage"
+                  />
+                </z-metrics>
+              </z-panel>
+            </section>
+
+            <z-panel title="Einrichtungs-Schritte" headingLevel="2">
+              @if (g.steps.length === 0) {
+                <z-empty-state title="Keine Einrichtungsschritte vorhanden">
+                  Der Server hat noch keine Checkliste gemeldet.
+                </z-empty-state>
+              } @else {
+                <div class="studio-step-grid">
+                  @for (step of g.steps; track step.id) {
+                    <article class="studio-step-card">
+                      <div class="app-content">
+                        <div class="studio-card-head">
+                          <h3 class="app-subheading">{{ step.title }}</h3>
+                          <z-badge [status]="stepBadge(step.status).badge" dot>{{
+                            stepBadge(step.status).label
+                          }}</z-badge>
+                        </div>
+                        <p class="app-text">{{ step.summary }}</p>
+                        @if (step.optimalDefault) {
+                          <p class="app-text z-muted">
+                            <strong>Optimal-Standard:</strong> {{ step.optimalDefault }}
+                          </p>
+                        }
+                      </div>
+                      <div class="z-cluster">
+                        <button zBtn="secondary" size="sm" type="button" (click)="jumpToStep(step)">
+                          {{ step.status === 'ready' ? 'Ansehen' : 'Einrichten' }}
+                        </button>
+                      </div>
+                    </article>
+                  }
+                </div>
+              }
+            </z-panel>
+          </div>
+        }
+      </z-tab-panel>
+
+      <z-tab-panel value="style" label="Stil-Import (Instagram & Konten)">
+        @if (styleRes.error()) {
+          <app-load-error
+            title="Der Markenstil konnte nicht geladen werden"
+            [error]="styleRes.error()"
+            (retry)="styleRes.reload()"
+          />
+        } @else if (styleRes.isLoading() && !styleRes.hasValue()) {
+          <app-loading label="Markenstil wird geladen" />
+        } @else if (styleState(); as st) {
+          <div class="app-content">
+            @if (!canImport()) {
+              <z-alert status="info" icon="info" title="Schreibgeschützte Ansicht">
+                Nur Redaktion und Admins können einen Stil aus Konten oder Beispiel-Captions
+                analysieren. Das Speichern und Aktivieren erfordert Admin-Rechte.
+              </z-alert>
+            } @else if (!isAdmin()) {
+              <z-alert status="info" icon="info" title="Vorschau-Modus (Redaktion)">
+                Du kannst den Markenstil analysieren und in der Vorschau bearbeiten. Zum
+                dauerhaften Speichern und Aktivieren sind Admin-Rechte erforderlich.
+              </z-alert>
+            }
+
+            @if (importError()) {
+              <z-alert role="alert" status="danger" icon="error" title="Stil-Import fehlgeschlagen">
+                {{ importError() }}
+              </z-alert>
+            }
+
+            <z-panel title="Aus verbundenem Konto importieren" headingLevel="2">
+              <div class="app-content">
+                @if (st.accounts.length === 0) {
+                  <z-empty-state title="Noch kein Konto für den Stil-Import verbunden">
+                    Verbinde zuerst ein Instagram- oder Social-Konto unter „Konten“ oder nutze
+                    unten den manuellen Stil-Import mit Beispiel-Captions.
+                  </z-empty-state>
+                } @else {
+                  <fieldset class="app-fieldset">
+                    <legend>Konto auswählen</legend>
+                    <div class="studio-account-list">
+                      @for (acc of st.accounts; track acc.id) {
+                        <label
+                          class="studio-account-card"
+                          [class.studio-account-card--selected]="selectedAccountId() === acc.id"
+                        >
+                          <span class="studio-account-radio">
+                            <input
+                              type="radio"
+                              name="style-import-account"
+                              [value]="acc.id"
+                              [checked]="selectedAccountId() === acc.id"
+                              [disabled]="!canImport()"
+                              (change)="selectedAccountId.set(acc.id)"
+                            />
+                            <span>
+                              <strong>{{ acc.displayName }}</strong>
+                              @if (acc.handle) {
+                                <span class="z-mono z-muted"> {{ acc.handle }}</span>
+                              }
+                            </span>
+                          </span>
+                          <span class="z-cluster">
+                            @if (acc.recommended) {
+                              <z-badge status="success" dot>Empfohlen</z-badge>
+                            }
+                            <z-badge status="neutral">{{ accountPlatformLabel(acc) }}</z-badge>
+                          </span>
+                        </label>
+                      }
+                    </div>
+                  </fieldset>
+
+                  <div class="app-row app-row--top">
+                    <z-field label="Anzahl Beiträge" for="style-import-limit" class="studio-limit-select">
+                      <z-select>
+                        <select
+                          id="style-import-limit"
+                          [value]="importLimit()"
+                          [disabled]="!canImport()"
+                          (change)="importLimit.set(+$any($event.target).value)"
+                        >
+                          <option value="6">6 Beiträge</option>
+                          <option value="12">12 Beiträge (empfohlen)</option>
+                          <option value="20">20 Beiträge</option>
+                        </select>
+                      </z-select>
+                    </z-field>
+                    <z-field
+                      label="Stil-Hinweise (optional)"
+                      for="style-import-notes"
+                      hint="z. B. Fokus auf ruhige Produktfotos oder lockere Du-Ansprache"
+                    >
+                      <input
+                        zInput
+                        id="style-import-notes"
+                        [value]="styleNotes()"
+                        [disabled]="!canImport()"
+                        (input)="styleNotes.set($any($event.target).value)"
+                        placeholder="Optionale Hinweise für die Analyse"
+                      />
+                    </z-field>
+                  </div>
+
+                  <div class="z-cluster">
+                    <button
+                      zBtn="primary"
+                      type="button"
+                      [loading]="importing()"
+                      [disabled]="!canImport() || !selectedAccountId() || importing()"
+                      (click)="importFromAccount()"
+                    >
+                      Stil aus Konto analysieren
+                    </button>
+                  </div>
+                }
+
+                <z-disclosure
+                  title="Manueller Stil-Import (Beispiel-Captions)"
+                  summary="Ohne Konto-Zugriff eigene Texte analysieren"
+                >
+                  <div class="app-form">
+                    <z-field
+                      label="Beispiel-Captions"
+                      for="style-manual-captions"
+                      hint="Eine Beispiel-Caption pro Zeile einfügen."
+                    >
+                      <textarea
+                        zInput
+                        id="style-manual-captions"
+                        rows="5"
+                        [value]="manualCaptions()"
+                        [disabled]="!canImport()"
+                        (input)="manualCaptions.set($any($event.target).value)"
+                        placeholder="Willkommen zum neuen Release! #zenitcast #cloud"
+                      ></textarea>
+                    </z-field>
+                    <z-field label="Stil-Hinweise (optional)" for="style-manual-notes">
+                      <input
+                        zInput
+                        id="style-manual-notes"
+                        [value]="styleNotes()"
+                        [disabled]="!canImport()"
+                        (input)="styleNotes.set($any($event.target).value)"
+                        placeholder="z. B. Modern, technisch, klare CTAs"
+                      />
+                    </z-field>
+                    <div class="z-cluster">
+                      <button
+                        zBtn="secondary"
+                        type="button"
+                        [loading]="importing()"
+                        [disabled]="!canImport() || importing()"
+                        (click)="importFromManualCaptions()"
+                      >
+                        Captions analysieren
+                      </button>
+                    </div>
+                  </div>
+                </z-disclosure>
+              </div>
+            </z-panel>
+
+            <z-panel title="Stil-Profil-Editor" headingLevel="2">
+              @if (styleDraft(); as draft) {
+                <form
+                  class="app-content"
+                  novalidate
+                  (submit)="$event.preventDefault(); saveStyle()"
+                >
+                  <div class="z-cluster">
+                    @if (hasUnsavedStylePreview()) {
+                      <z-badge status="warning" dot>Vorschau (noch nicht gespeichert)</z-badge>
+                    } @else {
+                      <z-badge status="success" dot>Aktiv</z-badge>
+                    }
+                    @if (draft.sourceHandle) {
+                      <z-badge status="info">{{ draft.sourceHandle }}</z-badge>
+                    }
+                    <span class="z-muted">
+                      {{ num(draft.sampleCount) }} Beiträge · {{ num(draft.analyzedImages) }} Bilder
+                      analysiert
+                      @if (draft.importedAt) {
+                        · Stand {{ dateTime(draft.importedAt) }}
+                      }
+                    </span>
+                  </div>
+
+                  <fieldset class="app-fieldset">
+                    <legend>Farbpalette</legend>
+                    <div class="app-content">
+                      @if (draft.colorPalette.length === 0) {
+                        <p class="app-text z-subtle">Noch keine Farben hinterlegt.</p>
+                      } @else {
+                        <div class="studio-palette-list">
+                          @for (color of draft.colorPalette; track color) {
+                            <div class="studio-swatch-item">
+                              <span
+                                class="studio-swatch"
+                                [style.background]="color"
+                                [attr.aria-hidden]="true"
+                              ></span>
+                              <span class="z-mono">{{ color }}</span>
+                              @if (canImport()) {
+                                <button
+                                  zBtn="ghost"
+                                  size="sm"
+                                  type="button"
+                                  [attr.aria-label]="'Farbe ' + color + ' entfernen'"
+                                  (click)="removeColor(color)"
+                                >
+                                  ×
+                                </button>
+                              }
+                            </div>
+                          }
+                        </div>
+                      }
+                      @if (canImport()) {
+                        <div class="app-row">
+                          <z-field
+                            label="Farbe hinzufügen (Hex)"
+                            for="style-add-color"
+                            class="studio-color-input"
+                          >
+                            <input
+                              zInput
+                              mono
+                              id="style-add-color"
+                              [value]="newColorHex()"
+                              (input)="newColorHex.set($any($event.target).value)"
+                              placeholder="#E11D48"
+                            />
+                          </z-field>
+                          <button zBtn="secondary" type="button" (click)="addColor()">
+                            Farbe hinzufügen
+                          </button>
+                        </div>
+                      }
+                    </div>
+                  </fieldset>
+
+                  <div class="app-form">
+                    <z-field label="Bildstil (Visual Style)" for="style-visual-style">
+                      <textarea
+                        zInput
+                        id="style-visual-style"
+                        rows="3"
+                        [value]="draft.visualStyle"
+                        [readOnly]="!canImport()"
+                        (input)="updateStyleField('visualStyle', $any($event.target).value)"
+                      ></textarea>
+                    </z-field>
+
+                    <div class="app-row app-row--top">
+                      <z-field label="Lichtstimmung" for="style-lighting-mood">
+                        <input
+                          zInput
+                          id="style-lighting-mood"
+                          [value]="draft.lightingMood ?? ''"
+                          [readOnly]="!canImport()"
+                          (input)="updateStyleField('lightingMood', $any($event.target).value)"
+                        />
+                      </z-field>
+                      <z-field label="Komposition" for="style-composition">
+                        <input
+                          zInput
+                          id="style-composition"
+                          [value]="draft.composition ?? ''"
+                          [readOnly]="!canImport()"
+                          (input)="updateStyleField('composition', $any($event.target).value)"
+                        />
+                      </z-field>
+                    </div>
+
+                    <div class="app-row app-row--top">
+                      <z-field label="Bevorzugtes Seitenverhältnis" for="style-aspect-ratio">
+                        <z-select>
+                          <select
+                            id="style-aspect-ratio"
+                            [value]="draft.preferredAspectRatio ?? '4:5'"
+                            [disabled]="!canImport()"
+                            (change)="
+                              updateStyleField('preferredAspectRatio', $any($event.target).value)
+                            "
+                          >
+                            <option value="4:5">4:5 (Instagram Feed)</option>
+                            <option value="1:1">1:1 (Quadrat)</option>
+                            <option value="16:9">16:9 (Querformat)</option>
+                            <option value="9:16">9:16 (Reels / Hochformat)</option>
+                            <option value="4:3">4:3 (Klassisch)</option>
+                          </select>
+                        </z-select>
+                      </z-field>
+                      <z-field label="Bevorzugter Medientyp" for="style-media-kind">
+                        <z-select>
+                          <select
+                            id="style-media-kind"
+                            [value]="draft.preferredMediaKind ?? 'image'"
+                            [disabled]="!canImport()"
+                            (change)="
+                              updateStyleField('preferredMediaKind', $any($event.target).value)
+                            "
+                          >
+                            <option value="image">Bild</option>
+                            <option value="video">Video</option>
+                            <option value="audio">Audio</option>
+                          </select>
+                        </z-select>
+                      </z-field>
+                    </div>
+
+                    <div class="app-row app-row--top">
+                      <z-field label="Tonalität / Ansprache" for="style-tone">
+                        <input
+                          zInput
+                          id="style-tone"
+                          [value]="draft.tone ?? ''"
+                          [readOnly]="!canImport()"
+                          (input)="updateStyleField('tone', $any($event.target).value)"
+                        />
+                      </z-field>
+                      <z-field label="Schreibstil" for="style-writing-style">
+                        <input
+                          zInput
+                          id="style-writing-style"
+                          [value]="draft.writingStyle ?? ''"
+                          [readOnly]="!canImport()"
+                          (input)="updateStyleField('writingStyle', $any($event.target).value)"
+                        />
+                      </z-field>
+                    </div>
+
+                    <div class="app-row app-row--top">
+                      <z-field label="Emoji-Nutzung" for="style-emoji-usage">
+                        <z-select>
+                          <select
+                            id="style-emoji-usage"
+                            [value]="draft.emojiUsage ?? 'Sparsam'"
+                            [disabled]="!canImport()"
+                            (change)="updateStyleField('emojiUsage', $any($event.target).value)"
+                          >
+                            <option value="Keine">Keine</option>
+                            <option value="Sparsam">Sparsam</option>
+                            <option value="Ausgewogen">Ausgewogen</option>
+                            <option value="Lebendig">Lebendig</option>
+                          </select>
+                        </z-select>
+                      </z-field>
+                      <z-field label="CTA-Stil" for="style-cta-style">
+                        <input
+                          zInput
+                          id="style-cta-style"
+                          [value]="draft.ctaStyle ?? ''"
+                          [readOnly]="!canImport()"
+                          (input)="updateStyleField('ctaStyle', $any($event.target).value)"
+                        />
+                      </z-field>
+                    </div>
+
+                    <z-field
+                      label="Marken-Hashtags"
+                      for="style-hashtags"
+                      hint="Kommagetrennt, z. B. zenitcast, cloud, hosting"
+                    >
+                      <input
+                        zInput
+                        id="style-hashtags"
+                        [value]="draft.signatureHashtags.join(', ')"
+                        [readOnly]="!canImport()"
+                        (input)="updateStyleHashtags($any($event.target).value)"
+                      />
+                    </z-field>
+
+                    <div class="app-row app-row--top">
+                      <z-field
+                        label="Do-Regeln"
+                        for="style-do-rules"
+                        hint="Eine Regel pro Zeile."
+                      >
+                        <textarea
+                          zInput
+                          id="style-do-rules"
+                          rows="4"
+                          [value]="draft.doRules.join('\n')"
+                          [readOnly]="!canImport()"
+                          (input)="updateStyleRules('doRules', $any($event.target).value)"
+                        ></textarea>
+                      </z-field>
+                      <z-field
+                        label="Don't-Regeln"
+                        for="style-dont-rules"
+                        hint="Eine Regel pro Zeile."
+                      >
+                        <textarea
+                          zInput
+                          id="style-dont-rules"
+                          rows="4"
+                          [value]="draft.dontRules.join('\n')"
+                          [readOnly]="!canImport()"
+                          (input)="updateStyleRules('dontRules', $any($event.target).value)"
+                        ></textarea>
+                      </z-field>
+                    </div>
+                  </div>
+
+                  @if (draft.topSamples.length > 0) {
+                    <div class="app-content studio-divider">
+                      <h3 class="app-subheading">Analysierte Top-Beiträge</h3>
+                      <z-table-container ariaLabel="Analysierte Top-Beiträge">
+                        <table zTable>
+                          <caption class="z-visually-hidden">
+                            Analysierte Beiträge aus dem Stil-Import
+                          </caption>
+                          <thead>
+                            <tr>
+                              <th scope="col">Typ</th>
+                              <th scope="col">Caption-Vorschau</th>
+                              <th scope="col" zNum>Likes</th>
+                              <th scope="col" zNum>Kommentare</th>
+                              <th scope="col">Datum</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            @for (sample of draft.topSamples; track sample.id) {
+                              <tr>
+                                <td>
+                                  <z-badge status="neutral">{{ sample.mediaType }}</z-badge>
+                                </td>
+                                <td class="studio-snippet">
+                                  @if (sample.permalink) {
+                                    <a [href]="sample.permalink" target="_blank" rel="noopener">{{
+                                      sample.captionPreview || '(ohne Text)'
+                                    }}</a>
+                                  } @else {
+                                    {{ sample.captionPreview || '(ohne Text)' }}
+                                  }
+                                </td>
+                                <td class="z-mono" zNum>{{ num(sample.likes ?? 0) }}</td>
+                                <td class="z-mono" zNum>{{ num(sample.comments ?? 0) }}</td>
+                                <td class="z-mono">{{ dateTime(sample.timestamp) }}</td>
+                              </tr>
+                            }
+                          </tbody>
+                        </table>
+                      </z-table-container>
+                    </div>
+                  }
+
+                  <div class="z-cluster studio-divider">
+                    <div class="studio-toggle-row">
+                      <z-toggle
+                        [checked]="applyToDefaults()"
+                        (checkedChange)="applyToDefaults.set($event)"
+                        [disabled]="!isAdmin()"
+                        ariaLabelledby="style-apply-defaults-label"
+                      />
+                      <span id="style-apply-defaults-label">Als Standard-Bildstil übernehmen</span>
+                    </div>
+                    <div class="studio-toggle-row">
+                      <z-toggle
+                        [checked]="applyToAutopilot()"
+                        (checkedChange)="applyToAutopilot.set($event)"
+                        [disabled]="!isAdmin()"
+                        ariaLabelledby="style-apply-autopilot-label"
+                      />
+                      <span id="style-apply-autopilot-label">
+                        Für täglichen Autopilot aktivieren
+                      </span>
+                    </div>
+                  </div>
+
+                  @if (isAdmin()) {
+                    <div class="z-cluster">
+                      <button
+                        zBtn="primary"
+                        type="submit"
+                        [loading]="savingStyle()"
+                        [disabled]="savingStyle()"
+                      >
+                        Stil speichern &amp; aktivieren
+                      </button>
+                    </div>
+                  } @else {
+                    <p class="app-text z-subtle">
+                      Nur Admins können das Stil-Profil speichern und aktivieren.
+                    </p>
+                  }
+                </form>
+              } @else {
+                <z-empty-state title="Noch kein Stil-Profil vorhanden">
+                  Analysiere oben ein verbundenes Konto (z. B. Instagram) oder füge Beispiel-Captions
+                  ein, um ein Markenstil-Profil zu erstellen.
+                </z-empty-state>
+              }
+            </z-panel>
+          </div>
+        }
+      </z-tab-panel>
+
+      <z-tab-panel value="settings" label="Optimal-Konfiguration">
+        @if (settingsRes.error()) {
+          <app-load-error
+            title="Die Medien-Konfiguration konnte nicht geladen werden"
+            [error]="settingsRes.error()"
+            (retry)="settingsRes.reload()"
+          />
+        } @else if (settingsRes.isLoading() && !settingsRes.hasValue()) {
+          <app-loading label="Optimal-Konfiguration wird geladen" />
+        } @else if (settingsData(); as sd) {
+          <form
+            class="app-content"
+            novalidate
+            (submit)="$event.preventDefault(); saveSettings()"
+          >
+            <div class="z-cluster">
+              <z-badge status="info">Version {{ num(sd.version) }}</z-badge>
+              @if (isAdmin()) {
+                <button zBtn="secondary" size="sm" type="button" (click)="loadOptimalDefaults()">
+                  Optimal-Standard laden
+                </button>
+              }
+            </div>
+
+            @if (!isAdmin()) {
+              <z-alert status="info" icon="info" title="Schreibgeschützte Ansicht">
+                Nur Admins können die Optimal-Konfiguration speichern oder auf die Standardwerte
+                zurücksetzen.
+              </z-alert>
+            }
+
+            <z-panel title="S3 Object Storage &amp; 60-Tage-Aufbewahrung" headingLevel="2">
+              <div class="app-form">
+                <div class="app-row app-row--top">
+                  <z-field label="Speicher-Backend" for="cfg-storage-backend">
+                    <z-select>
+                      <select
+                        id="cfg-storage-backend"
+                        [value]="settingsForm().storageBackend"
+                        [disabled]="!isAdmin()"
+                        (change)="
+                          updateSettingsField('storageBackend', $any($event.target).value)
+                        "
+                      >
+                        <option value="local">Lokal (Standard)</option>
+                        <option value="hybrid">Hybrid (S3 + lokal, empfohlen mit S3)</option>
+                        <option value="s3">Nur S3</option>
+                      </select>
+                    </z-select>
+                  </z-field>
+                  <z-field label="Aufbewahrung (Tage)" for="cfg-storage-retention">
+                    <input
+                      zInput
+                      type="number"
+                      min="1"
+                      max="3650"
+                      id="cfg-storage-retention"
+                      [value]="settingsForm().retentionDays"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsNumber('retentionDays', $any($event.target).value)"
+                    />
+                  </z-field>
+                </div>
+
+                <div class="app-row app-row--top">
+                  <z-field label="S3-Endpoint" for="cfg-s3-endpoint">
+                    <input
+                      zInput
+                      mono
+                      id="cfg-s3-endpoint"
+                      [value]="settingsForm().s3Endpoint"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsField('s3Endpoint', $any($event.target).value)"
+                      placeholder="https://s3.eu-central-1.amazonaws.com"
+                    />
+                  </z-field>
+                  <z-field label="Region" for="cfg-s3-region">
+                    <input
+                      zInput
+                      mono
+                      id="cfg-s3-region"
+                      [value]="settingsForm().s3Region"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsField('s3Region', $any($event.target).value)"
+                    />
+                  </z-field>
+                </div>
+
+                <div class="app-row app-row--top">
+                  <z-field label="Bucket" for="cfg-s3-bucket">
+                    <input
+                      zInput
+                      mono
+                      id="cfg-s3-bucket"
+                      [value]="settingsForm().s3Bucket"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsField('s3Bucket', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field label="Präfix" for="cfg-s3-prefix">
+                    <input
+                      zInput
+                      mono
+                      id="cfg-s3-prefix"
+                      [value]="settingsForm().s3Prefix"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsField('s3Prefix', $any($event.target).value)"
+                    />
+                  </z-field>
+                </div>
+
+                <div class="z-cluster">
+                  <div class="studio-toggle-row">
+                    <z-toggle
+                      [checked]="settingsForm().s3PathStyle"
+                      (checkedChange)="updateSettingsField('s3PathStyle', $event)"
+                      [disabled]="!isAdmin()"
+                      ariaLabelledby="cfg-s3-pathstyle-label"
+                    />
+                    <span id="cfg-s3-pathstyle-label">Path-Style-URLs verwenden</span>
+                  </div>
+                  <div class="studio-toggle-row">
+                    <z-toggle
+                      [checked]="settingsForm().s3AllowPrivate"
+                      (checkedChange)="updateSettingsField('s3AllowPrivate', $event)"
+                      [disabled]="!isAdmin()"
+                      ariaLabelledby="cfg-s3-private-label"
+                    />
+                    <span id="cfg-s3-private-label">Private Netzwerke erlauben</span>
+                  </div>
+                  <div class="studio-toggle-row">
+                    <z-toggle
+                      [checked]="settingsForm().s3LocalMirror"
+                      (checkedChange)="updateSettingsField('s3LocalMirror', $event)"
+                      [disabled]="!isAdmin()"
+                      ariaLabelledby="cfg-s3-mirror-label"
+                    />
+                    <span id="cfg-s3-mirror-label">Lokale Spiegelung behalten</span>
+                  </div>
+                </div>
+              </div>
+            </z-panel>
+
+            <z-panel title="Täglicher Post (Autopilot)" headingLevel="2">
+              <div class="app-form">
+                <div class="studio-toggle-row">
+                  <z-toggle
+                    [checked]="settingsForm().autopilotEnabled"
+                    (checkedChange)="updateSettingsField('autopilotEnabled', $event)"
+                    [disabled]="!isAdmin()"
+                    ariaLabelledby="cfg-ap-enabled-label"
+                  />
+                  <span id="cfg-ap-enabled-label">Täglichen Autopilot aktivieren</span>
+                </div>
+
+                <div class="app-row app-row--top">
+                  <z-field label="Tägliche Uhrzeit (HH:MM)" for="cfg-ap-time">
+                    <input
+                      zInput
+                      mono
+                      id="cfg-ap-time"
+                      [value]="settingsForm().autopilotDailyTime"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsField('autopilotDailyTime', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field label="Rückblick-Zeitraum (Tage)" for="cfg-ap-lookback">
+                    <input
+                      zInput
+                      type="number"
+                      min="1"
+                      max="365"
+                      id="cfg-ap-lookback"
+                      [value]="settingsForm().autopilotLookbackDays"
+                      [readOnly]="!isAdmin()"
+                      (input)="
+                        updateSettingsNumber('autopilotLookbackDays', $any($event.target).value)
+                      "
+                    />
+                  </z-field>
+                  <z-field label="Max. Posts pro Tag" for="cfg-ap-max-posts">
+                    <input
+                      zInput
+                      type="number"
+                      min="1"
+                      max="10"
+                      id="cfg-ap-max-posts"
+                      [value]="settingsForm().autopilotMaxPostsPerDay"
+                      [readOnly]="!isAdmin()"
+                      (input)="
+                        updateSettingsNumber('autopilotMaxPostsPerDay', $any($event.target).value)
+                      "
+                    />
+                  </z-field>
+                  <z-field label="Bevorzugter Medientyp" for="cfg-ap-media-kind">
+                    <z-select>
+                      <select
+                        id="cfg-ap-media-kind"
+                        [value]="settingsForm().autopilotMediaKind"
+                        [disabled]="!isAdmin()"
+                        (change)="
+                          updateSettingsField('autopilotMediaKind', $any($event.target).value)
+                        "
+                      >
+                        <option value="auto">Automatisch (aus Insights)</option>
+                        <option value="image">Bild</option>
+                        <option value="video">Video</option>
+                        <option value="audio">Audio</option>
+                        <option value="none">Kein Medium (nur Text)</option>
+                      </select>
+                    </z-select>
+                  </z-field>
+                </div>
+
+                <div class="z-cluster">
+                  <div class="studio-toggle-row">
+                    <z-toggle
+                      [checked]="settingsForm().autopilotUseImportedStyle"
+                      (checkedChange)="updateSettingsField('autopilotUseImportedStyle', $event)"
+                      [disabled]="!isAdmin()"
+                      ariaLabelledby="cfg-ap-style-label"
+                    />
+                    <span id="cfg-ap-style-label">Importierten Markenstil nutzen</span>
+                  </div>
+                  <div class="studio-toggle-row">
+                    <z-toggle
+                      [checked]="settingsForm().autopilotIncludeAudio"
+                      (checkedChange)="updateSettingsField('autopilotIncludeAudio', $event)"
+                      [disabled]="!isAdmin()"
+                      ariaLabelledby="cfg-ap-audio-label"
+                    />
+                    <span id="cfg-ap-audio-label">Audio / Voiceover einbeziehen</span>
+                  </div>
+                </div>
+
+                <fieldset class="app-fieldset">
+                  <legend>Sicherheitsmodus</legend>
+                  <div class="studio-radio-group">
+                    <label
+                      class="studio-radio-option"
+                      [class.studio-radio-option--selected]="!isAutonomousMode()"
+                    >
+                      <input
+                        type="radio"
+                        name="autopilot-safety-mode"
+                        value="review"
+                        [checked]="!isAutonomousMode()"
+                        [disabled]="!isAdmin()"
+                        (change)="selectSafetyMode('review')"
+                      />
+                      <span>
+                        <strong>Review-Queue (Optimal-Start)</strong>
+                        <br />
+                        <span class="z-muted">
+                          Erzeugt Entwürfe inklusive Medien und legt sie sicher zur Prüfung bereit.
+                        </span>
+                      </span>
+                    </label>
+                    <label
+                      class="studio-radio-option"
+                      [class.studio-radio-option--selected]="isAutonomousMode()"
+                    >
+                      <input
+                        type="radio"
+                        name="autopilot-safety-mode"
+                        value="autonomous"
+                        [checked]="isAutonomousMode()"
+                        [disabled]="!isAdmin()"
+                        (change)="selectSafetyMode('autonomous', $any($event.target))"
+                      />
+                      <span>
+                        <strong>Vollautonom (Auto-Freigabe &amp; Einplanen)</strong>
+                        <br />
+                        <span class="z-muted">
+                          Gibt tägliche Entwürfe automatisch frei und plant sie direkt auf den
+                          nächsten Zeitslot ein.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                </fieldset>
+              </div>
+            </z-panel>
+
+            <z-panel title="Google Flow &amp; Medien-Standards" headingLevel="2">
+              <div class="app-form">
+                <div class="app-row app-row--top">
+                  <z-field label="Standard-Bildmodell (Nano Banana)" for="cfg-img-model">
+                    <z-select>
+                      <select
+                        id="cfg-img-model"
+                        [value]="settingsForm().defaultImageModel"
+                        [disabled]="!isAdmin()"
+                        (change)="
+                          updateSettingsField('defaultImageModel', $any($event.target).value)
+                        "
+                      >
+                        @for (m of imageModels; track m) {
+                          <option [value]="m">{{ m }}</option>
+                        }
+                      </select>
+                    </z-select>
+                  </z-field>
+                  <z-field label="Standard-Videomodell (Veo)" for="cfg-vid-model">
+                    <z-select>
+                      <select
+                        id="cfg-vid-model"
+                        [value]="settingsForm().defaultVideoModel"
+                        [disabled]="!isAdmin()"
+                        (change)="
+                          updateSettingsField('defaultVideoModel', $any($event.target).value)
+                        "
+                      >
+                        @for (m of videoModels; track m) {
+                          <option [value]="m">{{ m }}</option>
+                        }
+                      </select>
+                    </z-select>
+                  </z-field>
+                </div>
+
+                <div class="app-row app-row--top">
+                  <z-field label="GCP-Projekt-ID (optional)" for="cfg-gcp-project">
+                    <input
+                      zInput
+                      mono
+                      id="cfg-gcp-project"
+                      [value]="settingsForm().gcpProjectId"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsField('gcpProjectId', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field label="GCP-Region / Location (optional)" for="cfg-gcp-location">
+                    <input
+                      zInput
+                      mono
+                      id="cfg-gcp-location"
+                      [value]="settingsForm().gcpLocation"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsField('gcpLocation', $any($event.target).value)"
+                      placeholder="us-central1"
+                    />
+                  </z-field>
+                </div>
+
+                <z-field label="Standard-Bildstil" for="cfg-brand-style">
+                  <textarea
+                    zInput
+                    id="cfg-brand-style"
+                    rows="3"
+                    [value]="settingsForm().brandVisualStyle"
+                    [readOnly]="!isAdmin()"
+                    (input)="updateSettingsField('brandVisualStyle', $any($event.target).value)"
+                  ></textarea>
+                </z-field>
+
+                <div class="z-cluster">
+                  <div class="studio-toggle-row">
+                    <z-toggle
+                      [checked]="settingsForm().audioEnabledByDefault"
+                      (checkedChange)="updateSettingsField('audioEnabledByDefault', $event)"
+                      [disabled]="!isAdmin()"
+                      ariaLabelledby="cfg-default-audio-label"
+                    />
+                    <span id="cfg-default-audio-label">Audio standardmäßig aktiv</span>
+                  </div>
+                  <div class="studio-toggle-row">
+                    <z-toggle
+                      [checked]="settingsForm().autoMuxAudioWithVideo"
+                      (checkedChange)="updateSettingsField('autoMuxAudioWithVideo', $event)"
+                      [disabled]="!isAdmin()"
+                      ariaLabelledby="cfg-default-mux-label"
+                    />
+                    <span id="cfg-default-mux-label">Audio automatisch mit Video muxen</span>
+                  </div>
+                </div>
+
+                <div class="app-row app-row--top">
+                  <z-field label="Max. Bildgröße (MB)" for="cfg-max-image">
+                    <input
+                      zInput
+                      type="number"
+                      min="1"
+                      max="100"
+                      id="cfg-max-image"
+                      [value]="settingsForm().maxImageMB"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsNumber('maxImageMB', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field label="Max. Videogröße (MB)" for="cfg-max-video">
+                    <input
+                      zInput
+                      type="number"
+                      min="1"
+                      max="2000"
+                      id="cfg-max-video"
+                      [value]="settingsForm().maxVideoMB"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsNumber('maxVideoMB', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field label="Max. Audiogröße (MB)" for="cfg-max-audio">
+                    <input
+                      zInput
+                      type="number"
+                      min="1"
+                      max="500"
+                      id="cfg-max-audio"
+                      [value]="settingsForm().maxAudioMB"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsNumber('maxAudioMB', $any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field label="Max. Assets pro Entwurf" for="cfg-max-assets">
+                    <input
+                      zInput
+                      type="number"
+                      min="1"
+                      max="50"
+                      id="cfg-max-assets"
+                      [value]="settingsForm().maxAssetsPerDraft"
+                      [readOnly]="!isAdmin()"
+                      (input)="updateSettingsNumber('maxAssetsPerDraft', $any($event.target).value)"
+                    />
+                  </z-field>
+                </div>
+              </div>
+            </z-panel>
+
+            @if (isAdmin()) {
+              <div class="z-cluster">
+                <button
+                  zBtn="primary"
+                  type="submit"
+                  [loading]="savingSettings()"
+                  [disabled]="savingSettings()"
+                >
+                  Konfiguration speichern
+                </button>
+              </div>
+            }
+          </form>
+        }
+      </z-tab-panel>
+
+      <z-tab-panel value="guide" label="Backend-Daten & Anleitung">
+        @if (guideRes.error()) {
+          <app-load-error
+            title="Die Backend-Daten-Anleitung konnte nicht geladen werden"
+            [error]="guideRes.error()"
+            (retry)="guideRes.reload()"
+          />
+        } @else if (guideRes.isLoading() && !guideRes.hasValue()) {
+          <app-loading label="Backend-Anforderungen werden geladen" />
+        } @else if (groupedRequirements().length === 0) {
+          <z-empty-state title="Keine Backend-Anforderungen gemeldet">
+            Prüfe die Verbindung zum Server und aktualisiere die Ansicht.
+          </z-empty-state>
+        } @else {
+          <div class="app-content">
+            @for (group of groupedRequirements(); track group.key) {
+              <z-panel [title]="group.label" headingLevel="2">
+                <div class="studio-req-grid">
+                  @for (req of group.items; track req.id) {
+                    <article class="studio-req-card">
+                      <div class="studio-card-head">
+                        <h3 class="app-subheading">{{ req.name }}</h3>
+                        <div class="z-cluster">
+                          <z-badge [status]="reqBadge(req).badge" dot>{{
+                            reqBadge(req).label
+                          }}</z-badge>
+                          <z-badge status="neutral">{{ sourceLabel(req.source) }}</z-badge>
+                        </div>
+                      </div>
+
+                      <dl class="app-facts">
+                        <dt>Schlüssel / Variable</dt>
+                        <dd class="z-mono">{{ req.keyName }}</dd>
+                        <dt>Woher bekomme ich es?</dt>
+                        <dd>{{ req.whereToGet }}</dd>
+                        <dt>Wie nutzt das Backend es?</dt>
+                        <dd>{{ req.howBackendUsesIt }}</dd>
+                        @if (req.optimalDefault) {
+                          <dt>Optimal-Standard</dt>
+                          <dd>{{ req.optimalDefault }}</dd>
+                        }
+                      </dl>
+
+                      @if (req.callbackUrl) {
+                        <z-field label="Callback-URL" [for]="'req-cb-' + req.id">
+                          <div class="studio-copy-row">
+                            <input
+                              zInput
+                              mono
+                              readonly
+                              [id]="'req-cb-' + req.id"
+                              [value]="req.callbackUrl"
+                            />
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              (click)="copyText(req.callbackUrl, 'Callback-URL')"
+                            >
+                              Kopieren
+                            </button>
+                          </div>
+                        </z-field>
+                      }
+
+                      @if (req.scopes && req.scopes.length > 0) {
+                        <z-field label="OAuth-Scopes" [for]="'req-scopes-' + req.id">
+                          <div class="studio-copy-row">
+                            <input
+                              zInput
+                              mono
+                              readonly
+                              [id]="'req-scopes-' + req.id"
+                              [value]="req.scopes.join(' ')"
+                            />
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              (click)="copyText(req.scopes.join(' '), 'OAuth-Scopes')"
+                            >
+                              Scopes kopieren
+                            </button>
+                          </div>
+                        </z-field>
+                      }
+                    </article>
+                  }
+                </div>
+              </z-panel>
+            }
+          </div>
+        }
+      </z-tab-panel>
+    </z-tab-group>
+  `,
+})
+export class StudioPage implements OnInit {
+  private readonly api = inject(Api);
+  private readonly session = inject(Session);
+  private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
+  private readonly dialog = inject(ZDialog);
+  private readonly toast = inject(ZToast);
+
+  protected readonly tab = signal<StudioTab>('overview');
+  protected readonly isAdmin = computed(() => this.session.hasRole('ADMIN'));
+  protected readonly canImport = computed(() => this.session.hasRole('EDITOR'));
+
+  protected readonly guideRes = resource({
+    loader: ({ abortSignal }) => this.api.mediaSetupGuide(abortSignal),
+  });
+
+  protected readonly styleRes = resource({
+    loader: ({ abortSignal }) => this.api.mediaStyle(abortSignal),
+  });
+
+  protected readonly settingsRes = resource({
+    loader: ({ abortSignal }) => this.api.mediaSettings(abortSignal),
+  });
+
+  protected readonly guide = computed(() => resourceValue(this.guideRes));
+  protected readonly styleState = computed(() => resourceValue(this.styleRes));
+  protected readonly settingsData = computed(() => resourceValue(this.settingsRes));
+
+  // Style import & editor state
+  protected readonly selectedAccountId = signal('');
+  protected readonly importLimit = signal(12);
+  protected readonly styleNotes = signal('');
+  protected readonly manualCaptions = signal('');
+  protected readonly importing = signal(false);
+  protected readonly importError = signal('');
+  protected readonly styleDraft = signal<BrandStyleProfile | null>(null);
+  protected readonly hasUnsavedStylePreview = signal(false);
+  protected readonly newColorHex = signal('');
+  protected readonly applyToDefaults = signal(true);
+  protected readonly applyToAutopilot = signal(true);
+  protected readonly savingStyle = signal(false);
+
+  // Settings form state
+  protected readonly settingsForm = signal<SettingsFormState>(DEFAULT_SETTINGS_FORM);
+  protected readonly savingSettings = signal(false);
+
+  protected readonly imageModels = IMAGE_MODELS;
+  protected readonly videoModels = VIDEO_MODELS;
+  protected readonly num = formatNumber;
+  protected readonly dateTime = formatDateTime;
+
+  protected readonly isAutonomousMode = computed(
+    () => this.settingsForm().autopilotAutoApprove || this.settingsForm().autopilotAutoSchedule,
+  );
+
+  protected readonly currentRetentionDays = computed(() => {
+    const sd = this.settingsData();
+    return sd?.config.storage?.retentionDays ?? sd?.config.defaults?.retentionDays ?? 60;
+  });
+
+  protected readonly groupedRequirements = computed(() => {
+    const reqs = this.guide()?.requirements ?? [];
+    const byCat = new Map<string, BackendDataRequirement[]>();
+    for (const r of reqs) {
+      const list = byCat.get(r.category) ?? [];
+      list.push(r);
+      byCat.set(r.category, list);
+    }
+    const groups: { key: string; label: string; items: BackendDataRequirement[] }[] = [];
+    for (const cat of CATEGORY_ORDER) {
+      const items = byCat.get(cat.key);
+      if (items && items.length > 0) {
+        groups.push({ key: cat.key, label: cat.label, items });
+        byCat.delete(cat.key);
+      }
+    }
+    for (const [key, items] of byCat.entries()) {
+      groups.push({ key, label: key, items });
+    }
+    return groups;
+  });
+
+  constructor() {
+    effect(() => {
+      const st = this.styleState();
+      if (!st) {
+        return;
+      }
+      if (!this.selectedAccountId() && st.accounts.length > 0) {
+        const preferred = st.accounts.find((a) => a.recommended) ?? st.accounts[0];
+        this.selectedAccountId.set(preferred.id);
+      }
+      if (!this.hasUnsavedStylePreview() && st.profile) {
+        this.styleDraft.set(cloneProfile(st.profile));
+      }
+    });
+
+    effect(() => {
+      const sd = this.settingsData();
+      if (!sd) {
+        return;
+      }
+      this.settingsForm.set(formFromConfig(sd.config));
+    });
+  }
+
+  ngOnInit(): void {
+    const initial = this.route.snapshot.queryParamMap.get('tab') as StudioTab | null;
+    if (initial && VALID_TABS.has(initial)) {
+      this.tab.set(initial);
+    }
+  }
+
+  protected changeTab(next: string): void {
+    if (VALID_TABS.has(next as StudioTab)) {
+      this.tab.set(next as StudioTab);
+    }
+  }
+
+  protected reloadAll(): void {
+    this.guideRes.reload();
+    this.styleRes.reload();
+    this.settingsRes.reload();
+  }
+
+  protected stepBadge(status: SetupGuideStepStatus): { label: string; badge: BadgeStatus } {
+    return STEP_STATUS_LABEL[status] ?? { label: status, badge: 'neutral' };
+  }
+
+  protected reqBadge(req: BackendDataRequirement): { label: string; badge: BadgeStatus } {
+    if (req.configured) {
+      return { label: 'Bereit', badge: 'success' };
+    }
+    return req.required ? { label: 'Fehlt', badge: 'warning' } : { label: 'Optional', badge: 'neutral' };
+  }
+
+  protected sourceLabel(source: string): string {
+    return SOURCE_LABEL[source.toLowerCase()] ?? source;
+  }
+
+  protected accountPlatformLabel(acc: StyleImportAccount): string {
+    if (acc.target) {
+      return `${platformName(acc.platform)} · ${acc.target === 'instagram' ? 'Instagram' : acc.target}`;
+    }
+    return platformName(acc.platform);
+  }
+
+  protected jumpToStep(step: SetupGuideStep): void {
+    if (step.route) {
+      if (step.route.startsWith('/studio?tab=')) {
+        const target = step.route.slice('/studio?tab='.length);
+        if (VALID_TABS.has(target as StudioTab)) {
+          this.tab.set(target as StudioTab);
+          return;
+        }
+      }
+      void this.router.navigateByUrl(step.route);
+      return;
+    }
+    if (step.id === 'style') {
+      this.tab.set('style');
+    } else if (step.id === 'autonomous') {
+      this.tab.set('settings');
+    } else {
+      this.tab.set('guide');
+    }
+  }
+
+  protected async importFromAccount(): Promise<void> {
+    const accountId = this.selectedAccountId();
+    if (!accountId || this.importing()) {
+      return;
+    }
+    this.importing.set(true);
+    this.importError.set('');
+    try {
+      const notes = this.styleNotes().trim();
+      const res = await this.api.importMediaStyle({
+        accountId,
+        limit: this.importLimit(),
+        styleNotes: notes || undefined,
+      });
+      this.styleDraft.set(cloneProfile(res.profile));
+      this.hasUnsavedStylePreview.set(true);
+      this.toast.success('Markenstil analysiert. Prüfe die Vorschau und speichere sie.');
+    } catch (err) {
+      const msg = actionErrorMessage(err);
+      this.importError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.importing.set(false);
+    }
+  }
+
+  protected async importFromManualCaptions(): Promise<void> {
+    const captions = splitLines(this.manualCaptions());
+    if (captions.length === 0) {
+      this.importError.set('Bitte mindestens eine Beispiel-Caption einfügen.');
+      return;
+    }
+    if (this.importing()) {
+      return;
+    }
+    this.importing.set(true);
+    this.importError.set('');
+    try {
+      const notes = this.styleNotes().trim();
+      const res = await this.api.importMediaStyle({
+        manualCaptions: captions,
+        styleNotes: notes || undefined,
+      });
+      this.styleDraft.set(cloneProfile(res.profile));
+      this.hasUnsavedStylePreview.set(true);
+      this.toast.success('Beispiel-Captions analysiert. Prüfe die Vorschau.');
+    } catch (err) {
+      const msg = actionErrorMessage(err);
+      this.importError.set(msg);
+      this.toast.error(msg);
+    } finally {
+      this.importing.set(false);
+    }
+  }
+
+  protected updateStyleField<K extends keyof BrandStyleProfile>(
+    field: K,
+    value: BrandStyleProfile[K],
+  ): void {
+    this.styleDraft.update((cur) => (cur ? { ...cur, [field]: value } : cur));
+  }
+
+  protected updateStyleHashtags(raw: string): void {
+    const tags = splitList(raw).map((t) => t.replace(/^#+/, '').toLowerCase());
+    this.updateStyleField('signatureHashtags', tags);
+  }
+
+  protected updateStyleRules(field: 'doRules' | 'dontRules', raw: string): void {
+    this.updateStyleField(field, splitLines(raw));
+  }
+
+  protected addColor(): void {
+    const normalized = this.newColorHex().trim().toUpperCase();
+    if (!HEX_COLOR_RE.test(normalized)) {
+      this.toast.error('Bitte einen gültigen Hex-Farbcode im Format #RRGGBB eingeben.');
+      return;
+    }
+    this.styleDraft.update((cur) => {
+      if (!cur) {
+        return cur;
+      }
+      if (cur.colorPalette.some((c) => c.toUpperCase() === normalized)) {
+        return cur;
+      }
+      return { ...cur, colorPalette: [...cur.colorPalette, normalized] };
+    });
+    this.newColorHex.set('');
+  }
+
+  protected removeColor(color: string): void {
+    this.styleDraft.update((cur) =>
+      cur ? { ...cur, colorPalette: cur.colorPalette.filter((c) => c !== color) } : cur,
+    );
+  }
+
+  protected async saveStyle(): Promise<void> {
+    const draft = this.styleDraft();
+    if (!draft || !this.isAdmin() || this.savingStyle()) {
+      return;
+    }
+    this.savingStyle.set(true);
+    try {
+      const res = await this.api.saveMediaStyle({
+        profile: draft,
+        applyToDefaults: this.applyToDefaults(),
+        applyToAutopilot: this.applyToAutopilot(),
+      });
+      this.styleDraft.set(cloneProfile(res.profile));
+      this.hasUnsavedStylePreview.set(false);
+      this.toast.success(`Markenstil gespeichert und aktiviert (Version ${res.configVersion}).`);
+      this.styleRes.reload();
+      this.guideRes.reload();
+      this.settingsRes.reload();
+    } catch (err) {
+      this.toast.error(actionErrorMessage(err));
+    } finally {
+      this.savingStyle.set(false);
+    }
+  }
+
+  protected updateSettingsField<K extends keyof SettingsFormState>(
+    field: K,
+    value: SettingsFormState[K],
+  ): void {
+    this.settingsForm.update((cur) => ({ ...cur, [field]: value }));
+  }
+
+  protected updateSettingsNumber<K extends keyof SettingsFormState>(field: K, raw: string): void {
+    const parsed = Number(raw);
+    if (!Number.isNaN(parsed)) {
+      this.settingsForm.update((cur) => ({ ...cur, [field]: parsed }));
+    }
+  }
+
+  protected selectSafetyMode(mode: 'review' | 'autonomous', input?: HTMLInputElement): void {
+    if (!this.isAdmin()) {
+      return;
+    }
+    if (mode === 'review') {
+      this.settingsForm.update((cur) => ({
+        ...cur,
+        autopilotAutoApprove: false,
+        autopilotAutoSchedule: false,
+      }));
+      return;
+    }
+    if (this.isAutonomousMode()) {
+      return;
+    }
+    // Keep the radio unchecked until the user explicitly confirms.
+    if (input) {
+      input.checked = false;
+    }
+    this.dialog
+      .confirm({
+        title: 'Vollautonom-Modus wirklich aktivieren?',
+        body:
+          'Im Vollautonom-Modus werden täglich erzeugte Beiträge ohne manuelle Prüfung automatisch ' +
+          'freigegeben und direkt auf den nächsten Zeitslot eingeplant. Für den sicheren Einstieg ' +
+          'wird die Review-Queue empfohlen.',
+        confirmLabel: 'Vollautonom aktivieren',
+        cancelLabel: 'Bei Review-Queue bleiben',
+        danger: true,
+      })
+      .subscribe((ok) => {
+        if (!ok) {
+          return;
+        }
+        this.settingsForm.update((cur) => ({
+          ...cur,
+          autopilotAutoApprove: true,
+          autopilotAutoSchedule: true,
+        }));
+      });
+  }
+
+  protected loadOptimalDefaults(): void {
+    const sd = this.settingsData();
+    if (!sd) {
+      return;
+    }
+    this.settingsForm.set(formFromConfig(sd.optimalDefaults));
+    this.toast.success('Optimal-Standardwerte in das Formular geladen. Jetzt speichern zum Übernehmen.');
+  }
+
+  protected async saveSettings(): Promise<void> {
+    const sd = this.settingsData();
+    if (!sd || !this.isAdmin() || this.savingSettings()) {
+      return;
+    }
+    this.savingSettings.set(true);
+    try {
+      const nextConfig = mergeFormIntoConfig(sd.config, this.settingsForm());
+      const res = await this.api.saveMediaSettings({
+        version: sd.version,
+        config: nextConfig,
+        comment: 'Über Stil & Autonomie gespeichert',
+      });
+      this.toast.success(`Optimal-Konfiguration gespeichert (Version ${res.version}).`);
+      this.settingsRes.reload();
+      this.guideRes.reload();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 409 || err.code === 'version_conflict')) {
+        this.toast.error(
+          'Die Konfiguration wurde inzwischen von jemand anderem geändert. Die aktuellen Werte werden neu geladen.',
+        );
+        this.settingsRes.reload();
+      } else {
+        this.toast.error(actionErrorMessage(err));
+      }
+    } finally {
+      this.savingSettings.set(false);
+    }
+  }
+
+  protected async copyText(value: string, label: string): Promise<void> {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      }
+      this.toast.success(`${label} kopiert.`);
+    } catch {
+      this.toast.error(`${label} konnte nicht kopiert werden.`);
+    }
+  }
+}
