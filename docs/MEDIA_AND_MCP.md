@@ -8,7 +8,7 @@ ZenitCast supports generating, uploading, managing, and publishing **images**, *
 - **Video & Image-to-Video:** Text-to-video and animating an existing ready image asset (`mp4`, `webm`).
 - **Optional Audio:** Text-to-speech (`tts`), sound effects (`sfx`), and music (`music`) in `mp3`, `wav`, `ogg`, `m4a`, or `aac`. Audio is **disabled by default** (`audioEnabledByDefault: false`), collapsed in the UI, and never required for image or video posts.
 - **Optional `ffmpeg` Muxing:** When `ffmpeg` is installed on the host/container `PATH`, ZenitCast can combine a video asset with an audio track into a single MP4/muxed asset (`source: "mux"`). When `ffmpeg` is absent, ZenitCast degrades gracefully: image, video, and standalone audio generation continue to work normally, and the UI surfaces a clear informational notice that muxing is unavailable.
-- **Storage & Streaming:** Assets are stored locally under `<ZENITCAST_DATA_DIR>/media`, verified by magic bytes, protected against path traversal and symlinks, and streamed via `GET /api/media/{id}` with HTTP `Range` support and `X-Content-Type-Options: nosniff`.
+- **Storage & Streaming:** Assets are stored locally under `<ZENITCAST_DATA_DIR>/media`, inspected in pure Go via `InspectMedia` (magic bytes, dimensions/duration, SVG/HTML/script XSS rejection, and decompression-bomb caps), protected against path traversal and symlinks, and streamed via `GET /api/media/{id}` with HTTP `Range`, `ETag` / `304 Not Modified`, `Cache-Control: private, no-cache`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: default-src 'none'; sandbox`.
 - **Cross-Platform Separation:** `internal/media` and `internal/mcp` have zero dependency on `internal/llm` or `internal/settings`, so they compile cleanly across Linux and Windows.
 
 ---
@@ -139,6 +139,9 @@ Built-in adapters live in `internal/media/provider/`. Trailing version segments 
 | `openai` | OpenAI & Compatible | `image`, `video`, `audio` (TTS) | `https://api.openai.com/v1` | `Authorization: Bearer <key>` | Yes | Yes (static list) |
 | `elevenlabs` | ElevenLabs | `audio` (TTS, SFX) | `https://api.elevenlabs.io/v1` | `xi-api-key: <key>` | No | Yes (`/v1/voices`) |
 | `custom` | Custom / ComfyUI / Webhook | `image`, `video`, `audio` | *(operator-supplied)* | Configurable (`Authorization: Bearer` default) | Yes | No |
+
+- **Bounded Retries & Safe Fallback:** Provider HTTP calls (`internal/media/provider/http.go`) retry transient `429`/`502`/`503`/`504` responses at most **2 times** (`250 ms` base backoff, honoring numeric `Retry-After` capped at `10 s`) for **idempotent methods only** (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`). Non-idempotent `POST` generation calls are never blindly retried to avoid duplicate billing.
+- **Transparent `CostHint` Annotations:** Every provider response attaches a concise non-dollar `CostHint` so operators can trace which backend generated an asset: `openart:<model>`, `gemini:<model>`, `openai:<model>`, `elevenlabs:tts` / `elevenlabs:sfx`, and `stub:free` (or `<provider>:<model>` / `<provider>:<kind>` via `enrichOutput`).
 
 ### OpenArt (API + MCP)
 
@@ -326,13 +329,15 @@ ZenitCast ships a lightweight, dependency-free MCP client (`internal/mcp`, proto
 
 ### Tool Mappings & Routing
 
-1. **Discover tools:** Admins run `POST /api/mcp/servers/{id}/probe` (or click **Prüfen** on `/media-ai`). Discovered tools are cached (default TTL 5 min) and classified by `toolMappings` and heuristics.
+1. **Discover tools:** Admins run `POST /api/mcp/servers/{id}/probe` (or click **Prüfen** / **Alle MCP-Server testen** on `/media-ai`). Discovered tools are cached (default TTL 5 min) and classified by `toolMappings` and heuristics.
+   - `ServerStatus` includes optional diagnostic metadata populated on probe: `protocolVersion`, `serverName`, `serverVersion`, and `latencyMs`.
 2. **Allowlist tools:** Add exact tool names to `allowedTools`. Tools not in `allowedTools` are shown in the UI as blocked and **cannot** be called.
-3. **Map arguments:** `toolMappings` maps ZenitCast's canonical generation fields onto each MCP tool's JSON input schema:
+3. **Validate required arguments:** After enforcing `allowedTools` (`ErrToolNotAllowed`), `Client.CallTool` runs `ValidateToolArgs` against the cached tool's `inputSchema.required` array and rejects missing or `nil` arguments with `ErrInvalidArgs` before opening a remote call.
+4. **Map arguments:** `toolMappings` maps ZenitCast's canonical generation fields onto each MCP tool's JSON input schema:
    - `kind`: `"image"`, `"video"`, or `"audio"` (required)
    - `promptArg`, `imageArg`, `modelArg`, `aspectRatioArg`, `durationArg`, `voiceArg`
    - `extraArgs`: static JSON object merged into every call
-4. **Route by fallback list:** In `routing`, reference either a built-in provider ID (e.g. `"gemini"`) or an MCP tool using the syntax **`mcp:<serverId>:<toolName>`**:
+5. **Route by fallback list:** In `routing`, reference either a built-in provider ID (e.g. `"gemini"`) or an MCP tool using the syntax **`mcp:<serverId>:<toolName>`**:
 
 ```json
 {
@@ -346,6 +351,11 @@ ZenitCast ships a lightweight, dependency-free MCP client (`internal/mcp`, proto
   }
 }
 ```
+
+### Transport Resilience
+
+- **Stale Streamable HTTP Session Re-init:** If a `streamable-http` request receives HTTP `404` or `410` for an active `Mcp-Session-Id`, the client transparently re-runs `initialize` + `notifications/initialized` once and retries the call with the new session ID.
+- **Idempotent Retries Only:** Both `streamable-http` and `sse` retry transient `429`/`502`/`503`/`504` responses at most **2 times** (`100 ms` base backoff, honoring numeric or HTTP-date `Retry-After` capped at `5 s`) **only for idempotent JSON-RPC methods** (`initialize`, `tools/list`, and `notifications/initialized`). Potentially paid `tools/call` requests are never blindly retried.
 
 ---
 
@@ -375,12 +385,21 @@ Every outgoing HTTP client in `internal/mcp` and `internal/media/provider` wraps
 
 ### 4. Storage Validation & Safe Serving
 
-- **Magic-byte MIME Verification:** `media.DetectMIME` inspects file signatures (PNG, JPEG, GIF, WebP, MP4, WebM, WAV, Ogg, MP3, M4A, AAC) and rejects mismatched or unrecognized payloads (`422 unsupported_mime`).
+- **Magic-byte Inspection & XSS/Bomb Guards (`InspectMedia`):** `media.InspectMedia` verifies file signatures (PNG, JPEG, GIF, WebP, MP4, WebM, WAV, Ogg, MP3, M4A, AAC), extracts image dimensions and WAV/MP4 duration in pure Go without decoding full streams, and rejects mismatched or unrecognized payloads (`422 unsupported_mime`). Active markup payloads (`<svg`, `<?xml` containing `<svg`, `<!doctype html`, `<html`, `<script`, `<iframe`) and oversized image headers (**`MaxImageDimension = 16384`**, **`MaxImagePixels = 100_000_000`**) are rejected with `ErrUnsafeMedia`.
 - **Per-kind Size Caps:** Enforced during generation, MCP extraction, upload, and storage (`maxImageMB`, `maxVideoMB`, `maxAudioMB`; defaults 16 / 200 / 32 MiB).
 - **Path-traversal Protection:** `LocalStorage` rejects empty keys, NUL bytes, backslashes, absolute paths, Windows drive prefixes, `.` / `..` segments, and symlinks escaping `<ZENITCAST_DATA_DIR>/media`. Writes are atomic (temp file + sync + rename).
-- **Safe HTTP Streaming:** `GET /api/media/{id}` sets `X-Content-Type-Options: nosniff`, `Cache-Control: private, max-age=3600`, and serves via `http.ServeContent` for native HTTP `Range` video/audio seeking.
+- **Hardened HTTP Streaming:** `GET /api/media/{id}` sets `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: private, no-cache`, and a quoted `ETag` (from the asset's `SHA256`), serving via `http.ServeContent` for native HTTP `Range` seeking and `304 Not Modified` revalidation.
 
-### 5. Stdio Subprocess Isolation
+### 5. HTTP Rate Limits
+
+Per-actor (falling back to client IP when unauthenticated) bounded-memory token-bucket limiters protect expensive media and MCP endpoints:
+
+- **`POST /api/drafts/{id}/media/generate` & `POST /api/drafts/{id}/media/prompt`:** `20` requests/min, burst `6`.
+- **`POST /api/mcp/servers/{id}/probe`:** `10` requests/min, burst `3`.
+- Exceeding a limit returns **`429 rate_limited`** with a **`Retry-After`** header (seconds).
+- In tests or trusted internal deployments, rate limiting can be disabled via `web.Options.DisableMediaRateLimit`.
+
+### 6. Stdio Subprocess Isolation
 
 When running an MCP server with `transport: "stdio"`:
 
@@ -400,10 +419,50 @@ Muxing is handled by `internal/media.Muxer` (`internal/media/mux.go`):
   ffmpeg -y -i <videoPath> -i <audioPath> -c:v copy -c:a aac -shortest <outPath>
   ```
 - Timeout: `2 minutes` per mux operation with a `2 s` kill grace period and bounded `16 KiB` stderr tail.
+- **Standalone Mux-Only Mode:** Existing ready video and audio assets belonging to the same draft can be combined without calling any AI provider by calling `POST /api/drafts/{id}/media/generate` with:
+  ```json
+  {
+    "kind": "video",
+    "muxWithVideo": true,
+    "sourceAssetId": "<ready-video-uuid>",
+    "attachAudioAssetId": "<ready-audio-uuid>",
+    "prompt": ""
+  }
+  ```
+  When `ffmpeg` is absent, standalone mux-only requests fail immediately with **`422 ffmpeg_unavailable`** (`ErrFFmpegUnavailable`).
 - **Graceful Fallback:** When `ffmpeg` is not installed:
   - `GET /api/media/capabilities` returns `"ffmpegAvailable": false`.
   - Video and standalone audio generation continue to succeed without error.
   - Both `/media-ai` and the Media Studio show an informational notice explaining that muxing is disabled until `ffmpeg` is installed.
+
+---
+
+## Lifecycle: Crash Recovery, Retention & Orphan Sweep
+
+- **Crash Recovery (`RecoverStuckJobs` / `FailStuckMediaAssets`):** At startup and on each periodic housekeeping tick (`1 h` default), ZenitCast marks any `queued` or `generating` media asset older than **`15 minutes`** (`mediaStuckJobAge`) as `failed` so interrupted jobs never hang indefinitely.
+- **Retention Cleanup (`CleanupExpired`):** Periodic housekeeping deletes expired media assets and their local files based on `defaults.retentionDays`, then re-syncs affected drafts' `media` JSON snapshots.
+- **Orphan Sweep (`LocalStorage.SweepOrphans`):** Removes unreferenced files from `<ZENITCAST_DATA_DIR>/media` older than the provided grace duration when they are absent from the active key set.
+
+---
+
+## End-to-End Scheduled Publishing & Pre-Publish Validation
+
+- **Scheduled Publishing (`schedule.Config.MediaLoader`):** Immediately before calling `conn.Publish(...)`, the scheduler loads selected, ready media assets (including raw bytes) via `MediaLoader` and populates `publish.PostContent.Media`. If a selected asset is missing or unreadable on disk, publishing **fails permanently without posting** (`publish.CodeInvalidContent`), preventing accidental text-only posts.
+- **Pre-Publish Validation (`internal/pipeline/validate.go`):** `Validate` and `ValidateLocal` pass the draft's selected media metadata to each platform connector's media validator and additionally emit a **`missing-alt-text`** warning for every selected `image` or `video` whose `altText` is blank.
+
+---
+
+## Observability (Prometheus Metrics)
+
+`Service.RegisterMetrics` (`internal/media/metrics.go`) registers five collectors on the Prometheus registry served at `/metrics`:
+
+| Metric | Type | Labels | Description |
+|---|---|---|---|
+| `zenitcast_media_generations_total` | Counter | `kind`, `source`, `status` | Total asynchronous media generation jobs |
+| `zenitcast_media_generation_duration_seconds` | Histogram | `kind`, `source` | Duration of media generation jobs in seconds (`prometheus.DefBuckets`) |
+| `zenitcast_media_uploads_total` | Counter | `kind`, `status` | Total local media uploads |
+| `zenitcast_mcp_tool_calls_total` | Counter | `server`, `status` | Total MCP media tool calls |
+| `zenitcast_media_mux_total` | Counter | `status` | Total FFmpeg audio/video mux attempts |
 
 ---
 
@@ -413,14 +472,14 @@ Exact limits enforced by the connectors in `internal/publish/*`:
 
 | Platform | Max Items | Allowed Kinds | Connector Limits & Notes |
 |---|---|---|---|
-| **Bluesky** | `4` | `image`, `video` | Up to 4 images (**max 1,000,000 bytes each**) **or** exactly 1 video (**max 100 MiB**). Mixing images and video is rejected. |
-| **Mastodon** | `4` | `image`, `video`, `audio` | Up to 4 attachments via Mastodon media API; polls processing status automatically. |
-| **Discord** | `10` | `image`, `video`, `audio` | Up to 10 multipart file attachments per webhook message. |
-| **Meta (Facebook Page)** | `1` | `image`, `video` | Single photo (`/{pageId}/photos` with `alt_text_custom`) or video (`/{pageId}/videos`). |
-| **Meta (Instagram)** | `1` | `image`, `video` | Single image or video container (falls back to account `imageUrl` when no draft media is attached). |
+| **Bluesky** | `4` | `image`, `video` | Up to 4 images (**max `1,000,000` bytes / 1 MB each**) **or** exactly 1 video (**max 100 MiB**). Mixing images and video is rejected. Sends optional `aspectRatio` (`width`, `height`) on image and video embeds when known. |
+| **Mastodon** | `4` | `image`, `video`, `audio` | Up to 4 attachments via Mastodon media API; polls processing status with a bounded timeout (`DefaultMediaPollAttempt = 10`, `DefaultMediaPollEvery = 2s`). |
+| **Discord** | `10` | `image`, `video`, `audio` | Up to 10 multipart file attachments per webhook message, **max 25 MiB (`25 << 20` bytes) per file**. |
+| **Meta (Facebook Page)** | `1` | `image`, `video` | Single photo (`/{pageId}/photos` with `alt_text_custom`) or video (`/{pageId}/videos`) via **binary upload**. |
+| **Meta (Instagram)** | `1` | `image`, `video` | Single image or Reel container; **requires a public `https://` URL** and rejects raw binary uploads (`IssueMediaInvalid` / `CodeInvalidContent`). |
 | **LinkedIn** | `1` | `image` | Single image attachment on organization page posts. |
 | **X** | `0` | *(none)* | Direct media upload is not implemented in the current OAuth 2.0 scope; attached media produces a `media-unsupported` validation issue. |
-| **Reddit** | `0` | *(none)* | Image/media upload is not implemented; text and link posts only. |
+| **Reddit** | `0` | *(none)* | Text/link API only; attached media is rejected with `IssueMediaUnsupported`. |
 
 ---
 
@@ -431,10 +490,11 @@ Exact limits enforced by the connectors in `internal/publish/*`:
   - Provider / MCP tool selector (`provider:<id>` or `mcp:<serverId>:<tool>`).
   - LLM-assisted prompt & alt-text suggestion (`POST /api/drafts/{id}/media/prompt`).
   - **Image-to-Video** animation from any ready image asset (`Ausgangsbild (optional)`).
-  - Optional voice selection for TTS providers (`GET /api/media/providers/{id}/voices`), optional audio attachment, and optional `ffmpeg` muxing toggle.
-  - Direct drag/file upload, inline preview, alt-text editing, asset selection, ordering, and deletion.
-  - Live status polling (`2.5 s`) while assets are `queued` or `generating`.
+  - Optional voice selection for TTS providers (`GET /api/media/providers/{id}/voices`), optional audio attachment, and standalone **Mit Audio zusammenführen** muxing on ready video assets.
+  - Drag-and-drop file upload zone, inline preview, alt-text editing, **Alt-Text fehlt** warning badge, **X ausgewählt für Post** summary badge, gallery reordering (**Nach oben** / **Nach unten**), **Erneut versuchen** on failed assets, and deletion.
+  - Live status polling (`2.5 s`) while assets are `queued` or `generating`, automatically refreshing draft validation on changes.
 - **Admin Page (`/media-ai`, `web/src/app/pages/media-ai.ts`):** Shows:
+  - KPI summary strip (active direct providers, configured MCP servers, allowed/discovered MCP tools, FFmpeg muxing status) and quick link **Medien-Konfiguration öffnen** (`/settings`).
   - `ffmpeg` availability banner when absent.
   - All direct providers with status badges (`Aktiv`/`Deaktiviert`, `Konfiguriert`/`Kein Schlüssel`, `Private Adressen erlaubt`) and write-only API key management (ADMIN only).
-  - All configured MCP servers with probe button (**Prüfen**), discovered tool list showing allowlist status and classified kind, and write-only secret management (`token`, `headers`, `env`) for ADMIN users.
+  - All configured MCP servers with bulk **Alle MCP-Server testen** probe, per-server **Prüfen** button, live **Tools filtern** input, expandable `inputSchema` inspector, allowlist status & classified kind, and write-only secret management (`token`, `headers`, `env`) for ADMIN users.

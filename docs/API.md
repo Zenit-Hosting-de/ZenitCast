@@ -128,22 +128,22 @@ When the media service is not configured (`Media == nil`), all endpoints below r
 | Method | Path | Role | Body / Result |
 |---|---|---|---|
 | GET | `/api/media/capabilities` | any | `200 {"providers": MediaProviderInfo[], "mcpServers": MCPServerStatus[], "ffmpegAvailable": bool}` |
-| POST | `/api/drafts/{id}/media/prompt` | E | `{"kind": "image"\|"video"\|"audio", "includeVoiceover"?: bool, "style"?}` → `200 MediaPromptSuggestion` (`prompt`, `negativePrompt`?, `altText`, `aspectRatio`?, `voiceoverScript`?, `durationSeconds`?) |
-| POST | `/api/drafts/{id}/media/generate` | E | `{"kind", "provider"?, "model"?, "mcpServerId"?, "mcpTool"?, "prompt", "negativePrompt"?, "altText"?, "aspectRatio"?, "durationSeconds"?, "sourceAssetId"?, "voiceId"?, "audioMode"?: "none"\|"tts"\|"sfx"\|"music", "attachAudioAssetId"?, "muxWithVideo"?: bool, "params"?: {}}` → `202 {"asset": MediaAsset, "jobId": string}` |
+| POST | `/api/drafts/{id}/media/prompt` | E | `{"kind": "image"\|"video"\|"audio", "includeVoiceover"?: bool, "style"?}` → `200 MediaPromptSuggestion` (`prompt`, `negativePrompt`?, `altText`, `aspectRatio`?, `voiceoverScript`?, `durationSeconds`?); rate-limited `20/min` burst `6` (`429 rate_limited` + `Retry-After`) |
+| POST | `/api/drafts/{id}/media/generate` | E | `{"kind", "provider"?, "model"?, "mcpServerId"?, "mcpTool"?, "prompt", "negativePrompt"?, "altText"?, "aspectRatio"?, "durationSeconds"?, "sourceAssetId"?, "voiceId"?, "audioMode"?: "none"\|"tts"\|"sfx"\|"music", "attachAudioAssetId"?, "muxWithVideo"?: bool, "params"?: {}}` → `202 {"asset": MediaAsset, "jobId": string}`; supports standalone mux-only mode (`kind: "video"`, `muxWithVideo: true`, `sourceAssetId`, `attachAudioAssetId`, empty `prompt`; returns `422 ffmpeg_unavailable` when `ffmpeg` is absent); rate-limited `20/min` burst `6` (`429 rate_limited` + `Retry-After`) |
 | POST | `/api/drafts/{id}/media/upload` | E | `multipart/form-data`: `file` (required), `kind`? (`image`\|`video`\|`audio`; auto-detected via magic bytes when omitted), `altText`? → `201 MediaAsset`; `413 too_large`, `422 unsupported_mime` |
 | GET | `/api/drafts/{id}/media` | any | `200 {"items": MediaAsset[]}` |
-| GET | `/api/media/{id}` | any | `200` / `206` binary stream via `http.ServeContent` (supports HTTP `Range`), headers `X-Content-Type-Options: nosniff` and `Cache-Control: private, max-age=3600` |
+| GET | `/api/media/{id}` | any | `200` / `206` / `304 Not Modified` binary stream via `http.ServeContent` (supports HTTP `Range`), headers `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: private, no-cache`, and quoted `ETag` (`SHA256`) |
 | PATCH | `/api/media/{id}` | E | `{"altText"?, "selected"?: bool, "sortOrder"?: int}` → `200 MediaAsset` |
 | DELETE | `/api/media/{id}` | E | `204` |
 | PUT | `/api/media/providers/{id}/key` | A | `{"apiKey": string}` (write-only, max 8192 chars, encrypted in Vault scope `media.provider`, audited) → `204`; `404` unknown provider |
 | DELETE | `/api/media/providers/{id}/key` | A | `204` (removes stored key, audited); `404` unknown provider |
 | GET | `/api/media/providers/{id}/voices` | any | `200 {"voices": MediaVoice[]}`; `404` unknown provider, `422 not_supported`/`not_configured` |
 | GET | `/api/mcp/servers` | any | `200 {"servers": MCPServerStatus[]}` |
-| POST | `/api/mcp/servers/{id}/probe` | A | Runs MCP `initialize` + `tools/list`, audits result → `200 MCPServerStatus`; `404` unknown server, `409 server_disabled` |
+| POST | `/api/mcp/servers/{id}/probe` | A | Runs MCP `initialize` + `tools/list`, audits result → `200 MCPServerStatus` (includes optional diagnostics `protocolVersion`, `serverName`, `serverVersion`, `latencyMs`); rate-limited `10/min` burst `3` (`429 rate_limited` + `Retry-After`); `404` unknown server, `409 server_disabled` |
 | PUT | `/api/mcp/servers/{id}/secret` | A | `{"token"?, "headers"?: {k: v}, "env"?: {k: v}}` (at least one required; write-only, encrypted in Vault scope `media.mcp`, audited) → `204`; `404` unknown server |
 | DELETE | `/api/mcp/servers/{id}/secret` | A | `204` (removes stored secret, audited); `404` unknown server |
 
-Common media error codes: `400 invalid_media` / `invalid` (path traversal or bad input), `403 tool_not_allowed` (MCP tool not in `allowedTools`), `404 not_found`, `409 server_disabled`, `413 too_large`, `422 unsupported_mime` / `not_configured` / `not_supported`, `429 rate_limited`. `MediaAsset` responses never include `storageKey`, and provider/MCP endpoints never return secret values.
+Common media error codes: `400 invalid_media` / `invalid` (path traversal or bad input), `403 tool_not_allowed` (MCP tool not in `allowedTools`), `404 not_found`, `409 server_disabled`, `413 too_large`, `422 unsupported_mime` / `ffmpeg_unavailable` / `not_configured` / `not_supported`, `429 rate_limited` (with `Retry-After`). `MediaAsset` responses never include `storageKey`, and provider/MCP endpoints never return secret values.
 
 ## Schedule
 
