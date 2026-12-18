@@ -85,19 +85,19 @@ func TestGeminiImagenVeoAndRedaction(t *testing.T) {
 
 	// Imagen
 	img, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "mountain"})
-	if err != nil || img.MIMEType != "image/png" {
+	if err != nil || img.MIMEType != "image/png" || img.CostHint != "gemini:imagen-3.0-generate-002" {
 		t.Fatalf("Imagen failed: %+v err=%v", img, err)
 	}
 
 	// Gemini native image
 	gImg, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "lake", Model: "gemini-2.5-flash-image"})
-	if err != nil || gImg.MIMEType != "image/png" {
+	if err != nil || gImg.MIMEType != "image/png" || gImg.CostHint != "gemini:gemini-2.5-flash-image" {
 		t.Fatalf("Gemini generateContent image failed: %+v err=%v", gImg, err)
 	}
 
 	// Veo I2V async polling + guarded download with x-goog-api-key header
 	vid, err := p.GenerateVideo(context.Background(), VideoRequest{Prompt: "waves", SourceImage: testPNG, DurationSeconds: 6})
-	if err != nil || vid.MIMEType != "video/mp4" || !veoSawImage.Load() || !dlSawKey.Load() {
+	if err != nil || vid.MIMEType != "video/mp4" || !veoSawImage.Load() || !dlSawKey.Load() || vid.CostHint != "gemini:veo-2.0-generate-001" {
 		t.Fatalf("Veo failed: %+v err=%v i2v=%t dlKey=%t", vid, err, veoSawImage.Load(), dlSawKey.Load())
 	}
 

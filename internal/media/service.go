@@ -200,15 +200,49 @@ type ServiceOptions struct {
 	UseStub         bool
 }
 
+// PublishAttachment holds metadata and raw bytes for a selected, ready media
+// asset loaded immediately before publishing a draft.
+type PublishAttachment struct {
+	AssetID    uuid.UUID
+	Kind       domain.MediaKind
+	MIMEType   string
+	AltText    string
+	Transcript string
+	Data       []byte
+	Width      int
+	Height     int
+	DurationMS int64
+}
+
+type mediaStore interface {
+	GetDraft(ctx context.Context, id uuid.UUID) (*domain.PlatformDraft, error)
+	GetMediaAsset(ctx context.Context, id uuid.UUID) (*domain.MediaAsset, error)
+	ListMediaAssetsByDraft(ctx context.Context, draftID uuid.UUID) ([]domain.MediaAsset, error)
+	CreateMediaAsset(ctx context.Context, x *domain.MediaAsset) error
+	UpdateMediaAssetStatus(ctx context.Context, id uuid.UUID, status domain.MediaStatus, errMsg string) (*domain.MediaAsset, error)
+	UpdateMediaAssetResult(ctx context.Context, id uuid.UUID, r store.MediaAssetResult) (*domain.MediaAsset, error)
+	UpdateMediaAssetMeta(ctx context.Context, id uuid.UUID, m store.MediaAssetMeta) (*domain.MediaAsset, error)
+	DeleteMediaAsset(ctx context.Context, id uuid.UUID) error
+	CountMediaAssetsByDraft(ctx context.Context, draftID uuid.UUID) (int, error)
+	SyncDraftMedia(ctx context.Context, draftID uuid.UUID) error
+	ListExpiredMediaAssets(ctx context.Context, before time.Time, limit int) ([]domain.MediaAsset, error)
+	FailStuckMediaAssets(ctx context.Context, olderThan time.Time, message string) (int, error)
+}
+
+var _ mediaStore = (*store.Store)(nil)
+
 // Service orchestrates media prompt suggestions, asynchronous AI/MCP media
 // generation, optional FFmpeg muxing, local uploads, asset CRUD, and retention
 // cleanup.
 type Service struct {
-	opts    ServiceOptions
-	log     *slog.Logger
-	mcpPool *mcp.Pool
-	ownsMCP bool
-	muxer   *Muxer
+	opts      ServiceOptions
+	st        mediaStore
+	log       *slog.Logger
+	mcpPool   *mcp.Pool
+	ownsMCP   bool
+	muxer     *Muxer
+	metricsMu sync.RWMutex
+	metrics   *mediaMetrics
 
 	sem     chan struct{}
 	baseCtx context.Context
@@ -216,6 +250,12 @@ type Service struct {
 	wg      sync.WaitGroup
 	closeMu sync.Mutex
 	closed  bool
+}
+
+// withStore overrides the store interface implementation (used by unit tests).
+func (s *Service) withStore(ms mediaStore) *Service {
+	s.st = ms
+	return s
 }
 
 // NewService constructs a media Service with safe defaults.
@@ -250,9 +290,15 @@ func NewService(opts ServiceOptions) *Service {
 		ownsMCP = true
 	}
 
+	var ms mediaStore
+	if opts.Store != nil {
+		ms = opts.Store
+	}
+
 	baseCtx, cancel := context.WithCancel(context.Background())
 	svc := &Service{
 		opts:    opts,
+		st:      ms,
 		log:     log,
 		mcpPool: pool,
 		ownsMCP: ownsMCP,
@@ -407,13 +453,13 @@ func (s *Service) SuggestPrompt(ctx context.Context, draftID uuid.UUID, req Prom
 	if !req.Kind.Valid() {
 		return domain.MediaPromptSuggestion{}, fmt.Errorf("%w: invalid media kind %q", ErrInvalidMedia, req.Kind)
 	}
-	if s.opts.Store == nil {
+	if s.st == nil {
 		return domain.MediaPromptSuggestion{}, fmt.Errorf("%w: store is not configured", ErrInvalidMedia)
 	}
 	if s.opts.Prompts == nil {
 		return domain.MediaPromptSuggestion{}, fmt.Errorf("%w: prompt suggester is not configured", provider.ErrNotConfigured)
 	}
-	draft, err := s.opts.Store.GetDraft(ctx, draftID)
+	draft, err := s.st.GetDraft(ctx, draftID)
 	if err != nil {
 		return domain.MediaPromptSuggestion{}, err
 	}
@@ -432,7 +478,7 @@ func (s *Service) SuggestPrompt(ctx context.Context, draftID uuid.UUID, req Prom
 // row, schedules asynchronous generation within the concurrency pool, and
 // returns the queued asset and job ID immediately.
 func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateInput, createdBy string) (GenerateJobResult, error) {
-	if s.opts.Store == nil || s.opts.Storage == nil {
+	if s.st == nil || s.opts.Storage == nil {
 		return GenerateJobResult{}, fmt.Errorf("%w: media service store or storage is not configured", ErrInvalidMedia)
 	}
 	if !req.Kind.Valid() {
@@ -466,7 +512,7 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 		return GenerateJobResult{}, fmt.Errorf("%w: invalid audio mode %q", ErrInvalidMedia, req.AudioMode)
 	}
 
-	draft, err := s.opts.Store.GetDraft(ctx, draftID)
+	draft, err := s.st.GetDraft(ctx, draftID)
 	if err != nil {
 		return GenerateJobResult{}, err
 	}
@@ -479,21 +525,32 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 	}
 
 	if req.SourceAssetID != nil {
-		srcAsset, err := s.opts.Store.GetMediaAsset(ctx, *req.SourceAssetID)
+		srcAsset, err := s.st.GetMediaAsset(ctx, *req.SourceAssetID)
 		if err != nil {
 			return GenerateJobResult{}, fmt.Errorf("media: load source asset: %w", err)
 		}
 		if srcAsset.Status != domain.MediaStatusReady {
 			return GenerateJobResult{}, fmt.Errorf("%w: source asset is not ready", ErrInvalidMedia)
 		}
+		if muxOnly {
+			if srcAsset.DraftID != draftID {
+				return GenerateJobResult{}, fmt.Errorf("%w: source video asset must belong to this draft", ErrInvalidMedia)
+			}
+			if srcAsset.Kind != domain.MediaKindVideo {
+				return GenerateJobResult{}, fmt.Errorf("%w: source asset for muxing must be a ready video asset", ErrInvalidMedia)
+			}
+		}
 	}
 	if req.AttachAudioAssetID != nil {
-		audioAsset, err := s.opts.Store.GetMediaAsset(ctx, *req.AttachAudioAssetID)
+		audioAsset, err := s.st.GetMediaAsset(ctx, *req.AttachAudioAssetID)
 		if err != nil {
 			return GenerateJobResult{}, fmt.Errorf("media: load attached audio asset: %w", err)
 		}
 		if audioAsset.Kind != domain.MediaKindAudio || audioAsset.Status != domain.MediaStatusReady {
 			return GenerateJobResult{}, fmt.Errorf("%w: attached asset must be a ready audio asset", ErrInvalidMedia)
+		}
+		if muxOnly && audioAsset.DraftID != draftID {
+			return GenerateJobResult{}, fmt.Errorf("%w: attached audio asset must belong to this draft", ErrInvalidMedia)
 		}
 	}
 
@@ -527,7 +584,7 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 		JobID:                jobID,
 		CreatedBy:            createdBy,
 	}
-	if err := s.opts.Store.CreateMediaAsset(ctx, asset); err != nil {
+	if err := s.st.CreateMediaAsset(ctx, asset); err != nil {
 		return GenerateJobResult{}, err
 	}
 
@@ -538,7 +595,7 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 	}
 	s.closeMu.Unlock()
 	if closed {
-		_, _ = s.opts.Store.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, "media service shutting down")
+		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, "media service shutting down")
 		return GenerateJobResult{}, context.Canceled
 	}
 
@@ -571,13 +628,16 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	case s.sem <- struct{}{}:
 		defer func() { <-s.sem }()
 	case <-s.baseCtx.Done():
-		_, _ = s.opts.Store.UpdateMediaAssetStatus(context.WithoutCancel(s.baseCtx), asset.ID, domain.MediaStatusFailed, "generation canceled during shutdown")
+		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(s.baseCtx), asset.ID, domain.MediaStatusFailed, "generation canceled during shutdown")
+		s.recordGeneration(asset.Kind, asset.Source, "error", 0)
 		return
 	}
 
+	started := time.Now()
 	ctx := s.baseCtx
-	if _, err := s.opts.Store.UpdateMediaAssetStatus(ctx, asset.ID, domain.MediaStatusGenerating, ""); err != nil {
+	if _, err := s.st.UpdateMediaAssetStatus(ctx, asset.ID, domain.MediaStatusGenerating, ""); err != nil {
 		s.log.Warn("mark media asset generating failed", "assetId", asset.ID, "err", redactSecrets(err.Error()))
+		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
 	}
 
@@ -591,7 +651,7 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	)
 
 	if muxOnly {
-		out, err = s.runMuxOnly(ctx, req, cfg)
+		out, err = s.runMuxOnly(ctx, asset.DraftID, req, cfg)
 	} else {
 		var reg *provider.Registry
 		reg, secretsUsed, err = s.buildRegistry(ctx, cfg)
@@ -609,9 +669,17 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 
 	if err != nil {
 		msg := redactSecrets(err.Error(), secretsUsed...)
-		if _, uerr := s.opts.Store.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg); uerr != nil {
+		if _, uerr := s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg); uerr != nil {
 			s.log.Warn("mark media asset failed error", "assetId", asset.ID, "err", redactSecrets(uerr.Error(), secretsUsed...))
 		}
+		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
+		return
+	}
+
+	if maxBytes := cfg.maxBytesForKind(req.Kind); maxBytes > 0 && int64(len(out.Data)) > maxBytes {
+		msg := fmt.Sprintf("%s: %d bytes exceeds %s limit of %d bytes", ErrTooLarge.Error(), len(out.Data), req.Kind, maxBytes)
+		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg)
+		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
 	}
 
@@ -626,11 +694,12 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	stored, err := s.opts.Storage.Put(ctx, key, req.Kind, out.Data)
 	if err != nil {
 		msg := redactSecrets(err.Error(), secretsUsed...)
-		_, _ = s.opts.Store.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg)
+		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg)
+		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
 	}
 
-	_, err = s.opts.Store.UpdateMediaAssetResult(context.WithoutCancel(ctx), asset.ID, store.MediaAssetResult{
+	_, err = s.st.UpdateMediaAssetResult(context.WithoutCancel(ctx), asset.ID, store.MediaAssetResult{
 		Status:     domain.MediaStatusReady,
 		StorageKey: stored.Key,
 		MIMEType:   stored.MIMEType,
@@ -642,11 +711,13 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	})
 	if err != nil {
 		s.log.Warn("persist media asset result failed", "assetId", asset.ID, "err", redactSecrets(err.Error(), secretsUsed...))
+		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
 	}
-	if err := s.opts.Store.SyncDraftMedia(context.WithoutCancel(ctx), asset.DraftID); err != nil {
+	if err := s.st.SyncDraftMedia(context.WithoutCancel(ctx), asset.DraftID); err != nil {
 		s.log.Warn("sync draft media failed", "draftId", asset.DraftID, "err", redactSecrets(err.Error(), secretsUsed...))
 	}
+	s.recordGeneration(asset.Kind, asset.Source, "ok", time.Since(started))
 }
 
 func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, req GenerateInput, cfg Config) (provider.Output, error) {
@@ -669,7 +740,7 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 			Params:          req.Params,
 		}
 		if req.SourceAssetID != nil {
-			srcAsset, err := s.opts.Store.GetMediaAsset(ctx, *req.SourceAssetID)
+			srcAsset, err := s.st.GetMediaAsset(ctx, *req.SourceAssetID)
 			if err != nil {
 				return provider.Output{}, fmt.Errorf("media: load source asset: %w", err)
 			}
@@ -701,41 +772,58 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 	}
 }
 
-func (s *Service) runMuxOnly(ctx context.Context, req GenerateInput, cfg Config) (provider.Output, error) {
+func (s *Service) runMuxOnly(ctx context.Context, draftID uuid.UUID, req GenerateInput, cfg Config) (provider.Output, error) {
 	if !s.FFmpegAvailable() {
+		s.recordMux("error")
 		return provider.Output{}, ErrFFmpegUnavailable
 	}
-	videoAsset, err := s.opts.Store.GetMediaAsset(ctx, *req.SourceAssetID)
+	videoAsset, err := s.st.GetMediaAsset(ctx, *req.SourceAssetID)
 	if err != nil {
+		s.recordMux("error")
 		return provider.Output{}, err
 	}
-	audioAsset, err := s.opts.Store.GetMediaAsset(ctx, *req.AttachAudioAssetID)
+	if videoAsset.DraftID != draftID || videoAsset.Kind != domain.MediaKindVideo || videoAsset.Status != domain.MediaStatusReady {
+		s.recordMux("error")
+		return provider.Output{}, fmt.Errorf("%w: source asset must be a ready video asset belonging to this draft", ErrInvalidMedia)
+	}
+	audioAsset, err := s.st.GetMediaAsset(ctx, *req.AttachAudioAssetID)
 	if err != nil {
+		s.recordMux("error")
 		return provider.Output{}, err
+	}
+	if audioAsset.DraftID != draftID || audioAsset.Kind != domain.MediaKindAudio || audioAsset.Status != domain.MediaStatusReady {
+		s.recordMux("error")
+		return provider.Output{}, fmt.Errorf("%w: attached asset must be a ready audio asset belonging to this draft", ErrInvalidMedia)
 	}
 	videoPath, err := s.opts.Storage.Path(videoAsset.StorageKey)
 	if err != nil {
+		s.recordMux("error")
 		return provider.Output{}, err
 	}
 	audioPath, err := s.opts.Storage.Path(audioAsset.StorageKey)
 	if err != nil {
+		s.recordMux("error")
 		return provider.Output{}, err
 	}
 
 	tmpDir, err := os.MkdirTemp("", "zenitcast-mux-*")
 	if err != nil {
+		s.recordMux("error")
 		return provider.Output{}, fmt.Errorf("media: create mux temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
 
 	outPath := filepath.Join(tmpDir, "muxed.mp4")
 	if err := s.muxer.Mux(ctx, videoPath, audioPath, outPath); err != nil {
+		s.recordMux("error")
 		return provider.Output{}, err
 	}
 	data, err := readBoundedFile(outPath, cfg.maxBytesForKind(domain.MediaKindVideo))
 	if err != nil {
+		s.recordMux("error")
 		return provider.Output{}, err
 	}
+	s.recordMux("ok")
 	return provider.Output{
 		Kind:       provider.KindVideo,
 		Data:       data,
@@ -755,20 +843,24 @@ func (s *Service) tryMuxGeneratedVideo(ctx context.Context, video provider.Outpu
 	if !s.FFmpegAvailable() {
 		return nil, nil
 	}
-	audioAsset, err := s.opts.Store.GetMediaAsset(ctx, audioAssetID)
+	audioAsset, err := s.st.GetMediaAsset(ctx, audioAssetID)
 	if err != nil {
+		s.recordMux("error")
 		return nil, err
 	}
 	if audioAsset.Kind != domain.MediaKindAudio || audioAsset.Status != domain.MediaStatusReady {
+		s.recordMux("error")
 		return nil, fmt.Errorf("%w: attached audio asset is not ready", ErrInvalidMedia)
 	}
 	audioPath, err := s.opts.Storage.Path(audioAsset.StorageKey)
 	if err != nil {
+		s.recordMux("error")
 		return nil, err
 	}
 
 	tmpDir, err := os.MkdirTemp("", "zenitcast-mux-*")
 	if err != nil {
+		s.recordMux("error")
 		return nil, fmt.Errorf("media: create mux temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
@@ -779,16 +871,20 @@ func (s *Service) tryMuxGeneratedVideo(ctx context.Context, video provider.Outpu
 	}
 	videoPath := filepath.Join(tmpDir, "input"+inExt)
 	if err := os.WriteFile(videoPath, video.Data, 0o600); err != nil {
+		s.recordMux("error")
 		return nil, fmt.Errorf("media: write temp video: %w", err)
 	}
 	outPath := filepath.Join(tmpDir, "muxed.mp4")
 	if err := s.muxer.Mux(ctx, videoPath, audioPath, outPath); err != nil {
+		s.recordMux("error")
 		return nil, err
 	}
 	muxedData, err := readBoundedFile(outPath, cfg.maxBytesForKind(domain.MediaKindVideo))
 	if err != nil {
+		s.recordMux("error")
 		return nil, err
 	}
+	s.recordMux("ok")
 	out := video
 	out.Data = muxedData
 	out.MIMEType = "video/mp4"
@@ -849,7 +945,7 @@ func (s *Service) buildRegistry(ctx context.Context, cfg Config) (*provider.Regi
 		for _, srv := range cfg.MCPServers {
 			servers[srv.ID] = srv
 		}
-		caller := &mcpPoolCaller{pool: s.mcpPool}
+		caller := &mcpPoolCaller{pool: s.mcpPool, onCall: s.recordMCPToolCall}
 		reg.SetMCPResolver(func(serverID, toolName string) (provider.Provider, error) {
 			srv, ok := servers[serverID]
 			if !ok {
@@ -956,8 +1052,15 @@ func isMCPToolAllowed(srv mcp.ServerConfig, toolName string) bool {
 }
 
 // Upload validates and persists a user-uploaded media asset for a draft.
-func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, kind domain.MediaKind, altText, createdBy string) (*domain.MediaAsset, error) {
-	if s.opts.Store == nil || s.opts.Storage == nil {
+func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, kind domain.MediaKind, altText, createdBy string) (asset *domain.MediaAsset, err error) {
+	defer func() {
+		status := "ok"
+		if err != nil {
+			status = "error"
+		}
+		s.recordUpload(kind, status)
+	}()
+	if s.st == nil || s.opts.Storage == nil {
 		return nil, fmt.Errorf("%w: media service store or storage is not configured", ErrInvalidMedia)
 	}
 	if len(data) == 0 {
@@ -977,7 +1080,7 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 	if !kind.Valid() {
 		return nil, fmt.Errorf("%w: invalid media kind %q", ErrInvalidMedia, kind)
 	}
-	if _, err := s.opts.Store.GetDraft(ctx, draftID); err != nil {
+	if _, err := s.st.GetDraft(ctx, draftID); err != nil {
 		return nil, err
 	}
 	cfg := s.config()
@@ -1000,7 +1103,7 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 		return nil, err
 	}
 
-	asset := &domain.MediaAsset{
+	asset = &domain.MediaAsset{
 		ID:         id,
 		DraftID:    draftID,
 		Kind:       kind,
@@ -1015,18 +1118,18 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 		Selected:   false,
 		CreatedBy:  createdBy,
 	}
-	if err := s.opts.Store.CreateMediaAsset(ctx, asset); err != nil {
+	if err := s.st.CreateMediaAsset(ctx, asset); err != nil {
 		_ = s.opts.Storage.Delete(context.WithoutCancel(ctx), stored.Key)
 		return nil, err
 	}
-	if err := s.opts.Store.SyncDraftMedia(ctx, draftID); err != nil {
+	if err := s.st.SyncDraftMedia(ctx, draftID); err != nil {
 		s.log.Warn("sync draft media after upload failed", "draftId", draftID, "err", err)
 	}
 	return asset, nil
 }
 
 func (s *Service) checkAssetLimit(ctx context.Context, draftID uuid.UUID, cfg Config) error {
-	count, err := s.opts.Store.CountMediaAssetsByDraft(ctx, draftID)
+	count, err := s.st.CountMediaAssetsByDraft(ctx, draftID)
 	if err != nil {
 		return err
 	}
@@ -1037,20 +1140,82 @@ func (s *Service) checkAssetLimit(ctx context.Context, draftID uuid.UUID, cfg Co
 	return nil
 }
 
+// LoadPublishMedia loads all selected, ready media assets of draftID in
+// (sort_order, created_at) order together with their raw bytes from storage.
+func (s *Service) LoadPublishMedia(ctx context.Context, draftID uuid.UUID) ([]PublishAttachment, error) {
+	if s.st == nil || s.opts.Storage == nil {
+		return nil, fmt.Errorf("%w: media service store or storage is not configured", ErrInvalidMedia)
+	}
+	assets, err := s.st.ListMediaAssetsByDraft(ctx, draftID)
+	if err != nil {
+		return nil, err
+	}
+	selected := make([]domain.MediaAsset, 0, len(assets))
+	for _, a := range assets {
+		if a.Selected && a.Status == domain.MediaStatusReady {
+			selected = append(selected, a)
+		}
+	}
+	if len(selected) == 0 {
+		return nil, nil
+	}
+	sort.SliceStable(selected, func(i, j int) bool {
+		if selected[i].SortOrder != selected[j].SortOrder {
+			return selected[i].SortOrder < selected[j].SortOrder
+		}
+		if !selected[i].CreatedAt.Equal(selected[j].CreatedAt) {
+			return selected[i].CreatedAt.Before(selected[j].CreatedAt)
+		}
+		return selected[i].ID.String() < selected[j].ID.String()
+	})
+	cfg := s.config()
+	out := make([]PublishAttachment, 0, len(selected))
+	for _, a := range selected {
+		if a.StorageKey == "" {
+			return nil, fmt.Errorf("media: selected asset %s has no storage key", a.ID)
+		}
+		data, err := s.opts.Storage.Read(ctx, a.StorageKey, cfg.maxBytesForKind(a.Kind))
+		if err != nil {
+			return nil, fmt.Errorf("media: read selected asset %s: %w", a.ID, err)
+		}
+		out = append(out, PublishAttachment{
+			AssetID:    a.ID,
+			Kind:       a.Kind,
+			MIMEType:   a.MIMEType,
+			AltText:    a.AltText,
+			Transcript: a.Transcript,
+			Data:       data,
+			Width:      a.Width,
+			Height:     a.Height,
+			DurationMS: a.DurationMS,
+		})
+	}
+	return out, nil
+}
+
+// RecoverStuckJobs transitions queued or generating media assets last updated
+// more than olderThan ago to failed.
+func (s *Service) RecoverStuckJobs(ctx context.Context, olderThan time.Duration) (int, error) {
+	if s.st == nil {
+		return 0, nil
+	}
+	return s.st.FailStuckMediaAssets(ctx, time.Now().Add(-olderThan), "Erzeugung nach Neustart oder Timeout unterbrochen.")
+}
+
 // ListByDraft returns all media assets belonging to draftID.
 func (s *Service) ListByDraft(ctx context.Context, draftID uuid.UUID) ([]domain.MediaAsset, error) {
-	return s.opts.Store.ListMediaAssetsByDraft(ctx, draftID)
+	return s.st.ListMediaAssetsByDraft(ctx, draftID)
 }
 
 // GetAsset loads a single media asset by ID.
 func (s *Service) GetAsset(ctx context.Context, id uuid.UUID) (*domain.MediaAsset, error) {
-	return s.opts.Store.GetMediaAsset(ctx, id)
+	return s.st.GetMediaAsset(ctx, id)
 }
 
 // OpenAsset returns the asset record along with a seekable reader and FileInfo
 // for HTTP Range streaming.
 func (s *Service) OpenAsset(ctx context.Context, id uuid.UUID) (*domain.MediaAsset, io.ReadSeekCloser, os.FileInfo, error) {
-	asset, err := s.opts.Store.GetMediaAsset(ctx, id)
+	asset, err := s.st.GetMediaAsset(ctx, id)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1066,7 +1231,7 @@ func (s *Service) OpenAsset(ctx context.Context, id uuid.UUID) (*domain.MediaAss
 
 // PatchAsset updates editable metadata on an asset and re-syncs draft media.
 func (s *Service) PatchAsset(ctx context.Context, id uuid.UUID, patch AssetPatch) (*domain.MediaAsset, error) {
-	cur, err := s.opts.Store.GetMediaAsset(ctx, id)
+	cur, err := s.st.GetMediaAsset(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1084,11 +1249,11 @@ func (s *Service) PatchAsset(ctx context.Context, id uuid.UUID, patch AssetPatch
 	if patch.SortOrder != nil {
 		meta.SortOrder = *patch.SortOrder
 	}
-	updated, err := s.opts.Store.UpdateMediaAssetMeta(ctx, id, meta)
+	updated, err := s.st.UpdateMediaAssetMeta(ctx, id, meta)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.opts.Store.SyncDraftMedia(ctx, updated.DraftID); err != nil {
+	if err := s.st.SyncDraftMedia(ctx, updated.DraftID); err != nil {
 		s.log.Warn("sync draft media after patch failed", "draftId", updated.DraftID, "err", err)
 	}
 	return updated, nil
@@ -1097,11 +1262,11 @@ func (s *Service) PatchAsset(ctx context.Context, id uuid.UUID, patch AssetPatch
 // DeleteAsset removes the database row and backing file, then re-syncs draft
 // media.
 func (s *Service) DeleteAsset(ctx context.Context, id uuid.UUID) error {
-	asset, err := s.opts.Store.GetMediaAsset(ctx, id)
+	asset, err := s.st.GetMediaAsset(ctx, id)
 	if err != nil {
 		return err
 	}
-	if err := s.opts.Store.DeleteMediaAsset(ctx, id); err != nil {
+	if err := s.st.DeleteMediaAsset(ctx, id); err != nil {
 		return err
 	}
 	if asset.StorageKey != "" && s.opts.Storage != nil {
@@ -1109,7 +1274,7 @@ func (s *Service) DeleteAsset(ctx context.Context, id uuid.UUID) error {
 			s.log.Warn("delete media file failed", "assetId", id, "err", derr)
 		}
 	}
-	if err := s.opts.Store.SyncDraftMedia(ctx, asset.DraftID); err != nil {
+	if err := s.st.SyncDraftMedia(ctx, asset.DraftID); err != nil {
 		s.log.Warn("sync draft media after delete failed", "draftId", asset.DraftID, "err", err)
 	}
 	return nil
@@ -1235,7 +1400,7 @@ func mcpStatusToDomain(st mcp.ServerStatus) domain.MCPServerStatus {
 // CleanupExpired deletes expired media assets and their local files based on
 // Defaults.RetentionDays, re-syncing affected drafts.
 func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error) {
-	if s.opts.Store == nil {
+	if s.st == nil {
 		return 0, nil
 	}
 	cfg := s.config()
@@ -1247,7 +1412,7 @@ func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error
 		if err := ctx.Err(); err != nil {
 			return deleted, err
 		}
-		batch, err := s.opts.Store.ListExpiredMediaAssets(ctx, cutoff, DefaultCleanupBatchSize)
+		batch, err := s.st.ListExpiredMediaAssets(ctx, cutoff, DefaultCleanupBatchSize)
 		if err != nil {
 			return deleted, err
 		}
@@ -1260,7 +1425,7 @@ func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error
 					s.log.Warn("cleanup expired media file failed", "assetId", a.ID, "err", derr)
 				}
 			}
-			if derr := s.opts.Store.DeleteMediaAsset(ctx, a.ID); derr != nil {
+			if derr := s.st.DeleteMediaAsset(ctx, a.ID); derr != nil {
 				if errors.Is(derr, store.ErrNotFound) {
 					continue
 				}
@@ -1275,7 +1440,7 @@ func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error
 	}
 
 	for draftID := range affectedDrafts {
-		if err := s.opts.Store.SyncDraftMedia(ctx, draftID); err != nil {
+		if err := s.st.SyncDraftMedia(ctx, draftID); err != nil {
 			s.log.Warn("sync draft media after cleanup failed", "draftId", draftID, "err", err)
 		}
 	}
@@ -1284,13 +1449,24 @@ func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error
 
 // mcpPoolCaller adapts *mcp.Pool to provider.MCPCaller without importing mcp in provider.
 type mcpPoolCaller struct {
-	pool *mcp.Pool
+	pool   *mcp.Pool
+	onCall func(server, status string)
 }
 
 func (c *mcpPoolCaller) CallTool(ctx context.Context, serverID, toolName string, args map[string]any) (provider.MCPCallResult, error) {
 	res, err := c.pool.CallTool(ctx, serverID, toolName, args)
 	if err != nil {
+		if c.onCall != nil {
+			c.onCall(serverID, "error")
+		}
 		return provider.MCPCallResult{}, err
+	}
+	if c.onCall != nil {
+		status := "ok"
+		if res.IsError {
+			status = "error"
+		}
+		c.onCall(serverID, status)
 	}
 	items := make([]provider.MCPMediaItem, len(res.Media))
 	for i, m := range res.Media {

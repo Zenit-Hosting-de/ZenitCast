@@ -39,6 +39,7 @@ type fakeMediaService struct {
 
 	lastUploadKind domain.MediaKind
 	lastUploadAlt  string
+	lastGenInput   media.GenerateInput
 	lastPatch      media.AssetPatch
 	deletedID      uuid.UUID
 	probedID       string
@@ -56,7 +57,8 @@ func (f *fakeMediaService) SuggestPrompt(context.Context, uuid.UUID, media.Promp
 	return f.suggest, f.err
 }
 
-func (f *fakeMediaService) Generate(context.Context, uuid.UUID, media.GenerateInput, string) (media.GenerateJobResult, error) {
+func (f *fakeMediaService) Generate(_ context.Context, _ uuid.UUID, in media.GenerateInput, _ string) (media.GenerateJobResult, error) {
+	f.lastGenInput = in
 	return f.genRes, f.err
 }
 
@@ -223,8 +225,9 @@ func TestMediaRBAC(t *testing.T) {
 func TestMediaRangeStreaming(t *testing.T) {
 	id := uuid.New()
 	data := []byte("0123456789abcdef")
+	sha := "deadbeef0123456789"
 	fake := &fakeMediaService{
-		openAsset: &domain.MediaAsset{ID: id, MIMEType: "video/mp4", UpdatedAt: time.Now()},
+		openAsset: &domain.MediaAsset{ID: id, MIMEType: "video/mp4", SHA256: sha, UpdatedAt: time.Now()},
 		openBytes: data,
 	}
 	s := newTestMediaServer(fake)
@@ -239,11 +242,29 @@ func TestMediaRangeStreaming(t *testing.T) {
 	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("missing nosniff header")
 	}
+	if got := rec.Header().Get("Content-Security-Policy"); got != "default-src 'none'; sandbox" {
+		t.Fatalf("Content-Security-Policy = %q", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "private, no-cache" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	if got := rec.Header().Get("ETag"); got != `"`+sha+`"` {
+		t.Fatalf("ETag = %q, want %q", got, `"`+sha+`"`)
+	}
 	if rec.Header().Get("Content-Type") != "video/mp4" {
 		t.Fatalf("Content-Type = %q", rec.Header().Get("Content-Type"))
 	}
 	if got := rec.Body.String(); got != "2345" {
 		t.Fatalf("body = %q, want 2345", got)
+	}
+
+	// Matching If-None-Match returns 304 Not Modified.
+	cond := reqWithRole("GET", "/api/media/"+id.String(), nil, domain.RoleReviewer)
+	cond.Header.Set("If-None-Match", `"`+sha+`"`)
+	rec304 := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec304, cond)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("If-None-Match status = %d, want 304", rec304.Code)
 	}
 }
 
@@ -319,11 +340,15 @@ func TestMediaErrorMapping(t *testing.T) {
 		{mcp.ErrServerNotFound, http.StatusNotFound},
 		{provider.ErrNotConfigured, http.StatusUnprocessableEntity},
 		{provider.ErrRateLimited, http.StatusTooManyRequests},
+		{media.ErrFFmpegUnavailable, http.StatusUnprocessableEntity},
 	} {
 		rec := httptest.NewRecorder()
 		s.mediaFail(rec, httptest.NewRequest("GET", "/", nil), tc.err)
 		if rec.Code != tc.want {
 			t.Errorf("mediaFail(%v) = %d, want %d", tc.err, rec.Code, tc.want)
+		}
+		if tc.err == media.ErrFFmpegUnavailable && !strings.Contains(rec.Body.String(), `"ffmpeg_unavailable"`) {
+			t.Errorf("expected ffmpeg_unavailable code, got %s", rec.Body.String())
 		}
 	}
 }
@@ -381,5 +406,110 @@ func TestMediaHandlerJSONShapeNoStorageKey(t *testing.T) {
 	b, _ := json.Marshal(domain.MediaAsset{ID: uuid.New(), StorageKey: "super-secret-path.png"})
 	if strings.Contains(string(b), "super-secret-path") || strings.Contains(string(b), "storageKey") {
 		t.Fatalf("storageKey leaked: %s", b)
+	}
+}
+
+func TestMediaMuxOnlyEmptyPrompt(t *testing.T) {
+	videoID := uuid.New()
+	audioID := uuid.New()
+	fake := &fakeMediaService{
+		genRes: media.GenerateJobResult{
+			Asset: domain.MediaAsset{ID: uuid.New(), Kind: domain.MediaKindVideo, Status: domain.MediaStatusQueued},
+			JobID: "mux-job-1",
+		},
+	}
+	s := newTestMediaServer(fake)
+	draftID := uuid.New().String()
+	body := `{"kind":"video","prompt":"","muxWithVideo":true,"sourceAssetId":"` + videoID.String() + `","attachAudioAssetId":"` + audioID.String() + `"}`
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/drafts/"+draftID+"/media/generate", strings.NewReader(body), domain.RoleEditor))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("mux-only generate = %d %s, want 202", rec.Code, rec.Body.String())
+	}
+	if !fake.lastGenInput.MuxWithVideo || fake.lastGenInput.Prompt != "" {
+		t.Fatalf("unexpected forwarded input: %+v", fake.lastGenInput)
+	}
+	if fake.lastGenInput.SourceAssetID == nil || *fake.lastGenInput.SourceAssetID != videoID {
+		t.Fatalf("sourceAssetId = %v, want %v", fake.lastGenInput.SourceAssetID, videoID)
+	}
+	if fake.lastGenInput.AttachAudioAssetID == nil || *fake.lastGenInput.AttachAudioAssetID != audioID {
+		t.Fatalf("attachAudioAssetId = %v, want %v", fake.lastGenInput.AttachAudioAssetID, audioID)
+	}
+}
+
+func TestMediaRateLimiting(t *testing.T) {
+	fake := &fakeMediaService{
+		genRes: media.GenerateJobResult{
+			Asset: domain.MediaAsset{ID: uuid.New(), Kind: domain.MediaKindImage, Status: domain.MediaStatusQueued},
+			JobID: "job-rl",
+		},
+		probed: domain.MCPServerStatus{ID: "fal", Healthy: true},
+	}
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	s := newTestMediaServer(fake)
+	s.opts.Now = func() time.Time { return now }
+
+	draftID := uuid.New().String()
+	// Generate burst = 6 for one actor.
+	for i := 0; i < mediaGenBurst; i++ {
+		rec := httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/drafts/"+draftID+"/media/generate", strings.NewReader(`{"kind":"image","prompt":"ok"}`), domain.RoleEditor))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("gen req %d = %d, want 202", i, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/drafts/"+draftID+"/media/generate", strings.NewReader(`{"kind":"image","prompt":"ok"}`), domain.RoleEditor))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("gen burst+1 = %d, want 429", rec.Code)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("missing Retry-After header on 429")
+	}
+	if !strings.Contains(rec.Body.String(), `"rate_limited"`) {
+		t.Fatalf("expected rate_limited code, got %s", rec.Body.String())
+	}
+
+	// Probe burst = 3 for one actor.
+	for i := 0; i < mcpProbeBurst; i++ {
+		pRec := httptest.NewRecorder()
+		s.mux.ServeHTTP(pRec, reqWithRole("POST", "/api/mcp/servers/fal/probe", nil, domain.RoleAdmin))
+		if pRec.Code != http.StatusOK {
+			t.Fatalf("probe req %d = %d, want 200", i, pRec.Code)
+		}
+	}
+	pRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(pRec, reqWithRole("POST", "/api/mcp/servers/fal/probe", nil, domain.RoleAdmin))
+	if pRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("probe burst+1 = %d, want 429", pRec.Code)
+	}
+	if pRec.Header().Get("Retry-After") == "" {
+		t.Fatalf("missing Retry-After header on probe 429")
+	}
+
+	// Different actor still has its own bucket.
+	rOther := reqWithRole("POST", "/api/drafts/"+draftID+"/media/generate", strings.NewReader(`{"kind":"image","prompt":"ok"}`), domain.RoleAdmin)
+	otherRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(otherRec, rOther)
+	if otherRec.Code != http.StatusAccepted {
+		t.Fatalf("other actor gen = %d, want 202", otherRec.Code)
+	}
+
+	// DisableMediaRateLimit bypasses both limiters.
+	sNoLimit := newTestMediaServer(fake)
+	sNoLimit.opts.DisableMediaRateLimit = true
+	for i := 0; i < mediaGenBurst+3; i++ {
+		bypass := httptest.NewRecorder()
+		sNoLimit.mux.ServeHTTP(bypass, reqWithRole("POST", "/api/drafts/"+draftID+"/media/generate", strings.NewReader(`{"kind":"image","prompt":"ok"}`), domain.RoleEditor))
+		if bypass.Code != http.StatusAccepted {
+			t.Fatalf("disabled limit gen %d = %d, want 202", i, bypass.Code)
+		}
+	}
+	for i := 0; i < mcpProbeBurst+3; i++ {
+		bypass := httptest.NewRecorder()
+		sNoLimit.mux.ServeHTTP(bypass, reqWithRole("POST", "/api/mcp/servers/fal/probe", nil, domain.RoleAdmin))
+		if bypass.Code != http.StatusOK {
+			t.Fatalf("disabled limit probe %d = %d, want 200", i, bypass.Code)
+		}
 	}
 }

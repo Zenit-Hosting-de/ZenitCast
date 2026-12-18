@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,5 +64,70 @@ func TestPublishWithMediaAndPolling(t *testing.T) {
 	}
 	if len(gotStatus.MediaIDs) != 1 || gotStatus.MediaIDs[0] != "m42" {
 		t.Fatalf("media_ids=%v", gotStatus.MediaIDs)
+	}
+}
+
+func TestValidateMaxMedia(t *testing.T) {
+	c := New(Options{})
+	four := make([]publish.MediaAttachment, MaxMedia)
+	for i := range four {
+		four[i] = publish.MediaAttachment{Kind: "image", MIMEType: "image/png", Data: []byte("x")}
+	}
+	if issues := c.Validate(publish.PostContent{Text: "ok", Media: four}); len(issues) != 0 {
+		t.Fatalf("4 attachments should be valid, got %+v", issues)
+	}
+	five := append(append([]publish.MediaAttachment{}, four...), publish.MediaAttachment{Kind: "image", MIMEType: "image/png", Data: []byte("x")})
+	issues := c.Validate(publish.PostContent{Text: "too many", Media: five})
+	if len(issues) != 1 || issues[0].Code != publish.IssueTooManyMedia || !strings.Contains(issues[0].Message, "höchstens 4") {
+		t.Fatalf("expected 4-attachment error, got %+v", issues)
+	}
+	issuesFor := c.ValidateFor(context.Background(), publish.Account{Platform: "mastodon"}, publish.PostContent{Text: "too many", Media: five})
+	if len(issuesFor) != 1 || issuesFor[0].Code != publish.IssueTooManyMedia {
+		t.Fatalf("ValidateFor issues = %+v", issuesFor)
+	}
+}
+
+func TestMediaPollingTimeoutAndCancel(t *testing.T) {
+	polls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v2/instance" || r.URL.Path == "/api/v1/instance":
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/media":
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"m99"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/media/m99":
+			polls++
+			w.WriteHeader(http.StatusPartialContent)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	settings, _ := json.Marshal(Settings{InstanceURL: srv.URL})
+	creds, _ := json.Marshal(Credentials{AccessToken: accessToken})
+	acc := publish.Account{Platform: "mastodon", Settings: settings, Credentials: creds}
+	c := New(Options{AllowInsecureHTTP: true, MediaPollInterval: time.Millisecond, MediaPollAttempts: 3})
+
+	_, err := c.Publish(context.Background(), acc, publish.PostContent{
+		Text:  "Video",
+		Media: []publish.MediaAttachment{{Kind: "video", MIMEType: "video/mp4", Data: []byte("mp4")}},
+	}, "k-timeout")
+	if !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeServer {
+		t.Fatalf("expected transient server timeout error, got %v", err)
+	}
+	if polls != 3 || !strings.Contains(err.Error(), "Zeitüberschreitung") {
+		t.Fatalf("polls=%d err=%v", polls, err)
+	}
+
+	// Already cancelled context aborts immediately without polling.
+	polls = 0
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = c.waitForMedia(ctx, session{base: srv.URL, token: accessToken}, "m99")
+	if !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeNetwork || polls != 0 {
+		t.Fatalf("cancelled waitForMedia: err=%v polls=%d", err, polls)
 	}
 }

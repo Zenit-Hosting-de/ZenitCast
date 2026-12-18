@@ -1,19 +1,32 @@
 package media
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp/mcptest"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 )
 
 type fakeSecrets struct {
@@ -323,5 +336,664 @@ func TestBuildStorageKeyAndAltText(t *testing.T) {
 	long := strings.Repeat("a", 200)
 	if got := len([]rune(defaultAltText(domain.MediaKindImage, long))); got != 160 {
 		t.Fatalf("expected truncated alt text length 160, got %d", got)
+	}
+}
+
+type fakeMediaStore struct {
+	mu     sync.Mutex
+	drafts map[uuid.UUID]*domain.PlatformDraft
+	assets map[uuid.UUID]*domain.MediaAsset
+	syncs  int
+}
+
+func newFakeMediaStore(drafts ...*domain.PlatformDraft) *fakeMediaStore {
+	f := &fakeMediaStore{
+		drafts: make(map[uuid.UUID]*domain.PlatformDraft, len(drafts)),
+		assets: make(map[uuid.UUID]*domain.MediaAsset),
+	}
+	for _, d := range drafts {
+		cp := *d
+		f.drafts[cp.ID] = &cp
+	}
+	return f
+}
+
+func (f *fakeMediaStore) GetDraft(_ context.Context, id uuid.UUID) (*domain.PlatformDraft, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d, ok := f.drafts[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	cp := *d
+	return &cp, nil
+}
+
+func (f *fakeMediaStore) GetMediaAsset(_ context.Context, id uuid.UUID) (*domain.MediaAsset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.assets[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	cp := cloneAsset(a)
+	return &cp, nil
+}
+
+func (f *fakeMediaStore) ListMediaAssetsByDraft(_ context.Context, draftID uuid.UUID) ([]domain.MediaAsset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []domain.MediaAsset
+	for _, a := range f.assets {
+		if a.DraftID == draftID {
+			out = append(out, cloneAsset(a))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SortOrder != out[j].SortOrder {
+			return out[i].SortOrder < out[j].SortOrder
+		}
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID.String() < out[j].ID.String()
+	})
+	return out, nil
+}
+
+func (f *fakeMediaStore) CreateMediaAsset(_ context.Context, x *domain.MediaAsset) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if x.ID == uuid.Nil {
+		x.ID = uuid.New()
+	}
+	if x.Status == "" {
+		x.Status = domain.MediaStatusQueued
+	}
+	if x.AudioMode == "" {
+		x.AudioMode = domain.AudioModeNone
+	}
+	now := time.Now().UTC()
+	if x.CreatedAt.IsZero() {
+		x.CreatedAt = now
+	}
+	if x.UpdatedAt.IsZero() {
+		x.UpdatedAt = x.CreatedAt
+	}
+	cp := cloneAsset(x)
+	f.assets[cp.ID] = &cp
+	return nil
+}
+
+func (f *fakeMediaStore) UpdateMediaAssetStatus(_ context.Context, id uuid.UUID, status domain.MediaStatus, errMsg string) (*domain.MediaAsset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.assets[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	a.Status = status
+	a.Error = errMsg
+	a.UpdatedAt = time.Now().UTC()
+	cp := cloneAsset(a)
+	return &cp, nil
+}
+
+func (f *fakeMediaStore) UpdateMediaAssetResult(_ context.Context, id uuid.UUID, r store.MediaAssetResult) (*domain.MediaAsset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.assets[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	a.Status = r.Status
+	a.StorageKey = r.StorageKey
+	a.MIMEType = r.MIMEType
+	a.SizeBytes = r.SizeBytes
+	a.Width = r.Width
+	a.Height = r.Height
+	a.DurationMS = r.DurationMS
+	a.SHA256 = r.SHA256
+	a.Error = r.Error
+	a.UpdatedAt = time.Now().UTC()
+	cp := cloneAsset(a)
+	return &cp, nil
+}
+
+func (f *fakeMediaStore) UpdateMediaAssetMeta(_ context.Context, id uuid.UUID, m store.MediaAssetMeta) (*domain.MediaAsset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.assets[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	a.AltText = m.AltText
+	a.Selected = m.Selected
+	a.SortOrder = m.SortOrder
+	a.UpdatedAt = time.Now().UTC()
+	cp := cloneAsset(a)
+	return &cp, nil
+}
+
+func (f *fakeMediaStore) DeleteMediaAsset(_ context.Context, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.assets[id]; !ok {
+		return store.ErrNotFound
+	}
+	delete(f.assets, id)
+	return nil
+}
+
+func (f *fakeMediaStore) CountMediaAssetsByDraft(_ context.Context, draftID uuid.UUID) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, a := range f.assets {
+		if a.DraftID == draftID {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeMediaStore) SyncDraftMedia(_ context.Context, draftID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d, ok := f.drafts[draftID]
+	if !ok {
+		return store.ErrNotFound
+	}
+	var list []domain.MediaAsset
+	for _, a := range f.assets {
+		if a.DraftID == draftID && a.Selected && a.Status == domain.MediaStatusReady {
+			list = append(list, cloneAsset(a))
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].SortOrder != list[j].SortOrder {
+			return list[i].SortOrder < list[j].SortOrder
+		}
+		if !list[i].CreatedAt.Equal(list[j].CreatedAt) {
+			return list[i].CreatedAt.Before(list[j].CreatedAt)
+		}
+		return list[i].ID.String() < list[j].ID.String()
+	})
+	if len(list) == 0 {
+		d.Media = nil
+	} else {
+		atts := make([]domain.MediaAttachment, len(list))
+		for i, a := range list {
+			atts[i] = domain.MediaAttachment{
+				AssetID: a.ID, Kind: a.Kind, MIMEType: a.MIMEType,
+				AltText: a.AltText, Transcript: a.Transcript,
+				Width: a.Width, Height: a.Height, DurationMS: a.DurationMS, SortOrder: a.SortOrder,
+			}
+		}
+		raw, err := json.Marshal(atts)
+		if err != nil {
+			return err
+		}
+		d.Media = raw
+	}
+	f.syncs++
+	return nil
+}
+
+func (f *fakeMediaStore) ListExpiredMediaAssets(_ context.Context, before time.Time, limit int) ([]domain.MediaAsset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []domain.MediaAsset
+	for _, a := range f.assets {
+		if a.CreatedAt.Before(before) {
+			out = append(out, cloneAsset(a))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID.String() < out[j].ID.String()
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (f *fakeMediaStore) FailStuckMediaAssets(_ context.Context, olderThan time.Time, message string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, a := range f.assets {
+		if (a.Status == domain.MediaStatusQueued || a.Status == domain.MediaStatusGenerating) && a.UpdatedAt.Before(olderThan) {
+			a.Status = domain.MediaStatusFailed
+			a.Error = message
+			a.UpdatedAt = time.Now().UTC()
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeMediaStore) syncCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.syncs
+}
+
+func cloneAsset(a *domain.MediaAsset) domain.MediaAsset {
+	cp := *a
+	if a.SourceAssetID != nil {
+		id := *a.SourceAssetID
+		cp.SourceAssetID = &id
+	}
+	if a.AttachedAudioAssetID != nil {
+		id := *a.AttachedAudioAssetID
+		cp.AttachedAudioAssetID = &id
+	}
+	return cp
+}
+
+func testPNGBytes(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.SetRGBA(0, 0, color.RGBA{R: 10, G: 120, B: 220, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func waitForAsset(t *testing.T, svc *Service, id uuid.UUID) *domain.MediaAsset {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		a, err := svc.GetAsset(context.Background(), id)
+		if err != nil {
+			t.Fatalf("GetAsset(%s): %v", id, err)
+		}
+		if a.Status == domain.MediaStatusReady || a.Status == domain.MediaStatusFailed {
+			return a
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for asset %s", id)
+	return nil
+}
+
+func counterValue(t *testing.T, reg *prometheus.Registry, name string, wantLabels map[string]string) float64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("reg.Gather: %v", err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != name {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			match := true
+			for k, v := range wantLabels {
+				found := false
+				for _, lp := range m.GetLabel() {
+					if lp.GetName() == k && lp.GetValue() == v {
+						found = true
+						break
+					}
+				}
+				if !found {
+					match = false
+					break
+				}
+			}
+			if match {
+				return m.GetCounter().GetValue()
+			}
+		}
+	}
+	return 0
+}
+
+func TestServiceAsyncLifecycleAndMetrics(t *testing.T) {
+	ctx := context.Background()
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: "mastodon", Text: "Hello ZenitCast"}
+	ms := newFakeMediaStore(draft)
+	storage, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfgMu sync.RWMutex
+	cfg := Config{
+		Defaults: DefaultsConfig{
+			RetentionDays: 30,
+		},
+	}
+	svc := NewService(ServiceOptions{
+		Storage: storage,
+		Config: func() Config {
+			cfgMu.RLock()
+			defer cfgMu.RUnlock()
+			return cfg
+		},
+		Muxer:   NewMuxer(WithFFmpegBinary("")),
+		UseStub: true,
+	}).withStore(ms)
+	defer svc.Close()
+
+	reg := prometheus.NewRegistry()
+	if err := svc.RegisterMetrics(reg); err != nil {
+		t.Fatalf("RegisterMetrics: %v", err)
+	}
+	// Repeated registration on the same service and nil registerer are safe no-ops.
+	if err := svc.RegisterMetrics(reg); err != nil {
+		t.Fatalf("second RegisterMetrics: %v", err)
+	}
+	if err := svc.RegisterMetrics(nil); err != nil {
+		t.Fatalf("RegisterMetrics(nil): %v", err)
+	}
+
+	// 1. Image generation (stub) -> ready, storage file + SHA-256 verified + SyncDraftMedia called.
+	imgJob, err := svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:        domain.MediaKindImage,
+		Prompt:      "A blue lighthouse",
+		AspectRatio: "16:9",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate image: %v", err)
+	}
+	imgAsset := waitForAsset(t, svc, imgJob.Asset.ID)
+	if imgAsset.Status != domain.MediaStatusReady {
+		t.Fatalf("image status = %s, err = %q", imgAsset.Status, imgAsset.Error)
+	}
+	imgBytes, err := storage.Read(ctx, imgAsset.StorageKey, 1<<20)
+	if err != nil {
+		t.Fatalf("storage.Read image: %v", err)
+	}
+	sum := sha256.Sum256(imgBytes)
+	if imgAsset.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("SHA256 mismatch: asset=%s computed=%x", imgAsset.SHA256, sum)
+	}
+	if ms.syncCount() == 0 {
+		t.Fatal("expected SyncDraftMedia to be called after image generation")
+	}
+
+	// 2. Audio TTS generation (stub) -> ready.
+	audJob, err := svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:   domain.MediaKindAudio,
+		Prompt: "Welcome to ZenitCast",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate audio: %v", err)
+	}
+	audAsset := waitForAsset(t, svc, audJob.Asset.ID)
+	if audAsset.Status != domain.MediaStatusReady {
+		t.Fatalf("audio status = %s, err = %q", audAsset.Status, audAsset.Error)
+	}
+
+	// 3. Video & Image-to-Video generation with attached audio and unavailable ffmpeg falls back gracefully.
+	vidJob, err := svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:               domain.MediaKindVideo,
+		Prompt:             "Slow pan over lighthouse",
+		SourceAssetID:      &imgAsset.ID,
+		AttachAudioAssetID: &audAsset.ID,
+		MuxWithVideo:       true,
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate I2V video: %v", err)
+	}
+	vidAsset := waitForAsset(t, svc, vidJob.Asset.ID)
+	if vidAsset.Status != domain.MediaStatusReady || vidAsset.MIMEType != "video/mp4" {
+		t.Fatalf("video asset = (%s, %q, %q)", vidAsset.Status, vidAsset.MIMEType, vidAsset.Error)
+	}
+
+	// 4. Standalone mux-only mode returns ErrFFmpegUnavailable when ffmpeg is missing.
+	_, err = svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:               domain.MediaKindVideo,
+		SourceAssetID:      &vidAsset.ID,
+		AttachAudioAssetID: &audAsset.ID,
+		MuxWithVideo:       true,
+	}, "alice")
+	if !errors.Is(err, ErrFFmpegUnavailable) {
+		t.Fatalf("mux-only without ffmpeg = %v, want ErrFFmpegUnavailable", err)
+	}
+
+	// 5. Upload -> PatchAsset -> LoadPublishMedia (sort order) -> DeleteAsset.
+	rawPNG := testPNGBytes(t)
+	up, err := svc.Upload(ctx, draft.ID, rawPNG, domain.MediaKindImage, "Initial alt", "bob")
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	sel := true
+	orderFirst := 0
+	orderSecond := 1
+	newAlt := "Updated alt text"
+	if _, err := svc.PatchAsset(ctx, up.ID, AssetPatch{AltText: &newAlt, Selected: &sel, SortOrder: &orderFirst}); err != nil {
+		t.Fatalf("PatchAsset upload: %v", err)
+	}
+	if _, err := svc.PatchAsset(ctx, imgAsset.ID, AssetPatch{Selected: &sel, SortOrder: &orderSecond}); err != nil {
+		t.Fatalf("PatchAsset generated image: %v", err)
+	}
+	pubMedia, err := svc.LoadPublishMedia(ctx, draft.ID)
+	if err != nil {
+		t.Fatalf("LoadPublishMedia: %v", err)
+	}
+	if len(pubMedia) != 2 {
+		t.Fatalf("LoadPublishMedia len = %d, want 2", len(pubMedia))
+	}
+	if pubMedia[0].AssetID != up.ID || pubMedia[0].AltText != newAlt || !bytes.Equal(pubMedia[0].Data, rawPNG) {
+		t.Fatalf("pubMedia[0] mismatch: id=%s alt=%q len=%d", pubMedia[0].AssetID, pubMedia[0].AltText, len(pubMedia[0].Data))
+	}
+	if pubMedia[1].AssetID != imgAsset.ID || !bytes.Equal(pubMedia[1].Data, imgBytes) {
+		t.Fatalf("pubMedia[1] mismatch: id=%s len=%d", pubMedia[1].AssetID, len(pubMedia[1].Data))
+	}
+	if err := svc.DeleteAsset(ctx, up.ID); err != nil {
+		t.Fatalf("DeleteAsset: %v", err)
+	}
+	if _, err := storage.Read(ctx, up.StorageKey, 1<<20); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected deleted file to be gone, got %v", err)
+	}
+
+	// 6. Dynamic maxBytesForKind enforcement on Upload.
+	cfgMu.Lock()
+	cfg.Defaults.MaxImageMB = 1
+	cfgMu.Unlock()
+	oversized := make([]byte, (1<<20)+1)
+	copy(oversized, rawPNG)
+	if _, err := svc.Upload(ctx, draft.ID, oversized, domain.MediaKindImage, "too big", "bob"); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("expected ErrTooLarge for dynamic MaxImageMB=1, got %v", err)
+	}
+
+	// 7. Verify Prometheus counters incremented.
+	if got := counterValue(t, reg, "zenitcast_media_generations_total", map[string]string{"kind": "image", "source": "ai", "status": "ok"}); got != 1 {
+		t.Fatalf("image generation ok counter = %v, want 1", got)
+	}
+	if got := counterValue(t, reg, "zenitcast_media_generations_total", map[string]string{"kind": "video", "source": "ai", "status": "ok"}); got != 1 {
+		t.Fatalf("video generation ok counter = %v, want 1", got)
+	}
+	if got := counterValue(t, reg, "zenitcast_media_generations_total", map[string]string{"kind": "audio", "source": "ai", "status": "ok"}); got != 1 {
+		t.Fatalf("audio generation ok counter = %v, want 1", got)
+	}
+	if got := counterValue(t, reg, "zenitcast_media_uploads_total", map[string]string{"kind": "image", "status": "ok"}); got != 1 {
+		t.Fatalf("upload ok counter = %v, want 1", got)
+	}
+	if got := counterValue(t, reg, "zenitcast_media_uploads_total", map[string]string{"kind": "image", "status": "error"}); got != 1 {
+		t.Fatalf("upload error counter = %v, want 1", got)
+	}
+}
+
+func TestServiceMCPGenerationAndAllowlist(t *testing.T) {
+	ctx := context.Background()
+	pngData := testPNGBytes(t)
+	fakeSrv := mcptest.NewFakeServer(
+		mcptest.ToolDef{Name: "gen_img", Description: "Generates image"},
+		mcptest.ToolDef{Name: "forbidden", Description: "Not allowed"},
+	)
+	fakeSrv.Handler = func(name string, args map[string]any) (any, error) {
+		return map[string]any{
+			"content": []map[string]any{
+				{
+					"type":     "image",
+					"mimeType": "image/png",
+					"data":     base64.StdEncoding.EncodeToString(pngData),
+				},
+			},
+		}, nil
+	}
+	httpSrv := fakeSrv.StartHTTP()
+	defer fakeSrv.Close()
+
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: "bluesky", Text: "MCP post"}
+	ms := newFakeMediaStore(draft)
+	storage, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpPool := mcp.NewPool(mcp.PoolOptions{
+		HTTPClientOverride: httpSrv.Client(),
+	})
+	defer mcpPool.Close()
+	svc := NewService(ServiceOptions{
+		Storage: storage,
+		MCP:     mcpPool,
+		Config: func() Config {
+			return Config{
+				MCPServers: []mcp.ServerConfig{
+					{
+						ID:           "img-mcp",
+						Name:         "Image MCP",
+						Enabled:      true,
+						Transport:    mcp.TransportStreamableHTTP,
+						URL:          httpSrv.URL + "/mcp",
+						AllowPrivate: true,
+						AllowedTools: []string{"gen_img"},
+						ToolMappings: map[string]mcp.ToolMapping{
+							"gen_img": {Kind: "image", PromptArg: "prompt"},
+						},
+					},
+				},
+			}
+		},
+		Muxer: NewMuxer(WithFFmpegBinary("")),
+	}).withStore(ms)
+	defer svc.Close()
+
+	reg := prometheus.NewRegistry()
+	if err := svc.RegisterMetrics(reg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Allowed MCP tool succeeds end-to-end.
+	job, err := svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:        domain.MediaKindImage,
+		MCPServerID: "img-mcp",
+		MCPTool:     "gen_img",
+		Prompt:      "cyberpunk lighthouse",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate MCP: %v", err)
+	}
+	asset := waitForAsset(t, svc, job.Asset.ID)
+	if asset.Status != domain.MediaStatusReady || asset.Source != domain.MediaSourceMCP {
+		t.Fatalf("MCP asset = (%s, %s, %q)", asset.Status, asset.Source, asset.Error)
+	}
+	if fakeSrv.CallCount("gen_img") != 1 {
+		t.Fatalf("MCP CallCount(gen_img) = %d, want 1", fakeSrv.CallCount("gen_img"))
+	}
+	if got := counterValue(t, reg, "zenitcast_mcp_tool_calls_total", map[string]string{"server": "img-mcp", "status": "ok"}); got != 1 {
+		t.Fatalf("mcp ok counter = %v, want 1", got)
+	}
+
+	// Disallowed MCP tool fails with ErrToolNotAllowed and never invokes server.
+	blockedJob, err := svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:        domain.MediaKindImage,
+		MCPServerID: "img-mcp",
+		MCPTool:     "forbidden",
+		Prompt:      "should be blocked",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate blocked MCP: %v", err)
+	}
+	blockedAsset := waitForAsset(t, svc, blockedJob.Asset.ID)
+	if blockedAsset.Status != domain.MediaStatusFailed {
+		t.Fatalf("blocked asset status = %s, want failed", blockedAsset.Status)
+	}
+	if !strings.Contains(blockedAsset.Error, mcp.ErrToolNotAllowed.Error()) {
+		t.Fatalf("blocked asset error = %q, want substring %q", blockedAsset.Error, mcp.ErrToolNotAllowed.Error())
+	}
+	if fakeSrv.CallCount("forbidden") != 0 {
+		t.Fatalf("forbidden tool was invoked %d times", fakeSrv.CallCount("forbidden"))
+	}
+}
+
+func TestServiceRecoverStuckJobsAndCleanupExpired(t *testing.T) {
+	ctx := context.Background()
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: "mastodon", Text: "Cleanup test"}
+	ms := newFakeMediaStore(draft)
+	storage, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ServiceOptions{
+		Storage: storage,
+		Config: func() Config {
+			return Config{Defaults: DefaultsConfig{RetentionDays: 30}}
+		},
+		Muxer: NewMuxer(WithFFmpegBinary("")),
+	}).withStore(ms)
+	defer svc.Close()
+
+	now := time.Now().UTC()
+	stale := &domain.MediaAsset{
+		DraftID: draft.ID, Kind: domain.MediaKindImage, Status: domain.MediaStatusGenerating,
+		Source: domain.MediaSourceAI, CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour),
+	}
+	fresh := &domain.MediaAsset{
+		DraftID: draft.ID, Kind: domain.MediaKindImage, Status: domain.MediaStatusQueued,
+		Source: domain.MediaSourceAI, CreatedAt: now.Add(-2 * time.Minute), UpdatedAt: now.Add(-2 * time.Minute),
+	}
+	oldStored, err := storage.Put(ctx, buildStorageKey(draft.ID, uuid.New(), ".png"), domain.MediaKindImage, testPNGBytes(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired := &domain.MediaAsset{
+		DraftID: draft.ID, Kind: domain.MediaKindImage, Status: domain.MediaStatusReady,
+		Source: domain.MediaSourceUpload, StorageKey: oldStored.Key, MIMEType: oldStored.MIMEType,
+		SizeBytes: oldStored.SizeBytes, SHA256: oldStored.SHA256,
+		CreatedAt: now.Add(-45 * 24 * time.Hour), UpdatedAt: now.Add(-45 * 24 * time.Hour),
+	}
+	for _, a := range []*domain.MediaAsset{stale, fresh, expired} {
+		if err := ms.CreateMediaAsset(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	recovered, err := svc.RecoverStuckJobs(ctx, 30*time.Minute)
+	if err != nil {
+		t.Fatalf("RecoverStuckJobs: %v", err)
+	}
+	if recovered != 1 {
+		t.Fatalf("RecoverStuckJobs = %d, want 1", recovered)
+	}
+	if got, _ := svc.GetAsset(ctx, stale.ID); got.Status != domain.MediaStatusFailed {
+		t.Fatalf("stale asset status = %s, want failed", got.Status)
+	}
+	if got, _ := svc.GetAsset(ctx, fresh.ID); got.Status != domain.MediaStatusQueued {
+		t.Fatalf("fresh asset status = %s, want queued", got.Status)
+	}
+
+	deleted, err := svc.CleanupExpired(ctx, now)
+	if err != nil {
+		t.Fatalf("CleanupExpired: %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("CleanupExpired = %d, want 1", deleted)
+	}
+	if _, err := svc.GetAsset(ctx, expired.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected expired asset deleted, got %v", err)
+	}
+	if _, err := storage.Read(ctx, oldStored.Key, 1<<20); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected expired file deleted, got %v", err)
 	}
 }

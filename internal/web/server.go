@@ -113,11 +113,12 @@ type Options struct {
 	// Frontend overrides the embedded Angular build (tests).
 	Frontend http.FileSystem
 
-	Logger              *slog.Logger
-	MaxBodyBytes        int64
-	MaxUploadBytes      int64
-	MaxMediaUploadBytes int64
-	Now                 func() time.Time
+	Logger                *slog.Logger
+	MaxBodyBytes          int64
+	MaxUploadBytes        int64
+	MaxMediaUploadBytes   int64
+	DisableMediaRateLimit bool
+	Now                   func() time.Time
 }
 
 // Server serves the API, the frontend and the health endpoints.
@@ -148,6 +149,11 @@ type Server struct {
 	// wsRecheck is how often an open session socket re-checks the login
 	// session and role of its user (see ws.go).
 	wsRecheck time.Duration
+
+	// Per-actor token-bucket limiters for media generation/prompt and MCP probes.
+	mediaLimitOnce    sync.Once
+	mediaGenLimiter   *mediaLimiter
+	mediaProbeLimiter *mediaLimiter
 }
 
 // New validates the options and builds the handler.
@@ -189,6 +195,7 @@ func New(opts Options) (*Server, error) {
 	s.probeDelay, s.probeRetry = autoProbeDelay, autoProbeRetry
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	s.wsRecheck = wsRecheckInterval
+	s.initMediaLimiters()
 	if opts.Sessions != nil {
 		s.probe = opts.Sessions.Probe
 	}

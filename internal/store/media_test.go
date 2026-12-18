@@ -184,3 +184,59 @@ func TestMediaAssetForeignKeysAreIndexed(t *testing.T) {
 		}
 	}
 }
+
+func TestFailStuckMediaAssets(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+
+	d := newDraft(t, s, domain.PlatformMastodon, domain.DraftDraft, nil)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	oldTime := now.Add(-2 * time.Hour)
+	freshTime := now.Add(-5 * time.Minute)
+
+	staleQueued := &domain.MediaAsset{
+		DraftID: d.ID, Kind: domain.MediaKindImage, Status: domain.MediaStatusQueued,
+		Source: domain.MediaSourceAI, CreatedAt: oldTime, UpdatedAt: oldTime,
+	}
+	staleGenerating := &domain.MediaAsset{
+		DraftID: d.ID, Kind: domain.MediaKindVideo, Status: domain.MediaStatusGenerating,
+		Source: domain.MediaSourceAI, CreatedAt: oldTime, UpdatedAt: oldTime,
+	}
+	staleReady := &domain.MediaAsset{
+		DraftID: d.ID, Kind: domain.MediaKindImage, Status: domain.MediaStatusReady,
+		Source: domain.MediaSourceUpload, CreatedAt: oldTime, UpdatedAt: oldTime,
+	}
+	freshQueued := &domain.MediaAsset{
+		DraftID: d.ID, Kind: domain.MediaKindAudio, Status: domain.MediaStatusQueued,
+		Source: domain.MediaSourceAI, CreatedAt: freshTime, UpdatedAt: freshTime,
+	}
+	for _, a := range []*domain.MediaAsset{staleQueued, staleGenerating, staleReady, freshQueued} {
+		must(t, s.CreateMediaAsset(c, a))
+	}
+
+	const msg = "Erzeugung nach Neustart oder Timeout unterbrochen."
+	n, err := s.FailStuckMediaAssets(c, now.Add(-30*time.Minute), msg)
+	must(t, err)
+	if n != 2 {
+		t.Fatalf("FailStuckMediaAssets affected %d rows, want 2", n)
+	}
+
+	for _, id := range []uuid.UUID{staleQueued.ID, staleGenerating.ID} {
+		got, err := s.GetMediaAsset(c, id)
+		must(t, err)
+		if got.Status != domain.MediaStatusFailed || got.Error != msg {
+			t.Fatalf("stale asset %s = (%s, %q), want (failed, %q)", id, got.Status, got.Error, msg)
+		}
+	}
+	gotReady, err := s.GetMediaAsset(c, staleReady.ID)
+	must(t, err)
+	if gotReady.Status != domain.MediaStatusReady {
+		t.Fatalf("ready asset status = %s, want ready", gotReady.Status)
+	}
+	gotFresh, err := s.GetMediaAsset(c, freshQueued.ID)
+	must(t, err)
+	if gotFresh.Status != domain.MediaStatusQueued {
+		t.Fatalf("fresh queued asset status = %s, want queued", gotFresh.Status)
+	}
+}

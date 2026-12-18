@@ -117,6 +117,10 @@ type Config struct {
 	// platforms document (nil: all are). Drafts of a disabled platform are
 	// neither scheduled nor published. Re-read on use.
 	PlatformEnabled func(platform string) bool
+	// MediaLoader loads selected, ready media attachments (including bytes)
+	// for a draft immediately before publishing. When nil or when the draft
+	// has no media metadata, posts are published without attachments.
+	MediaLoader func(ctx context.Context, draftID uuid.UUID) ([]publish.MediaAttachment, error)
 
 	Tick                time.Duration // scheduler tick (15s)
 	MaintenanceInterval time.Duration // materialise, rebuild index, recover (5m)

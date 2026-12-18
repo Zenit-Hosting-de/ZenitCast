@@ -56,14 +56,17 @@ type Client struct {
 	secrets []string
 	opts    clientOptions
 
-	mu          sync.Mutex
-	transport   Transport
-	initialized bool
-	cachedTools []Tool
-	toolsCached time.Time
-	lastStatus  *ServerStatus
-	mediaClient *http.Client
-	closed      bool
+	mu                    sync.Mutex
+	transport             Transport
+	initialized           bool
+	cachedTools           []Tool
+	toolsCached           time.Time
+	lastStatus            *ServerStatus
+	serverProtocolVersion string
+	serverName            string
+	serverVersion         string
+	mediaClient           *http.Client
+	closed                bool
 }
 
 // NewClient creates a new MCP client for cfg and secret. It does not open a
@@ -95,6 +98,25 @@ func (c *Client) withTimeout(ctx context.Context) (context.Context, context.Canc
 	return context.WithTimeout(ctx, c.cfg.Timeout)
 }
 
+func defaultInitParams() map[string]any {
+	return map[string]any{
+		"protocolVersion": ProtocolVersion,
+		"capabilities":    map[string]any{},
+		"clientInfo": map[string]any{
+			"name":    ClientName,
+			"version": ClientVersion,
+		},
+	}
+}
+
+type initializeResult struct {
+	ProtocolVersion string `json:"protocolVersion"`
+	ServerInfo      struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"serverInfo"`
+}
+
 func (c *Client) ensureInitialized(ctx context.Context, forceReconnect bool) (Transport, error) {
 	c.mu.Lock()
 	if c.closed {
@@ -120,17 +142,14 @@ func (c *Client) ensureInitialized(ctx context.Context, forceReconnect bool) (Tr
 		return nil, err
 	}
 
-	initParams := map[string]any{
-		"protocolVersion": ProtocolVersion,
-		"capabilities":    map[string]any{},
-		"clientInfo": map[string]any{
-			"name":    ClientName,
-			"version": ClientVersion,
-		},
-	}
-	if _, err := tr.Call(ctx, "initialize", initParams); err != nil {
+	rawInit, err := tr.Call(ctx, "initialize", defaultInitParams())
+	if err != nil {
 		_ = tr.Close()
 		return nil, c.redactErr(err)
+	}
+	var initRes initializeResult
+	if len(rawInit) > 0 {
+		_ = json.Unmarshal(rawInit, &initRes)
 	}
 	if err := tr.Notify(ctx, "notifications/initialized", map[string]any{}); err != nil {
 		_ = tr.Close()
@@ -145,6 +164,9 @@ func (c *Client) ensureInitialized(ctx context.Context, forceReconnect bool) (Tr
 	}
 	c.transport = tr
 	c.initialized = true
+	c.serverProtocolVersion = initRes.ProtocolVersion
+	c.serverName = initRes.ServerInfo.Name
+	c.serverVersion = initRes.ServerInfo.Version
 	c.mu.Unlock()
 	return tr, nil
 }
@@ -245,17 +267,26 @@ func (c *Client) Probe(ctx context.Context) (ServerStatus, error) {
 	callCtx, cancel := c.withTimeout(ctx)
 	defer cancel()
 
+	start := time.Now()
 	now := c.opts.now()
 	st.ProbedAt = &now
 
 	tr, err := c.ensureInitialized(callCtx, true)
 	if err != nil {
 		st.Healthy = false
+		st.LatencyMS = time.Since(start).Milliseconds()
 		st.Message = Redact(err.Error(), c.secrets...)
 		c.saveStatus(st)
 		return st, err
 	}
+	c.mu.Lock()
+	st.ProtocolVersion = c.serverProtocolVersion
+	st.ServerName = c.serverName
+	st.ServerVersion = c.serverVersion
+	c.mu.Unlock()
+
 	tools, err := c.fetchTools(callCtx, tr)
+	st.LatencyMS = time.Since(start).Milliseconds()
 	if err != nil {
 		st.Healthy = false
 		st.Message = Redact(err.Error(), c.secrets...)
@@ -284,6 +315,11 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 	if args == nil {
 		args = map[string]any{}
 	}
+	if tool, ok := c.lookupCachedTool(name); ok {
+		if err := ValidateToolArgs(tool, args); err != nil {
+			return CallResult{}, err
+		}
+	}
 	callCtx, cancel := c.withTimeout(ctx)
 	defer cancel()
 
@@ -300,6 +336,51 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 		return CallResult{}, c.redactErr(err)
 	}
 	return extractCallResult(callCtx, raw, c.mediaClient, c.cfg.MaxMediaBytes, c.secrets)
+}
+
+func (c *Client) lookupCachedTool(name string) (Tool, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, t := range c.cachedTools {
+		if t.Name == name {
+			return t, true
+		}
+	}
+	return Tool{}, false
+}
+
+// ValidateToolArgs checks that every field listed in tool.InputSchema's
+// "required" array is present and non-nil in args. It returns an error
+// wrapping ErrInvalidArgs listing all missing field names.
+func ValidateToolArgs(tool Tool, args map[string]any) error {
+	if len(tool.InputSchema) == 0 {
+		return nil
+	}
+	var schema struct {
+		Required []string `json:"required"`
+	}
+	if err := json.Unmarshal(tool.InputSchema, &schema); err != nil || len(schema.Required) == 0 {
+		return nil
+	}
+	var missing []string
+	seen := make(map[string]struct{}, len(schema.Required))
+	for _, field := range schema.Required {
+		if field == "" {
+			continue
+		}
+		if _, dup := seen[field]; dup {
+			continue
+		}
+		seen[field] = struct{}{}
+		val, ok := args[field]
+		if !ok || val == nil {
+			missing = append(missing, field)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: tool %q missing required argument(s): %s", ErrInvalidArgs, tool.Name, strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // Status returns the last known ServerStatus snapshot without performing any

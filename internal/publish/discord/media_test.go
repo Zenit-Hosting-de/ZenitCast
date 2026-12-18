@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -45,5 +47,60 @@ func TestPublishMultipartWithMedia(t *testing.T) {
 	}
 	if res.ExternalID != "123" || gotPayload["content"] != "Bild-Post" || string(gotFile) != "PNGDATA" {
 		t.Fatalf("res=%+v payload=%v file=%q", res, gotPayload, gotFile)
+	}
+}
+
+func TestValidateMediaLimits(t *testing.T) {
+	c := New(Options{})
+
+	// 10 attachments allowed, 11 rejected.
+	ten := make([]publish.MediaAttachment, MaxMedia)
+	for i := range ten {
+		ten[i] = publish.MediaAttachment{Kind: "image", MIMEType: "image/png", Data: []byte("x")}
+	}
+	if issues := c.Validate(publish.PostContent{Text: "ok", Media: ten}); len(issues) != 0 {
+		t.Fatalf("10 attachments should pass, got %+v", issues)
+	}
+	eleven := append(append([]publish.MediaAttachment{}, ten...), publish.MediaAttachment{Kind: "image", MIMEType: "image/png", Data: []byte("x")})
+	issues := c.Validate(publish.PostContent{Text: "too many", Media: eleven})
+	if len(issues) != 1 || issues[0].Code != publish.IssueTooManyMedia || !strings.Contains(issues[0].Message, "höchstens 10") {
+		t.Fatalf("expected 10-attachment error, got %+v", issues)
+	}
+
+	// 25 MiB per-file cap enforced for image, video, and audio.
+	for _, kind := range []string{"image", "video", "audio"} {
+		ok := publish.PostContent{
+			Text:  "ok",
+			Media: []publish.MediaAttachment{{Kind: kind, Data: make([]byte, MaxFileBytes)}},
+		}
+		if issues := c.Validate(ok); len(issues) != 0 {
+			t.Fatalf("%s at exact 25 MiB should pass, got %+v", kind, issues)
+		}
+		big := publish.PostContent{
+			Text:  "big",
+			Media: []publish.MediaAttachment{{Kind: kind, Data: make([]byte, MaxFileBytes+1)}},
+		}
+		issues := c.Validate(big)
+		if len(issues) != 1 || issues[0].Code != publish.IssueMediaInvalid || !strings.Contains(issues[0].Message, "maximale Dateigröße") {
+			t.Fatalf("%s over 25 MiB: got %+v", kind, issues)
+		}
+	}
+
+	// Path-backed file over 25 MiB is rejected in Publish without hitting webhook.
+	called := false
+	srvConn, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	bigFile := filepath.Join(t.TempDir(), "too-big.bin")
+	if err := os.WriteFile(bigFile, make([]byte, MaxFileBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := srvConn.Publish(context.Background(), acc, publish.PostContent{
+		Text:  "too big file",
+		Media: []publish.MediaAttachment{{Kind: "video", MIMEType: "video/mp4", Path: bigFile}},
+	}, "k-big")
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || !strings.Contains(err.Error(), "25 MiB") || called {
+		t.Fatalf("path over 25 MiB: err=%v called=%v", err, called)
 	}
 }

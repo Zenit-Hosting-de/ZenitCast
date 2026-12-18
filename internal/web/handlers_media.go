@@ -3,9 +3,13 @@ package web
 import (
 	"errors"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
@@ -23,7 +27,136 @@ const (
 	auditActionMediaProviderKey = "media.provider_key"
 	auditTargetMediaProvider    = "media_provider"
 	maxMediaSecretLen           = 8192
+
+	mediaGenRatePerMin   = 20
+	mediaGenBurst        = 6
+	mcpProbeRatePerMin   = 10
+	mcpProbeBurst        = 3
+	mediaLimiterTTL      = 5 * time.Minute
+	mediaLimiterMaxItems = 4096
 )
+
+type mediaBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// mediaLimiter is a lightweight, thread-safe, bounded-memory per-actor token
+// bucket limiter for expensive media and MCP endpoints.
+type mediaLimiter struct {
+	mu         sync.Mutex
+	ratePerSec float64
+	burst      float64
+	ttl        time.Duration
+	maxBuckets int
+	buckets    map[string]*mediaBucket
+	lastPrune  time.Time
+}
+
+func newMediaLimiter(perMin, burst int, ttl time.Duration, maxBuckets int) *mediaLimiter {
+	return &mediaLimiter{
+		ratePerSec: float64(perMin) / 60.0,
+		burst:      float64(burst),
+		ttl:        ttl,
+		maxBuckets: maxBuckets,
+		buckets:    make(map[string]*mediaBucket),
+	}
+}
+
+func (l *mediaLimiter) allow(key string, now time.Time) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.lastPrune.IsZero() {
+		l.lastPrune = now
+	}
+	if now.Sub(l.lastPrune) >= l.ttl || len(l.buckets) >= l.maxBuckets {
+		for k, b := range l.buckets {
+			if now.Sub(b.last) >= l.ttl {
+				delete(l.buckets, k)
+			}
+		}
+		l.lastPrune = now
+	}
+
+	b, ok := l.buckets[key]
+	if !ok {
+		if len(l.buckets) >= l.maxBuckets {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, cand := range l.buckets {
+				if oldestKey == "" || cand.last.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = cand.last
+				}
+			}
+			if oldestKey != "" {
+				delete(l.buckets, oldestKey)
+			}
+		}
+		b = &mediaBucket{tokens: l.burst, last: now}
+		l.buckets[key] = b
+	} else if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
+		b.tokens = min(l.burst, b.tokens+elapsed*l.ratePerSec)
+		b.last = now
+	}
+
+	if b.tokens >= 1 {
+		b.tokens--
+		return true, 0
+	}
+	waitSec := int(math.Ceil((1 - b.tokens) / l.ratePerSec))
+	if waitSec < 1 {
+		waitSec = 1
+	}
+	return false, waitSec
+}
+
+func (s *Server) initMediaLimiters() {
+	s.mediaLimitOnce.Do(func() {
+		s.mediaGenLimiter = newMediaLimiter(mediaGenRatePerMin, mediaGenBurst, mediaLimiterTTL, mediaLimiterMaxItems)
+		s.mediaProbeLimiter = newMediaLimiter(mcpProbeRatePerMin, mcpProbeBurst, mediaLimiterTTL, mediaLimiterMaxItems)
+	})
+}
+
+func mediaRateLimitKey(r *http.Request) string {
+	if actor := strings.TrimSpace(auth.Actor(r.Context())); actor != "" && actor != "anonymous" {
+		return actor
+	}
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
+		return "ip:" + host
+	}
+	if addr := strings.TrimSpace(r.RemoteAddr); addr != "" {
+		return "ip:" + addr
+	}
+	return "anonymous"
+}
+
+func (s *Server) allowMediaRequest(w http.ResponseWriter, r *http.Request, limiter *mediaLimiter) bool {
+	if s.opts.DisableMediaRateLimit {
+		return true
+	}
+	now := time.Now().UTC()
+	if s.opts.Now != nil {
+		now = s.now()
+	}
+	if ok, retrySec := limiter.allow(mediaRateLimitKey(r), now); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+		writeErr(w, http.StatusTooManyRequests, "rate_limited", "Zu viele Anfragen. Bitte warte einen Moment und versuche es erneut.", nil)
+		return false
+	}
+	return true
+}
+
+func (s *Server) allowMediaGen(w http.ResponseWriter, r *http.Request) bool {
+	s.initMediaLimiters()
+	return s.allowMediaRequest(w, r, s.mediaGenLimiter)
+}
+
+func (s *Server) allowMCPProbe(w http.ResponseWriter, r *http.Request) bool {
+	s.initMediaLimiters()
+	return s.allowMediaRequest(w, r, s.mediaProbeLimiter)
+}
 
 func isMediaUploadPath(method, path string) bool {
 	if method != http.MethodPost {
@@ -82,6 +215,8 @@ func (s *Server) mediaFail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, media.ErrTooLarge), errors.Is(err, provider.ErrMediaTooLarge), errors.Is(err, mcp.ErrMediaTooLarge):
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "Die Mediendatei ist zu groß.", nil)
+	case errors.Is(err, media.ErrUnsafeMedia):
+		writeErr(w, http.StatusUnprocessableEntity, "unsafe_media", "Die Mediendatei wurde aus Sicherheitsgründen abgelehnt.", nil)
 	case errors.Is(err, media.ErrUnsupportedMIME):
 		writeErr(w, http.StatusUnprocessableEntity, "unsupported_mime", "Dieses Medienformat wird nicht unterstützt oder passt nicht zum gewählten Typ.", nil)
 	case errors.Is(err, media.ErrInvalidMedia):
@@ -90,10 +225,14 @@ func (s *Server) mediaFail(w http.ResponseWriter, r *http.Request, err error) {
 		writeErr(w, http.StatusBadRequest, "invalid", "Ungültiger Dateipfad.", nil)
 	case errors.Is(err, mcp.ErrToolNotAllowed):
 		writeErr(w, http.StatusForbidden, "tool_not_allowed", "Dieses MCP-Tool ist nicht freigegeben.", nil)
+	case errors.Is(err, mcp.ErrInvalidArgs):
+		writeErr(w, http.StatusBadRequest, "invalid_args", "Es fehlen erforderliche Parameter für das MCP-Tool.", nil)
 	case errors.Is(err, mcp.ErrServerNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", "Dieser MCP-Server wurde nicht gefunden.", nil)
 	case errors.Is(err, mcp.ErrServerDisabled):
 		writeErr(w, http.StatusConflict, "server_disabled", "Dieser MCP-Server ist deaktiviert.", nil)
+	case errors.Is(err, media.ErrFFmpegUnavailable):
+		writeErr(w, http.StatusUnprocessableEntity, "ffmpeg_unavailable", "ffmpeg ist auf dem Server nicht verfügbar.", nil)
 	case errors.Is(err, provider.ErrNotConfigured):
 		writeErr(w, http.StatusUnprocessableEntity, "not_configured", "Der Medienanbieter ist nicht vollständig konfiguriert.", nil)
 	case errors.Is(err, provider.ErrNotSupported):
@@ -118,6 +257,9 @@ func (s *Server) mediaCapabilities(w http.ResponseWriter, r *http.Request) {
 func (s *Server) suggestMediaPrompt(w http.ResponseWriter, r *http.Request) {
 	svc := s.requireMedia(w, r)
 	if svc == nil {
+		return
+	}
+	if !s.allowMediaGen(w, r) {
 		return
 	}
 	draftID, err := pathID(r, "id")
@@ -147,6 +289,9 @@ func (s *Server) generateMedia(w http.ResponseWriter, r *http.Request) {
 	if svc == nil {
 		return
 	}
+	if !s.allowMediaGen(w, r) {
+		return
+	}
 	draftID, err := pathID(r, "id")
 	if err != nil {
 		s.fail(w, r, err)
@@ -161,6 +306,7 @@ func (s *Server) generateMedia(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, invalid("kind", "Wähle image, video oder audio."))
 		return
 	}
+	// Empty prompt is forwarded to svc.Generate (required for mux-only video+audio jobs).
 	res, err := svc.Generate(r.Context(), draftID, in, auth.Actor(r.Context()))
 	if err != nil {
 		s.mediaFail(w, r, err)
@@ -275,8 +421,12 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 		mime = "application/octet-stream"
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-cache")
+	if sha := strings.TrimSpace(asset.SHA256); sha != "" {
+		w.Header().Set("ETag", `"`+sha+`"`)
+	}
 	ext := media.ExtensionForMIME(mime)
 	name := filepath.Base(asset.ID.String() + ext)
 	var modTime time.Time

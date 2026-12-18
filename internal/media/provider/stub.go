@@ -65,7 +65,7 @@ func (s *Stub) GenerateImage(ctx context.Context, req ImageRequest) (Output, err
 	data := make([]byte, len(stubPNGData))
 	copy(data, stubPNGData)
 	w, h := aspectRatioToDimensions(req.AspectRatio, req.Width, req.Height)
-	return Output{
+	out := Output{
 		Kind:      KindImage,
 		Data:      data,
 		MIMEType:  "image/png",
@@ -73,9 +73,11 @@ func (s *Stub) GenerateImage(ctx context.Context, req ImageRequest) (Output, err
 		Height:    h,
 		Provider:  s.ID(),
 		Model:     model,
-		CostHint:  "free (stub)",
+		CostHint:  "stub:free",
 		Extension: ".png",
-	}, nil
+	}
+	enrichOutput(&out)
+	return out, nil
 }
 
 func (s *Stub) GenerateVideo(ctx context.Context, req VideoRequest) (Output, error) {
@@ -92,7 +94,7 @@ func (s *Stub) GenerateVideo(ctx context.Context, req VideoRequest) (Output, err
 	}
 	data := make([]byte, len(stubMP4Data))
 	copy(data, stubMP4Data)
-	return Output{
+	out := Output{
 		Kind:       KindVideo,
 		Data:       data,
 		MIMEType:   "video/mp4",
@@ -101,9 +103,11 @@ func (s *Stub) GenerateVideo(ctx context.Context, req VideoRequest) (Output, err
 		DurationMS: int64(duration) * 1000,
 		Provider:   s.ID(),
 		Model:      model,
-		CostHint:   "free (stub)",
+		CostHint:   "stub:free",
 		Extension:  ".mp4",
-	}, nil
+	}
+	enrichOutput(&out)
+	return out, nil
 }
 
 func (s *Stub) GenerateAudio(ctx context.Context, req AudioRequest) (Output, error) {
@@ -131,17 +135,19 @@ func (s *Stub) GenerateAudio(ctx context.Context, req AudioRequest) (Output, err
 	if transcript == "" {
 		transcript = req.Prompt
 	}
-	return Output{
+	out := Output{
 		Kind:       KindAudio,
 		Data:       data,
 		MIMEType:   "audio/wav",
 		DurationMS: durationMS,
 		Provider:   s.ID(),
 		Model:      model,
-		CostHint:   "free (stub)",
+		CostHint:   "stub:free",
 		Transcript: transcript,
 		Extension:  ".wav",
-	}, nil
+	}
+	enrichOutput(&out)
+	return out, nil
 }
 
 func (s *Stub) ListVoices(ctx context.Context) ([]Voice, error) {

@@ -143,16 +143,20 @@ func (p *Gemini) generateImagenImage(ctx context.Context, baseURL, model string,
 		return Output{}, newProviderError(p.ID(), 0, err.Error(), err, secrets...)
 	}
 	w, h := aspectRatioToDimensions(req.AspectRatio, req.Width, req.Height)
-	return Output{
+	out := Output{
 		Kind:      KindImage,
 		Data:      raw,
 		MIMEType:  mime,
-		Width:     w,
-		Height:    h,
 		Provider:  p.ID(),
 		Model:     model,
+		CostHint:  p.ID() + ":" + model,
 		Extension: ExtensionForMIME(mime),
-	}, nil
+	}
+	enrichOutput(&out)
+	if out.Width <= 0 || out.Height <= 0 {
+		out.Width, out.Height = w, h
+	}
+	return out, nil
 }
 
 func (p *Gemini) generateGeminiContentImage(ctx context.Context, baseURL, model string, req ImageRequest) (Output, error) {
@@ -210,16 +214,20 @@ func (p *Gemini) generateGeminiContentImage(ctx context.Context, baseURL, model 
 					return Output{}, newProviderError(p.ID(), 0, err.Error(), err, secrets...)
 				}
 				w, h := aspectRatioToDimensions(req.AspectRatio, req.Width, req.Height)
-				return Output{
+				out := Output{
 					Kind:      KindImage,
 					Data:      raw,
 					MIMEType:  mime,
-					Width:     w,
-					Height:    h,
 					Provider:  p.ID(),
 					Model:     model,
+					CostHint:  p.ID() + ":" + model,
 					Extension: ExtensionForMIME(mime),
-				}, nil
+				}
+				enrichOutput(&out)
+				if out.Width <= 0 || out.Height <= 0 {
+					out.Width, out.Height = w, h
+				}
+				return out, nil
 			}
 		}
 	}
@@ -355,15 +363,21 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		return Output{}, newProviderError(p.ID(), 0, "Veo operation completed without video", ErrInvalidResponse, secrets...)
 	}
 
-	return Output{
+	out := Output{
 		Kind:       KindVideo,
 		Data:       data,
 		MIMEType:   mime,
-		DurationMS: int64(duration) * 1000,
+		DurationMS: int64(req.DurationSeconds) * 1000,
 		Provider:   p.ID(),
 		Model:      model,
+		CostHint:   p.ID() + ":" + model,
 		Extension:  ExtensionForMIME(mime),
-	}, nil
+	}
+	enrichOutput(&out)
+	if out.DurationMS <= 0 {
+		out.DurationMS = int64(duration) * 1000
+	}
+	return out, nil
 }
 
 type geminiOperation struct {

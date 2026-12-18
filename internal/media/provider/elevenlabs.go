@@ -142,15 +142,18 @@ func (p *ElevenLabs) generateTTS(ctx context.Context, baseURL string, req AudioR
 	if err != nil {
 		return Output{}, newProviderError(p.ID(), 0, err.Error(), err, secrets...)
 	}
-	return Output{
+	out := Output{
 		Kind:       KindAudio,
 		Data:       data,
 		MIMEType:   mime,
 		Provider:   p.ID(),
 		Model:      model,
+		CostHint:   "elevenlabs:tts",
 		Transcript: text,
 		Extension:  ExtensionForMIME(mime),
-	}, nil
+	}
+	enrichOutput(&out)
+	return out, nil
 }
 
 func (p *ElevenLabs) generateSFX(ctx context.Context, baseURL string, req AudioRequest) (Output, error) {
@@ -181,15 +184,18 @@ func (p *ElevenLabs) generateSFX(ctx context.Context, baseURL string, req AudioR
 	if err != nil {
 		return Output{}, newProviderError(p.ID(), 0, err.Error(), err, secrets...)
 	}
-	return Output{
+	out := Output{
 		Kind:       KindAudio,
 		Data:       data,
 		MIMEType:   mime,
 		DurationMS: int64(req.DurationSeconds) * 1000,
 		Provider:   p.ID(),
 		Model:      "sound-generation",
+		CostHint:   "elevenlabs:sfx",
 		Extension:  ExtensionForMIME(mime),
-	}, nil
+	}
+	enrichOutput(&out)
+	return out, nil
 }
 
 // ListVoices fetches available voices from ElevenLabs /v1/voices.

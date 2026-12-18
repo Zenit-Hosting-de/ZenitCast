@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
@@ -172,29 +173,6 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	if err != nil {
 		return parts, err
 	}
-	sched, err := schedule.New(schedule.Config{Store: st, Redis: rdb, Registry: registry, Accounts: vault, Review: rv,
-		Prefix: cfg.RedisPrefix, Logger: log, Tick: o.SchedulerTick, MaxLateness: cfg.PublishMaxLateness,
-		Location: func() *time.Location { return cfgSvc.General().Location() },
-		DefaultSlots: func(platform string) []domain.TimeSlot {
-			rules, _ := cfgSvc.Platforms().Rules(platform)
-			out := make([]domain.TimeSlot, 0, len(rules.DefaultSlots))
-			for _, d := range rules.DefaultSlots {
-				out = append(out, domain.TimeSlot{Platform: platform, Weekday: d.Weekday, LocalTime: d.Time, Active: true})
-			}
-			return out
-		},
-		PlatformEnabled: func(platform string) bool {
-			rules, ok := cfgSvc.Platforms().Rules(platform)
-			return !ok || rules.Enabled
-		}})
-	if err != nil {
-		return parts, err
-	}
-	collector, err := analytics.New(analytics.Config{Store: st, Registry: registry, Accounts: vault, Logger: log})
-	if err != nil {
-		return parts, err
-	}
-
 	mediaStorage, err := media.NewLocalStorage(cfg.DataDir)
 	if err != nil {
 		return parts, fmt.Errorf("media storage: %w", err)
@@ -209,6 +187,63 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		MCP:     mcpPool,
 		Logger:  log,
 	})
+	if reg != nil {
+		if err := mediaSvc.RegisterMetrics(reg); err != nil {
+			log.Warn("register media metrics", "err", err)
+		}
+	}
+	if n, err := mediaSvc.RecoverStuckJobs(ctx, mediaStuckJobAge); err != nil && ctx.Err() == nil {
+		log.Warn("recover stuck media jobs", "err", err)
+	} else if n > 0 {
+		log.Info("recovered stuck media jobs", "count", n)
+	}
+
+	sched, err := schedule.New(schedule.Config{Store: st, Redis: rdb, Registry: registry, Accounts: vault, Review: rv,
+		Prefix: cfg.RedisPrefix, Logger: log, Tick: o.SchedulerTick, MaxLateness: cfg.PublishMaxLateness,
+		Location: func() *time.Location { return cfgSvc.General().Location() },
+		DefaultSlots: func(platform string) []domain.TimeSlot {
+			rules, _ := cfgSvc.Platforms().Rules(platform)
+			out := make([]domain.TimeSlot, 0, len(rules.DefaultSlots))
+			for _, d := range rules.DefaultSlots {
+				out = append(out, domain.TimeSlot{Platform: platform, Weekday: d.Weekday, LocalTime: d.Time, Active: true})
+			}
+			return out
+		},
+		PlatformEnabled: func(platform string) bool {
+			rules, ok := cfgSvc.Platforms().Rules(platform)
+			return !ok || rules.Enabled
+		},
+		MediaLoader: func(ctx context.Context, draftID uuid.UUID) ([]publish.MediaAttachment, error) {
+			items, err := mediaSvc.LoadPublishMedia(ctx, draftID)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]publish.MediaAttachment, 0, len(items))
+			for _, it := range items {
+				out = append(out, publish.MediaAttachment{
+					Kind:       string(it.Kind),
+					MIMEType:   it.MIMEType,
+					AltText:    it.AltText,
+					Transcript: it.Transcript,
+					Data:       it.Data,
+					Width:      it.Width,
+					Height:     it.Height,
+					DurationMS: it.DurationMS,
+				})
+			}
+			return out, nil
+		}})
+	if err != nil {
+		_ = mediaSvc.Close()
+		_ = mcpPool.Close()
+		return parts, err
+	}
+	collector, err := analytics.New(analytics.Config{Store: st, Registry: registry, Accounts: vault, Logger: log})
+	if err != nil {
+		_ = mediaSvc.Close()
+		_ = mcpPool.Close()
+		return parts, err
+	}
 
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
@@ -251,7 +286,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		g.go_("token-probe", func() error { tp.run(ctx); return nil })
 	}
 	g.go_("housekeeping", func() error {
-		housekeeping(ctx, st, authSvc, cfgSvc, o.HousekeepingInt, log)
+		housekeeping(ctx, st, authSvc, cfgSvc, mediaSvc, o.HousekeepingInt, log)
 		return nil
 	})
 	return parts, nil
@@ -381,9 +416,12 @@ func rotateKeys(ctx context.Context, v *web.Vault, log *slog.Logger) {
 	log.Info("encryption key rotation done", attrs...)
 }
 
-// housekeeping removes expired sessions, and LLM call logs and audit
-// entries older than their configured retention, once at start and then every interval (1h).
-func housekeeping(ctx context.Context, st *store.Store, a *auth.Service, cfg *settings.Service, every time.Duration, log interface {
+const mediaStuckJobAge = 15 * time.Minute
+
+// housekeeping removes expired sessions, LLM call logs and audit entries older
+// than their configured retention, recovers stuck media jobs and cleans up
+// expired media assets, once at start and then every interval (1h).
+func housekeeping(ctx context.Context, st *store.Store, a *auth.Service, cfg *settings.Service, mediaSvc *media.Service, every time.Duration, log interface {
 	Warn(string, ...any)
 	Info(string, ...any)
 }) {
@@ -415,6 +453,18 @@ func housekeeping(ctx context.Context, st *store.Store, a *auth.Service, cfg *se
 				log.Warn("cleanup audit log", "err", err)
 			} else if n > 0 {
 				log.Info("old audit entries removed", "count", n)
+			}
+		}
+		if mediaSvc != nil {
+			if n, err := mediaSvc.RecoverStuckJobs(ctx, mediaStuckJobAge); err != nil && ctx.Err() == nil {
+				log.Warn("recover stuck media jobs", "err", err)
+			} else if n > 0 {
+				log.Info("recovered stuck media jobs", "count", n)
+			}
+			if n, err := mediaSvc.CleanupExpired(ctx, time.Now()); err != nil && ctx.Err() == nil {
+				log.Warn("cleanup expired media", "err", err)
+			} else if n > 0 {
+				log.Info("expired media removed", "count", n)
 			}
 		}
 		select {

@@ -352,6 +352,9 @@ func (c *Connector) uploadMedia(ctx context.Context, s session, m publish.MediaA
 
 func (c *Connector) waitForMedia(ctx context.Context, s session, mediaID string) error {
 	for i := 0; i < c.mediaPollTries; i++ {
+		if err := ctx.Err(); err != nil {
+			return publish.Transient(publish.CodeNetwork, "Warten auf Medienverarbeitung abgebrochen.", err)
+		}
 		if i > 0 {
 			if err := c.sleep(ctx, c.mediaPollEvery); err != nil {
 				return publish.Transient(publish.CodeNetwork, "Warten auf Medienverarbeitung abgebrochen.", err)
@@ -372,7 +375,8 @@ func (c *Connector) waitForMedia(ctx context.Context, s session, mediaID string)
 			return publish.Permanent(publish.CodeInvalidResponse, "Mastodon konnte das Medium nicht verarbeiten.", nil)
 		}
 	}
-	return publish.Transient(publish.CodeServer, "Mastodon verarbeitet das Medium noch.", nil)
+	return publish.Transient(publish.CodeServer,
+		fmt.Sprintf("Mastodon verarbeitet das Medium noch (Zeitüberschreitung nach %d Abfragen).", c.mediaPollTries), nil)
 }
 
 // Publish creates a status. idempotencyKey is sent as Idempotency-Key, so a

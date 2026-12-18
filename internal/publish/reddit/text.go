@@ -114,5 +114,11 @@ func validate(p post, pc publish.PostContent) []publish.Issue {
 	case link != "" && !publish.ValidLink(link, false):
 		issues = append(issues, publish.Issue{Code: publish.IssueLink, Message: "Der Link ist keine gültige http(s)-Adresse."})
 	}
+	if len(pc.Media) > 0 {
+		issues = append(issues, publish.Issue{
+			Code:    publish.IssueMediaUnsupported,
+			Message: "Reddit unterstützt über die Text-API derzeit keine Medienanhänge.",
+		})
+	}
 	return issues
 }

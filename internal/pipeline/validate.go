@@ -25,6 +25,8 @@ const (
 	// WarningPlatformDisabled marks a draft whose platform is turned off in
 	// the platforms document.
 	WarningPlatformDisabled = "platform-disabled"
+	// WarningMissingAltText marks an attached image or video without alt text.
+	WarningMissingAltText = "missing-alt-text"
 )
 
 var (
@@ -83,7 +85,22 @@ func (s *Service) ValidateLocal(ctx context.Context, d *domain.PlatformDraft) []
 
 // ValidateWithOptions computes the warnings of a draft according to opts.
 func (s *Service) ValidateWithOptions(ctx context.Context, d *domain.PlatformDraft, opts ValidateOptions) []domain.Warning {
+	atts := decodeDraftMedia(d.Media)
 	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
+	if len(atts) > 0 {
+		content.Media = make([]publish.MediaAttachment, len(atts))
+		for i, a := range atts {
+			content.Media[i] = publish.MediaAttachment{
+				Kind:       string(a.Kind),
+				MIMEType:   a.MIMEType,
+				AltText:    a.AltText,
+				Transcript: a.Transcript,
+				Width:      a.Width,
+				Height:     a.Height,
+				DurationMS: a.DurationMS,
+			}
+		}
+	}
 	var conn publish.Connector
 	if s.opts.Registry != nil {
 		conn, _ = s.opts.Registry.Get(d.Platform)
@@ -124,6 +141,18 @@ func (s *Service) ValidateWithOptions(ctx context.Context, d *domain.PlatformDra
 			out = append(out, conn.Validate(content)...)
 		} else {
 			out = append(out, publish.ValidateFor(vctx, conn, acc, content)...)
+		}
+	}
+	for i, a := range atts {
+		if (a.Kind == domain.MediaKindImage || a.Kind == domain.MediaKindVideo) && strings.TrimSpace(a.AltText) == "" {
+			label := "ein Bild"
+			if a.Kind == domain.MediaKindVideo {
+				label = "ein Video"
+			}
+			out = append(out, domain.Warning{
+				Code:    WarningMissingAltText,
+				Message: fmt.Sprintf("Für %s (#%d) fehlt der Alternativtext (Alt-Text).", label, i+1),
+			})
 		}
 	}
 	if m := leftoverRe.FindString(rendered); m != "" {
@@ -181,13 +210,13 @@ func (s *Service) validationAccount(ctx context.Context, d *domain.PlatformDraft
 }
 
 // dedupWarnings keeps the first warning per code, except that different
-// forbidden phrases are all kept.
+// forbidden phrases and missing alt-text warnings are all kept.
 func dedupWarnings(in []domain.Warning) []domain.Warning {
 	out := make([]domain.Warning, 0, len(in))
 	seen := map[string]bool{}
 	for _, w := range in {
 		key := w.Code
-		if w.Code == brand.WarningForbiddenPhrase {
+		if w.Code == brand.WarningForbiddenPhrase || w.Code == WarningMissingAltText {
 			key += "\x00" + w.Message
 		}
 		if seen[key] {
@@ -197,6 +226,17 @@ func dedupWarnings(in []domain.Warning) []domain.Warning {
 		out = append(out, w)
 	}
 	return out
+}
+
+func decodeDraftMedia(raw json.RawMessage) []domain.MediaAttachment {
+	if len(raw) == 0 {
+		return nil
+	}
+	var atts []domain.MediaAttachment
+	if err := json.Unmarshal(raw, &atts); err != nil {
+		return nil
+	}
+	return atts
 }
 
 func extractJSON(text string) (json.RawMessage, error) { return llm.ExtractJSON(text) }

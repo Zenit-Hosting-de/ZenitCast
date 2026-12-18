@@ -168,16 +168,20 @@ func (p *OpenAI) GenerateImage(ctx context.Context, req ImageRequest) (Output, e
 		return Output{}, newProviderError(p.ID(), 0, "image item contained neither b64_json nor url", ErrInvalidResponse, secrets...)
 	}
 
-	return Output{
+	out := Output{
 		Kind:      KindImage,
 		Data:      data,
 		MIMEType:  mime,
-		Width:     w,
-		Height:    h,
 		Provider:  p.ID(),
 		Model:     model,
+		CostHint:  p.ID() + ":" + model,
 		Extension: ExtensionForMIME(mime),
-	}, nil
+	}
+	enrichOutput(&out)
+	if out.Width <= 0 || out.Height <= 0 {
+		out.Width, out.Height = w, h
+	}
+	return out, nil
 }
 
 // GenerateAudio calls /v1/audio/speech for TTS synthesis.
@@ -235,15 +239,18 @@ func (p *OpenAI) GenerateAudio(ctx context.Context, req AudioRequest) (Output, e
 	if err != nil {
 		return Output{}, newProviderError(p.ID(), 0, err.Error(), err, secrets...)
 	}
-	return Output{
+	out := Output{
 		Kind:       KindAudio,
 		Data:       data,
 		MIMEType:   mime,
 		Provider:   p.ID(),
 		Model:      model,
+		CostHint:   p.ID() + ":" + model,
 		Transcript: input,
 		Extension:  ExtensionForMIME(mime),
-	}, nil
+	}
+	enrichOutput(&out)
+	return out, nil
 }
 
 // GenerateVideo calls /v1/videos/generations and handles either immediate
@@ -380,15 +387,21 @@ func (p *OpenAI) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		return Output{}, newProviderError(p.ID(), 0, "video response contained no media", ErrInvalidResponse, secrets...)
 	}
 
-	return Output{
+	out := Output{
 		Kind:       KindVideo,
 		Data:       data,
 		MIMEType:   mime,
-		DurationMS: int64(duration) * 1000,
+		DurationMS: int64(req.DurationSeconds) * 1000,
 		Provider:   p.ID(),
 		Model:      model,
+		CostHint:   p.ID() + ":" + model,
 		Extension:  ExtensionForMIME(mime),
-	}, nil
+	}
+	enrichOutput(&out)
+	if out.DurationMS <= 0 {
+		out.DurationMS = int64(duration) * 1000
+	}
+	return out, nil
 }
 
 // ListVoices returns the standard OpenAI TTS voices.

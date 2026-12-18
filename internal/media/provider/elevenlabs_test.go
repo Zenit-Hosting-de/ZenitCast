@@ -54,12 +54,12 @@ func TestElevenLabsTTS_SFX_Voices_AndErrors(t *testing.T) {
 		WithHTTPClient(srv.Client()))
 
 	tts, err := p.GenerateAudio(context.Background(), AudioRequest{Text: "Guten Tag", Mode: AudioTTS})
-	if err != nil || tts.MIMEType != "audio/mpeg" || tts.Transcript != "Guten Tag" {
+	if err != nil || tts.MIMEType != "audio/mpeg" || tts.Transcript != "Guten Tag" || tts.CostHint != "elevenlabs:tts" {
 		t.Fatalf("TTS failed: %+v err=%v", tts, err)
 	}
 
 	sfx, err := p.GenerateAudio(context.Background(), AudioRequest{Prompt: "whoosh", Mode: AudioSFX, DurationSeconds: 3})
-	if err != nil || sfx.MIMEType != "audio/mpeg" || sfx.DurationMS != 3000 {
+	if err != nil || sfx.MIMEType != "audio/mpeg" || sfx.DurationMS != 3000 || sfx.CostHint != "elevenlabs:sfx" {
 		t.Fatalf("SFX failed: %+v err=%v", sfx, err)
 	}
 

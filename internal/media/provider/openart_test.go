@@ -73,7 +73,7 @@ func TestOpenArtImageVideoAndErrors(t *testing.T) {
 
 	// Happy path image
 	img, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "sunset", AspectRatio: "16:9"})
-	if err != nil || img.MIMEType != "image/png" || img.Extension != ".png" {
+	if err != nil || img.MIMEType != "image/png" || img.Extension != ".png" || img.CostHint != "openart:flux-1.1-pro" {
 		t.Fatalf("GenerateImage failed: %+v err=%v", img, err)
 	}
 
@@ -83,7 +83,7 @@ func TestOpenArtImageVideoAndErrors(t *testing.T) {
 		SourceImage:     testPNG,
 		DurationSeconds: 4,
 	})
-	if err != nil || vid.MIMEType != "video/mp4" || !sawI2V.Load() || pollCount.Load() < 2 {
+	if err != nil || vid.MIMEType != "video/mp4" || !sawI2V.Load() || pollCount.Load() < 2 || vid.CostHint != "openart:kling-1.6" {
 		t.Fatalf("GenerateVideo I2V failed: %+v err=%v i2v=%t polls=%d", vid, err, sawI2V.Load(), pollCount.Load())
 	}
 

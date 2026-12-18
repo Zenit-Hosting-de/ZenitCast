@@ -217,3 +217,90 @@ func TestSecretRedaction(t *testing.T) {
 		t.Fatalf("Redact left fragments: %q", red)
 	}
 }
+
+func TestValidateToolArgsAndAllowedGateOrder(t *testing.T) {
+	schema := json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"prompt": {"type": "string"},
+			"model": {"type": "string"},
+			"seed": {"type": "integer"}
+		},
+		"required": ["prompt", "model"]
+	}`)
+
+	tool := Tool{Name: "gen_img", InputSchema: schema}
+
+	if err := ValidateToolArgs(tool, map[string]any{"prompt": "cat", "model": "v1"}); err != nil {
+		t.Fatalf("expected valid args to pass, got %v", err)
+	}
+	err := ValidateToolArgs(tool, map[string]any{"seed": 42})
+	if !errors.Is(err, ErrInvalidArgs) {
+		t.Fatalf("expected ErrInvalidArgs, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "prompt") || !strings.Contains(err.Error(), "model") {
+		t.Fatalf("expected missing fields listed in error, got %v", err)
+	}
+	err = ValidateToolArgs(tool, map[string]any{"prompt": "cat", "model": nil})
+	if !errors.Is(err, ErrInvalidArgs) || !strings.Contains(err.Error(), "model") {
+		t.Fatalf("expected nil required arg to fail with ErrInvalidArgs, got %v", err)
+	}
+	if err := ValidateToolArgs(Tool{Name: "no_schema"}, nil); err != nil {
+		t.Fatalf("expected tool without schema to pass, got %v", err)
+	}
+	if err := ValidateToolArgs(Tool{Name: "bad_schema", InputSchema: json.RawMessage(`{bad`)}, nil); err != nil {
+		t.Fatalf("expected malformed schema to be ignored, got %v", err)
+	}
+
+	fake := mcptest.NewFakeServer(
+		mcptest.ToolDef{Name: "gen_img", Description: "image", InputSchema: schema},
+		mcptest.ToolDef{Name: "secret_tool", Description: "image", InputSchema: schema},
+	)
+	srv := fake.StartHTTP()
+	defer fake.Close()
+
+	client := NewClient(
+		ServerConfig{
+			ID:           "schema-srv",
+			Enabled:      true,
+			Transport:    TransportStreamableHTTP,
+			URL:          srv.URL + "/mcp",
+			AllowedTools: []string{"gen_img"},
+		},
+		ServerSecret{},
+		WithHTTPClientOverride(srv.Client()),
+	)
+	defer client.Close()
+
+	ctx := context.Background()
+	st, err := client.Probe(ctx)
+	if err != nil {
+		t.Fatalf("Probe failed: %v", err)
+	}
+	if st.ProtocolVersion != "2025-03-26" || st.ServerName != "fake-mcp" || st.ServerVersion != "1.0" {
+		t.Fatalf("expected diagnostics populated from initialize, got %+v", st)
+	}
+
+	// Disallowed tool with missing required args MUST STILL return ErrToolNotAllowed first!
+	_, err = client.CallTool(ctx, "secret_tool", map[string]any{})
+	if !errors.Is(err, ErrToolNotAllowed) {
+		t.Fatalf("expected ErrToolNotAllowed before schema validation, got %v", err)
+	}
+
+	// Allowed tool missing required args fails with ErrInvalidArgs without hitting server.
+	_, err = client.CallTool(ctx, "gen_img", map[string]any{"prompt": "only prompt"})
+	if !errors.Is(err, ErrInvalidArgs) || !strings.Contains(err.Error(), "model") {
+		t.Fatalf("expected ErrInvalidArgs for missing model, got %v", err)
+	}
+	if fake.CallCount("gen_img") != 0 {
+		t.Fatalf("expected 0 server tool calls on invalid args, got %d", fake.CallCount("gen_img"))
+	}
+
+	// Valid args succeed.
+	if _, err := client.CallTool(ctx, "gen_img", map[string]any{"prompt": "cat", "model": "v1"}); err != nil {
+		t.Fatalf("expected valid CallTool to succeed, got %v", err)
+	}
+	if fake.CallCount("gen_img") != 1 {
+		t.Fatalf("expected 1 server tool call, got %d", fake.CallCount("gen_img"))
+	}
+}

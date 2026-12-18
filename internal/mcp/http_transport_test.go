@@ -2,9 +2,15 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -282,4 +288,410 @@ func TestHTTPSecretRedactedInErrorResponse(t *testing.T) {
 	if !strings.Contains(err.Error(), "[REDACTED]") {
 		t.Fatalf("expected [REDACTED] marker in error: %v", err)
 	}
+}
+
+func TestStreamableHTTPStaleSessionRecovery(t *testing.T) {
+	for _, statusCode := range []int{http.StatusNotFound, http.StatusGone} {
+		name := fmt.Sprintf("HTTP_%d", statusCode)
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var initCount int
+			var initHadSession []string
+			var notifyCount int
+			var callSessions []string
+			expiredOnce := false
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				var req struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				_ = json.Unmarshal(body, &req)
+				sid := r.Header.Get(sessionHeader)
+
+				switch req.Method {
+				case "initialize":
+					mu.Lock()
+					initCount++
+					n := initCount
+					initHadSession = append(initHadSession, sid)
+					mu.Unlock()
+					newSID := fmt.Sprintf("sess-%d", n)
+					w.Header().Set(sessionHeader, newSID)
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"recover-srv","version":"2.0"}}}`, string(req.ID))
+				case "notifications/initialized":
+					mu.Lock()
+					notifyCount++
+					mu.Unlock()
+					w.WriteHeader(http.StatusAccepted)
+				case "tools/list":
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"gen_img","description":"image"}]}}`, string(req.ID))
+				case "tools/call":
+					mu.Lock()
+					callSessions = append(callSessions, sid)
+					if sid == "sess-1" && !expiredOnce {
+						expiredOnce = true
+						mu.Unlock()
+						w.WriteHeader(statusCode)
+						_, _ = w.Write([]byte("session expired"))
+						return
+					}
+					mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"recovered"}]}}`, string(req.ID))
+				default:
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer srv.Close()
+
+			client := NewClient(
+				ServerConfig{
+					ID:           "recover",
+					Enabled:      true,
+					Transport:    TransportStreamableHTTP,
+					URL:          srv.URL + "/mcp",
+					AllowedTools: []string{"gen_img"},
+				},
+				ServerSecret{},
+				WithHTTPClientOverride(srv.Client()),
+			)
+			defer client.Close()
+
+			ctx := context.Background()
+			if _, err := client.Probe(ctx); err != nil {
+				t.Fatalf("Probe failed: %v", err)
+			}
+			res, err := client.CallTool(ctx, "gen_img", map[string]any{"prompt": "hi"})
+			if err != nil {
+				t.Fatalf("CallTool after stale session should recover, got: %v", err)
+			}
+			if res.Text != "recovered" {
+				t.Fatalf("expected recovered text, got %q", res.Text)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if initCount != 2 {
+				t.Fatalf("expected 2 initialize calls (initial + recovery), got %d", initCount)
+			}
+			if initHadSession[1] != "" {
+				t.Fatalf("re-initialize must not send stale session header, got %q", initHadSession[1])
+			}
+			if notifyCount != 2 {
+				t.Fatalf("expected 2 notifications/initialized, got %d", notifyCount)
+			}
+			if len(callSessions) != 2 || callSessions[0] != "sess-1" || callSessions[1] != "sess-2" {
+				t.Fatalf("unexpected call sessions: %v", callSessions)
+			}
+		})
+	}
+}
+
+func TestStreamableHTTPStaleSessionRetriesOnlyOnce(t *testing.T) {
+	var initCount atomic.Int32
+	var callCount atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.Unmarshal(body, &req)
+		switch req.Method {
+		case "initialize":
+			n := initCount.Add(1)
+			w.Header().Set(sessionHeader, fmt.Sprintf("sess-%d", n))
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}`, string(req.ID))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			callCount.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("always gone"))
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(
+		ServerConfig{
+			ID:           "once",
+			Enabled:      true,
+			Transport:    TransportStreamableHTTP,
+			URL:          srv.URL + "/mcp",
+			AllowedTools: []string{"gen_img"},
+		},
+		ServerSecret{},
+		WithHTTPClientOverride(srv.Client()),
+	)
+	defer client.Close()
+
+	_, err := client.CallTool(context.Background(), "gen_img", nil)
+	if !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("expected HTTP 404 ErrProtocol after single retry, got %v", err)
+	}
+	if got := initCount.Load(); got != 2 {
+		t.Fatalf("expected 2 initialize attempts (initial + 1 recovery), got %d", got)
+	}
+	if got := callCount.Load(); got != 2 {
+		t.Fatalf("expected 2 tool call attempts (initial + 1 retry), got %d", got)
+	}
+}
+
+func TestIdempotentRetryHonorsRetryAfterAndCallToolDoesNotRetry(t *testing.T) {
+	var initAttempts atomic.Int32
+	var listAttempts atomic.Int32
+	var callAttempts atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.Unmarshal(body, &req)
+		switch req.Method {
+		case "initialize":
+			n := initAttempts.Add(1)
+			if n == 1 {
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte("temp unavailable"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"retry-srv","version":"3.1"}}}`, string(req.ID))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			n := listAttempts.Add(1)
+			if n <= 2 {
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte("still warming"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"paid_tool","description":"image"}]}}`, string(req.ID))
+		case "tools/call":
+			callAttempts.Add(1)
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("backend busy"))
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(
+		ServerConfig{
+			ID:           "retry",
+			Enabled:      true,
+			Transport:    TransportStreamableHTTP,
+			URL:          srv.URL + "/mcp",
+			AllowedTools: []string{"paid_tool"},
+		},
+		ServerSecret{},
+		WithHTTPClientOverride(srv.Client()),
+	)
+	defer client.Close()
+
+	st, err := client.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe should succeed after bounded retries: %v", err)
+	}
+	if !st.Healthy {
+		t.Fatalf("expected healthy status, got %+v", st)
+	}
+	if st.ProtocolVersion != "2025-03-26" || st.ServerName != "retry-srv" || st.ServerVersion != "3.1" {
+		t.Fatalf("unexpected diagnostics: %+v", st)
+	}
+	if initAttempts.Load() != 2 {
+		t.Fatalf("expected 2 initialize attempts, got %d", initAttempts.Load())
+	}
+	if listAttempts.Load() != 3 {
+		t.Fatalf("expected 3 tools/list attempts (1 + 2 retries), got %d", listAttempts.Load())
+	}
+
+	// Non-idempotent paid tools/call MUST NOT retry on 503.
+	_, err = client.CallTool(context.Background(), "paid_tool", nil)
+	if !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("expected 503 ErrProtocol on tools/call, got %v", err)
+	}
+	if got := callAttempts.Load(); got != 1 {
+		t.Fatalf("paid tools/call must NOT be retried on 503; got %d attempts", got)
+	}
+}
+
+func TestIdempotentRetryBoundedAndContextCancel(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Retry-After", "5")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("overloaded"))
+	}))
+	defer srv.Close()
+
+	client := NewClient(
+		ServerConfig{
+			ID:        "cancel-retry",
+			Enabled:   true,
+			Transport: TransportStreamableHTTP,
+			URL:       srv.URL + "/mcp",
+		},
+		ServerSecret{},
+		WithHTTPClientOverride(srv.Client()),
+	)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := client.Probe(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded during Retry-After wait, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("expected prompt cancellation during Retry-After sleep, took %v", elapsed)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("expected 1 attempt before cancellation during Retry-After sleep, got %d", got)
+	}
+
+	// Also verify retry ceiling when Retry-After is 0 and server always returns 503.
+	attempts.Store(0)
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv2.Close()
+
+	client2 := NewClient(
+		ServerConfig{
+			ID:        "cap-retry",
+			Enabled:   true,
+			Transport: TransportStreamableHTTP,
+			URL:       srv2.URL + "/mcp",
+		},
+		ServerSecret{},
+		WithHTTPClientOverride(srv2.Client()),
+	)
+	defer client2.Close()
+
+	if _, err := client2.Probe(context.Background()); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("expected ErrProtocol after max retries, got %v", err)
+	}
+	if got := attempts.Load(); got != maxIdempotentRetries+1 {
+		t.Fatalf("expected %d attempts (1 + %d retries), got %d", maxIdempotentRetries+1, maxIdempotentRetries, got)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
+
+	if d, ok := parseRetryAfter("2", now); !ok || d != 2*time.Second {
+		t.Fatalf("expected 2s, got (%v, %v)", d, ok)
+	}
+	if d, ok := parseRetryAfter("999", now); !ok || d != maxRetryAfter {
+		t.Fatalf("expected capped %v, got (%v, %v)", maxRetryAfter, d, ok)
+	}
+	if d, ok := parseRetryAfter("-3", now); !ok || d != 0 {
+		t.Fatalf("expected 0 for negative Retry-After, got (%v, %v)", d, ok)
+	}
+	hdrDate := now.Add(3 * time.Second).Format(http.TimeFormat)
+	if d, ok := parseRetryAfter(hdrDate, now); !ok || d != 3*time.Second {
+		t.Fatalf("expected 3s from HTTP-date, got (%v, %v)", d, ok)
+	}
+	if _, ok := parseRetryAfter("not-a-date", now); ok {
+		t.Fatal("expected invalid Retry-After to return ok=false")
+	}
+}
+
+func TestMalformedSSEAndOversizedResponseCaps(t *testing.T) {
+	t.Run("malformed_sse_payload", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("event: message\ndata: {not valid json\n\n"))
+		}))
+		defer srv.Close()
+
+		client := NewClient(
+			ServerConfig{
+				ID:        "bad-sse",
+				Enabled:   true,
+				Transport: TransportStreamableHTTP,
+				URL:       srv.URL + "/mcp",
+			},
+			ServerSecret{},
+			WithHTTPClientOverride(srv.Client()),
+		)
+		defer client.Close()
+
+		_, err := client.Probe(context.Background())
+		if !errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("expected ErrInvalidResponse for malformed SSE, got %v", err)
+		}
+	})
+
+	t.Run("oversized_sse_event", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("event: message\ndata: " + strings.Repeat("x", 256) + "\n\n"))
+		}))
+		defer srv.Close()
+
+		client := NewClient(
+			ServerConfig{
+				ID:               "big-sse",
+				Enabled:          true,
+				Transport:        TransportStreamableHTTP,
+				URL:              srv.URL + "/mcp",
+				MaxResponseBytes: 64,
+			},
+			ServerSecret{},
+			WithHTTPClientOverride(srv.Client()),
+		)
+		defer client.Close()
+
+		_, err := client.Probe(context.Background())
+		if !errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("expected ErrInvalidResponse for oversized SSE event, got %v", err)
+		}
+	})
+
+	t.Run("oversized_json_response", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"pad":"` + strings.Repeat("a", 512) + `"}}`))
+		}))
+		defer srv.Close()
+
+		client := NewClient(
+			ServerConfig{
+				ID:               "big-json",
+				Enabled:          true,
+				Transport:        TransportStreamableHTTP,
+				URL:              srv.URL + "/mcp",
+				MaxResponseBytes: 64,
+			},
+			ServerSecret{},
+			WithHTTPClientOverride(srv.Client()),
+		)
+		defer client.Close()
+
+		_, err := client.Probe(context.Background())
+		if !errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("expected ErrInvalidResponse for oversized JSON response, got %v", err)
+		}
+	})
 }

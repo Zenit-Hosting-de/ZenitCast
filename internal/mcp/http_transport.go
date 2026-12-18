@@ -10,24 +10,33 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
-const sessionHeader = "Mcp-Session-Id"
+const (
+	sessionHeader        = "Mcp-Session-Id"
+	maxIdempotentRetries = 2
+	retryBaseBackoff     = 100 * time.Millisecond
+	maxRetryAfter        = 5 * time.Second
+)
 
 type httpTransport struct {
-	cfg      ServerConfig
-	secret   ServerSecret
-	secrets  []string
-	client   *http.Client // per-request guarded client (with Timeout)
-	sseCli   *http.Client // long-lived guarded client (Timeout: 0) for SSE GET stream
-	nextID   atomic.Int64
-	closed   atomic.Bool
-	mu       sync.RWMutex
-	session  string
-	endpoint string // discovered POST endpoint for legacy SSE transport
+	cfg        ServerConfig
+	secret     ServerSecret
+	secrets    []string
+	client     *http.Client // per-request guarded client (with Timeout)
+	sseCli     *http.Client // long-lived guarded client (Timeout: 0) for SSE GET stream
+	nextID     atomic.Int64
+	closed     atomic.Bool
+	mu         sync.RWMutex
+	session    string
+	sessionGen uint64
+	endpoint   string // discovered POST endpoint for legacy SSE transport
+	reinitMu   sync.Mutex
 
 	sseMu      sync.Mutex
 	sseCancel  context.CancelFunc
@@ -95,17 +104,33 @@ func (t *httpTransport) Notify(ctx context.Context, method string, params any) e
 	if err != nil {
 		return fmt.Errorf("%w: marshal notification: %s", ErrProtocol, Redact(err.Error(), t.secrets...))
 	}
-	resp, err := t.doPost(ctx, targetURL, payload)
-	if err != nil {
-		return err
+	allowRetry := method == "notifications/initialized"
+	reinitAttempted := false
+	for {
+		sid, gen := t.currentSession()
+		resp, err := t.doPostWithRetry(ctx, targetURL, payload, sid, allowRetry)
+		if err != nil {
+			return err
+		}
+		if t.cfg.Transport == TransportStreamableHTTP &&
+			(resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone) &&
+			sid != "" && !reinitAttempted && method != "notifications/initialized" {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+			resp.Body.Close()
+			if rerr := t.reinitializeSession(ctx, sid, gen); rerr != nil {
+				return rerr
+			}
+			reinitAttempted = true
+			continue
+		}
+		defer resp.Body.Close()
+		t.captureSession(resp)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("%w: notify %s returned HTTP %d", ErrProtocol, method, resp.StatusCode)
+		}
+		return nil
 	}
-	defer resp.Body.Close()
-	t.captureSession(resp)
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%w: notify %s returned HTTP %d", ErrProtocol, method, resp.StatusCode)
-	}
-	return nil
 }
 
 func (t *httpTransport) Close() error {
@@ -137,22 +162,35 @@ func (t *httpTransport) callStreamableHTTP(ctx context.Context, id int64, reqBod
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal request: %s", ErrProtocol, Redact(err.Error(), t.secrets...))
 	}
-	resp, err := t.doPost(ctx, t.cfg.URL, payload)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	t.captureSession(resp)
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		msg := strings.TrimSpace(Redact(string(snippet), t.secrets...))
-		if msg != "" {
-			return nil, fmt.Errorf("%w: HTTP %d: %s", ErrProtocol, resp.StatusCode, msg)
+	allowRetry := isIdempotentMethod(reqBody.Method)
+	reinitAttempted := false
+	for {
+		sid, gen := t.currentSession()
+		resp, err := t.doPostWithRetry(ctx, t.cfg.URL, payload, sid, allowRetry)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("%w: HTTP %d", ErrProtocol, resp.StatusCode)
-	}
+		if (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone) &&
+			sid != "" && !reinitAttempted && reqBody.Method != "initialize" {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+			resp.Body.Close()
+			if rerr := t.reinitializeSession(ctx, sid, gen); rerr != nil {
+				return nil, rerr
+			}
+			reinitAttempted = true
+			continue
+		}
+		defer resp.Body.Close()
+		t.captureSession(resp)
 
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, t.httpStatusErr(resp)
+		}
+		return t.decodeRPCResponse(resp, id)
+	}
+}
+
+func (t *httpTransport) decodeRPCResponse(resp *http.Response, id int64) (json.RawMessage, error) {
 	ct := normalizeMIME(resp.Header.Get("Content-Type"))
 	if ct == "text/event-stream" {
 		rpcResp, err := t.readSSEResponse(resp.Body, id)
@@ -176,6 +214,87 @@ func (t *httpTransport) callStreamableHTTP(ctx context.Context, id int64, reqBod
 	return t.unwrapRPC(rpcResp)
 }
 
+func (t *httpTransport) httpStatusErr(resp *http.Response) error {
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	msg := strings.TrimSpace(Redact(string(snippet), t.secrets...))
+	if msg != "" {
+		return fmt.Errorf("%w: HTTP %d: %s", ErrProtocol, resp.StatusCode, msg)
+	}
+	return fmt.Errorf("%w: HTTP %d", ErrProtocol, resp.StatusCode)
+}
+
+func (t *httpTransport) reinitializeSession(ctx context.Context, staleSID string, staleGen uint64) error {
+	t.reinitMu.Lock()
+	defer t.reinitMu.Unlock()
+
+	if t.closed.Load() {
+		return fmt.Errorf("%w: transport closed", ErrProtocol)
+	}
+
+	t.mu.Lock()
+	if t.sessionGen != staleGen {
+		t.mu.Unlock()
+		return nil
+	}
+	if t.session == staleSID {
+		t.session = ""
+	}
+	t.mu.Unlock()
+
+	initID := t.nextID.Add(1)
+	initReq := rpcRequest{
+		JSONRPC: "2.0",
+		ID:      initID,
+		Method:  "initialize",
+		Params:  defaultInitParams(),
+	}
+	initPayload, err := json.Marshal(initReq)
+	if err != nil {
+		return fmt.Errorf("%w: marshal re-initialize request: %s", ErrProtocol, Redact(err.Error(), t.secrets...))
+	}
+	resp, err := t.doPostWithRetry(ctx, t.cfg.URL, initPayload, "", true)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		statusErr := t.httpStatusErr(resp)
+		resp.Body.Close()
+		return statusErr
+	}
+	t.captureSession(resp)
+	_, decodeErr := t.decodeRPCResponse(resp, initID)
+	resp.Body.Close()
+	if decodeErr != nil {
+		return decodeErr
+	}
+
+	note := rpcNotification{
+		JSONRPC: "2.0",
+		Method:  "notifications/initialized",
+		Params:  map[string]any{},
+	}
+	notePayload, err := json.Marshal(note)
+	if err != nil {
+		return fmt.Errorf("%w: marshal re-initialized notification: %s", ErrProtocol, Redact(err.Error(), t.secrets...))
+	}
+	newSID, _ := t.currentSession()
+	nresp, err := t.doPostWithRetry(ctx, t.cfg.URL, notePayload, newSID, true)
+	if err != nil {
+		return err
+	}
+	t.captureSession(nresp)
+	_, _ = io.Copy(io.Discard, io.LimitReader(nresp.Body, 4096))
+	nresp.Body.Close()
+	if nresp.StatusCode < 200 || nresp.StatusCode >= 300 {
+		return fmt.Errorf("%w: notify notifications/initialized returned HTTP %d", ErrProtocol, nresp.StatusCode)
+	}
+
+	t.mu.Lock()
+	t.sessionGen++
+	t.mu.Unlock()
+	return nil
+}
+
 func (t *httpTransport) callSSE(ctx context.Context, id int64, reqBody rpcRequest) (json.RawMessage, error) {
 	ep, err := t.ensureSSE(ctx)
 	if err != nil {
@@ -195,7 +314,8 @@ func (t *httpTransport) callSSE(ctx context.Context, id int64, reqBody rpcReques
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal request: %s", ErrProtocol, Redact(err.Error(), t.secrets...))
 	}
-	resp, err := t.doPost(ctx, ep, payload)
+	sid, _ := t.currentSession()
+	resp, err := t.doPostWithRetry(ctx, ep, payload, sid, isIdempotentMethod(reqBody.Method))
 	if err != nil {
 		return nil, err
 	}
@@ -495,7 +615,30 @@ func consumeSSE(r io.Reader, maxEventBytes int64, handle func(event, data string
 	}
 }
 
-func (t *httpTransport) doPost(ctx context.Context, targetURL string, payload []byte) (*http.Response, error) {
+func (t *httpTransport) doPostWithRetry(ctx context.Context, targetURL string, payload []byte, sid string, allowRetry bool) (*http.Response, error) {
+	maxRetries := 0
+	if allowRetry {
+		maxRetries = maxIdempotentRetries
+	}
+	for attempt := 0; ; attempt++ {
+		resp, err := t.doPostWithSession(ctx, targetURL, payload, sid)
+		if err != nil {
+			return nil, err
+		}
+		if attempt < maxRetries && isTransientHTTPStatus(resp.StatusCode) {
+			wait := retryDelay(attempt, resp.Header.Get("Retry-After"), time.Now())
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+			resp.Body.Close()
+			if serr := sleepWithContext(ctx, wait); serr != nil {
+				return nil, serr
+			}
+			continue
+		}
+		return resp, nil
+	}
+}
+
+func (t *httpTransport) doPostWithSession(ctx context.Context, targetURL string, payload []byte, sid string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("%w: build POST request: %s", ErrProtocol, Redact(err.Error(), t.secrets...))
@@ -503,9 +646,6 @@ func (t *httpTransport) doPost(ctx context.Context, targetURL string, payload []
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	t.applyAuthHeaders(req)
-	t.mu.RLock()
-	sid := t.session
-	t.mu.RUnlock()
 	if sid != "" {
 		req.Header.Set(sessionHeader, sid)
 	}
@@ -517,6 +657,93 @@ func (t *httpTransport) doPost(ctx context.Context, targetURL string, payload []
 		return nil, fmt.Errorf("%w: POST failed: %s", ErrProtocol, Redact(err.Error(), t.secrets...))
 	}
 	return resp, nil
+}
+
+func (t *httpTransport) currentSession() (string, uint64) {
+	t.mu.RLock()
+	sid := t.session
+	gen := t.sessionGen
+	t.mu.RUnlock()
+	return sid, gen
+}
+
+func isIdempotentMethod(method string) bool {
+	switch method {
+	case "initialize", "tools/list":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTransientHTTPStatus(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func retryDelay(attempt int, retryAfterHeader string, now time.Time) time.Duration {
+	if d, ok := parseRetryAfter(retryAfterHeader, now); ok {
+		return d
+	}
+	d := retryBaseBackoff << attempt
+	if d > maxRetryAfter {
+		return maxRetryAfter
+	}
+	return d
+}
+
+func parseRetryAfter(val string, now time.Time) (time.Duration, bool) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return 0, false
+	}
+	if secs, err := strconv.Atoi(val); err == nil {
+		if secs < 0 {
+			secs = 0
+		}
+		d := time.Duration(secs) * time.Second
+		if d > maxRetryAfter {
+			d = maxRetryAfter
+		}
+		return d, true
+	}
+	if when, err := http.ParseTime(val); err == nil {
+		d := when.Sub(now)
+		if d < 0 {
+			d = 0
+		}
+		if d > maxRetryAfter {
+			d = maxRetryAfter
+		}
+		return d, true
+	}
+	return 0, false
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			return nil
+		}
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (t *httpTransport) applyAuthHeaders(req *http.Request) {
@@ -533,6 +760,9 @@ func (t *httpTransport) applyAuthHeaders(req *http.Request) {
 }
 
 func (t *httpTransport) captureSession(resp *http.Response) {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return
+	}
 	if sid := strings.TrimSpace(resp.Header.Get(sessionHeader)); sid != "" {
 		t.mu.Lock()
 		t.session = sid

@@ -24,6 +24,9 @@ const MaxLength = 2000
 // MaxMedia is the maximum number of file attachments per Discord message.
 const MaxMedia = 10
 
+// MaxFileBytes is Discord's per-attachment upload size limit (25 MiB).
+const MaxFileBytes int64 = 25 << 20
+
 // CodeUncertain is the error code of a retry that is not sent because an
 // earlier attempt's request reached Discord without a usable answer: the
 // message may exist already.
@@ -100,8 +103,11 @@ func (c *Connector) Capabilities() publish.Capabilities {
 func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
 	issues := publish.ValidateLength(pc.Render(), c.Capabilities())
 	issues = append(issues, publish.ValidateMedia(pc.Media, publish.MediaCapabilities{
-		MaxItems: MaxMedia,
-		Kinds:    []string{"image", "video", "audio"},
+		MaxItems:      MaxMedia,
+		Kinds:         []string{"image", "video", "audio"},
+		MaxImageBytes: MaxFileBytes,
+		MaxVideoBytes: MaxFileBytes,
+		MaxAudioBytes: MaxFileBytes,
 	})...)
 	return issues
 }
@@ -247,6 +253,10 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 			data, berr := m.Bytes()
 			if berr != nil {
 				return publish.PublishResult{}, berr
+			}
+			if int64(len(data)) > MaxFileBytes {
+				return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent,
+					fmt.Sprintf("Medienanhang %d überschreitet die maximale Dateigröße für Discord (25 MiB).", i+1), nil)
 			}
 			fh := make(textproto.MIMEHeader)
 			fh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files[%d]"; filename="%s"`, i, m.Filename(i)))

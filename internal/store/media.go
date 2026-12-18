@@ -192,3 +192,22 @@ func (s *Store) ListExpiredMediaAssets(ctx context.Context, before time.Time, li
 	}
 	return collect(rows, scanMediaAsset)
 }
+
+// FailStuckMediaAssets marks queued or generating media assets last updated
+// before olderThan as failed with message, returning the affected row count.
+func (s *Store) FailStuckMediaAssets(ctx context.Context, olderThan time.Time, message string) (int, error) {
+	tag, err := s.db.Exec(ctx, `
+		UPDATE media_asset
+		SET status = $2, error = $3, updated_at = now()
+		WHERE status IN ($4, $5) AND updated_at < $1`,
+		olderThan,
+		string(domain.MediaStatusFailed),
+		message,
+		string(domain.MediaStatusQueued),
+		string(domain.MediaStatusGenerating),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}

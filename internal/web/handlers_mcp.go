@@ -45,6 +45,9 @@ func (s *Server) probeMCPServer(w http.ResponseWriter, r *http.Request) {
 	if svc == nil {
 		return
 	}
+	if !s.allowMCPProbe(w, r) {
+		return
+	}
 	id, err := s.mcpServerID(r)
 	if err != nil {
 		s.fail(w, r, err)

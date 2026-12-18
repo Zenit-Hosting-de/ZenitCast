@@ -4,15 +4,27 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+)
+
+const (
+	// defaultOrphanMinAge guards in-flight writes when SweepOrphans is called
+	// with a zero or negative olderThan duration.
+	defaultOrphanMinAge = 5 * time.Minute
+
+	unsafePrefixScanBytes = 4096
 )
 
 // Storage persists and retrieves media asset blobs safely.
@@ -77,13 +89,12 @@ func (s *LocalStorage) Put(ctx context.Context, key string, kind domain.MediaKin
 	if int64(len(data)) > maxBytes {
 		return StoredFile{}, fmt.Errorf("%w: %d bytes exceeds %s limit of %d bytes", ErrTooLarge, len(data), kind, maxBytes)
 	}
-	mime := DetectMIME(data)
-	if mime == "" {
-		return StoredFile{}, fmt.Errorf("%w: unrecognized media format", ErrUnsupportedMIME)
+	meta, err := InspectMedia(data)
+	if err != nil {
+		return StoredFile{}, err
 	}
-	detectedKind, ok := KindForMIME(mime)
-	if !ok || detectedKind != kind {
-		return StoredFile{}, fmt.Errorf("%w: detected %s (%s) does not match requested kind %s", ErrUnsupportedMIME, mime, detectedKind, kind)
+	if meta.Kind != kind {
+		return StoredFile{}, fmt.Errorf("%w: detected %s (%s) does not match requested kind %s", ErrUnsupportedMIME, meta.MIMEType, meta.Kind, kind)
 	}
 
 	dir := filepath.Dir(full)
@@ -131,12 +142,15 @@ func (s *LocalStorage) Put(ctx context.Context, key string, kind domain.MediaKin
 	cleanup = false
 
 	return StoredFile{
-		Key:       key,
-		Kind:      kind,
-		MIMEType:  mime,
-		Ext:       ExtensionForMIME(mime),
-		SizeBytes: int64(len(data)),
-		SHA256:    digest,
+		Key:        key,
+		Kind:       kind,
+		MIMEType:   meta.MIMEType,
+		Ext:        ExtensionForMIME(meta.MIMEType),
+		SizeBytes:  int64(len(data)),
+		SHA256:     digest,
+		Width:      meta.Width,
+		Height:     meta.Height,
+		DurationMS: meta.DurationMS,
 	}, nil
 }
 
@@ -207,6 +221,106 @@ func (s *LocalStorage) Path(key string) (string, error) {
 	return s.resolveKey(key)
 }
 
+// SweepOrphans deletes stale temporary (.tmp-*) files and files whose
+// normalized relative key is not present in validKeys, provided their
+// modification time is strictly older than olderThan. Empty subdirectories left
+// behind are removed as well. Symlinks and paths resolving outside s.root are
+// never followed or deleted.
+func (s *LocalStorage) SweepOrphans(ctx context.Context, validKeys map[string]struct{}, olderThan time.Duration) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if olderThan <= 0 {
+		olderThan = defaultOrphanMinAge
+	}
+	cutoff := time.Now().Add(-olderThan)
+
+	var dirs []string
+	deleted := 0
+
+	err := filepath.WalkDir(s.root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if path == s.root {
+			return nil
+		}
+		// Never follow symlinks.
+		if d.Type()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		rel, err := filepath.Rel(s.root, path)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		if d.IsDir() {
+			if err := s.checkContained(path); err != nil {
+				return filepath.SkipDir
+			}
+			dirs = append(dirs, path)
+			return nil
+		}
+
+		if !d.Type().IsRegular() {
+			return nil
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if !info.ModTime().Before(cutoff) {
+			return nil
+		}
+
+		key := filepath.ToSlash(rel)
+		isTemp := strings.HasPrefix(d.Name(), ".tmp-")
+		_, referenced := validKeys[key]
+		if !isTemp && referenced {
+			return nil
+		}
+
+		if err := os.Remove(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("media: remove orphan %q: %w", key, err)
+		}
+		deleted++
+		return nil
+	})
+	if err != nil {
+		return deleted, err
+	}
+
+	// Remove empty subdirectories deepest-first.
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return deleted, err
+		}
+		_ = os.Remove(dirs[i])
+	}
+
+	return deleted, nil
+}
+
 // resolveKey rejects traversal attempts and verifies symlink containment.
 func (s *LocalStorage) resolveKey(key string) (string, error) {
 	if strings.TrimSpace(key) == "" {
@@ -273,6 +387,428 @@ func (s *LocalStorage) checkContained(target string) error {
 
 func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// InspectMedia validates payload safety (rejecting empty/truncated payloads,
+// SVG/HTML/script prefixes, and image decompression bombs), detects the media
+// MIME type and kind from magic bytes, and extracts image dimensions or
+// WAV/MP4 duration in pure Go without decoding full media streams.
+func InspectMedia(data []byte) (MediaMeta, error) {
+	if len(data) == 0 {
+		return MediaMeta{}, fmt.Errorf("%w: empty media payload", ErrInvalidMedia)
+	}
+	if err := rejectUnsafeMarkupPrefix(data); err != nil {
+		return MediaMeta{}, err
+	}
+	if len(data) < 3 {
+		return MediaMeta{}, fmt.Errorf("%w: truncated media payload", ErrInvalidMedia)
+	}
+
+	mime := DetectMIME(data)
+	if mime == "" {
+		return MediaMeta{}, fmt.Errorf("%w: unrecognized media format", ErrUnsupportedMIME)
+	}
+	kind, ok := KindForMIME(mime)
+	if !ok {
+		return MediaMeta{}, fmt.Errorf("%w: unsupported media type %s", ErrUnsupportedMIME, mime)
+	}
+
+	meta := MediaMeta{
+		Kind:     kind,
+		MIMEType: mime,
+	}
+
+	switch mime {
+	case "image/png":
+		w, h, err := parsePNGDimensions(data)
+		if err != nil {
+			return MediaMeta{}, err
+		}
+		meta.Width, meta.Height = w, h
+	case "image/jpeg":
+		w, h := parseJPEGDimensions(data)
+		meta.Width, meta.Height = w, h
+	case "image/gif":
+		w, h := parseGIFDimensions(data)
+		meta.Width, meta.Height = w, h
+	case "image/webp":
+		w, h, err := parseWebPDimensions(data)
+		if err != nil {
+			return MediaMeta{}, err
+		}
+		meta.Width, meta.Height = w, h
+	case "audio/wav":
+		meta.DurationMS = parseWAVDurationMS(data)
+	case "video/mp4", "audio/mp4":
+		meta.DurationMS = parseMP4DurationMS(data)
+	}
+
+	if kind == domain.MediaKindImage && (meta.Width > 0 || meta.Height > 0) {
+		if err := checkImageLimits(uint64(meta.Width), uint64(meta.Height)); err != nil {
+			return MediaMeta{}, err
+		}
+	}
+
+	return meta, nil
+}
+
+func rejectUnsafeMarkupPrefix(data []byte) error {
+	limit := len(data)
+	if limit > unsafePrefixScanBytes {
+		limit = unsafePrefixScanBytes
+	}
+	prefix := data[:limit]
+	// Strip UTF-8 BOM if present.
+	prefix = bytes.TrimPrefix(prefix, []byte{0xef, 0xbb, 0xbf})
+	trimmed := bytes.TrimLeft(prefix, " \t\r\n\f\v")
+	if len(trimmed) == 0 {
+		return nil
+	}
+	lower := bytes.ToLower(trimmed)
+
+	if bytes.HasPrefix(lower, []byte("<svg")) {
+		return fmt.Errorf("%w: SVG content is not allowed", ErrUnsafeMedia)
+	}
+	if bytes.HasPrefix(lower, []byte("<?xml")) && bytes.Contains(lower, []byte("<svg")) {
+		return fmt.Errorf("%w: XML SVG content is not allowed", ErrUnsafeMedia)
+	}
+	for _, p := range [][]byte{
+		[]byte("<!doctype html"),
+		[]byte("<html"),
+		[]byte("<script"),
+		[]byte("<iframe"),
+	} {
+		if bytes.HasPrefix(lower, p) {
+			return fmt.Errorf("%w: HTML or script payload is not allowed", ErrUnsafeMedia)
+		}
+	}
+	// Also reject <!doctype   html with extra whitespace.
+	if bytes.HasPrefix(lower, []byte("<!doctype")) {
+		rest := bytes.TrimLeft(lower[len("<!doctype"):], " \t\r\n\f\v")
+		if bytes.HasPrefix(rest, []byte("html")) {
+			return fmt.Errorf("%w: HTML or script payload is not allowed", ErrUnsafeMedia)
+		}
+	}
+	return nil
+}
+
+func checkImageLimits(w, h uint64) error {
+	if w > MaxImageDimension || h > MaxImageDimension || (w > 0 && h > MaxImagePixels/w) {
+		return fmt.Errorf("%w: image dimensions %dx%d exceed safety limits", ErrUnsafeMedia, w, h)
+	}
+	return nil
+}
+
+// parsePNGDimensions reads width and height from the leading IHDR chunk.
+func parsePNGDimensions(data []byte) (int, int, error) {
+	// 8-byte signature + 4-byte length + 4-byte "IHDR" + 4-byte width + 4-byte height.
+	if len(data) < 24 {
+		return 0, 0, nil
+	}
+	if binary.BigEndian.Uint32(data[8:12]) != 13 || string(data[12:16]) != "IHDR" {
+		return 0, 0, nil
+	}
+	w := uint64(binary.BigEndian.Uint32(data[16:20]))
+	h := uint64(binary.BigEndian.Uint32(data[20:24]))
+	if err := checkImageLimits(w, h); err != nil {
+		return 0, 0, err
+	}
+	return int(w), int(h), nil
+}
+
+// parseJPEGDimensions scans JPEG markers for the first SOF frame header.
+func parseJPEGDimensions(data []byte) (int, int) {
+	n := len(data)
+	if n < 4 || data[0] != 0xff || data[1] != 0xd8 {
+		return 0, 0
+	}
+	i := 2
+	for i < n {
+		// Find marker prefix 0xFF.
+		if data[i] != 0xff {
+			return 0, 0
+		}
+		// Skip fill bytes (0xFF).
+		for i < n && data[i] == 0xff {
+			i++
+		}
+		if i >= n {
+			return 0, 0
+		}
+		marker := data[i]
+		i++
+
+		// Standalone markers without a length field.
+		if marker == 0x00 || marker == 0x01 || marker == 0xd8 || (marker >= 0xd0 && marker <= 0xd7) {
+			continue
+		}
+		// EOI or SOS: stop scanning.
+		if marker == 0xd9 || marker == 0xda {
+			return 0, 0
+		}
+
+		if i+2 > n {
+			return 0, 0
+		}
+		segLen := int(binary.BigEndian.Uint16(data[i : i+2]))
+		if segLen < 2 || i+segLen > n {
+			return 0, 0
+		}
+
+		// SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15.
+		if isJPEGSOFMarker(marker) {
+			if segLen < 7 {
+				return 0, 0
+			}
+			h := int(binary.BigEndian.Uint16(data[i+3 : i+5]))
+			w := int(binary.BigEndian.Uint16(data[i+5 : i+7]))
+			return w, h
+		}
+
+		i += segLen
+	}
+	return 0, 0
+}
+
+func isJPEGSOFMarker(m byte) bool {
+	if m < 0xc0 || m > 0xcf {
+		return false
+	}
+	return m != 0xc4 && m != 0xc8 && m != 0xcc
+}
+
+// parseGIFDimensions reads logical screen width and height from the GIF header.
+func parseGIFDimensions(data []byte) (int, int) {
+	if len(data) < 10 {
+		return 0, 0
+	}
+	w := int(binary.LittleEndian.Uint16(data[6:8]))
+	h := int(binary.LittleEndian.Uint16(data[8:10]))
+	return w, h
+}
+
+// parseWebPDimensions reads dimensions from VP8, VP8L, or VP8X chunks.
+func parseWebPDimensions(data []byte) (int, int, error) {
+	n := uint64(len(data))
+	if n < 20 {
+		return 0, 0, nil
+	}
+	offset := uint64(12)
+	for offset+8 <= n {
+		fourCC := string(data[offset : offset+4])
+		chunkSize := uint64(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
+		payloadStart := offset + 8
+		if chunkSize > n-payloadStart {
+			return 0, 0, nil
+		}
+		p := data[payloadStart : payloadStart+chunkSize]
+
+		switch fourCC {
+		case "VP8 ":
+			if len(p) < 10 {
+				return 0, 0, nil
+			}
+			// Key frame check and VP8 start code 0x9D 0x01 0x2A.
+			if (p[0]&0x01) != 0 || p[3] != 0x9d || p[4] != 0x01 || p[5] != 0x2a {
+				return 0, 0, nil
+			}
+			w := uint64(binary.LittleEndian.Uint16(p[6:8]) & 0x3fff)
+			h := uint64(binary.LittleEndian.Uint16(p[8:10]) & 0x3fff)
+			if err := checkImageLimits(w, h); err != nil {
+				return 0, 0, err
+			}
+			return int(w), int(h), nil
+		case "VP8L":
+			if len(p) < 5 || p[0] != 0x2f {
+				return 0, 0, nil
+			}
+			bits := binary.LittleEndian.Uint32(p[1:5])
+			w := uint64(bits&0x3fff) + 1
+			h := uint64((bits>>14)&0x3fff) + 1
+			if err := checkImageLimits(w, h); err != nil {
+				return 0, 0, err
+			}
+			return int(w), int(h), nil
+		case "VP8X":
+			if len(p) < 10 {
+				return 0, 0, nil
+			}
+			w := uint64(uint32(p[4])|uint32(p[5])<<8|uint32(p[6])<<16) + 1
+			h := uint64(uint32(p[7])|uint32(p[8])<<8|uint32(p[9])<<16) + 1
+			if err := checkImageLimits(w, h); err != nil {
+				return 0, 0, err
+			}
+			return int(w), int(h), nil
+		}
+
+		next := payloadStart + chunkSize + (chunkSize & 1)
+		if next <= offset {
+			return 0, 0, nil
+		}
+		offset = next
+	}
+	return 0, 0, nil
+}
+
+// parseWAVDurationMS calculates WAV duration in milliseconds from fmt and data chunks.
+func parseWAVDurationMS(data []byte) int64 {
+	n := uint64(len(data))
+	if n < 12 {
+		return 0
+	}
+	var byteRate uint64
+	var dataSize uint64
+	var hasData bool
+
+	offset := uint64(12)
+	for offset+8 <= n {
+		chunkID := string(data[offset : offset+4])
+		chunkSize := uint64(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
+		payloadStart := offset + 8
+		avail := n - payloadStart
+
+		switch chunkID {
+		case "fmt ":
+			if chunkSize >= 16 && avail >= 16 {
+				p := data[payloadStart : payloadStart+16]
+				br := uint64(binary.LittleEndian.Uint32(p[8:12]))
+				if br == 0 {
+					channels := uint64(binary.LittleEndian.Uint16(p[2:4]))
+					sampleRate := uint64(binary.LittleEndian.Uint32(p[4:8]))
+					bitsPerSample := uint64(binary.LittleEndian.Uint16(p[14:16]))
+					if channels > 0 && sampleRate > 0 && bitsPerSample > 0 {
+						br = (sampleRate * channels * bitsPerSample) / 8
+					}
+				}
+				byteRate = br
+			}
+		case "data":
+			if chunkSize > avail {
+				dataSize = avail
+			} else {
+				dataSize = chunkSize
+			}
+			hasData = true
+		}
+
+		if byteRate > 0 && hasData {
+			break
+		}
+		if chunkSize > avail {
+			break
+		}
+		next := payloadStart + chunkSize + (chunkSize & 1)
+		if next <= offset {
+			break
+		}
+		offset = next
+	}
+
+	if byteRate == 0 || !hasData || dataSize == 0 {
+		return 0
+	}
+	secs := dataSize / byteRate
+	rem := dataSize % byteRate
+	if secs > uint64(math.MaxInt64/1000) {
+		return 0
+	}
+	ms := secs*1000 + (rem*1000)/byteRate
+	if ms > uint64(math.MaxInt64) {
+		return 0
+	}
+	return int64(ms)
+}
+
+// parseMP4DurationMS calculates duration in milliseconds from moov/mvhd (v0 or v1).
+func parseMP4DurationMS(data []byte) int64 {
+	n := uint64(len(data))
+	offset := uint64(0)
+	for offset < n {
+		boxType, payloadStart, boxEnd, ok := readMP4Box(data, offset, n)
+		if !ok {
+			return 0
+		}
+		if boxType == "moov" {
+			return parseMP4MoovDurationMS(data, payloadStart, boxEnd)
+		}
+		offset = boxEnd
+	}
+	return 0
+}
+
+func parseMP4MoovDurationMS(data []byte, start, end uint64) int64 {
+	offset := start
+	for offset < end {
+		boxType, payloadStart, boxEnd, ok := readMP4Box(data, offset, end)
+		if !ok {
+			return 0
+		}
+		if boxType == "mvhd" {
+			return parseMP4MVHDDurationMS(data[payloadStart:boxEnd])
+		}
+		offset = boxEnd
+	}
+	return 0
+}
+
+func parseMP4MVHDDurationMS(p []byte) int64 {
+	if len(p) < 4 {
+		return 0
+	}
+	var timescale, duration uint64
+	switch p[0] {
+	case 0:
+		if len(p) < 20 {
+			return 0
+		}
+		timescale = uint64(binary.BigEndian.Uint32(p[12:16]))
+		duration = uint64(binary.BigEndian.Uint32(p[16:20]))
+	case 1:
+		if len(p) < 32 {
+			return 0
+		}
+		timescale = uint64(binary.BigEndian.Uint32(p[20:24]))
+		duration = binary.BigEndian.Uint64(p[24:32])
+	default:
+		return 0
+	}
+	if timescale == 0 || duration == 0 {
+		return 0
+	}
+	secs := duration / timescale
+	rem := duration % timescale
+	if secs > uint64(math.MaxInt64/1000) {
+		return 0
+	}
+	ms := secs*1000 + (rem*1000)/timescale
+	if ms > uint64(math.MaxInt64) {
+		return 0
+	}
+	return int64(ms)
+}
+
+func readMP4Box(data []byte, start, end uint64) (boxType string, payloadStart, boxEnd uint64, ok bool) {
+	if start >= end || end-start < 8 {
+		return "", 0, 0, false
+	}
+	size := uint64(binary.BigEndian.Uint32(data[start : start+4]))
+	boxType = string(data[start+4 : start+8])
+	headerSize := uint64(8)
+
+	switch size {
+	case 0:
+		size = end - start
+	case 1:
+		if end-start < 16 {
+			return "", 0, 0, false
+		}
+		size = binary.BigEndian.Uint64(data[start+8 : start+16])
+		headerSize = 16
+	}
+	if size < headerSize || size > end-start {
+		return "", 0, 0, false
+	}
+	return boxType, start + headerSize, start + size, true
 }
 
 // DetectMIME inspects magic bytes to identify supported image, video, and audio

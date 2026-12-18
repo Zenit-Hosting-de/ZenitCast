@@ -40,6 +40,7 @@ var (
 	ErrServerNotFound  = errors.New("mcp: server not found")
 	ErrProtocol        = errors.New("mcp: protocol error")
 	ErrInvalidResponse = errors.New("mcp: invalid response")
+	ErrInvalidArgs     = errors.New("mcp: invalid tool arguments")
 	ErrMediaTooLarge   = errors.New("mcp: media exceeds size limit")
 )
 
@@ -260,17 +261,21 @@ type Tool struct {
 // ServerStatus summarizes the configuration, health, and discovered tools of an
 // MCP server.
 type ServerStatus struct {
-	ID           string        `json:"id"`
-	Name         string        `json:"name"`
-	Enabled      bool          `json:"enabled"`
-	Transport    TransportKind `json:"transport"`
-	Configured   bool          `json:"configured"`
-	Healthy      bool          `json:"healthy"`
-	Message      string        `json:"message,omitempty"`
-	ProbedAt     *time.Time    `json:"probedAt,omitempty"`
-	Tools        []Tool        `json:"tools,omitempty"`
-	AllowedTools []string      `json:"allowedTools,omitempty"`
-	AllowPrivate bool          `json:"allowPrivate"`
+	ID              string        `json:"id"`
+	Name            string        `json:"name"`
+	Enabled         bool          `json:"enabled"`
+	Transport       TransportKind `json:"transport"`
+	Configured      bool          `json:"configured"`
+	Healthy         bool          `json:"healthy"`
+	Message         string        `json:"message,omitempty"`
+	ProbedAt        *time.Time    `json:"probedAt,omitempty"`
+	Tools           []Tool        `json:"tools,omitempty"`
+	AllowedTools    []string      `json:"allowedTools,omitempty"`
+	AllowPrivate    bool          `json:"allowPrivate"`
+	ProtocolVersion string        `json:"protocolVersion,omitempty"`
+	ServerName      string        `json:"serverName,omitempty"`
+	ServerVersion   string        `json:"serverVersion,omitempty"`
+	LatencyMS       int64         `json:"latencyMs,omitempty"`
 }
 
 // MediaItem represents a verified binary media artifact extracted from an MCP

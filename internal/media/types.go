@@ -17,13 +17,17 @@ var (
 	ErrTooLarge        = errors.New("media: file exceeds size limit")
 	ErrUnsupportedMIME = errors.New("media: unsupported or mismatched media type")
 	ErrPathTraversal   = errors.New("media: invalid storage key")
+	ErrUnsafeMedia     = errors.New("media: unsafe or malformed media payload")
 )
 
-// Default per-kind size limits.
+// Default per-kind size and image safety limits.
 const (
 	DefaultMaxImageBytes int64 = 16 << 20  // 16 MiB
 	DefaultMaxVideoBytes int64 = 200 << 20 // 200 MiB
 	DefaultMaxAudioBytes int64 = 32 << 20  // 32 MiB
+
+	MaxImageDimension = 16384
+	MaxImagePixels    = 100_000_000
 )
 
 // MediaLimits defines maximum allowed byte sizes per media kind.
@@ -69,14 +73,26 @@ func (l MediaLimits) ForKind(kind domain.MediaKind) int64 {
 	}
 }
 
+// MediaMeta describes inspected media format, dimensions, and duration.
+type MediaMeta struct {
+	Kind       domain.MediaKind `json:"kind"`
+	MIMEType   string           `json:"mimeType"`
+	Width      int              `json:"width,omitempty"`
+	Height     int              `json:"height,omitempty"`
+	DurationMS int64            `json:"durationMs,omitempty"`
+}
+
 // StoredFile describes a media file persisted by a Storage implementation.
 type StoredFile struct {
-	Key       string           `json:"key"`
-	Kind      domain.MediaKind `json:"kind"`
-	MIMEType  string           `json:"mimeType"`
-	Ext       string           `json:"ext"`
-	SizeBytes int64            `json:"sizeBytes"`
-	SHA256    string           `json:"sha256"`
+	Key        string           `json:"key"`
+	Kind       domain.MediaKind `json:"kind"`
+	MIMEType   string           `json:"mimeType"`
+	Ext        string           `json:"ext"`
+	SizeBytes  int64            `json:"sizeBytes"`
+	SHA256     string           `json:"sha256"`
+	Width      int              `json:"width,omitempty"`
+	Height     int              `json:"height,omitempty"`
+	DurationMS int64            `json:"durationMs,omitempty"`
 }
 
 // GenerateRequest carries the parameters for generating one media asset.

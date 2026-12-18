@@ -70,17 +70,17 @@ func TestOpenAIImageAudioVideoAndVoices(t *testing.T) {
 
 	// b64_json image
 	img, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "robot"})
-	if err != nil || img.MIMEType != "image/png" {
+	if err != nil || img.MIMEType != "image/png" || img.CostHint != "openai:gpt-image-1" {
 		t.Fatalf("b64 image failed: %+v err=%v", img, err)
 	}
 	// url image
 	imgURL, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "by-url"})
-	if err != nil || imgURL.MIMEType != "image/png" {
+	if err != nil || imgURL.MIMEType != "image/png" || imgURL.CostHint != "openai:gpt-image-1" {
 		t.Fatalf("url image failed: %+v err=%v", imgURL, err)
 	}
 	// TTS audio
 	aud, err := p.GenerateAudio(context.Background(), AudioRequest{Text: "Hallo Welt", Mode: AudioTTS, VoiceID: "nova"})
-	if err != nil || aud.MIMEType != "audio/mpeg" || aud.Transcript != "Hallo Welt" {
+	if err != nil || aud.MIMEType != "audio/mpeg" || aud.Transcript != "Hallo Welt" || aud.CostHint != "openai:gpt-4o-mini-tts" {
 		t.Fatalf("TTS failed: %+v err=%v", aud, err)
 	}
 	// Reject unsupported audio mode

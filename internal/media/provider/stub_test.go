@@ -15,7 +15,7 @@ func TestStubOutputsValidPayloads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateImage: %v", err)
 	}
-	if img.MIMEType != "image/png" || detectMIME(img.Data) != "image/png" || img.Extension != ".png" {
+	if img.MIMEType != "image/png" || detectMIME(img.Data) != "image/png" || img.Extension != ".png" || img.CostHint != "stub:free" {
 		t.Fatalf("invalid stub PNG metadata: %+v", img)
 	}
 	decoded, err := png.Decode(bytes.NewReader(img.Data))

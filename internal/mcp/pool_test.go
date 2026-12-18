@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -103,4 +104,87 @@ func TestPoolLifecycleProbeAndCallTool(t *testing.T) {
 	if _, err := pool.CallTool(ctx, "srv-a", "gen_img", nil); !errors.Is(err, ErrServerNotFound) {
 		t.Fatalf("expected ErrServerNotFound after removal, got %v", err)
 	}
+}
+
+func TestPoolDiagnosticsAndConcurrentConfigureCallList(t *testing.T) {
+	fake := mcptest.NewFakeServer(mcptest.ToolDef{Name: "gen_img", Description: "image"})
+	srv := fake.StartHTTP()
+	defer fake.Close()
+
+	pool := NewPool(PoolOptions{
+		HTTPClientOverride: srv.Client(),
+	})
+	defer pool.Close()
+
+	cfgV1 := []ServerConfig{{
+		ID:           "srv-1",
+		Name:         "Primary",
+		Enabled:      true,
+		Transport:    TransportStreamableHTTP,
+		URL:          srv.URL + "/mcp",
+		AllowedTools: []string{"gen_img"},
+	}}
+	cfgV2 := []ServerConfig{{
+		ID:           "srv-1",
+		Name:         "Primary v2",
+		Enabled:      true,
+		Transport:    TransportStreamableHTTP,
+		URL:          srv.URL + "/mcp",
+		AllowedTools: []string{"gen_img"},
+	}}
+
+	pool.Configure(cfgV1)
+	ctx := context.Background()
+
+	st, err := pool.Probe(ctx, "srv-1")
+	if err != nil {
+		t.Fatalf("Probe failed: %v", err)
+	}
+	if st.ProtocolVersion != "2025-03-26" || st.ServerName != "fake-mcp" || st.ServerVersion != "1.0" {
+		t.Fatalf("unexpected diagnostics from Pool.Probe: %+v", st)
+	}
+	list := pool.ListServers(ctx)
+	if len(list) != 1 || list[0].ServerName != "fake-mcp" || list[0].ProtocolVersion != "2025-03-26" {
+		t.Fatalf("expected diagnostics propagated to ListServers, got %+v", list)
+	}
+	raw, err := json.Marshal(list[0])
+	if err != nil {
+		t.Fatalf("marshal ServerStatus: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal ServerStatus: %v", err)
+	}
+	if decoded["protocolVersion"] != "2025-03-26" || decoded["serverName"] != "fake-mcp" || decoded["serverVersion"] != "1.0" {
+		t.Fatalf("expected diagnostic JSON keys, got %+v", decoded)
+	}
+
+	// Stress concurrent CallTool + Configure + ListServers.
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_, _ = pool.CallTool(ctx, "srv-1", "gen_img", map[string]any{"prompt": "stress"})
+			}
+		}()
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if (j+id)%2 == 0 {
+					pool.Configure(cfgV1)
+				} else {
+					pool.Configure(cfgV2)
+				}
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_ = pool.ListServers(ctx)
+			}
+		}()
+	}
+	wg.Wait()
 }

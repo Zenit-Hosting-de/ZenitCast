@@ -114,16 +114,20 @@ func (p *OpenArt) GenerateImage(ctx context.Context, req ImageRequest) (Output, 
 	if err != nil {
 		return Output{}, err
 	}
-	return Output{
+	out := Output{
 		Kind:      KindImage,
 		Data:      data,
 		MIMEType:  mime,
-		Width:     w,
-		Height:    h,
 		Provider:  p.ID(),
 		Model:     model,
+		CostHint:  p.ID() + ":" + model,
 		Extension: ExtensionForMIME(mime),
-	}, nil
+	}
+	enrichOutput(&out)
+	if out.Width <= 0 || out.Height <= 0 {
+		out.Width, out.Height = w, h
+	}
+	return out, nil
 }
 
 // GenerateVideo generates a text-to-video or image-to-video clip via OpenArt.
@@ -179,15 +183,21 @@ func (p *OpenArt) GenerateVideo(ctx context.Context, req VideoRequest) (Output, 
 	if err != nil {
 		return Output{}, err
 	}
-	return Output{
+	out := Output{
 		Kind:       KindVideo,
 		Data:       data,
 		MIMEType:   mime,
-		DurationMS: int64(duration) * 1000,
+		DurationMS: int64(req.DurationSeconds) * 1000,
 		Provider:   p.ID(),
 		Model:      model,
+		CostHint:   p.ID() + ":" + model,
 		Extension:  ExtensionForMIME(mime),
-	}, nil
+	}
+	enrichOutput(&out)
+	if out.DurationMS <= 0 {
+		out.DurationMS = int64(duration) * 1000
+	}
+	return out, nil
 }
 
 type openArtEnvelope struct {

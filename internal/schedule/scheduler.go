@@ -446,7 +446,17 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	// Run waits for it (bounded by PublishTimeout).
 	pctx, cancel := context.WithTimeout(dbctx, s.cfg.PublishTimeout)
 	pctx = publish.WithAttempt(pctx, attempt)
-	res, perr := conn.Publish(pctx, acc, publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}, key)
+	pc := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
+	if s.cfg.MediaLoader != nil && len(d.Media) > 0 {
+		attachments, merr := s.cfg.MediaLoader(pctx, d.ID)
+		if merr != nil {
+			cancel()
+			s.log.Warn("loading draft media failed", "entry", e.ID, "draft", d.ID, "err", merr)
+			return s.handleError(dbctx, e, d, pub, publish.Permanent(publish.CodeInvalidContent, "Ausgewählte Mediendateien konnten nicht geladen werden.", merr))
+		}
+		pc.Media = attachments
+	}
+	res, perr := conn.Publish(pctx, acc, pc, key)
 	cancel()
 	if perr != nil {
 		return s.handleError(dbctx, e, d, pub, perr)
