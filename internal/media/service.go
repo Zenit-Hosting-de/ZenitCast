@@ -73,6 +73,8 @@ type ProviderConfig struct {
 	DefaultVideoModel string
 	DefaultAudioModel string
 	DefaultVoiceID    string
+	GCPProjectID      string
+	GCPLocation       string
 	TimeoutSeconds    int
 	AllowPrivate      bool
 }
@@ -152,6 +154,16 @@ type StorageSecretResolver interface {
 	HasMediaStorageCredentials(ctx context.Context) (bool, error)
 }
 
+// GoogleOAuthResolver retrieves the stored single-account Google OAuth 2.0
+// client config and access token for unified Google Flow (Gemini / Vertex AI)
+// authentication.
+type GoogleOAuthResolver interface {
+	GoogleOAuthToken(ctx context.Context) (provider.GoogleOAuthToken, error)
+	GoogleOAuthClient(ctx context.Context) (provider.GoogleOAuthClient, error)
+	HasGoogleOAuthToken(ctx context.Context) (bool, error)
+	HasGoogleOAuthClient(ctx context.Context) (bool, error)
+}
+
 // PromptSuggestInput is the HTTP/caller payload for generating a media prompt.
 type PromptSuggestInput struct {
 	Kind             domain.MediaKind `json:"kind"`
@@ -224,6 +236,7 @@ type ServiceOptions struct {
 	Config          func() Config
 	Secrets         SecretResolver
 	StorageSecrets  StorageSecretResolver
+	GoogleOAuth     GoogleOAuthResolver
 	Prompts         PromptSuggester
 	MCP             *mcp.Pool
 	Muxer           *Muxer
@@ -707,6 +720,7 @@ func (s *Service) Capabilities(ctx context.Context) CapabilitiesResponse {
 
 func (s *Service) providerInfo(ctx context.Context, id string, pc ProviderConfig) domain.MediaProviderInfo {
 	hasKey := false
+	hasOAuth := false
 	var keyErr string
 	if s.opts.Secrets != nil {
 		ok, err := s.opts.Secrets.HasMediaProviderKey(ctx, id)
@@ -714,6 +728,16 @@ func (s *Service) providerInfo(ctx context.Context, id string, pc ProviderConfig
 			keyErr = redactSecrets(err.Error())
 		} else {
 			hasKey = ok
+		}
+	}
+	if id == "gemini" && s.opts.GoogleOAuth != nil {
+		ok, err := s.opts.GoogleOAuth.HasGoogleOAuthToken(ctx)
+		if err != nil {
+			if keyErr == "" && !hasKey {
+				keyErr = redactSecrets(err.Error())
+			}
+		} else {
+			hasOAuth = ok
 		}
 	}
 	p, err := s.buildProvider(id, pc, "")
@@ -729,7 +753,12 @@ func (s *Service) providerInfo(ctx context.Context, id string, pc ProviderConfig
 	}
 	caps := p.Capabilities()
 	configured := hasKey
-	if id == "custom" {
+	if id == "gemini" {
+		configured = hasOAuth || hasKey
+		if configured {
+			keyErr = ""
+		}
+	} else if id == "custom" {
 		configured = strings.TrimSpace(pc.BaseURL) != ""
 	}
 	return capabilitiesToDomain(caps, pc.Enabled, configured, keyErr)
@@ -1264,6 +1293,17 @@ func (s *Service) buildRegistry(ctx context.Context, cfg Config) (*provider.Regi
 		if !ok || !pc.Enabled {
 			continue
 		}
+		if id == "gemini" {
+			auth := s.resolveGeminiAuth(ctx, pc)
+			secrets = append(secrets, auth.secrets...)
+			p, err := s.buildProviderWithAuth(id, pc, auth.apiKey, auth.accessToken, auth.gcpProjectID, auth.gcpLocation)
+			if err != nil {
+				s.log.Warn("build media provider failed", "provider", id, "err", redactSecrets(err.Error(), auth.secrets...))
+				continue
+			}
+			reg.Register(p)
+			continue
+		}
 		var apiKey string
 		if s.opts.Secrets != nil {
 			k, err := s.opts.Secrets.MediaProviderKey(ctx, id)
@@ -1333,11 +1373,18 @@ func (s *Service) buildRegistry(ctx context.Context, cfg Config) (*provider.Regi
 }
 
 func (s *Service) buildProvider(id string, pc ProviderConfig, apiKey string) (provider.Provider, error) {
+	return s.buildProviderWithAuth(id, pc, apiKey, "", pc.GCPProjectID, pc.GCPLocation)
+}
+
+func (s *Service) buildProviderWithAuth(id string, pc ProviderConfig, apiKey, accessToken, gcpProjectID, gcpLocation string) (provider.Provider, error) {
 	pCfg := provider.ProviderConfig{
 		ID:                id,
 		Enabled:           pc.Enabled,
 		BaseURL:           strings.TrimSpace(pc.BaseURL),
 		APIKey:            apiKey,
+		AccessToken:       accessToken,
+		GCPProjectID:      strings.TrimSpace(gcpProjectID),
+		GCPLocation:       strings.TrimSpace(gcpLocation),
 		DefaultImageModel: strings.TrimSpace(pc.DefaultImageModel),
 		DefaultVideoModel: strings.TrimSpace(pc.DefaultVideoModel),
 		DefaultAudioModel: strings.TrimSpace(pc.DefaultAudioModel),

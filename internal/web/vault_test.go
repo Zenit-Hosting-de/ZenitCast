@@ -3,13 +3,19 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/mastodon"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
@@ -304,5 +310,216 @@ func TestVaultMediaStorageCredentials(t *testing.T) {
 	}
 	if has, err := v.HasMediaStorageCredentials(ctx); err != nil || has {
 		t.Fatalf("expected s3 credentials deleted: %v %v", has, err)
+	}
+}
+
+func TestVaultGoogleOAuthClientAndToken(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.New(t)
+	key, _ := crypto.RandomBytes(32)
+	kr, err := crypto.NewKeyring(key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := NewVault(st, kr)
+
+	// Missing initially.
+	if has, err := v.HasGoogleOAuthClient(ctx); err != nil || has {
+		t.Fatalf("expected missing client: %v %v", has, err)
+	}
+	if has, err := v.HasGoogleOAuthToken(ctx); err != nil || has {
+		t.Fatalf("expected missing token: %v %v", has, err)
+	}
+
+	// Client round-trip.
+	client := provider.GoogleOAuthClient{
+		ClientID:     "123.apps.googleusercontent.com",
+		ClientSecret: "GOCSPX-secret-value",
+		GCPProjectID: "my-gcp-project",
+		GCPLocation:  "europe-west4",
+	}
+	if err := v.SetGoogleOAuthClient(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := v.HasGoogleOAuthClient(ctx); err != nil || !has {
+		t.Fatalf("expected client present: %v %v", has, err)
+	}
+	gotClient, err := v.GoogleOAuthClient(ctx)
+	if err != nil || gotClient != client {
+		t.Fatalf("got client %+v %v", gotClient, err)
+	}
+
+	// Token round-trip.
+	exp := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	tok := provider.GoogleOAuthToken{
+		AccessToken:  "ya29.access-token",
+		RefreshToken: "1//refresh-token",
+		TokenType:    "Bearer",
+		Scope:        "openid email profile",
+		Email:        "owner@example.org",
+		DisplayName:  "Flow Owner",
+		ExpiresAt:    exp,
+	}
+	if err := v.SetGoogleOAuthToken(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := v.HasGoogleOAuthToken(ctx); err != nil || !has {
+		t.Fatalf("expected token present: %v %v", has, err)
+	}
+	gotTok, err := v.GoogleOAuthToken(ctx)
+	if err != nil || gotTok.AccessToken != tok.AccessToken || gotTok.RefreshToken != tok.RefreshToken ||
+		gotTok.Email != tok.Email || gotTok.DisplayName != tok.DisplayName || !gotTok.ExpiresAt.Equal(exp) {
+		t.Fatalf("got token %+v %v", gotTok, err)
+	}
+
+	// AAD isolation: moving token ciphertext under client scope must fail decryption.
+	sec, err := st.GetSecret(ctx, ScopeGoogleOAuthToken, googleOAuthSecretName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSecret(ctx, &store.Secret{
+		Scope:      ScopeGoogleOAuthClient,
+		Name:       "wrong",
+		ValueEnc:   sec.ValueEnc,
+		Nonce:      sec.Nonce,
+		KeyVersion: sec.KeyVersion,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.GetSecret(ctx, ScopeGoogleOAuthClient, "wrong"); err == nil {
+		t.Fatal("expected AAD mismatch error when reading ciphertext across scopes")
+	}
+
+	// Delete client & token.
+	if err := v.DeleteGoogleOAuthToken(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := v.HasGoogleOAuthToken(ctx); err != nil || has {
+		t.Fatalf("expected token deleted: %v %v", has, err)
+	}
+	if err := v.DeleteGoogleOAuthClient(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := v.HasGoogleOAuthClient(ctx); err != nil || has {
+		t.Fatalf("expected client deleted: %v %v", has, err)
+	}
+}
+
+func TestRefreshableGoogleOAuth(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.New(t)
+	key, _ := crypto.RandomBytes(32)
+	kr, err := crypto.NewKeyring(key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := NewVault(st, kr)
+
+	var refreshCalls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshCalls.Add(1)
+		time.Sleep(25 * time.Millisecond)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		if r.FormValue("grant_type") != "refresh_token" || r.FormValue("refresh_token") != "1//orig-refresh" {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"ya29.renewed","token_type":"Bearer","expires_in":3600}`))
+	}))
+	defer ts.Close()
+
+	client := provider.GoogleOAuthClient{
+		ClientID:     "cid.apps.googleusercontent.com",
+		ClientSecret: "csecret",
+	}
+	if err := v.SetGoogleOAuthClient(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	adapter := NewRefreshableGoogleOAuth(v,
+		provider.WithHTTPClient(ts.Client()),
+		provider.WithGoogleOAuthEndpoints(provider.GoogleOAuthEndpoints{TokenURL: ts.URL + "/token"}),
+	)
+	adapter.now = func() time.Time { return now }
+
+	// Fresh token (> 2m remaining): no refresh call.
+	if err := v.SetGoogleOAuthToken(ctx, provider.GoogleOAuthToken{
+		AccessToken:  "ya29.fresh",
+		RefreshToken: "1//orig-refresh",
+		Email:        "owner@example.org",
+		DisplayName:  "Owner",
+		ExpiresAt:    now.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := adapter.GoogleOAuthToken(ctx)
+	if err != nil || got.AccessToken != "ya29.fresh" || refreshCalls.Load() != 0 {
+		t.Fatalf("expected cached token without refresh: %q %v calls=%d", got.AccessToken, err, refreshCalls.Load())
+	}
+
+	// Token expiring within 2m: concurrent callers serialize refresh and persist renewed token.
+	if err := v.SetGoogleOAuthToken(ctx, provider.GoogleOAuthToken{
+		AccessToken:  "ya29.expiring",
+		RefreshToken: "1//orig-refresh",
+		Email:        "owner@example.org",
+		DisplayName:  "Owner",
+		ExpiresAt:    now.Add(90 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	tokens := make(chan provider.GoogleOAuthToken, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tok, err := adapter.GoogleOAuthToken(ctx)
+			errs <- err
+			tokens <- tok
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(tokens)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent refresh error: %v", err)
+		}
+	}
+	for tok := range tokens {
+		if tok.AccessToken != "ya29.renewed" || tok.RefreshToken != "1//orig-refresh" ||
+			tok.Email != "owner@example.org" || tok.DisplayName != "Owner" {
+			t.Fatalf("unexpected refreshed token: %+v", tok)
+		}
+	}
+	if calls := refreshCalls.Load(); calls != 1 {
+		t.Fatalf("expected exactly 1 serialized refresh call, got %d", calls)
+	}
+
+	// Persisted back to Vault.
+	stored, err := v.GoogleOAuthToken(ctx)
+	if err != nil || stored.AccessToken != "ya29.renewed" || stored.RefreshToken != "1//orig-refresh" {
+		t.Fatalf("expected renewed token persisted in vault: %+v %v", stored, err)
+	}
+
+	// Needs refresh without client configured returns an error.
+	if err := v.DeleteGoogleOAuthClient(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.SetGoogleOAuthToken(ctx, provider.GoogleOAuthToken{
+		AccessToken:  "ya29.stale",
+		RefreshToken: "1//orig-refresh",
+		ExpiresAt:    now.Add(30 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.GoogleOAuthToken(ctx); err == nil {
+		t.Fatal("expected error when refresh required without configured client")
 	}
 }

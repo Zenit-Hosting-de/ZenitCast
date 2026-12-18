@@ -32,6 +32,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
@@ -61,6 +62,12 @@ type MediaService interface {
 type MediaStorageService interface {
 	StorageStatus(ctx context.Context) domain.StorageStatus
 	TestStorage(ctx context.Context) (domain.StorageProbeResult, error)
+}
+
+// GoogleFlowService is the subset of *media.Service used by the Google Flow HTTP handlers.
+type GoogleFlowService interface {
+	StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req domain.GoogleFlowRequest, createdBy string) (domain.GoogleFlowResponse, error)
+	GoogleOAuthStatus(ctx context.Context, redirectURI string) domain.GoogleOAuthStatus
 }
 
 // InsightsService is the subset of *analytics.InsightsService used by the HTTP handlers.
@@ -114,9 +121,12 @@ type Options struct {
 	Registry     *publish.Registry   // platform connectors
 	Media        MediaService        // AI media & MCP endpoints (optional; 503 when nil)
 	MediaStorage MediaStorageService // S3/storage status & probe endpoints (optional; 503 when nil)
-	Insights     InsightsService     // post popularity insights endpoints (optional; 503 when nil)
-	Autopilot    AutopilotService    // daily autopilot endpoints (optional; 503 when nil)
-	Vault        *Vault              // default NewVault(Store, Keyring)
+	GoogleFlow   GoogleFlowService   // Google Flow & Google OAuth endpoints (optional; 503 when nil)
+	// GoogleOAuthOptions configures Google OAuth token/userinfo calls (tests only; nil in prod).
+	GoogleOAuthOptions []provider.Option
+	Insights           InsightsService  // post popularity insights endpoints (optional; 503 when nil)
+	Autopilot          AutopilotService // daily autopilot endpoints (optional; 503 when nil)
+	Vault              *Vault           // default NewVault(Store, Keyring)
 
 	// PublicURL is ZENITCAST_PUBLIC_URL without trailing slash (OAuth
 	// redirect URIs).
@@ -178,6 +188,8 @@ type Server struct {
 	mediaProbeLimiter   *mediaLimiter
 	storageProbeLimiter *mediaLimiter
 	autopilotLimiter    *mediaLimiter
+	googleFlowLimitOnce sync.Once
+	googleFlowLimiter   *mediaLimiter
 }
 
 // New validates the options and builds the handler.

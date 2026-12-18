@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +17,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/mastodon"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
@@ -23,16 +25,22 @@ import (
 
 // Secret scopes used by the Vault (table secret).
 const (
-	ScopeOAuthClient      = "oauth.client"   // name = platform, value {"clientId","clientSecret"}
-	ScopeLLMToken         = "llm.token"      // name = adapter id, value = token
-	ScopeMastodonApps     = "mastodon.app"   // name = instance + " " + redirect URI, value = mastodon.App
-	ScopeSourceKey        = "source.key"     // name = source id, value = access key of a context feed
-	ScopeMediaProviderKey = "media.provider" // name = provider id, value = API key
-	ScopeMCPSecret        = "media.mcp"      // name = MCP server id, value = JSON mcp.ServerSecret
-	ScopeMediaStorage     = "media.storage"  // name = "s3", value = JSON S3 credentials
+	ScopeOAuthClient       = "oauth.client"              // name = platform, value {"clientId","clientSecret"}
+	ScopeLLMToken          = "llm.token"                 // name = adapter id, value = token
+	ScopeMastodonApps      = "mastodon.app"              // name = instance + " " + redirect URI, value = mastodon.App
+	ScopeSourceKey         = "source.key"                // name = source id, value = access key of a context feed
+	ScopeMediaProviderKey  = "media.provider"            // name = provider id, value = API key
+	ScopeMCPSecret         = "media.mcp"                 // name = MCP server id, value = JSON mcp.ServerSecret
+	ScopeMediaStorage      = "media.storage"             // name = "s3", value = JSON S3 credentials
+	ScopeGoogleOAuthClient = "media.google.oauth.client" // name = "default", value = JSON provider.GoogleOAuthClient
+	ScopeGoogleOAuthToken  = "media.google.oauth.token"  // name = "default", value = JSON provider.GoogleOAuthToken
 )
 
-const mediaStorageSecretName = "s3"
+const (
+	mediaStorageSecretName   = "s3"
+	googleOAuthSecretName    = "default"
+	googleOAuthRefreshMargin = 2 * time.Minute
+)
 
 type vaultS3Credentials struct {
 	AccessKeyID     string `json:"accessKeyId"`
@@ -426,6 +434,239 @@ func (v *Vault) HasMediaStorageCredentials(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// --- Google OAuth 2.0 + PKCE (single-account Google Flow) ---------------------
+
+// SetGoogleOAuthClient encrypts and stores the Google OAuth client configuration
+// under ScopeGoogleOAuthClient using secretAAD.
+func (v *Vault) SetGoogleOAuthClient(ctx context.Context, c provider.GoogleOAuthClient) error {
+	clean := provider.GoogleOAuthClient{
+		ClientID:     strings.TrimSpace(c.ClientID),
+		ClientSecret: strings.TrimSpace(c.ClientSecret),
+		GCPProjectID: strings.TrimSpace(c.GCPProjectID),
+		GCPLocation:  strings.TrimSpace(c.GCPLocation),
+	}
+	raw, err := json.Marshal(clean)
+	if err != nil {
+		return err
+	}
+	return v.PutSecret(ctx, ScopeGoogleOAuthClient, googleOAuthSecretName, raw)
+}
+
+// GoogleOAuthClient returns the decrypted Google OAuth client configuration
+// (empty struct when none is stored).
+func (v *Vault) GoogleOAuthClient(ctx context.Context) (provider.GoogleOAuthClient, error) {
+	raw, err := v.GetSecret(ctx, ScopeGoogleOAuthClient, googleOAuthSecretName)
+	if errors.Is(err, store.ErrNotFound) {
+		return provider.GoogleOAuthClient{}, nil
+	}
+	if err != nil {
+		return provider.GoogleOAuthClient{}, err
+	}
+	var c provider.GoogleOAuthClient
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return provider.GoogleOAuthClient{}, err
+	}
+	return c, nil
+}
+
+// HasGoogleOAuthClient reports whether a Google OAuth client is stored without
+// decrypting it.
+func (v *Vault) HasGoogleOAuthClient(ctx context.Context) (bool, error) {
+	_, err := v.st.GetSecret(ctx, ScopeGoogleOAuthClient, googleOAuthSecretName)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// DeleteGoogleOAuthClient removes the stored Google OAuth client configuration.
+// A missing entry is not an error.
+func (v *Vault) DeleteGoogleOAuthClient(ctx context.Context) error {
+	return v.DeleteSecret(ctx, ScopeGoogleOAuthClient, googleOAuthSecretName)
+}
+
+// SetGoogleOAuthToken encrypts and stores the Google OAuth token under
+// ScopeGoogleOAuthToken using secretAAD.
+func (v *Vault) SetGoogleOAuthToken(ctx context.Context, tok provider.GoogleOAuthToken) error {
+	clean := provider.GoogleOAuthToken{
+		AccessToken:  strings.TrimSpace(tok.AccessToken),
+		RefreshToken: strings.TrimSpace(tok.RefreshToken),
+		TokenType:    strings.TrimSpace(tok.TokenType),
+		Scope:        strings.TrimSpace(tok.Scope),
+		Email:        strings.TrimSpace(tok.Email),
+		DisplayName:  strings.TrimSpace(tok.DisplayName),
+		ExpiresAt:    tok.ExpiresAt.UTC(),
+	}
+	if tok.ExpiresAt.IsZero() {
+		clean.ExpiresAt = time.Time{}
+	}
+	raw, err := json.Marshal(clean)
+	if err != nil {
+		return err
+	}
+	return v.PutSecret(ctx, ScopeGoogleOAuthToken, googleOAuthSecretName, raw)
+}
+
+// GoogleOAuthToken returns the decrypted Google OAuth token (empty struct when
+// none is stored).
+func (v *Vault) GoogleOAuthToken(ctx context.Context) (provider.GoogleOAuthToken, error) {
+	raw, err := v.GetSecret(ctx, ScopeGoogleOAuthToken, googleOAuthSecretName)
+	if errors.Is(err, store.ErrNotFound) {
+		return provider.GoogleOAuthToken{}, nil
+	}
+	if err != nil {
+		return provider.GoogleOAuthToken{}, err
+	}
+	var tok provider.GoogleOAuthToken
+	if err := json.Unmarshal(raw, &tok); err != nil {
+		return provider.GoogleOAuthToken{}, err
+	}
+	return tok, nil
+}
+
+// HasGoogleOAuthToken reports whether a Google OAuth token is stored without
+// decrypting it.
+func (v *Vault) HasGoogleOAuthToken(ctx context.Context) (bool, error) {
+	_, err := v.st.GetSecret(ctx, ScopeGoogleOAuthToken, googleOAuthSecretName)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// DeleteGoogleOAuthToken removes the stored Google OAuth token. A missing entry
+// is not an error.
+func (v *Vault) DeleteGoogleOAuthToken(ctx context.Context) error {
+	return v.DeleteSecret(ctx, ScopeGoogleOAuthToken, googleOAuthSecretName)
+}
+
+// RefreshableGoogleOAuth wraps a *Vault to implement media.GoogleOAuthResolver
+// with mutex-serialized silent token refresh when the stored access token is
+// empty or expires within two minutes. Renewed tokens are persisted back to the
+// Vault encrypted at rest.
+type RefreshableGoogleOAuth struct {
+	vault         *Vault
+	mu            sync.Mutex
+	opts          []provider.Option
+	now           func() time.Time
+	refreshMargin time.Duration
+}
+
+var _ media.GoogleOAuthResolver = (*RefreshableGoogleOAuth)(nil)
+
+// NewRefreshableGoogleOAuth returns a RefreshableGoogleOAuth backed by v.
+// Optional provider.Option values are forwarded to provider.RefreshGoogleToken
+// (primarily for httptest endpoints in tests).
+func NewRefreshableGoogleOAuth(v *Vault, opts ...provider.Option) *RefreshableGoogleOAuth {
+	var copied []provider.Option
+	if len(opts) > 0 {
+		copied = make([]provider.Option, len(opts))
+		copy(copied, opts)
+	}
+	return &RefreshableGoogleOAuth{
+		vault:         v,
+		opts:          copied,
+		now:           time.Now,
+		refreshMargin: googleOAuthRefreshMargin,
+	}
+}
+
+// GoogleOAuthClient returns the stored Google OAuth client configuration.
+func (r *RefreshableGoogleOAuth) GoogleOAuthClient(ctx context.Context) (provider.GoogleOAuthClient, error) {
+	if r == nil || r.vault == nil {
+		return provider.GoogleOAuthClient{}, nil
+	}
+	return r.vault.GoogleOAuthClient(ctx)
+}
+
+// HasGoogleOAuthClient reports whether a Google OAuth client is stored.
+func (r *RefreshableGoogleOAuth) HasGoogleOAuthClient(ctx context.Context) (bool, error) {
+	if r == nil || r.vault == nil {
+		return false, nil
+	}
+	return r.vault.HasGoogleOAuthClient(ctx)
+}
+
+// HasGoogleOAuthToken reports whether a Google OAuth token is stored.
+func (r *RefreshableGoogleOAuth) HasGoogleOAuthToken(ctx context.Context) (bool, error) {
+	if r == nil || r.vault == nil {
+		return false, nil
+	}
+	return r.vault.HasGoogleOAuthToken(ctx)
+}
+
+// GoogleOAuthToken returns a valid Google OAuth token, silently refreshing and
+// persisting it when it expires within the refresh margin.
+func (r *RefreshableGoogleOAuth) GoogleOAuthToken(ctx context.Context) (provider.GoogleOAuthToken, error) {
+	if r == nil || r.vault == nil {
+		return provider.GoogleOAuthToken{}, nil
+	}
+	tok, err := r.vault.GoogleOAuthToken(ctx)
+	if err != nil {
+		return provider.GoogleOAuthToken{}, err
+	}
+	if !r.needsRefresh(tok) {
+		return tok, nil
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	// Re-read under lock so concurrent callers share a freshly renewed token.
+	tok, err = r.vault.GoogleOAuthToken(ctx)
+	if err != nil {
+		return provider.GoogleOAuthToken{}, err
+	}
+	if !r.needsRefresh(tok) {
+		return tok, nil
+	}
+	client, err := r.vault.GoogleOAuthClient(ctx)
+	if err != nil {
+		return provider.GoogleOAuthToken{}, err
+	}
+	if strings.TrimSpace(client.ClientID) == "" || strings.TrimSpace(client.ClientSecret) == "" {
+		return provider.GoogleOAuthToken{}, errors.New("google oauth refresh: client not configured")
+	}
+	renewed, err := provider.RefreshGoogleToken(ctx, client, tok.RefreshToken, r.opts...)
+	if err != nil {
+		return provider.GoogleOAuthToken{}, err
+	}
+	if strings.TrimSpace(renewed.RefreshToken) == "" {
+		renewed.RefreshToken = tok.RefreshToken
+	}
+	if strings.TrimSpace(renewed.Email) == "" {
+		renewed.Email = tok.Email
+	}
+	if strings.TrimSpace(renewed.DisplayName) == "" {
+		renewed.DisplayName = tok.DisplayName
+	}
+	if err := r.vault.SetGoogleOAuthToken(ctx, renewed); err != nil {
+		return provider.GoogleOAuthToken{}, err
+	}
+	return renewed, nil
+}
+
+func (r *RefreshableGoogleOAuth) needsRefresh(tok provider.GoogleOAuthToken) bool {
+	if strings.TrimSpace(tok.RefreshToken) == "" {
+		return false
+	}
+	if strings.TrimSpace(tok.AccessToken) == "" {
+		return true
+	}
+	if tok.ExpiresAt.IsZero() {
+		return false
+	}
+	now := time.Now().UTC()
+	if r.now != nil {
+		now = r.now().UTC()
+	}
+	margin := r.refreshMargin
+	if margin <= 0 {
+		margin = googleOAuthRefreshMargin
+	}
+	return !now.Add(margin).Before(tok.ExpiresAt)
 }
 
 // --- key rotation -------------------------------------------------------------

@@ -180,12 +180,14 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return parts, fmt.Errorf("media storage: %w", err)
 	}
 	mcpPool := mcp.NewPool(mcp.PoolOptions{SecretFunc: vault.MCPSecret, Logger: log})
+	googleOAuth := web.NewRefreshableGoogleOAuth(vault)
 	mediaSvc := media.NewService(media.ServiceOptions{
 		Store:          st,
 		Storage:        mediaStorage,
 		Config:         func() media.Config { return mediaConfigFromSettings(cfgSvc.Media()) },
 		Secrets:        vault,
 		StorageSecrets: vault,
+		GoogleOAuth:    googleOAuth,
 		Prompts:        pipeline.NewMediaPromptSuggester(pipe),
 		MCP:            mcpPool,
 		Logger:         log,
@@ -263,7 +265,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
-		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, Insights: insightsSvc, Autopilot: autopilotSvc, Vault: vault, PublicURL: cfg.PublicURL,
+		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, GoogleFlow: mediaSvc, Insights: insightsSvc, Autopilot: autopilotSvc, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {
@@ -322,6 +324,8 @@ func mediaConfigFromSettings(sc settings.MediaConfig) media.Config {
 			DefaultVoiceID:    p.DefaultVoiceID,
 			TimeoutSeconds:    p.TimeoutSeconds,
 			AllowPrivate:      p.AllowPrivate,
+			GCPProjectID:      p.GCPProjectID,
+			GCPLocation:       p.GCPLocation,
 		}
 	}
 	servers := make([]mcp.ServerConfig, 0, len(sc.MCPServers))
