@@ -14,6 +14,7 @@ Funktionen, die noch nicht fertig sind, sind mit **(geplant)** markiert.
 4. [Markenstimme und Einstellungen](#4-markenstimme-und-einstellungen)
 5. [Quellen](#5-quellen)
 6. [Von der Idee zum Entwurf](#6-von-der-idee-zum-entwurf)
+   - [Medien-Studio (Bild, Video & optionales Audio)](#medien-studio-und-medien-ki)
 7. [Freigabe](#7-freigabe)
 8. [Planen: Zeitslots und Wiederholungen](#8-planen-zeitslots-und-wiederholungen)
 9. [Veröffentlichen](#9-veröffentlichen)
@@ -321,6 +322,16 @@ bevor du eine andere Variante wählst.
 und streicht alle offenen Termine, damit der alte Text nicht veröffentlicht wird, während das LLM schreibt. Deshalb
 fragt ZenitCast vorher ausdrücklich nach („Freigabe aufheben und neu erzeugen“). Die neue Fassung geht danach zurück in
 die Prüfung. Gelingt sie nicht, bleibt der bisherige Text als Entwurf erhalten.
+
+### Medien-Studio und Medien-KI
+
+Im Entwurfs-Editor findest du das **Medien-Studio** für Bilder, Videos und optionales Audio. Alle Details zu Providern, MCP-Servern, Sicherheit und Plattform-Limits stehen in [MEDIA_AND_MCP.md](MEDIA_AND_MCP.md) (Englisch).
+
+- **Bild & Video:** Wähle einen aktiven Direkt-Provider oder ein freigegebenes MCP-Tool, lass dir per **Prompt vorschlagen** einen passenden Prompt samt **Alt-Text** generieren und starte die Erstellung oder lade eigene Dateien hoch.
+- **Image-to-Video:** Im Tab **Video** kannst du über **Ausgangsbild (optional)** ein fertiges Bild des Entwurfs auswählen und daraus ein Video animieren.
+- **Audio (optional):** Der Tab **Audio (optional)** sowie der eingeklappte Bereich **Audio / Voiceover hinzufügen** sind standardmäßig deaktiviert. Erzeuge Sprachausgabe (TTS, inkl. Stimmenauswahl), Soundeffekte (SFX) oder Musik nur bei Bedarf. Ist `ffmpeg` auf dem Server verfügbar, lassen sich Video und Audio automatisch zusammenführen (Mux); ohne `ffmpeg` erscheint ein Hinweis, und Audio kann weiterhin separat gespeichert werden.
+- **Barrierefreiheit (Alt-Text):** Pflege den **Alt-Text** direkt bei der Generierung oder nachträglich an jedem Asset (für Audio als Kurzbeschreibung/Transkript-Hinweis).
+- **Verwaltung (`/media-ai`):** Auf der Seite **Medien-KI & MCP** sehen Admins alle Direkt-Provider und MCP-Server. API-Schlüssel (`media.provider`) und MCP-Secrets (`token`, `headers`, `env`) werden dort nur schreibend und verschlüsselt hinterlegt. Mit **Prüfen** fragt ein Admin die verfügbaren Tools eines MCP-Servers ab; ausführbar sind nur Tools, die in der Konfiguration `media` unter `allowedTools` stehen.
 
 ## 7. Freigabe
 

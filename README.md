@@ -9,6 +9,7 @@ and approve every post, publishes on schedule through **official platform APIs**
   ZenitCast polls, optionally with an access key. Their items become ideas, their background knowledge is added to
   the prompts ([docs/CONTEXT_FEED.md](docs/CONTEXT_FEED.md), German).
 - **Ideas and drafts:** generated per platform, optionally as two variants side by side.
+- **AI Media & MCP:** generate or upload images, videos, image-to-video animations, and strictly optional audio (TTS/SFX/music) via direct providers (OpenArt, Google Gemini Imagen & Veo, OpenAI & compatible gateways, ElevenLabs, custom/ComfyUI webhooks) or external MCP servers (Streamable HTTP, SSE, Stdio) with strict allowlists, SSRF protection, encrypted Vault storage, and graceful optional `ffmpeg` muxing ([docs/MEDIA_AND_MCP.md](docs/MEDIA_AND_MCP.md)).
 - **Review queue:** nothing is published without approval. An approval is bound to exactly one version of a draft.
 - **Scheduling:** time slots per platform and account, recurring posts (RRULE), retries and idempotent publishing.
 - **Platforms:** Mastodon, Bluesky, LinkedIn company pages, X, Reddit, Facebook Pages and Instagram, and Discord

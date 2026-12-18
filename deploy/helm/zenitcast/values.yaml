@@ -126,6 +126,8 @@ worker:
       memory: 2Gi
   persistence:
     # -- Size of the worker volume (installed CLIs and their logins).
+    # Generated/uploaded AI media assets are stored under <dataDir>/media; optional ffmpeg
+    # audio+video muxing degrades gracefully when ffmpeg is not present in the image.
     size: 5Gi
   # -- Allow custom CLI commands besides the presets (app and worker).
   allowCustomCommands: false

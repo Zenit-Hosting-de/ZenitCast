@@ -96,6 +96,9 @@ ZenitCast/
 │   ├── jobs/                   Redis-Queue, Retry/Backoff, verzögerte Jobs
 │   ├── worker/                 Job-Ausführung, Sandbox, CLI-Installation, Login-Sitzungen, Health-Proben
 │   ├── source/                 SourcePlugin + rss, manual, changelog, status, offers, context
+│   ├── media/                  Medien-Service, Speicher (<dataDir>/media), Magic-Byte-Prüfung, optionales ffmpeg-Muxing
+│   │   └── provider/           Direkt-Provider (openart, gemini, openai, elevenlabs, custom), MCP-Bridge, Routing
+│   ├── mcp/                    Abhängigkeitsfreier MCP-Client (Streamable HTTP, SSE, Stdio), Allowlist, Pool
 │   ├── pipeline/               Ideen, Entwürfe, UTM-Builder
 │   ├── review/                 Statusmaschine, Audit
 │   ├── schedule/               Zeitslots, Wiederholungen, Scheduler
@@ -159,6 +162,7 @@ Alles Weitere wird in der UI gepflegt und als **JSON-Dokument** in PostgreSQL ge
 |---|---|
 | `llm` | Adapter (Preset oder eigener Befehl), Argumente, Modell, Timeout, Parser, Limit-Muster, Routing-Strategien, Queue (Parallelität, Retry) |
 | `brand` | Tonalität, Anrede, verbotene Formulierungen, Standard-Hashtags, Produkte mit Links, CTAs, Beispiele |
+| `media` | KI-Medien-Provider, externe MCP-Server, Fallback-Routing, Größenlimits, Retention und optionale Audio-Defaults |
 | `platforms` | pro Plattform Länge, Ton, Hashtag-Regeln, Standard-Zeitslots |
 | `prompts` | Prompt-Vorlagen je Aufgabe (überschreiben die mitgelieferten) |
 | `general` | Zeitzone (Standard `Europe/Berlin`), Sprache, Aufbewahrungsdauer der LLM-Logs |
@@ -773,9 +777,9 @@ app_user            (id, username UNIQUE, display_name, password_hash, role [ADM
                      created_at, last_login_at)
 user_session        (id, user_id→app_user, token_hash, csrf_token, expires_at, created_at, ip, user_agent)
 setup_state         (id = 1, completed_at, completed_by)
-config_document     (key PRIMARY KEY [llm|brand|platforms|prompts|general], version, data jsonb, updated_by, updated_at)
+config_document     (key PRIMARY KEY [llm|brand|platforms|prompts|general|media], version, data jsonb, updated_by, updated_at)
 config_history      (id, key, version, data jsonb, changed_by, changed_at, comment)
-secret              (id, scope, name, value_enc bytea, nonce bytea, key_version, created_at)  -- OAuth-Client-Secrets, CLI-Tokens
+secret              (id, scope, name, value_enc bytea, nonce bytea, key_version, created_at)  -- OAuth-Client-Secrets, CLI-Tokens, media.provider, media.mcp
 audit_log           (id, actor, action, target_type, target_id, details jsonb, created_at)
 
 source              (id, type, name, config jsonb, enabled, poll_interval, auto_generate_ideas, auto_approve,
@@ -813,6 +817,17 @@ llm_adapter_state   (adapter PRIMARY KEY, installed_version, install_confirmed_b
 ```
 
 Kernbeziehungen: `source 1─n source_item 1─n idea 1─n post 1─n platform_draft 1─n schedule_entry 1─1 publication 1─n metric_snapshot`.
+
+### KI-Medien und MCP
+
+Zusätzlich zur Text-Pipeline verwaltet ZenitCast Bilder, Videos, Image-to-Video-Animationen und vollständig optionales Audio (TTS/SFX/Musik). Details zu Providern, Transports, Sicherheit und Plattform-Limits stehen in [MEDIA_AND_MCP.md](MEDIA_AND_MCP.md).
+
+- **`internal/media`:** Asynchroner Service für Prompt-Vorschläge, Generierung, Upload, Asset-CRUD und Retention-Cleanup. `LocalStorage` speichert Dateien atomar unter `<ZENITCAST_DATA_DIR>/media`, prüft Magic-Bytes gegen den angeforderten Typ, erzwingt Größenlimits und blockiert Path-Traversal sowie ausbrechende Symlinks. `Muxer` kombiniert Video und Audio optional per `ffmpeg` (reines argv, `-c:v copy -c:a aac -shortest`, ohne Shell) und fällt ohne `ffmpeg` sauber zurück.
+- **`internal/media/provider`:** Einheitliche Adapter für `openart`, `gemini` (Imagen & Veo), `openai` (inkl. kompatibler Gateways wie LiteLLM/OpenRouter/fal.ai), `elevenlabs` und `custom` (ComfyUI/Webhook) sowie `MCPBridge` für Routing-Einträge im Format `mcp:<serverId>:<tool>`. Ausgehende HTTP-Clients sind durchweg mit `netguard.Guard` geschützt.
+- **`internal/mcp`:** Schlanker JSON-RPC-2.0-MCP-Client (Protokoll `2025-03-26`) für `streamable-http`, `sse` und `stdio`. `Client.CallTool` erzwingt eine strikte `allowedTools`-Allowlist (leer = alles gesperrt). Stdio-Unterprozesse laufen in eigener Prozessgruppe mit Whitelist-Umgebung (`BuildEnv`) und begrenztem stderr-Puffer (64 KiB).
+- **Vault-Scopes:** API-Schlüssel direkter Provider liegen verschlüsselt (AES-256-GCM mit AAD) im Scope `media.provider`, MCP-Zugangsdaten (`token`, `headers`, `env`) im Scope `media.mcp`. Beide sind über `ADMIN`-Endpunkte nur schreibbar und werden bei Schlüsselrotation automatisch mitumgeschlüsselt.
+- **Plattformübergreifend:** `internal/media` und `internal/mcp` importieren weder `internal/llm` noch `internal/settings`, sodass sie ohne Unix-spezifische Abhängigkeiten auch auf Windows kompilieren.
+- **Datenbank-Migration:** `internal/store/migrations/00017_media_assets.sql` legt die Tabelle `media_asset` (inkl. Indizes für `draft_id`, `source_asset_id`, `attached_audio_asset_id` und `status, created_at`) an.
 
 ---
 
