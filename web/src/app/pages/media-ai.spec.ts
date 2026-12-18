@@ -1,0 +1,229 @@
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+import { ZDialog, ZToast } from 'zenit-ui';
+import { FETCH } from '../core/api-client';
+import { MCPServerStatus, MediaCapabilities, User } from '../core/models';
+import { Session } from '../core/session';
+import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
+import { MediaAiPage } from './media-ai';
+
+const NOW = '2026-12-18T12:00:00Z';
+
+const admin: User = {
+  id: 'u-admin',
+  username: 'admin',
+  displayName: 'Ada Admin',
+  role: 'ADMIN',
+  active: true,
+  createdAt: NOW,
+};
+
+const editor: User = {
+  id: 'u-editor',
+  username: 'eva',
+  displayName: 'Eva Editor',
+  role: 'EDITOR',
+  active: true,
+  createdAt: NOW,
+};
+
+const sampleCaps: MediaCapabilities = {
+  ffmpegAvailable: true,
+  providers: [
+    {
+      id: 'openai',
+      displayName: 'OpenAI Media',
+      enabled: true,
+      configured: true,
+      kinds: ['image', 'audio'],
+      models: ['gpt-image-1'],
+      aspectRatios: ['1:1', '16:9'],
+      maxDurationSeconds: 0,
+      supportsImageToVideo: false,
+      supportsVoices: true,
+      allowPrivate: false,
+    },
+    {
+      id: 'custom',
+      displayName: 'Local ComfyUI',
+      enabled: true,
+      configured: false,
+      kinds: ['image', 'video'],
+      models: ['flux-dev'],
+      aspectRatios: ['1:1'],
+      maxDurationSeconds: 10,
+      supportsImageToVideo: true,
+      supportsVoices: false,
+      allowPrivate: true,
+    },
+  ],
+  mcpServers: [],
+};
+
+const sampleServers: MCPServerStatus[] = [
+  {
+    id: 'mcp-media',
+    name: 'Studio MCP',
+    enabled: true,
+    transport: 'http',
+    configured: true,
+    healthy: true,
+    message: 'Verbunden',
+    probedAt: NOW,
+    tools: [
+      { name: 'gen_img', description: 'Bild erstellen', kind: 'image', allowed: true },
+      { name: 'gen_vid', description: 'Video erstellen', kind: 'video', allowed: false },
+    ],
+    allowedTools: ['gen_img'],
+    allowPrivate: true,
+  },
+];
+
+async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
+  for (let i = 0; i < 4; i++) {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+}
+
+async function setup(
+  options: {
+    user?: User;
+    caps?: MediaCapabilities;
+    servers?: MCPServerStatus[];
+    routes?: Record<string, Responder>;
+    confirm?: boolean;
+  } = {},
+) {
+  const fake = fakeFetch({
+    'GET /api/media/capabilities': () => jsonResponse(options.caps ?? sampleCaps),
+    'GET /api/mcp/servers': () => jsonResponse({ servers: options.servers ?? sampleServers }),
+    ...options.routes,
+  });
+  const dialog = { confirm: vi.fn(() => of(options.confirm ?? true)) };
+  const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn(), show: vi.fn() };
+
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      { provide: FETCH, useValue: fake.fetch },
+      { provide: ZDialog, useValue: dialog },
+      { provide: ZToast, useValue: toast },
+    ],
+  });
+  TestBed.inject(Session).user.set(options.user ?? admin);
+  const fixture = TestBed.createComponent(MediaAiPage);
+  await settle(fixture);
+  return { fixture, el: fixture.nativeElement as HTMLElement, requests: fake.requests, dialog, toast };
+}
+
+function findButton(el: HTMLElement, text: string): HTMLButtonElement {
+  const btn = [...el.querySelectorAll('button')].find((b) =>
+    b.textContent?.trim().includes(text),
+  );
+  if (!btn) {
+    throw new Error(`Button not found: ${text}`);
+  }
+  return btn;
+}
+
+describe('MediaAiPage', () => {
+  it('renders providers with badges, models and allowPrivate warnings', async () => {
+    const { el } = await setup();
+    const text = el.textContent ?? '';
+    expect(text).toContain('OpenAI Media');
+    expect(text).toContain('gpt-image-1');
+    expect(text).toContain('Local ComfyUI');
+    expect(text).toContain('Private Adressen erlaubt');
+    expect(text).toContain('Image-to-Video');
+  });
+
+  it('shows MCP servers, tools with kind badges, and lets ADMIN probe them', async () => {
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'POST /api/mcp/servers/mcp-media/probe': () =>
+          jsonResponse({ ...sampleServers[0], message: 'Probe OK' }),
+      },
+    });
+    const text = el.textContent ?? '';
+    expect(text).toContain('Studio MCP');
+    expect(text).toContain('gen_img');
+    expect(text).toContain('Bild');
+    expect(text).toContain('gen_vid');
+    expect(text).toContain('Video');
+    expect(text).toContain('Nicht erlaubt');
+
+    findButton(el, 'Verbindung & Tools testen').click();
+    await settle(fixture);
+    expect(
+      requests.some((r) => r.method === 'POST' && r.url === '/api/mcp/servers/mcp-media/probe'),
+    ).toBe(true);
+  });
+
+  it('allows ADMIN to save and delete write-only provider API keys', async () => {
+    const { fixture, el, requests, dialog } = await setup({
+      routes: {
+        'PUT /api/media/providers/openai/key': () => emptyResponse(204),
+        'DELETE /api/media/providers/openai/key': () => emptyResponse(204),
+      },
+    });
+    const keyInput = el.querySelector('#provider-key-openai') as HTMLInputElement;
+    expect(keyInput.type).toBe('password');
+    keyInput.value = 'sk-test-secret';
+    keyInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Schlüssel speichern').click();
+    await settle(fixture);
+
+    const putReq = requests.find(
+      (r) => r.method === 'PUT' && r.url === '/api/media/providers/openai/key',
+    );
+    expect(JSON.parse(String(putReq?.body))).toEqual({ apiKey: 'sk-test-secret' });
+    expect(keyInput.value).toBe(''); // cleared after save
+
+    findButton(el, 'Schlüssel löschen').click();
+    await settle(fixture);
+    expect(dialog.confirm).toHaveBeenCalled();
+    expect(
+      requests.some((r) => r.method === 'DELETE' && r.url === '/api/media/providers/openai/key'),
+    ).toBe(true);
+  });
+
+  it('allows ADMIN to save write-only MCP server secrets with JSON headers', async () => {
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'PUT /api/mcp/servers/mcp-media/secret': () => emptyResponse(204),
+      },
+    });
+    const tokenInput = el.querySelector('#mcp-token-mcp-media') as HTMLInputElement;
+    tokenInput.value = 'tok-123';
+    tokenInput.dispatchEvent(new Event('input'));
+    const headersArea = el.querySelector('#mcp-headers-mcp-media') as HTMLTextAreaElement;
+    headersArea.value = '{"X-Custom":"abc"}';
+    headersArea.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Secret speichern').click();
+    await settle(fixture);
+
+    const putReq = requests.find(
+      (r) => r.method === 'PUT' && r.url === '/api/mcp/servers/mcp-media/secret',
+    );
+    expect(JSON.parse(String(putReq?.body))).toEqual({
+      token: 'tok-123',
+      headers: { 'X-Custom': 'abc' },
+    });
+    expect(tokenInput.value).toBe('');
+  });
+
+  it('hides write-only key/secret controls and probe buttons from non-ADMIN users', async () => {
+    const { el } = await setup({ user: editor });
+    expect(el.querySelector('#provider-key-openai')).toBeNull();
+    expect(el.querySelector('#mcp-token-mcp-media')).toBeNull();
+    expect(el.textContent).not.toContain('Verbindung & Tools testen');
+    expect(el.textContent).not.toContain('Schlüssel speichern');
+    expect(el.textContent).not.toContain('Secret speichern');
+  });
+});

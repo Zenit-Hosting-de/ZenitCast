@@ -1,0 +1,315 @@
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+import { ZDialog, ZToast } from 'zenit-ui';
+import { FETCH } from '../core/api-client';
+import { MediaAsset, MediaCapabilities, User } from '../core/models';
+import { Session } from '../core/session';
+import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
+import { MediaStudio } from './media-studio';
+
+const NOW = '2026-12-18T12:00:00Z';
+
+const editor: User = {
+  id: 'u-editor',
+  username: 'eva',
+  displayName: 'Eva Editor',
+  role: 'EDITOR',
+  active: true,
+  createdAt: NOW,
+};
+
+const reviewer: User = {
+  id: 'u-rev',
+  username: 'ron',
+  displayName: 'Ron Reviewer',
+  role: 'REVIEWER',
+  active: true,
+  createdAt: NOW,
+};
+
+const baseCaps: MediaCapabilities = {
+  ffmpegAvailable: false,
+  providers: [
+    {
+      id: 'openai',
+      displayName: 'OpenAI Media',
+      enabled: true,
+      configured: true,
+      kinds: ['image', 'audio'],
+      models: ['gpt-image-1'],
+      aspectRatios: ['1:1', '16:9'],
+      maxDurationSeconds: 0,
+      supportsImageToVideo: false,
+      supportsVoices: true,
+      allowPrivate: false,
+    },
+    {
+      id: 'gemini',
+      displayName: 'Google Veo',
+      enabled: true,
+      configured: true,
+      kinds: ['image', 'video'],
+      models: ['veo-3'],
+      aspectRatios: ['16:9', '9:16'],
+      maxDurationSeconds: 8,
+      supportsImageToVideo: true,
+      supportsVoices: false,
+      allowPrivate: false,
+    },
+  ],
+  mcpServers: [
+    {
+      id: 'mcp-art',
+      name: 'Art MCP',
+      enabled: true,
+      transport: 'http',
+      configured: true,
+      healthy: true,
+      message: 'OK',
+      probedAt: NOW,
+      tools: [
+        {
+          name: 'render_poster',
+          description: 'Creates a poster',
+          kind: 'image',
+          allowed: true,
+        },
+      ],
+      allowedTools: ['render_poster'],
+      allowPrivate: false,
+    },
+  ],
+};
+
+function readyImage(over: Partial<MediaAsset> = {}): MediaAsset {
+  return {
+    id: 'img-1',
+    draftId: 'd1',
+    kind: 'image',
+    status: 'ready',
+    source: 'ai',
+    provider: 'openai',
+    model: 'gpt-image-1',
+    altText: 'Original Alt',
+    sizeBytes: 2048,
+    width: 1024,
+    height: 1024,
+    selected: true,
+    sortOrder: 0,
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...over,
+  };
+}
+
+async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
+  for (let i = 0; i < 4; i++) {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+}
+
+async function setup(
+  options: {
+    caps?: MediaCapabilities;
+    items?: MediaAsset[];
+    user?: User;
+    routes?: Record<string, Responder>;
+    confirm?: boolean;
+  } = {},
+) {
+  const items = options.items ?? [readyImage()];
+  const fake = fakeFetch({
+    'GET /api/media/capabilities': () => jsonResponse(options.caps ?? baseCaps),
+    'GET /api/drafts/d1/media': () => jsonResponse({ items }),
+    'GET /api/media/providers/openai/voices': () =>
+      jsonResponse({
+        voices: [{ id: 'alloy', name: 'Alloy', language: 'de-DE' }],
+      }),
+    ...options.routes,
+  });
+
+  const dialog = { confirm: vi.fn(() => of(options.confirm ?? true)) };
+  const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn(), show: vi.fn() };
+
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      { provide: FETCH, useValue: fake.fetch },
+      { provide: ZDialog, useValue: dialog },
+      { provide: ZToast, useValue: toast },
+    ],
+  });
+  TestBed.inject(Session).user.set(options.user ?? editor);
+  const fixture = TestBed.createComponent(MediaStudio);
+  fixture.componentRef.setInput('draftId', 'd1');
+  await settle(fixture);
+  return { fixture, el: fixture.nativeElement as HTMLElement, requests: fake.requests, dialog, toast };
+}
+
+function findButton(el: HTMLElement, text: string): HTMLButtonElement {
+  const btn = [...el.querySelectorAll('button')].find((b) =>
+    b.textContent?.trim().includes(text),
+  );
+  if (!btn) {
+    throw new Error(`Button not found: ${text}`);
+  }
+  return btn;
+}
+
+describe('MediaStudio', () => {
+  it('lists grouped direct providers and MCP tools and switches modes', async () => {
+    const { fixture, el } = await setup();
+    const targetSelect = el.querySelector('#ms-target') as HTMLSelectElement;
+    const labels = [...targetSelect.querySelectorAll('optgroup')].map((g) => g.label);
+    expect(labels).toContain('Direkt-Provider');
+    expect(labels).toContain('MCP-Server-Tools');
+    expect(targetSelect.textContent).toContain('OpenAI Media');
+    expect(targetSelect.textContent).toContain('Art MCP: render_poster (MCP)');
+
+    // Switch to Video tab
+    const videoTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Video'),
+    ) as HTMLButtonElement;
+    videoTab.click();
+    await settle(fixture);
+    expect(targetSelect.textContent).toContain('Google Veo');
+    expect(targetSelect.textContent).not.toContain('OpenAI Media');
+
+    // Switch to optional Audio tab
+    const audioTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Audio (optional)'),
+    ) as HTMLButtonElement;
+    audioTab.click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Audio ist vollständig optional');
+    expect(targetSelect.textContent).toContain('OpenAI Media');
+  });
+
+  it('requests prompt suggestions from draft and populates fields', async () => {
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'POST /api/drafts/d1/media/prompt': () =>
+          jsonResponse({
+            prompt: 'Minimalistisches Studiofoto eines Servers',
+            negativePrompt: 'Wasserzeichen',
+            altText: 'Helles Studiofoto eines Servers',
+            aspectRatio: '16:9',
+          }),
+      },
+    });
+    findButton(el, 'Prompt & Alt-Text aus Entwurf vorschlagen').click();
+    await settle(fixture);
+
+    expect(requests.some((r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/prompt')).toBe(
+      true,
+    );
+    expect((el.querySelector('#ms-prompt') as HTMLTextAreaElement).value).toBe(
+      'Minimalistisches Studiofoto eines Servers',
+    );
+    expect((el.querySelector('#ms-negative') as HTMLInputElement).value).toBe('Wasserzeichen');
+    expect((el.querySelector('#ms-alt') as HTMLInputElement).value).toBe(
+      'Helles Studiofoto eines Servers',
+    );
+  });
+
+  it('hands off a ready image to Video mode (Image-to-Video)', async () => {
+    const { fixture, el } = await setup();
+    findButton(el, 'Aus Bild animieren (Image-to-Video)').click();
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Ausgangsbild:');
+    expect(el.textContent).toContain('Original Alt');
+    const sourceSelect = el.querySelector('#ms-source-asset') as HTMLSelectElement;
+    expect(sourceSelect.value).toBe('img-1');
+  });
+
+  it('keeps optional audio collapsed by default and disables mux when ffmpeg is missing', async () => {
+    const { fixture, el } = await setup({
+      caps: { ...baseCaps, ffmpegAvailable: false },
+    });
+    // Switch to Video tab
+    const videoTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Video'),
+    ) as HTMLButtonElement;
+    videoTab.click();
+    await settle(fixture);
+
+    const details = el.querySelector('details') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain('Deaktiviert (optional)');
+
+    // Open disclosure and enable audio
+    details.querySelector('summary')?.click();
+    await settle(fixture);
+    const toggles = [...details.querySelectorAll('z-toggle button, z-toggle input, button[role="switch"]')];
+    (toggles[0] as HTMLElement).click();
+    await settle(fixture);
+
+    expect(el.textContent).toContain('ffmpeg ist auf dem Server nicht verfügbar');
+    const muxSwitch = [...details.querySelectorAll('button[role="switch"], input[type="checkbox"]')].at(
+      -1,
+    ) as HTMLButtonElement | HTMLInputElement;
+    expect(muxSwitch.disabled).toBe(true);
+  });
+
+  it('saves inline alt-text changes and deletes with confirmation', async () => {
+    const { fixture, el, requests, dialog } = await setup({
+      routes: {
+        'PATCH /api/media/img-1': () => jsonResponse(readyImage({ altText: 'Neuer Alt-Text' })),
+        'DELETE /api/media/img-1': () => emptyResponse(204),
+      },
+    });
+    const altInput = el.querySelector('#ms-alt-img-1') as HTMLInputElement;
+    altInput.value = 'Neuer Alt-Text';
+    altInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Alt-Text speichern').click();
+    await settle(fixture);
+    const patchReq = requests.find((r) => r.method === 'PATCH' && r.url === '/api/media/img-1');
+    expect(JSON.parse(String(patchReq?.body))).toEqual({ altText: 'Neuer Alt-Text' });
+
+    findButton(el, 'Löschen').click();
+    await settle(fixture);
+    expect(dialog.confirm).toHaveBeenCalled();
+    expect(requests.some((r) => r.method === 'DELETE' && r.url === '/api/media/img-1')).toBe(true);
+  });
+
+  it('enforces REVIEWER read-only mode (no generate/upload/edit/delete controls)', async () => {
+    const { el } = await setup({ user: reviewer });
+    expect(el.textContent).toContain('Original Alt');
+    expect(el.querySelector('#ms-prompt')).toBeNull();
+    expect(el.querySelector('#ms-alt-img-1')).toBeNull();
+    expect(el.textContent).not.toContain('Bild erzeugen');
+    expect(el.textContent).not.toContain('Löschen');
+  });
+
+  it('prevents duplicate generate submissions while busy', async () => {
+    let resolveGen!: (r: Response) => void;
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'POST /api/drafts/d1/media/generate': () =>
+          new Promise<Response>((resolve) => {
+            resolveGen = resolve;
+          }),
+      },
+    });
+    const promptArea = el.querySelector('#ms-prompt') as HTMLTextAreaElement;
+    promptArea.value = 'Eine ruhige Landschaft';
+    promptArea.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    const genBtn = findButton(el, 'Bild erzeugen');
+    genBtn.click();
+    genBtn.click();
+    await settle(fixture);
+    expect(
+      requests.filter((r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/generate').length,
+    ).toBe(1);
+
+    resolveGen(jsonResponse({ asset: readyImage({ id: 'img-2', status: 'queued' }), jobId: 'job-1' }, 202));
+    await settle(fixture);
+  });
+});

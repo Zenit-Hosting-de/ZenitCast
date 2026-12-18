@@ -44,6 +44,7 @@ const NAV: NavGroup[] = [
     items: [
       { label: 'Konten', icon: 'link', route: '/accounts' },
       { label: 'LLM', icon: 'smart_toy', route: '/llm' },
+      { label: 'Medien-KI & MCP', icon: 'auto_awesome', route: '/media-ai' },
       { label: 'Einstellungen', icon: 'settings', route: '/settings' },
     ],
   },

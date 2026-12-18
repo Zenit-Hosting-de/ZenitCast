@@ -70,6 +70,11 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/llm').then((m) => m.LlmPage),
       },
       {
+        path: 'media-ai',
+        title: 'Medien-KI & MCP · ZenitCast',
+        loadComponent: () => import('./pages/media-ai').then((m) => m.MediaAiPage),
+      },
+      {
         path: 'settings',
         title: 'Einstellungen · ZenitCast',
         // Open to everyone for "Mein Konto"; the admin tabs check the role.

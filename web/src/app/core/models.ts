@@ -562,3 +562,151 @@ export interface ValidationDetail {
   path: string;
   message: string;
 }
+
+export type MediaKind = 'image' | 'video' | 'audio';
+export type MediaStatus = 'queued' | 'generating' | 'ready' | 'failed';
+export type MediaSource = 'ai' | 'mcp' | 'upload' | 'mux';
+export type MediaAudioMode = 'none' | 'tts' | 'sfx' | 'music';
+
+/** Generated, uploaded or muxed media asset attached to a draft. */
+export interface MediaAsset {
+  id: string;
+  draftId: string;
+  kind: MediaKind;
+  status: MediaStatus;
+  source: MediaSource;
+  provider?: string;
+  model?: string;
+  mcpServerId?: string;
+  mcpTool?: string;
+  prompt?: string;
+  negativePrompt?: string;
+  altText: string;
+  transcript?: string;
+  aspectRatio?: string;
+  voiceId?: string;
+  audioMode?: MediaAudioMode;
+  sourceAssetId?: string;
+  attachedAudioAssetId?: string;
+  mimeType?: string;
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  sha256?: string;
+  selected: boolean;
+  sortOrder: number;
+  error?: string;
+  costHint?: string;
+  jobId?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Direct media generation provider metadata from GET /api/media/capabilities. */
+export interface MediaProviderInfo {
+  id: string;
+  displayName: string;
+  enabled: boolean;
+  configured: boolean;
+  kinds: MediaKind[];
+  models: string[];
+  aspectRatios: string[];
+  maxDurationSeconds: number;
+  supportsImageToVideo: boolean;
+  supportsVoices: boolean;
+  allowPrivate: boolean;
+  error?: string;
+}
+
+/** Single discovered tool exposed by an MCP server. */
+export interface MCPToolInfo {
+  name: string;
+  description: string;
+  kind: MediaKind;
+  allowed: boolean;
+  inputSchema?: unknown;
+}
+
+/** Health, probe state and discovered tools of a configured MCP server. */
+export interface MCPServerStatus {
+  id: string;
+  name: string;
+  enabled: boolean;
+  transport: string;
+  configured: boolean;
+  healthy: boolean;
+  message: string;
+  probedAt?: string;
+  tools: MCPToolInfo[];
+  allowedTools: string[];
+  allowPrivate: boolean;
+}
+
+/** Voice offered by a TTS-capable media provider. */
+export interface MediaVoice {
+  id: string;
+  name: string;
+  language?: string;
+  previewUrl?: string;
+  labels?: Record<string, string>;
+}
+
+/** Answer of GET /api/media/capabilities. */
+export interface MediaCapabilities {
+  providers: MediaProviderInfo[];
+  mcpServers: MCPServerStatus[];
+  ffmpegAvailable: boolean;
+}
+
+export interface MediaPromptRequest {
+  kind: MediaKind;
+  includeVoiceover?: boolean;
+  style?: string;
+}
+
+export interface MediaPromptSuggestion {
+  prompt: string;
+  negativePrompt?: string;
+  altText: string;
+  aspectRatio: string;
+  voiceoverScript?: string;
+  durationSeconds?: number;
+}
+
+export interface MediaGenerateRequest {
+  kind: MediaKind;
+  provider?: string;
+  model?: string;
+  mcpServerId?: string;
+  mcpTool?: string;
+  prompt: string;
+  negativePrompt?: string;
+  altText?: string;
+  aspectRatio?: string;
+  durationSeconds?: number;
+  sourceAssetId?: string;
+  voiceId?: string;
+  audioMode?: MediaAudioMode;
+  attachAudioAssetId?: string;
+  muxWithVideo?: boolean;
+  params?: Record<string, unknown>;
+}
+
+export interface MediaGenerateResult {
+  asset: MediaAsset;
+  jobId: string;
+}
+
+export interface MediaPatch {
+  altText?: string;
+  selected?: boolean;
+  sortOrder?: number;
+}
+
+export interface MCPServerSecretRequest {
+  token?: string;
+  headers?: Record<string, string>;
+  env?: Record<string, string>;
+}

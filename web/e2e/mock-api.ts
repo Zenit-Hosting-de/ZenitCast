@@ -123,6 +123,73 @@ export interface MockState {
   >;
   /** Bodies of mutating requests, keyed by "METHOD /path". */
   requests: { method: string; path: string; body: unknown; csrf: string | null }[];
+  media: {
+    id: string;
+    draftId: string;
+    kind: 'image' | 'video' | 'audio';
+    status: 'queued' | 'generating' | 'ready' | 'failed';
+    source: 'ai' | 'mcp' | 'upload' | 'mux';
+    provider?: string;
+    model?: string;
+    mcpServerId?: string;
+    mcpTool?: string;
+    prompt?: string;
+    negativePrompt?: string;
+    altText: string;
+    transcript?: string;
+    aspectRatio?: string;
+    voiceId?: string;
+    audioMode?: 'none' | 'tts' | 'sfx' | 'music';
+    sourceAssetId?: string;
+    attachedAudioAssetId?: string;
+    mimeType?: string;
+    sizeBytes: number;
+    width?: number;
+    height?: number;
+    durationMs?: number;
+    selected: boolean;
+    sortOrder: number;
+    error?: string;
+    costHint?: string;
+    jobId?: string;
+    createdAt: string;
+    updatedAt: string;
+  }[];
+  mediaProviders: {
+    id: string;
+    displayName: string;
+    enabled: boolean;
+    configured: boolean;
+    kinds: ('image' | 'video' | 'audio')[];
+    models: string[];
+    aspectRatios: string[];
+    maxDurationSeconds: number;
+    supportsImageToVideo: boolean;
+    supportsVoices: boolean;
+    allowPrivate: boolean;
+    error?: string;
+  }[];
+  mediaProviderKeys: Record<string, string>;
+  mcpServers: {
+    id: string;
+    name: string;
+    enabled: boolean;
+    transport: string;
+    configured: boolean;
+    healthy: boolean;
+    message: string;
+    probedAt?: string;
+    tools: {
+      name: string;
+      description: string;
+      kind: 'image' | 'video' | 'audio';
+      allowed: boolean;
+    }[];
+    allowedTools: string[];
+    allowPrivate: boolean;
+  }[];
+  mcpServerSecrets: Record<string, unknown>;
+  ffmpegAvailable: boolean;
   unhandled: string[];
 }
 
@@ -260,6 +327,79 @@ function initialState(options: MockOptions): MockState {
       },
     ],
     requests: [],
+    media: [],
+    mediaProviders: [
+      {
+        id: 'openai',
+        displayName: 'OpenAI Media',
+        enabled: true,
+        configured: true,
+        kinds: ['image', 'audio'],
+        models: ['gpt-image-1', 'gpt-4o-mini-tts'],
+        aspectRatios: ['1:1', '16:9'],
+        maxDurationSeconds: 0,
+        supportsImageToVideo: false,
+        supportsVoices: true,
+        allowPrivate: false,
+      },
+      {
+        id: 'gemini',
+        displayName: 'Google Imagen / Veo',
+        enabled: true,
+        configured: true,
+        kinds: ['image', 'video'],
+        models: ['imagen-3', 'veo-3'],
+        aspectRatios: ['16:9', '9:16', '1:1'],
+        maxDurationSeconds: 8,
+        supportsImageToVideo: true,
+        supportsVoices: false,
+        allowPrivate: false,
+      },
+      {
+        id: 'elevenlabs',
+        displayName: 'ElevenLabs Audio',
+        enabled: true,
+        configured: false,
+        kinds: ['audio'],
+        models: ['eleven_multilingual_v2'],
+        aspectRatios: [],
+        maxDurationSeconds: 30,
+        supportsImageToVideo: false,
+        supportsVoices: true,
+        allowPrivate: false,
+      },
+    ],
+    mediaProviderKeys: { openai: 'mock-key', gemini: 'mock-key' },
+    mcpServers: [
+      {
+        id: 'mcp-studio',
+        name: 'Studio MCP',
+        enabled: true,
+        transport: 'http',
+        configured: true,
+        healthy: true,
+        message: 'Bereit',
+        probedAt: NOW,
+        tools: [
+          {
+            name: 'generate_poster',
+            description: 'Erzeugt ein Social-Media-Poster',
+            kind: 'image',
+            allowed: true,
+          },
+          {
+            name: 'animate_clip',
+            description: 'Animiert ein Ausgangsbild zu einem Kurzvideo',
+            kind: 'video',
+            allowed: false,
+          },
+        ],
+        allowedTools: ['generate_poster'],
+        allowPrivate: true,
+      },
+    ],
+    mcpServerSecrets: { 'mcp-studio': { token: 'mock-token' } },
+    ffmpegAvailable: false,
     unhandled: [],
   };
 }
@@ -1144,6 +1284,198 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     }
     if (key === 'GET /audit') {
       return json(route, []);
+    }
+
+    // Media Studio, AI Providers & MCP (15 endpoints)
+    if (key === 'GET /media/capabilities') {
+      return json(route, {
+        providers: state.mediaProviders,
+        mcpServers: state.mcpServers,
+        ffmpegAvailable: state.ffmpegAvailable,
+      });
+    }
+    if ((m = path.match(/^\/drafts\/([^/]+)\/media\/prompt$/)) && method === 'POST') {
+      const kind = String(b['kind'] ?? 'image');
+      return json(route, {
+        prompt:
+          kind === 'video'
+            ? 'Ruhige Kamerafahrt über ein modernes Redaktionsboard mit Zeitslots'
+            : kind === 'audio'
+              ? 'Plane einmal, ZenitCast postet zur besten Zeit.'
+              : 'Minimalistische Editorial-Grafik eines digitalen Redaktionskalenders',
+        negativePrompt: kind === 'audio' ? undefined : 'Wasserzeichen, unscharf',
+        altText:
+          kind === 'video'
+            ? 'Animiertes Redaktionsboard mit Zeitslots'
+            : kind === 'audio'
+              ? 'Voiceover über ZenitCast Zeitslots'
+              : 'Minimalistische Grafik eines Redaktionskalenders',
+        aspectRatio: '16:9',
+        voiceoverScript: b['includeVoiceover']
+          ? 'Plane deine Beiträge einmal und überlass Zeitslots den Rest.'
+          : undefined,
+        durationSeconds: kind === 'video' ? 5 : undefined,
+      });
+    }
+    if ((m = path.match(/^\/drafts\/([^/]+)\/media\/generate$/)) && method === 'POST') {
+      const draftId = m[1];
+      const kind = String(b['kind'] ?? 'image') as 'image' | 'video' | 'audio';
+      const id = `media-${state.media.length + 1}`;
+      const asset = {
+        id,
+        draftId,
+        kind,
+        status: 'ready' as const,
+        source: b['mcpServerId'] ? ('mcp' as const) : ('ai' as const),
+        provider: b['provider'] ? String(b['provider']) : undefined,
+        model: b['model'] ? String(b['model']) : undefined,
+        mcpServerId: b['mcpServerId'] ? String(b['mcpServerId']) : undefined,
+        mcpTool: b['mcpTool'] ? String(b['mcpTool']) : undefined,
+        prompt: b['prompt'] ? String(b['prompt']) : undefined,
+        altText: b['altText'] ? String(b['altText']) : '',
+        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : undefined,
+        sourceAssetId: b['sourceAssetId'] ? String(b['sourceAssetId']) : undefined,
+        audioMode: b['audioMode'] as 'none' | 'tts' | 'sfx' | 'music' | undefined,
+        voiceId: b['voiceId'] ? String(b['voiceId']) : undefined,
+        mimeType: kind === 'image' ? 'image/png' : kind === 'video' ? 'video/mp4' : 'audio/mpeg',
+        sizeBytes: 4096,
+        width: kind === 'audio' ? undefined : 1280,
+        height: kind === 'audio' ? undefined : 720,
+        durationMs: kind === 'image' ? undefined : 5000,
+        selected: true,
+        sortOrder: state.media.length,
+        jobId: `job-${id}`,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      state.media.push(asset);
+      return json(route, { asset, jobId: asset.jobId }, 202);
+    }
+    if ((m = path.match(/^\/drafts\/([^/]+)\/media\/upload$/)) && method === 'POST') {
+      const draftId = m[1];
+      const id = `media-${state.media.length + 1}`;
+      const asset = {
+        id,
+        draftId,
+        kind: 'image' as const,
+        status: 'ready' as const,
+        source: 'upload' as const,
+        altText: 'Hochgeladenes Bild',
+        mimeType: 'image/png',
+        sizeBytes: 2048,
+        width: 800,
+        height: 600,
+        selected: true,
+        sortOrder: state.media.length,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      state.media.push(asset);
+      return json(route, asset, 201);
+    }
+    if ((m = path.match(/^\/drafts\/([^/]+)\/media$/)) && method === 'GET') {
+      const draftId = m[1];
+      return json(route, { items: state.media.filter((a) => a.draftId === draftId) });
+    }
+    if ((m = path.match(/^\/media\/providers\/([^/]+)\/key$/))) {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen API-Schlüssel ändern.');
+      }
+      const id = m[1];
+      const provider = state.mediaProviders.find((p) => p.id === id);
+      if (!provider) {
+        return error(route, 404, 'not_found', 'Provider nicht gefunden.');
+      }
+      if (method === 'PUT') {
+        state.mediaProviderKeys[id] = String(b['apiKey'] ?? '');
+        provider.configured = true;
+        return noContent(route);
+      }
+      if (method === 'DELETE') {
+        delete state.mediaProviderKeys[id];
+        provider.configured = false;
+        return noContent(route);
+      }
+    }
+    if ((m = path.match(/^\/media\/providers\/([^/]+)\/voices$/)) && method === 'GET') {
+      return json(route, {
+        voices: [
+          { id: 'alloy', name: 'Alloy', language: 'de-DE' },
+          { id: 'nova', name: 'Nova', language: 'de-DE' },
+        ],
+      });
+    }
+    if ((m = path.match(/^\/media\/([^/]+)$/))) {
+      const id = m[1];
+      const asset = state.media.find((a) => a.id === id);
+      if (!asset) {
+        return error(route, 404, 'not_found', 'Medium nicht gefunden.');
+      }
+      if (method === 'GET') {
+        // 1x1 transparent PNG so <img> renders cleanly without console errors.
+        const png = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+          'base64',
+        );
+        return route.fulfill({
+          status: 200,
+          contentType: asset.mimeType ?? 'image/png',
+          body: png,
+        });
+      }
+      if (method === 'PATCH') {
+        if ('altText' in b) {
+          asset.altText = String(b['altText'] ?? '');
+        }
+        if ('selected' in b) {
+          asset.selected = Boolean(b['selected']);
+        }
+        if ('sortOrder' in b && typeof b['sortOrder'] === 'number') {
+          asset.sortOrder = b['sortOrder'];
+        }
+        asset.updatedAt = NOW;
+        return json(route, asset);
+      }
+      if (method === 'DELETE') {
+        state.media = state.media.filter((a) => a.id !== id);
+        return noContent(route);
+      }
+    }
+    if (key === 'GET /mcp/servers') {
+      return json(route, { servers: state.mcpServers });
+    }
+    if ((m = path.match(/^\/mcp\/servers\/([^/]+)\/probe$/)) && method === 'POST') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen MCP-Server prüfen.');
+      }
+      const server = state.mcpServers.find((s) => s.id === m![1]);
+      if (!server) {
+        return error(route, 404, 'not_found', 'MCP-Server nicht gefunden.');
+      }
+      server.healthy = true;
+      server.message = 'Verbindung erfolgreich geprüft';
+      server.probedAt = NOW;
+      return json(route, server);
+    }
+    if ((m = path.match(/^\/mcp\/servers\/([^/]+)\/secret$/))) {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen MCP-Secrets ändern.');
+      }
+      const id = m[1];
+      const server = state.mcpServers.find((s) => s.id === id);
+      if (!server) {
+        return error(route, 404, 'not_found', 'MCP-Server nicht gefunden.');
+      }
+      if (method === 'PUT') {
+        state.mcpServerSecrets[id] = b;
+        server.configured = true;
+        return noContent(route);
+      }
+      if (method === 'DELETE') {
+        delete state.mcpServerSecrets[id];
+        server.configured = false;
+        return noContent(route);
+      }
     }
 
     state.unhandled.push(key);

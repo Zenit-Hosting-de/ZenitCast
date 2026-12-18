@@ -25,7 +25,18 @@ import {
   IdeaStatus,
   LLMCall,
   LLMJob,
+  MCPServerSecretRequest,
+  MCPServerStatus,
   ManualIdeaRequest,
+  MediaAsset,
+  MediaCapabilities,
+  MediaGenerateRequest,
+  MediaGenerateResult,
+  MediaKind,
+  MediaPatch,
+  MediaPromptRequest,
+  MediaPromptSuggestion,
+  MediaVoice,
   OAuthClientInfo,
   OAuthClientInput,
   OAuthStartRequest,
@@ -372,6 +383,67 @@ export class Api {
   }
   dashboard(signal?: AbortSignal): Promise<Dashboard> {
     return this.http.get('/dashboard', { signal });
+  }
+
+  // Media Studio, AI providers & MCP
+  mediaCapabilities(signal?: AbortSignal): Promise<MediaCapabilities> {
+    return this.http.get('/media/capabilities', { signal });
+  }
+  suggestMediaPrompt(draftId: string, body: MediaPromptRequest): Promise<MediaPromptSuggestion> {
+    return this.http.post(`/drafts/${enc(draftId)}/media/prompt`, body);
+  }
+  generateMedia(draftId: string, body: MediaGenerateRequest): Promise<MediaGenerateResult> {
+    return this.http.post(`/drafts/${enc(draftId)}/media/generate`, body);
+  }
+  uploadMedia(
+    draftId: string,
+    file: File | Blob,
+    options: { filename?: string; altText?: string; kind?: MediaKind } = {},
+  ): Promise<MediaAsset> {
+    const form = new FormData();
+    const filename = options.filename ?? (file instanceof File ? file.name : 'upload');
+    form.append('file', file, filename);
+    if (options.altText) {
+      form.append('altText', options.altText);
+    }
+    if (options.kind) {
+      form.append('kind', options.kind);
+    }
+    return this.http.post(`/drafts/${enc(draftId)}/media/upload`, undefined, { form });
+  }
+  draftMedia(draftId: string, signal?: AbortSignal): Promise<{ items: MediaAsset[] }> {
+    return this.http.get(`/drafts/${enc(draftId)}/media`, { signal });
+  }
+  /** Direct URL for rendering a stored media asset in img, video or audio tags. */
+  mediaUrl(id: string): string {
+    return this.http.url(`/media/${enc(id)}`);
+  }
+  updateMedia(id: string, body: MediaPatch): Promise<MediaAsset> {
+    return this.http.patch(`/media/${enc(id)}`, body);
+  }
+  deleteMedia(id: string): Promise<void> {
+    return this.http.delete(`/media/${enc(id)}`);
+  }
+  setMediaProviderKey(id: string, apiKey: string): Promise<void> {
+    return this.http.put(`/media/providers/${enc(id)}/key`, { apiKey });
+  }
+  deleteMediaProviderKey(id: string): Promise<void> {
+    return this.http.delete(`/media/providers/${enc(id)}/key`);
+  }
+  mediaProviderVoices(id: string, signal?: AbortSignal): Promise<{ voices: MediaVoice[] }> {
+    return this.http.get(`/media/providers/${enc(id)}/voices`, { signal });
+  }
+  mcpServers(signal?: AbortSignal): Promise<{ servers: MCPServerStatus[] }> {
+    return this.http.get('/mcp/servers', { signal });
+  }
+  probeMcpServer(id: string): Promise<MCPServerStatus> {
+    return this.http.post(`/mcp/servers/${enc(id)}/probe`);
+  }
+  setMcpServerSecret(id: string, body: MCPServerSecretRequest): Promise<void> {
+    return this.http.put(`/mcp/servers/${enc(id)}/secret`, body);
+  }
+  deleteMcpServerSecret(id: string): Promise<void> {
+    return this.http.delete(`/mcp/servers/${enc(id)}/secret`);
   }
 
   /** WebSocket URL of a CLI session (install, login, uninstall). */

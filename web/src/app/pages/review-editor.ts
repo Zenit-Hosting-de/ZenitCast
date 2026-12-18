@@ -42,6 +42,7 @@ import { PostCount, countPost, linkLengthFor, renderPost } from '../core/post-te
 import { Session } from '../core/session';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
+import { MediaStudio } from '../shared/media-studio';
 import { resourceValue } from '../shared/resource';
 import { TextDialog, TextDialogData } from '../shared/text-dialog';
 import { ScheduleDialog, ScheduleDialogData } from './schedule-dialog';
@@ -73,6 +74,7 @@ interface VariantView {
   imports: [
     LoadError,
     Loading,
+    MediaStudio,
     RouterLink,
     ZAlert,
     ZBadge,
@@ -317,6 +319,8 @@ interface VariantView {
           </div>
         </z-panel>
       </div>
+
+      <app-media-studio [draftId]="d.draft.id" />
 
       @if (variants().length > 1) {
         <section class="app-content" aria-labelledby="variants-heading">

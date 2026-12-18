@@ -1,0 +1,1393 @@
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  resource,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { RouterLink } from '@angular/router';
+import {
+  ZAlert,
+  ZAlertAction,
+  ZBadge,
+  ZButton,
+  ZCheckbox,
+  ZDialog,
+  ZDisclosure,
+  ZEmptyState,
+  ZField,
+  ZInput,
+  ZPanel,
+  ZSelect,
+  ZSpinner,
+  ZTabGroup,
+  ZTabPanel,
+  ZToast,
+  ZToggle,
+} from 'zenit-ui';
+import { Api } from '../core/api';
+import { formatDuration, formatNumber, statusOf, BadgeStatus } from '../core/format';
+import {
+  MCPServerStatus,
+  MediaAsset,
+  MediaAudioMode,
+  MediaGenerateRequest,
+  MediaKind,
+  MediaProviderInfo,
+  MediaStatus,
+  MediaVoice,
+} from '../core/models';
+import { Session } from '../core/session';
+import { actionErrorMessage } from './action-error';
+import { LoadError } from './load-error';
+import { Loading } from './loading';
+import { resourceValue } from './resource';
+
+const POLL_INTERVAL_MS = 2500;
+
+const MEDIA_STATUS: Record<MediaStatus, { label: string; badge: BadgeStatus }> = {
+  queued: { label: 'Wartet', badge: 'neutral' },
+  generating: { label: 'Wird erstellt', badge: 'info' },
+  ready: { label: 'Bereit', badge: 'success' },
+  failed: { label: 'Fehler', badge: 'danger' },
+};
+
+const MEDIA_KIND_LABEL: Record<MediaKind, string> = {
+  image: 'Bild',
+  video: 'Video',
+  audio: 'Audio',
+};
+
+const MEDIA_SOURCE_LABEL: Record<string, string> = {
+  ai: 'KI',
+  mcp: 'MCP',
+  upload: 'Upload',
+  mux: 'Mux',
+};
+
+const AUDIO_MODE_LABEL: Record<Exclude<MediaAudioMode, 'none'>, string> = {
+  tts: 'Sprachausgabe (TTS)',
+  sfx: 'Soundeffekt (SFX)',
+  music: 'Musik',
+};
+
+const DEFAULT_ASPECT_RATIOS = ['1:1', '16:9', '9:16', '4:5', '4:3'];
+
+interface SelectedTarget {
+  type: 'provider' | 'mcp';
+  providerId?: string;
+  mcpServerId?: string;
+  mcpTool?: string;
+}
+
+function parseTarget(raw: string): SelectedTarget | null {
+  if (!raw) {
+    return null;
+  }
+  if (raw.startsWith('mcp:')) {
+    const rest = raw.slice(4);
+    const sep = rest.indexOf(':');
+    if (sep <= 0) {
+      return null;
+    }
+    return {
+      type: 'mcp',
+      mcpServerId: rest.slice(0, sep),
+      mcpTool: rest.slice(sep + 1),
+    };
+  }
+  if (raw.startsWith('provider:')) {
+    return {
+      type: 'provider',
+      providerId: raw.slice(9),
+    };
+  }
+  return null;
+}
+
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes <= 0) {
+    return '–';
+  }
+  if (bytes < 1024) {
+    return `${formatNumber(bytes)}\u00a0B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 }).format(bytes / 1024)}\u00a0KB`;
+  }
+  return `${new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 }).format(bytes / (1024 * 1024))}\u00a0MB`;
+}
+
+/**
+ * Media Studio embedded in the draft editor: generates images, videos (incl.
+ * Image-to-Video) and optional audio via direct AI providers or MCP tools,
+ * uploads files, manages alt texts and polls running jobs automatically.
+ */
+@Component({
+  selector: 'app-media-studio',
+  imports: [
+    LoadError,
+    Loading,
+    RouterLink,
+    ZAlert,
+    ZAlertAction,
+    ZBadge,
+    ZButton,
+    ZCheckbox,
+    ZDisclosure,
+    ZEmptyState,
+    ZField,
+    ZInput,
+    ZPanel,
+    ZSelect,
+    ZSpinner,
+    ZTabGroup,
+    ZTabPanel,
+    ZToggle,
+  ],
+  styles: [
+    `
+      .ms-gallery {
+        display: grid;
+        gap: var(--space-4);
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 28ch), 1fr));
+      }
+      .ms-card {
+        display: grid;
+        gap: var(--space-3);
+        align-content: start;
+        padding: var(--space-4);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--surface);
+        min-width: 0;
+      }
+      .ms-preview {
+        display: grid;
+        place-items: center;
+        min-height: 8rem;
+        padding: var(--space-2);
+        border-radius: var(--radius-sm);
+        background: var(--surface-raised);
+        overflow: hidden;
+      }
+      .ms-preview img,
+      .ms-preview video {
+        display: block;
+        max-width: 100%;
+        max-height: 18rem;
+        border-radius: var(--radius-sm);
+        object-fit: contain;
+      }
+      .ms-preview audio {
+        width: 100%;
+      }
+      .ms-pending {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        color: var(--text-muted);
+      }
+      .ms-card-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+      .ms-source-thumb {
+        width: 3rem;
+        height: 3rem;
+        border-radius: var(--radius-sm);
+        object-fit: cover;
+      }
+      .ms-source-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-3);
+      }
+    `,
+  ],
+  template: `
+    <z-panel title="Medien-Studio" headingLevel="2">
+      <div class="app-content">
+        @if (caps.error()) {
+          <app-load-error
+            [error]="caps.error()"
+            title="Medien-Fähigkeiten konnten nicht geladen werden"
+            (retry)="caps.reload()"
+          />
+        }
+
+        @if (canEdit()) {
+          <z-tab-group
+            ariaLabel="Medien-Modus"
+            [value]="mode()"
+            (valueChange)="switchMode($event)"
+          >
+            <z-tab-panel value="image" label="Bild" />
+            <z-tab-panel value="video" label="Video" />
+            <z-tab-panel value="audio" label="Audio (optional)" />
+          </z-tab-group>
+
+          @if (mode() === 'audio') {
+            <z-alert status="info" icon="info" title="Audio ist vollständig optional">
+              Beiträge funktionieren auch ohne Ton. Erzeuge Sprachausgabe (TTS), Soundeffekte oder
+              Musik nur, wenn sie den Post sinnvoll ergänzen.
+            </z-alert>
+          }
+
+          @if (mode() === 'video' && sourceAsset(); as src) {
+            <z-alert status="info" icon="movie" title="Aus Bild animieren (Image-to-Video)">
+              <div class="ms-source-row">
+                @if (src.status === 'ready') {
+                  <img
+                    class="ms-source-thumb"
+                    [src]="mediaUrl(src.id)"
+                    [alt]="src.altText || 'Ausgangsbild'"
+                  />
+                }
+                <span>
+                  Ausgangsbild:
+                  <strong>{{ src.altText || src.id }}</strong>
+                </span>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  (click)="clearSourceAsset()"
+                >
+                  Ausgangsbild entfernen
+                </button>
+              </div>
+            </z-alert>
+          }
+
+          @if (!hasAnyTarget()) {
+            <z-alert status="warning" icon="warning" title="Kein Anbieter für diesen Modus bereit">
+              Aktiviere und konfiguriere einen Direkt-Provider oder ein MCP-Server-Tool auf der
+              Seite Medien-KI &amp; MCP, um Medien zu erzeugen. Du kannst trotzdem jederzeit eigene
+              Dateien hochladen.
+              <a zAlertAction zBtn="secondary" size="sm" routerLink="/media-ai"
+                >Zu Medien-KI &amp; MCP</a
+              >
+            </z-alert>
+          }
+
+          <div class="app-form">
+            <div class="app-row app-row--top">
+              <z-field
+                label="Anbieter oder MCP-Tool"
+                for="ms-target"
+                [hint]="targetHint()"
+              >
+                <z-select>
+                  <select
+                    id="ms-target"
+                    [value]="effectiveTarget()"
+                    (change)="selectTarget($any($event.target).value)"
+                  >
+                    <option value="">Bitte wählen…</option>
+                    @if (providersForMode().length > 0) {
+                      <optgroup label="Direkt-Provider">
+                        @for (p of providersForMode(); track p.id) {
+                          <option
+                            [value]="'provider:' + p.id"
+                            [selected]="effectiveTarget() === 'provider:' + p.id"
+                            [disabled]="!p.enabled || !p.configured"
+                          >
+                            {{ p.displayName }}
+                            @if (!p.enabled) {
+                              (deaktiviert)
+                            } @else if (!p.configured) {
+                              (nicht konfiguriert)
+                            }
+                          </option>
+                        }
+                      </optgroup>
+                    }
+                    @if (mcpOptionsForMode().length > 0) {
+                      <optgroup label="MCP-Server-Tools">
+                        @for (opt of mcpOptionsForMode(); track opt.value) {
+                          <option
+                            [value]="opt.value"
+                            [selected]="effectiveTarget() === opt.value"
+                            [disabled]="!opt.enabled"
+                          >
+                            {{ opt.label }}
+                          </option>
+                        }
+                      </optgroup>
+                    }
+                  </select>
+                </z-select>
+              </z-field>
+
+              @if (activeProvider(); as prov) {
+                @if (prov.models.length > 0) {
+                  <z-field label="Modell" for="ms-model">
+                    <z-select>
+                      <select
+                        id="ms-model"
+                        [value]="effectiveModel()"
+                        (change)="selectedModel.set($any($event.target).value)"
+                      >
+                        @for (m of prov.models; track m) {
+                          <option [value]="m">{{ m }}</option>
+                        }
+                      </select>
+                    </z-select>
+                  </z-field>
+                }
+              }
+            </div>
+
+            <div class="app-row app-row--top">
+              <z-field
+                label="Stil-Hinweis (optional)"
+                for="ms-style"
+                hint="Wird vom KI-Assistenten für den Prompt-Vorschlag genutzt."
+              >
+                <input
+                  zInput
+                  id="ms-style"
+                  [value]="style()"
+                  (input)="style.set($any($event.target).value)"
+                  placeholder="z. B. minimalistisch, warmes Licht"
+                />
+              </z-field>
+              @if (mode() === 'video' || mode() === 'audio') {
+                <z-checkbox
+                  [checked]="includeVoiceover()"
+                  (checkedChange)="includeVoiceover.set($event)"
+                >
+                  Voiceover-Skript mitvorschlagen
+                </z-checkbox>
+              }
+              <button
+                zBtn="secondary"
+                type="button"
+                [loading]="suggesting()"
+                [disabled]="suggesting() || generating()"
+                (click)="suggestPrompt()"
+              >
+                Prompt &amp; Alt-Text aus Entwurf vorschlagen
+              </button>
+            </div>
+
+            <z-field
+              [label]="mode() === 'audio' ? 'Audio-Beschreibung oder Sprechtext' : 'Prompt'"
+              for="ms-prompt"
+              [hint]="
+                mode() === 'audio'
+                  ? 'Text für Sprachausgabe oder Beschreibung für Soundeffekt bzw. Musik.'
+                  : 'Beschreibe Motiv, Stil, Stimmung und Komposition.'
+              "
+            >
+              <textarea
+                #promptInput
+                zInput
+                id="ms-prompt"
+                rows="3"
+                [value]="prompt()"
+                (input)="prompt.set($any($event.target).value)"
+              ></textarea>
+            </z-field>
+
+            @if (mode() !== 'audio') {
+              <z-field
+                label="Negativ-Prompt (optional)"
+                for="ms-negative"
+                hint="Elemente, die nicht erscheinen sollen."
+              >
+                <input
+                  zInput
+                  id="ms-negative"
+                  [value]="negativePrompt()"
+                  (input)="negativePrompt.set($any($event.target).value)"
+                />
+              </z-field>
+            }
+
+            <z-field
+              [label]="mode() === 'audio' ? 'Beschreibung / Transkript-Hinweis' : 'Alt-Text'"
+              for="ms-alt"
+              [hint]="
+                mode() === 'audio'
+                  ? 'Barrierefreie Kurzbeschreibung oder Transkript für Screenreader.'
+                  : 'Beschreibt das Medium für Screenreader und Suchmaschinen.'
+              "
+            >
+              <input
+                zInput
+                id="ms-alt"
+                [value]="altText()"
+                (input)="altText.set($any($event.target).value)"
+              />
+            </z-field>
+
+            <div class="app-row app-row--top">
+              @if (mode() !== 'audio') {
+                <z-field label="Seitenverhältnis" for="ms-aspect">
+                  <z-select>
+                    <select
+                      id="ms-aspect"
+                      [value]="aspectRatio()"
+                      (change)="aspectRatio.set($any($event.target).value)"
+                    >
+                      @for (ratio of aspectRatioOptions(); track ratio) {
+                        <option [value]="ratio">{{ ratio }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              }
+
+              @if (mode() === 'video' || (mode() === 'audio' && audioMode() !== 'tts')) {
+                <z-field
+                  label="Dauer (Sekunden)"
+                  for="ms-duration"
+                  [hint]="durationHint()"
+                >
+                  <input
+                    zInput
+                    id="ms-duration"
+                    type="number"
+                    min="1"
+                    [max]="maxDuration()"
+                    [value]="durationSeconds()"
+                    (input)="updateDuration($any($event.target).value)"
+                  />
+                </z-field>
+              }
+
+              @if (mode() === 'video' && readyImages().length > 0) {
+                <z-field
+                  label="Ausgangsbild (optional)"
+                  for="ms-source-asset"
+                  hint="Für Image-to-Video ein vorhandenes Bild wählen."
+                >
+                  <z-select>
+                    <select
+                      id="ms-source-asset"
+                      [value]="sourceAssetId()"
+                      (change)="sourceAssetId.set($any($event.target).value)"
+                    >
+                      <option value="">Kein Ausgangsbild (Text-to-Video)</option>
+                      @for (img of readyImages(); track img.id) {
+                        <option [value]="img.id" [selected]="sourceAssetId() === img.id">
+                          {{ img.altText || img.id }}
+                        </option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              }
+            </div>
+
+            @if (mode() === 'audio') {
+              <div class="app-row app-row--top">
+                <z-field label="Audio-Modus" for="ms-audio-mode">
+                  <z-select>
+                    <select
+                      id="ms-audio-mode"
+                      [value]="audioMode()"
+                      (change)="audioMode.set($any($event.target).value)"
+                    >
+                      @for (opt of audioModeOptions; track opt.value) {
+                        <option [value]="opt.value">{{ opt.label }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                @if (audioMode() === 'tts' && voiceProviderId()) {
+                  <z-field
+                    label="Stimme"
+                    for="ms-voice"
+                    [hint]="voicesLoadingHint()"
+                  >
+                    <z-select>
+                      <select
+                        id="ms-voice"
+                        [value]="voiceId()"
+                        (change)="voiceId.set($any($event.target).value)"
+                      >
+                        <option value="">Standardstimme</option>
+                        @for (v of voiceList(); track v.id) {
+                          <option [value]="v.id">
+                            {{ v.name }}
+                            @if (v.language) {
+                              ({{ v.language }})
+                            }
+                          </option>
+                        }
+                      </select>
+                    </z-select>
+                  </z-field>
+                }
+              </div>
+            }
+
+            @if (mode() === 'video') {
+              <z-disclosure
+                title="Audio / Voiceover (optional)"
+                [summary]="optionalAudioSummary()"
+                [(open)]="audioSectionOpen"
+              >
+                <div class="app-form">
+                  <z-toggle
+                    [checked]="audioEnabled()"
+                    (checkedChange)="audioEnabled.set($event)"
+                  >
+                    Audio / Voiceover hinzufügen
+                  </z-toggle>
+
+                  @if (audioEnabled()) {
+                    <div class="app-row app-row--top">
+                      <z-field label="Audio-Modus" for="ms-opt-audio-mode">
+                        <z-select>
+                          <select
+                            id="ms-opt-audio-mode"
+                            [value]="audioMode()"
+                            (change)="audioMode.set($any($event.target).value)"
+                          >
+                            @for (opt of audioModeOptions; track opt.value) {
+                              <option [value]="opt.value">{{ opt.label }}</option>
+                            }
+                          </select>
+                        </z-select>
+                      </z-field>
+
+                      @if (readyAudios().length > 0) {
+                        <z-field
+                          label="Vorhandenes Audio anhängen"
+                          for="ms-attach-audio"
+                          hint="Optional statt neuer Audio-Generierung."
+                        >
+                          <z-select>
+                            <select
+                              id="ms-attach-audio"
+                              [value]="attachAudioAssetId()"
+                              (change)="attachAudioAssetId.set($any($event.target).value)"
+                            >
+                              <option value="">Keines</option>
+                              @for (aud of readyAudios(); track aud.id) {
+                                <option [value]="aud.id">{{ aud.altText || aud.id }}</option>
+                              }
+                            </select>
+                          </z-select>
+                        </z-field>
+                      }
+                    </div>
+
+                    @if (audioMode() === 'tts' && voiceProviderId()) {
+                      <z-field
+                        label="Stimme"
+                        for="ms-opt-voice"
+                        [hint]="voicesLoadingHint()"
+                      >
+                        <z-select>
+                          <select
+                            id="ms-opt-voice"
+                            [value]="voiceId()"
+                            (change)="voiceId.set($any($event.target).value)"
+                          >
+                            <option value="">Standardstimme</option>
+                            @for (v of voiceList(); track v.id) {
+                              <option [value]="v.id">
+                                {{ v.name }}
+                                @if (v.language) {
+                                  ({{ v.language }})
+                                }
+                              </option>
+                            }
+                          </select>
+                        </z-select>
+                      </z-field>
+                    }
+
+                    @if (!ffmpegAvailable()) {
+                      <z-alert status="info" icon="info" title="Zusammenführen (Mux) nicht verfügbar">
+                        ffmpeg ist auf dem Server nicht verfügbar. Audio kann separat erstellt
+                        werden, das automatische Zusammenführen mit dem Video ist deaktiviert.
+                      </z-alert>
+                    }
+
+                    <z-toggle
+                      [checked]="muxWithVideo() && ffmpegAvailable()"
+                      [disabled]="!ffmpegAvailable()"
+                      (checkedChange)="muxWithVideo.set($event)"
+                    >
+                      Mit Video zusammenführen (Mux)
+                    </z-toggle>
+                  }
+                </div>
+              </z-disclosure>
+            }
+
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                type="button"
+                [loading]="generating()"
+                [disabled]="generating() || !canGenerate()"
+                (click)="generate()"
+              >
+                {{ generateButtonLabel() }}
+              </button>
+              <button
+                zBtn="secondary"
+                type="button"
+                [loading]="uploading()"
+                [disabled]="uploading()"
+                (click)="fileInput.click()"
+              >
+                Datei hochladen
+              </button>
+              <input
+                #fileInput
+                type="file"
+                hidden
+                accept="image/*,video/*,audio/*"
+                aria-label="Mediendatei hochladen"
+                (change)="uploadFile($any($event.target))"
+              />
+            </div>
+          </div>
+        }
+
+        <section class="app-content" aria-labelledby="ms-gallery-heading">
+          <div class="app-row">
+            <h3 id="ms-gallery-heading" class="app-subheading">Medien-Galerie</h3>
+            @if (hasPendingAssets()) {
+              <z-badge status="info" dot>Erstellung läuft (aktualisiert automatisch)</z-badge>
+            }
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              [loading]="mediaRes.isLoading()"
+              (click)="mediaRes.reload()"
+            >
+              Aktualisieren
+            </button>
+          </div>
+          <p class="z-visually-hidden" role="status">{{ statusAnnouncement() }}</p>
+
+          @if (mediaRes.error()) {
+            <app-load-error
+              [error]="mediaRes.error()"
+              title="Medien konnten nicht geladen werden"
+              (retry)="mediaRes.reload()"
+            />
+          } @else if (mediaRes.isLoading() && !mediaRes.hasValue()) {
+            <app-loading label="Medien werden geladen" [rows]="2" />
+          } @else if (assets().length === 0) {
+            <z-empty-state title="Noch keine Medien">
+              Erzeuge ein Bild, Video oder optionales Audio oder lade eine Datei hoch.
+            </z-empty-state>
+          } @else {
+            <div class="ms-gallery">
+              @for (a of assets(); track a.id) {
+                <article class="ms-card" [attr.aria-label]="cardLabel(a)">
+                  <div class="ms-preview">
+                    @if (a.status === 'ready') {
+                      @if (a.kind === 'image') {
+                        <img
+                          [src]="mediaUrl(a.id)"
+                          [alt]="a.altText || 'Generiertes Bild ohne Alt-Text'"
+                          loading="lazy"
+                        />
+                      } @else if (a.kind === 'video') {
+                        <video
+                          controls
+                          preload="metadata"
+                          [src]="mediaUrl(a.id)"
+                          [attr.aria-label]="a.altText || 'Generiertes Video'"
+                        ></video>
+                      } @else {
+                        <audio
+                          controls
+                          preload="metadata"
+                          [src]="mediaUrl(a.id)"
+                          [attr.aria-label]="a.altText || 'Generiertes Audio'"
+                        ></audio>
+                      }
+                    } @else if (a.status === 'queued' || a.status === 'generating') {
+                      <div class="ms-pending">
+                        <z-spinner size="sm" />
+                        <span>{{
+                          a.status === 'queued' ? 'In Warteschlange…' : 'Wird erstellt…'
+                        }}</span>
+                      </div>
+                    } @else {
+                      <z-alert status="danger" icon="error" title="Erstellung fehlgeschlagen">
+                        {{ a.error || 'Unbekannter Fehler bei der Medienerzeugung.' }}
+                      </z-alert>
+                    }
+                  </div>
+
+                  <div class="z-cluster">
+                    <z-badge [status]="statusBadge(a.status).badge" dot>{{
+                      statusBadge(a.status).label
+                    }}</z-badge>
+                    <z-badge status="neutral">{{ kindLabel(a.kind) }}</z-badge>
+                    <z-badge status="neutral">{{ sourceLabel(a.source) }}</z-badge>
+                    @if (a.costHint) {
+                      <z-badge status="info">{{ a.costHint }}</z-badge>
+                    }
+                  </div>
+
+                  <p class="app-text z-subtle">
+                    <span class="z-mono">{{ originText(a) }}</span>
+                    @if (a.sizeBytes > 0) {
+                      · {{ fileSize(a.sizeBytes) }}
+                    }
+                    @if (a.width && a.height) {
+                      · {{ a.width }}×{{ a.height }}
+                    }
+                    @if (a.durationMs) {
+                      · {{ duration(a.durationMs) }}
+                    }
+                  </p>
+
+                  @if (a.kind === 'video' || a.kind === 'audio') {
+                    @if (a.transcript) {
+                      <p class="app-text z-muted">Transkript: {{ a.transcript }}</p>
+                    } @else {
+                      <p class="app-text z-subtle">
+                        Hinweis: Ergänze für Barrierefreiheit ein Transkript oder Untertitel.
+                      </p>
+                    }
+                  }
+
+                  @if (canEdit()) {
+                    <z-field label="Alt-Text" [for]="'ms-alt-' + a.id">
+                      <input
+                        zInput
+                        [id]="'ms-alt-' + a.id"
+                        [value]="altDraft(a)"
+                        (input)="setAltDraft(a.id, $any($event.target).value)"
+                      />
+                    </z-field>
+                    <div class="ms-card-actions">
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [disabled]="!altDirty(a) || savingAltId() === a.id"
+                        [loading]="savingAltId() === a.id"
+                        (click)="saveAltText(a)"
+                      >
+                        Alt-Text speichern
+                      </button>
+                      <z-checkbox
+                        [checked]="a.selected"
+                        [disabled]="togglingId() === a.id"
+                        (checkedChange)="toggleSelected(a, $event)"
+                      >
+                        Für Post verwenden
+                      </z-checkbox>
+                    </div>
+                    <div class="ms-card-actions">
+                      @if (a.kind === 'image' && a.status === 'ready') {
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          (click)="animateFromImage(a)"
+                        >
+                          Aus Bild animieren (Image-to-Video)
+                        </button>
+                      }
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        [disabled]="deletingId() === a.id"
+                        [loading]="deletingId() === a.id"
+                        (click)="confirmDelete(a)"
+                      >
+                        Löschen
+                      </button>
+                    </div>
+                  } @else {
+                    <p class="app-text">
+                      <strong>Alt-Text:</strong> {{ a.altText || '–' }}
+                    </p>
+                    @if (a.selected) {
+                      <z-badge status="success" dot>Für Post ausgewählt</z-badge>
+                    }
+                  }
+                </article>
+              }
+            </div>
+          }
+        </section>
+      </div>
+    </z-panel>
+  `,
+})
+export class MediaStudio {
+  private readonly api = inject(Api);
+  private readonly dialog = inject(ZDialog);
+  private readonly toast = inject(ZToast);
+  private readonly session = inject(Session);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly draftId = input.required<string>();
+  private readonly promptInput = viewChild<ElementRef<HTMLTextAreaElement>>('promptInput');
+
+  protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
+  protected readonly mode = signal<MediaKind>('image');
+  protected readonly targetValue = signal('');
+  protected readonly selectedModel = signal('');
+  protected readonly style = signal('');
+  protected readonly prompt = signal('');
+  protected readonly negativePrompt = signal('');
+  protected readonly altText = signal('');
+  protected readonly aspectRatio = signal('16:9');
+  protected readonly durationSeconds = signal(5);
+  protected readonly includeVoiceover = signal(false);
+  protected readonly sourceAssetId = signal('');
+
+  // Optional audio section — collapsed and disabled by default!
+  protected readonly audioSectionOpen = signal(false);
+  protected readonly audioEnabled = signal(false);
+  protected readonly audioMode = signal<Exclude<MediaAudioMode, 'none'>>('tts');
+  protected readonly voiceId = signal('');
+  protected readonly attachAudioAssetId = signal('');
+  protected readonly muxWithVideo = signal(false);
+
+  protected readonly audioModeOptions: { value: Exclude<MediaAudioMode, 'none'>; label: string }[] =
+    [
+      { value: 'tts', label: AUDIO_MODE_LABEL.tts },
+      { value: 'sfx', label: AUDIO_MODE_LABEL.sfx },
+      { value: 'music', label: AUDIO_MODE_LABEL.music },
+    ];
+
+  // Busy guards
+  protected readonly suggesting = signal(false);
+  protected readonly generating = signal(false);
+  protected readonly uploading = signal(false);
+  protected readonly savingAltId = signal<string | null>(null);
+  protected readonly togglingId = signal<string | null>(null);
+  protected readonly deletingId = signal<string | null>(null);
+
+  // Per-asset inline Alt-Text drafts
+  private readonly altDrafts = signal<Record<string, string>>({});
+
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private destroyed = false;
+
+  protected readonly caps = resource({
+    loader: ({ abortSignal }) => this.api.mediaCapabilities(abortSignal),
+  });
+
+  protected readonly mediaRes = resource({
+    params: () => this.draftId(),
+    loader: ({ params, abortSignal }) => this.api.draftMedia(params, abortSignal),
+  });
+
+  protected readonly assets = computed<MediaAsset[]>(() => resourceValue(this.mediaRes)?.items ?? []);
+
+  protected readonly hasPendingAssets = computed(() =>
+    this.assets().some((a) => a.status === 'queued' || a.status === 'generating'),
+  );
+
+  protected readonly statusAnnouncement = computed(() => {
+    const pending = this.assets().filter(
+      (a) => a.status === 'queued' || a.status === 'generating',
+    ).length;
+    if (pending > 0) {
+      return `${pending} ${pending === 1 ? 'Medium wird' : 'Medien werden'} derzeit erstellt.`;
+    }
+    return '';
+  });
+
+  protected readonly ffmpegAvailable = computed(
+    () => resourceValue(this.caps)?.ffmpegAvailable ?? false,
+  );
+
+  protected readonly providersForMode = computed<MediaProviderInfo[]>(() => {
+    const kind = this.mode();
+    return (resourceValue(this.caps)?.providers ?? []).filter((p) => p.kinds.includes(kind));
+  });
+
+  protected readonly mcpOptionsForMode = computed(() => {
+    const kind = this.mode();
+    const servers: MCPServerStatus[] = resourceValue(this.caps)?.mcpServers ?? [];
+    const options: { value: string; label: string; enabled: boolean }[] = [];
+    for (const s of servers) {
+      for (const t of s.tools ?? []) {
+        if (t.kind === kind && t.allowed) {
+          options.push({
+            value: `mcp:${s.id}:${t.name}`,
+            label: `${s.name}: ${t.name} (MCP)${!s.enabled ? ' (deaktiviert)' : ''}`,
+            enabled: s.enabled,
+          });
+        }
+      }
+    }
+    return options;
+  });
+
+  protected readonly effectiveTarget = computed(() => {
+    const current = this.targetValue();
+    const parsed = parseTarget(current);
+    if (parsed?.type === 'provider') {
+      const ok = this.providersForMode().some(
+        (p) => p.id === parsed.providerId && p.enabled && p.configured,
+      );
+      if (ok) {
+        return current;
+      }
+    }
+    if (parsed?.type === 'mcp') {
+      const ok = this.mcpOptionsForMode().some((o) => o.value === current && o.enabled);
+      if (ok) {
+        return current;
+      }
+    }
+    const firstProv = this.providersForMode().find((p) => p.enabled && p.configured);
+    if (firstProv) {
+      return `provider:${firstProv.id}`;
+    }
+    const firstMcp = this.mcpOptionsForMode().find((o) => o.enabled);
+    return firstMcp ? firstMcp.value : '';
+  });
+
+  protected readonly hasAnyTarget = computed(() => this.effectiveTarget() !== '');
+
+  protected readonly activeProvider = computed<MediaProviderInfo | null>(() => {
+    const parsed = parseTarget(this.effectiveTarget());
+    if (parsed?.type !== 'provider') {
+      return null;
+    }
+    return this.providersForMode().find((p) => p.id === parsed.providerId) ?? null;
+  });
+
+  protected readonly targetHint = computed(() => {
+    const parsed = parseTarget(this.effectiveTarget());
+    if (parsed?.type === 'mcp') {
+      return `MCP-Tool „${parsed.mcpTool}“ auf Server „${parsed.mcpServerId}“.`;
+    }
+    const prov = this.activeProvider();
+    if (prov?.allowPrivate) {
+      return 'Hinweis: Dieser Provider erlaubt private/lokale Adressen.';
+    }
+    return 'Direkt-Provider oder erlaubtes MCP-Tool für diesen Modus.';
+  });
+
+  protected readonly effectiveModel = computed(() => {
+    const prov = this.activeProvider();
+    if (!prov || prov.models.length === 0) {
+      return '';
+    }
+    const current = this.selectedModel();
+    return prov.models.includes(current) ? current : prov.models[0];
+  });
+
+  protected readonly aspectRatioOptions = computed(() => {
+    const ratios = this.activeProvider()?.aspectRatios ?? [];
+    return ratios.length > 0 ? ratios : DEFAULT_ASPECT_RATIOS;
+  });
+
+  protected readonly maxDuration = computed(() => {
+    const max = this.activeProvider()?.maxDurationSeconds ?? 0;
+    return max > 0 ? max : 30;
+  });
+
+  protected readonly durationHint = computed(() => `Maximal ${this.maxDuration()}\u00a0Sekunden.`);
+
+  protected readonly readyImages = computed(() =>
+    this.assets().filter((a) => a.kind === 'image' && a.status === 'ready'),
+  );
+
+  protected readonly readyAudios = computed(() =>
+    this.assets().filter((a) => a.kind === 'audio' && a.status === 'ready'),
+  );
+
+  protected readonly sourceAsset = computed(() => {
+    const id = this.sourceAssetId();
+    return id ? (this.assets().find((a) => a.id === id) ?? null) : null;
+  });
+
+  /** Voice-capable provider id for loading TTS voices. */
+  protected readonly voiceProviderId = computed<string | undefined>(() => {
+    const needsVoices =
+      (this.mode() === 'audio' && this.audioMode() === 'tts') ||
+      (this.mode() === 'video' && this.audioEnabled() && this.audioMode() === 'tts');
+    if (!needsVoices) {
+      return undefined;
+    }
+    const active = this.activeProvider();
+    if (active?.supportsVoices && active.enabled && active.configured) {
+      return active.id;
+    }
+    const audioProv = (resourceValue(this.caps)?.providers ?? []).find(
+      (p) => p.supportsVoices && p.enabled && p.configured,
+    );
+    return audioProv?.id;
+  });
+
+  protected readonly voicesRes = resource({
+    params: () => this.voiceProviderId(),
+    loader: ({ params, abortSignal }) => this.api.mediaProviderVoices(params, abortSignal),
+  });
+
+  protected readonly voiceList = computed<MediaVoice[]>(
+    () => resourceValue(this.voicesRes)?.voices ?? [],
+  );
+
+  protected readonly voicesLoadingHint = computed(() => {
+    if (this.voicesRes.isLoading()) {
+      return 'Stimmen werden geladen…';
+    }
+    if (this.voicesRes.error()) {
+      return 'Stimmen konnten nicht geladen werden.';
+    }
+    return '';
+  });
+
+  protected readonly optionalAudioSummary = computed(() => {
+    if (!this.audioEnabled()) {
+      return 'Deaktiviert (optional)';
+    }
+    const parts = [AUDIO_MODE_LABEL[this.audioMode()]];
+    if (this.muxWithVideo() && this.ffmpegAvailable()) {
+      parts.push('Mux aktiv');
+    }
+    return parts.join(', ');
+  });
+
+  protected readonly canGenerate = computed(
+    () => this.hasAnyTarget() && this.prompt().trim().length > 0,
+  );
+
+  protected readonly generateButtonLabel = computed(() => {
+    switch (this.mode()) {
+      case 'image':
+        return 'Bild erzeugen';
+      case 'video':
+        return 'Video erzeugen';
+      case 'audio':
+        return 'Audio erzeugen';
+    }
+  });
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.stopPolling();
+    });
+
+    effect(() => {
+      if (this.hasPendingAssets()) {
+        this.schedulePoll();
+      } else {
+        this.stopPolling();
+      }
+    });
+  }
+
+  private schedulePoll(): void {
+    if (this.destroyed || this.pollTimer !== null) {
+      return;
+    }
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      if (!this.destroyed && this.hasPendingAssets()) {
+        this.mediaRes.reload();
+      }
+    }, POLL_INTERVAL_MS);
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer !== null) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  protected switchMode(value: string): void {
+    if (value !== 'image' && value !== 'video' && value !== 'audio') {
+      return;
+    }
+    this.mode.set(value);
+    this.targetValue.set('');
+    this.selectedModel.set('');
+  }
+
+  protected selectTarget(value: string): void {
+    this.targetValue.set(value);
+    this.selectedModel.set('');
+  }
+
+  protected updateDuration(raw: string): void {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 1) {
+      this.durationSeconds.set(Math.min(Math.round(n), this.maxDuration()));
+    }
+  }
+
+  protected clearSourceAsset(): void {
+    this.sourceAssetId.set('');
+  }
+
+  protected animateFromImage(asset: MediaAsset): void {
+    this.mode.set('video');
+    this.sourceAssetId.set(asset.id);
+    if (!this.altText().trim() && asset.altText) {
+      this.altText.set(`Animiert: ${asset.altText}`);
+    }
+    this.targetValue.set('');
+    queueMicrotask(() => {
+      this.promptInput()?.nativeElement.focus();
+    });
+  }
+
+  protected async suggestPrompt(): Promise<void> {
+    if (this.suggesting()) {
+      return;
+    }
+    this.suggesting.set(true);
+    try {
+      const suggestion = await this.api.suggestMediaPrompt(this.draftId(), {
+        kind: this.mode(),
+        includeVoiceover:
+          (this.mode() === 'video' || this.mode() === 'audio') && this.includeVoiceover(),
+        style: this.style().trim() || undefined,
+      });
+      this.prompt.set(suggestion.prompt);
+      if (suggestion.negativePrompt !== undefined) {
+        this.negativePrompt.set(suggestion.negativePrompt);
+      }
+      if (suggestion.altText) {
+        this.altText.set(suggestion.altText);
+      }
+      if (suggestion.aspectRatio) {
+        this.aspectRatio.set(suggestion.aspectRatio);
+      }
+      if (suggestion.durationSeconds && suggestion.durationSeconds > 0) {
+        this.durationSeconds.set(suggestion.durationSeconds);
+      }
+      if (suggestion.voiceoverScript) {
+        if (this.mode() === 'audio') {
+          this.prompt.set(suggestion.voiceoverScript);
+        } else if (this.mode() === 'video') {
+          this.audioSectionOpen.set(true);
+          this.audioEnabled.set(true);
+          this.toast.info('Voiceover-Skript vorgeschlagen. Audio-Sektion wurde geöffnet.');
+        }
+      }
+      this.toast.success('Prompt-Vorschlag übernommen');
+    } catch (e) {
+      this.toast.error(`Vorschlag fehlgeschlagen: ${actionErrorMessage(e)}`);
+    } finally {
+      this.suggesting.set(false);
+    }
+  }
+
+  protected async generate(): Promise<void> {
+    if (this.generating() || !this.canGenerate()) {
+      return;
+    }
+    const parsed = parseTarget(this.effectiveTarget());
+    if (!parsed) {
+      return;
+    }
+    const req: MediaGenerateRequest = {
+      kind: this.mode(),
+      prompt: this.prompt().trim(),
+      altText: this.altText().trim() || undefined,
+    };
+    if (parsed.type === 'provider') {
+      req.provider = parsed.providerId;
+      if (this.effectiveModel()) {
+        req.model = this.effectiveModel();
+      }
+    } else {
+      req.mcpServerId = parsed.mcpServerId;
+      req.mcpTool = parsed.mcpTool;
+    }
+    if (this.mode() !== 'audio') {
+      req.negativePrompt = this.negativePrompt().trim() || undefined;
+      req.aspectRatio = this.aspectRatio() || undefined;
+    }
+    if (this.mode() === 'video') {
+      req.durationSeconds = this.durationSeconds();
+      if (this.sourceAssetId()) {
+        req.sourceAssetId = this.sourceAssetId();
+      }
+      if (this.audioEnabled()) {
+        req.audioMode = this.audioMode();
+        if (this.attachAudioAssetId()) {
+          req.attachAudioAssetId = this.attachAudioAssetId();
+        }
+        if (this.audioMode() === 'tts' && this.voiceId()) {
+          req.voiceId = this.voiceId();
+        }
+        req.muxWithVideo = this.muxWithVideo() && this.ffmpegAvailable();
+      }
+    } else if (this.mode() === 'audio') {
+      req.audioMode = this.audioMode();
+      if (this.audioMode() === 'tts' && this.voiceId()) {
+        req.voiceId = this.voiceId();
+      } else if (this.audioMode() !== 'tts') {
+        req.durationSeconds = this.durationSeconds();
+      }
+    }
+
+    this.generating.set(true);
+    try {
+      await this.api.generateMedia(this.draftId(), req);
+      this.toast.success('Medienerzeugung gestartet');
+      this.mediaRes.reload();
+    } catch (e) {
+      this.toast.error(`Erzeugung fehlgeschlagen: ${actionErrorMessage(e)}`);
+    } finally {
+      this.generating.set(false);
+    }
+  }
+
+  protected async uploadFile(inputEl: HTMLInputElement): Promise<void> {
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
+    if (!file || this.uploading()) {
+      return;
+    }
+    this.uploading.set(true);
+    try {
+      await this.api.uploadMedia(this.draftId(), file, {
+        filename: file.name,
+        altText: this.altText().trim() || undefined,
+      });
+      this.toast.success(`Datei „${file.name}“ hochgeladen`);
+      this.mediaRes.reload();
+    } catch (e) {
+      this.toast.error(`Upload fehlgeschlagen: ${actionErrorMessage(e)}`);
+    } finally {
+      this.uploading.set(false);
+    }
+  }
+
+  protected altDraft(asset: MediaAsset): string {
+    const drafts = this.altDrafts();
+    return asset.id in drafts ? drafts[asset.id] : asset.altText;
+  }
+
+  protected setAltDraft(id: string, value: string): void {
+    this.altDrafts.update((cur) => ({ ...cur, [id]: value }));
+  }
+
+  protected altDirty(asset: MediaAsset): boolean {
+    const drafts = this.altDrafts();
+    return asset.id in drafts && drafts[asset.id] !== asset.altText;
+  }
+
+  protected async saveAltText(asset: MediaAsset): Promise<void> {
+    if (!this.altDirty(asset) || this.savingAltId()) {
+      return;
+    }
+    const nextAlt = this.altDraft(asset);
+    this.savingAltId.set(asset.id);
+    try {
+      await this.api.updateMedia(asset.id, { altText: nextAlt });
+      this.altDrafts.update((cur) => {
+        const copy = { ...cur };
+        delete copy[asset.id];
+        return copy;
+      });
+      this.toast.success('Alt-Text gespeichert');
+      this.mediaRes.reload();
+    } catch (e) {
+      this.toast.error(`Alt-Text nicht gespeichert: ${actionErrorMessage(e)}`);
+    } finally {
+      this.savingAltId.set(null);
+    }
+  }
+
+  protected async toggleSelected(asset: MediaAsset, selected: boolean): Promise<void> {
+    if (this.togglingId()) {
+      return;
+    }
+    this.togglingId.set(asset.id);
+    try {
+      await this.api.updateMedia(asset.id, { selected });
+      this.mediaRes.reload();
+    } catch (e) {
+      this.toast.error(`Auswahl nicht geändert: ${actionErrorMessage(e)}`);
+    } finally {
+      this.togglingId.set(null);
+    }
+  }
+
+  protected confirmDelete(asset: MediaAsset): void {
+    if (this.deletingId()) {
+      return;
+    }
+    this.dialog
+      .confirm({
+        title: 'Medium löschen?',
+        body: 'Das Medium wird dauerhaft vom Entwurf entfernt.',
+        confirmLabel: 'Medium löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      })
+      .subscribe(async (ok) => {
+        if (!ok || this.deletingId()) {
+          return;
+        }
+        this.deletingId.set(asset.id);
+        try {
+          await this.api.deleteMedia(asset.id);
+          if (this.sourceAssetId() === asset.id) {
+            this.sourceAssetId.set('');
+          }
+          if (this.attachAudioAssetId() === asset.id) {
+            this.attachAudioAssetId.set('');
+          }
+          this.toast.success('Medium gelöscht');
+          this.mediaRes.reload();
+        } catch (e) {
+          this.toast.error(`Nicht gelöscht: ${actionErrorMessage(e)}`);
+        } finally {
+          this.deletingId.set(null);
+        }
+      });
+  }
+
+  protected mediaUrl(id: string): string {
+    return this.api.mediaUrl(id);
+  }
+  protected statusBadge(s: string) {
+    return statusOf(MEDIA_STATUS, s);
+  }
+  protected kindLabel(k: MediaKind): string {
+    return MEDIA_KIND_LABEL[k] ?? k;
+  }
+  protected sourceLabel(s: string): string {
+    return MEDIA_SOURCE_LABEL[s] ?? s;
+  }
+  protected originText(a: MediaAsset): string {
+    if (a.source === 'mcp') {
+      return [a.mcpServerId, a.mcpTool].filter(Boolean).join(' / ') || 'MCP';
+    }
+    if (a.source === 'upload') {
+      return 'Eigener Upload';
+    }
+    return [a.provider, a.model].filter(Boolean).join(' · ') || '–';
+  }
+  protected cardLabel(a: MediaAsset): string {
+    return `${this.kindLabel(a.kind)}: ${a.altText || this.statusBadge(a.status).label}`;
+  }
+  protected readonly fileSize = formatFileSize;
+  protected readonly duration = formatDuration;
+}

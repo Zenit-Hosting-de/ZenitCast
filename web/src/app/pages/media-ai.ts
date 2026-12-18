@@ -1,0 +1,657 @@
+import { Component, computed, inject, resource, signal } from '@angular/core';
+import {
+  ZAlert,
+  ZBadge,
+  ZButton,
+  ZDialog,
+  ZDisclosure,
+  ZEmptyState,
+  ZField,
+  ZInput,
+  ZPageHeader,
+  ZPanel,
+  ZTable,
+  ZTableContainer,
+  ZToast,
+} from 'zenit-ui';
+import { Api } from '../core/api';
+import { formatDateTime } from '../core/format';
+import {
+  MCPServerSecretRequest,
+  MCPServerStatus,
+  MediaKind,
+  MediaProviderInfo,
+} from '../core/models';
+import { Session } from '../core/session';
+import { actionErrorMessage } from '../shared/action-error';
+import { LoadError } from '../shared/load-error';
+import { Loading } from '../shared/loading';
+import { resourceValue } from '../shared/resource';
+
+const KIND_LABEL: Record<MediaKind, string> = {
+  image: 'Bild',
+  video: 'Video',
+  audio: 'Audio',
+};
+
+interface SecretFormState {
+  token: string;
+  headersJson: string;
+  envJson: string;
+}
+
+const EMPTY_SECRET: SecretFormState = {
+  token: '',
+  headersJson: '',
+  envJson: '',
+};
+
+function parseStringMap(raw: string, fieldLabel: string): Record<string, string> | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error(`${fieldLabel} muss gültiges JSON sein.`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${fieldLabel} muss ein JSON-Objekt (Schlüssel → Wert) sein.`);
+  }
+  const result: Record<string, string> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (typeof v !== 'string') {
+      throw new Error(`Der Wert für „${k}“ in ${fieldLabel} muss ein Text sein.`);
+    }
+    result[k] = v;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+/**
+ * AI Media & MCP management page (/media-ai): overview of direct media
+ * providers (write-only API keys for ADMIN) and MCP servers (probe, tool
+ * discovery and write-only secrets for ADMIN).
+ */
+@Component({
+  selector: 'app-media-ai-page',
+  imports: [
+    LoadError,
+    Loading,
+    ZAlert,
+    ZBadge,
+    ZButton,
+    ZDisclosure,
+    ZEmptyState,
+    ZField,
+    ZInput,
+    ZPageHeader,
+    ZPanel,
+    ZTable,
+    ZTableContainer,
+  ],
+  template: `
+    <z-page-header
+      title="Medien-KI &amp; MCP"
+      sub="Direkt-Provider für Bild, Video und Audio sowie angebundene MCP-Server-Tools."
+    />
+
+    @if (caps.hasValue() && !ffmpegAvailable()) {
+      <z-alert status="info" icon="info" title="ffmpeg ist auf dem Server nicht verfügbar">
+        Audio-Spuren können weiterhin separat erzeugt werden. Das automatische Zusammenführen (Mux)
+        von Video und Audio ist deaktiviert, bis ffmpeg installiert ist.
+      </z-alert>
+    }
+
+    <section class="app-content" aria-labelledby="media-providers-heading">
+      <h2 id="media-providers-heading" class="app-subheading">Direkt-Provider</h2>
+
+      @if (caps.error()) {
+        <app-load-error
+          [error]="caps.error()"
+          title="Direkt-Provider konnten nicht geladen werden"
+          (retry)="caps.reload()"
+        />
+      } @else if (caps.isLoading() && !caps.hasValue()) {
+        <app-loading label="Direkt-Provider werden geladen" />
+      } @else if (providers().length === 0) {
+        <z-panel title="Keine Direkt-Provider" headingLevel="3">
+          <z-empty-state title="Kein Medien-Provider konfiguriert">
+            Hinterlege Medien-Provider in der Konfiguration, um Bilder, Videos oder Audio direkt zu
+            erzeugen.
+          </z-empty-state>
+        </z-panel>
+      } @else {
+        <div class="app-columns">
+          @for (p of providers(); track p.id) {
+            <z-panel [title]="p.displayName" headingLevel="3">
+              <div class="app-content">
+                <div class="z-cluster">
+                  <z-badge [status]="p.enabled ? 'success' : 'neutral'" dot>{{
+                    p.enabled ? 'Aktiv' : 'Deaktiviert'
+                  }}</z-badge>
+                  <z-badge [status]="p.configured ? 'success' : 'warning'" dot>{{
+                    p.configured ? 'Konfiguriert' : 'Kein Schlüssel'
+                  }}</z-badge>
+                  @if (p.allowPrivate) {
+                    <z-badge status="warning">Private Adressen erlaubt</z-badge>
+                  }
+                </div>
+
+                @if (p.error) {
+                  <z-alert status="danger" icon="error" title="Hinweis des Providers">
+                    {{ p.error }}
+                  </z-alert>
+                }
+
+                <dl class="app-facts">
+                  <dt>ID</dt>
+                  <dd class="z-mono">{{ p.id }}</dd>
+                  <dt>Medienarten</dt>
+                  <dd>
+                    <span class="z-cluster">
+                      @for (k of p.kinds; track k) {
+                        <z-badge status="neutral">{{ kindLabel(k) }}</z-badge>
+                      } @empty {
+                        –
+                      }
+                    </span>
+                  </dd>
+                  <dt>Modelle</dt>
+                  <dd class="z-mono">{{ p.models.length ? p.models.join(', ') : '–' }}</dd>
+                  <dt>Seitenverhältnisse</dt>
+                  <dd class="z-mono">
+                    {{ p.aspectRatios.length ? p.aspectRatios.join(', ') : '–' }}
+                  </dd>
+                  @if (p.maxDurationSeconds > 0) {
+                    <dt>Max. Dauer</dt>
+                    <dd class="z-mono">{{ p.maxDurationSeconds }}&nbsp;s</dd>
+                  }
+                  <dt>Funktionen</dt>
+                  <dd>{{ capabilitiesText(p) }}</dd>
+                </dl>
+
+                @if (isAdmin()) {
+                  <z-disclosure
+                    title="API-Schlüssel verwalten"
+                    [summary]="p.configured ? 'Hinterlegt (write-only)' : 'Nicht hinterlegt'"
+                  >
+                    <div class="app-form">
+                      <p class="app-text z-subtle">
+                        Der Schlüssel wird verschlüsselt gespeichert und niemals wieder angezeigt.
+                      </p>
+                      <z-field
+                        label="API-Schlüssel"
+                        [for]="'provider-key-' + p.id"
+                        hint="Nur zum Setzen oder Ersetzen."
+                      >
+                        <input
+                          zInput
+                          mono
+                          type="password"
+                          autocomplete="new-password"
+                          [id]="'provider-key-' + p.id"
+                          [value]="keyDraft(p.id)"
+                          (input)="setKeyDraft(p.id, $any($event.target).value)"
+                        />
+                      </z-field>
+                      <div class="z-cluster">
+                        <button
+                          zBtn="primary"
+                          size="sm"
+                          type="button"
+                          [disabled]="!keyDraft(p.id).trim() || savingKeyId() === p.id"
+                          [loading]="savingKeyId() === p.id"
+                          (click)="saveProviderKey(p)"
+                        >
+                          Schlüssel speichern
+                        </button>
+                        @if (p.configured) {
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            [disabled]="deletingKeyId() === p.id"
+                            [loading]="deletingKeyId() === p.id"
+                            (click)="confirmDeleteProviderKey(p)"
+                          >
+                            Schlüssel löschen
+                          </button>
+                        }
+                      </div>
+                    </div>
+                  </z-disclosure>
+                }
+              </div>
+            </z-panel>
+          }
+        </div>
+      }
+    </section>
+
+    <section class="app-content" aria-labelledby="mcp-servers-heading">
+      <div class="app-row">
+        <h2 id="mcp-servers-heading" class="app-subheading">MCP-Server</h2>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [loading]="serversRes.isLoading()"
+          (click)="serversRes.reload()"
+        >
+          Aktualisieren
+        </button>
+      </div>
+
+      @if (serversRes.error()) {
+        <app-load-error
+          [error]="serversRes.error()"
+          title="MCP-Server konnten nicht geladen werden"
+          (retry)="serversRes.reload()"
+        />
+      } @else if (serversRes.isLoading() && !serversRes.hasValue()) {
+        <app-loading label="MCP-Server werden geladen" />
+      } @else if (servers().length === 0) {
+        <z-panel title="Keine MCP-Server" headingLevel="3">
+          <z-empty-state title="Kein MCP-Server konfiguriert">
+            Konfiguriere MCP-Server in den Einstellungen, um externe Medien-Tools über das Model
+            Context Protocol einzubinden.
+          </z-empty-state>
+        </z-panel>
+      } @else {
+        @for (s of servers(); track s.id) {
+          <z-panel [title]="s.name" headingLevel="3">
+            <div class="app-content">
+              <div class="z-cluster">
+                <z-badge [status]="s.enabled ? 'success' : 'neutral'" dot>{{
+                  s.enabled ? 'Aktiv' : 'Deaktiviert'
+                }}</z-badge>
+                <z-badge [status]="serverHealthBadge(s)" dot>{{
+                  serverHealthLabel(s)
+                }}</z-badge>
+                <z-badge status="neutral">{{ s.transport }}</z-badge>
+                <z-badge [status]="s.configured ? 'info' : 'neutral'">{{
+                  s.configured ? 'Zugangsdaten gesetzt' : 'Keine Zugangsdaten'
+                }}</z-badge>
+                @if (s.allowPrivate) {
+                  <z-badge status="warning">Private Adressen erlaubt</z-badge>
+                }
+              </div>
+
+              <dl class="app-facts">
+                <dt>ID</dt>
+                <dd class="z-mono">{{ s.id }}</dd>
+                <dt>Zuletzt geprüft</dt>
+                <dd class="z-mono">{{ date(s.probedAt) }}</dd>
+                <dt>Statusmeldung</dt>
+                <dd>{{ s.message || '–' }}</dd>
+                <dt>Erlaubte Tools</dt>
+                <dd class="z-mono">
+                  {{ s.allowedTools.length }} ({{ s.tools.length }} entdeckt)
+                </dd>
+              </dl>
+
+              @if (isAdmin()) {
+                <div class="z-cluster">
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    [loading]="probingId() === s.id"
+                    [disabled]="probingId() === s.id"
+                    (click)="probeServer(s)"
+                  >
+                    Verbindung &amp; Tools testen<span class="z-visually-hidden">
+                      ({{ s.name }})</span
+                    >
+                  </button>
+                </div>
+              }
+
+              @if (s.tools.length === 0) {
+                <p class="app-text z-subtle">
+                  Keine Tools entdeckt. Teste die Verbindung, um die verfügbaren Tools per
+                  <span class="z-mono">tools/list</span> abzurufen.
+                </p>
+              } @else {
+                <z-table-container [ariaLabel]="'Entdeckte Tools von ' + s.name">
+                  <table zTable>
+                    <thead>
+                      <tr>
+                        <th scope="col">Tool</th>
+                        <th scope="col">Beschreibung</th>
+                        <th scope="col">Typ</th>
+                        <th scope="col">Freigabe</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (t of s.tools; track t.name) {
+                        <tr>
+                          <th scope="row" class="z-mono">{{ t.name }}</th>
+                          <td>{{ t.description || '–' }}</td>
+                          <td>
+                            <z-badge status="info">{{ kindLabel(t.kind) }}</z-badge>
+                          </td>
+                          <td>
+                            <z-badge [status]="t.allowed ? 'success' : 'neutral'" dot>{{
+                              t.allowed ? 'Erlaubt' : 'Nicht erlaubt'
+                            }}</z-badge>
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </z-table-container>
+              }
+
+              @if (isAdmin()) {
+                <z-disclosure
+                  title="Secret / Zugangsdaten verwalten"
+                  [summary]="s.configured ? 'Hinterlegt (write-only)' : 'Nicht hinterlegt'"
+                >
+                  <div class="app-form">
+                    <p class="app-text z-subtle">
+                      Token, HTTP-Header und Umgebungsvariablen werden verschlüsselt gespeichert und
+                      nie wieder im Klartext zurückgegeben.
+                    </p>
+                    <z-field
+                      label="Bearer-Token (optional)"
+                      [for]="'mcp-token-' + s.id"
+                    >
+                      <input
+                        zInput
+                        mono
+                        type="password"
+                        autocomplete="new-password"
+                        [id]="'mcp-token-' + s.id"
+                        [value]="secretDraft(s.id).token"
+                        (input)="updateSecretDraft(s.id, 'token', $any($event.target).value)"
+                      />
+                    </z-field>
+                    <z-field
+                      label="Header als JSON (optional)"
+                      [for]="'mcp-headers-' + s.id"
+                      hint="Beispiel: {&quot;X-Api-Key&quot;: &quot;…&quot;}"
+                    >
+                      <textarea
+                        zInput
+                        mono
+                        rows="2"
+                        [id]="'mcp-headers-' + s.id"
+                        [value]="secretDraft(s.id).headersJson"
+                        (input)="updateSecretDraft(s.id, 'headersJson', $any($event.target).value)"
+                      ></textarea>
+                    </z-field>
+                    <z-field
+                      label="Umgebungsvariablen (env) als JSON (optional)"
+                      [for]="'mcp-env-' + s.id"
+                      hint="Beispiel: {&quot;API_KEY&quot;: &quot;…&quot;}"
+                    >
+                      <textarea
+                        zInput
+                        mono
+                        rows="2"
+                        [id]="'mcp-env-' + s.id"
+                        [value]="secretDraft(s.id).envJson"
+                        (input)="updateSecretDraft(s.id, 'envJson', $any($event.target).value)"
+                      ></textarea>
+                    </z-field>
+                    <div class="z-cluster">
+                      <button
+                        zBtn="primary"
+                        size="sm"
+                        type="button"
+                        [disabled]="!hasSecretInput(s.id) || savingSecretId() === s.id"
+                        [loading]="savingSecretId() === s.id"
+                        (click)="saveServerSecret(s)"
+                      >
+                        Secret speichern
+                      </button>
+                      @if (s.configured) {
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [disabled]="deletingSecretId() === s.id"
+                          [loading]="deletingSecretId() === s.id"
+                          (click)="confirmDeleteServerSecret(s)"
+                        >
+                          Secret löschen
+                        </button>
+                      }
+                    </div>
+                  </div>
+                </z-disclosure>
+              }
+            </div>
+          </z-panel>
+        }
+      }
+    </section>
+  `,
+})
+export class MediaAiPage {
+  private readonly api = inject(Api);
+  private readonly dialog = inject(ZDialog);
+  private readonly toast = inject(ZToast);
+  private readonly session = inject(Session);
+
+  protected readonly isAdmin = this.session.isAdmin;
+  protected readonly date = formatDateTime;
+
+  protected readonly caps = resource({
+    loader: ({ abortSignal }) => this.api.mediaCapabilities(abortSignal),
+  });
+  protected readonly serversRes = resource({
+    loader: ({ abortSignal }) => this.api.mcpServers(abortSignal),
+  });
+
+  protected readonly providers = computed<MediaProviderInfo[]>(
+    () => resourceValue(this.caps)?.providers ?? [],
+  );
+  protected readonly ffmpegAvailable = computed(
+    () => resourceValue(this.caps)?.ffmpegAvailable ?? false,
+  );
+  protected readonly servers = computed<MCPServerStatus[]>(
+    () => resourceValue(this.serversRes)?.servers ?? [],
+  );
+
+  // Write-only form drafts (cleared immediately after save)
+  private readonly keyDrafts = signal<Record<string, string>>({});
+  private readonly secretDrafts = signal<Record<string, SecretFormState>>({});
+
+  // Busy guards
+  protected readonly savingKeyId = signal<string | null>(null);
+  protected readonly deletingKeyId = signal<string | null>(null);
+  protected readonly probingId = signal<string | null>(null);
+  protected readonly savingSecretId = signal<string | null>(null);
+  protected readonly deletingSecretId = signal<string | null>(null);
+
+  protected kindLabel(kind: MediaKind): string {
+    return KIND_LABEL[kind] ?? kind;
+  }
+
+  protected capabilitiesText(p: MediaProviderInfo): string {
+    const flags: string[] = [];
+    if (p.supportsImageToVideo) {
+      flags.push('Image-to-Video');
+    }
+    if (p.supportsVoices) {
+      flags.push('Stimmenauswahl');
+    }
+    return flags.length ? flags.join(', ') : 'Standard';
+  }
+
+  protected serverHealthLabel(s: MCPServerStatus): string {
+    if (!s.probedAt) {
+      return 'Nicht geprüft';
+    }
+    return s.healthy ? 'Erreichbar' : 'Nicht erreichbar';
+  }
+
+  protected serverHealthBadge(s: MCPServerStatus): 'success' | 'danger' | 'neutral' {
+    if (!s.probedAt) {
+      return 'neutral';
+    }
+    return s.healthy ? 'success' : 'danger';
+  }
+
+  protected keyDraft(id: string): string {
+    return this.keyDrafts()[id] ?? '';
+  }
+
+  protected setKeyDraft(id: string, value: string): void {
+    this.keyDrafts.update((cur) => ({ ...cur, [id]: value }));
+  }
+
+  protected async saveProviderKey(provider: MediaProviderInfo): Promise<void> {
+    const apiKey = this.keyDraft(provider.id).trim();
+    if (!apiKey || this.savingKeyId()) {
+      return;
+    }
+    this.savingKeyId.set(provider.id);
+    try {
+      await this.api.setMediaProviderKey(provider.id, apiKey);
+      this.setKeyDraft(provider.id, '');
+      this.toast.success(`API-Schlüssel für ${provider.displayName} gespeichert`);
+      this.caps.reload();
+    } catch (e) {
+      this.toast.error(`Schlüssel nicht gespeichert: ${actionErrorMessage(e)}`);
+    } finally {
+      this.savingKeyId.set(null);
+    }
+  }
+
+  protected confirmDeleteProviderKey(provider: MediaProviderInfo): void {
+    if (this.deletingKeyId()) {
+      return;
+    }
+    this.dialog
+      .confirm({
+        title: `API-Schlüssel für ${provider.displayName} löschen?`,
+        body: 'Der gespeicherte Schlüssel wird entfernt. Neue Generierungen mit diesem Provider sind danach erst nach erneuter Eingabe möglich.',
+        confirmLabel: 'Schlüssel löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      })
+      .subscribe(async (ok) => {
+        if (!ok || this.deletingKeyId()) {
+          return;
+        }
+        this.deletingKeyId.set(provider.id);
+        try {
+          await this.api.deleteMediaProviderKey(provider.id);
+          this.toast.success(`API-Schlüssel für ${provider.displayName} gelöscht`);
+          this.caps.reload();
+        } catch (e) {
+          this.toast.error(`Schlüssel nicht gelöscht: ${actionErrorMessage(e)}`);
+        } finally {
+          this.deletingKeyId.set(null);
+        }
+      });
+  }
+
+  protected async probeServer(server: MCPServerStatus): Promise<void> {
+    if (this.probingId()) {
+      return;
+    }
+    this.probingId.set(server.id);
+    try {
+      const updated = await this.api.probeMcpServer(server.id);
+      this.toast.show(
+        updated.healthy
+          ? `${server.name}: erreichbar (${updated.tools.length} Tools)`
+          : `${server.name}: ${updated.message || 'nicht erreichbar'}`,
+        { status: updated.healthy ? 'success' : 'warning' },
+      );
+      this.serversRes.reload();
+      this.caps.reload();
+    } catch (e) {
+      this.toast.error(`Prüfung fehlgeschlagen: ${actionErrorMessage(e)}`);
+    } finally {
+      this.probingId.set(null);
+    }
+  }
+
+  protected secretDraft(id: string): SecretFormState {
+    return this.secretDrafts()[id] ?? EMPTY_SECRET;
+  }
+
+  protected updateSecretDraft(
+    id: string,
+    field: keyof SecretFormState,
+    value: string,
+  ): void {
+    this.secretDrafts.update((cur) => ({
+      ...cur,
+      [id]: { ...(cur[id] ?? EMPTY_SECRET), [field]: value },
+    }));
+  }
+
+  protected hasSecretInput(id: string): boolean {
+    const d = this.secretDraft(id);
+    return !!(d.token.trim() || d.headersJson.trim() || d.envJson.trim());
+  }
+
+  protected async saveServerSecret(server: MCPServerStatus): Promise<void> {
+    if (this.savingSecretId() || !this.hasSecretInput(server.id)) {
+      return;
+    }
+    const draft = this.secretDraft(server.id);
+    let body: MCPServerSecretRequest;
+    try {
+      body = {
+        token: draft.token.trim() || undefined,
+        headers: parseStringMap(draft.headersJson, 'Header'),
+        env: parseStringMap(draft.envJson, 'Umgebungsvariablen'),
+      };
+    } catch (err) {
+      this.toast.error(err instanceof Error ? err.message : 'Ungültige JSON-Eingabe.');
+      return;
+    }
+    this.savingSecretId.set(server.id);
+    try {
+      await this.api.setMcpServerSecret(server.id, body);
+      this.secretDrafts.update((cur) => ({ ...cur, [server.id]: { ...EMPTY_SECRET } }));
+      this.toast.success(`Secret für ${server.name} gespeichert`);
+      this.serversRes.reload();
+      this.caps.reload();
+    } catch (e) {
+      this.toast.error(`Secret nicht gespeichert: ${actionErrorMessage(e)}`);
+    } finally {
+      this.savingSecretId.set(null);
+    }
+  }
+
+  protected confirmDeleteServerSecret(server: MCPServerStatus): void {
+    if (this.deletingSecretId()) {
+      return;
+    }
+    this.dialog
+      .confirm({
+        title: `Secret für ${server.name} löschen?`,
+        body: 'Gespeicherte Tokens, Header und Umgebungsvariablen dieses MCP-Servers werden entfernt.',
+        confirmLabel: 'Secret löschen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      })
+      .subscribe(async (ok) => {
+        if (!ok || this.deletingSecretId()) {
+          return;
+        }
+        this.deletingSecretId.set(server.id);
+        try {
+          await this.api.deleteMcpServerSecret(server.id);
+          this.toast.success(`Secret für ${server.name} gelöscht`);
+          this.serversRes.reload();
+          this.caps.reload();
+        } catch (e) {
+          this.toast.error(`Secret nicht gelöscht: ${actionErrorMessage(e)}`);
+        } finally {
+          this.deletingSecretId.set(null);
+        }
+      });
+  }
+}
