@@ -332,6 +332,7 @@ Im Entwurfs-Editor findest du das **Medien-Studio** für Bilder, Videos und opti
 - **Audio (optional) & Muxing:** Der Tab **Audio (optional)** sowie der eingeklappte Bereich **Audio / Voiceover hinzufügen** sind standardmäßig deaktiviert. Erzeuge Sprachausgabe (TTS, inkl. Stimmenauswahl), Soundeffekte (SFX) oder Musik nur bei Bedarf. Ist `ffmpeg` auf dem Server verfügbar, lassen sich Video und Audio automatisch oder nachträglich an jedem fertigen Video über **Mit Audio zusammenführen** verbinden; ohne `ffmpeg` erscheint ein Hinweis, und Audio kann weiterhin separat gespeichert werden.
 - **Galerie, Auswahl & Barrierefreiheit:** Die Galerie zeigt oben den Badge **X ausgewählt für Post** (oder **0 ausgewählt**) sowie **Alt-Text fehlt** an ausgewählten Bildern/Videos ohne Alternativtext. Die Reihenfolge änderst du mit **Nach oben** / **Nach unten**, fehlgeschlagene Assets startest du direkt mit **Erneut versuchen** neu. Pflege den **Alt-Text** direkt bei der Generierung oder nachträglich an jedem Asset (**Alt-Text speichern**); Änderungen aktualisieren die Entwurfs-Validierung live.
 - **Verwaltung (`/media-ai`):** Auf der Seite **Medien-KI & MCP** sehen Admins oben eine KPI-Status-Übersicht (aktive Direkt-Provider, konfigurierte MCP-Server, freigegebene Tools, FFmpeg-Muxing) und den Schnelllink **Medien-Konfiguration öffnen** (`/settings`). API-Schlüssel (`media.provider`) und MCP-Secrets (`token`, `headers`, `env`) werden dort nur schreibend und verschlüsselt hinterlegt. Mit **Prüfen** (einzeln) oder **Alle MCP-Server testen** (alle aktiven Server auf einmal) fragen Admins verfügbare Tools inkl. Protokoll-/Latenz-Diagnose ab. Die Tool-Liste bietet das Feld **Tools filtern** sowie einen aufklappbaren **`inputSchema`**-Inspektor; ausführbar sind nur Tools, die in der Konfiguration `media` unter `allowedTools` stehen.
+- **S3 Object Storage & 60-Tage-Aufbewahrung (`/media-ai`):** Im Abschnitt **S3 Object Storage & 60-Tage-Aufbewahrung** siehst du das aktive Speicher-Backend (**Lokal**, **S3** oder **Hybrid (S3 + lokal)**), Bucket, Endpoint, Region, Präfix und die automatische Aufbewahrungsdauer (Standard **60 Tage** über S3 und lokalen Speicher). Admins können dort S3-Zugangsdaten (`accessKeyId`, `secretAccessKey`, optionales `sessionToken`) verschlüsselt hinterlegen oder entfernen und mit **S3-Verbindung testen** einen Live-Schreib-/Lese-/Lösch-Test auslösen.
 
 ## 7. Freigabe
 
@@ -651,6 +652,14 @@ werden dann nicht abgerufen und geplante Posts nicht veröffentlicht. Prüf den 
 
 **Plattform-Metriken** werden nach 1 Stunde, 24 Stunden, 7 Tagen und danach wöchentlich bis 30 Tage abgefragt und als
 Momentaufnahmen gespeichert. Was es gibt, hängt von der Plattform ab (siehe [10](#10-plattformen-verbinden)).
+
+### Insights & Autopilot (`/insights`)
+
+Auf der Seite **Insights & Autopilot** wertet ZenitCast deine veröffentlichten Beiträge plattformübergreifend aus (Standard: **60 Tage**, filterbar nach Zeitraum und Plattform):
+
+- **Kennzahlen & Empfehlungen:** Übersicht über veröffentlichte Posts, Impressionen, Interaktionen und den Ø Beliebtheits-Score sowie datenbasierte deutsche **Empfehlungen („Was am besten funktioniert“)** ab 3 Beiträgen mit Metriken.
+- **Vergleiche & Zeitfenster:** Tabellen für **Beliebteste Beiträge (Top-Posts)**, **Medientyp-Performance**, **Plattform-Performance**, **KI-Provider-Performance**, **Top-Hashtags**, **Beste Posting-Zeiten** und den **Täglichen Verlauf**.
+- **Täglicher Post (Autopilot):** Zeigt Status (**Aktiv** / **Pausiert**), geplante Uhrzeit samt Zeitzone, Rückblick-Fenster, Tageslimit, Zielplattformen, bevorzugten Medientyp (`auto` wählt den erfolgreichsten Medientyp aus den 60-Tage-Insights), **Auto-Freigabe: Aus (Sicher)** als Standard sowie die Historie der Läufe. Editoren können über **Manuell auslösen** sofort einen Lauf mit optionalem Themen-Hinweis, Medientyp und optionalem Audio starten (Reviewer sehen den Bereich schreibgeschützt).
 
 Für den Betrieb gibt es `GET /metrics` im Prometheus-Format sowie `/healthz` und `/readyz`.
 

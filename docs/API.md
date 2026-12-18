@@ -142,8 +142,24 @@ When the media service is not configured (`Media == nil`), all endpoints below r
 | POST | `/api/mcp/servers/{id}/probe` | A | Runs MCP `initialize` + `tools/list`, audits result → `200 MCPServerStatus` (includes optional diagnostics `protocolVersion`, `serverName`, `serverVersion`, `latencyMs`); rate-limited `10/min` burst `3` (`429 rate_limited` + `Retry-After`); `404` unknown server, `409 server_disabled` |
 | PUT | `/api/mcp/servers/{id}/secret` | A | `{"token"?, "headers"?: {k: v}, "env"?: {k: v}}` (at least one required; write-only, encrypted in Vault scope `media.mcp`, audited) → `204`; `404` unknown server |
 | DELETE | `/api/mcp/servers/{id}/secret` | A | `204` (removes stored secret, audited); `404` unknown server |
+| GET | `/api/media/storage/status` | any | `200 StorageStatus` (`backend`: `"local"\|"s3"\|"hybrid"`, `configured`, `bucket`?, `endpoint`?, `region`?, `prefix`?, `retentionDays`, `localMirror`?, `healthy`?, `message`?); never returns secrets; `503` if media storage is unavailable |
+| POST | `/api/media/storage/test` | A | Runs live connectivity probe (`write → read → verify → delete` under `.zenitcast-probe/<uuid>` on S3/hybrid), audits `media.storage.test` (`ok`, `latencyMs`) → `200 StorageProbeResult` (`ok`, `backend`, `latencyMs`, `message`); rate-limited `10/min` burst `3` (`429 rate_limited` + `Retry-After`); `503` if unavailable |
+| PUT | `/api/media/storage/credentials` | A | `{"accessKeyId": string, "secretAccessKey": string, "sessionToken"?: string}` (write-only, max lengths `256` / `512` / `4096`, encrypted in Vault scope `media.storage` under name `"s3"`, audited `media.storage.credentials` with `set: true`, `hasSessionToken`) → `204`; `422 invalid`, `503` if storage or Vault is unavailable |
+| DELETE | `/api/media/storage/credentials` | A | Removes stored S3 credentials from Vault scope `media.storage`, audits `media.storage.credentials` (`set: false`) → `204`; `503` if storage or Vault is unavailable |
 
-Common media error codes: `400 invalid_media` / `invalid` (path traversal or bad input), `403 tool_not_allowed` (MCP tool not in `allowedTools`), `404 not_found`, `409 server_disabled`, `413 too_large`, `422 unsupported_mime` / `ffmpeg_unavailable` / `not_configured` / `not_supported`, `429 rate_limited` (with `Retry-After`). `MediaAsset` responses never include `storageKey`, and provider/MCP endpoints never return secret values.
+Common media error codes: `400 invalid_media` / `invalid` (path traversal or bad input), `403 tool_not_allowed` (MCP tool not in `allowedTools`), `404 not_found`, `409 server_disabled`, `413 too_large`, `422 unsupported_mime` / `ffmpeg_unavailable` / `not_configured` / `not_supported`, `429 rate_limited` (with `Retry-After`), `503` (service or Vault unavailable). `MediaAsset` responses never include `storageKey`, and provider/MCP/storage endpoints never return secret values.
+
+## Insights and Autopilot
+
+Full scoring formula, retention, and autopilot configuration reference: [MEDIA_AND_MCP.md](MEDIA_AND_MCP.md).
+When the insights or autopilot service is not configured, these endpoints return `503`.
+
+| Method | Path | Role | Body / Result |
+|---|---|---|---|
+| GET | `/api/insights/posts?days=60&platform&limit=15` | any | `200 PostInsightsReport` (`windowDays`, `platform`?, `generatedAt`, `totalPosts`, `totalImpressions`, `totalEngagements`, `avgScore`, `topPosts`, `byPlatform`, `byMediaKind`, `byProvider`, `topHashtags`, `bestTimes`, `dailyTrend`, `recommendations`); `days` `1..365`, `limit` `1..100`, `platform` max 64 chars (`422 invalid`); `503` if unavailable |
+| GET | `/api/autopilot/status` | any | `200 AutopilotStatus` (`enabled`, `dailyTime`, `timezone`, `lookbackDays`, `maxPostsPerDay`, `targetPlatforms`, `preferredMediaKind`, `includeAudio`, `autoApprove`, `autoSchedule`, `lastRun`?, `nextRunAt`?, `recentRuns`); `503` if unavailable |
+| POST | `/api/autopilot/run` | E | `{"force"?: bool, "platforms"?: string[], "mediaKind"?: "auto"\|"none"\|"image"\|"video"\|"audio", "includeAudio"?: bool, "topicHint"?: string}` (`topicHint` max 500 runes) → `200 {"run": AutopilotRun}`; audits `autopilot.run` (`status`, `trigger`, `force`, `mediaKind`, `draftCount`); `409 already_running` when a run is in progress, `422 invalid`, rate-limited `6/min` burst `2` (`429 rate_limited` + `Retry-After`), `503` if unavailable |
+| GET | `/api/autopilot/runs?limit=20` | any | `200 {"items": AutopilotRun[]}` (never `null`); `limit` `1..200` (`422 invalid`); `503` if unavailable |
 
 ## Schedule
 

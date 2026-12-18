@@ -96,14 +96,15 @@ ZenitCast/
 │   ├── jobs/                   Redis-Queue, Retry/Backoff, verzögerte Jobs
 │   ├── worker/                 Job-Ausführung, Sandbox, CLI-Installation, Login-Sitzungen, Health-Proben
 │   ├── source/                 SourcePlugin + rss, manual, changelog, status, offers, context
-│   ├── media/                  Medien-Service, Speicher (<dataDir>/media), Magic-Byte-Prüfung, optionales ffmpeg-Muxing
+│   ├── media/                  Medien-Service, Local/S3/Hybrid-Storage (SigV4), Magic-Byte-Prüfung, optionales ffmpeg-Muxing
 │   │   └── provider/           Direkt-Provider (openart, gemini, openai, elevenlabs, custom), MCP-Bridge, Routing
 │   ├── mcp/                    Abhängigkeitsfreier MCP-Client (Streamable HTTP, SSE, Stdio), Allowlist, Pool
 │   ├── pipeline/               Ideen, Entwürfe, UTM-Builder
 │   ├── review/                 Statusmaschine, Audit
 │   ├── schedule/               Zeitslots, Wiederholungen, Scheduler
 │   ├── publish/                Connector-Interface + discord/, mastodon/, meta/, linkedin/, x/, reddit/, bluesky/
-│   ├── analytics/              Metrik-Sammler, AnalyticsProvider
+│   ├── analytics/              Metrik-Sammler, AnalyticsProvider, 60-Tage-Post-Insights (`insights.go`)
+│   ├── autopilot/              Täglicher Post-Autopilot (Scheduler, Insights-Medienwahl, Run-Historie)
 │   ├── store/                  sqlc-Code, Queries, migrations/ (SQL)
 │   └── web/                    REST, WebSocket, eingebettetes Frontend
 ├── web/                        Angular-Projekt (zenit-ui)
@@ -822,13 +823,14 @@ Kernbeziehungen: `source 1─n source_item 1─n idea 1─n post 1─n platform_
 
 Zusätzlich zur Text-Pipeline verwaltet ZenitCast Bilder, Videos, Image-to-Video-Animationen und vollständig optionales Audio (TTS/SFX/Musik). Details zu Providern, Transports, Sicherheit und Plattform-Limits stehen in [MEDIA_AND_MCP.md](MEDIA_AND_MCP.md).
 
-- **`internal/media`:** Asynchroner Service für Prompt-Vorschläge, Generierung, Upload, Asset-CRUD, Absturzwiederherstellung (`RecoverStuckJobs`, 15 min) und Retention-Cleanup (`CleanupExpired`). `LocalStorage` speichert Dateien atomar unter `<ZENITCAST_DATA_DIR>/media`, prüft Magic-Bytes und Maße/XSS-Muster via `InspectMedia`, erzwingt Größenlimits, blockiert Path-Traversal sowie ausbrechende Symlinks und räumt verwaiste Dateien per `SweepOrphans` auf. `Muxer` kombiniert Video und Audio optional (auch eigenständig als Mux-only-Job) per `ffmpeg` (reines argv, `-c:v copy -c:a aac -shortest`, ohne Shell) und fällt ohne `ffmpeg` sauber zurück. `metrics.go` registriert fünf Prometheus-Metriken (`zenitcast_media_*`, `zenitcast_mcp_tool_calls_total`).
+- **`internal/media`:** Asynchroner Service für Prompt-Vorschläge, Generierung, Upload, Asset-CRUD, Absturzwiederherstellung (`RecoverStuckJobs`, 15 min) und 60-Tage-Retention-Cleanup (`CleanupExpired` inkl. Orphan-Bereinigung über S3 `DeleteOlderThan` und lokalen Speicher). `LocalStorage` speichert Dateien atomar unter `<ZENITCAST_DATA_DIR>/media`, prüft Magic-Bytes und Maße/XSS-Muster via `InspectMedia`, erzwingt Größenlimits, blockiert Path-Traversal sowie ausbrechende Symlinks und räumt verwaiste Dateien per `SweepOrphans` auf. `s3_sigv4.go` / `s3_storage.go` ergänzen einen abhängigkeitsfreien S3-Client (`AWS4-HMAC-SHA256`, Path- & Virtual-Host-Style, `netguard`-Schutz, Vorab-`InspectMedia`, Probe-Round-Trip) sowie `HybridStorage` (S3 als Primärspeicher + lokaler Cache/Mirror für `ffmpeg`). `Muxer` kombiniert Video und Audio optional (auch eigenständig als Mux-only-Job) per `ffmpeg` (reines argv, `-c:v copy -c:a aac -shortest`, ohne Shell) und fällt ohne `ffmpeg` sauber zurück. `metrics.go` registriert fünf Prometheus-Metriken (`zenitcast_media_*`, `zenitcast_mcp_tool_calls_total`).
+- **`internal/analytics/insights.go` & `internal/autopilot/`:** `InsightsService` berechnet deterministische 60-Tage-Auswertungen (Score, Top-Posts, Plattform-, Medientyp-, Provider-, Hashtag-, Zeitfenster- und Tagesverläufe sowie deutsche Empfehlungen). `autopilot.Service` prüft im Minutentakt `dailyTime` (Standard `09:00` in `Europe/Berlin`, idempotent pro Tag), wählt mit `preferredMediaKind: "auto"` den erfolgreichsten Medientyp aus den 60-Tage-Insights und belässt Entwürfe standardmäßig sicher in der Prüfung (`autoApprove: false`, `autoSchedule: false`).
 - **Publishing & Validierung:** `schedule.Config.MediaLoader` lädt ausgewählte Medien unmittelbar vor `conn.Publish(...)` und bricht dauerhaft ohne Post ab, falls eine Datei fehlt oder nicht lesbar ist. `internal/pipeline/validate.go` ergänzt Plattform-Medienprüfungen um die Warnung `missing-alt-text` für ausgewählte Bilder/Videos ohne Alt-Text.
 - **`internal/media/provider`:** Einheitliche Adapter für `openart`, `gemini` (Imagen & Veo), `openai` (inkl. kompatibler Gateways wie LiteLLM/OpenRouter/fal.ai), `elevenlabs` und `custom` (ComfyUI/Webhook) sowie `MCPBridge` für Routing-Einträge im Format `mcp:<serverId>:<tool>`. Ausgehende HTTP-Clients sind durchweg mit `netguard.Guard` geschützt.
 - **`internal/mcp`:** Schlanker JSON-RPC-2.0-MCP-Client (Protokoll `2025-03-26`) für `streamable-http`, `sse` und `stdio`. `Client.CallTool` erzwingt eine strikte `allowedTools`-Allowlist (leer = alles gesperrt). Stdio-Unterprozesse laufen in eigener Prozessgruppe mit Whitelist-Umgebung (`BuildEnv`) und begrenztem stderr-Puffer (64 KiB).
-- **Vault-Scopes:** API-Schlüssel direkter Provider liegen verschlüsselt (AES-256-GCM mit AAD) im Scope `media.provider`, MCP-Zugangsdaten (`token`, `headers`, `env`) im Scope `media.mcp`. Beide sind über `ADMIN`-Endpunkte nur schreibbar und werden bei Schlüsselrotation automatisch mitumgeschlüsselt.
+- **Vault-Scopes:** API-Schlüssel direkter Provider liegen verschlüsselt (AES-256-GCM mit AAD) im Scope `media.provider`, MCP-Zugangsdaten (`token`, `headers`, `env`) im Scope `media.mcp` und S3-Zugangsdaten (`accessKeyId`, `secretAccessKey`, optional `sessionToken`) im Scope `media.storage` (Name `"s3"`). Alle drei sind über `ADMIN`-Endpunkte nur schreibbar und werden bei Schlüsselrotation automatisch mitumgeschlüsselt.
 - **Plattformübergreifend:** `internal/media` und `internal/mcp` importieren weder `internal/llm` noch `internal/settings`, sodass sie ohne Unix-spezifische Abhängigkeiten auch auf Windows kompilieren.
-- **Datenbank-Migration:** `internal/store/migrations/00017_media_assets.sql` legt die Tabelle `media_asset` (inkl. Indizes für `draft_id`, `source_asset_id`, `attached_audio_asset_id` und `status, created_at`) an.
+- **Datenbank-Migrationen:** `internal/store/migrations/00017_media_assets.sql` legt die Tabelle `media_asset` (inkl. Indizes für `draft_id`, `source_asset_id`, `attached_audio_asset_id` und `status, created_at`) an; `internal/store/migrations/00018_autopilot_runs.sql` legt die Tabelle `autopilot_run` für geplante und manuelle Autopilot-Läufe an.
 
 ---
 

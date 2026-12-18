@@ -104,8 +104,33 @@ All secrets (provider API keys, MCP bearer tokens, custom headers, and stdio env
     "maxVideoMB": 200,
     "maxAudioMB": 32,
     "maxAssetsPerDraft": 12,
-    "retentionDays": 90,
+    "retentionDays": 60,
     "brandVisualStyle": ""
+  },
+  "storage": {
+    "backend": "local",
+    "retentionDays": 60,
+    "s3": {
+      "endpoint": "",
+      "region": "eu-central-1",
+      "bucket": "",
+      "prefix": "zenitcast/media",
+      "pathStyle": true,
+      "allowPrivate": false,
+      "timeoutSeconds": 60,
+      "localMirror": true
+    }
+  },
+  "autopilot": {
+    "enabled": false,
+    "dailyTime": "09:00",
+    "lookbackDays": 60,
+    "maxPostsPerDay": 1,
+    "targetPlatforms": [],
+    "preferredMediaKind": "auto",
+    "includeAudio": false,
+    "autoApprove": false,
+    "autoSchedule": false
   }
 }
 ```
@@ -122,8 +147,13 @@ All secrets (provider API keys, MCP bearer tokens, custom headers, and stdio env
 | `defaults.maxVideoMB` | `200` | `1..2048` | Video upload and generation cap |
 | `defaults.maxAudioMB` | `32` | `1..512` | Audio upload and generation cap |
 | `defaults.maxAssetsPerDraft` | `12` | `1..100` | Maximum assets attached to one draft |
-| `defaults.retentionDays` | `90` | `1..3650` | Retention window for media cleanup |
+| `defaults.retentionDays` | `60` | `1..3650` | Retention window for media cleanup (fallback when `storage.retentionDays` is unset) |
 | `defaults.brandVisualStyle` | `""` | up to 2000 chars | Appended to LLM media prompt suggestions |
+| `storage.backend` | `"local"` | `"local"`, `"s3"`, `"hybrid"` | Active media storage backend |
+| `storage.retentionDays` | `60` | `1..3650` | Automatic 60-day retention across S3 and local storage |
+| `autopilot.dailyTime` | `"09:00"` | `HH:MM` | Wall-clock daily run time in configured timezone (`Europe/Berlin` default) |
+| `autopilot.lookbackDays` | `60` | `1..365` | Insights lookback window used when picking the winning media kind |
+| `autopilot.preferredMediaKind` | `"auto"` | `"auto"`, `"none"`, `"image"`, `"video"`, `"audio"` | `"auto"` chooses the top-performing kind from the 60-day report |
 | `mcpServers` | `[]` | up to 64 items | External MCP server definitions |
 
 ---
@@ -359,6 +389,144 @@ ZenitCast ships a lightweight, dependency-free MCP client (`internal/mcp`, proto
 
 ---
 
+## S3 Object Storage & 60-Tage-Aufbewahrung
+
+ZenitCast supports three storage backends configured under `storage` in the `media` document:
+
+- **`local` (default):** Stores assets on disk under `<ZENITCAST_DATA_DIR>/media`.
+- **`s3`:** Stores assets directly in any S3-compatible object store using a **pure-Go AWS Signature Version 4** signer (`internal/media/s3_sigv4.go`, `AWS4-HMAC-SHA256`, no external SDK dependency) supporting both **Path-Style** (`pathStyle: true`) and **Virtual-Host-Style** (`pathStyle: false`) addressing. Objects larger than 4 MiB spill to a temporary file during `Open` and are removed on `Close`.
+- **`hybrid`:** Uses S3 as the durable primary backend and `LocalStorage` as a transparent read/write mirror (cache hits avoid S3 round-trips and supply local filesystem paths for `ffmpeg` muxing).
+
+### Provider Examples
+
+Store the S3 credentials (`accessKeyId`, `secretAccessKey`, optional `sessionToken`) write-only via `PUT /api/media/storage/credentials` (or on `/media-ai`). Never place credentials in the `media` JSON document.
+
+**AWS S3 (Virtual-Host-Style):**
+
+```json
+{
+  "storage": {
+    "backend": "s3",
+    "retentionDays": 60,
+    "s3": {
+      "endpoint": "https://s3.eu-central-1.amazonaws.com",
+      "region": "eu-central-1",
+      "bucket": "my-zenitcast-media",
+      "prefix": "zenitcast/media",
+      "pathStyle": false,
+      "allowPrivate": false,
+      "timeoutSeconds": 60,
+      "localMirror": true
+    }
+  }
+}
+```
+
+**MinIO (Self-Hosted LAN, Path-Style + Private Network Opt-In):**
+
+```json
+{
+  "storage": {
+    "backend": "hybrid",
+    "retentionDays": 60,
+    "s3": {
+      "endpoint": "http://10.0.10.30:9000",
+      "region": "us-east-1",
+      "bucket": "zenitcast-media",
+      "prefix": "zenitcast/media",
+      "pathStyle": true,
+      "allowPrivate": true,
+      "timeoutSeconds": 60,
+      "localMirror": true
+    }
+  }
+}
+```
+
+**Cloudflare R2:**
+
+```json
+{
+  "storage": {
+    "backend": "s3",
+    "retentionDays": 60,
+    "s3": {
+      "endpoint": "https://<account-id>.r2.cloudflarestorage.com",
+      "region": "auto",
+      "bucket": "zenitcast-media",
+      "prefix": "zenitcast/media",
+      "pathStyle": true,
+      "allowPrivate": false,
+      "timeoutSeconds": 60,
+      "localMirror": true
+    }
+  }
+}
+```
+
+**Hetzner Object Storage:**
+
+```json
+{
+  "storage": {
+    "backend": "hybrid",
+    "retentionDays": 60,
+    "s3": {
+      "endpoint": "https://fsn1.your-objectstorage.com",
+      "region": "fsn1",
+      "bucket": "zenitcast-media",
+      "prefix": "zenitcast/media",
+      "pathStyle": false,
+      "allowPrivate": false,
+      "timeoutSeconds": 60,
+      "localMirror": true
+    }
+  }
+}
+```
+
+### Security, Validation, Probe & 60-Day Cleanup
+
+- **Encrypted Vault (`media.storage`):** S3 credentials are stored write-only under Vault scope `media.storage` (name `"s3"`, AES-256-GCM with AAD). `S3Credentials.String()` / `GoString()` and `redactS3` always strip keys, tokens, and `Authorization` / `x-amz-*` signatures from errors and logs.
+- **`netguard` SSRF Protection:** `S3Storage` wraps its HTTP transport with `netguard.Guard`. Loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`), and cloud metadata endpoints are **always blocked**. RFC 1918 / RFC 4193 / RFC 6598 private networks are blocked unless `allowPrivate: true` is explicitly set (e.g., for LAN MinIO).
+- **Pre-Upload Inspection:** `S3Storage.Put` runs `InspectMedia` (magic bytes, kind matching, SVG/HTML/script XSS rejection, and dimension/pixel bomb caps) **before** uploading any bytes to S3.
+- **Connectivity Probe Round-Trip:** `POST /api/media/storage/test` (or **S3-Verbindung testen** on `/media-ai`) executes a lightweight `write → read → verify → delete` round-trip under `<prefix>/.zenitcast-probe/<uuid>` and returns `ok`, `backend`, `latencyMs`, and `message`.
+- **Automatic 60-Day Retention:** Periodic housekeeping (`CleanupExpired`) uses `storage.retentionDays` (fallback `defaults.retentionDays`, fallback `DefaultRetentionDays = 60`) to delete expired `media_asset` rows and their backing objects, re-sync affected drafts, and sweep orphaned objects older than the cutoff via `DeleteOlderThan` on **both S3 and Local storage** (including local mirror files in `hybrid` mode).
+
+---
+
+## Post-Beliebtheitsanalyse & Täglicher Post (Autopilot)
+
+### 60-Day Post Popularity Insights (`internal/analytics/insights.go`)
+
+`InsightsService.Report` aggregates published post metrics over a configurable lookback window (default **`60` days**, clamped `1..365`, optional `platform` filter, top limit default `15`, clamped `1..100`).
+
+- **Popularity Score Formula** (rounded to 2 decimals):
+  ```
+  score = likes × 1.0 + comments × 3.0 + shares × 4.0 + clicks × 2.0 + impressions × 0.01
+  ```
+- **Engagement Rate** (rounded to 4 decimals): `(likes + comments + shares + clicks) / impressions` (`0` when `impressions <= 0`).
+- **Report Breakdowns (`PostInsightsReport`):**
+  - `TopPosts`: highest-scoring posts with 140-rune text snippet, media kind, provider, model, and deduplicated hashtags.
+  - `ByPlatform`: posts, impressions, engagements, `avgScore`, and `avgEngagementRate` per platform.
+  - `ByMediaKind`: performance by primary media kind (`image`, `video`, `audio`, `mux`, or `text-only`).
+  - `ByProvider`: performance by AI media provider.
+  - `TopHashtags`: top `20` normalized hashtags (deduplicated per post).
+  - `BestTimes`: top `10` weekday/hour slots (`weekday: 0..6`, `hour: 0..23`).
+  - `DailyTrend`: chronological daily volume and `avgScore` series (`YYYY-MM-DD`).
+  - `Recommendations`: deterministic **German** recommendations generated once at least `3` published posts with metrics exist (highlighting best media kind vs. text-only uplift, strongest platform, best time slot, and top hashtags).
+
+### Idempotent Daily Autopilot (`internal/autopilot/`)
+
+The daily autopilot polls every minute (`DefaultTick`) and runs at most once per calendar day per configured schedule:
+
+- **Schedule & Idempotency:** Evaluates `dailyTime` (default `"09:00"`) in the configured IANA timezone (default `"Europe/Berlin"`, bundled via `time/tzdata`) and checks `HasScheduledAutopilotRunOnDate` so restarts or overlapping ticks never create duplicate scheduled runs for the same day.
+- **Insights-Driven Media Selection (`preferredMediaKind: "auto"`):** Reads the 60-day insights report and calls `SelectBestMediaKind` (mapping `mux` → `video`). When at least `2` posts exist, it picks the highest-scoring media kind (skipping `text-only` unless text-only strictly outperforms rich media); with fewer than `2` posts it falls back to `"image"`. Explicit overrides (`"none"`, `"image"`, `"video"`, `"audio"`) are honored verbatim.
+- **Safe Review-First Defaults:** `autoApprove: false` and `autoSchedule: false` leave generated drafts in review unless explicitly enabled. `includeAudio: false` keeps audio strictly optional.
+- **Run History & Manual Trigger:** Every scheduled and manual run is persisted in PostgreSQL (`autopilot_run`, migration `00018_autopilot_runs.sql`). Editors can trigger a run manually via `POST /api/autopilot/run` (guarded by `ErrAlreadyRunning` → `409 already_running` and per-actor rate limiting).
+
+---
+
 ## Security Model
 
 ### 1. Strict `allowedTools` Allowlist (Default-Deny)
@@ -378,9 +546,9 @@ Every outgoing HTTP client in `internal/mcp` and `internal/media/provider` wraps
 
 ### 3. Encrypted Vault, RBAC & Redaction
 
-- **AES-256-GCM Vault:** Provider API keys are stored under scope `media.provider` (AAD `secret:media.provider:<providerId>`) and MCP secrets under scope `media.mcp` (AAD `secret:media.mcp:<serverId>`). Key rotation (`ZENITCAST_ENCRYPTION_KEY_OLD`) covers both scopes automatically.
-- **Write-only ADMIN-only API:** Only `ADMIN` users can set/delete keys, set/delete MCP secrets, or probe MCP servers. Secrets are never returned by any endpoint (only booleans such as `configured`).
-- **Audit Logging:** Setting/deleting keys, setting/deleting MCP secrets, and probing MCP servers write audit entries (`media.provider_key`, `mcp.secret`, `mcp.probe`) containing only metadata (`set`, `hasToken`, `headerCount`, `envCount`, `healthy`, `toolCount`), never secret values.
+- **AES-256-GCM Vault:** Provider API keys are stored under scope `media.provider` (AAD `secret:media.provider:<providerId>`), MCP secrets under scope `media.mcp` (AAD `secret:media.mcp:<serverId>`), and S3 object storage credentials under scope `media.storage` (name `"s3"`, AAD `secret:media.storage:s3`). Key rotation (`ZENITCAST_ENCRYPTION_KEY_OLD`) covers all three scopes automatically.
+- **Write-only ADMIN-only API:** Only `ADMIN` users can set/delete keys, set/delete MCP secrets, set/delete S3 storage credentials, test S3 storage, or probe MCP servers. Secrets are never returned by any endpoint (only booleans such as `configured`).
+- **Audit Logging:** Setting/deleting keys, setting/deleting MCP secrets, probing MCP servers, managing S3 credentials, and testing storage write audit entries (`media.provider_key`, `mcp.secret`, `mcp.probe`, `media.storage.credentials`, `media.storage.test`) containing only metadata (`set`, `hasToken`, `hasSessionToken`, `headerCount`, `envCount`, `healthy`, `ok`, `latencyMs`, `toolCount`), never secret values.
 - **Redaction:** `ProviderConfig.String()`, `ProviderError`, and MCP error/status messages redact configured secrets before logging or returning to callers.
 
 ### 4. Storage Validation & Safe Serving
@@ -395,7 +563,8 @@ Every outgoing HTTP client in `internal/mcp` and `internal/media/provider` wraps
 Per-actor (falling back to client IP when unauthenticated) bounded-memory token-bucket limiters protect expensive media and MCP endpoints:
 
 - **`POST /api/drafts/{id}/media/generate` & `POST /api/drafts/{id}/media/prompt`:** `20` requests/min, burst `6`.
-- **`POST /api/mcp/servers/{id}/probe`:** `10` requests/min, burst `3`.
+- **`POST /api/mcp/servers/{id}/probe` & `POST /api/media/storage/test`:** `10` requests/min, burst `3`.
+- **`POST /api/autopilot/run`:** `6` requests/min, burst `2`.
 - Exceeding a limit returns **`429 rate_limited`** with a **`Retry-After`** header (seconds).
 - In tests or trusted internal deployments, rate limiting can be disabled via `web.Options.DisableMediaRateLimit`.
 
@@ -440,7 +609,7 @@ Muxing is handled by `internal/media.Muxer` (`internal/media/mux.go`):
 ## Lifecycle: Crash Recovery, Retention & Orphan Sweep
 
 - **Crash Recovery (`RecoverStuckJobs` / `FailStuckMediaAssets`):** At startup and on each periodic housekeeping tick (`1 h` default), ZenitCast marks any `queued` or `generating` media asset older than **`15 minutes`** (`mediaStuckJobAge`) as `failed` so interrupted jobs never hang indefinitely.
-- **Retention Cleanup (`CleanupExpired`):** Periodic housekeeping deletes expired media assets and their local files based on `defaults.retentionDays`, then re-syncs affected drafts' `media` JSON snapshots.
+- **Retention Cleanup (`CleanupExpired`):** Periodic housekeeping deletes expired media assets and their backing objects based on `storage.retentionDays` (fallback `defaults.retentionDays`, default `60`), re-syncs affected drafts' `media` JSON snapshots, and removes orphaned objects older than the cutoff across **both S3 and Local storage** via `DeleteOlderThan`.
 - **Orphan Sweep (`LocalStorage.SweepOrphans`):** Removes unreferenced files from `<ZENITCAST_DATA_DIR>/media` older than the provided grace duration when they are absent from the active key set.
 
 ---
