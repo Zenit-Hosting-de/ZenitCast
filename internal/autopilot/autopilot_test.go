@@ -1,0 +1,688 @@
+package autopilot
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+)
+
+type memRunStore struct {
+	mu   sync.Mutex
+	runs []domain.AutopilotRun
+}
+
+func (m *memRunStore) CreateAutopilotRun(_ context.Context, run *domain.AutopilotRun) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs = append(m.runs, cloneRun(*run))
+	return nil
+}
+
+func (m *memRunStore) UpdateAutopilotRun(_ context.Context, run *domain.AutopilotRun) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.runs {
+		if m.runs[i].ID == run.ID {
+			m.runs[i] = cloneRun(*run)
+			return nil
+		}
+	}
+	return errors.New("run not found")
+}
+
+func (m *memRunStore) ListAutopilotRuns(_ context.Context, limit int) ([]domain.AutopilotRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]domain.AutopilotRun, 0, len(m.runs))
+	for i := len(m.runs) - 1; i >= 0; i-- {
+		out = append(out, cloneRun(m.runs[i]))
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (m *memRunStore) LatestAutopilotRun(_ context.Context) (*domain.AutopilotRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.runs) == 0 {
+		return nil, nil
+	}
+	r := cloneRun(m.runs[len(m.runs)-1])
+	return &r, nil
+}
+
+func (m *memRunStore) HasScheduledAutopilotRunOnDate(_ context.Context, runDate string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.runs {
+		if r.RunDate == runDate && r.Trigger == domain.AutopilotTriggerSchedule &&
+			(r.Status == domain.AutopilotRunRunning || r.Status == domain.AutopilotRunCompleted) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *memRunStore) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.runs)
+}
+
+func cloneRun(r domain.AutopilotRun) domain.AutopilotRun {
+	if r.DraftIDs != nil {
+		r.DraftIDs = slices.Clone(r.DraftIDs)
+	}
+	if r.MediaAssetIDs != nil {
+		r.MediaAssetIDs = slices.Clone(r.MediaAssetIDs)
+	}
+	if r.IdeaID != nil {
+		id := *r.IdeaID
+		r.IdeaID = &id
+	}
+	if r.PostID != nil {
+		id := *r.PostID
+		r.PostID = &id
+	}
+	if r.FinishedAt != nil {
+		t := *r.FinishedAt
+		r.FinishedAt = &t
+	}
+	return r
+}
+
+type fakeInsights struct {
+	report     domain.PostInsightsReport
+	err        error
+	windowSeen int
+}
+
+func (f *fakeInsights) Report(_ context.Context, windowDays int, _ string, _ int) (domain.PostInsightsReport, error) {
+	f.windowSeen = windowDays
+	return f.report, f.err
+}
+
+type fakePlanner struct {
+	mu      sync.Mutex
+	calls   int
+	lastReq PlanRequest
+	result  PlanResult
+	err     error
+	hook    func(ctx context.Context)
+}
+
+func (f *fakePlanner) PlanDailyPost(ctx context.Context, req PlanRequest) (PlanResult, error) {
+	f.mu.Lock()
+	f.calls++
+	f.lastReq = req
+	hook := f.hook
+	res := f.result
+	err := f.err
+	f.mu.Unlock()
+	if hook != nil {
+		hook(ctx)
+	}
+	return res, err
+}
+
+func (f *fakePlanner) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+type fakeMedia struct {
+	mu            sync.Mutex
+	calls         int
+	lastKind      domain.MediaKind
+	lastWithAudio bool
+	assets        []uuid.UUID
+	err           error
+}
+
+func (f *fakeMedia) AttachDailyMedia(_ context.Context, _ uuid.UUID, kind domain.MediaKind, includeAudio bool, _ string) ([]uuid.UUID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.lastKind = kind
+	f.lastWithAudio = includeAudio
+	if f.err != nil {
+		return nil, f.err
+	}
+	return slices.Clone(f.assets), nil
+}
+
+type fakeScheduler struct {
+	mu           sync.Mutex
+	calls        int
+	lastApprove  bool
+	lastSchedule bool
+	err          error
+}
+
+func (f *fakeScheduler) ApproveAndSchedule(_ context.Context, _ uuid.UUID, autoApprove, autoSchedule bool, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.lastApprove = autoApprove
+	f.lastSchedule = autoSchedule
+	return f.err
+}
+
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func mustBerlin(t *testing.T, year int, month time.Month, day, hour, min int) time.Time {
+	t.Helper()
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatalf("load Europe/Berlin: %v", err)
+	}
+	return time.Date(year, month, day, hour, min, 0, 0, loc)
+}
+
+func TestDailyScheduleIdempotent(t *testing.T) {
+	now := mustBerlin(t, 2026, time.December, 18, 9, 5)
+	store := &memRunStore{}
+	draftID := uuid.New()
+	planner := &fakePlanner{
+		result: PlanResult{
+			IdeaID:   uuid.New(),
+			PostID:   uuid.New(),
+			DraftIDs: []uuid.UUID{draftID},
+			Summary:  "Tagesbeitrag geplant",
+		},
+	}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				Enabled:        true,
+				DailyTime:      "09:00",
+				Timezone:       "Europe/Berlin",
+				LookbackDays:   60,
+				MaxPostsPerDay: 1,
+			}
+		},
+		Store:   store,
+		Planner: planner,
+		Logger:  discardLogger(),
+		Now:     func() time.Time { return now },
+		Tick:    10 * time.Millisecond,
+	})
+
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("first tick failed: %v", err)
+	}
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("second tick failed: %v", err)
+	}
+
+	if got := planner.callCount(); got != 1 {
+		t.Fatalf("expected 1 planner call, got %d", got)
+	}
+	if got := store.count(); got != 1 {
+		t.Fatalf("expected 1 stored run, got %d", got)
+	}
+
+	latest, _ := store.LatestAutopilotRun(context.Background())
+	if latest == nil {
+		t.Fatal("expected latest run to be persisted")
+	}
+	if latest.RunDate != "2026-12-18" {
+		t.Fatalf("expected runDate 2026-12-18, got %q", latest.RunDate)
+	}
+	if latest.Trigger != domain.AutopilotTriggerSchedule {
+		t.Fatalf("expected trigger schedule, got %q", latest.Trigger)
+	}
+	if latest.Status != domain.AutopilotRunCompleted {
+		t.Fatalf("expected status completed, got %q", latest.Status)
+	}
+	if latest.FinishedAt == nil {
+		t.Fatal("expected FinishedAt to be set")
+	}
+
+	// Next day should trigger a second scheduled run.
+	now = mustBerlin(t, 2026, time.December, 19, 9, 0)
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("next-day tick failed: %v", err)
+	}
+	if got := planner.callCount(); got != 2 {
+		t.Fatalf("expected 2 planner calls after next day, got %d", got)
+	}
+}
+
+func TestDisabledSkipsSchedule(t *testing.T) {
+	now := mustBerlin(t, 2026, time.December, 18, 12, 0)
+	store := &memRunStore{}
+	planner := &fakePlanner{}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				Enabled:   false,
+				DailyTime: "09:00",
+				Timezone:  "Europe/Berlin",
+			}
+		},
+		Store:   store,
+		Planner: planner,
+		Logger:  discardLogger(),
+		Now:     func() time.Time { return now },
+	})
+
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("tickOnce failed: %v", err)
+	}
+	if got := planner.callCount(); got != 0 {
+		t.Fatalf("expected 0 planner calls when disabled, got %d", got)
+	}
+	if got := store.count(); got != 0 {
+		t.Fatalf("expected 0 stored runs when disabled, got %d", got)
+	}
+}
+
+func TestManualRunSelectsBestMediaFromInsights(t *testing.T) {
+	now := mustBerlin(t, 2026, time.December, 18, 11, 0)
+	store := &memRunStore{}
+	draftID := uuid.New()
+	assetID := uuid.New()
+	insights := &fakeInsights{
+		report: domain.PostInsightsReport{
+			WindowDays: 60,
+			TotalPosts: 10,
+			ByMediaKind: []domain.MediaKindPerformance{
+				{MediaKind: "image", Posts: 4, AvgScore: 42.5},
+				{MediaKind: "video", Posts: 4, AvgScore: 95.0},
+				{MediaKind: "text-only", Posts: 2, AvgScore: 15.0},
+			},
+		},
+	}
+	planner := &fakePlanner{
+		result: PlanResult{
+			IdeaID:   uuid.New(),
+			PostID:   uuid.New(),
+			DraftIDs: []uuid.UUID{draftID},
+		},
+	}
+	media := &fakeMedia{assets: []uuid.UUID{assetID}}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				Enabled:            true,
+				LookbackDays:       60,
+				PreferredMediaKind: "auto",
+				IncludeAudio:       false,
+				TargetPlatforms:    []string{"mastodon", "bluesky"},
+			}
+		},
+		Store:    store,
+		Insights: insights,
+		Planner:  planner,
+		Media:    media,
+		Logger:   discardLogger(),
+		Now:      func() time.Time { return now },
+	})
+
+	run, err := svc.RunNow(context.Background(), RunRequest{TopicHint: "Release Notes"}, "admin")
+	if err != nil {
+		t.Fatalf("RunNow failed: %v", err)
+	}
+	if run.Status != domain.AutopilotRunCompleted {
+		t.Fatalf("expected completed, got %q", run.Status)
+	}
+	if run.Trigger != domain.AutopilotTriggerManual {
+		t.Fatalf("expected manual trigger, got %q", run.Trigger)
+	}
+	if run.SelectedMediaKind != "video" {
+		t.Fatalf("expected SelectedMediaKind video, got %q", run.SelectedMediaKind)
+	}
+	if insights.windowSeen != 60 {
+		t.Fatalf("expected lookback 60, got %d", insights.windowSeen)
+	}
+	if media.lastKind != domain.MediaKindVideo {
+		t.Fatalf("expected media kind video, got %q", media.lastKind)
+	}
+	if media.lastWithAudio {
+		t.Fatal("expected includeAudio to default to false")
+	}
+	if len(run.MediaAssetIDs) != 1 || run.MediaAssetIDs[0] != assetID {
+		t.Fatalf("expected media asset %s, got %v", assetID, run.MediaAssetIDs)
+	}
+	if planner.lastReq.TopicHint != "Release Notes" {
+		t.Fatalf("expected topic hint Release Notes, got %q", planner.lastReq.TopicHint)
+	}
+	if !slices.Equal(planner.lastReq.Platforms, []string{"mastodon", "bluesky"}) {
+		t.Fatalf("unexpected platforms: %v", planner.lastReq.Platforms)
+	}
+}
+
+func TestAutoApproveFalseStaysInReview(t *testing.T) {
+	store := &memRunStore{}
+	scheduler := &fakeScheduler{}
+	planner := &fakePlanner{
+		result: PlanResult{
+			IdeaID:   uuid.New(),
+			PostID:   uuid.New(),
+			DraftIDs: []uuid.UUID{uuid.New()},
+		},
+	}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				AutoApprove:  false,
+				AutoSchedule: false,
+			}
+		},
+		Store:     store,
+		Planner:   planner,
+		Scheduler: scheduler,
+		Logger:    discardLogger(),
+	})
+
+	run, err := svc.RunNow(context.Background(), RunRequest{}, "reviewer")
+	if err != nil {
+		t.Fatalf("RunNow failed: %v", err)
+	}
+	if run.Status != domain.AutopilotRunCompleted {
+		t.Fatalf("expected completed, got %q", run.Status)
+	}
+	if scheduler.calls != 0 {
+		t.Fatalf("expected scheduler not to be called when AutoApprove and AutoSchedule are false, got %d calls", scheduler.calls)
+	}
+}
+
+func TestFailureRecordedCleanly(t *testing.T) {
+	store := &memRunStore{}
+	wantErr := errors.New("llm quota exceeded")
+	planner := &fakePlanner{err: wantErr}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{LookbackDays: 30}
+		},
+		Store:   store,
+		Planner: planner,
+		Logger:  discardLogger(),
+	})
+
+	run, err := svc.RunNow(context.Background(), RunRequest{}, "admin")
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("expected error %v, got %v", wantErr, err)
+	}
+	if run.Status != domain.AutopilotRunFailed {
+		t.Fatalf("expected failed status, got %q", run.Status)
+	}
+	if !strings.Contains(run.Error, "llm quota exceeded") {
+		t.Fatalf("expected error text to contain llm quota exceeded, got %q", run.Error)
+	}
+
+	persisted, _ := store.LatestAutopilotRun(context.Background())
+	if persisted == nil {
+		t.Fatal("expected failed run to be persisted")
+	}
+	if persisted.Status != domain.AutopilotRunFailed {
+		t.Fatalf("expected persisted status failed, got %q", persisted.Status)
+	}
+	if persisted.FinishedAt == nil {
+		t.Fatal("expected persisted FinishedAt to be set")
+	}
+}
+
+func TestMediaFailureDoesNotFailTextDraft(t *testing.T) {
+	store := &memRunStore{}
+	draftID := uuid.New()
+	planner := &fakePlanner{
+		result: PlanResult{
+			IdeaID:   uuid.New(),
+			PostID:   uuid.New(),
+			DraftIDs: []uuid.UUID{draftID},
+			Summary:  "Textentwurf bereit",
+		},
+	}
+	media := &fakeMedia{err: errors.New("provider timeout")}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{PreferredMediaKind: "image"}
+		},
+		Store:   store,
+		Planner: planner,
+		Media:   media,
+		Logger:  discardLogger(),
+	})
+
+	run, err := svc.RunNow(context.Background(), RunRequest{}, "editor")
+	if err != nil {
+		t.Fatalf("expected nil error when only media fails, got %v", err)
+	}
+	if run.Status != domain.AutopilotRunCompleted {
+		t.Fatalf("expected completed status, got %q", run.Status)
+	}
+	if len(run.DraftIDs) != 1 || run.DraftIDs[0] != draftID {
+		t.Fatalf("expected draft %s to be preserved, got %v", draftID, run.DraftIDs)
+	}
+	if len(run.MediaAssetIDs) != 0 {
+		t.Fatalf("expected no media assets on failure, got %v", run.MediaAssetIDs)
+	}
+	if !strings.Contains(run.Summary, "provider timeout") {
+		t.Fatalf("expected media failure note in summary, got %q", run.Summary)
+	}
+}
+
+func TestStatusNextRunCalculation(t *testing.T) {
+	store := &memRunStore{}
+	enabled := true
+	now := mustBerlin(t, 2026, time.December, 18, 8, 30)
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				Enabled:        enabled,
+				DailyTime:      "09:00",
+				Timezone:       "Europe/Berlin",
+				LookbackDays:   60,
+				MaxPostsPerDay: 1,
+			}
+		},
+		Store:  store,
+		Logger: discardLogger(),
+		Now:    func() time.Time { return now },
+	})
+
+	// Before DailyTime -> today at 09:00 Europe/Berlin.
+	st, err := svc.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status before DailyTime failed: %v", err)
+	}
+	wantBefore := mustBerlin(t, 2026, time.December, 18, 9, 0)
+	if st.NextRunAt == nil || !st.NextRunAt.Equal(wantBefore) {
+		t.Fatalf("expected NextRunAt %v, got %v", wantBefore, st.NextRunAt)
+	}
+
+	// At/after DailyTime -> tomorrow at 09:00 Europe/Berlin.
+	now = mustBerlin(t, 2026, time.December, 18, 9, 0)
+	st, err = svc.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status after DailyTime failed: %v", err)
+	}
+	wantAfter := mustBerlin(t, 2026, time.December, 19, 9, 0)
+	if st.NextRunAt == nil || !st.NextRunAt.Equal(wantAfter) {
+		t.Fatalf("expected NextRunAt %v, got %v", wantAfter, st.NextRunAt)
+	}
+
+	// Disabled -> NextRunAt is nil.
+	enabled = false
+	st, err = svc.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status when disabled failed: %v", err)
+	}
+	if st.NextRunAt != nil {
+		t.Fatalf("expected nil NextRunAt when disabled, got %v", st.NextRunAt)
+	}
+}
+
+func TestManualRunAlreadyRunning(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	planner := &fakePlanner{
+		hook: func(context.Context) {
+			close(started)
+			<-release
+		},
+		result: PlanResult{DraftIDs: []uuid.UUID{uuid.New()}},
+	}
+
+	svc := New(Options{
+		Config:  func() Config { return Config{} },
+		Planner: planner,
+		Logger:  discardLogger(),
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.RunNow(context.Background(), RunRequest{}, "first")
+		done <- err
+	}()
+
+	<-started
+	_, err := svc.RunNow(context.Background(), RunRequest{}, "second")
+	if !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("expected ErrAlreadyRunning, got %v", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("first RunNow failed: %v", err)
+	}
+}
+
+func TestManualRunDailyCapAndForce(t *testing.T) {
+	now := mustBerlin(t, 2026, time.December, 18, 10, 0)
+	store := &memRunStore{}
+	planner := &fakePlanner{result: PlanResult{DraftIDs: []uuid.UUID{uuid.New()}}}
+
+	svc := New(Options{
+		Config: func() Config {
+			return Config{MaxPostsPerDay: 1, Timezone: "Europe/Berlin"}
+		},
+		Store:   store,
+		Planner: planner,
+		Logger:  discardLogger(),
+		Now:     func() time.Time { return now },
+	})
+
+	first, err := svc.RunNow(context.Background(), RunRequest{}, "admin")
+	if err != nil || first.Status != domain.AutopilotRunCompleted {
+		t.Fatalf("expected first run completed, got %q err=%v", first.Status, err)
+	}
+
+	skipped, err := svc.RunNow(context.Background(), RunRequest{}, "admin")
+	if err != nil {
+		t.Fatalf("second RunNow failed: %v", err)
+	}
+	if skipped.Status != domain.AutopilotRunSkipped {
+		t.Fatalf("expected second run skipped, got %q", skipped.Status)
+	}
+
+	forced, err := svc.RunNow(context.Background(), RunRequest{Force: true}, "admin")
+	if err != nil {
+		t.Fatalf("forced RunNow failed: %v", err)
+	}
+	if forced.Status != domain.AutopilotRunCompleted {
+		t.Fatalf("expected forced run completed, got %q", forced.Status)
+	}
+	if got := planner.callCount(); got != 2 {
+		t.Fatalf("expected 2 planner calls, got %d", got)
+	}
+}
+
+func TestSelectBestMediaKind(t *testing.T) {
+	cases := []struct {
+		name      string
+		report    domain.PostInsightsReport
+		preferred string
+		want      string
+	}{
+		{
+			name:      "explicit none",
+			preferred: "none",
+			want:      "none",
+		},
+		{
+			name:      "explicit audio",
+			preferred: "AUDIO",
+			want:      "audio",
+		},
+		{
+			name:      "no data defaults to image",
+			preferred: "auto",
+			want:      "image",
+		},
+		{
+			name: "fewer than 2 total posts defaults to image",
+			report: domain.PostInsightsReport{
+				ByMediaKind: []domain.MediaKindPerformance{
+					{MediaKind: "video", Posts: 1, AvgScore: 99},
+				},
+			},
+			preferred: "auto",
+			want:      "image",
+		},
+		{
+			name: "mux maps to video",
+			report: domain.PostInsightsReport{
+				ByMediaKind: []domain.MediaKindPerformance{
+					{MediaKind: "mux", Posts: 3, AvgScore: 88},
+					{MediaKind: "image", Posts: 3, AvgScore: 50},
+				},
+			},
+			preferred: "auto",
+			want:      "video",
+		},
+		{
+			name: "skips text-only when image beats it",
+			report: domain.PostInsightsReport{
+				ByMediaKind: []domain.MediaKindPerformance{
+					{MediaKind: "text-only", Posts: 5, AvgScore: 20},
+					{MediaKind: "image", Posts: 4, AvgScore: 60},
+				},
+			},
+			preferred: "auto",
+			want:      "image",
+		},
+		{
+			name: "text-only wins when strictly higher",
+			report: domain.PostInsightsReport{
+				ByMediaKind: []domain.MediaKindPerformance{
+					{MediaKind: "text-only", Posts: 5, AvgScore: 80},
+					{MediaKind: "image", Posts: 4, AvgScore: 30},
+				},
+			},
+			preferred: "auto",
+			want:      "none",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SelectBestMediaKind(tc.report, tc.preferred); got != tc.want {
+				t.Fatalf("SelectBestMediaKind(%q) = %q, want %q", tc.preferred, got, tc.want)
+			}
+		})
+	}
+}

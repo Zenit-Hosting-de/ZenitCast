@@ -26,6 +26,7 @@ import (
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/autopilot"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
@@ -56,6 +57,24 @@ type MediaService interface {
 	ProbeMCPServer(ctx context.Context, serverID string) (domain.MCPServerStatus, error)
 }
 
+// MediaStorageService is the subset of *media.Service used by the storage HTTP handlers.
+type MediaStorageService interface {
+	StorageStatus(ctx context.Context) domain.StorageStatus
+	TestStorage(ctx context.Context) (domain.StorageProbeResult, error)
+}
+
+// InsightsService is the subset of *analytics.InsightsService used by the HTTP handlers.
+type InsightsService interface {
+	Report(ctx context.Context, windowDays int, platform string, topLimit int) (domain.PostInsightsReport, error)
+}
+
+// AutopilotService is the subset of *autopilot.Service used by the HTTP handlers.
+type AutopilotService interface {
+	Status(ctx context.Context) (domain.AutopilotStatus, error)
+	RunNow(ctx context.Context, req autopilot.RunRequest, actor string) (domain.AutopilotRun, error)
+	ListRuns(ctx context.Context, limit int) ([]domain.AutopilotRun, error)
+}
+
 // Default limits.
 const (
 	// DefaultMaxBodyBytes bounds JSON request bodies.
@@ -83,18 +102,21 @@ type Options struct {
 	// version. Empty means the current key of Keyring only.
 	KeyVersions []int
 
-	Review   *review.Service   // default review.New(Store, {Validate: Pipeline.Validate})
-	Pipeline *pipeline.Service // ideas, drafts, regenerate
-	Schedule *schedule.Service // planning endpoints
-	Poller   *source.Poller    // POST /api/sources/{id}/poll
-	Sources  *source.Registry  // default Poller.Registry() or source.DefaultRegistry()
-	Jobs     *jobs.Client      // POST /api/llm/jobs/{id}/retry
-	Queue    *jobs.Queue       // queue statistics
-	Sessions *sessions.Hub     // CLI sessions, probes, unpause
-	Presets  *llm.PresetRegistry
-	Registry *publish.Registry // platform connectors
-	Media    MediaService      // AI media & MCP endpoints (optional; 503 when nil)
-	Vault    *Vault            // default NewVault(Store, Keyring)
+	Review       *review.Service   // default review.New(Store, {Validate: Pipeline.Validate})
+	Pipeline     *pipeline.Service // ideas, drafts, regenerate
+	Schedule     *schedule.Service // planning endpoints
+	Poller       *source.Poller    // POST /api/sources/{id}/poll
+	Sources      *source.Registry  // default Poller.Registry() or source.DefaultRegistry()
+	Jobs         *jobs.Client      // POST /api/llm/jobs/{id}/retry
+	Queue        *jobs.Queue       // queue statistics
+	Sessions     *sessions.Hub     // CLI sessions, probes, unpause
+	Presets      *llm.PresetRegistry
+	Registry     *publish.Registry   // platform connectors
+	Media        MediaService        // AI media & MCP endpoints (optional; 503 when nil)
+	MediaStorage MediaStorageService // S3/storage status & probe endpoints (optional; 503 when nil)
+	Insights     InsightsService     // post popularity insights endpoints (optional; 503 when nil)
+	Autopilot    AutopilotService    // daily autopilot endpoints (optional; 503 when nil)
+	Vault        *Vault              // default NewVault(Store, Keyring)
 
 	// PublicURL is ZENITCAST_PUBLIC_URL without trailing slash (OAuth
 	// redirect URIs).
@@ -150,10 +172,12 @@ type Server struct {
 	// session and role of its user (see ws.go).
 	wsRecheck time.Duration
 
-	// Per-actor token-bucket limiters for media generation/prompt and MCP probes.
-	mediaLimitOnce    sync.Once
-	mediaGenLimiter   *mediaLimiter
-	mediaProbeLimiter *mediaLimiter
+	// Per-actor token-bucket limiters for media generation/prompt, MCP/storage probes, and autopilot runs.
+	mediaLimitOnce      sync.Once
+	mediaGenLimiter     *mediaLimiter
+	mediaProbeLimiter   *mediaLimiter
+	storageProbeLimiter *mediaLimiter
+	autopilotLimiter    *mediaLimiter
 }
 
 // New validates the options and builds the handler.

@@ -15,6 +15,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/mastodon"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
@@ -28,7 +29,18 @@ const (
 	ScopeSourceKey        = "source.key"     // name = source id, value = access key of a context feed
 	ScopeMediaProviderKey = "media.provider" // name = provider id, value = API key
 	ScopeMCPSecret        = "media.mcp"      // name = MCP server id, value = JSON mcp.ServerSecret
+	ScopeMediaStorage     = "media.storage"  // name = "s3", value = JSON S3 credentials
 )
+
+const mediaStorageSecretName = "s3"
+
+type vaultS3Credentials struct {
+	AccessKeyID     string `json:"accessKeyId"`
+	SecretAccessKey string `json:"secretAccessKey"`
+	SessionToken    string `json:"sessionToken,omitempty"`
+}
+
+var _ media.StorageSecretResolver = (*Vault)(nil)
 
 // Account status values.
 const (
@@ -349,6 +361,67 @@ func (v *Vault) MCPSecret(ctx context.Context, serverID string) (mcp.ServerSecre
 // decrypting it.
 func (v *Vault) HasMCPSecret(ctx context.Context, serverID string) (bool, error) {
 	_, err := v.st.GetSecret(ctx, ScopeMCPSecret, serverID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// SetMediaStorageCredentials encrypts and stores S3-compatible object storage
+// credentials under ScopeMediaStorage using secretAAD. If both access key ID
+// and secret access key are empty, existing credentials are deleted.
+func (v *Vault) SetMediaStorageCredentials(ctx context.Context, creds media.S3Credentials) error {
+	accessKeyID := strings.TrimSpace(creds.AccessKeyID)
+	secretAccessKey := strings.TrimSpace(creds.SecretAccessKey)
+	sessionToken := strings.TrimSpace(creds.SessionToken)
+	if accessKeyID == "" && secretAccessKey == "" {
+		return v.DeleteMediaStorageCredentials(ctx)
+	}
+	if accessKeyID == "" || secretAccessKey == "" {
+		return errors.New("vault: s3 access key ID and secret access key must both be set")
+	}
+	raw, err := json.Marshal(vaultS3Credentials{
+		AccessKeyID:     accessKeyID,
+		SecretAccessKey: secretAccessKey,
+		SessionToken:    sessionToken,
+	})
+	if err != nil {
+		return err
+	}
+	return v.PutSecret(ctx, ScopeMediaStorage, mediaStorageSecretName, raw)
+}
+
+// DeleteMediaStorageCredentials removes stored S3-compatible object storage
+// credentials. A missing entry is not an error.
+func (v *Vault) DeleteMediaStorageCredentials(ctx context.Context) error {
+	return v.DeleteSecret(ctx, ScopeMediaStorage, mediaStorageSecretName)
+}
+
+// MediaStorageCredentials returns the decrypted S3-compatible object storage
+// credentials (empty struct when none are stored).
+func (v *Vault) MediaStorageCredentials(ctx context.Context) (media.S3Credentials, error) {
+	raw, err := v.GetSecret(ctx, ScopeMediaStorage, mediaStorageSecretName)
+	if errors.Is(err, store.ErrNotFound) {
+		return media.S3Credentials{}, nil
+	}
+	if err != nil {
+		return media.S3Credentials{}, err
+	}
+	var payload vaultS3Credentials
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return media.S3Credentials{}, err
+	}
+	return media.S3Credentials{
+		AccessKeyID:     payload.AccessKeyID,
+		SecretAccessKey: payload.SecretAccessKey,
+		SessionToken:    payload.SessionToken,
+	}, nil
+}
+
+// HasMediaStorageCredentials reports whether S3-compatible object storage
+// credentials are stored without decrypting them.
+func (v *Vault) HasMediaStorageCredentials(ctx context.Context) (bool, error) {
+	_, err := v.st.GetSecret(ctx, ScopeMediaStorage, mediaStorageSecretName)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}

@@ -24,16 +24,26 @@ import (
 var _ media.SecretResolver = (*Vault)(nil)
 
 const (
-	auditActionMediaProviderKey = "media.provider_key"
-	auditTargetMediaProvider    = "media_provider"
-	maxMediaSecretLen           = 8192
+	auditActionMediaProviderKey  = "media.provider_key"
+	auditTargetMediaProvider     = "media_provider"
+	auditActionMediaStorageTest  = "media.storage.test"
+	auditActionMediaStorageCreds = "media.storage.credentials"
+	auditTargetMediaStorage      = "media_storage"
+	maxMediaSecretLen            = 8192
+	maxS3AccessKeyLen            = 256
+	maxS3SecretKeyLen            = 512
+	maxS3SessionTokenLen         = 4096
 
-	mediaGenRatePerMin   = 20
-	mediaGenBurst        = 6
-	mcpProbeRatePerMin   = 10
-	mcpProbeBurst        = 3
-	mediaLimiterTTL      = 5 * time.Minute
-	mediaLimiterMaxItems = 4096
+	mediaGenRatePerMin     = 20
+	mediaGenBurst          = 6
+	mcpProbeRatePerMin     = 10
+	mcpProbeBurst          = 3
+	storageProbeRatePerMin = 10
+	storageProbeBurst      = 3
+	autopilotRatePerMin    = 6
+	autopilotBurst         = 2
+	mediaLimiterTTL        = 5 * time.Minute
+	mediaLimiterMaxItems   = 4096
 )
 
 type mediaBucket struct {
@@ -116,6 +126,8 @@ func (s *Server) initMediaLimiters() {
 	s.mediaLimitOnce.Do(func() {
 		s.mediaGenLimiter = newMediaLimiter(mediaGenRatePerMin, mediaGenBurst, mediaLimiterTTL, mediaLimiterMaxItems)
 		s.mediaProbeLimiter = newMediaLimiter(mcpProbeRatePerMin, mcpProbeBurst, mediaLimiterTTL, mediaLimiterMaxItems)
+		s.storageProbeLimiter = newMediaLimiter(storageProbeRatePerMin, storageProbeBurst, mediaLimiterTTL, mediaLimiterMaxItems)
+		s.autopilotLimiter = newMediaLimiter(autopilotRatePerMin, autopilotBurst, mediaLimiterTTL, mediaLimiterMaxItems)
 	})
 }
 
@@ -156,6 +168,33 @@ func (s *Server) allowMediaGen(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) allowMCPProbe(w http.ResponseWriter, r *http.Request) bool {
 	s.initMediaLimiters()
 	return s.allowMediaRequest(w, r, s.mediaProbeLimiter)
+}
+
+func (s *Server) allowStorageProbe(w http.ResponseWriter, r *http.Request) bool {
+	s.initMediaLimiters()
+	return s.allowMediaRequest(w, r, s.storageProbeLimiter)
+}
+
+func (s *Server) allowAutopilotRun(w http.ResponseWriter, r *http.Request) bool {
+	s.initMediaLimiters()
+	return s.allowMediaRequest(w, r, s.autopilotLimiter)
+}
+
+func (s *Server) requireMediaStorage(w http.ResponseWriter, r *http.Request) MediaStorageService {
+	if s.opts.MediaStorage == nil {
+		s.fail(w, r, errUnavailable)
+		return nil
+	}
+	return s.opts.MediaStorage
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func isMediaUploadPath(method, path string) bool {
@@ -558,4 +597,99 @@ func (s *Server) listMediaVoices(w http.ResponseWriter, r *http.Request) {
 		voices = []domain.MediaVoice{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"voices": voices})
+}
+
+func (s *Server) mediaStorageStatus(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireMediaStorage(w, r)
+	if svc == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, svc.StorageStatus(r.Context()))
+}
+
+func (s *Server) testMediaStorage(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireMediaStorage(w, r)
+	if svc == nil {
+		return
+	}
+	if !s.allowStorageProbe(w, r) {
+		return
+	}
+	res, err := svc.TestStorage(r.Context())
+	if err != nil {
+		_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionMediaStorageTest, auditTargetMediaStorage, "storage",
+			map[string]any{"ok": false})
+		s.mediaFail(w, r, err)
+		return
+	}
+	targetID := strings.TrimSpace(res.Backend)
+	if targetID == "" {
+		targetID = "storage"
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionMediaStorageTest, auditTargetMediaStorage, targetID,
+		map[string]any{"ok": res.OK, "latencyMs": res.LatencyMS})
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) putMediaStorageCredentials(w http.ResponseWriter, r *http.Request) {
+	if s.requireMediaStorage(w, r) == nil {
+		return
+	}
+	if s.vault == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	var in struct {
+		AccessKeyID     string `json:"accessKeyId"`
+		SecretAccessKey string `json:"secretAccessKey"`
+		SessionToken    string `json:"sessionToken,omitempty"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	accessKey := strings.TrimSpace(in.AccessKeyID)
+	secretKey := strings.TrimSpace(in.SecretAccessKey)
+	sessionToken := strings.TrimSpace(in.SessionToken)
+	if accessKey == "" || len(accessKey) > maxS3AccessKeyLen || hasControlChar(accessKey) {
+		s.fail(w, r, invalid("accessKeyId", "Gib eine gültige Access Key ID ein."))
+		return
+	}
+	if secretKey == "" || len(secretKey) > maxS3SecretKeyLen || hasControlChar(secretKey) {
+		s.fail(w, r, invalid("secretAccessKey", "Gib einen gültigen Secret Access Key ein."))
+		return
+	}
+	if sessionToken != "" && (len(sessionToken) > maxS3SessionTokenLen || hasControlChar(sessionToken)) {
+		s.fail(w, r, invalid("sessionToken", "Ungültiges Session-Token."))
+		return
+	}
+	creds := media.S3Credentials{
+		AccessKeyID:     accessKey,
+		SecretAccessKey: secretKey,
+		SessionToken:    sessionToken,
+	}
+	if err := s.vault.SetMediaStorageCredentials(r.Context(), creds); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionMediaStorageCreds, auditTargetMediaStorage, "s3",
+		map[string]any{"set": true, "hasSessionToken": sessionToken != ""})
+	noContent(w)
+}
+
+func (s *Server) deleteMediaStorageCredentials(w http.ResponseWriter, r *http.Request) {
+	if s.requireMediaStorage(w, r) == nil {
+		return
+	}
+	if s.vault == nil {
+		s.fail(w, r, errUnavailable)
+		return
+	}
+	if err := s.vault.DeleteMediaStorageCredentials(r.Context()); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionMediaStorageCreds, auditTargetMediaStorage, "s3",
+		map[string]any{"set": false})
+	noContent(w)
 }

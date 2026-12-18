@@ -9,6 +9,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/mastodon"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
@@ -226,5 +227,82 @@ func TestVaultMediaAndMCPSecrets(t *testing.T) {
 	}
 	if has, err := v.HasMCPSecret(ctx, "fal"); err != nil || has {
 		t.Fatalf("expected mcp secret deleted: %v %v", has, err)
+	}
+}
+
+func TestVaultMediaStorageCredentials(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.New(t)
+	key, _ := crypto.RandomBytes(32)
+	kr, err := crypto.NewKeyring(key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := NewVault(st, kr)
+
+	if has, err := v.HasMediaStorageCredentials(ctx); err != nil || has {
+		t.Fatalf("expected missing s3 credentials: %v %v", has, err)
+	}
+	if got, err := v.MediaStorageCredentials(ctx); err != nil || got != (media.S3Credentials{}) {
+		t.Fatalf("expected empty s3 credentials: %+v %v", got, err)
+	}
+
+	if err := v.SetMediaStorageCredentials(ctx, media.S3Credentials{AccessKeyID: "only-key"}); err == nil {
+		t.Fatal("expected error when secret access key is missing")
+	}
+
+	creds := media.S3Credentials{
+		AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
+		SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+		SessionToken:    "tok-session-123",
+	}
+	if err := v.SetMediaStorageCredentials(ctx, creds); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := v.HasMediaStorageCredentials(ctx); err != nil || !has {
+		t.Fatalf("expected s3 credentials present: %v %v", has, err)
+	}
+
+	// Verify decrypted JSON keys and round-trip.
+	raw, err := v.GetSecret(ctx, ScopeMediaStorage, mediaStorageSecretName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["accessKeyId"] != creds.AccessKeyID || m["secretAccessKey"] != creds.SecretAccessKey || m["sessionToken"] != creds.SessionToken {
+		t.Fatalf("unexpected stored json keys/values: %+v", m)
+	}
+
+	got, err := v.MediaStorageCredentials(ctx)
+	if err != nil || got != creds {
+		t.Fatalf("got s3 credentials %+v %v, want %+v", got, err, creds)
+	}
+
+	// AAD isolation: reading ciphertext under another scope/name must fail.
+	sec, err := st.GetSecret(ctx, ScopeMediaStorage, mediaStorageSecretName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSecret(ctx, &store.Secret{
+		Scope:      ScopeMediaProviderKey,
+		Name:       "wrong",
+		ValueEnc:   sec.ValueEnc,
+		Nonce:      sec.Nonce,
+		KeyVersion: sec.KeyVersion,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.GetSecret(ctx, ScopeMediaProviderKey, "wrong"); err == nil {
+		t.Fatal("expected AAD mismatch decryption error when moving ciphertext across scopes")
+	}
+
+	if err := v.DeleteMediaStorageCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := v.HasMediaStorageCredentials(ctx); err != nil || has {
+		t.Fatalf("expected s3 credentials deleted: %v %v", has, err)
 	}
 }

@@ -1,0 +1,761 @@
+// Package autopilot implements the daily post autopilot orchestrator.
+//
+// It periodically checks the configured wall-clock schedule in the user's
+// timezone, consults Post Popularity Insights to pick the best-performing
+// media kind, plans a daily post via ContentPlanner, optionally attaches
+// generated media, and leaves drafts in review unless auto-approve/schedule
+// is explicitly enabled.
+package autopilot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	_ "time/tzdata" // ensure IANA timezones load in minimal containers
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+)
+
+const (
+	// DefaultDailyTime is the default wall-clock time for daily scheduled runs.
+	DefaultDailyTime = "09:00"
+	// DefaultTimezone is the default IANA timezone for scheduling and run dates.
+	DefaultTimezone = "Europe/Berlin"
+	// DefaultLookbackDays is the default insights lookback window in days.
+	DefaultLookbackDays = 60
+	// DefaultMaxPostsPerDay is the default daily cap for completed autopilot runs.
+	DefaultMaxPostsPerDay = 1
+	// DefaultPreferredMediaKind lets insights pick the best media kind automatically.
+	DefaultPreferredMediaKind = "auto"
+	// DefaultTick is the default scheduler polling interval.
+	DefaultTick = time.Minute
+	// DefaultRunListLimit is the default limit for ListRuns.
+	DefaultRunListLimit = 20
+
+	maxRunListLimit     = 200
+	defaultInsightsTop  = 15
+	maxLookbackDays     = 365
+	persistTimeout      = 5 * time.Second
+	defaultSchedActor   = "autopilot"
+	defaultManualActor  = "manual"
+	minPostsForBestKind = 2
+)
+
+// ErrAlreadyRunning is returned by RunNow when another autopilot run is active.
+var ErrAlreadyRunning = errors.New("autopilot: run already in progress")
+
+// Config controls autopilot scheduling, insights lookback, media selection,
+// and review/approval safety defaults.
+type Config struct {
+	Enabled            bool
+	DailyTime          string
+	Timezone           string
+	LookbackDays       int
+	MaxPostsPerDay     int
+	TargetPlatforms    []string
+	PreferredMediaKind string
+	IncludeAudio       bool
+	AutoApprove        bool
+	AutoSchedule       bool
+}
+
+// RunRequest configures a manual autopilot execution via RunNow.
+type RunRequest struct {
+	Force        bool     `json:"force,omitempty"`
+	Platforms    []string `json:"platforms,omitempty"`
+	MediaKind    string   `json:"mediaKind,omitempty"`
+	IncludeAudio *bool    `json:"includeAudio,omitempty"`
+	TopicHint    string   `json:"topicHint,omitempty"`
+}
+
+// InsightsReader reads a post popularity insights report.
+type InsightsReader interface {
+	Report(ctx context.Context, windowDays int, platform string, topLimit int) (domain.PostInsightsReport, error)
+}
+
+// PlanRequest provides context to ContentPlanner when creating a daily post.
+type PlanRequest struct {
+	TopicHint string
+	Platforms []string
+	Insights  domain.PostInsightsReport
+	Actor     string
+}
+
+// PlanResult captures the entities created by ContentPlanner.
+type PlanResult struct {
+	IdeaID   uuid.UUID
+	PostID   uuid.UUID
+	DraftIDs []uuid.UUID
+	Summary  string
+}
+
+// ContentPlanner creates the daily idea, post, and platform drafts.
+type ContentPlanner interface {
+	PlanDailyPost(ctx context.Context, req PlanRequest) (PlanResult, error)
+}
+
+// MediaCreator generates and attaches media assets to a platform draft.
+type MediaCreator interface {
+	AttachDailyMedia(ctx context.Context, draftID uuid.UUID, kind domain.MediaKind, includeAudio bool, actor string) ([]uuid.UUID, error)
+}
+
+// DraftScheduler optionally approves and schedules a generated draft.
+type DraftScheduler interface {
+	ApproveAndSchedule(ctx context.Context, draftID uuid.UUID, autoApprove, autoSchedule bool, actor string) error
+}
+
+// RunStore persists and queries autopilot run history.
+type RunStore interface {
+	CreateAutopilotRun(ctx context.Context, run *domain.AutopilotRun) error
+	UpdateAutopilotRun(ctx context.Context, run *domain.AutopilotRun) error
+	ListAutopilotRuns(ctx context.Context, limit int) ([]domain.AutopilotRun, error)
+	LatestAutopilotRun(ctx context.Context) (*domain.AutopilotRun, error)
+	HasScheduledAutopilotRunOnDate(ctx context.Context, runDate string) (bool, error)
+}
+
+// Options configures a Service instance.
+type Options struct {
+	Config    func() Config
+	Store     RunStore
+	Insights  InsightsReader
+	Planner   ContentPlanner
+	Media     MediaCreator
+	Scheduler DraftScheduler
+	Logger    *slog.Logger
+	Now       func() time.Time
+	Tick      time.Duration
+}
+
+// Service orchestrates scheduled and manual daily autopilot runs.
+type Service struct {
+	cfgFn     func() Config
+	store     RunStore
+	insights  InsightsReader
+	planner   ContentPlanner
+	media     MediaCreator
+	scheduler DraftScheduler
+	logger    *slog.Logger
+	now       func() time.Time
+	tick      time.Duration
+
+	mu      sync.Mutex
+	running bool
+}
+
+// New constructs a new autopilot Service with safe defaults for optional fields.
+func New(opts Options) *Service {
+	cfgFn := opts.Config
+	if cfgFn == nil {
+		cfgFn = func() Config { return Config{} }
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	tick := opts.Tick
+	if tick <= 0 {
+		tick = DefaultTick
+	}
+	return &Service{
+		cfgFn:     cfgFn,
+		store:     opts.Store,
+		insights:  opts.Insights,
+		planner:   opts.Planner,
+		media:     opts.Media,
+		scheduler: opts.Scheduler,
+		logger:    logger,
+		now:       nowFn,
+		tick:      tick,
+	}
+}
+
+// Run starts the scheduling loop and returns nil when ctx is cancelled.
+// Each tick checks whether autopilot is enabled, the configured local
+// wall-clock time has reached DailyTime, and no scheduled run already exists
+// for the local date.
+func (s *Service) Run(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err := s.tickOnce(ctx); err != nil {
+		s.logger.Warn("autopilot: scheduled tick failed", "err", err)
+	}
+
+	ticker := time.NewTicker(s.tick)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if err := s.tickOnce(ctx); err != nil {
+				s.logger.Warn("autopilot: scheduled tick failed", "err", err)
+			}
+		}
+	}
+}
+
+// tickOnce evaluates the schedule once and starts a daily run when due.
+func (s *Service) tickOnce(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	cfg := normalizeConfig(s.cfgFn())
+	if !cfg.Enabled {
+		return nil
+	}
+
+	now := s.now()
+	loc := loadLocation(cfg.Timezone)
+	localNow := now.In(loc)
+	hour, minute, _ := parseDailyTime(cfg.DailyTime)
+	scheduledToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), hour, minute, 0, 0, loc)
+	if localNow.Before(scheduledToday) {
+		return nil
+	}
+
+	if !s.tryAcquire() {
+		return nil
+	}
+	defer s.release()
+
+	runDate := localNow.Format("2006-01-02")
+	if s.store != nil {
+		hasRun, err := s.store.HasScheduledAutopilotRunOnDate(ctx, runDate)
+		if err != nil {
+			return fmt.Errorf("autopilot: check scheduled run for %s: %w", runDate, err)
+		}
+		if hasRun {
+			return nil
+		}
+	}
+
+	_, err := s.executeLocked(ctx, domain.AutopilotTriggerSchedule, RunRequest{}, defaultSchedActor, cfg, now, runDate)
+	return err
+}
+
+// RunNow executes an immediate manual autopilot run.
+// It returns ErrAlreadyRunning if another run is currently in flight.
+// Unless req.Force is true, it records a skipped run if MaxPostsPerDay has
+// already been reached for today in the configured timezone.
+func (s *Service) RunNow(ctx context.Context, req RunRequest, actor string) (domain.AutopilotRun, error) {
+	if !s.tryAcquire() {
+		return domain.AutopilotRun{}, ErrAlreadyRunning
+	}
+	defer s.release()
+
+	cfg := normalizeConfig(s.cfgFn())
+	now := s.now()
+	loc := loadLocation(cfg.Timezone)
+	runDate := now.In(loc).Format("2006-01-02")
+
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = defaultManualActor
+	}
+
+	return s.executeLocked(ctx, domain.AutopilotTriggerManual, req, actor, cfg, now, runDate)
+}
+
+func (s *Service) executeLocked(
+	ctx context.Context,
+	trigger domain.AutopilotTrigger,
+	req RunRequest,
+	actor string,
+	cfg Config,
+	now time.Time,
+	runDate string,
+) (domain.AutopilotRun, error) {
+	if !req.Force && s.store != nil {
+		completed, err := s.countCompletedOnDate(ctx, runDate, cfg.MaxPostsPerDay)
+		if err != nil {
+			return domain.AutopilotRun{}, fmt.Errorf("autopilot: count completed runs for %s: %w", runDate, err)
+		}
+		if completed >= cfg.MaxPostsPerDay {
+			summary := fmt.Sprintf("Tageslimit erreicht (%d/%d Beiträge für %s) – übersprungen", completed, cfg.MaxPostsPerDay, runDate)
+			if trigger == domain.AutopilotTriggerSchedule {
+				s.logger.Info("autopilot: daily post limit already reached; skipping scheduled run",
+					"run_date", runDate, "completed", completed, "max_posts_per_day", cfg.MaxPostsPerDay)
+				return domain.AutopilotRun{
+					RunDate:       runDate,
+					Trigger:       trigger,
+					Status:        domain.AutopilotRunSkipped,
+					DraftIDs:      []uuid.UUID{},
+					MediaAssetIDs: []uuid.UUID{},
+					Summary:       summary,
+					TriggeredBy:   actor,
+					StartedAt:     now.UTC(),
+				}, nil
+			}
+			finished := s.now().UTC()
+			skipped := domain.AutopilotRun{
+				ID:            uuid.New(),
+				RunDate:       runDate,
+				Trigger:       trigger,
+				Status:        domain.AutopilotRunSkipped,
+				DraftIDs:      []uuid.UUID{},
+				MediaAssetIDs: []uuid.UUID{},
+				Summary:       summary,
+				TriggeredBy:   actor,
+				StartedAt:     now.UTC(),
+				FinishedAt:    &finished,
+			}
+			if err := s.store.CreateAutopilotRun(ctx, &skipped); err != nil {
+				return skipped, fmt.Errorf("autopilot: persist skipped run: %w", err)
+			}
+			return skipped, nil
+		}
+	}
+
+	run := domain.AutopilotRun{
+		ID:            uuid.New(),
+		RunDate:       runDate,
+		Trigger:       trigger,
+		Status:        domain.AutopilotRunRunning,
+		DraftIDs:      []uuid.UUID{},
+		MediaAssetIDs: []uuid.UUID{},
+		TriggeredBy:   actor,
+		StartedAt:     now.UTC(),
+	}
+	if s.store != nil {
+		if err := s.store.CreateAutopilotRun(ctx, &run); err != nil {
+			return run, fmt.Errorf("autopilot: create run record: %w", err)
+		}
+	}
+
+	finish := func(status domain.AutopilotRunStatus, summary, errMsg string) {
+		finished := s.now().UTC()
+		run.Status = status
+		run.Summary = summary
+		run.Error = errMsg
+		run.FinishedAt = &finished
+		if s.store != nil {
+			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+			defer cancel()
+			if err := s.store.UpdateAutopilotRun(persistCtx, &run); err != nil {
+				s.logger.Warn("autopilot: failed to persist run update",
+					"run_id", run.ID, "status", status, "err", err)
+			}
+		}
+	}
+
+	if s.planner == nil {
+		err := errors.New("autopilot: content planner not configured")
+		finish(domain.AutopilotRunFailed, "Planung fehlgeschlagen", err.Error())
+		return run, err
+	}
+
+	var report domain.PostInsightsReport
+	if s.insights != nil {
+		var ierr error
+		report, ierr = s.insights.Report(ctx, cfg.LookbackDays, "", defaultInsightsTop)
+		if ierr != nil {
+			s.logger.Warn("autopilot: insights report failed, falling back to default media selection",
+				"run_id", run.ID, "err", ierr)
+		}
+	}
+
+	preferred := cfg.PreferredMediaKind
+	if strings.TrimSpace(req.MediaKind) != "" {
+		preferred = req.MediaKind
+	}
+	selectedMedia := SelectBestMediaKind(report, preferred)
+	run.SelectedMediaKind = selectedMedia
+
+	includeAudio := cfg.IncludeAudio
+	if req.IncludeAudio != nil {
+		includeAudio = *req.IncludeAudio
+	}
+
+	platforms := cleanStrings(cfg.TargetPlatforms)
+	if len(req.Platforms) > 0 {
+		platforms = cleanStrings(req.Platforms)
+	}
+
+	plan, err := s.planner.PlanDailyPost(ctx, PlanRequest{
+		TopicHint: strings.TrimSpace(req.TopicHint),
+		Platforms: platforms,
+		Insights:  report,
+		Actor:     actor,
+	})
+	if err != nil {
+		s.logger.Error("autopilot: content planning failed", "run_id", run.ID, "err", err)
+		finish(domain.AutopilotRunFailed, "Planung fehlgeschlagen", err.Error())
+		return run, err
+	}
+
+	if plan.IdeaID != uuid.Nil {
+		id := plan.IdeaID
+		run.IdeaID = &id
+	}
+	if plan.PostID != uuid.Nil {
+		id := plan.PostID
+		run.PostID = &id
+	}
+	if len(plan.DraftIDs) > 0 {
+		run.DraftIDs = append([]uuid.UUID{}, plan.DraftIDs...)
+	} else {
+		run.DraftIDs = []uuid.UUID{}
+	}
+
+	var warnings []string
+	if s.media != nil && selectedMedia != "none" && len(run.DraftIDs) > 0 {
+		kind := domain.MediaKind(selectedMedia)
+		if kind.Valid() {
+			for _, draftID := range run.DraftIDs {
+				assetIDs, merr := s.media.AttachDailyMedia(ctx, draftID, kind, includeAudio, actor)
+				if merr != nil {
+					s.logger.Warn("autopilot: media creation failed, keeping text draft",
+						"run_id", run.ID, "draft_id", draftID, "kind", kind, "err", merr)
+					warnings = append(warnings, fmt.Sprintf("Medienfehler für Draft %s: %v", draftID, merr))
+					continue
+				}
+				run.MediaAssetIDs = append(run.MediaAssetIDs, assetIDs...)
+			}
+		}
+	}
+
+	// Safe review-first default: do not invoke Scheduler unless AutoApprove or AutoSchedule is enabled.
+	if s.scheduler != nil && (cfg.AutoApprove || cfg.AutoSchedule) {
+		for _, draftID := range run.DraftIDs {
+			if serr := s.scheduler.ApproveAndSchedule(ctx, draftID, cfg.AutoApprove, cfg.AutoSchedule, actor); serr != nil {
+				s.logger.Warn("autopilot: draft approve/schedule failed",
+					"run_id", run.ID, "draft_id", draftID, "err", serr)
+				warnings = append(warnings, fmt.Sprintf("Freigabe-/Planungsfehler für Draft %s: %v", draftID, serr))
+			}
+		}
+	}
+
+	summary := strings.TrimSpace(plan.Summary)
+	if summary == "" {
+		summary = fmt.Sprintf("%d Draft(s) erstellt (Medientyp: %s)", len(run.DraftIDs), selectedMedia)
+	}
+	if len(run.MediaAssetIDs) > 0 {
+		summary = fmt.Sprintf("%s; %d Medien-Asset(s) angehängt", summary, len(run.MediaAssetIDs))
+	}
+	if len(warnings) > 0 {
+		summary = fmt.Sprintf("%s; Hinweise: %s", summary, strings.Join(warnings, "; "))
+	}
+
+	finish(domain.AutopilotRunCompleted, summary, "")
+	return run, nil
+}
+
+// ListRuns returns recent autopilot runs up to limit.
+func (s *Service) ListRuns(ctx context.Context, limit int) ([]domain.AutopilotRun, error) {
+	if limit <= 0 {
+		limit = DefaultRunListLimit
+	}
+	if limit > maxRunListLimit {
+		limit = maxRunListLimit
+	}
+	if s.store == nil {
+		return []domain.AutopilotRun{}, nil
+	}
+	runs, err := s.store.ListAutopilotRuns(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	if runs == nil {
+		runs = []domain.AutopilotRun{}
+	}
+	return runs, nil
+}
+
+// Status returns the current autopilot configuration, next scheduled run time,
+// latest run, and recent run history.
+func (s *Service) Status(ctx context.Context) (domain.AutopilotStatus, error) {
+	cfg := normalizeConfig(s.cfgFn())
+	platforms := cleanStrings(cfg.TargetPlatforms)
+
+	status := domain.AutopilotStatus{
+		Enabled:            cfg.Enabled,
+		DailyTime:          cfg.DailyTime,
+		Timezone:           cfg.Timezone,
+		LookbackDays:       cfg.LookbackDays,
+		MaxPostsPerDay:     cfg.MaxPostsPerDay,
+		TargetPlatforms:    platforms,
+		PreferredMediaKind: cfg.PreferredMediaKind,
+		IncludeAudio:       cfg.IncludeAudio,
+		AutoApprove:        cfg.AutoApprove,
+		AutoSchedule:       cfg.AutoSchedule,
+		NextRunAt:          nextRunAt(s.now(), cfg),
+		RecentRuns:         []domain.AutopilotRun{},
+	}
+
+	if s.store != nil {
+		latest, err := s.store.LatestAutopilotRun(ctx)
+		if err != nil {
+			return status, fmt.Errorf("autopilot: latest run: %w", err)
+		}
+		status.LastRun = latest
+
+		recent, err := s.store.ListAutopilotRuns(ctx, 10)
+		if err != nil {
+			return status, fmt.Errorf("autopilot: recent runs: %w", err)
+		}
+		if recent != nil {
+			status.RecentRuns = recent
+		}
+	}
+
+	return status, nil
+}
+
+// SelectBestMediaKind picks the media kind for a daily post.
+// Explicit values ("none", "image", "video", "audio") are returned verbatim.
+// For "auto" (or empty), it selects the top-performing kind from report.ByMediaKind
+// (mapping "mux" to "video"). It skips "text-only" when a rich media kind
+// performs at least as well, and falls back to "image" when there is insufficient
+// data (< 2 total posts).
+func SelectBestMediaKind(report domain.PostInsightsReport, preferred string) string {
+	pref := strings.ToLower(strings.TrimSpace(preferred))
+	switch pref {
+	case "none", "image", "video", "audio":
+		return pref
+	}
+
+	type agg struct {
+		posts       int
+		scoreWeight float64
+	}
+	buckets := make(map[string]*agg)
+	totalPosts := 0
+
+	for _, item := range report.ByMediaKind {
+		if item.Posts <= 0 {
+			continue
+		}
+		kind := strings.ToLower(strings.TrimSpace(item.MediaKind))
+		switch kind {
+		case "":
+			kind = "text-only"
+		case "mux":
+			kind = "video"
+		case "image", "video", "audio", "text-only":
+		default:
+			continue
+		}
+		a, ok := buckets[kind]
+		if !ok {
+			a = &agg{}
+			buckets[kind] = a
+		}
+		a.posts += item.Posts
+		a.scoreWeight += item.AvgScore * float64(item.Posts)
+		totalPosts += item.Posts
+	}
+
+	if totalPosts < minPostsForBestKind {
+		return "image"
+	}
+
+	collect := func(minPosts int) []mediaCandidate {
+		var out []mediaCandidate
+		for kind, a := range buckets {
+			if a.posts < minPosts {
+				continue
+			}
+			out = append(out, mediaCandidate{
+				kind:     kind,
+				posts:    a.posts,
+				avgScore: a.scoreWeight / float64(a.posts),
+			})
+		}
+		return out
+	}
+
+	candidates := collect(minPostsForBestKind)
+	if len(candidates) == 0 {
+		candidates = collect(1)
+	}
+	if len(candidates) == 0 {
+		return "image"
+	}
+
+	var bestMedia *mediaCandidate
+	var textOnly *mediaCandidate
+	for i := range candidates {
+		c := &candidates[i]
+		if c.kind == "text-only" {
+			textOnly = c
+			continue
+		}
+		if bestMedia == nil || isBetterCandidate(*c, *bestMedia) {
+			bestMedia = c
+		}
+	}
+
+	if bestMedia == nil {
+		return "none"
+	}
+	if textOnly != nil && textOnly.avgScore > bestMedia.avgScore {
+		return "none"
+	}
+	return bestMedia.kind
+}
+
+type mediaCandidate struct {
+	kind     string
+	posts    int
+	avgScore float64
+}
+
+func isBetterCandidate(a, b mediaCandidate) bool {
+	if a.avgScore != b.avgScore {
+		return a.avgScore > b.avgScore
+	}
+	if a.posts != b.posts {
+		return a.posts > b.posts
+	}
+	return mediaPriority(a.kind) > mediaPriority(b.kind)
+}
+
+func mediaPriority(kind string) int {
+	switch kind {
+	case "video":
+		return 3
+	case "image":
+		return 2
+	case "audio":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func (s *Service) countCompletedOnDate(ctx context.Context, runDate string, maxPerDay int) (int, error) {
+	limit := max(maxPerDay*5, DefaultRunListLimit)
+	if limit > maxRunListLimit {
+		limit = maxRunListLimit
+	}
+	runs, err := s.store.ListAutopilotRuns(ctx, limit)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, r := range runs {
+		if r.RunDate == runDate && r.Status == domain.AutopilotRunCompleted {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (s *Service) tryAcquire() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running {
+		return false
+	}
+	s.running = true
+	return true
+}
+
+func (s *Service) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running = false
+}
+
+func normalizeConfig(cfg Config) Config {
+	hour, min, ok := parseDailyTime(cfg.DailyTime)
+	if !ok {
+		cfg.DailyTime = DefaultDailyTime
+	} else {
+		cfg.DailyTime = fmt.Sprintf("%02d:%02d", hour, min)
+	}
+	cfg.Timezone = strings.TrimSpace(cfg.Timezone)
+	if cfg.Timezone == "" {
+		cfg.Timezone = DefaultTimezone
+	}
+	if _, err := time.LoadLocation(cfg.Timezone); err != nil {
+		cfg.Timezone = DefaultTimezone
+	}
+	if cfg.LookbackDays <= 0 {
+		cfg.LookbackDays = DefaultLookbackDays
+	} else if cfg.LookbackDays > maxLookbackDays {
+		cfg.LookbackDays = maxLookbackDays
+	}
+	if cfg.MaxPostsPerDay <= 0 {
+		cfg.MaxPostsPerDay = DefaultMaxPostsPerDay
+	}
+	pref := strings.ToLower(strings.TrimSpace(cfg.PreferredMediaKind))
+	switch pref {
+	case "auto", "none", "image", "video", "audio":
+		cfg.PreferredMediaKind = pref
+	default:
+		cfg.PreferredMediaKind = DefaultPreferredMediaKind
+	}
+	cfg.TargetPlatforms = cleanStrings(cfg.TargetPlatforms)
+	return cfg
+}
+
+func nextRunAt(now time.Time, cfg Config) *time.Time {
+	if !cfg.Enabled {
+		return nil
+	}
+	loc := loadLocation(cfg.Timezone)
+	localNow := now.In(loc)
+	hour, minute, ok := parseDailyTime(cfg.DailyTime)
+	if !ok {
+		hour, minute, _ = parseDailyTime(DefaultDailyTime)
+	}
+	candidate := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), hour, minute, 0, 0, loc)
+	if !localNow.Before(candidate) {
+		candidate = time.Date(localNow.Year(), localNow.Month(), localNow.Day()+1, hour, minute, 0, 0, loc)
+	}
+	return &candidate
+}
+
+func parseDailyTime(s string) (hour, minute int, ok bool) {
+	s = strings.TrimSpace(s)
+	parts := strings.Split(s, ":")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	h, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	if err != nil || h < 0 || h > 23 {
+		return 0, 0, false
+	}
+	m, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err != nil || m < 0 || m > 59 {
+		return 0, 0, false
+	}
+	return h, m, true
+}
+
+func loadLocation(tz string) *time.Location {
+	tz = strings.TrimSpace(tz)
+	if tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return loc
+		}
+	}
+	if loc, err := time.LoadLocation(DefaultTimezone); err == nil {
+		return loc
+	}
+	return time.UTC
+}
+
+func cleanStrings(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}

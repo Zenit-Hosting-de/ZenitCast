@@ -1,0 +1,295 @@
+package store_test
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
+)
+
+func TestListPublishedPostMetrics(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+
+	mastodonAcc := &domain.PlatformAccount{
+		Platform:    domain.PlatformMastodon,
+		DisplayName: "Mastodon",
+		Settings:    json.RawMessage(`{"instanceUrl":"https://m.example"}`),
+		Status:      "connected",
+	}
+	must(t, s.CreatePlatformAccount(c, mastodonAcc))
+
+	blueskyAcc := &domain.PlatformAccount{
+		Platform:    domain.PlatformBluesky,
+		DisplayName: "Bluesky",
+		Settings:    json.RawMessage(`{}`),
+		Status:      "connected",
+	}
+	must(t, s.CreatePlatformAccount(c, blueskyAcc))
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	publishDraft := func(d *domain.PlatformDraft, accID uuid.UUID, status domain.PublicationStatus, publishedAt *time.Time, url string) *domain.Publication {
+		e := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: now, Status: domain.ScheduleDone}
+		must(t, s.CreateScheduleEntry(c, e))
+		p := &domain.Publication{
+			ScheduleEntryID: e.ID,
+			DraftID:         d.ID,
+			Platform:        d.Platform,
+			AccountID:       accID,
+			IdempotencyKey:  uuid.NewString(),
+			ExternalPostID:  uuid.NewString(),
+			ExternalURL:     url,
+			Status:          status,
+			PublishedAt:     publishedAt,
+			Attempts:        1,
+		}
+		must(t, s.CreatePublication(c, p))
+		return p
+	}
+
+	// 1. Mastodon post with selected ready image + two snapshots (latest must win).
+	t1 := now.Add(-2 * time.Hour)
+	dImg := newDraft(t, s, domain.PlatformMastodon, domain.DraftPublished, nil)
+	must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
+		DraftID:  dImg.ID,
+		Kind:     domain.MediaKindImage,
+		Status:   domain.MediaStatusReady,
+		Source:   domain.MediaSourceAI,
+		Provider: "openai",
+		Model:    "gpt-image-1",
+		Selected: true,
+	}))
+	pImg := publishDraft(dImg, mastodonAcc.ID, domain.PublicationPublished, &t1, "https://m.example/@u/1")
+	must(t, s.InsertMetricSnapshot(c, &domain.MetricSnapshot{
+		PublicationID: pImg.ID, FetchedAt: t1.Add(15 * time.Minute),
+		Impressions: i64(100), Likes: i64(5),
+	}))
+	f1 := t1.Add(time.Hour)
+	must(t, s.InsertMetricSnapshot(c, &domain.MetricSnapshot{
+		PublicationID: pImg.ID, FetchedAt: f1,
+		Impressions: i64(420), Reach: i64(380), Likes: i64(25), Shares: i64(7), Comments: i64(4), Clicks: i64(12),
+	}))
+
+	// 2. Bluesky post with both a selected video and a selected mux asset (mux must win).
+	t2 := now.Add(-1 * time.Hour)
+	dMux := newDraft(t, s, domain.PlatformBluesky, domain.DraftPublished, nil)
+	must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
+		DraftID:   dMux.ID,
+		Kind:      domain.MediaKindVideo,
+		Status:    domain.MediaStatusReady,
+		Source:    domain.MediaSourceAI,
+		Provider:  "veo",
+		Model:     "veo-2",
+		Selected:  true,
+		SortOrder: 0,
+	}))
+	must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
+		DraftID:   dMux.ID,
+		Kind:      domain.MediaKindVideo,
+		Status:    domain.MediaStatusReady,
+		Source:    domain.MediaSourceMux,
+		Provider:  "ffmpeg",
+		Model:     "mux-v1",
+		Selected:  true,
+		SortOrder: 1,
+	}))
+	pMux := publishDraft(dMux, blueskyAcc.ID, domain.PublicationPublished, &t2, "https://bsky.app/profile/u/post/2")
+
+	// 3. Mastodon post with unselected ready image -> must report "text-only".
+	t3 := now.Add(-30 * time.Minute)
+	dText := newDraft(t, s, domain.PlatformMastodon, domain.DraftPublished, nil)
+	must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
+		DraftID:  dText.ID,
+		Kind:     domain.MediaKindImage,
+		Status:   domain.MediaStatusReady,
+		Source:   domain.MediaSourceUpload,
+		Provider: "local",
+		Selected: false,
+	}))
+	pText := publishDraft(dText, mastodonAcc.ID, domain.PublicationPublished, &t3, "https://m.example/@u/3")
+
+	// 4. Excluded rows: older than since, and FAILED status.
+	oldTime := now.Add(-48 * time.Hour)
+	dOld := newDraft(t, s, domain.PlatformMastodon, domain.DraftPublished, nil)
+	publishDraft(dOld, mastodonAcc.ID, domain.PublicationPublished, &oldTime, "https://m.example/@u/old")
+	dFailed := newDraft(t, s, domain.PlatformMastodon, domain.DraftFailed, nil)
+	publishDraft(dFailed, mastodonAcc.ID, domain.PublicationFailed, &t3, "")
+
+	since := now.Add(-24 * time.Hour)
+
+	// All platforms, newest first.
+	all, err := s.ListPublishedPostMetrics(c, since, "", 10)
+	must(t, err)
+	if len(all) != 3 {
+		t.Fatalf("ListPublishedPostMetrics(all) = %d rows, want 3: %+v", len(all), all)
+	}
+	if all[0].PublicationID != pText.ID || all[0].MediaKind != "text-only" || all[0].Provider != "" || all[0].FetchedAt != nil {
+		t.Fatalf("row[0] = %+v, want text-only %s with nil FetchedAt", all[0], pText.ID)
+	}
+	if all[1].PublicationID != pMux.ID || all[1].MediaKind != "mux" || all[1].Provider != "ffmpeg" || all[1].Model != "mux-v1" {
+		t.Fatalf("row[1] = %+v, want mux %s with ffmpeg/mux-v1", all[1], pMux.ID)
+	}
+	if all[2].PublicationID != pImg.ID || all[2].MediaKind != "image" || all[2].Provider != "openai" || all[2].Model != "gpt-image-1" {
+		t.Fatalf("row[2] = %+v, want image %s with openai/gpt-image-1", all[2], pImg.ID)
+	}
+	if all[2].Impressions != 420 || all[2].Reach != 380 || all[2].Likes != 25 || all[2].Shares != 7 || all[2].Comments != 4 || all[2].Clicks != 12 {
+		t.Fatalf("row[2] metrics = %+v, want latest snapshot values", all[2])
+	}
+	if all[2].FetchedAt == nil || !all[2].FetchedAt.Equal(f1) {
+		t.Fatalf("row[2] FetchedAt = %v, want %v", all[2].FetchedAt, f1)
+	}
+
+	// Platform filter.
+	masto, err := s.ListPublishedPostMetrics(c, since, domain.PlatformMastodon, 10)
+	must(t, err)
+	if len(masto) != 2 {
+		t.Fatalf("ListPublishedPostMetrics(mastodon) = %d rows, want 2", len(masto))
+	}
+
+	// Limit.
+	limited, err := s.ListPublishedPostMetrics(c, since, "", 1)
+	must(t, err)
+	if len(limited) != 1 || limited[0].PublicationID != pText.ID {
+		t.Fatalf("ListPublishedPostMetrics(limit=1) = %+v, want [%s]", limited, pText.ID)
+	}
+}
+
+func TestAutopilotRunCRUDAndGuards(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+
+	if _, err := s.GetAutopilotRun(c, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetAutopilotRun(missing) = %v, want ErrNotFound", err)
+	}
+	if _, err := s.LatestAutopilotRun(c); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("LatestAutopilotRun(empty) = %v, want ErrNotFound", err)
+	}
+
+	idea := &domain.Idea{Title: "Autopilot Idea", Status: domain.IdeaAccepted, Origin: domain.OriginManual}
+	must(t, s.CreateIdea(c, idea))
+	post := &domain.Post{IdeaID: idea.ID, TargetURL: "https://example.org/ap"}
+	must(t, s.CreatePost(c, post))
+
+	const runDate = "2026-12-18"
+	has, err := s.HasScheduledAutopilotRunOnDate(c, runDate)
+	must(t, err)
+	if has {
+		t.Fatalf("HasScheduledAutopilotRunOnDate(%s) = true, want false", runDate)
+	}
+
+	t0 := time.Now().UTC().Truncate(time.Microsecond).Add(-10 * time.Minute)
+	run := &domain.AutopilotRun{
+		RunDate:     runDate,
+		Trigger:     domain.AutopilotTriggerSchedule,
+		TriggeredBy: "scheduler",
+		StartedAt:   t0,
+	}
+	must(t, s.CreateAutopilotRun(c, run))
+	if run.ID == uuid.Nil || run.Status != domain.AutopilotRunRunning {
+		t.Fatalf("unexpected defaults: %+v", run)
+	}
+
+	has, err = s.HasScheduledAutopilotRunOnDate(c, runDate)
+	must(t, err)
+	if !has {
+		t.Fatalf("HasScheduledAutopilotRunOnDate(%s) = false while running, want true", runDate)
+	}
+
+	// Duplicate scheduled running/completed run on the same date must conflict.
+	dup := &domain.AutopilotRun{
+		RunDate: runDate,
+		Trigger: domain.AutopilotTriggerSchedule,
+		Status:  domain.AutopilotRunRunning,
+	}
+	if err := s.CreateAutopilotRun(c, dup); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("duplicate scheduled run = %v, want ErrConflict", err)
+	}
+
+	// Manual run on the same date is allowed.
+	draftID := uuid.New()
+	assetID := uuid.New()
+	t1 := t0.Add(2 * time.Minute)
+	manual := &domain.AutopilotRun{
+		RunDate:           runDate,
+		Trigger:           domain.AutopilotTriggerManual,
+		Status:            domain.AutopilotRunCompleted,
+		IdeaID:            &idea.ID,
+		PostID:            &post.ID,
+		DraftIDs:          []uuid.UUID{draftID},
+		MediaAssetIDs:     []uuid.UUID{assetID},
+		SelectedMediaKind: "image",
+		Summary:           "created 1 draft",
+		TriggeredBy:       "anna",
+		StartedAt:         t1,
+		FinishedAt:        &t1,
+	}
+	must(t, s.CreateAutopilotRun(c, manual))
+
+	// Update scheduled run to failed; guard must now return false.
+	fin := t0.Add(time.Minute)
+	run.Status = domain.AutopilotRunFailed
+	run.Error = "timeout"
+	run.FinishedAt = &fin
+	must(t, s.UpdateAutopilotRun(c, run))
+
+	has, err = s.HasScheduledAutopilotRunOnDate(c, runDate)
+	must(t, err)
+	if has {
+		t.Fatalf("HasScheduledAutopilotRunOnDate(%s) = true after failed, want false", runDate)
+	}
+
+	// Missing update returns ErrNotFound.
+	if err := s.UpdateAutopilotRun(c, &domain.AutopilotRun{ID: uuid.New(), Status: domain.AutopilotRunFailed}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("UpdateAutopilotRun(missing) = %v, want ErrNotFound", err)
+	}
+
+	// Latest & list ordering (manual started later).
+	latest, err := s.LatestAutopilotRun(c)
+	must(t, err)
+	if latest.ID != manual.ID || latest.Summary != "created 1 draft" || len(latest.DraftIDs) != 1 || latest.DraftIDs[0] != draftID {
+		t.Fatalf("LatestAutopilotRun = %+v, want %s", latest, manual.ID)
+	}
+	runs, err := s.ListAutopilotRuns(c, 10)
+	must(t, err)
+	if len(runs) != 2 || runs[0].ID != manual.ID || runs[1].ID != run.ID {
+		t.Fatalf("ListAutopilotRuns = %+v", runs)
+	}
+
+	// Deleting the idea cascades to post and sets both FKs to NULL on autopilot_run.
+	must(t, s.DeleteIdea(c, idea.ID))
+	got, err := s.GetAutopilotRun(c, manual.ID)
+	must(t, err)
+	if got.IdeaID != nil || got.PostID != nil {
+		t.Fatalf("expected IdeaID and PostID nil after deleting idea, got idea=%v post=%v", got.IdeaID, got.PostID)
+	}
+}
+
+func TestAutopilotRunForeignKeysAreIndexed(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	for _, fk := range []struct{ table, column string }{
+		{"autopilot_run", "idea_id"},
+		{"autopilot_run", "post_id"},
+	} {
+		var ok bool
+		must(t, s.Pool().QueryRow(c, `
+			SELECT EXISTS (SELECT 1 FROM pg_index x
+				JOIN pg_class t ON t.oid = x.indrelid
+				JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = x.indkey[0]
+				WHERE t.relnamespace = current_schema()::regnamespace AND t.relname = $1 AND a.attname = $2)`,
+			fk.table, fk.column).Scan(&ok))
+		if !ok {
+			t.Errorf("no index leads with %s.%s", fk.table, fk.column)
+		}
+	}
+}

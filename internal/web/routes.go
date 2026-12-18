@@ -115,6 +115,10 @@ func (s *Server) routes() {
 
 	// Media and MCP.
 	s.handle("GET /api/media/capabilities", anyUser, s.mediaCapabilities)
+	s.handle("GET /api/media/storage/status", anyUser, s.mediaStorageStatus)
+	s.handle("POST /api/media/storage/test", admin, s.testMediaStorage)
+	s.handle("PUT /api/media/storage/credentials", admin, s.putMediaStorageCredentials)
+	s.handle("DELETE /api/media/storage/credentials", admin, s.deleteMediaStorageCredentials)
 	s.handle("POST /api/drafts/{id}/media/prompt", editor, s.suggestMediaPrompt)
 	s.handle("POST /api/drafts/{id}/media/generate", editor, s.generateMedia)
 	s.handle("POST /api/drafts/{id}/media/upload", editor, s.uploadMedia)
@@ -129,6 +133,12 @@ func (s *Server) routes() {
 	s.handle("POST /api/mcp/servers/{id}/probe", admin, s.probeMCPServer)
 	s.handle("PUT /api/mcp/servers/{id}/secret", admin, s.putMCPSecret)
 	s.handle("DELETE /api/mcp/servers/{id}/secret", admin, s.deleteMCPSecret)
+
+	// Insights and autopilot.
+	s.handle("GET /api/insights/posts", anyUser, s.postInsights)
+	s.handle("GET /api/autopilot/status", anyUser, s.autopilotStatus)
+	s.handle("POST /api/autopilot/run", editor, s.runAutopilot)
+	s.handle("GET /api/autopilot/runs", anyUser, s.listAutopilotRuns)
 
 	// Schedule and slots.
 	s.handle("GET /api/schedule", anyUser, s.listSchedule)

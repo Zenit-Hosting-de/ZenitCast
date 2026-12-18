@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/analytics"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/autopilot"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
@@ -179,13 +181,14 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	}
 	mcpPool := mcp.NewPool(mcp.PoolOptions{SecretFunc: vault.MCPSecret, Logger: log})
 	mediaSvc := media.NewService(media.ServiceOptions{
-		Store:   st,
-		Storage: mediaStorage,
-		Config:  func() media.Config { return mediaConfigFromSettings(cfgSvc.Media()) },
-		Secrets: vault,
-		Prompts: pipeline.NewMediaPromptSuggester(pipe),
-		MCP:     mcpPool,
-		Logger:  log,
+		Store:          st,
+		Storage:        mediaStorage,
+		Config:         func() media.Config { return mediaConfigFromSettings(cfgSvc.Media()) },
+		Secrets:        vault,
+		StorageSecrets: vault,
+		Prompts:        pipeline.NewMediaPromptSuggester(pipe),
+		MCP:            mcpPool,
+		Logger:         log,
 	})
 	if reg != nil {
 		if err := mediaSvc.RegisterMetrics(reg); err != nil {
@@ -244,11 +247,23 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		_ = mcpPool.Close()
 		return parts, err
 	}
+	insightsSvc := analytics.NewInsightsService(st, time.Now)
+	autopilotSvc := autopilot.New(autopilot.Options{
+		Config: func() autopilot.Config {
+			return autopilotConfigFromSettings(cfgSvc.Media().Autopilot, cfgSvc.General().Timezone)
+		},
+		Store:     st,
+		Insights:  insightsSvc,
+		Planner:   &autopilotPlanner{st: st, pipe: pipe},
+		Media:     &autopilotMedia{media: mediaSvc},
+		Scheduler: &autopilotScheduler{rv: rv, sched: sched},
+		Logger:    log,
+	})
 
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
-		Presets: presets, Registry: registry, Media: mediaSvc, Vault: vault, PublicURL: cfg.PublicURL,
+		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, Insights: insightsSvc, Autopilot: autopilotSvc, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {
@@ -268,6 +283,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	g.go_("poller", func() error { return ignoreCanceled(poller.Run(ctx)) })
 	g.go_("scheduler", func() error { return ignoreCanceled(sched.Run(ctx)) })
 	g.go_("metrics", func() error { return ignoreCanceled(collector.Run(ctx)) })
+	g.go_("autopilot", func() error { return ignoreCanceled(autopilotSvc.Run(ctx)) })
 	if o.JobRecoveryInterval >= 0 {
 		g.go_("job-recovery", func() error {
 			jobsClient.RunRecovery(ctx, jobs.RecoveryOptions{Interval: o.JobRecoveryInterval})
@@ -360,7 +376,154 @@ func mediaConfigFromSettings(sc settings.MediaConfig) media.Config {
 			RetentionDays:         sc.Defaults.RetentionDays,
 			BrandVisualStyle:      sc.Defaults.BrandVisualStyle,
 		},
+		Storage: media.StorageConfig{
+			Backend:       sc.Storage.Backend,
+			RetentionDays: sc.Storage.RetentionDays,
+			S3: media.S3StorageSettings{
+				Endpoint:       sc.Storage.S3.Endpoint,
+				Region:         sc.Storage.S3.Region,
+				Bucket:         sc.Storage.S3.Bucket,
+				Prefix:         sc.Storage.S3.Prefix,
+				PathStyle:      sc.Storage.S3.PathStyle,
+				AllowPrivate:   sc.Storage.S3.AllowPrivate,
+				TimeoutSeconds: sc.Storage.S3.TimeoutSeconds,
+				LocalMirror:    sc.Storage.S3.LocalMirror,
+			},
+		},
 	}
+}
+
+func autopilotConfigFromSettings(ac settings.MediaAutopilotConfig, timezone string) autopilot.Config {
+	return autopilot.Config{
+		Enabled:            ac.Enabled,
+		DailyTime:          ac.DailyTime,
+		Timezone:           timezone,
+		LookbackDays:       ac.LookbackDays,
+		MaxPostsPerDay:     ac.MaxPostsPerDay,
+		TargetPlatforms:    append([]string(nil), ac.TargetPlatforms...),
+		PreferredMediaKind: ac.PreferredMediaKind,
+		IncludeAudio:       ac.IncludeAudio,
+		AutoApprove:        ac.AutoApprove,
+		AutoSchedule:       ac.AutoSchedule,
+	}
+}
+
+type autopilotPlanner struct {
+	st   *store.Store
+	pipe *pipeline.Service
+}
+
+func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.PlanRequest) (autopilot.PlanResult, error) {
+	title := strings.TrimSpace(req.TopicHint)
+	if title == "" {
+		title = "Tagesimpuls " + time.Now().Format("2006-01-02")
+	}
+	angle := strings.TrimSpace(strings.Join(req.Insights.Recommendations, " "))
+	notes := "Automatisch erstellt vom Tages-Autopilot."
+	if len(req.Insights.TopHashtags) > 0 {
+		limit := len(req.Insights.TopHashtags)
+		if limit > 5 {
+			limit = 5
+		}
+		tags := make([]string, 0, limit)
+		for _, h := range req.Insights.TopHashtags[:limit] {
+			tags = append(tags, h.Tag)
+		}
+		notes += " Starke Hashtags: " + strings.Join(tags, ", ")
+	}
+	idea := &domain.Idea{
+		Title:     title,
+		Angle:     angle,
+		Notes:     notes,
+		Status:    domain.IdeaNew,
+		Origin:    domain.OriginManual,
+		CreatedBy: req.Actor,
+	}
+	if err := p.st.CreateIdea(ctx, idea); err != nil {
+		return autopilot.PlanResult{}, err
+	}
+	accepted, err := p.pipe.AcceptIdea(ctx, idea.ID, req.Platforms, false, req.Actor)
+	if err != nil {
+		return autopilot.PlanResult{}, err
+	}
+	var draftIDs []uuid.UUID
+	if drafts, err := p.st.ListDraftsByPost(ctx, accepted.PostID); err == nil {
+		draftIDs = make([]uuid.UUID, 0, len(drafts))
+		for _, d := range drafts {
+			draftIDs = append(draftIDs, d.ID)
+		}
+	}
+	return autopilot.PlanResult{
+		IdeaID:   idea.ID,
+		PostID:   accepted.PostID,
+		DraftIDs: draftIDs,
+		Summary:  title,
+	}, nil
+}
+
+type autopilotMedia struct {
+	media *media.Service
+}
+
+func (m *autopilotMedia) AttachDailyMedia(ctx context.Context, draftID uuid.UUID, kind domain.MediaKind, includeAudio bool, actor string) ([]uuid.UUID, error) {
+	if !kind.Valid() {
+		return nil, nil
+	}
+	sugg, err := m.media.SuggestPrompt(ctx, draftID, media.PromptSuggestInput{
+		Kind:             kind,
+		IncludeVoiceover: includeAudio,
+	})
+	if err != nil {
+		return nil, err
+	}
+	res, err := m.media.Generate(ctx, draftID, media.GenerateInput{
+		Kind:            kind,
+		Prompt:          sugg.Prompt,
+		NegativePrompt:  sugg.NegativePrompt,
+		AltText:         sugg.AltText,
+		AspectRatio:     sugg.AspectRatio,
+		DurationSeconds: sugg.DurationSeconds,
+	}, actor)
+	if err != nil {
+		return nil, err
+	}
+	ids := []uuid.UUID{res.Asset.ID}
+	if includeAudio && kind != domain.MediaKindAudio {
+		audioPrompt := strings.TrimSpace(sugg.VoiceoverScript)
+		if audioPrompt == "" {
+			audioPrompt = sugg.Prompt
+		}
+		if audioRes, err := m.media.Generate(ctx, draftID, media.GenerateInput{
+			Kind:      domain.MediaKindAudio,
+			Prompt:    audioPrompt,
+			AudioMode: domain.AudioModeTTS,
+		}, actor); err == nil {
+			ids = append(ids, audioRes.Asset.ID)
+		}
+	}
+	return ids, nil
+}
+
+type autopilotScheduler struct {
+	rv    *review.Service
+	sched *schedule.Service
+}
+
+func (s *autopilotScheduler) ApproveAndSchedule(ctx context.Context, draftID uuid.UUID, autoApprove, autoSchedule bool, actor string) error {
+	if !autoApprove && !autoSchedule {
+		return nil
+	}
+	if autoApprove {
+		if _, err := s.rv.Approve(ctx, draftID, actor, "Automatisch freigegeben vom Tages-Autopilot."); err != nil {
+			return err
+		}
+	}
+	if autoSchedule {
+		if _, err := s.sched.Schedule(ctx, draftID, schedule.Request{UseNextSlot: true}, actor); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // keyMismatchDoc is where the operator documentation explains how to
