@@ -88,70 +88,74 @@ func (m AudioMode) Valid() bool {
 
 // MediaAsset represents an image, video, or audio asset attached to a draft.
 type MediaAsset struct {
-	ID                   uuid.UUID   `json:"id"`
-	DraftID              uuid.UUID   `json:"draftId"`
-	Kind                 MediaKind   `json:"kind"`
-	Status               MediaStatus `json:"status"`
-	Source               MediaSource `json:"source"`
-	Provider             string      `json:"provider,omitempty"`
-	Model                string      `json:"model,omitempty"`
-	MCPServerID          string      `json:"mcpServerId,omitempty"`
-	MCPTool              string      `json:"mcpTool,omitempty"`
-	Prompt               string      `json:"prompt,omitempty"`
-	NegativePrompt       string      `json:"negativePrompt,omitempty"`
-	AltText              string      `json:"altText"`
-	Transcript           string      `json:"transcript,omitempty"`
-	AspectRatio          string      `json:"aspectRatio,omitempty"`
-	VoiceID              string      `json:"voiceId,omitempty"`
-	AudioMode            AudioMode   `json:"audioMode,omitempty"`
-	SourceAssetID        *uuid.UUID  `json:"sourceAssetId,omitempty"`
-	AttachedAudioAssetID *uuid.UUID  `json:"attachedAudioAssetId,omitempty"`
-	MIMEType             string      `json:"mimeType,omitempty"`
-	SizeBytes            int64       `json:"sizeBytes"`
-	Width                int         `json:"width,omitempty"`
-	Height               int         `json:"height,omitempty"`
-	DurationMS           int64       `json:"durationMs,omitempty"`
-	StorageKey           string      `json:"-"`
-	SHA256               string      `json:"sha256,omitempty"`
-	Selected             bool        `json:"selected"`
-	SortOrder            int         `json:"sortOrder"`
-	Error                string      `json:"error,omitempty"`
+	ID                   uuid.UUID            `json:"id"`
+	DraftID              uuid.UUID            `json:"draftId"`
+	Kind                 MediaKind            `json:"kind"`
+	Status               MediaStatus          `json:"status"`
+	Source               MediaSource          `json:"source"`
+	Provider             string               `json:"provider,omitempty"`
+	Model                string               `json:"model,omitempty"`
+	MCPServerID          string               `json:"mcpServerId,omitempty"`
+	MCPTool              string               `json:"mcpTool,omitempty"`
+	Prompt               string               `json:"prompt,omitempty"`
+	NegativePrompt       string               `json:"negativePrompt,omitempty"`
+	AltText              string               `json:"altText"`
+	Transcript           string               `json:"transcript,omitempty"`
+	AspectRatio          string               `json:"aspectRatio,omitempty"`
+	VoiceID              string               `json:"voiceId,omitempty"`
+	AudioMode            AudioMode            `json:"audioMode,omitempty"`
+	SourceAssetID        *uuid.UUID           `json:"sourceAssetId,omitempty"`
+	AttachedAudioAssetID *uuid.UUID           `json:"attachedAudioAssetId,omitempty"`
+	MIMEType             string               `json:"mimeType,omitempty"`
+	SizeBytes            int64                `json:"sizeBytes"`
+	Width                int                  `json:"width,omitempty"`
+	Height               int                  `json:"height,omitempty"`
+	DurationMS           int64                `json:"durationMs,omitempty"`
+	StorageKey           string               `json:"-"`
+	SHA256               string               `json:"sha256,omitempty"`
+	Selected             bool                 `json:"selected"`
+	SortOrder            int                  `json:"sortOrder"`
+	Error                string               `json:"error,omitempty"`
 	CostHint             string               `json:"costHint,omitempty"`
 	JobID                string               `json:"jobId,omitempty"`
 	CreatedBy            string               `json:"createdBy,omitempty"`
 	CreatedAt            time.Time            `json:"createdAt"`
 	UpdatedAt            time.Time            `json:"updatedAt"`
 	Stage                string               `json:"stage,omitempty"`
+	ProgressPct          int                  `json:"progressPct,omitempty"`
 	Events               []MediaProgressEvent `json:"events,omitempty"`
 }
 
 // MediaProgressEvent records one timestamped lifecycle step of a media
 // generation or prompt-suggestion operation for live UI status and logs.
 type MediaProgressEvent struct {
-	Timestamp  time.Time `json:"timestamp"`
-	Stage      string    `json:"stage"`
-	Level      string    `json:"level"`
-	Message    string    `json:"message"`
-	DurationMS int64     `json:"durationMs,omitempty"`
+	Timestamp   time.Time `json:"timestamp"`
+	Stage       string    `json:"stage"`
+	Level       string    `json:"level"`
+	Message     string    `json:"message"`
+	DurationMS  int64     `json:"durationMs,omitempty"`
+	ProgressPct int       `json:"progressPct,omitempty"`
+	Attempt     int       `json:"attempt,omitempty"`
 }
 
 // MediaActivityEntry summarizes one tracked media generation job together with
 // its step-by-step progress events for GET /api/media/logs.
 type MediaActivityEntry struct {
-	AssetID    uuid.UUID            `json:"assetId"`
-	DraftID    uuid.UUID            `json:"draftId"`
-	Kind       MediaKind            `json:"kind"`
-	Status     MediaStatus          `json:"status"`
-	Source     MediaSource          `json:"source"`
-	Stage      string               `json:"stage,omitempty"`
-	Provider   string               `json:"provider,omitempty"`
-	Model      string               `json:"model,omitempty"`
-	Error      string               `json:"error,omitempty"`
-	DurationMS int64                `json:"durationMs,omitempty"`
-	CreatedBy  string               `json:"createdBy,omitempty"`
-	CreatedAt  time.Time            `json:"createdAt"`
-	UpdatedAt  time.Time            `json:"updatedAt"`
-	Events     []MediaProgressEvent `json:"events,omitempty"`
+	AssetID     uuid.UUID            `json:"assetId"`
+	DraftID     uuid.UUID            `json:"draftId"`
+	Kind        MediaKind            `json:"kind"`
+	Status      MediaStatus          `json:"status"`
+	Source      MediaSource          `json:"source"`
+	Stage       string               `json:"stage,omitempty"`
+	ProgressPct int                  `json:"progressPct,omitempty"`
+	Provider    string               `json:"provider,omitempty"`
+	Model       string               `json:"model,omitempty"`
+	Error       string               `json:"error,omitempty"`
+	DurationMS  int64                `json:"durationMs,omitempty"`
+	CreatedBy   string               `json:"createdBy,omitempty"`
+	CreatedAt   time.Time            `json:"createdAt"`
+	UpdatedAt   time.Time            `json:"updatedAt"`
+	Events      []MediaProgressEvent `json:"events,omitempty"`
 }
 
 // MediaAttachment is the JSON-serialised item stored inside PlatformDraft.Media.
@@ -200,6 +204,16 @@ type MediaProviderInfo struct {
 	SupportsVoices       bool                `json:"supportsVoices"`
 	AllowPrivate         bool                `json:"allowPrivate"`
 	Error                string              `json:"error,omitempty"`
+}
+
+// MediaProviderTestResult captures the outcome of an admin-triggered provider connectivity check.
+type MediaProviderTestResult struct {
+	Provider  string   `json:"provider"`
+	OK        bool     `json:"ok"`
+	AuthMode  string   `json:"authMode,omitempty"`
+	LatencyMS int64    `json:"latencyMs"`
+	Message   string   `json:"message"`
+	Models    []string `json:"models,omitempty"`
 }
 
 // MCPToolInfo describes one tool exposed by an MCP server.

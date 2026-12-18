@@ -16,6 +16,7 @@ Dieser Leitfaden ist die **praxisnahe Copy-Paste-Referenz für alle Daten, Zugan
 6. [Täglicher Autopilot & Optimal-Standardwerte](#6-täglicher-autopilot--optimal-standardwerte)
 7. [Sicher von „Review-First“ auf „Vollautonom“ wechseln](#7-sicher-von-review-first-auf-vollautonom-wechseln)
 8. [Vollständiges JSON-Startpaket (Copy-Paste)](#8-vollständiges-json-startpaket-copy-paste)
+9. [Visuelle Konfiguration & Live-Diagnose](#9-visuelle-konfiguration--live-diagnose)
 
 ---
 
@@ -133,7 +134,7 @@ Beispiel: `https://cast.deine-domain.de/api/media/google/oauth/callback`
 | **`defaultImageModel`** | Nein | Preset-Auswahl: `gemini-2.5-flash-image`, `gemini-3-pro-image-preview`, `gemini-nano-banana-3`, `imagen-3.0-generate-002` | **UI:** `/studio` → **Optimal-Konfiguration** · **Konfig:** `media.providers.gemini.defaultImageModel` | Standard-Modell für Text-to-Image und Stufe 1 (Keyframe) der Google-Flow-Pipeline. | `gemini-2.5-flash-image` |
 | **`defaultVideoModel`** | Nein | Preset-Auswahl: `veo-3.1-generate-preview`, `veo-3.0-generate-001`, `veo-2.0-generate-001` | **UI:** `/studio` → **Optimal-Konfiguration** · **Konfig:** `media.providers.gemini.defaultVideoModel` | Standard-Modell für Text-to-Video und Stufe 2 (Image-to-Video) der Google-Flow-Pipeline. | `veo-3.1-generate-preview` |
 
-> **Erforderliche APIs in Google Cloud:** Aktiviere im Projekt die **Generative Language API** und — falls du `gcpProjectId` für Vertex-AI-Routing setzt — zusätzlich die **Vertex AI API**.
+> **Erforderliche APIs in Google Cloud:** Aktiviere im Projekt die **Generative Language API** und — falls du `gcpProjectId` für Vertex-AI-Routing setzt — zusätzlich die **Vertex AI API**. Nach erfolgreichem Google-Flow-OAuth-Login wird `providers.gemini.enabled` automatisch auf `true` gesetzt (nicht-fatal, falls das Konfigurations-Update fehlschlägt).
 
 ---
 
@@ -195,6 +196,7 @@ Quelle im Code: `internal/settings/media.go`, `internal/web/vault.go`.
 | `custom` | Self-Hosted / ComfyUI / HTTP-Webhook (`/generate/image`, `/generate/video`, `/generate/audio`) | *(eigene URL)* | `120 s` | `media.provider` / `custom` | `enabled: false`; `allowPrivate: true` nur für LAN-Hosts |
 
 > **Hinweis zu fal.ai:** In `OptimalMediaConfig()` ist `fal` kein eigener Adapter; nutze ein OpenAI-kompatibles Gateway (`openai` mit angepasster `baseUrl`), einen `custom`-Webhook oder einen MCP-Server. Der Vault-Endpunkt `/api/media/providers/{id}/key` nimmt API-Keys immer write-only entgegen.
+> **Live-Test & Schnellschalter:** Alle Provider lassen sich über `POST /api/media/providers/{id}/test` (`ADMIN`-only) live auf Erreichbarkeit und Authentifizierung prüfen (`{ provider, ok, authMode?, latencyMs, message, models? }`, ohne Geheimnisse/Tokens auszugeben). Auf `/media-ai` und `/studio` stehen zudem direkte Aktivieren/Deaktivieren-Schalter pro Provider bereit (`ADMIN`-only).
 
 ### Externe MCP-Server (`media.mcpServers`)
 
@@ -349,3 +351,14 @@ Dieses Beispiel spiegelt exakt `OptimalMediaConfig()` wider (ohne Geheimnisse, d
   }
 }
 ```
+
+---
+
+## 9. Visuelle Konfiguration & Live-Diagnose
+
+- **Visuelle Konfiguration (`/settings`):** Vollständige visuelle Oberfläche für alle Konfigurationsdokumente (`general`, `brand`, `llm`, `media`, `platforms`, `prompts`) inkl. Live-Feldsuche, Modell-Voreinstellungen (Presets), Provider-/Plattform-Status-Badges, Ansichtsmodus-Umschalter und Hinweis-Badge für ungespeicherte Änderungen — live synchronisiert mit dem Raw-JSON-Editor.
+- **Direkte Provider-Schalter (`/media-ai` & `/studio`):** Administratoren (`ADMIN`-only) können Medien-Provider direkt aktivieren oder deaktivieren, ohne JSON manuell zu bearbeiten.
+- **Live-Provider-Test (`POST /api/media/providers/{id}/test`, nur `ADMIN`):** Prüft Konnektivität und Authentifizierung und liefert `{ provider, ok, authMode?, latencyMs, message, models? }` zurück — ohne jemals Geheimnisse oder Tokens auszugeben.
+- **Aktivitäts-Protokoll (`GET /api/media/logs`):** Liefert aktuelle, begrenzte In-Memory-Einträge (`MediaActivityEntry`) inkl. `progressPct` (`{"items": MediaActivityEntry[]}`). Optionale Query-Filter: `draftId`, `status`, `kind`, `limit` (`1..100`).
+- **Live-Stream (`GET /api/media/logs/stream`):** Server-Sent Events (SSE) Live-Stream für `MediaActivityEntry`-Ereignisse mit `15 s`-Keepalive, begrenzt auf `64` gleichzeitige Abonnenten. Bei fehlender/unterbrochener SSE-Verbindung wechselt die UI automatisch auf Polling.
+- **Media Studio Timeline & Schnelltest:** Zeigt den Live-Fortschritt in Prozent (`progressPct`), einen Versuchszähler sowie ein aufklappbares Protokoll und bietet den 1-Klick-Workflow **„Schnelltest-Bild“**.

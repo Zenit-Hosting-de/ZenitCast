@@ -116,6 +116,7 @@ func (s *Server) routes() {
 	// Media and MCP.
 	s.handle("GET /api/media/capabilities", anyUser, s.mediaCapabilities)
 	s.handle("GET /api/media/logs", anyUser, s.mediaLogs)
+	s.handle("GET /api/media/logs/stream", anyUser, s.mediaLogsStream)
 	s.handle("GET /api/media/setup-guide", anyUser, s.mediaSetupGuide)
 	s.handle("GET /api/media/style", anyUser, s.getMediaStyle)
 	s.handle("POST /api/media/style/import", editor, s.importMediaStyle)
@@ -141,6 +142,7 @@ func (s *Server) routes() {
 	s.handle("DELETE /api/media/{id}", editor, s.deleteMedia)
 	s.handle("PUT /api/media/providers/{id}/key", admin, s.putMediaProviderKey)
 	s.handle("DELETE /api/media/providers/{id}/key", admin, s.deleteMediaProviderKey)
+	s.handle("POST /api/media/providers/{id}/test", admin, s.testMediaProvider)
 	s.handle("GET /api/media/providers/{id}/voices", anyUser, s.listMediaVoices)
 	s.handle("GET /api/mcp/servers", anyUser, s.listMCPServers)
 	s.handle("POST /api/mcp/servers/{id}/probe", admin, s.probeMCPServer)

@@ -125,7 +125,7 @@ test('Medien-KI & MCP: ADMIN manages providers and probes MCP server; EDITOR is 
   await api({ loggedIn: true, role: 'ADMIN' });
   await page.goto('/media-ai');
   await expect(page.getByRole('heading', { level: 1, name: 'Medien-KI & MCP' })).toBeVisible();
-  await expect(page.getByText('OpenAI Media')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'OpenAI Media' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Studio MCP' })).toBeVisible();
   await expect(page.getByText('generate_poster')).toBeVisible();
   await expect(
@@ -147,7 +147,87 @@ test('Medien-KI & MCP: EDITOR cannot see write-only key or probe actions', async
   await expect(page.getByText('Secret / Zugangsdaten verwalten')).toHaveCount(0);
   await expect(page.getByText('OAuth-Client & Vertex AI konfigurieren')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Mit Google-Konto verbinden' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Verbindung testen/ })).toHaveCount(0);
   await checkPage(page, 'Medien-KI & MCP (Editor)');
+});
+
+test('Medien-KI & MCP: live logs console, status filters, and provider connection test', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true, role: 'ADMIN' });
+  state.media.push(
+    {
+      id: 'media-log-1',
+      draftId: 'draft-1',
+      kind: 'image',
+      status: 'ready',
+      source: 'ai',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      altText: 'Fertiges Testbild',
+      mimeType: 'image/png',
+      sizeBytes: 2048,
+      selected: true,
+      sortOrder: 0,
+      stage: 'ready',
+      progressPct: 100,
+      createdAt: '2026-12-07T09:00:00Z',
+      updatedAt: '2026-12-07T09:00:05Z',
+    },
+    {
+      id: 'media-log-2',
+      draftId: 'draft-1',
+      kind: 'video',
+      status: 'failed',
+      source: 'ai',
+      provider: 'gemini',
+      model: 'veo-3',
+      altText: 'Fehlgeschlagenes Video',
+      sizeBytes: 0,
+      selected: false,
+      sortOrder: 1,
+      stage: 'failed',
+      progressPct: 0,
+      error: 'Anbieter-Timeout beim Rendern',
+      createdAt: '2026-12-07T09:01:00Z',
+      updatedAt: '2026-12-07T09:01:10Z',
+    },
+  );
+
+  await page.goto('/media-ai');
+  const logsSection = page.locator('section', {
+    has: page.getByRole('heading', { level: 2, name: 'Live-Status & Generierungs-Logs' }),
+  });
+  await expect(logsSection).toBeVisible();
+  await expect(logsSection.getByText('Anbieter-Timeout beim Rendern', { exact: true })).toBeVisible();
+  await expect(logsSection.getByText(/gpt-image-1/)).toBeVisible();
+
+  // Status filters
+  const failedFilter = logsSection.getByRole('button', { name: 'Fehler', exact: true });
+  const allFilter = logsSection.getByRole('button', { name: 'Alle', exact: true });
+  await failedFilter.click();
+  await expect(failedFilter).toHaveAttribute('aria-pressed', 'true');
+  await expect(logsSection.getByText('Anbieter-Timeout beim Rendern', { exact: true })).toBeVisible();
+  await expect(logsSection.getByText(/gpt-image-1/)).toHaveCount(0);
+  await allFilter.click();
+  await expect(logsSection.getByText(/gpt-image-1/)).toBeVisible();
+
+  // Provider connection test button (ADMIN)
+  const providersSection = page.locator('section', {
+    has: page.getByRole('heading', { level: 2, name: 'Direkt-Provider' }),
+  });
+  await providersSection.getByRole('button', { name: /Verbindung testen/ }).first().click();
+  await expect
+    .poll(() =>
+      state.requests.some(
+        (r) => r.method === 'POST' && /^\/media\/providers\/[^/]+\/test$/.test(r.path),
+      ),
+    )
+    .toBe(true);
+  await expect(providersSection.getByText('Verbindungstest: OK')).toBeVisible();
+
+  await checkPage(page, 'Medien-KI & MCP mit Live-Logs');
 });
 
 test('Medien-KI & MCP: ADMIN manages Google Flow single-account OAuth status and MediaStudio 1-click flow', async ({

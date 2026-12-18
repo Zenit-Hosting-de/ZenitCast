@@ -45,9 +45,11 @@ import {
   MediaGenerateRequest,
   MediaGenerateResult,
   MediaKind,
+  MediaLogsFilter,
   MediaPatch,
   MediaPromptRequest,
   MediaPromptSuggestion,
+  MediaProviderTestResult,
   MediaSettingsResponse,
   MediaVoice,
   OAuthClientInfo,
@@ -410,8 +412,33 @@ export class Api {
   mediaCapabilities(signal?: AbortSignal): Promise<MediaCapabilities> {
     return this.http.get('/media/capabilities', { signal });
   }
-  mediaLogs(limit = 30, signal?: AbortSignal): Promise<{ items: MediaActivityEntry[] }> {
-    return this.http.get(`/media/logs?limit=${encodeURIComponent(String(limit))}`, { signal });
+  mediaLogs(
+    limitOrFilter: number | MediaLogsFilter = 30,
+    signal?: AbortSignal,
+  ): Promise<{ items: MediaActivityEntry[] }> {
+    const params = new URLSearchParams();
+    if (typeof limitOrFilter === 'number') {
+      params.set('limit', String(limitOrFilter));
+    } else {
+      if (limitOrFilter.draftId) {
+        params.set('draftId', limitOrFilter.draftId);
+      }
+      if (limitOrFilter.status) {
+        params.set('status', limitOrFilter.status);
+      }
+      if (limitOrFilter.kind) {
+        params.set('kind', limitOrFilter.kind);
+      }
+      if (limitOrFilter.limit !== undefined) {
+        params.set('limit', String(limitOrFilter.limit));
+      }
+    }
+    const qs = params.toString();
+    return this.http.get(qs ? `/media/logs?${qs}` : '/media/logs', { signal });
+  }
+  /** Server-Sent Events URL for live media activity logs (uses same-origin cookies). */
+  mediaLogsStreamUrl(): string {
+    return this.http.url('/media/logs/stream');
   }
   suggestMediaPrompt(draftId: string, body: MediaPromptRequest): Promise<MediaPromptSuggestion> {
     return this.http.post(`/drafts/${enc(draftId)}/media/prompt`, body);
@@ -453,6 +480,9 @@ export class Api {
   }
   deleteMediaProviderKey(id: string): Promise<void> {
     return this.http.delete(`/media/providers/${enc(id)}/key`);
+  }
+  testMediaProvider(providerId: string): Promise<MediaProviderTestResult> {
+    return this.http.post(`/media/providers/${enc(providerId)}/test`);
   }
   mediaProviderVoices(id: string, signal?: AbortSignal): Promise<{ voices: MediaVoice[] }> {
     return this.http.get(`/media/providers/${enc(id)}/voices`, { signal });

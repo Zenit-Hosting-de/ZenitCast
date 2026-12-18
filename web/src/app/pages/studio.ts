@@ -70,6 +70,22 @@ const SOURCE_LABEL: Record<string, string> = {
   ui: 'UI',
 };
 
+const MEDIA_PROVIDER_ORDER = ['gemini', 'openart', 'openai', 'elevenlabs', 'custom'];
+
+const MEDIA_PROVIDER_LABELS: Record<string, string> = {
+  gemini: 'Google Flow (Nano Banana & Veo)',
+  openart: 'OpenArt',
+  openai: 'OpenAI & Compatible',
+  elevenlabs: 'ElevenLabs',
+  custom: 'Custom / ComfyUI / Webhook',
+};
+
+interface MediaProviderToggleRow {
+  id: string;
+  displayName: string;
+  enabled: boolean;
+}
+
 const IMAGE_MODELS = [
   'gemini-2.5-flash-image',
   'gemini-3-pro-image-preview',
@@ -447,6 +463,35 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
         white-space: normal;
         min-inline-size: 20ch;
         max-inline-size: 40ch;
+      }
+
+      .studio-provider-list {
+        display: grid;
+        gap: var(--space-2);
+      }
+
+      .studio-provider-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-3);
+        align-items: center;
+        justify-content: space-between;
+        padding: var(--space-3);
+        background: var(--surface-raised);
+        border: thin solid var(--border);
+        border-radius: var(--radius-sm);
+      }
+
+      .studio-provider-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+        min-inline-size: 0;
+      }
+
+      .studio-provider-name {
+        font-weight: 600;
       }
     `,
   ],
@@ -1063,11 +1108,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
         } @else if (settingsRes.isLoading() && !settingsRes.hasValue()) {
           <app-loading label="Optimal-Konfiguration wird geladen" />
         } @else if (settingsData(); as sd) {
-          <form
-            class="app-content"
-            novalidate
-            (submit)="$event.preventDefault(); saveSettings()"
-          >
+          <div class="app-content">
             <div class="z-cluster">
               <z-badge status="info">Version {{ num(sd.version) }}</z-badge>
               @if (isAdmin()) {
@@ -1083,6 +1124,66 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                 zurücksetzen.
               </z-alert>
             }
+
+            <z-panel title="Medien-Anbieter aktivieren" headingLevel="2">
+              <div class="app-content">
+                @if (providerError()) {
+                  <z-alert
+                    role="alert"
+                    status="danger"
+                    icon="error"
+                    title="Anbieter-Status nicht geändert"
+                  >
+                    {{ providerError() }}
+                  </z-alert>
+                }
+
+                @if (mediaProviders().length === 0) {
+                  <z-empty-state title="Keine Medien-Anbieter konfiguriert">
+                    In der aktuellen Medien-Konfiguration sind noch keine Direkt-Anbieter hinterlegt.
+                  </z-empty-state>
+                } @else {
+                  <div class="studio-provider-list">
+                    @for (prov of mediaProviders(); track prov.id) {
+                      <div class="studio-provider-row">
+                        <div class="studio-provider-meta">
+                          <span class="studio-provider-name" [id]="'studio-prov-' + prov.id">{{
+                            prov.displayName
+                          }}</span>
+                          <span class="z-mono z-muted">{{ prov.id }}</span>
+                          <z-badge [status]="prov.enabled ? 'success' : 'neutral'" dot>{{
+                            prov.enabled ? 'Aktiv' : 'Deaktiviert'
+                          }}</z-badge>
+                        </div>
+                        <div class="studio-toggle-row">
+                          @if (togglingProviderId() === prov.id) {
+                            <span class="z-subtle">Speichert …</span>
+                          }
+                          <z-toggle
+                            [checked]="prov.enabled"
+                            [disabled]="!isAdmin() || togglingProviderId() !== null"
+                            [ariaLabelledby]="'studio-prov-' + prov.id"
+                            (checkedChange)="toggleMediaProvider(prov.id, $event)"
+                          />
+                        </div>
+                      </div>
+                    }
+                  </div>
+                }
+
+                @if (!isAdmin()) {
+                  <p class="app-text z-subtle">
+                    Nur Administratoren können Anbieter aktivieren oder deaktivieren.
+                  </p>
+                }
+              </div>
+            </z-panel>
+
+            <form
+              class="app-content"
+              novalidate
+              (submit)="$event.preventDefault(); saveSettings()"
+            >
 
             <z-panel title="S3 Object Storage &amp; 60-Tage-Aufbewahrung" headingLevel="2">
               <div class="app-form">
@@ -1495,7 +1596,8 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                 </button>
               </div>
             }
-          </form>
+            </form>
+          </div>
         }
       </z-tab-panel>
 
@@ -1642,6 +1744,36 @@ export class StudioPage implements OnInit {
   protected readonly settingsForm = signal<SettingsFormState>(DEFAULT_SETTINGS_FORM);
   protected readonly savingSettings = signal(false);
 
+  // Direct media provider toggle state
+  protected readonly togglingProviderId = signal<string | null>(null);
+  protected readonly providerOverrides = signal<Record<string, boolean>>({});
+  protected readonly providerError = signal('');
+
+  protected readonly mediaProviders = computed<MediaProviderToggleRow[]>(() => {
+    const providers = this.settingsData()?.config.providers ?? {};
+    const overrides = this.providerOverrides();
+    const rank = new Map(MEDIA_PROVIDER_ORDER.map((id, idx) => [id, idx]));
+    const ids = Object.keys(providers).sort((a, b) => {
+      const ra = rank.get(a);
+      const rb = rank.get(b);
+      if (ra !== undefined && rb !== undefined) {
+        return ra - rb;
+      }
+      if (ra !== undefined) {
+        return -1;
+      }
+      if (rb !== undefined) {
+        return 1;
+      }
+      return a.localeCompare(b);
+    });
+    return ids.map((id) => ({
+      id,
+      displayName: MEDIA_PROVIDER_LABELS[id] ?? id,
+      enabled: id in overrides ? overrides[id] : Boolean(providers[id]?.enabled),
+    }));
+  });
+
   protected readonly imageModels = IMAGE_MODELS;
   protected readonly videoModels = VIDEO_MODELS;
   protected readonly num = formatNumber;
@@ -1698,6 +1830,7 @@ export class StudioPage implements OnInit {
       if (!sd) {
         return;
       }
+      this.providerOverrides.set({});
       this.settingsForm.set(formFromConfig(sd.config));
     });
   }
@@ -1716,6 +1849,7 @@ export class StudioPage implements OnInit {
   }
 
   protected reloadAll(): void {
+    this.providerError.set('');
     this.guideRes.reload();
     this.styleRes.reload();
     this.settingsRes.reload();
@@ -1938,6 +2072,66 @@ export class StudioPage implements OnInit {
           autopilotAutoSchedule: true,
         }));
       });
+  }
+
+  protected async toggleMediaProvider(id: string, enabled: boolean): Promise<void> {
+    const sd = this.settingsData();
+    if (!sd || !this.isAdmin() || this.togglingProviderId() !== null) {
+      return;
+    }
+    const existingRow = this.mediaProviders().find((p) => p.id === id);
+    if (existingRow && existingRow.enabled === enabled) {
+      return;
+    }
+    const displayName = existingRow?.displayName ?? MEDIA_PROVIDER_LABELS[id] ?? id;
+    this.togglingProviderId.set(id);
+    this.providerError.set('');
+    this.providerOverrides.update((cur) => ({ ...cur, [id]: enabled }));
+    try {
+      const base = sd.config;
+      const existingCfg = base.providers?.[id] ?? { enabled: false };
+      const nextConfig: MediaConfigDoc = {
+        ...base,
+        providers: {
+          ...(base.providers ?? {}),
+          [id]: { ...existingCfg, enabled },
+        },
+        mcpServers: base.mcpServers ?? [],
+        routing: base.routing ?? {},
+        defaults: base.defaults ?? {
+          audioEnabledByDefault: false,
+          autoMuxAudioWithVideo: false,
+        },
+      };
+      const comment = `${displayName} ${enabled ? 'aktiviert' : 'deaktiviert'}`;
+      const saved = await this.api.saveConfig('media', nextConfig, sd.version, comment);
+      this.toast.success(
+        enabled
+          ? `${displayName} aktiviert (Version ${saved.version}).`
+          : `${displayName} deaktiviert (Version ${saved.version}).`,
+      );
+      this.settingsRes.reload();
+      this.guideRes.reload();
+    } catch (err) {
+      this.providerOverrides.update((cur) => {
+        const next = { ...cur };
+        delete next[id];
+        return next;
+      });
+      if (err instanceof ApiError && (err.status === 409 || err.code === 'version_conflict')) {
+        const msg =
+          'Die Konfiguration wurde inzwischen von jemand anderem geändert. Die aktuellen Werte werden neu geladen.';
+        this.providerError.set(msg);
+        this.toast.error(msg);
+        this.settingsRes.reload();
+      } else {
+        const msg = `Anbieter-Status nicht geändert: ${actionErrorMessage(err)}`;
+        this.providerError.set(msg);
+        this.toast.error(msg);
+      }
+    } finally {
+      this.togglingProviderId.set(null);
+    }
   }
 
   protected loadOptimalDefaults(): void {

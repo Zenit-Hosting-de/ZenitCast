@@ -29,7 +29,9 @@ import {
   MCPToolInfo,
   MediaActivityEntry,
   MediaKind,
+  MediaLogsFilter,
   MediaProviderInfo,
+  MediaProviderTestResult,
   MediaStatus,
   StorageBackend,
   StorageCredentialsRequest,
@@ -97,6 +99,19 @@ const GOOGLE_AUTH_LABEL: Record<GoogleAuthMode, string> = {
   'api-key': 'API-Key aktiv',
   none: 'Nicht verbunden',
 };
+
+type LogStatusFilter = 'all' | 'active' | 'ready' | 'failed';
+type LogsStreamMode = 'sse' | 'polling';
+
+const LOG_FILTER_OPTIONS: ReadonlyArray<{ value: LogStatusFilter; label: string }> = [
+  { value: 'all', label: 'Alle' },
+  { value: 'active', label: 'Aktiv' },
+  { value: 'ready', label: 'Bereit' },
+  { value: 'failed', label: 'Fehler' },
+];
+
+const MAX_LIVE_LOGS = 100;
+const MAX_TEST_MODEL_CHIPS = 12;
 
 function parseStringMap(raw: string, fieldLabel: string): Record<string, string> | undefined {
   const trimmed = raw.trim();
@@ -191,6 +206,61 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
         flex-wrap: wrap;
         gap: var(--space-2);
         align-items: center;
+      }
+
+      .provider-test-models {
+        display: grid;
+        gap: var(--space-1);
+        margin-block-start: var(--space-2);
+      }
+
+      .log-filter-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+
+      .log-draft-link {
+        color: var(--info);
+        text-decoration: underline;
+        text-underline-offset: 0.2em;
+      }
+
+      .log-draft-link:hover {
+        color: var(--text);
+      }
+
+      .log-draft-link:focus-visible {
+        outline: 0.125rem solid var(--focus);
+        outline-offset: 0.125rem;
+        border-radius: var(--radius-sm);
+      }
+
+      .log-progress {
+        display: grid;
+        gap: var(--space-1);
+      }
+
+      .log-progress__meta {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .log-progress__track {
+        inline-size: 100%;
+        block-size: var(--space-2);
+        background: var(--surface-hover);
+        border-radius: var(--radius-full);
+        overflow: hidden;
+      }
+
+      .log-progress__bar {
+        block-size: 100%;
+        background: var(--info);
+        border-radius: var(--radius-full);
       }
 
       .log-list {
@@ -587,6 +657,66 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                       {{ p.enabled ? 'Anbieter aktiv' : 'Anbieter aktivieren' }}
                     </span>
                   </div>
+
+                  <div class="z-cluster">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="isTestingProvider(p.id)"
+                      [disabled]="isTestingProvider(p.id)"
+                      (click)="testProvider(p)"
+                    >
+                      Verbindung testen<span class="z-visually-hidden">
+                        ({{ p.displayName }})</span
+                      >
+                    </button>
+                  </div>
+
+                  @if (providerTestResult(p.id); as res) {
+                    <z-alert
+                      [status]="res.ok ? 'success' : 'danger'"
+                      [icon]="res.ok ? 'check' : 'error'"
+                      [title]="res.ok ? 'Verbindungstest: OK' : 'Verbindungstest: Fehler'"
+                    >
+                      <div class="z-cluster">
+                        <z-badge [status]="res.ok ? 'success' : 'danger'">{{
+                          res.ok ? 'OK' : 'Fehler'
+                        }}</z-badge>
+                        @if (res.authMode) {
+                          <span
+                            >Auth-Modus: <span class="z-mono">{{ res.authMode }}</span></span
+                          >
+                        }
+                        <span
+                          >Latenz:
+                          <span class="z-mono">{{ num(res.latencyMs) }}&nbsp;ms</span></span
+                        >
+                        @if (res.message) {
+                          <span>{{ res.message }}</span>
+                        }
+                      </div>
+                      @let testModels = res.models ?? [];
+                      @if (testModels.length > 0) {
+                        <div class="provider-test-models">
+                          <span>
+                            {{ num(testModels.length) }}
+                            {{ testModels.length === 1 ? 'Modell' : 'Modelle' }} verfügbar:
+                          </span>
+                          <div class="z-cluster">
+                            @for (m of visibleTestModels(testModels); track m) {
+                              <z-badge status="neutral">{{ m }}</z-badge>
+                            }
+                            @if (remainingTestModelsCount(testModels) > 0) {
+                              <z-badge status="neutral">
+                                +{{ num(remainingTestModelsCount(testModels)) }} weitere
+                              </z-badge>
+                            }
+                          </div>
+                        </div>
+                      }
+                    </z-alert>
+                  }
 
                   <z-disclosure
                     title="API-Schlüssel verwalten"
@@ -1086,39 +1216,89 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
           Live-Status &amp; Generierungs-Logs
         </h2>
         <div class="z-cluster">
+          <z-badge
+            [status]="logsStreamMode() === 'sse' ? 'success' : 'neutral'"
+            dot
+          >{{ logsStreamMode() === 'sse' ? 'Live (SSE)' : 'Polling (Fallback)' }}</z-badge>
           @if (hasActiveLogs()) {
             <z-badge status="info" dot>Erzeugung läuft (aktualisiert automatisch)</z-badge>
           }
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [disabled]="visibleLogs().length === 0"
+            (click)="copyVisibleLogs()"
+          >
+            {{ logsCopied() ? 'Logs kopiert' : 'Alle Logs kopieren' }}
+          </button>
           <button
             zBtn="ghost"
             size="sm"
             type="button"
             [loading]="mediaLogsRes.isLoading()"
-            (click)="mediaLogsRes.reload()"
+            (click)="refreshLogs()"
           >
             Aktualisieren
           </button>
         </div>
       </div>
 
-      @if (mediaLogsRes.error()) {
+      <div class="log-filter-bar" role="group" aria-label="Logs nach Status filtern">
+        @for (opt of logFilterOptions; track opt.value) {
+          <button
+            [zBtn]="logStatusFilter() === opt.value ? 'primary' : 'secondary'"
+            size="sm"
+            type="button"
+            [attr.aria-pressed]="logStatusFilter() === opt.value"
+            (click)="setLogStatusFilter(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        }
+        @if (logsCopied()) {
+          <span class="z-subtle" role="status" aria-live="polite">
+            In die Zwischenablage kopiert
+          </span>
+        }
+      </div>
+
+      @if (mediaLogsRes.error() && visibleLogs().length === 0) {
         <app-load-error
           [error]="mediaLogsRes.error()"
           title="Generierungs-Logs konnten nicht geladen werden"
-          (retry)="mediaLogsRes.reload()"
+          (retry)="refreshLogs()"
         />
-      } @else if (mediaLogsRes.isLoading() && !mediaLogsRes.hasValue()) {
+      } @else if (mediaLogsRes.isLoading() && !mediaLogsRes.hasValue() && visibleLogs().length === 0) {
         <app-loading label="Generierungs-Logs werden geladen" [rows]="2" />
-      } @else if (mediaLogs().length === 0) {
+      } @else if (visibleLogs().length === 0) {
         <z-panel title="Keine Einträge" headingLevel="3">
-          <z-empty-state title="Noch keine Generierungen protokolliert">
-            Sobald du ein Bild, Video oder Audio erzeugst, erscheinen hier Live-Status und
-            detaillierte Schritte.
-          </z-empty-state>
+          @if (logStatusFilter() === 'all') {
+            <z-empty-state title="Noch keine Generierungen protokolliert">
+              Sobald du ein Bild, Video oder Audio erzeugst, erscheinen hier Live-Status und
+              detaillierte Schritte.
+            </z-empty-state>
+          } @else {
+            <z-empty-state
+              [title]="'Keine Logs für „' + activeLogFilterLabel() + '“'"
+            >
+              Für den ausgewählten Statusfilter liegen derzeit keine Einträge vor.
+            </z-empty-state>
+            <div class="z-cluster">
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="setLogStatusFilter('all')"
+              >
+                Filter zurücksetzen
+              </button>
+            </div>
+          }
         </z-panel>
       } @else {
         <div class="app-content">
-          @for (entry of mediaLogs(); track entry.assetId) {
+          @for (entry of visibleLogs(); track entry.assetId) {
             <z-panel
               [title]="kindLabel(entry.kind) + ' · ' + (entry.provider || entry.source)"
               headingLevel="3"
@@ -1134,11 +1314,40 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                   @if (entry.model) {
                     <span class="z-mono z-subtle">{{ entry.model }}</span>
                   }
+                  @if (entry.draftId) {
+                    <a
+                      class="z-mono log-draft-link"
+                      [routerLink]="['/review', entry.draftId]"
+                      [attr.aria-label]="'Entwurf ' + entry.draftId + ' öffnen'"
+                      >Entwurf: {{ entry.draftId }}</a
+                    >
+                  }
                   @if (entry.durationMs) {
                     <span class="z-mono z-subtle">{{ formatMs(entry.durationMs) }}</span>
                   }
                   <span class="z-mono z-subtle">{{ date(entry.updatedAt) }}</span>
                 </div>
+                @if (hasProgress(entry)) {
+                  <div class="log-progress">
+                    <div class="log-progress__meta">
+                      <span class="z-subtle">Fortschritt</span>
+                      <span class="z-mono">{{ clampedProgress(entry.progressPct) }}&nbsp;%</span>
+                    </div>
+                    <div
+                      class="log-progress__track"
+                      role="progressbar"
+                      [attr.aria-label]="'Fortschritt für ' + kindLabel(entry.kind)"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                      [attr.aria-valuenow]="clampedProgress(entry.progressPct)"
+                    >
+                      <div
+                        class="log-progress__bar"
+                        [style.width.%]="clampedProgress(entry.progressPct)"
+                      ></div>
+                    </div>
+                  </div>
+                }
                 @if (entry.error) {
                   <z-alert status="danger" icon="error" title="Fehler">
                     {{ entry.error }}
@@ -1202,40 +1411,68 @@ export class MediaAiPage implements OnInit {
   protected readonly serversRes = resource({
     loader: ({ abortSignal }) => this.api.mcpServers(abortSignal),
   });
+  protected readonly logFilterOptions = LOG_FILTER_OPTIONS;
+  protected readonly logStatusFilter = signal<LogStatusFilter>('all');
+  protected readonly logsStreamMode = signal<LogsStreamMode>('polling');
+  protected readonly logsCopied = signal(false);
+  private readonly liveLogEntries = signal<Record<string, MediaActivityEntry>>({});
+
   protected readonly mediaLogsRes = resource({
-    loader: ({ abortSignal }) => this.api.mediaLogs(30, abortSignal),
+    params: () => this.logStatusFilter(),
+    loader: ({ params, abortSignal }) => {
+      const filter: MediaLogsFilter = { limit: 50 };
+      if (params === 'ready' || params === 'failed') {
+        filter.status = params;
+      }
+      return this.api.mediaLogs(filter, abortSignal);
+    },
   });
-  protected readonly mediaLogs = computed<MediaActivityEntry[]>(
-    () => resourceValue(this.mediaLogsRes)?.items ?? [],
+  protected readonly mediaLogs = computed<MediaActivityEntry[]>(() => {
+    const fetched = resourceValue(this.mediaLogsRes)?.items ?? [];
+    const live = this.liveLogEntries();
+    const byId = new Map<string, MediaActivityEntry>();
+    for (const entry of fetched) {
+      byId.set(entry.assetId, entry);
+    }
+    for (const [assetId, liveEntry] of Object.entries(live)) {
+      const existing = byId.get(assetId);
+      if (!existing || this.isNewerOrEqualLog(liveEntry, existing)) {
+        byId.set(assetId, liveEntry);
+      }
+    }
+    return [...byId.values()].sort((a, b) => this.compareLogDesc(a, b));
+  });
+  protected readonly visibleLogs = computed<MediaActivityEntry[]>(() => {
+    const filter = this.logStatusFilter();
+    return this.mediaLogs().filter((entry) => this.matchesLogFilter(entry, filter));
+  });
+  protected readonly activeLogFilterLabel = computed(
+    () =>
+      LOG_FILTER_OPTIONS.find((opt) => opt.value === this.logStatusFilter())?.label ?? 'Alle',
   );
   protected readonly hasActiveLogs = computed(() =>
     this.mediaLogs().some((e) => e.status === 'queued' || e.status === 'generating'),
   );
   protected readonly togglingProviderId = signal<string | null>(null);
+  private readonly testingProviderIds = signal<ReadonlySet<string>>(new Set());
+  private readonly providerTestResults = signal<Record<string, MediaProviderTestResult>>({});
   private logsPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private logsCopiedTimer: ReturnType<typeof setTimeout> | null = null;
+  private logsEventSource: EventSource | null = null;
   private logsDestroyed = false;
 
   constructor() {
     this.destroyRef.onDestroy(() => {
       this.logsDestroyed = true;
-      if (this.logsPollTimer !== null) {
-        clearTimeout(this.logsPollTimer);
-        this.logsPollTimer = null;
-      }
+      this.closeLogsStream();
+      this.clearLogsPollTimer();
+      this.clearLogsCopiedTimer();
     });
     effect(() => {
-      if (this.hasActiveLogs()) {
-        if (this.logsPollTimer === null && !this.logsDestroyed) {
-          this.logsPollTimer = setTimeout(() => {
-            this.logsPollTimer = null;
-            if (!this.logsDestroyed && this.hasActiveLogs()) {
-              this.mediaLogsRes.reload();
-            }
-          }, 3000);
-        }
-      } else if (this.logsPollTimer !== null) {
-        clearTimeout(this.logsPollTimer);
-        this.logsPollTimer = null;
+      if (this.logsStreamMode() === 'polling' && this.hasActiveLogs()) {
+        this.scheduleLogsPoll();
+      } else {
+        this.clearLogsPollTimer();
       }
     });
   }
@@ -1354,6 +1591,307 @@ export class MediaAiPage implements OnInit {
     if (googleParam !== null) {
       void this.router.navigate([], { relativeTo: this.route, queryParams: {}, replaceUrl: true });
     }
+    this.connectLogsStream();
+  }
+
+  private connectLogsStream(): void {
+    this.closeLogsStream();
+    if (this.logsDestroyed) {
+      return;
+    }
+    const EventSourceCtor = globalThis.EventSource;
+    if (typeof EventSourceCtor !== 'function') {
+      this.logsStreamMode.set('polling');
+      return;
+    }
+    try {
+      const es = new EventSourceCtor(this.api.mediaLogsStreamUrl(), { withCredentials: true });
+      this.logsEventSource = es;
+      es.onopen = () => {
+        if (!this.logsDestroyed && this.logsEventSource === es) {
+          this.logsStreamMode.set('sse');
+          this.clearLogsPollTimer();
+        }
+      };
+      es.addEventListener('media_log', (event) => {
+        if (this.logsDestroyed || this.logsEventSource !== es) {
+          return;
+        }
+        this.logsStreamMode.set('sse');
+        this.clearLogsPollTimer();
+        const data = (event as MessageEvent<string>).data;
+        if (typeof data !== 'string') {
+          return;
+        }
+        this.handleMediaLogEvent(data);
+      });
+      es.onerror = () => {
+        if (this.logsDestroyed || this.logsEventSource !== es) {
+          return;
+        }
+        this.closeLogsStream();
+        this.logsStreamMode.set('polling');
+        if (this.hasActiveLogs()) {
+          this.scheduleLogsPoll();
+        }
+      };
+    } catch {
+      this.closeLogsStream();
+      this.logsStreamMode.set('polling');
+    }
+  }
+
+  private handleMediaLogEvent(raw: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return;
+    }
+    const entry = parsed as Partial<MediaActivityEntry>;
+    if (typeof entry.assetId !== 'string' || !entry.assetId) {
+      return;
+    }
+    this.liveLogEntries.update((cur) => {
+      const next: Record<string, MediaActivityEntry> = {
+        ...cur,
+        [entry.assetId as string]: entry as MediaActivityEntry,
+      };
+      const keys = Object.keys(next);
+      if (keys.length > MAX_LIVE_LOGS) {
+        const sorted = keys.sort((a, b) => this.compareLogDesc(next[b], next[a]));
+        for (const staleKey of sorted.slice(0, keys.length - MAX_LIVE_LOGS)) {
+          delete next[staleKey];
+        }
+      }
+      return next;
+    });
+  }
+
+  private closeLogsStream(): void {
+    if (this.logsEventSource) {
+      this.logsEventSource.close();
+      this.logsEventSource = null;
+    }
+  }
+
+  private scheduleLogsPoll(): void {
+    if (this.logsPollTimer !== null || this.logsDestroyed) {
+      return;
+    }
+    this.logsPollTimer = setTimeout(() => {
+      this.logsPollTimer = null;
+      if (
+        !this.logsDestroyed &&
+        this.logsStreamMode() === 'polling' &&
+        this.hasActiveLogs()
+      ) {
+        this.mediaLogsRes.reload();
+      }
+    }, 3000);
+  }
+
+  private clearLogsPollTimer(): void {
+    if (this.logsPollTimer !== null) {
+      clearTimeout(this.logsPollTimer);
+      this.logsPollTimer = null;
+    }
+  }
+
+  private clearLogsCopiedTimer(): void {
+    if (this.logsCopiedTimer !== null) {
+      clearTimeout(this.logsCopiedTimer);
+      this.logsCopiedTimer = null;
+    }
+  }
+
+  private compareLogDesc(a: MediaActivityEntry, b: MediaActivityEntry): number {
+    const tA = Date.parse(a.updatedAt ?? a.createdAt ?? '');
+    const tB = Date.parse(b.updatedAt ?? b.createdAt ?? '');
+    const validA = Number.isFinite(tA) ? tA : 0;
+    const validB = Number.isFinite(tB) ? tB : 0;
+    if (validB !== validA) {
+      return validB - validA;
+    }
+    return a.assetId.localeCompare(b.assetId);
+  }
+
+  private isNewerOrEqualLog(candidate: MediaActivityEntry, existing: MediaActivityEntry): boolean {
+    const tA = Date.parse(candidate.updatedAt ?? candidate.createdAt ?? '');
+    const tB = Date.parse(existing.updatedAt ?? existing.createdAt ?? '');
+    if (!Number.isFinite(tA) || !Number.isFinite(tB)) {
+      return true;
+    }
+    return tA >= tB;
+  }
+
+  private matchesLogFilter(entry: MediaActivityEntry, filter: LogStatusFilter): boolean {
+    switch (filter) {
+      case 'all':
+        return true;
+      case 'active':
+        return entry.status === 'queued' || entry.status === 'generating';
+      case 'ready':
+        return entry.status === 'ready';
+      case 'failed':
+        return entry.status === 'failed';
+    }
+  }
+
+  protected setLogStatusFilter(filter: LogStatusFilter): void {
+    this.logStatusFilter.set(filter);
+  }
+
+  protected refreshLogs(): void {
+    this.mediaLogsRes.reload();
+  }
+
+  protected hasProgress(entry: MediaActivityEntry): boolean {
+    return (
+      (entry.status === 'queued' || entry.status === 'generating') &&
+      typeof entry.progressPct === 'number' &&
+      Number.isFinite(entry.progressPct)
+    );
+  }
+
+  protected clampedProgress(pct: number | undefined): number {
+    if (typeof pct !== 'number' || !Number.isFinite(pct)) {
+      return 0;
+    }
+    return Math.min(100, Math.max(0, Math.round(pct)));
+  }
+
+  protected formatLogsText(entries: MediaActivityEntry[]): string {
+    return entries
+      .map((entry) => {
+        const headerParts = [
+          `[${this.date(entry.updatedAt)}]`,
+          this.kindLabel(entry.kind),
+          entry.provider || entry.source,
+          `Status: ${this.activityStatusLabel(entry.status)}`,
+        ];
+        if (entry.stage) {
+          headerParts.push(`Phase: ${entry.stage}`);
+        }
+        if (this.hasProgress(entry)) {
+          headerParts.push(`Fortschritt: ${this.clampedProgress(entry.progressPct)}%`);
+        }
+        if (entry.model) {
+          headerParts.push(`Modell: ${entry.model}`);
+        }
+        if (entry.draftId) {
+          headerParts.push(`Entwurf: ${entry.draftId}`);
+        }
+        if (entry.durationMs) {
+          headerParts.push(`Dauer: ${this.formatMs(entry.durationMs)}`);
+        }
+        const lines = [headerParts.join(' · ')];
+        if (entry.error) {
+          lines.push(`  Fehler: ${entry.error}`);
+        }
+        for (const ev of entry.events ?? []) {
+          const evMeta = [`[${this.date(ev.timestamp)}]`, ev.stage];
+          if (ev.level) {
+            evMeta.push(ev.level.toUpperCase());
+          }
+          if (ev.durationMs) {
+            evMeta.push(this.formatMs(ev.durationMs));
+          }
+          lines.push(`  - ${evMeta.join(' ')}: ${ev.message}`);
+        }
+        return lines.join('\n');
+      })
+      .join('\n\n');
+  }
+
+  protected async copyVisibleLogs(): Promise<void> {
+    const entries = this.visibleLogs();
+    if (entries.length === 0) {
+      return;
+    }
+    const text = this.formatLogsText(entries);
+    try {
+      const clipboard = globalThis.navigator?.clipboard;
+      if (!clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
+      await clipboard.writeText(text);
+      this.logsCopied.set(true);
+      this.clearLogsCopiedTimer();
+      this.logsCopiedTimer = setTimeout(() => {
+        this.logsCopiedTimer = null;
+        if (!this.logsDestroyed) {
+          this.logsCopied.set(false);
+        }
+      }, 2000);
+      this.toast.success('Logs kopiert');
+    } catch {
+      this.toast.error('Logs konnten nicht kopiert werden.');
+    }
+  }
+
+  protected isTestingProvider(id: string): boolean {
+    return this.testingProviderIds().has(id);
+  }
+
+  protected providerTestResult(id: string): MediaProviderTestResult | null {
+    return this.providerTestResults()[id] ?? null;
+  }
+
+  protected visibleTestModels(models: string[]): string[] {
+    return models.slice(0, MAX_TEST_MODEL_CHIPS);
+  }
+
+  protected remainingTestModelsCount(models: string[]): number {
+    return Math.max(0, models.length - MAX_TEST_MODEL_CHIPS);
+  }
+
+  private setTestingProvider(id: string, busy: boolean): void {
+    this.testingProviderIds.update((cur) => {
+      const next = new Set(cur);
+      if (busy) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
+  }
+
+  private clearProviderTestResult(id: string): void {
+    this.providerTestResults.update((cur) => {
+      if (!(id in cur)) {
+        return cur;
+      }
+      const next = { ...cur };
+      delete next[id];
+      return next;
+    });
+  }
+
+  protected async testProvider(provider: MediaProviderInfo): Promise<void> {
+    if (this.isTestingProvider(provider.id)) {
+      return;
+    }
+    this.setTestingProvider(provider.id, true);
+    try {
+      const result = await this.api.testMediaProvider(provider.id);
+      this.providerTestResults.update((cur) => ({ ...cur, [provider.id]: result }));
+      const latency = `${formatNumber(result.latencyMs)} ms`;
+      this.toast.show(
+        result.ok
+          ? `${provider.displayName}: Verbindung OK (${latency})`
+          : `${provider.displayName}: Verbindungstest fehlgeschlagen (${latency})`,
+        { status: result.ok ? 'success' : 'warning' },
+      );
+    } catch (e) {
+      this.toast.error(`Verbindungstest fehlgeschlagen: ${actionErrorMessage(e)}`);
+    } finally {
+      this.setTestingProvider(provider.id, false);
+    }
   }
 
   protected googleAuthBadge(g: GoogleOAuthStatus): 'success' | 'info' | 'neutral' {
@@ -1396,6 +1934,7 @@ export class MediaAiPage implements OnInit {
       const existing = next.providers[p.id] ?? { enabled: false };
       next.providers[p.id] = { ...existing, enabled };
       await this.api.saveMediaSettings({ version: settings.version, config: next });
+      this.clearProviderTestResult(p.id);
       this.toast.success(
         enabled ? `${p.displayName} aktiviert` : `${p.displayName} deaktiviert`,
       );
@@ -1797,6 +2336,7 @@ export class MediaAiPage implements OnInit {
     try {
       await this.api.setMediaProviderKey(provider.id, apiKey);
       this.setKeyDraft(provider.id, '');
+      this.clearProviderTestResult(provider.id);
       this.toast.success(`API-Schlüssel für ${provider.displayName} gespeichert`);
       this.caps.reload();
     } catch (e) {
@@ -1825,6 +2365,7 @@ export class MediaAiPage implements OnInit {
         this.deletingKeyId.set(provider.id);
         try {
           await this.api.deleteMediaProviderKey(provider.id);
+          this.clearProviderTestResult(provider.id);
           this.toast.success(`API-Schlüssel für ${provider.displayName} gelöscht`);
           this.caps.reload();
         } catch (e) {

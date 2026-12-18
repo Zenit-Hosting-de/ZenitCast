@@ -37,6 +37,7 @@ import {
   GoogleFlowRequest,
   GoogleOAuthStatus,
   MCPServerStatus,
+  MediaActivityEntry,
   MediaAsset,
   MediaAudioMode,
   MediaGenerateRequest,
@@ -52,6 +53,54 @@ import { Loading } from './loading';
 import { resourceValue } from './resource';
 
 const POLL_INTERVAL_MS = 1500;
+const SSE_RELOAD_DEBOUNCE_MS = 150;
+const QUICK_TEST_IMAGE_PROMPT =
+  'Minimalistisches modernes Technologie-Banner in dunklem Design, ohne Text';
+
+interface ActionableErrorHint {
+  message: string;
+  linkToSettings: boolean;
+}
+
+function resolveErrorHint(error?: string): ActionableErrorHint | null {
+  const text = (error ?? '').toLowerCase();
+  if (!text) {
+    return null;
+  }
+  if (
+    /api[\s_-]?key|oauth|token|unauthori[sz]ed|forbidden|\b401\b|\b403\b|zugangsdaten|nicht verbunden|not configured|authentif/.test(
+      text,
+    )
+  ) {
+    return {
+      message:
+        'Tipp: Prüfe den API-Schlüssel oder die Google-OAuth-Verbindung unter Medien-KI & MCP.',
+      linkToSettings: true,
+    };
+  }
+  if (/\b429\b|rate[\s_-]?limit|quota|too many requests|limit erreicht|kontingent/.test(text)) {
+    return {
+      message:
+        'Tipp: Das Anfrage-Limit (Rate Limit / 429) wurde erreicht. Warte kurz und versuche es erneut oder wähle ein anderes Modell.',
+      linkToSettings: false,
+    };
+  }
+  if (/disabled|deaktiviert|not enabled|gesperrt/.test(text)) {
+    return {
+      message:
+        'Tipp: Der ausgewählte Anbieter ist deaktiviert. Aktiviere ihn unter Medien-KI & MCP.',
+      linkToSettings: true,
+    };
+  }
+  if (/timeout|timed out|zeitüberschreitung|deadline exceeded/.test(text)) {
+    return {
+      message:
+        'Tipp: Die Anfrage hat zu lange gedauert (Timeout). Versuche es erneut oder wähle eine kürzere Dauer bzw. ein schnelleres Modell.',
+      linkToSettings: false,
+    };
+  }
+  return null;
+}
 
 const STAGE_LABEL: Record<string, string> = {
   queued: 'In Warteschlange',
@@ -227,11 +276,49 @@ function formatFileSize(bytes: number): string {
         text-align: center;
         padding: var(--space-2);
         color: var(--text-muted);
+        inline-size: 100%;
       }
       .ms-pending-row {
         display: flex;
         align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
         gap: var(--space-2);
+      }
+      .ms-progress {
+        display: grid;
+        gap: var(--space-1);
+        inline-size: min(100%, 24ch);
+      }
+      .ms-progress-track {
+        inline-size: 100%;
+        block-size: 0.375rem;
+        border-radius: var(--radius-full);
+        background: var(--surface-sunken, var(--surface-hover));
+        overflow: hidden;
+      }
+      .ms-progress-fill {
+        block-size: 100%;
+        border-radius: var(--radius-full);
+        background: var(--accent);
+        transition: inline-size 0.25s ease;
+      }
+      .ms-progress-fill--indeterminate {
+        inline-size: 35%;
+        opacity: 0.65;
+      }
+      .ms-progress-meta {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: var(--space-2);
+      }
+      .ms-error-stack {
+        display: grid;
+        gap: var(--space-1);
+      }
+      .ms-error-hint {
+        color: var(--text-muted);
       }
       .ms-log-list {
         display: grid;
@@ -943,11 +1030,22 @@ function formatFileSize(bytes: number): string {
                 zBtn="primary"
                 type="button"
                 [loading]="generating()"
-                [disabled]="generating() || !canGenerate()"
+                [disabled]="generating() || quickTesting() || !canGenerate()"
                 (click)="generate()"
               >
                 {{ generateButtonLabel() }}
               </button>
+              @if (mode() === 'image') {
+                <button
+                  zBtn="secondary"
+                  type="button"
+                  [loading]="quickTesting()"
+                  [disabled]="quickTesting() || generating() || !canQuickTestImage()"
+                  (click)="quickTestImage()"
+                >
+                  Schnelltest-Bild
+                </button>
+              }
             </div>
           </div>
           }
@@ -993,7 +1091,11 @@ function formatFileSize(bytes: number): string {
               <z-badge status="neutral">0 ausgewählt</z-badge>
             }
             @if (hasPendingAssets()) {
-              <z-badge status="info" dot>Erstellung läuft (aktualisiert automatisch)</z-badge>
+              <z-badge status="info" dot>{{
+                liveStreamActive()
+                  ? 'Erstellung läuft (Live-Stream aktiv)'
+                  : 'Erstellung läuft (aktualisiert automatisch)'
+              }}</z-badge>
             }
             <button
               zBtn="ghost"
@@ -1047,21 +1149,68 @@ function formatFileSize(bytes: number): string {
                         ></audio>
                       }
                     } @else if (a.status === 'queued' || a.status === 'generating') {
+                      @let pct = progressPct(a);
                       <div class="ms-pending">
                         <div class="ms-pending-row">
                           <z-spinner size="sm" />
                           <span><strong>{{ stageLabel(a) }}</strong></span>
+                          @if (latestAttempt(a); as attempt) {
+                            <z-badge status="neutral">Versuch {{ attempt }}</z-badge>
+                          }
                         </div>
-                        <span class="z-mono z-subtle">
-                          Läuft seit {{ elapsedSeconds(a) }}&nbsp;s
-                        </span>
+                        <div class="ms-progress">
+                          @if (pct !== null) {
+                            <div
+                              class="ms-progress-track"
+                              role="progressbar"
+                              aria-valuemin="0"
+                              aria-valuemax="100"
+                              [attr.aria-valuenow]="pct"
+                              [attr.aria-label]="progressLabel(a)"
+                            >
+                              <div class="ms-progress-fill" [style.inline-size.%]="pct"></div>
+                            </div>
+                            <div class="ms-progress-meta">
+                              <span class="z-mono z-subtle">{{ pct }}&nbsp;%</span>
+                              <span class="z-mono z-subtle">
+                                Läuft seit {{ elapsedSeconds(a) }}&nbsp;s
+                              </span>
+                            </div>
+                          } @else {
+                            <div
+                              class="ms-progress-track"
+                              role="progressbar"
+                              aria-valuemin="0"
+                              aria-valuemax="100"
+                              [attr.aria-label]="progressLabel(a)"
+                            >
+                              <div
+                                class="ms-progress-fill ms-progress-fill--indeterminate"
+                              ></div>
+                            </div>
+                            <span class="z-mono z-subtle">
+                              Läuft seit {{ elapsedSeconds(a) }}&nbsp;s
+                            </span>
+                          }
+                        </div>
                         @if (latestEventMessage(a); as msg) {
                           <span class="z-subtle">{{ msg }}</span>
                         }
                       </div>
                     } @else {
+                      @let hint = errorHint(a.error);
                       <z-alert status="danger" icon="error" title="Erstellung fehlgeschlagen">
-                        {{ a.error || 'Unbekannter Fehler bei der Medienerzeugung.' }}
+                        <div class="ms-error-stack">
+                          <span>{{ a.error || 'Unbekannter Fehler bei der Medienerzeugung.' }}</span>
+                          @if (hint) {
+                            <span class="ms-error-hint">{{ hint.message }}</span>
+                          }
+                        </div>
+                        @if (hint?.linkToSettings) {
+                          <a zAlertAction zBtn="secondary" size="sm" routerLink="/media-ai"
+                            >Zu Medien-KI &amp; MCP</a
+                          >
+                        }
                       </z-alert>
                     }
                   </div>
@@ -1333,6 +1482,7 @@ export class MediaStudio {
   // Busy guards
   protected readonly suggesting = signal(false);
   protected readonly generating = signal(false);
+  protected readonly quickTesting = signal(false);
   protected readonly uploading = signal(false);
   protected readonly dragActive = signal(false);
   protected readonly savingAltId = signal<string | null>(null);
@@ -1340,6 +1490,7 @@ export class MediaStudio {
   protected readonly deletingId = signal<string | null>(null);
   protected readonly reordering = signal(false);
   protected readonly muxingId = signal<string | null>(null);
+  protected readonly liveStreamActive = signal(false);
   private readonly statusMessage = signal('');
 
   // Per-asset inline Alt-Text drafts and standalone mux audio selections
@@ -1349,6 +1500,9 @@ export class MediaStudio {
   private dragDepth = 0;
   private lastPendingCount = 0;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private sseReloadTimer: ReturnType<typeof setTimeout> | null = null;
+  private eventSource: EventSource | null = null;
+  private sseFailed = false;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private suggestTimer: ReturnType<typeof setInterval> | null = null;
   protected readonly nowTick = signal(Date.now());
@@ -1591,6 +1745,15 @@ export class MediaStudio {
     () => this.hasAnyTarget() && this.prompt().trim().length > 0,
   );
 
+  protected readonly quickTestImageProvider = computed<MediaProviderInfo | null>(
+    () =>
+      (resourceValue(this.caps)?.providers ?? []).find(
+        (p) => p.enabled && p.configured && p.kinds.includes('image'),
+      ) ?? null,
+  );
+
+  protected readonly canQuickTestImage = computed(() => this.quickTestImageProvider() !== null);
+
   protected readonly generateButtonLabel = computed(() => {
     switch (this.mode()) {
       case 'image':
@@ -1607,7 +1770,7 @@ export class MediaStudio {
   constructor() {
     this.destroyRef.onDestroy(() => {
       this.destroyed = true;
-      this.stopPolling();
+      this.stopLiveUpdates();
       this.stopTickTimer();
       this.stopSuggestTimer();
     });
@@ -1615,10 +1778,11 @@ export class MediaStudio {
     effect(() => {
       const pending = this.pendingCount();
       if (pending > 0) {
-        this.schedulePoll();
+        this.syncLiveUpdates();
         this.startTickTimer();
       } else {
-        this.stopPolling();
+        this.stopLiveUpdates();
+        this.sseFailed = false;
         this.stopTickTimer();
       }
       if (this.lastPendingCount > 0 && pending < this.lastPendingCount) {
@@ -1692,6 +1856,53 @@ export class MediaStudio {
     return events[events.length - 1].message;
   }
 
+  protected progressPct(asset: MediaAsset): number | null {
+    const raw =
+      typeof asset.progressPct === 'number' && Number.isFinite(asset.progressPct)
+        ? asset.progressPct
+        : this.latestEventProgressPct(asset);
+    if (raw === null) {
+      return null;
+    }
+    return Math.min(100, Math.max(0, Math.round(raw)));
+  }
+
+  private latestEventProgressPct(asset: MediaAsset): number | null {
+    const events = asset.events;
+    if (!events) {
+      return null;
+    }
+    for (let i = events.length - 1; i >= 0; i--) {
+      const p = events[i].progressPct;
+      if (typeof p === 'number' && Number.isFinite(p)) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  protected latestAttempt(asset: MediaAsset): number | null {
+    const events = asset.events;
+    if (!events) {
+      return null;
+    }
+    for (let i = events.length - 1; i >= 0; i--) {
+      const attempt = events[i].attempt;
+      if (typeof attempt === 'number' && Number.isFinite(attempt) && attempt > 0) {
+        return Math.round(attempt);
+      }
+    }
+    return null;
+  }
+
+  protected progressLabel(asset: MediaAsset): string {
+    return `Fortschritt: ${this.stageLabel(asset)}`;
+  }
+
+  protected errorHint(error?: string): ActionableErrorHint | null {
+    return resolveErrorHint(error);
+  }
+
   protected logSummary(asset: MediaAsset): string {
     const n = (asset.events ?? []).length;
     if (n > 0) {
@@ -1719,14 +1930,101 @@ export class MediaStudio {
     }
   }
 
+  private syncLiveUpdates(): void {
+    if (this.destroyed || !this.hasPendingAssets()) {
+      this.stopLiveUpdates();
+      return;
+    }
+    if (this.eventSource !== null) {
+      return;
+    }
+    if (!this.sseFailed && typeof EventSource !== 'undefined') {
+      try {
+        const es = new EventSource(this.api.mediaLogsStreamUrl(), { withCredentials: true });
+        es.addEventListener('media_log', (event) => {
+          this.handleMediaLogEvent(event);
+        });
+        es.onerror = () => {
+          this.closeEventSource();
+          this.sseFailed = true;
+          if (!this.destroyed && this.hasPendingAssets()) {
+            this.schedulePoll();
+          }
+        };
+        this.eventSource = es;
+        this.liveStreamActive.set(true);
+        this.stopPolling();
+        return;
+      } catch {
+        this.closeEventSource();
+        this.sseFailed = true;
+      }
+    }
+    this.schedulePoll();
+  }
+
+  private handleMediaLogEvent(event: Event): void {
+    if (this.destroyed) {
+      return;
+    }
+    let isTerminal = false;
+    const raw = (event as MessageEvent<string>).data;
+    if (typeof raw === 'string' && raw.length > 0) {
+      try {
+        const parsed = JSON.parse(raw) as Partial<MediaActivityEntry>;
+        if (parsed.draftId && parsed.draftId !== this.draftId()) {
+          return;
+        }
+        isTerminal = parsed.status === 'ready' || parsed.status === 'failed';
+      } catch {
+        return;
+      }
+    }
+    if (isTerminal || !this.mediaRes.isLoading()) {
+      this.clearSseReloadTimer();
+      this.mediaRes.reload();
+      return;
+    }
+    if (this.sseReloadTimer === null) {
+      this.sseReloadTimer = setTimeout(() => {
+        this.sseReloadTimer = null;
+        if (!this.destroyed && this.hasPendingAssets()) {
+          this.mediaRes.reload();
+        }
+      }, SSE_RELOAD_DEBOUNCE_MS);
+    }
+  }
+
+  private closeEventSource(): void {
+    if (this.eventSource !== null) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
+    this.liveStreamActive.set(false);
+  }
+
+  private clearSseReloadTimer(): void {
+    if (this.sseReloadTimer !== null) {
+      clearTimeout(this.sseReloadTimer);
+      this.sseReloadTimer = null;
+    }
+  }
+
+  private stopLiveUpdates(): void {
+    this.closeEventSource();
+    this.clearSseReloadTimer();
+    this.stopPolling();
+  }
+
   private schedulePoll(): void {
-    if (this.destroyed || this.pollTimer !== null) {
+    if (this.destroyed || this.pollTimer !== null || this.eventSource !== null) {
       return;
     }
     this.pollTimer = setTimeout(() => {
       this.pollTimer = null;
-      if (!this.destroyed && this.hasPendingAssets()) {
+      if (!this.destroyed && this.hasPendingAssets() && this.eventSource === null) {
         this.mediaRes.reload();
+        this.schedulePoll();
       }
     }, POLL_INTERVAL_MS);
   }
@@ -1775,7 +2073,7 @@ export class MediaStudio {
       await this.api.startGoogleFlow(this.draftId(), req);
       this.toast.success('Google Flow gestartet (Keyframe & Video werden erstellt)');
       this.mediaRes.reload();
-      this.schedulePoll();
+      this.syncLiveUpdates();
       this.mediaChanged.emit();
     } catch (e) {
       this.toast.error(`Google Flow fehlgeschlagen: ${actionErrorMessage(e)}`);
@@ -1955,9 +2253,40 @@ export class MediaStudio {
     }
   }
 
+  protected async quickTestImage(): Promise<void> {
+    const provider = this.quickTestImageProvider();
+    if (this.quickTesting() || this.generating() || !provider) {
+      return;
+    }
+    const req: MediaGenerateRequest = {
+      kind: 'image',
+      provider: provider.id,
+      model: provider.models[0] || undefined,
+      prompt: QUICK_TEST_IMAGE_PROMPT,
+      altText: 'Schnelltest-Bild',
+      aspectRatio: '1:1',
+    };
+    this.quickTesting.set(true);
+    try {
+      await this.api.generateMedia(this.draftId(), req);
+      this.toast.success('Schnelltest-Bild gestartet');
+      this.mediaRes.reload();
+      this.mediaChanged.emit();
+    } catch (e) {
+      this.toast.error(`Schnelltest-Bild fehlgeschlagen: ${actionErrorMessage(e)}`);
+    } finally {
+      this.quickTesting.set(false);
+    }
+  }
+
   protected async generate(): Promise<void> {
     const currentMode = this.mode();
-    if (this.generating() || !this.canGenerate() || currentMode === 'google-flow') {
+    if (
+      this.generating() ||
+      this.quickTesting() ||
+      !this.canGenerate() ||
+      currentMode === 'google-flow'
+    ) {
       return;
     }
     const parsed = parseTarget(this.effectiveTarget());

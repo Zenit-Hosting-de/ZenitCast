@@ -186,6 +186,7 @@ Built-in adapters live in `internal/media/provider/`. Trailing version segments 
 
 - **Bounded Retries & Safe Fallback:** Provider HTTP calls (`internal/media/provider/http.go`) retry transient `429`/`502`/`503`/`504` responses at most **2 times** (`250 ms` base backoff, honoring numeric `Retry-After` capped at `10 s`) for **idempotent methods only** (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`). Non-idempotent `POST` generation calls are never blindly retried to avoid duplicate billing.
 - **Transparent `CostHint` Annotations:** Every provider response attaches a concise non-dollar `CostHint` so operators can trace which backend generated an asset: `openart:<model>`, `gemini:<model>`, `openai:<model>`, `elevenlabs:tts` / `elevenlabs:sfx`, and `stub:free` (or `<provider>:<model>` / `<provider>:<kind>` via `enrichOutput`).
+- **Live-Provider-Test (`POST /api/media/providers/{id}/test`, nur `ADMIN`):** Führt eine Live-Konnektivitäts- und Authentifizierungsprüfung aus und liefert `{ provider, ok, authMode?, latencyMs, message, models? }` zurück — ohne jemals API-Keys, Tokens oder andere Geheimnisse auszugeben.
 
 ### OpenArt (API + MCP)
 
@@ -312,7 +313,7 @@ Set the MCP server's `ELEVENLABS_API_KEY` via `PUT /api/mcp/servers/elevenlabs-m
    ${ZENITCAST_PUBLIC_URL}/api/media/google/oauth/callback
    ```
 5. In ZenitCast under **`/media-ai`** (admin only), save `clientId`, `clientSecret`, and optionally `gcpProjectId` and `gcpLocation` (`PUT /api/media/google/oauth/client`).
-6. Click **Google-Konto verbinden** (`POST /api/media/google/oauth/start`). ZenitCast requests the following scopes with `access_type=offline`, `prompt=consent`, and PKCE `S256`:
+6. Click **Google-Konto verbinden** (`POST /api/media/google/oauth/start`). Nach erfolgreichem Google-Flow-OAuth-Login wird `providers.gemini.enabled` automatisch auf `true` gesetzt (nicht-fatal, falls das Konfigurations-Update fehlschlägt). ZenitCast requests the following scopes with `access_type=offline`, `prompt=consent`, and PKCE `S256`:
    - `openid`
    - `email`
    - `profile`
@@ -701,6 +702,11 @@ Muxing is handled by `internal/media.Muxer` (`internal/media/mux.go`):
 | `zenitcast_mcp_tool_calls_total` | Counter | `server`, `status` | Total MCP media tool calls |
 | `zenitcast_media_mux_total` | Counter | `status` | Total FFmpeg audio/video mux attempts |
 
+### Aktivitäts-Protokoll & Live-Stream (SSE)
+
+- **`GET /api/media/logs`:** Liefert aktuelle, begrenzte In-Memory-Einträge (`MediaActivityEntry`) der Mediengenerierung inkl. `progressPct` (`{"items": MediaActivityEntry[]}`). Optionale Query-Filter: `draftId`, `status`, `kind` und `limit` (`1..100`).
+- **`GET /api/media/logs/stream`:** Server-Sent Events (SSE) Live-Stream für `MediaActivityEntry`-Ereignisse mit `15 s`-Keepalive, begrenzt auf `64` gleichzeitige Abonnenten. Die UI schaltet bei fehlender oder unterbrochener SSE-Verbindung automatisch auf Polling zurück.
+
 ---
 
 ## Platform Publishing Media Support
@@ -731,8 +737,11 @@ Exact limits enforced by the connectors in `internal/publish/*`:
   - Optional voice selection for TTS providers (`GET /api/media/providers/{id}/voices`), optional audio attachment, and standalone **Mit Audio zusammenführen** muxing on ready video assets.
   - Drag-and-drop file upload zone, inline preview, alt-text editing, **Alt-Text fehlt** warning badge, **X ausgewählt für Post** summary badge, gallery reordering (**Nach oben** / **Nach unten**), **Erneut versuchen** on failed assets, and deletion.
   - Live status polling (`2.5 s`) while assets are `queued` or `generating`, automatically refreshing draft validation on changes.
+  - **Live-Generierungs-Timeline & „Schnelltest-Bild“:** Zeigt den Fortschritt in Prozent (`progressPct`), einen Versuchszähler sowie ein aufklappbares Protokoll (über SSE `GET /api/media/logs/stream` mit automatischem Polling-Fallback auf `GET /api/media/logs`). Über den 1-Klick-Workflow **„Schnelltest-Bild“** lässt sich direkt im Media Studio ein schnelles Testbild auslösen.
 - **Admin Page (`/media-ai`, `web/src/app/pages/media-ai.ts`):** Shows:
   - KPI summary strip (active direct providers, configured MCP servers, allowed/discovered MCP tools, FFmpeg muxing status) and quick link **Medien-Konfiguration öffnen** (`/settings`).
   - `ffmpeg` availability banner when absent.
-  - All direct providers with status badges (`Aktiv`/`Deaktiviert`, `Konfiguriert`/`Kein Schlüssel`, `Private Adressen erlaubt`) and write-only API key management (ADMIN only).
+  - All direct providers with status badges (`Aktiv`/`Deaktiviert`, `Konfiguriert`/`Kein Schlüssel`, `Private Adressen erlaubt`), direkten Aktivieren/Deaktivieren-Schaltern (`ADMIN`-only), Live-Provider-Test (`POST /api/media/providers/{id}/test`, `ADMIN`-only) und write-only API-Key-Verwaltung (`ADMIN`-only).
   - All configured MCP servers with bulk **Alle MCP-Server testen** probe, per-server **Prüfen** button, live **Tools filtern** input, expandable `inputSchema` inspector, allowlist status & classified kind, and write-only secret management (`token`, `headers`, `env`) for ADMIN users.
+- **Studio (`/studio`):** Ergänzt direkte Aktivieren/Deaktivieren-Schalter für KI-Medien-Provider (`ADMIN`-only) neben dem Stil-Import und der Optimal-Konfiguration.
+- **Einstellungen (`/settings`):** Vollständige visuelle Konfigurationsoberfläche für alle Konfigurationsdokumente (`general`, `brand`, `llm`, `media`, `platforms`, `prompts`) mit Live-Feldsuche, Modell-Voreinstellungen (Presets), Provider-/Plattform-Status-Badges, Ansichtsmodus-Umschalter und Hinweis-Badge für ungespeicherte Änderungen — live synchronisiert mit dem Raw-JSON-Editor.

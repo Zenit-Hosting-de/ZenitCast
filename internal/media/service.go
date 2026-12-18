@@ -377,15 +377,207 @@ func (s *Service) tracker() *progressTracker {
 	return s.progress
 }
 
+// connectionTester is implemented by providers that support a live,
+// non-generating connectivity probe.
+type connectionTester interface {
+	TestConnection(ctx context.Context) (authMode string, models []string, err error)
+}
+
+// redactedError hides the raw error string while preserving errors.Is matching
+// (including context.Canceled and context.DeadlineExceeded) without exposing
+// the unredacted error through Unwrap.
+type redactedError struct {
+	msg string
+	raw error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Is(target error) bool {
+	return errors.Is(e.raw, target)
+}
+
 // RecentLogs returns recent media generation activity and timestamped progress
 // events, newest first.
 func (s *Service) RecentLogs(limit int) []domain.MediaActivityEntry {
 	return s.tracker().Recent(limit)
 }
 
+// RecentLogsFiltered returns recent media generation activity matching the
+// supplied filters, newest first.
+func (s *Service) RecentLogsFiltered(draftID *uuid.UUID, status domain.MediaStatus, kind domain.MediaKind, limit int) []domain.MediaActivityEntry {
+	return s.tracker().RecentFiltered(ActivityFilter{
+		DraftID: draftID,
+		Status:  status,
+		Kind:    kind,
+		Limit:   limit,
+	})
+}
+
+// SubscribeLogs subscribes to live media activity entries until ctx is done or
+// the returned cancel function is called. Returns (nil, noop) when the
+// tracker subscriber limit is reached.
+func (s *Service) SubscribeLogs(ctx context.Context) (<-chan domain.MediaActivityEntry, func()) {
+	return s.tracker().Subscribe(ctx)
+}
+
+// TestProvider runs a connectivity check against the specified provider without
+// leaking credentials or panicking.
+func (s *Service) TestProvider(ctx context.Context, providerID string) (res domain.MediaProviderTestResult) {
+	start := time.Now()
+	providerID = strings.ToLower(strings.TrimSpace(providerID))
+	res = domain.MediaProviderTestResult{
+		Provider: providerID,
+	}
+	var secrets []string
+	defer func() {
+		if r := recover(); r != nil {
+			res.OK = false
+			res.Message = fmt.Sprintf("Unerwarteter Fehler beim Testen von %q.", providerID)
+		}
+		res.LatencyMS = time.Since(start).Milliseconds()
+		res.Message = redactSecrets(res.Message, secrets...)
+	}()
+
+	if providerID == "" {
+		res.Message = "Anbieter-ID darf nicht leer sein."
+		return res
+	}
+	if providerID == "stub" && s.opts.UseStub {
+		res.OK = true
+		res.AuthMode = "stub"
+		res.Message = "Stub-Anbieter aktiv."
+		return res
+	}
+
+	cfg := s.config()
+	pc, inCfg := cfg.Providers[providerID]
+	if !inCfg {
+		known := false
+		for _, id := range builtinProviderOrder {
+			if id == providerID {
+				known = true
+				break
+			}
+		}
+		if !known {
+			res.Message = fmt.Sprintf("Unbekannter Anbieter %q.", providerID)
+			return res
+		}
+	}
+
+	var (
+		p        provider.Provider
+		authMode string
+		err      error
+	)
+	switch providerID {
+	case "gemini":
+		auth := s.resolveGeminiAuth(ctx, pc)
+		secrets = append(secrets, auth.secrets...)
+		authMode = auth.authMode
+		res.AuthMode = authMode
+		if !auth.configured() {
+			if auth.errMsg != "" {
+				res.Message = auth.errMsg
+			} else {
+				res.Message = "Keine Zugangsdaten (OAuth oder API-Key) für Google Flow (Gemini) konfiguriert."
+			}
+			return res
+		}
+		p, err = s.buildProviderWithAuth("gemini", pc, auth.apiKey, auth.accessToken, auth.gcpProjectID, auth.gcpLocation)
+	case "custom":
+		var apiKey string
+		if s.opts.Secrets != nil {
+			k, kerr := s.opts.Secrets.MediaProviderKey(ctx, providerID)
+			if kerr != nil {
+				res.Message = kerr.Error()
+				return res
+			}
+			apiKey = strings.TrimSpace(k)
+			if apiKey != "" {
+				secrets = append(secrets, apiKey)
+			}
+		}
+		if strings.TrimSpace(pc.BaseURL) == "" {
+			res.AuthMode = "none"
+			res.Message = "Keine Base-URL für den benutzerdefinierten Anbieter konfiguriert."
+			return res
+		}
+		authMode = "none"
+		if apiKey != "" {
+			authMode = "api-key"
+		}
+		res.AuthMode = authMode
+		p, err = s.buildProvider(providerID, pc, apiKey)
+	default:
+		var apiKey string
+		if s.opts.Secrets != nil {
+			k, kerr := s.opts.Secrets.MediaProviderKey(ctx, providerID)
+			if kerr != nil {
+				res.Message = kerr.Error()
+				return res
+			}
+			apiKey = strings.TrimSpace(k)
+			if apiKey != "" {
+				secrets = append(secrets, apiKey)
+			}
+		}
+		if apiKey == "" {
+			res.AuthMode = "none"
+			res.Message = fmt.Sprintf("Kein API-Key für %s konfiguriert.", providerID)
+			return res
+		}
+		authMode = "api-key"
+		res.AuthMode = authMode
+		p, err = s.buildProvider(providerID, pc, apiKey)
+	}
+
+	if err != nil {
+		res.Message = err.Error()
+		return res
+	}
+
+	if ct, ok := p.(connectionTester); ok {
+		probeAuth, models, probeErr := ct.TestConnection(ctx)
+		if probeAuth != "" {
+			authMode = probeAuth
+		}
+		res.AuthMode = authMode
+		res.Models = models
+		if probeErr != nil {
+			res.OK = false
+			res.Message = probeErr.Error()
+			return res
+		}
+		res.OK = true
+		if !pc.Enabled {
+			res.Message = fmt.Sprintf("Verbindung erfolgreich (%s), aber Anbieter ist derzeit deaktiviert.", authMode)
+		} else if len(models) > 0 {
+			res.Message = fmt.Sprintf("Verbindung erfolgreich (%d Modelle verfügbar).", len(models))
+		} else {
+			res.Message = "Verbindung erfolgreich."
+		}
+		return res
+	}
+
+	if !pc.Enabled {
+		res.OK = false
+		res.Message = fmt.Sprintf("Anbieter %s ist deaktiviert (Konfiguration vorhanden, kein Live-Test verfügbar).", providerID)
+		return res
+	}
+	res.OK = true
+	res.Message = fmt.Sprintf("Anbieter %s ist konfiguriert und aktiviert (kein Live-Test verfügbar).", providerID)
+	return res
+}
+
 func (s *Service) logStep(asset domain.MediaAsset, stage, level, message string, elapsed time.Duration, secrets ...string) {
+	s.logStepProgress(asset, stage, level, message, elapsed, asset.ProgressPct, 0, secrets...)
+}
+
+func (s *Service) logStepProgress(asset domain.MediaAsset, stage, level, message string, elapsed time.Duration, progressPct, attempt int, secrets ...string) {
 	safeMsg := redactSecrets(message, secrets...)
-	s.tracker().Record(asset, stage, level, safeMsg, elapsed, secrets...)
+	asset.ProgressPct = progressPct
+	s.tracker().RecordWithProgress(asset, stage, level, safeMsg, elapsed, progressPct, attempt, secrets...)
 	args := []any{
 		"assetId", asset.ID,
 		"draftId", asset.DraftID,
@@ -398,6 +590,12 @@ func (s *Service) logStep(asset domain.MediaAsset, stage, level, message string,
 	}
 	if asset.Model != "" {
 		args = append(args, "model", asset.Model)
+	}
+	if progressPct > 0 {
+		args = append(args, "progressPct", progressPct)
+	}
+	if attempt > 0 {
+		args = append(args, "attempt", attempt)
 	}
 	if elapsed > 0 {
 		args = append(args, "durationMs", elapsed.Milliseconds())
@@ -413,6 +611,33 @@ func (s *Service) logStep(asset domain.MediaAsset, stage, level, message string,
 	default:
 		s.log.Info(safeMsg, args...)
 	}
+}
+
+func (s *Service) withAssetProgress(ctx context.Context, asset *domain.MediaAsset, mu *sync.Mutex, started time.Time, secrets []string) context.Context {
+	return provider.WithProgressCallback(ctx, func(u provider.ProgressUpdate) {
+		pct := u.ProgressPct
+		if pct < 0 {
+			pct = 0
+		} else if pct > 95 {
+			pct = 95
+		}
+		stage := strings.TrimSpace(u.Stage)
+		if stage == "" {
+			stage = "polling"
+		}
+		mu.Lock()
+		if pct > asset.ProgressPct {
+			asset.ProgressPct = pct
+		}
+		snapshot := *asset
+		mu.Unlock()
+		elapsed := u.Elapsed
+		if elapsed <= 0 {
+			elapsed = time.Since(started)
+		}
+		safeMsg := redactSecrets(u.Message, secrets...)
+		s.tracker().RecordWithProgress(snapshot, stage, "info", safeMsg, elapsed, snapshot.ProgressPct, u.Attempt, secrets...)
+	})
 }
 
 func (s *Service) config() Config {
@@ -872,13 +1097,14 @@ func (s *Service) SuggestPrompt(ctx context.Context, draftID uuid.UUID, req Prom
 		BrandVisualStyle: strings.TrimSpace(cfg.Defaults.BrandVisualStyle),
 	})
 	if err != nil {
+		safeErrMsg := redactSecrets(err.Error())
 		s.log.Warn("media prompt suggestion failed",
 			"draftId", draftID,
 			"kind", req.Kind,
 			"durationMs", time.Since(started).Milliseconds(),
-			"err", redactSecrets(err.Error()),
+			"err", safeErrMsg,
 		)
-		return domain.MediaPromptSuggestion{}, err
+		return domain.MediaPromptSuggestion{}, &redactedError{msg: safeErrMsg, raw: err}
 	}
 	s.log.Info("media prompt suggestion finished",
 		"draftId", draftID,
@@ -1009,7 +1235,8 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 	if err := s.st.CreateMediaAsset(ctx, asset); err != nil {
 		return GenerateJobResult{}, err
 	}
-	s.logStep(*asset, "queued", "info", "Auftrag in Warteschlange eingereiht", 0)
+	asset.ProgressPct = 0
+	s.logStepProgress(*asset, "queued", "info", "Auftrag in Warteschlange eingereiht", 0, 0, 0)
 
 	s.closeMu.Lock()
 	closed := s.closed
@@ -1071,7 +1298,8 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 		return
 	}
 	asset.Status = domain.MediaStatusGenerating
-	s.logStep(asset, "starting", "info", "Verarbeitung gestartet (Worker-Slot erhalten)", time.Since(started))
+	asset.ProgressPct = 5
+	s.logStepProgress(asset, "starting", "info", "Verarbeitung gestartet (Worker-Slot erhalten)", time.Since(started), 5, 0)
 
 	cfg := s.config()
 	s.syncMCPConfig()
@@ -1083,10 +1311,11 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	)
 
 	if muxOnly {
-		s.logStep(asset, "muxing", "info", "Video und Audio werden mit ffmpeg zusammengeführt …", time.Since(started))
+		asset.ProgressPct = 10
+		s.logStepProgress(asset, "muxing", "info", "Video und Audio werden mit ffmpeg zusammengeführt …", time.Since(started), 10, 0)
 		out, err = s.runMuxOnly(ctx, asset.DraftID, req, cfg)
 	} else {
-		s.logStep(asset, "auth", "info", "Anbieter und Zugangsdaten werden geladen …", time.Since(started))
+		s.logStepProgress(asset, "auth", "info", "Anbieter und Zugangsdaten werden geladen …", time.Since(started), 5, 0)
 		var reg *provider.Registry
 		reg, secretsUsed, err = s.buildRegistry(ctx, cfg)
 		if err == nil {
@@ -1097,13 +1326,19 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 			if req.Model != "" {
 				target = target + "/" + req.Model
 			}
-			s.logStep(asset, "generating", "info", fmt.Sprintf("Anfrage an %s gesendet – warte auf Antwort …", target), time.Since(started), secretsUsed...)
-			out, err = s.invokeRegistry(ctx, reg, req, cfg)
+			asset.ProgressPct = 10
+			s.logStepProgress(asset, "generating", "info", fmt.Sprintf("Anfrage an %s gesendet – warte auf Antwort …", target), time.Since(started), 10, 0, secretsUsed...)
+			var assetMu sync.Mutex
+			genCtx := s.withAssetProgress(ctx, &asset, &assetMu, started, secretsUsed)
+			out, err = s.invokeRegistry(genCtx, reg, req, cfg)
 		}
 		if err == nil && req.Kind == domain.MediaKindVideo && req.AttachAudioAssetID != nil && (req.MuxWithVideo || cfg.Defaults.AutoMuxAudioWithVideo) {
-			s.logStep(asset, "muxing", "info", "Optionales Audio-Muxing mit ffmpeg …", time.Since(started), secretsUsed...)
+			if asset.ProgressPct < 95 {
+				asset.ProgressPct = 95
+			}
+			s.logStepProgress(asset, "muxing", "info", "Optionales Audio-Muxing mit ffmpeg …", time.Since(started), asset.ProgressPct, 0, secretsUsed...)
 			if muxed, muxErr := s.tryMuxGeneratedVideo(ctx, out, *req.AttachAudioAssetID, cfg); muxErr != nil {
-				s.logStep(asset, "muxing", "warn", fmt.Sprintf("Optionales Muxing übersprungen: %s", redactSecrets(muxErr.Error(), secretsUsed...)), time.Since(started), secretsUsed...)
+				s.logStepProgress(asset, "muxing", "warn", fmt.Sprintf("Optionales Muxing übersprungen: %s", redactSecrets(muxErr.Error(), secretsUsed...)), time.Since(started), asset.ProgressPct, 0, secretsUsed...)
 			} else if muxed != nil {
 				out = *muxed
 			}
@@ -1132,7 +1367,8 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 		return
 	}
 
-	s.logStep(asset, "storing", "info", fmt.Sprintf("Medium wird geprüft und gespeichert (%d Bytes, %s) …", len(out.Data), out.MIMEType), time.Since(started), secretsUsed...)
+	asset.ProgressPct = 96
+	s.logStepProgress(asset, "storing", "info", fmt.Sprintf("Medium wird geprüft und gespeichert (%d Bytes, %s) …", len(out.Data), out.MIMEType), time.Since(started), 96, 0, secretsUsed...)
 	ext := ExtensionForMIME(out.MIMEType)
 	if ext == "" {
 		ext = out.Extension
@@ -1183,14 +1419,16 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
 	}
-	s.logStep(asset, "syncing", "info", "Entwurf wird mit dem Medium aktualisiert …", time.Since(started), secretsUsed...)
+	asset.ProgressPct = 98
+	s.logStepProgress(asset, "syncing", "info", "Entwurf wird mit dem Medium aktualisiert …", time.Since(started), 98, 0, secretsUsed...)
 	if err := s.st.SyncDraftMedia(context.WithoutCancel(ctx), asset.DraftID); err != nil {
 		s.log.Warn("sync draft media failed", "draftId", asset.DraftID, "err", redactSecrets(err.Error(), secretsUsed...))
 	}
 	asset.Status = domain.MediaStatusReady
 	asset.Error = ""
+	asset.ProgressPct = 100
 	elapsed := time.Since(started)
-	s.logStep(asset, "ready", "info", fmt.Sprintf("Fertiggestellt in %.1f s (%d Bytes, %s)", elapsed.Seconds(), stored.SizeBytes, stored.MIMEType), elapsed, secretsUsed...)
+	s.logStepProgress(asset, "ready", "info", fmt.Sprintf("Fertiggestellt in %.1f s (%d Bytes, %s)", elapsed.Seconds(), stored.SizeBytes, stored.MIMEType), elapsed, 100, 0, secretsUsed...)
 	s.recordGeneration(asset.Kind, asset.Source, "ok", elapsed)
 }
 

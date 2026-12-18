@@ -1,7 +1,10 @@
 package web
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -11,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -25,6 +30,7 @@ var _ media.SecretResolver = (*Vault)(nil)
 
 const (
 	auditActionMediaProviderKey  = "media.provider_key"
+	auditActionMediaProviderTest = "media.provider.test"
 	auditTargetMediaProvider     = "media_provider"
 	auditActionMediaStorageTest  = "media.storage.test"
 	auditActionMediaStorageCreds = "media.storage.credentials"
@@ -33,6 +39,10 @@ const (
 	maxS3AccessKeyLen            = 256
 	maxS3SecretKeyLen            = 512
 	maxS3SessionTokenLen         = 4096
+	maxMediaProviderIDLen        = 64
+	mediaProviderTestTimeout     = 15 * time.Second
+	mediaLogSSEKeepalive         = 15 * time.Second
+	mediaLogSSEWriteTimeout      = 5 * time.Second
 
 	mediaGenRatePerMin     = 20
 	mediaGenBurst          = 6
@@ -298,8 +308,36 @@ func (s *Server) mediaLogs(w http.ResponseWriter, r *http.Request) {
 	if svc == nil {
 		return
 	}
+	q := r.URL.Query()
+	var draftID *uuid.UUID
+	if raw := strings.TrimSpace(q.Get("draftId")); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			s.fail(w, r, invalid("draftId", "Gib eine gültige Draft-ID ein."))
+			return
+		}
+		draftID = &parsed
+	}
+	var status domain.MediaStatus
+	if raw := strings.TrimSpace(q.Get("status")); raw != "" {
+		st := domain.MediaStatus(raw)
+		if !st.Valid() {
+			s.fail(w, r, invalid("status", "Wähle queued, generating, ready oder failed."))
+			return
+		}
+		status = st
+	}
+	var kind domain.MediaKind
+	if raw := strings.TrimSpace(q.Get("kind")); raw != "" {
+		k := domain.MediaKind(raw)
+		if !k.Valid() {
+			s.fail(w, r, invalid("kind", "Wähle image, video oder audio."))
+			return
+		}
+		kind = k
+	}
 	limit := 30
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > 100 {
 			s.fail(w, r, invalid("limit", "Gib eine Zahl zwischen 1 und 100 ein."))
@@ -307,11 +345,79 @@ func (s *Server) mediaLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	items := svc.RecentLogs(limit)
+	items := svc.RecentLogsFiltered(draftID, status, kind, limit)
 	if items == nil {
 		items = []domain.MediaActivityEntry{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) mediaLogsStream(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireMedia(w, r)
+	if svc == nil {
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, "streaming_unsupported", "Streaming wird nicht unterstützt.", nil)
+		return
+	}
+	ch, unsub := svc.SubscribeLogs(r.Context())
+	if ch == nil {
+		writeErr(w, http.StatusServiceUnavailable, "too_many_subscribers", "Zu viele aktive Live-Streams. Bitte versuche es gleich erneut.", nil)
+		return
+	}
+	if unsub != nil {
+		defer unsub()
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	rc := http.NewResponseController(w)
+	writeFrame := func(frame string) bool {
+		if err := rc.SetWriteDeadline(time.Now().Add(mediaLogSSEWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return false
+		}
+		if _, err := io.WriteString(w, frame); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	if !writeFrame(": connected\n\n") {
+		return
+	}
+
+	ticker := time.NewTicker(mediaLogSSEKeepalive)
+	defer ticker.Stop()
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case entry, ok := <-ch:
+			if !ok {
+				return
+			}
+			payload, err := json.Marshal(entry)
+			if err != nil {
+				continue
+			}
+			if !writeFrame(fmt.Sprintf("event: media_log\ndata: %s\n\n", payload)) {
+				return
+			}
+		case <-ticker.C:
+			if !writeFrame(": keepalive\n\n") {
+				return
+			}
+		}
+	}
 }
 
 func (s *Server) suggestMediaPrompt(w http.ResponseWriter, r *http.Request) {
@@ -597,6 +703,37 @@ func (s *Server) deleteMediaProviderKey(w http.ResponseWriter, r *http.Request) 
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionMediaProviderKey, auditTargetMediaProvider, id,
 		map[string]any{"set": false})
 	noContent(w)
+}
+
+func isValidMediaProviderID(id string) bool {
+	if len(id) == 0 || len(id) > maxMediaProviderIDLen {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) testMediaProvider(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireMedia(w, r)
+	if svc == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !isValidMediaProviderID(id) {
+		s.fail(w, r, invalid("id", "Ungültige Anbieter-ID."))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), mediaProviderTestTimeout)
+	defer cancel()
+	res := svc.TestProvider(ctx, id)
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionMediaProviderTest, auditTargetMediaProvider, id,
+		map[string]any{"ok": res.OK, "authMode": res.AuthMode, "latencyMs": res.LatencyMS})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) listMediaVoices(w http.ResponseWriter, r *http.Request) {

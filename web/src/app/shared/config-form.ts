@@ -6,6 +6,7 @@ import {
   ZField,
   ZInput,
   ZPanel,
+  ZPanelActions,
   ZSelect,
   ZToggle,
 } from 'zenit-ui';
@@ -143,6 +144,23 @@ const MULTILINE_KEYS = new Set([
   'systemPrompt',
   'template',
 ]);
+
+const MODEL_PRESETS: Record<string, readonly string[]> = {
+  defaultImageModel: [
+    'gemini-2.5-flash-image',
+    'imagen-3.0-generate-002',
+    'gpt-image-1',
+  ],
+  defaultVideoModel: [
+    'veo-2.0-generate-001',
+    'veo-3.1-generate-preview',
+  ],
+  defaultAudioModel: [
+    'gpt-4o-mini-tts',
+    'eleven_multilingual_v2',
+    'eleven_flash_v2_5',
+  ],
+};
 
 let nextConfigFormUid = 0;
 
@@ -293,6 +311,119 @@ function classifyField(
   return 'string';
 }
 
+function collectObjectKeys(
+  val: Record<string, unknown>,
+  schema: ConfigSchemaNode | null,
+): string[] {
+  const schemaProps = schema && isRecord(schema['properties']) ? schema['properties'] : {};
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const k of Object.keys(schemaProps)) {
+    seen.add(k);
+    keys.push(k);
+  }
+  for (const k of Object.keys(val)) {
+    if (!seen.has(k)) {
+      seen.add(k);
+      keys.push(k);
+    }
+  }
+  return keys;
+}
+
+function selfMatchesQuery(
+  key: string,
+  label: string,
+  description: string,
+  query: string,
+): boolean {
+  if (!query) {
+    return true;
+  }
+  return (
+    key.toLowerCase().includes(query) ||
+    label.toLowerCase().includes(query) ||
+    description.toLowerCase().includes(query)
+  );
+}
+
+function nodeMatchesQuery(
+  key: string,
+  val: unknown,
+  schema: ConfigSchemaNode | null,
+  query: string,
+  maxDepth = 12,
+): boolean {
+  if (!query) {
+    return true;
+  }
+  if (selfMatchesQuery(key, humanLabel(key, schema), schemaDescription(schema), query)) {
+    return true;
+  }
+  if (maxDepth <= 0) {
+    return false;
+  }
+  if (isRecord(val) || (schema && isRecord(schema['properties']))) {
+    const rec = isRecord(val) ? val : {};
+    for (const childKey of collectObjectKeys(rec, schema)) {
+      const fSchema = childSchema(schema, childKey);
+      const childVal = childKey in rec ? rec[childKey] : defaultForSchema(fSchema);
+      if (nodeMatchesQuery(childKey, childVal, fSchema, query, maxDepth - 1)) {
+        return true;
+      }
+    }
+  }
+  if (Array.isArray(val)) {
+    const iSchema = itemSchema(schema);
+    for (const item of val) {
+      if (isRecord(item)) {
+        for (const childKey of collectObjectKeys(item, iSchema)) {
+          const fSchema = childSchema(iSchema, childKey);
+          const childVal = childKey in item ? item[childKey] : defaultForSchema(fSchema);
+          if (nodeMatchesQuery(childKey, childVal, fSchema, query, maxDepth - 1)) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function countMatchingNodes(
+  val: Record<string, unknown>,
+  schema: ConfigSchemaNode | null,
+  query: string,
+  maxDepth = 12,
+): number {
+  if (!query || maxDepth <= 0) {
+    return 0;
+  }
+  let count = 0;
+  for (const key of collectObjectKeys(val, schema)) {
+    const fSchema = childSchema(schema, key);
+    const childVal = key in val ? val[key] : defaultForSchema(fSchema);
+    const label = humanLabel(key, fSchema);
+    const description = schemaDescription(fSchema);
+    if (selfMatchesQuery(key, label, description, query)) {
+      count += 1;
+      continue;
+    }
+    if (isRecord(childVal) || (fSchema && isRecord(fSchema['properties']))) {
+      const rec = isRecord(childVal) ? childVal : {};
+      count += countMatchingNodes(rec, fSchema, query, maxDepth - 1);
+    } else if (Array.isArray(childVal)) {
+      const iSchema = itemSchema(fSchema);
+      for (const item of childVal) {
+        if (isRecord(item)) {
+          count += countMatchingNodes(item, iSchema, query, maxDepth - 1);
+        }
+      }
+    }
+  }
+  return count;
+}
+
 /**
  * Recursive visual editor for ZenitCast JSON configuration documents
  * (general, brand, llm, media, platforms, prompts). Uses only zenit-ui
@@ -307,6 +438,7 @@ function classifyField(
     ZField,
     ZInput,
     ZPanel,
+    ZPanelActions,
     ZSelect,
     ZToggle,
   ],
@@ -380,10 +512,137 @@ function classifyField(
         display: flex;
         justify-content: flex-end;
       }
+
+      .cf-search {
+        display: grid;
+        gap: var(--space-2);
+      }
+
+      .cf-search-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: end;
+      }
+
+      .cf-search-field {
+        flex: 1 1 24ch;
+        min-inline-size: 0;
+        display: grid;
+        gap: var(--space-1);
+      }
+
+      .cf-search-label {
+        font-family: var(--font-body);
+        font-size: 0.875rem;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .cf-empty,
+      .cf-search-status {
+        margin: 0;
+      }
+
+      .cf-model-field {
+        display: grid;
+        gap: var(--space-2);
+        min-inline-size: 0;
+      }
+
+      .cf-preset-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-1);
+      }
+
+      .cf-preset-chip {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        padding: var(--space-1) var(--space-2);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-full);
+        background: var(--surface-raised);
+        color: var(--text-muted);
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+        line-height: 1.25;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+      }
+
+      .cf-preset-chip:hover:not(:disabled) {
+        background: var(--surface-hover);
+        color: var(--text);
+        border-color: var(--border-control);
+      }
+
+      .cf-preset-chip:focus-visible,
+      .cf-disclosure-summary:focus-visible {
+        outline: 0.125rem solid var(--focus);
+        outline-offset: 0.125rem;
+      }
+
+      .cf-preset-chip--active {
+        background: var(--accent-subtle);
+        border-color: var(--accent);
+        color: var(--accent-text);
+        font-weight: 600;
+      }
+
+      .cf-preset-chip:disabled {
+        cursor: not-allowed;
+        opacity: 0.6;
+      }
     `,
   ],
   template: `
     <div class="cf-root">
+      @if (depth() === 0) {
+        <search class="cf-search" aria-label="Konfigurationsfelder durchsuchen">
+          <div class="cf-search-row">
+            <div class="cf-search-field">
+              <label class="cf-search-label" [for]="uid + '-search'">
+                Felder durchsuchen
+              </label>
+              <input
+                zInput
+                type="search"
+                [id]="uid + '-search'"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                placeholder="Nach Name, Schlüssel oder Beschreibung filtern …"
+                [value]="searchQuery()"
+                (input)="searchQuery.set($any($event.target).value)"
+                (keydown.escape)="clearSearch()"
+              />
+            </div>
+            @if (searchQuery().length > 0) {
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                aria-label="Suche leeren"
+                (click)="clearSearch()"
+              >
+                Leeren
+              </button>
+            }
+          </div>
+          @if (activeQuery() && !hasVisibleFields()) {
+            <p class="cf-empty app-text z-subtle" role="status" aria-live="polite">
+              Keine passenden Felder gefunden.
+            </p>
+          } @else if (activeQuery()) {
+            <p class="cf-search-status app-text z-subtle" role="status" aria-live="polite">
+              {{ matchCountLabel() }}
+            </p>
+          }
+        </search>
+      }
+
       @if (primitiveFields().length > 0) {
         <div class="cf-grid">
           @for (f of primitiveFields(); track f.key) {
@@ -470,15 +729,46 @@ function classifyField(
                 </z-field>
               }
               @default {
-                <z-field [label]="f.label" [for]="idFor(f.key)" [hint]="f.description">
-                  <input
-                    zInput
-                    [id]="idFor(f.key)"
-                    [value]="stringVal(f.val)"
-                    [readOnly]="disabled()"
-                    (input)="setStringOrNull(f.key, $any($event.target).value, f.val)"
-                  />
-                </z-field>
+                <div class="cf-model-field">
+                  <z-field [label]="f.label" [for]="idFor(f.key)" [hint]="f.description">
+                    <input
+                      zInput
+                      [id]="idFor(f.key)"
+                      [attr.list]="modelPresets(f.key).length > 0 ? idFor(f.key) + '-presets' : null"
+                      [attr.autocorrect]="modelPresets(f.key).length > 0 ? 'off' : null"
+                      [attr.autocapitalize]="modelPresets(f.key).length > 0 ? 'none' : null"
+                      [attr.spellcheck]="modelPresets(f.key).length > 0 ? 'false' : null"
+                      [value]="stringVal(f.val)"
+                      [readOnly]="disabled()"
+                      (input)="setStringOrNull(f.key, $any($event.target).value, f.val)"
+                    />
+                  </z-field>
+                  @if (modelPresets(f.key).length > 0) {
+                    <datalist [id]="idFor(f.key) + '-presets'">
+                      @for (preset of modelPresets(f.key); track preset) {
+                        <option [value]="preset"></option>
+                      }
+                    </datalist>
+                    <div
+                      class="cf-preset-chips"
+                      role="group"
+                      [attr.aria-label]="'Modell-Vorschläge für ' + f.label"
+                    >
+                      @for (preset of modelPresets(f.key); track preset) {
+                        <button
+                          type="button"
+                          class="cf-preset-chip"
+                          [class.cf-preset-chip--active]="stringVal(f.val) === preset"
+                          [attr.aria-pressed]="stringVal(f.val) === preset"
+                          [disabled]="disabled()"
+                          (click)="setKey(f.key, preset)"
+                        >
+                          {{ preset }}
+                        </button>
+                      }
+                    </div>
+                  }
+                </div>
               }
             }
           }
@@ -489,7 +779,7 @@ function classifyField(
         <z-disclosure
           [title]="f.label"
           [summary]="arraySummary(f.val)"
-          [open]="depth() === 0 && asArray(f.val).length > 0 && asArray(f.val).length <= 6"
+          [open]="shouldOpenArray(f.val)"
         >
           <div class="cf-list">
             @if (f.description) {
@@ -542,32 +832,42 @@ function classifyField(
               }
             } @else {
               @for (item of asArray(f.val); track $index) {
-                <z-disclosure
-                  [title]="f.label + ' #' + ($index + 1)"
-                  [summary]="objectItemSummary(item)"
-                >
-                  <div class="cf-nested">
-                    <app-config-form
-                      [value]="item"
-                      [schema]="arrayItemSchema(f.schema)"
-                      [disabled]="disabled()"
-                      [depth]="depth() + 1"
-                      (valueChange)="setArrayItem(f.key, $index, $event)"
-                    />
-                    @if (!disabled()) {
-                      <div class="cf-section-actions">
-                        <button
-                          zBtn="ghost"
-                          size="sm"
-                          type="button"
-                          (click)="removeArrayItem(f.key, $index)"
-                        >
-                          Eintrag entfernen
-                        </button>
-                      </div>
+                <details class="z-disclosure" [open]="!!childFilterQuery(f)">
+                  <summary class="cf-disclosure-summary">
+                    <span>{{ f.label + ' #' + ($index + 1) }}</span>
+                    @if (hasEnabledFlag(item)) {
+                      <z-badge [status]="enabledBadgeStatus(item)" dot>
+                        {{ enabledBadgeLabel(item) }}
+                      </z-badge>
+                    } @else {
+                      <small>{{ objectItemSummary(item) }}</small>
                     }
+                  </summary>
+                  <div class="z-disclosure__body">
+                    <div class="cf-nested">
+                      <app-config-form
+                        [value]="item"
+                        [schema]="arrayItemSchema(f.schema)"
+                        [disabled]="disabled()"
+                        [depth]="depth() + 1"
+                        [filterQuery]="childFilterQuery(f)"
+                        (valueChange)="setArrayItem(f.key, $index, $event)"
+                      />
+                      @if (!disabled()) {
+                        <div class="cf-section-actions">
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            (click)="removeArrayItem(f.key, $index)"
+                          >
+                            Eintrag entfernen
+                          </button>
+                        </div>
+                      }
+                    </div>
                   </div>
-                </z-disclosure>
+                </details>
               } @empty {
                 <p class="app-text z-subtle">Keine Einträge vorhanden.</p>
               }
@@ -591,6 +891,13 @@ function classifyField(
       @for (f of objectFields(); track f.key) {
         @if (depth() === 0) {
           <z-panel [title]="f.label" headingLevel="3">
+            @if (hasEnabledFlag(f.val)) {
+              <span zPanelActions>
+                <z-badge [status]="enabledBadgeStatus(f.val)" dot>
+                  {{ enabledBadgeLabel(f.val) }}
+                </z-badge>
+              </span>
+            }
             <div class="cf-nested">
               @if (f.description) {
                 <p class="app-text z-subtle">{{ f.description }}</p>
@@ -601,45 +908,55 @@ function classifyField(
                 [disabled]="disabled()"
                 [depth]="depth() + 1"
                 [removable]="false"
+                [filterQuery]="childFilterQuery(f)"
                 (valueChange)="setKey(f.key, $event)"
               />
             </div>
           </z-panel>
         } @else {
-          <z-disclosure
-            [title]="f.label"
-            [summary]="objectSummary(f.val)"
-            [open]="isHighlightedSection(f.key, f.val)"
-          >
-            <div class="cf-nested">
-              @if (f.description) {
-                <p class="app-text z-subtle">{{ f.description }}</p>
+          <details class="z-disclosure" [open]="shouldOpenObject(f.key, f.val)">
+            <summary class="cf-disclosure-summary">
+              <span>{{ f.label }}</span>
+              @if (hasEnabledFlag(f.val)) {
+                <z-badge [status]="enabledBadgeStatus(f.val)" dot>
+                  {{ enabledBadgeLabel(f.val) }}
+                </z-badge>
+              } @else {
+                <small>{{ objectSummary(f.val) }}</small>
               }
-              <app-config-form
-                [value]="f.val"
-                [schema]="f.schema"
-                [disabled]="disabled()"
-                [depth]="depth() + 1"
-                (valueChange)="setKey(f.key, $event)"
-              />
-              @if (removable() && !disabled()) {
-                <div class="cf-section-actions">
-                  <button
-                    zBtn="ghost"
-                    size="sm"
-                    type="button"
-                    (click)="removeKey(f.key)"
-                  >
-                    „{{ f.label }}“ entfernen
-                  </button>
-                </div>
-              }
+            </summary>
+            <div class="z-disclosure__body">
+              <div class="cf-nested">
+                @if (f.description) {
+                  <p class="app-text z-subtle">{{ f.description }}</p>
+                }
+                <app-config-form
+                  [value]="f.val"
+                  [schema]="f.schema"
+                  [disabled]="disabled()"
+                  [depth]="depth() + 1"
+                  [filterQuery]="childFilterQuery(f)"
+                  (valueChange)="setKey(f.key, $event)"
+                />
+                @if (removable() && !disabled()) {
+                  <div class="cf-section-actions">
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="removeKey(f.key)"
+                    >
+                      „{{ f.label }}“ entfernen
+                    </button>
+                  </div>
+                }
+              </div>
             </div>
-          </z-disclosure>
+          </details>
         }
       }
 
-      @if (canAddDynamicKey() && !disabled()) {
+      @if (canAddDynamicKey() && !disabled() && !activeQuery()) {
         <div class="cf-add-row">
           <input
             zInput
@@ -666,18 +983,24 @@ function classifyField(
   `,
 })
 export class ConfigForm {
-  private readonly uid = `cf-${nextConfigFormUid++}`;
+  protected readonly uid = `cf-${nextConfigFormUid++}`;
 
   readonly value = input<unknown>({});
   readonly schema = input<ConfigSchemaNode | null>(null);
   readonly disabled = input(false);
   readonly depth = input(0);
   readonly removable = input(false);
+  readonly filterQuery = input('');
 
   readonly valueChange = output<unknown>();
 
+  readonly searchQuery = signal('');
   protected readonly newKeyDraft = signal('');
   private readonly listDrafts = signal<Record<string, string>>({});
+
+  protected readonly activeQuery = computed(() =>
+    (this.depth() === 0 ? this.searchQuery() : this.filterQuery()).trim().toLowerCase(),
+  );
 
   private readonly obj = computed<Record<string, unknown>>(() => {
     const v = this.value();
@@ -687,19 +1010,7 @@ export class ConfigForm {
   private readonly entries = computed<ObjectFieldEntry[]>(() => {
     const current = this.obj();
     const s = this.schema();
-    const schemaProps = s && isRecord(s['properties']) ? s['properties'] : {};
-    const keys: string[] = [];
-    const seen = new Set<string>();
-    for (const k of Object.keys(schemaProps)) {
-      seen.add(k);
-      keys.push(k);
-    }
-    for (const k of Object.keys(current)) {
-      if (!seen.has(k)) {
-        seen.add(k);
-        keys.push(k);
-      }
-    }
+    const keys = collectObjectKeys(current, s);
     return keys.map((key) => {
       const fSchema = childSchema(s, key);
       const val = key in current ? current[key] : defaultForSchema(fSchema);
@@ -720,8 +1031,16 @@ export class ConfigForm {
     });
   });
 
+  private readonly visibleEntries = computed<ObjectFieldEntry[]>(() => {
+    const q = this.activeQuery();
+    if (!q) {
+      return this.entries();
+    }
+    return this.entries().filter((f) => nodeMatchesQuery(f.key, f.val, f.schema, q));
+  });
+
   protected readonly primitiveFields = computed(() =>
-    this.entries().filter(
+    this.visibleEntries().filter(
       (f) =>
         f.kind === 'boolean' ||
         f.kind === 'enum' ||
@@ -733,14 +1052,71 @@ export class ConfigForm {
   );
 
   protected readonly arrayFields = computed(() =>
-    this.entries().filter((f) => f.kind === 'string-array' || f.kind === 'object-array'),
+    this.visibleEntries().filter((f) => f.kind === 'string-array' || f.kind === 'object-array'),
   );
 
   protected readonly objectFields = computed(() =>
-    this.entries().filter((f) => f.kind === 'object'),
+    this.visibleEntries().filter((f) => f.kind === 'object'),
   );
 
+  protected readonly hasVisibleFields = computed(() => this.visibleEntries().length > 0);
+
+  protected readonly matchCount = computed(() => {
+    const q = this.activeQuery();
+    if (!q) {
+      return 0;
+    }
+    return countMatchingNodes(this.obj(), this.schema(), q);
+  });
+
+  protected readonly matchCountLabel = computed(() => {
+    const n = this.matchCount();
+    return n === 1 ? '1 passendes Feld' : `${n} passende Felder`;
+  });
+
   protected readonly canAddDynamicKey = computed(() => allowsDynamicKeys(this.schema()));
+
+  protected clearSearch(): void {
+    this.searchQuery.set('');
+  }
+
+  protected modelPresets(key: string): readonly string[] {
+    return MODEL_PRESETS[key] ?? [];
+  }
+
+  protected childFilterQuery(f: ObjectFieldEntry): string {
+    const q = this.activeQuery();
+    if (!q) {
+      return '';
+    }
+    return selfMatchesQuery(f.key, f.label, f.description, q) ? '' : q;
+  }
+
+  protected shouldOpenArray(v: unknown): boolean {
+    if (this.activeQuery()) {
+      return true;
+    }
+    return this.depth() === 0 && this.asArray(v).length > 0 && this.asArray(v).length <= 6;
+  }
+
+  protected shouldOpenObject(key: string, v: unknown): boolean {
+    if (this.activeQuery()) {
+      return true;
+    }
+    return this.isHighlightedSection(key, v);
+  }
+
+  protected hasEnabledFlag(v: unknown): boolean {
+    return isRecord(v) && typeof v['enabled'] === 'boolean';
+  }
+
+  protected enabledBadgeStatus(v: unknown): 'success' | 'neutral' {
+    return isRecord(v) && v['enabled'] === true ? 'success' : 'neutral';
+  }
+
+  protected enabledBadgeLabel(v: unknown): string {
+    return isRecord(v) && v['enabled'] === true ? 'Aktiv' : 'Deaktiviert';
+  }
 
   protected idFor(key: string): string {
     return `${this.uid}-${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;

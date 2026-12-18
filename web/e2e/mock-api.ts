@@ -152,6 +152,8 @@ export interface MockState {
     error?: string;
     costHint?: string;
     jobId?: string;
+    stage?: string;
+    progressPct?: number;
     createdAt: string;
     updatedAt: string;
   }[];
@@ -1920,6 +1922,30 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         return noContent(route);
       }
     }
+    if ((m = path.match(/^\/media\/providers\/([^/]+)\/test$/)) && method === 'POST') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Provider testen.');
+      }
+      const id = m[1];
+      const provider = state.mediaProviders.find((p) => p.id === id);
+      if (!provider) {
+        return error(route, 404, 'not_found', 'Provider nicht gefunden.');
+      }
+      const authMode =
+        provider.id === 'gemini' && state.googleOAuthStatus.connected
+          ? state.googleOAuthStatus.authMode
+          : provider.configured
+            ? 'api-key'
+            : 'none';
+      return json(route, {
+        provider: provider.id,
+        ok: true,
+        authMode,
+        latencyMs: 84,
+        message: `${provider.displayName} erreichbar (${provider.models.length} Modelle)`,
+        models: provider.models,
+      });
+    }
     if ((m = path.match(/^\/media\/providers\/([^/]+)\/voices$/)) && method === 'GET') {
       return json(route, {
         voices: [
@@ -1929,42 +1955,86 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       });
     }
     // Studio: Setup Guide, Brand Style Import & Optimal Settings (6 endpoints)
+    if (key === 'GET /media/logs/stream') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        headers: {
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+        },
+        body: ': ok\n\n',
+      });
+    }
     if (key === 'GET /media/logs') {
       const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit') ?? 30)));
-      const items = state.media.slice(0, limit).map((a) => ({
-        assetId: a.id,
-        draftId: a.draftId,
-        kind: a.kind,
-        status: a.status,
-        source: a.source,
-        stage: a.status === 'failed' ? 'failed' : a.status === 'ready' ? 'ready' : 'generating',
-        provider: a.provider,
-        model: a.model,
-        error: a.error,
-        durationMs: a.status === 'ready' ? 4200 : undefined,
-        createdAt: a.createdAt,
-        updatedAt: a.updatedAt,
-        events: [
-          {
-            timestamp: a.createdAt,
-            stage: 'queued',
-            level: 'info',
-            message: 'Auftrag in Warteschlange eingereiht',
-          },
-          {
-            timestamp: a.updatedAt,
-            stage: a.status === 'failed' ? 'failed' : a.status === 'ready' ? 'ready' : 'generating',
-            level: a.status === 'failed' ? 'error' : 'info',
-            message:
-              a.status === 'failed'
-                ? `Fehlgeschlagen: ${a.error ?? 'Unbekannter Fehler'}`
-                : a.status === 'ready'
-                  ? 'Fertiggestellt in 4.2 s'
-                  : 'Anfrage an Anbieter gesendet – warte auf Antwort …',
+      const statusFilter = url.searchParams.get('status') || '';
+      const kindFilter = url.searchParams.get('kind') || '';
+      const draftIdFilter = url.searchParams.get('draftId') || '';
+      const items = state.media
+        .filter((a) => !statusFilter || a.status === statusFilter)
+        .filter((a) => !kindFilter || a.kind === kindFilter)
+        .filter((a) => !draftIdFilter || a.draftId === draftIdFilter)
+        .slice(0, limit)
+        .map((a) => {
+          const progressPct =
+            a.progressPct ??
+            (a.status === 'ready'
+              ? 100
+              : a.status === 'generating'
+                ? 55
+                : a.status === 'queued'
+                  ? 5
+                  : 0);
+          const stage =
+            a.stage ??
+            (a.status === 'failed'
+              ? 'failed'
+              : a.status === 'ready'
+                ? 'ready'
+                : a.status === 'queued'
+                  ? 'queued'
+                  : 'generating');
+          return {
+            assetId: a.id,
+            draftId: a.draftId,
+            kind: a.kind,
+            status: a.status,
+            source: a.source,
+            stage,
+            progressPct,
+            provider: a.provider,
+            model: a.model,
+            error: a.error,
             durationMs: a.status === 'ready' ? 4200 : undefined,
-          },
-        ],
-      }));
+            createdAt: a.createdAt,
+            updatedAt: a.updatedAt,
+            events: [
+              {
+                timestamp: a.createdAt,
+                stage: 'queued',
+                level: 'info',
+                progressPct: 5,
+                message: 'Auftrag in Warteschlange eingereiht',
+              },
+              {
+                timestamp: a.updatedAt,
+                stage,
+                level: a.status === 'failed' ? 'error' : 'info',
+                progressPct,
+                message:
+                  a.status === 'failed'
+                    ? `Fehlgeschlagen: ${a.error ?? 'Unbekannter Fehler'}`
+                    : a.status === 'ready'
+                      ? 'Fertiggestellt in 4.2 s'
+                      : a.status === 'queued'
+                        ? 'Wartet auf freien Worker …'
+                        : 'Anfrage an Anbieter gesendet – warte auf Antwort …',
+                durationMs: a.status === 'ready' ? 4200 : undefined,
+              },
+            ],
+          };
+        });
       return json(route, { items });
     }
     if (key === 'GET /media/setup-guide') {

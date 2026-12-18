@@ -3,10 +3,12 @@ import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
+import { Api } from '../core/api';
 import { FETCH } from '../core/api-client';
 import {
   GoogleOAuthStatus,
   MCPServerStatus,
+  MediaActivityEntry,
   MediaCapabilities,
   StorageStatus,
   User,
@@ -129,6 +131,56 @@ const sampleGoogleStatus: GoogleOAuthStatus = {
   },
 };
 
+const sampleLogs: MediaActivityEntry[] = [
+  {
+    assetId: 'log-1',
+    draftId: 'd1',
+    kind: 'image',
+    status: 'ready',
+    source: 'ai',
+    stage: 'ready',
+    progressPct: 100,
+    provider: 'openai',
+    model: 'gpt-image-1',
+    durationMs: 4200,
+    createdAt: NOW,
+    updatedAt: NOW,
+    events: [
+      {
+        timestamp: NOW,
+        stage: 'ready',
+        level: 'info',
+        progressPct: 100,
+        message: 'Fertiggestellt in 4.2 s',
+        durationMs: 4200,
+      },
+    ],
+  },
+  {
+    assetId: 'log-2',
+    draftId: 'd1',
+    kind: 'video',
+    status: 'failed',
+    source: 'ai',
+    stage: 'failed',
+    progressPct: 0,
+    provider: 'gemini',
+    model: 'veo-3',
+    error: 'Provider-Timeout',
+    createdAt: NOW,
+    updatedAt: NOW,
+    events: [
+      {
+        timestamp: NOW,
+        stage: 'failed',
+        level: 'error',
+        progressPct: 0,
+        message: 'Fehlgeschlagen: Provider-Timeout',
+      },
+    ],
+  },
+];
+
 async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }) {
   for (let i = 0; i < 4; i++) {
     await fixture.whenStable();
@@ -143,6 +195,7 @@ async function setup(
     storage?: StorageStatus;
     google?: GoogleOAuthStatus;
     servers?: MCPServerStatus[];
+    logs?: MediaActivityEntry[];
     routes?: Record<string, Responder>;
     confirm?: boolean;
     queryParams?: Record<string, string>;
@@ -153,6 +206,7 @@ async function setup(
     'GET /api/media/capabilities': () => jsonResponse(options.caps ?? sampleCaps),
     'GET /api/media/storage/status': () => jsonResponse(options.storage ?? sampleStorage),
     'GET /api/mcp/servers': () => jsonResponse({ servers: options.servers ?? sampleServers }),
+    'GET /api/media/logs': () => jsonResponse({ items: options.logs ?? sampleLogs }),
     ...options.routes,
   });
   const dialog = { confirm: vi.fn(() => of(options.confirm ?? true)) };
@@ -713,5 +767,204 @@ describe('MediaAiPage', () => {
     expect(text).not.toContain('Mit Google-Konto verbinden');
     expect(text).not.toContain('Verbindung trennen');
     expect(text).not.toContain('OAuth-Client speichern');
+  });
+
+  it('renders live generation logs and empty state cleanly', async () => {
+    const { el, requests } = await setup();
+    const section = el.querySelector('section[aria-labelledby="media-logs-heading"]');
+    expect(section).not.toBeNull();
+    const text = section?.textContent ?? '';
+    expect(text).toContain('Live-Status & Generierungs-Logs');
+    expect(text).toContain('gpt-image-1');
+    expect(text).toContain('veo-3');
+    expect(text).toContain('Provider-Timeout');
+    expect(text).toContain('Fertiggestellt in 4.2 s');
+    expect(requests.some((r) => r.method === 'GET' && r.url.startsWith('/api/media/logs'))).toBe(
+      true,
+    );
+
+    TestBed.resetTestingModule();
+    const empty = await setup({ logs: [] });
+    expect(
+      empty.el.querySelector('section[aria-labelledby="media-logs-heading"]')?.textContent ?? '',
+    ).toContain('Noch keine Generierungen protokolliert');
+  });
+
+  it('copies Google redirect URI via clipboard button and shows toast', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const prevClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      const { fixture, el, toast } = await setup();
+      findButton(el, 'Kopieren').click();
+      await settle(fixture);
+      expect(writeText).toHaveBeenCalledWith(sampleGoogleStatus.redirectUri);
+      expect(toast.success).toHaveBeenCalledWith('Redirect-URI kopiert');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: prevClipboard,
+      });
+    }
+  });
+
+  it('supports Wave 2 mediaLogs filters, stream URL, and provider test API', async () => {
+    const { requests } = await setup({
+      routes: {
+        'GET /api/media/logs': () => jsonResponse({ items: sampleLogs.slice(1) }),
+        'POST /api/media/providers/openai/test': () =>
+          jsonResponse({
+            provider: 'openai',
+            ok: true,
+            authMode: 'api-key',
+            latencyMs: 65,
+            message: 'OpenAI erreichbar',
+            models: ['gpt-image-1'],
+          }),
+      },
+    });
+    const api = TestBed.inject(Api);
+    expect(api.mediaLogsStreamUrl()).toBe('/api/media/logs/stream');
+
+    const filtered = await api.mediaLogs({
+      draftId: 'd1',
+      status: 'failed',
+      kind: 'video',
+      limit: 10,
+    });
+    expect(filtered.items).toHaveLength(1);
+    const logReq = requests.find((r) => r.url.includes('status=failed'));
+    expect(logReq?.url).toBe('/api/media/logs?draftId=d1&status=failed&kind=video&limit=10');
+
+    const probe = await api.testMediaProvider('openai');
+    expect(probe).toMatchObject({
+      provider: 'openai',
+      ok: true,
+      authMode: 'api-key',
+      latencyMs: 65,
+      message: 'OpenAI erreichbar',
+    });
+  });
+
+  it('tests direct provider connection, filters live logs, copies all logs, and handles SSE fallback/close', async () => {
+    const closeSpy = vi.fn();
+    const instances: FakeEventSource[] = [];
+    const prevES = globalThis.EventSource;
+    class FakeEventSource {
+      onopen: ((ev: Event) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      addEventListener() {}
+      removeEventListener() {}
+      close = closeSpy;
+      constructor(public url: string) {
+        instances.push(this);
+      }
+    }
+    Object.defineProperty(globalThis, 'EventSource', {
+      configurable: true,
+      value: FakeEventSource,
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const prevClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const activeLog: MediaActivityEntry = {
+      assetId: 'log-3',
+      draftId: 'd1',
+      kind: 'video',
+      status: 'generating',
+      source: 'ai',
+      stage: 'video_generating',
+      progressPct: 65,
+      provider: 'gemini',
+      model: 'veo-3.1',
+      createdAt: NOW,
+      updatedAt: NOW,
+      events: [],
+    };
+    try {
+      const { fixture, el, requests, toast } = await setup({
+        logs: [...sampleLogs, activeLog],
+        routes: {
+          'POST /api/media/providers/openai/test': () =>
+            jsonResponse({
+              provider: 'openai',
+              ok: true,
+              authMode: 'api-key',
+              latencyMs: 48,
+              message: 'OpenAI Test OK',
+              models: ['gpt-image-1'],
+            }),
+        },
+      });
+      // SSE stream opened -> Live (SSE) badge
+      expect(instances.length).toBeGreaterThan(0);
+      const createdEs = instances[0];
+      createdEs.onopen?.(new Event('open'));
+      await settle(fixture);
+      expect(el.textContent).toContain('Live (SSE)');
+
+      // Trigger SSE error -> graceful fallback to polling
+      createdEs.onerror?.(new Event('error'));
+      await settle(fixture);
+      expect(closeSpy).toHaveBeenCalled();
+      expect(el.textContent).toContain('Polling (Fallback)');
+
+      // Direct provider connection test result rendering
+      findButton(el, 'Verbindung testen').click();
+      await settle(fixture);
+      expect(
+        requests.some(
+          (r) => r.method === 'POST' && r.url === '/api/media/providers/openai/test',
+        ),
+      ).toBe(true);
+      expect(el.textContent).toContain('Verbindungstest: OK');
+      expect(el.textContent).toContain('OpenAI Test OK');
+
+      // Log status filter switching
+      const logsSection = el.querySelector('section[aria-labelledby="media-logs-heading"]')!;
+      const failedFilterBtn = [...logsSection.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Fehler',
+      )!;
+      failedFilterBtn.click();
+      await settle(fixture);
+      expect(failedFilterBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(logsSection.textContent).toContain('Provider-Timeout');
+      expect(logsSection.textContent).not.toContain('gpt-image-1');
+
+      // Copy visible logs button
+      findButton(logsSection as HTMLElement, 'Alle Logs kopieren').click();
+      await settle(fixture);
+      expect(writeText).toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalled();
+
+      // Progress bar rendering on active log entry with progressPct
+      const allFilterBtn = [...logsSection.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Alle',
+      )!;
+      allFilterBtn.click();
+      await settle(fixture);
+      const bar = logsSection.querySelector('[role="progressbar"]');
+      expect(bar).not.toBeNull();
+      expect(bar?.getAttribute('aria-valuenow')).toBe('65');
+
+      fixture.destroy();
+      expect(closeSpy).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, 'EventSource', {
+        configurable: true,
+        value: prevES,
+      });
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: prevClipboard,
+      });
+    }
   });
 });

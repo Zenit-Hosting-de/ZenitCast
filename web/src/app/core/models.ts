@@ -603,6 +603,7 @@ export interface MediaAsset {
   createdAt: string;
   updatedAt: string;
   stage?: string;
+  progressPct?: number;
   events?: MediaProgressEvent[];
 }
 
@@ -613,6 +614,8 @@ export interface MediaProgressEvent {
   level: string;
   message: string;
   durationMs?: number;
+  progressPct?: number;
+  attempt?: number;
 }
 
 /** Summary entry returned by GET /api/media/logs. */
@@ -623,6 +626,7 @@ export interface MediaActivityEntry {
   status: MediaStatus;
   source: MediaSource;
   stage?: string;
+  progressPct?: number;
   provider?: string;
   model?: string;
   error?: string;
@@ -631,6 +635,24 @@ export interface MediaActivityEntry {
   createdAt: string;
   updatedAt: string;
   events?: MediaProgressEvent[];
+}
+
+/** Query filters for GET /api/media/logs. */
+export interface MediaLogsFilter {
+  draftId?: string;
+  status?: string;
+  kind?: string;
+  limit?: number;
+}
+
+/** Result of POST /api/media/providers/{id}/test. */
+export interface MediaProviderTestResult {
+  provider: string;
+  ok: boolean;
+  authMode?: string;
+  latencyMs: number;
+  message: string;
+  models?: string[];
 }
 
 /** Direct media generation provider metadata from GET /api/media/capabilities. */

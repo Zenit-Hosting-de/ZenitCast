@@ -6,11 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -427,4 +429,355 @@ func TestGeminiVertexAIRoutingAndPolling(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), accessToken) {
 		t.Fatalf("expected redacted Vertex error, got: %v", err)
 	}
+}
+
+func TestGeminiProgressUpdates(t *testing.T) {
+	const apiKey = "AIzaSyProgressSecretKey987654"
+	var polls atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "imagen-3.0-generate-002:predict"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"predictions": []map[string]any{
+					{"bytesBase64Encoded": base64.StdEncoding.EncodeToString(testPNG), "mimeType": "image/png"},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "gemini-2.5-flash-image:generateContent"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []map[string]any{
+					{"content": map[string]any{"parts": []map[string]any{
+						{"inlineData": map[string]any{"mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(testPNG)}},
+					}}},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "veo-3.1-generate-preview:predictLongRunning"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "operations/prog-op", "done": false})
+		case r.URL.Path == "/v1beta/operations/prog-op":
+			if polls.Add(1) < 2 {
+				_ = json.NewEncoder(w).Encode(map[string]any{"name": "operations/prog-op", "done": false})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "operations/prog-op",
+				"done": true,
+				"response": map[string]any{
+					"generateVideoResponse": map[string]any{
+						"generatedSamples": []map[string]any{
+							{"video": map[string]any{"uri": srv.URL + "/files/prog.mp4"}},
+						},
+					},
+				},
+			})
+		case r.URL.Path == "/files/prog.mp4":
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write(testMP4)
+		case strings.HasSuffix(r.URL.Path, "veo-3.0-generate-001:predictLongRunning"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "operations/prog-b64",
+				"done": true,
+				"response": map[string]any{
+					"videos": []map[string]any{
+						{"bytesBase64Encoded": base64.StdEncoding.EncodeToString(testMP4)},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	p := NewGemini(ProviderConfig{BaseURL: srv.URL, APIKey: apiKey},
+		WithHTTPClient(srv.Client()),
+		WithPollConfig(fastPoll()))
+
+	capture := func() (context.Context, func() []ProgressUpdate) {
+		var mu sync.Mutex
+		var updates []ProgressUpdate
+		ctx := WithProgressCallback(context.Background(), func(u ProgressUpdate) {
+			if strings.Contains(u.Message, apiKey) {
+				t.Errorf("progress message leaked secret: %q", u.Message)
+			}
+			mu.Lock()
+			updates = append(updates, u)
+			mu.Unlock()
+		})
+		return ctx, func() []ProgressUpdate {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(updates)
+		}
+	}
+
+	// 1. Imagen image generation progress
+	ctx, get := capture()
+	if _, err := p.GenerateImage(ctx, ImageRequest{Prompt: "alps"}); err != nil {
+		t.Fatalf("Imagen GenerateImage error: %v", err)
+	}
+	ups := get()
+	if len(ups) != 2 || ups[0].Stage != "requesting" || ups[0].ProgressPct != 5 || ups[1].Stage != "decoding" || ups[1].ProgressPct != 95 {
+		t.Fatalf("unexpected Imagen progress updates: %+v", ups)
+	}
+
+	// 2. Gemini native generateContent image progress
+	ctx, get = capture()
+	if _, err := p.GenerateImage(ctx, ImageRequest{Prompt: "forest", Model: "gemini-2.5-flash-image"}); err != nil {
+		t.Fatalf("Gemini GenerateImage error: %v", err)
+	}
+	ups = get()
+	if len(ups) != 2 || ups[0].Stage != "requesting" || ups[0].ProgressPct != 5 || ups[1].Stage != "decoding" || ups[1].ProgressPct != 95 {
+		t.Fatalf("unexpected Gemini content progress updates: %+v", ups)
+	}
+
+	// 3. Veo polling + download progress
+	ctx, get = capture()
+	if _, err := p.GenerateVideo(ctx, VideoRequest{Prompt: "river"}); err != nil {
+		t.Fatalf("Veo GenerateVideo (URI) error: %v", err)
+	}
+	ups = get()
+	if len(ups) < 4 {
+		t.Fatalf("expected requesting + >=2 polling + downloading updates, got %+v", ups)
+	}
+	if ups[0].Stage != "requesting" || ups[0].ProgressPct != 5 {
+		t.Fatalf("expected first update requesting/5, got %+v", ups[0])
+	}
+	if ups[1].Stage != "polling" || ups[2].Stage != "polling" {
+		t.Fatalf("expected polling updates, got %+v", ups)
+	}
+	last := ups[len(ups)-1]
+	if last.Stage != "downloading" || last.ProgressPct != 95 {
+		t.Fatalf("expected last update downloading/95, got %+v", last)
+	}
+
+	// 4. Veo inline base64 decoding progress
+	ctx, get = capture()
+	if _, err := p.GenerateVideo(ctx, VideoRequest{Prompt: "cloud", Model: "veo-3.0-generate-001"}); err != nil {
+		t.Fatalf("Veo GenerateVideo (b64) error: %v", err)
+	}
+	ups = get()
+	if len(ups) != 2 || ups[0].Stage != "requesting" || ups[0].ProgressPct != 5 || ups[1].Stage != "decoding" || ups[1].ProgressPct != 95 {
+		t.Fatalf("unexpected Veo inline progress updates: %+v", ups)
+	}
+}
+
+func TestGeminiTestConnection(t *testing.T) {
+	// Missing credentials (and whitespace-only) -> authMode "none" + ErrNotConfigured.
+	for name, cfg := range map[string]ProviderConfig{
+		"empty":      {},
+		"whitespace": {APIKey: "   ", AccessToken: "\t\n"},
+	} {
+		t.Run("unconfigured_"+name, func(t *testing.T) {
+			p := NewGemini(cfg)
+			mode, models, err := p.TestConnection(context.Background())
+			if mode != "none" || models != nil || !errors.Is(err, ErrNotConfigured) {
+				t.Fatalf("TestConnection() = (%q, %v, %v), want (\"none\", nil, ErrNotConfigured)", mode, models, err)
+			}
+		})
+	}
+
+	// API key success: strips models/ prefix, caps at 20, skips blank names, no query key.
+	t.Run("api_key_success", func(t *testing.T) {
+		const apiKey = "AIzaSyTestConnSecret111111"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				t.Errorf("method = %s, want GET", r.Method)
+			}
+			if r.URL.Path != "/v1beta/models" || r.URL.Query().Get("pageSize") != "20" {
+				t.Errorf("unexpected URL: %s", r.URL.String())
+			}
+			if r.URL.Query().Get("key") != "" {
+				t.Errorf("API key must never be sent in query string")
+			}
+			if r.Header.Get("x-goog-api-key") != apiKey {
+				t.Errorf("missing x-goog-api-key header")
+			}
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("unexpected Authorization header in api_key mode")
+			}
+			list := make([]map[string]any, 0, 26)
+			list = append(list, map[string]any{"name": ""})
+			list = append(list, map[string]any{"name": "   "})
+			for i := 1; i <= 24; i++ {
+				list = append(list, map[string]any{"name": fmt.Sprintf("models/gemini-test-%02d", i)})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": list})
+		}))
+		defer srv.Close()
+
+		p := NewGemini(ProviderConfig{BaseURL: srv.URL + "/v1beta", APIKey: apiKey}, WithHTTPClient(srv.Client()))
+		mode, models, err := p.TestConnection(context.Background())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if mode != "api_key" {
+			t.Fatalf("authMode = %q, want api_key", mode)
+		}
+		if len(models) != 20 || models[0] != "gemini-test-01" || models[19] != "gemini-test-20" {
+			t.Fatalf("unexpected models (len=%d): %v", len(models), models)
+		}
+	})
+
+	// OAuth mode success (standard endpoint).
+	t.Run("oauth_success", func(t *testing.T) {
+		const bearer = "ya29.test-conn-oauth-token"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1beta/models" {
+				t.Errorf("unexpected path: %s", r.URL.Path)
+			}
+			if r.Header.Get("Authorization") != "Bearer "+bearer {
+				t.Errorf("unexpected Authorization header: %q", r.Header.Get("Authorization"))
+			}
+			if r.Header.Get("x-goog-api-key") != "" {
+				t.Errorf("x-goog-api-key must not be sent in oauth mode")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"models": []map[string]any{
+					{"name": "models/imagen-3.0-generate-002"},
+					{"name": "veo-3.1-generate-preview"},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		p := NewGemini(ProviderConfig{BaseURL: srv.URL, AccessToken: bearer, APIKey: "AIzaSyIgnored"}, WithHTTPClient(srv.Client()))
+		mode, models, err := p.TestConnection(context.Background())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if mode != "oauth" {
+			t.Fatalf("authMode = %q, want oauth", mode)
+		}
+		if !slices.Equal(models, []string{"imagen-3.0-generate-002", "veo-3.1-generate-preview"}) {
+			t.Fatalf("models = %v", models)
+		}
+	})
+
+	// OAuth Vertex AI mode success.
+	t.Run("oauth_vertex_success", func(t *testing.T) {
+		const bearer = "ya29.vertex-test-conn"
+		const project = "zenit-test-proj"
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				wantURL := "https://europe-west4-aiplatform.googleapis.com/v1beta1/publishers/google/models?pageSize=20"
+				if r.URL.String() != wantURL {
+					t.Errorf("URL = %q, want %q", r.URL.String(), wantURL)
+				}
+				if r.Header.Get("Authorization") != "Bearer "+bearer {
+					t.Errorf("missing Bearer header")
+				}
+				if r.Header.Get("x-goog-user-project") != project {
+					t.Errorf("missing x-goog-user-project header")
+				}
+				body := `{"publisherModels":[{"name":"publishers/google/models/veo-3.1-generate-preview"},{"name":"publishers/google/models/gemini-2.5-flash-image"}]}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			}),
+		}
+		p := NewGemini(ProviderConfig{
+			AccessToken:  bearer,
+			GCPProjectID: project,
+			GCPLocation:  "europe-west4",
+		}, WithHTTPClient(client))
+		mode, models, err := p.TestConnection(context.Background())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if mode != "oauth" {
+			t.Fatalf("authMode = %q, want oauth", mode)
+		}
+		want := []string{"veo-3.1-generate-preview", "gemini-2.5-flash-image"}
+		if !slices.Equal(models, want) {
+			t.Fatalf("models = %v, want %v", models, want)
+		}
+	})
+
+	// HTTP error status mapping + secret redaction.
+	origBackoff := retryBaseBackoff
+	retryBaseBackoff = 1
+	defer func() { retryBaseBackoff = origBackoff }()
+
+	statusCases := []struct {
+		name     string
+		status   int
+		wantText string
+		wantErr  error
+	}{
+		{"401", http.StatusUnauthorized, "HTTP 401", nil},
+		{"403", http.StatusForbidden, "HTTP 403", nil},
+		{"404", http.StatusNotFound, "HTTP 404", nil},
+		{"429", http.StatusTooManyRequests, "HTTP 429", ErrRateLimited},
+		{"500", http.StatusInternalServerError, "HTTP 500", nil},
+	}
+	for _, tc := range statusCases {
+		t.Run("status_"+tc.name, func(t *testing.T) {
+			const secret = "AIzaSyLeakTestSecretValue999"
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"error":{"message":"bad key ` + secret + `"}}`))
+			}))
+			defer srv.Close()
+
+			p := NewGemini(ProviderConfig{BaseURL: srv.URL, APIKey: secret}, WithHTTPClient(srv.Client()))
+			mode, models, err := p.TestConnection(context.Background())
+			if err == nil {
+				t.Fatalf("expected error for HTTP %d", tc.status)
+			}
+			if mode != "api_key" || models != nil {
+				t.Fatalf("unexpected mode=%q models=%v", mode, models)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("secret leaked in error: %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("error %q missing %q", err.Error(), tc.wantText)
+			}
+			var pe *ProviderError
+			if !errors.As(err, &pe) || pe.StatusCode != tc.status {
+				t.Fatalf("expected ProviderError with status %d, got %v", tc.status, err)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected errors.Is(%v, %v)", err, tc.wantErr)
+			}
+		})
+	}
+
+	// Unreachable / network error containing secret must be redacted.
+	t.Run("unreachable_redacted", func(t *testing.T) {
+		const secret = "AIzaSyNetworkErrSecret888"
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return nil, errors.New("dial failed with header x-goog-api-key=" + secret)
+			}),
+		}
+		p := NewGemini(ProviderConfig{BaseURL: "http://127.0.0.1:1", APIKey: secret}, WithHTTPClient(client))
+		mode, models, err := p.TestConnection(context.Background())
+		if err == nil {
+			t.Fatal("expected error for unreachable endpoint")
+		}
+		if mode != "api_key" || models != nil {
+			t.Fatalf("unexpected mode=%q models=%v", mode, models)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("secret leaked in network error: %v", err)
+		}
+	})
+
+	// Invalid JSON body -> ErrInvalidResponse.
+	t.Run("invalid_json", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<html>not json</html>"))
+		}))
+		defer srv.Close()
+
+		p := NewGemini(ProviderConfig{BaseURL: srv.URL, APIKey: "k"}, WithHTTPClient(srv.Client()))
+		_, _, err := p.TestConnection(context.Background())
+		if !errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("expected ErrInvalidResponse, got %v", err)
+		}
+	})
 }

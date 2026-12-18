@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { FETCH } from '../core/api-client';
 import { ConfigDocument } from '../core/models';
 import { fakeFetch, jsonResponse } from '../core/testing';
-import { SettingsConfig } from './settings-config';
+import { SettingsConfig, configDocMeta } from './settings-config';
 
 const NOW = '2026-12-07T09:00:00Z';
 
@@ -146,5 +146,158 @@ describe('SettingsConfig', () => {
     expect(fake.requests.filter((r) => r.method === 'PUT').length).toBe(1);
     resolvePut(jsonResponse(doc('llm', 2, { a: 2 })));
     await settle(fixture);
+  });
+
+  it('shows German document labels and descriptions with fallback for unknown docs', async () => {
+    const keys = ['general', 'brand', 'llm', 'media', 'platforms', 'prompts'];
+    for (const k of keys) {
+      const meta = configDocMeta(k);
+      expect(meta.label).not.toBe(k);
+      expect(meta.description.length).toBeGreaterThan(0);
+    }
+    expect(configDocMeta('custom_doc')).toEqual({
+      label: 'custom_doc',
+      description: 'Benutzerdefiniertes Konfigurationsdokument.',
+    });
+
+    const fake = fakeFetch({
+      'GET /api/config': () =>
+        jsonResponse([doc('general', 1, { language: 'de' }), doc('custom_doc', 1, {})]),
+      'GET /api/config/general/history': () => jsonResponse([]),
+      'GET /api/config/custom_doc/history': () => jsonResponse([]),
+      'GET /api/config/general/schema': () => jsonResponse({}),
+      'GET /api/config/custom_doc/schema': () => jsonResponse({}),
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const options = [...el.querySelectorAll('#cfg-key option')].map((o) =>
+      o.textContent?.trim(),
+    );
+    expect(options).toEqual(['Allgemein (general)', 'custom_doc']);
+    expect(el.textContent).toContain('Zeitzone, Sprache und Aufbewahrungsfristen für Logs.');
+    expect(el.querySelector('h2')?.textContent?.trim()).toBe('Allgemein');
+
+    const select = el.querySelector('#cfg-key') as HTMLSelectElement;
+    select.value = 'custom_doc';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(el.querySelector('h2')?.textContent?.trim()).toBe('custom_doc');
+    expect(el.textContent).toContain('Benutzerdefiniertes Konfigurationsdokument.');
+  });
+
+  it('shows the unsaved-changes badge while dirty and clears it on save or revert', async () => {
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('general', 1, { llmLogRetentionDays: 90 })]),
+      'GET /api/config/general/history': () => jsonResponse([]),
+      'GET /api/config/general/schema': () => jsonResponse({}),
+      'PUT /api/config/general': (req) => {
+        const body = JSON.parse(String(req.body)) as { data: unknown; version: number };
+        return jsonResponse(doc('general', body.version + 1, body.data));
+      },
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const badge = () => el.querySelector('.cfg-status .z-badge--warning');
+    const ta = () => el.querySelector('#cfg-json') as HTMLTextAreaElement;
+
+    expect(badge()).toBeNull();
+
+    ta().value = '{"llmLogRetentionDays": 120}';
+    ta().dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(badge()?.textContent?.trim()).toBe('Ungespeicherte Änderungen');
+
+    // Revert clears the badge.
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Verwerfen')!.click();
+    await settle(fixture);
+    expect(badge()).toBeNull();
+
+    // Edit again and save clears the badge.
+    ta().value = '{"llmLogRetentionDays": 60}';
+    ta().dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(badge()?.textContent?.trim()).toBe('Ungespeicherte Änderungen');
+
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Speichern')!.click();
+    await settle(fixture);
+    expect(badge()).toBeNull();
+  });
+
+  it('switches view modes while defaulting to Formular + JSON and keeping form and JSON synced', async () => {
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('general', 1, { llmLogRetentionDays: 90 })]),
+      'GET /api/config/general/history': () => jsonResponse([]),
+      'GET /api/config/general/schema': () => jsonResponse({}),
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const modeBtn = (label: string) =>
+      [...el.querySelectorAll('z-segment button')].find(
+        (b) => b.textContent?.trim() === label,
+      ) as HTMLButtonElement;
+
+    // Default: Formular + JSON with #cfg-json and app-config-form both visible.
+    expect(modeBtn('Formular + JSON').getAttribute('aria-pressed')).toBe('true');
+    expect(modeBtn('Nur Formular').getAttribute('aria-pressed')).toBe('false');
+    expect(modeBtn('Nur JSON').getAttribute('aria-pressed')).toBe('false');
+    expect(el.querySelector('#cfg-json')).not.toBeNull();
+    expect(el.querySelector('app-config-form')).not.toBeNull();
+
+    // Live sync: visual form -> JSON.
+    const numInput = el.querySelector('app-config-form input[type="number"]') as HTMLInputElement;
+    numInput.value = '120';
+    numInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect((el.querySelector('#cfg-json') as HTMLTextAreaElement).value).toContain(
+      '"llmLogRetentionDays": 120',
+    );
+
+    // Live sync: JSON -> visual form.
+    const ta = el.querySelector('#cfg-json') as HTMLTextAreaElement;
+    ta.value = '{"llmLogRetentionDays": 45}';
+    ta.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(
+      (el.querySelector('app-config-form input[type="number"]') as HTMLInputElement).value,
+    ).toBe('45');
+
+    // Switch to Nur Formular.
+    modeBtn('Nur Formular').click();
+    await settle(fixture);
+    expect(modeBtn('Nur Formular').getAttribute('aria-pressed')).toBe('true');
+    expect(el.querySelector('#cfg-json')).toBeNull();
+    expect(el.querySelector('app-config-form')).not.toBeNull();
+    expect(
+      [...el.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Formatieren'),
+    ).toBe(false);
+
+    // Switch to Nur JSON.
+    modeBtn('Nur JSON').click();
+    await settle(fixture);
+    expect(modeBtn('Nur JSON').getAttribute('aria-pressed')).toBe('true');
+    expect(el.querySelector('#cfg-json')).not.toBeNull();
+    expect(el.querySelector('app-config-form')).toBeNull();
+    expect(
+      [...el.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Formatieren'),
+    ).toBe(true);
+
+    // Invalid JSON shows warning when switching to Nur Formular, with quick button to JSON.
+    const jsonTa = el.querySelector('#cfg-json') as HTMLTextAreaElement;
+    jsonTa.value = '{broken';
+    jsonTa.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    modeBtn('Nur Formular').click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Formularansicht nicht verfügbar');
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'JSON öffnen')!.click();
+    await settle(fixture);
+    expect(el.querySelector('#cfg-json')).not.toBeNull();
+    expect(modeBtn('Nur JSON').getAttribute('aria-pressed')).toBe('true');
   });
 });

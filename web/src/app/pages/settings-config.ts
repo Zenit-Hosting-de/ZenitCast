@@ -2,6 +2,7 @@ import { Component, computed, inject, linkedSignal, resource, signal } from '@an
 import {
   ZAlert,
   ZAlertAction,
+  ZBadge,
   ZButton,
   ZDialog,
   ZDisclosure,
@@ -10,6 +11,8 @@ import {
   ZInput,
   ZPanel,
   ZPanelActions,
+  ZSegment,
+  ZSegmentOption,
   ZSelect,
   ZTable,
   ZTableContainer,
@@ -23,6 +26,57 @@ import { ConfigForm, ConfigSchemaNode } from '../shared/config-form';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { resourceValue } from '../shared/resource';
+
+/** Human-readable German metadata for a configuration document. */
+export interface ConfigDocMeta {
+  label: string;
+  description: string;
+}
+
+export type ConfigViewMode = 'both' | 'form' | 'json';
+
+const CONFIG_DOC_META: Record<string, ConfigDocMeta> = {
+  general: {
+    label: 'Allgemein',
+    description: 'Zeitzone, Sprache und Aufbewahrungsfristen für Logs.',
+  },
+  brand: {
+    label: 'Marke',
+    description: 'Tonalität, Ansprache, Richtlinien, Hashtags und Beispiele.',
+  },
+  llm: {
+    label: 'LLM-Adapter',
+    description: 'Warteschlange, Wiederholungen, Adapter und Aufgaben-Routing.',
+  },
+  media: {
+    label: 'Medien',
+    description: 'Medien-Anbieter, MCP-Server, Standards, Speicher und Autopilot.',
+  },
+  platforms: {
+    label: 'Plattformen',
+    description: 'Textlimits, Hashtag-Regeln und Standard-Zeitslots pro Plattform.',
+  },
+  prompts: {
+    label: 'Prompts',
+    description: 'Vorlagen und System-Prompts für die KI-Erstellung.',
+  },
+};
+
+const VIEW_MODE_OPTIONS: ZSegmentOption[] = [
+  { value: 'both', label: 'Formular + JSON' },
+  { value: 'form', label: 'Nur Formular' },
+  { value: 'json', label: 'Nur JSON' },
+];
+
+/** Returns German label and concise description for a config document key. */
+export function configDocMeta(key: string): ConfigDocMeta {
+  return (
+    CONFIG_DOC_META[key] ?? {
+      label: key,
+      description: 'Benutzerdefiniertes Konfigurationsdokument.',
+    }
+  );
+}
 
 /** Parses JSON and reports the position of a syntax error in German. */
 export function parseJson(text: string): { value?: unknown; error?: string } {
@@ -42,6 +96,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
     Loading,
     ZAlert,
     ZAlertAction,
+    ZBadge,
     ZButton,
     ZDisclosure,
     ZEmptyState,
@@ -49,9 +104,46 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
     ZInput,
     ZPanel,
     ZPanelActions,
+    ZSegment,
     ZSelect,
     ZTable,
     ZTableContainer,
+  ],
+  styles: [
+    `
+      .cfg-doc-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-3);
+        align-items: end;
+        justify-content: space-between;
+      }
+
+      .cfg-doc-row > z-field {
+        flex: 1 1 24ch;
+        min-inline-size: 0;
+      }
+
+      .cfg-meta-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .cfg-status {
+        min-inline-size: 0;
+      }
+
+      .cfg-view-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+        justify-content: space-between;
+      }
+    `,
   ],
   template: `
     @if (docs.error()) {
@@ -64,28 +156,27 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
       >
     } @else {
       <div class="app-content">
-        <z-field
-          label="Dokument"
-          for="cfg-key"
-          [hint]="
-            dirty()
-              ? 'Speichere oder verwirf deine Änderungen, um ein anderes Dokument zu öffnen.'
-              : ''
-          "
-        >
-          <z-select>
-            <select
-              id="cfg-key"
-              [value]="key()"
-              [disabled]="dirty()"
-              (change)="key.set($any($event.target).value)"
-            >
-              @for (d of resourceValue(docs) ?? []; track d.key) {
-                <option [value]="d.key">{{ d.key }}</option>
-              }
-            </select>
-          </z-select>
-        </z-field>
+        <div class="cfg-doc-row">
+          <z-field label="Dokument" for="cfg-key" [hint]="docHint()">
+            <z-select>
+              <select
+                id="cfg-key"
+                [value]="key()"
+                [disabled]="dirty()"
+                (change)="key.set($any($event.target).value)"
+              >
+                @for (d of resourceValue(docs) ?? []; track d.key) {
+                  <option [value]="d.key">{{ optionLabel(d.key) }}</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+          <div class="cfg-status" role="status" aria-live="polite">
+            @if (dirty()) {
+              <z-badge status="warning" dot>Ungespeicherte Änderungen</z-badge>
+            }
+          </div>
+        </div>
 
         @if (conflict()) {
           <z-alert
@@ -115,35 +206,75 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
         }
 
         @if (current(); as doc) {
-          <z-panel [title]="doc.key" titleMono headingLevel="2">
-            <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="format()">
-              Formatieren
-            </button>
+          <z-panel [title]="currentMeta().label" headingLevel="2">
+            @if (showJson()) {
+              <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="format()">
+                Formatieren
+              </button>
+            }
             <div class="app-content">
-              <p class="app-text z-subtle">
-                Version <span class="z-mono">{{ doc.version }}</span> · geändert
-                {{ date(doc.updatedAt) }} von {{ doc.updatedBy || '–' }}
-              </p>
-              @if (parsedObject(); as obj) {
-                <app-config-form
-                  [value]="obj"
-                  [schema]="schemaNode()"
-                  [disabled]="saving()"
-                  (valueChange)="applyVisualChange($event)"
+              <div class="cfg-meta-row">
+                <p class="app-text z-subtle">
+                  <span class="z-mono">{{ doc.key }}</span> · Version
+                  <span class="z-mono">{{ doc.version }}</span> · geändert
+                  {{ date(doc.updatedAt) }} von {{ doc.updatedBy || '–' }}
+                </p>
+              </div>
+              <p class="app-text">{{ currentMeta().description }}</p>
+              <div class="cfg-view-bar">
+                <z-segment
+                  [options]="viewModeOptions"
+                  [value]="viewMode()"
+                  (valueChange)="setViewMode($event)"
+                  ariaLabel="Ansichtsmodus"
                 />
+                <span class="z-visually-hidden" role="status" aria-live="polite">{{
+                  viewModeAnnouncement()
+                }}</span>
+              </div>
+              @if (showForm()) {
+                @if (parsedObject(); as obj) {
+                  <app-config-form
+                    [value]="obj"
+                    [schema]="schemaNode()"
+                    [disabled]="saving()"
+                    (valueChange)="applyVisualChange($event)"
+                  />
+                } @else if (viewMode() === 'form') {
+                  <z-alert
+                    role="alert"
+                    status="warning"
+                    title="Formularansicht nicht verfügbar"
+                    icon="warning"
+                  >
+                    Der aktuelle Inhalt ist kein gültiges JSON-Objekt. Wechsle zur JSON-Ansicht, um
+                    die Syntax zu korrigieren.
+                    <button
+                      zAlertAction
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      (click)="setViewMode('json')"
+                    >
+                      JSON öffnen
+                    </button>
+                  </z-alert>
+                }
               }
-              <z-field label="JSON" for="cfg-json" [error]="syntaxError()">
-                <textarea
-                  zInput
-                  mono
-                  id="cfg-json"
-                  rows="16"
-                  spellcheck="false"
-                  [invalid]="!!syntaxError()"
-                  [value]="text()"
-                  (input)="text.set($any($event.target).value)"
-                ></textarea>
-              </z-field>
+              @if (showJson()) {
+                <z-field label="JSON" for="cfg-json" [error]="syntaxError()">
+                  <textarea
+                    zInput
+                    mono
+                    id="cfg-json"
+                    rows="16"
+                    spellcheck="false"
+                    [invalid]="!!syntaxError()"
+                    [value]="text()"
+                    (input)="onJsonInput($any($event.target).value)"
+                  ></textarea>
+                </z-field>
+              }
               <z-field label="Kommentar" for="cfg-comment" hint="Erscheint in der Historie.">
                 <input
                   zInput
@@ -281,6 +412,17 @@ export class SettingsConfig {
     source: () => this.key(),
     computation: () => '',
   });
+  protected readonly viewModeOptions = VIEW_MODE_OPTIONS;
+  protected readonly viewMode = signal<ConfigViewMode>('both');
+  protected readonly viewModeAnnouncement = signal('');
+  protected readonly showForm = computed(() => this.viewMode() !== 'json');
+  protected readonly showJson = computed(() => this.viewMode() !== 'form');
+  protected readonly currentMeta = computed(() => configDocMeta(this.key()));
+  protected readonly docHint = computed(() =>
+    this.dirty()
+      ? 'Speichere oder verwirf deine Änderungen, um ein anderes Dokument zu öffnen.'
+      : this.currentMeta().description,
+  );
   readonly dirty = computed(() => this.text() !== this.original());
   protected readonly parsedObject = computed<Record<string, unknown> | null>(() => {
     const res = parseJson(this.text());
@@ -299,6 +441,26 @@ export class SettingsConfig {
 
   protected readonly date = formatDateTime;
   protected readonly message = errorMessage;
+
+  protected optionLabel(key: string): string {
+    const meta = configDocMeta(key);
+    return meta.label === key ? key : `${meta.label} (${key})`;
+  }
+
+  protected setViewMode(mode: string): void {
+    if ((mode === 'both' || mode === 'form' || mode === 'json') && mode !== this.viewMode()) {
+      this.viewMode.set(mode);
+      const label = VIEW_MODE_OPTIONS.find((o) => o.value === mode)?.label ?? mode;
+      this.viewModeAnnouncement.set(`Ansicht gewechselt: ${label}`);
+    }
+  }
+
+  protected onJsonInput(value: string): void {
+    this.text.set(value);
+    if (this.syntaxError() && !parseJson(value).error) {
+      this.syntaxError.set('');
+    }
+  }
 
   protected applyVisualChange(next: unknown): void {
     this.syntaxError.set('');

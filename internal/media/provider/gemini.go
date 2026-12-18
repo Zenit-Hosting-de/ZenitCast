@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -23,6 +25,9 @@ const (
 	DefaultGCPLocation = "us-central1"
 	// DefaultVeoModel is the default Veo model for video generation.
 	DefaultVeoModel = "veo-3.1-generate-preview"
+
+	testConnectionTimeout = 15 * time.Second
+	maxTestModels         = 20
 )
 
 // Gemini implements Google Flow (Nano Banana / Imagen image generation and
@@ -164,8 +169,114 @@ func (p *Gemini) headers() map[string]string {
 		return h
 	}
 	return map[string]string{
-		"x-goog-api-key": p.cfg.APIKey,
+		"x-goog-api-key": strings.TrimSpace(p.cfg.APIKey),
 	}
+}
+
+func (p *Gemini) secrets() []string {
+	s := p.cfg.secrets()
+	if trimmed := strings.TrimSpace(p.cfg.APIKey); trimmed != "" {
+		s = append(s, trimmed)
+	}
+	if trimmed := strings.TrimSpace(p.cfg.AccessToken); trimmed != "" {
+		s = append(s, trimmed)
+	}
+	return s
+}
+
+// TestConnection verifies credentials and reachability against Gemini without generating media.
+func (p *Gemini) TestConnection(ctx context.Context) (authMode string, models []string, err error) {
+	accessToken := strings.TrimSpace(p.cfg.AccessToken)
+	apiKey := strings.TrimSpace(p.cfg.APIKey)
+	switch {
+	case accessToken != "":
+		authMode = "oauth"
+	case apiKey != "":
+		authMode = "api_key"
+	default:
+		return "none", nil, fmt.Errorf("%w: gemini OAuth token and API key missing", ErrNotConfigured)
+	}
+
+	target, err := p.ready()
+	if err != nil {
+		return authMode, nil, err
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, testConnectionTimeout)
+	defer cancel()
+
+	endpoint := fmt.Sprintf("%s/v1beta/models?pageSize=%d", target.baseURL, maxTestModels)
+	if target.isVertex {
+		endpoint = fmt.Sprintf("%s/v1beta1/publishers/google/models?pageSize=%d", target.baseURL, maxTestModels)
+	}
+
+	secrets := p.secrets()
+	body, _, err := doJSONRequest(probeCtx, p.client, p.ID(), http.MethodGet, endpoint, p.headers(), nil, DefaultMaxResponseBytes, secrets...)
+	if err != nil {
+		var pe *ProviderError
+		if errors.As(err, &pe) && pe.StatusCode > 0 {
+			switch pe.StatusCode {
+			case http.StatusUnauthorized:
+				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, "Authentifizierung fehlgeschlagen (HTTP 401) — API-Key oder OAuth-Token prüfen", pe.Err, secrets...)
+			case http.StatusForbidden:
+				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, "Zugriff verweigert (HTTP 403) — Berechtigungen, API-Aktivierung oder Abrechnung prüfen", pe.Err, secrets...)
+			case http.StatusNotFound:
+				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, "Endpunkt nicht gefunden (HTTP 404) — Base-URL prüfen", pe.Err, secrets...)
+			case http.StatusTooManyRequests:
+				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, "Rate-Limit erreicht (HTTP 429) — Kontingent prüfen oder später erneut versuchen", ErrRateLimited, secrets...)
+			default:
+				if pe.StatusCode >= 500 {
+					return authMode, nil, newProviderError(p.ID(), pe.StatusCode, fmt.Sprintf("Google-API vorübergehend nicht erreichbar (HTTP %d)", pe.StatusCode), pe.Err, secrets...)
+				}
+				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, fmt.Sprintf("Verbindungstest fehlgeschlagen (HTTP %d): %s", pe.StatusCode, pe.Message), pe.Err, secrets...)
+			}
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return authMode, nil, newProviderError(p.ID(), 0, "Zeitüberschreitung beim Verbindungstest zu Gemini", err, secrets...)
+		}
+		if errors.Is(err, context.Canceled) {
+			return authMode, nil, err
+		}
+		return authMode, nil, newProviderError(p.ID(), 0, "Gemini-Endpunkt nicht erreichbar: "+err.Error(), err, secrets...)
+	}
+
+	var resp struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+		PublisherModels []struct {
+			Name string `json:"name"`
+		} `json:"publisherModels"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return authMode, nil, newProviderError(p.ID(), 0, "invalid Gemini models JSON response", ErrInvalidResponse, secrets...)
+	}
+
+	for _, m := range resp.Models {
+		name := strings.TrimPrefix(strings.TrimSpace(m.Name), "models/")
+		if name == "" {
+			continue
+		}
+		models = append(models, name)
+		if len(models) >= maxTestModels {
+			return authMode, models, nil
+		}
+	}
+	for _, m := range resp.PublisherModels {
+		name := strings.TrimPrefix(strings.TrimSpace(m.Name), "publishers/google/models/")
+		name = strings.TrimPrefix(name, "models/")
+		if name == "" {
+			continue
+		}
+		models = append(models, name)
+		if len(models) >= maxTestModels {
+			return authMode, models, nil
+		}
+	}
+	return authMode, models, nil
 }
 
 // GenerateImage generates an image via Nano Banana / Gemini (`:generateContent`)
@@ -207,12 +318,22 @@ func (p *Gemini) generateImagenImage(ctx context.Context, target geminiEndpointT
 		"parameters": params,
 	}
 
-	secrets := p.cfg.secrets()
+	secrets := p.secrets()
 	endpoint := target.modelURL(model, "predict")
+	EmitProgress(ctx, ProgressUpdate{
+		Stage:       "requesting",
+		Message:     fmt.Sprintf("Bildanfrage an %s wird gesendet", model),
+		ProgressPct: 5,
+	})
 	body, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodPost, endpoint, p.headers(), payload, DefaultMaxResponseBytes, secrets...)
 	if err != nil {
 		return Output{}, err
 	}
+	EmitProgress(ctx, ProgressUpdate{
+		Stage:       "decoding",
+		Message:     "Bilddaten werden dekodiert",
+		ProgressPct: 95,
+	})
 
 	var resp struct {
 		Predictions []struct {
@@ -297,12 +418,22 @@ func (p *Gemini) generateGeminiContentImage(ctx context.Context, target geminiEn
 		"generationConfig": genConfig,
 	}
 
-	secrets := p.cfg.secrets()
+	secrets := p.secrets()
 	endpoint := target.modelURL(model, "generateContent")
+	EmitProgress(ctx, ProgressUpdate{
+		Stage:       "requesting",
+		Message:     fmt.Sprintf("Bildanfrage an %s wird gesendet", model),
+		ProgressPct: 5,
+	})
 	body, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodPost, endpoint, p.headers(), payload, DefaultMaxResponseBytes, secrets...)
 	if err != nil {
 		return Output{}, err
 	}
+	EmitProgress(ctx, ProgressUpdate{
+		Stage:       "decoding",
+		Message:     "Bilddaten werden dekodiert",
+		ProgressPct: 95,
+	})
 
 	var resp struct {
 		Candidates []struct {
@@ -407,8 +538,13 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		"parameters": params,
 	}
 
-	secrets := p.cfg.secrets()
+	secrets := p.secrets()
 	endpoint := target.modelURL(model, "predictLongRunning")
+	EmitProgress(ctx, ProgressUpdate{
+		Stage:       "requesting",
+		Message:     fmt.Sprintf("Videoanfrage an %s wird gesendet", model),
+		ProgressPct: 5,
+	})
 	body, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodPost, endpoint, p.headers(), payload, DefaultMaxResponseBytes, secrets...)
 	if err != nil {
 		return Output{}, err
@@ -470,6 +606,11 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 	var mime string
 	switch {
 	case videoB64 != "":
+		EmitProgress(ctx, ProgressUpdate{
+			Stage:       "decoding",
+			Message:     "Videodaten werden dekodiert",
+			ProgressPct: 95,
+		})
 		raw, err := decodeBase64Payload(videoB64)
 		if err != nil {
 			return Output{}, newProviderError(p.ID(), 0, err.Error(), err, secrets...)
@@ -483,6 +624,11 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		}
 		data = raw
 	case videoURI != "":
+		EmitProgress(ctx, ProgressUpdate{
+			Stage:       "downloading",
+			Message:     "Video wird heruntergeladen",
+			ProgressPct: 95,
+		})
 		fullURL := resolveURL(target.baseURL, videoURI)
 		var dlHeaders map[string]string
 		if shouldSendGoogleAuthHeaders(target.baseURL, fullURL) {

@@ -6,6 +6,50 @@ import (
 	"time"
 )
 
+// ProgressUpdate reports intermediate polling progress without exposing secrets.
+type ProgressUpdate struct {
+	Stage       string
+	Message     string
+	ProgressPct int
+	Attempt     int
+	MaxAttempts int
+	Elapsed     time.Duration
+}
+
+type progressCallbackKey struct{}
+
+// WithProgressCallback attaches an optional progress listener to ctx.
+func WithProgressCallback(ctx context.Context, fn func(ProgressUpdate)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, progressCallbackKey{}, fn)
+}
+
+// EmitProgress delivers u to the listener attached to ctx, if any.
+func EmitProgress(ctx context.Context, u ProgressUpdate) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(progressCallbackKey{}).(func(ProgressUpdate)); ok && fn != nil {
+		fn(u)
+	}
+}
+
+func pollProgressPct(attempt, maxAttempts int) int {
+	if maxAttempts <= 1 {
+		return 10
+	}
+	pct := 10 + (attempt-1)*85/(maxAttempts-1)
+	if pct < 10 {
+		return 10
+	}
+	if pct > 95 {
+		return 95
+	}
+	return pct
+}
+
 // PollConfig controls exponential backoff polling for asynchronous media jobs.
 type PollConfig struct {
 	InitialInterval time.Duration
@@ -59,6 +103,14 @@ func pollOperation[T any](ctx context.Context, cfg PollConfig, fn func(ctx conte
 		if err := ctx.Err(); err != nil {
 			return zero, err
 		}
+		EmitProgress(ctx, ProgressUpdate{
+			Stage:       "polling",
+			Message:     fmt.Sprintf("Generierung läuft (Versuch %d/%d)", attempt, cfg.MaxAttempts),
+			ProgressPct: pollProgressPct(attempt, cfg.MaxAttempts),
+			Attempt:     attempt,
+			MaxAttempts: cfg.MaxAttempts,
+			Elapsed:     time.Since(start),
+		})
 		val, done, err := fn(ctx)
 		if err != nil {
 			return zero, err

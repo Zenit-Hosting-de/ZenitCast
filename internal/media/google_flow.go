@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -354,8 +355,10 @@ func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req do
 		_ = s.st.DeleteMediaAsset(context.WithoutCancel(ctx), keyframeAsset.ID)
 		return domain.GoogleFlowResponse{}, err
 	}
-	s.logStep(*keyframeAsset, "queued", "info", "Google Flow Stufe 1 (Keyframe) eingereiht", 0)
-	s.logStep(*videoAsset, "queued", "info", "Google Flow Stufe 2 (Video) wartet auf Keyframe", 0)
+	keyframeAsset.ProgressPct = 0
+	videoAsset.ProgressPct = 0
+	s.logStepProgress(*keyframeAsset, "queued", "info", "Google Flow Stufe 1 (Keyframe) eingereiht", 0, 0, 0)
+	s.logStepProgress(*videoAsset, "queued", "info", "Google Flow Stufe 2 (Video) wartet auf Keyframe", 0, 0, 0)
 
 	s.closeMu.Lock()
 	closed := s.closed
@@ -405,7 +408,8 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 
 	auth := s.resolveGeminiAuth(ctx, pc)
 	secretsUsed := auth.secrets
-	s.logStep(keyframeAsset, "auth", "info", fmt.Sprintf("Google-Flow-Authentifizierung geladen (%s)", auth.authMode), time.Since(stage1Started), secretsUsed...)
+	keyframeAsset.ProgressPct = 5
+	s.logStepProgress(keyframeAsset, "auth", "info", fmt.Sprintf("Google-Flow-Authentifizierung geladen (%s)", auth.authMode), time.Since(stage1Started), 5, 0, secretsUsed...)
 
 	var (
 		imgGen provider.ImageGenerator
@@ -458,8 +462,11 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 	}
 
 	// Stage 1: Nano Banana keyframe image generation.
-	s.logStep(keyframeAsset, "keyframe_generating", "info", fmt.Sprintf("Nano Banana Keyframe (%s) wird generiert …", keyframeAsset.Model), time.Since(stage1Started), secretsUsed...)
-	imgOut, err := imgGen.GenerateImage(ctx, provider.ImageRequest{
+	keyframeAsset.ProgressPct = 10
+	s.logStepProgress(keyframeAsset, "keyframe_generating", "info", fmt.Sprintf("Nano Banana Keyframe (%s) wird generiert …", keyframeAsset.Model), time.Since(stage1Started), 10, 0, secretsUsed...)
+	var kfMu sync.Mutex
+	kfCtx := s.withAssetProgress(ctx, &keyframeAsset, &kfMu, stage1Started, secretsUsed)
+	imgOut, err := imgGen.GenerateImage(kfCtx, provider.ImageRequest{
 		Prompt:         keyframeAsset.Prompt,
 		NegativePrompt: keyframeAsset.NegativePrompt,
 		Model:          keyframeAsset.Model,
@@ -476,6 +483,8 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		return
 	}
 
+	keyframeAsset.ProgressPct = 96
+	s.logStepProgress(keyframeAsset, "storing", "info", fmt.Sprintf("Keyframe wird geprüft und gespeichert (%d Bytes, %s) …", len(imgOut.Data), imgOut.MIMEType), time.Since(stage1Started), 96, 0, secretsUsed...)
 	imgExt := ExtensionForMIME(imgOut.MIMEType)
 	if imgExt == "" {
 		imgExt = imgOut.Extension
@@ -512,7 +521,8 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		return
 	}
 	keyframeAsset.Status = domain.MediaStatusReady
-	s.logStep(keyframeAsset, "keyframe_ready", "info", fmt.Sprintf("Keyframe fertiggestellt in %.1f s (%d Bytes, %s)", time.Since(stage1Started).Seconds(), storedImg.SizeBytes, storedImg.MIMEType), time.Since(stage1Started), secretsUsed...)
+	keyframeAsset.ProgressPct = 100
+	s.logStepProgress(keyframeAsset, "keyframe_ready", "info", fmt.Sprintf("Keyframe fertiggestellt in %.1f s (%d Bytes, %s)", time.Since(stage1Started).Seconds(), storedImg.SizeBytes, storedImg.MIMEType), time.Since(stage1Started), 100, 0, secretsUsed...)
 	s.recordGeneration(keyframeAsset.Kind, keyframeAsset.Source, "ok", time.Since(stage1Started))
 
 	// Stage 2: Veo image-to-video generation using the Stage 1 keyframe.
@@ -537,7 +547,8 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		return
 	}
 	videoAsset.Status = domain.MediaStatusGenerating
-	s.logStep(videoAsset, "video_generating", "info", fmt.Sprintf("Veo-Video (%s) wird aus Keyframe animiert (Polling aktiv) …", videoAsset.Model), time.Since(stage2Started), secretsUsed...)
+	videoAsset.ProgressPct = 10
+	s.logStepProgress(videoAsset, "video_generating", "info", fmt.Sprintf("Veo-Video (%s) wird aus Keyframe animiert (Polling aktiv) …", videoAsset.Model), time.Since(stage2Started), 10, 0, secretsUsed...)
 
 	vr := provider.VideoRequest{
 		Prompt:          videoAsset.Prompt,
@@ -552,7 +563,9 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		vr.Params = map[string]any{"generateAudio": true}
 	}
 
-	vidOut, err := vidGen.GenerateVideo(ctx, vr)
+	var vidMu sync.Mutex
+	vidCtx := s.withAssetProgress(ctx, &videoAsset, &vidMu, stage2Started, secretsUsed)
+	vidOut, err := vidGen.GenerateVideo(vidCtx, vr)
 	if err != nil {
 		failVideoOnly(err)
 		return
@@ -562,6 +575,8 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		return
 	}
 
+	videoAsset.ProgressPct = 96
+	s.logStepProgress(videoAsset, "storing", "info", fmt.Sprintf("Google-Flow-Video wird geprüft und gespeichert (%d Bytes, %s) …", len(vidOut.Data), vidOut.MIMEType), time.Since(stage2Started), 96, 0, secretsUsed...)
 	vidExt := ExtensionForMIME(vidOut.MIMEType)
 	if vidExt == "" {
 		vidExt = vidOut.Extension
@@ -594,6 +609,7 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		s.log.Warn("sync draft media after google flow failed", "draftId", videoAsset.DraftID, "err", redactSecrets(err.Error(), secretsUsed...))
 	}
 	videoAsset.Status = domain.MediaStatusReady
-	s.logStep(videoAsset, "ready", "info", fmt.Sprintf("Google-Flow-Video fertiggestellt in %.1f s (%d Bytes, %s)", time.Since(stage2Started).Seconds(), storedVid.SizeBytes, storedVid.MIMEType), time.Since(stage2Started), secretsUsed...)
+	videoAsset.ProgressPct = 100
+	s.logStepProgress(videoAsset, "ready", "info", fmt.Sprintf("Google-Flow-Video fertiggestellt in %.1f s (%d Bytes, %s)", time.Since(stage2Started).Seconds(), storedVid.SizeBytes, storedVid.MIMEType), time.Since(stage2Started), 100, 0, secretsUsed...)
 	s.recordGeneration(videoAsset.Kind, videoAsset.Source, "ok", time.Since(stage2Started))
 }

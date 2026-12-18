@@ -69,6 +69,57 @@ test('Einstellungen: a 409 version conflict offers to reload', async ({ page, ap
   await expect(json).toHaveValue(/Europe\/Vienna/);
 });
 
+test('Einstellungen: visual config search coexists cleanly with JSON editor', async ({
+  page,
+  api,
+}) => {
+  await api({ loggedIn: true });
+  await page.goto('/settings');
+  const json = page.getByLabel('JSON');
+  await expect(json).toBeVisible();
+  await expect(json).toHaveValue(/"llmLogRetentionDays": 90/);
+
+  // Filter visual config fields without altering the JSON document.
+  const search = page.getByRole('searchbox', { name: 'Felder durchsuchen' });
+  await expect(search).toBeVisible();
+  await search.fill('aufbewahrung');
+  await expect(page.getByLabel('LLM-Log-Aufbewahrung (Tage)')).toBeVisible();
+  await expect(page.getByLabel('Zeitzone')).toHaveCount(0);
+  await expect(page.getByText(/passende?s? Feld/)).toBeVisible();
+  await expect(json).toHaveValue(/"llmLogRetentionDays": 90/);
+
+  // Empty search state keeps JSON editor visible and intact.
+  await search.fill('nicht-vorhandenes-feld-xyz');
+  await expect(page.getByText('Keine passenden Felder gefunden.')).toBeVisible();
+  await expect(json).toBeVisible();
+  await checkPage(page, 'Einstellungen mit Feldsuche');
+
+  // Clearing restores all visual fields.
+  await page.getByRole('button', { name: 'Suche leeren' }).click();
+  await expect(page.getByLabel('Zeitzone')).toBeVisible();
+
+  // Editing marks document dirty and shows the unsaved badge.
+  const retention = page.getByLabel('LLM-Log-Aufbewahrung (Tage)');
+  await retention.fill('120');
+  await expect(json).toHaveValue(/"llmLogRetentionDays": 120/);
+  await expect(page.getByRole('button', { name: 'Speichern' })).toBeEnabled();
+  await expect(page.getByLabel('Dokument')).toBeDisabled();
+  await expect(page.getByText('Ungespeicherte Änderungen')).toBeVisible();
+
+  // View-mode toggle switches cleanly while keeping #cfg-json accessible in JSON / Formular + JSON.
+  await page.getByRole('radio', { name: 'Nur Formular' }).or(page.getByRole('button', { name: 'Nur Formular' })).first().click();
+  await expect(json).toHaveCount(0);
+  await page.getByRole('radio', { name: 'Nur JSON' }).or(page.getByRole('button', { name: 'Nur JSON' })).first().click();
+  await expect(json).toBeVisible();
+  await expect(json).toHaveValue(/"llmLogRetentionDays": 120/);
+  await page.getByRole('radio', { name: 'Formular + JSON' }).or(page.getByRole('button', { name: 'Formular + JSON' })).first().click();
+  await expect(json).toBeVisible();
+
+  await page.getByRole('button', { name: 'Verwerfen' }).click();
+  await expect(json).toHaveValue(/"llmLogRetentionDays": 90/);
+  await expect(page.getByText('Ungespeicherte Änderungen')).toHaveCount(0);
+});
+
 test('Einstellungen: the other tabs render accessibly', async ({ page, api }) => {
   await api({ loggedIn: true });
   await page.goto('/settings');

@@ -58,6 +58,9 @@ type MediaService interface {
 	ListMCPServers(ctx context.Context) []domain.MCPServerStatus
 	ProbeMCPServer(ctx context.Context, serverID string) (domain.MCPServerStatus, error)
 	RecentLogs(limit int) []domain.MediaActivityEntry
+	RecentLogsFiltered(draftID *uuid.UUID, status domain.MediaStatus, kind domain.MediaKind, limit int) []domain.MediaActivityEntry
+	SubscribeLogs(ctx context.Context) (<-chan domain.MediaActivityEntry, func())
+	TestProvider(ctx context.Context, providerID string) domain.MediaProviderTestResult
 }
 
 // MediaStorageService is the subset of *media.Service used by the storage HTTP handlers.

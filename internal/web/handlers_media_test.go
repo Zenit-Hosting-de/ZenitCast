@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,15 +38,25 @@ type fakeMediaService struct {
 	servers   []domain.MCPServerStatus
 	probed    domain.MCPServerStatus
 	logs      []domain.MediaActivityEntry
+	subCh     chan domain.MediaActivityEntry
+	subNil    bool
+	unsubFn   func()
+	testRes   domain.MediaProviderTestResult
 	err       error
 
-	lastUploadKind domain.MediaKind
-	lastUploadAlt  string
-	lastGenInput   media.GenerateInput
-	lastPatch      media.AssetPatch
-	deletedID      uuid.UUID
-	probedID       string
-	lastLogsLimit  int
+	lastUploadKind     domain.MediaKind
+	lastUploadAlt      string
+	lastGenInput       media.GenerateInput
+	lastPatch          media.AssetPatch
+	deletedID          uuid.UUID
+	probedID           string
+	lastLogsLimit      int
+	lastLogsDraftID    *uuid.UUID
+	lastLogsStatus     domain.MediaStatus
+	lastLogsKind       domain.MediaKind
+	lastTestProviderID string
+	lastTestHasDeadl   bool
+	mu                 sync.Mutex
 }
 
 type bytesReadSeekCloser struct {
@@ -139,6 +151,40 @@ func (f *fakeMediaService) RecentLogs(limit int) []domain.MediaActivityEntry {
 	return f.logs
 }
 
+func (f *fakeMediaService) RecentLogsFiltered(draftID *uuid.UUID, status domain.MediaStatus, kind domain.MediaKind, limit int) []domain.MediaActivityEntry {
+	f.lastLogsDraftID = draftID
+	f.lastLogsStatus = status
+	f.lastLogsKind = kind
+	f.lastLogsLimit = limit
+	return f.logs
+}
+
+func (f *fakeMediaService) SubscribeLogs(context.Context) (<-chan domain.MediaActivityEntry, func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.subNil {
+		return nil, nil
+	}
+	ch := f.subCh
+	if ch == nil {
+		ch = make(chan domain.MediaActivityEntry, 4)
+		f.subCh = ch
+	}
+	unsub := f.unsubFn
+	if unsub == nil {
+		unsub = func() {}
+	}
+	return ch, unsub
+}
+
+func (f *fakeMediaService) TestProvider(ctx context.Context, providerID string) domain.MediaProviderTestResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastTestProviderID = providerID
+	_, f.lastTestHasDeadl = ctx.Deadline()
+	return f.testRes
+}
+
 func newTestMediaServer(svc MediaService) *Server {
 	s := &Server{
 		opts: Options{
@@ -172,9 +218,11 @@ func TestMediaUnavailableReturns503(t *testing.T) {
 	s := newTestMediaServer(nil)
 	for _, tc := range []struct{ method, path string }{
 		{"GET", "/api/media/capabilities"},
+		{"GET", "/api/media/logs/stream"},
 		{"GET", "/api/mcp/servers"},
 		{"POST", "/api/drafts/" + uuid.New().String() + "/media/generate"},
 		{"PUT", "/api/media/providers/openai/key"},
+		{"POST", "/api/media/providers/openai/test"},
 		{"PUT", "/api/mcp/servers/fal/secret"},
 	} {
 		rec := httptest.NewRecorder()
@@ -572,5 +620,218 @@ func TestMediaLogsEndpoint(t *testing.T) {
 	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/media/logs?limit=999", nil, domain.RoleAdmin))
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid limit = %d, want 422", rec.Code)
+	}
+
+	// Filtered query parameters are forwarded accurately.
+	rec = httptest.NewRecorder()
+	url := "/api/media/logs?draftId=" + draftID.String() + "&status=generating&kind=image&limit=10"
+	s.mux.ServeHTTP(rec, reqWithRole("GET", url, nil, domain.RoleEditor))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("filtered logs = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if fake.lastLogsDraftID == nil || *fake.lastLogsDraftID != draftID {
+		t.Fatalf("draftId = %v, want %v", fake.lastLogsDraftID, draftID)
+	}
+	if fake.lastLogsStatus != domain.MediaStatusGenerating || fake.lastLogsKind != domain.MediaKindImage || fake.lastLogsLimit != 10 {
+		t.Fatalf("filters = (%q, %q, %d), want (generating, image, 10)", fake.lastLogsStatus, fake.lastLogsKind, fake.lastLogsLimit)
+	}
+
+	// Invalid filters return 422.
+	for _, bad := range []string{
+		"/api/media/logs?draftId=not-a-uuid",
+		"/api/media/logs?status=unknown",
+		"/api/media/logs?kind=pdf",
+		"/api/media/logs?limit=0",
+		"/api/media/logs?limit=abc",
+	} {
+		rec = httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, reqWithRole("GET", bad, nil, domain.RoleReviewer))
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("GET %s = %d, want 422", bad, rec.Code)
+		}
+	}
+}
+
+type nonFlushResponseWriter struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (n *nonFlushResponseWriter) Header() http.Header         { return n.header }
+func (n *nonFlushResponseWriter) Write(b []byte) (int, error) { return n.body.Write(b) }
+func (n *nonFlushResponseWriter) WriteHeader(code int)        { n.code = code }
+
+func TestMediaLogsStreamSSE(t *testing.T) {
+	// Unauthenticated blocked.
+	fake := &fakeMediaService{}
+	s := newTestMediaServer(fake)
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/media/logs/stream", nil, ""))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth stream = %d, want 401", rec.Code)
+	}
+
+	// Non-Flusher writer returns 501.
+	nfw := &nonFlushResponseWriter{header: make(http.Header)}
+	s.mux.ServeHTTP(nfw, reqWithRole("GET", "/api/media/logs/stream", nil, domain.RoleReviewer))
+	if nfw.code != http.StatusNotImplemented {
+		t.Fatalf("non-flusher stream = %d, want 501", nfw.code)
+	}
+
+	// Subscriber cap returning nil returns 503 too_many_subscribers.
+	capped := &fakeMediaService{subNil: true}
+	sCapped := newTestMediaServer(capped)
+	rec = httptest.NewRecorder()
+	sCapped.mux.ServeHTTP(rec, reqWithRole("GET", "/api/media/logs/stream", nil, domain.RoleReviewer))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"too_many_subscribers"`) {
+		t.Fatalf("capped stream = %d %s, want 503 too_many_subscribers", rec.Code, rec.Body.String())
+	}
+
+	// Real streaming via httptest.Server: receives connected comment + media_log event, stops cleanly on cancel.
+	ch := make(chan domain.MediaActivityEntry, 2)
+	unsubbed := make(chan struct{})
+	var unsubOnce sync.Once
+	streamFake := &fakeMediaService{
+		subCh: ch,
+		unsubFn: func() {
+			unsubOnce.Do(func() { close(unsubbed) })
+		},
+	}
+	sStream := newTestMediaServer(streamFake)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(auth.WithPrincipal(r.Context(), &auth.Principal{
+			User: domain.User{ID: uuid.New(), Username: "reviewer", Role: domain.RoleReviewer},
+		}))
+		sStream.mux.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/media/logs/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream status = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want text/event-stream; charset=utf-8", ct)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("Cache-Control = %q, want no-cache", cc)
+	}
+	if xa := resp.Header.Get("X-Accel-Buffering"); xa != "no" {
+		t.Fatalf("X-Accel-Buffering = %q, want no", xa)
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	if !scanner.Scan() || scanner.Text() != ": connected" {
+		t.Fatalf("expected ': connected', got %q (err=%v)", scanner.Text(), scanner.Err())
+	}
+
+	wantAssetID := uuid.New()
+	wantDraftID := uuid.New()
+	ch <- domain.MediaActivityEntry{
+		AssetID:  wantAssetID,
+		DraftID:  wantDraftID,
+		Kind:     domain.MediaKindImage,
+		Status:   domain.MediaStatusReady,
+		Source:   domain.MediaSourceAI,
+		Provider: "gemini",
+	}
+
+	var eventName, dataLine string
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "event: ") {
+			eventName = strings.TrimPrefix(line, "event: ")
+		} else if strings.HasPrefix(line, "data: ") {
+			dataLine = strings.TrimPrefix(line, "data: ")
+		} else if line == "" && eventName != "" {
+			break
+		}
+	}
+	if eventName != "media_log" {
+		t.Fatalf("event = %q, want media_log", eventName)
+	}
+	var got domain.MediaActivityEntry
+	if err := json.Unmarshal([]byte(dataLine), &got); err != nil {
+		t.Fatalf("unmarshal data %q: %v", dataLine, err)
+	}
+	if got.AssetID != wantAssetID || got.DraftID != wantDraftID || got.Provider != "gemini" || got.Status != domain.MediaStatusReady {
+		t.Fatalf("unexpected event payload: %+v", got)
+	}
+
+	// Cancel client context and verify subscriber cleanup runs.
+	cancel()
+	select {
+	case <-unsubbed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected unsub to be called after context cancel")
+	}
+}
+
+func TestMediaProviderTestEndpoint(t *testing.T) {
+	fake := &fakeMediaService{
+		testRes: domain.MediaProviderTestResult{
+			Provider:  "openai",
+			OK:        true,
+			AuthMode:  "api_key",
+			LatencyMS: 42,
+			Message:   "Verbindung erfolgreich",
+			Models:    []string{"gpt-image-1"},
+		},
+	}
+	s := newTestMediaServer(fake)
+
+	// Unauthenticated -> 401.
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/media/providers/openai/test", nil, ""))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth test = %d, want 401", rec.Code)
+	}
+
+	// Editor -> 403 (admin only).
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/media/providers/openai/test", nil, domain.RoleEditor))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("editor test = %d, want 403", rec.Code)
+	}
+
+	// Invalid provider IDs -> 422.
+	for _, badID := range []string{"OpenAI", "bad!id", "foo.bar", strings.Repeat("a", 65)} {
+		rec = httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/media/providers/"+badID+"/test", nil, domain.RoleAdmin))
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("invalid id %q = %d, want 422", badID, rec.Code)
+		}
+	}
+
+	// Admin -> 200 with full result payload and bounded context deadline.
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/media/providers/openai_v2-beta/test", nil, domain.RoleAdmin))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin test = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if fake.lastTestProviderID != "openai_v2-beta" {
+		t.Fatalf("providerID = %q, want openai_v2-beta", fake.lastTestProviderID)
+	}
+	if !fake.lastTestHasDeadl {
+		t.Fatal("expected bounded timeout deadline on TestProvider context")
+	}
+	var got domain.MediaProviderTestResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Provider != "openai" || !got.OK || got.AuthMode != "api_key" || got.LatencyMS != 42 || got.Message != "Verbindung erfolgreich" || len(got.Models) != 1 || got.Models[0] != "gpt-image-1" {
+		t.Fatalf("unexpected test result: %+v", got)
 	}
 }

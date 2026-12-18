@@ -714,4 +714,165 @@ describe('MediaStudio', () => {
 
     expect(findButton(el, 'Google Flow starten (Nano Banana → Veo)').disabled).toBe(true);
   });
+
+  it('renders pending generation stage, latest event, and optional progress bar cleanly', async () => {
+    const pendingAsset = readyImage({
+      id: 'vid-pending',
+      kind: 'video',
+      status: 'generating',
+      stage: 'video_generating',
+      progressPct: 62,
+      altText: 'Laufendes Video',
+      createdAt: new Date(Date.now() - 4000).toISOString(),
+      events: [
+        {
+          timestamp: NOW,
+          stage: 'queued',
+          level: 'info',
+          progressPct: 5,
+          message: 'In Warteschlange',
+        },
+        {
+          timestamp: NOW,
+          stage: 'video_generating',
+          level: 'info',
+          progressPct: 62,
+          message: 'Veo rendert Frame 45',
+        },
+      ],
+    });
+    const { fixture, el } = await setup({ items: [pendingAsset] });
+    expect(el.textContent).toContain('Stufe 2: Video (Veo)');
+    expect(el.textContent).toContain('Veo rendert Frame 45');
+    expect(el.textContent).toContain('Läuft seit');
+
+    const progressBar = el.querySelector('[role="progressbar"]');
+    expect(progressBar).not.toBeNull();
+    expect(progressBar?.getAttribute('aria-valuenow')).toBe('62');
+
+    // Ensure destroy cleans up polling and tick timers cleanly.
+    expect(() => fixture.destroy()).not.toThrow();
+  });
+
+  it('triggers Schnelltest-Bild quick generation request in Image mode', async () => {
+    const { fixture, el, requests, toast } = await setup({
+      routes: {
+        'POST /api/drafts/d1/media/generate': () =>
+          jsonResponse({ asset: readyImage({ id: 'img-quick', status: 'queued' }), jobId: 'q1' }, 202),
+      },
+    });
+    const mediaChangedSpy = vi.fn();
+    fixture.componentInstance.mediaChanged.subscribe(mediaChangedSpy);
+
+    findButton(el, 'Schnelltest-Bild').click();
+    await settle(fixture);
+
+    const genReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/generate',
+    );
+    expect(genReq).toBeTruthy();
+    expect(JSON.parse(String(genReq?.body))).toMatchObject({
+      kind: 'image',
+      provider: 'openai',
+      altText: 'Schnelltest-Bild',
+      aspectRatio: '1:1',
+    });
+    expect(toast.success).toHaveBeenCalledWith('Schnelltest-Bild gestartet');
+    expect(mediaChangedSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes EventSource on destroy when pending asset uses SSE live stream', async () => {
+    const closeSpy = vi.fn();
+    const prevES = globalThis.EventSource;
+    class FakeEventSource {
+      onerror: ((ev: Event) => void) | null = null;
+      addEventListener() {}
+      removeEventListener() {}
+      close = closeSpy;
+      constructor(public url: string) {}
+    }
+    Object.defineProperty(globalThis, 'EventSource', {
+      configurable: true,
+      value: FakeEventSource,
+    });
+    try {
+      const { fixture } = await setup({
+        items: [readyImage({ id: 'img-sse', status: 'generating', progressPct: 25 })],
+      });
+      fixture.destroy();
+      expect(closeSpy).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, 'EventSource', {
+        configurable: true,
+        value: prevES,
+      });
+    }
+  });
+
+  it('copies generation protocol to clipboard and handles clipboard errors', async () => {
+    const failedAsset = readyImage({
+      id: 'img-log',
+      status: 'failed',
+      error: 'Quota überschritten',
+      events: [
+        {
+          timestamp: NOW,
+          stage: 'failed',
+          level: 'error',
+          message: 'Quota überschritten',
+        },
+      ],
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const prevClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      const { fixture, el, toast } = await setup({ items: [failedAsset] });
+      findButton(el, 'Protokoll kopieren').click();
+      await settle(fixture);
+      expect(writeText).toHaveBeenCalledWith(
+        `[${NOW}] [error] failed: Quota überschritten`,
+      );
+      expect(toast.success).toHaveBeenCalledWith('Protokoll kopiert');
+
+      writeText.mockRejectedValueOnce(new Error('denied'));
+      findButton(el, 'Protokoll kopieren').click();
+      await settle(fixture);
+      expect(toast.error).toHaveBeenCalledWith('Protokoll konnte nicht kopiert werden.');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: prevClipboard,
+      });
+    }
+  });
+
+  it('falls back to copying error text when a failed asset has no events array', async () => {
+    const failedNoEvents = readyImage({
+      id: 'img-err-only',
+      status: 'failed',
+      error: 'Serverfehler 502',
+      events: [],
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const prevClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      const { fixture, el } = await setup({ items: [failedNoEvents] });
+      findButton(el, 'Protokoll kopieren').click();
+      await settle(fixture);
+      expect(writeText).toHaveBeenCalledWith('[error] Serverfehler 502');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: prevClipboard,
+      });
+    }
+  });
 });
