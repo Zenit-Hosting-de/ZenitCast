@@ -183,8 +183,9 @@ func TestRegenerateDraftWithMediaPreservesMediaAndHandlesStates(t *testing.T) {
 		if !strings.Contains(f.jobs.specs[len(f.jobs.specs)-1].Prompt, "Bitte sachlicher formulieren") {
 			t.Fatalf("expected reject comment in rewrite prompt")
 		}
-		if !strings.Contains(f.jobs.specs[len(f.jobs.specs)-1].Prompt, "utm_source=mastodon") {
-			t.Fatalf("expected whitespace LinkURL to fall back to draftLink UTM URL in prompt")
+		gotPrompt := f.jobs.specs[len(f.jobs.specs)-1].Prompt
+		if !strings.Contains(gotPrompt, "Link: Setze genau einmal den Platzhalter {{link}}.") || strings.Contains(gotPrompt, "enthält keinen Link") {
+			t.Fatalf("expected whitespace LinkURL to fall back to draftLink in prompt, got:\n%s", gotPrompt)
 		}
 
 		res := jobs.Result{Status: domain.JobDone, Adapter: "openai", JSON: json.RawMessage(`{"text":"Sachlicher Text {{link}}","hashtags":["＃Cloud","#cloud","# #"]}`)}

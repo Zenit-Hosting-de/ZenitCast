@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ var testNow = time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 type fixture struct {
 	c         *Connector
 	srv       *httptest.Server
+	mu        sync.Mutex
 	refreshed []publish.OAuthResult
 }
 
@@ -42,7 +44,9 @@ func newFixture(t *testing.T, h http.HandlerFunc) *fixture {
 		AuthBaseURL:  f.srv.URL + "/",
 		Now:          func() time.Time { return testNow },
 		OnRefresh: func(_ context.Context, _ publish.Account, res publish.OAuthResult) error {
+			f.mu.Lock()
 			f.refreshed = append(f.refreshed, res)
+			f.mu.Unlock()
 			return nil
 		},
 	})

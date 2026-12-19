@@ -1,7 +1,6 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -157,7 +156,14 @@ func TestBulkApproveDrafts(t *testing.T) {
 	if len(auditRows) != 1 {
 		t.Fatalf("expected 1 draft.bulk_approve audit row, got %d", len(auditRows))
 	}
-	if !bytes.Contains(auditRows[0].Details, []byte(`"approved":2`)) || !bytes.Contains(auditRows[0].Details, []byte(`"failed":2`)) {
+	var details struct {
+		Approved int `json:"approved"`
+		Failed   int `json:"failed"`
+	}
+	if err := json.Unmarshal(auditRows[0].Details, &details); err != nil {
+		t.Fatalf("decode audit details %s: %v", auditRows[0].Details, err)
+	}
+	if details.Approved != 2 || details.Failed != 2 {
 		t.Fatalf("unexpected audit details: %s", auditRows[0].Details)
 	}
 }
