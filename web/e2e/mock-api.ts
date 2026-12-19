@@ -53,6 +53,33 @@ interface ReviewEvent {
   createdAt: string;
 }
 
+export interface MockIdea {
+  id: string;
+  sourceItemId?: string;
+  campaignId?: string;
+  title: string;
+  angle: string;
+  notes: string;
+  status: 'NEW' | 'ACCEPTED' | 'DISCARDED';
+  origin: 'LLM' | 'MANUAL';
+  llmJobId?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+interface MockBulkFailure {
+  id: string;
+  code: string;
+  message: string;
+}
+
+interface MockPollAllSourceItem {
+  sourceId: string;
+  name: string;
+  newItems: number;
+  error?: string;
+}
+
 export interface MockOptions {
   /** Start with setup still required and no user. */
   setupRequired?: boolean;
@@ -75,6 +102,7 @@ export interface MockState {
   setupRequired: boolean;
   user: User | null;
   users: User[];
+  ideas: MockIdea[];
   drafts: Draft[];
   events: ReviewEvent[];
   /** Server validation per draft id, as returned in GET /drafts/{id}. */
@@ -757,6 +785,7 @@ function initialState(options: MockOptions): MockState {
     setupRequired,
     user: activeUser,
     users,
+    ideas: [],
     drafts: [
       {
         id: 'draft-1',
@@ -1442,6 +1471,62 @@ const ALLOWED_SCHEDULE_FIELDS = new Set([
   'maxCount',
 ]);
 
+const MAX_BULK_IDS = 50;
+
+function parseBulkIds(
+  route: Route,
+  rawBody: unknown,
+): { ok: true; ids: string[] } | { ok: false; response: Promise<void> } {
+  if (rawBody === null || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return {
+      ok: false,
+      response: error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.'),
+    };
+  }
+  const obj = rawBody as Record<string, unknown>;
+  for (const field of Object.keys(obj)) {
+    if (field !== 'ids') {
+      return {
+        ok: false,
+        response: error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.'),
+      };
+    }
+  }
+  const rawIds = obj['ids'];
+  if (!Array.isArray(rawIds)) {
+    return {
+      ok: false,
+      response: error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.'),
+    };
+  }
+  if (rawIds.length < 1 || rawIds.length > MAX_BULK_IDS) {
+    return {
+      ok: false,
+      response: error(route, 422, 'invalid', 'Prüfe deine Eingaben.', [
+        { path: 'ids', message: `Gib 1 bis ${MAX_BULK_IDS} IDs an.` },
+      ]),
+    };
+  }
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const item of rawIds) {
+    if (typeof item !== 'string' || !item.trim()) {
+      return {
+        ok: false,
+        response: error(route, 422, 'invalid', 'Prüfe deine Eingaben.', [
+          { path: 'ids', message: 'Alle IDs müssen nicht-leere Zeichenketten sein.' },
+        ]),
+      };
+    }
+    const id = item.trim();
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return { ok: true, ids };
+}
+
 function hasSelectedReadyAsset(state: MockState, draftId: string, excludeId?: string): boolean {
   return state.media.some(
     (a) => a.draftId === draftId && a.id !== excludeId && a.selected && a.status === 'ready',
@@ -1699,6 +1784,45 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     if (key === 'GET /sources/types') {
       return json(route, SOURCE_TYPES);
     }
+    // Placed before /sources/:id catch-all routes.
+    if (key === 'POST /sources/poll-all') {
+      if (state.user.role !== 'EDITOR' && state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Redaktion und Admins dürfen Quellen abrufen.');
+      }
+      const enabledSources = state.sources.filter((s) => s.enabled);
+      const results: MockPollAllSourceItem[] = [];
+      let failed = 0;
+      let newItems = 0;
+      for (const src of enabledSources) {
+        if (src.lastError) {
+          failed += 1;
+          results.push({
+            sourceId: src.id,
+            name: src.name,
+            newItems: 0,
+            error: src.lastError,
+          });
+          continue;
+        }
+        src.lastPolledAt = NOW;
+        if (src.type === 'context') {
+          state.sourceContexts[src.id] = { entries: CONTEXT_ENTRIES, updatedAt: NOW };
+        }
+        const count = 3;
+        newItems += count;
+        results.push({
+          sourceId: src.id,
+          name: src.name,
+          newItems: count,
+        });
+      }
+      return json(route, {
+        polled: enabledSources.length,
+        failed,
+        newItems,
+        results,
+      });
+    }
     if ((m = path.match(/^\/sources\/([^/]+)\/poll$/)) && method === 'POST') {
       const src = state.sources.find((x) => x.id === m![1]);
       if (src?.type === 'context') {
@@ -1794,6 +1918,57 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         route,
         matching.map((d) => ({ ...d, post: POST, idea: IDEA })),
       );
+    }
+    // Placed before /drafts/:id catch-all route.
+    if (key === 'POST /drafts/bulk-approve') {
+      if (state.user.role !== 'REVIEWER' && state.user.role !== 'ADMIN') {
+        return error(
+          route,
+          403,
+          'forbidden',
+          'Nur Freigabe und Admins dürfen Entwürfe freigeben.',
+        );
+      }
+      const parsed = parseBulkIds(route, body);
+      if (!parsed.ok) {
+        return parsed.response;
+      }
+      const approved: string[] = [];
+      const failed: MockBulkFailure[] = [];
+      for (const id of parsed.ids) {
+        const draft = state.drafts.find((d) => d.id === id);
+        if (!draft) {
+          failed.push({ id, code: 'not_found', message: 'Entwurf nicht gefunden.' });
+          continue;
+        }
+        if (draft.status !== 'IN_REVIEW') {
+          failed.push({
+            id,
+            code: 'invalid_transition',
+            message: 'Dieser Schritt ist im aktuellen Status nicht möglich.',
+          });
+          continue;
+        }
+        const fromStatus = draft.status;
+        draft.version += 1;
+        draft.status = 'APPROVED';
+        draft.approvedVersion = draft.version;
+        draft.updatedAt = NOW;
+        draft.updatedBy = state.user.username;
+        state.events.push({
+          id: `ev-${state.events.length + 1}`,
+          draftId: draft.id,
+          actor: state.user.username,
+          action: 'approve',
+          fromStatus,
+          toStatus: 'APPROVED',
+          comment: '',
+          draftVersion: draft.version,
+          createdAt: NOW,
+        });
+        approved.push(draft.id);
+      }
+      return json(route, { approved, failed });
     }
     if ((m = path.match(/^\/drafts\/([^/]+)(?:\/(\w+))?$/)) && m[2] !== 'media') {
       const draft = state.drafts.find((d) => d.id === m![1]);
@@ -2122,8 +2297,50 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         return json(route, doc);
       }
     }
+    // Ideas (bulk-discard placed before any /ideas/:id catch-all routes).
+    if (key === 'GET /ideas') {
+      const status = url.searchParams.get('status');
+      const limitParam = url.searchParams.get('limit');
+      const limit = limitParam !== null ? Number(limitParam) : undefined;
+      const matching = state.ideas.filter((idea) => !status || idea.status === status);
+      return json(
+        route,
+        limit !== undefined && Number.isFinite(limit) && limit >= 0
+          ? matching.slice(0, limit)
+          : matching,
+      );
+    }
+    if (key === 'POST /ideas/bulk-discard') {
+      if (state.user.role !== 'EDITOR' && state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Redaktion und Admins dürfen Ideen verwerfen.');
+      }
+      const parsed = parseBulkIds(route, body);
+      if (!parsed.ok) {
+        return parsed.response;
+      }
+      const discarded: string[] = [];
+      const failed: MockBulkFailure[] = [];
+      for (const id of parsed.ids) {
+        const idea = state.ideas.find((i) => i.id === id);
+        if (!idea) {
+          failed.push({ id, code: 'not_found', message: 'Idee nicht gefunden.' });
+          continue;
+        }
+        if (idea.status !== 'NEW') {
+          failed.push({
+            id,
+            code: 'invalid_transition',
+            message: 'Dieser Schritt ist im aktuellen Status nicht möglich.',
+          });
+          continue;
+        }
+        idea.status = 'DISCARDED';
+        discarded.push(idea.id);
+      }
+      return json(route, { discarded, failed });
+    }
     // Pages that only need a list to render (empty states).
-    if (['GET /ideas', 'GET /schedule', 'GET /slots', 'GET /campaigns'].includes(key)) {
+    if (['GET /schedule', 'GET /slots', 'GET /campaigns'].includes(key)) {
       return json(route, []);
     }
     if (key === 'GET /users') {

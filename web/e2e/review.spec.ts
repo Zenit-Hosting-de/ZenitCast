@@ -34,9 +34,13 @@ test('Freigabe: edit a draft, approve with comment, schedule into the next slot'
   const edited = 'Zeitslots sind da 🎉 Plane deine Posts einmal, ZenitCast erledigt den Rest.';
   await text.fill(edited);
   await expect(counter).toHaveText(`${graphemes(edited) + SUFFIX} / 500`);
-  await expect(page.locator('.app-preview')).toHaveText(
-    `${edited}\n\nhttps://example.org/blog/zeitslots?utm_source=mastodon\n\n#zenitcast #social`,
+  const preview = page.getByTestId('platform-preview');
+  await expect(preview.getByTestId('platform-text')).toHaveText(edited);
+  await expect(preview.getByRole('link')).toContainText(
+    'https://example.org/blog/zeitslots?utm_source=mastodon',
   );
+  await expect(preview.getByTestId('platform-hashtags')).toContainText('#zenitcast');
+  await expect(preview.getByTestId('platform-hashtags')).toContainText('#social');
 
   // From 90 % the counter warns.
   await text.fill('a'.repeat(450 - SUFFIX));

@@ -496,7 +496,7 @@ test('Quellen: poll error retry, zero-new-items state, items list and idea gener
 
   await page.goto('/sources');
   await page.getByRole('button', { name: 'Quelle Release Blog jetzt abrufen' }).click();
-  await expect(page.getByText('Abruf fehlgeschlagen: Release Blog')).toBeVisible();
+  await expect(page.getByRole('alert').getByText('Abruf fehlgeschlagen: Release Blog')).toBeVisible();
   await expect(page.getByText('Feed-Server antwortet nicht.').first()).toBeVisible();
   await checkPage(page, 'Quellen Abruf-Fehler');
 

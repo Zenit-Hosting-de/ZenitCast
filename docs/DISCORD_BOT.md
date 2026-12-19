@@ -65,13 +65,15 @@ ZenitCast registriert genau einen Top-Level-Befehl: **`/zenitcast`**. Alle Antwo
 
 | Befehl | Funktion | Berechtigung |
 |---|---|---|
-| `/zenitcast status` | Zeigt offene Ideen, Entwürfe in Prüfung, geplante Beiträge und Autopilot-Status | Lesezugriff (bei leerer Allowlist für Server-Mitglieder frei, sonst Allowlist) |
+| `/zenitcast status` | Zeigt offene Ideen, ausstehende Freigaben (`IN_REVIEW`-Anzahl), geplante Beiträge und Autopilot-Status | Lesezugriff (bei leerer Allowlist für Server-Mitglieder frei, sonst Allowlist) |
+| `/zenitcast queue` | Zeigt bis zu **5** Entwürfe im Status `IN_REVIEW` samt direkten Studio-Links | Lesezugriff (wie `status`) |
 | `/zenitcast next` | Zeigt die nächsten **5** geplanten Veröffentlichungen mit Discord-Zeitstempel (`<t:…:f>`) | Lesezugriff (wie `status`) |
 | `/zenitcast idea thema:<text>` | Legt eine neue manuelle Content-Idee (`status: NEW`, max. 200 Zeichen) in ZenitCast an | **Allowlist zwingend erforderlich** (Audit: `discord.idea.create`) |
+| `/zenitcast help` | Zeigt eine Kurzübersicht aller `/zenitcast`-Befehle | Lesezugriff (wie `status`) |
 
 ### Interaktive Review-Karten
 
-Wenn ein **Review-Kanal** konfiguriert ist, sendet ZenitCast beim Einreichen eines Entwurfs (`POST /api/drafts/{id}/submit`) **automatisch und nicht-blockierend** eine Live-Review-Karte als Embed mit Buttons an diesen Kanal (Hintergrund-Goroutine, **10 s** Timeout, *Best-Effort*: Fehler werden geloggt, blockieren den Submit nie und enthalten keinen Bot-Token). In den **Bot-Extras** kannst du die Zustellung vorab per **„Test-Review-Karte senden“** (`POST /api/discord/bot/review/test`) prüfen.
+Wenn ein **Review-Kanal** konfiguriert ist, sendet ZenitCast sowohl beim manuellen Einreichen eines Entwurfs (`POST /api/drafts/{id}/submit`) als auch **automatisch für Pipeline-generierte Entwürfe** (`pipeline.Options.OnDraftSubmitted` → `NotifyDraftReady`) **nicht-blockierend** eine Live-Review-Karte als Embed mit Buttons an diesen Kanal (Hintergrund-Goroutine, **10 s** Timeout, *Best-Effort*: Fehler werden geloggt, blockieren den Submit/Pipeline-Lauf nie und enthalten keinen Bot-Token). In den **Bot-Extras** kannst du die Zustellung vorab per **„Test-Review-Karte senden“** (`POST /api/discord/bot/review/test`) prüfen.
 
 - **Freigeben** (`custom_id`: `zc_review:approve:<draftId>`) — genehmigt den Entwurf (Audit: `discord.draft.approve`), färbt die Karte grün (`#57F287`), ergänzt den Status-Badge und deaktiviert die Buttons.
 - **Ablehnen** (`custom_id`: `zc_review:reject:<draftId>`) — lehnt den Entwurf ab (Audit: `discord.draft.reject`, Grund: `Abgelehnt über Discord von @<name>`), färbt die Karte rot (`#ED4245`) und deaktiviert die Buttons.
@@ -89,8 +91,9 @@ Beide Schreib-Buttons prüfen zwingend die konfigurierte Rollen-/User-Allowlist 
 | **Attachment-Alt-Texte** | Bis zu **10** Dateianhänge (Bilder, Video, Audio, je max. **25 MiB**) inkl. `description` (Alt-Text) direkt aus dem Medien-Studio. |
 | **CTA-Link-Buttons** | Konfigurierbares Button-Label (`ctaLabel`) für einen Call-to-Action-Link-Button unter dem Beitrag. |
 | **Announcement Auto-Crosspost** | Veröffentlicht Beiträge in Announcement-Kanälen automatisch für Follower-Server (`autoCrosspost: true`, benötigt `MANAGE_MESSAGES`). Best-Effort: Ein Crosspost-Fehler lässt einen bereits veröffentlichten Post nicht fehlschlagen. |
-| **Forum-Threads mit Tags** | Erstellt in Forum-Kanälen (Typ `15`) automatisch einen neuen Forum-Post inkl. konfigurierten `forumTagIds` und Thread-Titel (`threadNameTemplate`). |
+| **Forum-Threads mit Tags** | Erstellt in Forum-Kanälen (Typ `15`) automatisch einen neuen Forum-Post inkl. konfigurierten `forumTagIds` und Thread-Titel (`threadNameTemplate`). Ist keine Vorlage gesetzt, extrahiert ZenitCast automatisch einen bereinigten Titel (max. **100** Zeichen, ohne Markdown-Präfixe wie `#` oder Aufzählungszeichen) aus der ersten nicht-leeren Zeile des Beitragstexts. |
 | **Auto-Thread** | Startet in Text- und Announcement-Kanälen optional direkt einen Diskussions-Thread an der veröffentlichten Nachricht (`autoThread: true`, konfigurierbares `threadNameTemplate`). |
+| **Link-sicheres Kürzen** | Überschreitet reiner Text **2000** oder eine Embed-Beschreibung **4096** Zeichen (Runen), kürzt ZenitCast UTF-8-sicher und bewahrt einen nachgestellten `http(s)://`-Link, ohne URLs abzuschneiden. |
 | **Engagement-Metriken** | Bot-Konten lesen für `/insights` und den Autopilot live **Reaktionen** (`likes`), **Thread-Antworten** (`comments`) sowie das **`crossposted`-Flag** (`MESSAGE_FLAG_CROSSPOSTED`, Bit `1 << 0`) aus. |
 | **Automatische Medienauswahl** | Hat ein Entwurf noch kein fertiges ausgewähltes Medium, markiert ZenitCast den ersten Upload bzw. das erste abgeschlossene KI-Medium automatisch als `selected: true` (bei Google Flow startet der Keyframe mit `selected: false`, das Video mit `selected: true`). Veröffentlicht werden nur Medien mit `status: "ready"` und `selected: true`; sind fertige Medien vorhanden, ohne dass eines ausgewählt ist, zeigt die Discord-Vorschau eine Warnung (*„Medien noch nicht ausgewählt“*). |
 | **Sofortveröffentlichung & Beitragslink** | `POST /api/drafts/{id}/schedule` akzeptiert `{"immediate": true}` (nicht mit `rrule` kombinierbar → `422 invalid`), legt einen einzelnen Termin für sofort an und weckt den Scheduler direkt. Nach der Veröffentlichung liefert `GET /api/drafts/{id}` den direkten Link im optionalen Feld `publishedUrl`. |

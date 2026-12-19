@@ -245,7 +245,7 @@ Pro Quelle stellst du ein:
   freigegebene Entwürfe tragen im Audit den Akteur `system:auto-approve`.
 - **Standard-Kampagne** und **Zielplattformen**.
 
-Mit **Jetzt abrufen** holst du neue Einträge sofort.
+Mit **Jetzt abrufen** holst du neue Einträge sofort. Über die anklickbaren Status-Pills (**Alle**, **Aktiv**, **Fehler**, **Pausiert**) filterst du die Quellenliste samt Live-Zähler; mit **Alle abrufen** (Editor/Admin) rufst du alle aktiven Quellen in einem Schritt ab.
 
 Hat ein Eintrag keine Ideen bekommen, etwa weil kein Adapter erreichbar war, der Job fehlgeschlagen ist, ZenitCast
 während des Abrufs beendet wurde oder „Ideen automatisch erzeugen“ aus ist, öffnest du die Quelle und klickst beim
@@ -281,7 +281,7 @@ Unter **Ideen** entscheidest du:
   lehnt ZenitCast das ab. Steht sie bei den Zielplattformen der Quelle, wird sie übersprungen, und ein Hinweis nennt
   sie. Wird eine Plattform erst später deaktiviert, zeigen ihre Entwürfe eine Warnung; aktiviere sie wieder, bevor du
   freigibst oder einplanst.
-- **Verwerfen:** Die Idee verschwindet aus der Liste.
+- **Verwerfen:** Die Idee verschwindet aus der Liste. Editoren und Admins können im Status **Neu** mehrere Ideen per Checkbox markieren und über **Ausgewählte verwerfen** gesammelt verwerfen (Teilfehler bleiben markiert).
 
 **Entwürfe** entstehen asynchron. Den Fortschritt siehst du unter **LLM → Jobs**. Ein Entwurf enthält Text, Hashtags,
 den Link und gegebenenfalls Warnungen (z. B. zu lang für die Plattform).
@@ -335,7 +335,7 @@ Im Entwurfs-Editor findest du das **Medien-Studio** für Bilder, Videos und opti
   - **Einmal verbinden (`/media-ai`):** Admins verbinden ein einziges Google-Konto über offizielles Google OAuth 2.0 + PKCE (Client-ID & Client-Secret speichern, Redirect-URI `${ZENITCAST_PUBLIC_URL}/api/media/google/oauth/callback` in der Google Cloud Console eintragen, optional **GCP-Projekt-ID** und **Region** für Vertex AI angeben und **Google-Konto verbinden** klicken). Alternativ lässt sich ein Google-AI-Studio-API-Key beim Provider `gemini` hinterlegen. Tokens werden verschlüsselt gespeichert und vor Ablauf automatisch im Hintergrund erneuert.
   - **Im Medien-Studio nutzen:** Im Tab **Google Flow (Bild → Video)** erzeugst du in einem Schritt erst ein Keyframe-Bild mit **Nano Banana** und animierst es direkt im Anschluss mit **Veo** zu einem Video. Du gibst einen **Keyframe-Prompt** und einen **Video-Bewegungs-Prompt** ein, wählst jeweils das **Nano-Banana-Modell** (Standard `gemini-2.5-flash-image`) und das **Veo-Modell** (Standard `veo-3.1-generate-preview`) und kannst optional ein vorhandenes **Referenzbild** des Entwurfs sowie **Veo-3-Audio** aktivieren. Schlägt die Video-Stufe fehl, bleibt das erzeugte Keyframe-Bild im Entwurf erhalten.
 - **Audio (optional) & Muxing:** Der Tab **Audio (optional)** sowie der eingeklappte Bereich **Audio / Voiceover hinzufügen** sind standardmäßig deaktiviert. Erzeuge Sprachausgabe (TTS, inkl. Stimmenauswahl), Soundeffekte (SFX) oder Musik nur bei Bedarf. Ist `ffmpeg` auf dem Server verfügbar, lassen sich Video und Audio automatisch oder nachträglich an jedem fertigen Video über **Mit Audio zusammenführen** verbinden; ohne `ffmpeg` erscheint ein Hinweis, und Audio kann weiterhin separat gespeichert werden.
-- **Galerie, Auswahl & Barrierefreiheit:** Das erste fertige Asset (Upload oder Generierung) wird automatisch ausgewählt, sofern für den Entwurf noch kein fertiges Medium gewählt ist. Die Galerie zeigt oben den Badge **X ausgewählt für Post** (oder **0 ausgewählt**), an jedem fertigen Asset den Status-Badge **Wird mitgesendet** oder **Nicht ausgewählt** sowie **Alt-Text fehlt** an ausgewählten Bildern/Videos ohne Alternativtext. Die Reihenfolge änderst du mit **Nach oben** / **Nach unten**, fehlgeschlagene Assets startest du direkt mit **Erneut versuchen** neu. Pflege den **Alt-Text** direkt bei der Generierung oder nachträglich an jedem Asset (**Alt-Text speichern**); Änderungen aktualisieren die Entwurfs-Validierung live. Ist eine Bilddatei nicht mehr abrufbar (z. B. nach Ablauf der Aufbewahrungsfrist oder einem Neustart ohne persistenten Speicher), zeigen Medien-Studio und Discord-Vorschau den Platzhalter **Bilddatei nicht mehr verfügbar** statt eines kaputten Bildsymbols. Liegen im Medien-Studio fertige Medien vor, von denen noch keines gewählt ist, warnt die Discord-Vorschau mit **Medien noch nicht ausgewählt**.
+- **Galerie, Auswahl & Barrierefreiheit:** Das erste fertige Asset (Upload oder Generierung) wird automatisch ausgewählt, sofern für den Entwurf noch kein fertiges Medium gewählt ist. Die Galerie zeigt oben den Badge **X ausgewählt für Post** (oder **0 ausgewählt**), an jedem fertigen Asset den Status-Badge **Wird mitgesendet** oder **Nicht ausgewählt**, ein **Seitenverhältnis-Badge** (z. B. `16:9`, `4:5`, `1:1`) sowie **Alt-Text fehlt** an ausgewählten Bildern/Videos ohne Alternativtext. Über **Vergrößern** öffnest du eine barrierefreie **Lightbox-Vollbildvorschau** (schließbar per `Escape`, Button oder Klick auf den Hintergrund). Die Reihenfolge änderst du mit **Nach oben** / **Nach unten**, fehlgeschlagene Assets startest du direkt mit **Erneut versuchen** neu. Pflege den **Alt-Text** direkt bei der Generierung, per **Alt-Text aus Prompt übernehmen** (max. 200 Zeichen) oder nachträglich an jedem Asset (**Alt-Text speichern**); Änderungen aktualisieren die Entwurfs-Validierung live. Ist eine Bilddatei nicht mehr abrufbar (z. B. nach Ablauf der Aufbewahrungsfrist oder einem Neustart ohne persistenten Speicher), zeigen Medien-Studio und Live-Vorschau den Platzhalter **Bilddatei nicht mehr verfügbar** statt eines kaputten Bildsymbols. Liegen im Medien-Studio fertige Medien vor, von denen noch keines gewählt ist, warnen Discord- und Plattform-Vorschau mit **Medien noch nicht ausgewählt**.
 - **Verwaltung (`/media-ai`):** Auf der Seite **Medien-KI & MCP** sehen Admins oben eine KPI-Status-Übersicht (aktive Direkt-Provider, konfigurierte MCP-Server, freigegebene Tools, FFmpeg-Muxing) und den Schnelllink **Medien-Konfiguration öffnen** (`/settings`). API-Schlüssel (`media.provider`) und MCP-Secrets (`token`, `headers`, `env`) werden dort nur schreibend und verschlüsselt hinterlegt. Mit **Prüfen** (einzeln) oder **Alle MCP-Server testen** (alle aktiven Server auf einmal) fragen Admins verfügbare Tools inkl. Protokoll-/Latenz-Diagnose ab. Die Tool-Liste bietet das Feld **Tools filtern** sowie einen aufklappbaren **`inputSchema`**-Inspektor; ausführbar sind nur Tools, die in der Konfiguration `media` unter `allowedTools` stehen.
 - **S3 Object Storage & 60-Tage-Aufbewahrung (`/media-ai`):** Im Abschnitt **S3 Object Storage & 60-Tage-Aufbewahrung** siehst du das aktive Speicher-Backend (**Lokal**, **S3** oder **Hybrid (S3 + lokal)**), Bucket, Endpoint, Region, Präfix und die automatische Aufbewahrungsdauer (Standard **60 Tage** über S3 und lokalen Speicher). Admins können dort S3-Zugangsdaten (`accessKeyId`, `secretAccessKey`, optionales `sessionToken`) verschlüsselt hinterlegen oder entfernen und mit **S3-Verbindung testen** einen Live-Schreib-/Lese-/Lösch-Test auslösen. **Hinweis für Kubernetes:** Nutzt du ohne S3 nur lokalen Speicher, aktiviere im Helm-Chart das optionale App-Volume (`app.persistence.enabled: true`), damit lokal gespeicherte Medien Pod-Neustarts überstehen (für mehrere App-Replikate wird **S3** oder **Hybrid** empfohlen, siehe [DEPLOYMENT.md](DEPLOYMENT.md)).
 
@@ -361,8 +361,9 @@ In der Spalte **Variante** trägt die gewählte Variante das Abzeichen **Gewähl
 wird nicht veröffentlicht“ gekennzeichnet. Unter **Hinweise** steht **Zu lang**, wenn der Text das Zeichenlimit der
 Plattform bzw. des Kontos überschreitet; so einen Entwurf kürzt du, bevor du ihn freigibst.
 
-- **Freigeben** (Reviewer): optional mit Kommentar.
+- **Freigeben** (Reviewer): optional mit Kommentar. Im Status `IN_REVIEW` können Reviewer und Admins zudem mehrere Entwürfe per Checkbox auswählen und mit **Ausgewählte freigeben** gesammelt freigeben (Teilfehler bleiben zur Nachbearbeitung markiert).
 - **Ablehnen** (Reviewer): mit Kommentar, damit der Editor weiß, was zu ändern ist.
+- **Live-Vorschau & Kopieren:** Neben der Discord-Vorschau bietet der Review-Editor eine **Plattform-Live-Vorschau** für Mastodon, Bluesky, X, LinkedIn, Instagram, Facebook und Reddit — inkl. Zeichenzähler, Medien-Vorschau und Warnung bei nicht ausgewählten Medien. Mit **Text kopieren** übernimmst du Entwurfstext und Hashtags per 1 Klick in die Zwischenablage.
 
 Freigeben, Ablehnen und Planung aufheben gelten für **die Version, die du gerade siehst**. Hat jemand den Entwurf
 inzwischen geändert, lehnt ZenitCast den Schritt mit „Der Datensatz wurde inzwischen geändert. Lade ihn neu.“ ab.
@@ -410,9 +411,9 @@ keinen aktiven Zeitslot hat, und zwar in der Zeitzone der Konfiguration. Admins 
 **Standard-Slots**, nur lesbar und mit dem Hinweis, ob sie gerade verwendet werden. Ändern kannst du sie unter
 **Einstellungen** im Dokument `platforms`.
 
-Unter **Termine** siehst du alle geplanten Veröffentlichungen wahlweise in der **Liste** (Tabelle) oder im **Kalender** (nach Tagen gruppiert). Du kannst sie verschieben oder streichen.
+Unter **Termine** siehst du alle geplanten Veröffentlichungen wahlweise in der **Liste** (Tabelle) oder im **Kalender** (nach Tagen gruppiert) und kannst sie per Zeitraum-Filter (**Alle**, **Heute**, **Nächste 7 Tage**) eingrenzen. Du kannst sie verschieben oder streichen.
 **Verschieben** öffnet den Dialog „Termin verschieben“: Wähle **Fester Zeitpunkt** und gib einen neuen Zeitpunkt in
-deiner Zeitzone ein (er muss in der Zukunft liegen), oder **Nächster freier Zeitslot**. Den nächsten freien Slot
+deiner Zeitzone ein (er muss in der Zukunft liegen), oder nutze die Schnellwahl-Buttons (**+1 Tag**, **+2 Stunden**, **Nächster freier Slot**). Den nächsten freien Slot
 berechnet ZenitCast aus den aktiven Zeitslots der Plattform und des Kontos, die die Seite geladen hat, und überspringt
 Zeiten, die schon ein anderer geplanter Termin der Plattform belegt; Standard-Slots aus der Konfiguration zählen dabei
 nicht. Gibt es keinen, siehst du nur den festen Zeitpunkt. Lehnt der Server den Zeitpunkt ab, bleibt der Dialog mit der
@@ -522,7 +523,7 @@ Du kannst Discord auf zwei Arten verbinden (**Vollständige Anleitung, Permissio
   - **Inline-Bot-Einstellungen:** Für verbundene Bot-Konten bearbeitest du direkt unter **Konten → Einstellungen** Optionen wie **Rich Embed**, **Embed-Farbe** (Hex), **Auto-Crosspost** (nur Announcement-Kanäle), **Auto-Thread** (außer Forum-Kanälen), **Thread-Namensvorlage**, **CTA-Button-Text** sowie **Erlaube `@everyone`/`@here`** (Standard: aus).
   - **Rich Publishing:** Rich Embeds, Medien-Alt-Texte (bis 10 Dateien, je 25 MiB), CTA-Link-Buttons, Announcement-Auto-Crosspost, Forum-Threads mit Tags und Auto-Threads.
   - **Live-Vorschau im Review-Editor:** Prüfe Embed-Darstellung, Farbe, Alt-Texte und CTA-Button direkt vor der Freigabe. Sind im Medien-Studio fertige Medien vorhanden, aber noch keines ausgewählt, erscheint die Warnung **Medien noch nicht ausgewählt**; nicht verfügbare Bilddateien zeigen den Platzhalter **Bilddatei nicht mehr verfügbar**.
-  - **Slash-Commands & Team-Review:** Im eingeklappten Bereich **Bot-Extras (Slash-Commands & Team-Review)** synchronisierst du `/zenitcast` und konfigurierst Review-Kanal sowie Allowlist. Mit hinterlegtem **Public Key** und **Interactions Endpoint URL** (`https://<host>/api/discord/interactions`) stehen `/zenitcast status`, `/zenitcast next`, `/zenitcast idea thema:<text>` sowie interaktive Review-Karten (`Freigeben` / `Ablehnen`) bereit. Schreibaktionen sind durch die konfigurierte Rollen-/User-Allowlist geschützt (leere Allowlist = Schreibaktionen gesperrt).
+  - **Slash-Commands & Team-Review:** Im eingeklappten Bereich **Bot-Extras (Slash-Commands & Team-Review)** synchronisierst du `/zenitcast` und konfigurierst Review-Kanal sowie Allowlist. Mit hinterlegtem **Public Key** und **Interactions Endpoint URL** (`https://<host>/api/discord/interactions`) stehen `/zenitcast status` (inkl. Anzahl ausstehender Freigaben), `/zenitcast queue` (bis zu 5 `IN_REVIEW`-Entwürfe mit Studio-Links), `/zenitcast next`, `/zenitcast idea thema:<text>`, `/zenitcast help` sowie interaktive Review-Karten (`Freigeben` / `Ablehnen`, auch automatisch für Pipeline-Entwürfe) bereit. Schreibaktionen sind durch die konfigurierte Rollen-/User-Allowlist geschützt (leere Allowlist = Schreibaktionen gesperrt).
   - **Metriken:** Reaktionen, Thread-Antworten und `crossposted`-Flag fließen automatisch in `/insights` und den Autopilot ein (Impressionen, Klicks und Shares liefert Discord nicht).
 - **Legacy Webhook (`Einfacher Webhook (Legacy)`, `mode: "webhook"`):** Bestehende Webhook-Konten bleiben vollständig kompatibel und funktionieren unverändert weiter.
   - **Was du brauchst:** einen Webhook für den Zielkanal (Servereinstellungen → Integrationen → Webhooks → Neuer Webhook, Kanal wählen, URL kopieren; Berechtigung „Webhooks verwalten“).
@@ -633,9 +634,9 @@ Link hat, lässt sich der Slug nicht mehr ändern. Sonst zählen Klicks auf bere
 nicht mehr zur Kampagne. Name, Beschreibung, Zeitraum und Status kannst du weiter ändern. Brauchst du einen neuen
 Slug, lege eine neue Kampagne an.
 
-Der **Kampagnenbericht** zeigt pro Plattform Anzahl der Posts, Likes, Shares, Kommentare, Impressionen und Klicks.
+Der **Kampagnenbericht** zeigt pro Plattform Anzahl der Posts, Likes, Shares, Kommentare, Impressionen und Klicks (inkl. barrierefreier **Fortschritts-/Anteilsbalken**).
 Darunter stehen die veröffentlichten Posts, neueste zuerst, je 50 pro Seite. Mit **Ältere Posts** und
-**Neuere Posts** blätterst du. Die Summen pro Plattform gelten immer für alle Posts der Kampagne.
+**Neuere Posts** blätterst du. Die Summen pro Plattform gelten immer für alle Posts der Kampagne. Die Kampagnenliste lässt sich zusätzlich nach **Phase** (**Alle**, **Aktiv**, **Geplant**, **Abgeschlossen**) filtern; über **Bericht als CSV** exportierst du den aktiven Bericht formel-sicher (neutralisiert führende `=`, `+`, `-`, `@`, `\t`, `\r`).
 
 **Meta: Aufrufe statt Impressionen.** Meta liefert statt Impressionen inzwischen Aufrufe (Facebook
 `post_media_view`, Instagram `views`). Aufrufe zählen auch wiederholtes Ansehen und sind nicht mit älteren
@@ -650,7 +651,11 @@ Kampagnen werden nicht abgefragt.
 
 ## 12. Übersicht und Kennzahlen
 
+**Schnellnavigation (Command Palette):** Mit **Strg+K** (macOS: **⌘K**) öffnest du überall die rollenbewusste Befehlspalette mit Sofortsuche nach Seiten und Stichwörtern (z. B. `discord`, `plan`, `audit`) sowie Tastaturnavigation (`↑`/`↓`/`Enter`/`Esc`).
+
 Die **Übersicht** zeigt auf einen Blick:
+
+- den System-Status (Discord-Bot, Medienspeicher, Hinweis auf **Strg+K** / **⌘K**),
 
 - wie viele Entwürfe auf Freigabe warten,
 - die nächsten geplanten Posts,
@@ -683,7 +688,7 @@ Auf der Seite **Insights & Autopilot** wertet ZenitCast deine veröffentlichten 
 
 - **Kennzahlen & Empfehlungen:** Übersicht über veröffentlichte Posts, Impressionen, Interaktionen und den Ø Beliebtheits-Score sowie datenbasierte deutsche **Empfehlungen („Was am besten funktioniert“)** ab 3 Beiträgen mit Metriken.
 - **Hinweis zu Discord-Kennzahlen:** Sobald Discord-Daten vorliegen, blendet ZenitCast einen Hinweis ein: Reaktionen zählen als Likes und Thread-Nachrichten als Kommentare; Impressionen, Klicks und Shares liefert Discord grundsätzlich nicht (daher `0`). Kennzahlen werden nur für Bot-Konten abgerufen, nicht für Legacy-Webhooks. Ist nach Discord gefiltert und es gibt noch keine Daten, weist der Leerzustand ebenfalls darauf hin.
-- **Vergleiche & Zeitfenster:** Tabellen für **Beliebteste Beiträge (Top-Posts)**, **Medientyp-Performance**, **Plattform-Performance**, **KI-Provider-Performance**, **Top-Hashtags**, **Beste Posting-Zeiten** und den **Täglichen Verlauf**.
+- **Vergleiche & Zeitfenster:** Balkendiagramme und Tabellen für **Beliebteste Beiträge (Top-Posts)**, **Medientyp-Performance**, **Plattform-Performance**, **KI-Provider-Performance**, **Top-Hashtags**, **Beste Posting-Zeiten** und den **Täglichen Verlauf**. Über **CSV exportieren** lädst du die Daten formel-sicher als CSV herunter.
 - **Täglicher Post (Autopilot):** Zeigt Status (**Aktiv** / **Pausiert**), geplante Uhrzeit samt Zeitzone, Rückblick-Fenster, Tageslimit, Zielplattformen, bevorzugten Medientyp (`auto` wählt den erfolgreichsten Medientyp aus den 60-Tage-Insights), **Auto-Freigabe: Aus (Sicher)** als Standard sowie die Historie der Läufe. Editoren können über **Manuell auslösen** sofort einen Lauf mit optionalem Themen-Hinweis, Medientyp und optionalem Audio starten (Reviewer sehen den Bereich schreibgeschützt).
 
 Für den Betrieb gibt es `GET /metrics` im Prometheus-Format sowie `/healthz` und `/readyz`.
@@ -756,6 +761,6 @@ doch angekommen, entsteht beim erneuten Versuch ein Duplikat. Prüf die Seite, b
 ### Weitere Hilfe
 
 Logs der App und des Workers (`docker compose logs app worker`, mit Helm `kubectl -n zenitcast logs
-deploy/zenitcast-app` und `deploy/zenitcast-worker`) und das Audit-Log (Admin) helfen bei der
+deploy/zenitcast-app` und `deploy/zenitcast-worker`) und das Audit-Log (Admin; filterbar über Kategorie-Chips **Alle**, **Discord**, **Entwürfe**, **Medien**, **Konten**, **Konfiguration**, **Benutzer** sowie formel-sicher als **CSV** oder **JSON** exportierbar) helfen bei der
 Ursachensuche. Fehler im Projekt meldest du auf GitHub; Sicherheitslücken meldest du vertraulich, siehe
 [SECURITY.md](../SECURITY.md).
