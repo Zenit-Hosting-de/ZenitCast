@@ -20,7 +20,7 @@ Mit der Discord-Bot-Integration verbindet ZenitCast deinen Discord-Server direkt
 
 ### 2. Einmalig in ZenitCast eintragen & prüfen
 
-1. Öffne als **Admin** in ZenitCast **Konten → Discord → Discord Bot (Empfohlen)**.
+1. Öffne als **Admin** in ZenitCast **Konten → Discord** — der Modus **Discord Bot (Empfohlen)** ist standardmäßig aktiv (der Legacy-Webhook ist weiterhin per Umschalter erreichbar).
 2. Trage **Application ID** und **Bot Token** ein (optional bereits **Standard-Embed-Farbe** `#RRGGBB`, **Review-Server/Kanal** und **Allowlists**).
 3. Klicke auf **„Speichern & prüfen“**. ZenitCast verschlüsselt die Zugangsdaten sofort im Vault (`discord.bot`), führt eine automatische Live-Verifikation durch (`GET /users/@me` & `GET /users/@me/guilds`) und zeigt Bot-Name, Avatar und Server-Anzahl an.
 
@@ -33,7 +33,8 @@ Klicke auf **„Bot auf Discord-Server einladen“**. ZenitCast generiert eine *
 1. Wähle im Assistenten den gewünschten **Server**.
 2. ZenitCast lädt alle unterstützten Kanäle (`#text`, `Announcement`, `Forum`) samt **Live-Berechtigungs-Badges** (`canSend`, `canEmbed`, `canAttachFiles`, `canCreateThreads`, `canCrosspost`) und verfügbaren Forum-Tags.
 3. Markiere die Zielkanäle, lege optional pro Kanal Optionen fest (`useEmbed`, `autoCrosspost`, `autoThread`, `threadNameTemplate`, `forumTagIds`, `ctaLabel`) und klicke auf **Kanäle verbinden**.
-4. Nutze die **Test-Nachricht** pro Kanal, um den Versand sofort live zu verifizieren.
+4. Nutze die **Test-Nachricht** pro Kanal, um den Versand sofort live zu verifizieren. Direkt neben der gesendeten Test-Nachricht kannst du sie per 1 Klick auf **„Löschen“** wieder entfernen (`DELETE /api/discord/bot/channels/{channelId}/messages/{messageId}`).
+5. Einstellungen bereits verbundener Bot-Konten lassen sich später jederzeit inline über **„Einstellungen“** direkt in der Konten-Tabelle anpassen (`PATCH /api/discord/bot/accounts/{id}`), ohne den Kanal neu zu verbinden.
 
 ### 5. Optional: Slash-Commands & Team-Review in Discord aktivieren
 
@@ -62,7 +63,7 @@ ZenitCast registriert genau einen Top-Level-Befehl: **`/zenitcast`**. Alle Antwo
 
 ### Interaktive Review-Karten
 
-Wenn ein Review-Kanal konfiguriert ist, postet ZenitCast Entwürfe zur Freigabe als Embed-Karte mit Buttons:
+Wenn ein **Review-Kanal** konfiguriert ist, sendet ZenitCast beim Einreichen eines Entwurfs (`POST /api/drafts/{id}/submit`) **automatisch und nicht-blockierend** eine Live-Review-Karte als Embed mit Buttons an diesen Kanal. In den **Bot-Extras** kannst du die Zustellung vorab per **„Test-Review-Karte senden“** (`POST /api/discord/bot/review/test`) prüfen.
 
 - **Freigeben** (`custom_id`: `zc_review:approve:<draftId>`) — genehmigt den Entwurf (Audit: `discord.draft.approve`), färbt die Karte grün (`#57F287`), ergänzt den Status-Badge und deaktiviert die Buttons.
 - **Ablehnen** (`custom_id`: `zc_review:reject:<draftId>`) — lehnt den Entwurf ab (Audit: `discord.draft.reject`, Grund: `Abgelehnt über Discord von @<name>`), färbt die Karte rot (`#ED4245`) und deaktiviert die Buttons.
@@ -116,10 +117,10 @@ Beide Schreib-Buttons prüfen zwingend die konfigurierte Rollen-/User-Allowlist 
   - **Rate-Limit-Backoff:** Beachtet `Retry-After` (max. `2` Inline-Retries bis `10 s`). **Kein blindes Retry auf nicht-idempotente `POST`-Aufrufe**: `publish.AttemptGuard` speichert `sentAt` vor dem Versand und bricht unsichere Wiederholungen mit `CodeUncertain` ab.
 - **`allowed_mentions` Safety Guard:** Standardmäßig wird immer `{"parse": []}` gesendet, damit Beiträge oder Nutzereingaben niemals versehentlich `@everyone`, `@here` oder Rollen pingen (`allowEveryoneMentions: false`).
 - **RBAC & Allowlist:**
-  - **Admin-only:** Konfiguration speichern/löschen, Verbindungstest, Server-/Kanallisten, Kanäle verbinden, Command-Sync, Test-Nachricht.
+  - **Admin-only:** Konfiguration speichern/löschen, Verbindungstest, Server-/Kanallisten, Kanäle verbinden, Inline-Einstellungen von Bot-Konten (`PATCH /api/discord/bot/accounts/{id}`), Command-Sync, Test-Nachricht senden/löschen (`DELETE /api/discord/bot/channels/{channelId}/messages/{messageId}`), Test-Review-Karte (`POST /api/discord/bot/review/test`).
   - **`anyUser` (read-only):** `GET /api/discord/bot/status` (liefert niemals Secrets).
   - **Discord-Schreibaktionen (`/zenitcast idea`, Review-Buttons):** Explizite Allowlist (`allowedDiscordRoleIds` / `allowedDiscordUserIds`). **Eine leere Allowlist blockiert alle Schreibaktionen.**
-- **Audit-Log:** Konfigurationsänderungen (`discord.bot.config`, `discord.bot.delete`), Command-Sync (`discord.commands.sync`), Kanal-Verknüpfung (`account.create` mit `method: "bot"`) sowie Discord-Aktionen (`discord.idea.create`, `discord.draft.approve`, `discord.draft.reject`) werden vollständig protokolliert.
+- **Audit-Log:** Konfigurationsänderungen (`discord.bot.config`, `discord.bot.delete`), Command-Sync (`discord.commands.sync`), Kanal-Verknüpfung (`account.create` mit `method: "bot"`), Inline-Einstellungen (`account.settings.update`), Test-Nachricht löschen (`discord.channel.test_message_delete`), Test-Review-Karte (`discord.review.test`) sowie Discord-Aktionen (`discord.idea.create`, `discord.draft.approve`, `discord.draft.reject`) werden vollständig protokolliert.
 
 ---
 
