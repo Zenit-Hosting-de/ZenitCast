@@ -153,10 +153,12 @@ describe('AccountsPage', () => {
     expect(sent('GET', '/api/platforms/x/oauth-client')).toEqual([]);
   });
 
-  it('opens Discord in bot mode by default', async () => {
+  it('opens Discord in bot mode by default and labels it as Bot / Webhook', async () => {
     const { el } = await render();
     expect(el.querySelector('app-discord-bot-wizard')).not.toBeNull();
     expect(el.querySelector('#acc-webhook')).toBeNull();
+    const discordOption = el.querySelector('#acc-platform option[value="discord"]');
+    expect(discordOption?.textContent?.trim()).toBe('Discord (Bot / Webhook)');
   });
 
   it('edits connected Discord Bot account settings inline and reloads accounts', async () => {
@@ -202,6 +204,18 @@ describe('AccountsPage', () => {
     expect(el.querySelector('[data-testid="discord-settings-panel"]')).not.toBeNull();
     expect(el.querySelector('#acc-ds-crosspost-label')).not.toBeNull();
     expect(el.querySelector('#acc-ds-thread-label')).not.toBeNull();
+
+    // Every toggle pairs aria-labelledby and aria-describedby with existing elements.
+    const toggles = [...el.querySelectorAll('[data-testid="discord-settings-panel"] [role="switch"]')];
+    expect(toggles).toHaveLength(4);
+    for (const toggle of toggles) {
+      const labelledBy = toggle.getAttribute('aria-labelledby');
+      const describedBy = toggle.getAttribute('aria-describedby');
+      expect(labelledBy).toBeTruthy();
+      expect(describedBy).toBeTruthy();
+      expect(el.querySelector(`#${labelledBy}`)).not.toBeNull();
+      expect(el.querySelector(`#${describedBy}`)).not.toBeNull();
+    }
 
     type('acc-ds-cta', 'Mehr erfahren');
     button('Speichern')!.click();
@@ -525,6 +539,78 @@ describe('AccountsPage', () => {
     expect(el.querySelector('app-oauth-client-form')?.textContent).toContain('Eingerichtet');
   });
 
+  it('clears the webhook URL when switching from legacy webhook back to bot mode', async () => {
+    const { el, field, type, useWebhookMode, fixture } = await render();
+    await useWebhookMode();
+    type('acc-webhook', 'https://discord.example/secret-hook');
+    const botBtn = [...el.querySelectorAll('z-segment button')].find((b) =>
+      b.textContent?.includes('Discord Bot'),
+    ) as HTMLButtonElement;
+    botBtn.click();
+    await settle(fixture);
+    await useWebhookMode();
+    expect(field('acc-webhook').value).toBe('');
+  });
+
+  it('allows safe same-origin relative OAuth authorize URLs', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...globalThis.location, assign });
+    try {
+      const { choose, submit, formError } = await render({
+        routes: {
+          'GET /api/platforms/x/oauth-client': () =>
+            jsonResponse({
+              clientId: 'cid',
+              configured: true,
+              redirectUri: 'https://z/api/oauth/x/callback',
+            }),
+          'POST /api/accounts/oauth/x/start': () =>
+            jsonResponse({ authorizeUrl: '/accounts?connected=linkedin' }),
+        },
+      });
+      choose('x');
+      await submit();
+      expect(formError()).toBe('');
+      expect(assign).toHaveBeenCalledWith('/accounts?connected=linkedin');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('blocks unsafe OAuth authorize URLs before navigating', async () => {
+    for (const badUrl of [
+      'javascript:alert(1)',
+      'http://evil.example/oauth',
+      '//evil.example',
+      '/\\evil.example',
+      '/accounts\nredirect',
+      'not-a-url',
+    ]) {
+      TestBed.resetTestingModule();
+      const assign = vi.fn();
+      vi.stubGlobal('location', { ...globalThis.location, assign });
+      try {
+        const { choose, submit, formError } = await render({
+          routes: {
+            'GET /api/platforms/x/oauth-client': () =>
+              jsonResponse({
+                clientId: 'cid',
+                configured: true,
+                redirectUri: 'https://z/api/oauth/x/callback',
+              }),
+            'POST /api/accounts/oauth/x/start': () => jsonResponse({ authorizeUrl: badUrl }),
+          },
+        });
+        choose('x');
+        await submit();
+        expect(assign).not.toHaveBeenCalled();
+        expect(formError()).toBe('Die Weiterleitungs-URL des Anbieters ist ungültig oder unsicher.');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  });
+
   it('clears credentials, settings and error when another platform is chosen', async () => {
     const { field, type, choose, submit, useWebhookMode, formError } = await render();
     await useWebhookMode();
@@ -640,7 +726,7 @@ describe('AccountsPage', () => {
         'GET /api/platforms/x/oauth-client': () =>
           jsonResponse({ clientId: 'cid', configured: true, redirectUri }),
         'POST /api/accounts/oauth/x/start': () =>
-          jsonResponse({ authorizeUrl: 'about:blank#authorize' }),
+          jsonResponse({ authorizeUrl: 'https://x.com/i/oauth2/authorize?state=1' }),
       },
     });
     choose('x');
@@ -660,7 +746,7 @@ describe('AccountsPage', () => {
       vi.unstubAllGlobals();
     }
     expect(sent('POST', '/api/accounts/oauth/x/start').length).toBe(1);
-    expect(assign).toHaveBeenCalledWith('about:blank#authorize');
+    expect(assign).toHaveBeenCalledWith('https://x.com/i/oauth2/authorize?state=1');
   });
 });
 

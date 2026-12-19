@@ -1140,4 +1140,175 @@ describe('MediaStudio', () => {
 
     fixture.destroy();
   });
+
+  it('clears deleted Google Flow referenceAssetId and omits stale IDs on submit', async () => {
+    let items = [readyImage({ id: 'img-ref', altText: 'Referenz' })];
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'GET /api/drafts/d1/media': () => jsonResponse({ items }),
+        'DELETE /api/media/img-ref': () => {
+          items = [];
+          return emptyResponse(204);
+        },
+        'POST /api/drafts/d1/media/google-flow': () =>
+          jsonResponse(
+            {
+              keyframeAsset: readyImage({ id: 'img-kf', status: 'queued' }),
+              videoAsset: readyImage({ id: 'vid-kf', kind: 'video', status: 'queued' }),
+              jobId: 'flow-2',
+            },
+            202,
+          ),
+      },
+    });
+
+    const flowTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Google Flow (Bild → Video)'),
+    ) as HTMLButtonElement;
+    flowTab.click();
+    await settle(fixture);
+
+    const refSelect = el.querySelector('#ms-flow-reference-asset') as HTMLSelectElement;
+    refSelect.value = 'img-ref';
+    refSelect.dispatchEvent(new Event('change'));
+    await settle(fixture);
+
+    findButton(el, 'Löschen').click();
+    await settle(fixture);
+
+    const imgPrompt = el.querySelector('#ms-flow-image-prompt') as HTMLTextAreaElement;
+    imgPrompt.value = 'Studio Keyframe';
+    imgPrompt.dispatchEvent(new Event('input'));
+    const vidPrompt = el.querySelector('#ms-flow-video-prompt') as HTMLTextAreaElement;
+    vidPrompt.value = 'Langsamer Schwenk';
+    vidPrompt.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Google Flow starten (Nano Banana → Veo)').click();
+    await settle(fixture);
+
+    const flowReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/google-flow',
+    );
+    const payload = JSON.parse(String(flowReq?.body));
+    expect(payload.referenceAssetId).toBeUndefined();
+  });
+
+  it('clamps suggested and submitted video duration to provider maxDurationSeconds', async () => {
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'POST /api/drafts/d1/media/prompt': () =>
+          jsonResponse({ prompt: 'Drohnenflug über Stadt', durationSeconds: 25 }),
+        'POST /api/drafts/d1/media/generate': () =>
+          jsonResponse({ asset: readyImage({ id: 'vid-c', kind: 'video', status: 'queued' }), jobId: 'j-c' }, 202),
+      },
+    });
+
+    const videoTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Video'),
+    ) as HTMLButtonElement;
+    videoTab.click();
+    await settle(fixture);
+
+    findButton(el, 'Prompt & Alt-Text aus Entwurf vorschlagen').click();
+    await settle(fixture);
+
+    const durationInput = el.querySelector('#ms-duration') as HTMLInputElement;
+    expect(durationInput.value).toBe('8');
+
+    findButton(el, 'Video erzeugen').click();
+    await settle(fixture);
+
+    const genReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/generate',
+    );
+    expect(JSON.parse(String(genReq?.body)).durationSeconds).toBe(8);
+  });
+
+  it('focuses prompt textarea when switching from Google Flow via Aus Bild animieren', async () => {
+    const { fixture, el } = await setup();
+
+    const flowTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Google Flow (Bild → Video)'),
+    ) as HTMLButtonElement;
+    flowTab.click();
+    await settle(fixture);
+    expect(el.querySelector('#ms-prompt')).toBeNull();
+
+    findButton(el, 'Aus Bild animieren (Image-to-Video)').click();
+    await settle(fixture);
+
+    const promptArea = el.querySelector('#ms-prompt') as HTMLTextAreaElement;
+    expect(promptArea).not.toBeNull();
+    expect(document.activeElement).toBe(promptArea);
+  });
+
+  it('announces reorder result politely even while another job is pending', async () => {
+    const items = [
+      readyImage({ id: 'img-a', altText: 'Erstes', sortOrder: 0 }),
+      readyImage({ id: 'img-b', altText: 'Zweites', sortOrder: 1 }),
+      readyImage({ id: 'vid-run', kind: 'video', status: 'generating', selected: false, sortOrder: 2 }),
+    ];
+    const { fixture, el } = await setup({
+      items,
+      routes: {
+        'PATCH /api/media/img-a': () => jsonResponse({ ...items[0], sortOrder: 1 }),
+        'PATCH /api/media/img-b': () => jsonResponse({ ...items[1], sortOrder: 0 }),
+      },
+    });
+
+    const firstCard = el.querySelector('.ms-card') as HTMLElement;
+    const downBtn = [...firstCard.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Nach unten'),
+    ) as HTMLButtonElement;
+    downBtn.click();
+    await settle(fixture);
+
+    const live = el.querySelector('.ms-selection-announcement') as HTMLElement;
+    expect(live.textContent).toContain('Bild nach unten verschoben.');
+    fixture.destroy();
+  });
+
+  it('disables alt-text save, selection toggle, and delete controls across cards during single-flight saves', async () => {
+    let resolveAlt!: (r: Response) => void;
+    const items = [
+      readyImage({ id: 'img-a', altText: 'Alt A', sortOrder: 0 }),
+      readyImage({ id: 'img-b', altText: 'Alt B', sortOrder: 1 }),
+    ];
+    const { fixture, el } = await setup({
+      items,
+      routes: {
+        'PATCH /api/media/img-a': () =>
+          new Promise<Response>((resolve) => {
+            resolveAlt = resolve;
+          }),
+      },
+    });
+
+    const altA = el.querySelector('#ms-alt-img-a') as HTMLInputElement;
+    altA.value = 'Alt A neu';
+    altA.dispatchEvent(new Event('input'));
+    const altB = el.querySelector('#ms-alt-img-b') as HTMLInputElement;
+    altB.value = 'Alt B neu';
+    altB.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    const cards = [...el.querySelectorAll('.ms-card')];
+    const saveA = [...cards[0].querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Alt-Text speichern'),
+    ) as HTMLButtonElement;
+    const saveB = [...cards[1].querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Alt-Text speichern'),
+    ) as HTMLButtonElement;
+
+    saveA.click();
+    fixture.detectChanges();
+    expect(saveA.disabled).toBe(true);
+    expect(saveB.disabled).toBe(true);
+
+    resolveAlt(jsonResponse({ ...items[0], altText: 'Alt A neu' }));
+    await new Promise((r) => setTimeout(r, 0));
+    await settle(fixture);
+    expect(saveB.disabled).toBe(false);
+  });
 });

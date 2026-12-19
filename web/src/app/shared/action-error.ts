@@ -84,13 +84,16 @@ export function sanitizeErrorText(raw: string): string {
     .replace(/\b(Bearer|Basic)\s+[^\s,;]+/gi, '$1 [redigiert]')
     .replace(/\b(Authorization)\s*:\s*[^,;]+/gi, '$1: [redigiert]')
     .replace(/\b(Set-Cookie|Cookie)\s*:\s*.+$/gi, '$1: [redigiert]')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]*:[^\s/@]+@/gi, '$1[redigiert]@')
+    .replace(/(discord(?:app)?\.com\/api\/webhooks\/\d+\/)[A-Za-z0-9_-]{20,}/gi, '$1[redigiert]')
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[redigiert]')
     .replace(/\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{20,}\b/g, '[redigiert]')
     .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,})\b/g, '[redigiert]')
     .replace(/([?&]?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|token|secret|password|passwd)\s*=\s*["']?)([^\s&;,"']+)/gi, '$1[redigiert]')
     .replace(/(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret|password|passwd)\s*:\s*["']?)([^\s,;,"']{4,})/gi, '$1[redigiert]')
-    .replace(/[A-Za-z]:\\(?:[^\\/\s:]+\\)+[^\\/\s:]+/g, '[Pfad]')
-    .replace(/(?<![A-Za-z0-9:])\/(?:var|srv|app|opt|home|root|etc|usr)\/[^\s:),]+/g, '[Pfad]')
+    .replace(/(?<![A-Za-z0-9])[A-Za-z]:\\(?:[^\\/\s:]+\\)*[^\\/\s:]+(?::\d+){0,2}/g, '[Pfad]')
+    .replace(/(?<![A-Za-z0-9])[A-Za-z]:\/(?:[^\\/\s:]+\/)+[^\\/\s:]+(?::\d+){0,2}/g, '[Pfad]')
+    .replace(/(?<![A-Za-z0-9:])\/(?:var|srv|app|opt|home|root|etc|usr|tmp|Users|mnt|private)\/[^\s:),]+(?::\d+){0,2}/g, '[Pfad]')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -130,7 +133,7 @@ function statusFallback(status: number): string {
 /** Readable, safe German message for a failed action without leaking stack traces or tokens. */
 export function actionErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
-    if (TEXTS[err.code]) {
+    if (Object.prototype.hasOwnProperty.call(TEXTS, err.code)) {
       return TEXTS[err.code];
     }
     const raw = errorMessage(err);

@@ -120,7 +120,7 @@ test('Discord Bot: ADMIN completes zero-friction setup, connects channels, tests
   await wizard.getByText('Bot-Extras (Slash-Commands & Team-Review)').click();
   await wizard.locator('#dbw-extra-channel').fill('800100200300400001');
   await wizard.getByRole('button', { name: 'Bot-Extras speichern' }).click();
-  await expect(wizard.getByText(/Bot-Extras gespeichert|gespeichert/)).toBeVisible();
+  await expect(wizard.getByText('Bot-Extras gespeichert.')).toBeVisible();
   await wizard.getByRole('button', { name: 'Test-Review-Karte senden' }).click();
   await expect(wizard.getByText(/Test-Review-Karte gesendet/)).toBeVisible();
 
@@ -153,7 +153,7 @@ test('Discord Webhook (Legacy): still connects cleanly via switcher', async ({ p
   await page.getByLabel('Anzeigename').fill('Discord News');
   await page
     .getByLabel('Webhook-Adresse')
-    .fill('https://discord.com/api/webhooks/123456789/secret-webhook-token');
+    .fill('https://discord.example/api/webhooks/123456789/mock-webhook-placeholder');
   await page.getByRole('button', { name: 'Konto verbinden' }).click();
 
   await expect(page.getByText('Konto Discord News verbunden')).toBeVisible();

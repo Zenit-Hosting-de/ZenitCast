@@ -1,6 +1,8 @@
 import { inject } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
-import { Session } from './session';
+import { Session, safeReturnUrl } from './session';
+
+export { safeReturnUrl } from './session';
 
 /** Sends every page to /setup while the first setup is not done. */
 export const setupGuard: CanActivateFn = async () => {
@@ -35,7 +37,9 @@ export const authGuard: CanActivateFn = async (_route, state) => {
   } catch {
     user = null;
   }
-  return user ? true : router.createUrlTree(['/login'], { queryParams: { returnUrl: state.url } });
+  return user
+    ? true
+    : router.createUrlTree(['/login'], { queryParams: { returnUrl: safeReturnUrl(state.url) } });
 };
 
 /** The login page redirects logged-in users to the overview. */

@@ -73,6 +73,40 @@ function isHttpsUrl(value: string): boolean {
   }
 }
 
+function isSafeOAuthUrl(value: string): boolean {
+  if (!value || value.trim() !== value) {
+    return false;
+  }
+  if (value.startsWith('/')) {
+    if (value.startsWith('//') || value.includes('\\')) {
+      return false;
+    }
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if (code <= 0x1f || code === 0x7f) {
+        return false;
+      }
+    }
+    return true;
+  }
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'https:') {
+      return parsed.hostname.length > 0;
+    }
+    if (parsed.protocol === 'http:') {
+      return (
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === '[::1]'
+      );
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 /** Platform accounts: connect via webhook, app password or OAuth; OAuth apps; test and disconnect. */
 
 @Component({
@@ -325,12 +359,13 @@ function isHttpsUrl(value: string): boolean {
             <div class="acc-toggle-row">
               <div class="acc-toggle-label">
                 <span id="acc-ds-embed-label">Rich Embed</span>
-                <span class="acc-toggle-hint body-sm">
+                <span id="acc-ds-embed-hint" class="acc-toggle-hint body-sm">
                   Sendet Beiträge als formatierte Karte mit Titel, Bild und Footer.
                 </span>
               </div>
               <z-toggle
                 ariaLabelledby="acc-ds-embed-label"
+                ariaDescribedby="acc-ds-embed-hint"
                 [checked]="dsUseEmbed()"
                 (checkedChange)="dsUseEmbed.set($event)"
               />
@@ -377,12 +412,13 @@ function isHttpsUrl(value: string): boolean {
               <div class="acc-toggle-row">
                 <div class="acc-toggle-label">
                   <span id="acc-ds-crosspost-label">Auto-Crosspost</span>
-                  <span class="acc-toggle-hint body-sm">
+                  <span id="acc-ds-crosspost-hint" class="acc-toggle-hint body-sm">
                     Veröffentlicht Beiträge in Announcement-Kanälen automatisch an Follower-Server.
                   </span>
                 </div>
                 <z-toggle
                   ariaLabelledby="acc-ds-crosspost-label"
+                  ariaDescribedby="acc-ds-crosspost-hint"
                   [checked]="dsAutoCrosspost()"
                   (checkedChange)="dsAutoCrosspost.set($event)"
                 />
@@ -393,12 +429,13 @@ function isHttpsUrl(value: string): boolean {
               <div class="acc-toggle-row">
                 <div class="acc-toggle-label">
                   <span id="acc-ds-thread-label">Auto-Thread</span>
-                  <span class="acc-toggle-hint body-sm">
+                  <span id="acc-ds-thread-hint" class="acc-toggle-hint body-sm">
                     Eröffnet unter jedem Post automatisch einen Diskussions-Thread.
                   </span>
                 </div>
                 <z-toggle
                   ariaLabelledby="acc-ds-thread-label"
+                  ariaDescribedby="acc-ds-thread-hint"
                   [checked]="dsAutoThread()"
                   (checkedChange)="dsAutoThread.set($event)"
                 />
@@ -458,12 +495,13 @@ function isHttpsUrl(value: string): boolean {
             <div class="acc-toggle-row">
               <div class="acc-toggle-label">
                 <span id="acc-ds-everyone-label">Erlaube &#64;everyone/&#64;here</span>
-                <span class="acc-toggle-hint body-sm">
+                <span id="acc-ds-everyone-hint" class="acc-toggle-hint body-sm">
                   Standardmäßig deaktiviert zum Schutz vor ungewollten Massen-Pings.
                 </span>
               </div>
               <z-toggle
                 ariaLabelledby="acc-ds-everyone-label"
+                ariaDescribedby="acc-ds-everyone-hint"
                 [checked]="dsAllowEveryoneMentions()"
                 (checkedChange)="dsAllowEveryoneMentions.set($event)"
               />
@@ -853,6 +891,9 @@ export class AccountsPage implements OnInit {
   }
 
   protected authLabel(p: PlatformInfo): string {
+    if (p.id === 'discord') {
+      return 'Bot / Webhook';
+    }
     return AUTH_LABELS[p.auth] ?? p.auth;
   }
 
@@ -1000,6 +1041,9 @@ export class AccountsPage implements OnInit {
   protected setDiscordMode(mode: string): void {
     if (mode === 'bot' || mode === 'webhook') {
       this.discordMode.set(mode);
+      if (mode === 'bot') {
+        this.webhookUrl.set('');
+      }
       this.formError.set('');
       this.fieldErrors.set({});
     }
@@ -1114,6 +1158,10 @@ export class AccountsPage implements OnInit {
     try {
       if (p.auth === 'oauth') {
         const { authorizeUrl } = await this.api.startOAuth(p.id, { displayName, settings });
+        if (!isSafeOAuthUrl(authorizeUrl)) {
+          this.formError.set('Die Weiterleitungs-URL des Anbieters ist ungültig oder unsicher.');
+          return;
+        }
         globalThis.location.assign(authorizeUrl);
         return;
       }

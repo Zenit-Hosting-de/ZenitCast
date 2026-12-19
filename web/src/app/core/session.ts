@@ -5,6 +5,43 @@ import { ApiClient, ApiError } from './api-client';
 import { Role, SetupRequest, User } from './models';
 
 /**
+ * Ensures a return URL stays on this origin and avoids auth/setup redirect loops.
+ * Rejects protocol-relative URLs, backslashes, control characters and absolute URLs.
+ */
+export function safeReturnUrl(url: string | null | undefined): string {
+  if (!url || !url.startsWith('/') || url.startsWith('//') || url.includes('\\')) {
+    return '/';
+  }
+  if (url !== url.trim()) {
+    return '/';
+  }
+  for (let i = 0; i < url.length; i++) {
+    const code = url.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return '/';
+    }
+  }
+  try {
+    const parsed = new URL(url, 'http://local.invalid');
+    if (parsed.origin !== 'http://local.invalid') {
+      return '/';
+    }
+    const path = parsed.pathname;
+    if (
+      path === '/login' ||
+      path.startsWith('/login/') ||
+      path === '/setup' ||
+      path.startsWith('/setup/')
+    ) {
+      return '/';
+    }
+  } catch {
+    return '/';
+  }
+  return url;
+}
+
+/**
  * Holds the logged-in user, the CSRF token and the setup state. Both checks are
  * cached; guards call them on every navigation.
  */
@@ -33,7 +70,7 @@ export class Session {
         this.clear();
         this.userRequest = Promise.resolve(null);
         void this.router.navigate(['/login'], {
-          queryParams: { returnUrl: this.router.url },
+          queryParams: { returnUrl: safeReturnUrl(this.router.url) },
         });
       }
     });

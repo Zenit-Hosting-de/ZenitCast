@@ -108,20 +108,64 @@ function safeHttpsUrl(value: string | undefined): string | null {
   ],
   styles: [
     `
-      .dbw-root {
+      .dbw-root,
+      .dbw-step,
+      .dbw-stepper,
+      .dbw-stack,
+      .dbw-channel-list,
+      .dbw-empty-state {
         display: grid;
-        gap: var(--space-5);
         min-width: 0;
       }
+      .dbw-root {
+        gap: var(--space-5);
+      }
       .dbw-root .app-form,
-      .dbw-root .app-row > z-field {
+      .dbw-root .app-row > z-field,
+      .dbw-stack > * {
         min-width: 0;
+      }
+      .dbw-stack {
+        gap: var(--space-1);
+      }
+      .dbw-g2 {
+        gap: var(--space-2);
+      }
+      .dbw-g3 {
+        gap: var(--space-3);
+      }
+      .dbw-m0 {
+        margin: 0;
+      }
+      .dbw-b {
+        font-weight: 600;
+      }
+      .dbw-wrap {
+        overflow-wrap: anywhere;
+      }
+      .dbw-sm {
+        font-size: 0.875rem;
+      }
+      .dbw-xs {
+        font-size: 0.75rem;
+      }
+      .dbw-box {
+        padding: var(--space-3);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        min-width: 0;
+      }
+      .dbw-step {
+        gap: var(--space-4);
+        padding: var(--space-4);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--surface-raised);
       }
       .dbw-stepper {
         list-style: none;
-        margin: 0;
         padding: 0;
-        display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: var(--space-2);
       }
@@ -129,132 +173,75 @@ function safeHttpsUrl(value: string | undefined): string | null {
         display: flex;
         align-items: center;
         gap: var(--space-2);
-        padding: var(--space-2) var(--space-3);
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface);
+        padding-block: var(--space-2);
         color: var(--text-muted);
-        min-width: 0;
       }
-      .dbw-stepper-item--active {
+      .dbw-active,
+      .dbw-tag-chip[aria-pressed='true'] {
         border-color: var(--accent);
         background: var(--accent-subtle);
-        color: var(--text);
       }
-      .dbw-stepper-item--done {
+      .dbw-done {
         border-color: var(--success);
         background: var(--success-subtle);
+      }
+      .dbw-active,
+      .dbw-done,
+      .dbw-num,
+      .dbw-avatar-fallback,
+      .dbw-tag-chip {
         color: var(--text);
       }
-      .dbw-stepper-num {
-        inline-size: var(--space-5);
-        block-size: var(--space-5);
+      .dbw-num,
+      .dbw-avatar,
+      .dbw-avatar-fallback {
+        border: 0.0625rem solid var(--border);
         border-radius: var(--radius-full);
+        flex-shrink: 0;
+      }
+      .dbw-num,
+      .dbw-avatar-fallback {
         display: grid;
         place-items: center;
-        flex-shrink: 0;
-        font-size: 0.875rem;
         font-weight: 600;
-        background: var(--surface-raised);
-        border: 0.0625rem solid var(--border);
-        color: var(--text);
       }
-      .dbw-stepper-meta {
-        display: grid;
-        gap: 0.125rem;
-        min-width: 0;
-      }
-      .dbw-stepper-label {
+      .dbw-num {
+        inline-size: var(--space-5);
+        block-size: var(--space-5);
         font-size: 0.875rem;
-        font-weight: 600;
-        overflow-wrap: anywhere;
-      }
-      .dbw-stepper-state {
-        font-size: 0.75rem;
-        color: var(--text-muted);
-      }
-      .dbw-step {
-        display: grid;
-        gap: var(--space-4);
-        padding: var(--space-4);
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-md);
         background: var(--surface-raised);
-        min-width: 0;
       }
-      .dbw-step-header {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
+      .dbw-avatar,
+      .dbw-avatar-fallback {
+        inline-size: 2.5rem;
+        block-size: 2.5rem;
+      }
+      .dbw-avatar {
+        object-fit: cover;
+      }
+      .dbw-avatar-fallback {
+        background: var(--accent-subtle);
+      }
+      .dbw-between {
         justify-content: space-between;
-        gap: var(--space-2);
         min-width: 0;
       }
       .dbw-step-title {
-        margin: 0;
         font-size: 1.05rem;
-        font-weight: 600;
-        color: var(--text);
-        min-width: 0;
         flex: 1 1 12rem;
-        overflow-wrap: anywhere;
+        min-width: 0;
       }
       .dbw-guide {
-        margin: 0;
         padding-inline-start: var(--space-5);
-        display: grid;
-        gap: var(--space-1);
-        color: var(--text-muted);
       }
-      .dbw-guide a {
-        color: var(--accent-text);
-      }
-      .dbw-bot-card {
+      .dbw-row {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: var(--space-3);
-        padding: var(--space-3);
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface);
-      }
-      .dbw-avatar {
-        inline-size: 2.5rem;
-        block-size: 2.5rem;
-        border-radius: var(--radius-full);
-        object-fit: cover;
-        flex-shrink: 0;
-        border: 0.0625rem solid var(--border);
-      }
-      .dbw-avatar-fallback {
-        inline-size: 2.5rem;
-        block-size: 2.5rem;
-        border-radius: var(--radius-full);
-        display: grid;
-        place-items: center;
-        background: var(--accent-subtle);
-        color: var(--text);
-        font-weight: 600;
-        flex-shrink: 0;
-        border: 0.0625rem solid var(--border);
       }
       .dbw-bot-meta {
-        display: grid;
-        gap: var(--space-1);
-        min-width: 0;
         flex: 1 1 14rem;
-      }
-      .dbw-bot-name {
-        font-weight: 600;
-        color: var(--text);
-        overflow-wrap: anywhere;
-      }
-      .dbw-badges {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--space-2);
-        align-items: center;
       }
       .dbw-copy-row {
         display: flex;
@@ -267,49 +254,19 @@ function safeHttpsUrl(value: string | undefined): string | null {
         flex: 1 1 18rem;
         min-width: 0;
       }
-      .dbw-controls {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--space-3);
-        align-items: center;
-      }
-      .dbw-filters {
-        display: grid;
-        gap: var(--space-3);
-        min-width: 0;
-      }
-      .dbw-filters > * {
-        min-width: 0;
-      }
-      .dbw-summary-bar {
-        display: grid;
-        gap: var(--space-2);
-        padding: var(--space-3);
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface);
-        min-width: 0;
-      }
-      .dbw-summary-head {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-2);
-        color: var(--text);
-        font-size: 0.875rem;
+      .dbw-meter,
+      .dbw-meter-fill {
+        border-radius: var(--radius-full);
       }
       .dbw-meter {
         inline-size: 100%;
         block-size: var(--space-2);
-        border-radius: var(--radius-full);
         background: var(--surface-raised);
         border: 0.0625rem solid var(--border);
         overflow: hidden;
       }
       .dbw-meter-fill {
         block-size: 100%;
-        border-radius: var(--radius-full);
         background: var(--success);
         transition: inline-size 160ms ease;
       }
@@ -321,99 +278,32 @@ function safeHttpsUrl(value: string | undefined): string | null {
       }
       .dbw-channel-list {
         list-style: none;
-        margin: 0;
         padding: var(--space-1);
-        display: grid;
         gap: var(--space-2);
         max-block-size: 26rem;
         overflow-y: auto;
       }
-      .dbw-channel-item {
-        display: grid;
-        gap: var(--space-2);
-        padding: var(--space-3);
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface);
-        min-width: 0;
-      }
-      .dbw-channel-item--selected {
-        border-color: var(--accent);
-        background: var(--accent-subtle);
-      }
-      .dbw-channel-main {
+      .dbw-ch-main,
+      .dbw-ch-left {
         display: flex;
-        flex-wrap: wrap;
         align-items: flex-start;
+      }
+      .dbw-ch-main {
+        flex-wrap: wrap;
         justify-content: space-between;
         gap: var(--space-3);
       }
-      .dbw-channel-left {
-        display: flex;
-        align-items: flex-start;
+      .dbw-ch-left {
         gap: var(--space-2);
-        min-width: 0;
         flex: 1 1 16rem;
-      }
-      .dbw-channel-info {
-        display: grid;
-        gap: var(--space-1);
         min-width: 0;
-      }
-      .dbw-channel-title {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-        font-weight: 600;
-        color: var(--text);
-        overflow-wrap: anywhere;
-      }
-      .dbw-channel-topic {
-        margin: 0;
-        color: var(--text-muted);
-        overflow-wrap: anywhere;
-      }
-      .dbw-channel-actions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-      }
-      .dbw-options-box {
-        display: grid;
-        gap: var(--space-3);
-        padding: var(--space-3);
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface);
-        min-width: 0;
-      }
-      .dbw-toggle-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-3);
-        flex-wrap: wrap;
       }
       .dbw-toggle-row > z-toggle {
         flex-shrink: 0;
       }
       .dbw-toggle-label {
-        display: grid;
         gap: 0.125rem;
-        color: var(--text);
         flex: 1 1 12rem;
-        min-width: 0;
-      }
-      .dbw-toggle-hint {
-        color: var(--text-muted);
-        font-size: 0.875rem;
-      }
-      .dbw-tag-chips {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--space-2);
       }
       .dbw-tag-chip {
         display: inline-flex;
@@ -423,7 +313,6 @@ function safeHttpsUrl(value: string | undefined): string | null {
         border: 0.0625rem solid var(--border-control);
         border-radius: var(--radius-full);
         background: var(--surface-raised);
-        color: var(--text);
         padding: var(--space-1) var(--space-3);
         font: inherit;
         cursor: pointer;
@@ -431,68 +320,33 @@ function safeHttpsUrl(value: string | undefined): string | null {
       .dbw-tag-chip:hover {
         background: var(--surface-hover);
       }
-      .dbw-tag-chip[aria-pressed='true'] {
-        border-color: var(--accent);
-        background: var(--accent-subtle);
-      }
-      .dbw-tag-chip:focus-visible {
-        outline: 0.125rem solid var(--focus);
-        outline-offset: 0.125rem;
-      }
-      .dbw-subheading {
-        margin: 0;
+      .dbw-sub {
         font-size: 0.95rem;
-        font-weight: 600;
-        color: var(--text);
       }
-      .dbw-status-line {
-        margin: 0;
-        color: var(--text-muted);
-      }
-      .dbw-status-line--ok {
+      .dbw-ok {
         color: var(--success);
       }
-      .dbw-status-line--err {
+      .dbw-err {
         color: var(--danger);
       }
-      .dbw-link {
-        color: var(--accent-text);
-      }
-      .dbw-action-link {
-        text-decoration: none;
-      }
-      .dbw-empty {
-        margin: 0;
-        color: var(--text-muted);
-      }
       .dbw-empty-state {
-        display: grid;
         gap: var(--space-3);
         padding: var(--space-4);
         border: 0.0625rem dashed var(--border-control);
         border-radius: var(--radius-sm);
         background: var(--surface);
         justify-items: start;
-        min-width: 0;
       }
-      .dbw-empty-title {
-        margin: 0;
-        font-weight: 600;
-        color: var(--text);
-      }
-      .dbw-focus-target:focus {
+      .dbw-focus:focus {
         outline: none;
       }
-      .dbw-focus-target:focus-visible {
+      .dbw-tag-chip:focus-visible,
+      .dbw-focus:focus-visible {
         outline: 0.125rem solid var(--focus);
         outline-offset: 0.125rem;
-        border-radius: var(--radius-sm);
       }
-      .dbw-test-result {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
+      .dbw-focus:focus-visible {
+        border-radius: var(--radius-sm);
       }
       @media (width < 32rem) {
         .dbw-root {
@@ -501,44 +355,38 @@ function safeHttpsUrl(value: string | undefined): string | null {
         .dbw-stepper {
           grid-template-columns: minmax(0, 1fr);
         }
-        .dbw-step {
+        .dbw-step,
+        .dbw-empty-state {
           padding: var(--space-3);
           gap: var(--space-3);
         }
-        .dbw-copy-row {
+        .dbw-copy-row,
+        .dbw-row,
+        .dbw-ch-main {
           flex-direction: column;
           align-items: stretch;
         }
-        .dbw-copy-row > z-field {
+        .dbw-copy-row > z-field,
+        .dbw-ch-left {
           flex: 1 1 auto;
         }
         .dbw-copy-row > button,
-        .dbw-controls > button,
-        .dbw-controls > a,
-        .dbw-channel-actions > button {
+        .dbw-row > button,
+        .dbw-row > a,
+        .dbw-ch-act > button {
           inline-size: 100%;
           justify-content: center;
         }
-        .dbw-controls {
-          flex-direction: column;
-          align-items: stretch;
-        }
-        .dbw-channel-main {
-          flex-direction: column;
-          align-items: stretch;
+        .dbw-ch-main {
           gap: var(--space-2);
         }
-        .dbw-channel-left {
-          flex: 1 1 auto;
-        }
-        .dbw-channel-actions {
+        .dbw-ch-act {
           inline-size: 100%;
         }
         .dbw-channel-list {
           max-block-size: 22rem;
         }
         .dbw-empty-state {
-          padding: var(--space-3);
           justify-items: stretch;
         }
       }
@@ -564,43 +412,43 @@ function safeHttpsUrl(value: string | undefined): string | null {
         </z-alert>
       } @else {
         @if (isAdmin()) {
-          <ol class="dbw-stepper" aria-label="Einrichtungsfortschritt" data-testid="dbw-stepper">
+          <ol class="dbw-stepper dbw-m0" aria-label="Einrichtungsfortschritt" data-testid="dbw-stepper">
             <li
-              class="dbw-stepper-item"
-              [class.dbw-stepper-item--done]="step1Done()"
-              [class.dbw-stepper-item--active]="!step1Done()"
+              class="dbw-box dbw-stepper-item"
+              [class.dbw-done]="step1Done()"
+              [class.dbw-active]="!step1Done()"
               [attr.aria-current]="!step1Done() ? 'step' : null"
             >
-              <span class="dbw-stepper-num" aria-hidden="true">{{ step1Done() ? '✓' : '1' }}</span>
-              <span class="dbw-stepper-meta">
-                <span class="dbw-stepper-label">Bot verbinden</span>
-                <span class="dbw-stepper-state">{{ step1Done() ? 'Fertig' : 'Aktuell' }}</span>
+              <span class="dbw-num" aria-hidden="true">{{ step1Done() ? '✓' : '1' }}</span>
+              <span class="dbw-stack">
+                <span class="dbw-sm dbw-b dbw-wrap">Bot verbinden</span>
+                <span class="dbw-xs z-muted">{{ step1Done() ? 'Fertig' : 'Aktuell' }}</span>
               </span>
             </li>
             <li
-              class="dbw-stepper-item"
-              [class.dbw-stepper-item--done]="step2Done()"
-              [class.dbw-stepper-item--active]="step1Done() && !step2Done()"
+              class="dbw-box dbw-stepper-item"
+              [class.dbw-done]="step2Done()"
+              [class.dbw-active]="step1Done() && !step2Done()"
               [attr.aria-current]="step1Done() && !step2Done() ? 'step' : null"
             >
-              <span class="dbw-stepper-num" aria-hidden="true">{{ step2Done() ? '✓' : '2' }}</span>
-              <span class="dbw-stepper-meta">
-                <span class="dbw-stepper-label">Server einladen</span>
-                <span class="dbw-stepper-state">
+              <span class="dbw-num" aria-hidden="true">{{ step2Done() ? '✓' : '2' }}</span>
+              <span class="dbw-stack">
+                <span class="dbw-sm dbw-b dbw-wrap">Server einladen</span>
+                <span class="dbw-xs z-muted">
                   {{ step2Done() ? 'Fertig' : step1Done() ? 'Aktuell' : 'Offen' }}
                 </span>
               </span>
             </li>
             <li
-              class="dbw-stepper-item"
-              [class.dbw-stepper-item--done]="step3Done()"
-              [class.dbw-stepper-item--active]="step2Done() && !step3Done()"
+              class="dbw-box dbw-stepper-item"
+              [class.dbw-done]="step3Done()"
+              [class.dbw-active]="step2Done() && !step3Done()"
               [attr.aria-current]="step2Done() && !step3Done() ? 'step' : null"
             >
-              <span class="dbw-stepper-num" aria-hidden="true">{{ step3Done() ? '✓' : '3' }}</span>
-              <span class="dbw-stepper-meta">
-                <span class="dbw-stepper-label">Kanäle verbinden</span>
-                <span class="dbw-stepper-state">
+              <span class="dbw-num" aria-hidden="true">{{ step3Done() ? '✓' : '3' }}</span>
+              <span class="dbw-stack">
+                <span class="dbw-sm dbw-b dbw-wrap">Kanäle verbinden</span>
+                <span class="dbw-xs z-muted">
                   @if (step3Done()) {
                     {{ connectedCount() === 1 ? '1 verbunden' : connectedCount() + ' verbunden' }}
                   } @else if (step2Done()) {
@@ -616,8 +464,8 @@ function safeHttpsUrl(value: string | undefined): string | null {
 
         <!-- Schritt 1: Bot verbinden / Read-only Status für Nicht-Admins -->
         <section class="dbw-step" aria-labelledby="dbw-step1-heading">
-          <div class="dbw-step-header">
-            <h3 class="dbw-step-title" id="dbw-step1-heading">
+          <div class="z-cluster dbw-between">
+            <h3 class="dbw-step-title dbw-m0 dbw-b dbw-wrap" id="dbw-step1-heading">
               {{
                 isAdmin() ? 'Schritt 1 — Bot einmalig verbinden (~30 Sek.)' : 'Discord-Bot-Status'
               }}
@@ -636,21 +484,21 @@ function safeHttpsUrl(value: string | undefined): string | null {
           }
 
           @if (status(); as st) {
-            <div class="dbw-bot-card" data-testid="discord-bot-status-card">
+            <div class="dbw-box dbw-row" data-testid="discord-bot-status-card">
               @if (safeUrl(st.botUser?.avatarUrl); as avatar) {
                 <img class="dbw-avatar" [src]="avatar" alt="" />
               } @else {
                 <div class="dbw-avatar-fallback" aria-hidden="true">{{ botInitial() }}</div>
               }
-              <div class="dbw-bot-meta">
-                <span class="dbw-bot-name">
+              <div class="dbw-stack dbw-bot-meta">
+                <span class="dbw-b dbw-wrap">
                   @if (st.configured) {
                     {{ st.botUser?.globalName || st.botUser?.username || 'Discord-Bot' }}
                   } @else {
                     Noch kein Discord-Bot verbunden
                   }
                 </span>
-                <div class="dbw-badges">
+                <div class="z-cluster">
                   @if (st.configured) {
                     <z-badge status="info">{{ guildCountLabel() }}</z-badge>
                   }
@@ -672,11 +520,11 @@ function safeHttpsUrl(value: string | undefined): string | null {
           }
 
           @if (!isAdmin()) {
-            <p class="dbw-status-line">
+            <p class="dbw-m0 z-muted">
               Nur Admins können Bot-Token, Public Key und Kanal-Verbindungen verwalten.
             </p>
           } @else {
-            <ol class="dbw-guide">
+            <ol class="dbw-stack dbw-guide dbw-m0 z-muted">
               <li>
                 Öffne das
                 <a [href]="devPortalUrl" target="_blank" rel="noopener noreferrer"
@@ -712,7 +560,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
               </button>
             </div>
             @if (copyFeedback()) {
-              <p class="dbw-status-line" role="status" aria-live="polite">{{ copyFeedback() }}</p>
+              <p class="dbw-m0 z-muted" role="status" aria-live="polite">{{ copyFeedback() }}</p>
             }
 
             @if (deleteFeedback()) {
@@ -800,7 +648,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
                 <span class="z-field__error" role="alert">{{ configError() }}</span>
               }
 
-              <div class="dbw-controls">
+              <div class="dbw-row">
                 <button zBtn="primary" type="submit" [loading]="savingConfig()">
                   Speichern &amp; prüfen
                 </button>
@@ -827,9 +675,9 @@ function safeHttpsUrl(value: string | undefined): string | null {
 
             @if (testFeedback()) {
               <p
-                class="dbw-status-line"
-                [class.dbw-status-line--ok]="testOk() === true"
-                [class.dbw-status-line--err]="testOk() === false"
+                class="dbw-m0 z-muted"
+                [class.dbw-ok]="testOk() === true"
+                [class.dbw-err]="testOk() === false"
                 role="status"
                 aria-live="polite"
               >
@@ -842,20 +690,19 @@ function safeHttpsUrl(value: string | undefined): string | null {
         <!-- Schritt 2 & 3 + Extras: nur für Admins wenn Bot konfiguriert ist -->
         @if (isAdmin() && status()?.configured) {
           <section class="dbw-step" aria-labelledby="dbw-step2-heading">
-            <div class="dbw-step-header">
-              <h3 class="dbw-step-title" id="dbw-step2-heading">
+            <div class="z-cluster dbw-between">
+              <h3 class="dbw-step-title dbw-m0 dbw-b dbw-wrap" id="dbw-step2-heading">
                 Schritt 2 — Bot auf Server einladen (1 Klick)
               </h3>
             </div>
-            <p class="dbw-status-line">
+            <p class="dbw-m0 z-muted">
               Erteile dem Bot mit einem Klick die minimal nötigen Kanal-Rechte auf deinem
               Discord-Server. Danach kannst du die Serverliste sofort aktualisieren.
             </p>
-            <div class="dbw-controls">
+            <div class="dbw-row">
               @if (safeUrl(status()?.inviteUrl); as invite) {
                 <a
                   zBtn="primary"
-                  class="dbw-action-link"
                   [href]="invite"
                   target="_blank"
                   rel="noopener noreferrer"
@@ -875,8 +722,8 @@ function safeHttpsUrl(value: string | undefined): string | null {
           </section>
 
           <section class="dbw-step" aria-labelledby="dbw-step3-heading">
-            <div class="dbw-step-header">
-              <h3 class="dbw-step-title" id="dbw-step3-heading">
+            <div class="z-cluster dbw-between">
+              <h3 class="dbw-step-title dbw-m0 dbw-b dbw-wrap" id="dbw-step3-heading">
                 Schritt 3 — Kanäle per 1 Klick verbinden (Multi-Select)
               </h3>
               @if (selectedChannelIds().size > 0) {
@@ -893,12 +740,12 @@ function safeHttpsUrl(value: string | undefined): string | null {
             @if (loadingGuilds() && guilds().length === 0) {
               <app-loading label="Discord-Server werden geladen" />
             } @else if (guilds().length === 0) {
-              <p class="dbw-empty">
+              <p class="dbw-m0 z-muted">
                 Der Bot ist noch auf keinem Server. Lade ihn in Schritt 2 ein und klicke dann auf
                 „Server aktualisieren“.
               </p>
             } @else {
-              <div class="dbw-filters">
+              <div class="dbw-stack dbw-g3">
                 <z-field label="Discord-Server" for="dbw-guild">
                   <z-select>
                     <select
@@ -942,7 +789,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
               @if (channelsError()) {
                 <z-alert role="alert" status="danger" title="Kanäle nicht geladen" icon="error">
                   {{ channelsError() }}
-                  <div class="dbw-controls">
+                  <div class="dbw-row">
                     <button
                       zBtn="secondary"
                       size="sm"
@@ -958,13 +805,13 @@ function safeHttpsUrl(value: string | undefined): string | null {
                 <app-loading label="Kanäle werden geladen" />
               } @else if (channels().length === 0) {
                 <div class="dbw-empty-state" data-testid="dbw-empty-channels" role="status">
-                  <p class="dbw-empty-title">Keine beschreibbaren Kanäle auf diesem Server gefunden</p>
-                  <p class="dbw-empty">
+                  <p class="dbw-m0 dbw-b">Keine beschreibbaren Kanäle auf diesem Server gefunden</p>
+                  <p class="dbw-m0 z-muted">
                     Auf diesem Server gibt es aktuell keine Text-, Announcement- oder Forum-Kanäle,
                     die der Bot sehen kann. Prüfe die Rollen- und Kanal-Rechte in Discord (z. B.
                     „Kanäle ansehen“ und „Nachrichten senden“) und aktualisiere die Liste.
                   </p>
-                  <div class="dbw-controls">
+                  <div class="dbw-row">
                     <button
                       zBtn="secondary"
                       size="sm"
@@ -988,7 +835,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
                     In keinem der {{ channels().length }} gefundenen Kanäle hat der Bot aktuell
                     Sende-Rechte. Prüfe die fehlenden Berechtigungen in der Liste unten, passe sie
                     in Discord an und aktualisiere anschließend die Kanäle.
-                    <div class="dbw-controls">
+                    <div class="dbw-row">
                       <button
                         zBtn="secondary"
                         size="sm"
@@ -1001,8 +848,8 @@ function safeHttpsUrl(value: string | undefined): string | null {
                     </div>
                   </z-alert>
                 } @else {
-                  <div class="dbw-summary-bar" data-testid="dbw-channel-progress">
-                    <div class="dbw-summary-head">
+                  <div class="dbw-box dbw-stack dbw-g2" data-testid="dbw-channel-progress">
+                    <div class="z-cluster dbw-between dbw-sm">
                       <span>
                         <strong>{{ publishableChannelsCount() }}</strong> von
                         {{ channels().length }} Kanälen bereit
@@ -1034,12 +881,12 @@ function safeHttpsUrl(value: string | undefined): string | null {
 
                 @if (filteredChannels().length === 0) {
                   <div class="dbw-empty-state" data-testid="dbw-empty-filtered" role="status">
-                    <p class="dbw-empty-title">Keine passenden Kanäle gefunden</p>
-                    <p class="dbw-empty">
+                    <p class="dbw-m0 dbw-b">Keine passenden Kanäle gefunden</p>
+                    <p class="dbw-m0 z-muted">
                       Keiner der {{ channels().length }} Kanäle entspricht deinem aktuellen Filter.
                     </p>
                     @if (hasActiveChannelFilter()) {
-                      <div class="dbw-controls">
+                      <div class="dbw-row">
                         <button
                           zBtn="secondary"
                           size="sm"
@@ -1052,23 +899,23 @@ function safeHttpsUrl(value: string | undefined): string | null {
                     }
                   </div>
                 } @else {
-                  <ul class="dbw-channel-list" aria-label="Verfügbare Discord-Kanäle">
+                  <ul class="dbw-channel-list dbw-m0" aria-label="Verfügbare Discord-Kanäle">
                   @for (ch of filteredChannels(); track ch.id) {
                     <li
-                      class="dbw-channel-item"
-                      [class.dbw-channel-item--selected]="isChannelSelected(ch.id)"
+                      class="dbw-box dbw-stack dbw-g2"
+                      [class.dbw-active]="isChannelSelected(ch.id)"
                       [attr.data-channel-id]="ch.id"
                     >
-                      <div class="dbw-channel-main">
-                        <div class="dbw-channel-left">
+                      <div class="dbw-ch-main">
+                        <div class="dbw-ch-left">
                           <z-checkbox
                             [checked]="isChannelSelected(ch.id)"
                             [disabled]="!ch.canSend"
                             [ariaLabel]="'Kanal ' + ch.name + ' auswählen'"
                             (checkedChange)="toggleChannel(ch.id, $event)"
                           />
-                          <div class="dbw-channel-info">
-                            <div class="dbw-channel-title">
+                          <div class="dbw-stack">
+                            <div class="z-cluster dbw-b dbw-wrap">
                               <span aria-hidden="true">{{ prefix(ch.type) }}</span>
                               <span>{{ ch.name }}</span>
                               <z-badge status="neutral">{{ typeLabel(ch.type) }}</z-badge>
@@ -1077,21 +924,21 @@ function safeHttpsUrl(value: string | undefined): string | null {
                               }
                             </div>
                             @if (ch.topic) {
-                              <p class="dbw-channel-topic">{{ ch.topic }}</p>
+                              <p class="dbw-m0 dbw-wrap z-muted">{{ ch.topic }}</p>
                             }
-                            <div class="dbw-badges">
+                            <div class="z-cluster">
                               <z-badge [status]="permBadge(ch)" dot>
                                 {{ permLabel(ch) }}
                               </z-badge>
                               @if (ch.missingPermissions.length > 0) {
-                                <span class="dbw-toggle-hint">
+                                <span class="dbw-sm z-muted">
                                   Fehlt: {{ ch.missingPermissions.join(', ') }}
                                 </span>
                               }
                             </div>
                           </div>
                         </div>
-                        <div class="dbw-channel-actions">
+                        <div class="z-cluster dbw-ch-act">
                           <button
                             zBtn="secondary"
                             size="sm"
@@ -1107,11 +954,11 @@ function safeHttpsUrl(value: string | undefined): string | null {
                       </div>
 
                       @if (channelTestResult(ch.id); as res) {
-                        <div class="dbw-test-result">
+                        <div class="z-cluster">
                           <p
-                            class="dbw-status-line"
-                            [class.dbw-status-line--ok]="res.ok"
-                            [class.dbw-status-line--err]="!res.ok"
+                            class="dbw-m0 z-muted"
+                            [class.dbw-ok]="res.ok"
+                            [class.dbw-err]="!res.ok"
                             role="status"
                             aria-live="polite"
                           >
@@ -1122,7 +969,6 @@ function safeHttpsUrl(value: string | undefined): string | null {
                             @if (safeUrl(res.url); as msgUrl) {
                               —
                               <a
-                                class="dbw-link"
                                 [href]="msgUrl"
                                 target="_blank"
                                 rel="noopener noreferrer"
@@ -1153,13 +999,13 @@ function safeHttpsUrl(value: string | undefined): string | null {
                 }
 
                 @if (publishableChannelsCount() > 0) {
-                  <div class="dbw-options-box">
-                <h4 class="dbw-subheading">Optionen für ausgewählte Kanäle</h4>
+                  <div class="dbw-box dbw-stack dbw-g3">
+                <h4 class="dbw-m0 dbw-b dbw-sub">Optionen für ausgewählte Kanäle</h4>
 
-                <div class="dbw-toggle-row">
-                  <div class="dbw-toggle-label">
+                <div class="dbw-row dbw-between dbw-toggle-row">
+                  <div class="dbw-stack dbw-toggle-label">
                     <span id="dbw-opt-embed">Rich Embed</span>
-                    <span class="dbw-toggle-hint">
+                    <span class="dbw-sm z-muted">
                       Sendet Beiträge als formatierte Karte mit Titel, Bild und Footer.
                     </span>
                   </div>
@@ -1170,10 +1016,10 @@ function safeHttpsUrl(value: string | undefined): string | null {
                   />
                 </div>
 
-                <div class="dbw-toggle-row">
-                  <div class="dbw-toggle-label">
+                <div class="dbw-row dbw-between dbw-toggle-row">
+                  <div class="dbw-stack dbw-toggle-label">
                     <span id="dbw-opt-crosspost">Auto-Crosspost (Announcements)</span>
-                    <span class="dbw-toggle-hint">
+                    <span class="dbw-sm z-muted">
                       Veröffentlicht Beiträge in Announcement-Kanälen automatisch an
                       Follower-Server.
                     </span>
@@ -1185,10 +1031,10 @@ function safeHttpsUrl(value: string | undefined): string | null {
                   />
                 </div>
 
-                <div class="dbw-toggle-row">
-                  <div class="dbw-toggle-label">
+                <div class="dbw-row dbw-between dbw-toggle-row">
+                  <div class="dbw-stack dbw-toggle-label">
                     <span id="dbw-opt-thread">Auto-Thread (Text &amp; Announcement)</span>
-                    <span class="dbw-toggle-hint">
+                    <span class="dbw-sm z-muted">
                       Eröffnet unter jedem Post automatisch einen Diskussions-Thread.
                     </span>
                   </div>
@@ -1229,10 +1075,10 @@ function safeHttpsUrl(value: string | undefined): string | null {
 
                 @if (selectedForumTags().length > 0) {
                   <div>
-                    <p class="dbw-toggle-hint" id="dbw-forum-tags-label">
+                    <p class="dbw-sm z-muted" id="dbw-forum-tags-label">
                       Standard-Forum-Tags für ausgewählte Forum-Kanäle
                     </p>
-                    <div class="dbw-tag-chips" role="group" aria-labelledby="dbw-forum-tags-label">
+                    <div class="z-cluster" role="group" aria-labelledby="dbw-forum-tags-label">
                       @for (tag of selectedForumTags(); track tag.id) {
                         <button
                           type="button"
@@ -1266,7 +1112,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
               @if (connectSummary()) {
                 <z-alert
                   #connectSummaryRef
-                  class="dbw-focus-target"
+                  class="dbw-focus"
                   data-testid="dbw-connect-summary"
                   tabindex="-1"
                   role="status"
@@ -1279,7 +1125,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
               }
 
               @if (publishableChannelsCount() > 0) {
-                <div class="dbw-controls">
+                <div class="dbw-row">
                   <button
                     zBtn="primary"
                     type="button"
@@ -1300,15 +1146,15 @@ function safeHttpsUrl(value: string | undefined): string | null {
             summary="Slash-Commands synchronisieren, Review-Kanal & Berechtigungen festlegen"
           >
             <div class="dbw-root">
-              <div class="dbw-options-box">
-                <h4 class="dbw-subheading">Slash-Commands (/zenitcast)</h4>
+              <div class="dbw-box dbw-stack dbw-g3">
+                <h4 class="dbw-m0 dbw-b dbw-sub">Slash-Commands (/zenitcast)</h4>
                 <z-segment
                   [options]="syncScopes"
                   [value]="syncScope()"
                   (valueChange)="onSyncScopeChange($event)"
                   ariaLabel="Scope für Slash-Commands"
                 />
-                <div class="dbw-controls">
+                <div class="dbw-row">
                   <button
                     zBtn="secondary"
                     type="button"
@@ -1319,16 +1165,16 @@ function safeHttpsUrl(value: string | undefined): string | null {
                     Slash-Commands (/zenitcast) synchronisieren
                   </button>
                   @if (status()?.commandsSyncedAt; as syncedAt) {
-                    <span class="dbw-toggle-hint">
+                    <span class="dbw-sm z-muted">
                       Zuletzt synchronisiert: {{ formatDate(syncedAt) }}
                     </span>
                   }
                 </div>
                 @if (syncResult(); as sr) {
                   <p
-                    class="dbw-status-line"
-                    [class.dbw-status-line--ok]="sr.ok"
-                    [class.dbw-status-line--err]="!sr.ok"
+                    class="dbw-m0 z-muted"
+                    [class.dbw-ok]="sr.ok"
+                    [class.dbw-err]="!sr.ok"
                     role="status"
                     aria-live="polite"
                   >
@@ -1341,7 +1187,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
               </div>
 
               <form class="app-form" novalidate (submit)="$event.preventDefault(); saveExtras()">
-                <h4 class="dbw-subheading">Team-Review &amp; Standards</h4>
+                <h4 class="dbw-m0 dbw-b dbw-sub">Team-Review &amp; Standards</h4>
                 <div class="app-row app-row--top">
                   <z-field label="Review-Server-ID (optional)" for="dbw-extra-guild">
                     <input
@@ -1419,10 +1265,10 @@ function safeHttpsUrl(value: string | undefined): string | null {
                   />
                 </z-field>
 
-                <div class="dbw-toggle-row">
-                  <div class="dbw-toggle-label">
+                <div class="dbw-row dbw-between dbw-toggle-row">
+                  <div class="dbw-stack dbw-toggle-label">
                     <span id="dbw-extra-everyone">Erlaube &#64;everyone/&#64;here</span>
-                    <span class="dbw-toggle-hint">
+                    <span class="dbw-sm z-muted">
                       Standardmäßig deaktiviert zum Schutz vor ungewollten Massen-Pings.
                     </span>
                   </div>
@@ -1437,12 +1283,12 @@ function safeHttpsUrl(value: string | undefined): string | null {
                   <span class="z-field__error" role="alert">{{ extrasError() }}</span>
                 }
                 @if (extrasFeedback()) {
-                  <p class="dbw-status-line dbw-status-line--ok" role="status" aria-live="polite">
+                  <p class="dbw-m0 dbw-ok" role="status" aria-live="polite">
                     {{ extrasFeedback() }}
                   </p>
                 }
 
-                <div class="dbw-controls">
+                <div class="dbw-row">
                   <button zBtn="secondary" type="submit" [loading]="savingExtras()">
                     Bot-Extras speichern
                   </button>
@@ -1459,9 +1305,9 @@ function safeHttpsUrl(value: string | undefined): string | null {
                 </div>
                 @if (reviewTestResult(); as rtr) {
                   <p
-                    class="dbw-status-line"
-                    [class.dbw-status-line--ok]="rtr.ok"
-                    [class.dbw-status-line--err]="!rtr.ok"
+                    class="dbw-m0 z-muted"
+                    [class.dbw-ok]="rtr.ok"
+                    [class.dbw-err]="!rtr.ok"
                     role="status"
                     aria-live="polite"
                   >
@@ -1472,7 +1318,6 @@ function safeHttpsUrl(value: string | undefined): string | null {
                     @if (safeUrl(rtr.url); as msgUrl) {
                       —
                       <a
-                        class="dbw-link"
                         [href]="msgUrl"
                         target="_blank"
                         rel="noopener noreferrer"

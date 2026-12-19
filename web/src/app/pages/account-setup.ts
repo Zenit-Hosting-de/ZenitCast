@@ -26,7 +26,7 @@ const GUIDE = 'docs/USER_GUIDE.md, Abschnitt „10. Plattformen verbinden“';
 const SETUPS: Record<string, PlatformSetup> = {
   discord: {
     intro:
-      'Lege in Discord unter Servereinstellungen → Integrationen → Webhooks einen Webhook für den Zielkanal an und kopiere die URL.',
+      'Legacy-Webhook: Lege in Discord unter Servereinstellungen → Integrationen → Webhooks einen Webhook für den Zielkanal an und kopiere die URL. Für Auto-Thread, Crosspost und Buttons nutze den Discord Bot.',
     guide: 'Discord',
     needsClient: false,
     settings: [],

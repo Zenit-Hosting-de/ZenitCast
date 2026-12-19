@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { Api } from '../core/api';
 import { FETCH } from '../core/api-client';
 import { Role } from '../core/models';
 import { Session } from '../core/session';
@@ -438,5 +439,36 @@ describe('OverviewPage', () => {
     expect(arrows.every((a) => a.getAttribute('aria-hidden') === 'true')).toBe(true);
     const headings = [...el.querySelectorAll('h2')].map((h) => h.textContent?.trim());
     expect(headings).toContain('Kennzahlen');
+  });
+
+  it('guards NaN and Infinity dashboard metrics safely', async () => {
+    const fake = fakeFetch({});
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    vi.spyOn(TestBed.inject(Api), 'dashboard').mockResolvedValue({
+      ...fresh,
+      pendingReview: Number.NaN,
+      scheduled: Number.POSITIVE_INFINITY,
+      failed: Number.NEGATIVE_INFINITY,
+      newIdeas: Number.NaN,
+      accountsConnected: Number.POSITIVE_INFINITY,
+      workerAlive: true,
+      runningJobs: 0,
+      failedJobs: 0,
+      sources: 0,
+      scheduledNext: [],
+      recentPublications: [],
+      adapters: [],
+    });
+    const fixture = TestBed.createComponent(OverviewPage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).not.toContain('NaN');
+    expect(text).not.toContain('Infinity');
+    expect(text).not.toContain('∞');
   });
 });

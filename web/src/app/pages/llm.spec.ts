@@ -1,3 +1,4 @@
+import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
@@ -12,7 +13,7 @@ import {
   fakeFetch,
   jsonResponse,
 } from '../core/testing';
-import { LlmPage } from './llm';
+import { InstallDialog, LlmPage } from './llm';
 
 const editor: User = {
   id: 'u1',
@@ -472,5 +473,39 @@ describe('LlmPage actions', () => {
     expect(sent('POST', '/api/llm/jobs/j1/retry').length).toBe(1);
     finish(emptyResponse());
     await settle();
+  });
+});
+
+describe('InstallDialog', () => {
+  it('renders https vendor terms links and suppresses unsafe protocols', async () => {
+    const adapter = (termsUrl: string) => ({
+      id: 'claude',
+      displayName: 'Claude Code',
+      preset: 'claude',
+      enabled: true,
+      vendor: { name: 'Anthropic', termsUrl },
+      state: { adapter: 'claude', health: 'NOT_INSTALLED' as AdapterHealth, updatedAt: '' },
+    });
+    const renderDialog = async (termsUrl: string) => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: DIALOG_DATA, useValue: adapter(termsUrl) },
+          { provide: DialogRef, useValue: { close: vi.fn() } },
+        ],
+      });
+      const fixture = TestBed.createComponent(InstallDialog);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      return fixture.nativeElement as HTMLElement;
+    };
+
+    const safeEl = await renderDialog('https://example.invalid/terms');
+    const link = safeEl.querySelector('a');
+    expect(link?.getAttribute('href')).toBe('https://example.invalid/terms');
+    expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+
+    const unsafeEl = await renderDialog('javascript:alert(1)');
+    expect(unsafeEl.querySelector('a')).toBeNull();
   });
 });

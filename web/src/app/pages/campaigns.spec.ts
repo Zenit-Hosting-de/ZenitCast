@@ -586,4 +586,63 @@ describe('CampaignsPage actions', () => {
     await settle(fixture);
     expect(toast.success).toHaveBeenCalledWith('Kampagne Winter gelöscht');
   });
+
+  it('renders only valid http(s) publication links and drops unsafe or malformed URLs', async () => {
+    const el = await setup({
+      campaign,
+      byPlatform: [
+        {
+          platform: 'mastodon',
+          posts: 3,
+          impressions: 100,
+          clicks: 5,
+          likes: 1,
+          shares: 0,
+          comments: 0,
+        },
+      ],
+      posts: [
+        {
+          publication: {
+            id: 'p1',
+            draftId: 'd1',
+            platform: 'mastodon',
+            status: 'PUBLISHED',
+            externalUrl: 'https://mastodon.example/@zenit/1',
+            publishedAt: new Date().toISOString(),
+          },
+          draftText: 'Safe',
+          ideaTitle: '',
+        },
+        {
+          publication: {
+            id: 'p2',
+            draftId: 'd2',
+            platform: 'mastodon',
+            status: 'PUBLISHED',
+            externalUrl: 'javascript:alert(1)',
+            publishedAt: new Date().toISOString(),
+          },
+          draftText: 'Unsafe',
+          ideaTitle: '',
+        },
+        {
+          publication: {
+            id: 'p3',
+            draftId: 'd3',
+            platform: 'mastodon',
+            status: 'PUBLISHED',
+            externalUrl: 'https://',
+            publishedAt: new Date().toISOString(),
+          },
+          draftText: 'Malformed',
+          ideaTitle: '',
+        },
+      ],
+    });
+    const externalLinks = [...el.querySelectorAll('a[target="_blank"]')];
+    expect(externalLinks.length).toBe(1);
+    expect(externalLinks[0].getAttribute('href')).toBe('https://mastodon.example/@zenit/1');
+    expect(externalLinks[0].getAttribute('rel')).toBe('noopener noreferrer');
+  });
 });

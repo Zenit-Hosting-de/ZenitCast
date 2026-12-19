@@ -42,8 +42,48 @@ describe('ApiClient', () => {
 
   it('builds query strings and skips empty values', async () => {
     const { client, requests } = setup({ 'GET /api/ideas': () => jsonResponse([]) });
-    await client.get('/ideas', { query: { status: 'NEW', limit: 10, before: undefined, x: '' } });
-    expect(requests[0].url).toBe('/api/ideas?status=NEW&limit=10');
+    await client.get('/ideas', {
+      query: { status: 'NEW', limit: 10, offset: 0, before: undefined, x: '' },
+    });
+    expect(requests[0].url).toBe('/api/ideas?status=NEW&limit=10&offset=0');
+    expect(client.url('/ideas?status=NEW', { limit: 5 })).toBe('/api/ideas?status=NEW&limit=5');
+  });
+
+  it('normalizes HTTP methods and omits CSRF header on safe methods', async () => {
+    const { client, requests } = setup({
+      'OPTIONS /api/things': () => emptyResponse(),
+      'PATCH /api/things/1': () => emptyResponse(),
+    });
+    client.csrfToken.set('tok-123');
+    await client.request('options', '/things');
+    expect(requests[0].method).toBe('OPTIONS');
+    expect(requests[0].headers['X-CSRF-Token']).toBeUndefined();
+    await client.request('patch', '/things/1', { body: { a: 1 } });
+    expect(requests[1].method).toBe('PATCH');
+    expect(requests[1].headers['X-CSRF-Token']).toBe('tok-123');
+  });
+
+  it('rethrows AbortError without wrapping it as a network error', async () => {
+    const abortErr = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    TestBed.configureTestingModule({
+      providers: [{ provide: FETCH, useValue: () => Promise.reject(abortErr) }],
+    });
+    const client = TestBed.inject(ApiClient);
+    await expect(client.get('/drafts')).rejects.toBe(abortErr);
+  });
+
+  it('rethrows AbortError raised while reading an error response body', async () => {
+    const abortErr = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const fakeResponse = {
+      ok: false,
+      status: 500,
+      json: () => Promise.reject(abortErr),
+    } as unknown as Response;
+    TestBed.configureTestingModule({
+      providers: [{ provide: FETCH, useValue: () => Promise.resolve(fakeResponse) }],
+    });
+    const client = TestBed.inject(ApiClient);
+    await expect(client.get('/drafts')).rejects.toBe(abortErr);
   });
 
   it('maps API errors including validation details', async () => {
@@ -112,9 +152,13 @@ describe('ApiClient', () => {
     expect(err.code).toBe('network');
   });
 
-  it('calls the unauthorized handler on 401, but not for auth endpoints', async () => {
+  it('calls the unauthorized handler on 401, but not for auth or setup endpoints', async () => {
     const { client } = setup({
       'GET /api/drafts': () =>
+        jsonResponse({ error: { code: 'unauthorized', message: 'nope' } }, 401),
+      'GET /api/setup-check': () =>
+        jsonResponse({ error: { code: 'unauthorized', message: 'nope' } }, 401),
+      'GET /api/setup/status': () =>
         jsonResponse({ error: { code: 'unauthorized', message: 'nope' } }, 401),
       'GET /api/auth/me': () =>
         jsonResponse({ error: { code: 'unauthorized', message: 'nope' } }, 401),
@@ -122,9 +166,21 @@ describe('ApiClient', () => {
     const handler = vi.fn();
     client.onUnauthorized(handler);
     await client.get('/auth/me').catch(() => undefined);
+    await client.get('/setup/status').catch(() => undefined);
     expect(handler).not.toHaveBeenCalled();
     await client.get('/drafts').catch(() => undefined);
-    expect(handler).toHaveBeenCalledTimes(1);
+    await client.get('/setup-check').catch(() => undefined);
+    expect(handler).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not trigger the unauthorized handler on 403', async () => {
+    const { client } = setup({
+      'GET /api/users': () => jsonResponse({ error: { code: 'forbidden', message: 'nope' } }, 403),
+    });
+    const handler = vi.fn();
+    client.onUnauthorized(handler);
+    await expect(client.get('/users')).rejects.toMatchObject({ status: 403 });
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('sends multipart bodies without a JSON content type', async () => {

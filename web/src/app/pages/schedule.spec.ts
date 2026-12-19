@@ -167,7 +167,7 @@ async function renderPage(
   const sent = (method: string, url: string): RecordedRequest[] =>
     fake.requests.filter((r) => r.method === method && r.url.split('?')[0] === url);
   const toggle = () =>
-    el.querySelector('input[aria-label="Zeitslot Montag 18:00 aktiv"]') as HTMLInputElement;
+    el.querySelector('input[aria-label="Zeitslot X Montag 18:00 aktiv"]') as HTMLInputElement;
   return { fixture, el, buttons, click, sent, toggle, toast, zDialog };
 }
 
@@ -317,9 +317,12 @@ describe('SchedulePage actions', () => {
   });
 
   it('deletes a time slot after confirmation', async () => {
-    const { click, sent, zDialog } = await renderPage('ADMIN', {
+    const { buttons, click, sent, zDialog } = await renderPage('ADMIN', {
       'DELETE /api/slots/slot1': () => emptyResponse(),
     });
+    expect(buttons('Löschen')[0].textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Löschen Zeitslot X Montag 18:00',
+    );
     await click('Löschen');
     expect(zDialog.confirm).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Zeitslot löschen?' }),

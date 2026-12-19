@@ -1108,7 +1108,12 @@ export class SourcesPage {
     if (!url) {
       return null;
     }
-    return /^https?:\/\//i.test(url) ? url : null;
+    try {
+      const parsed = new URL(url);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+    } catch {
+      return null;
+    }
   }
 
   protected resetFilters(): void {
@@ -1193,7 +1198,7 @@ export class SourcesPage {
       const msg =
         n === 0
           ? `Keine neuen Einträge in ${source.name} (Stand unverändert).`
-          : `${formatNumber(n)} ${n === 1 ? 'neuer Eintrag' : 'neue Einträge'} aus ${source.name}`;
+          : `${safeNumber(n)} ${n === 1 ? 'neuer Eintrag' : 'neue Einträge'} aus ${source.name}`;
       this.pollFeedback.set({
         sourceId: source.id,
         kind: 'success',

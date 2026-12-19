@@ -2,6 +2,8 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -236,248 +238,52 @@ function formatFileSize(bytes: number): string {
   ],
   styles: [
     `
-      .ms-gallery {
-        display: grid;
-        gap: var(--space-4);
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 28ch), 1fr));
+      .ms-gallery{display:grid;gap:var(--space-4);grid-template-columns:repeat(auto-fit,minmax(min(100%,28ch),1fr))}
+      .ms-card,.ms-mux-row,.ms-dropzone,.ms-broken-image,.ms-pending,.ms-progress,.ms-error-stack,.ms-log-list,.ms-log-item{display:grid}
+      .ms-card{gap:var(--space-3);align-content:start;padding:var(--space-4);border:0.0625rem solid var(--border);border-radius:var(--radius-md);background:var(--surface);min-width:0}
+      .ms-card--selected{border-color:var(--success)}
+      .ms-preview,.ms-broken-image,.ms-source-thumb-fallback{display:grid;place-items:center}
+      .ms-preview{min-height:8rem;padding:var(--space-2);border-radius:var(--radius-sm);background:var(--surface-raised);overflow:hidden}
+      .ms-preview img,.ms-preview video{display:block;max-width:100%;max-height:18rem;border-radius:var(--radius-sm);object-fit:contain}
+      .ms-preview audio,.ms-broken-image,.ms-pending,.ms-progress-track{inline-size:100%}
+      .ms-broken-image,.ms-pending{text-align:center;color:var(--text-muted);gap:var(--space-2)}
+      .ms-broken-image{padding:var(--space-4);min-height:8rem;border:0.0625rem dashed var(--border);border-radius:var(--radius-sm)}
+      .ms-pending{justify-items:center;padding:var(--space-2)}
+      .ms-pending-row,.ms-progress-meta,.ms-card-actions,.ms-source-row,.ms-dropzone-row,.ms-toggle-wrap{display:flex;flex-wrap:wrap;align-items:center}
+      .ms-pending-row{justify-content:center;gap:var(--space-2)}
+      .ms-progress{gap:var(--space-1);inline-size:min(100%,24ch)}
+      .ms-progress-track{block-size:0.5rem;border:0.0625rem solid var(--border-control);border-radius:var(--radius-full);background:var(--bg);overflow:hidden}
+      .ms-progress-fill{block-size:100%;border-radius:var(--radius-full);background:var(--accent)}
+      .ms-progress-fill--indeterminate{inline-size:35%;opacity:0.75}
+      @media (prefers-reduced-motion:no-preference){
+        .ms-card{transition:border-color 0.15s ease}
+        .ms-progress-fill{transition:inline-size 0.25s ease}
+        .ms-progress-fill--indeterminate{animation:ms-progress-slide 1.4s ease-in-out infinite}
+        .ms-dropzone{transition:border-color 0.15s ease,background-color 0.15s ease,color 0.15s ease}
       }
-      .ms-card {
-        display: grid;
-        gap: var(--space-3);
-        align-content: start;
-        padding: var(--space-4);
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-md);
-        background: var(--surface);
-        min-width: 0;
-      }
-      .ms-card--selected {
-        border-color: var(--success);
-      }
-      .ms-preview {
-        display: grid;
-        place-items: center;
-        min-height: 8rem;
-        padding: var(--space-2);
-        border-radius: var(--radius-sm);
-        background: var(--surface-raised);
-        overflow: hidden;
-      }
-      .ms-preview img,
-      .ms-preview video {
-        display: block;
-        max-width: 100%;
-        max-height: 18rem;
-        border-radius: var(--radius-sm);
-        object-fit: contain;
-      }
-      .ms-preview audio {
-        width: 100%;
-      }
-      .ms-broken-image {
-        display: grid;
-        gap: var(--space-2);
-        place-items: center;
-        text-align: center;
-        padding: var(--space-4);
-        inline-size: 100%;
-        min-height: 8rem;
-        border: 0.0625rem dashed var(--border);
-        border-radius: var(--radius-sm);
-        color: var(--text-muted);
-      }
-      .ms-pending {
-        display: grid;
-        gap: var(--space-2);
-        justify-items: center;
-        text-align: center;
-        padding: var(--space-2);
-        color: var(--text-muted);
-        inline-size: 100%;
-      }
-      .ms-pending-row {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-wrap: wrap;
-        gap: var(--space-2);
-      }
-      .ms-progress {
-        display: grid;
-        gap: var(--space-1);
-        inline-size: min(100%, 24ch);
-      }
-      .ms-progress-track {
-        inline-size: 100%;
-        block-size: 0.5rem;
-        border: 0.0625rem solid var(--border-control);
-        border-radius: var(--radius-full);
-        background: var(--bg);
-        overflow: hidden;
-      }
-      .ms-progress-fill {
-        block-size: 100%;
-        border-radius: var(--radius-full);
-        background: var(--accent);
-      }
-      .ms-progress-fill--indeterminate {
-        inline-size: 35%;
-        opacity: 0.75;
-      }
-      @media (prefers-reduced-motion: no-preference) {
-        .ms-card {
-          transition: border-color 0.15s ease;
-        }
-        .ms-progress-fill {
-          transition: inline-size 0.25s ease;
-        }
-        .ms-progress-fill--indeterminate {
-          animation: ms-progress-slide 1.4s ease-in-out infinite;
-        }
-        .ms-dropzone {
-          transition:
-            border-color 0.15s ease,
-            background-color 0.15s ease,
-            color 0.15s ease;
-        }
-      }
-      @keyframes ms-progress-slide {
-        0% {
-          transform: translateX(-100%);
-        }
-        100% {
-          transform: translateX(300%);
-        }
-      }
-      .ms-progress-meta {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: var(--space-2);
-      }
-      .ms-error-stack {
-        display: grid;
-        gap: var(--space-1);
-      }
-      .ms-error-hint {
-        color: var(--text-muted);
-      }
-      .ms-log-list {
-        display: grid;
-        gap: var(--space-2);
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-      .ms-log-item {
-        display: grid;
-        gap: var(--space-1);
-        padding: var(--space-2);
-        background: var(--surface-raised);
-        border-radius: var(--radius-sm);
-      }
-      .ms-log-item--error {
-        border-inline-start: 0.25rem solid var(--danger);
-      }
-      .ms-card-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--space-2);
-        align-items: center;
-      }
-      .ms-source-thumb {
-        width: 3rem;
-        height: 3rem;
-        border-radius: var(--radius-sm);
-        object-fit: cover;
-      }
-      .ms-source-thumb-fallback {
-        display: grid;
-        place-items: center;
-        width: 3rem;
-        height: 3rem;
-        border: 0.0625rem dashed var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface-raised);
-        color: var(--text-muted);
-      }
-      .ms-source-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-3);
-      }
-      .ms-dropzone {
-        display: grid;
-        gap: var(--space-2);
-        padding: var(--space-3) var(--space-4);
-        border: 0.125rem dashed var(--border-control);
-        border-radius: var(--radius-md);
-        background: var(--surface-raised);
-        color: var(--text-muted);
-      }
-      .ms-dropzone:hover:not(.ms-dropzone--uploading) {
-        border-color: var(--text-muted);
-        color: var(--text);
-      }
-      .ms-dropzone--active {
-        border-style: solid;
-        border-color: var(--accent);
-        background: var(--accent-subtle);
-        color: var(--text);
-        outline: 0.125rem solid var(--accent);
-        outline-offset: 0.125rem;
-      }
-      .ms-dropzone--uploading {
-        border-style: solid;
-        border-color: var(--info);
-        background: var(--info-subtle);
-        color: var(--text);
-      }
-      .ms-dropzone--error {
-        border-style: solid;
-        border-color: var(--danger);
-        background: var(--danger-subtle);
-        color: var(--text);
-      }
-      .ms-dropzone:focus-within {
-        outline: 0.125rem solid var(--focus);
-        outline-offset: 0.125rem;
-      }
-      .ms-dropzone-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-3);
-      }
-      .ms-dropzone-icon {
-        color: var(--accent-text);
-        flex-shrink: 0;
-      }
-      .ms-dropzone-hint {
-        color: inherit;
-      }
-      .ms-dropzone-status {
-        margin: 0;
-        color: var(--text);
-      }
-      .ms-toggle-wrap {
-        display: inline-flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-      }
-      .ms-toggle-hint {
-        color: var(--text-muted);
-      }
-      .ms-mux-row {
-        display: grid;
-        gap: var(--space-2);
-        padding: var(--space-3);
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface-raised);
-      }
+      @keyframes ms-progress-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
+      .ms-progress-meta{justify-content:space-between;gap:var(--space-2)}
+      .ms-error-stack,.ms-log-item{gap:var(--space-1)}
+      .ms-error-hint,.ms-toggle-hint{color:var(--text-muted)}
+      .ms-log-list{gap:var(--space-2);margin:0;padding:0;list-style:none}
+      .ms-log-item{padding:var(--space-2);background:var(--surface-raised);border-radius:var(--radius-sm)}
+      .ms-log-item--error{border-inline-start:0.25rem solid var(--danger)}
+      .ms-card-actions,.ms-toggle-wrap{gap:var(--space-2)}
+      .ms-source-thumb,.ms-source-thumb-fallback{width:3rem;height:3rem;border-radius:var(--radius-sm)}
+      .ms-source-thumb{object-fit:cover}
+      .ms-source-thumb-fallback{border:0.0625rem dashed var(--border);background:var(--surface-raised);color:var(--text-muted)}
+      .ms-source-row,.ms-dropzone-row{gap:var(--space-3)}
+      .ms-dropzone{gap:var(--space-2);padding:var(--space-3) var(--space-4);border:0.125rem dashed var(--border-control);border-radius:var(--radius-md);background:var(--surface-raised);color:var(--text-muted)}
+      .ms-dropzone:hover:not(.ms-dropzone--uploading){border-color:var(--text-muted);color:var(--text)}
+      .ms-dropzone--active,.ms-dropzone--uploading,.ms-dropzone--error{border-style:solid;color:var(--text)}
+      .ms-dropzone--active{border-color:var(--accent);background:var(--accent-subtle);outline:0.125rem solid var(--accent);outline-offset:0.125rem}
+      .ms-dropzone--uploading{border-color:var(--info);background:var(--info-subtle)}
+      .ms-dropzone--error{border-color:var(--danger);background:var(--danger-subtle)}
+      .ms-dropzone:focus-within{outline:0.125rem solid var(--focus);outline-offset:0.125rem}
+      .ms-dropzone-icon{color:var(--accent-text);flex-shrink:0}
+      .ms-dropzone-status{margin:0;color:var(--text)}
+      .ms-toggle-wrap{display:inline-flex}
+      .ms-mux-row{gap:var(--space-2);padding:var(--space-3);border:0.0625rem solid var(--border);border-radius:var(--radius-sm);background:var(--surface-raised)}
     `,
   ],
   template: `
@@ -997,7 +803,9 @@ function formatFileSize(bytes: number): string {
                       (change)="audioMode.set($any($event.target).value)"
                     >
                       @for (opt of audioModeOptions; track opt.value) {
-                        <option [value]="opt.value">{{ opt.label }}</option>
+                        <option [value]="opt.value" [selected]="audioMode() === opt.value">
+                          {{ opt.label }}
+                        </option>
                       }
                     </select>
                   </z-select>
@@ -1015,9 +823,9 @@ function formatFileSize(bytes: number): string {
                         [value]="voiceId()"
                         (change)="voiceId.set($any($event.target).value)"
                       >
-                        <option value="">Standardstimme</option>
+                        <option value="" [selected]="!voiceId()">Standardstimme</option>
                         @for (v of voiceList(); track v.id) {
-                          <option [value]="v.id">
+                          <option [value]="v.id" [selected]="voiceId() === v.id">
                             {{ v.name }}
                             @if (v.language) {
                               ({{ v.language }})
@@ -1057,7 +865,9 @@ function formatFileSize(bytes: number): string {
                             (change)="audioMode.set($any($event.target).value)"
                           >
                             @for (opt of audioModeOptions; track opt.value) {
-                              <option [value]="opt.value">{{ opt.label }}</option>
+                              <option [value]="opt.value" [selected]="audioMode() === opt.value">
+                                {{ opt.label }}
+                              </option>
                             }
                           </select>
                         </z-select>
@@ -1075,9 +885,14 @@ function formatFileSize(bytes: number): string {
                               [value]="attachAudioAssetId()"
                               (change)="attachAudioAssetId.set($any($event.target).value)"
                             >
-                              <option value="">Keines</option>
+                              <option value="" [selected]="!attachAudioAssetId()">Keines</option>
                               @for (aud of readyAudios(); track aud.id) {
-                                <option [value]="aud.id">{{ aud.altText || aud.id }}</option>
+                                <option
+                                  [value]="aud.id"
+                                  [selected]="attachAudioAssetId() === aud.id"
+                                >
+                                  {{ aud.altText || aud.id }}
+                                </option>
                               }
                             </select>
                           </z-select>
@@ -1097,9 +912,9 @@ function formatFileSize(bytes: number): string {
                             [value]="voiceId()"
                             (change)="voiceId.set($any($event.target).value)"
                           >
-                            <option value="">Standardstimme</option>
+                            <option value="" [selected]="!voiceId()">Standardstimme</option>
                             @for (v of voiceList(); track v.id) {
-                              <option [value]="v.id">
+                              <option [value]="v.id" [selected]="voiceId() === v.id">
                                 {{ v.name }}
                                 @if (v.language) {
                                   ({{ v.language }})
@@ -1478,7 +1293,7 @@ function formatFileSize(bytes: number): string {
                         zBtn="secondary"
                         size="sm"
                         type="button"
-                        [disabled]="!altDirty(a) || savingAltId() === a.id"
+                        [disabled]="!altDirty(a) || savingAltId() !== null"
                         [loading]="savingAltId() === a.id"
                         (click)="saveAltText(a)"
                       >
@@ -1490,7 +1305,7 @@ function formatFileSize(bytes: number): string {
                       >
                         <z-checkbox
                           [checked]="a.selected"
-                          [disabled]="togglingId() === a.id"
+                          [disabled]="togglingId() !== null"
                           [ariaLabel]="selectCheckboxLabel(a)"
                           (checkedChange)="toggleSelected(a, $event)"
                         >
@@ -1548,7 +1363,7 @@ function formatFileSize(bytes: number): string {
                         zBtn="ghost"
                         size="sm"
                         type="button"
-                        [disabled]="deletingId() === a.id"
+                        [disabled]="deletingId() !== null"
                         [loading]="deletingId() === a.id"
                         (click)="confirmDelete(a)"
                       >
@@ -1607,6 +1422,7 @@ function formatFileSize(bytes: number): string {
 export class MediaStudio {
   private readonly api = inject(Api);
   private readonly dialog = inject(ZDialog);
+  private readonly injector = inject(Injector);
   private readonly toast = inject(ZToast);
   private readonly session = inject(Session);
   private readonly destroyRef = inject(DestroyRef);
@@ -2258,6 +2074,9 @@ export class MediaStudio {
     if (this.startingFlow() || !this.canStartGoogleFlow()) {
       return;
     }
+    const refId = this.flowReferenceAssetId();
+    const validRefId =
+      refId && this.readyImages().some((img) => img.id === refId) ? refId : undefined;
     const req: GoogleFlowRequest = {
       imagePrompt: this.flowImagePrompt().trim(),
       videoPrompt: this.flowVideoPrompt().trim(),
@@ -2268,7 +2087,7 @@ export class MediaStudio {
       aspectRatio: this.flowAspectRatio() || undefined,
       durationSeconds: this.flowDurationSeconds(),
       generateAudio: this.flowGenerateAudio(),
-      referenceAssetId: this.flowReferenceAssetId() || undefined,
+      referenceAssetId: validRefId,
     };
     this.startingFlow.set(true);
     try {
@@ -2307,9 +2126,7 @@ export class MediaStudio {
       this.altText.set(`Animiert: ${asset.altText}`);
     }
     this.targetValue.set('');
-    queueMicrotask(() => {
-      this.promptInput()?.nativeElement.focus();
-    });
+    this.focusPromptInput();
   }
 
   protected retryAsset(asset: MediaAsset): void {
@@ -2337,9 +2154,18 @@ export class MediaStudio {
         this.voiceId.set(asset.voiceId);
       }
     }
-    queueMicrotask(() => {
-      this.promptInput()?.nativeElement.focus();
-    });
+    this.focusPromptInput();
+  }
+
+  private focusPromptInput(): void {
+    afterNextRender(
+      () => {
+        if (!this.destroyed) {
+          this.promptInput()?.nativeElement.focus();
+        }
+      },
+      { injector: this.injector },
+    );
   }
 
   protected selectedMuxAudio(videoId: string): string {
@@ -2397,9 +2223,10 @@ export class MediaStudio {
     try {
       await this.api.updateMedia(current.id, { sortOrder: nextCurrentOrder });
       await this.api.updateMedia(neighbor.id, { sortOrder: nextNeighborOrder });
-      this.statusMessage.set(
-        `${this.kindLabel(current.kind)} nach ${delta < 0 ? 'oben' : 'unten'} verschoben.`,
-      );
+      const moveMessage = `${this.kindLabel(current.kind)} nach ${delta < 0 ? 'oben' : 'unten'} verschoben.`;
+      this.selectionAnnouncement.set('');
+      this.statusMessage.set(moveMessage);
+      this.selectionAnnouncement.set(moveMessage);
       this.mediaRes.reload();
       this.mediaChanged.emit();
     } catch (e) {
@@ -2435,7 +2262,9 @@ export class MediaStudio {
         this.aspectRatio.set(suggestion.aspectRatio);
       }
       if (suggestion.durationSeconds && suggestion.durationSeconds > 0) {
-        this.durationSeconds.set(suggestion.durationSeconds);
+        this.durationSeconds.set(
+          Math.min(Math.max(1, Math.round(suggestion.durationSeconds)), this.maxDuration()),
+        );
       }
       if (suggestion.voiceoverScript) {
         if (this.mode() === 'audio') {
@@ -2514,7 +2343,7 @@ export class MediaStudio {
       req.aspectRatio = this.aspectRatio() || undefined;
     }
     if (this.mode() === 'video') {
-      req.durationSeconds = this.durationSeconds();
+      req.durationSeconds = Math.min(Math.max(1, Math.round(this.durationSeconds())), this.maxDuration());
       if (this.sourceAssetId()) {
         req.sourceAssetId = this.sourceAssetId();
       }
@@ -2533,7 +2362,7 @@ export class MediaStudio {
       if (this.audioMode() === 'tts' && this.voiceId()) {
         req.voiceId = this.voiceId();
       } else if (this.audioMode() !== 'tts') {
-        req.durationSeconds = this.durationSeconds();
+        req.durationSeconds = Math.min(Math.max(1, Math.round(this.durationSeconds())), this.maxDuration());
       }
     }
 
@@ -2729,8 +2558,25 @@ export class MediaStudio {
           if (this.sourceAssetId() === asset.id) {
             this.sourceAssetId.set('');
           }
+          if (this.flowReferenceAssetId() === asset.id) {
+            this.flowReferenceAssetId.set('');
+          }
           if (this.attachAudioAssetId() === asset.id) {
             this.attachAudioAssetId.set('');
+          }
+          if (asset.id in this.altDrafts()) {
+            this.altDrafts.update((cur) => {
+              const copy = { ...cur };
+              delete copy[asset.id];
+              return copy;
+            });
+          }
+          if (asset.id in this.muxAudioSelections()) {
+            this.muxAudioSelections.update((cur) => {
+              const copy = { ...cur };
+              delete copy[asset.id];
+              return copy;
+            });
           }
           if (this.failedImageIds().has(asset.id)) {
             this.failedImageIds.update((prev) => {
@@ -2796,7 +2642,7 @@ export class MediaStudio {
     return `Für Post verwenden: ${this.kindLabel(a.kind)} ${target}`;
   }
   protected isMissingAltText(a: MediaAsset): boolean {
-    return a.selected && (a.kind === 'image' || a.kind === 'video') && !a.altText.trim();
+    return a.selected && (a.kind === 'image' || a.kind === 'video') && !(a.altText ?? '').trim();
   }
   protected moveLabel(a: MediaAsset, direction: 'up' | 'down'): string {
     const target = a.altText || a.id;

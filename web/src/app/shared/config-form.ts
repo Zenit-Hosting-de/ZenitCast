@@ -174,11 +174,15 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 function humanLabel(key: string, schema: ConfigSchemaNode | null): string {
   if (schema && typeof schema['title'] === 'string' && schema['title'].trim()) {
     return schema['title'].trim();
   }
-  return KNOWN_LABELS[key] ?? key;
+  return hasOwn(KNOWN_LABELS, key) ? KNOWN_LABELS[key] : key;
 }
 
 function schemaDescription(schema: ConfigSchemaNode | null): string {
@@ -233,11 +237,11 @@ function schemaType(schema: ConfigSchemaNode | null): string {
 }
 
 function childSchema(parent: ConfigSchemaNode | null, key: string): ConfigSchemaNode | null {
-  if (!parent) {
+  if (!parent || FORBIDDEN_KEYS.has(key)) {
     return null;
   }
   const props = parent['properties'];
-  if (isRecord(props) && isRecord(props[key])) {
+  if (isRecord(props) && hasOwn(props, key) && isRecord(props[key])) {
     return props[key];
   }
   const addl = parent['additionalProperties'];
@@ -279,7 +283,7 @@ function defaultForSchema(schema: ConfigSchemaNode | null): unknown {
     const out: Record<string, unknown> = {};
     if (isRecord(schema['properties'])) {
       for (const [k, s] of Object.entries(schema['properties'])) {
-        if (isRecord(s)) {
+        if (!FORBIDDEN_KEYS.has(k) && isRecord(s)) {
           out[k] = defaultForSchema(s);
         }
       }
@@ -392,7 +396,7 @@ function nodeMatchesQuery(
     const rec = isRecord(val) ? val : {};
     for (const childKey of collectObjectKeys(rec, schema)) {
       const fSchema = childSchema(schema, childKey);
-      const childVal = childKey in rec ? rec[childKey] : defaultForSchema(fSchema);
+      const childVal = hasOwn(rec, childKey) ? rec[childKey] : defaultForSchema(fSchema);
       if (nodeMatchesQuery(childKey, childVal, fSchema, query, maxDepth - 1)) {
         return true;
       }
@@ -404,7 +408,7 @@ function nodeMatchesQuery(
       if (isRecord(item)) {
         for (const childKey of collectObjectKeys(item, iSchema)) {
           const fSchema = childSchema(iSchema, childKey);
-          const childVal = childKey in item ? item[childKey] : defaultForSchema(fSchema);
+          const childVal = hasOwn(item, childKey) ? item[childKey] : defaultForSchema(fSchema);
           if (nodeMatchesQuery(childKey, childVal, fSchema, query, maxDepth - 1)) {
             return true;
           }
@@ -427,7 +431,7 @@ function countMatchingNodes(
   let count = 0;
   for (const key of collectObjectKeys(val, schema)) {
     const fSchema = childSchema(schema, key);
-    const childVal = key in val ? val[key] : defaultForSchema(fSchema);
+    const childVal = hasOwn(val, key) ? val[key] : defaultForSchema(fSchema);
     const label = humanLabel(key, fSchema);
     const description = schemaDescription(fSchema);
     if (selfMatchesQuery(key, label, description, query)) {
@@ -542,7 +546,7 @@ function countMatchingNodes(
       .cf-add-error {
         margin: 0;
         font-size: 0.8125rem;
-        color: var(--danger-text);
+        color: var(--danger);
       }
 
       .cf-nested {
@@ -1142,7 +1146,7 @@ export class ConfigForm {
     const keys = collectObjectKeys(current, s);
     return keys.map((key) => {
       const fSchema = childSchema(s, key);
-      const val = key in current ? current[key] : defaultForSchema(fSchema);
+      const val = hasOwn(current, key) ? current[key] : defaultForSchema(fSchema);
       const kind = classifyField(key, val, fSchema);
       const min = typeof fSchema?.['minimum'] === 'number' ? fSchema['minimum'] : undefined;
       const max = typeof fSchema?.['maximum'] === 'number' ? fSchema['maximum'] : undefined;
@@ -1231,7 +1235,7 @@ export class ConfigForm {
   }
 
   protected modelPresets(key: string): readonly string[] {
-    return MODEL_PRESETS[key] ?? [];
+    return hasOwn(MODEL_PRESETS, key) ? MODEL_PRESETS[key] : [];
   }
 
   protected childFilterQuery(f: ObjectFieldEntry): string {
@@ -1325,10 +1329,14 @@ export class ConfigForm {
   }
 
   protected draftListEntry(key: string): string {
-    return this.listDrafts()[key] ?? '';
+    const drafts = this.listDrafts();
+    return hasOwn(drafts, key) ? drafts[key] : '';
   }
 
   protected setDraftListEntry(key: string, value: string): void {
+    if (FORBIDDEN_KEYS.has(key)) {
+      return;
+    }
     this.listDrafts.update((m) => ({ ...m, [key]: value }));
   }
 
@@ -1337,11 +1345,14 @@ export class ConfigForm {
   }
 
   protected setKey(key: string, value: unknown): void {
+    if (FORBIDDEN_KEYS.has(key)) {
+      return;
+    }
     this.emitObj({ ...this.obj(), [key]: value });
   }
 
   protected removeKey(key: string): void {
-    if (FORBIDDEN_KEYS.has(key) || !Object.prototype.hasOwnProperty.call(this.obj(), key)) {
+    if (FORBIDDEN_KEYS.has(key) || !hasOwn(this.obj(), key)) {
       return;
     }
     const next = { ...this.obj() };
@@ -1370,16 +1381,21 @@ export class ConfigForm {
   }
 
   protected setArrayItem(key: string, index: number, value: unknown): void {
-    if (index < 0) {
+    if (index < 0 || FORBIDDEN_KEYS.has(key)) {
       return;
     }
-    const arr = [...this.asArray(this.obj()[key])];
+    const current = this.obj();
+    const arr = [...this.asArray(hasOwn(current, key) ? current[key] : undefined)];
     arr[index] = value;
     this.setKey(key, arr);
   }
 
   protected removeArrayItem(key: string, index: number, label?: string): void {
-    const arr = [...this.asArray(this.obj()[key])];
+    if (FORBIDDEN_KEYS.has(key)) {
+      return;
+    }
+    const current = this.obj();
+    const arr = [...this.asArray(hasOwn(current, key) ? current[key] : undefined)];
     if (index < 0 || index >= arr.length) {
       return;
     }
@@ -1391,11 +1407,15 @@ export class ConfigForm {
   }
 
   protected addStringItem(key: string, label?: string): void {
+    if (FORBIDDEN_KEYS.has(key)) {
+      return;
+    }
     const entry = this.draftListEntry(key).trim();
     if (!entry) {
       return;
     }
-    const arr = [...this.asArray(this.obj()[key]), entry];
+    const current = this.obj();
+    const arr = [...this.asArray(hasOwn(current, key) ? current[key] : undefined), entry];
     this.setDraftListEntry(key, '');
     this.announcement.set(
       label ? `Eintrag zu „${label}“ hinzugefügt.` : 'Eintrag hinzugefügt.',
@@ -1404,10 +1424,14 @@ export class ConfigForm {
   }
 
   protected addObjectItem(key: string, fieldSchema: ConfigSchemaNode | null, label?: string): void {
+    if (FORBIDDEN_KEYS.has(key)) {
+      return;
+    }
     const iSchema = itemSchema(fieldSchema);
     const created = defaultForSchema(iSchema);
     const nextItem = isRecord(created) ? created : {};
-    const arr = [...this.asArray(this.obj()[key]), nextItem];
+    const current = this.obj();
+    const arr = [...this.asArray(hasOwn(current, key) ? current[key] : undefined), nextItem];
     this.announcement.set(
       label ? `Eintrag zu „${label}“ hinzugefügt.` : 'Eintrag hinzugefügt.',
     );
@@ -1424,7 +1448,7 @@ export class ConfigForm {
       return;
     }
     const current = this.obj();
-    if (Object.prototype.hasOwnProperty.call(current, k)) {
+    if (hasOwn(current, k)) {
       this.dynamicKeyError.set('Dieser Schlüssel ist bereits vorhanden.');
       return;
     }

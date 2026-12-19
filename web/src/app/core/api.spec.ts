@@ -46,6 +46,14 @@ describe('Api', () => {
     expect(requests[0].url).toBe('/api/drafts?status=IN_REVIEW&platform=mastodon&limit=50');
   });
 
+  it('passes mediaLogs filters through ApiClient query serialization', async () => {
+    const { api, requests } = setup({ 'GET /api/media/logs': () => jsonResponse({ items: [] }) });
+    await api.mediaLogs(15);
+    expect(requests[0].url).toBe('/api/media/logs?limit=15');
+    await api.mediaLogs({ draftId: 'd1', status: '', kind: 'image', limit: 5 });
+    expect(requests[1].url).toBe('/api/media/logs?draftId=d1&kind=image&limit=5');
+  });
+
   it('saves an OAuth app and reads source types', async () => {
     const { api, requests } = setup({
       'PUT /api/platforms/linkedin/oauth-client': () =>

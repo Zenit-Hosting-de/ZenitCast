@@ -54,6 +54,13 @@ interface QuickAction {
   icon: string;
 }
 
+function safeNumber(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return '–';
+  }
+  return formatNumber(value);
+}
+
 function safeUrl(url: string | undefined): string | null {
   if (!url) {
     return null;
@@ -551,13 +558,13 @@ export class OverviewPage {
     }
     return n === 1
       ? '1 Entwurf wartet auf deine Freigabe.'
-      : `${formatNumber(n)} Entwürfe warten auf deine Freigabe.`;
+      : `${safeNumber(n)} Entwürfe warten auf deine Freigabe.`;
   });
 
   protected readonly upCount = computed(
     () => this.value()?.adapters.filter((a) => a.state.health === 'UP').length ?? 0,
   );
-  protected readonly adaptersUp = computed(() => formatNumber(this.upCount()));
+  protected readonly adaptersUp = computed(() => safeNumber(this.upCount()));
   protected readonly adapterSub = computed(() => {
     const adapters = this.value()?.adapters ?? [];
     if (adapters.length === 0) {
@@ -567,10 +574,10 @@ export class OverviewPage {
     const down = adapters.length - this.upCount() - missing;
     const parts: string[] = [];
     if (down > 0) {
-      parts.push(`${formatNumber(down)} nicht bereit`);
+      parts.push(`${safeNumber(down)} nicht bereit`);
     }
     if (missing > 0) {
-      parts.push(`${formatNumber(missing)} nicht installiert`);
+      parts.push(`${safeNumber(missing)} nicht installiert`);
     }
     return parts.length === 0 ? 'Alle bereit' : parts.join(' · ');
   });
@@ -603,7 +610,7 @@ export class OverviewPage {
             ? 'Alles geprüft'
             : pending === 1
               ? '1 Entwurf offen'
-              : `${formatNumber(pending)} Entwürfe offen`,
+              : `${safeNumber(pending)} Entwürfe offen`,
         link: '/review',
         icon: 'fact_check',
       },
@@ -614,7 +621,7 @@ export class OverviewPage {
             ? 'Noch nichts geplant'
             : scheduled === 1
               ? '1 Post geplant'
-              : `${formatNumber(scheduled)} Posts geplant`,
+              : `${safeNumber(scheduled)} Posts geplant`,
         link: '/schedule',
         icon: 'event',
       },
@@ -625,7 +632,7 @@ export class OverviewPage {
             ? 'Noch kein Konto verbunden'
             : accounts === 1
               ? '1 Konto verbunden'
-              : `${formatNumber(accounts)} Konten verbunden`,
+              : `${safeNumber(accounts)} Konten verbunden`,
         link: '/accounts',
         icon: 'link',
       },
@@ -636,14 +643,14 @@ export class OverviewPage {
             ? 'Neue Ideen anlegen'
             : ideas === 1
               ? '1 neue Idee'
-              : `${formatNumber(ideas)} neue Ideen`,
+              : `${safeNumber(ideas)} neue Ideen`,
         link: '/ideas',
         icon: 'lightbulb',
       },
     ];
   });
 
-  protected readonly num = formatNumber;
+  protected readonly num = safeNumber;
   protected readonly platform = platformName;
   protected readonly safeUrl = safeUrl;
   protected refresh(): void {

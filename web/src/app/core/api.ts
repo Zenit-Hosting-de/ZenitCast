@@ -474,25 +474,16 @@ export class Api {
     limitOrFilter: number | MediaLogsFilter = 30,
     signal?: AbortSignal,
   ): Promise<{ items: MediaActivityEntry[] }> {
-    const params = new URLSearchParams();
-    if (typeof limitOrFilter === 'number') {
-      params.set('limit', String(limitOrFilter));
-    } else {
-      if (limitOrFilter.draftId) {
-        params.set('draftId', limitOrFilter.draftId);
-      }
-      if (limitOrFilter.status) {
-        params.set('status', limitOrFilter.status);
-      }
-      if (limitOrFilter.kind) {
-        params.set('kind', limitOrFilter.kind);
-      }
-      if (limitOrFilter.limit !== undefined) {
-        params.set('limit', String(limitOrFilter.limit));
-      }
-    }
-    const qs = params.toString();
-    return this.http.get(qs ? `/media/logs?${qs}` : '/media/logs', { signal });
+    const query =
+      typeof limitOrFilter === 'number'
+        ? { limit: limitOrFilter }
+        : {
+            draftId: limitOrFilter.draftId,
+            status: limitOrFilter.status,
+            kind: limitOrFilter.kind,
+            limit: limitOrFilter.limit,
+          };
+    return this.http.get('/media/logs', { query, signal });
   }
   /** Server-Sent Events URL for live media activity logs (uses same-origin cookies). */
   mediaLogsStreamUrl(): string {

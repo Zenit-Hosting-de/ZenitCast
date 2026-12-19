@@ -795,7 +795,12 @@ export class CampaignsPage {
     if (!url) {
       return null;
     }
-    return /^https?:\/\//i.test(url) ? url : null;
+    try {
+      const parsed = new URL(url);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+    } catch {
+      return null;
+    }
   }
 
   protected readonly num = safeNumber;

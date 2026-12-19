@@ -125,4 +125,14 @@ describe('Session expiry', () => {
     expect(session.sessionExpired()).toBe(false);
     expect(navigate).not.toHaveBeenCalled();
   });
+
+  it('sanitizes the returnUrl on session expiry redirect', async () => {
+    const { session } = setup({ 'GET /api/drafts': failure(401) });
+    session.user.set(editor);
+    const router = TestBed.inject(Router);
+    vi.spyOn(router, 'url', 'get').mockReturnValue('//evil.example/steal');
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    await expect(TestBed.inject(ApiClient).get('/drafts')).rejects.toBeInstanceOf(ApiError);
+    expect(navigate).toHaveBeenCalledWith(['/login'], { queryParams: { returnUrl: '/' } });
+  });
 });

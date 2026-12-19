@@ -830,6 +830,27 @@ describe('ReviewEditorPage save', () => {
     expect(button(el, 'Speichern').disabled).toBe(true);
   });
 
+  it('ignores the conflict toast action after the component is destroyed', async () => {
+    const mocks = actionMocks({ confirm: false });
+    const main = draft({ version: 1 });
+    const current = draft({ version: 2, text: 'Fremder Text' });
+    const { fixture, el } = await setup(main, {
+      providers: mocks.providers,
+      routes: conflictRoutes(main, current),
+    });
+    await type(fixture, 'Mein Text');
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    const options = mocks.toast.show.mock.calls[0][1] as { action: () => void };
+    const discardSpy = vi.spyOn(
+      fixture.componentInstance as unknown as { discard: () => void },
+      'discard',
+    );
+    fixture.destroy();
+    options.action();
+    expect(discardSpy).not.toHaveBeenCalled();
+  });
+
   it('asks again before withdrawing an approval given during the conflict', async () => {
     const mocks = actionMocks({ confirm: true });
     const main = draft({ version: 1 });
@@ -973,6 +994,20 @@ describe('ReviewEditorPage save', () => {
       publishedUrl: 'javascript:alert(1)',
     });
     expect(el.querySelector('[data-testid="published-alert"]')).toBeNull();
+  });
+
+  it('normalizes safe publishedUrl whitespace and ignores unsafe data URLs', async () => {
+    const { el } = await setup(draft({ status: 'PUBLISHED' }), {
+      publishedUrl: '  https://discord.com/channels/123/456/789\n  ',
+    });
+    const link = el.querySelector('[data-testid="published-alert"] a') as HTMLAnchorElement | null;
+    expect(link?.getAttribute('href')).toBe('https://discord.com/channels/123/456/789');
+
+    TestBed.resetTestingModule();
+    const dataRun = await setup(draft({ status: 'PUBLISHED' }), {
+      publishedUrl: 'data:text/html,<script>alert(1)</script>',
+    });
+    expect(dataRun.el.querySelector('[data-testid="published-alert"]')).toBeNull();
   });
 
   it('saves dirty drafts on Ctrl+S and blocks reviewers from shortcut save', async () => {

@@ -86,13 +86,14 @@ export class ApiClient {
       }
       const text = params.toString();
       if (text) {
-        url += '?' + text;
+        url += (url.includes('?') ? '&' : '?') + text;
       }
     }
     return url;
   }
 
   async request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+    const upperMethod = method.toUpperCase();
     const headers: Record<string, string> = { Accept: 'application/json' };
     let body: BodyInit | undefined;
     if (options.form) {
@@ -102,27 +103,33 @@ export class ApiClient {
       body = JSON.stringify(options.body);
     }
     const token = this.csrfToken();
-    if (method !== 'GET' && method !== 'HEAD' && token) {
+    if (upperMethod !== 'GET' && upperMethod !== 'HEAD' && upperMethod !== 'OPTIONS' && token) {
       headers['X-CSRF-Token'] = token;
     }
 
     let response: Response;
     try {
       response = await this.fetchFn(this.url(path, options.query), {
-        method,
+        method: upperMethod,
         headers,
         body,
         credentials: 'same-origin',
         signal: options.signal,
       });
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      if (isAbortError(err)) {
         throw err;
       }
       throw new ApiError(0, 'network', 'Der Server ist nicht erreichbar. Prüfe deine Verbindung.');
     }
 
-    if (response.status === 401 && !path.startsWith('/auth/') && !path.startsWith('/setup')) {
+    const cleanPath = path.split('?', 1)[0];
+    if (
+      response.status === 401 &&
+      !cleanPath.startsWith('/auth/') &&
+      cleanPath !== '/setup' &&
+      !cleanPath.startsWith('/setup/')
+    ) {
       this.unauthorizedHandler?.();
     }
     if (!response.ok) {
@@ -147,6 +154,15 @@ export class ApiClient {
   }
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    err !== null &&
+    typeof err === 'object' &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
 async function toApiError(response: Response): Promise<ApiError> {
   let code = 'http_' + response.status;
   let message = `Anfrage fehlgeschlagen (HTTP ${response.status}).`;
@@ -160,7 +176,10 @@ async function toApiError(response: Response): Promise<ApiError> {
       message = payload.error.message ?? message;
       details = payload.error.details ?? [];
     }
-  } catch {
+  } catch (err) {
+    if (isAbortError(err)) {
+      throw err;
+    }
     // Body is not JSON; keep the generic message.
   }
   return new ApiError(response.status, code, message, details);

@@ -77,434 +77,336 @@ function formatExtraMediaCount(count: number): string {
     `
       :host {
         display: block;
+      }
+      :host,
+      .dp-root,
+      .dp-shell,
+      .dp-channel,
+      .dp-message,
+      .dp-body,
+      .dp-thread-preview,
+      .dp-embed,
+      .dp-media-block,
+      .dp-plain,
+      .dp-options,
+      .dp-tags-fieldset {
         min-width: 0;
       }
-
+      .dp-root,
+      .dp-shell,
+      .dp-message,
+      .dp-body,
+      .dp-embed,
+      .dp-media-block,
+      .dp-media-grid,
+      .dp-plain,
+      .dp-hints,
+      .dp-options,
+      .dp-tags-fieldset,
+      .dp-broken-image,
+      .dp-broken-thumb,
+      .dp-avatar,
+      .dp-media-overflow {
+        display: grid;
+      }
       .dp-root {
-        display: grid;
         gap: var(--space-4);
-        min-width: 0;
       }
-
-      .dp-shell {
-        display: grid;
+      .dp-shell,
+      .dp-options {
         border: 0.0625rem solid var(--border);
         border-radius: var(--radius-md);
-        background: var(--surface-raised);
-        overflow: hidden;
-        min-width: 0;
       }
-
+      .dp-shell,
+      .dp-media-frame,
+      .dp-media-thumb-frame,
+      .dp-media-overflow,
+      .dp-broken-thumb,
+      .dp-tag-chip {
+        background: var(--surface-raised);
+      }
+      .dp-shell,
+      .dp-media-frame,
+      .dp-media-thumb-frame {
+        overflow: hidden;
+      }
+      .dp-header,
+      .dp-hints,
+      .dp-thread-preview,
+      .dp-embed,
+      .dp-options {
+        background: var(--surface);
+      }
       .dp-header {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: var(--space-2);
         padding: var(--space-2) var(--space-3);
         border-block-end: 0.0625rem solid var(--border);
-        background: var(--surface);
       }
-
-      .dp-channel {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
+      .dp-header,
+      .dp-body,
+      .dp-embed,
+      .dp-media-block,
+      .dp-media-grid,
+      .dp-plain,
+      .dp-hints,
+      .dp-tags-fieldset,
+      .dp-broken-image {
         gap: var(--space-2);
-        min-width: 0;
       }
-
-      .dp-channel-prefix {
+      .dp-channel-prefix,
+      .dp-channel-name,
+      .dp-author,
+      .dp-thread-title,
+      .dp-embed-title,
+      .dp-bot-pill,
+      .dp-avatar,
+      .dp-media-overflow,
+      .dp-options-heading {
+        font-weight: 600;
+      }
+      .dp-channel-prefix,
+      .dp-broken-image,
+      .dp-broken-thumb,
+      .dp-tags-legend {
         color: var(--text-muted);
-        font-weight: 600;
       }
-
-      .dp-channel-name {
-        color: var(--text);
-        font-weight: 600;
+      .dp-channel-name,
+      .dp-author,
+      .dp-thread-title,
+      .dp-embed-title,
+      .dp-text,
+      .dp-link-row {
         overflow-wrap: anywhere;
       }
-
-      .dp-guild {
-        color: var(--text-subtle);
-      }
-
-      .dp-header-badges {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-      }
-
-      .dp-char-counter {
+      .dp-char-counter,
+      .dp-media-overflow {
         font-variant-numeric: tabular-nums;
       }
-
       .dp-message {
-        display: grid;
         grid-template-columns: 2.5rem minmax(0, 1fr);
         gap: var(--space-3);
-        padding: var(--space-4);
         align-items: start;
-        min-width: 0;
       }
-
+      .dp-message,
+      .dp-broken-image,
+      .dp-options {
+        padding: var(--space-4);
+      }
+      .dp-avatar,
+      .dp-media-overflow,
+      .dp-broken-image,
+      .dp-broken-thumb {
+        place-items: center;
+      }
       .dp-avatar {
         inline-size: 2.5rem;
         block-size: 2.5rem;
+        font-size: 1rem;
+      }
+      .dp-avatar,
+      .dp-tag-chip {
         border-radius: var(--radius-full);
+      }
+      .dp-avatar,
+      .dp-media-img,
+      .dp-media-thumb-img {
         object-fit: cover;
+      }
+      .dp-avatar,
+      .dp-bot-pill {
         background: var(--accent);
         color: var(--on-accent);
-        display: grid;
-        place-items: center;
-        font-family: var(--font-display);
-        font-weight: 600;
-        font-size: 1rem;
+      }
+      .dp-avatar,
+      .dp-media-thumb-frame,
+      .dp-media-overflow {
         flex-shrink: 0;
       }
-
-      .dp-body {
-        display: grid;
-        gap: var(--space-2);
-        min-width: 0;
+      .dp-avatar,
+      .dp-embed-title,
+      .dp-options-heading {
+        font-family: var(--font-display);
       }
-
-      .dp-author-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-      }
-
-      .dp-author {
-        color: var(--text);
-        font-weight: 600;
-        overflow-wrap: anywhere;
-      }
-
-      .dp-timestamp {
+      .dp-timestamp,
+      .dp-embed-footer {
         color: var(--text-subtle);
         font-size: 0.75rem;
       }
-
       .dp-bot-pill {
         display: inline-flex;
-        align-items: center;
         padding: 0.0625rem var(--space-1);
-        border-radius: var(--radius-sm);
-        background: var(--accent);
-        color: var(--on-accent);
         font-size: 0.6875rem;
-        font-weight: 600;
         letter-spacing: 0.03em;
       }
-
-      .dp-thread-preview {
-        display: flex;
-        flex-wrap: wrap;
+      .dp-bot-pill,
+      .dp-tag-chip {
         align-items: center;
-        gap: var(--space-2);
-        padding: var(--space-2) var(--space-3);
-        border: 0.0625rem solid var(--border);
+      }
+      .dp-bot-pill,
+      .dp-thread-preview,
+      .dp-embed,
+      .dp-media-frame,
+      .dp-media-thumb-frame,
+      .dp-media-overflow,
+      .dp-broken-image {
         border-radius: var(--radius-sm);
-        background: var(--surface);
-        color: var(--text);
-        min-width: 0;
       }
-
-      .dp-thread-title {
-        font-weight: 600;
-        overflow-wrap: anywhere;
+      .dp-thread-preview,
+      .dp-embed,
+      .dp-media-frame,
+      .dp-media-thumb-frame,
+      .dp-media-overflow {
+        border: 0.0625rem solid var(--border);
       }
-
+      .dp-thread-preview {
+        padding: var(--space-2) var(--space-3);
+      }
       .dp-thread-tags {
         display: flex;
         flex-wrap: wrap;
+      }
+      .dp-thread-tags,
+      .dp-link-row,
+      .dp-tag-chip {
         gap: var(--space-1);
       }
-
       .dp-embed {
-        display: grid;
-        gap: var(--space-2);
         padding: var(--space-3) var(--space-4);
-        border: 0.0625rem solid var(--border);
         border-inline-start: 0.25rem solid var(--accent);
-        border-radius: var(--radius-sm);
-        background: var(--surface);
         max-width: 32rem;
-        min-width: 0;
       }
-
-      .dp-embed-title {
+      .dp-embed-title,
+      .dp-text,
+      .dp-options-heading,
+      .dp-tags-fieldset,
+      .dp-empty {
         margin: 0;
-        font-family: var(--font-display);
-        font-size: 1rem;
-        font-weight: 600;
-        line-height: 1.35;
-        color: var(--text);
-        overflow-wrap: anywhere;
       }
-
-      .dp-embed-link-title {
+      .dp-embed-title {
+        font-size: 1rem;
+        line-height: 1.35;
+      }
+      .dp-embed-link-title,
+      .dp-link-row,
+      .dp-link-row a {
         color: var(--info);
+      }
+      .dp-embed-link-title,
+      .dp-link-row a {
         text-decoration: underline;
         text-underline-offset: 0.15em;
       }
-
       .dp-text {
-        margin: 0;
         white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        color: var(--text);
-        font-family: var(--font-body);
         line-height: 1.45;
       }
-
       .dp-link-row {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: var(--space-1);
-        color: var(--info);
+      }
+      .dp-link-row,
+      .dp-media-overflow,
+      .dp-broken-image-text,
+      .dp-tags-legend,
+      .dp-tag-chip {
         font-size: 0.875rem;
-        overflow-wrap: anywhere;
       }
-
-      .dp-link-row a {
-        color: var(--info);
-        text-decoration: underline;
-        text-underline-offset: 0.15em;
-      }
-
-      .dp-media-block {
-        display: grid;
-        gap: var(--space-2);
-        min-width: 0;
-      }
-
       .dp-media-frame {
         position: relative;
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface-raised);
-        overflow: hidden;
         max-width: 24rem;
       }
-
-      .dp-media-img {
-        display: block;
-        inline-size: 100%;
-        max-block-size: 15rem;
-        object-fit: cover;
-      }
-
-      .dp-media-grid {
-        display: grid;
-        gap: var(--space-2);
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
-      }
-
-      .dp-media-meta {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-      }
-
-      .dp-media-thumb-strip {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-      }
-
-      .dp-media-thumb-frame {
-        inline-size: 4rem;
-        block-size: 4rem;
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface-raised);
-        overflow: hidden;
-        flex-shrink: 0;
-      }
-
+      .dp-media-img,
       .dp-media-thumb-img {
         display: block;
         inline-size: 100%;
-        block-size: 100%;
-        object-fit: cover;
       }
-
+      .dp-media-img {
+        max-block-size: 15rem;
+      }
+      .dp-media-grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+      }
+      .dp-media-thumb-frame,
       .dp-media-overflow {
-        display: grid;
-        place-items: center;
         inline-size: 4rem;
         block-size: 4rem;
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface-raised);
-        color: var(--text);
-        font-size: 0.875rem;
-        font-weight: 600;
-        font-variant-numeric: tabular-nums;
-        flex-shrink: 0;
       }
-
-      .dp-broken-image {
-        display: grid;
-        gap: var(--space-2);
-        place-items: center;
-        text-align: center;
-        padding: var(--space-4);
-        inline-size: 100%;
-        min-block-size: 8rem;
-        border: 0.0625rem dashed var(--border);
-        border-radius: var(--radius-sm);
-        color: var(--text-muted);
-      }
-
-      .dp-broken-image-text {
-        font-size: 0.875rem;
-        color: var(--text-muted);
-      }
-
+      .dp-media-thumb-img,
       .dp-broken-thumb {
-        display: grid;
-        place-items: center;
-        inline-size: 100%;
         block-size: 100%;
+      }
+      .dp-broken-image,
+      .dp-broken-thumb {
+        inline-size: 100%;
         border: 0.0625rem dashed var(--border);
-        background: var(--surface-raised);
-        color: var(--text-muted);
       }
-
-      .dp-plain {
-        display: grid;
-        gap: var(--space-2);
-        min-width: 0;
+      .dp-broken-image {
+        text-align: center;
+        min-block-size: 8rem;
       }
-
-      .dp-media-summary {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-      }
-
       .dp-embed-footer {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: var(--space-2);
-        color: var(--text-subtle);
-        font-size: 0.75rem;
         padding-block-start: var(--space-1);
       }
-
-      .dp-cta-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-      }
-
       .dp-hints {
-        display: grid;
-        gap: var(--space-2);
         padding: var(--space-3) var(--space-4);
         border-block-start: 0.0625rem solid var(--border);
-        background: var(--surface);
       }
-
-      .dp-hint-badges {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-      }
-
-      .dp-options {
-        display: grid;
+      .dp-options,
+      .dp-toggle-row {
         gap: var(--space-3);
-        padding: var(--space-4);
-        border: 0.0625rem solid var(--border);
-        border-radius: var(--radius-md);
-        background: var(--surface);
-        min-width: 0;
       }
-
       .dp-options-heading {
-        margin: 0;
-        font-family: var(--font-display);
         font-size: 0.9375rem;
-        font-weight: 600;
-        color: var(--text);
       }
-
       .dp-toggle-row {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: var(--space-3);
       }
-
       .dp-tags-fieldset {
-        display: grid;
-        gap: var(--space-2);
-        margin: 0;
         padding: 0;
         border: 0;
-        min-width: 0;
       }
-
       .dp-tags-legend {
         padding: 0;
-        color: var(--text-muted);
-        font-size: 0.875rem;
       }
-
-      .dp-tag-list {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--space-2);
-      }
-
       .dp-tag-chip {
         display: inline-flex;
-        align-items: center;
-        gap: var(--space-1);
         min-block-size: var(--control-sm);
         padding: 0 var(--space-3);
         border: 0.0625rem solid var(--border-control);
-        border-radius: var(--radius-full);
-        background: var(--surface-raised);
         color: var(--text);
-        font-family: var(--font-body);
-        font-size: 0.875rem;
         cursor: pointer;
-        transition: background-color 0.15s ease, border-color 0.15s ease;
       }
-
       .dp-tag-chip:hover {
         background: var(--surface-hover);
       }
-
       .dp-tag-chip[aria-pressed='true'] {
         border-color: var(--accent);
         background: var(--accent-subtle);
-        color: var(--text);
       }
-
       .dp-tag-chip:focus-visible {
         outline: 0.125rem solid var(--focus);
         outline-offset: 0.125rem;
       }
-
       .dp-empty {
-        margin: 0;
         color: var(--text-subtle);
         font-style: italic;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .dp-tag-chip {
+          transition:
+            background-color 0.15s ease,
+            border-color 0.15s ease;
+        }
       }
     `,
   ],
@@ -512,14 +414,14 @@ function formatExtraMediaCount(count: number): string {
     <div class="dp-root" data-testid="discord-preview">
       <div class="dp-shell" role="region" aria-label="Discord-Vorschau">
         <div class="dp-header">
-          <div class="dp-channel">
+          <div class="z-cluster dp-channel">
             <span class="dp-channel-prefix" aria-hidden="true">{{ channelPrefix() }}</span>
             <span class="dp-channel-name">{{ displayChannelName() }}</span>
             @if (guildName()) {
-              <span class="dp-guild">· {{ guildName() }}</span>
+              <span class="z-subtle">· {{ guildName() }}</span>
             }
           </div>
-          <div class="dp-header-badges">
+          <div class="z-cluster">
             @if (channelType() === 'announcement') {
               <z-badge status="info">Announcement</z-badge>
               @if (autoCrosspost()) {
@@ -568,7 +470,7 @@ function formatExtraMediaCount(count: number): string {
           }
 
           <div class="dp-body">
-            <div class="dp-author-row">
+            <div class="z-cluster">
               <span class="dp-author">{{ displayBotName() }}</span>
               @if (isBotAccount()) {
                 <span class="dp-bot-pill" aria-label="Bot-Konto">BOT</span>
@@ -577,7 +479,7 @@ function formatExtraMediaCount(count: number): string {
             </div>
 
             @if (channelType() === 'forum') {
-              <div class="dp-thread-preview" data-testid="discord-thread-preview">
+              <div class="z-cluster dp-thread-preview" data-testid="discord-thread-preview">
                 <span aria-hidden="true">💬</span>
                 @if (trimmedThreadTitle()) {
                   <span class="dp-thread-title">{{ trimmedThreadTitle() }}</span>
@@ -661,7 +563,7 @@ function formatExtraMediaCount(count: number): string {
                     </div>
                     @if (extraPreviewImages().length > 0 || hiddenImageCount() > 0) {
                       <div
-                        class="dp-media-thumb-strip"
+                        class="z-cluster"
                         aria-label="Weitere Bildvorschauen"
                         data-testid="discord-media-thumbs"
                       >
@@ -698,7 +600,7 @@ function formatExtraMediaCount(count: number): string {
                         }
                       </div>
                     }
-                    <div class="dp-media-meta">
+                    <div class="z-cluster">
                       @if (missingAltCount() === 0) {
                         <z-badge status="success" dot data-testid="discord-alt-badge">
                           Alt-Text vorhanden
@@ -725,7 +627,7 @@ function formatExtraMediaCount(count: number): string {
                     </div>
                   </div>
                 } @else if (readyMedia().length > 0) {
-                  <div class="dp-media-meta">
+                  <div class="z-cluster">
                     <z-badge status="neutral" data-testid="discord-media-count">
                       {{ readyMediaLabel() }} angehängt
                     </z-badge>
@@ -790,7 +692,7 @@ function formatExtraMediaCount(count: number): string {
                             />
                           }
                         </div>
-                        <div class="dp-media-meta">
+                        <div class="z-cluster">
                           @if (hasAltText(img)) {
                             <z-badge status="success" dot data-testid="discord-alt-badge">
                               Alt-Text vorhanden
@@ -807,7 +709,7 @@ function formatExtraMediaCount(count: number): string {
                 }
 
                 @if (readyMedia().length > 1 || (readyImages().length === 0 && readyMedia().length > 0)) {
-                  <div class="dp-media-summary">
+                  <div class="z-cluster">
                     <z-badge status="neutral" data-testid="discord-media-count">
                       {{ readyMediaLabel() }}
                     </z-badge>
@@ -831,7 +733,7 @@ function formatExtraMediaCount(count: number): string {
             }
 
             @if (showCtaButton()) {
-              <div class="dp-cta-row">
+              <div class="z-cluster">
                 @if (safeLink(); as href) {
                   <a
                     zBtn="secondary"
@@ -863,7 +765,7 @@ function formatExtraMediaCount(count: number): string {
 
         @if (showHints()) {
           <div class="dp-hints">
-            <div class="dp-hint-badges">
+            <div class="z-cluster">
               @if (channelType() === 'announcement' && autoCrosspost()) {
                 <z-badge status="info">
                   Wird nach dem Senden automatisch in verknüpfte Server gecrosspostet
@@ -980,7 +882,7 @@ function formatExtraMediaCount(count: number): string {
           @if (channelType() === 'forum' && availableTags().length > 0) {
             <fieldset class="dp-tags-fieldset">
               <legend class="dp-tags-legend">Forum-Tags</legend>
-              <div class="dp-tag-list">
+              <div class="z-cluster">
                 @for (tag of availableTags(); track tag.id) {
                   <button
                     type="button"

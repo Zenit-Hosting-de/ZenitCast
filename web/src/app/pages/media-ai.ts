@@ -113,6 +113,19 @@ const LOG_FILTER_OPTIONS: ReadonlyArray<{ value: LogStatusFilter; label: string 
 const MAX_LIVE_LOGS = 100;
 const MAX_TEST_MODEL_CHIPS = 12;
 
+function safeHttpUrl(raw: string | undefined): string | null {
+  const value = raw?.trim();
+  if (!value) {
+    return null;
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function parseStringMap(raw: string, fieldLabel: string): Record<string, string> | undefined {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -2135,7 +2148,11 @@ export class MediaAiPage implements OnInit {
     this.startingGoogleOAuth.set(true);
     try {
       const { authorizeUrl } = await this.api.startGoogleOAuth();
-      this.navigateToGoogleAuth(authorizeUrl);
+      const safeUrl = safeHttpUrl(authorizeUrl);
+      if (!safeUrl) {
+        throw new Error('Ungültige Anmeldeadresse vom Server.');
+      }
+      this.navigateToGoogleAuth(safeUrl);
     } catch (e) {
       this.toast.error(`Google-Anmeldung nicht gestartet: ${actionErrorMessage(e)}`);
     } finally {
@@ -2145,7 +2162,11 @@ export class MediaAiPage implements OnInit {
 
   /** Wrapped for unit tests so navigation does not trigger jsdom errors. */
   protected navigateToGoogleAuth(url: string): void {
-    globalThis.location.assign(url);
+    const safeUrl = safeHttpUrl(url);
+    if (!safeUrl) {
+      throw new Error('Ungültige Anmeldeadresse vom Server.');
+    }
+    globalThis.location.assign(safeUrl);
   }
 
   protected confirmDisconnectGoogle(): void {

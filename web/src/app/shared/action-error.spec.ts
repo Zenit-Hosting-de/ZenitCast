@@ -63,6 +63,31 @@ describe('actionErrorMessage', () => {
       'MTIzNDU2Nzg5MDEyMzQ1Njc4' + '.' + 'AbCdEf' + '.' + '1234567890abcdefghijklmnopqrst';
     const discordMsg = sanitizeErrorText(`Bot ${fakeBot} failed`);
     expect(discordMsg).not.toContain('MTIzNDU2Nzg5MDEyMzQ1Njc4');
+
+    const fakeWebhook =
+      'https://discord.com/' +
+      'api/webhooks/123456789012345678/' +
+      'abcdefghijklmnopqrstuvwxyz123456';
+    const webhookAndCredMsg = sanitizeErrorText(
+      `Failed postgres://admin:s3cr3t@db.local/app and ${fakeWebhook}`,
+    );
+    expect(webhookAndCredMsg).not.toContain('s3cr3t');
+    expect(webhookAndCredMsg).not.toContain('abcdefghijklmnopqrstuvwxyz123456');
+
+    const pathMsg = sanitizeErrorText(
+      'Missing C:/Users/alice/app.ts and C:\\secret.txt and /tmp/run.sock and /Users/alice/key.pem',
+    );
+    expect(pathMsg).not.toContain('alice');
+    expect(pathMsg).not.toContain('secret.txt');
+    expect(pathMsg).not.toContain('/tmp/run.sock');
+    expect(pathMsg).not.toContain('key.pem');
+  });
+
+  it('ignores prototype property names as ApiError codes', () => {
+    expect(actionErrorMessage(new ApiError(500, 'toString', 'Interner Testfehler.'))).toBe(
+      'Interner Testfehler.',
+    );
+    expect(actionErrorMessage(new ApiError(400, 'constructor', 'Ungültig.'))).toBe('Ungültig.');
   });
 
   it('hides raw HTML pages, internal JS errors, and generic 5xx messages', () => {

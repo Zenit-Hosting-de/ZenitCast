@@ -24,7 +24,7 @@ test('Konten: Bluesky connects with handle and app password', async ({ page, api
     'Mastodon (OAuth)',
     'Reddit (OAuth)',
     'X (OAuth)',
-    'Discord (Webhook)',
+    'Discord (Bot / Webhook)',
   ]);
   await platform.selectOption('bluesky');
   await expect(

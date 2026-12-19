@@ -769,7 +769,7 @@ export class SlotDialog {
                     <z-toggle
                       [checked]="s.active"
                       [disabled]="!isAdmin()"
-                      [ariaLabel]="'Zeitslot ' + weekdays[s.weekday] + ' ' + s.localTime + ' aktiv'"
+                      [ariaLabel]="slotName(s) + ' aktiv'"
                       (checkedChange)="toggleSlot(s, $event)"
                     />
                   </td>
@@ -777,9 +777,7 @@ export class SlotDialog {
                     @if (isAdmin()) {
                       <div class="app-actions">
                         <button zBtn="ghost" size="sm" type="button" (click)="deleteSlot(s)">
-                          Löschen<span class="z-visually-hidden">
-                            Zeitslot {{ weekdays[s.weekday] }} {{ s.localTime }}</span
-                          >
+                          Löschen<span class="z-visually-hidden"> {{ slotName(s) }}</span>
                         </button>
                       </div>
                     }
@@ -924,6 +922,10 @@ export class SchedulePage {
   /** Names a row for screen readers, which list its buttons without the table. */
   protected rowName(e: ScheduleListItem): string {
     return `Termin ${this.platformLabel(e.draft.platform)} ${this.date(e.plannedAt)}`;
+  }
+  /** Names a time slot uniquely across platforms for screen readers. */
+  protected slotName(s: TimeSlot): string {
+    return `Zeitslot ${this.platformLabel(s.platform)} ${this.weekdays[s.weekday]} ${s.localTime}`;
   }
 
   protected move(entry: ScheduleListItem): void {

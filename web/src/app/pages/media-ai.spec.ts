@@ -1057,4 +1057,27 @@ describe('MediaAiPage', () => {
     expect(el.textContent).toContain('MCP-Server konnten nicht geladen werden');
     expect(el.textContent).toContain('Generierungs-Logs konnten nicht geladen werden');
   });
+
+  it('rejects non-http(s) Google OAuth authorize URLs without navigating', async () => {
+    const { fixture, el, toast } = await setup({
+      routes: {
+        'POST /api/media/google/oauth/start': () =>
+          jsonResponse({ authorizeUrl: 'javascript:alert(1)' }),
+      },
+    });
+    const navSpy = vi
+      .spyOn(
+        fixture.componentInstance as unknown as { navigateToGoogleAuth: (url: string) => void },
+        'navigateToGoogleAuth',
+      )
+      .mockImplementation(() => undefined);
+
+    findButton(el, 'Mit Google-Konto verbinden').click();
+    await settle(fixture);
+
+    expect(navSpy).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      'Google-Anmeldung nicht gestartet: Ungültige Anmeldeadresse vom Server.',
+    );
+  });
 });

@@ -1141,7 +1141,7 @@ export class ReviewEditorPage {
         status: 'info',
         actionLabel: 'Aktuellen Stand übernehmen',
         action: () => {
-          if (this.id() === draftId) {
+          if (!this.destroyed && this.id() === draftId) {
             this.discard();
           }
         },
@@ -1516,11 +1516,15 @@ function safeHttpUrl(value: string | undefined): string | null {
   if (!value) {
     return null;
   }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
   try {
-    const parsed = new URL(value);
+    const parsed = new URL(trimmed);
     return (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
       parsed.hostname.length > 0
-      ? value
+      ? parsed.href
       : null;
   } catch {
     return null;

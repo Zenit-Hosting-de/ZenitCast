@@ -434,6 +434,15 @@ describe('ConfigForm', () => {
     fixture.detectChanges();
     expect(fixture.componentInstance.val()['custom']).toBe('');
     expect(el.querySelector('[role="alert"]')).toBeNull();
+
+    // Prototype method name as own key does not crash or leak Object.prototype.toString
+    keyInput.value = 'toString';
+    keyInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    addBtn.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.val()['toString']).toBe('');
+    expect(el.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('renders safe external links only for valid http/https URL fields and German weekday summaries', async () => {

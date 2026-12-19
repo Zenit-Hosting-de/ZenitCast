@@ -47,6 +47,20 @@ import { resourceValue } from '../shared/resource';
 import { Time } from '../shared/time';
 import { TextDialog, TextDialogData } from '../shared/text-dialog';
 
+/** Allows only absolute http(s) URLs for external links. */
+function safeHttpUrl(raw: string | undefined): string | null {
+  const value = raw?.trim();
+  if (!value) {
+    return null;
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Terms confirmation before a CLI is installed. Closes with `true` when accepted. */
 @Component({
   selector: 'app-install-dialog',
@@ -59,12 +73,14 @@ import { TextDialog, TextDialogData } from '../shared/text-dialog';
           Workers installiert. ZenitCast liefert sie nicht mit. Für die Nutzung gelten die
           Bedingungen des Anbieters.
         </p>
-        <p class="app-text">
-          <a [href]="data.vendor.termsUrl" target="_blank" rel="noopener noreferrer"
-            >Nutzungsbedingungen von {{ data.vendor.name
-            }}<span class="z-visually-hidden"> (öffnet in neuem Tab)</span></a
-          >
-        </p>
+        @if (termsUrl(); as url) {
+          <p class="app-text">
+            <a [href]="url" target="_blank" rel="noopener noreferrer"
+              >Nutzungsbedingungen von {{ data.vendor.name
+              }}<span class="z-visually-hidden"> (öffnet in neuem Tab)</span></a
+            >
+          </p>
+        }
         <z-checkbox [(checked)]="accepted">
           Ich habe die Nutzungsbedingungen von {{ data.vendor.name }} gelesen und akzeptiere sie.
         </z-checkbox>
@@ -82,6 +98,7 @@ export class InstallDialog {
   protected readonly data = inject<Adapter>(DIALOG_DATA);
   protected readonly ref = inject<DialogRef<boolean>>(DialogRef);
   protected readonly accepted = signal(false);
+  protected readonly termsUrl = computed(() => safeHttpUrl(this.data.vendor.termsUrl));
 }
 
 /** Next step for an admin per adapter state. */
@@ -249,7 +266,7 @@ interface ActiveSession {
                       type="button"
                       [loading]="uploadingFor() === a.id"
                       [disabled]="uploadingFor() === a.id"
-                      (click)="upload.click(); uploadFor.set(a)"
+                      (click)="uploadFor.set(a); upload.click()"
                     >
                       Zugangsdaten hochladen<span class="z-visually-hidden">
                         {{ a.displayName }}</span

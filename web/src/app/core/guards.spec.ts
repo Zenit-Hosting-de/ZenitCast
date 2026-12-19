@@ -7,7 +7,7 @@ import {
   provideRouter,
 } from '@angular/router';
 import { ApiClient, FETCH } from './api-client';
-import { authGuard, guestGuard, setupGuard, setupPageGuard } from './guards';
+import { authGuard, guestGuard, safeReturnUrl, setupGuard, setupPageGuard } from './guards';
 import { User } from './models';
 import { Session } from './session';
 import { Responder, fakeFetch, jsonResponse } from './testing';
@@ -95,6 +95,22 @@ describe('authGuard', () => {
     const result = (await run(authGuard, '/review/42')) as UrlTree;
     expect(router.serializeUrl(result)).toBe('/login?returnUrl=%2Freview%2F42');
     expect(session.user()).toBeNull();
+  });
+
+  it.each([
+    '//evil.com',
+    '/\\evil.com',
+    'javascript:alert(1)',
+    'https://evil.com/review',
+    '/login?returnUrl=/review',
+    '/setup',
+    '/review\r\n/evil',
+    ' /review',
+  ])('sanitizes unsafe returnUrl %j to /', async (unsafe) => {
+    const { router } = setup({ 'GET /api/auth/me': unauthorized });
+    expect(safeReturnUrl(unsafe)).toBe('/');
+    const result = (await run(authGuard, unsafe)) as UrlTree;
+    expect(router.serializeUrl(result)).toBe('/login?returnUrl=%2F');
   });
 });
 

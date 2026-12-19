@@ -64,6 +64,9 @@ describe('guideRef', () => {
 describe('discord setup helpers', () => {
   it('exposes bot and legacy webhook connect modes', () => {
     expect(DISCORD_CONNECT_MODES.map((m) => m.value)).toEqual(['bot', 'webhook']);
+    const discordIntro = platformSetup('discord', 'webhook').intro;
+    expect(discordIntro).toContain('Legacy-Webhook');
+    expect(discordIntro).toContain('Discord Bot');
   });
 
   it('distinguishes bot-connected Discord accounts from legacy webhooks', () => {
