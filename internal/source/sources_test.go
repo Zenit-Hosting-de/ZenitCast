@@ -476,3 +476,84 @@ func TestStatusAndChangelogDropValidatorsOnURLChange(t *testing.T) {
 		t.Fatalf("changelog sent old If-None-Match %q after repo change", got)
 	}
 }
+
+func TestChangelogGitHubEdgeCases(t *testing.T) {
+	body := `[
+	  {"id": 0, "tag_name": "zero", "name": "Ignored"},
+	  {"id": -5, "tag_name": "neg", "name": "Ignored"},
+	  {"id": 10, "tag_name": "v2.0.0", "name": "V2", "published_at": "kaputt", "created_at": "2026-05-01T12:00:00Z", "author": {"login": "  alice  "}},
+	  {"id": 10, "tag_name": "v2.0.0", "name": "Duplicate"},
+	  {"id": 11, "tag_name": "", "name": "", "published_at": "", "created_at": "auch-kaputt"},
+	  {"id": 12, "tag_name": "v2.1.0", "published_at": "0001-01-01T00:00:00Z", "created_at": "2026-05-02T12:00:00Z"}
+	]`
+	js := newJSONServer(t, body)
+	c := NewChangelog(ChangelogOptions{GitHubAPIBase: js.srv.URL})
+	cfg := json.RawMessage(`{"mode":"github","repository":"acme/tool","initialItems":10}`)
+
+	items, _, err := c.Fetch(context.Background(), cfg, nil)
+	if err != nil {
+		t.Fatalf("Fetch failed on malformed dates/duplicates: %v", err)
+	}
+	eqIDs(t, "deduped", items, "github-release:11", "github-release:10", "github-release:12")
+	if items[0].Title != "tool Release 11" || items[0].PublishedAt != nil {
+		t.Errorf("empty name/tag release = %+v", items[0])
+	}
+	if items[1].PublishedAt == nil || items[1].PublishedAt.Day() != 1 || !strings.Contains(string(items[1].Raw), `"author":"alice"`) {
+		t.Errorf("malformed published_at should fall back to created_at: %+v raw=%s", items[1], items[1].Raw)
+	}
+	if items[2].PublishedAt == nil || items[2].PublishedAt.Day() != 2 {
+		t.Errorf("zero published_at should fall back to created_at: %+v", items[2])
+	}
+
+	// HTTP 401 returns a clear German auth error message.
+	js.status.Store(http.StatusUnauthorized)
+	_, _, err = c.Fetch(context.Background(), cfg, nil)
+	fe, ok := IsFetchError(err)
+	if !ok || fe.Status != http.StatusUnauthorized || !strings.Contains(fe.Message, "Zugangsschlüssel") {
+		t.Fatalf("401: got %v", err)
+	}
+}
+
+func TestChangelogGitHubNetguardBlocksLoopback(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+
+	saved := dialGuard
+	defer func() { dialGuard = saved }()
+	dialGuard = checkDialAddr
+
+	c := NewChangelog(ChangelogOptions{GitHubAPIBase: srv.URL})
+	_, _, err := c.Fetch(context.Background(), json.RawMessage(`{"mode":"github","repository":"acme/tool"}`), nil)
+	if !errors.Is(err, errBlockedAddress) {
+		t.Fatalf("expected netguard block, got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("loopback server received %d requests", hits.Load())
+	}
+}
+
+func TestStatusMalformedDatesAndEmptyName(t *testing.T) {
+	body := `{
+	  "incidents": [
+	    {"id": "inc-a", "name": "   ", "status": "investigating", "impact": "major", "created_at": "kaputt",
+	     "incident_updates": [{"body": "Details folgen.", "status": "investigating", "created_at": "auch-kaputt"}]},
+	    {"id": "inc-a", "name": "Doppelt", "status": "investigating", "impact": "major"}
+	  ]
+	}`
+	js := newJSONServer(t, body)
+	s := NewStatus(HTTPOptions{})
+	items, _, err := s.Fetch(context.Background(), json.RawMessage(`{"url":"`+js.srv.URL+`","initialItems":10}`), nil)
+	if err != nil {
+		t.Fatalf("Fetch failed on malformed status dates: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d items, want 1: %+v", len(items), items)
+	}
+	if items[0].Title != "Störung: inc-a" || items[0].PublishedAt != nil {
+		t.Errorf("unexpected item: %+v", items[0])
+	}
+}

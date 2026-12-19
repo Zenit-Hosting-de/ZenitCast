@@ -4,23 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store/storetest"
 )
 
 func TestRateKey(t *testing.T) {
 	for in, want := range map[string]string{
-		"192.0.2.1":            "192.0.2.1",
-		"::ffff:192.0.2.1":     "192.0.2.1",
-		"2001:db8:1:2:3:4:5:6": "2001:db8:1:2::/64",
-		"2001:db8:1:2:ffff::1": "2001:db8:1:2::/64",
-		"2001:db8:1:3::1":      "2001:db8:1:3::/64",
-		"not-an-ip":            "not-an-ip",
-		"":                     "",
+		"192.0.2.1":             "192.0.2.1",
+		"::ffff:192.0.2.1":      "192.0.2.1",
+		"::ffff:192.0.2.1%eth0": "192.0.2.1",
+		"2001:db8:1:2:3:4:5:6":  "2001:db8:1:2::/64",
+		"2001:db8:1:2:ffff::1":  "2001:db8:1:2::/64",
+		"2001:db8:1:2::1%eth0":  "2001:db8:1:2::/64",
+		"2001:db8:1:3::1":       "2001:db8:1:3::/64",
+		"not-an-ip":             "not-an-ip",
+		"":                      "",
 	} {
 		if got := rateKey(in); got != want {
 			t.Errorf("rateKey(%q) = %q, want %q", in, got, want)
@@ -272,5 +277,146 @@ func TestLimiterCapsBuckets(t *testing.T) {
 	}
 	if _, ok := lim.buckets["fresh-active"]; !ok {
 		t.Fatal("active bucket should remain")
+	}
+}
+
+func TestDecodeHashStrict(t *testing.T) {
+	bad := []string{
+		"junk$argon2id$v=19$m=1024,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19x$m=1024,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19$m=1024,t=1,p=1x$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=18$m=1024,t=1,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19$m=1024,t=101,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19$m=1024,t=1,p=0$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19$m=1024,t=1,p=1$c2FsdA$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19$m=1024,t=1,p=1$c2FsdHNhbHQ$c2hvcnQ",
+	}
+	for _, encoded := range bad {
+		if _, _, _, err := decodeHash(encoded); !errors.Is(err, ErrInvalidHash) {
+			t.Errorf("decodeHash(%q) err = %v, want ErrInvalidHash", encoded, err)
+		}
+		if VerifyPassword("pw", encoded) {
+			t.Errorf("VerifyPassword accepted malformed hash %q", encoded)
+		}
+	}
+}
+
+func TestRequireCSRFEdgeCases(t *testing.T) {
+	called := false
+	h := RequireCSRF(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Empty CSRF token on Principal must never pass even with non-empty header.
+	pEmpty := &Principal{User: domain.User{Role: domain.RoleAdmin}, CSRFToken: ""}
+	req := httptest.NewRequest(http.MethodPost, "/x", nil)
+	req = req.WithContext(WithPrincipal(req.Context(), pEmpty))
+	req.Header.Set(CSRFHeader, "anything")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || called {
+		t.Fatalf("empty session CSRF token allowed: code=%d called=%v", rec.Code, called)
+	}
+
+	// Unknown / lowercase methods fail closed and require CSRF.
+	p := &Principal{User: domain.User{Role: domain.RoleAdmin}, CSRFToken: "tok-123"}
+	for _, method := range []string{"PROPFIND", "get", http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		called = false
+		r := httptest.NewRequest(method, "/x", nil)
+		r = r.WithContext(WithPrincipal(r.Context(), p))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden || called {
+			t.Errorf("method %q without CSRF allowed: code=%d called=%v", method, w.Code, called)
+		}
+	}
+
+	// Matching token succeeds on non-safe method.
+	called = false
+	r := httptest.NewRequest(http.MethodDelete, "/x", nil)
+	r = r.WithContext(WithPrincipal(r.Context(), p))
+	r.Header.Set(CSRFHeader, "tok-123")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK || !called {
+		t.Fatalf("valid CSRF rejected: code=%d called=%v", w.Code, called)
+	}
+}
+
+func TestLimiterClockSkewAndRefund(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	l := NewLimiter(RateLimit{Burst: 2, Interval: time.Minute}, func() time.Time { return now })
+
+	// Refund on unknown key is a safe no-op.
+	l.Refund("missing")
+	if len(l.buckets) != 0 {
+		t.Fatalf("Refund created bucket for missing key")
+	}
+
+	if ok, _ := l.Allow("k"); !ok {
+		t.Fatal("first token denied")
+	}
+	// Clock moves backwards: must not panic or grant extra tokens.
+	now = now.Add(-10 * time.Minute)
+	if ok, _ := l.Allow("k"); !ok {
+		t.Fatal("second token denied")
+	}
+	if ok, _ := l.Allow("k"); ok {
+		t.Fatal("third token allowed after backward clock jump")
+	}
+	// Multiple refunds must never exceed Burst.
+	for range 5 {
+		l.Refund("k")
+	}
+	if l.buckets["k"].tokens != 2 {
+		t.Fatalf("tokens after repeated refunds = %v, want 2", l.buckets["k"].tokens)
+	}
+}
+
+func TestClientIPEdgeCases(t *testing.T) {
+	s, err := New(Options{Store: &store.Store{}, Argon2: cheap, TrustedProxies: []string{"10.0.0.0/8"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Trailing empty hop fails closed to proxy IP.
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "10.1.2.3:8080"
+	r.Header.Set("X-Forwarded-For", "198.51.100.1, ")
+	if got := s.ClientIP(r); got != "10.1.2.3" {
+		t.Fatalf("trailing empty hop: got %q, want 10.1.2.3", got)
+	}
+	// Multiple X-Forwarded-For headers are joined in order; right-most untrusted wins.
+	r = httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "[::ffff:10.1.2.3]:8080"
+	r.Header.Add("X-Forwarded-For", "198.51.100.1")
+	r.Header.Add("X-Forwarded-For", "203.0.113.9, 10.9.9.9")
+	if got := s.ClientIP(r); got != "203.0.113.9" {
+		t.Fatalf("multiple XFF headers: got %q, want 203.0.113.9", got)
+	}
+	// Malformed hop after untrusted spoofed entry fails closed to proxy IP.
+	r = httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "10.1.2.3:8080"
+	r.Header.Set("X-Forwarded-For", "198.51.100.1, garbage")
+	if got := s.ClientIP(r); got != "10.1.2.3" {
+		t.Fatalf("malformed hop: got %q, want 10.1.2.3", got)
+	}
+}
+
+func TestSetupKeyCorruptSecretRejected(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	s, _, _ := newSvc(t, st, nil)
+	// Store a corrupt/short hash row directly.
+	if err := st.PutSecret(ctx, &store.Secret{
+		Scope: SetupKeyScope, Name: "corrupt", ValueEnc: []byte("short"), Nonce: []byte("salt"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.checkSetupKey(ctx, ""); err != nil || ok {
+		t.Fatalf("empty key matched corrupt secret: ok=%v err=%v", ok, err)
+	}
+	if ok, err := s.checkSetupKey(ctx, "anything"); err != nil || ok {
+		t.Fatalf("wrong key matched corrupt secret: ok=%v err=%v", ok, err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
@@ -368,5 +369,75 @@ func TestDraftListSummaryOverLimit(t *testing.T) {
 	}
 	if c != 200 || json.Unmarshal(raw, &detail) != nil || !tooLong(detail.Validation) {
 		t.Fatalf("detail: %d %s", c, raw)
+	}
+}
+
+func TestDraftDetailPublishedURL(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	d := e.newDraft("hook")
+	base := "/api/drafts/" + d.ID.String()
+
+	getPublishedURL := func() (string, bool) {
+		t.Helper()
+		c, raw, _ := e.req("GET", base, nil, false)
+		if c != 200 {
+			t.Fatalf("GET %s: %d %s", base, c, raw)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("decode detail: %v (%s)", err, raw)
+		}
+		v, ok := m["publishedUrl"]
+		if !ok {
+			return "", false
+		}
+		s, _ := v.(string)
+		return s, true
+	}
+
+	// Without publications, publishedUrl is omitted.
+	if got, ok := getPublishedURL(); ok || got != "" {
+		t.Fatalf("expected omitted publishedUrl, got %q (present=%v)", got, ok)
+	}
+
+	acc := &domain.PlatformAccount{Platform: "hook", DisplayName: "Hook-Konto"}
+	if err := e.st.CreatePlatformAccount(ctx, acc); err != nil {
+		t.Fatal(err)
+	}
+	addPub := func(key string, status domain.PublicationStatus, publishedAt time.Time, url string) {
+		t.Helper()
+		entry := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: publishedAt, Status: domain.ScheduleDone}
+		if err := e.st.CreateScheduleEntry(ctx, entry); err != nil {
+			t.Fatal(err)
+		}
+		pub := &domain.Publication{
+			ScheduleEntryID: entry.ID,
+			DraftID:         d.ID,
+			Platform:        "hook",
+			AccountID:       acc.ID,
+			IdempotencyKey:  key,
+			ExternalURL:     url,
+			Status:          status,
+			PublishedAt:     &publishedAt,
+		}
+		if err := e.st.CreatePublication(ctx, pub); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	addPub("k-old", domain.PublicationPublished, t0, "https://example.com/old")
+	addPub("k-latest", domain.PublicationPublished, t0.Add(time.Hour), "https://example.com/latest")
+	addPub("k-failed", domain.PublicationFailed, t0.Add(2*time.Hour), "https://example.com/failed")
+
+	if got, ok := getPublishedURL(); !ok || got != "https://example.com/latest" {
+		t.Fatalf("publishedUrl = %q (present=%v), want https://example.com/latest", got, ok)
+	}
+
+	// A newer published row without externalUrl falls back to the latest non-empty URL.
+	addPub("k-empty", domain.PublicationPublished, t0.Add(3*time.Hour), "   ")
+	if got, ok := getPublishedURL(); !ok || got != "https://example.com/latest" {
+		t.Fatalf("publishedUrl with newer empty row = %q (present=%v), want https://example.com/latest", got, ok)
 	}
 }

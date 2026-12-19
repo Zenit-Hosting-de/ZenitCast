@@ -44,7 +44,7 @@ func DefaultCommands() []ApplicationCommand {
 				{
 					Type:        CommandOptionTypeSubCommand,
 					Name:        "status",
-					Description: "Zeigt Queue-, Planungs- und Autopilot-Status",
+					Description: "Zeigt Ideen, Review, geplante Beiträge und Autopilot-Status",
 				},
 				{
 					Type:        CommandOptionTypeSubCommand,
@@ -54,9 +54,9 @@ func DefaultCommands() []ApplicationCommand {
 						{
 							Type:        CommandOptionTypeString,
 							Name:        "thema",
-							Description: "Thema oder Titel der Idee",
+							Description: "Thema oder Titel der Idee (max. 200 Zeichen)",
 							Required:    true,
-							MaxLength:   200,
+							MaxLength:   maxIdeaTitleRunes,
 						},
 					},
 				},

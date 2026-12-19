@@ -2,10 +2,13 @@ package schedule_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -608,5 +611,127 @@ func TestRebuildIndex(t *testing.T) {
 	members, _ := e.rdb.ZRange(ctx, s.IndexKey(), 0, -1).Result()
 	if len(members) != 1 || members[0] != entries[0].ID.String() {
 		t.Fatalf("index: %v", members)
+	}
+}
+
+func TestScheduleImmediateJSON(t *testing.T) {
+	t.Parallel()
+	var req schedule.Request
+	if err := json.Unmarshal([]byte(`{"immediate":true}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	if !req.Immediate {
+		t.Fatalf("expected Immediate=true, got %+v", req)
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{"immediate":true}` {
+		t.Fatalf("unexpected json: %s", raw)
+	}
+	rawEmpty, err := json.Marshal(schedule.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawEmpty) != `{}` {
+		t.Fatalf("expected immediate omitted when false, got %s", rawEmpty)
+	}
+}
+
+func TestScheduleImmediateRejectsRRule(t *testing.T) {
+	t.Parallel()
+	var s schedule.Service // zero-initialized must be safe for validation
+	_, err := s.Schedule(context.Background(), uuid.New(), schedule.Request{
+		Immediate: true,
+		RRule:     "FREQ=DAILY",
+	}, "rita")
+	if !errors.Is(err, schedule.ErrInvalidRule) {
+		t.Fatalf("err = %v, want ErrInvalidRule", err)
+	}
+}
+
+func TestScheduleImmediateAndWake(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	s := e.service(func(c *schedule.Config) {
+		// Long intervals ensure publishing only fires via the wake channel.
+		c.Tick = 10 * time.Minute
+		c.MaintenanceInterval = 10 * time.Minute
+		c.FallbackPoll = 10 * time.Minute
+	})
+	ctx := context.Background()
+
+	// Incompatible Immediate + RRule is rejected even for a valid approved draft.
+	dBad := e.approvedDraft()
+	if _, err := s.Schedule(ctx, dBad.ID, schedule.Request{Immediate: true, RRule: "FREQ=WEEKLY"}, "rita"); !errors.Is(err, schedule.ErrInvalidRule) {
+		t.Fatalf("immediate+rrule: err = %v, want ErrInvalidRule", err)
+	}
+
+	// Scheduling immediately creates a due entry at now and skips future-slot calculation.
+	future := e.clock.Now().Add(2 * time.Hour)
+	d1 := e.approvedDraft()
+	entries1, err := s.Schedule(ctx, d1.ID, schedule.Request{
+		Immediate:   true,
+		PlannedAt:   &future,
+		UseNextSlot: true,
+	}, "rita")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries1) != 1 || !entries1[0].PlannedAt.Equal(e.clock.Now()) {
+		t.Fatalf("immediate entry: %+v, want plannedAt=%s", entries1, e.clock.Now())
+	}
+
+	// A second immediate schedule while wake already holds a signal must not block.
+	d2 := e.approvedDraft()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Schedule(ctx, d2.ID, schedule.Request{Immediate: true}, "rita")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second immediate schedule blocked on wake channel")
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	runErr := make(chan error, 1)
+	go func() { runErr <- s.Run(runCtx) }()
+	defer func() {
+		cancel()
+		if err := <-runErr; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	}()
+
+	// Wait for the pre-queued immediate entries to publish via wake.
+	deadline := time.Now().Add(2 * time.Second)
+	for e.conn.Published() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for immediate publish via wake; published=%d", e.conn.Published())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Scheduling a third immediate entry while Run is blocked in select also wakes it.
+	d3 := e.approvedDraft()
+	entries3, err := s.Schedule(ctx, d3.ID, schedule.Request{Immediate: true}, "rita")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries3) != 1 || !entries3[0].PlannedAt.Equal(e.clock.Now()) {
+		t.Fatalf("third immediate entry: %+v", entries3)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for e.conn.Published() < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for third immediate publish via wake; published=%d", e.conn.Published())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

@@ -113,12 +113,13 @@ func summarizeDraft(d *store.DraftWithContext) draftSummary {
 
 // draftDetail is the answer of GET /api/drafts/{id}.
 type draftDetail struct {
-	Draft      domain.PlatformDraft   `json:"draft"`
-	Post       domain.Post            `json:"post"`
-	Idea       domain.Idea            `json:"idea"`
-	Variants   []domain.PlatformDraft `json:"variants"`
-	Events     []domain.ReviewEvent   `json:"events"`
-	Validation []domain.Warning       `json:"validation"`
+	Draft        domain.PlatformDraft   `json:"draft"`
+	Post         domain.Post            `json:"post"`
+	Idea         domain.Idea            `json:"idea"`
+	Variants     []domain.PlatformDraft `json:"variants"`
+	Events       []domain.ReviewEvent   `json:"events"`
+	Validation   []domain.Warning       `json:"validation"`
+	PublishedURL string                 `json:"publishedUrl,omitempty"`
 }
 
 func (s *Server) getDraft(w http.ResponseWriter, r *http.Request) {
@@ -160,8 +161,21 @@ func (s *Server) getDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	validation := s.draftValidation(ctx, d)
+	var publishedURL string
+	if pubs, err := s.st.ListPublications(ctx, store.PublicationFilter{
+		Status:  domain.PublicationPublished,
+		DraftID: &id,
+		Limit:   10,
+	}); err == nil {
+		for _, p := range pubs {
+			if u := strings.TrimSpace(p.ExternalURL); u != "" {
+				publishedURL = u
+				break
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, draftDetail{Draft: *d, Post: *post, Idea: *idea, Variants: variants,
-		Events: events, Validation: validation})
+		Events: events, Validation: validation, PublishedURL: publishedURL})
 }
 
 // draftValidation returns the findings for the saved version of d: the

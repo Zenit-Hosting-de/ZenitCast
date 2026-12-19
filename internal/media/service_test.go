@@ -331,11 +331,28 @@ func TestBuildStorageKeyAndAltText(t *testing.T) {
 		t.Fatalf("unexpected key %q", key)
 	}
 	if got := defaultAltText(domain.MediaKindImage, ""); got != "Generated image" {
-		t.Fatalf("unexpected default alt text: %q", got)
+		t.Fatalf("unexpected default image alt text: %q", got)
 	}
-	long := strings.Repeat("a", 200)
-	if got := len([]rune(defaultAltText(domain.MediaKindImage, long))); got != 160 {
-		t.Fatalf("expected truncated alt text length 160, got %d", got)
+	if got := defaultAltText(domain.MediaKindVideo, "   \t\n  "); got != "Generated video" {
+		t.Fatalf("unexpected default video alt text: %q", got)
+	}
+	if got := defaultAltText(domain.MediaKindAudio, "spoken voiceover"); got != "" {
+		t.Fatalf("expected empty default audio alt text, got %q", got)
+	}
+	if got := defaultAltText(domain.MediaKindImage, "  calm   coastal\n\tlighthouse   "); got != "calm coastal lighthouse" {
+		t.Fatalf("expected collapsed alt text, got %q", got)
+	}
+	exact := strings.Repeat("a", 200)
+	if got := defaultAltText(domain.MediaKindImage, exact); got != exact {
+		t.Fatalf("expected 200-rune prompt to remain unchanged, got len=%d", len([]rune(got)))
+	}
+	long := strings.Repeat("ä", 250)
+	gotLong := defaultAltText(domain.MediaKindVideo, long)
+	if gotLen := len([]rune(gotLong)); gotLen != 200 {
+		t.Fatalf("expected truncated alt text length 200, got %d", gotLen)
+	}
+	if !strings.HasSuffix(gotLong, "…") {
+		t.Fatalf("expected truncated alt text to end with ellipsis, got %q", gotLong)
 	}
 }
 
@@ -1280,5 +1297,139 @@ func TestAutoSelectFirstReadyAssetOnGenerateAndUpload(t *testing.T) {
 	}
 	if up2.Selected {
 		t.Fatal("expected second uploaded asset to remain unselected when one is already selected")
+	}
+}
+
+func TestGenerateAltTextFallback(t *testing.T) {
+	ctx := context.Background()
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: domain.PlatformBluesky, Text: "Alt fallback"}
+	ms := newFakeMediaStore(draft)
+	storage, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ServiceOptions{
+		Storage: storage,
+		UseStub: true,
+		Config:  func() Config { return Config{} },
+	}).withStore(ms)
+	t.Cleanup(func() { _ = svc.Close() })
+
+	// 1. Image with omitted altText collapses whitespace from prompt.
+	imgJob, err := svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:   domain.MediaKindImage,
+		Prompt: "  blue\t\tlighthouse   at\n sunrise  ",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate image: %v", err)
+	}
+	if imgJob.Asset.AltText != "blue lighthouse at sunrise" {
+		t.Fatalf("image AltText = %q, want %q", imgJob.Asset.AltText, "blue lighthouse at sunrise")
+	}
+
+	// 2. Video with omitted altText and >200-rune prompt truncates to <=200 runes.
+	longPrompt := "  " + strings.Repeat("Wellen ", 40) + "  "
+	vidJob, err := svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:   domain.MediaKindVideo,
+		Prompt: longPrompt,
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate video: %v", err)
+	}
+	gotRunes := []rune(vidJob.Asset.AltText)
+	if len(gotRunes) == 0 || len(gotRunes) > 200 {
+		t.Fatalf("video AltText rune len = %d, want 1..200", len(gotRunes))
+	}
+	if !strings.HasSuffix(vidJob.Asset.AltText, "…") {
+		t.Fatalf("video AltText = %q, want ellipsis suffix", vidJob.Asset.AltText)
+	}
+
+	// 3. Audio with omitted altText stays empty.
+	audJob, err := svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:   domain.MediaKindAudio,
+		Prompt: "Short spoken intro for the post",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate audio: %v", err)
+	}
+	if audJob.Asset.AltText != "" {
+		t.Fatalf("audio AltText = %q, want empty", audJob.Asset.AltText)
+	}
+
+	// 4. User-supplied altText is preserved (trimmed, never overwritten).
+	userJob, err := svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:    domain.MediaKindImage,
+		Prompt:  "Prompt that should not replace user alt text",
+		AltText: "  Custom user alt  ",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate image with user alt: %v", err)
+	}
+	if userJob.Asset.AltText != "Custom user alt" {
+		t.Fatalf("user AltText = %q, want %q", userJob.Asset.AltText, "Custom user alt")
+	}
+
+	for _, id := range []uuid.UUID{imgJob.Asset.ID, vidJob.Asset.ID, audJob.Asset.ID, userJob.Asset.ID} {
+		_ = waitForAsset(t, svc, id)
+	}
+}
+
+func TestOpenAssetAndLoadPublishMediaMissingFile(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: domain.PlatformMastodon, Text: "Missing file"}
+	ms := newFakeMediaStore(draft)
+	storage, err := NewLocalStorage(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ServiceOptions{
+		Storage: storage,
+		Config:  func() Config { return Config{} },
+	}).withStore(ms)
+	t.Cleanup(func() { _ = svc.Close() })
+
+	asset, err := svc.Upload(ctx, draft.ID, testPNGBytes(t), domain.MediaKindImage, "alt", "alice")
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	if err := storage.Delete(ctx, asset.StorageKey); err != nil {
+		t.Fatalf("storage.Delete: %v", err)
+	}
+
+	_, _, _, openErr := svc.OpenAsset(ctx, asset.ID)
+	if !errors.Is(openErr, os.ErrNotExist) {
+		t.Fatalf("OpenAsset error = %v, want wrapping os.ErrNotExist", openErr)
+	}
+	if strings.Contains(openErr.Error(), tmpDir) {
+		t.Fatalf("OpenAsset error leaked local directory path: %q", openErr.Error())
+	}
+
+	_, loadErr := svc.LoadPublishMedia(ctx, draft.ID)
+	if !errors.Is(loadErr, os.ErrNotExist) {
+		t.Fatalf("LoadPublishMedia error = %v, want wrapping os.ErrNotExist", loadErr)
+	}
+	if strings.Contains(loadErr.Error(), tmpDir) {
+		t.Fatalf("LoadPublishMedia error leaked local directory path: %q", loadErr.Error())
+	}
+
+	// Missing storage key on a selected ready asset also wraps os.ErrNotExist.
+	noKey := &domain.MediaAsset{
+		ID:       uuid.New(),
+		DraftID:  draft.ID,
+		Kind:     domain.MediaKindImage,
+		Status:   domain.MediaStatusReady,
+		Source:   domain.MediaSourceUpload,
+		Selected: true,
+	}
+	if err := ms.CreateMediaAsset(ctx, noKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.DeleteMediaAsset(ctx, asset.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, noKeyErr := svc.LoadPublishMedia(ctx, draft.ID)
+	if !errors.Is(noKeyErr, os.ErrNotExist) {
+		t.Fatalf("LoadPublishMedia(no storage key) error = %v, want wrapping os.ErrNotExist", noKeyErr)
 	}
 }

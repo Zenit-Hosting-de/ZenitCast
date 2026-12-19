@@ -237,6 +237,9 @@ func (c *Collector) runAnalytics(ctx context.Context, now time.Time) error {
 	}
 	var errs []error
 	for _, camp := range campaigns {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		start := last
 		if until, ok := progress[camp.ID]; ok && until.Before(last) {
 			start = until.UTC().Truncate(iv)
@@ -319,9 +322,9 @@ func (c *Collector) collectOne(ctx context.Context, p *domain.Publication, now t
 	var last *time.Time
 	snap, err := c.cfg.Store.LatestMetricSnapshot(ctx, p.ID)
 	switch {
-	case err == nil:
+	case err == nil && snap != nil:
 		last = &snap.FetchedAt
-	case !errors.Is(err, store.ErrNotFound):
+	case err != nil && !errors.Is(err, store.ErrNotFound):
 		return false, err
 	}
 	if _, due := DueCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, last, now); !due {
@@ -330,6 +333,9 @@ func (c *Collector) collectOne(ctx context.Context, p *domain.Publication, now t
 	accID := p.AccountID
 	acc, err := c.cfg.Accounts.ResolveAccount(ctx, p.Platform, &accID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		c.fail(p, key, err, now)
 		return false, err
 	}
@@ -439,9 +445,13 @@ func (c *Collector) fail(p *domain.Publication, key accountKey, err error, now t
 		}
 		c.accounts[key] = now.Add(authBackoff)
 	case publish.CodeNotFound:
-		if next, ok := NextCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, now); ok && next.After(b.until) {
-			b.until = next
-		} else if !ok {
+		if p.PublishedAt != nil {
+			if next, ok := NextCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, now); ok && next.After(b.until) {
+				b.until = next
+			} else if !ok {
+				b.until = now.Add(c.cfg.Checkpoints[len(c.cfg.Checkpoints)-1] + 24*time.Hour)
+			}
+		} else {
 			b.until = now.Add(c.cfg.Checkpoints[len(c.cfg.Checkpoints)-1] + 24*time.Hour)
 		}
 	}
@@ -450,7 +460,13 @@ func (c *Collector) fail(p *domain.Publication, key accountKey, err error, now t
 
 // deferTo skips the publication until its next checkpoint.
 func (c *Collector) deferTo(p *domain.Publication, now time.Time) {
-	next, ok := NextCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, now)
+	var (
+		next time.Time
+		ok   bool
+	)
+	if p.PublishedAt != nil {
+		next, ok = NextCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, now)
+	}
 	if !ok {
 		next = now.Add(c.cfg.Checkpoints[len(c.cfg.Checkpoints)-1] + 24*time.Hour)
 	}
@@ -480,6 +496,9 @@ func (c *Collector) prune(now time.Time) {
 // now, aligned to multiples of interval since the zero time (for 24 h: the
 // previous UTC day).
 func AnalyticsPeriod(now time.Time, interval time.Duration) (from, to time.Time) {
+	if interval <= 0 {
+		interval = 24 * time.Hour
+	}
 	to = now.UTC().Truncate(interval)
 	return to.Add(-interval), to
 }

@@ -1,12 +1,14 @@
 package brandstyle
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -15,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -192,7 +195,11 @@ func (f *fetcher) FetchPosts(ctx context.Context, acc AccountRecord, limit int) 
 	switch platform {
 	case "meta":
 		var s metaSettings
-		_ = json.Unmarshal(acc.Settings, &s)
+		if len(bytes.TrimSpace(acc.Settings)) > 0 {
+			if err := json.Unmarshal(acc.Settings, &s); err != nil {
+				return nil, "", "", errors.New("Meta-Kontoeinstellungen konnten nicht gelesen werden")
+			}
+		}
 		if strings.EqualFold(strings.TrimSpace(s.Target), "instagram") {
 			sourcePlatform = "instagram"
 			posts, handle, err = f.fetchInstagram(ctx, acc, s, limit)
@@ -337,7 +344,11 @@ func (f *fetcher) fetchFacebookPage(ctx context.Context, acc AccountRecord, s me
 
 func (f *fetcher) fetchBluesky(ctx context.Context, acc AccountRecord, limit int) ([]FetchedPost, string, error) {
 	var s blueskySettings
-	_ = json.Unmarshal(acc.Settings, &s)
+	if len(bytes.TrimSpace(acc.Settings)) > 0 {
+		if err := json.Unmarshal(acc.Settings, &s); err != nil {
+			return nil, "", errors.New("Bluesky-Kontoeinstellungen konnten nicht gelesen werden")
+		}
+	}
 	var c blueskyCredentials
 	if err := json.Unmarshal(acc.Credentials, &c); err != nil && len(acc.Credentials) > 0 {
 		return nil, "", errors.New("Bluesky-Zugangsdaten konnten nicht gelesen werden")
@@ -352,7 +363,10 @@ func (f *fetcher) fetchBluesky(ctx context.Context, acc AccountRecord, limit int
 		return nil, "", errors.New("für diesen Bluesky-Account fehlt die DID bzw. der Handle")
 	}
 
-	serviceURL := strings.TrimRight(firstNonEmpty(s.ServiceURL, DefaultBlueskyServiceURL), "/")
+	serviceURL, err := normalizeBaseURL(firstNonEmpty(s.ServiceURL, DefaultBlueskyServiceURL))
+	if err != nil {
+		return nil, "", errors.New("für diesen Bluesky-Account ist die Service-URL ungültig")
+	}
 	q := url.Values{}
 	q.Set("actor", did)
 	q.Set("limit", strconv.Itoa(limit))
@@ -462,15 +476,23 @@ func blueskyPermalink(uri, handle string) string {
 
 func (f *fetcher) fetchMastodon(ctx context.Context, acc AccountRecord, limit int) ([]FetchedPost, string, error) {
 	var s mastodonSettings
-	_ = json.Unmarshal(acc.Settings, &s)
+	if len(bytes.TrimSpace(acc.Settings)) > 0 {
+		if err := json.Unmarshal(acc.Settings, &s); err != nil {
+			return nil, "", errors.New("Mastodon-Kontoeinstellungen konnten nicht gelesen werden")
+		}
+	}
 	var c mastodonCredentials
 	if err := json.Unmarshal(acc.Credentials, &c); err != nil && len(acc.Credentials) > 0 {
 		return nil, "", errors.New("Mastodon-Zugangsdaten konnten nicht gelesen werden")
 	}
 
-	instanceURL := strings.TrimRight(strings.TrimSpace(s.InstanceURL), "/")
-	if instanceURL == "" {
+	rawInstanceURL := strings.TrimSpace(s.InstanceURL)
+	if rawInstanceURL == "" {
 		return nil, "", errors.New("für diesen Mastodon-Account fehlt die Instanz-URL")
+	}
+	instanceURL, err := normalizeBaseURL(rawInstanceURL)
+	if err != nil {
+		return nil, "", errors.New("für diesen Mastodon-Account ist die Instanz-URL ungültig")
 	}
 	token := strings.TrimSpace(c.AccessToken)
 	if token == "" {
@@ -571,18 +593,9 @@ func (f *fetcher) getJSON(ctx context.Context, rawURL, bearerToken string, dst a
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxJSONBytes+1))
-	if err != nil {
-		return errors.New(redactSecret(err.Error(), bearerToken))
-	}
-	if len(body) > MaxJSONBytes {
-		return errors.New("API-Antwort überschreitet das Größenlimit von 4 MiB")
-	}
 	if resp.StatusCode >= 400 {
-		snippet := strings.TrimSpace(redactSecret(string(body), bearerToken))
-		if len(snippet) > 300 {
-			snippet = snippet[:300] + "..."
-		}
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		snippet := truncateRunes(strings.TrimSpace(redactSecret(string(errBody), bearerToken)), 300)
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			if snippet != "" {
 				return fmt.Errorf("zugriff verweigert (HTTP %d): %s", resp.StatusCode, snippet)
@@ -594,6 +607,16 @@ func (f *fetcher) getJSON(ctx context.Context, rawURL, bearerToken string, dst a
 		}
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	if resp.ContentLength > MaxJSONBytes {
+		return errors.New("API-Antwort überschreitet das Größenlimit von 4 MiB")
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxJSONBytes+1))
+	if err != nil {
+		return errors.New(redactSecret(err.Error(), bearerToken))
+	}
+	if len(body) > MaxJSONBytes {
+		return errors.New("API-Antwort überschreitet das Größenlimit von 4 MiB")
+	}
 	if err := json.Unmarshal(body, dst); err != nil {
 		return fmt.Errorf("ungültige JSON-Antwort: %s", redactSecret(err.Error(), bearerToken))
 	}
@@ -603,7 +626,7 @@ func (f *fetcher) getJSON(ctx context.Context, rawURL, bearerToken string, dst a
 func (f *fetcher) downloadImages(ctx context.Context, posts []FetchedPost) {
 	downloaded := 0
 	for i := range posts {
-		if downloaded >= MaxDownloadedImages {
+		if ctx.Err() != nil || downloaded >= MaxDownloadedImages {
 			return
 		}
 		rawURL := strings.TrimSpace(posts[i].ImageURL)
@@ -644,6 +667,13 @@ func (f *fetcher) downloadImage(ctx context.Context, rawURL string) ([]byte, err
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		if mediaType, _, err := mime.ParseMediaType(ct); err == nil {
+			if strings.HasPrefix(mediaType, "text/") || mediaType == "application/json" || mediaType == "application/xml" {
+				return nil, fmt.Errorf("unerwarteter Inhaltstyp %q", mediaType)
+			}
+		}
+	}
 	if resp.ContentLength > MaxImageBytes {
 		return nil, errors.New("bild überschreitet 4 MiB")
 	}
@@ -655,6 +685,24 @@ func (f *fetcher) downloadImage(ctx context.Context, rawURL string) ([]byte, err
 		return nil, errors.New("bild überschreitet 4 MiB")
 	}
 	return data, nil
+}
+
+func normalizeBaseURL(raw string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return "", errors.New("ungültige Basis-URL")
+	}
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:maxRunes]) + "..."
 }
 
 func normalizeMetaMediaType(raw, mediaURL, thumbURL string) string {

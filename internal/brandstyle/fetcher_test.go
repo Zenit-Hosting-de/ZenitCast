@@ -8,10 +8,12 @@ import (
 	"image/color"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -489,4 +491,126 @@ func TestService_ImportFromAccount_ManualFallback(t *testing.T) {
 	if profile.SourcePlatform != "manual" || profile.SampleCount != 1 {
 		t.Fatalf("unexpected manual profile: %+v", profile)
 	}
+}
+
+func TestFetcher_ResilienceEdgeCases(t *testing.T) {
+	t.Run("malformed settings JSON returns German error", func(t *testing.T) {
+		f := newFetcher(http.DefaultClient, "https://graph.facebook.com")
+		for _, tc := range []struct {
+			platform string
+			want     string
+		}{
+			{"meta", "Meta-Kontoeinstellungen"},
+			{"bluesky", "Bluesky-Kontoeinstellungen"},
+			{"mastodon", "Mastodon-Kontoeinstellungen"},
+		} {
+			_, _, _, err := f.FetchPosts(context.Background(), AccountRecord{
+				Platform: tc.platform,
+				Settings: json.RawMessage(`{broken`),
+			}, 5)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s: got %v, want containing %q", tc.platform, err, tc.want)
+			}
+		}
+	})
+
+	t.Run("invalid Mastodon and Bluesky base URLs rejected", func(t *testing.T) {
+		f := newFetcher(http.DefaultClient, "https://graph.facebook.com")
+		_, _, _, err := f.FetchPosts(context.Background(), AccountRecord{
+			Platform:    "mastodon",
+			Settings:    json.RawMessage(`{"instanceUrl":"ftp://masto.example"}`),
+			Credentials: json.RawMessage(`{"accessToken":"tok"}`),
+		}, 5)
+		if err == nil || !strings.Contains(err.Error(), "Instanz-URL ungültig") {
+			t.Errorf("mastodon invalid URL: got %v", err)
+		}
+		_, _, _, err = f.FetchPosts(context.Background(), AccountRecord{
+			Platform:    "bluesky",
+			Settings:    json.RawMessage(`{"serviceUrl":"not-a-url","handle":"alice.bsky.social"}`),
+			Credentials: json.RawMessage(`{"accessJwt":"tok"}`),
+		}, 5)
+		if err == nil || !strings.Contains(err.Error(), "Service-URL ungültig") {
+			t.Errorf("bluesky invalid URL: got %v", err)
+		}
+	})
+
+	t.Run("large HTTP 401 body reports access denied and truncates UTF-8 safely", func(t *testing.T) {
+		secret := "token-leak-check"
+		bigErr := strings.Repeat("ä", 200) + " " + secret + " " + strings.Repeat("ü", 200)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(bigErr))
+		}))
+		defer srv.Close()
+
+		f := newFetcher(srv.Client(), srv.URL)
+		_, _, _, err := f.FetchPosts(context.Background(), AccountRecord{
+			Platform:    "meta",
+			Settings:    json.RawMessage(`{"target":"instagram","instagramUserId":"123"}`),
+			Credentials: json.RawMessage(fmt.Sprintf(`{"accessToken":%q}`, secret)),
+		}, 5)
+		if err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+			t.Fatalf("expected HTTP 401 error, got %v", err)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("secret leaked: %v", err)
+		}
+		if !strings.Contains(err.Error(), "[REDACTED]") {
+			t.Fatalf("expected [REDACTED], got %v", err)
+		}
+		if !utf8.ValidString(err.Error()) {
+			t.Fatalf("truncated error is not valid UTF-8: %q", err.Error())
+		}
+	})
+
+	t.Run("JSON content-length fast-fail", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(MaxJSONBytes+100))
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		f := newFetcher(srv.Client(), srv.URL)
+		var dst map[string]any
+		err := f.getJSON(context.Background(), srv.URL+"/data", "", &dst)
+		if err == nil || !strings.Contains(err.Error(), "4 MiB") {
+			t.Fatalf("expected 4 MiB limit error, got %v", err)
+		}
+	})
+
+	t.Run("HTML image response does not consume download cap and respects cancel", func(t *testing.T) {
+		imgBytes := makeSolidPNG(t, 64, 64, color.RGBA{R: 100, G: 150, B: 200, A: 255}, false)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/html" {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write([]byte("<html>error</html>"))
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(imgBytes)
+		}))
+		defer srv.Close()
+
+		f := newFetcher(srv.Client(), srv.URL)
+		posts := make([]FetchedPost, 0, MaxDownloadedImages+1)
+		posts = append(posts, FetchedPost{ID: "html-0", ImageURL: srv.URL + "/html"})
+		for i := 0; i < MaxDownloadedImages; i++ {
+			posts = append(posts, FetchedPost{ID: fmt.Sprintf("img-%d", i), ImageURL: srv.URL + "/img.png"})
+		}
+		f.downloadImages(context.Background(), posts)
+		if len(posts[0].ImageBytes) != 0 {
+			t.Fatal("HTML response must not be stored as image bytes")
+		}
+		if len(posts[MaxDownloadedImages].ImageBytes) == 0 {
+			t.Fatal("HTML response wrongly consumed a MaxDownloadedImages slot")
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		cancelled := []FetchedPost{{ID: "c1", ImageURL: srv.URL + "/img.png"}}
+		f.downloadImages(ctx, cancelled)
+		if len(cancelled[0].ImageBytes) != 0 {
+			t.Fatal("expected cancelled context to skip image download")
+		}
+	})
 }

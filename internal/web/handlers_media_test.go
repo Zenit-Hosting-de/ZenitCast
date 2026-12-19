@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -378,6 +379,42 @@ func TestMediaUploadAndGenerate(t *testing.T) {
 	s.mux.ServeHTTP(rec, reqWithRole("DELETE", "/api/media/"+assetID.String(), nil, domain.RoleEditor))
 	if rec.Code != http.StatusNoContent || fake.deletedID != assetID {
 		t.Fatalf("delete = %d id=%v", rec.Code, fake.deletedID)
+	}
+}
+
+func TestServeMediaMissingFileReturns404(t *testing.T) {
+	id := uuid.New()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"direct", os.ErrNotExist},
+		{"wrapped", fmt.Errorf("media: open %q: %w", "missing.png", os.ErrNotExist)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeMediaService{err: tc.err}
+			s := newTestMediaServer(fake)
+			rec := httptest.NewRecorder()
+			s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/media/"+id.String(), nil, domain.RoleReviewer))
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("status = %d %s, want 404", rec.Code, rec.Body.String())
+			}
+			var body struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode error body: %v (%s)", err, rec.Body.String())
+			}
+			if body.Error.Code != "not_found" {
+				t.Fatalf("error code = %q, want not_found", body.Error.Code)
+			}
+			if body.Error.Message != "Die Mediendatei ist nicht mehr verfügbar." {
+				t.Fatalf("error message = %q, want %q", body.Error.Message, "Die Mediendatei ist nicht mehr verfügbar.")
+			}
+		})
 	}
 }
 

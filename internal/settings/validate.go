@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/big"
 	"slices"
 	"sort"
 	"strconv"
@@ -170,6 +171,43 @@ func germanType(t string) string {
 	return t
 }
 
+func formatRat(r *big.Rat) string {
+	if r == nil {
+		return "0"
+	}
+	if r.IsInt() {
+		return r.Num().String()
+	}
+	return strings.TrimRight(strings.TrimRight(r.FloatString(6), "0"), ".")
+}
+
+func germanPatternMessage(pattern string) string {
+	switch pattern {
+	case `^([01][0-9]|2[0-3]):[0-5][0-9]$`:
+		return "Ungültige Uhrzeit (erwartet HH:MM, z. B. 09:00)."
+	case `^#[0-9A-Fa-f]{6}$`:
+		return "Ungültiger Hex-Farbwert (erwartet #RRGGBB)."
+	case `^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$`, `^$|^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$`:
+		return "Ungültiges Seitenverhältnis (z. B. 4:5 oder 16:9)."
+	case `^$|^[a-z][a-z0-9-]{4,29}$`:
+		return "Ungültige GCP-Projekt-ID (5–30 Zeichen, Beginn mit Kleinbuchstabe, nur a-z, 0-9 und -)."
+	case `^$|^[a-z0-9-]{2,32}$`:
+		return "Ungültige GCP-Region (2–32 Zeichen, nur a-z, 0-9 und -)."
+	case `^https?://\S+$`:
+		return "Muss eine gültige http- oder https-URL sein."
+	case `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`:
+		return "Ungültige UUID."
+	case `^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$`:
+		return "Ungültiger Sprachcode (z. B. de oder en-US)."
+	case `^#?[\p{L}\p{N}_]+$`:
+		return "Ungültiger Hashtag (keine Leer- oder Sonderzeichen)."
+	case `^(mcp:[a-z0-9][a-z0-9_-]{0,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9_-]{0,63})$`:
+		return "Ungültiges Routing-Ziel (erwartet Provider-ID oder mcp:<serverId>:<tool>)."
+	default:
+		return "Ungültiges Format."
+	}
+}
+
 func germanMessage(k jsonschema.ErrorKind) string {
 	switch k := k.(type) {
 	case *kind.Type:
@@ -189,13 +227,15 @@ func germanMessage(k jsonschema.ErrorKind) string {
 		b, _ := json.Marshal(k.Want)
 		return "Erlaubter Wert: " + string(b) + "."
 	case *kind.Minimum:
-		return "Muss mindestens " + k.Want.RatString() + " sein."
+		return "Muss mindestens " + formatRat(k.Want) + " sein."
 	case *kind.Maximum:
-		return "Darf höchstens " + k.Want.RatString() + " sein."
+		return "Darf höchstens " + formatRat(k.Want) + " sein."
 	case *kind.ExclusiveMinimum:
-		return "Muss größer als " + k.Want.RatString() + " sein."
+		return "Muss größer als " + formatRat(k.Want) + " sein."
 	case *kind.ExclusiveMaximum:
-		return "Muss kleiner als " + k.Want.RatString() + " sein."
+		return "Muss kleiner als " + formatRat(k.Want) + " sein."
+	case *kind.MultipleOf:
+		return "Muss ein Vielfaches von " + formatRat(k.Want) + " sein."
 	case *kind.MinLength:
 		if k.Want == 1 {
 			return "Darf nicht leer sein."
@@ -204,11 +244,29 @@ func germanMessage(k jsonschema.ErrorKind) string {
 	case *kind.MaxLength:
 		return "Darf höchstens " + strconv.Itoa(k.Want) + " Zeichen lang sein."
 	case *kind.Pattern:
-		return "Ungültiges Format."
+		return germanPatternMessage(k.Want)
+	case *kind.Format:
+		return fmt.Sprintf("Ungültiges Format (erwartet: %s).", k.Want)
 	case *kind.MinItems:
+		if k.Want == 1 {
+			return "Braucht mindestens 1 Eintrag."
+		}
 		return "Braucht mindestens " + strconv.Itoa(k.Want) + " Einträge."
 	case *kind.MaxItems:
+		if k.Want == 1 {
+			return "Darf höchstens 1 Eintrag haben."
+		}
 		return "Darf höchstens " + strconv.Itoa(k.Want) + " Einträge haben."
+	case *kind.MinProperties:
+		if k.Want == 1 {
+			return "Braucht mindestens 1 Feld."
+		}
+		return "Braucht mindestens " + strconv.Itoa(k.Want) + " Felder."
+	case *kind.MaxProperties:
+		if k.Want == 1 {
+			return "Darf höchstens 1 Feld haben."
+		}
+		return "Darf höchstens " + strconv.Itoa(k.Want) + " Felder haben."
 	case *kind.UniqueItems:
 		return "Enthält doppelte Einträge."
 	case *kind.FalseSchema:
@@ -486,7 +544,15 @@ func validateLLM(data []byte, opts semanticOptions, verr *ValidationError) {
 			if _, err := opts.presets.Resolve(id, a, llm.ResolveOptions{AllowCustomCommands: opts.allowCustom}); err != nil {
 				switch {
 				case errors.Is(err, llm.ErrDangerousFlag):
-					verr.add(p, "„--dangerously-skip-permissions“ ist nicht erlaubt.")
+					hasBypass := bytes.Contains(a.Override, []byte("bypassPermissions")) ||
+						slices.ContainsFunc(a.ExtraArgs, func(s string) bool { return strings.Contains(s, "bypassPermissions") })
+					hasSkip := bytes.Contains(a.Override, []byte("--dangerously-skip-permissions")) ||
+						slices.ContainsFunc(a.ExtraArgs, func(s string) bool { return strings.Contains(s, "--dangerously-skip-permissions") })
+					if hasBypass && !hasSkip {
+						verr.add(p, "„bypassPermissions“ ist nicht erlaubt.")
+					} else {
+						verr.add(p, "„--dangerously-skip-permissions“ ist nicht erlaubt.")
+					}
 				case errors.Is(err, llm.ErrCustomCommand):
 					verr.add(p+".override", "Geänderte Befehle sind nur mit ZENITCAST_ALLOW_CUSTOM_COMMANDS=true erlaubt.")
 				default:

@@ -241,12 +241,121 @@ func TestHandleInteraction_SlashCommands(t *testing.T) {
 		if !strings.Contains(body, "Aktiv (täglich)") || !strings.Contains(body, `"flags":64`) {
 			t.Fatalf("unexpected status response: %s", body)
 		}
+		assertNoAllowedMentions(t, decodeResponse(t, rec))
+		resp := decodeResponse(t, rec)
+		embed := resp["data"].(map[string]any)["embeds"].([]any)[0].(map[string]any)
+		if footer, _ := embed["footer"].(map[string]any)["text"].(string); footer != "ZenitCast" {
+			t.Fatalf("expected footer ZenitCast, got %q", footer)
+		}
+		if embed["timestamp"] != now.UTC().Format(time.RFC3339) {
+			t.Fatalf("expected deterministic timestamp, got %v", embed["timestamp"])
+		}
+		fields := embed["fields"].([]any)
+		if len(fields) != 4 {
+			t.Fatalf("expected 4 structured status fields, got %d", len(fields))
+		}
+		wantFields := []struct {
+			name  string
+			value string
+		}{
+			{"Ideen", "**3** offen"},
+			{"Im Review", "**2** Entwürfe"},
+			{"Geplant", "**5** Beiträge"},
+			{"Autopilot", "Aktiv (täglich)"},
+		}
+		for i, want := range wantFields {
+			f := fields[i].(map[string]any)
+			if f["name"] != want.name || f["value"] != want.value {
+				t.Fatalf("field %d: expected (%q, %q), got (%v, %v)", i, want.name, want.value, f["name"], f["value"])
+			}
+		}
 	})
 
-	t.Run("next returns upcoming posts via DM interaction", func(t *testing.T) {
+	t.Run("status handles singular, zero, negative clamp and autopilot label prefix", func(t *testing.T) {
+		svc := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex}},
+			Status: fakeStatusProvider{summary: StatusSummary{
+				PendingIdeas:     -2,
+				InReviewDrafts:   1,
+				ScheduledPosts:   1,
+				AutopilotEnabled: true,
+				AutopilotLabel:   "Mo–Fr 09:00",
+			}},
+			Now: func() time.Time { return now },
+		})
+		req := newSignedRequest(t, priv, now, map[string]any{
+			"type": 2,
+			"user": map[string]any{"id": "100", "username": "alice"},
+			"data": map[string]any{
+				"name":    "zenitcast",
+				"options": []map[string]any{{"type": 1, "name": "status"}},
+			},
+		})
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, req)
+		resp := decodeResponse(t, rec)
+		assertNoAllowedMentions(t, resp)
+		embed := resp["data"].(map[string]any)["embeds"].([]any)[0].(map[string]any)
+		fields := embed["fields"].([]any)
+		if fields[0].(map[string]any)["value"] != "**0** offen" {
+			t.Fatalf("expected clamped zero ideas, got %v", fields[0])
+		}
+		if fields[1].(map[string]any)["value"] != "**1** Entwurf" {
+			t.Fatalf("expected singular Entwurf, got %v", fields[1])
+		}
+		if fields[2].(map[string]any)["value"] != "**1** Beitrag" {
+			t.Fatalf("expected singular Beitrag, got %v", fields[2])
+		}
+		if fields[3].(map[string]any)["value"] != "Aktiv — Mo–Fr 09:00" {
+			t.Fatalf("expected prefixed autopilot label, got %v", fields[3])
+		}
+	})
+
+	t.Run("status empty pipeline and disabled autopilot", func(t *testing.T) {
+		embed := formatStatusEmbed(StatusSummary{}, 0x5865F2, now)
+		if desc, _ := embed["description"].(string); !strings.Contains(desc, "keine offenen Elemente") {
+			t.Fatalf("expected empty pipeline description, got %q", desc)
+		}
+		fields := embed["fields"].([]map[string]any)
+		if fields[3]["value"] != "Deaktiviert" {
+			t.Fatalf("expected Deaktiviert, got %v", fields[3]["value"])
+		}
+	})
+
+	t.Run("status denied for unauthorized user when allowlist configured", func(t *testing.T) {
+		svc := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{
+				PublicKey:      pubHex,
+				AllowedUserIDs: []string{"allowed-1"},
+			}},
+			Status: fakeStatusProvider{summary: StatusSummary{PendingIdeas: 1}},
+			Now:    func() time.Time { return now },
+		})
+		req := newSignedRequest(t, priv, now, map[string]any{
+			"type": 2,
+			"user": map[string]any{"id": "other", "username": "eve"},
+			"data": map[string]any{
+				"name":    "zenitcast",
+				"options": []map[string]any{{"type": 1, "name": "status"}},
+			},
+		})
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, req)
+		resp := decodeResponse(t, rec)
+		assertNoAllowedMentions(t, resp)
+		if !strings.Contains(rec.Body.String(), "keine Berechtigung") {
+			t.Fatalf("expected RBAC denial, got %s", rec.Body.String())
+		}
+	})
+
+	t.Run("next returns upcoming posts with relative time hints via DM interaction", func(t *testing.T) {
 		upcoming := &fakeUpcomingProvider{
 			posts: []UpcomingPost{
-				{ID: "p1", Platform: "linkedin", Title: "Launch Post", ScheduledAt: now.Add(time.Hour)},
+				{ID: "p0", Platform: "mastodon", Title: "Sofort fällig", ScheduledAt: now.Add(-5 * time.Minute)},
+				{ID: "p1", Platform: "bluesky", Title: "Kurzfristig", ScheduledAt: now.Add(45 * time.Minute)},
+				{ID: "p2", Platform: "linkedin", Title: "Launch  Post\n2.0", ScheduledAt: now.Add(3 * time.Hour)},
+				{ID: "p3", Platform: "reddit", Title: "Übermorgen", ScheduledAt: now.Add(49 * time.Hour)},
+				{ID: "p4", Platform: "discord", Title: "Ohne Termin"},
 			},
 		}
 		svc := NewService(ServiceOptions{
@@ -270,9 +379,54 @@ func TestHandleInteraction_SlashCommands(t *testing.T) {
 		if upcoming.limit != 5 {
 			t.Fatalf("expected limit 5, got %d", upcoming.limit)
 		}
-		body := rec.Body.String()
-		if !strings.Contains(body, "Launch Post") || !strings.Contains(body, "linkedin") {
-			t.Fatalf("unexpected next response: %s", body)
+		resp := decodeResponse(t, rec)
+		assertNoAllowedMentions(t, resp)
+		embed := resp["data"].(map[string]any)["embeds"].([]any)[0].(map[string]any)
+		desc, _ := embed["description"].(string)
+		for _, want := range []string{
+			"(fällig)",
+			"(in 45 Min.)",
+			"Launch Post 2.0",
+			"(in 3 Std.)",
+			"(in 2 Tagen)",
+			"Zeitpunkt offen",
+			"linkedin",
+		} {
+			if !strings.Contains(desc, want) {
+				t.Fatalf("expected %q in next description, got:\n%s", want, desc)
+			}
+		}
+		if footer, _ := embed["footer"].(map[string]any)["text"].(string); footer != "ZenitCast" {
+			t.Fatalf("expected footer ZenitCast, got %q", footer)
+		}
+	})
+
+	t.Run("next returns friendly empty state when nothing scheduled", func(t *testing.T) {
+		upcoming := &fakeUpcomingProvider{posts: nil}
+		svc := NewService(ServiceOptions{
+			Config:   fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex}},
+			Upcoming: upcoming,
+			Now:      func() time.Time { return now },
+		})
+		req := newSignedRequest(t, priv, now, map[string]any{
+			"type": 2,
+			"user": map[string]any{"id": "200", "username": "bob"},
+			"data": map[string]any{
+				"name":    "zenitcast",
+				"options": []map[string]any{{"type": 1, "name": "next"}},
+			},
+		})
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, req)
+		resp := decodeResponse(t, rec)
+		assertNoAllowedMentions(t, resp)
+		embed := resp["data"].(map[string]any)["embeds"].([]any)[0].(map[string]any)
+		desc, _ := embed["description"].(string)
+		if !strings.Contains(desc, "keine Veröffentlichungen geplant") || !strings.Contains(desc, "/zenitcast idea") {
+			t.Fatalf("expected friendly empty state, got: %q", desc)
+		}
+		if footer, _ := embed["footer"].(map[string]any)["text"].(string); footer != "ZenitCast" {
+			t.Fatalf("expected footer ZenitCast, got %q", footer)
 		}
 	})
 
@@ -389,7 +543,176 @@ func TestHandleInteraction_SlashCommands(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), "idea-42") || !strings.Contains(rec.Body.String(), `"flags":64`) {
 			t.Fatalf("unexpected idea response: %s", rec.Body.String())
 		}
+		assertNoAllowedMentions(t, decodeResponse(t, rec))
 	})
+
+	t.Run("idea trims and collapses whitespace before saving", func(t *testing.T) {
+		ideas := &fakeIdeaCreator{id: "idea-99"}
+		audit := &fakeAuditRecorder{}
+		svc := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{
+				PublicKey:      pubHex,
+				AllowedUserIDs: []string{"777"},
+			}},
+			Ideas: ideas,
+			Audit: audit,
+			Now:   func() time.Time { return now },
+		})
+		req := newSignedRequest(t, priv, now, map[string]any{
+			"type": 2,
+			"user": map[string]any{"id": "777", "username": "editor"},
+			"data": map[string]any{
+				"name": "zenitcast",
+				"options": []map[string]any{{
+					"type":    1,
+					"name":    "idea",
+					"options": []map[string]any{{"type": 3, "name": "thema", "value": "  KI-Trends\t\n  2027   für   Teams \u00a0 "}},
+				}},
+			},
+		})
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, req)
+		if !ideas.called || ideas.title != "KI-Trends 2027 für Teams" {
+			t.Fatalf("expected collapsed idea title, got called=%v title=%q", ideas.called, ideas.title)
+		}
+		if len(audit.entries) != 1 || audit.entries[0].details["title"] != "KI-Trends 2027 für Teams" {
+			t.Fatalf("expected normalized title in audit details, got %+v", audit.entries)
+		}
+		assertNoAllowedMentions(t, decodeResponse(t, rec))
+	})
+
+	t.Run("idea rejects blank and whitespace-only thema", func(t *testing.T) {
+		ideas := &fakeIdeaCreator{id: "idea-x"}
+		svc := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{
+				PublicKey:      pubHex,
+				AllowedUserIDs: []string{"777"},
+			}},
+			Ideas: ideas,
+			Now:   func() time.Time { return now },
+		})
+		for _, raw := range []string{"", "   \t\n\u00a0  "} {
+			req := newSignedRequest(t, priv, now, map[string]any{
+				"type": 2,
+				"user": map[string]any{"id": "777", "username": "editor"},
+				"data": map[string]any{
+					"name": "zenitcast",
+					"options": []map[string]any{{
+						"type":    1,
+						"name":    "idea",
+						"options": []map[string]any{{"type": 3, "name": "thema", "value": raw}},
+					}},
+				},
+			})
+			rec := httptest.NewRecorder()
+			svc.HandleInteraction(rec, req)
+			if ideas.called {
+				t.Fatalf("CreateIdeaFromDiscord must not be called for blank thema %q", raw)
+			}
+			resp := decodeResponse(t, rec)
+			assertNoAllowedMentions(t, resp)
+			if !strings.Contains(rec.Body.String(), "nicht-leeres Thema") || !strings.Contains(rec.Body.String(), `"flags":64`) {
+				t.Fatalf("expected German blank validation message for %q, got: %s", raw, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("idea validates rune length after collapsing whitespace", func(t *testing.T) {
+		ideas := &fakeIdeaCreator{id: "idea-len"}
+		svc := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{
+				PublicKey:      pubHex,
+				AllowedUserIDs: []string{"777"},
+			}},
+			Ideas: ideas,
+			Now:   func() time.Time { return now },
+		})
+
+		tooLong := strings.Repeat("ä", maxIdeaTitleRunes+1)
+		reqTooLong := newSignedRequest(t, priv, now, map[string]any{
+			"type": 2,
+			"user": map[string]any{"id": "777", "username": "editor"},
+			"data": map[string]any{
+				"name": "zenitcast",
+				"options": []map[string]any{{
+					"type":    1,
+					"name":    "idea",
+					"options": []map[string]any{{"type": 3, "name": "thema", "value": tooLong}},
+				}},
+			},
+		})
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, reqTooLong)
+		if ideas.called {
+			t.Fatalf("CreateIdeaFromDiscord must not be called for oversized thema")
+		}
+		assertNoAllowedMentions(t, decodeResponse(t, rec))
+		if !strings.Contains(rec.Body.String(), "201 von maximal 200 Zeichen") {
+			t.Fatalf("expected German length validation message, got: %s", rec.Body.String())
+		}
+
+		exactWithPadding := "   " + strings.Repeat("ö", 100) + "   " + strings.Repeat("ü", 99) + "   "
+		reqExact := newSignedRequest(t, priv, now, map[string]any{
+			"type": 2,
+			"user": map[string]any{"id": "777", "username": "editor"},
+			"data": map[string]any{
+				"name": "zenitcast",
+				"options": []map[string]any{{
+					"type":    1,
+					"name":    "idea",
+					"options": []map[string]any{{"type": 3, "name": "thema", "value": exactWithPadding}},
+				}},
+			},
+		})
+		rec = httptest.NewRecorder()
+		svc.HandleInteraction(rec, reqExact)
+		if !ideas.called || len([]rune(ideas.title)) != maxIdeaTitleRunes {
+			t.Fatalf("expected exact 200-rune collapsed idea to succeed, got called=%v runes=%d", ideas.called, len([]rune(ideas.title)))
+		}
+	})
+}
+
+func assertNoAllowedMentions(t *testing.T, resp map[string]any) {
+	t.Helper()
+	data, ok := resp["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing response data: %#v", resp)
+	}
+	am, ok := data["allowed_mentions"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing allowed_mentions in response data: %#v", data)
+	}
+	parse, ok := am["parse"].([]any)
+	if !ok || len(parse) != 0 {
+		t.Fatalf("expected allowed_mentions.parse to be empty slice, got: %#v", am["parse"])
+	}
+}
+
+func TestFormatRelativeTimeDE(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	tests := []struct {
+		name   string
+		offset time.Duration
+		want   string
+	}{
+		{"past", -10 * time.Minute, "fällig"},
+		{"exact now", 0, "fällig"},
+		{"under minute", 30 * time.Second, "in unter 1 Min."},
+		{"1 minute", time.Minute, "in 1 Min."},
+		{"45 minutes", 45 * time.Minute, "in 45 Min."},
+		{"1 hour", time.Hour, "in 1 Std."},
+		{"3 hours", 3*time.Hour + 20*time.Minute, "in 3 Std."},
+		{"23 hours", 23*time.Hour + 59*time.Minute, "in 23 Std."},
+		{"1 day", 24 * time.Hour, "in 1 Tag"},
+		{"2 days", 48 * time.Hour, "in 2 Tagen"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatRelativeTimeDE(now, now.Add(tc.offset)); got != tc.want {
+				t.Fatalf("formatRelativeTimeDE(%v) = %q, want %q", tc.offset, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestHandleInteraction_ReviewComponents(t *testing.T) {

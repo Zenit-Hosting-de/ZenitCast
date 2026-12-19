@@ -13,36 +13,86 @@ import (
 
 func TestBlocked(t *testing.T) {
 	for addr, want := range map[string]bool{
-		"127.0.0.1":              true,
-		"::1":                    true,
-		"169.254.169.254":        true,
-		"::ffff:169.254.169.254": true,
-		"64:ff9b::a9fe:a9fe":     true,
-		"fe80::1":                true,
-		"0.0.0.0":                true,
-		"0.1.2.3":                true,
-		"::":                     true,
-		"224.0.0.1":              true,
-		"100.100.100.200":        true,
-		"fd00:ec2::254":          true,
-		"10.0.0.5":               false,
-		"192.168.1.10":           false,
-		"fd12::1":                false,
-		"93.184.216.34":          false,
-		"2606:2800:220:1::":      false,
+		"127.0.0.1":                     true,
+		"::ffff:127.0.0.1":              true,
+		"::ffff:127.0.0.1%eth0":         true,
+		"::1":                           true,
+		"::1%lo0":                       true,
+		"169.254.169.254":               true,
+		"::ffff:169.254.169.254":        true,
+		"::ffff:169.254.169.254%e0":     true,
+		"64:ff9b::a9fe:a9fe":            true,
+		"64:ff9b::127.0.0.1":            true,
+		"64:ff9b::169.254.169.254":      true,
+		"64:ff9b::169.254.169.254%eth0": true,
+		"64:ff9b::100.100.100.200":      true,
+		"::ffff:0:127.0.0.1":            true,
+		"::ffff:0:169.254.169.254":      true,
+		"::ffff:0:100.100.100.200":      true,
+		"::127.0.0.1":                   true,
+		"::169.254.169.254":             true,
+		"::100.100.100.200":             true,
+		"fe80::1":                       true,
+		"fe80::1%eth0":                  true,
+		"0.0.0.0":                       true,
+		"::ffff:0.0.0.0":                true,
+		"0.1.2.3":                       true,
+		"::":                            true,
+		"224.0.0.1":                     true,
+		"::ffff:224.0.0.1":              true,
+		"255.255.255.255":               true,
+		"::ffff:255.255.255.255":        true,
+		"100.100.100.200":               true,
+		"::ffff:100.100.100.200":        true,
+		"fd00:ec2::254":                 true,
+		"fd00:ec2::254%eth0":            true,
+		"10.0.0.5":                      false,
+		"192.168.1.10":                  false,
+		"fd12::1":                       false,
+		"93.184.216.34":                 false,
+		"::ffff:93.184.216.34":          false,
+		"2606:2800:220:1::":             false,
 	} {
 		if got := Blocked(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("Blocked(%s) = %v, want %v", addr, got, want)
 		}
 	}
+	if !Blocked(netip.Addr{}) {
+		t.Error("Blocked(zero Addr) = false, want true")
+	}
+}
+
+func TestCanonicalPreservesSpecialIPv6(t *testing.T) {
+	if got := Canonical(netip.MustParseAddr("::")); got != netip.IPv6Unspecified() {
+		t.Errorf("Canonical(::) = %s, want ::", got)
+	}
+	if got := Canonical(netip.MustParseAddr("::1")); got != netip.MustParseAddr("::1") {
+		t.Errorf("Canonical(::1) = %s, want ::1", got)
+	}
+	if got := Canonical(netip.MustParseAddr("::ffff:127.0.0.1%eth0")); got != netip.MustParseAddr("127.0.0.1") {
+		t.Errorf("Canonical(::ffff:127.0.0.1%%eth0) = %s, want 127.0.0.1", got)
+	}
+	if got := Canonical(netip.MustParseAddr("::ffff:0:169.254.169.254")); got != netip.MustParseAddr("169.254.169.254") {
+		t.Errorf("Canonical(::ffff:0:169.254.169.254) = %s, want 169.254.169.254", got)
+	}
+	if got := Canonical(netip.MustParseAddr("::169.254.169.254")); got != netip.MustParseAddr("169.254.169.254") {
+		t.Errorf("Canonical(::169.254.169.254) = %s, want 169.254.169.254", got)
+	}
 }
 
 func TestCheckPrivate(t *testing.T) {
 	for addr, private := range map[string]bool{
-		"10.0.0.5":          true,
-		"100.64.0.1":        true,
-		"64:ff9b::c0a8:10a": true,
-		"93.184.216.34":     false,
+		"10.0.0.5":               true,
+		"::ffff:10.0.0.5":        true,
+		"::ffff:0:10.0.0.5":      true,
+		"::10.0.0.5":             true,
+		"100.64.0.1":             true,
+		"::ffff:100.64.0.1":      true,
+		"64:ff9b::c0a8:10a":      true,
+		"64:ff9b::10.0.0.1%eth0": true,
+		"fd12::1%eth0":           true,
+		"93.184.216.34":          false,
+		"::ffff:93.184.216.34":   false,
 	} {
 		ap := netip.AddrPortFrom(netip.MustParseAddr(addr), 443)
 		if err := Check(ap, false); err != nil {
@@ -75,6 +125,12 @@ func TestGuardRefusesLoopback(t *testing.T) {
 	resp.Body.Close()
 	if hits != 1 {
 		t.Fatalf("hits %d", hits)
+	}
+
+	// Guard must refuse IPv4-mapped loopback directly via DialContext.
+	_, err = tr.DialContext(t.Context(), "tcp", "[::ffff:127.0.0.1]:80")
+	if !errors.Is(err, ErrBlocked) {
+		t.Fatalf("IPv4-mapped loopback dial err = %v, want ErrBlocked", err)
 	}
 }
 

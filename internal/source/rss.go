@@ -1,6 +1,7 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -158,8 +159,8 @@ func (r *RSS) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Curso
 	if resp.NotModified {
 		return nil, cursorRaw, nil
 	}
-	feed, err := gofeed.NewParser().ParseString(string(resp.Body))
-	if err != nil {
+	feed, err := gofeed.NewParser().Parse(bytes.NewReader(resp.Body))
+	if err != nil || feed == nil {
 		return nil, nil, &FetchError{Message: "Der Feed ist kein gültiges RSS, Atom oder JSON Feed.", Err: err}
 	}
 	all := r.convert(feed, cfg.URL)
@@ -196,12 +197,15 @@ func (r *RSS) convert(feed *gofeed.Feed, feedURL string) []ItemDraft {
 		if content == "" {
 			content = summary
 		}
+		if title == "" && summary == "" && content == "" {
+			continue
+		}
 		var published *time.Time
 		switch {
-		case it.PublishedParsed != nil:
+		case it.PublishedParsed != nil && !it.PublishedParsed.IsZero():
 			t := it.PublishedParsed.UTC()
 			published = &t
-		case it.UpdatedParsed != nil:
+		case it.UpdatedParsed != nil && !it.UpdatedParsed.IsZero():
 			t := it.UpdatedParsed.UTC()
 			published = &t
 		}
@@ -218,13 +222,23 @@ func (r *RSS) convert(feed *gofeed.Feed, feedURL string) []ItemDraft {
 		dup[id] = true
 		raw := map[string]any{}
 		if len(it.Categories) > 0 {
-			raw["categories"] = it.Categories
+			cats := make([]string, 0, len(it.Categories))
+			for _, c := range it.Categories {
+				if c = strings.TrimSpace(c); c != "" {
+					cats = append(cats, c)
+				}
+			}
+			if len(cats) > 0 {
+				raw["categories"] = cats
+			}
 		}
-		if len(it.Authors) > 0 && it.Authors[0] != nil && it.Authors[0].Name != "" {
-			raw["author"] = it.Authors[0].Name
+		if len(it.Authors) > 0 && it.Authors[0] != nil {
+			if author := strings.TrimSpace(it.Authors[0].Name); author != "" {
+				raw["author"] = author
+			}
 		}
-		if feed.Title != "" {
-			raw["feedTitle"] = feed.Title
+		if ft := strings.TrimSpace(feed.Title); ft != "" {
+			raw["feedTitle"] = Truncate(ft, maxTitleRunes)
 		}
 		var rawJSON json.RawMessage
 		if len(raw) > 0 {
@@ -240,14 +254,23 @@ func (r *RSS) convert(feed *gofeed.Feed, feedURL string) []ItemDraft {
 			Raw:         rawJSON,
 		}})
 	}
-	// Newest first by date; undated items keep their feed position (feeds
-	// list newest first by convention).
+	// Newest first by date; undated items sort last in their feed position
+	// (keeping a strict weak ordering for sort.SliceStable).
 	sort.SliceStable(entries, func(a, b int) bool {
 		pa, pb := entries[a].item.PublishedAt, entries[b].item.PublishedAt
-		if pa != nil && pb != nil && !pa.Equal(*pb) {
-			return pa.After(*pb)
+		switch {
+		case pa != nil && pb != nil:
+			if !pa.Equal(*pb) {
+				return pa.After(*pb)
+			}
+			return entries[a].pos < entries[b].pos
+		case pa != nil:
+			return true
+		case pb != nil:
+			return false
+		default:
+			return entries[a].pos < entries[b].pos
 		}
-		return entries[a].pos < entries[b].pos
 	})
 	out := make([]ItemDraft, len(entries))
 	for i, e := range entries {

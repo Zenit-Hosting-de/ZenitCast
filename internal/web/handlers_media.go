@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -577,6 +578,10 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	asset, rs, fi, err := svc.OpenAsset(r.Context(), id)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, http.StatusNotFound, "not_found", "Die Mediendatei ist nicht mehr verfügbar.", nil)
+			return
+		}
 		s.mediaFail(w, r, err)
 		return
 	}

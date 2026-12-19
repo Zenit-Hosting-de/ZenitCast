@@ -165,11 +165,17 @@ func (s *LocalStorage) Open(ctx context.Context, key string) (io.ReadSeekCloser,
 	}
 	f, err := os.Open(full)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, fmt.Errorf("media: local object %q: %w", key, os.ErrNotExist)
+		}
 		return nil, nil, err
 	}
 	info, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, fmt.Errorf("media: local object %q: %w", key, os.ErrNotExist)
+		}
 		return nil, nil, err
 	}
 	if info.IsDir() {

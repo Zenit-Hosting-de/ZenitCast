@@ -117,14 +117,16 @@ func NeedsRehash(encoded string, p Argon2Params) bool {
 func decodeHash(encoded string) (Argon2Params, []byte, []byte, error) {
 	var p Argon2Params
 	parts := strings.Split(encoded, "$")
-	if len(parts) != 6 || parts[1] != "argon2id" {
+	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
 		return p, nil, nil, ErrInvalidHash
 	}
 	var version int
-	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version ||
+		parts[2] != fmt.Sprintf("v=%d", version) {
 		return p, nil, nil, ErrInvalidHash
 	}
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &p.Memory, &p.Iterations, &p.Parallelism); err != nil {
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &p.Memory, &p.Iterations, &p.Parallelism); err != nil ||
+		parts[3] != fmt.Sprintf("m=%d,t=%d,p=%d", p.Memory, p.Iterations, p.Parallelism) {
 		return p, nil, nil, ErrInvalidHash
 	}
 	if p.Memory == 0 || p.Iterations == 0 || p.Parallelism == 0 || p.Memory > 4*1024*1024 || p.Iterations > 100 {

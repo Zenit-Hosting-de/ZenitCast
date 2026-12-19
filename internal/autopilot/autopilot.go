@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -189,7 +190,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	if err := s.tickOnce(ctx); err != nil {
+	if err := s.tickOnce(ctx); err != nil && ctx.Err() == nil {
 		s.logger.Warn("autopilot: scheduled tick failed", "err", err)
 	}
 
@@ -201,7 +202,7 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if err := s.tickOnce(ctx); err != nil {
+			if err := s.tickOnce(ctx); err != nil && ctx.Err() == nil {
 				s.logger.Warn("autopilot: scheduled tick failed", "err", err)
 			}
 		}
@@ -242,6 +243,9 @@ func (s *Service) tickOnce(ctx context.Context) error {
 			return nil
 		}
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
 
 	_, err := s.executeLocked(ctx, domain.AutopilotTriggerSchedule, RunRequest{}, defaultSchedActor, cfg, now, runDate)
 	return err
@@ -252,6 +256,9 @@ func (s *Service) tickOnce(ctx context.Context) error {
 // Unless req.Force is true, it records a skipped run if MaxPostsPerDay has
 // already been reached for today in the configured timezone.
 func (s *Service) RunNow(ctx context.Context, req RunRequest, actor string) (domain.AutopilotRun, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.AutopilotRun{}, err
+	}
 	if !s.tryAcquire() {
 		return domain.AutopilotRun{}, ErrAlreadyRunning
 	}
@@ -320,6 +327,9 @@ func (s *Service) executeLocked(
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return domain.AutopilotRun{}, err
+	}
 	run := domain.AutopilotRun{
 		ID:            uuid.New(),
 		RunDate:       runDate,
@@ -363,9 +373,17 @@ func (s *Service) executeLocked(
 		var ierr error
 		report, ierr = s.insights.Report(ctx, cfg.LookbackDays, "", defaultInsightsTop)
 		if ierr != nil {
+			if ctx.Err() != nil {
+				finish(domain.AutopilotRunFailed, "Lauf abgebrochen", ctx.Err().Error())
+				return run, ctx.Err()
+			}
 			s.logger.Warn("autopilot: insights report failed, falling back to default media selection",
 				"run_id", run.ID, "err", ierr)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		finish(domain.AutopilotRunFailed, "Lauf abgebrochen", err.Error())
+		return run, err
 	}
 
 	preferred := cfg.PreferredMediaKind
@@ -381,8 +399,8 @@ func (s *Service) executeLocked(
 	}
 
 	platforms := cleanStrings(cfg.TargetPlatforms)
-	if len(req.Platforms) > 0 {
-		platforms = cleanStrings(req.Platforms)
+	if reqPlatforms := cleanStrings(req.Platforms); len(reqPlatforms) > 0 {
+		platforms = reqPlatforms
 	}
 
 	plan, err := s.planner.PlanDailyPost(ctx, PlanRequest{
@@ -392,8 +410,12 @@ func (s *Service) executeLocked(
 		Actor:     actor,
 	})
 	if err != nil {
+		summary := "Planung fehlgeschlagen"
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			summary = "Planung abgebrochen"
+		}
 		s.logger.Error("autopilot: content planning failed", "run_id", run.ID, "err", err)
-		finish(domain.AutopilotRunFailed, "Planung fehlgeschlagen", err.Error())
+		finish(domain.AutopilotRunFailed, summary, err.Error())
 		return run, err
 	}
 
@@ -412,12 +434,42 @@ func (s *Service) executeLocked(
 	}
 
 	var warnings []string
+	cancelSummary := func() string {
+		base := strings.TrimSpace(plan.Summary)
+		if base == "" {
+			base = fmt.Sprintf("%d Draft(s) erstellt (Medientyp: %s)", len(run.DraftIDs), selectedMedia)
+		}
+		if len(run.MediaAssetIDs) > 0 {
+			base = fmt.Sprintf("%s; %d Medien-Asset(s) angehängt", base, len(run.MediaAssetIDs))
+		}
+		if len(warnings) > 0 {
+			base = fmt.Sprintf("%s; Hinweise: %s", base, strings.Join(warnings, "; "))
+		}
+		return base + "; Lauf abgebrochen"
+	}
+
+	if err := ctx.Err(); err != nil {
+		finish(domain.AutopilotRunFailed, cancelSummary(), err.Error())
+		return run, err
+	}
+
 	if s.media != nil && selectedMedia != "none" && len(run.DraftIDs) > 0 {
 		kind := domain.MediaKind(selectedMedia)
 		if kind.Valid() {
 			for _, draftID := range run.DraftIDs {
+				if draftID == uuid.Nil {
+					continue
+				}
+				if err := ctx.Err(); err != nil {
+					finish(domain.AutopilotRunFailed, cancelSummary(), err.Error())
+					return run, err
+				}
 				assetIDs, merr := s.media.AttachDailyMedia(ctx, draftID, kind, includeAudio, actor)
 				if merr != nil {
+					if err := ctx.Err(); err != nil {
+						finish(domain.AutopilotRunFailed, cancelSummary(), err.Error())
+						return run, err
+					}
 					s.logger.Warn("autopilot: media creation failed, keeping text draft",
 						"run_id", run.ID, "draft_id", draftID, "kind", kind, "err", merr)
 					warnings = append(warnings, fmt.Sprintf("Medienfehler für Draft %s: %v", draftID, merr))
@@ -431,7 +483,18 @@ func (s *Service) executeLocked(
 	// Safe review-first default: do not invoke Scheduler unless AutoApprove or AutoSchedule is enabled.
 	if s.scheduler != nil && (cfg.AutoApprove || cfg.AutoSchedule) {
 		for _, draftID := range run.DraftIDs {
+			if draftID == uuid.Nil {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				finish(domain.AutopilotRunFailed, cancelSummary(), err.Error())
+				return run, err
+			}
 			if serr := s.scheduler.ApproveAndSchedule(ctx, draftID, cfg.AutoApprove, cfg.AutoSchedule, actor); serr != nil {
+				if err := ctx.Err(); err != nil {
+					finish(domain.AutopilotRunFailed, cancelSummary(), err.Error())
+					return run, err
+				}
 				s.logger.Warn("autopilot: draft approve/schedule failed",
 					"run_id", run.ID, "draft_id", draftID, "err", serr)
 				warnings = append(warnings, fmt.Sprintf("Freigabe-/Planungsfehler für Draft %s: %v", draftID, serr))
@@ -538,7 +601,7 @@ func SelectBestMediaKind(report domain.PostInsightsReport, preferred string) str
 	totalPosts := 0
 
 	for _, item := range report.ByMediaKind {
-		if item.Posts <= 0 {
+		if item.Posts <= 0 || math.IsNaN(item.AvgScore) || math.IsInf(item.AvgScore, 0) {
 			continue
 		}
 		kind := strings.ToLower(strings.TrimSpace(item.MediaKind))

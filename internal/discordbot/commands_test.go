@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -63,8 +64,11 @@ func TestDefaultCommands(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing subcommand 'idea'")
 	}
-	if len(idea.Options) != 1 || idea.Options[0].Name != "thema" || !idea.Options[0].Required || idea.Options[0].MaxLength != 200 || idea.Options[0].Type != CommandOptionTypeString {
+	if len(idea.Options) != 1 || idea.Options[0].Name != "thema" || !idea.Options[0].Required || idea.Options[0].MaxLength != maxIdeaTitleRunes || idea.Options[0].Type != CommandOptionTypeString {
 		t.Fatalf("unexpected idea options: %+v", idea.Options)
+	}
+	if !strings.Contains(idea.Options[0].Description, "200 Zeichen") {
+		t.Fatalf("expected thema description to mention max length, got %q", idea.Options[0].Description)
 	}
 }
 

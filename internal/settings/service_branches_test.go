@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/defaults"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
@@ -346,5 +348,90 @@ func TestPlatformsEnabled(t *testing.T) {
 	}
 	if got := (Platforms{}).Enabled(); got == nil || len(got) != 0 {
 		t.Fatalf("Enabled of empty = %#v, want empty non-nil slice", got)
+	}
+}
+
+func TestGermanSchemaMessages(t *testing.T) {
+	presets, err := llm.LoadPresets("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestService(t, Options{Redis: deadRedis(), Presets: presets, AllowCustomCommands: true})
+
+	msgCases := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"minItems singular", germanMessage(&kind.MinItems{Want: 1}), "Braucht mindestens 1 Eintrag."},
+		{"minItems plural", germanMessage(&kind.MinItems{Want: 3}), "Braucht mindestens 3 Einträge."},
+		{"maxItems singular", germanMessage(&kind.MaxItems{Want: 1}), "Darf höchstens 1 Eintrag haben."},
+		{"maxItems plural", germanMessage(&kind.MaxItems{Want: 12}), "Darf höchstens 12 Einträge haben."},
+		{"minProperties singular", germanMessage(&kind.MinProperties{Want: 1}), "Braucht mindestens 1 Feld."},
+		{"minProperties plural", germanMessage(&kind.MinProperties{Want: 2}), "Braucht mindestens 2 Felder."},
+		{"maxProperties singular", germanMessage(&kind.MaxProperties{Want: 1}), "Darf höchstens 1 Feld haben."},
+		{"maxProperties plural", germanMessage(&kind.MaxProperties{Want: 4}), "Darf höchstens 4 Felder haben."},
+		{"minimum integer", germanMessage(&kind.Minimum{Want: big.NewRat(1, 1)}), "Muss mindestens 1 sein."},
+		{"minimum decimal", germanMessage(&kind.Minimum{Want: big.NewRat(1, 2)}), "Muss mindestens 0.5 sein."},
+		{"maximum decimal", germanMessage(&kind.Maximum{Want: big.NewRat(3, 2)}), "Darf höchstens 1.5 sein."},
+		{"exclusiveMinimum decimal", germanMessage(&kind.ExclusiveMinimum{Want: big.NewRat(1, 4)}), "Muss größer als 0.25 sein."},
+		{"exclusiveMaximum decimal", germanMessage(&kind.ExclusiveMaximum{Want: big.NewRat(5, 2)}), "Muss kleiner als 2.5 sein."},
+		{"multipleOf decimal", germanMessage(&kind.MultipleOf{Want: big.NewRat(1, 2)}), "Muss ein Vielfaches von 0.5 sein."},
+		{"format", germanMessage(&kind.Format{Want: "uri"}), "Ungültiges Format (erwartet: uri)."},
+		{"pattern fallback", germanMessage(&kind.Pattern{Want: "^foo$"}), "Ungültiges Format."},
+		{"pattern dailyTime", germanMessage(&kind.Pattern{Want: `^([01][0-9]|2[0-3]):[0-5][0-9]$`}), "Ungültige Uhrzeit (erwartet HH:MM, z. B. 09:00)."},
+		{"pattern hex color", germanMessage(&kind.Pattern{Want: `^#[0-9A-Fa-f]{6}$`}), "Ungültiger Hex-Farbwert (erwartet #RRGGBB)."},
+		{"pattern aspect ratio", germanMessage(&kind.Pattern{Want: `^$|^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$`}), "Ungültiges Seitenverhältnis (z. B. 4:5 oder 16:9)."},
+		{"pattern gcp project", germanMessage(&kind.Pattern{Want: `^$|^[a-z][a-z0-9-]{4,29}$`}), "Ungültige GCP-Projekt-ID (5–30 Zeichen, Beginn mit Kleinbuchstabe, nur a-z, 0-9 und -)."},
+		{"pattern gcp location", germanMessage(&kind.Pattern{Want: `^$|^[a-z0-9-]{2,32}$`}), "Ungültige GCP-Region (2–32 Zeichen, nur a-z, 0-9 und -)."},
+		{"pattern http url", germanMessage(&kind.Pattern{Want: `^https?://\S+$`}), "Muss eine gültige http- oder https-URL sein."},
+		{"pattern uuid", germanMessage(&kind.Pattern{Want: `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`}), "Ungültige UUID."},
+		{"pattern language", germanMessage(&kind.Pattern{Want: `^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$`}), "Ungültiger Sprachcode (z. B. de oder en-US)."},
+		{"pattern hashtag", germanMessage(&kind.Pattern{Want: `^#?[\p{L}\p{N}_]+$`}), "Ungültiger Hashtag (keine Leer- oder Sonderzeichen)."},
+		{"pattern routing target", germanMessage(&kind.Pattern{Want: `^(mcp:[a-z0-9][a-z0-9_-]{0,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9_-]{0,63})$`}), "Ungültiges Routing-Ziel (erwartet Provider-ID oder mcp:<serverId>:<tool>)."},
+	}
+	for _, tc := range msgCases {
+		if tc.got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, tc.got, tc.want)
+		}
+	}
+
+	e2e := []struct {
+		name string
+		key  string
+		doc  string
+		path string
+		want string
+	}{
+		{"llm routing empty adapters singular", KeyLLM, `{"routing":{"default":{"strategy":"primary-fallback","adapters":[]}}}`, "routing.default.adapters", "Braucht mindestens 1 Eintrag."},
+		{"media dailyTime hint", KeyMedia, `{"autopilot":{"dailyTime":"9:00"}}`, "autopilot.dailyTime", "Ungültige Uhrzeit (erwartet HH:MM, z. B. 09:00)."},
+		{"media color hex hint", KeyMedia, `{"brandStyle":{"colorPalette":["#FFF"]}}`, "brandStyle.colorPalette.0", "Ungültiger Hex-Farbwert (erwartet #RRGGBB)."},
+		{"media aspectRatio hint", KeyMedia, `{"brandStyle":{"preferredAspectRatio":"tall"}}`, "brandStyle.preferredAspectRatio", "Ungültiges Seitenverhältnis (z. B. 4:5 oder 16:9)."},
+		{"media gcpProjectId hint", KeyMedia, `{"providers":{"gemini":{"gcpProjectId":"BAD"}}}`, "providers.gemini.gcpProjectId", "Ungültige GCP-Projekt-ID"},
+		{"media gcpLocation hint", KeyMedia, `{"providers":{"gemini":{"gcpLocation":"EU_WEST"}}}`, "providers.gemini.gcpLocation", "Ungültige GCP-Region"},
+		{"media sourceAccountId uuid hint", KeyMedia, `{"brandStyle":{"sourceAccountId":"not-a-uuid"}}`, "brandStyle.sourceAccountId", "Ungültige UUID."},
+		{"media routing target hint", KeyMedia, `{"routing":{"image":["mcp:bad"]}}`, "routing.image.0", "Ungültiges Routing-Ziel"},
+		{"brand url hint", KeyBrand, `{"products":[{"name":"A","url":"ftp://example.com"}]}`, "products.0.url", "Muss eine gültige http- oder https-URL sein."},
+		{"brand hashtag hint", KeyBrand, `{"defaultHashtags":["bad tag"]}`, "defaultHashtags.0", "Ungültiger Hashtag"},
+		{"general language hint", KeyGeneral, `{"language":"123"}`, "language", "Ungültiger Sprachcode"},
+		{"llm bypassPermissions specific copy", KeyLLM, `{"adapters":{"claude":{"preset":"claude","override":{"invoke":{"args":["--permission-mode=bypassPermissions"]}}}}}`, "adapters.claude", "„bypassPermissions“ ist nicht erlaubt."},
+	}
+	for _, tc := range e2e {
+		t.Run(tc.name, func(t *testing.T) {
+			err := s.Validate(tc.key, []byte(tc.doc))
+			var ve *ValidationError
+			if !errors.As(err, &ve) {
+				t.Fatalf("err = %v, want *ValidationError", err)
+			}
+			for _, f := range ve.Fields {
+				if f.Message == "" || strings.HasPrefix(f.Message, "Ungültiger Wert: ") {
+					t.Errorf("untranslated message on %s: %q", f.Path, f.Message)
+				}
+				if f.Path == tc.path && strings.Contains(f.Message, tc.want) {
+					return
+				}
+			}
+			t.Fatalf("no field %q containing %q in %+v", tc.path, tc.want, ve.Fields)
+		})
 	}
 }

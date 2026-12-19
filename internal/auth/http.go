@@ -158,7 +158,7 @@ func RequireCSRF(next http.Handler) http.Handler {
 		if !IsSafeMethod(r.Method) {
 			if p, ok := PrincipalFrom(r.Context()); ok {
 				h := r.Header.Get(CSRFHeader)
-				if h == "" || !crypto.Equal(h, p.CSRFToken) {
+				if p.CSRFToken == "" || h == "" || !crypto.Equal(h, p.CSRFToken) {
 					WriteError(w, http.StatusForbidden, "csrf", "Ungültiges oder fehlendes CSRF-Token. Lade die Seite neu.")
 					return
 				}

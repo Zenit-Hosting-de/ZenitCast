@@ -252,3 +252,105 @@ func TestRSSCursorURLDropsValidatorsOnURLChange(t *testing.T) {
 		t.Fatalf("new cursor URL = %q, want %q", c2.URL, url2)
 	}
 }
+
+func TestRSSEdgeCases(t *testing.T) {
+	t.Run("malformed dates and empty items", func(t *testing.T) {
+		xmlBody := `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>  Test Blog  </title>
+  <item><title>   </title><description><script>x()</script></description><guid>empty-1</guid></item>
+  <item><title>Kaputtes Datum</title><pubDate>nicht-lesbar</pubDate><link>https://example.org/bad-date</link><guid>bad-date</guid></item>
+  <item><title></title><description>Nur Inhalt ohne Titel</description><pubDate>Mon, 02 Feb 2026 10:00:00 GMT</pubDate><guid>no-title</guid></item>
+  <item><title>Älter</title><pubDate>Sun, 01 Feb 2026 10:00:00 GMT</pubDate><guid>older</guid><category>  </category><category>News</category></item>
+</channel></rss>`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = w.Write([]byte(xmlBody))
+		}))
+		defer srv.Close()
+
+		items, _, err := NewRSS(RSSOptions{}).Fetch(context.Background(), cfgJSON(srv.URL, `,"initialItems":10`), nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		// Result is oldest-first; undated items sort after dated ones (so first when reversed).
+		if len(items) != 3 {
+			t.Fatalf("got %d items, want 3 (empty item skipped): %+v", len(items), items)
+		}
+		if items[0].ExternalID != "bad-date" || items[0].PublishedAt != nil {
+			t.Errorf("expected bad-date undated first, got %+v", items[0])
+		}
+		if items[1].ExternalID != "older" || !strings.Contains(string(items[1].Raw), `"categories":["News"]`) {
+			t.Errorf("expected older item with trimmed categories, got %+v raw=%s", items[1], items[1].Raw)
+		}
+		if items[2].ExternalID != "no-title" || items[2].Title != "" || items[2].Summary != "Nur Inhalt ohne Titel" {
+			t.Errorf("expected untitled item with content preserved, got %+v", items[2])
+		}
+	})
+
+	t.Run("atom malformed date and empty entry", func(t *testing.T) {
+		atom := `<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom</title>
+  <entry><title>   </title><id>empty</id><summary></summary></entry>
+  <entry><title>Ohne gültiges Datum</title><id>a1</id><published>2026-99-99T00:00:00Z</published><updated>2026-03-01T12:00:00Z</updated><content>Hallo</content></entry>
+  <entry><title>Nur Schrottdatum</title><id>a2</id><updated>gestern</updated><content>Welt</content></entry>
+</feed>`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/atom+xml")
+			_, _ = w.Write([]byte(atom))
+		}))
+		defer srv.Close()
+
+		items, _, err := NewRSS(RSSOptions{}).Fetch(context.Background(), cfgJSON(srv.URL, `,"initialItems":10`), nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(items) != 2 {
+			t.Fatalf("got %d items, want 2: %+v", len(items), items)
+		}
+		if items[0].ExternalID != "a2" || items[0].PublishedAt != nil {
+			t.Errorf("a2 = %+v", items[0])
+		}
+		if items[1].ExternalID != "a1" || items[1].PublishedAt == nil || items[1].PublishedAt.Month() != time.March {
+			t.Errorf("a1 = %+v", items[1])
+		}
+	})
+
+	t.Run("oversized response rejected", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = w.Write([]byte(feedXML(10)))
+		}))
+		defer srv.Close()
+
+		_, _, err := NewRSS(RSSOptions{MaxBytes: 128}).Fetch(context.Background(), cfgJSON(srv.URL, ""), nil)
+		fe, ok := IsFetchError(err)
+		if !ok || !strings.Contains(fe.Message, "zu groß") {
+			t.Fatalf("expected oversized FetchError, got %v", err)
+		}
+	})
+
+	t.Run("content-length fast-fail", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "999999")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		_, _, err := NewRSS(RSSOptions{MaxBytes: 1024}).Fetch(context.Background(), cfgJSON(srv.URL, ""), nil)
+		fe, ok := IsFetchError(err)
+		if !ok || !strings.Contains(fe.Message, "zu groß") {
+			t.Fatalf("expected oversized FetchError, got %v", err)
+		}
+	})
+}
+
+func TestHTTPGetRejectsInvalidScheme(t *testing.T) {
+	opts := HTTPOptions{}.withDefaults()
+	for _, raw := range []string{"file:///etc/passwd", "ftp://example.com/feed", "http://", ""} {
+		_, err := opts.get(context.Background(), httpRequest{URL: raw, Label: "Der Feed"})
+		fe, ok := IsFetchError(err)
+		if !ok || !strings.Contains(fe.Message, "ungültig") {
+			t.Errorf("get(%q) = %v, want invalid URL FetchError", raw, err)
+		}
+	}
+}

@@ -1032,7 +1032,16 @@ func (s *Service) Regenerate(ctx context.Context, draftID uuid.UUID, hint, actor
 			Hint: hint, Actor: actor, OriginJobID: origin,
 		},
 		BeforePublish: func(ctx context.Context, job *domain.LLMJob) error {
-			return s.st.SetDraftJob(ctx, d.ID, &job.ID, d.Adapter)
+			return s.st.WithTx(ctx, func(q *store.Store) error {
+				cur, err := q.GetDraftForUpdate(ctx, d.ID)
+				if err != nil {
+					return err
+				}
+				if cur.Status == domain.DraftPublishing || cur.Status == domain.DraftPublished {
+					return ErrNotRegenerable
+				}
+				return q.SetDraftJob(ctx, d.ID, &job.ID, cur.Adapter)
+			})
 		},
 	})
 	return job, err
@@ -1080,9 +1089,11 @@ func (s *Service) HandleRewrite(ctx context.Context, job domain.LLMJob, res jobs
 	if adapter == "" {
 		adapter = res.Adapter
 	}
+	var post *domain.Post
 	targetURL := ""
-	if post, err := s.st.GetPost(ctx, d.PostID); err == nil {
-		targetURL = post.TargetURL
+	if p, err := s.st.GetPost(ctx, d.PostID); err == nil {
+		post = p
+		targetURL = p.TargetURL
 	}
 	next := *d
 	next.Text = s.cleanText(ans.Text, targetURL, d.LinkURL)
@@ -1100,9 +1111,35 @@ func (s *Service) HandleRewrite(ctx context.Context, job domain.LLMJob, res jobs
 		comment += ": " + truncate(corr.Hint, 500)
 	}
 	err = s.st.WithTx(ctx, func(q *store.Store) error {
+		cur, err := q.GetDraftForUpdate(ctx, d.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if cur.LLMJobID == nil || *cur.LLMJobID != job.ID {
+			s.log.Info("ignoring superseded rewrite result", "job", job.ID, "draft", cur.ID)
+			return nil
+		}
+		if cur.Status == domain.DraftPublishing || cur.Status == domain.DraftPublished {
+			return &review.TransitionError{Action: review.ActionEdit, From: cur.Status}
+		}
+		editText, editTags, editWarnings := next.Text, next.Hashtags, warnings
+		if cur.Version != d.Version {
+			editText = s.cleanText(ans.Text, targetURL, cur.LinkURL)
+			editTags = s.cleanHashtags(cur.Platform, ans.Hashtags)
+			if editText == cur.Text && equalStrings(editTags, cur.Hashtags) {
+				return nil // already applied
+			}
+			cand := *cur
+			cand.Text = editText
+			cand.Hashtags = editTags
+			editWarnings = s.ValidateWithOptions(ctx, &cand, ValidateOptions{LocalOnly: true, SkipStore: true, Post: post})
+		}
 		rv := s.opts.Review.WithStore(q)
-		upd, err := rv.Edit(ctx, d.ID, review.EditInput{Text: &next.Text, Hashtags: &next.Hashtags,
-			Warnings: &warnings, Comment: comment}, actor)
+		upd, err := rv.Edit(ctx, d.ID, review.EditInput{Text: &editText, Hashtags: &editTags,
+			Warnings: &editWarnings, Comment: comment}, actor)
 		if err != nil {
 			return err
 		}

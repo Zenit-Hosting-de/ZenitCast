@@ -37,6 +37,10 @@ func (s *Service) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-s.wake:
+			if _, err := s.Tick(ctx); err != nil && ctx.Err() == nil {
+				s.log.Warn("schedule tick failed", "err", err)
+			}
 		case <-tick.C:
 			if _, err := s.Tick(ctx); err != nil && ctx.Err() == nil {
 				s.log.Warn("schedule tick failed", "err", err)

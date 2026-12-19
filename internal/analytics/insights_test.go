@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -417,5 +418,153 @@ func TestInsightsService_ReportClampingAndStoreForwarding(t *testing.T) {
 	st.err = errors.New("boom")
 	if _, err := svc.Report(context.Background(), 30, "", 10); err == nil {
 		t.Fatalf("expected error from store to propagate")
+	}
+}
+
+func TestAnalyzePosts_DiscordEngagementAndNoImpressions(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	// Discord-only: reactions -> Likes, thread replies -> Comments, Impressions == 0, FetchedAt == nil.
+	discordOnly := []domain.PostMetricRow{
+		{
+			PublicationID: uuid.New(),
+			Platform:      domain.PlatformDiscord,
+			PublishedAt:   now.Add(-2 * time.Hour),
+			MediaKind:     "image",
+			Likes:         13,
+			Comments:      6,
+			// Eng = 19, Score = 13*1 + 6*3 = 31
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      domain.PlatformDiscord,
+			PublishedAt:   now.Add(-26 * time.Hour),
+			MediaKind:     "image",
+			Likes:         8,
+			Comments:      4,
+			// Eng = 12, Score = 8*1 + 4*3 = 20
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      domain.PlatformDiscord,
+			PublishedAt:   now.Add(-50 * time.Hour),
+			MediaKind:     "text-only",
+			Likes:         5,
+			// Eng = 5, Score = 5
+		},
+	}
+
+	report := AnalyzePosts(discordOnly, 30, domain.PlatformDiscord, 10, now)
+	if report.TotalEngagements != 36 {
+		t.Fatalf("TotalEngagements = %d, want 36", report.TotalEngagements)
+	}
+	if report.TotalImpressions != 0 {
+		t.Fatalf("TotalImpressions = %d, want 0", report.TotalImpressions)
+	}
+	if len(report.ByPlatform) != 1 || report.ByPlatform[0].AvgEngagementRate != 0 {
+		t.Fatalf("unexpected Discord ByPlatform: %+v", report.ByPlatform)
+	}
+	joined := strings.Join(report.Recommendations, "\n")
+	if !strings.Contains(joined, "Reaktionen & Thread-Antworten") {
+		t.Fatalf("expected Discord engagement wording, got:\n%s", joined)
+	}
+	if strings.Contains(joined, "0.00 %") {
+		t.Fatalf("did not expect misleading 0.00 %% engagement rate for Discord:\n%s", joined)
+	}
+
+	// Mixed Discord + LinkedIn with same media kind "image":
+	// Discord has no impressions, so LinkedIn's 0.05 rate must not be diluted to 0.025.
+	mixed := append([]domain.PostMetricRow{}, discordOnly...)
+	mixed = append(mixed, domain.PostMetricRow{
+		PublicationID: uuid.New(),
+		Platform:      domain.PlatformLinkedIn,
+		PublishedAt:   now.Add(-4 * time.Hour),
+		MediaKind:     "image",
+		Impressions:   100,
+		Likes:         5,
+		// Eng = 5, Score = 6, Rate = 0.05
+	})
+	mixedReport := AnalyzePosts(mixed, 30, "", 10, now)
+	var imagePerf *domain.MediaKindPerformance
+	for i := range mixedReport.ByMediaKind {
+		if mixedReport.ByMediaKind[i].MediaKind == "image" {
+			imagePerf = &mixedReport.ByMediaKind[i]
+			break
+		}
+	}
+	if imagePerf == nil {
+		t.Fatalf("missing image media kind in %+v", mixedReport.ByMediaKind)
+	}
+	if imagePerf.AvgEngagementRate != 0.05 {
+		t.Fatalf("image AvgEngagementRate = %v, want 0.05 (not diluted by Discord)", imagePerf.AvgEngagementRate)
+	}
+	if !strings.Contains(strings.Join(mixedReport.Recommendations, "\n"), "Stärkste Plattform ist discord") {
+		t.Fatalf("expected Discord multi-platform recommendation, got: %v", mixedReport.Recommendations)
+	}
+
+	// Non-Discord platform with no impressions uses neutral "Interaktionen" wording.
+	noImpOther := []domain.PostMetricRow{
+		{PublicationID: uuid.New(), Platform: "mastodon", PublishedAt: now.Add(-1 * time.Hour), Likes: 10},
+		{PublicationID: uuid.New(), Platform: "mastodon", PublishedAt: now.Add(-2 * time.Hour), Likes: 8},
+		{PublicationID: uuid.New(), Platform: "mastodon", PublishedAt: now.Add(-3 * time.Hour), Likes: 6},
+	}
+	otherReport := AnalyzePosts(noImpOther, 30, "", 10, now)
+	otherJoined := strings.Join(otherReport.Recommendations, "\n")
+	if !strings.Contains(otherJoined, "24 Interaktionen") {
+		t.Fatalf("expected neutral interaction wording for zero-impression platform, got:\n%s", otherJoined)
+	}
+}
+
+func TestAnalyzePosts_NegativeAndOptionalMetricsSafety(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	rows := []domain.PostMetricRow{
+		{
+			PublicationID: uuid.New(),
+			Platform:      domain.PlatformDiscord,
+			Impressions:   -50,
+			Reach:         -10,
+			Likes:         -3,
+			Comments:      -2,
+			Shares:        -1,
+			Clicks:        -4,
+			Hashtags:      nil,
+			FetchedAt:     nil,
+		},
+	}
+	report := AnalyzePosts(rows, 30, "", 10, now)
+	if report.TotalImpressions != 0 || report.TotalEngagements != 0 || report.AvgScore != 0 {
+		t.Fatalf("negative metrics were not clamped: %+v", report)
+	}
+	if report.TopPosts[0].Score != 0 || report.TopPosts[0].EngagementRate != 0 {
+		t.Fatalf("negative top post metrics were not clamped: %+v", report.TopPosts[0])
+	}
+	if report.TopPosts[0].Impressions != 0 || report.TopPosts[0].Likes != 0 || report.TopPosts[0].Comments != 0 ||
+		report.TopPosts[0].Shares != 0 || report.TopPosts[0].Clicks != 0 || report.TopPosts[0].Reach != 0 {
+		t.Fatalf("expected zeroed TopPost metrics, got %+v", report.TopPosts[0])
+	}
+
+	if got := safeAvg(10, 0); got != 0 {
+		t.Fatalf("safeAvg(10, 0) = %v, want 0", got)
+	}
+	if got := safeAvg(math.NaN(), 2); got != 0 {
+		t.Fatalf("safeAvg(NaN, 2) = %v, want 0", got)
+	}
+	if got := round2(math.Inf(1)); got != 0 {
+		t.Fatalf("round2(+Inf) = %v, want 0", got)
+	}
+	if got := round4(math.NaN()); got != 0 {
+		t.Fatalf("round4(NaN) = %v, want 0", got)
+	}
+}
+
+func TestInsightsService_NilNowSafety(t *testing.T) {
+	st := &fakePostMetricStore{}
+	svc := &InsightsService{store: st}
+	report, err := svc.Report(context.Background(), 30, "", 10)
+	if err != nil {
+		t.Fatalf("Report with nil now returned error: %v", err)
+	}
+	if report.GeneratedAt.IsZero() {
+		t.Fatal("expected non-zero GeneratedAt when svc.now is nil")
 	}
 }

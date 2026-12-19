@@ -91,11 +91,54 @@ func TestKeyringErrors(t *testing.T) {
 	if KeyVersion(testKey(1)) == KeyVersion(testKey(2)) {
 		t.Fatal("versions must differ")
 	}
+	if KeyVersion(testKey(1)) == 0 || KeyVersion(nil) == 0 {
+		t.Fatal("key version must never be zero")
+	}
+}
+
+func TestOpenEdgeCases(t *testing.T) {
+	kr, err := NewKeyring(testKey(7), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := kr.SealString("top-secret", []byte("aad:1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Wrong nonce lengths must return ErrDecrypt without panicking.
+	for _, nonce := range [][]byte{nil, {}, {1, 2, 3}, bytes.Repeat([]byte{9}, 24)} {
+		bad := Sealed{Ciphertext: s.Ciphertext, Nonce: nonce, KeyVersion: s.KeyVersion}
+		if _, err := kr.Open(bad, []byte("aad:1")); !errors.Is(err, ErrDecrypt) {
+			t.Errorf("nonce len %d: got %v, want ErrDecrypt", len(nonce), err)
+		}
+	}
+	// Tampered nonce must fail authentication.
+	badNonce := append([]byte(nil), s.Nonce...)
+	badNonce[0] ^= 0xff
+	if _, err := kr.Open(Sealed{Ciphertext: s.Ciphertext, Nonce: badNonce, KeyVersion: s.KeyVersion}, []byte("aad:1")); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("tampered nonce: %v", err)
+	}
+	// Unmarshalable JSON must fail SealJSON.
+	if _, err := kr.SealJSON(make(chan int), nil); err == nil {
+		t.Fatal("SealJSON accepted chan")
+	}
+	// OpenJSON with unknown key and invalid JSON payload.
+	var dst map[string]string
+	if err := kr.OpenJSON(Sealed{KeyVersion: s.KeyVersion + 1}, nil, &dst); !errors.Is(err, ErrUnknownKey) {
+		t.Fatalf("OpenJSON unknown key: %v", err)
+	}
+	raw, _ := kr.SealString("not-json", nil)
+	if err := kr.OpenJSON(raw, nil, &dst); err == nil {
+		t.Fatal("OpenJSON accepted invalid JSON")
+	}
 }
 
 func TestHelpers(t *testing.T) {
 	if !Equal("abc", "abc") || Equal("abc", "abd") || Equal("abc", "abcd") || !EqualBytes(nil, []byte{}) {
 		t.Fatal("Equal broken")
+	}
+	if Equal("", "a") || Equal("prefix", "prefix-extended") || EqualBytes([]byte{1, 2}, []byte{1, 2, 3}) {
+		t.Fatal("Equal length-mismatch broken")
 	}
 	tok, err := RandomToken(32)
 	if err != nil || len(tok) != 43 {

@@ -286,3 +286,34 @@ func TestAnalyzeManual_FallbackAndJSONShape(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyze_CorruptedImagesAndNegativeEngagement(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	posts := []FetchedPost{
+		{
+			ID:         "corrupt",
+			MediaType:  "image",
+			Caption:    "Hallo Welt!",
+			ImageBytes: []byte("not-a-valid-image"),
+			Likes:      -10,
+			Comments:   -5,
+			Timestamp:  now,
+		},
+		{
+			ID:         "valid",
+			MediaType:  "image",
+			Caption:    "Zweiter Beitrag.",
+			ImageBytes: makeSolidPNG(t, 100, 100, color.RGBA{R: 120, G: 150, B: 180, A: 255}, false),
+			Likes:      1,
+			Comments:   0,
+			Timestamp:  now.Add(-time.Hour),
+		},
+	}
+	p := Analyze(posts, "", now)
+	if p.AnalyzedImages != 1 {
+		t.Fatalf("expected 1 valid analyzed image, got %d", p.AnalyzedImages)
+	}
+	if len(p.TopSamples) != 2 || p.TopSamples[0].ID != "valid" {
+		t.Fatalf("expected valid post with positive engagement ranked first, got %+v", p.TopSamples)
+	}
+}

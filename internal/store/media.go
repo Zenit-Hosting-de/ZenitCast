@@ -145,9 +145,16 @@ func (s *Store) CountMediaAssetsByDraft(ctx context.Context, draftID uuid.UUID) 
 }
 
 // SyncDraftMedia writes all selected and ready media assets of draftID as
-// []domain.MediaAttachment JSON into platform_draft.media (or NULL if none).
+// []domain.MediaAttachment JSON into platform_draft.media (or NULL if none),
+// ordered deterministically by sort_order, created_at, id. The draft row is
+// locked first so concurrent syncs serialize cleanly and never overwrite a
+// newer snapshot; identical states are skipped (idempotent).
 func (s *Store) SyncDraftMedia(ctx context.Context, draftID uuid.UUID) error {
 	return s.tx(ctx, func(q *Store) error {
+		var exists int
+		if err := q.db.QueryRow(ctx, `SELECT 1 FROM platform_draft WHERE id = $1 FOR UPDATE`, draftID).Scan(&exists); err != nil {
+			return notFound(err)
+		}
 		rows, err := q.db.Query(ctx, `
 			SELECT id, kind, mime_type, alt_text, transcript, width, height, duration_ms, sort_order
 			FROM media_asset
@@ -177,7 +184,11 @@ func (s *Store) SyncDraftMedia(ctx context.Context, draftID uuid.UUID) error {
 				return fmt.Errorf("store: marshal draft media: %w", err)
 			}
 		}
-		return execOne(ctx, q.db, `UPDATE platform_draft SET media = $2 WHERE id = $1`, draftID, jsonParam(raw))
+		_, err = q.db.Exec(ctx, `
+			UPDATE platform_draft SET media = $2::jsonb
+			WHERE id = $1 AND media IS DISTINCT FROM $2::jsonb`,
+			draftID, jsonParam(raw))
+		return mapErr(err)
 	})
 }
 

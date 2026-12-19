@@ -146,15 +146,15 @@ func (c *Changelog) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursor Cu
 }
 
 type githubRelease struct {
-	ID          int64      `json:"id"`
-	TagName     string     `json:"tag_name"`
-	Name        string     `json:"name"`
-	Body        string     `json:"body"`
-	HTMLURL     string     `json:"html_url"`
-	Draft       bool       `json:"draft"`
-	Prerelease  bool       `json:"prerelease"`
-	CreatedAt   *time.Time `json:"created_at"`
-	PublishedAt *time.Time `json:"published_at"`
+	ID          int64        `json:"id"`
+	TagName     string       `json:"tag_name"`
+	Name        string       `json:"name"`
+	Body        string       `json:"body"`
+	HTMLURL     string       `json:"html_url"`
+	Draft       bool         `json:"draft"`
+	Prerelease  bool         `json:"prerelease"`
+	CreatedAt   optionalTime `json:"created_at"`
+	PublishedAt optionalTime `json:"published_at"`
 	Author      *struct {
 		Login string `json:"login"`
 	} `json:"author"`
@@ -180,6 +180,8 @@ func (c *Changelog) fetchGitHub(ctx context.Context, cfg ChangelogConfig, cursor
 	if err != nil {
 		if fe, ok := IsFetchError(err); ok {
 			switch fe.Status {
+			case http.StatusUnauthorized:
+				fe.Message = "Die GitHub-Anfrage wurde abgelehnt; bitte den Zugangsschlüssel prüfen."
 			case http.StatusNotFound:
 				fe.Message = "Das GitHub-Repository " + cfg.Repository + " wurde nicht gefunden oder ist nicht öffentlich."
 			case http.StatusForbidden, http.StatusTooManyRequests:
@@ -196,36 +198,48 @@ func (c *Changelog) fetchGitHub(ctx context.Context, cfg ChangelogConfig, cursor
 		return nil, nil, &FetchError{Message: "Die GitHub-API hat keine gültige Release-Liste geliefert.", Err: err}
 	}
 	all := make([]ItemDraft, 0, len(releases))
+	dup := map[string]bool{}
 	for _, r := range releases {
-		if r.ID == 0 || r.Draft || (r.Prerelease && !cfg.IncludePrereleases) {
+		if r.ID <= 0 || r.Draft || (r.Prerelease && !cfg.IncludePrereleases) {
 			continue
 		}
+		extID := fmt.Sprintf("github-release:%d", r.ID)
+		if dup[extID] {
+			continue
+		}
+		dup[extID] = true
+		tag := strings.TrimSpace(r.TagName)
 		name := strings.TrimSpace(r.Name)
 		if name == "" {
-			name = strings.TrimSpace(r.TagName)
+			name = tag
+		}
+		if name == "" {
+			name = fmt.Sprintf("Release %d", r.ID)
 		}
 		title := Truncate(strings.TrimSpace(repo+" "+name), maxTitleRunes)
 		body := strings.TrimSpace(r.Body)
 		var published *time.Time
 		switch {
-		case r.PublishedAt != nil:
-			t := r.PublishedAt.UTC()
+		case r.PublishedAt.TimePtr() != nil:
+			t := r.PublishedAt.TimePtr().UTC()
 			published = &t
-		case r.CreatedAt != nil:
-			t := r.CreatedAt.UTC()
+		case r.CreatedAt.TimePtr() != nil:
+			t := r.CreatedAt.TimePtr().UTC()
 			published = &t
 		}
-		raw := map[string]any{"repository": cfg.Repository, "tag": r.TagName}
+		raw := map[string]any{"repository": cfg.Repository, "tag": tag}
 		if r.Prerelease {
 			raw["prerelease"] = true
 		}
-		if r.Author != nil && r.Author.Login != "" {
-			raw["author"] = r.Author.Login
+		if r.Author != nil {
+			if login := strings.TrimSpace(r.Author.Login); login != "" {
+				raw["author"] = login
+			}
 		}
 		all = append(all, ItemDraft{
-			ExternalID:  fmt.Sprintf("github-release:%d", r.ID),
+			ExternalID:  extID,
 			Title:       title,
-			URL:         resolveLink("https://github.com/", r.HTMLURL),
+			URL:         resolveLink("https://github.com/", strings.TrimSpace(r.HTMLURL)),
 			Summary:     Truncate(body, maxSummaryRunes),
 			Content:     Truncate(body, maxContentRunes),
 			PublishedAt: published,

@@ -74,7 +74,10 @@ func (s *InsightsService) Report(ctx context.Context, windowDays int, platform s
 	topLimit = clampInsightsTopLimit(topLimit)
 	platform = normalizePlatform(platform)
 
-	now := s.now().UTC()
+	now := time.Now().UTC()
+	if s.now != nil {
+		now = s.now().UTC()
+	}
 	since := now.AddDate(0, 0, -windowDays)
 
 	rows, err := s.store.ListPublishedPostMetrics(ctx, since, platform, defaultInsightsFetchLimit)
@@ -97,6 +100,7 @@ type scoredPost struct {
 
 type groupAccum struct {
 	posts       int
+	ratePosts   int
 	impressions int64
 	engagements int64
 	scoreSum    float64
@@ -151,6 +155,7 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 	var totalScore float64
 
 	for _, row := range rows {
+		row = sanitizePostMetrics(row)
 		eng := postEngagements(row)
 		score := postScore(row)
 		rate := postEngagementRate(eng, row.Impressions)
@@ -204,7 +209,7 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 		}
 	}
 
-	report.AvgScore = round2(totalScore / float64(report.TotalPosts))
+	report.AvgScore = round2(safeAvg(totalScore, report.TotalPosts))
 
 	// TopPosts: Score desc, PublishedAt desc, PublicationID asc.
 	sort.Slice(scored, func(i, j int) bool {
@@ -252,8 +257,8 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 			Posts:             g.posts,
 			Impressions:       g.impressions,
 			Engagements:       g.engagements,
-			AvgScore:          round2(g.scoreSum / float64(g.posts)),
-			AvgEngagementRate: round4(g.rateSum / float64(g.posts)),
+			AvgScore:          round2(safeAvg(g.scoreSum, g.posts)),
+			AvgEngagementRate: round4(safeAvg(g.rateSum, g.ratePosts)),
 		})
 	}
 	sort.Slice(report.ByPlatform, func(i, j int) bool {
@@ -274,8 +279,8 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 			Posts:             g.posts,
 			Impressions:       g.impressions,
 			Engagements:       g.engagements,
-			AvgScore:          round2(g.scoreSum / float64(g.posts)),
-			AvgEngagementRate: round4(g.rateSum / float64(g.posts)),
+			AvgScore:          round2(safeAvg(g.scoreSum, g.posts)),
+			AvgEngagementRate: round4(safeAvg(g.rateSum, g.ratePosts)),
 		})
 	}
 	sort.Slice(report.ByMediaKind, func(i, j int) bool {
@@ -296,7 +301,7 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 			Posts:       g.posts,
 			Impressions: g.impressions,
 			Engagements: g.engagements,
-			AvgScore:    round2(g.scoreSum / float64(g.posts)),
+			AvgScore:    round2(safeAvg(g.scoreSum, g.posts)),
 		})
 	}
 	sort.Slice(report.ByProvider, func(i, j int) bool {
@@ -315,7 +320,7 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 		report.TopHashtags = append(report.TopHashtags, domain.HashtagPerformance{
 			Tag:              k,
 			Posts:            g.posts,
-			AvgScore:         round2(g.scoreSum / float64(g.posts)),
+			AvgScore:         round2(safeAvg(g.scoreSum, g.posts)),
 			TotalEngagements: g.engagements,
 		})
 	}
@@ -339,7 +344,7 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 			Weekday:  k.weekday,
 			Hour:     k.hour,
 			Posts:    g.posts,
-			AvgScore: round2(g.scoreSum / float64(g.posts)),
+			AvgScore: round2(safeAvg(g.scoreSum, g.posts)),
 		})
 	}
 	sort.Slice(report.BestTimes, func(i, j int) bool {
@@ -366,7 +371,7 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 			Posts:       g.posts,
 			Impressions: g.impressions,
 			Engagements: g.engagements,
-			AvgScore:    round2(g.scoreSum / float64(g.posts)),
+			AvgScore:    round2(safeAvg(g.scoreSum, g.posts)),
 		})
 	}
 	sort.Slice(report.DailyTrend, func(i, j int) bool {
@@ -421,22 +426,48 @@ func buildRecommendations(report domain.PostInsightsReport) []string {
 
 	if len(report.ByPlatform) > 0 {
 		best := report.ByPlatform[0]
-		if len(report.ByPlatform) > 1 {
+		single := len(report.ByPlatform) == 1
+		suffix := ""
+		if single {
+			suffix = " Weitere Plattformen ermöglichen einen direkten Kanalvergleich."
+		}
+		switch {
+		case best.Impressions > 0 && !single:
 			recs = append(recs, fmt.Sprintf(
 				"Stärkste Plattform ist %s mit Ø Beliebtheits-Score %.2f (%d Beiträge, Ø Engagement-Rate %.2f %%).",
 				best.Platform, best.AvgScore, best.Posts, best.AvgEngagementRate*100,
 			))
-		} else {
+		case best.Impressions > 0 && single:
 			recs = append(recs, fmt.Sprintf(
-				"Auf %s liegt der Ø Beliebtheits-Score bei %.2f (%d Beiträge, Ø Engagement-Rate %.2f %%). Weitere Plattformen ermöglichen einen direkten Kanalvergleich.",
-				best.Platform, best.AvgScore, best.Posts, best.AvgEngagementRate*100,
+				"Auf %s liegt der Ø Beliebtheits-Score bei %.2f (%d Beiträge, Ø Engagement-Rate %.2f %%).%s",
+				best.Platform, best.AvgScore, best.Posts, best.AvgEngagementRate*100, suffix,
+			))
+		case best.Platform == domain.PlatformDiscord && !single:
+			recs = append(recs, fmt.Sprintf(
+				"Stärkste Plattform ist %s mit Ø Beliebtheits-Score %.2f (%d Beiträge, %d Reaktionen & Thread-Antworten).",
+				best.Platform, best.AvgScore, best.Posts, best.Engagements,
+			))
+		case best.Platform == domain.PlatformDiscord && single:
+			recs = append(recs, fmt.Sprintf(
+				"Auf %s liegt der Ø Beliebtheits-Score bei %.2f (%d Beiträge, %d Reaktionen & Thread-Antworten).%s",
+				best.Platform, best.AvgScore, best.Posts, best.Engagements, suffix,
+			))
+		case !single:
+			recs = append(recs, fmt.Sprintf(
+				"Stärkste Plattform ist %s mit Ø Beliebtheits-Score %.2f (%d Beiträge, %d Interaktionen; keine Impressions-Daten verfügbar).",
+				best.Platform, best.AvgScore, best.Posts, best.Engagements,
+			))
+		default:
+			recs = append(recs, fmt.Sprintf(
+				"Auf %s liegt der Ø Beliebtheits-Score bei %.2f (%d Beiträge, %d Interaktionen; keine Impressions-Daten verfügbar).%s",
+				best.Platform, best.AvgScore, best.Posts, best.Engagements, suffix,
 			))
 		}
 	}
 
 	if len(report.BestTimes) > 0 {
 		slot := report.BestTimes[0]
-		if slot.Weekday >= 0 && slot.Weekday < len(germanWeekdays) {
+		if slot.Weekday >= 0 && slot.Weekday < len(germanWeekdays) && slot.Hour >= 0 && slot.Hour <= 23 {
 			recs = append(recs, fmt.Sprintf(
 				"Bester Veröffentlichungszeitpunkt: %s um %02d:00 Uhr (Ø Score %.2f, %d Beiträge).",
 				germanWeekdays[slot.Weekday], slot.Hour, slot.AvgScore, slot.Posts,
@@ -478,10 +509,37 @@ func addGroup[K comparable](groups map[K]*groupAccum, key K, impressions, engage
 		groups[key] = g
 	}
 	g.posts++
+	if impressions > 0 {
+		g.ratePosts++
+		g.rateSum += rate
+	}
 	g.impressions += impressions
 	g.engagements += engagements
 	g.scoreSum += score
-	g.rateSum += rate
+}
+
+func sanitizePostMetrics(row domain.PostMetricRow) domain.PostMetricRow {
+	row.Impressions = nonNegative(row.Impressions)
+	row.Reach = nonNegative(row.Reach)
+	row.Likes = nonNegative(row.Likes)
+	row.Shares = nonNegative(row.Shares)
+	row.Comments = nonNegative(row.Comments)
+	row.Clicks = nonNegative(row.Clicks)
+	return row
+}
+
+func nonNegative(v int64) int64 {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+func safeAvg(sum float64, count int) float64 {
+	if count <= 0 || math.IsNaN(sum) || math.IsInf(sum, 0) {
+		return 0
+	}
+	return sum / float64(count)
 }
 
 func clampInsightsWindow(days int) int {
@@ -524,7 +582,7 @@ func postScore(row domain.PostMetricRow) float64 {
 }
 
 func postEngagementRate(engagements, impressions int64) float64 {
-	if impressions <= 0 {
+	if impressions <= 0 || engagements <= 0 {
 		return 0
 	}
 	return round4(float64(engagements) / float64(impressions))
@@ -598,6 +656,9 @@ func mediaKindGermanLabel(kind string) string {
 }
 
 func round2(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
 	r := math.Round(v*100) / 100
 	if r == 0 {
 		return 0
@@ -606,6 +667,9 @@ func round2(v float64) float64 {
 }
 
 func round4(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
 	r := math.Round(v*10000) / 10000
 	if r == 0 {
 		return 0

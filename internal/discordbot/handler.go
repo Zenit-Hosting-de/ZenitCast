@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -289,24 +288,7 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 			writeEphemeralMessage(w, "Status konnte nicht geladen werden.")
 			return
 		}
-		autopilotText := "Deaktiviert"
-		if summary.AutopilotEnabled {
-			autopilotText = "Aktiv"
-		}
-		if label := strings.TrimSpace(summary.AutopilotLabel); label != "" {
-			autopilotText = label
-		}
-		writeEphemeralEmbed(w, map[string]any{
-			"title": "ZenitCast Status",
-			"color": embedColor,
-			"fields": []map[string]any{
-				{"name": "Offene Ideen", "value": strconv.Itoa(summary.PendingIdeas), "inline": true},
-				{"name": "In Prüfung", "value": strconv.Itoa(summary.InReviewDrafts), "inline": true},
-				{"name": "Geplante Beiträge", "value": strconv.Itoa(summary.ScheduledPosts), "inline": true},
-				{"name": "Autopilot", "value": autopilotText, "inline": false},
-			},
-			"footer": map[string]string{"text": "ZenitCast"},
-		})
+		writeEphemeralEmbed(w, formatStatusEmbed(summary, embedColor, s.now()))
 
 	case "next":
 		if ok, msg := checkAuthorization(cfg, userID, roles, false); !ok {
@@ -323,11 +305,13 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 			writeEphemeralMessage(w, "Geplante Veröffentlichungen konnten nicht geladen werden.")
 			return
 		}
+		now := s.now()
 		if len(posts) == 0 {
 			writeEphemeralEmbed(w, map[string]any{
 				"title":       "Nächste Veröffentlichungen",
-				"description": "Aktuell sind keine Veröffentlichungen geplant.",
+				"description": "Aktuell sind keine Veröffentlichungen geplant.\nNutze `/zenitcast idea`, um eine neue Idee anzulegen, oder plane einen freigegebenen Entwurf im Studio.",
 				"color":       embedColor,
+				"timestamp":   now.UTC().Format(time.RFC3339),
 				"footer":      map[string]string{"text": "ZenitCast"},
 			})
 			return
@@ -340,21 +324,21 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 			if i > 0 {
 				b.WriteString("\n\n")
 			}
-			title := strings.TrimSpace(p.Title)
+			title := collapseWhitespace(p.Title)
 			if title == "" {
-				title = truncateRunes(strings.TrimSpace(p.Excerpt), 80)
+				title = truncateRunes(collapseWhitespace(p.Excerpt), 80)
 			}
 			if title == "" {
 				title = "Unbenannter Beitrag"
 			}
 			title = truncateRunes(title, 120)
-			platform := strings.TrimSpace(p.Platform)
+			platform := collapseWhitespace(p.Platform)
 			if platform == "" {
 				platform = "Allgemein"
 			}
-			when := "—"
+			when := "Zeitpunkt offen"
 			if !p.ScheduledAt.IsZero() {
-				when = fmt.Sprintf("<t:%d:f>", p.ScheduledAt.Unix())
+				when = fmt.Sprintf("<t:%d:f> (%s)", p.ScheduledAt.Unix(), formatRelativeTimeDE(now, p.ScheduledAt))
 			}
 			fmt.Fprintf(&b, "**%d. [%s] %s**\n%s", i+1, platform, title, when)
 		}
@@ -362,6 +346,7 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 			"title":       "Nächste Veröffentlichungen",
 			"description": truncateRunes(b.String(), 4096),
 			"color":       embedColor,
+			"timestamp":   now.UTC().Format(time.RFC3339),
 			"footer":      map[string]string{"text": "ZenitCast"},
 		})
 
@@ -370,14 +355,14 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 			writeEphemeralMessage(w, msg)
 			return
 		}
-		thema, err := extractStringOption(sub.Options, "thema")
-		thema = strings.TrimSpace(thema)
+		rawThema, err := extractStringOption(sub.Options, "thema")
+		thema := collapseWhitespace(rawThema)
 		if err != nil || thema == "" {
-			writeEphemeralMessage(w, "Bitte gib ein Thema für die Idee an.")
+			writeEphemeralMessage(w, fmt.Sprintf("Bitte gib ein nicht-leeres Thema für die Idee an (max. %d Zeichen).", maxIdeaTitleRunes))
 			return
 		}
-		if utf8.RuneCountInString(thema) > maxIdeaTitleRunes {
-			writeEphemeralMessage(w, fmt.Sprintf("Das Thema darf maximal %d Zeichen lang sein.", maxIdeaTitleRunes))
+		if runeLen := utf8.RuneCountInString(thema); runeLen > maxIdeaTitleRunes {
+			writeEphemeralMessage(w, fmt.Sprintf("Das Thema ist zu lang (%d von maximal %d Zeichen). Bitte kürze es entsprechend.", runeLen, maxIdeaTitleRunes))
 			return
 		}
 		if s.ideas == nil {
@@ -726,6 +711,79 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func formatStatusEmbed(summary StatusSummary, embedColor int, now time.Time) map[string]any {
+	ideas := max(0, summary.PendingIdeas)
+	inReview := max(0, summary.InReviewDrafts)
+	scheduled := max(0, summary.ScheduledPosts)
+
+	description := "Aktuelle Übersicht der Redaktions-Pipeline."
+	if ideas == 0 && inReview == 0 && scheduled == 0 {
+		description = "Derzeit sind keine offenen Elemente in der Redaktions-Pipeline."
+	}
+
+	return map[string]any{
+		"title":       "ZenitCast Status",
+		"description": description,
+		"color":       embedColor,
+		"fields": []map[string]any{
+			{"name": "Ideen", "value": fmt.Sprintf("**%d** offen", ideas), "inline": true},
+			{"name": "Im Review", "value": fmt.Sprintf("**%d** %s", inReview, germanPlural(inReview, "Entwurf", "Entwürfe")), "inline": true},
+			{"name": "Geplant", "value": fmt.Sprintf("**%d** %s", scheduled, germanPlural(scheduled, "Beitrag", "Beiträge")), "inline": true},
+			{"name": "Autopilot", "value": formatAutopilotStatus(summary.AutopilotEnabled, summary.AutopilotLabel), "inline": false},
+		},
+		"timestamp": now.UTC().Format(time.RFC3339),
+		"footer":    map[string]string{"text": "ZenitCast"},
+	}
+}
+
+func formatAutopilotStatus(enabled bool, rawLabel string) string {
+	base := "Deaktiviert"
+	if enabled {
+		base = "Aktiv"
+	}
+	label := collapseWhitespace(rawLabel)
+	if label == "" {
+		return base
+	}
+	lower := strings.ToLower(label)
+	if strings.HasPrefix(lower, "aktiv") || strings.HasPrefix(lower, "deaktiviert") {
+		return label
+	}
+	return base + " — " + label
+}
+
+func germanPlural(count int, singular, plural string) string {
+	if count == 1 {
+		return singular
+	}
+	return plural
+}
+
+func formatRelativeTimeDE(now, target time.Time) string {
+	d := target.Sub(now)
+	if d <= 0 {
+		return "fällig"
+	}
+	if d < time.Minute {
+		return "in unter 1 Min."
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("in %d Min.", int(d/time.Minute))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("in %d Std.", int(d/time.Hour))
+	}
+	days := int(d / (24 * time.Hour))
+	if days == 1 {
+		return "in 1 Tag"
+	}
+	return fmt.Sprintf("in %d Tagen", days)
+}
+
+func collapseWhitespace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func truncateRunes(s string, max int) string {

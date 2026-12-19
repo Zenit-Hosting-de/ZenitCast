@@ -84,8 +84,8 @@ func (c Config) Hashtags() []string {
 func Render(c Config) string {
 	var b strings.Builder
 	b.WriteString("## Markenstimme\n")
-	if c.Name != "" {
-		fmt.Fprintf(&b, "Du schreibst Social-Media-Beiträge für %s.", strings.TrimSpace(c.Name))
+	if name := strings.TrimSpace(c.Name); name != "" {
+		fmt.Fprintf(&b, "Du schreibst Social-Media-Beiträge für %s.", name)
 		if d := strings.TrimSpace(c.Description); d != "" {
 			b.WriteString(" " + d)
 		}
@@ -93,17 +93,17 @@ func Render(c Config) string {
 	} else if d := strings.TrimSpace(c.Description); d != "" {
 		b.WriteString(d + "\n")
 	}
-	if c.Tone != "" {
-		fmt.Fprintf(&b, "Tonalität: %s\n", strings.TrimSpace(c.Tone))
+	if tone := strings.TrimSpace(c.Tone); tone != "" {
+		fmt.Fprintf(&b, "Tonalität: %s\n", tone)
 	}
-	switch strings.ToLower(c.Address) {
+	switch strings.ToLower(strings.TrimSpace(c.Address)) {
 	case AddressDu:
 		b.WriteString("Anrede: Sprich die Leserinnen und Leser mit „du“ an (Du-Form), nie mit „Sie“.\n")
 	case AddressSie:
 		b.WriteString("Anrede: Sprich die Leserinnen und Leser mit „Sie“ an (Sie-Form), nie mit „du“.\n")
 	}
-	if c.Language != "" {
-		fmt.Fprintf(&b, "Sprache: %s\n", c.Language)
+	if lang := strings.TrimSpace(c.Language); lang != "" {
+		fmt.Fprintf(&b, "Sprache: %s\n", lang)
 	}
 	writeList(&b, "Richtlinien", c.Guidelines)
 	// Same list the checker uses: without duplicate variants and without
@@ -125,11 +125,11 @@ func Render(c Config) string {
 				continue
 			}
 			line := "- " + strings.TrimSpace(p.Name)
-			if p.Description != "" {
-				line += ": " + strings.TrimSpace(p.Description)
+			if d := strings.TrimSpace(p.Description); d != "" {
+				line += ": " + d
 			}
-			if p.URL != "" {
-				line += " (Link: " + strings.TrimSpace(p.URL) + ")"
+			if u := strings.TrimSpace(p.URL); u != "" {
+				line += " (Link: " + u + ")"
 			}
 			b.WriteString(line + "\n")
 		}
@@ -145,8 +145,8 @@ func Render(c Config) string {
 			b.WriteString("Beispiele für den gewünschten Stil (nicht wörtlich übernehmen):\n")
 		}
 		examples++
-		if e.Platform != "" {
-			fmt.Fprintf(&b, "Beispiel %d (%s):\n", examples, e.Platform)
+		if plat := strings.TrimSpace(e.Platform); plat != "" {
+			fmt.Fprintf(&b, "Beispiel %d (%s):\n", examples, plat)
 		} else {
 			fmt.Fprintf(&b, "Beispiel %d:\n", examples)
 		}

@@ -31,20 +31,23 @@ var metadataAddrs = map[netip.Addr]bool{
 }
 
 var (
-	thisNetwork = netip.MustParsePrefix("0.0.0.0/8")
-	nat64       = netip.MustParsePrefix("64:ff9b::/96")
-	sharedSpace = netip.MustParsePrefix("100.64.0.0/10") // RFC 6598 carrier-grade NAT
+	thisNetwork      = netip.MustParsePrefix("0.0.0.0/8")
+	nat64            = netip.MustParsePrefix("64:ff9b::/96")
+	ipv4Translated   = netip.MustParsePrefix("::ffff:0:0:0/96") // RFC 2765
+	ipv4Compatible   = netip.MustParsePrefix("::/96")           // RFC 4291 (deprecated)
+	sharedSpace      = netip.MustParsePrefix("100.64.0.0/10")   // RFC 6598 carrier-grade NAT
+	limitedBroadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
 )
 
 // Blocked reports whether a connection to a must always be refused:
 // loopback, link-local (including the 169.254.169.254 metadata endpoint),
-// unspecified, multicast, 0.0.0.0/8 and known cloud metadata addresses.
-// Private ranges are not blocked (see Private).
+// unspecified, multicast, limited broadcast, 0.0.0.0/8 and known cloud
+// metadata addresses. Private ranges are not blocked (see Private).
 func Blocked(a netip.Addr) bool {
 	a = Canonical(a)
 	return !a.IsValid() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
 		a.IsInterfaceLocalMulticast() || a.IsMulticast() || a.IsUnspecified() ||
-		thisNetwork.Contains(a) || metadataAddrs[a]
+		a == limitedBroadcast || thisNetwork.Contains(a) || metadataAddrs[a]
 }
 
 // Private reports whether a is in a private range: RFC 1918, RFC 4193
@@ -54,10 +57,13 @@ func Private(a netip.Addr) bool {
 	return a.IsPrivate() || sharedSpace.Contains(a)
 }
 
-// Canonical unmaps IPv4-mapped and NAT64 addresses to plain IPv4.
+// Canonical strips any IPv6 zone identifier and unmaps IPv4-mapped,
+// IPv4-translated (RFC 2765), deprecated IPv4-compatible (RFC 4291), and
+// NAT64 addresses to plain IPv4.
 func Canonical(a netip.Addr) netip.Addr {
-	a = a.Unmap()
-	if nat64.Contains(a) {
+	a = a.WithZone("").Unmap()
+	if nat64.Contains(a) || ipv4Translated.Contains(a) ||
+		(ipv4Compatible.Contains(a) && !a.IsUnspecified() && !a.IsLoopback()) {
 		b := a.As16()
 		a = netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
 	}

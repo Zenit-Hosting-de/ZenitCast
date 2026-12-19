@@ -92,18 +92,18 @@ func (*Status) ConfigSchemaJSON() json.RawMessage { return json.RawMessage(statu
 var impactRank = map[string]int{"none": 0, "maintenance": 0, "minor": 1, "major": 2, "critical": 3}
 
 type statusIncident struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Status     string     `json:"status"`
-	Impact     string     `json:"impact"`
-	Shortlink  string     `json:"shortlink"`
-	CreatedAt  *time.Time `json:"created_at"`
-	UpdatedAt  *time.Time `json:"updated_at"`
-	ResolvedAt *time.Time `json:"resolved_at"`
+	ID         string       `json:"id"`
+	Name       string       `json:"name"`
+	Status     string       `json:"status"`
+	Impact     string       `json:"impact"`
+	Shortlink  string       `json:"shortlink"`
+	CreatedAt  optionalTime `json:"created_at"`
+	UpdatedAt  optionalTime `json:"updated_at"`
+	ResolvedAt optionalTime `json:"resolved_at"`
 	Updates    []struct {
-		Body      string     `json:"body"`
-		Status    string     `json:"status"`
-		CreatedAt *time.Time `json:"created_at"`
+		Body      string       `json:"body"`
+		Status    string       `json:"status"`
+		CreatedAt optionalTime `json:"created_at"`
 	} `json:"incident_updates"`
 }
 
@@ -159,12 +159,16 @@ func (s *Status) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Cu
 
 	var all []ItemDraft
 	var extraSeen []string
+	dup := map[string]bool{}
 	for _, inc := range doc.Incidents {
 		id := strings.TrimSpace(inc.ID)
 		if id == "" || impactRank[strings.ToLower(inc.Impact)] < minRank {
 			continue
 		}
 		name := Truncate(HTMLToText(inc.Name), maxTitleRunes-12)
+		if name == "" {
+			name = id
+		}
 		link := resolveLink(endpoint, strings.TrimSpace(inc.Shortlink))
 		if link == "" {
 			link = resolveLink(endpoint, pageURL+"/incidents/"+id)
@@ -176,7 +180,11 @@ func (s *Status) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Cu
 		resolved := inc.Status == "resolved" || inc.Status == "postmortem"
 		newID, resolvedID := "incident:"+id+":new", "incident:"+id+":resolved"
 		if resolved && includeResolved {
-			when := firstTime(inc.ResolvedAt, inc.UpdatedAt, inc.CreatedAt)
+			if dup[resolvedID] {
+				continue
+			}
+			dup[resolvedID] = true
+			when := firstTime(inc.ResolvedAt.TimePtr(), inc.UpdatedAt.TimePtr(), inc.CreatedAt.TimePtr())
 			all = append(all, ItemDraft{
 				ExternalID:  resolvedID,
 				Title:       "Behoben: " + name,
@@ -194,13 +202,17 @@ func (s *Status) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Cu
 			extraSeen = append(extraSeen, newID)
 			continue
 		}
+		if dup[newID] {
+			continue
+		}
+		dup[newID] = true
 		all = append(all, ItemDraft{
 			ExternalID:  newID,
 			Title:       "Störung: " + name,
 			URL:         link,
 			Summary:     Truncate(latestUpdate(inc), maxSummaryRunes),
 			Content:     Truncate(updatesText(inc), maxContentRunes),
-			PublishedAt: firstTime(inc.CreatedAt, inc.UpdatedAt),
+			PublishedAt: firstTime(inc.CreatedAt.TimePtr(), inc.UpdatedAt.TimePtr()),
 			Raw:         rawJSON(raw),
 		})
 	}
@@ -236,8 +248,8 @@ func latestUpdate(inc statusIncident) string {
 			continue
 		}
 		at := time.Time{}
-		if u.CreatedAt != nil {
-			at = *u.CreatedAt
+		if tp := u.CreatedAt.TimePtr(); tp != nil {
+			at = *tp
 		}
 		if best == "" || at.After(bestAt) {
 			best, bestAt = text, at

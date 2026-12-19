@@ -140,3 +140,27 @@ func TestCheckNormalizesText(t *testing.T) {
 		t.Errorf("Matches = %v, want nil", got)
 	}
 }
+
+func TestRenderIgnoresWhitespaceOnlyFields(t *testing.T) {
+	out := Render(Config{
+		Name:        "   ",
+		Description: "\t\n",
+		Language:    "  ",
+		Tone:        " ",
+		Address:     "  Du  ",
+		Products:    []Product{{Name: "VPS", Description: "  ", URL: " \t "}},
+		Examples:    []Example{{Platform: "  ", Text: "Hallo!"}},
+	})
+	if strings.Contains(out, "für .") || strings.Contains(out, "Tonalität:") || strings.Contains(out, "Sprache:") {
+		t.Fatalf("whitespace-only fields rendered:\n%s", out)
+	}
+	if !strings.Contains(out, "Du-Form") {
+		t.Fatalf("trimmed Du address not recognized:\n%s", out)
+	}
+	if !strings.Contains(out, "- VPS\n") || strings.Contains(out, "Link:") {
+		t.Fatalf("whitespace product fields rendered:\n%s", out)
+	}
+	if !strings.Contains(out, "Beispiel 1:\n") {
+		t.Fatalf("whitespace example platform rendered:\n%s", out)
+	}
+}

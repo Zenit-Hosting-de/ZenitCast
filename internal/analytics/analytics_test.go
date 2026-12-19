@@ -484,3 +484,13 @@ func TestRunAnalyticsBackfillsMissedPeriods(t *testing.T) {
 		t.Fatalf("stored periods: %v, want [2 3 4]", got)
 	}
 }
+
+func TestAnalyticsPeriodNonPositiveIntervalDefaultsToDay(t *testing.T) {
+	now := time.Date(2026, 12, 18, 15, 30, 0, 0, time.UTC)
+	from, to := analytics.AnalyticsPeriod(now, 0)
+	wantTo := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	wantFrom := wantTo.Add(-24 * time.Hour)
+	if !from.Equal(wantFrom) || !to.Equal(wantTo) {
+		t.Fatalf("AnalyticsPeriod(now, 0) = [%v, %v), want [%v, %v)", from, to, wantFrom, wantTo)
+	}
+}

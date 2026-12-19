@@ -1,8 +1,10 @@
 package store_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -239,4 +241,144 @@ func TestFailStuckMediaAssets(t *testing.T) {
 	if gotFresh.Status != domain.MediaStatusQueued {
 		t.Fatalf("fresh queued asset status = %s, want queued", gotFresh.Status)
 	}
+}
+
+func TestSyncDraftMediaOrderingAndIdempotency(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+
+	d := newDraft(t, s, domain.PlatformMastodon, domain.DraftDraft, nil)
+	otherDraft := newDraft(t, s, domain.PlatformBluesky, domain.DraftDraft, nil)
+
+	t1 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+
+	// Two UUIDs with a known lexicographic order for tie-breaking on equal sort_order and created_at.
+	idLow := uuid.MustParse("00000000-0000-4000-8000-000000000001")
+	idHigh := uuid.MustParse("00000000-0000-4000-8000-000000000002")
+
+	mkReady := func(id, draftID uuid.UUID, kind domain.MediaKind, mime, alt string, sortOrder int, selected bool, at time.Time) *domain.MediaAsset {
+		a := &domain.MediaAsset{
+			ID:        id,
+			DraftID:   draftID,
+			Kind:      kind,
+			Status:    domain.MediaStatusReady,
+			Source:    domain.MediaSourceUpload,
+			MIMEType:  mime,
+			AltText:   alt,
+			Width:     800,
+			Height:    600,
+			Selected:  selected,
+			SortOrder: sortOrder,
+			CreatedAt: at,
+			UpdatedAt: at,
+		}
+		must(t, s.CreateMediaAsset(c, a))
+		return a
+	}
+
+	negOrder := mkReady(uuid.New(), d.ID, domain.MediaKindImage, "image/png", "first negative", -1, true, t2)
+	tieLow := mkReady(idLow, d.ID, domain.MediaKindImage, "image/jpeg", "tie id low", 1, true, t1)
+	tieHigh := mkReady(idHigh, d.ID, domain.MediaKindImage, "image/jpeg", "tie id high", 1, true, t1)
+	tieLater := mkReady(uuid.New(), d.ID, domain.MediaKindVideo, "video/mp4", "tie later created", 1, true, t2)
+	lastOrder := mkReady(uuid.New(), d.ID, domain.MediaKindAudio, "audio/mpeg", "last order", 5, true, t1)
+
+	// Excluded assets: unselected ready, non-ready selected statuses, and another draft's asset.
+	mkReady(uuid.New(), d.ID, domain.MediaKindImage, "image/png", "unselected", 0, false, t1)
+	for _, st := range []domain.MediaStatus{domain.MediaStatusQueued, domain.MediaStatusGenerating, domain.MediaStatusFailed} {
+		must(t, s.CreateMediaAsset(c, &domain.MediaAsset{
+			DraftID: d.ID, Kind: domain.MediaKindImage, Status: st,
+			Source: domain.MediaSourceAI, Selected: true, SortOrder: 0, CreatedAt: t1, UpdatedAt: t1,
+		}))
+	}
+	mkReady(uuid.New(), otherDraft.ID, domain.MediaKindImage, "image/png", "other draft", -5, true, t1)
+
+	wantOrder := []uuid.UUID{negOrder.ID, tieLow.ID, tieHigh.ID, tieLater.ID, lastOrder.ID}
+
+	must(t, s.SyncDraftMedia(c, d.ID))
+	gotDraft, err := s.GetDraft(c, d.ID)
+	must(t, err)
+	assertDraftMediaIDs := func(label string, draft *domain.PlatformDraft, want []uuid.UUID) {
+		t.Helper()
+		if len(want) == 0 {
+			if len(draft.Media) != 0 {
+				t.Fatalf("%s: expected empty media, got %s", label, draft.Media)
+			}
+			return
+		}
+		var atts []domain.MediaAttachment
+		must(t, json.Unmarshal(draft.Media, &atts))
+		if len(atts) != len(want) {
+			t.Fatalf("%s: got %d attachments, want %d (%s)", label, len(atts), len(want), draft.Media)
+		}
+		for i, id := range want {
+			if atts[i].AssetID != id {
+				t.Fatalf("%s: atts[%d] = %s, want %s", label, i, atts[i].AssetID, id)
+			}
+		}
+	}
+	assertDraftMediaIDs("initial sync", gotDraft, wantOrder)
+	firstMedia := append([]byte(nil), gotDraft.Media...)
+	firstVersion := gotDraft.Version
+	firstUpdatedAt := gotDraft.UpdatedAt
+
+	// Calling SyncDraftMedia again without changes is idempotent and leaves version/updated_at untouched.
+	must(t, s.SyncDraftMedia(c, d.ID))
+	gotAgain, err := s.GetDraft(c, d.ID)
+	must(t, err)
+	if !bytes.Equal(gotAgain.Media, firstMedia) || gotAgain.Version != firstVersion || !gotAgain.UpdatedAt.Equal(firstUpdatedAt) {
+		t.Fatalf("second sync changed draft: media=%s version=%d updatedAt=%v", gotAgain.Media, gotAgain.Version, gotAgain.UpdatedAt)
+	}
+
+	// Reordering updates the JSON array order.
+	_, err = s.UpdateMediaAssetMeta(c, lastOrder.ID, store.MediaAssetMeta{AltText: lastOrder.AltText, Selected: true, SortOrder: -10})
+	must(t, err)
+	must(t, s.SyncDraftMedia(c, d.ID))
+	reordered, err := s.GetDraft(c, d.ID)
+	must(t, err)
+	assertDraftMediaIDs("after reorder", reordered, []uuid.UUID{lastOrder.ID, negOrder.ID, tieLow.ID, tieHigh.ID, tieLater.ID})
+
+	// Failing a selected asset removes it on next sync.
+	_, err = s.UpdateMediaAssetStatus(c, tieLater.ID, domain.MediaStatusFailed, "broken")
+	must(t, err)
+	must(t, s.SyncDraftMedia(c, d.ID))
+	afterFail, err := s.GetDraft(c, d.ID)
+	must(t, err)
+	assertDraftMediaIDs("after status failed", afterFail, []uuid.UUID{lastOrder.ID, negOrder.ID, tieLow.ID, tieHigh.ID})
+
+	// Concurrent SyncDraftMedia calls serialize cleanly without error or lost items.
+	var wg sync.WaitGroup
+	errs := make(chan error, 6)
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := s.SyncDraftMedia(c, d.ID); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent SyncDraftMedia error: %v", err)
+	}
+	afterConcurrent, err := s.GetDraft(c, d.ID)
+	must(t, err)
+	assertDraftMediaIDs("after concurrent sync", afterConcurrent, []uuid.UUID{lastOrder.ID, negOrder.ID, tieLow.ID, tieHigh.ID})
+
+	// Deleting remaining selected assets and syncing clears platform_draft.media to NULL.
+	for _, id := range []uuid.UUID{lastOrder.ID, negOrder.ID, tieLow.ID, tieHigh.ID} {
+		must(t, s.DeleteMediaAsset(c, id))
+	}
+	must(t, s.SyncDraftMedia(c, d.ID))
+	cleared, err := s.GetDraft(c, d.ID)
+	must(t, err)
+	assertDraftMediaIDs("after delete all", cleared, nil)
+	// Syncing again while already NULL remains a clean no-op.
+	must(t, s.SyncDraftMedia(c, d.ID))
+	clearedAgain, err := s.GetDraft(c, d.ID)
+	must(t, err)
+	assertDraftMediaIDs("idempotent empty sync", clearedAgain, nil)
 }

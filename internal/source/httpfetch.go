@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -76,7 +78,11 @@ type httpResponse struct {
 // get performs a conditional GET with a body size limit. Errors are
 // *FetchError with UI-safe messages, or the context error.
 func (o HTTPOptions) get(ctx context.Context, r httpRequest) (*httpResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.URL, nil)
+	parsedURL, err := url.Parse(r.URL)
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+		return nil, &FetchError{Message: r.Label + ": Die Adresse ist ungültig.", Err: err}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)
 	if err != nil {
 		return nil, &FetchError{Message: r.Label + ": Die Adresse ist ungültig.", Err: err}
 	}
@@ -109,6 +115,10 @@ func (o HTTPOptions) get(ctx context.Context, r httpRequest) (*httpResponse, err
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		return nil, &FetchError{Status: resp.StatusCode,
 			Message: fmt.Sprintf("%s: Abruf fehlgeschlagen (HTTP %d).", r.Label, resp.StatusCode)}
+	}
+	if resp.ContentLength > o.MaxBytes {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return nil, &FetchError{Message: r.Label + " ist zu groß."}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, o.MaxBytes+1))
 	if err != nil {
@@ -166,8 +176,10 @@ func selectNew(all []ItemDraft, cur seenCursor, l limits, resp *httpResponse, ex
 		seen[id] = true
 	}
 	var fresh []ItemDraft
+	inBatch := map[string]bool{}
 	for _, it := range all {
-		if !seen[it.ExternalID] {
+		if !seen[it.ExternalID] && !inBatch[it.ExternalID] {
+			inBatch[it.ExternalID] = true
 			fresh = append(fresh, it)
 		}
 	}
@@ -251,6 +263,41 @@ func rawJSON(m map[string]any) json.RawMessage {
 	b, _ := json.Marshal(m)
 	return b
 }
+
+// optionalTime decodes an optional JSON timestamp, ignoring empty, null, or
+// malformed values so one bad date does not discard an entire feed response.
+type optionalTime struct {
+	t *time.Time
+}
+
+func (ot *optionalTime) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" {
+		ot.t = nil
+		return nil
+	}
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		ot.t = nil
+		return nil
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		ot.t = nil
+		return nil
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if parsed, err := time.Parse(layout, raw); err == nil && !parsed.IsZero() {
+			u := parsed.UTC()
+			ot.t = &u
+			return nil
+		}
+	}
+	ot.t = nil
+	return nil
+}
+
+func (ot optionalTime) TimePtr() *time.Time { return ot.t }
 
 // sortNewestFirst orders items by PublishedAt descending (stable; undated
 // items sort last).

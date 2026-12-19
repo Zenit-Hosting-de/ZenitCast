@@ -1212,7 +1212,7 @@ func (s *Service) Generate(ctx context.Context, draftID uuid.UUID, req GenerateI
 	source, explicitProvider, mcpServerID, mcpTool := resolveGenerateSource(req)
 	req.Provider = explicitProvider
 
-	if req.AltText == "" {
+	if req.AltText == "" && !muxOnly && (req.Kind == domain.MediaKindImage || req.Kind == domain.MediaKindVideo) {
 		req.AltText = defaultAltText(req.Kind, req.Prompt)
 	}
 
@@ -1974,10 +1974,13 @@ func (s *Service) LoadPublishMedia(ctx context.Context, draftID uuid.UUID) ([]Pu
 	out := make([]PublishAttachment, 0, len(selected))
 	for _, a := range selected {
 		if a.StorageKey == "" {
-			return nil, fmt.Errorf("media: selected asset %s has no storage key", a.ID)
+			return nil, fmt.Errorf("media: selected asset %s has no storage key: %w", a.ID, os.ErrNotExist)
 		}
 		data, err := activeSt.Read(ctx, a.StorageKey, cfg.maxBytesForKind(a.Kind))
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("media: read selected asset %s: %w", a.ID, os.ErrNotExist)
+			}
 			return nil, fmt.Errorf("media: read selected asset %s: %w", a.ID, err)
 		}
 		out = append(out, PublishAttachment{
@@ -2042,6 +2045,9 @@ func (s *Service) OpenAsset(ctx context.Context, id uuid.UUID) (*domain.MediaAss
 	}
 	rc, info, err := activeSt.Open(ctx, asset.StorageKey)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil, fmt.Errorf("media: open asset %s: %w", id, os.ErrNotExist)
+		}
 		return nil, nil, nil, err
 	}
 	return asset, rc, info, nil
@@ -2338,13 +2344,18 @@ func buildStorageKey(draftID, assetID uuid.UUID, ext string) string {
 	return fmt.Sprintf("drafts/%s/%s%s", draftID.String(), assetID.String(), ext)
 }
 
+const maxDefaultAltTextRunes = 200
+
 func defaultAltText(kind domain.MediaKind, prompt string) string {
-	r := []rune(strings.TrimSpace(prompt))
+	if kind != domain.MediaKindImage && kind != domain.MediaKindVideo {
+		return ""
+	}
+	r := []rune(strings.Join(strings.Fields(prompt), " "))
 	if len(r) == 0 {
 		return fmt.Sprintf("Generated %s", kind)
 	}
-	if len(r) > 160 {
-		return strings.TrimSpace(string(r[:159])) + "…"
+	if len(r) > maxDefaultAltTextRunes {
+		return strings.TrimSpace(string(r[:maxDefaultAltTextRunes-1])) + "…"
 	}
 	return string(r)
 }

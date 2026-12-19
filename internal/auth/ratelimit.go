@@ -165,7 +165,7 @@ func rateKey(ip string) string {
 	if err != nil {
 		return ip
 	}
-	a = a.Unmap()
+	a = a.WithZone("").Unmap()
 	if a.Is4() {
 		return a.String()
 	}

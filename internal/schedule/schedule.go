@@ -219,6 +219,7 @@ type Service struct {
 
 	mu       sync.Mutex
 	lastPoll time.Time
+	wake     chan struct{}
 }
 
 // New validates cfg and returns a Service.
@@ -234,7 +235,25 @@ func New(cfg Config) (*Service, error) {
 	if rv == nil {
 		rv = review.New(cfg.Store, review.Options{})
 	}
-	return &Service{cfg: cfg, st: cfg.Store, rv: rv, log: cfg.Logger.With("component", "scheduler")}, nil
+	return &Service{
+		cfg:  cfg,
+		st:   cfg.Store,
+		rv:   rv,
+		log:  cfg.Logger.With("component", "scheduler"),
+		wake: make(chan struct{}, 1),
+	}, nil
+}
+
+// signalWake nudges Run to tick right away without waiting for Config.Tick.
+// Safe on a nil or zero-initialized Service and never blocks.
+func (s *Service) signalWake() {
+	if s == nil || s.wake == nil {
+		return
+	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (s *Service) now() time.Time { return s.cfg.Clock.Now().UTC() }
@@ -295,6 +314,10 @@ type Request struct {
 	PlannedAt *time.Time `json:"plannedAt,omitempty"`
 	// UseNextSlot forces the next free slot even if PlannedAt is set.
 	UseNextSlot bool `json:"useNextSlot,omitempty"`
+	// Immediate schedules a single entry for now and wakes the scheduler so
+	// it is published right away instead of waiting for the next tick. It
+	// cannot be combined with RRule.
+	Immediate bool `json:"immediate,omitempty"`
 	// RRule makes the plan recurring ("FREQ=WEEKLY;BYDAY=MO"); DTSTART is
 	// PlannedAt in the configured timezone, or the slot's own timezone when
 	// the start is the next free slot.
@@ -309,6 +332,9 @@ type Request struct {
 // within the horizon are created now, later ones by the maintenance loop;
 // the result may then be empty although the plan exists.
 func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, actor string) ([]domain.ScheduleEntry, error) {
+	if req.Immediate && strings.TrimSpace(req.RRule) != "" {
+		return nil, fmt.Errorf("%w: Sofortveröffentlichung kann nicht mit einer Wiederholungsregel kombiniert werden", ErrInvalidRule)
+	}
 	d, err := s.st.GetDraft(ctx, draftID)
 	if err != nil {
 		return nil, err
@@ -322,7 +348,9 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 	now := s.now()
 	explicit := req.PlannedAt != nil && !req.UseNextSlot
 	var start time.Time
-	if explicit {
+	if req.Immediate {
+		start = now
+	} else if explicit {
 		start = req.PlannedAt.UTC().Truncate(time.Second)
 		if start.Before(now.Add(-s.cfg.PastTolerance)) {
 			return nil, ErrPastTime
@@ -332,7 +360,7 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 	var out []domain.ScheduleEntry
 	err = s.st.WithTx(ctx, func(q *store.Store) error {
 		loc := s.location()
-		if !explicit {
+		if !req.Immediate && !explicit {
 			// Choose the slot under the platform's slot lock, which is held
 			// until the entries are committed.
 			if err := q.LockSlots(ctx, d.Platform); err != nil {
@@ -363,6 +391,9 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 		}
 
 		details := map[string]any{"plannedAt": start}
+		if req.Immediate {
+			details["immediate"] = true
+		}
 		if rec != nil {
 			details["rrule"] = req.RRule
 		}
@@ -392,6 +423,17 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 		return nil, err
 	}
 	s.indexAdd(ctx, out...)
+	if req.Immediate {
+		s.signalWake()
+	} else {
+		checkNow := s.now()
+		for _, e := range out {
+			if !e.PlannedAt.After(checkNow) {
+				s.signalWake()
+				break
+			}
+		}
+	}
 	if out == nil {
 		out = []domain.ScheduleEntry{}
 	}
@@ -424,6 +466,9 @@ func (s *Service) Reschedule(ctx context.Context, entryID uuid.UUID, plannedAt t
 		return nil, err
 	}
 	s.indexAdd(ctx, *out)
+	if !out.PlannedAt.After(s.now()) {
+		s.signalWake()
+	}
 	return out, nil
 }
 
@@ -538,6 +583,7 @@ func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor strin
 		s.log.Warn("reset attempt counter", "entry", entryID, "err", err)
 	}
 	s.indexAdd(ctx, *out)
+	s.signalWake()
 	return out, nil
 }
 

@@ -139,6 +139,13 @@ type imageAnalysisResult struct {
 	composition          string
 }
 
+const (
+	// maxImageDimension and maxImagePixels guard image.Decode against
+	// decompression bombs (small compressed payloads expanding to huge bitmaps).
+	maxImageDimension = 16384
+	maxImagePixels    = 40_000_000
+)
+
 func analyzeImages(posts []FetchedPost) imageAnalysisResult {
 	res := imageAnalysisResult{
 		palette: []string{},
@@ -156,6 +163,14 @@ func analyzeImages(posts []FetchedPost) imageAnalysisResult {
 
 	for _, p := range posts {
 		if len(p.ImageBytes) == 0 {
+			continue
+		}
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(p.ImageBytes))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+			continue
+		}
+		if cfg.Width > maxImageDimension || cfg.Height > maxImageDimension ||
+			int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
 			continue
 		}
 		img, _, err := image.Decode(bytes.NewReader(p.ImageBytes))
@@ -374,7 +389,9 @@ func detectPreferredMediaKind(posts []FetchedPost) string {
 }
 
 func postEngagement(p FetchedPost) int64 {
-	return p.Likes + p.Comments*2
+	likes := max(int64(0), p.Likes)
+	comments := max(int64(0), p.Comments)
+	return likes + comments*2
 }
 
 func postWeight(p FetchedPost) int64 {
