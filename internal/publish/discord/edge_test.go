@@ -227,3 +227,29 @@ func TestPublishWithoutSaveState(t *testing.T) {
 		t.Fatalf("SaveState failure: %v", err)
 	}
 }
+
+func TestPublishBotLostAnswerIsNotRetried(t *testing.T) {
+	var posts atomic.Int32
+	c, acc := setupBot(t, Settings{GuildID: testGuildID, ChannelID: testChannelID}, func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	})
+	rec := &recorder{}
+	_, err := publishAttempt(c, acc, rec.attempt(1, nil))
+	if !publish.IsTransient(err) || posts.Load() != 1 || !hasSentAt(rec.state) {
+		t.Fatalf("first bot attempt: err=%v posts=%d state=%s", err, posts.Load(), rec.state)
+	}
+	_, err = publishAttempt(c, acc, rec.attempt(2, rec.state))
+	var e *publish.Error
+	if !errors.As(err, &e) || e.Code != CodeUncertain || publish.IsTransient(err) {
+		t.Fatalf("bot retry: err=%#v", err)
+	}
+	if posts.Load() != 1 {
+		t.Fatalf("bot retry posted again: %d posts", posts.Load())
+	}
+}

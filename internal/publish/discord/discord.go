@@ -1,5 +1,7 @@
-// Package discord implements the Discord connector. Accounts are channel
-// webhooks: the webhook URL is the only (secret) credential.
+// Package discord implements the Discord connector in dual mode: channel
+// webhooks (legacy default, backward-compatible) and Discord Bot REST API v10
+// (rich embeds, CTA buttons, announcement auto-crosspost, forum threads,
+// auto-threads, alt-text, and metrics).
 package discord
 
 import (
@@ -27,6 +29,19 @@ const MaxMedia = 10
 // MaxFileBytes is Discord's per-attachment upload size limit (25 MiB).
 const MaxFileBytes int64 = 25 << 20
 
+// Connector modes.
+const (
+	ModeWebhook = "webhook"
+	ModeBot     = "bot"
+)
+
+// Discord channel types used in account settings.
+const (
+	ChannelTypeText         = "text"
+	ChannelTypeAnnouncement = "announcement"
+	ChannelTypeForum        = "forum"
+)
+
 // CodeUncertain is the error code of a retry that is not sent because an
 // earlier attempt's request reached Discord without a usable answer: the
 // message may exist already.
@@ -36,9 +51,15 @@ const CodeUncertain = publish.CodeUncertain
 const uncertainMessage = "Discord hat nicht geantwortet; die Nachricht wurde möglicherweise bereits gesendet. " +
 	"Prüfe den Kanal und sende sie bei Bedarf erneut."
 
+// GlobalBotTokenResolver returns the configured global Discord bot token.
+type GlobalBotTokenResolver func(ctx context.Context) (string, error)
+
 // Credentials is the decrypted credential blob of a Discord account.
 type Credentials struct {
-	WebhookURL string `json:"webhookUrl"`
+	Mode         string `json:"mode,omitempty"`
+	WebhookURL   string `json:"webhookUrl,omitempty"`
+	BotToken     string `json:"botToken,omitempty"`
+	UseGlobalBot bool   `json:"useGlobalBot,omitempty"`
 }
 
 // Settings are the non-secret settings of a Discord account.
@@ -47,25 +68,45 @@ type Settings struct {
 	Username string `json:"username,omitempty"`
 	// AvatarURL overrides the webhook's default avatar (optional).
 	AvatarURL string `json:"avatarUrl,omitempty"`
+	// Bot-mode target and publishing options.
+	GuildID               string   `json:"guildId,omitempty"`
+	GuildName             string   `json:"guildName,omitempty"`
+	ChannelID             string   `json:"channelId,omitempty"`
+	ChannelName           string   `json:"channelName,omitempty"`
+	ChannelType           string   `json:"channelType,omitempty"`
+	UseEmbed              bool     `json:"useEmbed,omitempty"`
+	EmbedColor            string   `json:"embedColor,omitempty"`
+	AutoCrosspost         bool     `json:"autoCrosspost,omitempty"`
+	AutoThread            bool     `json:"autoThread,omitempty"`
+	ThreadNameTemplate    string   `json:"threadNameTemplate,omitempty"`
+	ForumTagIDs           []string `json:"forumTagIds,omitempty"`
+	CTALabel              string   `json:"ctaLabel,omitempty"`
+	AllowEveryoneMentions bool     `json:"allowEveryoneMentions,omitempty"`
 }
 
 // Options configure the connector.
 type Options struct {
 	// HTTP is the shared client; nil selects publish.DefaultHTTP().
 	HTTP *publish.HTTP
-	// AllowAnyHost disables the check that webhook URLs point to Discord
+	// AllowAnyHost disables the check that webhook/API URLs point to Discord
 	// and, when HTTP is nil, the address guard of the default client (so
 	// loopback endpoints are reachable). Only for tests.
 	AllowAnyHost bool
 	// WebURL is the base for message links, default "https://discord.com".
 	WebURL string
+	// APIBaseURL is the Discord REST API base URL, default DefaultAPIBaseURL.
+	APIBaseURL string
+	// GlobalBotToken resolves the optional central bot token stored in the vault.
+	GlobalBotToken GlobalBotTokenResolver
 }
 
-// Connector posts to Discord webhooks.
+// Connector posts to Discord webhooks or channels via the Bot REST API.
 type Connector struct {
-	http         *publish.HTTP
-	allowAnyHost bool
-	webURL       string
+	http           *publish.HTTP
+	allowAnyHost   bool
+	webURL         string
+	apiBaseURL     string
+	globalBotToken GlobalBotTokenResolver
 }
 
 var (
@@ -85,7 +126,17 @@ func New(o Options) *Connector {
 	if o.WebURL == "" {
 		o.WebURL = "https://discord.com"
 	}
-	return &Connector{http: o.HTTP, allowAnyHost: o.AllowAnyHost, webURL: strings.TrimRight(o.WebURL, "/")}
+	apiBase := strings.TrimRight(strings.TrimSpace(o.APIBaseURL), "/")
+	if apiBase == "" {
+		apiBase = DefaultAPIBaseURL
+	}
+	return &Connector{
+		http:           o.HTTP,
+		allowAnyHost:   o.AllowAnyHost,
+		webURL:         strings.TrimRight(o.WebURL, "/"),
+		apiBaseURL:     apiBase,
+		globalBotToken: o.GlobalBotToken,
+	}
 }
 
 func (c *Connector) Platform() string { return domain.PlatformDiscord }
@@ -96,6 +147,7 @@ func (c *Connector) Capabilities() publish.Capabilities {
 		MaxLength:   MaxLength,
 		Media:       true,
 		MaxMedia:    MaxMedia,
+		Metrics:     true,
 		Auth:        publish.AuthWebhook,
 	}
 }
@@ -163,6 +215,40 @@ func webhookSecrets(u *url.URL, raw string) []string {
 	return secrets
 }
 
+func (c *Connector) resolveBot(ctx context.Context, acc publish.Account) (token string, st Settings, isBot bool, err error) {
+	var creds Credentials
+	if err := acc.DecodeCredentials(&creds); err != nil {
+		return "", st, false, err
+	}
+	if err := acc.DecodeSettings(&st); err != nil {
+		return "", st, false, err
+	}
+	if !strings.EqualFold(strings.TrimSpace(creds.Mode), ModeBot) {
+		return "", st, false, nil
+	}
+	token = strings.TrimSpace(creds.BotToken)
+	if token == "" && c.globalBotToken != nil {
+		resolved, rerr := c.globalBotToken(ctx)
+		if rerr != nil {
+			return "", st, true, rerr
+		}
+		token = strings.TrimSpace(resolved)
+	}
+	if token == "" {
+		return "", st, true, publish.Permanent(publish.CodeInvalidAccount, "Kein Discord-Bot-Token konfiguriert.", nil)
+	}
+	return token, st, true, nil
+}
+
+func (c *Connector) botClient(token string) *BotClient {
+	return NewBotClient(BotClientOptions{
+		Token:        token,
+		HTTP:         c.http,
+		BaseURL:      c.apiBaseURL,
+		AllowAnyHost: c.allowAnyHost,
+	})
+}
+
 func (c *Connector) webhook(acc publish.Account) (*url.URL, string, Settings, error) {
 	var creds Credentials
 	var st Settings
@@ -180,41 +266,101 @@ func (c *Connector) webhook(acc publish.Account) (*url.URL, string, Settings, er
 	return u, raw, st, nil
 }
 
-type message struct {
-	ID        string `json:"id"`
-	ChannelID string `json:"channel_id"`
-	GuildID   string `json:"guild_id"`
+type webhookExecuteBody struct {
+	MessagePayload
+	Username  string `json:"username,omitempty"`
+	AvatarURL string `json:"avatar_url,omitempty"`
 }
 
-type allowedMentions struct {
-	Parse []string `json:"parse"`
-}
-
-type executeBody struct {
-	Content         string          `json:"content"`
-	Username        string          `json:"username,omitempty"`
-	AvatarURL       string          `json:"avatar_url,omitempty"`
-	AllowedMentions allowedMentions `json:"allowed_mentions"`
-}
-
-// Publish executes the webhook with wait=true and returns the message id.
-// Mentions (@everyone, roles, users) are never resolved.
+// Publish sends a post via either the Discord Bot REST API (when Mode=="bot")
+// or the account's webhook URL (default, backward-compatible).
 //
-// Discord webhooks have no idempotency support and no way to look up an
-// earlier message, so the key is ignored and duplicates are prevented with
-// the attempt state instead: before the request, sentAt is stored with
-// Attempt.SaveState. A retry (Attempt.Number > 1) whose state carries
-// sentAt is not sent and fails permanently with CodeUncertain; the user
-// checks the channel and resends manually (a manual retry starts again at
-// attempt 1). When the request provably never left the client (DNS or dial
-// failure), sentAt is cleared again so the automatic retry is safe.
+// Discord webhooks and message-create endpoints have no idempotency support,
+// so the key is ignored and duplicates are prevented with publish.AttemptGuard:
+// before the request, sentAt is stored with Attempt.SaveState. A retry
+// (Attempt.Number > 1) whose state carries sentAt is not sent and fails
+// permanently with CodeUncertain. When the request provably never left the
+// client or returned HTTP 4xx, sentAt is cleared again so the automatic retry
+// is safe.
 func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish.PostContent, _ string) (publish.PublishResult, error) {
+	token, st, isBot, err := c.resolveBot(ctx, acc)
+	if err != nil {
+		return publish.PublishResult{}, err
+	}
+	if isBot {
+		return c.publishBot(ctx, token, st, pc)
+	}
+	return c.publishWebhook(ctx, acc, pc)
+}
+
+func (c *Connector) publishBot(ctx context.Context, token string, st Settings, pc publish.PostContent) (publish.PublishResult, error) {
+	channelID := strings.TrimSpace(st.ChannelID)
+	if channelID == "" {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidAccount, "Kein Discord-Kanal ausgewählt.", nil)
+	}
+	if issues := c.Validate(pc); len(issues) > 0 {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
+	}
+	files, err := buildUploadFiles(pc.Media)
+	if err != nil {
+		return publish.PublishResult{}, err
+	}
+
+	payload := buildMessagePayload(pc, st, true)
+	payload.Components = buildCTAComponents(pc, st)
+
+	guard, err := publish.BeginAttemptGuard(ctx, time.Now, uncertainMessage)
+	if err != nil {
+		return publish.PublishResult{}, err
+	}
+	tracedCtx := guard.TraceContext(ctx)
+
+	client := c.botClient(token)
+	channelType := strings.ToLower(strings.TrimSpace(st.ChannelType))
+
+	var msg Message
+	if channelType == ChannelTypeForum {
+		msg, err = client.CreateForumThread(tracedCtx, channelID, buildThreadName(pc, st), cleanTagIDs(st.ForumTagIDs), payload, files)
+	} else {
+		msg, err = client.CreateChannelMessage(tracedCtx, channelID, payload, files)
+	}
+	guard.Finish(ctx, err)
+	if err != nil {
+		return publish.PublishResult{}, err
+	}
+	if msg.ID == "" {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Discord hat keine Nachrichten-ID zurückgegeben.", nil)
+	}
+
+	msgChannelID := msg.ChannelID
+	if msgChannelID == "" {
+		msgChannelID = channelID
+	}
+	guildID := msg.GuildID
+	if guildID == "" {
+		guildID = strings.TrimSpace(st.GuildID)
+	}
+
+	// Best-effort follow-up actions: never fail a completed publish.
+	if channelType == ChannelTypeAnnouncement && st.AutoCrosspost {
+		_ = client.CrosspostMessage(ctx, msgChannelID, msg.ID)
+	} else if channelType != ChannelTypeForum && st.AutoThread {
+		_, _ = client.StartThreadFromMessage(ctx, msgChannelID, msg.ID, buildThreadName(pc, st))
+	}
+
+	res := publish.PublishResult{ExternalID: msg.ID}
+	if guildID != "" && msgChannelID != "" {
+		res.URL = fmt.Sprintf("%s/channels/%s/%s/%s", c.webURL, guildID, msgChannelID, msg.ID)
+	}
+	return res, nil
+}
+
+func (c *Connector) publishWebhook(ctx context.Context, acc publish.Account, pc publish.PostContent) (publish.PublishResult, error) {
 	u, raw, st, err := c.webhook(acc)
 	if err != nil {
 		return publish.PublishResult{}, err
 	}
 	hookURL := *u
-	text := pc.Render()
 	if issues := c.Validate(pc); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
@@ -223,11 +369,13 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	q.Set("wait", "true")
 	u.RawQuery = q.Encode()
 
-	body, _ := json.Marshal(executeBody{
-		Content:         text,
-		Username:        st.Username,
-		AvatarURL:       st.AvatarURL,
-		AllowedMentions: allowedMentions{Parse: []string{}},
+	// Webhooks cannot send message components unless application-owned, so
+	// components are intentionally omitted here.
+	payload := buildMessagePayload(pc, st, st.UseEmbed)
+	body, _ := json.Marshal(webhookExecuteBody{
+		MessagePayload: payload,
+		Username:       st.Username,
+		AvatarURL:      st.AvatarURL,
 	})
 	var req *http.Request
 	if len(pc.Media) == 0 {
@@ -286,7 +434,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	req = guard.TraceRequest(req)
 	secrets := webhookSecrets(&hookURL, raw)
 
-	var msg message
+	var msg Message
 	_, err = c.http.Do(req, &msg, secrets...)
 	guard.Finish(ctx, err)
 	if err != nil {
@@ -323,14 +471,16 @@ func (c *Connector) webhookGuildID(ctx context.Context, u *url.URL, secrets []st
 	return wh.GuildID
 }
 
-// FetchMetrics returns (nil, nil): webhooks cannot read reactions.
-func (c *Connector) FetchMetrics(context.Context, publish.Account, string) (*publish.Metrics, error) {
-	return nil, nil
-}
-
-// TestConnection fetches the webhook object (GET on the webhook URL needs no
-// further authentication) and reports its name.
+// TestConnection verifies either the Bot token and target channel permissions
+// (in bot mode) or the webhook object (in webhook mode).
 func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (string, error) {
+	token, st, isBot, err := c.resolveBot(ctx, acc)
+	if err != nil {
+		return "", err
+	}
+	if isBot {
+		return c.testBotConnection(ctx, token, st)
+	}
 	u, raw, _, err := c.webhook(acc)
 	if err != nil {
 		return "", err
@@ -350,4 +500,66 @@ func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (st
 		return "Webhook erreichbar", nil
 	}
 	return fmt.Sprintf("Webhook „%s“ erreichbar", wh.Name), nil
+}
+
+func (c *Connector) testBotConnection(ctx context.Context, token string, st Settings) (string, error) {
+	channelID := strings.TrimSpace(st.ChannelID)
+	if channelID == "" {
+		return "", publish.Permanent(publish.CodeInvalidAccount, "Kein Discord-Kanal ausgewählt.", nil)
+	}
+	client := c.botClient(token)
+	user, err := client.GetCurrentUser(ctx)
+	if err != nil {
+		return "", err
+	}
+	ch, err := client.GetChannel(ctx, channelID)
+	if err != nil {
+		return "", err
+	}
+	guildID := ch.GuildID
+	if guildID == "" {
+		guildID = strings.TrimSpace(st.GuildID)
+	}
+	if guildID != "" {
+		roles, err := client.ListGuildRoles(ctx, guildID)
+		if err != nil {
+			return "", err
+		}
+		member, err := client.GetGuildMember(ctx, guildID, user.ID)
+		if err != nil {
+			return "", err
+		}
+		chType := strings.ToLower(strings.TrimSpace(st.ChannelType))
+		if chType == "" {
+			switch ch.Type {
+			case 5:
+				chType = ChannelTypeAnnouncement
+			case 15:
+				chType = ChannelTypeForum
+			default:
+				chType = ChannelTypeText
+			}
+		}
+		perms := ComputeChannelPermissions(guildID, user.ID, member.Roles, roles, ch)
+		if !perms.CanSend {
+			missing := perms.MissingPermissions(chType)
+			chLabel := ch.Name
+			if chLabel == "" {
+				chLabel = channelID
+			}
+			return "", publish.Permanent(publish.CodeAuth,
+				fmt.Sprintf("Dem Bot fehlen Berechtigungen in #%s: %s", chLabel, strings.Join(missing, ", ")), nil)
+		}
+	}
+	botName := strings.TrimSpace(user.Username)
+	if botName == "" {
+		botName = strings.TrimSpace(user.GlobalName)
+	}
+	if botName == "" {
+		botName = "Bot"
+	}
+	if ch.Name != "" {
+		return fmt.Sprintf("Bot „%s“ verbunden mit #%s", botName, ch.Name), nil
+	}
+	return fmt.Sprintf("Bot „%s“ verbunden", botName), nil
 }

@@ -104,3 +104,51 @@ func TestValidateMediaLimits(t *testing.T) {
 		t.Fatalf("path over 25 MiB: err=%v called=%v", err, called)
 	}
 }
+
+func TestPublishAttachmentAltTextTruncated(t *testing.T) {
+	var gotPayload map[string]any
+	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Fatalf("parse multipart: %v", err)
+		}
+		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &gotPayload); err != nil {
+			t.Fatalf("payload_json: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"id":"123","channel_id":"55","guild_id":"77"}`))
+	})
+	longAlt := strings.Repeat("ä", 1200)
+	if _, err := c.Publish(context.Background(), acc, publish.PostContent{
+		Text:  "Alt-Text",
+		Media: []publish.MediaAttachment{{Kind: "image", MIMEType: "image/png", AltText: longAlt, Data: []byte("PNG")}},
+	}, "k"); err != nil {
+		t.Fatal(err)
+	}
+	atts, ok := gotPayload["attachments"].([]any)
+	if !ok || len(atts) != 1 {
+		t.Fatalf("attachments=%v", gotPayload["attachments"])
+	}
+	att := atts[0].(map[string]any)
+	desc, _ := att["description"].(string)
+	if len([]rune(desc)) != maxAttachmentDescription {
+		t.Fatalf("expected alt-text truncated to %d runes, got %d", maxAttachmentDescription, len([]rune(desc)))
+	}
+}
+
+func TestPublishBotMediaOverLimitRejectedLocally(t *testing.T) {
+	called := false
+	c, acc := setupBot(t, Settings{GuildID: testGuildID, ChannelID: testChannelID}, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	bigFile := filepath.Join(t.TempDir(), "too-big.bin")
+	if err := os.WriteFile(bigFile, make([]byte, MaxFileBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Publish(context.Background(), acc, publish.PostContent{
+		Text:  "too big",
+		Media: []publish.MediaAttachment{{Kind: "video", MIMEType: "video/mp4", Path: bigFile}},
+	}, "k")
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || !strings.Contains(err.Error(), "25 MiB") || called {
+		t.Fatalf("err=%v called=%v", err, called)
+	}
+}

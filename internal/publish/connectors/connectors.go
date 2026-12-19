@@ -30,6 +30,7 @@ type Options struct {
 	ClientName string
 	Website    string
 
+	Discord  discord.Options
 	Bluesky  bluesky.Options
 	LinkedIn linkedin.Options
 	X        x.Options
@@ -40,6 +41,9 @@ type Options struct {
 // NewRegistry returns a registry with every built-in connector: discord,
 // mastodon, bluesky, linkedin, x, reddit and meta.
 func NewRegistry(o Options) *publish.Registry {
+	if o.Discord.HTTP == nil {
+		o.Discord.HTTP = o.HTTP
+	}
 	if o.Bluesky.HTTP == nil {
 		o.Bluesky.HTTP = o.HTTP
 	}
@@ -59,7 +63,7 @@ func NewRegistry(o Options) *publish.Registry {
 		}
 	}
 	return publish.NewRegistry(
-		discord.New(discord.Options{HTTP: o.HTTP}),
+		discord.New(o.Discord),
 		mastodon.New(mastodon.Options{HTTP: o.HTTP, ClientName: o.ClientName, Website: o.Website}),
 		bluesky.New(o.Bluesky),
 		linkedin.New(o.LinkedIn),

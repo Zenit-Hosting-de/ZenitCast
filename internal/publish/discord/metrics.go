@@ -1,0 +1,62 @@
+package discord
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+)
+
+// messageFlagCrossposted is Discord's MESSAGE_FLAG_CROSSPOSTED bit (1 << 0).
+const messageFlagCrossposted = 1 << 0
+
+// FetchMetrics reads engagement metrics for a published Discord message using
+// the Bot REST API. Webhook-mode accounts cannot read messages and return
+// (nil, nil) without making any HTTP requests.
+func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, externalID string) (*publish.Metrics, error) {
+	token, st, isBot, err := c.resolveBot(ctx, acc)
+	if !isBot {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	channelID := strings.TrimSpace(st.ChannelID)
+	messageID := strings.TrimSpace(externalID)
+	if channelID == "" || messageID == "" {
+		return nil, nil
+	}
+	msg, err := c.botClient(token).GetMessage(ctx, channelID, messageID)
+	if err != nil {
+		return nil, err
+	}
+
+	var likes int64
+	for _, r := range msg.Reactions {
+		likes += int64(r.Count)
+	}
+	var comments *int64
+	if msg.Thread != nil {
+		v := int64(msg.Thread.MessageCount)
+		comments = &v
+	}
+	crossposted := (msg.Flags & messageFlagCrossposted) != 0
+
+	raw := map[string]any{
+		"reactions":   likes,
+		"crossposted": crossposted,
+	}
+	if comments != nil {
+		raw["thread_messages"] = *comments
+	}
+	rawBytes, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &publish.Metrics{
+		Likes:    &likes,
+		Comments: comments,
+		Raw:      rawBytes,
+	}, nil
+}
