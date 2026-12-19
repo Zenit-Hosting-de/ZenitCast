@@ -26,6 +26,9 @@ func (s *Service) Run(ctx context.Context) error {
 	if s.cfg.Registry == nil || s.cfg.Accounts == nil {
 		return errors.New("schedule: Registry and Accounts are required to run the scheduler")
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err := s.Maintain(ctx); err != nil && ctx.Err() == nil {
 		s.log.Warn("schedule maintenance failed", "err", err)
 	}

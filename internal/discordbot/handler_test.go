@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -36,17 +38,37 @@ func (f fakeStatusProvider) QueueStatus(context.Context) (StatusSummary, error) 
 }
 
 type fakeUpcomingProvider struct {
+	mu    sync.Mutex
 	posts []UpcomingPost
 	err   error
 	limit int
 }
 
 func (f *fakeUpcomingProvider) UpcomingPosts(_ context.Context, limit int) ([]UpcomingPost, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.limit = limit
 	return f.posts, f.err
 }
 
+type fakeReviewQueueLister struct {
+	mu     sync.Mutex
+	items  []PendingReviewItem
+	err    error
+	limit  int
+	called bool
+}
+
+func (f *fakeReviewQueueLister) ListPendingReview(_ context.Context, limit int) ([]PendingReviewItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.called = true
+	f.limit = limit
+	return f.items, f.err
+}
+
 type fakeIdeaCreator struct {
+	mu     sync.Mutex
 	called bool
 	title  string
 	actor  string
@@ -55,6 +77,8 @@ type fakeIdeaCreator struct {
 }
 
 func (f *fakeIdeaCreator) CreateIdeaFromDiscord(_ context.Context, title, actor string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.called = true
 	f.title = title
 	f.actor = actor
@@ -62,6 +86,7 @@ func (f *fakeIdeaCreator) CreateIdeaFromDiscord(_ context.Context, title, actor 
 }
 
 type fakeDraftReviewer struct {
+	mu             sync.Mutex
 	approvedID     uuid.UUID
 	approvedActor  string
 	rejectedID     uuid.UUID
@@ -72,12 +97,16 @@ type fakeDraftReviewer struct {
 }
 
 func (f *fakeDraftReviewer) ApproveDraftFromDiscord(_ context.Context, draftID uuid.UUID, actor string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.approvedID = draftID
 	f.approvedActor = actor
 	return f.approveErr
 }
 
 func (f *fakeDraftReviewer) RejectDraftFromDiscord(_ context.Context, draftID uuid.UUID, reason, actor string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.rejectedID = draftID
 	f.rejectedReason = reason
 	f.rejectedActor = actor
@@ -93,10 +122,13 @@ type auditEntry struct {
 }
 
 type fakeAuditRecorder struct {
+	mu      sync.Mutex
 	entries []auditEntry
 }
 
 func (f *fakeAuditRecorder) LogDiscordAction(_ context.Context, actor, action, targetType, targetID string, details map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.entries = append(f.entries, auditEntry{
 		actor:      actor,
 		action:     action,
@@ -107,6 +139,7 @@ func (f *fakeAuditRecorder) LogDiscordAction(_ context.Context, actor, action, t
 }
 
 type fakeReviewPoster struct {
+	mu        sync.Mutex
 	called    bool
 	channelID string
 	card      ReviewCard
@@ -115,13 +148,17 @@ type fakeReviewPoster struct {
 }
 
 func (f *fakeReviewPoster) PostReviewCard(_ context.Context, channelID string, card ReviewCard) error {
+	f.mu.Lock()
 	f.called = true
 	f.channelID = channelID
 	f.card = card
-	if f.panicVal != nil {
-		panic(f.panicVal)
+	panicVal := f.panicVal
+	err := f.err
+	f.mu.Unlock()
+	if panicVal != nil {
+		panic(panicVal)
 	}
-	return f.err
+	return err
 }
 
 func newSignedRequest(t *testing.T, priv ed25519.PrivateKey, now time.Time, payload any) *http.Request {
@@ -987,8 +1024,9 @@ func TestNotifyDraftReady(t *testing.T) {
 	})
 
 	t.Run("error redacts bot token and does not panic", func(t *testing.T) {
+		var logMu sync.Mutex
 		var logBuf bytes.Buffer
-		logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+		logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, nil))
 		poster := &fakeReviewPoster{err: errors.New("upstream failed with Bot " + secretToken)}
 		svc := NewService(ServiceOptions{
 			Config: fakeConfigProvider{cfg: RuntimeConfig{
@@ -999,17 +1037,21 @@ func TestNotifyDraftReady(t *testing.T) {
 			Logger: logger,
 		})
 		svc.NotifyDraftReady(context.Background(), card)
-		if strings.Contains(logBuf.String(), secretToken) {
-			t.Fatalf("bot token leaked into logs: %s", logBuf.String())
+		logMu.Lock()
+		logs := logBuf.String()
+		logMu.Unlock()
+		if strings.Contains(logs, secretToken) {
+			t.Fatalf("bot token leaked into logs: %s", logs)
 		}
-		if !strings.Contains(logBuf.String(), "[REDACTED]") {
-			t.Fatalf("expected redacted marker in logs: %s", logBuf.String())
+		if !strings.Contains(logs, "[REDACTED]") {
+			t.Fatalf("expected redacted marker in logs: %s", logs)
 		}
 	})
 
 	t.Run("panic in poster is recovered", func(t *testing.T) {
+		var logMu sync.Mutex
 		var logBuf bytes.Buffer
-		logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+		logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, nil))
 		poster := &fakeReviewPoster{panicVal: "kaboom"}
 		svc := NewService(ServiceOptions{
 			Config: fakeConfigProvider{cfg: RuntimeConfig{
@@ -1020,8 +1062,385 @@ func TestNotifyDraftReady(t *testing.T) {
 			Logger: logger,
 		})
 		svc.NotifyDraftReady(context.Background(), card)
-		if !strings.Contains(logBuf.String(), "panic") {
-			t.Fatalf("expected panic warning in log, got: %s", logBuf.String())
+		logMu.Lock()
+		logs := logBuf.String()
+		logMu.Unlock()
+		if !strings.Contains(logs, "panic") {
+			t.Fatalf("expected panic warning in log, got: %s", logs)
 		}
 	})
+}
+
+func TestHandleInteraction_QueueAndHelpAndStatusCount(t *testing.T) {
+	_, priv, pubHex := generateTestKeypair(t)
+	now := time.Unix(1700000000, 0)
+	botToken := "queue-secret-token-42"
+
+	t.Run("queue lists up to 5 drafts with preview, age, and studio deep-links", func(t *testing.T) {
+		id1 := uuid.New()
+		id2 := uuid.New()
+		id3 := uuid.New()
+		id4 := uuid.New()
+		id6 := uuid.New()
+		longPreview := "Langer\tVorschautext\nmit " + strings.Repeat("ä", 200) + " " + botToken
+		queue := &fakeReviewQueueLister{
+			items: []PendingReviewItem{
+				{DraftID: id1, Platform: "mastodon", Preview: "Hallo\x00Welt  \nmit   Umbrüchen " + botToken, CreatedAt: now.Add(-20 * time.Second)},
+				{DraftID: id2, Platform: "bluesky", Preview: longPreview, CreatedAt: now.Add(-15 * time.Minute)},
+				{DraftID: id3, Platform: "linkedin", Preview: "", CreatedAt: now.Add(-3 * time.Hour)},
+				{DraftID: id4, Platform: "", Preview: "Gestern eingereicht", CreatedAt: now.Add(-26 * time.Hour)},
+				{DraftID: uuid.Nil, Platform: "reddit", Preview: "Ohne ID und Datum"},
+				{DraftID: id6, Platform: "x", Preview: "Darf nicht erscheinen", CreatedAt: now.Add(-72 * time.Hour)},
+			},
+		}
+		svc := NewService(ServiceOptions{
+			Config:      fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex, BotToken: botToken}},
+			QueueLister: queue,
+			PublicURL:   "https://studio.example/zenitcast/",
+			Now:         func() time.Time { return now },
+		})
+
+		req := newSignedRequest(t, priv, now, map[string]any{
+			"type": 2,
+			"user": map[string]any{"id": "200", "username": "bob"},
+			"data": map[string]any{
+				"name":    "zenitcast",
+				"options": []map[string]any{{"type": 1, "name": "queue"}},
+			},
+		})
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		queue.mu.Lock()
+		gotLimit := queue.limit
+		queue.mu.Unlock()
+		if gotLimit != queueLimit {
+			t.Fatalf("expected limit %d, got %d", queueLimit, gotLimit)
+		}
+		resp := decodeResponse(t, rec)
+		assertNoAllowedMentions(t, resp)
+		if !strings.Contains(rec.Body.String(), `"flags":64`) {
+			t.Fatalf("expected ephemeral queue response")
+		}
+		embed := resp["data"].(map[string]any)["embeds"].([]any)[0].(map[string]any)
+		if embed["title"] != "Review-Warteschlange" {
+			t.Fatalf("unexpected title: %v", embed["title"])
+		}
+		if embed["timestamp"] != now.UTC().Format(time.RFC3339) {
+			t.Fatalf("expected deterministic timestamp, got %v", embed["timestamp"])
+		}
+		if footer, _ := embed["footer"].(map[string]any)["text"].(string); footer != "ZenitCast" {
+			t.Fatalf("expected footer ZenitCast, got %q", footer)
+		}
+		desc, _ := embed["description"].(string)
+		for _, want := range []string{
+			"**1. [mastodon]** · gerade eben · [Im Studio öffnen](https://studio.example/zenitcast/review/" + id1.String() + ")",
+			"Hallo Welt mit Umbrüchen [REDACTED]",
+			"**2. [bluesky]** · vor 15 Min. · [Im Studio öffnen](https://studio.example/zenitcast/review/" + id2.String() + ")",
+			"**3. [linkedin]** · vor 3 Std. · [Im Studio öffnen](https://studio.example/zenitcast/review/" + id3.String() + ")",
+			"Kein Vorschautext verfügbar",
+			"**4. [Allgemein]** · vor 1 Tag · [Im Studio öffnen](https://studio.example/zenitcast/review/" + id4.String() + ")",
+			"**5. [reddit]** · Alter unbekannt",
+		} {
+			if !strings.Contains(desc, want) {
+				t.Fatalf("expected %q in queue description, got:\n%s", want, desc)
+			}
+		}
+		if strings.Contains(desc, botToken) || strings.Contains(desc, "Darf nicht erscheinen") || strings.Contains(desc, id6.String()) {
+			t.Fatalf("secret or 6th item leaked in queue description:\n%s", desc)
+		}
+		if strings.Contains(desc, "/review/"+uuid.Nil.String()) {
+			t.Fatalf("nil DraftID must not produce Studio deep-link:\n%s", desc)
+		}
+	})
+
+	t.Run("queue omits deep-links when PublicURL is empty or invalid", func(t *testing.T) {
+		draftID := uuid.New()
+		queue := &fakeReviewQueueLister{
+			items: []PendingReviewItem{{DraftID: draftID, Platform: "mastodon", Preview: "Test", CreatedAt: now.Add(-5 * time.Minute)}},
+		}
+		for _, pub := range []string{"", "javascript:alert(1)", "ftp://example.com"} {
+			svc := NewService(ServiceOptions{
+				Config:      fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex}},
+				QueueLister: queue,
+				PublicURL:   pub,
+				Now:         func() time.Time { return now },
+			})
+			req := newSignedRequest(t, priv, now, map[string]any{
+				"type": 2,
+				"user": map[string]any{"id": "200"},
+				"data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "queue"}}},
+			})
+			rec := httptest.NewRecorder()
+			svc.HandleInteraction(rec, req)
+			if strings.Contains(rec.Body.String(), "Im Studio öffnen") || strings.Contains(rec.Body.String(), "javascript:") {
+				t.Fatalf("invalid/empty PublicURL %q must not emit link: %s", pub, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("queue empty state and nil QueueLister fallback", func(t *testing.T) {
+		svcEmpty := NewService(ServiceOptions{
+			Config:      fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex}},
+			QueueLister: &fakeReviewQueueLister{},
+			Now:         func() time.Time { return now },
+		})
+		req := newSignedRequest(t, priv, now, map[string]any{
+			"type": 2,
+			"user": map[string]any{"id": "200"},
+			"data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "queue"}}},
+		})
+		rec := httptest.NewRecorder()
+		svcEmpty.HandleInteraction(rec, req)
+		assertNoAllowedMentions(t, decodeResponse(t, rec))
+		if !strings.Contains(rec.Body.String(), "warten keine Entwürfe auf Freigabe") {
+			t.Fatalf("expected empty queue message, got: %s", rec.Body.String())
+		}
+
+		svcNil := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex}},
+			Now:    func() time.Time { return now },
+		})
+		req = newSignedRequest(t, priv, now, map[string]any{
+			"type": 2,
+			"user": map[string]any{"id": "200"},
+			"data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "queue"}}},
+		})
+		rec = httptest.NewRecorder()
+		svcNil.HandleInteraction(rec, req)
+		assertNoAllowedMentions(t, decodeResponse(t, rec))
+		if !strings.Contains(rec.Body.String(), "nicht verfügbar") {
+			t.Fatalf("expected graceful nil QueueLister message, got: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("queue respects DM vs guild RBAC", func(t *testing.T) {
+		queue := &fakeReviewQueueLister{
+			items: []PendingReviewItem{{DraftID: uuid.New(), Platform: "mastodon", Preview: "Geheim"}},
+		}
+		svc := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{
+				PublicKey:      pubHex,
+				ReviewGuildID:  "g-main",
+				AllowedRoleIDs: []string{"role-editor"},
+			}},
+			QueueLister: queue,
+			Now:         func() time.Time { return now },
+		})
+
+		// Foreign guild denied.
+		reqForeign := newSignedRequest(t, priv, now, map[string]any{
+			"type":     2,
+			"guild_id": "g-other",
+			"member":   map[string]any{"user": map[string]any{"id": "u1"}, "roles": []string{"role-editor"}},
+			"data":     map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "queue"}}},
+		})
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, reqForeign)
+		if !strings.Contains(rec.Body.String(), "nicht freigegeben") {
+			t.Fatalf("expected foreign guild denial, got: %s", rec.Body.String())
+		}
+
+		// Forged member.roles in DM denied.
+		reqDM := newSignedRequest(t, priv, now, map[string]any{
+			"type":   2,
+			"member": map[string]any{"user": map[string]any{"id": "u-spoof"}, "roles": []string{"role-editor"}},
+			"data":   map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "queue"}}},
+		})
+		rec = httptest.NewRecorder()
+		svc.HandleInteraction(rec, reqDM)
+		if !strings.Contains(rec.Body.String(), "keine Berechtigung") {
+			t.Fatalf("expected DM spoofed-role denial, got: %s", rec.Body.String())
+		}
+
+		queue.mu.Lock()
+		called := queue.called
+		queue.mu.Unlock()
+		if called {
+			t.Fatalf("QueueLister must not be called when unauthorized")
+		}
+	})
+
+	t.Run("help returns German quick reference with all 5 subcommands and buttons", func(t *testing.T) {
+		svc := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex}},
+			Now:    func() time.Time { return now },
+		})
+		req := newSignedRequest(t, priv, now, map[string]any{
+			"type": 2,
+			"user": map[string]any{"id": "200"},
+			"data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "help"}}},
+		})
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rec.Code)
+		}
+		resp := decodeResponse(t, rec)
+		assertNoAllowedMentions(t, resp)
+		body := rec.Body.String()
+		for _, want := range []string{
+			`"flags":64`,
+			"ZenitCast Hilfe",
+			"/zenitcast status",
+			"/zenitcast queue",
+			"/zenitcast next",
+			"/zenitcast idea",
+			"/zenitcast help",
+			"Freigeben",
+			"Ablehnen",
+			"Im Studio öffnen",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("expected %q in help response, got: %s", want, body)
+			}
+		}
+
+		// Help also checks RBAC when configured.
+		svcRestricted := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{
+				PublicKey:      pubHex,
+				ReviewGuildID:  "g-main",
+				AllowedUserIDs: []string{"u-allowed"},
+			}},
+			Now: func() time.Time { return now },
+		})
+		reqDenied := newSignedRequest(t, priv, now, map[string]any{
+			"type":     2,
+			"guild_id": "g-other",
+			"user":     map[string]any{"id": "u-allowed"},
+			"data":     map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "help"}}},
+		})
+		rec = httptest.NewRecorder()
+		svcRestricted.HandleInteraction(rec, reqDenied)
+		if !strings.Contains(rec.Body.String(), "nicht freigegeben") {
+			t.Fatalf("expected help foreign guild denial, got: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("status includes pending review count when QueueLister set and ignores errors safely", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			count     int
+			wantValue string
+		}{
+			{"zero", 0, "**0** wartend"},
+			{"singular", 1, "**1** Entwurf wartend"},
+			{"plural", 3, "**3** Entwürfe wartend"},
+			{"capped", 6, "**5+** Entwürfe wartend"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				items := make([]PendingReviewItem, tc.count)
+				for i := range items {
+					items[i] = PendingReviewItem{DraftID: uuid.New(), Platform: "mastodon"}
+				}
+				queue := &fakeReviewQueueLister{items: items}
+				svc := NewService(ServiceOptions{
+					Config:      fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex}},
+					Status:      fakeStatusProvider{summary: StatusSummary{PendingIdeas: 2, InReviewDrafts: tc.count, ScheduledPosts: 1}},
+					QueueLister: queue,
+					Now:         func() time.Time { return now },
+				})
+				req := newSignedRequest(t, priv, now, map[string]any{
+					"type": 2,
+					"user": map[string]any{"id": "100"},
+					"data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "status"}}},
+				})
+				rec := httptest.NewRecorder()
+				svc.HandleInteraction(rec, req)
+				resp := decodeResponse(t, rec)
+				assertNoAllowedMentions(t, resp)
+				embed := resp["data"].(map[string]any)["embeds"].([]any)[0].(map[string]any)
+				fields := embed["fields"].([]any)
+				if len(fields) != 5 {
+					t.Fatalf("expected 5 fields with QueueLister, got %d", len(fields))
+				}
+				last := fields[4].(map[string]any)
+				if last["name"] != "Review-Warteschlange" || last["value"] != tc.wantValue {
+					t.Fatalf("unexpected pending field: %+v (want %q)", last, tc.wantValue)
+				}
+			})
+		}
+
+		t.Run("queue error is non-fatal in status and redacts secrets", func(t *testing.T) {
+			var logMu sync.Mutex
+			var logBuf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, nil))
+			svc := NewService(ServiceOptions{
+				Config:      fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex, BotToken: botToken}},
+				Status:      fakeStatusProvider{summary: StatusSummary{PendingIdeas: 4}},
+				QueueLister: &fakeReviewQueueLister{err: errors.New("db error Bot " + botToken + " key=" + pubHex)},
+				Logger:      logger,
+				Now:         func() time.Time { return now },
+			})
+			req := newSignedRequest(t, priv, now, map[string]any{
+				"type": 2,
+				"user": map[string]any{"id": "100"},
+				"data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "status"}}},
+			})
+			rec := httptest.NewRecorder()
+			svc.HandleInteraction(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 even when QueueLister fails, got %d", rec.Code)
+			}
+			resp := decodeResponse(t, rec)
+			embed := resp["data"].(map[string]any)["embeds"].([]any)[0].(map[string]any)
+			fields := embed["fields"].([]any)
+			if len(fields) != 4 {
+				t.Fatalf("expected 4 fields when QueueLister fails, got %d", len(fields))
+			}
+			logMu.Lock()
+			logs := logBuf.String()
+			logMu.Unlock()
+			if strings.Contains(logs, botToken) || strings.Contains(logs, pubHex) {
+				t.Fatalf("secret leaked in status queue error log: %s", logs)
+			}
+			if !strings.Contains(logs, "[REDACTED]") {
+				t.Fatalf("expected redacted marker in logs: %s", logs)
+			}
+		})
+	})
+}
+
+func TestFormatRelativeAgeDE(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	tests := []struct {
+		name   string
+		offset time.Duration
+		want   string
+	}{
+		{"future skew", 30 * time.Second, "gerade eben"},
+		{"just now", -30 * time.Second, "gerade eben"},
+		{"1 minute", -time.Minute, "vor 1 Min."},
+		{"45 minutes", -45 * time.Minute, "vor 45 Min."},
+		{"1 hour", -time.Hour, "vor 1 Std."},
+		{"3 hours", -3*time.Hour - 20*time.Minute, "vor 3 Std."},
+		{"1 day", -24 * time.Hour, "vor 1 Tag"},
+		{"2 days", -48 * time.Hour, "vor 2 Tagen"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatRelativeAgeDE(now, now.Add(tc.offset)); got != tc.want {
+				t.Fatalf("formatRelativeAgeDE(%v) = %q, want %q", tc.offset, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSanitizePreviewText(t *testing.T) {
+	cfg := RuntimeConfig{BotToken: "secret-preview-token", PublicKey: "abcdef0123456789"}
+	raw := "  Hallo\x00\t\nWelt  secret-preview-token  " + strings.Repeat("ü", 200)
+	got := sanitizePreviewText(raw, queuePreviewRunes, cfg)
+	if strings.Contains(got, "secret-preview-token") {
+		t.Fatalf("secret leaked in preview: %q", got)
+	}
+	if strings.ContainsAny(got, "\x00\t\r\n") {
+		t.Fatalf("control chars remain in preview: %q", got)
+	}
+	if utf8.RuneCountInString(got) != queuePreviewRunes {
+		t.Fatalf("expected %d runes, got %d", queuePreviewRunes, utf8.RuneCountInString(got))
+	}
 }

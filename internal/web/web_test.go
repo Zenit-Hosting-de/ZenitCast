@@ -162,6 +162,7 @@ func newEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	ts.Config.Handler = srv.Handler()
+	t.Cleanup(srv.Close)
 	e.srv, e.ts, e.vault = srv, ts, srv.vault
 
 	_, ns, err := as.CompleteSetup(ctx, auth.SetupInput{SetupKey: "setup-key-for-tests", Username: "admin",

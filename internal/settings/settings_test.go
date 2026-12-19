@@ -366,9 +366,28 @@ func TestPubSubAndReadOnly(t *testing.T) {
 			roGot.Add(1)
 		}
 	})
-	go func() { _ = b.Run(ctx) }()
-	go func() { _ = ro.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond) // let the subscriptions start
+	bDone := make(chan struct{})
+	roDone := make(chan struct{})
+	go func() { defer close(bDone); _ = b.Run(ctx) }()
+	go func() { defer close(roDone); _ = ro.Run(ctx) }()
+	defer func() {
+		cancel()
+		<-bDone
+		<-roDone
+	}()
+	// Wait until both subscriptions are active on Redis instead of sleeping.
+	ch := a.channel()
+	subDeadline := time.Now().Add(5 * time.Second)
+	for {
+		n, err := rdb.PubSubNumSub(ctx, ch).Result()
+		if err == nil && n[ch] >= 2 {
+			break
+		}
+		if time.Now().After(subDeadline) {
+			t.Fatalf("subscriptions did not become ready: count=%d err=%v", n[ch], err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	if _, err := a.Save(ctx, KeyGeneral, json.RawMessage(`{"timezone":"Europe/Vienna"}`), 1, "alice", ""); err != nil {
 		t.Fatal(err)
@@ -398,7 +417,12 @@ func TestPeriodicRefresh(t *testing.T) {
 	if _, err := a.Seed(ctx); err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = b.Run(ctx) }()
+	bDone := make(chan struct{})
+	go func() { defer close(bDone); _ = b.Run(ctx) }()
+	defer func() {
+		cancel()
+		<-bDone
+	}()
 	if _, err := a.Save(ctx, KeyPrompts, json.RawMessage(`{"templates":{"drafts":"Schreibe {{idea}}"}}`), 1, "x", ""); err != nil {
 		t.Fatal(err)
 	}

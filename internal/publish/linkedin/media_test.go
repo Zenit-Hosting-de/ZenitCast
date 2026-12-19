@@ -6,12 +6,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
 
 func TestPublishWithImage(t *testing.T) {
+	var mu sync.Mutex
 	var uploaded []byte
 	var posted postBody
 	var srv *httptest.Server
@@ -20,10 +22,17 @@ func TestPublishWithImage(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/rest/images":
 			_, _ = w.Write([]byte(`{"value":{"uploadUrl":"` + srv.URL + `/upload/1","image":"urn:li:image:1"}}`))
 		case r.Method == http.MethodPut && r.URL.Path == "/upload/1":
-			uploaded, _ = io.ReadAll(r.Body)
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			uploaded = b
+			mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
 		case r.Method == http.MethodPost && r.URL.Path == "/rest/posts":
-			_ = json.NewDecoder(r.Body).Decode(&posted)
+			var p postBody
+			_ = json.NewDecoder(r.Body).Decode(&p)
+			mu.Lock()
+			posted = p
+			mu.Unlock()
 			w.Header().Set("X-Restli-Id", "urn:li:share:42")
 			w.WriteHeader(http.StatusCreated)
 		default:
@@ -45,11 +54,14 @@ func TestPublishWithImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.ExternalID != "urn:li:share:42" || string(uploaded) != "IMG" {
-		t.Fatalf("res=%+v uploaded=%q", res, uploaded)
+	mu.Lock()
+	gotUploaded, gotPosted := uploaded, posted
+	mu.Unlock()
+	if res.ExternalID != "urn:li:share:42" || string(gotUploaded) != "IMG" {
+		t.Fatalf("res=%+v uploaded=%q", res, gotUploaded)
 	}
-	if posted.Content == nil || posted.Content.Media == nil || posted.Content.Media.ID != "urn:li:image:1" || posted.Content.Media.AltText != "Logo" {
-		t.Fatalf("posted content=%+v", posted.Content)
+	if gotPosted.Content == nil || gotPosted.Content.Media == nil || gotPosted.Content.Media.ID != "urn:li:image:1" || gotPosted.Content.Media.AltText != "Logo" {
+		t.Fatalf("posted content=%+v", gotPosted.Content)
 	}
 
 	// Unsupported video kind rejected cleanly.

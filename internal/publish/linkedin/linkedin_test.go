@@ -291,8 +291,8 @@ func TestPublishRefreshesExpiredToken(t *testing.T) {
 	if _, err := f.c.Publish(context.Background(), acc, publish.PostContent{Text: "x"}, "k"); err != nil {
 		t.Fatal(err)
 	}
-	if posts != 1 || len(f.refreshed) != 1 {
-		t.Fatalf("posts=%d refreshed=%d", posts, len(f.refreshed))
+	if p := atomic.LoadInt32(&posts); p != 1 || len(f.refreshed) != 1 {
+		t.Fatalf("posts=%d refreshed=%d", p, len(f.refreshed))
 	}
 	var nc Credentials
 	_ = json.Unmarshal(f.refreshed[0].Credentials, &nc)
@@ -322,8 +322,8 @@ func TestPublishRefreshesOn401AndRetries(t *testing.T) {
 	creds := validCreds()
 	creds.RefreshToken = refreshToken
 	res, err := f.c.Publish(context.Background(), account(t, creds), publish.PostContent{Text: "x"}, "k")
-	if err != nil || res.ExternalID != "urn:li:share:2" || calls != 2 || len(f.refreshed) != 1 {
-		t.Fatalf("err=%v res=%+v calls=%d refreshed=%d", err, res, calls, len(f.refreshed))
+	if c := atomic.LoadInt32(&calls); err != nil || res.ExternalID != "urn:li:share:2" || c != 2 || len(f.refreshed) != 1 {
+		t.Fatalf("err=%v res=%+v calls=%d refreshed=%d", err, res, c, len(f.refreshed))
 	}
 	var nc Credentials
 	_ = json.Unmarshal(f.refreshed[0].Credentials, &nc)

@@ -182,8 +182,8 @@ func TestPublishSuccess(t *testing.T) {
 	if res.ExternalID != "1866000000000000001" || res.URL != "https://x.com/zenit/status/1866000000000000001" {
 		t.Fatalf("result %+v", res)
 	}
-	if calls != 1 {
-		t.Fatalf("calls %d", calls)
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("calls %d", got)
 	}
 }
 
@@ -405,8 +405,8 @@ func TestPublishRefreshesExpiredToken(t *testing.T) {
 	if _, err := f.c.Publish(context.Background(), acc, publish.PostContent{Text: "b"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if tokenCalls != 1 {
-		t.Fatalf("token calls %d", tokenCalls)
+	if got := atomic.LoadInt32(&tokenCalls); got != 1 {
+		t.Fatalf("token calls %d", got)
 	}
 }
 
@@ -556,8 +556,8 @@ func TestTestConnectionUnauthorizedAfterRefresh(t *testing.T) {
 		}
 	})
 	_, err := f.c.TestConnection(context.Background(), account(t, validCreds()))
-	if publish.ErrorCode(err) != publish.CodeAuth || meCalls != 2 {
-		t.Fatalf("err %v calls %d", err, meCalls)
+	if got := atomic.LoadInt32(&meCalls); publish.ErrorCode(err) != publish.CodeAuth || got != 2 {
+		t.Fatalf("err %v calls %d", err, got)
 	}
 }
 
@@ -695,7 +695,10 @@ func TestRefreshRotatedByOtherInstance(t *testing.T) {
 	if _, err := b.Publish(context.Background(), acc, publish.PostContent{Text: "b"}, ""); err != nil {
 		t.Fatalf("second instance: %v", err)
 	}
-	if n != 1 {
-		t.Fatalf("refreshes %d", n)
+	mu.Lock()
+	gotN := n
+	mu.Unlock()
+	if gotN != 1 {
+		t.Fatalf("refreshes %d", gotN)
 	}
 }

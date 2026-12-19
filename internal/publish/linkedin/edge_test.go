@@ -251,8 +251,8 @@ func TestConcurrentRefreshSharesRotation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if tokenCalls != 1 {
-		t.Fatalf("tokenCalls = %d, want 1", tokenCalls)
+	if got := atomic.LoadInt32(&tokenCalls); got != 1 {
+		t.Fatalf("tokenCalls = %d, want 1", got)
 	}
 	f.c.refreshLocksMu.Lock()
 	left := len(f.c.refreshLocks)
@@ -296,8 +296,8 @@ func TestRefreshOn401BypassesSameTokenInRotationCache(t *testing.T) {
 	if err != nil || res.ExternalID != "urn:li:share:91" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	if tokenCalls != 1 || postCalls != 2 {
-		t.Fatalf("tokenCalls=%d postCalls=%d, want 1 and 2", tokenCalls, postCalls)
+	if tc, pc := atomic.LoadInt32(&tokenCalls), atomic.LoadInt32(&postCalls); tc != 1 || pc != 2 {
+		t.Fatalf("tokenCalls=%d postCalls=%d, want 1 and 2", tc, pc)
 	}
 }
 

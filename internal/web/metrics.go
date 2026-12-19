@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -32,13 +33,20 @@ func MetricsHandler(reg *prometheus.Registry) http.Handler {
 
 type routeKey struct{}
 
-type httpMetrics struct {
-	requests *prometheus.CounterVec
-	duration *prometheus.HistogramVec
+// Metrics holds the web package's Prometheus metrics. A nil *Metrics records
+// nothing.
+type Metrics struct {
+	requests            *prometheus.CounterVec
+	duration            *prometheus.HistogramVec
+	discordInteractions *prometheus.CounterVec
+	mediaAutoSelect     *prometheus.CounterVec
 }
 
-func newHTTPMetrics(reg *prometheus.Registry, s *Server) (*httpMetrics, error) {
-	m := &httpMetrics{
+// httpMetrics is kept as an alias for Server.metrics.
+type httpMetrics = Metrics
+
+func newHTTPMetrics(reg *prometheus.Registry, s *Server) (*Metrics, error) {
+	m := &Metrics{
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "zenitcast_http_requests_total", Help: "HTTP requests by route and status code.",
 		}, []string{"method", "route", "code"}),
@@ -46,13 +54,67 @@ func newHTTPMetrics(reg *prometheus.Registry, s *Server) (*httpMetrics, error) {
 			Name: "zenitcast_http_request_duration_seconds", Help: "HTTP request duration by route.",
 			Buckets: prometheus.DefBuckets,
 		}, []string{"method", "route"}),
+		discordInteractions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "zenitcast_discord_interactions_total", Help: "Discord interactions by kind and outcome.",
+		}, []string{"kind", "outcome"}),
+		mediaAutoSelect: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "zenitcast_media_auto_select_total", Help: "Automatic media selections by source.",
+		}, []string{"source"}),
 	}
-	for _, c := range []prometheus.Collector{m.requests, m.duration, &stateCollector{s: s}} {
+	for _, c := range []prometheus.Collector{m.requests, m.duration, m.discordInteractions, m.mediaAutoSelect, &stateCollector{s: s}} {
 		if err := reg.Register(c); err != nil {
 			return nil, err
 		}
 	}
 	return m, nil
+}
+
+// RecordDiscordInteraction increments zenitcast_discord_interactions_total
+// with bounded low-cardinality labels. Safe to call on a nil receiver.
+func (m *Metrics) RecordDiscordInteraction(kind, outcome string) {
+	if m == nil || m.discordInteractions == nil {
+		return
+	}
+	m.discordInteractions.WithLabelValues(normalizeDiscordKind(kind), normalizeDiscordOutcome(outcome)).Inc()
+}
+
+// RecordMediaAutoSelect increments zenitcast_media_auto_select_total with a
+// bounded low-cardinality source label. Safe to call on a nil receiver.
+func (m *Metrics) RecordMediaAutoSelect(source string) {
+	if m == nil || m.mediaAutoSelect == nil {
+		return
+	}
+	m.mediaAutoSelect.WithLabelValues(normalizeMediaAutoSelectSource(source)).Inc()
+}
+
+func normalizeDiscordKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "ping", "command", "component", "modal", "autocomplete",
+		"status", "queue", "help", "next", "idea",
+		"approve", "reject", "regenerate":
+		return strings.ToLower(strings.TrimSpace(kind))
+	default:
+		return "other"
+	}
+}
+
+func normalizeDiscordOutcome(outcome string) string {
+	switch strings.ToLower(strings.TrimSpace(outcome)) {
+	case "ok", "error", "unauthorized", "forbidden", "rate_limited",
+		"invalid", "not_found", "conflict", "unavailable", "disabled":
+		return strings.ToLower(strings.TrimSpace(outcome))
+	default:
+		return "other"
+	}
+}
+
+func normalizeMediaAutoSelectSource(source string) string {
+	switch domain.MediaSource(strings.ToLower(strings.TrimSpace(source))) {
+	case domain.MediaSourceAI, domain.MediaSourceMCP, domain.MediaSourceUpload, domain.MediaSourceMux:
+		return strings.ToLower(strings.TrimSpace(source))
+	default:
+		return "other"
+	}
 }
 
 // middleware records request counts by the matched route pattern (never the
@@ -108,6 +170,9 @@ func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
+	if c.s == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	s := c.s

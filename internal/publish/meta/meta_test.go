@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,7 +39,11 @@ func newFake(t *testing.T) (*fakeGraph, *httptest.Server) {
 	return f, srv
 }
 
-func (f *fakeGraph) on(key string, h http.HandlerFunc) { f.handlers[key] = h }
+func (f *fakeGraph) on(key string, h http.HandlerFunc) {
+	f.mu.Lock()
+	f.handlers[key] = h
+	f.mu.Unlock()
+}
 
 func (f *fakeGraph) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
@@ -47,13 +52,13 @@ func (f *fakeGraph) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.calls = append(f.calls, r)
 	f.forms = append(f.forms, r.Form)
-	f.mu.Unlock()
 	path, ok := strings.CutPrefix(r.URL.Path, "/v24.0")
+	h, found := f.handlers[r.Method+" "+path]
+	f.mu.Unlock()
 	if !ok {
 		f.t.Errorf("missing version prefix: %s", r.URL.Path)
 	}
-	h, ok := f.handlers[r.Method+" "+path]
-	if !ok {
+	if !found {
 		f.t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -126,13 +131,16 @@ func checkAuth(t *testing.T, r *http.Request) {
 
 func TestPublishPageSuccess(t *testing.T) {
 	f, srv := newFake(t)
+	var mu sync.Mutex
 	var form url.Values
 	f.on("POST /"+pageID+"/feed", func(w http.ResponseWriter, r *http.Request) {
 		checkAuth(t, r)
 		if ct := r.Header.Get("Content-Type"); ct != "application/x-www-form-urlencoded" {
 			t.Errorf("content type %q", ct)
 		}
+		mu.Lock()
 		form = r.PostForm
+		mu.Unlock()
 		jsonReply(`{"id":"1111_2222"}`)(w, r)
 	})
 	c := newConn(srv)
@@ -144,8 +152,11 @@ func TestPublishPageSuccess(t *testing.T) {
 	if res.ExternalID != "1111_2222" || res.URL != "https://www.facebook.com/1111_2222" {
 		t.Fatalf("res %+v", res)
 	}
-	if form.Get("message") != "Neu\n\nhttps://ex.com/a\n\n#news" || form.Get("link") != "https://ex.com/a" {
-		t.Fatalf("form %v", form)
+	mu.Lock()
+	gotForm := form
+	mu.Unlock()
+	if gotForm.Get("message") != "Neu\n\nhttps://ex.com/a\n\n#news" || gotForm.Get("link") != "https://ex.com/a" {
+		t.Fatalf("form %v", gotForm)
 	}
 }
 
@@ -302,11 +313,14 @@ func TestPublishInstagramWithoutImage(t *testing.T) {
 
 func TestPublishInstagramSuccess(t *testing.T) {
 	f, srv := newFake(t)
+	var mu sync.Mutex
 	var container url.Values
-	polls := 0
+	var polls atomic.Int32
 	f.on("POST /"+igID+"/media", func(w http.ResponseWriter, r *http.Request) {
 		checkAuth(t, r)
+		mu.Lock()
 		container = r.PostForm
+		mu.Unlock()
 		jsonReply(`{"id":"900"}`)(w, r)
 	})
 	f.on("GET /900", func(w http.ResponseWriter, r *http.Request) {
@@ -314,8 +328,7 @@ func TestPublishInstagramSuccess(t *testing.T) {
 		if r.Form.Get("fields") != "status_code,status" {
 			t.Errorf("fields %q", r.Form.Get("fields"))
 		}
-		polls++
-		if polls == 1 {
+		if polls.Add(1) == 1 {
 			jsonReply(`{"status_code":"IN_PROGRESS","id":"900"}`)(w, r)
 			return
 		}
@@ -342,11 +355,14 @@ func TestPublishInstagramSuccess(t *testing.T) {
 	if res.ExternalID != "901" || res.URL != "https://www.instagram.com/p/abc/" {
 		t.Fatalf("res %+v", res)
 	}
-	if container.Get("image_url") != "https://img.example/a.jpg" || container.Get("caption") != "Neu\n\nhttps://ex.com\n\n#news" {
-		t.Fatalf("container %v", container)
+	mu.Lock()
+	gotContainer := container
+	mu.Unlock()
+	if gotContainer.Get("image_url") != "https://img.example/a.jpg" || gotContainer.Get("caption") != "Neu\n\nhttps://ex.com\n\n#news" {
+		t.Fatalf("container %v", gotContainer)
 	}
-	if polls != 2 || len(slept) != 1 || slept[0] != 7*time.Second {
-		t.Fatalf("polls=%d slept=%v", polls, slept)
+	if polls.Load() != 2 || len(slept) != 1 || slept[0] != 7*time.Second {
+		t.Fatalf("polls=%d slept=%v", polls.Load(), slept)
 	}
 }
 
@@ -356,22 +372,22 @@ func TestPublishInstagramSuccess(t *testing.T) {
 func TestPublishInstagramRetryAfterTransientPublishError(t *testing.T) {
 	f, srv := newFake(t)
 	first := time.Now().Add(-time.Minute)
-	var containers, publishes int
-	published := false
+	var containers, publishes atomic.Int32
+	var published atomic.Bool
 	f.on("POST /"+igID+"/media", func(w http.ResponseWriter, r *http.Request) {
-		containers++
+		containers.Add(1)
 		jsonReply(`{"id":"900"}`)(w, r)
 	})
 	f.on("GET /900", func(w http.ResponseWriter, r *http.Request) {
-		if published {
+		if published.Load() {
 			jsonReply(`{"status_code":"PUBLISHED"}`)(w, r)
 			return
 		}
 		jsonReply(`{"status_code":"FINISHED"}`)(w, r)
 	})
 	f.on("POST /"+igID+"/media_publish", func(w http.ResponseWriter, r *http.Request) {
-		publishes++
-		published = true
+		publishes.Add(1)
+		published.Store(true)
 		graphErr(500, `{"error":{"message":"An unexpected error has occurred. Please retry your request later.","code":2,"is_transient":true}}`, nil)(w, r)
 	})
 	f.on("GET /"+igID+"/media", jsonReply(`{"data":[
@@ -398,8 +414,8 @@ func TestPublishInstagramRetryAfterTransientPublishError(t *testing.T) {
 	if res.ExternalID != "901" || res.URL != "https://www.instagram.com/p/abc/" {
 		t.Fatalf("res %+v", res)
 	}
-	if containers != 1 || publishes != 1 {
-		t.Fatalf("containers=%d publishes=%d", containers, publishes)
+	if containers.Load() != 1 || publishes.Load() != 1 {
+		t.Fatalf("containers=%d publishes=%d", containers.Load(), publishes.Load())
 	}
 }
 
@@ -617,9 +633,10 @@ func TestTestConnectionTokenInvalid(t *testing.T) {
 }
 
 func TestGraphVersion(t *testing.T) {
-	var got string
+	var got atomic.Value
+	got.Store("")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r.URL.Path
+		got.Store(r.URL.Path)
 		_, _ = w.Write([]byte(`{"id":"1111_1"}`))
 	}))
 	defer srv.Close()
@@ -627,8 +644,8 @@ func TestGraphVersion(t *testing.T) {
 	if _, err := c.Publish(context.Background(), account(Settings{}), publish.PostContent{Text: "x"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got != "/v22.0/1111/feed" {
-		t.Fatalf("path %q", got)
+	if got.Load() != "/v22.0/1111/feed" {
+		t.Fatalf("path %q", got.Load())
 	}
 	if New(Options{GraphVersion: "../evil"}).version != DefaultGraphVersion {
 		t.Fatal("invalid version accepted")
@@ -678,12 +695,16 @@ func TestUsageRetryAfter(t *testing.T) {
 
 func TestPublishPageAttemptGuard(t *testing.T) {
 	f, srv := newFake(t)
+	var mu sync.Mutex
 	var saved json.RawMessage
 	status := http.StatusInternalServerError
 	body := `{"error":{"message":"err","code":1}}`
 	f.on("POST /"+pageID+"/feed", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(body))
+		mu.Lock()
+		st, b := status, body
+		mu.Unlock()
+		w.WriteHeader(st)
+		_, _ = w.Write([]byte(b))
 	})
 	att := publish.Attempt{
 		Number: 1,
@@ -714,7 +735,9 @@ func TestPublishPageAttemptGuard(t *testing.T) {
 	}
 
 	// 400 with Graph code 1 (unknown/transient -> mapped to 503) keeps sentAt.
+	mu.Lock()
 	status = http.StatusBadRequest
+	mu.Unlock()
 	saved = nil
 	if _, err := c.Publish(publish.WithAttempt(context.Background(), att), account(Settings{}), publish.PostContent{Text: "hi"}, ""); err == nil {
 		t.Fatal("expected error")
@@ -724,8 +747,10 @@ func TestPublishPageAttemptGuard(t *testing.T) {
 	}
 
 	// Permanent 400 (code 100 invalid parameter) clears sentAt.
+	mu.Lock()
 	status = http.StatusBadRequest
 	body = `{"error":{"message":"Invalid parameter","code":100}}`
+	mu.Unlock()
 	saved = nil
 	if _, err := c.Publish(publish.WithAttempt(context.Background(), att), account(Settings{}), publish.PostContent{Text: "hi"}, ""); err == nil {
 		t.Fatal("expected 400 error")

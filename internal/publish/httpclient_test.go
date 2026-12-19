@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -31,8 +32,8 @@ func withAddressGuard(t *testing.T) {
 // Account URLs pointing at the server itself or the cloud metadata
 // endpoint are refused before a connection is made, with a permanent error.
 func TestDoRefusesInternalAddresses(t *testing.T) {
-	var hits int
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits++ }))
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	defer srv.Close()
 	withAddressGuard(t)
 	h := NewHTTP(HTTPOptions{DialTimeout: 2 * time.Second})
@@ -53,8 +54,8 @@ func TestDoRefusesInternalAddresses(t *testing.T) {
 			t.Fatalf("token leaked: %v", err)
 		}
 	}
-	if hits != 0 {
-		t.Fatalf("internal server got %d requests", hits)
+	if hits.Load() != 0 {
+		t.Fatalf("internal server got %d requests", hits.Load())
 	}
 }
 

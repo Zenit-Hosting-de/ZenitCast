@@ -2,6 +2,8 @@ package web
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
@@ -51,5 +53,27 @@ func TestReadyzEncryptionKey(t *testing.T) {
 	e.srv.opts.KeyVersions = []int{cur, other}
 	if c, checks := readyzChecks(t, e); c != 200 || checks["encryption_key"] != "ok" {
 		t.Fatalf("old key configured: %d %v", c, checks)
+	}
+}
+
+func TestWorkerHandlerReadyzNilRedis(t *testing.T) {
+	h := WorkerHandler(nil, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("worker readyz with nil redis: got %d, want %d", rec.Code, http.StatusServiceUnavailable)
+	}
+	var body struct {
+		Status string            `json:"status"`
+		Checks map[string]string `json:"checks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("worker readyz body %q: %v", rec.Body.String(), err)
+	}
+	if body.Status != "unavailable" || body.Checks["redis"] != "unavailable" {
+		t.Fatalf("worker readyz body: %+v", body)
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("worker readyz missing security headers: %v", rec.Header())
 	}
 }

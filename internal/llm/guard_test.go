@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,9 @@ func TestCheckCommand(t *testing.T) {
 // Prompt text passed as data arguments may mention the flags; only the
 // command itself is checked.
 func TestRunProcessChecksCommandNotData(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix echo executable")
+	}
 	env := BuildEnv(t.TempDir())
 	pr := RunProcess(context.Background(), ProcessSpec{
 		Argv: []string{"echo", "--dangerously-skip-permissions"}, DataArgs: []int{1}, Env: env,
@@ -175,6 +179,9 @@ func TestCLIBuildArgsChecksModelArgPair(t *testing.T) {
 }
 
 func TestLookPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX execute bits and ':' PATH separator")
+	}
 	dir := t.TempDir()
 	write := func(name string, mode os.FileMode) string {
 		p := filepath.Join(dir, name)
@@ -239,7 +246,7 @@ func TestBuildEnvDoesNotLeakWorkerEnvironment(t *testing.T) {
 		got[k] = v
 	}
 	want := map[string]string{
-		"PATH": SearchPath("/d"), "HOME": "/d/cli-home", "LANG": "de_DE.UTF-8", "TZ": got["TZ"],
+		"PATH": SearchPath("/d"), "HOME": CLIHomeDir("/d"), "LANG": "de_DE.UTF-8", "TZ": got["TZ"],
 		"OK": "1", "ANTHROPIC_API_KEY": "sk-adapter",
 	}
 	if len(got) != len(want) {
@@ -253,6 +260,9 @@ func TestBuildEnvDoesNotLeakWorkerEnvironment(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix sh and fakecli")
+	}
 	tests := []struct {
 		name    string
 		argv    []string

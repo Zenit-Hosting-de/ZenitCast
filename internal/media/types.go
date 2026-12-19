@@ -5,6 +5,8 @@ package media
 import (
 	"encoding/json"
 	"errors"
+	"math"
+	"strconv"
 
 	"github.com/google/uuid"
 
@@ -129,4 +131,61 @@ type GenerateResponse struct {
 	Transcript string           `json:"transcript,omitempty"`
 	ExternalID string           `json:"externalId,omitempty"`
 	Raw        json.RawMessage  `json:"raw,omitempty"`
+}
+
+type canonicalAspectRatio struct {
+	label string
+	value float64
+}
+
+var canonicalAspectRatios = []canonicalAspectRatio{
+	{label: "1:1", value: 1.0},
+	{label: "4:5", value: 4.0 / 5.0},
+	{label: "5:4", value: 5.0 / 4.0},
+	{label: "4:3", value: 4.0 / 3.0},
+	{label: "3:4", value: 3.0 / 4.0},
+	{label: "3:2", value: 3.0 / 2.0},
+	{label: "2:3", value: 2.0 / 3.0},
+	{label: "16:9", value: 16.0 / 9.0},
+	{label: "9:16", value: 9.0 / 16.0},
+}
+
+// FormatAspectRatio returns a compact display aspect ratio for positive pixel
+// dimensions (e.g. "16:9", "9:16", "1:1", "4:5", "4:3", "3:2"). Dimensions
+// within 2% of a common social/media ratio snap to that canonical label; all
+// other positive pairs return their GCD-simplified "W:H" form. Non-positive
+// dimensions return "".
+func FormatAspectRatio(width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	g := gcdInt(width, height)
+	rw, rh := width/g, height/g
+	exact := strconv.Itoa(rw) + ":" + strconv.Itoa(rh)
+	for _, c := range canonicalAspectRatios {
+		if c.label == exact {
+			return c.label
+		}
+	}
+	ratio := float64(width) / float64(height)
+	bestLabel := ""
+	bestDiff := 0.02
+	for _, c := range canonicalAspectRatios {
+		diff := math.Abs(ratio-c.value) / c.value
+		if diff <= 0.02 && (bestLabel == "" || diff < bestDiff) {
+			bestDiff = diff
+			bestLabel = c.label
+		}
+	}
+	if bestLabel != "" {
+		return bestLabel
+	}
+	return exact
+}
+
+func gcdInt(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
 }

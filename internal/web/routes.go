@@ -88,6 +88,7 @@ func (s *Server) routes() {
 	// Sources and ideas.
 	s.handle("GET /api/sources", anyUser, s.listSources)
 	s.handle("POST /api/sources", admin, s.createSource)
+	s.handle("POST /api/sources/poll-all", editor, s.pollAllSources)
 	s.handle("GET /api/sources/types", anyUser, s.sourceTypes)
 	s.handle("GET /api/sources/{id}", anyUser, s.getSource)
 	s.handle("PATCH /api/sources/{id}", admin, s.updateSource)
@@ -98,11 +99,13 @@ func (s *Server) routes() {
 	s.handle("GET /api/sources/{id}/context", anyUser, s.sourceContext)
 	s.handle("GET /api/ideas", anyUser, s.listIdeas)
 	s.handle("POST /api/ideas", editor, s.createIdea)
+	s.handle("POST /api/ideas/bulk-discard", editor, s.bulkDiscardIdeas)
 	s.handle("POST /api/ideas/{id}/accept", editor, s.acceptIdea)
 	s.handle("POST /api/ideas/{id}/discard", editor, s.discardIdea)
 
 	// Drafts and review.
 	s.handle("GET /api/drafts", anyUser, s.listDrafts)
+	s.handle("POST /api/drafts/bulk-approve", reviewer, s.bulkApproveDrafts)
 	s.handle("GET /api/drafts/{id}", anyUser, s.getDraft)
 	s.handle("PATCH /api/drafts/{id}", editor, s.patchDraft)
 	s.handle("POST /api/drafts/{id}/submit", editor, s.submitDraft)

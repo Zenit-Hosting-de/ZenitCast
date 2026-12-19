@@ -85,9 +85,12 @@ func TestInstanceLimitsFallbackV1(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
 			var paths []string
 			base := instanceServer(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
 				paths = append(paths, r.URL.Path)
+				mu.Unlock()
 				switch r.URL.Path {
 				case "/api/v2/instance":
 					w.WriteHeader(404)
@@ -103,8 +106,11 @@ func TestInstanceLimitsFallbackV1(t *testing.T) {
 			if err != nil || l != tt.want {
 				t.Fatalf("limits %+v err %v", l, err)
 			}
-			if strings.Join(paths, ",") != "/api/v2/instance,/api/v1/instance" {
-				t.Fatalf("paths %v", paths)
+			mu.Lock()
+			gotPaths := strings.Join(paths, ",")
+			mu.Unlock()
+			if gotPaths != "/api/v2/instance,/api/v1/instance" {
+				t.Fatalf("paths %s", gotPaths)
 			}
 		})
 	}

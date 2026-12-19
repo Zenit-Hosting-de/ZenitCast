@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -39,14 +40,19 @@ func TestFetchMetricsBotFull(t *testing.T) {
 		channelID = "123456789012345678"
 		messageID = "987654321098765432"
 	)
-	var gotAuth string
+	var (
+		mu      sync.Mutex
+		gotAuth string
+	)
 	conn, acc, botToken := setupBotMetrics(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/channels/"+channelID+"/messages/"+messageID {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		mu.Lock()
 		gotAuth = r.Header.Get("Authorization")
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"id":"` + messageID + `",
@@ -65,8 +71,11 @@ func TestFetchMetricsBotFull(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchMetrics failed: %v", err)
 	}
-	if gotAuth != "Bot "+botToken {
-		t.Fatalf("Authorization = %q, want %q", gotAuth, "Bot "+botToken)
+	mu.Lock()
+	auth := gotAuth
+	mu.Unlock()
+	if auth != "Bot "+botToken {
+		t.Fatalf("Authorization = %q, want %q", auth, "Bot "+botToken)
 	}
 	if m == nil {
 		t.Fatal("expected non-nil metrics")

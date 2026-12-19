@@ -25,6 +25,19 @@ type syncFakeState struct {
 	rejected    []uuid.UUID
 	auditCount  int
 	postedCount int
+	queueCalls  int
+}
+
+func (s *syncFakeState) ListPendingReview(_ context.Context, limit int) ([]PendingReviewItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.queueCalls++
+	if limit <= 0 {
+		return nil, nil
+	}
+	return []PendingReviewItem{
+		{DraftID: uuid.New(), Platform: "mastodon", Preview: "Stress review item", CreatedAt: time.Unix(1699999000, 0)},
+	}, nil
 }
 
 func (s *syncFakeState) CreateIdeaFromDiscord(_ context.Context, title, _ string) (string, error) {
@@ -93,15 +106,17 @@ func TestHandleInteraction_ConcurrentStress(t *testing.T) {
 	}
 
 	svc := NewService(ServiceOptions{
-		Config:   fakeConfigProvider{cfg: cfg},
-		Status:   fakeStatusProvider{summary: StatusSummary{PendingIdeas: 2, InReviewDrafts: 1, ScheduledPosts: 3}},
-		Upcoming: &fakeUpcomingProvider{posts: []UpcomingPost{{ID: "p1", Platform: "discord", Title: "Launch", ScheduledAt: now.Add(time.Hour)}}},
-		Ideas:    state,
-		Reviewer: state,
-		Audit:    state,
-		Poster:   state,
-		Logger:   logger,
-		Now:      func() time.Time { return now },
+		Config:      fakeConfigProvider{cfg: cfg},
+		Status:      fakeStatusProvider{summary: StatusSummary{PendingIdeas: 2, InReviewDrafts: 1, ScheduledPosts: 3}},
+		Upcoming:    &fakeUpcomingProvider{posts: []UpcomingPost{{ID: "p1", Platform: "discord", Title: "Launch", ScheduledAt: now.Add(time.Hour)}}},
+		QueueLister: state,
+		PublicURL:   "https://studio.example",
+		Ideas:       state,
+		Reviewer:    state,
+		Audit:       state,
+		Poster:      state,
+		Logger:      logger,
+		Now:         func() time.Time { return now },
 	})
 
 	const workers = 24
@@ -118,7 +133,7 @@ func TestHandleInteraction_ConcurrentStress(t *testing.T) {
 				var req *http.Request
 				wantStatus := http.StatusOK
 
-				switch (id + i) % 9 {
+				switch (id + i) % 11 {
 				case 0:
 					req = newSignedRequest(t, priv, now, map[string]any{"type": 1})
 				case 1:
@@ -172,6 +187,20 @@ func TestHandleInteraction_ConcurrentStress(t *testing.T) {
 				case 8:
 					svc.NotifyDraftReady(context.Background(), ReviewCard{DraftID: draftID, Title: "Parallel"})
 					continue
+				case 9:
+					req = newSignedRequest(t, priv, now, map[string]any{
+						"type":     2,
+						"guild_id": "g-main",
+						"member":   map[string]any{"user": map[string]any{"id": "u-1"}, "roles": []string{"role-editor"}},
+						"data":     map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "queue"}}},
+					})
+				case 10:
+					req = newSignedRequest(t, priv, now, map[string]any{
+						"type":     2,
+						"guild_id": "g-main",
+						"member":   map[string]any{"user": map[string]any{"id": "u-1"}, "roles": []string{"role-editor"}},
+						"data":     map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "help"}}},
+					})
 				}
 
 				rec := httptest.NewRecorder()
@@ -190,9 +219,9 @@ func TestHandleInteraction_ConcurrentStress(t *testing.T) {
 
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if len(state.ideas) == 0 || len(state.approved) == 0 || len(state.rejected) == 0 || state.auditCount == 0 {
-		t.Fatalf("expected concurrent mutations to execute: ideas=%d approved=%d rejected=%d audit=%d",
-			len(state.ideas), len(state.approved), len(state.rejected), state.auditCount)
+	if len(state.ideas) == 0 || len(state.approved) == 0 || len(state.rejected) == 0 || state.auditCount == 0 || state.queueCalls == 0 {
+		t.Fatalf("expected concurrent mutations to execute: ideas=%d approved=%d rejected=%d audit=%d queue=%d",
+			len(state.ideas), len(state.approved), len(state.rejected), state.auditCount, state.queueCalls)
 	}
 	logMu.Lock()
 	defer logMu.Unlock()
@@ -793,8 +822,9 @@ func TestZeroAndNilServiceAndNotifyPanicRecovery(t *testing.T) {
 	t.Run("panic values containing secrets are never logged", func(t *testing.T) {
 		secretToken := "ultra-secret-bot-token-panic"
 		_, _, pubHex := generateTestKeypair(t)
+		var logMu sync.Mutex
 		var logBuf bytes.Buffer
-		logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+		logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, nil))
 
 		svcConfig := NewService(ServiceOptions{
 			Config: panicConfigProvider{panicVal: fmt.Sprintf("vault panic token=%s key=%s", secretToken, pubHex)},
@@ -810,7 +840,9 @@ func TestZeroAndNilServiceAndNotifyPanicRecovery(t *testing.T) {
 		})
 		svcPoster.NotifyDraftReady(context.Background(), ReviewCard{DraftID: uuid.New()})
 
+		logMu.Lock()
 		logs := logBuf.String()
+		logMu.Unlock()
 		if strings.Contains(logs, secretToken) || strings.Contains(logs, pubHex) {
 			t.Fatalf("secret leaked in panic recovery logs: %s", logs)
 		}
@@ -842,8 +874,9 @@ func TestZeroSecretLeaksAcrossAllErrorPaths(t *testing.T) {
 	botToken := "secret-bot-token-leak-check"
 	leakyErr := fmt.Errorf("upstream failure Authorization: Bot %s pubkey=%s", botToken, pubHex)
 
+	var logMu sync.Mutex
 	var logBuf bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, nil))
 
 	cfg := RuntimeConfig{
 		PublicKey:       pubHex,
@@ -855,7 +888,9 @@ func TestZeroSecretLeaksAcrossAllErrorPaths(t *testing.T) {
 
 	assertClean := func(t *testing.T, label string, respBody string) {
 		t.Helper()
+		logMu.Lock()
 		logs := logBuf.String()
+		logMu.Unlock()
 		if strings.Contains(logs, botToken) || strings.Contains(logs, pubHex) {
 			t.Fatalf("%s leaked secret into logs: %s", label, logs)
 		}
@@ -881,16 +916,17 @@ func TestZeroSecretLeaksAcrossAllErrorPaths(t *testing.T) {
 		assertClean(t, "config error", rec.Body.String())
 	})
 
-	t.Run("status, upcoming, idea, approve, reject, and notify errors", func(t *testing.T) {
+	t.Run("status, queue, upcoming, idea, approve, reject, and notify errors", func(t *testing.T) {
 		svc := NewService(ServiceOptions{
-			Config:   fakeConfigProvider{cfg: cfg},
-			Status:   fakeStatusProvider{err: leakyErr},
-			Upcoming: &fakeUpcomingProvider{err: leakyErr},
-			Ideas:    &fakeIdeaCreator{err: leakyErr},
-			Reviewer: &fakeDraftReviewer{approveErr: leakyErr, rejectErr: leakyErr},
-			Poster:   &fakeReviewPoster{err: leakyErr},
-			Logger:   logger,
-			Now:      func() time.Time { return now },
+			Config:      fakeConfigProvider{cfg: cfg},
+			Status:      fakeStatusProvider{err: leakyErr},
+			QueueLister: &fakeReviewQueueLister{err: leakyErr},
+			Upcoming:    &fakeUpcomingProvider{err: leakyErr},
+			Ideas:       &fakeIdeaCreator{err: leakyErr},
+			Reviewer:    &fakeDraftReviewer{approveErr: leakyErr, rejectErr: leakyErr},
+			Poster:      &fakeReviewPoster{err: leakyErr},
+			Logger:      logger,
+			Now:         func() time.Time { return now },
 		})
 		draftID := uuid.New()
 		payloads := []struct {
@@ -898,6 +934,7 @@ func TestZeroSecretLeaksAcrossAllErrorPaths(t *testing.T) {
 			payload map[string]any
 		}{
 			{"status", map[string]any{"type": 2, "guild_id": "g-main", "user": map[string]any{"id": "u1"}, "data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "status"}}}}},
+			{"queue", map[string]any{"type": 2, "guild_id": "g-main", "user": map[string]any{"id": "u1"}, "data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "queue"}}}}},
 			{"next", map[string]any{"type": 2, "guild_id": "g-main", "user": map[string]any{"id": "u1"}, "data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "next"}}}}},
 			{"idea", map[string]any{"type": 2, "guild_id": "g-main", "user": map[string]any{"id": "u1"}, "data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "idea", "options": []map[string]any{{"type": 3, "name": "thema", "value": "Test"}}}}}}},
 			{"approve", map[string]any{"type": 3, "guild_id": "g-main", "user": map[string]any{"id": "u1"}, "data": map[string]any{"component_type": 2, "custom_id": "zc_review:approve:" + draftID.String()}}},
@@ -911,8 +948,11 @@ func TestZeroSecretLeaksAcrossAllErrorPaths(t *testing.T) {
 		}
 		svc.NotifyDraftReady(context.Background(), ReviewCard{DraftID: draftID, Title: "Notify"})
 		assertClean(t, "notify", "")
-		if !strings.Contains(logBuf.String(), "[REDACTED]") {
-			t.Fatalf("expected [REDACTED] markers in logs, got: %s", logBuf.String())
+		logMu.Lock()
+		logs := logBuf.String()
+		logMu.Unlock()
+		if !strings.Contains(logs, "[REDACTED]") {
+			t.Fatalf("expected [REDACTED] markers in logs, got: %s", logs)
 		}
 	})
 }

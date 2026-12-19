@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -287,12 +288,15 @@ func TestPublishErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, acc, pds, _ := setup(t, setupOpts{})
+			pds.mu.Lock()
 			pds.override["com.atproto.repo.createRecord"] = func(w http.ResponseWriter, r *http.Request) {
 				for k, v := range tt.header {
 					w.Header().Set(k, v)
 				}
 				xrpcError(w, tt.status, tt.body)
 			}
+			access := pds.access
+			pds.mu.Unlock()
 			_, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "x"}, "k")
 			if err == nil || publish.IsTransient(err) != tt.transient || publish.ErrorCode(err) != tt.code {
 				t.Fatalf("got %v transient=%v code=%s", err, publish.IsTransient(err), publish.ErrorCode(err))
@@ -303,7 +307,7 @@ func TestPublishErrors(t *testing.T) {
 					t.Fatalf("retry after %v", d)
 				}
 			}
-			noLeak(t, err, pds.access)
+			noLeak(t, err, access)
 		})
 	}
 }
@@ -319,22 +323,33 @@ func TestPublishRefreshesExpiredToken(t *testing.T) {
 		mu.Unlock()
 	}}
 	c, acc, pds, _ := setup(t, setupOpts{opts: opts})
+	pds.mu.Lock()
 	pds.access = jwt("rotated-on-server", now.Add(time.Hour)) // stored token now rejected with ExpiredToken
+	pds.mu.Unlock()
 	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "x"}, "k1"); err != nil {
 		t.Fatal(err)
 	}
-	if pds.refreshes != 1 || pds.sessions != 0 || pds.calls["com.atproto.repo.createRecord"] != 2 {
-		t.Fatalf("refreshes=%d sessions=%d calls=%v", pds.refreshes, pds.sessions, pds.calls)
+	pds.mu.Lock()
+	refreshes, sessions, createCalls, access, refresh := pds.refreshes, pds.sessions, pds.calls["com.atproto.repo.createRecord"], pds.access, pds.refresh
+	pds.mu.Unlock()
+	if refreshes != 1 || sessions != 0 || createCalls != 2 {
+		t.Fatalf("refreshes=%d sessions=%d createCalls=%d", refreshes, sessions, createCalls)
 	}
-	if len(persisted) != 1 || persisted[0].AccessJwt != pds.access || persisted[0].RefreshJwt != pds.refresh || persisted[0].AppPassword != appPassword {
-		t.Fatalf("persisted %+v", persisted)
+	mu.Lock()
+	gotPersisted := append([]Credentials(nil), persisted...)
+	mu.Unlock()
+	if len(gotPersisted) != 1 || gotPersisted[0].AccessJwt != access || gotPersisted[0].RefreshJwt != refresh || gotPersisted[0].AppPassword != appPassword {
+		t.Fatalf("persisted %+v", gotPersisted)
 	}
 	// The cached session is reused for the next call without another refresh.
 	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "y"}, "k2"); err != nil {
 		t.Fatal(err)
 	}
-	if pds.refreshes != 1 {
-		t.Fatalf("refreshes=%d", pds.refreshes)
+	pds.mu.Lock()
+	refreshes = pds.refreshes
+	pds.mu.Unlock()
+	if refreshes != 1 {
+		t.Fatalf("refreshes=%d", refreshes)
 	}
 }
 
@@ -403,34 +418,46 @@ func TestOAuthAuthTypeNotYetSupported(t *testing.T) {
 func TestIdempotentRetryAfterLostResponse(t *testing.T) {
 	c, acc, pds, _ := setup(t, setupOpts{})
 	// The first attempt creates the record, but the client sees a 502.
+	pds.mu.Lock()
 	pds.override["com.atproto.repo.createRecord"] = func(w http.ResponseWriter, r *http.Request) {
 		var in createRecordInput
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		pds.records = append(pds.records, map[string]any{"uri": postURI, "cid": "bafy", "value": in.Record})
 		xrpcError(w, 502, "")
 	}
+	pds.mu.Unlock()
 	pc := publish.PostContent{Text: "einmalig"}
 	if _, err := c.Publish(context.Background(), acc, pc, "same"); !publish.IsTransient(err) {
 		t.Fatalf("first attempt: %v", err)
 	}
+	pds.mu.Lock()
 	delete(pds.override, "com.atproto.repo.createRecord")
+	pds.mu.Unlock()
 	res, err := c.Publish(context.Background(), acc, pc, "same")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.ExternalID != postURI || len(pds.records) != 1 || pds.calls["com.atproto.repo.listRecords"] != 1 {
-		t.Fatalf("res=%+v records=%d calls=%v", res, len(pds.records), pds.calls)
+	pds.mu.Lock()
+	recLen, listCalls := len(pds.records), pds.calls["com.atproto.repo.listRecords"]
+	pds.mu.Unlock()
+	if res.ExternalID != postURI || recLen != 1 || listCalls != 1 {
+		t.Fatalf("res=%+v records=%d listCalls=%d", res, recLen, listCalls)
 	}
 	// A transient failure before the record existed: the retry posts once.
+	pds.mu.Lock()
 	pds.createStatus = []int{503}
+	pds.mu.Unlock()
 	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "zwei"}, "other"); !publish.IsTransient(err) {
 		t.Fatalf("got %v", err)
 	}
 	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "zwei"}, "other"); err != nil {
 		t.Fatal(err)
 	}
-	if len(pds.records) != 2 {
-		t.Fatalf("records=%d", len(pds.records))
+	pds.mu.Lock()
+	recLen = len(pds.records)
+	pds.mu.Unlock()
+	if recLen != 2 {
+		t.Fatalf("records=%d", recLen)
 	}
 }
 
@@ -448,8 +475,12 @@ func TestRetryWithoutRecordUsesFreshCreatedAt(t *testing.T) {
 	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "später"}, "k"); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := pds.createdBody.Record.CreatedAt, "2026-12-07T11:00:00.000Z"; got != want || len(pds.records) != 1 {
-		t.Fatalf("createdAt %s, want %s (records %d)", got, want, len(pds.records))
+	pds.mu.Lock()
+	gotCreatedAt := pds.createdBody.Record.CreatedAt
+	recLen := len(pds.records)
+	pds.mu.Unlock()
+	if got, want := gotCreatedAt, "2026-12-07T11:00:00.000Z"; got != want || recLen != 1 {
+		t.Fatalf("createdAt %s, want %s (records %d)", got, want, recLen)
 	}
 }
 
@@ -538,24 +569,33 @@ func TestFetchMetrics(t *testing.T) {
 
 func TestFetchMetricsRefreshAndErrors(t *testing.T) {
 	c, acc, pds, _ := setup(t, setupOpts{})
+	pds.mu.Lock()
 	pds.access = jwt("rotated", now.Add(time.Hour))
-	if _, err := c.FetchMetrics(context.Background(), acc, postURI); err != nil || pds.refreshes != 1 {
-		t.Fatalf("err=%v refreshes=%d", err, pds.refreshes)
+	pds.mu.Unlock()
+	_, err := c.FetchMetrics(context.Background(), acc, postURI)
+	pds.mu.Lock()
+	refreshes := pds.refreshes
+	pds.mu.Unlock()
+	if err != nil || refreshes != 1 {
+		t.Fatalf("err=%v refreshes=%d", err, refreshes)
 	}
+	pds.mu.Lock()
 	pds.override["app.bsky.feed.getPosts"] = func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "12")
 		xrpcError(w, 429, `{"error":"RateLimitExceeded"}`)
 	}
-	_, err := c.FetchMetrics(context.Background(), acc, postURI)
+	pds.mu.Unlock()
+	_, err = c.FetchMetrics(context.Background(), acc, postURI)
 	if d, ok := publish.RetryAfter(err); !ok || d != 12*time.Second || publish.ErrorCode(err) != publish.CodeRateLimit {
 		t.Fatalf("got %v", err)
 	}
 }
 
 func TestFetchMetricsFromPublicAppView(t *testing.T) {
-	var gotAuth string
+	var gotAuth atomic.Value
+	gotAuth.Store("")
 	appView := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
+		gotAuth.Store(r.Header.Get("Authorization"))
 		if r.URL.Path != "/xrpc/app.bsky.feed.getPosts" {
 			t.Errorf("path %s", r.URL.Path)
 		}
@@ -564,8 +604,11 @@ func TestFetchMetricsFromPublicAppView(t *testing.T) {
 	defer appView.Close()
 	c, acc, pds, _ := setup(t, setupOpts{settings: &Settings{AppViewURL: appView.URL}})
 	m, err := c.FetchMetrics(context.Background(), acc, postURI)
-	if err != nil || *m.Likes != 9 || gotAuth != "" || len(pds.calls) != 0 {
-		t.Fatalf("m=%+v err=%v auth=%q calls=%v", m, err, gotAuth, pds.calls)
+	pds.mu.Lock()
+	callCount := len(pds.calls)
+	pds.mu.Unlock()
+	if err != nil || *m.Likes != 9 || gotAuth.Load() != "" || callCount != 0 {
+		t.Fatalf("m=%+v err=%v auth=%q calls=%d", m, err, gotAuth.Load(), callCount)
 	}
 }
 
@@ -608,16 +651,20 @@ func TestConnectAndTestConnection(t *testing.T) {
 func TestConnectTwoFactorAndInactive(t *testing.T) {
 	c, _, pds, base := setup(t, setupOpts{})
 	settings, _ := json.Marshal(Settings{ServiceURL: base})
+	pds.mu.Lock()
 	pds.override["com.atproto.server.createSession"] = func(w http.ResponseWriter, r *http.Request) {
 		xrpcError(w, 401, `{"error":"AuthFactorTokenRequired","message":"A sign in code has been sent to your email address"}`)
 	}
+	pds.mu.Unlock()
 	_, err := c.Connect(context.Background(), settings, testHandle, "main-password")
 	if publish.ErrorCode(err) != publish.CodeAuth || !strings.Contains(err.Error(), "App-Passwort") {
 		t.Fatalf("got %v", err)
 	}
+	pds.mu.Lock()
 	pds.override["com.atproto.server.createSession"] = func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"accessJwt": "a", "refreshJwt": "r", "did": testDID, "handle": testHandle, "active": false, "status": "suspended"})
 	}
+	pds.mu.Unlock()
 	_, err = c.Connect(context.Background(), settings, testHandle, appPassword)
 	if publish.ErrorCode(err) != publish.CodeAuth || !strings.Contains(err.Error(), "suspended") {
 		t.Fatalf("got %v", err)
@@ -685,12 +732,14 @@ func (s *attemptStore) ctx(number int) context.Context {
 // lost response created instead of posting it twice.
 func TestRetryOnAnotherInstanceFindsRecord(t *testing.T) {
 	c1, acc, pds, _ := setup(t, setupOpts{})
+	pds.mu.Lock()
 	pds.override["com.atproto.repo.createRecord"] = func(w http.ResponseWriter, r *http.Request) {
 		var in createRecordInput
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		pds.records = append(pds.records, map[string]any{"uri": postURI, "cid": "bafy", "value": in.Record})
 		xrpcError(w, 502, "")
 	}
+	pds.mu.Unlock()
 	var st attemptStore
 	pc := publish.PostContent{Text: "einmalig"}
 	if _, err := c1.Publish(st.ctx(1), acc, pc, "same"); !publish.IsTransient(err) {
@@ -699,15 +748,20 @@ func TestRetryOnAnotherInstanceFindsRecord(t *testing.T) {
 	if st.saves != 1 {
 		t.Fatalf("attempt state saved %d times", st.saves)
 	}
+	pds.mu.Lock()
 	delete(pds.override, "com.atproto.repo.createRecord")
+	pds.mu.Unlock()
 
 	c2 := New(Options{AllowInsecureHTTP: true, Now: func() time.Time { return now.Add(time.Hour) }})
 	res, err := c2.Publish(st.ctx(2), acc, pc, "same")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.ExternalID != postURI || len(pds.records) != 1 {
-		t.Fatalf("res=%+v records=%d calls=%v", res, len(pds.records), pds.calls)
+	pds.mu.Lock()
+	recLen := len(pds.records)
+	pds.mu.Unlock()
+	if res.ExternalID != postURI || recLen != 1 {
+		t.Fatalf("res=%+v records=%d", res, recLen)
 	}
 }
 
@@ -717,29 +771,39 @@ func TestRetryPersistsFreshCreatedAt(t *testing.T) {
 	c1, acc, pds, _ := setup(t, setupOpts{})
 	var st attemptStore
 	pc := publish.PostContent{Text: "später"}
+	pds.mu.Lock()
 	pds.createStatus = []int{429}
+	pds.mu.Unlock()
 	if _, err := c1.Publish(st.ctx(1), acc, pc, "k"); !publish.IsTransient(err) {
 		t.Fatalf("got %v", err)
 	}
 	// Second attempt on another instance: nothing found, a fresh createdAt
 	// is saved before the record is created (the response is lost).
 	c2 := New(Options{AllowInsecureHTTP: true, Now: func() time.Time { return now.Add(time.Hour) }})
+	pds.mu.Lock()
 	pds.override["com.atproto.repo.createRecord"] = func(w http.ResponseWriter, r *http.Request) {
 		var in createRecordInput
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		pds.records = append(pds.records, map[string]any{"uri": postURI, "cid": "bafy", "value": in.Record})
 		xrpcError(w, 502, "")
 	}
+	pds.mu.Unlock()
 	if _, err := c2.Publish(st.ctx(2), acc, pc, "k"); !publish.IsTransient(err) {
 		t.Fatalf("got %v", err)
 	}
+	pds.mu.Lock()
 	delete(pds.override, "com.atproto.repo.createRecord")
-	if got := pds.records[0]["value"].(Post).CreatedAt; got != "2026-12-07T11:00:00.000Z" {
+	got := pds.records[0]["value"].(Post).CreatedAt
+	pds.mu.Unlock()
+	if got != "2026-12-07T11:00:00.000Z" {
 		t.Fatalf("createdAt %s", got)
 	}
 	c3 := New(Options{AllowInsecureHTTP: true, Now: func() time.Time { return now.Add(2 * time.Hour) }})
 	res, err := c3.Publish(st.ctx(3), acc, pc, "k")
-	if err != nil || res.ExternalID != postURI || len(pds.records) != 1 {
-		t.Fatalf("res=%+v err=%v records=%d", res, err, len(pds.records))
+	pds.mu.Lock()
+	recLen := len(pds.records)
+	pds.mu.Unlock()
+	if err != nil || res.ExternalID != postURI || recLen != 1 {
+		t.Fatalf("res=%+v err=%v records=%d", res, err, recLen)
 	}
 }

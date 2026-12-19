@@ -71,7 +71,7 @@ func WorkerHandler(rdb redis.UniversalClient, reg *prometheus.Registry) http.Han
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		if err := rdb.Ping(ctx).Err(); err != nil {
+		if rdb == nil || rdb.Ping(ctx).Err() != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "unavailable", "checks": map[string]string{"redis": "unavailable"}})
 			return
 		}

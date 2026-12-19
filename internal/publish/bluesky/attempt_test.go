@@ -65,10 +65,12 @@ func TestPublishAttemptStateFailures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			off := false
 			c, acc, pds, _ := setup(t, setupOpts{settings: &Settings{LinkCard: &off}})
+			pds.mu.Lock()
 			pds.records = tt.records
 			for k, h := range tt.override {
 				pds.override[k] = h
 			}
+			pds.mu.Unlock()
 			state := tt.state
 			at := publish.Attempt{Number: 2, State: state, SaveState: func(_ context.Context, s json.RawMessage) error {
 				if tt.saveFails {
@@ -79,7 +81,9 @@ func TestPublishAttemptStateFailures(t *testing.T) {
 			}}
 			res, err := c.Publish(publish.WithAttempt(context.Background(), at), acc, publish.PostContent{Text: text}, "key")
 			noLeak(t, err)
+			pds.mu.Lock()
 			creates := pds.calls["com.atproto.repo.createRecord"]
+			pds.mu.Unlock()
 			if creates != tt.wantCreate {
 				t.Fatalf("createRecord calls %d, want %d", creates, tt.wantCreate)
 			}

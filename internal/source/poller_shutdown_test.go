@@ -32,7 +32,35 @@ CREATE TRIGGER slow_item BEFORE INSERT ON source_item FOR EACH ROW EXECUTE FUNCT
 	if err := st.CreateSource(context.Background(), src); err != nil {
 		t.Fatal(err)
 	}
-	time.AfterFunc(500*time.Millisecond, cancel)
+	// Cancel once post-1 is committed and post-2 has entered pg_sleep(5),
+	// so the test does not depend on fixed wall-clock startup timing.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if ctx.Err() != nil {
+				return
+			}
+			items, err := st.ListSourceItems(ctx, src.ID, 10)
+			if err == nil && len(items) >= 1 {
+				timer := time.NewTimer(150 * time.Millisecond)
+				select {
+				case <-timer.C:
+					cancel()
+				case <-ctx.Done():
+					timer.Stop()
+				}
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 	if _, err := p.PollNow(ctx, src.ID); err == nil {
 		t.Fatal("expected the poll to be cancelled")
 	}

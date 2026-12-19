@@ -613,7 +613,7 @@ func TestS3RetryAndEnhancedRedaction(t *testing.T) {
 	pngPayload := makeValidPNG(12, 12)
 	wantHash := sha256Hex(pngPayload)
 	var attempts atomic.Int32
-	var receivedBody []byte
+	var receivedBody atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := attempts.Add(1)
 		body, err := io.ReadAll(r.Body)
@@ -637,7 +637,7 @@ func TestS3RetryAndEnhancedRedaction(t *testing.T) {
 			w.Header().Set("Retry-After", "0")
 			http.Error(w, "rate limited", http.StatusTooManyRequests)
 		default:
-			receivedBody = body
+			receivedBody.Store(bytes.Clone(body))
 			w.WriteHeader(http.StatusOK)
 		}
 	}))
@@ -660,7 +660,8 @@ func TestS3RetryAndEnhancedRedaction(t *testing.T) {
 	if got := attempts.Load(); got != 3 {
 		t.Fatalf("attempts = %d, want 3", got)
 	}
-	if !bytes.Equal(receivedBody, pngPayload) {
+	gotBody, _ := receivedBody.Load().([]byte)
+	if !bytes.Equal(gotBody, pngPayload) {
 		t.Fatal("replayed body did not match original payload")
 	}
 

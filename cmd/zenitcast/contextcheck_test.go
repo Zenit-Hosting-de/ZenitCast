@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -101,10 +102,16 @@ func TestCheckContextFeedStdinAndUsage(t *testing.T) {
 
 func TestCheckContextFeedURLWithKey(t *testing.T) {
 	const key = "s3cr3t-feed-key"
-	var gotAuth string
+	var (
+		authMu  sync.Mutex
+		gotAuth string
+	)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		if gotAuth != "Bearer "+key {
+		auth := r.Header.Get("Authorization")
+		authMu.Lock()
+		gotAuth = auth
+		authMu.Unlock()
+		if auth != "Bearer "+key {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -119,8 +126,11 @@ func TestCheckContextFeedURLWithKey(t *testing.T) {
 	if err := checkContextFeed([]string{srv.URL, "--key-env", "ZC_TEST_FEED_KEY"}, nil, &out, opts, checkNow); err != nil {
 		t.Fatalf("check: %v\n%s", err, out.String())
 	}
-	if gotAuth != "Bearer "+key || !strings.Contains(out.String(), "Ergebnis: OK") {
-		t.Fatalf("auth %q, output:\n%s", gotAuth, out.String())
+	authMu.Lock()
+	lastAuth := gotAuth
+	authMu.Unlock()
+	if lastAuth != "Bearer "+key || !strings.Contains(out.String(), "Ergebnis: OK") {
+		t.Fatalf("auth %q, output:\n%s", lastAuth, out.String())
 	}
 	if strings.Contains(out.String(), key) {
 		t.Fatal("output contains the key")

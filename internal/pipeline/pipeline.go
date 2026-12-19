@@ -94,14 +94,19 @@ type Options struct {
 	// BackgroundLimit caps the background knowledge from context feeds
 	// in one prompt (characters; default DefaultBackgroundLimit).
 	BackgroundLimit int
-	Logger          *slog.Logger
+	// OnDraftSubmitted (optional) is invoked best-effort after a pipeline
+	// draft is submitted for review (status IN_REVIEW). It is nil-safe,
+	// recovers panics, and never fails draft generation.
+	OnDraftSubmitted func(ctx context.Context, draft *domain.PlatformDraft)
+	Logger           *slog.Logger
 }
 
 // Service runs the idea and draft flows.
 type Service struct {
-	opts Options
-	st   *store.Store
-	log  *slog.Logger
+	opts             Options
+	st               *store.Store
+	log              *slog.Logger
+	onDraftSubmitted func(ctx context.Context, draft *domain.PlatformDraft)
 }
 
 // New validates the options.
@@ -124,7 +129,62 @@ func New(opts Options) (*Service, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &Service{opts: opts, st: opts.Store, log: opts.Logger.With("component", "pipeline")}, nil
+	return &Service{
+		opts:             opts,
+		st:               opts.Store,
+		log:              opts.Logger.With("component", "pipeline"),
+		onDraftSubmitted: opts.OnDraftSubmitted,
+	}, nil
+}
+
+// notifyDraftSubmitted invokes OnDraftSubmitted best-effort with a detached
+// context and a cloned draft snapshot. A nil hook or nil draft is a no-op, and
+// callback panics are recovered so generation never fails.
+func (s *Service) notifyDraftSubmitted(ctx context.Context, draft *domain.PlatformDraft) {
+	if s == nil || draft == nil {
+		return
+	}
+	cb := s.onDraftSubmitted
+	if cb == nil {
+		cb = s.opts.OnDraftSubmitted
+	}
+	if cb == nil {
+		return
+	}
+	cp := cloneDraft(draft)
+	notifyCtx := context.WithoutCancel(ctx)
+	defer func() {
+		if r := recover(); r != nil && s.log != nil {
+			s.log.Warn("OnDraftSubmitted callback panicked", "draft", cp.ID, "panic", r)
+		}
+	}()
+	cb(notifyCtx, &cp)
+}
+
+func cloneDraft(d *domain.PlatformDraft) domain.PlatformDraft {
+	cp := *d
+	if d.AccountID != nil {
+		id := *d.AccountID
+		cp.AccountID = &id
+	}
+	if d.LLMJobID != nil {
+		id := *d.LLMJobID
+		cp.LLMJobID = &id
+	}
+	if d.ApprovedVersion != nil {
+		v := *d.ApprovedVersion
+		cp.ApprovedVersion = &v
+	}
+	if d.Hashtags != nil {
+		cp.Hashtags = append([]string(nil), d.Hashtags...)
+	}
+	if d.Media != nil {
+		cp.Media = append([]byte(nil), d.Media...)
+	}
+	if d.Warnings != nil {
+		cp.Warnings = append([]domain.Warning(nil), d.Warnings...)
+	}
+	return cp
 }
 
 // Prompts returns the prompt builder.
@@ -819,7 +879,9 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 		return nil
 	}
 
-	return s.st.WithTx(ctx, func(q *store.Store) error {
+	var submitted []*domain.PlatformDraft
+	err = s.st.WithTx(ctx, func(q *store.Store) error {
+		submitted = nil
 		// Hold the campaign key while the drafts are stored and use the slug
 		// as it is now: a slug change waits for this transaction and then
 		// sees the drafts with links, or it ran first and the links get the
@@ -875,17 +937,27 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 			if err := q.CreateDraft(ctx, d); err != nil {
 				return err
 			}
-			if _, err := rv.Submit(ctx, d.ID, ActorPipeline); err != nil {
+			sub, err := rv.Submit(ctx, d.ID, ActorPipeline)
+			if err != nil {
 				return fmt.Errorf("submit draft: %w", err)
 			}
 			if autoApprove && d.Selected && len(d.Warnings) == 0 {
 				if _, err := rv.AutoApprove(ctx, d.ID, "Automatisch freigegeben (Quelle mit Auto-Freigabe)"); err != nil {
 					return fmt.Errorf("auto-approve draft: %w", err)
 				}
+				continue
 			}
+			submitted = append(submitted, sub)
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, d := range submitted {
+		s.notifyDraftSubmitted(ctx, d)
+	}
+	return nil
 }
 
 // cleanText trims the text and replaces a link the model wrote anyway
@@ -1121,7 +1193,9 @@ func (s *Service) HandleRewrite(ctx context.Context, job domain.LLMJob, res jobs
 	if corr.Hint != "" {
 		comment += ": " + truncate(corr.Hint, 500)
 	}
+	var submitted *domain.PlatformDraft
 	err = s.st.WithTx(ctx, func(q *store.Store) error {
+		submitted = nil
 		cur, err := q.GetDraftForUpdate(ctx, d.ID)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
@@ -1158,9 +1232,11 @@ func (s *Service) HandleRewrite(ctx context.Context, job domain.LLMJob, res jobs
 			return err
 		}
 		if upd.Status == domain.DraftDraft {
-			if _, err := rv.Submit(ctx, d.ID, actor); err != nil {
+			sub, err := rv.Submit(ctx, d.ID, actor)
+			if err != nil {
 				return err
 			}
+			submitted = sub
 		}
 		return nil
 	})
@@ -1168,7 +1244,13 @@ func (s *Service) HandleRewrite(ctx context.Context, job domain.LLMJob, res jobs
 		s.log.Info("draft can no longer be rewritten", "job", job.ID, "draft", d.ID, "err", err)
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if submitted != nil {
+		s.notifyDraftSubmitted(ctx, submitted)
+	}
+	return nil
 }
 
 // draftOrigin returns the drafts or draft-variants job that created a draft

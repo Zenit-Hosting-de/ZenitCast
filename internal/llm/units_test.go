@@ -3,6 +3,7 @@ package llm
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -162,11 +163,11 @@ func TestBuildEnv(t *testing.T) {
 	if !strings.Contains(got, "A=2") || strings.Contains(got, "PATH=x") || strings.Contains(got, "B=C") {
 		t.Fatalf("env %s", got)
 	}
-	if !strings.Contains(got, "HOME=/d/cli-home") || !strings.Contains(got, "PATH=/d/tools/bin:") {
+	if !strings.Contains(got, "HOME="+CLIHomeDir("/d")) || !strings.Contains(got, "PATH="+ToolsBinDir("/d")+string(os.PathListSeparator)) {
 		t.Fatalf("env %s", got)
 	}
 	ie := strings.Join(InstallEnv("/d", map[string]string{"V": "1"}), ";")
-	if !strings.Contains(ie, "ZENITCAST_TOOLS_BIN=/d/tools/bin") || !strings.Contains(ie, "V=1") {
+	if !strings.Contains(ie, "ZENITCAST_TOOLS_BIN="+ToolsBinDir("/d")) || !strings.Contains(ie, "V=1") {
 		t.Fatalf("install env %s", ie)
 	}
 }

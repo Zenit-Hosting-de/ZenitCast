@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -217,10 +218,9 @@ func TestCompleteOAuthNoPages(t *testing.T) {
 func TestCompleteOAuthPagination(t *testing.T) {
 	f, srv := newFake(t)
 	f.on("POST /oauth/access_token", jsonReply(`{"access_token":"`+longToken+`"}`))
-	n := 0
+	var n atomic.Int32
 	f.on("GET /me/accounts", func(w http.ResponseWriter, r *http.Request) {
-		n++
-		if n == 1 {
+		if n.Add(1) == 1 {
 			jsonReply(`{"data":[{"id":"1","name":"A","access_token":"tok-a"}],"paging":{"cursors":{"after":"cur"},"next":"https://graph.example/next"}}`)(w, r)
 			return
 		}
@@ -230,8 +230,8 @@ func TestCompleteOAuthPagination(t *testing.T) {
 		jsonReply(`{"data":[{"id":"2","name":"B","access_token":"tok-b"}]}`)(w, r)
 	})
 	res, err := newConn(srv).CompleteOAuth(context.Background(), json.RawMessage(`{"pageId":"2"}`), nil, redirectURI, authCode)
-	if err != nil || n != 2 {
-		t.Fatalf("err %v n %d", err, n)
+	if err != nil || n.Load() != 2 {
+		t.Fatalf("err %v n %d", err, n.Load())
 	}
 	var st Settings
 	_ = json.Unmarshal(res.Settings, &st)

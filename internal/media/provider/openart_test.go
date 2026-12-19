@@ -17,8 +17,7 @@ func TestOpenArtImageVideoAndErrors(t *testing.T) {
 	var pollCount atomic.Int32
 	var sawI2V atomic.Bool
 
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/v1/") && r.Header.Get("Authorization") != "Bearer "+apiKey {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"bad key ` + apiKey + `"}`))
@@ -34,7 +33,7 @@ func TestOpenArtImageVideoAndErrors(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":"slow down ` + apiKey + `"}`))
 			case "html":
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"url": srv.URL + "/bad.html"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"url": "http://" + r.Host + "/bad.html"})
 			default:
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -57,7 +56,7 @@ func TestOpenArtImageVideoAndErrors(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": "job-1", "status": "processing"})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "job-1", "status": "completed", "video_url": srv.URL + "/vid.mp4"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "job-1", "status": "completed", "video_url": "http://" + r.Host + "/vid.mp4"})
 		case "/vid.mp4":
 			w.Header().Set("Content-Type", "video/mp4")
 			_, _ = w.Write(testMP4)

@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -33,6 +35,7 @@ func setup(t *testing.T, h http.HandlerFunc) (*Connector, publish.Account, strin
 }
 
 func TestPublishSuccess(t *testing.T) {
+	var mu sync.Mutex
 	var body statusBody
 	c, acc, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/statuses" {
@@ -45,7 +48,9 @@ func TestPublishSuccess(t *testing.T) {
 			t.Errorf("Authorization = %q", got)
 		}
 		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
 		_ = json.Unmarshal(b, &body)
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"id":"1101","url":"https://social.example/@me/1101","uri":"https://social.example/users/me/statuses/1101"}`))
 	})
 	res, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Neu", LinkURL: "https://ex.com", Hashtags: []string{"news"}}, "pub-123")
@@ -55,8 +60,11 @@ func TestPublishSuccess(t *testing.T) {
 	if res.ExternalID != "1101" || res.URL != "https://social.example/@me/1101" {
 		t.Fatalf("res %+v", res)
 	}
-	if body.Status != "Neu\n\nhttps://ex.com\n\n#news" || body.Visibility != "unlisted" || body.Language != "de" {
-		t.Fatalf("body %+v", body)
+	mu.Lock()
+	gotBody := body
+	mu.Unlock()
+	if gotBody.Status != "Neu\n\nhttps://ex.com\n\n#news" || gotBody.Visibility != "unlisted" || gotBody.Language != "de" {
+		t.Fatalf("body %+v", gotBody)
 	}
 }
 
@@ -102,22 +110,28 @@ func TestPublishErrors(t *testing.T) {
 
 func TestIdempotentRetry(t *testing.T) {
 	// Emulates the instance: same key returns the same status.
+	var mu sync.Mutex
 	seen := map[string]string{}
 	n := 0
 	c, acc, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Idempotency-Key")
+		mu.Lock()
 		id, ok := seen[key]
 		if !ok {
 			n++
 			id = string(rune('0' + n))
 			seen[key] = id
 		}
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"id":"` + id + `"}`))
 	})
 	a, _ := c.Publish(context.Background(), acc, publish.PostContent{Text: "x"}, "same")
 	b, _ := c.Publish(context.Background(), acc, publish.PostContent{Text: "x"}, "same")
-	if a.ExternalID != b.ExternalID || n != 1 {
-		t.Fatalf("a=%v b=%v n=%d", a, b, n)
+	mu.Lock()
+	gotN := n
+	mu.Unlock()
+	if a.ExternalID != b.ExternalID || gotN != 1 {
+		t.Fatalf("a=%v b=%v n=%d", a, b, gotN)
 	}
 }
 
@@ -139,11 +153,11 @@ func TestValidate(t *testing.T) {
 }
 
 func TestPublishTooLongIsRejectedLocally(t *testing.T) {
-	called := false
-	c, acc, _ := setup(t, func(http.ResponseWriter, *http.Request) { called = true })
+	var called atomic.Bool
+	c, acc, _ := setup(t, func(http.ResponseWriter, *http.Request) { called.Store(true) })
 	_, err := c.Publish(context.Background(), acc, publish.PostContent{Text: strings.Repeat("a", 501)}, "k")
-	if publish.ErrorCode(err) != publish.CodeInvalidContent || called {
-		t.Fatalf("err=%v called=%v", err, called)
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || called.Load() {
+		t.Fatalf("err=%v called=%v", err, called.Load())
 	}
 }
 

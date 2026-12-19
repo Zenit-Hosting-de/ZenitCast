@@ -108,8 +108,8 @@ func TestRefreshOn401BypassesSameTokenInRotationCache(t *testing.T) {
 	if err != nil || res.ExternalID != "55" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	if tokenCalls != 1 || tweetCalls != 2 {
-		t.Fatalf("tokenCalls=%d tweetCalls=%d, want 1 and 2", tokenCalls, tweetCalls)
+	if tc, twc := atomic.LoadInt32(&tokenCalls), atomic.LoadInt32(&tweetCalls); tc != 1 || twc != 2 {
+		t.Fatalf("tokenCalls=%d tweetCalls=%d, want 1 and 2", tc, twc)
 	}
 }
 
@@ -144,8 +144,8 @@ func TestRefreshReloadCachesForSameProcess(t *testing.T) {
 	if _, err := c.RefreshCredentials(context.Background(), acc); err != nil {
 		t.Fatal(err)
 	}
-	if tokenCalls != 1 || reloadCalls != 1 {
-		t.Fatalf("tokenCalls=%d reloadCalls=%d, want 1 and 1", tokenCalls, reloadCalls)
+	if tc, rc := atomic.LoadInt32(&tokenCalls), atomic.LoadInt32(&reloadCalls); tc != 1 || rc != 1 {
+		t.Fatalf("tokenCalls=%d reloadCalls=%d, want 1 and 1", tc, rc)
 	}
 }
 

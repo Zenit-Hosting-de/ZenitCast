@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,9 +71,9 @@ func TestPublishInstagramResume(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f, srv := newFake(t)
-			var created, published int
+			var created, published atomic.Int32
 			f.on("POST /"+igID+"/media", func(w http.ResponseWriter, r *http.Request) {
-				created++
+				created.Add(1)
 				jsonReply(`{"id":"950"}`)(w, r)
 			})
 			f.on("GET /950", jsonReply(`{"status_code":"FINISHED"}`))
@@ -83,7 +84,7 @@ func TestPublishInstagramResume(t *testing.T) {
 				f.on("GET /"+igID+"/media", tt.mediaList)
 			}
 			f.on("POST /"+igID+"/media_publish", func(w http.ResponseWriter, r *http.Request) {
-				published++
+				published.Add(1)
 				if got := r.PostForm.Get("creation_id"); got != "950" {
 					t.Errorf("creation_id %q", got)
 				}
@@ -104,12 +105,12 @@ func TestPublishInstagramResume(t *testing.T) {
 			} else if err != nil || res.ExternalID != tt.wantID {
 				t.Fatalf("res %+v err %v, want id %s", res, err, tt.wantID)
 			}
-			if tt.wantNoPost && (created != 0 || published != 0) {
-				t.Fatalf("created=%d published=%d, want none", created, published)
+			if tt.wantNoPost && (created.Load() != 0 || published.Load() != 0) {
+				t.Fatalf("created=%d published=%d, want none", created.Load(), published.Load())
 			}
 			if tt.wantNew {
-				if created != 1 || published != 1 {
-					t.Fatalf("created=%d published=%d, want 1/1", created, published)
+				if created.Load() != 1 || published.Load() != 1 {
+					t.Fatalf("created=%d published=%d, want 1/1", created.Load(), published.Load())
 				}
 				if string(saved) != `{"containerId":"950"}` {
 					t.Fatalf("saved state %s", saved)

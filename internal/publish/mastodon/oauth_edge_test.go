@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -143,13 +144,13 @@ func TestBeginOAuthAppCache(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			regs := 0
+			var regs atomic.Int32
 			base := instanceServer(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/api/v1/apps" {
 					t.Errorf("unexpected %s", r.URL.Path)
 					return
 				}
-				regs++
+				regs.Add(1)
 				_, _ = w.Write([]byte(tt.register))
 			})
 			ctx := context.Background()
@@ -160,8 +161,8 @@ func TestBeginOAuthAppCache(t *testing.T) {
 			c := New(Options{AllowInsecureHTTP: true, Apps: store})
 			settings, _ := json.Marshal(Settings{InstanceURL: base + "/"})
 			begin, err := c.BeginOAuth(ctx, settings, redirect, "st")
-			if regs != tt.wantRegs {
-				t.Fatalf("registrations %d, want %d", regs, tt.wantRegs)
+			if int(regs.Load()) != tt.wantRegs {
+				t.Fatalf("registrations %d, want %d", regs.Load(), tt.wantRegs)
 			}
 			if tt.wantCode != "" {
 				if publish.ErrorCode(err) != tt.wantCode {

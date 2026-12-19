@@ -196,6 +196,7 @@ func TestPublishPreviewRunsOutsideSessionLockAndSkippedOnRetryHit(t *testing.T) 
 		}
 	case <-time.After(2 * time.Second):
 		close(release)
+		<-done
 		t.Fatal("TestConnection blocked on session lock during Preview")
 	}
 	close(release)
@@ -208,17 +209,22 @@ func TestPublishPreviewRunsOutsideSessionLockAndSkippedOnRetryHit(t *testing.T) 
 	c.previewer = prev2
 	pc := publish.PostContent{Text: "hi", LinkURL: "https://example.com"}
 	createdAt := "2026-12-07T09:00:00.000Z"
+	pds.mu.Lock()
 	pds.records = []map[string]any{
 		{"uri": postURI, "cid": "c1", "value": map[string]any{"text": BuildRichText(pc.Render(), true).Text, "createdAt": createdAt}},
 	}
+	pds.mu.Unlock()
 	stJSON, _ := json.Marshal(attemptState{CreatedAt: createdAt})
 	at := publish.Attempt{Number: 2, State: stJSON, SaveState: func(context.Context, json.RawMessage) error { return nil }}
 	res, err := c.Publish(publish.WithAttempt(context.Background(), at), acc, pc, "k2")
 	if err != nil || res.ExternalID != postURI {
 		t.Fatalf("retry res=%+v err=%v", res, err)
 	}
-	if prev2.calls != 0 {
-		t.Fatalf("Preview called %d times on retry hit, want 0", prev2.calls)
+	prev2.mu.Lock()
+	prev2Calls := prev2.calls
+	prev2.mu.Unlock()
+	if prev2Calls != 0 {
+		t.Fatalf("Preview called %d times on retry hit, want 0", prev2Calls)
 	}
 }
 
@@ -286,11 +292,14 @@ func TestDIDFallbackAndEmptyDIDRejected(t *testing.T) {
 	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "hello"}, "k1"); err != nil {
 		t.Fatalf("publish with settings DID fallback: %v", err)
 	}
-	if pds.refreshes != 0 || pds.sessions != 0 {
-		t.Fatalf("unexpected renewal: refreshes=%d sessions=%d", pds.refreshes, pds.sessions)
+	pds.mu.Lock()
+	refreshes, sessions, repo := pds.refreshes, pds.sessions, pds.createdBody.Repo
+	pds.mu.Unlock()
+	if refreshes != 0 || sessions != 0 {
+		t.Fatalf("unexpected renewal: refreshes=%d sessions=%d", refreshes, sessions)
 	}
-	if pds.createdBody.Repo != testDID {
-		t.Fatalf("repo = %q, want %q", pds.createdBody.Repo, testDID)
+	if repo != testDID {
+		t.Fatalf("repo = %q, want %q", repo, testDID)
 	}
 
 	// Both creds.DID and settings.DID empty: reject cleanly without calling createRecord/listRecords.
@@ -301,8 +310,11 @@ func TestDIDFallbackAndEmptyDIDRejected(t *testing.T) {
 	if publish.ErrorCode(err) != publish.CodeInvalidAccount || publish.IsTransient(err) {
 		t.Fatalf("empty DID createRecord: err=%v, want permanent CodeInvalidAccount", err)
 	}
-	if pds2.calls["com.atproto.repo.createRecord"] != 0 {
-		t.Fatalf("createRecord called %d times with empty DID", pds2.calls["com.atproto.repo.createRecord"])
+	pds2.mu.Lock()
+	createCalls := pds2.calls["com.atproto.repo.createRecord"]
+	pds2.mu.Unlock()
+	if createCalls != 0 {
+		t.Fatalf("createRecord called %d times with empty DID", createCalls)
 	}
 
 	// Retry path with empty DID must also reject before listRecords.
@@ -312,8 +324,11 @@ func TestDIDFallbackAndEmptyDIDRejected(t *testing.T) {
 	if publish.ErrorCode(err) != publish.CodeInvalidAccount || publish.IsTransient(err) {
 		t.Fatalf("empty DID listRecords: err=%v, want permanent CodeInvalidAccount", err)
 	}
-	if pds2.calls["com.atproto.repo.listRecords"] != 0 {
-		t.Fatalf("listRecords called %d times with empty DID", pds2.calls["com.atproto.repo.listRecords"])
+	pds2.mu.Lock()
+	listCalls := pds2.calls["com.atproto.repo.listRecords"]
+	pds2.mu.Unlock()
+	if listCalls != 0 {
+		t.Fatalf("listRecords called %d times with empty DID", listCalls)
 	}
 }
 
@@ -355,19 +370,23 @@ func TestConcurrentSessionRefreshSerializesAndSharesToken(t *testing.T) {
 	pds.mu.Lock()
 	refreshes, sessions := pds.refreshes, pds.sessions
 	pds.mu.Unlock()
-	if refreshes != 1 || sessions != 0 || persisted != 1 {
-		t.Fatalf("refreshes=%d sessions=%d persisted=%d, want 1/0/1", refreshes, sessions, persisted)
+	mu.Lock()
+	gotPersisted := persisted
+	mu.Unlock()
+	if refreshes != 1 || sessions != 0 || gotPersisted != 1 {
+		t.Fatalf("refreshes=%d sessions=%d persisted=%d, want 1/0/1", refreshes, sessions, gotPersisted)
 	}
 }
 
 func TestWithSessionCanceledWhileWaitingOnLock(t *testing.T) {
 	c, acc, pds, _ := setup(t, setupOpts{})
+	cfg := mustConfig(t, c, acc)
 	entered := make(chan struct{})
 	release := make(chan struct{})
 
 	done := make(chan error, 1)
 	go func() {
-		done <- c.withSession(context.Background(), acc, mustConfig(t, c, acc), func(*authState) error {
+		done <- c.withSession(context.Background(), acc, cfg, func(*authState) error {
 			close(entered)
 			<-release
 			return nil
@@ -378,23 +397,28 @@ func TestWithSessionCanceledWhileWaitingOnLock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	fnCalled := false
-	err := c.withSession(ctx, acc, mustConfig(t, c, acc), func(*authState) error {
+	err := c.withSession(ctx, acc, cfg, func(*authState) error {
 		fnCalled = true
 		return nil
 	})
 	if !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeNetwork || !errors.Is(err, context.Canceled) {
 		close(release)
+		<-done
 		t.Fatalf("pre-canceled got err=%v, want transient CodeNetwork wrapping context.Canceled", err)
 	}
-	if fnCalled || pds.refreshes != 0 || pds.sessions != 0 {
+	pds.mu.Lock()
+	refreshes, sessions := pds.refreshes, pds.sessions
+	pds.mu.Unlock()
+	if fnCalled || refreshes != 0 || sessions != 0 {
 		close(release)
-		t.Fatalf("pre-canceled fnCalled=%v refreshes=%d sessions=%d", fnCalled, pds.refreshes, pds.sessions)
+		<-done
+		t.Fatalf("pre-canceled fnCalled=%v refreshes=%d sessions=%d", fnCalled, refreshes, sessions)
 	}
 
 	// Context canceled while already blocked waiting for the session lock.
 	ctxWait, cancelWait := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancelWait()
-	err = c.withSession(ctxWait, acc, mustConfig(t, c, acc), func(*authState) error {
+	err = c.withSession(ctxWait, acc, cfg, func(*authState) error {
 		fnCalled = true
 		return nil
 	})
@@ -405,8 +429,11 @@ func TestWithSessionCanceledWhileWaitingOnLock(t *testing.T) {
 	if !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeNetwork || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("waiting cancel got err=%v, want transient CodeNetwork wrapping context.DeadlineExceeded", err)
 	}
-	if fnCalled || pds.refreshes != 0 || pds.sessions != 0 {
-		t.Fatalf("waiting cancel fnCalled=%v refreshes=%d sessions=%d", fnCalled, pds.refreshes, pds.sessions)
+	pds.mu.Lock()
+	refreshes, sessions = pds.refreshes, pds.sessions
+	pds.mu.Unlock()
+	if fnCalled || refreshes != 0 || sessions != 0 {
+		t.Fatalf("waiting cancel fnCalled=%v refreshes=%d sessions=%d", fnCalled, refreshes, sessions)
 	}
 }
 

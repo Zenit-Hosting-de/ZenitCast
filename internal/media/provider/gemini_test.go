@@ -45,8 +45,7 @@ func TestGeminiImagenVeoAndRedaction(t *testing.T) {
 	var dlSawKey atomic.Bool
 	var veoSawImage atomic.Bool
 
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("x-goog-api-key") != apiKey {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":{"message":"invalid key ` + apiKey + `"}}`))
@@ -90,7 +89,7 @@ func TestGeminiImagenVeoAndRedaction(t *testing.T) {
 				"response": map[string]any{
 					"generateVideoResponse": map[string]any{
 						"generatedSamples": []map[string]any{
-							{"video": map[string]any{"uri": srv.URL + "/files/video.mp4"}},
+							{"video": map[string]any{"uri": "http://" + r.Host + "/files/video.mp4"}},
 						},
 					},
 				},
@@ -155,11 +154,14 @@ func TestGeminiAuthPrecedenceAndUnconfigured(t *testing.T) {
 		bearer = "ya29.oauth-bearer-secret-999"
 		apiKey = "AIzaSyFallbackKeyShouldNotBeUsed"
 	)
+	var mu sync.Mutex
 	var sawAuth, sawAPIKey, sawUserProject string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		sawAuth = r.Header.Get("Authorization")
 		sawAPIKey = r.Header.Get("x-goog-api-key")
 		sawUserProject = r.Header.Get("x-goog-user-project")
+		mu.Unlock()
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":{"message":"rejected ` + bearer + `"}}`))
 	}))
@@ -176,14 +178,17 @@ func TestGeminiAuthPrecedenceAndUnconfigured(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error from 401")
 	}
-	if sawAuth != "Bearer "+bearer {
-		t.Fatalf("expected Authorization Bearer header, got %q", sawAuth)
+	mu.Lock()
+	gotAuth, gotAPIKey, gotUserProject := sawAuth, sawAPIKey, sawUserProject
+	mu.Unlock()
+	if gotAuth != "Bearer "+bearer {
+		t.Fatalf("expected Authorization Bearer header, got %q", gotAuth)
 	}
-	if sawAPIKey != "" {
-		t.Fatalf("expected x-goog-api-key to be omitted when AccessToken is set, got %q", sawAPIKey)
+	if gotAPIKey != "" {
+		t.Fatalf("expected x-goog-api-key to be omitted when AccessToken is set, got %q", gotAPIKey)
 	}
-	if sawUserProject != "my-gcp-project" {
-		t.Fatalf("expected x-goog-user-project=my-gcp-project, got %q", sawUserProject)
+	if gotUserProject != "my-gcp-project" {
+		t.Fatalf("expected x-goog-user-project=my-gcp-project, got %q", gotUserProject)
 	}
 	if strings.Contains(err.Error(), bearer) {
 		t.Fatalf("expected AccessToken redacted from error, got: %v", err)
@@ -191,6 +196,7 @@ func TestGeminiAuthPrecedenceAndUnconfigured(t *testing.T) {
 }
 
 func TestGeminiNanoBananaImageConfigAndReferenceImage(t *testing.T) {
+	var mu sync.Mutex
 	var gotBody struct {
 		Contents []struct {
 			Role  string           `json:"role"`
@@ -206,9 +212,23 @@ func TestGeminiNanoBananaImageConfigAndReferenceImage(t *testing.T) {
 		if r.URL.Path != "/v1beta/models/gemini-3-pro-image-preview:generateContent" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
-			t.Fatalf("decode body: %v", err)
+		var decoded struct {
+			Contents []struct {
+				Role  string           `json:"role"`
+				Parts []map[string]any `json:"parts"`
+			} `json:"contents"`
+			GenerationConfig struct {
+				ResponseModalities []string       `json:"responseModalities"`
+				ImageConfig        map[string]any `json:"imageConfig"`
+			} `json:"generationConfig"`
 		}
+		if err := json.NewDecoder(r.Body).Decode(&decoded); err != nil {
+			http.Error(w, "decode body: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		gotBody = decoded
+		mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"candidates": []map[string]any{
 				{"content": map[string]any{"parts": []map[string]any{
@@ -233,36 +253,48 @@ func TestGeminiNanoBananaImageConfigAndReferenceImage(t *testing.T) {
 	if out.MIMEType != "image/png" || out.Model != "gemini-3-pro-image-preview" {
 		t.Fatalf("unexpected output: %+v", out)
 	}
-	if len(gotBody.Contents) != 1 || gotBody.Contents[0].Role != "user" {
-		t.Fatalf("unexpected contents: %+v", gotBody.Contents)
+	mu.Lock()
+	bodySnap := gotBody
+	mu.Unlock()
+	if len(bodySnap.Contents) != 1 || bodySnap.Contents[0].Role != "user" {
+		t.Fatalf("unexpected contents: %+v", bodySnap.Contents)
 	}
-	if len(gotBody.Contents[0].Parts) != 2 {
-		t.Fatalf("expected 2 parts (inlineData + text), got %d", len(gotBody.Contents[0].Parts))
+	if len(bodySnap.Contents[0].Parts) != 2 {
+		t.Fatalf("expected 2 parts (inlineData + text), got %d", len(bodySnap.Contents[0].Parts))
 	}
-	inlineData, ok := gotBody.Contents[0].Parts[0]["inlineData"].(map[string]any)
+	inlineData, ok := bodySnap.Contents[0].Parts[0]["inlineData"].(map[string]any)
 	if !ok || inlineData["mimeType"] != "image/png" || inlineData["data"] != base64.StdEncoding.EncodeToString(testPNG) {
-		t.Fatalf("expected reference image inlineData as first part, got %+v", gotBody.Contents[0].Parts[0])
+		t.Fatalf("expected reference image inlineData as first part, got %+v", bodySnap.Contents[0].Parts[0])
 	}
-	textPart, _ := gotBody.Contents[0].Parts[1]["text"].(string)
+	textPart, _ := bodySnap.Contents[0].Parts[1]["text"].(string)
 	if !strings.Contains(textPart, "sunset cabin") || !strings.Contains(textPart, "Avoid: blurry") {
 		t.Fatalf("unexpected text part: %q", textPart)
 	}
-	if gotBody.GenerationConfig.ImageConfig["aspectRatio"] != "16:9" {
-		t.Fatalf("expected imageConfig.aspectRatio=16:9, got %+v", gotBody.GenerationConfig.ImageConfig)
+	if bodySnap.GenerationConfig.ImageConfig["aspectRatio"] != "16:9" {
+		t.Fatalf("expected imageConfig.aspectRatio=16:9, got %+v", bodySnap.GenerationConfig.ImageConfig)
 	}
 }
 
 func TestGeminiVeo31DefaultAndGenerateAudio(t *testing.T) {
+	var mu sync.Mutex
 	var sawPath string
 	var gotBody struct {
 		Instances  []map[string]any `json:"instances"`
 		Parameters map[string]any   `json:"parameters"`
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sawPath = r.URL.Path
-		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
-			t.Fatalf("decode body: %v", err)
+		var decoded struct {
+			Instances  []map[string]any `json:"instances"`
+			Parameters map[string]any   `json:"parameters"`
 		}
+		if err := json.NewDecoder(r.Body).Decode(&decoded); err != nil {
+			http.Error(w, "decode body: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		sawPath = r.URL.Path
+		gotBody = decoded
+		mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"name": "operations/veo31-op",
 			"done": true,
@@ -288,20 +320,24 @@ func TestGeminiVeo31DefaultAndGenerateAudio(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateVideo error: %v", err)
 	}
-	if sawPath != "/v1beta/models/veo-3.1-generate-preview:predictLongRunning" {
-		t.Fatalf("expected default veo-3.1-generate-preview path, got %q", sawPath)
+	mu.Lock()
+	gotPath := sawPath
+	bodySnap := gotBody
+	mu.Unlock()
+	if gotPath != "/v1beta/models/veo-3.1-generate-preview:predictLongRunning" {
+		t.Fatalf("expected default veo-3.1-generate-preview path, got %q", gotPath)
 	}
 	if out.Model != "veo-3.1-generate-preview" || out.MIMEType != "video/mp4" {
 		t.Fatalf("unexpected output: %+v", out)
 	}
-	if gotBody.Parameters["generateAudio"] != true {
-		t.Fatalf("expected parameters.generateAudio=true, got %+v", gotBody.Parameters)
+	if bodySnap.Parameters["generateAudio"] != true {
+		t.Fatalf("expected parameters.generateAudio=true, got %+v", bodySnap.Parameters)
 	}
-	if gotBody.Parameters["aspectRatio"] != "9:16" {
-		t.Fatalf("expected aspectRatio=9:16, got %+v", gotBody.Parameters)
+	if bodySnap.Parameters["aspectRatio"] != "9:16" {
+		t.Fatalf("expected aspectRatio=9:16, got %+v", bodySnap.Parameters)
 	}
-	if len(gotBody.Instances) != 1 || gotBody.Instances[0]["image"] == nil {
-		t.Fatalf("expected I2V image in instance, got %+v", gotBody.Instances)
+	if len(bodySnap.Instances) != 1 || bodySnap.Instances[0]["image"] == nil {
+		t.Fatalf("expected I2V image in instance, got %+v", bodySnap.Instances)
 	}
 }
 
@@ -434,8 +470,7 @@ func TestGeminiVertexAIRoutingAndPolling(t *testing.T) {
 func TestGeminiProgressUpdates(t *testing.T) {
 	const apiKey = "AIzaSyProgressSecretKey987654"
 	var polls atomic.Int32
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "imagen-3.0-generate-002:predict"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -464,7 +499,7 @@ func TestGeminiProgressUpdates(t *testing.T) {
 				"response": map[string]any{
 					"generateVideoResponse": map[string]any{
 						"generatedSamples": []map[string]any{
-							{"video": map[string]any{"uri": srv.URL + "/files/prog.mp4"}},
+							{"video": map[string]any{"uri": "http://" + r.Host + "/files/prog.mp4"}},
 						},
 					},
 				},

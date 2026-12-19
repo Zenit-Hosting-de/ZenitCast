@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,11 +29,14 @@ func setFastRetryBackoff(t *testing.T, d time.Duration) {
 func TestDoWithRetry_RetryAfterAndRecovery(t *testing.T) {
 	setFastRetryBackoff(t, 5*time.Millisecond)
 	var attempts atomic.Int32
+	var mu sync.Mutex
 	var seenBodies []string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
 		seenBodies = append(seenBodies, string(body))
+		mu.Unlock()
 		n := attempts.Add(1)
 		if n == 1 {
 			w.Header().Set("Retry-After", "0")
@@ -60,8 +65,11 @@ func TestDoWithRetry_RetryAfterAndRecovery(t *testing.T) {
 	if attempts.Load() != 2 {
 		t.Fatalf("expected 2 attempts, got %d", attempts.Load())
 	}
-	if len(seenBodies) != 2 || seenBodies[0] != `{"prompt":"hi"}` || seenBodies[1] != `{"prompt":"hi"}` {
-		t.Fatalf("POST body not replayed properly: %#v", seenBodies)
+	mu.Lock()
+	gotBodies := slices.Clone(seenBodies)
+	mu.Unlock()
+	if len(gotBodies) != 2 || gotBodies[0] != `{"prompt":"hi"}` || gotBodies[1] != `{"prompt":"hi"}` {
+		t.Fatalf("POST body not replayed properly: %#v", gotBodies)
 	}
 }
 

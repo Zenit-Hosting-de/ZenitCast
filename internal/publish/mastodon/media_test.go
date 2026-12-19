@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,7 +15,8 @@ import (
 )
 
 func TestPublishWithMediaAndPolling(t *testing.T) {
-	polls := 0
+	var mu sync.Mutex
+	var polls atomic.Int32
 	var gotStatus statusBody
 	var gotDesc string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -24,19 +27,25 @@ func TestPublishWithMediaAndPolling(t *testing.T) {
 			if err := r.ParseMultipartForm(1 << 20); err != nil {
 				t.Errorf("parse multipart: %v", err)
 			}
-			gotDesc = r.FormValue("description")
+			desc := r.FormValue("description")
+			mu.Lock()
+			gotDesc = desc
+			mu.Unlock()
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"id":"m42"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/media/m42":
-			polls++
-			if polls == 1 {
+			if polls.Add(1) == 1 {
 				w.WriteHeader(http.StatusPartialContent)
 				return
 			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"id":"m42"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/statuses":
-			_ = json.NewDecoder(r.Body).Decode(&gotStatus)
+			var st statusBody
+			_ = json.NewDecoder(r.Body).Decode(&st)
+			mu.Lock()
+			gotStatus = st
+			mu.Unlock()
 			_, _ = w.Write([]byte(`{"id":"999","url":"https://social.example/@me/999"}`))
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -59,11 +68,14 @@ func TestPublishWithMediaAndPolling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.ExternalID != "999" || gotDesc != "Folge 1" || polls != 2 {
-		t.Fatalf("res=%+v desc=%q polls=%d", res, gotDesc, polls)
+	mu.Lock()
+	desc, st := gotDesc, gotStatus
+	mu.Unlock()
+	if res.ExternalID != "999" || desc != "Folge 1" || polls.Load() != 2 {
+		t.Fatalf("res=%+v desc=%q polls=%d", res, desc, polls.Load())
 	}
-	if len(gotStatus.MediaIDs) != 1 || gotStatus.MediaIDs[0] != "m42" {
-		t.Fatalf("media_ids=%v", gotStatus.MediaIDs)
+	if len(st.MediaIDs) != 1 || st.MediaIDs[0] != "m42" {
+		t.Fatalf("media_ids=%v", st.MediaIDs)
 	}
 }
 
@@ -88,7 +100,7 @@ func TestValidateMaxMedia(t *testing.T) {
 }
 
 func TestMediaPollingTimeoutAndCancel(t *testing.T) {
-	polls := 0
+	var polls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/v2/instance" || r.URL.Path == "/api/v1/instance":
@@ -97,7 +109,7 @@ func TestMediaPollingTimeoutAndCancel(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"id":"m99"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/media/m99":
-			polls++
+			polls.Add(1)
 			w.WriteHeader(http.StatusPartialContent)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -118,16 +130,16 @@ func TestMediaPollingTimeoutAndCancel(t *testing.T) {
 	if !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeServer {
 		t.Fatalf("expected transient server timeout error, got %v", err)
 	}
-	if polls != 3 || !strings.Contains(err.Error(), "Zeitüberschreitung") {
-		t.Fatalf("polls=%d err=%v", polls, err)
+	if polls.Load() != 3 || !strings.Contains(err.Error(), "Zeitüberschreitung") {
+		t.Fatalf("polls=%d err=%v", polls.Load(), err)
 	}
 
 	// Already cancelled context aborts immediately without polling.
-	polls = 0
+	polls.Store(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	err = c.waitForMedia(ctx, session{base: srv.URL, token: accessToken}, "m99")
-	if !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeNetwork || polls != 0 {
-		t.Fatalf("cancelled waitForMedia: err=%v polls=%d", err, polls)
+	if !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeNetwork || polls.Load() != 0 {
+		t.Fatalf("cancelled waitForMedia: err=%v polls=%d", err, polls.Load())
 	}
 }

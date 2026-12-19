@@ -1,8 +1,10 @@
 package web
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -37,5 +39,107 @@ func TestSeparateMetrics(t *testing.T) {
 	WorkerHandler(e.srv.opts.Redis, srv.opts.Metrics).ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 	if rec.Code != 200 {
 		t.Fatalf("worker metrics: %d", rec.Code)
+	}
+}
+
+func TestMetricsNilSafe(t *testing.T) {
+	var nilMetrics *Metrics
+	nilMetrics.RecordDiscordInteraction("command", "ok")
+	nilMetrics.RecordMediaAutoSelect("ai")
+
+	zeroMetrics := &Metrics{}
+	zeroMetrics.RecordDiscordInteraction("ping", "ok")
+	zeroMetrics.RecordMediaAutoSelect("upload")
+}
+
+func TestMetricsCustomCountersAndBoundedLabels(t *testing.T) {
+	reg := NewMetricsRegistry()
+	m, err := newHTTPMetrics(reg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m.RecordDiscordInteraction("command", "ok")
+	m.RecordDiscordInteraction(" COMMAND ", " OK ")
+	m.RecordDiscordInteraction("approve", "forbidden")
+	m.RecordDiscordInteraction("user-id-12345", "unexpected-status")
+	m.RecordDiscordInteraction("", "")
+
+	m.RecordMediaAutoSelect("ai")
+	m.RecordMediaAutoSelect(" MCP ")
+	m.RecordMediaAutoSelect("upload")
+	m.RecordMediaAutoSelect("mux")
+	m.RecordMediaAutoSelect("unbounded-provider-999")
+	m.RecordMediaAutoSelect("")
+
+	rec := httptest.NewRecorder()
+	MetricsHandler(reg).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics scrape: %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`zenitcast_discord_interactions_total{kind="command",outcome="ok"} 2`,
+		`zenitcast_discord_interactions_total{kind="approve",outcome="forbidden"} 1`,
+		`zenitcast_discord_interactions_total{kind="other",outcome="other"} 2`,
+		`zenitcast_media_auto_select_total{source="ai"} 1`,
+		`zenitcast_media_auto_select_total{source="mcp"} 1`,
+		`zenitcast_media_auto_select_total{source="upload"} 1`,
+		`zenitcast_media_auto_select_total{source="mux"} 1`,
+		`zenitcast_media_auto_select_total{source="other"} 2`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing metric line %q in:\n%s", want, body)
+		}
+	}
+	for _, forbidden := range []string{"user-id-12345", "unexpected-status", "unbounded-provider-999"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("unbounded label value %q leaked into metrics output", forbidden)
+		}
+	}
+}
+
+func TestMetricsConcurrentRecording(t *testing.T) {
+	reg := NewMetricsRegistry()
+	m, err := newHTTPMetrics(reg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := MetricsHandler(reg)
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 25 {
+				m.RecordDiscordInteraction("component", "ok")
+				m.RecordMediaAutoSelect("ai")
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent scrape: %d", rec.Code)
+			}
+		}
+	}()
+	wg.Wait()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		`zenitcast_discord_interactions_total{kind="component",outcome="ok"} 200`,
+		`zenitcast_media_auto_select_total{source="ai"} 200`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing metric line %q in:\n%s", want, body)
+		}
 	}
 }

@@ -1183,16 +1183,17 @@ func (s *Server) discordInteractions(w http.ResponseWriter, r *http.Request) {
 
 // DiscordBotServiceDeps bundles dependencies for NewDiscordBotService.
 type DiscordBotServiceDeps struct {
-	Store     *store.Store
-	Vault     *Vault
-	Settings  *settings.Service
-	Review    *review.Service
-	Audit     *audit.Logger
-	Logger    *slog.Logger
-	PublicURL string
-	BaseURL   string
-	Now       func() time.Time
-	AllowAny  bool
+	Store       *store.Store
+	Vault       *Vault
+	Settings    *settings.Service
+	Review      *review.Service
+	Audit       *audit.Logger
+	QueueLister discordbot.ReviewQueueLister
+	Logger      *slog.Logger
+	PublicURL   string
+	BaseURL     string
+	Now         func() time.Time
+	AllowAny    bool
 }
 
 // NewDiscordBotService constructs a discordbot.Service backed by ZenitCast's
@@ -1214,15 +1215,16 @@ func NewDiscordBotService(deps DiscordBotServiceDeps) *discordbot.Service {
 		now:       nowFn,
 	}
 	return discordbot.NewService(discordbot.ServiceOptions{
-		Config:   adapter,
-		Status:   adapter,
-		Upcoming: adapter,
-		Ideas:    adapter,
-		Reviewer: adapter,
-		Audit:    adapter,
-		Poster:   adapter,
-		Logger:   deps.Logger,
-		Now:      nowFn,
+		Config:      adapter,
+		Status:      adapter,
+		Upcoming:    adapter,
+		Ideas:       adapter,
+		Reviewer:    adapter,
+		Audit:       adapter,
+		Poster:      adapter,
+		QueueLister: deps.QueueLister,
+		Logger:      deps.Logger,
+		Now:         nowFn,
 	})
 }
 

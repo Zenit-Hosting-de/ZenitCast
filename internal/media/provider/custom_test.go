@@ -16,8 +16,7 @@ func TestCustomProviderSyncAsyncAndBinary(t *testing.T) {
 	const apiKey = "custom-local-secret-42"
 	var polls atomic.Int32
 
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Comfy-Key") != "Token "+apiKey {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"bad token ` + apiKey + `"}`))
@@ -37,7 +36,7 @@ func TestCustomProviderSyncAsyncAndBinary(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"status": "running"})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "done", "output_url": srv.URL + "/out.mp4"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "done", "output_url": "http://" + r.Host + "/out.mp4"})
 		case "/out.mp4":
 			w.Header().Set("Content-Type", "video/mp4")
 			_, _ = w.Write(testMP4)

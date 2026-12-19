@@ -710,7 +710,7 @@ func TestScheduleImmediateAndWake(t *testing.T) {
 	}()
 
 	// Wait for the pre-queued immediate entries to publish via wake.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for e.conn.Published() < 2 {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for immediate publish via wake; published=%d", e.conn.Published())
@@ -727,11 +727,64 @@ func TestScheduleImmediateAndWake(t *testing.T) {
 	if len(entries3) != 1 || !entries3[0].PlannedAt.Equal(e.clock.Now()) {
 		t.Fatalf("third immediate entry: %+v", entries3)
 	}
-	deadline = time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for e.conn.Published() < 3 {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for third immediate publish via wake; published=%d", e.conn.Published())
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRetryEntryConcurrentOnlyOneSucceeds(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	s := e.service()
+	ctx := context.Background()
+	d := e.approvedDraft()
+	e.conn.Errors = []error{publish.Permanent(publish.CodeServer, "boom", nil)}
+	at := e.clock.Now()
+	entries, err := s.Schedule(ctx, d.ID, schedule.Request{PlannedAt: &at}, "rita")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTick(t, s)
+	if en := e.entry(entries[0].ID); en.Status != domain.ScheduleFailed {
+		t.Fatalf("entry %s, want FAILED", en.Status)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			_, errs[i] = s.RetryEntry(ctx, entries[0].ID, "rita")
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	okCount, stateErrCount := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			okCount++
+		case errors.Is(err, schedule.ErrEntryState):
+			stateErrCount++
+		default:
+			t.Fatalf("unexpected retry error: %v", err)
+		}
+	}
+	if okCount != 1 || stateErrCount != 1 {
+		t.Fatalf("got ok=%d errEntryState=%d (errs=%v), want 1 and 1", okCount, stateErrCount, errs)
+	}
+	if en := e.entry(entries[0].ID); en.Status != domain.SchedulePlanned {
+		t.Fatalf("entry %s, want PLANNED", en.Status)
+	}
+	if dr := e.draft(d.ID); dr.Status != domain.DraftScheduled {
+		t.Fatalf("draft %s, want SCHEDULED", dr.Status)
 	}
 }

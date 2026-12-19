@@ -164,8 +164,20 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 			return pipe.ValidateLocal(ctx, d)
 		},
 	})
+	discordBotSvc := web.NewDiscordBotService(web.DiscordBotServiceDeps{
+		Store:       st,
+		Vault:       vault,
+		Settings:    cfgSvc,
+		Review:      rv,
+		Audit:       auditLog,
+		QueueLister: &reviewQueueAdapter{st: st},
+		Logger:      log,
+		PublicURL:   cfg.PublicURL,
+		AllowAny:    o.AllowAnyWebhookHost,
+	})
+	draftNotifier := newDiscordDraftNotifier(st, vault, discordBotSvc, cfg.PublicURL, log)
 	pipe, err = pipeline.New(pipeline.Options{Store: st, Jobs: jobsClient, Config: cfgSvc, Review: rv,
-		Registry: registry, Logger: log})
+		Registry: registry, Logger: log, OnDraftSubmitted: draftNotifier.enqueue})
 	if err != nil {
 		return parts, err
 	}
@@ -266,17 +278,6 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Logger:    log,
 	})
 
-	discordBotSvc := web.NewDiscordBotService(web.DiscordBotServiceDeps{
-		Store:     st,
-		Vault:     vault,
-		Settings:  cfgSvc,
-		Review:    rv,
-		Audit:     auditLog,
-		Logger:    log,
-		PublicURL: cfg.PublicURL,
-		AllowAny:  o.AllowAnyWebhookHost,
-	})
-
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
@@ -294,6 +295,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	g.go_("scheduler", func() error { return ignoreCanceled(sched.Run(ctx)) })
 	g.go_("metrics", func() error { return ignoreCanceled(collector.Run(ctx)) })
 	g.go_("autopilot", func() error { return ignoreCanceled(autopilotSvc.Run(ctx)) })
+	g.go_("discord-notify", func() error { draftNotifier.run(ctx); return nil })
 	if o.JobRecoveryInterval >= 0 {
 		g.go_("job-recovery", func() error {
 			jobsClient.RunRecovery(ctx, jobs.RecoveryOptions{Interval: o.JobRecoveryInterval})

@@ -228,8 +228,8 @@ func TestConcurrentRefreshSharesRotation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if tokenCalls != 1 {
-		t.Fatalf("token calls %d", tokenCalls)
+	if got := atomic.LoadInt32(&tokenCalls); got != 1 {
+		t.Fatalf("token calls %d", got)
 	}
 }
 

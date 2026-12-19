@@ -48,6 +48,16 @@ func DefaultCommands() []ApplicationCommand {
 				},
 				{
 					Type:        CommandOptionTypeSubCommand,
+					Name:        "queue",
+					Description: "Zeigt bis zu 5 Entwürfe, die auf Freigabe warten",
+				},
+				{
+					Type:        CommandOptionTypeSubCommand,
+					Name:        "next",
+					Description: "Zeigt die nächsten 5 geplanten Veröffentlichungen",
+				},
+				{
+					Type:        CommandOptionTypeSubCommand,
 					Name:        "idea",
 					Description: "Erstellt eine neue Content-Idee",
 					Options: []CommandOption{
@@ -62,8 +72,8 @@ func DefaultCommands() []ApplicationCommand {
 				},
 				{
 					Type:        CommandOptionTypeSubCommand,
-					Name:        "next",
-					Description: "Zeigt die nächsten 5 geplanten Veröffentlichungen",
+					Name:        "help",
+					Description: "Zeigt eine Kurzübersicht aller ZenitCast-Befehle",
 				},
 			},
 		},

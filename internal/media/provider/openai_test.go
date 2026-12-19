@@ -14,8 +14,7 @@ import (
 func TestOpenAIImageAudioVideoAndVoices(t *testing.T) {
 	const apiKey = "sk-test-openai-secret-123456"
 
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/v1/") && r.Header.Get("Authorization") != "Bearer "+apiKey {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":{"message":"bad auth ` + apiKey + `"}}`))
@@ -28,7 +27,7 @@ func TestOpenAIImageAudioVideoAndVoices(t *testing.T) {
 			switch body["prompt"] {
 			case "by-url":
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"data": []map[string]any{{"url": srv.URL + "/img.png"}},
+					"data": []map[string]any{{"url": "http://" + r.Host + "/img.png"}},
 				})
 			case "429":
 				w.WriteHeader(http.StatusTooManyRequests)
@@ -54,7 +53,7 @@ func TestOpenAIImageAudioVideoAndVoices(t *testing.T) {
 		case "/v1/videos/generations":
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "queued", "id": "vid-1"})
 		case "/v1/videos/generations/vid-1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "url": srv.URL + "/v.mp4"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "url": "http://" + r.Host + "/v.mp4"})
 		case "/v.mp4":
 			w.Header().Set("Content-Type", "video/mp4")
 			_, _ = w.Write(testMP4)

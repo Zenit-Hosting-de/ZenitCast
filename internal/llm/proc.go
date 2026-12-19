@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -192,15 +191,15 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 	}
 
 	cmd := &exec.Cmd{
-		Path:        bin,
-		Args:        spec.Argv,
-		Dir:         spec.Dir,
-		Env:         spec.Env,
-		Stdin:       spec.Stdin,
-		Stdout:      outW,
-		Stderr:      errW,
-		SysProcAttr: &syscall.SysProcAttr{Setpgid: true},
+		Path:   bin,
+		Args:   spec.Argv,
+		Dir:    spec.Dir,
+		Env:    spec.Env,
+		Stdin:  spec.Stdin,
+		Stdout: outW,
+		Stderr: errW,
 	}
+	configureProcessGroup(cmd)
 	if cmd.Env == nil {
 		cmd.Env = []string{}
 	}
@@ -217,7 +216,7 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 	}
 	outW.Close()
 	errW.Close()
-	pgid := cmd.Process.Pid
+	proc := cmd.Process
 
 	stdout := &headBuffer{max: spec.MaxStdout}
 	stderr := &tailBuffer{max: spec.MaxStderr}
@@ -253,13 +252,13 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 			}
 			mu.Unlock()
 		}
-		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+		terminateProcess(proc)
 		graceTimer := time.NewTimer(spec.KillGrace)
 		defer graceTimer.Stop()
 		select {
 		case <-done:
 		case <-graceTimer.C:
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			killProcessGroup(proc)
 		}
 	}()
 
@@ -269,7 +268,7 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 	// outlive RunProcess and signal a recycled process group id.
 	<-watchDone
 	// Kill whatever is left of the group (orphaned children).
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	killProcessGroup(proc)
 
 	readersDone := make(chan struct{})
 	go func() { readers.Wait(); close(readersDone) }()

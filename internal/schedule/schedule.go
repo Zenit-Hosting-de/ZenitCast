@@ -572,6 +572,16 @@ func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor strin
 		if err != nil {
 			return err
 		}
+		// Re-read the entry under the draft lock so a concurrent retry sees
+		// the committed status and returns ErrEntryState instead of failing
+		// with store.ErrConflict or a stale draft status error.
+		e, err = q.GetScheduleEntry(ctx, entryID)
+		if err != nil {
+			return err
+		}
+		if e.Status != domain.ScheduleFailed {
+			return fmt.Errorf("%w: only failed entries can be retried", ErrEntryState)
+		}
 		rv := s.rv.WithStore(q)
 		switch d.Status {
 		case domain.DraftFailed:
@@ -588,7 +598,9 @@ func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor strin
 		if err != nil {
 			return err
 		}
-		if _, err := q.UpdateScheduleEntryStatus(ctx, e.ID, domain.ScheduleFailed, domain.SchedulePlanned); err != nil {
+		if _, err := q.UpdateScheduleEntryStatus(ctx, e.ID, domain.ScheduleFailed, domain.SchedulePlanned); errors.Is(err, store.ErrConflict) {
+			return fmt.Errorf("%w: only failed entries can be retried", ErrEntryState)
+		} else if err != nil {
 			return err
 		}
 		if out, err = q.RescheduleEntry(ctx, e.ID, now); err != nil {

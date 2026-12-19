@@ -4,15 +4,16 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
 
 func TestMediaRejectedInValidateAndPublish(t *testing.T) {
-	called := false
+	var called atomic.Bool
 	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		called = true
+		called.Store(true)
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	acc := defaultAccount(t)
@@ -38,7 +39,7 @@ func TestMediaRejectedInValidateAndPublish(t *testing.T) {
 	if publish.ErrorCode(err) != publish.CodeInvalidContent || publish.IsTransient(err) {
 		t.Fatalf("expected permanent invalid content error, got %v", err)
 	}
-	if called {
+	if called.Load() {
 		t.Fatal("Reddit API must not be called when media is attached")
 	}
 

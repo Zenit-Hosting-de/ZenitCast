@@ -581,6 +581,7 @@ func TestOversizedAltTextThreadNamesAndCRLFContentType(t *testing.T) {
 	)
 
 	var (
+		mu            sync.Mutex
 		gotMsgDesc    string
 		gotEditDesc   string
 		gotForumName  string
@@ -616,10 +617,14 @@ func TestOversizedAltTextThreadNamesAndCRLFContentType(t *testing.T) {
 					var pl MessagePayload
 					_ = json.Unmarshal(b, &pl)
 					if len(pl.Attachments) > 0 {
+						mu.Lock()
 						gotMsgDesc = pl.Attachments[0].Description
+						mu.Unlock()
 					}
 				case "files[0]":
+					mu.Lock()
 					gotPartCT = p.Header.Get("Content-Type")
+					mu.Unlock()
 				}
 				_ = p.Close()
 			}
@@ -629,22 +634,30 @@ func TestOversizedAltTextThreadNamesAndCRLFContentType(t *testing.T) {
 			var pl MessagePayload
 			_ = json.NewDecoder(r.Body).Decode(&pl)
 			if len(pl.Attachments) > 0 {
+				mu.Lock()
 				gotEditDesc = pl.Attachments[0].Description
+				mu.Unlock()
 			}
 			_ = json.NewEncoder(w).Encode(Message{ID: msgID, ChannelID: chID})
 
 		case "POST /channels/" + forumID + "/threads":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			gotForumName, _ = body["name"].(string)
-			_, gotForumTags = body["applied_tags"]
+			fn, _ := body["name"].(string)
+			_, ft := body["applied_tags"]
+			var fd string
 			if m, ok := body["message"].(map[string]any); ok {
 				if atts, ok := m["attachments"].([]any); ok && len(atts) > 0 {
 					if att, ok := atts[0].(map[string]any); ok {
-						gotForumDesc, _ = att["description"].(string)
+						fd, _ = att["description"].(string)
 					}
 				}
 			}
+			mu.Lock()
+			gotForumName = fn
+			gotForumTags = ft
+			gotForumDesc = fd
+			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(Message{ID: msgID, ChannelID: forumID})
 
 		case "POST /channels/" + chID + "/messages/" + msgID + "/threads":
@@ -652,7 +665,9 @@ func TestOversizedAltTextThreadNamesAndCRLFContentType(t *testing.T) {
 				Name string `json:"name"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
 			gotThreadName = body.Name
+			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(ThreadInfo{ID: "999"})
 		}
 	}, "tok-clamp-123456")
@@ -683,19 +698,25 @@ func TestOversizedAltTextThreadNamesAndCRLFContentType(t *testing.T) {
 	if origAtts[0].Description != origAlt {
 		t.Fatal("CreateChannelMessage mutated caller attachment slice")
 	}
-	if utf8.RuneCountInString(gotMsgDesc) != maxAttachmentDescription || !utf8.ValidString(gotMsgDesc) {
-		t.Fatalf("expected msg alt-text clamped to %d valid runes, got %d", maxAttachmentDescription, utf8.RuneCountInString(gotMsgDesc))
+	mu.Lock()
+	msgDesc, partCT := gotMsgDesc, gotPartCT
+	mu.Unlock()
+	if utf8.RuneCountInString(msgDesc) != maxAttachmentDescription || !utf8.ValidString(msgDesc) {
+		t.Fatalf("expected msg alt-text clamped to %d valid runes, got %d", maxAttachmentDescription, utf8.RuneCountInString(msgDesc))
 	}
-	if strings.ContainsAny(gotPartCT, "\r\n") {
-		t.Fatalf("CRLF leaked into Content-Type header: %q", gotPartCT)
+	if strings.ContainsAny(partCT, "\r\n") {
+		t.Fatalf("CRLF leaked into Content-Type header: %q", partCT)
 	}
 
 	// EditMessage clamps description.
 	if _, err := c.EditMessage(ctx, chID, msgID, payload); err != nil {
 		t.Fatal(err)
 	}
-	if utf8.RuneCountInString(gotEditDesc) != maxAttachmentDescription {
-		t.Fatalf("expected edit alt-text clamped to %d runes, got %d", maxAttachmentDescription, utf8.RuneCountInString(gotEditDesc))
+	mu.Lock()
+	editDesc := gotEditDesc
+	mu.Unlock()
+	if utf8.RuneCountInString(editDesc) != maxAttachmentDescription {
+		t.Fatalf("expected edit alt-text clamped to %d runes, got %d", maxAttachmentDescription, utf8.RuneCountInString(editDesc))
 	}
 
 	// CreateForumThread clamps name & description and omits blank tags.
@@ -703,13 +724,16 @@ func TestOversizedAltTextThreadNamesAndCRLFContentType(t *testing.T) {
 	if _, err := c.CreateForumThread(ctx, forumID, longName, []string{"", "  "}, payload, nil); err != nil {
 		t.Fatal(err)
 	}
-	if utf8.RuneCountInString(gotForumName) != maxThreadName {
-		t.Fatalf("expected forum name clamped to %d runes, got %d", maxThreadName, utf8.RuneCountInString(gotForumName))
+	mu.Lock()
+	forumName, forumDesc, forumTags := gotForumName, gotForumDesc, gotForumTags
+	mu.Unlock()
+	if utf8.RuneCountInString(forumName) != maxThreadName {
+		t.Fatalf("expected forum name clamped to %d runes, got %d", maxThreadName, utf8.RuneCountInString(forumName))
 	}
-	if utf8.RuneCountInString(gotForumDesc) != maxAttachmentDescription {
-		t.Fatalf("expected forum alt-text clamped to %d runes, got %d", maxAttachmentDescription, utf8.RuneCountInString(gotForumDesc))
+	if utf8.RuneCountInString(forumDesc) != maxAttachmentDescription {
+		t.Fatalf("expected forum alt-text clamped to %d runes, got %d", maxAttachmentDescription, utf8.RuneCountInString(forumDesc))
 	}
-	if gotForumTags {
+	if forumTags {
 		t.Fatal("expected applied_tags omitted when only blank tags were given")
 	}
 
@@ -717,8 +741,11 @@ func TestOversizedAltTextThreadNamesAndCRLFContentType(t *testing.T) {
 	if _, err := c.StartThreadFromMessage(ctx, chID, msgID, longName); err != nil {
 		t.Fatal(err)
 	}
-	if utf8.RuneCountInString(gotThreadName) != maxThreadName {
-		t.Fatalf("expected thread name clamped to %d runes, got %d", maxThreadName, utf8.RuneCountInString(gotThreadName))
+	mu.Lock()
+	threadName := gotThreadName
+	mu.Unlock()
+	if utf8.RuneCountInString(threadName) != maxThreadName {
+		t.Fatalf("expected thread name clamped to %d runes, got %d", maxThreadName, utf8.RuneCountInString(threadName))
 	}
 }
 
@@ -818,25 +845,25 @@ func TestRound3SecurityHardening(t *testing.T) {
 		const chID = "500000000000000005"
 		const msgID = "600000000000000006"
 		const forumID = "700000000000000007"
-		var sawCreate, sawForum, sawEdit bool
+		var sawCreate, sawForum, sawEdit atomic.Bool
 
 		c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
 			raw, _ := io.ReadAll(r.Body)
 			switch r.Method + " " + r.URL.Path {
 			case "POST /channels/" + chID + "/messages":
-				sawCreate = true
+				sawCreate.Store(true)
 				if !strings.Contains(string(raw), `"allowed_mentions":{"parse":[]}`) {
 					t.Errorf("CreateChannelMessage missing empty allowed_mentions: %s", raw)
 				}
 				_ = json.NewEncoder(w).Encode(Message{ID: msgID, ChannelID: chID})
 			case "POST /channels/" + forumID + "/threads":
-				sawForum = true
+				sawForum.Store(true)
 				if !strings.Contains(string(raw), `"allowed_mentions":{"parse":[]}`) {
 					t.Errorf("CreateForumThread missing empty allowed_mentions: %s", raw)
 				}
 				_ = json.NewEncoder(w).Encode(Message{ID: msgID, ChannelID: forumID})
 			case "PATCH /channels/" + chID + "/messages/" + msgID:
-				sawEdit = true
+				sawEdit.Store(true)
 				if !strings.Contains(string(raw), `"allowed_mentions":{"parse":[]}`) {
 					t.Errorf("EditMessage missing empty allowed_mentions: %s", raw)
 				}
@@ -860,8 +887,8 @@ func TestRound3SecurityHardening(t *testing.T) {
 		if _, err := c.EditMessage(ctx, chID, msgID, MessagePayload{Content: "@everyone"}); err != nil {
 			t.Fatal(err)
 		}
-		if !sawCreate || !sawForum || !sawEdit {
-			t.Fatalf("expected all 3 endpoints hit: create=%v forum=%v edit=%v", sawCreate, sawForum, sawEdit)
+		if !sawCreate.Load() || !sawForum.Load() || !sawEdit.Load() {
+			t.Fatalf("expected all 3 endpoints hit: create=%v forum=%v edit=%v", sawCreate.Load(), sawForum.Load(), sawEdit.Load())
 		}
 	})
 

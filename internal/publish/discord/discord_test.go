@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,7 +26,10 @@ func setup(t *testing.T, h http.HandlerFunc) (*Connector, publish.Account) {
 }
 
 func TestPublishSuccess(t *testing.T) {
-	var got map[string]any
+	var (
+		mu  sync.Mutex
+		got map[string]any
+	)
 	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/webhooks/123/"+token || r.URL.Query().Get("wait") != "true" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
@@ -33,7 +38,11 @@ func TestPublishSuccess(t *testing.T) {
 			t.Errorf("content type %q", ct)
 		}
 		b, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(b, &got)
+		var decoded map[string]any
+		_ = json.Unmarshal(b, &decoded)
+		mu.Lock()
+		got = decoded
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"id":"999","channel_id":"55","guild_id":"77"}`))
 	})
 	res, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Hallo {{link}}", LinkURL: "https://ex.com", Hashtags: []string{"go"}}, "key")
@@ -43,6 +52,8 @@ func TestPublishSuccess(t *testing.T) {
 	if res.ExternalID != "999" || res.URL != "https://discord.com/channels/77/55/999" {
 		t.Fatalf("result %+v", res)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if got["content"] != "Hallo https://ex.com\n\n#go" || got["username"] != "Bot" {
 		t.Fatalf("body %v", got)
 	}
@@ -114,11 +125,11 @@ func TestPublishErrors(t *testing.T) {
 }
 
 func TestPublishTooLongIsRejectedLocally(t *testing.T) {
-	called := false
-	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) { called = true })
+	var called atomic.Bool
+	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) { called.Store(true) })
 	_, err := c.Publish(context.Background(), acc, publish.PostContent{Text: strings.Repeat("a", MaxLength+1)}, "k")
-	if publish.ErrorCode(err) != publish.CodeInvalidContent || called {
-		t.Fatalf("err=%v called=%v", err, called)
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || called.Load() {
+		t.Fatalf("err=%v called=%v", err, called.Load())
 	}
 }
 
@@ -348,7 +359,10 @@ func TestEmbedHelpers(t *testing.T) {
 }
 
 func TestPublishBotEmbedCTAAndAltText(t *testing.T) {
-	var gotPayload map[string]any
+	var (
+		mu         sync.Mutex
+		gotPayload map[string]any
+	)
 	c, acc := setupBot(t, Settings{
 		GuildID:     testGuildID,
 		ChannelID:   testChannelID,
@@ -366,9 +380,13 @@ func TestPublishBotEmbedCTAAndAltText(t *testing.T) {
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			t.Fatalf("parse multipart: %v", err)
 		}
-		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &gotPayload); err != nil {
+		var pl map[string]any
+		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &pl); err != nil {
 			t.Fatalf("payload_json: %v", err)
 		}
+		mu.Lock()
+		gotPayload = pl
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"id":"` + testMsgID + `","channel_id":"` + testChannelID + `"}`))
 	})
 
@@ -384,6 +402,8 @@ func TestPublishBotEmbedCTAAndAltText(t *testing.T) {
 	if res.ExternalID != testMsgID || res.URL != wantURL {
 		t.Fatalf("res=%+v wantURL=%s", res, wantURL)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if gotPayload["content"] != nil && gotPayload["content"] != "" {
 		t.Fatalf("expected empty content when UseEmbed=true, got %v", gotPayload["content"])
 	}
@@ -418,7 +438,10 @@ func TestPublishBotEmbedCTAAndAltText(t *testing.T) {
 }
 
 func TestPublishBotAllowEveryoneMentionsAndPlainText(t *testing.T) {
-	var gotPayload map[string]any
+	var (
+		mu         sync.Mutex
+		gotPayload map[string]any
+	)
 	c, acc := setupBot(t, Settings{
 		GuildID:               testGuildID,
 		ChannelID:             testChannelID,
@@ -426,12 +449,18 @@ func TestPublishBotAllowEveryoneMentionsAndPlainText(t *testing.T) {
 		UseEmbed:              false,
 		AllowEveryoneMentions: true,
 	}, func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&gotPayload)
+		var pl map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&pl)
+		mu.Lock()
+		gotPayload = pl
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"id":"` + testMsgID + `","channel_id":"` + testChannelID + `"}`))
 	})
 	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "@everyone Update!"}, "k"); err != nil {
 		t.Fatal(err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if gotPayload["content"] != "@everyone Update!" {
 		t.Fatalf("content=%v", gotPayload["content"])
 	}
@@ -443,7 +472,10 @@ func TestPublishBotAllowEveryoneMentionsAndPlainText(t *testing.T) {
 }
 
 func TestPublishBotForumThreadWithTags(t *testing.T) {
-	var got map[string]any
+	var (
+		mu  sync.Mutex
+		got map[string]any
+	)
 	c, acc := setupBot(t, Settings{
 		GuildID:            testGuildID,
 		ChannelID:          testChannelID,
@@ -455,7 +487,11 @@ func TestPublishBotForumThreadWithTags(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/channels/"+testChannelID+"/threads" {
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}
-		_ = json.NewDecoder(r.Body).Decode(&got)
+		var decoded map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&decoded)
+		mu.Lock()
+		got = decoded
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"id":"` + testMsgID + `","channel_id":"600000000000000006"}`))
 	})
 	res, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Release 3.0\n\nChangelog inside"}, "k")
@@ -465,6 +501,8 @@ func TestPublishBotForumThreadWithTags(t *testing.T) {
 	if res.URL != "https://discord.com/channels/"+testGuildID+"/600000000000000006/"+testMsgID {
 		t.Fatalf("unexpected url %q", res.URL)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if got["name"] != "[News] Release 3.0" {
 		t.Fatalf("name=%v", got["name"])
 	}
@@ -483,7 +521,7 @@ func TestPublishBotAnnouncementAutoCrosspost(t *testing.T) {
 		{"non-fatal failure", http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			crossposted := false
+			var crossposted atomic.Bool
 			c, acc := setupBot(t, Settings{
 				GuildID:       testGuildID,
 				ChannelID:     testChannelID,
@@ -494,7 +532,7 @@ func TestPublishBotAnnouncementAutoCrosspost(t *testing.T) {
 				case "/channels/" + testChannelID + "/messages":
 					_, _ = w.Write([]byte(`{"id":"` + testMsgID + `","channel_id":"` + testChannelID + `"}`))
 				case "/channels/" + testChannelID + "/messages/" + testMsgID + "/crosspost":
-					crossposted = true
+					crossposted.Store(true)
 					w.WriteHeader(tc.crosspostCode)
 					_, _ = w.Write([]byte(`{}`))
 				default:
@@ -503,8 +541,8 @@ func TestPublishBotAnnouncementAutoCrosspost(t *testing.T) {
 				}
 			})
 			res, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Ankündigung"}, "k")
-			if err != nil || res.ExternalID != testMsgID || !crossposted {
-				t.Fatalf("res=%+v err=%v crossposted=%v", res, err, crossposted)
+			if err != nil || res.ExternalID != testMsgID || !crossposted.Load() {
+				t.Fatalf("res=%+v err=%v crossposted=%v", res, err, crossposted.Load())
 			}
 		})
 	}
@@ -519,8 +557,11 @@ func TestPublishBotAutoThread(t *testing.T) {
 		{"non-fatal failure", http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			threaded := false
-			var threadBody map[string]any
+			var (
+				mu         sync.Mutex
+				threaded   bool
+				threadBody map[string]any
+			)
 			c, acc := setupBot(t, Settings{
 				GuildID:     testGuildID,
 				ChannelID:   testChannelID,
@@ -531,8 +572,12 @@ func TestPublishBotAutoThread(t *testing.T) {
 				case "/channels/" + testChannelID + "/messages":
 					_, _ = w.Write([]byte(`{"id":"` + testMsgID + `","channel_id":"` + testChannelID + `"}`))
 				case "/channels/" + testChannelID + "/messages/" + testMsgID + "/threads":
+					var decoded map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&decoded)
+					mu.Lock()
 					threaded = true
-					_ = json.NewDecoder(r.Body).Decode(&threadBody)
+					threadBody = decoded
+					mu.Unlock()
 					w.WriteHeader(tc.threadCode)
 					_, _ = w.Write([]byte(`{"id":"700000000000000007"}`))
 				default:
@@ -541,8 +586,11 @@ func TestPublishBotAutoThread(t *testing.T) {
 				}
 			})
 			res, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Thread-Start\nDetails"}, "k")
-			if err != nil || res.ExternalID != testMsgID || !threaded || threadBody["name"] != "Thread-Start" {
-				t.Fatalf("res=%+v err=%v threaded=%v body=%v", res, err, threaded, threadBody)
+			mu.Lock()
+			gotThreaded, gotBody := threaded, threadBody
+			mu.Unlock()
+			if err != nil || res.ExternalID != testMsgID || !gotThreaded || gotBody["name"] != "Thread-Start" {
+				t.Fatalf("res=%+v err=%v threaded=%v body=%v", res, err, gotThreaded, gotBody)
 			}
 		})
 	}
@@ -587,9 +635,16 @@ func TestPublishBotGlobalTokenAndValidation(t *testing.T) {
 }
 
 func TestPublishWebhookUseEmbedOmitsComponents(t *testing.T) {
-	var got map[string]any
+	var (
+		mu  sync.Mutex
+		got map[string]any
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&got)
+		var decoded map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&decoded)
+		mu.Lock()
+		got = decoded
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"id":"999","channel_id":"55","guild_id":"77"}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -602,6 +657,8 @@ func TestPublishWebhookUseEmbedOmitsComponents(t *testing.T) {
 	}, "k"); err != nil {
 		t.Fatal(err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if _, hasComponents := got["components"]; hasComponents {
 		t.Fatalf("webhook must not send components: %v", got)
 	}
@@ -753,9 +810,12 @@ func TestAccountValidator(t *testing.T) {
 }
 
 func TestPublishBotMultiMediaPreservesAllAttachments(t *testing.T) {
-	var gotPayload MessagePayload
-	uploaded := map[string]string{}
-	uploadedNames := map[string]string{}
+	var (
+		mu            sync.Mutex
+		gotPayload    MessagePayload
+		uploaded      = map[string]string{}
+		uploadedNames = map[string]string{}
+	)
 	c, acc := setupBot(t, Settings{
 		GuildID:     testGuildID,
 		ChannelID:   testChannelID,
@@ -765,9 +825,12 @@ func TestPublishBotMultiMediaPreservesAllAttachments(t *testing.T) {
 		if err := r.ParseMultipartForm(4 << 20); err != nil {
 			t.Fatalf("parse multipart: %v", err)
 		}
-		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &gotPayload); err != nil {
+		var pl MessagePayload
+		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &pl); err != nil {
 			t.Fatalf("payload_json: %v", err)
 		}
+		files := map[string]string{}
+		names := map[string]string{}
 		for _, field := range []string{"files[0]", "files[1]", "files[2]"} {
 			f, hdr, err := r.FormFile(field)
 			if err != nil {
@@ -775,9 +838,14 @@ func TestPublishBotMultiMediaPreservesAllAttachments(t *testing.T) {
 			}
 			b, _ := io.ReadAll(f)
 			_ = f.Close()
-			uploaded[field] = string(b)
-			uploadedNames[field] = hdr.Filename
+			files[field] = string(b)
+			names[field] = hdr.Filename
 		}
+		mu.Lock()
+		gotPayload = pl
+		uploaded = files
+		uploadedNames = names
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"id":"` + testMsgID + `","channel_id":"` + testChannelID + `"}`))
 	})
 
@@ -791,6 +859,8 @@ func TestPublishBotMultiMediaPreservesAllAttachments(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	mu.Lock()
+	defer mu.Unlock()
 	if len(gotPayload.Attachments) != 3 {
 		t.Fatalf("expected 3 attachments, got %+v", gotPayload.Attachments)
 	}

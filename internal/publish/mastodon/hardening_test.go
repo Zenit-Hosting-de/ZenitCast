@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,10 +64,13 @@ func TestIsValidID(t *testing.T) {
 }
 
 func TestUploadMediaAltTextUTF8TruncationAndHeaderSanitization(t *testing.T) {
-	var gotDesc string
-	var gotHasDesc bool
-	var gotDisposition string
-	var gotCT string
+	var (
+		mu             sync.Mutex
+		gotDesc        string
+		gotHasDesc     bool
+		gotDisposition string
+		gotCT          string
+	)
 
 	c, acc, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -74,12 +78,19 @@ func TestUploadMediaAltTextUTF8TruncationAndHeaderSanitization(t *testing.T) {
 			if err := r.ParseMultipartForm(1 << 20); err != nil {
 				t.Errorf("parse multipart: %v", err)
 			}
-			_, gotHasDesc = r.MultipartForm.Value["description"]
-			gotDesc = r.FormValue("description")
+			_, hasDesc := r.MultipartForm.Value["description"]
+			desc := r.FormValue("description")
+			var disp, ct string
 			if files := r.MultipartForm.File["file"]; len(files) == 1 {
-				gotDisposition = files[0].Header.Get("Content-Disposition")
-				gotCT = files[0].Header.Get("Content-Type")
+				disp = files[0].Header.Get("Content-Disposition")
+				ct = files[0].Header.Get("Content-Type")
 			}
+			mu.Lock()
+			gotHasDesc = hasDesc
+			gotDesc = desc
+			gotDisposition = disp
+			gotCT = ct
+			mu.Unlock()
 			_, _ = w.Write([]byte(`{"id":"m-alt-1"}`))
 		case "/api/v1/statuses":
 			_, _ = w.Write([]byte(`{"id":"s-1","url":"https://social.example/@me/s-1"}`))
@@ -106,21 +117,26 @@ func TestUploadMediaAltTextUTF8TruncationAndHeaderSanitization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !gotHasDesc {
+	mu.Lock()
+	hasDesc, desc, disp, ct := gotHasDesc, gotDesc, gotDisposition, gotCT
+	mu.Unlock()
+	if !hasDesc {
 		t.Fatal("expected description field to be sent")
 	}
-	if !utf8.ValidString(gotDesc) {
+	if !utf8.ValidString(desc) {
 		t.Fatal("sent description is invalid UTF-8")
 	}
-	if n := utf8.RuneCountInString(gotDesc); n != maxAltTextRunes {
+	if n := utf8.RuneCountInString(desc); n != maxAltTextRunes {
 		t.Fatalf("description rune count = %d, want %d", n, maxAltTextRunes)
 	}
-	if strings.ContainsAny(gotDisposition, "\r\n") || strings.Contains(gotCT, "\r") || strings.Contains(gotCT, "\n") {
-		t.Fatalf("header injection not stripped: disposition=%q ct=%q", gotDisposition, gotCT)
+	if strings.ContainsAny(disp, "\r\n") || strings.Contains(ct, "\r") || strings.Contains(ct, "\n") {
+		t.Fatalf("header injection not stripped: disposition=%q ct=%q", disp, ct)
 	}
 
 	// Whitespace-only alt text omits the description field entirely.
+	mu.Lock()
 	gotHasDesc = true
+	mu.Unlock()
 	_, err = c.Publish(context.Background(), acc, publish.PostContent{
 		Text: "No alt",
 		Media: []publish.MediaAttachment{{
@@ -133,7 +149,10 @@ func TestUploadMediaAltTextUTF8TruncationAndHeaderSanitization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotHasDesc {
+	mu.Lock()
+	hasDesc = gotHasDesc
+	mu.Unlock()
+	if hasDesc {
 		t.Fatal("whitespace-only alt text should omit description field")
 	}
 }

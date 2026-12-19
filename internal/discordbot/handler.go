@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -31,6 +32,8 @@ const (
 
 	maxIdeaTitleRunes = 200
 	upcomingLimit     = 5
+	queueLimit        = 5
+	queuePreviewRunes = 160
 )
 
 // RuntimeConfig holds the decrypted Discord bot configuration needed to handle
@@ -65,6 +68,14 @@ type UpcomingPost struct {
 	ScheduledAt time.Time
 }
 
+// PendingReviewItem represents an IN_REVIEW draft returned by /zenitcast queue.
+type PendingReviewItem struct {
+	DraftID   uuid.UUID
+	Platform  string
+	Preview   string
+	CreatedAt time.Time
+}
+
 // ConfigProvider loads the current Discord bot runtime configuration.
 type ConfigProvider interface {
 	DiscordBotSettings(ctx context.Context) (RuntimeConfig, error)
@@ -78,6 +89,11 @@ type StatusProvider interface {
 // UpcomingProvider returns the next scheduled publications.
 type UpcomingProvider interface {
 	UpcomingPosts(ctx context.Context, limit int) ([]UpcomingPost, error)
+}
+
+// ReviewQueueLister returns drafts waiting for review.
+type ReviewQueueLister interface {
+	ListPendingReview(ctx context.Context, limit int) ([]PendingReviewItem, error)
 }
 
 // IdeaCreator creates a new content idea triggered from Discord.
@@ -98,28 +114,32 @@ type AuditRecorder interface {
 
 // ServiceOptions configures a Service instance.
 type ServiceOptions struct {
-	Config   ConfigProvider
-	Status   StatusProvider
-	Upcoming UpcomingProvider
-	Ideas    IdeaCreator
-	Reviewer DraftReviewer
-	Audit    AuditRecorder
-	Poster   ReviewCardPoster
-	Logger   *slog.Logger
-	Now      func() time.Time
+	Config      ConfigProvider
+	Status      StatusProvider
+	Upcoming    UpcomingProvider
+	QueueLister ReviewQueueLister
+	Ideas       IdeaCreator
+	Reviewer    DraftReviewer
+	Audit       AuditRecorder
+	Poster      ReviewCardPoster
+	PublicURL   string
+	Logger      *slog.Logger
+	Now         func() time.Time
 }
 
 // Service handles Discord HTTP Interactions and optional review card notifications.
 type Service struct {
-	config   ConfigProvider
-	status   StatusProvider
-	upcoming UpcomingProvider
-	ideas    IdeaCreator
-	reviewer DraftReviewer
-	audit    AuditRecorder
-	poster   ReviewCardPoster
-	logger   *slog.Logger
-	now      func() time.Time
+	config      ConfigProvider
+	status      StatusProvider
+	upcoming    UpcomingProvider
+	queueLister ReviewQueueLister
+	ideas       IdeaCreator
+	reviewer    DraftReviewer
+	audit       AuditRecorder
+	poster      ReviewCardPoster
+	publicURL   string
+	logger      *slog.Logger
+	now         func() time.Time
 }
 
 // NewService constructs a Service with sensible defaults for Logger and Now.
@@ -132,16 +152,22 @@ func NewService(opts ServiceOptions) *Service {
 	if now == nil {
 		now = time.Now
 	}
+	publicURL := strings.TrimRight(strings.TrimSpace(opts.PublicURL), "/")
+	if !isValidHTTPURL(publicURL) {
+		publicURL = ""
+	}
 	return &Service{
-		config:   opts.Config,
-		status:   opts.Status,
-		upcoming: opts.Upcoming,
-		ideas:    opts.Ideas,
-		reviewer: opts.Reviewer,
-		audit:    opts.Audit,
-		poster:   opts.Poster,
-		logger:   logger,
-		now:      now,
+		config:      opts.Config,
+		status:      opts.Status,
+		upcoming:    opts.Upcoming,
+		queueLister: opts.QueueLister,
+		ideas:       opts.Ideas,
+		reviewer:    opts.Reviewer,
+		audit:       opts.Audit,
+		poster:      opts.Poster,
+		publicURL:   publicURL,
+		logger:      logger,
+		now:         now,
 	}
 }
 
@@ -295,7 +321,7 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 		}
 	}
 	if sub == nil {
-		writeEphemeralMessage(w, "Bitte gib einen Unterbefehl an: `status`, `idea` oder `next`.")
+		writeEphemeralMessage(w, "Bitte gib einen Unterbefehl an: `status`, `queue`, `next`, `idea` oder `help`.")
 		return
 	}
 
@@ -317,7 +343,40 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 			writeEphemeralMessage(w, "Status konnte nicht geladen werden.")
 			return
 		}
-		writeEphemeralEmbed(w, formatStatusEmbed(summary, embedColor, s.currentTime()))
+		embed := formatStatusEmbed(summary, embedColor, s.currentTime())
+		if s.queueLister != nil {
+			items, qErr := s.queueLister.ListPendingReview(ctx, queueLimit+1)
+			if qErr != nil {
+				s.log().Warn("discord bot: failed to fetch pending review count", "error", redactConfigSecrets(qErr.Error(), cfg))
+			} else {
+				appendPendingReviewField(embed, len(items), len(items) > queueLimit)
+			}
+		}
+		writeEphemeralEmbed(w, embed)
+
+	case "queue":
+		if _, _, ok, msg := authorizeInteraction(cfg, ix, false); !ok {
+			writeEphemeralMessage(w, msg)
+			return
+		}
+		if s.queueLister == nil {
+			writeEphemeralMessage(w, "Die Review-Warteschlange ist derzeit nicht verfügbar.")
+			return
+		}
+		items, err := s.queueLister.ListPendingReview(ctx, queueLimit)
+		if err != nil {
+			s.log().Warn("discord bot: failed to list pending review queue", "error", redactConfigSecrets(err.Error(), cfg))
+			writeEphemeralMessage(w, "Die Review-Warteschlange konnte nicht geladen werden.")
+			return
+		}
+		writeEphemeralEmbed(w, formatQueueEmbed(items, s.publicURL, cfg, embedColor, s.currentTime()))
+
+	case "help":
+		if _, _, ok, msg := authorizeInteraction(cfg, ix, false); !ok {
+			writeEphemeralMessage(w, msg)
+			return
+		}
+		writeEphemeralEmbed(w, formatHelpEmbed(embedColor, s.currentTime()))
 
 	case "next":
 		if _, _, ok, msg := authorizeInteraction(cfg, ix, false); !ok {
@@ -797,6 +856,134 @@ func formatStatusEmbed(summary StatusSummary, embedColor int, now time.Time) map
 		"timestamp": now.UTC().Format(time.RFC3339),
 		"footer":    map[string]string{"text": "ZenitCast"},
 	}
+}
+
+func appendPendingReviewField(embed map[string]any, count int, capped bool) {
+	if count < 0 {
+		count = 0
+	}
+	var value string
+	switch {
+	case capped:
+		value = fmt.Sprintf("**%d+** Entwürfe wartend", queueLimit)
+	case count == 0:
+		value = "**0** wartend"
+	default:
+		value = fmt.Sprintf("**%d** %s wartend", count, germanPlural(count, "Entwurf", "Entwürfe"))
+	}
+	fields, _ := embed["fields"].([]map[string]any)
+	embed["fields"] = append(fields, map[string]any{
+		"name":   "Review-Warteschlange",
+		"value":  value,
+		"inline": true,
+	})
+}
+
+func formatQueueEmbed(items []PendingReviewItem, publicURL string, cfg RuntimeConfig, embedColor int, now time.Time) map[string]any {
+	if len(items) == 0 {
+		return map[string]any{
+			"title":       "Review-Warteschlange",
+			"description": "Aktuell warten keine Entwürfe auf Freigabe.\nNutze `/zenitcast idea`, um eine neue Idee anzulegen, oder prüfe geplante Beiträge mit `/zenitcast next`.",
+			"color":       embedColor,
+			"timestamp":   now.UTC().Format(time.RFC3339),
+			"footer":      map[string]string{"text": "ZenitCast"},
+		}
+	}
+	if len(items) > queueLimit {
+		items = items[:queueLimit]
+	}
+
+	var b strings.Builder
+	for i, item := range items {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		platform := sanitizePreviewText(item.Platform, 64, cfg)
+		if platform == "" {
+			platform = "Allgemein"
+		}
+		preview := sanitizePreviewText(item.Preview, queuePreviewRunes, cfg)
+		if preview == "" {
+			preview = "Kein Vorschautext verfügbar"
+		}
+		age := "Alter unbekannt"
+		if !item.CreatedAt.IsZero() {
+			age = formatRelativeAgeDE(now, item.CreatedAt)
+		}
+		header := fmt.Sprintf("**%d. [%s]** · %s", i+1, platform, age)
+		if publicURL != "" && item.DraftID != uuid.Nil {
+			if link := publicURL + "/review/" + item.DraftID.String(); isValidHTTPURL(link) {
+				header += fmt.Sprintf(" · [Im Studio öffnen](%s)", link)
+			}
+		}
+		fmt.Fprintf(&b, "%s\n%s", header, preview)
+	}
+
+	return map[string]any{
+		"title":       "Review-Warteschlange",
+		"description": truncateRunes(b.String(), 4096),
+		"color":       embedColor,
+		"timestamp":   now.UTC().Format(time.RFC3339),
+		"footer":      map[string]string{"text": "ZenitCast"},
+	}
+}
+
+func formatHelpEmbed(embedColor int, now time.Time) map[string]any {
+	commands := strings.Join([]string{
+		"`/zenitcast status` — Zeigt offene Ideen, Review, geplante Beiträge und Autopilot-Status",
+		"`/zenitcast queue` — Zeigt bis zu 5 Entwürfe, die auf Freigabe warten",
+		"`/zenitcast next` — Zeigt die nächsten 5 geplanten Veröffentlichungen",
+		"`/zenitcast idea thema:<Text>` — Erstellt eine neue Content-Idee (max. 200 Zeichen)",
+		"`/zenitcast help` — Zeigt diese Kurzübersicht an",
+	}, "\n")
+
+	buttons := strings.Join([]string{
+		"**Freigeben** — Gibt den Entwurf frei und deaktiviert die Buttons der Karte",
+		"**Ablehnen** — Lehnt den Entwurf ab und protokolliert die Entscheidung im Audit-Log",
+		"**Im Studio öffnen** — Öffnet den Entwurf direkt im ZenitCast Studio",
+	}, "\n")
+
+	return map[string]any{
+		"title":       "ZenitCast Hilfe",
+		"description": "Kurzübersicht aller verfügbaren Befehle und Review-Aktionen.\nSchreibaktionen (`idea`, Freigeben, Ablehnen) erfordern eine konfigurierte Allowlist.",
+		"color":       embedColor,
+		"fields": []map[string]any{
+			{"name": "Befehle", "value": commands, "inline": false},
+			{"name": "Review-Buttons", "value": buttons, "inline": false},
+		},
+		"timestamp": now.UTC().Format(time.RFC3339),
+		"footer":    map[string]string{"text": "ZenitCast"},
+	}
+}
+
+func formatRelativeAgeDE(now, created time.Time) string {
+	d := now.Sub(created)
+	if d < time.Minute {
+		return "gerade eben"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("vor %d Min.", int(d/time.Minute))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("vor %d Std.", int(d/time.Hour))
+	}
+	days := int(d / (24 * time.Hour))
+	if days == 1 {
+		return "vor 1 Tag"
+	}
+	return fmt.Sprintf("vor %d Tagen", days)
+}
+
+func sanitizePreviewText(raw string, maxRunes int, cfg RuntimeConfig) string {
+	cleaned := redactConfigSecrets(raw, cfg)
+	cleaned = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, cleaned)
+	cleaned = collapseWhitespace(cleaned)
+	return truncateRunes(cleaned, maxRunes)
 }
 
 func formatAutopilotStatus(enabled bool, rawLabel string) string {

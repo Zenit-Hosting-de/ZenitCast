@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,14 +48,14 @@ func TestPublishDuplicateRetryDecision(t *testing.T) {
 			if msg == "" {
 				msg = "Content is a duplicate of urn:li:share:123456"
 			}
-			gets := 0
+			var gets atomic.Int32
 			f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.Method == http.MethodPost && r.URL.Path == "/rest/posts":
 					w.WriteHeader(http.StatusUnprocessableEntity)
 					_, _ = w.Write([]byte(`{"message":"` + msg + `","status":422}`))
 				case r.Method == http.MethodGet && r.URL.EscapedPath() == "/rest/posts/urn%3Ali%3Ashare%3A123456" && tt.lookup != nil:
-					gets++
+					gets.Add(1)
 					tt.lookup(w, r)
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL)
@@ -63,8 +64,8 @@ func TestPublishDuplicateRetryDecision(t *testing.T) {
 			})
 			ctx := publish.WithAttempt(context.Background(), *tt.attempt)
 			res, err := f.c.Publish(ctx, account(t, validCreds()), publish.PostContent{Text: "x"}, "k")
-			if gets != tt.wantGets {
-				t.Fatalf("lookups %d, want %d", gets, tt.wantGets)
+			if int(gets.Load()) != tt.wantGets {
+				t.Fatalf("lookups %d, want %d", gets.Load(), tt.wantGets)
 			}
 			if tt.wantOK {
 				if err != nil || res.ExternalID != "urn:li:share:123456" {

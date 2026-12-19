@@ -226,17 +226,17 @@ func TestRunAppStartFailure(t *testing.T) {
 	_, prefix := jobstest.Redis(t)
 	_ = storetest.URL(t)
 	_, dbURL := storetest.NewUnmigrated(t)
-	ready := false
+	var ready atomic.Bool
 	err := Run(context.Background(), Options{
 		Config: &env.Config{Role: env.RoleAll, RedisURL: os.Getenv(jobstest.EnvRedisURL), RedisPrefix: prefix,
 			DatabaseURL: dbURL, DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0"},
 		Logger: slog.New(slog.NewTextHandler(testWriter{t}, nil)),
-		Ready:  func(string) { ready = true },
+		Ready:  func(string) { ready.Store(true) },
 	})
 	if err == nil || !strings.Contains(err.Error(), "encryption key") {
 		t.Fatalf("app without key: %v", err)
 	}
-	if ready {
+	if ready.Load() {
 		t.Error("server became ready although the app failed to start")
 	}
 }

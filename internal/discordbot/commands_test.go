@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
 type fakeCommandRegistrar struct {
+	mu           sync.Mutex
 	globalCalled bool
 	guildCalled  bool
 	appID        string
@@ -19,6 +21,8 @@ type fakeCommandRegistrar struct {
 }
 
 func (f *fakeCommandRegistrar) PutGlobalCommands(_ context.Context, appID string, commands any) ([]json.RawMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.globalCalled = true
 	f.appID = appID
 	f.commands = commands
@@ -26,6 +30,8 @@ func (f *fakeCommandRegistrar) PutGlobalCommands(_ context.Context, appID string
 }
 
 func (f *fakeCommandRegistrar) PutGuildCommands(_ context.Context, appID, guildID string, commands any) ([]json.RawMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.guildCalled = true
 	f.appID = appID
 	f.guildID = guildID
@@ -42,8 +48,8 @@ func TestDefaultCommands(t *testing.T) {
 	if root.Name != "zenitcast" {
 		t.Fatalf("expected root command 'zenitcast', got %q", root.Name)
 	}
-	if len(root.Options) != 3 {
-		t.Fatalf("expected 3 subcommands, got %d", len(root.Options))
+	if len(root.Options) != 5 {
+		t.Fatalf("expected 5 subcommands, got %d", len(root.Options))
 	}
 
 	byName := map[string]CommandOption{}
@@ -51,19 +57,18 @@ func TestDefaultCommands(t *testing.T) {
 		if opt.Type != CommandOptionTypeSubCommand {
 			t.Fatalf("expected subcommand type %d for %q, got %d", CommandOptionTypeSubCommand, opt.Name, opt.Type)
 		}
+		if len([]rune(opt.Description)) == 0 || len([]rune(opt.Description)) > 100 {
+			t.Fatalf("subcommand %q description length out of Discord bounds: %d", opt.Name, len([]rune(opt.Description)))
+		}
 		byName[opt.Name] = opt
 	}
 
-	if _, ok := byName["status"]; !ok {
-		t.Fatalf("missing subcommand 'status'")
+	for _, name := range []string{"status", "queue", "next", "idea", "help"} {
+		if _, ok := byName[name]; !ok {
+			t.Fatalf("missing subcommand %q", name)
+		}
 	}
-	if _, ok := byName["next"]; !ok {
-		t.Fatalf("missing subcommand 'next'")
-	}
-	idea, ok := byName["idea"]
-	if !ok {
-		t.Fatalf("missing subcommand 'idea'")
-	}
+	idea := byName["idea"]
 	if len(idea.Options) != 1 || idea.Options[0].Name != "thema" || !idea.Options[0].Required || idea.Options[0].MaxLength != maxIdeaTitleRunes || idea.Options[0].Type != CommandOptionTypeString {
 		t.Fatalf("unexpected idea options: %+v", idea.Options)
 	}

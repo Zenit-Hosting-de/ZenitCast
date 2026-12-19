@@ -8,9 +8,11 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
@@ -29,18 +31,18 @@ func TestPublishGuildLookupFailureKeepsResult(t *testing.T) {
 		{"no guild", func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"id":"123"}`)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			lookups := 0
+			var lookups atomic.Int32
 			c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodPost {
 					_, _ = w.Write([]byte(`{"id":"999","channel_id":"55"}`))
 					return
 				}
-				lookups++
+				lookups.Add(1)
 				tc.lookup(w)
 			})
 			res, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Hallo"}, "key")
-			if err != nil || res.ExternalID != "999" || res.URL != "" || lookups != 1 {
-				t.Fatalf("res %+v err %v lookups %d", res, err, lookups)
+			if err != nil || res.ExternalID != "999" || res.URL != "" || lookups.Load() != 1 {
+				t.Fatalf("res %+v err %v lookups %d", res, err, lookups.Load())
 			}
 		})
 	}
@@ -167,13 +169,13 @@ func TestPublishLostAnswerIsNotRetried(t *testing.T) {
 // refused (429) is safe to retry: the retry posts exactly once.
 func TestPublishRetryAfterUnsentRequest(t *testing.T) {
 	var posts atomic.Int32
-	limited := true
+	var limited atomic.Bool
+	limited.Store(true)
 	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			return
 		}
-		if limited {
-			limited = false
+		if limited.CompareAndSwap(true, false) {
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = w.Write([]byte(`{"retry_after":1}`))
 			return
@@ -430,7 +432,7 @@ func TestDiscordWhitespaceAndEmptyGuildChannelEdgeCases(t *testing.T) {
 	}
 
 	// TestConnectionBot with whitespace-only ch.GuildID falls back to trimmed st.GuildID.
-	var sawRoles, sawMember bool
+	var sawRoles, sawMember atomic.Bool
 	cTest, accTest := setupBot(t, Settings{GuildID: " " + testGuildID + " ", ChannelID: " " + testChannelID + " "}, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/users/@me":
@@ -438,10 +440,10 @@ func TestDiscordWhitespaceAndEmptyGuildChannelEdgeCases(t *testing.T) {
 		case "/channels/" + testChannelID:
 			_, _ = w.Write([]byte(`{"id":"` + testChannelID + `","guild_id":"   ","name":" news ","type":0}`))
 		case "/guilds/" + testGuildID + "/roles":
-			sawRoles = true
+			sawRoles.Store(true)
 			_, _ = w.Write([]byte(`[{"id":"` + testGuildID + `","name":"@everyone","permissions":"3072"}]`))
 		case "/guilds/" + testGuildID + "/members/" + testBotUserID:
-			sawMember = true
+			sawMember.Store(true)
 			_, _ = w.Write([]byte(`{"roles":[]}`))
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -449,21 +451,27 @@ func TestDiscordWhitespaceAndEmptyGuildChannelEdgeCases(t *testing.T) {
 		}
 	})
 	msg, err := cTest.TestConnection(context.Background(), accTest)
-	if err != nil || !sawRoles || !sawMember || msg != "Bot „ZenitBot“ verbunden mit #news" {
-		t.Fatalf("msg=%q err=%v roles=%v member=%v", msg, err, sawRoles, sawMember)
+	if err != nil || !sawRoles.Load() || !sawMember.Load() || msg != "Bot „ZenitBot“ verbunden mit #news" {
+		t.Fatalf("msg=%q err=%v roles=%v member=%v", msg, err, sawRoles.Load(), sawMember.Load())
 	}
 
 	// Webhook multi-image upload keeps sanitized filenames, alt-text, and trimmed username/avatarUrl.
-	var whPayload webhookExecuteBody
-	whFiles := map[string]string{}
-	whNames := map[string]string{}
+	var (
+		mu        sync.Mutex
+		whPayload webhookExecuteBody
+		whFiles   = map[string]string{}
+		whNames   = map[string]string{}
+	)
 	cWH, accWH := setup(t, func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(4 << 20); err != nil {
 			t.Fatalf("parse multipart: %v", err)
 		}
-		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &whPayload); err != nil {
+		var pl webhookExecuteBody
+		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &pl); err != nil {
 			t.Fatalf("payload_json: %v", err)
 		}
+		files := map[string]string{}
+		names := map[string]string{}
 		for _, field := range []string{"files[0]", "files[1]"} {
 			f, hdr, err := r.FormFile(field)
 			if err != nil {
@@ -471,9 +479,14 @@ func TestDiscordWhitespaceAndEmptyGuildChannelEdgeCases(t *testing.T) {
 			}
 			b, _ := io.ReadAll(f)
 			_ = f.Close()
-			whFiles[field] = string(b)
-			whNames[field] = hdr.Filename
+			files[field] = string(b)
+			names[field] = hdr.Filename
 		}
+		mu.Lock()
+		whPayload = pl
+		whFiles = files
+		whNames = names
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"id":" 999 ","channel_id":" 55 ","guild_id":" 77 "}`))
 	})
 	accWH.Settings = json.RawMessage(`{"username":"  Bot  ","avatarUrl":"  https://example.com/a.png  ","useEmbed":true}`)
@@ -487,6 +500,8 @@ func TestDiscordWhitespaceAndEmptyGuildChannelEdgeCases(t *testing.T) {
 	if err != nil || res.ExternalID != "999" || res.URL != "https://discord.com/channels/77/55/999" {
 		t.Fatalf("webhook res=%+v err=%v", res, err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if whPayload.Username != "Bot" || whPayload.AvatarURL != "https://example.com/a.png" {
 		t.Fatalf("expected trimmed webhook metadata, got %+v", whPayload)
 	}
@@ -499,4 +514,267 @@ func TestDiscordWhitespaceAndEmptyGuildChannelEdgeCases(t *testing.T) {
 	if whFiles["files[0]"] != "IMG1" || whFiles["files[1]"] != "IMG2" {
 		t.Fatalf("webhook file contents mismatch: %v", whFiles)
 	}
+}
+
+func TestSmartForumAutoTitleExtraction(t *testing.T) {
+	cases := []struct {
+		name string
+		pc   publish.PostContent
+		st   Settings
+		want string
+	}{
+		{
+			name: "strips ATX heading and collapses whitespace",
+			pc:   publish.PostContent{Text: "  ##   Neues\t\tRelease   v2.0  \n\nMehr Details"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "Neues Release v2.0",
+		},
+		{
+			name: "strips bullet prefixes and picks first sentence",
+			pc:   publish.PostContent{Text: "- Erster wichtiger Punkt! Zweiter Satz folgt.\nNoch mehr"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "Erster wichtiger Punkt!",
+		},
+		{
+			name: "strips unicode bullet and nested markdown prefixes",
+			pc:   publish.PostContent{Text: "\n###\n---\n•   > #   Launch   Tag\nBody"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "Launch Tag",
+		},
+		{
+			name: "strips star plus en-dash em-dash and ordered list markers",
+			pc:   publish.PostContent{Text: "1.   Update bereit. Zweiter Satz."},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "Update bereit.",
+		},
+		{
+			name: "strips numbered paren list marker",
+			pc:   publish.PostContent{Text: "12)   Wartungsfenster heute\nDetails"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "Wartungsfenster heute",
+		},
+		{
+			name: "does not split on ordinal date or abbreviations or URL",
+			pc:   publish.PostContent{Text: "Am 1. Mai erklärt Dr. Müller z. B. alles zu v2.0 unter https://zenit.example/news. Mehr folgt."},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "Am 1. Mai erklärt Dr. Müller z. B. alles zu v2.0 unter https://zenit.example/news.",
+		},
+		{
+			name: "preserves bold hashtags negative numbers and decimals",
+			pc:   publish.PostContent{Text: "**Bold** Start\nBody"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "**Bold** Start",
+		},
+		{
+			name: "preserves hashtag without space",
+			pc:   publish.PostContent{Text: "#release ist live"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "#release ist live",
+		},
+		{
+			name: "preserves minus number without space",
+			pc:   publish.PostContent{Text: "-10% Rabatt heute"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "-10% Rabatt heute",
+		},
+		{
+			name: "preserves plus phone prefix without space",
+			pc:   publish.PostContent{Text: "+49 Support-Hotline"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "+49 Support-Hotline",
+		},
+		{
+			name: "falls back to Render when text only has placeholder",
+			pc:   publish.PostContent{Text: "   {{link}}   ", LinkURL: "https://zenit.example/post"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "https://zenit.example/post",
+		},
+		{
+			name: "falls back to defaultThreadName when empty",
+			pc:   publish.PostContent{Text: "\n###\n***\n-   "},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: defaultThreadName,
+		},
+		{
+			name: "keeps explicit ThreadNameTemplate untouched",
+			pc:   publish.PostContent{Text: "## Headline\nBody"},
+			st:   Settings{ChannelType: ChannelTypeForum, ThreadNameTemplate: "[News] {{title}}"},
+			want: "[News] ## Headline",
+		},
+		{
+			name: "strips dash bullet after blank lines",
+			pc:   publish.PostContent{Text: "   \n*  Feature   A\nFeature B"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "Feature A",
+		},
+		{
+			name: "strips plus bullet",
+			pc:   publish.PostContent{Text: "+   Plus Punkt"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "Plus Punkt",
+		},
+		{
+			name: "strips en-dash bullet",
+			pc:   publish.PostContent{Text: "–   Gedankenstrich Punkt"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "Gedankenstrich Punkt",
+		},
+		{
+			name: "strips em-dash bullet",
+			pc:   publish.PostContent{Text: "—   Langer Strich Punkt"},
+			st:   Settings{ChannelType: ChannelTypeForum},
+			want: "Langer Strich Punkt",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := buildThreadName(tc.pc, tc.st); got != tc.want {
+				t.Fatalf("buildThreadName() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Long multi-byte/emoji headline clamps to <=100 valid UTF-8 runes without trailing space before ellipsis.
+	longText := "# " + strings.Repeat("🚀", 98) + " " + strings.Repeat("ä", 30)
+	gotLong := buildThreadName(publish.PostContent{Text: longText}, Settings{ChannelType: ChannelTypeForum})
+	if !utf8.ValidString(gotLong) || utf8.RuneCountInString(gotLong) > maxThreadName {
+		t.Fatalf("invalid truncated forum title: len=%d valid=%v got=%q", utf8.RuneCountInString(gotLong), utf8.ValidString(gotLong), gotLong)
+	}
+	if !strings.HasSuffix(gotLong, "…") || strings.HasSuffix(gotLong, " …") {
+		t.Fatalf("expected clean ellipsis without trailing space, got %q", gotLong)
+	}
+
+	// End-to-end forum Publish without ThreadNameTemplate sends the extracted smart title.
+	var (
+		mu       sync.Mutex
+		gotTitle string
+	)
+	c, acc := setupBot(t, Settings{
+		GuildID:     testGuildID,
+		ChannelID:   testChannelID,
+		ChannelType: ChannelTypeForum,
+	}, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name string `json:"name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		gotTitle = body.Name
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"id":"` + testMsgID + `","channel_id":"600000000000000006"}`))
+	})
+	if _, err := c.Publish(context.Background(), acc, publish.PostContent{
+		Text: "\n---\n##   Release   4.0!   Alle Neuerungen hier.\n\nAbsatz zwei.",
+	}, "k"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gotTitle != "Release 4.0!" {
+		t.Fatalf("forum Publish sent thread name %q, want %q", gotTitle, "Release 4.0!")
+	}
+}
+
+func TestTruncateRunesPreservingLink(t *testing.T) {
+	t.Run("plain content exceeding 2000 runes preserves trailing paragraph link", func(t *testing.T) {
+		link := "https://zenit.example/release?utm_source=discord"
+		pc := publish.PostContent{
+			Text:    strings.Repeat("🚀", 2100),
+			LinkURL: link,
+		}
+		p := buildMessagePayload(pc, Settings{}, false, false)
+		if !utf8.ValidString(p.Content) {
+			t.Fatal("truncated plain content is invalid UTF-8")
+		}
+		if n := utf8.RuneCountInString(p.Content); n > MaxLength {
+			t.Fatalf("plain content length %d exceeds MaxLength %d", n, MaxLength)
+		}
+		if !strings.HasSuffix(p.Content, "\n\n"+link) {
+			t.Fatalf("expected trailing link %q preserved, got tail %q", link, p.Content[len(p.Content)-64:])
+		}
+		if !strings.Contains(p.Content, "…\n\n"+link) {
+			t.Fatalf("expected ellipsis before separator and link")
+		}
+	})
+
+	t.Run("plain content preserves space-separated trailing link", func(t *testing.T) {
+		link := "https://zenit.example/short"
+		in := strings.Repeat("ä", 2050) + " " + link
+		got := truncateRunesPreservingLink(in, MaxLength)
+		if !utf8.ValidString(got) || utf8.RuneCountInString(got) > MaxLength {
+			t.Fatalf("invalid result: len=%d valid=%v", utf8.RuneCountInString(got), utf8.ValidString(got))
+		}
+		if !strings.HasSuffix(got, " "+link) {
+			t.Fatalf("expected trailing link preserved, got %q", got[len(got)-40:])
+		}
+	})
+
+	t.Run("embed description exceeding 4096 runes preserves trailing link", func(t *testing.T) {
+		link := "https://zenit.example/deep/article?ref=bot"
+		pc := publish.PostContent{
+			Text:    "# Titel\n\n" + strings.Repeat("ü", 4300),
+			LinkURL: link,
+		}
+		emb := buildRichEmbed(pc, Settings{})
+		if !utf8.ValidString(emb.Description) {
+			t.Fatal("truncated embed description is invalid UTF-8")
+		}
+		if n := utf8.RuneCountInString(emb.Description); n > maxEmbedDescription {
+			t.Fatalf("embed description length %d exceeds %d", n, maxEmbedDescription)
+		}
+		if !strings.HasSuffix(emb.Description, "\n\n"+link) {
+			t.Fatalf("expected trailing link %q preserved in embed description", link)
+		}
+
+		// Single-line embed (no title split) also preserves trailing link.
+		single := buildRichEmbed(publish.PostContent{
+			Text: strings.Repeat("a", 4200) + " " + link,
+		}, Settings{})
+		if !utf8.ValidString(single.Description) || utf8.RuneCountInString(single.Description) > maxEmbedDescription {
+			t.Fatalf("single-line embed invalid: len=%d", utf8.RuneCountInString(single.Description))
+		}
+		if !strings.HasSuffix(single.Description, " "+link) {
+			t.Fatalf("expected trailing link preserved in single-line embed description")
+		}
+	})
+
+	t.Run("inline URL at cut boundary is never sliced in half", func(t *testing.T) {
+		inlineURL := "https://zenit.example/very-long-url-that-crosses-the-boundary"
+		in := strings.Repeat("a", 1980) + " " + inlineURL + " tail text that pushes past limit"
+		got := truncateRunesPreservingLink(in, MaxLength)
+		if !utf8.ValidString(got) || utf8.RuneCountInString(got) > MaxLength {
+			t.Fatalf("invalid result: len=%d valid=%v", utf8.RuneCountInString(got), utf8.ValidString(got))
+		}
+		if strings.Contains(got, "https://") {
+			t.Fatalf("expected boundary URL backed up completely, got tail %q", got[len(got)-40:])
+		}
+		if !strings.HasSuffix(got, "…") {
+			t.Fatalf("expected ellipsis suffix, got %q", got[len(got)-10:])
+		}
+	})
+
+	t.Run("edge cases: exact-max link, oversized link, trailing whitespace, CRLF", func(t *testing.T) {
+		exactLink := "https://ex.de/" + strings.Repeat("p", MaxLength-len("https://ex.de/"))
+		if got := truncateRunesPreservingLink("intro "+exactLink, MaxLength); got != exactLink {
+			t.Fatalf("exact-max link: got len=%d, want exact link", utf8.RuneCountInString(got))
+		}
+
+		oversizedLink := "https://ex.de/" + strings.Repeat("p", MaxLength+50)
+		gotOver := truncateRunesPreservingLink("Kurztext\n\n"+oversizedLink, MaxLength)
+		if gotOver != "Kurztext" || strings.Contains(gotOver, "https://") {
+			t.Fatalf("oversized link should drop un-fittable URL cleanly, got %q", gotOver)
+		}
+
+		padded := strings.Repeat("a", MaxLength-5) + strings.Repeat(" ", 20)
+		if got := truncateRunesPreservingLink(padded, MaxLength); got != strings.Repeat("a", MaxLength-5) {
+			t.Fatalf("trailing whitespace should trim without ellipsis, got len=%d", utf8.RuneCountInString(got))
+		}
+
+		link := "https://zenit.example/crlf"
+		crlfIn := strings.Repeat("x", 2050) + "\r\n\r\n" + link
+		gotCRLF := truncateRunesPreservingLink(crlfIn, MaxLength)
+		if utf8.RuneCountInString(gotCRLF) > MaxLength || !strings.HasSuffix(gotCRLF, "\n\n"+link) {
+			t.Fatalf("CRLF separator not preserved: len=%d", utf8.RuneCountInString(gotCRLF))
+		}
+	})
 }

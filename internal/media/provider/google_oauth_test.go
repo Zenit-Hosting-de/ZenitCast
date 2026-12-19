@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -123,7 +124,7 @@ func TestExchangeRefreshAndUserInfo(t *testing.T) {
 		newAccessTok = "ya29.access-token-renewed"
 	)
 
-	var refreshReturnsNew bool
+	var refreshReturnsNew atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/token":
@@ -131,7 +132,8 @@ func TestExchangeRefreshAndUserInfo(t *testing.T) {
 				t.Errorf("expected form-urlencoded content-type, got %q", ct)
 			}
 			if err := r.ParseForm(); err != nil {
-				t.Fatalf("parse form: %v", err)
+				http.Error(w, "parse form: "+err.Error(), http.StatusBadRequest)
+				return
 			}
 			switch r.Form.Get("grant_type") {
 			case "authorization_code":
@@ -160,7 +162,7 @@ func TestExchangeRefreshAndUserInfo(t *testing.T) {
 					"token_type":   "Bearer",
 					"expires_in":   1800,
 				}
-				if refreshReturnsNew {
+				if refreshReturnsNew.Load() {
 					resp["refresh_token"] = "1//refresh-token-rotated"
 				}
 				_ = json.NewEncoder(w).Encode(resp)
@@ -205,7 +207,7 @@ func TestExchangeRefreshAndUserInfo(t *testing.T) {
 	}
 
 	// Refresh preserving existing refresh token when omitted
-	refreshReturnsNew = false
+	refreshReturnsNew.Store(false)
 	refreshed, err := RefreshGoogleToken(context.Background(), client, refreshTok, opts...)
 	if err != nil {
 		t.Fatalf("RefreshGoogleToken error: %v", err)
@@ -215,7 +217,7 @@ func TestExchangeRefreshAndUserInfo(t *testing.T) {
 	}
 
 	// Refresh replacing refresh token when Google rotates it
-	refreshReturnsNew = true
+	refreshReturnsNew.Store(true)
 	rotated, err := RefreshGoogleToken(context.Background(), client, refreshTok, opts...)
 	if err != nil {
 		t.Fatalf("RefreshGoogleToken (rotate) error: %v", err)
@@ -243,9 +245,11 @@ func TestGoogleOAuthErrorRedaction(t *testing.T) {
 		accessTok    = "ya29.ultra-access"
 	)
 
-	var mode string
+	var mode atomic.Value
+	mode.Store("")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch mode {
+		curMode, _ := mode.Load().(string)
+		switch curMode {
 		case "oauth_err":
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"bad ` + clientSecret + ` ` + code + ` ` + verifier + ` ` + refreshTok + `"}`))
@@ -265,7 +269,7 @@ func TestGoogleOAuthErrorRedaction(t *testing.T) {
 	opts := []Option{WithHTTPClient(srv.Client()), WithGoogleOAuthEndpoints(ep)}
 	client := GoogleOAuthClient{ClientID: "cid", ClientSecret: clientSecret}
 
-	mode = "oauth_err"
+	mode.Store("oauth_err")
 	_, err := ExchangeGoogleCode(context.Background(), client, code, "https://app.example.com/cb", verifier, opts...)
 	if err == nil {
 		t.Fatal("expected error from ExchangeGoogleCode")
@@ -286,13 +290,13 @@ func TestGoogleOAuthErrorRedaction(t *testing.T) {
 		}
 	}
 
-	mode = "userinfo_429"
+	mode.Store("userinfo_429")
 	_, _, err = FetchGoogleUserInfo(context.Background(), accessTok, opts...)
 	if !errors.Is(err, ErrRateLimited) || strings.Contains(err.Error(), accessTok) {
 		t.Fatalf("expected redacted ErrRateLimited from FetchGoogleUserInfo, got: %v", err)
 	}
 
-	mode = "bad_json"
+	mode.Store("bad_json")
 	_, err = RefreshGoogleToken(context.Background(), client, refreshTok, opts...)
 	if !errors.Is(err, ErrInvalidResponse) || strings.Contains(err.Error(), clientSecret) || strings.Contains(err.Error(), refreshTok) {
 		t.Fatalf("expected redacted ErrInvalidResponse on bad JSON, got: %v", err)

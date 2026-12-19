@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -117,10 +118,10 @@ func TestImageSizeLimitAndOptionalAspectRatio(t *testing.T) {
 	pds := newFakePDS(t)
 	srv := httptest.NewServer(pds)
 	t.Cleanup(srv.Close)
-	uploaded := 0
+	var uploaded atomic.Int32
 	pds.mu.Lock()
 	pds.override["com.atproto.repo.uploadBlob"] = func(w http.ResponseWriter, r *http.Request) {
-		uploaded++
+		uploaded.Add(1)
 		writeJSON(w, map[string]any{"blob": map[string]any{"$type": "blob", "ref": map[string]string{"$link": "bafkimg"}, "mimeType": "image/png", "size": 3}})
 	}
 	pds.mu.Unlock()
@@ -129,8 +130,8 @@ func TestImageSizeLimitAndOptionalAspectRatio(t *testing.T) {
 	acc := publish.Account{Platform: "bluesky", Settings: settings, Credentials: creds}
 
 	// Inline oversized image fails without uploading.
-	if _, err := conn.Publish(context.Background(), acc, bigImg, "big-inline"); publish.ErrorCode(err) != publish.CodeInvalidContent || uploaded != 0 {
-		t.Fatalf("inline oversized: err=%v uploaded=%d", err, uploaded)
+	if _, err := conn.Publish(context.Background(), acc, bigImg, "big-inline"); publish.ErrorCode(err) != publish.CodeInvalidContent || uploaded.Load() != 0 {
+		t.Fatalf("inline oversized: err=%v uploaded=%d", err, uploaded.Load())
 	}
 
 	// Path-backed oversized image also fails without uploading.
@@ -143,8 +144,8 @@ func TestImageSizeLimitAndOptionalAspectRatio(t *testing.T) {
 		Media: []publish.MediaAttachment{{Kind: "image", MIMEType: "image/png", Path: bigFile}},
 	}
 	_, err := conn.Publish(context.Background(), acc, bigPath, "big-path")
-	if publish.ErrorCode(err) != publish.CodeInvalidContent || !strings.Contains(err.Error(), "1 MB") || uploaded != 0 {
-		t.Fatalf("path oversized: err=%v uploaded=%d", err, uploaded)
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || !strings.Contains(err.Error(), "1 MB") || uploaded.Load() != 0 {
+		t.Fatalf("path oversized: err=%v uploaded=%d", err, uploaded.Load())
 	}
 
 	// Missing height omits aspectRatio in embed.
@@ -190,7 +191,8 @@ func TestUploadBlobRejectsNullAndEmptyObject(t *testing.T) {
 }
 
 func TestLinkCardThumbMIMENormalizationAndAltTextTrimming(t *testing.T) {
-	var gotThumbCT string
+	var gotThumbCT atomic.Value
+	gotThumbCT.Store("")
 	prev := fakePreviewer{LinkCard{
 		Title:       "  Titel  ",
 		Description: "  Beschreibung  ",
@@ -200,16 +202,17 @@ func TestLinkCardThumbMIMENormalizationAndAltTextTrimming(t *testing.T) {
 	c, acc, pds, _ := setup(t, setupOpts{opts: Options{Previewer: prev}})
 	pds.mu.Lock()
 	pds.override["com.atproto.repo.uploadBlob"] = func(w http.ResponseWriter, r *http.Request) {
-		gotThumbCT = r.Header.Get("Content-Type")
-		writeJSON(w, map[string]any{"blob": map[string]any{"$type": "blob", "ref": map[string]string{"$link": "bafkthumb"}, "mimeType": gotThumbCT, "size": 4}})
+		ct := r.Header.Get("Content-Type")
+		gotThumbCT.Store(ct)
+		writeJSON(w, map[string]any{"blob": map[string]any{"$type": "blob", "ref": map[string]string{"$link": "bafkthumb"}, "mimeType": ct, "size": 4}})
 	}
 	pds.mu.Unlock()
 
 	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Link", LinkURL: "https://ex.com/post"}, "thumb-mime"); err != nil {
 		t.Fatal(err)
 	}
-	if gotThumbCT != "image/jpeg" {
-		t.Fatalf("thumb Content-Type = %q, want %q", gotThumbCT, "image/jpeg")
+	if gotThumbCT.Load() != "image/jpeg" {
+		t.Fatalf("thumb Content-Type = %q, want %q", gotThumbCT.Load(), "image/jpeg")
 	}
 	ext := pds.createdBody.Record.Embed.External
 	if ext.Title != "Titel" || ext.Description != "Beschreibung" || len(ext.Thumb) == 0 {
@@ -251,11 +254,11 @@ func TestLinkCardThumbMIMENormalizationAndAltTextTrimming(t *testing.T) {
 func TestBlobCacheReusesUploadedBlobsOnTokenRefresh(t *testing.T) {
 	c, acc, pds, _ := setup(t, setupOpts{})
 	expired := false
-	uploads := 0
+	var uploads atomic.Int32
 	pds.mu.Lock()
 	pds.override["com.atproto.repo.uploadBlob"] = func(w http.ResponseWriter, r *http.Request) {
-		uploads++
-		if uploads == 2 && !expired {
+		n := uploads.Add(1)
+		if n == 2 && !expired {
 			expired = true
 			xrpcError(w, http.StatusBadRequest, errExpired)
 			return
@@ -275,20 +278,24 @@ func TestBlobCacheReusesUploadedBlobsOnTokenRefresh(t *testing.T) {
 		t.Fatalf("publish with refresh: %v", err)
 	}
 	// Image 1 uploaded once, image 2 failed once with ExpiredToken then succeeded once = 3 total (not 4).
-	if uploads != 3 || pds.refreshes != 1 {
-		t.Fatalf("uploads=%d refreshes=%d, want uploads=3 refreshes=1", uploads, pds.refreshes)
+	pds.mu.Lock()
+	refreshes := pds.refreshes
+	imgs := pds.createdBody.Record.Embed.Images
+	pds.mu.Unlock()
+	if uploads.Load() != 3 || refreshes != 1 {
+		t.Fatalf("uploads=%d refreshes=%d, want uploads=3 refreshes=1", uploads.Load(), refreshes)
 	}
-	if imgs := pds.createdBody.Record.Embed.Images; len(imgs) != 2 || imgs[0].Alt != "eins" || imgs[1].Alt != "zwei" {
+	if len(imgs) != 2 || imgs[0].Alt != "eins" || imgs[1].Alt != "zwei" {
 		t.Fatalf("images = %+v", imgs)
 	}
 
 	// Link card thumb is also reused when createRecord hits ExpiredToken.
 	c.previewer = fakePreviewer{LinkCard{Title: "Card", Thumb: []byte("\x89PNG"), ThumbMIME: "image/png"}}
-	thumbUploads := 0
+	var thumbUploads atomic.Int32
 	createExpired := false
 	pds.mu.Lock()
 	pds.override["com.atproto.repo.uploadBlob"] = func(w http.ResponseWriter, r *http.Request) {
-		thumbUploads++
+		thumbUploads.Add(1)
 		writeJSON(w, map[string]any{"blob": map[string]any{"$type": "blob", "ref": map[string]string{"$link": "bafkthumb"}, "mimeType": "image/png", "size": 4}})
 	}
 	pds.override["com.atproto.repo.createRecord"] = func(w http.ResponseWriter, r *http.Request) {
@@ -303,7 +310,10 @@ func TestBlobCacheReusesUploadedBlobsOnTokenRefresh(t *testing.T) {
 	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Card", LinkURL: "https://ex.com/card"}, "cache-thumb"); err != nil {
 		t.Fatalf("publish thumb with refresh: %v", err)
 	}
-	if thumbUploads != 1 || pds.refreshes != 2 {
-		t.Fatalf("thumbUploads=%d refreshes=%d, want thumbUploads=1 refreshes=2", thumbUploads, pds.refreshes)
+	pds.mu.Lock()
+	refreshes = pds.refreshes
+	pds.mu.Unlock()
+	if thumbUploads.Load() != 1 || refreshes != 2 {
+		t.Fatalf("thumbUploads=%d refreshes=%d, want thumbUploads=1 refreshes=2", thumbUploads.Load(), refreshes)
 	}
 }

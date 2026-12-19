@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,14 +74,14 @@ func TestRefreshAccountReload(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := 0
+			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/2/oauth2/token" {
 					t.Errorf("unexpected %s", r.URL.Path)
 					return
 				}
 				_ = r.ParseForm()
-				calls++
+				calls.Add(1)
 				switch r.PostForm.Get("refresh_token") {
 				case refreshToken:
 					w.WriteHeader(tt.tokenErr)
@@ -112,8 +113,8 @@ func TestRefreshAccountReload(t *testing.T) {
 			creds.ExpiresAt = &fixedNow
 			res, err := c.RefreshCredentials(context.Background(), account(t, creds))
 			noSecrets(t, err)
-			if calls != tt.wantCalls {
-				t.Fatalf("token calls %d, want %d", calls, tt.wantCalls)
+			if int(calls.Load()) != tt.wantCalls {
+				t.Fatalf("token calls %d, want %d", calls.Load(), tt.wantCalls)
 			}
 			if tt.noReload && reloads != 0 {
 				t.Fatalf("reload called %d times", reloads)

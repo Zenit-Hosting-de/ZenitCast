@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -125,14 +126,14 @@ func TestCheckPrivate(t *testing.T) {
 }
 
 func TestGuardRefusesLoopback(t *testing.T) {
-	var hits int
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits++ }))
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	defer srv.Close()
 	tr := &http.Transport{}
 	Guard(tr, &net.Dialer{Timeout: 5 * time.Second}, func(ap netip.AddrPort) error { return Check(ap, false) })
 	_, err := (&http.Client{Transport: tr}).Get(srv.URL)
-	if !errors.Is(err, ErrBlocked) || hits != 0 {
-		t.Fatalf("err %v hits %d", err, hits)
+	if !errors.Is(err, ErrBlocked) || hits.Load() != 0 {
+		t.Fatalf("err %v hits %d", err, hits.Load())
 	}
 
 	// A permissive check lets the same server through.
@@ -143,8 +144,8 @@ func TestGuardRefusesLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if hits != 1 {
-		t.Fatalf("hits %d", hits)
+	if hits.Load() != 1 {
+		t.Fatalf("hits %d", hits.Load())
 	}
 
 	// Guard must refuse IPv4-mapped loopback directly via DialContext.

@@ -8,14 +8,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
 
 func TestPublishMultipartWithMedia(t *testing.T) {
-	var gotPayload map[string]any
-	var gotFile []byte
+	var (
+		mu         sync.Mutex
+		gotPayload map[string]any
+		gotFile    []byte
+	)
 	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
 		ct := r.Header.Get("Content-Type")
 		if !strings.HasPrefix(ct, "multipart/form-data;") {
@@ -24,7 +29,8 @@ func TestPublishMultipartWithMedia(t *testing.T) {
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			t.Fatalf("parse multipart: %v", err)
 		}
-		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &gotPayload); err != nil {
+		var pl map[string]any
+		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &pl); err != nil {
 			t.Fatalf("payload_json: %v", err)
 		}
 		f, hdr, err := r.FormFile("files[0]")
@@ -35,7 +41,11 @@ func TestPublishMultipartWithMedia(t *testing.T) {
 		if hdr.Filename != "media-0.png" {
 			t.Errorf("filename=%q", hdr.Filename)
 		}
-		gotFile, _ = io.ReadAll(f)
+		fb, _ := io.ReadAll(f)
+		mu.Lock()
+		gotPayload = pl
+		gotFile = fb
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"id":"123","channel_id":"55","guild_id":"77"}`))
 	})
 	res, err := c.Publish(context.Background(), acc, publish.PostContent{
@@ -45,6 +55,8 @@ func TestPublishMultipartWithMedia(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if res.ExternalID != "123" || gotPayload["content"] != "Bild-Post" || string(gotFile) != "PNGDATA" {
 		t.Fatalf("res=%+v payload=%v file=%q", res, gotPayload, gotFile)
 	}
@@ -87,9 +99,9 @@ func TestValidateMediaLimits(t *testing.T) {
 	}
 
 	// Path-backed file over 25 MiB is rejected in Publish without hitting webhook.
-	called := false
+	var called atomic.Bool
 	srvConn, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
-		called = true
+		called.Store(true)
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	bigFile := filepath.Join(t.TempDir(), "too-big.bin")
@@ -100,20 +112,27 @@ func TestValidateMediaLimits(t *testing.T) {
 		Text:  "too big file",
 		Media: []publish.MediaAttachment{{Kind: "video", MIMEType: "video/mp4", Path: bigFile}},
 	}, "k-big")
-	if publish.ErrorCode(err) != publish.CodeInvalidContent || !strings.Contains(err.Error(), "25 MiB") || called {
-		t.Fatalf("path over 25 MiB: err=%v called=%v", err, called)
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || !strings.Contains(err.Error(), "25 MiB") || called.Load() {
+		t.Fatalf("path over 25 MiB: err=%v called=%v", err, called.Load())
 	}
 }
 
 func TestPublishAttachmentAltTextTruncated(t *testing.T) {
-	var gotPayload map[string]any
+	var (
+		mu         sync.Mutex
+		gotPayload map[string]any
+	)
 	c, acc := setup(t, func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			t.Fatalf("parse multipart: %v", err)
 		}
-		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &gotPayload); err != nil {
+		var pl map[string]any
+		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &pl); err != nil {
 			t.Fatalf("payload_json: %v", err)
 		}
+		mu.Lock()
+		gotPayload = pl
+		mu.Unlock()
 		_, _ = w.Write([]byte(`{"id":"123","channel_id":"55","guild_id":"77"}`))
 	})
 	longAlt := strings.Repeat("ä", 1200)
@@ -123,6 +142,8 @@ func TestPublishAttachmentAltTextTruncated(t *testing.T) {
 	}, "k"); err != nil {
 		t.Fatal(err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	atts, ok := gotPayload["attachments"].([]any)
 	if !ok || len(atts) != 1 {
 		t.Fatalf("attachments=%v", gotPayload["attachments"])
@@ -135,9 +156,9 @@ func TestPublishAttachmentAltTextTruncated(t *testing.T) {
 }
 
 func TestPublishBotMediaOverLimitRejectedLocally(t *testing.T) {
-	called := false
+	var called atomic.Bool
 	c, acc := setupBot(t, Settings{GuildID: testGuildID, ChannelID: testChannelID}, func(w http.ResponseWriter, r *http.Request) {
-		called = true
+		called.Store(true)
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	bigFile := filepath.Join(t.TempDir(), "too-big.bin")
@@ -148,7 +169,7 @@ func TestPublishBotMediaOverLimitRejectedLocally(t *testing.T) {
 		Text:  "too big",
 		Media: []publish.MediaAttachment{{Kind: "video", MIMEType: "video/mp4", Path: bigFile}},
 	}, "k")
-	if publish.ErrorCode(err) != publish.CodeInvalidContent || !strings.Contains(err.Error(), "25 MiB") || called {
-		t.Fatalf("err=%v called=%v", err, called)
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || !strings.Contains(err.Error(), "25 MiB") || called.Load() {
+		t.Fatalf("err=%v called=%v", err, called.Load())
 	}
 }

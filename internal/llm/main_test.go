@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -13,6 +14,10 @@ import (
 var fakeBin string
 
 func TestMain(m *testing.M) {
+	if runtime.GOOS == "windows" {
+		// tools/fakecli uses Unix syscall.Getpgid; tests that need it skip on Windows.
+		os.Exit(m.Run())
+	}
 	dir, err := os.MkdirTemp("", "zc-fakecli-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -63,6 +68,9 @@ type fakeEnv struct {
 // is exercised) and returns an adapter with env injected into every call.
 func newFakeAdapter(t *testing.T, p Preset, env map[string]string) (*CLIAdapter, fakeEnv) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fakecli requires Unix process groups")
+	}
 	fe := fakeEnv{dataDir: t.TempDir(), sandbox: t.TempDir()}
 	bin := ToolsBinDir(fe.dataDir)
 	if err := os.MkdirAll(bin, 0o755); err != nil {
