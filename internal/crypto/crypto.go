@@ -45,9 +45,12 @@ type Sealed struct {
 	KeyVersion int
 }
 
+const mediaSignDomain = "zenitcast:media-public-url:v1:"
+
 type key struct {
-	version int
-	aead    cipher.AEAD
+	version      int
+	aead         cipher.AEAD
+	mediaSignKey []byte
 }
 
 // Keyring holds the current key and, during a rotation, the old one. It is
@@ -80,7 +83,13 @@ func newKey(k []byte) (key, error) {
 	if err != nil {
 		return key{}, err
 	}
-	return key{version: KeyVersion(k), aead: aead}, nil
+	buf := make([]byte, len(mediaSignDomain)+len(k))
+	copy(buf, mediaSignDomain)
+	copy(buf[len(mediaSignDomain):], k)
+	sum := sha256.Sum256(buf)
+	mediaSignKey := make([]byte, len(sum))
+	copy(mediaSignKey, sum[:])
+	return key{version: KeyVersion(k), aead: aead, mediaSignKey: mediaSignKey}, nil
 }
 
 // NewKeyring creates a keyring. old may be nil.

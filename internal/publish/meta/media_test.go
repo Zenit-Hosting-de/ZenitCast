@@ -115,3 +115,83 @@ func TestMediaUploadRequirementsValidation(t *testing.T) {
 		t.Fatalf("fb url-only Publish: err=%v calls=%d", err, f.count())
 	}
 }
+
+func TestInstagramPublicURLResolution(t *testing.T) {
+	f, srv := newFake(t)
+	c := newConn(srv)
+	igAcc := igAccount("")
+
+	const signedURL = "https://zenit.example.com/api/media/asset-1/instagram?exp=2000000000&sig=deadbeef"
+	const fallbackURL = "https://cdn.example.com/fallback.jpg"
+
+	// PublicURL takes precedence even when Data is non-empty and Path is empty.
+	pubImg := publish.PostContent{
+		Text: "Signed Bild",
+		Media: []publish.MediaAttachment{{
+			Kind:      "image",
+			MIMEType:  "image/jpeg",
+			AltText:   "Vorschau",
+			Data:      []byte("JPEG-BYTES"),
+			Path:      "",
+			PublicURL: signedURL,
+		}},
+	}
+	if issues := c.ValidateFor(context.Background(), igAcc, pubImg); len(issues) != 0 {
+		t.Fatalf("ValidateFor with PublicURL failed: %+v", issues)
+	}
+
+	var gotImageURL, gotAltText string
+	f.on("POST /"+igID+"/media", func(w http.ResponseWriter, r *http.Request) {
+		gotImageURL = r.FormValue("image_url")
+		gotAltText = r.FormValue("alt_text")
+		_, _ = w.Write([]byte(`{"id":"9101"}`))
+	})
+	f.on("GET /9101", jsonReply(`{"status_code":"FINISHED"}`))
+	f.on("POST /"+igID+"/media_publish", jsonReply(`{"id":"9102"}`))
+	f.on("GET /9102", jsonReply(`{"permalink":"https://www.instagram.com/p/signed/"}`))
+
+	res, err := c.Publish(context.Background(), igAcc, pubImg, "")
+	if err != nil || res.ExternalID != "9102" || gotImageURL != signedURL || gotAltText != "Vorschau" {
+		t.Fatalf("Publish PublicURL: res=%+v err=%v image_url=%q alt_text=%q", res, err, gotImageURL, gotAltText)
+	}
+
+	// Empty PublicURL falls back to Path.
+	gotImageURL, gotAltText = "", ""
+	fallbackImg := publish.PostContent{
+		Text: "Fallback Bild",
+		Media: []publish.MediaAttachment{{
+			Kind:      "image",
+			MIMEType:  "image/jpeg",
+			Path:      fallbackURL,
+			PublicURL: "   ",
+		}},
+	}
+	if issues := c.ValidateFor(context.Background(), igAcc, fallbackImg); len(issues) != 0 {
+		t.Fatalf("ValidateFor fallback Path failed: %+v", issues)
+	}
+	res, err = c.Publish(context.Background(), igAcc, fallbackImg, "")
+	if err != nil || res.ExternalID != "9102" || gotImageURL != fallbackURL || gotAltText != "" {
+		t.Fatalf("Publish fallback Path: res=%+v err=%v image_url=%q alt_text=%q", res, err, gotImageURL, gotAltText)
+	}
+
+	// Non-HTTPS PublicURL is rejected even when Path is a valid HTTPS URL (no silent fallback)
+	// and even when binary Data is present.
+	callsBefore := f.count()
+	insecureImg := publish.PostContent{
+		Text: "Unsicher",
+		Media: []publish.MediaAttachment{{
+			Kind:      "image",
+			MIMEType:  "image/jpeg",
+			Data:      []byte("JPEG-BYTES"),
+			Path:      fallbackURL,
+			PublicURL: "http://insecure.example.com/a.jpg",
+		}},
+	}
+	issues := c.ValidateFor(context.Background(), igAcc, insecureImg)
+	if len(issues) != 1 || issues[0].Code != IssueMediaInvalid || !strings.Contains(issues[0].Message, "https-URL") {
+		t.Fatalf("insecure PublicURL ValidateFor = %+v", issues)
+	}
+	if _, err := c.Publish(context.Background(), igAcc, insecureImg, ""); publish.ErrorCode(err) != publish.CodeInvalidContent || f.count() != callsBefore {
+		t.Fatalf("insecure PublicURL Publish: err=%v calls=%d (before=%d)", err, f.count(), callsBefore)
+	}
+}

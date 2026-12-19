@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -71,5 +72,28 @@ func TestMediaAttachmentBytesDropsOSPathAndFilenameSanitizesExt(t *testing.T) {
 	m2 := MediaAttachment{Kind: "image", MIMEType: "image/jpeg", Path: "bad.a\nb"}
 	if got := m2.Filename(3); got != "media-3.jpg" {
 		t.Fatalf("Filename CRLF ext = %q, want media-3.jpg", got)
+	}
+}
+
+func TestMediaAttachmentPublicURLPreservedAndOmittedFromJSON(t *testing.T) {
+	const signedURL = "https://cdn.example.com/media/asset-1.jpg?exp=1700000300&sig=abc"
+	m := MediaAttachment{
+		Kind:      "image",
+		MIMEType:  "image/jpeg",
+		PublicURL: signedURL,
+	}
+	if m.PublicURL != signedURL {
+		t.Fatalf("PublicURL = %q, want %q", m.PublicURL, signedURL)
+	}
+	pc := PostContent{Text: "hello", Media: []MediaAttachment{m}}
+	if len(pc.Media) != 1 || pc.Media[0].PublicURL != signedURL {
+		t.Fatalf("PostContent.Media PublicURL = %+v, want %q", pc.Media, signedURL)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	if strings.Contains(string(b), "cdn.example.com") || strings.Contains(strings.ToLower(string(b)), "publicurl") {
+		t.Fatalf("PublicURL leaked into JSON: %s", b)
 	}
 }

@@ -372,15 +372,18 @@ func validateInstagram(pc publish.PostContent, st Settings) []publish.Issue {
 		issues = append(issues, mediaIssues...)
 		if len(pc.Media) == 1 && len(mediaIssues) == 0 {
 			m := pc.Media[0]
-			path := strings.TrimSpace(m.Path)
-			if !publish.ValidLink(path, true) {
+			mediaURL := strings.TrimSpace(m.PublicURL)
+			if mediaURL == "" {
+				mediaURL = strings.TrimSpace(m.Path)
+			}
+			if !publish.ValidLink(mediaURL, true) {
 				var msg string
 				switch {
-				case len(m.Data) > 0:
+				case len(m.Data) > 0 && mediaURL == "":
 					msg = "Instagram unterstützt keinen direkten Upload von Rohdaten. Stelle stattdessen eine öffentliche https-URL bereit (für Binär-Uploads nutze eine Facebook-Seite)."
-				case path == "":
+				case mediaURL == "":
 					msg = "Für Instagram fehlt eine öffentliche https-URL zum Bild oder Reel (direkte Datei-Uploads werden nicht unterstützt)."
-				case publish.ValidLink(path, false):
+				case publish.ValidLink(mediaURL, false):
 					msg = "Die Medien-URL für Instagram muss eine öffentliche https-URL sein (http wird nicht akzeptiert)."
 				default:
 					msg = "Instagram akzeptiert keine lokalen Dateipfade oder direkten Datei-Uploads, sondern benötigt eine öffentliche https-URL für Bild- oder Reel-Uploads (für Binär-Uploads nutze eine Facebook-Seite)."
@@ -562,7 +565,10 @@ func (c *Connector) publishInstagram(ctx context.Context, s session, pc publish.
 		params := url.Values{"caption": {caption}}
 		if len(pc.Media) > 0 {
 			m := pc.Media[0]
-			mediaURL := strings.TrimSpace(m.Path)
+			mediaURL := strings.TrimSpace(m.PublicURL)
+			if mediaURL == "" {
+				mediaURL = strings.TrimSpace(m.Path)
+			}
 			if !publish.ValidLink(mediaURL, true) {
 				return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent,
 					"Instagram unterstützt keinen direkten Upload von Rohdaten. Stelle eine öffentliche https-URL für Bild- oder Reel-Uploads bereit (für Binär-Uploads nutze eine Facebook-Seite).", nil)

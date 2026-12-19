@@ -272,3 +272,104 @@ func TestCompleteOAuthEmptyToken(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestAuthorizeURLWithOptions(t *testing.T) {
+	_, srv := newFake(t)
+	c := newConn(srv)
+
+	base := c.AuthorizeURLWithOptions("app-id", redirectURI, "state-no-re", false)
+	if base != c.AuthorizeURL("app-id", redirectURI, "state-no-re") {
+		t.Fatalf("AuthorizeURL and AuthorizeURLWithOptions(false) differ: %q vs %q",
+			c.AuthorizeURL("app-id", redirectURI, "state-no-re"), base)
+	}
+	uNo, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uNo.Query().Get("auth_type") != "" {
+		t.Fatalf("unexpected auth_type when rerequest=false: %v", uNo.Query())
+	}
+
+	re := c.AuthorizeURLWithOptions("app-id", redirectURI, "state-re", true)
+	uRe, err := url.Parse(re)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := uRe.Query()
+	if q.Get("auth_type") != "rerequest" || q.Get("client_id") != "app-id" ||
+		q.Get("redirect_uri") != redirectURI || q.Get("state") != "state-re" ||
+		q.Get("response_type") != "code" || q.Get("scope") != DefaultScopes {
+		t.Fatalf("unexpected rerequest query: %v", q)
+	}
+}
+
+func TestDiscoverPagesExtendedMetadata(t *testing.T) {
+	const richPages = `{"data":[
+		{"id":"1111","name":"Zenit","access_token":"` + pageToken + `"},
+		{"id":"2222","name":"Zenit Shop","access_token":"page-token-2","instagram_business_account":{
+			"id":"` + igID + `",
+			"username":"zenitshop",
+			"name":"Zenit Shop Official",
+			"profile_picture_url":"https://cdn.example/ig-avatar.jpg",
+			"followers_count":12450,
+			"media_count":87
+		}}
+	]}`
+	f, srv := newFake(t)
+	f.on("POST /oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.PostForm.Get("code") != "":
+			jsonReply(`{"access_token":"`+shortToken+`","token_type":"bearer","expires_in":5183}`)(w, r)
+		case r.PostForm.Get("grant_type") == "fb_exchange_token":
+			jsonReply(`{"access_token":"`+longToken+`","token_type":"bearer","expires_in":5183944}`)(w, r)
+		default:
+			t.Errorf("unexpected token call: %v", r.PostForm)
+		}
+	})
+	f.on("GET /me/accounts", func(w http.ResponseWriter, r *http.Request) {
+		want := "id,name,access_token,instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count}"
+		if got := r.Form.Get("fields"); got != want {
+			t.Errorf("fields = %q, want %q", got, want)
+		}
+		jsonReply(richPages)(w, r)
+	})
+
+	pages, err := newConn(srv).DiscoverPages(context.Background(), redirectURI, authCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pages) != 2 {
+		t.Fatalf("len(pages) = %d, want 2", len(pages))
+	}
+	if pages[0].InstagramBusinessAccount != nil {
+		t.Fatalf("page 0 should have nil IG account, got %+v", pages[0].InstagramBusinessAccount)
+	}
+	ig := pages[1].InstagramBusinessAccount
+	if ig == nil || ig.ID != igID || ig.Username != "zenitshop" || ig.Name != "Zenit Shop Official" ||
+		ig.ProfilePictureURL != "https://cdn.example/ig-avatar.jpg" || ig.FollowersCount != 12450 || ig.MediaCount != 87 {
+		t.Fatalf("unexpected IG metadata: %+v", ig)
+	}
+}
+
+func TestDiscoverPagesRedactsTokensOnError(t *testing.T) {
+	f, srv := newFake(t)
+	f.on("POST /oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+		if r.PostForm.Get("code") != "" {
+			jsonReply(`{"access_token":"`+shortToken+`","token_type":"bearer"}`)(w, r)
+			return
+		}
+		jsonReply(`{"access_token":"`+longToken+`","token_type":"bearer"}`)(w, r)
+	})
+	f.on("GET /me/accounts", graphErr(400,
+		`{"error":{"message":"Invalid token `+longToken+` for secret `+appSecret+`","type":"OAuthException","code":190}}`, nil))
+
+	_, err := newConn(srv).DiscoverPages(context.Background(), redirectURI, authCode)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	for _, secret := range []string{authCode, shortToken, longToken, appSecret} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("secret %q leaked in error: %v", secret, err)
+		}
+	}
+}

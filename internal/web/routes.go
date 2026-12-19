@@ -180,6 +180,15 @@ func (s *Server) routes() {
 	s.handle("DELETE /api/accounts/{id}", admin, s.deleteAccount)
 	s.handle("POST /api/accounts/{id}/test", admin, s.testAccount)
 
+	// Meta / Instagram 1-Click & signed public media delivery.
+	s.handle("GET /api/meta/instagram/status", anyUser, s.metaInstagramStatus)
+	s.handle("POST /api/meta/instagram/discover/start", admin, s.metaInstagramDiscoverStart)
+	s.handle("GET /api/meta/instagram/discover/{token}", admin, s.metaInstagramDiscoverGet)
+	s.handle("POST /api/meta/instagram/connect", admin, s.metaInstagramConnect)
+	s.handle("PATCH /api/meta/accounts/{id}", admin, s.patchMetaAccount)
+	s.handle("GET /api/media/public/{id}", public, s.servePublicMedia)
+	s.handle("HEAD /api/media/public/{id}", public, s.servePublicMedia)
+
 	// Discord bot.
 	s.handle("GET /api/discord/bot/status", anyUser, s.discordBotStatus)
 	s.handle("PUT /api/discord/bot/config", admin, s.putDiscordBotConfig)

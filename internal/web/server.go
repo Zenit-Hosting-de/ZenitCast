@@ -215,6 +215,8 @@ type Server struct {
 	googleFlowLimiter    *mediaLimiter
 	discordBotLimitOnce  sync.Once
 	discordBotLimiter    *mediaLimiter
+	publicMediaLimitOnce sync.Once
+	publicMediaLimiter   *mediaLimiter
 	discordCacheMu       sync.Mutex
 	discordCache         discordStatusCache
 }

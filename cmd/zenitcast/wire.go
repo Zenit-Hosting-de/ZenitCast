@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -240,14 +241,20 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 			if err != nil {
 				return nil, err
 			}
+			now := time.Now()
 			out := make([]publish.MediaAttachment, 0, len(items))
 			for _, it := range items {
+				var publicMediaURL string
+				if it.AssetID != uuid.Nil {
+					publicMediaURL = buildSignedMediaPublicURL(cfg.PublicURL, kr, it.AssetID.String(), it.MIMEType, now)
+				}
 				out = append(out, publish.MediaAttachment{
 					Kind:       string(it.Kind),
 					MIMEType:   it.MIMEType,
 					AltText:    it.AltText,
 					Transcript: it.Transcript,
 					Data:       it.Data,
+					PublicURL:  publicMediaURL,
 					Width:      it.Width,
 					Height:     it.Height,
 					DurationMS: it.DurationMS,
@@ -652,6 +659,46 @@ func rotateKeys(ctx context.Context, v *web.Vault, log *slog.Logger) {
 		return
 	}
 	log.Info("encryption key rotation done", attrs...)
+}
+
+const mediaPublicURLTTL = 15 * time.Minute
+
+// buildSignedMediaPublicURL returns a short-lived signed HTTPS URL for the
+// public media endpoint (/api/media/public/{id}). It returns "" when the
+// keyring is nil, the asset ID is empty or not a valid non-nil UUID, the base
+// URL is not a valid https:// URL, or the MIME type is not image/* or video/*.
+func buildSignedMediaPublicURL(publicBase string, kr *crypto.Keyring, assetID, mimeType string, now time.Time) string {
+	base := strings.TrimRight(strings.TrimSpace(publicBase), "/")
+	if kr == nil || base == "" || !strings.HasPrefix(strings.ToLower(base), "https://") {
+		return ""
+	}
+	u, err := url.Parse(base)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return ""
+	}
+	id, err := uuid.Parse(strings.TrimSpace(assetID))
+	if err != nil || id == uuid.Nil {
+		return ""
+	}
+	mime := strings.ToLower(strings.TrimSpace(mimeType))
+	if semi := strings.IndexByte(mime, ';'); semi >= 0 {
+		mime = strings.TrimSpace(mime[:semi])
+	}
+	if !strings.HasPrefix(mime, "image/") && !strings.HasPrefix(mime, "video/") {
+		return ""
+	}
+	format := "orig"
+	if mime == "image/png" || mime == "image/gif" {
+		format = "jpeg"
+	}
+	canonicalID := id.String()
+	exp := now.Add(mediaPublicURLTTL)
+	sig := kr.SignMediaToken(canonicalID, format, exp)
+	if sig == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/api/media/public/%s?exp=%d&sig=%s&fmt=%s",
+		base, url.PathEscape(canonicalID), exp.Unix(), url.QueryEscape(sig), url.QueryEscape(format))
 }
 
 const mediaStuckJobAge = 15 * time.Minute

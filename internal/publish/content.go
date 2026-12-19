@@ -22,6 +22,9 @@ type MediaAttachment struct {
 	Transcript string `json:"transcript,omitempty"`
 	Data       []byte `json:"-"`
 	Path       string `json:"-"`
+	// PublicURL is an optional short-lived signed public HTTPS URL used by
+	// connectors (such as Instagram) that fetch media by URL.
+	PublicURL  string `json:"-"`
 	Width      int    `json:"width,omitempty"`
 	Height     int    `json:"height,omitempty"`
 	DurationMS int64  `json:"durationMs,omitempty"`

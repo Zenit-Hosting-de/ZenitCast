@@ -474,13 +474,15 @@ func (s *Server) oauthKey(state string) string {
 
 // pendingOAuth is kept in Redis between start and callback.
 type pendingOAuth struct {
-	Platform    string          `json:"platform"`
-	DisplayName string          `json:"displayName"`
-	Settings    json.RawMessage `json:"settings,omitempty"`
-	Pending     *crypto.Sealed  `json:"pending,omitempty"`
-	Actor       string          `json:"actor"`
-	SessionID   string          `json:"sessionId"`
-	UserID      string          `json:"userId"`
+	Platform          string          `json:"platform"`
+	DisplayName       string          `json:"displayName"`
+	Settings          json.RawMessage `json:"settings,omitempty"`
+	Pending           *crypto.Sealed  `json:"pending,omitempty"`
+	Mode              string          `json:"mode,omitempty"`
+	AutoConnectSingle bool            `json:"autoConnectSingle,omitempty"`
+	Actor             string          `json:"actor"`
+	SessionID         string          `json:"sessionId"`
+	UserID            string          `json:"userId"`
 }
 
 func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
@@ -630,6 +632,10 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	conn, ok := s.opts.Registry.OAuth(platform)
 	if !ok {
 		fail("Diese Plattform wird nicht per OAuth verbunden.")
+		return
+	}
+	if platform == domain.PlatformMeta && p.Mode == metaOAuthModeDiscover {
+		s.handleMetaDiscoverCallback(w, r, conn, p, code)
 		return
 	}
 	var pending json.RawMessage

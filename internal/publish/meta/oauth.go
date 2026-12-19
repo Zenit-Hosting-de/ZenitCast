@@ -24,8 +24,12 @@ type Page struct {
 	Name                     string `json:"name"`
 	AccessToken              string `json:"access_token"`
 	InstagramBusinessAccount *struct {
-		ID       string `json:"id"`
-		Username string `json:"username"`
+		ID                string `json:"id"`
+		Username          string `json:"username"`
+		Name              string `json:"name,omitempty"`
+		ProfilePictureURL string `json:"profile_picture_url,omitempty"`
+		FollowersCount    int    `json:"followers_count,omitempty"`
+		MediaCount        int    `json:"media_count,omitempty"`
 	} `json:"instagram_business_account"`
 }
 
@@ -43,12 +47,22 @@ func (c *Connector) clientConfig(ctx context.Context) (ClientConfig, error) {
 
 // AuthorizeURL builds the Facebook Login dialog URL.
 func (c *Connector) AuthorizeURL(clientID, redirectURI, state string) string {
+	return c.AuthorizeURLWithOptions(clientID, redirectURI, state, false)
+}
+
+// AuthorizeURLWithOptions builds the Facebook Login dialog URL, optionally
+// adding auth_type=rerequest so previously declined permissions or Pages are
+// requested again.
+func (c *Connector) AuthorizeURLWithOptions(clientID, redirectURI, state string, rerequest bool) string {
 	q := url.Values{
 		"client_id":     {clientID},
 		"redirect_uri":  {redirectURI},
 		"state":         {state},
 		"response_type": {"code"},
 		"scope":         {c.scopes},
+	}
+	if rerequest {
+		q.Set("auth_type", "rerequest")
 	}
 	return c.dialogBase + "/" + c.version + "/dialog/oauth?" + q.Encode()
 }
@@ -92,7 +106,7 @@ func (c *Connector) tokenCall(ctx context.Context, params url.Values, secrets ..
 func (c *Connector) Pages(ctx context.Context, cfg ClientConfig, userToken string) ([]Page, error) {
 	var pages []Page
 	params := url.Values{
-		"fields": {"id,name,access_token,instagram_business_account{id,username}"},
+		"fields": {"id,name,access_token,instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count}"},
 		"limit":  {"100"},
 	}
 	var proof string
@@ -158,6 +172,25 @@ func (c *Connector) beginSettings(raw json.RawMessage) (Settings, error) {
 	return st, nil
 }
 
+// DiscoverPages exchanges an OAuth authorization code for a short-lived user
+// token, upgrades it to a long-lived user token, and returns all accessible
+// Pages with their linked Instagram professional account metadata.
+func (c *Connector) DiscoverPages(ctx context.Context, redirectURI, code string) ([]Page, error) {
+	cfg, err := c.clientConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	short, err := c.ExchangeCode(ctx, cfg, redirectURI, code)
+	if err != nil {
+		return nil, err
+	}
+	long, err := c.ExchangeLongLived(ctx, cfg, short.AccessToken)
+	if err != nil {
+		return nil, err
+	}
+	return c.Pages(ctx, cfg, long.AccessToken)
+}
+
 // CompleteOAuth implements publish.OAuthConnector: code → user token →
 // long-lived user token → Page token of the selected Page (Settings.PageID,
 // or the first Page). For TargetInstagram the Page must have a linked
@@ -167,19 +200,7 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, _ json.RawMessa
 	if err != nil {
 		return publish.OAuthResult{}, err
 	}
-	cfg, err := c.clientConfig(ctx)
-	if err != nil {
-		return publish.OAuthResult{}, err
-	}
-	short, err := c.ExchangeCode(ctx, cfg, redirectURI, code)
-	if err != nil {
-		return publish.OAuthResult{}, err
-	}
-	long, err := c.ExchangeLongLived(ctx, cfg, short.AccessToken)
-	if err != nil {
-		return publish.OAuthResult{}, err
-	}
-	pages, err := c.Pages(ctx, cfg, long.AccessToken)
+	pages, err := c.DiscoverPages(ctx, redirectURI, code)
 	if err != nil {
 		return publish.OAuthResult{}, err
 	}

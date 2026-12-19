@@ -33,6 +33,7 @@ func testPathForPattern(pattern string) (method, path string) {
 		"{guildId}", "111111111111111111",
 		"{channelId}", "200000000000000002",
 		"{messageId}", "777777777777777777",
+		"{token}", "test-discovery-token",
 	)
 	return method, repl.Replace(path)
 }
@@ -133,4 +134,9 @@ func TestRBACMatrixCompleteness(t *testing.T) {
 	assertErrorCode(t, serveWithRole(s, http.MethodGet, "/api/does-not-exist", domain.RoleAdmin, true), http.StatusNotFound, "not_found")
 	// Public Discord interactions route with no service configured returns 503 unavailable (not 401/403).
 	assertErrorCode(t, serveWithRole(s, http.MethodPost, "/api/discord/interactions", "", false), http.StatusServiceUnavailable, "unavailable")
+	// Public signed media routes with no media service configured return 503 unavailable (not 401/403).
+	assertErrorCode(t, serveWithRole(s, http.MethodGet, "/api/media/public/"+uuid.Nil.String(), "", false), http.StatusServiceUnavailable, "unavailable")
+	if rec := serveWithRole(s, http.MethodHead, "/api/media/public/"+uuid.Nil.String(), "", false); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("HEAD /api/media/public/{id}: status = %d, want 503", rec.Code)
+	}
 }
