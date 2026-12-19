@@ -33,7 +33,7 @@ Quelle im Code: `internal/env/env.go` · Live-Prüfung: `GET /api/media/setup-gu
 | `ZENITCAST_REDIS_URL` | Ja (`app`, `worker`, `all`) | Redis / Valkey (Compose/Helm oder Managed) | Env / Secret (`_FILE`) | Job-Queue zwischen App und Worker sowie einmalige PKCE-OAuth-States (`GetDel`, z. B. Google Flow). Nur `redis://`, `rediss://` oder `unix://`. | `redis://redis:6379/0` (oder `rediss://` mit TLS) |
 | `ZENITCAST_ENCRYPTION_KEY` | Ja (`app`, `all`) | Einmalig erzeugter zufälliger **32-Byte-Base64-Schlüssel** (Standard- oder URL-Base64, mit/ohne Padding — **kein Hex**) | Env / Secret (`_FILE`) | Verschlüsselt alle OAuth-Tokens, API-Keys, S3-Zugangsdaten und MCP-Secrets mit AES-256-GCM (inkl. AAD) im PostgreSQL-Vault. **Getrennt vom DB-Backup sichern!** | `openssl rand -base64 32` |
 | `ZENITCAST_PUBLIC_URL` | Ja (`app`, `all`) | Öffentlich per HTTPS erreichbare Domain deiner Instanz (ohne Slash am Ende) | Env / Secret | Erzeugt exakte OAuth-Redirect-URIs für Meta & Google, setzt `__Host-zc_session`-Secure-Cookies und steuert CORS/HSTS. | `https://cast.deine-domain.de` |
-| `ZENITCAST_DATA_DIR` | Empfohlen (Default `/data`) | Beschreibbares Verzeichnis bzw. persistentes Docker-/Kubernetes-Volume | Env | Speichert lokale Medienkopien (und Spiegelungen im `hybrid`-Modus) unter `<ZENITCAST_DATA_DIR>/media`. | `/data` (Container) bzw. `/var/lib/zenitcast` (Host) |
+| `ZENITCAST_DATA_DIR` | Empfohlen (Default `/data`) | Beschreibbares Verzeichnis bzw. persistentes Docker-/Kubernetes-Volume | Env | Speichert lokale Medienkopien (und Spiegelungen im `hybrid`-Modus) unter `<ZENITCAST_DATA_DIR>/media`. In `deploy/k8s/` ist das PVC nur am Worker gemountet; im Helm-Chart ist `app.persistence.enabled` standardmäßig `false` (`s3` für Multi-Replica empfohlen). | `/data` (Container) bzw. `/var/lib/zenitcast` (Host) |
 
 ### Schlüssel erzeugen (Copy-Paste)
 
@@ -178,6 +178,12 @@ Quelle im Code: `internal/settings/media.go` (`MediaStorageConfig`, `MediaS3Conf
 | **MinIO (Self-Hosted LAN)** | `http://10.0.10.30:9000` | `us-east-1` | `true` | `true` |
 
 > **Verbindung prüfen:** Nach dem Speichern unter `/media-ai` auf **S3-Verbindung testen** klicken (`POST /api/media/storage/test`). Das Backend führt einen sicheren `write → read → verify → delete`-Test unter `<prefix>/.zenitcast-probe/<uuid>` aus.
+>
+> **SigV4-Retries, Redaction & Kubernetes-Persistenz:**
+> - **Begrenzte Retries (`internal/media/s3_storage.go`):** Transiente Antworten `429`, `502`, `503` und `504` werden höchstens **2-mal** wiederholt (`250 ms` Basis-Backoff, exponentiell verdoppelt; numerisches `Retry-After` gedeckelt auf `5 s`), ausschließlich bei leeren oder über `GetBody` wiederholbaren Request-Bodies; jeder Versuch wird frisch per AWS SigV4 signiert.
+> - **Redaction (`internal/media/s3_sigv4.go`):** `S3Credentials.String()`/`GoString()` geben immer `[REDACTED]` zurück. `redactS3` entfernt rohe sowie URL-/Pfad-codierte Keys/Tokens, `Authorization`-/`x-amz-security-token`-Header, SigV4-Query-Parameter (`x-amz-signature`, `x-amz-credential`, `x-amz-security-token`) und XML-Felder (`AccessKeyId`, `SignatureProvided`). Transportfehler werden in `redactedError` gekapselt (`errors.Is` bleibt erhalten).
+> - **Fehlende lokale/S3-Datei:** Liefert der Storage `os.ErrNotExist`, antwortet `GET /api/media/{id}` sauber mit HTTP **`404`** (`not_found`).
+> - **Kubernetes / Helm (`deploy/helm/zenitcast/values.yaml` & `deploy/k8s/`):** Im Standard-Manifest `deploy/k8s/` ist das `zenitcast-data`-PVC (`5Gi`, RWO) nur am Worker gemountet; im Helm-Chart ist `app.persistence.enabled` standardmäßig `false` (für `replicaCount > 1` aus lassen, außer `existingClaim` nutzt `ReadWriteMany`; `enabled: true` schaltet die Deployment-Strategie auf `Recreate`). Für Multi-Replica-App-Pods empfiehlt sich **`backend: "s3"`**.
 
 ---
 
@@ -386,5 +392,9 @@ Die Discord-Bot-Integration benötigt **keine Datenbank-Migration** und erweiter
   - `allowedDiscordUserIds: []`
 - **Backend-Packages:**
   - `internal/publish/discord`: Dual-Mode-Connector (`discord.go`), REST-v10-Client inkl. `BuildInviteURL` & Rate-Limit-Handling (`bot_client.go`), effektive Rechteauflösung (`permissions.go`), Rich Embeds & Components (`embed.go`) und Engagement-Metriken (`metrics.go`).
-  - `internal/discordbot`: Stateless HTTP Interactions Handler (`handler.go`), Ed25519-Signatur- & Replay-Prüfung (`verify.go`), `/zenitcast`-Command-Spec & Sync (`commands.go`) sowie Review-Card-Helper (`notify.go`).
-  - `internal/web/handlers_discord.go`: Alle 10 REST-Endpunkte (`/api/discord/bot/*` + `POST /api/discord/interactions`) und Adapter für `Store`, `Vault`, `Settings`, `Review` und `Audit`.
+  - `internal/discordbot`: Zustandsloser **HTTP Interactions Handler** (`handler.go`, **kein Gateway-WebSocket**, direkt multi-replica-fähig), Ed25519-Signatur- & Replay-Prüfung (`verify.go`, `X-Signature-Ed25519` / `X-Signature-Timestamp`, `MaxTimestampSkew = 5 min`, Body-Limit `256 KiB`), `/zenitcast`-Command-Spec & Sync (`commands.go`) sowie Review-Card-Helper (`notify.go`). Schreibaktionen (`/zenitcast idea`, Review-Buttons) sind **Fail-Closed** ohne gesetzte `allowedDiscordRoleIds`/`allowedDiscordUserIds`.
+  - `internal/web/handlers_discord.go`: Alle **13 REST-Endpunkte** (`/api/discord/bot/*` + `POST /api/discord/interactions`, CSRF-befreit und IP-rate-limitiert mit `120/min`, Burst `30`) sowie Adapter für `Store`, `Vault`, `Settings`, `Review` und `Audit`.
+- **RBAC-Matrix (`internal/web/routes.go`):**
+  - `public` (Ed25519-verifiziert, `503 unavailable` ohne Bot-Konfiguration): `POST /api/discord/interactions`
+  - `anyUser`: `GET /api/discord/bot/status`
+  - `admin`: `PUT /api/discord/bot/config`, `DELETE /api/discord/bot/config`, `POST /api/discord/bot/test`, `GET /api/discord/bot/guilds`, `GET /api/discord/bot/guilds/{guildId}/channels`, `POST /api/discord/bot/connect-channels`, `POST /api/discord/bot/commands/sync`, `POST /api/discord/bot/channels/{channelId}/test-message`, `DELETE /api/discord/bot/channels/{channelId}/messages/{messageId}`, `POST /api/discord/bot/review/test`, `PATCH /api/discord/bot/accounts/{id}`

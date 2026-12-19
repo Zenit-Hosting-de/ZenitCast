@@ -21,7 +21,15 @@ Mit der Discord-Bot-Integration verbindet ZenitCast deinen Discord-Server direkt
 ### 2. Einmalig in ZenitCast eintragen & prüfen
 
 1. Öffne als **Admin** in ZenitCast **Konten → Discord** — der Modus **Discord Bot (Empfohlen)** ist standardmäßig aktiv (der Legacy-Webhook ist weiterhin per Umschalter erreichbar).
-2. Trage **Application ID** und **Bot Token** ein (optional bereits **Standard-Embed-Farbe** `#RRGGBB`, **Review-Server/Kanal** und **Allowlists**).
+2. Trage **Application ID** und **Bot Token** ein (optional bereits **Standard-Embed-Farbe** `#RRGGBB`, **Review-Server/Kanal** und **Allowlists**). Beispiel-Payload für `PUT /api/discord/bot/config`:
+
+   ```json
+   {
+     "applicationId": "<APPLICATION_ID>",
+     "botToken": "<YOUR_BOT_TOKEN>",
+     "publicKey": "<64_HEX_PUBLIC_KEY>"
+   }
+   ```
 3. Klicke auf **„Speichern & prüfen“**. ZenitCast verschlüsselt die Zugangsdaten sofort im Vault (`discord.bot`), führt eine automatische Live-Verifikation durch (`GET /users/@me` & `GET /users/@me/guilds`) und zeigt Bot-Name, Avatar und Server-Anzahl an.
 
 ### 3. Bot auf den Discord-Server einladen (1 Klick)
@@ -63,7 +71,7 @@ ZenitCast registriert genau einen Top-Level-Befehl: **`/zenitcast`**. Alle Antwo
 
 ### Interaktive Review-Karten
 
-Wenn ein **Review-Kanal** konfiguriert ist, sendet ZenitCast beim Einreichen eines Entwurfs (`POST /api/drafts/{id}/submit`) **automatisch und nicht-blockierend** eine Live-Review-Karte als Embed mit Buttons an diesen Kanal. In den **Bot-Extras** kannst du die Zustellung vorab per **„Test-Review-Karte senden“** (`POST /api/discord/bot/review/test`) prüfen.
+Wenn ein **Review-Kanal** konfiguriert ist, sendet ZenitCast beim Einreichen eines Entwurfs (`POST /api/drafts/{id}/submit`) **automatisch und nicht-blockierend** eine Live-Review-Karte als Embed mit Buttons an diesen Kanal (Hintergrund-Goroutine, **10 s** Timeout, *Best-Effort*: Fehler werden geloggt, blockieren den Submit nie und enthalten keinen Bot-Token). In den **Bot-Extras** kannst du die Zustellung vorab per **„Test-Review-Karte senden“** (`POST /api/discord/bot/review/test`) prüfen.
 
 - **Freigeben** (`custom_id`: `zc_review:approve:<draftId>`) — genehmigt den Entwurf (Audit: `discord.draft.approve`), färbt die Karte grün (`#57F287`), ergänzt den Status-Badge und deaktiviert die Buttons.
 - **Ablehnen** (`custom_id`: `zc_review:reject:<draftId>`) — lehnt den Entwurf ab (Audit: `discord.draft.reject`, Grund: `Abgelehnt über Discord von @<name>`), färbt die Karte rot (`#ED4245`) und deaktiviert die Buttons.
@@ -84,6 +92,8 @@ Beide Schreib-Buttons prüfen zwingend die konfigurierte Rollen-/User-Allowlist 
 | **Forum-Threads mit Tags** | Erstellt in Forum-Kanälen (Typ `15`) automatisch einen neuen Forum-Post inkl. konfigurierten `forumTagIds` und Thread-Titel (`threadNameTemplate`). |
 | **Auto-Thread** | Startet in Text- und Announcement-Kanälen optional direkt einen Diskussions-Thread an der veröffentlichten Nachricht (`autoThread: true`, konfigurierbares `threadNameTemplate`). |
 | **Engagement-Metriken** | Bot-Konten lesen für `/insights` und den Autopilot live **Reaktionen** (`likes`), **Thread-Antworten** (`comments`) sowie das **`crossposted`-Flag** (`MESSAGE_FLAG_CROSSPOSTED`, Bit `1 << 0`) aus. |
+| **Automatische Medienauswahl** | Hat ein Entwurf noch kein fertiges ausgewähltes Medium, markiert ZenitCast den ersten Upload bzw. das erste abgeschlossene KI-Medium automatisch als `selected: true` (bei Google Flow startet der Keyframe mit `selected: false`, das Video mit `selected: true`). Veröffentlicht werden nur Medien mit `status: "ready"` und `selected: true`; sind fertige Medien vorhanden, ohne dass eines ausgewählt ist, zeigt die Discord-Vorschau eine Warnung (*„Medien noch nicht ausgewählt“*). |
+| **Sofortveröffentlichung & Beitragslink** | `POST /api/drafts/{id}/schedule` akzeptiert `{"immediate": true}` (nicht mit `rrule` kombinierbar → `422 invalid`), legt einen einzelnen Termin für sofort an und weckt den Scheduler direkt. Nach der Veröffentlichung liefert `GET /api/drafts/{id}` den direkten Link im optionalen Feld `publishedUrl`. |
 
 ---
 
@@ -115,11 +125,12 @@ Beide Schreib-Buttons prüfen zwingend die konfigurierte Rollen-/User-Allowlist 
   - **Discord-Host-Allowlist** (Standard-Basis-URL `https://discord.com/api/v10`).
   - **Snowflake-Validierung** (nur ASCII-Ziffern, max. 32 Zeichen) für alle IDs.
   - **Rate-Limit-Backoff:** Beachtet `Retry-After` (max. `2` Inline-Retries bis `10 s`). **Kein blindes Retry auf nicht-idempotente `POST`-Aufrufe**: `publish.AttemptGuard` speichert `sentAt` vor dem Versand und bricht unsichere Wiederholungen mit `CodeUncertain` ab.
-- **`allowed_mentions` Safety Guard:** Standardmäßig wird immer `{"parse": []}` gesendet, damit Beiträge oder Nutzereingaben niemals versehentlich `@everyone`, `@here` oder Rollen pingen (`allowEveryoneMentions: false`).
-- **RBAC & Allowlist:**
+- **`allowed_mentions` Safety Guard:** Standardmäßig wird immer `{"parse": []}` gesendet, damit Beiträge oder Nutzereingaben niemals versehentlich `@everyone`, `@here` oder Rollen pingen (`allowEveryoneMentions: false`). Nur ein explizites `allowEveryoneMentions: true` erlaubt `{"parse": ["everyone"]}` — und ausschließlich beim Publishing (Slash-Command-Antworten, Review-Karten und Test-Nachrichten senden **immer** `{"parse": []}`).
+- **RBAC & Allowlist (Server vs. DM):**
   - **Admin-only:** Konfiguration speichern/löschen, Verbindungstest, Server-/Kanallisten, Kanäle verbinden, Inline-Einstellungen von Bot-Konten (`PATCH /api/discord/bot/accounts/{id}`), Command-Sync, Test-Nachricht senden/löschen (`DELETE /api/discord/bot/channels/{channelId}/messages/{messageId}`), Test-Review-Karte (`POST /api/discord/bot/review/test`).
   - **`anyUser` (read-only):** `GET /api/discord/bot/status` (liefert niemals Secrets).
-  - **Discord-Schreibaktionen (`/zenitcast idea`, Review-Buttons):** Explizite Allowlist (`allowedDiscordRoleIds` / `allowedDiscordUserIds`). **Eine leere Allowlist blockiert alle Schreibaktionen.**
+  - **Server vs. DM:** Ist `reviewGuildId` gesetzt, werden Server-Interaktionen aus anderen Servern abgelehnt. In **Direktnachrichten (DM, leere `guild_id`)** werden `member.roles` ignoriert, sodass manipulierte Rollen-Arrays keine Rechte eskalieren können; es zählt ausschließlich `allowedDiscordUserIds`.
+  - **Discord-Schreibaktionen (`/zenitcast idea`, Review-Buttons):** Explizite Allowlist (`allowedDiscordRoleIds` / `allowedDiscordUserIds`). **Eine leere Allowlist blockiert alle Schreibaktionen** (Leseaktionen sind bei leerer Allowlist frei und sonst auf dieselbe Allowlist beschränkt).
 - **Audit-Log:** Konfigurationsänderungen (`discord.bot.config`, `discord.bot.delete`), Command-Sync (`discord.commands.sync`), Kanal-Verknüpfung (`account.create` mit `method: "bot"`), Inline-Einstellungen (`account.settings.update`), Test-Nachricht löschen (`discord.channel.test_message_delete`), Test-Review-Karte (`discord.review.test`) sowie Discord-Aktionen (`discord.idea.create`, `discord.draft.approve`, `discord.draft.reject`) werden vollständig protokolliert.
 
 ---
@@ -172,6 +183,10 @@ ZenitCast berechnet die effektiven Kanalrechte exakt in Discords Auflösungsreih
 ### Schreibaktionen aus Discord werden abgelehnt
 
 - Meldung *„Schreibaktionen über Discord sind deaktiviert, solange keine erlaubten Rollen oder Benutzer konfiguriert sind.“* → Trage unter **Konten → Discord → Discord Bot** mindestens eine gültige **Discord-Rollen-ID** oder **User-ID** (Snowflake, nur Ziffern) ein.
+
+### Fehlende Mediendatei (`404`)
+
+- Fehlt die zugehörige Datei im Storage (`os.ErrNotExist`), antwortet `GET /api/media/{id}` mit **`404 not_found`** (*„Die Mediendatei ist nicht mehr verfügbar.“*). Lade das Medium bei Bedarf neu hoch oder generiere es erneut, bevor du den Entwurf einplanst.
 
 ### Unklare Zustellung (`uncertain`)
 

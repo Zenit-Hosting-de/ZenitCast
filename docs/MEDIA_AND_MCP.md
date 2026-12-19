@@ -463,7 +463,9 @@ ZenitCast ships a lightweight, dependency-free MCP client (`internal/mcp`, proto
 ZenitCast supports three storage backends configured under `storage` in the `media` document:
 
 - **`local` (default):** Stores assets on disk under `<ZENITCAST_DATA_DIR>/media`.
+  - *Kubernetes persistence note:* In `deploy/k8s/`, the `zenitcast-data` RWO PVC (`5Gi`) is mounted only on `worker`. In the Helm chart (`deploy/helm/zenitcast/values.yaml`), `app.persistence.enabled` defaults to `false` (keep disabled for `replicaCount > 1` unless `existingClaim` references a `ReadWriteMany` PVC; enabling it switches the Deployment strategy to `Recreate` for safe `ReadWriteOnce` mounting). Use `backend: "s3"` for stateless multi-replica `app` deployments without shared PVCs.
 - **`s3`:** Stores assets directly in any S3-compatible object store using a **pure-Go AWS Signature Version 4** signer (`internal/media/s3_sigv4.go`, `AWS4-HMAC-SHA256`, no external SDK dependency) supporting both **Path-Style** (`pathStyle: true`) and **Virtual-Host-Style** (`pathStyle: false`) addressing. Objects larger than 4 MiB spill to a temporary file during `Open` and are removed on `Close`.
+  - *Bounded retries (`internal/media/s3_storage.go`):* Transient `429`/`502`/`503`/`504` responses are retried at most **2 times** (`maxS3Retries = 2`, `250 ms` base exponential backoff; numeric `Retry-After` capped at `5 s`) **only** when the request body is absent or rewindable via `GetBody`. Each retry is re-signed with fresh SigV4 headers.
 - **`hybrid`:** Uses S3 as the durable primary backend and `LocalStorage` as a transparent read/write mirror (cache hits avoid S3 round-trips and supply local filesystem paths for `ffmpeg` muxing).
 
 ### Provider Examples
@@ -556,7 +558,7 @@ Store the S3 credentials (`accessKeyId`, `secretAccessKey`, optional `sessionTok
 
 ### Security, Validation, Probe & 60-Day Cleanup
 
-- **Encrypted Vault (`media.storage`):** S3 credentials are stored write-only under Vault scope `media.storage` (name `"s3"`, AES-256-GCM with AAD). `S3Credentials.String()` / `GoString()` and `redactS3` always strip keys, tokens, and `Authorization` / `x-amz-*` signatures from errors and logs.
+- **Encrypted Vault (`media.storage`):** S3 credentials are stored write-only under Vault scope `media.storage` (name `"s3"`, AES-256-GCM with AAD). `S3Credentials.String()` / `GoString()` return `"[REDACTED]"`. `redactS3` strips raw and URL-/path-encoded keys/tokens, `Authorization` / `x-amz-security-token` headers, SigV4 query parameters (`x-amz-signature`, `x-amz-credential`, `x-amz-security-token`), and XML fields (`AccessKeyId`, `SignatureProvided`) from errors and logs. Transport errors are wrapped in `redactedError` so `errors.Is` matching (e.g., `context.Canceled`, `context.DeadlineExceeded`) continues to work without exposing unredacted strings.
 - **`netguard` SSRF Protection:** `S3Storage` wraps its HTTP transport with `netguard.Guard`. Loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`), and cloud metadata endpoints are **always blocked**. RFC 1918 / RFC 4193 / RFC 6598 private networks are blocked unless `allowPrivate: true` is explicitly set (e.g., for LAN MinIO).
 - **Pre-Upload Inspection:** `S3Storage.Put` runs `InspectMedia` (magic bytes, kind matching, SVG/HTML/script XSS rejection, and dimension/pixel bomb caps) **before** uploading any bytes to S3.
 - **Connectivity Probe Round-Trip:** `POST /api/media/storage/test` (or **S3-Verbindung testen** on `/media-ai`) executes a lightweight `write → read → verify → delete` round-trip under `<prefix>/.zenitcast-probe/<uuid>` and returns `ok`, `backend`, `latencyMs`, and `message`.
@@ -607,9 +609,9 @@ The daily autopilot polls every minute (`DefaultTick`) and runs at most once per
 
 ### 2. SSRF Protection (`netguard.Guard`)
 
-Every outgoing HTTP client in `internal/mcp` and `internal/media/provider` wraps its `http.Transport` with `netguard.Guard`, checking the **resolved socket IP address** at dial time (covering DNS rebinding and redirects):
+Every outgoing HTTP client in `internal/mcp` and `internal/media/provider` wraps its `http.Transport` with `netguard.Guard`, checking the **resolved socket IP address** at dial time via `net.Dialer.Control` (covering DNS rebinding and redirects). `netguard.Canonical` strips IPv6 zone identifiers and unmaps IPv4-mapped, IPv4-translated (RFC 2765), deprecated IPv4-compatible (RFC 4291), and NAT64 (`64:ff9b::/96`) addresses before evaluation:
 
-- **Always blocked** (cannot be bypassed by config): loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`, including AWS/GCP/Azure metadata `169.254.169.254`), unspecified (`0.0.0.0`, `::`), multicast, `0.0.0.0/8`, `100.100.100.200`, and `fd00:ec2::254`.
+- **Always blocked** (cannot be bypassed by config): loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`, including AWS/GCP/Azure metadata `169.254.169.254`), unspecified (`0.0.0.0`, `::`), multicast, limited broadcast (`255.255.255.255`), `0.0.0.0/8`, `100.100.100.200`, and `fd00:ec2::254`.
 - **Blocked by default (`allowPrivate: false`):** RFC 1918 private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), RFC 4193 (`fc00::/7`), and RFC 6598 (`100.64.0.0/10`).
 - **Opt-in (`allowPrivate: true`):** Allows private LAN addresses only; loopback, link-local, and metadata endpoints remain blocked.
 
@@ -622,10 +624,11 @@ Every outgoing HTTP client in `internal/mcp` and `internal/media/provider` wraps
 
 ### 4. Storage Validation & Safe Serving
 
-- **Magic-byte Inspection & XSS/Bomb Guards (`InspectMedia`):** `media.InspectMedia` verifies file signatures (PNG, JPEG, GIF, WebP, MP4, WebM, WAV, Ogg, MP3, M4A, AAC), extracts image dimensions and WAV/MP4 duration in pure Go without decoding full streams, and rejects mismatched or unrecognized payloads (`422 unsupported_mime`). Active markup payloads (`<svg`, `<?xml` containing `<svg`, `<!doctype html`, `<html`, `<script`, `<iframe`) and oversized image headers (**`MaxImageDimension = 16384`**, **`MaxImagePixels = 100_000_000`**) are rejected with `ErrUnsafeMedia`.
+- **Magic-byte Inspection & XSS/Bomb Guards (`InspectMedia`):** `media.InspectMedia` rejects empty or truncated payloads (`< 3` bytes) with `ErrInvalidMedia`, scans the first **`4096` bytes** (`unsafePrefixScanBytes`, after stripping any UTF-8 BOM and leading whitespace) for active markup payloads (`<svg`, `<?xml` containing `<svg`, `<!doctype html`, `<html`, `<script`, `<iframe`), verifies file signatures (PNG, JPEG, GIF, WebP, MP4, WebM, WAV, Ogg, MP3, M4A, AAC), extracts image dimensions and WAV/MP4 duration in pure Go without decoding full streams, and rejects mismatched or unrecognized payloads (`422 unsupported_mime`). Active markup and oversized image headers (**`MaxImageDimension = 16384`**, **`MaxImagePixels = 100_000_000`**) are rejected with `ErrUnsafeMedia`.
+- **Serialized Auto-Selection (`hasSelectedReadyAsset` + `autoSelectMu`):** Both uploads and completed asynchronous generation jobs acquire `autoSelectMu` before calling `hasSelectedReadyAsset(ctx, draftID, excludeID)`. An asset is automatically marked `selected: true` only when the draft has no other `ready` + `selected` asset, preventing duplicate auto-selection during concurrent uploads or generations.
 - **Per-kind Size Caps:** Enforced during generation, MCP extraction, upload, and storage (`maxImageMB`, `maxVideoMB`, `maxAudioMB`; defaults 16 / 200 / 32 MiB).
 - **Path-traversal Protection:** `LocalStorage` rejects empty keys, NUL bytes, backslashes, absolute paths, Windows drive prefixes, `.` / `..` segments, and symlinks escaping `<ZENITCAST_DATA_DIR>/media`. Writes are atomic (temp file + sync + rename).
-- **Hardened HTTP Streaming:** `GET /api/media/{id}` sets `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: private, no-cache`, and a quoted `ETag` (from the asset's `SHA256`), serving via `http.ServeContent` for native HTTP `Range` seeking and `304 Not Modified` revalidation.
+- **Hardened HTTP Streaming & Missing-File `404`:** `GET /api/media/{id}` sets `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: private, no-cache`, and a quoted `ETag` (from the asset's `SHA256`), serving via `http.ServeContent` for native HTTP `Range` seeking and `304 Not Modified` revalidation. When a backing local or S3 object is missing (`os.ErrNotExist`), `OpenAsset` wraps `os.ErrNotExist` and `GET /api/media/{id}` returns HTTP **`404`** (`not_found`).
 
 ### 5. HTTP Rate Limits
 

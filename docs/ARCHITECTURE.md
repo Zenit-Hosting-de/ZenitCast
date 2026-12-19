@@ -97,13 +97,15 @@ ZenitCast/
 │   ├── worker/                 Job-Ausführung, Sandbox, CLI-Installation, Login-Sitzungen, Health-Proben
 │   ├── source/                 SourcePlugin + rss, manual, changelog, status, offers, context
 │   ├── domain/                 Domänenmodelle (u. a. `google_flow.go` für Google-Flow-Status & -Aufträge)
+│   ├── discordbot/             Stateless HTTP-Interactions-Handler (Ed25519), `/zenitcast`-Commands, Review-Cards
 │   ├── media/                  Medien-Service, Google Flow (`google_flow.go`), Local/S3/Hybrid-Storage (SigV4), Magic-Byte-Prüfung, optionales ffmpeg-Muxing
 │   │   └── provider/           Direkt-Provider (openart, gemini inkl. `google_oauth.go`, openai, elevenlabs, custom), MCP-Bridge, Routing
 │   ├── mcp/                    Abhängigkeitsfreier MCP-Client (Streamable HTTP, SSE, Stdio), Allowlist, Pool
+│   ├── netguard/               SSRF-Schutz auf Socket-Ebene (`net.Dialer.Control`, `Canonical`-IP-Normalisierung)
 │   ├── pipeline/               Ideen, Entwürfe, UTM-Builder
 │   ├── review/                 Statusmaschine, Audit
 │   ├── schedule/               Zeitslots, Wiederholungen, Scheduler
-│   ├── publish/                Connector-Interface + discord/, mastodon/, meta/, linkedin/, x/, reddit/, bluesky/
+│   ├── publish/                Connector-Interface + discord/ (Dual-Mode: Webhook & Bot), mastodon/, meta/, linkedin/, x/, reddit/, bluesky/
 │   ├── analytics/              Metrik-Sammler, AnalyticsProvider, 60-Tage-Post-Insights (`insights.go`)
 │   ├── autopilot/              Täglicher Post-Autopilot (Scheduler, Insights-Medienwahl, Run-Historie)
 │   ├── store/                  sqlc-Code, Queries, migrations/ (SQL)
@@ -150,7 +152,7 @@ die den Wert aus einer Datei liest (Docker-/Kubernetes-Secrets).
 | `ZENITCAST_METRICS_ADDR` | alle | nein (leer; Compose: `:9090`) | eigene Adresse für `/metrics` (z. B. `:9090`); gesetzt, liefert `ZENITCAST_LISTEN_ADDR` kein `/metrics` mehr |
 | `ZENITCAST_PUBLISH_MAX_LATENESS` | app | nein (`6h`) | wie spät ein geplanter Post höchstens noch gesendet wird (Go-Dauer, z. B. `6h`, `90m`); älter gilt er als verpasst (siehe 9); `0` schaltet die Prüfung ab |
 | `ZENITCAST_TRUSTED_PROXIES` | app | nein (leer) | kommagetrennte IPs/CIDRs von Reverse-Proxys, deren `X-Forwarded-For` für die Client-IP (Rate-Limits, Audit, Logs) gilt; leer = keinem Proxy vertrauen |
-| `ZENITCAST_DATA_DIR` | worker | nein (`/data`) | Volume für `tools/` (installierte CLIs) und `cli-home/` (Login-Daten) |
+| `ZENITCAST_DATA_DIR` | app, worker | nein (`/data`) | Volume für `media/` (App: lokale Medien bzw. Spiegel im `hybrid`-Modus) sowie `tools/` und `cli-home/` (Worker: installierte CLIs und Login-Daten) |
 | `ZENITCAST_GITHUB_TOKEN` | app | nein | GitHub-Token für die Changelog-Quelle (GitHub-Releases-API, höheres Rate-Limit); nur Lesezugriff nötig |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | app, worker | nein (`false`) | eigene CLI-Befehle außerhalb der Presets erlauben (siehe 5.5) |
 | `ZENITCAST_SOURCES_BLOCK_PRIVATE` | app | nein (`false`) | Quellen-Abrufe zusätzlich zu privaten Netzen (RFC 1918, `fc00::/7`, `100.64.0.0/10`) ablehnen; aus, damit Intranet-Feeds funktionieren (siehe 7) |
@@ -522,7 +524,11 @@ Status eines Plattform-Entwurfs:
 - **Ausführung:** PostgreSQL ist maßgeblich, Redis-ZSET `zc:schedule` ist ein schneller Index, der beim Start und
   regelmäßig aus der DB neu aufgebaut wird. Ein Takt (15 s) holt fällige Einträge, sichert sie per Statuswechsel
   `SCHEDULED → PUBLISHING` (bedingtes Update, damit mehrere `app`-Instanzen nicht doppelt posten) und übergibt sie dem
-  Connector.
+  Connector. Zusätzlich besitzt der Scheduler einen **nicht-blockierenden gepufferten `wake`-Kanal** (`chan struct{}`,
+  Puffer `1`, `signalWake()`): Bei `immediate: true` (nicht mit `RRule` kombinierbar), bei sofort fälligen
+  geplanten/verschobenen Einträgen und bei `RetryEntry` wird `Run` sofort geweckt. Ein Wake-Tick ruft
+  `s.tick(ctx, true)` (`forcePoll`) auf, damit ein vorübergehender Redis-`indexAdd`-Fehler einen sofort fälligen oder
+  erneut angestoßenen Eintrag nicht bis `FallbackPoll` verzögert.
 - **Idempotenz:** jede Veröffentlichung hat einen `idempotency_key` (Mastodon: Header `Idempotency-Key`). Hängt ein
   Eintrag nach einem Absturz in `PUBLISHING`, wird vor einem neuen Versuch geprüft, ob schon eine `external_post_id` existiert.
 - Retry bei 5xx, Netzfehlern und 429 (mit `Retry-After`), sonst `FAILED` mit Fehlermeldung in der UI.
@@ -551,9 +557,13 @@ Status eines Plattform-Entwurfs:
   dieser Schreibvorgang wird bis zu 6-mal mit wachsender Pause (ab 1 s, zusammen etwa 31 s) wiederholt. Scheitert die
   Datenbank trotzdem, bleibt der Eintrag `DUE`; die Wiederaufnahme findet den Redis-Schlüssel und schließt den Eintrag
   ab, ohne erneut zu posten.
-- **Herunterfahren:** Fällige Einträge, deren Veröffentlichung beim Stopp noch nicht begonnen hat, gehen ohne Versuch
-  und ohne Verlaufseintrag zurück auf `PLANNED` zu ihrer ursprünglichen Zeit; ein laufender Connector-Aufruf wird nicht
-  abgebrochen.
+- **Herunterfahren (Deploy-Grace / Shutdown-Sicherheit):** Bei `ctx.Done()` bricht `Run` sofort ab; laufende
+  Veröffentlichungen werden sauber beendet. Einträge, deren Veröffentlichung noch nicht begonnen hat (auch während des
+  Wartens auf das Worker-Semaphore oder den Redis-Draft-Lock bei `ctx.Err() != nil`), legt `unclaim` mit
+  `context.WithoutCancel(ctx)` ohne Versuch und ohne Verlaufseintrag zurück auf `PLANNED` zu ihrer ursprünglichen Zeit
+  (wiederaufgenommene Einträge bleiben `DUE`). Nach dem Erwerb des Locks laufen Datenbank-Schreibvorgänge über
+  `dbctx := context.WithoutCancel(ctx)`, und gestartete Connector-Aufrufe werden nicht abgebrochen (begrenzt durch
+  `PublishTimeout`).
 - Uhrzeit überall über eine injizierte Clock (testbar).
 
 ### Connector-Interface
@@ -589,9 +599,29 @@ type Connector interface {
   (`verify_credentials`, `/api/v1/accounts/:id/statuses`) einen seit dem ersten Versuch erstellten Post mit gleichem
   Text und übernimmt ihn statt neu zu posten. Ein vorübergehender Fehler dieser Suche verschiebt den Versuch; ein
   endgültiger (z. B. Token ohne Lese-Scope) führt zum normalen POST mit Idempotency-Key.
-- **Adressschutz:** Alle Connector-Clients prüfen jede Verbindung auf der aufgelösten Socket-Adresse und lehnen
-  Loopback, Link-Local (u. a. `169.254.169.254`), unspezifizierte, Multicast- und bekannte Cloud-Metadaten-Adressen
-  ab; private Netze (RFC 1918, `fc00::/7`, `100.64.0.0/10`) bleiben für selbst gehostete Instanzen erlaubt.
+- **Discord HTTP Interactions & Bot-RBAC:** Zusätzlich zum Dual-Mode-Connector (`webhook` und `bot` über
+  `credentials.mode`) bietet `internal/discordbot` einen vollständig **zustandslosen HTTP-Interactions-Endpunkt**
+  (`POST /api/discord/interactions`, **kein Gateway-WebSocket**, daher direkt multi-replica-fähig). Jede Anfrage wird
+  gegen einen Body-Limit von `256 KiB` (`MaxInteractionBodyBytes`) und die Ed25519-Signatur plus Zeitstempel-Replay-Fenster
+  (`X-Signature-Ed25519`, `X-Signature-Timestamp`, `MaxTimestampSkew = 5 min`) geprüft; der Endpunkt ist bewusst
+  CSRF-befreit (`csrfExempt` in `internal/web/server.go`) und pro Client-IP rate-limitiert (`120/min`, Burst `30`).
+  Schreibaktionen (`/zenitcast idea`, Review-Card-Buttons `Freigeben`/`Ablehnen`) sind **Fail-Closed**: Ohne gesetzte
+  `allowedDiscordRoleIds` oder `allowedDiscordUserIds` werden sie abgelehnt. Lese-Befehle (`/zenitcast status`,
+  `/zenitcast next`) achten auf `reviewGuildId`, sofern gesetzt. Die 13 Discord-Routen (`internal/web/routes.go`)
+  unterliegen dieser RBAC-Matrix:
+  - `public` (Ed25519-gesichert, `503 unavailable` wenn unkonfiguriert): `POST /api/discord/interactions`
+  - `anyUser`: `GET /api/discord/bot/status`
+  - `admin`: `PUT/DELETE /api/discord/bot/config`, `POST /api/discord/bot/test`, `GET /api/discord/bot/guilds`,
+    `GET /api/discord/bot/guilds/{guildId}/channels`, `POST /api/discord/bot/connect-channels`,
+    `POST /api/discord/bot/commands/sync`, `POST /api/discord/bot/channels/{channelId}/test-message`,
+    `DELETE /api/discord/bot/channels/{channelId}/messages/{messageId}`, `POST /api/discord/bot/review/test`,
+    `PATCH /api/discord/bot/accounts/{id}`
+- **Adressschutz (`internal/netguard`):** Alle Connector-Clients (sowie Media-Provider, MCP-HTTP-Transports und S3)
+  prüfen jede Verbindung auf der aufgelösten Socket-Adresse (`net.Dialer.Control`) und normalisieren IPv6-Zonen,
+  IPv4-mapped-, RFC-2765-, veraltete RFC-4291- und NAT64-Adressen via `Canonical`. Loopback, Link-Local
+  (u. a. `169.254.169.254`), unspezifizierte, Multicast-, Broadcast- (`255.255.255.255`), `0.0.0.0/8`- und bekannte
+  Cloud-Metadaten-Adressen (`100.100.100.200`, `fd00:ec2::254`) werden immer abgelehnt; private Netze
+  (RFC 1918, `fc00::/7`, `100.64.0.0/10`) bleiben für Connectoren und je nach Opt-in (`allowPrivate`) erreichbar.
   Verbindungen zu einem HTTP-Proxy aus `HTTPS_PROXY`/`HTTP_PROXY` werden nicht geprüft. Eine abgelehnte Verbindung
   schlägt endgültig fehl: „Die Adresse des Servers ist nicht erlaubt (lokale oder interne Adresse).“
 
@@ -715,9 +745,16 @@ lädt die Dateien, schreibt `.env` mit erzeugten Schlüsseln (darin auch `COMPOS
 ### 13.3 Kubernetes (Namespace `zenitcast`)
 
 `deploy/k8s/`: `Namespace`, `Deployment app` (skalierbar), `Deployment worker` (`replicas: 1`, `strategy: Recreate`),
-`PVC zenitcast-data` (RWO) am Worker, `Service`, `Ingress` (Host als Platzhalter), `Secret` (Vorlage ohne Werte),
+`PVC zenitcast-data` (RWO, `5Gi`) am Worker, `Service`, `Ingress` (Host als Platzhalter), `Secret` (Vorlage ohne Werte),
 `NetworkPolicy`. PostgreSQL und Redis kommen aus dem Cluster und werden nur per URL angebunden. Nichts Zenit-Spezifisches
 im Repo; die eigene Installation braucht nur Image-Tag, Ingress-Host und das Secret.
+
+**Medien-Persistenz (lokal vs. S3/PVC):** In `deploy/k8s/` mountet nur `worker` das `zenitcast-data`-PVC; `app` besitzt
+dort kein eigenes Medien-Volume. Im Helm-Chart (`deploy/helm/zenitcast/values.yaml`) ist `app.persistence.enabled`
+standardmäßig `false`: Bei `replicaCount > 1` muss es deaktiviert bleiben, sofern `existingClaim` kein
+`ReadWriteMany`-PVC referenziert; bei `enabled: true` wechselt die Deployment-Strategie für sicheres
+`ReadWriteOnce`-Mounting auf `Recreate`. Für zustandslose Multi-Replica-Deployments wird `storage.backend: "s3"`
+(oder `"hybrid"` mit RWX-PVC) empfohlen.
 
 ### 13.4 Healthchecks
 
@@ -824,7 +861,7 @@ Kernbeziehungen: `source 1─n source_item 1─n idea 1─n post 1─n platform_
 
 Zusätzlich zur Text-Pipeline verwaltet ZenitCast Bilder, Videos, Image-to-Video-Animationen und vollständig optionales Audio (TTS/SFX/Musik). Details zu Providern, Transports, Sicherheit und Plattform-Limits stehen in [MEDIA_AND_MCP.md](MEDIA_AND_MCP.md).
 
-- **`internal/media`:** Asynchroner Service für Prompt-Vorschläge, Generierung, Upload, Asset-CRUD, Absturzwiederherstellung (`RecoverStuckJobs`, 15 min) und 60-Tage-Retention-Cleanup (`CleanupExpired` inkl. Orphan-Bereinigung über S3 `DeleteOlderThan` und lokalen Speicher). `LocalStorage` speichert Dateien atomar unter `<ZENITCAST_DATA_DIR>/media`, prüft Magic-Bytes und Maße/XSS-Muster via `InspectMedia`, erzwingt Größenlimits, blockiert Path-Traversal sowie ausbrechende Symlinks und räumt verwaiste Dateien per `SweepOrphans` auf. `s3_sigv4.go` / `s3_storage.go` ergänzen einen abhängigkeitsfreien S3-Client (`AWS4-HMAC-SHA256`, Path- & Virtual-Host-Style, `netguard`-Schutz, Vorab-`InspectMedia`, Probe-Round-Trip) sowie `HybridStorage` (S3 als Primärspeicher + lokaler Cache/Mirror für `ffmpeg`). `Muxer` kombiniert Video und Audio optional (auch eigenständig als Mux-only-Job) per `ffmpeg` (reines argv, `-c:v copy -c:a aac -shortest`, ohne Shell) und fällt ohne `ffmpeg` sauber zurück. `metrics.go` registriert fünf Prometheus-Metriken (`zenitcast_media_*`, `zenitcast_mcp_tool_calls_total`).
+- **`internal/media`:** Asynchroner Service für Prompt-Vorschläge, Generierung, Upload, Asset-CRUD, Absturzwiederherstellung (`RecoverStuckJobs`, 15 min) und 60-Tage-Retention-Cleanup (`CleanupExpired` inkl. Orphan-Bereinigung über S3 `DeleteOlderThan` und lokalen Speicher). Die automatische Vorauswahl des ersten fertigen Assets eines Entwurfs wird über `autoSelectMu` serialisiert und prüft `hasSelectedReadyAsset`, damit gleichzeitige Uploads/Jobs nicht mehrere Assets versehentlich automatisch markieren. `LocalStorage` speichert Dateien atomar unter `<ZENITCAST_DATA_DIR>/media`, erzwingt Größenlimits, blockiert Path-Traversal sowie ausbrechende Symlinks und räumt verwaiste Dateien per `SweepOrphans` auf. `InspectMedia` validiert vor dem Speichern Magic-Bytes, lehnt leere/abgeschnittene Payloads, aktive Markup-/SVG-/HTML-/Script-Präfixe (in den ersten `4096` Bytes nach BOM/Whitespace) sowie Decompression-Bombs (`MaxImageDimension = 16384`, `MaxImagePixels = 100_000_000`) ab und liest Bildmaße sowie WAV/MP4-Dauer in purem Go. Fehlt die gespeicherte Datei beim Abruf (`os.ErrNotExist`), liefert `GET /api/media/{id}` HTTP `404` (`not_found`). `s3_sigv4.go` / `s3_storage.go` ergänzen einen abhängigkeitsfreien S3-Client (`AWS4-HMAC-SHA256`, Path- & Virtual-Host-Style, `netguard`-Schutz, Vorab-`InspectMedia`, Probe-Round-Trip, begrenzte Retries bei HTTP `429`/`502`/`503`/`504`: max. `2` Wiederholungen, `250 ms` Basis-Backoff, numerisches `Retry-After` bis `5 s`, nur für leere oder via `GetBody` wiederholbare Requests mit frischer SigV4-Signatur) mit strikter Redaction (`S3Credentials.String()/GoString()`, `redactS3` für rohe/URL-codierte Credentials, `Authorization`/SigV4-Header, Query-Parameter und XML-Felder sowie `redactedError` für `errors.Is`) sowie `HybridStorage` (S3 als Primärspeicher + lokaler Cache/Mirror für `ffmpeg`). `Muxer` kombiniert Video und Audio optional (auch eigenständig als Mux-only-Job) per `ffmpeg` (reines argv, `-c:v copy -c:a aac -shortest`, ohne Shell) und fällt ohne `ffmpeg` sauber zurück. `metrics.go` registriert fünf Prometheus-Metriken (`zenitcast_media_*`, `zenitcast_mcp_tool_calls_total`).
 - **`internal/analytics/insights.go` & `internal/autopilot/`:** `InsightsService` berechnet deterministische 60-Tage-Auswertungen (Score, Top-Posts, Plattform-, Medientyp-, Provider-, Hashtag-, Zeitfenster- und Tagesverläufe sowie deutsche Empfehlungen). `autopilot.Service` prüft im Minutentakt `dailyTime` (Standard `09:00` in `Europe/Berlin`, idempotent pro Tag), wählt mit `preferredMediaKind: "auto"` den erfolgreichsten Medientyp aus den 60-Tage-Insights und belässt Entwürfe standardmäßig sicher in der Prüfung (`autoApprove: false`, `autoSchedule: false`).
 - **Publishing & Validierung:** `schedule.Config.MediaLoader` lädt ausgewählte Medien unmittelbar vor `conn.Publish(...)` und bricht dauerhaft ohne Post ab, falls eine Datei fehlt oder nicht lesbar ist. `internal/pipeline/validate.go` ergänzt Plattform-Medienprüfungen um die Warnung `missing-alt-text` für ausgewählte Bilder/Videos ohne Alt-Text.
 - **`internal/media/provider`:** Einheitliche Adapter für `openart`, `gemini` (Google Flow: Nano Banana & Veo 2/3/3.1 über Gemini API oder Vertex AI), `openai` (inkl. kompatibler Gateways wie LiteLLM/OpenRouter/fal.ai), `elevenlabs` und `custom` (ComfyUI/Webhook) sowie `MCPBridge` für Routing-Einträge im Format `mcp:<serverId>:<tool>`. `internal/media/provider/google_oauth.go` implementiert Google OAuth 2.0 (Authorization Code + PKCE `S256`), Token-Refresh und Userinfo-Abruf. Ausgehende HTTP-Clients sind durchweg mit `netguard.Guard` geschützt.

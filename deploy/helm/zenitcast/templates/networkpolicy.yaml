@@ -38,11 +38,13 @@ spec:
     - ports:
         - protocol: TCP
           port: 8080
+    {{- with $np.metricsFrom }}
     - from:
-        {{- toYaml $np.metricsFrom | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
       ports:
         - protocol: TCP
           port: 9090
+    {{- end }}
   egress:
     {{- include "zenitcast.dnsEgress" . | nindent 4 }}
     {{- if .Values.postgresql.enabled }}
@@ -54,9 +56,13 @@ spec:
         - protocol: TCP
           port: 5432
     {{- else }}
-    {{- toYaml $np.postgresEgress | nindent 4 }}
+    {{- with $np.postgresEgress }}
+    {{- toYaml . | nindent 4 }}
     {{- end }}
-    {{- include "zenitcast.redisEgress" . | nindent 4 }}
+    {{- end }}
+    {{- with include "zenitcast.redisEgress" . }}
+    {{- . | nindent 4 }}
+    {{- end }}
     {{- include "zenitcast.httpsEgress" . | nindent 4 }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -82,14 +88,18 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    {{- with $np.metricsFrom }}
     - from:
-        {{- toYaml $np.metricsFrom | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
       ports:
         - protocol: TCP
           port: 9090
+    {{- end }}
   egress:
     {{- include "zenitcast.dnsEgress" . | nindent 4 }}
-    {{- include "zenitcast.redisEgress" . | nindent 4 }}
+    {{- with include "zenitcast.redisEgress" . }}
+    {{- . | nindent 4 }}
+    {{- end }}
     {{- include "zenitcast.httpsEgress" . | nindent 4 }}
 {{- if .Values.postgresql.enabled }}
 ---

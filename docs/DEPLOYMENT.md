@@ -52,7 +52,7 @@ secrets).
 | `ZENITCAST_METRICS_ADDR` | all | no | (Compose: `:9090`) | separate listen address for `/metrics`, e.g. `:9090`; when set, `/metrics` is no longer served on `ZENITCAST_LISTEN_ADDR` |
 | `ZENITCAST_PUBLISH_MAX_LATENESS` | app | no | `6h` | how late a scheduled post may still be published, as a Go duration (`6h`, `90m`). A post that has not been sent and is overdue by more than this, for example after downtime, fails with code `missed` instead of going out late; users can still send it with „Erneut versuchen“. `0` turns the check off; negative or invalid values stop the start. Compose passes it from `.env` to the app; in the Helm chart set `app.publishMaxLateness`; the plain Kubernetes manifests do not set it, so add it to the app container's environment there |
 | `ZENITCAST_TRUSTED_PROXIES` | app | no | | comma-separated IP addresses or CIDRs of reverse proxies, e.g. `10.0.0.0/8,fd00::/8`; their `X-Forwarded-For` header determines the client IP (login rate limits, audit log, request log). Empty: no proxy is trusted |
-| `ZENITCAST_DATA_DIR` | worker, app | no | `/data` | volume for `tools/` (installed CLIs), `cli-home/` (login data) and `presets/` (extra presets); the app only reads `presets/` |
+| `ZENITCAST_DATA_DIR` | worker, app | no | `/data` | volume for `tools/` (installed CLIs), `cli-home/` (login data), `presets/` (extra presets), and local generated/uploaded `media/`; in Helm the app mounts this only when `app.persistence.enabled=true` (otherwise configure S3 object storage in the UI) |
 | `ZENITCAST_GITHUB_TOKEN` | app | no | | GitHub token for the changelog source (GitHub releases API); raises the rate limit, read-only access is enough |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | app, worker | no | `false` | allow CLI commands that are not defined by a preset; set it to the same value on app and worker (the app validates adapter configurations with it) |
 | `ZENITCAST_SOURCES_BLOCK_PRIVATE` | app | no | `false` | also refuse source fetches (RSS, status, offers, changelog) to private ranges: RFC 1918, unique local IPv6 (`fc00::/7`) and `100.64.0.0/10`. Loopback, link-local and cloud metadata addresses are always refused. See [Source fetches and private networks](#source-fetches-and-private-networks) |
@@ -293,7 +293,7 @@ Using a built image:
   Helm only picks them with `--version` or `--devel`; `helm install … --devel` (without `--version`) installs the
   newest one, `helm show chart oci://ghcr.io/zenit-hosting-de/charts/zenitcast --devel` shows which that is. Upgrade
   with `helm upgrade zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version <new> -n zenitcast
-  --reset-then-reuse-values`.
+  --reset-then-reuse-values --server-side=false` (recommended on Helm 4; see [Helm](#helm)).
   Verify the chart:
 
   ```sh
@@ -466,8 +466,9 @@ Narrow the `to` selectors to your actual instances. The worker needs outbound HT
 CLI installers' download hosts.
 
 The app can be scaled (`kubectl -n zenitcast scale deploy/app --replicas=2` for the deploy/k8s manifests,
-`app.replicaCount` in the Helm chart); the scheduler claims entries with
-conditional updates, so posts are not published twice. Do **not** scale the worker.
+`app.replicaCount` in the Helm chart when `app.persistence.enabled=false` or `app.persistence.existingClaim`
+references a `ReadWriteMany` PVC); the scheduler claims entries with conditional updates, so posts are not
+published twice. Do **not** scale the worker.
 
 ## Helm
 
@@ -603,7 +604,7 @@ Other options: `--namespace` (default `zenitcast`), `--public-url URL`, `--image
 ```sh
 kubectl create namespace zenitcast
 kubectl label namespace zenitcast pod-security.kubernetes.io/enforce=restricted
-helm upgrade --install zenitcast deploy/helm/zenitcast -n zenitcast --reset-then-reuse-values --wait --timeout 10m
+helm upgrade --install zenitcast deploy/helm/zenitcast -n zenitcast --reset-then-reuse-values --server-side=false --wait --timeout 10m
 helm test zenitcast -n zenitcast --logs
 kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.setup-key}' | base64 -d; echo
 (umask 077; kubectl -n zenitcast get secret zenitcast -o json | jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,.metadata.managedFields)' > zenitcast-secret-backup.json)   # keep outside the cluster
@@ -626,6 +627,34 @@ which a namespace admin lacks (helm then fails with "forbidden"); `true` or `fal
 `trustedProxies` to the pod CIDR of your controller to narrow it. Without an Ingress no proxy is trusted. Details:
 [chart README](../deploy/helm/zenitcast/README.md#access).
 
+**Discord HTTP Interactions.** For Discord slash commands and interactive review buttons, expose the app over a
+public HTTPS Ingress with a valid TLS certificate (`ingress.enabled=true`, `ingress.host`, `ingress.tls.*`) and
+configure `https://<host>/api/discord/interactions` as the Interactions Endpoint URL in the Discord Developer
+Portal. The default Ingress rule (`/` Prefix) already forwards `POST /api/discord/interactions` to the app Service.
+The route is public, stateless, CSRF-exempt, and verified via Ed25519 (`X-Signature-Ed25519` and
+`X-Signature-Timestamp` against the stored Discord public key) — no session cookie is required. Do not gate
+`/api/discord/interactions` behind extra SSO, forward-auth, or basic-auth Ingress annotations, and ensure
+`trustedProxies` / `ZENITCAST_TRUSTED_PROXIES` matches your ingress controller so IP rate limiting (`120/min`,
+burst `30`) sees the real peer IP. See [DISCORD_BOT.md](DISCORD_BOT.md) and [API.md](API.md) for payload and
+security details.
+
+**App media persistence (`app.persistence`) vs. S3 object storage.** Generated and uploaded AI media assets are
+stored locally under `<dataDir>/media` by default (`backend: local`). Because the app Deployment mounts no
+persistent volume by default (`app.persistence.enabled=false`), local media is lost across pod restarts in
+Kubernetes:
+
+- **S3 object storage (recommended for multi-replica HA):** Configure `s3` (or `hybrid`) storage in the web UI so
+  media persists across restarts and stays accessible from every replica while keeping `strategy: RollingUpdate`.
+- **Optional app PVC (`app.persistence`):** Set `app.persistence.enabled=true` to mount a PVC at
+  `app.persistence.mountPath` (default `/data`, passed as `ZENITCAST_DATA_DIR`). Supported keys in
+  `values.schema.json` are `enabled`, `size` (default `5Gi`, ignored when `existingClaim` is set), `mountPath`,
+  and `existingClaim`. There are no per-component `app.persistence.storageClass` or `app.persistence.accessModes`
+  fields: the chart-managed PVC `<fullname>-app-data` always uses the top-level `storageClass` (cluster default
+  when empty) and `ReadWriteOnce`. Enabling `app.persistence` switches the app Deployment to `strategy: Recreate`
+  for safe `ReadWriteOnce` detachment/attachment. Without `existingClaim`, rendering fails when
+  `app.replicaCount > 1`; to run multiple replicas with a PVC, supply an existing `ReadWriteMany` PVC via
+  `app.persistence.existingClaim`. Like the worker PVC, `<fullname>-app-data` is deleted on `helm uninstall`.
+
 The bundled services suit small installations. For production use a managed PostgreSQL (with its own backups) and
 Redis/Valkey: create a Secret with `database-url`, `redis-url`, `encryption-key` (optional `setup-key`,
 `github-token`), as for the plain manifests, and pass it with `--external-db` (chart values:
@@ -639,9 +668,11 @@ did not create.
 Backup and restore of the bundled PostgreSQL and the Secret, also into a new cluster: see
 [Backup and restore](#backup-and-restore).
 
-Upgrade with `./deploy/install.sh --version X.Y.Z` (or `helm upgrade ... --reset-then-reuse-values`) after a
-database backup (see [Updates and rollback](#updates-and-rollback)). The bundled PostgreSQL stays on major version
-17; a new major version needs a dump and restore.
+Upgrade with `./deploy/install.sh --version X.Y.Z` (or `helm upgrade ... --reset-then-reuse-values
+--server-side=false`) after a database backup (see [Updates and rollback](#updates-and-rollback)).
+`--reset-then-reuse-values` keeps your overrides while adopting the new chart's default `image.digest` and newly
+added options; on **Helm 4**, `--server-side=false` avoids server-side apply (SSA) volume and field conflicts
+during upgrades. The bundled PostgreSQL stays on major version 17; a new major version needs a dump and restore.
 
 Every release also publishes the chart as a signed OCI artifact, with chart version `X.Y.Z` and the release image
 pinned by digest:

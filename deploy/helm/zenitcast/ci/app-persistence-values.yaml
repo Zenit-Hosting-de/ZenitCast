@@ -1,0 +1,11 @@
+# Used by CI: single app replica with persistent app data volume and custom mountPath.
+# Exercises pvc-app.yaml, Recreate strategy, ZENITCAST_DATA_DIR, and <mountPath>/presets.
+app:
+  replicaCount: 1
+  persistence:
+    enabled: true
+    size: 5Gi
+    mountPath: /var/lib/zenitcast
+presets:
+  example-cli.json: |
+    {"id": "example-cli", "displayName": "Example CLI", "invoke": {"command": "example-cli", "args": ["--print"], "promptVia": "stdin", "parser": "plain-text"}}

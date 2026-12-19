@@ -308,7 +308,7 @@
             "mountPath": {
               "type": "string",
               "minLength": 1,
-              "pattern": "^/.+"
+              "pattern": "^/([^/\\s]+/)*[^/\\s]+$"
             },
             "existingClaim": {
               "type": "string"

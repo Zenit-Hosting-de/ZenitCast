@@ -287,27 +287,34 @@ brauchst du `--uninstall --purge --yes`; `--yes` allein löscht nie Daten. Liegt
 
 ## Erster Post (Discord, ca. 5 Minuten)
 
-Gilt für beide Wege. Discord braucht nur einen Webhook, keine eigene App und keine öffentliche Adresse. Du bist als
-Admin angemeldet; die Übersicht zeigt dir unter **Erste Schritte**, was noch offen ist.
+Gilt für beide Wege. Als Standard bietet ZenitCast den **Discord Bot**-Assistenten (1-Klick-Einladung, Kanalwahl mit
+Berechtigungs-Badges, Rich Embeds und Metriken; Details: [DISCORD_BOT.md](DISCORD_BOT.md)). Für den schnellsten
+Ersteinstieg ohne eigene App und ohne öffentliche Adresse steht weiterhin **Einfacher Webhook (Legacy)** bereit. Du bist
+als Admin angemeldet; die Übersicht zeigt dir unter **Erste Schritte**, was noch offen ist.
 
 1. **LLM-CLI installieren und anmelden:** Unter **LLM** beim Adapter (z. B. Claude Code) auf **Installieren** klicken,
    die Bedingungen des Anbieters bestätigen und warten, bis die Installation durch ist. Dann **Anmelden** und den
    Anweisungen im Terminal folgen; bei Claude Code den ausgegebenen Token über **Token hinterlegen** eintragen.
    Warte, bis der Adapter **Bereit** zeigt. Steht er auf **Nicht angemeldet** oder **Nicht erreichbar**, nennt die Zeile **Letzte
    Prüfung** den Grund (Details: [USER_GUIDE.md, 3.2](USER_GUIDE.md#32-anmelden)).
-2. **Discord verbinden:** In Discord unter Servereinstellungen → Integrationen → Webhooks einen Webhook anlegen und
-   die URL kopieren. In ZenitCast unter **Konten** → **Konto verbinden** die Plattform Discord wählen, einen
-   Anzeigenamen (z. B. den Kanal) und die URL eintragen und auf **Konto verbinden** klicken. Mit **Testen** in der
-   Kontenliste prüfst du die Verbindung.
+2. **Discord verbinden:** Unter **Konten** → **Konto verbinden** die Plattform **Discord** wählen:
+   - **Discord Bot (Empfohlen — Standardmodus):** Application ID und Bot Token speichern, per
+     **Bot auf Discord-Server einladen** hinzufügen, Kanäle anhand der Berechtigungs-Badges (**Bereit**) auswählen und
+     mit **Test-Nachricht** prüfen. Einstellungen wie Rich Embed, Auto-Crosspost oder Auto-Thread pflegst du anschließend
+     direkt unter **Konten → Einstellungen**.
+   - **Einfacher Webhook (Legacy):** In Discord unter Servereinstellungen → Integrationen → Webhooks einen Webhook
+     anlegen und die URL kopieren. In ZenitCast den Modus **Einfacher Webhook (Legacy)** wählen, Anzeigenamen und URL
+     eintragen, verbinden und mit **Testen** prüfen (ohne Metriken).
 3. **Idee anlegen:** Unter **Ideen** → **Idee anlegen** einen Titel, einen Blickwinkel und ein paar Notizen
    eintragen und Discord als Plattform wählen. Eine selbst angelegte Idee gilt als angenommen, der Entwurf entsteht sofort. Den Fortschritt
    siehst du unter **LLM** bei den Jobs.
-4. **Freigeben:** Unter **Freigabe** den neuen Entwurf öffnen, den Text bei Bedarf anpassen und speichern, dann auf
-   **Freigeben** klicken.
-5. **Planen:** Im selben Entwurf **Einplanen** → **Fester Zeitpunkt**, eine Uhrzeit in zwei Minuten wählen und
-   **Einplanen** klicken.
-6. **Prüfen:** Unter **Termine** steht der Post nach der Veröffentlichung mit dem Link zur Nachricht. Schlägt sie
-   fehl, steht dort die Fehlermeldung.
+4. **Freigeben:** Unter **Freigabe** den neuen Entwurf öffnen, den Text bei Bedarf anpassen (speichern mit
+   **Speichern** oder **Strg+S** / **⌘S**) und dann auf **Freigeben** klicken.
+5. **Planen oder sofort veröffentlichen:** Im selben Entwurf **Einplanen** wählen und entweder **Sofort** →
+   **Jetzt veröffentlichen** klicken oder über **Fester Zeitpunkt** eine Uhrzeit in zwei Minuten einplanen.
+6. **Prüfen:** Nach der Veröffentlichung erscheint im Review-Editor das Banner **Auf Plattform veröffentlicht**
+   (**Auf Plattform öffnen**). Unter **Termine** (Ansicht **Liste** oder **Kalender**) steht der Post mit dem Link zur
+   Nachricht oder im Fehlerfall mit der Fehlermeldung.
 
 **OAuth-Plattformen** (LinkedIn, X, Reddit, Meta, Mastodon) brauchen eine von außen per HTTPS erreichbare
 `ZENITCAST_PUBLIC_URL`, denn der Anbieter leitet nach der Anmeldung dorthin zurück. Mit Compose bekommst du sie über

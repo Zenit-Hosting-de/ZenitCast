@@ -27,7 +27,7 @@ With Helm directly:
 kubectl create namespace zenitcast
 kubectl label namespace zenitcast pod-security.kubernetes.io/enforce=restricted
 helm upgrade --install zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast \
-  --reset-then-reuse-values --wait --timeout 10m
+  --reset-then-reuse-values --server-side=false --wait --timeout 10m
 # or from a checkout: helm upgrade --install zenitcast deploy/helm/zenitcast -n zenitcast ...
 
 helm test zenitcast -n zenitcast --logs          # GET /readyz through the Service must answer "ok"
@@ -124,6 +124,19 @@ then (OAuth callbacks and links use it). Set it also when the app is reached und
 **NetworkPolicy.** The app accepts HTTP (container port 8080) from any source, so the ingress controller (any
 namespace), NodePort and LoadBalancer traffic and port-forward all work with `networkPolicy.enabled=true`. Metrics
 (9090) stay limited to `networkPolicy.metricsFrom`.
+
+**Discord HTTP Interactions.** If you use Discord slash commands or interactive review buttons, configure a public
+HTTPS Ingress (`ingress.enabled=true`, `ingress.host`, and valid TLS via `ingress.tls.clusterIssuer` or
+`ingress.tls.secretName`) and register `https://<host>/api/discord/interactions` as the Interactions Endpoint URL
+in the Discord Developer Portal. The chart's default Ingress rule (`path: /`, `pathType: Prefix`) already routes
+`POST /api/discord/interactions` to `<fullname>-app`.
+
+- The endpoint is stateless, CSRF-exempt, and verified via Ed25519 signatures (`X-Signature-Ed25519` and
+  `X-Signature-Timestamp` against the stored Discord public key); no session cookie is required.
+- Discord requires valid HTTPS and rejects plain HTTP or self-signed certificates. If you add SSO, forward-auth, or
+  basic-auth annotations to your Ingress, exempt `/api/discord/interactions` so Discord's signed POST requests can
+  reach the app.
+- Set `trustedProxies` accurately: the endpoint enforces an IP-based rate limit (`120/min`, burst `30`).
 
 ## Secrets
 
@@ -231,14 +244,17 @@ Use the provider's published address ranges if the address can change; NetworkPo
 ```sh
 ./deploy/install.sh --version X.Y.Z
 # or: helm upgrade zenitcast oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version X.Y.Z -n zenitcast \
-#       --reset-then-reuse-values --wait --timeout 10m
+#       --reset-then-reuse-values --server-side=false --wait --timeout 10m
 ```
 
-`--reset-then-reuse-values` (Helm 3.14+) keeps your settings and takes the new chart's defaults; plain
-`--reuse-values` keeps the old chart's defaults and fails on options added since. Back up the database first (see
-below): the app migrates the schema on start and migrations only move forward. The bundled PostgreSQL stays on major
-version 17; a new major version needs a dump and restore, not just a new image. After switching between bundled and
-external services, restart app and worker (`kubectl -n zenitcast rollout restart deploy`).
+`--reset-then-reuse-values` (Helm 3.14+/4) keeps your settings and takes the new chart's defaults (including the
+new release's default `image.digest`); plain `--reuse-values` keeps the old chart's defaults, leaves a stale
+`image.digest` pinned, and fails on options added since. On **Helm 4**, also pass `--server-side=false` to avoid
+server-side apply (SSA) volume and field conflicts during upgrades (for example when toggling `app.persistence` or
+upgrading a release previously installed with client-side apply). Back up the database first (see below): the app
+migrates the schema on start and migrations only move forward. The bundled PostgreSQL stays on major version 17; a
+new major version needs a dump and restore, not just a new image. After switching between bundled and external
+services, restart app and worker (`kubectl -n zenitcast rollout restart deploy`).
 
 ### Upgrading from chart 0.1
 
@@ -317,7 +333,8 @@ restart the app (`kubectl -n zenitcast rollout restart deploy/zenitcast-app`).
 
 On purpose, this keeps the Secret `zenitcast` (encryption key, passwords) and the PVCs of the bundled services
 (`data-zenitcast-postgresql-0`, `data-zenitcast-redis-0`), so a reinstall finds its data again. The worker PVC
-`zenitcast-data` (installed CLIs and their logins) is deleted. To remove everything deliberately (all data is lost):
+`zenitcast-data` (installed CLIs and their logins) and, if enabled without `existingClaim`, the app PVC
+`zenitcast-app-data` are deleted. To remove everything deliberately (all data is lost):
 
 ```sh
 kubectl -n zenitcast delete secret zenitcast
@@ -334,7 +351,23 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 - **Worker isolation.** The worker gets only `ZENITCAST_REDIS_URL`: no database URL and no encryption key, and its
   NetworkPolicy allows no PostgreSQL egress. Do not add database destinations to `networkPolicy.extraEgress`.
 - **Do not scale the worker.** It runs with one replica and `strategy: Recreate` (it owns `/data`). The app can be
-  scaled with `app.replicaCount`.
+  scaled with `app.replicaCount` when `app.persistence.enabled=false` or `app.persistence.existingClaim` points to
+  a `ReadWriteMany` PVC.
+- **App media persistence (`app.persistence`) vs. S3 object storage.** Generated and uploaded AI media assets are
+  stored under `<dataDir>/media` by default (backend `local`). Because the app Deployment has no persistent volume
+  by default (`app.persistence.enabled=false`), local media files are lost on pod restarts. Choose one option for
+  persistent media in Kubernetes:
+  - **S3 object storage (recommended for multi-replica HA):** Configure S3 (or hybrid) storage in the web UI so
+    media persists across restarts and is shared by all app replicas while keeping `strategy: RollingUpdate`.
+  - **Optional app PVC (`app.persistence`):** Set `app.persistence.enabled=true` to mount a PVC at
+    `app.persistence.mountPath` (default `/data`, also passed as `ZENITCAST_DATA_DIR`). Chart keys are `enabled`,
+    `size` (default `5Gi`, ignored when `existingClaim` is set), `mountPath`, and `existingClaim`. There are no
+    per-component `app.persistence.storageClass` or `app.persistence.accessModes` keys (rejected by
+    `values.schema.json`): the chart-managed PVC `<fullname>-app-data` always uses the top-level `storageClass`
+    (cluster default when empty) and `ReadWriteOnce`. Enabling `app.persistence` switches the app Deployment to
+    `strategy: Recreate` so `ReadWriteOnce` detaches cleanly before the new pod starts. Without `existingClaim`,
+    rendering fails when `app.replicaCount > 1`; to scale out with a PVC, create a `ReadWriteMany` PVC yourself
+    and pass its name via `app.persistence.existingClaim`.
 - **Metrics** are served on container port `metrics` (9090), which neither the Service nor the Ingress exposes.
   Narrow `networkPolicy.metricsFrom` to your Prometheus namespace.
 - **NetworkPolicies.** `networkPolicy.defaultDeny` applies to *all* pods of the namespace; disable it when the
@@ -391,6 +424,10 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `app.pdb.maxUnavailable` | `null` | Maximum unavailable app pods (integer or percentage; mutually exclusive with `minAvailable`). |
 | `app.podAntiAffinity` | `""` | Pod anti-affinity for app replicas by hostname: `""`, `"soft"`, or `"hard"`. |
 | `app.topologySpreadConstraints` | `[]` | Optional `topologySpreadConstraints` for app pods. |
+| `app.persistence.enabled` | `false` | Enable a persistent volume for the app pod (switches Deployment strategy to `Recreate`). |
+| `app.persistence.size` | `"5Gi"` | Size of the chart-managed `ReadWriteOnce` app PVC `<fullname>-app-data` (uses top-level `storageClass`; ignored when `existingClaim` is set). |
+| `app.persistence.mountPath` | `"/data"` | Mount path of the app volume (also passed as `ZENITCAST_DATA_DIR`). |
+| `app.persistence.existingClaim` | `""` | Existing PVC name to mount instead of creating one (required as `ReadWriteMany` when `app.replicaCount > 1`). |
 | `worker.resources` | `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"memory":"2Gi"}}` | Worker resources. |
 | `worker.persistence.size` | `"5Gi"` | Size of the worker volume (installed CLIs and their logins). |
 | `worker.allowCustomCommands` | `false` | Allow custom CLI commands besides the presets (app and worker). |

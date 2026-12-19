@@ -150,7 +150,7 @@ timezone: ""
 logLevel: info
 # -- Also refuse source fetches to private ranges (RFC 1918 and similar). Breaks intranet and in-cluster feeds.
 sourcesBlockPrivate: false
-# -- Extra LLM CLI presets (file name -> JSON), mounted read-only at /data/presets in app and worker.
+# -- Extra LLM CLI presets (file name -> JSON), mounted read-only at <dataDir>/presets in app (default /data/presets) and /data/presets in worker.
 presets: {}
 
 # -- nodeSelector for all pods.

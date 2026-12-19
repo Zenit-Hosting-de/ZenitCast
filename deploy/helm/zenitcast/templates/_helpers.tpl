@@ -229,7 +229,9 @@ seccompProfile:
     - protocol: TCP
       port: 6379
 {{- else }}
-{{- toYaml .Values.networkPolicy.redisEgress }}
+{{- with .Values.networkPolicy.redisEgress }}
+{{- toYaml . }}
+{{- end }}
 {{- end }}
 {{- end }}
 

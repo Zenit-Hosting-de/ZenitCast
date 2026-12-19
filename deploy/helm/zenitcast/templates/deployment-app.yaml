@@ -1,6 +1,14 @@
 {{- if and .Values.app.persistence.enabled (not .Values.app.persistence.existingClaim) (gt (int .Values.app.replicaCount) 1) }}
 {{- fail "app.persistence.enabled with the default ReadWriteOnce PVC requires app.replicaCount <= 1 (or set app.persistence.existingClaim to a ReadWriteMany PVC)" }}
 {{- end }}
+{{- $dataDir := "/data" }}
+{{- if .Values.app.persistence.enabled }}
+{{- $dataDir = trimSuffix "/" (default "/data" .Values.app.persistence.mountPath) }}
+{{- if or (eq $dataDir "") (eq $dataDir "/tmp") (hasPrefix "/tmp/" $dataDir) }}
+{{- fail "app.persistence.mountPath must be an absolute path other than / or /tmp (reserved for the temporary emptyDir volume)" }}
+{{- end }}
+{{- end }}
+{{- $presetsCM := include "zenitcast.presetsConfigMap" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -101,7 +109,7 @@ spec:
             {{- end }}
             {{- if .Values.app.persistence.enabled }}
             - name: ZENITCAST_DATA_DIR
-              value: {{ default "/data" .Values.app.persistence.mountPath | quote }}
+              value: {{ $dataDir | quote }}
             {{- end }}
             {{- include "zenitcast.commonEnv" . | nindent 12 }}
           {{- include "zenitcast.portsAndProbes" . | nindent 10 }}
@@ -114,12 +122,14 @@ spec:
               mountPath: /tmp
             {{- if .Values.app.persistence.enabled }}
             - name: data
-              mountPath: {{ default "/data" .Values.app.persistence.mountPath | quote }}
+              mountPath: {{ $dataDir | quote }}
             {{- end }}
-            {{- if include "zenitcast.presetsConfigMap" . }}
+            {{- if or .Values.app.persistence.enabled $presetsCM }}
             # Extra presets; the app validates adapter configurations against them.
+            # When persistence is enabled, always mounted read-only (empty without presets)
+            # so nothing on the writable data volume can add or replace presets.
             - name: presets
-              mountPath: /data/presets
+              mountPath: {{ printf "%s/presets" $dataDir | quote }}
               readOnly: true
             {{- end }}
       volumes:
@@ -131,8 +141,12 @@ spec:
           persistentVolumeClaim:
             claimName: {{ default (printf "%s-app-data" (include "zenitcast.fullname" .)) .Values.app.persistence.existingClaim | quote }}
         {{- end }}
-        {{- with include "zenitcast.presetsConfigMap" . }}
+        {{- if or .Values.app.persistence.enabled $presetsCM }}
         - name: presets
+          {{- if $presetsCM }}
           configMap:
-            name: {{ . }}
+            name: {{ $presetsCM }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
         {{- end }}
