@@ -28,6 +28,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/bluesky"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/connectors"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/discord"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/linkedin"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/meta"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/reddit"
@@ -52,6 +53,7 @@ func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
 	return connectors.NewRegistry(connectors.Options{
 		ClientName: "ZenitCast",
 		Website:    cfg.PublicURL,
+		Discord:    discord.Options{GlobalBotToken: v.GlobalBotToken},
 		Bluesky:    bluesky.Options{OnSessionUpdate: v.OnSessionUpdate},
 		LinkedIn: linkedin.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (linkedin.ClientConfig, error) {
 			id, sec, err := client(ctx, domain.PlatformLinkedIn)
@@ -266,12 +268,23 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Logger:    log,
 	})
 
+	discordBotSvc := web.NewDiscordBotService(web.DiscordBotServiceDeps{
+		Store:     st,
+		Vault:     vault,
+		Settings:  cfgSvc,
+		Review:    rv,
+		Audit:     auditLog,
+		Logger:    log,
+		PublicURL: cfg.PublicURL,
+		AllowAny:  o.AllowAnyWebhookHost,
+	})
+
 	server, err := web.New(web.Options{
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
 		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, GoogleFlow: mediaSvc, Insights: insightsSvc, Autopilot: autopilotSvc,
-		BrandStyle: styleSvc, DataDir: cfg.DataDir, Vault: vault, PublicURL: cfg.PublicURL,
-		AllowAnyWebhookHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
+		BrandStyle: styleSvc, DiscordBot: discordBotSvc, DataDir: cfg.DataDir, Vault: vault, PublicURL: cfg.PublicURL,
+		AllowAnyWebhookHost: o.AllowAnyWebhookHost, AllowAnyDiscordHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {
 		_ = mediaSvc.Close()

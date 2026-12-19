@@ -169,9 +169,42 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 	if in.Platform == domain.PlatformDiscord {
 		var c discord.Credentials
 		_ = json.Unmarshal(in.Credentials, &c)
-		if msg := s.checkWebhook(c.WebhookURL); msg != "" {
-			s.fail(w, r, invalid("credentials.webhookUrl", msg))
-			return
+		if strings.EqualFold(strings.TrimSpace(c.Mode), discord.ModeBot) {
+			var st discord.Settings
+			_ = json.Unmarshal(in.Settings, &st)
+			if !isDiscordSnowflake(strings.TrimSpace(st.GuildID)) {
+				s.fail(w, r, invalid("settings.guildId", "Gib eine gültige Discord-Server-ID (nur Ziffern) an."))
+				return
+			}
+			if !isDiscordSnowflake(strings.TrimSpace(st.ChannelID)) {
+				s.fail(w, r, invalid("settings.channelId", "Gib eine gültige Discord-Kanal-ID (nur Ziffern) an."))
+				return
+			}
+			if strings.TrimSpace(c.BotToken) == "" {
+				hasBot, err := s.vault.HasDiscordBot(r.Context())
+				if err != nil {
+					s.fail(w, r, err)
+					return
+				}
+				if !hasBot {
+					s.fail(w, r, invalid("credentials.botToken", "Hinterlege zuerst einen zentralen Discord-Bot oder gib einen Bot-Token an."))
+					return
+				}
+				globalToken, err := s.vault.GlobalBotToken(r.Context())
+				if err != nil {
+					s.fail(w, r, err)
+					return
+				}
+				if globalToken == "" {
+					s.fail(w, r, invalid("credentials.botToken", "Hinterlege zuerst einen zentralen Discord-Bot oder gib einen Bot-Token an."))
+					return
+				}
+			}
+		} else {
+			if msg := s.checkWebhook(c.WebhookURL); msg != "" {
+				s.fail(w, r, invalid("credentials.webhookUrl", msg))
+				return
+			}
 		}
 	}
 	acc := &domain.PlatformAccount{Platform: in.Platform, DisplayName: name, Settings: in.Settings}

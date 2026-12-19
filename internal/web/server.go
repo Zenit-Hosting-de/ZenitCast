@@ -29,6 +29,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/autopilot"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brandstyle"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/discordbot"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
@@ -147,6 +148,13 @@ type Options struct {
 	// AllowAnyWebhookHost skips the Discord webhook host check when
 	// accounts are created (tests and compatible self-hosted endpoints).
 	AllowAnyWebhookHost bool
+	// DiscordBot handles the public Discord HTTP Interactions endpoint
+	// (optional; returns 503 when nil).
+	DiscordBot *discordbot.Service
+	// DiscordAPIBaseURL overrides the Discord REST v10 API base URL (tests).
+	DiscordAPIBaseURL string
+	// AllowAnyDiscordHost disables Discord REST API host/TLS checks (tests only).
+	AllowAnyDiscordHost bool
 
 	// Metrics is the Prometheus registry served at /metrics. nil creates a
 	// private registry with the Go and process collectors.
@@ -205,6 +213,10 @@ type Server struct {
 	styleImportLimiter   *mediaLimiter
 	googleFlowLimitOnce  sync.Once
 	googleFlowLimiter    *mediaLimiter
+	discordBotLimitOnce  sync.Once
+	discordBotLimiter    *mediaLimiter
+	discordCacheMu       sync.Mutex
+	discordCache         discordStatusCache
 }
 
 // New validates the options and builds the handler.
@@ -299,7 +311,7 @@ func (s *Server) chain(h http.Handler) http.Handler {
 // rejected by checkOrigin (login CSRF).
 func csrfExempt(checked, plain http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && (r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/setup") {
+		if r.Method == http.MethodPost && (r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/setup" || r.URL.Path == "/api/discord/interactions") {
 			plain.ServeHTTP(w, r)
 			return
 		}

@@ -7,7 +7,16 @@
       "hashtags": { "max": 0, "position": "none" },
       "includeLink": true,
       "notes": "Markdown ist erlaubt. Kein @everyone.",
-      "defaultSlots": [{ "weekday": 2, "time": "18:00" }, { "weekday": 4, "time": "18:00" }]
+      "defaultSlots": [{ "weekday": 2, "time": "18:00" }, { "weekday": 4, "time": "18:00" }],
+      "botEnabled": false,
+      "defaultUseEmbed": true,
+      "defaultAutoCrosspost": false,
+      "defaultAutoThread": false,
+      "allowEveryoneMentions": false,
+      "reviewNotificationsEnabled": false,
+      "reviewChannelId": "",
+      "allowedDiscordRoleIds": [],
+      "allowedDiscordUserIds": []
     },
     "mastodon": {
       "enabled": true,

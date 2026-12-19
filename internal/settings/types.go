@@ -18,10 +18,19 @@ type PlatformRules struct {
 	MaxLength int    `json:"maxLength,omitempty"`
 	Tone      string `json:"tone,omitempty"`
 	// Hashtags: Max = 0 and/or Position "none" means no hashtags.
-	Hashtags     HashtagRules  `json:"hashtags"`
-	IncludeLink  bool          `json:"includeLink"`
-	Notes        string        `json:"notes,omitempty"`
-	DefaultSlots []DefaultSlot `json:"defaultSlots,omitempty"`
+	Hashtags                   HashtagRules  `json:"hashtags"`
+	IncludeLink                bool          `json:"includeLink"`
+	Notes                      string        `json:"notes,omitempty"`
+	DefaultSlots               []DefaultSlot `json:"defaultSlots,omitempty"`
+	BotEnabled                 bool          `json:"botEnabled,omitempty"`
+	DefaultUseEmbed            bool          `json:"defaultUseEmbed,omitempty"`
+	DefaultAutoCrosspost       bool          `json:"defaultAutoCrosspost,omitempty"`
+	DefaultAutoThread          bool          `json:"defaultAutoThread,omitempty"`
+	AllowEveryoneMentions      bool          `json:"allowEveryoneMentions,omitempty"`
+	ReviewNotificationsEnabled bool          `json:"reviewNotificationsEnabled,omitempty"`
+	ReviewChannelID            string        `json:"reviewChannelId,omitempty"`
+	AllowedDiscordRoleIDs      []string      `json:"allowedDiscordRoleIds,omitempty"`
+	AllowedDiscordUserIDs      []string      `json:"allowedDiscordUserIds,omitempty"`
 }
 
 // Hashtag positions.

@@ -1,0 +1,130 @@
+package discordbot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+)
+
+type fakeCommandRegistrar struct {
+	globalCalled bool
+	guildCalled  bool
+	appID        string
+	guildID      string
+	commands     any
+	resp         []json.RawMessage
+	err          error
+}
+
+func (f *fakeCommandRegistrar) PutGlobalCommands(_ context.Context, appID string, commands any) ([]json.RawMessage, error) {
+	f.globalCalled = true
+	f.appID = appID
+	f.commands = commands
+	return f.resp, f.err
+}
+
+func (f *fakeCommandRegistrar) PutGuildCommands(_ context.Context, appID, guildID string, commands any) ([]json.RawMessage, error) {
+	f.guildCalled = true
+	f.appID = appID
+	f.guildID = guildID
+	f.commands = commands
+	return f.resp, f.err
+}
+
+func TestDefaultCommands(t *testing.T) {
+	cmds := DefaultCommands()
+	if len(cmds) != 1 {
+		t.Fatalf("expected 1 root command, got %d", len(cmds))
+	}
+	root := cmds[0]
+	if root.Name != "zenitcast" {
+		t.Fatalf("expected root command 'zenitcast', got %q", root.Name)
+	}
+	if len(root.Options) != 3 {
+		t.Fatalf("expected 3 subcommands, got %d", len(root.Options))
+	}
+
+	byName := map[string]CommandOption{}
+	for _, opt := range root.Options {
+		if opt.Type != CommandOptionTypeSubCommand {
+			t.Fatalf("expected subcommand type %d for %q, got %d", CommandOptionTypeSubCommand, opt.Name, opt.Type)
+		}
+		byName[opt.Name] = opt
+	}
+
+	if _, ok := byName["status"]; !ok {
+		t.Fatalf("missing subcommand 'status'")
+	}
+	if _, ok := byName["next"]; !ok {
+		t.Fatalf("missing subcommand 'next'")
+	}
+	idea, ok := byName["idea"]
+	if !ok {
+		t.Fatalf("missing subcommand 'idea'")
+	}
+	if len(idea.Options) != 1 || idea.Options[0].Name != "thema" || !idea.Options[0].Required || idea.Options[0].MaxLength != 200 || idea.Options[0].Type != CommandOptionTypeString {
+		t.Fatalf("unexpected idea options: %+v", idea.Options)
+	}
+}
+
+func TestSyncCommands_GlobalAndGuild(t *testing.T) {
+	t.Run("global scope when guildID empty", func(t *testing.T) {
+		reg := &fakeCommandRegistrar{resp: []json.RawMessage{json.RawMessage(`{"id":"1"}`)}}
+		scope, count, err := SyncCommands(context.Background(), reg, " 12345 ", "  ")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if scope != "global" || count != 1 {
+			t.Fatalf("expected (global, 1), got (%q, %d)", scope, count)
+		}
+		if !reg.globalCalled || reg.guildCalled {
+			t.Fatalf("expected PutGlobalCommands only")
+		}
+		if reg.appID != "12345" {
+			t.Fatalf("expected trimmed appID, got %q", reg.appID)
+		}
+		cmds, ok := reg.commands.([]ApplicationCommand)
+		if !ok || len(cmds) != 1 || cmds[0].Name != "zenitcast" {
+			t.Fatalf("unexpected commands payload: %#v", reg.commands)
+		}
+	})
+
+	t.Run("guild scope when guildID set", func(t *testing.T) {
+		reg := &fakeCommandRegistrar{resp: []json.RawMessage{json.RawMessage(`{"id":"1"}`), json.RawMessage(`{"id":"2"}`)}}
+		scope, count, err := SyncCommands(context.Background(), reg, "12345", " 98765 ")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if scope != "guild" || count != 2 {
+			t.Fatalf("expected (guild, 2), got (%q, %d)", scope, count)
+		}
+		if !reg.guildCalled || reg.globalCalled {
+			t.Fatalf("expected PutGuildCommands only")
+		}
+		if reg.guildID != "98765" {
+			t.Fatalf("expected trimmed guildID, got %q", reg.guildID)
+		}
+	})
+
+	t.Run("registrar error propagated", func(t *testing.T) {
+		wantErr := errors.New("boom")
+		reg := &fakeCommandRegistrar{err: wantErr}
+		scope, count, err := SyncCommands(context.Background(), reg, "12345", "98765")
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("expected error %v, got %v", wantErr, err)
+		}
+		if scope != "guild" || count != 0 {
+			t.Fatalf("expected (guild, 0), got (%q, %d)", scope, count)
+		}
+	})
+
+	t.Run("validation errors", func(t *testing.T) {
+		if _, _, err := SyncCommands(context.Background(), nil, "12345", ""); err == nil {
+			t.Fatalf("expected error for nil registrar")
+		}
+		if _, _, err := SyncCommands(context.Background(), &fakeCommandRegistrar{}, "   ", ""); err == nil {
+			t.Fatalf("expected error for empty appID")
+		}
+	})
+}

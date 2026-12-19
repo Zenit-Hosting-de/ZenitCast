@@ -177,6 +177,18 @@ func (s *Server) routes() {
 	s.handle("DELETE /api/accounts/{id}", admin, s.deleteAccount)
 	s.handle("POST /api/accounts/{id}/test", admin, s.testAccount)
 
+	// Discord bot.
+	s.handle("GET /api/discord/bot/status", anyUser, s.discordBotStatus)
+	s.handle("PUT /api/discord/bot/config", admin, s.putDiscordBotConfig)
+	s.handle("DELETE /api/discord/bot/config", admin, s.deleteDiscordBotConfig)
+	s.handle("POST /api/discord/bot/test", admin, s.testDiscordBot)
+	s.handle("GET /api/discord/bot/guilds", admin, s.listDiscordBotGuilds)
+	s.handle("GET /api/discord/bot/guilds/{guildId}/channels", admin, s.listDiscordGuildChannels)
+	s.handle("POST /api/discord/bot/connect-channels", admin, s.connectDiscordChannels)
+	s.handle("POST /api/discord/bot/commands/sync", admin, s.syncDiscordCommands)
+	s.handle("POST /api/discord/bot/channels/{channelId}/test-message", admin, s.testDiscordChannelMessage)
+	s.handle("POST /api/discord/interactions", public, s.discordInteractions)
+
 	// Campaigns, reports, dashboard.
 	s.handle("GET /api/campaigns", anyUser, s.listCampaigns)
 	s.handle("POST /api/campaigns", editor, s.createCampaign)
