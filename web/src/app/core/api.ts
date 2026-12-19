@@ -21,6 +21,15 @@ import {
   ConfigHistoryEntry,
   CreateUserRequest,
   Dashboard,
+  DiscordBotConfigInput,
+  DiscordBotStatus,
+  DiscordBotTestResult,
+  DiscordChannel,
+  DiscordChannelConnectRequest,
+  DiscordChannelConnectResult,
+  DiscordChannelTestResult,
+  DiscordCommandSyncResult,
+  DiscordGuild,
   DraftDetail,
   DraftListItem,
   DraftPatch,
@@ -406,6 +415,40 @@ export class Api {
   }
   dashboard(signal?: AbortSignal): Promise<Dashboard> {
     return this.http.get('/dashboard', { signal });
+  }
+
+  // Discord Bot & rich publishing
+  discordBotStatus(signal?: AbortSignal): Promise<DiscordBotStatus> {
+    return this.http.get('/discord/bot/status', { signal });
+  }
+  saveDiscordBotConfig(body: DiscordBotConfigInput): Promise<DiscordBotStatus> {
+    return this.http.put('/discord/bot/config', body);
+  }
+  deleteDiscordBotConfig(): Promise<void> {
+    return this.http.delete('/discord/bot/config');
+  }
+  testDiscordBot(): Promise<DiscordBotTestResult> {
+    return this.http.post('/discord/bot/test');
+  }
+  discordBotGuilds(signal?: AbortSignal): Promise<{ guilds: DiscordGuild[] }> {
+    return this.http.get('/discord/bot/guilds', { signal });
+  }
+  discordBotChannels(
+    guildId: string,
+    signal?: AbortSignal,
+  ): Promise<{ channels: DiscordChannel[] }> {
+    return this.http.get(`/discord/bot/guilds/${enc(guildId)}/channels`, { signal });
+  }
+  connectDiscordChannels(
+    body: DiscordChannelConnectRequest,
+  ): Promise<DiscordChannelConnectResult> {
+    return this.http.post('/discord/bot/connect-channels', body);
+  }
+  syncDiscordCommands(guildId?: string): Promise<DiscordCommandSyncResult> {
+    return this.http.post('/discord/bot/commands/sync', guildId ? { guildId } : {});
+  }
+  testDiscordChannelMessage(channelId: string): Promise<DiscordChannelTestResult> {
+    return this.http.post(`/discord/bot/channels/${enc(channelId)}/test-message`);
   }
 
   // Media Studio, AI providers & MCP

@@ -21,6 +21,7 @@ import {
   ZInput,
   ZPageHeader,
   ZPanel,
+  ZSegment,
   ZSelect,
   ZTable,
   ZTableContainer,
@@ -31,10 +32,19 @@ import { errorMessage } from '../core/api-client';
 import { accountStatus, formatDateTime, platformName } from '../core/format';
 import { OAuthClientInfo, PlatformAccount, PlatformInfo } from '../core/models';
 import { Session } from '../core/session';
+import { DiscordBotWizard } from '../shared/discord-bot-wizard';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { resourceValue } from '../shared/resource';
-import { AUTH_LABELS, SetupSetting, guideRef, platformSetup } from './account-setup';
+import {
+  AUTH_LABELS,
+  DISCORD_CONNECT_MODES,
+  DiscordConnectMode,
+  SetupSetting,
+  discordAccountMeta,
+  guideRef,
+  platformSetup,
+} from './account-setup';
 import { OAuthClientForm, browserOrigin, redirectWarning } from './oauth-client-form';
 
 /** Marks an OAuth app whose state could not be loaded (not the same as "not configured"). */
@@ -54,6 +64,7 @@ function isHttpsUrl(value: string): boolean {
 @Component({
   selector: 'app-accounts-page',
   imports: [
+    DiscordBotWizard,
     LoadError,
     Loading,
     OAuthClientForm,
@@ -67,6 +78,7 @@ function isHttpsUrl(value: string): boolean {
     ZInput,
     ZPageHeader,
     ZPanel,
+    ZSegment,
     ZSelect,
     ZTable,
     ZTableContainer,
@@ -118,7 +130,20 @@ function isHttpsUrl(value: string): boolean {
               <tbody>
                 @for (a of resourceValue(accounts) ?? []; track a.id) {
                   <tr>
-                    <td>{{ a.displayName }}</td>
+                    <td>
+                      <div>{{ a.displayName }}</div>
+                      @if (a.platform === 'discord') {
+                        @let meta = discordMeta(a);
+                        <div class="app-row">
+                          <z-badge [status]="meta.isBot ? 'info' : 'neutral'">
+                            {{ meta.label }}
+                          </z-badge>
+                          @if (meta.detail) {
+                            <span class="z-muted">{{ meta.detail }}</span>
+                          }
+                        </div>
+                      }
+                    </td>
                     <td>{{ platformLabel(a.platform) }}</td>
                     <td>
                       <z-badge [status]="status(a.status).badge" dot>{{
@@ -167,7 +192,7 @@ function isHttpsUrl(value: string): boolean {
         @if (platforms.error()) {
           <app-load-error [error]="platforms.error()" (retry)="platforms.reload()" />
         } @else {
-          <form class="app-form" novalidate (submit)="$event.preventDefault(); connect()">
+          <div class="app-content">
             <z-field label="Plattform" for="acc-platform" [error]="fieldErrors()['platform'] ?? ''">
               <z-select>
                 <select
@@ -185,162 +210,179 @@ function isHttpsUrl(value: string): boolean {
               </z-select>
             </z-field>
             @if (selected(); as p) {
-              <p class="app-text">{{ setup().intro }}</p>
-              <p class="app-text z-muted">
-                Anleitung: <span class="z-mono">{{ guide() }}</span>
-              </p>
-              @if (p.auth === 'oauth' && setup().needsClient && clientMissing()) {
-                <z-alert status="warning" title="OAuth-App fehlt" icon="warning">
-                  Hinterlege zuerst Client-ID und Client-Secret deiner {{ p.displayName }}-App unter
-                  „OAuth-Apps“.
-                </z-alert>
-              } @else if (p.auth === 'oauth' && setup().needsClient && clientUnknown()) {
-                <z-alert status="warning" title="OAuth-App nicht geladen" icon="warning">
-                  Ob eine {{ p.displayName }}-App hinterlegt ist, ließ sich nicht laden.
-                  <button
-                    zAlertAction
-                    zBtn="secondary"
-                    size="sm"
-                    type="button"
-                    (click)="clients.reload()"
-                  >
-                    Erneut versuchen
-                  </button>
-                </z-alert>
-              } @else if (p.auth === 'oauth' && redirectHint(); as hint) {
-                <z-alert status="warning" title="Prüfe die Redirect-URL" icon="warning">
-                  {{ hint }}
-                </z-alert>
-              }
-              <z-field
-                [label]="p.auth === 'webhook' ? 'Anzeigename' : 'Anzeigename (optional)'"
-                for="acc-name"
-                [hint]="
-                  p.auth === 'webhook'
-                    ? 'Zum Beispiel der Kanal.'
-                    : 'Leer lassen, um den Namen des Kontos zu übernehmen.'
-                "
-                [error]="fieldErrors()['displayName'] ?? ''"
-              >
-                <input
-                  zInput
-                  id="acc-name"
-                  [invalid]="!!fieldErrors()['displayName']"
-                  [value]="displayName()"
-                  (input)="
-                    displayName.set($any($event.target).value); clearFieldError('displayName')
-                  "
+              @if (p.id === 'discord') {
+                <z-segment
+                  [options]="discordModes"
+                  [value]="discordMode()"
+                  (valueChange)="setDiscordMode($event)"
+                  ariaLabel="Verbindungsmodus für Discord"
                 />
-              </z-field>
-              @if (p.auth === 'webhook') {
-                <z-field
-                  label="Webhook-Adresse"
-                  for="acc-webhook"
-                  hint="Wird verschlüsselt gespeichert und nie wieder angezeigt."
-                  [error]="fieldErrors()['webhookUrl'] ?? ''"
-                >
-                  <input
-                    zInput
-                    mono
-                    id="acc-webhook"
-                    type="url"
-                    autocomplete="off"
-                    [invalid]="!!fieldErrors()['webhookUrl']"
-                    [value]="webhookUrl()"
-                    (input)="
-                      webhookUrl.set($any($event.target).value); clearFieldError('webhookUrl')
-                    "
-                  />
-                </z-field>
-              } @else if (p.auth === 'app-password') {
-                <z-field
-                  label="Handle"
-                  for="acc-identifier"
-                  hint="Zum Beispiel name.bsky.social."
-                  [error]="fieldErrors()['identifier'] ?? ''"
-                >
-                  <input
-                    zInput
-                    mono
-                    id="acc-identifier"
-                    autocomplete="username"
-                    [invalid]="!!fieldErrors()['identifier']"
-                    [value]="identifier()"
-                    (input)="
-                      identifier.set($any($event.target).value); clearFieldError('identifier')
-                    "
-                  />
-                </z-field>
-                <z-field
-                  label="App-Passwort"
-                  for="acc-app-password"
-                  hint="Nicht dein Hauptpasswort. Wird verschlüsselt gespeichert und nie wieder angezeigt."
-                  [error]="fieldErrors()['appPassword'] ?? ''"
-                >
-                  <input
-                    zInput
-                    mono
-                    id="acc-app-password"
-                    type="password"
-                    autocomplete="new-password"
-                    [invalid]="!!fieldErrors()['appPassword']"
-                    [value]="appPassword()"
-                    (input)="
-                      appPassword.set($any($event.target).value); clearFieldError('appPassword')
-                    "
-                  />
-                </z-field>
               }
-              @for (s of setup().settings; track s.key) {
-                <z-field
-                  [label]="s.label"
-                  [for]="'acc-set-' + s.key"
-                  [hint]="s.hint"
-                  [error]="fieldErrors()[s.key] ?? ''"
-                >
-                  @if (s.kind === 'select') {
-                    <z-select>
-                      <select
-                        [id]="'acc-set-' + s.key"
-                        [value]="setting(s)"
-                        [attr.aria-invalid]="fieldErrors()[s.key] ? 'true' : null"
-                        (change)="setSetting(s.key, $any($event.target).value)"
+              @if (p.id === 'discord' && discordMode() === 'bot') {
+                <app-discord-bot-wizard
+                  [isAdmin]="isAdmin()"
+                  (connected)="onDiscordBotConnected($event)"
+                />
+              } @else {
+                <form class="app-form" novalidate (submit)="$event.preventDefault(); connect()">
+                  <p class="app-text">{{ setup().intro }}</p>
+                  <p class="app-text z-muted">
+                    Anleitung: <span class="z-mono">{{ guide() }}</span>
+                  </p>
+                  @if (p.auth === 'oauth' && setup().needsClient && clientMissing()) {
+                    <z-alert status="warning" title="OAuth-App fehlt" icon="warning">
+                      Hinterlege zuerst Client-ID und Client-Secret deiner {{ p.displayName }}-App
+                      unter „OAuth-Apps“.
+                    </z-alert>
+                  } @else if (p.auth === 'oauth' && setup().needsClient && clientUnknown()) {
+                    <z-alert status="warning" title="OAuth-App nicht geladen" icon="warning">
+                      Ob eine {{ p.displayName }}-App hinterlegt ist, ließ sich nicht laden.
+                      <button
+                        zAlertAction
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        (click)="clients.reload()"
                       >
-                        @for (o of s.options ?? []; track o.value) {
-                          <option [value]="o.value" [selected]="o.value === setting(s)">
-                            {{ o.label }}
-                          </option>
-                        }
-                      </select>
-                    </z-select>
-                  } @else {
+                        Erneut versuchen
+                      </button>
+                    </z-alert>
+                  } @else if (p.auth === 'oauth' && redirectHint(); as hint) {
+                    <z-alert status="warning" title="Prüfe die Redirect-URL" icon="warning">
+                      {{ hint }}
+                    </z-alert>
+                  }
+                  <z-field
+                    [label]="p.auth === 'webhook' ? 'Anzeigename' : 'Anzeigename (optional)'"
+                    for="acc-name"
+                    [hint]="
+                      p.auth === 'webhook'
+                        ? 'Zum Beispiel der Kanal.'
+                        : 'Leer lassen, um den Namen des Kontos zu übernehmen.'
+                    "
+                    [error]="fieldErrors()['displayName'] ?? ''"
+                  >
                     <input
                       zInput
-                      mono
-                      [id]="'acc-set-' + s.key"
-                      [type]="s.kind === 'url' ? 'url' : 'text'"
-                      autocomplete="off"
-                      [invalid]="!!fieldErrors()[s.key]"
-                      [value]="setting(s)"
-                      (input)="setSetting(s.key, $any($event.target).value)"
+                      id="acc-name"
+                      [invalid]="!!fieldErrors()['displayName']"
+                      [value]="displayName()"
+                      (input)="
+                        displayName.set($any($event.target).value); clearFieldError('displayName')
+                      "
                     />
+                  </z-field>
+                  @if (p.auth === 'webhook') {
+                    <z-field
+                      label="Webhook-Adresse"
+                      for="acc-webhook"
+                      hint="Wird verschlüsselt gespeichert und nie wieder angezeigt."
+                      [error]="fieldErrors()['webhookUrl'] ?? ''"
+                    >
+                      <input
+                        zInput
+                        mono
+                        id="acc-webhook"
+                        type="url"
+                        autocomplete="off"
+                        [invalid]="!!fieldErrors()['webhookUrl']"
+                        [value]="webhookUrl()"
+                        (input)="
+                          webhookUrl.set($any($event.target).value); clearFieldError('webhookUrl')
+                        "
+                      />
+                    </z-field>
+                  } @else if (p.auth === 'app-password') {
+                    <z-field
+                      label="Handle"
+                      for="acc-identifier"
+                      hint="Zum Beispiel name.bsky.social."
+                      [error]="fieldErrors()['identifier'] ?? ''"
+                    >
+                      <input
+                        zInput
+                        mono
+                        id="acc-identifier"
+                        autocomplete="username"
+                        [invalid]="!!fieldErrors()['identifier']"
+                        [value]="identifier()"
+                        (input)="
+                          identifier.set($any($event.target).value); clearFieldError('identifier')
+                        "
+                      />
+                    </z-field>
+                    <z-field
+                      label="App-Passwort"
+                      for="acc-app-password"
+                      hint="Nicht dein Hauptpasswort. Wird verschlüsselt gespeichert und nie wieder angezeigt."
+                      [error]="fieldErrors()['appPassword'] ?? ''"
+                    >
+                      <input
+                        zInput
+                        mono
+                        id="acc-app-password"
+                        type="password"
+                        autocomplete="new-password"
+                        [invalid]="!!fieldErrors()['appPassword']"
+                        [value]="appPassword()"
+                        (input)="
+                          appPassword.set($any($event.target).value); clearFieldError('appPassword')
+                        "
+                      />
+                    </z-field>
                   }
-                </z-field>
+                  @for (s of setup().settings; track s.key) {
+                    <z-field
+                      [label]="s.label"
+                      [for]="'acc-set-' + s.key"
+                      [hint]="s.hint"
+                      [error]="fieldErrors()[s.key] ?? ''"
+                    >
+                      @if (s.kind === 'select') {
+                        <z-select>
+                          <select
+                            [id]="'acc-set-' + s.key"
+                            [value]="setting(s)"
+                            [attr.aria-invalid]="fieldErrors()[s.key] ? 'true' : null"
+                            (change)="setSetting(s.key, $any($event.target).value)"
+                          >
+                            @for (o of s.options ?? []; track o.value) {
+                              <option [value]="o.value" [selected]="o.value === setting(s)">
+                                {{ o.label }}
+                              </option>
+                            }
+                          </select>
+                        </z-select>
+                      } @else {
+                        <input
+                          zInput
+                          mono
+                          [id]="'acc-set-' + s.key"
+                          [type]="s.kind === 'url' ? 'url' : 'text'"
+                          autocomplete="off"
+                          [invalid]="!!fieldErrors()[s.key]"
+                          [value]="setting(s)"
+                          (input)="setSetting(s.key, $any($event.target).value)"
+                        />
+                      }
+                    </z-field>
+                  }
+                  @if (formError()) {
+                    <span class="z-field__error" role="alert">{{ formError() }}</span>
+                  }
+                  <div>
+                    <button zBtn="primary" type="submit" [loading]="busy()">
+                      {{
+                        p.auth === 'oauth'
+                          ? 'Weiter zur Anmeldung bei ' + p.displayName
+                          : 'Konto verbinden'
+                      }}
+                    </button>
+                  </div>
+                </form>
               }
-              @if (formError()) {
-                <span class="z-field__error" role="alert">{{ formError() }}</span>
-              }
-              <div>
-                <button zBtn="primary" type="submit" [loading]="busy()">
-                  {{
-                    p.auth === 'oauth'
-                      ? 'Weiter zur Anmeldung bei ' + p.displayName
-                      : 'Konto verbinden'
-                  }}
-                </button>
-              </div>
             }
-          </form>
+          </div>
         }
       </z-panel>
 
@@ -368,6 +410,10 @@ function isHttpsUrl(value: string): boolean {
           </div>
         </z-panel>
       }
+    } @else {
+      <z-panel title="Discord-Bot" headingLevel="2">
+        <app-discord-bot-wizard [isAdmin]="false" />
+      </z-panel>
     }
   `,
 })
@@ -384,6 +430,8 @@ export class AccountsPage implements OnInit {
   readonly connected = input<string>();
 
   protected readonly resourceValue = resourceValue;
+  protected readonly discordModes = DISCORD_CONNECT_MODES;
+  protected readonly discordMode = signal<DiscordConnectMode>('webhook');
   protected readonly callbackError = signal('');
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly testing = signal<string | null>(null);
@@ -481,6 +529,24 @@ export class AccountsPage implements OnInit {
 
   protected authLabel(p: PlatformInfo): string {
     return AUTH_LABELS[p.auth] ?? p.auth;
+  }
+
+  protected discordMeta(account: PlatformAccount) {
+    return discordAccountMeta(account.settings);
+  }
+
+  protected setDiscordMode(mode: string): void {
+    if (mode === 'bot' || mode === 'webhook') {
+      this.discordMode.set(mode);
+      this.formError.set('');
+      this.fieldErrors.set({});
+    }
+  }
+
+  protected onDiscordBotConnected(accounts: PlatformAccount[]): void {
+    if (accounts.length > 0) {
+      this.accounts.reload();
+    }
   }
 
   protected selectPlatform(id: string): void {

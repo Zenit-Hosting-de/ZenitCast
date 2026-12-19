@@ -1,0 +1,1639 @@
+import {
+  Component,
+  DestroyRef,
+  OnInit,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
+import {
+  ZAlert,
+  ZBadge,
+  ZButton,
+  ZCheckbox,
+  ZDialog,
+  ZDisclosure,
+  ZField,
+  ZInput,
+  ZSegment,
+  ZSegmentOption,
+  ZSelect,
+  ZToast,
+  ZToggle,
+} from 'zenit-ui';
+import { Api } from '../core/api';
+import { errorMessage } from '../core/api-client';
+import { BadgeStatus, formatDateTime, formatDuration, splitList } from '../core/format';
+import {
+  DiscordBotConfigInput,
+  DiscordBotStatus,
+  DiscordChannel,
+  DiscordChannelConnectItem,
+  DiscordChannelTestResult,
+  DiscordChannelType,
+  DiscordCommandSyncResult,
+  DiscordForumTag,
+  DiscordGuild,
+  PlatformAccount,
+} from '../core/models';
+import { Loading } from './loading';
+
+type ChannelFilter = 'all' | DiscordChannelType;
+
+const CHANNEL_FILTERS: ZSegmentOption[] = [
+  { value: 'all', label: 'Alle' },
+  { value: 'text', label: 'Text' },
+  { value: 'announcement', label: 'Announcement' },
+  { value: 'forum', label: 'Forum' },
+];
+
+const SYNC_SCOPES: ZSegmentOption[] = [
+  { value: 'global', label: 'Global' },
+  { value: 'guild', label: 'Aktueller Server' },
+];
+
+const CHANNEL_PREFIX: Record<DiscordChannelType, string> = {
+  text: '#',
+  announcement: '📢',
+  forum: '💬',
+};
+
+const CHANNEL_TYPE_LABEL: Record<DiscordChannelType, string> = {
+  text: 'Text',
+  announcement: 'Announcement',
+  forum: 'Forum',
+};
+
+const DISCORD_DEV_PORTAL_URL = 'https://discord.com/developers/applications';
+
+function safeHttpsUrl(value: string | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && parsed.hostname.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Zero-friction 3-step Discord Bot setup wizard:
+ * 1. Connect Bot (App ID, write-only token & optional public key; read-only card for non-admins)
+ * 2. Invite Bot to Discord server (1 click)
+ * 3. Multi-select channels with permission badges, quick toggles & inline test message
+ * Plus collapsible Bot-Extras for Slash-Command sync & team review configuration.
+ */
+@Component({
+  selector: 'app-discord-bot-wizard',
+  imports: [
+    Loading,
+    ZAlert,
+    ZBadge,
+    ZButton,
+    ZCheckbox,
+    ZDisclosure,
+    ZField,
+    ZInput,
+    ZSegment,
+    ZSelect,
+    ZToggle,
+  ],
+  styles: [
+    `
+      .dbw-root {
+        display: grid;
+        gap: var(--space-5);
+        min-width: 0;
+      }
+      .dbw-step {
+        display: grid;
+        gap: var(--space-4);
+        padding: var(--space-4);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--surface-raised);
+        min-width: 0;
+      }
+      .dbw-step-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+      }
+      .dbw-step-title {
+        margin: 0;
+        font-size: 1.05rem;
+        font-weight: 600;
+        color: var(--text);
+      }
+      .dbw-guide {
+        margin: 0;
+        padding-inline-start: var(--space-5);
+        display: grid;
+        gap: var(--space-1);
+        color: var(--text-muted);
+      }
+      .dbw-guide a {
+        color: var(--accent-text);
+      }
+      .dbw-bot-card {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-3);
+        padding: var(--space-3);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+      }
+      .dbw-avatar {
+        inline-size: 2.5rem;
+        block-size: 2.5rem;
+        border-radius: var(--radius-full);
+        object-fit: cover;
+        flex-shrink: 0;
+        border: 0.0625rem solid var(--border);
+      }
+      .dbw-avatar-fallback {
+        inline-size: 2.5rem;
+        block-size: 2.5rem;
+        border-radius: var(--radius-full);
+        display: grid;
+        place-items: center;
+        background: var(--accent-subtle);
+        color: var(--text);
+        font-weight: 600;
+        flex-shrink: 0;
+        border: 0.0625rem solid var(--border);
+      }
+      .dbw-bot-meta {
+        display: grid;
+        gap: var(--space-1);
+        min-width: 0;
+        flex: 1 1 14rem;
+      }
+      .dbw-bot-name {
+        font-weight: 600;
+        color: var(--text);
+        overflow-wrap: anywhere;
+      }
+      .dbw-badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+      .dbw-copy-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: end;
+      }
+      .dbw-copy-row > z-field {
+        flex: 1 1 20rem;
+      }
+      .dbw-controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-3);
+        align-items: center;
+      }
+      .dbw-filters {
+        display: grid;
+        gap: var(--space-3);
+      }
+      .dbw-channel-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: grid;
+        gap: var(--space-2);
+        max-block-size: 26rem;
+        overflow-y: auto;
+      }
+      .dbw-channel-item {
+        display: grid;
+        gap: var(--space-2);
+        padding: var(--space-3);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        min-width: 0;
+      }
+      .dbw-channel-item--selected {
+        border-color: var(--accent);
+        background: var(--accent-subtle);
+      }
+      .dbw-channel-main {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: var(--space-3);
+      }
+      .dbw-channel-left {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--space-2);
+        min-width: 0;
+        flex: 1 1 16rem;
+      }
+      .dbw-channel-info {
+        display: grid;
+        gap: var(--space-1);
+        min-width: 0;
+      }
+      .dbw-channel-title {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        font-weight: 600;
+        color: var(--text);
+        overflow-wrap: anywhere;
+      }
+      .dbw-channel-topic {
+        margin: 0;
+        color: var(--text-muted);
+        overflow-wrap: anywhere;
+      }
+      .dbw-channel-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+      .dbw-options-box {
+        display: grid;
+        gap: var(--space-3);
+        padding: var(--space-3);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+      }
+      .dbw-toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-3);
+        flex-wrap: wrap;
+      }
+      .dbw-toggle-label {
+        display: grid;
+        gap: 0.125rem;
+        color: var(--text);
+      }
+      .dbw-toggle-hint {
+        color: var(--text-muted);
+        font-size: 0.875rem;
+      }
+      .dbw-tag-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+      }
+      .dbw-tag-chip {
+        border: 0.0625rem solid var(--border-control);
+        border-radius: var(--radius-full);
+        background: var(--surface-raised);
+        color: var(--text);
+        padding: var(--space-1) var(--space-3);
+        font: inherit;
+        cursor: pointer;
+      }
+      .dbw-tag-chip:hover {
+        background: var(--surface-hover);
+      }
+      .dbw-tag-chip[aria-pressed='true'] {
+        border-color: var(--accent);
+        background: var(--accent-subtle);
+      }
+      .dbw-tag-chip:focus-visible {
+        outline: 0.125rem solid var(--focus);
+        outline-offset: 0.125rem;
+      }
+      .dbw-subheading {
+        margin: 0;
+        font-size: 0.95rem;
+        font-weight: 600;
+        color: var(--text);
+      }
+      .dbw-status-line {
+        margin: 0;
+        color: var(--text-muted);
+      }
+      .dbw-status-line--ok {
+        color: var(--success);
+      }
+      .dbw-status-line--err {
+        color: var(--danger);
+      }
+      .dbw-link {
+        color: var(--accent-text);
+      }
+      .dbw-action-link {
+        text-decoration: none;
+      }
+      .dbw-empty {
+        margin: 0;
+        color: var(--text-muted);
+      }
+    `,
+  ],
+  template: `
+    <div class="dbw-root" data-testid="discord-bot-wizard">
+      @if (loadingStatus()) {
+        <app-loading label="Discord-Bot-Status wird geladen" />
+      } @else if (statusError()) {
+        <z-alert role="alert" status="danger" title="Bot-Status nicht geladen" icon="error">
+          {{ statusError() }}
+          <div>
+            <button zBtn="secondary" size="sm" type="button" (click)="loadStatus()">
+              Erneut versuchen
+            </button>
+          </div>
+        </z-alert>
+      } @else {
+        <!-- Schritt 1: Bot verbinden / Read-only Status für Nicht-Admins -->
+        <section class="dbw-step" aria-labelledby="dbw-step1-heading">
+          <div class="dbw-step-header">
+            <h3 class="dbw-step-title" id="dbw-step1-heading">
+              {{
+                isAdmin() ? 'Schritt 1 — Bot einmalig verbinden (~30 Sek.)' : 'Discord-Bot-Status'
+              }}
+            </h3>
+            @if (status()?.configured) {
+              <z-badge status="success" dot>Verbunden</z-badge>
+            } @else {
+              <z-badge status="neutral" dot>Nicht eingerichtet</z-badge>
+            }
+          </div>
+
+          @if (status()?.lastError; as err) {
+            <z-alert role="alert" status="warning" title="Letzter Verbindungsfehler" icon="warning">
+              {{ err }}
+            </z-alert>
+          }
+
+          @if (status(); as st) {
+            <div class="dbw-bot-card" data-testid="discord-bot-status-card">
+              @if (safeUrl(st.botUser?.avatarUrl); as avatar) {
+                <img class="dbw-avatar" [src]="avatar" alt="" />
+              } @else {
+                <div class="dbw-avatar-fallback" aria-hidden="true">{{ botInitial() }}</div>
+              }
+              <div class="dbw-bot-meta">
+                <span class="dbw-bot-name">
+                  @if (st.configured) {
+                    {{ st.botUser?.globalName || st.botUser?.username || 'Discord-Bot' }}
+                  } @else {
+                    Noch kein Discord-Bot verbunden
+                  }
+                </span>
+                <div class="dbw-badges">
+                  @if (st.configured) {
+                    <z-badge status="info">{{ guildCountLabel() }}</z-badge>
+                  }
+                  <z-badge [status]="st.interactionsConfigured ? 'success' : 'neutral'" dot>
+                    {{
+                      st.interactionsConfigured
+                        ? 'Interactions aktiv'
+                        : 'Interactions nicht konfiguriert'
+                    }}
+                  </z-badge>
+                  @if (st.commandsSyncedAt) {
+                    <z-badge status="neutral">
+                      Commands: {{ formatDate(st.commandsSyncedAt) }}
+                    </z-badge>
+                  }
+                </div>
+              </div>
+            </div>
+          }
+
+          @if (!isAdmin()) {
+            <p class="dbw-status-line">
+              Nur Admins können Bot-Token, Public Key und Kanal-Verbindungen verwalten.
+            </p>
+          } @else {
+            <ol class="dbw-guide">
+              <li>
+                Öffne das
+                <a [href]="devPortalUrl" target="_blank" rel="noopener noreferrer"
+                  >Discord Developer Portal</a
+                >
+                und wähle oder erstelle deine App.
+              </li>
+              <li>
+                Kopiere die <strong>Application ID</strong> (General Information) sowie das
+                <strong>Bot-Token</strong> (Reiter „Bot“).
+              </li>
+              <li>
+                Optional für Slash-Commands &amp; Team-Review: Trage den
+                <strong>Public Key</strong> ein und hinterlege die Interactions Endpoint URL unten.
+              </li>
+            </ol>
+
+            <div class="dbw-copy-row">
+              <z-field
+                label="Interactions Endpoint URL"
+                for="dbw-interactions-url"
+                hint="Trage diese Adresse in Discord unter General Information → Interactions Endpoint URL ein."
+              >
+                <input zInput mono readonly id="dbw-interactions-url" [value]="interactionsUrl()" />
+              </z-field>
+              <button
+                zBtn="secondary"
+                type="button"
+                (click)="copyInteractionsUrl()"
+                [attr.aria-label]="'Interactions Endpoint URL kopieren'"
+              >
+                Kopieren
+              </button>
+            </div>
+            @if (copyFeedback()) {
+              <p class="dbw-status-line" role="status" aria-live="polite">{{ copyFeedback() }}</p>
+            }
+
+            <form class="app-form" novalidate (submit)="$event.preventDefault(); saveConfig()">
+              <z-field
+                label="Application ID"
+                for="dbw-app-id"
+                hint="Numerische ID deiner Discord-App."
+                [error]="configFieldErrors()['applicationId'] ?? ''"
+              >
+                <input
+                  zInput
+                  mono
+                  id="dbw-app-id"
+                  autocomplete="off"
+                  [invalid]="!!configFieldErrors()['applicationId']"
+                  [value]="applicationId()"
+                  (input)="
+                    applicationId.set($any($event.target).value); clearConfigError('applicationId')
+                  "
+                />
+              </z-field>
+
+              <z-field
+                label="Bot-Token"
+                for="dbw-bot-token"
+                [hint]="
+                  status()?.configured
+                    ? 'Gespeichertes Token bleibt erhalten, wenn dieses Feld leer bleibt.'
+                    : 'Wird verschlüsselt gespeichert und nie wieder angezeigt.'
+                "
+                [error]="configFieldErrors()['botToken'] ?? ''"
+              >
+                <input
+                  zInput
+                  mono
+                  id="dbw-bot-token"
+                  type="password"
+                  autocomplete="off"
+                  [placeholder]="
+                    status()?.configured
+                      ? 'Leer lassen, um gespeichertes Token zu behalten'
+                      : 'Bot-Token einfügen'
+                  "
+                  [invalid]="!!configFieldErrors()['botToken']"
+                  [value]="botToken()"
+                  (input)="botToken.set($any($event.target).value); clearConfigError('botToken')"
+                />
+              </z-field>
+
+              <z-field
+                label="Public Key (optional)"
+                for="dbw-public-key"
+                [hint]="
+                  status()?.interactionsConfigured
+                    ? 'Gespeicherter Public Key bleibt erhalten, wenn dieses Feld leer bleibt.'
+                    : 'Nur für Slash-Commands (/zenitcast) & Team-Review per Interactions-Webhook.'
+                "
+                [error]="configFieldErrors()['publicKey'] ?? ''"
+              >
+                <input
+                  zInput
+                  mono
+                  id="dbw-public-key"
+                  type="password"
+                  autocomplete="off"
+                  [placeholder]="
+                    status()?.interactionsConfigured
+                      ? 'Leer lassen, um gespeicherten Public Key zu behalten'
+                      : '64-stelliger Hex-Key (optional)'
+                  "
+                  [invalid]="!!configFieldErrors()['publicKey']"
+                  [value]="publicKey()"
+                  (input)="publicKey.set($any($event.target).value); clearConfigError('publicKey')"
+                />
+              </z-field>
+
+              @if (configError()) {
+                <span class="z-field__error" role="alert">{{ configError() }}</span>
+              }
+
+              <div class="dbw-controls">
+                <button zBtn="primary" type="submit" [loading]="savingConfig()">
+                  Speichern &amp; prüfen
+                </button>
+                @if (status()?.configured) {
+                  <button
+                    zBtn="secondary"
+                    type="button"
+                    [loading]="testingBot()"
+                    (click)="testConnection()"
+                  >
+                    Verbindung testen
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    type="button"
+                    [disabled]="deletingConfig()"
+                    (click)="confirmDeleteConfig()"
+                  >
+                    Bot-Konfiguration entfernen
+                  </button>
+                }
+              </div>
+            </form>
+
+            @if (testFeedback()) {
+              <p
+                class="dbw-status-line"
+                [class.dbw-status-line--ok]="testOk() === true"
+                [class.dbw-status-line--err]="testOk() === false"
+                role="status"
+                aria-live="polite"
+              >
+                {{ testFeedback() }}
+              </p>
+            }
+          }
+        </section>
+
+        <!-- Schritt 2 & 3 + Extras: nur für Admins wenn Bot konfiguriert ist -->
+        @if (isAdmin() && status()?.configured) {
+          <section class="dbw-step" aria-labelledby="dbw-step2-heading">
+            <div class="dbw-step-header">
+              <h3 class="dbw-step-title" id="dbw-step2-heading">
+                Schritt 2 — Bot auf Server einladen (1 Klick)
+              </h3>
+            </div>
+            <p class="dbw-status-line">
+              Erteile dem Bot mit einem Klick die minimal nötigen Kanal-Rechte auf deinem
+              Discord-Server. Danach kannst du die Serverliste sofort aktualisieren.
+            </p>
+            <div class="dbw-controls">
+              @if (safeUrl(status()?.inviteUrl); as invite) {
+                <a
+                  zBtn="primary"
+                  class="dbw-action-link"
+                  [href]="invite"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Bot auf Discord-Server einladen
+                </a>
+              }
+              <button
+                zBtn="secondary"
+                type="button"
+                [loading]="loadingGuilds()"
+                (click)="loadGuilds()"
+              >
+                Server aktualisieren
+              </button>
+            </div>
+          </section>
+
+          <section class="dbw-step" aria-labelledby="dbw-step3-heading">
+            <div class="dbw-step-header">
+              <h3 class="dbw-step-title" id="dbw-step3-heading">
+                Schritt 3 — Kanäle per 1 Klick verbinden (Multi-Select)
+              </h3>
+              @if (selectedChannelIds().size > 0) {
+                <z-badge status="info">{{ selectedChannelIds().size }} ausgewählt</z-badge>
+              }
+            </div>
+
+            @if (guildsError()) {
+              <z-alert role="alert" status="danger" title="Server nicht geladen" icon="error">
+                {{ guildsError() }}
+              </z-alert>
+            }
+
+            @if (loadingGuilds() && guilds().length === 0) {
+              <app-loading label="Discord-Server werden geladen" />
+            } @else if (guilds().length === 0) {
+              <p class="dbw-empty">
+                Der Bot ist noch auf keinem Server. Lade ihn in Schritt 2 ein und klicke dann auf
+                „Server aktualisieren“.
+              </p>
+            } @else {
+              <div class="dbw-filters">
+                <z-field label="Discord-Server" for="dbw-guild">
+                  <z-select>
+                    <select
+                      id="dbw-guild"
+                      [value]="selectedGuildId()"
+                      (change)="onGuildChange($any($event.target).value)"
+                    >
+                      @for (g of guilds(); track g.id) {
+                        <option [value]="g.id" [selected]="g.id === selectedGuildId()">
+                          {{ g.name }}
+                        </option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+
+                <div class="app-row app-row--top">
+                  <z-field label="Kanäle filtern" for="dbw-channel-search">
+                    <input
+                      zInput
+                      id="dbw-channel-search"
+                      type="search"
+                      placeholder="Kanalname, Kategorie oder Thema"
+                      [value]="channelSearch()"
+                      (input)="channelSearch.set($any($event.target).value)"
+                    />
+                  </z-field>
+                </div>
+
+                <z-segment
+                  [options]="channelFilters"
+                  [value]="channelTypeFilter()"
+                  (valueChange)="onChannelFilterChange($event)"
+                  ariaLabel="Kanaltyp filtern"
+                />
+              </div>
+
+              @if (channelsError()) {
+                <z-alert role="alert" status="danger" title="Kanäle nicht geladen" icon="error">
+                  {{ channelsError() }}
+                </z-alert>
+              } @else if (loadingChannels()) {
+                <app-loading label="Kanäle werden geladen" />
+              } @else if (filteredChannels().length === 0) {
+                <p class="dbw-empty">Keine passenden Kanäle gefunden.</p>
+              } @else {
+                <ul class="dbw-channel-list" aria-label="Verfügbare Discord-Kanäle">
+                  @for (ch of filteredChannels(); track ch.id) {
+                    <li
+                      class="dbw-channel-item"
+                      [class.dbw-channel-item--selected]="isChannelSelected(ch.id)"
+                      [attr.data-channel-id]="ch.id"
+                    >
+                      <div class="dbw-channel-main">
+                        <div class="dbw-channel-left">
+                          <z-checkbox
+                            [checked]="isChannelSelected(ch.id)"
+                            [disabled]="!ch.canSend"
+                            [ariaLabel]="'Kanal ' + ch.name + ' auswählen'"
+                            (checkedChange)="toggleChannel(ch.id, $event)"
+                          />
+                          <div class="dbw-channel-info">
+                            <div class="dbw-channel-title">
+                              <span aria-hidden="true">{{ prefix(ch.type) }}</span>
+                              <span>{{ ch.name }}</span>
+                              <z-badge status="neutral">{{ typeLabel(ch.type) }}</z-badge>
+                              @if (ch.parentName) {
+                                <span class="z-muted">{{ ch.parentName }}</span>
+                              }
+                            </div>
+                            @if (ch.topic) {
+                              <p class="dbw-channel-topic">{{ ch.topic }}</p>
+                            }
+                            <div class="dbw-badges">
+                              <z-badge [status]="permBadge(ch)" dot>
+                                {{ permLabel(ch) }}
+                              </z-badge>
+                              @if (ch.missingPermissions.length > 0) {
+                                <span class="dbw-toggle-hint">
+                                  Fehlt: {{ ch.missingPermissions.join(', ') }}
+                                </span>
+                              }
+                            </div>
+                          </div>
+                        </div>
+                        <div class="dbw-channel-actions">
+                          <button
+                            zBtn="secondary"
+                            size="sm"
+                            type="button"
+                            [disabled]="!ch.canSend"
+                            [loading]="testingChannelId() === ch.id"
+                            [attr.aria-label]="'Test-Nachricht an ' + ch.name + ' senden'"
+                            (click)="sendTestMessage(ch)"
+                          >
+                            Test-Nachricht
+                          </button>
+                        </div>
+                      </div>
+
+                      @if (channelTestResult(ch.id); as res) {
+                        <p
+                          class="dbw-status-line"
+                          [class.dbw-status-line--ok]="res.ok"
+                          [class.dbw-status-line--err]="!res.ok"
+                          role="status"
+                          aria-live="polite"
+                        >
+                          {{ res.message }}
+                          @if (res.ok && res.latencyMs > 0) {
+                            ({{ duration(res.latencyMs) }})
+                          }
+                          @if (safeUrl(res.url); as msgUrl) {
+                            —
+                            <a
+                              class="dbw-link"
+                              [href]="msgUrl"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              >Nachricht öffnen</a
+                            >
+                          }
+                        </p>
+                      }
+                    </li>
+                  }
+                </ul>
+              }
+
+              <div class="dbw-options-box">
+                <h4 class="dbw-subheading">Optionen für ausgewählte Kanäle</h4>
+
+                <div class="dbw-toggle-row">
+                  <div class="dbw-toggle-label">
+                    <span id="dbw-opt-embed">Rich Embed</span>
+                    <span class="dbw-toggle-hint">
+                      Sendet Beiträge als formatierte Karte mit Titel, Bild und Footer.
+                    </span>
+                  </div>
+                  <z-toggle
+                    ariaLabelledby="dbw-opt-embed"
+                    [checked]="optUseEmbed()"
+                    (checkedChange)="optUseEmbed.set($event)"
+                  />
+                </div>
+
+                <div class="dbw-toggle-row">
+                  <div class="dbw-toggle-label">
+                    <span id="dbw-opt-crosspost">Auto-Crosspost (Announcements)</span>
+                    <span class="dbw-toggle-hint">
+                      Veröffentlicht Beiträge in Announcement-Kanälen automatisch an
+                      Follower-Server.
+                    </span>
+                  </div>
+                  <z-toggle
+                    ariaLabelledby="dbw-opt-crosspost"
+                    [checked]="optAutoCrosspost()"
+                    (checkedChange)="optAutoCrosspost.set($event)"
+                  />
+                </div>
+
+                <div class="dbw-toggle-row">
+                  <div class="dbw-toggle-label">
+                    <span id="dbw-opt-thread">Auto-Thread (Text &amp; Announcement)</span>
+                    <span class="dbw-toggle-hint">
+                      Eröffnet unter jedem Post automatisch einen Diskussions-Thread.
+                    </span>
+                  </div>
+                  <z-toggle
+                    ariaLabelledby="dbw-opt-thread"
+                    [checked]="optAutoThread()"
+                    (checkedChange)="optAutoThread.set($event)"
+                  />
+                </div>
+
+                <div class="app-row app-row--top">
+                  <z-field
+                    label="Thread-Namensvorlage (optional)"
+                    for="dbw-opt-thread-tpl"
+                    hint="Platzhalter: {{ '{{title}}' }}, {{ '{{date}}' }}."
+                  >
+                    <input
+                      zInput
+                      id="dbw-opt-thread-tpl"
+                      [value]="optThreadNameTemplate()"
+                      (input)="optThreadNameTemplate.set($any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field
+                    label="CTA-Button-Text (optional)"
+                    for="dbw-opt-cta"
+                    hint="Erscheint als Link-Button, wenn der Post eine URL enthält."
+                  >
+                    <input
+                      zInput
+                      id="dbw-opt-cta"
+                      maxlength="80"
+                      [value]="optCtaLabel()"
+                      (input)="optCtaLabel.set($any($event.target).value)"
+                    />
+                  </z-field>
+                </div>
+
+                @if (selectedForumTags().length > 0) {
+                  <div>
+                    <p class="dbw-toggle-hint" id="dbw-forum-tags-label">
+                      Standard-Forum-Tags für ausgewählte Forum-Kanäle
+                    </p>
+                    <div class="dbw-tag-chips" role="group" aria-labelledby="dbw-forum-tags-label">
+                      @for (tag of selectedForumTags(); track tag.id) {
+                        <button
+                          type="button"
+                          class="dbw-tag-chip"
+                          [attr.aria-pressed]="optForumTagIds().has(tag.id)"
+                          (click)="toggleForumTag(tag.id)"
+                        >
+                          @if (tag.emoji) {
+                            <span aria-hidden="true">{{ tag.emoji }} </span>
+                          }
+                          {{ tag.name }}
+                        </button>
+                      }
+                    </div>
+                  </div>
+                }
+              </div>
+
+              @if (connectError()) {
+                <z-alert
+                  role="alert"
+                  status="danger"
+                  title="Verbindung fehlgeschlagen"
+                  icon="error"
+                >
+                  {{ connectError() }}
+                </z-alert>
+              }
+
+              @if (connectSummary()) {
+                <z-alert
+                  role="status"
+                  aria-live="polite"
+                  status="success"
+                  title="Kanäle verarbeitet"
+                >
+                  {{ connectSummary() }}
+                </z-alert>
+              }
+
+              <div class="dbw-controls">
+                <button
+                  zBtn="primary"
+                  type="button"
+                  [disabled]="selectedChannelIds().size === 0"
+                  [loading]="connecting()"
+                  (click)="connectSelected()"
+                >
+                  Ausgewählte Kanäle verbinden ({{ selectedChannelIds().size }})
+                </button>
+              </div>
+            }
+          </section>
+
+          <z-disclosure
+            title="Bot-Extras (Slash-Commands & Team-Review)"
+            summary="Slash-Commands synchronisieren, Review-Kanal & Berechtigungen festlegen"
+          >
+            <div class="dbw-root">
+              <div class="dbw-options-box">
+                <h4 class="dbw-subheading">Slash-Commands (/zenitcast)</h4>
+                <z-segment
+                  [options]="syncScopes"
+                  [value]="syncScope()"
+                  (valueChange)="onSyncScopeChange($event)"
+                  ariaLabel="Scope für Slash-Commands"
+                />
+                <div class="dbw-controls">
+                  <button
+                    zBtn="secondary"
+                    type="button"
+                    [loading]="syncingCommands()"
+                    [disabled]="syncScope() === 'guild' && !selectedGuildId()"
+                    (click)="syncCommands()"
+                  >
+                    Slash-Commands (/zenitcast) synchronisieren
+                  </button>
+                  @if (status()?.commandsSyncedAt; as syncedAt) {
+                    <span class="dbw-toggle-hint">
+                      Zuletzt synchronisiert: {{ formatDate(syncedAt) }}
+                    </span>
+                  }
+                </div>
+                @if (syncResult(); as sr) {
+                  <p
+                    class="dbw-status-line"
+                    [class.dbw-status-line--ok]="sr.ok"
+                    [class.dbw-status-line--err]="!sr.ok"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {{ sr.message }} ({{ sr.commandCount }} Commands, Scope: {{ sr.scope }})
+                  </p>
+                }
+                @if (syncError()) {
+                  <span class="z-field__error" role="alert">{{ syncError() }}</span>
+                }
+              </div>
+
+              <form class="app-form" novalidate (submit)="$event.preventDefault(); saveExtras()">
+                <h4 class="dbw-subheading">Team-Review &amp; Standards</h4>
+                <div class="app-row app-row--top">
+                  <z-field label="Review-Server-ID (optional)" for="dbw-extra-guild">
+                    <input
+                      zInput
+                      mono
+                      id="dbw-extra-guild"
+                      [value]="reviewGuildId()"
+                      (input)="reviewGuildId.set($any($event.target).value)"
+                    />
+                  </z-field>
+                  <z-field label="Review-Kanal-ID (optional)" for="dbw-extra-channel">
+                    <input
+                      zInput
+                      mono
+                      id="dbw-extra-channel"
+                      [value]="reviewChannelId()"
+                      (input)="reviewChannelId.set($any($event.target).value)"
+                    />
+                  </z-field>
+                </div>
+
+                @if (channels().length > 0) {
+                  <z-field
+                    label="Review-Kanal aus geladenem Server übernehmen"
+                    for="dbw-extra-channel-pick"
+                  >
+                    <z-select>
+                      <select
+                        id="dbw-extra-channel-pick"
+                        (change)="pickReviewChannel($any($event.target).value)"
+                      >
+                        <option value="">Kanal wählen…</option>
+                        @for (ch of channels(); track ch.id) {
+                          <option [value]="ch.id" [selected]="ch.id === reviewChannelId()">
+                            {{ prefix(ch.type) }} {{ ch.name }}
+                          </option>
+                        }
+                      </select>
+                    </z-select>
+                  </z-field>
+                }
+
+                <z-field label="Erlaubte Discord-Rollen-IDs (kommagetrennt)" for="dbw-extra-roles">
+                  <input
+                    zInput
+                    mono
+                    id="dbw-extra-roles"
+                    [value]="allowedRoleIds()"
+                    (input)="allowedRoleIds.set($any($event.target).value)"
+                  />
+                </z-field>
+
+                <z-field label="Erlaubte Discord-User-IDs (kommagetrennt)" for="dbw-extra-users">
+                  <input
+                    zInput
+                    mono
+                    id="dbw-extra-users"
+                    [value]="allowedUserIds()"
+                    (input)="allowedUserIds.set($any($event.target).value)"
+                  />
+                </z-field>
+
+                <z-field
+                  label="Standard-Embed-Farbe (optional)"
+                  for="dbw-extra-color"
+                  hint="Hex-Format mit oder ohne #, z. B. #5865F2."
+                >
+                  <input
+                    zInput
+                    mono
+                    id="dbw-extra-color"
+                    placeholder="#5865F2"
+                    [value]="defaultEmbedColor()"
+                    (input)="defaultEmbedColor.set($any($event.target).value)"
+                  />
+                </z-field>
+
+                <div class="dbw-toggle-row">
+                  <div class="dbw-toggle-label">
+                    <span id="dbw-extra-everyone">Erlaube &#64;everyone/&#64;here</span>
+                    <span class="dbw-toggle-hint">
+                      Standardmäßig deaktiviert zum Schutz vor ungewollten Massen-Pings.
+                    </span>
+                  </div>
+                  <z-toggle
+                    ariaLabelledby="dbw-extra-everyone"
+                    [checked]="allowEveryoneMentions()"
+                    (checkedChange)="allowEveryoneMentions.set($event)"
+                  />
+                </div>
+
+                @if (extrasError()) {
+                  <span class="z-field__error" role="alert">{{ extrasError() }}</span>
+                }
+                @if (extrasFeedback()) {
+                  <p class="dbw-status-line dbw-status-line--ok" role="status" aria-live="polite">
+                    {{ extrasFeedback() }}
+                  </p>
+                }
+
+                <div>
+                  <button zBtn="secondary" type="submit" [loading]="savingExtras()">
+                    Bot-Extras speichern
+                  </button>
+                </div>
+              </form>
+            </div>
+          </z-disclosure>
+        }
+      }
+    </div>
+  `,
+})
+export class DiscordBotWizard implements OnInit {
+  private readonly api = inject(Api);
+  private readonly dialog = inject(ZDialog);
+  private readonly toast = inject(ZToast);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly isAdmin = input<boolean>(false);
+  readonly connected = output<PlatformAccount[]>();
+
+  protected readonly devPortalUrl = DISCORD_DEV_PORTAL_URL;
+  protected readonly channelFilters = CHANNEL_FILTERS;
+  protected readonly syncScopes = SYNC_SCOPES;
+  protected readonly formatDate = formatDateTime;
+  protected readonly duration = formatDuration;
+  protected readonly safeUrl = safeHttpsUrl;
+
+  protected readonly interactionsUrl = signal(
+    `${globalThis.location?.origin ?? ''}/api/discord/interactions`,
+  );
+
+  // Status & step 1 config
+  protected readonly status = signal<DiscordBotStatus | null>(null);
+  protected readonly loadingStatus = signal(true);
+  protected readonly statusError = signal('');
+  protected readonly applicationId = signal('');
+  protected readonly botToken = signal('');
+  protected readonly publicKey = signal('');
+  protected readonly savingConfig = signal(false);
+  protected readonly configError = signal('');
+  protected readonly configFieldErrors = signal<Record<string, string>>({});
+  protected readonly testingBot = signal(false);
+  protected readonly testFeedback = signal('');
+  protected readonly testOk = signal<boolean | null>(null);
+  protected readonly deletingConfig = signal(false);
+  protected readonly copyFeedback = signal('');
+
+  // Step 2 & 3 guilds / channels
+  protected readonly guilds = signal<DiscordGuild[]>([]);
+  protected readonly loadingGuilds = signal(false);
+  protected readonly guildsError = signal('');
+  protected readonly selectedGuildId = signal('');
+  protected readonly channels = signal<DiscordChannel[]>([]);
+  protected readonly loadingChannels = signal(false);
+  protected readonly channelsError = signal('');
+  protected readonly channelSearch = signal('');
+  protected readonly channelTypeFilter = signal<ChannelFilter>('all');
+  protected readonly selectedChannelIds = signal<Set<string>>(new Set());
+  protected readonly testingChannelId = signal<string | null>(null);
+  protected readonly channelTestResults = signal<Record<string, DiscordChannelTestResult>>({});
+
+  // Connection options
+  protected readonly optUseEmbed = signal(true);
+  protected readonly optAutoCrosspost = signal(false);
+  protected readonly optAutoThread = signal(false);
+  protected readonly optThreadNameTemplate = signal('');
+  protected readonly optCtaLabel = signal('');
+  protected readonly optForumTagIds = signal<Set<string>>(new Set());
+  protected readonly connecting = signal(false);
+  protected readonly connectError = signal('');
+  protected readonly connectSummary = signal('');
+
+  // Extras
+  protected readonly syncScope = signal<'global' | 'guild'>('global');
+  protected readonly syncingCommands = signal(false);
+  protected readonly syncResult = signal<DiscordCommandSyncResult | null>(null);
+  protected readonly syncError = signal('');
+  protected readonly reviewGuildId = signal('');
+  protected readonly reviewChannelId = signal('');
+  protected readonly allowedRoleIds = signal('');
+  protected readonly allowedUserIds = signal('');
+  protected readonly defaultEmbedColor = signal('');
+  protected readonly allowEveryoneMentions = signal(false);
+  protected readonly savingExtras = signal(false);
+  protected readonly extrasError = signal('');
+  protected readonly extrasFeedback = signal('');
+
+  private statusAbort?: AbortController;
+  private guildsAbort?: AbortController;
+  private channelsAbort?: AbortController;
+
+  protected readonly botInitial = computed(() => {
+    const name = this.status()?.botUser?.globalName || this.status()?.botUser?.username || 'B';
+    return name.slice(0, 1).toUpperCase();
+  });
+
+  protected readonly guildCountLabel = computed(() => {
+    const count = this.status()?.guildCount;
+    if (count === undefined || count === null) {
+      return 'Server: –';
+    }
+    return count === 1 ? '1 Server' : `${count} Server`;
+  });
+
+  protected readonly filteredChannels = computed(() => {
+    const query = this.channelSearch().trim().toLowerCase();
+    const type = this.channelTypeFilter();
+    return this.channels().filter((ch) => {
+      if (type !== 'all' && ch.type !== type) {
+        return false;
+      }
+      if (!query) {
+        return true;
+      }
+      return (
+        ch.name.toLowerCase().includes(query) ||
+        (ch.parentName ?? '').toLowerCase().includes(query) ||
+        (ch.topic ?? '').toLowerCase().includes(query)
+      );
+    });
+  });
+
+  protected readonly selectedForumTags = computed<DiscordForumTag[]>(() => {
+    const ids = this.selectedChannelIds();
+    const seen = new Map<string, DiscordForumTag>();
+    for (const ch of this.channels()) {
+      if (ch.type !== 'forum' || !ids.has(ch.id)) {
+        continue;
+      }
+      for (const tag of ch.availableTags ?? []) {
+        if (!seen.has(tag.id)) {
+          seen.set(tag.id, tag);
+        }
+      }
+    }
+    return [...seen.values()];
+  });
+
+  ngOnInit(): void {
+    this.destroyRef.onDestroy(() => {
+      this.statusAbort?.abort();
+      this.guildsAbort?.abort();
+      this.channelsAbort?.abort();
+    });
+    void this.loadStatus();
+  }
+
+  protected prefix(type: DiscordChannelType): string {
+    return CHANNEL_PREFIX[type] ?? '#';
+  }
+
+  protected typeLabel(type: DiscordChannelType): string {
+    return CHANNEL_TYPE_LABEL[type] ?? type;
+  }
+
+  protected permBadge(ch: DiscordChannel): BadgeStatus {
+    if (!ch.canSend) {
+      return 'danger';
+    }
+    return ch.missingPermissions.length > 0 ? 'warning' : 'success';
+  }
+
+  protected permLabel(ch: DiscordChannel): string {
+    if (!ch.canSend) {
+      return 'Senden nicht möglich';
+    }
+    return ch.missingPermissions.length > 0 ? 'Eingeschränkte Rechte' : 'Bereit';
+  }
+
+  protected isChannelSelected(channelId: string): boolean {
+    return this.selectedChannelIds().has(channelId);
+  }
+
+  protected channelTestResult(channelId: string): DiscordChannelTestResult | undefined {
+    return this.channelTestResults()[channelId];
+  }
+
+  protected clearConfigError(field: string): void {
+    if (this.configFieldErrors()[field]) {
+      this.configFieldErrors.update((all) => {
+        const next = { ...all };
+        delete next[field];
+        return next;
+      });
+    }
+  }
+
+  protected onChannelFilterChange(value: string): void {
+    if (value === 'all' || value === 'text' || value === 'announcement' || value === 'forum') {
+      this.channelTypeFilter.set(value);
+    }
+  }
+
+  protected onSyncScopeChange(value: string): void {
+    if (value === 'global' || value === 'guild') {
+      this.syncScope.set(value);
+    }
+  }
+
+  protected async copyInteractionsUrl(): Promise<void> {
+    const url = this.interactionsUrl();
+    try {
+      const clipboard = globalThis.navigator?.clipboard;
+      if (!clipboard?.writeText) {
+        this.copyFeedback.set('Bitte kopiere die URL manuell aus dem Eingabefeld.');
+        return;
+      }
+      await clipboard.writeText(url);
+      this.copyFeedback.set('Interactions Endpoint URL kopiert.');
+    } catch {
+      this.copyFeedback.set('Kopieren fehlgeschlagen. Bitte manuell kopieren.');
+    }
+  }
+
+  protected async loadStatus(): Promise<void> {
+    this.statusAbort?.abort();
+    this.statusAbort = new AbortController();
+    this.loadingStatus.set(true);
+    this.statusError.set('');
+    try {
+      const st = await this.api.discordBotStatus(this.statusAbort.signal);
+      this.applyStatus(st);
+      if (this.isAdmin() && st.configured) {
+        void this.loadGuilds();
+      }
+    } catch (e) {
+      if (!this.statusAbort.signal.aborted) {
+        this.statusError.set(errorMessage(e));
+      }
+    } finally {
+      if (!this.statusAbort.signal.aborted) {
+        this.loadingStatus.set(false);
+      }
+    }
+  }
+
+  private applyStatus(st: DiscordBotStatus): void {
+    this.status.set(st);
+    this.applicationId.set(st.applicationId ?? '');
+    this.reviewGuildId.set(st.reviewGuildId ?? '');
+    this.reviewChannelId.set(st.reviewChannelId ?? '');
+    this.allowedRoleIds.set((st.allowedDiscordRoleIds ?? []).join(', '));
+    this.allowedUserIds.set((st.allowedDiscordUserIds ?? []).join(', '));
+    this.defaultEmbedColor.set(st.defaultEmbedColor ?? '');
+    this.allowEveryoneMentions.set(Boolean(st.allowEveryoneMentions));
+  }
+
+  protected async saveConfig(): Promise<void> {
+    if (this.savingConfig()) {
+      return;
+    }
+    const appId = this.applicationId().trim();
+    const token = this.botToken().trim();
+    const pubKey = this.publicKey().trim();
+    const errors: Record<string, string> = {};
+    if (!appId) {
+      errors['applicationId'] = 'Gib die Application ID ein.';
+    }
+    if (!token && !this.status()?.configured) {
+      errors['botToken'] = 'Gib das Bot-Token ein.';
+    }
+    if (Object.keys(errors).length > 0) {
+      this.configFieldErrors.set(errors);
+      this.configError.set('');
+      return;
+    }
+    this.configFieldErrors.set({});
+    this.configError.set('');
+    this.testFeedback.set('');
+    this.testOk.set(null);
+    this.savingConfig.set(true);
+    try {
+      const payload: DiscordBotConfigInput = {
+        applicationId: appId,
+        ...(token ? { botToken: token } : {}),
+        ...(pubKey ? { publicKey: pubKey } : {}),
+      };
+      const st = await this.api.saveDiscordBotConfig(payload);
+      this.botToken.set('');
+      this.publicKey.set('');
+      this.applyStatus(st);
+      if (st.lastError) {
+        this.testOk.set(false);
+        this.testFeedback.set(st.lastError);
+      } else {
+        const name = st.botUser?.globalName || st.botUser?.username || 'Discord-Bot';
+        this.testOk.set(true);
+        this.testFeedback.set(`Bot „${name}“ gespeichert und geprüft (${this.guildCountLabel()}).`);
+        this.toast.success(`Discord-Bot „${name}“ verbunden`);
+      }
+      if (st.configured) {
+        void this.loadGuilds();
+      }
+    } catch (e) {
+      this.configError.set(errorMessage(e));
+    } finally {
+      this.savingConfig.set(false);
+    }
+  }
+
+  protected async testConnection(): Promise<void> {
+    if (this.testingBot()) {
+      return;
+    }
+    this.testingBot.set(true);
+    this.testFeedback.set('');
+    this.testOk.set(null);
+    try {
+      const res = await this.api.testDiscordBot();
+      this.testOk.set(res.ok);
+      this.testFeedback.set(
+        `${res.message} (${res.guildCount === 1 ? '1 Server' : `${res.guildCount} Server`}, ${formatDuration(res.latencyMs)})`,
+      );
+      this.status.update((prev) =>
+        prev
+          ? {
+              ...prev,
+              botUser: res.botUser ?? prev.botUser,
+              guildCount: res.guildCount,
+              lastError: res.ok ? undefined : res.message,
+            }
+          : prev,
+      );
+    } catch (e) {
+      this.testOk.set(false);
+      this.testFeedback.set(errorMessage(e));
+    } finally {
+      this.testingBot.set(false);
+    }
+  }
+
+  protected confirmDeleteConfig(): void {
+    this.dialog
+      .confirm({
+        title: 'Discord-Bot-Konfiguration entfernen?',
+        body: 'Das gespeicherte Bot-Token und der Public Key werden entfernt. Bereits verbundene Discord-Konten funktionieren danach erst wieder, wenn ein Bot konfiguriert ist.',
+        confirmLabel: 'Konfiguration entfernen',
+        cancelLabel: 'Abbrechen',
+        danger: true,
+      })
+      .subscribe(async (ok) => {
+        if (!ok) {
+          return;
+        }
+        this.deletingConfig.set(true);
+        try {
+          await this.api.deleteDiscordBotConfig();
+          this.status.set({ configured: false, interactionsConfigured: false });
+          this.applicationId.set('');
+          this.botToken.set('');
+          this.publicKey.set('');
+          this.guilds.set([]);
+          this.selectedGuildId.set('');
+          this.channels.set([]);
+          this.selectedChannelIds.set(new Set());
+          this.testFeedback.set('');
+          this.testOk.set(null);
+          this.connectSummary.set('');
+          this.toast.success('Discord-Bot-Konfiguration entfernt');
+        } catch (e) {
+          this.toast.error(errorMessage(e));
+        } finally {
+          this.deletingConfig.set(false);
+        }
+      });
+  }
+
+  protected async loadGuilds(): Promise<void> {
+    this.guildsAbort?.abort();
+    this.guildsAbort = new AbortController();
+    this.loadingGuilds.set(true);
+    this.guildsError.set('');
+    try {
+      const res = await this.api.discordBotGuilds(this.guildsAbort.signal);
+      this.guilds.set(res.guilds ?? []);
+      const current = this.selectedGuildId();
+      const stillExists = res.guilds.some((g) => g.id === current);
+      const nextId = stillExists ? current : (res.guilds[0]?.id ?? '');
+      this.selectedGuildId.set(nextId);
+      if (nextId) {
+        void this.loadChannels(nextId);
+      } else {
+        this.channels.set([]);
+        this.selectedChannelIds.set(new Set());
+      }
+    } catch (e) {
+      if (!this.guildsAbort.signal.aborted) {
+        this.guildsError.set(errorMessage(e));
+      }
+    } finally {
+      if (!this.guildsAbort.signal.aborted) {
+        this.loadingGuilds.set(false);
+      }
+    }
+  }
+
+  protected onGuildChange(guildId: string): void {
+    this.selectedGuildId.set(guildId);
+    this.selectedChannelIds.set(new Set());
+    this.optForumTagIds.set(new Set());
+    this.connectError.set('');
+    this.connectSummary.set('');
+    if (guildId) {
+      void this.loadChannels(guildId);
+    } else {
+      this.channels.set([]);
+    }
+  }
+
+  protected async loadChannels(guildId: string): Promise<void> {
+    this.channelsAbort?.abort();
+    this.channelsAbort = new AbortController();
+    this.loadingChannels.set(true);
+    this.channelsError.set('');
+    try {
+      const res = await this.api.discordBotChannels(guildId, this.channelsAbort.signal);
+      this.channels.set(res.channels ?? []);
+    } catch (e) {
+      if (!this.channelsAbort.signal.aborted) {
+        this.channelsError.set(errorMessage(e));
+      }
+    } finally {
+      if (!this.channelsAbort.signal.aborted) {
+        this.loadingChannels.set(false);
+      }
+    }
+  }
+
+  protected toggleChannel(channelId: string, checked: boolean): void {
+    this.selectedChannelIds.update((prev) => {
+      const next = new Set(prev);
+      if (checked) {
+        next.add(channelId);
+      } else {
+        next.delete(channelId);
+      }
+      return next;
+    });
+    this.connectError.set('');
+  }
+
+  protected toggleForumTag(tagId: string): void {
+    this.optForumTagIds.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(tagId)) {
+        next.delete(tagId);
+      } else {
+        next.add(tagId);
+      }
+      return next;
+    });
+  }
+
+  protected async sendTestMessage(ch: DiscordChannel): Promise<void> {
+    if (this.testingChannelId()) {
+      return;
+    }
+    this.testingChannelId.set(ch.id);
+    try {
+      const res = await this.api.testDiscordChannelMessage(ch.id);
+      this.channelTestResults.update((prev) => ({ ...prev, [ch.id]: res }));
+    } catch (e) {
+      this.channelTestResults.update((prev) => ({
+        ...prev,
+        [ch.id]: { ok: false, latencyMs: 0, message: errorMessage(e) },
+      }));
+    } finally {
+      this.testingChannelId.set(null);
+    }
+  }
+
+  protected async connectSelected(): Promise<void> {
+    const guildId = this.selectedGuildId();
+    const guild = this.guilds().find((g) => g.id === guildId);
+    const ids = this.selectedChannelIds();
+    if (!guild || ids.size === 0 || this.connecting()) {
+      return;
+    }
+    const threadTpl = this.optThreadNameTemplate().trim();
+    const ctaLabel = this.optCtaLabel().trim();
+    const forumTagIds = [...this.optForumTagIds()];
+    const items: DiscordChannelConnectItem[] = this.channels()
+      .filter((ch) => ids.has(ch.id))
+      .map((ch) => ({
+        channelId: ch.id,
+        channelName: ch.name,
+        channelType: ch.type,
+        useEmbed: this.optUseEmbed(),
+        ...(ch.type === 'announcement' ? { autoCrosspost: this.optAutoCrosspost() } : {}),
+        ...(ch.type !== 'forum' ? { autoThread: this.optAutoThread() } : {}),
+        ...(threadTpl ? { threadNameTemplate: threadTpl } : {}),
+        ...(ch.type === 'forum' && forumTagIds.length > 0 ? { forumTagIds } : {}),
+        ...(ctaLabel ? { ctaLabel } : {}),
+      }));
+
+    this.connecting.set(true);
+    this.connectError.set('');
+    this.connectSummary.set('');
+    try {
+      const res = await this.api.connectDiscordChannels({
+        guildId: guild.id,
+        guildName: guild.name,
+        channels: items,
+      });
+      const parts: string[] = [];
+      parts.push(
+        res.accounts.length === 1
+          ? '1 Kanal verbunden.'
+          : `${res.accounts.length} Kanäle verbunden.`,
+      );
+      if (res.skipped.length > 0) {
+        parts.push(
+          `${res.skipped.length} übersprungen (${res.skipped.map((s) => s.reason).join('; ')}).`,
+        );
+      }
+      this.connectSummary.set(parts.join(' '));
+      this.selectedChannelIds.set(new Set());
+      if (res.accounts.length > 0) {
+        this.toast.success(
+          res.accounts.length === 1
+            ? `Kanal ${res.accounts[0].displayName} verbunden`
+            : `${res.accounts.length} Discord-Kanäle verbunden`,
+        );
+        this.connected.emit(res.accounts);
+      }
+    } catch (e) {
+      this.connectError.set(errorMessage(e));
+    } finally {
+      this.connecting.set(false);
+    }
+  }
+
+  protected async syncCommands(): Promise<void> {
+    if (this.syncingCommands()) {
+      return;
+    }
+    const guildId = this.syncScope() === 'guild' ? this.selectedGuildId() || undefined : undefined;
+    this.syncingCommands.set(true);
+    this.syncError.set('');
+    this.syncResult.set(null);
+    try {
+      const res = await this.api.syncDiscordCommands(guildId);
+      this.syncResult.set(res);
+      this.status.update((prev) => (prev ? { ...prev, commandsSyncedAt: res.syncedAt } : prev));
+      this.toast.success('Slash-Commands synchronisiert');
+    } catch (e) {
+      this.syncError.set(errorMessage(e));
+    } finally {
+      this.syncingCommands.set(false);
+    }
+  }
+
+  protected pickReviewChannel(channelId: string): void {
+    this.reviewChannelId.set(channelId);
+    if (channelId && this.selectedGuildId()) {
+      this.reviewGuildId.set(this.selectedGuildId());
+    }
+  }
+
+  protected async saveExtras(): Promise<void> {
+    const appId = this.applicationId().trim() || this.status()?.applicationId || '';
+    if (!appId || this.savingExtras()) {
+      return;
+    }
+    this.savingExtras.set(true);
+    this.extrasError.set('');
+    this.extrasFeedback.set('');
+    try {
+      const payload: DiscordBotConfigInput = {
+        applicationId: appId,
+        reviewGuildId: this.reviewGuildId().trim() || undefined,
+        reviewChannelId: this.reviewChannelId().trim() || undefined,
+        allowedDiscordRoleIds: splitList(this.allowedRoleIds()),
+        allowedDiscordUserIds: splitList(this.allowedUserIds()),
+        defaultEmbedColor: this.defaultEmbedColor().trim() || undefined,
+        allowEveryoneMentions: this.allowEveryoneMentions(),
+      };
+      const st = await this.api.saveDiscordBotConfig(payload);
+      this.applyStatus(st);
+      this.extrasFeedback.set('Bot-Extras gespeichert.');
+      this.toast.success('Bot-Extras gespeichert');
+    } catch (e) {
+      this.extrasError.set(errorMessage(e));
+    } finally {
+      this.savingExtras.set(false);
+    }
+  }
+}

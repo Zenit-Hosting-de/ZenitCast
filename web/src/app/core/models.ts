@@ -1171,3 +1171,138 @@ export interface SaveMediaSettingsRequest {
   resetToOptimal?: boolean;
   comment?: string;
 }
+
+export type DiscordChannelType = 'text' | 'announcement' | 'forum';
+
+export interface DiscordBotUser {
+  id: string;
+  username: string;
+  globalName?: string;
+  avatarUrl?: string;
+}
+
+/** Status of the workspace Discord Bot integration (GET /api/discord/bot/status). */
+export interface DiscordBotStatus {
+  configured: boolean;
+  botUser?: DiscordBotUser;
+  applicationId?: string;
+  interactionsConfigured: boolean;
+  inviteUrl?: string;
+  reviewGuildId?: string;
+  reviewChannelId?: string;
+  allowedDiscordRoleIds?: string[];
+  allowedDiscordUserIds?: string[];
+  defaultEmbedColor?: string;
+  allowEveryoneMentions?: boolean;
+  guildCount?: number;
+  commandsSyncedAt?: string;
+  lastError?: string;
+}
+
+/** Write-only credentials and defaults for PUT /api/discord/bot/config. */
+export interface DiscordBotConfigInput {
+  applicationId: string;
+  botToken?: string;
+  publicKey?: string;
+  reviewGuildId?: string;
+  reviewChannelId?: string;
+  allowedDiscordRoleIds?: string[];
+  allowedDiscordUserIds?: string[];
+  defaultEmbedColor?: string;
+  allowEveryoneMentions?: boolean;
+}
+
+/** Result of POST /api/discord/bot/test. */
+export interface DiscordBotTestResult {
+  ok: boolean;
+  latencyMs: number;
+  botUser?: DiscordBotUser;
+  guildCount: number;
+  message: string;
+}
+
+export interface DiscordGuild {
+  id: string;
+  name: string;
+  iconUrl?: string;
+  owner?: boolean;
+  permissions?: string;
+}
+
+export interface DiscordForumTag {
+  id: string;
+  name: string;
+  emoji?: string;
+}
+
+export interface DiscordChannel {
+  id: string;
+  name: string;
+  type: DiscordChannelType;
+  parentName?: string;
+  topic?: string;
+  canSend: boolean;
+  canEmbed: boolean;
+  canAttachFiles: boolean;
+  canCreateThreads: boolean;
+  canCrosspost: boolean;
+  missingPermissions: string[];
+  availableTags?: DiscordForumTag[];
+}
+
+export interface DiscordChannelConnectItem {
+  channelId: string;
+  channelName: string;
+  channelType: DiscordChannelType;
+  useEmbed?: boolean;
+  autoCrosspost?: boolean;
+  autoThread?: boolean;
+  threadNameTemplate?: string;
+  forumTagIds?: string[];
+  ctaLabel?: string;
+}
+
+export interface DiscordChannelConnectRequest {
+  guildId: string;
+  guildName: string;
+  channels: DiscordChannelConnectItem[];
+}
+
+export interface DiscordChannelConnectResult {
+  accounts: PlatformAccount[];
+  skipped: { channelId: string; reason: string }[];
+}
+
+export interface DiscordCommandSyncResult {
+  ok: boolean;
+  scope: 'global' | 'guild';
+  commandCount: number;
+  syncedAt: string;
+  message: string;
+}
+
+export interface DiscordChannelTestResult {
+  ok: boolean;
+  messageId?: string;
+  url?: string;
+  latencyMs: number;
+  message: string;
+}
+
+export interface DiscordAccountSettings {
+  username?: string;
+  avatarUrl?: string;
+  guildId?: string;
+  guildName?: string;
+  channelId?: string;
+  channelName?: string;
+  channelType?: DiscordChannelType;
+  useEmbed?: boolean;
+  embedColor?: string;
+  autoCrosspost?: boolean;
+  autoThread?: boolean;
+  threadNameTemplate?: string;
+  forumTagIds?: string[];
+  ctaLabel?: string;
+  allowEveryoneMentions?: boolean;
+}

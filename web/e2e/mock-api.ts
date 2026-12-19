@@ -24,6 +24,7 @@ interface User {
 interface Draft {
   id: string;
   postId: string;
+  accountId?: string;
   platform: string;
   variantNo: number;
   adapter: string;
@@ -61,6 +62,10 @@ export interface MockOptions {
   role?: 'ADMIN' | 'EDITOR' | 'REVIEWER';
   /** Add a second Mastodon variant (draft-2) and an X draft over the limit (draft-3). */
   variants?: boolean;
+  /** Pre-configure the Discord Bot state (defaults to false). */
+  discordBotConfigured?: boolean;
+  /** Include a sample Discord draft (draft-discord) in the drafts list. */
+  discordDraft?: boolean;
 }
 
 /** Saved text of the X draft: 281 of 280 characters once link and hashtag are added. */
@@ -257,9 +262,61 @@ export interface MockState {
     brandVisualStyle: string;
     accounts: MockStyleImportAccount[];
   };
+  discordBot: MockDiscordBotState;
+  /** Write-only Discord bot secrets; never returned by any API endpoint. */
+  discordBotSecrets: { botToken: string; publicKey: string };
+  discordGuilds: MockDiscordGuild[];
+  discordChannelsByGuild: Record<string, MockDiscordChannel[]>;
   mediaConfigVersion: number;
   mediaConfig: MockMediaConfigDoc;
   unhandled: string[];
+}
+
+export interface MockDiscordBotUser {
+  id: string;
+  username: string;
+  globalName?: string;
+  avatarUrl?: string;
+}
+
+export interface MockDiscordGuild {
+  id: string;
+  name: string;
+  iconUrl?: string;
+  owner?: boolean;
+  permissions?: string;
+}
+
+export interface MockDiscordChannel {
+  id: string;
+  name: string;
+  type: 'text' | 'announcement' | 'forum';
+  parentName?: string;
+  topic?: string;
+  canSend: boolean;
+  canEmbed: boolean;
+  canAttachFiles: boolean;
+  canCreateThreads: boolean;
+  canCrosspost: boolean;
+  missingPermissions: string[];
+  availableTags?: { id: string; name: string; emoji?: string }[];
+}
+
+export interface MockDiscordBotState {
+  configured: boolean;
+  applicationId: string;
+  botUser?: MockDiscordBotUser;
+  interactionsConfigured: boolean;
+  inviteUrl?: string;
+  reviewGuildId?: string;
+  reviewChannelId?: string;
+  allowedDiscordRoleIds: string[];
+  allowedDiscordUserIds: string[];
+  defaultEmbedColor?: string;
+  allowEveryoneMentions: boolean;
+  guildCount: number;
+  commandsSyncedAt?: string;
+  lastError?: string;
 }
 
 interface MockBrandStyleSample {
@@ -668,7 +725,29 @@ function initialState(options: MockOptions): MockState {
       ? [admin(), activeUser]
       : [admin()];
   return {
-    accounts: [],
+    accounts:
+      options.discordDraft && options.discordBotConfigured
+        ? [
+            {
+              id: 'acc-discord-bot',
+              platform: 'discord',
+              displayName: 'Zenit Hosting Community · #ankuendigungen',
+              settings: {
+                guildId: '900100200300400501',
+                guildName: 'Zenit Hosting Community',
+                channelId: '800100200300400002',
+                channelName: 'ankuendigungen',
+                channelType: 'announcement',
+                useEmbed: true,
+                autoCrosspost: true,
+                autoThread: true,
+                ctaLabel: 'Mehr erfahren',
+              },
+              status: 'connected',
+              createdAt: NOW,
+            },
+          ]
+        : [],
     oauthClients: {},
     sources: [],
     sourceKeys: {},
@@ -695,6 +774,7 @@ function initialState(options: MockOptions): MockState {
         updatedBy: 'system',
       },
       ...(options.variants ? variantDrafts() : []),
+      ...(options.discordDraft ? [discordDraftFixture(options.discordBotConfigured ?? false)] : []),
     ],
     events: [],
     validation: options.variants
@@ -904,7 +984,181 @@ function initialState(options: MockOptions): MockState {
     },
     mediaConfigVersion: 1,
     mediaConfig: buildInitialMediaConfig(),
+    ...initialDiscordMock(options.discordBotConfigured ?? false),
     unhandled: [],
+  };
+}
+
+function discordDraftFixture(withBotAccount: boolean): Draft {
+  return {
+    id: 'draft-discord',
+    postId: POST.id,
+    ...(withBotAccount ? { accountId: 'acc-discord-bot' } : {}),
+    platform: 'discord',
+    variantNo: 1,
+    adapter: 'claude',
+    text: 'Neu bei ZenitCast: Plane deine Community-Updates jetzt direkt in Discord.\nAlle wichtigen Neuerungen findest du im verlinkten Beitrag.',
+    hashtags: ['zenitcast', 'discord'],
+    linkUrl: 'https://example.org/blog/zeitslots?utm_source=discord',
+    status: 'IN_REVIEW',
+    version: 1,
+    selected: true,
+    warnings: [],
+    createdAt: NOW,
+    updatedAt: NOW,
+    updatedBy: 'system',
+  };
+}
+
+const DISCORD_BOT_USER: MockDiscordBotUser = {
+  id: '123456789012345678',
+  username: 'ZenitCast Bot',
+  globalName: 'ZenitCast',
+};
+
+function buildDiscordInviteUrl(appId: string): string {
+  return `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(appId)}&scope=bot%20applications.commands&permissions=309237771328`;
+}
+
+function initialDiscordMock(configured: boolean): Pick<
+  MockState,
+  'discordBot' | 'discordBotSecrets' | 'discordGuilds' | 'discordChannelsByGuild'
+> {
+  const discordGuilds: MockDiscordGuild[] = [
+    {
+      id: '900100200300400501',
+      name: 'Zenit Hosting Community',
+      owner: true,
+      permissions: '8',
+    },
+    {
+      id: '900100200300400502',
+      name: 'ZenitCast Redaktion',
+      owner: false,
+      permissions: '309237771328',
+    },
+  ];
+  const baseChannels: MockDiscordChannel[] = [
+    {
+      id: '800100200300400001',
+      name: 'allgemein',
+      type: 'text',
+      parentName: 'Community',
+      topic: 'Allgemeine Diskussionen und Updates',
+      canSend: true,
+      canEmbed: true,
+      canAttachFiles: true,
+      canCreateThreads: true,
+      canCrosspost: false,
+      missingPermissions: [],
+    },
+    {
+      id: '800100200300400002',
+      name: 'ankuendigungen',
+      type: 'announcement',
+      parentName: 'News',
+      topic: 'Offizielle Release-Ankündigungen',
+      canSend: true,
+      canEmbed: true,
+      canAttachFiles: true,
+      canCreateThreads: true,
+      canCrosspost: false,
+      missingPermissions: ['Manage Messages'],
+    },
+    {
+      id: '800100200300400003',
+      name: 'produkt-updates',
+      type: 'forum',
+      parentName: 'Community',
+      topic: 'Forum für neue Features und Changelogs',
+      canSend: true,
+      canEmbed: true,
+      canAttachFiles: true,
+      canCreateThreads: true,
+      canCrosspost: false,
+      missingPermissions: [],
+      availableTags: [
+        { id: 'tag-release', name: 'Release', emoji: '🚀' },
+        { id: 'tag-tipp', name: 'Tipp', emoji: '💡' },
+      ],
+    },
+    {
+      id: '800100200300400004',
+      name: 'archiv-gesperrt',
+      type: 'text',
+      parentName: 'Archiv',
+      topic: 'Nur lesen',
+      canSend: false,
+      canEmbed: false,
+      canAttachFiles: false,
+      canCreateThreads: false,
+      canCrosspost: false,
+      missingPermissions: ['Send Messages', 'Embed Links', 'Attach Files'],
+    },
+  ];
+  const appId = '123456789012345678';
+  return {
+    discordBot: configured
+      ? {
+          configured: true,
+          applicationId: appId,
+          botUser: DISCORD_BOT_USER,
+          interactionsConfigured: true,
+          inviteUrl: buildDiscordInviteUrl(appId),
+          reviewGuildId: discordGuilds[0].id,
+          reviewChannelId: baseChannels[0].id,
+          allowedDiscordRoleIds: ['700100200300400001'],
+          allowedDiscordUserIds: [],
+          defaultEmbedColor: '#5865F2',
+          allowEveryoneMentions: false,
+          guildCount: discordGuilds.length,
+        }
+      : {
+          configured: false,
+          applicationId: '',
+          interactionsConfigured: false,
+          allowedDiscordRoleIds: [],
+          allowedDiscordUserIds: [],
+          allowEveryoneMentions: false,
+          guildCount: 0,
+        },
+    discordBotSecrets: configured
+      ? { botToken: 'mock-discord-bot-token', publicKey: 'a'.repeat(64) }
+      : { botToken: '', publicKey: '' },
+    discordGuilds,
+    discordChannelsByGuild: {
+      [discordGuilds[0].id]: baseChannels,
+      [discordGuilds[1].id]: baseChannels.map((ch, idx) => ({
+        ...ch,
+        id: `81010020030040000${idx + 1}`,
+      })),
+    },
+  };
+}
+
+function discordBotStatusView(state: MockState): Record<string, unknown> {
+  const s = state.discordBot;
+  if (!s.configured) {
+    return {
+      configured: false,
+      interactionsConfigured: false,
+    };
+  }
+  return {
+    configured: true,
+    botUser: s.botUser,
+    applicationId: s.applicationId,
+    interactionsConfigured: s.interactionsConfigured,
+    inviteUrl: s.inviteUrl,
+    reviewGuildId: s.reviewGuildId || undefined,
+    reviewChannelId: s.reviewChannelId || undefined,
+    allowedDiscordRoleIds: s.allowedDiscordRoleIds,
+    allowedDiscordUserIds: s.allowedDiscordUserIds,
+    defaultEmbedColor: s.defaultEmbedColor || undefined,
+    allowEveryoneMentions: s.allowEveryoneMentions,
+    guildCount: s.guildCount,
+    commandsSyncedAt: s.commandsSyncedAt || undefined,
+    lastError: s.lastError || undefined,
   };
 }
 
@@ -2725,6 +2979,198 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       };
       state.autopilotRuns.unshift(run);
       return json(route, { run }, 202);
+    }
+
+    // Discord Bot configuration, discovery, multi-channel connect & slash commands
+    if (key === 'GET /discord/bot/status') {
+      return json(route, discordBotStatusView(state));
+    }
+    if (key === 'PUT /discord/bot/config') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen die Discord-Bot-Konfiguration ändern.');
+      }
+      const applicationId = String(b['applicationId'] ?? '').trim();
+      if (!/^\d+$/.test(applicationId)) {
+        return error(route, 422, 'invalid', 'Gib eine gültige numerische Application ID ein.');
+      }
+      const incomingToken = typeof b['botToken'] === 'string' ? b['botToken'].trim() : '';
+      const incomingPublicKey = typeof b['publicKey'] === 'string' ? b['publicKey'].trim() : '';
+      const nextToken = incomingToken || state.discordBotSecrets.botToken;
+      if (!nextToken) {
+        return error(route, 422, 'invalid', 'Gib ein Bot-Token ein.');
+      }
+      const nextPublicKey = incomingPublicKey || state.discordBotSecrets.publicKey;
+      state.discordBotSecrets = {
+        botToken: nextToken,
+        publicKey: nextPublicKey,
+      };
+      const toIds = (val: unknown, prev: string[]) =>
+        Array.isArray(val) ? val.map((x) => String(x).trim()).filter(Boolean) : prev;
+      state.discordBot = {
+        configured: true,
+        applicationId,
+        botUser: DISCORD_BOT_USER,
+        interactionsConfigured: Boolean(nextPublicKey),
+        inviteUrl: buildDiscordInviteUrl(applicationId),
+        reviewGuildId:
+          typeof b['reviewGuildId'] === 'string'
+            ? b['reviewGuildId'].trim()
+            : state.discordBot.reviewGuildId,
+        reviewChannelId:
+          typeof b['reviewChannelId'] === 'string'
+            ? b['reviewChannelId'].trim()
+            : state.discordBot.reviewChannelId,
+        allowedDiscordRoleIds: toIds(
+          b['allowedDiscordRoleIds'],
+          state.discordBot.allowedDiscordRoleIds,
+        ),
+        allowedDiscordUserIds: toIds(
+          b['allowedDiscordUserIds'],
+          state.discordBot.allowedDiscordUserIds,
+        ),
+        defaultEmbedColor:
+          typeof b['defaultEmbedColor'] === 'string'
+            ? b['defaultEmbedColor'].trim()
+            : state.discordBot.defaultEmbedColor,
+        allowEveryoneMentions:
+          typeof b['allowEveryoneMentions'] === 'boolean'
+            ? b['allowEveryoneMentions']
+            : state.discordBot.allowEveryoneMentions,
+        guildCount: state.discordGuilds.length,
+        commandsSyncedAt: state.discordBot.commandsSyncedAt,
+      };
+      // Never echo botToken or publicKey back in any response.
+      return json(route, discordBotStatusView(state));
+    }
+    if (key === 'DELETE /discord/bot/config') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen die Discord-Bot-Konfiguration entfernen.');
+      }
+      const reset = initialDiscordMock(false);
+      state.discordBot = reset.discordBot;
+      state.discordBotSecrets = reset.discordBotSecrets;
+      return noContent(route);
+    }
+    if (key === 'POST /discord/bot/test') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen den Discord-Bot testen.');
+      }
+      if (!state.discordBot.configured) {
+        return error(route, 422, 'not_configured', 'Es ist kein Discord-Bot konfiguriert.');
+      }
+      return json(route, {
+        ok: true,
+        latencyMs: 68,
+        botUser: state.discordBot.botUser,
+        guildCount: state.discordGuilds.length,
+        message: `Bot „${state.discordBot.botUser?.username ?? 'ZenitCast Bot'}“ erreichbar (${state.discordGuilds.length} Server).`,
+      });
+    }
+    if (key === 'GET /discord/bot/guilds') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Discord-Server abrufen.');
+      }
+      return json(route, { guilds: state.discordBot.configured ? state.discordGuilds : [] });
+    }
+    if ((m = path.match(/^\/discord\/bot\/guilds\/([^/]+)\/channels$/)) && method === 'GET') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Discord-Kanäle abrufen.');
+      }
+      const guildId = decodeURIComponent(m[1]);
+      return json(route, { channels: state.discordChannelsByGuild[guildId] ?? [] });
+    }
+    if (key === 'POST /discord/bot/connect-channels') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Discord-Kanäle verbinden.');
+      }
+      const guildId = String(b['guildId'] ?? '').trim();
+      const guildName = String(b['guildName'] ?? '').trim();
+      const requested = Array.isArray(b['channels'])
+        ? (b['channels'] as Record<string, unknown>[])
+        : [];
+      const knownChannels = state.discordChannelsByGuild[guildId] ?? [];
+      const created: MockState['accounts'] = [];
+      const skipped: { channelId: string; reason: string }[] = [];
+      for (const ch of requested) {
+        const channelId = String(ch['channelId'] ?? '').trim();
+        const channelName = String(ch['channelName'] ?? '').trim();
+        const channelType = String(ch['channelType'] ?? 'text');
+        const already = state.accounts.some(
+          (a) => a.platform === 'discord' && a.settings['channelId'] === channelId,
+        );
+        if (already) {
+          skipped.push({ channelId, reason: 'Kanal ist bereits verbunden.' });
+          continue;
+        }
+        const meta = knownChannels.find((k) => k.id === channelId);
+        if (meta && !meta.canSend) {
+          skipped.push({
+            channelId,
+            reason: 'Bot hat keine Schreibberechtigung (Send Messages).',
+          });
+          continue;
+        }
+        const account = {
+          id: `acc-${state.accounts.length + 1}`,
+          platform: 'discord',
+          displayName: `${guildName || 'Discord'} · #${channelName || channelId}`,
+          settings: {
+            guildId,
+            guildName,
+            channelId,
+            channelName,
+            channelType,
+            useEmbed: ch['useEmbed'] !== false,
+            autoCrosspost: ch['autoCrosspost'] === true,
+            autoThread: ch['autoThread'] === true,
+            ...(ch['threadNameTemplate']
+              ? { threadNameTemplate: String(ch['threadNameTemplate']) }
+              : {}),
+            ...(Array.isArray(ch['forumTagIds']) ? { forumTagIds: ch['forumTagIds'] } : {}),
+            ...(ch['ctaLabel'] ? { ctaLabel: String(ch['ctaLabel']) } : {}),
+          },
+          status: 'connected',
+          createdAt: NOW,
+        };
+        state.accounts.push(account);
+        created.push(account);
+      }
+      return json(route, { accounts: created, skipped }, 201);
+    }
+    if (key === 'POST /discord/bot/commands/sync') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Slash-Commands synchronisieren.');
+      }
+      const guildId = typeof b['guildId'] === 'string' ? b['guildId'].trim() : '';
+      const scope = guildId ? 'guild' : 'global';
+      state.discordBot.commandsSyncedAt = NOW;
+      return json(route, {
+        ok: true,
+        scope,
+        commandCount: 1,
+        syncedAt: NOW,
+        message: guildId
+          ? 'Slash-Command /zenitcast für den gewählten Server synchronisiert.'
+          : 'Slash-Command /zenitcast global synchronisiert.',
+      });
+    }
+    if (
+      (m = path.match(/^\/discord\/bot\/channels\/([^/]+)\/test-message$/)) &&
+      method === 'POST'
+    ) {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Test-Nachrichten senden.');
+      }
+      const channelId = decodeURIComponent(m[1]);
+      const messageId = '1320000000000000001';
+      const guildId = state.discordGuilds[0]?.id ?? '900100200300400501';
+      return json(route, {
+        ok: true,
+        messageId,
+        url: `https://discord.com/channels/${guildId}/${channelId}/${messageId}`,
+        latencyMs: 92,
+        message: 'Test-Nachricht erfolgreich gesendet.',
+      });
     }
 
     state.unhandled.push(key);

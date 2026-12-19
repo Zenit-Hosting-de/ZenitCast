@@ -180,3 +180,47 @@ export const AUTH_LABELS: Record<PlatformAuth, string> = {
   oauth: 'OAuth',
   'app-password': 'App-Passwort',
 };
+
+export type DiscordConnectMode = 'bot' | 'webhook';
+
+/** Mode choices shown when adding or configuring a Discord account. */
+export const DISCORD_CONNECT_MODES: { value: DiscordConnectMode; label: string }[] = [
+  { value: 'bot', label: 'Discord Bot (Empfohlen — 1-Klick-Kanalwahl)' },
+  { value: 'webhook', label: 'Einfacher Webhook (Legacy)' },
+];
+
+const DISCORD_CHANNEL_TYPE_LABELS: Record<string, string> = {
+  text: 'Text',
+  announcement: 'Announcement',
+  forum: 'Forum',
+};
+
+/** Describes whether a Discord account uses Bot mode or a legacy Webhook. */
+export function discordAccountMeta(settings: Record<string, unknown> | undefined): {
+  isBot: boolean;
+  label: string;
+  detail: string;
+} {
+  const channelId = typeof settings?.['channelId'] === 'string' ? settings['channelId'].trim() : '';
+  const channelName =
+    typeof settings?.['channelName'] === 'string' ? settings['channelName'].trim() : '';
+  const guildName = typeof settings?.['guildName'] === 'string' ? settings['guildName'].trim() : '';
+  const channelType =
+    typeof settings?.['channelType'] === 'string' ? settings['channelType'].trim() : '';
+  const isBot = channelId.length > 0 || channelName.length > 0;
+  if (!isBot) {
+    return { isBot: false, label: 'Webhook (Legacy)', detail: '' };
+  }
+  const parts: string[] = [];
+  if (channelName) {
+    const prefix = channelType === 'announcement' ? '📢' : channelType === 'forum' ? '💬' : '#';
+    parts.push(`${prefix}${channelName}`);
+  }
+  if (guildName) {
+    parts.push(guildName);
+  }
+  if (channelType) {
+    parts.push(DISCORD_CHANNEL_TYPE_LABELS[channelType] ?? channelType);
+  }
+  return { isBot: true, label: 'Bot', detail: parts.join(' · ') };
+}

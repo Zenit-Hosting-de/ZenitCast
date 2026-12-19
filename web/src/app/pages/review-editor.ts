@@ -37,9 +37,21 @@ import {
   splitList,
   statusOf,
 } from '../core/format';
-import { DraftListItem, DraftStatus, PlatformDraft, ScheduleEntry, Warning } from '../core/models';
+import {
+  DiscordAccountSettings,
+  DiscordBotStatus,
+  DiscordChannelType,
+  DraftListItem,
+  DraftStatus,
+  MediaAsset,
+  PlatformAccount,
+  PlatformDraft,
+  ScheduleEntry,
+  Warning,
+} from '../core/models';
 import { PostCount, countPost, linkLengthFor, renderPost } from '../core/post-text';
 import { Session } from '../core/session';
+import { DiscordPreview } from '../shared/discord-preview';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { MediaStudio } from '../shared/media-studio';
@@ -72,6 +84,7 @@ interface VariantView {
     '(document:keydown)': 'saveShortcut($event)',
   },
   imports: [
+    DiscordPreview,
     LoadError,
     Loading,
     MediaStudio,
@@ -308,7 +321,32 @@ interface VariantView {
 
         <z-panel title="Vorschau" headingLevel="2">
           <div class="app-content">
-            <p class="app-pre app-preview">{{ rendered() }}</p>
+            @if (d.draft.platform === 'discord') {
+              <app-discord-preview
+                [text]="model().text"
+                [hashtags]="hashtagList()"
+                [linkUrl]="model().linkUrl"
+                [media]="discordMedia()"
+                [botName]="discordBotName()"
+                [botAvatarUrl]="discordBotAvatarUrl()"
+                [channelName]="discordSettings().channelName || ''"
+                [channelType]="discordChannelType()"
+                [guildName]="discordSettings().guildName || ''"
+                [isBotAccount]="discordIsBot()"
+                [useEmbed]="discordUseEmbed()"
+                [autoCrosspost]="discordSettings().autoCrosspost ?? false"
+                [autoThread]="discordSettings().autoThread ?? false"
+                [ctaLabel]="discordCtaLabel()"
+                [threadTitle]="discordThreadTitle()"
+                [selectedTagIds]="discordSelectedTagIds()"
+                (useEmbedChange)="discordUseEmbed.set($event)"
+                (ctaLabelChange)="discordCtaLabel.set($event)"
+                (threadTitleChange)="discordThreadTitle.set($event)"
+                (selectedTagIdsChange)="discordSelectedTagIds.set($event)"
+              />
+            } @else {
+              <p class="app-pre app-preview">{{ rendered() }}</p>
+            }
             <p class="app-text z-subtle">
               Version {{ d.draft.version }}
               @if (d.draft.approvedVersion) {
@@ -454,6 +492,94 @@ export class ReviewEditorPage {
     },
     loader: ({ params, abortSignal }) => this.api.platforms(abortSignal, params || undefined),
   });
+  /** Discord preview helpers: loaded lazily only when editing a Discord draft. */
+  private readonly discordMediaRes = resource({
+    params: () => {
+      const d = resourceValue(this.detail)?.draft;
+      return d?.platform === 'discord' ? d.id : undefined;
+    },
+    loader: async ({ params, abortSignal }): Promise<MediaAsset[]> => {
+      try {
+        return (await this.api.draftMedia(params, abortSignal)).items ?? [];
+      } catch {
+        return [];
+      }
+    },
+  });
+  private readonly discordBotStatusRes = resource({
+    params: () => {
+      const d = resourceValue(this.detail)?.draft;
+      return d?.platform === 'discord' ? d.id : undefined;
+    },
+    loader: async ({ abortSignal }): Promise<DiscordBotStatus | undefined> => {
+      try {
+        return await this.api.discordBotStatus(abortSignal);
+      } catch {
+        return undefined;
+      }
+    },
+  });
+  private readonly discordAccountsRes = resource({
+    params: () => {
+      const d = resourceValue(this.detail)?.draft;
+      return d?.platform === 'discord' && d.accountId ? d.accountId : undefined;
+    },
+    loader: async ({ abortSignal }): Promise<PlatformAccount[]> => {
+      try {
+        return await this.api.accounts(abortSignal);
+      } catch {
+        return [];
+      }
+    },
+  });
+
+  protected readonly discordMedia = computed<MediaAsset[]>(
+    () => resourceValue(this.discordMediaRes) ?? [],
+  );
+  private readonly discordAccount = computed<PlatformAccount | undefined>(() => {
+    const accountId = resourceValue(this.detail)?.draft.accountId;
+    if (!accountId) {
+      return undefined;
+    }
+    return (resourceValue(this.discordAccountsRes) ?? []).find((a) => a.id === accountId);
+  });
+  protected readonly discordSettings = computed<DiscordAccountSettings>(
+    () => (this.discordAccount()?.settings ?? {}) as DiscordAccountSettings,
+  );
+  protected readonly discordChannelType = computed<DiscordChannelType>(() => {
+    const t = this.discordSettings().channelType;
+    return t === 'announcement' || t === 'forum' ? t : 'text';
+  });
+  protected readonly discordIsBot = computed(() => {
+    const st = this.discordSettings();
+    if (this.discordAccount()) {
+      return Boolean(st.channelId || st.guildId);
+    }
+    return Boolean(resourceValue(this.discordBotStatusRes)?.configured);
+  });
+  protected readonly discordBotName = computed(() => {
+    const st = this.discordSettings();
+    const bot = resourceValue(this.discordBotStatusRes)?.botUser;
+    if (this.discordIsBot()) {
+      return bot?.globalName || bot?.username || st.username || 'ZenitCast Bot';
+    }
+    return st.username || this.discordAccount()?.displayName || 'ZenitCast';
+  });
+  protected readonly discordBotAvatarUrl = computed(() => {
+    const st = this.discordSettings();
+    const bot = resourceValue(this.discordBotStatusRes)?.botUser;
+    return this.discordIsBot() ? (bot?.avatarUrl || st.avatarUrl) : st.avatarUrl;
+  });
+  protected readonly discordUseEmbed = linkedSignal<boolean>(
+    () => this.discordSettings().useEmbed ?? true,
+  );
+  protected readonly discordCtaLabel = linkedSignal<string>(
+    () => this.discordSettings().ctaLabel ?? '',
+  );
+  protected readonly discordThreadTitle = linkedSignal<string>(() => '');
+  protected readonly discordSelectedTagIds = linkedSignal<string[]>(
+    () => this.discordSettings().forumTagIds ?? [],
+  );
 
   protected readonly model = linkedSignal<EditorModel>(() =>
     toModel(resourceValue(this.detail)?.draft),
@@ -998,6 +1124,9 @@ export class ReviewEditorPage {
 
   /** Reloads draft detail after media changes so server validation stays in sync. */
   protected reloadAfterMediaChange(): void {
+    if (resourceValue(this.detail)?.draft.platform === 'discord') {
+      this.discordMediaRes.reload();
+    }
     if (!this.dirty()) {
       this.detail.reload();
       return;
