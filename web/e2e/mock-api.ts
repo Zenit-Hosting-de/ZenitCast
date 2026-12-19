@@ -93,6 +93,14 @@ export interface MockOptions {
   discordBotConfigured?: boolean;
   /** Include a sample Discord draft (draft-discord) in the drafts list. */
   discordDraft?: boolean;
+  /** Include Meta (Instagram & Facebook) in GET /platforms. */
+  metaEnabled?: boolean;
+  /** Pre-configure the Meta OAuth app state (defaults to false). */
+  metaAppConfigured?: boolean;
+  /** Whether signed HTTPS media URLs are ready in GET /api/meta/instagram/status (defaults to true). */
+  metaPublicMediaReady?: boolean;
+  /** Pre-seed a connected Instagram Business Meta account matching the discovery fixture. */
+  metaAccounts?: boolean;
 }
 
 /** Saved text of the X draft: 281 of 280 characters once link and hashtag are added. */
@@ -297,9 +305,25 @@ export interface MockState {
   discordBotSecrets: { botToken: string; publicKey: string };
   discordGuilds: MockDiscordGuild[];
   discordChannelsByGuild: Record<string, MockDiscordChannel[]>;
+  metaEnabled: boolean;
+  metaPublicMediaReady: boolean;
+  metaDiscoverPages: MockMetaDiscoverPageFixture[];
   mediaConfigVersion: number;
   mediaConfig: MockMediaConfigDoc;
   unhandled: string[];
+}
+
+export interface MockMetaDiscoverPageFixture {
+  pageId: string;
+  pageName: string;
+  hasInstagram: boolean;
+  instagramUserId?: string;
+  instagramUsername?: string;
+  instagramName?: string;
+  profilePictureUrl?: string;
+  followersCount?: number;
+  mediaCount?: number;
+  initiallyConnectedInstagram?: boolean;
 }
 
 export interface MockDiscordBotUser {
@@ -754,31 +778,56 @@ function initialState(options: MockOptions): MockState {
     : activeUser && activeUser.role !== 'ADMIN'
       ? [admin(), activeUser]
       : [admin()];
-  return {
-    accounts:
-      options.discordDraft && options.discordBotConfigured
-        ? [
-            {
-              id: 'acc-discord-bot',
-              platform: 'discord',
-              displayName: 'Zenit Hosting Community · #ankuendigungen',
-              settings: {
-                guildId: '900100200300400501',
-                guildName: 'Zenit Hosting Community',
-                channelId: '800100200300400002',
-                channelName: 'ankuendigungen',
-                channelType: 'announcement',
-                useEmbed: true,
-                autoCrosspost: true,
-                autoThread: true,
-                ctaLabel: 'Mehr erfahren',
-              },
-              status: 'connected',
-              createdAt: NOW,
+  const metaEnabled = Boolean(
+    options.metaEnabled || options.metaAppConfigured || options.metaAccounts,
+  );
+  const metaInitialAccounts: MockState['accounts'] = options.metaAccounts
+    ? [
+        {
+          id: 'acc-meta-existing',
+          platform: 'meta',
+          displayName: 'ZenitCast (@zenitcast.app)',
+          settings: {
+            target: 'instagram',
+            pageId: '100100200300402',
+            pageName: 'ZenitCast App',
+            instagramUserId: '178414000000002',
+            instagramUsername: 'zenitcast.app',
+            imageUrl: 'https://cdn.example.org/ig/zenitcast.jpg',
+          },
+          status: 'connected',
+          createdAt: NOW,
+        },
+      ]
+    : [];
+  const discordInitialAccounts: MockState['accounts'] =
+    options.discordDraft && options.discordBotConfigured
+      ? [
+          {
+            id: 'acc-discord-bot',
+            platform: 'discord',
+            displayName: 'Zenit Hosting Community · #ankuendigungen',
+            settings: {
+              guildId: '900100200300400501',
+              guildName: 'Zenit Hosting Community',
+              channelId: '800100200300400002',
+              channelName: 'ankuendigungen',
+              channelType: 'announcement',
+              useEmbed: true,
+              autoCrosspost: true,
+              autoThread: true,
+              ctaLabel: 'Mehr erfahren',
             },
-          ]
-        : [],
-    oauthClients: {},
+            status: 'connected',
+            createdAt: NOW,
+          },
+        ]
+      : [];
+  return {
+    accounts: [...discordInitialAccounts, ...metaInitialAccounts],
+    oauthClients: options.metaAppConfigured
+      ? { meta: { clientId: 'meta-app-123456', clientSecret: 'mock-meta-secret' } }
+      : {},
     sources: [],
     sourceKeys: {},
     sourceContexts: {},
@@ -1017,7 +1066,89 @@ function initialState(options: MockOptions): MockState {
     mediaConfigVersion: 1,
     mediaConfig: buildInitialMediaConfig(),
     ...initialDiscordMock(options.discordBotConfigured ?? false),
+    metaEnabled,
+    metaPublicMediaReady: options.metaPublicMediaReady ?? true,
+    metaDiscoverPages: initialMetaDiscoverPages(),
     unhandled: [],
+  };
+}
+
+function initialMetaDiscoverPages(): MockMetaDiscoverPageFixture[] {
+  return [
+    {
+      pageId: '100100200300401',
+      pageName: 'Zenit Hosting GmbH',
+      hasInstagram: true,
+      instagramUserId: '178414000000001',
+      instagramUsername: 'zenit.hosting',
+      instagramName: 'Zenit Hosting',
+      profilePictureUrl: 'https://cdn.example.org/ig/zenit-hosting.jpg',
+      followersCount: 14800,
+      mediaCount: 124,
+      initiallyConnectedInstagram: false,
+    },
+    {
+      pageId: '100100200300402',
+      pageName: 'ZenitCast App',
+      hasInstagram: true,
+      instagramUserId: '178414000000002',
+      instagramUsername: 'zenitcast.app',
+      instagramName: 'ZenitCast',
+      profilePictureUrl: 'https://cdn.example.org/ig/zenitcast.jpg',
+      followersCount: 6200,
+      mediaCount: 48,
+      initiallyConnectedInstagram: true,
+    },
+    {
+      pageId: '100100200300403',
+      pageName: 'Zenit Blog Archiv',
+      hasInstagram: false,
+      initiallyConnectedInstagram: false,
+    },
+  ];
+}
+
+function metaInstagramStatusView(state: MockState): Record<string, unknown> {
+  const metaClient = state.oauthClients['meta'];
+  const appConfigured = Boolean(metaClient?.clientId && metaClient?.clientSecret);
+  const metaAccounts = state.accounts
+    .filter((a) => a.platform === 'meta')
+    .map((a) => {
+      const target: 'instagram' | 'page' =
+        a.settings['target'] === 'instagram' ? 'instagram' : 'page';
+      return {
+        id: a.id,
+        displayName: a.displayName,
+        target,
+        pageId: String(a.settings['pageId'] ?? ''),
+        pageName:
+          typeof a.settings['pageName'] === 'string' && a.settings['pageName']
+            ? a.settings['pageName']
+            : undefined,
+        instagramUserId:
+          typeof a.settings['instagramUserId'] === 'string' && a.settings['instagramUserId']
+            ? a.settings['instagramUserId']
+            : undefined,
+        instagramUsername:
+          typeof a.settings['instagramUsername'] === 'string' && a.settings['instagramUsername']
+            ? a.settings['instagramUsername']
+            : undefined,
+        imageUrl:
+          typeof a.settings['imageUrl'] === 'string' && a.settings['imageUrl']
+            ? a.settings['imageUrl']
+            : undefined,
+        status: a.status,
+      };
+    });
+  return {
+    appConfigured,
+    ...(metaClient?.clientId ? { appId: metaClient.clientId } : {}),
+    redirectUri: 'https://cast.example.com/api/oauth/meta/callback',
+    publicMediaReady: state.metaPublicMediaReady,
+    ...(state.metaPublicMediaReady ? { publicUrl: 'https://cast.example.com' } : {}),
+    connectedInstagramCount: metaAccounts.filter((a) => a.target === 'instagram').length,
+    connectedFacebookCount: metaAccounts.filter((a) => a.target === 'page').length,
+    accounts: metaAccounts,
   };
 }
 
@@ -1687,6 +1818,16 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           auth: 'oauth',
         },
         { id: 'discord', displayName: 'Discord', capabilities: {}, auth: 'webhook' },
+        ...(state.metaEnabled
+          ? [
+              {
+                id: 'meta',
+                displayName: 'Meta',
+                capabilities: { maxLength: 2200 },
+                auth: 'oauth',
+              },
+            ]
+          : []),
       ]);
     }
 
@@ -3542,6 +3683,189 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         if (field in b && b[field] !== undefined) {
           account.settings[field] = b[field];
         }
+      }
+      return json(route, account);
+    }
+
+    // Meta / Instagram 1-Click discovery, multi-account connect & inline account settings
+    if (key === 'GET /meta/instagram/status') {
+      return json(route, metaInstagramStatusView(state));
+    }
+    if (key === 'POST /meta/instagram/discover/start') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen die Meta-Verbindung starten.');
+      }
+      const metaClient = state.oauthClients['meta'];
+      if (!metaClient?.clientId || !metaClient?.clientSecret) {
+        return error(
+          route,
+          422,
+          'not_configured',
+          'Hinterlege zuerst Client-ID und Client-Secret der Meta-App.',
+        );
+      }
+      const redirectUri = 'https://cast.example.com/api/oauth/meta/callback';
+      const authorizeUrl =
+        `https://www.facebook.com/v21.0/dialog/oauth?client_id=${encodeURIComponent(metaClient.clientId)}` +
+        `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+        '&response_type=code&state=mock-ig-state&auth_type=rerequest';
+      return json(route, { authorizeUrl });
+    }
+    if ((m = path.match(/^\/meta\/instagram\/discover\/([^/]+)$/)) && method === 'GET') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen erkannte Meta-Konten abrufen.');
+      }
+      const token = decodeURIComponent(m[1]).toLowerCase();
+      if (token === 'expired' || token === 'invalid') {
+        return error(
+          route,
+          404,
+          'not_found',
+          'Die Discovery-Sitzung ist abgelaufen oder ungültig. Starte den Vorgang erneut.',
+        );
+      }
+      const pages = state.metaDiscoverPages.map((p) => {
+        const alreadyConnectedInstagram =
+          Boolean(p.initiallyConnectedInstagram) ||
+          state.accounts.some(
+            (a) =>
+              a.platform === 'meta' &&
+              a.settings['pageId'] === p.pageId &&
+              a.settings['target'] === 'instagram',
+          );
+        const alreadyConnectedPage = state.accounts.some(
+          (a) =>
+            a.platform === 'meta' &&
+            a.settings['pageId'] === p.pageId &&
+            (a.settings['target'] ?? 'page') === 'page',
+        );
+        return {
+          pageId: p.pageId,
+          pageName: p.pageName,
+          hasInstagram: p.hasInstagram,
+          ...(p.instagramUserId ? { instagramUserId: p.instagramUserId } : {}),
+          ...(p.instagramUsername ? { instagramUsername: p.instagramUsername } : {}),
+          ...(p.instagramName ? { instagramName: p.instagramName } : {}),
+          ...(p.profilePictureUrl ? { profilePictureUrl: p.profilePictureUrl } : {}),
+          ...(p.followersCount !== undefined ? { followersCount: p.followersCount } : {}),
+          ...(p.mediaCount !== undefined ? { mediaCount: p.mediaCount } : {}),
+          alreadyConnectedInstagram,
+          alreadyConnectedPage,
+        };
+      });
+      return json(route, {
+        expiresAt: '2026-12-07T09:15:00Z',
+        pages,
+      });
+    }
+    if (key === 'POST /meta/instagram/connect') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Meta-Konten verbinden.');
+      }
+      const discoveryToken = String(b['discoveryToken'] ?? '').trim().toLowerCase();
+      if (!discoveryToken || discoveryToken === 'expired' || discoveryToken === 'invalid') {
+        return error(
+          route,
+          404,
+          'not_found',
+          'Die Discovery-Sitzung ist abgelaufen oder ungültig.',
+        );
+      }
+      const items = Array.isArray(b['items']) ? (b['items'] as Record<string, unknown>[]) : [];
+      if (items.length < 1 || items.length > 50) {
+        return error(route, 422, 'invalid', 'Wähle zwischen 1 und 50 Konten aus.');
+      }
+      const created: MockState['accounts'] = [];
+      const skipped: { pageId: string; target: string; reason: string }[] = [];
+      for (const item of items) {
+        const pageId = String(item['pageId'] ?? '').trim();
+        const target = String(item['target'] ?? '').trim();
+        const customDisplayName =
+          typeof item['displayName'] === 'string' ? item['displayName'].trim() : '';
+        const imageUrl = typeof item['imageUrl'] === 'string' ? item['imageUrl'].trim() : '';
+        if (target !== 'instagram' && target !== 'page') {
+          skipped.push({ pageId, target, reason: 'Ungültiges Ziel.' });
+          continue;
+        }
+        if (imageUrl && !imageUrl.startsWith('https://')) {
+          return error(route, 422, 'invalid', 'Die Bild-URL muss mit https:// beginnen.');
+        }
+        const page = state.metaDiscoverPages.find((p) => p.pageId === pageId);
+        if (!page) {
+          skipped.push({ pageId, target, reason: 'Seite nicht gefunden.' });
+          continue;
+        }
+        if (target === 'instagram' && !page.hasInstagram) {
+          skipped.push({
+            pageId,
+            target,
+            reason: 'Mit dieser Seite ist kein Instagram-Business-Konto verknüpft.',
+          });
+          continue;
+        }
+        const duplicate =
+          state.accounts.some(
+            (a) =>
+              a.platform === 'meta' &&
+              a.settings['pageId'] === pageId &&
+              (a.settings['target'] ?? 'page') === target,
+          ) ||
+          (target === 'instagram' && Boolean(page.initiallyConnectedInstagram));
+        if (duplicate) {
+          skipped.push({ pageId, target, reason: 'Dieses Konto ist bereits verbunden.' });
+          continue;
+        }
+        const displayName =
+          customDisplayName ||
+          (target === 'instagram'
+            ? `${page.instagramName || page.pageName} (@${page.instagramUsername})`
+            : page.pageName);
+        const account = {
+          id: `acc-meta-${state.accounts.length + 1}`,
+          platform: 'meta',
+          displayName,
+          settings: {
+            target,
+            pageId: page.pageId,
+            pageName: page.pageName,
+            ...(target === 'instagram'
+              ? {
+                  instagramUserId: page.instagramUserId,
+                  instagramUsername: page.instagramUsername,
+                }
+              : {}),
+            ...(imageUrl ? { imageUrl } : {}),
+          },
+          status: 'connected',
+          createdAt: NOW,
+        };
+        state.accounts.push(account);
+        created.push(account);
+      }
+      return json(route, { accounts: created, skipped }, 201);
+    }
+    if ((m = path.match(/^\/meta\/accounts\/([^/]+)$/)) && method === 'PATCH') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Meta-Konten bearbeiten.');
+      }
+      const id = decodeURIComponent(m[1]);
+      const account = state.accounts.find((a) => a.id === id && a.platform === 'meta');
+      if (!account) {
+        return error(route, 404, 'not_found', 'Meta-Konto nicht gefunden.');
+      }
+      if ('imageUrl' in b && b['imageUrl'] !== undefined) {
+        const imageUrl = String(b['imageUrl'] ?? '').trim();
+        if (imageUrl && !imageUrl.startsWith('https://')) {
+          return error(route, 422, 'invalid', 'Die Bild-URL muss mit https:// beginnen.');
+        }
+        if (imageUrl) {
+          account.settings['imageUrl'] = imageUrl;
+        } else {
+          delete account.settings['imageUrl'];
+        }
+      }
+      if (typeof b['displayName'] === 'string' && b['displayName'].trim()) {
+        account.displayName = b['displayName'].trim();
       }
       return json(route, account);
     }

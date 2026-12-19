@@ -508,7 +508,7 @@ wegen der Veröffentlichungshistorie bestehen.
 | LinkedIn | OAuth 2.0 (Organisationsseite) | verfügbar |
 | X | OAuth 2.0 mit PKCE | verfügbar |
 | Reddit | OAuth 2.0 | verfügbar |
-| Meta (Facebook-Seite / Instagram) | Facebook Login (OAuth) | verfügbar |
+| Meta (Facebook-Seite / Instagram) | Facebook Login (1-Klick & manuell) | verfügbar |
 
 Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten**.
 
@@ -596,20 +596,27 @@ Du kannst Discord auf zwei Arten verbinden (**Vollständige Anleitung, Permissio
 
 ### Meta: Facebook-Seite und Instagram
 
+Du kannst Instagram-Business-Konten und Facebook-Seiten per **1-Klick-Verbindung** oder klassisch im manuellen Modus anbinden (**3-Minuten-Quickstart, Bild-Hosting, Sicherheit & Troubleshooting:** [INSTAGRAM_ONE_CLICK.md](INSTAGRAM_ONE_CLICK.md)):
+
+- **1-Klick-Verbindung (empfohlen):** Unter **Konten → Konto verbinden → Meta** (oder via **`Strg+K` / `⌘K` → „Instagram 1-Klick verbinden“**):
+  1. Einmalig Meta-App anlegen, die fertige Redirect-URL `https://<host>/api/oauth/meta/callback` eintragen sowie App-ID und App-Secret (write-only, verschlüsselt gespeichert) hinterlegen.
+  2. Auf **„Mit Instagram / Meta verbinden (1-Klick)“** klicken (optional mit Auto-Connect bei genau 1 neuem Instagram-Business-Konto).
+  3. Bei mehreren Konten gewünschte Instagram-Business-Accounts und Facebook-Seiten per Klick auswählen (**„Ausgewählte Konten verbinden“**) — keine manuelle ID-Suche nötig! Bereits verbundene Konten sind mit **„Bereits verbunden“** markiert; Anzeigename und optionale Fallback-Bild-URL lassen sich jederzeit inline über **„Einstellungen“** anpassen.
+  - Der bisherige manuelle OAuth-Modus bleibt über den Umschalter **„Manuell“** als Fallback erreichbar.
 - **Was du brauchst:** eine App im [Meta for Developers](https://developers.facebook.com/apps/)-Portal (Typ Business)
   mit Facebook Login, eine Facebook-Seite und für Instagram ein **professionelles Instagram-Konto** (Business oder
   Creator), das mit dieser Seite verknüpft ist. Berechtigungen: `pages_show_list`, `pages_read_engagement`,
   `pages_manage_posts`, `read_insights`, `instagram_basic`, `instagram_content_publish`, `instagram_manage_insights`,
   `business_management`. Für den Einsatz außerhalb deiner eigenen Testrollen braucht die App das **App Review** von Meta.
 - **Ziel pro Konto:** `page` (Standard) oder `instagram`.
-- **Instagram braucht ein Bild.** Reine Textposts gibt es dort nicht. Trag in den Kontoeinstellungen eine öffentliche
-  HTTPS-Bild-URL (JPEG) ein, z. B. ein Markenbild. Bilder pro Entwurf sind **(geplant)**.
+- **Automatisches Bild-Hosting für Instagram:** Instagram erlaubt keine reinen Textposts und benötigt eine öffentliche `https://`-Medien-URL. ZenitCast liefert ausgewählte fertige Bilder und Videos automatisch über **HMAC-signierte, 15 Minuten gültige `https://`-URLs** aus (`GET /api/media/public/{id}` — erfordert `ZENITCAST_PUBLIC_URL` mit `https://`; PNG/GIF werden automatisch mit weißem Hintergrund nach JPEG konvertiert). Eine statische Fallback-`imageUrl` (HTTPS/JPEG) kann zusätzlich in den Kontoeinstellungen hinterlegt werden.
 - **Instagram: höchstens 50 Posts in 24 Stunden.** Meta erlaubt pro Instagram-Konto höchstens 50 über die API
   veröffentlichte Posts in einem rollierenden 24-Stunden-Fenster. ZenitCast prüft diese Grenze beim Planen noch nicht.
   Plane für ein Instagram-Konto deutlich weniger Posts pro Tag. Einen Post über der Grenze veröffentlicht Meta nicht;
   der Termin schlägt mit der Meldung von Meta fehl.
 - **Metriken:** Reaktionen, Kommentare, Shares und Insights (wenn erlaubt).
-- Doku: [Pages API: Posts](https://developers.facebook.com/docs/pages-api/posts),
+- Doku: [INSTAGRAM_ONE_CLICK.md](INSTAGRAM_ONE_CLICK.md),
+  [Pages API: Posts](https://developers.facebook.com/docs/pages-api/posts),
   [Instagram Content Publishing](https://developers.facebook.com/docs/instagram-platform/content-publishing),
   [App Review](https://developers.facebook.com/docs/resp-plat-initiatives/individual-processes/app-review)
 
