@@ -207,7 +207,7 @@ Discord fails with `uncertain` instead of resending when an earlier attempt may 
 |---|---|---|---|
 | GET | `/api/platforms?accountId` | any | `[{"id","displayName","capabilities": {...}, "auth": "webhook"|"oauth"|"app-password"}]`; with `accountId` the entry of that account's platform carries the account-specific capabilities (e.g. Mastodon instance `maxLength`/`linkLength`); unknown account → 422 |
 | GET | `/api/accounts` | any | `PlatformAccount[]` (never credentials) |
-| POST | `/api/accounts` | A | webhook platforms: `{"platform","displayName","settings","credentials": {"webhookUrl"}}`; app-password platforms (Bluesky): see below. → 201 `PlatformAccount` |
+| POST | `/api/accounts` | A | webhook platforms: `{"platform","displayName","settings","credentials": {"webhookUrl"}}`; app-password platforms (Bluesky): see below; Discord bot accounts use `POST /api/discord/bot/connect-channels`. → 201 `PlatformAccount` |
 | GET/PUT | `/api/platforms/{platform}/oauth-client` | A | OAuth app of a platform: `{"clientId","configured": bool,"redirectUri"}` (never the secret); PUT `{"clientId","clientSecret"?}` (absent `clientSecret` keeps the stored one) → same shape; 404 for platforms not connected via OAuth |
 | POST | `/api/accounts/oauth/{platform}/start` | A | `{"displayName","settings": {"instanceUrl"}}` → `{"authorizeUrl"}` |
 | GET | `/api/oauth/{platform}/callback` | public (state-checked) | redirect to `/accounts` |
@@ -244,6 +244,24 @@ disconnected ones are not counted) and `sources` counts all configured sources.
 `UNREACHABLE`, `DISABLED`. `lastProbeMessage` is the reason the last probe did not find the adapter `UP`, with
 secrets (such as the stored CLI token) redacted and cut to 300 characters; it is cleared when the adapter is `UP` and
 omitted when empty, like the other optional fields.
+
+## Discord Bot and Interactions
+
+Full German setup, permissions matrix, security model, and troubleshooting guide: [DISCORD_BOT.md](DISCORD_BOT.md).
+Secrets (`botToken`, `publicKey`) are stored encrypted (AES-256-GCM) in Vault scope `discord.bot` (name `default`) and are **never** returned by any endpoint. Omitting or leaving `botToken` / `publicKey` empty on `PUT /api/discord/bot/config` preserves the stored secret (write-only).
+
+| Method | Path | Role | Body / Result |
+|---|---|---|---|
+| GET | `/api/discord/bot/status` | any | `200 discordBotStatusDTO`: `{"configured": bool, "botUser"?: {"id","username","globalName"?,"avatarUrl"?}, "applicationId"?, "interactionsConfigured": bool, "inviteUrl"?, "reviewGuildId"?, "reviewChannelId"?, "allowedDiscordRoleIds"?, "allowedDiscordUserIds"?, "defaultEmbedColor"?, "allowEveryoneMentions"?, "guildCount"?, "commandsSyncedAt"?, "lastError"?}`. Cached for 5 min (`GET /users/@me` + `GET /users/@me/guilds` probe, 5 s timeout); never returns `botToken` or `publicKey` |
+| PUT | `/api/discord/bot/config` | A | `{"applicationId": snowflake, "botToken"?: string, "publicKey"?: 64-hex, "reviewGuildId"?: snowflake, "reviewChannelId"?: snowflake, "allowedDiscordRoleIds"?: snowflake[], "allowedDiscordUserIds"?: snowflake[], "defaultEmbedColor"?: "#RRGGBB", "allowEveryoneMentions"?: bool}` → `200 discordBotStatusDTO` (invalidates status cache and probes live). `botToken` is required on initial setup; blank `botToken`/`publicKey` keep existing values. Validates snowflakes (digits only, max 32 chars), Ed25519 hex key length (64 chars), and hex color. Audits `discord.bot.config`. `422 invalid` on bad input |
+| DELETE | `/api/discord/bot/config` | A | Deletes Vault entry `discord.bot`/`default`, invalidates status cache, audits `discord.bot.delete` → `204` |
+| POST | `/api/discord/bot/test` | A | Live probe against Discord REST v10 (15 s timeout) → `200 {"ok": bool, "latencyMs": int, "botUser"?: {...}, "guildCount": int, "message": string}`; `422 invalid` when no `botToken` is configured |
+| GET | `/api/discord/bot/guilds` | A | Lists guilds the bot belongs to → `200 {"guilds": [{"id","name","iconUrl"?,"owner"?,"permissions"?}]}`; `422 invalid` when unconfigured |
+| GET | `/api/discord/bot/guilds/{guildId}/channels` | A | Lists supported channels (`text`, `announcement`, `forum`) with computed effective bot permissions and forum tags → `200 {"channels": [{"id","name","type","parentName"?,"topic"?,"canSend","canEmbed","canAttachFiles","canCreateThreads","canCrosspost","missingPermissions"?: string[],"availableTags"?: [{"id","name","emoji"?}]}]}`; `422 invalid` on bad `guildId` or missing token |
+| POST | `/api/discord/bot/connect-channels` | A | Connects one or more channels as dual-mode bot accounts (`credentials: {"mode":"bot","useGlobalBot":true}`, skips channels already connected as bot accounts) → `201 {"accounts": PlatformAccount[], "skipped": [{"channelId","reason"}]}`. Body: `{"guildId": snowflake, "guildName"?, "channels": [{"channelId": snowflake, "channelName"?, "channelType"?: "text"\|"announcement"\|"forum", "useEmbed"?: bool (default true), "autoCrosspost"?: bool, "autoThread"?: bool, "threadNameTemplate"?, "forumTagIds"?: string[], "ctaLabel"?}]}`. Audits `account.create` (`method: "bot"`) per created account; `422 invalid` on bad IDs, empty list, or unconfigured bot |
+| POST | `/api/discord/bot/commands/sync` | A | Registers `/zenitcast` (`status`, `idea thema:<text>`, `next`) via Discord API: `{"guildId"?: snowflake}` (empty → `scope: "global"`, set → `scope: "guild"`) → `200 {"ok": true, "scope": "global"\|"guild", "commandCount": int, "syncedAt": RFC3339, "message": string}`. Updates `commandsSyncedAt` in Vault and audits `discord.commands.sync`; `422 invalid` on bad `guildId` or unconfigured bot |
+| POST | `/api/discord/bot/channels/{channelId}/test-message` | A | Sends an embed test message with `allowed_mentions: {"parse": []}` → `200 {"ok": true, "messageId": string, "url"?: string, "latencyMs": int, "message": string}`; `422 invalid` on bad `channelId` or unconfigured bot |
+| POST | `/api/discord/interactions` | public (Ed25519-signed, CSRF-exempt) | Stateless Discord HTTP Interactions endpoint. Validates `X-Signature-Ed25519` + `X-Signature-Timestamp` against stored `publicKey` (±5 min replay window), enforces 256 KiB body cap (`413`), and applies IP rate limit (`120/min`, burst `30`, `429 rate_limited` + `Retry-After`). Handles `PING` (type `1` → `{"type": 1}`), `/zenitcast` subcommands (type `2`: `status`, `next`, `idea`), and review buttons (type `3`: `zc_review:approve:<draftId>`, `zc_review:reject:<draftId>`). Empty allowlist blocks all write actions. Returns `401` on invalid signature/timestamp, `400` on invalid payload/unsupported type, `503` when bot service or `publicKey` is unavailable |
 
 ## Health and metrics
 

@@ -14,8 +14,7 @@ and approve every post, publishes on schedule through **official platform APIs**
 - **Style & Autonomy Studio (`/studio`):** import your brand style (palette, visual mood, tone, hashtags, rules) from Instagram/social accounts or sample captions, apply curated **Optimal Defaults** (review-first autopilot, 60-day retention, `4:5` Instagram / `16:9` elsewhere, optional audio off), and inspect every required env var, Vault scope, callback URL, and OAuth scope live ([docs/BACKEND_DATA_GUIDE.md](docs/BACKEND_DATA_GUIDE.md), German).
 - **Review queue:** nothing is published without approval. An approval is bound to exactly one version of a draft.
 - **Scheduling:** time slots per platform and account, recurring posts (RRULE), retries and idempotent publishing.
-- **Platforms:** Mastodon, Bluesky, LinkedIn company pages, X, Reddit, Facebook Pages and Instagram, and Discord
-  webhooks, all through their official APIs.
+- **Platforms:** Mastodon, Bluesky, LinkedIn company pages, X, Reddit, Facebook Pages and Instagram, and **Discord** (both legacy webhooks and **Discord Bot & Rich Publishing** with embeds, alt-text, CTA buttons, announcement auto-crosspost, forum/auto-threads, metrics, `/zenitcast` slash commands, and interactive review cards — [docs/DISCORD_BOT.md](docs/DISCORD_BOT.md), German), all through their official APIs.
 - **Measurement:** platform metrics as snapshots plus UTM-tagged links for your analytics system.
 - **Web UI** in German, built with [zenit-ui](https://github.com/KianHelmrich12/zenit-ui), embedded in a single Go binary.
 

@@ -17,6 +17,7 @@ Dieser Leitfaden ist die **praxisnahe Copy-Paste-Referenz für alle Daten, Zugan
 7. [Sicher von „Review-First“ auf „Vollautonom“ wechseln](#7-sicher-von-review-first-auf-vollautonom-wechseln)
 8. [Vollständiges JSON-Startpaket (Copy-Paste)](#8-vollständiges-json-startpaket-copy-paste)
 9. [Visuelle Konfiguration & Live-Diagnose](#9-visuelle-konfiguration--live-diagnose)
+10. [Discord Bot (Dual-Mode & Vault-Scope `discord.bot`)](#10-discord-bot-dual-mode--vault-scope-discordbot)
 
 ---
 
@@ -57,7 +58,7 @@ ZENITCAST_PUBLIC_URL=https://cast.deine-domain.de
 ZENITCAST_DATA_DIR=/data
 ```
 
-> **Hinweis zur Schlüsselrotation:** Beim Wechsel des Schlüssels übergibst du den bisherigen Wert vorübergehend in `ZENITCAST_ENCRYPTION_KEY_OLD`. Der Vault deckt automatisch alle Scopes (`oauth.client`, `media.provider`, `media.mcp`, `media.storage`, `media.google.oauth.client`, `media.google.oauth.token`) ab.
+> **Hinweis zur Schlüsselrotation:** Beim Wechsel des Schlüssels übergibst du den bisherigen Wert vorübergehend in `ZENITCAST_ENCRYPTION_KEY_OLD`. Der Vault deckt automatisch alle Scopes (`oauth.client`, `discord.bot`, `media.provider`, `media.mcp`, `media.storage`, `media.google.oauth.client`, `media.google.oauth.token`) ab.
 
 ---
 
@@ -362,3 +363,28 @@ Dieses Beispiel spiegelt exakt `OptimalMediaConfig()` wider (ohne Geheimnisse, d
 - **Aktivitäts-Protokoll (`GET /api/media/logs`):** Liefert aktuelle, begrenzte In-Memory-Einträge (`MediaActivityEntry`) inkl. `progressPct` (`{"items": MediaActivityEntry[]}`). Optionale Query-Filter: `draftId`, `status`, `kind`, `limit` (`1..100`).
 - **Live-Stream (`GET /api/media/logs/stream`):** Server-Sent Events (SSE) Live-Stream für `MediaActivityEntry`-Ereignisse mit `15 s`-Keepalive, begrenzt auf `64` gleichzeitige Abonnenten. Bei fehlender/unterbrochener SSE-Verbindung wechselt die UI automatisch auf Polling.
 - **Media Studio Timeline & Schnelltest:** Zeigt den Live-Fortschritt in Prozent (`progressPct`), einen Versuchszähler sowie ein aufklappbares Protokoll und bietet den 1-Klick-Workflow **„Schnelltest-Bild“**.
+
+---
+
+## 10. Discord Bot (Dual-Mode & Vault-Scope `discord.bot`)
+
+Die Discord-Bot-Integration benötigt **keine Datenbank-Migration** und erweitert bestehende Strukturen abwärtskompatibel (vollständige Anleitung: [DISCORD_BOT.md](DISCORD_BOT.md)):
+
+- **Vault-Scope `discord.bot` (Name: `default`):** Speichert `DiscordBotConfig` (`applicationId`, write-only `botToken`, write-only `publicKey`, `reviewGuildId`, `reviewChannelId`, `allowedDiscordRoleIds`, `allowedDiscordUserIds`, `defaultEmbedColor`, `allowEveryoneMentions`, `commandsSyncedAt`) AES-256-GCM-verschlüsselt mit `secretAAD` (`internal/web/vault_discord.go`).
+- **Dual-Mode `platform_account`:** Bestehende Tabellen speichern sowohl Legacy-Webhooks als auch Bot-Konten über `credentials.mode`:
+  - `"webhook"` (Standard für Altkonten): `{"mode": "webhook", "webhookUrl": "…"}`
+  - `"bot"`: `{"mode": "bot", "useGlobalBot": true}` (optional direktes `botToken`) plus nicht-geheime Kanal-Optionen in `settings` (`guildId`, `guildName`, `channelId`, `channelName`, `channelType`: `"text" | "announcement" | "forum"`, `useEmbed`, `embedColor`, `autoCrosspost`, `autoThread`, `threadNameTemplate`, `forumTagIds`, `ctaLabel`, `allowEveryoneMentions`).
+- **Erweiterte `platforms.json`-Defaults (`defaults/config/platforms.json` → `platforms.discord`):**
+  - `botEnabled: false`
+  - `defaultUseEmbed: true`
+  - `defaultAutoCrosspost: false`
+  - `defaultAutoThread: false`
+  - `allowEveryoneMentions: false`
+  - `reviewNotificationsEnabled: false`
+  - `reviewChannelId: ""`
+  - `allowedDiscordRoleIds: []`
+  - `allowedDiscordUserIds: []`
+- **Backend-Packages:**
+  - `internal/publish/discord`: Dual-Mode-Connector (`discord.go`), REST-v10-Client inkl. `BuildInviteURL` & Rate-Limit-Handling (`bot_client.go`), effektive Rechteauflösung (`permissions.go`), Rich Embeds & Components (`embed.go`) und Engagement-Metriken (`metrics.go`).
+  - `internal/discordbot`: Stateless HTTP Interactions Handler (`handler.go`), Ed25519-Signatur- & Replay-Prüfung (`verify.go`), `/zenitcast`-Command-Spec & Sync (`commands.go`) sowie Review-Card-Helper (`notify.go`).
+  - `internal/web/handlers_discord.go`: Alle 10 REST-Endpunkte (`/api/discord/bot/*` + `POST /api/discord/interactions`) und Adapter für `Store`, `Vault`, `Settings`, `Review` und `Audit`.

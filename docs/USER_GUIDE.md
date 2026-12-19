@@ -498,7 +498,7 @@ wegen der Veröffentlichungshistorie bestehen.
 
 | Plattform | Anmeldung | Stand |
 |---|---|---|
-| Discord | Webhook-URL | MVP |
+| Discord | Bot (empfohlen) oder Webhook-URL | verfügbar |
 | Mastodon | OAuth pro Instanz | MVP |
 | Bluesky | Handle + App-Passwort | verfügbar |
 | LinkedIn | OAuth 2.0 (Organisationsseite) | verfügbar |
@@ -510,15 +510,19 @@ Welche Plattformen deine Version tatsächlich anbietet, siehst du unter **Konten
 
 ### Discord
 
-- **Was du brauchst:** einen Webhook für den Zielkanal. In Discord: Servereinstellungen → Integrationen → Webhooks →
-  Neuer Webhook, Kanal wählen, URL kopieren. Dafür brauchst du die Berechtigung „Webhooks verwalten“.
-- **In ZenitCast:** Konto anlegen, Plattform Discord, Webhook-URL einfügen. Es werden nur Discord-Adressen akzeptiert.
-- **Metriken:** keine.
-- **Unklare Zustellung:** Antwortet Discord nicht, nachdem die Nachricht schon gesendet sein kann, schickt ZenitCast sie
-  nicht automatisch noch einmal. Der Termin landet auf `FAILED` mit „Discord hat nicht geantwortet; die Nachricht wurde
-  möglicherweise bereits gesendet. Prüfe den Kanal und sende sie bei Bedarf erneut.“ Schau im Kanal nach und klick nur
-  dann auf **Erneut versuchen**, wenn die Nachricht fehlt.
-- Doku: [Discord Webhooks](https://discord.com/developers/docs/resources/webhook),
+Du kannst Discord auf zwei Arten verbinden (**Vollständige Anleitung, Permissions-Matrix & Troubleshooting:** [DISCORD_BOT.md](DISCORD_BOT.md)):
+
+- **Discord Bot (empfohlen):** Einmalig im Developer Portal App & Bot anlegen, **Application ID** und **Bot Token** unter **Konten → Discord → Discord Bot (Empfohlen)** speichern, per 1 Klick mit Least-Privilege-Rechten auf deinen Server einladen und gewünschte Kanäle (`#text`, `Announcement`, `Forum`) samt Live-Berechtigungs-Badges verbinden.
+  - **Rich Publishing:** Rich Embeds, Medien-Alt-Texte (bis 10 Dateien, je 25 MiB), CTA-Link-Buttons, Announcement-Auto-Crosspost, Forum-Threads mit Tags und Auto-Threads.
+  - **Live-Vorschau im Review-Editor:** Prüfe Embed-Darstellung, Farbe, Alt-Texte und CTA-Button direkt vor der Freigabe.
+  - **Slash-Commands & Team-Review:** Mit hinterlegtem **Public Key** und **Interactions Endpoint URL** (`https://<host>/api/discord/interactions`) stehen `/zenitcast status`, `/zenitcast next`, `/zenitcast idea thema:<text>` sowie interaktive Review-Karten (`Freigeben` / `Ablehnen`) bereit. Schreibaktionen sind durch die konfigurierte Rollen-/User-Allowlist geschützt (leere Allowlist = Schreibaktionen gesperrt).
+  - **Metriken:** Reaktionen, Thread-Antworten und `crossposted`-Flag fließen automatisch in `/insights` und den Autopilot ein.
+- **Legacy Webhook (`mode: "webhook"`):** Bestehende Webhook-Konten funktionieren unverändert weiter.
+  - **Was du brauchst:** einen Webhook für den Zielkanal (Servereinstellungen → Integrationen → Webhooks → Neuer Webhook, Kanal wählen, URL kopieren; Berechtigung „Webhooks verwalten“).
+  - **In ZenitCast:** Konto anlegen, Plattform Discord, Webhook-URL einfügen. Es werden nur Discord-Adressen akzeptiert.
+  - **Metriken:** keine.
+- **Unklare Zustellung (Bot & Webhook):** Antwortet Discord nicht, nachdem die Nachricht schon gesendet sein kann, schickt ZenitCast sie nicht automatisch noch einmal. Der Termin landet auf `FAILED` mit „Discord hat nicht geantwortet; die Nachricht wurde möglicherweise bereits gesendet. Prüfe den Kanal und sende sie bei Bedarf erneut.“ Schau im Kanal nach und klick nur dann auf **Erneut versuchen**, wenn die Nachricht fehlt.
+- Doku: [DISCORD_BOT.md](DISCORD_BOT.md), [Discord Webhooks](https://discord.com/developers/docs/resources/webhook),
   [Webhooks einrichten](https://support.discord.com/hc/de/articles/228383668)
 
 ### Mastodon
