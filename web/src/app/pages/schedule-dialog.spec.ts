@@ -122,13 +122,18 @@ describe('ScheduleDialog', () => {
     const fake = fakeFetch({
       'GET /api/slots/next': () => jsonResponse({ plannedAt: '2027-01-20T18:00:00Z' }),
       'POST /api/drafts/d1/schedule': () =>
-        jsonResponse([{ id: 'e1', draftId: 'd1', plannedAt: '2027-01-01T00:00:00Z', status: 'DUE' }]),
+        jsonResponse([
+          { id: 'e1', draftId: 'd1', plannedAt: '2027-01-01T00:00:00Z', status: 'DUE' },
+        ]),
     });
     const ref = { close: vi.fn(), disableClose: false };
     TestBed.configureTestingModule({
       providers: [
         { provide: FETCH, useValue: fake.fetch },
-        { provide: DIALOG_DATA, useValue: { draft: { id: 'd1', platform: 'discord', accountId: 'a' } } },
+        {
+          provide: DIALOG_DATA,
+          useValue: { draft: { id: 'd1', platform: 'discord', accountId: 'a' } },
+        },
         { provide: DialogRef, useValue: ref },
       ],
     });
@@ -143,9 +148,7 @@ describe('ScheduleDialog', () => {
     rrule.dispatchEvent(new Event('change'));
     fixture.detectChanges();
 
-    [...el.querySelectorAll('button')]
-      .find((b) => b.textContent?.trim() === 'Sofort')!
-      .click();
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Sofort')!.click();
     fixture.detectChanges();
 
     expect(el.textContent).toContain(
@@ -179,7 +182,10 @@ describe('ScheduleDialog', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: FETCH, useValue: fake.fetch },
-        { provide: DIALOG_DATA, useValue: { draft: { id: 'd1', platform: 'discord', accountId: 'a' } } },
+        {
+          provide: DIALOG_DATA,
+          useValue: { draft: { id: 'd1', platform: 'discord', accountId: 'a' } },
+        },
         { provide: DialogRef, useValue: ref },
       ],
     });
@@ -189,9 +195,7 @@ describe('ScheduleDialog', () => {
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
 
-    [...el.querySelectorAll('button')]
-      .find((b) => b.textContent?.trim() === 'Sofort')!
-      .click();
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Sofort')!.click();
     fixture.detectChanges();
     [...el.querySelectorAll('button')]
       .find((b) => b.textContent?.trim() === 'Jetzt veröffentlichen')!
@@ -204,5 +208,244 @@ describe('ScheduleDialog', () => {
       expect(alert?.textContent).toContain('in den Einstellungen deaktiviert');
     });
     expect(ref.close).not.toHaveBeenCalled();
+  });
+
+  it('sends strictly { immediate: true } even when fixed time and recurrence were filled first', async () => {
+    const fake = fakeFetch({
+      'GET /api/slots/next': () => jsonResponse({ plannedAt: '2027-01-20T18:00:00Z' }),
+      'POST /api/drafts/d1/schedule': () =>
+        jsonResponse([
+          { id: 'e1', draftId: 'd1', plannedAt: '2027-01-01T00:00:00Z', status: 'DUE' },
+        ]),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        {
+          provide: DIALOG_DATA,
+          useValue: { draft: { id: 'd1', platform: 'discord', accountId: 'a' } },
+        },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(ScheduleDialog);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Fester Zeitpunkt')!
+      .click();
+    fixture.detectChanges();
+    const at = el.querySelector('#sched-at') as HTMLInputElement;
+    at.value = '2028-06-01T12:00';
+    at.dispatchEvent(new Event('input'));
+    const rrule = el.querySelector('#sched-rrule') as HTMLSelectElement;
+    rrule.value = 'FREQ=WEEKLY';
+    rrule.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    const until = el.querySelector('#sched-until') as HTMLInputElement;
+    until.value = '2028-12-31T12:00';
+    until.dispatchEvent(new Event('input'));
+    const count = el.querySelector('#sched-count') as HTMLInputElement;
+    count.value = '4';
+    count.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Sofort')!.click();
+    fixture.detectChanges();
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Jetzt veröffentlichen')!
+      .click();
+
+    await vi.waitFor(() => expect(ref.close).toHaveBeenCalled());
+    const post = fake.requests.find((r) => r.method === 'POST')!;
+    const body = JSON.parse(String(post.body));
+    expect(body).toEqual({ immediate: true });
+    expect(Object.keys(body)).toEqual(['immediate']);
+  });
+
+  it('guards immediate publish against double submit and locks mode switching while in flight', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const fake = fakeFetch({
+      'GET /api/slots/next': () => jsonResponse({ plannedAt: '2027-01-20T18:00:00Z' }),
+      'POST /api/drafts/d1/schedule': () => new Promise<Response>((r) => (finish = r)),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        {
+          provide: DIALOG_DATA,
+          useValue: { draft: { id: 'd1', platform: 'discord', accountId: 'a' } },
+        },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(ScheduleDialog);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Sofort')!.click();
+    fixture.detectChanges();
+
+    const submit = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Jetzt veröffentlichen',
+    )!;
+    submit.click();
+    fixture.detectChanges();
+
+    expect(ref.disableClose).toBe(true);
+    expect(el.querySelector('form')?.getAttribute('aria-busy')).toBe('true');
+    const fixedBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Fester Zeitpunkt',
+    )!;
+    expect(fixedBtn.disabled).toBe(true);
+
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(fake.requests.filter((r) => r.method === 'POST').length).toBe(1);
+
+    finish(
+      jsonResponse([{ id: 'e1', draftId: 'd1', plannedAt: '2027-01-01T00:00:00Z', status: 'DUE' }]),
+    );
+    await vi.waitFor(() => expect(ref.close).toHaveBeenCalled());
+    expect(ref.disableClose).toBe(false);
+  });
+
+  it('validates fixed time and maxCount inline and clears errors on edit', async () => {
+    const fake = fakeFetch({ 'GET /api/slots/next': () => jsonResponse({}, 404) });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { draft: { id: 'd1', platform: 'x', accountId: 'a' } } },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(ScheduleDialog);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(el.querySelector('#sched-at')).not.toBeNull();
+    });
+
+    const submit = () =>
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Einplanen')!
+        .click();
+
+    submit();
+    fixture.detectChanges();
+    expect(el.textContent).toContain('Wähle Datum und Uhrzeit.');
+    expect(fake.requests.filter((r) => r.method === 'POST')).toEqual([]);
+
+    const at = el.querySelector('#sched-at') as HTMLInputElement;
+    expect(document.activeElement).toBe(at);
+    at.value = '2020-01-01T10:00';
+    at.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el.textContent).toContain('liegt in der Vergangenheit');
+
+    at.value = '2030-01-01T10:00';
+    at.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el.textContent).not.toContain('liegt in der Vergangenheit');
+
+    const rrule = el.querySelector('#sched-rrule') as HTMLSelectElement;
+    rrule.value = 'FREQ=DAILY';
+    rrule.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    const count = el.querySelector('#sched-count') as HTMLInputElement;
+    count.value = '0';
+    count.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    submit();
+    fixture.detectChanges();
+    expect(el.textContent).toContain('Gib eine ganze Zahl ab 1 ein.');
+    expect(document.activeElement).toBe(count);
+    expect(fake.requests.filter((r) => r.method === 'POST')).toEqual([]);
+  });
+
+  it('shows slot lookup loading state and does not override Sofort if nextSlot fails later', async () => {
+    let rejectSlot!: (r: Response) => void;
+    const fake = fakeFetch({
+      'GET /api/slots/next': () => new Promise<Response>((r) => (rejectSlot = r)),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        {
+          provide: DIALOG_DATA,
+          useValue: { draft: { id: 'd1', platform: 'discord', accountId: 'a' } },
+        },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(ScheduleDialog);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Nächster freier Zeitslot wird ermittelt…');
+
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Sofort')!.click();
+    fixture.detectChanges();
+    expect(el.textContent).toContain('Jetzt veröffentlichen');
+
+    rejectSlot(jsonResponse({}, 404));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    // User chose Sofort explicitly; late 404 must not pull them back to fixed mode.
+    expect(el.querySelector('#sched-at')).toBeNull();
+    expect(el.textContent).toContain('Jetzt veröffentlichen');
+  });
+
+  it('clears stale server errors when switching modes', async () => {
+    const fake = fakeFetch({
+      'GET /api/slots/next': () => jsonResponse({ plannedAt: '2027-01-20T18:00:00Z' }),
+      'POST /api/drafts/d1/schedule': () =>
+        jsonResponse(
+          { error: { code: 'platform_disabled', message: 'Die Plattform ist deaktiviert.' } },
+          409,
+        ),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        {
+          provide: DIALOG_DATA,
+          useValue: { draft: { id: 'd1', platform: 'discord', accountId: 'a' } },
+        },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(ScheduleDialog);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Sofort')!.click();
+    fixture.detectChanges();
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Jetzt veröffentlichen')!
+      .click();
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(el.querySelector('[role="alert"]')?.textContent).toContain('Nicht veröffentlicht');
+    });
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Fester Zeitpunkt')!
+      .click();
+    fixture.detectChanges();
+    expect(el.querySelector('[role="alert"]')).toBeNull();
   });
 });

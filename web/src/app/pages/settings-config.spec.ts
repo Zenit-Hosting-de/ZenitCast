@@ -352,4 +352,75 @@ describe('SettingsConfig', () => {
     expect(platformsBtn.getAttribute('aria-pressed')).toBe('true');
     expect(el.querySelector('h2')?.textContent?.trim()).toBe('Plattformen');
   });
+
+  it('disables editor controls while saving and announces saved status in the live region', async () => {
+    let resolvePut!: (res: Response) => void;
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('general', 1, { llmLogRetentionDays: 90 })]),
+      'GET /api/config/general/history': () => jsonResponse([]),
+      'GET /api/config/general/schema': () => jsonResponse({}),
+      'PUT /api/config/general': () => new Promise<Response>((r) => (resolvePut = r)),
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const ta = el.querySelector('#cfg-json') as HTMLTextAreaElement;
+    const comment = el.querySelector('#cfg-comment') as HTMLInputElement;
+    const btn = (label: string) =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+
+    ta.value = '{"llmLogRetentionDays": 120}';
+    ta.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    btn('Speichern').click();
+    fixture.detectChanges();
+
+    expect(ta.disabled).toBe(true);
+    expect(comment.disabled).toBe(true);
+    expect(btn('Verwerfen').disabled).toBe(true);
+    expect(btn('Formatieren').disabled).toBe(true);
+
+    resolvePut(jsonResponse(doc('general', 2, { llmLogRetentionDays: 120 })));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(ta.disabled).toBe(false);
+    });
+    await settle(fixture);
+
+    expect(el.querySelector('.cfg-status')?.textContent).toContain('Allgemein gespeichert, Version 2');
+  });
+
+  it('shows a conflict alert on 409 and reloads the latest document', async () => {
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('general', 1, { llmLogRetentionDays: 90 })]),
+      'GET /api/config/general': () => jsonResponse(doc('general', 2, { llmLogRetentionDays: 180 })),
+      'GET /api/config/general/history': () => jsonResponse([]),
+      'GET /api/config/general/schema': () => jsonResponse({}),
+      'PUT /api/config/general': () =>
+        jsonResponse({ error: { code: 'conflict', message: 'Veraltet' } }, 409),
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const ta = el.querySelector('#cfg-json') as HTMLTextAreaElement;
+    ta.value = '{"llmLogRetentionDays": 120}';
+    ta.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Speichern')!.click();
+    await settle(fixture);
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'Das Dokument wurde inzwischen geändert',
+    );
+
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Neu laden')!.click();
+    await settle(fixture);
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect((el.querySelector('#cfg-json') as HTMLTextAreaElement).value).toContain(
+      '"llmLogRetentionDays": 180',
+    );
+  });
 });

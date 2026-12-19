@@ -1,6 +1,8 @@
 import {
   Component,
+  Injector,
   OnInit,
+  afterNextRender,
   computed,
   inject,
   input,
@@ -45,10 +47,16 @@ import { resourceValue } from '../shared/resource';
 import {
   AUTH_LABELS,
   DISCORD_CONNECT_MODES,
+  DISCORD_CTA_LABEL_MAX,
+  DISCORD_CTA_LABEL_WARN_AT,
+  DISCORD_DISPLAY_NAME_MAX,
+  DISCORD_THREAD_TEMPLATE_MAX,
   DiscordConnectMode,
   SetupSetting,
   discordAccountMeta,
+  discordEmbedColorFeedback,
   guideRef,
+  normalizeDiscordEmbedColor,
   platformSetup,
 } from './account-setup';
 import { OAuthClientForm, browserOrigin, redirectWarning } from './oauth-client-form';
@@ -92,6 +100,48 @@ function isHttpsUrl(value: string): boolean {
   ],
   styles: [
     `
+      .acc-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-1) var(--space-2);
+        margin-block-start: var(--space-1);
+      }
+      .acc-meta-detail {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      table.acc-table .acc-name-cell {
+        white-space: normal;
+        min-width: 12ch;
+      }
+      .acc-account-name {
+        overflow-wrap: anywhere;
+      }
+      .acc-table-actions {
+        justify-content: flex-end;
+      }
+      .acc-field-stack {
+        display: grid;
+        min-width: 0;
+        flex: 1 1 24ch;
+      }
+      .acc-field-feedback {
+        margin: 0;
+        color: var(--text-muted);
+      }
+      .acc-field-feedback--spaced {
+        margin-block-start: var(--space-1);
+      }
+      .acc-field-feedback--valid {
+        color: var(--success);
+      }
+      .acc-field-feedback--warning {
+        color: var(--warning);
+      }
+      .acc-field-feedback--invalid {
+        color: var(--danger);
+      }
       .acc-toggle-row {
         display: flex;
         align-items: center;
@@ -103,10 +153,23 @@ function isHttpsUrl(value: string): boolean {
         display: grid;
         gap: var(--space-1);
         color: var(--text);
+        min-width: 0;
+        flex: 1 1 20ch;
       }
       .acc-toggle-hint {
         color: var(--text-muted);
-        font-size: 0.875rem;
+      }
+      @media (max-width: 40rem) {
+        table.acc-table th,
+        table.acc-table td {
+          padding: var(--space-2) var(--space-3);
+        }
+        table.acc-table td {
+          vertical-align: top;
+        }
+        .acc-table-actions button {
+          min-height: var(--control-md);
+        }
       }
     `,
   ],
@@ -144,7 +207,7 @@ function isHttpsUrl(value: string): boolean {
           }
         } @else {
           <z-table-container ariaLabel="Konten">
-            <table zTable>
+            <table zTable class="acc-table">
               <thead>
                 <tr>
                   <th>Name</th>
@@ -157,16 +220,16 @@ function isHttpsUrl(value: string): boolean {
               <tbody>
                 @for (a of resourceValue(accounts) ?? []; track a.id) {
                   <tr>
-                    <td>
-                      <div>{{ a.displayName }}</div>
+                    <td class="acc-name-cell">
+                      <div class="acc-account-name">{{ a.displayName }}</div>
                       @if (a.platform === 'discord') {
                         @let meta = discordMeta(a);
-                        <div class="app-row">
+                        <div class="acc-meta">
                           <z-badge [status]="meta.isBot ? 'info' : 'neutral'">
                             {{ meta.label }}
                           </z-badge>
                           @if (meta.detail) {
-                            <span class="z-muted">{{ meta.detail }}</span>
+                            <span class="z-muted acc-meta-detail">{{ meta.detail }}</span>
                           }
                         </div>
                       }
@@ -182,14 +245,20 @@ function isHttpsUrl(value: string): boolean {
                     </td>
                     <td>
                       @if (isAdmin()) {
-                        <div class="app-actions">
+                        <div class="app-actions acc-table-actions">
                           @if (isDiscordBotAccount(a)) {
                             <button
                               zBtn="secondary"
                               size="sm"
                               type="button"
-                              [attr.aria-label]="'Einstellungen für ' + a.displayName + ' bearbeiten'"
+                              [id]="'acc-ds-btn-' + a.id"
+                              [attr.aria-label]="
+                                'Einstellungen für ' + a.displayName + ' bearbeiten'
+                              "
                               [attr.aria-expanded]="editingDiscordAccount()?.id === a.id"
+                              [attr.aria-controls]="
+                                editingDiscordAccount()?.id === a.id ? 'acc-ds-panel' : null
+                              "
                               (click)="openDiscordSettings(a)"
                             >
                               Einstellungen
@@ -227,9 +296,11 @@ function isHttpsUrl(value: string): boolean {
 
       @if (isAdmin() && editingDiscordAccount(); as editAcc) {
         <z-panel
+          id="acc-ds-panel"
           [title]="'Einstellungen: ' + editAcc.displayName"
           headingLevel="2"
           data-testid="discord-settings-panel"
+          (keydown.escape)="onDiscordSettingsEscape($event)"
         >
           <form
             class="app-form"
@@ -244,7 +315,7 @@ function isHttpsUrl(value: string): boolean {
               <input
                 zInput
                 id="acc-ds-name"
-                maxlength="200"
+                [attr.maxlength]="displayNameMax"
                 [invalid]="!!dsFieldErrors()['displayName']"
                 [value]="dsDisplayName()"
                 (input)="dsDisplayName.set($any($event.target).value); clearDsError('displayName')"
@@ -254,7 +325,7 @@ function isHttpsUrl(value: string): boolean {
             <div class="acc-toggle-row">
               <div class="acc-toggle-label">
                 <span id="acc-ds-embed-label">Rich Embed</span>
-                <span class="acc-toggle-hint">
+                <span class="acc-toggle-hint body-sm">
                   Sendet Beiträge als formatierte Karte mit Titel, Bild und Footer.
                 </span>
               </div>
@@ -265,28 +336,48 @@ function isHttpsUrl(value: string): boolean {
               />
             </div>
 
-            <z-field
-              label="Embed-Farbe (optional)"
-              for="acc-ds-color"
-              hint="Hex-Format #RRGGBB, leer lassen für den Standard."
-              [error]="dsFieldErrors()['embedColor'] ?? ''"
-            >
-              <input
-                zInput
-                mono
-                id="acc-ds-color"
-                placeholder="#5865F2"
-                [invalid]="!!dsFieldErrors()['embedColor']"
-                [value]="dsEmbedColor()"
-                (input)="dsEmbedColor.set($any($event.target).value); clearDsError('embedColor')"
-              />
-            </z-field>
+            <div class="acc-field-stack">
+              <z-field
+                label="Embed-Farbe (optional)"
+                for="acc-ds-color"
+                hint="Hex-Format #RRGGBB, leer lassen für den Standard."
+                [error]="dsFieldErrors()['embedColor'] ?? ''"
+              >
+                <input
+                  zInput
+                  mono
+                  id="acc-ds-color"
+                  placeholder="#5865F2"
+                  autocomplete="off"
+                  spellcheck="false"
+                  [invalid]="
+                    !!dsFieldErrors()['embedColor'] || dsEmbedColorState().status === 'invalid'
+                  "
+                  [value]="dsEmbedColor()"
+                  (input)="dsEmbedColor.set($any($event.target).value); clearDsError('embedColor')"
+                />
+              </z-field>
+              <p
+                class="acc-field-feedback caption"
+                [class.acc-field-feedback--spaced]="
+                  !dsFieldErrors()['embedColor'] && !!dsEmbedColorState().message
+                "
+                [class.acc-field-feedback--valid]="dsEmbedColorState().status === 'valid'"
+                [class.acc-field-feedback--invalid]="dsEmbedColorState().status === 'invalid'"
+                aria-live="polite"
+                data-testid="ds-embed-color-hint"
+              >
+                @if (!dsFieldErrors()['embedColor'] && dsEmbedColorState().message) {
+                  {{ dsEmbedColorState().message }}
+                }
+              </p>
+            </div>
 
             @if (dsChannelType() === 'announcement') {
               <div class="acc-toggle-row">
                 <div class="acc-toggle-label">
                   <span id="acc-ds-crosspost-label">Auto-Crosspost</span>
-                  <span class="acc-toggle-hint">
+                  <span class="acc-toggle-hint body-sm">
                     Veröffentlicht Beiträge in Announcement-Kanälen automatisch an Follower-Server.
                   </span>
                 </div>
@@ -302,7 +393,7 @@ function isHttpsUrl(value: string): boolean {
               <div class="acc-toggle-row">
                 <div class="acc-toggle-label">
                   <span id="acc-ds-thread-label">Auto-Thread</span>
-                  <span class="acc-toggle-hint">
+                  <span class="acc-toggle-hint body-sm">
                     Eröffnet unter jedem Post automatisch einen Diskussions-Thread.
                   </span>
                 </div>
@@ -324,7 +415,7 @@ function isHttpsUrl(value: string): boolean {
                 <input
                   zInput
                   id="acc-ds-thread-tpl"
-                  maxlength="100"
+                  [attr.maxlength]="threadTemplateMax"
                   [invalid]="!!dsFieldErrors()['threadNameTemplate']"
                   [value]="dsThreadNameTemplate()"
                   (input)="
@@ -334,27 +425,40 @@ function isHttpsUrl(value: string): boolean {
                 />
               </z-field>
 
-              <z-field
-                label="CTA-Button-Text (optional)"
-                for="acc-ds-cta"
-                hint="Erscheint als Link-Button, wenn der Post eine URL enthält."
-                [error]="dsFieldErrors()['ctaLabel'] ?? ''"
-              >
-                <input
-                  zInput
-                  id="acc-ds-cta"
-                  maxlength="80"
-                  [invalid]="!!dsFieldErrors()['ctaLabel']"
-                  [value]="dsCtaLabel()"
-                  (input)="dsCtaLabel.set($any($event.target).value); clearDsError('ctaLabel')"
-                />
-              </z-field>
+              <div class="acc-field-stack">
+                <z-field
+                  label="CTA-Button-Text (optional)"
+                  for="acc-ds-cta"
+                  hint="Erscheint als Link-Button, wenn der Post eine URL enthält."
+                  [error]="dsFieldErrors()['ctaLabel'] ?? ''"
+                >
+                  <input
+                    zInput
+                    id="acc-ds-cta"
+                    [attr.maxlength]="ctaLabelMax"
+                    [invalid]="!!dsFieldErrors()['ctaLabel']"
+                    [value]="dsCtaLabel()"
+                    (input)="dsCtaLabel.set($any($event.target).value); clearDsError('ctaLabel')"
+                  />
+                </z-field>
+                <p
+                  class="acc-field-feedback acc-field-feedback--spaced caption z-mono"
+                  [class.acc-field-feedback--warning]="
+                    dsCtaLabelLength() >= ctaLabelWarnAt && dsCtaLabelLength() <= ctaLabelMax
+                  "
+                  [class.acc-field-feedback--invalid]="dsCtaLabelLength() > ctaLabelMax"
+                  aria-live="polite"
+                  data-testid="ds-cta-counter"
+                >
+                  {{ dsCtaLabelLength() }} / {{ ctaLabelMax }} Zeichen
+                </p>
+              </div>
             </div>
 
             <div class="acc-toggle-row">
               <div class="acc-toggle-label">
                 <span id="acc-ds-everyone-label">Erlaube &#64;everyone/&#64;here</span>
-                <span class="acc-toggle-hint">
+                <span class="acc-toggle-hint body-sm">
                   Standardmäßig deaktiviert zum Schutz vor ungewollten Massen-Pings.
                 </span>
               </div>
@@ -618,10 +722,12 @@ function isHttpsUrl(value: string): boolean {
 export class AccountsPage implements OnInit {
   private readonly api = inject(Api);
   private readonly dialog = inject(ZDialog);
+  private readonly injector = inject(Injector);
   private readonly toast = inject(ZToast);
   private readonly session = inject(Session);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
+  private dsTriggerAccountId: string | null = null;
 
   /** Query parameters set by the OAuth callback redirect; read once, then removed from the URL. */
   readonly error = input<string>();
@@ -643,6 +749,14 @@ export class AccountsPage implements OnInit {
   protected readonly dsThreadNameTemplate = signal('');
   protected readonly dsCtaLabel = signal('');
   protected readonly dsAllowEveryoneMentions = signal(false);
+  protected readonly displayNameMax = DISCORD_DISPLAY_NAME_MAX;
+  protected readonly threadTemplateMax = DISCORD_THREAD_TEMPLATE_MAX;
+  protected readonly ctaLabelMax = DISCORD_CTA_LABEL_MAX;
+  protected readonly ctaLabelWarnAt = DISCORD_CTA_LABEL_WARN_AT;
+  protected readonly dsEmbedColorState = computed(() =>
+    discordEmbedColorFeedback(this.dsEmbedColor()),
+  );
+  protected readonly dsCtaLabelLength = computed(() => this.dsCtaLabel().length);
   protected readonly dsSaving = signal(false);
   protected readonly dsFormError = signal('');
   protected readonly dsFieldErrors = signal<Record<string, string>>({});
@@ -756,6 +870,7 @@ export class AccountsPage implements OnInit {
 
   protected openDiscordSettings(account: PlatformAccount): void {
     const s = account.settings ?? {};
+    this.dsTriggerAccountId = account.id;
     this.editingDiscordAccount.set(account);
     this.dsChannelType.set(typeof s['channelType'] === 'string' ? s['channelType'].trim() : '');
     this.dsDisplayName.set(account.displayName);
@@ -770,12 +885,38 @@ export class AccountsPage implements OnInit {
     this.dsAllowEveryoneMentions.set(Boolean(s['allowEveryoneMentions']));
     this.dsFormError.set('');
     this.dsFieldErrors.set({});
+    afterNextRender(
+      () => {
+        const inputEl = globalThis.document?.getElementById('acc-ds-name');
+        inputEl?.scrollIntoView?.({ block: 'nearest' });
+        inputEl?.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
-  protected closeDiscordSettings(): void {
+  protected closeDiscordSettings(restoreFocus = true): void {
+    const returnAccountId = this.dsTriggerAccountId;
+    this.dsTriggerAccountId = null;
     this.editingDiscordAccount.set(null);
     this.dsFormError.set('');
     this.dsFieldErrors.set({});
+    if (restoreFocus && returnAccountId) {
+      afterNextRender(
+        () => {
+          globalThis.document?.getElementById(`acc-ds-btn-${returnAccountId}`)?.focus();
+        },
+        { injector: this.injector },
+      );
+    }
+  }
+
+  protected onDiscordSettingsEscape(event: Event): void {
+    if (this.dsSaving()) {
+      return;
+    }
+    event.stopPropagation();
+    this.closeDiscordSettings(true);
   }
 
   protected clearDsError(key: string): void {
@@ -794,34 +935,42 @@ export class AccountsPage implements OnInit {
       return;
     }
     const displayName = this.dsDisplayName().trim();
-    const embedColor = this.dsEmbedColor().trim();
+    const normalizedColor = normalizeDiscordEmbedColor(this.dsEmbedColor());
     const threadNameTemplate = this.dsThreadNameTemplate().trim();
     const ctaLabel = this.dsCtaLabel().trim();
     const errors: Record<string, string> = {};
     if (!displayName) {
       errors['displayName'] = 'Gib einen Anzeigenamen ein.';
-    } else if (displayName.length > 200) {
-      errors['displayName'] = 'Maximal 200 Zeichen erlaubt.';
+    } else if (displayName.length > DISCORD_DISPLAY_NAME_MAX) {
+      errors['displayName'] = `Maximal ${DISCORD_DISPLAY_NAME_MAX} Zeichen erlaubt.`;
     }
-    if (embedColor && !/^#?[0-9a-fA-F]{6}$/.test(embedColor)) {
+    if (normalizedColor === null) {
       errors['embedColor'] = 'Nutze das Hex-Format #RRGGBB.';
     }
-    if (threadNameTemplate.length > 100) {
-      errors['threadNameTemplate'] = 'Maximal 100 Zeichen erlaubt.';
+    if (threadNameTemplate.length > DISCORD_THREAD_TEMPLATE_MAX) {
+      errors['threadNameTemplate'] = `Maximal ${DISCORD_THREAD_TEMPLATE_MAX} Zeichen erlaubt.`;
     }
-    if (ctaLabel.length > 80) {
-      errors['ctaLabel'] = 'Maximal 80 Zeichen erlaubt.';
+    if (ctaLabel.length > DISCORD_CTA_LABEL_MAX) {
+      errors['ctaLabel'] = `Maximal ${DISCORD_CTA_LABEL_MAX} Zeichen erlaubt.`;
     }
     if (Object.keys(errors).length > 0) {
       this.dsFieldErrors.set(errors);
       this.dsFormError.set('');
+      const firstInvalidId = errors['displayName']
+        ? 'acc-ds-name'
+        : errors['embedColor']
+          ? 'acc-ds-color'
+          : errors['threadNameTemplate']
+            ? 'acc-ds-thread-tpl'
+            : 'acc-ds-cta';
+      globalThis.document?.getElementById(firstInvalidId)?.focus();
       return;
     }
 
     const patch: DiscordAccountSettingsPatch = {
       displayName,
       useEmbed: this.dsUseEmbed(),
-      embedColor,
+      embedColor: normalizedColor ?? '',
       threadNameTemplate,
       ctaLabel,
       allowEveryoneMentions: this.dsAllowEveryoneMentions(),
@@ -1035,7 +1184,7 @@ export class AccountsPage implements OnInit {
         try {
           await this.api.deleteAccount(account.id);
           if (this.editingDiscordAccount()?.id === account.id) {
-            this.closeDiscordSettings();
+            this.closeDiscordSettings(false);
           }
           this.toast.success(`Konto ${account.displayName} getrennt`);
           this.accounts.reload();

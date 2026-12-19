@@ -228,7 +228,9 @@ describe('SchedulePage actions', () => {
     const stale = new ApiError(409, 'invalid_transition', 'Der Termin kann nicht geändert werden.');
     const { click, sent, toast } = await renderPage('REVIEWER', {}, { open: { error: stale } });
     await click('Verschieben');
-    expect(toast.error).toHaveBeenCalledWith('Der Termin kann nicht geändert werden.');
+    expect(toast.error).toHaveBeenCalledWith(
+      'Diese Aktion ist im aktuellen Zustand nicht möglich. Die Seite zeigt jetzt den aktuellen Stand.',
+    );
     expect(sent('GET', '/api/schedule').length).toBe(2);
   });
 
@@ -249,7 +251,9 @@ describe('SchedulePage actions', () => {
         ),
     });
     await click('Absagen');
-    expect(toast.error).toHaveBeenCalledWith('Schon veröffentlicht.');
+    expect(toast.error).toHaveBeenCalledWith(
+      'Diese Aktion ist im aktuellen Zustand nicht möglich. Die Seite zeigt jetzt den aktuellen Stand.',
+    );
     expect(sent('GET', '/api/schedule').length).toBe(2);
   });
 
@@ -355,17 +359,24 @@ describe('SlotDialog validation', () => {
     return { el, type, save, ref, requests: fake.requests };
   }
 
-  it('needs a platform and a time', async () => {
+  it('needs a platform, a time, and a non-empty timezone', async () => {
     const noPlatform = open({}, []);
     await noPlatform.save();
     expect(noPlatform.el.textContent).toContain('Wähle Plattform und Uhrzeit.');
     expect(noPlatform.requests).toEqual([]);
     TestBed.resetTestingModule();
 
+    const noTime = open({});
+    noTime.type('slot-time', '');
+    await noTime.save();
+    expect(noTime.el.textContent).toContain('Wähle Plattform und Uhrzeit.');
+    expect(noTime.requests).toEqual([]);
+    TestBed.resetTestingModule();
+
     const { el, type, save, requests } = open({});
-    type('slot-time', '');
+    type('slot-tz', '   ');
     await save();
-    expect(el.textContent).toContain('Wähle Plattform und Uhrzeit.');
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Gib eine Zeitzone an.');
     expect(requests).toEqual([]);
   });
 
@@ -597,5 +608,120 @@ describe('SchedulePage publication links and errors', () => {
     const row = el.querySelector('table[zTable] tbody tr')!;
     expect(row.textContent).toContain('Fällig');
     expect(row.textContent).toContain('Wird gesendet');
+  });
+});
+
+describe('SchedulePage calendar view and loading/error states', () => {
+  it('switches between list and day-grouped calendar views with accessible sections and actions', async () => {
+    const first = {
+      ...scheduled('cal1', 'PLANNED'),
+      plannedAt: '2026-12-08T09:00:00Z',
+      recurrenceId: 'rec-1',
+    };
+    const second = {
+      ...scheduled('cal2', 'FAILED'),
+      plannedAt: '2026-12-09T14:30:00Z',
+      publication: {
+        id: 'pub-cal2',
+        scheduleEntryId: 'cal2',
+        draftId: 'd-cal2',
+        platform: 'mastodon',
+        accountId: 'a1',
+        status: 'FAILED' as const,
+        attempts: 2,
+        lastError: 'Rate Limit erreicht.',
+        createdAt: '2026-12-09T14:30:00Z',
+      },
+    };
+    const { fixture, el, buttons } = await renderPage('REVIEWER', {
+      'GET /api/schedule': () => jsonResponse([first, second]),
+    });
+
+    const terminePanel = el.querySelector('z-panel')!;
+    expect(terminePanel.querySelector('table[zTable]')).toBeTruthy();
+    expect(el.querySelector('.sched-calendar')).toBeNull();
+
+    buttons('Kalender')[0].click();
+    await settle(fixture);
+
+    expect(terminePanel.querySelector('table[zTable]')).toBeNull();
+    const calendar = el.querySelector('[role="region"][aria-label="Termine als Kalender"]')!;
+    expect(calendar).toBeTruthy();
+
+    const sections = [...calendar.querySelectorAll('section.sched-day')];
+    expect(sections.length).toBe(2);
+    for (const section of sections) {
+      const labelledBy = section.getAttribute('aria-labelledby');
+      expect(labelledBy).toBeTruthy();
+      expect(section.querySelector(`#${labelledBy}`)?.tagName).toBe('H3');
+    }
+
+    const text = calendar.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(text).toContain('wiederholt');
+    expect(text).toContain('Geplant');
+    expect(text).toContain('Fehlgeschlagen');
+    expect(text).toContain('Rate Limit erreicht.');
+    expect(text).toContain('Verschieben');
+    expect(text).toContain('Absagen');
+    expect(text).toContain('Erneut versuchen');
+
+    buttons('Liste')[0].click();
+    await settle(fixture);
+    expect(terminePanel.querySelector('table[zTable]')).toBeTruthy();
+  });
+
+  it('shows accessible loading states for entries and slots without flashing empty state', async () => {
+    let resolveSchedule!: (r: Response) => void;
+    let resolveSlots!: (r: Response) => void;
+    const fake = fakeFetch({
+      'GET /api/schedule': () => new Promise<Response>((r) => (resolveSchedule = r)),
+      'GET /api/slots': () => new Promise<Response>((r) => (resolveSlots = r)),
+      'GET /api/platforms': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(admin);
+    const fixture = TestBed.createComponent(SchedulePage);
+    fixture.detectChanges();
+    await Promise.resolve();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const statuses = [...el.querySelectorAll('[role="status"]')].map((n) => n.textContent?.trim());
+    expect(statuses).toContain('Termine werden geladen');
+    expect(statuses).toContain('Zeitslots werden geladen');
+    expect(el.textContent).not.toContain('Keine Zeitslots');
+
+    resolveSchedule(jsonResponse([]));
+    resolveSlots(jsonResponse([]));
+    await settle(fixture);
+    expect(el.textContent).toContain('Keine Termine im Zeitraum');
+    expect(el.textContent).toContain('Keine Zeitslots');
+  });
+
+  it('shows a retryable error state when entries fail to load', async () => {
+    let failedOnce = true;
+    const { fixture, el, sent } = await renderPage('REVIEWER', {
+      'GET /api/schedule': () => {
+        if (failedOnce) {
+          failedOnce = false;
+          return jsonResponse({ error: { code: 'internal', message: 'Datenbank offline.' } }, 500);
+        }
+        return jsonResponse([scheduled('ok1', 'PLANNED')]);
+      },
+    });
+
+    const alert = el.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Datenbank offline.');
+    const retryBtn = [...alert!.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Erneut versuchen'),
+    )!;
+    retryBtn.click();
+    await settle(fixture);
+
+    expect(sent('GET', '/api/schedule').length).toBe(2);
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(el.textContent).toContain('Text ok1');
   });
 });

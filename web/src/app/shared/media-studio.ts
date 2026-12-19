@@ -251,6 +251,9 @@ function formatFileSize(bytes: number): string {
         background: var(--surface);
         min-width: 0;
       }
+      .ms-card--selected {
+        border-color: var(--success);
+      }
       .ms-preview {
         display: grid;
         place-items: center;
@@ -306,20 +309,45 @@ function formatFileSize(bytes: number): string {
       }
       .ms-progress-track {
         inline-size: 100%;
-        block-size: 0.375rem;
+        block-size: 0.5rem;
+        border: 0.0625rem solid var(--border-control);
         border-radius: var(--radius-full);
-        background: var(--surface-sunken, var(--surface-hover));
+        background: var(--bg);
         overflow: hidden;
       }
       .ms-progress-fill {
         block-size: 100%;
         border-radius: var(--radius-full);
         background: var(--accent);
-        transition: inline-size 0.25s ease;
       }
       .ms-progress-fill--indeterminate {
         inline-size: 35%;
-        opacity: 0.65;
+        opacity: 0.75;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .ms-card {
+          transition: border-color 0.15s ease;
+        }
+        .ms-progress-fill {
+          transition: inline-size 0.25s ease;
+        }
+        .ms-progress-fill--indeterminate {
+          animation: ms-progress-slide 1.4s ease-in-out infinite;
+        }
+        .ms-dropzone {
+          transition:
+            border-color 0.15s ease,
+            background-color 0.15s ease,
+            color 0.15s ease;
+        }
+      }
+      @keyframes ms-progress-slide {
+        0% {
+          transform: translateX(-100%);
+        }
+        100% {
+          transform: translateX(300%);
+        }
       }
       .ms-progress-meta {
         display: flex;
@@ -380,24 +408,67 @@ function formatFileSize(bytes: number): string {
         gap: var(--space-3);
       }
       .ms-dropzone {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-3);
+        display: grid;
+        gap: var(--space-2);
         padding: var(--space-3) var(--space-4);
-        border: 0.0625rem dashed var(--border);
+        border: 0.125rem dashed var(--border-control);
         border-radius: var(--radius-md);
         background: var(--surface-raised);
         color: var(--text-muted);
       }
+      .ms-dropzone:hover:not(.ms-dropzone--uploading) {
+        border-color: var(--text-muted);
+        color: var(--text);
+      }
       .ms-dropzone--active {
+        border-style: solid;
         border-color: var(--accent);
         background: var(--accent-subtle);
+        color: var(--text);
+        outline: 0.125rem solid var(--accent);
+        outline-offset: 0.125rem;
+      }
+      .ms-dropzone--uploading {
+        border-style: solid;
+        border-color: var(--info);
+        background: var(--info-subtle);
+        color: var(--text);
+      }
+      .ms-dropzone--error {
+        border-style: solid;
+        border-color: var(--danger);
+        background: var(--danger-subtle);
         color: var(--text);
       }
       .ms-dropzone:focus-within {
         outline: 0.125rem solid var(--focus);
         outline-offset: 0.125rem;
+      }
+      .ms-dropzone-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-3);
+      }
+      .ms-dropzone-icon {
+        color: var(--accent-text);
+        flex-shrink: 0;
+      }
+      .ms-dropzone-hint {
+        color: inherit;
+      }
+      .ms-dropzone-status {
+        margin: 0;
+        color: var(--text);
+      }
+      .ms-toggle-wrap {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+      .ms-toggle-hint {
+        color: var(--text-muted);
       }
       .ms-mux-row {
         display: grid;
@@ -1088,6 +1159,10 @@ function formatFileSize(bytes: number): string {
             <div
               class="ms-dropzone"
               [class.ms-dropzone--active]="dragActive()"
+              [class.ms-dropzone--uploading]="uploading()"
+              [class.ms-dropzone--error]="uploadFeedback()?.kind === 'error'"
+              [attr.data-drag-active]="dragActive() ? 'true' : null"
+              [attr.aria-busy]="uploading() ? 'true' : null"
               role="region"
               aria-label="Mediendatei hochladen oder hier ablegen"
               (dragenter)="onDragEnter($event)"
@@ -1095,24 +1170,46 @@ function formatFileSize(bytes: number): string {
               (dragleave)="onDragLeave($event)"
               (drop)="onDrop($event)"
             >
-              <button
-                zBtn="secondary"
-                type="button"
-                [loading]="uploading()"
-                [disabled]="uploading()"
-                (click)="fileInput.click()"
+              <div class="ms-dropzone-row">
+                <z-icon
+                  class="ms-dropzone-icon"
+                  [name]="dragActive() ? 'cloud_upload' : 'upload_file'"
+                  size="md"
+                  aria-hidden="true"
+                />
+                <button
+                  zBtn="secondary"
+                  type="button"
+                  [loading]="uploading()"
+                  [disabled]="uploading()"
+                  aria-describedby="ms-upload-hint"
+                  (click)="fileInput.click()"
+                >
+                  Datei hochladen
+                </button>
+                <span id="ms-upload-hint" class="app-text ms-dropzone-hint">
+                  @if (dragActive()) {
+                    <strong>Datei jetzt ablegen, um sie hochzuladen</strong>
+                  } @else {
+                    oder Bild-, Video- bzw. Audiodatei hierher ziehen
+                  }
+                </span>
+              </div>
+              <p
+                class="app-text ms-dropzone-status"
+                [class.z-visually-hidden]="!dropzoneStatusText()"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
               >
-                Datei hochladen
-              </button>
-              <span class="app-text z-subtle">
-                oder Bild-, Video- bzw. Audiodatei hierher ziehen
-              </span>
+                {{ dropzoneStatusText() }}
+              </p>
               <input
                 #fileInput
                 type="file"
                 hidden
                 accept="image/*,video/*,audio/*"
-                aria-label="Mediendatei hochladen"
+                aria-label="Mediendatei auswählen"
                 (change)="uploadFile($any($event.target))"
               />
             </div>
@@ -1147,7 +1244,15 @@ function formatFileSize(bytes: number): string {
             Hinweis: Das erste fertige Medium wird für die Veröffentlichung automatisch ausgewählt.
             Über „Für Post verwenden“ kannst du die Auswahl jederzeit anpassen.
           </p>
-          <p class="z-visually-hidden" role="status">{{ statusAnnouncement() }}</p>
+          <p class="z-visually-hidden" role="status" aria-live="polite" aria-atomic="true">{{
+            statusAnnouncement()
+          }}</p>
+          <p
+            class="z-visually-hidden ms-selection-announcement"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          >{{ selectionAnnouncement() }}</p>
 
           @if (mediaRes.error()) {
             <app-load-error
@@ -1164,7 +1269,11 @@ function formatFileSize(bytes: number): string {
           } @else {
             <div class="ms-gallery">
               @for (a of assets(); track a.id; let idx = $index) {
-                <article class="ms-card" [attr.aria-label]="cardLabel(a)">
+                <article
+                  class="ms-card"
+                  [class.ms-card--selected]="a.status === 'ready' && a.selected"
+                  [attr.aria-label]="cardLabel(a)"
+                >
                   <div class="ms-preview">
                     @if (a.status === 'ready') {
                       @if (a.kind === 'image') {
@@ -1218,6 +1327,7 @@ function formatFileSize(bytes: number): string {
                               aria-valuemin="0"
                               aria-valuemax="100"
                               [attr.aria-valuenow]="pct"
+                              [attr.aria-valuetext]="progressValueText(a, pct)"
                               [attr.aria-label]="progressLabel(a)"
                             >
                               <div class="ms-progress-fill" [style.inline-size.%]="pct"></div>
@@ -1234,6 +1344,7 @@ function formatFileSize(bytes: number): string {
                               role="progressbar"
                               aria-valuemin="0"
                               aria-valuemax="100"
+                              [attr.aria-valuetext]="progressValueText(a, null)"
                               [attr.aria-label]="progressLabel(a)"
                             >
                               <div
@@ -1373,13 +1484,22 @@ function formatFileSize(bytes: number): string {
                       >
                         Alt-Text speichern
                       </button>
-                      <z-checkbox
-                        [checked]="a.selected"
-                        [disabled]="togglingId() === a.id"
-                        (checkedChange)="toggleSelected(a, $event)"
+                      <span
+                        class="ms-toggle-wrap"
+                        [attr.aria-busy]="togglingId() === a.id ? 'true' : null"
                       >
-                        Für Post verwenden
-                      </z-checkbox>
+                        <z-checkbox
+                          [checked]="a.selected"
+                          [disabled]="togglingId() === a.id"
+                          [ariaLabel]="selectCheckboxLabel(a)"
+                          (checkedChange)="toggleSelected(a, $event)"
+                        >
+                          Für Post verwenden
+                        </z-checkbox>
+                        @if (togglingId() === a.id) {
+                          <span class="app-text ms-toggle-hint">Wird aktualisiert …</span>
+                        }
+                      </span>
                     </div>
                     <div class="ms-card-actions">
                       @if (a.status === 'failed') {
@@ -1544,6 +1664,10 @@ export class MediaStudio {
   protected readonly quickTesting = signal(false);
   protected readonly uploading = signal(false);
   protected readonly dragActive = signal(false);
+  protected readonly uploadFeedback = signal<{
+    kind: 'info' | 'success' | 'error';
+    text: string;
+  } | null>(null);
   protected readonly savingAltId = signal<string | null>(null);
   protected readonly togglingId = signal<string | null>(null);
   protected readonly deletingId = signal<string | null>(null);
@@ -1551,6 +1675,7 @@ export class MediaStudio {
   protected readonly muxingId = signal<string | null>(null);
   protected readonly liveStreamActive = signal(false);
   private readonly statusMessage = signal('');
+  protected readonly selectionAnnouncement = signal('');
 
   // Per-asset inline Alt-Text drafts and standalone mux audio selections
   private readonly altDrafts = signal<Record<string, string>>({});
@@ -1637,6 +1762,13 @@ export class MediaStudio {
       return `${pending} ${pending === 1 ? 'Medium wird' : 'Medien werden'} derzeit erstellt.`;
     }
     return this.statusMessage();
+  });
+
+  protected readonly dropzoneStatusText = computed(() => {
+    if (this.dragActive()) {
+      return 'Ablegebereich aktiv – Bild-, Video- oder Audiodatei ablegen.';
+    }
+    return this.uploadFeedback()?.text ?? '';
   });
 
   protected readonly ffmpegAvailable = computed(
@@ -1956,7 +2088,17 @@ export class MediaStudio {
   }
 
   protected progressLabel(asset: MediaAsset): string {
-    return `Fortschritt: ${this.stageLabel(asset)}`;
+    const subject = asset.altText?.trim()
+      ? `${this.kindLabel(asset.kind)} „${asset.altText.trim()}“`
+      : this.kindLabel(asset.kind);
+    return `Fortschritt für ${subject}: ${this.stageLabel(asset)}`;
+  }
+
+  protected progressValueText(asset: MediaAsset, pct: number | null): string {
+    if (pct !== null) {
+      return `${pct}\u00a0%, ${this.stageLabel(asset)}`;
+    }
+    return `${this.stageLabel(asset)}, läuft seit ${this.elapsedSeconds(asset)}\u00a0s`;
   }
 
   protected errorHint(error?: string): ActionableErrorHint | null {
@@ -2410,12 +2552,24 @@ export class MediaStudio {
 
   protected onDragEnter(event: DragEvent): void {
     event.preventDefault();
+    if (this.uploading()) {
+      return;
+    }
+    if (this.uploadFeedback()?.kind === 'error') {
+      this.uploadFeedback.set(null);
+    }
     this.dragDepth += 1;
     this.dragActive.set(true);
   }
 
   protected onDragOver(event: DragEvent): void {
     event.preventDefault();
+    if (this.uploading()) {
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = 'none';
+      }
+      return;
+    }
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect = 'copy';
     }
@@ -2436,6 +2590,9 @@ export class MediaStudio {
     event.preventDefault();
     this.dragDepth = 0;
     this.dragActive.set(false);
+    if (this.uploading()) {
+      return;
+    }
     const file = event.dataTransfer?.files?.[0];
     if (!file) {
       return;
@@ -2458,22 +2615,29 @@ export class MediaStudio {
     }
     const mime = file.type.toLowerCase();
     if (!mime.startsWith('image/') && !mime.startsWith('video/') && !mime.startsWith('audio/')) {
-      this.toast.error(
-        `Dateityp „${file.type || file.name}“ wird nicht unterstützt. Erlaubt sind Bild-, Video- oder Audiodateien.`,
-      );
+      const msg = `Dateityp „${file.type || file.name}“ wird nicht unterstützt. Erlaubt sind Bild-, Video- oder Audiodateien.`;
+      this.uploadFeedback.set({ kind: 'error', text: msg });
+      this.toast.error(msg);
       return;
     }
     this.uploading.set(true);
+    this.uploadFeedback.set({ kind: 'info', text: `Datei „${file.name}“ wird hochgeladen …` });
     try {
       await this.api.uploadMedia(this.draftId(), file, {
         filename: file.name,
         altText: this.altText().trim() || undefined,
       });
+      this.uploadFeedback.set({
+        kind: 'success',
+        text: `Datei „${file.name}“ wurde hochgeladen.`,
+      });
       this.toast.success(`Datei „${file.name}“ hochgeladen`);
       this.mediaRes.reload();
       this.mediaChanged.emit();
     } catch (e) {
-      this.toast.error(`Upload fehlgeschlagen: ${actionErrorMessage(e)}`);
+      const msg = `Upload fehlgeschlagen: ${actionErrorMessage(e)}`;
+      this.uploadFeedback.set({ kind: 'error', text: msg });
+      this.toast.error(msg);
     } finally {
       this.uploading.set(false);
     }
@@ -2520,12 +2684,23 @@ export class MediaStudio {
     if (this.togglingId()) {
       return;
     }
+    const target = asset.altText?.trim() || asset.id;
+    const kind = this.kindLabel(asset.kind);
     this.togglingId.set(asset.id);
+    this.selectionAnnouncement.set('');
     try {
       await this.api.updateMedia(asset.id, { selected });
+      const message = selected
+        ? `${kind} „${target}“ für Post ausgewählt.`
+        : `${kind} „${target}“ für Post abgewählt.`;
+      this.selectionAnnouncement.set(message);
+      this.statusMessage.set(message);
       this.mediaRes.reload();
       this.mediaChanged.emit();
     } catch (e) {
+      this.selectionAnnouncement.set(
+        `Auswahl für ${kind} „${target}“ konnte nicht geändert werden.`,
+      );
       this.toast.error(`Auswahl nicht geändert: ${actionErrorMessage(e)}`);
     } finally {
       this.togglingId.set(null);
@@ -2615,6 +2790,10 @@ export class MediaStudio {
   }
   protected cardLabel(a: MediaAsset): string {
     return `${this.kindLabel(a.kind)}: ${a.altText || this.statusBadge(a.status).label}`;
+  }
+  protected selectCheckboxLabel(a: MediaAsset): string {
+    const target = a.altText?.trim() || a.id;
+    return `Für Post verwenden: ${this.kindLabel(a.kind)} ${target}`;
   }
   protected isMissingAltText(a: MediaAsset): boolean {
     return a.selected && (a.kind === 'image' || a.kind === 'video') && !a.altText.trim();

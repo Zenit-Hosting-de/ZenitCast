@@ -2,7 +2,7 @@ import { Provider } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
-import { Observable, of } from 'rxjs';
+import { Observable, Subject, of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
 import { PlatformDraft, User } from '../core/models';
@@ -1069,5 +1069,279 @@ describe('ReviewEditorPage save', () => {
       (r) => r.method === 'GET' && r.url === '/api/drafts/d1/media',
     ).length;
     expect(afterMediaCalls).toBe(initialMediaCalls + 1);
+  });
+
+  it('shows inline dirty indicator, navigation hint, and keeps tab links focusable', async () => {
+    const d1 = draft({ id: 'd1', platform: 'x', selected: true });
+    const d2 = draft({ id: 'd2', platform: 'discord', selected: true });
+    const { fixture, el } = await setup(d1, { variants: [d1, d2] });
+
+    expect(el.querySelector('[data-testid="unsaved-alert"]')).toBeNull();
+    expect(el.querySelector('[data-testid="dirty-indicator"]')).toBeNull();
+    const tabs = [...el.querySelectorAll('nav[zTabs] a')] as HTMLAnchorElement[];
+    expect(tabs[0].getAttribute('aria-current')).toBe('page');
+    expect(tabs[1].getAttribute('aria-current')).toBeNull();
+
+    await type(fixture, 'Bearbeitet');
+    const alert = el.querySelector('[data-testid="unsaved-alert"]');
+    expect(alert?.textContent).toContain('Strg+S');
+    expect(alert?.textContent).toContain('vorher gefragt');
+    expect(el.querySelector('[data-testid="dirty-indicator"]')?.textContent).toContain(
+      'Ungespeichert',
+    );
+    expect(el.querySelector('nav[zTabs]')?.getAttribute('aria-describedby')).toBe('unsaved-alert');
+    expect(button(el, 'Freigeben').getAttribute('aria-describedby')).toContain('unsaved-alert');
+    // Links are never trapped / removed from tab order.
+    expect(tabs.every((t) => t.getAttribute('tabindex') !== '-1')).toBe(true);
+  });
+
+  it('renders only one published alert even when validation findings exist', async () => {
+    const { el } = await setup(draft({ status: 'PUBLISHED' }), {
+      publishedUrl: 'https://discord.com/channels/123/456/789',
+      validation: [{ code: 'LINK', message: 'Hinweis.' }],
+    });
+    expect(el.querySelectorAll('[data-testid="published-alert"]').length).toBe(1);
+  });
+
+  it('returns focus to the editor and announces discard via live region', async () => {
+    const { fixture, el } = await setup(draft({ text: 'Ursprung' }));
+    await type(fixture, 'Geändert');
+    const discardBtn = button(el, 'Verwerfen');
+    discardBtn.focus();
+    discardBtn.click();
+    await settle(fixture);
+    const textarea = el.querySelector('#draft-text') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('Ursprung');
+    expect(document.activeElement).toBe(textarea);
+    expect(el.querySelector('[data-testid="action-status"]')?.textContent?.trim()).toBe(
+      'Änderungen verworfen.',
+    );
+  });
+
+  it('announces save, approve, schedule and error feedback in live regions', async () => {
+    const mocks = actionMocks();
+    const main = draft({ version: 1, status: 'IN_REVIEW' });
+    const { fixture, el } = await setup(main, {
+      providers: mocks.providers,
+      routes: {
+        'PATCH /api/drafts/d1': () => jsonResponse({ ...main, version: 2 }),
+        'POST /api/drafts/d1/approve': () => jsonResponse({ ...main, status: 'APPROVED' }),
+      },
+    });
+    await type(fixture, 'Gespeichert');
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="action-status"]')?.textContent?.trim()).toBe(
+      'Entwurf gespeichert',
+    );
+    expect(el.querySelector('[data-testid="action-error"]')?.textContent?.trim()).toBe('');
+
+    TestBed.resetTestingModule();
+    const failMocks = actionMocks();
+    const failRun = await setup(main, {
+      providers: failMocks.providers,
+      routes: {
+        'PATCH /api/drafts/d1': () =>
+          jsonResponse({ error: { code: 'platform_disabled', message: 'aus' } }, 409),
+      },
+    });
+    await type(failRun.fixture, 'Fehlgeschlagen');
+    button(failRun.el, 'Speichern').click();
+    await settle(failRun.fixture);
+    expect(failRun.el.querySelector('[data-testid="action-error"]')?.textContent).toContain(
+      'Nicht gespeichert:',
+    );
+    expect(failRun.el.querySelector('[data-testid="action-status"]')?.textContent?.trim()).toBe('');
+
+    TestBed.resetTestingModule();
+    const approveMocks = actionMocks({ open: 'ok' });
+    const approveRun = await setup(draft({ version: 1, status: 'IN_REVIEW' }), {
+      providers: approveMocks.providers,
+      routes: {
+        'POST /api/drafts/d1/approve': () => jsonResponse({ ...main, status: 'APPROVED' }),
+      },
+    });
+    button(approveRun.el, 'Freigeben').click();
+    await settle(approveRun.fixture);
+    expect(approveRun.el.querySelector('[data-testid="action-status"]')?.textContent?.trim()).toBe(
+      'Entwurf freigegeben',
+    );
+  });
+
+  it('ignores Ctrl+Shift+S and repeated keydown events for the save shortcut', async () => {
+    const mocks = actionMocks();
+    const main = draft({});
+    const { fixture, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: { 'PATCH /api/drafts/d1': () => jsonResponse({ ...main, version: 2 }) },
+    });
+    await type(fixture, 'Shortcut-Test');
+    const shiftS = new KeyboardEvent('keydown', {
+      key: 's',
+      ctrlKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(shiftS);
+    const repeatS = new KeyboardEvent('keydown', {
+      key: 's',
+      ctrlKey: true,
+      repeat: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(repeatS);
+    await settle(fixture);
+    expect(shiftS.defaultPrevented).toBe(false);
+    expect(repeatS.defaultPrevented).toBe(false);
+    expect(patches(requests).length).toBe(0);
+  });
+
+  it('keeps missing Discord accountId visible instead of falling back to another account', async () => {
+    const main = draft({ platform: 'discord', accountId: 'acc-deleted', text: 'Hallo Discord' });
+    const { el } = await setup(main, {
+      routes: {
+        'GET /api/accounts': () =>
+          jsonResponse([
+            {
+              id: 'acc-bot',
+              platform: 'discord',
+              displayName: 'Zenit Server',
+              settings: { guildId: 'g1', channelId: 'c1', channelName: 'news', channelType: 'text' },
+              status: 'connected',
+              createdAt: NOW,
+            },
+          ]),
+        'GET /api/drafts/d1/media': () => jsonResponse({ items: [] }),
+        'GET /api/discord/bot/status': () =>
+          jsonResponse({ configured: true, interactionsConfigured: false }),
+      },
+    });
+    const select = el.querySelector('[data-testid="draft-account-select"]') as HTMLSelectElement;
+    expect(select.value).toBe('acc-deleted');
+    expect(select.options[0].textContent).toContain('Unbekanntes Konto (acc-deleted)');
+    expect(el.textContent).toContain('Das gewählte Konto wurde nicht gefunden.');
+  });
+
+  it('resets Discord preview state when switching drafts', async () => {
+    const d1 = draft({ id: 'd1', platform: 'discord', accountId: 'acc-bot', text: 'Erster Post' });
+    const d2 = draft({ id: 'd2', platform: 'discord', accountId: 'acc-bot', text: 'Zweiter Post' });
+    const { fixture, el } = await setup(d1, {
+      routes: {
+        'GET /api/drafts/d2': () => detailOf(d2),
+        'GET /api/drafts/d1/media': () => jsonResponse({ items: [] }),
+        'GET /api/drafts/d2/media': () => jsonResponse({ items: [] }),
+        'GET /api/accounts': () =>
+          jsonResponse([
+            {
+              id: 'acc-bot',
+              platform: 'discord',
+              displayName: 'Zenit Server',
+              settings: {
+                guildId: 'g1',
+                channelId: 'c1',
+                channelName: 'news',
+                channelType: 'text',
+                autoThread: true,
+              },
+              status: 'connected',
+              createdAt: NOW,
+            },
+          ]),
+        'GET /api/discord/bot/status': () =>
+          jsonResponse({ configured: true, interactionsConfigured: false }),
+      },
+    });
+    const previewDe = fixture.debugElement.query(By.css('app-discord-preview'));
+    previewDe.triggerEventHandler('threadTitleChange', 'Thread für D1');
+    await settle(fixture);
+    expect(previewDe.componentInstance.threadTitle()).toBe('Thread für D1');
+
+    fixture.componentRef.setInput('id', 'd2');
+    await settle(fixture);
+    const nextPreviewDe = fixture.debugElement.query(By.css('app-discord-preview'));
+    expect(nextPreviewDe.componentInstance.threadTitle()).toBe('');
+    expect(el.querySelector('textarea')?.value).toBe('Zweiter Post');
+  });
+
+  it('ignores out-of-order mediaChanged detail refreshes and keeps mid-flight edits', async () => {
+    const resolvers: ((res: Response) => void)[] = [];
+    let loads = 0;
+    const main = draft({ text: 'Ursprung' });
+    const { fixture, el } = await setup(main, {
+      routes: {
+        'GET /api/drafts/d1': () =>
+          loads++ === 0
+            ? detailOf(main)
+            : new Promise<Response>((resolve) => resolvers.push(resolve)),
+      },
+    });
+    const studioDe = fixture.debugElement.query(By.css('app-media-studio'));
+    studioDe.triggerEventHandler('mediaChanged', undefined);
+    studioDe.triggerEventHandler('mediaChanged', undefined);
+    await type(fixture, 'Tippen während Refresh');
+    expect(resolvers.length).toBe(2);
+
+    // Second (newer) response resolves first.
+    resolvers[1](
+      jsonResponse({
+        draft: main,
+        post: { id: 'p1', ideaId: 'i1', targetUrl: '', createdAt: NOW },
+        idea: { id: 'i1', title: 'Idee' },
+        variants: [main],
+        events: [],
+        validation: [{ code: 'FRESH', message: 'Aktuelle Prüfung' }],
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    await settle(fixture);
+    expect(el.textContent).toContain('Aktuelle Prüfung');
+    expect(el.querySelector('textarea')?.value).toBe('Tippen während Refresh');
+
+    // First (stale) response resolves later and must be ignored.
+    resolvers[0](
+      jsonResponse({
+        draft: main,
+        post: { id: 'p1', ideaId: 'i1', targetUrl: '', createdAt: NOW },
+        idea: { id: 'i1', title: 'Idee' },
+        variants: [main],
+        events: [],
+        validation: [{ code: 'STALE', message: 'Veraltete Prüfung' }],
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    await settle(fixture);
+    expect(el.textContent).toContain('Aktuelle Prüfung');
+    expect(el.textContent).not.toContain('Veraltete Prüfung');
+    expect(el.querySelector('textarea')?.value).toBe('Tippen während Refresh');
+  });
+
+  it('ignores dialog approval after navigating to another draft', async () => {
+    const closed$ = new Subject<string | undefined>();
+    const toast = { show: vi.fn(), success: vi.fn(), error: vi.fn() };
+    const zDialog = {
+      open: vi.fn(() => ({ closed: closed$.asObservable() })),
+      confirm: vi.fn(() => of(true)),
+    };
+    const d1 = draft({ id: 'd1', version: 1 });
+    const d2 = draft({ id: 'd2', version: 9, text: 'Anderer Entwurf' });
+    const { fixture, el, requests } = await setup(d1, {
+      providers: [
+        { provide: ZToast, useValue: toast },
+        { provide: ZDialog, useValue: zDialog },
+      ],
+      routes: {
+        'GET /api/drafts/d2': () => detailOf(d2),
+        'POST /api/drafts/d1/approve': () => jsonResponse({ ...d1, status: 'APPROVED' }),
+        'POST /api/drafts/d2/approve': () => jsonResponse({ ...d2, status: 'APPROVED' }),
+      },
+    });
+    button(el, 'Freigeben').click();
+    await settle(fixture);
+    fixture.componentRef.setInput('id', 'd2');
+    await settle(fixture);
+    closed$.next('LGTM');
+    await settle(fixture);
+    expect(requests.some((r) => r.url.endsWith('/approve'))).toBe(false);
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });

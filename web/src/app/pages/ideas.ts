@@ -11,6 +11,7 @@ import {
   ZDialog,
   ZDialogActions,
   ZDialogLayout,
+  ZEmptyAction,
   ZEmptyState,
   ZField,
   ZInput,
@@ -52,6 +53,14 @@ interface AcceptData {
         display: flex;
         align-items: center;
         gap: var(--space-3);
+        min-width: 0;
+      }
+      .accept-toggle-row > z-toggle {
+        flex: 0 0 auto;
+      }
+      .accept-toggle-row > span {
+        min-width: 0;
+        overflow-wrap: anywhere;
       }
     `,
   ],
@@ -240,6 +249,7 @@ export class NewIdeaDialog {
     RouterLink,
     ZBadge,
     ZButton,
+    ZEmptyAction,
     ZEmptyState,
     ZField,
     ZInput,
@@ -257,6 +267,7 @@ export class NewIdeaDialog {
         gap: var(--space-3);
         align-items: end;
         justify-content: space-between;
+        min-width: 0;
       }
       .ideas-search {
         display: flex;
@@ -264,10 +275,12 @@ export class NewIdeaDialog {
         gap: var(--space-2);
         align-items: end;
         flex: 1 1 24ch;
+        min-width: 0;
         max-width: 44ch;
       }
       .ideas-search > z-field {
-        flex: 1 1 20ch;
+        flex: 1 1 18ch;
+        min-width: 0;
       }
       .ideas-meta {
         display: flex;
@@ -278,16 +291,32 @@ export class NewIdeaDialog {
       .ideas-cell-stack {
         display: grid;
         gap: var(--space-1);
+        min-width: 14ch;
+        overflow-wrap: anywhere;
+      }
+      .ideas-cell-nowrap {
+        white-space: nowrap;
       }
       .ideas-footer {
         display: grid;
         gap: var(--space-2);
         padding: var(--space-4);
+        border-block-start: 0.0625rem solid var(--border);
+      }
+      @media (width < 40rem) {
+        .ideas-filters > z-segment,
+        .ideas-search {
+          flex: 1 1 100%;
+          max-width: 100%;
+        }
       }
     `,
   ],
   template: `
     <z-page-header title="Ideen" sub="Vorschläge aus Quellen und eigene Ideen.">
+      <button zBtn="ghost" type="button" [loading]="ideas.isLoading()" (click)="refresh()">
+        Aktualisieren
+      </button>
       @if (canEdit()) {
         <button zBtn="primary" type="button" (click)="create()">Idee anlegen</button>
       }
@@ -316,23 +345,55 @@ export class NewIdeaDialog {
         }
       </div>
     </div>
-    @if (hasQuery() && ideas.hasValue()) {
+    @if (ideas.hasValue() && !ideas.error()) {
       <div class="ideas-meta">
-        <span class="z-muted" role="status" aria-live="polite">
-          {{ filteredIdeas().length }} von {{ ideaCount() }}
-          {{ ideaCount() === 1 ? 'Idee' : 'Ideen' }} angezeigt
+        <span
+          [class]="hasQuery() ? 'z-muted' : 'z-visually-hidden'"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          @if (hasQuery()) {
+            {{ filteredIdeas().length }} von {{ ideaCount() }}
+            {{ ideaCount() === 1 ? 'Idee' : 'Ideen' }} angezeigt
+          } @else {
+            {{ ideaCount() }} {{ ideaCount() === 1 ? 'Idee' : 'Ideen' }} im Status
+            {{ currentStatusLabel() }}
+          }
         </span>
       </div>
     }
     @if (ideas.error()) {
-      <app-load-error [error]="ideas.error()" (retry)="ideas.reload()" />
+      <app-load-error [error]="ideas.error()" (retry)="refresh()" />
     } @else if (ideas.isLoading() && !ideas.hasValue()) {
       <app-loading label="Ideen werden geladen" />
     } @else {
       <z-panel title="Ideen" headingLevel="2" flush>
         @if (ideaCount() === 0) {
           <z-empty-state title="Keine Ideen mit diesem Status">
-            Neue Ideen entstehen, sobald Quellen neue Einträge liefern.
+            @if (status() === 'NEW') {
+              Neue Ideen entstehen, sobald Quellen neue Einträge liefern.
+            } @else if (status() === 'ACCEPTED') {
+              Angenommene Ideen erscheinen hier, sobald du eine Idee zur Entwurfserstellung
+              auswählst.
+            } @else {
+              Verworfene Ideen erscheinen hier.
+            }
+            @if (status() === 'NEW' && canEdit()) {
+              <button zEmptyAction zBtn="secondary" size="sm" type="button" (click)="create()">
+                Idee anlegen
+              </button>
+            } @else if (status() !== 'NEW') {
+              <button
+                zEmptyAction
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                (click)="status.set('NEW')"
+              >
+                Neue Ideen anzeigen
+              </button>
+            }
           </z-empty-state>
         } @else if (filteredIdeas().length === 0) {
           <z-empty-state title="Keine Treffer für diese Suche">
@@ -379,14 +440,26 @@ export class NewIdeaDialog {
                         statusLabel(idea.status).label
                       }}</z-badge>
                     </td>
-                    <td class="z-mono">{{ date(idea.createdAt) }}</td>
+                    <td class="z-mono ideas-cell-nowrap">{{ date(idea.createdAt) }}</td>
                     <td>
                       <div class="app-actions">
                         @if (canEdit() && idea.status === 'NEW') {
-                          <button zBtn="secondary" size="sm" type="button" (click)="accept(idea)">
+                          <button
+                            zBtn="secondary"
+                            size="sm"
+                            type="button"
+                            [disabled]="isDiscarding(idea.id)"
+                            (click)="accept(idea)"
+                          >
                             Annehmen<span class="z-visually-hidden"> {{ idea.title }}</span>
                           </button>
-                          <button zBtn="ghost" size="sm" type="button" (click)="discard(idea)">
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            [loading]="isDiscarding(idea.id)"
+                            (click)="discard(idea)"
+                          >
                             Verwerfen<span class="z-visually-hidden"> {{ idea.title }}</span>
                           </button>
                         }
@@ -443,6 +516,7 @@ export class IdeasPage {
   ];
   protected readonly status = signal<string>('NEW');
   protected readonly query = signal('');
+  protected readonly discardingIds = signal<ReadonlySet<string>>(new Set());
   protected readonly trimmedQuery = computed(() => this.query().trim());
   protected readonly hasQuery = computed(() => this.trimmedQuery().length > 0);
   protected readonly currentStatusLabel = computed(
@@ -498,7 +572,19 @@ export class IdeasPage {
     event.stopPropagation();
     this.query.set('');
   }
+  protected isDiscarding(id: string): boolean {
+    return this.discardingIds().has(id);
+  }
+  protected refresh(): void {
+    if (this.ideas.isLoading()) {
+      return;
+    }
+    this.ideas.reload();
+  }
   protected more(): void {
+    if (this.ideas.isLoading()) {
+      return;
+    }
     this.limit.update((n) => n + IDEAS_PAGE);
     this.ideas.reload();
   }
@@ -537,6 +623,9 @@ export class IdeasPage {
   }
 
   protected accept(idea: Idea): void {
+    if (this.isDiscarding(idea.id)) {
+      return;
+    }
     this.dialog
       .open<AcceptIdeaResult, AcceptData, AcceptIdeaDialog>(AcceptIdeaDialog, {
         data: { idea, platforms: this.platformList() },
@@ -565,12 +654,26 @@ export class IdeasPage {
   }
 
   protected async discard(idea: Idea): Promise<void> {
+    if (this.isDiscarding(idea.id)) {
+      return;
+    }
+    this.discardingIds.update((prev) => {
+      const next = new Set(prev);
+      next.add(idea.id);
+      return next;
+    });
     try {
       await this.api.discardIdea(idea.id);
       this.toast.success(`Idee ${idea.title} verworfen`);
       this.ideas.reload();
     } catch (e) {
       this.toast.error(errorMessage(e));
+    } finally {
+      this.discardingIds.update((prev) => {
+        const next = new Set(prev);
+        next.delete(idea.id);
+        return next;
+      });
     }
   }
 

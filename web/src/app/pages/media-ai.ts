@@ -175,6 +175,15 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
       }
 
       .tool-filter {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-3);
+        align-items: end;
+      }
+
+      .tool-filter > z-field {
+        flex: 1 1 20ch;
+        min-inline-size: 0;
         max-inline-size: 32ch;
       }
 
@@ -212,6 +221,8 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
         display: grid;
         gap: var(--space-1);
         margin-block-start: var(--space-2);
+        min-inline-size: 0;
+        overflow-wrap: anywhere;
       }
 
       .log-filter-bar {
@@ -244,6 +255,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
 
       .log-progress__meta {
         display: flex;
+        flex-wrap: wrap;
         justify-content: space-between;
         align-items: center;
         gap: var(--space-2);
@@ -277,6 +289,8 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
         padding: var(--space-2) var(--space-3);
         background: var(--surface-raised);
         border-radius: var(--radius-sm);
+        min-inline-size: 0;
+        overflow-wrap: anywhere;
       }
 
       .log-entry--error {
@@ -494,6 +508,16 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                   novalidate
                   (submit)="$event.preventDefault(); saveGoogleOAuthClient()"
                 >
+                  @if (googleClientError()) {
+                    <z-alert
+                      role="alert"
+                      status="danger"
+                      icon="error"
+                      title="OAuth-Client nicht gespeichert"
+                    >
+                      {{ googleClientError() }}
+                    </z-alert>
+                  }
                   <p class="app-text z-subtle">
                     Das Client Secret wird verschlüsselt gespeichert und niemals wieder im Klartext
                     angezeigt. Leer lassen, um ein gespeichertes Secret zu behalten.
@@ -649,7 +673,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                   <div class="provider-toggle-row">
                     <z-toggle
                       [checked]="p.enabled"
-                      [disabled]="togglingProviderId() === p.id"
+                      [disabled]="togglingProviderId() !== null"
                       [ariaLabelledby]="'provider-enabled-' + p.id"
                       (checkedChange)="toggleProviderEnabled(p, $event)"
                     />
@@ -675,6 +699,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
 
                   @if (providerTestResult(p.id); as res) {
                     <z-alert
+                      [attr.role]="res.ok ? 'status' : 'alert'"
                       [status]="res.ok ? 'success' : 'danger'"
                       [icon]="res.ok ? 'check' : 'error'"
                       [title]="res.ok ? 'Verbindungstest: OK' : 'Verbindungstest: Fehler'"
@@ -722,7 +747,21 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                     title="API-Schlüssel verwalten"
                     [summary]="p.configured ? 'Hinterlegt (write-only)' : 'Nicht hinterlegt'"
                   >
-                    <div class="app-form">
+                    <form
+                      class="app-form"
+                      novalidate
+                      (submit)="$event.preventDefault(); saveProviderKey(p)"
+                    >
+                      @if (keyError(p.id)) {
+                        <z-alert
+                          role="alert"
+                          status="danger"
+                          icon="error"
+                          title="Schlüssel nicht gespeichert"
+                        >
+                          {{ keyError(p.id) }}
+                        </z-alert>
+                      }
                       <p class="app-text z-subtle">
                         Der Schlüssel wird verschlüsselt gespeichert und niemals wieder angezeigt.
                       </p>
@@ -745,10 +784,9 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                         <button
                           zBtn="primary"
                           size="sm"
-                          type="button"
+                          type="submit"
                           [disabled]="!keyDraft(p.id).trim() || savingKeyId() === p.id"
                           [loading]="savingKeyId() === p.id"
-                          (click)="saveProviderKey(p)"
                         >
                           Schlüssel speichern
                         </button>
@@ -765,7 +803,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                           </button>
                         }
                       </div>
-                    </div>
+                    </form>
                   </z-disclosure>
                 }
               </div>
@@ -855,6 +893,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
 
             @if (storageProbe(); as probe) {
               <z-alert
+                [attr.role]="probe.ok ? 'status' : 'alert'"
                 [status]="probe.ok ? 'success' : 'warning'"
                 [icon]="probe.ok ? 'check' : 'warning'"
                 [title]="probe.ok ? 'Verbindungstest erfolgreich' : 'Verbindungstest fehlgeschlagen'"
@@ -887,7 +926,21 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                 title="S3-Zugangsdaten verwalten"
                 [summary]="s.configured ? 'Hinterlegt (write-only)' : 'Nicht hinterlegt'"
               >
-                <div class="app-form">
+                <form
+                  class="app-form"
+                  novalidate
+                  (submit)="$event.preventDefault(); saveStorageCredentials()"
+                >
+                  @if (storageCredsError()) {
+                    <z-alert
+                      role="alert"
+                      status="danger"
+                      icon="error"
+                      title="S3-Zugangsdaten nicht gespeichert"
+                    >
+                      {{ storageCredsError() }}
+                    </z-alert>
+                  }
                   <p class="app-text z-subtle">
                     Access Key ID, Secret Access Key und optionales Session Token werden
                     verschlüsselt gespeichert und niemals wieder im Klartext angezeigt.
@@ -929,14 +982,16 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                       (input)="updateStorageCredsDraft('sessionToken', $any($event.target).value)"
                     />
                   </z-field>
+                  @if (storageCredsPartialHint(); as hint) {
+                    <p class="app-text z-subtle" role="status" aria-live="polite">{{ hint }}</p>
+                  }
                   <div class="z-cluster">
                     <button
                       zBtn="primary"
                       size="sm"
-                      type="button"
+                      type="submit"
                       [disabled]="!canSaveStorageCreds() || savingStorageCreds()"
                       [loading]="savingStorageCreds()"
-                      (click)="saveStorageCredentials()"
                     >
                       Zugangsdaten speichern
                     </button>
@@ -953,7 +1008,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                       </button>
                     }
                   </div>
-                </div>
+                </form>
               </z-disclosure>
             }
           </div>
@@ -1073,6 +1128,9 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                       (input)="setToolFilter(s.id, $any($event.target).value)"
                     />
                   </z-field>
+                  <span class="z-subtle" role="status" aria-live="polite">{{
+                    filteredToolsCountLabel(s)
+                  }}</span>
                 </div>
                 @let filtered = filteredTools(s);
                 @if (filtered.length === 0) {
@@ -1142,7 +1200,21 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                   title="Secret / Zugangsdaten verwalten"
                   [summary]="s.configured ? 'Hinterlegt (write-only)' : 'Nicht hinterlegt'"
                 >
-                  <div class="app-form">
+                  <form
+                    class="app-form"
+                    novalidate
+                    (submit)="$event.preventDefault(); saveServerSecret(s)"
+                  >
+                    @if (secretError(s.id)) {
+                      <z-alert
+                        role="alert"
+                        status="danger"
+                        icon="error"
+                        title="Secret nicht gespeichert"
+                      >
+                        {{ secretError(s.id) }}
+                      </z-alert>
+                    }
                     <p class="app-text z-subtle">
                       Token, HTTP-Header und Umgebungsvariablen werden verschlüsselt gespeichert und
                       nie wieder im Klartext zurückgegeben.
@@ -1165,12 +1237,14 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                       label="Header als JSON (optional)"
                       [for]="'mcp-headers-' + s.id"
                       hint="Beispiel: {&quot;X-Api-Key&quot;: &quot;…&quot;}"
+                      [error]="secretFieldError(s.id, 'headersJson')"
                     >
                       <textarea
                         zInput
                         mono
                         rows="2"
                         [id]="'mcp-headers-' + s.id"
+                        [invalid]="!!secretFieldError(s.id, 'headersJson')"
                         [value]="secretDraft(s.id).headersJson"
                         (input)="updateSecretDraft(s.id, 'headersJson', $any($event.target).value)"
                       ></textarea>
@@ -1179,12 +1253,14 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                       label="Umgebungsvariablen (env) als JSON (optional)"
                       [for]="'mcp-env-' + s.id"
                       hint="Beispiel: {&quot;API_KEY&quot;: &quot;…&quot;}"
+                      [error]="secretFieldError(s.id, 'envJson')"
                     >
                       <textarea
                         zInput
                         mono
                         rows="2"
                         [id]="'mcp-env-' + s.id"
+                        [invalid]="!!secretFieldError(s.id, 'envJson')"
                         [value]="secretDraft(s.id).envJson"
                         (input)="updateSecretDraft(s.id, 'envJson', $any($event.target).value)"
                       ></textarea>
@@ -1193,10 +1269,9 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                       <button
                         zBtn="primary"
                         size="sm"
-                        type="button"
+                        type="submit"
                         [disabled]="!hasSecretInput(s.id) || savingSecretId() === s.id"
                         [loading]="savingSecretId() === s.id"
-                        (click)="saveServerSecret(s)"
                       >
                         Secret speichern
                       </button>
@@ -1213,7 +1288,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                         </button>
                       }
                     </div>
-                  </div>
+                  </form>
                 </z-disclosure>
               }
             </div>
@@ -1268,11 +1343,13 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
             {{ opt.label }}
           </button>
         }
-        @if (logsCopied()) {
-          <span class="z-subtle" role="status" aria-live="polite">
+        <span class="z-subtle" role="status" aria-live="polite">
+          @if (logsCopied()) {
             In die Zwischenablage kopiert
-          </span>
-        }
+          } @else {
+            {{ logsCountLabel() }}
+          }
+        </span>
       </div>
 
       @if (mediaLogsRes.error() && visibleLogs().length === 0) {
@@ -1465,6 +1542,13 @@ export class MediaAiPage implements OnInit {
   protected readonly hasActiveLogs = computed(() =>
     this.mediaLogs().some((e) => e.status === 'queued' || e.status === 'generating'),
   );
+  protected readonly logsCountLabel = computed(() => {
+    if (this.mediaLogsRes.isLoading() && !this.mediaLogsRes.hasValue()) {
+      return '';
+    }
+    const count = this.visibleLogs().length;
+    return count === 1 ? '1 Log-Eintrag' : `${formatNumber(count)} Log-Einträge`;
+  });
   protected readonly togglingProviderId = signal<string | null>(null);
   private readonly testingProviderIds = signal<ReadonlySet<string>>(new Set());
   private readonly providerTestResults = signal<Record<string, MediaProviderTestResult>>({});
@@ -1571,12 +1655,15 @@ export class MediaAiPage implements OnInit {
 
   // Busy guards
   protected readonly savingGoogleClient = signal(false);
+  protected readonly googleClientError = signal('');
   protected readonly startingGoogleOAuth = signal(false);
   protected readonly disconnectingGoogle = signal(false);
   protected readonly savingKeyId = signal<string | null>(null);
+  private readonly keyErrors = signal<Record<string, string>>({});
   protected readonly deletingKeyId = signal<string | null>(null);
   protected readonly probingStorage = signal(false);
   protected readonly savingStorageCreds = signal(false);
+  protected readonly storageCredsError = signal('');
   protected readonly deletingStorageCreds = signal(false);
   private readonly probingIds = signal<ReadonlySet<string>>(new Set());
   protected readonly bulkProbing = signal(false);
@@ -1584,6 +1671,10 @@ export class MediaAiPage implements OnInit {
     () => this.bulkProbing() || this.probingIds().size > 0,
   );
   protected readonly savingSecretId = signal<string | null>(null);
+  private readonly secretErrors = signal<Record<string, string>>({});
+  private readonly secretFieldErrors = signal<
+    Record<string, Partial<Record<'headersJson' | 'envJson', string>>>
+  >({});
   protected readonly deletingSecretId = signal<string | null>(null);
 
   ngOnInit(): void {
@@ -1932,6 +2023,9 @@ export class MediaAiPage implements OnInit {
 
   protected updateGoogleClientDraft(field: keyof GoogleClientFormState, value: string): void {
     this.googleClientDraft.update((cur) => ({ ...cur, [field]: value }));
+    if (this.googleClientError()) {
+      this.googleClientError.set('');
+    }
   }
 
   protected async toggleProviderEnabled(p: MediaProviderInfo, enabled: boolean): Promise<void> {
@@ -2005,7 +2099,11 @@ export class MediaAiPage implements OnInit {
   protected async saveGoogleOAuthClient(): Promise<void> {
     const d = this.googleClientDraft();
     const clientId = d.clientId.trim();
-    if (!clientId || this.savingGoogleClient()) {
+    if (!clientId) {
+      this.googleClientError.set('Gib eine Google Client ID ein.');
+      return;
+    }
+    if (this.savingGoogleClient()) {
       return;
     }
     const body: GoogleOAuthClientRequest = {
@@ -2015,13 +2113,16 @@ export class MediaAiPage implements OnInit {
       gcpLocation: d.gcpLocation.trim() || undefined,
     };
     this.savingGoogleClient.set(true);
+    this.googleClientError.set('');
     try {
       await this.api.setGoogleOAuthClient(body);
       this.googleClientDraft.update((cur) => ({ ...cur, clientSecret: '' }));
       this.toast.success('Google OAuth-Client gespeichert');
       this.googleRes.reload();
     } catch (e) {
-      this.toast.error(`OAuth-Client nicht gespeichert: ${actionErrorMessage(e)}`);
+      const msg = actionErrorMessage(e);
+      this.googleClientError.set(msg);
+      this.toast.error(`OAuth-Client nicht gespeichert: ${msg}`);
     } finally {
       this.savingGoogleClient.set(false);
     }
@@ -2133,6 +2234,15 @@ export class MediaAiPage implements OnInit {
         kind.includes(query)
       );
     });
+  }
+
+  protected filteredToolsCountLabel(server: MCPServerStatus): string {
+    const total = server.tools.length;
+    const shown = this.filteredTools(server).length;
+    if (this.toolFilter(server.id).trim().length > 0) {
+      return `${formatNumber(shown)} von ${formatNumber(total)} Tools`;
+    }
+    return total === 1 ? '1 Tool entdeckt' : `${formatNumber(total)} Tools entdeckt`;
   }
 
   protected hasSchema(schema: unknown): boolean {
@@ -2247,11 +2357,27 @@ export class MediaAiPage implements OnInit {
     value: string,
   ): void {
     this.storageCredsDraft.update((cur) => ({ ...cur, [field]: value }));
+    if (this.storageCredsError()) {
+      this.storageCredsError.set('');
+    }
   }
 
   protected canSaveStorageCreds(): boolean {
     const d = this.storageCredsDraft();
     return !!(d.accessKeyId.trim() && d.secretAccessKey.trim());
+  }
+
+  protected storageCredsPartialHint(): string {
+    const d = this.storageCredsDraft();
+    const hasKey = d.accessKeyId.trim().length > 0;
+    const hasSecret = d.secretAccessKey.trim().length > 0;
+    if (hasKey && !hasSecret) {
+      return 'Bitte gib auch den Secret Access Key ein.';
+    }
+    if (!hasKey && hasSecret) {
+      return 'Bitte gib auch die Access Key ID ein.';
+    }
+    return '';
   }
 
   protected async probeStorage(): Promise<void> {
@@ -2278,7 +2404,13 @@ export class MediaAiPage implements OnInit {
   }
 
   protected async saveStorageCredentials(): Promise<void> {
-    if (this.savingStorageCreds() || !this.canSaveStorageCreds()) {
+    if (this.savingStorageCreds()) {
+      return;
+    }
+    if (!this.canSaveStorageCreds()) {
+      this.storageCredsError.set(
+        this.storageCredsPartialHint() || 'Bitte gib Access Key ID und Secret Access Key ein.',
+      );
       return;
     }
     const d = this.storageCredsDraft();
@@ -2288,6 +2420,7 @@ export class MediaAiPage implements OnInit {
       sessionToken: d.sessionToken.trim() || undefined,
     };
     this.savingStorageCreds.set(true);
+    this.storageCredsError.set('');
     try {
       await this.api.setMediaStorageCredentials(body);
       this.storageCredsDraft.set({ ...EMPTY_STORAGE_CREDENTIALS });
@@ -2295,7 +2428,9 @@ export class MediaAiPage implements OnInit {
       this.toast.success('S3-Zugangsdaten gespeichert');
       this.storageRes.reload();
     } catch (e) {
-      this.toast.error(`S3-Zugangsdaten nicht gespeichert: ${actionErrorMessage(e)}`);
+      const msg = actionErrorMessage(e);
+      this.storageCredsError.set(msg);
+      this.toast.error(`S3-Zugangsdaten nicht gespeichert: ${msg}`);
     } finally {
       this.savingStorageCreds.set(false);
     }
@@ -2335,8 +2470,15 @@ export class MediaAiPage implements OnInit {
     return this.keyDrafts()[id] ?? '';
   }
 
+  protected keyError(id: string): string {
+    return this.keyErrors()[id] ?? '';
+  }
+
   protected setKeyDraft(id: string, value: string): void {
     this.keyDrafts.update((cur) => ({ ...cur, [id]: value }));
+    if (this.keyErrors()[id]) {
+      this.keyErrors.update((cur) => ({ ...cur, [id]: '' }));
+    }
   }
 
   protected async saveProviderKey(provider: MediaProviderInfo): Promise<void> {
@@ -2345,6 +2487,7 @@ export class MediaAiPage implements OnInit {
       return;
     }
     this.savingKeyId.set(provider.id);
+    this.keyErrors.update((cur) => ({ ...cur, [provider.id]: '' }));
     try {
       await this.api.setMediaProviderKey(provider.id, apiKey);
       this.setKeyDraft(provider.id, '');
@@ -2352,7 +2495,9 @@ export class MediaAiPage implements OnInit {
       this.toast.success(`API-Schlüssel für ${provider.displayName} gespeichert`);
       this.caps.reload();
     } catch (e) {
-      this.toast.error(`Schlüssel nicht gespeichert: ${actionErrorMessage(e)}`);
+      const msg = actionErrorMessage(e);
+      this.keyErrors.update((cur) => ({ ...cur, [provider.id]: msg }));
+      this.toast.error(`Schlüssel nicht gespeichert: ${msg}`);
     } finally {
       this.savingKeyId.set(null);
     }
@@ -2449,6 +2594,14 @@ export class MediaAiPage implements OnInit {
     return this.secretDrafts()[id] ?? EMPTY_SECRET;
   }
 
+  protected secretError(id: string): string {
+    return this.secretErrors()[id] ?? '';
+  }
+
+  protected secretFieldError(id: string, field: 'headersJson' | 'envJson'): string {
+    return this.secretFieldErrors()[id]?.[field] ?? '';
+  }
+
   protected updateSecretDraft(
     id: string,
     field: keyof SecretFormState,
@@ -2458,6 +2611,18 @@ export class MediaAiPage implements OnInit {
       ...cur,
       [id]: { ...(cur[id] ?? EMPTY_SECRET), [field]: value },
     }));
+    if (this.secretErrors()[id]) {
+      this.secretErrors.update((cur) => ({ ...cur, [id]: '' }));
+    }
+    if (
+      (field === 'headersJson' || field === 'envJson') &&
+      this.secretFieldErrors()[id]?.[field]
+    ) {
+      this.secretFieldErrors.update((cur) => ({
+        ...cur,
+        [id]: { ...(cur[id] ?? {}), [field]: undefined },
+      }));
+    }
   }
 
   protected hasSecretInput(id: string): boolean {
@@ -2470,18 +2635,34 @@ export class MediaAiPage implements OnInit {
       return;
     }
     const draft = this.secretDraft(server.id);
-    let body: MCPServerSecretRequest;
+    const fieldErrors: Partial<Record<'headersJson' | 'envJson', string>> = {};
+    let headers: Record<string, string> | undefined;
+    let env: Record<string, string> | undefined;
     try {
-      body = {
-        token: draft.token.trim() || undefined,
-        headers: parseStringMap(draft.headersJson, 'Header'),
-        env: parseStringMap(draft.envJson, 'Umgebungsvariablen'),
-      };
+      headers = parseStringMap(draft.headersJson, 'Header');
     } catch (err) {
-      this.toast.error(err instanceof Error ? err.message : 'Ungültige JSON-Eingabe.');
+      fieldErrors.headersJson = err instanceof Error ? err.message : 'Ungültiges JSON.';
+    }
+    try {
+      env = parseStringMap(draft.envJson, 'Umgebungsvariablen');
+    } catch (err) {
+      fieldErrors.envJson = err instanceof Error ? err.message : 'Ungültiges JSON.';
+    }
+    if (fieldErrors.headersJson || fieldErrors.envJson) {
+      this.secretFieldErrors.update((cur) => ({ ...cur, [server.id]: fieldErrors }));
+      const msg = fieldErrors.headersJson ?? fieldErrors.envJson ?? 'Ungültige JSON-Eingabe.';
+      this.secretErrors.update((cur) => ({ ...cur, [server.id]: msg }));
+      this.toast.error(msg);
       return;
     }
+    const body: MCPServerSecretRequest = {
+      token: draft.token.trim() || undefined,
+      headers,
+      env,
+    };
     this.savingSecretId.set(server.id);
+    this.secretErrors.update((cur) => ({ ...cur, [server.id]: '' }));
+    this.secretFieldErrors.update((cur) => ({ ...cur, [server.id]: {} }));
     try {
       await this.api.setMcpServerSecret(server.id, body);
       this.secretDrafts.update((cur) => ({ ...cur, [server.id]: { ...EMPTY_SECRET } }));
@@ -2490,7 +2671,9 @@ export class MediaAiPage implements OnInit {
       this.serversRes.reload();
       this.caps.reload();
     } catch (e) {
-      this.toast.error(`Secret nicht gespeichert: ${actionErrorMessage(e)}`);
+      const msg = actionErrorMessage(e);
+      this.secretErrors.update((cur) => ({ ...cur, [server.id]: msg }));
+      this.toast.error(`Secret nicht gespeichert: ${msg}`);
     } finally {
       this.savingSecretId.set(null);
     }

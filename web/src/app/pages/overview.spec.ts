@@ -309,4 +309,134 @@ describe('OverviewPage', () => {
     expect(anchors[0].getAttribute('target')).toBe('_blank');
     expect(anchors[0].getAttribute('rel')).toBe('noopener noreferrer');
   });
+
+  it('shows a loading live region before the dashboard responds', () => {
+    const fake = fakeFetch({ 'GET /api/dashboard': () => new Promise<Response>(() => undefined) });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(OverviewPage);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('Übersicht wird geladen');
+    const refreshBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Aktualisieren'),
+    );
+    expect(refreshBtn?.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('retries loading the dashboard when clicking retry after an error', async () => {
+    let calls = 0;
+    const fake = fakeFetch({
+      'GET /api/dashboard': () => {
+        calls++;
+        return calls === 1
+          ? jsonResponse({ error: { code: 'internal', message: 'Fehler' } }, 500)
+          : jsonResponse({ ...fresh, pendingReview: 4 });
+      },
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(OverviewPage);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[role="alert"]')).toBeTruthy();
+    const retry = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Erneut versuchen'),
+    )!;
+    retry.click();
+    await settle();
+    expect(calls).toBe(2);
+    expect(el.textContent).toContain('4 Entwürfe warten auf deine Freigabe.');
+  });
+
+  it('refreshes the dashboard on demand and guards against duplicate clicks while loading', async () => {
+    let finishSecond: (r: Response) => void = () => undefined;
+    let calls = 0;
+    const fake = fakeFetch({
+      'GET /api/dashboard': () => {
+        calls++;
+        if (calls === 1) {
+          return jsonResponse({ ...fresh, pendingReview: 0 });
+        }
+        return new Promise<Response>((r) => (finishSecond = r));
+      },
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(OverviewPage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const el = fixture.nativeElement as HTMLElement;
+    const refreshBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Aktualisieren'),
+    )!;
+    refreshBtn.click();
+    await vi.waitFor(() => expect(calls).toBe(2));
+    fixture.detectChanges();
+    expect(refreshBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(el.querySelector('[role="status"]')?.textContent).toContain(
+      'Übersicht wird aktualisiert',
+    );
+    refreshBtn.click();
+    expect(calls).toBe(2);
+
+    finishSecond(jsonResponse({ ...fresh, pendingReview: 2 }));
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    expect(refreshBtn.getAttribute('aria-disabled')).toBeNull();
+    expect(el.textContent).toContain('2 Entwürfe warten auf deine Freigabe.');
+  });
+
+  it('adds alert role, table captions, hidden decorative arrows, and empty-text fallback', async () => {
+    const el = await setup(() =>
+      jsonResponse({
+        ...fresh,
+        workerAlive: false,
+        scheduledNext: [
+          {
+            id: 's1',
+            draftId: 'd1',
+            plannedAt: inHours(2),
+            status: 'PLANNED',
+            draft: { id: 'd1', platform: 'mastodon', text: '', status: 'SCHEDULED' },
+          },
+        ],
+        recentPublications: [
+          {
+            id: 'p1',
+            platform: 'mastodon',
+            status: 'PUBLISHED',
+            publishedAt: inHours(-1),
+            createdAt: inHours(-1),
+          },
+        ],
+      }),
+    );
+    expect(el.querySelector('z-alert')?.getAttribute('role')).toBe('alert');
+    const captions = [...el.querySelectorAll('table caption')].map((c) => c.textContent?.trim());
+    expect(captions).toEqual([
+      'Nächste geplante Posts',
+      'Status der LLM-Adapter',
+      'Letzte Veröffentlichungen',
+    ]);
+    expect(el.querySelector('a[href="/review/d1"]')?.textContent?.trim()).toBe('(ohne Text)');
+    const arrows = [...el.querySelectorAll('z-icon.overview-quick-arrow')];
+    expect(arrows.length).toBe(4);
+    expect(arrows.every((a) => a.getAttribute('aria-hidden') === 'true')).toBe(true);
+    const headings = [...el.querySelectorAll('h2')].map((h) => h.textContent?.trim());
+    expect(headings).toContain('Kennzahlen');
+  });
 });

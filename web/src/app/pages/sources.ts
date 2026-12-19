@@ -53,6 +53,15 @@ import { fieldError } from '../shared/forms';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 
+type SourceStatusFilter = 'all' | 'enabled' | 'paused' | 'error';
+
+function safeNumber(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return '–';
+  }
+  return formatNumber(value);
+}
+
 const MINUTE_NS = 60 * 1e9;
 
 /** Used when GET /api/sources/types fails or returns no schema for rss. */
@@ -547,10 +556,13 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
     ZButton,
     ZEmptyAction,
     ZEmptyState,
+    ZField,
     ZIcon,
+    ZInput,
     ZPageHeader,
     ZPanel,
     ZPanelActions,
+    ZSelect,
     ZTable,
     ZTableContainer,
     ZTooltip,
@@ -558,6 +570,33 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
   ],
   styles: [
     `
+      .src-filters {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: var(--space-3);
+      }
+
+      .src-search {
+        flex: 1 1 24ch;
+        min-inline-size: 0;
+      }
+
+      .src-status-filter {
+        flex: 0 1 22ch;
+        min-inline-size: 16ch;
+      }
+
+      .src-filter-status {
+        margin: 0;
+        color: var(--text-muted);
+      }
+
+      .src-name-btn {
+        white-space: normal;
+        text-align: start;
+      }
+
       .src-row--selected {
         background: var(--surface-raised);
       }
@@ -577,6 +616,12 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
       }
 
       @media (width < 40rem) {
+        .src-search,
+        .src-status-filter {
+          flex-basis: 100%;
+          inline-size: 100%;
+        }
+
         .src-detail-actions {
           inline-size: 100%;
           justify-content: flex-start;
@@ -589,6 +634,15 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
       title="Quellen"
       sub="Feeds, Releases, Statusseiten und Angebote, aus denen Ideen entstehen."
     >
+      <button
+        zBtn="ghost"
+        type="button"
+        [loading]="sources.isLoading()"
+        [disabled]="sources.isLoading()"
+        (click)="refreshAll()"
+      >
+        Aktualisieren
+      </button>
       @if (session.isAdmin()) {
         <button zBtn="primary" type="button" (click)="edit(null)">Quelle anlegen</button>
       }
@@ -625,8 +679,44 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
           </div>
         </z-alert>
       }
+      @if (allSources().length > 0) {
+        <div class="src-filters" role="group" aria-label="Quellen filtern">
+          <z-field label="Suche" for="sources-search" class="src-search">
+            <input
+              zInput
+              id="sources-search"
+              type="search"
+              [value]="query()"
+              (input)="query.set($any($event.target).value)"
+              placeholder="Name, Typ oder Plattform suchen"
+            />
+          </z-field>
+          <z-field label="Status" for="sources-status" class="src-status-filter">
+            <z-select size="sm">
+              <select
+                id="sources-status"
+                [value]="statusFilter()"
+                (change)="statusFilter.set($any($event.target).value)"
+              >
+                <option value="all">Alle Status</option>
+                <option value="enabled">Aktiv</option>
+                <option value="paused">Pausiert</option>
+                <option value="error">Fehler</option>
+              </select>
+            </z-select>
+          </z-field>
+          @if (hasFilters()) {
+            <button zBtn="ghost" size="sm" type="button" (click)="resetFilters()">
+              Filter zurücksetzen
+            </button>
+          }
+        </div>
+        <p class="app-text src-filter-status" role="status" aria-live="polite">
+          {{ filterSummary() }}
+        </p>
+      }
       <z-panel title="Alle Quellen" headingLevel="2" flush>
-        @if ((sources.value() ?? []).length === 0) {
+        @if (allSources().length === 0) {
           <z-empty-state title="Noch keine Quelle">
             Lege einen Feed, eine Statusseite oder eine andere Quelle an, damit Ideen entstehen.
             @if (session.isAdmin()) {
@@ -634,6 +724,13 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                 Quelle anlegen
               </button>
             }
+          </z-empty-state>
+        } @else if (filteredSources().length === 0) {
+          <z-empty-state title="Keine Quelle passt zum Filter">
+            Passe Suchbegriff oder Statusfilter an, um Quellen anzuzeigen.
+            <button zEmptyAction zBtn="secondary" type="button" (click)="resetFilters()">
+              Filter zurücksetzen
+            </button>
           </z-empty-state>
         } @else {
           <z-table-container ariaLabel="Quellen">
@@ -652,13 +749,14 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                 </tr>
               </thead>
               <tbody>
-                @for (s of sources.value(); track s.id) {
+                @for (s of filteredSources(); track s.id) {
                   <tr [class.src-row--selected]="selectedId() === s.id">
                     <td>
                       <button
                         zBtn="ghost"
                         size="sm"
                         type="button"
+                        class="src-name-btn"
                         [attr.aria-pressed]="selectedId() === s.id"
                         (click)="selectedId.set(s.id)"
                       >
@@ -693,6 +791,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                             [attr.aria-label]="'Quelle ' + s.name + ' jetzt abrufen'"
                             zTooltip="Jetzt abrufen"
                             [loading]="polling() === s.id"
+                            [disabled]="polling() === s.id || deletingId() === s.id"
                             (click)="poll(s)"
                           >
                             <z-icon name="refresh" />
@@ -704,6 +803,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                             iconOnly
                             size="sm"
                             type="button"
+                            [disabled]="deletingId() === s.id"
                             [attr.aria-label]="'Weitere Aktionen für ' + s.name"
                             [cdkMenuTriggerFor]="more"
                           >
@@ -715,7 +815,13 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                                 Quelle bearbeiten
                               </button>
                               <z-menu-separator />
-                              <button zMenuItem icon="delete" danger (triggered)="remove(s)">
+                              <button
+                                zMenuItem
+                                icon="delete"
+                                danger
+                                [disabled]="deletingId() !== null"
+                                (triggered)="remove(s)"
+                              >
                                 Quelle löschen
                               </button>
                             </z-menu>
@@ -804,8 +910,11 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                     @for (e of context.value()?.entries; track e.id) {
                       <tr>
                         <td>
-                          @if (e.url) {
-                            <a [href]="e.url" target="_blank" rel="noopener noreferrer">{{ e.title }}</a>
+                          @if (safeUrl(e.url); as url) {
+                            <a [href]="url" target="_blank" rel="noopener noreferrer"
+                              >{{ e.title
+                              }}<span class="z-visually-hidden"> (öffnet in neuem Tab)</span></a
+                            >
                           } @else {
                             {{ e.title }}
                           }
@@ -864,15 +973,18 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                   </tr>
                 </thead>
                 <tbody>
-                  @for (item of items.value(); track item.id) {
-                    <tr>
-                      <td>
-                        @if (item.url) {
-                          <a [href]="item.url" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
-                        } @else {
-                          {{ item.title }}
-                        }
-                      </td>
+                    @for (item of items.value(); track item.id) {
+                      <tr>
+                        <td>
+                          @if (safeUrl(item.url); as url) {
+                            <a [href]="url" target="_blank" rel="noopener noreferrer"
+                              >{{ item.title
+                              }}<span class="z-visually-hidden"> (öffnet in neuem Tab)</span></a
+                            >
+                          } @else {
+                            {{ item.title }}
+                          }
+                        </td>
                       <td class="z-mono">{{ date(item.publishedAt ?? item.createdAt) }}</td>
                       @if (session.hasRole('EDITOR')) {
                         <td>
@@ -906,6 +1018,9 @@ export class SourcesPage {
   protected readonly session = inject(Session);
 
   protected readonly polling = signal<string | null>(null);
+  protected readonly deletingId = signal<string | null>(null);
+  protected readonly query = signal('');
+  protected readonly statusFilter = signal<SourceStatusFilter>('all');
   protected readonly pollFeedback = signal<{
     sourceId: string;
     kind: 'success' | 'error';
@@ -918,6 +1033,48 @@ export class SourcesPage {
   protected readonly sources = resource({
     loader: ({ abortSignal }) => this.api.sources(abortSignal),
   });
+  protected readonly allSources = computed(() =>
+    this.sources.hasValue() ? (this.sources.value() ?? []) : [],
+  );
+  protected readonly hasFilters = computed(
+    () => this.query().trim() !== '' || this.statusFilter() !== 'all',
+  );
+  protected readonly filteredSources = computed(() => {
+    const q = this.query().trim().toLowerCase();
+    const status = this.statusFilter();
+    return this.allSources().filter((s) => {
+      if (status === 'error' && !s.lastError) {
+        return false;
+      }
+      if (status === 'enabled' && (!!s.lastError || !s.enabled)) {
+        return false;
+      }
+      if (status === 'paused' && (!!s.lastError || s.enabled)) {
+        return false;
+      }
+      if (q) {
+        const typeText = this.typeLabel(s.type).toLowerCase();
+        const platText = (s.targetPlatforms ?? []).map(platformName).join(' ').toLowerCase();
+        if (
+          !s.name.toLowerCase().includes(q) &&
+          !s.type.toLowerCase().includes(q) &&
+          !typeText.includes(q) &&
+          !platText.includes(q)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  });
+  protected readonly filterSummary = computed(() => {
+    const total = this.allSources().length;
+    const shown = this.filteredSources().length;
+    const noun = total === 1 ? 'Quelle' : 'Quellen';
+    return this.hasFilters()
+      ? `${safeNumber(shown)} von ${safeNumber(total)} ${noun}`
+      : `${safeNumber(total)} ${noun}`;
+  });
   private readonly campaigns = resource({
     loader: ({ abortSignal }) => this.api.campaigns(abortSignal),
   });
@@ -927,10 +1084,7 @@ export class SourcesPage {
   protected readonly selectedId = signal<string | null>(null);
   /** The selected source as last loaded, so counts and errors follow a reload. */
   protected readonly selected = computed(
-    () =>
-      (this.sources.hasValue() ? this.sources.value() : []).find(
-        (s) => s.id === this.selectedId(),
-      ) ?? null,
+    () => this.allSources().find((s) => s.id === this.selectedId()) ?? null,
   );
   protected readonly items = resource({
     params: () => this.selectedId() ?? undefined,
@@ -947,8 +1101,36 @@ export class SourcesPage {
   });
 
   protected readonly date = formatDateTime;
-  protected readonly count = formatNumber;
+  protected readonly count = safeNumber;
   protected readonly docRef = CONTEXT_FEED_DOC;
+
+  protected safeUrl(url: string | null | undefined): string | null {
+    if (!url) {
+      return null;
+    }
+    return /^https?:\/\//i.test(url) ? url : null;
+  }
+
+  protected resetFilters(): void {
+    this.query.set('');
+    this.statusFilter.set('all');
+  }
+
+  protected refreshAll(): void {
+    this.sources.reload();
+    if (this.campaigns.error()) {
+      this.campaigns.reload();
+    }
+    if (this.types.error()) {
+      this.types.reload();
+    }
+    if (this.selected()) {
+      this.items.reload();
+      if (this.selected()?.contextCount !== undefined) {
+        this.context.reload();
+      }
+    }
+  }
 
   protected polledDate(value: string | null | undefined): string {
     return value ? formatDateTime(value) : 'Noch nie';
@@ -961,7 +1143,7 @@ export class SourcesPage {
   /** Short summary of the background knowledge of a context feed for the list. */
   protected contextSummary(s: Source): string {
     const n = s.contextCount ?? 0;
-    const entries = `${formatNumber(n)} Hintergrund-${n === 1 ? 'Eintrag' : 'Einträge'}`;
+    const entries = `${safeNumber(n)} Hintergrund-${n === 1 ? 'Eintrag' : 'Einträge'}`;
     if (!s.contextUpdatedAt) {
       return `${entries}, noch nicht abgerufen`;
     }
@@ -969,8 +1151,8 @@ export class SourcesPage {
     return s.lastError ? `${entries}, Stand vom ${formatDateTime(s.contextUpdatedAt)}` : entries;
   }
 
-  protected platforms(list: string[]): string {
-    return list.length ? list.map(platformName).join(', ') : '–';
+  protected platforms(list: string[] | null | undefined): string {
+    return list?.length ? list.map(platformName).join(', ') : '–';
   }
 
   protected edit(source: Source | null): void {
@@ -1058,6 +1240,9 @@ export class SourcesPage {
   }
 
   protected remove(source: Source): void {
+    if (this.deletingId() !== null) {
+      return;
+    }
     this.dialog
       .confirm({
         title: `Quelle ${source.name} löschen?`,
@@ -1067,9 +1252,10 @@ export class SourcesPage {
         danger: true,
       })
       .subscribe(async (ok) => {
-        if (!ok) {
+        if (!ok || this.deletingId() !== null) {
           return;
         }
+        this.deletingId.set(source.id);
         try {
           await this.api.deleteSource(source.id);
           if (this.selected()?.id === source.id) {
@@ -1082,6 +1268,8 @@ export class SourcesPage {
           this.sources.reload();
         } catch (e) {
           this.toast.error(errorMessage(e));
+        } finally {
+          this.deletingId.set(null);
         }
       });
   }

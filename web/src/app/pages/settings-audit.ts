@@ -5,6 +5,7 @@ import {
   ZField,
   ZInput,
   ZPanel,
+  ZPanelActions,
   ZTable,
   ZTableContainer,
 } from 'zenit-ui';
@@ -13,6 +14,7 @@ import { formatDateTime } from '../core/format';
 import { AuditEntry } from '../core/models';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
+import { resourceValue } from '../shared/resource';
 
 const PAGE = 50;
 
@@ -27,6 +29,7 @@ const PAGE = 50;
     ZField,
     ZInput,
     ZPanel,
+    ZPanelActions,
     ZTable,
     ZTableContainer,
   ],
@@ -45,11 +48,26 @@ const PAGE = 50;
         min-inline-size: 0;
         max-inline-size: 40ch;
       }
+
+      .audit-wrap {
+        overflow-wrap: anywhere;
+      }
     `,
   ],
   template: `
     <z-panel title="Audit-Log" headingLevel="2" flush>
-      @if (page.error()) {
+      <button
+        zPanelActions
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [loading]="page.isLoading()"
+        [disabled]="page.isLoading()"
+        (click)="refresh()"
+      >
+        Aktualisieren
+      </button>
+      @if (page.error() && entries().length === 0) {
         <app-load-error [error]="page.error()" (retry)="page.reload()" />
       } @else if (page.isLoading() && entries().length === 0) {
         <app-loading label="Audit-Log wird geladen" />
@@ -88,6 +106,9 @@ const PAGE = 50;
         } @else {
           <z-table-container ariaLabel="Audit-Log">
             <table zTable>
+              <caption class="z-visually-hidden">
+                Audit-Log-Einträge
+              </caption>
               <thead>
                 <tr>
                   <th scope="col">Zeit</th>
@@ -100,16 +121,22 @@ const PAGE = 50;
                 @for (e of filteredEntries(); track e.id) {
                   <tr>
                     <td class="z-mono">{{ date(e.createdAt) }}</td>
-                    <td>{{ e.actor }}</td>
-                    <td class="z-mono">{{ e.action }}</td>
-                    <td class="z-mono">{{ e.targetType }} {{ e.targetId }}</td>
+                    <td class="audit-wrap">{{ e.actor }}</td>
+                    <td class="z-mono audit-wrap">{{ e.action }}</td>
+                    <td class="z-mono audit-wrap">{{ formatTarget(e) }}</td>
                   </tr>
                 }
               </tbody>
             </table>
           </z-table-container>
         }
-        @if ((page.value() ?? []).length === pageSize) {
+        @if (page.error()) {
+          <app-load-error
+            [error]="page.error()"
+            title="Ältere Einträge konnten nicht geladen werden"
+            (retry)="page.reload()"
+          />
+        } @else if (hasMore()) {
           <div class="app-panel-inset">
             <div class="app-actions">
               <button
@@ -117,6 +144,7 @@ const PAGE = 50;
                 size="sm"
                 type="button"
                 [loading]="page.isLoading()"
+                [disabled]="page.isLoading()"
                 (click)="older()"
               >
                 Ältere Einträge laden
@@ -139,7 +167,9 @@ export class SettingsAudit {
     params: () => ({ before: this.before() }),
     loader: ({ params, abortSignal }) => this.api.audit(PAGE, params.before, abortSignal),
   });
-  protected readonly entries = computed(() => [...this.earlier(), ...(this.page.value() ?? [])]);
+  private readonly pageItems = computed(() => resourceValue(this.page) ?? []);
+  protected readonly hasMore = computed(() => this.pageItems().length === PAGE);
+  protected readonly entries = computed(() => [...this.earlier(), ...this.pageItems()]);
   protected readonly filteredEntries = computed(() => {
     const q = this.query().trim().toLowerCase();
     if (!q) {
@@ -164,8 +194,28 @@ export class SettingsAudit {
   });
   protected readonly date = formatDateTime;
 
+  protected formatTarget(entry: AuditEntry): string {
+    const text = `${entry.targetType ?? ''} ${entry.targetId ?? ''}`.trim();
+    return text || '–';
+  }
+
+  protected refresh(): void {
+    if (this.page.isLoading()) {
+      return;
+    }
+    this.earlier.set([]);
+    if (this.before() === undefined) {
+      this.page.reload();
+    } else {
+      this.before.set(undefined);
+    }
+  }
+
   protected older(): void {
-    const current = this.page.value() ?? [];
+    if (this.page.isLoading()) {
+      return;
+    }
+    const current = this.pageItems();
     const last = current[current.length - 1];
     if (last) {
       this.earlier.update((old) => [...old, ...current]);

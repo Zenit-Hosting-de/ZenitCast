@@ -608,4 +608,169 @@ describe('SourcesPage', () => {
     );
     expect(pollButtons.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('filters sources by search and status, updates live count, and resets cleanly', async () => {
+    const s1 = contextSource({ id: 's1', name: 'Statuspage', enabled: true, lastError: '' });
+    const s2 = contextSource({
+      id: 's2',
+      name: 'Release-Feed',
+      type: 'rss',
+      enabled: false,
+      contextCount: undefined,
+      targetPlatforms: ['discord'],
+    });
+    const s3 = contextSource({
+      id: 's3',
+      name: 'Defekter Feed',
+      type: 'rss',
+      enabled: true,
+      contextCount: undefined,
+      lastError: 'HTTP 500',
+    });
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([s1, s2, s3]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const status = el.querySelector('p[role="status"][aria-live="polite"]');
+    expect(status?.textContent?.trim()).toBe('3 Quellen');
+
+    const select = el.querySelector('#sources-status') as HTMLSelectElement;
+    select.value = 'error';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(status?.textContent?.trim()).toBe('1 von 3 Quellen');
+    expect(el.textContent).toContain('Defekter Feed');
+    expect(el.textContent).not.toContain('Release-Feed');
+
+    const search = el.querySelector('#sources-search') as HTMLInputElement;
+    search.value = 'nichtvorhanden';
+    search.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.textContent).toContain('Keine Quelle passt zum Filter');
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Filter zurücksetzen')!
+      .click();
+    await settle(fixture);
+    expect(status?.textContent?.trim()).toBe('3 Quellen');
+  });
+
+  it('filters unsafe javascript URLs in context entries and source items', async () => {
+    const source = contextSource({ contextCount: 1, contextUpdatedAt: '2026-12-07T09:00:00Z' });
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([source]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+      'GET /api/sources/s2/context': () =>
+        jsonResponse({
+          entries: [
+            { id: 'c1', title: 'Bad Context', url: 'javascript:alert(1)', active: true },
+            { id: 'c2', title: 'Good Context', url: 'https://example.org/ctx', active: true },
+          ],
+          updatedAt: '2026-12-07T09:00:00Z',
+        }),
+      'GET /api/sources/s2/items': () =>
+        jsonResponse([
+          {
+            id: 'i1',
+            sourceId: 's2',
+            externalId: 'e1',
+            title: 'Bad Item',
+            url: 'javascript:alert(2)',
+            createdAt: '2026-12-07T09:00:00Z',
+          },
+          {
+            id: 'i2',
+            sourceId: 's2',
+            externalId: 'e2',
+            title: 'Good Item',
+            url: 'https://example.org/item',
+            createdAt: '2026-12-07T09:00:00Z',
+          },
+        ]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Zenit Hosting')!
+      .click();
+    await settle(fixture);
+    expect(el.querySelector('a[href^="javascript:"]')).toBeNull();
+    expect(el.querySelector('a[href="https://example.org/ctx"]')?.textContent).toContain(
+      '(öffnet in neuem Tab)',
+    );
+    expect(el.querySelector('a[href="https://example.org/item"]')?.textContent).toContain(
+      '(öffnet in neuem Tab)',
+    );
+  });
+
+  it('shows load error with retry when sources fail to load', async () => {
+    let calls = 0;
+    const fake = fakeFetch({
+      'GET /api/sources': () => {
+        calls++;
+        return calls === 1
+          ? jsonResponse({ error: { code: 'internal', message: 'Backend down.' } }, 500)
+          : jsonResponse([contextSource()]);
+      },
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Backend down.');
+    (el.querySelector('app-load-error button') as HTMLButtonElement).click();
+    await settle(fixture);
+    expect(calls).toBe(2);
+    expect(el.textContent).toContain('Zenit Hosting');
+  });
+
+  it('guards against duplicate poll calls while polling is in flight', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const source = { ...contextSource({ type: 'rss' }), contextCount: undefined };
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([source]),
+      'GET /api/sources/types': () => jsonResponse([]),
+      'POST /api/sources/s2/poll': () => new Promise<Response>((r) => (finish = r)),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const pollBtn = el.querySelector(
+      'button[aria-label="Quelle Zenit Hosting jetzt abrufen"]',
+    ) as HTMLButtonElement;
+    pollBtn.click();
+    await vi.waitFor(() =>
+      expect(fake.requests.filter((r) => r.method === 'POST').length).toBe(1),
+    );
+    fixture.detectChanges();
+    expect(pollBtn.disabled).toBe(true);
+    pollBtn.click();
+    expect(fake.requests.filter((r) => r.method === 'POST').length).toBe(1);
+    finish(jsonResponse({ newItems: 1 }));
+    await settle(fixture);
+  });
 });

@@ -128,4 +128,52 @@ describe('SettingsAudit', () => {
     expect(rows()).toBe(2);
     expect(input.value).toBe('');
   });
+
+  it('keeps loaded entries visible when loading older entries fails and allows refresh', async () => {
+    let failOlder = true;
+    const { fixture, el, rows, older, requests } = await render((req) => {
+      if (req.url.includes('before')) {
+        return failOlder ? null : range(50, 2);
+      }
+      return range(0, 50);
+    });
+    expect(rows()).toBe(50);
+
+    older()!.click();
+    await settle(fixture);
+
+    expect(rows()).toBe(50);
+    expect(el.querySelector('app-load-error')?.textContent).toContain(
+      'Ältere Einträge konnten nicht geladen werden',
+    );
+
+    failOlder = false;
+    el.querySelector('app-load-error button')!.dispatchEvent(new Event('click'));
+    await settle(fixture);
+    expect(rows()).toBe(52);
+
+    const refreshBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Aktualisieren',
+    )!;
+    refreshBtn.click();
+    await settle(fixture);
+    expect(requests.at(-1)?.url).toBe('/api/audit?limit=50');
+    expect(rows()).toBe(50);
+  });
+
+  it('renders a dash when targetType and targetId are empty', async () => {
+    const { el } = await render(() => [
+      {
+        id: 'empty-target',
+        actor: 'system',
+        action: 'auth.login',
+        targetType: '',
+        targetId: '',
+        createdAt: '2026-12-07T09:00:00Z',
+      },
+    ]);
+    const cells = [...el.querySelectorAll('tbody tr td')].map((td) => td.textContent?.trim());
+    expect(cells[3]).toBe('–');
+    expect(el.querySelector('table caption')?.textContent?.trim()).toBe('Audit-Log-Einträge');
+  });
 });

@@ -9,8 +9,14 @@ import { fakeFetch, jsonResponse } from '../core/testing';
 import {
   AUTH_LABELS,
   DISCORD_CONNECT_MODES,
+  DISCORD_CTA_LABEL_MAX,
+  DISCORD_CTA_LABEL_WARN_AT,
+  DISCORD_DISPLAY_NAME_MAX,
+  DISCORD_THREAD_TEMPLATE_MAX,
   discordAccountMeta,
+  discordEmbedColorFeedback,
   guideRef,
+  normalizeDiscordEmbedColor,
   platformSetup,
 } from './account-setup';
 import { AccountsPage } from './accounts';
@@ -77,6 +83,54 @@ describe('discord setup helpers', () => {
       isBot: true,
       label: 'Bot',
       detail: '📢news · Zenit · Announcement',
+    });
+    expect(
+      discordAccountMeta({
+        channelId: '101',
+        channelName: 'ideas',
+        guildName: 'Zenit',
+        channelType: 'forum',
+      }),
+    ).toEqual({
+      isBot: true,
+      label: 'Bot',
+      detail: '💬ideas · Zenit · Forum',
+    });
+  });
+
+  it('exposes consistent Discord inline settings limits', () => {
+    expect(DISCORD_DISPLAY_NAME_MAX).toBe(200);
+    expect(DISCORD_THREAD_TEMPLATE_MAX).toBe(100);
+    expect(DISCORD_CTA_LABEL_MAX).toBe(80);
+    expect(DISCORD_CTA_LABEL_WARN_AT).toBe(64);
+  });
+
+  it('normalizes and validates optional Discord embed colors', () => {
+    expect(normalizeDiscordEmbedColor('')).toBe('');
+    expect(normalizeDiscordEmbedColor('   ')).toBe('');
+    expect(normalizeDiscordEmbedColor('#5865f2')).toBe('#5865F2');
+    expect(normalizeDiscordEmbedColor('  ff00aa ')).toBe('#FF00AA');
+    expect(normalizeDiscordEmbedColor('#123')).toBeNull();
+    expect(normalizeDiscordEmbedColor('#GGGGGG')).toBeNull();
+    expect(normalizeDiscordEmbedColor('blue')).toBeNull();
+    expect(normalizeDiscordEmbedColor('#1234567')).toBeNull();
+  });
+
+  it('returns clear inline feedback for Discord embed colors', () => {
+    expect(discordEmbedColorFeedback('')).toEqual({
+      status: 'empty',
+      normalized: '',
+      message: '',
+    });
+    expect(discordEmbedColorFeedback('5865f2')).toEqual({
+      status: 'valid',
+      normalized: '#5865F2',
+      message: 'Gültige Farbe: #5865F2',
+    });
+    expect(discordEmbedColorFeedback('nope')).toEqual({
+      status: 'invalid',
+      normalized: '',
+      message: 'Ungültiges Format – erwartet wird #RRGGBB (z. B. #5865F2).',
     });
   });
 

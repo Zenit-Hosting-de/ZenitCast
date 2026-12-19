@@ -43,6 +43,7 @@ import { CliSession } from '../shared/cli-session';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { errorRate, errorRateLevel, formatPercent, statsTotals } from '../shared/report';
+import { resourceValue } from '../shared/resource';
 import { Time } from '../shared/time';
 import { TextDialog, TextDialogData } from '../shared/text-dialog';
 
@@ -59,8 +60,9 @@ import { TextDialog, TextDialogData } from '../shared/text-dialog';
           Bedingungen des Anbieters.
         </p>
         <p class="app-text">
-          <a [href]="data.vendor.termsUrl" target="_blank" rel="noopener"
-            >Nutzungsbedingungen von {{ data.vendor.name }}</a
+          <a [href]="data.vendor.termsUrl" target="_blank" rel="noopener noreferrer"
+            >Nutzungsbedingungen von {{ data.vendor.name
+            }}<span class="z-visually-hidden"> (öffnet in neuem Tab)</span></a
           >
         </p>
         <z-checkbox [(checked)]="accepted">
@@ -228,7 +230,14 @@ interface ActiveSession {
                       Installieren<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
                   } @else {
-                    <button zBtn="secondary" size="sm" type="button" (click)="login(a)">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="loggingIn() === a.id"
+                      [disabled]="loggingIn() === a.id"
+                      (click)="login(a)"
+                    >
                       Anmelden<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
                     <button zBtn="ghost" size="sm" type="button" (click)="token(a)">
@@ -238,6 +247,8 @@ interface ActiveSession {
                       zBtn="ghost"
                       size="sm"
                       type="button"
+                      [loading]="uploadingFor() === a.id"
+                      [disabled]="uploadingFor() === a.id"
                       (click)="upload.click(); uploadFor.set(a)"
                     >
                       Zugangsdaten hochladen<span class="z-visually-hidden">
@@ -249,12 +260,20 @@ interface ActiveSession {
                       size="sm"
                       type="button"
                       [loading]="probing() === a.id"
+                      [disabled]="probing() === a.id"
                       (click)="probe(a)"
                     >
                       Prüfen<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
                     @if (a.state.health === 'PAUSED') {
-                      <button zBtn="secondary" size="sm" type="button" (click)="unpause(a)">
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [loading]="unpausing() === a.id"
+                        [disabled]="unpausing() === a.id"
+                        (click)="unpause(a)"
+                      >
                         Pause aufheben<span class="z-visually-hidden"> {{ a.displayName }}</span>
                       </button>
                     }
@@ -375,6 +394,9 @@ interface ActiveSession {
       } @else {
         <z-table-container ariaLabel="Fehlgeschlagene Jobs">
           <table zTable>
+            <caption class="z-visually-hidden">
+              Fehlgeschlagene Jobs
+            </caption>
             <thead>
               <tr>
                 <th scope="col">Erstellt</th>
@@ -403,6 +425,7 @@ interface ActiveSession {
                           size="sm"
                           type="button"
                           [loading]="retrying() === j.id"
+                          [disabled]="retrying() === j.id"
                           (click)="retry(j)"
                         >
                           Erneut versuchen<span class="z-visually-hidden"> ({{ j.task }})</span>
@@ -457,7 +480,7 @@ interface ActiveSession {
             }
           </div>
           <span class="z-subtle" role="status" aria-live="polite">{{ callCountLabel() }}</span>
-          @if (calls.error()) {
+          @if (calls.error() && callList().length === 0) {
             <app-load-error [error]="calls.error()" (retry)="calls.reload()" />
           } @else if (calls.isLoading() && callList().length === 0) {
             <app-loading label="Aufrufe werden geladen" />
@@ -501,13 +524,20 @@ interface ActiveSession {
                 </div>
               </z-disclosure>
             }
-            @if (hasMoreCalls()) {
+            @if (calls.error()) {
+              <app-load-error
+                [error]="calls.error()"
+                title="Ältere Aufrufe konnten nicht geladen werden"
+                (retry)="calls.reload()"
+              />
+            } @else if (hasMoreCalls()) {
               <div>
                 <button
                   zBtn="secondary"
                   size="sm"
                   type="button"
                   [loading]="calls.isLoading()"
+                  [disabled]="calls.isLoading()"
                   (click)="olderCalls()"
                 >
                   Ältere Aufrufe laden
@@ -549,6 +579,9 @@ export class LlmPage {
   });
   protected readonly active = signal<ActiveSession | null>(null);
   protected readonly probing = signal<string | null>(null);
+  protected readonly loggingIn = signal<string | null>(null);
+  protected readonly unpausing = signal<string | null>(null);
+  protected readonly uploadingFor = signal<string | null>(null);
   protected readonly uploadFor = signal<Adapter | null>(null);
 
   protected readonly dayOptions: ZSegmentOption[] = [
@@ -599,13 +632,9 @@ export class LlmPage {
         : undefined,
     loader: ({ params, abortSignal }) => this.api.llmCalls(params, abortSignal),
   });
-  protected readonly callList = computed(() => [
-    ...this.olderPages(),
-    ...(this.calls.value() ?? []),
-  ]);
-  protected readonly hasMoreCalls = computed(
-    () => (this.calls.value() ?? []).length === LlmPage.PAGE,
-  );
+  private readonly callItems = computed(() => resourceValue(this.calls) ?? []);
+  protected readonly callList = computed(() => [...this.olderPages(), ...this.callItems()]);
+  protected readonly hasMoreCalls = computed(() => this.callItems().length === LlmPage.PAGE);
 
   protected readonly date = formatDateTime;
   protected readonly num = formatNumber;
@@ -655,7 +684,10 @@ export class LlmPage {
   }
 
   protected olderCalls(): void {
-    const current = this.calls.value() ?? [];
+    if (this.calls.isLoading()) {
+      return;
+    }
+    const current = this.callItems();
     const last = current[current.length - 1];
     if (last) {
       this.olderPages.update((old) => [...old, ...current]);
@@ -680,11 +712,17 @@ export class LlmPage {
   }
 
   protected async login(adapter: Adapter): Promise<void> {
+    if (this.loggingIn() === adapter.id) {
+      return;
+    }
+    this.loggingIn.set(adapter.id);
     try {
       const { sessionId } = await this.api.loginAdapter(adapter.id);
       this.active.set({ id: sessionId, title: `Anmeldung: ${adapter.displayName}` });
     } catch (e) {
       this.toast.error(errorMessage(e));
+    } finally {
+      this.loggingIn.set(null);
     }
   }
 
@@ -741,19 +779,26 @@ export class LlmPage {
     const file = input.files?.[0];
     const adapter = this.uploadFor();
     input.value = '';
-    if (!file || !adapter) {
+    if (!file || !adapter || this.uploadingFor() === adapter.id) {
       return;
     }
+    this.uploadingFor.set(adapter.id);
     try {
       await this.api.uploadCredentials(adapter.id, file, file.name);
       this.toast.success(`Zugangsdaten für ${adapter.displayName} hochgeladen`);
       this.adapters.reload();
     } catch (e) {
       this.toast.error(errorMessage(e));
+    } finally {
+      this.uploadingFor.set(null);
+      this.uploadFor.set(null);
     }
   }
 
   protected async probe(adapter: Adapter): Promise<void> {
+    if (this.probing() === adapter.id) {
+      return;
+    }
     this.probing.set(adapter.id);
     try {
       const state = await this.api.probeAdapter(adapter.id);
@@ -771,18 +816,27 @@ export class LlmPage {
   }
 
   protected async unpause(adapter: Adapter): Promise<void> {
+    if (this.unpausing() === adapter.id) {
+      return;
+    }
+    this.unpausing.set(adapter.id);
     try {
       await this.api.unpauseAdapter(adapter.id);
       this.toast.success(`Pause von ${adapter.displayName} aufgehoben`);
       this.adapters.reload();
     } catch (e) {
       this.toast.error(errorMessage(e));
+    } finally {
+      this.unpausing.set(null);
     }
   }
 
   protected readonly retrying = signal<string | null>(null);
 
   protected async retry(job: LLMJob): Promise<void> {
+    if (this.retrying() === job.id) {
+      return;
+    }
     this.retrying.set(job.id);
     try {
       await this.api.retryJob(job.id);

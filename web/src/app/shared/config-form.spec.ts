@@ -346,4 +346,168 @@ describe('ConfigForm', () => {
     expect(badgeReverted.textContent?.trim()).toBe('Deaktiviert');
     expect(badgeReverted.classList.contains('z-badge--success')).toBe(false);
   });
+
+  it('pairs z-toggle aria-labelledby and aria-describedby with label and hint', async () => {
+    @Component({
+      imports: [ConfigForm],
+      template: `<app-config-form [value]="val()" [schema]="schema" />`,
+    })
+    class ToggleHostComponent {
+      readonly val = signal<Record<string, unknown>>({ enabled: true });
+      readonly schema: ConfigSchemaNode = {
+        type: 'object',
+        properties: {
+          enabled: { type: 'boolean', description: 'Aktiviert diese Funktion.' },
+        },
+      };
+    }
+
+    const fixture = TestBed.createComponent(ToggleHostComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+
+    const toggle = el.querySelector('input[type="checkbox"][role="switch"]') as HTMLInputElement;
+    expect(toggle).toBeTruthy();
+    const labelledBy = toggle.getAttribute('aria-labelledby');
+    const describedBy = toggle.getAttribute('aria-describedby');
+    expect(labelledBy).toBeTruthy();
+    expect(describedBy).toBeTruthy();
+    expect(el.querySelector(`#${labelledBy}`)?.textContent?.trim()).toBe('Aktiviert');
+    expect(el.querySelector(`#${describedBy}`)?.textContent?.trim()).toBe(
+      'Aktiviert diese Funktion.',
+    );
+  });
+
+  it('validates duplicate and forbidden dynamic keys with accessible error alerts', async () => {
+    @Component({
+      imports: [ConfigForm],
+      template: `
+        <app-config-form
+          [value]="val()"
+          [schema]="schema"
+          (valueChange)="val.set($any($event))"
+        />
+      `,
+    })
+    class DynamicHostComponent {
+      readonly val = signal<Record<string, unknown>>({ existing: 'ok' });
+      readonly schema: ConfigSchemaNode = {
+        type: 'object',
+        additionalProperties: { type: 'string' },
+      };
+    }
+
+    const fixture = TestBed.createComponent(DynamicHostComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+
+    const keyInput = el.querySelector('input[placeholder="Neuer Schlüssel …"]') as HTMLInputElement;
+    const addBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('+ Schlüssel hinzufügen'),
+    )!;
+
+    // Duplicate key shows alert
+    keyInput.value = 'existing';
+    keyInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    addBtn.click();
+    fixture.detectChanges();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('bereits vorhanden');
+    expect(keyInput.getAttribute('aria-invalid')).toBe('true');
+
+    // Forbidden key shows alert
+    keyInput.value = '__proto__';
+    keyInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    addBtn.click();
+    fixture.detectChanges();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('nicht erlaubt');
+
+    // Valid key adds cleanly and clears error
+    keyInput.value = 'custom';
+    keyInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    addBtn.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.val()['custom']).toBe('');
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('renders safe external links only for valid http/https URL fields and German weekday summaries', async () => {
+    @Component({
+      imports: [ConfigForm],
+      template: `<app-config-form [value]="val()" [schema]="schema" />`,
+    })
+    class UrlAndSlotHostComponent {
+      readonly val = signal<Record<string, unknown>>({
+        baseUrl: 'https://api.example.com',
+        endpoint: 'javascript:alert(1)',
+        defaultSlots: [{ weekday: 1, time: '09:30' }],
+      });
+      readonly schema: ConfigSchemaNode = {
+        type: 'object',
+        properties: {
+          baseUrl: { type: 'string' },
+          endpoint: { type: 'string' },
+          defaultSlots: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                weekday: { type: 'integer' },
+                time: { type: 'string' },
+              },
+            },
+          },
+        },
+      };
+    }
+
+    const fixture = TestBed.createComponent(UrlAndSlotHostComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+
+    const links = [...el.querySelectorAll('a.cf-external-link')] as HTMLAnchorElement[];
+    expect(links.length).toBe(1);
+    expect(links[0].getAttribute('href')).toBe('https://api.example.com/');
+    expect(links[0].getAttribute('rel')).toBe('noopener noreferrer');
+    expect(links[0].getAttribute('target')).toBe('_blank');
+    expect(el.textContent).toContain('Montag, 09:30');
+  });
+
+  it('shows descriptive aria-labels on remove buttons and empty state for empty schema', async () => {
+    @Component({
+      imports: [ConfigForm],
+      template: `<app-config-form [value]="val()" [schema]="schema" />`,
+    })
+    class EmptyHostComponent {
+      readonly val = signal<Record<string, unknown>>({});
+      readonly schema: ConfigSchemaNode = { type: 'object', properties: {} };
+    }
+
+    const emptyFixture = TestBed.createComponent(EmptyHostComponent);
+    emptyFixture.detectChanges();
+    await emptyFixture.whenStable();
+    expect((emptyFixture.nativeElement as HTMLElement).textContent).toContain(
+      'Keine Konfigurationsfelder vorhanden.',
+    );
+
+    const listFixture = TestBed.createComponent(HostComponent);
+    listFixture.detectChanges();
+    await listFixture.whenStable();
+    const el = listFixture.nativeElement as HTMLElement;
+    const summary = [...el.querySelectorAll('summary')].find((s) =>
+      s.textContent?.includes('Bild'),
+    );
+    summary?.click();
+    listFixture.detectChanges();
+    const removeBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Entfernen',
+    )!;
+    expect(removeBtn.getAttribute('aria-label')).toBe('Bild Eintrag 1 entfernen');
+  });
 });

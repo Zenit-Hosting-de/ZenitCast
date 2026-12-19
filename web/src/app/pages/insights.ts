@@ -82,6 +82,13 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
   maximumFractionDigits: 1,
 });
 
+function safeNumber(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return '–';
+  }
+  return formatNumber(value);
+}
+
 /**
  * Insights & Autopilot page (/insights): performance analytics over published
  * posts, data-driven recommendations, and daily autopilot status/triggering.
@@ -113,9 +120,26 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
   ],
   styles: [
     `
+      .insights-filters {
+        align-items: flex-end;
+      }
+
       .insights-filter-select {
         max-inline-size: 28ch;
         flex: 1 1 22ch;
+      }
+
+      .insights-filter-status {
+        margin-block-end: var(--space-2);
+        color: var(--text-muted);
+      }
+
+      @media (width < 40rem) {
+        .insights-filter-select {
+          max-inline-size: none;
+          inline-size: 100%;
+          flex-basis: 100%;
+        }
       }
 
       .insights-snippet {
@@ -173,13 +197,14 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
         zBtn="ghost"
         type="button"
         [loading]="insights.isLoading() || autopilot.isLoading()"
+        [disabled]="insights.isLoading() || autopilot.isLoading()"
         (click)="refreshAll()"
       >
         Aktualisieren
       </button>
     </z-page-header>
 
-    <div class="app-row">
+    <div class="app-row insights-filters" role="group" aria-label="Insights filtern">
       <z-segment
         [options]="windowOptions"
         [(value)]="windowDays"
@@ -199,7 +224,15 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
           </select>
         </z-select>
       </z-field>
+      @if (hasNonDefaultFilter()) {
+        <button zBtn="ghost" size="sm" type="button" (click)="clearFilters()">
+          Zurücksetzen
+        </button>
+      }
     </div>
+    <p class="app-text insights-filter-status" role="status" aria-live="polite">
+      {{ filterSummary() }}
+    </p>
 
     @if (platforms.error()) {
       <app-load-error
@@ -218,7 +251,7 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
     } @else if (insights.isLoading() && !insights.hasValue()) {
       <app-loading label="Insights werden geladen" />
     } @else if (report(); as r) {
-      <section aria-label="Kennzahlen-Übersicht">
+      <section aria-label="Kennzahlen-Übersicht" [attr.aria-busy]="insights.isLoading()">
         <z-panel flush>
           <z-metrics>
             <z-metric
@@ -861,6 +894,27 @@ export class InsightsPage {
   protected readonly canResetFilter = computed(
     () => this.platform() !== '' || this.windowDays() !== '90',
   );
+  protected readonly hasNonDefaultFilter = computed(
+    () => this.platform() !== '' || this.windowDays() !== '60',
+  );
+  protected readonly filterSummary = computed(() => {
+    if (this.insights.error()) {
+      return 'Insights konnten nicht geladen werden.';
+    }
+    if (this.insights.isLoading() && !this.insights.hasValue()) {
+      return 'Insights werden geladen …';
+    }
+    const r = this.report();
+    if (!r) {
+      return '';
+    }
+    const total = safeNumber(r.totalPosts);
+    const label = r.totalPosts === 1 ? 'Beitrag' : 'Beiträge';
+    const plat = this.platformFilterSub();
+    const days = this.windowSub(r.windowDays);
+    const prefix = this.insights.isLoading() ? 'Aktualisiert: ' : '';
+    return `${prefix}${total} ${label} · ${plat} · ${days}`;
+  });
 
   // Manual trigger form state
   protected readonly topicHint = signal('');
@@ -870,12 +924,12 @@ export class InsightsPage {
   protected readonly runningAutopilot = signal(false);
   protected readonly runError = signal('');
 
-  protected readonly num = formatNumber;
+  protected readonly num = safeNumber;
   protected readonly dateTime = formatDateTime;
   protected readonly platformLabel = platformName;
 
-  protected windowSub(days: number): string {
-    return `letzte ${formatNumber(days)} Tage`;
+  protected windowSub(days: number | null | undefined): string {
+    return `letzte ${safeNumber(days)} Tage`;
   }
 
   protected platformFilterSub(): string {
@@ -884,12 +938,14 @@ export class InsightsPage {
   }
 
   protected formatScore(score: number | null | undefined): string {
-    return score === null || score === undefined ? '–' : scoreFmt.format(score);
+    return score === null || score === undefined || !Number.isFinite(score)
+      ? '–'
+      : scoreFmt.format(score);
   }
 
   /** Engagement rate formatted as German percent (ratio 0..1 from API -> e.g. `6,5 %`). */
   protected formatRate(rate: number | null | undefined): string {
-    if (rate === null || rate === undefined) {
+    if (rate === null || rate === undefined || !Number.isFinite(rate)) {
       return '–';
     }
     return `${rateFmt.format(rate * 100)}\u00a0%`;
@@ -899,12 +955,19 @@ export class InsightsPage {
     return tag.startsWith('#') ? tag : `#${tag}`;
   }
 
-  protected weekdayLabel(weekday: number): string {
-    return WEEKDAYS[weekday] ?? String(weekday);
+  protected weekdayLabel(weekday: number | null | undefined): string {
+    if (weekday === null || weekday === undefined || !Number.isInteger(weekday)) {
+      return '–';
+    }
+    return WEEKDAYS[weekday] ?? '–';
   }
 
-  protected formatHour(hour: number): string {
-    return `${String(hour).padStart(2, '0')}:00\u00a0Uhr`;
+  protected formatHour(hour: number | null | undefined): string {
+    if (hour === null || hour === undefined || !Number.isFinite(hour)) {
+      return '–';
+    }
+    const clamped = Math.max(0, Math.min(23, Math.trunc(hour)));
+    return `${String(clamped).padStart(2, '0')}:00\u00a0Uhr`;
   }
 
   protected formatTrendDate(value: string): string {
@@ -928,8 +991,16 @@ export class InsightsPage {
   }
 
   protected refreshAll(): void {
+    if (this.platforms.error()) {
+      this.platforms.reload();
+    }
     this.insights.reload();
     this.autopilot.reload();
+  }
+
+  protected clearFilters(): void {
+    this.platform.set('');
+    this.windowDays.set('60');
   }
 
   protected resetFilters(): void {

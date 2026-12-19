@@ -950,4 +950,194 @@ describe('MediaStudio', () => {
     expect(el.querySelector('.ms-preview img')).not.toBeNull();
     expect(el.querySelector('.ms-broken-image')).toBeNull();
   });
+
+  it('announces drag-and-drop state, uploading busy state, and upload errors via aria-live', async () => {
+    let resolveUpload!: (r: Response) => void;
+    const { fixture, el, toast } = await setup({
+      routes: {
+        'POST /api/drafts/d1/media/upload': () =>
+          new Promise<Response>((resolve) => {
+            resolveUpload = resolve;
+          }),
+      },
+    });
+
+    const dropzone = el.querySelector('.ms-dropzone') as HTMLElement;
+    const uploadBtn = findButton(el, 'Datei hochladen');
+    const liveStatus = dropzone.querySelector('.ms-dropzone-status') as HTMLElement;
+    expect(uploadBtn.getAttribute('aria-describedby')).toBe('ms-upload-hint');
+    expect(liveStatus.getAttribute('role')).toBe('status');
+    expect(liveStatus.getAttribute('aria-live')).toBe('polite');
+    expect(liveStatus.getAttribute('aria-atomic')).toBe('true');
+    expect(liveStatus.classList.contains('z-visually-hidden')).toBe(true);
+
+    // Unsupported drop marks dropzone as error and announces politely
+    const badFile = new File(['hello'], 'notes.txt', { type: 'text/plain' });
+    const badDrop = new Event('drop', { cancelable: true }) as DragEvent;
+    Object.defineProperty(badDrop, 'dataTransfer', { value: { files: [badFile] } });
+    dropzone.dispatchEvent(badDrop);
+    await settle(fixture);
+    expect(dropzone.classList.contains('ms-dropzone--error')).toBe(true);
+    expect(liveStatus.textContent).toContain('nicht unterstützt');
+    expect(liveStatus.classList.contains('z-visually-hidden')).toBe(false);
+
+    // Drag enter clears error state and activates drag feedback
+    const dragEnter = new Event('dragenter', { cancelable: true }) as DragEvent;
+    dropzone.dispatchEvent(dragEnter);
+    fixture.detectChanges();
+    expect(dropzone.classList.contains('ms-dropzone--error')).toBe(false);
+    expect(dropzone.classList.contains('ms-dropzone--active')).toBe(true);
+    expect(dropzone.getAttribute('data-drag-active')).toBe('true');
+    expect(el.querySelector('#ms-upload-hint')?.textContent).toContain('Datei jetzt ablegen');
+    expect(liveStatus.textContent).toContain('Ablegebereich aktiv');
+
+    // Dropping a valid file enters uploading state and ignores subsequent dragover
+    const goodFile = new File(['png-bytes'], 'hero.png', { type: 'image/png' });
+    const goodDrop = new Event('drop', { cancelable: true }) as DragEvent;
+    Object.defineProperty(goodDrop, 'dataTransfer', { value: { files: [goodFile] } });
+    dropzone.dispatchEvent(goodDrop);
+    fixture.detectChanges();
+    expect(dropzone.classList.contains('ms-dropzone--uploading')).toBe(true);
+    expect(dropzone.getAttribute('aria-busy')).toBe('true');
+    expect(liveStatus.textContent).toContain('hero.png');
+
+    const dt = { dropEffect: '' };
+    const dragOverBusy = new Event('dragover', { cancelable: true }) as DragEvent;
+    Object.defineProperty(dragOverBusy, 'dataTransfer', { value: dt });
+    dropzone.dispatchEvent(dragOverBusy);
+    fixture.detectChanges();
+    expect(dt.dropEffect).toBe('none');
+    expect(dropzone.classList.contains('ms-dropzone--active')).toBe(false);
+
+    resolveUpload(jsonResponse(readyImage({ id: 'img-up', source: 'upload' }), 201));
+    await new Promise((r) => setTimeout(r, 0));
+    await settle(fixture);
+    expect(dropzone.classList.contains('ms-dropzone--uploading')).toBe(false);
+    expect(dropzone.getAttribute('aria-busy')).toBeNull();
+    expect(liveStatus.textContent).toContain('wurde hochgeladen');
+    expect(toast.success).toHaveBeenCalledWith('Datei „hero.png“ hochgeladen');
+
+    // Server upload error sets error state & polite message
+    TestBed.resetTestingModule();
+    const fail = await setup({
+      routes: {
+        'POST /api/drafts/d1/media/upload': () =>
+          jsonResponse({ error: { message: 'Speicher voll' } }, 500),
+      },
+    });
+    const failZone = fail.el.querySelector('.ms-dropzone') as HTMLElement;
+    const failDrop = new Event('drop', { cancelable: true }) as DragEvent;
+    Object.defineProperty(failDrop, 'dataTransfer', { value: { files: [goodFile] } });
+    failZone.dispatchEvent(failDrop);
+    await settle(fail.fixture);
+    expect(failZone.classList.contains('ms-dropzone--error')).toBe(true);
+    expect(failZone.querySelector('.ms-dropzone-status')?.textContent).toContain(
+      'Upload fehlgeschlagen',
+    );
+  });
+
+  it('provides accessible progressbar labels and valuetext for determinate and indeterminate jobs', async () => {
+    const det = readyImage({
+      id: 'vid-det',
+      kind: 'video',
+      status: 'generating',
+      stage: 'video_generating',
+      progressPct: 62,
+      altText: 'Produkttrailer',
+      createdAt: new Date(Date.now() - 4000).toISOString(),
+    });
+    const ind = readyImage({
+      id: 'img-ind',
+      kind: 'image',
+      status: 'queued',
+      stage: 'queued',
+      progressPct: undefined,
+      altText: '',
+      createdAt: new Date(Date.now() - 3000).toISOString(),
+      sortOrder: 1,
+    });
+    const { fixture, el } = await setup({ items: [det, ind] });
+    const bars = [...el.querySelectorAll('[role="progressbar"]')];
+    expect(bars.length).toBe(2);
+
+    expect(bars[0].getAttribute('aria-valuemin')).toBe('0');
+    expect(bars[0].getAttribute('aria-valuemax')).toBe('100');
+    expect(bars[0].getAttribute('aria-valuenow')).toBe('62');
+    expect(bars[0].getAttribute('aria-valuetext')).toContain('62');
+    expect(bars[0].getAttribute('aria-valuetext')).toContain('Stufe 2: Video (Veo)');
+    expect(bars[0].getAttribute('aria-label')).toContain('Video');
+    expect(bars[0].getAttribute('aria-label')).toContain('Produkttrailer');
+    expect(bars[0].getAttribute('aria-label')).toContain('Stufe 2: Video (Veo)');
+
+    expect(bars[1].getAttribute('aria-valuenow')).toBeNull();
+    expect(bars[1].getAttribute('aria-valuetext')).toContain('In Warteschlange');
+    expect(bars[1].getAttribute('aria-valuetext')).toContain('läuft seit');
+    expect(bars[1].getAttribute('aria-label')).toContain('Bild');
+    expect(bars[1].getAttribute('aria-label')).toContain('In Warteschlange');
+
+    fixture.destroy();
+  });
+
+  it('announces selection toggle changes via aria-live polite even while another job is pending', async () => {
+    let resolvePatch!: (r: Response) => void;
+    let shouldFail = false;
+    const ready = readyImage({ id: 'img-sel', altText: 'Titelbild', selected: true, sortOrder: 0 });
+    const pending = readyImage({
+      id: 'vid-run',
+      kind: 'video',
+      status: 'generating',
+      selected: false,
+      sortOrder: 1,
+    });
+    const { fixture, el, toast } = await setup({
+      items: [ready, pending],
+      routes: {
+        'PATCH /api/media/img-sel': () => {
+          if (shouldFail) {
+            return jsonResponse({ error: { message: 'Konflikt' } }, 409);
+          }
+          return new Promise<Response>((resolve) => {
+            resolvePatch = resolve;
+          });
+        },
+      },
+    });
+
+    const cards = [...el.querySelectorAll('.ms-card')];
+    expect(cards[0].classList.contains('ms-card--selected')).toBe(true);
+    expect(cards[1].classList.contains('ms-card--selected')).toBe(false);
+
+    const live = el.querySelector('.ms-selection-announcement') as HTMLElement;
+    expect(live).not.toBeNull();
+    expect(live.getAttribute('role')).toBe('status');
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    expect(live.getAttribute('aria-atomic')).toBe('true');
+
+    const checkbox = cards[0].querySelector('z-checkbox input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox.getAttribute('aria-label')).toBe('Für Post verwenden: Bild Titelbild');
+
+    const toggleWrap = cards[0].querySelector('.ms-toggle-wrap') as HTMLElement;
+    checkbox.click();
+    fixture.detectChanges();
+    expect(toggleWrap.getAttribute('aria-busy')).toBe('true');
+    expect(toggleWrap.textContent).toContain('Wird aktualisiert');
+
+    resolvePatch(jsonResponse({ ...ready, selected: false }));
+    await new Promise((r) => setTimeout(r, 0));
+    await settle(fixture);
+    expect(toggleWrap.getAttribute('aria-busy')).toBeNull();
+    expect(live.textContent).toContain('Bild „Titelbild“ für Post abgewählt.');
+
+    // Re-selecting announces selection clearly (mock non-pending error path next)
+    shouldFail = true;
+    const checkboxAgain = el.querySelector(
+      '.ms-card z-checkbox input[type="checkbox"]',
+    ) as HTMLInputElement;
+    checkboxAgain.click();
+    await settle(fixture);
+    expect(live.textContent).toContain('konnte nicht geändert werden');
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Auswahl nicht geändert'));
+
+    fixture.destroy();
+  });
 });

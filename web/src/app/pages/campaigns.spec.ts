@@ -442,4 +442,148 @@ describe('CampaignsPage actions', () => {
     expect(toast.success).toHaveBeenCalledWith('Kampagne Sommer gespeichert');
     expect(count('GET', '/api/campaigns')).toBe(2);
   });
+
+  it('filters campaigns by search query and status, shows live count, and resets cleanly', async () => {
+    const paused = { id: 'c2', slug: 'fruehling', name: 'Frühling', description: '', active: false };
+    const fake = fakeFetch({
+      'GET /api/campaigns': () => jsonResponse([campaign, paused]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(editor);
+    const fixture = TestBed.createComponent(CampaignsPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+
+    const status = el.querySelector('p[role="status"][aria-live="polite"]');
+    expect(status?.textContent?.trim()).toBe('2 Kampagnen');
+
+    const search = el.querySelector('#campaigns-search') as HTMLInputElement;
+    search.value = 'fruehling';
+    search.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(status?.textContent?.trim()).toBe('1 von 2 Kampagnen');
+    expect(el.textContent).toContain('Frühling');
+    expect(el.textContent).not.toContain('Winter');
+
+    const select = el.querySelector('#campaigns-status') as HTMLSelectElement;
+    select.value = 'running';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(status?.textContent?.trim()).toBe('0 von 2 Kampagnen');
+    expect(el.textContent).toContain('Keine Kampagne passt zum Filter');
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Filter zurücksetzen')!
+      .click();
+    await settle(fixture);
+    expect(status?.textContent?.trim()).toBe('2 Kampagnen');
+    expect(el.textContent).toContain('Winter');
+    expect(el.textContent).toContain('Frühling');
+  });
+
+  it('formats zero, null, NaN, and Infinity report metrics safely', async () => {
+    const el = await setup({
+      campaign,
+      byPlatform: [
+        {
+          platform: 'mastodon',
+          posts: 0,
+          impressions: 0,
+          clicks: Number.NaN,
+          likes: Number.POSITIVE_INFINITY,
+          shares: 0,
+          comments: 0,
+        },
+      ],
+      posts: [
+        {
+          publication: {
+            id: 'p1',
+            draftId: 'd1',
+            platform: 'mastodon',
+            status: 'PUBLISHED',
+            publishedAt: new Date().toISOString(),
+          },
+          draftText: 'Null Metrik Post',
+          ideaTitle: '',
+          metrics: {
+            fetchedAt: new Date().toISOString(),
+            impressions: Number.NaN,
+            clicks: 0,
+            likes: Number.POSITIVE_INFINITY,
+          },
+        },
+      ],
+    });
+    const text = el.textContent ?? '';
+    expect(text).not.toContain('NaN');
+    expect(text).not.toContain('Infinity');
+    expect(text).not.toContain('∞');
+    expect(text).toContain('Klickrate –');
+  });
+
+  it('shows load error with retry when campaigns fail to load', async () => {
+    let calls = 0;
+    const fake = fakeFetch({
+      'GET /api/campaigns': () => {
+        calls++;
+        return calls === 1
+          ? jsonResponse({ error: { code: 'internal', message: 'API down.' } }, 500)
+          : jsonResponse([campaign]);
+      },
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(editor);
+    const fixture = TestBed.createComponent(CampaignsPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('API down.');
+    (el.querySelector('app-load-error button') as HTMLButtonElement).click();
+    await settle(fixture);
+    expect(calls).toBe(2);
+    expect(el.textContent).toContain('Winter');
+  });
+
+  it('guards against duplicate delete requests while deletion is in flight', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const fake = fakeFetch({
+      'GET /api/campaigns': () => jsonResponse([campaign]),
+      'DELETE /api/campaigns/c1': () => new Promise<Response>((r) => (finish = r)),
+    });
+    const zDialog = {
+      open: vi.fn(),
+      confirm: vi.fn(() => of(true)),
+    };
+    const toast = { success: vi.fn(), error: vi.fn() };
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZDialog, useValue: zDialog },
+        { provide: ZToast, useValue: toast },
+      ],
+    });
+    TestBed.inject(Session).user.set(editor);
+    const fixture = TestBed.createComponent(CampaignsPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const delBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.trim().startsWith('Löschen'),
+    )!;
+    delBtn.click();
+    await vi.waitFor(() =>
+      expect(fake.requests.filter((r) => r.method === 'DELETE').length).toBe(1),
+    );
+    fixture.detectChanges();
+    expect(delBtn.disabled).toBe(true);
+    delBtn.click();
+    expect(fake.requests.filter((r) => r.method === 'DELETE').length).toBe(1);
+    finish(emptyResponse());
+    await settle(fixture);
+    expect(toast.success).toHaveBeenCalledWith('Kampagne Winter gelöscht');
+  });
 });

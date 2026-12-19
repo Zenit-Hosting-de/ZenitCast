@@ -287,4 +287,199 @@ describe('DiscordPreview', () => {
 
     expect(el.querySelector('[data-testid="discord-unselected-media-warning"]')).toBeNull();
   });
+
+  it('shows live character counter for 2000-char plain limit with warning and danger states', async () => {
+    const { fixture, el } = await createPreview({
+      text: 'A'.repeat(120),
+      useEmbed: false,
+    });
+
+    const counter = () => el.querySelector('[data-testid="discord-char-counter"]') as HTMLElement;
+    expect(counter().textContent?.trim()).toBe('120 / 2000');
+    expect(counter().classList.contains('z-badge--warning')).toBe(false);
+    expect(counter().classList.contains('z-badge--danger')).toBe(false);
+    expect(el.querySelector('[data-testid="discord-char-limit-warning"]')).toBeNull();
+
+    fixture.componentRef.setInput('text', 'A'.repeat(1850));
+    fixture.detectChanges();
+    expect(counter().textContent?.trim()).toBe('1850 / 2000');
+    expect(counter().classList.contains('z-badge--warning')).toBe(true);
+    expect(counter().getAttribute('aria-label')).toContain('nahe am Limit');
+    expect(el.querySelector('[data-testid="discord-char-limit-warning"]')).toBeNull();
+
+    fixture.componentRef.setInput('text', 'A'.repeat(2025));
+    fixture.detectChanges();
+    expect(counter().textContent?.trim()).toContain('2025 / 2000');
+    expect(counter().textContent?.trim()).toContain('Limit überschritten');
+    expect(counter().classList.contains('z-badge--danger')).toBe(true);
+    expect(counter().getAttribute('aria-label')).toContain('25 Zeichen überschritten');
+    expect(el.querySelector('[data-testid="discord-char-limit-warning"]')?.textContent).toContain(
+      '2000 Zeichen',
+    );
+  });
+
+  it('shows live character counter for 4096-char embed description limit and flags over-limit', async () => {
+    const { fixture, el } = await createPreview({
+      text: `Titel\n${'B'.repeat(500)}`,
+      useEmbed: true,
+    });
+
+    const counter = () => el.querySelector('[data-testid="discord-char-counter"]') as HTMLElement;
+    expect(counter().textContent?.trim()).toBe('500 / 4096');
+    expect(counter().classList.contains('z-badge--warning')).toBe(false);
+    expect(counter().classList.contains('z-badge--danger')).toBe(false);
+
+    fixture.componentRef.setInput('text', `Titel\n${'B'.repeat(3700)}`);
+    fixture.detectChanges();
+    expect(counter().textContent?.trim()).toBe('3700 / 4096');
+    expect(counter().classList.contains('z-badge--warning')).toBe(true);
+
+    fixture.componentRef.setInput('text', `Titel\n${'B'.repeat(4120)}`);
+    fixture.detectChanges();
+    expect(counter().textContent?.trim()).toContain('4120 / 4096');
+    expect(counter().textContent?.trim()).toContain('Limit überschritten');
+    expect(counter().classList.contains('z-badge--danger')).toBe(true);
+    expect(counter().getAttribute('aria-label')).toContain('Embed-Beschreibung');
+    expect(el.querySelector('[data-testid="discord-char-limit-warning"]')?.textContent).toContain(
+      '4096 Zeichen',
+    );
+  });
+
+  it('renders multi-media thumbnail strip, overflow tile, plural count and combined alt status in embed mode', async () => {
+    const imgs = [
+      imageAsset({ id: 'img-1', altText: 'Bild 1' }),
+      imageAsset({ id: 'img-2', altText: '' }),
+      imageAsset({ id: 'img-3', altText: 'Bild 3' }),
+      imageAsset({ id: 'img-4', altText: 'Bild 4' }),
+      imageAsset({ id: 'img-5', altText: '' }),
+    ];
+    const video: MediaAsset = {
+      ...imageAsset({ id: 'vid-1', altText: 'Video-Clip' }),
+      kind: 'video',
+    };
+
+    const { fixture, el } = await createPreview({
+      text: 'Galerie\nMehrere Medien',
+      media: [imgs[0], imgs[1], video],
+      useEmbed: true,
+    });
+
+    expect(el.querySelectorAll('[data-testid="discord-media-thumbs"] img').length).toBe(1);
+    expect(el.querySelector('[data-testid="discord-media-overflow"]')).toBeNull();
+    expect(el.querySelector('[data-testid="discord-media-count"]')?.textContent?.trim()).toBe(
+      '+2 weitere Medien',
+    );
+    expect(el.querySelector('[data-testid="discord-non-image-badge"]')?.textContent?.trim()).toBe(
+      '1 Video',
+    );
+    expect(el.querySelector('[data-testid="discord-alt-badge"]')?.textContent?.trim()).toBe(
+      'Alt-Text fehlt (1)',
+    );
+
+    fixture.componentRef.setInput('media', imgs);
+    fixture.detectChanges();
+
+    expect(el.querySelectorAll('[data-testid="discord-media-thumbs"] img').length).toBe(2);
+    expect(el.querySelector('[data-testid="discord-media-overflow"]')?.textContent?.trim()).toBe(
+      '+2',
+    );
+    expect(el.querySelector('[data-testid="discord-media-count"]')?.textContent?.trim()).toBe(
+      '+4 weitere Medien',
+    );
+    expect(el.querySelector('[data-testid="discord-alt-badge"]')?.textContent?.trim()).toBe(
+      'Alt-Text fehlt (2)',
+    );
+  });
+
+  it('fixes German plural for non-image media in embed mode and shows summary in plain mode', async () => {
+    const videos: MediaAsset[] = [
+      { ...imageAsset({ id: 'vid-1', altText: 'Clip 1' }), kind: 'video' },
+      { ...imageAsset({ id: 'vid-2', altText: '' }), kind: 'video' },
+    ];
+    const { fixture, el } = await createPreview({
+      text: 'Nur Videos',
+      media: videos,
+      useEmbed: true,
+    });
+
+    expect(el.querySelector('[data-testid="discord-media-count"]')?.textContent?.trim()).toBe(
+      '2 Medien angehängt',
+    );
+    expect(el.querySelector('[data-testid="discord-alt-badge"]')?.textContent?.trim()).toBe(
+      'Alt-Text fehlt (1)',
+    );
+
+    fixture.componentRef.setInput('useEmbed', false);
+    fixture.detectChanges();
+
+    expect(el.querySelector('[data-testid="discord-media-count"]')?.textContent?.trim()).toBe(
+      '2 Medien',
+    );
+    expect(el.querySelector('[data-testid="discord-non-image-badge"]')?.textContent?.trim()).toBe(
+      '2 Videos angehängt',
+    );
+    expect(el.querySelector('[data-testid="discord-alt-badge"]')?.textContent?.trim()).toBe(
+      'Alt-Text fehlt (1)',
+    );
+  });
+
+  it('shows broken-image fallback when embed hero or thumbnail images fail to load', async () => {
+    const { el, fixture } = await createPreview({
+      text: 'Test\nMit Bildern',
+      media: [
+        imageAsset({ id: 'img-hero', altText: 'Hero' }),
+        imageAsset({ id: 'img-thumb', altText: 'Thumb' }),
+      ],
+      useEmbed: true,
+    });
+
+    const heroImg = el.querySelector('.dp-media-img') as HTMLImageElement;
+    heroImg.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+
+    const heroFallback = el.querySelector('[data-testid="discord-broken-image"]');
+    expect(heroFallback).not.toBeNull();
+    expect(heroFallback?.getAttribute('role')).toBe('img');
+    expect(heroFallback?.textContent).toContain('Bilddatei nicht mehr verfügbar');
+
+    const thumbImg = el.querySelector('.dp-media-thumb-img') as HTMLImageElement;
+    thumbImg.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+
+    const thumbFallback = el.querySelector('[data-testid="discord-broken-thumb"]');
+    expect(thumbFallback).not.toBeNull();
+    expect(thumbFallback?.getAttribute('role')).toBe('img');
+  });
+
+  it('shows broken-image fallback in plain mode and falls back bot avatar to initial on error', async () => {
+    const { el, fixture } = await createPreview({
+      text: 'Plain Post',
+      botName: 'ZenitBot',
+      botAvatarUrl: 'https://cdn.discordapp.com/avatars/123/broken.png',
+      media: [imageAsset({ id: 'img-plain', altText: 'Plain Bild' })],
+      useEmbed: false,
+    });
+
+    const avatarImg = el.querySelector('img.dp-avatar') as HTMLImageElement;
+    avatarImg.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+
+    expect(el.querySelector('img.dp-avatar')).toBeNull();
+    expect(el.querySelector('.dp-avatar')?.textContent?.trim()).toBe('Z');
+
+    // Recover cleanly when a new avatar URL is provided
+    fixture.componentRef.setInput('botAvatarUrl', 'https://cdn.discordapp.com/avatars/123/ok.png');
+    fixture.detectChanges();
+    expect(el.querySelector('img.dp-avatar')?.getAttribute('src')).toBe(
+      'https://cdn.discordapp.com/avatars/123/ok.png',
+    );
+
+    const plainImg = el.querySelector('.dp-media-img') as HTMLImageElement;
+    plainImg.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+
+    const fallback = el.querySelector('[data-testid="discord-broken-image"]');
+    expect(fallback).not.toBeNull();
+    expect(fallback?.textContent).toContain('Bilddatei nicht mehr verfügbar');
+  });
 });

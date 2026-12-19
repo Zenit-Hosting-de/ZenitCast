@@ -115,6 +115,63 @@ describe('SettingsPage import', () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  it('rejects JSON with an empty documents object without asking', async () => {
+    const { problems, confirm, imports } = await importFile('{"documents": {}}');
+    expect(problems()).toEqual([
+      'documents: Die Datei enthält keine Dokumente zum Importieren.',
+    ]);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(imports).toEqual([]);
+  });
+
+  it('announces export completion and ignores duplicate exports while busy', async () => {
+    let resolveExport!: (r: Response) => void;
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([]),
+      'GET /api/config/export': () => new Promise<Response>((r) => (resolveExport = r)),
+    });
+    const toast = { success: vi.fn(), error: vi.fn() };
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    try {
+      TestBed.configureTestingModule({
+        providers: [
+          provideRouter([]),
+          { provide: FETCH, useValue: fake.fetch },
+          { provide: ZDialog, useValue: { confirm: () => of(true) } },
+          { provide: ZToast, useValue: toast },
+        ],
+      });
+      signIn('ADMIN');
+      const fixture = TestBed.createComponent(SettingsPage);
+      fixture.detectChanges();
+      const el = fixture.nativeElement as HTMLElement;
+      [...el.querySelectorAll('[role="tab"]')]
+        .find((t) => t.textContent?.includes('Export und Import'))!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      fixture.detectChanges();
+
+      const btn = [...el.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Konfiguration exportieren'),
+      )!;
+      btn.click();
+      btn.click();
+      expect(fake.requests.filter((r) => r.url === '/api/config/export').length).toBe(1);
+
+      resolveExport(jsonResponse({ documents: { general: {} } }));
+      await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith('Konfiguration exportiert'));
+      expect(createUrl).toHaveBeenCalled();
+      expect(clickSpy).toHaveBeenCalled();
+    } finally {
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      clickSpy.mockRestore();
+    }
+  });
+
   it('reports file read errors without throwing', async () => {
     const fake = fakeFetch({ 'GET /api/config': () => jsonResponse([]) });
     TestBed.configureTestingModule({
@@ -416,5 +473,48 @@ describe('PasswordDialog', () => {
     expect(el.querySelector('[role="alert"]')?.textContent).toContain(
       'Das aktuelle Passwort stimmt nicht.',
     );
+  });
+
+  it('disables close/cancel and ignores duplicate submits while saving', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const fake = fakeFetch({
+      'POST /api/auth/password': () => new Promise<Response>((r) => (finish = r)),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(PasswordDialog);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const set = (id: string, value: string) => {
+      const input = el.querySelector(`#${id}`) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    };
+    set('pw-current', 'altes-passwort-1');
+    set('pw-new', 'neues-passwort-12');
+    set('pw-repeat', 'neues-passwort-12');
+    fixture.detectChanges();
+
+    const form = el.querySelector('form')!;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(fake.requests.length).toBe(1));
+    fixture.detectChanges();
+    expect(ref.disableClose).toBe(true);
+    const cancel = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Abbrechen',
+    )!;
+    expect(cancel.disabled).toBe(true);
+
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(fake.requests.length).toBe(1);
+
+    finish(emptyResponse());
+    await vi.waitFor(() => expect(ref.close).toHaveBeenCalledWith(true));
+    expect(ref.disableClose).toBe(false);
   });
 });

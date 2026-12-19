@@ -1,6 +1,6 @@
 import { DialogRef } from '@angular/cdk/dialog';
 import { Component, computed, inject, resource, signal } from '@angular/core';
-import { FormField, form, minLength, required, submit } from '@angular/forms/signals';
+import { FormField, form, minLength, required, submit, validate } from '@angular/forms/signals';
 import {
   ZAlert,
   ZBadge,
@@ -47,7 +47,7 @@ const ROLES: Role[] = ['ADMIN', 'EDITOR', 'REVIEWER'];
           <input zInput id="user-name" autocomplete="off" [formField]="f.username" />
         </z-field>
         <z-field label="Anzeigename" for="user-display" [error]="err(f.displayName())">
-          <input zInput id="user-display" [formField]="f.displayName" />
+          <input zInput id="user-display" autocomplete="name" [formField]="f.displayName" />
         </z-field>
         <z-field label="Rolle" for="user-role">
           <z-select>
@@ -100,7 +100,17 @@ export class UserDialog {
   });
   protected readonly f = form(this.model, (p) => {
     required(p.username, { message: 'Gib einen Benutzernamen ein.' });
+    validate(p.username, ({ value }) =>
+      value().trim().length > 0
+        ? undefined
+        : { kind: 'blank', message: 'Gib einen Benutzernamen ein.' },
+    );
     required(p.displayName, { message: 'Gib einen Anzeigenamen ein.' });
+    validate(p.displayName, ({ value }) =>
+      value().trim().length > 0
+        ? undefined
+        : { kind: 'blank', message: 'Gib einen Anzeigenamen ein.' },
+    );
     required(p.password, { message: 'Gib ein Passwort ein.' });
     minLength(p.password, 12, { message: 'Das Passwort braucht mindestens 12 Zeichen.' });
   });
@@ -159,6 +169,10 @@ export class UserDialog {
         min-inline-size: 0;
         max-inline-size: 40ch;
       }
+
+      .user-name-cell {
+        overflow-wrap: anywhere;
+      }
     `,
   ],
   template: `
@@ -195,13 +209,18 @@ export class UserDialog {
             </div>
           </div>
         }
-        @if (filteredUsers().length === 0) {
+        @if ((users.value() ?? []).length === 0) {
+          <z-empty-state title="Keine Benutzer">Lege den ersten Benutzer an.</z-empty-state>
+        } @else if (filteredUsers().length === 0) {
           <z-empty-state [title]="'Keine Benutzer für „' + query().trim() + '“'">
             Passe den Suchbegriff an oder setze den Filter zurück.
           </z-empty-state>
         } @else {
           <z-table-container ariaLabel="Benutzer">
             <table zTable>
+              <caption class="z-visually-hidden">
+                Benutzerverwaltung
+              </caption>
               <thead>
                 <tr>
                   <th scope="col">Name</th>
@@ -214,7 +233,7 @@ export class UserDialog {
               <tbody>
                 @for (u of filteredUsers(); track u.id) {
                   <tr>
-                    <td>
+                    <td class="user-name-cell">
                       {{ u.displayName }}
                       <div class="z-mono z-subtle">{{ u.username }}</div>
                     </td>
@@ -223,7 +242,7 @@ export class UserDialog {
                         <select
                           [attr.aria-label]="'Rolle von ' + u.displayName"
                           [value]="u.role"
-                          [disabled]="isSelf(u)"
+                          [disabled]="isSelf(u) || isBusy(u.id)"
                           (change)="setRole(u, $any($event.target).value)"
                         >
                           @for (r of roles; track r) {
@@ -236,7 +255,7 @@ export class UserDialog {
                       <div class="z-cluster">
                         <z-toggle
                           [checked]="u.active"
-                          [disabled]="isSelf(u)"
+                          [disabled]="isSelf(u) || isBusy(u.id)"
                           [ariaLabelledby]="'user-active-label-' + u.id"
                           (checkedChange)="setActive(u, $event)"
                         />
@@ -251,13 +270,25 @@ export class UserDialog {
                     <td class="z-mono">{{ date(u.lastLoginAt) }}</td>
                     <td>
                       <div class="app-actions">
-                        <button zBtn="ghost" size="sm" type="button" (click)="password(u)">
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [disabled]="isBusy(u.id)"
+                          (click)="password(u)"
+                        >
                           Passwort setzen<span class="z-visually-hidden">
                             für {{ u.displayName }}</span
                           >
                         </button>
                         @if (!isSelf(u)) {
-                          <button zBtn="ghost" size="sm" type="button" (click)="remove(u)">
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            [disabled]="isBusy(u.id)"
+                            (click)="remove(u)"
+                          >
                             Löschen<span class="z-visually-hidden"> {{ u.displayName }}</span>
                           </button>
                         }
@@ -283,6 +314,7 @@ export class SettingsUsers {
   protected readonly roleLabel = ROLE_LABEL;
   protected readonly date = formatDateTime;
   protected readonly users = resource({ loader: ({ abortSignal }) => this.api.users(abortSignal) });
+  private readonly busyIds = signal<ReadonlySet<string>>(new Set());
   protected readonly query = signal('');
   protected readonly hasQuery = computed(() => this.query().trim().length > 0);
   protected readonly filteredUsers = computed(() => {
@@ -315,6 +347,22 @@ export class SettingsUsers {
     return this.session.user()?.id === user.id;
   }
 
+  protected isBusy(id: string): boolean {
+    return this.busyIds().has(id);
+  }
+
+  private setBusy(id: string, busy: boolean): void {
+    this.busyIds.update((cur) => {
+      const next = new Set(cur);
+      if (busy) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
+  }
+
   protected create(): void {
     this.dialog.open<User, unknown, UserDialog>(UserDialog).closed.subscribe((user) => {
       if (user) {
@@ -325,11 +373,17 @@ export class SettingsUsers {
   }
 
   protected async setRole(user: User, role: Role): Promise<void> {
+    if (this.isBusy(user.id)) {
+      return;
+    }
     this.show(user, { role });
     await this.patch(user, { role }, `Rolle von ${user.displayName} geändert`);
   }
 
   protected async setActive(user: User, active: boolean): Promise<void> {
+    if (this.isBusy(user.id)) {
+      return;
+    }
     this.show(user, { active });
     await this.patch(
       user,
@@ -339,6 +393,9 @@ export class SettingsUsers {
   }
 
   protected password(user: User): void {
+    if (this.isBusy(user.id)) {
+      return;
+    }
     this.dialog
       .open<string, TextDialogData, TextDialog>(TextDialog, {
         data: {
@@ -360,6 +417,9 @@ export class SettingsUsers {
   }
 
   protected remove(user: User): void {
+    if (this.isBusy(user.id)) {
+      return;
+    }
     this.dialog
       .confirm({
         title: `Benutzer ${user.username} löschen?`,
@@ -371,15 +431,18 @@ export class SettingsUsers {
         requireLabel: 'Gib zur Bestätigung den Benutzernamen ein',
       })
       .subscribe(async (ok) => {
-        if (!ok) {
+        if (!ok || this.isBusy(user.id)) {
           return;
         }
+        this.setBusy(user.id, true);
         try {
           await this.api.deleteUser(user.id);
           this.toast.success(`Benutzer ${user.username} gelöscht`);
           this.users.reload();
         } catch (e) {
           this.toast.error(errorMessage(e));
+        } finally {
+          this.setBusy(user.id, false);
         }
       });
   }
@@ -397,11 +460,14 @@ export class SettingsUsers {
     body: Parameters<Api['updateUser']>[1],
     success: string,
   ): Promise<void> {
+    this.setBusy(user.id, true);
     try {
       await this.api.updateUser(user.id, body);
       this.toast.success(success);
     } catch (e) {
       this.toast.error(errorMessage(e));
+    } finally {
+      this.setBusy(user.id, false);
     }
     this.users.reload();
   }

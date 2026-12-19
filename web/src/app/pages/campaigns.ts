@@ -19,6 +19,7 @@ import {
   ZPageHeader,
   ZPanel,
   ZPanelActions,
+  ZSelect,
   ZTable,
   ZTableContainer,
   ZToast,
@@ -27,7 +28,7 @@ import {
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
 import { formatNumber, fromLocalInput, platformName, toLocalInput } from '../core/format';
-import { Campaign, CampaignInput } from '../core/models';
+import { Campaign, CampaignInput, PlatformReport, ReportMetrics } from '../core/models';
 import { Session } from '../core/session';
 import { DatePreview } from '../shared/date-preview';
 import { fieldError } from '../shared/forms';
@@ -43,6 +44,51 @@ import {
   sortPosts,
 } from '../shared/report';
 import { Time } from '../shared/time';
+
+function safeNumber(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return '–';
+  }
+  return formatNumber(value);
+}
+
+function safePercent(part: number | null | undefined, total: number | null | undefined): string {
+  if (
+    part === null ||
+    part === undefined ||
+    total === null ||
+    total === undefined ||
+    !Number.isFinite(part) ||
+    !Number.isFinite(total) ||
+    total <= 0
+  ) {
+    return '–';
+  }
+  return formatPercent(part, total);
+}
+
+function finiteOrZero(value: number | null | undefined): number {
+  return value !== null && value !== undefined && Number.isFinite(value) ? value : 0;
+}
+
+function sanitizePlatformRow(row: PlatformReport): PlatformReport {
+  return {
+    ...row,
+    posts: finiteOrZero(row.posts),
+    impressions: finiteOrZero(row.impressions),
+    clicks: finiteOrZero(row.clicks),
+    likes: finiteOrZero(row.likes),
+    shares: finiteOrZero(row.shares),
+    comments: finiteOrZero(row.comments),
+  };
+}
+
+function safeInteractions(m: ReportMetrics | undefined): number | null {
+  const val = postInteractions(m);
+  return val !== null && Number.isFinite(val) ? val : null;
+}
+
+type CampaignPhaseFilter = 'all' | 'running' | 'planned' | 'paused' | 'ended';
 
 /** Slug for utm_campaign: lower case, digits and hyphens. */
 export function slugify(text: string): string {
@@ -227,17 +273,42 @@ export const REPORT_PAGE = 50;
     ZButton,
     ZEmptyAction,
     ZEmptyState,
+    ZField,
+    ZInput,
     ZMetric,
     ZMetrics,
     ZNum,
     ZPageHeader,
     ZPanel,
     ZPanelActions,
+    ZSelect,
     ZTable,
     ZTableContainer,
   ],
   styles: [
     `
+      .campaigns-filters {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: var(--space-3);
+      }
+
+      .campaigns-search {
+        flex: 1 1 24ch;
+        min-inline-size: 0;
+      }
+
+      .campaigns-status-filter {
+        flex: 0 1 22ch;
+        min-inline-size: 16ch;
+      }
+
+      .campaigns-filter-status {
+        margin: 0;
+        color: var(--text-muted);
+      }
+
       .campaigns-name {
         white-space: normal;
         min-inline-size: 16ch;
@@ -281,10 +352,27 @@ export const REPORT_PAGE = 50;
         padding: var(--space-3) var(--space-4);
         border-block-start: thin solid var(--border);
       }
+
+      @media (width < 40rem) {
+        .campaigns-search,
+        .campaigns-status-filter {
+          flex-basis: 100%;
+          inline-size: 100%;
+        }
+      }
     `,
   ],
   template: `
     <z-page-header title="Kampagnen" sub="Der Slug einer Kampagne ist der Wert von utm_campaign.">
+      <button
+        zBtn="ghost"
+        type="button"
+        [loading]="campaigns.isLoading()"
+        [disabled]="campaigns.isLoading()"
+        (click)="refresh()"
+      >
+        Aktualisieren
+      </button>
       @if (canEdit()) {
         <button zBtn="primary" type="button" (click)="edit(null)">Kampagne anlegen</button>
       }
@@ -294,8 +382,45 @@ export const REPORT_PAGE = 50;
     } @else if (campaigns.isLoading() && !campaigns.hasValue()) {
       <app-loading label="Kampagnen werden geladen" />
     } @else {
+      @if (allCampaigns().length > 0) {
+        <div class="campaigns-filters" role="group" aria-label="Kampagnen filtern">
+          <z-field label="Suche" for="campaigns-search" class="campaigns-search">
+            <input
+              zInput
+              id="campaigns-search"
+              type="search"
+              [value]="query()"
+              (input)="query.set($any($event.target).value)"
+              placeholder="Name oder Slug suchen"
+            />
+          </z-field>
+          <z-field label="Status" for="campaigns-status" class="campaigns-status-filter">
+            <z-select size="sm">
+              <select
+                id="campaigns-status"
+                [value]="phaseFilter()"
+                (change)="phaseFilter.set($any($event.target).value)"
+              >
+                <option value="all">Alle Status</option>
+                <option value="running">Läuft</option>
+                <option value="planned">Geplant</option>
+                <option value="paused">Pausiert</option>
+                <option value="ended">Beendet</option>
+              </select>
+            </z-select>
+          </z-field>
+          @if (hasFilters()) {
+            <button zBtn="ghost" size="sm" type="button" (click)="resetFilters()">
+              Filter zurücksetzen
+            </button>
+          }
+        </div>
+        <p class="app-text campaigns-filter-status" role="status" aria-live="polite">
+          {{ filterSummary() }}
+        </p>
+      }
       <z-panel title="Alle Kampagnen" headingLevel="2" flush>
-        @if ((campaigns.value() ?? []).length === 0) {
+        @if (allCampaigns().length === 0) {
           <z-empty-state title="Noch keine Kampagne">
             Kampagnen bündeln Posts und machen Klicks auswertbar.
             @if (canEdit()) {
@@ -303,6 +428,13 @@ export const REPORT_PAGE = 50;
                 Kampagne anlegen
               </button>
             }
+          </z-empty-state>
+        } @else if (filteredCampaigns().length === 0) {
+          <z-empty-state title="Keine Kampagne passt zum Filter">
+            Passe Suchbegriff oder Statusfilter an, um Kampagnen anzuzeigen.
+            <button zEmptyAction zBtn="secondary" type="button" (click)="resetFilters()">
+              Filter zurücksetzen
+            </button>
           </z-empty-state>
         } @else {
           <z-table-container ariaLabel="Kampagnen">
@@ -320,7 +452,7 @@ export const REPORT_PAGE = 50;
                 </tr>
               </thead>
               <tbody>
-                @for (c of campaigns.value(); track c.id) {
+                @for (c of filteredCampaigns(); track c.id) {
                   <tr>
                     <th scope="row" class="campaigns-name">{{ c.name }}</th>
                     <td class="z-mono">{{ c.slug }}</td>
@@ -340,10 +472,23 @@ export const REPORT_PAGE = 50;
                           Auswertung<span class="z-visually-hidden"> für {{ c.name }}</span>
                         </button>
                         @if (canEdit()) {
-                          <button zBtn="ghost" size="sm" type="button" (click)="edit(c)">
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            [disabled]="deletingId() === c.id"
+                            (click)="edit(c)"
+                          >
                             Bearbeiten<span class="z-visually-hidden"> {{ c.name }}</span>
                           </button>
-                          <button zBtn="ghost" size="sm" type="button" (click)="remove(c)">
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            [loading]="deletingId() === c.id"
+                            [disabled]="deletingId() !== null"
+                            (click)="remove(c)"
+                          >
                             Löschen<span class="z-visually-hidden"> {{ c.name }}</span>
                           </button>
                         }
@@ -358,7 +503,12 @@ export const REPORT_PAGE = 50;
       </z-panel>
 
       @if (selected(); as c) {
-        <z-panel [title]="'Auswertung: ' + c.name" headingLevel="2" flush>
+        <z-panel
+          [title]="'Auswertung: ' + c.name"
+          headingLevel="2"
+          flush
+          [attr.aria-busy]="report.isLoading()"
+        >
           <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="selected.set(null)">
             Schließen
           </button>
@@ -536,7 +686,7 @@ export const REPORT_PAGE = 50;
                       zBtn="secondary"
                       size="sm"
                       type="button"
-                      [disabled]="r.offset === 0"
+                      [disabled]="r.offset === 0 || report.isLoading()"
                       (click)="page(-1)"
                     >
                       Neuere Posts
@@ -545,7 +695,7 @@ export const REPORT_PAGE = 50;
                       zBtn="secondary"
                       size="sm"
                       type="button"
-                      [disabled]="r.offset + r.posts.length >= r.totalPosts"
+                      [disabled]="r.offset + r.posts.length >= r.totalPosts || report.isLoading()"
                       (click)="page(1)"
                     >
                       Ältere Posts
@@ -567,11 +717,50 @@ export class CampaignsPage {
   private readonly session = inject(Session);
 
   protected readonly selected = signal<Campaign | null>(null);
+  protected readonly deletingId = signal<string | null>(null);
+  protected readonly query = signal('');
+  protected readonly phaseFilter = signal<CampaignPhaseFilter>('all');
   /** First post of the report page; the server returns REPORT_PAGE posts per page. */
   private readonly offset = signal(0);
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
   protected readonly campaigns = resource({
     loader: ({ abortSignal }) => this.api.campaigns(abortSignal),
+  });
+  protected readonly allCampaigns = computed(() =>
+    this.campaigns.hasValue() ? (this.campaigns.value() ?? []) : [],
+  );
+  protected readonly hasFilters = computed(
+    () => this.query().trim() !== '' || this.phaseFilter() !== 'all',
+  );
+  protected readonly filteredCampaigns = computed(() => {
+    const q = this.query().trim().toLowerCase();
+    const status = this.phaseFilter();
+    return this.allCampaigns().filter((c) => {
+      if (q && !c.name.toLowerCase().includes(q) && !c.slug.toLowerCase().includes(q)) {
+        return false;
+      }
+      if (status !== 'all') {
+        const label = campaignPhase(c).label;
+        const map: Record<Exclude<CampaignPhaseFilter, 'all'>, string> = {
+          running: 'Läuft',
+          planned: 'Geplant',
+          paused: 'Pausiert',
+          ended: 'Beendet',
+        };
+        if (label !== map[status]) {
+          return false;
+        }
+      }
+      return true;
+    });
+  });
+  protected readonly filterSummary = computed(() => {
+    const total = this.allCampaigns().length;
+    const shown = this.filteredCampaigns().length;
+    const noun = total === 1 ? 'Kampagne' : 'Kampagnen';
+    return this.hasFilters()
+      ? `${safeNumber(shown)} von ${safeNumber(total)} ${noun}`
+      : `${safeNumber(total)} ${noun}`;
   });
   protected readonly report = resource({
     params: () => {
@@ -588,7 +777,9 @@ export class CampaignsPage {
   private readonly reportValue = computed(() =>
     this.report.hasValue() ? this.report.value() : undefined,
   );
-  protected readonly totals = computed(() => reportTotals(this.reportValue()?.byPlatform ?? []));
+  protected readonly totals = computed(() =>
+    reportTotals((this.reportValue()?.byPlatform ?? []).map(sanitizePlatformRow)),
+  );
   protected readonly posts = computed(() => sortPosts(this.reportValue()?.posts ?? []));
   /** Platforms whose impression sum mixes Meta views and impressions. */
   protected readonly mixedImpressions = computed(() =>
@@ -607,18 +798,34 @@ export class CampaignsPage {
     return /^https?:\/\//i.test(url) ? url : null;
   }
 
-  protected readonly num = formatNumber;
+  protected readonly num = safeNumber;
   protected readonly period = campaignPeriod;
   protected readonly platformLabel = platformName;
-  protected readonly percent = formatPercent;
-  protected readonly interactions = postInteractions;
+  protected readonly percent = safePercent;
+  protected readonly interactions = safeInteractions;
   protected readonly short = (text: string) => excerpt(text, 60);
+
+  protected refresh(): void {
+    this.campaigns.reload();
+    if (this.selected()) {
+      this.report.reload();
+    }
+  }
+
+  protected resetFilters(): void {
+    this.query.set('');
+    this.phaseFilter.set('all');
+  }
+
   protected select(c: Campaign): void {
     this.offset.set(0);
     this.selected.set(c);
   }
 
   protected page(step: number): void {
+    if (this.report.isLoading()) {
+      return;
+    }
     this.offset.update((o) => Math.max(0, o + step * REPORT_PAGE));
   }
 
@@ -638,6 +845,9 @@ export class CampaignsPage {
   }
 
   protected remove(campaign: Campaign): void {
+    if (this.deletingId() !== null) {
+      return;
+    }
     this.dialog
       .confirm({
         title: `Kampagne ${campaign.name} löschen?`,
@@ -647,9 +857,10 @@ export class CampaignsPage {
         danger: true,
       })
       .subscribe(async (ok) => {
-        if (!ok) {
+        if (!ok || this.deletingId() !== null) {
           return;
         }
+        this.deletingId.set(campaign.id);
         try {
           await this.api.deleteCampaign(campaign.id);
           if (this.selected()?.id === campaign.id) {
@@ -659,6 +870,8 @@ export class CampaignsPage {
           this.campaigns.reload();
         } catch (e) {
           this.toast.error(errorMessage(e));
+        } finally {
+          this.deletingId.set(null);
         }
       });
   }

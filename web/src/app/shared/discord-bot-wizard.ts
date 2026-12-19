@@ -1,12 +1,16 @@
 import {
   Component,
   DestroyRef,
+  ElementRef,
+  Injector,
   OnInit,
+  afterNextRender,
   computed,
   inject,
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import {
   ZAlert,
@@ -109,6 +113,66 @@ function safeHttpsUrl(value: string | undefined): string | null {
         gap: var(--space-5);
         min-width: 0;
       }
+      .dbw-root .app-form,
+      .dbw-root .app-row > z-field {
+        min-width: 0;
+      }
+      .dbw-stepper {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: var(--space-2);
+      }
+      .dbw-stepper-item {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        padding: var(--space-2) var(--space-3);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        color: var(--text-muted);
+        min-width: 0;
+      }
+      .dbw-stepper-item--active {
+        border-color: var(--accent);
+        background: var(--accent-subtle);
+        color: var(--text);
+      }
+      .dbw-stepper-item--done {
+        border-color: var(--success);
+        background: var(--success-subtle);
+        color: var(--text);
+      }
+      .dbw-stepper-num {
+        inline-size: var(--space-5);
+        block-size: var(--space-5);
+        border-radius: var(--radius-full);
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+        font-size: 0.875rem;
+        font-weight: 600;
+        background: var(--surface-raised);
+        border: 0.0625rem solid var(--border);
+        color: var(--text);
+      }
+      .dbw-stepper-meta {
+        display: grid;
+        gap: 0.125rem;
+        min-width: 0;
+      }
+      .dbw-stepper-label {
+        font-size: 0.875rem;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .dbw-stepper-state {
+        font-size: 0.75rem;
+        color: var(--text-muted);
+      }
       .dbw-step {
         display: grid;
         gap: var(--space-4);
@@ -124,12 +188,16 @@ function safeHttpsUrl(value: string | undefined): string | null {
         align-items: center;
         justify-content: space-between;
         gap: var(--space-2);
+        min-width: 0;
       }
       .dbw-step-title {
         margin: 0;
         font-size: 1.05rem;
         font-weight: 600;
         color: var(--text);
+        min-width: 0;
+        flex: 1 1 12rem;
+        overflow-wrap: anywhere;
       }
       .dbw-guide {
         margin: 0;
@@ -193,9 +261,11 @@ function safeHttpsUrl(value: string | undefined): string | null {
         flex-wrap: wrap;
         gap: var(--space-2);
         align-items: end;
+        min-width: 0;
       }
       .dbw-copy-row > z-field {
-        flex: 1 1 20rem;
+        flex: 1 1 18rem;
+        min-width: 0;
       }
       .dbw-controls {
         display: flex;
@@ -206,11 +276,53 @@ function safeHttpsUrl(value: string | undefined): string | null {
       .dbw-filters {
         display: grid;
         gap: var(--space-3);
+        min-width: 0;
+      }
+      .dbw-filters > * {
+        min-width: 0;
+      }
+      .dbw-summary-bar {
+        display: grid;
+        gap: var(--space-2);
+        padding: var(--space-3);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        min-width: 0;
+      }
+      .dbw-summary-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        color: var(--text);
+        font-size: 0.875rem;
+      }
+      .dbw-meter {
+        inline-size: 100%;
+        block-size: var(--space-2);
+        border-radius: var(--radius-full);
+        background: var(--surface-raised);
+        border: 0.0625rem solid var(--border);
+        overflow: hidden;
+      }
+      .dbw-meter-fill {
+        block-size: 100%;
+        border-radius: var(--radius-full);
+        background: var(--success);
+        transition: inline-size 160ms ease;
+      }
+      .dbw-meter-fill--warn {
+        background: var(--warning);
+      }
+      .dbw-meter-fill--none {
+        background: var(--danger);
       }
       .dbw-channel-list {
         list-style: none;
         margin: 0;
-        padding: 0;
+        padding: var(--space-1);
         display: grid;
         gap: var(--space-2);
         max-block-size: 26rem;
@@ -275,6 +387,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
         border: 0.0625rem solid var(--border);
         border-radius: var(--radius-sm);
         background: var(--surface);
+        min-width: 0;
       }
       .dbw-toggle-row {
         display: flex;
@@ -283,10 +396,15 @@ function safeHttpsUrl(value: string | undefined): string | null {
         gap: var(--space-3);
         flex-wrap: wrap;
       }
+      .dbw-toggle-row > z-toggle {
+        flex-shrink: 0;
+      }
       .dbw-toggle-label {
         display: grid;
         gap: 0.125rem;
         color: var(--text);
+        flex: 1 1 12rem;
+        min-width: 0;
       }
       .dbw-toggle-hint {
         color: var(--text-muted);
@@ -298,6 +416,10 @@ function safeHttpsUrl(value: string | undefined): string | null {
         gap: var(--space-2);
       }
       .dbw-tag-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        min-block-size: var(--control-sm);
         border: 0.0625rem solid var(--border-control);
         border-radius: var(--radius-full);
         background: var(--surface-raised);
@@ -343,11 +465,87 @@ function safeHttpsUrl(value: string | undefined): string | null {
         margin: 0;
         color: var(--text-muted);
       }
+      .dbw-empty-state {
+        display: grid;
+        gap: var(--space-3);
+        padding: var(--space-4);
+        border: 0.0625rem dashed var(--border-control);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        justify-items: start;
+        min-width: 0;
+      }
+      .dbw-empty-title {
+        margin: 0;
+        font-weight: 600;
+        color: var(--text);
+      }
+      .dbw-focus-target:focus {
+        outline: none;
+      }
+      .dbw-focus-target:focus-visible {
+        outline: 0.125rem solid var(--focus);
+        outline-offset: 0.125rem;
+        border-radius: var(--radius-sm);
+      }
       .dbw-test-result {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: var(--space-2);
+      }
+      @media (width < 32rem) {
+        .dbw-root {
+          gap: var(--space-4);
+        }
+        .dbw-stepper {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .dbw-step {
+          padding: var(--space-3);
+          gap: var(--space-3);
+        }
+        .dbw-copy-row {
+          flex-direction: column;
+          align-items: stretch;
+        }
+        .dbw-copy-row > z-field {
+          flex: 1 1 auto;
+        }
+        .dbw-copy-row > button,
+        .dbw-controls > button,
+        .dbw-controls > a,
+        .dbw-channel-actions > button {
+          inline-size: 100%;
+          justify-content: center;
+        }
+        .dbw-controls {
+          flex-direction: column;
+          align-items: stretch;
+        }
+        .dbw-channel-main {
+          flex-direction: column;
+          align-items: stretch;
+          gap: var(--space-2);
+        }
+        .dbw-channel-left {
+          flex: 1 1 auto;
+        }
+        .dbw-channel-actions {
+          inline-size: 100%;
+        }
+        .dbw-channel-list {
+          max-block-size: 22rem;
+        }
+        .dbw-empty-state {
+          padding: var(--space-3);
+          justify-items: stretch;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .dbw-meter-fill {
+          transition: none;
+        }
       }
     `,
   ],
@@ -365,6 +563,57 @@ function safeHttpsUrl(value: string | undefined): string | null {
           </div>
         </z-alert>
       } @else {
+        @if (isAdmin()) {
+          <ol class="dbw-stepper" aria-label="Einrichtungsfortschritt" data-testid="dbw-stepper">
+            <li
+              class="dbw-stepper-item"
+              [class.dbw-stepper-item--done]="step1Done()"
+              [class.dbw-stepper-item--active]="!step1Done()"
+              [attr.aria-current]="!step1Done() ? 'step' : null"
+            >
+              <span class="dbw-stepper-num" aria-hidden="true">{{ step1Done() ? '✓' : '1' }}</span>
+              <span class="dbw-stepper-meta">
+                <span class="dbw-stepper-label">Bot verbinden</span>
+                <span class="dbw-stepper-state">{{ step1Done() ? 'Fertig' : 'Aktuell' }}</span>
+              </span>
+            </li>
+            <li
+              class="dbw-stepper-item"
+              [class.dbw-stepper-item--done]="step2Done()"
+              [class.dbw-stepper-item--active]="step1Done() && !step2Done()"
+              [attr.aria-current]="step1Done() && !step2Done() ? 'step' : null"
+            >
+              <span class="dbw-stepper-num" aria-hidden="true">{{ step2Done() ? '✓' : '2' }}</span>
+              <span class="dbw-stepper-meta">
+                <span class="dbw-stepper-label">Server einladen</span>
+                <span class="dbw-stepper-state">
+                  {{ step2Done() ? 'Fertig' : step1Done() ? 'Aktuell' : 'Offen' }}
+                </span>
+              </span>
+            </li>
+            <li
+              class="dbw-stepper-item"
+              [class.dbw-stepper-item--done]="step3Done()"
+              [class.dbw-stepper-item--active]="step2Done() && !step3Done()"
+              [attr.aria-current]="step2Done() && !step3Done() ? 'step' : null"
+            >
+              <span class="dbw-stepper-num" aria-hidden="true">{{ step3Done() ? '✓' : '3' }}</span>
+              <span class="dbw-stepper-meta">
+                <span class="dbw-stepper-label">Kanäle verbinden</span>
+                <span class="dbw-stepper-state">
+                  @if (step3Done()) {
+                    {{ connectedCount() === 1 ? '1 verbunden' : connectedCount() + ' verbunden' }}
+                  } @else if (step2Done()) {
+                    Aktuell
+                  } @else {
+                    Offen
+                  }
+                </span>
+              </span>
+            </li>
+          </ol>
+        }
+
         <!-- Schritt 1: Bot verbinden / Read-only Status für Nicht-Admins -->
         <section class="dbw-step" aria-labelledby="dbw-step1-heading">
           <div class="dbw-step-header">
@@ -466,6 +715,12 @@ function safeHttpsUrl(value: string | undefined): string | null {
               <p class="dbw-status-line" role="status" aria-live="polite">{{ copyFeedback() }}</p>
             }
 
+            @if (deleteFeedback()) {
+              <z-alert role="status" aria-live="polite" status="info" title="Bot entfernt">
+                {{ deleteFeedback() }}
+              </z-alert>
+            }
+
             <form class="app-form" novalidate (submit)="$event.preventDefault(); saveConfig()">
               <z-field
                 label="Application ID"
@@ -474,6 +729,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
                 [error]="configFieldErrors()['applicationId'] ?? ''"
               >
                 <input
+                  #appIdInput
                   zInput
                   mono
                   id="dbw-app-id"
@@ -659,37 +915,144 @@ function safeHttpsUrl(value: string | undefined): string | null {
                   </z-select>
                 </z-field>
 
-                <div class="app-row app-row--top">
-                  <z-field label="Kanäle filtern" for="dbw-channel-search">
-                    <input
-                      zInput
-                      id="dbw-channel-search"
-                      type="search"
-                      placeholder="Kanalname, Kategorie oder Thema"
-                      [value]="channelSearch()"
-                      (input)="channelSearch.set($any($event.target).value)"
-                    />
-                  </z-field>
-                </div>
+                @if (channels().length > 0) {
+                  <div class="app-row app-row--top">
+                    <z-field label="Kanäle filtern" for="dbw-channel-search">
+                      <input
+                        #channelSearchInput
+                        zInput
+                        id="dbw-channel-search"
+                        type="search"
+                        placeholder="Kanalname, Kategorie oder Thema"
+                        [value]="channelSearch()"
+                        (input)="channelSearch.set($any($event.target).value)"
+                      />
+                    </z-field>
+                  </div>
 
-                <z-segment
-                  [options]="channelFilters"
-                  [value]="channelTypeFilter()"
-                  (valueChange)="onChannelFilterChange($event)"
-                  ariaLabel="Kanaltyp filtern"
-                />
+                  <z-segment
+                    [options]="channelFilters"
+                    [value]="channelTypeFilter()"
+                    (valueChange)="onChannelFilterChange($event)"
+                    ariaLabel="Kanaltyp filtern"
+                  />
+                }
               </div>
 
               @if (channelsError()) {
                 <z-alert role="alert" status="danger" title="Kanäle nicht geladen" icon="error">
                   {{ channelsError() }}
+                  <div class="dbw-controls">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="loadingChannels()"
+                      (click)="loadChannels(selectedGuildId())"
+                    >
+                      Erneut versuchen
+                    </button>
+                  </div>
                 </z-alert>
               } @else if (loadingChannels()) {
                 <app-loading label="Kanäle werden geladen" />
-              } @else if (filteredChannels().length === 0) {
-                <p class="dbw-empty">Keine passenden Kanäle gefunden.</p>
+              } @else if (channels().length === 0) {
+                <div class="dbw-empty-state" data-testid="dbw-empty-channels" role="status">
+                  <p class="dbw-empty-title">Keine beschreibbaren Kanäle auf diesem Server gefunden</p>
+                  <p class="dbw-empty">
+                    Auf diesem Server gibt es aktuell keine Text-, Announcement- oder Forum-Kanäle,
+                    die der Bot sehen kann. Prüfe die Rollen- und Kanal-Rechte in Discord (z. B.
+                    „Kanäle ansehen“ und „Nachrichten senden“) und aktualisiere die Liste.
+                  </p>
+                  <div class="dbw-controls">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="loadingChannels()"
+                      (click)="loadChannels(selectedGuildId())"
+                    >
+                      Kanäle aktualisieren
+                    </button>
+                  </div>
+                </div>
               } @else {
-                <ul class="dbw-channel-list" aria-label="Verfügbare Discord-Kanäle">
+                @if (publishableChannelsCount() === 0) {
+                  <z-alert
+                    role="status"
+                    status="warning"
+                    title="0 beschreibbare Kanäle auf diesem Server"
+                    icon="warning"
+                    data-testid="dbw-no-publishable-alert"
+                  >
+                    In keinem der {{ channels().length }} gefundenen Kanäle hat der Bot aktuell
+                    Sende-Rechte. Prüfe die fehlenden Berechtigungen in der Liste unten, passe sie
+                    in Discord an und aktualisiere anschließend die Kanäle.
+                    <div class="dbw-controls">
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        [loading]="loadingChannels()"
+                        (click)="loadChannels(selectedGuildId())"
+                      >
+                        Kanäle aktualisieren
+                      </button>
+                    </div>
+                  </z-alert>
+                } @else {
+                  <div class="dbw-summary-bar" data-testid="dbw-channel-progress">
+                    <div class="dbw-summary-head">
+                      <span>
+                        <strong>{{ publishableChannelsCount() }}</strong> von
+                        {{ channels().length }} Kanälen bereit
+                        @if (blockedChannelsCount() > 0) {
+                          <span class="z-muted">
+                            · {{ blockedChannelsCount() }} ohne Sende-Rechte
+                          </span>
+                        }
+                      </span>
+                      <span class="z-muted">{{ publishablePercent() }}&nbsp;%</span>
+                    </div>
+                    <div
+                      class="dbw-meter"
+                      role="progressbar"
+                      aria-label="Anteil beschreibbarer Kanäle"
+                      [attr.aria-valuenow]="publishablePercent()"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                    >
+                      <div
+                        class="dbw-meter-fill"
+                        [class.dbw-meter-fill--warn]="publishablePercent() < 100"
+                        [class.dbw-meter-fill--none]="publishablePercent() === 0"
+                        [style.inline-size.%]="publishablePercent()"
+                      ></div>
+                    </div>
+                  </div>
+                }
+
+                @if (filteredChannels().length === 0) {
+                  <div class="dbw-empty-state" data-testid="dbw-empty-filtered" role="status">
+                    <p class="dbw-empty-title">Keine passenden Kanäle gefunden</p>
+                    <p class="dbw-empty">
+                      Keiner der {{ channels().length }} Kanäle entspricht deinem aktuellen Filter.
+                    </p>
+                    @if (hasActiveChannelFilter()) {
+                      <div class="dbw-controls">
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          (click)="resetChannelFilters()"
+                        >
+                          Filter zurücksetzen
+                        </button>
+                      </div>
+                    }
+                  </div>
+                } @else {
+                  <ul class="dbw-channel-list" aria-label="Verfügbare Discord-Kanäle">
                   @for (ch of filteredChannels(); track ch.id) {
                     <li
                       class="dbw-channel-item"
@@ -786,10 +1149,11 @@ function safeHttpsUrl(value: string | undefined): string | null {
                       }
                     </li>
                   }
-                </ul>
-              }
+                  </ul>
+                }
 
-              <div class="dbw-options-box">
+                @if (publishableChannelsCount() > 0) {
+                  <div class="dbw-options-box">
                 <h4 class="dbw-subheading">Optionen für ausgewählte Kanäle</h4>
 
                 <div class="dbw-toggle-row">
@@ -885,7 +1249,8 @@ function safeHttpsUrl(value: string | undefined): string | null {
                     </div>
                   </div>
                 }
-              </div>
+                </div>
+              }
 
               @if (connectError()) {
                 <z-alert
@@ -900,6 +1265,10 @@ function safeHttpsUrl(value: string | undefined): string | null {
 
               @if (connectSummary()) {
                 <z-alert
+                  #connectSummaryRef
+                  class="dbw-focus-target"
+                  data-testid="dbw-connect-summary"
+                  tabindex="-1"
                   role="status"
                   aria-live="polite"
                   status="success"
@@ -909,17 +1278,20 @@ function safeHttpsUrl(value: string | undefined): string | null {
                 </z-alert>
               }
 
-              <div class="dbw-controls">
-                <button
-                  zBtn="primary"
-                  type="button"
-                  [disabled]="selectedChannelIds().size === 0"
-                  [loading]="connecting()"
-                  (click)="connectSelected()"
-                >
-                  Ausgewählte Kanäle verbinden ({{ selectedChannelIds().size }})
-                </button>
-              </div>
+              @if (publishableChannelsCount() > 0) {
+                <div class="dbw-controls">
+                  <button
+                    zBtn="primary"
+                    type="button"
+                    [disabled]="selectedChannelIds().size === 0"
+                    [loading]="connecting()"
+                    (click)="connectSelected()"
+                  >
+                    Ausgewählte Kanäle verbinden ({{ selectedChannelIds().size }})
+                  </button>
+                </div>
+              }
+              }
             }
           </section>
 
@@ -1125,6 +1497,14 @@ export class DiscordBotWizard implements OnInit {
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
+
+  private readonly appIdInput = viewChild<ElementRef<HTMLInputElement>>('appIdInput');
+  private readonly channelSearchInput =
+    viewChild<ElementRef<HTMLInputElement>>('channelSearchInput');
+  private readonly connectSummaryRef = viewChild('connectSummaryRef', {
+    read: ElementRef<HTMLElement>,
+  });
 
   readonly isAdmin = input<boolean>(false);
   readonly connected = output<PlatformAccount[]>();
@@ -1154,6 +1534,7 @@ export class DiscordBotWizard implements OnInit {
   protected readonly testFeedback = signal('');
   protected readonly testOk = signal<boolean | null>(null);
   protected readonly deletingConfig = signal(false);
+  protected readonly deleteFeedback = signal('');
   protected readonly copyFeedback = signal('');
 
   // Step 2 & 3 guilds / channels
@@ -1182,6 +1563,7 @@ export class DiscordBotWizard implements OnInit {
   protected readonly connecting = signal(false);
   protected readonly connectError = signal('');
   protected readonly connectSummary = signal('');
+  protected readonly connectedCount = signal(0);
 
   // Extras
   protected readonly syncScope = signal<'global' | 'guild'>('global');
@@ -1235,6 +1617,30 @@ export class DiscordBotWizard implements OnInit {
       );
     });
   });
+
+  protected readonly publishableChannelsCount = computed(
+    () => this.channels().filter((ch) => ch.canSend).length,
+  );
+
+  protected readonly blockedChannelsCount = computed(
+    () => this.channels().filter((ch) => !ch.canSend).length,
+  );
+
+  protected readonly publishablePercent = computed(() => {
+    const total = this.channels().length;
+    if (total === 0) {
+      return 0;
+    }
+    return Math.round((this.publishableChannelsCount() / total) * 100);
+  });
+
+  protected readonly hasActiveChannelFilter = computed(
+    () => this.channelSearch().trim().length > 0 || this.channelTypeFilter() !== 'all',
+  );
+
+  protected readonly step1Done = computed(() => Boolean(this.status()?.configured));
+  protected readonly step2Done = computed(() => this.step1Done() && this.guilds().length > 0);
+  protected readonly step3Done = computed(() => this.step2Done() && this.connectedCount() > 0);
 
   protected readonly selectedForumTags = computed<DiscordForumTag[]>(() => {
     const ids = this.selectedChannelIds();
@@ -1311,6 +1717,21 @@ export class DiscordBotWizard implements OnInit {
     }
   }
 
+  protected resetChannelFilters(): void {
+    this.channelSearch.set('');
+    this.channelTypeFilter.set('all');
+    this.focusAfterRender(() => this.channelSearchInput()?.nativeElement);
+  }
+
+  private focusAfterRender(target: () => HTMLElement | undefined): void {
+    afterNextRender(
+      () => {
+        target()?.focus();
+      },
+      { injector: this.injector },
+    );
+  }
+
   protected onSyncScopeChange(value: string): void {
     if (value === 'global' || value === 'guild') {
       this.syncScope.set(value);
@@ -1337,6 +1758,7 @@ export class DiscordBotWizard implements OnInit {
     this.statusAbort = new AbortController();
     this.loadingStatus.set(true);
     this.statusError.set('');
+    this.deleteFeedback.set('');
     try {
       const st = await this.api.discordBotStatus(this.statusAbort.signal);
       this.applyStatus(st);
@@ -1386,6 +1808,7 @@ export class DiscordBotWizard implements OnInit {
     }
     this.configFieldErrors.set({});
     this.configError.set('');
+    this.deleteFeedback.set('');
     this.testFeedback.set('');
     this.testOk.set(null);
     this.savingConfig.set(true);
@@ -1465,18 +1888,47 @@ export class DiscordBotWizard implements OnInit {
         this.deletingConfig.set(true);
         try {
           await this.api.deleteDiscordBotConfig();
+          this.guildsAbort?.abort();
+          this.channelsAbort?.abort();
           this.status.set({ configured: false, interactionsConfigured: false });
           this.applicationId.set('');
           this.botToken.set('');
           this.publicKey.set('');
+          this.configError.set('');
+          this.configFieldErrors.set({});
           this.guilds.set([]);
+          this.guildsError.set('');
           this.selectedGuildId.set('');
           this.channels.set([]);
+          this.channelsError.set('');
+          this.channelSearch.set('');
+          this.channelTypeFilter.set('all');
           this.selectedChannelIds.set(new Set());
+          this.optForumTagIds.set(new Set());
+          this.channelTestResults.set({});
+          this.channelDeleteErrors.set({});
           this.testFeedback.set('');
           this.testOk.set(null);
+          this.connectError.set('');
           this.connectSummary.set('');
+          this.connectedCount.set(0);
+          this.syncResult.set(null);
+          this.syncError.set('');
+          this.reviewGuildId.set('');
+          this.reviewChannelId.set('');
+          this.allowedRoleIds.set('');
+          this.allowedUserIds.set('');
+          this.defaultEmbedColor.set('');
+          this.allowEveryoneMentions.set(false);
+          this.extrasError.set('');
+          this.extrasFeedback.set('');
+          this.reviewTestResult.set(null);
+          this.reviewTestError.set('');
+          this.deleteFeedback.set(
+            'Bot-Konfiguration wurde entfernt. Verbinde bei Bedarf eine neue Discord-App.',
+          );
           this.toast.success('Discord-Bot-Konfiguration entfernt');
+          this.focusAfterRender(() => this.appIdInput()?.nativeElement);
         } catch (e) {
           this.toast.error(errorMessage(e));
         } finally {
@@ -1518,12 +1970,11 @@ export class DiscordBotWizard implements OnInit {
     this.selectedGuildId.set(guildId);
     this.selectedChannelIds.set(new Set());
     this.optForumTagIds.set(new Set());
+    this.channels.set([]);
     this.connectError.set('');
     this.connectSummary.set('');
     if (guildId) {
       void this.loadChannels(guildId);
-    } else {
-      this.channels.set([]);
     }
   }
 
@@ -1677,6 +2128,7 @@ export class DiscordBotWizard implements OnInit {
       this.connectSummary.set(parts.join(' '));
       this.selectedChannelIds.set(new Set());
       if (res.accounts.length > 0) {
+        this.connectedCount.update((prev) => prev + res.accounts.length);
         this.toast.success(
           res.accounts.length === 1
             ? `Kanal ${res.accounts[0].displayName} verbunden`
@@ -1684,6 +2136,7 @@ export class DiscordBotWizard implements OnInit {
         );
         this.connected.emit(res.accounts);
       }
+      this.focusAfterRender(() => this.connectSummaryRef()?.nativeElement);
     } catch (e) {
       this.connectError.set(errorMessage(e));
     } finally {

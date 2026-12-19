@@ -164,6 +164,10 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
         min-inline-size: 0;
         max-inline-size: 38ch;
       }
+
+      .cfg-cell-wrap {
+        overflow-wrap: anywhere;
+      }
     `,
   ],
   template: `
@@ -195,6 +199,8 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
           <div class="cfg-status" role="status" aria-live="polite">
             @if (dirty()) {
               <z-badge status="warning" dot>Ungespeicherte Änderungen</z-badge>
+            } @else if (saveAnnouncement()) {
+              <span class="z-visually-hidden">{{ saveAnnouncement() }}</span>
             }
           </div>
         </div>
@@ -225,7 +231,15 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
           >
             Jemand hat eine neuere Version gespeichert. Lade sie und übernimm deine Änderungen
             erneut.
-            <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="reloadCurrent()">
+            <button
+              zAlertAction
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="reloading()"
+              [disabled]="reloading()"
+              (click)="reloadCurrent()"
+            >
               Neu laden
             </button>
           </z-alert>
@@ -246,7 +260,14 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
         @if (current(); as doc) {
           <z-panel [title]="currentMeta().label" headingLevel="2">
             @if (showJson()) {
-              <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="format()">
+              <button
+                zPanelActions
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [disabled]="saving()"
+                (click)="format()"
+              >
                 Formatieren
               </button>
             }
@@ -307,6 +328,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                     id="cfg-json"
                     rows="16"
                     spellcheck="false"
+                    [disabled]="saving()"
                     [invalid]="!!syntaxError()"
                     [value]="text()"
                     (input)="onJsonInput($any($event.target).value)"
@@ -317,6 +339,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 <input
                   zInput
                   id="cfg-comment"
+                  [disabled]="saving()"
                   [value]="comment()"
                   (input)="comment.set($any($event.target).value)"
                 />
@@ -325,13 +348,18 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 <button
                   zBtn="primary"
                   type="button"
-                  [disabled]="!dirty()"
+                  [disabled]="!dirty() || saving()"
                   [loading]="saving()"
                   (click)="save(doc)"
                 >
                   Speichern
                 </button>
-                <button zBtn="ghost" type="button" [disabled]="!dirty()" (click)="reset()">
+                <button
+                  zBtn="ghost"
+                  type="button"
+                  [disabled]="!dirty() || saving()"
+                  (click)="reset()"
+                >
                   Verwerfen
                 </button>
               </div>
@@ -352,6 +380,8 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
           <z-panel title="Historie" headingLevel="2" flush>
             @if (history.error()) {
               <app-load-error [error]="history.error()" (retry)="history.reload()" />
+            } @else if (history.isLoading() && !history.hasValue()) {
+              <app-loading label="Historie wird geladen" [rows]="2" />
             } @else if ((resourceValue(history) ?? []).length === 0) {
               <z-empty-state title="Keine früheren Versionen"
                 >Jede Änderung legt eine Version an.</z-empty-state
@@ -395,6 +425,9 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
               } @else {
                 <z-table-container ariaLabel="Historie">
                   <table zTable>
+                    <caption class="z-visually-hidden">
+                      Versionshistorie von {{ currentMeta().label }}
+                    </caption>
                     <thead>
                       <tr>
                         <th scope="col">Version</th>
@@ -410,7 +443,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                           <td class="z-mono">{{ h.version }}</td>
                           <td class="z-mono">{{ date(h.changedAt) }}</td>
                           <td>{{ h.changedBy }}</td>
-                          <td>{{ h.comment || '–' }}</td>
+                          <td class="cfg-cell-wrap">{{ h.comment || '–' }}</td>
                           <td>
                             @if (h.version !== doc.version) {
                               <div class="app-actions">
@@ -418,7 +451,8 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                                   zBtn="ghost"
                                   size="sm"
                                   type="button"
-                                  [disabled]="dirty()"
+                                  [loading]="restoring() === h.version"
+                                  [disabled]="dirty() || restoring() !== null"
                                   (click)="restore(doc, h)"
                                 >
                                   Wiederherstellen<span class="z-visually-hidden">
@@ -474,6 +508,12 @@ export class SettingsConfig {
   protected readonly text = linkedSignal(() => this.original());
   protected readonly comment = signal('');
   protected readonly saving = signal(false);
+  protected readonly reloading = signal(false);
+  protected readonly restoring = signal<number | null>(null);
+  protected readonly saveAnnouncement = linkedSignal<string, string>({
+    source: () => this.key(),
+    computation: () => '',
+  });
   // Reset validation and conflict messages whenever the selected document changes.
   protected readonly problems = linkedSignal<string, ValidationDetail[]>({
     source: () => this.key(),
@@ -597,13 +637,19 @@ export class SettingsConfig {
   }
 
   protected async reloadCurrent(): Promise<void> {
+    if (this.reloading()) {
+      return;
+    }
     const key = this.key();
+    this.reloading.set(true);
     try {
       const doc = await this.api.configDocument(key);
       this.remember(doc);
       this.conflict.set(false);
     } catch (e) {
       this.toast.error(errorMessage(e));
+    } finally {
+      this.reloading.set(false);
     }
   }
 
@@ -619,6 +665,7 @@ export class SettingsConfig {
     this.syntaxError.set('');
     this.problems.set([]);
     this.conflict.set(false);
+    this.saveAnnouncement.set('');
     this.saving.set(true);
     try {
       const saved = await this.api.saveConfig(
@@ -629,7 +676,9 @@ export class SettingsConfig {
       );
       this.remember(saved);
       this.comment.set('');
-      this.toast.success(`${doc.key} gespeichert, Version ${saved.version}`);
+      const msg = `${configDocMeta(doc.key).label} gespeichert, Version ${saved.version}`;
+      this.saveAnnouncement.set(msg);
+      this.toast.success(msg);
     } catch (e) {
       if (e instanceof ApiError && e.status === 422) {
         this.problems.set(e.details.length ? e.details : [{ path: '', message: e.message }]);
@@ -644,6 +693,9 @@ export class SettingsConfig {
   }
 
   protected restore(doc: ConfigDocument, entry: ConfigHistoryEntry): void {
+    if (this.restoring() !== null) {
+      return;
+    }
     this.dialog
       .confirm({
         title: `Version ${entry.version} wiederherstellen?`,
@@ -652,15 +704,20 @@ export class SettingsConfig {
         cancelLabel: 'Abbrechen',
       })
       .subscribe(async (ok) => {
-        if (!ok) {
+        if (!ok || this.restoring() !== null) {
           return;
         }
+        this.restoring.set(entry.version);
         try {
           const restored = await this.api.restoreConfig(doc.key, entry.version);
           this.remember(restored);
-          this.toast.success(`Version ${entry.version} wiederhergestellt`);
+          const msg = `Version ${entry.version} wiederhergestellt`;
+          this.saveAnnouncement.set(msg);
+          this.toast.success(msg);
         } catch (e) {
           this.toast.error(errorMessage(e));
+        } finally {
+          this.restoring.set(null);
         }
       });
   }

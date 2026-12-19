@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, signal } from '@angular/core';
+import { Component, ElementRef, inject, signal, viewChild } from '@angular/core';
 import {
   ZAlert,
   ZButton,
@@ -41,10 +41,13 @@ export interface ScheduleDialogData {
         id="schedule-form"
         class="app-form"
         novalidate
+        [attr.aria-busy]="busy() ? 'true' : null"
         (submit)="$event.preventDefault(); save()"
       >
         @if (error()) {
           <z-alert
+            #errorAlert
+            tabindex="-1"
             role="alert"
             status="danger"
             [title]="mode() === 'now' ? 'Nicht veröffentlicht' : 'Nicht eingeplant'"
@@ -52,7 +55,13 @@ export interface ScheduleDialogData {
             >{{ error() }}</z-alert
           >
         }
-        <z-segment [options]="modes" [(value)]="mode" ariaLabel="Zeitpunkt" />
+        <z-segment
+          [options]="modes"
+          [value]="mode()"
+          [disabled]="busy()"
+          ariaLabel="Zeitpunkt"
+          (valueChange)="setMode($event)"
+        />
         @if (mode() === 'now') {
           <p class="app-text z-muted">
             Der Beitrag wird sofort zur Veröffentlichung eingereiht (in der Regel innerhalb weniger
@@ -60,7 +69,9 @@ export interface ScheduleDialogData {
           </p>
         } @else if (mode() === 'slot') {
           <p class="app-text z-muted">
-            @if (nextSlot()) {
+            @if (slotLoading()) {
+              Nächster freier Zeitslot wird ermittelt…
+            } @else if (nextSlot()) {
               Nächster freier Zeitslot: <span class="z-mono">{{ nextSlot() }}</span>
             } @else if (noSlot()) {
               Für diese Plattform gibt es keinen freien Zeitslot. Lege unter „Termine“ einen an oder
@@ -72,6 +83,7 @@ export interface ScheduleDialogData {
         } @else {
           <z-field label="Zeitpunkt" for="sched-at" hint="In deiner Zeitzone." [error]="atError()">
             <input
+              #atInput
               zInput
               mono
               id="sched-at"
@@ -79,7 +91,7 @@ export interface ScheduleDialogData {
               [invalid]="!!atError()"
               aria-describedby="sched-at-preview"
               [value]="at()"
-              (input)="at.set($any($event.target).value)"
+              (input)="setAt($any($event.target).value)"
             />
             <app-date-preview id="sched-at-preview" [value]="at()" />
           </z-field>
@@ -90,7 +102,7 @@ export interface ScheduleDialogData {
               <select
                 id="sched-rrule"
                 [value]="rrule()"
-                (change)="rrule.set($any($event.target).value)"
+                (change)="setRrule($any($event.target).value)"
               >
                 <option value="">Keine</option>
                 <option value="FREQ=DAILY">Täglich</option>
@@ -101,7 +113,7 @@ export interface ScheduleDialogData {
             </z-select>
           </z-field>
           @if (rrule()) {
-            <div class="app-row">
+            <div class="app-row app-row--top">
               <z-field label="Wiederholen bis" for="sched-until">
                 <input
                   zInput
@@ -114,15 +126,18 @@ export interface ScheduleDialogData {
                 />
                 <app-date-preview id="sched-until-preview" [value]="until()" />
               </z-field>
-              <z-field label="Höchstens so oft" for="sched-count">
+              <z-field label="Höchstens so oft" for="sched-count" [error]="maxCountError()">
                 <input
+                  #maxCountInput
                   zInput
                   mono
                   id="sched-count"
                   type="number"
                   min="1"
+                  step="1"
+                  [invalid]="!!maxCountError()"
                   [value]="maxCount()"
-                  (input)="maxCount.set($any($event.target).value)"
+                  (input)="setMaxCount($any($event.target).value)"
                 />
               </z-field>
             </div>
@@ -156,54 +171,134 @@ export class ScheduleDialog {
   protected readonly until = signal('');
   protected readonly maxCount = signal('');
   protected readonly nextSlot = signal('');
+  protected readonly slotLoading = signal(true);
   /** True when the platform has no free slot; the dialog then starts with a fixed time. */
   protected readonly noSlot = signal(false);
   protected readonly atError = signal('');
+  protected readonly maxCountError = signal('');
   protected readonly busy = signal(false);
   protected readonly error = signal('');
+  private readonly userSelectedMode = signal(false);
+  private readonly atInput = viewChild<ElementRef<HTMLInputElement>>('atInput');
+  private readonly maxCountInput = viewChild<ElementRef<HTMLInputElement>>('maxCountInput');
+  private readonly errorAlert = viewChild<ElementRef<HTMLElement>>('errorAlert');
 
   constructor() {
     this.api.nextSlot(this.data.draft.platform, this.data.draft.accountId).then(
-      (r) => this.nextSlot.set(formatDateTime(r.plannedAt)),
+      (r) => {
+        this.nextSlot.set(formatDateTime(r.plannedAt));
+        this.slotLoading.set(false);
+      },
       () => {
         this.nextSlot.set('');
         this.noSlot.set(true);
-        this.mode.set('fixed');
+        this.slotLoading.set(false);
+        if (!this.userSelectedMode() && this.mode() === 'slot' && !this.busy()) {
+          this.mode.set('fixed');
+        }
       },
     );
+  }
+
+  protected setMode(value: string): void {
+    if (this.busy()) {
+      return;
+    }
+    this.userSelectedMode.set(true);
+    this.mode.set(value);
+    this.error.set('');
+    this.atError.set('');
+    this.maxCountError.set('');
+  }
+
+  protected setAt(value: string): void {
+    this.at.set(value);
+    if (this.error()) {
+      this.error.set('');
+    }
+    if (this.atError()) {
+      this.atError.set(this.validateAt(value));
+    }
+  }
+
+  protected setRrule(value: string): void {
+    this.rrule.set(value);
+    if (!value) {
+      this.maxCountError.set('');
+    }
+  }
+
+  protected setMaxCount(value: string): void {
+    this.maxCount.set(value);
+    if (this.maxCountError()) {
+      this.maxCountError.set(this.validateMaxCount(value));
+    }
+  }
+
+  private validateAt(value: string): string {
+    const plannedAt = fromLocalInput(value);
+    if (!plannedAt) {
+      return 'Wähle Datum und Uhrzeit.';
+    }
+    if (new Date(plannedAt).getTime() < Date.now()) {
+      return 'Der Zeitpunkt liegt in der Vergangenheit. Wähle einen späteren.';
+    }
+    return '';
+  }
+
+  private validateMaxCount(value: string): string {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return '';
+    }
+    if (!/^\d+$/.test(trimmed) || Number.parseInt(trimmed, 10) < 1) {
+      return 'Gib eine ganze Zahl ab 1 ein.';
+    }
+    return '';
   }
 
   protected async save(): Promise<void> {
     if (this.busy()) {
       return;
     }
-    const body: ScheduleRequest & { immediate?: boolean } = {};
+    // Backend uses DisallowUnknownFields: 'now' must strictly send { immediate: true }.
+    let body: ScheduleRequest;
     if (this.mode() === 'now') {
-      body.immediate = true;
-    } else if (this.mode() === 'slot') {
-      body.useNextSlot = true;
+      body = { immediate: true };
+      this.atError.set('');
+      this.maxCountError.set('');
     } else {
-      const plannedAt = fromLocalInput(this.at());
-      if (!plannedAt) {
-        this.atError.set('Wähle Datum und Uhrzeit.');
-        return;
+      body = {};
+      if (this.mode() === 'slot') {
+        body.useNextSlot = true;
+        this.atError.set('');
+      } else {
+        const problem = this.validateAt(this.at());
+        this.atError.set(problem);
+        if (problem) {
+          this.atInput()?.nativeElement.focus();
+          return;
+        }
+        body.plannedAt = fromLocalInput(this.at());
       }
-      if (new Date(plannedAt).getTime() < Date.now()) {
-        this.atError.set('Der Zeitpunkt liegt in der Vergangenheit. Wähle einen späteren.');
-        return;
-      }
-      body.plannedAt = plannedAt;
-    }
-    this.atError.set('');
-    if (this.mode() !== 'now' && this.rrule()) {
-      body.rrule = this.rrule();
-      const until = fromLocalInput(this.until());
-      if (until) {
-        body.until = until;
-      }
-      const count = Number.parseInt(this.maxCount(), 10);
-      if (count > 0) {
-        body.maxCount = count;
+      if (this.rrule()) {
+        const countError = this.validateMaxCount(this.maxCount());
+        this.maxCountError.set(countError);
+        if (countError) {
+          this.maxCountInput()?.nativeElement.focus();
+          return;
+        }
+        body.rrule = this.rrule();
+        const until = fromLocalInput(this.until());
+        if (until) {
+          body.until = until;
+        }
+        const trimmedCount = this.maxCount().trim();
+        if (trimmedCount) {
+          body.maxCount = Number.parseInt(trimmedCount, 10);
+        }
+      } else {
+        this.maxCountError.set('');
       }
     }
     // Closing while the request runs would hide a plan that is made anyway.
@@ -214,6 +309,7 @@ export class ScheduleDialog {
       this.ref.close(await this.api.scheduleDraft(this.data.draft.id, body));
     } catch (e) {
       this.error.set(actionErrorMessage(e));
+      queueMicrotask(() => this.errorAlert()?.nativeElement.focus());
     } finally {
       this.busy.set(false);
       this.ref.disableClose = false;

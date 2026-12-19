@@ -211,6 +211,22 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
         flex-wrap: wrap;
         align-items: center;
         gap: var(--space-2);
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+
+      .overview-step-title {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+
+      .overview-cell-wrap {
+        min-width: 12ch;
+        overflow-wrap: anywhere;
+      }
+
+      .overview-cell-nowrap {
+        white-space: nowrap;
       }
 
       .overview-empty-actions {
@@ -231,6 +247,12 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
         border-block-end: 0.0625rem solid var(--border);
       }
 
+      @media (prefers-reduced-motion: reduce) {
+        .overview-quick-link {
+          transition: none;
+        }
+      }
+
       @media (width < 32rem) {
         .overview-quick-actions {
           grid-template-columns: minmax(0, 1fr);
@@ -244,6 +266,9 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
   ],
   template: `
     <z-page-header title="Übersicht" [sub]="sub()">
+      <button zBtn="ghost" type="button" [loading]="data.isLoading()" (click)="refresh()">
+        Aktualisieren
+      </button>
       <a zBtn="secondary" routerLink="/ideas">Zu den Ideen</a>
       <a zBtn="primary" routerLink="/review">Zur Freigabe</a>
     </z-page-header>
@@ -251,25 +276,30 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
       <app-load-error
         [error]="data.error()"
         title="Die Übersicht ist nicht geladen"
-        (retry)="data.reload()"
+        (retry)="refresh()"
       />
     } @else if (data.isLoading() && !data.hasValue()) {
       <app-loading label="Übersicht wird geladen" />
     } @else if (data.value(); as d) {
+      <p class="z-visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+        {{ data.isLoading() ? 'Übersicht wird aktualisiert' : '' }}
+      </p>
       <div class="app-content">
         @if (d.workerAlive === false) {
-          <z-alert status="danger" icon="error" title="Der Worker läuft nicht.">
+          <z-alert role="alert" status="danger" icon="error" title="Der Worker läuft nicht.">
             Quellen werden nicht abgerufen und geplante Posts nicht veröffentlicht. Prüfe den
             Worker-Container (Logs).
           </z-alert>
         }
         @if (steps(); as list) {
           <z-panel title="Erste Schritte" headingLevel="2" flush>
-            <z-rows columns="minmax(0, 1fr) 7rem">
+            <z-rows columns="minmax(0, 1fr) auto">
               @for (step of list; track step.n) {
                 <div zRow>
                   <z-row-main [title]="step.title" [thumb]="false">
-                    <a zRowTitle [routerLink]="step.link">{{ step.n }}. {{ step.title }}</a>
+                    <a zRowTitle class="overview-step-title" [routerLink]="step.link"
+                      >{{ step.n }}. {{ step.title }}</a
+                    >
                     <div zRowMeta class="overview-step-meta">
                       <span>{{ step.hint }}</span>
                       @if (step.extra; as extra) {
@@ -291,7 +321,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
             </z-rows>
           </z-panel>
         }
-        <z-panel flush>
+        <z-panel title="Kennzahlen" headingLevel="2" flush>
           <z-metrics>
             <z-metric
               label="Offene Freigaben"
@@ -329,7 +359,12 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
                   <span class="overview-quick-title">{{ action.label }}</span>
                   <span class="overview-quick-hint">{{ action.hint }}</span>
                 </span>
-                <z-icon class="overview-quick-arrow" name="arrow_forward" size="sm" />
+                <z-icon
+                  class="overview-quick-arrow"
+                  name="arrow_forward"
+                  size="sm"
+                  aria-hidden="true"
+                />
               </a>
             }
           </nav>
@@ -348,6 +383,9 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
           } @else {
             <z-table-container ariaLabel="Nächste Posts">
               <table zTable>
+                <caption class="z-visually-hidden">
+                  Nächste geplante Posts
+                </caption>
                 <thead>
                   <tr>
                     <th scope="col">Termin</th>
@@ -359,11 +397,13 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
                 <tbody>
                   @for (entry of d.scheduledNext; track entry.id) {
                     <tr>
-                      <td><app-time [value]="entry.plannedAt" withDate /></td>
+                      <td class="overview-cell-nowrap">
+                        <app-time [value]="entry.plannedAt" withDate />
+                      </td>
                       <td>{{ platform(entry.draft.platform) }}</td>
-                      <td>
+                      <td class="overview-cell-wrap">
                         <a [routerLink]="['/review', entry.draft.id]">{{
-                          excerpt(entry.draft.text)
+                          excerpt(entry.draft.text) || '(ohne Text)'
                         }}</a>
                       </td>
                       <td>
@@ -398,6 +438,9 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
               }
               <z-table-container ariaLabel="LLM-Adapter">
                 <table zTable>
+                  <caption class="z-visually-hidden">
+                    Status der LLM-Adapter
+                  </caption>
                   <thead>
                     <tr>
                       <th scope="col">Adapter</th>
@@ -407,7 +450,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
                   <tbody>
                     @for (a of d.adapters; track a.id) {
                       <tr>
-                        <td>{{ a.displayName }}</td>
+                        <td class="overview-cell-wrap">{{ a.displayName }}</td>
                         <td>
                           <z-badge [status]="health(a.state.health).badge" dot>
                             {{ health(a.state.health).label }}
@@ -440,6 +483,9 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
             } @else {
               <z-table-container ariaLabel="Letzte Veröffentlichungen">
                 <table zTable>
+                  <caption class="z-visually-hidden">
+                    Letzte Veröffentlichungen
+                  </caption>
                   <thead>
                     <tr>
                       <th scope="col">Zeit</th>
@@ -451,7 +497,9 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
                     @for (p of d.recentPublications; track p.id) {
                       <tr>
                         <!-- Unpublished rows (failed, pending) have no publishedAt. -->
-                        <td><app-time [value]="p.publishedAt ?? p.createdAt" /></td>
+                        <td class="overview-cell-nowrap">
+                          <app-time [value]="p.publishedAt ?? p.createdAt" />
+                        </td>
                         <td>
                           @if (safeUrl(p.externalUrl); as url) {
                             <a [href]="url" target="_blank" rel="noopener noreferrer">
@@ -462,7 +510,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
                             {{ platform(p.platform) }}
                           }
                         </td>
-                        <td>
+                        <td class="overview-cell-wrap">
                           <z-badge [status]="publication(p.status).badge" dot>
                             {{ publication(p.status).label }}
                           </z-badge>
@@ -598,6 +646,12 @@ export class OverviewPage {
   protected readonly num = formatNumber;
   protected readonly platform = platformName;
   protected readonly safeUrl = safeUrl;
+  protected refresh(): void {
+    if (this.data.isLoading()) {
+      return;
+    }
+    this.data.reload();
+  }
   protected draftStatus(s: string) {
     return statusOf(DRAFT_STATUS, s);
   }

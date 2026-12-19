@@ -183,6 +183,51 @@ export const AUTH_LABELS: Record<PlatformAuth, string> = {
 
 export type DiscordConnectMode = 'bot' | 'webhook';
 
+/** Validation limits for inline Discord Bot account settings. */
+export const DISCORD_DISPLAY_NAME_MAX = 200;
+export const DISCORD_THREAD_TEMPLATE_MAX = 100;
+export const DISCORD_CTA_LABEL_MAX = 80;
+export const DISCORD_CTA_LABEL_WARN_AT = 64;
+
+const HEX_COLOR_RE = /^#?([0-9a-fA-F]{6})$/;
+
+/**
+ * Validates and normalizes an optional Discord embed color to uppercase `#RRGGBB`.
+ * Returns `''` when empty, or `null` when the input is not a 6-digit hex color.
+ */
+export function normalizeDiscordEmbedColor(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return '';
+  }
+  const match = HEX_COLOR_RE.exec(trimmed);
+  return match ? `#${match[1].toUpperCase()}` : null;
+}
+
+/** Describes inline validation status for the optional Discord embed color field. */
+export function discordEmbedColorFeedback(value: string): {
+  status: 'empty' | 'valid' | 'invalid';
+  normalized: string;
+  message: string;
+} {
+  const normalized = normalizeDiscordEmbedColor(value);
+  if (normalized === '') {
+    return { status: 'empty', normalized: '', message: '' };
+  }
+  if (normalized === null) {
+    return {
+      status: 'invalid',
+      normalized: '',
+      message: 'Ungültiges Format – erwartet wird #RRGGBB (z. B. #5865F2).',
+    };
+  }
+  return {
+    status: 'valid',
+    normalized,
+    message: `Gültige Farbe: ${normalized}`,
+  };
+}
+
 /** Mode choices shown when adding or configuring a Discord account. */
 export const DISCORD_CONNECT_MODES: { value: DiscordConnectMode; label: string }[] = [
   { value: 'bot', label: 'Discord Bot (Empfohlen — 1-Klick-Kanalwahl)' },

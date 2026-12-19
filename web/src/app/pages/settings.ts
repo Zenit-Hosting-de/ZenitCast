@@ -31,7 +31,7 @@ import { SettingsUsers } from './settings-users';
   imports: [FormField, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput],
   template: `
     <z-dialog title="Passwort ändern">
-      <div class="app-form">
+      <form id="pw-form" class="app-form" novalidate (submit)="$event.preventDefault(); save()">
         @if (error()) {
           <z-alert role="alert" status="danger" title="Nicht geändert" icon="error">{{
             error()
@@ -72,10 +72,12 @@ import { SettingsUsers } from './settings-users';
             [formField]="f.repeat"
           />
         </z-field>
-      </div>
+      </form>
       <ng-container zDialogActions>
-        <button zBtn="ghost" type="button" (click)="ref.close()">Abbrechen</button>
-        <button zBtn="primary" type="button" [loading]="busy()" (click)="save()">
+        <button zBtn="ghost" type="button" [disabled]="busy()" (click)="ref.close()">
+          Abbrechen
+        </button>
+        <button zBtn="primary" type="submit" form="pw-form" [loading]="busy()">
           Passwort ändern
         </button>
       </ng-container>
@@ -106,6 +108,7 @@ export class PasswordDialog {
     }
     await submit(this.f, async () => {
       this.busy.set(true);
+      this.ref.disableClose = true;
       this.error.set('');
       try {
         const { currentPassword, newPassword } = this.model();
@@ -115,6 +118,7 @@ export class PasswordDialog {
         this.error.set(errorMessage(e));
       } finally {
         this.busy.set(false);
+        this.ref.disableClose = false;
       }
     });
   }
@@ -187,11 +191,15 @@ export class PasswordDialog {
                       zBtn="secondary"
                       type="button"
                       [loading]="exporting()"
+                      [disabled]="exporting()"
                       (click)="export()"
                     >
                       Konfiguration exportieren
                     </button>
                   </div>
+                  <span class="z-visually-hidden" role="status" aria-live="polite">{{
+                    transferStatus()
+                  }}</span>
                 </div>
               </z-panel>
               <z-panel title="Import" headingLevel="2">
@@ -201,7 +209,13 @@ export class PasswordDialog {
                     bekommt eine neue Version in der Historie, unveränderte bleiben, wie sie sind.
                   </p>
                   <div>
-                    <button zBtn="secondary" type="button" (click)="file.click()">
+                    <button
+                      zBtn="secondary"
+                      type="button"
+                      [loading]="importing()"
+                      [disabled]="importing()"
+                      (click)="file.click()"
+                    >
                       Datei auswählen und importieren
                     </button>
                   </div>
@@ -262,6 +276,8 @@ export class SettingsPage {
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly tab = signal(this.isAdmin() ? 'config' : 'account');
   protected readonly exporting = signal(false);
+  protected readonly importing = signal(false);
+  protected readonly transferStatus = signal('');
   protected readonly importProblems = signal<ValidationDetail[]>([]);
 
   canLeave(): boolean | Observable<boolean> {
@@ -319,6 +335,7 @@ export class SettingsPage {
       return;
     }
     this.exporting.set(true);
+    this.transferStatus.set('');
     try {
       const data = await this.api.exportConfig();
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -328,6 +345,8 @@ export class SettingsPage {
       link.download = `zenitcast-config-${new Date().toISOString().slice(0, 10)}.json`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this.transferStatus.set('Konfiguration wurde exportiert.');
+      this.toast.success('Konfiguration exportiert');
     } catch (e) {
       this.toast.error(errorMessage(e));
     } finally {
@@ -336,12 +355,17 @@ export class SettingsPage {
   }
 
   protected async pick(input: HTMLInputElement): Promise<void> {
+    if (this.importing()) {
+      input.value = '';
+      return;
+    }
     const file = input.files?.[0];
     input.value = '';
     if (!file) {
       return;
     }
     this.importProblems.set([]);
+    this.transferStatus.set('');
     let text: string;
     try {
       text = await file.text();
@@ -371,6 +395,15 @@ export class SettingsPage {
       return;
     }
     const keys = Object.keys(data.documents);
+    if (keys.length === 0) {
+      this.importProblems.set([
+        {
+          path: 'documents',
+          message: 'Die Datei enthält keine Dokumente zum Importieren.',
+        },
+      ]);
+      return;
+    }
     this.dialog
       .confirm({
         title:
@@ -381,16 +414,18 @@ export class SettingsPage {
         danger: true,
       })
       .subscribe(async (ok) => {
-        if (!ok) {
+        if (!ok || this.importing()) {
           return;
         }
+        this.importing.set(true);
         try {
           const { changed } = await this.api.importConfig(data);
-          this.toast.success(
+          const msg =
             changed.length === 0
               ? 'Keine Änderungen: Alle Dokumente entsprechen schon der Datei.'
-              : `${changed.length} von ${keys.length} Dokumenten geändert: ${changed.join(', ')}`,
-          );
+              : `${changed.length} von ${keys.length} Dokumenten geändert: ${changed.join(', ')}`;
+          this.transferStatus.set(msg);
+          this.toast.success(msg);
         } catch (e) {
           if (e instanceof ApiError && e.status === 422) {
             this.importProblems.set(
@@ -399,6 +434,8 @@ export class SettingsPage {
           } else {
             this.toast.error(errorMessage(e));
           }
+        } finally {
+          this.importing.set(false);
         }
       });
   }

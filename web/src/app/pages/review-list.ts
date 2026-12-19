@@ -3,6 +3,7 @@ import { RouterLink } from '@angular/router';
 import {
   ZBadge,
   ZButton,
+  ZEmptyAction,
   ZEmptyState,
   ZField,
   ZInput,
@@ -29,6 +30,7 @@ import { Loading } from '../shared/loading';
     RouterLink,
     ZBadge,
     ZButton,
+    ZEmptyAction,
     ZEmptyState,
     ZField,
     ZInput,
@@ -46,9 +48,11 @@ import { Loading } from '../shared/loading';
         flex-wrap: wrap;
         gap: var(--space-3);
         align-items: end;
+        min-width: 0;
       }
       .review-filters > z-field {
         flex: 0 1 22ch;
+        min-width: 0;
       }
       .review-search {
         display: flex;
@@ -56,14 +60,21 @@ import { Loading } from '../shared/loading';
         gap: var(--space-2);
         align-items: end;
         flex: 1 1 24ch;
+        min-width: 0;
         max-width: 44ch;
       }
       .review-search > z-field {
-        flex: 1 1 20ch;
+        flex: 1 1 18ch;
+        min-width: 0;
       }
       .review-cell-stack {
         display: grid;
         gap: var(--space-1);
+        min-width: 14ch;
+        overflow-wrap: anywhere;
+      }
+      .review-cell-nowrap {
+        white-space: nowrap;
       }
       .review-badges {
         display: flex;
@@ -71,10 +82,34 @@ import { Loading } from '../shared/loading';
         gap: var(--space-1);
         align-items: center;
       }
+      .review-footer {
+        display: grid;
+        gap: var(--space-2);
+        padding: var(--space-4);
+        border-block-start: 0.0625rem solid var(--border);
+      }
+      .review-empty-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        justify-content: center;
+      }
+      @media (width < 40rem) {
+        .review-filters > z-segment,
+        .review-filters > z-field,
+        .review-search {
+          flex: 1 1 100%;
+          max-width: 100%;
+        }
+      }
     `,
   ],
   template: `
-    <z-page-header title="Freigabe" sub="Entwürfe prüfen, bearbeiten, freigeben und einplanen." />
+    <z-page-header title="Freigabe" sub="Entwürfe prüfen, bearbeiten, freigeben und einplanen.">
+      <button zBtn="ghost" type="button" [loading]="drafts.isLoading()" (click)="refresh()">
+        Aktualisieren
+      </button>
+    </z-page-header>
     <div class="review-filters">
       <z-segment [options]="filters" [(value)]="status" ariaLabel="Status der Entwürfe" />
       <z-field label="Plattform" for="review-platform">
@@ -113,10 +148,21 @@ import { Loading } from '../shared/loading';
         }
       </div>
     </div>
-    @if (hasQuery() && drafts.hasValue()) {
-      <span class="z-muted" role="status" aria-live="polite">
-        {{ filteredItems().length }} von {{ items().length }}
-        {{ items().length === 1 ? 'Entwurf' : 'Entwürfen' }} angezeigt
+    @if (drafts.hasValue() && !drafts.error()) {
+      <span
+        [class]="hasQuery() ? 'z-muted' : 'z-visually-hidden'"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        @if (hasQuery()) {
+          {{ filteredItems().length }} von {{ items().length }}
+          {{ items().length === 1 ? 'Entwurf' : 'Entwürfen' }} angezeigt
+        } @else {
+          {{ items().length }} {{ items().length === 1 ? 'Entwurf' : 'Entwürfe' }} im Status
+          {{ currentStatusLabel()
+          }}{{ platform() ? ' für ' + selectedPlatformLabel() : '' }}
+        }
       </span>
     }
     @if (platforms.error()) {
@@ -127,7 +173,7 @@ import { Loading } from '../shared/loading';
       />
     }
     @if (drafts.error()) {
-      <app-load-error [error]="drafts.error()" (retry)="drafts.reload()" />
+      <app-load-error [error]="drafts.error()" (retry)="refresh()" />
     } @else if (drafts.isLoading() && !drafts.hasValue()) {
       <app-loading label="Entwürfe werden geladen" />
     } @else {
@@ -135,24 +181,39 @@ import { Loading } from '../shared/loading';
         @if (items().length === 0) {
           <z-empty-state title="Keine Entwürfe mit diesem Status">
             Nimm auf der Seite Ideen eine Idee an, damit Entwürfe entstehen.
-            @if (platform()) {
-              <button zEmptyAction zBtn="secondary" size="sm" type="button" (click)="platform.set('')">
-                Alle Plattformen anzeigen
-              </button>
-            }
+            <div zEmptyAction class="review-empty-actions">
+              @if (platform()) {
+                <button zBtn="secondary" size="sm" type="button" (click)="platform.set('')">
+                  Alle Plattformen anzeigen
+                </button>
+              } @else if (status() !== 'IN_REVIEW') {
+                <button zBtn="secondary" size="sm" type="button" (click)="status.set('IN_REVIEW')">
+                  In Prüfung anzeigen
+                </button>
+              }
+              <a zBtn="ghost" size="sm" routerLink="/ideas">Zu den Ideen</a>
+            </div>
           </z-empty-state>
         } @else if (filteredItems().length === 0) {
           <z-empty-state title="Keine Treffer für diese Suche">
             Kein geladener Entwurf passt zu „{{ trimmedQuery() }}“.
-            <button zEmptyAction zBtn="secondary" size="sm" type="button" (click)="clearSearch()">
-              Suche zurücksetzen
-            </button>
+            <div zEmptyAction class="review-empty-actions">
+              <button zBtn="secondary" size="sm" type="button" (click)="clearSearch()">
+                Suche zurücksetzen
+              </button>
+              @if (platform()) {
+                <button zBtn="ghost" size="sm" type="button" (click)="resetFilters()">
+                  Alle Filter zurücksetzen
+                </button>
+              }
+            </div>
           </z-empty-state>
         } @else {
           <z-table-container ariaLabel="Entwürfe">
             <table zTable>
               <caption class="z-visually-hidden">
-                Entwürfe ({{ currentStatusLabel() }})
+                Entwürfe ({{ currentStatusLabel()
+                }}{{ platform() ? ', ' + selectedPlatformLabel() : '' }})
               </caption>
               <thead>
                 <tr>
@@ -213,14 +274,14 @@ import { Loading } from '../shared/loading';
                         <span class="z-subtle">keine</span>
                       }
                     </td>
-                    <td class="z-mono">{{ date(d.updatedAt) }}</td>
+                    <td class="z-mono review-cell-nowrap">{{ date(d.updatedAt) }}</td>
                   </tr>
                 }
               </tbody>
             </table>
           </z-table-container>
           @if (hasMore()) {
-            <div class="app-content">
+            <div class="review-footer">
               @if (limit() < maxLimit) {
                 <p class="app-text z-subtle">
                   Es werden die {{ items().length }} zuletzt geänderten Entwürfe angezeigt.
@@ -272,6 +333,14 @@ export class ReviewListPage {
   protected readonly currentStatusLabel = computed(
     () => this.filters.find((f) => f.value === this.status())?.label ?? this.status(),
   );
+  protected readonly selectedPlatformLabel = computed(() => {
+    const id = this.platform();
+    if (!id) {
+      return '';
+    }
+    const list = this.platforms.hasValue() ? this.platforms.value() : [];
+    return list.find((p) => p.id === id)?.displayName ?? platformName(id);
+  });
   /** Page size; "Weitere Entwürfe anzeigen" raises it up to maxLimit (the server cap). */
   protected readonly pageSize = 100;
   protected readonly maxLimit = 500;
@@ -288,9 +357,9 @@ export class ReviewListPage {
     params: () => ({
       status: this.status() as DraftStatus,
       platform: this.platform() || undefined,
-      limit: this.limit(),
     }),
-    loader: ({ params, abortSignal }) => this.api.draftSummaries(params, abortSignal),
+    loader: ({ params, abortSignal }) =>
+      this.api.draftSummaries({ ...params, limit: this.limit() }, abortSignal),
   });
   protected readonly items = computed(() =>
     this.drafts.hasValue() ? this.drafts.value().items : [],
@@ -323,6 +392,17 @@ export class ReviewListPage {
     this.query.set('');
     this.searchInput()?.nativeElement.focus();
   }
+  protected resetFilters(): void {
+    this.platform.set('');
+    this.query.set('');
+    this.searchInput()?.nativeElement.focus();
+  }
+  protected refresh(): void {
+    if (this.drafts.isLoading()) {
+      return;
+    }
+    this.drafts.reload();
+  }
   protected onSearchEscape(event: Event): void {
     if (!this.hasQuery()) {
       return;
@@ -332,7 +412,11 @@ export class ReviewListPage {
     this.query.set('');
   }
   protected showMore(): void {
+    if (this.drafts.isLoading() || this.limit() >= this.maxLimit) {
+      return;
+    }
     this.limit.update((l) => Math.min(l + this.pageSize, this.maxLimit));
+    this.drafts.reload();
   }
 
   protected readonly date = formatDateTime;

@@ -153,6 +153,7 @@ describe('DiscordBotWizard', () => {
     expect(field('dbw-public-key')).toBeNull();
     expect(button('Speichern & prüfen')).toBeUndefined();
     expect(button('Bot-Konfiguration entfernen')).toBeUndefined();
+    expect(el.querySelector('[data-testid="dbw-stepper"]')).toBeNull();
     expect(sent('GET', '/api/discord/bot/guilds')).toEqual([]);
   });
 
@@ -270,6 +271,11 @@ describe('DiscordBotWizard', () => {
     expect(el.textContent).toContain('1 Kanal verbunden.');
     expect(el.textContent).toContain('1 übersprungen (bereits verbunden).');
     expect(connectedEvents).toEqual([[created]]);
+    const summaryEl = el.querySelector('[data-testid="dbw-connect-summary"]');
+    expect(summaryEl).not.toBeNull();
+    expect(summaryEl?.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(summaryEl);
+    expect(el.querySelector('[data-testid="dbw-stepper"]')?.textContent).toContain('1 verbunden');
   });
 
   it('sends a channel test message and syncs slash commands', async () => {
@@ -329,6 +335,8 @@ describe('DiscordBotWizard', () => {
     await settle(accepted.fixture);
     expect(accepted.sent('DELETE', '/api/discord/bot/config')).toHaveLength(1);
     expect(accepted.el.textContent).toContain('Noch kein Discord-Bot verbunden');
+    expect(accepted.el.textContent).toContain('Bot-Konfiguration wurde entfernt.');
+    expect(document.activeElement).toBe(accepted.field('dbw-app-id'));
   });
 
   it('deletes a sent channel test message and reports deletion errors inline', async () => {
@@ -414,5 +422,113 @@ describe('DiscordBotWizard', () => {
     button('Test-Review-Karte senden')!.click();
     await settle(fixture);
     expect(el.textContent).toContain('Review-Kanal nicht erreichbar.');
+  });
+
+  it('shows clear empty state and refresh action when a guild returns zero channels', async () => {
+    let callCount = 0;
+    const { fixture, el, button, field, sent } = await render({
+      routes: {
+        'GET /api/discord/bot/status': () => jsonResponse(BOT_STATUS_CONFIGURED),
+        'GET /api/discord/bot/guilds/111222333444555666/channels': () => {
+          callCount += 1;
+          return jsonResponse({ channels: callCount === 1 ? [] : CHANNELS });
+        },
+      },
+    });
+
+    expect(el.querySelector('[data-testid="dbw-empty-channels"]')).not.toBeNull();
+    expect(el.textContent).toContain('Keine beschreibbaren Kanäle auf diesem Server gefunden');
+    expect(field('dbw-channel-search')).toBeNull();
+    expect(button('Ausgewählte Kanäle verbinden (0)')).toBeUndefined();
+
+    button('Kanäle aktualisieren')!.click();
+    await settle(fixture);
+    expect(sent('GET', '/api/discord/bot/guilds/111222333444555666/channels')).toHaveLength(2);
+    expect(el.querySelector('[data-testid="dbw-empty-channels"]')).toBeNull();
+    expect(field('dbw-channel-search')).not.toBeNull();
+  });
+
+  it('shows warning state when guild has only unpublishable channels and keeps permissions visible', async () => {
+    const blockedOnly: DiscordChannel[] = [
+      {
+        id: '200000000000000001',
+        name: 'nur-lesen',
+        type: 'text',
+        canSend: false,
+        canEmbed: false,
+        canAttachFiles: false,
+        canCreateThreads: false,
+        canCrosspost: false,
+        missingPermissions: ['SEND_MESSAGES', 'VIEW_CHANNEL'],
+      },
+    ];
+    const { fixture, el, button, sent } = await render({
+      routes: {
+        'GET /api/discord/bot/status': () => jsonResponse(BOT_STATUS_CONFIGURED),
+        'GET /api/discord/bot/guilds/111222333444555666/channels': () =>
+          jsonResponse({ channels: blockedOnly }),
+      },
+    });
+
+    const alert = el.querySelector('[data-testid="dbw-no-publishable-alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain('0 beschreibbare Kanäle');
+    expect(el.querySelector('[data-testid="dbw-channel-progress"]')).toBeNull();
+    expect(button('Ausgewählte Kanäle verbinden (0)')).toBeUndefined();
+    expect(el.textContent).toContain('nur-lesen');
+    expect(el.textContent).toContain('SEND_MESSAGES, VIEW_CHANNEL');
+
+    button('Kanäle aktualisieren')!.click();
+    await settle(fixture);
+    expect(sent('GET', '/api/discord/bot/guilds/111222333444555666/channels')).toHaveLength(2);
+  });
+
+  it('shows channel readiness progress bar and resets empty search filters with focus return', async () => {
+    const { fixture, el, type, button, field } = await render({
+      routes: {
+        'GET /api/discord/bot/status': () => jsonResponse(BOT_STATUS_CONFIGURED),
+      },
+    });
+
+    const progress = el.querySelector('[data-testid="dbw-channel-progress"]');
+    expect(progress).not.toBeNull();
+    expect(progress?.textContent).toContain('2 von 3 Kanälen bereit');
+    expect(progress?.textContent).toContain('1 ohne Sende-Rechte');
+    const bar = progress?.querySelector('[role="progressbar"]');
+    expect(bar?.getAttribute('aria-valuenow')).toBe('67');
+    expect(bar?.getAttribute('aria-valuemin')).toBe('0');
+    expect(bar?.getAttribute('aria-valuemax')).toBe('100');
+
+    type('dbw-channel-search', 'does-not-exist');
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="dbw-empty-filtered"]')).not.toBeNull();
+
+    button('Filter zurücksetzen')!.click();
+    await settle(fixture);
+    expect(field('dbw-channel-search')?.value).toBe('');
+    expect(document.activeElement).toBe(field('dbw-channel-search'));
+    expect(el.querySelector('[data-testid="dbw-empty-filtered"]')).toBeNull();
+  });
+
+  it('clears stale channel filters and shows step 1 active after deleting config', async () => {
+    const { fixture, el, type, button } = await render({
+      confirm: true,
+      routes: {
+        'GET /api/discord/bot/status': () => jsonResponse(BOT_STATUS_CONFIGURED),
+        'DELETE /api/discord/bot/config': () => emptyResponse(),
+      },
+    });
+
+    expect(el.querySelector('[data-testid="dbw-stepper"] [aria-current="step"]')?.textContent).toContain(
+      'Kanäle verbinden',
+    );
+    type('dbw-channel-search', 'news');
+    button('Bot-Konfiguration entfernen')!.click();
+    await settle(fixture);
+
+    expect(el.querySelector('[data-testid="dbw-stepper"] [aria-current="step"]')?.textContent).toContain(
+      'Bot verbinden',
+    );
+    expect(el.querySelector('[data-testid="dbw-channel-progress"]')).toBeNull();
   });
 });

@@ -221,7 +221,171 @@ describe('AccountsPage', () => {
     });
     expect(toast.success).toHaveBeenCalledWith('Einstellungen für Produkt-News gespeichert');
     expect(el.querySelector('[data-testid="discord-settings-panel"]')).toBeNull();
+    expect(document.activeElement?.id).toBe('acc-ds-btn-d-bot-1');
     expect(sent('GET', '/api/accounts').length).toBe(2);
+  });
+
+  it('manages focus and Escape closing for the inline Discord settings panel', async () => {
+    const botAccount: PlatformAccount = {
+      id: 'd-bot-2',
+      platform: 'discord',
+      displayName: 'Updates',
+      settings: {
+        channelId: '100000000000000002',
+        channelName: 'updates',
+        guildName: 'Zenit',
+        channelType: 'text',
+      },
+      status: 'connected',
+      createdAt: NOW,
+    };
+    const { fixture, el, button } = await render({
+      routes: {
+        'GET /api/accounts': () => jsonResponse([ACCOUNT, botAccount]),
+      },
+    });
+
+    const editBtn = button('Einstellungen für Updates bearbeiten')!;
+    expect(editBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(editBtn.getAttribute('aria-controls')).toBeNull();
+    expect(
+      el.querySelector('table.acc-table .acc-name-cell .acc-meta-detail')?.textContent,
+    ).toContain('#updates · Zenit · Text');
+    expect(el.querySelector('.acc-table-actions')).not.toBeNull();
+
+    // Open moves focus to display name input and connects aria-controls.
+    editBtn.click();
+    await settle(fixture);
+    const panel = el.querySelector('[data-testid="discord-settings-panel"]')!;
+    expect(panel.id).toBe('acc-ds-panel');
+    expect(editBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(editBtn.getAttribute('aria-controls')).toBe('acc-ds-panel');
+    expect(document.activeElement?.id).toBe('acc-ds-name');
+
+    // Pressing Escape closes the panel and restores focus to the trigger button.
+    panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="discord-settings-panel"]')).toBeNull();
+    expect(editBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement?.id).toBe('acc-ds-btn-d-bot-2');
+
+    // Re-open and close via Abbrechen restores focus to the trigger button.
+    editBtn.click();
+    await settle(fixture);
+    expect(document.activeElement?.id).toBe('acc-ds-name');
+    button('Abbrechen')!.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="discord-settings-panel"]')).toBeNull();
+    expect(document.activeElement?.id).toBe('acc-ds-btn-d-bot-2');
+  });
+
+  it('shows live inline embedColor hint and ctaLabel counter and normalizes color on save', async () => {
+    const botAccount: PlatformAccount = {
+      id: 'd-bot-3',
+      platform: 'discord',
+      displayName: 'Releases',
+      settings: {
+        channelId: '100000000000000003',
+        channelName: 'releases',
+        guildName: 'Zenit',
+        channelType: 'text',
+        embedColor: '',
+        ctaLabel: 'Lesen',
+      },
+      status: 'connected',
+      createdAt: NOW,
+    };
+    const { fixture, el, field, type, button, fieldError, sent } = await render({
+      routes: {
+        'GET /api/accounts': () => jsonResponse([botAccount]),
+        'PATCH /api/discord/bot/accounts/d-bot-3': () => jsonResponse(botAccount),
+      },
+    });
+
+    button('Einstellungen für Releases bearbeiten')!.click();
+    await settle(fixture);
+
+    const colorHint = el.querySelector('[data-testid="ds-embed-color-hint"]')!;
+    const ctaCounter = el.querySelector('[data-testid="ds-cta-counter"]')!;
+    expect(colorHint.textContent?.trim()).toBe('');
+    expect(ctaCounter.textContent?.trim()).toBe('5 / 80 Zeichen');
+
+    // Invalid embed color gives immediate inline feedback and blocks submit with focus.
+    type('acc-ds-color', 'not-hex');
+    expect(colorHint.textContent?.trim()).toBe(
+      'Ungültiges Format – erwartet wird #RRGGBB (z. B. #5865F2).',
+    );
+    expect(colorHint.classList.contains('acc-field-feedback--invalid')).toBe(true);
+    expect(field('acc-ds-color').getAttribute('aria-invalid')).toBe('true');
+
+    button('Speichern')!.click();
+    await settle(fixture);
+    expect(fieldError('acc-ds-color')).toBe('Nutze das Hex-Format #RRGGBB.');
+    expect(document.activeElement?.id).toBe('acc-ds-color');
+    expect(sent('PATCH', '/api/discord/bot/accounts/d-bot-3')).toEqual([]);
+
+    // Valid color without leading # shows normalized preview and submits uppercase #RRGGBB.
+    type('acc-ds-color', '5865f2');
+    expect(colorHint.textContent?.trim()).toBe('Gültige Farbe: #5865F2');
+    expect(colorHint.classList.contains('acc-field-feedback--valid')).toBe(true);
+    expect(field('acc-ds-color').getAttribute('aria-invalid')).toBeNull();
+
+    // CTA counter shows warning state near limit and invalid state above limit.
+    type('acc-ds-cta', 'a'.repeat(70));
+    expect(ctaCounter.textContent?.trim()).toBe('70 / 80 Zeichen');
+    expect(ctaCounter.classList.contains('acc-field-feedback--warning')).toBe(true);
+    expect(ctaCounter.classList.contains('acc-field-feedback--invalid')).toBe(false);
+
+    type('acc-ds-cta', 'a'.repeat(85));
+    expect(ctaCounter.textContent?.trim()).toBe('85 / 80 Zeichen');
+    expect(ctaCounter.classList.contains('acc-field-feedback--invalid')).toBe(true);
+    button('Speichern')!.click();
+    await settle(fixture);
+    expect(fieldError('acc-ds-cta')).toBe('Maximal 80 Zeichen erlaubt.');
+    expect(document.activeElement?.id).toBe('acc-ds-cta');
+    expect(sent('PATCH', '/api/discord/bot/accounts/d-bot-3')).toEqual([]);
+
+    // Valid CTA submits normalized embed color.
+    type('acc-ds-cta', 'Details');
+    button('Speichern')!.click();
+    await settle(fixture);
+    const patchReqs = sent('PATCH', '/api/discord/bot/accounts/d-bot-3');
+    expect(patchReqs).toHaveLength(1);
+    expect(JSON.parse(String(patchReqs[0].body))).toMatchObject({
+      embedColor: '#5865F2',
+      ctaLabel: 'Details',
+    });
+  });
+
+  it('closes the inline Discord settings panel cleanly when the edited account is disconnected', async () => {
+    const botAccount: PlatformAccount = {
+      id: 'd-bot-del',
+      platform: 'discord',
+      displayName: 'Alt-Kanal',
+      settings: {
+        channelId: '100000000000000009',
+        channelName: 'alt',
+        guildName: 'Zenit',
+        channelType: 'text',
+      },
+      status: 'connected',
+      createdAt: NOW,
+    };
+    const { fixture, el, button, toast } = await render({
+      routes: {
+        'GET /api/accounts': () => jsonResponse([botAccount]),
+        'DELETE /api/accounts/d-bot-del': () => emptyResponse(),
+      },
+    });
+
+    button('Einstellungen für Alt-Kanal bearbeiten')!.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="discord-settings-panel"]')).not.toBeNull();
+
+    button('Konto Alt-Kanal trennen')!.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="discord-settings-panel"]')).toBeNull();
+    expect(toast.success).toHaveBeenCalledWith('Konto Alt-Kanal getrennt');
   });
 
   it('validates a webhook account before connecting it', async () => {

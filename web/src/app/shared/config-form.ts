@@ -1,4 +1,4 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, ElementRef, computed, input, output, signal, viewChild } from '@angular/core';
 import {
   ZBadge,
   ZButton,
@@ -10,6 +10,8 @@ import {
   ZSelect,
   ZToggle,
 } from 'zenit-ui';
+import { WEEKDAYS } from '../core/format';
+import { safeExternalUrl } from './report';
 
 export type ConfigSchemaNode = Record<string, unknown>;
 
@@ -145,6 +147,10 @@ const MULTILINE_KEYS = new Set([
   'template',
 ]);
 
+const URL_KEYS = new Set(['url', 'baseUrl', 'endpoint']);
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 const MODEL_PRESETS: Record<string, readonly string[]> = {
   defaultImageModel: [
     'gemini-2.5-flash-image',
@@ -183,18 +189,31 @@ function schemaOptions(schema: ConfigSchemaNode | null): { value: string; label:
   if (!schema) {
     return [];
   }
+  const seen = new Set<string>();
+  const dedupe = (items: { value: string; label: string }[]) =>
+    items.filter((item) => {
+      if (seen.has(item.value)) {
+        return false;
+      }
+      seen.add(item.value);
+      return true;
+    });
   if (Array.isArray(schema['enum'])) {
-    return schema['enum']
-      .filter((v) => v !== null && v !== undefined)
-      .map((v) => ({ value: String(v), label: String(v) }));
+    return dedupe(
+      schema['enum']
+        .filter((v) => v !== null && v !== undefined)
+        .map((v) => ({ value: String(v), label: String(v) })),
+    );
   }
   if (Array.isArray(schema['oneOf'])) {
-    const opts = schema['oneOf']
-      .filter((o): o is ConfigSchemaNode => isRecord(o) && o['const'] !== undefined)
-      .map((o) => ({
-        value: String(o['const']),
-        label: typeof o['title'] === 'string' ? o['title'] : String(o['const']),
-      }));
+    const opts = dedupe(
+      schema['oneOf']
+        .filter((o): o is ConfigSchemaNode => isRecord(o) && o['const'] !== undefined)
+        .map((o) => ({
+          value: String(o['const']),
+          label: typeof o['title'] === 'string' ? o['title'] : String(o['const']),
+        })),
+    );
     if (opts.length > 0) {
       return opts;
     }
@@ -240,7 +259,11 @@ function defaultForSchema(schema: ConfigSchemaNode | null): unknown {
     return '';
   }
   if ('default' in schema) {
-    return structuredClone(schema['default']);
+    try {
+      return structuredClone(schema['default']);
+    } catch {
+      return schema['default'];
+    }
   }
   const t = schemaType(schema);
   if (t === 'boolean') {
@@ -319,11 +342,13 @@ function collectObjectKeys(
   const keys: string[] = [];
   const seen = new Set<string>();
   for (const k of Object.keys(schemaProps)) {
-    seen.add(k);
-    keys.push(k);
+    if (!FORBIDDEN_KEYS.has(k)) {
+      seen.add(k);
+      keys.push(k);
+    }
   }
   for (const k of Object.keys(val)) {
-    if (!seen.has(k)) {
+    if (!seen.has(k) && !FORBIDDEN_KEYS.has(k)) {
       seen.add(k);
       keys.push(k);
     }
@@ -455,6 +480,7 @@ function countMatchingNodes(
         gap: var(--space-3);
         grid-template-columns: repeat(auto-fit, minmax(min(100%, 26ch), 1fr));
         align-items: start;
+        min-inline-size: 0;
       }
 
       .cf-wide {
@@ -466,16 +492,19 @@ function countMatchingNodes(
         flex-wrap: wrap;
         gap: var(--space-2);
         align-items: center;
+        min-inline-size: 0;
       }
 
       .cf-toggle-meta {
         display: grid;
         gap: var(--space-1);
+        min-inline-size: 0;
       }
 
       .cf-list {
         display: grid;
         gap: var(--space-2);
+        min-inline-size: 0;
       }
 
       .cf-list-row {
@@ -483,6 +512,7 @@ function countMatchingNodes(
         flex-wrap: wrap;
         gap: var(--space-2);
         align-items: center;
+        min-inline-size: 0;
       }
 
       .cf-list-row > input {
@@ -495,11 +525,24 @@ function countMatchingNodes(
         flex-wrap: wrap;
         gap: var(--space-2);
         align-items: end;
+        min-inline-size: 0;
       }
 
       .cf-add-row > input {
         flex: 1 1 20ch;
         min-inline-size: 0;
+      }
+
+      .cf-add-group {
+        display: grid;
+        gap: var(--space-1);
+        min-inline-size: 0;
+      }
+
+      .cf-add-error {
+        margin: 0;
+        font-size: 0.8125rem;
+        color: var(--danger-text);
       }
 
       .cf-nested {
@@ -510,12 +553,15 @@ function countMatchingNodes(
 
       .cf-section-actions {
         display: flex;
+        flex-wrap: wrap;
         justify-content: flex-end;
+        gap: var(--space-2);
       }
 
       .cf-search {
         display: grid;
         gap: var(--space-2);
+        min-inline-size: 0;
       }
 
       .cf-search-row {
@@ -523,6 +569,7 @@ function countMatchingNodes(
         flex-wrap: wrap;
         gap: var(--space-2);
         align-items: end;
+        min-inline-size: 0;
       }
 
       .cf-search-field {
@@ -560,6 +607,8 @@ function countMatchingNodes(
         appearance: none;
         display: inline-flex;
         align-items: center;
+        max-inline-size: 100%;
+        overflow-wrap: anywhere;
         padding: var(--space-1) var(--space-2);
         border: 0.0625rem solid var(--border);
         border-radius: var(--radius-full);
@@ -579,9 +628,38 @@ function countMatchingNodes(
       }
 
       .cf-preset-chip:focus-visible,
-      .cf-disclosure-summary:focus-visible {
+      .cf-disclosure-summary:focus-visible,
+      .cf-external-link:focus-visible {
         outline: 0.125rem solid var(--focus);
         outline-offset: 0.125rem;
+      }
+
+      .cf-disclosure-summary {
+        overflow-wrap: anywhere;
+      }
+
+      .cf-external-link {
+        justify-self: start;
+        font-size: 0.8125rem;
+        color: var(--accent-text);
+        text-decoration: underline;
+        text-underline-offset: 0.15em;
+      }
+
+      .cf-external-link:hover {
+        color: var(--text);
+      }
+
+      .cf-sr-only {
+        position: absolute;
+        inline-size: 0.0625rem;
+        block-size: 0.0625rem;
+        padding: 0;
+        margin: -0.0625rem;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+        border: 0;
       }
 
       .cf-preset-chip--active {
@@ -599,6 +677,9 @@ function countMatchingNodes(
   ],
   template: `
     <div class="cf-root">
+      <span class="cf-sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {{ announcement() }}
+      </span>
       @if (depth() === 0) {
         <search class="cf-search" aria-label="Konfigurationsfelder durchsuchen">
           <div class="cf-search-row">
@@ -607,6 +688,7 @@ function countMatchingNodes(
                 Felder durchsuchen
               </label>
               <input
+                #searchInput
                 zInput
                 type="search"
                 [id]="uid + '-search'"
@@ -616,7 +698,7 @@ function countMatchingNodes(
                 placeholder="Nach Name, Schlüssel oder Beschreibung filtern …"
                 [value]="searchQuery()"
                 (input)="searchQuery.set($any($event.target).value)"
-                (keydown.escape)="clearSearch()"
+                (keydown.escape)="clearSearch(false)"
               />
             </div>
             @if (searchQuery().length > 0) {
@@ -625,22 +707,37 @@ function countMatchingNodes(
                 size="sm"
                 type="button"
                 aria-label="Suche leeren"
-                (click)="clearSearch()"
+                (click)="clearSearch(true)"
               >
                 Leeren
               </button>
             }
           </div>
           @if (activeQuery() && !hasVisibleFields()) {
-            <p class="cf-empty app-text z-subtle" role="status" aria-live="polite">
+            <p
+              class="cf-empty app-text z-subtle"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
               Keine passenden Felder gefunden.
             </p>
           } @else if (activeQuery()) {
-            <p class="cf-search-status app-text z-subtle" role="status" aria-live="polite">
+            <p
+              class="cf-search-status app-text z-subtle"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
               {{ matchCountLabel() }}
             </p>
           }
         </search>
+        @if (!activeQuery() && !hasVisibleFields() && !canAddDynamicKey()) {
+          <p class="cf-empty app-text z-subtle" role="status">
+            Keine Konfigurationsfelder vorhanden.
+          </p>
+        }
       }
 
       @if (primitiveFields().length > 0) {
@@ -654,12 +751,15 @@ function countMatchingNodes(
                       [checked]="f.val === true"
                       [disabled]="disabled()"
                       [ariaLabelledby]="idFor(f.key) + '-lbl'"
+                      [ariaDescribedby]="f.description ? idFor(f.key) + '-hint' : ''"
                       (checkedChange)="setKey(f.key, $event)"
                     />
                     <span [id]="idFor(f.key) + '-lbl'">{{ f.label }}</span>
                   </div>
                   @if (f.description) {
-                    <span class="z-field__hint">{{ f.description }}</span>
+                    <span class="z-field__hint" [id]="idFor(f.key) + '-hint'">
+                      {{ f.description }}
+                    </span>
                   }
                 </div>
               }
@@ -686,6 +786,7 @@ function countMatchingNodes(
                   <input
                     zInput
                     type="number"
+                    inputmode="numeric"
                     step="1"
                     [id]="idFor(f.key)"
                     [min]="f.min ?? null"
@@ -701,6 +802,7 @@ function countMatchingNodes(
                   <input
                     zInput
                     type="number"
+                    inputmode="decimal"
                     step="any"
                     [id]="idFor(f.key)"
                     [min]="f.min ?? null"
@@ -734,15 +836,27 @@ function countMatchingNodes(
                     <input
                       zInput
                       [id]="idFor(f.key)"
+                      [attr.inputmode]="isUrlField(f.key) ? 'url' : null"
                       [attr.list]="modelPresets(f.key).length > 0 ? idFor(f.key) + '-presets' : null"
-                      [attr.autocorrect]="modelPresets(f.key).length > 0 ? 'off' : null"
-                      [attr.autocapitalize]="modelPresets(f.key).length > 0 ? 'none' : null"
-                      [attr.spellcheck]="modelPresets(f.key).length > 0 ? 'false' : null"
+                      [attr.autocorrect]="isUrlField(f.key) || modelPresets(f.key).length > 0 ? 'off' : null"
+                      [attr.autocapitalize]="isUrlField(f.key) || modelPresets(f.key).length > 0 ? 'none' : null"
+                      [attr.spellcheck]="isUrlField(f.key) || modelPresets(f.key).length > 0 ? 'false' : null"
                       [value]="stringVal(f.val)"
                       [readOnly]="disabled()"
                       (input)="setStringOrNull(f.key, $any($event.target).value, f.val)"
                     />
                   </z-field>
+                  @if (safeUrlFor(f.key, f.val); as href) {
+                    <a
+                      class="cf-external-link"
+                      [href]="href"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      [attr.aria-label]="'URL für ' + f.label + ' in neuem Tab öffnen'"
+                    >
+                      Link öffnen
+                    </a>
+                  }
                   @if (modelPresets(f.key).length > 0) {
                     <datalist [id]="idFor(f.key) + '-presets'">
                       @for (preset of modelPresets(f.key); track preset) {
@@ -800,7 +914,8 @@ function countMatchingNodes(
                       zBtn="ghost"
                       size="sm"
                       type="button"
-                      (click)="removeArrayItem(f.key, $index)"
+                      [attr.aria-label]="f.label + ' Eintrag ' + ($index + 1) + ' entfernen'"
+                      (click)="removeArrayItem(f.key, $index, f.label)"
                     >
                       Entfernen
                     </button>
@@ -817,14 +932,14 @@ function countMatchingNodes(
                     placeholder="Neuer Eintrag …"
                     [value]="draftListEntry(f.key)"
                     (input)="setDraftListEntry(f.key, $any($event.target).value)"
-                    (keydown.enter)="$event.preventDefault(); addStringItem(f.key)"
+                    (keydown.enter)="$event.preventDefault(); addStringItem(f.key, f.label)"
                   />
                   <button
                     zBtn="secondary"
                     size="sm"
                     type="button"
                     [disabled]="!draftListEntry(f.key).trim()"
-                    (click)="addStringItem(f.key)"
+                    (click)="addStringItem(f.key, f.label)"
                   >
                     + Hinzufügen
                   </button>
@@ -859,7 +974,8 @@ function countMatchingNodes(
                             zBtn="ghost"
                             size="sm"
                             type="button"
-                            (click)="removeArrayItem(f.key, $index)"
+                            [attr.aria-label]="f.label + ' #' + ($index + 1) + ' entfernen'"
+                            (click)="removeArrayItem(f.key, $index, f.label)"
                           >
                             Eintrag entfernen
                           </button>
@@ -877,7 +993,7 @@ function countMatchingNodes(
                     zBtn="secondary"
                     size="sm"
                     type="button"
-                    (click)="addObjectItem(f.key, f.schema)"
+                    (click)="addObjectItem(f.key, f.schema, f.label)"
                   >
                     + {{ f.label }} hinzufügen
                   </button>
@@ -957,26 +1073,35 @@ function countMatchingNodes(
       }
 
       @if (canAddDynamicKey() && !disabled() && !activeQuery()) {
-        <div class="cf-add-row">
-          <input
-            zInput
-            mono
-            [attr.aria-label]="'Neuer Schlüssel'"
-            placeholder="Neuer Schlüssel …"
-            [value]="newKeyDraft()"
-            (input)="newKeyDraft.set($any($event.target).value)"
-            (keydown.enter)="$event.preventDefault(); addDynamicKey()"
-          />
-          <button
-            zBtn="secondary"
-            size="sm"
-            type="button"
-            [disabled]="!newKeyDraft().trim()"
-            (click)="addDynamicKey()"
-          >
-            + Schlüssel hinzufügen
-          </button>
-          <z-badge status="neutral">Erweiterbar</z-badge>
+        <div class="cf-add-group">
+          <div class="cf-add-row">
+            <input
+              zInput
+              mono
+              [attr.aria-label]="'Neuer Schlüssel'"
+              [attr.aria-invalid]="dynamicKeyError() ? 'true' : null"
+              [attr.aria-describedby]="dynamicKeyError() ? uid + '-key-err' : null"
+              placeholder="Neuer Schlüssel …"
+              [value]="newKeyDraft()"
+              (input)="onNewKeyInput($any($event.target).value)"
+              (keydown.enter)="$event.preventDefault(); addDynamicKey()"
+            />
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [disabled]="!newKeyDraft().trim()"
+              (click)="addDynamicKey()"
+            >
+              + Schlüssel hinzufügen
+            </button>
+            <z-badge status="neutral">Erweiterbar</z-badge>
+          </div>
+          @if (dynamicKeyError()) {
+            <p class="cf-add-error" [id]="uid + '-key-err'" role="alert">
+              {{ dynamicKeyError() }}
+            </p>
+          }
         </div>
       }
     </div>
@@ -994,8 +1119,12 @@ export class ConfigForm {
 
   readonly valueChange = output<unknown>();
 
+  private readonly searchInput = viewChild<ElementRef<HTMLInputElement>>('searchInput');
+
   readonly searchQuery = signal('');
   protected readonly newKeyDraft = signal('');
+  protected readonly dynamicKeyError = signal('');
+  protected readonly announcement = signal('');
   private readonly listDrafts = signal<Record<string, string>>({});
 
   protected readonly activeQuery = computed(() =>
@@ -1076,8 +1205,29 @@ export class ConfigForm {
 
   protected readonly canAddDynamicKey = computed(() => allowsDynamicKeys(this.schema()));
 
-  protected clearSearch(): void {
+  protected clearSearch(focusInput = false): void {
     this.searchQuery.set('');
+    if (focusInput) {
+      this.searchInput()?.nativeElement.focus();
+    }
+  }
+
+  protected isUrlField(key: string): boolean {
+    return URL_KEYS.has(key);
+  }
+
+  protected safeUrlFor(key: string, val: unknown): string | null {
+    if (!this.isUrlField(key) || typeof val !== 'string') {
+      return null;
+    }
+    return safeExternalUrl(val);
+  }
+
+  protected onNewKeyInput(value: string): void {
+    this.newKeyDraft.set(value);
+    if (this.dynamicKeyError()) {
+      this.dynamicKeyError.set('');
+    }
   }
 
   protected modelPresets(key: string): readonly string[] {
@@ -1161,7 +1311,8 @@ export class ConfigForm {
       return v['id'].trim();
     }
     if (typeof v['weekday'] === 'number' && typeof v['time'] === 'string') {
-      return `Tag ${v['weekday']}, ${v['time']}`;
+      const dayLabel = WEEKDAYS[v['weekday']] ?? `Tag ${v['weekday']}`;
+      return `${dayLabel}, ${v['time']}`;
     }
     return this.objectSummary(v);
   }
@@ -1190,8 +1341,12 @@ export class ConfigForm {
   }
 
   protected removeKey(key: string): void {
+    if (FORBIDDEN_KEYS.has(key) || !Object.prototype.hasOwnProperty.call(this.obj(), key)) {
+      return;
+    }
     const next = { ...this.obj() };
     delete next[key];
+    this.announcement.set(`Schlüssel „${key}“ entfernt.`);
     this.emitObj(next);
   }
 
@@ -1215,32 +1370,47 @@ export class ConfigForm {
   }
 
   protected setArrayItem(key: string, index: number, value: unknown): void {
+    if (index < 0) {
+      return;
+    }
     const arr = [...this.asArray(this.obj()[key])];
     arr[index] = value;
     this.setKey(key, arr);
   }
 
-  protected removeArrayItem(key: string, index: number): void {
+  protected removeArrayItem(key: string, index: number, label?: string): void {
     const arr = [...this.asArray(this.obj()[key])];
+    if (index < 0 || index >= arr.length) {
+      return;
+    }
     arr.splice(index, 1);
+    this.announcement.set(
+      label ? `Eintrag aus „${label}“ entfernt.` : 'Eintrag entfernt.',
+    );
     this.setKey(key, arr);
   }
 
-  protected addStringItem(key: string): void {
+  protected addStringItem(key: string, label?: string): void {
     const entry = this.draftListEntry(key).trim();
     if (!entry) {
       return;
     }
     const arr = [...this.asArray(this.obj()[key]), entry];
     this.setDraftListEntry(key, '');
+    this.announcement.set(
+      label ? `Eintrag zu „${label}“ hinzugefügt.` : 'Eintrag hinzugefügt.',
+    );
     this.setKey(key, arr);
   }
 
-  protected addObjectItem(key: string, fieldSchema: ConfigSchemaNode | null): void {
+  protected addObjectItem(key: string, fieldSchema: ConfigSchemaNode | null, label?: string): void {
     const iSchema = itemSchema(fieldSchema);
     const created = defaultForSchema(iSchema);
     const nextItem = isRecord(created) ? created : {};
     const arr = [...this.asArray(this.obj()[key]), nextItem];
+    this.announcement.set(
+      label ? `Eintrag zu „${label}“ hinzugefügt.` : 'Eintrag hinzugefügt.',
+    );
     this.setKey(key, arr);
   }
 
@@ -1249,13 +1419,19 @@ export class ConfigForm {
     if (!k) {
       return;
     }
+    if (FORBIDDEN_KEYS.has(k)) {
+      this.dynamicKeyError.set('Dieser Schlüsselname ist nicht erlaubt.');
+      return;
+    }
     const current = this.obj();
-    if (k in current) {
-      this.newKeyDraft.set('');
+    if (Object.prototype.hasOwnProperty.call(current, k)) {
+      this.dynamicKeyError.set('Dieser Schlüssel ist bereits vorhanden.');
       return;
     }
     const fSchema = childSchema(this.schema(), k);
+    this.dynamicKeyError.set('');
     this.newKeyDraft.set('');
+    this.announcement.set(`Schlüssel „${k}“ hinzugefügt.`);
     this.setKey(k, defaultForSchema(fSchema));
   }
 }

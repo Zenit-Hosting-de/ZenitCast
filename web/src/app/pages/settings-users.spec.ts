@@ -217,6 +217,38 @@ describe('SettingsUsers', () => {
     await settle(fixture);
     expect(el.querySelectorAll('tbody tr').length).toBe(3);
   });
+
+  it('shows a clean empty state when the server returns no users', async () => {
+    const { el } = await render({
+      'GET /api/users': () => jsonResponse([]),
+    });
+    expect(el.textContent).toContain('Keine Benutzer');
+    expect(el.textContent).not.toContain('Keine Benutzer für');
+    expect(el.querySelector('#users-filter')).toBeNull();
+  });
+
+  it('disables row controls while updating a user', async () => {
+    let finish!: (res: Response) => void;
+    const { fixture, row, sent } = await render({
+      'PATCH /api/users/eva': () => new Promise<Response>((r) => (finish = r)),
+    });
+    const select = row('eva').querySelector('select') as HTMLSelectElement;
+    select.value = 'REVIEWER';
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    expect(select.disabled).toBe(true);
+    expect((row('eva').querySelector('input') as HTMLInputElement).disabled).toBe(true);
+
+    // Duplicate change ignored while busy.
+    select.value = 'ADMIN';
+    select.dispatchEvent(new Event('change'));
+    expect(sent('PATCH', '/api/users/eva').length).toBe(1);
+
+    finish(jsonResponse(user('eva', 'REVIEWER')));
+    await settle(fixture);
+    expect(select.disabled).toBe(false);
+  });
 });
 
 describe('UserDialog', () => {
@@ -258,6 +290,11 @@ describe('UserDialog', () => {
     type('user-pass', 'zu-kurz');
     await save();
     expect(el.textContent).toContain('Das Passwort braucht mindestens 12 Zeichen.');
+    type('user-name', '   ');
+    type('user-display', '   ');
+    await save();
+    expect(el.textContent).toContain('Gib einen Benutzernamen ein.');
+    expect(el.textContent).toContain('Gib einen Anzeigenamen ein.');
     expect(requests).toEqual([]);
     expect(ref.close).not.toHaveBeenCalled();
   });

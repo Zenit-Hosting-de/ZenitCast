@@ -1,5 +1,13 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  inject,
+  resource,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -14,6 +22,8 @@ import {
   ZPageHeader,
   ZPanel,
   ZPanelActions,
+  ZSegment,
+  ZSegmentOption,
   ZSelect,
   ZTable,
   ZTableContainer,
@@ -44,6 +54,43 @@ import { resourceValue } from '../shared/resource';
 
 const DAY = 24 * 60 * 60 * 1000;
 
+const dayHeadingFormat = new Intl.DateTimeFormat('de-DE', {
+  weekday: 'long',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+});
+
+const timeOnlyFormat = new Intl.DateTimeFormat('de-DE', {
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
+function localDayKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return 'unknown';
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function localDayLabel(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? 'Ohne Datum' : dayHeadingFormat.format(d);
+}
+
+function localTimeLabel(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '–' : `${timeOnlyFormat.format(d)} Uhr`;
+}
+
+interface CalendarDayGroup {
+  key: string;
+  label: string;
+  entries: ScheduleListItem[];
+}
+
 /**
  * Entries the page shows at most. It asks for one more, so it can tell the
  * user that the list is cut instead of dropping entries silently.
@@ -73,7 +120,13 @@ interface SlotDialogData {
   imports: [DatePreview, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSelect],
   template: `
     <z-dialog title="Zeitslot anlegen">
-      <form id="slot-form" class="app-form" novalidate (submit)="$event.preventDefault(); save()">
+      <form
+        id="slot-form"
+        class="app-form"
+        novalidate
+        [attr.aria-busy]="busy() ? 'true' : null"
+        (submit)="$event.preventDefault(); save()"
+      >
         @if (error()) {
           <z-alert role="alert" status="danger" title="Nicht gespeichert" icon="error">{{
             error()
@@ -82,6 +135,7 @@ interface SlotDialogData {
         <z-field label="Plattform" for="slot-platform">
           <z-select>
             <select
+              #platformSelect
               id="slot-platform"
               [value]="platform()"
               (change)="platform.set($any($event.target).value)"
@@ -109,6 +163,7 @@ interface SlotDialogData {
         </z-field>
         <z-field label="Uhrzeit" for="slot-time">
           <input
+            #timeInput
             zInput
             mono
             id="slot-time"
@@ -121,6 +176,7 @@ interface SlotDialogData {
         </z-field>
         <z-field label="Zeitzone" for="slot-tz" hint="IANA-Name, zum Beispiel Europe/Berlin.">
           <input
+            #tzInput
             zInput
             mono
             id="slot-tz"
@@ -151,13 +207,27 @@ export class SlotDialog {
   protected readonly timezone = signal(Intl.DateTimeFormat().resolvedOptions().timeZone);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
+  private readonly platformSelect = viewChild<ElementRef<HTMLSelectElement>>('platformSelect');
+  private readonly timeInput = viewChild<ElementRef<HTMLInputElement>>('timeInput');
+  private readonly tzInput = viewChild<ElementRef<HTMLInputElement>>('tzInput');
 
   protected async save(): Promise<void> {
     if (this.busy()) {
       return;
     }
+    const timezone = this.timezone().trim();
     if (!this.platform() || !/^\d{2}:\d{2}$/.test(this.time())) {
       this.error.set('Wähle Plattform und Uhrzeit.');
+      if (!this.platform()) {
+        this.platformSelect()?.nativeElement.focus();
+      } else {
+        this.timeInput()?.nativeElement.focus();
+      }
+      return;
+    }
+    if (!timezone) {
+      this.error.set('Gib eine Zeitzone an.');
+      this.tzInput()?.nativeElement.focus();
       return;
     }
     this.busy.set(true);
@@ -169,7 +239,7 @@ export class SlotDialog {
           platform: this.platform(),
           weekday: Number(this.weekday()),
           localTime: this.time(),
-          timezone: this.timezone(),
+          timezone,
           active: true,
         }),
       );
@@ -182,7 +252,7 @@ export class SlotDialog {
   }
 }
 
-/** Planned posts as a table (zenit-ui has no calendar yet) and time slots. */
+/** Planned posts as a table or day-grouped calendar view, plus time slots. */
 @Component({
   selector: 'app-schedule-page',
   imports: [
@@ -199,6 +269,7 @@ export class SlotDialog {
     ZPageHeader,
     ZPanel,
     ZPanelActions,
+    ZSegment,
     ZSelect,
     ZTable,
     ZTableContainer,
@@ -206,10 +277,24 @@ export class SlotDialog {
   ],
   styles: [
     `
+      .sched-filters > z-field {
+        min-width: 0;
+      }
+
+      .sched-panel-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        min-width: 0;
+        max-width: 100%;
+      }
+
       .sched-pub {
         display: grid;
         gap: var(--space-1);
         justify-items: start;
+        min-width: 0;
       }
 
       .sched-pub__head {
@@ -217,11 +302,12 @@ export class SlotDialog {
         flex-wrap: wrap;
         align-items: center;
         gap: var(--space-2);
+        min-width: 0;
       }
 
       .sched-pub__error {
         margin: 0;
-        max-width: var(--measure);
+        max-width: min(100%, var(--measure));
         padding: var(--space-1) var(--space-2);
         border-radius: var(--radius-sm);
         background: var(--danger-subtle);
@@ -232,6 +318,96 @@ export class SlotDialog {
       .sched-pub__meta {
         color: var(--text-subtle);
       }
+
+      .sched-calendar {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-4);
+        padding: var(--space-4);
+        min-width: 0;
+      }
+
+      .sched-day {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-3);
+        min-width: 0;
+      }
+
+      .sched-day + .sched-day {
+        padding-block-start: var(--space-4);
+        border-top: thin solid var(--border);
+      }
+
+      .sched-day__head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: var(--space-2);
+        min-width: 0;
+      }
+
+      .sched-day__title {
+        margin: 0;
+        font-family: var(--font-display);
+        font-size: inherit;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .sched-day__list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-3);
+        min-width: 0;
+      }
+
+      .sched-entry {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-2);
+        padding: var(--space-3);
+        border: thin solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--surface-raised);
+        min-width: 0;
+      }
+
+      .sched-entry__top {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        min-width: 0;
+      }
+
+      .sched-entry__meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        min-width: 0;
+      }
+
+      .sched-entry__text {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+
+      .sched-entry__actions {
+        justify-content: flex-start;
+      }
+
+      @media (min-width: 48rem) {
+        .sched-entry__actions {
+          justify-content: flex-end;
+        }
+      }
     `,
   ],
   template: `
@@ -239,7 +415,7 @@ export class SlotDialog {
       title="Termine"
       sub="Geplante und veröffentlichte Posts im gewählten Zeitraum."
     />
-    <div class="app-row app-row--top">
+    <div class="app-row app-row--top sched-filters">
       <z-field label="Von" for="sched-from">
         <input
           zInput
@@ -301,131 +477,254 @@ export class SlotDialog {
         </z-alert>
       }
       <z-panel title="Termine" headingLevel="2" flush>
-        @if (sorted().length === 0) {
-          <z-empty-state title="Keine Termine im Zeitraum">
-            Gib Entwürfe frei und plane sie in der Freigabe ein, oder wähle einen anderen Zeitraum.
-          </z-empty-state>
-        } @else {
-          <z-table-container ariaLabel="Termine">
-            <table zTable>
-              <thead>
-                <tr>
-                  <th>Termin</th>
-                  <th>Plattform</th>
-                  <th>Text</th>
-                  <th>Status</th>
-                  <th>Veröffentlichung</th>
-                  <th><span class="z-visually-hidden">Aktionen</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (e of sorted(); track e.id) {
-                  <tr>
-                    <td class="z-mono">
-                      {{ date(e.plannedAt) }}
-                      @if (e.recurrenceId) {
-                        <div class="z-subtle">wiederholt</div>
-                      }
-                    </td>
-                    <td>{{ platformLabel(e.draft.platform) }}</td>
-                    <td>
-                      <a [routerLink]="['/review', e.draftId]">{{ excerpt(e.draft.text) }}</a>
-                    </td>
-                    <td>
-                      <z-badge [status]="scheduleStatus(e.status).badge" dot>{{
-                        scheduleStatus(e.status).label
-                      }}</z-badge>
-                      @if (e.status === 'DUE') {
-                        <div class="z-subtle">Wird gesendet</div>
-                      }
-                    </td>
-                    <td>
-                      @if (e.publication; as p) {
-                        <div class="sched-pub">
-                          <div class="sched-pub__head">
-                            <z-badge [status]="publicationStatus(p.status).badge">{{
-                              publicationStatus(p.status).label
+        <div zPanelActions class="sched-panel-actions">
+          <z-segment [options]="viewOptions" [(value)]="view" ariaLabel="Ansicht" />
+        </div>
+        @if (entries.isLoading() && entries.hasValue()) {
+          <p class="z-visually-hidden" role="status">Termine werden aktualisiert</p>
+        }
+        <div [attr.aria-busy]="entries.isLoading() ? 'true' : null">
+          @if (sorted().length === 0) {
+            <z-empty-state title="Keine Termine im Zeitraum">
+              Gib Entwürfe frei und plane sie in der Freigabe ein, oder wähle einen anderen
+              Zeitraum.
+            </z-empty-state>
+          } @else if (view() === 'calendar') {
+            <div class="sched-calendar" role="region" aria-label="Termine als Kalender">
+              @for (day of calendarDays(); track day.key) {
+                <section class="sched-day" [attr.aria-labelledby]="'sched-day-' + day.key">
+                  <div class="sched-day__head">
+                    <h3 class="sched-day__title" [id]="'sched-day-' + day.key">{{ day.label }}</h3>
+                    <span class="z-subtle">
+                      {{ day.entries.length === 1 ? '1 Termin' : day.entries.length + ' Termine' }}
+                    </span>
+                  </div>
+                  <ul class="sched-day__list">
+                    @for (e of day.entries; track e.id) {
+                      <li class="sched-entry">
+                        <div class="sched-entry__top">
+                          <div class="sched-entry__meta">
+                            <span class="z-mono">{{ timeOnly(e.plannedAt) }}</span>
+                            <z-badge status="neutral">{{
+                              platformLabel(e.draft.platform)
                             }}</z-badge>
-                            @if (safeUrl(p.externalUrl); as url) {
-                              <a
-                                zBtn="secondary"
-                                size="sm"
-                                [href]="url"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                Beitrag öffnen <span aria-hidden="true">↗</span
-                                ><span class="z-visually-hidden">
-                                  {{ rowName(e) }} (öffnet in neuem Tab)</span
-                                >
-                              </a>
+                            @if (e.recurrenceId) {
+                              <z-badge status="neutral">wiederholt</z-badge>
                             }
                           </div>
-                          @if (p.publishedAt) {
-                            <div class="sched-pub__meta z-mono">{{ date(p.publishedAt) }}</div>
-                          } @else if (p.status === 'FAILED' && p.attempts > 0) {
-                            <div class="sched-pub__meta">
-                              {{ p.attempts === 1 ? '1 Versuch' : p.attempts + ' Versuche' }}
-                            </div>
-                          } @else if (p.attempts > 1) {
-                            <div class="sched-pub__meta">{{ p.attempts }} Versuche</div>
-                          }
-                          @if (p.lastError) {
-                            <div class="sched-pub__error" role="note">{{ p.lastError }}</div>
-                          }
-                        </div>
-                      } @else if (e.status === 'FAILED') {
-                        <!-- Failed before a publication existed (e.g. platform disabled,
-                             account missing): the reason is in the draft's history. -->
-                        <div class="sched-pub">
-                          <div class="sched-pub__error">Nicht an die Plattform gesendet.</div>
-                          <div class="z-muted">
-                            Den Grund zeigt der
-                            <a [routerLink]="['/review', e.draftId]"
-                              >Verlauf des Entwurfs<span class="z-visually-hidden">
-                                {{ rowName(e) }}</span
-                              ></a
-                            >.
+                          <div class="sched-entry__meta">
+                            <z-badge [status]="scheduleStatus(e.status).badge" dot>{{
+                              scheduleStatus(e.status).label
+                            }}</z-badge>
+                            @if (e.status === 'DUE') {
+                              <span class="z-subtle">Wird gesendet</span>
+                            }
                           </div>
                         </div>
-                      } @else {
-                        <span class="z-subtle">–</span>
-                      }
-                    </td>
-                    <td>
-                      @if (canReview()) {
-                        <div class="app-actions">
-                          @if (e.status === 'PLANNED') {
-                            <button zBtn="ghost" size="sm" type="button" (click)="move(e)">
-                              Verschieben<span class="z-visually-hidden"> {{ rowName(e) }}</span>
-                            </button>
-                            <button zBtn="ghost" size="sm" type="button" (click)="cancel(e)">
-                              Absagen<span class="z-visually-hidden"> {{ rowName(e) }}</span>
-                            </button>
-                          }
-                          @if (e.status === 'FAILED') {
-                            <button
-                              zBtn="secondary"
-                              size="sm"
-                              type="button"
-                              [loading]="retrying() === e.id"
-                              [disabled]="retrying() !== null"
-                              (click)="retry(e)"
-                            >
-                              Erneut versuchen<span class="z-visually-hidden">
-                                {{ rowName(e) }}</span
+                        <p class="sched-entry__text">
+                          <a [routerLink]="['/review', e.draftId]">{{ excerpt(e.draft.text) }}</a>
+                        </p>
+                        @if (e.publication; as p) {
+                          <div class="sched-pub">
+                            <div class="sched-pub__head">
+                              <z-badge [status]="publicationStatus(p.status).badge">{{
+                                publicationStatus(p.status).label
+                              }}</z-badge>
+                              @if (safeUrl(p.externalUrl); as url) {
+                                <a
+                                  zBtn="secondary"
+                                  size="sm"
+                                  [href]="url"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  Beitrag öffnen <span aria-hidden="true">↗</span
+                                  ><span class="z-visually-hidden">
+                                    {{ rowName(e) }} (öffnet in neuem Tab)</span
+                                  >
+                                </a>
+                              }
+                            </div>
+                            @if (p.publishedAt) {
+                              <div class="sched-pub__meta z-mono">{{ date(p.publishedAt) }}</div>
+                            } @else if (p.status === 'FAILED' && p.attempts > 0) {
+                              <div class="sched-pub__meta">
+                                {{ p.attempts === 1 ? '1 Versuch' : p.attempts + ' Versuche' }}
+                              </div>
+                            } @else if (p.attempts > 1) {
+                              <div class="sched-pub__meta">{{ p.attempts }} Versuche</div>
+                            }
+                            @if (p.lastError) {
+                              <div class="sched-pub__error" role="note">{{ p.lastError }}</div>
+                            }
+                          </div>
+                        } @else if (e.status === 'FAILED') {
+                          <div class="sched-pub">
+                            <div class="sched-pub__error">Nicht an die Plattform gesendet.</div>
+                            <div class="z-muted">
+                              Den Grund zeigt der
+                              <a [routerLink]="['/review', e.draftId]"
+                                >Verlauf des Entwurfs<span class="z-visually-hidden">
+                                  {{ rowName(e) }}</span
+                                ></a
+                              >.
+                            </div>
+                          </div>
+                        }
+                        @if (canReview() && (e.status === 'PLANNED' || e.status === 'FAILED')) {
+                          <div class="app-actions sched-entry__actions">
+                            @if (e.status === 'PLANNED') {
+                              <button zBtn="ghost" size="sm" type="button" (click)="move(e)">
+                                Verschieben<span class="z-visually-hidden"> {{ rowName(e) }}</span>
+                              </button>
+                              <button zBtn="ghost" size="sm" type="button" (click)="cancel(e)">
+                                Absagen<span class="z-visually-hidden"> {{ rowName(e) }}</span>
+                              </button>
+                            }
+                            @if (e.status === 'FAILED') {
+                              <button
+                                zBtn="secondary"
+                                size="sm"
+                                type="button"
+                                [loading]="retrying() === e.id"
+                                [disabled]="retrying() !== null"
+                                (click)="retry(e)"
                               >
-                            </button>
-                          }
-                        </div>
-                      }
-                    </td>
+                                Erneut versuchen<span class="z-visually-hidden">
+                                  {{ rowName(e) }}</span
+                                >
+                              </button>
+                            }
+                          </div>
+                        }
+                      </li>
+                    }
+                  </ul>
+                </section>
+              }
+            </div>
+          } @else {
+            <z-table-container ariaLabel="Termine">
+              <table zTable>
+                <thead>
+                  <tr>
+                    <th>Termin</th>
+                    <th>Plattform</th>
+                    <th>Text</th>
+                    <th>Status</th>
+                    <th>Veröffentlichung</th>
+                    <th><span class="z-visually-hidden">Aktionen</span></th>
                   </tr>
-                }
-              </tbody>
-            </table>
-          </z-table-container>
-        }
+                </thead>
+                <tbody>
+                  @for (e of sorted(); track e.id) {
+                    <tr>
+                      <td class="z-mono">
+                        {{ date(e.plannedAt) }}
+                        @if (e.recurrenceId) {
+                          <div class="z-subtle">wiederholt</div>
+                        }
+                      </td>
+                      <td>{{ platformLabel(e.draft.platform) }}</td>
+                      <td>
+                        <a [routerLink]="['/review', e.draftId]">{{ excerpt(e.draft.text) }}</a>
+                      </td>
+                      <td>
+                        <z-badge [status]="scheduleStatus(e.status).badge" dot>{{
+                          scheduleStatus(e.status).label
+                        }}</z-badge>
+                        @if (e.status === 'DUE') {
+                          <div class="z-subtle">Wird gesendet</div>
+                        }
+                      </td>
+                      <td>
+                        @if (e.publication; as p) {
+                          <div class="sched-pub">
+                            <div class="sched-pub__head">
+                              <z-badge [status]="publicationStatus(p.status).badge">{{
+                                publicationStatus(p.status).label
+                              }}</z-badge>
+                              @if (safeUrl(p.externalUrl); as url) {
+                                <a
+                                  zBtn="secondary"
+                                  size="sm"
+                                  [href]="url"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  Beitrag öffnen <span aria-hidden="true">↗</span
+                                  ><span class="z-visually-hidden">
+                                    {{ rowName(e) }} (öffnet in neuem Tab)</span
+                                  >
+                                </a>
+                              }
+                            </div>
+                            @if (p.publishedAt) {
+                              <div class="sched-pub__meta z-mono">{{ date(p.publishedAt) }}</div>
+                            } @else if (p.status === 'FAILED' && p.attempts > 0) {
+                              <div class="sched-pub__meta">
+                                {{ p.attempts === 1 ? '1 Versuch' : p.attempts + ' Versuche' }}
+                              </div>
+                            } @else if (p.attempts > 1) {
+                              <div class="sched-pub__meta">{{ p.attempts }} Versuche</div>
+                            }
+                            @if (p.lastError) {
+                              <div class="sched-pub__error" role="note">{{ p.lastError }}</div>
+                            }
+                          </div>
+                        } @else if (e.status === 'FAILED') {
+                          <!-- Failed before a publication existed (e.g. platform disabled,
+                               account missing): the reason is in the draft's history. -->
+                          <div class="sched-pub">
+                            <div class="sched-pub__error">Nicht an die Plattform gesendet.</div>
+                            <div class="z-muted">
+                              Den Grund zeigt der
+                              <a [routerLink]="['/review', e.draftId]"
+                                >Verlauf des Entwurfs<span class="z-visually-hidden">
+                                  {{ rowName(e) }}</span
+                                ></a
+                              >.
+                            </div>
+                          </div>
+                        } @else {
+                          <span class="z-subtle">–</span>
+                        }
+                      </td>
+                      <td>
+                        @if (canReview()) {
+                          <div class="app-actions">
+                            @if (e.status === 'PLANNED') {
+                              <button zBtn="ghost" size="sm" type="button" (click)="move(e)">
+                                Verschieben<span class="z-visually-hidden"> {{ rowName(e) }}</span>
+                              </button>
+                              <button zBtn="ghost" size="sm" type="button" (click)="cancel(e)">
+                                Absagen<span class="z-visually-hidden"> {{ rowName(e) }}</span>
+                              </button>
+                            }
+                            @if (e.status === 'FAILED') {
+                              <button
+                                zBtn="secondary"
+                                size="sm"
+                                type="button"
+                                [loading]="retrying() === e.id"
+                                [disabled]="retrying() !== null"
+                                (click)="retry(e)"
+                              >
+                                Erneut versuchen<span class="z-visually-hidden">
+                                  {{ rowName(e) }}</span
+                                >
+                              </button>
+                            }
+                          </div>
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </z-table-container>
+          }
+        </div>
       </z-panel>
     }
 
@@ -437,6 +736,10 @@ export class SlotDialog {
       }
       @if (slots.error()) {
         <app-load-error [error]="slots.error()" (retry)="slots.reload()" />
+      } @else if (slots.isLoading() && !slots.hasValue()) {
+        <div class="app-panel-inset">
+          <app-loading label="Zeitslots werden geladen" [rows]="2" />
+        </div>
       } @else if ((resourceValue(slots) ?? []).length === 0) {
         <z-empty-state title="Keine Zeitslots">
           Zeitslots legen fest, wann Posts mit „Nächster Zeitslot“ erscheinen. Ohne aktiven Zeitslot
@@ -529,6 +832,11 @@ export class SchedulePage {
   private readonly toast = inject(ZToast);
   private readonly session = inject(Session);
 
+  protected readonly viewOptions: ZSegmentOption[] = [
+    { value: 'list', label: 'Liste' },
+    { value: 'calendar', label: 'Kalender' },
+  ];
+  protected readonly view = signal('list');
   protected readonly resourceValue = resourceValue;
   protected readonly from = signal(toLocalInput(new Date(Date.now() - DAY).toISOString()));
   protected readonly to = signal(toLocalInput(new Date(Date.now() + 30 * DAY).toISOString()));
@@ -588,8 +896,22 @@ export class SchedulePage {
       .sort((a, b) => a.plannedAt.localeCompare(b.plannedAt))
       .slice(0, SCHEDULE_LIMIT),
   );
+  protected readonly calendarDays = computed<CalendarDayGroup[]>(() => {
+    const groups = new Map<string, CalendarDayGroup>();
+    for (const entry of this.sorted()) {
+      const key = localDayKey(entry.plannedAt);
+      let group = groups.get(key);
+      if (!group) {
+        group = { key, label: localDayLabel(entry.plannedAt), entries: [] };
+        groups.set(key, group);
+      }
+      group.entries.push(entry);
+    }
+    return [...groups.values()];
+  });
 
   protected readonly date = formatDateTime;
+  protected readonly timeOnly = localTimeLabel;
   protected readonly platformLabel = platformName;
   protected readonly excerpt = excerpt;
   protected readonly safeUrl = safeExternalUrl;

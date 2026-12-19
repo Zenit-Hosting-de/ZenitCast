@@ -513,4 +513,128 @@ describe('InsightsPage', () => {
       expect(el.querySelector(`#${labelledBy}`)?.textContent?.trim().length).toBeGreaterThan(0);
     }
   });
+
+  it('formats zero, null, NaN, and Infinity metrics safely without NaN or Infinity text', async () => {
+    const edgeReport: PostInsightsReport = {
+      ...sampleReport,
+      totalPosts: 0,
+      totalImpressions: Number.NaN,
+      totalEngagements: Number.POSITIVE_INFINITY,
+      avgScore: Number.NaN,
+      topPosts: [
+        {
+          ...sampleReport.topPosts[0],
+          publicationId: 'pub-edge',
+          textSnippet: 'Edge-Case Post',
+          impressions: 0,
+          likes: Number.NaN,
+          comments: 0,
+          shares: Number.POSITIVE_INFINITY,
+          clicks: 0,
+          score: null as unknown as number,
+          engagementRate: Number.NaN,
+        },
+      ],
+      bestTimes: [{ weekday: 99, hour: Number.NaN, posts: 0, avgScore: Number.POSITIVE_INFINITY }],
+      recommendations: [],
+    };
+    const { el } = await setup({ report: edgeReport });
+    const text = el.textContent ?? '';
+    expect(text).not.toContain('NaN');
+    expect(text).not.toContain('Infinity');
+    expect(text).not.toContain('∞');
+    const kpi = el.querySelector('section[aria-label="Kennzahlen-Übersicht"]');
+    expect(kpi?.textContent).toContain('0');
+    expect(kpi?.textContent).toContain('–');
+  });
+
+  it('announces filter results via aria-live and resets non-default filter back to 60 days', async () => {
+    const { fixture, el, requests } = await setup();
+    const status = el.querySelector('p[role="status"][aria-live="polite"]');
+    expect(status?.textContent).toContain('18 Beiträge');
+    expect(status?.textContent).toContain('Alle Plattformen');
+    expect(status?.textContent).toContain('letzte 60 Tage');
+
+    const select = el.querySelector('#insights-platform') as HTMLSelectElement;
+    select.value = 'mastodon';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(status?.textContent).toContain('Mastodon');
+
+    findButton(el, 'Zurücksetzen').click();
+    await settle(fixture);
+    const lastCall = requests.filter((r) => r.url.startsWith('/api/insights/posts')).at(-1);
+    expect(lastCall?.url).toContain('days=60');
+    expect(lastCall?.url).not.toContain('platform=');
+  });
+
+  it('shows load errors with retry for insights and autopilot endpoints', async () => {
+    let insightsCalls = 0;
+    let autopilotCalls = 0;
+    const { fixture, el } = await setup({
+      routes: {
+        'GET /api/insights/posts': () => {
+          insightsCalls++;
+          return insightsCalls === 1
+            ? jsonResponse({ error: { code: 'internal', message: 'Insights offline.' } }, 500)
+            : jsonResponse(sampleReport);
+        },
+        'GET /api/autopilot/status': () => {
+          autopilotCalls++;
+          return autopilotCalls === 1
+            ? jsonResponse({ error: { code: 'internal', message: 'Autopilot offline.' } }, 500)
+            : jsonResponse(sampleAutopilot);
+        },
+      },
+    });
+    expect(el.textContent).toContain('Die Insights konnten nicht geladen werden');
+    expect(el.textContent).toContain('Der Autopilot-Status konnte nicht geladen werden');
+
+    const retryButtons = [...el.querySelectorAll('app-load-error button')] as HTMLButtonElement[];
+    expect(retryButtons.length).toBe(2);
+    retryButtons[0].click();
+    retryButtons[1].click();
+    await settle(fixture);
+
+    expect(insightsCalls).toBe(2);
+    expect(autopilotCalls).toBe(2);
+    expect(el.textContent).toContain('Beliebteste Beiträge (Top-Posts)');
+    expect(el.textContent).toContain('Täglicher Post (Autopilot)');
+  });
+
+  it('ignores duplicate manual autopilot submissions while a run is in flight', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'POST /api/autopilot/run': () => new Promise<Response>((r) => (finish = r)),
+      },
+    });
+    const form = el.querySelector('form')!;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() =>
+      expect(requests.filter((r) => r.method === 'POST' && r.url === '/api/autopilot/run').length).toBe(
+        1,
+      ),
+    );
+    fixture.detectChanges();
+    const submitBtn = findButton(el, 'Täglichen Post jetzt erzeugen');
+    expect(submitBtn.disabled).toBe(true);
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(requests.filter((r) => r.method === 'POST' && r.url === '/api/autopilot/run').length).toBe(
+      1,
+    );
+    finish(
+      jsonResponse(
+        {
+          run: {
+            ...sampleAutopilot.recentRuns[0],
+            id: 'run-dup',
+            summary: 'Fertig.',
+          },
+        },
+        202,
+      ),
+    );
+    await settle(fixture);
+  });
 });

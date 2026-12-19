@@ -303,4 +303,147 @@ describe('ReviewListPage', () => {
     const linkText = el.querySelector('tbody a')?.textContent?.replace(/\s+/g, ' ').trim();
     expect(linkText).toBe('Update Post (Mastodon, Variante 2)');
   });
+
+  it('shows a loading live region while drafts load and retries on error', async () => {
+    let calls = 0;
+    const fake = fakeFetch({
+      'GET /api/platforms': () => jsonResponse([]),
+      'GET /api/drafts': () => {
+        calls++;
+        return calls === 1
+          ? jsonResponse({ error: { code: 'internal', message: 'Boom' } }, 500)
+          : jsonResponse({ items: [row({})], hasMore: false });
+      },
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(ReviewListPage);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[role="status"]')?.textContent).toContain(
+      'Entwürfe werden geladen',
+    );
+
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    expect(el.querySelector('[role="alert"]')).toBeTruthy();
+    const retry = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Erneut versuchen'),
+    )!;
+    retry.click();
+    await settle();
+    expect(calls).toBe(2);
+    expect(el.querySelectorAll('tbody tr').length).toBe(1);
+    expect(el.querySelector('[role="status"]')?.textContent).toContain(
+      '1 Entwurf im Status In Prüfung',
+    );
+  });
+
+  it('offers actionable empty states and resets both platform and search filters together', async () => {
+    const fake = fakeFetch({
+      'GET /api/platforms': () =>
+        jsonResponse([{ id: 'mastodon', displayName: 'Mastodon', capabilities: {}, auth: 'oauth' }]),
+      'GET /api/drafts': (req) =>
+        req.url.includes('status=APPROVED')
+          ? jsonResponse({ items: [], hasMore: false })
+          : jsonResponse({ items: [row({ platform: 'mastodon', ideaTitle: 'Alpha' })], hasMore: false }),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(ReviewListPage);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+
+    const select = el.querySelector('#review-platform') as HTMLSelectElement;
+    select.value = 'mastodon';
+    select.dispatchEvent(new Event('change'));
+    await settle();
+    expect(el.querySelector('table caption')?.textContent).toContain('Mastodon');
+
+    const search = el.querySelector('#review-search') as HTMLInputElement;
+    search.value = 'unauffindbar';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const resetAll = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Alle Filter zurücksetzen',
+    )!;
+    expect(resetAll).toBeDefined();
+    resetAll.click();
+    await settle();
+    expect(select.value).toBe('');
+    expect(search.value).toBe('');
+    expect(el.querySelectorAll('tbody tr').length).toBe(1);
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Freigegeben')!
+      .click();
+    await settle();
+    expect(el.querySelector('z-empty-state a[href="/ideas"]')).toBeTruthy();
+    const backBtn = [...el.querySelectorAll<HTMLButtonElement>('z-empty-state button')].find(
+      (b) => b.textContent?.trim() === 'In Prüfung anzeigen',
+    )!;
+    expect(backBtn).toBeDefined();
+    backBtn.click();
+    await settle();
+    expect(el.querySelectorAll('tbody tr').length).toBe(1);
+  });
+
+  it('guards showMore and refresh against duplicate requests while loading', async () => {
+    let finishMore: (r: Response) => void = () => undefined;
+    let draftCalls = 0;
+    const fake = fakeFetch({
+      'GET /api/platforms': () => jsonResponse([]),
+      'GET /api/drafts': () => {
+        draftCalls++;
+        if (draftCalls === 1) {
+          return jsonResponse({ items: [row({})], hasMore: true });
+        }
+        return new Promise<Response>((r) => (finishMore = r));
+      },
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(ReviewListPage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const el = fixture.nativeElement as HTMLElement;
+    const moreBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Weitere Entwürfe anzeigen'),
+    )!;
+    const refreshBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Aktualisieren'),
+    )!;
+    moreBtn.click();
+    await vi.waitFor(() => expect(draftCalls).toBe(2));
+    fixture.detectChanges();
+    expect(moreBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(refreshBtn.getAttribute('aria-disabled')).toBe('true');
+    moreBtn.click();
+    refreshBtn.click();
+    expect(draftCalls).toBe(2);
+
+    finishMore(jsonResponse({ items: [row({})], hasMore: false }));
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    expect(refreshBtn.getAttribute('aria-disabled')).toBeNull();
+  });
 });

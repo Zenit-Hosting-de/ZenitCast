@@ -975,4 +975,86 @@ describe('MediaAiPage', () => {
       });
     }
   });
+
+  it('shows inline validation and error alerts on MCP secret JSON errors and clears on edit', async () => {
+    const { fixture, el, requests, toast } = await setup();
+    const headersArea = el.querySelector('#mcp-headers-mcp-media') as HTMLTextAreaElement;
+    headersArea.value = '{broken';
+    headersArea.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Secret speichern').click();
+    await settle(fixture);
+
+    expect(requests.some((r) => r.method === 'PUT' && r.url.includes('/secret'))).toBe(false);
+    expect(el.textContent).toContain('Header muss gültiges JSON sein.');
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'Header muss gültiges JSON sein.',
+    );
+    expect(toast.error).toHaveBeenCalled();
+
+    headersArea.value = '{"X-Ok":"1"}';
+    headersArea.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Header muss gültiges JSON sein.');
+  });
+
+  it('shows inline validation hint for partial S3 credentials and inline error on API failure', async () => {
+    const { fixture, el } = await setup({
+      routes: {
+        'PUT /api/media/google/oauth/client': () =>
+          jsonResponse({ error: { code: 'bad_request', message: 'Ungültige Client-ID' } }, 400),
+      },
+    });
+    const accessKey = el.querySelector('#s3-access-key-id') as HTMLInputElement;
+    accessKey.value = 'AKIAONLY';
+    accessKey.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.textContent).toContain('Bitte gib auch den Secret Access Key ein.');
+
+    const clientId = el.querySelector('#google-client-id') as HTMLInputElement;
+    clientId.value = 'bad-id';
+    clientId.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    findButton(el, 'OAuth-Client speichern').click();
+    await settle(fixture);
+    expect(el.querySelector('section[aria-labelledby="google-flow-heading"] [role="alert"]')?.textContent).toContain(
+      'Ungültige Client-ID',
+    );
+  });
+
+  it('announces filtered MCP tool count and log count via polite live regions', async () => {
+    const { fixture, el } = await setup();
+    expect(el.textContent).toContain('2 Tools entdeckt');
+    const filter = el.querySelector('#mcp-tool-filter-mcp-media') as HTMLInputElement;
+    filter.value = 'gen_img';
+    filter.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.textContent).toContain('1 von 2 Tools');
+
+    const logsSection = el.querySelector('section[aria-labelledby="media-logs-heading"]')!;
+    expect(logsSection.querySelector('[role="status"]')?.textContent).toContain('2 Log-Einträge');
+  });
+
+  it('renders load error states when backend endpoints fail', async () => {
+    const { el } = await setup({
+      routes: {
+        'GET /api/media/google/oauth/status': () =>
+          jsonResponse({ error: { code: 'internal', message: 'Google down' } }, 500),
+        'GET /api/media/capabilities': () =>
+          jsonResponse({ error: { code: 'internal', message: 'Caps down' } }, 500),
+        'GET /api/media/storage/status': () =>
+          jsonResponse({ error: { code: 'internal', message: 'Storage down' } }, 500),
+        'GET /api/mcp/servers': () =>
+          jsonResponse({ error: { code: 'internal', message: 'MCP down' } }, 500),
+        'GET /api/media/logs': () =>
+          jsonResponse({ error: { code: 'internal', message: 'Logs down' } }, 500),
+      },
+    });
+    expect(el.textContent).toContain('Google-Flow-Status konnte nicht geladen werden');
+    expect(el.textContent).toContain('Direkt-Provider konnten nicht geladen werden');
+    expect(el.textContent).toContain('Speicherstatus konnte nicht geladen werden');
+    expect(el.textContent).toContain('MCP-Server konnten nicht geladen werden');
+    expect(el.textContent).toContain('Generierungs-Logs konnten nicht geladen werden');
+  });
 });

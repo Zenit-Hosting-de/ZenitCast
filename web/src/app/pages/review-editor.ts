@@ -1,12 +1,14 @@
 import {
   Component,
   DestroyRef,
+  ElementRef,
   computed,
   inject,
   input,
   linkedSignal,
   resource,
   signal,
+  viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { Observable, firstValueFrom } from 'rxjs';
@@ -123,6 +125,7 @@ interface VariantView {
           <button
             zBtn="secondary"
             type="button"
+            [attr.aria-describedby]="hasUnsavedChanges() ? 'unsaved-alert' : null"
             [disabled]="dirty() || actionBusy()"
             [loading]="busyAction() === 'submit'"
             (click)="submit()"
@@ -134,6 +137,7 @@ interface VariantView {
           <button
             zBtn="secondary"
             type="button"
+            [attr.aria-describedby]="hasUnsavedChanges() ? 'unsaved-alert' : null"
             [disabled]="dirty() || actionBusy()"
             [loading]="busyAction() === 'reject'"
             (click)="reject()"
@@ -143,6 +147,7 @@ interface VariantView {
           <button
             zBtn="primary"
             type="button"
+            [attr.aria-describedby]="approveDisabledReason()"
             [disabled]="dirty() || overLimit() || notSelected() || actionBusy()"
             [loading]="busyAction() === 'approve'"
             (click)="approve()"
@@ -154,6 +159,7 @@ interface VariantView {
           <button
             zBtn="primary"
             type="button"
+            [attr.aria-describedby]="scheduleDisabledReason()"
             [disabled]="dirty() || notSelected() || actionBusy()"
             (click)="schedule()"
           >
@@ -164,6 +170,7 @@ interface VariantView {
           <button
             zBtn="secondary"
             type="button"
+            [attr.aria-describedby]="hasUnsavedChanges() ? 'unsaved-alert' : null"
             [disabled]="dirty() || actionBusy()"
             [loading]="busyAction() === 'unschedule'"
             (click)="unschedule()"
@@ -174,9 +181,18 @@ interface VariantView {
       </z-page-header>
 
       @if (platformTabs().length > 1) {
-        <nav zTabs aria-label="Plattformen">
+        <nav
+          zTabs
+          aria-label="Plattformen"
+          [attr.aria-describedby]="hasUnsavedChanges() ? 'unsaved-alert' : null"
+        >
           @for (tab of platformTabs(); track tab.platform) {
-            <a zTab [routerLink]="['/review', tab.id]" [active]="tab.platform === d.draft.platform">
+            <a
+              zTab
+              [routerLink]="['/review', tab.id]"
+              [active]="tab.platform === d.draft.platform"
+              [attr.aria-current]="tab.platform === d.draft.platform ? 'page' : null"
+            >
               {{ platformLabel(tab.platform) }}
             </a>
           }
@@ -205,21 +221,33 @@ interface VariantView {
         </z-alert>
       }
 
-      @if (dirty()) {
-        <z-alert status="info" title="Ungespeicherte Änderungen" icon="info">
-          Speichere den Text, bevor du ihn einreichst, freigibst oder einplanst.
+      @if (hasUnsavedChanges()) {
+        <z-alert
+          status="info"
+          title="Ungespeicherte Änderungen"
+          icon="info"
+          id="unsaved-alert"
+          data-testid="unsaved-alert"
+        >
+          Speichere den Text (Strg+S / ⌘S), bevor du ihn einreichst, freigibst oder einplanst. Beim
+          Verlassen oder Wechseln des Entwurfs wirst du vorher gefragt.
         </z-alert>
       }
 
       @if (notSelected() && (d.draft.status === 'IN_REVIEW' || d.draft.status === 'APPROVED')) {
-        <z-alert status="info" title="Nicht die gewählte Variante" icon="info">
+        <z-alert
+          status="info"
+          title="Nicht die gewählte Variante"
+          icon="info"
+          id="not-selected-alert"
+        >
           Nur die gewählte Variante wird freigegeben, eingeplant und veröffentlicht. Wähle diese
           Variante unter „Varianten vergleichen“, um sie freizugeben.
         </z-alert>
       }
 
       @if (overLimit() && canReview() && d.draft.status === 'IN_REVIEW') {
-        <z-alert status="danger" title="Freigabe gesperrt" icon="error">
+        <z-alert status="danger" title="Freigabe gesperrt" icon="error" id="over-limit-alert">
           Der Text ist länger, als {{ platformLabel(d.draft.platform) }} erlaubt. Kürze ihn und
           speichere, dann kannst du ihn freigeben.
         </z-alert>
@@ -238,30 +266,8 @@ interface VariantView {
               </li>
             }
           </ul>
-          @if (publishedUrl(); as url) {
-        <z-alert
-          status="success"
-          title="Auf Plattform veröffentlicht"
-          icon="check_circle"
-          data-testid="published-alert"
-        >
-          Dieser Beitrag wurde veröffentlicht und ist live abrufbar.
-          <a
-            zAlertAction
-            zBtn="secondary"
-            size="sm"
-            [href]="url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Auf Plattform öffnen <span aria-hidden="true">↗</span>
-            <span class="z-visually-hidden"> (öffnet in neuem Tab)</span>
-          </a>
-        </z-alert>
-      }
-
-      @if (dirty()) {
-            <p class="app-text">
+          @if (hasUnsavedChanges()) {
+            <p class="app-text" data-testid="unsaved-validation-hint">
               Die Prüfung bezieht sich auf die gespeicherte Fassung. Speichere, um sie zu
               aktualisieren.
             </p>
@@ -302,6 +308,7 @@ interface VariantView {
               [error]="counterError()"
             >
               <textarea
+                #draftText
                 zInput
                 id="draft-text"
                 rows="10"
@@ -319,7 +326,27 @@ interface VariantView {
                 <z-badge status="danger" dot>Zu lang</z-badge>
               }
             </div>
-            <p class="z-visually-hidden" role="status">{{ counterAnnouncement() }}</p>
+            <p class="z-visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+              {{ counterAnnouncement() }}
+            </p>
+            <p
+              class="z-visually-hidden"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              data-testid="action-status"
+            >
+              {{ statusAnnouncement() }}
+            </p>
+            <p
+              class="z-visually-hidden"
+              role="alert"
+              aria-live="assertive"
+              aria-atomic="true"
+              data-testid="action-error"
+            >
+              {{ errorAnnouncement() }}
+            </p>
             <z-field label="Hashtags" for="draft-tags" hint="Kommagetrennt, ohne #.">
               <input
                 zInput
@@ -346,6 +373,11 @@ interface VariantView {
                 label="Discord-Zielkonto"
                 for="draft-account"
                 hint="Bot-Kanäle unterstützen Embeds, Threads, Crossposting und Dateianhänge."
+                [error]="
+                  discordAccountMissing()
+                    ? 'Das gewählte Konto wurde nicht gefunden. Bitte wähle ein anderes Konto.'
+                    : ''
+                "
               >
                 <z-select>
                   <select
@@ -357,9 +389,15 @@ interface VariantView {
                   >
                     @if (!model().accountId) {
                       <option value="">Kein Konto gewählt</option>
+                    } @else if (discordAccountMissing()) {
+                      <option [value]="model().accountId" selected>
+                        Unbekanntes Konto ({{ model().accountId }})
+                      </option>
                     }
                     @for (acc of discordAccounts(); track acc.id) {
-                      <option [value]="acc.id">{{ formatAccountOption(acc) }}</option>
+                      <option [value]="acc.id" [selected]="acc.id === model().accountId">
+                        {{ formatAccountOption(acc) }}
+                      </option>
                     }
                   </select>
                 </z-select>
@@ -371,6 +409,7 @@ interface VariantView {
                   zBtn="primary"
                   type="button"
                   aria-keyshortcuts="Control+S Meta+S"
+                  [attr.aria-describedby]="dirty() ? 'unsaved-alert' : null"
                   [disabled]="!dirty()"
                   [loading]="saving()"
                   (click)="save()"
@@ -383,12 +422,19 @@ interface VariantView {
                 <button
                   zBtn="ghost"
                   type="button"
+                  [attr.aria-describedby]="dirty() ? 'unsaved-alert' : null"
                   [disabled]="dirty() || actionBusy()"
                   [loading]="busyAction() === 'regenerate'"
                   (click)="regenerate()"
                 >
                   Neu erzeugen
                 </button>
+                @if (dirty()) {
+                  <span class="z-cluster" data-testid="dirty-indicator">
+                    <z-badge status="warning" dot>Ungespeichert</z-badge>
+                    <span class="z-subtle">Strg+S / ⌘S</span>
+                  </span>
+                }
               </div>
             }
           </div>
@@ -420,9 +466,11 @@ interface VariantView {
                 (selectedTagIdsChange)="discordSelectedTagIds.set($event)"
               />
             } @else {
-              <p class="app-pre app-preview">{{ rendered() }}</p>
+              <div role="region" [attr.aria-label]="'Vorschau für ' + platformLabel(d.draft.platform)">
+                <p class="app-pre app-preview">{{ rendered() }}</p>
+              </div>
             }
-            <p class="app-text z-subtle">
+            <p class="app-text z-subtle" data-testid="preview-meta">
               Version {{ d.draft.version }}
               @if (d.draft.approvedVersion) {
                 · freigegeben in Version {{ d.draft.approvedVersion }}
@@ -463,7 +511,9 @@ interface VariantView {
                           zBtn="secondary"
                           size="sm"
                           type="button"
-                          [attr.aria-describedby]="'variant-meta-' + v.draft.id"
+                          [attr.aria-describedby]="
+                            'variant-meta-' + v.draft.id + (hasUnsavedChanges() ? ' unsaved-alert' : '')
+                          "
                           [loading]="selecting() === v.draft.id"
                           [disabled]="dirty()"
                           (click)="select(v.draft)"
@@ -472,7 +522,12 @@ interface VariantView {
                         </button>
                       }
                       @if (!v.current) {
-                        <a zBtn="ghost" size="sm" [routerLink]="['/review', v.draft.id]">
+                        <a
+                          zBtn="ghost"
+                          size="sm"
+                          [routerLink]="['/review', v.draft.id]"
+                          [attr.aria-describedby]="hasUnsavedChanges() ? 'unsaved-alert' : null"
+                        >
                           Variante {{ v.draft.variantNo }} bearbeiten
                         </a>
                       }
@@ -538,13 +593,19 @@ export class ReviewEditorPage {
     'submit' | 'approve' | 'reject' | 'regenerate' | 'unschedule' | null
   >(null);
   protected readonly actionBusy = computed(() => this.busyAction() !== null);
+  protected readonly statusAnnouncement = signal('');
+  protected readonly errorAnnouncement = signal('');
+  private readonly draftTextRef = viewChild<ElementRef<HTMLTextAreaElement>>('draftText');
   private destroyed = false;
   private conflictAbort: AbortController | null = null;
+  private mediaRefreshAbort: AbortController | null = null;
+  private mediaRefreshSeq = 0;
 
   constructor() {
     this.destroyRef.onDestroy(() => {
       this.destroyed = true;
       this.conflictAbort?.abort();
+      this.mediaRefreshAbort?.abort();
     });
   }
 
@@ -559,11 +620,11 @@ export class ReviewEditorPage {
         (d) => d.postId === params,
       ),
   });
-  /** Limits as the server validates them: those of the draft's account, if it has one. */
+  /** Limits as the server validates them: those of the draft's selected account, if it has one. */
   private readonly platforms = resource({
     params: () => {
       const d = resourceValue(this.detail);
-      return d ? (d.draft.accountId ?? '') : undefined;
+      return d ? (this.model().accountId || d.draft.accountId || '') : undefined;
     },
     loader: ({ params, abortSignal }) => this.api.platforms(abortSignal, params || undefined),
   });
@@ -576,7 +637,10 @@ export class ReviewEditorPage {
     loader: async ({ params, abortSignal }): Promise<MediaAsset[]> => {
       try {
         return (await this.api.draftMedia(params, abortSignal)).items ?? [];
-      } catch {
+      } catch (e) {
+        if (abortSignal.aborted || isAbortError(e)) {
+          throw e;
+        }
         return [];
       }
     },
@@ -589,7 +653,10 @@ export class ReviewEditorPage {
     loader: async ({ abortSignal }): Promise<DiscordBotStatus | undefined> => {
       try {
         return await this.api.discordBotStatus(abortSignal);
-      } catch {
+      } catch (e) {
+        if (abortSignal.aborted || isAbortError(e)) {
+          throw e;
+        }
         return undefined;
       }
     },
@@ -602,18 +669,32 @@ export class ReviewEditorPage {
     loader: async ({ abortSignal }): Promise<PlatformAccount[]> => {
       try {
         return await this.api.accounts(abortSignal);
-      } catch {
+      } catch (e) {
+        if (abortSignal.aborted || isAbortError(e)) {
+          throw e;
+        }
         return [];
       }
     },
   });
 
-  protected readonly discordMedia = computed<MediaAsset[]>(
-    () => resourceValue(this.discordMediaRes) ?? [],
-  );
+  protected readonly discordMedia = computed<MediaAsset[]>(() => {
+    const d = resourceValue(this.detail)?.draft;
+    if (d?.platform !== 'discord' || this.discordMediaRes.error()) {
+      return [];
+    }
+    return resourceValue(this.discordMediaRes) ?? [];
+  });
   protected readonly discordAccounts = computed<PlatformAccount[]>(() =>
     (resourceValue(this.discordAccountsRes) ?? []).filter((a) => a.platform === 'discord'),
   );
+  protected readonly discordAccountMissing = computed(() => {
+    const accountId = this.model().accountId;
+    if (!accountId || !this.discordAccountsRes.hasValue()) {
+      return false;
+    }
+    return !this.discordAccounts().some((a) => a.id === accountId);
+  });
   private readonly discordAccount = computed<PlatformAccount | undefined>(() => {
     const accountId = this.model().accountId || resourceValue(this.detail)?.draft.accountId;
     if (!accountId) {
@@ -648,16 +729,31 @@ export class ReviewEditorPage {
     const bot = resourceValue(this.discordBotStatusRes)?.botUser;
     return this.discordIsBot() ? (bot?.avatarUrl || st.avatarUrl) : st.avatarUrl;
   });
-  protected readonly discordUseEmbed = linkedSignal<boolean>(
-    () => this.discordSettings().useEmbed ?? true,
-  );
-  protected readonly discordCtaLabel = linkedSignal<string>(
-    () => this.discordSettings().ctaLabel ?? '',
-  );
-  protected readonly discordThreadTitle = linkedSignal<string>(() => '');
-  protected readonly discordSelectedTagIds = linkedSignal<string[]>(
-    () => this.discordSettings().forumTagIds ?? [],
-  );
+  protected readonly discordUseEmbed = linkedSignal({
+    source: () => ({
+      draftId: resourceValue(this.detail)?.draft.id,
+      useEmbed: this.discordSettings().useEmbed,
+    }),
+    computation: ({ useEmbed }) => useEmbed ?? true,
+  });
+  protected readonly discordCtaLabel = linkedSignal({
+    source: () => ({
+      draftId: resourceValue(this.detail)?.draft.id,
+      ctaLabel: this.discordSettings().ctaLabel,
+    }),
+    computation: ({ ctaLabel }) => ctaLabel ?? '',
+  });
+  protected readonly discordThreadTitle = linkedSignal({
+    source: () => resourceValue(this.detail)?.draft.id,
+    computation: () => '',
+  });
+  protected readonly discordSelectedTagIds = linkedSignal({
+    source: () => ({
+      draftId: resourceValue(this.detail)?.draft.id,
+      forumTagIds: this.discordSettings().forumTagIds,
+    }),
+    computation: ({ forumTagIds }) => forumTagIds ?? [],
+  });
 
   protected readonly model = linkedSignal<EditorModel>(() =>
     toModel(resourceValue(this.detail)?.draft),
@@ -672,6 +768,30 @@ export class ReviewEditorPage {
       a.linkUrl !== b.linkUrl ||
       a.accountId !== b.accountId
     );
+  });
+  protected readonly hasUnsavedChanges = computed(() => this.dirty() && this.canEdit());
+  protected readonly approveDisabledReason = computed(() => {
+    const ids: string[] = [];
+    if (this.hasUnsavedChanges()) {
+      ids.push('unsaved-alert');
+    }
+    if (this.overLimit()) {
+      ids.push('over-limit-alert');
+    }
+    if (this.notSelected()) {
+      ids.push('not-selected-alert');
+    }
+    return ids.length ? ids.join(' ') : null;
+  });
+  protected readonly scheduleDisabledReason = computed(() => {
+    const ids: string[] = [];
+    if (this.hasUnsavedChanges()) {
+      ids.push('unsaved-alert');
+    }
+    if (this.notSelected()) {
+      ids.push('not-selected-alert');
+    }
+    return ids.length ? ids.join(' ') : null;
   });
 
   /** Validated external URL of the published post, if present. */
@@ -849,6 +969,8 @@ export class ReviewEditorPage {
 
   protected discard(): void {
     this.model.set(this.original());
+    this.announceStatus('Änderungen verworfen.');
+    this.focusEditor();
   }
 
   /** Saving these withdraws the approval: the draft goes back to review. */
@@ -858,7 +980,14 @@ export class ReviewEditorPage {
 
   /** Ctrl+S or Cmd+S saves unsaved text instead of saving the page. */
   protected saveShortcut(event: KeyboardEvent): void {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') {
+    if (
+      event.defaultPrevented ||
+      event.repeat ||
+      !(event.ctrlKey || event.metaKey) ||
+      event.altKey ||
+      event.shiftKey ||
+      event.key.toLowerCase() !== 's'
+    ) {
       return;
     }
     if (this.dirty() && this.canEdit()) {
@@ -876,7 +1005,7 @@ export class ReviewEditorPage {
    * when it was already answered for this save (after a version conflict).
    */
   protected async save(confirmedWithdraw = false): Promise<void> {
-    if (this.saveInFlight || !this.dirty()) {
+    if (this.saveInFlight || !this.dirty() || !this.canEdit()) {
       return;
     }
     this.saveInFlight = true;
@@ -906,27 +1035,36 @@ export class ReviewEditorPage {
       }
     }
     const m = this.model();
+    const accountChanged = Boolean(m.accountId && m.accountId !== (draft?.accountId ?? ''));
     const patch: DraftPatch = {
       text: m.text,
       hashtags: splitList(m.hashtags).map((t) => t.replace(/^#/, '')),
       linkUrl: m.linkUrl,
       version: draft?.version,
     };
-    if (m.accountId && m.accountId !== (draft?.accountId ?? '')) {
+    if (accountChanged) {
       patch.accountId = m.accountId;
     }
+    const focusedOnButton = document.activeElement?.tagName === 'BUTTON';
+    this.errorAnnouncement.set('');
     this.saving.set(true);
     try {
       await this.api.updateDraft(draftId, patch);
       if (this.destroyed || this.id() !== draftId) {
         return;
       }
-      this.toast.success(
-        withdraws
-          ? 'Gespeichert – Freigabe aufgehoben, Entwurf ist wieder in Prüfung'
-          : 'Entwurf gespeichert',
-      );
+      const message = withdraws
+        ? 'Gespeichert – Freigabe aufgehoben, Entwurf ist wieder in Prüfung'
+        : 'Entwurf gespeichert';
+      this.toast.success(message);
+      this.announceStatus(message);
       this.detail.reload();
+      if (withdraws || accountChanged) {
+        this.siblings.reload();
+      }
+      if (focusedOnButton) {
+        this.focusEditor();
+      }
     } catch (e) {
       this.saving.set(false);
       if (this.destroyed || this.id() !== draftId) {
@@ -935,7 +1073,9 @@ export class ReviewEditorPage {
       if (isStaleError(e)) {
         await this.resolveConflict(draftId, m, withdraws);
       } else {
-        this.toast.error(`Nicht gespeichert: ${actionErrorMessage(e)}`);
+        const message = `Nicht gespeichert: ${actionErrorMessage(e)}`;
+        this.toast.error(message);
+        this.announceError(message);
       }
     } finally {
       this.saving.set(false);
@@ -960,14 +1100,12 @@ export class ReviewEditorPage {
     try {
       latest = await this.api.draft(draftId, controller.signal);
     } catch (e) {
-      if (
-        (e instanceof DOMException && e.name === 'AbortError') ||
-        this.destroyed ||
-        this.id() !== draftId
-      ) {
+      if (isAbortError(e) || this.destroyed || this.id() !== draftId) {
         return;
       }
-      this.toast.error(`Nicht gespeichert: ${actionErrorMessage(e)}`);
+      const message = `Nicht gespeichert: ${actionErrorMessage(e)}`;
+      this.toast.error(message);
+      this.announceError(message);
       return;
     } finally {
       if (this.conflictAbort === controller) {
@@ -997,7 +1135,9 @@ export class ReviewEditorPage {
     if (!keep) {
       // Keep the text: it stays dirty, so the leave guard still warns.
       this.model.set(mine);
-      this.toast.show('Nicht gespeichert – dein Text ist noch im Editor.', {
+      const message = 'Nicht gespeichert – dein Text ist noch im Editor.';
+      this.announceStatus(message);
+      this.toast.show(message, {
         status: 'info',
         actionLabel: 'Aktuellen Stand übernehmen',
         action: () => {
@@ -1022,14 +1162,26 @@ export class ReviewEditorPage {
     if (this.busyAction()) {
       return;
     }
+    const draftId = this.id();
+    this.errorAnnouncement.set('');
     this.busyAction.set('submit');
     try {
-      await this.api.submitDraft(this.id());
-      this.toast.success('Entwurf zur Prüfung eingereicht');
+      await this.api.submitDraft(draftId);
+      if (this.destroyed || this.id() !== draftId) {
+        return;
+      }
+      const message = 'Entwurf zur Prüfung eingereicht';
+      this.toast.success(message);
+      this.announceStatus(message);
       this.detail.reload();
       this.siblings.reload();
     } catch (e) {
-      this.toast.error(errorMessage(e));
+      if (this.destroyed || this.id() !== draftId) {
+        return;
+      }
+      const message = errorMessage(e);
+      this.toast.error(message);
+      this.announceError(message);
     } finally {
       this.busyAction.set(null);
     }
@@ -1040,14 +1192,26 @@ export class ReviewEditorPage {
     if (this.selecting()) {
       return;
     }
+    const draftId = this.id();
+    this.errorAnnouncement.set('');
     this.selecting.set(variant.id);
     try {
       await this.api.selectDraft(variant.id);
-      this.toast.success(`Variante ${variant.variantNo} gewählt`);
+      if (this.destroyed || this.id() !== draftId) {
+        return;
+      }
+      const message = `Variante ${variant.variantNo} gewählt`;
+      this.toast.success(message);
+      this.announceStatus(message);
       this.detail.reload();
       this.siblings.reload();
     } catch (e) {
-      this.toast.error(`Variante nicht gewählt: ${actionErrorMessage(e)}`);
+      if (this.destroyed || this.id() !== draftId) {
+        return;
+      }
+      const message = `Variante nicht gewählt: ${actionErrorMessage(e)}`;
+      this.toast.error(message);
+      this.announceError(message);
     } finally {
       this.selecting.set(null);
     }
@@ -1057,6 +1221,7 @@ export class ReviewEditorPage {
     if (this.busyAction()) {
       return;
     }
+    const draftId = this.id();
     // The version on screen: the server refuses the approval if it changed meanwhile.
     const version = resourceValue(this.detail)?.draft.version;
     this.textDialog({
@@ -1066,15 +1231,24 @@ export class ReviewEditorPage {
       confirmLabel: 'Freigeben',
       multiline: true,
     }).subscribe(async (comment) => {
-      if (comment === undefined || this.busyAction()) {
+      if (comment === undefined || this.busyAction() || this.destroyed || this.id() !== draftId) {
         return;
       }
+      this.errorAnnouncement.set('');
       this.busyAction.set('approve');
       try {
-        await this.api.approveDraft(this.id(), comment || undefined, version);
-        this.toast.success('Entwurf freigegeben');
+        await this.api.approveDraft(draftId, comment || undefined, version);
+        if (this.destroyed || this.id() !== draftId) {
+          return;
+        }
+        const message = 'Entwurf freigegeben';
+        this.toast.success(message);
+        this.announceStatus(message);
         this.detail.reload();
       } catch (e) {
+        if (this.destroyed || this.id() !== draftId) {
+          return;
+        }
         this.actionFailed(e);
       } finally {
         this.busyAction.set(null);
@@ -1086,6 +1260,7 @@ export class ReviewEditorPage {
     if (this.busyAction()) {
       return;
     }
+    const draftId = this.id();
     // The version on screen: the server refuses the rejection if it changed meanwhile.
     const version = resourceValue(this.detail)?.draft.version;
     this.textDialog({
@@ -1097,15 +1272,24 @@ export class ReviewEditorPage {
       multiline: true,
       danger: true,
     }).subscribe(async (comment) => {
-      if (!comment || this.busyAction()) {
+      if (!comment || this.busyAction() || this.destroyed || this.id() !== draftId) {
         return;
       }
+      this.errorAnnouncement.set('');
       this.busyAction.set('reject');
       try {
-        await this.api.rejectDraft(this.id(), comment, version);
-        this.toast.success('Entwurf abgelehnt');
+        await this.api.rejectDraft(draftId, comment, version);
+        if (this.destroyed || this.id() !== draftId) {
+          return;
+        }
+        const message = 'Entwurf abgelehnt';
+        this.toast.success(message);
+        this.announceStatus(message);
         this.detail.reload();
       } catch (e) {
+        if (this.destroyed || this.id() !== draftId) {
+          return;
+        }
         this.actionFailed(e);
       } finally {
         this.busyAction.set(null);
@@ -1117,6 +1301,7 @@ export class ReviewEditorPage {
     if (this.busyAction()) {
       return;
     }
+    const draftId = this.id();
     const draft = resourceValue(this.detail)?.draft;
     const status = draft?.status;
     const resets = status === 'APPROVED' || status === 'SCHEDULED' || status === 'FAILED';
@@ -1132,21 +1317,30 @@ export class ReviewEditorPage {
       multiline: true,
       danger: resets,
     }).subscribe(async (hint) => {
-      if (hint === undefined || this.busyAction()) {
+      if (hint === undefined || this.busyAction() || this.destroyed || this.id() !== draftId) {
         return;
       }
+      this.errorAnnouncement.set('');
       this.busyAction.set('regenerate');
       try {
         await this.api.regenerateDraft(
-          this.id(),
+          draftId,
           hint || undefined,
           resets ? { resetApproval: true, version: draft?.version } : undefined,
         );
-        this.toast.success('Neue Fassung wird erzeugt. Lade die Seite in einigen Sekunden neu.');
+        if (this.destroyed || this.id() !== draftId) {
+          return;
+        }
+        const message = 'Neue Fassung wird erzeugt. Lade die Seite in einigen Sekunden neu.';
+        this.toast.success(message);
+        this.announceStatus(message);
         if (resets) {
           this.detail.reload();
         }
       } catch (e) {
+        if (this.destroyed || this.id() !== draftId) {
+          return;
+        }
         this.actionFailed(e);
       } finally {
         this.busyAction.set(null);
@@ -1159,20 +1353,21 @@ export class ReviewEditorPage {
     if (!draft) {
       return;
     }
+    const draftId = this.id();
     this.dialog
       .open<ScheduleEntry[], ScheduleDialogData, ScheduleDialog>(ScheduleDialog, {
         data: { draft },
       })
       .closed.subscribe((entries) => {
-        if (!entries) {
+        if (!entries || this.destroyed || this.id() !== draftId) {
           return;
         }
         // A recurring plan may have no entry within the horizon yet; it is planned anyway.
-        this.toast.success(
-          entries.length
-            ? `Eingeplant für ${formatDateTime(entries[0].plannedAt)}`
-            : 'Serie eingeplant. Die Termine werden rechtzeitig angelegt.',
-        );
+        const message = entries.length
+          ? `Eingeplant für ${formatDateTime(entries[0].plannedAt)}`
+          : 'Serie eingeplant. Die Termine werden rechtzeitig angelegt.';
+        this.toast.success(message);
+        this.announceStatus(message);
         this.detail.reload();
       });
   }
@@ -1181,6 +1376,7 @@ export class ReviewEditorPage {
     if (this.busyAction()) {
       return;
     }
+    const draftId = this.id();
     const version = resourceValue(this.detail)?.draft.version;
     this.dialog
       .confirm({
@@ -1191,15 +1387,24 @@ export class ReviewEditorPage {
         danger: true,
       })
       .subscribe(async (ok) => {
-        if (!ok || this.busyAction()) {
+        if (!ok || this.busyAction() || this.destroyed || this.id() !== draftId) {
           return;
         }
+        this.errorAnnouncement.set('');
         this.busyAction.set('unschedule');
         try {
-          await this.api.unscheduleDraft(this.id(), version);
-          this.toast.success('Planung aufgehoben');
+          await this.api.unscheduleDraft(draftId, version);
+          if (this.destroyed || this.id() !== draftId) {
+            return;
+          }
+          const message = 'Planung aufgehoben';
+          this.toast.success(message);
+          this.announceStatus(message);
           this.detail.reload();
         } catch (e) {
+          if (this.destroyed || this.id() !== draftId) {
+            return;
+          }
           this.actionFailed(e);
         } finally {
           this.busyAction.set(null);
@@ -1209,41 +1414,88 @@ export class ReviewEditorPage {
 
   /** Shows why an action failed and reloads the draft when the screen is outdated. */
   private actionFailed(e: unknown): void {
-    this.toast.error(actionErrorMessage(e));
+    const message = actionErrorMessage(e);
+    this.toast.error(message);
+    this.announceError(message);
     if (isStaleError(e)) {
       this.detail.reload();
       this.siblings.reload();
     }
   }
 
-  /** Reloads draft detail after media changes so server validation stays in sync. */
+  /** Reloads draft detail and Discord media after media changes, guarding against stale responses. */
   protected reloadAfterMediaChange(): void {
     const isDiscord = resourceValue(this.detail)?.draft.platform === 'discord';
     if (isDiscord) {
       this.discordMediaRes.reload();
     }
-    if (!this.dirty()) {
-      this.detail.reload();
-      return;
-    }
     const draftId = this.id();
-    const unsaved = this.model();
+    this.mediaRefreshAbort?.abort();
+    const controller = new AbortController();
+    this.mediaRefreshAbort = controller;
+    const seq = ++this.mediaRefreshSeq;
     this.api
-      .draft(draftId)
+      .draft(draftId, controller.signal)
       .then((latest) => {
-        if (this.destroyed || this.id() !== draftId) {
+        if (
+          seq !== this.mediaRefreshSeq ||
+          this.destroyed ||
+          this.id() !== draftId
+        ) {
           return;
         }
-        const currentUnsaved = this.dirty() ? this.model() : unsaved;
+        const wasDirty = this.dirty();
+        const currentUnsaved = this.model();
         this.detail.set(latest);
-        this.model.set(currentUnsaved);
+        if (wasDirty) {
+          this.model.set(currentUnsaved);
+        }
         if (!isDiscord && latest.draft.platform === 'discord') {
           this.discordMediaRes.reload();
         }
       })
       .catch(() => {
-        // Ignore transient refresh failures; the draft stays editable.
+        // Ignore abort and transient refresh failures; the draft stays editable.
+      })
+      .finally(() => {
+        if (this.mediaRefreshAbort === controller) {
+          this.mediaRefreshAbort = null;
+        }
       });
+  }
+
+  private announceStatus(message: string): void {
+    this.errorAnnouncement.set('');
+    if (this.statusAnnouncement() === message) {
+      this.statusAnnouncement.set('');
+      queueMicrotask(() => {
+        if (!this.destroyed) {
+          this.statusAnnouncement.set(message);
+        }
+      });
+      return;
+    }
+    this.statusAnnouncement.set(message);
+  }
+
+  private announceError(message: string): void {
+    this.statusAnnouncement.set('');
+    if (this.errorAnnouncement() === message) {
+      this.errorAnnouncement.set('');
+      queueMicrotask(() => {
+        if (!this.destroyed) {
+          this.errorAnnouncement.set(message);
+        }
+      });
+      return;
+    }
+    this.errorAnnouncement.set(message);
+  }
+
+  private focusEditor(): void {
+    if (!this.destroyed && this.canEdit()) {
+      this.draftTextRef()?.nativeElement.focus();
+    }
   }
 
   private textDialog(data: TextDialogData) {
@@ -1285,6 +1537,10 @@ export function formatDiscordAccountOption(account: PlatformAccount): string {
   const rawChannel = st.channelName?.trim() || st.channelId?.trim() || '';
   const channel = rawChannel ? `#${rawChannel.replace(/^#/, '')}` : '';
   return `${account.displayName} (${channel ? `Bot · ${channel}` : 'Bot'})`;
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
 }
 
 function key(w: Warning): string {

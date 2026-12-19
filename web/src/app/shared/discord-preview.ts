@@ -1,12 +1,15 @@
-import { Component, computed, inject, input, output } from '@angular/core';
-import { ZAlert, ZBadge, ZButton, ZField, ZInput, ZToggle } from 'zenit-ui';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { ZAlert, ZBadge, ZButton, ZField, ZIcon, ZInput, ZToggle } from 'zenit-ui';
 import { Api } from '../core/api';
 import { DiscordChannelType, DiscordForumTag, MediaAsset } from '../core/models';
 
+const MAX_PLAIN_CONTENT = 2000;
 const MAX_EMBED_TITLE = 256;
 const MAX_EMBED_DESCRIPTION = 4096;
 const MAX_CTA_LABEL = 80;
 const MAX_THREAD_TITLE = 100;
+const MAX_EMBED_EXTRA_SLOTS = 3;
+const NEAR_LIMIT_RATIO = 0.9;
 
 let nextPreviewUid = 0;
 
@@ -50,6 +53,18 @@ function formatHashtags(tags: readonly string[]): string {
     .join(' ');
 }
 
+function charLength(text: string): number {
+  return Array.from(text).length;
+}
+
+function formatMediaCount(count: number): string {
+  return count === 1 ? '1 Medium' : `${count} Medien`;
+}
+
+function formatExtraMediaCount(count: number): string {
+  return count === 1 ? '+1 weiteres Medium' : `+${count} weitere Medien`;
+}
+
 /**
  * Realistic, accessible Discord Live Preview & per-post rich options panel.
  * Renders either a Rich Embed card or a plain Discord message using semantic
@@ -57,7 +72,7 @@ function formatHashtags(tags: readonly string[]): string {
  */
 @Component({
   selector: 'app-discord-preview',
-  imports: [ZAlert, ZBadge, ZButton, ZField, ZInput, ZToggle],
+  imports: [ZAlert, ZBadge, ZButton, ZField, ZIcon, ZInput, ZToggle],
   styles: [
     `
       :host {
@@ -119,6 +134,10 @@ function formatHashtags(tags: readonly string[]): string {
         flex-wrap: wrap;
         align-items: center;
         gap: var(--space-2);
+      }
+
+      .dp-char-counter {
+        font-variant-numeric: tabular-nums;
       }
 
       .dp-message {
@@ -293,6 +312,86 @@ function formatHashtags(tags: readonly string[]): string {
         gap: var(--space-2);
       }
 
+      .dp-media-thumb-strip {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .dp-media-thumb-frame {
+        inline-size: 4rem;
+        block-size: 4rem;
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface-raised);
+        overflow: hidden;
+        flex-shrink: 0;
+      }
+
+      .dp-media-thumb-img {
+        display: block;
+        inline-size: 100%;
+        block-size: 100%;
+        object-fit: cover;
+      }
+
+      .dp-media-overflow {
+        display: grid;
+        place-items: center;
+        inline-size: 4rem;
+        block-size: 4rem;
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface-raised);
+        color: var(--text);
+        font-size: 0.875rem;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        flex-shrink: 0;
+      }
+
+      .dp-broken-image {
+        display: grid;
+        gap: var(--space-2);
+        place-items: center;
+        text-align: center;
+        padding: var(--space-4);
+        inline-size: 100%;
+        min-block-size: 8rem;
+        border: 0.0625rem dashed var(--border);
+        border-radius: var(--radius-sm);
+        color: var(--text-muted);
+      }
+
+      .dp-broken-image-text {
+        font-size: 0.875rem;
+        color: var(--text-muted);
+      }
+
+      .dp-broken-thumb {
+        display: grid;
+        place-items: center;
+        inline-size: 100%;
+        block-size: 100%;
+        border: 0.0625rem dashed var(--border);
+        background: var(--surface-raised);
+        color: var(--text-muted);
+      }
+
+      .dp-plain {
+        display: grid;
+        gap: var(--space-2);
+        min-width: 0;
+      }
+
+      .dp-media-summary {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
       .dp-embed-footer {
         display: flex;
         flex-wrap: wrap;
@@ -440,12 +539,30 @@ function formatHashtags(tags: readonly string[]): string {
             @if (isBotAccount()) {
               <z-badge status="neutral">BOT</z-badge>
             }
+            <z-badge
+              class="dp-char-counter"
+              [status]="charCounterStatus()"
+              [dot]="charCounterStatus() !== 'neutral'"
+              [attr.aria-label]="charCounterAriaLabel()"
+              data-testid="discord-char-counter"
+            >
+              {{ charCounterText() }}
+            </z-badge>
           </div>
         </div>
 
         <article class="dp-message" [attr.aria-label]="'Nachricht von ' + displayBotName()">
           @if (safeBotAvatar(); as avatar) {
-            <img class="dp-avatar" [src]="avatar" alt="" />
+            @if (!isAvatarFailed(avatar)) {
+              <img
+                class="dp-avatar"
+                [src]="avatar"
+                alt=""
+                (error)="markAvatarFailed(avatar)"
+              />
+            } @else {
+              <div class="dp-avatar" aria-hidden="true">{{ botInitial() }}</div>
+            }
           } @else {
             <div class="dp-avatar" aria-hidden="true">{{ botInitial() }}</div>
           }
@@ -523,35 +640,94 @@ function formatHashtags(tags: readonly string[]): string {
                 @if (firstImage(); as img) {
                   <div class="dp-media-block">
                     <div class="dp-media-frame">
-                      <img
-                        class="dp-media-img"
-                        [src]="mediaUrl(img.id)"
-                        [alt]="imageAlt(img)"
-                      />
+                      @if (isImageFailed(img.id)) {
+                        <div
+                          class="dp-broken-image"
+                          role="img"
+                          aria-label="Bilddatei nicht mehr verfügbar"
+                          data-testid="discord-broken-image"
+                        >
+                          <z-icon name="broken_image" aria-hidden="true" />
+                          <span class="dp-broken-image-text">Bilddatei nicht mehr verfügbar</span>
+                        </div>
+                      } @else {
+                        <img
+                          class="dp-media-img"
+                          [src]="mediaUrl(img.id)"
+                          [alt]="imageAlt(img)"
+                          (error)="markImageFailed(img.id)"
+                        />
+                      }
                     </div>
+                    @if (extraPreviewImages().length > 0 || hiddenImageCount() > 0) {
+                      <div
+                        class="dp-media-thumb-strip"
+                        aria-label="Weitere Bildvorschauen"
+                        data-testid="discord-media-thumbs"
+                      >
+                        @for (thumb of extraPreviewImages(); track thumb.id) {
+                          <div class="dp-media-thumb-frame">
+                            @if (isImageFailed(thumb.id)) {
+                              <span
+                                class="dp-broken-thumb"
+                                role="img"
+                                aria-label="Bilddatei nicht mehr verfügbar"
+                                title="Bilddatei nicht mehr verfügbar"
+                                data-testid="discord-broken-thumb"
+                              >
+                                <z-icon name="broken_image" size="sm" aria-hidden="true" />
+                              </span>
+                            } @else {
+                              <img
+                                class="dp-media-thumb-img"
+                                [src]="mediaUrl(thumb.id)"
+                                [alt]="imageAlt(thumb)"
+                                (error)="markImageFailed(thumb.id)"
+                              />
+                            }
+                          </div>
+                        }
+                        @if (hiddenImageCount() > 0) {
+                          <div
+                            class="dp-media-overflow"
+                            [attr.aria-label]="'Weitere ' + hiddenImageCount() + ' Bilder'"
+                            data-testid="discord-media-overflow"
+                          >
+                            +{{ hiddenImageCount() }}
+                          </div>
+                        }
+                      </div>
+                    }
                     <div class="dp-media-meta">
-                      @if (hasAltText(img)) {
+                      @if (missingAltCount() === 0) {
                         <z-badge status="success" dot data-testid="discord-alt-badge">
                           Alt-Text vorhanden
                         </z-badge>
-                      } @else {
+                      } @else if (readyMedia().length === 1) {
                         <z-badge status="warning" dot data-testid="discord-alt-badge">
                           Alt-Text fehlt
                         </z-badge>
+                      } @else {
+                        <z-badge status="warning" dot data-testid="discord-alt-badge">
+                          Alt-Text fehlt ({{ missingAltCount() }})
+                        </z-badge>
                       }
                       @if (extraMediaCount() > 0) {
-                        <z-badge status="neutral">
-                          +{{ extraMediaCount() }} weitere{{ extraMediaCount() === 1 ? 's' : '' }}
-                          Medium
+                        <z-badge status="neutral" data-testid="discord-media-count">
+                          {{ extraMediaLabel() }}
+                        </z-badge>
+                      }
+                      @if (nonImageMediaLabel(); as nonImgLabel) {
+                        <z-badge status="neutral" data-testid="discord-non-image-badge">
+                          {{ nonImgLabel }}
                         </z-badge>
                       }
                     </div>
                   </div>
                 } @else if (readyMedia().length > 0) {
                   <div class="dp-media-meta">
-                    <z-badge status="neutral">
-                      {{ readyMedia().length }} Medium{{ readyMedia().length === 1 ? '' : 'en' }}
-                      angehängt
+                    <z-badge status="neutral" data-testid="discord-media-count">
+                      {{ readyMediaLabel() }} angehängt
                     </z-badge>
                     @if (missingAltCount() > 0) {
                       <z-badge status="warning" dot data-testid="discord-alt-badge">
@@ -595,11 +771,24 @@ function formatHashtags(tags: readonly string[]): string {
                     @for (img of readyImages(); track img.id) {
                       <div class="dp-media-block">
                         <div class="dp-media-frame">
-                          <img
-                            class="dp-media-img"
-                            [src]="mediaUrl(img.id)"
-                            [alt]="imageAlt(img)"
-                          />
+                          @if (isImageFailed(img.id)) {
+                            <div
+                              class="dp-broken-image"
+                              role="img"
+                              aria-label="Bilddatei nicht mehr verfügbar"
+                              data-testid="discord-broken-image"
+                            >
+                              <z-icon name="broken_image" aria-hidden="true" />
+                              <span class="dp-broken-image-text">Bilddatei nicht mehr verfügbar</span>
+                            </div>
+                          } @else {
+                            <img
+                              class="dp-media-img"
+                              [src]="mediaUrl(img.id)"
+                              [alt]="imageAlt(img)"
+                              (error)="markImageFailed(img.id)"
+                            />
+                          }
                         </div>
                         <div class="dp-media-meta">
                           @if (hasAltText(img)) {
@@ -613,6 +802,28 @@ function formatHashtags(tags: readonly string[]): string {
                           }
                         </div>
                       </div>
+                    }
+                  </div>
+                }
+
+                @if (readyMedia().length > 1 || (readyImages().length === 0 && readyMedia().length > 0)) {
+                  <div class="dp-media-summary">
+                    <z-badge status="neutral" data-testid="discord-media-count">
+                      {{ readyMediaLabel() }}
+                    </z-badge>
+                    @if (nonImageMediaLabel(); as nonImgLabel) {
+                      <z-badge status="neutral" data-testid="discord-non-image-badge">
+                        {{ nonImgLabel }} angehängt
+                      </z-badge>
+                    }
+                    @if (readyImages().length === 0 && missingAltCount() > 0) {
+                      <z-badge status="warning" dot data-testid="discord-alt-badge">
+                        Alt-Text fehlt ({{ missingAltCount() }})
+                      </z-badge>
+                    } @else if (readyImages().length === 0) {
+                      <z-badge status="success" dot data-testid="discord-alt-badge">
+                        Alt-Text vorhanden
+                      </z-badge>
                     }
                   </div>
                 }
@@ -664,6 +875,22 @@ function formatHashtags(tags: readonly string[]): string {
                 </z-badge>
               }
             </div>
+            @if (charCounterOver()) {
+              <z-alert
+                status="danger"
+                title="Zeichenlimit überschritten"
+                icon="error"
+                data-testid="discord-char-limit-warning"
+              >
+                @if (useEmbed()) {
+                  Die Embed-Beschreibung hat {{ charCount() }} Zeichen und überschreitet Discords
+                  Limit von {{ charLimit() }} Zeichen.
+                } @else {
+                  Die Nachricht hat {{ charCount() }} Zeichen und überschreitet Discords Limit von
+                  {{ charLimit() }} Zeichen.
+                }
+              </z-alert>
+            }
             @if (hasUnselectedReadyMedia()) {
               <z-alert
                 status="warning"
@@ -807,6 +1034,9 @@ export class DiscordPreview {
   readonly threadTitleChange = output<string>();
   readonly selectedTagIdsChange = output<string[]>();
 
+  private readonly failedImageIds = signal<ReadonlySet<string>>(new Set());
+  private readonly failedAvatarUrl = signal<string | null>(null);
+
   protected readonly displayBotName = computed(() => this.botName().trim() || 'ZenitCast Bot');
   protected readonly botInitial = computed(() =>
     Array.from(this.displayBotName())[0]?.toUpperCase() ?? 'Z',
@@ -855,15 +1085,62 @@ export class DiscordPreview {
 
   protected readonly embedTitle = computed(() => this.parsedLines().title);
 
-  protected readonly embedDescription = computed(() => {
+  private readonly rawEmbedDescription = computed(() => {
     const tags = formatHashtags(this.hashtags());
     const parts = [this.parsedLines().rest, tags].filter(Boolean);
-    return truncate(parts.join('\n\n'), MAX_EMBED_DESCRIPTION);
+    return parts.join('\n\n');
   });
+
+  protected readonly embedDescription = computed(() =>
+    truncate(this.rawEmbedDescription(), MAX_EMBED_DESCRIPTION),
+  );
 
   protected readonly plainBody = computed(() => {
     const tags = formatHashtags(this.hashtags());
     return [this.text().trim(), tags].filter(Boolean).join('\n\n');
+  });
+
+  protected readonly charLimit = computed(() =>
+    this.useEmbed() ? MAX_EMBED_DESCRIPTION : MAX_PLAIN_CONTENT,
+  );
+
+  protected readonly charCount = computed(() =>
+    charLength(this.useEmbed() ? this.rawEmbedDescription() : this.plainBody()),
+  );
+
+  protected readonly charCounterOver = computed(() => this.charCount() > this.charLimit());
+
+  protected readonly charCounterStatus = computed<'neutral' | 'warning' | 'danger'>(() => {
+    const count = this.charCount();
+    const limit = this.charLimit();
+    if (count > limit) {
+      return 'danger';
+    }
+    if (count >= Math.floor(limit * NEAR_LIMIT_RATIO)) {
+      return 'warning';
+    }
+    return 'neutral';
+  });
+
+  protected readonly charCounterText = computed(() => {
+    const count = this.charCount();
+    const limit = this.charLimit();
+    return count > limit
+      ? `${count} / ${limit} (Limit überschritten)`
+      : `${count} / ${limit}`;
+  });
+
+  protected readonly charCounterAriaLabel = computed(() => {
+    const count = this.charCount();
+    const limit = this.charLimit();
+    const prefix = this.useEmbed() ? 'Embed-Beschreibung' : 'Nachrichtenlänge';
+    if (count > limit) {
+      return `${prefix}: ${count} von ${limit} Zeichen, Limit um ${count - limit} Zeichen überschritten`;
+    }
+    if (count >= Math.floor(limit * NEAR_LIMIT_RATIO)) {
+      return `${prefix}: ${count} von ${limit} Zeichen, nahe am Limit`;
+    }
+    return `${prefix}: ${count} von ${limit} Zeichen`;
   });
 
   protected readonly readyMedia = computed(() =>
@@ -884,12 +1161,47 @@ export class DiscordPreview {
 
   protected readonly firstImage = computed<MediaAsset | undefined>(() => this.readyImages()[0]);
 
+  protected readonly extraPreviewImages = computed<MediaAsset[]>(() => {
+    const extras = this.readyImages().slice(1);
+    if (extras.length <= MAX_EMBED_EXTRA_SLOTS) {
+      return extras;
+    }
+    return extras.slice(0, MAX_EMBED_EXTRA_SLOTS - 1);
+  });
+
+  protected readonly hiddenImageCount = computed(() => {
+    const extras = this.readyImages().slice(1);
+    if (extras.length <= MAX_EMBED_EXTRA_SLOTS) {
+      return 0;
+    }
+    return extras.length - (MAX_EMBED_EXTRA_SLOTS - 1);
+  });
+
   protected readonly extraMediaCount = computed(() => {
     const first = this.firstImage();
     if (!first) {
       return 0;
     }
     return Math.max(0, this.readyMedia().length - 1);
+  });
+
+  protected readonly readyMediaLabel = computed(() => formatMediaCount(this.readyMedia().length));
+
+  protected readonly extraMediaLabel = computed(() =>
+    formatExtraMediaCount(this.extraMediaCount()),
+  );
+
+  protected readonly nonImageMediaLabel = computed<string | null>(() => {
+    const videos = this.readyMedia().filter((m) => m.kind === 'video').length;
+    const audios = this.readyMedia().filter((m) => m.kind === 'audio').length;
+    const parts: string[] = [];
+    if (videos > 0) {
+      parts.push(videos === 1 ? '1 Video' : `${videos} Videos`);
+    }
+    if (audios > 0) {
+      parts.push(`${audios} Audio`);
+    }
+    return parts.length > 0 ? parts.join(' · ') : null;
   });
 
   protected readonly missingAltCount = computed(
@@ -911,12 +1223,36 @@ export class DiscordPreview {
     () =>
       (this.channelType() === 'announcement' && this.autoCrosspost()) ||
       (this.autoThread() && this.channelType() !== 'forum') ||
+      this.charCounterOver() ||
       this.hasUnselectedReadyMedia() ||
       this.forumTitleMissing(),
   );
 
   protected mediaUrl(id: string): string {
     return this.api.mediaUrl(id);
+  }
+
+  protected isImageFailed(id: string): boolean {
+    return this.failedImageIds().has(id);
+  }
+
+  protected markImageFailed(id: string): void {
+    this.failedImageIds.update((prev) => {
+      if (prev.has(id)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }
+
+  protected isAvatarFailed(url: string): boolean {
+    return this.failedAvatarUrl() === url;
+  }
+
+  protected markAvatarFailed(url: string): void {
+    this.failedAvatarUrl.set(url);
   }
 
   protected hasAltText(asset: MediaAsset): boolean {

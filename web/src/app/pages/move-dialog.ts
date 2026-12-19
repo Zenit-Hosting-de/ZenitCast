@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, ElementRef, computed, inject, signal, viewChild } from '@angular/core';
 import {
   ZAlert,
   ZButton,
@@ -12,7 +12,7 @@ import {
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { ApiError } from '../core/api-client';
-import { formatDateTime, fromLocalInput, toLocalInput } from '../core/format';
+import { formatDateTime, fromLocalInput, platformName, toLocalInput } from '../core/format';
 import { ScheduleEntry, ScheduleListItem, TimeSlot } from '../core/models';
 import { actionErrorMessage } from '../shared/action-error';
 import { DatePreview } from '../shared/date-preview';
@@ -40,14 +40,36 @@ export type MoveResult = { entry: ScheduleEntry } | { error: unknown };
   imports: [DatePreview, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSegment],
   template: `
     <z-dialog title="Termin verschieben">
-      <form id="move-form" class="app-form" novalidate (submit)="$event.preventDefault(); save()">
+      <form
+        id="move-form"
+        class="app-form"
+        novalidate
+        [attr.aria-busy]="busy() ? 'true' : null"
+        (submit)="$event.preventDefault(); save()"
+      >
+        <p class="app-text z-muted">
+          Aktueller Termin: {{ platformLabel(data.entry.draft.platform) }},
+          <span class="z-mono">{{ date(data.entry.plannedAt) }}</span>
+        </p>
         @if (error()) {
-          <z-alert role="alert" status="danger" title="Nicht verschoben" icon="error">{{
-            error()
-          }}</z-alert>
+          <z-alert
+            #errorAlert
+            tabindex="-1"
+            role="alert"
+            status="danger"
+            title="Nicht verschoben"
+            icon="error"
+            >{{ error() }}</z-alert
+          >
         }
         @if (nextFree()) {
-          <z-segment [options]="modes" [(value)]="mode" ariaLabel="Neuer Zeitpunkt" />
+          <z-segment
+            [options]="modes"
+            [value]="mode()"
+            [disabled]="busy()"
+            ariaLabel="Neuer Zeitpunkt"
+            (valueChange)="setMode($event)"
+          />
         }
         @if (mode() === 'slot' && nextFree()) {
           <p class="app-text z-muted" data-testid="move-next-slot">
@@ -61,6 +83,7 @@ export type MoveResult = { entry: ScheduleEntry } | { error: unknown };
             [error]="atError()"
           >
             <input
+              #atInput
               zInput
               mono
               id="move-at"
@@ -105,14 +128,29 @@ export class MoveDialog {
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   protected readonly date = formatDateTime;
+  protected readonly platformLabel = platformName;
+  private readonly atInput = viewChild<ElementRef<HTMLInputElement>>('atInput');
+  private readonly errorAlert = viewChild<ElementRef<HTMLElement>>('errorAlert');
 
   /** The next free slot of the entry's platform, from the slots the page loaded. */
   protected readonly nextFree = computed(() =>
     nextFreeSlot(this.data.slots, this.data.entries, this.data.entry, new Date()),
   );
 
+  protected setMode(value: string): void {
+    if (this.busy()) {
+      return;
+    }
+    this.mode.set(value);
+    this.error.set('');
+    this.atError.set('');
+  }
+
   protected setAt(value: string): void {
     this.at.set(value);
+    if (this.error()) {
+      this.error.set('');
+    }
     if (this.atError()) {
       this.atError.set(validateFuture(value));
     }
@@ -129,6 +167,7 @@ export class MoveDialog {
       const problem = validateFuture(this.at());
       this.atError.set(problem);
       if (problem) {
+        this.atInput()?.nativeElement.focus();
         return;
       }
       plannedAt = fromLocalInput(this.at());
@@ -143,6 +182,7 @@ export class MoveDialog {
       if (e instanceof ApiError && e.status === 422) {
         // A time the server refuses: stay open, so it can be corrected.
         this.error.set(actionErrorMessage(e));
+        queueMicrotask(() => this.errorAlert()?.nativeElement.focus());
       } else {
         this.ref.disableClose = false;
         this.ref.close({ error: e });

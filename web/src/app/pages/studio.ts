@@ -6,6 +6,7 @@ import {
   ZButton,
   ZDialog,
   ZDisclosure,
+  ZEmptyAction,
   ZEmptyState,
   ZField,
   ZInput,
@@ -43,6 +44,14 @@ import { Loading } from '../shared/loading';
 import { resourceValue } from '../shared/resource';
 
 type StudioTab = 'overview' | 'style' | 'settings' | 'guide';
+type GuideStatusFilter = 'all' | 'ready' | 'missing' | 'optional';
+
+function safeNumber(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return '–';
+  }
+  return formatNumber(value);
+}
 
 const VALID_TABS = new Set<StudioTab>(['overview', 'style', 'settings', 'guide']);
 
@@ -291,6 +300,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
     ZBadge,
     ZButton,
     ZDisclosure,
+    ZEmptyAction,
     ZEmptyState,
     ZField,
     ZInput,
@@ -497,11 +507,41 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
         font-weight: 600;
       }
 
+      .studio-guide-filters {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: var(--space-3);
+      }
+
+      .studio-guide-search {
+        flex: 1 1 24ch;
+        min-inline-size: 0;
+      }
+
+      .studio-guide-status {
+        flex: 0 1 22ch;
+        min-inline-size: 16ch;
+      }
+
+      .studio-guide-filter-count {
+        margin: 0;
+        color: var(--text-muted);
+      }
+
+      .studio-req-card dd,
+      .studio-step-card p {
+        overflow-wrap: anywhere;
+      }
+
       @media (width < 40rem) {
+        .studio-guide-search,
+        .studio-guide-status,
         .studio-limit-select,
         .studio-color-input {
           max-inline-size: none;
           inline-size: 100%;
+          flex-basis: 100%;
         }
 
         .studio-copy-row {
@@ -523,6 +563,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
         zBtn="ghost"
         type="button"
         [loading]="guideRes.isLoading() || styleRes.isLoading() || settingsRes.isLoading()"
+        [disabled]="guideRes.isLoading() || styleRes.isLoading() || settingsRes.isLoading()"
         (click)="reloadAll()"
       >
         Aktualisieren
@@ -550,7 +591,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                 <z-metrics>
                   <z-metric
                     label="Bereitschaft"
-                    [value]="num(g.readinessPercent) + ' %'"
+                    [value]="percentValue(g.readinessPercent)"
                     [sub]="g.autonomousReady ? 'Voll einsatzbereit' : 'Schritte offen'"
                   />
                   <z-metric
@@ -835,7 +876,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                             <div class="studio-swatch-item">
                               <span
                                 class="studio-swatch"
-                                [style.background]="color"
+                                [style.background]="safeHex(color)"
                                 [attr.aria-hidden]="true"
                               ></span>
                               <span class="z-mono">{{ color }}</span>
@@ -1068,12 +1109,12 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                                   <z-badge status="neutral">{{ sample.mediaType }}</z-badge>
                                 </td>
                                 <td class="studio-snippet">
-                                  @if (sample.permalink) {
-                                    <a
-                                      [href]="sample.permalink"
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      >{{ sample.captionPreview || '(ohne Text)' }}</a
+                                  @if (safeUrl(sample.permalink); as url) {
+                                    <a [href]="url" target="_blank" rel="noopener noreferrer"
+                                      >{{ sample.captionPreview || '(ohne Text)'
+                                      }}<span class="z-visually-hidden">
+                                        (öffnet in neuem Tab)</span
+                                      ></a
                                     >
                                   } @else {
                                     {{ sample.captionPreview || '(ohne Text)' }}
@@ -1158,7 +1199,13 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                 <z-badge status="warning" dot>Ungespeicherte Änderungen</z-badge>
               }
               @if (isAdmin()) {
-                <button zBtn="secondary" size="sm" type="button" (click)="loadOptimalDefaults()">
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [disabled]="savingSettings()"
+                  (click)="loadOptimalDefaults()"
+                >
                   Optimal-Standard laden
                 </button>
               }
@@ -1666,12 +1713,54 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
           />
         } @else if (guideRes.isLoading() && !guideRes.hasValue()) {
           <app-loading label="Backend-Anforderungen werden geladen" />
-        } @else if (groupedRequirements().length === 0) {
+        } @else if (allRequirements().length === 0) {
           <z-empty-state title="Keine Backend-Anforderungen gemeldet">
             Prüfe die Verbindung zum Server und aktualisiere die Ansicht.
           </z-empty-state>
         } @else {
           <div class="app-content">
+            <div class="studio-guide-filters" role="group" aria-label="Backend-Anforderungen filtern">
+              <z-field label="Suche" for="guide-search" class="studio-guide-search">
+                <input
+                  zInput
+                  id="guide-search"
+                  type="search"
+                  [value]="guideQuery()"
+                  (input)="guideQuery.set($any($event.target).value)"
+                  placeholder="Name, Schlüssel oder Beschreibung suchen"
+                />
+              </z-field>
+              <z-field label="Status" for="guide-status" class="studio-guide-status">
+                <z-select size="sm">
+                  <select
+                    id="guide-status"
+                    [value]="guideStatusFilter()"
+                    (change)="guideStatusFilter.set($any($event.target).value)"
+                  >
+                    <option value="all">Alle Status</option>
+                    <option value="ready">Bereit</option>
+                    <option value="missing">Fehlt</option>
+                    <option value="optional">Optional</option>
+                  </select>
+                </z-select>
+              </z-field>
+              @if (hasGuideFilters()) {
+                <button zBtn="ghost" size="sm" type="button" (click)="resetGuideFilters()">
+                  Filter zurücksetzen
+                </button>
+              }
+            </div>
+            <p class="app-text studio-guide-filter-count" role="status" aria-live="polite">
+              {{ guideFilterSummary() }}
+            </p>
+            @if (groupedRequirements().length === 0) {
+              <z-empty-state title="Keine Anforderung passt zum Filter">
+                Passe Suchbegriff oder Statusfilter an, um Einträge anzuzeigen.
+                <button zEmptyAction zBtn="secondary" type="button" (click)="resetGuideFilters()">
+                  Filter zurücksetzen
+                </button>
+              </z-empty-state>
+            } @else {
             @for (group of groupedRequirements(); track group.key) {
               <z-panel [title]="group.label" headingLevel="2">
                 <div class="studio-req-grid">
@@ -1737,7 +1826,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                               zBtn="secondary"
                               size="sm"
                               type="button"
-                              [attr.aria-label]="'OAuth-Scopes für ' + req.name + ' kopieren'"
+                              [attr.aria-label]="'Scopes kopieren für ' + req.name"
                               (click)="copyText(req.scopes.join(' '), 'OAuth-Scopes')"
                             >
                               Scopes kopieren
@@ -1749,6 +1838,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                   }
                 </div>
               </z-panel>
+            }
             }
           </div>
         }
@@ -1811,6 +1901,10 @@ export class StudioPage implements OnInit {
   protected readonly providerOverrides = signal<Record<string, boolean>>({});
   protected readonly providerError = signal('');
 
+  // Guide filter state
+  protected readonly guideQuery = signal('');
+  protected readonly guideStatusFilter = signal<GuideStatusFilter>('all');
+
   protected readonly mediaProviders = computed<MediaProviderToggleRow[]>(() => {
     const providers = this.settingsData()?.config.providers ?? {};
     const overrides = this.providerOverrides();
@@ -1838,8 +1932,65 @@ export class StudioPage implements OnInit {
 
   protected readonly imageModels = IMAGE_MODELS;
   protected readonly videoModels = VIDEO_MODELS;
-  protected readonly num = formatNumber;
+  protected readonly num = safeNumber;
   protected readonly dateTime = formatDateTime;
+
+  protected percentValue(value: number | null | undefined): string {
+    return value === null || value === undefined || !Number.isFinite(value)
+      ? '–'
+      : `${safeNumber(value)} %`;
+  }
+
+  protected safeUrl(url: string | null | undefined): string | null {
+    if (!url) {
+      return null;
+    }
+    return /^https?:\/\//i.test(url) ? url : null;
+  }
+
+  protected safeHex(color: string | null | undefined): string | null {
+    return color && HEX_COLOR_RE.test(color) ? color : null;
+  }
+
+  protected readonly allRequirements = computed(() => this.guide()?.requirements ?? []);
+  protected readonly hasGuideFilters = computed(
+    () => this.guideQuery().trim() !== '' || this.guideStatusFilter() !== 'all',
+  );
+  protected readonly filteredRequirements = computed(() => {
+    const q = this.guideQuery().trim().toLowerCase();
+    const status = this.guideStatusFilter();
+    return this.allRequirements().filter((r) => {
+      if (status === 'ready' && !r.configured) {
+        return false;
+      }
+      if (status === 'missing' && (r.configured || !r.required)) {
+        return false;
+      }
+      if (status === 'optional' && (r.configured || r.required)) {
+        return false;
+      }
+      if (q) {
+        const hay = `${r.name} ${r.keyName} ${r.whereToGet} ${r.howBackendUsesIt}`.toLowerCase();
+        if (!hay.includes(q)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  });
+  protected readonly guideFilterSummary = computed(() => {
+    const total = this.allRequirements().length;
+    const shown = this.filteredRequirements().length;
+    const noun = total === 1 ? 'Anforderung' : 'Anforderungen';
+    return this.hasGuideFilters()
+      ? `${safeNumber(shown)} von ${safeNumber(total)} ${noun}`
+      : `${safeNumber(total)} ${noun}`;
+  });
+
+  protected resetGuideFilters(): void {
+    this.guideQuery.set('');
+    this.guideStatusFilter.set('all');
+  }
 
   protected readonly isAutonomousMode = computed(
     () => this.settingsForm().autopilotAutoApprove || this.settingsForm().autopilotAutoSchedule,
@@ -1851,7 +2002,7 @@ export class StudioPage implements OnInit {
   });
 
   protected readonly groupedRequirements = computed(() => {
-    const reqs = this.guide()?.requirements ?? [];
+    const reqs = this.filteredRequirements();
     const byCat = new Map<string, BackendDataRequirement[]>();
     for (const r of reqs) {
       const list = byCat.get(r.category) ?? [];
@@ -2119,8 +2270,11 @@ export class StudioPage implements OnInit {
   }
 
   protected updateSettingsNumber<K extends keyof SettingsFormState>(field: K, raw: string): void {
+    if (raw.trim() === '') {
+      return;
+    }
     const parsed = Number(raw);
-    if (!Number.isNaN(parsed)) {
+    if (Number.isFinite(parsed)) {
       this.settingsForm.update((cur) => ({ ...cur, [field]: parsed }));
       this.settingsDirty.set(true);
     }

@@ -648,7 +648,129 @@ describe('StudioPage', () => {
       el.querySelector('button[aria-label="Callback-URL für Instagram / Meta OAuth kopieren"]'),
     ).not.toBeNull();
     expect(
-      el.querySelector('button[aria-label="OAuth-Scopes für Instagram / Meta OAuth kopieren"]'),
+      el.querySelector('button[aria-label="Scopes kopieren für Instagram / Meta OAuth"]'),
     ).not.toBeNull();
+  });
+
+  it('filters backend guide requirements by query and status with live count and reset', async () => {
+    const { fixture, el } = await setup();
+    clickTab(el, 'Backend-Daten & Anleitung');
+    await settle(fixture);
+
+    const status = el.querySelector('p[role="status"][aria-live="polite"]');
+    expect(status?.textContent?.trim()).toBe('4 Anforderungen');
+
+    const select = el.querySelector('#guide-status') as HTMLSelectElement;
+    select.value = 'missing';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(status?.textContent?.trim()).toBe('1 von 4 Anforderungen');
+    expect(el.textContent).toContain('META_APP_ID');
+    expect(el.textContent).not.toContain('ZENITCAST_PUBLIC_URL');
+
+    const search = el.querySelector('#guide-search') as HTMLInputElement;
+    search.value = 'nichtvorhanden';
+    search.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.textContent).toContain('Keine Anforderung passt zum Filter');
+
+    findButton(el, 'Filter zurücksetzen').click();
+    await settle(fixture);
+    expect(status?.textContent?.trim()).toBe('4 Anforderungen');
+  });
+
+  it('formats non-finite overview metrics safely and filters unsafe sample permalinks', async () => {
+    const { fixture, el } = await setup({
+      guide: {
+        ...sampleGuide,
+        readinessPercent: Number.NaN,
+        completedSteps: Number.POSITIVE_INFINITY,
+        totalSteps: 4,
+      },
+      styleState: {
+        ...sampleStyleState,
+        profile: {
+          ...importedProfile,
+          sampleCount: Number.NaN,
+          topSamples: [
+            {
+              ...importedProfile.topSamples[0],
+              id: 'bad-link',
+              permalink: 'javascript:alert(1)',
+              likes: Number.NaN,
+              comments: 0,
+            },
+          ],
+        },
+      },
+    });
+    const text = el.textContent ?? '';
+    expect(text).not.toContain('NaN');
+    expect(text).not.toContain('Infinity');
+    expect(text).not.toContain('∞');
+
+    clickTab(el, 'Stil-Import');
+    await settle(fixture);
+    expect(el.querySelector('a[href^="javascript:"]')).toBeNull();
+    expect(el.textContent).not.toContain('NaN');
+  });
+
+  it('shows load error alerts with retry across overview, style, and settings tabs', async () => {
+    let guideCalls = 0;
+    let styleCalls = 0;
+    let settingsCalls = 0;
+    const { fixture, el } = await setup({
+      routes: {
+        'GET /api/media/setup-guide': () => {
+          guideCalls++;
+          return guideCalls === 1
+            ? jsonResponse({ error: { code: 'internal', message: 'Guide down.' } }, 500)
+            : jsonResponse(sampleGuide);
+        },
+        'GET /api/media/style': () => {
+          styleCalls++;
+          return styleCalls === 1
+            ? jsonResponse({ error: { code: 'internal', message: 'Style down.' } }, 500)
+            : jsonResponse(sampleStyleState);
+        },
+        'GET /api/media/settings': () => {
+          settingsCalls++;
+          return settingsCalls === 1
+            ? jsonResponse({ error: { code: 'internal', message: 'Settings down.' } }, 500)
+            : jsonResponse(sampleSettings);
+        },
+      },
+    });
+    expect(el.textContent).toContain('Guide down.');
+    (el.querySelector('app-load-error button') as HTMLButtonElement).click();
+    await settle(fixture);
+    expect(guideCalls).toBe(2);
+    expect(el.textContent).toContain('Instagram-Konto verbinden');
+
+    clickTab(el, 'Stil-Import');
+    await settle(fixture);
+    expect(el.textContent).toContain('Style down.');
+    (el.querySelector('app-load-error button') as HTMLButtonElement).click();
+    await settle(fixture);
+    expect(styleCalls).toBe(2);
+
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+    expect(el.textContent).toContain('Settings down.');
+    (el.querySelector('app-load-error button') as HTMLButtonElement).click();
+    await settle(fixture);
+    expect(settingsCalls).toBe(2);
+    expect(el.textContent).toContain('S3 Object Storage');
+  });
+
+  it('ignores empty number input without turning retentionDays into 0', async () => {
+    const { fixture, el } = await setup();
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+    const input = el.querySelector('#cfg-storage-retention') as HTMLInputElement;
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Ungespeicherte Änderungen');
   });
 });

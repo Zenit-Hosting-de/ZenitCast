@@ -696,4 +696,150 @@ describe('IdeasPage search, badges and accessibility', () => {
     expect(links).toContain('Zur Freigabe für Docker Backup Guide');
     expect(links).toContain('Zur Freigabe für Wartungsfenster Ankündigung');
   });
+
+  it('shows a loading live region while ideas load and retries after an error', async () => {
+    let calls = 0;
+    const fake = fakeFetch({
+      'GET /api/ideas': () => {
+        calls++;
+        return calls === 1
+          ? jsonResponse({ error: { code: 'internal', message: 'DB Fehler' } }, 500)
+          : jsonResponse([sampleIdeas[0]]);
+      },
+      'GET /api/campaigns': () => jsonResponse(campaigns),
+      'GET /api/platforms': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(IdeasPage);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('Ideen werden geladen');
+
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    expect(el.querySelector('[role="alert"]')).toBeTruthy();
+    const retry = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Erneut versuchen'),
+    )!;
+    retry.click();
+    await settle();
+    expect(calls).toBe(2);
+    expect(el.querySelectorAll('tbody tr').length).toBe(1);
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('1 Idee im Status Neu');
+  });
+
+  it('offers actionable empty states for NEW, ACCEPTED, and DISCARDED tabs', async () => {
+    const editor: User = {
+      id: 'u1',
+      username: 'ed',
+      displayName: 'Ed',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    };
+    const fake = fakeFetch({
+      'GET /api/ideas': () => jsonResponse([]),
+      'GET /api/campaigns': () => jsonResponse([]),
+      'GET /api/platforms': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(editor);
+    const fixture = TestBed.createComponent(IdeasPage);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('z-empty-state button')?.textContent?.trim()).toBe('Idee anlegen');
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Angenommen')!
+      .click();
+    await settle();
+    const backBtn = [...el.querySelectorAll<HTMLButtonElement>('z-empty-state button')].find(
+      (b) => b.textContent?.trim() === 'Neue Ideen anzeigen',
+    )!;
+    expect(backBtn).toBeDefined();
+    backBtn.click();
+    await settle();
+    expect(el.querySelector('z-empty-state button')?.textContent?.trim()).toBe('Idee anlegen');
+  });
+
+  it('prevents duplicate discard requests and disables row accept while discarding', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const editor: User = {
+      id: 'u1',
+      username: 'ed',
+      displayName: 'Ed',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    };
+    const fake = fakeFetch({
+      'GET /api/ideas': () => jsonResponse([sampleIdeas[0]]),
+      'GET /api/campaigns': () => jsonResponse([]),
+      'GET /api/platforms': () => jsonResponse([]),
+      'POST /api/ideas/i1/discard': () => new Promise<Response>((r) => (finish = r)),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(editor);
+    const fixture = TestBed.createComponent(IdeasPage);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    const discardBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.trim().startsWith('Verwerfen'),
+    )!;
+    const acceptBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.trim().startsWith('Annehmen'),
+    )!;
+
+    discardBtn.click();
+    await vi.waitFor(
+      () => expect(fake.requests.filter((r) => r.method === 'POST').length).toBe(1),
+    );
+    fixture.detectChanges();
+    expect(discardBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(acceptBtn.disabled).toBe(true);
+
+    discardBtn.click();
+    expect(fake.requests.filter((r) => r.method === 'POST').length).toBe(1);
+
+    finish(jsonResponse({ ...sampleIdeas[0], status: 'DISCARDED' }));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(discardBtn.getAttribute('aria-disabled')).toBeNull();
+    });
+    expect(acceptBtn.disabled).toBe(false);
+  });
+
+  it('refreshes ideas on demand via the header button', async () => {
+    const { el, fixture } = await setup();
+    const refreshBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Aktualisieren'),
+    )!;
+    expect(refreshBtn).toBeDefined();
+    refreshBtn.click();
+    fixture.detectChanges();
+    expect(refreshBtn.getAttribute('aria-disabled')).toBe('true');
+  });
 });

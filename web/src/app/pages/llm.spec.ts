@@ -422,4 +422,55 @@ describe('LlmPage actions', () => {
     ).toBe(false);
     expect(sent('GET', '/api/llm/calls').length).toBeGreaterThanOrEqual(2);
   });
+
+  it('keeps loaded call log entries visible when loading older calls fails', async () => {
+    const at = '2026-12-07T09:00:00.123456Z';
+    const call = (i: number) => ({
+      id: `c${String(i).padStart(3, '0')}`,
+      jobId: 'j1',
+      task: 'drafts',
+      adapter: 'claude',
+      attempt: 1,
+      isCorrection: false,
+      prompt: 'hi',
+      status: 'SUCCESS',
+      durationMs: 10,
+      createdAt: at,
+    });
+    const { el, button, settle } = await render('ADMIN', 'UP', {
+      'GET /api/llm/calls': (req) =>
+        req.url.includes('before=')
+          ? jsonResponse({ error: { code: 'internal', message: 'Fehler beim Laden' } }, 500)
+          : jsonResponse(Array.from({ length: 50 }, (_, i) => call(i))),
+    });
+    expect(el.querySelectorAll('z-disclosure').length).toBe(50);
+
+    button('Ältere Aufrufe laden')!.click();
+    await settle();
+
+    expect(el.querySelectorAll('z-disclosure').length).toBe(50);
+    expect(el.textContent).toContain('Ältere Aufrufe konnten nicht geladen werden');
+  });
+
+  it('shows a load error when adapters fail to load', async () => {
+    const { el } = await render('ADMIN', 'UP', {
+      'GET /api/llm/adapters': () =>
+        jsonResponse({ error: { code: 'internal', message: 'Adapter down' } }, 500),
+    });
+    expect(el.querySelector('app-load-error')?.textContent).toContain('Adapter down');
+  });
+
+  it('guards against duplicate retries while a job retry is running', async () => {
+    let finish!: (res: Response) => void;
+    const { button, sent, settle } = await render('EDITOR', 'UP', {
+      'POST /api/llm/jobs/j1/retry': () => new Promise<Response>((r) => (finish = r)),
+    });
+    const retryBtn = button('Erneut versuchen')!;
+    retryBtn.click();
+    await Promise.resolve();
+    retryBtn.click();
+    expect(sent('POST', '/api/llm/jobs/j1/retry').length).toBe(1);
+    finish(emptyResponse());
+    await settle();
+  });
 });
