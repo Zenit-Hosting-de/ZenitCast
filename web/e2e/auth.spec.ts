@@ -74,6 +74,40 @@ test('login: wrong password, then success with return URL', async ({ page, api }
   await expect(page.getByRole('heading', { level: 1, name: 'LLM' })).toBeVisible();
 });
 
+test('login: missing password and server error feedback clear on retry', async ({ page, api }) => {
+  await api();
+  let rateLimited = true;
+  await page.route(/\/api\/auth\/login$/, (route) => {
+    if (rateLimited) {
+      rateLimited = false;
+      return route.fulfill({
+        status: 429,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: { code: 'rate_limited', message: 'Zu viele Versuche. Bitte warte kurz.' },
+        }),
+      });
+    }
+    return route.fallback();
+  });
+
+  await page.goto('/login');
+  await page.getByLabel('Benutzername').fill('admin');
+  await page.getByRole('button', { name: 'Anmelden' }).click();
+  await expect(page.getByText('Gib dein Passwort ein.')).toBeVisible();
+
+  await page.getByLabel('Passwort').fill(ADMIN_PASSWORD);
+  await page.getByRole('button', { name: 'Anmelden' }).click();
+  const alert = page.getByRole('alert').filter({ hasText: 'Die Anmeldung ist fehlgeschlagen' });
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText('Zu viele Versuche. Bitte warte kurz.');
+  await checkPage(page, 'Anmelden mit Serverfehler');
+
+  await page.getByRole('button', { name: 'Anmelden' }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible();
+});
+
 test('login: plain login lands on the overview, logout returns to login', async ({ page, api }) => {
   await api();
   await page.goto('/login');
@@ -83,6 +117,35 @@ test('login: plain login lands on the overview, logout returns to login', async 
   await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible();
   await page.getByRole('button', { name: 'Abmelden' }).click();
   await expect(page).toHaveURL(/\/login$/);
+});
+
+test('session: guards protect setup, guest and external returnUrl routes', async ({
+  page,
+  api,
+}) => {
+  await api();
+
+  // /setup redirects to /login once initial setup is complete.
+  await page.goto('/setup');
+  await expect(page).toHaveURL(/\/login$/);
+
+  // Protected route redirects to /login with encoded returnUrl.
+  await page.goto('/settings');
+  await expect(page).toHaveURL(/\/login\?returnUrl=%2Fsettings$/);
+
+  // Protocol-relative external returnUrl is ignored after login.
+  await page.goto('/login?returnUrl=//evil.example');
+  await page.getByLabel('Benutzername').fill('admin');
+  await page.getByLabel('Passwort').fill(ADMIN_PASSWORD);
+  await page.getByRole('button', { name: 'Anmelden' }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible();
+
+  // Logged-in users are redirected away from /login and /setup to /.
+  await page.goto('/login');
+  await expect(page).toHaveURL(/\/$/);
+  await page.goto('/setup');
+  await expect(page).toHaveURL(/\/$/);
 });
 
 test('roles: EDITOR can edit campaigns and ideas, not admin-only actions', async ({
@@ -97,7 +160,9 @@ test('roles: EDITOR can edit campaigns and ideas, not admin-only actions', async
   ).toBeVisible();
 
   await page.goto('/ideas');
-  await expect(page.getByRole('button', { name: 'Idee anlegen' })).toBeVisible();
+  await expect(
+    page.locator('z-page-header').getByRole('button', { name: 'Idee anlegen' }),
+  ).toBeVisible();
 
   await page.goto('/sources');
   await expect(page.getByRole('heading', { level: 1, name: 'Quellen' })).toBeVisible();
@@ -147,5 +212,23 @@ test('session: mid-session 401 redirects to login even with unsaved draft change
   await page.getByRole('button', { name: 'Speichern' }).click();
 
   await expect(page).toHaveURL(/\/login\?returnUrl=%2Freview%2Fdraft-1$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Anmelden' })).toBeVisible();
+});
+
+test('session: mid-session 401 on settings with unsaved config skips confirm dialog', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true });
+  await page.goto('/settings');
+  const retention = page.getByLabel('LLM-Log-Aufbewahrung (Tage)');
+  await expect(retention).toBeVisible();
+  await retention.fill('120');
+  await expect(page.getByText('Ungespeicherte Änderungen')).toBeVisible();
+
+  state.user = null;
+  await page.getByRole('button', { name: 'Speichern' }).click();
+
+  await expect(page).toHaveURL(/\/login\?returnUrl=%2Fsettings$/);
   await expect(page.getByRole('heading', { level: 1, name: 'Anmelden' })).toBeVisible();
 });

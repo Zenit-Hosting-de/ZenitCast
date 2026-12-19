@@ -34,12 +34,11 @@ test('Stil & Autonomie: ADMIN checks readiness, imports Instagram style, loads o
   await checkPage(page, 'Stil & Autonomie - Stil-Import Vorschau (Admin)');
 
   await stylePanel.getByRole('button', { name: 'Stil speichern & aktivieren' }).click();
-  await expect(
-    page.getByText('Markenstil gespeichert und aktiviert (Version 2).'),
-  ).toBeVisible();
+  await expect(page.getByText('Markenstil gespeichert und aktiviert (Version 2).')).toBeVisible();
   await expect(stylePanel.getByText('Aktiv', { exact: true })).toBeVisible();
   expect(state.brandStyle.profile?.visualStyle).toBe(updatedVisualStyle);
   expect(state.mediaConfigVersion).toBe(2);
+  await checkPage(page, 'Stil & Autonomie - Stil-Import aktiv (Admin)');
 
   // Optimal-Konfiguration tab: load optimal defaults and save
   await page.getByRole('tab', { name: 'Optimal-Konfiguration' }).click();
@@ -47,7 +46,9 @@ test('Stil & Autonomie: ADMIN checks readiness, imports Instagram style, loads o
   await expect(settingsPanel.getByText('Version 2', { exact: true })).toBeVisible();
   await settingsPanel.getByRole('button', { name: 'Optimal-Standard laden' }).click();
   await expect(
-    page.getByText('Optimal-Standardwerte in das Formular geladen. Jetzt speichern zum Übernehmen.'),
+    page.getByText(
+      'Optimal-Standardwerte in das Formular geladen. Jetzt speichern zum Übernehmen.',
+    ),
   ).toBeVisible();
   await expect(settingsPanel.getByLabel('Speicher-Backend')).toHaveValue('local');
   await expect(settingsPanel.getByLabel('Aufbewahrung (Tage)')).toHaveValue('60');
@@ -55,17 +56,22 @@ test('Stil & Autonomie: ADMIN checks readiness, imports Instagram style, loads o
   await expect(page.getByText('Optimal-Konfiguration gespeichert (Version 3).')).toBeVisible();
   expect(state.mediaConfigVersion).toBe(3);
   expect(state.mediaConfig.storage.retentionDays).toBe(60);
+  await checkPage(page, 'Stil & Autonomie - Optimal-Konfiguration (Admin)');
 
   // Backend-Daten & Anleitung tab: verify Instagram, Google Flow and S3 requirements
   await page.getByRole('tab', { name: 'Backend-Daten & Anleitung' }).click();
   const guidePanel = page.getByRole('tabpanel', { name: 'Backend-Daten & Anleitung' });
-  await expect(guidePanel.getByRole('heading', { level: 2, name: 'Instagram / Meta' })).toBeVisible();
+  await expect(
+    guidePanel.getByRole('heading', { level: 2, name: 'Instagram / Meta' }),
+  ).toBeVisible();
   await expect(guidePanel.getByRole('heading', { level: 2, name: 'Google Flow' })).toBeVisible();
   await expect(guidePanel.getByRole('heading', { level: 2, name: 'S3-Speicher' })).toBeVisible();
   await expect(guidePanel.getByText('Meta / Instagram OAuth-App')).toBeVisible();
   await expect(guidePanel.getByText('Google Flow OAuth 2.0 Client (PKCE)')).toBeVisible();
   await expect(guidePanel.getByText('S3 Object Storage (60-Tage-Aufbewahrung)')).toBeVisible();
-  await expect(guidePanel.locator('#req-cb-meta-oauth')).toHaveValue(/\/api\/oauth\/meta\/callback$/);
+  await expect(guidePanel.locator('#req-cb-meta-oauth')).toHaveValue(
+    /\/api\/oauth\/meta\/callback$/,
+  );
   await expect(guidePanel.locator('#req-cb-google-oauth')).toHaveValue(
     /\/api\/media\/google\/oauth\/callback$/,
   );
@@ -80,6 +86,7 @@ test('Stil & Autonomie: EDITOR sees read-only save controls on style and setting
   await page.goto('/studio');
 
   await expect(page.getByRole('heading', { level: 1, name: 'Stil & Autonomie' })).toBeVisible();
+  await checkPage(page, 'Stil & Autonomie - Übersicht (Editor)');
 
   // Style tab: can preview import, cannot save
   await page.getByRole('tab', { name: 'Stil-Import (Instagram & Konten)' }).click();
@@ -93,6 +100,7 @@ test('Stil & Autonomie: EDITOR sees read-only save controls on style and setting
   await expect(
     stylePanel.getByText('Nur Admins können das Stil-Profil speichern und aktivieren.'),
   ).toBeVisible();
+  await checkPage(page, 'Stil & Autonomie - Stil-Import Vorschau (Editor)');
 
   // Settings tab: read-only, no load/save buttons
   await page.getByRole('tab', { name: 'Optimal-Konfiguration' }).click();
@@ -107,4 +115,12 @@ test('Stil & Autonomie: EDITOR sees read-only save controls on style and setting
   await expect(settingsPanel.getByLabel('Speicher-Backend')).toBeDisabled();
   await expect(settingsPanel.getByLabel('Bucket')).toHaveAttribute('readonly', '');
   await checkPage(page, 'Stil & Autonomie - Optimal-Konfiguration (Editor)');
+
+  // Backend guide tab: readable for EDITOR with clean a11y
+  await page.getByRole('tab', { name: 'Backend-Daten & Anleitung' }).click();
+  const guidePanel = page.getByRole('tabpanel', { name: 'Backend-Daten & Anleitung' });
+  await expect(
+    guidePanel.getByRole('heading', { level: 2, name: 'Instagram / Meta' }),
+  ).toBeVisible();
+  await checkPage(page, 'Stil & Autonomie - Backend-Daten & Anleitung (Editor)');
 });

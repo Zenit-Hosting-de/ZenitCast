@@ -23,6 +23,10 @@ test('Discord Bot: ADMIN completes zero-friction setup, connects channels, tests
     'aria-pressed',
     'true',
   );
+  await expect(page.getByRole('button', { name: /Einfacher Webhook \(Legacy\)/ })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
   await expect(wizard.getByText('Schritt 1 — Bot einmalig verbinden (~30 Sek.)')).toBeVisible();
   await expect(wizard.getByText('Noch kein Discord-Bot verbunden')).toBeVisible();
   await checkPage(page, 'Discord Bot Wizard, uneingerichtet');
@@ -153,7 +157,10 @@ test('Discord Webhook (Legacy): still connects cleanly via switcher', async ({ p
   await page.getByRole('button', { name: 'Konto verbinden' }).click();
 
   await expect(page.getByText('Konto Discord News verbunden')).toBeVisible();
-  await expect(page.getByRole('row', { name: /Discord News/ })).toBeVisible();
+  const webhookRow = page.getByRole('row', { name: /Discord News/ });
+  await expect(webhookRow).toBeVisible();
+  await expect(webhookRow.getByText('Webhook (Legacy)', { exact: true })).toBeVisible();
+  await expect(webhookRow.getByRole('button', { name: /Einstellungen/ })).toHaveCount(0);
   expect(state.accounts.at(-1)?.platform).toBe('discord');
   await checkPage(page, 'Discord Legacy Webhook verbunden');
 });
@@ -239,6 +246,126 @@ test('Review-Editor: Discord draft renders live Discord preview with embed, badg
   await expect(preview.getByTestId('discord-cta-button')).toContainText('Mehr erfahren');
   await expect(preview.getByTestId('discord-crosspost-badge')).toBeVisible();
   await expect(preview.getByTestId('discord-autothread-badge')).toBeVisible();
+  await expect(preview.getByLabel('Bot-Konto')).toBeVisible();
+  await expect(preview.getByTestId('discord-quick-options')).toBeVisible();
 
   await checkPage(page, 'Review-Editor Discord Preview');
+});
+
+test('Review-Editor: Discord preview warns on unselected ready media and clears once selected', async ({
+  page,
+  api,
+}) => {
+  await api({ loggedIn: true, discordBotConfigured: true, discordDraft: true });
+
+  const mediaId = 'media-discord-unsel';
+  const altText = 'Release-Grafik Zeitslots';
+  let selected = false;
+  const makeAsset = () => ({
+    id: mediaId,
+    draftId: 'draft-discord',
+    kind: 'image' as const,
+    status: 'ready' as const,
+    source: 'upload' as const,
+    altText,
+    mimeType: 'image/png',
+    sizeBytes: 1024,
+    width: 1200,
+    height: 675,
+    selected,
+    sortOrder: 0,
+    createdAt: '2026-12-07T09:00:00Z',
+    updatedAt: '2026-12-07T09:00:00Z',
+  });
+  const transparentPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64',
+  );
+
+  // Local route overrides keep mock-api.ts untouched and make state transitions deterministic.
+  await page.route('**/api/drafts/draft-discord/media', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ items: [makeAsset()] }),
+      });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.route(`**/api/media/${mediaId}`, async (route) => {
+    const method = route.request().method();
+    if (method === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: transparentPng,
+      });
+      return;
+    }
+    if (method === 'PATCH') {
+      const body = route.request().postDataJSON() as { selected?: boolean };
+      if (typeof body.selected === 'boolean') {
+        selected = body.selected;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(makeAsset()),
+      });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.goto('/review/draft-discord');
+  const preview = page.getByTestId('discord-preview');
+  await expect(preview).toBeVisible();
+
+  const warning = preview.getByTestId('discord-unselected-media-warning');
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText('Medien noch nicht ausgewählt');
+  await expect(preview.locator(`img[alt="${altText}"]`)).toHaveCount(0);
+
+  await checkPage(page, 'Review-Editor Discord Warnung bei nicht ausgewählten Medien');
+
+  const selectCheckbox = page.getByRole('checkbox', {
+    name: new RegExp(`Für Post verwenden:.*${altText}`),
+  });
+  await selectCheckbox.check();
+
+  await expect(warning).toBeHidden();
+  await expect(preview.locator(`img[alt="${altText}"]`)).toBeVisible();
+  await expect(preview.getByTestId('discord-alt-badge')).toContainText('Alt-Text vorhanden');
+  await checkPage(page, 'Review-Editor Discord Vorschau mit ausgewähltem Medium');
+});
+
+test('Review-Editor: Discord Legacy Webhook preview omits Bot badges and quick options', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true, discordBotConfigured: false, discordDraft: true });
+  state.accounts.push({
+    id: 'acc-discord-webhook',
+    platform: 'discord',
+    displayName: 'Discord News Webhook',
+    settings: {},
+    status: 'connected',
+    createdAt: '2026-12-07T09:00:00Z',
+  });
+  const discordDraft = state.drafts.find((d) => d.id === 'draft-discord');
+  expect(discordDraft).toBeDefined();
+  discordDraft!.accountId = 'acc-discord-webhook';
+
+  await page.goto('/review/draft-discord');
+  const preview = page.getByTestId('discord-preview');
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText('Discord News Webhook');
+  await expect(preview.getByLabel('Bot-Konto')).toHaveCount(0);
+  await expect(preview.getByTestId('discord-quick-options')).toHaveCount(0);
+  await expect(preview.getByTestId('discord-embed')).toBeVisible();
+
+  await checkPage(page, 'Review-Editor Discord Legacy Webhook Vorschau');
 });

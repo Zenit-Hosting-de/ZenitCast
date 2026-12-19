@@ -79,6 +79,8 @@ export interface MockState {
   events: ReviewEvent[];
   /** Server validation per draft id, as returned in GET /drafts/{id}. */
   validation: Record<string, { code: string; message: string }[]>;
+  /** Published external URL per draft id, returned as DraftDetail.publishedUrl. */
+  publishedUrls: Record<string, string>;
   schedule: { id: string; draftId: string; plannedAt: string; status: string; createdAt: string }[];
   /** Regenerate requests the mock accepted, in order. */
   regenerated: { draftId: string; hint: string }[];
@@ -788,6 +790,7 @@ function initialState(options: MockOptions): MockState {
           ],
         }
       : {},
+    publishedUrls: {},
     schedule: [],
     regenerated: [],
     // Real keys (domain.Config*), listed by key like the server does.
@@ -1430,6 +1433,21 @@ function resolveAccessKey(
   return { change };
 }
 
+const ALLOWED_SCHEDULE_FIELDS = new Set([
+  'plannedAt',
+  'useNextSlot',
+  'immediate',
+  'rrule',
+  'until',
+  'maxCount',
+]);
+
+function hasSelectedReadyAsset(state: MockState, draftId: string, excludeId?: string): boolean {
+  return state.media.some(
+    (a) => a.draftId === draftId && a.id !== excludeId && a.selected && a.status === 'ready',
+  );
+}
+
 function json(route: Route, body: unknown, status = 200): Promise<void> {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
@@ -1777,7 +1795,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         matching.map((d) => ({ ...d, post: POST, idea: IDEA })),
       );
     }
-    if ((m = path.match(/^\/drafts\/([^/]+)(?:\/(\w+))?$/))) {
+    if ((m = path.match(/^\/drafts\/([^/]+)(?:\/(\w+))?$/)) && m[2] !== 'media') {
       const draft = state.drafts.find((d) => d.id === m![1]);
       if (!draft) {
         return error(route, 404, 'not_found', 'Entwurf nicht gefunden.');
@@ -1798,6 +1816,13 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         draft.status = to;
       };
       if (method === 'GET' && !action) {
+        const rawPublishedUrl =
+          draft.id in state.publishedUrls
+            ? state.publishedUrls[draft.id]
+            : draft.status === 'PUBLISHED'
+              ? `https://example.org/posts/${encodeURIComponent(draft.id)}`
+              : undefined;
+        const publishedUrl = rawPublishedUrl?.trim() || undefined;
         return json(route, {
           draft,
           post: POST,
@@ -1808,6 +1833,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           ),
           events: state.events.filter((e) => e.draftId === draft.id),
           validation: state.validation[draft.id] ?? [],
+          ...(publishedUrl ? { publishedUrl } : {}),
         });
       }
       const versionConflict = () =>
@@ -1873,7 +1899,9 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         event('unschedule', 'DRAFT', comment);
         delete draft.approvedVersion;
         for (const e of state.schedule) {
-          if (e.draftId === draft.id && e.status === 'PLANNED') e.status = 'CANCELLED';
+          if (e.draftId === draft.id && (e.status === 'PLANNED' || e.status === 'DUE')) {
+            e.status = 'CANCELLED';
+          }
         }
         return undefined;
       };
@@ -1919,15 +1947,76 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         return json(route, { jobId: `job-regen-${state.regenerated.length}` });
       }
       if (method === 'POST' && action === 'schedule') {
-        if (draft.status !== 'APPROVED') {
+        if (
+          body !== undefined &&
+          (body === null || typeof body !== 'object' || Array.isArray(body))
+        ) {
+          return error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.');
+        }
+        for (const field of Object.keys(b)) {
+          if (!ALLOWED_SCHEDULE_FIELDS.has(field)) {
+            return error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.');
+          }
+        }
+        if ('useNextSlot' in b && typeof b['useNextSlot'] !== 'boolean') {
+          return error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.');
+        }
+        if ('immediate' in b && typeof b['immediate'] !== 'boolean') {
+          return error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.');
+        }
+        if ('rrule' in b && typeof b['rrule'] !== 'string') {
+          return error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.');
+        }
+        if ('plannedAt' in b && b['plannedAt'] !== null && typeof b['plannedAt'] !== 'string') {
+          return error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.');
+        }
+        if ('until' in b && b['until'] !== null && typeof b['until'] !== 'string') {
+          return error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.');
+        }
+        if ('maxCount' in b && b['maxCount'] !== null) {
+          if (typeof b['maxCount'] !== 'number' || !Number.isInteger(b['maxCount'])) {
+            return error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.');
+          }
+          if (b['maxCount'] < 1) {
+            return error(route, 422, 'invalid', 'Prüfe deine Eingaben.', [
+              { path: 'maxCount', message: 'Die Anzahl muss mindestens 1 sein.' },
+            ]);
+          }
+        }
+        const immediate = b['immediate'] === true;
+        const rrule = typeof b['rrule'] === 'string' ? b['rrule'].trim() : '';
+        if (immediate && rrule !== '') {
+          return error(
+            route,
+            422,
+            'invalid',
+            'Sofortveröffentlichung kann nicht mit einer Wiederholungsregel kombiniert werden.',
+          );
+        }
+        if (draft.status !== 'APPROVED' && draft.status !== 'SCHEDULED') {
           return error(route, 409, 'not_approved', 'Die aktuelle Version ist nicht freigegeben.');
         }
-        const plannedAt = b['useNextSlot'] ? NEXT_SLOT : String(b['plannedAt']);
+        let plannedAt: string;
+        let status: 'PLANNED' | 'DUE';
+        if (immediate) {
+          plannedAt = NOW;
+          status = 'DUE';
+        } else if (b['useNextSlot'] || b['plannedAt'] === undefined || b['plannedAt'] === null) {
+          plannedAt = NEXT_SLOT;
+          status = 'PLANNED';
+        } else {
+          const rawPlannedAt = String(b['plannedAt']);
+          if (Number.isNaN(Date.parse(rawPlannedAt))) {
+            return error(route, 400, 'bad_request', 'Die Anfrage enthält kein gültiges JSON.');
+          }
+          plannedAt = rawPlannedAt;
+          status = 'PLANNED';
+        }
         const entry = {
           id: `sched-${state.schedule.length + 1}`,
           draftId: draft.id,
           plannedAt,
-          status: 'PLANNED',
+          status,
           createdAt: NOW,
         };
         state.schedule.push(entry);
@@ -2114,7 +2203,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         width: kind === 'audio' ? undefined : 1280,
         height: kind === 'audio' ? undefined : 720,
         durationMs: kind === 'image' ? undefined : 5000,
-        selected: true,
+        selected: !hasSelectedReadyAsset(state, draftId),
         sortOrder: state.media.length,
         jobId: `job-${id}`,
         createdAt: NOW,
@@ -2122,6 +2211,66 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       };
       state.media.push(asset);
       return json(route, { asset, jobId: asset.jobId }, 202);
+    }
+    if ((m = path.match(/^\/drafts\/([^/]+)\/media\/google-flow$/)) && method === 'POST') {
+      const draftId = m[1];
+      const imagePrompt = String(b['imagePrompt'] ?? '').trim();
+      const videoPrompt = String(b['videoPrompt'] ?? '').trim();
+      if (!imagePrompt || !videoPrompt) {
+        return error(route, 422, 'invalid', 'Bild-Prompt und Video-Prompt sind erforderlich.');
+      }
+      const kfId = `media-${state.media.length + 1}`;
+      const vidId = `media-${state.media.length + 2}`;
+      const jobId = `job-flow-${state.media.length + 1}`;
+      const keyframeAsset = {
+        id: kfId,
+        draftId,
+        kind: 'image' as const,
+        status: 'ready' as const,
+        source: 'ai' as const,
+        provider: 'gemini',
+        model: b['imageModel'] ? String(b['imageModel']) : 'gemini-2.5-flash-image',
+        prompt: imagePrompt,
+        negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
+        altText: b['altText'] ? String(b['altText']) : 'Google Flow Keyframe',
+        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
+        sourceAssetId: b['referenceAssetId'] ? String(b['referenceAssetId']) : undefined,
+        mimeType: 'image/png',
+        sizeBytes: 4096,
+        width: 1280,
+        height: 720,
+        selected: false,
+        sortOrder: state.media.length,
+        jobId,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      const videoAsset = {
+        id: vidId,
+        draftId,
+        kind: 'video' as const,
+        status: 'ready' as const,
+        source: 'ai' as const,
+        provider: 'gemini',
+        model: b['videoModel'] ? String(b['videoModel']) : 'veo-3.1-generate-preview',
+        prompt: videoPrompt,
+        negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
+        altText: b['altText'] ? String(b['altText']) : 'Google Flow Video',
+        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
+        sourceAssetId: kfId,
+        mimeType: 'video/mp4',
+        sizeBytes: 8192,
+        width: 1280,
+        height: 720,
+        durationMs: typeof b['durationSeconds'] === 'number' ? b['durationSeconds'] * 1000 : 5000,
+        selected: true,
+        sortOrder: state.media.length + 1,
+        jobId,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      state.media.push(keyframeAsset, videoAsset);
+      return json(route, { keyframeAsset, videoAsset, jobId }, 202);
     }
     if ((m = path.match(/^\/drafts\/([^/]+)\/media\/upload$/)) && method === 'POST') {
       const draftId = m[1];
@@ -2137,7 +2286,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         sizeBytes: 2048,
         width: 800,
         height: 600,
-        selected: true,
+        selected: !hasSelectedReadyAsset(state, draftId),
         sortOrder: state.media.length,
         createdAt: NOW,
         updatedAt: NOW,
@@ -2575,42 +2724,6 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       return json(route, { version: state.mediaConfigVersion, config: state.mediaConfig });
     }
 
-    if ((m = path.match(/^\/media\/([^/]+)$/))) {
-      const id = m[1];
-      const asset = state.media.find((a) => a.id === id);
-      if (!asset) {
-        return error(route, 404, 'not_found', 'Medium nicht gefunden.');
-      }
-      if (method === 'GET') {
-        // 1x1 transparent PNG so <img> renders cleanly without console errors.
-        const png = Buffer.from(
-          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
-          'base64',
-        );
-        return route.fulfill({
-          status: 200,
-          contentType: asset.mimeType ?? 'image/png',
-          body: png,
-        });
-      }
-      if (method === 'PATCH') {
-        if ('altText' in b) {
-          asset.altText = String(b['altText'] ?? '');
-        }
-        if ('selected' in b) {
-          asset.selected = Boolean(b['selected']);
-        }
-        if ('sortOrder' in b && typeof b['sortOrder'] === 'number') {
-          asset.sortOrder = b['sortOrder'];
-        }
-        asset.updatedAt = NOW;
-        return json(route, asset);
-      }
-      if (method === 'DELETE') {
-        state.media = state.media.filter((a) => a.id !== id);
-        return noContent(route);
-      }
-    }
     if (key === 'GET /mcp/servers') {
       return json(route, { servers: state.mcpServers });
     }
@@ -2741,65 +2854,45 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       state.googleOAuthStatus.expiresAt = undefined;
       return noContent(route);
     }
-    if ((m = path.match(/^\/drafts\/([^/]+)\/media\/google-flow$/)) && method === 'POST') {
-      const draftId = m[1];
-      const imagePrompt = String(b['imagePrompt'] ?? '').trim();
-      const videoPrompt = String(b['videoPrompt'] ?? '').trim();
-      if (!imagePrompt || !videoPrompt) {
-        return error(route, 422, 'invalid', 'Bild-Prompt und Video-Prompt sind erforderlich.');
+    // Catch-all single-segment /media/:id route kept after all specific /media/* routes.
+    if ((m = path.match(/^\/media\/([^/]+)$/))) {
+      const id = m[1];
+      const asset = state.media.find((a) => a.id === id);
+      if (!asset) {
+        return error(route, 404, 'not_found', 'Medium nicht gefunden.');
       }
-      const kfId = `media-${state.media.length + 1}`;
-      const vidId = `media-${state.media.length + 2}`;
-      const jobId = `job-flow-${state.media.length + 1}`;
-      const keyframeAsset = {
-        id: kfId,
-        draftId,
-        kind: 'image' as const,
-        status: 'ready' as const,
-        source: 'ai' as const,
-        provider: 'gemini',
-        model: b['imageModel'] ? String(b['imageModel']) : 'gemini-2.5-flash-image',
-        prompt: imagePrompt,
-        negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
-        altText: b['altText'] ? String(b['altText']) : 'Google Flow Keyframe',
-        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
-        sourceAssetId: b['referenceAssetId'] ? String(b['referenceAssetId']) : undefined,
-        mimeType: 'image/png',
-        sizeBytes: 4096,
-        width: 1280,
-        height: 720,
-        selected: false,
-        sortOrder: state.media.length,
-        jobId,
-        createdAt: NOW,
-        updatedAt: NOW,
-      };
-      const videoAsset = {
-        id: vidId,
-        draftId,
-        kind: 'video' as const,
-        status: 'ready' as const,
-        source: 'ai' as const,
-        provider: 'gemini',
-        model: b['videoModel'] ? String(b['videoModel']) : 'veo-3.1-generate-preview',
-        prompt: videoPrompt,
-        negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
-        altText: b['altText'] ? String(b['altText']) : 'Google Flow Video',
-        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
-        sourceAssetId: kfId,
-        mimeType: 'video/mp4',
-        sizeBytes: 8192,
-        width: 1280,
-        height: 720,
-        durationMs: typeof b['durationSeconds'] === 'number' ? b['durationSeconds'] * 1000 : 5000,
-        selected: true,
-        sortOrder: state.media.length + 1,
-        jobId,
-        createdAt: NOW,
-        updatedAt: NOW,
-      };
-      state.media.push(keyframeAsset, videoAsset);
-      return json(route, { keyframeAsset, videoAsset, jobId }, 202);
+      if (method === 'GET') {
+        if (asset.status !== 'ready' || asset.sizeBytes <= 0) {
+          return error(route, 404, 'not_found', 'Die Mediendatei ist nicht mehr verfügbar.');
+        }
+        // 1x1 transparent PNG so <img> renders cleanly without console errors.
+        const png = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+          'base64',
+        );
+        return route.fulfill({
+          status: 200,
+          contentType: asset.mimeType ?? 'image/png',
+          body: png,
+        });
+      }
+      if (method === 'PATCH') {
+        if ('altText' in b) {
+          asset.altText = String(b['altText'] ?? '');
+        }
+        if ('selected' in b) {
+          asset.selected = Boolean(b['selected']);
+        }
+        if ('sortOrder' in b && typeof b['sortOrder'] === 'number') {
+          asset.sortOrder = b['sortOrder'];
+        }
+        asset.updatedAt = NOW;
+        return json(route, asset);
+      }
+      if (method === 'DELETE') {
+        state.media = state.media.filter((a) => a.id !== id);
+        return noContent(route);
+      }
     }
 
     // Insights & Autopilot

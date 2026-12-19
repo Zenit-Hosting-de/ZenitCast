@@ -23,6 +23,7 @@ test('Medien-Studio: suggest prompt, generate image, edit alt-text, hand off to 
   const gallery = page.locator('section', {
     has: page.getByRole('heading', { level: 3, name: 'Medien-Galerie' }),
   });
+  await expect(gallery.getByText('Wird mitgesendet', { exact: true })).toBeVisible();
   const cardAlt = gallery.getByLabel('Alt-Text');
   await cardAlt.fill('Überarbeiteter Alt-Text für Kalender');
   await gallery.getByRole('button', { name: 'Alt-Text speichern' }).click();
@@ -100,12 +101,11 @@ test('Medien-Studio: reorder, retry failed asset, missing alt-text warning and a
     has: page.getByRole('heading', { level: 3, name: 'Medien-Galerie' }),
   });
   await expect(gallery.getByText('1 ausgewählt für Post')).toBeVisible();
+  await expect(gallery.getByText('Wird mitgesendet', { exact: true })).toBeVisible();
   await expect(gallery.getByText('Alt-Text fehlt')).toBeVisible();
 
   // Reorder: move first card down
-  await gallery
-    .getByRole('button', { name: /Bild media-1 nach unten verschieben/ })
-    .click();
+  await gallery.getByRole('button', { name: /Bild media-1 nach unten verschieben/ }).click();
   await expect.poll(() => state.media.find((m) => m.id === 'media-1')?.sortOrder).toBe(1);
   await expect.poll(() => state.media.find((m) => m.id === 'media-2')?.sortOrder).toBe(0);
 
@@ -136,9 +136,13 @@ test('Medien-KI & MCP: ADMIN manages providers and probes MCP server; EDITOR is 
 
   await page.getByRole('button', { name: /Verbindung & Tools testen/ }).click();
   await expect(page.getByText(/Studio MCP: erreichbar/)).toBeVisible();
+  await checkPage(page, 'Medien-KI & MCP nach Probe (Admin)');
 });
 
-test('Medien-KI & MCP: EDITOR cannot see write-only key or probe actions', async ({ page, api }) => {
+test('Medien-KI & MCP: EDITOR cannot see write-only key or probe actions', async ({
+  page,
+  api,
+}) => {
   await api({ loggedIn: true, role: 'EDITOR' });
   await page.goto('/media-ai');
   await expect(page.getByRole('heading', { level: 1, name: 'Medien-KI & MCP' })).toBeVisible();
@@ -200,7 +204,9 @@ test('Medien-KI & MCP: live logs console, status filters, and provider connectio
     has: page.getByRole('heading', { level: 2, name: 'Live-Status & Generierungs-Logs' }),
   });
   await expect(logsSection).toBeVisible();
-  await expect(logsSection.getByText('Anbieter-Timeout beim Rendern', { exact: true })).toBeVisible();
+  await expect(
+    logsSection.getByText('Anbieter-Timeout beim Rendern', { exact: true }),
+  ).toBeVisible();
   await expect(logsSection.getByText(/gpt-image-1/)).toBeVisible();
 
   // Status filters
@@ -208,7 +214,9 @@ test('Medien-KI & MCP: live logs console, status filters, and provider connectio
   const allFilter = logsSection.getByRole('button', { name: 'Alle', exact: true });
   await failedFilter.click();
   await expect(failedFilter).toHaveAttribute('aria-pressed', 'true');
-  await expect(logsSection.getByText('Anbieter-Timeout beim Rendern', { exact: true })).toBeVisible();
+  await expect(
+    logsSection.getByText('Anbieter-Timeout beim Rendern', { exact: true }),
+  ).toBeVisible();
   await expect(logsSection.getByText(/gpt-image-1/)).toHaveCount(0);
   await allFilter.click();
   await expect(logsSection.getByText(/gpt-image-1/)).toBeVisible();
@@ -217,7 +225,10 @@ test('Medien-KI & MCP: live logs console, status filters, and provider connectio
   const providersSection = page.locator('section', {
     has: page.getByRole('heading', { level: 2, name: 'Direkt-Provider' }),
   });
-  await providersSection.getByRole('button', { name: /Verbindung testen/ }).first().click();
+  await providersSection
+    .getByRole('button', { name: /Verbindung testen/ })
+    .first()
+    .click();
   await expect
     .poll(() =>
       state.requests.some(
@@ -261,4 +272,234 @@ test('Medien-KI & MCP: ADMIN manages Google Flow single-account OAuth status and
   ).toBeVisible();
   expect(state.media.length).toBe(2);
   await checkPage(page, 'Medien-Studio Google Flow Tab');
+});
+
+test('Medien-Studio: auto-selects first ready asset and toggles Wird mitgesendet / Nicht ausgewählt badges', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true });
+
+  // Local override simulating backend auto-select: only the first ready asset is selected automatically.
+  await page.route(/\/api\/drafts\/draft-1\/media\/generate$/, async (route) => {
+    const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
+    const id = `media-${state.media.length + 1}`;
+    const hasSelectedReady = state.media.some(
+      (m) => m.draftId === 'draft-1' && m.status === 'ready' && m.selected,
+    );
+    const ts = `2026-12-07T09:0${state.media.length}:00Z`;
+    const asset = {
+      id,
+      draftId: 'draft-1',
+      kind: (body['kind'] as 'image' | 'video' | 'audio') ?? 'image',
+      status: 'ready' as const,
+      source: 'ai' as const,
+      provider: body['provider'] ? String(body['provider']) : 'openai',
+      model: body['model'] ? String(body['model']) : 'gpt-image-1',
+      prompt: body['prompt'] ? String(body['prompt']) : undefined,
+      altText: body['altText'] ? String(body['altText']) : '',
+      aspectRatio: body['aspectRatio'] ? String(body['aspectRatio']) : undefined,
+      mimeType: 'image/png',
+      sizeBytes: 4096,
+      width: 1280,
+      height: 720,
+      selected: !hasSelectedReady,
+      sortOrder: state.media.length,
+      jobId: `job-${id}`,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    state.media.push(asset);
+    await route.fulfill({
+      status: 202,
+      contentType: 'application/json',
+      body: JSON.stringify({ asset, jobId: asset.jobId }),
+    });
+  });
+
+  await page.goto('/review/draft-1');
+  const gallery = page.locator('section', {
+    has: page.getByRole('heading', { level: 3, name: 'Medien-Galerie' }),
+  });
+  await expect(gallery.getByText('0 ausgewählt', { exact: true })).toBeVisible();
+  await expect(
+    gallery.getByText(
+      /Das erste fertige Medium wird für die Veröffentlichung automatisch ausgewählt/,
+    ),
+  ).toBeVisible();
+
+  // First generated image is auto-selected
+  await page.getByLabel('Prompt', { exact: true }).fill('Erstes Key-Visual für Zeitslots');
+  await page.locator('#ms-alt').fill('Erstes Bild');
+  await page.getByRole('button', { name: 'Bild erzeugen' }).click();
+
+  const card1 = gallery.getByRole('article', { name: 'Bild: Erstes Bild' });
+  await expect(card1).toBeVisible();
+  await expect(card1.getByText('Wird mitgesendet', { exact: true })).toBeVisible();
+  await expect(card1.getByText('Nicht ausgewählt', { exact: true })).toHaveCount(0);
+  await expect(card1).toHaveClass(/ms-card--selected/);
+  await expect(gallery.getByText('1 ausgewählt für Post')).toBeVisible();
+  const checkbox1 = card1.getByRole('checkbox', { name: 'Für Post verwenden: Bild Erstes Bild' });
+  await expect(checkbox1).toBeChecked();
+
+  // Second generated image stays unselected by default
+  await page.getByLabel('Prompt', { exact: true }).fill('Zweites Key-Visual für Zeitslots');
+  await page.locator('#ms-alt').fill('Zweites Bild');
+  await page.getByRole('button', { name: 'Bild erzeugen' }).click();
+
+  const card2 = gallery.getByRole('article', { name: 'Bild: Zweites Bild' });
+  await expect(card2).toBeVisible();
+  await expect(card2.getByText('Nicht ausgewählt', { exact: true })).toBeVisible();
+  await expect(card2.getByText('Wird mitgesendet', { exact: true })).toHaveCount(0);
+  await expect(card2).not.toHaveClass(/ms-card--selected/);
+  await expect(gallery.getByText('1 ausgewählt für Post')).toBeVisible();
+  const checkbox2 = card2.getByRole('checkbox', { name: 'Für Post verwenden: Bild Zweites Bild' });
+  await expect(checkbox2).not.toBeChecked();
+
+  await checkPage(page, 'Medien-Studio Auswahl-Badges (gemischt)');
+
+  // Toggle second image ON -> Wird mitgesendet
+  await checkbox2.click();
+  await expect(card2.getByText('Wird mitgesendet', { exact: true })).toBeVisible();
+  await expect(card2.getByText('Nicht ausgewählt', { exact: true })).toHaveCount(0);
+  await expect(card2).toHaveClass(/ms-card--selected/);
+  await expect(gallery.getByText('2 ausgewählt für Post')).toBeVisible();
+  await expect(gallery.locator('.ms-selection-announcement')).toContainText(
+    'Bild „Zweites Bild“ für Post ausgewählt.',
+  );
+  expect(state.media.find((m) => m.id === 'media-2')?.selected).toBe(true);
+
+  // Toggle first image OFF -> Nicht ausgewählt
+  await checkbox1.click();
+  await expect(card1.getByText('Nicht ausgewählt', { exact: true })).toBeVisible();
+  await expect(card1.getByText('Wird mitgesendet', { exact: true })).toHaveCount(0);
+  await expect(card1).not.toHaveClass(/ms-card--selected/);
+  await expect(gallery.getByText('1 ausgewählt für Post')).toBeVisible();
+  await expect(gallery.locator('.ms-selection-announcement')).toContainText(
+    'Bild „Erstes Bild“ für Post abgewählt.',
+  );
+  expect(state.media.find((m) => m.id === 'media-1')?.selected).toBe(false);
+
+  // Toggle second image OFF -> 0 ausgewählt
+  await checkbox2.click();
+  await expect(gallery.getByText('0 ausgewählt', { exact: true })).toBeVisible();
+  await expect(gallery.getByText('Wird mitgesendet', { exact: true })).toHaveCount(0);
+  await expect(gallery.getByText('Nicht ausgewählt', { exact: true })).toHaveCount(2);
+  expect(state.requests.some((r) => r.method === 'PATCH' && r.path === '/media/media-1')).toBe(
+    true,
+  );
+  expect(state.requests.some((r) => r.method === 'PATCH' && r.path === '/media/media-2')).toBe(
+    true,
+  );
+});
+
+test('Medien-Studio: broken image HTTP 404 renders graceful fallback in gallery and Image-to-Video', async ({
+  page,
+  api,
+}) => {
+  const pageErrors: Error[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err));
+
+  const state = await api({ loggedIn: true });
+  state.media.push(
+    {
+      id: 'media-ok',
+      draftId: 'draft-1',
+      kind: 'image',
+      status: 'ready',
+      source: 'ai',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      altText: 'Intaktes Bild',
+      mimeType: 'image/png',
+      sizeBytes: 2048,
+      width: 1024,
+      height: 1024,
+      selected: true,
+      sortOrder: 0,
+      createdAt: '2026-12-07T09:00:00Z',
+      updatedAt: '2026-12-07T09:00:00Z',
+    },
+    {
+      id: 'media-missing',
+      draftId: 'draft-1',
+      kind: 'image',
+      status: 'ready',
+      source: 'ai',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      altText: 'Fehlendes Bild',
+      mimeType: 'image/png',
+      sizeBytes: 2048,
+      width: 1024,
+      height: 1024,
+      selected: false,
+      sortOrder: 1,
+      createdAt: '2026-12-07T09:01:00Z',
+      updatedAt: '2026-12-07T09:01:00Z',
+    },
+  );
+
+  let failMissing = true;
+  await page.route(/\/api\/media\/media-missing$/, async (route) => {
+    if (route.request().method() === 'GET' && failMissing) {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'not_found', message: 'Datei fehlt' } }),
+      });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.goto('/review/draft-1');
+  const gallery = page.locator('section', {
+    has: page.getByRole('heading', { level: 3, name: 'Medien-Galerie' }),
+  });
+
+  const okCard = gallery.getByRole('article', { name: 'Bild: Intaktes Bild' });
+  const brokenCard = gallery.getByRole('article', { name: 'Bild: Fehlendes Bild' });
+  await expect(okCard).toBeVisible();
+  await expect(brokenCard).toBeVisible();
+
+  // Scroll into view so loading="lazy" triggers both image requests on mobile viewports too.
+  await okCard.scrollIntoViewIfNeeded();
+  await expect(okCard.locator('img')).toBeVisible();
+  await expect
+    .poll(() => okCard.locator('img').evaluate((el: HTMLImageElement) => el.naturalWidth))
+    .toBeGreaterThan(0);
+
+  await brokenCard.scrollIntoViewIfNeeded();
+  const brokenFallback = brokenCard.locator('.ms-broken-image');
+  await expect(brokenFallback).toBeVisible();
+  await expect(brokenFallback).toHaveAttribute('role', 'img');
+  await expect(brokenFallback).toHaveAttribute('aria-label', 'Bilddatei nicht mehr verfügbar');
+  await expect(brokenFallback.getByText('Bilddatei nicht mehr verfügbar')).toBeVisible();
+  await expect(brokenCard.locator('img')).toHaveCount(0);
+
+  await checkPage(page, 'Medien-Studio Broken-Image-Fallback (Galerie)');
+
+  // Image-to-Video handoff uses the graceful thumbnail fallback instead of a broken <img>.
+  await brokenCard.getByRole('button', { name: 'Aus Bild animieren (Image-to-Video)' }).click();
+  await expect(page.getByText('Ausgangsbild:')).toBeVisible();
+  const thumbFallback = page.locator('.ms-source-thumb-fallback');
+  await expect(thumbFallback).toBeVisible();
+  await expect(thumbFallback).toHaveAttribute('role', 'img');
+  await expect(thumbFallback).toHaveAttribute('aria-label', 'Bilddatei nicht mehr verfügbar');
+  await expect(page.locator('.ms-source-thumb')).toHaveCount(0);
+
+  await checkPage(page, 'Medien-Studio Broken-Image-Fallback (Image-to-Video)');
+
+  // Recovery: once the asset is available again, clicking Aktualisieren clears failedImageIds.
+  failMissing = false;
+  await gallery.getByRole('button', { name: 'Aktualisieren' }).click();
+  await brokenCard.scrollIntoViewIfNeeded();
+  await expect(brokenCard.locator('.ms-broken-image')).toHaveCount(0);
+  await expect(brokenCard.locator('img')).toBeVisible();
+  await expect
+    .poll(() => brokenCard.locator('img').evaluate((el: HTMLImageElement) => el.naturalWidth))
+    .toBeGreaterThan(0);
+
+  expect(pageErrors).toEqual([]);
 });

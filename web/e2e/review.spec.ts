@@ -65,7 +65,7 @@ test('Freigabe: edit a draft, approve with comment, schedule into the next slot'
   await expect(page.getByText('Ungespeicherte Änderungen')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Freigeben' })).toBeDisabled();
   await page.getByRole('button', { name: 'Speichern' }).click();
-  await expect(page.getByText('Entwurf gespeichert')).toBeVisible();
+  await expect(page.locator('z-toast-outlet').getByText('Entwurf gespeichert')).toBeVisible();
   await expect(page.getByText('Version 2', { exact: false })).toBeVisible();
   expect(state.requests.find((r) => r.method === 'PATCH')?.body).toMatchObject({
     text: edited,
@@ -80,7 +80,7 @@ test('Freigabe: edit a draft, approve with comment, schedule into the next slot'
   await approve.getByLabel('Kommentar (optional)').fill('Passt so, danke!');
   await approve.getByRole('button', { name: 'Freigeben' }).click();
   await expect(approve).toBeHidden();
-  await expect(page.getByText('Entwurf freigegeben')).toBeVisible();
+  await expect(page.locator('z-toast-outlet').getByText('Entwurf freigegeben')).toBeVisible();
   // The approval names the version the reviewer saw.
   expect(state.requests.find((r) => r.path === '/drafts/draft-1/approve')?.body).toEqual({
     comment: 'Passt so, danke!',
@@ -97,7 +97,9 @@ test('Freigabe: edit a draft, approve with comment, schedule into the next slot'
   await checkPage(page, 'Dialog Einplanen');
   await schedule.getByRole('button', { name: 'Einplanen' }).click();
   await expect(schedule).toBeHidden();
-  await expect(page.getByText('Eingeplant für 08.12.2026, 09:30')).toBeVisible();
+  await expect(
+    page.locator('z-toast-outlet').getByText('Eingeplant für 08.12.2026, 09:30'),
+  ).toBeVisible();
   expect(state.requests.find((r) => r.path === '/drafts/draft-1/schedule')?.body).toEqual({
     useNextSlot: true,
   });
@@ -134,7 +136,9 @@ test('Freigabe: edits and approvals of an outdated version are refused with 409'
   // Closing without saving keeps the text unsaved in the editor.
   await conflict.getByRole('button', { name: 'Nicht speichern' }).click();
   await expect(
-    page.getByText('Nicht gespeichert – dein Text ist noch im Editor.', { exact: false }),
+    page
+      .locator('z-toast-outlet')
+      .getByText('Nicht gespeichert – dein Text ist noch im Editor.', { exact: false }),
   ).toBeVisible();
   await expect(text).toHaveValue('Meine Fassung');
   expect(state.drafts.find((d) => d.id === 'draft-1')!.text).not.toBe('Meine Fassung');
@@ -147,12 +151,14 @@ test('Freigabe: edits and approvals of an outdated version are refused with 409'
   await approve.getByRole('button', { name: 'Freigeben' }).click();
   // The page explains the conflict and shows the current version again.
   await expect(
-    page.getByText(
-      'Der Entwurf wurde inzwischen geändert. Die Seite zeigt jetzt den aktuellen Stand.',
-      {
-        exact: false,
-      },
-    ),
+    page
+      .locator('z-toast-outlet')
+      .getByText(
+        'Der Entwurf wurde inzwischen geändert. Die Seite zeigt jetzt den aktuellen Stand.',
+        {
+          exact: false,
+        },
+      ),
   ).toBeVisible();
   await expect(page.getByText('Version 3', { exact: false })).toBeVisible();
   expect(state.drafts.find((d) => d.id === 'draft-1')!.status).toBe('IN_REVIEW');
@@ -187,7 +193,9 @@ test('Freigabe: regenerating an approved draft withdraws the approval after conf
   await ask.getByLabel('Hinweis an das LLM (optional)').fill('Kürzer, bitte');
   await ask.getByRole('button', { name: 'Freigabe aufheben und neu erzeugen' }).click();
   await expect(ask).toBeHidden();
-  await expect(page.getByText('Neue Fassung wird erzeugt.', { exact: false })).toBeVisible();
+  await expect(
+    page.locator('z-toast-outlet').getByText('Neue Fassung wird erzeugt.', { exact: false }),
+  ).toBeVisible();
   expect(state.requests.find((r) => r.path === '/drafts/draft-1/regenerate')?.body).toEqual({
     hint: 'Kürzer, bitte',
     resetApproval: true,
@@ -238,7 +246,7 @@ test('Freigabe: compare variants side by side, select one, keep X posts within 2
   const select = second.getByRole('button', { name: 'Diese Variante wählen' });
   await select.focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByText('Variante 2 gewählt')).toBeVisible();
+  await expect(page.locator('z-toast-outlet').getByText('Variante 2 gewählt')).toBeVisible();
   expect(
     state.requests.some((r) => r.method === 'POST' && r.path === '/drafts/draft-2/select'),
   ).toBe(true);
@@ -268,7 +276,7 @@ test('Freigabe: compare variants side by side, select one, keep X posts within 2
     page.getByText('Fast am Limit: noch 5 Zeichen frei.', { exact: false }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Speichern' }).click();
-  await expect(page.getByText('Entwurf gespeichert')).toBeVisible();
+  await expect(page.locator('z-toast-outlet').getByText('Entwurf gespeichert')).toBeVisible();
   await expect(page.getByText('Prüfung für X')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Freigeben' })).toBeEnabled();
 });
@@ -301,4 +309,97 @@ test('Freigabe: leaving the editor with unsaved text asks first', async ({ page,
   await page.getByRole('link', { name: 'Zur Liste' }).click();
   await ask.getByRole('button', { name: 'Verwerfen und verlassen' }).click();
   await expect(page).toHaveURL(/\/review$/);
+});
+
+test('Freigabe: Ctrl+S shortcut saves unsaved draft text', async ({ page, api }) => {
+  const state = await api({ loggedIn: true });
+  await page.goto('/review/draft-1');
+  const text = page.getByLabel('Post-Text');
+  const saveButton = page.getByRole('button', { name: 'Speichern' });
+  await expect(text).toHaveValue(/Mit Zeitslots/);
+  await expect(saveButton).toHaveAttribute('aria-keyshortcuts', /Control\+S/);
+  await expect(saveButton).toBeDisabled();
+
+  const updated = 'Mit Zeitslots – gespeichert per Tastenkürzel.';
+  await text.fill(updated);
+  await expect(page.getByText('Ungespeicherte Änderungen')).toBeVisible();
+  await expect(saveButton).toBeEnabled();
+
+  await text.press('Control+s');
+  await expect(page.locator('z-toast-outlet').getByText('Entwurf gespeichert')).toBeVisible();
+  await expect(page.getByText('Version 2', { exact: false })).toBeVisible();
+  await expect(page.getByText('Ungespeicherte Änderungen')).toBeHidden();
+  await expect(saveButton).toBeDisabled();
+
+  const patch = state.requests.find((r) => r.method === 'PATCH' && r.path === '/drafts/draft-1');
+  expect(patch?.body).toMatchObject({ text: updated, version: 1 });
+  expect(patch?.csrf).toBe('csrf-test-token');
+  await checkPage(page, 'Entwurf nach Strg+S');
+});
+
+test('Freigabe: published draft shows external link banner only for safe URLs', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true });
+  const draft = state.drafts.find((d) => d.id === 'draft-1')!;
+  draft.status = 'PUBLISHED';
+  draft.approvedVersion = draft.version;
+  let publishedUrl = 'https://mastodon.example/@zenitcast/1234567890';
+
+  await page.route('**/api/drafts/draft-1', async (route) => {
+    if (route.request().method() !== 'GET') {
+      return route.fallback();
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        draft,
+        post: {
+          id: draft.postId,
+          ideaId: 'idea-1',
+          targetUrl: 'https://example.org/blog/zeitslots',
+          createdAt: draft.createdAt,
+        },
+        idea: {
+          id: 'idea-1',
+          title: 'Neue Funktion: Zeitslots',
+          angle: 'Was Zeitslots für Redaktionen bringen',
+          notes: '',
+          status: 'ACCEPTED',
+          origin: 'LLM',
+          createdBy: 'system',
+          createdAt: draft.createdAt,
+        },
+        variants: [],
+        events: state.events.filter((e) => e.draftId === draft.id),
+        validation: [],
+        publishedUrl,
+      }),
+    });
+  });
+
+  await page.goto('/review/draft-1');
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Neue Funktion: Zeitslots' }),
+  ).toBeVisible();
+
+  const banner = page.getByTestId('published-alert');
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText('Auf Plattform veröffentlicht');
+  await expect(page.locator('z-page-header')).toContainText('Veröffentlicht');
+  const openLink = banner.getByRole('link', { name: /Auf Plattform öffnen/ });
+  await expect(openLink).toHaveAttribute('href', publishedUrl);
+  await expect(openLink).toHaveAttribute('target', '_blank');
+  await expect(openLink).toHaveAttribute('rel', 'noopener noreferrer');
+  await checkPage(page, 'Veröffentlichter Entwurf');
+
+  // Unsafe URLs must not render the external link banner.
+  publishedUrl = 'javascript:alert(1)';
+  await page.reload();
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Neue Funktion: Zeitslots' }),
+  ).toBeVisible();
+  await expect(page.getByTestId('published-alert')).toHaveCount(0);
 });

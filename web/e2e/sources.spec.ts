@@ -131,7 +131,7 @@ test('Quellen: row actions stay compact and work from the menu', async ({ page, 
   await checkPage(page, 'Quellen mit Zeilenaktionen');
 
   await poll.click();
-  await expect(page.getByText(`3 neue Einträge aus ${name}`)).toBeVisible();
+  await expect(page.getByText(`3 neue Einträge aus ${name}`).first()).toBeVisible();
   expect(state.requests.some((r) => r.method === 'POST' && r.path === '/sources/src-1/poll')).toBe(
     true,
   );
@@ -240,4 +240,314 @@ test('Quellen: a context feed keeps its access key write-only and shows its back
   ).toBeVisible();
   await expect(panel.getByRole('row', { name: /Herbstaktion .* Abgelaufen/ })).toBeVisible();
   await checkPage(page, 'Quellen, Hintergrundwissen');
+});
+
+test('Quellen: search and status filter narrow the list and reset cleanly from empty state', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true, role: 'EDITOR' });
+  state.sources = [
+    {
+      id: 'src-f-1',
+      type: 'rss',
+      name: 'Zenit News Feed',
+      config: { url: 'https://example.org/news.xml' },
+      enabled: true,
+      pollInterval: 30 * 60 * 1e9,
+      autoGenerateIdeas: true,
+      autoApprove: false,
+      targetPlatforms: ['mastodon'],
+    },
+    {
+      id: 'src-f-2',
+      type: 'manual',
+      name: 'Redaktions-Notizen',
+      config: {},
+      enabled: false,
+      pollInterval: 30 * 60 * 1e9,
+      autoGenerateIdeas: false,
+      autoApprove: false,
+      targetPlatforms: ['bluesky'],
+    },
+    {
+      id: 'src-f-3',
+      type: 'status',
+      name: 'Rechenzentrum Status',
+      config: { url: 'https://status.example.org' },
+      enabled: true,
+      pollInterval: 15 * 60 * 1e9,
+      autoGenerateIdeas: true,
+      autoApprove: false,
+      targetPlatforms: ['discord'],
+      lastError: 'HTTP 503 Service Unavailable',
+    },
+  ];
+
+  await page.goto('/sources');
+  const filterGroup = page.getByRole('group', { name: 'Quellen filtern' });
+  await expect(filterGroup).toBeVisible();
+  await expect(page.getByRole('row', { name: /Zenit News Feed/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: /Redaktions-Notizen/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: /Rechenzentrum Status/ })).toBeVisible();
+
+  // Filter by status: error
+  await filterGroup.getByLabel('Status', { exact: true }).selectOption('error');
+  await expect(page.getByRole('row', { name: /Rechenzentrum Status/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: /Zenit News Feed/ })).toHaveCount(0);
+  await expect(page.getByRole('row', { name: /Redaktions-Notizen/ })).toHaveCount(0);
+  await checkPage(page, 'Quellen gefiltert nach Fehler');
+
+  // Combine with non-matching search query -> empty filter state
+  await filterGroup.getByLabel('Suche').fill('nicht-vorhanden');
+  await expect(page.getByText('Keine Quelle passt zum Filter')).toBeVisible();
+  await checkPage(page, 'Quellen leerer Filter');
+
+  // Reset from empty-state action restores all sources
+  await page
+    .locator('z-empty-state')
+    .getByRole('button', { name: 'Filter zurücksetzen' })
+    .click();
+  await expect(filterGroup.getByLabel('Suche')).toHaveValue('');
+  await expect(filterGroup.getByLabel('Status', { exact: true })).toHaveValue('all');
+  await expect(page.getByRole('row', { name: /Zenit News Feed/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: /Redaktions-Notizen/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: /Rechenzentrum Status/ })).toBeVisible();
+});
+
+test('Quellen: load error retry recovers to empty state with accessible create action', async ({
+  page,
+  api,
+}) => {
+  await api({ loggedIn: true, role: 'ADMIN' });
+  let listCalls = 0;
+  await page.route('**/api/sources', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    listCalls += 1;
+    if (listCalls === 1) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: { code: 'internal', message: 'Quellen konnten nicht geladen werden.' },
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([]),
+    });
+  });
+
+  await page.goto('/sources');
+  await expect(page.getByRole('alert')).toContainText('Quellen konnten nicht geladen werden.');
+  await checkPage(page, 'Quellen Ladefehler');
+
+  await page.getByRole('button', { name: 'Erneut versuchen' }).click();
+  await expect(page.getByText('Noch keine Quelle')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Quelle anlegen' }).first()).toBeVisible();
+  await checkPage(page, 'Quellen leer (Admin)');
+});
+
+test('Quellen: toggle enabled status between Aktiv and Pausiert and inspect error details', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true, role: 'ADMIN' });
+  state.sources = [
+    {
+      id: 'src-rss-1',
+      type: 'rss',
+      name: 'Zenit News Feed',
+      config: { url: 'https://example.org/news.xml' },
+      enabled: true,
+      pollInterval: 30 * 60 * 1e9,
+      autoGenerateIdeas: true,
+      autoApprove: false,
+      targetPlatforms: ['mastodon'],
+      lastPolledAt: '2026-12-07T08:00:00Z',
+    },
+    {
+      id: 'src-status-err',
+      type: 'status',
+      name: 'Rechenzentrum Status',
+      config: { url: 'https://status.example.org' },
+      enabled: true,
+      pollInterval: 15 * 60 * 1e9,
+      autoGenerateIdeas: true,
+      autoApprove: false,
+      targetPlatforms: ['discord'],
+      lastError: 'HTTP 503 Service Unavailable',
+    },
+  ];
+
+  await page.goto('/sources');
+  const rssRow = page.getByRole('row', { name: /Zenit News Feed/ });
+  const errRow = page.getByRole('row', { name: /Rechenzentrum Status/ });
+  await expect(rssRow).toContainText('Aktiv');
+  await expect(errRow).toContainText('Fehler');
+  await checkPage(page, 'Quellen mit Status-Badges');
+
+  // Toggle enabled off via edit dialog -> Pausiert
+  await page.getByRole('button', { name: 'Weitere Aktionen für Zenit News Feed' }).click();
+  await page.getByRole('menuitem', { name: 'Quelle bearbeiten' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('switch', { name: 'Aktiv' }).click();
+  await dialog.getByRole('button', { name: 'Speichern' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(rssRow).toContainText('Pausiert');
+  const patch = state.requests.find((r) => r.method === 'PATCH' && r.path === '/sources/src-rss-1')
+    ?.body as Record<string, unknown>;
+  expect(patch['enabled']).toBe(false);
+
+  // Inspect error source detail panel
+  await errRow.getByRole('button', { name: 'Rechenzentrum Status', exact: true }).click();
+  const panel = page.locator('z-panel', { hasText: 'Letzte Einträge: Rechenzentrum Status' });
+  await expect(panel.getByText('Letzter Abruf fehlgeschlagen')).toBeVisible();
+  await expect(panel.getByText('HTTP 503 Service Unavailable')).toBeVisible();
+  await checkPage(page, 'Quellen Fehler-Details');
+
+  await panel.getByRole('button', { name: 'Schließen' }).click();
+  await expect(panel).toHaveCount(0);
+});
+
+test('Quellen: poll error retry, zero-new-items state, items list and idea generation', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true, role: 'EDITOR' });
+  state.sources = [
+    {
+      id: 'src-items-1',
+      type: 'rss',
+      name: 'Release Blog',
+      config: { url: 'https://example.org/releases.xml' },
+      enabled: true,
+      pollInterval: 30 * 60 * 1e9,
+      autoGenerateIdeas: true,
+      autoApprove: false,
+      targetPlatforms: ['mastodon', 'bluesky'],
+    },
+  ];
+
+  let pollCalls = 0;
+  let itemsCalls = 0;
+  let ideasRequested = false;
+
+  await page.route('**/api/sources/src-items-1/poll', async (route) => {
+    pollCalls += 1;
+    if (pollCalls === 1) {
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: { code: 'upstream_error', message: 'Feed-Server antwortet nicht.' },
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ newItems: 0 }),
+    });
+  });
+
+  await page.route('**/api/sources/src-items-1/items**', async (route) => {
+    if (route.request().method() === 'POST' && route.request().url().endsWith('/ideas')) {
+      ideasRequested = true;
+      await route.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        body: JSON.stringify({ jobId: 'job-ideas-1' }),
+      });
+      return;
+    }
+    itemsCalls += 1;
+    if (itemsCalls === 1) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([]),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          id: 'item-1',
+          sourceId: 'src-items-1',
+          externalId: 'ext-1',
+          title: 'ZenitCast v2.4 veröffentlicht',
+          url: 'https://example.org/releases/2-4',
+          publishedAt: '2026-12-06T10:00:00Z',
+          createdAt: '2026-12-06T10:05:00Z',
+        },
+      ]),
+    });
+  });
+
+  await page.goto('/sources');
+  await page.getByRole('button', { name: 'Quelle Release Blog jetzt abrufen' }).click();
+  await expect(page.getByText('Abruf fehlgeschlagen: Release Blog')).toBeVisible();
+  await expect(page.getByText('Feed-Server antwortet nicht.').first()).toBeVisible();
+  await checkPage(page, 'Quellen Abruf-Fehler');
+
+  // Open detail panel before successful poll -> empty items state
+  await page.getByRole('button', { name: 'Release Blog', exact: true }).click();
+  const panel = page.locator('z-panel', { hasText: 'Letzte Einträge: Release Blog' });
+  await expect(panel.getByText('Keine Einträge')).toBeVisible();
+
+  // Retry poll -> zero new items feedback & populated items loaded
+  await page.getByRole('button', { name: 'Erneut abrufen' }).click();
+  await expect(
+    page.getByText('Keine neuen Einträge in Release Blog (Stand unverändert).').first(),
+  ).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'ZenitCast v2.4 veröffentlicht' })).toBeVisible();
+
+  await panel
+    .getByRole('button', { name: 'Ideen erzeugen ZenitCast v2.4 veröffentlicht' })
+    .click();
+  await expect(
+    page.getByText('Ideen für ZenitCast v2.4 veröffentlicht werden erzeugt'),
+  ).toBeVisible();
+  expect(ideasRequested).toBe(true);
+  await checkPage(page, 'Quellen Einträge und Ideen');
+});
+
+test('Quellen: REVIEWER sees read-only list without create, poll, edit or delete actions', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true, role: 'REVIEWER' });
+  state.sources = [
+    {
+      id: 'src-ro-1',
+      type: 'rss',
+      name: 'Öffentliches Changelog',
+      config: { url: 'https://example.org/changelog.xml' },
+      enabled: true,
+      pollInterval: 30 * 60 * 1e9,
+      autoGenerateIdeas: true,
+      autoApprove: false,
+      targetPlatforms: ['mastodon'],
+    },
+  ];
+  await page.goto('/sources');
+  await expect(page.getByRole('row', { name: /Öffentliches Changelog/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Quelle anlegen' })).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: 'Quelle Öffentliches Changelog jetzt abrufen' }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: 'Weitere Aktionen für Öffentliches Changelog' }),
+  ).toHaveCount(0);
+  await checkPage(page, 'Quellen schreibgeschützt (Reviewer)');
 });

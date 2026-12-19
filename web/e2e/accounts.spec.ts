@@ -127,6 +127,7 @@ test('Konten: Mastodon asks for the instance address', async ({ page, api }) => 
   const state = await api({ loggedIn: true });
   await page.goto('/accounts');
   await page.getByLabel('Plattform').selectOption('mastodon');
+  await checkPage(page, 'Konten, Mastodon');
   await page.getByRole('button', { name: 'Weiter zur Anmeldung bei Mastodon' }).click();
   await expect(page.getByText('Fülle „Instanz-Adresse“ aus.')).toBeVisible();
   await page.getByLabel('Instanz-Adresse').fill('https://mastodon.social');
@@ -163,4 +164,62 @@ test('Konten: Reddit sends subreddit and flair settings', async ({ page, api }) 
       flairText: 'Ankündigung',
     },
   });
+});
+
+test('Konten: Discord Bot und Legacy Webhook sind klar unterscheidbar und barrierefrei', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true, discordBotConfigured: true });
+  state.accounts.push(
+    {
+      id: 'acc-discord-bot',
+      platform: 'discord',
+      displayName: 'Zenit Hosting Community · #allgemein',
+      settings: {
+        guildId: '900100200300400501',
+        guildName: 'Zenit Hosting Community',
+        channelId: '800100200300400001',
+        channelName: 'allgemein',
+        channelType: 'text',
+      },
+      status: 'connected',
+      createdAt: '2026-12-07T09:00:00Z',
+    },
+    {
+      id: 'acc-discord-webhook',
+      platform: 'discord',
+      displayName: 'Discord News',
+      settings: {},
+      status: 'connected',
+      createdAt: '2026-12-07T09:05:00Z',
+    },
+  );
+
+  await page.goto('/accounts');
+  await expect(page.getByRole('heading', { level: 1, name: 'Konten' })).toBeVisible();
+
+  const botRow = page.getByRole('row', { name: /#allgemein/ });
+  await expect(botRow).toBeVisible();
+  await expect(botRow.getByText('Bot', { exact: true })).toBeVisible();
+  await expect(botRow).toContainText('#allgemein · Zenit Hosting Community · Text');
+  const editSettingsBtn = botRow.getByRole('button', {
+    name: 'Einstellungen für Zenit Hosting Community · #allgemein bearbeiten',
+  });
+  await expect(editSettingsBtn).toBeVisible();
+
+  const webhookRow = page.getByRole('row', { name: /Discord News/ });
+  await expect(webhookRow).toBeVisible();
+  await expect(webhookRow.getByText('Webhook (Legacy)', { exact: true })).toBeVisible();
+  await expect(webhookRow.getByRole('button', { name: /Einstellungen/ })).toHaveCount(0);
+
+  await checkPage(page, 'Konten, Discord Bot und Webhook gemischt');
+
+  await editSettingsBtn.click();
+  const settingsPanel = page.getByTestId('discord-settings-panel');
+  await expect(settingsPanel).toBeVisible();
+  await checkPage(page, 'Konten, Discord Bot Einstellungen Panel');
+
+  await page.keyboard.press('Escape');
+  await expect(settingsPanel).toBeHidden();
 });
