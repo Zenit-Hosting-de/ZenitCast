@@ -664,6 +664,18 @@ function formatHashtags(tags: readonly string[]): string {
                 </z-badge>
               }
             </div>
+            @if (hasUnselectedReadyMedia()) {
+              <z-alert
+                status="warning"
+                title="Medien noch nicht ausgewählt"
+                icon="warning"
+                data-testid="discord-unselected-media-warning"
+              >
+                Es sind fertige Medien im Medien-Studio vorhanden, aber noch keines ist für die
+                Veröffentlichung ausgewählt. Wähle mindestens ein Medium aus, damit es mitgesendet
+                wird.
+              </z-alert>
+            }
             @if (forumTitleMissing()) {
               <z-alert
                 status="warning"
@@ -858,6 +870,14 @@ export class DiscordPreview {
     this.media().filter((m) => m.status === 'ready' && m.selected),
   );
 
+  protected readonly unselectedReadyCount = computed(
+    () => this.media().filter((m) => m.status === 'ready' && !m.selected).length,
+  );
+
+  protected readonly hasUnselectedReadyMedia = computed(
+    () => this.readyMedia().length === 0 && this.unselectedReadyCount() > 0,
+  );
+
   protected readonly readyImages = computed(() =>
     this.readyMedia().filter((m) => m.kind === 'image'),
   );
@@ -891,6 +911,7 @@ export class DiscordPreview {
     () =>
       (this.channelType() === 'announcement' && this.autoCrosspost()) ||
       (this.autoThread() && this.channelType() !== 'forum') ||
+      this.hasUnselectedReadyMedia() ||
       this.forumTitleMissing(),
   );
 

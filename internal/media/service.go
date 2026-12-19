@@ -1428,7 +1428,19 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	}
 	asset.ProgressPct = 98
 	s.logStepProgress(asset, "syncing", "info", "Entwurf wird mit dem Medium aktualisiert …", time.Since(started), 98, 0, secretsUsed...)
-	if err := s.st.SyncDraftMedia(context.WithoutCancel(ctx), asset.DraftID); err != nil {
+	bgCtx := context.WithoutCancel(ctx)
+	if !asset.Selected && !s.hasSelectedReadyAsset(bgCtx, asset.DraftID, asset.ID) {
+		if _, err := s.st.UpdateMediaAssetMeta(bgCtx, asset.ID, store.MediaAssetMeta{
+			AltText:   asset.AltText,
+			Selected:  true,
+			SortOrder: asset.SortOrder,
+		}); err == nil {
+			asset.Selected = true
+		} else {
+			s.log.Warn("auto-select first ready media asset failed", "assetId", asset.ID, "draftId", asset.DraftID, "err", redactSecrets(err.Error(), secretsUsed...))
+		}
+	}
+	if err := s.st.SyncDraftMedia(bgCtx, asset.DraftID); err != nil {
 		s.log.Warn("sync draft media failed", "draftId", asset.DraftID, "err", redactSecrets(err.Error(), secretsUsed...))
 	}
 	asset.Status = domain.MediaStatusReady
@@ -1870,6 +1882,7 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 		return nil, err
 	}
 
+	selected := !s.hasSelectedReadyAsset(ctx, draftID, uuid.Nil)
 	asset = &domain.MediaAsset{
 		ID:         id,
 		DraftID:    draftID,
@@ -1882,7 +1895,7 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 		SizeBytes:  stored.SizeBytes,
 		StorageKey: stored.Key,
 		SHA256:     stored.SHA256,
-		Selected:   false,
+		Selected:   selected,
 		CreatedBy:  createdBy,
 	}
 	if err := s.st.CreateMediaAsset(ctx, asset); err != nil {
@@ -1893,6 +1906,21 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 		s.log.Warn("sync draft media after upload failed", "draftId", draftID, "err", err)
 	}
 	return asset, nil
+}
+
+// hasSelectedReadyAsset reports whether draftID already has at least one ready
+// media asset marked Selected (excluding excludeID when non-nil).
+func (s *Service) hasSelectedReadyAsset(ctx context.Context, draftID, excludeID uuid.UUID) bool {
+	assets, err := s.st.ListMediaAssetsByDraft(ctx, draftID)
+	if err != nil {
+		return false
+	}
+	for _, a := range assets {
+		if a.ID != excludeID && a.Selected && a.Status == domain.MediaStatusReady {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) checkAssetLimit(ctx context.Context, draftID uuid.UUID, cfg Config) error {

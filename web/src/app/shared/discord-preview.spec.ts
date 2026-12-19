@@ -270,4 +270,21 @@ describe('DiscordPreview', () => {
     expect(avatar?.getAttribute('src')).toBe('https://cdn.discordapp.com/avatars/123/abc.png');
     expect(avatar?.getAttribute('alt')).toBe('');
   });
+
+  it('shows warning when ready media exist but none is selected, and hides it once selected', async () => {
+    const unselected = imageAsset({ id: 'img-unselected', status: 'ready', selected: false });
+    const { fixture, el } = await createPreview({
+      text: 'Beitrag mit fertigem Bild',
+      media: [unselected],
+    });
+
+    const warning = el.querySelector('[data-testid="discord-unselected-media-warning"]');
+    expect(warning).not.toBeNull();
+    expect(warning?.textContent).toContain('Es sind fertige Medien im Medien-Studio vorhanden');
+
+    fixture.componentRef.setInput('media', [{ ...unselected, selected: true }]);
+    fixture.detectChanges();
+
+    expect(el.querySelector('[data-testid="discord-unselected-media-warning"]')).toBeNull();
+  });
 });

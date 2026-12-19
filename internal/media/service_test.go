@@ -1212,3 +1212,73 @@ func TestServiceHybridS3RetentionCleanup60Days(t *testing.T) {
 		t.Fatalf("expected recent S3 object %q retained", recFullKey)
 	}
 }
+
+func TestAutoSelectFirstReadyAssetOnGenerateAndUpload(t *testing.T) {
+	ctx := context.Background()
+	genDraft := &domain.PlatformDraft{ID: uuid.New(), Platform: domain.PlatformDiscord, Text: "Gen draft"}
+	upDraft := &domain.PlatformDraft{ID: uuid.New(), Platform: domain.PlatformDiscord, Text: "Upload draft"}
+	ms := newFakeMediaStore(genDraft, upDraft)
+	storage, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ServiceOptions{
+		Storage: storage,
+		UseStub: true,
+		Config:  func() Config { return Config{} },
+	}).withStore(ms)
+	t.Cleanup(func() { _ = svc.Close() })
+
+	// 1. AI generation: first ready image auto-selects; second stays unselected.
+	job1, err := svc.Generate(ctx, genDraft.ID, GenerateInput{
+		Kind:    domain.MediaKindImage,
+		Prompt:  "First generated image",
+		AltText: "First alt",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate first: %v", err)
+	}
+	firstGen := waitForAsset(t, svc, job1.Asset.ID)
+	if firstGen.Status != domain.MediaStatusReady || !firstGen.Selected {
+		t.Fatalf("first generated asset: status=%s selected=%v, want ready/true", firstGen.Status, firstGen.Selected)
+	}
+	pubMedia, err := svc.LoadPublishMedia(ctx, genDraft.ID)
+	if err != nil || len(pubMedia) != 1 || pubMedia[0].AssetID != firstGen.ID {
+		t.Fatalf("LoadPublishMedia after first generate: len=%d err=%v", len(pubMedia), err)
+	}
+
+	job2, err := svc.Generate(ctx, genDraft.ID, GenerateInput{
+		Kind:   domain.MediaKindImage,
+		Prompt: "Second generated image",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate second: %v", err)
+	}
+	secondGen := waitForAsset(t, svc, job2.Asset.ID)
+	if secondGen.Status != domain.MediaStatusReady || secondGen.Selected {
+		t.Fatalf("second generated asset: status=%s selected=%v, want ready/false", secondGen.Status, secondGen.Selected)
+	}
+
+	// 2. Upload: first uploaded image auto-selects; second stays unselected.
+	rawPNG := testPNGBytes(t)
+
+	up1, err := svc.Upload(ctx, upDraft.ID, rawPNG, domain.MediaKindImage, "Uploaded alt", "bob")
+	if err != nil {
+		t.Fatalf("Upload first: %v", err)
+	}
+	if !up1.Selected {
+		t.Fatal("expected first uploaded asset to be auto-selected")
+	}
+	pubUp, err := svc.LoadPublishMedia(ctx, upDraft.ID)
+	if err != nil || len(pubUp) != 1 || pubUp[0].AssetID != up1.ID {
+		t.Fatalf("LoadPublishMedia after first upload: len=%d err=%v", len(pubUp), err)
+	}
+
+	up2, err := svc.Upload(ctx, upDraft.ID, rawPNG, domain.MediaKindImage, "Second upload", "bob")
+	if err != nil {
+		t.Fatalf("Upload second: %v", err)
+	}
+	if up2.Selected {
+		t.Fatal("expected second uploaded asset to remain unselected when one is already selected")
+	}
+}
