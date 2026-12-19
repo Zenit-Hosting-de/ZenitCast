@@ -170,7 +170,7 @@ func normalizeMetaImageURL(raw string) (string, error) {
 		return "", nil
 	}
 	if hasControlChar(trimmed) {
-		return "", errors.New("Steuerzeichen sind nicht erlaubt")
+		return "", errors.New("die Bild-URL darf keine Steuerzeichen enthalten")
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
