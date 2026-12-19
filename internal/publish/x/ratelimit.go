@@ -49,7 +49,7 @@ func (t *RateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error
 		base = defaultTransport()
 	}
 	resp, err := base.RoundTrip(req)
-	if err != nil || resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "" {
+	if err != nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests || resp.Header == nil || resp.Header.Get("Retry-After") != "" {
 		return resp, err
 	}
 	now := time.Now
@@ -81,12 +81,18 @@ func unixHeader(v string) (time.Time, bool) {
 	if err != nil || n < 1e9 {
 		return time.Time{}, false
 	}
+	if n > 1e12 {
+		return time.UnixMilli(n), true
+	}
 	return time.Unix(n, 0), true
 }
 
 func clamp(d time.Duration) time.Duration {
 	if d < time.Second {
 		return time.Second
+	}
+	if d > publish.MaxRetryWait {
+		return publish.MaxRetryWait
 	}
 	return d
 }

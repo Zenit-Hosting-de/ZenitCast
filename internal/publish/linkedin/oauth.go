@@ -27,13 +27,15 @@ type Token struct {
 func (t Token) credentials(now time.Time, prev Credentials) Credentials {
 	c := Credentials{AccessToken: t.AccessToken, Scope: t.Scope}
 	if t.ExpiresIn > 0 {
-		at := now.Add(time.Duration(t.ExpiresIn) * time.Second).UTC()
+		secs := min(t.ExpiresIn, maxExpiresInSeconds)
+		at := now.Add(time.Duration(secs) * time.Second).UTC()
 		c.ExpiresAt = &at
 	}
 	if t.RefreshToken != "" {
 		c.RefreshToken = t.RefreshToken
 		if t.RefreshTokenExpiresIn > 0 {
-			at := now.Add(time.Duration(t.RefreshTokenExpiresIn) * time.Second).UTC()
+			secs := min(t.RefreshTokenExpiresIn, maxExpiresInSeconds)
+			at := now.Add(time.Duration(secs) * time.Second).UTC()
 			c.RefreshTokenExpiresAt = &at
 		}
 	} else {
@@ -69,6 +71,22 @@ func (c *Connector) AuthorizeURL(clientID, redirectURI, state string) string {
 	return c.authBase + "/oauth/v2/authorization?" + q.Encode()
 }
 
+// expandSecrets returns each non-empty secret along with its form-encoded
+// representation so echoed query-escaped values are redacted as well.
+func expandSecrets(secrets ...string) []string {
+	out := make([]string, 0, len(secrets)*2)
+	for _, s := range secrets {
+		if s == "" {
+			continue
+		}
+		out = append(out, s)
+		if enc := url.QueryEscape(s); enc != s {
+			out = append(out, enc)
+		}
+	}
+	return out
+}
+
 func (c *Connector) token(ctx context.Context, form url.Values, secrets ...string) (Token, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.authBase+"/oauth/v2/accessToken", strings.NewReader(form.Encode()))
 	if err != nil {
@@ -76,7 +94,7 @@ func (c *Connector) token(ctx context.Context, form url.Values, secrets ...strin
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var tok Token
-	if _, err := c.http.Do(req, &tok, secrets...); err != nil {
+	if _, err := c.http.Do(req, &tok, expandSecrets(secrets...)...); err != nil {
 		return Token{}, err
 	}
 	if tok.AccessToken == "" {
@@ -101,14 +119,82 @@ func (c *Connector) ExchangeCode(ctx context.Context, redirectURI, code string) 
 	return c.token(ctx, form, code, cfg.ClientSecret)
 }
 
+func (c *Connector) lockRefreshToken(token string) func() {
+	c.refreshLocksMu.Lock()
+	tl := c.refreshLocks[token]
+	if tl == nil {
+		tl = &tokenLock{}
+		c.refreshLocks[token] = tl
+	}
+	tl.refs++
+	c.refreshLocksMu.Unlock()
+
+	tl.mu.Lock()
+	return func() {
+		tl.mu.Unlock()
+		c.refreshLocksMu.Lock()
+		tl.refs--
+		if tl.refs == 0 {
+			delete(c.refreshLocks, token)
+		}
+		c.refreshLocksMu.Unlock()
+	}
+}
+
+func (c *Connector) lookupRotated(oldToken string, now time.Time) (Credentials, bool) {
+	c.rotatedMu.Lock()
+	defer c.rotatedMu.Unlock()
+	for k, r := range c.rotated {
+		if now.Sub(r.at) > rotatedTTL {
+			delete(c.rotated, k)
+		}
+	}
+	if r, ok := c.rotated[oldToken]; ok &&
+		(r.creds.ExpiresAt == nil || now.Add(refreshLeeway).Before(*r.creds.ExpiresAt)) {
+		return r.creds, true
+	}
+	return Credentials{}, false
+}
+
+func (c *Connector) storeRotated(oldToken string, creds Credentials, now time.Time) {
+	c.rotatedMu.Lock()
+	defer c.rotatedMu.Unlock()
+	c.rotated[oldToken] = rotation{creds: creds, at: now}
+	for len(c.rotated) > maxRotatedEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		first := true
+		for k, r := range c.rotated {
+			if first || r.at.Before(oldestAt) {
+				oldestKey, oldestAt, first = k, r.at, false
+			}
+		}
+		if first {
+			break
+		}
+		delete(c.rotated, oldestKey)
+	}
+}
+
 // RefreshToken renews the access token with the refresh token (available
-// to apps approved for programmatic refresh tokens). A rejected refresh
-// token (HTTP 400/401) is a permanent CodeAuth error: the account must be
-// reconnected.
+// to apps approved for programmatic refresh tokens). Concurrent refreshes
+// with the same refresh token are serialized and share one result. A
+// rejected refresh token (HTTP 400/401) is a permanent CodeAuth error: the
+// account must be reconnected.
 func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Credentials, error) {
+	return c.refreshToken(ctx, creds, "")
+}
+
+func (c *Connector) refreshToken(ctx context.Context, creds Credentials, staleAccess string) (Credentials, error) {
 	if creds.RefreshToken == "" {
 		return Credentials{}, publish.Permanent(publish.CodeAuth,
 			"Das LinkedIn-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
+	}
+	unlock := c.lockRefreshToken(creds.RefreshToken)
+	defer unlock()
+	now := c.now()
+	if nc, ok := c.lookupRotated(creds.RefreshToken, now); ok && (staleAccess == "" || nc.AccessToken != staleAccess) {
+		return nc, nil
 	}
 	cfg, err := c.clientConfig(ctx)
 	if err != nil {
@@ -129,7 +215,9 @@ func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Creden
 		}
 		return Credentials{}, err
 	}
-	return tok.credentials(c.now(), creds), nil
+	nc := tok.credentials(now, creds)
+	c.storeRotated(creds.RefreshToken, nc, now)
+	return nc, nil
 }
 
 // RefreshCredentials renews the account's tokens and returns the result to
@@ -155,6 +243,9 @@ var errACLForbidden = errors.New("organization roles not readable")
 // AdminOrganizations returns the ids of organizations the token's member
 // may post for (approved ADMINISTRATOR or CONTENT_ADMINISTRATOR roles).
 func (c *Connector) AdminOrganizations(ctx context.Context, accessToken string) ([]string, error) {
+	if strings.TrimSpace(accessToken) == "" {
+		return nil, publish.Permanent(publish.CodeAuth, "Für LinkedIn ist kein Zugriffstoken vorhanden. Verbinde das Konto neu.", nil)
+	}
 	s := &session{creds: Credentials{AccessToken: accessToken}, refreshed: true}
 	var resp struct {
 		Elements []struct {
@@ -194,6 +285,9 @@ func (c *Connector) AdminOrganizations(ctx context.Context, accessToken string) 
 
 // organizationName looks up the localized name; failures yield "".
 func (c *Connector) organizationName(ctx context.Context, accessToken, id string) string {
+	if !orgIDRe.MatchString(id) {
+		return ""
+	}
 	s := &session{creds: Credentials{AccessToken: accessToken}, refreshed: true}
 	var org struct {
 		LocalizedName string `json:"localizedName"`
@@ -231,6 +325,9 @@ func (c *Connector) BeginOAuth(ctx context.Context, settings json.RawMessage, re
 // checks that the member may post for the organization (when LinkedIn lets
 // the token read organization roles) and returns Credentials and Settings.
 func (c *Connector) CompleteOAuth(ctx context.Context, settings, _ json.RawMessage, redirectURI, code string) (publish.OAuthResult, error) {
+	if strings.TrimSpace(code) == "" {
+		return publish.OAuthResult{}, publish.Permanent(publish.CodeInvalidAccount, "Der Anmeldevorgang ist unvollständig. Verbinde das Konto erneut.", nil)
+	}
 	var st Settings
 	if err := (publish.Account{Settings: settings}).DecodeSettings(&st); err != nil {
 		return publish.OAuthResult{}, err

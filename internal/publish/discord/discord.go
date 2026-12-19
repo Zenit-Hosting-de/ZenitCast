@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -41,6 +42,15 @@ const (
 	ChannelTypeAnnouncement = "announcement"
 	ChannelTypeForum        = "forum"
 )
+
+// Non-blocking warning codes returned by ValidateFor.
+const (
+	IssueForumTooManyTags    = "forum-too-many-tags"
+	IssueCrosspostChannel    = "crosspost-not-announcement"
+	IssueEmbedTitleTruncated = "embed-title-truncated"
+)
+
+const maxForumTags = 5
 
 // CodeUncertain is the error code of a retry that is not sent because an
 // earlier attempt's request reached Discord without a usable answer: the
@@ -112,6 +122,7 @@ type Connector struct {
 var (
 	_ publish.Connector        = (*Connector)(nil)
 	_ publish.ConnectionTester = (*Connector)(nil)
+	_ publish.AccountValidator = (*Connector)(nil)
 )
 
 // New returns a Discord connector.
@@ -123,8 +134,9 @@ func New(o Options) *Connector {
 			o.HTTP = publish.DefaultHTTP()
 		}
 	}
-	if o.WebURL == "" {
-		o.WebURL = "https://discord.com"
+	webURL := strings.TrimRight(strings.TrimSpace(o.WebURL), "/")
+	if webURL == "" {
+		webURL = "https://discord.com"
 	}
 	apiBase := strings.TrimRight(strings.TrimSpace(o.APIBaseURL), "/")
 	if apiBase == "" {
@@ -133,7 +145,7 @@ func New(o Options) *Connector {
 	return &Connector{
 		http:           o.HTTP,
 		allowAnyHost:   o.AllowAnyHost,
-		webURL:         strings.TrimRight(o.WebURL, "/"),
+		webURL:         webURL,
 		apiBaseURL:     apiBase,
 		globalBotToken: o.GlobalBotToken,
 	}
@@ -161,6 +173,61 @@ func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
 		MaxVideoBytes: MaxFileBytes,
 		MaxAudioBytes: MaxFileBytes,
 	})...)
+	return issues
+}
+
+// CapabilitiesFor implements publish.AccountValidator. Discord capabilities do
+// not vary by account, so the static Capabilities() value is returned unchanged.
+func (c *Connector) CapabilitiesFor(context.Context, publish.Account) publish.Capabilities {
+	return c.Capabilities()
+}
+
+// ValidateFor implements publish.AccountValidator: runs static Validate and
+// appends non-blocking, account-specific warnings without requiring or
+// decrypting credentials.
+func (c *Connector) ValidateFor(_ context.Context, acc publish.Account, pc publish.PostContent) []publish.Issue {
+	issues := c.Validate(pc)
+	var st Settings
+	if err := acc.DecodeSettings(&st); err != nil {
+		return issues
+	}
+	chType := strings.ToLower(strings.TrimSpace(st.ChannelType))
+	if chType == ChannelTypeForum {
+		if tagCount := len(cleanTagIDs(st.ForumTagIDs)); tagCount > maxForumTags {
+			issues = append(issues, publish.Issue{
+				Code:    IssueForumTooManyTags,
+				Message: fmt.Sprintf("Für Discord-Forenbeiträge sind maximal %d Tags erlaubt; es sind %d ausgewählt.", maxForumTags, tagCount),
+			})
+		}
+	}
+	if st.AutoCrosspost && chType != "" && chType != ChannelTypeAnnouncement {
+		issues = append(issues, publish.Issue{
+			Code:    IssueCrosspostChannel,
+			Message: "Auto-Crosspost wirkt nur in Discord-Ankündigungskanälen.",
+		})
+	}
+	if st.UseEmbed {
+		omitTrailingLink := strings.TrimSpace(st.ChannelID) != "" &&
+			isHTTPURL(strings.TrimSpace(pc.LinkURL)) &&
+			strings.TrimSpace(st.CTALabel) != ""
+		rendered := renderEmbedText(pc, omitTrailingLink)
+		if idx := strings.IndexByte(rendered, '\n'); idx >= 0 {
+			first := strings.TrimSpace(rendered[:idx])
+			rest := strings.TrimSpace(rendered[idx+1:])
+			if first != "" && rest != "" && utf8.RuneCountInString(stripMarkdownHeading(first)) > maxEmbedTitle {
+				issues = append(issues, publish.Issue{
+					Code:    IssueEmbedTitleTruncated,
+					Message: fmt.Sprintf("Die erste Zeile überschreitet das Discord-Embed-Titellimit (%d Zeichen) und wird gekürzt.", maxEmbedTitle),
+				})
+			}
+		}
+	}
+	if l := strings.TrimSpace(pc.LinkURL); l != "" && !isHTTPURL(l) {
+		issues = append(issues, publish.Issue{
+			Code:    publish.IssueLink,
+			Message: "Der Link ist keine gültige http(s)-Adresse.",
+		})
+	}
 	return issues
 }
 
@@ -328,29 +395,30 @@ func (c *Connector) publishBot(ctx context.Context, token string, st Settings, p
 	if err != nil {
 		return publish.PublishResult{}, err
 	}
-	if msg.ID == "" {
+	msgID := strings.TrimSpace(msg.ID)
+	if msgID == "" {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Discord hat keine Nachrichten-ID zurückgegeben.", nil)
 	}
 
-	msgChannelID := msg.ChannelID
+	msgChannelID := strings.TrimSpace(msg.ChannelID)
 	if msgChannelID == "" {
 		msgChannelID = channelID
 	}
-	guildID := msg.GuildID
+	guildID := strings.TrimSpace(msg.GuildID)
 	if guildID == "" {
 		guildID = strings.TrimSpace(st.GuildID)
 	}
 
 	// Best-effort follow-up actions: never fail a completed publish.
 	if channelType == ChannelTypeAnnouncement && st.AutoCrosspost {
-		_ = client.CrosspostMessage(ctx, msgChannelID, msg.ID)
+		_ = client.CrosspostMessage(ctx, msgChannelID, msgID)
 	} else if channelType != ChannelTypeForum && st.AutoThread {
-		_, _ = client.StartThreadFromMessage(ctx, msgChannelID, msg.ID, buildThreadName(pc, st))
+		_, _ = client.StartThreadFromMessage(ctx, msgChannelID, msgID, buildThreadName(pc, st))
 	}
 
-	res := publish.PublishResult{ExternalID: msg.ID}
+	res := publish.PublishResult{ExternalID: msgID}
 	if guildID != "" && msgChannelID != "" {
-		res.URL = fmt.Sprintf("%s/channels/%s/%s/%s", c.webURL, guildID, msgChannelID, msg.ID)
+		res.URL = fmt.Sprintf("%s/channels/%s/%s/%s", c.webURL, guildID, msgChannelID, msgID)
 	}
 	return res, nil
 }
@@ -374,8 +442,8 @@ func (c *Connector) publishWebhook(ctx context.Context, acc publish.Account, pc 
 	payload := buildMessagePayload(pc, st, st.UseEmbed, false)
 	body, _ := json.Marshal(webhookExecuteBody{
 		MessagePayload: payload,
-		Username:       st.Username,
-		AvatarURL:      st.AvatarURL,
+		Username:       strings.TrimSpace(st.Username),
+		AvatarURL:      strings.TrimSpace(st.AvatarURL),
 	})
 	var req *http.Request
 	if len(pc.Media) == 0 {
@@ -406,9 +474,13 @@ func (c *Connector) publishWebhook(ctx context.Context, acc publish.Account, pc 
 				return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent,
 					fmt.Sprintf("Medienanhang %d überschreitet die maximale Dateigröße für Discord (25 MiB).", i+1), nil)
 			}
+			ct := strings.TrimSpace(m.ContentType())
+			if ct == "" {
+				ct = "application/octet-stream"
+			}
 			fh := make(textproto.MIMEHeader)
-			fh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files[%d]"; filename="%s"`, i, m.Filename(i)))
-			fh.Set("Content-Type", m.ContentType())
+			fh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files[%d]"; filename="%s"`, i, attachmentFilename(m, i)))
+			fh.Set("Content-Type", ct)
 			fp, ferr := mw.CreatePart(fh)
 			if ferr != nil {
 				return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", ferr)
@@ -440,17 +512,20 @@ func (c *Connector) publishWebhook(ctx context.Context, acc publish.Account, pc 
 	if err != nil {
 		return publish.PublishResult{}, err
 	}
-	if msg.ID == "" {
+	msgID := strings.TrimSpace(msg.ID)
+	if msgID == "" {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Discord hat keine Nachrichten-ID zurückgegeben.", nil)
 	}
-	res := publish.PublishResult{ExternalID: msg.ID}
-	if msg.GuildID == "" && msg.ChannelID != "" {
+	msgChannelID := strings.TrimSpace(msg.ChannelID)
+	msgGuildID := strings.TrimSpace(msg.GuildID)
+	res := publish.PublishResult{ExternalID: msgID}
+	if msgGuildID == "" && msgChannelID != "" {
 		// REST message objects normally omit guild_id; the webhook object
 		// carries it. Best effort: without it the result just has no URL.
-		msg.GuildID = c.webhookGuildID(ctx, &hookURL, secrets)
+		msgGuildID = c.webhookGuildID(ctx, &hookURL, secrets)
 	}
-	if msg.GuildID != "" && msg.ChannelID != "" {
-		res.URL = fmt.Sprintf("%s/channels/%s/%s/%s", c.webURL, msg.GuildID, msg.ChannelID, msg.ID)
+	if msgGuildID != "" && msgChannelID != "" {
+		res.URL = fmt.Sprintf("%s/channels/%s/%s/%s", c.webURL, msgGuildID, msgChannelID, msgID)
 	}
 	return res, nil
 }
@@ -468,7 +543,7 @@ func (c *Connector) webhookGuildID(ctx context.Context, u *url.URL, secrets []st
 	if _, err := c.http.Do(req, &wh, secrets...); err != nil {
 		return ""
 	}
-	return wh.GuildID
+	return strings.TrimSpace(wh.GuildID)
 }
 
 // TestConnection verifies either the Bot token and target channel permissions
@@ -496,10 +571,11 @@ func (c *Connector) TestConnection(ctx context.Context, acc publish.Account) (st
 	if _, err := c.http.Do(req, &wh, webhookSecrets(u, raw)...); err != nil {
 		return "", err
 	}
-	if wh.Name == "" {
+	whName := strings.TrimSpace(wh.Name)
+	if whName == "" {
 		return "Webhook erreichbar", nil
 	}
-	return fmt.Sprintf("Webhook „%s“ erreichbar", wh.Name), nil
+	return fmt.Sprintf("Webhook „%s“ erreichbar", whName), nil
 }
 
 func (c *Connector) testBotConnection(ctx context.Context, token string, st Settings) (string, error) {
@@ -516,7 +592,7 @@ func (c *Connector) testBotConnection(ctx context.Context, token string, st Sett
 	if err != nil {
 		return "", err
 	}
-	guildID := ch.GuildID
+	guildID := strings.TrimSpace(ch.GuildID)
 	if guildID == "" {
 		guildID = strings.TrimSpace(st.GuildID)
 	}
@@ -525,7 +601,7 @@ func (c *Connector) testBotConnection(ctx context.Context, token string, st Sett
 		if err != nil {
 			return "", err
 		}
-		member, err := client.GetGuildMember(ctx, guildID, user.ID)
+		member, err := client.GetGuildMember(ctx, guildID, strings.TrimSpace(user.ID))
 		if err != nil {
 			return "", err
 		}
@@ -540,10 +616,10 @@ func (c *Connector) testBotConnection(ctx context.Context, token string, st Sett
 				chType = ChannelTypeText
 			}
 		}
-		perms := ComputeChannelPermissions(guildID, user.ID, member.Roles, roles, ch)
+		perms := ComputeChannelPermissions(guildID, strings.TrimSpace(user.ID), member.Roles, roles, ch)
 		if !perms.CanSend {
 			missing := perms.MissingPermissions(chType)
-			chLabel := ch.Name
+			chLabel := strings.TrimSpace(ch.Name)
 			if chLabel == "" {
 				chLabel = channelID
 			}
@@ -558,8 +634,8 @@ func (c *Connector) testBotConnection(ctx context.Context, token string, st Sett
 	if botName == "" {
 		botName = "Bot"
 	}
-	if ch.Name != "" {
-		return fmt.Sprintf("Bot „%s“ verbunden mit #%s", botName, ch.Name), nil
+	if chName := strings.TrimSpace(ch.Name); chName != "" {
+		return fmt.Sprintf("Bot „%s“ verbunden mit #%s", botName, chName), nil
 	}
 	return fmt.Sprintf("Bot „%s“ verbunden", botName), nil
 }

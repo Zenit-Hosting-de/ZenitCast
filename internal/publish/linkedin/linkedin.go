@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
@@ -42,6 +43,15 @@ const (
 	DefaultScopes = "w_organization_social r_organization_social"
 	// refreshLeeway refreshes access tokens shortly before they expire.
 	refreshLeeway = 5 * time.Minute
+	// rotatedTTL is how long a refresh result is remembered so that
+	// concurrent calls holding the same refresh token reuse it instead of
+	// issuing duplicate refresh requests.
+	rotatedTTL = 2 * time.Hour
+	// maxRotatedEntries caps the in-memory rotation cache size.
+	maxRotatedEntries = 1000
+	// maxExpiresInSeconds caps server-supplied token lifetimes to prevent
+	// time.Duration overflow on bogus values (10 years).
+	maxExpiresInSeconds int64 = 10 * 365 * 24 * 3600
 )
 
 // Settings are the non-secret settings of a LinkedIn organization account.
@@ -110,6 +120,22 @@ type Connector struct {
 	apiBase    string
 	authBase   string
 	now        func() time.Time
+
+	refreshLocksMu sync.Mutex
+	refreshLocks   map[string]*tokenLock
+
+	rotatedMu sync.Mutex
+	rotated   map[string]rotation
+}
+
+type tokenLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type rotation struct {
+	creds Credentials
+	at    time.Time
 }
 
 var (
@@ -144,14 +170,16 @@ func New(o Options) *Connector {
 		o.Now = time.Now
 	}
 	return &Connector{
-		http:       o.HTTP,
-		client:     o.Client,
-		onRefresh:  o.OnRefresh,
-		scopes:     o.Scopes,
-		apiVersion: o.APIVersion,
-		apiBase:    strings.TrimRight(o.APIBaseURL, "/"),
-		authBase:   strings.TrimRight(o.AuthBaseURL, "/"),
-		now:        o.Now,
+		http:         o.HTTP,
+		client:       o.Client,
+		onRefresh:    o.OnRefresh,
+		scopes:       o.Scopes,
+		apiVersion:   o.APIVersion,
+		apiBase:      strings.TrimRight(o.APIBaseURL, "/"),
+		authBase:     strings.TrimRight(o.AuthBaseURL, "/"),
+		now:          o.Now,
+		refreshLocks: map[string]*tokenLock{},
+		rotated:      map[string]rotation{},
 	}
 }
 
@@ -196,6 +224,7 @@ var (
 	postURNRe    = regexp.MustCompile(`urn:li:(?:share|ugcPost):[0-9]+`)
 	shareURNRe   = regexp.MustCompile(`^urn:li:share:[0-9]+$`)
 	ugcPostURNRe = regexp.MustCompile(`^urn:li:ugcPost:[0-9]+$`)
+	imageURNRe   = regexp.MustCompile(`^urn:li:(?:image|digitalmediaAsset):[A-Za-z0-9._-]+$`)
 )
 
 // NormalizeOrganizationID accepts "123", "urn:li:organization:123" or
@@ -263,7 +292,11 @@ func (c *Connector) canRefresh(creds Credentials) bool {
 }
 
 func (c *Connector) refreshSession(ctx context.Context, s *session) error {
-	creds, err := c.RefreshToken(ctx, s.creds)
+	return c.refreshSessionExcluding(ctx, s, "")
+}
+
+func (c *Connector) refreshSessionExcluding(ctx context.Context, s *session, staleAccess string) error {
+	creds, err := c.refreshToken(ctx, s.creds, staleAccess)
 	if err != nil {
 		return err
 	}
@@ -272,9 +305,11 @@ func (c *Connector) refreshSession(ctx context.Context, s *session) error {
 	if c.onRefresh != nil {
 		res := publish.OAuthResult{Credentials: publish.MustJSON(creds), Settings: s.acc.Settings,
 			DisplayName: s.acc.DisplayName, ExpiresAt: creds.ExpiresAt}
-		// A failed save does not invalidate the new token: LinkedIn keeps
-		// the refresh token valid, so the next call can refresh again.
-		_ = c.onRefresh(ctx, s.acc, res)
+		// Persist rotated/renewed credentials even if the caller's context
+		// is canceled immediately after the token response.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_ = c.onRefresh(rctx, s.acc, res)
 	}
 	return nil
 }
@@ -284,8 +319,13 @@ func (c *Connector) refreshSession(ctx context.Context, s *session) error {
 func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery string, body any, out any, extra http.Header) (*publish.Response, error) {
 	var payload []byte
 	if body != nil {
-		payload, _ = json.Marshal(body)
+		var err error
+		payload, err = json.Marshal(body)
+		if err != nil {
+			return nil, publish.Permanent(publish.CodeInvalidContent, "Anfrageinhalt konnte nicht codiert werden.", nil)
+		}
 	}
+	var prevAccess string
 	for attempt := 0; ; attempt++ {
 		var rd io.Reader
 		if payload != nil {
@@ -295,20 +335,21 @@ func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery str
 		if err != nil {
 			return nil, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 		}
+		for k, v := range extra.Clone() {
+			req.Header[http.CanonicalHeaderKey(k)] = v
+		}
 		req.Header.Set("Authorization", "Bearer "+s.creds.AccessToken)
 		req.Header.Set("LinkedIn-Version", c.apiVersion)
 		req.Header.Set("X-Restli-Protocol-Version", "2.0.0")
 		if payload != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		for k, v := range extra {
-			req.Header[k] = v
-		}
-		resp, err := c.http.Do(req, out, s.creds.AccessToken, s.creds.RefreshToken)
+		resp, err := c.http.Do(req, out, s.creds.AccessToken, s.creds.RefreshToken, prevAccess)
 		var pe *publish.Error
 		if err != nil && attempt == 0 && !s.refreshed && asError(err, &pe) &&
 			pe.Status == http.StatusUnauthorized && c.canRefresh(s.creds) {
-			if rerr := c.refreshSession(ctx, s); rerr != nil {
+			prevAccess = s.creds.AccessToken
+			if rerr := c.refreshSessionExcluding(ctx, s, prevAccess); rerr != nil {
 				return nil, rerr
 			}
 			continue
@@ -350,15 +391,53 @@ type article struct {
 	Title  string `json:"title"`
 }
 
+// validUploadURL ensures we only send the Bearer token and image bytes to
+// LinkedIn upload/CDN hosts over HTTPS, or to the configured API base host
+// (allowing loopback http in tests).
+func (c *Connector) validUploadURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if base, berr := url.Parse(c.apiBase); berr == nil {
+		baseScheme := strings.ToLower(base.Scheme)
+		baseHost := strings.ToLower(base.Hostname())
+		if baseHost != "" && host == baseHost {
+			return scheme == "https" || (baseScheme == "http" && scheme == "http")
+		}
+	}
+	if scheme != "https" {
+		return false
+	}
+	return host == "linkedin.com" || strings.HasSuffix(host, ".linkedin.com") ||
+		host == "licdn.com" || strings.HasSuffix(host, ".licdn.com")
+}
+
 // uploadImage uses LinkedIn's official Images API (initializeUpload + PUT).
 func (c *Connector) uploadImage(ctx context.Context, s *session, m publish.MediaAttachment) (string, error) {
 	if m.Kind != "image" {
 		return "", publish.Permanent(publish.CodeInvalidContent,
 			fmt.Sprintf("LinkedIn unterstützt aktuell nur Bildanhänge per API (erhalten: %s).", m.Kind), nil)
 	}
+	ct := m.ContentType()
+	mimeBase := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	if !strings.HasPrefix(mimeBase, "image/") {
+		return "", publish.Permanent(publish.CodeInvalidContent,
+			"LinkedIn unterstützt für Bildanhänge nur image/*-MIME-Typen.", nil)
+	}
 	data, err := m.Bytes()
 	if err != nil {
+		var pe *publish.Error
+		if asError(err, &pe) && pe.Err != nil {
+			// Drop underlying os.PathError so local filesystem paths do not leak.
+			return "", publish.Permanent(pe.Code, pe.Message, nil)
+		}
 		return "", err
+	}
+	if len(data) == 0 {
+		return "", publish.Permanent(publish.CodeInvalidContent, "Der Medienanhang enthält keine Daten.", nil)
 	}
 	initReq := map[string]any{
 		"initializeUploadRequest": map[string]string{
@@ -374,19 +453,27 @@ func (c *Connector) uploadImage(ctx context.Context, s *session, m publish.Media
 	if _, err := c.do(ctx, s, http.MethodPost, "/rest/images?action=initializeUpload", initReq, &initResp, nil); err != nil {
 		return "", err
 	}
-	if initResp.Value.UploadURL == "" || initResp.Value.Image == "" {
+	uploadURL := strings.TrimSpace(initResp.Value.UploadURL)
+	imageURN := strings.TrimSpace(initResp.Value.Image)
+	if uploadURL == "" || imageURN == "" {
 		return "", publish.Permanent(publish.CodeInvalidResponse, "LinkedIn hat keine Upload-URL oder Bild-ID zurückgegeben.", nil)
 	}
-	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, initResp.Value.UploadURL, bytes.NewReader(data))
+	if !imageURNRe.MatchString(imageURN) {
+		return "", publish.Permanent(publish.CodeInvalidResponse, "LinkedIn hat eine ungültige Bild-ID zurückgegeben.", nil)
+	}
+	if !c.validUploadURL(uploadURL) {
+		return "", publish.Permanent(publish.CodeInvalidResponse, "LinkedIn-Upload-URL ist ungültig.", nil)
+	}
+	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, bytes.NewReader(data))
 	if err != nil {
 		return "", publish.Permanent(publish.CodeInvalidResponse, "LinkedIn-Upload-URL ist ungültig.", nil)
 	}
 	putReq.Header.Set("Authorization", "Bearer "+s.creds.AccessToken)
-	putReq.Header.Set("Content-Type", m.ContentType())
-	if _, err := c.http.Do(putReq, nil, s.creds.AccessToken, s.creds.RefreshToken); err != nil {
+	putReq.Header.Set("Content-Type", ct)
+	if _, err := c.http.Do(putReq, nil, s.creds.AccessToken, s.creds.RefreshToken, uploadURL); err != nil {
 		return "", err
 	}
-	return initResp.Value.Image, nil
+	return imageURN, nil
 }
 
 func (c *Connector) visibility(st Settings) string {
@@ -467,10 +554,13 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(resp.Body, &b)
-		urn = b.ID
+		urn = strings.TrimSpace(b.ID)
 	}
 	if urn == "" {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "LinkedIn hat keine Beitrags-ID zurückgegeben.", nil)
+	}
+	if !shareURNRe.MatchString(urn) && !ugcPostURNRe.MatchString(urn) {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "LinkedIn hat eine ungültige Beitrags-ID zurückgegeben.", nil)
 	}
 	return publish.PublishResult{ExternalID: urn, URL: PostURL(urn)}, nil
 }

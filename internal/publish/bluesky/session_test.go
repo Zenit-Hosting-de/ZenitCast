@@ -315,3 +315,160 @@ func TestDIDFallbackAndEmptyDIDRejected(t *testing.T) {
 		t.Fatalf("listRecords called %d times with empty DID", pds2.calls["com.atproto.repo.listRecords"])
 	}
 }
+
+func TestConcurrentSessionRefreshSerializesAndSharesToken(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		persisted int
+	)
+	opts := Options{OnSessionUpdate: func(_ context.Context, _ uuid.UUID, _ json.RawMessage) {
+		mu.Lock()
+		persisted++
+		mu.Unlock()
+	}}
+	creds := Credentials{Identifier: testHandle, AppPassword: appPassword, AccessJwt: jwt("expired", now.Add(-time.Minute)), RefreshJwt: refreshStart, DID: testDID}
+	c, acc, pds, _ := setup(t, setupOpts{creds: &creds, opts: opts})
+
+	const workers = 10
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := c.TestConnection(context.Background(), acc)
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent TestConnection: %v", err)
+		}
+	}
+	pds.mu.Lock()
+	refreshes, sessions := pds.refreshes, pds.sessions
+	pds.mu.Unlock()
+	if refreshes != 1 || sessions != 0 || persisted != 1 {
+		t.Fatalf("refreshes=%d sessions=%d persisted=%d, want 1/0/1", refreshes, sessions, persisted)
+	}
+}
+
+func TestWithSessionCanceledWhileWaitingOnLock(t *testing.T) {
+	c, acc, pds, _ := setup(t, setupOpts{})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- c.withSession(context.Background(), acc, mustConfig(t, c, acc), func(*authState) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fnCalled := false
+	err := c.withSession(ctx, acc, mustConfig(t, c, acc), func(*authState) error {
+		fnCalled = true
+		return nil
+	})
+	if !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeNetwork || !errors.Is(err, context.Canceled) {
+		close(release)
+		t.Fatalf("pre-canceled got err=%v, want transient CodeNetwork wrapping context.Canceled", err)
+	}
+	if fnCalled || pds.refreshes != 0 || pds.sessions != 0 {
+		close(release)
+		t.Fatalf("pre-canceled fnCalled=%v refreshes=%d sessions=%d", fnCalled, pds.refreshes, pds.sessions)
+	}
+
+	// Context canceled while already blocked waiting for the session lock.
+	ctxWait, cancelWait := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelWait()
+	err = c.withSession(ctxWait, acc, mustConfig(t, c, acc), func(*authState) error {
+		fnCalled = true
+		return nil
+	})
+	close(release)
+	if firstErr := <-done; firstErr != nil {
+		t.Fatalf("first call: %v", firstErr)
+	}
+	if !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeNetwork || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting cancel got err=%v, want transient CodeNetwork wrapping context.DeadlineExceeded", err)
+	}
+	if fnCalled || pds.refreshes != 0 || pds.sessions != 0 {
+		t.Fatalf("waiting cancel fnCalled=%v refreshes=%d sessions=%d", fnCalled, pds.refreshes, pds.sessions)
+	}
+}
+
+func TestSecretRedactionAcrossEndpoints(t *testing.T) {
+	c, acc, pds, base := setup(t, setupOpts{})
+	access := pds.access
+	secretPW := "super-secret-app-pw"
+	secretRefresh := "super-secret-refresh-jwt"
+
+	// createSession echoing password in 401 body.
+	pds.mu.Lock()
+	pds.override["com.atproto.server.createSession"] = func(w http.ResponseWriter, _ *http.Request) {
+		xrpcError(w, http.StatusUnauthorized, fmt.Sprintf(`{"error":"AuthenticationRequired","message":"bad pw %s"}`, secretPW))
+	}
+	pds.mu.Unlock()
+	settings, _ := json.Marshal(Settings{ServiceURL: base})
+	_, err := c.Connect(context.Background(), settings, testHandle, secretPW)
+	noLeak(t, err, secretPW)
+
+	// createSession echoing password in inactive status.
+	pds.mu.Lock()
+	pds.override["com.atproto.server.createSession"] = func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"accessJwt": "a", "refreshJwt": "r", "did": testDID, "handle": testHandle, "active": false, "status": "suspended-" + secretPW})
+	}
+	pds.mu.Unlock()
+	_, err = c.Connect(context.Background(), settings, testHandle, secretPW)
+	noLeak(t, err, secretPW)
+
+	// refreshSession echoing refresh token in 400 body.
+	pds.mu.Lock()
+	pds.override["com.atproto.server.refreshSession"] = func(w http.ResponseWriter, _ *http.Request) {
+		xrpcError(w, http.StatusBadRequest, fmt.Sprintf(`{"error":"InvalidRequest","message":"bad refresh %s"}`, secretRefresh))
+	}
+	pds.mu.Unlock()
+	creds := Credentials{Identifier: testHandle, AppPassword: appPassword, AccessJwt: jwt("old", now.Add(-time.Minute)), RefreshJwt: secretRefresh, DID: testDID}
+	accRefresh := acc
+	accRefresh.ID = uuid.New()
+	accRefresh.Credentials, _ = json.Marshal(creds)
+	_, err = c.TestConnection(context.Background(), accRefresh)
+	noLeak(t, err, secretRefresh, appPassword)
+
+	// uploadBlob echoing access, refresh, and app password in 400 body.
+	pds.mu.Lock()
+	pds.override["com.atproto.repo.uploadBlob"] = func(w http.ResponseWriter, _ *http.Request) {
+		xrpcError(w, http.StatusBadRequest, fmt.Sprintf(`{"error":"InvalidBlob","message":"%s %s %s"}`, access, refreshStart, appPassword))
+	}
+	pds.mu.Unlock()
+	_, err = c.Publish(context.Background(), acc, publish.PostContent{
+		Text:  "img",
+		Media: []publish.MediaAttachment{{Kind: "image", MIMEType: "image/png", Data: []byte("png")}},
+	}, "redact-blob")
+	noLeak(t, err, access, refreshStart, appPassword)
+
+	// createRecord echoing access, refresh, and app password in 400 body.
+	pds.mu.Lock()
+	pds.override["com.atproto.repo.createRecord"] = func(w http.ResponseWriter, _ *http.Request) {
+		xrpcError(w, http.StatusBadRequest, fmt.Sprintf(`{"error":"InvalidRequest","message":"%s %s %s"}`, access, refreshStart, appPassword))
+	}
+	pds.mu.Unlock()
+	_, err = c.Publish(context.Background(), acc, publish.PostContent{Text: "hello"}, "redact-create")
+	noLeak(t, err, access, refreshStart, appPassword)
+
+	// NormalizeServiceURL must not leak embedded user:secret credentials.
+	_, err = NormalizeServiceURL("https://user:top-secret-url-pw@pds.example", DefaultService, false)
+	noLeak(t, err, "top-secret-url-pw")
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -389,5 +390,113 @@ func TestBuildMessagePayloadCTALinkDeduplication(t *testing.T) {
 	pJS := buildMessagePayload(jsPC, Settings{UseEmbed: true, CTALabel: "Klick"}, true, true)
 	if pJS.Embeds[0].URL != "" || !strings.Contains(pJS.Embeds[0].Description, "javascript:alert(1)") {
 		t.Fatalf("non-http link embed = %+v", pJS.Embeds[0])
+	}
+}
+
+func TestDiscordWhitespaceAndEmptyGuildChannelEdgeCases(t *testing.T) {
+	// Blank WebURL defaults to https://discord.com.
+	if got := New(Options{WebURL: "   "}).webURL; got != "https://discord.com" {
+		t.Fatalf("blank WebURL got %q", got)
+	}
+
+	// Whitespace-only ChannelID fails locally in bot mode.
+	cBlank, accBlank := setupBot(t, Settings{ChannelID: "   "}, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+	})
+	if _, err := cBlank.Publish(context.Background(), accBlank, publish.PostContent{Text: "x"}, "k"); publish.ErrorCode(err) != publish.CodeInvalidAccount {
+		t.Fatalf("whitespace channelId: %v", err)
+	}
+
+	// Padded IDs in settings and response are trimmed for the resulting URL.
+	cTrim, accTrim := setupBot(t, Settings{GuildID: "  " + testGuildID + "  ", ChannelID: "  " + testChannelID + "  "}, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/channels/"+testChannelID+"/messages" {
+			t.Errorf("untrimmed path %q", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"id":" ` + testMsgID + ` ","channel_id":"   ","guild_id":"   "}`))
+	})
+	res, err := cTrim.Publish(context.Background(), accTrim, publish.PostContent{Text: "Hi"}, "k")
+	wantURL := "https://discord.com/channels/" + testGuildID + "/" + testChannelID + "/" + testMsgID
+	if err != nil || res.ExternalID != testMsgID || res.URL != wantURL {
+		t.Fatalf("res=%+v err=%v wantURL=%q", res, err, wantURL)
+	}
+
+	// Empty GuildID succeeds without URL.
+	cNoGuild, accNoGuild := setupBot(t, Settings{ChannelID: testChannelID}, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"` + testMsgID + `","channel_id":"` + testChannelID + `"}`))
+	})
+	res, err = cNoGuild.Publish(context.Background(), accNoGuild, publish.PostContent{Text: "Hi"}, "k")
+	if err != nil || res.ExternalID != testMsgID || res.URL != "" {
+		t.Fatalf("no guild: res=%+v err=%v", res, err)
+	}
+
+	// TestConnectionBot with whitespace-only ch.GuildID falls back to trimmed st.GuildID.
+	var sawRoles, sawMember bool
+	cTest, accTest := setupBot(t, Settings{GuildID: " " + testGuildID + " ", ChannelID: " " + testChannelID + " "}, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/users/@me":
+			_, _ = w.Write([]byte(`{"id":" ` + testBotUserID + ` ","username":" ZenitBot "}`))
+		case "/channels/" + testChannelID:
+			_, _ = w.Write([]byte(`{"id":"` + testChannelID + `","guild_id":"   ","name":" news ","type":0}`))
+		case "/guilds/" + testGuildID + "/roles":
+			sawRoles = true
+			_, _ = w.Write([]byte(`[{"id":"` + testGuildID + `","name":"@everyone","permissions":"3072"}]`))
+		case "/guilds/" + testGuildID + "/members/" + testBotUserID:
+			sawMember = true
+			_, _ = w.Write([]byte(`{"roles":[]}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	msg, err := cTest.TestConnection(context.Background(), accTest)
+	if err != nil || !sawRoles || !sawMember || msg != "Bot „ZenitBot“ verbunden mit #news" {
+		t.Fatalf("msg=%q err=%v roles=%v member=%v", msg, err, sawRoles, sawMember)
+	}
+
+	// Webhook multi-image upload keeps sanitized filenames, alt-text, and trimmed username/avatarUrl.
+	var whPayload webhookExecuteBody
+	whFiles := map[string]string{}
+	whNames := map[string]string{}
+	cWH, accWH := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
+			t.Fatalf("parse multipart: %v", err)
+		}
+		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &whPayload); err != nil {
+			t.Fatalf("payload_json: %v", err)
+		}
+		for _, field := range []string{"files[0]", "files[1]"} {
+			f, hdr, err := r.FormFile(field)
+			if err != nil {
+				t.Fatalf("missing %s: %v", field, err)
+			}
+			b, _ := io.ReadAll(f)
+			_ = f.Close()
+			whFiles[field] = string(b)
+			whNames[field] = hdr.Filename
+		}
+		_, _ = w.Write([]byte(`{"id":" 999 ","channel_id":" 55 ","guild_id":" 77 "}`))
+	})
+	accWH.Settings = json.RawMessage(`{"username":"  Bot  ","avatarUrl":"  https://example.com/a.png  ","useEmbed":true}`)
+	res, err = cWH.Publish(context.Background(), accWH, publish.PostContent{
+		Text: "Multi\n\nHook",
+		Media: []publish.MediaAttachment{
+			{Kind: "image", MIMEType: "image/png", AltText: "Bild 1", Data: []byte("IMG1")},
+			{Kind: "image", MIMEType: "image/webp", AltText: "Bild 2", Data: []byte("IMG2")},
+		},
+	}, "k")
+	if err != nil || res.ExternalID != "999" || res.URL != "https://discord.com/channels/77/55/999" {
+		t.Fatalf("webhook res=%+v err=%v", res, err)
+	}
+	if whPayload.Username != "Bot" || whPayload.AvatarURL != "https://example.com/a.png" {
+		t.Fatalf("expected trimmed webhook metadata, got %+v", whPayload)
+	}
+	if len(whPayload.Attachments) != 2 || whNames["files[0]"] != whPayload.Attachments[0].Filename || whNames["files[1]"] != whPayload.Attachments[1].Filename {
+		t.Fatalf("webhook attachments/files mismatch: %+v names=%v", whPayload.Attachments, whNames)
+	}
+	if len(whPayload.Embeds) != 1 || whPayload.Embeds[0].Image == nil || whPayload.Embeds[0].Image.URL != "attachment://"+whPayload.Attachments[0].Filename {
+		t.Fatalf("webhook embed.Image mismatch: %+v", whPayload.Embeds)
+	}
+	if whFiles["files[0]"] != "IMG1" || whFiles["files[1]"] != "IMG2" {
+		t.Fatalf("webhook file contents mismatch: %v", whFiles)
 	}
 }

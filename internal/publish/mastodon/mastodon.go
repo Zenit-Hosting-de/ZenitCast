@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -38,9 +39,75 @@ const (
 	MaxLength               = 500
 	LinkLength              = 23
 	MaxMedia                = 4
+	maxAltTextRunes         = 1500
 	DefaultMediaPollEvery   = 2 * time.Second
 	DefaultMediaPollAttempt = 10
 )
+
+var (
+	mimeParamEscaper  = strings.NewReplacer("\\", "\\\\", `"`, `\"`, "\r", "", "\n", "")
+	headerLineCleaner = strings.NewReplacer("\r", "", "\n", "")
+)
+
+// truncateRunes trims leading/trailing whitespace and caps s to at most max
+// Unicode code points without splitting multi-byte UTF-8 sequences.
+func truncateRunes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if max <= 0 || s == "" {
+		return ""
+	}
+	n := 0
+	for i := range s {
+		if n == max {
+			return strings.TrimSpace(s[:i])
+		}
+		n++
+	}
+	return s
+}
+
+// isValidID rejects empty, dot-segment, or delimiter-bearing identifiers that
+// must not be interpolated into REST paths.
+func isValidID(id string) bool {
+	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/?#\\")
+}
+
+// redactError ensures none of secrets appear in err's message or wrapped cause
+// while preserving *publish.Error metadata (Kind, Code, Status, RetryAfter,
+// RetryAt).
+func redactError(err error, secrets ...string) error {
+	if err == nil || len(secrets) == 0 {
+		return err
+	}
+	var pe *publish.Error
+	if errors.As(err, &pe) {
+		msg := publish.Redact(pe.Message, secrets...)
+		var inner error
+		changed := msg != pe.Message
+		if pe.Err != nil {
+			orig := pe.Err.Error()
+			red := publish.Redact(orig, secrets...)
+			if red != orig {
+				inner = errors.New(red)
+				changed = true
+			} else {
+				inner = pe.Err
+			}
+		}
+		if !changed {
+			return err
+		}
+		cp := *pe
+		cp.Message = msg
+		cp.Err = inner
+		return &cp
+	}
+	orig := err.Error()
+	if red := publish.Redact(orig, secrets...); red != orig {
+		return errors.New(red)
+	}
+	return err
+}
 
 // DefaultScopes are requested when connecting an account.
 const DefaultScopes = "read:accounts read:statuses write:statuses"
@@ -263,10 +330,11 @@ func (c *Connector) session(acc publish.Account) (session, error) {
 	if err != nil {
 		return session{}, err
 	}
-	if creds.AccessToken == "" {
+	token := strings.TrimSpace(creds.AccessToken)
+	if token == "" {
 		return session{}, publish.Permanent(publish.CodeAuth, "Für das Mastodon-Konto ist kein Zugriffstoken hinterlegt.", nil)
 	}
-	return session{base: base, token: creds.AccessToken, settings: st}, nil
+	return session{base: base, token: token, settings: st}, nil
 }
 
 func (s session) request(ctx context.Context, method, path string, body []byte) (*http.Request, error) {
@@ -304,27 +372,29 @@ type statusBody struct {
 func (c *Connector) uploadMedia(ctx context.Context, s session, m publish.MediaAttachment, idx int) (string, error) {
 	data, err := m.Bytes()
 	if err != nil {
-		return "", err
+		return "", redactError(err, s.token)
 	}
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, m.Filename(idx)))
-	h.Set("Content-Type", m.ContentType())
+	filename := mimeParamEscaper.Replace(m.Filename(idx))
+	contentType := strings.TrimSpace(headerLineCleaner.Replace(m.ContentType()))
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, filename))
+	h.Set("Content-Type", contentType)
 	part, err := mw.CreatePart(h)
 	if err != nil {
-		return "", publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", err)
+		return "", publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", redactError(err, s.token))
 	}
 	if _, err := part.Write(data); err != nil {
-		return "", publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", err)
+		return "", publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", redactError(err, s.token))
 	}
-	if alt := strings.TrimSpace(m.AltText); alt != "" {
+	if alt := truncateRunes(m.AltText, maxAltTextRunes); alt != "" {
 		if err := mw.WriteField("description", alt); err != nil {
-			return "", publish.Permanent(publish.CodeInvalidContent, "Alt-Text konnte nicht vorbereitet werden.", err)
+			return "", publish.Permanent(publish.CodeInvalidContent, "Alt-Text konnte nicht vorbereitet werden.", redactError(err, s.token))
 		}
 	}
 	if err := mw.Close(); err != nil {
-		return "", publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht abgeschlossen werden.", err)
+		return "", publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht abgeschlossen werden.", redactError(err, s.token))
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.base+"/api/v2/media", &buf)
 	if err != nil {
@@ -337,20 +407,25 @@ func (c *Connector) uploadMedia(ctx context.Context, s session, m publish.MediaA
 	}
 	resp, err := c.http.Do(req, &media, s.token)
 	if err != nil {
-		return "", err
+		return "", redactError(err, s.token)
 	}
-	if media.ID == "" {
-		return "", publish.Permanent(publish.CodeInvalidResponse, "Mastodon hat keine Medien-ID zurückgegeben.", nil)
+	mediaID := strings.TrimSpace(media.ID)
+	if !isValidID(mediaID) {
+		return "", publish.Permanent(publish.CodeInvalidResponse, "Mastodon hat keine gültige Medien-ID zurückgegeben.", nil)
 	}
 	if resp.Status == http.StatusAccepted {
-		if err := c.waitForMedia(ctx, s, media.ID); err != nil {
-			return "", err
+		if err := c.waitForMedia(ctx, s, mediaID); err != nil {
+			return "", redactError(err, s.token)
 		}
 	}
-	return media.ID, nil
+	return mediaID, nil
 }
 
 func (c *Connector) waitForMedia(ctx context.Context, s session, mediaID string) error {
+	mediaID = strings.TrimSpace(mediaID)
+	if !isValidID(mediaID) {
+		return publish.Permanent(publish.CodeInvalidResponse, "Mastodon hat keine gültige Medien-ID zurückgegeben.", nil)
+	}
 	for i := 0; i < c.mediaPollTries; i++ {
 		if err := ctx.Err(); err != nil {
 			return publish.Transient(publish.CodeNetwork, "Warten auf Medienverarbeitung abgebrochen.", err)
@@ -366,7 +441,7 @@ func (c *Connector) waitForMedia(ctx context.Context, s session, mediaID string)
 		}
 		resp, err := c.http.Do(req, nil, s.token)
 		if err != nil {
-			return err
+			return redactError(err, s.token)
 		}
 		if resp.Status == http.StatusOK {
 			return nil
@@ -400,24 +475,9 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	}); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
-	var mediaIDs []string
-	for i, m := range pc.Media {
-		id, err := c.uploadMedia(ctx, s, m, i)
-		if err != nil {
-			return publish.PublishResult{}, err
-		}
-		mediaIDs = append(mediaIDs, id)
-	}
-	body, _ := json.Marshal(statusBody{Status: text, Visibility: s.settings.Visibility, Language: s.settings.Language, MediaIDs: mediaIDs})
-	req, err := s.request(ctx, http.MethodPost, "/api/v1/statuses", body)
-	if err != nil {
-		return publish.PublishResult{}, err
-	}
-	if idempotencyKey != "" {
-		req.Header.Set("Idempotency-Key", idempotencyKey)
-	}
 	// Past the instance's idempotency window the key no longer protects a
-	// retry: look for a status an earlier attempt created first.
+	// retry: look for a status an earlier attempt created before uploading
+	// media so we do not leak orphaned attachments or burn upload rate limits.
 	if at, ok := publish.AttemptFrom(ctx); ok && at.Number > 1 && !at.FirstAttemptAt.IsZero() &&
 		c.now().Sub(at.FirstAttemptAt) > idempotencyWindow {
 		res, found, err := c.findEarlier(ctx, s, text, at.FirstAttemptAt)
@@ -426,23 +486,45 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 			return res, nil
 		case publish.IsTransient(err):
 			// Posting now could duplicate the status; try again later.
-			return publish.PublishResult{}, err
+			return publish.PublishResult{}, redactError(err, s.token)
 		}
 		// Not found, or the lookup is refused for good (e.g. a token
 		// without read scopes): post.
 	}
-	var st status
-	if _, err := c.http.Do(req, &st, s.token); err != nil {
+	var mediaIDs []string
+	for i, m := range pc.Media {
+		id, err := c.uploadMedia(ctx, s, m, i)
+		if err != nil {
+			return publish.PublishResult{}, err
+		}
+		mediaIDs = append(mediaIDs, id)
+	}
+	body, _ := json.Marshal(statusBody{
+		Status:     text,
+		Visibility: strings.TrimSpace(s.settings.Visibility),
+		Language:   strings.TrimSpace(s.settings.Language),
+		MediaIDs:   mediaIDs,
+	})
+	req, err := s.request(ctx, http.MethodPost, "/api/v1/statuses", body)
+	if err != nil {
 		return publish.PublishResult{}, err
 	}
-	if st.ID == "" {
+	if key := strings.TrimSpace(idempotencyKey); key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	var st status
+	if _, err := c.http.Do(req, &st, s.token); err != nil {
+		return publish.PublishResult{}, redactError(err, s.token)
+	}
+	stID := strings.TrimSpace(st.ID)
+	if stID == "" {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Mastodon hat keine Status-ID zurückgegeben.", nil)
 	}
-	u := st.URL
+	u := strings.TrimSpace(st.URL)
 	if u == "" {
-		u = st.URI
+		u = strings.TrimSpace(st.URI)
 	}
-	return publish.PublishResult{ExternalID: st.ID, URL: u}, nil
+	return publish.PublishResult{ExternalID: stID, URL: u}, nil
 }
 
 // FetchMetrics reads favourites, reblogs and replies of a status as Likes,
@@ -452,7 +534,8 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 	if err != nil {
 		return nil, err
 	}
-	if externalID == "" || strings.ContainsAny(externalID, "/?#") {
+	externalID = strings.TrimSpace(externalID)
+	if !isValidID(externalID) {
 		return nil, publish.Permanent(publish.CodeNotFound, "Ungültige Status-ID.", nil)
 	}
 	req, err := s.request(ctx, http.MethodGet, "/api/v1/statuses/"+url.PathEscape(externalID), nil)
@@ -461,7 +544,7 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 	}
 	var st status
 	if _, err := c.http.Do(req, &st, s.token); err != nil {
-		return nil, err
+		return nil, redactError(err, s.token)
 	}
 	raw, _ := json.Marshal(map[string]int64{
 		"favourites_count": st.FavouritesCount,
@@ -506,9 +589,10 @@ func (c *Connector) verify(ctx context.Context, s session) (AccountInfo, error) 
 	}
 	var info AccountInfo
 	if _, err := c.http.Do(req, &info, s.token); err != nil {
-		return AccountInfo{}, err
+		return AccountInfo{}, redactError(err, s.token)
 	}
-	if info.ID == "" {
+	info.ID = strings.TrimSpace(info.ID)
+	if !isValidID(info.ID) {
 		return AccountInfo{}, publish.Permanent(publish.CodeInvalidResponse, "Mastodon hat kein Konto zurückgegeben.", nil)
 	}
 	return info, nil

@@ -213,3 +213,50 @@ func TestDefaultUserAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestOAuthHardening(t *testing.T) {
+	// Token error echoing returned access/refresh tokens is redacted and sanitized.
+	f := newFixture(t, oauthHandler(t, `{"error":"bad\n`+accessToken+` `+refreshToken+` `+clientSecret+` `+authCode+`","access_token":"`+accessToken+`","refresh_token":"`+refreshToken+`"}`))
+	settings := json.RawMessage(`{"subreddit":"zenit","userAgent":"` + userAgent + `"}`)
+	_, err := f.c.CompleteOAuth(context.Background(), settings, nil, redirect, authCode)
+	if publish.ErrorCode(err) != publish.CodeAuth {
+		t.Fatalf("err = %v, want CodeAuth", err)
+	}
+	assertNoSecret(t, err)
+	if strings.Contains(err.Error(), authCode) || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Fatalf("unsanitized error: %q", err.Error())
+	}
+
+	// ExchangeCode rejects invalid User-Agent before hitting network.
+	fNoNet := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected HTTP request with bad UA")
+	})
+	if _, err := fNoNet.c.ExchangeCode(context.Background(), "bad\nua", redirect, authCode); publish.ErrorCode(err) != publish.CodeInvalidAccount {
+		t.Fatalf("ExchangeCode bad UA: err = %v", err)
+	}
+
+	// BeginOAuth rejects invalid flair and trims valid flair.
+	if _, err := fNoNet.c.BeginOAuth(context.Background(), json.RawMessage(`{"subreddit":"zenit","userAgent":"`+userAgent+`","flairId":"bad id"}`), redirect, "s"); publish.ErrorCode(err) != publish.CodeInvalidAccount {
+		t.Fatalf("BeginOAuth bad flairId: err = %v", err)
+	}
+	b, err := fNoNet.c.BeginOAuth(context.Background(), json.RawMessage(`{"subreddit":"zenit","userAgent":"`+userAgent+`","flairId":" fl-1 ","flairText":" News "}`), redirect, "s")
+	if err != nil {
+		t.Fatalf("BeginOAuth valid flair: %v", err)
+	}
+	var st Settings
+	_ = json.Unmarshal(b.Settings, &st)
+	if st.FlairID != "fl-1" || st.FlairText != "News" {
+		t.Fatalf("flair not trimmed: %+v", st)
+	}
+
+	// CompleteOAuth rejects invalid flair before hitting network.
+	if _, err := fNoNet.c.CompleteOAuth(context.Background(), json.RawMessage(`{"subreddit":"zenit","userAgent":"`+userAgent+`","flairText":"bad\ntext"}`), nil, redirect, authCode); publish.ErrorCode(err) != publish.CodeInvalidAccount {
+		t.Fatalf("CompleteOAuth bad flairText: err = %v", err)
+	}
+
+	// Huge expires_in does not overflow into a past timestamp.
+	creds := Token{AccessToken: accessToken, ExpiresIn: 1 << 62}.credentials(t0, Credentials{})
+	if creds.ExpiresAt == nil || !creds.ExpiresAt.Equal(t0.Add(maxExpiresInSeconds*time.Second)) {
+		t.Fatalf("expires_in overflow: %v", creds.ExpiresAt)
+	}
+}

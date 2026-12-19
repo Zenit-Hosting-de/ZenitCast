@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -34,6 +36,14 @@ const (
 	MaxTitleLength = 300
 	// MaxBodyLength is Reddit's limit for self post text.
 	MaxBodyLength = 40000
+	// MaxUserAgentLength is the maximum accepted User-Agent header length.
+	MaxUserAgentLength = 256
+	// MaxFlairIDLength is the maximum accepted flair template ID length.
+	MaxFlairIDLength = 64
+	// MaxFlairTextLength is Reddit's maximum post flair text length (runes).
+	MaxFlairTextLength = 64
+	// maxErrorDetailRunes bounds sanitized platform error snippets.
+	maxErrorDetailRunes = 300
 	// DefaultAPIBaseURL is the OAuth API base.
 	DefaultAPIBaseURL = "https://oauth.reddit.com"
 	// DefaultAuthBaseURL serves the authorize and token endpoints.
@@ -255,29 +265,134 @@ func (c *Connector) CapabilitiesFor(context.Context, publish.Account) publish.Ca
 }
 
 var (
-	subredditRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_]{1,20}$`)
-	subredditURLRe = regexp.MustCompile(`reddit\.com/r/([A-Za-z0-9_]+)`)
-	fullnameRe     = regexp.MustCompile(`^t3_[a-z0-9]{1,13}$`)
-	idRe           = regexp.MustCompile(`^[a-z0-9]{1,13}$`)
+	subredditRe        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_]{1,20}$`)
+	profileSubredditRe = regexp.MustCompile(`^u_[A-Za-z0-9_-]{2,20}$`)
+	flairIDRe          = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	fullnameRe         = regexp.MustCompile(`^t3_[a-z0-9]{1,13}$`)
+	idRe               = regexp.MustCompile(`^[a-z0-9]{1,13}$`)
 )
+
+var redditHosts = map[string]bool{
+	"reddit.com":     true,
+	"www.reddit.com": true,
+	"old.reddit.com": true,
+	"new.reddit.com": true,
+	"np.reddit.com":  true,
+	"m.reddit.com":   true,
+	"sh.reddit.com":  true,
+}
+
+func parseSubredditURL(raw string) (string, bool, error) {
+	hasScheme := strings.Contains(raw, "://")
+	looksLikeURL := hasScheme
+	if !looksLikeURL {
+		lower := strings.ToLower(raw)
+		for host := range redditHosts {
+			if strings.HasPrefix(lower, host+"/") {
+				looksLikeURL = true
+				break
+			}
+		}
+	}
+	if !looksLikeURL {
+		return "", false, nil
+	}
+	if !hasScheme {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil {
+		return "", true, publish.Permanent(publish.CodeInvalidAccount, "Der Subreddit-Name ist ungültig.", nil)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", true, publish.Permanent(publish.CodeInvalidAccount, "Der Subreddit-Name ist ungültig.", nil)
+	}
+	if !redditHosts[strings.ToLower(u.Hostname())] {
+		return "", true, publish.Permanent(publish.CodeInvalidAccount, "Der Subreddit-Name ist ungültig.", nil)
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) != 2 || parts[1] == "" {
+		return "", true, publish.Permanent(publish.CodeInvalidAccount, "Der Subreddit-Name ist ungültig.", nil)
+	}
+	switch strings.ToLower(parts[0]) {
+	case "r":
+		return parts[1], true, nil
+	case "u", "user":
+		return "u_" + parts[1], true, nil
+	default:
+		return "", true, publish.Permanent(publish.CodeInvalidAccount, "Der Subreddit-Name ist ungültig.", nil)
+	}
+}
 
 // NormalizeSubreddit accepts "zenit", "r/zenit", "/r/zenit/" or
 // "https://www.reddit.com/r/zenit/" and returns "zenit". Profile subreddits
-// ("u_name") are accepted as well.
+// ("u_name", "u/name", or reddit.com/u/name URLs) are accepted as well.
 func NormalizeSubreddit(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
-	if m := subredditURLRe.FindStringSubmatch(raw); m != nil {
-		raw = m[1]
+	if parsed, isURL, err := parseSubredditURL(raw); isURL {
+		if err != nil {
+			return "", err
+		}
+		raw = parsed
+	} else {
+		raw = strings.Trim(raw, "/")
+		lower := strings.ToLower(raw)
+		switch {
+		case strings.HasPrefix(lower, "r/"):
+			raw = raw[2:]
+		case strings.HasPrefix(lower, "u/"):
+			raw = "u_" + raw[2:]
+		}
 	}
-	raw = strings.Trim(raw, "/")
-	raw = strings.TrimPrefix(raw, "r/")
-	if strings.HasPrefix(raw, "u/") {
-		raw = "u_" + strings.TrimPrefix(raw, "u/")
+	if strings.HasPrefix(raw, "u_") {
+		if !profileSubredditRe.MatchString(raw) {
+			return "", publish.Permanent(publish.CodeInvalidAccount, "Der Subreddit-Name ist ungültig.", nil)
+		}
+		return raw, nil
 	}
 	if !subredditRe.MatchString(raw) {
 		return "", publish.Permanent(publish.CodeInvalidAccount, "Der Subreddit-Name ist ungültig.", nil)
 	}
 	return raw, nil
+}
+
+// validateFlair validates optional account FlairID and FlairText settings.
+func validateFlair(st Settings) error {
+	if id := strings.TrimSpace(st.FlairID); id != "" {
+		if len(id) > MaxFlairIDLength || !flairIDRe.MatchString(id) {
+			return publish.Permanent(publish.CodeInvalidAccount, "Die Reddit-Flair-ID ist ungültig.", nil)
+		}
+	}
+	if txt := strings.TrimSpace(st.FlairText); txt != "" {
+		if utf8.RuneCountInString(txt) > MaxFlairTextLength {
+			return publish.Permanent(publish.CodeInvalidAccount, "Der Reddit-Flair-Text ist zu lang (max. 64 Zeichen).", nil)
+		}
+		for _, r := range txt {
+			if unicode.IsControl(r) {
+				return publish.Permanent(publish.CodeInvalidAccount, "Der Reddit-Flair-Text ist ungültig.", nil)
+			}
+		}
+	}
+	return nil
+}
+
+// sanitizeErrorDetail redacts secrets, collapses whitespace/control characters
+// and bounds length for UI and log safety.
+func sanitizeErrorDetail(s string, secrets ...string) string {
+	s = publish.Redact(s, secrets...)
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) > maxErrorDetailRunes {
+		return string(runes[:maxErrorDetailRunes]) + "…"
+	}
+	return s
 }
 
 // NormalizeFullname turns "abc123", "t3_abc123" into "t3_abc123".
@@ -321,7 +436,15 @@ func DefaultUserAgent(publicURL, version string) string {
 	if version == "" {
 		version = "dev"
 	}
-	return "web:" + uaToken(host) + ":zenitcast:" + uaToken(version)
+	hostToken := uaToken(host)
+	if len(hostToken) > 100 {
+		hostToken = hostToken[:100]
+	}
+	versionToken := uaToken(version)
+	if len(versionToken) > 64 {
+		versionToken = versionToken[:64]
+	}
+	return "web:" + hostToken + ":zenitcast:" + versionToken
 }
 
 func uaToken(s string) string {
@@ -334,19 +457,29 @@ func uaToken(s string) string {
 	}, s)
 }
 
+func validateUserAgent(ua string) (string, error) {
+	ua = strings.TrimSpace(ua)
+	if ua == "" {
+		return "", publish.Permanent(publish.CodeInvalidAccount,
+			"Für Reddit ist kein User-Agent hinterlegt (Format: plattform:app-id:version (by /u/name)).", nil)
+	}
+	if len(ua) > MaxUserAgentLength {
+		return "", publish.Permanent(publish.CodeInvalidAccount, "Der Reddit-User-Agent ist ungültig.", nil)
+	}
+	for i := 0; i < len(ua); i++ {
+		if ua[i] < 0x20 || ua[i] > 0x7e {
+			return "", publish.Permanent(publish.CodeInvalidAccount, "Der Reddit-User-Agent ist ungültig.", nil)
+		}
+	}
+	return ua, nil
+}
+
 func (c *Connector) resolveUserAgent(st Settings) (string, error) {
 	ua := strings.TrimSpace(st.UserAgent)
 	if ua == "" {
 		ua = c.userAgent
 	}
-	if ua == "" {
-		return "", publish.Permanent(publish.CodeInvalidAccount,
-			"Für Reddit ist kein User-Agent hinterlegt (Format: plattform:app-id:version (by /u/name)).", nil)
-	}
-	if strings.ContainsAny(ua, "\r\n") || len(ua) > 256 {
-		return "", publish.Permanent(publish.CodeInvalidAccount, "Der Reddit-User-Agent ist ungültig.", nil)
-	}
-	return ua, nil
+	return validateUserAgent(ua)
 }
 
 func (c *Connector) session(ctx context.Context, acc publish.Account) (*session, error) {
@@ -462,6 +595,9 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if issues := validate(p, pc); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
+	if err := validateFlair(st); err != nil {
+		return publish.PublishResult{}, err
+	}
 	s, err := c.session(ctx, acc)
 	if err != nil {
 		return publish.PublishResult{}, err
@@ -523,7 +659,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	u := d.URL
 	if p.Kind == KindLink || u == "" {
 		// For link posts data.url may be the linked page; use the permalink.
-		u = "https://www.reddit.com/comments/" + strings.TrimPrefix(name, "t3_") + "/"
+		u = "https://www.reddit.com/comments/" + url.PathEscape(strings.TrimPrefix(name, "t3_")) + "/"
 	}
 	return publish.PublishResult{ExternalID: name, URL: u}, nil
 }
@@ -547,7 +683,7 @@ func submitError(resp submitResponse, now time.Time, secrets ...string) error {
 	if msg != "" {
 		detail = code + ": " + msg
 	}
-	detail = publish.Redact(detail, secrets...)
+	detail = sanitizeErrorDetail(detail, secrets...)
 	switch code {
 	case "RATELIMIT":
 		pe := publish.Transient(publish.CodeRateLimit, "Reddit: Rate-Limit erreicht ("+detail+")", nil)
@@ -610,7 +746,7 @@ type postData struct {
 }
 
 func permalinkURL(p string) string {
-	if p == "" {
+	if p == "" || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
 		return ""
 	}
 	return "https://www.reddit.com" + p
@@ -641,7 +777,7 @@ func (c *Connector) findExisting(ctx context.Context, s *session, title string, 
 		}
 		u := permalinkURL(d.Permalink)
 		if u == "" {
-			u = "https://www.reddit.com/comments/" + d.ID + "/"
+			u = "https://www.reddit.com/comments/" + url.PathEscape(d.ID) + "/"
 		}
 		return publish.PublishResult{ExternalID: d.Name, URL: u}, true, nil
 	}

@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,8 +54,8 @@ const onUpdateTimeout = 10 * time.Second
 type sessionEntry struct {
 	id          uuid.UUID
 	elem        *list.Element
-	refs        int // protected by c.mu
-	mu          sync.Mutex
+	refs        int           // protected by c.mu
+	lock        chan struct{} // buffered size 1; serializes per-account session access
 	fingerprint string
 	state       *authState
 }
@@ -105,7 +104,7 @@ func (c *Connector) acquireEntry(id uuid.UUID) *sessionEntry {
 			el = prev
 		}
 	}
-	e := &sessionEntry{id: id, refs: 1}
+	e := &sessionEntry{id: id, refs: 1, lock: make(chan struct{}, 1)}
 	e.elem = c.sessionList.PushFront(e)
 	c.sessions[id] = e
 	return e
@@ -124,8 +123,15 @@ func (c *Connector) releaseEntry(e *sessionEntry) {
 func (c *Connector) withSession(ctx context.Context, acc publish.Account, cfg config, fn func(*authState) error) error {
 	e := c.acquireEntry(acc.ID)
 	defer c.releaseEntry(e)
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return publish.Transient(publish.CodeNetwork, "Anfrage an Bluesky abgebrochen.", err)
+	}
+	select {
+	case e.lock <- struct{}{}:
+	case <-ctx.Done():
+		return publish.Transient(publish.CodeNetwork, "Anfrage an Bluesky abgebrochen.", ctx.Err())
+	}
+	defer func() { <-e.lock }()
 
 	fp := fingerprint(cfg.base, cfg.creds)
 	if e.state == nil || e.fingerprint != fp {
@@ -192,8 +198,8 @@ func (c *Connector) renew(ctx context.Context, id uuid.UUID, s *authState) error
 	if c.onUpdate != nil {
 		blob, _ := json.Marshal(s.creds)
 		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onUpdateTimeout)
+		defer cancel()
 		c.onUpdate(uctx, id, blob)
-		cancel()
 	}
 	return nil
 }
@@ -211,7 +217,7 @@ func (c *Connector) createSession(ctx context.Context, base, identifier, passwor
 		}
 		return sessionResponse{}, err
 	}
-	return resp, checkSession(resp)
+	return resp, checkSession(resp, append(secrets, password)...)
 }
 
 func (c *Connector) refreshSession(ctx context.Context, base, refreshJwt string, secrets ...string) (sessionResponse, error) {
@@ -219,14 +225,14 @@ func (c *Connector) refreshSession(ctx context.Context, base, refreshJwt string,
 	if err := c.xrpc(ctx, http.MethodPost, base, "com.atproto.server.refreshSession", nil, nil, refreshJwt, &resp, secrets...); err != nil {
 		return sessionResponse{}, err
 	}
-	return resp, checkSession(resp)
+	return resp, checkSession(resp, append(secrets, refreshJwt)...)
 }
 
-func checkSession(resp sessionResponse) error {
+func checkSession(resp sessionResponse, secrets ...string) error {
 	if resp.Active != nil && !*resp.Active {
 		msg := "Das Bluesky-Konto ist nicht aktiv"
 		if resp.Status != "" {
-			msg += " (" + resp.Status + ")"
+			msg += " (" + publish.Redact(resp.Status, secrets...) + ")"
 		}
 		msg += "."
 		return publish.Permanent(publish.CodeAuth, msg, nil)
@@ -335,7 +341,7 @@ type rateLimitTransport struct{ next http.RoundTripper }
 
 func (t rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.next.RoundTrip(req)
-	if err == nil && resp.Header.Get("X-RateLimit-Reset") == "" {
+	if err == nil && resp != nil && resp.Header.Get("X-RateLimit-Reset") == "" {
 		if v := resp.Header.Get("RateLimit-Reset"); v != "" {
 			resp.Header.Set("X-RateLimit-Reset", v)
 		}

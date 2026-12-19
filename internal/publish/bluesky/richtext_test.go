@@ -102,3 +102,112 @@ func TestBuildRichTextEdgeCases(t *testing.T) {
 		t.Fatalf("full-width: %+v", rt.Facets)
 	}
 }
+
+func TestBuildRichTextUnicodeWhitespaceAndPunctuation(t *testing.T) {
+	in := "Grüße\u00A0aus\u00A0München:\u00A0„https://müller.de/straße/über“\u00A0und\u00A0#Größe!\u3000#ÄÖÜß…"
+	rt := BuildRichText(in, false)
+	want := []struct{ typ, text, val string }{
+		{FeatureLink, "https://müller.de/straße/über", "https://müller.de/straße/über"},
+		{FeatureTag, "#Größe", "Größe"},
+		{FeatureTag, "#ÄÖÜß", "ÄÖÜß"},
+	}
+	if len(rt.Facets) != len(want) {
+		t.Fatalf("facets = %+v", rt.Facets)
+	}
+	for i, w := range want {
+		f := rt.Facets[i]
+		got := facetText(rt.Text, f)
+		val := f.Features[0].URI
+		if f.Features[0].Type == FeatureTag {
+			val = f.Features[0].Tag
+		}
+		if f.Features[0].Type != w.typ || got != w.text || val != w.val {
+			t.Errorf("facet %d = %+v (%q), want %+v", i, f, got, w)
+		}
+	}
+	// Trailing ellipsis and German/English closing quotes are stripped from links.
+	for _, tc := range []struct{ in, want string }{
+		{"https://example.com/a…", "https://example.com/a"},
+		{"“https://example.com/b”", "https://example.com/b"},
+		{"«https://example.com/c»", "https://example.com/c"},
+		{"'https://example.com/d’", "https://example.com/d"},
+	} {
+		rt := BuildRichText(tc.in, false)
+		if len(rt.Facets) != 1 || rt.Facets[0].Features[0].URI != tc.want {
+			t.Errorf("link %q: facets = %+v, want %q", tc.in, rt.Facets, tc.want)
+		}
+	}
+}
+
+func TestBuildRichTextByteOffsetsWithEmojisAndUmlauts(t *testing.T) {
+	prefix := "👨‍👩‍👧‍👦🇩🇪👍🏽 Grüße für Größe! "
+	long := "https://example.com/pfad/für/e\u0301-über-einen-sehr-langen-artikel"
+	mid := " 👩‍💻 #Überprüfung "
+	tail := "#🚀rakete"
+	in := prefix + long + mid + tail
+
+	for _, shorten := range []bool{false, true} {
+		rt := BuildRichText(in, shorten)
+		if len(rt.Facets) != 3 {
+			t.Fatalf("shorten=%v facets=%+v", shorten, rt.Facets)
+		}
+		wantLinkText := long
+		if shorten {
+			wantLinkText = ShortenLink(long)
+		}
+		if got := facetText(rt.Text, rt.Facets[0]); got != wantLinkText {
+			t.Errorf("shorten=%v link text = %q, want %q", shorten, got, wantLinkText)
+		}
+		if rt.Facets[0].Index.ByteStart != len(prefix) {
+			t.Errorf("shorten=%v link byteStart = %d, want %d", shorten, rt.Facets[0].Index.ByteStart, len(prefix))
+		}
+		if rt.Facets[0].Features[0].URI != long {
+			t.Errorf("shorten=%v link uri = %q, want %q", shorten, rt.Facets[0].Features[0].URI, long)
+		}
+		if got := facetText(rt.Text, rt.Facets[1]); got != "#Überprüfung" || rt.Facets[1].Features[0].Tag != "Überprüfung" {
+			t.Errorf("shorten=%v tag1 = %q (%+v)", shorten, got, rt.Facets[1])
+		}
+		if got := facetText(rt.Text, rt.Facets[2]); got != "#🚀rakete" || rt.Facets[2].Features[0].Tag != "🚀rakete" {
+			t.Errorf("shorten=%v tag2 = %q (%+v)", shorten, got, rt.Facets[2])
+		}
+	}
+}
+
+func TestShortenLinkGraphemeClusters(t *testing.T) {
+	// 30 graphemes (29 ASCII + 1 decomposed é = 31 runes): must NOT be shortened.
+	exact := "https://ex.com/" + strings.Repeat("a", 14) + "e\u0301" + strings.Repeat("b", 7)
+	if got := ShortenLink(exact); strings.HasSuffix(got, "...") {
+		t.Fatalf("30-grapheme link was shortened: %q (graphemes=%d)", got, GraphemeLen(got))
+	}
+	// 31+ graphemes with combining mark right at cut boundary 27: must not split e\u0301.
+	withCombining := "https://ex.com/" + strings.Repeat("a", 19) + "e\u0301" + strings.Repeat("z", 10)
+	got := ShortenLink(withCombining)
+	want := "ex.com/" + strings.Repeat("a", 19) + "e\u0301..."
+	if got != want {
+		t.Fatalf("ShortenLink combining = %q, want %q", got, want)
+	}
+	// ZWJ family emoji at position 27 stays intact.
+	withZWJ := "https://ex.com/" + strings.Repeat("a", 19) + "👨‍👩‍👧‍👦" + "tail12345"
+	got = ShortenLink(withZWJ)
+	want = "ex.com/" + strings.Repeat("a", 19) + "👨‍👩‍👧‍👦..."
+	if got != want {
+		t.Fatalf("ShortenLink ZWJ = %q, want %q", got, want)
+	}
+}
+
+func TestBuildRichTextTagByteLimitAndKeycap(t *testing.T) {
+	// 30 subdivision flag emojis: 30 graphemes (<= 64) but 840 UTF-8 bytes (> 640),
+	// and unlike ZWJ sequences they contain no U+200D separator so tagRe captures the whole tag.
+	flag := "🏴\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F"
+	tooManyBytes := "#" + strings.Repeat(flag, 30)
+	if len(tooManyBytes)-1 <= maxTagBytes || GraphemeLen(tooManyBytes[1:]) > maxTagLength {
+		t.Fatalf("bad test setup: bytes=%d graphemes=%d", len(tooManyBytes)-1, GraphemeLen(tooManyBytes[1:]))
+	}
+	if rt := BuildRichText(tooManyBytes, false); len(rt.Facets) != 0 {
+		t.Fatalf("over-640-byte tag was faceted: %+v", rt.Facets)
+	}
+	// Keycap combining mark (U+20E3) terminates tag rather than being included.
+	if rt := BuildRichText("#a\u20E3 ok", false); len(rt.Facets) != 1 || rt.Facets[0].Features[0].Tag != "a" {
+		t.Fatalf("keycap terminator: %+v", rt.Facets)
+	}
+}

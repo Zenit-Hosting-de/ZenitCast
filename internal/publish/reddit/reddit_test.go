@@ -846,3 +846,139 @@ func TestSubmitErrorClampingRedactionAndRetryAt(t *testing.T) {
 		t.Fatalf("normal float: RetryAfter=%v RetryAt=%v", pe.RetryAfter, pe.RetryAt)
 	}
 }
+
+func TestNormalizeSubredditHardening(t *testing.T) {
+	valid := map[string]string{
+		"de":                                     "de",
+		"R/zenit":                                "zenit",
+		"U/zenit":                                "u_zenit",
+		"u/my-user":                              "u_my-user",
+		"u_" + strings.Repeat("a", 20):           "u_" + strings.Repeat("a", 20),
+		"reddit.com/r/Zenit_Hosting/":            "Zenit_Hosting",
+		"http://old.reddit.com/r/zenit":          "zenit",
+		"https://m.reddit.com/r/zenit/?sort=top": "zenit",
+		"https://sh.reddit.com/r/zenit/":         "zenit",
+		"https://WWW.REDDIT.COM/R/Zenit/":        "Zenit",
+		"https://www.reddit.com/u/zenit/":        "u_zenit",
+		"https://www.reddit.com/user/my-user/":   "u_my-user",
+		"https://www.reddit.com/r/u_my-user/":    "u_my-user",
+	}
+	for in, want := range valid {
+		got, err := NormalizeSubreddit(in)
+		if err != nil || got != want {
+			t.Errorf("NormalizeSubreddit(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	invalid := []string{
+		"https://evil.com/?q=reddit.com/r/zenit",
+		"https://evil.com/reddit.com/r/zenit",
+		"https://reddit.com.evil.com/r/zenit",
+		"https://reddit.com@evil.com/r/zenit",
+		"javascript:reddit.com/r/zenit",
+		"ftp://www.reddit.com/r/zenit",
+		"https://www.reddit.com/r/zenit/comments/abc/title/",
+		"https://www.reddit.com/r/zenit%2F..%2Fother/",
+		"https://www.reddit.com/r/zenit%0a/",
+		"https://www.reddit.com/r/zenit\nfoo",
+		"https://www.reddit.com/about/",
+		"zenit\nfoo",
+		"r/r/zenit",
+		"u_",
+		"u_a",
+		"u_" + strings.Repeat("a", 21),
+		"u_bad!name",
+		"https://www.reddit.com/r/",
+	}
+	for _, in := range invalid {
+		if got, err := NormalizeSubreddit(in); publish.ErrorCode(err) != publish.CodeInvalidAccount {
+			t.Errorf("NormalizeSubreddit(%q) = %q, %v; want CodeInvalidAccount", in, got, err)
+		}
+	}
+}
+
+func TestFlairValidation(t *testing.T) {
+	// Valid flair settings pass validation.
+	for _, st := range []Settings{
+		{},
+		{FlairID: "fl-1"},
+		{FlairID: "550e8400-e29b-41d4-a716-446655440000", FlairText: "Ankündigung 🇩🇪"},
+		{FlairID: strings.Repeat("a", MaxFlairIDLength), FlairText: strings.Repeat("ü", MaxFlairTextLength)},
+	} {
+		if err := validateFlair(st); err != nil {
+			t.Errorf("validateFlair(%+v) unexpected error: %v", st, err)
+		}
+	}
+	// Invalid flair settings are rejected in validateFlair and Publish without API calls.
+	invalid := []Settings{
+		{FlairID: "bad id"},
+		{FlairID: "a/b"},
+		{FlairID: "a\nb"},
+		{FlairID: strings.Repeat("a", MaxFlairIDLength+1)},
+		{FlairText: strings.Repeat("ü", MaxFlairTextLength+1)},
+		{FlairText: "line1\nline2"},
+		{FlairText: "bad\x00text"},
+		{FlairText: "bad\ttext"},
+	}
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected API call: %s %s", r.Method, r.URL)
+	})
+	exp := t0.Add(time.Hour)
+	for _, st := range invalid {
+		st.Subreddit = "zenit"
+		st.UserAgent = userAgent
+		acc := account(t, st, Credentials{AccessToken: accessToken, ExpiresAt: &exp, RefreshToken: refreshToken})
+		if _, err := f.c.Publish(context.Background(), acc, publish.PostContent{Text: "Title\nBody"}, ""); publish.ErrorCode(err) != publish.CodeInvalidAccount {
+			t.Errorf("Publish with flair (%q, %q): err = %v, want CodeInvalidAccount", st.FlairID, st.FlairText, err)
+		}
+	}
+}
+
+func TestUserAgentHardening(t *testing.T) {
+	// DefaultUserAgent stays within MaxUserAgentLength even for huge inputs.
+	hugeHost := "https://" + strings.Repeat("a", 300) + ".example.org"
+	hugeVersion := strings.Repeat("1", 200)
+	ua := DefaultUserAgent(hugeHost, hugeVersion)
+	if len(ua) > MaxUserAgentLength {
+		t.Fatalf("DefaultUserAgent len = %d, want <= %d", len(ua), MaxUserAgentLength)
+	}
+	if _, err := validateUserAgent(ua); err != nil {
+		t.Fatalf("DefaultUserAgent produced invalid UA %q: %v", ua, err)
+	}
+	for _, bad := range []string{
+		"",
+		"   ",
+		"a\rb",
+		"a\nb",
+		"a\tb",
+		"a\x00b",
+		"a\x7fb",
+		"app/1 (ü)",
+		strings.Repeat("x", MaxUserAgentLength+1),
+	} {
+		if _, err := validateUserAgent(bad); publish.ErrorCode(err) != publish.CodeInvalidAccount {
+			t.Errorf("validateUserAgent(%q): err = %v, want CodeInvalidAccount", bad, err)
+		}
+	}
+}
+
+func TestSanitizeErrorDetailAndPermalinkURL(t *testing.T) {
+	huge := "err\r\n" + accessToken + " " + strings.Repeat("ä", 400)
+	got := sanitizeErrorDetail(huge, accessToken)
+	if strings.Contains(got, accessToken) {
+		t.Fatalf("secret leaked: %q", got)
+	}
+	if strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("control chars remained: %q", got)
+	}
+	if !strings.HasSuffix(got, "…") || len([]rune(got)) != maxErrorDetailRunes+1 {
+		t.Fatalf("unexpected truncated detail len=%d: %q", len([]rune(got)), got)
+	}
+	if got := permalinkURL("/r/zenit/comments/abc/title/"); got != "https://www.reddit.com/r/zenit/comments/abc/title/" {
+		t.Fatalf("valid permalink = %q", got)
+	}
+	for _, bad := range []string{"", "//evil.com/x", "@evil.com/x", "https://evil.com/x"} {
+		if got := permalinkURL(bad); got != "" {
+			t.Errorf("permalinkURL(%q) = %q, want empty", bad, got)
+		}
+	}
+}

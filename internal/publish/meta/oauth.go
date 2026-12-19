@@ -95,8 +95,14 @@ func (c *Connector) Pages(ctx context.Context, cfg ClientConfig, userToken strin
 		"fields": {"id,name,access_token,instagram_business_account{id,username}"},
 		"limit":  {"100"},
 	}
-	proof := appSecretProof(cfg.ClientSecret, userToken)
+	var proof string
+	var redact []string
+	if cfg.ClientSecret != "" {
+		proof = appSecretProof(cfg.ClientSecret, userToken)
+		redact = []string{cfg.ClientSecret}
+	}
 	path := "/me/accounts"
+	prevAfter := ""
 	for i := 0; i < 10 && path != ""; i++ {
 		var resp struct {
 			Data   []Page `json:"data"`
@@ -107,15 +113,17 @@ func (c *Connector) Pages(ctx context.Context, cfg ClientConfig, userToken strin
 				Next string `json:"next"`
 			} `json:"paging"`
 		}
-		gc := graphCall{method: http.MethodGet, path: path, params: params, token: userToken, proof: proof}
+		gc := graphCall{method: http.MethodGet, path: path, params: params, token: userToken, proof: proof, redact: redact}
 		if _, err := c.do(ctx, gc, &resp); err != nil {
 			return nil, err
 		}
 		pages = append(pages, resp.Data...)
-		if resp.Paging.Next == "" || resp.Paging.Cursors.After == "" {
+		after := resp.Paging.Cursors.After
+		if resp.Paging.Next == "" || after == "" || after == prevAfter {
 			break
 		}
-		params.Set("after", resp.Paging.Cursors.After)
+		prevAfter = after
+		params.Set("after", after)
 	}
 	return pages, nil
 }

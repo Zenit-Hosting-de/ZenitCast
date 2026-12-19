@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,8 +43,8 @@ const (
 )
 
 type summary struct {
-	Summary struct {
-		TotalCount int64 `json:"total_count"`
+	Summary *struct {
+		TotalCount *int64 `json:"total_count"`
 	} `json:"summary"`
 }
 
@@ -51,7 +52,7 @@ func (c *Connector) pageMetrics(ctx context.Context, s session, id string) (*pub
 	var post struct {
 		ID     string `json:"id"`
 		Shares *struct {
-			Count int64 `json:"count"`
+			Count *int64 `json:"count"`
 		} `json:"shares"`
 		Reactions *summary `json:"reactions"`
 		Comments  *summary `json:"comments"`
@@ -63,19 +64,23 @@ func (c *Connector) pageMetrics(ctx context.Context, s session, id string) (*pub
 	raw := map[string]any{}
 	m := &publish.Metrics{}
 	// Facebook omits "shares" when a post was never shared.
-	shares := int64(0)
-	if post.Shares != nil {
-		shares = post.Shares.Count
+	switch {
+	case post.Shares == nil:
+		shares := int64(0)
+		m.Shares = &shares
+		raw["shares"] = shares
+	case post.Shares.Count != nil:
+		shares := *post.Shares.Count
+		m.Shares = &shares
+		raw["shares"] = shares
 	}
-	m.Shares = &shares
-	raw["shares"] = shares
-	if post.Reactions != nil {
-		v := post.Reactions.Summary.TotalCount
+	if post.Reactions != nil && post.Reactions.Summary != nil && post.Reactions.Summary.TotalCount != nil {
+		v := *post.Reactions.Summary.TotalCount
 		m.Likes = &v
 		raw["reactions"] = v
 	}
-	if post.Comments != nil {
-		v := post.Comments.Summary.TotalCount
+	if post.Comments != nil && post.Comments.Summary != nil && post.Comments.Summary.TotalCount != nil {
+		v := *post.Comments.Summary.TotalCount
 		m.Comments = &v
 		raw["comments"] = v
 	}
@@ -153,7 +158,13 @@ func (c *Connector) instagramMetrics(ctx context.Context, s session, id string) 
 // returned.
 func (c *Connector) insights(ctx context.Context, s session, id string, metrics []string) (map[string]int64, error) {
 	out := map[string]int64{}
-	if len(metrics) == 0 {
+	filtered := make([]string, 0, len(metrics))
+	for _, m := range metrics {
+		if t := strings.TrimSpace(m); t != "" {
+			filtered = append(filtered, t)
+		}
+	}
+	if len(filtered) == 0 {
 		return out, nil
 	}
 	var resp struct {
@@ -167,7 +178,7 @@ func (c *Connector) insights(ctx context.Context, s session, id string, metrics 
 			} `json:"total_value"`
 		} `json:"data"`
 	}
-	gc := s.call(http.MethodGet, "/"+id+"/insights", url.Values{"metric": {strings.Join(metrics, ",")}})
+	gc := s.call(http.MethodGet, "/"+id+"/insights", url.Values{"metric": {strings.Join(filtered, ",")}})
 	if _, err := c.do(ctx, gc, &resp); err != nil {
 		var pe *publish.Error
 		if publish.IsTransient(err) || (errors.As(err, &pe) && pe.Status == http.StatusUnauthorized) {
@@ -176,21 +187,35 @@ func (c *Connector) insights(ctx context.Context, s session, id string, metrics 
 		return out, nil
 	}
 	for _, d := range resp.Data {
-		var v json.RawMessage
-		switch {
-		case d.TotalValue != nil:
-			v = d.TotalValue.Value
-		case len(d.Values) > 0:
-			v = d.Values[len(d.Values)-1].Value
-		default:
+		if d.Name == "" {
 			continue
 		}
-		var n int64
-		if json.Unmarshal(v, &n) == nil && d.Name != "" {
-			out[d.Name] = n
+		if d.TotalValue != nil {
+			if n, ok := parseMetricInt(d.TotalValue.Value); ok {
+				out[d.Name] = n
+				continue
+			}
+		}
+		for i := len(d.Values) - 1; i >= 0; i-- {
+			if n, ok := parseMetricInt(d.Values[i].Value); ok {
+				out[d.Name] = n
+				break
+			}
 		}
 	}
 	return out, nil
+}
+
+func parseMetricInt(raw json.RawMessage) (int64, bool) {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		return 0, false
+	}
+	var n int64
+	if json.Unmarshal(b, &n) != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 func ptr(v int64) *int64 { return &v }

@@ -174,3 +174,43 @@ func TestRateLimitsRetryAtAndBound(t *testing.T) {
 		t.Fatal("earliest-expiring entry was not evicted")
 	}
 }
+
+func TestRateLimitsHeaderEdgeCases(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	// Non-finite X-Ratelimit-Remaining values are ignored.
+	for _, rem := range []string{"NaN", "+Inf", "-Inf"} {
+		if _, _, ok := parseRateHeaders(http.Header{"X-Ratelimit-Remaining": {rem}, "X-Ratelimit-Reset": {"30"}}); ok {
+			t.Errorf("parseRateHeaders accepted remaining=%q", rem)
+		}
+	}
+	// Non-finite X-Ratelimit-Reset values yield 0 (default wait used on exhaustion).
+	for _, rst := range []string{"NaN", "+Inf", "-Inf", "-5", "1000000"} {
+		if d := parseResetHeader(http.Header{"X-Ratelimit-Reset": {rst}}); d != 0 {
+			t.Errorf("parseResetHeader(%q) = %v, want 0", rst, d)
+		}
+	}
+	// Values between MaxRetryWait (7d) and 1e6 clamp to MaxRetryWait.
+	if d := parseResetHeader(http.Header{"X-Ratelimit-Reset": {"900000"}}); d != publish.MaxRetryWait {
+		t.Fatalf("parseResetHeader(900000) = %v, want %v", d, publish.MaxRetryWait)
+	}
+
+	// 429 with X-Ratelimit-Reset and no X-Ratelimit-Remaining uses X-Ratelimit-Reset.
+	r := newRateLimits()
+	e := r.observe("acc", http.Header{"X-Ratelimit-Reset": {"55"}}, now,
+		&publish.Error{Kind: publish.KindTransient, Code: publish.CodeRateLimit, Status: 429}).(*publish.Error)
+	if e.RetryAfter != 55*time.Second || !e.RetryAt.Equal(now.Add(55*time.Second)) {
+		t.Fatalf("429 reset-only: RetryAfter=%v RetryAt=%v", e.RetryAfter, e.RetryAt)
+	}
+	if d, _ := publish.RetryAfter(r.check("acc", now)); d != 55*time.Second {
+		t.Fatalf("account not blocked for 55s: %v", d)
+	}
+
+	// Oversized RetryAfter on 429 is clamped to MaxRetryWait.
+	r2 := newRateLimits()
+	e2 := r2.observe("acc2", nil, now,
+		&publish.Error{Kind: publish.KindTransient, Code: publish.CodeRateLimit, Status: 429, RetryAfter: 30 * 24 * time.Hour}).(*publish.Error)
+	if e2.RetryAfter != publish.MaxRetryWait || !e2.RetryAt.Equal(now.Add(publish.MaxRetryWait)) {
+		t.Fatalf("oversized RetryAfter: RetryAfter=%v RetryAt=%v", e2.RetryAfter, e2.RetryAt)
+	}
+}

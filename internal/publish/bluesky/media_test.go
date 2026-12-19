@@ -160,3 +160,150 @@ func TestImageSizeLimitAndOptionalAspectRatio(t *testing.T) {
 		t.Fatalf("expected aspectRatio omitted when height==0, got %s", raw)
 	}
 }
+
+func TestUploadBlobRejectsNullAndEmptyObject(t *testing.T) {
+	for _, body := range []string{`{}`, `{"blob":null}`, `{"blob":{}}`} {
+		t.Run(body, func(t *testing.T) {
+			pds := newFakePDS(t)
+			srv := httptest.NewServer(pds)
+			t.Cleanup(srv.Close)
+			pds.mu.Lock()
+			pds.override["com.atproto.repo.uploadBlob"] = func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}
+			pds.mu.Unlock()
+			settings, _ := json.Marshal(Settings{ServiceURL: srv.URL, DID: testDID, Handle: testHandle})
+			creds, _ := json.Marshal(Credentials{AccessJwt: pds.access, RefreshJwt: pds.refresh, DID: testDID, Handle: testHandle})
+			acc := publish.Account{Platform: "bluesky", Settings: settings, Credentials: creds}
+			conn := New(Options{AllowInsecureHTTP: true})
+
+			_, err := conn.Publish(context.Background(), acc, publish.PostContent{
+				Text:  "img",
+				Media: []publish.MediaAttachment{{Kind: "image", MIMEType: "image/png", Data: []byte("png")}},
+			}, "null-blob")
+			if publish.ErrorCode(err) != publish.CodeInvalidResponse || publish.IsTransient(err) {
+				t.Fatalf("body %s: err = %v, want permanent CodeInvalidResponse", body, err)
+			}
+		})
+	}
+}
+
+func TestLinkCardThumbMIMENormalizationAndAltTextTrimming(t *testing.T) {
+	var gotThumbCT string
+	prev := fakePreviewer{LinkCard{
+		Title:       "  Titel  ",
+		Description: "  Beschreibung  ",
+		Thumb:       []byte("\x89PNG"),
+		ThumbMIME:   "  IMAGE/JPEG; charset=binary ",
+	}}
+	c, acc, pds, _ := setup(t, setupOpts{opts: Options{Previewer: prev}})
+	pds.mu.Lock()
+	pds.override["com.atproto.repo.uploadBlob"] = func(w http.ResponseWriter, r *http.Request) {
+		gotThumbCT = r.Header.Get("Content-Type")
+		writeJSON(w, map[string]any{"blob": map[string]any{"$type": "blob", "ref": map[string]string{"$link": "bafkthumb"}, "mimeType": gotThumbCT, "size": 4}})
+	}
+	pds.mu.Unlock()
+
+	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Link", LinkURL: "https://ex.com/post"}, "thumb-mime"); err != nil {
+		t.Fatal(err)
+	}
+	if gotThumbCT != "image/jpeg" {
+		t.Fatalf("thumb Content-Type = %q, want %q", gotThumbCT, "image/jpeg")
+	}
+	ext := pds.createdBody.Record.Embed.External
+	if ext.Title != "Titel" || ext.Description != "Beschreibung" || len(ext.Thumb) == 0 {
+		t.Fatalf("external = %+v", ext)
+	}
+
+	// Invalid ThumbMIME ("image/") skips upload cleanly.
+	c.previewer = fakePreviewer{LinkCard{Title: "NoThumb", Thumb: []byte("x"), ThumbMIME: "image/"}}
+	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "No thumb", LinkURL: "https://ex.com/2"}, "no-thumb"); err != nil {
+		t.Fatal(err)
+	}
+	if len(pds.createdBody.Record.Embed.External.Thumb) != 0 {
+		t.Fatalf("expected empty thumb, got %s", pds.createdBody.Record.Embed.External.Thumb)
+	}
+
+	// Whitespace-only alt text: required empty string on images, omitted on video.
+	if _, err := c.Publish(context.Background(), acc, publish.PostContent{
+		Text:  "Img alt",
+		Media: []publish.MediaAttachment{{Kind: "image", MIMEType: "image/png", AltText: "   ", Data: []byte("png")}},
+	}, "img-alt"); err != nil {
+		t.Fatal(err)
+	}
+	rawImg, _ := json.Marshal(pds.createdBody.Record.Embed.Images[0])
+	if !strings.Contains(string(rawImg), `"alt":""`) {
+		t.Fatalf("image embed must include empty alt, got %s", rawImg)
+	}
+	if _, err := c.Publish(context.Background(), acc, publish.PostContent{
+		Text:  "Vid alt",
+		Media: []publish.MediaAttachment{{Kind: "video", MIMEType: "video/mp4", AltText: "  \t ", Data: []byte("mp4")}},
+	}, "vid-alt"); err != nil {
+		t.Fatal(err)
+	}
+	rawVid, _ := json.Marshal(pds.createdBody.Record.Embed)
+	if strings.Contains(string(rawVid), `"alt"`) {
+		t.Fatalf("video embed should omit empty alt, got %s", rawVid)
+	}
+}
+
+func TestBlobCacheReusesUploadedBlobsOnTokenRefresh(t *testing.T) {
+	c, acc, pds, _ := setup(t, setupOpts{})
+	expired := false
+	uploads := 0
+	pds.mu.Lock()
+	pds.override["com.atproto.repo.uploadBlob"] = func(w http.ResponseWriter, r *http.Request) {
+		uploads++
+		if uploads == 2 && !expired {
+			expired = true
+			xrpcError(w, http.StatusBadRequest, errExpired)
+			return
+		}
+		writeJSON(w, map[string]any{"blob": map[string]any{"$type": "blob", "ref": map[string]string{"$link": "bafkimg"}, "mimeType": "image/png", "size": 3}})
+	}
+	pds.mu.Unlock()
+
+	pc := publish.PostContent{
+		Text: "Two images",
+		Media: []publish.MediaAttachment{
+			{Kind: "image", MIMEType: "image/png", AltText: " eins ", Data: []byte("img1")},
+			{Kind: "image", MIMEType: "image/png", AltText: " zwei ", Data: []byte("img2")},
+		},
+	}
+	if _, err := c.Publish(context.Background(), acc, pc, "cache-media"); err != nil {
+		t.Fatalf("publish with refresh: %v", err)
+	}
+	// Image 1 uploaded once, image 2 failed once with ExpiredToken then succeeded once = 3 total (not 4).
+	if uploads != 3 || pds.refreshes != 1 {
+		t.Fatalf("uploads=%d refreshes=%d, want uploads=3 refreshes=1", uploads, pds.refreshes)
+	}
+	if imgs := pds.createdBody.Record.Embed.Images; len(imgs) != 2 || imgs[0].Alt != "eins" || imgs[1].Alt != "zwei" {
+		t.Fatalf("images = %+v", imgs)
+	}
+
+	// Link card thumb is also reused when createRecord hits ExpiredToken.
+	c.previewer = fakePreviewer{LinkCard{Title: "Card", Thumb: []byte("\x89PNG"), ThumbMIME: "image/png"}}
+	thumbUploads := 0
+	createExpired := false
+	pds.mu.Lock()
+	pds.override["com.atproto.repo.uploadBlob"] = func(w http.ResponseWriter, r *http.Request) {
+		thumbUploads++
+		writeJSON(w, map[string]any{"blob": map[string]any{"$type": "blob", "ref": map[string]string{"$link": "bafkthumb"}, "mimeType": "image/png", "size": 4}})
+	}
+	pds.override["com.atproto.repo.createRecord"] = func(w http.ResponseWriter, r *http.Request) {
+		if !createExpired {
+			createExpired = true
+			xrpcError(w, http.StatusUnauthorized, errExpired)
+			return
+		}
+		writeJSON(w, map[string]string{"uri": postURI, "cid": "bafy"})
+	}
+	pds.mu.Unlock()
+	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Card", LinkURL: "https://ex.com/card"}, "cache-thumb"); err != nil {
+		t.Fatalf("publish thumb with refresh: %v", err)
+	}
+	if thumbUploads != 1 || pds.refreshes != 2 {
+		t.Fatalf("thumbUploads=%d refreshes=%d, want thumbUploads=1 refreshes=2", thumbUploads, pds.refreshes)
+	}
+}

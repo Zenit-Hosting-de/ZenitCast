@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -97,6 +98,12 @@ func (t graphTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		Error *graphError `json:"error"`
 	}
 	if json.Unmarshal(body, &env) != nil || env.Error == nil {
+		if jsonSecretRe.Match(body) || metaTokenRe.Match(body) {
+			redacted := []byte(redactMetaText(string(body)))
+			resp.Body = io.NopCloser(bytes.NewReader(redacted))
+			resp.ContentLength = int64(len(redacted))
+			resp.Header.Del("Content-Length")
+		}
 		return resp, nil
 	}
 	ge := *env.Error
@@ -117,6 +124,7 @@ func (t graphTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if msg == "" {
 		msg = "Graph-API-Fehler"
 	}
+	msg = redactMetaText(msg)
 	if ge.Code != 0 {
 		msg = fmt.Sprintf("%s (#%d)", msg, ge.Code)
 	}
@@ -152,10 +160,27 @@ func usageRetryAfter(h http.Header) time.Duration {
 			maxMin = math.Max(maxMin, u.Minutes)
 		}
 	}
-	if maxMin <= 0 || maxMin > 24*60 {
+	if math.IsNaN(maxMin) || math.IsInf(maxMin, 0) || maxMin <= 0 || maxMin > 24*60 {
 		return 0
 	}
 	return time.Duration(maxMin * float64(time.Minute))
+}
+
+var (
+	jsonSecretRe = regexp.MustCompile(`(?i)"(access_token|pageAccessToken|client_secret|appsecret_proof|fb_exchange_token|refresh_token|id_token)"\s*:\s*"[^"]*"`)
+	metaTokenRe  = regexp.MustCompile(`\bEAA[A-Za-z0-9_-]{20,}\b`)
+	quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, `\"`, "\r", "", "\n", "")
+)
+
+// redactMetaText removes JSON-encoded Meta credentials and Graph API token
+// prefixes (EAA...) that publish.Redact's query/bearer patterns do not cover.
+func redactMetaText(s string) string {
+	if s == "" {
+		return s
+	}
+	s = jsonSecretRe.ReplaceAllString(s, `"$1":"`+publish.Redacted+`"`)
+	s = metaTokenRe.ReplaceAllString(s, publish.Redacted)
+	return s
 }
 
 // newHTTP builds the connector's publish.HTTP with graphTransport in front
@@ -186,6 +211,15 @@ type graphCall struct {
 	params url.Values
 	token  string
 	proof  string
+	redact []string // extra secrets to redact from errors (never sent)
+}
+
+func callSecrets(gc graphCall, extra []string) []string {
+	out := make([]string, 0, len(extra)+len(gc.redact)+2)
+	out = append(out, extra...)
+	out = append(out, gc.redact...)
+	out = append(out, gc.token, gc.proof)
+	return out
 }
 
 func (c *Connector) do(ctx context.Context, gc graphCall, out any, secrets ...string) (*publish.Response, error) {
@@ -215,8 +249,7 @@ func (c *Connector) do(ctx context.Context, gc graphCall, out any, secrets ...st
 	if gc.token != "" {
 		req.Header.Set("Authorization", "Bearer "+gc.token)
 	}
-	secrets = append(secrets, gc.token, gc.proof)
-	return c.http.Do(req, out, secrets...)
+	return c.http.Do(req, out, callSecrets(gc, secrets)...)
 }
 
 // doMultipart sends a multipart/form-data POST request to the Graph API with a
@@ -237,7 +270,7 @@ func (c *Connector) doMultipart(ctx context.Context, gc graphCall, field, filena
 		}
 	}
 	fh := make(textproto.MIMEHeader)
-	fh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, field, filename))
+	fh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, quoteEscaper.Replace(field), quoteEscaper.Replace(filename)))
 	fh.Set("Content-Type", contentType)
 	part, err := mw.CreatePart(fh)
 	if err != nil {
@@ -258,6 +291,5 @@ func (c *Connector) doMultipart(ctx context.Context, gc graphCall, field, filena
 	if gc.token != "" {
 		req.Header.Set("Authorization", "Bearer "+gc.token)
 	}
-	secrets = append(secrets, gc.token, gc.proof)
-	return c.http.Do(req, out, secrets...)
+	return c.http.Do(req, out, callSecrets(gc, secrets)...)
 }

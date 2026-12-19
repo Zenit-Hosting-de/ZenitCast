@@ -3,6 +3,7 @@ package reddit
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -134,6 +135,23 @@ func (r *rateLimits) check(key string, now time.Time) error {
 	return e
 }
 
+// parseResetHeader reads X-Ratelimit-Reset (seconds until the window resets),
+// ignoring non-finite or absurd values and clamping to publish.MaxRetryWait.
+func parseResetHeader(h http.Header) time.Duration {
+	if h == nil {
+		return 0
+	}
+	s, err := strconv.ParseFloat(strings.TrimSpace(h.Get("X-Ratelimit-Reset")), 64)
+	if err != nil || math.IsNaN(s) || math.IsInf(s, 0) || s <= 0 || s >= 1e6 {
+		return 0
+	}
+	d := time.Duration(s * float64(time.Second))
+	if d > publish.MaxRetryWait {
+		return publish.MaxRetryWait
+	}
+	return d
+}
+
 // parseRateHeaders reads X-Ratelimit-Remaining and X-Ratelimit-Reset
 // (seconds until the window resets).
 func parseRateHeaders(h http.Header) (remaining float64, reset time.Duration, ok bool) {
@@ -145,13 +163,10 @@ func parseRateHeaders(h http.Header) (remaining float64, reset time.Duration, ok
 		return 0, 0, false
 	}
 	f, err := strconv.ParseFloat(rem, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, 0, false
 	}
-	if s, err := strconv.ParseFloat(strings.TrimSpace(h.Get("X-Ratelimit-Reset")), 64); err == nil && s > 0 && s < 1e6 {
-		reset = time.Duration(s * float64(time.Second))
-	}
-	return f, reset, true
+	return f, parseResetHeader(h), true
 }
 
 // observe records the rate-limit headers of a response and adjusts err:
@@ -182,8 +197,14 @@ func (r *rateLimits) observe(key string, h http.Header, now time.Time, err error
 	}
 	switch {
 	case pe.Status == http.StatusTooManyRequests:
-		if pe.RetryAfter <= 0 {
+		if pe.RetryAfter > publish.MaxRetryWait {
+			pe.RetryAfter = publish.MaxRetryWait
+			pe.RetryAt = now.Add(pe.RetryAfter)
+		} else if pe.RetryAfter <= 0 {
 			pe.RetryAfter = reset
+			if pe.RetryAfter <= 0 {
+				pe.RetryAfter = parseResetHeader(h)
+			}
 			if pe.RetryAfter <= 0 {
 				pe.RetryAfter = defaultRateLimitWait
 			}

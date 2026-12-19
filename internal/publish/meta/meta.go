@@ -40,7 +40,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -68,6 +67,7 @@ const (
 		"instagram_basic,instagram_content_publish,instagram_manage_insights,business_management"
 	DefaultContainerPollInterval = 2 * time.Second
 	DefaultContainerPollAttempts = 10
+	DefaultContainerPollTimeout  = 2 * time.Minute
 )
 
 // Account targets.
@@ -157,27 +157,29 @@ type Options struct {
 	// FetchMetrics. Set to an empty non-nil slice to skip insights.
 	PageMetrics      []string
 	InstagramMetrics []string
-	// ContainerPollInterval and ContainerPollAttempts control waiting for
-	// an Instagram media container to become FINISHED.
+	// ContainerPollInterval, ContainerPollAttempts and ContainerPollTimeout
+	// control waiting for an Instagram media container to become FINISHED.
 	ContainerPollInterval time.Duration
 	ContainerPollAttempts int
+	ContainerPollTimeout  time.Duration
 	// Sleep waits between container polls, default a context-aware timer.
 	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 // Connector talks to the Graph API. Safe for concurrent use.
 type Connector struct {
-	http       *publish.HTTP
-	client     func(ctx context.Context) (ClientConfig, error)
-	scopes     string
-	version    string
-	graphBase  string
-	dialogBase string
-	pageMet    []string
-	igMet      []string
-	pollEvery  time.Duration
-	pollTries  int
-	sleep      func(ctx context.Context, d time.Duration) error
+	http        *publish.HTTP
+	client      func(ctx context.Context) (ClientConfig, error)
+	scopes      string
+	version     string
+	graphBase   string
+	dialogBase  string
+	pageMet     []string
+	igMet       []string
+	pollEvery   time.Duration
+	pollTries   int
+	pollTimeout time.Duration
+	sleep       func(ctx context.Context, d time.Duration) error
 }
 
 var (
@@ -222,25 +224,35 @@ func New(o Options) *Connector {
 	if o.ContainerPollAttempts <= 0 {
 		o.ContainerPollAttempts = DefaultContainerPollAttempts
 	}
+	if o.ContainerPollTimeout <= 0 {
+		o.ContainerPollTimeout = DefaultContainerPollTimeout
+	}
 	if o.Sleep == nil {
 		o.Sleep = sleepCtx
 	}
 	return &Connector{
-		http:       newHTTP(o.HTTPOptions),
-		client:     o.Client,
-		scopes:     o.Scopes,
-		version:    o.GraphVersion,
-		graphBase:  strings.TrimRight(o.GraphBaseURL, "/"),
-		dialogBase: strings.TrimRight(o.DialogBaseURL, "/"),
-		pageMet:    o.PageMetrics,
-		igMet:      o.InstagramMetrics,
-		pollEvery:  o.ContainerPollInterval,
-		pollTries:  o.ContainerPollAttempts,
-		sleep:      o.Sleep,
+		http:        newHTTP(o.HTTPOptions),
+		client:      o.Client,
+		scopes:      o.Scopes,
+		version:     o.GraphVersion,
+		graphBase:   strings.TrimRight(o.GraphBaseURL, "/"),
+		dialogBase:  strings.TrimRight(o.DialogBaseURL, "/"),
+		pageMet:     o.PageMetrics,
+		igMet:       o.InstagramMetrics,
+		pollEvery:   o.ContainerPollInterval,
+		pollTries:   o.ContainerPollAttempts,
+		pollTimeout: o.ContainerPollTimeout,
+		sleep:       o.Sleep,
 	}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d <= 0 {
+		return nil
+	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
@@ -323,7 +335,14 @@ func validatePage(pc publish.PostContent, caps publish.Capabilities) []publish.I
 	issues = append(issues, mediaIssues...)
 	if len(pc.Media) == 1 && len(mediaIssues) == 0 {
 		m := pc.Media[0]
-		if len(m.Data) == 0 && publish.ValidLink(strings.TrimSpace(m.Path), false) {
+		path := strings.TrimSpace(m.Path)
+		switch {
+		case len(m.Data) == 0 && path == "":
+			issues = append(issues, publish.Issue{
+				Code:    IssueMediaInvalid,
+				Message: "Der Medienanhang für Facebook enthält weder Dateidaten noch einen Dateipfad. Lade eine Bild- oder Videodatei hoch.",
+			})
+		case len(m.Data) == 0 && publish.ValidLink(path, false):
 			issues = append(issues, publish.Issue{
 				Code:    IssueMediaInvalid,
 				Message: "Facebook-Seiten benötigen binäre Mediendaten für den Upload (keine reine URL). Lade die Datei hoch oder stelle Data bereit.",
@@ -353,10 +372,18 @@ func validateInstagram(pc publish.PostContent, st Settings) []publish.Issue {
 		issues = append(issues, mediaIssues...)
 		if len(pc.Media) == 1 && len(mediaIssues) == 0 {
 			m := pc.Media[0]
-			if !publish.ValidLink(strings.TrimSpace(m.Path), true) {
-				msg := "Instagram akzeptiert keine direkten Datei-Uploads (Rohdaten), sondern benötigt eine öffentliche https-URL für Bild- oder Reel-Uploads."
-				if len(m.Data) > 0 {
+			path := strings.TrimSpace(m.Path)
+			if !publish.ValidLink(path, true) {
+				var msg string
+				switch {
+				case len(m.Data) > 0:
 					msg = "Instagram unterstützt keinen direkten Upload von Rohdaten. Stelle stattdessen eine öffentliche https-URL bereit (für Binär-Uploads nutze eine Facebook-Seite)."
+				case path == "":
+					msg = "Für Instagram fehlt eine öffentliche https-URL zum Bild oder Reel (direkte Datei-Uploads werden nicht unterstützt)."
+				case publish.ValidLink(path, false):
+					msg = "Die Medien-URL für Instagram muss eine öffentliche https-URL sein (http wird nicht akzeptiert)."
+				default:
+					msg = "Instagram akzeptiert keine lokalen Dateipfade oder direkten Datei-Uploads, sondern benötigt eine öffentliche https-URL für Bild- oder Reel-Uploads (für Binär-Uploads nutze eine Facebook-Seite)."
 				}
 				issues = append(issues, publish.Issue{
 					Code:    IssueMediaInvalid,
@@ -371,8 +398,8 @@ func validateInstagram(pc publish.PostContent, st Settings) []publish.Issue {
 	case img == "":
 		issues = append(issues, publish.Issue{
 			Code: IssueMediaRequired,
-			Message: "Instagram veröffentlicht nur Beiträge mit Bild. Hinterlege in den Kontoeinstellungen eine " +
-				"öffentliche Bild-URL (JPEG, https), bis Medien unterstützt werden.",
+			Message: "Instagram veröffentlicht nur Beiträge mit Bild oder Reel. Hänge eine öffentliche https-URL an " +
+				"oder hinterlege in den Kontoeinstellungen eine Standard-Bild-URL (JPEG, https).",
 		})
 	case !publish.ValidLink(img, true):
 		issues = append(issues, publish.Issue{Code: IssueMediaInvalid, Message: "Die Bild-URL für Instagram muss eine öffentliche https-Adresse sein."})
@@ -390,23 +417,28 @@ var (
 )
 
 type session struct {
-	settings Settings
-	token    string
-	proof    string
+	settings  Settings
+	token     string
+	proof     string
+	appSecret string
 }
 
 func (s session) call(method, path string, params url.Values) graphCall {
-	return graphCall{method: method, path: path, params: params, token: s.token, proof: s.proof}
+	var redact []string
+	if s.appSecret != "" {
+		redact = []string{s.appSecret}
+	}
+	return graphCall{method: method, path: path, params: params, token: s.token, proof: s.proof, redact: redact}
 }
 
-// proof returns the appsecret_proof for token, or "" when no app secret is
-// configured.
-func (c *Connector) proof(ctx context.Context, token string) string {
+// proofAndSecret returns the appsecret_proof for token and the app secret used
+// to compute it, or empty strings when no app secret is configured.
+func (c *Connector) proofAndSecret(ctx context.Context, token string) (string, string) {
 	cfg, err := c.client(ctx)
 	if err != nil || cfg.ClientSecret == "" {
-		return ""
+		return "", ""
 	}
-	return appSecretProof(cfg.ClientSecret, token)
+	return appSecretProof(cfg.ClientSecret, token), cfg.ClientSecret
 }
 
 func (c *Connector) session(ctx context.Context, acc publish.Account) (session, error) {
@@ -429,7 +461,8 @@ func (c *Connector) session(ctx context.Context, acc publish.Account) (session, 
 		return session{}, publish.Permanent(publish.CodeInvalidAccount,
 			"Für das Meta-Konto ist kein Instagram-Konto hinterlegt. Verbinde das Konto neu.", nil)
 	}
-	return session{settings: st, token: creds.PageAccessToken, proof: c.proof(ctx, creds.PageAccessToken)}, nil
+	proof, appSecret := c.proofAndSecret(ctx, creds.PageAccessToken)
+	return session{settings: st, token: creds.PageAccessToken, proof: proof, appSecret: appSecret}, nil
 }
 
 type idResponse struct {
@@ -563,7 +596,8 @@ func (c *Connector) publishInstagram(ctx context.Context, s session, pc publish.
 			}
 		}
 	}
-	if err := c.waitForContainer(ctx, s, containerID); err != nil {
+	isVideo := len(pc.Media) > 0 && pc.Media[0].Kind == "video"
+	if err := c.waitForContainer(ctx, s, containerID, isVideo); err != nil {
 		return publish.PublishResult{}, err
 	}
 	var media idResponse
@@ -656,34 +690,79 @@ func (c *Connector) findInstagramMedia(ctx context.Context, s session, caption s
 }
 
 // waitForContainer polls status_code until FINISHED. ERROR and EXPIRED are
-// permanent; still IN_PROGRESS after all attempts is transient.
-func (c *Connector) waitForContainer(ctx context.Context, s session, id string) error {
+// permanent; still IN_PROGRESS after all attempts or poll timeout is transient.
+func (c *Connector) waitForContainer(ctx context.Context, s session, id string, isVideo bool) error {
+	mediaName := "das Bild"
+	if isVideo {
+		mediaName = "das Video"
+	}
+	pollCtx := ctx
+	var cancel context.CancelFunc
+	if c.pollTimeout > 0 {
+		pollCtx, cancel = context.WithTimeout(ctx, c.pollTimeout)
+		defer cancel()
+	}
 	for i := 0; i < c.pollTries; i++ {
+		if err := ctx.Err(); err != nil {
+			return publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen.", err)
+		}
+		if err := pollCtx.Err(); err != nil {
+			return publish.Transient(publish.CodeServer,
+				fmt.Sprintf("Instagram hat %s innerhalb der maximalen Wartezeit nicht verarbeitet.", mediaName), err)
+		}
 		var st struct {
 			StatusCode string `json:"status_code"`
 			Status     string `json:"status"`
 		}
-		if _, err := c.do(ctx, s.call(http.MethodGet, "/"+id, url.Values{"fields": {"status_code,status"}}), &st); err != nil {
+		if _, err := c.do(pollCtx, s.call(http.MethodGet, "/"+id, url.Values{"fields": {"status_code,status"}}), &st); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen.", ctxErr)
+			}
+			if pollErr := pollCtx.Err(); pollErr != nil {
+				return publish.Transient(publish.CodeServer,
+					fmt.Sprintf("Instagram hat %s innerhalb der maximalen Wartezeit nicht verarbeitet.", mediaName), pollErr)
+			}
 			return err
 		}
 		switch st.StatusCode {
 		case "FINISHED", "PUBLISHED":
 			return nil
 		case "ERROR", "EXPIRED":
-			msg := "Instagram konnte das Bild nicht verarbeiten"
-			if d := strings.TrimSpace(st.Status); d != "" && utf8.RuneCountInString(d) < 300 {
-				msg += ": " + strings.TrimSuffix(d, ".")
+			msg := fmt.Sprintf("Instagram konnte %s nicht verarbeiten", mediaName)
+			if st.StatusCode == "EXPIRED" {
+				msg = "Der Instagram-Medien-Container ist abgelaufen"
+			}
+			if d := cleanStatusDetail(st.Status, s); d != "" {
+				msg += ": " + d
 			}
 			msg += "."
 			return publish.Permanent(publish.CodeRejected, msg, nil)
 		}
 		if i < c.pollTries-1 {
-			if err := c.sleep(ctx, c.pollEvery); err != nil {
-				return publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen.", err)
+			if err := c.sleep(pollCtx, c.pollEvery); err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen.", ctxErr)
+				}
+				return publish.Transient(publish.CodeServer,
+					fmt.Sprintf("Instagram hat %s innerhalb der maximalen Wartezeit nicht verarbeitet.", mediaName), err)
 			}
 		}
 	}
-	return publish.Transient(publish.CodeServer, "Instagram hat das Bild noch nicht verarbeitet.", nil)
+	return publish.Transient(publish.CodeServer, fmt.Sprintf("Instagram hat %s noch nicht verarbeitet.", mediaName), nil)
+}
+
+func cleanStatusDetail(raw string, s session) string {
+	d := strings.Join(strings.Fields(raw), " ")
+	if d == "" {
+		return ""
+	}
+	d = publish.Redact(d, s.token, s.proof, s.appSecret)
+	d = redactMetaText(d)
+	d = strings.TrimSuffix(d, ".")
+	if r := []rune(d); len(r) > 300 {
+		d = string(r[:300]) + "…"
+	}
+	return d
 }
 
 // TestConnection reads the Page or Instagram account the token belongs to.

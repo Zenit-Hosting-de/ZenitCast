@@ -10,12 +10,14 @@
 package bluesky
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -412,7 +414,7 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	cardLink := strings.TrimSpace(pc.LinkURL)
 	if !publish.ValidLink(cardLink, false) {
 		cardLink = ""
-		if len(rt.Links) > 0 {
+		if len(rt.Links) > 0 && publish.ValidLink(rt.Links[0], false) {
 			cardLink = rt.Links[0]
 		}
 	}
@@ -449,13 +451,15 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		if len(pc.Media) == 0 && cardLink != "" && boolOr(cfg.settings.LinkCard, true) {
 			baseEmbed, thumb = c.buildLinkEmbed(ctx, cardLink)
 		}
+		var cache blobCache
 		err = c.withSession(ctx, acc, cfg, func(s *authState) error {
 			if derr := requireDID(s); derr != nil {
 				return derr
 			}
+			cache.resetIfDIDChanged(s.creds.DID)
 			post := Post{Type: PostCollection, Text: rt.Text, CreatedAt: createdAt, Facets: rt.Facets, Langs: cfg.settings.Languages}
 			if len(pc.Media) > 0 {
-				emb, merr := c.uploadMediaEmbed(ctx, s, pc.Media)
+				emb, merr := c.uploadMediaEmbed(ctx, s, pc.Media, &cache)
 				if merr != nil {
 					return merr
 				}
@@ -464,9 +468,16 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 				emb := *baseEmbed
 				if emb.External != nil && thumb != nil {
 					extCopy := *emb.External
-					blob, berr := c.uploadThumb(ctx, s, *thumb)
-					if isExpiredToken(berr) {
-						return berr
+					blob := cache.thumb
+					var berr error
+					if len(blob) == 0 {
+						blob, berr = c.uploadThumb(ctx, s, *thumb)
+						if isExpiredToken(berr) {
+							return berr
+						}
+						if berr == nil && len(blob) > 0 {
+							cache.thumb = blob
+						}
 					}
 					if berr == nil && len(blob) > 0 {
 						extCopy.Thumb = blob
@@ -654,6 +665,53 @@ type thumbUpload struct {
 	mime string
 }
 
+type blobCache struct {
+	did   string
+	media map[int]json.RawMessage
+	thumb json.RawMessage
+}
+
+func (bc *blobCache) resetIfDIDChanged(did string) {
+	if bc.did != did {
+		bc.did = did
+		bc.media = nil
+		bc.thumb = nil
+	}
+}
+
+func (bc *blobCache) setMedia(i int, blob json.RawMessage) {
+	if bc.media == nil {
+		bc.media = map[int]json.RawMessage{}
+	}
+	bc.media[i] = blob
+}
+
+func normalizeImageMIME(raw string) string {
+	mime := strings.ToLower(strings.TrimSpace(strings.Split(raw, ";")[0]))
+	if strings.HasPrefix(mime, "image/") && len(mime) > len("image/") {
+		return mime
+	}
+	return ""
+}
+
+func readMediaBytes(m publish.MediaAttachment, maxBytes int64, tooLargeMsg string) ([]byte, error) {
+	if len(m.Data) == 0 {
+		if path := strings.TrimSpace(m.Path); path != "" {
+			if fi, err := os.Stat(path); err == nil && fi.Size() > maxBytes {
+				return nil, publish.Permanent(publish.CodeInvalidContent, tooLargeMsg, nil)
+			}
+		}
+	}
+	data, err := m.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, publish.Permanent(publish.CodeInvalidContent, tooLargeMsg, nil)
+	}
+	return data, nil
+}
+
 // buildLinkEmbed fetches link card metadata without holding the account
 // session lock. Preview failures degrade to a card without metadata.
 func (c *Connector) buildLinkEmbed(ctx context.Context, link string) (*Embed, *thumbUpload) {
@@ -668,27 +726,28 @@ func (c *Connector) buildLinkEmbed(ctx context.Context, link string) (*Embed, *t
 				ext.Title = t
 			}
 			ext.Description = strings.TrimSpace(card.Description)
-			if len(card.Thumb) > 0 && len(card.Thumb) <= MaxThumbBytes && strings.HasPrefix(card.ThumbMIME, "image/") {
-				thumb = &thumbUpload{data: card.Thumb, mime: card.ThumbMIME}
+			if thumbMIME := normalizeImageMIME(card.ThumbMIME); len(card.Thumb) > 0 && len(card.Thumb) <= MaxThumbBytes && thumbMIME != "" {
+				thumb = &thumbUpload{data: card.Thumb, mime: thumbMIME}
 			}
 		}
 	}
 	return &Embed{Type: "app.bsky.embed.external", External: &ext}, thumb
 }
 
-func (c *Connector) uploadMediaEmbed(ctx context.Context, s *authState, media []publish.MediaAttachment) (*Embed, error) {
+func (c *Connector) uploadMediaEmbed(ctx context.Context, s *authState, media []publish.MediaAttachment, cache *blobCache) (*Embed, error) {
 	if len(media) == 1 && media[0].Kind == "video" {
 		m := media[0]
-		data, err := m.Bytes()
-		if err != nil {
-			return nil, err
-		}
-		if int64(len(data)) > MaxVideoBytes {
-			return nil, publish.Permanent(publish.CodeInvalidContent, "Das Video überschreitet die maximale Dateigröße für Bluesky.", nil)
-		}
-		blob, err := c.uploadBlob(ctx, s, data, m.ContentType())
-		if err != nil {
-			return nil, err
+		blob := cache.media[0]
+		if len(blob) == 0 {
+			data, err := readMediaBytes(m, MaxVideoBytes, "Das Video überschreitet die maximale Dateigröße für Bluesky.")
+			if err != nil {
+				return nil, err
+			}
+			blob, err = c.uploadBlob(ctx, s, data, m.ContentType())
+			if err != nil {
+				return nil, err
+			}
+			cache.setMedia(0, blob)
 		}
 		emb := &Embed{Type: "app.bsky.embed.video", Video: blob, Alt: strings.TrimSpace(m.AltText)}
 		if m.Width > 0 && m.Height > 0 {
@@ -697,17 +756,18 @@ func (c *Connector) uploadMediaEmbed(ctx context.Context, s *authState, media []
 		return emb, nil
 	}
 	images := make([]EmbedImage, 0, len(media))
-	for _, m := range media {
-		data, err := m.Bytes()
-		if err != nil {
-			return nil, err
-		}
-		if int64(len(data)) > MaxImageBytes {
-			return nil, publish.Permanent(publish.CodeInvalidContent, "Das Bild überschreitet die maximale Dateigröße für Bluesky (1 MB).", nil)
-		}
-		blob, err := c.uploadBlob(ctx, s, data, m.ContentType())
-		if err != nil {
-			return nil, err
+	for i, m := range media {
+		blob := cache.media[i]
+		if len(blob) == 0 {
+			data, err := readMediaBytes(m, MaxImageBytes, "Das Bild überschreitet die maximale Dateigröße für Bluesky (1 MB).")
+			if err != nil {
+				return nil, err
+			}
+			blob, err = c.uploadBlob(ctx, s, data, m.ContentType())
+			if err != nil {
+				return nil, err
+			}
+			cache.setMedia(i, blob)
 		}
 		img := EmbedImage{Alt: strings.TrimSpace(m.AltText), Image: blob}
 		if m.Width > 0 && m.Height > 0 {
@@ -730,10 +790,11 @@ func (c *Connector) uploadBlob(ctx context.Context, s *authState, data []byte, c
 		rawBody{data: data, contentType: contentType}, s.access, &out, s.secrets()...); err != nil {
 		return nil, err
 	}
-	if len(out.Blob) == 0 {
+	trimmed := bytes.TrimSpace(out.Blob)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
 		return nil, publish.Permanent(publish.CodeInvalidResponse, "Bluesky hat keinen Medien-Blob zurückgegeben.", nil)
 	}
-	return out.Blob, nil
+	return trimmed, nil
 }
 
 func (c *Connector) result(s *authState, ref recordRef) publish.PublishResult {

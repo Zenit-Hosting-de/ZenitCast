@@ -29,7 +29,8 @@ type Token struct {
 func (t Token) credentials(now time.Time, prev Credentials) Credentials {
 	c := Credentials{AccessToken: t.AccessToken, RefreshToken: t.RefreshToken, Scope: t.Scope}
 	if t.ExpiresIn > 0 {
-		at := now.Add(time.Duration(t.ExpiresIn) * time.Second).UTC()
+		secs := min(t.ExpiresIn, maxExpiresInSeconds)
+		at := now.Add(time.Duration(secs) * time.Second).UTC()
 		c.ExpiresAt = &at
 	}
 	if c.RefreshToken == "" {
@@ -86,6 +87,22 @@ func (c *Connector) AuthorizeURL(clientID, redirectURI, state, codeChallenge str
 	return c.authBase + "/i/oauth2/authorize?" + q.Encode()
 }
 
+// expandSecrets returns each non-empty secret along with its form-encoded
+// representation so echoed query-escaped values are redacted as well.
+func expandSecrets(secrets ...string) []string {
+	out := make([]string, 0, len(secrets)*2)
+	for _, s := range secrets {
+		if s == "" {
+			continue
+		}
+		out = append(out, s)
+		if enc := url.QueryEscape(s); enc != s {
+			out = append(out, enc)
+		}
+	}
+	return out
+}
+
 // token calls the token endpoint. Confidential clients authenticate with
 // HTTP Basic auth, public clients send client_id in the form.
 func (c *Connector) token(ctx context.Context, cfg ClientConfig, form url.Values, secrets ...string) (Token, error) {
@@ -97,11 +114,16 @@ func (c *Connector) token(ctx context.Context, cfg ClientConfig, form url.Values
 		return Token{}, publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	redactList := expandSecrets(secrets...)
 	if cfg.ClientSecret != "" {
 		req.SetBasicAuth(url.QueryEscape(cfg.ClientID), url.QueryEscape(cfg.ClientSecret))
+		redactList = append(redactList, expandSecrets(cfg.ClientSecret)...)
+		if raw := strings.TrimPrefix(req.Header.Get("Authorization"), "Basic "); raw != "" {
+			redactList = append(redactList, raw)
+		}
 	}
 	var tok Token
-	if _, err := c.http.Do(req, &tok, append(secrets, cfg.ClientSecret)...); err != nil {
+	if _, err := c.http.Do(req, &tok, redactList...); err != nil {
 		return Token{}, err
 	}
 	if tok.AccessToken == "" {
@@ -190,13 +212,17 @@ func (c *Connector) storeRotated(oldToken string, creds Credentials, now time.Ti
 // rejected refresh token (HTTP 400/401) is a permanent CodeAuth error: the
 // account must be reconnected.
 func (c *Connector) RefreshToken(ctx context.Context, creds Credentials) (Credentials, error) {
+	return c.refreshToken(ctx, creds, "")
+}
+
+func (c *Connector) refreshToken(ctx context.Context, creds Credentials, staleAccess string) (Credentials, error) {
 	if creds.RefreshToken == "" {
 		return Credentials{}, publish.Permanent(publish.CodeAuth, "Das X-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
 	}
 	unlock := c.lockRefreshToken(creds.RefreshToken)
 	defer unlock()
 	now := c.now()
-	if nc, ok := c.lookupRotated(creds.RefreshToken, now); ok {
+	if nc, ok := c.lookupRotated(creds.RefreshToken, now); ok && (staleAccess == "" || nc.AccessToken != staleAccess) {
 		return nc, nil
 	}
 	cfg, err := c.clientConfig(ctx)
@@ -258,6 +284,9 @@ func (c *Connector) BeginOAuth(ctx context.Context, _ json.RawMessage, redirectU
 // with the PKCE verifier from pending, reads the user and returns
 // Credentials and Settings for the account.
 func (c *Connector) CompleteOAuth(ctx context.Context, _, pending json.RawMessage, redirectURI, code string) (publish.OAuthResult, error) {
+	if strings.TrimSpace(code) == "" {
+		return publish.OAuthResult{}, publish.Permanent(publish.CodeInvalidAccount, "Der Anmeldevorgang ist unvollständig. Verbinde das Konto erneut.", nil)
+	}
 	var p Pending
 	if err := (publish.Account{Credentials: pending}).DecodeCredentials(&p); err != nil {
 		return publish.OAuthResult{}, err

@@ -23,12 +23,19 @@ type Token struct {
 	Error        string `json:"error"`
 }
 
+// maxExpiresInSeconds caps token expiry deltas to prevent int64 duration overflow.
+const maxExpiresInSeconds = 10 * 365 * 24 * 60 * 60
+
 // credentials converts the token into stored credentials. A missing refresh
 // token keeps prev's (Reddit does not rotate permanent refresh tokens).
 func (t Token) credentials(now time.Time, prev Credentials) Credentials {
 	c := Credentials{AccessToken: t.AccessToken, RefreshToken: t.RefreshToken, Scope: t.Scope}
 	if t.ExpiresIn > 0 {
-		at := now.Add(time.Duration(t.ExpiresIn) * time.Second).UTC()
+		exp := t.ExpiresIn
+		if exp > maxExpiresInSeconds {
+			exp = maxExpiresInSeconds
+		}
+		at := now.Add(time.Duration(exp) * time.Second).UTC()
 		c.ExpiresAt = &at
 	}
 	if c.RefreshToken == "" {
@@ -68,6 +75,10 @@ func (c *Connector) AuthorizeURL(clientID, redirectURI, state string) string {
 
 // token posts to the token endpoint with HTTP Basic client authentication.
 func (c *Connector) token(ctx context.Context, ua string, form url.Values, secrets ...string) (Token, error) {
+	ua, err := validateUserAgent(ua)
+	if err != nil {
+		return Token{}, err
+	}
 	cfg, err := c.clientConfig(ctx)
 	if err != nil {
 		return Token{}, err
@@ -85,8 +96,9 @@ func (c *Connector) token(ctx context.Context, ua string, form url.Values, secre
 		return Token{}, err
 	}
 	if tok.Error != "" {
+		secrets = append(secrets, tok.AccessToken, tok.RefreshToken)
 		return Token{}, publish.Permanent(publish.CodeAuth,
-			"Reddit hat die Anmeldung abgelehnt ("+publish.Redact(tok.Error, secrets...)+"). Verbinde das Konto neu.", nil)
+			"Reddit hat die Anmeldung abgelehnt ("+sanitizeErrorDetail(tok.Error, secrets...)+"). Verbinde das Konto neu.", nil)
 	}
 	if tok.AccessToken == "" {
 		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "Reddit hat kein Zugriffstoken geliefert.", nil)
@@ -142,6 +154,11 @@ func (c *Connector) RefreshCredentials(ctx context.Context, acc publish.Account)
 	if err != nil {
 		return publish.OAuthResult{}, err
 	}
+	if err := validateFlair(st); err != nil {
+		return publish.OAuthResult{}, err
+	}
+	st.FlairID = strings.TrimSpace(st.FlairID)
+	st.FlairText = strings.TrimSpace(st.FlairText)
 	nc, err := c.refreshToken(ctx, ua, creds)
 	if err != nil {
 		return publish.OAuthResult{}, err
@@ -168,7 +185,12 @@ func (c *Connector) BeginOAuth(ctx context.Context, settings json.RawMessage, re
 	if _, err := c.resolveUserAgent(st); err != nil {
 		return publish.OAuthBegin{}, err
 	}
+	if err := validateFlair(st); err != nil {
+		return publish.OAuthBegin{}, err
+	}
 	st.UserAgent = strings.TrimSpace(st.UserAgent)
+	st.FlairID = strings.TrimSpace(st.FlairID)
+	st.FlairText = strings.TrimSpace(st.FlairText)
 	cfg, err := c.clientConfig(ctx)
 	if err != nil {
 		return publish.OAuthBegin{}, err
@@ -188,6 +210,11 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, _ json.RawMessa
 	if err != nil {
 		return publish.OAuthResult{}, err
 	}
+	if err := validateFlair(st); err != nil {
+		return publish.OAuthResult{}, err
+	}
+	st.FlairID = strings.TrimSpace(st.FlairID)
+	st.FlairText = strings.TrimSpace(st.FlairText)
 	tok, err := c.ExchangeCode(ctx, ua, redirectURI, code)
 	if err != nil {
 		return publish.OAuthResult{}, err

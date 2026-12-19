@@ -48,6 +48,9 @@ const (
 	rotatedTTL = 2 * time.Hour
 	// maxRotatedEntries caps the in-memory rotation cache size.
 	maxRotatedEntries = 1000
+	// maxExpiresInSeconds caps server-supplied token lifetimes to prevent
+	// time.Duration overflow on bogus values (10 years).
+	maxExpiresInSeconds int64 = 10 * 365 * 24 * 3600
 )
 
 // Settings are the non-secret settings of an X account, filled after
@@ -267,7 +270,11 @@ func (c *Connector) session(ctx context.Context, acc publish.Account) (*session,
 }
 
 func (c *Connector) refreshSession(ctx context.Context, s *session) error {
-	creds, err := c.refreshAccount(ctx, s.acc, s.creds)
+	return c.refreshSessionExcluding(ctx, s, "")
+}
+
+func (c *Connector) refreshSessionExcluding(ctx context.Context, s *session, staleAccess string) error {
+	creds, err := c.refreshAccountExcluding(ctx, s.acc, s.creds, staleAccess)
 	if err != nil {
 		return err
 	}
@@ -290,7 +297,11 @@ func (c *Connector) refreshSession(ctx context.Context, s *session) error {
 // rotated it meanwhile: its stored tokens are used (refreshed if needed)
 // instead of failing.
 func (c *Connector) refreshAccount(ctx context.Context, acc publish.Account, creds Credentials) (Credentials, error) {
-	nc, err := c.RefreshToken(ctx, creds)
+	return c.refreshAccountExcluding(ctx, acc, creds, "")
+}
+
+func (c *Connector) refreshAccountExcluding(ctx context.Context, acc publish.Account, creds Credentials, staleAccess string) (Credentials, error) {
+	nc, err := c.refreshToken(ctx, creds, staleAccess)
 	if err == nil || c.reload == nil || publish.ErrorCode(err) != publish.CodeAuth {
 		return nc, err
 	}
@@ -302,10 +313,15 @@ func (c *Connector) refreshAccount(ctx context.Context, acc publish.Account, cre
 	if stored.DecodeCredentials(&sc) != nil || sc.RefreshToken == "" || sc.RefreshToken == creds.RefreshToken {
 		return Credentials{}, err
 	}
-	if sc.AccessToken != "" && (sc.ExpiresAt == nil || c.now().Add(refreshLeeway).Before(*sc.ExpiresAt)) {
+	if sc.AccessToken != "" && sc.AccessToken != staleAccess && (sc.ExpiresAt == nil || c.now().Add(refreshLeeway).Before(*sc.ExpiresAt)) {
+		c.storeRotated(creds.RefreshToken, sc, c.now())
 		return sc, nil
 	}
-	return c.RefreshToken(ctx, sc)
+	nc, rerr = c.refreshToken(ctx, sc, staleAccess)
+	if rerr == nil && nc.AccessToken != "" {
+		c.storeRotated(creds.RefreshToken, nc, c.now())
+	}
+	return nc, rerr
 }
 
 // do sends an API request. A 401 triggers one token refresh and a retry
@@ -313,8 +329,13 @@ func (c *Connector) refreshAccount(ctx context.Context, acc publish.Account, cre
 func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery string, body any, out any) (*publish.Response, error) {
 	var payload []byte
 	if body != nil {
-		payload, _ = json.Marshal(body)
+		var err error
+		payload, err = json.Marshal(body)
+		if err != nil {
+			return nil, publish.Permanent(publish.CodeInvalidContent, "Anfrageinhalt konnte nicht codiert werden.", nil)
+		}
 	}
+	var prevAccess string
 	for attempt := 0; ; attempt++ {
 		var rd io.Reader
 		if payload != nil {
@@ -328,14 +349,15 @@ func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery str
 		if payload != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		resp, err := c.http.Do(req, out, s.creds.AccessToken, s.creds.RefreshToken)
+		resp, err := c.http.Do(req, out, s.creds.AccessToken, s.creds.RefreshToken, prevAccess)
 		var pe *publish.Error
 		if err != nil && !errors.As(err, &pe) {
 			pe = nil
 		}
 		if pe != nil && attempt == 0 && !s.refreshed &&
 			pe.Status == http.StatusUnauthorized && s.creds.RefreshToken != "" {
-			if rerr := c.refreshSession(ctx, s); rerr != nil {
+			prevAccess = s.creds.AccessToken
+			if rerr := c.refreshSessionExcluding(ctx, s, prevAccess); rerr != nil {
 				return nil, rerr
 			}
 			continue
@@ -412,8 +434,11 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 		}
 		return publish.PublishResult{}, err
 	}
-	if resp.Data.ID == "" {
-		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "X hat keine Beitrags-ID zurückgegeben.", nil)
+	if !postIDRe.MatchString(resp.Data.ID) {
+		if resp.Data.ID == "" {
+			return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "X hat keine Beitrags-ID zurückgegeben.", nil)
+		}
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "X hat eine ungültige Beitrags-ID zurückgegeben.", nil)
 	}
 	return publish.PublishResult{ExternalID: resp.Data.ID, URL: PostURL(s.settings.Username, resp.Data.ID)}, nil
 }

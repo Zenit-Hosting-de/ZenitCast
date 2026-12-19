@@ -670,3 +670,140 @@ func TestTestConnectionBot(t *testing.T) {
 		}
 	})
 }
+
+func TestAccountValidator(t *testing.T) {
+	c := New(Options{})
+	var _ publish.AccountValidator = c
+	ctx := context.Background()
+
+	mkAcc := func(st Settings) publish.Account {
+		b, _ := json.Marshal(st)
+		return publish.Account{Platform: "discord", Settings: b}
+	}
+
+	// CapabilitiesFor matches static Capabilities unchanged.
+	acc := mkAcc(Settings{ChannelType: ChannelTypeForum, UseEmbed: true})
+	if got := publish.CapabilitiesFor(ctx, c, &acc); got != c.Capabilities() {
+		t.Fatalf("CapabilitiesFor=%+v, want %+v", got, c.Capabilities())
+	}
+
+	// Valid text and forum posts (<=5 tags, ignoring blank entries) have zero issues.
+	forumOK := mkAcc(Settings{
+		ChannelID:   testChannelID,
+		ChannelType: ChannelTypeForum,
+		UseEmbed:    true,
+		ForumTagIDs: []string{"1", "2", "3", "4", "5", "  "},
+	})
+	pcOK := publish.PostContent{Text: "Release Notes\n\nAlles bereit.", LinkURL: "https://example.com/release"}
+	if is := publish.ValidateFor(ctx, c, &forumOK, pcOK); len(is) != 0 {
+		t.Fatalf("valid forum post produced warnings: %+v", is)
+	}
+
+	// Invalid settings JSON falls back cleanly to static Validate.
+	badAcc := publish.Account{Platform: "discord", Settings: json.RawMessage(`{invalid`)}
+	if is := c.ValidateFor(ctx, badAcc, pcOK); len(is) != 0 {
+		t.Fatalf("invalid settings JSON produced unexpected warnings: %+v", is)
+	}
+
+	// >5 forum tags emits non-blocking warning in ValidateFor only (not Validate).
+	forumTooMany := mkAcc(Settings{
+		ChannelID:   testChannelID,
+		ChannelType: ChannelTypeForum,
+		ForumTagIDs: []string{"1", "2", "3", "4", "5", "6"},
+	})
+	is := c.ValidateFor(ctx, forumTooMany, pcOK)
+	if len(is) != 1 || is[0].Code != IssueForumTooManyTags {
+		t.Fatalf("expected %s, got %+v", IssueForumTooManyTags, is)
+	}
+	if static := c.Validate(pcOK); len(static) != 0 {
+		t.Fatalf("static Validate must stay free of account warnings, got %+v", static)
+	}
+
+	// AutoCrosspost on non-announcement channel warns; empty/announcement stays silent.
+	crosspostText := mkAcc(Settings{ChannelID: testChannelID, ChannelType: ChannelTypeText, AutoCrosspost: true})
+	if is := c.ValidateFor(ctx, crosspostText, pcOK); len(is) != 1 || is[0].Code != IssueCrosspostChannel {
+		t.Fatalf("expected %s, got %+v", IssueCrosspostChannel, is)
+	}
+	crosspostAnn := mkAcc(Settings{ChannelID: testChannelID, ChannelType: ChannelTypeAnnouncement, AutoCrosspost: true})
+	if is := c.ValidateFor(ctx, crosspostAnn, pcOK); len(is) != 0 {
+		t.Fatalf("announcement auto-crosspost should not warn: %+v", is)
+	}
+	crosspostWebhook := mkAcc(Settings{AutoCrosspost: true})
+	if is := c.ValidateFor(ctx, crosspostWebhook, pcOK); len(is) != 0 {
+		t.Fatalf("empty channelType should not warn on crosspost: %+v", is)
+	}
+
+	// Embed title > 256 runes warns when multi-line (after heading strip).
+	embedAcc := mkAcc(Settings{ChannelID: testChannelID, ChannelType: ChannelTypeText, UseEmbed: true})
+	longTitlePC := publish.PostContent{Text: "# " + strings.Repeat("T", maxEmbedTitle+1) + "\n\nBody"}
+	if is := c.ValidateFor(ctx, embedAcc, longTitlePC); len(is) != 1 || is[0].Code != IssueEmbedTitleTruncated {
+		t.Fatalf("expected %s, got %+v", IssueEmbedTitleTruncated, is)
+	}
+	// Exactly maxEmbedTitle runes after stripping heading does not warn.
+	exactTitlePC := publish.PostContent{Text: "## " + strings.Repeat("T", maxEmbedTitle) + "\n\nBody"}
+	if is := c.ValidateFor(ctx, embedAcc, exactTitlePC); len(is) != 0 {
+		t.Fatalf("exact maxEmbedTitle should not warn: %+v", is)
+	}
+
+	// Invalid LinkURL warns with publish.IssueLink.
+	badLinkPC := publish.PostContent{Text: "Hallo", LinkURL: "javascript:alert(1)"}
+	if is := c.ValidateFor(ctx, embedAcc, badLinkPC); len(is) != 1 || is[0].Code != publish.IssueLink {
+		t.Fatalf("expected %s, got %+v", publish.IssueLink, is)
+	}
+}
+
+func TestPublishBotMultiMediaPreservesAllAttachments(t *testing.T) {
+	var gotPayload MessagePayload
+	uploaded := map[string]string{}
+	uploadedNames := map[string]string{}
+	c, acc := setupBot(t, Settings{
+		GuildID:     testGuildID,
+		ChannelID:   testChannelID,
+		ChannelType: ChannelTypeText,
+		UseEmbed:    true,
+	}, func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
+			t.Fatalf("parse multipart: %v", err)
+		}
+		if err := json.Unmarshal([]byte(r.FormValue("payload_json")), &gotPayload); err != nil {
+			t.Fatalf("payload_json: %v", err)
+		}
+		for _, field := range []string{"files[0]", "files[1]", "files[2]"} {
+			f, hdr, err := r.FormFile(field)
+			if err != nil {
+				t.Fatalf("missing %s: %v", field, err)
+			}
+			b, _ := io.ReadAll(f)
+			_ = f.Close()
+			uploaded[field] = string(b)
+			uploadedNames[field] = hdr.Filename
+		}
+		_, _ = w.Write([]byte(`{"id":"` + testMsgID + `","channel_id":"` + testChannelID + `"}`))
+	})
+
+	longAlt := strings.Repeat("ä", maxAttachmentDescription+25)
+	media := []publish.MediaAttachment{
+		{Kind: "video", MIMEType: "video/mp4", AltText: "   ", Data: []byte("MP4")},
+		{Kind: "image", MIMEType: "image/png", AltText: "Erstes Bild", Data: []byte("PNG1")},
+		{Kind: "image", MIMEType: "image/jpeg", AltText: longAlt, Data: []byte("JPG2")},
+	}
+	if _, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "Galerie\n\nAlle Medien", Media: media}, "k"); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(gotPayload.Attachments) != 3 {
+		t.Fatalf("expected 3 attachments, got %+v", gotPayload.Attachments)
+	}
+	if gotPayload.Attachments[0].ID != 0 || gotPayload.Attachments[0].Description != "" || uploadedNames["files[0]"] != gotPayload.Attachments[0].Filename || uploaded["files[0]"] != "MP4" {
+		t.Fatalf("attachment 0 mismatch: %+v file=%q data=%q", gotPayload.Attachments[0], uploadedNames["files[0]"], uploaded["files[0]"])
+	}
+	if gotPayload.Attachments[1].ID != 1 || gotPayload.Attachments[1].Description != "Erstes Bild" || uploadedNames["files[1]"] != gotPayload.Attachments[1].Filename || uploaded["files[1]"] != "PNG1" {
+		t.Fatalf("attachment 1 mismatch: %+v file=%q data=%q", gotPayload.Attachments[1], uploadedNames["files[1]"], uploaded["files[1]"])
+	}
+	if gotPayload.Attachments[2].ID != 2 || len([]rune(gotPayload.Attachments[2].Description)) != maxAttachmentDescription || uploadedNames["files[2]"] != gotPayload.Attachments[2].Filename || uploaded["files[2]"] != "JPG2" {
+		t.Fatalf("attachment 2 mismatch: %+v len=%d file=%q data=%q", gotPayload.Attachments[2], len([]rune(gotPayload.Attachments[2].Description)), uploadedNames["files[2]"], uploaded["files[2]"])
+	}
+	if len(gotPayload.Embeds) != 1 || gotPayload.Embeds[0].Image == nil || gotPayload.Embeds[0].Image.URL != "attachment://"+gotPayload.Attachments[1].Filename {
+		t.Fatalf("expected embed.Image pointing to first image attachment://%s, got %+v", gotPayload.Attachments[1].Filename, gotPayload.Embeds)
+	}
+}

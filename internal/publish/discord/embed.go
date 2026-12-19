@@ -46,6 +46,12 @@ func buildAllowedMentions(allowEveryone bool) *AllowedMentions {
 	return &AllowedMentions{Parse: []string{}}
 }
 
+// attachmentFilename returns a sanitized filename for attachment index so
+// attachments[], embed.image.url, and multipart files[i] always agree.
+func attachmentFilename(m publish.MediaAttachment, index int) string {
+	return sanitizeFilename(m.Filename(index), index)
+}
+
 // buildAttachments maps media attachments to Discord attachment metadata with
 // accessibility alt-text truncated to Discord's 1024-character limit.
 func buildAttachments(media []publish.MediaAttachment) []MessageAttachment {
@@ -56,7 +62,7 @@ func buildAttachments(media []publish.MediaAttachment) []MessageAttachment {
 	for i, m := range media {
 		out = append(out, MessageAttachment{
 			ID:          i,
-			Filename:    m.Filename(i),
+			Filename:    attachmentFilename(m, i),
 			Description: truncateRunes(strings.TrimSpace(m.AltText), maxAttachmentDescription),
 		})
 	}
@@ -88,7 +94,7 @@ func buildRichEmbedWithCTA(pc publish.PostContent, st Settings, allowCTA bool) E
 	}
 	for i, m := range pc.Media {
 		if strings.EqualFold(strings.TrimSpace(m.Kind), "image") {
-			embed.Image = &EmbedImage{URL: "attachment://" + m.Filename(i)}
+			embed.Image = &EmbedImage{URL: "attachment://" + attachmentFilename(m, i)}
 			break
 		}
 	}
@@ -228,9 +234,13 @@ func buildUploadFiles(media []publish.MediaAttachment) ([]UploadFile, error) {
 			return nil, publish.Permanent(publish.CodeInvalidContent,
 				fmt.Sprintf("Medienanhang %d überschreitet die maximale Dateigröße für Discord (25 MiB).", i+1), nil)
 		}
+		ct := strings.TrimSpace(m.ContentType())
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
 		files = append(files, UploadFile{
-			Filename:    m.Filename(i),
-			ContentType: m.ContentType(),
+			Filename:    attachmentFilename(m, i),
+			ContentType: ct,
 			Data:        data,
 		})
 	}

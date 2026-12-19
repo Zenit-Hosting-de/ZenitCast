@@ -149,10 +149,15 @@ func (c *Connector) InstanceLimits(ctx context.Context, instanceURL string) (Lim
 			// Do not cache a failure caused by the caller giving up.
 			return DefaultLimits(), nil
 		}
-		if l, ok := c.fetchLimits(ctx, base+path); ok {
+		l, ok, rateLimited := c.fetchLimits(ctx, base+path)
+		if ok {
 			now := c.now()
 			c.limits.put(base, l, now.Add(c.instanceTTL), now)
 			return l, nil
+		}
+		if rateLimited {
+			// Avoid hitting the fallback endpoint on an already rate-limited instance.
+			break
 		}
 	}
 	if ctx.Err() != nil {
@@ -164,17 +169,18 @@ func (c *Connector) InstanceLimits(ctx context.Context, instanceURL string) (Lim
 	return l, nil
 }
 
-func (c *Connector) fetchLimits(ctx context.Context, endpoint string) (Limits, bool) {
+func (c *Connector) fetchLimits(ctx context.Context, endpoint string) (Limits, bool, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return Limits{}, false
+		return Limits{}, false, false
 	}
 	req.Header.Set("Accept", "application/json")
 	var doc instanceDoc
 	if _, err := c.http.Do(req, &doc); err != nil {
-		return Limits{}, false
+		return Limits{}, false, publish.ErrorCode(err) == publish.CodeRateLimit
 	}
-	return doc.limits()
+	l, ok := doc.limits()
+	return l, ok, false
 }
 
 // accountLimits returns the limits of the account's instance, or the

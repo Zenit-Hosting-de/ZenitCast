@@ -60,6 +60,8 @@ func (c *Connector) RegisterApp(ctx context.Context, instanceURL, redirectURI st
 	if err := c.postForm(ctx, base+"/api/v1/apps", form, &resp); err != nil {
 		return App{}, err
 	}
+	resp.ClientID = strings.TrimSpace(resp.ClientID)
+	resp.ClientSecret = strings.TrimSpace(resp.ClientSecret)
 	if resp.ClientID == "" || resp.ClientSecret == "" {
 		return App{}, publish.Permanent(publish.CodeInvalidResponse, "Die Instanz hat keine Client-Zugangsdaten geliefert.", nil)
 	}
@@ -132,6 +134,11 @@ func (c *Connector) ExchangeCode(ctx context.Context, instanceURL string, app Ap
 	if err != nil {
 		return Token{}, err
 	}
+	rawCode := code
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return Token{}, publish.Permanent(publish.CodeRejected, "Der Autorisierungscode fehlt.", nil)
+	}
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
@@ -141,9 +148,10 @@ func (c *Connector) ExchangeCode(ctx context.Context, instanceURL string, app Ap
 		"scope":         {c.scopes},
 	}
 	var tok Token
-	if err := c.postForm(ctx, base+"/oauth/token", form, &tok, code, app.ClientSecret); err != nil {
-		return Token{}, err
+	if err := c.postForm(ctx, base+"/oauth/token", form, &tok, rawCode, code, app.ClientSecret); err != nil {
+		return Token{}, redactError(err, rawCode, code, app.ClientSecret)
 	}
+	tok.AccessToken = strings.TrimSpace(tok.AccessToken)
 	if tok.AccessToken == "" {
 		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "Die Instanz hat kein Zugriffstoken geliefert.", nil)
 	}
@@ -192,6 +200,9 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, pending json.Ra
 	if err != nil {
 		return publish.OAuthResult{}, err
 	}
+	if strings.TrimSpace(app.ClientID) == "" || strings.TrimSpace(app.ClientSecret) == "" {
+		return publish.OAuthResult{}, publish.Permanent(publish.CodeInvalidAccount, "Die gespeicherten App-Zugangsdaten sind unvollständig.", nil)
+	}
 	tok, err := c.ExchangeCode(ctx, base, app, redirectURI, code)
 	if err != nil {
 		if publish.ErrorCode(err) == publish.CodeAuth {
@@ -199,11 +210,11 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, pending json.Ra
 			// revoked): forget it so the next connect registers a new one.
 			c.forgetApp(ctx, base, redirectURI, app)
 		}
-		return publish.OAuthResult{}, err
+		return publish.OAuthResult{}, redactError(err, code, app.ClientSecret)
 	}
 	info, err := c.verify(ctx, session{base: base, token: tok.AccessToken})
 	if err != nil {
-		return publish.OAuthResult{}, err
+		return publish.OAuthResult{}, redactError(err, code, app.ClientSecret, tok.AccessToken)
 	}
 	st.InstanceURL = base
 	st.AccountID = info.ID

@@ -39,16 +39,22 @@ type Facet struct {
 }
 
 // maxTagLength is the maximum hashtag length in graphemes (without '#').
-const maxTagLength = 64
+// maxTagBytes is the maximum hashtag length in UTF-8 bytes per
+// app.bsky.richtext.facet#tag.
+const (
+	maxTagLength = 64
+	maxTagBytes  = 640
+)
 
 // shortLinkLength is the display length above which links are shortened,
 // as the official Bluesky app does.
 const shortLinkLength = 30
 
 var (
-	linkRe = regexp.MustCompile(`https?://[^\s<>"]+`)
-	// A hashtag starts at the beginning of the text or after whitespace.
-	tagRe = regexp.MustCompile(`(?:^|\s)([#＃])([^\s\x{00AD}\x{2060}\x{200A}\x{200B}\x{200C}\x{200D}\x{20E2}]+)`)
+	linkRe = regexp.MustCompile(`https?://[^\s\p{Z}<>"]+`)
+	// A hashtag starts at the beginning of the text or after whitespace
+	// (including Unicode separators such as NBSP).
+	tagRe = regexp.MustCompile(`(?:^|[\s\p{Z}])([#＃])([^\s\p{Z}\x{00AD}\x{2060}\x{200A}\x{200B}\x{200C}\x{200D}\x{20E2}\x{20E3}]+)`)
 )
 
 // RichText is post text with its facets.
@@ -94,7 +100,7 @@ func BuildRichText(text string, shorten bool) RichText {
 	for _, m := range tagRe.FindAllStringSubmatchIndex(rt.Text, -1) {
 		hashStart, tagStart, tagEnd := m[2], m[4], m[5]
 		tag := strings.TrimRightFunc(rt.Text[tagStart:tagEnd], unicode.IsPunct)
-		if tag == "" || strings.HasPrefix(tag, "️") || isDigits(tag) || GraphemeLen(tag) > maxTagLength {
+		if tag == "" || strings.HasPrefix(tag, "\uFE0F") || isDigits(tag) || len(tag) > maxTagBytes || GraphemeLen(tag) > maxTagLength {
 			continue
 		}
 		end := tagStart + len(tag)
@@ -111,30 +117,46 @@ func BuildRichText(text string, shorten bool) RichText {
 }
 
 // ShortenLink returns the display form of a link: without scheme, truncated
-// to 27 characters plus "..." when longer than 30 characters.
+// to 27 grapheme clusters plus "..." when longer than 30 grapheme clusters.
 func ShortenLink(raw string) string {
 	s := raw
 	if i := strings.Index(s, "://"); i >= 0 {
 		s = s[i+3:]
 	}
-	if utf8.RuneCountInString(s) <= shortLinkLength {
+	if GraphemeLen(s) <= shortLinkLength {
 		return s
 	}
-	r := []rune(s)
-	return string(r[:shortLinkLength-3]) + "..."
+	return truncateGraphemes(s, shortLinkLength-3) + "..."
+}
+
+func truncateGraphemes(s string, max int) string {
+	prev := 0
+	for i := range s {
+		if i == 0 {
+			continue
+		}
+		if GraphemeLen(s[:i]) > max {
+			return s[:prev]
+		}
+		prev = i
+	}
+	if GraphemeLen(s) > max {
+		return s[:prev]
+	}
+	return s
 }
 
 // trimLinkTail removes trailing punctuation that usually ends a sentence
 // rather than the URL. A closing parenthesis is kept when the URL contains
-// an opening one.
+// a matching opening one.
 func trimLinkTail(s string) string {
 	for s != "" {
-		last := s[len(s)-1]
+		r, size := utf8.DecodeLastRuneInString(s)
 		switch {
-		case strings.IndexByte(".,;:!?'\"", last) >= 0:
-			s = s[:len(s)-1]
-		case last == ')' && strings.Count(s, "(") < strings.Count(s, ")"):
-			s = s[:len(s)-1]
+		case strings.ContainsRune(".,;:!?'\"…“”’»", r):
+			s = s[:len(s)-size]
+		case r == ')' && strings.Count(s, "(") < strings.Count(s, ")"):
+			s = s[:len(s)-size]
 		default:
 			return s
 		}

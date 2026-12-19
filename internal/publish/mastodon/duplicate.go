@@ -36,9 +36,13 @@ type recentStatus struct {
 // returns ok=false when there is none. Errors of the lookup are returned
 // as they are.
 func (c *Connector) findEarlier(ctx context.Context, s session, text string, firstAttempt time.Time) (publish.PublishResult, bool, error) {
+	want := normalizeText(text)
+	if want == "" {
+		return publish.PublishResult{}, false, nil
+	}
 	info, err := c.verify(ctx, s)
 	if err != nil {
-		return publish.PublishResult{}, false, err
+		return publish.PublishResult{}, false, redactError(err, s.token)
 	}
 	path := "/api/v1/accounts/" + url.PathEscape(info.ID) + "/statuses?limit=20&exclude_replies=true&exclude_reblogs=true"
 	req, err := s.request(ctx, http.MethodGet, path, nil)
@@ -47,20 +51,20 @@ func (c *Connector) findEarlier(ctx context.Context, s session, text string, fir
 	}
 	var statuses []recentStatus
 	if _, err := c.http.Do(req, &statuses, s.token); err != nil {
-		return publish.PublishResult{}, false, err
+		return publish.PublishResult{}, false, redactError(err, s.token)
 	}
-	want := normalizeText(text)
 	since := firstAttempt.Add(-firstAttemptSkew)
 	for _, st := range statuses {
-		if st.ID == "" || st.CreatedAt.IsZero() || st.CreatedAt.Before(since) {
+		id := strings.TrimSpace(st.ID)
+		if id == "" || st.CreatedAt.IsZero() || st.CreatedAt.Before(since) {
 			continue
 		}
 		if normalizeText(statusText(st.Content)) == want {
-			u := st.URL
+			u := strings.TrimSpace(st.URL)
 			if u == "" {
-				u = st.URI
+				u = strings.TrimSpace(st.URI)
 			}
-			return publish.PublishResult{ExternalID: st.ID, URL: u}, true, nil
+			return publish.PublishResult{ExternalID: id, URL: u}, true, nil
 		}
 	}
 	return publish.PublishResult{}, false, nil
