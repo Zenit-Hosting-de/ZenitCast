@@ -951,3 +951,268 @@ func TestSelectBestMediaKind_IgnoresNaNAndInf(t *testing.T) {
 		t.Fatalf("SelectBestMediaKind = %q, want %q", got, "image")
 	}
 }
+
+func TestRunNowConcurrentRejectionAndRecovery(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	planner := &fakePlanner{
+		hook: func(context.Context) {
+			close(started)
+			<-release
+		},
+		result: PlanResult{DraftIDs: []uuid.UUID{uuid.New()}},
+		err:    errors.New("boom"),
+	}
+
+	svc := New(Options{
+		Config:  func() Config { return Config{MaxPostsPerDay: 5} },
+		Store:   &memRunStore{},
+		Planner: planner,
+		Logger:  discardLogger(),
+	})
+
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := svc.RunNow(context.Background(), RunRequest{}, "first")
+		firstErr <- err
+	}()
+
+	<-started
+	// tickOnce while RunNow holds the lock must silently skip.
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("tickOnce during active RunNow returned error: %v", err)
+	}
+
+	// All concurrent callers launched while first holds the lock must get ErrAlreadyRunning.
+	const contenders = 11
+	errs := make(chan error, contenders)
+	for i := 0; i < contenders; i++ {
+		go func() {
+			_, err := svc.RunNow(context.Background(), RunRequest{}, "contender")
+			errs <- err
+		}()
+	}
+	for i := 0; i < contenders; i++ {
+		if err := <-errs; !errors.Is(err, ErrAlreadyRunning) {
+			t.Fatalf("contender %d: got %v, want ErrAlreadyRunning", i, err)
+		}
+	}
+
+	close(release)
+	if err := <-firstErr; err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("first RunNow got %v, want boom", err)
+	}
+
+	// After failed run completes, lock is released and next RunNow succeeds.
+	planner.mu.Lock()
+	planner.hook = nil
+	planner.err = nil
+	planner.mu.Unlock()
+	run, err := svc.RunNow(context.Background(), RunRequest{}, "recovery")
+	if err != nil {
+		t.Fatalf("recovery RunNow failed: %v", err)
+	}
+	if run.Status != domain.AutopilotRunCompleted {
+		t.Fatalf("recovery run status = %q, want completed", run.Status)
+	}
+}
+
+func TestRunNowRecoveryAfterPlannerPanic(t *testing.T) {
+	panicOnce := true
+	planner := &fakePlanner{
+		hook: func(context.Context) {
+			if panicOnce {
+				panicOnce = false
+				panic("simulated planner panic")
+			}
+		},
+		result: PlanResult{DraftIDs: []uuid.UUID{uuid.New()}},
+	}
+	svc := New(Options{
+		Config:  func() Config { return Config{} },
+		Planner: planner,
+		Logger:  discardLogger(),
+	})
+
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected panic from planner")
+			}
+		}()
+		_, _ = svc.RunNow(context.Background(), RunRequest{}, "admin")
+	}()
+
+	run, err := svc.RunNow(context.Background(), RunRequest{}, "admin")
+	if err != nil {
+		t.Fatalf("RunNow after panic failed: %v", err)
+	}
+	if run.Status != domain.AutopilotRunCompleted {
+		t.Fatalf("expected completed after panic recovery, got %q", run.Status)
+	}
+}
+
+type nilSliceStore struct {
+	memRunStore
+}
+
+func (n *nilSliceStore) LatestAutopilotRun(context.Context) (*domain.AutopilotRun, error) {
+	return nil, nil
+}
+
+func (n *nilSliceStore) ListAutopilotRuns(context.Context, int) ([]domain.AutopilotRun, error) {
+	return nil, nil
+}
+
+func TestNilOptionalDependenciesAndPointers(t *testing.T) {
+	// New(Options{}) with all nil dependencies.
+	empty := New(Options{})
+	st, err := empty.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status with nil deps failed: %v", err)
+	}
+	if st.NextRunAt != nil || st.LastRun != nil || st.RecentRuns == nil || st.TargetPlatforms == nil {
+		t.Fatalf("unexpected empty Status: %+v", st)
+	}
+	runs, err := empty.ListRuns(context.Background(), 0)
+	if err != nil || runs == nil {
+		t.Fatalf("ListRuns with nil store = (%v, %v), want non-nil empty slice", runs, err)
+	}
+	if err := empty.tickOnce(context.Background()); err != nil {
+		t.Fatalf("tickOnce with nil deps failed: %v", err)
+	}
+	// Missing planner fails cleanly and releases lock for subsequent call.
+	if run, err := empty.RunNow(context.Background(), RunRequest{}, ""); err == nil || run.Status != domain.AutopilotRunFailed {
+		t.Fatalf("RunNow without planner = (%+v, %v), want failed run + error", run, err)
+	}
+	if _, err := empty.RunNow(context.Background(), RunRequest{}, ""); err == nil || errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("expected planner-not-configured error (not ErrAlreadyRunning) on retry, got %v", err)
+	}
+
+	// Store returning (nil, nil) for Latest and List yields safe non-nil slices and nil LastRun.
+	withNilStore := New(Options{Store: &nilSliceStore{}, Logger: discardLogger()})
+	st2, err := withNilStore.Status(context.Background())
+	if err != nil || st2.LastRun != nil || st2.RecentRuns == nil {
+		t.Fatalf("Status with nilStore = (%+v, %v)", st2, err)
+	}
+	runs2, err := withNilStore.ListRuns(context.Background(), 500)
+	if err != nil || runs2 == nil {
+		t.Fatalf("ListRuns with nilStore = (%v, %v)", runs2, err)
+	}
+
+	// PlanResult with nil UUIDs and nil DraftIDs leaves IdeaID/PostID nil and DraftIDs non-nil empty.
+	// RunRequest.IncludeAudio pointer overrides Config.IncludeAudio (nil vs false vs true).
+	media := &fakeMedia{}
+	planner := &fakePlanner{result: PlanResult{IdeaID: uuid.Nil, PostID: uuid.Nil, DraftIDs: nil}}
+	svc := New(Options{
+		Config: func() Config {
+			return Config{
+				DailyTime:          "25:99",
+				Timezone:           "Invalid/Zone",
+				LookbackDays:       -5,
+				MaxPostsPerDay:     -2,
+				PreferredMediaKind: "bogus",
+				IncludeAudio:       true,
+			}
+		},
+		Planner: planner,
+		Media:   media,
+		Logger:  discardLogger(),
+	})
+	run, err := svc.RunNow(context.Background(), RunRequest{IncludeAudio: nil}, "")
+	if err != nil {
+		t.Fatalf("RunNow with invalid config failed: %v", err)
+	}
+	if run.IdeaID != nil || run.PostID != nil || run.DraftIDs == nil || run.MediaAssetIDs == nil {
+		t.Fatalf("expected nil IdeaID/PostID and non-nil slices, got %+v", run)
+	}
+	if run.TriggeredBy != defaultManualActor {
+		t.Fatalf("expected default actor %q, got %q", defaultManualActor, run.TriggeredBy)
+	}
+
+	// Explicit IncludeAudio=false overrides Config.IncludeAudio=true.
+	planner.result = PlanResult{DraftIDs: []uuid.UUID{uuid.New()}}
+	falseVal := false
+	_, err = svc.RunNow(context.Background(), RunRequest{IncludeAudio: &falseVal, MediaKind: "video"}, "ed")
+	if err != nil {
+		t.Fatalf("RunNow with IncludeAudio=false failed: %v", err)
+	}
+	if media.lastWithAudio {
+		t.Fatal("expected IncludeAudio=false pointer to override Config.IncludeAudio=true")
+	}
+}
+
+func TestSelectBestMediaKind_EdgeCases(t *testing.T) {
+	cases := []struct {
+		name   string
+		report domain.PostInsightsReport
+		want   string
+	}{
+		{
+			name: "tie between text-only and image picks image",
+			report: domain.PostInsightsReport{
+				ByMediaKind: []domain.MediaKindPerformance{
+					{MediaKind: "text-only", Posts: 3, AvgScore: 50},
+					{MediaKind: "image", Posts: 3, AvgScore: 50},
+				},
+			},
+			want: "image",
+		},
+		{
+			name: "tie between image and video picks video by priority",
+			report: domain.PostInsightsReport{
+				ByMediaKind: []domain.MediaKindPerformance{
+					{MediaKind: "image", Posts: 3, AvgScore: 50},
+					{MediaKind: "video", Posts: 3, AvgScore: 50},
+				},
+			},
+			want: "video",
+		},
+		{
+			name: "two single-post kinds fall back to collect(1)",
+			report: domain.PostInsightsReport{
+				ByMediaKind: []domain.MediaKindPerformance{
+					{MediaKind: "image", Posts: 1, AvgScore: 10},
+					{MediaKind: "video", Posts: 1, AvgScore: 25},
+				},
+			},
+			want: "video",
+		},
+		{
+			name: "mux and video merge with weighted average",
+			report: domain.PostInsightsReport{
+				ByMediaKind: []domain.MediaKindPerformance{
+					{MediaKind: "mux", Posts: 1, AvgScore: 10},
+					{MediaKind: "video", Posts: 3, AvgScore: 50}, // weighted avg = 40
+					{MediaKind: "image", Posts: 4, AvgScore: 45},
+				},
+			},
+			want: "image",
+		},
+		{
+			name: "only text-only with enough posts returns none",
+			report: domain.PostInsightsReport{
+				ByMediaKind: []domain.MediaKindPerformance{
+					{MediaKind: "text-only", Posts: 2, AvgScore: 20},
+				},
+			},
+			want: "none",
+		},
+		{
+			name: "only unknown kinds defaults to image",
+			report: domain.PostInsightsReport{
+				ByMediaKind: []domain.MediaKindPerformance{
+					{MediaKind: "carousel", Posts: 5, AvgScore: 100},
+				},
+			},
+			want: "image",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SelectBestMediaKind(tc.report, "auto"); got != tc.want {
+				t.Fatalf("SelectBestMediaKind = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -67,11 +67,11 @@ func (t *RateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error
 func rateLimitWait(h http.Header, now time.Time) (time.Duration, bool) {
 	if strings.TrimSpace(h.Get("X-User-Limit-24hour-Remaining")) == "0" {
 		if t, ok := unixHeader(h.Get("X-User-Limit-24hour-Reset")); ok {
-			return clamp(t.Sub(now)), true
+			return clampUntil(t, now), true
 		}
 	}
 	if t, ok := unixHeader(h.Get("X-Rate-Limit-Reset")); ok {
-		return clamp(t.Sub(now)), true
+		return clampUntil(t, now), true
 	}
 	return 0, false
 }
@@ -87,12 +87,12 @@ func unixHeader(v string) (time.Time, bool) {
 	return time.Unix(n, 0), true
 }
 
-func clamp(d time.Duration) time.Duration {
-	if d < time.Second {
+func clampUntil(t, now time.Time) time.Duration {
+	if !t.After(now.Add(time.Second)) {
 		return time.Second
 	}
-	if d > publish.MaxRetryWait {
+	if t.After(now.Add(publish.MaxRetryWait)) {
 		return publish.MaxRetryWait
 	}
-	return d
+	return t.Sub(now)
 }

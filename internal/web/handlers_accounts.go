@@ -180,7 +180,12 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 				s.fail(w, r, invalid("settings.channelId", "Gib eine gültige Discord-Kanal-ID (nur Ziffern) an."))
 				return
 			}
-			if strings.TrimSpace(c.BotToken) == "" {
+			botToken := strings.TrimSpace(c.BotToken)
+			if botToken != "" && hasControlChar(botToken) {
+				s.fail(w, r, invalid("credentials.botToken", "Gib einen gültigen Bot-Token ein."))
+				return
+			}
+			if botToken == "" {
 				hasBot, err := s.vault.HasDiscordBot(r.Context())
 				if err != nil {
 					s.fail(w, r, err)
@@ -247,14 +252,15 @@ func (s *Server) createAppPasswordAccount(w http.ResponseWriter, r *http.Request
 			return
 		}
 		s.log.Info("app password connect failed", "platform", conn.Platform(), "code", pe.Code)
+		msg := publish.Redact(pe.Message, in.AppPassword)
 		switch {
 		case pe.Code == publish.CodeAuth:
-			writeErr(w, http.StatusUnprocessableEntity, "connect_failed", pe.Message,
-				[]Detail{{Path: "credentials.appPassword", Message: pe.Message}})
+			writeErr(w, http.StatusUnprocessableEntity, "connect_failed", msg,
+				[]Detail{{Path: "credentials.appPassword", Message: msg}})
 		case pe.Kind == publish.KindTransient:
-			writeErr(w, http.StatusBadGateway, "upstream_unavailable", pe.Message, nil)
+			writeErr(w, http.StatusBadGateway, "upstream_unavailable", msg, nil)
 		default:
-			writeErr(w, http.StatusUnprocessableEntity, "connect_failed", pe.Message, nil)
+			writeErr(w, http.StatusUnprocessableEntity, "connect_failed", msg, nil)
 		}
 		return
 	}
@@ -639,7 +645,7 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	res, err := conn.CompleteOAuth(ctx, p.Settings, pending, s.redirectURI(platform), code)
 	if err != nil {
-		s.log.Warn("oauth completion failed", "platform", platform, "err", err)
+		s.log.Warn("oauth completion failed", "platform", platform, "err", publish.Redact(err.Error(), code))
 		fail(publishMessage(err))
 		return
 	}

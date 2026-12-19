@@ -26,23 +26,31 @@ func (s *Service) Run(ctx context.Context) error {
 	if s.cfg.Registry == nil || s.cfg.Accounts == nil {
 		return errors.New("schedule: Registry and Accounts are required to run the scheduler")
 	}
-	if err := s.Maintain(ctx); err != nil {
+	if err := s.Maintain(ctx); err != nil && ctx.Err() == nil {
 		s.log.Warn("schedule maintenance failed", "err", err)
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	tick := time.NewTicker(s.cfg.Tick)
 	defer tick.Stop()
 	maint := time.NewTicker(s.cfg.MaintenanceInterval)
 	defer maint.Stop()
 	for {
+		if ctx.Err() != nil {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-s.wake:
-			if _, err := s.Tick(ctx); err != nil && ctx.Err() == nil {
+			// Force a DB poll on wake so a transient indexAdd failure does
+			// not delay an immediate/due/retried entry until FallbackPoll.
+			if _, err := s.tick(ctx, true); err != nil && ctx.Err() == nil {
 				s.log.Warn("schedule tick failed", "err", err)
 			}
 		case <-tick.C:
-			if _, err := s.Tick(ctx); err != nil && ctx.Err() == nil {
+			if _, err := s.tick(ctx, false); err != nil && ctx.Err() == nil {
 				s.log.Warn("schedule tick failed", "err", err)
 			}
 		case <-maint.C:
@@ -175,8 +183,15 @@ func (s *Service) shouldPoll(ctx context.Context, now time.Time) bool {
 // were processed. It consults the Redis index first and only queries the
 // database when something is due or FallbackPoll has passed.
 func (s *Service) Tick(ctx context.Context) (int, error) {
+	return s.tick(ctx, false)
+}
+
+func (s *Service) tick(ctx context.Context, forcePoll bool) (int, error) {
+	if ctx.Err() != nil {
+		return 0, nil
+	}
 	now := s.now()
-	if !s.shouldPoll(ctx, now) {
+	if !forcePoll && !s.shouldPoll(ctx, now) {
 		return 0, nil
 	}
 	s.mu.Lock()

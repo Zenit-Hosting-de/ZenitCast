@@ -300,6 +300,8 @@ type Service struct {
 	cachedS3     *S3Storage
 	cachedHybrid *HybridStorage
 
+	autoSelectMu sync.Mutex
+
 	sem     chan struct{}
 	baseCtx context.Context
 	cancel  context.CancelFunc
@@ -1419,6 +1421,7 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 		SHA256:     stored.SHA256,
 	})
 	if err != nil {
+		_ = activeSt.Delete(context.WithoutCancel(ctx), stored.Key)
 		s.log.Warn("persist media asset result failed", "assetId", asset.ID, "err", redactSecrets(err.Error(), secretsUsed...))
 		asset.Status = domain.MediaStatusFailed
 		asset.Error = redactSecrets(err.Error(), secretsUsed...)
@@ -1429,16 +1432,23 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	asset.ProgressPct = 98
 	s.logStepProgress(asset, "syncing", "info", "Entwurf wird mit dem Medium aktualisiert …", time.Since(started), 98, 0, secretsUsed...)
 	bgCtx := context.WithoutCancel(ctx)
-	if !asset.Selected && !s.hasSelectedReadyAsset(bgCtx, asset.DraftID, asset.ID) {
-		if _, err := s.st.UpdateMediaAssetMeta(bgCtx, asset.ID, store.MediaAssetMeta{
-			AltText:   asset.AltText,
-			Selected:  true,
-			SortOrder: asset.SortOrder,
-		}); err == nil {
-			asset.Selected = true
-		} else {
-			s.log.Warn("auto-select first ready media asset failed", "assetId", asset.ID, "draftId", asset.DraftID, "err", redactSecrets(err.Error(), secretsUsed...))
+	if !asset.Selected {
+		s.autoSelectMu.Lock()
+		hasSel, selErr := s.hasSelectedReadyAsset(bgCtx, asset.DraftID, asset.ID)
+		if selErr != nil {
+			s.log.Warn("check selected media assets failed; skipping auto-select", "assetId", asset.ID, "draftId", asset.DraftID, "err", redactSecrets(selErr.Error(), secretsUsed...))
+		} else if !hasSel {
+			if _, err := s.st.UpdateMediaAssetMeta(bgCtx, asset.ID, store.MediaAssetMeta{
+				AltText:   asset.AltText,
+				Selected:  true,
+				SortOrder: asset.SortOrder,
+			}); err == nil {
+				asset.Selected = true
+			} else {
+				s.log.Warn("auto-select first ready media asset failed", "assetId", asset.ID, "draftId", asset.DraftID, "err", redactSecrets(err.Error(), secretsUsed...))
+			}
 		}
+		s.autoSelectMu.Unlock()
 	}
 	if err := s.st.SyncDraftMedia(bgCtx, asset.DraftID); err != nil {
 		s.log.Warn("sync draft media failed", "draftId", asset.DraftID, "err", redactSecrets(err.Error(), secretsUsed...))
@@ -1845,18 +1855,7 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 	if len(data) == 0 {
 		return nil, fmt.Errorf("%w: empty upload payload", ErrInvalidMedia)
 	}
-	if kind == "" {
-		detected := DetectMIME(data)
-		if detected == "" {
-			return nil, fmt.Errorf("%w: unrecognized media format", ErrUnsupportedMIME)
-		}
-		mk, ok := KindForMIME(detected)
-		if !ok {
-			return nil, fmt.Errorf("%w: unsupported mime %q", ErrUnsupportedMIME, detected)
-		}
-		kind = mk
-	}
-	if !kind.Valid() {
+	if kind != "" && !kind.Valid() {
 		return nil, fmt.Errorf("%w: invalid media kind %q", ErrInvalidMedia, kind)
 	}
 	if _, err := s.st.GetDraft(ctx, draftID); err != nil {
@@ -1866,12 +1865,25 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 	if err := s.checkAssetLimit(ctx, draftID, cfg); err != nil {
 		return nil, err
 	}
-	if maxBytes := cfg.maxBytesForKind(kind); int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%w: %d bytes exceeds %s limit of %d bytes", ErrTooLarge, len(data), kind, maxBytes)
+	if kind != "" {
+		if maxBytes := cfg.maxBytesForKind(kind); int64(len(data)) > maxBytes {
+			return nil, fmt.Errorf("%w: %d bytes exceeds %s limit of %d bytes", ErrTooLarge, len(data), kind, maxBytes)
+		}
 	}
 
-	mime := DetectMIME(data)
-	ext := ExtensionForMIME(mime)
+	meta, err := InspectMedia(data)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "" {
+		kind = meta.Kind
+		if maxBytes := cfg.maxBytesForKind(kind); int64(len(data)) > maxBytes {
+			return nil, fmt.Errorf("%w: %d bytes exceeds %s limit of %d bytes", ErrTooLarge, len(data), kind, maxBytes)
+		}
+	} else if meta.Kind != kind {
+		return nil, fmt.Errorf("%w: detected %s (%s) does not match requested kind %s", ErrUnsupportedMIME, meta.MIMEType, meta.Kind, kind)
+	}
+	ext := ExtensionForMIME(meta.MIMEType)
 	if ext == "" {
 		return nil, fmt.Errorf("%w: unrecognized media format", ErrUnsupportedMIME)
 	}
@@ -1882,7 +1894,14 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 		return nil, err
 	}
 
-	selected := !s.hasSelectedReadyAsset(ctx, draftID, uuid.Nil)
+	s.autoSelectMu.Lock()
+	hasSel, selErr := s.hasSelectedReadyAsset(ctx, draftID, uuid.Nil)
+	selected := false
+	if selErr != nil {
+		s.log.Warn("check selected media assets failed; skipping auto-select", "draftId", draftID, "err", redactSecrets(selErr.Error()))
+	} else {
+		selected = !hasSel
+	}
 	asset = &domain.MediaAsset{
 		ID:         id,
 		DraftID:    draftID,
@@ -1898,29 +1917,31 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 		Selected:   selected,
 		CreatedBy:  createdBy,
 	}
-	if err := s.st.CreateMediaAsset(ctx, asset); err != nil {
+	createErr := s.st.CreateMediaAsset(ctx, asset)
+	s.autoSelectMu.Unlock()
+	if createErr != nil {
 		_ = activeSt.Delete(context.WithoutCancel(ctx), stored.Key)
-		return nil, err
+		return nil, createErr
 	}
 	if err := s.st.SyncDraftMedia(ctx, draftID); err != nil {
-		s.log.Warn("sync draft media after upload failed", "draftId", draftID, "err", err)
+		s.log.Warn("sync draft media after upload failed", "draftId", draftID, "err", redactSecrets(err.Error()))
 	}
 	return asset, nil
 }
 
 // hasSelectedReadyAsset reports whether draftID already has at least one ready
 // media asset marked Selected (excluding excludeID when non-nil).
-func (s *Service) hasSelectedReadyAsset(ctx context.Context, draftID, excludeID uuid.UUID) bool {
+func (s *Service) hasSelectedReadyAsset(ctx context.Context, draftID, excludeID uuid.UUID) (bool, error) {
 	assets, err := s.st.ListMediaAssetsByDraft(ctx, draftID)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, a := range assets {
 		if a.ID != excludeID && a.Selected && a.Status == domain.MediaStatusReady {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (s *Service) checkAssetLimit(ctx context.Context, draftID uuid.UUID, cfg Config) error {
@@ -2258,6 +2279,9 @@ func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error
 			break
 		}
 		for _, a := range batch {
+			if err := ctx.Err(); err != nil {
+				return deleted, err
+			}
 			if a.StorageKey != "" && activeSt != nil {
 				if derr := activeSt.Delete(ctx, a.StorageKey); derr != nil && !errors.Is(derr, os.ErrNotExist) {
 					s.log.Warn("cleanup expired media file failed", "assetId", a.ID, "err", redactSecrets(derr.Error()))
@@ -2279,7 +2303,7 @@ func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error
 
 	for draftID := range affectedDrafts {
 		if err := s.st.SyncDraftMedia(ctx, draftID); err != nil {
-			s.log.Warn("sync draft media after cleanup failed", "draftId", draftID, "err", err)
+			s.log.Warn("sync draft media after cleanup failed", "draftId", draftID, "err", redactSecrets(err.Error()))
 		}
 	}
 

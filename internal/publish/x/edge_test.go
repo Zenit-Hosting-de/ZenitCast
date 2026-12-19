@@ -259,3 +259,51 @@ func TestMarshalErrorInDo(t *testing.T) {
 		t.Fatalf("expected *publish.Error, got %T", err)
 	}
 }
+
+func TestResponseEdgeCasesAndOverflowCap(t *testing.T) {
+	// Huge Unix millisecond timestamp must cap to publish.MaxRetryWait instead of overflowing negative to 1s.
+	hugeMs := http.Header{"X-Rate-Limit-Reset": {"999999999999999999"}}
+	if d, ok := rateLimitWait(hugeMs, fixedNow); !ok || d != publish.MaxRetryWait {
+		t.Fatalf("rateLimitWait(overflow ms) = (%v, %v), want (%v, true)", d, ok, publish.MaxRetryWait)
+	}
+
+	cases := []struct {
+		name      string
+		status    int
+		headers   map[string]string
+		body      string
+		wantCode  string
+		transient bool
+		wantWait  time.Duration
+	}{
+		{name: "empty 200", status: http.StatusOK, body: "", wantCode: publish.CodeInvalidResponse},
+		{name: "truncated JSON 200", status: http.StatusOK, body: `{"data":{"id":"55`, wantCode: publish.CodeInvalidResponse},
+		{name: "HTML 502", status: http.StatusBadGateway, body: `<html><body>Bad Gateway ` + accessToken + `</body></html>`, wantCode: publish.CodeServer, transient: true},
+		{name: "HTML 503 with Retry-After", status: http.StatusServiceUnavailable, headers: map[string]string{"Retry-After": "19"}, body: `<html><body>Unavailable ` + accessToken + `</body></html>`, wantCode: publish.CodeServer, transient: true, wantWait: 19 * time.Second},
+		{name: "empty 429 defaults wait", status: http.StatusTooManyRequests, body: "", wantCode: publish.CodeRateLimit, transient: true, wantWait: DefaultRateLimitWait},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range tc.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			_, err := f.c.Publish(context.Background(), account(t, validCreds()), publish.PostContent{Text: "edge"}, "")
+			if publish.ErrorCode(err) != tc.wantCode || publish.IsTransient(err) != tc.transient {
+				t.Fatalf("err=%v code=%s transient=%v, want code=%s transient=%v",
+					err, publish.ErrorCode(err), publish.IsTransient(err), tc.wantCode, tc.transient)
+			}
+			if strings.Contains(err.Error(), accessToken) || strings.Contains(err.Error(), "<html>") {
+				t.Fatalf("leaked sensitive or HTML content: %v", err)
+			}
+			if tc.wantWait > 0 {
+				if d, ok := publish.RetryAfter(err); !ok || d != tc.wantWait {
+					t.Fatalf("RetryAfter=(%v, %v), want %v", d, ok, tc.wantWait)
+				}
+			}
+		})
+	}
+}

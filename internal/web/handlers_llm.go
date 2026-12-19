@@ -151,7 +151,7 @@ func (s *Server) workerFail(w http.ResponseWriter, r *http.Request, err error) {
 		!errors.Is(err, sessions.ErrWorkerUnavailable) && !errors.Is(err, sessions.ErrUnknownSession) &&
 		!errors.Is(err, sessions.ErrNotInteractive) && !errors.Is(err, sessions.ErrTimeout) {
 		writeErr(w, http.StatusBadGateway, "worker_error",
-			"Der Worker hat die Anfrage abgelehnt: "+strings.TrimPrefix(err.Error(), "sessions: "), nil)
+			"Der Worker hat die Anfrage abgelehnt: "+truncateRunes(publish.Redact(strings.TrimPrefix(err.Error(), "sessions: ")), 300), nil)
 		return
 	}
 	s.fail(w, r, err)

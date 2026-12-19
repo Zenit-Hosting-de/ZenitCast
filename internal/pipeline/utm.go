@@ -42,7 +42,7 @@ func (b UTMBuilder) Build(rawURL, platform, campaignSlug string) (string, error)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", ErrInvalidURL
 	}
-	medium := b.Medium
+	medium := strings.TrimSpace(b.Medium)
 	if medium == "" {
 		medium = DefaultUTMMedium
 	}

@@ -257,6 +257,40 @@ func discordErrorMessage(err error, secret string) string {
 	return "Die Discord-API konnte nicht erreicht werden."
 }
 
+// discordFail maps Discord API errors without leaking the bot token in either
+// HTTP responses or server logs. Rate-limit errors answer 429 rate_limited.
+func (s *Server) discordFail(w http.ResponseWriter, r *http.Request, err error, secret string) {
+	var pe *publish.Error
+	if errors.As(err, &pe) {
+		msg := redactDiscordSecret(strings.TrimSpace(pe.Message), secret)
+		if msg == "" {
+			msg = "Die Discord-API konnte nicht erreicht werden."
+		}
+		if pe.Code == publish.CodeRateLimit {
+			if pe.RetryAfter > 0 {
+				sec := int(pe.RetryAfter.Round(time.Second) / time.Second)
+				if sec < 1 {
+					sec = 1
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(sec))
+			}
+			writeErr(w, http.StatusTooManyRequests, "rate_limited", msg, nil)
+			return
+		}
+		writeErr(w, http.StatusBadGateway, "platform_error", msg, nil)
+		return
+	}
+	if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		writeErr(w, http.StatusGatewayTimeout, "timeout", "Keine Antwort in der vorgesehenen Zeit.", nil)
+		return
+	}
+	s.log.Error("discord request failed", "method", r.Method, "path", r.URL.Path, "err", redactDiscordSecret(err.Error(), secret))
+	writeErr(w, http.StatusInternalServerError, "internal", "Interner Fehler.", nil)
+}
+
 func (s *Server) buildDiscordBotStatusDTO(cfg DiscordBotConfig, botUser *discordBotUserDTO, guildCount *int, lastError string) discordBotStatusDTO {
 	configured := strings.TrimSpace(cfg.BotToken) != "" && strings.TrimSpace(cfg.ApplicationID) != ""
 	dto := discordBotStatusDTO{
@@ -391,6 +425,10 @@ func (s *Server) putDiscordBotConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	botToken := strings.TrimSpace(in.BotToken)
+	if botToken != "" && hasControlChar(botToken) {
+		s.fail(w, r, invalid("botToken", "Gib einen gültigen Discord-Bot-Token an."))
+		return
+	}
 	if botToken == "" && strings.TrimSpace(existing.BotToken) == "" {
 		s.fail(w, r, invalid("botToken", "Gib den Discord-Bot-Token an."))
 		return
@@ -499,7 +537,7 @@ func (s *Server) listDiscordBotGuilds(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	guilds, err := s.discordBotClient(cfg.BotToken).ListGuilds(ctx)
 	if err != nil {
-		s.fail(w, r, err)
+		s.discordFail(w, r, err, cfg.BotToken)
 		return
 	}
 	out := make([]discordGuildDTO, 0, len(guilds))
@@ -536,12 +574,12 @@ func (s *Server) listDiscordGuildChannels(w http.ResponseWriter, r *http.Request
 	client := s.discordBotClient(cfg.BotToken)
 	botUser, err := client.GetCurrentUser(ctx)
 	if err != nil {
-		s.fail(w, r, err)
+		s.discordFail(w, r, err, cfg.BotToken)
 		return
 	}
 	channels, err := client.ListGuildChannelsWithPermissions(ctx, guildID, botUser.ID)
 	if err != nil {
-		s.fail(w, r, err)
+		s.discordFail(w, r, err, cfg.BotToken)
 		return
 	}
 	out := make([]discordChannelDTO, 0, len(channels))
@@ -647,6 +685,10 @@ func (s *Server) connectDiscordChannels(w http.ResponseWriter, r *http.Request) 
 	created := make([]domain.PlatformAccount, 0, len(in.Channels))
 	skipped := make([]discordSkippedChannelDTO, 0)
 	guildName := strings.TrimSpace(in.GuildName)
+	if hasControlChar(guildName) {
+		s.fail(w, r, invalid("guildName", "Ungültiger Servername."))
+		return
+	}
 	credsJSON, _ := json.Marshal(discord.Credentials{
 		Mode:         discord.ModeBot,
 		UseGlobalBot: true,
@@ -678,6 +720,25 @@ func (s *Server) connectDiscordChannels(w http.ResponseWriter, r *http.Request) 
 			useEmbed = *ch.UseEmbed
 		}
 		channelName := strings.TrimSpace(ch.ChannelName)
+		if hasControlChar(channelName) {
+			s.fail(w, r, invalid(fmt.Sprintf("channels[%d].channelName", i), "Ungültiger Kanalname."))
+			return
+		}
+		threadTpl := strings.TrimSpace(ch.ThreadNameTemplate)
+		if utf8.RuneCountInString(threadTpl) > 100 || hasControlChar(threadTpl) {
+			s.fail(w, r, invalid(fmt.Sprintf("channels[%d].threadNameTemplate", i), "Die Thread-Namensvorlage darf höchstens 100 Zeichen lang sein."))
+			return
+		}
+		cta := strings.TrimSpace(ch.CTALabel)
+		if utf8.RuneCountInString(cta) > 80 || hasControlChar(cta) {
+			s.fail(w, r, invalid(fmt.Sprintf("channels[%d].ctaLabel", i), "Der CTA-Button-Text darf höchstens 80 Zeichen lang sein."))
+			return
+		}
+		forumTags, err := validateDiscordSnowflakeList(fmt.Sprintf("channels[%d].forumTagIds", i), ch.ForumTagIDs)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
 		displayName := buildDiscordAccountDisplayName(channelID, channelName, guildName)
 		settingsJSON, err := json.Marshal(discord.Settings{
 			GuildID:               guildID,
@@ -689,9 +750,9 @@ func (s *Server) connectDiscordChannels(w http.ResponseWriter, r *http.Request) 
 			EmbedColor:            strings.TrimSpace(cfg.DefaultEmbedColor),
 			AutoCrosspost:         ch.AutoCrosspost,
 			AutoThread:            ch.AutoThread,
-			ThreadNameTemplate:    strings.TrimSpace(ch.ThreadNameTemplate),
-			ForumTagIDs:           normalizeDiscordIDs(ch.ForumTagIDs),
-			CTALabel:              strings.TrimSpace(ch.CTALabel),
+			ThreadNameTemplate:    threadTpl,
+			ForumTagIDs:           normalizeDiscordIDs(forumTags),
+			CTALabel:              cta,
 			AllowEveryoneMentions: cfg.AllowEveryoneMentions,
 		})
 		if err != nil {
@@ -768,7 +829,7 @@ func (s *Server) syncDiscordCommands(w http.ResponseWriter, r *http.Request) {
 	client := s.discordBotClient(cfg.BotToken)
 	scope, count, err := discordbot.SyncCommands(ctx, client, cfg.ApplicationID, guildID)
 	if err != nil {
-		s.fail(w, r, err)
+		s.discordFail(w, r, err, cfg.BotToken)
 		return
 	}
 	syncedAt := s.now().Format(time.RFC3339)
@@ -826,7 +887,7 @@ func (s *Server) testDiscordChannelMessage(w http.ResponseWriter, r *http.Reques
 	msg, err := client.CreateChannelMessage(ctx, channelID, payload, nil)
 	latencyMs := time.Since(start).Milliseconds()
 	if err != nil {
-		s.fail(w, r, err)
+		s.discordFail(w, r, err, cfg.BotToken)
 		return
 	}
 	guildID := strings.TrimSpace(msg.GuildID)
@@ -909,7 +970,7 @@ func (s *Server) testDiscordReviewCard(w http.ResponseWriter, r *http.Request) {
 	msg, err := client.CreateChannelMessage(ctx, channelID, payload, nil)
 	latencyMs := time.Since(start).Milliseconds()
 	if err != nil {
-		s.fail(w, r, err)
+		s.discordFail(w, r, err, cfg.BotToken)
 		return
 	}
 	guildID := strings.TrimSpace(msg.GuildID)
@@ -966,7 +1027,7 @@ func (s *Server) deleteDiscordChannelMessage(w http.ResponseWriter, r *http.Requ
 	ctx, cancel := context.WithTimeout(r.Context(), discordAPITimeout)
 	defer cancel()
 	if err := s.discordBotClient(cfg.BotToken).DeleteMessage(ctx, channelID, messageID); err != nil {
-		s.fail(w, r, err)
+		s.discordFail(w, r, err, cfg.BotToken)
 		return
 	}
 
@@ -1024,7 +1085,7 @@ func (s *Server) patchDiscordAccount(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, invalid("displayName", "Der Anzeigename darf nicht leer sein."))
 			return
 		}
-		if utf8.RuneCountInString(name) > 200 {
+		if utf8.RuneCountInString(name) > 200 || hasControlChar(name) {
 			s.fail(w, r, invalid("displayName", "Der Anzeigename darf höchstens 200 Zeichen lang sein."))
 			return
 		}
@@ -1049,7 +1110,7 @@ func (s *Server) patchDiscordAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.ThreadNameTemplate != nil {
 		tpl := strings.TrimSpace(*in.ThreadNameTemplate)
-		if utf8.RuneCountInString(tpl) > 100 {
+		if utf8.RuneCountInString(tpl) > 100 || hasControlChar(tpl) {
 			s.fail(w, r, invalid("threadNameTemplate", "Die Thread-Namensvorlage darf höchstens 100 Zeichen lang sein."))
 			return
 		}
@@ -1065,7 +1126,7 @@ func (s *Server) patchDiscordAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.CTALabel != nil {
 		cta := strings.TrimSpace(*in.CTALabel)
-		if utf8.RuneCountInString(cta) > 80 {
+		if utf8.RuneCountInString(cta) > 80 || hasControlChar(cta) {
 			s.fail(w, r, invalid("ctaLabel", "Der CTA-Button-Text darf höchstens 80 Zeichen lang sein."))
 			return
 		}

@@ -73,6 +73,22 @@ func (c *Connector) AuthorizeURL(clientID, redirectURI, state string) string {
 	return c.authBase + "/api/v1/authorize?" + q.Encode()
 }
 
+// expandSecrets returns each non-empty secret along with its form-encoded
+// representation so echoed query-escaped values are redacted as well.
+func expandSecrets(secrets ...string) []string {
+	out := make([]string, 0, len(secrets)*2)
+	for _, s := range secrets {
+		if s == "" {
+			continue
+		}
+		out = append(out, s)
+		if enc := url.QueryEscape(s); enc != s {
+			out = append(out, enc)
+		}
+	}
+	return out
+}
+
 // token posts to the token endpoint with HTTP Basic client authentication.
 func (c *Connector) token(ctx context.Context, ua string, form url.Values, secrets ...string) (Token, error) {
 	ua, err := validateUserAgent(ua)
@@ -91,14 +107,14 @@ func (c *Connector) token(ctx context.Context, ua string, form url.Values, secre
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("User-Agent", ua)
 	var tok Token
-	secrets = append(secrets, cfg.ClientSecret)
-	if _, err := c.http.Do(req, &tok, secrets...); err != nil {
+	redactList := expandSecrets(append(append([]string(nil), secrets...), cfg.ClientSecret)...)
+	if _, err := c.http.Do(req, &tok, redactList...); err != nil {
 		return Token{}, err
 	}
 	if tok.Error != "" {
-		secrets = append(secrets, tok.AccessToken, tok.RefreshToken)
+		redactList = expandSecrets(append(redactList, tok.AccessToken, tok.RefreshToken)...)
 		return Token{}, publish.Permanent(publish.CodeAuth,
-			"Reddit hat die Anmeldung abgelehnt ("+sanitizeErrorDetail(tok.Error, secrets...)+"). Verbinde das Konto neu.", nil)
+			"Reddit hat die Anmeldung abgelehnt ("+sanitizeErrorDetail(tok.Error, redactList...)+"). Verbinde das Konto neu.", nil)
 	}
 	if tok.AccessToken == "" {
 		return Token{}, publish.Permanent(publish.CodeInvalidResponse, "Reddit hat kein Zugriffstoken geliefert.", nil)

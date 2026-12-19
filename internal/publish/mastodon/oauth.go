@@ -28,13 +28,29 @@ type Token struct {
 	CreatedAt   int64  `json:"created_at"`
 }
 
+// expandSecrets returns each non-empty secret along with its form-encoded
+// representation so echoed query-escaped values are redacted as well.
+func expandSecrets(secrets ...string) []string {
+	out := make([]string, 0, len(secrets)*2)
+	for _, s := range secrets {
+		if s == "" {
+			continue
+		}
+		out = append(out, s)
+		if enc := url.QueryEscape(s); enc != s {
+			out = append(out, enc)
+		}
+	}
+	return out
+}
+
 func (c *Connector) postForm(ctx context.Context, endpoint string, form url.Values, out any, secrets ...string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return publish.Permanent(publish.CodeInvalidAccount, "Anfrage konnte nicht erstellt werden.", nil)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	_, err = c.http.Do(req, out, secrets...)
+	_, err = c.http.Do(req, out, expandSecrets(secrets...)...)
 	return err
 }
 
@@ -148,8 +164,9 @@ func (c *Connector) ExchangeCode(ctx context.Context, instanceURL string, app Ap
 		"scope":         {c.scopes},
 	}
 	var tok Token
-	if err := c.postForm(ctx, base+"/oauth/token", form, &tok, rawCode, code, app.ClientSecret); err != nil {
-		return Token{}, redactError(err, rawCode, code, app.ClientSecret)
+	redactList := expandSecrets(rawCode, code, app.ClientSecret)
+	if err := c.postForm(ctx, base+"/oauth/token", form, &tok, redactList...); err != nil {
+		return Token{}, redactError(err, redactList...)
 	}
 	tok.AccessToken = strings.TrimSpace(tok.AccessToken)
 	if tok.AccessToken == "" {
@@ -210,11 +227,11 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, pending json.Ra
 			// revoked): forget it so the next connect registers a new one.
 			c.forgetApp(ctx, base, redirectURI, app)
 		}
-		return publish.OAuthResult{}, redactError(err, code, app.ClientSecret)
+		return publish.OAuthResult{}, redactError(err, expandSecrets(code, app.ClientSecret)...)
 	}
 	info, err := c.verify(ctx, session{base: base, token: tok.AccessToken})
 	if err != nil {
-		return publish.OAuthResult{}, redactError(err, code, app.ClientSecret, tok.AccessToken)
+		return publish.OAuthResult{}, redactError(err, expandSecrets(code, app.ClientSecret, tok.AccessToken)...)
 	}
 	st.InstanceURL = base
 	st.AccountID = info.ID

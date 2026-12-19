@@ -34,11 +34,16 @@ func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, exter
 
 	var likes int64
 	for _, r := range msg.Reactions {
-		likes += int64(r.Count)
+		if r.Count > 0 {
+			likes += int64(r.Count)
+		}
 	}
 	var comments *int64
 	if msg.Thread != nil {
 		v := int64(msg.Thread.MessageCount)
+		if v < 0 {
+			v = 0
+		}
 		comments = &v
 	}
 	crossposted := (msg.Flags & messageFlagCrossposted) != 0

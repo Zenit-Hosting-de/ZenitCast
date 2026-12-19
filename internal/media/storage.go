@@ -218,7 +218,13 @@ func (s *LocalStorage) Delete(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	return os.Remove(full)
+	if err := os.Remove(full); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("media: local object %q: %w", key, os.ErrNotExist)
+		}
+		return err
+	}
+	return nil
 }
 
 // Path validates key and returns its safe absolute filesystem path (for tools

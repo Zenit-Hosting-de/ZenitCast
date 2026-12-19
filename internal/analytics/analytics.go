@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -220,8 +221,19 @@ func collectsClicks(camp domain.Campaign, from time.Time) bool {
 // late, the provider was down or ZenitCast was stopped are caught up, also
 // after a restart (at most maxAnalyticsBackfill periods). A campaign whose
 // period fails is retried from that period at the next step.
+func isNoopProvider(p AnalyticsProvider) bool {
+	if p == nil {
+		return true
+	}
+	switch p.(type) {
+	case NoopProvider, *NoopProvider:
+		return true
+	}
+	return false
+}
+
 func (c *Collector) runAnalytics(ctx context.Context, now time.Time) error {
-	if _, ok := c.cfg.Provider.(NoopProvider); ok {
+	if isNoopProvider(c.cfg.Provider) {
 		return nil
 	}
 	iv := c.cfg.AnalyticsInterval
@@ -418,6 +430,10 @@ func (c *Collector) fail(p *domain.Publication, key accountKey, err error, now t
 	// before 32 failures and would wrap to a negative wait.
 	wait := c.cfg.Interval
 	for i := 1; i < b.failures && wait < c.cfg.MaxBackoff; i++ {
+		if wait > c.cfg.MaxBackoff/2 || wait > math.MaxInt64/2 {
+			wait = c.cfg.MaxBackoff
+			break
+		}
 		wait *= 2
 	}
 	wait = min(wait, c.cfg.MaxBackoff)
@@ -428,7 +444,7 @@ func (c *Collector) fail(p *domain.Publication, key accountKey, err error, now t
 	}
 	switch publish.ErrorCode(err) {
 	case publish.CodeRateLimit:
-		until := now.Add(c.cfg.Interval)
+		until := now.Add(wait)
 		if hasRetry && retryAt.After(until) {
 			until = retryAt
 		}
@@ -437,13 +453,15 @@ func (c *Collector) fail(p *domain.Publication, key accountKey, err error, now t
 		}
 	case publish.CodeAuth, publish.CodeInvalidAccount:
 		var pe *publish.Error
-		if errors.As(err, &pe) && pe.Status == http.StatusForbidden {
+		if errors.As(err, &pe) && pe != nil && pe.Status == http.StatusForbidden {
 			// HTTP 403 may apply only to this publication (e.g. restricted
 			// post), so keep the backoff scoped to the publication instead
 			// of blocking the whole account for an hour.
 			break
 		}
-		c.accounts[key] = now.Add(authBackoff)
+		if t := now.Add(authBackoff); t.After(c.accounts[key]) {
+			c.accounts[key] = t
+		}
 	case publish.CodeNotFound:
 		if p.PublishedAt != nil {
 			if next, ok := NextCheckpoint(c.cfg.Checkpoints, *p.PublishedAt, now); ok && next.After(b.until) {
@@ -516,7 +534,7 @@ func (c *Collector) CollectAnalytics(ctx context.Context, now time.Time) (int, e
 
 // collectPeriod is CollectAnalytics for the period [from, to).
 func (c *Collector) collectPeriod(ctx context.Context, from, to time.Time) (int, error) {
-	if _, ok := c.cfg.Provider.(NoopProvider); ok {
+	if isNoopProvider(c.cfg.Provider) {
 		return 0, nil
 	}
 	campaigns, err := c.cfg.Store.ListCampaigns(ctx, true)

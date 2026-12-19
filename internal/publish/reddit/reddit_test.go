@@ -982,3 +982,91 @@ func TestSanitizeErrorDetailAndPermalinkURL(t *testing.T) {
 		}
 	}
 }
+
+func TestResponseEdgeCasesAndSecretRedaction(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		headers   map[string]string
+		body      string
+		wantCode  string
+		transient bool
+		wantWait  time.Duration
+	}{
+		{name: "empty 200", status: http.StatusOK, body: "", wantCode: publish.CodeInvalidResponse},
+		{name: "truncated JSON 200", status: http.StatusOK, body: `{"json":{"data":{"name":"t3_a`, wantCode: publish.CodeInvalidResponse},
+		{name: "HTML 502", status: http.StatusBadGateway, body: `<html><body>Bad Gateway ` + accessToken + `</body></html>`, wantCode: publish.CodeServer, transient: true},
+		{name: "HTML 503 with Retry-After", status: http.StatusServiceUnavailable, headers: map[string]string{"Retry-After": "16"}, body: `<html><body>Unavailable ` + accessToken + `</body></html>`, wantCode: publish.CodeServer, transient: true, wantWait: 16 * time.Second},
+		{name: "empty 429 with Retry-After", status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "33"}, body: "", wantCode: publish.CodeRateLimit, transient: true, wantWait: 33 * time.Second},
+		{name: "empty 429 defaults wait", status: http.StatusTooManyRequests, body: "", wantCode: publish.CodeRateLimit, transient: true, wantWait: defaultRateLimitWait},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range tc.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			_, err := f.c.Publish(context.Background(), defaultAccount(t), publish.PostContent{Text: "edge"}, "")
+			if publish.ErrorCode(err) != tc.wantCode || publish.IsTransient(err) != tc.transient {
+				t.Fatalf("err=%v code=%s transient=%v, want code=%s transient=%v",
+					err, publish.ErrorCode(err), publish.IsTransient(err), tc.wantCode, tc.transient)
+			}
+			if strings.Contains(err.Error(), accessToken) || strings.Contains(err.Error(), "<html>") {
+				t.Fatalf("leaked sensitive or HTML content: %v", err)
+			}
+			if tc.wantWait > 0 {
+				if d, ok := publish.RetryAfter(err); !ok || d != tc.wantWait {
+					t.Fatalf("RetryAfter=(%v, %v), want %v", d, ok, tc.wantWait)
+				}
+			}
+		})
+	}
+
+	// Old access token must still be redacted when a 401 refresh retry fails.
+	var submits atomic.Int32
+	fRefresh := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/api/v1/access_token":
+			_, _ = w.Write([]byte(`{"access_token":"` + newToken + `","expires_in":3600}`))
+		case "/api/submit":
+			if submits.Add(1) == 1 {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"old=` + accessToken + ` new=` + newToken + `"}`))
+		}
+	})
+	_, err := fRefresh.c.Publish(context.Background(), defaultAccount(t), publish.PostContent{Text: "hi"}, "")
+	if publish.ErrorCode(err) != publish.CodeServer || !publish.IsTransient(err) {
+		t.Fatalf("refresh retry err=%v, want transient CodeServer", err)
+	}
+	if strings.Contains(err.Error(), accessToken) || strings.Contains(err.Error(), newToken) {
+		t.Fatalf("token leaked after 401 refresh retry: %v", err)
+	}
+
+	// ExchangeCode redacts URL-encoded code and client_secret.
+	specialSecret := "reddit-sec-a+b/c=d"
+	specialCode := "reddit-code-x+y/z=1"
+	encSecret := url.QueryEscape(specialSecret)
+	encCode := url.QueryEscape(specialCode)
+	fTok := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"` + specialSecret + ` ` + encSecret + ` ` + specialCode + ` ` + encCode + `"}`))
+	})
+	fTok.c.client = func(context.Context) (ClientConfig, error) {
+		return ClientConfig{ClientID: "cid", ClientSecret: specialSecret}, nil
+	}
+	_, err = fTok.c.ExchangeCode(context.Background(), userAgent, redirect, specialCode)
+	if publish.ErrorCode(err) != publish.CodeRejected {
+		t.Fatalf("ExchangeCode err=%v, want CodeRejected", err)
+	}
+	for _, s := range []string{specialSecret, encSecret, specialCode, encCode} {
+		if strings.Contains(err.Error(), s) {
+			t.Fatalf("secret %q leaked in ExchangeCode error: %v", s, err)
+		}
+	}
+}

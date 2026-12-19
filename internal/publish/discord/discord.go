@@ -365,6 +365,9 @@ func (c *Connector) publishBot(ctx context.Context, token string, st Settings, p
 	if channelID == "" {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidAccount, "Kein Discord-Kanal ausgewählt.", nil)
 	}
+	if err := validateSnowflake(channelID); err != nil {
+		return publish.PublishResult{}, err
+	}
 	if issues := c.Validate(pc); len(issues) > 0 {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, issues[0].Message, nil)
 	}
@@ -474,10 +477,7 @@ func (c *Connector) publishWebhook(ctx context.Context, acc publish.Account, pc 
 				return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent,
 					fmt.Sprintf("Medienanhang %d überschreitet die maximale Dateigröße für Discord (25 MiB).", i+1), nil)
 			}
-			ct := strings.TrimSpace(m.ContentType())
-			if ct == "" {
-				ct = "application/octet-stream"
-			}
+			ct := sanitizeContentType(m.ContentType())
 			fh := make(textproto.MIMEHeader)
 			fh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files[%d]"; filename="%s"`, i, attachmentFilename(m, i)))
 			fh.Set("Content-Type", ct)

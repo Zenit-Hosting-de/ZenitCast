@@ -396,6 +396,9 @@ func (s *Service) MarkScheduled(ctx context.Context, id uuid.UUID, actor string,
 		if !IsApproved(d) {
 			return nil, ErrNotApproved
 		}
+		if err := checkSelected(ctx, s.st, d); err != nil {
+			return nil, err
+		}
 		return d, nil
 	}
 	return s.apply(ctx, id, change{action: ActionSchedule, actor: actor, to: domain.DraftScheduled,

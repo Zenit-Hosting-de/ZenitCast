@@ -7,7 +7,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -19,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/discord"
 )
 
@@ -834,5 +837,102 @@ func TestPatchDiscordAccountSettings(t *testing.T) {
 	}
 	if auditRows := e.auditRows(auditActionAccountSettingsUpdate); len(auditRows) != 1 {
 		t.Fatalf("expected 1 settings update audit row, got %d", len(auditRows))
+	}
+}
+
+func TestDiscordFailRedactsSecretsAndRateLimits(t *testing.T) {
+	const secret = "super-secret-discord-tok-xyz"
+	var logs bytes.Buffer
+	s := &Server{log: slog.New(slog.NewTextHandler(&logs, nil))}
+
+	// Rate-limit -> 429 rate_limited with Retry-After and redacted secret.
+	rec := httptest.NewRecorder()
+	rlErr := &publish.Error{
+		Kind:       publish.KindTransient,
+		Code:       publish.CodeRateLimit,
+		Message:    "Rate limit hit using Bot " + secret,
+		RetryAfter: 5 * time.Second,
+	}
+	s.discordFail(rec, httptest.NewRequest(http.MethodPost, "/api/discord/bot/test", nil), rlErr, secret)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("rate limit status=%d Retry-After=%q body=%s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"code":"rate_limited"`) || strings.Contains(rec.Body.String(), secret) {
+		t.Fatalf("rate limit body bad or leaked secret: %s", rec.Body.String())
+	}
+
+	// Non-rate-limit publish error -> 502 platform_error with redacted secret.
+	rec = httptest.NewRecorder()
+	pe := publish.Permanent(publish.CodeAuth, "bad token "+secret, nil)
+	s.discordFail(rec, httptest.NewRequest(http.MethodGet, "/api/discord/bot/guilds", nil), pe, secret)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), `"code":"platform_error"`) || strings.Contains(rec.Body.String(), secret) {
+		t.Fatalf("platform error bad or leaked secret: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Unknown error -> 500 internal and server log must redact secret.
+	rec = httptest.NewRecorder()
+	s.discordFail(rec, httptest.NewRequest(http.MethodGet, "/api/discord/bot/guilds", nil), errors.New("boom "+secret), secret)
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), `"code":"internal"`) {
+		t.Fatalf("internal error: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), secret) || strings.Contains(logs.String(), secret) {
+		t.Fatalf("secret leaked in response=%q or logs=%q", rec.Body.String(), logs.String())
+	}
+}
+
+func TestDiscordBotConfigAndConnectValidationHardening(t *testing.T) {
+	const token = "secret-bot-token-val-888"
+	e, _, pub, _ := newDiscordTestEnv(t, token)
+	pubHex := hex.EncodeToString(pub)
+
+	// Control char in botToken -> 422.
+	c, raw, _ := e.req("PUT", "/api/discord/bot/config", map[string]any{
+		"applicationId": "999999999999999999",
+		"botToken":      token + "\r\nX-Injected: 1",
+		"publicKey":     pubHex,
+	}, true)
+	if c != http.StatusUnprocessableEntity || !bytes.Contains(raw, []byte("botToken")) {
+		t.Fatalf("ctrl char botToken: expected 422, got %d %s", c, raw)
+	}
+
+	// Valid bot config.
+	if c, raw, _ := e.req("PUT", "/api/discord/bot/config", map[string]any{
+		"applicationId": "999999999999999999",
+		"botToken":      token,
+		"publicKey":     pubHex,
+	}, true); c != http.StatusOK {
+		t.Fatalf("PUT config: %d %s", c, raw)
+	}
+
+	// Control char in createAccount bot mode credentials.botToken -> 422.
+	c, raw, _ = e.req("POST", "/api/accounts", map[string]any{
+		"platform":    "discord",
+		"displayName": "Bad Bot Token",
+		"settings":    map[string]any{"guildId": "111111111111111111", "channelId": "200000000000000002"},
+		"credentials": map[string]any{"mode": "bot", "botToken": "tok\nline2"},
+	}, true)
+	if c != http.StatusUnprocessableEntity || !bytes.Contains(raw, []byte("credentials.botToken")) {
+		t.Fatalf("ctrl char account botToken: expected 422, got %d %s", c, raw)
+	}
+
+	// connect-channels rejects invalid forumTagIds, long threadNameTemplate, long ctaLabel, control chars.
+	badChannels := []struct {
+		name string
+		ch   map[string]any
+		want string
+	}{
+		{"bad forumTagIds", map[string]any{"channelId": "200000000000000002", "forumTagIds": []string{"not-digits"}}, "forumTagIds"},
+		{"template too long", map[string]any{"channelId": "200000000000000002", "threadNameTemplate": strings.Repeat("x", 101)}, "threadNameTemplate"},
+		{"cta too long", map[string]any{"channelId": "200000000000000002", "ctaLabel": strings.Repeat("y", 81)}, "ctaLabel"},
+		{"channelName ctrl", map[string]any{"channelId": "200000000000000002", "channelName": "news\n2"}, "channelName"},
+	}
+	for _, tc := range badChannels {
+		c, raw, _ := e.req("POST", "/api/discord/bot/connect-channels", map[string]any{
+			"guildId":  "111111111111111111",
+			"channels": []map[string]any{tc.ch},
+		}, true)
+		if c != http.StatusUnprocessableEntity || !bytes.Contains(raw, []byte(tc.want)) {
+			t.Fatalf("%s: expected 422 (%s), got %d %s", tc.name, tc.want, c, raw)
+		}
 	}
 }

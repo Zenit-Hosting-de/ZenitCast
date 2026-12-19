@@ -346,21 +346,15 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 		return nil, ErrPlatformDisabled
 	}
 	now := s.now()
-	explicit := req.PlannedAt != nil && !req.UseNextSlot
-	var start time.Time
-	if req.Immediate {
-		start = now
-	} else if explicit {
-		start = req.PlannedAt.UTC().Truncate(time.Second)
-		if start.Before(now.Add(-s.cfg.PastTolerance)) {
-			return nil, ErrPastTime
-		}
+	start, useSlot, err := s.resolveScheduleStart(req, now)
+	if err != nil {
+		return nil, err
 	}
 
 	var out []domain.ScheduleEntry
 	err = s.st.WithTx(ctx, func(q *store.Store) error {
 		loc := s.location()
-		if !req.Immediate && !explicit {
+		if useSlot {
 			// Choose the slot under the platform's slot lock, which is held
 			// until the entries are committed.
 			if err := q.LockSlots(ctx, d.Platform); err != nil {
@@ -425,19 +419,46 @@ func (s *Service) Schedule(ctx context.Context, draftID uuid.UUID, req Request, 
 	s.indexAdd(ctx, out...)
 	if req.Immediate {
 		s.signalWake()
-	} else {
-		checkNow := s.now()
-		for _, e := range out {
-			if !e.PlannedAt.After(checkNow) {
-				s.signalWake()
-				break
-			}
-		}
+	} else if len(out) > 0 && shouldWakeAfterSchedule(false, out, s.now()) {
+		s.signalWake()
 	}
 	if out == nil {
 		out = []domain.ScheduleEntry{}
 	}
 	return out, nil
+}
+
+// resolveScheduleStart validates Immediate/RRule compatibility and determines
+// the entry start time (or whether the next free slot should be selected).
+func (s *Service) resolveScheduleStart(req Request, now time.Time) (start time.Time, useSlot bool, err error) {
+	if req.Immediate && strings.TrimSpace(req.RRule) != "" {
+		return time.Time{}, false, fmt.Errorf("%w: Sofortveröffentlichung kann nicht mit einer Wiederholungsregel kombiniert werden", ErrInvalidRule)
+	}
+	if req.Immediate {
+		return now, false, nil
+	}
+	if req.PlannedAt == nil || req.UseNextSlot {
+		return time.Time{}, true, nil
+	}
+	start = req.PlannedAt.UTC().Truncate(time.Second)
+	if start.Before(now.Add(-s.cfg.PastTolerance)) {
+		return time.Time{}, false, ErrPastTime
+	}
+	return start, false, nil
+}
+
+// shouldWakeAfterSchedule reports whether Run should be woken right after
+// entries have been committed.
+func shouldWakeAfterSchedule(immediate bool, entries []domain.ScheduleEntry, now time.Time) bool {
+	if immediate {
+		return true
+	}
+	for _, e := range entries {
+		if !e.PlannedAt.After(now) {
+			return true
+		}
+	}
+	return false
 }
 
 // Reschedule moves a PLANNED entry (PATCH /api/schedule/{id}).

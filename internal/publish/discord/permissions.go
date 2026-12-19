@@ -86,7 +86,7 @@ func ComputeChannelPermissions(guildID, botUserID string, memberRoles []string, 
 	// Step 1: Base guild permissions.
 	var perms uint64
 	for _, role := range roles {
-		if role.ID == guildID || memberRoleSet[role.ID] {
+		if (guildID != "" && role.ID == guildID) || memberRoleSet[role.ID] {
 			perms |= parsePermissionBits(role.Permissions)
 		}
 	}

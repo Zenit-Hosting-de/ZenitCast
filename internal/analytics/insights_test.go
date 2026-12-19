@@ -567,4 +567,123 @@ func TestInsightsService_NilNowSafety(t *testing.T) {
 	if report.GeneratedAt.IsZero() {
 		t.Fatal("expected non-zero GeneratedAt when svc.now is nil")
 	}
+
+	// Zero time returned by now func also falls back to current UTC time.
+	svcZero := NewInsightsService(st, func() time.Time { return time.Time{} })
+	zeroReport, err := svcZero.Report(context.Background(), 30, "", 10)
+	if err != nil {
+		t.Fatalf("Report with zero now returned error: %v", err)
+	}
+	if zeroReport.GeneratedAt.IsZero() {
+		t.Fatal("expected non-zero GeneratedAt when now returns zero time")
+	}
+
+	// Nil receiver / nil store errors cleanly.
+	var nilSvc *InsightsService
+	if _, err := nilSvc.Report(context.Background(), 30, "", 10); err == nil {
+		t.Fatal("expected error for nil InsightsService")
+	}
+	if _, err := NewInsightsService(nil, nil).Report(context.Background(), 30, "", 10); err == nil {
+		t.Fatal("expected error for nil store")
+	}
+}
+
+func TestAnalyzePosts_EmptyWindowsAndZeroTimestamps(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	// Non-nil empty slice with negative window and negative topLimit.
+	empty := AnalyzePosts([]domain.PostMetricRow{}, -10, "  ", -3, now)
+	if empty.WindowDays != defaultInsightsWindowDays || empty.Platform != "" || empty.TotalPosts != 0 {
+		t.Fatalf("unexpected empty report: %+v", empty)
+	}
+	if len(empty.Recommendations) != 1 || !strings.Contains(empty.Recommendations[0], "Noch keine") {
+		t.Fatalf("unexpected empty recommendation: %v", empty.Recommendations)
+	}
+
+	// Single post uses singular German grammar ("1 Beitrag").
+	one := AnalyzePosts([]domain.PostMetricRow{{PublicationID: uuid.New(), Platform: "mastodon", Likes: 2}}, 1, "", 1, now)
+	if one.WindowDays != 1 {
+		t.Fatalf("WindowDays = %d, want 1", one.WindowDays)
+	}
+	if len(one.Recommendations) != 1 || !strings.Contains(one.Recommendations[0], "nur 1 Beitrag mit Metriken") {
+		t.Fatalf("expected singular grammar for 1 post, got: %v", one.Recommendations)
+	}
+
+	// Three zero-value rows (zero PublishedAt, nil Hashtags, nil FetchedAt, empty Provider/MediaKind).
+	zeroRows := []domain.PostMetricRow{
+		{PublicationID: uuid.New(), Platform: "discord"},
+		{PublicationID: uuid.New(), Platform: "discord"},
+		{PublicationID: uuid.New(), Platform: "discord"},
+	}
+	zr := AnalyzePosts(zeroRows, 0, "", 0, time.Time{})
+	if zr.GeneratedAt.IsZero() {
+		t.Fatal("expected non-zero GeneratedAt when now is zero")
+	}
+	if len(zr.BestTimes) != 0 || len(zr.DailyTrend) != 0 || len(zr.ByProvider) != 0 || len(zr.TopHashtags) != 0 {
+		t.Fatalf("expected empty time/trend/provider/tag slices for zero rows: %+v", zr)
+	}
+	if len(zr.Recommendations) == 0 {
+		t.Fatal("expected recommendations for 3 zero rows")
+	}
+}
+
+func TestAnalyzePosts_MixedImpressionsWithinSamePlatformAndTinyUplift(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	rows := []domain.PostMetricRow{
+		{
+			PublicationID: uuid.New(),
+			Platform:      "linkedin",
+			PublishedAt:   now.Add(-1 * time.Hour),
+			MediaKind:     "image",
+			Impressions:   100,
+			Likes:         10, // eng=10, rate=0.10, score=11
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "linkedin",
+			PublishedAt:   now.Add(-2 * time.Hour),
+			MediaKind:     "image",
+			Impressions:   0, // missing impressions must not dilute LinkedIn's 0.10 rate!
+			Likes:         10,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   now.Add(-3 * time.Hour),
+			MediaKind:     "text-only",
+			Impressions:   0,
+			Likes:         10,
+			Comments:      0, // score = 10.0
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   now.Add(-4 * time.Hour),
+			MediaKind:     "video",
+			Impressions:   1,
+			Likes:         10, // score = 10.01 (0.1% uplift -> rounds to 0%, must not say "0 % höher")
+		},
+	}
+	report := AnalyzePosts(rows, 30, "", 10, now)
+	var li *domain.PlatformPerformance
+	for i := range report.ByPlatform {
+		if report.ByPlatform[i].Platform == "linkedin" {
+			li = &report.ByPlatform[i]
+			break
+		}
+	}
+	if li == nil {
+		t.Fatalf("missing linkedin platform entry: %+v", report.ByPlatform)
+	}
+	if li.AvgEngagementRate != 0.1 {
+		t.Fatalf("linkedin AvgEngagementRate = %v, want 0.1 (zero-impression post excluded)", li.AvgEngagementRate)
+	}
+	// Tiny uplift check with video=10.01 vs text-only=10.00.
+	tiny := AnalyzePosts(append(rows[2:], domain.PostMetricRow{
+		PublicationID: uuid.New(), Platform: "mastodon", PublishedAt: now.Add(-5 * time.Hour),
+		MediaKind: "video", Impressions: 1, Likes: 10,
+	}), 30, "", 10, now)
+	if strings.Contains(strings.Join(tiny.Recommendations, "\n"), "0 % höher") {
+		t.Fatalf("did not expect misleading '0 %% höher' uplift message: %v", tiny.Recommendations)
+	}
 }

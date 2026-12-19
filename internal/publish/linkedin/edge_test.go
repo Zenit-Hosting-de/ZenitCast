@@ -465,3 +465,53 @@ func TestRotatedCacheCapped(t *testing.T) {
 		t.Fatalf("rotated cache cap broken: len=%d hasOldest=%v hasNewest=%v", n, hasOldest, hasNewest)
 	}
 }
+
+func TestResponseEdgeCases(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		headers   map[string]string
+		body      string
+		metrics   bool
+		wantCode  string
+		transient bool
+		wantWait  time.Duration
+	}{
+		{name: "empty 201 without header", status: http.StatusCreated, body: "", wantCode: publish.CodeInvalidResponse},
+		{name: "truncated JSON 201 without header", status: http.StatusCreated, body: `{"id":"urn:li:share:1`, wantCode: publish.CodeInvalidResponse},
+		{name: "empty 200 metrics", status: http.StatusOK, body: "", metrics: true, wantCode: publish.CodeInvalidResponse},
+		{name: "truncated JSON 200 metrics", status: http.StatusOK, body: `{"elements":[{"total`, metrics: true, wantCode: publish.CodeInvalidResponse},
+		{name: "HTML 502", status: http.StatusBadGateway, body: `<html><body>Bad Gateway ` + accessToken + `</body></html>`, wantCode: publish.CodeServer, transient: true},
+		{name: "HTML 503 with Retry-After", status: http.StatusServiceUnavailable, headers: map[string]string{"Retry-After": "13"}, body: `<html><body>Unavailable ` + accessToken + `</body></html>`, wantCode: publish.CodeServer, transient: true, wantWait: 13 * time.Second},
+		{name: "empty 429 with Retry-After", status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "27"}, body: "", wantCode: publish.CodeRateLimit, transient: true, wantWait: 27 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range tc.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			var err error
+			if tc.metrics {
+				_, err = f.c.FetchMetrics(context.Background(), account(t, validCreds()), "urn:li:share:123")
+			} else {
+				_, err = f.c.Publish(context.Background(), account(t, validCreds()), publish.PostContent{Text: "edge"}, "")
+			}
+			if publish.ErrorCode(err) != tc.wantCode || publish.IsTransient(err) != tc.transient {
+				t.Fatalf("err=%v code=%s transient=%v, want code=%s transient=%v",
+					err, publish.ErrorCode(err), publish.IsTransient(err), tc.wantCode, tc.transient)
+			}
+			if strings.Contains(err.Error(), accessToken) || strings.Contains(err.Error(), "<html>") {
+				t.Fatalf("leaked sensitive or HTML content: %v", err)
+			}
+			if tc.wantWait > 0 {
+				if d, ok := publish.RetryAfter(err); !ok || d != tc.wantWait {
+					t.Fatalf("RetryAfter=(%v, %v), want %v", d, ok, tc.wantWait)
+				}
+			}
+		})
+	}
+}

@@ -533,6 +533,7 @@ func (c *Connector) refreshSession(ctx context.Context, s *session) error {
 // do sends an API request. form is sent url-encoded for POST requests. A
 // 401 triggers one token refresh and a retry when a refresh token exists.
 func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery string, form url.Values, out any) (*publish.Response, error) {
+	var prevAccess string
 	for attempt := 0; ; attempt++ {
 		if err := c.limits.check(s.limitKey, c.now()); err != nil {
 			return nil, err
@@ -551,11 +552,12 @@ func (c *Connector) do(ctx context.Context, s *session, method, pathAndQuery str
 		if body != nil {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		}
-		resp, err := c.http.Do(req, out, s.creds.AccessToken, s.creds.RefreshToken)
+		resp, err := c.http.Do(req, out, s.creds.AccessToken, s.creds.RefreshToken, prevAccess)
 		err = c.limits.observe(s.limitKey, sink.get(), c.now(), err)
 		var pe *publish.Error
 		if err != nil && attempt == 0 && !s.refreshed && errors.As(err, &pe) &&
 			pe.Status == http.StatusUnauthorized && s.creds.RefreshToken != "" {
+			prevAccess = s.creds.AccessToken
 			if rerr := c.refreshSession(ctx, s); rerr != nil {
 				return nil, rerr
 			}

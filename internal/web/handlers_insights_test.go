@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 )
 
 type fakeMediaStorageService struct {
+	mu     sync.Mutex
 	status domain.StorageStatus
 	probe  domain.StorageProbeResult
 	err    error
@@ -29,15 +31,20 @@ type fakeMediaStorageService struct {
 }
 
 func (f *fakeMediaStorageService) StorageStatus(context.Context) domain.StorageStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.status
 }
 
 func (f *fakeMediaStorageService) TestStorage(context.Context) (domain.StorageProbeResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.probed++
 	return f.probe, f.err
 }
 
 type fakeInsightsService struct {
+	mu           sync.Mutex
 	report       domain.PostInsightsReport
 	err          error
 	lastDays     int
@@ -46,6 +53,8 @@ type fakeInsightsService struct {
 }
 
 func (f *fakeInsightsService) Report(_ context.Context, windowDays int, platform string, topLimit int) (domain.PostInsightsReport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.lastDays = windowDays
 	f.lastPlatform = platform
 	f.lastLimit = topLimit
@@ -53,6 +62,7 @@ func (f *fakeInsightsService) Report(_ context.Context, windowDays int, platform
 }
 
 type fakeAutopilotService struct {
+	mu          sync.Mutex
 	status      domain.AutopilotStatus
 	run         domain.AutopilotRun
 	runs        []domain.AutopilotRun
@@ -64,28 +74,37 @@ type fakeAutopilotService struct {
 }
 
 func (f *fakeAutopilotService) Status(context.Context) (domain.AutopilotStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.statusCalls++
 	return f.status, f.err
 }
 
 func (f *fakeAutopilotService) RunNow(_ context.Context, req autopilot.RunRequest, actor string) (domain.AutopilotRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.lastReq = req
 	f.lastActor = actor
 	return f.run, f.err
 }
 
 func (f *fakeAutopilotService) ListRuns(_ context.Context, limit int) ([]domain.AutopilotRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.lastLimit = limit
 	return f.runs, f.err
 }
 
 type memAuditInserter struct {
+	mu      sync.Mutex
 	entries []*domain.AuditEntry
 }
 
 func (m *memAuditInserter) InsertAudit(_ context.Context, e *domain.AuditEntry) error {
 	cp := *e
+	m.mu.Lock()
 	m.entries = append(m.entries, &cp)
+	m.mu.Unlock()
 	return nil
 }
 

@@ -888,11 +888,12 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 func (s *Service) cleanText(text, targetURL, link string) string {
 	text = strings.TrimSpace(text)
 	for _, u := range []string{link, targetURL} {
+		u = strings.TrimSpace(u)
 		if u == "" || !strings.Contains(text, u) {
 			continue
 		}
 		placed := strings.Contains(text, publish.LinkPlaceholder)
-		re := regexp.MustCompile(regexp.QuoteMeta(u) + `[^\s<>"]*`)
+		re := regexp.MustCompile(regexp.QuoteMeta(u) + `[^\s\p{Z}<>"]*`)
 		text = re.ReplaceAllStringFunc(text, func(m string) string {
 			tail := m[len(u):]
 			rest := tail[len(strings.TrimRight(tail, urlTrailingPunct)):]
@@ -922,7 +923,7 @@ func (s *Service) cleanHashtags(platform string, tags []string) []string {
 	out := []string{}
 	seen := map[string]bool{}
 	for _, t := range tags {
-		t = publish.NormalizeHashtag(t)
+		t = normalizeHashtag(t)
 		k := strings.ToLower(t)
 		if t == "" || seen[k] {
 			continue
@@ -1000,7 +1001,7 @@ func (s *Service) Regenerate(ctx context.Context, draftID uuid.UUID, hint, actor
 			vars["hint"] = "Berücksichtige den Kommentar aus der Prüfung (reviewComment)."
 		}
 	}
-	link := d.LinkURL
+	link := strings.TrimSpace(d.LinkURL)
 	if link == "" {
 		link, _ = s.draftLink(*post, d.Platform, campaign)
 	}

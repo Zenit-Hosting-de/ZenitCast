@@ -16,6 +16,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
 )
 
@@ -306,13 +307,13 @@ func (s *Server) googleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	tok, err := provider.ExchangeGoogleCode(ctx, client, code, redirectURI, string(verifierBytes), s.opts.GoogleOAuthOptions...)
 	if err != nil {
-		s.log.Warn("google oauth token exchange failed", "err", err)
+		s.log.Warn("google oauth token exchange failed", "err", publish.Redact(err.Error(), code, client.ClientSecret, string(verifierBytes)))
 		fail("exchange_failed")
 		return
 	}
 	email, displayName, err := provider.FetchGoogleUserInfo(ctx, tok.AccessToken, s.opts.GoogleOAuthOptions...)
 	if err != nil {
-		s.log.Warn("google oauth userinfo fetch failed", "err", err)
+		s.log.Warn("google oauth userinfo fetch failed", "err", publish.Redact(err.Error(), tok.AccessToken))
 	} else {
 		tok.Email = email
 		tok.DisplayName = displayName

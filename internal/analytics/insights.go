@@ -76,7 +76,9 @@ func (s *InsightsService) Report(ctx context.Context, windowDays int, platform s
 
 	now := time.Now().UTC()
 	if s.now != nil {
-		now = s.now().UTC()
+		if t := s.now(); !t.IsZero() {
+			now = t.UTC()
+		}
 	}
 	since := now.AddDate(0, 0, -windowDays)
 
@@ -385,9 +387,12 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 func buildRecommendations(report domain.PostInsightsReport) []string {
 	recs := make([]string, 0, 4)
 	if report.TotalPosts < 3 {
-		if report.TotalPosts == 0 {
+		switch report.TotalPosts {
+		case 0:
 			recs = append(recs, "Noch keine veröffentlichten Beiträge im ausgewählten Zeitraum. Sobald mindestens 3 Beiträge mit Metriken vorliegen, werden datenbasierte Empfehlungen erstellt.")
-		} else {
+		case 1:
+			recs = append(recs, "Bisher liegt nur 1 Beitrag mit Metriken vor (empfohlen: mindestens 3). Veröffentliche weitere Beiträge, um belastbare Empfehlungen zu erhalten.")
+		default:
 			recs = append(recs, fmt.Sprintf("Bisher liegen nur %d Beiträge mit Metriken vor (empfohlen: mindestens 3). Veröffentliche weitere Beiträge, um belastbare Empfehlungen zu erhalten.", report.TotalPosts))
 		}
 		return recs
@@ -405,7 +410,7 @@ func buildRecommendations(report domain.PostInsightsReport) []string {
 		}
 		if best.MediaKind != defaultMediaKind && textOnly != nil && textOnly.AvgScore > 0 {
 			uplift := ((best.AvgScore - textOnly.AvgScore) / textOnly.AvgScore) * 100
-			if uplift > 0 {
+			if math.Round(uplift) > 0 {
 				recs = append(recs, fmt.Sprintf(
 					"Beiträge mit %s erzielen im Schnitt den höchsten Beliebtheits-Score (%.2f) – %.0f %% höher als reine Textbeiträge (%.2f).",
 					label, best.AvgScore, uplift, textOnly.AvgScore,

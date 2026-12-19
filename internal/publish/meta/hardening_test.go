@@ -3,7 +3,9 @@ package meta
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -390,6 +392,138 @@ func TestSecretRedactionAndGraphHardening(t *testing.T) {
 		}, "")
 		if err != nil || res.ExternalID != "1111_99" {
 			t.Fatalf("res=%+v err=%v", res, err)
+		}
+	})
+}
+
+type staticTransport func(*http.Request) (*http.Response, error)
+
+func (f staticTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type failingReadCloser struct{ data []byte }
+
+func (f *failingReadCloser) Read(p []byte) (int, error) {
+	n := copy(p, f.data)
+	f.data = f.data[n:]
+	return n, errors.New("stream reset")
+}
+func (f *failingReadCloser) Close() error { return nil }
+
+func TestGraphTransportAndResponseEdgeCases(t *testing.T) {
+	req, _ := http.NewRequest(http.MethodPost, "https://graph.example/v24.0/1/feed", nil)
+
+	t.Run("nil response and nil body do not panic", func(t *testing.T) {
+		gt := graphTransport{base: staticTransport(func(*http.Request) (*http.Response, error) { return nil, nil })}
+		if resp, err := gt.RoundTrip(req); resp != nil || err != nil {
+			t.Fatalf("got (%v, %v), want (nil, nil)", resp, err)
+		}
+		gt = graphTransport{base: staticTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{}}, nil
+		})}
+		if resp, err := gt.RoundTrip(req); err != nil || resp.StatusCode != http.StatusBadGateway {
+			t.Fatalf("got (%v, %v), want 502", resp, err)
+		}
+	})
+
+	t.Run("read error drops partial error body", func(t *testing.T) {
+		gt := graphTransport{base: staticTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusBadGateway,
+				Header:     http.Header{"Content-Length": {"99"}},
+				Body:       &failingReadCloser{data: []byte(`{"access_token":"partial-secret-leak`)},
+			}, nil
+		})}
+		resp, err := gt.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		if len(b) != 0 {
+			t.Fatalf("expected dropped body on read error, got %q", string(b))
+		}
+	})
+
+	t.Run("truncated JSON secret is redacted", func(t *testing.T) {
+		gt := graphTransport{base: staticTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"boom","access_token":"trunc-secret-val`)),
+			}, nil
+		})}
+		resp, err := gt.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		if strings.Contains(string(b), "trunc-secret-val") || !strings.Contains(string(b), publish.Redacted) {
+			t.Fatalf("truncated JSON secret not redacted: %q", string(b))
+		}
+	})
+
+	t.Run("empty 429 with usage header sets Retry-After", func(t *testing.T) {
+		f, srv := newFake(t)
+		f.on("POST /"+pageID+"/feed", graphErr(http.StatusTooManyRequests, "", map[string]string{
+			"X-App-Usage": `{"estimated_time_to_regain_access": 3}`,
+		}))
+		_, err := newConn(srv).Publish(context.Background(), account(Settings{}), publish.PostContent{Text: "hi"}, "")
+		if publish.ErrorCode(err) != publish.CodeRateLimit || !publish.IsTransient(err) {
+			t.Fatalf("err=%v, want transient CodeRateLimit", err)
+		}
+		if d, ok := publish.RetryAfter(err); !ok || d != 3*time.Minute {
+			t.Fatalf("RetryAfter=(%v, %v), want 3m", d, ok)
+		}
+	})
+
+	t.Run("empty 200, truncated JSON 200, HTML 502/503, and encoded secrets", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			status    int
+			hdr       map[string]string
+			body      string
+			wantCode  string
+			transient bool
+			wantWait  time.Duration
+		}{
+			{"empty 200", 200, nil, "", publish.CodeInvalidResponse, false, 0},
+			{"truncated JSON 200", 200, nil, `{"id":"1111_22`, publish.CodeInvalidResponse, false, 0},
+			{"HTML 502", 502, nil, `<html><body>Bad Gateway ` + pageToken + `</body></html>`, publish.CodeServer, true, 0},
+			{"HTML 503 Retry-After", 503, map[string]string{"Retry-After": "11"}, `<html><body>Unavailable ` + pageToken + `</body></html>`, publish.CodeServer, true, 11 * time.Second},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f, srv := newFake(t)
+				f.on("POST /"+pageID+"/feed", graphErr(tc.status, tc.body, tc.hdr))
+				_, err := newConn(srv).Publish(context.Background(), account(Settings{}), publish.PostContent{Text: "hi"}, "")
+				if publish.ErrorCode(err) != tc.wantCode || publish.IsTransient(err) != tc.transient {
+					t.Fatalf("err=%v code=%s transient=%v, want code=%s transient=%v",
+						err, publish.ErrorCode(err), publish.IsTransient(err), tc.wantCode, tc.transient)
+				}
+				if strings.Contains(err.Error(), pageToken) || strings.Contains(err.Error(), "<html>") {
+					t.Fatalf("leaked sensitive or HTML content: %v", err)
+				}
+				if tc.wantWait > 0 {
+					if d, ok := publish.RetryAfter(err); !ok || d != tc.wantWait {
+						t.Fatalf("RetryAfter=(%v, %v), want %v", d, ok, tc.wantWait)
+					}
+				}
+			})
+		}
+
+		specialSecret := "meta-sec-a+b/c=d"
+		encSecret := url.QueryEscape(specialSecret)
+		specialCode := "meta-code-x+y/z=1"
+		encCode := url.QueryEscape(specialCode)
+		f, srv := newFake(t)
+		f.on("POST /oauth/access_token", graphErr(400, `{"error":{"message":"`+specialSecret+` `+encSecret+` `+specialCode+` `+encCode+`","code":100}}`, nil))
+		_, err := newConn(srv).ExchangeCode(context.Background(), ClientConfig{ClientID: "cid", ClientSecret: specialSecret}, "https://zc.example/cb", specialCode)
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		for _, s := range []string{specialSecret, encSecret, specialCode, encCode} {
+			if strings.Contains(err.Error(), s) {
+				t.Fatalf("secret %q leaked in ExchangeCode error: %v", s, err)
+			}
 		}
 	})
 }

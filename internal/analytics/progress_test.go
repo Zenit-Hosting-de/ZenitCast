@@ -137,3 +137,45 @@ func TestRunAnalyticsStopsAfterCampaignGracePeriod(t *testing.T) {
 		t.Fatalf("CollectAnalytics after grace period: %d %v %v", n, err, prov.asked)
 	}
 }
+
+func TestRunAnalyticsCapsBackfillAt31Periods(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	day := func(d int, h int) time.Time { return time.Date(2026, 12, d, h, 0, 0, 0, time.UTC) }
+	camp := campaignOf(t, st, newPublication(t, st, "m", day(1, 0)))
+	// Persist progress 60 days prior to target date.
+	if err := st.SetCampaignAnalyticsCollected(ctx, camp.ID, day(15, 0).AddDate(0, 0, -60)); err != nil {
+		t.Fatal(err)
+	}
+	prov := &recordingProvider{}
+	c, err := analytics.New(analytics.Config{Store: st, Registry: publish.NewRegistry(publishtest.New("m")),
+		Accounts: resolver{}, Provider: prov})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RunAnalytics(ctx, day(15, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if len(prov.asked) != 31 {
+		t.Fatalf("asked %d periods, want backfill cap 31", len(prov.asked))
+	}
+	wantLast := day(14, 0)
+	if !prov.asked[len(prov.asked)-1].Equal(wantLast) {
+		t.Fatalf("last asked = %s, want %s", prov.asked[len(prov.asked)-1], wantLast)
+	}
+}
+
+func TestCheckpointsEmptySlice(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	if cp, due := analytics.DueCheckpoint(nil, now.Add(-time.Hour), nil, now); cp != 0 || due {
+		t.Fatalf("DueCheckpoint(nil) = (%s, %v), want (0, false)", cp, due)
+	}
+	if cp, due := analytics.DueCheckpoint([]time.Duration{}, now.Add(-time.Hour), nil, now); cp != 0 || due {
+		t.Fatalf("DueCheckpoint(empty) = (%s, %v), want (0, false)", cp, due)
+	}
+	if next, ok := analytics.NextCheckpoint(nil, now, now); !next.IsZero() || ok {
+		t.Fatalf("NextCheckpoint(nil) = (%v, %v), want (zero, false)", next, ok)
+	}
+}

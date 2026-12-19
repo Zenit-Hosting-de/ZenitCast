@@ -30,7 +30,11 @@ const (
 	s3MemoryOpenThreshold   = 4 << 20 // 4 MiB; larger downloads spill to temp files
 	s3ProbePrefix           = ".zenitcast-probe"
 	s3MaxListKeysPerRequest = 1000
+	maxS3Retries            = 2
+	maxS3RetryAfterWait     = 5 * time.Second
 )
+
+var s3RetryBaseBackoff = 250 * time.Millisecond
 
 // Compile-time assertions that S3Storage and HybridStorage implement Storage.
 var (
@@ -725,12 +729,97 @@ func (s *S3Storage) objectURL(fullKey string, query url.Values) *url.URL {
 	return &u
 }
 
-func (s *S3Storage) do(req *http.Request) (*http.Response, error) {
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("media: s3 %s request failed: %s", strings.ToLower(req.Method), redactS3(err.Error(), s.creds))
+func isRetryableS3Status(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
 	}
-	return resp, nil
+}
+
+func parseS3RetryAfter(h string) (time.Duration, bool) {
+	s := strings.TrimSpace(h)
+	if s == "" {
+		return 0, false
+	}
+	secs, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || secs < 0 {
+		return 0, false
+	}
+	maxSecs := int64(maxS3RetryAfterWait / time.Second)
+	if secs > maxSecs {
+		return maxS3RetryAfterWait, true
+	}
+	return time.Duration(secs) * time.Second, true
+}
+
+func s3RetryDelay(attempt int, retryAfter string) time.Duration {
+	if d, ok := parseS3RetryAfter(retryAfter); ok {
+		return d
+	}
+	d := s3RetryBaseBackoff << attempt
+	if d <= 0 || d > maxS3RetryAfterWait {
+		return maxS3RetryAfterWait
+	}
+	return d
+}
+
+// do executes req with bounded retries on transient HTTP 429/502/503/504
+// responses when the request body is absent or rewindable via GetBody.
+// Transport errors are redacted while preserving errors.Is matching via
+// redactedError.
+func (s *S3Storage) do(req *http.Request) (*http.Response, error) {
+	ctx := req.Context()
+	canReplay := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
+	getBody := req.GetBody
+	payloadHash := req.Header.Get("x-amz-content-sha256")
+	cur := req
+	for attempt := 0; ; attempt++ {
+		resp, err := s.client.Do(cur)
+		if err != nil {
+			return nil, &redactedError{
+				msg: fmt.Sprintf("media: s3 %s request failed: %s", strings.ToLower(req.Method), redactS3(err.Error(), s.creds)),
+				raw: err,
+			}
+		}
+		if !canReplay || !isRetryableS3Status(resp.StatusCode) || attempt >= maxS3Retries {
+			return resp, nil
+		}
+		wait := s3RetryDelay(attempt, resp.Header.Get("Retry-After"))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxS3ErrorBodyBytes))
+		_ = resp.Body.Close()
+
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		} else if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		next := req.Clone(ctx)
+		if getBody != nil {
+			body, gErr := getBody()
+			if gErr != nil {
+				return nil, &redactedError{
+					msg: fmt.Sprintf("media: s3 %s replay body failed: %s", strings.ToLower(req.Method), redactS3(gErr.Error(), s.creds)),
+					raw: gErr,
+				}
+			}
+			next.Body = body
+			next.GetBody = getBody
+		}
+		signS3Request(next, s.creds, s.region, payloadHash, s.now())
+		cur = next
+	}
 }
 
 func (s *S3Storage) statusError(op string, resp *http.Response) error {

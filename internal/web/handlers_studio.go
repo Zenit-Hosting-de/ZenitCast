@@ -12,6 +12,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brandstyle"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/meta"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
 )
@@ -587,7 +588,7 @@ func (s *Server) importMediaStyle(w http.ResponseWriter, r *http.Request) {
 		StyleNotes:     styleNotes,
 	})
 	if err != nil {
-		writeErr(w, http.StatusUnprocessableEntity, "style_import_failed", truncateRunes(err.Error(), 300), nil)
+		writeErr(w, http.StatusUnprocessableEntity, "style_import_failed", truncateRunes(publish.Redact(err.Error()), 300), nil)
 		return
 	}
 	targetID := "manual"

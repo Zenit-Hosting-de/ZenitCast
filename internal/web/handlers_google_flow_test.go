@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 )
 
 type fakeGoogleFlowService struct {
+	mu          sync.Mutex
 	status      domain.GoogleOAuthStatus
 	resp        domain.GoogleFlowResponse
 	err         error
@@ -38,6 +40,8 @@ type fakeGoogleFlowService struct {
 }
 
 func (f *fakeGoogleFlowService) StartGoogleFlow(_ context.Context, draftID uuid.UUID, req domain.GoogleFlowRequest, createdBy string) (domain.GoogleFlowResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls++
 	f.lastDraftID = draftID
 	f.lastReq = req
@@ -46,6 +50,8 @@ func (f *fakeGoogleFlowService) StartGoogleFlow(_ context.Context, draftID uuid.
 }
 
 func (f *fakeGoogleFlowService) GoogleOAuthStatus(_ context.Context, redirectURI string) domain.GoogleOAuthStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.lastRedir = redirectURI
 	return f.status
 }
@@ -289,6 +295,7 @@ func TestGoogleOAuthStartCallbackAndDeleteFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var oauthMu sync.Mutex
 	var gotVerifier string
 	var gotChallenge string
 	const (
@@ -304,9 +311,13 @@ func TestGoogleOAuthStartCallbackAndDeleteFlow(t *testing.T) {
 				http.Error(w, "bad form", http.StatusBadRequest)
 				return
 			}
-			gotVerifier = r.FormValue("code_verifier")
-			sum := sha256.Sum256([]byte(gotVerifier))
-			if base64.RawURLEncoding.EncodeToString(sum[:]) != gotChallenge {
+			v := r.FormValue("code_verifier")
+			oauthMu.Lock()
+			gotVerifier = v
+			challenge := gotChallenge
+			oauthMu.Unlock()
+			sum := sha256.Sum256([]byte(v))
+			if base64.RawURLEncoding.EncodeToString(sum[:]) != challenge {
 				http.Error(w, `{"error":"invalid_grant","error_description":"pkce mismatch"}`, http.StatusBadRequest)
 				return
 			}
@@ -369,8 +380,11 @@ func TestGoogleOAuthStartCallbackAndDeleteFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := parsed.Query().Get("state")
-	gotChallenge = parsed.Query().Get("code_challenge")
-	if state == "" || gotChallenge == "" || parsed.Query().Get("code_challenge_method") != "S256" ||
+	challenge := parsed.Query().Get("code_challenge")
+	oauthMu.Lock()
+	gotChallenge = challenge
+	oauthMu.Unlock()
+	if state == "" || challenge == "" || parsed.Query().Get("code_challenge_method") != "S256" ||
 		parsed.Query().Get("redirect_uri") != "https://zc.example.org/api/media/google/oauth/callback" {
 		t.Fatalf("unexpected authorizeUrl query: %s", startResp.AuthorizeURL)
 	}
@@ -396,7 +410,9 @@ func TestGoogleOAuthStartCallbackAndDeleteFlow(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &startResp)
 	parsed, _ = url.Parse(startResp.AuthorizeURL)
 	state = parsed.Query().Get("state")
+	oauthMu.Lock()
 	gotChallenge = parsed.Query().Get("code_challenge")
+	oauthMu.Unlock()
 
 	// Valid callback exchanges code + PKCE verifier, fetches userinfo, stores token, redirects 302.
 	rec = httptest.NewRecorder()
@@ -404,7 +420,10 @@ func TestGoogleOAuthStartCallbackAndDeleteFlow(t *testing.T) {
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://zc.example.org/media-ai?google=connected" {
 		t.Fatalf("callback = %d loc=%q, want 302 /media-ai?google=connected", rec.Code, rec.Header().Get("Location"))
 	}
-	if gotVerifier == "" {
+	oauthMu.Lock()
+	verifier := gotVerifier
+	oauthMu.Unlock()
+	if verifier == "" {
 		t.Fatal("expected PKCE code_verifier sent to token endpoint")
 	}
 	storedTok, err := s.vault.GoogleOAuthToken(ctx)

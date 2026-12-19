@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -38,6 +39,23 @@ var (
 	digitsRe  = regexp.MustCompile(`^\p{N}+$`)
 )
 
+// normalizeHashtag strips Unicode whitespace and leading ASCII/fullwidth hash
+// prefixes before delegating to publish.NormalizeHashtag. Empty, whitespace,
+// and hash-only inputs (e.g. "   ", "#", "# #", "＃") return "".
+func normalizeHashtag(raw string) string {
+	s := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, raw)
+	s = strings.TrimLeft(s, "#＃")
+	if s == "" {
+		return ""
+	}
+	return publish.NormalizeHashtag(s)
+}
+
 // countHashtags counts the distinct hashtags (case-insensitive) of a draft:
 // those in the rendered text (written inline by the model or appended from
 // the hashtags field) and those of the field. Pure numbers ("#1") are not
@@ -50,7 +68,8 @@ func countHashtags(rendered string, tags []string) int {
 		}
 	}
 	for _, t := range tags {
-		if t = strings.TrimPrefix(publish.NormalizeHashtag(t), "#"); t != "" {
+		t = strings.TrimPrefix(normalizeHashtag(t), "#")
+		if t != "" && !digitsRe.MatchString(t) {
 			seen[strings.ToLower(t)] = true
 		}
 	}
@@ -169,7 +188,7 @@ func (s *Service) ValidateWithOptions(ctx context.Context, d *domain.PlatformDra
 // of its post is invalid (e.g. a relative source item URL), so the warning
 // is kept whenever the draft is validated again (edit, regenerate).
 func (s *Service) linkMissing(ctx context.Context, d *domain.PlatformDraft, opts ValidateOptions) bool {
-	if d.LinkURL != "" {
+	if strings.TrimSpace(d.LinkURL) != "" {
 		return false
 	}
 	var post *domain.Post

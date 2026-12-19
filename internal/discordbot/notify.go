@@ -35,28 +35,27 @@ func (s *Service) NotifyDraftReady(ctx context.Context, card ReviewCard) {
 	if s == nil || s.poster == nil || s.config == nil {
 		return
 	}
-	var botToken string
 	defer func() {
 		if r := recover(); r != nil {
-			s.logger.Warn("discord bot: panic while posting review card")
+			s.log().Warn("discord bot: panic while posting review card")
 		}
 	}()
 
 	cfg, err := s.config.DiscordBotSettings(ctx)
 	if err != nil {
-		s.logger.Warn("discord bot: failed to load config for review notification")
+		s.log().Warn("discord bot: failed to load config for review notification")
 		return
 	}
-	botToken = strings.TrimSpace(cfg.BotToken)
+	botToken := strings.TrimSpace(cfg.BotToken)
 	channelID := strings.TrimSpace(cfg.ReviewChannelID)
 	if botToken == "" || channelID == "" {
 		return
 	}
 	if err := s.poster.PostReviewCard(ctx, channelID, card); err != nil {
-		s.logger.Warn("discord bot: failed to post review card",
+		s.log().Warn("discord bot: failed to post review card",
 			"draft_id", card.DraftID.String(),
 			"channel_id", channelID,
-			"error", redactSecret(err.Error(), botToken),
+			"error", redactConfigSecrets(err.Error(), cfg),
 		)
 	}
 }
@@ -85,10 +84,10 @@ func BuildReviewCardPayload(card ReviewCard, embedColor int) map[string]any {
 	}
 
 	fields := make([]map[string]any, 0, 2)
-	if platform := strings.TrimSpace(card.Platform); platform != "" {
+	if platform := truncateRunes(strings.TrimSpace(card.Platform), 1024); platform != "" {
 		fields = append(fields, map[string]any{"name": "Plattform", "value": platform, "inline": true})
 	}
-	if author := strings.TrimSpace(card.Author); author != "" {
+	if author := truncateRunes(strings.TrimSpace(card.Author), 1024); author != "" {
 		fields = append(fields, map[string]any{"name": "Autor", "value": author, "inline": true})
 	}
 	if len(fields) > 0 {

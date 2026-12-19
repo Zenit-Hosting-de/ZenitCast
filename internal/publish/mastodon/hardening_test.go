@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -456,5 +457,70 @@ func TestSecretRedactionAndBlankValidationEdgeCases(t *testing.T) {
 	}
 	if strings.Contains(red.Error(), fakeToken) || strings.Contains(red.Error(), fakeSecret) {
 		t.Fatalf("secret not redacted: %v", red)
+	}
+}
+
+func TestResponseEdgeCasesAndEncodedSecretRedaction(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		headers   map[string]string
+		body      string
+		wantCode  string
+		transient bool
+		wantWait  time.Duration
+	}{
+		{name: "empty 200", status: http.StatusOK, body: "", wantCode: publish.CodeInvalidResponse},
+		{name: "truncated JSON 200", status: http.StatusOK, body: `{"id":"123`, wantCode: publish.CodeInvalidResponse},
+		{name: "HTML 502", status: http.StatusBadGateway, body: `<html><body>Bad Gateway ` + accessToken + `</body></html>`, wantCode: publish.CodeServer, transient: true},
+		{name: "HTML 503 with Retry-After", status: http.StatusServiceUnavailable, headers: map[string]string{"Retry-After": "14"}, body: `<html><body>Unavailable ` + accessToken + `</body></html>`, wantCode: publish.CodeServer, transient: true, wantWait: 14 * time.Second},
+		{name: "empty 429 with Retry-After", status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "22"}, body: "", wantCode: publish.CodeRateLimit, transient: true, wantWait: 22 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, acc, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/statuses" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				for k, v := range tc.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			_, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "edge"}, "k-edge")
+			if publish.ErrorCode(err) != tc.wantCode || publish.IsTransient(err) != tc.transient {
+				t.Fatalf("err=%v code=%s transient=%v, want code=%s transient=%v",
+					err, publish.ErrorCode(err), publish.IsTransient(err), tc.wantCode, tc.transient)
+			}
+			if strings.Contains(err.Error(), accessToken) || strings.Contains(err.Error(), "<html>") {
+				t.Fatalf("leaked sensitive or HTML content: %v", err)
+			}
+			if tc.wantWait > 0 {
+				if d, ok := publish.RetryAfter(err); !ok || d != tc.wantWait {
+					t.Fatalf("RetryAfter=(%v, %v), want %v", d, ok, tc.wantWait)
+				}
+			}
+		})
+	}
+
+	specialSecret := "masto-cs-a+b/c=d"
+	specialCode := "masto-code-x+y/z=1"
+	encSecret := url.QueryEscape(specialSecret)
+	encCode := url.QueryEscape(specialCode)
+	base := instanceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"` + specialSecret + ` ` + encSecret + ` ` + specialCode + ` ` + encCode + `"}`))
+	})
+	co := New(Options{AllowInsecureHTTP: true})
+	_, err := co.ExchangeCode(context.Background(), base, App{ClientID: "cid", ClientSecret: specialSecret}, "https://zc.example/cb", specialCode)
+	if publish.ErrorCode(err) != publish.CodeRejected {
+		t.Fatalf("ExchangeCode err=%v, want CodeRejected", err)
+	}
+	for _, s := range []string{specialSecret, encSecret, specialCode, encCode} {
+		if strings.Contains(err.Error(), s) {
+			t.Fatalf("secret %q leaked in ExchangeCode error: %v", s, err)
+		}
 	}
 }

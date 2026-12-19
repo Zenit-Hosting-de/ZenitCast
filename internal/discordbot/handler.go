@@ -1,6 +1,7 @@
 package discordbot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -188,21 +189,43 @@ type discordInteraction struct {
 	Message   *interactionMessage `json:"message"`
 }
 
+func (s *Service) log() *slog.Logger {
+	if s == nil || s.logger == nil {
+		return slog.Default()
+	}
+	return s.logger
+}
+
+func (s *Service) currentTime() time.Time {
+	if s == nil || s.now == nil {
+		return time.Now()
+	}
+	return s.now()
+}
+
 // HandleInteraction implements the Discord HTTP Interactions endpoint.
 func (s *Service) HandleInteraction(w http.ResponseWriter, r *http.Request) {
+	if s == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "discord bot not configured"})
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, MaxInteractionBodyBytes+1))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read request body"})
-		return
-	}
-	if int64(len(body)) > MaxInteractionBodyBytes {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
-		return
+	var body []byte
+	if r.Body != nil {
+		var err error
+		body, err = io.ReadAll(io.LimitReader(r.Body, MaxInteractionBodyBytes+1))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read request body"})
+			return
+		}
+		if int64(len(body)) > MaxInteractionBodyBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
 	}
 
 	if s.config == nil {
@@ -211,7 +234,7 @@ func (s *Service) HandleInteraction(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, err := s.config.DiscordBotSettings(r.Context())
 	if err != nil {
-		s.logger.Warn("discord bot: failed to load runtime config", "error", err)
+		s.log().Warn("discord bot: failed to load runtime config")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "discord bot unavailable"})
 		return
 	}
@@ -221,14 +244,14 @@ func (s *Service) HandleInteraction(w http.ResponseWriter, r *http.Request) {
 	}
 	pubKey, err := ParsePublicKey(cfg.PublicKey)
 	if err != nil {
-		s.logger.Warn("discord bot: invalid public key in runtime config")
+		s.log().Warn("discord bot: invalid public key in runtime config")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "discord bot not configured"})
 		return
 	}
 
 	sig := r.Header.Get("X-Signature-Ed25519")
 	ts := r.Header.Get("X-Signature-Timestamp")
-	if err := VerifySignature(pubKey, sig, ts, body, s.now()); err != nil {
+	if err := VerifySignature(pubKey, sig, ts, body, s.currentTime()); err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid request signature"})
 		return
 	}
@@ -260,8 +283,11 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 	var sub *interactionOption
 	for i := range ix.Data.Options {
 		if ix.Data.Options[i].Type == CommandOptionTypeSubCommand {
+			if sub != nil {
+				writeEphemeralMessage(w, "Ungültige Befehlsoptionen.")
+				return
+			}
 			sub = &ix.Data.Options[i]
-			break
 		}
 	}
 	if sub == nil {
@@ -269,12 +295,11 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 		return
 	}
 
-	userID, displayName, roles := extractActor(ix)
 	embedColor := parseEmbedColor(cfg.DefaultEmbedColor)
 
 	switch sub.Name {
 	case "status":
-		if ok, msg := checkAuthorization(cfg, userID, roles, false); !ok {
+		if _, _, ok, msg := authorizeInteraction(cfg, ix, false); !ok {
 			writeEphemeralMessage(w, msg)
 			return
 		}
@@ -284,14 +309,14 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 		}
 		summary, err := s.status.QueueStatus(ctx)
 		if err != nil {
-			s.logger.Warn("discord bot: failed to fetch queue status", "error", redactSecret(err.Error(), cfg.BotToken))
+			s.log().Warn("discord bot: failed to fetch queue status", "error", redactConfigSecrets(err.Error(), cfg))
 			writeEphemeralMessage(w, "Status konnte nicht geladen werden.")
 			return
 		}
-		writeEphemeralEmbed(w, formatStatusEmbed(summary, embedColor, s.now()))
+		writeEphemeralEmbed(w, formatStatusEmbed(summary, embedColor, s.currentTime()))
 
 	case "next":
-		if ok, msg := checkAuthorization(cfg, userID, roles, false); !ok {
+		if _, _, ok, msg := authorizeInteraction(cfg, ix, false); !ok {
 			writeEphemeralMessage(w, msg)
 			return
 		}
@@ -301,11 +326,11 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 		}
 		posts, err := s.upcoming.UpcomingPosts(ctx, upcomingLimit)
 		if err != nil {
-			s.logger.Warn("discord bot: failed to fetch upcoming posts", "error", redactSecret(err.Error(), cfg.BotToken))
+			s.log().Warn("discord bot: failed to fetch upcoming posts", "error", redactConfigSecrets(err.Error(), cfg))
 			writeEphemeralMessage(w, "Geplante Veröffentlichungen konnten nicht geladen werden.")
 			return
 		}
-		now := s.now()
+		now := s.currentTime()
 		if len(posts) == 0 {
 			writeEphemeralEmbed(w, map[string]any{
 				"title":       "Nächste Veröffentlichungen",
@@ -332,7 +357,7 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 				title = "Unbenannter Beitrag"
 			}
 			title = truncateRunes(title, 120)
-			platform := collapseWhitespace(p.Platform)
+			platform := truncateRunes(collapseWhitespace(p.Platform), 64)
 			if platform == "" {
 				platform = "Allgemein"
 			}
@@ -351,7 +376,8 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 		})
 
 	case "idea":
-		if ok, msg := checkAuthorization(cfg, userID, roles, true); !ok {
+		userID, displayName, ok, msg := authorizeInteraction(cfg, ix, true)
+		if !ok {
 			writeEphemeralMessage(w, msg)
 			return
 		}
@@ -372,7 +398,7 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 		actor := formatActorID(userID)
 		id, err := s.ideas.CreateIdeaFromDiscord(ctx, thema, actor)
 		if err != nil {
-			s.logger.Warn("discord bot: failed to create idea", "error", redactSecret(err.Error(), cfg.BotToken))
+			s.log().Warn("discord bot: failed to create idea", "error", redactConfigSecrets(err.Error(), cfg))
 			writeEphemeralMessage(w, "Die Idee konnte nicht erstellt werden.")
 			return
 		}
@@ -385,8 +411,8 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 		fields := []map[string]any{
 			{"name": "Thema", "value": thema, "inline": false},
 		}
-		if strings.TrimSpace(id) != "" {
-			fields = append(fields, map[string]any{"name": "ID", "value": id, "inline": true})
+		if trimmedID := truncateRunes(strings.TrimSpace(id), 1024); trimmedID != "" {
+			fields = append(fields, map[string]any{"name": "ID", "value": trimmedID, "inline": true})
 		}
 		writeEphemeralEmbed(w, map[string]any{
 			"title":  "Idee erstellt",
@@ -401,7 +427,7 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 }
 
 func (s *Service) handleMessageComponent(w http.ResponseWriter, ctx context.Context, cfg RuntimeConfig, ix discordInteraction) {
-	if ix.Data == nil {
+	if ix.Data == nil || (ix.Data.ComponentType != 0 && ix.Data.ComponentType != 2) {
 		writeEphemeralMessage(w, "Ungültige Komponenten-Interaktion.")
 		return
 	}
@@ -423,14 +449,14 @@ func (s *Service) handleMessageComponent(w http.ResponseWriter, ctx context.Cont
 		return
 	}
 
-	draftID, err := uuid.Parse(strings.TrimSpace(rawID))
-	if err != nil {
+	draftID, err := uuid.Parse(rawID)
+	if err != nil || draftID == uuid.Nil {
 		writeEphemeralMessage(w, "Ungültige Entwurfs-ID.")
 		return
 	}
 
-	userID, displayName, roles := extractActor(ix)
-	if ok, msg := checkAuthorization(cfg, userID, roles, true); !ok {
+	userID, displayName, ok, msg := authorizeInteraction(cfg, ix, true)
+	if !ok {
 		writeEphemeralMessage(w, msg)
 		return
 	}
@@ -447,7 +473,7 @@ func (s *Service) handleMessageComponent(w http.ResponseWriter, ctx context.Cont
 	)
 	if action == "approve" {
 		if err := s.reviewer.ApproveDraftFromDiscord(ctx, draftID, actor); err != nil {
-			s.logger.Warn("discord bot: failed to approve draft", "draft_id", draftID.String(), "error", redactSecret(err.Error(), cfg.BotToken))
+			s.log().Warn("discord bot: failed to approve draft", "draft_id", draftID.String(), "error", redactConfigSecrets(err.Error(), cfg))
 			writeEphemeralMessage(w, "Der Entwurf konnte nicht freigegeben werden.")
 			return
 		}
@@ -457,7 +483,7 @@ func (s *Service) handleMessageComponent(w http.ResponseWriter, ctx context.Cont
 	} else {
 		reason := "Abgelehnt über Discord von @" + displayName
 		if err := s.reviewer.RejectDraftFromDiscord(ctx, draftID, reason, actor); err != nil {
-			s.logger.Warn("discord bot: failed to reject draft", "draft_id", draftID.String(), "error", redactSecret(err.Error(), cfg.BotToken))
+			s.log().Warn("discord bot: failed to reject draft", "draft_id", draftID.String(), "error", redactConfigSecrets(err.Error(), cfg))
 			writeEphemeralMessage(w, "Der Entwurf konnte nicht abgelehnt werden.")
 			return
 		}
@@ -494,31 +520,46 @@ func (s *Service) recordAudit(ctx context.Context, actor, action, targetType, ta
 
 func extractActor(ix discordInteraction) (userID, displayName string, roles []string) {
 	var u *interactionUser
+	inGuild := strings.TrimSpace(ix.GuildID) != ""
 	if ix.Member != nil {
-		roles = ix.Member.Roles
+		if inGuild {
+			roles = ix.Member.Roles
+		}
 		u = ix.Member.User
-		displayName = strings.TrimSpace(ix.Member.Nick)
+		displayName = ix.Member.Nick
 	}
 	if u == nil {
 		u = ix.User
 	}
 	if u != nil {
 		userID = strings.TrimSpace(u.ID)
-		if displayName == "" {
-			displayName = strings.TrimSpace(u.GlobalName)
+		if collapseWhitespace(displayName) == "" {
+			displayName = u.GlobalName
 		}
-		if displayName == "" {
-			displayName = strings.TrimSpace(u.Username)
+		if collapseWhitespace(displayName) == "" {
+			displayName = u.Username
 		}
 	}
+	displayName = truncateRunes(collapseWhitespace(displayName), 64)
 	if displayName == "" {
 		if userID != "" {
-			displayName = userID
+			displayName = truncateRunes(userID, 64)
 		} else {
 			displayName = "unbekannt"
 		}
 	}
 	return userID, displayName, roles
+}
+
+func authorizeInteraction(cfg RuntimeConfig, ix discordInteraction, requireAllowlist bool) (userID, displayName string, ok bool, msg string) {
+	userID, displayName, roles := extractActor(ix)
+	reviewGuild := strings.TrimSpace(cfg.ReviewGuildID)
+	guildID := strings.TrimSpace(ix.GuildID)
+	if reviewGuild != "" && guildID != "" && guildID != reviewGuild {
+		return userID, displayName, false, "Dieser Discord-Server ist für diese ZenitCast-Instanz nicht freigegeben."
+	}
+	ok, msg = checkAuthorization(cfg, userID, roles, requireAllowlist)
+	return userID, displayName, ok, msg
 }
 
 func formatActorID(userID string) string {
@@ -572,20 +613,33 @@ func normalizeIDList(ids []string) []string {
 }
 
 func extractStringOption(opts []interactionOption, name string) (string, error) {
+	var (
+		found bool
+		val   string
+	)
 	for _, opt := range opts {
 		if opt.Name != name {
 			continue
 		}
-		if len(opt.Value) == 0 {
+		if found {
+			return "", errors.New("duplicate option")
+		}
+		if opt.Type != 0 && opt.Type != CommandOptionTypeString {
+			return "", errors.New("unexpected option type")
+		}
+		trimmed := bytes.TrimSpace(opt.Value)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 			return "", errors.New("empty option value")
 		}
-		var val string
-		if err := json.Unmarshal(opt.Value, &val); err != nil {
+		if err := json.Unmarshal(trimmed, &val); err != nil {
 			return "", err
 		}
-		return val, nil
+		found = true
 	}
-	return "", errors.New("option not found")
+	if !found {
+		return "", errors.New("option not found")
+	}
+	return val, nil
 }
 
 func updatedEmbeds(msg *interactionMessage, badge string, color int) []map[string]any {
@@ -797,7 +851,14 @@ func truncateRunes(s string, max int) string {
 	return string(r[:max-1]) + "…"
 }
 
+func redactConfigSecrets(msg string, cfg RuntimeConfig) string {
+	msg = redactSecret(msg, cfg.BotToken)
+	msg = redactSecret(msg, cfg.PublicKey)
+	return msg
+}
+
 func redactSecret(msg, secret string) string {
+	secret = strings.TrimSpace(secret)
 	if msg == "" || secret == "" {
 		return msg
 	}

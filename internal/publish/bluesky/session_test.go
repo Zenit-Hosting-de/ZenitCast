@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -471,4 +472,52 @@ func TestSecretRedactionAcrossEndpoints(t *testing.T) {
 	// NormalizeServiceURL must not leak embedded user:secret credentials.
 	_, err = NormalizeServiceURL("https://user:top-secret-url-pw@pds.example", DefaultService, false)
 	noLeak(t, err, "top-secret-url-pw")
+}
+
+func TestResponseEdgeCasesAndSecretRedaction(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		headers   map[string]string
+		body      string
+		wantCode  string
+		transient bool
+		wantWait  time.Duration
+	}{
+		{name: "empty 200", status: http.StatusOK, body: "", wantCode: publish.CodeInvalidResponse},
+		{name: "truncated JSON 200", status: http.StatusOK, body: `{"uri":"at://did:plc:x/app.bsky.feed.post/1`, wantCode: publish.CodeInvalidResponse},
+		{name: "HTML 502", status: http.StatusBadGateway, body: `<html><body>Bad Gateway</body></html>`, wantCode: publish.CodeServer, transient: true},
+		{name: "HTML 503 with Retry-After", status: http.StatusServiceUnavailable, headers: map[string]string{"Retry-After": "18"}, body: `<html><body>Unavailable</body></html>`, wantCode: publish.CodeServer, transient: true, wantWait: 18 * time.Second},
+		{name: "empty 429 with RateLimit-Reset", status: http.StatusTooManyRequests, headers: map[string]string{"RateLimit-Reset": "25"}, body: "", wantCode: publish.CodeRateLimit, transient: true, wantWait: 25 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, acc, pds, _ := setup(t, setupOpts{})
+			access := pds.access
+			body := tc.body
+			if strings.HasPrefix(body, "<html>") {
+				body = strings.Replace(body, "</body>", " "+access+" "+appPassword+"</body>", 1)
+			}
+			pds.mu.Lock()
+			pds.override["com.atproto.repo.createRecord"] = func(w http.ResponseWriter, _ *http.Request) {
+				for k, v := range tc.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, body)
+			}
+			pds.mu.Unlock()
+			_, err := c.Publish(context.Background(), acc, publish.PostContent{Text: "edge"}, "k-"+tc.name)
+			if publish.ErrorCode(err) != tc.wantCode || publish.IsTransient(err) != tc.transient {
+				t.Fatalf("err=%v code=%s transient=%v, want code=%s transient=%v",
+					err, publish.ErrorCode(err), publish.IsTransient(err), tc.wantCode, tc.transient)
+			}
+			noLeak(t, err, access, appPassword, "<html>")
+			if tc.wantWait > 0 {
+				if d, ok := publish.RetryAfter(err); !ok || d != tc.wantWait {
+					t.Fatalf("RetryAfter=(%v, %v), want %v", d, ok, tc.wantWait)
+				}
+			}
+		})
+	}
 }

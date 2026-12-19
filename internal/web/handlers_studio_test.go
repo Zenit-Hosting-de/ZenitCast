@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 )
 
 type fakeBrandStyleService struct {
+	mu       sync.Mutex
 	accounts []domain.StyleImportAccount
 	profile  domain.BrandStyleProfile
 	err      error
@@ -35,6 +37,8 @@ type fakeBrandStyleService struct {
 }
 
 func (f *fakeBrandStyleService) ListEligibleAccounts(context.Context) ([]domain.StyleImportAccount, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -42,6 +46,8 @@ func (f *fakeBrandStyleService) ListEligibleAccounts(context.Context) ([]domain.
 }
 
 func (f *fakeBrandStyleService) ImportFromAccount(_ context.Context, req brandstyle.ImportRequest) (domain.BrandStyleProfile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.imports++
 	f.lastReq = req
 	if f.err != nil {

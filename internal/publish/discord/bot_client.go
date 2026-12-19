@@ -327,6 +327,12 @@ func (c *BotClient) GetGuildMember(ctx context.Context, guildID, userID string) 
 // resolves category ParentName from type 4 channels, filters to text (0), announcement (5),
 // and forum (15) channels, and computes effective permissions for each channel.
 func (c *BotClient) ListGuildChannelsWithPermissions(ctx context.Context, guildID, botUserID string) ([]ChannelInfo, error) {
+	if err := validateSnowflake(guildID); err != nil {
+		return nil, err
+	}
+	if err := validateSnowflake(botUserID); err != nil {
+		return nil, err
+	}
 	channels, err := c.ListGuildChannels(ctx, guildID)
 	if err != nil {
 		return nil, err
@@ -403,14 +409,18 @@ func (c *BotClient) CreateForumThread(ctx context.Context, forumChannelID, threa
 	if err := validateSnowflake(forumChannelID); err != nil {
 		return Message{}, err
 	}
+	name := truncateRunes(strings.TrimSpace(threadName), maxThreadName)
+	if name == "" {
+		return Message{}, publish.Permanent(publish.CodeInvalidContent, "Der Thread-Name darf nicht leer sein.", nil)
+	}
 	bodyObj := struct {
 		Name        string         `json:"name"`
 		AppliedTags []string       `json:"applied_tags,omitempty"`
 		Message     MessagePayload `json:"message"`
 	}{
-		Name:        threadName,
-		AppliedTags: tagIDs,
-		Message:     payload,
+		Name:        name,
+		AppliedTags: cleanTagIDs(tagIDs),
+		Message:     clampPayloadAttachments(payload),
 	}
 	rawJSON, err := json.Marshal(bodyObj)
 	if err != nil {
@@ -480,9 +490,13 @@ func (c *BotClient) StartThreadFromMessage(ctx context.Context, channelID, messa
 	if err := validateSnowflake(messageID); err != nil {
 		return ThreadInfo{}, err
 	}
+	clamped := truncateRunes(strings.TrimSpace(name), maxThreadName)
+	if clamped == "" {
+		return ThreadInfo{}, publish.Permanent(publish.CodeInvalidContent, "Der Thread-Name darf nicht leer sein.", nil)
+	}
 	body := struct {
 		Name string `json:"name"`
-	}{Name: name}
+	}{Name: clamped}
 	var thread ThreadInfo
 	if err := c.doJSON(ctx, http.MethodPost, "/channels/"+channelID+"/messages/"+messageID+"/threads", body, &thread); err != nil {
 		return ThreadInfo{}, err
@@ -499,7 +513,7 @@ func (c *BotClient) EditMessage(ctx context.Context, channelID, messageID string
 		return Message{}, err
 	}
 	var msg Message
-	if err := c.doJSON(ctx, http.MethodPatch, "/channels/"+channelID+"/messages/"+messageID, payload, &msg); err != nil {
+	if err := c.doJSON(ctx, http.MethodPatch, "/channels/"+channelID+"/messages/"+messageID, clampPayloadAttachments(payload), &msg); err != nil {
 		return Message{}, err
 	}
 	return msg, nil
@@ -559,11 +573,36 @@ func (c *BotClient) PutGuildCommands(ctx context.Context, appID, guildID string,
 }
 
 func (c *BotClient) doMessageRequest(ctx context.Context, method, path string, payload MessagePayload, files []UploadFile, out any) error {
-	rawJSON, err := json.Marshal(payload)
+	rawJSON, err := json.Marshal(clampPayloadAttachments(payload))
 	if err != nil {
 		return publish.Permanent(publish.CodeInvalidContent, "Nachricht konnte nicht serialisiert werden.", err)
 	}
 	return c.doPayload(ctx, method, path, rawJSON, files, out)
+}
+
+// clampPayloadAttachments returns payload with any attachment Description
+// trimmed and clamped to Discord's maxAttachmentDescription rune limit.
+// The caller's slice is never mutated.
+func clampPayloadAttachments(payload MessagePayload) MessagePayload {
+	if len(payload.Attachments) == 0 {
+		return payload
+	}
+	var copied []MessageAttachment
+	for i, att := range payload.Attachments {
+		clamped := truncateRunes(strings.TrimSpace(att.Description), maxAttachmentDescription)
+		if clamped == att.Description {
+			continue
+		}
+		if copied == nil {
+			copied = make([]MessageAttachment, len(payload.Attachments))
+			copy(copied, payload.Attachments)
+		}
+		copied[i].Description = clamped
+	}
+	if copied != nil {
+		payload.Attachments = copied
+	}
+	return payload
 }
 
 func (c *BotClient) doJSON(ctx context.Context, method, path string, body any, out any) error {
@@ -642,12 +681,13 @@ func (c *BotClient) doPayload(ctx context.Context, method, path string, rawJSON 
 		if wait > maxInlineRetryWait {
 			return err
 		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return publish.Transient(publish.CodeNetwork, "Anfrage an Discord abgebrochen.", ctxErr)
+		}
 		if wait > 0 {
 			if sleepErr := sleepWithContext(ctx, wait); sleepErr != nil {
 				return publish.Transient(publish.CodeNetwork, "Anfrage an Discord abgebrochen.", sleepErr)
 			}
-		} else if ctxErr := ctx.Err(); ctxErr != nil {
-			return publish.Transient(publish.CodeNetwork, "Anfrage an Discord abgebrochen.", ctxErr)
 		}
 	}
 	return lastErr
@@ -720,6 +760,16 @@ func sanitizeFilename(name string, idx int) string {
 	return name
 }
 
+var headerValueSanitizer = strings.NewReplacer("\r", "", "\n", "")
+
+func sanitizeContentType(raw string) string {
+	ct := strings.TrimSpace(headerValueSanitizer.Replace(raw))
+	if ct == "" {
+		return "application/octet-stream"
+	}
+	return ct
+}
+
 func buildMultipartPayload(rawJSON []byte, files []UploadFile) ([]byte, string, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
@@ -740,10 +790,7 @@ func buildMultipartPayload(rawJSON []byte, files []UploadFile) ([]byte, string, 
 			return nil, "", publish.Permanent(publish.CodeInvalidContent,
 				fmt.Sprintf("Medienanhang %d überschreitet die maximale Dateigröße für Discord (25 MiB).", i+1), nil)
 		}
-		ct := strings.TrimSpace(f.ContentType)
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
+		ct := sanitizeContentType(f.ContentType)
 		fh := make(textproto.MIMEHeader)
 		fh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files[%d]"; filename="%s"`, i, sanitizeFilename(f.Filename, i)))
 		fh.Set("Content-Type", ct)

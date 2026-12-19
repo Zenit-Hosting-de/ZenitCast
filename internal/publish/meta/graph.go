@@ -85,15 +85,27 @@ type graphTransport struct {
 
 func (t graphTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(req)
-	if err != nil || resp.StatusCode < 400 {
+	if err != nil || resp == nil || resp.StatusCode < 400 {
 		return resp, err
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		setUsageRetryAfter(resp)
+	}
+	if resp.Body == nil {
+		return resp, nil
 	}
 	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(body))
 	if rerr != nil {
+		// Drop partial error bytes so truncated secrets cannot leak.
+		resp.Body = http.NoBody
+		resp.ContentLength = 0
+		if resp.Header != nil {
+			resp.Header.Del("Content-Length")
+		}
 		return resp, nil
 	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
 	var env struct {
 		Error *graphError `json:"error"`
 	}
@@ -102,7 +114,9 @@ func (t graphTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			redacted := []byte(redactMetaText(string(body)))
 			resp.Body = io.NopCloser(bytes.NewReader(redacted))
 			resp.ContentLength = int64(len(redacted))
-			resp.Header.Del("Content-Length")
+			if resp.Header != nil {
+				resp.Header.Del("Content-Length")
+			}
 		}
 		return resp, nil
 	}
@@ -112,10 +126,8 @@ func (t graphTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.StatusCode = status
 		resp.Status = fmt.Sprintf("%d %s", status, http.StatusText(status))
 	}
-	if status == http.StatusTooManyRequests && resp.Header.Get("Retry-After") == "" {
-		if d := usageRetryAfter(resp.Header); d > 0 {
-			resp.Header.Set("Retry-After", strconv.FormatInt(int64(math.Ceil(d.Seconds())), 10))
-		}
+	if status == http.StatusTooManyRequests {
+		setUsageRetryAfter(resp)
 	}
 	msg := ge.ErrorUserMsg
 	if msg == "" {
@@ -131,8 +143,19 @@ func (t graphTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	nb, _ := json.Marshal(map[string]string{"error": msg})
 	resp.Body = io.NopCloser(bytes.NewReader(nb))
 	resp.ContentLength = int64(len(nb))
-	resp.Header.Del("Content-Length")
+	if resp.Header != nil {
+		resp.Header.Del("Content-Length")
+	}
 	return resp, nil
+}
+
+func setUsageRetryAfter(resp *http.Response) {
+	if resp.Header == nil || resp.Header.Get("Retry-After") != "" {
+		return
+	}
+	if d := usageRetryAfter(resp.Header); d > 0 {
+		resp.Header.Set("Retry-After", strconv.FormatInt(int64(math.Ceil(d.Seconds())), 10))
+	}
 }
 
 // usageRetryAfter reads estimated_time_to_regain_access (minutes) from the
@@ -167,7 +190,7 @@ func usageRetryAfter(h http.Header) time.Duration {
 }
 
 var (
-	jsonSecretRe = regexp.MustCompile(`(?i)"(access_token|pageAccessToken|client_secret|appsecret_proof|fb_exchange_token|refresh_token|id_token)"\s*:\s*"[^"]*"`)
+	jsonSecretRe = regexp.MustCompile(`(?i)"(access_token|pageAccessToken|client_secret|appsecret_proof|fb_exchange_token|refresh_token|id_token)"\s*:\s*"(?:\\.|[^"\\])*(?:"|$)`)
 	metaTokenRe  = regexp.MustCompile(`\bEAA[A-Za-z0-9_-]{20,}\b`)
 	quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, `\"`, "\r", "", "\n", "")
 )
@@ -215,10 +238,20 @@ type graphCall struct {
 }
 
 func callSecrets(gc graphCall, extra []string) []string {
-	out := make([]string, 0, len(extra)+len(gc.redact)+2)
-	out = append(out, extra...)
-	out = append(out, gc.redact...)
-	out = append(out, gc.token, gc.proof)
+	raw := make([]string, 0, len(extra)+len(gc.redact)+2)
+	raw = append(raw, extra...)
+	raw = append(raw, gc.redact...)
+	raw = append(raw, gc.token, gc.proof)
+	out := make([]string, 0, len(raw)*2)
+	for _, s := range raw {
+		if s == "" {
+			continue
+		}
+		out = append(out, s)
+		if enc := url.QueryEscape(s); enc != s {
+			out = append(out, enc)
+		}
+	}
 	return out
 }
 
