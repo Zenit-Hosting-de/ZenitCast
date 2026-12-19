@@ -51,6 +51,7 @@ func TestBlocked(t *testing.T) {
 		"2002:a9fe:a9fe::%eth0":         true,
 		"2002:6464:64c8::":              true,
 		"2002:a83f:8110::":              true,
+
 		"2001:0000:4136:e378:8000:63bf:5601:5601":      true, // Teredo client 169.254.169.254
 		"2001:0000:4136:e378:8000:63bf:5601:5601%eth0": true,
 		"2001:0000:7f00:0001:8000:63bf:a247:27dd":      true, // Teredo server 127.0.0.1
