@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -51,15 +52,26 @@ func (r RetryConfig) Backoff(attempt int) time.Duration {
 	if attempt < 1 {
 		attempt = 1
 	}
-	d := float64(r.InitialBackoffSeconds)
-	for i := 1; i < attempt; i++ {
-		d *= r.Multiplier
-		if r.MaxBackoffSeconds > 0 && d >= float64(r.MaxBackoffSeconds) {
-			break
-		}
+	if r.InitialBackoffSeconds <= 0 {
+		return 0
 	}
-	if r.MaxBackoffSeconds > 0 && d > float64(r.MaxBackoffSeconds) {
-		d = float64(r.MaxBackoffSeconds)
+	maxSec := float64(math.MaxInt64 / time.Second)
+	if r.MaxBackoffSeconds > 0 && float64(r.MaxBackoffSeconds) < maxSec {
+		maxSec = float64(r.MaxBackoffSeconds)
+	}
+	d := float64(r.InitialBackoffSeconds)
+	if d >= maxSec {
+		return time.Duration(maxSec) * time.Second
+	}
+	mult := r.Multiplier
+	if math.IsNaN(mult) || math.IsInf(mult, 0) || mult < 1 {
+		mult = 1
+	}
+	for i := 1; i < attempt; i++ {
+		d *= mult
+		if math.IsNaN(d) || math.IsInf(d, 0) || d >= maxSec {
+			return time.Duration(maxSec) * time.Second
+		}
 	}
 	return time.Duration(d * float64(time.Second))
 }
@@ -188,7 +200,7 @@ func (c *Config) Validate() error {
 	if r.InitialBackoffSeconds < 0 || r.MaxBackoffSeconds < 0 {
 		errs = append(errs, errors.New("queue.retry backoff seconds must be >= 0"))
 	}
-	if r.Multiplier < 1 {
+	if math.IsNaN(r.Multiplier) || math.IsInf(r.Multiplier, 0) || r.Multiplier < 1 {
 		errs = append(errs, errors.New("queue.retry.multiplier must be >= 1"))
 	}
 	for id, a := range c.Adapters {
@@ -201,7 +213,7 @@ func (c *Config) Validate() error {
 		if err := CheckCommand(a.ExtraArgs); err != nil {
 			errs = append(errs, fmt.Errorf("adapters.%s.extraArgs: %w", id, err))
 		}
-		if len(a.Override) > 0 && strings.Contains(string(a.Override), dangerousFlag) {
+		if len(a.Override) > 0 && overrideHasDangerousFlag(a.Override) {
 			errs = append(errs, fmt.Errorf("adapters.%s.override: %w", id, ErrDangerousFlag))
 		}
 	}
@@ -271,6 +283,45 @@ func (c *Config) anyEnabled(ids []string) bool {
 	for _, id := range ids {
 		if a, ok := c.Adapters[id]; ok && a.Enabled {
 			return true
+		}
+	}
+	return false
+}
+
+// overrideHasDangerousFlag decodes a raw JSON merge-patch override so JSON
+// unicode escapes (e.g. \u002d\u002ddangerously-skip-permissions) and split
+// ["--permission-mode", "bypassPermissions"] arrays cannot slip past
+// Config.Validate(). Falls back to a raw substring check on invalid JSON.
+func overrideHasDangerousFlag(raw json.RawMessage) bool {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		s := string(raw)
+		return strings.Contains(s, dangerousFlag) || bypassMode.MatchString(s)
+	}
+	return valueHasDangerousFlag(v)
+}
+
+func valueHasDangerousFlag(v any) bool {
+	switch t := v.(type) {
+	case string:
+		return CheckCommand([]string{t}) != nil
+	case []any:
+		strs := make([]string, 0, len(t))
+		for _, elem := range t {
+			if s, ok := elem.(string); ok {
+				strs = append(strs, s)
+				continue
+			}
+			if valueHasDangerousFlag(elem) {
+				return true
+			}
+		}
+		return CheckCommand(strs) != nil
+	case map[string]any:
+		for k, val := range t {
+			if CheckCommand([]string{k}) != nil || valueHasDangerousFlag(val) {
+				return true
+			}
 		}
 	}
 	return false

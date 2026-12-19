@@ -234,10 +234,7 @@ func buildUploadFiles(media []publish.MediaAttachment) ([]UploadFile, error) {
 			return nil, publish.Permanent(publish.CodeInvalidContent,
 				fmt.Sprintf("Medienanhang %d überschreitet die maximale Dateigröße für Discord (25 MiB).", i+1), nil)
 		}
-		ct := strings.TrimSpace(m.ContentType())
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
+		ct := sanitizeContentType(m.ContentType())
 		files = append(files, UploadFile{
 			Filename:    attachmentFilename(m, i),
 			ContentType: ct,

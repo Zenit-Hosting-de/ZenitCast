@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -386,5 +387,143 @@ func TestEnrichOutput(t *testing.T) {
 	enrichOutput(&preset)
 	if preset.Width != 512 || preset.Height != 512 || preset.CostHint != "custom-hint" {
 		t.Fatalf("enrichOutput overwrote preset fields: %+v", preset)
+	}
+}
+
+func TestValidateBaseURLRejectsEmbeddedCredentials(t *testing.T) {
+	if _, err := validateBaseURL("https://user:pass@api.example.test/v1"); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("expected ErrNotConfigured for embedded creds, got %v", err)
+	}
+}
+
+func TestCrossOriginRedirectStripsCustomAuthHeaders(t *testing.T) {
+	var leakedHeader atomic.Value
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked := strings.Join([]string{
+			r.Header.Get("Authorization"),
+			r.Header.Get("xi-api-key"),
+			r.Header.Get("x-goog-api-key"),
+			r.Header.Get("X-Custom-Auth"),
+		}, "|")
+		leakedHeader.Store(leaked)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/dest", http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	client := withExtraRedirectStrip(redirectSrv.Client(), "X-Custom-Auth")
+	req, err := http.NewRequest(http.MethodGet, redirectSrv.URL+"/start", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer fake-token-123")
+	req.Header.Set("xi-api-key", "fake-eleven-key")
+	req.Header.Set("x-goog-api-key", "fake-goog-key")
+	req.Header.Set("X-Custom-Auth", "Token fake-custom-key")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("redirect request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if got, _ := leakedHeader.Load().(string); got != "|||" {
+		t.Fatalf("expected all auth headers stripped on cross-origin redirect, got %q", got)
+	}
+}
+
+func TestRedactURLEncodedAndWrappedRedactedErrorNoUnwrap(t *testing.T) {
+	const secret = "tok+en/abc=123 secret"
+	in := "q=" + url.QueryEscape(secret) + " p=" + url.PathEscape(secret)
+	got := redact(in, secret)
+	if strings.Contains(got, url.QueryEscape(secret)) || strings.Contains(got, url.PathEscape(secret)) {
+		t.Fatalf("redact leaked encoded secret: %q", got)
+	}
+
+	raw := errors.New("boom " + secret)
+	wrapped := redactErr(fmtErrWithSentinel(ErrInvalidResponse, secret))
+	if !errors.Is(wrapped, ErrInvalidResponse) {
+		t.Fatalf("expected errors.Is(wrapped, ErrInvalidResponse)")
+	}
+	if errors.Unwrap(wrapped) != nil {
+		t.Fatalf("expected wrappedRedactedError not to expose raw error via Unwrap")
+	}
+	_ = raw
+
+	// downloadMediaWithHeaders redacts echoed secrets in invalid-media snippet while keeping ErrInvalidResponse.
+	const key = "fake-media-secret-777"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("not media " + key))
+	}))
+	defer srv.Close()
+	_, _, err := downloadMediaWithHeaders(context.Background(), srv.Client(), srv.URL, nil, 4096, KindImage, key)
+	if !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("expected ErrInvalidResponse, got %v", err)
+	}
+	if strings.Contains(err.Error(), key) {
+		t.Fatalf("downloadMediaWithHeaders leaked secret in error: %v", err)
+	}
+}
+
+func fmtErrWithSentinel(sentinel error, detail string) error {
+	return &wrappedTestErr{sentinel: sentinel, msg: sentinel.Error() + ": Authorization: Bearer " + detail}
+}
+
+type wrappedTestErr struct {
+	sentinel error
+	msg      string
+}
+
+func (e *wrappedTestErr) Error() string { return e.msg }
+func (e *wrappedTestErr) Unwrap() error { return e.sentinel }
+
+func TestCrossOriginPollAndDownloadDoNotLeakCustomAuthHeader(t *testing.T) {
+	const apiKey = "custom-poll-secret-55"
+	var sawPollAuth, sawDLAuth atomic.Value
+
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status":
+			sawPollAuth.Store(r.Header.Get("X-Comfy-Key"))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"done","output_url":"http://` + r.Host + `/out.mp4"}`))
+		case "/out.mp4":
+			sawDLAuth.Store(r.Header.Get("X-Comfy-Key"))
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write(testMP4)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer otherSrv.Close()
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"running","status_url":"` + otherSrv.URL + `/status"}`))
+	}))
+	defer apiSrv.Close()
+
+	p := NewCustom(ProviderConfig{
+		BaseURL:      apiSrv.URL,
+		APIKey:       apiKey,
+		AllowPrivate: true,
+		Extra: map[string]any{
+			"authHeader": "X-Comfy-Key",
+			"authPrefix": "Token",
+		},
+	}, WithHTTPClient(apiSrv.Client()), WithPollConfig(fastPoll()))
+
+	if _, err := p.GenerateVideo(context.Background(), VideoRequest{Prompt: "test"}); err != nil {
+		t.Fatalf("GenerateVideo failed: %v", err)
+	}
+	if got, _ := sawPollAuth.Load().(string); got != "" {
+		t.Fatalf("cross-origin poll leaked auth header: %q", got)
+	}
+	if got, _ := sawDLAuth.Load().(string); got != "" {
+		t.Fatalf("cross-origin download leaked auth header: %q", got)
 	}
 }

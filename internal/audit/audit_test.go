@@ -112,4 +112,20 @@ func TestLogOmitsDetailsFromSlogAndHandlesEdgeCases(t *testing.T) {
 	if err := nilLogger.Record(context.Background(), &domain.AuditEntry{Action: ActionLogout}); err != nil {
 		t.Fatalf("nil logger Record: %v", err)
 	}
+
+	// Invalid raw JSON must fail without inserting a row or logging the payload.
+	buf.Reset()
+	before := len(m.entries)
+	if err := l.Log(context.Background(), "alice", ActionConfigUpdate, TargetConfig, "k", json.RawMessage(`{bad-`+sentinel)); err == nil {
+		t.Fatal("expected error for invalid json.RawMessage")
+	}
+	if err := l.Log(context.Background(), "alice", ActionConfigUpdate, TargetConfig, "k", []byte(`{bad-`+sentinel)); err == nil {
+		t.Fatal("expected error for invalid []byte JSON")
+	}
+	if len(m.entries) != before {
+		t.Fatalf("invalid JSON inserted row: got %d want %d", len(m.entries), before)
+	}
+	if strings.Contains(buf.String(), sentinel) {
+		t.Fatalf("slog output leaked invalid JSON payload: %s", buf.String())
+	}
 }

@@ -27,12 +27,16 @@ var ErrBlocked = errors.New("address not allowed")
 // metadataAddrs are cloud metadata endpoints outside the link-local range.
 var metadataAddrs = map[netip.Addr]bool{
 	netip.MustParseAddr("100.100.100.200"): true, // Alibaba Cloud
+	netip.MustParseAddr("168.63.129.16"):   true, // Azure WireServer / platform metadata
 	netip.MustParseAddr("fd00:ec2::254"):   true, // AWS IPv6
 }
 
 var (
 	thisNetwork      = netip.MustParsePrefix("0.0.0.0/8")
 	nat64            = netip.MustParsePrefix("64:ff9b::/96")
+	nat64Local       = netip.MustParsePrefix("64:ff9b:1::/48")  // RFC 8215 local-use
+	sixToFour        = netip.MustParsePrefix("2002::/16")       // RFC 3056 (deprecated)
+	teredo           = netip.MustParsePrefix("2001::/32")       // RFC 4380
 	ipv4Translated   = netip.MustParsePrefix("::ffff:0:0:0/96") // RFC 2765
 	ipv4Compatible   = netip.MustParsePrefix("::/96")           // RFC 4291 (deprecated)
 	sharedSpace      = netip.MustParsePrefix("100.64.0.0/10")   // RFC 6598 carrier-grade NAT
@@ -42,32 +46,54 @@ var (
 // Blocked reports whether a connection to a must always be refused:
 // loopback, link-local (including the 169.254.169.254 metadata endpoint),
 // unspecified, multicast, limited broadcast, 0.0.0.0/8 and known cloud
-// metadata addresses. Private ranges are not blocked (see Private).
+// metadata addresses (including IPv4 embedded in transition prefixes such as
+// NAT64, 6to4 and Teredo). Private ranges are not blocked (see Private).
 func Blocked(a netip.Addr) bool {
 	a = Canonical(a)
+	if server, client, ok := teredoAddrs(a); ok {
+		return Blocked(server) || Blocked(client)
+	}
 	return !a.IsValid() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
 		a.IsInterfaceLocalMulticast() || a.IsMulticast() || a.IsUnspecified() ||
 		a == limitedBroadcast || thisNetwork.Contains(a) || metadataAddrs[a]
 }
 
 // Private reports whether a is in a private range: RFC 1918, RFC 4193
-// unique local (fc00::/7) or RFC 6598 shared address space (100.64.0.0/10).
+// unique local (fc00::/7), RFC 6598 shared address space (100.64.0.0/10) or
+// RFC 8215 local-use NAT64 (64:ff9b:1::/48), including embedded IPv4
+// addresses in transition prefixes.
 func Private(a netip.Addr) bool {
 	a = Canonical(a)
-	return a.IsPrivate() || sharedSpace.Contains(a)
+	if server, client, ok := teredoAddrs(a); ok {
+		return Private(server) || Private(client)
+	}
+	return a.IsPrivate() || sharedSpace.Contains(a) || nat64Local.Contains(a)
 }
 
 // Canonical strips any IPv6 zone identifier and unmaps IPv4-mapped,
-// IPv4-translated (RFC 2765), deprecated IPv4-compatible (RFC 4291), and
-// NAT64 addresses to plain IPv4.
+// IPv4-translated (RFC 2765), deprecated IPv4-compatible (RFC 4291),
+// NAT64 (RFC 6052), and 6to4 (RFC 3056) addresses to plain IPv4.
 func Canonical(a netip.Addr) netip.Addr {
 	a = a.WithZone("").Unmap()
 	if nat64.Contains(a) || ipv4Translated.Contains(a) ||
 		(ipv4Compatible.Contains(a) && !a.IsUnspecified() && !a.IsLoopback()) {
 		b := a.As16()
 		a = netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+	} else if sixToFour.Contains(a) {
+		b := a.As16()
+		a = netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]})
 	}
 	return a
+}
+
+func teredoAddrs(a netip.Addr) (server, client netip.Addr, ok bool) {
+	if !teredo.Contains(a) {
+		return netip.Addr{}, netip.Addr{}, false
+	}
+	b := a.As16()
+	server = netip.AddrFrom4([4]byte{b[4], b[5], b[6], b[7]})
+	client = netip.AddrFrom4([4]byte{^b[12], ^b[13], ^b[14], ^b[15]})
+	return server, client, true
 }
 
 // Check refuses blocked addresses and, with blockPrivate, private ranges as

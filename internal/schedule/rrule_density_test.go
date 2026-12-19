@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
@@ -39,4 +40,27 @@ func TestBuildRecurrenceOtherErrorsAreNotTooDense(t *testing.T) {
 	if !errors.Is(err, ErrInvalidRule) || errors.Is(err, ErrRuleTooDense) {
 		t.Fatalf("err = %v, want ErrInvalidRule only", err)
 	}
+	// Nil location defaults to UTC without panicking.
+	rec, err := BuildRecurrence("FREQ=DAILY", start, nil, nil, nil)
+	if err != nil || rec.Timezone != "UTC" {
+		t.Fatalf("nil loc BuildRecurrence = (%+v, %v), want UTC", rec, err)
+	}
+	// Huge INTERVAL does not overflow maxPerDay's (n + i - 1) / i.
+	if _, err := BuildRecurrence("FREQ=SECONDLY;INTERVAL="+fmtInt(math.MaxInt), start, time.UTC, nil, nil); err != nil {
+		t.Fatalf("huge interval should not fail density check: %v", err)
+	}
+}
+
+func fmtInt(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [24]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
 }

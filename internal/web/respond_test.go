@@ -180,3 +180,74 @@ func TestFailMapping(t *testing.T) {
 		t.Fatalf("response written for a gone client: %d %q", w.Code, w.Body)
 	}
 }
+
+func TestDecodeStrictness(t *testing.T) {
+	s := &Server{opts: Options{MaxBodyBytes: 64}}
+	type payload struct {
+		A int `json:"a"`
+	}
+	cases := []struct {
+		name    string
+		body    string
+		wantA   int
+		wantErr bool
+		want413 bool
+	}{
+		{"empty body", "", 0, false, false},
+		{"valid json", `{"a":7}`, 7, false, false},
+		{"trailing whitespace", "{\"a\":7}  \n\t", 7, false, false},
+		{"unknown field", `{"a":7,"extra":1}`, 0, true, false},
+		{"trailing object", `{"a":7}{"a":8}`, 0, true, false},
+		{"trailing null", `{"a":7} null`, 0, true, false},
+		{"trailing garbage", `{"a":7} junk`, 0, true, false},
+		{"oversized body", `{"a":` + strings.Repeat("1", 70) + `}`, 0, true, true},
+		{"oversized trailing bytes", `{"a":7}` + strings.Repeat(" ", 70), 0, true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var p payload
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/test", strings.NewReader(tc.body))
+			err := s.decode(rec, req, &p)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got nil (p=%+v)", tc.body, p)
+				}
+				var mbe *http.MaxBytesError
+				if tc.want413 && !errors.As(err, &mbe) {
+					t.Fatalf("expected MaxBytesError for %q, got %T: %v", tc.body, err, err)
+				}
+				if !tc.want413 {
+					var ae *apiError
+					if !errors.As(err, &ae) || ae.status != http.StatusBadRequest {
+						t.Fatalf("expected 400 apiError for %q, got %T: %v", tc.body, err, err)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.body, err)
+			}
+			if p.A != tc.wantA {
+				t.Fatalf("got A=%d, want %d", p.A, tc.wantA)
+			}
+		})
+	}
+}
+
+func TestFailRedactsSecretPatternsInLogs(t *testing.T) {
+	var logs bytes.Buffer
+	s := &Server{log: slog.New(slog.NewTextHandler(&logs, nil))}
+	rec := httptest.NewRecorder()
+	s.fail(rec, httptest.NewRequest(http.MethodGet, "/api/x", nil), errors.New("upstream failed: https://discord.com/api/webhooks/123456/fakewebhookpart?access_token=dummyqueryvalue"))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	got := logs.String()
+	if strings.Contains(got, "fakewebhookpart") || strings.Contains(got, "dummyqueryvalue") {
+		t.Fatalf("secret pattern leaked into server logs: %s", got)
+	}
+	if !strings.Contains(got, publish.Redacted) {
+		t.Fatalf("expected redacted placeholder in logs: %s", got)
+	}
+}

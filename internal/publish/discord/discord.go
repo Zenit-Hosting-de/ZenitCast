@@ -263,21 +263,54 @@ func validateWebhookURL(raw string, anyHost bool) error {
 	if u.Scheme != "https" || !discordHosts[strings.ToLower(u.Hostname())] || u.Port() != "" {
 		return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse muss mit https://discord.com/api/webhooks/ beginnen.", nil)
 	}
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	// api/webhooks/{id}/{token} or api/v10/webhooks/{id}/{token}
-	if len(parts) < 4 || parts[0] != "api" || parts[len(parts)-3] != "webhooks" || parts[len(parts)-2] == "" || parts[len(parts)-1] == "" {
+	if _, _, ok := parseWebhookPath(u); !ok {
 		return publish.Permanent(publish.CodeInvalidAccount, "Die Webhook-Adresse muss mit https://discord.com/api/webhooks/ beginnen.", nil)
 	}
 	return nil
 }
 
+func parseWebhookPath(u *url.URL) (webhookID, webhookToken string, ok bool) {
+	if u == nil || u.RawPath != "" {
+		return "", "", false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	// api/webhooks/{id}/{token} or api/v{digits}/webhooks/{id}/{token}
+	switch len(parts) {
+	case 4:
+		if parts[0] != "api" || parts[1] != "webhooks" {
+			return "", "", false
+		}
+		webhookID, webhookToken = parts[2], parts[3]
+	case 5:
+		if parts[0] != "api" || !isAPIVersionSegment(parts[1]) || parts[2] != "webhooks" {
+			return "", "", false
+		}
+		webhookID, webhookToken = parts[3], parts[4]
+	default:
+		return "", "", false
+	}
+	if validateSnowflake(webhookID) != nil || webhookToken == "" || webhookToken == "." || webhookToken == ".." {
+		return "", "", false
+	}
+	return webhookID, webhookToken, true
+}
+
+func isAPIVersionSegment(s string) bool {
+	if len(s) < 2 || s[0] != 'v' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func webhookSecrets(u *url.URL, raw string) []string {
 	secrets := []string{raw}
-	if u != nil {
-		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-		if len(parts) >= 4 && parts[0] == "api" && parts[len(parts)-3] == "webhooks" && parts[len(parts)-1] != "" {
-			secrets = append(secrets, parts[len(parts)-1])
-		}
+	if _, tok, ok := parseWebhookPath(u); ok {
+		secrets = append(secrets, tok)
 	}
 	return secrets
 }
@@ -420,7 +453,7 @@ func (c *Connector) publishBot(ctx context.Context, token string, st Settings, p
 	}
 
 	res := publish.PublishResult{ExternalID: msgID}
-	if guildID != "" && msgChannelID != "" {
+	if validateSnowflake(guildID) == nil && validateSnowflake(msgChannelID) == nil && validateSnowflake(msgID) == nil {
 		res.URL = fmt.Sprintf("%s/channels/%s/%s/%s", c.webURL, guildID, msgChannelID, msgID)
 	}
 	return res, nil
@@ -443,11 +476,18 @@ func (c *Connector) publishWebhook(ctx context.Context, acc publish.Account, pc 
 	// Webhooks cannot send message components unless application-owned, so
 	// components are intentionally omitted here.
 	payload := buildMessagePayload(pc, st, st.UseEmbed, false)
-	body, _ := json.Marshal(webhookExecuteBody{
+	avatarURL := strings.TrimSpace(st.AvatarURL)
+	if !isHTTPURL(avatarURL) {
+		avatarURL = ""
+	}
+	body, err := json.Marshal(webhookExecuteBody{
 		MessagePayload: payload,
 		Username:       strings.TrimSpace(st.Username),
-		AvatarURL:      strings.TrimSpace(st.AvatarURL),
+		AvatarURL:      avatarURL,
 	})
+	if err != nil {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Nachricht konnte nicht serialisiert werden.", err)
+	}
 	var req *http.Request
 	if len(pc.Media) == 0 {
 		req, err = http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
@@ -524,7 +564,7 @@ func (c *Connector) publishWebhook(ctx context.Context, acc publish.Account, pc 
 		// carries it. Best effort: without it the result just has no URL.
 		msgGuildID = c.webhookGuildID(ctx, &hookURL, secrets)
 	}
-	if msgGuildID != "" && msgChannelID != "" {
+	if validateSnowflake(msgGuildID) == nil && validateSnowflake(msgChannelID) == nil && validateSnowflake(msgID) == nil {
 		res.URL = fmt.Sprintf("%s/channels/%s/%s/%s", c.webURL, msgGuildID, msgChannelID, msgID)
 	}
 	return res, nil
@@ -582,6 +622,9 @@ func (c *Connector) testBotConnection(ctx context.Context, token string, st Sett
 	channelID := strings.TrimSpace(st.ChannelID)
 	if channelID == "" {
 		return "", publish.Permanent(publish.CodeInvalidAccount, "Kein Discord-Kanal ausgewählt.", nil)
+	}
+	if err := validateSnowflake(channelID); err != nil {
+		return "", err
 	}
 	client := c.botClient(token)
 	user, err := client.GetCurrentUser(ctx)

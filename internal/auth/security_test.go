@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,6 +25,9 @@ func TestRateKey(t *testing.T) {
 		"2001:db8:1:2:ffff::1":  "2001:db8:1:2::/64",
 		"2001:db8:1:2::1%eth0":  "2001:db8:1:2::/64",
 		"2001:db8:1:3::1":       "2001:db8:1:3::/64",
+		"64:ff9b::192.0.2.1":    "192.0.2.1",
+		"::ffff:0:192.0.2.1":    "192.0.2.1",
+		"2002:c000:0201::1":     "192.0.2.1",
 		"not-an-ip":             "not-an-ip",
 		"":                      "",
 	} {
@@ -290,6 +294,10 @@ func TestDecodeHashStrict(t *testing.T) {
 		"$argon2id$v=19$m=1024,t=1,p=0$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
 		"$argon2id$v=19$m=1024,t=1,p=1$c2FsdA$aGFzaGhhc2hoYXNoaGFzaA",
 		"$argon2id$v=19$m=1024,t=1,p=1$c2FsdHNhbHQ$c2hvcnQ",
+		"$argon2id$v=19$m=1024,t=1,p=1$c2Fs\ndHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19$m=1024,t=1,p=1$c2FsdHNhbHR$aGFzaGhhc2hoYXNoaGFzaA", // non-zero trailing padding bits
+		"$argon2id$v=19$m=1024,t=1,p=1$" + base64.RawStdEncoding.EncodeToString(make([]byte, 1025)) + "$aGFzaGhhc2hoYXNoaGFzaA",
+		"$argon2id$v=19$m=1024,t=1,p=1$c2FsdHNhbHQ$" + base64.RawStdEncoding.EncodeToString(make([]byte, 1025)),
 	}
 	for _, encoded := range bad {
 		if _, _, _, err := decodeHash(encoded); !errors.Is(err, ErrInvalidHash) {
@@ -418,5 +426,82 @@ func TestSetupKeyCorruptSecretRejected(t *testing.T) {
 	}
 	if ok, err := s.checkSetupKey(ctx, "anything"); err != nil || ok {
 		t.Fatalf("wrong key matched corrupt secret: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestHashPasswordRejectsIncompleteParams(t *testing.T) {
+	for _, p := range []Argon2Params{
+		{SaltLength: 16, KeyLength: 32, Iterations: 1, Parallelism: 1}, // Memory 0
+		{SaltLength: 16, KeyLength: 32, Memory: 1024, Parallelism: 1},  // Iterations 0
+		{SaltLength: 16, KeyLength: 32, Memory: 1024, Iterations: 1},   // Parallelism 0
+		{SaltLength: 16, Memory: 1024, Iterations: 1, Parallelism: 1},  // KeyLength 0
+	} {
+		if _, err := HashPassword("pw", p); err == nil {
+			t.Errorf("HashPassword(%+v) succeeded, want error", p)
+		}
+	}
+}
+
+func TestClientIPMappedProxyAndZoneStripping(t *testing.T) {
+	s, err := New(Options{
+		Store:          &store.Store{},
+		Argon2:         cheap,
+		TrustedProxies: []string{"::ffff:10.0.0.1", "::ffff:10.2.0.0/104", "fe80::/10"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ remote, xff, want string }{
+		{"10.0.0.1:8080", "198.51.100.5", "198.51.100.5"},
+		{"10.2.3.4:8080", "198.51.100.6", "198.51.100.6"},
+		{"[fe80::1%eth0]:8080", "2001:db8::9%fakezone", "2001:db8::9"},
+		{"[fe80::1%eth0]:8080", "", "fe80::1"},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = tc.remote
+		if tc.xff != "" {
+			r.Header.Set("X-Forwarded-For", tc.xff)
+		}
+		if got := s.ClientIP(r); got != tc.want {
+			t.Errorf("%s / %q: got %q, want %q", tc.remote, tc.xff, got, tc.want)
+		}
+	}
+}
+
+func TestSetSessionCookieExpiredUsesNegativeMaxAge(t *testing.T) {
+	st := storetest.New(t)
+	s, clk, _ := newSvc(t, st, nil)
+	rec := httptest.NewRecorder()
+	s.SetSessionCookie(rec, &NewSession{Token: "t", ExpiresAt: clk.Now().Add(-time.Minute)})
+	cs := rec.Result().Cookies()
+	if len(cs) != 1 || cs[0].MaxAge != -1 {
+		t.Fatalf("expired cookie = %+v, want MaxAge -1", cs)
+	}
+}
+
+func TestChangePasswordRejectsInactiveUser(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	s, _, _ := newSvc(t, st, nil)
+	setupAdmin(t, s)
+	ed, err := s.CreateUser(ctx, "admin", UserInput{Username: "eddie", Password: "editor-pass-1", Role: domain.RoleEditor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cur, err := s.Login(ctx, "eddie", "editor-pass-1", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Authenticate(ctx, cur.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := st.GetUser(ctx, ed.ID)
+	u.Active = false
+	if err := st.UpdateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ChangePassword(ctx, p, cur.Token, "editor-pass-1", "brand-new-pass-1", client); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("inactive user changed password: %v", err)
 	}
 }

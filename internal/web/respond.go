@@ -160,7 +160,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
 		// Client went away; nothing useful to write.
 	default:
-		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", publish.Redact(err.Error()))
 		writeErr(w, http.StatusInternalServerError, "internal", "Interner Fehler.", nil)
 	}
 }
@@ -188,7 +188,12 @@ func (s *Server) decode(w http.ResponseWriter, r *http.Request, v any) error {
 		}
 		return &apiError{status: http.StatusBadRequest, code: "bad_request", message: "Die Anfrage enthält kein gültiges JSON."}
 	}
-	if dec.More() {
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return err
+		}
 		return &apiError{status: http.StatusBadRequest, code: "bad_request", message: "Die Anfrage enthält kein gültiges JSON."}
 	}
 	return nil

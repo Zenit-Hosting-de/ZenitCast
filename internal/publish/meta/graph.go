@@ -190,9 +190,10 @@ func usageRetryAfter(h http.Header) time.Duration {
 }
 
 var (
-	jsonSecretRe = regexp.MustCompile(`(?i)"(access_token|pageAccessToken|client_secret|appsecret_proof|fb_exchange_token|refresh_token|id_token)"\s*:\s*"(?:\\.|[^"\\])*(?:"|$)`)
-	metaTokenRe  = regexp.MustCompile(`\bEAA[A-Za-z0-9_-]{20,}\b`)
-	quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, `\"`, "\r", "", "\n", "")
+	jsonSecretRe      = regexp.MustCompile(`(?i)"(access_token|pageAccessToken|client_secret|appsecret_proof|fb_exchange_token|refresh_token|id_token)"\s*:\s*"(?:\\.|[^"\\])*(?:"|$)`)
+	metaTokenRe       = regexp.MustCompile(`\bEAA[A-Za-z0-9_-]{20,}\b`)
+	quoteEscaper      = strings.NewReplacer("\\", "\\\\", `"`, `\"`, "\r", "", "\n", "")
+	headerLineCleaner = strings.NewReplacer("\r", "", "\n", "")
 )
 
 // redactMetaText removes JSON-encoded Meta credentials and Graph API token
@@ -304,7 +305,7 @@ func (c *Connector) doMultipart(ctx context.Context, gc graphCall, field, filena
 	}
 	fh := make(textproto.MIMEHeader)
 	fh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, quoteEscaper.Replace(field), quoteEscaper.Replace(filename)))
-	fh.Set("Content-Type", contentType)
+	fh.Set("Content-Type", strings.TrimSpace(headerLineCleaner.Replace(contentType)))
 	part, err := mw.CreatePart(fh)
 	if err != nil {
 		return nil, publish.Permanent(publish.CodeInvalidContent, "Medienanhang konnte nicht vorbereitet werden.", err)

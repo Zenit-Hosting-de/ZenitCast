@@ -90,8 +90,12 @@ func (o HTTPOptions) get(ctx context.Context, r httpRequest) (*httpResponse, err
 	if r.Accept != "" {
 		req.Header.Set("Accept", r.Accept)
 	}
+	hasAuth := false
 	for k, v := range r.Header {
 		req.Header.Set(k, v)
+		if strings.EqualFold(k, "Authorization") && v != "" {
+			hasAuth = true
+		}
 	}
 	if r.ETag != "" {
 		req.Header.Set("If-None-Match", r.ETag)
@@ -99,7 +103,13 @@ func (o HTTPOptions) get(ctx context.Context, r httpRequest) (*httpResponse, err
 	if r.LastModified != "" {
 		req.Header.Set("If-Modified-Since", r.LastModified)
 	}
-	resp, err := o.HTTPClient.Do(req)
+	client := o.HTTPClient
+	if hasAuth && client != nil {
+		c := *client
+		c.CheckRedirect = stripAuthOnCrossOriginRedirect(client.CheckRedirect)
+		client = &c
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -135,6 +145,32 @@ func (o HTTPOptions) get(ctx context.Context, r httpRequest) (*httpResponse, err
 		ETag:         resp.Header.Get("ETag"),
 		LastModified: resp.Header.Get("Last-Modified"),
 	}, nil
+}
+
+// stripAuthOnCrossOriginRedirect wraps next so that Authorization headers are
+// never forwarded across origins (scheme, host, or port changes, including
+// subdomain hops and HTTPS-to-HTTP downgrades).
+func stripAuthOnCrossOriginRedirect(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if next != nil {
+			if err := next(req, via); err != nil {
+				return err
+			}
+		} else if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
+			req.Header.Del("Authorization")
+		}
+		return nil
+	}
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
 // seenCursor is the poll state shared by the changelog (GitHub), status and

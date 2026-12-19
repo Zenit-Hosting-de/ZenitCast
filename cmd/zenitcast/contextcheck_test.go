@@ -165,6 +165,18 @@ func TestCheckContextFeedUsesSSRFGuard(t *testing.T) {
 	}
 }
 
+func TestCheckContextFeedRedactsURLUserinfo(t *testing.T) {
+	const pass = "demo-feed-pass-987"
+	var out bytes.Buffer
+	_ = checkContextFeed([]string{"https://alice:" + pass + "@127.0.0.1:1/feed.json"}, nil, &out, source.HTTPOptions{}, checkNow)
+	if strings.Contains(out.String(), pass) {
+		t.Fatalf("output leaked URL password:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "alice:xxxxx@127.0.0.1:1") {
+		t.Fatalf("expected redacted URL in output:\n%s", out.String())
+	}
+}
+
 func TestExampleContextFeedChecks(t *testing.T) {
 	var out bytes.Buffer
 	p := filepath.Join("..", "..", "examples", "context-feed", "example.json")

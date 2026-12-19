@@ -37,12 +37,14 @@ func (S3Credentials) GoString() string { return "[REDACTED]" }
 
 var (
 	authHeaderValuePattern = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*)([^\r\n]+)`)
-	amzTokenHeaderPattern  = regexp.MustCompile(`(?i)(x-amz-security-token\s*:\s*)([^\r\n]+)`)
+	amzTokenHeaderPattern  = regexp.MustCompile(`(?i)(x-amz-security-token\s*[:=]\s*)([^\r\n]+)`)
 	sigV4HeaderPattern     = regexp.MustCompile(`(?i)AWS4-HMAC-SHA256\s+Credential=[^,\r\n"]+(?:,\s*SignedHeaders=[^,\r\n"]+)?(?:,\s*Signature=[0-9a-fA-F]+)?`)
 	amzSignaturePattern    = regexp.MustCompile(`(?i)(x-amz-signature=)[^&\s"']+`)
 	amzCredentialPattern   = regexp.MustCompile(`(?i)(x-amz-credential=)[^&\s"']+`)
 	amzTokenPattern        = regexp.MustCompile(`(?i)(x-amz-security-token=)[^&\s"']+`)
 	xmlAccessKeyPattern    = regexp.MustCompile(`(?i)(<(?:AWS)?AccessKeyId>)[^<]+(</(?:AWS)?AccessKeyId>)`)
+	xmlSecretKeyPattern    = regexp.MustCompile(`(?i)(<SecretAccessKey>)[^<]+(</SecretAccessKey>)`)
+	xmlSessionTokenPattern = regexp.MustCompile(`(?i)(<(?:Session|Security)Token>)[^<]+(</(?:Session|Security)Token>)`)
 	xmlSignaturePattern    = regexp.MustCompile(`(?i)(<SignatureProvided>)[^<]+(</SignatureProvided>)`)
 )
 
@@ -244,6 +246,7 @@ func redactS3(s string, creds S3Credentials) string {
 		if secret != "" {
 			addSecret(url.QueryEscape(secret))
 			addSecret(url.PathEscape(secret))
+			addSecret(awsURIEncode(secret, false))
 		}
 	}
 	sort.Slice(secrets, func(i, j int) bool {
@@ -259,6 +262,8 @@ func redactS3(s string, creds S3Credentials) string {
 	s = amzCredentialPattern.ReplaceAllString(s, "${1}[REDACTED]")
 	s = amzTokenPattern.ReplaceAllString(s, "${1}[REDACTED]")
 	s = xmlAccessKeyPattern.ReplaceAllString(s, "${1}[REDACTED]${2}")
+	s = xmlSecretKeyPattern.ReplaceAllString(s, "${1}[REDACTED]${2}")
+	s = xmlSessionTokenPattern.ReplaceAllString(s, "${1}[REDACTED]${2}")
 	s = xmlSignaturePattern.ReplaceAllString(s, "${1}[REDACTED]${2}")
 	return s
 }

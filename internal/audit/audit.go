@@ -5,6 +5,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -103,8 +104,16 @@ func (l *Logger) Log(ctx context.Context, actor, action, targetType, targetID st
 	switch d := details.(type) {
 	case nil:
 	case json.RawMessage:
+		if len(d) > 0 && !json.Valid(d) {
+			l.log.Error("audit: invalid json details", "action", action)
+			return errors.New("audit: details must be valid JSON")
+		}
 		e.Details = d
 	case []byte:
+		if len(d) > 0 && !json.Valid(d) {
+			l.log.Error("audit: invalid json details", "action", action)
+			return errors.New("audit: details must be valid JSON")
+		}
 		e.Details = d
 	default:
 		b, err := json.Marshal(d)

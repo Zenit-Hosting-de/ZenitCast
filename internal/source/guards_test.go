@@ -259,6 +259,8 @@ func TestResolveLink(t *testing.T) {
 		{"", "/relative", ""},
 		{"::bad", "/relative", ""},
 		{"ftp://files.example.com/", "x", ""},
+		{base, "http://:80/x", ""},
+		{base, "http:///x", ""},
 	}
 	for _, tt := range tests {
 		if got := resolveLink(tt.base, tt.link); got != tt.want {
@@ -356,5 +358,36 @@ func TestPollerFetchBranches(t *testing.T) {
 	// Without a key store the request carries no key.
 	if _, err := newP(nil).fetch(ctx, domain.Source{ID: id, Type: "keyed"}); err != nil || gotReq.AccessKey != "" {
 		t.Fatalf("without key store: %+v, %v", gotReq, err)
+	}
+}
+
+func TestStripAuthOnCrossOriginRedirect(t *testing.T) {
+	const origin = "https://api.example.com/repos/a/b/releases"
+	tests := []struct {
+		name     string
+		to       string
+		wantKept bool
+	}{
+		{name: "same origin path redirect keeps auth", to: "https://api.example.com/repositories/1/releases", wantKept: true},
+		{name: "subdomain redirect strips auth", to: "https://sub.api.example.com/releases", wantKept: false},
+		{name: "scheme downgrade strips auth", to: "http://api.example.com/releases", wantKept: false},
+		{name: "port change strips auth", to: "https://api.example.com:8443/releases", wantKept: false},
+		{name: "other host strips auth", to: "https://evil.example.net/releases", wantKept: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			via := []*http.Request{{URL: mustURL(t, origin)}}
+			req := &http.Request{URL: mustURL(t, tt.to), Header: http.Header{"Authorization": {"Bearer tok-example"}}}
+			if err := stripAuthOnCrossOriginRedirect(nil)(req, via); err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			got := req.Header.Get("Authorization")
+			if tt.wantKept && got == "" {
+				t.Fatalf("Authorization was unexpectedly stripped for %s", tt.to)
+			}
+			if !tt.wantKept && got != "" {
+				t.Fatalf("Authorization leaked to %s: %q", tt.to, got)
+			}
+		})
 	}
 }

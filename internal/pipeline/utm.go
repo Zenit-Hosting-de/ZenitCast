@@ -39,7 +39,7 @@ func (b UTMBuilder) Build(rawURL, platform, campaignSlug string) (string, error)
 		return "", nil
 	}
 	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return "", ErrInvalidURL
 	}
 	medium := strings.TrimSpace(b.Medium)

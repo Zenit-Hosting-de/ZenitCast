@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -22,6 +23,12 @@ func TestRetryPolicyBackoff(t *testing.T) {
 		{"initial above max is capped", RetryPolicy{InitialBackoff: time.Hour, Multiplier: 2, MaxBackoff: time.Minute}, 1, time.Minute},
 		{"multiplier 1 is constant", RetryPolicy{InitialBackoff: time.Minute, Multiplier: 1, MaxBackoff: time.Hour}, 50, time.Minute},
 		{"fractional multiplier", RetryPolicy{InitialBackoff: time.Minute, Multiplier: 1.5, MaxBackoff: time.Hour}, 3, 135 * time.Second},
+		{"maxInt64 cap never wraps negative", RetryPolicy{InitialBackoff: 30 * time.Second, Multiplier: 2, MaxBackoff: time.Duration(math.MaxInt64)}, 100, time.Duration(math.MaxInt64)},
+		{"huge multiplier caps at max", RetryPolicy{InitialBackoff: time.Second, Multiplier: 1e20, MaxBackoff: 5 * time.Minute}, 2, 5 * time.Minute},
+		{"inf multiplier caps at max", RetryPolicy{InitialBackoff: time.Second, Multiplier: math.Inf(1), MaxBackoff: 5 * time.Minute}, 2, 5 * time.Minute},
+		{"nan multiplier keeps initial", RetryPolicy{InitialBackoff: time.Second, Multiplier: math.NaN(), MaxBackoff: 5 * time.Minute}, 3, time.Second},
+		{"negative initial returns zero", RetryPolicy{InitialBackoff: -time.Second, Multiplier: 2, MaxBackoff: time.Minute}, 2, 0},
+		{"non-positive max returns zero", RetryPolicy{InitialBackoff: time.Second, Multiplier: 2, MaxBackoff: 0}, 2, 0},
 	}
 	for _, c := range cases {
 		if got := c.p.Backoff(c.attempt); got != c.want {

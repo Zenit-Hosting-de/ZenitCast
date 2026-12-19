@@ -1070,3 +1070,18 @@ func TestResponseEdgeCasesAndSecretRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishRejectsNonHTTPSReturnedURL(t *testing.T) {
+	for _, bad := range []string{"javascript:alert(1)", "http://example.com/post", "u", ""} {
+		f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"json":{"errors":[],"data":{"url":"` + bad + `","id":"n1","name":"t3_n1"}}}`))
+		})
+		res, err := f.c.Publish(context.Background(), defaultAccount(t), publish.PostContent{Text: "Title\nBody"}, "")
+		if err != nil {
+			t.Fatalf("bad=%q: unexpected err %v", bad, err)
+		}
+		if want := "https://www.reddit.com/comments/n1/"; res.URL != want {
+			t.Fatalf("bad=%q: URL = %q, want %q", bad, res.URL, want)
+		}
+	}
+}

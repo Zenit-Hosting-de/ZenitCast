@@ -44,14 +44,26 @@ func TestBlocked(t *testing.T) {
 		"::ffff:255.255.255.255":        true,
 		"100.100.100.200":               true,
 		"::ffff:100.100.100.200":        true,
-		"fd00:ec2::254":                 true,
-		"fd00:ec2::254%eth0":            true,
-		"10.0.0.5":                      false,
-		"192.168.1.10":                  false,
-		"fd12::1":                       false,
-		"93.184.216.34":                 false,
-		"::ffff:93.184.216.34":          false,
-		"2606:2800:220:1::":             false,
+		"168.63.129.16":                 true,
+		"::ffff:168.63.129.16":          true,
+		"2002:7f00:1::":                 true,
+		"2002:a9fe:a9fe::":              true,
+		"2002:a9fe:a9fe::%eth0":         true,
+		"2002:6464:64c8::":              true,
+		"2002:a83f:8110::":              true,
+		"2001:0000:4136:e378:8000:63bf:5601:5601":      true, // Teredo client 169.254.169.254
+		"2001:0000:4136:e378:8000:63bf:5601:5601%eth0": true,
+		"2001:0000:7f00:0001:8000:63bf:a247:27dd":      true, // Teredo server 127.0.0.1
+		"fd00:ec2::254":        true,
+		"fd00:ec2::254%eth0":   true,
+		"10.0.0.5":             false,
+		"192.168.1.10":         false,
+		"fd12::1":              false,
+		"93.184.216.34":        false,
+		"::ffff:93.184.216.34": false,
+		"2002:5db8:d822::":     false, // 6to4 93.184.216.34
+		"2001:0000:4136:e378:8000:63bf:a247:27dd": false, // Teredo public server & client 93.184.216.34
+		"2606:2800:220:1::":                       false,
 	} {
 		if got := Blocked(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("Blocked(%s) = %v, want %v", addr, got, want)
@@ -78,6 +90,9 @@ func TestCanonicalPreservesSpecialIPv6(t *testing.T) {
 	if got := Canonical(netip.MustParseAddr("::169.254.169.254")); got != netip.MustParseAddr("169.254.169.254") {
 		t.Errorf("Canonical(::169.254.169.254) = %s, want 169.254.169.254", got)
 	}
+	if got := Canonical(netip.MustParseAddr("2002:a9fe:a9fe::%eth0")); got != netip.MustParseAddr("169.254.169.254") {
+		t.Errorf("Canonical(2002:a9fe:a9fe::%%eth0) = %s, want 169.254.169.254", got)
+	}
 }
 
 func TestCheckPrivate(t *testing.T) {
@@ -90,9 +105,13 @@ func TestCheckPrivate(t *testing.T) {
 		"::ffff:100.64.0.1":      true,
 		"64:ff9b::c0a8:10a":      true,
 		"64:ff9b::10.0.0.1%eth0": true,
-		"fd12::1%eth0":           true,
-		"93.184.216.34":          false,
-		"::ffff:93.184.216.34":   false,
+		"64:ff9b:1::1":           true, // RFC 8215 local-use NAT64
+		"2002:0a00:1::":          true, // 6to4 10.0.0.1
+		"2001:0000:4136:e378:8000:63bf:f5ff:fffe": true, // Teredo client 10.0.0.1
+		"2001:0000:4136:e378:8000:63bf:a247:27dd": false,
+		"fd12::1%eth0":         true,
+		"93.184.216.34":        false,
+		"::ffff:93.184.216.34": false,
 	} {
 		ap := netip.AddrPortFrom(netip.MustParseAddr(addr), 443)
 		if err := Check(ap, false); err != nil {

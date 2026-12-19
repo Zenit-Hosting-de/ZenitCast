@@ -64,9 +64,13 @@ func (s *Service) SessionToken(r *http.Request) string {
 // SetSessionCookie writes the session cookie (HttpOnly, SameSite=Lax,
 // Secure when configured).
 func (s *Service) SetSessionCookie(w http.ResponseWriter, ns *NewSession) {
+	maxAge := int(math.Ceil(ns.ExpiresAt.Sub(s.now()).Seconds()))
+	if maxAge <= 0 {
+		maxAge = -1
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name: s.cookieName, Value: ns.Token, Path: "/", Expires: ns.ExpiresAt,
-		MaxAge:   int(math.Ceil(ns.ExpiresAt.Sub(s.now()).Seconds())),
+		MaxAge:   maxAge,
 		HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -246,12 +250,16 @@ func parseProxies(cidrs []string) (proxyList, error) {
 			if err != nil {
 				return nil, fmt.Errorf("auth: trusted proxy %q: %w", c, err)
 			}
+			a = a.WithZone("").Unmap()
 			out = append(out, netip.PrefixFrom(a, a.BitLen()))
 			continue
 		}
 		p, err := netip.ParsePrefix(c)
 		if err != nil {
 			return nil, fmt.Errorf("auth: trusted proxy %q: %w", c, err)
+		}
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
 		}
 		out = append(out, p.Masked())
 	}
@@ -280,7 +288,7 @@ func (s *Service) ClientIP(r *http.Request) string {
 	if err != nil {
 		return host
 	}
-	peer = peer.Unmap()
+	peer = peer.WithZone("").Unmap()
 	if len(s.proxies) == 0 || !s.proxies.trusted(peer) {
 		return peer.String()
 	}
@@ -290,7 +298,7 @@ func (s *Service) ClientIP(r *http.Request) string {
 		if err != nil {
 			break
 		}
-		a = a.Unmap()
+		a = a.WithZone("").Unmap()
 		if !s.proxies.trusted(a) {
 			return a.String()
 		}

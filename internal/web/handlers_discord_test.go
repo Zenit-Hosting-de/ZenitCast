@@ -878,6 +878,15 @@ func TestDiscordFailRedactsSecretsAndRateLimits(t *testing.T) {
 	if strings.Contains(rec.Body.String(), secret) || strings.Contains(logs.String(), secret) {
 		t.Fatalf("secret leaked in response=%q or logs=%q", rec.Body.String(), logs.String())
 	}
+
+	// Well-known secret patterns must be redacted even when explicit secret is empty.
+	rec = httptest.NewRecorder()
+	logs.Reset()
+	s.discordFail(rec, httptest.NewRequest(http.MethodGet, "/api/discord/bot/guilds", nil),
+		errors.New("failed https://discord.com/api/webhooks/123456/fakehookvalue and ?token=dummytokval"), "")
+	if strings.Contains(logs.String(), "fakehookvalue") || strings.Contains(logs.String(), "dummytokval") {
+		t.Fatalf("secret pattern leaked in logs: %s", logs.String())
+	}
 }
 
 func TestDiscordBotConfigAndConnectValidationHardening(t *testing.T) {
@@ -913,6 +922,29 @@ func TestDiscordBotConfigAndConnectValidationHardening(t *testing.T) {
 	}, true)
 	if c != http.StatusUnprocessableEntity || !bytes.Contains(raw, []byte("credentials.botToken")) {
 		t.Fatalf("ctrl char account botToken: expected 422, got %d %s", c, raw)
+	}
+
+	// Oversized botToken -> 422.
+	c, raw, _ = e.req("PUT", "/api/discord/bot/config", map[string]any{
+		"applicationId": "999999999999999999",
+		"botToken":      strings.Repeat("a", maxMediaSecretLen+1),
+		"publicKey":     pubHex,
+	}, true)
+	if c != http.StatusUnprocessableEntity || !bytes.Contains(raw, []byte("botToken")) {
+		t.Fatalf("oversized botToken: expected 422, got %d %s", c, raw)
+	}
+
+	// Too many channels in one connect-channels request -> 422.
+	tooMany := make([]map[string]any, discordMaxConnectChannels+1)
+	for i := range tooMany {
+		tooMany[i] = map[string]any{"channelId": "200000000000000002"}
+	}
+	c, raw, _ = e.req("POST", "/api/discord/bot/connect-channels", map[string]any{
+		"guildId":  "111111111111111111",
+		"channels": tooMany,
+	}, true)
+	if c != http.StatusUnprocessableEntity || !bytes.Contains(raw, []byte("channels")) {
+		t.Fatalf("too many channels: expected 422, got %d %s", c, raw)
 	}
 
 	// connect-channels rejects invalid forumTagIds, long threadNameTemplate, long ctaLabel, control chars.

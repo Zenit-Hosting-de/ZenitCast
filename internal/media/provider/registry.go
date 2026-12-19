@@ -353,4 +353,6 @@ type wrappedRedactedError struct {
 }
 
 func (e *wrappedRedactedError) Error() string { return e.msg }
-func (e *wrappedRedactedError) Unwrap() error { return e.err }
+func (e *wrappedRedactedError) Is(target error) bool {
+	return errors.Is(e.err, target)
+}

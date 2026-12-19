@@ -27,9 +27,13 @@ func NewCustom(cfg ProviderConfig, opts ...Option) *Custom {
 	if timeout <= 0 {
 		timeout = DefaultVideoTimeout
 	}
+	client := newGuardedClient(timeout, cfg.AllowPrivate, o.httpClient)
+	if headerName := cfg.extraString("authHeader"); headerName != "" {
+		client = withExtraRedirectStrip(client, headerName)
+	}
 	return &Custom{
 		cfg:    cfg,
-		client: newGuardedClient(timeout, cfg.AllowPrivate, o.httpClient),
+		client: client,
 		poll:   o.pollOrDefault(),
 	}
 }
@@ -364,9 +368,13 @@ func (p *Custom) execute(ctx context.Context, baseURL, expectedKind string, payl
 		return nil, "", newProviderError(p.ID(), 0, "custom response missing output and status url", ErrInvalidResponse, secrets...)
 	}
 	pollURL = resolveURL(baseURL, pollURL)
+	var pollHeaders map[string]string
+	if sameOrigin(baseURL, pollURL) {
+		pollHeaders = p.headers()
+	}
 
 	finalEnv, err := pollOperation(ctx, p.poll, func(ctx context.Context) (customEnvelope, bool, error) {
-		pb, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodGet, pollURL, p.headers(), nil, DefaultMaxResponseBytes, secrets...)
+		pb, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodGet, pollURL, pollHeaders, nil, DefaultMaxResponseBytes, secrets...)
 		if err != nil {
 			return customEnvelope{}, false, err
 		}
@@ -412,7 +420,12 @@ func (p *Custom) materialize(ctx context.Context, baseURL, b64, mediaURL, expect
 		}
 		return raw, mime, nil
 	}
-	data, mime, err := downloadMediaWithHeaders(ctx, p.client, resolveURL(baseURL, mediaURL), p.headers(), maxBytes, expectedKind, secrets...)
+	fullURL := resolveURL(baseURL, mediaURL)
+	var dlHeaders map[string]string
+	if sameOrigin(baseURL, fullURL) {
+		dlHeaders = p.headers()
+	}
+	data, mime, err := downloadMediaWithHeaders(ctx, p.client, fullURL, dlHeaders, maxBytes, expectedKind, secrets...)
 	if err != nil {
 		return nil, "", newProviderError(p.ID(), 0, fmt.Sprintf("%v", err), err, secrets...)
 	}

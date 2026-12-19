@@ -181,7 +181,7 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			botToken := strings.TrimSpace(c.BotToken)
-			if botToken != "" && hasControlChar(botToken) {
+			if botToken != "" && (len(botToken) > maxMediaSecretLen || hasControlChar(botToken)) {
 				s.fail(w, r, invalid("credentials.botToken", "Gib einen gültigen Bot-Token ein."))
 				return
 			}
@@ -457,7 +457,7 @@ func (s *Server) runAccountTest(ctx context.Context, stored *domain.PlatformAcco
 func publishMessage(err error) string {
 	var pe *publish.Error
 	if errors.As(err, &pe) && pe.Message != "" {
-		return pe.Message
+		return publish.Redact(pe.Message)
 	}
 	return "Die Verbindung konnte nicht geprüft werden."
 }
@@ -520,7 +520,7 @@ func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var pe *publish.Error
 		if errors.As(err, &pe) {
-			writeErr(w, http.StatusUnprocessableEntity, "oauth_failed", pe.Message, nil)
+			writeErr(w, http.StatusUnprocessableEntity, "oauth_failed", publish.Redact(pe.Message), nil)
 			return
 		}
 		s.fail(w, r, err)
@@ -663,7 +663,7 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	acc := &domain.PlatformAccount{ID: uuid.New(), Platform: platform, DisplayName: name, Settings: settings,
 		TokenExpiresAt: res.ExpiresAt}
 	if err := s.vault.CreateAccount(r.Context(), acc, res.Credentials); err != nil {
-		s.log.Error("store oauth account", "platform", platform, "err", err)
+		s.log.Error("store oauth account", "platform", platform, "err", publish.Redact(err.Error(), code))
 		fail("Das Konto konnte nicht gespeichert werden.")
 		return
 	}

@@ -183,6 +183,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		return parts, fmt.Errorf("media storage: %w", err)
 	}
 	mcpPool := mcp.NewPool(mcp.PoolOptions{SecretFunc: vault.MCPSecret, Logger: log})
+	parts.mcpPool = mcpPool
 	googleOAuth := web.NewRefreshableGoogleOAuth(vault)
 	mediaSvc := media.NewService(media.ServiceOptions{
 		Store:          st,
@@ -195,6 +196,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		MCP:            mcpPool,
 		Logger:         log,
 	})
+	parts.mediaSvc = mediaSvc
 	if reg != nil {
 		if err := mediaSvc.RegisterMetrics(reg); err != nil {
 			log.Warn("register media metrics", "err", err)
@@ -242,14 +244,10 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 			return out, nil
 		}})
 	if err != nil {
-		_ = mediaSvc.Close()
-		_ = mcpPool.Close()
 		return parts, err
 	}
 	collector, err := analytics.New(analytics.Config{Store: st, Registry: registry, Accounts: vault, Logger: log})
 	if err != nil {
-		_ = mediaSvc.Close()
-		_ = mcpPool.Close()
 		return parts, err
 	}
 	insightsSvc := analytics.NewInsightsService(st, time.Now)
@@ -287,18 +285,10 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, AllowAnyDiscordHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {
-		_ = mediaSvc.Close()
-		_ = mcpPool.Close()
 		return parts, err
 	}
 	parts.server = server
 
-	g.go_("media-shutdown", func() error {
-		<-ctx.Done()
-		_ = mediaSvc.Close()
-		_ = mcpPool.Close()
-		return nil
-	})
 	g.go_("results", func() error { return ignoreCanceled(consumer.Run(ctx)) })
 	g.go_("poller", func() error { return ignoreCanceled(poller.Run(ctx)) })
 	g.go_("scheduler", func() error { return ignoreCanceled(sched.Run(ctx)) })

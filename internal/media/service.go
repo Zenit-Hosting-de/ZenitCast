@@ -858,36 +858,41 @@ func (s *Service) TestStorage(ctx context.Context) (domain.StorageProbeResult, e
 		payload := []byte("zenitcast-local-probe:" + uuid.NewString())
 		tmp, err := os.CreateTemp(ls.root, ".zenitcast-probe-*")
 		if err != nil {
+			safeErr := ls.sanitizeErr("local probe create", err)
 			return domain.StorageProbeResult{
 				OK:        false,
 				Backend:   "local",
 				LatencyMS: time.Since(start).Milliseconds(),
-				Message:   fmt.Sprintf("Lokaler Schreibtest fehlgeschlagen: %s", redactSecrets(err.Error())),
-			}, err
+				Message:   fmt.Sprintf("Lokaler Schreibtest fehlgeschlagen: %s", redactSecrets(safeErr.Error())),
+			}, safeErr
 		}
 		tmpPath := tmp.Name()
 		defer func() { _ = os.Remove(tmpPath) }()
 		if _, err := tmp.Write(payload); err != nil {
 			_ = tmp.Close()
+			safeErr := ls.sanitizeErr("local probe write", err)
 			return domain.StorageProbeResult{
 				OK:        false,
 				Backend:   "local",
 				LatencyMS: time.Since(start).Milliseconds(),
-				Message:   fmt.Sprintf("Lokaler Schreibtest fehlgeschlagen: %s", redactSecrets(err.Error())),
-			}, err
+				Message:   fmt.Sprintf("Lokaler Schreibtest fehlgeschlagen: %s", redactSecrets(safeErr.Error())),
+			}, safeErr
 		}
 		if err := tmp.Close(); err != nil {
+			safeErr := ls.sanitizeErr("local probe close", err)
 			return domain.StorageProbeResult{
 				OK:        false,
 				Backend:   "local",
 				LatencyMS: time.Since(start).Milliseconds(),
-				Message:   fmt.Sprintf("Lokaler Schreibtest fehlgeschlagen: %s", redactSecrets(err.Error())),
-			}, err
+				Message:   fmt.Sprintf("Lokaler Schreibtest fehlgeschlagen: %s", redactSecrets(safeErr.Error())),
+			}, safeErr
 		}
 		got, err := os.ReadFile(tmpPath)
 		if err != nil || !bytes.Equal(got, payload) {
 			if err == nil {
 				err = errors.New("media: local probe payload mismatch")
+			} else {
+				err = ls.sanitizeErr("local probe read", err)
 			}
 			return domain.StorageProbeResult{
 				OK:        false,
@@ -897,12 +902,13 @@ func (s *Service) TestStorage(ctx context.Context) (domain.StorageProbeResult, e
 			}, err
 		}
 		if err := os.Remove(tmpPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			safeErr := ls.sanitizeErr("local probe delete", err)
 			return domain.StorageProbeResult{
 				OK:        false,
 				Backend:   "local",
 				LatencyMS: time.Since(start).Milliseconds(),
-				Message:   fmt.Sprintf("Lokaler Löschtest fehlgeschlagen: %s", redactSecrets(err.Error())),
-			}, err
+				Message:   fmt.Sprintf("Lokaler Löschtest fehlgeschlagen: %s", redactSecrets(safeErr.Error())),
+			}, safeErr
 		}
 		ms := time.Since(start).Milliseconds()
 		return domain.StorageProbeResult{

@@ -110,3 +110,8 @@ func TestHealthcheckCommand(t *testing.T) {
 		t.Fatalf("healthcheck against closed server: %d", code)
 	}
 }
+
+func TestCloseAppPartsNilSafe(t *testing.T) {
+	closeAppParts(nil)
+	closeAppParts(&appParts{})
+}

@@ -658,9 +658,10 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if name == "" {
 		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidResponse, "Reddit hat keine Beitrags-ID zurückgegeben.", nil)
 	}
-	u := d.URL
-	if p.Kind == KindLink || u == "" {
-		// For link posts data.url may be the linked page; use the permalink.
+	u := strings.TrimSpace(d.URL)
+	if p.Kind == KindLink || !publish.ValidLink(u, true) {
+		// For link posts data.url may be the linked page; fall back to the
+		// canonical permalink for link posts or invalid/non-https URLs.
 		u = "https://www.reddit.com/comments/" + url.PathEscape(strings.TrimPrefix(name, "t3_")) + "/"
 	}
 	return publish.PublishResult{ExternalID: name, URL: u}, nil

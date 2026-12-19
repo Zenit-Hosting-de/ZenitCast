@@ -1,8 +1,10 @@
 package publish
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -49,5 +51,25 @@ func TestValidateMedia(t *testing.T) {
 	}
 	if issues := ValidateMedia([]MediaAttachment{{Kind: "image"}}, MediaCapabilities{}); len(issues) != 1 || issues[0].Code != IssueMediaUnsupported {
 		t.Fatalf("disabled: %v", issues)
+	}
+}
+
+func TestMediaAttachmentBytesDropsOSPathAndFilenameSanitizesExt(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "secret-local-dir", "missing.png")
+	_, err := (MediaAttachment{Kind: "image", Path: missing}).Bytes()
+	if ErrorCode(err) != CodeInvalidContent {
+		t.Fatalf("err=%v, want CodeInvalidContent", err)
+	}
+	if errors.Unwrap(err) != nil || strings.Contains(err.Error(), "secret-local-dir") {
+		t.Fatalf("OS path leaked in Bytes() error: %v", err)
+	}
+
+	m := MediaAttachment{Kind: "image", MIMEType: "image/png", Path: "bad.a\"b"}
+	if got := m.Filename(1); got != "media-1.png" {
+		t.Fatalf("Filename unsafe ext = %q, want media-1.png", got)
+	}
+	m2 := MediaAttachment{Kind: "image", MIMEType: "image/jpeg", Path: "bad.a\nb"}
+	if got := m2.Filename(3); got != "media-3.jpg" {
+		t.Fatalf("Filename CRLF ext = %q, want media-3.jpg", got)
 	}
 }

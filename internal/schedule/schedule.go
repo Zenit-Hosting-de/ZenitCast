@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -85,14 +86,27 @@ type RetryPolicy struct {
 
 // Backoff returns the wait after the given (1-based) failed attempt.
 func (p RetryPolicy) Backoff(attempt int) time.Duration {
+	if p.MaxBackoff <= 0 || p.InitialBackoff <= 0 {
+		return 0
+	}
+	maxD := float64(p.MaxBackoff)
 	d := float64(p.InitialBackoff)
+	if d >= maxD {
+		return p.MaxBackoff
+	}
+	if attempt <= 1 || math.IsNaN(p.Multiplier) || p.Multiplier <= 1 {
+		return time.Duration(d)
+	}
+	if math.IsInf(p.Multiplier, 1) {
+		return p.MaxBackoff
+	}
 	for i := 1; i < attempt; i++ {
-		d *= p.Multiplier
-		if time.Duration(d) >= p.MaxBackoff {
+		if d >= maxD/p.Multiplier {
 			return p.MaxBackoff
 		}
+		d *= p.Multiplier
 	}
-	if time.Duration(d) > p.MaxBackoff {
+	if math.IsNaN(d) || math.IsInf(d, 0) || d >= maxD {
 		return p.MaxBackoff
 	}
 	return time.Duration(d)
@@ -554,7 +568,7 @@ func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor strin
 		if e.Status != domain.ScheduleFailed {
 			return fmt.Errorf("%w: only failed entries can be retried", ErrEntryState)
 		}
-		d, err := q.GetDraft(ctx, e.DraftID)
+		d, err := q.GetDraftForUpdate(ctx, e.DraftID)
 		if err != nil {
 			return err
 		}
@@ -600,7 +614,7 @@ func (s *Service) RetryEntry(ctx context.Context, entryID uuid.UUID, actor strin
 	if err != nil {
 		return nil, err
 	}
-	if err := s.cfg.Redis.Del(ctx, s.attemptsKey(entryID), s.rateLimitedKey(entryID)).Err(); err != nil {
+	if err := s.cfg.Redis.Del(context.WithoutCancel(ctx), s.attemptsKey(entryID), s.rateLimitedKey(entryID)).Err(); err != nil {
 		s.log.Warn("reset attempt counter", "entry", entryID, "err", err)
 	}
 	s.indexAdd(ctx, *out)

@@ -795,3 +795,123 @@ func TestBotClient_RateLimitExhaustionAndPreCancelledContext(t *testing.T) {
 		t.Fatalf("expected CodeNetwork for pre-cancelled context, got %v", err)
 	}
 }
+
+func TestRound3SecurityHardening(t *testing.T) {
+	t.Run("ValidateWebhookURL rejects traversal, nested paths, and percent-encoded paths", func(t *testing.T) {
+		badURLs := []string{
+			"https://discord.com/api/webhooks/../users/@me",
+			"https://discord.com/api/webhooks/not-a-snowflake/abc",
+			"https://discord.com/api/webhooks/123/..",
+			"https://discord.com/api/webhooks/123/.",
+			"https://discord.com/api/extra/webhooks/123/abc",
+			"https://discord.com/api/vfoo/webhooks/123/abc",
+			"https://discord.com/api/webhooks/123/tok%2f..%2f..",
+		}
+		for _, raw := range badURLs {
+			if err := ValidateWebhookURL(raw); err == nil {
+				t.Errorf("expected ValidateWebhookURL(%q) to fail", raw)
+			}
+		}
+	})
+
+	t.Run("BotClient enforces default allowed_mentions parse empty on message endpoints", func(t *testing.T) {
+		const chID = "500000000000000005"
+		const msgID = "600000000000000006"
+		const forumID = "700000000000000007"
+		var sawCreate, sawForum, sawEdit bool
+
+		c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			switch r.Method + " " + r.URL.Path {
+			case "POST /channels/" + chID + "/messages":
+				sawCreate = true
+				if !strings.Contains(string(raw), `"allowed_mentions":{"parse":[]}`) {
+					t.Errorf("CreateChannelMessage missing empty allowed_mentions: %s", raw)
+				}
+				_ = json.NewEncoder(w).Encode(Message{ID: msgID, ChannelID: chID})
+			case "POST /channels/" + forumID + "/threads":
+				sawForum = true
+				if !strings.Contains(string(raw), `"allowed_mentions":{"parse":[]}`) {
+					t.Errorf("CreateForumThread missing empty allowed_mentions: %s", raw)
+				}
+				_ = json.NewEncoder(w).Encode(Message{ID: msgID, ChannelID: forumID})
+			case "PATCH /channels/" + chID + "/messages/" + msgID:
+				sawEdit = true
+				if !strings.Contains(string(raw), `"allowed_mentions":{"parse":[]}`) {
+					t.Errorf("EditMessage missing empty allowed_mentions: %s", raw)
+				}
+				_ = json.NewEncoder(w).Encode(Message{ID: msgID, ChannelID: chID})
+			default:
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			}
+		}, "test-bot-tok-r3")
+
+		ctx := context.Background()
+		if _, err := c.CreateChannelMessage(ctx, chID, MessagePayload{Content: "@everyone"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		origAM := &AllowedMentions{Parse: nil}
+		if _, err := c.CreateForumThread(ctx, forumID, "Topic", nil, MessagePayload{Content: "@here", AllowedMentions: origAM}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if origAM.Parse != nil {
+			t.Fatalf("CreateForumThread mutated caller AllowedMentions pointer")
+		}
+		if _, err := c.EditMessage(ctx, chID, msgID, MessagePayload{Content: "@everyone"}); err != nil {
+			t.Fatal(err)
+		}
+		if !sawCreate || !sawForum || !sawEdit {
+			t.Fatalf("expected all 3 endpoints hit: create=%v forum=%v edit=%v", sawCreate, sawForum, sawEdit)
+		}
+	})
+
+	t.Run("sanitizeFilename and sanitizeContentType strip control chars and clamp length", func(t *testing.T) {
+		longName := strings.Repeat("a", 200) + "\x00;evil.png"
+		got := sanitizeFilename(longName, 0)
+		if utf8.RuneCountInString(got) > maxAttachmentFilename {
+			t.Fatalf("filename exceeded max length: %d", utf8.RuneCountInString(got))
+		}
+		if !strings.HasSuffix(got, ".png") || strings.ContainsAny(got, "\x00;\r\n\"\\/") {
+			t.Fatalf("unexpected sanitized filename: %q", got)
+		}
+		ct := sanitizeContentType("image/png\r\n\x00\x1f\x7f")
+		if ct != "image/png" {
+			t.Fatalf("unexpected sanitized Content-Type: %q", ct)
+		}
+	})
+
+	t.Run("GetCurrentUser and ListGuilds guard CDN URL construction", func(t *testing.T) {
+		c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/users/@me":
+				_, _ = w.Write([]byte(`{"id":"123","username":"bot","avatar":"../../evil"}`))
+			case "/users/@me/guilds":
+				_, _ = w.Write([]byte(`[{"id":"../bad","name":"g","icon":"abc"}]`))
+			}
+		}, "test-bot-tok-cdn")
+
+		u, err := c.GetCurrentUser(context.Background())
+		if err != nil || u.AvatarURL != "" {
+			t.Fatalf("expected empty AvatarURL for unsafe hash, got u=%+v err=%v", u, err)
+		}
+		gs, err := c.ListGuilds(context.Background())
+		if err != nil || len(gs) != 1 || gs[0].IconURL != "" {
+			t.Fatalf("expected empty IconURL for unsafe guild ID, got gs=%+v err=%v", gs, err)
+		}
+	})
+
+	t.Run("testBotConnection validates channel snowflake before calling GetCurrentUser", func(t *testing.T) {
+		var calls atomic.Int32
+		c, acc := setupBot(t, Settings{GuildID: testGuildID, ChannelID: "../bad"}, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		})
+		_, err := c.TestConnection(context.Background(), acc)
+		if publish.ErrorCode(err) != publish.CodeInvalidAccount {
+			t.Fatalf("expected CodeInvalidAccount, got %v", err)
+		}
+		if calls.Load() != 0 {
+			t.Fatalf("expected 0 HTTP calls on invalid channelID, got %d", calls.Load())
+		}
+	})
+}

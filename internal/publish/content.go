@@ -38,7 +38,8 @@ func (m MediaAttachment) Bytes() ([]byte, error) {
 	}
 	data, err := os.ReadFile(m.Path)
 	if err != nil {
-		return nil, Permanent(CodeInvalidContent, "Die Mediendatei konnte nicht gelesen werden.", err)
+		// Never include the underlying os.PathError, which exposes local paths.
+		return nil, Permanent(CodeInvalidContent, "Die Mediendatei konnte nicht gelesen werden.", nil)
 	}
 	return data, nil
 }
@@ -65,12 +66,25 @@ func (m MediaAttachment) ContentType() string {
 // or Kind.
 func (m MediaAttachment) Filename(index int) string {
 	if m.Path != "" && !strings.HasPrefix(m.Path, "http://") && !strings.HasPrefix(m.Path, "https://") {
-		if ext := strings.ToLower(filepath.Ext(m.Path)); ext != "" && len(ext) <= 8 {
+		if ext := strings.ToLower(filepath.Ext(m.Path)); safeMediaExt(ext) {
 			return fmt.Sprintf("media-%d%s", index, ext)
 		}
 	}
 	ext := mediaExt(m.ContentType())
 	return fmt.Sprintf("media-%d%s", index, ext)
+}
+
+func safeMediaExt(ext string) bool {
+	if len(ext) < 2 || len(ext) > 8 || ext[0] != '.' {
+		return false
+	}
+	for i := 1; i < len(ext); i++ {
+		c := ext[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 
 func mediaExt(mime string) string {

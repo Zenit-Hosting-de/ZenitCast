@@ -171,6 +171,9 @@ func New(cfg Config) (*Collector, error) {
 
 // Run collects every Interval until ctx is cancelled and returns nil then.
 func (c *Collector) Run(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return nil
+	}
 	t := time.NewTicker(c.cfg.Interval)
 	defer t.Stop()
 	for {

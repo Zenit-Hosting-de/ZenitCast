@@ -84,10 +84,13 @@ func SyncCommands(ctx context.Context, client CommandRegistrar, appID, guildID s
 		return "", 0, errors.New("discord command registrar is nil")
 	}
 	appID = strings.TrimSpace(appID)
-	if appID == "" {
-		return "", 0, errors.New("discord application id is required")
+	if !isValidSnowflake(appID) {
+		return "", 0, errors.New("valid discord application id is required")
 	}
 	guildID = strings.TrimSpace(guildID)
+	if guildID != "" && !isValidSnowflake(guildID) {
+		return "", 0, errors.New("valid discord guild id is required")
+	}
 	commands := DefaultCommands()
 
 	var registered []json.RawMessage
@@ -102,4 +105,11 @@ func SyncCommands(ctx context.Context, client CommandRegistrar, appID, guildID s
 		return scope, 0, err
 	}
 	return scope, len(registered), nil
+}
+
+func isValidSnowflake(id string) bool {
+	if len(id) == 0 || len(id) > 32 {
+		return false
+	}
+	return isAllASCIIDigits(id)
 }

@@ -524,10 +524,10 @@ func validateLLM(data []byte, opts semanticOptions, verr *ValidationError) {
 		if err := llm.CheckCommand(a.ExtraArgs); err != nil {
 			verr.add(p+".extraArgs", "Unzulässiges Argument: "+err.Error())
 		}
-		if len(a.Override) > 0 && bytes.Contains(a.Override, []byte("--dangerously-skip-permissions")) {
+		if len(a.Override) > 0 && jsonContainsToken(a.Override, "--dangerously-skip-permissions") {
 			verr.add(p+".override", "„--dangerously-skip-permissions“ ist nicht erlaubt.")
 		}
-		if len(a.Override) > 0 && bytes.Contains(a.Override, []byte("bypassPermissions")) {
+		if len(a.Override) > 0 && jsonContainsToken(a.Override, "bypassPermissions") {
 			verr.add(p+".override", "„bypassPermissions“ ist nicht erlaubt.")
 		}
 		if a.Preset == "" && !opts.allowCustom {
@@ -544,9 +544,9 @@ func validateLLM(data []byte, opts semanticOptions, verr *ValidationError) {
 			if _, err := opts.presets.Resolve(id, a, llm.ResolveOptions{AllowCustomCommands: opts.allowCustom}); err != nil {
 				switch {
 				case errors.Is(err, llm.ErrDangerousFlag):
-					hasBypass := bytes.Contains(a.Override, []byte("bypassPermissions")) ||
+					hasBypass := jsonContainsToken(a.Override, "bypassPermissions") ||
 						slices.ContainsFunc(a.ExtraArgs, func(s string) bool { return strings.Contains(s, "bypassPermissions") })
-					hasSkip := bytes.Contains(a.Override, []byte("--dangerously-skip-permissions")) ||
+					hasSkip := jsonContainsToken(a.Override, "--dangerously-skip-permissions") ||
 						slices.ContainsFunc(a.ExtraArgs, func(s string) bool { return strings.Contains(s, "--dangerously-skip-permissions") })
 					if hasBypass && !hasSkip {
 						verr.add(p, "„bypassPermissions“ ist nicht erlaubt.")
@@ -585,4 +585,38 @@ func validateLLM(data []byte, opts semanticOptions, verr *ValidationError) {
 			verr.add("", err.Error())
 		}
 	}
+}
+
+// jsonContainsToken reports whether raw contains token inside any decoded JSON
+// string value or object key (catching JSON unicode escapes such as \u002d).
+// It falls back to raw byte matching if raw is not valid JSON.
+func jsonContainsToken(raw json.RawMessage, token string) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return bytes.Contains(raw, []byte(token))
+	}
+	return valueContainsToken(v, token)
+}
+
+func valueContainsToken(v any, token string) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.Contains(x, token)
+	case []any:
+		for _, elem := range x {
+			if valueContainsToken(elem, token) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, elem := range x {
+			if strings.Contains(k, token) || valueContainsToken(elem, token) {
+				return true
+			}
+		}
+	}
+	return false
 }

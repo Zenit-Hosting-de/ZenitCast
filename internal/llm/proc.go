@@ -154,6 +154,15 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 		res.Err = err
 		return res
 	}
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			res.TimedOut = true
+		} else {
+			res.Canceled = true
+		}
+		res.Duration = time.Since(start)
+		return res
+	}
 	bin, err := LookPath(spec.Argv[0], envValue(spec.Env, "PATH"))
 	if err != nil {
 		res.Err = err
@@ -224,8 +233,10 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 		timeoutC = t.C
 	}
 	done := make(chan struct{})
+	watchDone := make(chan struct{})
 	var mu sync.Mutex
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-done:
 			return
@@ -243,23 +254,30 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 			mu.Unlock()
 		}
 		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+		graceTimer := time.NewTimer(spec.KillGrace)
+		defer graceTimer.Stop()
 		select {
 		case <-done:
-		case <-time.After(spec.KillGrace):
+		case <-graceTimer.C:
 			_ = syscall.Kill(-pgid, syscall.SIGKILL)
 		}
 	}()
 
 	_ = cmd.Wait()
 	close(done)
+	// Wait for the watcher before sending the final SIGKILL so it cannot
+	// outlive RunProcess and signal a recycled process group id.
+	<-watchDone
 	// Kill whatever is left of the group (orphaned children).
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 
 	readersDone := make(chan struct{})
 	go func() { readers.Wait(); close(readersDone) }()
+	readerTimer := time.NewTimer(2 * time.Second)
+	defer readerTimer.Stop()
 	select {
 	case <-readersDone:
-	case <-time.After(2 * time.Second):
+	case <-readerTimer.C:
 		// A process outside the group still holds the pipes.
 		outR.Close()
 		errR.Close()

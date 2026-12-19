@@ -99,7 +99,7 @@ func (s *LocalStorage) Put(ctx context.Context, key string, kind domain.MediaKin
 
 	dir := filepath.Dir(full)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return StoredFile{}, fmt.Errorf("media: create parent dir: %w", err)
+		return StoredFile{}, s.sanitizeErr("create parent dir", err)
 	}
 	// Re-check resolved parent dir after MkdirAll to guard against symlink races.
 	if err := s.checkContained(dir); err != nil {
@@ -115,7 +115,7 @@ func (s *LocalStorage) Put(ctx context.Context, key string, kind domain.MediaKin
 
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
-		return StoredFile{}, fmt.Errorf("media: create temp file: %w", err)
+		return StoredFile{}, s.sanitizeErr("create temp file", err)
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -127,17 +127,17 @@ func (s *LocalStorage) Put(ctx context.Context, key string, kind domain.MediaKin
 
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return StoredFile{}, fmt.Errorf("media: write temp file: %w", err)
+		return StoredFile{}, s.sanitizeErr("write temp file", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return StoredFile{}, fmt.Errorf("media: sync temp file: %w", err)
+		return StoredFile{}, s.sanitizeErr("sync temp file", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return StoredFile{}, fmt.Errorf("media: close temp file: %w", err)
+		return StoredFile{}, s.sanitizeErr("close temp file", err)
 	}
 	if err := os.Rename(tmpPath, full); err != nil {
-		return StoredFile{}, fmt.Errorf("media: commit file: %w", err)
+		return StoredFile{}, s.sanitizeErr("commit file", err)
 	}
 	cleanup = false
 
@@ -168,7 +168,7 @@ func (s *LocalStorage) Open(ctx context.Context, key string) (io.ReadSeekCloser,
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, fmt.Errorf("media: local object %q: %w", key, os.ErrNotExist)
 		}
-		return nil, nil, err
+		return nil, nil, s.sanitizeErr("open local object", err)
 	}
 	info, err := f.Stat()
 	if err != nil {
@@ -176,7 +176,7 @@ func (s *LocalStorage) Open(ctx context.Context, key string) (io.ReadSeekCloser,
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, fmt.Errorf("media: local object %q: %w", key, os.ErrNotExist)
 		}
-		return nil, nil, err
+		return nil, nil, s.sanitizeErr("stat local object", err)
 	}
 	if info.IsDir() {
 		_ = f.Close()
@@ -222,7 +222,7 @@ func (s *LocalStorage) Delete(ctx context.Context, key string) error {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("media: local object %q: %w", key, os.ErrNotExist)
 		}
-		return err
+		return s.sanitizeErr("delete local object", err)
 	}
 	return nil
 }
@@ -255,7 +255,7 @@ func (s *LocalStorage) SweepOrphans(ctx context.Context, validKeys map[string]st
 			if errors.Is(walkErr, os.ErrNotExist) {
 				return nil
 			}
-			return walkErr
+			return s.sanitizeErr("walk storage", walkErr)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -296,7 +296,7 @@ func (s *LocalStorage) SweepOrphans(ctx context.Context, validKeys map[string]st
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
-			return err
+			return s.sanitizeErr("stat orphan candidate", err)
 		}
 		if !info.ModTime().Before(cutoff) {
 			return nil
@@ -313,7 +313,7 @@ func (s *LocalStorage) SweepOrphans(ctx context.Context, validKeys map[string]st
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
-			return fmt.Errorf("media: remove orphan %q: %w", key, err)
+			return s.sanitizeErr(fmt.Sprintf("remove orphan %q", key), err)
 		}
 		deleted++
 		return nil
@@ -387,13 +387,30 @@ func (s *LocalStorage) checkContained(target string) error {
 			return nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("media: inspect path: %w", err)
+			return s.sanitizeErr("inspect path", err)
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
 			return fmt.Errorf("%w: cannot resolve path", ErrPathTraversal)
 		}
 		cur = parent
+	}
+}
+
+func (s *LocalStorage) sanitizeErr(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if s.root != "" {
+		msg = strings.ReplaceAll(msg, s.root, "<media-root>")
+		if slash := filepath.ToSlash(s.root); slash != s.root {
+			msg = strings.ReplaceAll(msg, slash, "<media-root>")
+		}
+	}
+	return &redactedError{
+		msg: fmt.Sprintf("media: %s: %s", op, msg),
+		raw: err,
 	}
 }
 
@@ -517,7 +534,7 @@ func parsePNGDimensions(data []byte) (int, int, error) {
 	if len(data) < 24 {
 		return 0, 0, nil
 	}
-	if binary.BigEndian.Uint32(data[8:12]) != 13 || string(data[12:16]) != "IHDR" {
+	if binary.BigEndian.Uint32(data[8:12]) < 13 || string(data[12:16]) != "IHDR" {
 		return 0, 0, nil
 	}
 	w := uint64(binary.BigEndian.Uint32(data[16:20]))
@@ -599,40 +616,46 @@ func parseGIFDimensions(data []byte) (int, int) {
 	return w, h
 }
 
-// parseWebPDimensions reads dimensions from VP8, VP8L, or VP8X chunks.
+// parseWebPDimensions reads dimensions from VP8, VP8L, or VP8X chunks and
+// checks every encountered dimension chunk against safety limits so a benign
+// VP8X header cannot mask an oversized VP8/VP8L frame.
 func parseWebPDimensions(data []byte) (int, int, error) {
 	n := uint64(len(data))
 	if n < 20 {
 		return 0, 0, nil
 	}
+	var retW, retH int
+	var haveDims bool
 	offset := uint64(12)
 	for offset+8 <= n {
 		fourCC := string(data[offset : offset+4])
 		chunkSize := uint64(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
 		payloadStart := offset + 8
 		if chunkSize > n-payloadStart {
-			return 0, 0, nil
+			return retW, retH, nil
 		}
 		p := data[payloadStart : payloadStart+chunkSize]
 
 		switch fourCC {
 		case "VP8 ":
 			if len(p) < 10 {
-				return 0, 0, nil
+				return retW, retH, nil
 			}
 			// Key frame check and VP8 start code 0x9D 0x01 0x2A.
 			if (p[0]&0x01) != 0 || p[3] != 0x9d || p[4] != 0x01 || p[5] != 0x2a {
-				return 0, 0, nil
+				return retW, retH, nil
 			}
 			w := uint64(binary.LittleEndian.Uint16(p[6:8]) & 0x3fff)
 			h := uint64(binary.LittleEndian.Uint16(p[8:10]) & 0x3fff)
 			if err := checkImageLimits(w, h); err != nil {
 				return 0, 0, err
 			}
-			return int(w), int(h), nil
+			if !haveDims {
+				retW, retH, haveDims = int(w), int(h), true
+			}
 		case "VP8L":
 			if len(p) < 5 || p[0] != 0x2f {
-				return 0, 0, nil
+				return retW, retH, nil
 			}
 			bits := binary.LittleEndian.Uint32(p[1:5])
 			w := uint64(bits&0x3fff) + 1
@@ -640,26 +663,30 @@ func parseWebPDimensions(data []byte) (int, int, error) {
 			if err := checkImageLimits(w, h); err != nil {
 				return 0, 0, err
 			}
-			return int(w), int(h), nil
+			if !haveDims {
+				retW, retH, haveDims = int(w), int(h), true
+			}
 		case "VP8X":
 			if len(p) < 10 {
-				return 0, 0, nil
+				return retW, retH, nil
 			}
 			w := uint64(uint32(p[4])|uint32(p[5])<<8|uint32(p[6])<<16) + 1
 			h := uint64(uint32(p[7])|uint32(p[8])<<8|uint32(p[9])<<16) + 1
 			if err := checkImageLimits(w, h); err != nil {
 				return 0, 0, err
 			}
-			return int(w), int(h), nil
+			if !haveDims {
+				retW, retH, haveDims = int(w), int(h), true
+			}
 		}
 
 		next := payloadStart + chunkSize + (chunkSize & 1)
 		if next <= offset {
-			return 0, 0, nil
+			return retW, retH, nil
 		}
 		offset = next
 	}
-	return 0, 0, nil
+	return retW, retH, nil
 }
 
 // parseWAVDurationMS calculates WAV duration in milliseconds from fmt and data chunks.

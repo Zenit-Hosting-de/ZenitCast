@@ -249,9 +249,13 @@ func (s *Service) HandleInteraction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sig := r.Header.Get("X-Signature-Ed25519")
-	ts := r.Header.Get("X-Signature-Timestamp")
-	if err := VerifySignature(pubKey, sig, ts, body, s.currentTime()); err != nil {
+	sigValues := r.Header.Values("X-Signature-Ed25519")
+	tsValues := r.Header.Values("X-Signature-Timestamp")
+	if len(sigValues) != 1 || len(tsValues) != 1 {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid request signature"})
+		return
+	}
+	if err := VerifySignature(pubKey, sigValues[0], tsValues[0], body, s.currentTime()); err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid request signature"})
 		return
 	}
@@ -666,6 +670,9 @@ func updatedEmbeds(msg *interactionMessage, badge string, color int) []map[strin
 				fields = append(fields, f)
 			}
 		}
+		if len(fields) >= 25 {
+			fields = fields[:24]
+		}
 		fields = append(fields, map[string]any{
 			"name":   "Status",
 			"value":  badge,
@@ -803,9 +810,9 @@ func formatAutopilotStatus(enabled bool, rawLabel string) string {
 	}
 	lower := strings.ToLower(label)
 	if strings.HasPrefix(lower, "aktiv") || strings.HasPrefix(lower, "deaktiviert") {
-		return label
+		return truncateRunes(label, 1024)
 	}
-	return base + " — " + label
+	return truncateRunes(base+" — "+label, 1024)
 }
 
 func germanPlural(count int, singular, plural string) string {
@@ -853,7 +860,14 @@ func truncateRunes(s string, max int) string {
 
 func redactConfigSecrets(msg string, cfg RuntimeConfig) string {
 	msg = redactSecret(msg, cfg.BotToken)
-	msg = redactSecret(msg, cfg.PublicKey)
+	pk := strings.TrimSpace(cfg.PublicKey)
+	msg = redactSecret(msg, pk)
+	if lower := strings.ToLower(pk); lower != pk {
+		msg = redactSecret(msg, lower)
+	}
+	if upper := strings.ToUpper(pk); upper != pk {
+		msg = redactSecret(msg, upper)
+	}
 	return msg
 }
 

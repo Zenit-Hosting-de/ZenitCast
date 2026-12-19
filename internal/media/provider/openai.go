@@ -333,8 +333,12 @@ func (p *OpenAI) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 			return Output{}, newProviderError(p.ID(), 0, "video response missing output and task id", ErrInvalidResponse, secrets...)
 		}
 		pollURL = resolveURL(baseURL, pollURL)
+		var pollHeaders map[string]string
+		if sameOrigin(baseURL, pollURL) {
+			pollHeaders = p.headers()
+		}
 		finalEnv, err := pollOperation(ctx, p.poll, func(ctx context.Context) (openArtEnvelope, bool, error) {
-			pb, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodGet, pollURL, p.headers(), nil, DefaultMaxResponseBytes, secrets...)
+			pb, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodGet, pollURL, pollHeaders, nil, DefaultMaxResponseBytes, secrets...)
 			if err != nil {
 				return openArtEnvelope{}, false, err
 			}

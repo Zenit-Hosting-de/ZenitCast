@@ -123,6 +123,12 @@ func (a *CLIAdapter) buildArgs(prompt, model string) ([]string, []int, error) {
 			args = append(args, inv.ModelArg, model)
 		}
 	}
+	// Check assembled non-data argv so combinations such as
+	// ModelArg="--permission-mode" with model="bypassPermissions" are rejected
+	// even when BuildArgs is called without RunProcess.
+	if err := CheckCommand(maskArgs(append([]string{inv.Command}, args...), shift(dataIdx, 1))); err != nil {
+		return nil, nil, err
+	}
 	return args, dataIdx, nil
 }
 

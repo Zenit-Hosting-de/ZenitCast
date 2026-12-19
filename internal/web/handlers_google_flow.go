@@ -319,7 +319,7 @@ func (s *Server) googleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		tok.DisplayName = displayName
 	}
 	if err := s.vault.SetGoogleOAuthToken(r.Context(), tok); err != nil {
-		s.log.Error("store google oauth token", "err", err)
+		s.log.Error("store google oauth token", "err", publish.Redact(err.Error()))
 		fail("store_failed")
 		return
 	}

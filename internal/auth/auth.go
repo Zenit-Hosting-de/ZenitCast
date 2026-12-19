@@ -604,7 +604,7 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, token, curre
 		return &RateLimitError{RetryAfter: wait}
 	}
 	u, err := s.st.GetUser(ctx, p.User.ID)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && !u.Active) {
 		return ErrUnauthenticated
 	}
 	if err != nil {
@@ -646,6 +646,9 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, token, curre
 		cur, err := q.GetUser(ctx, u.ID)
 		if err != nil {
 			return err
+		}
+		if !cur.Active {
+			return ErrUnauthenticated
 		}
 		cur.PasswordHash = hash
 		if err := q.UpdateUser(ctx, cur); err != nil {

@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -63,6 +64,9 @@ func TestParseConfigErrors(t *testing.T) {
 		`{"adapters":{"a b":{"preset":"claude"}}}`,
 		`{"adapters":{"a":{"preset":"claude","extraArgs":["--dangerously-skip-permissions"]}}}`,
 		`{"adapters":{"a":{"preset":"claude","override":{"invoke":{"args":["--dangerously-skip-permissions"]}}}}}`,
+		`{"adapters":{"a":{"preset":"claude","override":{"invoke":{"args":["\u002d\u002ddangerously-skip-permissions"]}}}}}`,
+		`{"adapters":{"a":{"preset":"claude","override":{"invoke":{"args":["--permission-mode","bypass\u0050ermissions"]}}}}}`,
+		`{"adapters":{"a":{"preset":"claude","override":{"install":{"command":["sh","-c","claude --permission-mode=bypassPermissions"]}}}}}`,
 		`{"queue":{"retry":{"multiplier":0.5}}}`,
 		`not json`,
 	}
@@ -178,5 +182,25 @@ func TestRetryZeroMeansDefault(t *testing.T) {
 	c, err = ParseConfig([]byte(`{"queue":{"retry":{"maxAttempts":1}},"adapters":{}}`))
 	if err != nil || c.Queue.Retry.MaxAttempts != 1 {
 		t.Fatalf("maxAttempts 1: %+v %v", c.Queue.Retry, err)
+	}
+}
+
+func TestBackoffOverflowAndInvalidMultiplier(t *testing.T) {
+	maxDur := time.Duration(math.MaxInt64/time.Second) * time.Second
+	if d := (RetryConfig{InitialBackoffSeconds: 10, Multiplier: 100, MaxBackoffSeconds: 0}).Backoff(100); d != maxDur {
+		t.Fatalf("overflow backoff = %v, want %v", d, maxDur)
+	}
+	for _, mult := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		c := DefaultConfig()
+		c.Queue.Retry.Multiplier = mult
+		if err := c.Validate(); err == nil {
+			t.Errorf("Validate accepted multiplier %v", mult)
+		}
+		if d := (RetryConfig{InitialBackoffSeconds: 5, Multiplier: mult, MaxBackoffSeconds: 60}).Backoff(3); d != 5*time.Second {
+			t.Errorf("Backoff with multiplier %v = %v, want 5s", mult, d)
+		}
+	}
+	if d := (RetryConfig{InitialBackoffSeconds: 0, Multiplier: 3, MaxBackoffSeconds: 60}).Backoff(2); d != 0 {
+		t.Fatalf("zero initial backoff = %v, want 0", d)
 	}
 }

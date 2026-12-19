@@ -407,6 +407,7 @@ func commandsChanged(a, b Preset) bool {
 	}
 	return a.Invoke.Command != b.Invoke.Command ||
 		!eq(a.Invoke.Args, b.Invoke.Args) ||
+		a.Invoke.PromptVia != b.Invoke.PromptVia ||
 		urlEnv(a.Install.Env, b.Install.Env) ||
 		urlEnv(a.Uninstall.Env, b.Uninstall.Env) ||
 		a.Invoke.ModelArg != b.Invoke.ModelArg ||

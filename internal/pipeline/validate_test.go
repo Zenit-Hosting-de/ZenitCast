@@ -226,3 +226,35 @@ func TestValidateLocalAndOptions(t *testing.T) {
 		t.Fatalf("LocalOnly made %d remote calls", conn.remoteCalls)
 	}
 }
+
+func TestValidateNilDraftAndDisallowedHashtagsMessage(t *testing.T) {
+	ctx := context.Background()
+	cfg := testConfig()
+	svc := &Service{opts: Options{Config: cfg, Registry: testRegistry()}}
+
+	if ws := svc.ValidateWithOptions(ctx, nil, ValidateOptions{LocalOnly: true, SkipStore: true}); ws == nil || len(ws) != 0 {
+		t.Fatalf("ValidateWithOptions(nil) = %#v, want empty non-nil slice", ws)
+	}
+
+	// Force a platform rule where Allowed() is false despite Max > 0.
+	p := cfg.PlatformsDoc
+	r := p.Platforms["discord"]
+	r.Hashtags.Max = 5
+	r.Hashtags.Position = "none"
+	p.Platforms["discord"] = r
+	cfg.PlatformsDoc = p
+	svc2 := &Service{opts: Options{Config: cfg, Registry: testRegistry()}}
+	ws := svc2.ValidateLocal(ctx, &domain.PlatformDraft{Platform: "discord", Text: "Neu #Tag"})
+	found := false
+	for _, w := range ws {
+		if w.Code == WarningTooManyHashtags {
+			found = true
+			if !strings.Contains(w.Message, "erlaubt sind 0.") {
+				t.Fatalf("unexpected hashtag limit message: %q", w.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected %s warning, got %+v", WarningTooManyHashtags, ws)
+	}
+}

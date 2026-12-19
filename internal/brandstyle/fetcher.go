@@ -278,7 +278,7 @@ func (f *fetcher) fetchInstagram(ctx context.Context, acc AccountRecord, s metaS
 			Caption:   strings.TrimSpace(item.Caption),
 			MediaType: mediaType,
 			ImageURL:  strings.TrimSpace(imageURL),
-			Permalink: strings.TrimSpace(item.Permalink),
+			Permalink: sanitizeHTTPURL(item.Permalink),
 			Likes:     item.LikeCount,
 			Comments:  item.CommentsCount,
 			Timestamp: parseSocialTime(item.Timestamp),
@@ -334,7 +334,7 @@ func (f *fetcher) fetchFacebookPage(ctx context.Context, acc AccountRecord, s me
 			Caption:   strings.TrimSpace(item.Message),
 			MediaType: mediaType,
 			ImageURL:  strings.TrimSpace(item.FullPicture),
-			Permalink: strings.TrimSpace(item.PermalinkURL),
+			Permalink: sanitizeHTTPURL(item.PermalinkURL),
 			Timestamp: parseSocialTime(item.CreatedTime),
 		})
 	}
@@ -559,7 +559,7 @@ func (f *fetcher) fetchMastodon(ctx context.Context, acc AccountRecord, limit in
 			Caption:   stripHTML(st.Content),
 			MediaType: mediaType,
 			ImageURL:  imageURL,
-			Permalink: strings.TrimSpace(st.URL),
+			Permalink: sanitizeHTTPURL(st.URL),
 			Likes:     st.FavouritesCount,
 			Comments:  st.RepliesCount,
 			Timestamp: parseSocialTime(st.CreatedAt),
@@ -643,8 +643,8 @@ func (f *fetcher) downloadImages(ctx context.Context, posts []FetchedPost) {
 }
 
 func (f *fetcher) downloadImage(ctx context.Context, rawURL string) ([]byte, error) {
-	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+	safeURL := sanitizeHTTPURL(rawURL)
+	if safeURL == "" {
 		return nil, errors.New("ungültige Bild-URL")
 	}
 
@@ -652,7 +652,7 @@ func (f *fetcher) downloadImage(ctx context.Context, rawURL string) ([]byte, err
 	defer cancel()
 
 	// Do not attach Authorization headers when fetching CDN media assets.
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, parsed.String(), nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, safeURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -688,13 +688,31 @@ func (f *fetcher) downloadImage(ctx context.Context, rawURL string) ([]byte, err
 }
 
 func normalizeBaseURL(raw string) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return "", errors.New("ungültige Basis-URL")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
 		return "", errors.New("ungültige Basis-URL")
 	}
 	parsed.RawQuery = ""
 	parsed.Fragment = ""
 	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+// sanitizeHTTPURL returns a trimmed http/https URL without whitespace or
+// embedded userinfo, or "" if the input is unsafe or malformed.
+func sanitizeHTTPURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
+		return ""
+	}
+	return parsed.String()
 }
 
 func truncateRunes(s string, maxRunes int) string {

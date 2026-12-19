@@ -16,6 +16,8 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/source"
@@ -96,15 +98,11 @@ func Run(ctx context.Context, o Options) error {
 	var app *appParts
 	defer func() {
 		// Cancel and drain background goroutines before closing server,
-		// store, and Redis (registered after rdb.Close so LIFO runs this first).
+		// media services, MCP pool, store, and Redis (registered after
+		// rdb.Close so LIFO runs this first).
 		cancel()
 		g.wait()
-		if app != nil && app.server != nil {
-			app.server.Close()
-		}
-		if app != nil && app.st != nil {
-			app.st.Close()
-		}
+		closeAppParts(app)
 	}()
 
 	presets, err := llm.LoadPresets(filepath.Join(cfg.DataDir, "presets"))
@@ -178,7 +176,29 @@ func Run(ctx context.Context, o Options) error {
 type appParts struct {
 	st       *store.Store
 	settings *settings.Service
+	mediaSvc *media.Service
+	mcpPool  *mcp.Pool
 	server   *web.Server
+}
+
+// closeAppParts tears down initialized app dependencies in reverse dependency
+// order after HTTP handlers and background goroutines have drained.
+func closeAppParts(app *appParts) {
+	if app == nil {
+		return
+	}
+	if app.server != nil {
+		app.server.Close()
+	}
+	if app.mediaSvc != nil {
+		_ = app.mediaSvc.Close()
+	}
+	if app.mcpPool != nil {
+		_ = app.mcpPool.Close()
+	}
+	if app.st != nil {
+		app.st.Close()
+	}
 }
 
 // --- helpers ------------------------------------------------------------------

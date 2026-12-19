@@ -104,6 +104,9 @@ func (s *Service) ValidateLocal(ctx context.Context, d *domain.PlatformDraft) []
 
 // ValidateWithOptions computes the warnings of a draft according to opts.
 func (s *Service) ValidateWithOptions(ctx context.Context, d *domain.PlatformDraft, opts ValidateOptions) []domain.Warning {
+	if d == nil {
+		return []domain.Warning{}
+	}
 	atts := decodeDraftMedia(d.Media)
 	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
 	if len(atts) > 0 {
@@ -151,8 +154,12 @@ func (s *Service) ValidateWithOptions(ctx context.Context, d *domain.PlatformDra
 				MaxLength: rules.MaxLength, LinkLength: caps.LinkLength})...)
 		}
 		if n := countHashtags(rendered, d.Hashtags); n > 0 && (!rules.Hashtags.Allowed() || n > rules.Hashtags.Max) {
+			allowed := 0
+			if rules.Hashtags.Allowed() {
+				allowed = max(rules.Hashtags.Max, 0)
+			}
 			out = append(out, domain.Warning{Code: WarningTooManyHashtags,
-				Message: fmt.Sprintf("Zu viele Hashtags: %d, erlaubt sind %d.", n, max(rules.Hashtags.Max, 0))})
+				Message: fmt.Sprintf("Zu viele Hashtags: %d, erlaubt sind %d.", n, allowed)})
 		}
 	}
 	if conn != nil {

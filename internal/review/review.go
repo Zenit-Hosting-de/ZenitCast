@@ -135,7 +135,7 @@ func CanTransition(from, to domain.DraftStatus) bool {
 
 // IsApproved reports whether the draft's current version is approved.
 func IsApproved(d *domain.PlatformDraft) bool {
-	return d.ApprovedVersion != nil && *d.ApprovedVersion == d.Version
+	return d != nil && d.ApprovedVersion != nil && *d.ApprovedVersion == d.Version
 }
 
 // Validator computes warnings for a draft (e.g. connector validation and

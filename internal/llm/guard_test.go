@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 )
@@ -126,6 +127,50 @@ func TestRunProcessChecksCommandNotData(t *testing.T) {
 	}
 	if pr = RunProcess(context.Background(), ProcessSpec{Env: env}); pr.Err == nil || pr.ExitCode != -1 {
 		t.Fatalf("empty argv: %+v", pr)
+	}
+}
+
+func TestRunProcessPreCanceledContext(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	env := BuildEnv(dir)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	pr := RunProcess(ctx, ProcessSpec{
+		Argv: []string{"sh", "-c", "touch " + marker},
+		Env:  env,
+	})
+	if !pr.Canceled || pr.TimedOut || pr.ExitCode != -1 || pr.Err != nil {
+		t.Fatalf("pre-canceled: %+v", pr)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("command ran despite pre-canceled context (stat err=%v)", err)
+	}
+
+	dctx, dcancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer dcancel()
+	pr = RunProcess(dctx, ProcessSpec{
+		Argv: []string{"sh", "-c", "touch " + marker},
+		Env:  env,
+	})
+	if !pr.TimedOut || pr.Canceled || pr.ExitCode != -1 || pr.Err != nil {
+		t.Fatalf("pre-expired: %+v", pr)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("command ran despite expired deadline (stat err=%v)", err)
+	}
+}
+
+func TestCLIBuildArgsChecksModelArgPair(t *testing.T) {
+	p := fakePreset(ParserPlainText, PromptViaStdin)
+	p.Invoke.ModelArg = "--permission-mode"
+	a, err := NewCLIAdapter(p, CLIOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.BuildArgs("hello", "bypassPermissions"); !errors.Is(err, ErrDangerousFlag) {
+		t.Fatalf("BuildArgs allowed --permission-mode bypassPermissions: %v", err)
 	}
 }
 

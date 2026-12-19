@@ -156,9 +156,73 @@ func newGuardedClient(timeout time.Duration, allowPrivate bool, override *http.C
 		return netguard.Check(ap, !allowPrivate)
 	})
 	return &http.Client{
-		Transport: tr,
-		Timeout:   timeout,
+		Transport:     tr,
+		Timeout:       timeout,
+		CheckRedirect: crossOriginRedirectGuard(nil),
 	}
+}
+
+var defaultSensitiveHeaders = []string{
+	"Authorization",
+	"Proxy-Authorization",
+	"Cookie",
+	"xi-api-key",
+	"x-goog-api-key",
+	"x-api-key",
+	"x-goog-user-project",
+}
+
+func sameOrigin(baseURL, targetURL string) bool {
+	bu, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || bu.Scheme == "" || bu.Host == "" {
+		return false
+	}
+	tu, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil || tu.Scheme == "" || tu.Host == "" {
+		return false
+	}
+	return strings.EqualFold(bu.Scheme, tu.Scheme) && strings.EqualFold(bu.Host, tu.Host)
+}
+
+func crossOriginRedirectGuard(extraHeaders []string) func(req *http.Request, via []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if len(via) == 0 || via[0].URL == nil || req.URL == nil {
+			return nil
+		}
+		if !sameOrigin(via[0].URL.String(), req.URL.String()) {
+			for _, h := range defaultSensitiveHeaders {
+				req.Header.Del(h)
+			}
+			for _, h := range extraHeaders {
+				if trimmed := strings.TrimSpace(h); trimmed != "" {
+					req.Header.Del(trimmed)
+				}
+			}
+		}
+		return nil
+	}
+}
+
+func withExtraRedirectStrip(client *http.Client, extraHeaders ...string) *http.Client {
+	if client == nil || len(extraHeaders) == 0 {
+		return client
+	}
+	cp := *client
+	prev := client.CheckRedirect
+	guard := crossOriginRedirectGuard(extraHeaders)
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := guard(req, via); err != nil {
+			return err
+		}
+		if prev != nil {
+			return prev(req, via)
+		}
+		return nil
+	}
+	return &cp
 }
 
 func validateBaseURL(raw string) (string, error) {
@@ -172,6 +236,9 @@ func validateBaseURL(raw string) (string, error) {
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("%w: base url must use http or https with a host", ErrNotConfigured)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("%w: base url must not contain embedded credentials", ErrNotConfigured)
 	}
 	return trimmed, nil
 }
@@ -340,11 +407,16 @@ func redact(s string, secrets ...string) string {
 		if sec == "" {
 			continue
 		}
-		if _, ok := seen[sec]; ok {
-			continue
+		for _, candidate := range []string{sec, url.QueryEscape(sec), url.PathEscape(sec)} {
+			if candidate == "" {
+				continue
+			}
+			if _, ok := seen[candidate]; ok {
+				continue
+			}
+			seen[candidate] = struct{}{}
+			clean = append(clean, candidate)
 		}
-		seen[sec] = struct{}{}
-		clean = append(clean, sec)
 	}
 	sort.Slice(clean, func(i, j int) bool {
 		return len(clean[i]) > len(clean[j])
@@ -406,7 +478,7 @@ func downloadMediaWithHeaders(ctx context.Context, client *http.Client, rawURL s
 	}
 	mime, err := validateMediaBytes(data, expectedKind)
 	if err != nil {
-		return nil, "", err
+		return nil, "", &wrappedRedactedError{msg: redact(err.Error(), secrets...), err: err}
 	}
 	return data, mime, nil
 }

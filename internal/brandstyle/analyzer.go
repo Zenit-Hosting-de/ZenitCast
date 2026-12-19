@@ -708,10 +708,10 @@ func rankTopSamples(posts []FetchedPost, limit int) []domain.BrandStyleSample {
 		samples = append(samples, domain.BrandStyleSample{
 			ID:             p.ID,
 			MediaType:      p.MediaType,
-			Permalink:      p.Permalink,
+			Permalink:      sanitizeHTTPURL(p.Permalink),
 			CaptionPreview: truncatePreview(p.Caption, 140),
-			Likes:          p.Likes,
-			Comments:       p.Comments,
+			Likes:          max(int64(0), p.Likes),
+			Comments:       max(int64(0), p.Comments),
 			Timestamp:      p.Timestamp,
 		})
 	}

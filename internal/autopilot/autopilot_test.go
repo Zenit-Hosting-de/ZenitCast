@@ -1216,3 +1216,48 @@ func TestSelectBestMediaKind_EdgeCases(t *testing.T) {
 		})
 	}
 }
+
+func TestSelectBestMediaKind_OverflowAndNegativeClamp(t *testing.T) {
+	// Weighted multiplication overflow (MaxFloat64 * 2 -> +Inf) must be ignored.
+	overflow := domain.PostInsightsReport{
+		ByMediaKind: []domain.MediaKindPerformance{
+			{MediaKind: "video", Posts: 2, AvgScore: math.MaxFloat64},
+			{MediaKind: "image", Posts: 3, AvgScore: 10},
+		},
+	}
+	if got := SelectBestMediaKind(overflow, "auto"); got != "image" {
+		t.Fatalf("overflow SelectBestMediaKind = %q, want image", got)
+	}
+
+	// Merged video+mux sum overflow must be ignored cleanly.
+	sumOverflow := domain.PostInsightsReport{
+		ByMediaKind: []domain.MediaKindPerformance{
+			{MediaKind: "video", Posts: 1, AvgScore: math.MaxFloat64},
+			{MediaKind: "mux", Posts: 1, AvgScore: math.MaxFloat64},
+			{MediaKind: "image", Posts: 2, AvgScore: 25},
+		},
+	}
+	if got := SelectBestMediaKind(sumOverflow, "auto"); got != "image" {
+		t.Fatalf("sumOverflow SelectBestMediaKind = %q, want image", got)
+	}
+
+	// Negative AvgScore is clamped to 0 rather than distorting tie/comparison.
+	neg := domain.PostInsightsReport{
+		ByMediaKind: []domain.MediaKindPerformance{
+			{MediaKind: "text-only", Posts: 2, AvgScore: -50},
+			{MediaKind: "image", Posts: 2, AvgScore: 0},
+		},
+	}
+	if got := SelectBestMediaKind(neg, "auto"); got != "image" {
+		t.Fatalf("negative clamp SelectBestMediaKind = %q, want image", got)
+	}
+}
+
+func TestCountCompletedOnDate_MaxIntNoOverflow(t *testing.T) {
+	st := &memRunStore{}
+	svc := New(Options{Store: st, Logger: discardLogger()})
+	n, err := svc.countCompletedOnDate(context.Background(), "2026-12-18", math.MaxInt)
+	if err != nil || n != 0 {
+		t.Fatalf("countCompletedOnDate(MaxInt) = (%d, %v), want (0, nil)", n, err)
+	}
+}

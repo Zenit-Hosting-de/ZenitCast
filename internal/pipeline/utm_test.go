@@ -30,7 +30,7 @@ func TestUTMBuilder(t *testing.T) {
 	if got != "http://e.org?utm_source=x&utm_medium=paid" {
 		t.Errorf("custom medium: %s", got)
 	}
-	for _, bad := range []string{"ftp://e.org/x", "/relative", "mailto:a@b"} {
+	for _, bad := range []string{"ftp://e.org/x", "/relative", "mailto:a@b", "https://:8080/path", "http:///missing-host"} {
 		if _, err := BuildUTM(bad, "x", ""); !errors.Is(err, ErrInvalidURL) {
 			t.Errorf("%s: err = %v", bad, err)
 		}

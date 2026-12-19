@@ -2,6 +2,7 @@ package brandstyle
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -315,5 +316,63 @@ func TestAnalyze_CorruptedImagesAndNegativeEngagement(t *testing.T) {
 	}
 	if len(p.TopSamples) != 2 || p.TopSamples[0].ID != "valid" {
 		t.Fatalf("expected valid post with positive engagement ranked first, got %+v", p.TopSamples)
+	}
+	if p.TopSamples[1].Likes != 0 || p.TopSamples[1].Comments != 0 {
+		t.Fatalf("expected negative engagement clamped to 0, got %+v", p.TopSamples[1])
+	}
+}
+
+func TestAnalyze_DecompressionBombAndURLSanitization(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	// Minimal PNG header declaring 20000x20000 dimensions (> maxImageDimension / maxImagePixels).
+	var bomb bytes.Buffer
+	bomb.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	_ = binary.Write(&bomb, binary.BigEndian, uint32(13))
+	bomb.WriteString("IHDR")
+	_ = binary.Write(&bomb, binary.BigEndian, uint32(20000))
+	_ = binary.Write(&bomb, binary.BigEndian, uint32(20000))
+	bomb.Write([]byte{8, 2, 0, 0, 0, 0, 0, 0, 0})
+
+	// Minimal PNG header declaring 10000x5000 = 50M pixels (> maxImagePixels, <= maxImageDimension).
+	var pixelBomb bytes.Buffer
+	pixelBomb.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	_ = binary.Write(&pixelBomb, binary.BigEndian, uint32(13))
+	pixelBomb.WriteString("IHDR")
+	_ = binary.Write(&pixelBomb, binary.BigEndian, uint32(10000))
+	_ = binary.Write(&pixelBomb, binary.BigEndian, uint32(5000))
+	pixelBomb.Write([]byte{8, 2, 0, 0, 0, 0, 0, 0, 0})
+
+	posts := []FetchedPost{
+		{ID: "dim-bomb", MediaType: "image", Permalink: "javascript:alert(1)", ImageBytes: bomb.Bytes(), Timestamp: now},
+		{ID: "px-bomb", MediaType: "image", Permalink: "https://user:pass@example.com/p/2", ImageBytes: pixelBomb.Bytes(), Timestamp: now},
+		{ID: "ok", MediaType: "image", Permalink: "https://example.com/p/3", Caption: "Clean post", Timestamp: now},
+	}
+	p := Analyze(posts, "", now)
+	if p.AnalyzedImages != 0 {
+		t.Fatalf("expected bomb images skipped, got analyzedImages=%d", p.AnalyzedImages)
+	}
+	permalinks := map[string]string{}
+	for _, s := range p.TopSamples {
+		permalinks[s.ID] = s.Permalink
+	}
+	if permalinks["dim-bomb"] != "" {
+		t.Fatalf("expected javascript permalink stripped, got %q", permalinks["dim-bomb"])
+	}
+	if permalinks["px-bomb"] != "" {
+		t.Fatalf("expected userinfo permalink stripped, got %q", permalinks["px-bomb"])
+	}
+	if permalinks["ok"] != "https://example.com/p/3" {
+		t.Fatalf("expected valid https permalink kept, got %q", permalinks["ok"])
+	}
+
+	for _, badBase := range []string{
+		"https://user:pass@mastodon.example",
+		"http://:8080",
+		"https://mastodon.example/has space",
+	} {
+		if _, err := normalizeBaseURL(badBase); err == nil {
+			t.Errorf("normalizeBaseURL(%q) succeeded, want error", badBase)
+		}
 	}
 }

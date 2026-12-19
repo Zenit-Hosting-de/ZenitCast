@@ -604,6 +604,14 @@ func SelectBestMediaKind(report domain.PostInsightsReport, preferred string) str
 		if item.Posts <= 0 || math.IsNaN(item.AvgScore) || math.IsInf(item.AvgScore, 0) {
 			continue
 		}
+		score := item.AvgScore
+		if score < 0 {
+			score = 0
+		}
+		weighted := score * float64(item.Posts)
+		if math.IsNaN(weighted) || math.IsInf(weighted, 0) {
+			continue
+		}
 		kind := strings.ToLower(strings.TrimSpace(item.MediaKind))
 		switch kind {
 		case "":
@@ -619,8 +627,12 @@ func SelectBestMediaKind(report domain.PostInsightsReport, preferred string) str
 			a = &agg{}
 			buckets[kind] = a
 		}
+		nextSum := a.scoreWeight + weighted
+		if math.IsNaN(nextSum) || math.IsInf(nextSum, 0) {
+			continue
+		}
 		a.posts += item.Posts
-		a.scoreWeight += item.AvgScore * float64(item.Posts)
+		a.scoreWeight = nextSum
 		totalPosts += item.Posts
 	}
 
@@ -634,10 +646,14 @@ func SelectBestMediaKind(report domain.PostInsightsReport, preferred string) str
 			if a.posts < minPosts {
 				continue
 			}
+			avg := a.scoreWeight / float64(a.posts)
+			if math.IsNaN(avg) || math.IsInf(avg, 0) {
+				continue
+			}
 			out = append(out, mediaCandidate{
 				kind:     kind,
 				posts:    a.posts,
-				avgScore: a.scoreWeight / float64(a.posts),
+				avgScore: avg,
 			})
 		}
 		return out
@@ -703,9 +719,9 @@ func mediaPriority(kind string) int {
 }
 
 func (s *Service) countCompletedOnDate(ctx context.Context, runDate string, maxPerDay int) (int, error) {
-	limit := max(maxPerDay*5, DefaultRunListLimit)
-	if limit > maxRunListLimit {
-		limit = maxRunListLimit
+	limit := maxRunListLimit
+	if maxPerDay > 0 && maxPerDay < maxRunListLimit/5 {
+		limit = max(maxPerDay*5, DefaultRunListLimit)
 	}
 	runs, err := s.store.ListAutopilotRuns(ctx, limit)
 	if err != nil {

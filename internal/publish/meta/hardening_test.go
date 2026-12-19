@@ -373,11 +373,22 @@ func TestSecretRedactionAndGraphHardening(t *testing.T) {
 		}
 	})
 
-	t.Run("doMultipart escapes quotes and newlines in filename", func(t *testing.T) {
+	t.Run("doMultipart escapes quotes and newlines in filename and content type", func(t *testing.T) {
 		f, srv := newFake(t)
 		f.on("POST /"+pageID+"/photos", func(w http.ResponseWriter, r *http.Request) {
 			if err := r.ParseMultipartForm(1 << 20); err != nil {
 				t.Errorf("parse multipart: %v", err)
+			}
+			fh := r.MultipartForm.File["source"]
+			if len(fh) != 1 {
+				t.Errorf("expected 1 uploaded file, got %d", len(fh))
+			} else {
+				if ct := fh[0].Header.Get("Content-Type"); strings.ContainsAny(ct, "\r\n") || strings.Contains(ct, "X-Injected") && !strings.HasPrefix(ct, "image/pngX-Injected") {
+					t.Errorf("unexpected Content-Type header: %q", ct)
+				}
+				if _, injected := fh[0].Header["X-Injected"]; injected {
+					t.Errorf("CRLF header injection succeeded in multipart part: %v", fh[0].Header)
+				}
 			}
 			jsonReply(`{"id":"1111_99"}`)(w, r)
 		})
@@ -385,7 +396,7 @@ func TestSecretRedactionAndGraphHardening(t *testing.T) {
 			Text: "pic",
 			Media: []publish.MediaAttachment{{
 				Kind:     "image",
-				MIMEType: "image/png",
+				MIMEType: "image/png\r\nX-Injected: boom",
 				Path:     "bad\"name\r\n.png",
 				Data:     []byte("PNG"),
 			}},

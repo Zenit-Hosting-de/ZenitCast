@@ -278,3 +278,76 @@ func TestRetryAfterX24HourLimitAndParseResetOverflow(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSecondsRejectsNaNAndInf(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	h := NewHTTP(HTTPOptions{Now: func() time.Time { return now }})
+
+	for _, bad := range []string{"NaN", "nan", "Inf", "+Inf", "-Inf", "-1"} {
+		if d, ok := parseSeconds(bad); ok || d != 0 {
+			t.Fatalf("parseSeconds(%q) = (%v, %v), want (0, false)", bad, d, ok)
+		}
+	}
+	for _, hdr := range []http.Header{
+		{"Retry-After": {"NaN"}},
+		{"X-RateLimit-Reset-After": {"NaN"}},
+		{"RateLimit": {"limit=10, remaining=0, reset=NaN"}},
+	} {
+		if got := h.retryAfter(hdr, nil); got != 0 {
+			t.Fatalf("retryAfter(%v) = %v, want 0", hdr, got)
+		}
+	}
+}
+
+func TestRedactEscapedVariantsAndTruncatedSecret(t *testing.T) {
+	sec := "tok+a/b=c&d<e>f g"
+	qEnc := "tok%2Ba%2Fb%3Dc%26d%3Ce%3Ef+g"
+	pEnc := "tok+a%2Fb=c&d%3Ce%3Ef%20g"
+	jEnc := `tok+a/b=c\u0026d\u003ce\u003ef g`
+	sEnc := `tok+a\/b=c\u0026d\u003ce\u003ef g`
+	msg := "err " + sec + " | " + qEnc + " | " + pEnc + " | " + jEnc + " | " + sEnc
+	got := Redact(msg, sec)
+	for _, leak := range []string{"tok+a", "tok%2Ba", `tok+a\/b`, `\u0026`, `\u003c`} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("leak %q remained in %q", leak, got)
+		}
+	}
+
+	// Secret spanning the 300-rune platformMessage truncation boundary must be
+	// redacted completely rather than leaving an unredacted prefix.
+	boundarySecret := "BOUNDARY_SECRET_TOKEN_XYZ_987654321"
+	body := `{"error":"` + strings.Repeat("x", 290) + boundarySecret + `"}`
+	h := NewHTTP(HTTPOptions{
+		Transport: staticTransport{
+			status: http.StatusBadRequest,
+			body:   func() io.ReadCloser { return io.NopCloser(strings.NewReader(body)) },
+		},
+	})
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://api.example/v1/post", nil)
+	_, err := h.Do(req, nil, boundarySecret)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), "BOUNDARY_SEC") {
+		t.Fatalf("truncated secret prefix leaked: %v", err)
+	}
+	if !strings.Contains(err.Error(), Redacted) {
+		t.Fatalf("expected %s in %v", Redacted, err)
+	}
+
+	// Bare echo of Authorization credential is redacted even without passing it
+	// explicitly in secrets.
+	authCred := "opaque-bearer-cred-012345"
+	h = NewHTTP(HTTPOptions{
+		Transport: staticTransport{
+			status: http.StatusUnauthorized,
+			body:   func() io.ReadCloser { return io.NopCloser(strings.NewReader(`{"error":"rejected ` + authCred + `"}`)) },
+		},
+	})
+	req, _ = http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.example/v1/me", nil)
+	req.Header.Set("Authorization", "Bearer "+authCred)
+	_, err = h.Do(req, nil)
+	if err == nil || strings.Contains(err.Error(), authCred) {
+		t.Fatalf("bare Authorization credential leaked: %v", err)
+	}
+}

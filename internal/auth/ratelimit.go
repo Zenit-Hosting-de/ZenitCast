@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/netguard"
 )
 
 // RateLimit is a token bucket: Burst attempts at once, then one more every
@@ -165,7 +167,7 @@ func rateKey(ip string) string {
 	if err != nil {
 		return ip
 	}
-	a = a.WithZone("").Unmap()
+	a = netguard.Canonical(a)
 	if a.Is4() {
 		return a.String()
 	}

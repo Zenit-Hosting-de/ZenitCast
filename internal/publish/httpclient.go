@@ -166,9 +166,15 @@ type Response struct {
 // secrets are additional strings (tokens, webhook URLs) redacted from every
 // error message; the request URL and Authorization header are always redacted.
 func (h *HTTP) Do(req *http.Request, out any, secrets ...string) (*Response, error) {
-	allSecrets := make([]string, 0, len(secrets)+4)
+	allSecrets := make([]string, 0, len(secrets)+5)
 	allSecrets = append(allSecrets, secrets...)
-	allSecrets = append(allSecrets, req.URL.String(), req.URL.Path, req.URL.RawQuery, req.Header.Get("Authorization"))
+	authHeader := req.Header.Get("Authorization")
+	allSecrets = append(allSecrets, req.URL.String(), req.URL.Path, req.URL.RawQuery, authHeader)
+	if _, authCred, ok := strings.Cut(authHeader, " "); ok {
+		if authCred = strings.TrimSpace(authCred); authCred != "" {
+			allSecrets = append(allSecrets, authCred)
+		}
+	}
 	secrets = allSecrets
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", h.userAgent)
@@ -232,7 +238,9 @@ func networkError(ctx context.Context, host string, err error, secrets []string)
 }
 
 func (h *HTTP) statusError(host string, status int, hdr http.Header, body []byte, secrets []string) *Error {
-	detail := Redact(platformMessage(body), secrets...)
+	// Redact before truncating so a secret spanning the truncation boundary
+	// cannot leave an unredacted prefix behind.
+	detail := truncate(Redact(rawPlatformMessage(body), secrets...), 300)
 	e := &Error{Status: status}
 	switch {
 	case status == http.StatusTooManyRequests:
@@ -432,7 +440,7 @@ func parseSeconds(v string) (time.Duration, bool) {
 		return 0, false
 	}
 	f, err := strconv.ParseFloat(v, 64)
-	if err != nil || f < 0 || f > 1e7 {
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 1e7 {
 		return 0, false
 	}
 	return time.Duration(f * float64(time.Second)), true
@@ -449,6 +457,10 @@ func clampPositive(d time.Duration) time.Duration {
 // bodies ({"error": …}, {"message": …}, {"error_description": …}) or returns
 // a truncated plain-text body.
 func platformMessage(body []byte) string {
+	return truncate(rawPlatformMessage(body), 300)
+}
+
+func rawPlatformMessage(body []byte) string {
 	body = []byte(strings.TrimSpace(string(body)))
 	if len(body) == 0 {
 		return ""
@@ -457,7 +469,7 @@ func platformMessage(body []byte) string {
 	if json.Unmarshal(body, &m) == nil {
 		for _, k := range []string{"error_description", "error", "message", "detail"} {
 			if s, ok := m[k].(string); ok && s != "" {
-				return truncate(s, 300)
+				return s
 			}
 		}
 		return ""
@@ -465,7 +477,7 @@ func platformMessage(body []byte) string {
 	if body[0] == '<' { // HTML error page, not useful
 		return ""
 	}
-	return truncate(string(body), 300)
+	return string(body)
 }
 
 func truncate(s string, n int) string {
@@ -486,16 +498,33 @@ var (
 	queryTokenRe  = regexp.MustCompile(`(?i)\b(access_token|appsecret_proof|client_secret|code|code_verifier|fb_exchange_token|id_token|refresh_token|token)=[^&\s"]+`)
 )
 
-// Redact removes the given secrets (strings of at least 6 characters) and
-// well-known secret patterns (Discord webhook paths, bearer tokens, token
-// query parameters) from s.
+// Redact removes the given secrets (strings of at least 6 characters,
+// including their URL-escaped and JSON-escaped forms) and well-known secret
+// patterns (Discord webhook paths, bearer tokens, token query parameters)
+// from s.
 func Redact(s string, secrets ...string) string {
 	if s == "" {
 		return s
 	}
 	for _, sec := range secrets {
-		if len(sec) >= 6 {
-			s = strings.ReplaceAll(s, sec, Redacted)
+		if len(sec) < 6 {
+			continue
+		}
+		s = strings.ReplaceAll(s, sec, Redacted)
+		if qenc := url.QueryEscape(sec); qenc != sec {
+			s = strings.ReplaceAll(s, qenc, Redacted)
+		}
+		if penc := url.PathEscape(sec); penc != sec {
+			s = strings.ReplaceAll(s, penc, Redacted)
+		}
+		if jb, err := json.Marshal(sec); err == nil && len(jb) >= 2 {
+			jenc := string(jb[1 : len(jb)-1])
+			if jenc != sec {
+				s = strings.ReplaceAll(s, jenc, Redacted)
+			}
+			if strings.Contains(jenc, "/") {
+				s = strings.ReplaceAll(s, strings.ReplaceAll(jenc, "/", `\/`), Redacted)
+			}
 		}
 	}
 	s = webhookPathRe.ReplaceAllString(s, "/api/webhooks/"+Redacted)

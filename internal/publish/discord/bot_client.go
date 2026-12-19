@@ -22,9 +22,10 @@ import (
 const DefaultAPIBaseURL = "https://discord.com/api/v10"
 
 const (
-	maxRateLimitRetries = 2
-	maxInlineRetryWait  = 10 * time.Second
-	maxSnowflakeLen     = 32
+	maxRateLimitRetries   = 2
+	maxInlineRetryWait    = 10 * time.Second
+	maxSnowflakeLen       = 32
+	maxAttachmentFilename = 120
 )
 
 // BotClientOptions configures NewBotClient.
@@ -264,7 +265,7 @@ func (c *BotClient) GetCurrentUser(ctx context.Context) (BotUser, error) {
 	if err := c.doJSON(ctx, http.MethodGet, "/users/@me", nil, &user); err != nil {
 		return BotUser{}, err
 	}
-	if user.Avatar != "" && user.ID != "" {
+	if user.Avatar != "" && validateSnowflake(user.ID) == nil && isSafeCDNHash(user.Avatar) {
 		user.AvatarURL = fmt.Sprintf("https://cdn.discordapp.com/avatars/%s/%s.png", user.ID, user.Avatar)
 	}
 	return user, nil
@@ -277,7 +278,7 @@ func (c *BotClient) ListGuilds(ctx context.Context) ([]Guild, error) {
 		return nil, err
 	}
 	for i := range guilds {
-		if guilds[i].Icon != "" && guilds[i].ID != "" {
+		if guilds[i].Icon != "" && validateSnowflake(guilds[i].ID) == nil && isSafeCDNHash(guilds[i].Icon) {
 			guilds[i].IconURL = fmt.Sprintf("https://cdn.discordapp.com/icons/%s/%s.png", guilds[i].ID, guilds[i].Icon)
 		}
 	}
@@ -420,7 +421,7 @@ func (c *BotClient) CreateForumThread(ctx context.Context, forumChannelID, threa
 	}{
 		Name:        name,
 		AppliedTags: cleanTagIDs(tagIDs),
-		Message:     clampPayloadAttachments(payload),
+		Message:     normalizeMessagePayload(payload),
 	}
 	rawJSON, err := json.Marshal(bodyObj)
 	if err != nil {
@@ -513,7 +514,7 @@ func (c *BotClient) EditMessage(ctx context.Context, channelID, messageID string
 		return Message{}, err
 	}
 	var msg Message
-	if err := c.doJSON(ctx, http.MethodPatch, "/channels/"+channelID+"/messages/"+messageID, clampPayloadAttachments(payload), &msg); err != nil {
+	if err := c.doJSON(ctx, http.MethodPatch, "/channels/"+channelID+"/messages/"+messageID, normalizeMessagePayload(payload), &msg); err != nil {
 		return Message{}, err
 	}
 	return msg, nil
@@ -573,11 +574,21 @@ func (c *BotClient) PutGuildCommands(ctx context.Context, appID, guildID string,
 }
 
 func (c *BotClient) doMessageRequest(ctx context.Context, method, path string, payload MessagePayload, files []UploadFile, out any) error {
-	rawJSON, err := json.Marshal(clampPayloadAttachments(payload))
+	rawJSON, err := json.Marshal(normalizeMessagePayload(payload))
 	if err != nil {
 		return publish.Permanent(publish.CodeInvalidContent, "Nachricht konnte nicht serialisiert werden.", err)
 	}
 	return c.doPayload(ctx, method, path, rawJSON, files, out)
+}
+
+// normalizeMessagePayload enforces default allowed_mentions (parse: []) when
+// omitted or nil, and clamps attachment Descriptions to Discord's
+// maxAttachmentDescription rune limit without mutating the caller's slices or pointers.
+func normalizeMessagePayload(payload MessagePayload) MessagePayload {
+	if payload.AllowedMentions == nil || payload.AllowedMentions.Parse == nil {
+		payload.AllowedMentions = &AllowedMentions{Parse: []string{}}
+	}
+	return clampPayloadAttachments(payload)
 }
 
 // clampPayloadAttachments returns payload with any attachment Description
@@ -749,21 +760,55 @@ func validateSnowflake(id string) error {
 	return nil
 }
 
-var filenameSanitizer = strings.NewReplacer("\"", "_", "\r", "_", "\n", "_", "\\", "_", "/", "_")
+func isSafeCDNHash(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+var filenameSanitizer = strings.NewReplacer("\"", "_", ";", "_", "\r", "_", "\n", "_", "\\", "_", "/", "_")
+
+func stripControlChars(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+}
 
 func sanitizeFilename(name string, idx int) string {
 	name = strings.TrimSpace(filepath.Base(name))
-	name = filenameSanitizer.Replace(name)
+	name = filenameSanitizer.Replace(stripControlChars(name))
 	if name == "" || name == "." || name == ".." {
 		return fmt.Sprintf("file-%d", idx)
+	}
+	if len([]rune(name)) > maxAttachmentFilename {
+		ext := filepath.Ext(name)
+		extRunes := []rune(ext)
+		if len(extRunes) > 0 && len(extRunes) < maxAttachmentFilename/2 {
+			base := []rune(strings.TrimSuffix(name, ext))
+			keep := maxAttachmentFilename - len(extRunes)
+			if keep > len(base) {
+				keep = len(base)
+			}
+			name = string(base[:keep]) + ext
+		} else {
+			name = string([]rune(name)[:maxAttachmentFilename])
+		}
 	}
 	return name
 }
 
-var headerValueSanitizer = strings.NewReplacer("\r", "", "\n", "")
-
 func sanitizeContentType(raw string) string {
-	ct := strings.TrimSpace(headerValueSanitizer.Replace(raw))
+	ct := strings.TrimSpace(stripControlChars(raw))
 	if ct == "" {
 		return "application/octet-stream"
 	}

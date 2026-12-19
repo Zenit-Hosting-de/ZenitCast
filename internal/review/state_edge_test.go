@@ -346,3 +346,9 @@ func TestVariantSwitchingPreservesWarningsAndApprovalState(t *testing.T) {
 		t.Fatalf("switch off scheduled b: got %v, want ErrInvalidTransition", err)
 	}
 }
+
+func TestIsApprovedNilDraft(t *testing.T) {
+	if review.IsApproved(nil) {
+		t.Fatal("IsApproved(nil) must return false")
+	}
+}

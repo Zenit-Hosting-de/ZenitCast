@@ -40,6 +40,7 @@ const (
 	discordAPITimeout             = 15 * time.Second
 	discordDefaultEmbedColorInt   = 0x5865F2
 	discordMaxSnowflakeLen        = 32
+	discordMaxConnectChannels     = 200
 	discordInteractionsRatePerMin = 120
 	discordInteractionsBurst      = 30
 )
@@ -242,11 +243,14 @@ func validateDiscordSnowflakeList(path string, ids []string) ([]string, error) {
 }
 
 func redactDiscordSecret(msg, secret string) string {
-	if msg == "" || secret == "" {
+	if msg == "" {
 		return msg
 	}
-	msg = strings.ReplaceAll(msg, "Bot "+secret, "Bot [REDACTED]")
-	return strings.ReplaceAll(msg, secret, "[REDACTED]")
+	if secret != "" {
+		msg = strings.ReplaceAll(msg, "Bot "+secret, "Bot "+publish.Redacted)
+		msg = strings.ReplaceAll(msg, secret, publish.Redacted)
+	}
+	return publish.Redact(msg, secret)
 }
 
 func discordErrorMessage(err error, secret string) string {
@@ -425,7 +429,7 @@ func (s *Server) putDiscordBotConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	botToken := strings.TrimSpace(in.BotToken)
-	if botToken != "" && hasControlChar(botToken) {
+	if botToken != "" && (len(botToken) > maxMediaSecretLen || hasControlChar(botToken)) {
 		s.fail(w, r, invalid("botToken", "Gib einen gültigen Discord-Bot-Token an."))
 		return
 	}
@@ -647,6 +651,10 @@ func (s *Server) connectDiscordChannels(w http.ResponseWriter, r *http.Request) 
 	}
 	if len(in.Channels) == 0 {
 		s.fail(w, r, invalid("channels", "Wähle mindestens einen Kanal aus."))
+		return
+	}
+	if len(in.Channels) > discordMaxConnectChannels {
+		s.fail(w, r, invalid("channels", fmt.Sprintf("Es können höchstens %d Kanäle auf einmal verbunden werden.", discordMaxConnectChannels)))
 		return
 	}
 	cfg, err := s.vault.LoadDiscordBot(r.Context())
@@ -897,7 +905,7 @@ func (s *Server) testDiscordChannelMessage(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	var messageURL string
-	if guildID != "" && msg.ID != "" {
+	if isDiscordSnowflake(guildID) && isDiscordSnowflake(msg.ID) {
 		messageURL = fmt.Sprintf("https://discord.com/channels/%s/%s/%s", guildID, channelID, msg.ID)
 	}
 	writeJSON(w, http.StatusOK, discordChannelTestResultDTO{
@@ -983,7 +991,7 @@ func (s *Server) testDiscordReviewCard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var messageURL string
-	if guildID != "" && msg.ID != "" {
+	if isDiscordSnowflake(guildID) && isDiscordSnowflake(msg.ID) {
 		messageURL = fmt.Sprintf("https://discord.com/channels/%s/%s/%s", guildID, channelID, msg.ID)
 	}
 

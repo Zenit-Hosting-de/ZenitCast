@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -77,7 +78,13 @@ func checkContextFeed(args []string, stdin io.Reader, stdout io.Writer, opts sou
 	}
 
 	feed := source.NewContextFeed(opts)
-	fmt.Fprintf(stdout, "Kontext-Feed: %s\n", where)
+	displayTarget := where
+	if isURL {
+		if u, err := url.Parse(where); err == nil {
+			displayTarget = u.Redacted()
+		}
+	}
+	fmt.Fprintf(stdout, "Kontext-Feed: %s\n", displayTarget)
 	var body []byte
 	var err error
 	switch {

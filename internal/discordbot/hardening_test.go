@@ -916,3 +916,95 @@ func TestZeroSecretLeaksAcrossAllErrorPaths(t *testing.T) {
 		}
 	})
 }
+
+func TestRound3SecurityHardening(t *testing.T) {
+	pub, priv, pubHex := generateTestKeypair(t)
+	now := time.Unix(1700000000, 0)
+	ts := strconv.FormatInt(now.Unix(), 10)
+	body := []byte(`{"type":1}`)
+	sig := signBody(priv, ts, body)
+
+	t.Run("VerifySignature rejects whitespace-padded headers and non-digit timestamps", func(t *testing.T) {
+		if err := VerifySignature(pub, " "+sig, ts, body, now); !errors.Is(err, ErrInvalidSignature) {
+			t.Fatalf("expected ErrInvalidSignature for padded sig, got %v", err)
+		}
+		if err := VerifySignature(pub, sig, ts+" ", body, now); !errors.Is(err, ErrInvalidSignature) {
+			t.Fatalf("expected ErrInvalidSignature for padded ts, got %v", err)
+		}
+		for _, badTS := range []string{"+" + ts, "-" + ts, "1700a00000"} {
+			badSig := signBody(priv, badTS, body)
+			if err := VerifySignature(pub, badSig, badTS, body, now); !errors.Is(err, ErrStaleTimestamp) {
+				t.Fatalf("expected ErrStaleTimestamp for %q, got %v", badTS, err)
+			}
+		}
+	})
+
+	t.Run("HandleInteraction rejects duplicate signature or timestamp headers", func(t *testing.T) {
+		svc := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex}},
+			Now:    func() time.Time { return now },
+		})
+
+		reqDupSig := newSignedRawRequest(priv, now, body)
+		reqDupSig.Header.Add("X-Signature-Ed25519", strings.Repeat("0", 128))
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, reqDupSig)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for duplicate signature header, got %d", rec.Code)
+		}
+
+		reqDupTS := newSignedRawRequest(priv, now, body)
+		reqDupTS.Header.Add("X-Signature-Timestamp", ts)
+		rec = httptest.NewRecorder()
+		svc.HandleInteraction(rec, reqDupTS)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for duplicate timestamp header, got %d", rec.Code)
+		}
+	})
+
+	t.Run("embed limits enforced on autopilot status and updatedEmbeds fields", func(t *testing.T) {
+		statusVal := formatAutopilotStatus(true, strings.Repeat("ä", 1500))
+		if utf8.RuneCountInString(statusVal) != 1024 {
+			t.Fatalf("expected autopilot status clamped to 1024 runes, got %d", utf8.RuneCountInString(statusVal))
+		}
+
+		fields := make([]any, 0, 26)
+		for i := 0; i < 26; i++ {
+			fields = append(fields, map[string]any{"name": fmt.Sprintf("F%d", i), "value": "v", "inline": true})
+		}
+		embeds := updatedEmbeds(&interactionMessage{
+			Embeds: []map[string]any{{"title": "Review", "fields": fields}},
+		}, "Freigegeben von @alice", 0x57F287)
+		gotFields, ok := embeds[0]["fields"].([]any)
+		if !ok || len(gotFields) != 25 {
+			t.Fatalf("expected 25 fields max, got %d", len(gotFields))
+		}
+		last := gotFields[24].(map[string]any)
+		if last["name"] != "Status" {
+			t.Fatalf("expected last field to be Status, got %v", last)
+		}
+	})
+
+	t.Run("redactConfigSecrets redacts uppercase and lowercase public key hex", func(t *testing.T) {
+		cfg := RuntimeConfig{PublicKey: strings.ToUpper(pubHex)}
+		out := redactConfigSecrets("err upper="+strings.ToUpper(pubHex)+" lower="+strings.ToLower(pubHex), cfg)
+		if strings.Contains(strings.ToLower(out), strings.ToLower(pubHex)) {
+			t.Fatalf("public key hex leaked: %s", out)
+		}
+	})
+
+	t.Run("SyncCommands rejects invalid snowflakes before registrar call", func(t *testing.T) {
+		reg := &fakeCommandRegistrar{}
+		for _, bad := range []string{"../evil", "123/456", "abc", strings.Repeat("1", 33)} {
+			if _, _, err := SyncCommands(context.Background(), reg, bad, ""); err == nil {
+				t.Fatalf("expected error for invalid appID %q", bad)
+			}
+			if _, _, err := SyncCommands(context.Background(), reg, "12345", bad); err == nil {
+				t.Fatalf("expected error for invalid guildID %q", bad)
+			}
+		}
+		if reg.globalCalled || reg.guildCalled {
+			t.Fatalf("registrar must not be called for invalid snowflakes")
+		}
+	})
+}

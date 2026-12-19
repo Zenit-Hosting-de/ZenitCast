@@ -166,8 +166,8 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 		provider := strings.TrimSpace(row.Provider)
 
 		report.TotalPosts++
-		report.TotalImpressions += row.Impressions
-		report.TotalEngagements += eng
+		report.TotalImpressions = satAdd(report.TotalImpressions, row.Impressions)
+		report.TotalEngagements = satAdd(report.TotalEngagements, eng)
 		totalScore += score
 
 		scored = append(scored, scoredPost{
@@ -518,8 +518,8 @@ func addGroup[K comparable](groups map[K]*groupAccum, key K, impressions, engage
 		g.ratePosts++
 		g.rateSum += rate
 	}
-	g.impressions += impressions
-	g.engagements += engagements
+	g.impressions = satAdd(g.impressions, impressions)
+	g.engagements = satAdd(g.engagements, engagements)
 	g.scoreSum += score
 }
 
@@ -574,7 +574,17 @@ func clampInsightsTopLimit(limit int) int {
 }
 
 func postEngagements(row domain.PostMetricRow) int64 {
-	return row.Likes + row.Comments + row.Shares + row.Clicks
+	return satAdd(satAdd(satAdd(row.Likes, row.Comments), row.Shares), row.Clicks)
+}
+
+func satAdd(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
 }
 
 func postScore(row domain.PostMetricRow) float64 {

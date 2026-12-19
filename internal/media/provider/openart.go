@@ -299,9 +299,13 @@ func (p *OpenArt) resolveMediaResponse(ctx context.Context, baseURL, statusPrefi
 		return nil, "", newProviderError(p.ID(), 0, "response missing media output and task id", ErrInvalidResponse, secrets...)
 	}
 	pollURL = resolveURL(baseURL, pollURL)
+	var pollHeaders map[string]string
+	if sameOrigin(baseURL, pollURL) {
+		pollHeaders = p.headers()
+	}
 
 	finalEnv, err := pollOperation(ctx, p.poll, func(ctx context.Context) (openArtEnvelope, bool, error) {
-		body, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodGet, pollURL, p.headers(), nil, DefaultMaxResponseBytes, secrets...)
+		body, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodGet, pollURL, pollHeaders, nil, DefaultMaxResponseBytes, secrets...)
 		if err != nil {
 			return openArtEnvelope{}, false, err
 		}

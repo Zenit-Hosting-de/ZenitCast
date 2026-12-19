@@ -832,9 +832,17 @@ func (s *Service) HandleDrafts(ctx context.Context, job domain.LLMJob, res jobs.
 				if fresh, err := s.draftLink(*post, corr.Platform, now); err == nil {
 					for i := range drafts {
 						drafts[i].LinkURL = fresh
+						drafts[i].Warnings = s.ValidateWithOptions(ctx, &drafts[i], ValidateOptions{LocalOnly: true, SkipStore: true, Post: post})
 					}
 				}
-			} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			} else if errors.Is(err, store.ErrNotFound) {
+				if fresh, err := s.draftLink(*post, corr.Platform, nil); err == nil {
+					for i := range drafts {
+						drafts[i].LinkURL = fresh
+						drafts[i].Warnings = s.ValidateWithOptions(ctx, &drafts[i], ValidateOptions{LocalOnly: true, SkipStore: true, Post: post})
+					}
+				}
+			} else if err != nil {
 				return err
 			}
 		}
@@ -1095,6 +1103,8 @@ func (s *Service) HandleRewrite(ctx context.Context, job domain.LLMJob, res jobs
 	if p, err := s.st.GetPost(ctx, d.PostID); err == nil {
 		post = p
 		targetURL = p.TargetURL
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
 	}
 	next := *d
 	next.Text = s.cleanText(ans.Text, targetURL, d.LinkURL)
@@ -1202,7 +1212,7 @@ func equalStrings(a, b []string) bool {
 // validURL reports whether s is an absolute http(s) URL.
 func validURL(s string) bool {
 	u, err := url.Parse(s)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
 }
 
 // Compile-time checks of the collaborators used in production.

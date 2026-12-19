@@ -664,4 +664,24 @@ func TestMediaBrandStyleValidation(t *testing.T) {
 			t.Errorf("missing semantic path %q in %v", p, fieldPaths(err))
 		}
 	}
+
+	for _, bad := range []string{
+		"http://:8080/api",
+		"https:///path",
+		"https://example.com/has space",
+		"https://user:pass@example.com/api",
+		"https://token@example.com/api",
+	} {
+		if isValidHTTPURL(bad) {
+			t.Errorf("isValidHTTPURL(%q) = true, want false", bad)
+		}
+	}
+	for _, good := range []string{
+		"https://api.example.com/v1",
+		"http://localhost:8080/mcp",
+	} {
+		if !isValidHTTPURL(good) {
+			t.Errorf("isValidHTTPURL(%q) = false, want true", good)
+		}
+	}
 }

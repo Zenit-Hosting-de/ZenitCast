@@ -47,10 +47,13 @@ func VerifySignature(pubKey ed25519.PublicKey, signatureHex, timestamp string, r
 		return fmt.Errorf("%w: invalid public key length", ErrInvalidSignature)
 	}
 
-	sigStr := strings.TrimSpace(signatureHex)
-	tsStr := strings.TrimSpace(timestamp)
-	if sigStr == "" || tsStr == "" {
+	sigStr := signatureHex
+	tsStr := timestamp
+	if strings.TrimSpace(sigStr) == "" || strings.TrimSpace(tsStr) == "" {
 		return ErrMissingSignature
+	}
+	if sigStr != strings.TrimSpace(sigStr) || tsStr != strings.TrimSpace(tsStr) {
+		return ErrInvalidSignature
 	}
 
 	if len(sigStr) != ed25519.SignatureSize*2 {
@@ -61,6 +64,9 @@ func VerifySignature(pubKey ed25519.PublicKey, signatureHex, timestamp string, r
 		return fmt.Errorf("%w: malformed signature hex", ErrInvalidSignature)
 	}
 
+	if !isAllASCIIDigits(tsStr) {
+		return fmt.Errorf("%w: invalid timestamp format", ErrStaleTimestamp)
+	}
 	unixTS, err := strconv.ParseInt(tsStr, 10, 64)
 	if err != nil {
 		return fmt.Errorf("%w: invalid timestamp format", ErrStaleTimestamp)
@@ -78,4 +84,16 @@ func VerifySignature(pubKey ed25519.PublicKey, signatureHex, timestamp string, r
 		return ErrInvalidSignature
 	}
 	return nil
+}
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

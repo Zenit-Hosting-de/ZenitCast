@@ -323,6 +323,15 @@ func TestValidationMessagesAndCommandChecks(t *testing.T) {
 		{"override bypass mode with registry", withPresets, KeyLLM,
 			`{"adapters":{"claude":{"preset":"claude","override":{"invoke":{"args":["--permission-mode=bypassPermissions"]}}}}}`,
 			"adapters.claude", "nicht erlaubt"},
+		{"override unicode-escaped dangerous flag without registry", noPresets, KeyLLM,
+			`{"adapters":{"claude":{"preset":"claude","override":{"invoke":{"args":["\u002d\u002ddangerously-skip-permissions"]}}}}}`,
+			"adapters.claude.override", "--dangerously-skip-permissions"},
+		{"override unicode-escaped bypass mode without registry", noPresets, KeyLLM,
+			`{"adapters":{"claude":{"preset":"claude","override":{"invoke":{"args":["--permission-mode","bypass\u0050ermissions"]}}}}}`,
+			"adapters.claude.override", "bypassPermissions"},
+		{"override unicode-escaped bypass mode with registry copy", withPresets, KeyLLM,
+			`{"adapters":{"claude":{"preset":"claude","override":{"invoke":{"args":["--permission-mode=bypass\u0050ermissions"]}}}}}`,
+			"adapters.claude", "„bypassPermissions“ ist nicht erlaubt."},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

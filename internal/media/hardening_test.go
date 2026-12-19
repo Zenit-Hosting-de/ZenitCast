@@ -3,12 +3,14 @@ package media
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -774,4 +776,131 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestLocalStorageErrorNonLeakOfRoot(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	local, err := NewLocalStorage(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Force a real OS error in Put by creating a directory where the target file goes.
+	conflictKey := "drafts/conflict/file.png"
+	conflictPath := filepath.Join(local.root, "drafts", "conflict", "file.png")
+	if err := os.MkdirAll(conflictPath, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	_, putErr := local.Put(ctx, conflictKey, domain.MediaKindImage, testPNGBytes(t))
+	if putErr == nil {
+		t.Fatal("expected Put error when target is a directory")
+	}
+	if strings.Contains(putErr.Error(), local.root) || strings.Contains(putErr.Error(), tmpDir) {
+		t.Fatalf("LocalStorage.Put error leaked storage root: %q", putErr.Error())
+	}
+
+	// sanitizeErr preserves errors.Is matching without exposing root.
+	raw := &os.PathError{Op: "open", Path: filepath.Join(local.root, "secret.png"), Err: os.ErrPermission}
+	sanitized := local.sanitizeErr("open local object", raw)
+	if !errors.Is(sanitized, os.ErrPermission) {
+		t.Fatalf("expected errors.Is(sanitized, os.ErrPermission), got %v", sanitized)
+	}
+	if strings.Contains(sanitized.Error(), local.root) || strings.Contains(sanitized.Error(), tmpDir) {
+		t.Fatalf("sanitizeErr leaked storage root: %q", sanitized.Error())
+	}
+	if errors.Unwrap(sanitized) != nil {
+		t.Fatalf("expected redactedError not to expose raw error via Unwrap")
+	}
+
+	// Service.TestStorage local probe does not leak ls.root if the dir is removed.
+	probeDir := t.TempDir()
+	probeStore, err := NewLocalStorage(probeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(probeStore.root); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ServiceOptions{Storage: probeStore})
+	t.Cleanup(func() { _ = svc.Close() })
+	res, probeErr := svc.TestStorage(ctx)
+	if probeErr == nil || res.OK {
+		t.Fatalf("expected TestStorage failure on missing root, got res=%+v err=%v", res, probeErr)
+	}
+	if strings.Contains(probeErr.Error(), probeStore.root) || strings.Contains(res.Message, probeStore.root) {
+		t.Fatalf("TestStorage leaked storage root: err=%q msg=%q", probeErr.Error(), res.Message)
+	}
+}
+
+func TestInspectMediaBombBypassGuards(t *testing.T) {
+	// PNG with non-standard IHDR length > 13 must still be rejected for huge dims.
+	badPNG := makeValidPNG(20000, 20000)
+	binary.BigEndian.PutUint32(badPNG[8:12], 14)
+	if _, err := InspectMedia(badPNG); !errors.Is(err, ErrUnsafeMedia) {
+		t.Fatalf("expected ErrUnsafeMedia for PNG with IHDR len=14 and 20000x20000 dims, got %v", err)
+	}
+
+	// WebP with benign 1x1 VP8X followed by oversized VP8L chunk must be rejected.
+	var webp bytes.Buffer
+	vp8xPayload := make([]byte, 10)
+	vp8lPayload := make([]byte, 5)
+	vp8lPayload[0] = 0x2f
+	// 16384x16384 = 268,435,456 pixels (> MaxImagePixels 100,000,000).
+	bits := uint32(16384-1) | (uint32(16384-1) << 14)
+	binary.LittleEndian.PutUint32(vp8lPayload[1:5], bits)
+
+	webp.WriteString("RIFF")
+	_ = binary.Write(&webp, binary.LittleEndian, uint32(4+8+len(vp8xPayload)+8+len(vp8lPayload)))
+	webp.WriteString("WEBP")
+	webp.WriteString("VP8X")
+	_ = binary.Write(&webp, binary.LittleEndian, uint32(len(vp8xPayload)))
+	webp.Write(vp8xPayload)
+	webp.WriteString("VP8L")
+	_ = binary.Write(&webp, binary.LittleEndian, uint32(len(vp8lPayload)))
+	webp.Write(vp8lPayload)
+
+	if _, err := InspectMedia(webp.Bytes()); !errors.Is(err, ErrUnsafeMedia) {
+		t.Fatalf("expected ErrUnsafeMedia for WebP VP8X(1x1)+VP8L(16384x16384), got %v", err)
+	}
+}
+
+func TestS3BucketValidationAndEnhancedRedaction(t *testing.T) {
+	creds := S3Credentials{
+		AccessKeyID:     "TESTKEYEXAMPLE01",
+		SecretAccessKey: "sec value+with/chars=1!",
+		SessionToken:    "sess token+abc=9",
+	}
+
+	for _, badBucket := range []string{"evil:80", "evil@host", "bucket?q=1", "bucket#frag", "bad%2fbucket", "[::1]"} {
+		_, err := NewS3Storage(S3Config{
+			Endpoint:    "https://s3.example.test",
+			Region:      "eu-central-1",
+			Bucket:      badBucket,
+			Credentials: creds,
+		})
+		if !errors.Is(err, ErrInvalidMedia) {
+			t.Fatalf("expected ErrInvalidMedia for bucket %q, got %v", badBucket, err)
+		}
+	}
+
+	raw := strings.Join([]string{
+		"sigv4enc=" + awsURIEncode(creds.SecretAccessKey, false),
+		"x-amz-security-token=" + creds.SessionToken,
+		"<SecretAccessKey>RAWSECRETPLACEHOLDER</SecretAccessKey>",
+		"<SessionToken>RAWSESSIONPLACEHOLDER</SessionToken>",
+		"<SecurityToken>RAWSECURITYPLACEHOLDER</SecurityToken>",
+	}, "\n")
+	out := redactS3(raw, creds)
+	for _, needle := range []string{
+		awsURIEncode(creds.SecretAccessKey, false),
+		creds.SessionToken,
+		"RAWSECRETPLACEHOLDER",
+		"RAWSESSIONPLACEHOLDER",
+		"RAWSECURITYPLACEHOLDER",
+	} {
+		if strings.Contains(out, needle) {
+			t.Fatalf("redactS3 leaked %q in:\n%s", needle, out)
+		}
+	}
 }

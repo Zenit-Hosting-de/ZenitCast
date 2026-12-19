@@ -119,7 +119,7 @@ func NewS3Storage(cfg S3Config) (*S3Storage, error) {
 	if bucket == "" {
 		return nil, errors.New("media: s3 bucket is required")
 	}
-	if strings.ContainsAny(bucket, "/\\\x00 \t\r\n") || bucket == "." || bucket == ".." {
+	if strings.ContainsAny(bucket, "/\\\x00 \t\r\n:@?#[]%") || bucket == "." || bucket == ".." {
 		return nil, fmt.Errorf("%w: invalid s3 bucket name", ErrInvalidMedia)
 	}
 
@@ -295,7 +295,7 @@ func (s *S3Storage) Open(ctx context.Context, key string) (io.ReadSeekCloser, os
 func (s *S3Storage) spillToTempFile(r io.Reader, name string, modTime time.Time, maxBytes int64) (io.ReadSeekCloser, os.FileInfo, error) {
 	tmp, err := os.CreateTemp("", "zenitcast-s3-*")
 	if err != nil {
-		return nil, nil, fmt.Errorf("media: s3 create temp file: %w", err)
+		return nil, nil, errors.New("media: s3 create temp file failed")
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -308,13 +308,13 @@ func (s *S3Storage) spillToTempFile(r io.Reader, name string, modTime time.Time,
 
 	written, err := io.Copy(tmp, io.LimitReader(r, maxBytes+1))
 	if err != nil {
-		return nil, nil, fmt.Errorf("media: s3 buffer temp file: %s", redactS3(err.Error(), s.creds))
+		return nil, nil, fmt.Errorf("media: s3 buffer temp file: %s", redactS3(strings.ReplaceAll(err.Error(), tmpPath, "<tmp>"), s.creds))
 	}
 	if written > maxBytes {
 		return nil, nil, fmt.Errorf("%w: exceeds read limit of %d bytes", ErrTooLarge, maxBytes)
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		return nil, nil, fmt.Errorf("media: s3 seek temp file: %w", err)
+		return nil, nil, errors.New("media: s3 seek temp file failed")
 	}
 	cleanup = false
 	info := s3FileInfo{

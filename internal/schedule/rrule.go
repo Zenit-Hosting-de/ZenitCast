@@ -31,6 +31,9 @@ var ErrRuleTooDense = errors.New("schedule: recurrence rule yields too many occu
 // are given explicitly (explicit values win). Occurrences keep their wall
 // clock time across DST changes because they are computed in loc.
 func BuildRecurrence(rule string, start time.Time, loc *time.Location, until *time.Time, maxCount *int) (domain.Recurrence, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
 	rule = strings.TrimSpace(rule)
 	if rule == "" {
 		return domain.Recurrence{}, fmt.Errorf("%w: empty", ErrInvalidRule)
@@ -88,6 +91,9 @@ func maxPerDay(opt *rrule.ROption) int {
 	}
 	per := func(n int) int { // steps of INTERVAL that fit into n units
 		i := max(opt.Interval, 1)
+		if i >= n {
+			return 1
+		}
 		return (n + i - 1) / i
 	}
 	h, m, s := distinct(opt.Byhour), distinct(opt.Byminute), distinct(opt.Bysecond)

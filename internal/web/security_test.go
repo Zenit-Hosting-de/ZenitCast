@@ -226,3 +226,60 @@ func TestSecurityHeadersAndOriginChecks(t *testing.T) {
 		t.Fatalf("same-origin websocket: %d %s", c, body)
 	}
 }
+
+func TestCSRFExemptStrictness(t *testing.T) {
+	checked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})
+	plain := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	h := csrfExempt(checked, plain)
+	cases := []struct {
+		method string
+		path   string
+		exempt bool
+	}{
+		{http.MethodPost, "/api/auth/login", true},
+		{http.MethodPost, "/api/setup", true},
+		{http.MethodPost, "/api/discord/interactions", true},
+		{http.MethodGet, "/api/auth/login", false},
+		{http.MethodPut, "/api/auth/login", false},
+		{http.MethodPost, "/api/auth/login/", false},
+		{http.MethodPost, "/api/setup/", false},
+		{http.MethodGet, "/api/discord/interactions", false},
+		{http.MethodPost, "/api/discord/interactions/", false},
+		{http.MethodPost, "/api/auth/logout", false},
+		{http.MethodPost, "/api/auth/password", false},
+		{http.MethodPut, "/api/discord/bot/config", false},
+		{http.MethodPost, "/api/discord/bot/test", false},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		want := http.StatusForbidden
+		if tc.exempt {
+			want = http.StatusOK
+		}
+		if rec.Code != want {
+			t.Errorf("%s %s: got %d, want %d (exempt=%v)", tc.method, tc.path, rec.Code, want, tc.exempt)
+		}
+	}
+}
+
+func TestWorkerHandlerSecurityHeaders(t *testing.T) {
+	h := WorkerHandler(nil, nil)
+	for _, path := range []string{"/healthz", "/unknown"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		hdr := rec.Header()
+		if hdr.Get("X-Content-Type-Options") != "nosniff" ||
+			hdr.Get("X-Frame-Options") != "DENY" ||
+			hdr.Get("Referrer-Policy") != "same-origin" ||
+			hdr.Get("Permissions-Policy") != permissionsPolicy ||
+			hdr.Get("Content-Security-Policy") != apiCSP ||
+			hdr.Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s missing security headers: %v", path, hdr)
+		}
+	}
+}

@@ -69,6 +69,9 @@ func HashPassword(password string, p Argon2Params) (string, error) {
 	if p.SaltLength == 0 {
 		p = DefaultArgon2Params
 	}
+	if p.Memory == 0 || p.Iterations == 0 || p.Parallelism == 0 || p.KeyLength == 0 {
+		return "", errors.New("auth: invalid argon2 parameters")
+	}
 	salt := make([]byte, p.SaltLength)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
@@ -116,6 +119,9 @@ func NeedsRehash(encoded string, p Argon2Params) bool {
 
 func decodeHash(encoded string) (Argon2Params, []byte, []byte, error) {
 	var p Argon2Params
+	if strings.ContainsAny(encoded, "\r\n") {
+		return p, nil, nil, ErrInvalidHash
+	}
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
 		return p, nil, nil, ErrInvalidHash
@@ -132,13 +138,13 @@ func decodeHash(encoded string) (Argon2Params, []byte, []byte, error) {
 	if p.Memory == 0 || p.Iterations == 0 || p.Parallelism == 0 || p.Memory > 4*1024*1024 || p.Iterations > 100 {
 		return p, nil, nil, ErrInvalidHash
 	}
-	b64 := base64.RawStdEncoding
+	b64 := base64.RawStdEncoding.Strict()
 	salt, err := b64.DecodeString(parts[4])
-	if err != nil || len(salt) < 8 {
+	if err != nil || len(salt) < 8 || len(salt) > 1024 {
 		return p, nil, nil, ErrInvalidHash
 	}
 	key, err := b64.DecodeString(parts[5])
-	if err != nil || len(key) < 16 {
+	if err != nil || len(key) < 16 || len(key) > 1024 {
 		return p, nil, nil, ErrInvalidHash
 	}
 	p.SaltLength, p.KeyLength = uint32(len(salt)), uint32(len(key))

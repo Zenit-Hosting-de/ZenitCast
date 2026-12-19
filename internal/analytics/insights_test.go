@@ -687,3 +687,36 @@ func TestAnalyzePosts_MixedImpressionsWithinSamePlatformAndTinyUplift(t *testing
 		t.Fatalf("did not expect misleading '0 %% höher' uplift message: %v", tiny.Recommendations)
 	}
 }
+
+func TestAnalyzePosts_ExtremeCountsSaturateWithoutWrap(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	rows := []domain.PostMetricRow{
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   now.Add(-time.Hour),
+			Impressions:   math.MaxInt64,
+			Likes:         math.MaxInt64,
+			Comments:      100,
+			Shares:        50,
+			Clicks:        25,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   now.Add(-2 * time.Hour),
+			Impressions:   1000,
+			Likes:         10,
+		},
+	}
+	report := AnalyzePosts(rows, 30, "", 10, now)
+	if report.TotalImpressions != math.MaxInt64 {
+		t.Fatalf("TotalImpressions = %d, want math.MaxInt64", report.TotalImpressions)
+	}
+	if report.TotalEngagements != math.MaxInt64 {
+		t.Fatalf("TotalEngagements = %d, want math.MaxInt64", report.TotalEngagements)
+	}
+	if report.ByPlatform[0].Engagements != math.MaxInt64 || report.ByPlatform[0].Impressions != math.MaxInt64 {
+		t.Fatalf("platform group totals wrapped: %+v", report.ByPlatform[0])
+	}
+}

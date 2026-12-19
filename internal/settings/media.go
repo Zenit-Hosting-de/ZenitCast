@@ -409,6 +409,9 @@ func (c MediaConfig) Retention() time.Duration {
 }
 
 func isValidHTTPURL(raw string) bool {
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return false
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return false
@@ -416,5 +419,8 @@ func isValidHTTPURL(raw string) bool {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return false
 	}
-	return u.Host != ""
+	if u.User != nil {
+		return false
+	}
+	return u.Hostname() != ""
 }
