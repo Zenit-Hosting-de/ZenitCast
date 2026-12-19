@@ -228,7 +228,16 @@ jobs:
           version: "2026.2.2"
           install-go: false
       - name: go test
-        run: go test -race -count=1 -coverprofile=coverage.out ./...
+        run: |
+          set +e
+          go test -race -count=1 -coverprofile=coverage.out ./... 2>&1 | tee /tmp/go-test.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -E '(^--- FAIL:|^FAIL[[:space:]]|WARNING: DATA RACE|^panic:|_test\.go:[0-9]+:)' /tmp/go-test.log | head -n 30 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+          fi
+          exit "$rc"
       - name: go build
         run: CGO_ENABLED=0 go build -trimpath -o bin/zenitcast ./cmd/zenitcast
 
