@@ -485,6 +485,9 @@ function formatExtraMediaCount(count: number): string {
                   <span class="dp-thread-title">{{ trimmedThreadTitle() }}</span>
                 } @else {
                   <span class="dp-empty">Thread-Titel fehlt</span>
+                  <z-badge status="neutral" data-testid="discord-auto-title-hint">
+                    Auto-Titel aus Beitragstext
+                  </z-badge>
                 }
                 @if (selectedTags().length > 0) {
                   <div class="dp-thread-tags" aria-label="Gewählte Forum-Tags">
@@ -858,7 +861,7 @@ function formatExtraMediaCount(count: number): string {
               [for]="threadInputId"
               [hint]="
                 channelType() === 'forum'
-                  ? 'Pflichtfeld für übersichtliche Forum-Beiträge (max. 100 Zeichen).'
+                  ? 'Pflichtfeld für übersichtliche Forum-Beiträge (max. 100 Zeichen). Ohne Eingabe: Auto-Titel aus Beitragstext.'
                   : 'Optionaler Titel für den automatisch erstellten Thread (max. 100 Zeichen).'
               "
               [error]="

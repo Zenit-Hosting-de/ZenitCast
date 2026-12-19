@@ -7,7 +7,7 @@ import { FETCH } from '../core/api-client';
 import { Role, User } from '../core/models';
 import { Session } from '../core/session';
 import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
-import { CampaignDialog, CampaignsPage } from './campaigns';
+import { CampaignDialog, CampaignsPage, buildCampaignReportCsv, csvCell } from './campaigns';
 
 const editor: User = {
   id: 'u1',
@@ -644,5 +644,327 @@ describe('CampaignsPage actions', () => {
     expect(externalLinks.length).toBe(1);
     expect(externalLinks[0].getAttribute('href')).toBe('https://mastodon.example/@zenit/1');
     expect(externalLinks[0].getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('renders accessible platform share progress bars and guards 0, NaN, and Infinity', async () => {
+    const el = await setup({
+      campaign,
+      byPlatform: [
+        {
+          platform: 'mastodon',
+          posts: 2,
+          impressions: 1500,
+          clicks: 30,
+          likes: 5,
+          shares: 2,
+          comments: 1,
+        },
+        {
+          platform: 'discord',
+          posts: 1,
+          impressions: 500,
+          clicks: 0,
+          likes: 0,
+          shares: 0,
+          comments: 0,
+        },
+      ],
+      posts: [],
+    });
+    const bars = [...el.querySelectorAll('[role="progressbar"]')];
+    expect(bars.length).toBe(2);
+    expect(bars[0].getAttribute('aria-label')).toContain('Mastodon');
+    expect(bars[0].getAttribute('aria-valuemin')).toBe('0');
+    expect(bars[0].getAttribute('aria-valuemax')).toBe('100');
+    expect(bars[0].getAttribute('aria-valuenow')).toBe('75');
+    expect(bars[0].getAttribute('aria-valuetext')).toBe('75\u00a0%');
+    expect((bars[0].firstElementChild as HTMLElement).style.width).toBe('75%');
+    expect(bars[1].getAttribute('aria-label')).toContain('Discord');
+    expect(bars[1].getAttribute('aria-valuenow')).toBe('25');
+    expect((bars[1].firstElementChild as HTMLElement).style.width).toBe('25%');
+
+    TestBed.resetTestingModule();
+    const zeroEl = await setup({
+      campaign,
+      byPlatform: [
+        {
+          platform: 'mastodon',
+          posts: 1,
+          impressions: 0,
+          clicks: Number.NaN,
+          likes: Number.POSITIVE_INFINITY,
+          shares: 0,
+          comments: 0,
+        },
+        {
+          platform: 'bluesky',
+          posts: 1,
+          impressions: Number.NaN,
+          clicks: 0,
+          likes: 0,
+          shares: 0,
+          comments: 0,
+        },
+      ],
+      posts: [],
+    });
+    const zeroBars = [...zeroEl.querySelectorAll('[role="progressbar"]')];
+    expect(zeroBars.length).toBe(2);
+    for (const bar of zeroBars) {
+      expect(bar.getAttribute('aria-valuenow')).toBe('0');
+      expect(bar.getAttribute('aria-valuetext')).toBe('–');
+      expect((bar.firstElementChild as HTMLElement).style.width).toBe('0%');
+    }
+  });
+
+  it('filters campaigns via the Kampagnen-Phase quick-filter in sync with search and status', async () => {
+    const now = Date.now();
+    const day = 86_400_000;
+    const running = {
+      id: 'c1',
+      slug: 'winter',
+      name: 'Winter',
+      description: '',
+      active: true,
+    };
+    const planned = {
+      id: 'c2',
+      slug: 'sommer',
+      name: 'Sommer',
+      description: '',
+      startsAt: new Date(now + 7 * day).toISOString(),
+      active: true,
+    };
+    const ended = {
+      id: 'c3',
+      slug: 'herbst',
+      name: 'Herbst',
+      description: '',
+      endsAt: new Date(now - 7 * day).toISOString(),
+      active: true,
+    };
+    const paused = {
+      id: 'c4',
+      slug: 'fruehling',
+      name: 'Frühling',
+      description: '',
+      active: false,
+    };
+    const fake = fakeFetch({
+      'GET /api/campaigns': () => jsonResponse([running, planned, ended, paused]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(editor);
+    const fixture = TestBed.createComponent(CampaignsPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+
+    const seg = el.querySelector('z-segment');
+    const segButtons = () => [...(seg?.querySelectorAll('button') ?? [])];
+    expect(segButtons().map((b) => b.textContent?.trim())).toEqual([
+      'Alle',
+      'Aktiv',
+      'Geplant',
+      'Abgeschlossen',
+    ]);
+    const clickSeg = async (label: string) => {
+      segButtons()
+        .find((b) => b.textContent?.trim() === label)!
+        .click();
+      await settle(fixture);
+    };
+    const status = el.querySelector('p[role="status"][aria-live="polite"]');
+    const select = el.querySelector('#campaigns-status') as HTMLSelectElement;
+    const rowsText = () =>
+      [...el.querySelectorAll('tbody th[scope="row"]')].map((r) => r.textContent?.trim());
+
+    await clickSeg('Aktiv');
+    expect(rowsText()).toEqual(['Winter']);
+    expect(select.value).toBe('running');
+    expect(status?.textContent?.trim()).toBe('1 von 4 Kampagnen');
+
+    await clickSeg('Geplant');
+    expect(rowsText()).toEqual(['Sommer']);
+    expect(select.value).toBe('planned');
+
+    await clickSeg('Abgeschlossen');
+    expect(rowsText()).toEqual(['Herbst']);
+    expect(select.value).toBe('ended');
+
+    // Selecting Paused in status dropdown leaves all quick-filter options unpressed
+    select.value = 'paused';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(rowsText()).toEqual(['Frühling']);
+    expect(segButtons().every((b) => b.getAttribute('aria-pressed') === 'false')).toBe(true);
+
+    // Combine with search query
+    const search = el.querySelector('#campaigns-search') as HTMLInputElement;
+    search.value = 'winter';
+    search.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(rowsText()).toEqual([]);
+    expect(el.textContent).toContain('Keine Kampagne passt zum Filter');
+
+    // Reset clears search, status, and quick-filter
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Filter zurücksetzen')!
+      .click();
+    await settle(fixture);
+    expect(rowsText()).toEqual(['Winter', 'Sommer', 'Herbst', 'Frühling']);
+    expect(select.value).toBe('all');
+    expect(segButtons()[0].getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('neutralizes formula injection and applies RFC-4180 quoting in csvCell', () => {
+    expect(csvCell('=SUM(A1:A2)')).toBe(`"'=SUM(A1:A2)"`);
+    expect(csvCell('+1+2')).toBe(`"'+1+2"`);
+    expect(csvCell('-cmd|/c calc')).toBe(`"'-cmd|/c calc"`);
+    expect(csvCell('@HYPERLINK("https://evil.example")')).toBe(
+      `"'@HYPERLINK(""https://evil.example"")"`,
+    );
+    expect(csvCell('\tformula')).toBe(`"'\tformula"`);
+    expect(csvCell('\rformula')).toBe(`"'\rformula"`);
+    expect(csvCell('Hallo, "Welt"\nZeile 2')).toBe(`"Hallo, ""Welt""\nZeile 2"`);
+    expect(csvCell(Number.NaN)).toBe('""');
+    expect(csvCell(Number.POSITIVE_INFINITY)).toBe('""');
+    expect(csvCell(null)).toBe('""');
+    expect(csvCell(42)).toBe('"42"');
+  });
+
+  it('builds a UTF-8 BOM formula-safe CSV report and downloads it with live-region feedback', async () => {
+    let capturedBlob: Blob | undefined;
+    let downloadedName = '';
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      capturedBlob = blob as Blob;
+      return 'blob:report';
+    });
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloadedName = this.download;
+      });
+    try {
+      const dangerousCampaign = { ...campaign, name: '=Winter "2026"' };
+      const report = {
+        campaign: dangerousCampaign,
+        byPlatform: [
+          {
+            platform: 'mastodon',
+            posts: 1,
+            impressions: 100,
+            clicks: 5,
+            likes: 2,
+            shares: 1,
+            comments: 0,
+          },
+        ],
+        posts: [
+          {
+            publication: {
+              id: 'p1',
+              scheduleEntryId: 's1',
+              draftId: 'd1',
+              accountId: 'a1',
+              platform: 'mastodon',
+              status: 'PUBLISHED' as const,
+              externalUrl: 'javascript:alert(1)',
+              attempts: 1,
+              createdAt: '2026-12-01T10:00:00Z',
+              publishedAt: '2026-12-01T10:00:00Z',
+            },
+            draftText: '+CMD|calc, "test"',
+            ideaTitle: '',
+            metrics: {
+              fetchedAt: '2026-12-01T11:00:00Z',
+              impressions: Number.NaN,
+              clicks: 5,
+              likes: 2,
+              shares: 1,
+              comments: 0,
+            },
+          },
+        ],
+        totalPosts: 1,
+        offset: 0,
+        limit: 50,
+      };
+
+      const built = buildCampaignReportCsv(dangerousCampaign, report);
+      expect(built.startsWith('\uFEFF')).toBe(true);
+      expect(built).toContain(`"'=Winter ""2026"""`);
+      expect(built).toContain(`"'+CMD|calc, ""test"""`);
+      expect(built).not.toContain('javascript:alert');
+      expect(built).not.toContain('NaN');
+      expect(built).toContain('\r\n');
+
+      const fake = fakeFetch({
+        'GET /api/campaigns': () => jsonResponse([dangerousCampaign]),
+        'GET /api/campaigns/c1/report': () => jsonResponse(report),
+      });
+      TestBed.configureTestingModule({
+        providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+      });
+      TestBed.inject(Session).user.set(editor);
+      const fixture = TestBed.createComponent(CampaignsPage);
+      await settle(fixture);
+      const el = fixture.nativeElement as HTMLElement;
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.includes('Auswertung'))!
+        .click();
+      await settle(fixture);
+
+      const exportBtn = [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Bericht als CSV',
+      )!;
+      expect(exportBtn.disabled).toBe(false);
+
+      vi.useFakeTimers();
+      exportBtn.click();
+      fixture.detectChanges();
+
+      expect(createUrl).toHaveBeenCalledTimes(1);
+      expect(capturedBlob?.type).toBe('text/csv;charset=utf-8;');
+      expect(downloadedName).toBe('kampagne-winter-bericht.csv');
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+
+      const liveRegion = el.querySelector('span[role="status"][aria-live="polite"]');
+      expect(liveRegion?.textContent?.trim()).toBe('Bericht für =Winter "2026" als CSV exportiert.');
+
+      vi.advanceTimersByTime(1000);
+      expect(revokeUrl).toHaveBeenCalledWith('blob:report');
+    } finally {
+      vi.useRealTimers();
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      clickSpy.mockRestore();
+    }
+  });
+
+  it('disables the CSV export button while the report failed to load', async () => {
+    const fake = fakeFetch({
+      'GET /api/campaigns': () => jsonResponse([campaign]),
+      'GET /api/campaigns/c1/report': () =>
+        jsonResponse({ error: { code: 'internal', message: 'Boom.' } }, 500),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(editor);
+    const fixture = TestBed.createComponent(CampaignsPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.includes('Auswertung'))!
+      .click();
+    await settle(fixture);
+
+    const exportBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Bericht als CSV',
+    )!;
+    expect(exportBtn.disabled).toBe(true);
   });
 });

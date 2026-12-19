@@ -72,6 +72,14 @@ const CHANNEL_TYPE_LABEL: Record<DiscordChannelType, string> = {
 
 const DISCORD_DEV_PORTAL_URL = 'https://discord.com/developers/applications';
 
+const SLASH_COMMANDS: readonly { command: string; description: string }[] = [
+  { command: '/zenitcast status', description: 'Ideen, Review, geplante Beiträge & Autopilot' },
+  { command: '/zenitcast queue', description: 'Bis zu 5 Entwürfe, die auf Freigabe warten' },
+  { command: '/zenitcast next', description: 'Die nächsten 5 geplanten Veröffentlichungen' },
+  { command: '/zenitcast idea', description: 'Neue Content-Idee mit Thema anlegen' },
+  { command: '/zenitcast help', description: 'Kurzübersicht aller ZenitCast-Befehle' },
+];
+
 function safeHttpsUrl(value: string | undefined): string | null {
   if (!value) {
     return null;
@@ -111,6 +119,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
       .dbw-root,
       .dbw-step,
       .dbw-stepper,
+      .dbw-cmd-list,
       .dbw-stack,
       .dbw-channel-list,
       .dbw-empty-state {
@@ -163,11 +172,26 @@ function safeHttpsUrl(value: string | undefined): string | null {
         border-radius: var(--radius-md);
         background: var(--surface-raised);
       }
-      .dbw-stepper {
+      .dbw-stepper,
+      .dbw-cmd-list {
         list-style: none;
         padding: 0;
+      }
+      .dbw-stepper {
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: var(--space-2);
+      }
+      .dbw-cmd-list {
+        gap: var(--space-1);
+      }
+      .dbw-cmd-item {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-1) var(--space-2);
+        align-items: baseline;
+      }
+      .dbw-cmd-item > code {
+        font-family: var(--font-mono);
       }
       .dbw-stepper-item {
         display: flex;
@@ -1148,6 +1172,18 @@ function safeHttpsUrl(value: string | undefined): string | null {
             <div class="dbw-root">
               <div class="dbw-box dbw-stack dbw-g3">
                 <h4 class="dbw-m0 dbw-b dbw-sub">Slash-Commands (/zenitcast)</h4>
+                <ul
+                  class="dbw-cmd-list dbw-m0"
+                  aria-label="Registrierte Slash-Commands"
+                  data-testid="dbw-slash-commands"
+                >
+                  @for (cmd of slashCommands; track cmd.command) {
+                    <li class="dbw-cmd-item dbw-sm">
+                      <code class="dbw-b dbw-wrap">{{ cmd.command }}</code>
+                      <span class="z-muted dbw-wrap">{{ cmd.description }}</span>
+                    </li>
+                  }
+                </ul>
                 <z-segment
                   [options]="syncScopes"
                   [value]="syncScope()"
@@ -1355,6 +1391,7 @@ export class DiscordBotWizard implements OnInit {
   readonly connected = output<PlatformAccount[]>();
 
   protected readonly devPortalUrl = DISCORD_DEV_PORTAL_URL;
+  protected readonly slashCommands = SLASH_COMMANDS;
   protected readonly channelFilters = CHANNEL_FILTERS;
   protected readonly syncScopes = SYNC_SCOPES;
   protected readonly formatDate = formatDateTime;

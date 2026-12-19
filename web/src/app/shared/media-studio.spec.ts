@@ -6,7 +6,7 @@ import { FETCH } from '../core/api-client';
 import { GoogleOAuthStatus, MediaAsset, MediaCapabilities, User } from '../core/models';
 import { Session } from '../core/session';
 import { Responder, emptyResponse, fakeFetch, jsonResponse } from '../core/testing';
-import { MediaStudio } from './media-studio';
+import { MediaStudio, deriveAltFromPrompt, formatAspectRatio } from './media-studio';
 
 const NOW = '2026-12-18T12:00:00Z';
 
@@ -1310,5 +1310,211 @@ describe('MediaStudio', () => {
     await new Promise((r) => setTimeout(r, 0));
     await settle(fixture);
     expect(saveB.disabled).toBe(false);
+  });
+
+  it('computes known and simplified aspect ratios via formatAspectRatio', () => {
+    expect(formatAspectRatio(1024, 1024)).toBe('1:1');
+    expect(formatAspectRatio(1920, 1080)).toBe('16:9');
+    expect(formatAspectRatio(1792, 1024)).toBe('16:9');
+    expect(formatAspectRatio(1080, 1920)).toBe('9:16');
+    expect(formatAspectRatio(1080, 1350)).toBe('4:5');
+    expect(formatAspectRatio(1600, 1200)).toBe('4:3');
+    expect(formatAspectRatio(1500, 1000)).toBe('3:2');
+    expect(formatAspectRatio(1200, 630)).toBe('40:21');
+    expect(formatAspectRatio(800, 400)).toBe('2:1');
+    expect(formatAspectRatio(0, 1080)).toBeNull();
+    expect(formatAspectRatio(1080, -10)).toBeNull();
+    expect(formatAspectRatio(undefined, 1080)).toBeNull();
+    expect(formatAspectRatio(Number.NaN, 100)).toBeNull();
+  });
+
+  it('derives alt-text cleanly from prompts and caps at 200 characters', () => {
+    expect(deriveAltFromPrompt('')).toBe('');
+    expect(deriveAltFromPrompt('   \n\t  ')).toBe('');
+    expect(deriveAltFromPrompt('  Serverraum   im warmen   Licht  ')).toBe(
+      'Serverraum im warmen Licht',
+    );
+    const longPrompt =
+      'Minimalistisches Studiofoto eines modernen Serverschranks mit sanfter Beleuchtung, klaren Linien, ruhiger Farbpalette und viel Freifläche für Typografie im Editorial-Stil, ohne Wasserzeichen oder Logos, gestochen scharf.';
+    const derived = deriveAltFromPrompt(longPrompt);
+    expect(derived.length).toBeGreaterThan(0);
+    expect(derived.length).toBeLessThanOrEqual(200);
+    expect(derived.endsWith(',')).toBe(false);
+    expect(longPrompt.startsWith(derived)).toBe(true);
+  });
+
+  it('renders aspect-ratio badges only on cards with valid dimensions', async () => {
+    const items = [
+      readyImage({ id: 'img-169', width: 1920, height: 1080, sortOrder: 0 }),
+      readyImage({ id: 'img-no-dim', width: undefined, height: undefined, sortOrder: 1 }),
+    ];
+    const { el } = await setup({ items });
+    const cards = [...el.querySelectorAll('.ms-card')];
+    expect(cards[0].querySelector('[data-testid="ms-aspect-badge"]')?.textContent?.trim()).toBe(
+      '16:9',
+    );
+    expect(cards[1].querySelector('[data-testid="ms-aspect-badge"]')).toBeNull();
+  });
+
+  it('applies prompt to alt-text draft in 1 click, hides when matching, and allows saving', async () => {
+    const prompt = 'Ein ruhiger See bei Sonnenuntergang über den Alpen';
+    const { fixture, el, requests } = await setup({
+      items: [
+        readyImage({
+          id: 'img-prompt',
+          prompt,
+          altText: 'Original Alt',
+          sortOrder: 0,
+        }),
+        readyImage({
+          id: 'img-no-prompt',
+          prompt: '',
+          altText: 'Ohne Prompt',
+          sortOrder: 1,
+        }),
+      ],
+      routes: {
+        'PATCH /api/media/img-prompt': () => jsonResponse(readyImage({ id: 'img-prompt', prompt, altText: prompt })),
+      },
+    });
+    const cards = [...el.querySelectorAll('.ms-card')];
+    const applyBtn = [...cards[0].querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Alt-Text aus Prompt übernehmen'),
+    ) as HTMLButtonElement;
+    expect(applyBtn).toBeTruthy();
+    expect(cards[1].textContent).not.toContain('Alt-Text aus Prompt übernehmen');
+
+    applyBtn.click();
+    await settle(fixture);
+
+    const altInput = el.querySelector('#ms-alt-img-prompt') as HTMLInputElement;
+    expect(altInput.value).toBe(prompt);
+    // Button hides once draft matches derived prompt
+    expect(cards[0].textContent).not.toContain('Alt-Text aus Prompt übernehmen');
+
+    const saveBtn = [...cards[0].querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Alt-Text speichern'),
+    ) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+    saveBtn.click();
+    await settle(fixture);
+    const patchReq = requests.find(
+      (r) => r.method === 'PATCH' && r.url === '/api/media/img-prompt',
+    );
+    expect(JSON.parse(String(patchReq?.body))).toEqual({ altText: prompt });
+
+    // Reviewer mode does not show Alt-Text aus Prompt übernehmen
+    TestBed.resetTestingModule();
+    const rev = await setup({
+      user: reviewer,
+      items: [readyImage({ id: 'img-r', prompt: 'Geheimer Prompt', altText: 'Alt' })],
+    });
+    expect(rev.el.textContent).not.toContain('Alt-Text aus Prompt übernehmen');
+  });
+
+  it('opens accessible lightbox with metadata, supports Escape/close/backdrop, restores focus, and handles broken image', async () => {
+    const { fixture, el } = await setup({
+      items: [
+        readyImage({
+          id: 'img-lb',
+          altText: 'Hero Banner',
+          width: 1920,
+          height: 1080,
+          mimeType: 'image/webp',
+          sizeBytes: 4096,
+        }),
+      ],
+    });
+    const zoomBtn = findButton(el, 'Vergrößern');
+    zoomBtn.focus();
+    zoomBtn.click();
+    await settle(fixture);
+
+    const dialog = el.querySelector('[data-testid="ms-lightbox"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+    expect(dialog.getAttribute('role')).toBe('dialog');
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(dialog.querySelector('[data-testid="ms-lightbox-aspect"]')?.textContent?.trim()).toBe(
+      '16:9',
+    );
+    expect(dialog.textContent).toContain('1920×1080 px');
+    expect(dialog.textContent).toContain('image/webp');
+    expect(dialog.textContent).toContain('4\u00a0KB');
+    expect(dialog.textContent).toContain('Hero Banner');
+
+    const closeBtn = [...dialog.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Schließen'),
+    ) as HTMLButtonElement;
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Tab stays trapped on close button
+    const tabEv = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true });
+    document.dispatchEvent(tabEv);
+    expect(tabEv.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Clicking inside dialog content does not close lightbox
+    (dialog.querySelector('.ms-lightbox-dialog') as HTMLElement).click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="ms-lightbox"]')).not.toBeNull();
+
+    // Pressing Escape closes and restores focus to trigger button
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="ms-lightbox"]')).toBeNull();
+    expect(document.activeElement).toBe(zoomBtn);
+
+    // Reopen and simulate 404 broken image inside lightbox
+    zoomBtn.click();
+    await settle(fixture);
+    const lbImg = el.querySelector('[data-testid="ms-lightbox"] img') as HTMLImageElement;
+    expect(lbImg).not.toBeNull();
+    lbImg.dispatchEvent(new Event('error'));
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="ms-lightbox"] img')).toBeNull();
+    const fallback = el.querySelector(
+      '[data-testid="ms-lightbox"] .ms-broken-image',
+    ) as HTMLElement;
+    expect(fallback).not.toBeNull();
+    expect(fallback.textContent).toContain('Bilddatei nicht mehr verfügbar');
+
+    // Clicking backdrop closes lightbox and restores focus
+    (el.querySelector('[data-testid="ms-lightbox"]') as HTMLElement).click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="ms-lightbox"]')).toBeNull();
+    expect(document.activeElement).toBe(zoomBtn);
+
+    // Reopen and close via close button
+    zoomBtn.click();
+    await settle(fixture);
+    const reopenClose = [
+      ...(el.querySelector('[data-testid="ms-lightbox"]') as HTMLElement).querySelectorAll(
+        'button',
+      ),
+    ].find((b) => b.textContent?.includes('Schließen')) as HTMLButtonElement;
+    reopenClose.click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="ms-lightbox"]')).toBeNull();
+    expect(document.activeElement).toBe(zoomBtn);
+  });
+
+  it('closes lightbox and clears trigger when the open asset is deleted', async () => {
+    let items = [readyImage({ id: 'img-del-lb', altText: 'Zu löschen' })];
+    const { fixture, el } = await setup({
+      routes: {
+        'GET /api/drafts/d1/media': () => jsonResponse({ items }),
+        'DELETE /api/media/img-del-lb': () => {
+          items = [];
+          return emptyResponse(204);
+        },
+      },
+    });
+    findButton(el, 'Vergrößern').click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="ms-lightbox"]')).not.toBeNull();
+
+    findButton(el, 'Löschen').click();
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="ms-lightbox"]')).toBeNull();
   });
 });

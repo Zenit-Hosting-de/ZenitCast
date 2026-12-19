@@ -2,7 +2,12 @@ import { TestBed } from '@angular/core/testing';
 import { FETCH } from '../core/api-client';
 import { ConfigDocument } from '../core/models';
 import { fakeFetch, jsonResponse } from '../core/testing';
-import { SettingsConfig, configDocMeta } from './settings-config';
+import {
+  SettingsConfig,
+  computeLineDiff,
+  configDocMeta,
+  diffStats,
+} from './settings-config';
 
 const NOW = '2026-12-07T09:00:00Z';
 
@@ -16,6 +21,18 @@ async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges()
     fixture.detectChanges();
   }
 }
+
+describe('SettingsConfig helpers', () => {
+  it('computes accurate line diffs and summary stats', () => {
+    const before = '{\n  "a": 1,\n  "b": true\n}';
+    const after = '{\n  "a": 2,\n  "b": true,\n  "c": "neu"\n}';
+    const lines = computeLineDiff(before, after);
+    expect(diffStats(lines)).toEqual({ added: 3, removed: 2 });
+    expect(lines.some((l) => l.kind === 'remove' && l.text.includes('"a": 1'))).toBe(true);
+    expect(lines.some((l) => l.kind === 'add' && l.text.includes('"a": 2'))).toBe(true);
+    expect(lines.some((l) => l.kind === 'add' && l.text.includes('"c": "neu"'))).toBe(true);
+  });
+});
 
 describe('SettingsConfig', () => {
   it('keeps the saved version after switching documents', async () => {
@@ -225,6 +242,102 @@ describe('SettingsConfig', () => {
     [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Speichern')!.click();
     await settle(fixture);
     expect(badge()).toBeNull();
+  });
+
+  it('toggles an accessible diff against the last saved state and closes on revert', async () => {
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('general', 3, { llmLogRetentionDays: 90 })]),
+      'GET /api/config/general/history': () => jsonResponse([]),
+      'GET /api/config/general/schema': () => jsonResponse({}),
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const btn = (label: string) =>
+      [...el.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === label,
+      ) as HTMLButtonElement;
+
+    expect(btn('Diff zum letzten Stand').disabled).toBe(true);
+    expect(btn('Diff zum letzten Stand').getAttribute('aria-expanded')).toBe('false');
+    expect(el.querySelector('.cfg-diff')).toBeNull();
+
+    const ta = el.querySelector('#cfg-json') as HTMLTextAreaElement;
+    ta.value = JSON.stringify({ llmLogRetentionDays: 120 }, null, 2);
+    ta.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    expect(btn('Diff zum letzten Stand').disabled).toBe(false);
+    btn('Diff zum letzten Stand').click();
+    await settle(fixture);
+
+    expect(btn('Diff zum letzten Stand').getAttribute('aria-expanded')).toBe('true');
+    const diff = el.querySelector('.cfg-diff')!;
+    expect(diff).not.toBeNull();
+    expect(diff.textContent).toContain('Entfernt:');
+    expect(diff.textContent).toContain('90');
+    expect(diff.textContent).toContain('Hinzugefügt:');
+    expect(diff.textContent).toContain('120');
+    expect(el.querySelector('.cfg-action-status')?.textContent).toContain(
+      'Diff zum letzten Stand geöffnet',
+    );
+
+    btn('Schließen').click();
+    await settle(fixture);
+    expect(el.querySelector('.cfg-diff')).toBeNull();
+
+    // Reopen and verify discarding closes the diff automatically.
+    btn('Diff zum letzten Stand').click();
+    await settle(fixture);
+    expect(el.querySelector('.cfg-diff')).not.toBeNull();
+    btn('Verwerfen').click();
+    await settle(fixture);
+    expect(el.querySelector('.cfg-diff')).toBeNull();
+    expect(btn('Diff zum letzten Stand').disabled).toBe(true);
+  });
+
+  it('copies config JSON with polite live-region feedback and handles clipboard errors', async () => {
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('general', 1, { llmLogRetentionDays: 90 })]),
+      'GET /api/config/general/history': () => jsonResponse([]),
+      'GET /api/config/general/schema': () => jsonResponse({}),
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const copyBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'JSON kopieren',
+    )!;
+
+    const prevClipboard = navigator.clipboard;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      copyBtn.click();
+      await settle(fixture);
+      expect(writeText).toHaveBeenCalledWith(JSON.stringify({ llmLogRetentionDays: 90 }, null, 2));
+      expect(el.querySelector('.cfg-action-status')?.textContent).toContain(
+        'JSON für Allgemein in die Zwischenablage kopiert.',
+      );
+
+      writeText.mockRejectedValueOnce(new Error('denied'));
+      copyBtn.click();
+      await settle(fixture);
+      expect(el.querySelector('.cfg-action-status')?.textContent).toContain(
+        'JSON konnte nicht kopiert werden.',
+      );
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: prevClipboard,
+      });
+    }
   });
 
   it('switches view modes while defaulting to Formular + JSON and keeping form and JSON synced', async () => {

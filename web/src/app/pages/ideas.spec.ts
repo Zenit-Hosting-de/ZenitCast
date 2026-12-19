@@ -843,3 +843,350 @@ describe('IdeasPage search, badges and accessibility', () => {
     expect(refreshBtn.getAttribute('aria-disabled')).toBe('true');
   });
 });
+
+describe('IdeasPage bulk discard', () => {
+  const baseUser: User = {
+    id: 'u1',
+    username: 'ed',
+    displayName: 'Ed',
+    role: 'EDITOR',
+    active: true,
+    createdAt: '2026-12-07T09:00:00Z',
+  };
+  const sampleIdeas = [
+    {
+      id: 'i1',
+      title: 'Docker Backup Guide',
+      angle: 'Wiederherstellung',
+      origin: 'LLM',
+      status: 'NEW',
+      createdAt: '2026-12-07T09:00:00Z',
+    },
+    {
+      id: 'i2',
+      title: 'Wartungsfenster Ankündigung',
+      angle: 'Sonntagmorgen',
+      origin: 'MANUAL',
+      status: 'NEW',
+      createdAt: '2026-12-07T10:00:00Z',
+    },
+    {
+      id: 'i3',
+      title: 'Release Notes Q4',
+      angle: 'Highlights',
+      origin: 'MANUAL',
+      status: 'NEW',
+      createdAt: '2026-12-07T11:00:00Z',
+    },
+  ];
+
+  async function renderBulk(
+    role: User['role'] = 'EDITOR',
+    routes: Parameters<typeof fakeFetch>[0] = {},
+    dialogResult?: unknown,
+  ) {
+    const fake = fakeFetch({
+      'GET /api/ideas': (req) => {
+        const status = new URL(req.url, 'http://x').searchParams.get('status') ?? 'NEW';
+        return jsonResponse(sampleIdeas.map((idea) => ({ ...idea, status })));
+      },
+      'GET /api/campaigns': () => jsonResponse([]),
+      'GET /api/platforms': () => jsonResponse([]),
+      ...routes,
+    });
+    const toast = { show: vi.fn(), success: vi.fn(), error: vi.fn(), warning: vi.fn() };
+    const zDialog = { open: vi.fn(() => ({ closed: of(dialogResult) })) };
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZToast, useValue: toast },
+        { provide: ZDialog, useValue: zDialog },
+      ],
+    });
+    TestBed.inject(Session).user.set({ ...baseUser, role });
+    const fixture = TestBed.createComponent(IdeasPage);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    const headerCheckbox = () =>
+      el.querySelector<HTMLInputElement>(
+        'thead input[type="checkbox"][aria-label="Alle sichtbaren auswählen"]',
+      );
+    const rowCheckbox = (title: string) =>
+      el.querySelector<HTMLInputElement>(
+        `tbody input[type="checkbox"][aria-label="Idee auswählen: ${title}"]`,
+      );
+    const bulkBar = () => el.querySelector<HTMLElement>('.ideas-bulk-bar');
+    const findButton = (label: string) =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === label);
+    const liveTexts = () =>
+      [...el.querySelectorAll('[role="status"]')].map((n) => n.textContent?.trim() ?? '');
+    const ideaLoads = () =>
+      fake.requests.filter((r) => r.method === 'GET' && r.url.startsWith('/api/ideas?')).length;
+    const searchInput = () => el.querySelector<HTMLInputElement>('#ideas-search')!;
+    const typeSearch = (value: string) => {
+      const input = searchInput();
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+    return {
+      fixture,
+      el,
+      settle,
+      headerCheckbox,
+      rowCheckbox,
+      bulkBar,
+      findButton,
+      liveTexts,
+      ideaLoads,
+      searchInput,
+      typeSearch,
+      toast,
+      requests: fake.requests,
+    };
+  }
+
+  it('hides selection checkboxes for REVIEWER and for non-NEW status tabs', async () => {
+    const reviewer = await renderBulk('REVIEWER');
+    expect(reviewer.headerCheckbox()).toBeNull();
+    expect(reviewer.el.querySelectorAll('tbody input[type="checkbox"]').length).toBe(0);
+    expect(reviewer.bulkBar()).toBeNull();
+    TestBed.resetTestingModule();
+
+    const editor = await renderBulk('EDITOR');
+    expect(editor.headerCheckbox()).toBeTruthy();
+    expect(editor.el.querySelectorAll('tbody input[type="checkbox"]').length).toBe(3);
+
+    editor.findButton('Angenommen')!.click();
+    await editor.settle();
+    expect(editor.headerCheckbox()).toBeNull();
+    expect(editor.el.querySelectorAll('tbody input[type="checkbox"]').length).toBe(0);
+
+    editor.findButton('Verworfen')!.click();
+    await editor.settle();
+    expect(editor.headerCheckbox()).toBeNull();
+    expect(editor.el.querySelectorAll('tbody input[type="checkbox"]').length).toBe(0);
+  });
+
+  it('supports indeterminate state and select-all toggle for visible rows', async () => {
+    const ctx = await renderBulk('ADMIN');
+    const first = ctx.rowCheckbox('Docker Backup Guide')!;
+    expect(first).toBeTruthy();
+    expect(ctx.headerCheckbox()!.checked).toBe(false);
+    expect(ctx.headerCheckbox()!.indeterminate).toBe(false);
+    expect(ctx.bulkBar()).toBeNull();
+
+    first.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.headerCheckbox()!.checked).toBe(false);
+    expect(ctx.headerCheckbox()!.indeterminate).toBe(true);
+    expect(ctx.bulkBar()?.textContent).toContain('1 ausgewählt');
+
+    ctx.headerCheckbox()!.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.headerCheckbox()!.checked).toBe(true);
+    expect(ctx.headerCheckbox()!.indeterminate).toBe(false);
+    expect(ctx.bulkBar()?.textContent).toContain('3 ausgewählt');
+
+    ctx.findButton('Auswahl aufheben')!.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.headerCheckbox()!.checked).toBe(false);
+    expect(ctx.headerCheckbox()!.indeterminate).toBe(false);
+    expect(ctx.bulkBar()).toBeNull();
+  });
+
+  it('bulk discards selected ideas, announces via live region, clears selection and reloads', async () => {
+    const ctx = await renderBulk('EDITOR', {
+      'POST /api/ideas/bulk-discard': () =>
+        jsonResponse({ discarded: ['i1', 'i2'], failed: [] }),
+    });
+    const beforeLoads = ctx.ideaLoads();
+    ctx.rowCheckbox('Docker Backup Guide')!.click();
+    ctx.rowCheckbox('Wartungsfenster Ankündigung')!.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.bulkBar()?.textContent).toContain('2 ausgewählt');
+
+    ctx.findButton('Ausgewählte verwerfen')!.click();
+    await ctx.settle();
+
+    const sent = ctx.requests.filter(
+      (r) => r.method === 'POST' && r.url === '/api/ideas/bulk-discard',
+    );
+    expect(sent.length).toBe(1);
+    expect(JSON.parse(String(sent[0].body))).toEqual({ ids: ['i1', 'i2'] });
+    expect(ctx.bulkBar()).toBeNull();
+    expect(ctx.toast.success).toHaveBeenCalledWith('2 Ideen verworfen');
+    expect(ctx.liveTexts().some((t) => t.includes('2 Ideen verworfen'))).toBe(true);
+    expect(ctx.ideaLoads()).toBe(beforeLoads + 1);
+  });
+
+  it('handles partial failures by alerting details, keeping failed items selected, and reloading', async () => {
+    const ctx = await renderBulk('EDITOR', {
+      'POST /api/ideas/bulk-discard': () =>
+        jsonResponse({
+          discarded: ['i1'],
+          failed: [
+            { id: 'i2', code: 'conflict', message: 'Idee ist bereits in Bearbeitung.' },
+          ],
+        }),
+    });
+    const beforeLoads = ctx.ideaLoads();
+    ctx.rowCheckbox('Docker Backup Guide')!.click();
+    ctx.rowCheckbox('Wartungsfenster Ankündigung')!.click();
+    ctx.fixture.detectChanges();
+
+    ctx.findButton('Ausgewählte verwerfen')!.click();
+    await ctx.settle();
+
+    const alert = ctx.el.querySelector('[role="alert"]');
+    expect(alert).toBeTruthy();
+    expect(alert?.classList.contains('z-alert--warning')).toBe(true);
+    expect(alert?.textContent).toContain('1 Idee verworfen, 1 fehlgeschlagen');
+    expect(alert?.textContent).toContain('Wartungsfenster Ankündigung');
+    expect(alert?.textContent).toContain('Idee ist bereits in Bearbeitung.');
+    expect(ctx.toast.warning).toHaveBeenCalledWith('1 Idee verworfen, 1 fehlgeschlagen');
+    expect(ctx.liveTexts().some((t) => t.includes('1 Idee verworfen, 1 fehlgeschlagen'))).toBe(true);
+    expect(ctx.ideaLoads()).toBe(beforeLoads + 1);
+    expect(ctx.rowCheckbox('Docker Backup Guide')!.checked).toBe(false);
+    expect(ctx.rowCheckbox('Wartungsfenster Ankündigung')!.checked).toBe(true);
+    expect(ctx.bulkBar()?.textContent).toContain('1 ausgewählt');
+
+    ctx.findButton('Schließen')!.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.el.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('guards against duplicate bulk discard requests and disables checkboxes while running', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const ctx = await renderBulk('EDITOR', {
+      'POST /api/ideas/bulk-discard': () => new Promise<Response>((r) => (finish = r)),
+    });
+    ctx.rowCheckbox('Docker Backup Guide')!.click();
+    ctx.rowCheckbox('Release Notes Q4')!.click();
+    ctx.fixture.detectChanges();
+
+    const bulkBtn = ctx.findButton('Ausgewählte verwerfen')!;
+    bulkBtn.click();
+    await vi.waitFor(
+      () =>
+        expect(
+          ctx.requests.filter((r) => r.method === 'POST' && r.url === '/api/ideas/bulk-discard')
+            .length,
+        ).toBe(1),
+    );
+    ctx.fixture.detectChanges();
+
+    expect(bulkBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(ctx.headerCheckbox()!.disabled).toBe(true);
+    expect(ctx.rowCheckbox('Docker Backup Guide')!.disabled).toBe(true);
+
+    bulkBtn.click();
+    expect(
+      ctx.requests.filter((r) => r.method === 'POST' && r.url === '/api/ideas/bulk-discard').length,
+    ).toBe(1);
+
+    finish(jsonResponse({ discarded: ['i1', 'i3'], failed: [] }));
+    await vi.waitFor(() => {
+      ctx.fixture.detectChanges();
+      expect(ctx.bulkBar()).toBeNull();
+    });
+  });
+
+  it('keeps selection and shows a danger alert when the bulk discard request fails', async () => {
+    const ctx = await renderBulk('EDITOR', {
+      'POST /api/ideas/bulk-discard': () =>
+        jsonResponse({ error: { code: 'internal', message: 'Datenbank nicht erreichbar.' } }, 500),
+    });
+    const beforeLoads = ctx.ideaLoads();
+    ctx.rowCheckbox('Docker Backup Guide')!.click();
+    ctx.fixture.detectChanges();
+
+    ctx.findButton('Ausgewählte verwerfen')!.click();
+    await ctx.settle();
+
+    const alert = ctx.el.querySelector('[role="alert"]');
+    expect(alert?.classList.contains('z-alert--danger')).toBe(true);
+    expect(alert?.textContent).toContain('Datenbank nicht erreichbar.');
+    expect(ctx.toast.error).toHaveBeenCalledWith('Datenbank nicht erreichbar.');
+    expect(ctx.liveTexts().some((t) => t.includes('Datenbank nicht erreichbar.'))).toBe(true);
+    expect(ctx.rowCheckbox('Docker Backup Guide')!.checked).toBe(true);
+    expect(ctx.bulkBar()?.textContent).toContain('1 ausgewählt');
+    expect(ctx.ideaLoads()).toBe(beforeLoads);
+  });
+
+  it('clears selection when switching status tabs or updating/clearing search', async () => {
+    const ctx = await renderBulk('EDITOR');
+    ctx.rowCheckbox('Docker Backup Guide')!.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.bulkBar()?.textContent).toContain('1 ausgewählt');
+
+    // Updating search clears selection so hidden rows cannot be discarded.
+    ctx.typeSearch('wartung');
+    expect(ctx.bulkBar()).toBeNull();
+    ctx.rowCheckbox('Wartungsfenster Ankündigung')!.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.bulkBar()?.textContent).toContain('1 ausgewählt');
+
+    // Clearing search via Escape clears selection.
+    ctx.searchInput().dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, bubbles: true }),
+    );
+    ctx.fixture.detectChanges();
+    expect(ctx.searchInput().value).toBe('');
+    expect(ctx.bulkBar()).toBeNull();
+
+    // Clearing search via Reset button clears selection.
+    ctx.typeSearch('docker');
+    ctx.rowCheckbox('Docker Backup Guide')!.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.bulkBar()?.textContent).toContain('1 ausgewählt');
+    ctx.findButton('Zurücksetzen')!.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.bulkBar()).toBeNull();
+
+    // Switching status tab clears selection and returning to NEW keeps it empty.
+    ctx.rowCheckbox('Release Notes Q4')!.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.bulkBar()?.textContent).toContain('1 ausgewählt');
+    ctx.findButton('Angenommen')!.click();
+    await ctx.settle();
+    ctx.findButton('Neu')!.click();
+    await ctx.settle();
+    expect(ctx.bulkBar()).toBeNull();
+    expect(ctx.rowCheckbox('Release Notes Q4')!.checked).toBe(false);
+  });
+
+  it('removes an idea from selection after single discard or accept', async () => {
+    const ctx = await renderBulk(
+      'EDITOR',
+      {
+        'POST /api/ideas/i1/discard': () =>
+          jsonResponse({ ...sampleIdeas[0], status: 'DISCARDED' }),
+      },
+      { postId: 'p1', jobIds: ['j1'] },
+    );
+    ctx.rowCheckbox('Docker Backup Guide')!.click();
+    ctx.rowCheckbox('Wartungsfenster Ankündigung')!.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.bulkBar()?.textContent).toContain('2 ausgewählt');
+
+    [...ctx.el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Verwerfen Docker Backup Guide')!
+      .click();
+    await ctx.settle();
+    expect(ctx.bulkBar()?.textContent).toContain('1 ausgewählt');
+
+    [...ctx.el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Annehmen Wartungsfenster Ankündigung')!
+      .click();
+    await ctx.settle();
+    expect(ctx.bulkBar()).toBeNull();
+  });
+});

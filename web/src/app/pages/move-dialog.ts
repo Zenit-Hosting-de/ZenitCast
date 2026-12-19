@@ -18,7 +18,8 @@ import { actionErrorMessage } from '../shared/action-error';
 import { DatePreview } from '../shared/date-preview';
 
 const MINUTE = 60 * 1000;
-const DAY = 24 * 60 * MINUTE;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
 export interface MoveDialogData {
   entry: ScheduleListItem;
@@ -38,6 +39,16 @@ export type MoveResult = { entry: ScheduleEntry } | { error: unknown };
 @Component({
   selector: 'app-move-dialog',
   imports: [DatePreview, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZField, ZInput, ZSegment],
+  styles: [
+    `
+      .move-presets {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+    `,
+  ],
   template: `
     <z-dialog title="Termin verschieben">
       <form
@@ -62,6 +73,35 @@ export type MoveResult = { entry: ScheduleEntry } | { error: unknown };
             >{{ error() }}</z-alert
           >
         }
+        <div class="move-presets" role="group" aria-label="Schnellwahl">
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [disabled]="busy()"
+            (click)="applyPreset(2 * hourMs)"
+          >
+            +2 Stunden
+          </button>
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [disabled]="busy()"
+            (click)="applyPreset(dayMs)"
+          >
+            +1 Tag
+          </button>
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [disabled]="busy() || !nextFree()"
+            (click)="selectNextFreeSlot()"
+          >
+            Nächster freier Slot
+          </button>
+        </div>
         @if (nextFree()) {
           <z-segment
             [options]="modes"
@@ -129,6 +169,8 @@ export class MoveDialog {
   protected readonly error = signal('');
   protected readonly date = formatDateTime;
   protected readonly platformLabel = platformName;
+  protected readonly hourMs = HOUR;
+  protected readonly dayMs = DAY;
   private readonly atInput = viewChild<ElementRef<HTMLInputElement>>('atInput');
   private readonly errorAlert = viewChild<ElementRef<HTMLElement>>('errorAlert');
 
@@ -142,6 +184,31 @@ export class MoveDialog {
       return;
     }
     this.mode.set(value);
+    this.error.set('');
+    this.atError.set('');
+  }
+
+  protected applyPreset(offsetMs: number): void {
+    if (this.busy()) {
+      return;
+    }
+    const now = Date.now();
+    const target = new Date(now + offsetMs);
+    target.setSeconds(0, 0);
+    if (target.getTime() <= now) {
+      target.setMinutes(target.getMinutes() + 1);
+    }
+    this.mode.set('fixed');
+    this.at.set(toLocalInput(target.toISOString()));
+    this.error.set('');
+    this.atError.set('');
+  }
+
+  protected selectNextFreeSlot(): void {
+    if (this.busy() || !this.nextFree()) {
+      return;
+    }
+    this.mode.set('slot');
     this.error.set('');
     this.atError.set('');
   }

@@ -35,6 +35,95 @@ export interface ConfigDocMeta {
 
 export type ConfigViewMode = 'both' | 'form' | 'json';
 
+export type DiffLineKind = 'same' | 'add' | 'remove';
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  text: string;
+}
+
+const MAX_DIFF_CELLS = 250_000;
+
+/** Computes a compact line diff between two config JSON snapshots. */
+export function computeLineDiff(before: string, after: string): DiffLine[] {
+  const a = before.split('\n');
+  const b = after.split('\n');
+  const m = a.length;
+  const n = b.length;
+
+  if (m * n > MAX_DIFF_CELLS) {
+    const out: DiffLine[] = [];
+    const max = Math.max(m, n);
+    for (let i = 0; i < max; i++) {
+      const hasA = i < m;
+      const hasB = i < n;
+      if (hasA && hasB && a[i] === b[i]) {
+        out.push({ kind: 'same', text: a[i] });
+      } else {
+        if (hasA) {
+          out.push({ kind: 'remove', text: a[i] });
+        }
+        if (hasB) {
+          out.push({ kind: 'add', text: b[i] });
+        }
+      }
+    }
+    return out;
+  }
+
+  const cols = n + 1;
+  const dp = new Uint32Array((m + 1) * cols);
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      if (a[i] === b[j]) {
+        dp[i * cols + j] = dp[(i + 1) * cols + (j + 1)] + 1;
+      } else {
+        const down = dp[(i + 1) * cols + j];
+        const right = dp[i * cols + (j + 1)];
+        dp[i * cols + j] = down >= right ? down : right;
+      }
+    }
+  }
+
+  const lines: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      lines.push({ kind: 'same', text: a[i] });
+      i++;
+      j++;
+    } else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
+      lines.push({ kind: 'remove', text: a[i] });
+      i++;
+    } else {
+      lines.push({ kind: 'add', text: b[j] });
+      j++;
+    }
+  }
+  while (i < m) {
+    lines.push({ kind: 'remove', text: a[i++] });
+  }
+  while (j < n) {
+    lines.push({ kind: 'add', text: b[j++] });
+  }
+  return lines;
+}
+
+/** Counts added and removed lines in a computed diff. */
+export function diffStats(lines: readonly DiffLine[]): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    if (line.kind === 'add') {
+      added++;
+    } else if (line.kind === 'remove') {
+      removed++;
+    }
+  }
+  return { added, removed };
+}
+
 const CONFIG_DOC_META: Record<string, ConfigDocMeta> = {
   general: {
     label: 'Allgemein',
@@ -87,7 +176,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
   }
 }
 
-/** Configuration documents as JSON with server-side validation, history and restore. */
+/** Configuration documents as JSON with server-side validation, diff, copy, history and restore. */
 @Component({
   selector: 'app-settings-config',
   imports: [
@@ -124,7 +213,9 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
         min-inline-size: 0;
       }
 
-      .cfg-meta-row {
+      .cfg-meta-row,
+      .cfg-view-bar,
+      .cfg-diff-head {
         display: flex;
         flex-wrap: wrap;
         gap: var(--space-2);
@@ -134,14 +225,6 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
 
       .cfg-status {
         min-inline-size: 0;
-      }
-
-      .cfg-view-bar {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--space-2);
-        align-items: center;
-        justify-content: space-between;
       }
 
       .cfg-quick-nav {
@@ -167,6 +250,45 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
 
       .cfg-cell-wrap {
         overflow-wrap: anywhere;
+      }
+
+      .cfg-diff {
+        display: grid;
+        gap: var(--space-2);
+        padding: var(--space-3);
+        border: thin solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--surface-raised);
+        min-inline-size: 0;
+      }
+
+      .cfg-diff-body {
+        margin: 0;
+        padding: var(--space-2);
+        border: thin solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        font-family: var(--font-mono);
+        font-variant-numeric: tabular-nums;
+        overflow-x: auto;
+        max-block-size: 24rem;
+      }
+
+      .cfg-diff-line {
+        display: block;
+        padding-inline: var(--space-2);
+        white-space: pre;
+        color: var(--text-muted);
+      }
+
+      .cfg-diff-line--add {
+        background: var(--success-subtle);
+        color: var(--success);
+      }
+
+      .cfg-diff-line--remove {
+        background: var(--danger-subtle);
+        color: var(--danger);
       }
     `,
   ],
@@ -201,6 +323,9 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
               <z-badge status="warning" dot>Ungespeicherte Änderungen</z-badge>
             } @else if (saveAnnouncement()) {
               <span class="z-visually-hidden">{{ saveAnnouncement() }}</span>
+            }
+            @if (actionAnnouncement()) {
+              <span class="z-visually-hidden cfg-action-status">{{ actionAnnouncement() }}</span>
             }
           </div>
         </div>
@@ -362,7 +487,49 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 >
                   Verwerfen
                 </button>
+                <button
+                  zBtn="secondary"
+                  type="button"
+                  [disabled]="!dirty() || saving()"
+                  [attr.aria-expanded]="showDiff()"
+                  (click)="toggleDiff()"
+                >
+                  Diff zum letzten Stand
+                </button>
+                <button
+                  zBtn="ghost"
+                  type="button"
+                  [disabled]="saving()"
+                  (click)="copyJson(doc)"
+                >
+                  JSON kopieren
+                </button>
               </div>
+              @if (showDiff() && dirty()) {
+                <section class="cfg-diff" aria-label="Diff zum letzten Stand">
+                  <div class="cfg-diff-head">
+                    <div class="z-cluster">
+                      <span class="title-sm">Diff zum letzten Stand (Version {{ doc.version }})</span>
+                      <z-badge status="success">+{{ diffSummary().added }}</z-badge>
+                      <z-badge status="danger">−{{ diffSummary().removed }}</z-badge>
+                    </div>
+                    <button zBtn="ghost" size="sm" type="button" (click)="closeDiff()">
+                      Schließen
+                    </button>
+                  </div>
+                  <pre
+                    class="cfg-diff-body mono-sm"
+                    tabindex="0"
+                    role="region"
+                    aria-label="Geänderte JSON-Zeilen"
+                  >@for (line of diffLines(); track $index) {<span
+                      class="cfg-diff-line"
+                      [class.cfg-diff-line--add]="line.kind === 'add'"
+                      [class.cfg-diff-line--remove]="line.kind === 'remove'"
+                    >@if (line.kind === 'add') {<span class="z-visually-hidden">Hinzugefügt: </span>+ {{ line.text }}} @else if (line.kind === 'remove') {<span class="z-visually-hidden">Entfernt: </span>− {{ line.text }}} @else {  {{ line.text }}}</span>
+}</pre>
+                </section>
+              }
               <z-disclosure title="JSON-Schema" summary="Regeln, gegen die der Server prüft">
                 @if (schema.error()) {
                   <p class="app-text z-muted">
@@ -514,6 +681,10 @@ export class SettingsConfig {
     source: () => this.key(),
     computation: () => '',
   });
+  protected readonly actionAnnouncement = linkedSignal<string, string>({
+    source: () => this.key(),
+    computation: () => '',
+  });
   // Reset validation and conflict messages whenever the selected document changes.
   protected readonly problems = linkedSignal<string, ValidationDetail[]>({
     source: () => this.key(),
@@ -565,6 +736,14 @@ export class SettingsConfig {
       : this.currentMeta().description,
   );
   readonly dirty = computed(() => this.text() !== this.original());
+  protected readonly showDiff = linkedSignal<string, boolean>({
+    source: () => `${this.key()}:${this.dirty()}`,
+    computation: () => false,
+  });
+  protected readonly diffLines = computed<DiffLine[]>(() =>
+    this.showDiff() && this.dirty() ? computeLineDiff(this.original(), this.text()) : [],
+  );
+  protected readonly diffSummary = computed(() => diffStats(this.diffLines()));
   protected readonly parsedObject = computed<Record<string, unknown> | null>(() => {
     const res = parseJson(this.text());
     if (res.error || typeof res.value !== 'object' || res.value === null || Array.isArray(res.value)) {
@@ -630,6 +809,46 @@ export class SettingsConfig {
     this.text.set(this.original());
     this.problems.set([]);
     this.syntaxError.set('');
+  }
+
+  protected toggleDiff(): void {
+    if (!this.dirty()) {
+      return;
+    }
+    const next = !this.showDiff();
+    this.showDiff.set(next);
+    if (next) {
+      const stats = this.diffSummary();
+      this.actionAnnouncement.set(
+        `Diff zum letzten Stand geöffnet: ${stats.added} hinzugefügt, ${stats.removed} entfernt.`,
+      );
+    } else {
+      this.actionAnnouncement.set('Diff zum letzten Stand geschlossen.');
+    }
+  }
+
+  protected closeDiff(): void {
+    this.showDiff.set(false);
+    this.actionAnnouncement.set('Diff zum letzten Stand geschlossen.');
+  }
+
+  /** Copies only the currently displayed config document JSON (never hidden secrets). */
+  protected async copyJson(doc: ConfigDocument): Promise<void> {
+    const label = configDocMeta(doc.key).label;
+    try {
+      const clipboard = globalThis.navigator?.clipboard;
+      if (!clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
+      await clipboard.writeText(this.text());
+      const msg = `JSON für ${label} in die Zwischenablage kopiert.`;
+      this.actionAnnouncement.set(msg);
+      this.toast.success('JSON kopiert');
+    } catch {
+      const msg = 'JSON konnte nicht kopiert werden.';
+      this.actionAnnouncement.set(msg);
+      this.toast.error(msg);
+    }
   }
 
   private remember(doc: ConfigDocument): void {

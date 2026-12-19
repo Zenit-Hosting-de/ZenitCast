@@ -2,7 +2,13 @@ import { TestBed } from '@angular/core/testing';
 import { FETCH } from '../core/api-client';
 import { AuditEntry } from '../core/models';
 import { RecordedRequest, fakeFetch, jsonResponse } from '../core/testing';
-import { SettingsAudit } from './settings-audit';
+import {
+  SettingsAudit,
+  csvEscape,
+  formatAuditCsv,
+  formatAuditJson,
+  matchesAuditCategory,
+} from './settings-audit';
 
 function entry(n: number): AuditEntry {
   const minute = String(n % 60).padStart(2, '0');
@@ -43,11 +49,99 @@ async function render(pages: (req: RecordedRequest) => AuditEntry[] | null) {
   return { fixture, el, older, rows, requests: fake.requests };
 }
 
+describe('SettingsAudit helpers', () => {
+  it('escapes RFC-4180 CSV cells and neutralizes formula injection prefixes', () => {
+    expect(csvEscape('plain')).toBe('plain');
+    expect(csvEscape('')).toBe('');
+    expect(csvEscape(null)).toBe('');
+    expect(csvEscape('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
+    expect(csvEscape('+1+1')).toBe("'+1+1");
+    expect(csvEscape('-2-2')).toBe("'-2-2");
+    expect(csvEscape('@cmd|calc')).toBe("'@cmd|calc");
+    expect(csvEscape('\tleading-tab')).toBe("'\tleading-tab");
+    expect(csvEscape('\rleading-cr')).toBe('"\'\rleading-cr"');
+    expect(csvEscape('a, "b"')).toBe('"a, ""b"""');
+    expect(csvEscape('=HYPERLINK("http://x","click")')).toBe(
+      '"\'=HYPERLINK(""http://x"",""click"")"',
+    );
+    expect(csvEscape('line1\nline2')).toBe('"line1\nline2"');
+  });
+
+  it('formats CSV with UTF-8 BOM, CRLF line endings and safe details', () => {
+    const csv = formatAuditCsv([
+      {
+        id: '1',
+        actor: '=evil',
+        action: 'discord.bot.config',
+        targetType: 'discord_bot',
+        targetId: 'bot,1',
+        details: '+injected',
+        createdAt: '2026-12-07T09:00:00Z',
+      },
+      {
+        id: '2',
+        actor: 'admin',
+        action: 'config.update',
+        targetType: 'config',
+        targetId: 'llm',
+        details: { version: 2 },
+        createdAt: '2026-12-07T09:01:00Z',
+      },
+    ]);
+    expect(csv.startsWith('\uFEFFid,createdAt,actor,action,targetType,targetId,details\r\n')).toBe(
+      true,
+    );
+    const lines = csv.slice(1).split('\r\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toBe(
+      "1,2026-12-07T09:00:00Z,'=evil,discord.bot.config,discord_bot,\"bot,1\",'+injected",
+    );
+    expect(lines[2]).toBe(
+      '2,2026-12-07T09:01:00Z,admin,config.update,config,llm,"{""version"":2}"',
+    );
+  });
+
+  it('formats JSON pretty-printed and matches all category prefixes cleanly', () => {
+    const sample: AuditEntry[] = [
+      {
+        id: 'j1',
+        actor: 'admin',
+        action: 'media.provider.test',
+        targetType: 'media_provider',
+        targetId: 'gemini',
+        createdAt: '2026-12-07T09:00:00Z',
+      },
+    ];
+    expect(JSON.parse(formatAuditJson(sample))).toEqual(sample);
+
+    expect(matchesAuditCategory('discord.bot.config', 'all')).toBe(true);
+    expect(matchesAuditCategory('discord.bot.config', 'discord')).toBe(true);
+    expect(matchesAuditCategory('draft.approve', 'discord')).toBe(false);
+    expect(matchesAuditCategory('draft.approve', 'drafts')).toBe(true);
+    expect(matchesAuditCategory('MEDIA.style.update', 'media')).toBe(true);
+    expect(matchesAuditCategory('account.create', 'accounts')).toBe(true);
+    expect(matchesAuditCategory('oauth.client.update', 'accounts')).toBe(true);
+    expect(matchesAuditCategory('config.restore', 'config')).toBe(true);
+    expect(matchesAuditCategory('user.create', 'users')).toBe(true);
+    expect(matchesAuditCategory('auth.login', 'users')).toBe(true);
+    expect(matchesAuditCategory('setup.complete', 'users')).toBe(true);
+    expect(matchesAuditCategory('user.create', 'config')).toBe(false);
+  });
+});
+
 describe('SettingsAudit', () => {
-  it('shows an empty state without entries', async () => {
+  it('shows an empty state without entries and disables export buttons', async () => {
     const { el, older } = await render(() => []);
     expect(el.textContent).toContain('Keine Einträge');
     expect(older()).toBeUndefined();
+    const csvBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'CSV exportieren',
+    )!;
+    const jsonBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'JSON exportieren',
+    )!;
+    expect(csvBtn.disabled).toBe(true);
+    expect(jsonBtn.disabled).toBe(true);
   });
 
   it('offers older entries only after a full page', async () => {
@@ -127,6 +221,176 @@ describe('SettingsAudit', () => {
     await settle(fixture);
     expect(rows()).toBe(2);
     expect(input.value).toBe('');
+  });
+
+  it('filters by quick category chips with aria-pressed and resets category and query together', async () => {
+    const custom: AuditEntry[] = [
+      {
+        id: 'c1',
+        actor: 'admin',
+        action: 'discord.bot.config',
+        targetType: 'discord_bot',
+        targetId: 'bot1',
+        createdAt: '2026-12-07T09:01:00Z',
+      },
+      {
+        id: 'c2',
+        actor: 'editor',
+        action: 'draft.approve',
+        targetType: 'draft',
+        targetId: 'd1',
+        createdAt: '2026-12-07T09:02:00Z',
+      },
+      {
+        id: 'c3',
+        actor: 'admin',
+        action: 'media.storage.test',
+        targetType: 'media_storage',
+        targetId: 's3',
+        createdAt: '2026-12-07T09:03:00Z',
+      },
+      {
+        id: 'c4',
+        actor: 'admin',
+        action: 'account.create',
+        targetType: 'account',
+        targetId: 'acc1',
+        createdAt: '2026-12-07T09:04:00Z',
+      },
+      {
+        id: 'c5',
+        actor: 'admin',
+        action: 'config.update',
+        targetType: 'config',
+        targetId: 'llm',
+        createdAt: '2026-12-07T09:05:00Z',
+      },
+      {
+        id: 'c6',
+        actor: 'anna',
+        action: 'auth.login',
+        targetType: 'user',
+        targetId: 'u1',
+        createdAt: '2026-12-07T09:06:00Z',
+      },
+    ];
+    const { fixture, el, rows } = await render(() => custom);
+    const chip = (label: string) =>
+      [...el.querySelectorAll('.audit-chips button')].find((b) =>
+        b.textContent?.trim().startsWith(label),
+      ) as HTMLButtonElement;
+
+    for (const label of [
+      'Alle',
+      'Discord',
+      'Entwürfe',
+      'Medien',
+      'Konten',
+      'Konfiguration',
+      'Benutzer',
+    ]) {
+      expect(chip(label)).toBeTruthy();
+    }
+    expect(chip('Alle').getAttribute('aria-pressed')).toBe('true');
+    expect(chip('Discord').textContent).toContain('(1)');
+
+    chip('Discord').click();
+    await settle(fixture);
+    expect(chip('Discord').getAttribute('aria-pressed')).toBe('true');
+    expect(chip('Alle').getAttribute('aria-pressed')).toBe('false');
+    expect(rows()).toBe(1);
+    expect(el.textContent).toContain('discord.bot.config');
+    expect(el.textContent).toContain('1 von 6 Einträgen');
+
+    // Combine category chip + search yielding zero rows disables exports.
+    const input = el.querySelector('#audit-filter') as HTMLInputElement;
+    input.value = 'auth.login';
+    input.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(rows()).toBe(0);
+    expect(el.textContent).toContain('Keine Treffer für „auth.login“ in „Discord“');
+    const csvBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'CSV exportieren',
+    )!;
+    expect(csvBtn.disabled).toBe(true);
+
+    // Reset clears both search query and selected category.
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Filter zurücksetzen')!
+      .click();
+    await settle(fixture);
+    expect(rows()).toBe(6);
+    expect(input.value).toBe('');
+    expect(chip('Alle').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('exports filtered rows as formula-safe CSV and JSON with polite live-region announcements', async () => {
+    const custom: AuditEntry[] = [
+      {
+        id: 'x1',
+        actor: '=CMD()',
+        action: 'discord.idea.create',
+        targetType: 'idea',
+        targetId: 'i1',
+        createdAt: '2026-12-07T09:01:00Z',
+      },
+      {
+        id: 'x2',
+        actor: 'bob',
+        action: 'config.update',
+        targetType: 'config',
+        targetId: 'llm',
+        createdAt: '2026-12-07T09:02:00Z',
+      },
+    ];
+    const blobs: Blob[] = [];
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => {
+      blobs.push(b as Blob);
+      return `blob:audit-${blobs.length}`;
+    });
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    try {
+      const { fixture, el } = await render(() => custom);
+      const btn = (label: string) =>
+        [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+
+      // Export all 2 rows as CSV.
+      btn('CSV exportieren').click();
+      await settle(fixture);
+      expect(el.querySelector('.audit-export-status')?.textContent?.trim()).toBe(
+        '2 Einträge als CSV exportiert.',
+      );
+      expect(createUrl).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      const csvBytes = new Uint8Array(await blobs[0].arrayBuffer());
+      expect([...csvBytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(csvBytes);
+      expect(csvText.startsWith('\uFEFF')).toBe(true);
+      expect(csvText).toContain("'=CMD()");
+      expect(csvText).toContain('config.update');
+
+      // Filter to Discord only (1 row) and export JSON.
+      const discordChip = [...el.querySelectorAll('.audit-chips button')].find((b) =>
+        b.textContent?.trim().startsWith('Discord'),
+      ) as HTMLButtonElement;
+      discordChip.click();
+      await settle(fixture);
+
+      btn('JSON exportieren').click();
+      await settle(fixture);
+      expect(el.querySelector('.audit-export-status')?.textContent?.trim()).toBe(
+        '1 Eintrag als JSON exportiert.',
+      );
+      const parsed = JSON.parse(await blobs[1].text()) as AuditEntry[];
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0].id).toBe('x1');
+    } finally {
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      clickSpy.mockRestore();
+    }
   });
 
   it('keeps loaded entries visible when loading older entries fails and allows refresh', async () => {

@@ -2,6 +2,7 @@ import { Component, computed, inject, resource } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
+  ZAlertAction,
   ZBadge,
   ZButton,
   ZEmptyAction,
@@ -29,13 +30,22 @@ import {
   platformName,
   statusOf,
 } from '../core/format';
-import { Dashboard } from '../core/models';
+import { Dashboard, DiscordBotStatus, StorageStatus } from '../core/models';
 import { formatRelative } from '../core/relative-time';
 import { Session } from '../core/session';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { excerpt } from '../shared/report';
+import { resourceValue } from '../shared/resource';
 import { Time } from '../shared/time';
+
+type BadgeStatus = 'neutral' | 'success' | 'warning' | 'danger' | 'info';
+
+interface StatusPill {
+  status: BadgeStatus;
+  label: string;
+  hint?: string;
+}
 
 interface SetupStep {
   n: number;
@@ -52,6 +62,15 @@ interface QuickAction {
   hint: string;
   link: string;
   icon: string;
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    err !== null &&
+    typeof err === 'object' &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
 }
 
 function safeNumber(value: number | null | undefined): string {
@@ -109,7 +128,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
   ];
 }
 
-/** Overview: open reviews, next posts, figures and adapter state. */
+/** Overview: command center with system status strip, alerts, metrics and tables. */
 @Component({
   selector: 'app-overview-page',
   imports: [
@@ -118,6 +137,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
     RouterLink,
     Time,
     ZAlert,
+    ZAlertAction,
     ZBadge,
     ZButton,
     ZEmptyAction,
@@ -138,6 +158,82 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
   ],
   styles: [
     `
+      .overview-status-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .overview-status-pill,
+      .overview-status-chip {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        min-width: 0;
+        min-height: var(--control-sm);
+        padding: var(--space-1) var(--space-3);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-md);
+        background-color: var(--surface-raised);
+        color: var(--text);
+        font-size: 0.875rem;
+        line-height: 1.3;
+      }
+
+      .overview-status-pill,
+      .overview-quick-link {
+        text-decoration: none;
+        transition:
+          background-color 0.15s ease,
+          border-color 0.15s ease;
+      }
+
+      .overview-status-pill:hover,
+      .overview-quick-link:hover {
+        background-color: var(--surface-hover);
+        border-color: var(--border-control);
+      }
+
+      .overview-status-pill:focus-visible,
+      .overview-quick-link:focus-visible {
+        outline: 0.125rem solid var(--focus);
+        outline-offset: 0.125rem;
+      }
+
+      .overview-status-icon,
+      .overview-quick-arrow {
+        flex: 0 0 auto;
+        color: var(--text-muted);
+      }
+
+      .overview-status-label {
+        font-weight: 500;
+      }
+
+      .overview-status-hint {
+        color: var(--text-muted);
+        font-size: 0.75rem;
+      }
+
+      .overview-kbd-group {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+      }
+
+      .overview-kbd {
+        padding: 0.125rem var(--space-1);
+        border: 0.0625rem solid var(--border-control);
+        border-radius: var(--radius-sm);
+        background-color: var(--surface);
+        color: var(--text);
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+        line-height: 1.2;
+      }
+
       .overview-quick-actions {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
@@ -155,20 +251,6 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
         border-radius: var(--radius-md);
         background-color: var(--surface-raised);
         color: var(--text);
-        text-decoration: none;
-        transition:
-          background-color 0.15s ease,
-          border-color 0.15s ease;
-      }
-
-      .overview-quick-link:hover {
-        background-color: var(--surface-hover);
-        border-color: var(--border-control);
-      }
-
-      .overview-quick-link:focus-visible {
-        outline: 0.125rem solid var(--focus);
-        outline-offset: 0.125rem;
       }
 
       .overview-quick-icon {
@@ -208,39 +290,35 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
         overflow-wrap: anywhere;
       }
 
-      .overview-quick-arrow {
-        flex: 0 0 auto;
-        color: var(--text-muted);
+      .overview-step-meta,
+      .overview-empty-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
       }
 
       .overview-step-meta {
-        display: flex;
-        flex-wrap: wrap;
         align-items: center;
-        gap: var(--space-2);
         min-width: 0;
         overflow-wrap: anywhere;
       }
 
-      .overview-step-title {
+      .overview-empty-actions {
+        justify-content: center;
+      }
+
+      .overview-step-title,
+      .overview-cell-wrap {
         min-width: 0;
         overflow-wrap: anywhere;
       }
 
       .overview-cell-wrap {
         min-width: 12ch;
-        overflow-wrap: anywhere;
       }
 
       .overview-cell-nowrap {
         white-space: nowrap;
-      }
-
-      .overview-empty-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--space-2);
-        justify-content: center;
       }
 
       .overview-pub-error {
@@ -255,12 +333,24 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
       }
 
       @media (prefers-reduced-motion: reduce) {
+        .overview-status-pill,
         .overview-quick-link {
           transition: none;
         }
       }
 
       @media (width < 32rem) {
+        .overview-status-bar {
+          flex-direction: column;
+          align-items: stretch;
+        }
+
+        .overview-status-pill,
+        .overview-status-chip {
+          min-height: var(--control-md);
+          justify-content: space-between;
+        }
+
         .overview-quick-actions {
           grid-template-columns: minmax(0, 1fr);
         }
@@ -298,6 +388,47 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
             Worker-Container (Logs).
           </z-alert>
         }
+        @if (failedCount(); as count) {
+          <z-alert
+            role="alert"
+            status="warning"
+            icon="warning"
+            [title]="
+              count === 1
+                ? '1 Veröffentlichung ist fehlgeschlagen.'
+                : num(count) + ' Veröffentlichungen sind fehlgeschlagen.'
+            "
+          >
+            Prüfe die Fehlerursache im Zeitplan und starte betroffene Einträge erneut.
+            <a zAlertAction zBtn="secondary" size="sm" routerLink="/schedule">
+              Prüfen &amp; erneut senden
+            </a>
+          </z-alert>
+        }
+        <section class="overview-status-bar" aria-label="Systemstatus">
+          <a class="overview-status-pill" routerLink="/accounts">
+            <z-icon class="overview-status-icon" name="forum" size="sm" aria-hidden="true" />
+            <span class="overview-status-label">Discord-Bot</span>
+            <z-badge [status]="discordBadge().status" dot>{{ discordBadge().label }}</z-badge>
+          </a>
+          <a class="overview-status-pill" routerLink="/media-ai">
+            <z-icon class="overview-status-icon" name="cloud" size="sm" aria-hidden="true" />
+            <span class="overview-status-label">Medienspeicher</span>
+            <z-badge [status]="storageBadge().status" dot>{{ storageBadge().label }}</z-badge>
+            @if (storageBadge().hint; as hint) {
+              <span class="overview-status-hint">{{ hint }}</span>
+            }
+          </a>
+          <div class="overview-status-chip" aria-label="Schnellsuche mit Strg+K oder Befehl+K">
+            <z-icon class="overview-status-icon" name="search" size="sm" aria-hidden="true" />
+            <span class="overview-status-label">Schnellsuche</span>
+            <span class="overview-kbd-group">
+              <kbd class="overview-kbd">Strg+K</kbd>
+              <span class="overview-status-hint" aria-hidden="true">/</span>
+              <kbd class="overview-kbd">⌘K</kbd>
+            </span>
+          </div>
+        </section>
         @if (steps(); as list) {
           <z-panel title="Erste Schritte" headingLevel="2" flush>
             <z-rows columns="minmax(0, 1fr) auto">
@@ -545,8 +676,77 @@ export class OverviewPage {
     loader: ({ abortSignal }) => this.api.dashboard(abortSignal),
   });
 
+  private readonly discordBotRes = resource({
+    loader: async ({ abortSignal }): Promise<DiscordBotStatus | null> => {
+      try {
+        return await this.api.discordBotStatus(abortSignal);
+      } catch (err) {
+        if (abortSignal.aborted || isAbortError(err)) {
+          throw err;
+        }
+        return null;
+      }
+    },
+  });
+
+  private readonly storageRes = resource({
+    loader: async ({ abortSignal }): Promise<StorageStatus | null> => {
+      try {
+        return await this.api.mediaStorageStatus(abortSignal);
+      } catch (err) {
+        if (abortSignal.aborted || isAbortError(err)) {
+          throw err;
+        }
+        return null;
+      }
+    },
+  });
+
   /** The dashboard, or undefined while loading or after an error (value() throws then). */
-  private readonly value = computed(() => (this.data.hasValue() ? this.data.value() : undefined));
+  private readonly value = computed(() => resourceValue(this.data));
+
+  protected readonly failedCount = computed(() => {
+    const n = this.value()?.failed;
+    return n !== undefined && Number.isFinite(n) && n > 0 ? n : 0;
+  });
+
+  protected readonly discordBadge = computed<StatusPill>(() => {
+    if (this.discordBotRes.isLoading() && !this.discordBotRes.hasValue()) {
+      return { status: 'neutral', label: 'Wird geladen' };
+    }
+    const bot = resourceValue(this.discordBotRes);
+    if (!bot || !bot.configured) {
+      return { status: 'neutral', label: 'Nicht eingerichtet' };
+    }
+    if (bot.lastError) {
+      return { status: 'warning', label: 'Verbunden · Fehler prüfen' };
+    }
+    if (typeof bot.guildCount === 'number' && Number.isFinite(bot.guildCount)) {
+      return { status: 'success', label: `Verbunden · ${safeNumber(bot.guildCount)} Server` };
+    }
+    return { status: 'success', label: 'Verbunden' };
+  });
+
+  protected readonly storageBadge = computed<StatusPill>(() => {
+    if (this.storageRes.isLoading() && !this.storageRes.hasValue()) {
+      return { status: 'neutral', label: 'Wird geladen' };
+    }
+    const storage = resourceValue(this.storageRes);
+    if (!storage) {
+      return { status: 'neutral', label: 'Nicht verfügbar' };
+    }
+    if (storage.backend === 'local') {
+      return { status: 'warning', label: 'Lokal', hint: 'K8s: S3 empfohlen' };
+    }
+    const name = storage.backend === 'hybrid' ? 'Hybrid' : 'S3';
+    if (storage.healthy === false) {
+      return { status: 'danger', label: `${name} · Fehler` };
+    }
+    if (!storage.configured) {
+      return { status: 'warning', label: `${name} · Unvollständig` };
+    }
+    return { status: 'success', label: name };
+  });
 
   protected readonly sub = computed(() => {
     const n = this.value()?.pendingReview;
@@ -658,6 +858,8 @@ export class OverviewPage {
       return;
     }
     this.data.reload();
+    this.discordBotRes.reload();
+    this.storageRes.reload();
   }
   protected draftStatus(s: string) {
     return statusOf(DRAFT_STATUS, s);

@@ -11,7 +11,7 @@ import {
 } from '../core/models';
 import { Session } from '../core/session';
 import { Responder, fakeFetch, jsonResponse } from '../core/testing';
-import { InsightsPage } from './insights';
+import { InsightsPage, buildInsightsCsv, formatCsvCell } from './insights';
 
 const NOW = '2026-12-18T12:00:00Z';
 
@@ -636,5 +636,172 @@ describe('InsightsPage', () => {
       ),
     );
     await settle(fixture);
+  });
+
+  it('renders accessible horizontal bar charts for platforms and best posting times', async () => {
+    const { el } = await setup();
+
+    const platformList = el.querySelector(
+      'ul[aria-label="Plattform-Verteilung nach Ø Beliebtheits-Score und Interaktionen"]',
+    );
+    expect(platformList).toBeTruthy();
+    const platformItems = [...(platformList?.querySelectorAll('li') ?? [])];
+    expect(platformItems.length).toBe(2);
+    expect(platformItems[0].textContent).toContain('Mastodon');
+    expect(platformItems[0].textContent).toContain('84,1');
+    expect(platformItems[0].textContent).toContain('980');
+    const mastodonFills = [...platformItems[0].querySelectorAll('.insights-bar-fill')] as HTMLElement[];
+    expect(mastodonFills.length).toBe(2);
+    expect(mastodonFills[0].style.inlineSize).toBe('100%');
+    expect(mastodonFills[1].style.inlineSize).toBe('100%');
+
+    const blueskyFills = [...platformItems[1].querySelectorAll('.insights-bar-fill')] as HTMLElement[];
+    expect(blueskyFills[0].style.inlineSize).toBe('94.9%');
+    expect(blueskyFills[1].style.inlineSize).toBe('61.2%');
+
+    const bestTimesList = el.querySelector(
+      'ul[aria-label="Beste Posting-Zeiten nach Ø Beliebtheits-Score"]',
+    );
+    expect(bestTimesList).toBeTruthy();
+    const timeItems = [...(bestTimesList?.querySelectorAll('li') ?? [])];
+    expect(timeItems.length).toBe(2);
+    expect(timeItems[0].textContent).toContain('Dienstag');
+    expect(timeItems[0].textContent).toContain('09:00\u00a0Uhr');
+    expect(timeItems[0].textContent).toContain('89,4');
+    expect(timeItems[0].textContent).toContain('6 Posts');
+    const firstTimeFill = timeItems[0].querySelector('.insights-bar-fill') as HTMLElement;
+    expect(firstTimeFill.style.inlineSize).toBe('100%');
+    const secondTimeFill = timeItems[1].querySelector('.insights-bar-fill') as HTMLElement;
+    expect(secondTimeFill.style.inlineSize).toBe('94%');
+  });
+
+  it('guards bar chart widths against all-zero, NaN, and Infinity values', async () => {
+    const zeroReport: PostInsightsReport = {
+      ...sampleReport,
+      byPlatform: [
+        {
+          platform: 'mastodon',
+          posts: 2,
+          impressions: 0,
+          engagements: 0,
+          avgScore: 0,
+          avgEngagementRate: 0,
+        },
+        {
+          platform: 'bluesky',
+          posts: 1,
+          impressions: Number.NaN,
+          engagements: Number.POSITIVE_INFINITY,
+          avgScore: Number.NaN,
+          avgEngagementRate: 0,
+        },
+      ],
+      bestTimes: [
+        { weekday: 1, hour: 10, posts: 1, avgScore: 0 },
+        { weekday: 2, hour: Number.NaN, posts: 0, avgScore: Number.POSITIVE_INFINITY },
+      ],
+    };
+    const { el } = await setup({ report: zeroReport });
+    const fills = [...el.querySelectorAll('.insights-bar-fill')] as HTMLElement[];
+    expect(fills.length).toBe(6);
+    for (const fill of fills) {
+      expect(fill.style.inlineSize).toBe('0%');
+    }
+    expect(el.textContent).not.toContain('NaN');
+    expect(el.textContent).not.toContain('Infinity');
+  });
+
+  it('disables CSV export button when report is empty', async () => {
+    const { el } = await setup({ report: emptyReport });
+    const exportBtn = findButton(el, 'CSV exportieren');
+    expect(exportBtn.disabled).toBe(true);
+  });
+
+  it('exports formula-safe UTF-8 BOM CSV and announces completion via live region', async () => {
+    let capturedBlob: Blob | undefined;
+    let capturedDownload = '';
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
+      capturedBlob = obj as Blob;
+      return 'blob:insights-csv';
+    });
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        capturedDownload = this.download;
+      });
+    try {
+      const dangerousReport: PostInsightsReport = {
+        ...sampleReport,
+        windowDays: 30,
+        topPosts: [
+          {
+            ...sampleReport.topPosts[0],
+            externalUrl: 'javascript:alert(1)',
+            textSnippet: '=SUM(A1:A2); "quote"\nline2',
+          },
+        ],
+        recommendations: ['+cmd|\' /C calc\'!A0'],
+      };
+      const { fixture, el, toast } = await setup({ report: dangerousReport });
+      const btn30 = [...el.querySelectorAll('z-segment button')].find((b) =>
+        b.textContent?.includes('30 Tage'),
+      ) as HTMLButtonElement;
+      btn30.click();
+      await settle(fixture);
+
+      const exportBtn = findButton(el, 'CSV exportieren');
+      expect(exportBtn.disabled).toBe(false);
+      exportBtn.click();
+      fixture.detectChanges();
+
+      expect(createUrl).toHaveBeenCalledTimes(1);
+      expect(capturedDownload).toBe('insights-30d.csv');
+      expect(capturedBlob?.type).toBe('text/csv;charset=utf-8;');
+
+      const bytes = new Uint8Array(await capturedBlob!.arrayBuffer());
+      expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+      const csvText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+      expect(csvText.startsWith('\uFEFF')).toBe(true);
+      expect(csvText).toContain('Sektion;Bezeichnung;Plattform;');
+      expect(csvText).toContain('"\'=SUM(A1:A2); ""quote""\nline2"');
+      expect(csvText).toContain("'+cmd|' /C calc'!A0");
+      expect(csvText).not.toContain('javascript:alert(1)');
+
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeUrl).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledWith('Insights als CSV exportiert.');
+
+      const liveRegions = [...el.querySelectorAll('[role="status"][aria-live="polite"]')];
+      expect(liveRegions.some((r) => r.textContent?.includes('Insights als CSV exportiert.'))).toBe(
+        true,
+      );
+    } finally {
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      clickSpy.mockRestore();
+    }
+  });
+
+  it('neutralizes CSV formula injection prefixes and applies RFC-4180 quoting', () => {
+    expect(formatCsvCell('=1+1')).toBe("'=1+1");
+    expect(formatCsvCell('+SUM(A1)')).toBe("'+SUM(A1)");
+    expect(formatCsvCell('-cmd|calc')).toBe("'-cmd|calc");
+    expect(formatCsvCell('@SUM(1,2)')).toBe("'@SUM(1,2)");
+    expect(formatCsvCell('\t=1+1')).toBe("'\t=1+1");
+    expect(formatCsvCell('\r=1+1')).toBe('"\'\r=1+1"');
+    expect(formatCsvCell('a;b"c')).toBe('"a;b""c"');
+    expect(formatCsvCell(-5)).toBe("'-5");
+    expect(formatCsvCell(42)).toBe('42');
+    expect(formatCsvCell(Number.NaN)).toBe('');
+    expect(formatCsvCell(Number.POSITIVE_INFINITY)).toBe('');
+    expect(formatCsvCell(null)).toBe('');
+
+    const csv = buildInsightsCsv(sampleReport);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain('Top-Post;pub-1;Mastodon;Bild;openai;gpt-image-1;');
+    expect(csv).toContain('Plattform;Mastodon;Mastodon;');
+    expect(csv).toContain('Beste Zeit;Dienstag 09:00\u00a0Uhr;');
+    expect(csv.endsWith('\r\n')).toBe(true);
   });
 });

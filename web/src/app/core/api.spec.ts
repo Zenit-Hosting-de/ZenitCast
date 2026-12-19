@@ -80,4 +80,48 @@ describe('Api', () => {
       api.sessionSocketUrl('abc', { protocol: 'http:', host: 'localhost:8080' } as Location),
     ).toBe('ws://localhost:8080/api/ws/sessions/abc');
   });
+
+  it('sends bulk approve drafts request', async () => {
+    const response = {
+      approved: ['d1', 'd2'],
+      failed: [{ id: 'd3', code: 'conflict', message: 'version mismatch' }],
+    };
+    const { api, requests } = setup({
+      'POST /api/drafts/bulk-approve': () => jsonResponse(response),
+    });
+    await expect(api.bulkApproveDrafts(['d1', 'd2', 'd3'])).resolves.toEqual(response);
+    expect(requests[0].url).toBe('/api/drafts/bulk-approve');
+    expect(JSON.parse(String(requests[0].body))).toEqual({ ids: ['d1', 'd2', 'd3'] });
+  });
+
+  it('sends bulk discard ideas request', async () => {
+    const response = {
+      discarded: ['i1'],
+      failed: [{ id: 'i2', code: 'not_found', message: 'missing idea' }],
+    };
+    const { api, requests } = setup({
+      'POST /api/ideas/bulk-discard': () => jsonResponse(response),
+    });
+    await expect(api.bulkDiscardIdeas(['i1', 'i2'])).resolves.toEqual(response);
+    expect(requests[0].url).toBe('/api/ideas/bulk-discard');
+    expect(JSON.parse(String(requests[0].body))).toEqual({ ids: ['i1', 'i2'] });
+  });
+
+  it('sends poll all sources request with empty JSON body', async () => {
+    const response = {
+      polled: 2,
+      failed: 1,
+      newItems: 5,
+      results: [
+        { sourceId: 's1', name: 'Feed A', newItems: 5 },
+        { sourceId: 's2', name: 'Feed B', newItems: 0, error: 'timeout' },
+      ],
+    };
+    const { api, requests } = setup({
+      'POST /api/sources/poll-all': () => jsonResponse(response),
+    });
+    await expect(api.pollAllSources()).resolves.toEqual(response);
+    expect(requests[0].url).toBe('/api/sources/poll-all');
+    expect(JSON.parse(String(requests[0].body))).toEqual({});
+  });
 });

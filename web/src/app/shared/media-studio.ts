@@ -59,6 +59,72 @@ const POLL_INTERVAL_MS = 1500;
 const SSE_RELOAD_DEBOUNCE_MS = 150;
 const QUICK_TEST_IMAGE_PROMPT =
   'Minimalistisches modernes Technologie-Banner in dunklem Design, ohne Text';
+const MAX_ALT_FROM_PROMPT = 200;
+
+const KNOWN_ASPECT_RATIOS: readonly [number, number, string][] = [
+  [1, 1, '1:1'],
+  [16, 9, '16:9'],
+  [9, 16, '9:16'],
+  [4, 5, '4:5'],
+  [4, 3, '4:3'],
+  [3, 2, '3:2'],
+];
+
+function gcd(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
+/** Computes a crisp aspect ratio label (common ratios or simplified W:H). */
+export function formatAspectRatio(width?: number, height?: number): string | null {
+  if (
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  const w = Math.round(width);
+  const h = Math.round(height);
+  if (w <= 0 || h <= 0) {
+    return null;
+  }
+  const actual = w / h;
+  for (const [rw, rh, label] of KNOWN_ASPECT_RATIOS) {
+    const target = rw / rh;
+    if (Math.abs(actual - target) / target <= 0.02) {
+      return label;
+    }
+  }
+  const d = gcd(w, h);
+  return `${w / d}:${h / d}`;
+}
+
+/** Derives a clean alt-text draft from a generation prompt, capped at 200 chars. */
+export function deriveAltFromPrompt(prompt?: string): string {
+  const normalized = (prompt ?? '').trim().replace(/\s+/g, ' ');
+  if (!normalized) {
+    return '';
+  }
+  if (normalized.length <= MAX_ALT_FROM_PROMPT) {
+    return normalized;
+  }
+  const sliced = normalized.slice(0, MAX_ALT_FROM_PROMPT);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const trimmed = (
+    lastSpace >= Math.floor(MAX_ALT_FROM_PROMPT * 0.6) ? sliced.slice(0, lastSpace) : sliced
+  ).replace(/[\s,.;:!?–—-]+$/u, '');
+  return trimmed || sliced;
+}
 
 interface ActionableErrorHint {
   message: string;
@@ -243,7 +309,7 @@ function formatFileSize(bytes: number): string {
       .ms-card{gap:var(--space-3);align-content:start;padding:var(--space-4);border:0.0625rem solid var(--border);border-radius:var(--radius-md);background:var(--surface);min-width:0}
       .ms-card--selected{border-color:var(--success)}
       .ms-preview,.ms-broken-image,.ms-source-thumb-fallback{display:grid;place-items:center}
-      .ms-preview{min-height:8rem;padding:var(--space-2);border-radius:var(--radius-sm);background:var(--surface-raised);overflow:hidden}
+      .ms-preview{min-height:8rem;gap:var(--space-2);padding:var(--space-2);border-radius:var(--radius-sm);background:var(--surface-raised);overflow:hidden}
       .ms-preview img,.ms-preview video{display:block;max-width:100%;max-height:18rem;border-radius:var(--radius-sm);object-fit:contain}
       .ms-preview audio,.ms-broken-image,.ms-pending,.ms-progress-track{inline-size:100%}
       .ms-broken-image,.ms-pending{text-align:center;color:var(--text-muted);gap:var(--space-2)}
@@ -284,6 +350,11 @@ function formatFileSize(bytes: number): string {
       .ms-dropzone-status{margin:0;color:var(--text)}
       .ms-toggle-wrap{display:inline-flex}
       .ms-mux-row{gap:var(--space-2);padding:var(--space-3);border:0.0625rem solid var(--border);border-radius:var(--radius-sm);background:var(--surface-raised)}
+      .ms-lightbox{position:fixed;inset:0;z-index:var(--z-overlay);display:grid;place-items:center;padding:var(--space-4);background:var(--scrim)}
+      .ms-lightbox-dialog{display:grid;gap:var(--space-3);width:100%;max-width:min(92vw,68rem);max-height:92vh;padding:var(--space-4);border:0.0625rem solid var(--border);border-radius:var(--radius-md);background:var(--surface);color:var(--text);box-shadow:var(--shadow-overlay);overflow:auto}
+      .ms-lightbox-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3)}
+      .ms-lightbox-media{display:grid;place-items:center;min-height:12rem;padding:var(--space-2);border-radius:var(--radius-sm);background:var(--surface-raised);overflow:hidden}
+      .ms-lightbox-media img{display:block;max-width:100%;max-height:65vh;border-radius:var(--radius-sm);object-fit:contain}
     `,
   ],
   template: `
@@ -1109,6 +1180,15 @@ function formatFileSize(bytes: number): string {
                             (error)="markImageFailed(a.id)"
                           />
                         }
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [attr.aria-label]="zoomLabel(a)"
+                          (click)="openLightbox(a, $event)"
+                        >
+                          Vergrößern
+                        </button>
                       } @else if (a.kind === 'video') {
                         <video
                           controls
@@ -1206,6 +1286,9 @@ function formatFileSize(bytes: number): string {
                     }
                     <z-badge status="neutral">{{ kindLabel(a.kind) }}</z-badge>
                     <z-badge status="neutral">{{ sourceLabel(a.source) }}</z-badge>
+                    @if (aspectRatioLabel(a); as ratio) {
+                      <z-badge status="neutral" data-testid="ms-aspect-badge">{{ ratio }}</z-badge>
+                    }
                     @if (a.costHint) {
                       <z-badge status="info">{{ a.costHint }}</z-badge>
                     }
@@ -1299,6 +1382,17 @@ function formatFileSize(bytes: number): string {
                       >
                         Alt-Text speichern
                       </button>
+                      @if (canApplyPromptAsAlt(a)) {
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [disabled]="savingAltId() !== null"
+                          (click)="applyPromptAsAlt(a)"
+                        >
+                          Alt-Text aus Prompt übernehmen
+                        </button>
+                      }
                       <span
                         class="ms-toggle-wrap"
                         [attr.aria-busy]="togglingId() === a.id ? 'true' : null"
@@ -1417,6 +1511,69 @@ function formatFileSize(bytes: number): string {
         </section>
       </div>
     </z-panel>
+
+    @if (lightboxAsset(); as lb) {
+      <div
+        class="ms-lightbox"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ms-lightbox-title"
+        data-testid="ms-lightbox"
+        (click)="onLightboxBackdropClick($event)"
+        (keydown.escape)="closeLightbox()"
+      >
+        <div class="ms-lightbox-dialog">
+          <div class="ms-lightbox-head">
+            <h3 id="ms-lightbox-title" class="app-subheading">Bildvorschau</h3>
+            <button
+              #lightboxCloseBtn
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              aria-label="Bildvorschau schließen"
+              (click)="closeLightbox()"
+            >
+              Schließen
+            </button>
+          </div>
+          <div class="ms-lightbox-media">
+            @if (isImageFailed(lb.id)) {
+              <div
+                class="ms-broken-image"
+                role="img"
+                aria-label="Bilddatei nicht mehr verfügbar"
+              >
+                <z-icon name="broken_image" aria-hidden="true" />
+                <span class="app-text">Bilddatei nicht mehr verfügbar</span>
+              </div>
+            } @else {
+              <img
+                [src]="mediaUrl(lb.id)"
+                [alt]="lb.altText || 'Generiertes Bild ohne Alt-Text'"
+                (error)="markImageFailed(lb.id)"
+              />
+            }
+          </div>
+          <div class="z-cluster">
+            @if (aspectRatioLabel(lb); as ratio) {
+              <z-badge status="neutral" data-testid="ms-lightbox-aspect">{{ ratio }}</z-badge>
+            }
+            @if (lb.width && lb.height) {
+              <z-badge status="neutral">{{ lb.width }}×{{ lb.height }} px</z-badge>
+            }
+            @if (lb.mimeType) {
+              <z-badge status="neutral">{{ lb.mimeType }}</z-badge>
+            }
+            @if (lb.sizeBytes > 0) {
+              <z-badge status="neutral">{{ fileSize(lb.sizeBytes) }}</z-badge>
+            }
+          </div>
+          <p class="app-text">
+            <strong>Alt-Text:</strong> {{ lb.altText || '–' }}
+          </p>
+        </div>
+      </div>
+    }
   `,
 })
 export class MediaStudio {
@@ -1431,6 +1588,10 @@ export class MediaStudio {
   /** Emitted after media mutations so the draft editor can reload server validation. */
   readonly mediaChanged = output<void>();
   private readonly promptInput = viewChild<ElementRef<HTMLTextAreaElement>>('promptInput');
+  private readonly lightboxCloseBtn = viewChild('lightboxCloseBtn', {
+    read: ElementRef<HTMLButtonElement>,
+  });
+  private lightboxTrigger: HTMLElement | null = null;
 
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
   protected readonly mode = signal<StudioMode>('image');
@@ -1497,6 +1658,14 @@ export class MediaStudio {
   private readonly altDrafts = signal<Record<string, string>>({});
   private readonly muxAudioSelections = signal<Record<string, string>>({});
   protected readonly failedImageIds = signal<Set<string>>(new Set());
+  protected readonly lightboxAssetId = signal<string | null>(null);
+  protected readonly lightboxAsset = computed<MediaAsset | null>(() => {
+    const id = this.lightboxAssetId();
+    if (!id) {
+      return null;
+    }
+    return this.assets().find((a) => a.id === id) ?? null;
+  });
 
   private dragDepth = 0;
   private lastPendingCount = 0;
@@ -1782,6 +1951,25 @@ export class MediaStudio {
       this.stopTickTimer();
       this.stopSuggestTimer();
     });
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!this.lightboxAsset()) {
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeLightbox();
+      } else if (event.key === 'Tab') {
+        const btn = this.lightboxCloseBtn()?.nativeElement;
+        if (btn) {
+          event.preventDefault();
+          btn.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    this.destroyRef.onDestroy(() => document.removeEventListener('keydown', onKeyDown));
 
     effect(() => {
       const pending = this.pendingCount();
@@ -2486,6 +2674,21 @@ export class MediaStudio {
     return asset.id in drafts && drafts[asset.id] !== asset.altText;
   }
 
+  protected canApplyPromptAsAlt(asset: MediaAsset): boolean {
+    if (asset.kind !== 'image') {
+      return false;
+    }
+    const candidate = deriveAltFromPrompt(asset.prompt);
+    return candidate.length > 0 && candidate !== this.altDraft(asset).trim();
+  }
+
+  protected applyPromptAsAlt(asset: MediaAsset): void {
+    const candidate = deriveAltFromPrompt(asset.prompt);
+    if (candidate) {
+      this.setAltDraft(asset.id, candidate);
+    }
+  }
+
   protected async saveAltText(asset: MediaAsset): Promise<void> {
     if (!this.altDirty(asset) || this.savingAltId()) {
       return;
@@ -2585,6 +2788,10 @@ export class MediaStudio {
               return next;
             });
           }
+          if (this.lightboxAssetId() === asset.id) {
+            this.lightboxAssetId.set(null);
+            this.lightboxTrigger = null;
+          }
           this.toast.success('Medium gelöscht');
           this.mediaRes.reload();
           this.mediaChanged.emit();
@@ -2594,6 +2801,48 @@ export class MediaStudio {
           this.deletingId.set(null);
         }
       });
+  }
+
+  protected openLightbox(asset: MediaAsset, event: Event): void {
+    if (event.currentTarget instanceof HTMLElement) {
+      this.lightboxTrigger = event.currentTarget;
+    }
+    this.lightboxAssetId.set(asset.id);
+    afterNextRender(
+      () => {
+        if (!this.destroyed && this.lightboxAssetId() === asset.id) {
+          this.lightboxCloseBtn()?.nativeElement.focus();
+        }
+      },
+      { injector: this.injector },
+    );
+  }
+
+  protected closeLightbox(): void {
+    if (this.lightboxAssetId() === null) {
+      return;
+    }
+    this.lightboxAssetId.set(null);
+    const trigger = this.lightboxTrigger;
+    this.lightboxTrigger = null;
+    if (trigger && trigger.isConnected) {
+      trigger.focus();
+    }
+  }
+
+  protected onLightboxBackdropClick(event: MouseEvent): void {
+    if (event.target === event.currentTarget) {
+      this.closeLightbox();
+    }
+  }
+
+  protected zoomLabel(a: MediaAsset): string {
+    const target = a.altText?.trim() || a.id;
+    return `Bild ${target} vergrößern`;
+  }
+
+  protected aspectRatioLabel(a: MediaAsset): string | null {
+    return formatAspectRatio(a.width, a.height);
   }
 
   protected mediaUrl(id: string): string {

@@ -5,7 +5,7 @@ import { provideRouter } from '@angular/router';
 import { Observable, Subject, of } from 'rxjs';
 import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
-import { PlatformDraft, User } from '../core/models';
+import { MediaAsset, PlatformDraft, User } from '../core/models';
 import { Session } from '../core/session';
 import { RecordedRequest, Responder, fakeFetch, jsonResponse } from '../core/testing';
 import { ReviewEditorPage } from './review-editor';
@@ -1378,5 +1378,275 @@ describe('ReviewEditorPage save', () => {
     await settle(fixture);
     expect(requests.some((r) => r.url.endsWith('/approve'))).toBe(false);
     expect(toast.success).not.toHaveBeenCalled();
+  });
+});
+
+function mediaAsset(over: Partial<MediaAsset>): MediaAsset {
+  return {
+    id: 'm1',
+    draftId: 'd1',
+    kind: 'image',
+    status: 'ready',
+    provider: 'imagen',
+    mimeType: 'image/png',
+    byteSize: 1024,
+    width: 1200,
+    height: 675,
+    selected: false,
+    sortOrder: 0,
+    altText: 'Beispielbild',
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...over,
+  } as MediaAsset;
+}
+
+describe('ReviewEditorPage multi-platform preview and copy', () => {
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+
+  afterEach(() => {
+    if (originalClipboard) {
+      Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    } else {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  function mockClipboard(writeText: (text: string) => Promise<void>) {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+  }
+
+  it('renders app-platform-preview for Mastodon with live text, limit and loaded media', async () => {
+    const asset = mediaAsset({ id: 'm1', selected: true, altText: 'Titelbild' });
+    const main = draft({
+      platform: 'mastodon',
+      text: 'Hallo Mastodon',
+      hashtags: ['zenit', 'fediverse'],
+      linkUrl: 'https://example.org/post',
+    });
+    const { fixture, el, requests } = await setup(main, {
+      routes: {
+        'GET /api/platforms': () =>
+          jsonResponse([
+            {
+              id: 'mastodon',
+              displayName: 'Mastodon',
+              capabilities: { maxLength: 500 },
+              auth: 'oauth',
+            },
+          ]),
+        'GET /api/drafts/d1/media': () => jsonResponse({ items: [asset] }),
+      },
+    });
+    expect(el.querySelector('app-discord-preview')).toBeNull();
+    const previewDe = fixture.debugElement.query(By.css('app-platform-preview'));
+    expect(previewDe).not.toBeNull();
+    const preview = previewDe.componentInstance;
+    expect(preview.platform()).toBe('mastodon');
+    expect(preview.text()).toBe('Hallo Mastodon');
+    expect(preview.hashtags()).toEqual(['zenit', 'fediverse']);
+    expect(preview.linkUrl()).toBe('https://example.org/post');
+    expect(preview.maxChars()).toBe(500);
+    expect(preview.media()).toEqual([asset]);
+    expect(preview.hasUnselectedReadyMedia()).toBe(false);
+    expect(requests.some((r) => r.method === 'GET' && r.url === '/api/drafts/d1/media')).toBe(true);
+  });
+
+  it('renders app-platform-preview for Bluesky and reloads media on mediaChanged', async () => {
+    const main = draft({ platform: 'bluesky', text: 'Hallo Bluesky' });
+    let mediaCalls = 0;
+    const { fixture, el } = await setup(main, {
+      routes: {
+        'GET /api/platforms': () =>
+          jsonResponse([
+            {
+              id: 'bluesky',
+              displayName: 'Bluesky',
+              capabilities: { maxLength: 300 },
+              auth: 'app-password',
+            },
+          ]),
+        'GET /api/drafts/d1/media': () =>
+          jsonResponse({
+            items:
+              mediaCalls++ === 0
+                ? []
+                : [mediaAsset({ id: 'm-new', selected: false, status: 'ready' })],
+          }),
+      },
+    });
+    const previewDe = fixture.debugElement.query(By.css('app-platform-preview'));
+    expect(previewDe).not.toBeNull();
+    expect(previewDe.componentInstance.platform()).toBe('bluesky');
+    expect(previewDe.componentInstance.maxChars()).toBe(300);
+    expect(previewDe.componentInstance.hasUnselectedReadyMedia()).toBe(false);
+
+    const studioDe = fixture.debugElement.query(By.css('app-media-studio'));
+    studioDe.triggerEventHandler('mediaChanged', undefined);
+    await settle(fixture);
+    expect(previewDe.componentInstance.hasUnselectedReadyMedia()).toBe(true);
+    expect(el.querySelector('[data-testid="platform-unselected-media-warning"]')).not.toBeNull();
+  });
+
+  it('propagates hasUnselectedReadyMedia only when ready media exists and none is selected', async () => {
+    const main = draft({ platform: 'mastodon', text: 'Test' });
+    const { fixture, el } = await setup(main, {
+      routes: {
+        'GET /api/drafts/d1/media': () =>
+          jsonResponse({
+            items: [
+              mediaAsset({ id: 'm1', status: 'ready', selected: false }),
+              mediaAsset({ id: 'm2', status: 'generating', selected: false }),
+            ],
+          }),
+      },
+    });
+    const previewDe = fixture.debugElement.query(By.css('app-platform-preview'));
+    expect(previewDe.componentInstance.hasUnselectedReadyMedia()).toBe(true);
+    expect(el.querySelector('[data-testid="platform-unselected-media-warning"]')).not.toBeNull();
+
+    TestBed.resetTestingModule();
+    const pendingRun = await setup(main, {
+      routes: {
+        'GET /api/drafts/d1/media': () =>
+          jsonResponse({
+            items: [mediaAsset({ id: 'm2', status: 'generating', selected: false })],
+          }),
+      },
+    });
+    const pendingPreview = pendingRun.fixture.debugElement.query(By.css('app-platform-preview'));
+    expect(pendingPreview.componentInstance.hasUnselectedReadyMedia()).toBe(false);
+    expect(
+      pendingRun.el.querySelector('[data-testid="platform-unselected-media-warning"]'),
+    ).toBeNull();
+  });
+
+  it('keeps app-discord-preview for Discord drafts instead of app-platform-preview', async () => {
+    const asset = mediaAsset({ id: 'm-discord', selected: true });
+    const main = draft({ platform: 'discord', text: 'Hallo Discord' });
+    const { fixture, el } = await setup(main, {
+      routes: {
+        'GET /api/accounts': () => jsonResponse([]),
+        'GET /api/drafts/d1/media': () => jsonResponse({ items: [asset] }),
+        'GET /api/discord/bot/status': () =>
+          jsonResponse({ configured: false, interactionsConfigured: false }),
+      },
+    });
+    expect(el.querySelector('app-platform-preview')).toBeNull();
+    const discordPreview = fixture.debugElement.query(By.css('app-discord-preview'));
+    expect(discordPreview).not.toBeNull();
+    expect(discordPreview.componentInstance.media()).toEqual([asset]);
+  });
+
+  it('does not leak media from a previous draft when switching drafts', async () => {
+    let resolveD1Media!: (res: Response) => void;
+    const d1 = draft({ id: 'd1', platform: 'mastodon', text: 'Draft 1' });
+    const d2 = draft({ id: 'd2', platform: 'bluesky', text: 'Draft 2' });
+    const fake = fakeFetch({
+      'GET /api/drafts/d1': () => detailOf(d1),
+      'GET /api/drafts/d2': () => detailOf(d2),
+      'GET /api/drafts': () => jsonResponse([d1, d2]),
+      'GET /api/platforms': () => jsonResponse([]),
+      'GET /api/drafts/d1/media': () =>
+        new Promise<Response>((resolve) => (resolveD1Media = resolve)),
+      'GET /api/drafts/d2/media': () => jsonResponse({ items: [] }),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set(admin);
+    const fixture = TestBed.createComponent(ReviewEditorPage);
+    fixture.componentRef.setInput('id', 'd1');
+    for (let i = 0; i < 4; i++) {
+      fixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    expect(resolveD1Media).toBeDefined();
+
+    fixture.componentRef.setInput('id', 'd2');
+    for (let i = 0; i < 4; i++) {
+      fixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    resolveD1Media(jsonResponse({ items: [mediaAsset({ id: 'm-stale', selected: false })] }));
+    await settle(fixture);
+
+    const previewDe = fixture.debugElement.query(By.css('app-platform-preview'));
+    expect(previewDe.componentInstance.platform()).toBe('bluesky');
+    expect(previewDe.componentInstance.media()).toEqual([]);
+    expect(previewDe.componentInstance.hasUnselectedReadyMedia()).toBe(false);
+  });
+
+  it('copies draft text with normalized hashtags and announces success', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    mockClipboard(writeText);
+    const mocks = actionMocks();
+    const { fixture, el } = await setup(
+      draft({ text: 'Hallo Welt', hashtags: ['zenit', '#cast'] }),
+      { providers: mocks.providers },
+    );
+
+    const copyBtn = button(el, 'Text kopieren');
+    expect(copyBtn.disabled).toBe(false);
+    copyBtn.click();
+    await settle(fixture);
+
+    expect(writeText).toHaveBeenCalledWith('Hallo Welt\n\n#zenit #cast');
+    expect(mocks.toast.success).toHaveBeenCalledWith('Text kopiert.');
+    expect(el.querySelector('[data-testid="action-status"]')?.textContent?.trim()).toBe(
+      'Text kopiert.',
+    );
+  });
+
+  it('handles clipboard rejection and unavailable clipboard gracefully', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+    mockClipboard(writeText);
+    const mocks = actionMocks();
+    const { fixture, el } = await setup(draft({ text: 'Hallo Welt' }), {
+      providers: mocks.providers,
+    });
+
+    button(el, 'Text kopieren').click();
+    await settle(fixture);
+
+    expect(mocks.toast.error).toHaveBeenCalledWith('Text konnte nicht kopiert werden.');
+    expect(el.querySelector('[data-testid="action-error"]')?.textContent?.trim()).toBe(
+      'Text konnte nicht kopiert werden.',
+    );
+
+    TestBed.resetTestingModule();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    const unavailMocks = actionMocks();
+    const unavailRun = await setup(draft({ text: 'Hallo Welt' }), {
+      providers: unavailMocks.providers,
+    });
+    button(unavailRun.el, 'Text kopieren').click();
+    await settle(unavailRun.fixture);
+    expect(unavailMocks.toast.error).toHaveBeenCalledWith('Text konnte nicht kopiert werden.');
+    expect(unavailRun.el.querySelector('[data-testid="action-error"]')?.textContent?.trim()).toBe(
+      'Text konnte nicht kopiert werden.',
+    );
+  });
+
+  it('keeps Text kopieren available for reviewers and disabled when empty', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    mockClipboard(writeText);
+    const mocks = actionMocks();
+    const asReviewer = await setup(draft({ text: 'Lesbar', hashtags: [] }), {
+      user: reviewer,
+      providers: mocks.providers,
+    });
+    const revBtn = button(asReviewer.el, 'Text kopieren');
+    expect(revBtn.disabled).toBe(false);
+    revBtn.click();
+    await settle(asReviewer.fixture);
+    expect(writeText).toHaveBeenCalledWith('Lesbar');
+
+    TestBed.resetTestingModule();
+    const emptyRun = await setup(draft({ text: '   ', hashtags: [] }));
+    expect(button(emptyRun.el, 'Text kopieren').disabled).toBe(true);
   });
 });

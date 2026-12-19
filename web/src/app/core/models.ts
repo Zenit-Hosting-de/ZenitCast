@@ -1320,3 +1320,33 @@ export interface DiscordAccountSettingsPatch {
   ctaLabel?: string;
   allowEveryoneMentions?: boolean;
 }
+
+export interface BulkFailure {
+  id: string;
+  code: string;
+  message: string;
+}
+
+export interface BulkApproveResult {
+  approved: string[];
+  failed: BulkFailure[];
+}
+
+export interface BulkDiscardResult {
+  discarded: string[];
+  failed: BulkFailure[];
+}
+
+export interface PollAllSourceItem {
+  sourceId: string;
+  name: string;
+  newItems: number;
+  error?: string;
+}
+
+export interface PollAllSourcesResult {
+  polled: number;
+  failed: number;
+  newItems: number;
+  results: PollAllSourceItem[];
+}

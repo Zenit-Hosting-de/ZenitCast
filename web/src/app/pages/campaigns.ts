@@ -19,6 +19,8 @@ import {
   ZPageHeader,
   ZPanel,
   ZPanelActions,
+  ZSegment,
+  ZSegmentOption,
   ZSelect,
   ZTable,
   ZTableContainer,
@@ -28,7 +30,13 @@ import {
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
 import { formatNumber, fromLocalInput, platformName, toLocalInput } from '../core/format';
-import { Campaign, CampaignInput, PlatformReport, ReportMetrics } from '../core/models';
+import {
+  Campaign,
+  CampaignInput,
+  CampaignReport,
+  PlatformReport,
+  ReportMetrics,
+} from '../core/models';
 import { Session } from '../core/session';
 import { DatePreview } from '../shared/date-preview';
 import { fieldError } from '../shared/forms';
@@ -41,6 +49,8 @@ import {
   formatPercent,
   postInteractions,
   reportTotals,
+  safeExternalUrl,
+  share,
   sortPosts,
 } from '../shared/report';
 import { Time } from '../shared/time';
@@ -89,6 +99,139 @@ function safeInteractions(m: ReportMetrics | undefined): number | null {
 }
 
 type CampaignPhaseFilter = 'all' | 'running' | 'planned' | 'paused' | 'ended';
+
+const CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
+
+/** Share of `part` in `total` clamped to 0…100; returns 0 for 0, null, NaN or Infinity. */
+function safeShareValue(part: number | null | undefined, total: number | null | undefined): number {
+  if (
+    part === null ||
+    part === undefined ||
+    total === null ||
+    total === undefined ||
+    !Number.isFinite(part) ||
+    !Number.isFinite(total) ||
+    total <= 0
+  ) {
+    return 0;
+  }
+  return share(part, total) ?? 0;
+}
+
+function shareCsv(part: number | null | undefined, total: number | null | undefined): string {
+  if (
+    part === null ||
+    part === undefined ||
+    total === null ||
+    total === undefined ||
+    !Number.isFinite(part) ||
+    !Number.isFinite(total) ||
+    total <= 0
+  ) {
+    return '';
+  }
+  const value = share(part, total);
+  return value === null ? '' : String(value);
+}
+
+/**
+ * Formats one cell according to RFC-4180 and neutralizes spreadsheet formula
+ * injection by prefixing values starting with =, +, -, @, tab or CR with `'`.
+ */
+export function csvCell(value: unknown): string {
+  const raw =
+    value === null || value === undefined
+      ? ''
+      : typeof value === 'number'
+        ? Number.isFinite(value)
+          ? String(value)
+          : ''
+        : String(value);
+  const neutralized = CSV_FORMULA_PREFIX.test(raw) ? `'${raw}` : raw;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+function safeCsvFilename(slug: string | null | undefined): string {
+  const cleaned = slugify(slug ?? '') || 'kampagne';
+  return `kampagne-${cleaned}-bericht.csv`;
+}
+
+/** Builds a UTF-8 BOM, RFC-4180 quoted, formula-safe CSV for a campaign report. */
+export function buildCampaignReportCsv(campaign: Campaign, report: CampaignReport): string {
+  const platformRows = (report.byPlatform ?? []).map(sanitizePlatformRow);
+  const totals = reportTotals(platformRows);
+  const header = [
+    'Bereich',
+    'Kampagne',
+    'Plattform',
+    'Posts',
+    'Impressionen',
+    'Anteil %',
+    'Klicks',
+    'Klickrate %',
+    'Likes',
+    'Shares',
+    'Kommentare',
+    'Interaktionen',
+    'Veröffentlicht',
+    'Post',
+    'Link',
+  ];
+  const lines: string[] = [header.map(csvCell).join(',')];
+
+  for (const p of platformRows) {
+    const likes = finiteOrZero(p.likes);
+    const shares = finiteOrZero(p.shares);
+    const comments = finiteOrZero(p.comments);
+    lines.push(
+      [
+        'Plattform',
+        campaign.name,
+        platformName(p.platform),
+        finiteOrZero(p.posts),
+        finiteOrZero(p.impressions),
+        shareCsv(p.impressions, totals.impressions),
+        finiteOrZero(p.clicks),
+        shareCsv(p.clicks, p.impressions),
+        likes,
+        shares,
+        comments,
+        likes + shares + comments,
+        '',
+        '',
+        '',
+      ]
+        .map(csvCell)
+        .join(','),
+    );
+  }
+
+  for (const post of sortPosts(report.posts ?? [])) {
+    lines.push(
+      [
+        'Post',
+        campaign.name,
+        platformName(post.publication.platform),
+        '',
+        post.metrics?.impressions,
+        '',
+        post.metrics?.clicks,
+        '',
+        post.metrics?.likes,
+        post.metrics?.shares,
+        post.metrics?.comments,
+        safeInteractions(post.metrics),
+        post.publication.publishedAt ?? '',
+        post.draftText ?? '',
+        safeExternalUrl(post.publication.externalUrl) ?? '',
+      ]
+        .map(csvCell)
+        .join(','),
+    );
+  }
+
+  return `\uFEFF${lines.join('\r\n')}`;
+}
 
 /** Slug for utm_campaign: lower case, digits and hyphens. */
 export function slugify(text: string): string {
@@ -281,6 +424,7 @@ export const REPORT_PAGE = 50;
     ZPageHeader,
     ZPanel,
     ZPanelActions,
+    ZSegment,
     ZSelect,
     ZTable,
     ZTableContainer,
@@ -299,6 +443,16 @@ export const REPORT_PAGE = 50;
         min-inline-size: 0;
       }
 
+      .campaigns-phase-filter {
+        display: grid;
+        gap: var(--space-1);
+        flex: 0 0 auto;
+      }
+
+      .campaigns-filter-label {
+        color: var(--text-muted);
+      }
+
       .campaigns-status-filter {
         flex: 0 1 22ch;
         min-inline-size: 16ch;
@@ -307,6 +461,28 @@ export const REPORT_PAGE = 50;
       .campaigns-filter-status {
         margin: 0;
         color: var(--text-muted);
+      }
+
+      .campaigns-share {
+        display: grid;
+        justify-items: end;
+        gap: var(--space-1);
+        min-inline-size: 9ch;
+      }
+
+      .campaigns-share__track {
+        inline-size: 100%;
+        min-inline-size: 7ch;
+        block-size: var(--space-1);
+        border-radius: var(--radius-full);
+        background: var(--surface-hover);
+        overflow: hidden;
+      }
+
+      .campaigns-share__fill {
+        block-size: 100%;
+        border-radius: var(--radius-full);
+        background: var(--accent);
       }
 
       .campaigns-name {
@@ -355,6 +531,7 @@ export const REPORT_PAGE = 50;
 
       @media (width < 40rem) {
         .campaigns-search,
+        .campaigns-phase-filter,
         .campaigns-status-filter {
           flex-basis: 100%;
           inline-size: 100%;
@@ -394,12 +571,21 @@ export const REPORT_PAGE = 50;
               placeholder="Name oder Slug suchen"
             />
           </z-field>
+          <div class="campaigns-phase-filter">
+            <span class="caption campaigns-filter-label" aria-hidden="true">Kampagnen-Phase</span>
+            <z-segment
+              [options]="quickPhaseOptions"
+              [value]="phaseFilter()"
+              (valueChange)="setPhaseFilter($event)"
+              ariaLabel="Kampagnen-Phase"
+            />
+          </div>
           <z-field label="Status" for="campaigns-status" class="campaigns-status-filter">
             <z-select size="sm">
               <select
                 id="campaigns-status"
                 [value]="phaseFilter()"
-                (change)="phaseFilter.set($any($event.target).value)"
+                (change)="setPhaseFilter($any($event.target).value)"
               >
                 <option value="all">Alle Status</option>
                 <option value="running">Läuft</option>
@@ -509,9 +695,21 @@ export const REPORT_PAGE = 50;
           flush
           [attr.aria-busy]="report.isLoading()"
         >
-          <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="selected.set(null)">
-            Schließen
-          </button>
+          <div zPanelActions class="app-actions">
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [disabled]="!canExportReport()"
+              (click)="exportCsv()"
+            >
+              Bericht als CSV
+            </button>
+            <button zBtn="ghost" size="sm" type="button" (click)="closeReport()">Schließen</button>
+          </div>
+          <span class="z-visually-hidden" role="status" aria-live="polite">{{
+            exportStatus()
+          }}</span>
           @if (report.error()) {
             <app-load-error
               [error]="report.error()"
@@ -584,7 +782,23 @@ export const REPORT_PAGE = 50;
                         <td class="z-mono" zNum>{{ num(p.posts) }}</td>
                         <td class="z-mono" zNum>{{ num(p.impressions) }}</td>
                         <td class="z-mono" zNum>
-                          {{ percent(p.impressions, totals().impressions) }}
+                          <div class="campaigns-share">
+                            <span>{{ percent(p.impressions, totals().impressions) }}</span>
+                            <div
+                              class="campaigns-share__track"
+                              role="progressbar"
+                              [attr.aria-label]="'Impressionen-Anteil ' + platformLabel(p.platform)"
+                              aria-valuemin="0"
+                              aria-valuemax="100"
+                              [attr.aria-valuenow]="shareValue(p.impressions, totals().impressions)"
+                              [attr.aria-valuetext]="percent(p.impressions, totals().impressions)"
+                            >
+                              <div
+                                class="campaigns-share__fill"
+                                [style.width.%]="shareValue(p.impressions, totals().impressions)"
+                              ></div>
+                            </div>
+                          </div>
                         </td>
                         <td class="z-mono" zNum>{{ num(p.clicks) }}</td>
                         <td class="z-mono" zNum>{{ percent(p.clicks, p.impressions) }}</td>
@@ -720,6 +934,13 @@ export class CampaignsPage {
   protected readonly deletingId = signal<string | null>(null);
   protected readonly query = signal('');
   protected readonly phaseFilter = signal<CampaignPhaseFilter>('all');
+  protected readonly exportStatus = signal('');
+  protected readonly quickPhaseOptions: readonly ZSegmentOption[] = [
+    { value: 'all', label: 'Alle' },
+    { value: 'running', label: 'Aktiv' },
+    { value: 'planned', label: 'Geplant' },
+    { value: 'ended', label: 'Abgeschlossen' },
+  ];
   /** First post of the report page; the server returns REPORT_PAGE posts per page. */
   private readonly offset = signal(0);
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
@@ -790,18 +1011,16 @@ export class CampaignsPage {
   protected readonly hasDiscord = computed(() =>
     (this.reportValue()?.byPlatform ?? []).some((p) => p.platform === 'discord'),
   );
+  protected readonly canExportReport = computed(
+    () =>
+      Boolean(this.selected()) &&
+      Boolean(this.reportValue()) &&
+      !this.report.isLoading() &&
+      !this.report.error(),
+  );
 
-  protected safeUrl(url: string | null | undefined): string | null {
-    if (!url) {
-      return null;
-    }
-    try {
-      const parsed = new URL(url);
-      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
-    } catch {
-      return null;
-    }
-  }
+  protected readonly safeUrl = safeExternalUrl;
+  protected readonly shareValue = safeShareValue;
 
   protected readonly num = safeNumber;
   protected readonly period = campaignPeriod;
@@ -817,6 +1036,18 @@ export class CampaignsPage {
     }
   }
 
+  protected setPhaseFilter(value: string): void {
+    if (
+      value === 'all' ||
+      value === 'running' ||
+      value === 'planned' ||
+      value === 'paused' ||
+      value === 'ended'
+    ) {
+      this.phaseFilter.set(value);
+    }
+  }
+
   protected resetFilters(): void {
     this.query.set('');
     this.phaseFilter.set('all');
@@ -824,7 +1055,30 @@ export class CampaignsPage {
 
   protected select(c: Campaign): void {
     this.offset.set(0);
+    this.exportStatus.set('');
     this.selected.set(c);
+  }
+
+  protected closeReport(): void {
+    this.exportStatus.set('');
+    this.selected.set(null);
+  }
+
+  protected exportCsv(): void {
+    const c = this.selected();
+    const r = this.reportValue();
+    if (!c || !r || this.report.isLoading() || this.report.error()) {
+      return;
+    }
+    const csv = buildCampaignReportCsv(c, r);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = safeCsvFilename(c.slug);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.exportStatus.set(`Bericht für ${c.name} als CSV exportiert.`);
   }
 
   protected page(step: number): void {

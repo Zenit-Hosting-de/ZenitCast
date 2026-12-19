@@ -253,4 +253,92 @@ describe('MoveDialog', () => {
     await vi.waitFor(() => expect(ref.close).toHaveBeenCalledWith({ entry: moved }));
     expect(ref.disableClose).toBe(false);
   });
+
+  it('populates +2 Stunden and +1 Tag presets in fixed mode without auto-submitting', async () => {
+    const { el, ref, fake, input, button, settle } = await open();
+    const presets = el.querySelector('[role="group"][aria-label="Schnellwahl"]')!;
+    expect(presets).toBeTruthy();
+
+    const plus2h = button('+2 Stunden');
+    const plus1d = button('+1 Tag');
+    expect(plus2h.getAttribute('type')).toBe('button');
+    expect(plus1d.getAttribute('type')).toBe('button');
+
+    const before2h = Date.now();
+    plus2h.click();
+    await settle();
+    const val2h = new Date(input()!.value).getTime();
+    const diff2h = val2h - before2h;
+    expect(diff2h).toBeGreaterThan(110 * 60 * 1000);
+    expect(diff2h).toBeLessThan(130 * 60 * 1000);
+    expect(fake.requests.filter((r) => r.method === 'PATCH')).toEqual([]);
+    expect(ref.close).not.toHaveBeenCalled();
+
+    const before1d = Date.now();
+    plus1d.click();
+    await settle();
+    const val1d = new Date(input()!.value).getTime();
+    const diff1d = val1d - before1d;
+    expect(diff1d).toBeGreaterThan(23 * 60 * 60 * 1000);
+    expect(diff1d).toBeLessThan(25 * 60 * 60 * 1000);
+    expect(fake.requests.filter((r) => r.method === 'PATCH')).toEqual([]);
+    expect(ref.close).not.toHaveBeenCalled();
+  });
+
+  it('selects the next free slot via quick preset without auto-submitting and switches back on +1 Tag', async () => {
+    const { slot: free, at } = tomorrowSlot();
+    const { el, ref, fake, input, button, submit, settle } = await open(
+      { slots: [free] },
+      { 'PATCH /api/schedule/e1': () => jsonResponse({ id: 'e1', plannedAt: at }) },
+    );
+
+    const presetSlot = button('Nächster freier Slot');
+    expect(presetSlot.disabled).toBe(false);
+    expect(presetSlot.getAttribute('type')).toBe('button');
+
+    presetSlot.click();
+    await settle();
+    expect(el.querySelector('[data-testid="move-next-slot"]')).not.toBeNull();
+    expect(fake.requests.filter((r) => r.method === 'PATCH')).toEqual([]);
+    expect(ref.close).not.toHaveBeenCalled();
+
+    // Switching to +1 Tag returns to fixed mode and fills #move-at.
+    button('+1 Tag').click();
+    await settle();
+    expect(el.querySelector('[data-testid="move-next-slot"]')).toBeNull();
+    expect(input()).not.toBeNull();
+    expect(fake.requests.filter((r) => r.method === 'PATCH')).toEqual([]);
+
+    // Re-select slot preset and submit manually.
+    presetSlot.click();
+    await settle();
+    await submit();
+    const patch = fake.requests.find((r) => r.method === 'PATCH');
+    expect(JSON.parse(String(patch?.body))).toEqual({ plannedAt: at });
+  });
+
+  it('disables Nächster freier Slot when no free slot exists and disables all presets while saving', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const { el, fake, setAt, button, settle } = await open(
+      { slots: [slot({ platform: 'mastodon' })] },
+      { 'PATCH /api/schedule/e1': () => new Promise<Response>((r) => (finish = r)) },
+    );
+
+    expect(button('Nächster freier Slot').disabled).toBe(true);
+    expect(button('+2 Stunden').disabled).toBe(false);
+    expect(button('+1 Tag').disabled).toBe(false);
+
+    await setAt(localInput(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000)));
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() =>
+      expect(fake.requests.filter((r) => r.method === 'PATCH').length).toBe(1),
+    );
+    await settle();
+    expect(button('+2 Stunden').disabled).toBe(true);
+    expect(button('+1 Tag').disabled).toBe(true);
+    expect(button('Nächster freier Slot').disabled).toBe(true);
+
+    finish(jsonResponse({ id: 'e1', plannedAt: '2030-01-02T10:00:00Z' }));
+    await settle();
+  });
 });

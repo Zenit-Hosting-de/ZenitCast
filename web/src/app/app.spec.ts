@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { App } from './app';
 import { FETCH } from './core/api-client';
+import { Session } from './core/session';
 import { Shell } from './layout/shell';
 import { fakeFetch, jsonResponse } from './core/testing';
 
@@ -22,6 +23,7 @@ describe('App root and shell landmarks', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('router-outlet')).not.toBeNull();
     expect(el.querySelector('z-toast-outlet')).not.toBeNull();
+    expect(el.querySelector('app-command-palette')).not.toBeNull();
     expect(el.querySelectorAll('main').length).toBe(0);
     expect(el.querySelectorAll('a[href="#inhalt"]').length).toBe(0);
   });
@@ -61,5 +63,22 @@ describe('App root and shell landmarks', () => {
     const toastOutlet = el.querySelector('z-toast-outlet');
     expect(toastOutlet).not.toBeNull();
     expect(mains[0].contains(toastOutlet)).toBe(false);
+
+    const palette = el.querySelector('app-command-palette');
+    expect(palette).not.toBeNull();
+    expect(mains[0].contains(palette)).toBe(false);
+
+    // Ctrl+K opens command palette when authenticated.
+    TestBed.inject(Session).user.set({
+      id: 'u-admin',
+      username: 'admin',
+      displayName: 'Admin',
+      role: 'ADMIN',
+      active: true,
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true }));
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="command-palette"]')).not.toBeNull();
   });
 });

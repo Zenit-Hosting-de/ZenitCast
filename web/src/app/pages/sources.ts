@@ -55,6 +55,38 @@ import { Loading } from '../shared/loading';
 
 type SourceStatusFilter = 'all' | 'enabled' | 'paused' | 'error';
 
+const SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const SECRET_URL_CRED_RE = /(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi;
+const SECRET_PARAM_RE =
+  /([?&;](?:token|access_?token|api_?key|apikey|secret|password|passwd|auth|key)=)[^&#\s]+/gi;
+const SECRET_KV_RE =
+  /\b((?:access[_-]?key|api[_-]?key|secret|password|token)\s*[:=]\s*["']?)[^\s"',;]{6,}/gi;
+const MAX_ERROR_LEN = 240;
+
+/** Redacts likely credentials and caps error length before displaying upstream failures. */
+function sanitizePollError(raw: string | null | undefined): string {
+  const cleaned = (raw ?? 'Unbekannter Fehler')
+    .replace(SECRET_URL_CRED_RE, '$1[entfernt]@')
+    .replace(SECRET_BEARER_RE, '$1 [entfernt]')
+    .replace(SECRET_PARAM_RE, '$1[entfernt]')
+    .replace(SECRET_KV_RE, '$1[entfernt]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) {
+    return 'Unbekannter Fehler';
+  }
+  return cleaned.length > MAX_ERROR_LEN ? `${cleaned.slice(0, MAX_ERROR_LEN - 1)}…` : cleaned;
+}
+
+interface PollFeedback {
+  sourceId: string;
+  isAll?: boolean;
+  kind: 'success' | 'error';
+  title: string;
+  message: string;
+  failures?: { sourceId: string; name: string; error: string }[];
+}
+
 function safeNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return '–';
@@ -570,6 +602,98 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
   ],
   styles: [
     `
+      .src-toolbar {
+        display: grid;
+        gap: var(--space-3);
+      }
+
+      .src-health-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .src-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2);
+        min-block-size: var(--control-sm);
+        padding-block: var(--space-1);
+        padding-inline: var(--space-3);
+        border: 0.0625rem solid var(--border-control);
+        border-radius: var(--radius-full);
+        background: var(--surface);
+        color: var(--text);
+        font: inherit;
+        cursor: pointer;
+        transition:
+          background 0.15s ease,
+          border-color 0.15s ease;
+      }
+
+      .src-pill:hover {
+        background: var(--surface-hover);
+      }
+
+      .src-pill:focus-visible {
+        outline: 0.125rem solid var(--focus);
+        outline-offset: 0.125rem;
+      }
+
+      .src-pill--active {
+        background: var(--accent-subtle);
+        border-color: var(--accent);
+      }
+
+      .src-pill--enabled.src-pill--active {
+        background: var(--success-subtle);
+        border-color: var(--success);
+      }
+
+      .src-pill--error.src-pill--active {
+        background: var(--danger-subtle);
+        border-color: var(--danger);
+      }
+
+      .src-pill--paused.src-pill--active {
+        background: var(--surface-raised);
+        border-color: var(--text-muted);
+      }
+
+      .src-pill__dot {
+        inline-size: var(--space-2);
+        block-size: var(--space-2);
+        border-radius: var(--radius-full);
+        background: var(--text-muted);
+        flex: 0 0 auto;
+      }
+
+      .src-pill--enabled .src-pill__dot {
+        background: var(--success);
+      }
+
+      .src-pill--error .src-pill__dot {
+        background: var(--danger);
+      }
+
+      .src-pill__count {
+        font-family: var(--font-mono);
+        font-variant-numeric: tabular-nums;
+        color: var(--text-muted);
+      }
+
+      .src-pill--active .src-pill__count {
+        color: var(--text);
+      }
+
+      .src-failure-list {
+        margin: var(--space-2) 0 0;
+        padding-inline-start: var(--space-5);
+        display: grid;
+        gap: var(--space-1);
+      }
+
       .src-filters {
         display: flex;
         flex-wrap: wrap;
@@ -616,6 +740,15 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
       }
 
       @media (width < 40rem) {
+        .src-health-bar {
+          gap: var(--space-1);
+        }
+
+        .src-pill {
+          padding-inline: var(--space-2);
+          gap: var(--space-1);
+        }
+
         .src-search,
         .src-status-filter {
           flex-basis: 100%;
@@ -660,18 +793,40 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
           [icon]="fb.kind === 'error' ? 'error' : 'check_circle'"
         >
           {{ fb.message }}
+          @if (fb.failures && fb.failures.length > 0) {
+            <ul class="src-failure-list">
+              @for (f of fb.failures; track f.sourceId) {
+                <li>
+                  <strong>{{ f.name }}:</strong> <span class="z-mono">{{ f.error }}</span>
+                </li>
+              }
+            </ul>
+          }
           <div class="src-alert-actions">
             @if (fb.kind === 'error' && session.hasRole('EDITOR')) {
-              <button
-                zBtn="secondary"
-                size="sm"
-                type="button"
-                [loading]="polling() === fb.sourceId"
-                [disabled]="polling() === fb.sourceId"
-                (click)="retryPoll(fb.sourceId)"
-              >
-                Erneut abrufen
-              </button>
+              @if (fb.isAll) {
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="pollingAll()"
+                  [disabled]="pollingAll() || polling() !== null || enabledSourceCount() === 0"
+                  (click)="pollAll()"
+                >
+                  Erneut abrufen
+                </button>
+              } @else {
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="polling() === fb.sourceId"
+                  [disabled]="polling() === fb.sourceId || pollingAll()"
+                  (click)="retryPoll(fb.sourceId)"
+                >
+                  Erneut abrufen
+                </button>
+              }
             }
             <button zBtn="ghost" size="sm" type="button" (click)="pollFeedback.set(null)">
               Schließen
@@ -679,43 +834,113 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
           </div>
         </z-alert>
       }
+      <div
+        class="z-visually-hidden"
+        role="status"
+        aria-live="polite"
+        data-testid="sources-poll-status"
+      >
+        {{ pollAnnouncement() }}
+      </div>
       @if (allSources().length > 0) {
-        <div class="src-filters" role="group" aria-label="Quellen filtern">
-          <z-field label="Suche" for="sources-search" class="src-search">
-            <input
-              zInput
-              id="sources-search"
-              type="search"
-              [value]="query()"
-              (input)="query.set($any($event.target).value)"
-              placeholder="Name, Typ oder Plattform suchen"
-            />
-          </z-field>
-          <z-field label="Status" for="sources-status" class="src-status-filter">
-            <z-select size="sm">
-              <select
-                id="sources-status"
-                [value]="statusFilter()"
-                (change)="statusFilter.set($any($event.target).value)"
-              >
-                <option value="all">Alle Status</option>
-                <option value="enabled">Aktiv</option>
-                <option value="paused">Pausiert</option>
-                <option value="error">Fehler</option>
-              </select>
-            </z-select>
-          </z-field>
-          @if (hasFilters()) {
-            <button zBtn="ghost" size="sm" type="button" (click)="resetFilters()">
-              Filter zurücksetzen
+        <div class="src-toolbar">
+          <div class="src-health-bar" role="group" aria-label="Status-Übersicht">
+            <button
+              type="button"
+              class="src-pill"
+              [class.src-pill--active]="statusFilter() === 'all'"
+              [attr.aria-pressed]="statusFilter() === 'all'"
+              (click)="toggleStatusFilter('all')"
+            >
+              <span>Alle</span>{{ ' ' }}<span class="src-pill__count">{{ count(healthCounts().all) }}</span>
             </button>
-          }
+            <button
+              type="button"
+              class="src-pill src-pill--enabled"
+              [class.src-pill--active]="statusFilter() === 'enabled'"
+              [attr.aria-pressed]="statusFilter() === 'enabled'"
+              (click)="toggleStatusFilter('enabled')"
+            >
+              <span class="src-pill__dot" aria-hidden="true"></span>
+              <span>Aktiv</span>{{ ' ' }}<span class="src-pill__count">{{ count(healthCounts().enabled) }}</span>
+            </button>
+            <button
+              type="button"
+              class="src-pill src-pill--error"
+              [class.src-pill--active]="statusFilter() === 'error'"
+              [attr.aria-pressed]="statusFilter() === 'error'"
+              (click)="toggleStatusFilter('error')"
+            >
+              <span class="src-pill__dot" aria-hidden="true"></span>
+              <span>Fehler</span>{{ ' ' }}<span class="src-pill__count">{{ count(healthCounts().error) }}</span>
+            </button>
+            <button
+              type="button"
+              class="src-pill src-pill--paused"
+              [class.src-pill--active]="statusFilter() === 'paused'"
+              [attr.aria-pressed]="statusFilter() === 'paused'"
+              (click)="toggleStatusFilter('paused')"
+            >
+              <span class="src-pill__dot" aria-hidden="true"></span>
+              <span>Pausiert</span>{{ ' ' }}<span class="src-pill__count">{{ count(healthCounts().paused) }}</span>
+            </button>
+          </div>
+          <div class="src-filters" role="group" aria-label="Quellen filtern">
+            <z-field label="Suche" for="sources-search" class="src-search">
+              <input
+                zInput
+                id="sources-search"
+                type="search"
+                [value]="query()"
+                (input)="query.set($any($event.target).value)"
+                placeholder="Name, Typ oder Plattform suchen"
+              />
+            </z-field>
+            <z-field label="Status" for="sources-status" class="src-status-filter">
+              <z-select size="sm">
+                <select
+                  id="sources-status"
+                  [value]="statusFilter()"
+                  (change)="statusFilter.set($any($event.target).value)"
+                >
+                  <option value="all">Alle Status</option>
+                  <option value="enabled">Aktiv</option>
+                  <option value="paused">Pausiert</option>
+                  <option value="error">Fehler</option>
+                </select>
+              </z-select>
+            </z-field>
+            @if (hasFilters()) {
+              <button zBtn="ghost" size="sm" type="button" (click)="resetFilters()">
+                Filter zurücksetzen
+              </button>
+            }
+          </div>
+          <p class="app-text src-filter-status" role="status" aria-live="polite">
+            {{ filterSummary() }}
+          </p>
         </div>
-        <p class="app-text src-filter-status" role="status" aria-live="polite">
-          {{ filterSummary() }}
-        </p>
       }
       <z-panel title="Alle Quellen" headingLevel="2" flush>
+        @if (session.hasRole('EDITOR')) {
+          <div zPanelActions class="src-detail-actions">
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="pollingAll()"
+              [disabled]="
+                pollingAll() ||
+                polling() !== null ||
+                enabledSourceCount() === 0 ||
+                sources.isLoading()
+              "
+              (click)="pollAll()"
+            >
+              Alle abrufen
+            </button>
+          </div>
+        }
         @if (allSources().length === 0) {
           <z-empty-state title="Noch keine Quelle">
             Lege einen Feed, eine Statusseite oder eine andere Quelle an, damit Ideen entstehen.
@@ -791,7 +1016,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                             [attr.aria-label]="'Quelle ' + s.name + ' jetzt abrufen'"
                             zTooltip="Jetzt abrufen"
                             [loading]="polling() === s.id"
-                            [disabled]="polling() === s.id || deletingId() === s.id"
+                            [disabled]="polling() === s.id || pollingAll() || deletingId() === s.id"
                             (click)="poll(s)"
                           >
                             <z-icon name="refresh" />
@@ -846,7 +1071,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                 size="sm"
                 type="button"
                 [loading]="polling() === s.id"
-                [disabled]="polling() === s.id"
+                [disabled]="polling() === s.id || pollingAll()"
                 (click)="poll(s)"
               >
                 Jetzt abrufen
@@ -950,7 +1175,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                   zBtn="secondary"
                   type="button"
                   [loading]="polling() === s.id"
-                  [disabled]="polling() === s.id"
+                  [disabled]="polling() === s.id || pollingAll()"
                   (click)="poll(s)"
                 >
                   Jetzt abrufen
@@ -1018,15 +1243,12 @@ export class SourcesPage {
   protected readonly session = inject(Session);
 
   protected readonly polling = signal<string | null>(null);
+  protected readonly pollingAll = signal(false);
   protected readonly deletingId = signal<string | null>(null);
   protected readonly query = signal('');
   protected readonly statusFilter = signal<SourceStatusFilter>('all');
-  protected readonly pollFeedback = signal<{
-    sourceId: string;
-    kind: 'success' | 'error';
-    title: string;
-    message: string;
-  } | null>(null);
+  protected readonly pollFeedback = signal<PollFeedback | null>(null);
+  protected readonly pollAnnouncement = signal('');
   /** The item whose ideas are being requested. */
   protected readonly generating = signal<string | null>(null);
 
@@ -1035,6 +1257,25 @@ export class SourcesPage {
   });
   protected readonly allSources = computed(() =>
     this.sources.hasValue() ? (this.sources.value() ?? []) : [],
+  );
+  protected readonly healthCounts = computed(() => {
+    const list = this.allSources();
+    let enabled = 0;
+    let error = 0;
+    let paused = 0;
+    for (const s of list) {
+      if (s.lastError) {
+        error++;
+      } else if (s.enabled) {
+        enabled++;
+      } else {
+        paused++;
+      }
+    }
+    return { all: list.length, enabled, error, paused };
+  });
+  protected readonly enabledSourceCount = computed(
+    () => this.allSources().filter((s) => s.enabled).length,
   );
   protected readonly hasFilters = computed(
     () => this.query().trim() !== '' || this.statusFilter() !== 'all',
@@ -1116,6 +1357,14 @@ export class SourcesPage {
     }
   }
 
+  protected toggleStatusFilter(filter: SourceStatusFilter): void {
+    if (filter === 'all') {
+      this.statusFilter.set('all');
+      return;
+    }
+    this.statusFilter.update((current) => (current === filter ? 'all' : filter));
+  }
+
   protected resetFilters(): void {
     this.query.set('');
     this.statusFilter.set('all');
@@ -1186,8 +1435,79 @@ export class SourcesPage {
     }
   }
 
+  protected async pollAll(): Promise<void> {
+    if (this.pollingAll() || this.polling() !== null || this.enabledSourceCount() === 0) {
+      return;
+    }
+    this.pollingAll.set(true);
+    this.pollFeedback.set(null);
+    this.pollAnnouncement.set('Alle aktiven Quellen werden abgerufen …');
+    try {
+      const result = await this.api.pollAllSources();
+      const polledText = `${safeNumber(result.polled)} ${result.polled === 1 ? 'Quelle' : 'Quellen'}`;
+      const itemsText =
+        result.newItems === 0
+          ? 'keine neuen Einträge'
+          : `${safeNumber(result.newItems)} ${result.newItems === 1 ? 'neuer Eintrag' : 'neue Einträge'}`;
+      const failures = (result.results ?? [])
+        .filter((item) => !!item.error)
+        .map((item) => ({
+          sourceId: item.sourceId,
+          name: item.name,
+          error: sanitizePollError(item.error),
+        }));
+      if (result.failed > 0) {
+        const msg = `${polledText} abgerufen, ${safeNumber(result.failed)} fehlgeschlagen (${itemsText}).`;
+        this.pollFeedback.set({
+          sourceId: '',
+          isAll: true,
+          kind: 'error',
+          title: 'Abruf teilweise fehlgeschlagen',
+          message: msg,
+          failures,
+        });
+        this.pollAnnouncement.set(msg);
+        this.toast.error(msg);
+      } else {
+        const msg = `${polledText} abgerufen (${itemsText}).`;
+        this.pollFeedback.set({
+          sourceId: '',
+          isAll: true,
+          kind: 'success',
+          title: 'Alle Quellen abgerufen',
+          message: msg,
+          failures: [],
+        });
+        this.pollAnnouncement.set(msg);
+        this.toast.success(msg);
+      }
+      this.sources.reload();
+      if (this.selected()) {
+        this.items.reload();
+        if (this.selected()?.contextCount !== undefined) {
+          this.context.reload();
+        }
+      }
+    } catch (e) {
+      const msg = sanitizePollError(errorMessage(e));
+      const full = `Abruf aller Quellen fehlgeschlagen: ${msg}`;
+      this.pollFeedback.set({
+        sourceId: '',
+        isAll: true,
+        kind: 'error',
+        title: 'Abruf aller Quellen fehlgeschlagen',
+        message: msg,
+        failures: [],
+      });
+      this.pollAnnouncement.set(full);
+      this.toast.error(full);
+    } finally {
+      this.pollingAll.set(false);
+    }
+  }
+
   protected async poll(source: Source): Promise<void> {
-    if (this.polling() === source.id) {
+    if (this.polling() === source.id || this.pollingAll()) {
       return;
     }
     this.polling.set(source.id);
@@ -1212,7 +1532,7 @@ export class SourcesPage {
         this.context.reload();
       }
     } catch (e) {
-      const msg = errorMessage(e);
+      const msg = sanitizePollError(errorMessage(e));
       this.pollFeedback.set({
         sourceId: source.id,
         kind: 'error',

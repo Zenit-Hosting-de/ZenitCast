@@ -16,6 +16,7 @@ import {
   ZDialog,
   ZDialogActions,
   ZDialogLayout,
+  ZEmptyAction,
   ZEmptyState,
   ZField,
   ZInput,
@@ -83,6 +84,25 @@ function localDayLabel(iso: string): string {
 function localTimeLabel(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? '–' : `${timeOnlyFormat.format(d)} Uhr`;
+}
+
+type TimeframeFilter = 'all' | 'today' | 'week';
+
+function matchesTimeframe(iso: string, timeframe: TimeframeFilter, now = new Date()): boolean {
+  if (timeframe === 'all') {
+    return true;
+  }
+  const target = new Date(iso);
+  if (Number.isNaN(target.getTime())) {
+    return false;
+  }
+  if (timeframe === 'today') {
+    return localDayKey(iso) === localDayKey(now.toISOString());
+  }
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const t = target.getTime();
+  return t >= startOfToday.getTime() && t <= now.getTime() + 7 * DAY;
 }
 
 interface CalendarDayGroup {
@@ -263,6 +283,7 @@ export class SlotDialog {
     ZAlert,
     ZBadge,
     ZButton,
+    ZEmptyAction,
     ZEmptyState,
     ZField,
     ZInput,
@@ -278,6 +299,23 @@ export class SlotDialog {
   styles: [
     `
       .sched-filters > z-field {
+        min-width: 0;
+      }
+
+      .sched-quickbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-3);
+        min-width: 0;
+      }
+
+      .sched-quickbar__meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
         min-width: 0;
       }
 
@@ -375,6 +413,14 @@ export class SlotDialog {
         border-radius: var(--radius-md);
         background: var(--surface-raised);
         min-width: 0;
+      }
+
+      .sched-entry--failed {
+        border-inline-start: 0.25rem solid var(--danger);
+      }
+
+      .sched-row--failed > td:first-child {
+        border-inline-start: 0.1875rem solid var(--danger);
       }
 
       .sched-entry__top {
@@ -476,8 +522,38 @@ export class SlotDialog {
           Zeitraum oder eine Plattform, um die übrigen zu sehen.
         </z-alert>
       }
+      <div class="sched-quickbar">
+        <z-segment
+          [options]="timeframeOptions"
+          [(value)]="timeframe"
+          ariaLabel="Zeitraum"
+        />
+        @if (!rangeInvalid() && entries.hasValue() && !entries.error()) {
+          <div class="sched-quickbar__meta">
+            <span
+              [class]="timeframe() !== 'all' ? 'z-muted' : 'z-visually-hidden'"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              data-testid="sched-count"
+            >
+              @if (timeframe() !== 'all') {
+                {{ filtered().length }} von {{ sorted().length }}
+                {{ sorted().length === 1 ? 'Termin' : 'Terminen' }} ({{ currentTimeframeLabel() }})
+              } @else {
+                {{ sorted().length === 1 ? '1 Termin' : sorted().length + ' Termine' }}
+              }
+            </span>
+          </div>
+        }
+      </div>
       <z-panel title="Termine" headingLevel="2" flush>
         <div zPanelActions class="sched-panel-actions">
+          @if (failedCount() > 0) {
+            <z-badge status="danger" dot data-testid="sched-failed-badge">
+              {{ failedCount() === 1 ? '1 fehlgeschlagen' : failedCount() + ' fehlgeschlagen' }}
+            </z-badge>
+          }
           <z-segment [options]="viewOptions" [(value)]="view" ariaLabel="Ansicht" />
         </div>
         @if (entries.isLoading() && entries.hasValue()) {
@@ -488,6 +564,16 @@ export class SlotDialog {
             <z-empty-state title="Keine Termine im Zeitraum">
               Gib Entwürfe frei und plane sie in der Freigabe ein, oder wähle einen anderen
               Zeitraum.
+            </z-empty-state>
+          } @else if (filtered().length === 0) {
+            <z-empty-state title="Keine Termine im gewählten Zeitraum">
+              Für „{{ currentTimeframeLabel() }}“ gibt es unter den geladenen Terminen keine
+              Einträge.
+              <div zEmptyAction>
+                <button zBtn="secondary" size="sm" type="button" (click)="timeframe.set('all')">
+                  Alle Termine anzeigen
+                </button>
+              </div>
             </z-empty-state>
           } @else if (view() === 'calendar') {
             <div class="sched-calendar" role="region" aria-label="Termine als Kalender">
@@ -501,7 +587,7 @@ export class SlotDialog {
                   </div>
                   <ul class="sched-day__list">
                     @for (e of day.entries; track e.id) {
-                      <li class="sched-entry">
+                      <li class="sched-entry" [class.sched-entry--failed]="e.status === 'FAILED'">
                         <div class="sched-entry__top">
                           <div class="sched-entry__meta">
                             <span class="z-mono">{{ timeOnly(e.plannedAt) }}</span>
@@ -588,6 +674,7 @@ export class SlotDialog {
                                 type="button"
                                 [loading]="retrying() === e.id"
                                 [disabled]="retrying() !== null"
+                                [attr.aria-busy]="retrying() === e.id ? 'true' : null"
                                 (click)="retry(e)"
                               >
                                 Erneut versuchen<span class="z-visually-hidden">
@@ -617,8 +704,8 @@ export class SlotDialog {
                   </tr>
                 </thead>
                 <tbody>
-                  @for (e of sorted(); track e.id) {
-                    <tr>
+                  @for (e of filtered(); track e.id) {
+                    <tr [class.sched-row--failed]="e.status === 'FAILED'">
                       <td class="z-mono">
                         {{ date(e.plannedAt) }}
                         @if (e.recurrenceId) {
@@ -708,6 +795,7 @@ export class SlotDialog {
                                 type="button"
                                 [loading]="retrying() === e.id"
                                 [disabled]="retrying() !== null"
+                                [attr.aria-busy]="retrying() === e.id ? 'true' : null"
                                 (click)="retry(e)"
                               >
                                 Erneut versuchen<span class="z-visually-hidden">
@@ -830,6 +918,17 @@ export class SchedulePage {
   private readonly toast = inject(ZToast);
   private readonly session = inject(Session);
 
+  protected readonly timeframeOptions: ZSegmentOption[] = [
+    { value: 'all', label: 'Alle' },
+    { value: 'today', label: 'Heute' },
+    { value: 'week', label: 'Nächste 7 Tage' },
+  ];
+  protected readonly timeframe = signal<string>('all');
+  protected readonly currentTimeframeLabel = computed(
+    () =>
+      this.timeframeOptions.find((o) => o.value === this.timeframe())?.label ??
+      this.timeframeOptions[0].label,
+  );
   protected readonly viewOptions: ZSegmentOption[] = [
     { value: 'list', label: 'Liste' },
     { value: 'calendar', label: 'Kalender' },
@@ -894,9 +993,20 @@ export class SchedulePage {
       .sort((a, b) => a.plannedAt.localeCompare(b.plannedAt))
       .slice(0, SCHEDULE_LIMIT),
   );
+  protected readonly filtered = computed(() => {
+    const tf = this.timeframe() as TimeframeFilter;
+    if (tf === 'all') {
+      return this.sorted();
+    }
+    const now = new Date();
+    return this.sorted().filter((entry) => matchesTimeframe(entry.plannedAt, tf, now));
+  });
+  protected readonly failedCount = computed(
+    () => this.filtered().filter((entry) => entry.status === 'FAILED').length,
+  );
   protected readonly calendarDays = computed<CalendarDayGroup[]>(() => {
     const groups = new Map<string, CalendarDayGroup>();
-    for (const entry of this.sorted()) {
+    for (const entry of this.filtered()) {
       const key = localDayKey(entry.plannedAt);
       let group = groups.get(key);
       if (!group) {

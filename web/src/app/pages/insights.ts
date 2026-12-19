@@ -37,6 +37,7 @@ import {
   AutopilotRunRequest,
   AutopilotRunStatus,
   AutopilotTrigger,
+  PostInsightsReport,
 } from '../core/models';
 import { Session } from '../core/session';
 import { actionErrorMessage } from '../shared/action-error';
@@ -82,11 +83,358 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
   maximumFractionDigits: 1,
 });
 
+const CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
+
+interface PlatformBar {
+  key: string;
+  label: string;
+  note?: string;
+  scorePct: number;
+  engagementsPct: number;
+  scoreText: string;
+  engagementsText: string;
+}
+
+interface BestTimeBar {
+  key: string;
+  label: string;
+  scorePct: number;
+  scoreText: string;
+  postsText: string;
+}
+
 function safeNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return '–';
   }
   return formatNumber(value);
+}
+
+function finitePositive(value: number | null | undefined): number {
+  return value !== null && value !== undefined && Number.isFinite(value) && value > 0
+    ? value
+    : 0;
+}
+
+function barPercent(value: number | null | undefined, max: number): number {
+  const safeVal = finitePositive(value);
+  const safeMax = finitePositive(max);
+  if (safeVal === 0 || safeMax === 0) {
+    return 0;
+  }
+  return Math.min(100, Math.max(0, Math.round((safeVal / safeMax) * 1000) / 10));
+}
+
+function safeExternalUrl(url: string | null | undefined): string | null {
+  if (!url) {
+    return null;
+  }
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatWeekday(weekday: number | null | undefined): string {
+  if (weekday === null || weekday === undefined || !Number.isInteger(weekday)) {
+    return '–';
+  }
+  return WEEKDAYS[weekday] ?? '–';
+}
+
+function formatSlotHour(hour: number | null | undefined): string {
+  if (hour === null || hour === undefined || !Number.isFinite(hour)) {
+    return '–';
+  }
+  const clamped = Math.max(0, Math.min(23, Math.trunc(hour)));
+  return `${String(clamped).padStart(2, '0')}:00\u00a0Uhr`;
+}
+
+function formatScoreValue(score: number | null | undefined): string {
+  return score === null || score === undefined || !Number.isFinite(score)
+    ? '–'
+    : scoreFmt.format(score);
+}
+
+/**
+ * Neutralizes spreadsheet formula injection (CWE-1236) and applies
+ * RFC-4180 quoting for semicolon-delimited CSV cells.
+ */
+export function formatCsvCell(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return '';
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return '';
+    }
+    const numText = String(value);
+    return CSV_FORMULA_PREFIX.test(numText) ? `'${numText}` : numText;
+  }
+  const sanitized = CSV_FORMULA_PREFIX.test(value) ? `'${value}` : value;
+  if (/[;"\r\n]/.test(sanitized)) {
+    return `"${sanitized.replace(/"/g, '""')}"`;
+  }
+  return sanitized;
+}
+
+/**
+ * Builds a UTF-8 BOM, semicolon-delimited, RFC-4180 compliant CSV export
+ * for the current insights report with formula-injection neutralization.
+ */
+export function buildInsightsCsv(report: PostInsightsReport): string {
+  const header: Array<string | number> = [
+    'Sektion',
+    'Bezeichnung',
+    'Plattform',
+    'Medientyp',
+    'Provider',
+    'Modell',
+    'Datum',
+    'Wochentag',
+    'Uhrzeit',
+    'Posts',
+    'Impressionen',
+    'Interaktionen',
+    'Likes',
+    'Kommentare',
+    'Shares',
+    'Klicks',
+    'Score',
+    'Engagement-Rate',
+    'URL',
+    'Text',
+  ];
+
+  const rows: Array<Array<string | number | null | undefined>> = [header];
+
+  rows.push([
+    'Übersicht',
+    `Letzte ${safeNumber(report.windowDays)} Tage`,
+    report.platform ? platformName(report.platform) : 'Alle Plattformen',
+    '',
+    '',
+    '',
+    report.generatedAt,
+    '',
+    '',
+    report.totalPosts,
+    report.totalImpressions,
+    report.totalEngagements,
+    '',
+    '',
+    '',
+    '',
+    report.avgScore,
+    '',
+    '',
+    '',
+  ]);
+
+  for (const post of report.topPosts) {
+    rows.push([
+      'Top-Post',
+      post.publicationId,
+      platformName(post.platform),
+      statusOf(MEDIA_KIND_STATUS, post.mediaKind || 'none').label,
+      post.provider,
+      post.model,
+      post.publishedAt,
+      '',
+      '',
+      1,
+      post.impressions,
+      '',
+      post.likes,
+      post.comments,
+      post.shares,
+      post.clicks,
+      post.score,
+      post.engagementRate,
+      safeExternalUrl(post.externalUrl) ?? '',
+      post.textSnippet,
+    ]);
+  }
+
+  for (const row of report.byPlatform) {
+    rows.push([
+      'Plattform',
+      platformName(row.platform),
+      platformName(row.platform),
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      row.posts,
+      row.impressions,
+      row.engagements,
+      '',
+      '',
+      '',
+      '',
+      row.avgScore,
+      row.avgEngagementRate,
+      '',
+      '',
+    ]);
+  }
+
+  for (const row of report.byMediaKind) {
+    rows.push([
+      'Medientyp',
+      statusOf(MEDIA_KIND_STATUS, row.mediaKind || 'none').label,
+      '',
+      statusOf(MEDIA_KIND_STATUS, row.mediaKind || 'none').label,
+      '',
+      '',
+      '',
+      '',
+      '',
+      row.posts,
+      row.impressions,
+      row.engagements,
+      '',
+      '',
+      '',
+      '',
+      row.avgScore,
+      row.avgEngagementRate,
+      '',
+      '',
+    ]);
+  }
+
+  for (const row of report.byProvider) {
+    rows.push([
+      'Provider',
+      row.provider,
+      '',
+      '',
+      row.provider,
+      '',
+      '',
+      '',
+      '',
+      row.posts,
+      row.impressions,
+      row.engagements,
+      '',
+      '',
+      '',
+      '',
+      row.avgScore,
+      '',
+      '',
+      '',
+    ]);
+  }
+
+  for (const row of report.topHashtags) {
+    const tag = row.tag.startsWith('#') ? row.tag : `#${row.tag}`;
+    rows.push([
+      'Hashtag',
+      tag,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      row.posts,
+      '',
+      row.totalEngagements,
+      '',
+      '',
+      '',
+      '',
+      row.avgScore,
+      '',
+      '',
+      '',
+    ]);
+  }
+
+  for (const slot of report.bestTimes) {
+    rows.push([
+      'Beste Zeit',
+      `${formatWeekday(slot.weekday)} ${formatSlotHour(slot.hour)}`,
+      '',
+      '',
+      '',
+      '',
+      '',
+      formatWeekday(slot.weekday),
+      formatSlotHour(slot.hour),
+      slot.posts,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      slot.avgScore,
+      '',
+      '',
+      '',
+    ]);
+  }
+
+  for (const pt of report.dailyTrend) {
+    rows.push([
+      'Tagesverlauf',
+      pt.date,
+      '',
+      '',
+      '',
+      '',
+      pt.date,
+      '',
+      '',
+      pt.posts,
+      pt.impressions,
+      pt.engagements,
+      '',
+      '',
+      '',
+      '',
+      pt.avgScore,
+      '',
+      '',
+      '',
+    ]);
+  }
+
+  for (const rec of report.recommendations) {
+    rows.push([
+      'Empfehlung',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      rec,
+    ]);
+  }
+
+  return `\uFEFF${rows.map((row) => row.map(formatCsvCell).join(';')).join('\r\n')}\r\n`;
 }
 
 /**
@@ -186,6 +534,117 @@ function safeNumber(value: number | null | undefined): string {
         align-items: center;
         gap: var(--space-2);
       }
+
+      .insights-chart-block {
+        padding: var(--space-4);
+        border-block-end: thin solid var(--border);
+      }
+
+      .insights-chart-caption {
+        margin: 0 0 var(--space-3);
+        color: var(--text-muted);
+      }
+
+      .insights-chart-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-3);
+        margin-block-end: var(--space-3);
+        color: var(--text-muted);
+      }
+
+      .insights-legend-item {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+      }
+
+      .insights-legend-swatch {
+        display: inline-block;
+        inline-size: var(--space-2);
+        block-size: var(--space-2);
+        border-radius: var(--radius-full);
+        background: var(--accent);
+      }
+
+      .insights-legend-swatch--secondary {
+        background: var(--chart-1);
+      }
+
+      .insights-bars {
+        display: grid;
+        gap: var(--space-3);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .insights-bar-row {
+        display: grid;
+        grid-template-columns: minmax(10ch, 16ch) minmax(0, 1fr) minmax(9ch, auto);
+        align-items: center;
+        gap: var(--space-2) var(--space-3);
+      }
+
+      .insights-bar-label {
+        min-inline-size: 0;
+        overflow-wrap: anywhere;
+        font-weight: 500;
+      }
+
+      .insights-bar-note {
+        display: block;
+        font-weight: 400;
+        color: var(--text-muted);
+      }
+
+      .insights-bar-group {
+        display: grid;
+        gap: var(--space-1);
+        min-inline-size: 0;
+      }
+
+      .insights-bar-track {
+        display: block;
+        inline-size: 100%;
+        block-size: var(--space-3);
+        overflow: hidden;
+        border: thin solid var(--border);
+        border-radius: var(--radius-full);
+        background: var(--surface-raised);
+      }
+
+      .insights-bar-fill {
+        display: block;
+        block-size: 100%;
+        border-radius: var(--radius-full);
+        background: var(--accent);
+      }
+
+      .insights-bar-fill--secondary {
+        background: var(--chart-1);
+      }
+
+      .insights-bar-value {
+        text-align: end;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .insights-bar-sub {
+        display: block;
+        color: var(--text-muted);
+      }
+
+      @media (width < 40rem) {
+        .insights-bar-row {
+          grid-template-columns: minmax(0, 1fr) auto;
+        }
+
+        .insights-bar-label {
+          grid-column: 1 / -1;
+        }
+      }
     `,
   ],
   template: `
@@ -193,6 +652,14 @@ function safeNumber(value: number | null | undefined): string {
       title="Insights &amp; Autopilot"
       sub="Performance-Auswertung veröffentlichter Beiträge und Steuerung der täglichen Beitragserstellung."
     >
+      <button
+        zBtn="secondary"
+        type="button"
+        [disabled]="!canExportCsv()"
+        (click)="exportCsv()"
+      >
+        CSV exportieren
+      </button>
       <button
         zBtn="ghost"
         type="button"
@@ -203,6 +670,7 @@ function safeNumber(value: number | null | undefined): string {
         Aktualisieren
       </button>
     </z-page-header>
+    <span class="z-visually-hidden" role="status" aria-live="polite">{{ exportStatus() }}</span>
 
     <div class="app-row insights-filters" role="group" aria-label="Insights filtern">
       <z-segment
@@ -460,6 +928,57 @@ function safeNumber(value: number | null | undefined): string {
                 </p>
               </div>
             } @else {
+              <div class="insights-chart-block">
+                <div class="insights-chart-legend caption" aria-hidden="true">
+                  <span class="insights-legend-item">
+                    <span class="insights-legend-swatch"></span>
+                    Ø Score
+                  </span>
+                  <span class="insights-legend-item">
+                    <span class="insights-legend-swatch insights-legend-swatch--secondary"></span>
+                    Interaktionen
+                  </span>
+                </div>
+                <ul
+                  class="insights-bars"
+                  aria-label="Plattform-Verteilung nach Ø Beliebtheits-Score und Interaktionen"
+                >
+                  @for (bar of platformBars(); track bar.key) {
+                    <li class="insights-bar-row">
+                      <span class="insights-bar-label">
+                        {{ bar.label }}
+                        @if (bar.note) {
+                          <span class="caption insights-bar-note">{{ bar.note }}</span>
+                        }
+                      </span>
+                      <span class="insights-bar-group" aria-hidden="true">
+                        <span class="insights-bar-track">
+                          <span
+                            class="insights-bar-fill"
+                            [style.inline-size.%]="bar.scorePct"
+                          ></span>
+                        </span>
+                        <span class="insights-bar-track">
+                          <span
+                            class="insights-bar-fill insights-bar-fill--secondary"
+                            [style.inline-size.%]="bar.engagementsPct"
+                          ></span>
+                        </span>
+                      </span>
+                      <span class="insights-bar-value z-mono">
+                        <span>
+                          <span class="z-visually-hidden">Ø Score </span>{{ bar.scoreText }}
+                        </span>
+                        <span class="caption insights-bar-sub">
+                          {{ bar.engagementsText }}
+                          <span aria-hidden="true">Int.</span>
+                          <span class="z-visually-hidden">Interaktionen</span>
+                        </span>
+                      </span>
+                    </li>
+                  }
+                </ul>
+              </div>
               <z-table-container ariaLabel="Performance nach Plattform">
                 <table zTable>
                   <caption class="z-visually-hidden">
@@ -585,6 +1104,31 @@ function safeNumber(value: number | null | undefined): string {
                 </p>
               </div>
             } @else {
+              <div class="insights-chart-block">
+                <p class="caption insights-chart-caption">Ø Beliebtheits-Score nach Zeitfenster</p>
+                <ul
+                  class="insights-bars"
+                  aria-label="Beste Posting-Zeiten nach Ø Beliebtheits-Score"
+                >
+                  @for (bar of bestTimeBars(); track bar.key) {
+                    <li class="insights-bar-row">
+                      <span class="insights-bar-label">{{ bar.label }}</span>
+                      <span class="insights-bar-track" aria-hidden="true">
+                        <span
+                          class="insights-bar-fill"
+                          [style.inline-size.%]="bar.scorePct"
+                        ></span>
+                      </span>
+                      <span class="insights-bar-value z-mono">
+                        <span>
+                          <span class="z-visually-hidden">Ø Score </span>{{ bar.scoreText }}
+                        </span>
+                        <span class="caption insights-bar-sub">{{ bar.postsText }}</span>
+                      </span>
+                    </li>
+                  }
+                </ul>
+              </div>
               <z-table-container ariaLabel="Beste Posting-Zeiten">
                 <table zTable>
                   <caption class="z-visually-hidden">
@@ -878,6 +1422,47 @@ export class InsightsPage {
   protected readonly platformOptions = computed(() => resourceValue(this.platforms) ?? []);
   protected readonly report = computed(() => resourceValue(this.insights));
   protected readonly autopilotStatus = computed(() => resourceValue(this.autopilot));
+  protected readonly canExportCsv = computed(() => {
+    const r = this.report();
+    if (!r || this.insights.isLoading()) {
+      return false;
+    }
+    return (
+      r.totalPosts > 0 ||
+      r.topPosts.length > 0 ||
+      r.byPlatform.length > 0 ||
+      r.byMediaKind.length > 0 ||
+      r.byProvider.length > 0 ||
+      r.topHashtags.length > 0 ||
+      r.bestTimes.length > 0 ||
+      r.dailyTrend.length > 0
+    );
+  });
+  protected readonly platformBars = computed<PlatformBar[]>(() => {
+    const rows = this.report()?.byPlatform ?? [];
+    const maxScore = Math.max(0, ...rows.map((row) => finitePositive(row.avgScore)));
+    const maxEngagements = Math.max(0, ...rows.map((row) => finitePositive(row.engagements)));
+    return rows.map((row, index) => ({
+      key: `${index}-${row.platform}`,
+      label: platformName(row.platform),
+      note: row.platform === 'discord' ? 'Reaktionen & Threads' : undefined,
+      scorePct: barPercent(row.avgScore, maxScore),
+      engagementsPct: barPercent(row.engagements, maxEngagements),
+      scoreText: formatScoreValue(row.avgScore),
+      engagementsText: safeNumber(row.engagements),
+    }));
+  });
+  protected readonly bestTimeBars = computed<BestTimeBar[]>(() => {
+    const slots = this.report()?.bestTimes ?? [];
+    const maxScore = Math.max(0, ...slots.map((slot) => finitePositive(slot.avgScore)));
+    return slots.map((slot, index) => ({
+      key: `${index}-${slot.weekday}-${Number.isFinite(slot.hour) ? slot.hour : 'na'}`,
+      label: `${formatWeekday(slot.weekday)} · ${formatSlotHour(slot.hour)}`,
+      scorePct: barPercent(slot.avgScore, maxScore),
+      scoreText: formatScoreValue(slot.avgScore),
+      postsText: `${safeNumber(slot.posts)} ${slot.posts === 1 ? 'Post' : 'Posts'}`,
+    }));
+  });
   protected readonly hasDiscordData = computed(() => {
     if (this.platform() === 'discord') {
       return true;
@@ -923,6 +1508,7 @@ export class InsightsPage {
   protected readonly force = signal(false);
   protected readonly runningAutopilot = signal(false);
   protected readonly runError = signal('');
+  protected readonly exportStatus = signal('');
 
   protected readonly num = safeNumber;
   protected readonly dateTime = formatDateTime;
@@ -938,9 +1524,7 @@ export class InsightsPage {
   }
 
   protected formatScore(score: number | null | undefined): string {
-    return score === null || score === undefined || !Number.isFinite(score)
-      ? '–'
-      : scoreFmt.format(score);
+    return formatScoreValue(score);
   }
 
   /** Engagement rate formatted as German percent (ratio 0..1 from API -> e.g. `6,5 %`). */
@@ -956,18 +1540,11 @@ export class InsightsPage {
   }
 
   protected weekdayLabel(weekday: number | null | undefined): string {
-    if (weekday === null || weekday === undefined || !Number.isInteger(weekday)) {
-      return '–';
-    }
-    return WEEKDAYS[weekday] ?? '–';
+    return formatWeekday(weekday);
   }
 
   protected formatHour(hour: number | null | undefined): string {
-    if (hour === null || hour === undefined || !Number.isFinite(hour)) {
-      return '–';
-    }
-    const clamped = Math.max(0, Math.min(23, Math.trunc(hour)));
-    return `${String(clamped).padStart(2, '0')}:00\u00a0Uhr`;
+    return formatSlotHour(hour);
   }
 
   protected formatTrendDate(value: string): string {
@@ -990,7 +1567,29 @@ export class InsightsPage {
     return formatDateTime(run.startedAt || run.runDate);
   }
 
+  protected exportCsv(): void {
+    const r = this.report();
+    if (!r || !this.canExportCsv()) {
+      return;
+    }
+    const days =
+      Number.isFinite(r.windowDays) && r.windowDays > 0
+        ? Math.trunc(r.windowDays)
+        : Number(this.windowDays()) || 60;
+    const csv = buildInsightsCsv(r);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `insights-${days}d.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.exportStatus.set('Insights als CSV exportiert.');
+    this.toast.success('Insights als CSV exportiert.');
+  }
+
   protected refreshAll(): void {
+    this.exportStatus.set('');
     if (this.platforms.error()) {
       this.platforms.reload();
     }
@@ -999,25 +1598,19 @@ export class InsightsPage {
   }
 
   protected clearFilters(): void {
+    this.exportStatus.set('');
     this.platform.set('');
     this.windowDays.set('60');
   }
 
   protected resetFilters(): void {
+    this.exportStatus.set('');
     this.platform.set('');
     this.windowDays.set('90');
   }
 
   protected safeUrl(url: string | null | undefined): string | null {
-    if (!url) {
-      return null;
-    }
-    try {
-      const parsed = new URL(url);
-      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
-    } catch {
-      return null;
-    }
+    return safeExternalUrl(url);
   }
 
   protected async triggerAutopilot(): Promise<void> {

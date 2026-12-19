@@ -7,8 +7,22 @@ import { Session } from '../core/session';
 import { Responder, fakeFetch, jsonResponse } from '../core/testing';
 import { OverviewPage } from './overview';
 
-async function setup(dashboard: Responder, role?: Role) {
-  const fake = fakeFetch({ 'GET /api/dashboard': dashboard });
+interface ExtraRoutes {
+  discordBot?: Responder;
+  storage?: Responder;
+}
+
+async function setup(dashboard: Responder, role?: Role, extra: ExtraRoutes = {}) {
+  const routes: Record<string, Responder> = {
+    'GET /api/dashboard': dashboard,
+  };
+  if (extra.discordBot) {
+    routes['GET /api/discord/bot/status'] = extra.discordBot;
+  }
+  if (extra.storage) {
+    routes['GET /api/media/storage/status'] = extra.storage;
+  }
+  const fake = fakeFetch(routes);
   TestBed.configureTestingModule({
     providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
   });
@@ -358,9 +372,11 @@ describe('OverviewPage', () => {
     expect(el.textContent).toContain('4 Entwürfe warten auf deine Freigabe.');
   });
 
-  it('refreshes the dashboard on demand and guards against duplicate clicks while loading', async () => {
+  it('refreshes the dashboard and status strip on demand and guards duplicate clicks', async () => {
     let finishSecond: (r: Response) => void = () => undefined;
     let calls = 0;
+    let botCalls = 0;
+    let storageCalls = 0;
     const fake = fakeFetch({
       'GET /api/dashboard': () => {
         calls++;
@@ -368,6 +384,14 @@ describe('OverviewPage', () => {
           return jsonResponse({ ...fresh, pendingReview: 0 });
         }
         return new Promise<Response>((r) => (finishSecond = r));
+      },
+      'GET /api/discord/bot/status': () => {
+        botCalls++;
+        return jsonResponse({ configured: true, interactionsConfigured: true, guildCount: 2 });
+      },
+      'GET /api/media/storage/status': () => {
+        storageCalls++;
+        return jsonResponse({ backend: 's3', configured: true, retentionDays: 60, healthy: true });
       },
     });
     TestBed.configureTestingModule({
@@ -385,6 +409,8 @@ describe('OverviewPage', () => {
     refreshBtn.click();
     await vi.waitFor(() => expect(calls).toBe(2));
     fixture.detectChanges();
+    expect(botCalls).toBe(2);
+    expect(storageCalls).toBe(2);
     expect(refreshBtn.getAttribute('aria-disabled')).toBe('true');
     expect(el.querySelector('[role="status"]')?.textContent).toContain(
       'Übersicht wird aktualisiert',
@@ -470,5 +496,143 @@ describe('OverviewPage', () => {
     expect(text).not.toContain('NaN');
     expect(text).not.toContain('Infinity');
     expect(text).not.toContain('∞');
+  });
+
+  it('renders the system status strip with connected Discord bot, S3 storage and shortcut chip', async () => {
+    const el = await setup(() => jsonResponse(fresh), 'ADMIN', {
+      discordBot: () =>
+        jsonResponse({
+          configured: true,
+          interactionsConfigured: true,
+          guildCount: 3,
+        }),
+      storage: () =>
+        jsonResponse({
+          backend: 's3',
+          configured: true,
+          retentionDays: 60,
+          healthy: true,
+        }),
+    });
+    const bar = el.querySelector('section[aria-label="Systemstatus"]');
+    expect(bar).toBeTruthy();
+    const botLink = bar?.querySelector('a[href="/accounts"]');
+    expect(botLink?.textContent).toContain('Discord-Bot');
+    expect(botLink?.textContent).toContain('Verbunden · 3 Server');
+    expect(botLink?.querySelector('z-badge')?.getAttribute('class')).toContain('z-badge--success');
+
+    const storageLink = bar?.querySelector('a[href="/media-ai"]');
+    expect(storageLink?.textContent).toContain('Medienspeicher');
+    expect(storageLink?.textContent).toContain('S3');
+    expect(storageLink?.querySelector('z-badge')?.getAttribute('class')).toContain(
+      'z-badge--success',
+    );
+
+    const kbdTexts = [...(bar?.querySelectorAll('kbd') ?? [])].map((k) => k.textContent?.trim());
+    expect(bar?.textContent).toContain('Schnellsuche');
+    expect(kbdTexts).toEqual(['Strg+K', '⌘K']);
+  });
+
+  it('handles Discord bot warning, omitted guild count, and non-fatal 403/500 errors', async () => {
+    const warnEl = await setup(() => jsonResponse(fresh), 'ADMIN', {
+      discordBot: () =>
+        jsonResponse({
+          configured: true,
+          interactionsConfigured: true,
+          lastError: 'Token widerrufen',
+        }),
+      storage: () => jsonResponse({ backend: 'hybrid', configured: true, retentionDays: 60 }),
+    });
+    const warnBar = warnEl.querySelector('section[aria-label="Systemstatus"]');
+    expect(warnBar?.querySelector('a[href="/accounts"]')?.textContent).toContain(
+      'Verbunden · Fehler prüfen',
+    );
+    expect(warnBar?.querySelector('a[href="/accounts"] z-badge')?.getAttribute('class')).toContain(
+      'z-badge--warning',
+    );
+    expect(warnBar?.querySelector('a[href="/media-ai"]')?.textContent).toContain('Hybrid');
+
+    TestBed.resetTestingModule();
+    const noCountEl = await setup(() => jsonResponse(fresh), 'ADMIN', {
+      discordBot: () => jsonResponse({ configured: true, interactionsConfigured: false }),
+      storage: () => jsonResponse({ backend: 'local', configured: true, retentionDays: 60 }),
+    });
+    const noCountBar = noCountEl.querySelector('section[aria-label="Systemstatus"]');
+    expect(noCountBar?.querySelector('a[href="/accounts"]')?.textContent).toContain('Verbunden');
+    expect(noCountBar?.querySelector('a[href="/accounts"]')?.textContent).not.toContain('Server');
+    expect(noCountBar?.querySelector('a[href="/media-ai"]')?.textContent).toContain('Lokal');
+    expect(noCountBar?.querySelector('a[href="/media-ai"]')?.textContent).toContain(
+      'K8s: S3 empfohlen',
+    );
+    expect(
+      noCountBar?.querySelector('a[href="/media-ai"] z-badge')?.getAttribute('class'),
+    ).toContain('z-badge--warning');
+
+    TestBed.resetTestingModule();
+    const errEl = await setup(() => jsonResponse(fresh), 'EDITOR', {
+      discordBot: () => jsonResponse({ error: { code: 'forbidden', message: '403' } }, 403),
+      storage: () => jsonResponse({ error: { code: 'internal', message: 'boom' } }, 500),
+    });
+    const errBar = errEl.querySelector('section[aria-label="Systemstatus"]');
+    expect(errBar?.querySelector('a[href="/accounts"]')?.textContent).toContain(
+      'Nicht eingerichtet',
+    );
+    expect(errBar?.querySelector('a[href="/media-ai"]')?.textContent).toContain('Nicht verfügbar');
+    expect(errEl.textContent).toContain('Kennzahlen');
+  });
+
+  it('shows storage danger and incomplete states accurately', async () => {
+    const unhealthyEl = await setup(() => jsonResponse(fresh), 'ADMIN', {
+      storage: () =>
+        jsonResponse({
+          backend: 's3',
+          configured: true,
+          retentionDays: 60,
+          healthy: false,
+        }),
+    });
+    const unhealthyStorage = unhealthyEl.querySelector(
+      'section[aria-label="Systemstatus"] a[href="/media-ai"]',
+    );
+    expect(unhealthyStorage?.textContent).toContain('S3 · Fehler');
+    expect(unhealthyStorage?.querySelector('z-badge')?.getAttribute('class')).toContain(
+      'z-badge--danger',
+    );
+
+    TestBed.resetTestingModule();
+    const incompleteEl = await setup(() => jsonResponse(fresh), 'ADMIN', {
+      storage: () =>
+        jsonResponse({
+          backend: 'hybrid',
+          configured: false,
+          retentionDays: 60,
+        }),
+    });
+    const incompleteStorage = incompleteEl.querySelector(
+      'section[aria-label="Systemstatus"] a[href="/media-ai"]',
+    );
+    expect(incompleteStorage?.textContent).toContain('Hybrid · Unvollständig');
+    expect(incompleteStorage?.querySelector('z-badge')?.getAttribute('class')).toContain(
+      'z-badge--warning',
+    );
+  });
+
+  it('shows actionable warning banner linking to /schedule when publications failed', async () => {
+    const oneEl = await setup(() => jsonResponse({ ...fresh, failed: 1 }));
+    const oneAlert = oneEl.querySelector('z-alert');
+    expect(oneAlert?.getAttribute('class')).toContain('z-alert--warning');
+    expect(oneAlert?.textContent).toContain('1 Veröffentlichung ist fehlgeschlagen.');
+    const oneLink = oneAlert?.querySelector('a[href="/schedule"]');
+    expect(oneLink?.textContent).toContain('Prüfen & erneut senden');
+
+    TestBed.resetTestingModule();
+    const manyEl = await setup(() => jsonResponse({ ...fresh, workerAlive: false, failed: 3 }));
+    const alerts = [...manyEl.querySelectorAll('z-alert')];
+    expect(alerts.length).toBe(2);
+    expect(alerts[0].getAttribute('class')).toContain('z-alert--danger');
+    expect(alerts[0].textContent).toContain('Der Worker läuft nicht.');
+    expect(alerts[1].getAttribute('class')).toContain('z-alert--warning');
+    expect(alerts[1].textContent).toContain('3 Veröffentlichungen sind fehlgeschlagen.');
+    expect(alerts[1].querySelector('a[href="/schedule"]')).toBeTruthy();
   });
 });

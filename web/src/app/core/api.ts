@@ -13,6 +13,8 @@ import {
   AutopilotStatus,
   BrandStyleProfile,
   BrandStyleState,
+  BulkApproveResult,
+  BulkDiscardResult,
   Campaign,
   CampaignInput,
   CampaignReport,
@@ -68,6 +70,7 @@ import {
   PlatformAccount,
   PlatformDraft,
   PlatformInfo,
+  PollAllSourcesResult,
   PostInsightsReport,
   SaveMediaSettingsRequest,
   SaveStyleRequest,
@@ -248,6 +251,9 @@ export class Api {
   pollSource(id: string): Promise<{ newItems: number }> {
     return this.http.post(`/sources/${enc(id)}/poll`);
   }
+  pollAllSources(): Promise<PollAllSourcesResult> {
+    return this.http.post('/sources/poll-all', {});
+  }
   sourceContext(id: string, signal?: AbortSignal): Promise<SourceContext> {
     return this.http.get(`/sources/${enc(id)}/context`, { signal });
   }
@@ -279,6 +285,9 @@ export class Api {
   discardIdea(id: string): Promise<Idea> {
     return this.http.post(`/ideas/${enc(id)}/discard`);
   }
+  bulkDiscardIdeas(ids: string[]): Promise<BulkDiscardResult> {
+    return this.http.post('/ideas/bulk-discard', { ids });
+  }
 
   // Drafts and review
   drafts(
@@ -306,6 +315,9 @@ export class Api {
   /** Approves a draft; with version, only if it is still at that version (else 409). */
   approveDraft(id: string, comment?: string, version?: number): Promise<PlatformDraft> {
     return this.http.post(`/drafts/${enc(id)}/approve`, { comment, version });
+  }
+  bulkApproveDrafts(ids: string[]): Promise<BulkApproveResult> {
+    return this.http.post('/drafts/bulk-approve', { ids });
   }
   /** Rejects a draft; with version, only if it is still at that version (else 409). */
   rejectDraft(id: string, comment: string, version?: number): Promise<PlatformDraft> {

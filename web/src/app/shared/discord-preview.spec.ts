@@ -196,6 +196,9 @@ describe('DiscordPreview', () => {
       'Thread',
     );
     expect(el.querySelector('[data-testid="discord-forum-warning"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="discord-auto-title-hint"]')?.textContent?.trim()).toBe(
+      'Auto-Titel aus Beitragstext',
+    );
     expect(el.querySelector('[data-testid="discord-thread-preview"]')?.textContent).toContain(
       'Release',
     );
@@ -204,8 +207,31 @@ describe('DiscordPreview', () => {
     fixture.detectChanges();
 
     expect(el.querySelector('[data-testid="discord-forum-warning"]')).toBeNull();
+    expect(el.querySelector('[data-testid="discord-auto-title-hint"]')).toBeNull();
     expect(el.querySelector('[data-testid="discord-thread-preview"]')?.textContent).toContain(
       'ZenitCast v2.0 Changelog',
+    );
+  });
+
+  it('shows Auto-Titel hint for whitespace-only forum title and hides it on non-forum channels', async () => {
+    const { fixture, el } = await createPreview({
+      text: 'Text-Kanal Beitrag',
+      channelName: 'allgemein',
+      channelType: 'text',
+      threadTitle: '',
+    });
+
+    expect(el.querySelector('[data-testid="discord-auto-title-hint"]')).toBeNull();
+
+    fixture.componentRef.setInput('channelType', 'announcement');
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="discord-auto-title-hint"]')).toBeNull();
+
+    fixture.componentRef.setInput('channelType', 'forum');
+    fixture.componentRef.setInput('threadTitle', '   ');
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="discord-auto-title-hint"]')?.textContent?.trim()).toBe(
+      'Auto-Titel aus Beitragstext',
     );
   });
 

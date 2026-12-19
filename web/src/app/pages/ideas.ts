@@ -4,8 +4,10 @@ import { FormField, form, required, submit } from '@angular/forms/signals';
 import { Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
+  ZAlertAction,
   ZBadge,
   ZButton,
+  ZCheckbox,
   ZCombobox,
   ZComboOption,
   ZDialog,
@@ -134,6 +136,13 @@ interface NewIdeaData {
   platforms: PlatformInfo[];
 }
 
+interface BulkDiscardAlert {
+  status: 'warning' | 'danger';
+  title: string;
+  detail: string;
+  items: { id: string; label: string; message: string }[];
+}
+
 /** Manual idea. */
 @Component({
   selector: 'app-new-idea-dialog',
@@ -247,8 +256,11 @@ export class NewIdeaDialog {
     LoadError,
     Loading,
     RouterLink,
+    ZAlert,
+    ZAlertAction,
     ZBadge,
     ZButton,
+    ZCheckbox,
     ZEmptyAction,
     ZEmptyState,
     ZField,
@@ -303,11 +315,47 @@ export class NewIdeaDialog {
         padding: var(--space-4);
         border-block-start: 0.0625rem solid var(--border);
       }
+      .ideas-bulk-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-3);
+        padding: var(--space-3) var(--space-4);
+        background: var(--surface-raised);
+        border-block-end: 0.0625rem solid var(--border);
+      }
+      .ideas-bulk-count {
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+      .ideas-bulk-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+      .ideas-check-col {
+        width: 1%;
+        white-space: nowrap;
+        vertical-align: middle;
+      }
+      .ideas-alert-body {
+        display: grid;
+        gap: var(--space-2);
+      }
+      .ideas-row-selected td {
+        background: var(--accent-subtle);
+      }
       @media (width < 40rem) {
         .ideas-filters > z-segment,
         .ideas-search {
           flex: 1 1 100%;
           max-width: 100%;
+        }
+        .ideas-bulk-actions {
+          width: 100%;
+          justify-content: flex-start;
         }
       }
     `,
@@ -322,7 +370,12 @@ export class NewIdeaDialog {
       }
     </z-page-header>
     <div class="ideas-filters">
-      <z-segment [options]="filters" [(value)]="status" ariaLabel="Status der Ideen" />
+      <z-segment
+        [options]="filters"
+        [value]="status()"
+        (valueChange)="setStatus($event)"
+        ariaLabel="Status der Ideen"
+      />
       <div class="ideas-search" role="search" aria-label="Ideen durchsuchen">
         <z-field label="Suche" for="ideas-search">
           <input
@@ -334,7 +387,7 @@ export class NewIdeaDialog {
             autocomplete="off"
             placeholder="Titel, Blickwinkel oder Kampagne …"
             [value]="query()"
-            (input)="query.set($any($event.target).value)"
+            (input)="setQuery($any($event.target).value)"
             (keydown.escape)="onSearchEscape($event)"
           />
         </z-field>
@@ -363,6 +416,32 @@ export class NewIdeaDialog {
         </span>
       </div>
     }
+    @if (bulkAlert(); as alert) {
+      <z-alert
+        role="alert"
+        [status]="alert.status"
+        [title]="alert.title"
+        [icon]="alert.status === 'danger' ? 'error' : 'warning'"
+      >
+        <div class="ideas-alert-body">
+          @if (alert.detail) {
+            <p class="app-text">{{ alert.detail }}</p>
+          }
+          @if (alert.items.length > 0) {
+            <ul class="app-list">
+              @for (item of alert.items; track item.id) {
+                <li>
+                  <strong>{{ item.label }}</strong>: {{ item.message }}
+                </li>
+              }
+            </ul>
+          }
+        </div>
+        <button zAlertAction zBtn="ghost" size="sm" type="button" (click)="dismissBulkAlert()">
+          Schließen
+        </button>
+      </z-alert>
+    }
     @if (ideas.error()) {
       <app-load-error [error]="ideas.error()" (retry)="refresh()" />
     } @else if (ideas.isLoading() && !ideas.hasValue()) {
@@ -389,7 +468,7 @@ export class NewIdeaDialog {
                 zBtn="secondary"
                 size="sm"
                 type="button"
-                (click)="status.set('NEW')"
+                (click)="setStatus('NEW')"
               >
                 Neue Ideen anzeigen
               </button>
@@ -403,6 +482,31 @@ export class NewIdeaDialog {
             </button>
           </z-empty-state>
         } @else {
+          @if (canBulkDiscard() && selectedCount() > 0) {
+            <div class="ideas-bulk-bar" role="region" aria-label="Massenaktionen für ausgewählte Ideen">
+              <span class="ideas-bulk-count">{{ selectedCount() }} ausgewählt</span>
+              <div class="ideas-bulk-actions">
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  [disabled]="bulkBusy()"
+                  (click)="clearSelection()"
+                >
+                  Auswahl aufheben
+                </button>
+                <button
+                  zBtn="danger"
+                  size="sm"
+                  type="button"
+                  [loading]="bulkBusy()"
+                  (click)="bulkDiscard()"
+                >
+                  Ausgewählte verwerfen
+                </button>
+              </div>
+            </div>
+          }
           <z-table-container ariaLabel="Ideen">
             <table zTable>
               <caption class="z-visually-hidden">
@@ -410,6 +514,17 @@ export class NewIdeaDialog {
               </caption>
               <thead>
                 <tr>
+                  @if (canBulkDiscard()) {
+                    <th scope="col" class="ideas-check-col">
+                      <z-checkbox
+                        ariaLabel="Alle sichtbaren auswählen"
+                        [checked]="allVisibleSelected()"
+                        [indeterminate]="someVisibleSelected()"
+                        [disabled]="bulkBusy() || filteredIdeas().length === 0"
+                        (checkedChange)="toggleAllVisible($event)"
+                      />
+                    </th>
+                  }
                   <th scope="col">Titel</th>
                   <th scope="col">Kampagne</th>
                   <th scope="col">Herkunft</th>
@@ -420,7 +535,17 @@ export class NewIdeaDialog {
               </thead>
               <tbody>
                 @for (idea of filteredIdeas(); track idea.id) {
-                  <tr>
+                  <tr [class.ideas-row-selected]="canBulkDiscard() && isSelected(idea.id)">
+                    @if (canBulkDiscard()) {
+                      <td class="ideas-check-col">
+                        <z-checkbox
+                          [ariaLabel]="'Idee auswählen: ' + idea.title"
+                          [checked]="isSelected(idea.id)"
+                          [disabled]="bulkBusy() || isDiscarding(idea.id)"
+                          (checkedChange)="toggleSelection(idea.id, $event)"
+                        />
+                      </td>
+                    }
                     <td>
                       <div class="ideas-cell-stack">
                         <strong>{{ idea.title }}</strong>
@@ -448,7 +573,7 @@ export class NewIdeaDialog {
                             zBtn="secondary"
                             size="sm"
                             type="button"
-                            [disabled]="isDiscarding(idea.id)"
+                            [disabled]="isDiscarding(idea.id) || bulkBusy()"
                             (click)="accept(idea)"
                           >
                             Annehmen<span class="z-visually-hidden"> {{ idea.title }}</span>
@@ -457,6 +582,7 @@ export class NewIdeaDialog {
                             zBtn="ghost"
                             size="sm"
                             type="button"
+                            [disabled]="bulkBusy()"
                             [loading]="isDiscarding(idea.id)"
                             (click)="discard(idea)"
                           >
@@ -499,6 +625,9 @@ export class NewIdeaDialog {
         }
       </z-panel>
     }
+    <div class="z-visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+      {{ bulkAnnouncement() }}
+    </div>
   `,
 })
 export class IdeasPage {
@@ -517,12 +646,17 @@ export class IdeasPage {
   protected readonly status = signal<string>('NEW');
   protected readonly query = signal('');
   protected readonly discardingIds = signal<ReadonlySet<string>>(new Set());
+  protected readonly selectedIds = signal<ReadonlySet<string>>(new Set());
+  protected readonly bulkBusy = signal(false);
+  protected readonly bulkAlert = signal<BulkDiscardAlert | null>(null);
+  protected readonly bulkAnnouncement = signal('');
   protected readonly trimmedQuery = computed(() => this.query().trim());
   protected readonly hasQuery = computed(() => this.trimmedQuery().length > 0);
   protected readonly currentStatusLabel = computed(
     () => this.filters.find((f) => f.value === this.status())?.label ?? this.status(),
   );
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
+  protected readonly canBulkDiscard = computed(() => this.canEdit() && this.status() === 'NEW');
 
   // The list grows by reloading with a larger limit, so accepting or
   // discarding an idea never leaves stale rows behind. Past the server's cap
@@ -552,6 +686,25 @@ export class IdeasPage {
       );
     });
   });
+  protected readonly visibleIds = computed(() =>
+    this.canBulkDiscard() ? this.filteredIdeas().map((idea) => idea.id) : [],
+  );
+  protected readonly selectedVisibleIds = computed(() => {
+    if (!this.canBulkDiscard()) {
+      return [];
+    }
+    const sel = this.selectedIds();
+    return this.visibleIds().filter((id) => sel.has(id));
+  });
+  protected readonly selectedCount = computed(() => this.selectedVisibleIds().length);
+  protected readonly allVisibleSelected = computed(() => {
+    const total = this.visibleIds().length;
+    return total > 0 && this.selectedCount() === total;
+  });
+  protected readonly someVisibleSelected = computed(() => {
+    const count = this.selectedCount();
+    return count > 0 && count < this.visibleIds().length;
+  });
   private readonly campaigns = resource({
     loader: ({ abortSignal }) => this.api.campaigns(abortSignal),
   });
@@ -560,8 +713,29 @@ export class IdeasPage {
   });
 
   protected readonly date = formatDateTime;
+  protected setStatus(next: string): void {
+    if (this.status() === next) {
+      return;
+    }
+    this.status.set(next);
+    this.selectedIds.set(new Set());
+    this.bulkAlert.set(null);
+    this.bulkAnnouncement.set('');
+  }
+  protected setQuery(next: string): void {
+    if (this.query() === next) {
+      return;
+    }
+    this.query.set(next);
+    if (this.selectedIds().size > 0) {
+      this.selectedIds.set(new Set());
+    }
+  }
   protected clearSearch(): void {
     this.query.set('');
+    if (this.selectedIds().size > 0) {
+      this.selectedIds.set(new Set());
+    }
     this.searchInput()?.nativeElement.focus();
   }
   protected onSearchEscape(event: Event): void {
@@ -571,6 +745,41 @@ export class IdeasPage {
     event.preventDefault();
     event.stopPropagation();
     this.query.set('');
+    if (this.selectedIds().size > 0) {
+      this.selectedIds.set(new Set());
+    }
+  }
+  protected isSelected(id: string): boolean {
+    return this.selectedIds().has(id);
+  }
+  protected toggleSelection(id: string, checked: boolean): void {
+    if (this.bulkBusy() || !this.canBulkDiscard()) {
+      return;
+    }
+    this.selectedIds.update((prev) => {
+      const next = new Set(prev);
+      if (checked) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
+  }
+  protected toggleAllVisible(checked: boolean): void {
+    if (this.bulkBusy() || !this.canBulkDiscard()) {
+      return;
+    }
+    this.selectedIds.set(checked ? new Set(this.visibleIds()) : new Set());
+  }
+  protected clearSelection(): void {
+    if (this.bulkBusy()) {
+      return;
+    }
+    this.selectedIds.set(new Set());
+  }
+  protected dismissBulkAlert(): void {
+    this.bulkAlert.set(null);
   }
   protected isDiscarding(id: string): boolean {
     return this.discardingIds().has(id);
@@ -623,7 +832,7 @@ export class IdeasPage {
   }
 
   protected accept(idea: Idea): void {
-    if (this.isDiscarding(idea.id)) {
+    if (this.isDiscarding(idea.id) || this.bulkBusy()) {
       return;
     }
     this.dialog
@@ -648,13 +857,14 @@ export class IdeasPage {
               `Kein Entwurf für ${skipped.map(platformName).join(', ')}, weil deaktiviert`,
             );
           }
+          this.removeFromSelection(idea.id);
           this.ideas.reload();
         }
       });
   }
 
   protected async discard(idea: Idea): Promise<void> {
-    if (this.isDiscarding(idea.id)) {
+    if (this.isDiscarding(idea.id) || this.bulkBusy()) {
       return;
     }
     this.discardingIds.update((prev) => {
@@ -664,6 +874,7 @@ export class IdeasPage {
     });
     try {
       await this.api.discardIdea(idea.id);
+      this.removeFromSelection(idea.id);
       this.toast.success(`Idee ${idea.title} verworfen`);
       this.ideas.reload();
     } catch (e) {
@@ -677,6 +888,87 @@ export class IdeasPage {
     }
   }
 
+  protected async bulkDiscard(): Promise<void> {
+    if (this.bulkBusy() || !this.canBulkDiscard()) {
+      return;
+    }
+    const ids = this.selectedVisibleIds();
+    if (ids.length === 0) {
+      return;
+    }
+    const titleById = new Map(this.filteredIdeas().map((idea) => [idea.id, idea.title]));
+    this.bulkBusy.set(true);
+    this.bulkAlert.set(null);
+    this.bulkAnnouncement.set('');
+    try {
+      const result = await this.api.bulkDiscardIdeas(ids);
+      if (this.status() !== 'NEW') {
+        return;
+      }
+      const discardedCount = result.discarded.length;
+      const failed = result.failed ?? [];
+      const failedCount = failed.length;
+      if (failedCount === 0) {
+        this.selectedIds.set(new Set());
+        const msg = discardedCount === 1 ? '1 Idee verworfen' : `${discardedCount} Ideen verworfen`;
+        this.bulkAnnouncement.set(`${msg}.`);
+        this.toast.success(msg);
+      } else {
+        this.selectedIds.set(new Set(failed.map((f) => f.id)));
+        const isPartial = discardedCount > 0;
+        const title = isPartial
+          ? `${discardedCount} ${discardedCount === 1 ? 'Idee' : 'Ideen'} verworfen, ${failedCount} fehlgeschlagen`
+          : `${failedCount} ${failedCount === 1 ? 'Idee konnte' : 'Ideen konnten'} nicht verworfen werden`;
+        const detail = isPartial
+          ? 'Die fehlgeschlagenen Ideen bleiben ausgewählt.'
+          : 'Die betroffenen Ideen bleiben ausgewählt.';
+        this.bulkAlert.set({
+          status: isPartial ? 'warning' : 'danger',
+          title,
+          detail,
+          items: failed.map((f) => ({
+            id: f.id,
+            label: titleById.get(f.id) ?? f.id,
+            message: f.message || f.code,
+          })),
+        });
+        this.bulkAnnouncement.set(`${title}. ${detail}`);
+        if (isPartial) {
+          this.toast.warning(title);
+        } else {
+          this.toast.error(title);
+        }
+      }
+      this.ideas.reload();
+    } catch (e) {
+      if (this.status() !== 'NEW') {
+        return;
+      }
+      const msg = errorMessage(e);
+      this.bulkAlert.set({
+        status: 'danger',
+        title: 'Ideen konnten nicht verworfen werden',
+        detail: msg,
+        items: [],
+      });
+      this.bulkAnnouncement.set(`Ideen konnten nicht verworfen werden: ${msg}`);
+      this.toast.error(msg);
+    } finally {
+      this.bulkBusy.set(false);
+    }
+  }
+
+  private removeFromSelection(id: string): void {
+    if (!this.selectedIds().has(id)) {
+      return;
+    }
+    this.selectedIds.update((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }
+
   protected create(): void {
     this.dialog
       .open<Idea, NewIdeaData, NewIdeaDialog>(NewIdeaDialog, {
@@ -688,7 +980,7 @@ export class IdeasPage {
       .closed.subscribe((idea) => {
         if (idea) {
           this.toast.success(`Idee ${idea.title} angelegt`);
-          this.status.set('ACCEPTED');
+          this.setStatus('ACCEPTED');
           this.ideas.reload();
         }
       });

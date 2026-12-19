@@ -60,6 +60,7 @@ import { DiscordPreview } from '../shared/discord-preview';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { MediaStudio } from '../shared/media-studio';
+import { PlatformPreviewComponent } from '../shared/platform-preview';
 import { resourceValue } from '../shared/resource';
 import { TextDialog, TextDialogData } from '../shared/text-dialog';
 import { discordAccountMeta } from './account-setup';
@@ -95,6 +96,7 @@ interface VariantView {
     LoadError,
     Loading,
     MediaStudio,
+    PlatformPreviewComponent,
     RouterLink,
     ZAlert,
     ZAlertAction,
@@ -403,8 +405,8 @@ interface VariantView {
                 </z-select>
               </z-field>
             }
-            @if (canEdit()) {
-              <div class="z-cluster">
+            <div class="z-cluster">
+              @if (canEdit()) {
                 <button
                   zBtn="primary"
                   type="button"
@@ -429,14 +431,23 @@ interface VariantView {
                 >
                   Neu erzeugen
                 </button>
-                @if (dirty()) {
-                  <span class="z-cluster" data-testid="dirty-indicator">
-                    <z-badge status="warning" dot>Ungespeichert</z-badge>
-                    <span class="z-subtle">Strg+S / ⌘S</span>
-                  </span>
-                }
-              </div>
-            }
+              }
+              <button
+                zBtn="secondary"
+                type="button"
+                data-testid="copy-text-btn"
+                [disabled]="!copyPayload()"
+                (click)="copyText()"
+              >
+                Text kopieren
+              </button>
+              @if (canEdit() && dirty()) {
+                <span class="z-cluster" data-testid="dirty-indicator">
+                  <z-badge status="warning" dot>Ungespeichert</z-badge>
+                  <span class="z-subtle">Strg+S / ⌘S</span>
+                </span>
+              }
+            </div>
           </div>
         </z-panel>
 
@@ -447,7 +458,7 @@ interface VariantView {
                 [text]="model().text"
                 [hashtags]="hashtagList()"
                 [linkUrl]="model().linkUrl"
-                [media]="discordMedia()"
+                [media]="draftMedia()"
                 [botName]="discordBotName()"
                 [botAvatarUrl]="discordBotAvatarUrl()"
                 [channelName]="discordSettings().channelName || ''"
@@ -466,9 +477,15 @@ interface VariantView {
                 (selectedTagIdsChange)="discordSelectedTagIds.set($event)"
               />
             } @else {
-              <div role="region" [attr.aria-label]="'Vorschau für ' + platformLabel(d.draft.platform)">
-                <p class="app-pre app-preview">{{ rendered() }}</p>
-              </div>
+              <app-platform-preview
+                [platform]="d.draft.platform"
+                [text]="model().text"
+                [hashtags]="hashtagList()"
+                [linkUrl]="model().linkUrl"
+                [maxChars]="maxChars()"
+                [media]="draftMedia()"
+                [hasUnselectedReadyMedia]="hasUnselectedReadyMedia()"
+              />
             }
             <p class="app-text z-subtle" data-testid="preview-meta">
               Version {{ d.draft.version }}
@@ -628,11 +645,11 @@ export class ReviewEditorPage {
     },
     loader: ({ params, abortSignal }) => this.api.platforms(abortSignal, params || undefined),
   });
-  /** Discord preview helpers: loaded lazily only when editing a Discord draft. */
-  private readonly discordMediaRes = resource({
+  /** Draft media preview assets loaded for all platforms. */
+  private readonly draftMediaRes = resource({
     params: () => {
       const d = resourceValue(this.detail)?.draft;
-      return d?.platform === 'discord' ? d.id : undefined;
+      return d && d.id === this.id() ? d.id : undefined;
     },
     loader: async ({ params, abortSignal }): Promise<MediaAsset[]> => {
       try {
@@ -678,12 +695,17 @@ export class ReviewEditorPage {
     },
   });
 
-  protected readonly discordMedia = computed<MediaAsset[]>(() => {
+  protected readonly draftMedia = computed<MediaAsset[]>(() => {
     const d = resourceValue(this.detail)?.draft;
-    if (d?.platform !== 'discord' || this.discordMediaRes.error()) {
+    if (!d || d.id !== this.id() || this.draftMediaRes.error()) {
       return [];
     }
-    return resourceValue(this.discordMediaRes) ?? [];
+    return resourceValue(this.draftMediaRes) ?? [];
+  });
+  protected readonly hasUnselectedReadyMedia = computed(() => {
+    const media = this.draftMedia();
+    const hasSelectedReady = media.some((m) => m.status === 'ready' && m.selected);
+    return !hasSelectedReady && media.some((m) => m.status === 'ready' && !m.selected);
   });
   protected readonly discordAccounts = computed<PlatformAccount[]>(() =>
     (resourceValue(this.discordAccountsRes) ?? []).filter((a) => a.platform === 'discord'),
@@ -828,11 +850,12 @@ export class ReviewEditorPage {
     return platforms.find((p) => p.id === platform)?.capabilities;
   });
 
-  /** The post as the platform will receive it: text, link and hashtags. */
-  protected readonly rendered = computed(() => {
-    const m = this.model();
-    return renderPost(m.text, this.hashtagList(), m.linkUrl);
-  });
+  /** Plain post text with normalized hashtags (without appending the link) for 1-click copy. */
+  protected readonly copyPayload = computed(() =>
+    renderPost(this.model().text, this.hashtagList(), ''),
+  );
+
+  protected readonly maxChars = computed(() => this.count().limit ?? 0);
 
   protected readonly count = computed<PostCount>(() => {
     const m = this.model();
@@ -971,6 +994,33 @@ export class ReviewEditorPage {
     this.model.set(this.original());
     this.announceStatus('Änderungen verworfen.');
     this.focusEditor();
+  }
+
+  protected async copyText(): Promise<void> {
+    const content = this.copyPayload();
+    if (!content) {
+      return;
+    }
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(content);
+      } else {
+        throw new Error('Clipboard API unavailable');
+      }
+      if (this.destroyed) {
+        return;
+      }
+      const message = 'Text kopiert.';
+      this.toast.success(message);
+      this.announceStatus(message);
+    } catch {
+      if (this.destroyed) {
+        return;
+      }
+      const message = 'Text konnte nicht kopiert werden.';
+      this.toast.error(message);
+      this.announceError(message);
+    }
   }
 
   /** Saving these withdraws the approval: the draft goes back to review. */
@@ -1423,12 +1473,9 @@ export class ReviewEditorPage {
     }
   }
 
-  /** Reloads draft detail and Discord media after media changes, guarding against stale responses. */
+  /** Reloads draft detail and draft media after media changes, guarding against stale responses. */
   protected reloadAfterMediaChange(): void {
-    const isDiscord = resourceValue(this.detail)?.draft.platform === 'discord';
-    if (isDiscord) {
-      this.discordMediaRes.reload();
-    }
+    this.draftMediaRes.reload();
     const draftId = this.id();
     this.mediaRefreshAbort?.abort();
     const controller = new AbortController();
@@ -1449,9 +1496,6 @@ export class ReviewEditorPage {
         this.detail.set(latest);
         if (wasDirty) {
           this.model.set(currentUnsaved);
-        }
-        if (!isDiscord && latest.draft.platform === 'discord') {
-          this.discordMediaRes.reload();
         }
       })
       .catch(() => {

@@ -728,3 +728,121 @@ describe('SchedulePage calendar view and loading/error states', () => {
     expect(el.textContent).toContain('Text ok1');
   });
 });
+
+describe('SchedulePage timeframe quick-filter and failed badge', () => {
+  function entryAt(
+    id: string,
+    status: ScheduleListItem['status'],
+    plannedAt: string,
+  ): ScheduleListItem {
+    return {
+      ...scheduled(id, status),
+      plannedAt,
+    };
+  }
+
+  function localDayIso(dayOffset: number, hour: number): string {
+    const d = new Date();
+    d.setHours(hour, 0, 0, 0);
+    d.setDate(d.getDate() + dayOffset);
+    return d.toISOString();
+  }
+
+  it('filters list and calendar views by Alle, Heute, and Nächste 7 Tage with live-region count', async () => {
+    const todayEntry = entryAt('today1', 'PLANNED', localDayIso(0, 12));
+    const weekEntry = entryAt('week1', 'FAILED', localDayIso(3, 15));
+    const laterEntry = entryAt('later1', 'FAILED', localDayIso(12, 10));
+
+    const { fixture, el, buttons } = await renderPage('REVIEWER', {
+      'GET /api/schedule': () => jsonResponse([todayEntry, weekEntry, laterEntry]),
+    });
+
+    const timeframeGroup = el.querySelector('z-segment[aria-label="Zeitraum"], [aria-label="Zeitraum"]');
+    expect(timeframeGroup).toBeTruthy();
+
+    const count = () => el.querySelector('[data-testid="sched-count"]')!;
+    expect(count().getAttribute('role')).toBe('status');
+    expect(count().getAttribute('aria-live')).toBe('polite');
+    expect(count().textContent?.replace(/\s+/g, ' ').trim()).toBe('3 Termine');
+    expect(el.querySelector('[data-testid="sched-failed-badge"]')?.textContent?.trim()).toBe(
+      '2 fehlgeschlagen',
+    );
+    expect(el.querySelectorAll('table[zTable]')[0].querySelectorAll('tbody tr').length).toBe(3);
+
+    // Filter to Nächste 7 Tage: keeps today + day 3, hides day 12.
+    buttons('Nächste 7 Tage')[0].click();
+    await settle(fixture);
+    expect(count().textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      '2 von 3 Terminen (Nächste 7 Tage)',
+    );
+    expect(el.querySelector('[data-testid="sched-failed-badge"]')?.textContent?.trim()).toBe(
+      '1 fehlgeschlagen',
+    );
+    const weekText = el.querySelectorAll('table[zTable]')[0].textContent ?? '';
+    expect(weekText).toContain('Text today1');
+    expect(weekText).toContain('Text week1');
+    expect(weekText).not.toContain('Text later1');
+    expect(el.querySelectorAll('tr.sched-row--failed').length).toBe(1);
+
+    // Switching to calendar preserves the timeframe filter.
+    buttons('Kalender')[0].click();
+    await settle(fixture);
+    const calendar = el.querySelector('[role="region"][aria-label="Termine als Kalender"]')!;
+    expect(calendar.querySelectorAll('section.sched-day').length).toBe(2);
+    expect(calendar.querySelectorAll('li.sched-entry--failed').length).toBe(1);
+    expect(calendar.textContent).not.toContain('Text later1');
+
+    // Filter to Heute: keeps only today, badge disappears because today is PLANNED.
+    buttons('Heute')[0].click();
+    await settle(fixture);
+    expect(count().textContent?.replace(/\s+/g, ' ').trim()).toBe('1 von 3 Terminen (Heute)');
+    expect(el.querySelector('[data-testid="sched-failed-badge"]')).toBeNull();
+    expect(calendar.querySelectorAll('section.sched-day').length).toBe(1);
+    expect(calendar.textContent).toContain('Text today1');
+    expect(calendar.textContent).not.toContain('Text week1');
+
+    // Back to Alle restores all entries in calendar view.
+    buttons('Alle')[0].click();
+    await settle(fixture);
+    expect(count().textContent?.replace(/\s+/g, ' ').trim()).toBe('3 Termine');
+    expect(calendar.querySelectorAll('section.sched-day').length).toBe(3);
+  });
+
+  it('shows an empty state with a reset button when no entries match the timeframe filter', async () => {
+    const laterEntry = entryAt('later1', 'PLANNED', localDayIso(14, 10));
+    const { fixture, el, buttons } = await renderPage('REVIEWER', {
+      'GET /api/schedule': () => jsonResponse([laterEntry]),
+    });
+
+    buttons('Heute')[0].click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Keine Termine im gewählten Zeitraum');
+    expect(el.querySelector('[data-testid="sched-count"]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      '0 von 1 Termin (Heute)',
+    );
+
+    const resetBtn = buttons('Alle Termine anzeigen')[0];
+    expect(resetBtn).toBeTruthy();
+    resetBtn.click();
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Keine Termine im gewählten Zeitraum');
+    expect(el.textContent).toContain('Text later1');
+  });
+
+  it('marks the retry button aria-busy while retrying a failed entry', async () => {
+    let resolveReq!: (res: Response) => void;
+    const { fixture, buttons, sent } = await renderPage('REVIEWER', {
+      'POST /api/schedule/f1/retry': () => new Promise<Response>((r) => (resolveReq = r)),
+    });
+
+    const retryBtn = buttons('Erneut versuchen')[0];
+    expect(retryBtn.getAttribute('aria-busy')).toBeNull();
+    retryBtn.click();
+    fixture.detectChanges();
+    expect(retryBtn.getAttribute('aria-busy')).toBe('true');
+
+    resolveReq(jsonResponse({ id: 'f1' }));
+    await settle(fixture);
+    await vi.waitFor(() => expect(sent('GET', '/api/schedule').length).toBe(2));
+  });
+});

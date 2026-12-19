@@ -773,4 +773,321 @@ describe('SourcesPage', () => {
     finish(jsonResponse({ newItems: 1 }));
     await settle(fixture);
   });
+
+  it('shows health summary pills with live counts and toggles status filter with aria-pressed', async () => {
+    const s1 = contextSource({ id: 's1', name: 'Statuspage', enabled: true, lastError: '' });
+    const s2 = contextSource({
+      id: 's2',
+      name: 'Release-Feed',
+      type: 'rss',
+      enabled: false,
+      contextCount: undefined,
+    });
+    const s3 = contextSource({
+      id: 's3',
+      name: 'Defekter Feed',
+      type: 'rss',
+      enabled: true,
+      contextCount: undefined,
+      lastError: 'HTTP 500',
+    });
+    const s4 = contextSource({
+      id: 's4',
+      name: 'Blog-Feed',
+      type: 'rss',
+      enabled: true,
+      contextCount: undefined,
+    });
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([s1, s2, s3, s4]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const bar = el.querySelector('.src-health-bar')!;
+    const pills = [...bar.querySelectorAll('button')];
+    expect(pills.map((p) => p.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      'Alle 4',
+      'Aktiv 2',
+      'Fehler 1',
+      'Pausiert 1',
+    ]);
+    expect(pills.map((p) => p.getAttribute('aria-pressed'))).toEqual([
+      'true',
+      'false',
+      'false',
+      'false',
+    ]);
+
+    pills[2].click(); // Fehler
+    await settle(fixture);
+    expect(pills[2].getAttribute('aria-pressed')).toBe('true');
+    expect(pills[0].getAttribute('aria-pressed')).toBe('false');
+    expect((el.querySelector('#sources-status') as HTMLSelectElement).value).toBe('error');
+    expect(el.textContent).toContain('Defekter Feed');
+    expect(el.textContent).not.toContain('Blog-Feed');
+
+    pills[2].click(); // Toggle active pill back to all
+    await settle(fixture);
+    expect(pills[0].getAttribute('aria-pressed')).toBe('true');
+    expect(pills[2].getAttribute('aria-pressed')).toBe('false');
+    expect((el.querySelector('#sources-status') as HTMLSelectElement).value).toBe('all');
+
+    pills[1].click(); // Aktiv
+    await settle(fixture);
+    expect(pills[1].getAttribute('aria-pressed')).toBe('true');
+    expect(el.textContent).toContain('Statuspage');
+    expect(el.textContent).toContain('Blog-Feed');
+    expect(el.textContent).not.toContain('Release-Feed');
+
+    pills[3].click(); // Pausiert
+    await settle(fixture);
+    expect(pills[3].getAttribute('aria-pressed')).toBe('true');
+    expect(el.textContent).toContain('Release-Feed');
+    expect(el.textContent).not.toContain('Statuspage');
+  });
+
+  it('hides poll-all button for reviewers and disables it when no enabled sources exist', async () => {
+    const paused = contextSource({ id: 's1', name: 'Pausiert', enabled: false });
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([paused]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const session = TestBed.inject(Session);
+    session.user.set({
+      id: 'u3',
+      username: 'reva',
+      displayName: 'Reva',
+      role: 'REVIEWER',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const findPollAll = () =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Alle abrufen');
+    expect(findPollAll()).toBeUndefined();
+
+    session.user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    await settle(fixture);
+    expect(findPollAll()?.disabled).toBe(true);
+  });
+
+  it('polls all sources, reloads list, and announces summary politely', async () => {
+    let sourceLoads = 0;
+    const active = contextSource({ id: 's1', name: 'Alpha', enabled: true, lastError: 'Alt' });
+    const fake = fakeFetch({
+      'GET /api/sources': () => {
+        sourceLoads++;
+        return jsonResponse([active]);
+      },
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+      'POST /api/sources/poll-all': () =>
+        jsonResponse({
+          polled: 1,
+          failed: 0,
+          newItems: 3,
+          results: [{ sourceId: 's1', name: 'Alpha', newItems: 3 }],
+        }),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const loadsBefore = sourceLoads;
+    const btn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Alle abrufen',
+    )!;
+    // Enabled even though the source currently has lastError.
+    expect(btn.disabled).toBe(false);
+    btn.click();
+    await settle(fixture);
+    expect(
+      fake.requests.some((r) => r.method === 'POST' && r.url.endsWith('/api/sources/poll-all')),
+    ).toBe(true);
+    expect(sourceLoads).toBeGreaterThan(loadsBefore);
+    expect(el.textContent).toContain('Alle Quellen abgerufen');
+    expect(el.textContent).toContain('1 Quelle abgerufen (3 neue Einträge).');
+    expect(el.querySelector('[data-testid="sources-poll-status"]')?.textContent?.trim()).toBe(
+      '1 Quelle abgerufen (3 neue Einträge).',
+    );
+  });
+
+  it('shows per-source failure alert on partial poll-all failure, redacts secrets, and retries', async () => {
+    let calls = 0;
+    const s1 = contextSource({ id: 's1', name: 'OK-Feed', enabled: true });
+    const s2 = contextSource({ id: 's2', name: 'Secret-Feed', enabled: true, type: 'rss' });
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([s1, s2]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+      'POST /api/sources/poll-all': () => {
+        calls++;
+        if (calls === 1) {
+          return jsonResponse({
+            polled: 2,
+            failed: 1,
+            newItems: 1,
+            results: [
+              { sourceId: 's1', name: 'OK-Feed', newItems: 1 },
+              {
+                sourceId: 's2',
+                name: 'Secret-Feed',
+                newItems: 0,
+                error:
+                  'GET https://user:pass123@example.org/feed?api_key=supersecret99 failed: Bearer tok_1234567890',
+              },
+            ],
+          });
+        }
+        return jsonResponse({
+          polled: 2,
+          failed: 0,
+          newItems: 0,
+          results: [
+            { sourceId: 's1', name: 'OK-Feed', newItems: 0 },
+            { sourceId: 's2', name: 'Secret-Feed', newItems: 0 },
+          ],
+        });
+      },
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Alle abrufen')!
+      .click();
+    await settle(fixture);
+    const alert = el.querySelector('z-alert[role="alert"]')!;
+    expect(alert).toBeTruthy();
+    expect(alert.textContent).toContain('Abruf teilweise fehlgeschlagen');
+    expect(alert.textContent).toContain('Secret-Feed:');
+    expect(alert.textContent).not.toContain('pass123');
+    expect(alert.textContent).not.toContain('supersecret99');
+    expect(alert.textContent).not.toContain('tok_1234567890');
+    expect(alert.textContent).toContain('[entfernt]');
+
+    [...alert.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Erneut abrufen')!
+      .click();
+    await settle(fixture);
+    expect(calls).toBe(2);
+    expect(el.textContent).toContain('Alle Quellen abgerufen');
+  });
+
+  it('guards against duplicate poll-all requests and disables row poll buttons while running', async () => {
+    let finish: (r: Response) => void = () => undefined;
+    const s1 = contextSource({ id: 's1', name: 'Alpha', enabled: true });
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([s1]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+      'POST /api/sources/poll-all': () => new Promise<Response>((r) => (finish = r)),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const pollAllBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Alle abrufen',
+    )!;
+    const rowPollBtn = el.querySelector(
+      'button[aria-label="Quelle Alpha jetzt abrufen"]',
+    ) as HTMLButtonElement;
+    pollAllBtn.click();
+    await vi.waitFor(() =>
+      expect(fake.requests.filter((r) => r.method === 'POST').length).toBe(1),
+    );
+    fixture.detectChanges();
+    expect(pollAllBtn.disabled).toBe(true);
+    expect(rowPollBtn.disabled).toBe(true);
+    pollAllBtn.click();
+    rowPollBtn.click();
+    expect(fake.requests.filter((r) => r.method === 'POST').length).toBe(1);
+    finish(jsonResponse({ polled: 1, failed: 0, newItems: 0, results: [] }));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(pollAllBtn.disabled).toBe(false);
+    });
+    expect(rowPollBtn.disabled).toBe(false);
+  });
+
+  it('shows error alert with retry when poll-all request fails', async () => {
+    const s1 = contextSource({ id: 's1', name: 'Alpha', enabled: true });
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([s1]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+      'POST /api/sources/poll-all': () =>
+        jsonResponse(
+          { error: { code: 'internal', message: 'Dienst nicht verfügbar. Bearer abcdef123456' } },
+          503,
+        ),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Alle abrufen')!
+      .click();
+    await settle(fixture);
+    const alert = el.querySelector('z-alert[role="alert"]')!;
+    expect(alert.textContent).toContain('Abruf aller Quellen fehlgeschlagen');
+    expect(alert.textContent).toContain('Dienst nicht verfügbar.');
+    expect(alert.textContent).not.toContain('abcdef123456');
+  });
 });
