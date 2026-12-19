@@ -547,6 +547,13 @@ func (s *Service) TestProvider(ctx context.Context, providerID string) (res doma
 		if probeErr != nil {
 			res.OK = false
 			res.Message = probeErr.Error()
+			s.log.Warn("provider connection test failed",
+				"component", "media",
+				"provider", providerID,
+				"authMode", authMode,
+				"latencyMs", time.Since(start).Milliseconds(),
+				"err", redactSecrets(probeErr.Error(), secrets...),
+			)
 			return res
 		}
 		res.OK = true

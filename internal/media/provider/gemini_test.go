@@ -653,13 +653,13 @@ func TestGeminiTestConnection(t *testing.T) {
 		}
 	})
 
-	// OAuth Vertex AI mode success.
+	// OAuth Vertex AI mode success (project-scoped Model Registry probe + foundation model fallback).
 	t.Run("oauth_vertex_success", func(t *testing.T) {
 		const bearer = "ya29.vertex-test-conn"
 		const project = "zenit-test-proj"
 		client := &http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				wantURL := "https://europe-west4-aiplatform.googleapis.com/v1beta1/publishers/google/models?pageSize=20"
+				wantURL := "https://europe-west4-aiplatform.googleapis.com/v1/projects/zenit-test-proj/locations/europe-west4/models?pageSize=1"
 				if r.URL.String() != wantURL {
 					t.Errorf("URL = %q, want %q", r.URL.String(), wantURL)
 				}
@@ -669,11 +669,10 @@ func TestGeminiTestConnection(t *testing.T) {
 				if r.Header.Get("x-goog-user-project") != project {
 					t.Errorf("missing x-goog-user-project header")
 				}
-				body := `{"publisherModels":[{"name":"publishers/google/models/veo-3.1-generate-preview"},{"name":"publishers/google/models/gemini-2.5-flash-image"}]}`
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(body)),
+					Body:       io.NopCloser(strings.NewReader(`{}`)),
 				}, nil
 			}),
 		}
@@ -689,7 +688,8 @@ func TestGeminiTestConnection(t *testing.T) {
 		if mode != "oauth" {
 			t.Fatalf("authMode = %q, want oauth", mode)
 		}
-		want := []string{"veo-3.1-generate-preview", "gemini-2.5-flash-image"}
+		caps := p.Capabilities()
+		want := append(append([]string{}, caps.Models[KindImage]...), caps.Models[KindVideo]...)
 		if !slices.Equal(models, want) {
 			t.Fatalf("models = %v, want %v", models, want)
 		}
@@ -734,6 +734,9 @@ func TestGeminiTestConnection(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantText) {
 				t.Fatalf("error %q missing %q", err.Error(), tc.wantText)
+			}
+			if !strings.Contains(err.Error(), "bad key [REDACTED]") {
+				t.Fatalf("error %q missing redacted Google detail", err.Error())
 			}
 			var pe *ProviderError
 			if !errors.As(err, &pe) || pe.StatusCode != tc.status {

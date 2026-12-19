@@ -32,7 +32,7 @@ var DefaultGoogleOAuthScopes = []string{
 	"email",
 	"profile",
 	"https://www.googleapis.com/auth/cloud-platform",
-	"https://www.googleapis.com/auth/generative-language.retriever",
+	"https://www.googleapis.com/auth/generative-language",
 }
 
 // GoogleOAuthClient holds OAuth 2.0 client credentials and optional Vertex AI

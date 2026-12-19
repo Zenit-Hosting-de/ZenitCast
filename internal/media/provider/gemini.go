@@ -210,7 +210,11 @@ func (p *Gemini) TestConnection(ctx context.Context) (authMode string, models []
 
 	endpoint := fmt.Sprintf("%s/v1beta/models?pageSize=%d", target.baseURL, maxTestModels)
 	if target.isVertex {
-		endpoint = fmt.Sprintf("%s/v1beta1/publishers/google/models?pageSize=%d", target.baseURL, maxTestModels)
+		endpoint = fmt.Sprintf("%s/v1/projects/%s/locations/%s/models?pageSize=1",
+			target.baseURL,
+			url.PathEscape(target.project),
+			url.PathEscape(target.location),
+		)
 	}
 
 	secrets := p.secrets()
@@ -218,20 +222,27 @@ func (p *Gemini) TestConnection(ctx context.Context) (authMode string, models []
 	if err != nil {
 		var pe *ProviderError
 		if errors.As(err, &pe) && pe.StatusCode > 0 {
+			detail := strings.TrimSpace(pe.Message)
+			withDetail := func(base string) string {
+				if detail == "" {
+					return base
+				}
+				return base + ": " + detail
+			}
 			switch pe.StatusCode {
 			case http.StatusUnauthorized:
-				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, "Authentifizierung fehlgeschlagen (HTTP 401) — API-Key oder OAuth-Token prüfen", pe.Err, secrets...)
+				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, withDetail("Authentifizierung fehlgeschlagen (HTTP 401) — API-Key oder OAuth-Token prüfen"), pe.Err, secrets...)
 			case http.StatusForbidden:
-				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, "Zugriff verweigert (HTTP 403) — Berechtigungen, API-Aktivierung oder Abrechnung prüfen", pe.Err, secrets...)
+				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, withDetail("Zugriff verweigert (HTTP 403) — Berechtigungen, API-Aktivierung oder Abrechnung prüfen"), pe.Err, secrets...)
 			case http.StatusNotFound:
-				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, "Endpunkt nicht gefunden (HTTP 404) — Base-URL prüfen", pe.Err, secrets...)
+				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, withDetail("Endpunkt nicht gefunden (HTTP 404) — Base-URL prüfen"), pe.Err, secrets...)
 			case http.StatusTooManyRequests:
-				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, "Rate-Limit erreicht (HTTP 429) — Kontingent prüfen oder später erneut versuchen", ErrRateLimited, secrets...)
+				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, withDetail("Rate-Limit erreicht (HTTP 429) — Kontingent prüfen oder später erneut versuchen"), ErrRateLimited, secrets...)
 			default:
 				if pe.StatusCode >= 500 {
-					return authMode, nil, newProviderError(p.ID(), pe.StatusCode, fmt.Sprintf("Google-API vorübergehend nicht erreichbar (HTTP %d)", pe.StatusCode), pe.Err, secrets...)
+					return authMode, nil, newProviderError(p.ID(), pe.StatusCode, withDetail(fmt.Sprintf("Google-API vorübergehend nicht erreichbar (HTTP %d)", pe.StatusCode)), pe.Err, secrets...)
 				}
-				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, fmt.Sprintf("Verbindungstest fehlgeschlagen (HTTP %d): %s", pe.StatusCode, pe.Message), pe.Err, secrets...)
+				return authMode, nil, newProviderError(p.ID(), pe.StatusCode, withDetail(fmt.Sprintf("Verbindungstest fehlgeschlagen (HTTP %d)", pe.StatusCode)), pe.Err, secrets...)
 			}
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -274,6 +285,17 @@ func (p *Gemini) TestConnection(ctx context.Context) (authMode string, models []
 		models = append(models, name)
 		if len(models) >= maxTestModels {
 			return authMode, models, nil
+		}
+	}
+	if target.isVertex && len(models) == 0 {
+		caps := p.Capabilities()
+		for _, kind := range []string{KindImage, KindVideo} {
+			for _, name := range caps.Models[kind] {
+				models = append(models, name)
+				if len(models) >= maxTestModels {
+					return authMode, models, nil
+				}
+			}
 		}
 	}
 	return authMode, models, nil
