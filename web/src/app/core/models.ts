@@ -1321,6 +1321,65 @@ export interface DiscordAccountSettingsPatch {
   allowEveryoneMentions?: boolean;
 }
 
+export interface InstagramConnectedSummary {
+  id: string;
+  displayName: string;
+  target: 'instagram' | 'page';
+  pageId: string;
+  pageName?: string;
+  instagramUserId?: string;
+  instagramUsername?: string;
+  imageUrl?: string;
+  status: string;
+}
+
+export interface InstagramOneClickStatus {
+  appConfigured: boolean;
+  appId?: string;
+  redirectUri?: string;
+  publicMediaReady: boolean;
+  publicUrl?: string;
+  connectedInstagramCount: number;
+  connectedFacebookCount: number;
+  accounts: InstagramConnectedSummary[];
+}
+
+export interface InstagramDiscoverPage {
+  pageId: string;
+  pageName: string;
+  hasInstagram: boolean;
+  instagramUserId?: string;
+  instagramUsername?: string;
+  instagramName?: string;
+  profilePictureUrl?: string;
+  followersCount?: number;
+  mediaCount?: number;
+  alreadyConnectedInstagram: boolean;
+  alreadyConnectedPage: boolean;
+}
+
+export interface InstagramDiscoverySession {
+  expiresAt: string;
+  pages: InstagramDiscoverPage[];
+}
+
+export interface InstagramConnectItem {
+  pageId: string;
+  target: 'instagram' | 'page';
+  displayName?: string;
+  imageUrl?: string;
+}
+
+export interface InstagramConnectResult {
+  accounts: PlatformAccount[];
+  skipped: { pageId: string; target: string; reason: string }[];
+}
+
+export interface MetaAccountPatch {
+  displayName?: string;
+  imageUrl?: string;
+}
+
 export interface BulkFailure {
   id: string;
   code: string;

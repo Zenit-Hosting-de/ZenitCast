@@ -45,6 +45,10 @@ import {
   GoogleOAuthStatus,
   Idea,
   IdeaStatus,
+  InstagramConnectItem,
+  InstagramConnectResult,
+  InstagramDiscoverySession,
+  InstagramOneClickStatus,
   LLMCall,
   LLMJob,
   MCPServerSecretRequest,
@@ -64,6 +68,7 @@ import {
   MediaProviderTestResult,
   MediaSettingsResponse,
   MediaVoice,
+  MetaAccountPatch,
   OAuthClientInfo,
   OAuthClientInput,
   OAuthStartRequest,
@@ -452,9 +457,7 @@ export class Api {
   ): Promise<{ channels: DiscordChannel[] }> {
     return this.http.get(`/discord/bot/guilds/${enc(guildId)}/channels`, { signal });
   }
-  connectDiscordChannels(
-    body: DiscordChannelConnectRequest,
-  ): Promise<DiscordChannelConnectResult> {
+  connectDiscordChannels(body: DiscordChannelConnectRequest): Promise<DiscordChannelConnectResult> {
     return this.http.post('/discord/bot/connect-channels', body);
   }
   syncDiscordCommands(guildId?: string): Promise<DiscordCommandSyncResult> {
@@ -464,9 +467,7 @@ export class Api {
     return this.http.post(`/discord/bot/channels/${enc(channelId)}/test-message`);
   }
   deleteDiscordChannelMessage(channelId: string, messageId: string): Promise<void> {
-    return this.http.delete(
-      `/discord/bot/channels/${enc(channelId)}/messages/${enc(messageId)}`,
-    );
+    return this.http.delete(`/discord/bot/channels/${enc(channelId)}/messages/${enc(messageId)}`);
   }
   testDiscordReviewCard(): Promise<DiscordChannelTestResult> {
     return this.http.post('/discord/bot/review/test');
@@ -476,6 +477,26 @@ export class Api {
     body: DiscordAccountSettingsPatch,
   ): Promise<PlatformAccount> {
     return this.http.patch(`/discord/bot/accounts/${enc(accountId)}`, body);
+  }
+
+  // Meta / Instagram one-click connect
+  instagramStatus(signal?: AbortSignal): Promise<InstagramOneClickStatus> {
+    return this.http.get('/meta/instagram/status', { signal });
+  }
+  startInstagramDiscover(autoConnectSingle = true): Promise<{ authorizeUrl: string }> {
+    return this.http.post('/meta/instagram/discover/start', { autoConnectSingle });
+  }
+  getInstagramDiscovery(token: string, signal?: AbortSignal): Promise<InstagramDiscoverySession> {
+    return this.http.get(`/meta/instagram/discover/${enc(token)}`, { signal });
+  }
+  connectInstagramAccounts(body: {
+    discoveryToken: string;
+    items: InstagramConnectItem[];
+  }): Promise<InstagramConnectResult> {
+    return this.http.post('/meta/instagram/connect', body);
+  }
+  patchMetaAccount(id: string, body: MetaAccountPatch): Promise<PlatformAccount> {
+    return this.http.patch(`/meta/accounts/${enc(id)}`, body);
   }
 
   // Media Studio, AI providers & MCP

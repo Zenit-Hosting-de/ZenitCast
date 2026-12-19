@@ -13,9 +13,12 @@ import {
   DISCORD_CTA_LABEL_WARN_AT,
   DISCORD_DISPLAY_NAME_MAX,
   DISCORD_THREAD_TEMPLATE_MAX,
+  META_CONNECT_MODES,
+  META_DISPLAY_NAME_MAX,
   discordAccountMeta,
   discordEmbedColorFeedback,
   guideRef,
+  metaAccountMeta,
   normalizeDiscordEmbedColor,
   platformSetup,
 } from './account-setup';
@@ -211,5 +214,127 @@ describe('discord setup helpers', () => {
     }
     expect(el.querySelector('app-discord-bot-wizard')).not.toBeNull();
     expect(el.querySelector('#acc-webhook')).toBeNull();
+  });
+});
+
+describe('meta setup helpers', () => {
+  it('exposes oneclick and manual connect modes and display name limit', () => {
+    expect(META_CONNECT_MODES.map((m) => m.value)).toEqual(['oneclick', 'manual']);
+    expect(META_CONNECT_MODES[0].label).toContain('1-Klick');
+    expect(META_DISPLAY_NAME_MAX).toBe(200);
+  });
+
+  it('distinguishes Instagram Business accounts from Facebook pages', () => {
+    expect(
+      metaAccountMeta({
+        target: 'instagram',
+        instagramUsername: '@zenithosting',
+        pageName: 'Zenit Hosting',
+        pageId: '12345',
+      }),
+    ).toEqual({
+      isInstagram: true,
+      label: 'Instagram',
+      detail: '@zenithosting · Zenit Hosting · 12345',
+    });
+
+    expect(
+      metaAccountMeta({
+        target: 'page',
+        pageName: 'Zenit News',
+        pageId: '98765',
+      }),
+    ).toEqual({
+      isInstagram: false,
+      label: 'Facebook-Seite',
+      detail: 'Zenit News · 98765',
+    });
+
+    expect(metaAccountMeta({})).toEqual({
+      isInstagram: false,
+      label: 'Facebook-Seite',
+      detail: '',
+    });
+  });
+
+  it('switches between Instagram 1-Click wizard and manual Meta OAuth form in AccountsPage', async () => {
+    const platforms: PlatformInfo[] = [
+      { id: 'meta', displayName: 'Meta', capabilities: {}, auth: 'oauth' },
+    ];
+    const accounts: PlatformAccount[] = [
+      {
+        id: 'ig-1',
+        platform: 'meta',
+        displayName: 'Zenit IG',
+        settings: {
+          target: 'instagram',
+          instagramUsername: 'zenit',
+          pageId: '42',
+          pageName: 'Zenit Page',
+        },
+        status: 'connected',
+        createdAt: '2026-12-19T00:00:00Z',
+      },
+    ];
+    const fake = fakeFetch({
+      'GET /api/platforms': () => jsonResponse(platforms),
+      'GET /api/accounts': () => jsonResponse(accounts),
+      'GET /api/platforms/meta/oauth-client': () =>
+        jsonResponse({ clientId: '', configured: false, redirectUri: 'https://z/api/oauth/meta/callback' }),
+      'GET /api/meta/instagram/status': () =>
+        jsonResponse({
+          appConfigured: false,
+          publicMediaReady: true,
+          connectedInstagramCount: 1,
+          connectedFacebookCount: 0,
+          accounts: [],
+        }),
+    });
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZToast, useValue: { success: vi.fn(), error: vi.fn() } },
+        { provide: ZDialog, useValue: { confirm: () => of(false) } },
+      ],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u1',
+      username: 'admin',
+      displayName: 'Admin',
+      role: 'ADMIN' as Role,
+      active: true,
+      createdAt: '2026-12-19T00:00:00Z',
+    });
+    const fixture = TestBed.createComponent(AccountsPage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const el = fixture.nativeElement as HTMLElement;
+
+    expect(el.textContent).toContain('Instagram');
+    expect(el.textContent).toContain('@zenit · Zenit Page · 42');
+    expect(el.querySelector('app-instagram-one-click-wizard')).not.toBeNull();
+    expect(el.querySelector('#acc-set-target')).toBeNull();
+
+    const manualBtn = [...el.querySelectorAll('z-segment button')].find((b) =>
+      b.textContent?.includes('Manuell'),
+    ) as HTMLButtonElement;
+    manualBtn.click();
+    fixture.detectChanges();
+    expect(el.querySelector('app-instagram-one-click-wizard')).toBeNull();
+    expect(el.querySelector('#acc-set-target')).not.toBeNull();
+
+    const oneClickBtn = [...el.querySelectorAll('z-segment button')].find((b) =>
+      b.textContent?.includes('1-Klick'),
+    ) as HTMLButtonElement;
+    oneClickBtn.click();
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    expect(el.querySelector('app-instagram-one-click-wizard')).not.toBeNull();
+    expect(el.querySelector('#acc-set-target')).toBeNull();
   });
 });

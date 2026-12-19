@@ -164,6 +164,16 @@ const COMMANDS: readonly CommandItem[] = [
     roles: ['ADMIN'],
   },
   {
+    id: 'admin-instagram-one-click',
+    label: 'Instagram 1-Klick verbinden',
+    route: '/accounts?platform=meta',
+    icon: 'photo_camera',
+    group: 'Verwaltung',
+    description: 'Instagram- & Facebook-Seiten per 1-Klick-Assistent verbinden',
+    keywords: ['instagram', 'meta', '1-klick', 'oauth', 'verbinden', 'facebook', 'assistent', 'wizard'],
+    roles: ['ADMIN'],
+  },
+  {
     id: 'admin-users',
     label: 'Benutzer & Rollen',
     route: '/settings',

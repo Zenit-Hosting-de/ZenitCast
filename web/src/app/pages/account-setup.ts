@@ -269,3 +269,50 @@ export function discordAccountMeta(settings: Record<string, unknown> | undefined
   }
   return { isBot: true, label: 'Bot', detail: parts.join(' · ') };
 }
+
+export type MetaConnectMode = 'oneclick' | 'manual';
+
+/** Validation limit for inline Meta/Instagram account display names. */
+export const META_DISPLAY_NAME_MAX = 200;
+
+/** Mode choices shown when adding or configuring a Meta/Instagram account. */
+export const META_CONNECT_MODES: { value: MetaConnectMode; label: string }[] = [
+  { value: 'oneclick', label: '1-Klick verbinden (Empfohlen)' },
+  { value: 'manual', label: 'Manuell / OAuth-Dialog' },
+];
+
+/** Describes whether a Meta account targets Instagram Business or a Facebook Page. */
+export function metaAccountMeta(settings: Record<string, unknown> | undefined): {
+  isInstagram: boolean;
+  label: string;
+  detail: string;
+} {
+  const target =
+    typeof settings?.['target'] === 'string' ? settings['target'].trim().toLowerCase() : '';
+  const username =
+    typeof settings?.['instagramUsername'] === 'string'
+      ? settings['instagramUsername'].trim().replace(/^@+/, '')
+      : '';
+  const instagramUserId =
+    typeof settings?.['instagramUserId'] === 'string' ? settings['instagramUserId'].trim() : '';
+  const pageName =
+    typeof settings?.['pageName'] === 'string' ? settings['pageName'].trim() : '';
+  const pageId = typeof settings?.['pageId'] === 'string' ? settings['pageId'].trim() : '';
+  const isInstagram =
+    target === 'instagram' || (!target && (username.length > 0 || instagramUserId.length > 0));
+  const parts: string[] = [];
+  if (isInstagram && username) {
+    parts.push(`@${username}`);
+  }
+  if (pageName) {
+    parts.push(pageName);
+  }
+  if (pageId) {
+    parts.push(pageId);
+  }
+  return {
+    isInstagram,
+    label: isInstagram ? 'Instagram' : 'Facebook-Seite',
+    detail: parts.join(' · '),
+  };
+}

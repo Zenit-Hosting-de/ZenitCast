@@ -26,6 +26,7 @@ const PLATFORMS = [
   platform('bluesky', 'Bluesky', 'app-password'),
   platform('mastodon', 'Mastodon', 'oauth'),
   platform('x', 'X', 'oauth'),
+  platform('meta', 'Meta', 'oauth'),
 ];
 
 const ACCOUNT: PlatformAccount = {
@@ -57,8 +58,22 @@ async function render(options: Options = {}) {
     'GET /api/platforms': () => jsonResponse(PLATFORMS),
     'GET /api/discord/bot/status': () =>
       jsonResponse({ configured: false, interactionsConfigured: false }),
+    'GET /api/meta/instagram/status': () =>
+      jsonResponse({
+        appConfigured: false,
+        publicMediaReady: true,
+        connectedInstagramCount: 0,
+        connectedFacebookCount: 0,
+        accounts: [],
+      }),
     'GET /api/platforms/x/oauth-client': () =>
       jsonResponse({ clientId: '', configured: false, redirectUri: 'https://z/cb' }),
+    'GET /api/platforms/meta/oauth-client': () =>
+      jsonResponse({
+        clientId: '',
+        configured: false,
+        redirectUri: `${globalThis.location.origin}/api/oauth/meta/callback`,
+      }),
     ...options.routes,
   });
   const toast = { success: vi.fn(), error: vi.fn() };
@@ -150,6 +165,8 @@ describe('AccountsPage', () => {
     expect(button('Konto Ankündigungen trennen')).toBeUndefined();
     expect(el.querySelector('form')).toBeNull();
     expect(el.textContent).not.toContain('OAuth-Apps');
+    expect(el.querySelector('app-instagram-one-click-wizard')).not.toBeNull();
+    expect(el.querySelector('[data-testid="ig-one-click-btn"]')).toBeNull();
     expect(sent('GET', '/api/platforms/x/oauth-client')).toEqual([]);
   });
 
@@ -747,6 +764,164 @@ describe('AccountsPage', () => {
     }
     expect(sent('POST', '/api/accounts/oauth/x/start').length).toBe(1);
     expect(assign).toHaveBeenCalledWith('https://x.com/i/oauth2/authorize?state=1');
+  });
+
+  it('switches Meta between 1-Klick wizard (default) and manual OAuth form', async () => {
+    const { el, choose, fixture } = await render();
+    choose('meta');
+    await settle(fixture);
+    const metaOption = el.querySelector('#acc-platform option[value="meta"]');
+    expect(metaOption?.textContent?.trim()).toBe('Meta (1-Klick / OAuth)');
+    expect(el.querySelector('app-instagram-one-click-wizard')).not.toBeNull();
+    expect(el.querySelector('#acc-set-target')).toBeNull();
+    // Avoid duplicate OAuth client form IDs while the 1-Click wizard embeds the Meta form.
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(el.querySelectorAll('#oauth-meta-client-id')).toHaveLength(1);
+    });
+
+    const manualBtn = [...el.querySelectorAll('z-segment button')].find((b) =>
+      b.textContent?.includes('Manuell'),
+    ) as HTMLButtonElement;
+    manualBtn.click();
+    await settle(fixture);
+    expect(el.querySelector('app-instagram-one-click-wizard')).toBeNull();
+    expect(el.querySelector('#acc-set-target')).not.toBeNull();
+    expect(el.querySelectorAll('#oauth-meta-client-id')).toHaveLength(1);
+  });
+
+  it('handles ?igDiscovery query param, opens Meta wizard, and strips transient params', async () => {
+    const { el, navigate, sent } = await render({
+      inputs: { igDiscovery: 'disc-tok-1' },
+      routes: {
+        'GET /api/meta/instagram/discover/disc-tok-1': () =>
+          jsonResponse({ expiresAt: '2026-12-20T10:00:00Z', pages: [] }),
+      },
+    });
+    expect(el.querySelector('app-instagram-one-click-wizard')).not.toBeNull();
+    expect(sent('GET', '/api/meta/instagram/discover/disc-tok-1')).toHaveLength(1);
+    expect(navigate).toHaveBeenCalledWith(
+      [],
+      expect.objectContaining({
+        queryParams: { igDiscovery: null, connected: null, account: null },
+        queryParamsHandling: 'merge',
+        replaceUrl: true,
+      }),
+    );
+  });
+
+  it('refreshes accounts and shows toast on ?connected=instagram', async () => {
+    const { fixture, toast, sent, navigate } = await render();
+    expect(sent('GET', '/api/accounts')).toHaveLength(1);
+    fixture.componentRef.setInput('connected', 'instagram');
+    fixture.componentRef.setInput('account', 'ig-42');
+    await settle(fixture);
+    expect(toast.success).toHaveBeenCalledWith('Instagram-Konto erfolgreich verbunden.');
+    expect(sent('GET', '/api/accounts')).toHaveLength(2);
+    expect(navigate).toHaveBeenCalledWith(
+      [],
+      expect.objectContaining({
+        queryParams: { igDiscovery: null, connected: null, account: null },
+        queryParamsHandling: 'merge',
+        replaceUrl: true,
+      }),
+    );
+  });
+
+  it('pre-selects Meta in 1-Klick mode on ?platform=meta', async () => {
+    const { el } = await render({ inputs: { platform: 'meta' } });
+    expect((el.querySelector('#acc-platform') as HTMLSelectElement).value).toBe('meta');
+    expect(el.querySelector('app-instagram-one-click-wizard')).not.toBeNull();
+  });
+
+  it('edits Meta account settings inline, updates list locally, validates imageUrl, and handles Escape focus restore', async () => {
+    const igAccount: PlatformAccount = {
+      id: 'meta-1',
+      platform: 'meta',
+      displayName: 'Zenit IG',
+      settings: {
+        target: 'instagram',
+        instagramUsername: 'zenit',
+        pageId: '12345',
+        pageName: 'Zenit GmbH',
+        imageUrl: 'https://cdn.example/old.jpg',
+      },
+      status: 'connected',
+      createdAt: NOW,
+    };
+    const fbAccount: PlatformAccount = {
+      id: 'meta-2',
+      platform: 'meta',
+      displayName: 'Zenit FB',
+      settings: {
+        target: 'page',
+        pageId: '67890',
+        pageName: 'Zenit News',
+      },
+      status: 'connected',
+      createdAt: NOW,
+    };
+    const { fixture, el, type, button, fieldError, sent, toast } = await render({
+      routes: {
+        'GET /api/accounts': () => jsonResponse([ACCOUNT, igAccount, fbAccount]),
+        'PATCH /api/meta/accounts/meta-1': () =>
+          jsonResponse({
+            ...igAccount,
+            displayName: 'Zenit Instagram',
+            settings: { ...igAccount.settings, imageUrl: 'https://cdn.example/new.jpg' },
+          }),
+      },
+    });
+
+    expect(el.textContent).toContain('Instagram');
+    expect(el.textContent).toContain('@zenit · Zenit GmbH · 12345');
+    expect(el.textContent).toContain('Facebook-Seite');
+    expect(el.textContent).toContain('Zenit News · 67890');
+
+    const editBtn = button('Einstellungen für Zenit IG bearbeiten')!;
+    expect(editBtn.getAttribute('aria-expanded')).toBe('false');
+    editBtn.click();
+    await settle(fixture);
+
+    const panel = el.querySelector('[data-testid="meta-settings-panel"]')!;
+    expect(panel.id).toBe('acc-meta-panel');
+    expect(editBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement?.id).toBe('acc-meta-name');
+
+    // Escape closes and restores focus to trigger button.
+    panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="meta-settings-panel"]')).toBeNull();
+    expect(document.activeElement?.id).toBe('acc-meta-btn-meta-1');
+
+    // Re-open, validate invalid imageUrl, then save valid values.
+    editBtn.click();
+    await settle(fixture);
+    type('acc-meta-image-url', 'http://insecure.example/img.jpg');
+    button('Speichern')!.click();
+    await settle(fixture);
+    expect(fieldError('acc-meta-image-url')).toBe(
+      'Gib eine Adresse mit https:// ein oder lass das Feld leer.',
+    );
+    expect(sent('PATCH', '/api/meta/accounts/meta-1')).toEqual([]);
+
+    type('acc-meta-name', 'Zenit Instagram');
+    type('acc-meta-image-url', 'https://cdn.example/new.jpg');
+    button('Speichern')!.click();
+    await settle(fixture);
+
+    const patchReqs = sent('PATCH', '/api/meta/accounts/meta-1');
+    expect(patchReqs).toHaveLength(1);
+    expect(JSON.parse(String(patchReqs[0].body))).toEqual({
+      displayName: 'Zenit Instagram',
+      imageUrl: 'https://cdn.example/new.jpg',
+    });
+    expect(toast.success).toHaveBeenCalledWith('Einstellungen für Zenit Instagram gespeichert');
+    expect(el.querySelector('[data-testid="meta-settings-panel"]')).toBeNull();
+    expect(document.activeElement?.id).toBe('acc-meta-btn-meta-1');
+    expect(el.textContent).toContain('Zenit Instagram');
+    // Updated locally without reloading GET /api/accounts.
+    expect(sent('GET', '/api/accounts')).toHaveLength(1);
   });
 });
 

@@ -124,4 +124,132 @@ describe('Api', () => {
     expect(requests[0].url).toBe('/api/sources/poll-all');
     expect(JSON.parse(String(requests[0].body))).toEqual({});
   });
+
+  it('fetches Instagram one-click status', async () => {
+    const status = {
+      appConfigured: true,
+      appId: '12345',
+      redirectUri: 'https://cast.example/api/meta/instagram/callback',
+      publicMediaReady: true,
+      publicUrl: 'https://cast.example',
+      connectedInstagramCount: 1,
+      connectedFacebookCount: 0,
+      accounts: [
+        {
+          id: 'acc-1',
+          displayName: 'Zenit IG',
+          target: 'instagram' as const,
+          pageId: 'page-1',
+          pageName: 'Zenit Page',
+          instagramUserId: 'ig-1',
+          instagramUsername: 'zenithq',
+          imageUrl: 'https://cdn.example/ig.png',
+          status: 'connected',
+        },
+      ],
+    };
+    const { api, requests } = setup({
+      'GET /api/meta/instagram/status': () => jsonResponse(status),
+    });
+    await expect(api.instagramStatus()).resolves.toEqual(status);
+    expect(requests[0].method).toBe('GET');
+    expect(requests[0].url).toBe('/api/meta/instagram/status');
+  });
+
+  it('starts Instagram discovery with autoConnectSingle flag', async () => {
+    const { api, requests } = setup({
+      'POST /api/meta/instagram/discover/start': () =>
+        jsonResponse({ authorizeUrl: 'https://facebook.com/dialog/oauth?state=s1' }),
+    });
+    await expect(api.startInstagramDiscover()).resolves.toEqual({
+      authorizeUrl: 'https://facebook.com/dialog/oauth?state=s1',
+    });
+    expect(requests[0].method).toBe('POST');
+    expect(requests[0].url).toBe('/api/meta/instagram/discover/start');
+    expect(JSON.parse(String(requests[0].body))).toEqual({ autoConnectSingle: true });
+
+    await api.startInstagramDiscover(false);
+    expect(JSON.parse(String(requests[1].body))).toEqual({ autoConnectSingle: false });
+  });
+
+  it('encodes token when loading an Instagram discovery session', async () => {
+    const session = {
+      expiresAt: '2026-12-19T10:15:00Z',
+      pages: [
+        {
+          pageId: 'p1',
+          pageName: 'Brand Page',
+          hasInstagram: true,
+          instagramUserId: 'ig1',
+          instagramUsername: 'brand',
+          instagramName: 'Brand Official',
+          profilePictureUrl: 'https://cdn.example/p.png',
+          followersCount: 1200,
+          mediaCount: 42,
+          alreadyConnectedInstagram: false,
+          alreadyConnectedPage: true,
+        },
+      ],
+    };
+    const { api, requests } = setup({
+      'GET /api/meta/instagram/discover/tok%2F1%2B2': () => jsonResponse(session),
+    });
+    await expect(api.getInstagramDiscovery('tok/1+2')).resolves.toEqual(session);
+    expect(requests[0].method).toBe('GET');
+    expect(requests[0].url).toBe('/api/meta/instagram/discover/tok%2F1%2B2');
+  });
+
+  it('connects selected Instagram and Page accounts', async () => {
+    const body = {
+      discoveryToken: 'disc-token',
+      items: [
+        {
+          pageId: 'p1',
+          target: 'instagram' as const,
+          displayName: 'Brand IG',
+          imageUrl: 'https://cdn.example/ig.png',
+        },
+        { pageId: 'p1', target: 'page' as const },
+      ],
+    };
+    const result = {
+      accounts: [
+        {
+          id: 'acc-1',
+          platform: 'meta',
+          displayName: 'Brand IG',
+          settings: { target: 'instagram', pageId: 'p1' },
+          status: 'connected',
+          createdAt: '2026-12-19T10:00:00Z',
+        },
+      ],
+      skipped: [{ pageId: 'p1', target: 'page', reason: 'already_connected' }],
+    };
+    const { api, requests } = setup({
+      'POST /api/meta/instagram/connect': () => jsonResponse(result),
+    });
+    await expect(api.connectInstagramAccounts(body)).resolves.toEqual(result);
+    expect(requests[0].method).toBe('POST');
+    expect(requests[0].url).toBe('/api/meta/instagram/connect');
+    expect(JSON.parse(String(requests[0].body))).toEqual(body);
+  });
+
+  it('patches a Meta account with encoded id', async () => {
+    const patch = { displayName: 'Renamed IG', imageUrl: 'https://cdn.example/new.png' };
+    const updated = {
+      id: 'acc/1',
+      platform: 'meta',
+      displayName: 'Renamed IG',
+      settings: { imageUrl: 'https://cdn.example/new.png' },
+      status: 'connected',
+      createdAt: '2026-12-19T10:00:00Z',
+    };
+    const { api, requests } = setup({
+      'PATCH /api/meta/accounts/acc%2F1': () => jsonResponse(updated),
+    });
+    await expect(api.patchMetaAccount('acc/1', patch)).resolves.toEqual(updated);
+    expect(requests[0].method).toBe('PATCH');
+    expect(requests[0].url).toBe('/api/meta/accounts/acc%2F1');
+    expect(JSON.parse(String(requests[0].body))).toEqual(patch);
+  });
 });

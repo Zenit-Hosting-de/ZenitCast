@@ -180,6 +180,7 @@ describe('CommandPalette', () => {
     dispatchKey(document, 'k', { ctrlKey: true });
     admin.fixture.detectChanges();
     expect(admin.optionIds()).toContain('admin-discord-bot');
+    expect(admin.optionIds()).toContain('admin-instagram-one-click');
     expect(admin.optionIds()).toContain('admin-users');
     expect(admin.optionIds()).toContain('admin-audit');
     expect(admin.optionIds()).toContain('admin-transfer');
@@ -258,6 +259,19 @@ describe('CommandPalette', () => {
     typeQuery('kampagnen');
     expect(optionIds()).toEqual(['campaigns']);
     expect(liveStatus()?.textContent?.trim()).toBe('1 Treffer gefunden');
+  });
+
+  it('includes admin-only Instagram 1-Click shortcut navigating to /accounts?platform=meta', async () => {
+    const { fixture, input, optionIds, router, typeQuery } = await setup('ADMIN');
+    const navSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    dispatchKey(document, 'k', { ctrlKey: true });
+    fixture.detectChanges();
+
+    typeQuery('instagram 1-klick');
+    expect(optionIds()[0]).toBe('admin-instagram-one-click');
+    dispatchKey(input()!, 'Enter');
+    fixture.detectChanges();
+    expect(navSpy).toHaveBeenCalledWith('/accounts?platform=meta');
   });
 
   it('navigates with ArrowDown/ArrowUp/Home/End/Enter and sets aria-activedescendant', async () => {

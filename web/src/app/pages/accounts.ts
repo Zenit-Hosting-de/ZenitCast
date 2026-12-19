@@ -1,14 +1,15 @@
 import {
   Component,
   Injector,
-  OnInit,
   afterNextRender,
   computed,
+  effect,
   inject,
   input,
   linkedSignal,
   resource,
   signal,
+  untracked,
 } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import {
@@ -35,12 +36,14 @@ import { errorMessage } from '../core/api-client';
 import { accountStatus, formatDateTime, platformName } from '../core/format';
 import {
   DiscordAccountSettingsPatch,
+  MetaAccountPatch,
   OAuthClientInfo,
   PlatformAccount,
   PlatformInfo,
 } from '../core/models';
 import { Session } from '../core/session';
 import { DiscordBotWizard } from '../shared/discord-bot-wizard';
+import { InstagramOneClickWizard } from '../shared/instagram-one-click-wizard';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { resourceValue } from '../shared/resource';
@@ -52,10 +55,14 @@ import {
   DISCORD_DISPLAY_NAME_MAX,
   DISCORD_THREAD_TEMPLATE_MAX,
   DiscordConnectMode,
+  META_CONNECT_MODES,
+  META_DISPLAY_NAME_MAX,
+  MetaConnectMode,
   SetupSetting,
   discordAccountMeta,
   discordEmbedColorFeedback,
   guideRef,
+  metaAccountMeta,
   normalizeDiscordEmbedColor,
   platformSetup,
 } from './account-setup';
@@ -113,6 +120,7 @@ function isSafeOAuthUrl(value: string): boolean {
   selector: 'app-accounts-page',
   imports: [
     DiscordBotWizard,
+    InstagramOneClickWizard,
     LoadError,
     Loading,
     OAuthClientForm,
@@ -266,6 +274,16 @@ function isSafeOAuthUrl(value: string): boolean {
                             <span class="z-muted acc-meta-detail">{{ meta.detail }}</span>
                           }
                         </div>
+                      } @else if (a.platform === 'meta') {
+                        @let meta = metaMeta(a);
+                        <div class="acc-meta">
+                          <z-badge [status]="meta.isInstagram ? 'info' : 'neutral'">
+                            {{ meta.label }}
+                          </z-badge>
+                          @if (meta.detail) {
+                            <span class="z-muted acc-meta-detail">{{ meta.detail }}</span>
+                          }
+                        </div>
                       }
                     </td>
                     <td>{{ platformLabel(a.platform) }}</td>
@@ -294,6 +312,23 @@ function isSafeOAuthUrl(value: string): boolean {
                                 editingDiscordAccount()?.id === a.id ? 'acc-ds-panel' : null
                               "
                               (click)="openDiscordSettings(a)"
+                            >
+                              Einstellungen
+                            </button>
+                          } @else if (a.platform === 'meta') {
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              [id]="'acc-meta-btn-' + a.id"
+                              [attr.aria-label]="
+                                'Einstellungen für ' + a.displayName + ' bearbeiten'
+                              "
+                              [attr.aria-expanded]="editingMetaAccount()?.id === a.id"
+                              [attr.aria-controls]="
+                                editingMetaAccount()?.id === a.id ? 'acc-meta-panel' : null
+                              "
+                              (click)="openMetaSettings(a)"
                             >
                               Einstellungen
                             </button>
@@ -525,6 +560,74 @@ function isSafeOAuthUrl(value: string): boolean {
           </form>
         </z-panel>
       }
+
+      @if (isAdmin() && editingMetaAccount(); as editMeta) {
+        <z-panel
+          id="acc-meta-panel"
+          [title]="'Einstellungen: ' + editMeta.displayName"
+          headingLevel="2"
+          data-testid="meta-settings-panel"
+          (keydown.escape)="onMetaSettingsEscape($event)"
+        >
+          <form
+            class="app-form"
+            novalidate
+            (submit)="$event.preventDefault(); saveMetaSettings()"
+          >
+            <z-field
+              label="Anzeigename"
+              for="acc-meta-name"
+              [error]="metaFieldErrors()['displayName'] ?? ''"
+            >
+              <input
+                zInput
+                id="acc-meta-name"
+                [attr.maxlength]="metaDisplayNameMax"
+                [invalid]="!!metaFieldErrors()['displayName']"
+                [value]="metaDisplayName()"
+                (input)="
+                  metaDisplayName.set($any($event.target).value); clearMetaError('displayName')
+                "
+              />
+            </z-field>
+
+            <z-field
+              label="Bild-URL (optional)"
+              for="acc-meta-image-url"
+              hint="Leer lassen oder öffentliche https://-Adresse eines JPEG-Bilds."
+              [error]="metaFieldErrors()['imageUrl'] ?? ''"
+            >
+              <input
+                zInput
+                mono
+                id="acc-meta-image-url"
+                type="url"
+                autocomplete="off"
+                placeholder="https://..."
+                [invalid]="!!metaFieldErrors()['imageUrl']"
+                [value]="metaImageUrl()"
+                (input)="metaImageUrl.set($any($event.target).value); clearMetaError('imageUrl')"
+              />
+            </z-field>
+
+            @if (metaFormError()) {
+              <span class="z-field__error" role="alert">{{ metaFormError() }}</span>
+            }
+
+            <div class="app-row">
+              <button zBtn="primary" type="submit" [loading]="metaSaving()">Speichern</button>
+              <button
+                zBtn="secondary"
+                type="button"
+                [disabled]="metaSaving()"
+                (click)="closeMetaSettings()"
+              >
+                Abbrechen
+              </button>
+            </div>
+          </form>
+        </z-panel>
+      }
     }
 
     @if (isAdmin()) {
@@ -537,12 +640,12 @@ function isSafeOAuthUrl(value: string): boolean {
               <z-select>
                 <select
                   id="acc-platform"
-                  [value]="platform()"
+                  [value]="selectedPlatformId()"
                   [attr.aria-invalid]="fieldErrors()['platform'] ? 'true' : null"
                   (change)="selectPlatform($any($event.target).value)"
                 >
                   @for (p of resourceValue(platforms) ?? []; track p.id) {
-                    <option [value]="p.id" [selected]="p.id === platform()">
+                    <option [value]="p.id" [selected]="p.id === selectedPlatformId()">
                       {{ p.displayName }} ({{ authLabel(p) }})
                     </option>
                   }
@@ -557,11 +660,26 @@ function isSafeOAuthUrl(value: string): boolean {
                   (valueChange)="setDiscordMode($event)"
                   ariaLabel="Verbindungsmodus für Discord"
                 />
+              } @else if (p.id === 'meta') {
+                <z-segment
+                  [options]="metaModes"
+                  [value]="metaMode()"
+                  (valueChange)="setMetaMode($event)"
+                  ariaLabel="Verbindungsmodus für Meta und Instagram"
+                />
               }
               @if (p.id === 'discord' && discordMode() === 'bot') {
                 <app-discord-bot-wizard
                   [isAdmin]="isAdmin()"
                   (connected)="onDiscordBotConnected($event)"
+                />
+              } @else if (p.id === 'meta' && metaMode() === 'oneclick') {
+                <app-instagram-one-click-wizard
+                  [isAdmin]="isAdmin()"
+                  [discoveryToken]="igDiscoveryToken()"
+                  (accountsConnected)="onIgAccountsConnected($event)"
+                  (discoveryCleared)="clearIgDiscovery()"
+                  (openManualFallback)="setMetaMode('manual')"
                 />
               } @else {
                 <form class="app-form" novalidate (submit)="$event.preventDefault(); connect()">
@@ -726,7 +844,7 @@ function isSafeOAuthUrl(value: string): boolean {
         }
       </z-panel>
 
-      @if (clientPlatforms().length > 0) {
+      @if (oauthAppListPlatforms().length > 0) {
         <z-panel title="OAuth-Apps" headingLevel="2">
           <div class="app-content">
             <p class="app-text">
@@ -738,7 +856,7 @@ function isSafeOAuthUrl(value: string): boolean {
             } @else if (clients.isLoading() && !clients.hasValue()) {
               <app-loading label="OAuth-Apps werden geladen" />
             } @else {
-              @for (p of clientPlatforms(); track p.id) {
+              @for (p of oauthAppListPlatforms(); track p.id) {
                 <app-oauth-client-form
                   [platform]="p"
                   [client]="clientInfo(p.id)"
@@ -754,10 +872,13 @@ function isSafeOAuthUrl(value: string): boolean {
       <z-panel title="Discord-Bot" headingLevel="2">
         <app-discord-bot-wizard [isAdmin]="false" />
       </z-panel>
+      <z-panel title="Instagram / Meta" headingLevel="2">
+        <app-instagram-one-click-wizard [isAdmin]="false" />
+      </z-panel>
     }
   `,
 })
-export class AccountsPage implements OnInit {
+export class AccountsPage {
   private readonly api = inject(Api);
   private readonly dialog = inject(ZDialog);
   private readonly injector = inject(Injector);
@@ -766,18 +887,37 @@ export class AccountsPage implements OnInit {
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private dsTriggerAccountId: string | null = null;
+  private metaTriggerAccountId: string | null = null;
+  private lastHandledError: string | undefined;
+  private lastHandledConnected: string | undefined;
+  private lastHandledDiscovery: string | undefined;
+  private lastHandledPlatform: string | undefined;
 
-  /** Query parameters set by the OAuth callback redirect; read once, then removed from the URL. */
+  /** Query parameters set by OAuth callbacks or navigation shortcuts; transient tokens are stripped. */
   readonly error = input<string>();
   readonly connected = input<string>();
+  readonly account = input<string>();
+  readonly igDiscovery = input<string>();
+  readonly platform = input<string>();
 
   protected readonly resourceValue = resourceValue;
   protected readonly discordModes = DISCORD_CONNECT_MODES;
   protected readonly discordMode = signal<DiscordConnectMode>('bot');
+  protected readonly metaModes = META_CONNECT_MODES;
+  protected readonly metaMode = signal<MetaConnectMode>('oneclick');
+  protected readonly igDiscoveryToken = signal<string | null>(null);
+  private readonly preferredPlatform = signal<string | null>(null);
   protected readonly callbackError = signal('');
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly testing = signal<string | null>(null);
   protected readonly editingDiscordAccount = signal<PlatformAccount | null>(null);
+  protected readonly editingMetaAccount = signal<PlatformAccount | null>(null);
+  protected readonly metaDisplayName = signal('');
+  protected readonly metaImageUrl = signal('');
+  protected readonly metaDisplayNameMax = META_DISPLAY_NAME_MAX;
+  protected readonly metaSaving = signal(false);
+  protected readonly metaFormError = signal('');
+  protected readonly metaFieldErrors = signal<Record<string, string>>({});
   protected readonly dsChannelType = signal('');
   protected readonly dsDisplayName = signal('');
   protected readonly dsUseEmbed = signal(true);
@@ -821,6 +961,13 @@ export class AccountsPage implements OnInit {
     ),
   );
 
+  /** OAuth platforms shown in the bottom OAuth-Apps panel (excludes Meta while its 1-Click wizard embeds the form). */
+  protected readonly oauthAppListPlatforms = computed(() =>
+    this.clientPlatforms().filter(
+      (p) => !(p.id === 'meta' && this.selectedPlatformId() === 'meta' && this.metaMode() === 'oneclick'),
+    ),
+  );
+
   protected readonly loadFailed = LOAD_FAILED;
 
   /** OAuth app per platform id; LOAD_FAILED where it could not be read. Admin only. */
@@ -837,10 +984,17 @@ export class AccountsPage implements OnInit {
     },
   });
 
-  /** Selected platform, defaulting to the first one. */
-  protected readonly platform = linkedSignal(() => resourceValue(this.platforms)?.[0]?.id ?? '');
+  /** Selected platform, honoring `?platform=` / `?igDiscovery=` before falling back to the first one. */
+  protected readonly selectedPlatformId = linkedSignal(() => {
+    const list = resourceValue(this.platforms) ?? [];
+    const preferred = this.preferredPlatform();
+    if (preferred && list.some((p) => p.id === preferred)) {
+      return preferred;
+    }
+    return list[0]?.id ?? '';
+  });
   protected readonly selected = computed(() =>
-    resourceValue(this.platforms)?.find((p) => p.id === this.platform()),
+    resourceValue(this.platforms)?.find((p) => p.id === this.selectedPlatformId()),
   );
   protected readonly setup = computed(() => {
     const p = this.selected();
@@ -869,18 +1023,71 @@ export class AccountsPage implements OnInit {
   protected readonly platformLabel = platformName;
   protected readonly status = accountStatus;
 
-  ngOnInit(): void {
-    const error = this.error();
-    const connected = this.connected();
-    if (error) {
-      this.callbackError.set(error);
-    }
-    if (connected) {
-      this.toast.success(`Konto bei ${platformName(connected)} verbunden`);
-    }
-    if (error !== undefined || connected !== undefined) {
-      void this.router.navigate([], { relativeTo: this.route, queryParams: {}, replaceUrl: true });
-    }
+  constructor() {
+    effect(() => {
+      const error = this.error();
+      const connected = this.connected();
+      const account = this.account();
+      const igDiscovery = this.igDiscovery();
+      const targetPlatform = this.platform();
+
+      untracked(() => {
+        if (error && error !== this.lastHandledError) {
+          this.lastHandledError = error;
+          this.callbackError.set(error);
+        }
+        if (connected && connected !== this.lastHandledConnected) {
+          this.lastHandledConnected = connected;
+          if (connected === 'instagram') {
+            this.accounts.reload();
+            this.toast.success('Instagram-Konto erfolgreich verbunden.');
+          } else {
+            this.toast.success(`Konto bei ${platformName(connected)} verbunden`);
+          }
+        }
+        if (igDiscovery && igDiscovery !== this.lastHandledDiscovery) {
+          this.lastHandledDiscovery = igDiscovery;
+          this.preferredPlatform.set('meta');
+          this.metaMode.set('oneclick');
+          this.igDiscoveryToken.set(igDiscovery);
+        }
+        if (targetPlatform && targetPlatform !== this.lastHandledPlatform) {
+          this.lastHandledPlatform = targetPlatform;
+          this.preferredPlatform.set(targetPlatform);
+          if (targetPlatform === 'meta') {
+            this.metaMode.set('oneclick');
+          }
+          if (!igDiscovery && this.isAdmin()) {
+            afterNextRender(
+              () => {
+                const select = globalThis.document?.getElementById('acc-platform');
+                select?.scrollIntoView?.({ block: 'center' });
+              },
+              { injector: this.injector },
+            );
+          }
+        }
+
+        if (error !== undefined) {
+          void this.router.navigate([], {
+            relativeTo: this.route,
+            queryParams: {},
+            replaceUrl: true,
+          });
+        } else if (
+          igDiscovery !== undefined ||
+          connected !== undefined ||
+          account !== undefined
+        ) {
+          void this.router.navigate([], {
+            relativeTo: this.route,
+            queryParams: { igDiscovery: null, connected: null, account: null },
+            queryParamsHandling: 'merge',
+            replaceUrl: true,
+          });
+        }
+      });
+    });
   }
 
   /** Moves the focus to the platform picker of "Konto verbinden". */
@@ -894,11 +1101,18 @@ export class AccountsPage implements OnInit {
     if (p.id === 'discord') {
       return 'Bot / Webhook';
     }
+    if (p.id === 'meta') {
+      return '1-Klick / OAuth';
+    }
     return AUTH_LABELS[p.auth] ?? p.auth;
   }
 
   protected discordMeta(account: PlatformAccount) {
     return discordAccountMeta(account.settings);
+  }
+
+  protected metaMeta(account: PlatformAccount) {
+    return metaAccountMeta(account.settings);
   }
 
   protected isDiscordBotAccount(account: PlatformAccount): boolean {
@@ -910,6 +1124,9 @@ export class AccountsPage implements OnInit {
   }
 
   protected openDiscordSettings(account: PlatformAccount): void {
+    if (this.editingMetaAccount()) {
+      this.closeMetaSettings(false);
+    }
     const s = account.settings ?? {};
     this.dsTriggerAccountId = account.id;
     this.editingDiscordAccount.set(account);
@@ -1038,6 +1255,103 @@ export class AccountsPage implements OnInit {
     }
   }
 
+  protected openMetaSettings(account: PlatformAccount): void {
+    if (this.editingDiscordAccount()) {
+      this.closeDiscordSettings(false);
+    }
+    const s = account.settings ?? {};
+    this.metaTriggerAccountId = account.id;
+    this.editingMetaAccount.set(account);
+    this.metaDisplayName.set(account.displayName);
+    this.metaImageUrl.set(typeof s['imageUrl'] === 'string' ? s['imageUrl'] : '');
+    this.metaFormError.set('');
+    this.metaFieldErrors.set({});
+    afterNextRender(
+      () => {
+        const inputEl = globalThis.document?.getElementById('acc-meta-name');
+        inputEl?.scrollIntoView?.({ block: 'nearest' });
+        inputEl?.focus();
+      },
+      { injector: this.injector },
+    );
+  }
+
+  protected closeMetaSettings(restoreFocus = true): void {
+    const returnAccountId = this.metaTriggerAccountId;
+    this.metaTriggerAccountId = null;
+    this.editingMetaAccount.set(null);
+    this.metaFormError.set('');
+    this.metaFieldErrors.set({});
+    if (restoreFocus && returnAccountId) {
+      afterNextRender(
+        () => {
+          globalThis.document?.getElementById(`acc-meta-btn-${returnAccountId}`)?.focus();
+        },
+        { injector: this.injector },
+      );
+    }
+  }
+
+  protected onMetaSettingsEscape(event: Event): void {
+    if (this.metaSaving()) {
+      return;
+    }
+    event.stopPropagation();
+    this.closeMetaSettings(true);
+  }
+
+  protected clearMetaError(key: string): void {
+    if (this.metaFieldErrors()[key]) {
+      this.metaFieldErrors.update((all) => {
+        const next = { ...all };
+        delete next[key];
+        return next;
+      });
+    }
+  }
+
+  protected async saveMetaSettings(): Promise<void> {
+    const account = this.editingMetaAccount();
+    if (!account || this.metaSaving()) {
+      return;
+    }
+    const displayName = this.metaDisplayName().trim();
+    const imageUrl = this.metaImageUrl().trim();
+    const errors: Record<string, string> = {};
+    if (!displayName) {
+      errors['displayName'] = 'Gib einen Anzeigenamen ein.';
+    } else if (displayName.length > META_DISPLAY_NAME_MAX) {
+      errors['displayName'] = `Maximal ${META_DISPLAY_NAME_MAX} Zeichen erlaubt.`;
+    }
+    if (imageUrl && !isHttpsUrl(imageUrl)) {
+      errors['imageUrl'] = 'Gib eine Adresse mit https:// ein oder lass das Feld leer.';
+    }
+    if (Object.keys(errors).length > 0) {
+      this.metaFieldErrors.set(errors);
+      this.metaFormError.set('');
+      const firstInvalidId = errors['displayName'] ? 'acc-meta-name' : 'acc-meta-image-url';
+      globalThis.document?.getElementById(firstInvalidId)?.focus();
+      return;
+    }
+
+    const patch: MetaAccountPatch = { displayName, imageUrl };
+    this.metaFieldErrors.set({});
+    this.metaFormError.set('');
+    this.metaSaving.set(true);
+    try {
+      const updated = await this.api.patchMetaAccount(account.id, patch);
+      this.accounts.update((list) =>
+        list ? list.map((item) => (item.id === updated.id ? updated : item)) : list,
+      );
+      this.toast.success(`Einstellungen für ${updated.displayName} gespeichert`);
+      this.closeMetaSettings();
+    } catch (e) {
+      this.metaFormError.set(errorMessage(e));
+    } finally {
+      this.metaSaving.set(false);
+    }
+  }
+
   protected setDiscordMode(mode: string): void {
     if (mode === 'bot' || mode === 'webhook') {
       this.discordMode.set(mode);
@@ -1049,14 +1363,33 @@ export class AccountsPage implements OnInit {
     }
   }
 
+  protected setMetaMode(mode: string): void {
+    if (mode === 'oneclick' || mode === 'manual') {
+      this.metaMode.set(mode);
+      this.formError.set('');
+      this.fieldErrors.set({});
+    }
+  }
+
   protected onDiscordBotConnected(accounts: PlatformAccount[]): void {
     if (accounts.length > 0) {
       this.accounts.reload();
     }
   }
 
+  protected onIgAccountsConnected(accounts: PlatformAccount[]): void {
+    if (accounts.length > 0) {
+      this.accounts.reload();
+    }
+  }
+
+  protected clearIgDiscovery(): void {
+    this.igDiscoveryToken.set(null);
+  }
+
   protected selectPlatform(id: string): void {
-    this.platform.set(id);
+    this.preferredPlatform.set(null);
+    this.selectedPlatformId.set(id);
     this.webhookUrl.set('');
     this.identifier.set('');
     this.appPassword.set('');
@@ -1233,6 +1566,9 @@ export class AccountsPage implements OnInit {
           await this.api.deleteAccount(account.id);
           if (this.editingDiscordAccount()?.id === account.id) {
             this.closeDiscordSettings(false);
+          }
+          if (this.editingMetaAccount()?.id === account.id) {
+            this.closeMetaSettings(false);
           }
           this.toast.success(`Konto ${account.displayName} getrennt`);
           this.accounts.reload();
