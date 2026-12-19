@@ -273,9 +273,13 @@ func TestDiscordBotConfigLifecycleAndValidation(t *testing.T) {
 	if c != http.StatusOK || !bytes.Contains(raw, []byte(`"ok":true`)) || !bytes.Contains(raw, []byte(`"guildCount":1`)) {
 		t.Fatalf("test ok: %d %s", c, raw)
 	}
+	api.mu.Lock()
 	api.failAuth = true
+	api.mu.Unlock()
 	c, raw, _ = e.req("POST", "/api/discord/bot/test", nil, true)
+	api.mu.Lock()
 	api.failAuth = false
+	api.mu.Unlock()
 	if c != http.StatusOK || !bytes.Contains(raw, []byte(`"ok":false`)) || bytes.Contains(raw, []byte(token)) {
 		t.Fatalf("test fail: %d %s", c, raw)
 	}
@@ -365,7 +369,11 @@ func TestDiscordBotGuildsChannelsConnectSyncAndTestMessage(t *testing.T) {
 		t.Fatalf("unexpected connect result: %+v", connResp)
 	}
 	for _, acc := range connResp.Accounts {
-		rawCreds, err := e.vault.Credentials(&acc)
+		storedAcc, err := e.st.GetPlatformAccount(ctx, acc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawCreds, err := e.vault.Credentials(storedAcc)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -386,9 +394,15 @@ func TestDiscordBotGuildsChannelsConnectSyncAndTestMessage(t *testing.T) {
 	if c != http.StatusCreated {
 		t.Fatalf("connect dup: %d %s", c, raw)
 	}
-	_ = json.Unmarshal(raw, &connResp)
-	if len(connResp.Accounts) != 0 || len(connResp.Skipped) != 1 || connResp.Skipped[0].ChannelID != "200000000000000002" {
-		t.Fatalf("expected 1 skipped duplicate: %+v", connResp)
+	var dupResp struct {
+		Accounts []domain.PlatformAccount   `json:"accounts"`
+		Skipped  []discordSkippedChannelDTO `json:"skipped"`
+	}
+	if err := json.Unmarshal(raw, &dupResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(dupResp.Accounts) != 0 || len(dupResp.Skipped) != 1 || dupResp.Skipped[0].ChannelID != "200000000000000002" {
+		t.Fatalf("expected 1 skipped duplicate: %+v", dupResp)
 	}
 
 	// Sync commands (global with empty body).
@@ -396,8 +410,11 @@ func TestDiscordBotGuildsChannelsConnectSyncAndTestMessage(t *testing.T) {
 	if c != http.StatusOK || !bytes.Contains(raw, []byte(`"scope":"global"`)) || !bytes.Contains(raw, []byte(`"commandCount":1`)) {
 		t.Fatalf("sync global: %d %s", c, raw)
 	}
-	if api.lastSyncURI != "/applications/999999999999999999/commands" {
-		t.Fatalf("unexpected sync URI: %s", api.lastSyncURI)
+	api.mu.Lock()
+	lastSyncURI := api.lastSyncURI
+	api.mu.Unlock()
+	if lastSyncURI != "/applications/999999999999999999/commands" {
+		t.Fatalf("unexpected sync URI: %s", lastSyncURI)
 	}
 	// Sync commands (guild).
 	c, raw, _ = e.req("POST", "/api/discord/bot/commands/sync", map[string]any{"guildId": "111111111111111111"}, true)
@@ -416,8 +433,11 @@ func TestDiscordBotGuildsChannelsConnectSyncAndTestMessage(t *testing.T) {
 	if !bytes.Contains(raw, []byte("https://discord.com/channels/111111111111111111/200000000000000002/777777777777777777")) {
 		t.Fatalf("missing message url: %s", raw)
 	}
-	if am, ok := api.lastMsgBody["allowed_mentions"].(map[string]any); !ok || len(am["parse"].([]any)) != 0 {
-		t.Fatalf("expected empty allowed_mentions.parse, got %#v", api.lastMsgBody["allowed_mentions"])
+	api.mu.Lock()
+	lastMsgBody := api.lastMsgBody
+	api.mu.Unlock()
+	if am, ok := lastMsgBody["allowed_mentions"].(map[string]any); !ok || len(am["parse"].([]any)) != 0 {
+		t.Fatalf("expected empty allowed_mentions.parse, got %#v", lastMsgBody["allowed_mentions"])
 	}
 }
 
