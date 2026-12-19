@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -43,7 +44,7 @@ func (s *Service) NotifyDraftReady(ctx context.Context, card ReviewCard) {
 
 	cfg, err := s.config.DiscordBotSettings(ctx)
 	if err != nil {
-		s.logger.Warn("discord bot: failed to load config for review notification", "error", redactSecret(err.Error(), botToken))
+		s.logger.Warn("discord bot: failed to load config for review notification")
 		return
 	}
 	botToken = strings.TrimSpace(cfg.BotToken)
@@ -74,9 +75,10 @@ func BuildReviewCardPayload(card ReviewCard, embedColor int) map[string]any {
 	}
 
 	embed := map[string]any{
-		"title":  title,
-		"color":  embedColor,
-		"footer": map[string]string{"text": "ZenitCast Review"},
+		"title":     title,
+		"color":     embedColor,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+		"footer":    map[string]string{"text": "ZenitCast Review"},
 	}
 	if excerpt := truncateRunes(strings.TrimSpace(card.Excerpt), 4096); excerpt != "" {
 		embed["description"] = excerpt

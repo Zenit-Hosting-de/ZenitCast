@@ -306,7 +306,7 @@ func (c *Connector) publishBot(ctx context.Context, token string, st Settings, p
 		return publish.PublishResult{}, err
 	}
 
-	payload := buildMessagePayload(pc, st, true)
+	payload := buildMessagePayload(pc, st, true, true)
 	payload.Components = buildCTAComponents(pc, st)
 
 	guard, err := publish.BeginAttemptGuard(ctx, time.Now, uncertainMessage)
@@ -371,7 +371,7 @@ func (c *Connector) publishWebhook(ctx context.Context, acc publish.Account, pc 
 
 	// Webhooks cannot send message components unless application-owned, so
 	// components are intentionally omitted here.
-	payload := buildMessagePayload(pc, st, st.UseEmbed)
+	payload := buildMessagePayload(pc, st, st.UseEmbed, false)
 	body, _ := json.Marshal(webhookExecuteBody{
 		MessagePayload: payload,
 		Username:       st.Username,

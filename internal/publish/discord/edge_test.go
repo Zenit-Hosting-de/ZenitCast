@@ -253,3 +253,141 @@ func TestPublishBotLostAnswerIsNotRetried(t *testing.T) {
 		t.Fatalf("bot retry posted again: %d posts", posts.Load())
 	}
 }
+
+func TestStripMarkdownHeadingAndEmbedTitle(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"# Title", "Title"},
+		{"## Title", "Title"},
+		{"### Title", "Title"},
+		{"###### Title", "Title"},
+		{"###   Padded Title   ", "Padded Title"},
+		{"####### Too Many Hashes", "####### Too Many Hashes"},
+		{"#notheading", "#notheading"},
+		{"###   ", "###   "},
+		{"###", "###"},
+		{"Plain Title", "Plain Title"},
+	}
+	for _, tc := range cases {
+		if got := stripMarkdownHeading(tc.in); got != tc.want {
+			t.Errorf("stripMarkdownHeading(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	emb := buildRichEmbed(publish.PostContent{Text: "## Release Notes\n\nNew features!"}, Settings{})
+	if emb.Title != "Release Notes" || emb.Description != "New features!" {
+		t.Fatalf("multi-line heading embed = %+v", emb)
+	}
+
+	emptyHeading := buildRichEmbed(publish.PostContent{Text: "###   \n\nBody text"}, Settings{})
+	if emptyHeading.Title != "###" || emptyHeading.Description != "Body text" {
+		t.Fatalf("empty heading fallback embed = %+v", emptyHeading)
+	}
+
+	singleLine := buildRichEmbedWithCTA(publish.PostContent{
+		Text:    "# Single Heading",
+		LinkURL: "https://example.com/article",
+	}, Settings{CTALabel: "Lesen"}, true)
+	if singleLine.Title != "Single Heading" || singleLine.Description != "" || singleLine.URL != "https://example.com/article" {
+		t.Fatalf("single-line heading with CTA embed = %+v", singleLine)
+	}
+}
+
+func TestEmbedZeroColorAndTimestampSerialization(t *testing.T) {
+	for _, raw := range []string{"#000000", "000000", " #000000 "} {
+		emb := buildRichEmbed(publish.PostContent{Text: "Dark"}, Settings{EmbedColor: raw})
+		if emb.Color != defaultEmbedColor {
+			t.Fatalf("color %q produced %#x, want %#x", raw, emb.Color, defaultEmbedColor)
+		}
+		b, err := json.Marshal(emb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := m["color"].(float64); !ok || int(got) != defaultEmbedColor {
+			t.Fatalf("serialized color for %q = %v, want %d", raw, m["color"], defaultEmbedColor)
+		}
+		tsStr, ok := m["timestamp"].(string)
+		if !ok || !strings.HasSuffix(tsStr, "Z") {
+			t.Fatalf("serialized timestamp = %v", m["timestamp"])
+		}
+		if _, err := time.Parse(time.RFC3339, tsStr); err != nil {
+			t.Fatalf("invalid RFC3339 timestamp %q: %v", tsStr, err)
+		}
+	}
+}
+
+func TestBuildMessagePayloadCTALinkDeduplication(t *testing.T) {
+	link := "https://example.com/post"
+	basePC := publish.PostContent{
+		Text:     "Titel\n\nBeschreibung",
+		LinkURL:  link,
+		Hashtags: []string{"news"},
+	}
+
+	// Rich Embed + allowCTA + valid LinkURL + CTALabel omits duplicate trailing raw URL, preserves hashtags.
+	p := buildMessagePayload(basePC, Settings{UseEmbed: true, CTALabel: "Mehr lesen"}, true, true)
+	if len(p.Embeds) != 1 || p.Embeds[0].URL != link {
+		t.Fatalf("expected embed with URL %q, got %+v", link, p.Embeds)
+	}
+	if strings.Contains(p.Embeds[0].Description, link) || p.Embeds[0].Description != "Beschreibung\n\n#news" {
+		t.Fatalf("unexpected embed description %q", p.Embeds[0].Description)
+	}
+
+	// Explicit {{link}} placeholder is preserved even when CTA button is active.
+	inlinePC := publish.PostContent{
+		Text:    "Titel\n\nSiehe {{link}} für Details.",
+		LinkURL: link,
+	}
+	pInline := buildMessagePayload(inlinePC, Settings{UseEmbed: true, CTALabel: "Mehr lesen"}, true, true)
+	if pInline.Embeds[0].Description != "Siehe "+link+" für Details." {
+		t.Fatalf("inline {{link}} must be preserved, got %q", pInline.Embeds[0].Description)
+	}
+
+	// URL already present inline in text is preserved.
+	presentPC := publish.PostContent{
+		Text:    "Titel\n\nDirekt unter " + link + " ansehen.",
+		LinkURL: link,
+	}
+	pPresent := buildMessagePayload(presentPC, Settings{UseEmbed: true, CTALabel: "Mehr lesen"}, true, true)
+	if pPresent.Embeds[0].Description != "Direkt unter "+link+" ansehen." {
+		t.Fatalf("existing inline URL must be preserved, got %q", pPresent.Embeds[0].Description)
+	}
+
+	// Empty text with only LinkURL falls back to pc.Render() so embed isn't blank.
+	emptyTextPC := publish.PostContent{LinkURL: link}
+	pEmpty := buildMessagePayload(emptyTextPC, Settings{UseEmbed: true, CTALabel: "Mehr lesen"}, true, true)
+	if pEmpty.Embeds[0].Title != link && pEmpty.Embeds[0].Description != link {
+		t.Fatalf("empty text fallback embed = %+v", pEmpty.Embeds[0])
+	}
+
+	// Empty CTALabel keeps full pc.Render().
+	pNoLabel := buildMessagePayload(basePC, Settings{UseEmbed: true}, true, true)
+	if !strings.Contains(pNoLabel.Embeds[0].Description, link) {
+		t.Fatalf("empty CTALabel must keep trailing URL, got %q", pNoLabel.Embeds[0].Description)
+	}
+
+	// Webhook mode (allowCTA=false) keeps full pc.Render() even if CTALabel is set.
+	pWebhook := buildMessagePayload(basePC, Settings{UseEmbed: true, CTALabel: "Ignoriert"}, true, false)
+	if !strings.Contains(pWebhook.Embeds[0].Description, link) {
+		t.Fatalf("webhook mode must keep trailing URL, got %q", pWebhook.Embeds[0].Description)
+	}
+
+	// Plain-text mode (UseEmbed=false) keeps full pc.Render().
+	pPlain := buildMessagePayload(basePC, Settings{UseEmbed: false, CTALabel: "Mehr lesen"}, true, true)
+	if pPlain.Content != basePC.Render() || len(pPlain.Embeds) != 0 {
+		t.Fatalf("plain-text payload = %+v, want content %q", pPlain, basePC.Render())
+	}
+
+	// Non-HTTP LinkURL keeps pc.Render() and does not set embed URL.
+	jsPC := publish.PostContent{Text: "Titel\n\nBody", LinkURL: "javascript:alert(1)"}
+	pJS := buildMessagePayload(jsPC, Settings{UseEmbed: true, CTALabel: "Klick"}, true, true)
+	if pJS.Embeds[0].URL != "" || !strings.Contains(pJS.Embeds[0].Description, "javascript:alert(1)") {
+		t.Fatalf("non-http link embed = %+v", pJS.Embeds[0])
+	}
+}

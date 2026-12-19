@@ -12,27 +12,38 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/discord"
 )
 
 type fakeDiscordAPI struct {
-	srv         *httptest.Server
-	failAuth    bool
-	lastMsgBody map[string]any
-	lastSyncURI string
-	lastMethod  string
+	srv             *httptest.Server
+	mu              sync.Mutex
+	failAuth        bool
+	lastMsgBody     map[string]any
+	lastSyncURI     string
+	lastMethod      string
+	lastDeletedPath string
+	msgPosted       chan map[string]any
 }
 
 func newFakeDiscordAPI(t *testing.T, expectedToken string) *fakeDiscordAPI {
 	t.Helper()
-	f := &fakeDiscordAPI{}
+	f := &fakeDiscordAPI{
+		msgPosted: make(chan map[string]any, 4),
+	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.Header.Get("Authorization") != "Bot "+expectedToken || f.failAuth {
+		f.mu.Lock()
+		failAuth := f.failAuth
+		f.mu.Unlock()
+		if r.Header.Get("Authorization") != "Bot "+expectedToken || failAuth {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"message":"401: Unauthorized ` + expectedToken + `"}`))
 			return
@@ -53,14 +64,27 @@ func newFakeDiscordAPI(t *testing.T, expectedToken string) *fakeDiscordAPI {
 		case r.Method == http.MethodGet && r.URL.Path == "/guilds/111111111111111111/members/999999999999999999":
 			_, _ = w.Write([]byte(`{"roles":[]}`))
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/applications/") && strings.HasSuffix(r.URL.Path, "/commands"):
+			f.mu.Lock()
 			f.lastSyncURI = r.URL.Path
 			f.lastMethod = r.Method
+			f.mu.Unlock()
 			_, _ = w.Write([]byte(`[{"id":"5001","name":"zenitcast"}]`))
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/channels/") && strings.HasSuffix(r.URL.Path, "/messages"):
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
 			f.lastMsgBody = body
+			f.mu.Unlock()
+			select {
+			case f.msgPosted <- body:
+			default:
+			}
 			_, _ = w.Write([]byte(`{"id":"777777777777777777","channel_id":"200000000000000002"}`))
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/channels/") && strings.Contains(r.URL.Path, "/messages/"):
+			f.mu.Lock()
+			f.lastDeletedPath = r.URL.Path
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/channels/200000000000000002":
 			_, _ = w.Write([]byte(`{"id":"200000000000000002","guild_id":"111111111111111111","name":"news","type":5}`))
 		default:
@@ -122,6 +146,9 @@ func TestDiscordBotRBACAndNoSecrets(t *testing.T) {
 		{"POST", "/api/discord/bot/connect-channels"},
 		{"POST", "/api/discord/bot/commands/sync"},
 		{"POST", "/api/discord/bot/channels/200000000000000002/test-message"},
+		{"DELETE", "/api/discord/bot/channels/200000000000000002/messages/777777777777777777"},
+		{"POST", "/api/discord/bot/review/test"},
+		{"PATCH", "/api/discord/bot/accounts/00000000-0000-0000-0000-000000000001"},
 	}
 	for _, rt := range adminRoutes {
 		if c, _, _ := e.reqAs("", "", rt.method, rt.path, nil, false); c != http.StatusUnauthorized {
@@ -507,5 +534,285 @@ func TestDiscordCreateAccountDualMode(t *testing.T) {
 	}, true)
 	if c != http.StatusCreated {
 		t.Fatalf("bot mode with global bot: %d %s", c, raw)
+	}
+}
+
+func TestSubmitDraftTriggersDiscordReviewNotification(t *testing.T) {
+	const token = "secret-bot-token-notify-101"
+	e, api, pub, _ := newDiscordTestEnv(t, token)
+	pubHex := hex.EncodeToString(pub)
+	edCookie, edCSRF, _ := e.loginAs("editor-notify", domain.RoleEditor)
+
+	c, raw, _ := e.req("PUT", "/api/discord/bot/config", map[string]any{
+		"applicationId":     "999999999999999999",
+		"botToken":          token,
+		"publicKey":         pubHex,
+		"reviewGuildId":     "111111111111111111",
+		"reviewChannelId":   "200000000000000002",
+		"defaultEmbedColor": "#112233",
+	}, true)
+	if c != http.StatusOK {
+		t.Fatalf("PUT config: %d %s", c, raw)
+	}
+
+	d := e.newDraft("discord")
+	c, raw, _ = e.reqAs(edCookie, edCSRF, "POST", "/api/drafts/"+d.ID.String()+"/submit", nil, true)
+	if c != http.StatusOK {
+		t.Fatalf("submit draft: %d %s", c, raw)
+	}
+
+	var body map[string]any
+	select {
+	case body = <-api.msgPosted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Discord review notification")
+	}
+	e.srv.waitBackground()
+
+	wantStudioURL := e.ts.URL + "/review/" + d.ID.String()
+	embeds, ok := body["embeds"].([]any)
+	if !ok || len(embeds) != 1 {
+		t.Fatalf("expected 1 embed, got %#v", body["embeds"])
+	}
+	embed := embeds[0].(map[string]any)
+	if embed["title"] != "Idee" || embed["description"] != "Hallo Welt" || embed["url"] != wantStudioURL {
+		t.Fatalf("unexpected embed: %#v", embed)
+	}
+	rows, ok := body["components"].([]any)
+	if !ok || len(rows) != 1 {
+		t.Fatalf("expected 1 action row, got %#v", body["components"])
+	}
+	buttons := rows[0].(map[string]any)["components"].([]any)
+	if len(buttons) != 3 {
+		t.Fatalf("expected 3 buttons, got %d: %#v", len(buttons), buttons)
+	}
+	if b0 := buttons[0].(map[string]any); b0["custom_id"] != "zc_review:approve:"+d.ID.String() {
+		t.Fatalf("unexpected approve button: %#v", b0)
+	}
+	if b1 := buttons[1].(map[string]any); b1["custom_id"] != "zc_review:reject:"+d.ID.String() {
+		t.Fatalf("unexpected reject button: %#v", b1)
+	}
+	if b2 := buttons[2].(map[string]any); b2["url"] != wantStudioURL || int(b2["style"].(float64)) != 5 {
+		t.Fatalf("unexpected studio link button: %#v", b2)
+	}
+	if am, ok := body["allowed_mentions"].(map[string]any); !ok || len(am["parse"].([]any)) != 0 {
+		t.Fatalf("expected empty allowed_mentions.parse, got %#v", body["allowed_mentions"])
+	}
+}
+
+func TestDiscordReviewTestAndDeleteMessage(t *testing.T) {
+	const token = "secret-bot-token-review-test-202"
+	e, api, pub, _ := newDiscordTestEnv(t, token)
+	pubHex := hex.EncodeToString(pub)
+	edCookie, edCSRF, _ := e.loginAs("editor-rt", domain.RoleEditor)
+
+	// Missing reviewChannelId -> 422.
+	c, raw, _ := e.req("PUT", "/api/discord/bot/config", map[string]any{
+		"applicationId": "999999999999999999",
+		"botToken":      token,
+		"publicKey":     pubHex,
+	}, true)
+	if c != http.StatusOK {
+		t.Fatalf("PUT config without reviewChannelId: %d %s", c, raw)
+	}
+	c, raw, _ = e.req("POST", "/api/discord/bot/review/test", nil, true)
+	if c != http.StatusUnprocessableEntity || !bytes.Contains(raw, []byte("reviewChannelId")) {
+		t.Fatalf("review test missing channel: expected 422, got %d %s", c, raw)
+	}
+
+	// Configure reviewChannelId and reviewGuildId.
+	c, raw, _ = e.req("PUT", "/api/discord/bot/config", map[string]any{
+		"applicationId":     "999999999999999999",
+		"botToken":          token,
+		"publicKey":         pubHex,
+		"reviewGuildId":     "111111111111111111",
+		"reviewChannelId":   "200000000000000002",
+		"defaultEmbedColor": "#223344",
+	}, true)
+	if c != http.StatusOK {
+		t.Fatalf("PUT config with reviewChannelId: %d %s", c, raw)
+	}
+
+	// Editor -> 403.
+	if c, _, _ := e.reqAs(edCookie, edCSRF, "POST", "/api/discord/bot/review/test", nil, true); c != http.StatusForbidden {
+		t.Fatalf("editor review test: got %d", c)
+	}
+	if c, _, _ := e.reqAs(edCookie, edCSRF, "DELETE", "/api/discord/bot/channels/200000000000000002/messages/777777777777777777", nil, true); c != http.StatusForbidden {
+		t.Fatalf("editor delete message: got %d", c)
+	}
+
+	// Review test happy path -> 200.
+	c, raw, _ = e.req("POST", "/api/discord/bot/review/test", nil, true)
+	if c != http.StatusOK {
+		t.Fatalf("review test ok: %d %s", c, raw)
+	}
+	if bytes.Contains(raw, []byte(token)) {
+		t.Fatalf("review test leaks token: %s", raw)
+	}
+	var res discordChannelTestResultDTO
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.OK || res.MessageID != "777777777777777777" ||
+		res.URL != "https://discord.com/channels/111111111111111111/200000000000000002/777777777777777777" {
+		t.Fatalf("unexpected review test result: %+v", res)
+	}
+	api.mu.Lock()
+	body := api.lastMsgBody
+	api.mu.Unlock()
+	if am, ok := body["allowed_mentions"].(map[string]any); !ok || len(am["parse"].([]any)) != 0 {
+		t.Fatalf("expected empty allowed_mentions.parse, got %#v", body["allowed_mentions"])
+	}
+	embeds := body["embeds"].([]any)
+	embed := embeds[0].(map[string]any)
+	if embed["timestamp"] == "" || embed["title"] != "Test-Review-Karte" {
+		t.Fatalf("unexpected review test embed: %#v", embed)
+	}
+	rows := body["components"].([]any)
+	buttons := rows[0].(map[string]any)["components"].([]any)
+	if len(buttons) != 3 {
+		t.Fatalf("expected 3 interactive buttons, got %d: %#v", len(buttons), buttons)
+	}
+	if auditRows := e.auditRows(auditActionDiscordReviewTest); len(auditRows) != 1 {
+		t.Fatalf("expected 1 review test audit row, got %d", len(auditRows))
+	} else if bytes.Contains(auditRows[0].Details, []byte(token)) {
+		t.Fatalf("audit leaks token: %s", auditRows[0].Details)
+	}
+
+	// Delete message invalid snowflakes -> 422.
+	if c, raw, _ := e.req("DELETE", "/api/discord/bot/channels/not-digits/messages/777777777777777777", nil, true); c != http.StatusUnprocessableEntity || !bytes.Contains(raw, []byte("channelId")) {
+		t.Fatalf("delete bad channelId: %d %s", c, raw)
+	}
+	if c, raw, _ := e.req("DELETE", "/api/discord/bot/channels/200000000000000002/messages/not-digits", nil, true); c != http.StatusUnprocessableEntity || !bytes.Contains(raw, []byte("messageId")) {
+		t.Fatalf("delete bad messageId: %d %s", c, raw)
+	}
+
+	// Delete message happy path -> 204.
+	if c, raw, _ := e.req("DELETE", "/api/discord/bot/channels/200000000000000002/messages/777777777777777777", nil, true); c != http.StatusNoContent {
+		t.Fatalf("delete message ok: %d %s", c, raw)
+	}
+	api.mu.Lock()
+	deletedPath := api.lastDeletedPath
+	api.mu.Unlock()
+	if deletedPath != "/channels/200000000000000002/messages/777777777777777777" {
+		t.Fatalf("unexpected deleted path: %q", deletedPath)
+	}
+	if auditRows := e.auditRows(auditActionDiscordTestMsgDelete); len(auditRows) != 1 {
+		t.Fatalf("expected 1 delete audit row, got %d", len(auditRows))
+	}
+}
+
+func TestPatchDiscordAccountSettings(t *testing.T) {
+	const token = "secret-bot-token-patch-303"
+	e, _, pub, _ := newDiscordTestEnv(t, token)
+	pubHex := hex.EncodeToString(pub)
+	edCookie, edCSRF, _ := e.loginAs("editor-pa", domain.RoleEditor)
+	ctx := context.Background()
+
+	c, raw, _ := e.req("PUT", "/api/discord/bot/config", map[string]any{
+		"applicationId": "999999999999999999",
+		"botToken":      token,
+		"publicKey":     pubHex,
+	}, true)
+	if c != http.StatusOK {
+		t.Fatalf("PUT config: %d %s", c, raw)
+	}
+
+	// Create Discord bot account.
+	c, raw, _ = e.req("POST", "/api/accounts", map[string]any{
+		"platform":    "discord",
+		"displayName": "#news (Zenit Guild)",
+		"settings": map[string]any{
+			"guildId":       "111111111111111111",
+			"guildName":     "Zenit Guild",
+			"channelId":     "200000000000000002",
+			"channelName":   "news",
+			"channelType":   "announcement",
+			"useEmbed":      true,
+			"autoCrosspost": true,
+			"ctaLabel":      "Original",
+		},
+		"credentials": map[string]any{"mode": "bot", "useGlobalBot": true},
+	}, true)
+	if c != http.StatusCreated {
+		t.Fatalf("create discord account: %d %s", c, raw)
+	}
+	var acc domain.PlatformAccount
+	if err := json.Unmarshal(raw, &acc); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-discord account -> 422.
+	hookAcc := &domain.PlatformAccount{Platform: "hook", DisplayName: "Hook"}
+	if err := e.st.CreatePlatformAccount(ctx, hookAcc); err != nil {
+		t.Fatal(err)
+	}
+	if c, raw, _ := e.req("PATCH", "/api/discord/bot/accounts/"+hookAcc.ID.String(), map[string]any{"ctaLabel": "Test"}, true); c != http.StatusUnprocessableEntity {
+		t.Fatalf("patch non-discord account: expected 422, got %d %s", c, raw)
+	}
+	// Unknown account -> 404.
+	if c, raw, _ := e.req("PATCH", "/api/discord/bot/accounts/"+uuid.New().String(), map[string]any{"ctaLabel": "Test"}, true); c != http.StatusNotFound {
+		t.Fatalf("patch unknown account: expected 404, got %d %s", c, raw)
+	}
+
+	// Editor -> 403.
+	if c, _, _ := e.reqAs(edCookie, edCSRF, "PATCH", "/api/discord/bot/accounts/"+acc.ID.String(), map[string]any{"ctaLabel": "No"}, true); c != http.StatusForbidden {
+		t.Fatalf("editor patch account: got %d", c)
+	}
+
+	// Validation errors -> 422.
+	badCases := []struct {
+		name string
+		body map[string]any
+		want string
+	}{
+		{"invalid color", map[string]any{"embedColor": "not-hex"}, "embedColor"},
+		{"cta too long", map[string]any{"ctaLabel": strings.Repeat("a", 81)}, "ctaLabel"},
+		{"template too long", map[string]any{"threadNameTemplate": strings.Repeat("t", 101)}, "threadNameTemplate"},
+		{"empty displayName", map[string]any{"displayName": "   "}, "displayName"},
+		{"bad forumTagIds", map[string]any{"forumTagIds": []string{"abc"}}, "forumTagIds"},
+	}
+	for _, tc := range badCases {
+		c, raw, _ := e.req("PATCH", "/api/discord/bot/accounts/"+acc.ID.String(), tc.body, true)
+		if c != http.StatusUnprocessableEntity || !bytes.Contains(raw, []byte(tc.want)) {
+			t.Fatalf("%s: expected 422 (%s), got %d %s", tc.name, tc.want, c, raw)
+		}
+	}
+
+	// Partial merge preserves untouched settings.
+	c, raw, _ = e.req("PATCH", "/api/discord/bot/accounts/"+acc.ID.String(), map[string]any{
+		"ctaLabel":              "Mehr lesen",
+		"embedColor":            "abcdef",
+		"autoThread":            true,
+		"threadNameTemplate":    "Diskussion: {title}",
+		"forumTagIds":           []string{"3001"},
+		"allowEveryoneMentions": true,
+	}, true)
+	if c != http.StatusOK {
+		t.Fatalf("patch account ok: %d %s", c, raw)
+	}
+	var updated domain.PlatformAccount
+	if err := json.Unmarshal(raw, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.DisplayName != "#news (Zenit Guild)" {
+		t.Fatalf("displayName unexpectedly changed: %q", updated.DisplayName)
+	}
+	var st discord.Settings
+	if err := json.Unmarshal(updated.Settings, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.GuildID != "111111111111111111" || st.GuildName != "Zenit Guild" ||
+		st.ChannelID != "200000000000000002" || st.ChannelName != "news" ||
+		st.ChannelType != "announcement" || !st.UseEmbed || !st.AutoCrosspost {
+		t.Fatalf("existing settings were not preserved: %+v", st)
+	}
+	if st.CTALabel != "Mehr lesen" || st.EmbedColor != "#ABCDEF" || !st.AutoThread ||
+		st.ThreadNameTemplate != "Diskussion: {title}" || len(st.ForumTagIDs) != 1 || st.ForumTagIDs[0] != "3001" ||
+		!st.AllowEveryoneMentions {
+		t.Fatalf("patched settings mismatch: %+v", st)
+	}
+	if auditRows := e.auditRows(auditActionAccountSettingsUpdate); len(auditRows) != 1 {
+		t.Fatalf("expected 1 settings update audit row, got %d", len(auditRows))
 	}
 }

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/discordbot"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -296,10 +298,61 @@ func draftError(err error) error {
 	return err
 }
 
+const discordNotifyTimeout = 10 * time.Second
+
 func (s *Server) submitDraft(w http.ResponseWriter, r *http.Request) {
 	s.draftAction(w, r, func(id uuid.UUID, actor string, _ commentBody) (*domain.PlatformDraft, error) {
-		return s.review.Submit(r.Context(), id, actor)
+		d, err := s.review.Submit(r.Context(), id, actor)
+		if err != nil {
+			return nil, err
+		}
+		if s.opts.DiscordBot != nil {
+			s.notifyDiscordDraftReady(*d, actor)
+		}
+		return d, nil
 	})
+}
+
+func (s *Server) notifyDiscordDraftReady(d domain.PlatformDraft, actor string) {
+	bot := s.opts.DiscordBot
+	if bot == nil {
+		return
+	}
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	if s.bgClosed {
+		return
+	}
+	publicURL := strings.TrimRight(strings.TrimSpace(s.opts.PublicURL), "/")
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		ctx, cancel := context.WithTimeout(s.bgCtx, discordNotifyTimeout)
+		defer cancel()
+
+		title := "Entwurf zur Freigabe"
+		if post, err := s.st.GetPost(ctx, d.PostID); err == nil && post != nil {
+			if idea, err := s.st.GetIdea(ctx, post.IdeaID); err == nil && idea != nil {
+				if t := strings.TrimSpace(idea.Title); t != "" {
+					title = t
+				}
+			}
+		}
+
+		var studioURL string
+		if publicURL != "" {
+			studioURL = publicURL + "/review/" + d.ID.String()
+		}
+
+		bot.NotifyDraftReady(ctx, discordbot.ReviewCard{
+			DraftID:   d.ID,
+			Platform:  d.Platform,
+			Title:     title,
+			Excerpt:   d.Text,
+			Author:    actor,
+			StudioURL: studioURL,
+		})
+	}()
 }
 
 func (s *Server) approveDraft(w http.ResponseWriter, r *http.Request) {

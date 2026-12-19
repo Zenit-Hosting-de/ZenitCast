@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
@@ -270,6 +271,12 @@ func TestEmbedHelpers(t *testing.T) {
 	if got := parseEmbedColor("not-hex"); got != defaultEmbedColor {
 		t.Fatalf("invalid got %#x", got)
 	}
+	if got := parseEmbedColor("#000000"); got != defaultEmbedColor {
+		t.Fatalf("#000000 got %#x, want %#x", got, defaultEmbedColor)
+	}
+	if got := parseEmbedColor("000000"); got != defaultEmbedColor {
+		t.Fatalf("000000 got %#x, want %#x", got, defaultEmbedColor)
+	}
 
 	// buildAllowedMentions
 	if am := buildAllowedMentions(false); am == nil || am.Parse == nil || len(am.Parse) != 0 {
@@ -296,6 +303,9 @@ func TestEmbedHelpers(t *testing.T) {
 	}
 	if emb.Footer == nil || emb.Footer.Text != "ZenitCast" {
 		t.Fatalf("unexpected footer: %+v", emb.Footer)
+	}
+	if ts, err := time.Parse(time.RFC3339, emb.Timestamp); err != nil || !strings.HasSuffix(emb.Timestamp, "Z") || ts.IsZero() {
+		t.Fatalf("expected valid RFC3339 UTC timestamp, got %q (err=%v)", emb.Timestamp, err)
 	}
 	if emb.Image == nil || emb.Image.URL != "attachment://media-1.png" {
 		t.Fatalf("expected first image attachment media-1.png, got %+v", emb.Image)
@@ -384,6 +394,14 @@ func TestPublishBotEmbedCTAAndAltText(t *testing.T) {
 	emb := embeds[0].(map[string]any)
 	if emb["title"] != "Launch-Post" || int(emb["color"].(float64)) != 0x00aaff || emb["url"] != "https://zenit.example/launch" {
 		t.Fatalf("embed=%v", emb)
+	}
+	if emb["description"] != "Alle Details hier." {
+		t.Fatalf("expected trailing link omitted when CTA active, got description=%q", emb["description"])
+	}
+	if rawTS, _ := emb["timestamp"].(string); rawTS == "" || !strings.HasSuffix(rawTS, "Z") {
+		t.Fatalf("expected UTC RFC3339 timestamp, got %v", emb["timestamp"])
+	} else if _, err := time.Parse(time.RFC3339, rawTS); err != nil {
+		t.Fatalf("invalid RFC3339 timestamp %q: %v", rawTS, err)
 	}
 	comps, _ := gotPayload["components"].([]any)
 	if len(comps) != 1 {
@@ -590,6 +608,10 @@ func TestPublishWebhookUseEmbedOmitsComponents(t *testing.T) {
 	embeds, _ := got["embeds"].([]any)
 	if len(embeds) != 1 || got["username"] != "Hook" {
 		t.Fatalf("body=%v", got)
+	}
+	emb := embeds[0].(map[string]any)
+	if desc, _ := emb["description"].(string); !strings.Contains(desc, "https://example.com") {
+		t.Fatalf("webhook mode without CTA button must keep full rendered link, got %q", desc)
 	}
 }
 

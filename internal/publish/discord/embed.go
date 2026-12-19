@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
@@ -22,14 +23,15 @@ const (
 )
 
 // parseEmbedColor parses a "#RRGGBB" or "RRGGBB" hex color into a Discord
-// integer color. Empty or invalid values fall back to Discord Blurple.
+// integer color. Empty, invalid, or zero (#000000) values fall back to Discord
+// Blurple because Embed.Color uses omitempty.
 func parseEmbedColor(hex string) int {
 	h := strings.TrimPrefix(strings.TrimSpace(hex), "#")
 	if len(h) != 6 {
 		return defaultEmbedColor
 	}
 	v, err := strconv.ParseUint(h, 16, 32)
-	if err != nil {
+	if err != nil || v == 0 {
 		return defaultEmbedColor
 	}
 	return int(v)
@@ -64,14 +66,20 @@ func buildAttachments(media []publish.MediaAttachment) []MessageAttachment {
 // buildRichEmbed constructs a Discord rich embed from post content and account
 // settings, respecting Discord's title (256) and description (4096) limits.
 func buildRichEmbed(pc publish.PostContent, st Settings) Embed {
-	rendered := strings.TrimSpace(pc.Render())
+	return buildRichEmbedWithCTA(pc, st, false)
+}
+
+func buildRichEmbedWithCTA(pc publish.PostContent, st Settings, allowCTA bool) Embed {
 	link := strings.TrimSpace(pc.LinkURL)
 	validLink := isHTTPURL(link)
+	omitTrailingLink := allowCTA && validLink && strings.TrimSpace(st.CTALabel) != ""
+	rendered := renderEmbedText(pc, omitTrailingLink)
 
 	title, desc := splitEmbedTitleAndDesc(rendered, validLink)
 	embed := Embed{
 		Title:       title,
 		Description: desc,
+		Timestamp:   time.Now().UTC().Format(time.RFC3339),
 		Color:       parseEmbedColor(st.EmbedColor),
 		Footer:      &EmbedFooter{Text: "ZenitCast"},
 	}
@@ -87,6 +95,19 @@ func buildRichEmbed(pc publish.PostContent, st Settings) Embed {
 	return embed
 }
 
+func renderEmbedText(pc publish.PostContent, omitTrailingLink bool) string {
+	if !omitTrailingLink || strings.Contains(pc.Text, publish.LinkPlaceholder) {
+		return strings.TrimSpace(pc.Render())
+	}
+	// Preserve inline URLs and hashtags; only suppress the auto-appended raw URL paragraph.
+	withoutLink := pc
+	withoutLink.LinkURL = ""
+	if rendered := strings.TrimSpace(withoutLink.Render()); rendered != "" {
+		return rendered
+	}
+	return strings.TrimSpace(pc.Render())
+}
+
 func splitEmbedTitleAndDesc(rendered string, hasValidLink bool) (title, desc string) {
 	if rendered == "" {
 		return "", ""
@@ -95,13 +116,36 @@ func splitEmbedTitleAndDesc(rendered string, hasValidLink bool) (title, desc str
 		first := strings.TrimSpace(rendered[:idx])
 		rest := strings.TrimSpace(rendered[idx+1:])
 		if first != "" && rest != "" {
-			return truncateRunes(first, maxEmbedTitle), truncateRunes(rest, maxEmbedDescription)
+			return truncateRunes(stripMarkdownHeading(first), maxEmbedTitle), truncateRunes(rest, maxEmbedDescription)
 		}
 	}
 	if hasValidLink && utf8.RuneCountInString(rendered) <= maxEmbedTitle {
-		return rendered, ""
+		return stripMarkdownHeading(rendered), ""
 	}
 	return "", truncateRunes(rendered, maxEmbedDescription)
+}
+
+// stripMarkdownHeading removes a leading Markdown ATX heading marker (1–6 '#'
+// characters followed by whitespace) from line. If stripping would leave an
+// empty string, the original line is returned unchanged.
+func stripMarkdownHeading(line string) string {
+	trimmed := strings.TrimSpace(line)
+	hashes := 0
+	for hashes < len(trimmed) && trimmed[hashes] == '#' {
+		hashes++
+	}
+	if hashes < 1 || hashes > 6 || hashes >= len(trimmed) {
+		return line
+	}
+	r, size := utf8.DecodeRuneInString(trimmed[hashes:])
+	if !unicode.IsSpace(r) {
+		return line
+	}
+	cleaned := strings.TrimSpace(trimmed[hashes+size:])
+	if cleaned == "" {
+		return line
+	}
+	return cleaned
 }
 
 // buildCTAComponents returns a single ActionRow containing a link button when
@@ -154,15 +198,15 @@ func buildThreadName(pc publish.PostContent, st Settings) string {
 // st.UseEmbed are both true, the post is sent as a rich embed with empty
 // content; otherwise it is sent as plain content. Always attaches
 // allowed_mentions and attachment metadata (for alt-text).
-// Note: CTA Components are attached by the caller for bot mode only, because
-// non-application-owned webhooks cannot send message components.
-func buildMessagePayload(pc publish.PostContent, st Settings, allowEmbed bool) MessagePayload {
+// allowCTA should be true only when the caller will attach CTA button
+// components (bot mode); non-application-owned webhooks cannot send components.
+func buildMessagePayload(pc publish.PostContent, st Settings, allowEmbed, allowCTA bool) MessagePayload {
 	payload := MessagePayload{
 		AllowedMentions: buildAllowedMentions(st.AllowEveryoneMentions),
 		Attachments:     buildAttachments(pc.Media),
 	}
 	if allowEmbed && st.UseEmbed {
-		payload.Embeds = []Embed{buildRichEmbed(pc, st)}
+		payload.Embeds = []Embed{buildRichEmbedWithCTA(pc, st, allowCTA)}
 		payload.Content = ""
 	} else {
 		payload.Content = pc.Render()

@@ -187,6 +187,9 @@ func (s *Server) routes() {
 	s.handle("POST /api/discord/bot/connect-channels", admin, s.connectDiscordChannels)
 	s.handle("POST /api/discord/bot/commands/sync", admin, s.syncDiscordCommands)
 	s.handle("POST /api/discord/bot/channels/{channelId}/test-message", admin, s.testDiscordChannelMessage)
+	s.handle("DELETE /api/discord/bot/channels/{channelId}/messages/{messageId}", admin, s.deleteDiscordChannelMessage)
+	s.handle("POST /api/discord/bot/review/test", admin, s.testDiscordReviewCard)
+	s.handle("PATCH /api/discord/bot/accounts/{id}", admin, s.patchDiscordAccount)
 	s.handle("POST /api/discord/interactions", public, s.discordInteractions)
 
 	// Campaigns, reports, dashboard.

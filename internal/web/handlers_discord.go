@@ -27,10 +27,13 @@ import (
 )
 
 const (
-	auditActionDiscordBotConfig = "discord.bot.config"
-	auditActionDiscordBotDelete = "discord.bot.delete"
-	auditActionDiscordCmdSync   = "discord.commands.sync"
-	auditTargetDiscordBot       = "discord_bot"
+	auditActionDiscordBotConfig      = "discord.bot.config"
+	auditActionDiscordBotDelete      = "discord.bot.delete"
+	auditActionDiscordCmdSync        = "discord.commands.sync"
+	auditActionDiscordReviewTest     = "discord.review.test"
+	auditActionDiscordTestMsgDelete  = "discord.channel.test_message_delete"
+	auditActionAccountSettingsUpdate = "account.settings.update"
+	auditTargetDiscordBot            = "discord_bot"
 
 	discordStatusCacheTTL         = 5 * time.Minute
 	discordStatusProbeTimeout     = 5 * time.Second
@@ -105,6 +108,14 @@ type discordChannelDTO struct {
 type discordSkippedChannelDTO struct {
 	ChannelID string `json:"channelId"`
 	Reason    string `json:"reason"`
+}
+
+type discordChannelTestResultDTO struct {
+	OK        bool   `json:"ok"`
+	MessageID string `json:"messageId"`
+	URL       string `json:"url,omitempty"`
+	LatencyMs int64  `json:"latencyMs"`
+	Message   string `json:"message"`
 }
 
 func (s *Server) discordBotClient(token string) *discord.BotClient {
@@ -828,13 +839,263 @@ func (s *Server) testDiscordChannelMessage(w http.ResponseWriter, r *http.Reques
 	if guildID != "" && msg.ID != "" {
 		messageURL = fmt.Sprintf("https://discord.com/channels/%s/%s/%s", guildID, channelID, msg.ID)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"messageId": msg.ID,
-		"url":       messageURL,
-		"latencyMs": latencyMs,
-		"message":   "Testnachricht wurde gesendet.",
+	writeJSON(w, http.StatusOK, discordChannelTestResultDTO{
+		OK:        true,
+		MessageID: msg.ID,
+		URL:       messageURL,
+		LatencyMs: latencyMs,
+		Message:   "Testnachricht wurde gesendet.",
 	})
+}
+
+func mapToDiscordMessagePayload(m map[string]any) (discord.MessagePayload, error) {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return discord.MessagePayload{}, err
+	}
+	var payload discord.MessagePayload
+	if err := json.Unmarshal(b, &payload); err != nil {
+		return discord.MessagePayload{}, err
+	}
+	payload.AllowedMentions = &discord.AllowedMentions{Parse: []string{}}
+	return payload, nil
+}
+
+// testDiscordReviewCard handles POST /api/discord/bot/review/test (admin).
+func (s *Server) testDiscordReviewCard(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.vault.LoadDiscordBot(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if strings.TrimSpace(cfg.BotToken) == "" {
+		s.fail(w, r, invalid("botToken", "Es ist kein Discord-Bot-Token konfiguriert."))
+		return
+	}
+	channelID := strings.TrimSpace(cfg.ReviewChannelID)
+	if channelID == "" {
+		s.fail(w, r, invalid("reviewChannelId", "Hinterlege zuerst eine Review-Kanal-ID."))
+		return
+	}
+	if !isDiscordSnowflake(channelID) {
+		s.fail(w, r, invalid("reviewChannelId", "Die konfigurierte Review-Kanal-ID ist ungültig."))
+		return
+	}
+
+	draftID := uuid.New()
+	var studioURL string
+	if pub := strings.TrimRight(strings.TrimSpace(s.opts.PublicURL), "/"); pub != "" {
+		studioURL = pub + "/review/" + draftID.String()
+	}
+	card := discordbot.ReviewCard{
+		DraftID:   draftID,
+		Platform:  "discord",
+		Title:     "Test-Review-Karte",
+		Excerpt:   "Diese interaktive Test-Karte bestätigt, dass Review-Benachrichtigungen und Aktions-Buttons im konfigurierten Kanal ankommen.",
+		Author:    auth.Actor(r.Context()),
+		StudioURL: studioURL,
+	}
+	rawPayload := discordbot.BuildReviewCardPayload(card, parseDiscordEmbedColorInt(cfg.DefaultEmbedColor))
+	payload, err := mapToDiscordMessagePayload(rawPayload)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(r.Context(), discordAPITimeout)
+	defer cancel()
+	client := s.discordBotClient(cfg.BotToken)
+	msg, err := client.CreateChannelMessage(ctx, channelID, payload, nil)
+	latencyMs := time.Since(start).Milliseconds()
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	guildID := strings.TrimSpace(msg.GuildID)
+	if guildID == "" {
+		guildID = strings.TrimSpace(cfg.ReviewGuildID)
+	}
+	if guildID == "" {
+		if ch, cerr := client.GetChannel(ctx, channelID); cerr == nil {
+			guildID = strings.TrimSpace(ch.GuildID)
+		}
+	}
+	var messageURL string
+	if guildID != "" && msg.ID != "" {
+		messageURL = fmt.Sprintf("https://discord.com/channels/%s/%s/%s", guildID, channelID, msg.ID)
+	}
+
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionDiscordReviewTest, auditTargetDiscordBot, discordBotSecretName, map[string]any{
+		"channelId": channelID,
+		"messageId": msg.ID,
+		"latencyMs": latencyMs,
+	})
+
+	writeJSON(w, http.StatusOK, discordChannelTestResultDTO{
+		OK:        true,
+		MessageID: msg.ID,
+		URL:       messageURL,
+		LatencyMs: latencyMs,
+		Message:   "Test-Review-Karte wurde gesendet.",
+	})
+}
+
+// deleteDiscordChannelMessage handles DELETE /api/discord/bot/channels/{channelId}/messages/{messageId} (admin).
+func (s *Server) deleteDiscordChannelMessage(w http.ResponseWriter, r *http.Request) {
+	channelID := strings.TrimSpace(r.PathValue("channelId"))
+	if !isDiscordSnowflake(channelID) {
+		s.fail(w, r, invalid("channelId", "Ungültige Discord-Kanal-ID."))
+		return
+	}
+	messageID := strings.TrimSpace(r.PathValue("messageId"))
+	if !isDiscordSnowflake(messageID) {
+		s.fail(w, r, invalid("messageId", "Ungültige Discord-Nachrichten-ID."))
+		return
+	}
+	cfg, err := s.vault.LoadDiscordBot(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if strings.TrimSpace(cfg.BotToken) == "" {
+		s.fail(w, r, invalid("botToken", "Es ist kein Discord-Bot-Token konfiguriert."))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), discordAPITimeout)
+	defer cancel()
+	if err := s.discordBotClient(cfg.BotToken).DeleteMessage(ctx, channelID, messageID); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionDiscordTestMsgDelete, auditTargetDiscordBot, channelID, map[string]any{
+		"channelId": channelID,
+		"messageId": messageID,
+	})
+	noContent(w)
+}
+
+// patchDiscordAccount handles PATCH /api/discord/bot/accounts/{id} (admin).
+func (s *Server) patchDiscordAccount(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var in struct {
+		DisplayName           *string   `json:"displayName"`
+		UseEmbed              *bool     `json:"useEmbed"`
+		EmbedColor            *string   `json:"embedColor"`
+		AutoCrosspost         *bool     `json:"autoCrosspost"`
+		AutoThread            *bool     `json:"autoThread"`
+		ThreadNameTemplate    *string   `json:"threadNameTemplate"`
+		ForumTagIDs           *[]string `json:"forumTagIds"`
+		CTALabel              *string   `json:"ctaLabel"`
+		AllowEveryoneMentions *bool     `json:"allowEveryoneMentions"`
+	}
+	if err := s.decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+
+	acc, err := s.st.GetPlatformAccount(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if acc.Platform != domain.PlatformDiscord {
+		s.fail(w, r, invalid("platform", "Dieses Konto ist kein Discord-Konto."))
+		return
+	}
+
+	var st discord.Settings
+	if len(acc.Settings) > 0 {
+		if err := json.Unmarshal(acc.Settings, &st); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+
+	if in.DisplayName != nil {
+		name := strings.TrimSpace(*in.DisplayName)
+		if name == "" {
+			s.fail(w, r, invalid("displayName", "Der Anzeigename darf nicht leer sein."))
+			return
+		}
+		if utf8.RuneCountInString(name) > 200 {
+			s.fail(w, r, invalid("displayName", "Der Anzeigename darf höchstens 200 Zeichen lang sein."))
+			return
+		}
+		acc.DisplayName = name
+	}
+	if in.UseEmbed != nil {
+		st.UseEmbed = *in.UseEmbed
+	}
+	if in.EmbedColor != nil {
+		color, ok := normalizeDiscordEmbedColor(*in.EmbedColor)
+		if !ok {
+			s.fail(w, r, invalid("embedColor", "Die Embed-Farbe muss im Format #RRGGBB sein."))
+			return
+		}
+		st.EmbedColor = color
+	}
+	if in.AutoCrosspost != nil {
+		st.AutoCrosspost = *in.AutoCrosspost
+	}
+	if in.AutoThread != nil {
+		st.AutoThread = *in.AutoThread
+	}
+	if in.ThreadNameTemplate != nil {
+		tpl := strings.TrimSpace(*in.ThreadNameTemplate)
+		if utf8.RuneCountInString(tpl) > 100 {
+			s.fail(w, r, invalid("threadNameTemplate", "Die Thread-Namensvorlage darf höchstens 100 Zeichen lang sein."))
+			return
+		}
+		st.ThreadNameTemplate = tpl
+	}
+	if in.ForumTagIDs != nil {
+		tags, err := validateDiscordSnowflakeList("forumTagIds", *in.ForumTagIDs)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		st.ForumTagIDs = tags
+	}
+	if in.CTALabel != nil {
+		cta := strings.TrimSpace(*in.CTALabel)
+		if utf8.RuneCountInString(cta) > 80 {
+			s.fail(w, r, invalid("ctaLabel", "Der CTA-Button-Text darf höchstens 80 Zeichen lang sein."))
+			return
+		}
+		st.CTALabel = cta
+	}
+	if in.AllowEveryoneMentions != nil {
+		st.AllowEveryoneMentions = *in.AllowEveryoneMentions
+	}
+
+	settingsJSON, err := json.Marshal(st)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	acc.Settings = settingsJSON
+
+	if err := s.st.UpdatePlatformAccount(r.Context(), acc); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionAccountSettingsUpdate, audit.TargetAccount, acc.ID.String(), map[string]any{
+		"platform":              acc.Platform,
+		"displayName":           acc.DisplayName,
+		"useEmbed":              st.UseEmbed,
+		"embedColor":            st.EmbedColor,
+		"autoCrosspost":         st.AutoCrosspost,
+		"autoThread":            st.AutoThread,
+		"allowEveryoneMentions": st.AllowEveryoneMentions,
+	})
+	writeJSON(w, http.StatusOK, acc)
 }
 
 // discordInteractions handles POST /api/discord/interactions (public, CSRF-exempt).

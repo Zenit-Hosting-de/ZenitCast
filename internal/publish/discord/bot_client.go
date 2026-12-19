@@ -157,6 +157,13 @@ type EmbedImage struct {
 	URL string `json:"url"`
 }
 
+// EmbedField represents a name/value field inside a Discord embed.
+type EmbedField struct {
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	Inline bool   `json:"inline,omitempty"`
+}
+
 // Embed represents a Discord rich embed object.
 type Embed struct {
 	Title       string       `json:"title,omitempty"`
@@ -166,6 +173,7 @@ type Embed struct {
 	Color       int          `json:"color,omitempty"`
 	Footer      *EmbedFooter `json:"footer,omitempty"`
 	Image       *EmbedImage  `json:"image,omitempty"`
+	Fields      []EmbedField `json:"fields,omitempty"`
 }
 
 // ButtonComponent represents a Discord button message component.
