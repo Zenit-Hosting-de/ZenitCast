@@ -26,11 +26,17 @@ import {
   ZTable,
   ZTableContainer,
   ZToast,
+  ZToggle,
 } from 'zenit-ui';
 import { Api } from '../core/api';
 import { errorMessage } from '../core/api-client';
 import { accountStatus, formatDateTime, platformName } from '../core/format';
-import { OAuthClientInfo, PlatformAccount, PlatformInfo } from '../core/models';
+import {
+  DiscordAccountSettingsPatch,
+  OAuthClientInfo,
+  PlatformAccount,
+  PlatformInfo,
+} from '../core/models';
 import { Session } from '../core/session';
 import { DiscordBotWizard } from '../shared/discord-bot-wizard';
 import { LoadError } from '../shared/load-error';
@@ -82,6 +88,27 @@ function isHttpsUrl(value: string): boolean {
     ZSelect,
     ZTable,
     ZTableContainer,
+    ZToggle,
+  ],
+  styles: [
+    `
+      .acc-toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-3);
+        flex-wrap: wrap;
+      }
+      .acc-toggle-label {
+        display: grid;
+        gap: var(--space-1);
+        color: var(--text);
+      }
+      .acc-toggle-hint {
+        color: var(--text-muted);
+        font-size: 0.875rem;
+      }
+    `,
   ],
   template: `
     <z-page-header title="Konten" sub="Plattform-Konten, auf denen ZenitCast veröffentlicht." />
@@ -156,6 +183,18 @@ function isHttpsUrl(value: string): boolean {
                     <td>
                       @if (isAdmin()) {
                         <div class="app-actions">
+                          @if (isDiscordBotAccount(a)) {
+                            <button
+                              zBtn="secondary"
+                              size="sm"
+                              type="button"
+                              [attr.aria-label]="'Einstellungen für ' + a.displayName + ' bearbeiten'"
+                              [attr.aria-expanded]="editingDiscordAccount()?.id === a.id"
+                              (click)="openDiscordSettings(a)"
+                            >
+                              Einstellungen
+                            </button>
+                          }
                           <button
                             zBtn="secondary"
                             size="sm"
@@ -185,6 +224,165 @@ function isHttpsUrl(value: string): boolean {
           </z-table-container>
         }
       </z-panel>
+
+      @if (isAdmin() && editingDiscordAccount(); as editAcc) {
+        <z-panel
+          [title]="'Einstellungen: ' + editAcc.displayName"
+          headingLevel="2"
+          data-testid="discord-settings-panel"
+        >
+          <form
+            class="app-form"
+            novalidate
+            (submit)="$event.preventDefault(); saveDiscordSettings()"
+          >
+            <z-field
+              label="Anzeigename"
+              for="acc-ds-name"
+              [error]="dsFieldErrors()['displayName'] ?? ''"
+            >
+              <input
+                zInput
+                id="acc-ds-name"
+                maxlength="200"
+                [invalid]="!!dsFieldErrors()['displayName']"
+                [value]="dsDisplayName()"
+                (input)="dsDisplayName.set($any($event.target).value); clearDsError('displayName')"
+              />
+            </z-field>
+
+            <div class="acc-toggle-row">
+              <div class="acc-toggle-label">
+                <span id="acc-ds-embed-label">Rich Embed</span>
+                <span class="acc-toggle-hint">
+                  Sendet Beiträge als formatierte Karte mit Titel, Bild und Footer.
+                </span>
+              </div>
+              <z-toggle
+                ariaLabelledby="acc-ds-embed-label"
+                [checked]="dsUseEmbed()"
+                (checkedChange)="dsUseEmbed.set($event)"
+              />
+            </div>
+
+            <z-field
+              label="Embed-Farbe (optional)"
+              for="acc-ds-color"
+              hint="Hex-Format #RRGGBB, leer lassen für den Standard."
+              [error]="dsFieldErrors()['embedColor'] ?? ''"
+            >
+              <input
+                zInput
+                mono
+                id="acc-ds-color"
+                placeholder="#5865F2"
+                [invalid]="!!dsFieldErrors()['embedColor']"
+                [value]="dsEmbedColor()"
+                (input)="dsEmbedColor.set($any($event.target).value); clearDsError('embedColor')"
+              />
+            </z-field>
+
+            @if (dsChannelType() === 'announcement') {
+              <div class="acc-toggle-row">
+                <div class="acc-toggle-label">
+                  <span id="acc-ds-crosspost-label">Auto-Crosspost</span>
+                  <span class="acc-toggle-hint">
+                    Veröffentlicht Beiträge in Announcement-Kanälen automatisch an Follower-Server.
+                  </span>
+                </div>
+                <z-toggle
+                  ariaLabelledby="acc-ds-crosspost-label"
+                  [checked]="dsAutoCrosspost()"
+                  (checkedChange)="dsAutoCrosspost.set($event)"
+                />
+              </div>
+            }
+
+            @if (dsChannelType() !== 'forum') {
+              <div class="acc-toggle-row">
+                <div class="acc-toggle-label">
+                  <span id="acc-ds-thread-label">Auto-Thread</span>
+                  <span class="acc-toggle-hint">
+                    Eröffnet unter jedem Post automatisch einen Diskussions-Thread.
+                  </span>
+                </div>
+                <z-toggle
+                  ariaLabelledby="acc-ds-thread-label"
+                  [checked]="dsAutoThread()"
+                  (checkedChange)="dsAutoThread.set($event)"
+                />
+              </div>
+            }
+
+            <div class="app-row app-row--top">
+              <z-field
+                label="Thread-Namensvorlage (optional)"
+                for="acc-ds-thread-tpl"
+                hint="Platzhalter: {{ '{{title}}' }}, {{ '{{date}}' }}."
+                [error]="dsFieldErrors()['threadNameTemplate'] ?? ''"
+              >
+                <input
+                  zInput
+                  id="acc-ds-thread-tpl"
+                  maxlength="100"
+                  [invalid]="!!dsFieldErrors()['threadNameTemplate']"
+                  [value]="dsThreadNameTemplate()"
+                  (input)="
+                    dsThreadNameTemplate.set($any($event.target).value);
+                    clearDsError('threadNameTemplate')
+                  "
+                />
+              </z-field>
+
+              <z-field
+                label="CTA-Button-Text (optional)"
+                for="acc-ds-cta"
+                hint="Erscheint als Link-Button, wenn der Post eine URL enthält."
+                [error]="dsFieldErrors()['ctaLabel'] ?? ''"
+              >
+                <input
+                  zInput
+                  id="acc-ds-cta"
+                  maxlength="80"
+                  [invalid]="!!dsFieldErrors()['ctaLabel']"
+                  [value]="dsCtaLabel()"
+                  (input)="dsCtaLabel.set($any($event.target).value); clearDsError('ctaLabel')"
+                />
+              </z-field>
+            </div>
+
+            <div class="acc-toggle-row">
+              <div class="acc-toggle-label">
+                <span id="acc-ds-everyone-label">Erlaube &#64;everyone/&#64;here</span>
+                <span class="acc-toggle-hint">
+                  Standardmäßig deaktiviert zum Schutz vor ungewollten Massen-Pings.
+                </span>
+              </div>
+              <z-toggle
+                ariaLabelledby="acc-ds-everyone-label"
+                [checked]="dsAllowEveryoneMentions()"
+                (checkedChange)="dsAllowEveryoneMentions.set($event)"
+              />
+            </div>
+
+            @if (dsFormError()) {
+              <span class="z-field__error" role="alert">{{ dsFormError() }}</span>
+            }
+
+            <div class="app-row">
+              <button zBtn="primary" type="submit" [loading]="dsSaving()">Speichern</button>
+              <button
+                zBtn="secondary"
+                type="button"
+                [disabled]="dsSaving()"
+                (click)="closeDiscordSettings()"
+              >
+                Abbrechen
+              </button>
+            </div>
+          </form>
+        </z-panel>
+      }
     }
 
     @if (isAdmin()) {
@@ -431,10 +629,23 @@ export class AccountsPage implements OnInit {
 
   protected readonly resourceValue = resourceValue;
   protected readonly discordModes = DISCORD_CONNECT_MODES;
-  protected readonly discordMode = signal<DiscordConnectMode>('webhook');
+  protected readonly discordMode = signal<DiscordConnectMode>('bot');
   protected readonly callbackError = signal('');
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly testing = signal<string | null>(null);
+  protected readonly editingDiscordAccount = signal<PlatformAccount | null>(null);
+  protected readonly dsChannelType = signal('');
+  protected readonly dsDisplayName = signal('');
+  protected readonly dsUseEmbed = signal(true);
+  protected readonly dsEmbedColor = signal('');
+  protected readonly dsAutoCrosspost = signal(false);
+  protected readonly dsAutoThread = signal(false);
+  protected readonly dsThreadNameTemplate = signal('');
+  protected readonly dsCtaLabel = signal('');
+  protected readonly dsAllowEveryoneMentions = signal(false);
+  protected readonly dsSaving = signal(false);
+  protected readonly dsFormError = signal('');
+  protected readonly dsFieldErrors = signal<Record<string, string>>({});
   protected readonly busy = signal(false);
   protected readonly formError = signal('');
   protected readonly fieldErrors = signal<Record<string, string>>({});
@@ -533,6 +744,108 @@ export class AccountsPage implements OnInit {
 
   protected discordMeta(account: PlatformAccount) {
     return discordAccountMeta(account.settings);
+  }
+
+  protected isDiscordBotAccount(account: PlatformAccount): boolean {
+    if (account.platform !== 'discord') {
+      return false;
+    }
+    const channelId = account.settings?.['channelId'];
+    return typeof channelId === 'string' && channelId.trim().length > 0;
+  }
+
+  protected openDiscordSettings(account: PlatformAccount): void {
+    const s = account.settings ?? {};
+    this.editingDiscordAccount.set(account);
+    this.dsChannelType.set(typeof s['channelType'] === 'string' ? s['channelType'].trim() : '');
+    this.dsDisplayName.set(account.displayName);
+    this.dsUseEmbed.set(typeof s['useEmbed'] === 'boolean' ? s['useEmbed'] : true);
+    this.dsEmbedColor.set(typeof s['embedColor'] === 'string' ? s['embedColor'] : '');
+    this.dsAutoCrosspost.set(Boolean(s['autoCrosspost']));
+    this.dsAutoThread.set(Boolean(s['autoThread']));
+    this.dsThreadNameTemplate.set(
+      typeof s['threadNameTemplate'] === 'string' ? s['threadNameTemplate'] : '',
+    );
+    this.dsCtaLabel.set(typeof s['ctaLabel'] === 'string' ? s['ctaLabel'] : '');
+    this.dsAllowEveryoneMentions.set(Boolean(s['allowEveryoneMentions']));
+    this.dsFormError.set('');
+    this.dsFieldErrors.set({});
+  }
+
+  protected closeDiscordSettings(): void {
+    this.editingDiscordAccount.set(null);
+    this.dsFormError.set('');
+    this.dsFieldErrors.set({});
+  }
+
+  protected clearDsError(key: string): void {
+    if (this.dsFieldErrors()[key]) {
+      this.dsFieldErrors.update((all) => {
+        const next = { ...all };
+        delete next[key];
+        return next;
+      });
+    }
+  }
+
+  protected async saveDiscordSettings(): Promise<void> {
+    const account = this.editingDiscordAccount();
+    if (!account || this.dsSaving()) {
+      return;
+    }
+    const displayName = this.dsDisplayName().trim();
+    const embedColor = this.dsEmbedColor().trim();
+    const threadNameTemplate = this.dsThreadNameTemplate().trim();
+    const ctaLabel = this.dsCtaLabel().trim();
+    const errors: Record<string, string> = {};
+    if (!displayName) {
+      errors['displayName'] = 'Gib einen Anzeigenamen ein.';
+    } else if (displayName.length > 200) {
+      errors['displayName'] = 'Maximal 200 Zeichen erlaubt.';
+    }
+    if (embedColor && !/^#?[0-9a-fA-F]{6}$/.test(embedColor)) {
+      errors['embedColor'] = 'Nutze das Hex-Format #RRGGBB.';
+    }
+    if (threadNameTemplate.length > 100) {
+      errors['threadNameTemplate'] = 'Maximal 100 Zeichen erlaubt.';
+    }
+    if (ctaLabel.length > 80) {
+      errors['ctaLabel'] = 'Maximal 80 Zeichen erlaubt.';
+    }
+    if (Object.keys(errors).length > 0) {
+      this.dsFieldErrors.set(errors);
+      this.dsFormError.set('');
+      return;
+    }
+
+    const patch: DiscordAccountSettingsPatch = {
+      displayName,
+      useEmbed: this.dsUseEmbed(),
+      embedColor,
+      threadNameTemplate,
+      ctaLabel,
+      allowEveryoneMentions: this.dsAllowEveryoneMentions(),
+    };
+    if (this.dsChannelType() === 'announcement') {
+      patch.autoCrosspost = this.dsAutoCrosspost();
+    }
+    if (this.dsChannelType() !== 'forum') {
+      patch.autoThread = this.dsAutoThread();
+    }
+
+    this.dsFieldErrors.set({});
+    this.dsFormError.set('');
+    this.dsSaving.set(true);
+    try {
+      const updated = await this.api.updateDiscordAccountSettings(account.id, patch);
+      this.toast.success(`Einstellungen für ${updated.displayName} gespeichert`);
+      this.closeDiscordSettings();
+      this.accounts.reload();
+    } catch (e) {
+      this.dsFormError.set(errorMessage(e));
+    } finally {
+      this.dsSaving.set(false);
+    }
   }
 
   protected setDiscordMode(mode: string): void {
@@ -721,6 +1034,9 @@ export class AccountsPage implements OnInit {
         }
         try {
           await this.api.deleteAccount(account.id);
+          if (this.editingDiscordAccount()?.id === account.id) {
+            this.closeDiscordSettings();
+          }
           this.toast.success(`Konto ${account.displayName} getrennt`);
           this.accounts.reload();
         } catch (e) {

@@ -3172,6 +3172,69 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         message: 'Test-Nachricht erfolgreich gesendet.',
       });
     }
+    if (
+      (m = path.match(/^\/discord\/bot\/channels\/([^/]+)\/messages\/([^/]+)$/)) &&
+      method === 'DELETE'
+    ) {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Test-Nachrichten löschen.');
+      }
+      return noContent(route);
+    }
+    if (key === 'POST /discord/bot/review/test') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Review-Karten testen.');
+      }
+      if (!state.discordBot.reviewChannelId) {
+        return error(
+          route,
+          422,
+          'validation_error',
+          'Hinterlege zuerst eine Review-Kanal-ID.',
+        );
+      }
+      return json(route, {
+        ok: true,
+        messageId: 'msg-review-1',
+        url: 'https://discord.com/channels/guild-1/ch-text/msg-review-1',
+        latencyMs: 38,
+        message: 'Test-Review-Karte gesendet',
+      });
+    }
+    if ((m = path.match(/^\/discord\/bot\/accounts\/([^/]+)$/)) && method === 'PATCH') {
+      if (state.user.role !== 'ADMIN') {
+        return error(
+          route,
+          403,
+          'forbidden',
+          'Nur Admins dürfen Discord-Konto-Einstellungen ändern.',
+        );
+      }
+      const id = decodeURIComponent(m[1]);
+      const account = state.accounts.find((a) => a.id === id);
+      if (!account) {
+        return error(route, 404, 'not_found', 'Discord-Konto nicht gefunden.');
+      }
+      if (typeof b['displayName'] === 'string' && b['displayName'].trim()) {
+        account.displayName = b['displayName'].trim();
+      }
+      const settingKeys = [
+        'useEmbed',
+        'embedColor',
+        'autoCrosspost',
+        'autoThread',
+        'threadNameTemplate',
+        'forumTagIds',
+        'ctaLabel',
+        'allowEveryoneMentions',
+      ] as const;
+      for (const field of settingKeys) {
+        if (field in b && b[field] !== undefined) {
+          account.settings[field] = b[field];
+        }
+      }
+      return json(route, account);
+    }
 
     state.unhandled.push(key);
     return error(route, 404, 'not_found', `Nicht im Mock: ${key}`);

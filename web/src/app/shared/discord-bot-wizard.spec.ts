@@ -330,4 +330,89 @@ describe('DiscordBotWizard', () => {
     expect(accepted.sent('DELETE', '/api/discord/bot/config')).toHaveLength(1);
     expect(accepted.el.textContent).toContain('Noch kein Discord-Bot verbunden');
   });
+
+  it('deletes a sent channel test message and reports deletion errors inline', async () => {
+    let failDelete = true;
+    const { fixture, el, button, sent } = await render({
+      routes: {
+        'GET /api/discord/bot/status': () => jsonResponse(BOT_STATUS_CONFIGURED),
+        'POST /api/discord/bot/channels/100000000000000001/test-message': () =>
+          jsonResponse({
+            ok: true,
+            messageId: '987654321',
+            url: 'https://discord.com/channels/1/2/987654321',
+            latencyMs: 90,
+            message: 'Test-Nachricht gesendet.',
+          }),
+        'DELETE /api/discord/bot/channels/100000000000000001/messages/987654321': () =>
+          failDelete
+            ? jsonResponse({ error: { code: 'bad_gateway', message: 'Löschen fehlgeschlagen.' } }, 502)
+            : emptyResponse(),
+      },
+    });
+
+    button('Test-Nachricht an news senden')!.click();
+    await settle(fixture);
+    expect(el.querySelector('a[href="https://discord.com/channels/1/2/987654321"]')).not.toBeNull();
+    const deleteBtn = button('Test-Nachricht in news löschen');
+    expect(deleteBtn).toBeDefined();
+
+    // Error keeps the result and shows inline error.
+    deleteBtn!.click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Löschen fehlgeschlagen.');
+    expect(el.querySelector('a[href="https://discord.com/channels/1/2/987654321"]')).not.toBeNull();
+
+    // Retry succeeds and clears messageId/url.
+    failDelete = false;
+    button('Test-Nachricht in news löschen')!.click();
+    await settle(fixture);
+    expect(
+      sent('DELETE', '/api/discord/bot/channels/100000000000000001/messages/987654321'),
+    ).toHaveLength(2);
+    expect(el.textContent).toContain('Test-Nachricht gelöscht');
+    expect(el.querySelector('a[href="https://discord.com/channels/1/2/987654321"]')).toBeNull();
+    expect(button('Test-Nachricht in news löschen')).toBeUndefined();
+  });
+
+  it('sends a test review card from Bot-Extras when reviewChannelId is set', async () => {
+    const empty = await render({
+      routes: {
+        'GET /api/discord/bot/status': () => jsonResponse(BOT_STATUS_CONFIGURED),
+      },
+    });
+    expect(empty.button('Test-Review-Karte senden')).toBeUndefined();
+    TestBed.resetTestingModule();
+
+    let fail = false;
+    const { fixture, el, button, sent } = await render({
+      routes: {
+        'GET /api/discord/bot/status': () =>
+          jsonResponse({ ...BOT_STATUS_CONFIGURED, reviewChannelId: '100000000000000001' }),
+        'POST /api/discord/bot/review/test': () =>
+          fail
+            ? jsonResponse({ error: { code: 'bad_gateway', message: 'Review-Kanal nicht erreichbar.' } }, 502)
+            : jsonResponse({
+                ok: true,
+                messageId: 'rev-1',
+                url: 'https://discord.com/channels/1/2/rev-1',
+                latencyMs: 145,
+                message: 'Test-Review-Karte gesendet.',
+              }),
+      },
+    });
+
+    const reviewBtn = button('Test-Review-Karte senden');
+    expect(reviewBtn).toBeDefined();
+    reviewBtn!.click();
+    await settle(fixture);
+    expect(sent('POST', '/api/discord/bot/review/test')).toHaveLength(1);
+    expect(el.textContent).toContain('Test-Review-Karte gesendet.');
+    expect(el.querySelector('a[href="https://discord.com/channels/1/2/rev-1"]')).not.toBeNull();
+
+    fail = true;
+    button('Test-Review-Karte senden')!.click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Review-Kanal nicht erreichbar.');
+  });
 });

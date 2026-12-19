@@ -14,12 +14,15 @@ test('Discord Bot: ADMIN completes zero-friction setup, connects channels, tests
   await page.goto('/accounts');
   await expect(page.getByRole('heading', { level: 1, name: 'Konten' })).toBeVisible();
 
-  // Select Discord and switch to Bot mode (recommended).
+  // Select Discord: Bot mode (recommended) is active by default without switching.
   await page.getByLabel('Plattform').selectOption('discord');
-  await page.getByRole('button', { name: /Discord Bot/ }).click();
 
   const wizard = page.getByTestId('discord-bot-wizard');
   await expect(wizard).toBeVisible();
+  await expect(page.getByRole('button', { name: /Discord Bot/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(wizard.getByText('Schritt 1 — Bot einmalig verbinden (~30 Sek.)')).toBeVisible();
   await expect(wizard.getByText('Noch kein Discord-Bot verbunden')).toBeVisible();
   await checkPage(page, 'Discord Bot Wizard, uneingerichtet');
@@ -84,12 +87,39 @@ test('Discord Bot: ADMIN completes zero-friction setup, connects channels, tests
   expect(state.accounts).toHaveLength(2);
   expect(state.accounts.some((a) => a.settings['channelType'] === 'forum')).toBe(true);
 
-  // Send inline test message on #allgemein.
+  // Send inline test message on #allgemein and delete it in 1 click.
   await channelList.getByRole('button', { name: 'Test-Nachricht an allgemein senden' }).click();
   await expect(channelList.getByText(/Test-Nachricht erfolgreich gesendet\./)).toBeVisible();
+  await channelList.getByRole('button', { name: 'Test-Nachricht in allgemein löschen' }).click();
+  await expect(channelList.getByText('Test-Nachricht gelöscht')).toBeVisible();
 
-  // Open Bot-Extras and sync slash commands.
+  // Edit inline settings of the connected Discord Bot account (#allgemein).
+  await page
+    .getByRole('button', {
+      name: 'Einstellungen für Zenit Hosting Community · #allgemein bearbeiten',
+    })
+    .click();
+  const settingsPanel = page.getByTestId('discord-settings-panel');
+  await expect(settingsPanel).toBeVisible();
+  await settingsPanel.locator('#acc-ds-cta').fill('Jetzt lesen');
+  await checkPage(page, 'Discord Bot Konto-Einstellungen Panel');
+  await settingsPanel.getByRole('button', { name: 'Speichern' }).click();
+  await expect(settingsPanel).toBeHidden();
+  await expect(
+    page.getByText('Einstellungen für Zenit Hosting Community · #allgemein gespeichert'),
+  ).toBeVisible();
+  expect(
+    state.accounts.find((a) => a.settings['channelName'] === 'allgemein')?.settings['ctaLabel'],
+  ).toBe('Jetzt lesen');
+
+  // Open Bot-Extras, save a Review-Kanal-ID, send a test review card, and sync slash commands.
   await wizard.getByText('Bot-Extras (Slash-Commands & Team-Review)').click();
+  await wizard.locator('#dbw-extra-channel').fill('800100200300400001');
+  await wizard.getByRole('button', { name: 'Bot-Extras speichern' }).click();
+  await expect(wizard.getByText(/Bot-Extras gespeichert|gespeichert/)).toBeVisible();
+  await wizard.getByRole('button', { name: 'Test-Review-Karte senden' }).click();
+  await expect(wizard.getByText(/Test-Review-Karte gesendet/)).toBeVisible();
+
   await wizard.getByRole('button', { name: 'Slash-Commands (/zenitcast) synchronisieren' }).click();
   await expect(
     wizard.getByText(/Slash-Command \/zenitcast global synchronisiert\./),
@@ -97,6 +127,15 @@ test('Discord Bot: ADMIN completes zero-friction setup, connects channels, tests
 
   // Confirm no write-only secret leaked into response-driven UI or state.
   expect(state.requests.find((r) => r.path === '/discord/bot/config')?.method).toBe('PUT');
+  expect(state.requests.some((r) => r.method === 'DELETE' && /\/messages\//.test(r.path))).toBe(
+    true,
+  );
+  expect(state.requests.some((r) => r.method === 'PATCH' && /^\/discord\/bot\/accounts\//.test(r.path))).toBe(
+    true,
+  );
+  expect(state.requests.some((r) => r.method === 'POST' && r.path === '/discord/bot/review/test')).toBe(
+    true,
+  );
   await checkPage(page, 'Discord Bot Wizard, abgeschlossen mit Extras');
 });
 
@@ -173,7 +212,6 @@ test('Discord Bot Wizard: mobile viewport (390x844) has no horizontal overflow a
 
   await page.goto('/accounts');
   await page.getByLabel('Plattform').selectOption('discord');
-  await page.getByRole('button', { name: /Discord Bot/ }).click();
 
   const wizard = page.getByTestId('discord-bot-wizard');
   await expect(wizard.getByTestId('discord-bot-status-card')).toContainText('ZenitCast');

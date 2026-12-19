@@ -343,6 +343,12 @@ function safeHttpsUrl(value: string | undefined): string | null {
         margin: 0;
         color: var(--text-muted);
       }
+      .dbw-test-result {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
     `,
   ],
   template: `
@@ -738,28 +744,45 @@ function safeHttpsUrl(value: string | undefined): string | null {
                       </div>
 
                       @if (channelTestResult(ch.id); as res) {
-                        <p
-                          class="dbw-status-line"
-                          [class.dbw-status-line--ok]="res.ok"
-                          [class.dbw-status-line--err]="!res.ok"
-                          role="status"
-                          aria-live="polite"
-                        >
-                          {{ res.message }}
-                          @if (res.ok && res.latencyMs > 0) {
-                            ({{ duration(res.latencyMs) }})
-                          }
-                          @if (safeUrl(res.url); as msgUrl) {
-                            —
-                            <a
-                              class="dbw-link"
-                              [href]="msgUrl"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              >Nachricht öffnen</a
+                        <div class="dbw-test-result">
+                          <p
+                            class="dbw-status-line"
+                            [class.dbw-status-line--ok]="res.ok"
+                            [class.dbw-status-line--err]="!res.ok"
+                            role="status"
+                            aria-live="polite"
+                          >
+                            {{ res.message }}
+                            @if (res.ok && res.latencyMs > 0) {
+                              ({{ duration(res.latencyMs) }})
+                            }
+                            @if (safeUrl(res.url); as msgUrl) {
+                              —
+                              <a
+                                class="dbw-link"
+                                [href]="msgUrl"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                >Nachricht öffnen</a
+                              >
+                            }
+                          </p>
+                          @if (res.ok && res.messageId; as msgId) {
+                            <button
+                              zBtn="ghost"
+                              size="sm"
+                              type="button"
+                              [loading]="deletingMessageChannelId() === ch.id"
+                              [attr.aria-label]="'Test-Nachricht in ' + ch.name + ' löschen'"
+                              (click)="deleteTestMessage(ch.id, msgId)"
                             >
+                              Löschen
+                            </button>
                           }
-                        </p>
+                        </div>
+                        @if (channelDeleteError(ch.id); as delErr) {
+                          <span class="z-field__error" role="alert">{{ delErr }}</span>
+                        }
                       }
                     </li>
                   }
@@ -1047,11 +1070,48 @@ function safeHttpsUrl(value: string | undefined): string | null {
                   </p>
                 }
 
-                <div>
+                <div class="dbw-controls">
                   <button zBtn="secondary" type="submit" [loading]="savingExtras()">
                     Bot-Extras speichern
                   </button>
+                  @if (reviewChannelId().trim()) {
+                    <button
+                      zBtn="secondary"
+                      type="button"
+                      [loading]="testingReviewCard()"
+                      (click)="sendTestReviewCard()"
+                    >
+                      Test-Review-Karte senden
+                    </button>
+                  }
                 </div>
+                @if (reviewTestResult(); as rtr) {
+                  <p
+                    class="dbw-status-line"
+                    [class.dbw-status-line--ok]="rtr.ok"
+                    [class.dbw-status-line--err]="!rtr.ok"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {{ rtr.message }}
+                    @if (rtr.ok && rtr.latencyMs > 0) {
+                      ({{ duration(rtr.latencyMs) }})
+                    }
+                    @if (safeUrl(rtr.url); as msgUrl) {
+                      —
+                      <a
+                        class="dbw-link"
+                        [href]="msgUrl"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        >Nachricht öffnen</a
+                      >
+                    }
+                  </p>
+                }
+                @if (reviewTestError()) {
+                  <span class="z-field__error" role="alert">{{ reviewTestError() }}</span>
+                }
               </form>
             </div>
           </z-disclosure>
@@ -1109,6 +1169,8 @@ export class DiscordBotWizard implements OnInit {
   protected readonly selectedChannelIds = signal<Set<string>>(new Set());
   protected readonly testingChannelId = signal<string | null>(null);
   protected readonly channelTestResults = signal<Record<string, DiscordChannelTestResult>>({});
+  protected readonly deletingMessageChannelId = signal<string | null>(null);
+  protected readonly channelDeleteErrors = signal<Record<string, string>>({});
 
   // Connection options
   protected readonly optUseEmbed = signal(true);
@@ -1135,6 +1197,9 @@ export class DiscordBotWizard implements OnInit {
   protected readonly savingExtras = signal(false);
   protected readonly extrasError = signal('');
   protected readonly extrasFeedback = signal('');
+  protected readonly testingReviewCard = signal(false);
+  protected readonly reviewTestResult = signal<DiscordChannelTestResult | null>(null);
+  protected readonly reviewTestError = signal('');
 
   private statusAbort?: AbortController;
   private guildsAbort?: AbortController;
@@ -1224,6 +1289,10 @@ export class DiscordBotWizard implements OnInit {
 
   protected channelTestResult(channelId: string): DiscordChannelTestResult | undefined {
     return this.channelTestResults()[channelId];
+  }
+
+  protected channelDeleteError(channelId: string): string | undefined {
+    return this.channelDeleteErrors()[channelId];
   }
 
   protected clearConfigError(field: string): void {
@@ -1507,6 +1576,14 @@ export class DiscordBotWizard implements OnInit {
       return;
     }
     this.testingChannelId.set(ch.id);
+    this.channelDeleteErrors.update((prev) => {
+      if (!(ch.id in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[ch.id];
+      return next;
+    });
     try {
       const res = await this.api.testDiscordChannelMessage(ch.id);
       this.channelTestResults.update((prev) => ({ ...prev, [ch.id]: res }));
@@ -1517,6 +1594,39 @@ export class DiscordBotWizard implements OnInit {
       }));
     } finally {
       this.testingChannelId.set(null);
+    }
+  }
+
+  protected async deleteTestMessage(channelId: string, messageId: string): Promise<void> {
+    if (this.deletingMessageChannelId()) {
+      return;
+    }
+    this.deletingMessageChannelId.set(channelId);
+    this.channelDeleteErrors.update((prev) => {
+      if (!(channelId in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[channelId];
+      return next;
+    });
+    try {
+      await this.api.deleteDiscordChannelMessage(channelId, messageId);
+      this.channelTestResults.update((prev) => ({
+        ...prev,
+        [channelId]: {
+          ok: true,
+          latencyMs: 0,
+          message: 'Test-Nachricht gelöscht',
+        },
+      }));
+    } catch (e) {
+      this.channelDeleteErrors.update((prev) => ({
+        ...prev,
+        [channelId]: errorMessage(e),
+      }));
+    } finally {
+      this.deletingMessageChannelId.set(null);
     }
   }
 
@@ -1605,6 +1715,23 @@ export class DiscordBotWizard implements OnInit {
     this.reviewChannelId.set(channelId);
     if (channelId && this.selectedGuildId()) {
       this.reviewGuildId.set(this.selectedGuildId());
+    }
+  }
+
+  protected async sendTestReviewCard(): Promise<void> {
+    if (this.testingReviewCard() || !this.reviewChannelId().trim()) {
+      return;
+    }
+    this.testingReviewCard.set(true);
+    this.reviewTestResult.set(null);
+    this.reviewTestError.set('');
+    try {
+      const res = await this.api.testDiscordReviewCard();
+      this.reviewTestResult.set(res);
+    } catch (e) {
+      this.reviewTestError.set(errorMessage(e));
+    } finally {
+      this.testingReviewCard.set(false);
     }
   }
 

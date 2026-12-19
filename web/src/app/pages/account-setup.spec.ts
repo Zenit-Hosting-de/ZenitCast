@@ -130,11 +130,20 @@ describe('discord setup helpers', () => {
 
     // Shows Bot badge + channel subtitle in account list
     expect(el.textContent).toContain('#updates · Zenit · Text');
-    // Legacy webhook form is visible initially (preserving existing behavior)
+    // Discord Bot wizard is visible by default
+    expect(el.querySelector('app-discord-bot-wizard')).not.toBeNull();
+    expect(el.querySelector('#acc-webhook')).toBeNull();
+
+    // Switch to Legacy Webhook mode
+    const legacyBtn = [...el.querySelectorAll('z-segment button')].find((b) =>
+      b.textContent?.includes('Einfacher Webhook'),
+    ) as HTMLButtonElement;
+    legacyBtn.click();
+    fixture.detectChanges();
     expect(el.querySelector('#acc-webhook')).not.toBeNull();
     expect(el.querySelector('app-discord-bot-wizard')).toBeNull();
 
-    // Switch to Discord Bot mode
+    // Switch back to Discord Bot mode
     const botBtn = [...el.querySelectorAll('z-segment button')].find((b) =>
       b.textContent?.includes('Discord Bot'),
     ) as HTMLButtonElement;
@@ -145,14 +154,5 @@ describe('discord setup helpers', () => {
     }
     expect(el.querySelector('app-discord-bot-wizard')).not.toBeNull();
     expect(el.querySelector('#acc-webhook')).toBeNull();
-
-    // Switch back to Legacy Webhook mode
-    const legacyBtn = [...el.querySelectorAll('z-segment button')].find((b) =>
-      b.textContent?.includes('Einfacher Webhook'),
-    ) as HTMLButtonElement;
-    legacyBtn.click();
-    fixture.detectChanges();
-    expect(el.querySelector('#acc-webhook')).not.toBeNull();
-    expect(el.querySelector('app-discord-bot-wizard')).toBeNull();
   });
 });

@@ -55,6 +55,8 @@ async function render(options: Options = {}) {
   const fake = fakeFetch({
     'GET /api/accounts': () => jsonResponse([ACCOUNT]),
     'GET /api/platforms': () => jsonResponse(PLATFORMS),
+    'GET /api/discord/bot/status': () =>
+      jsonResponse({ configured: false, interactionsConfigured: false }),
     'GET /api/platforms/x/oauth-client': () =>
       jsonResponse({ clientId: '', configured: false, redirectUri: 'https://z/cb' }),
     ...options.routes,
@@ -104,6 +106,13 @@ async function render(options: Options = {}) {
     [...el.querySelectorAll('button')].find(
       (b) => b.getAttribute('aria-label') === label || b.textContent?.trim() === label,
     );
+  const useWebhookMode = async () => {
+    const legacyBtn = [...el.querySelectorAll('z-segment button')].find((b) =>
+      b.textContent?.includes('Einfacher Webhook'),
+    ) as HTMLButtonElement | undefined;
+    legacyBtn?.click();
+    await settle(fixture);
+  };
   const sent = (method: string, url: string): RecordedRequest[] =>
     fake.requests.filter((r) => r.method === method && r.url === url);
   const formError = () =>
@@ -117,6 +126,7 @@ async function render(options: Options = {}) {
     choose,
     submit,
     button,
+    useWebhookMode,
     sent,
     formError,
     fieldError,
@@ -143,8 +153,80 @@ describe('AccountsPage', () => {
     expect(sent('GET', '/api/platforms/x/oauth-client')).toEqual([]);
   });
 
+  it('opens Discord in bot mode by default', async () => {
+    const { el } = await render();
+    expect(el.querySelector('app-discord-bot-wizard')).not.toBeNull();
+    expect(el.querySelector('#acc-webhook')).toBeNull();
+  });
+
+  it('edits connected Discord Bot account settings inline and reloads accounts', async () => {
+    const botAccount: PlatformAccount = {
+      id: 'd-bot-1',
+      platform: 'discord',
+      displayName: 'Produkt-News',
+      settings: {
+        guildId: '111222333444555666',
+        guildName: 'Zenit',
+        channelId: '100000000000000001',
+        channelName: 'news',
+        channelType: 'announcement',
+        useEmbed: true,
+        embedColor: '#5865F2',
+        autoCrosspost: true,
+        autoThread: false,
+        threadNameTemplate: 'Diskussion: {{title}}',
+        ctaLabel: 'Lesen',
+        allowEveryoneMentions: false,
+      },
+      status: 'connected',
+      createdAt: NOW,
+    };
+    const { fixture, el, type, button, sent, toast } = await render({
+      routes: {
+        'GET /api/accounts': () => jsonResponse([ACCOUNT, botAccount]),
+        'PATCH /api/discord/bot/accounts/d-bot-1': () =>
+          jsonResponse({
+            ...botAccount,
+            settings: { ...botAccount.settings, ctaLabel: 'Mehr erfahren' },
+          }),
+      },
+    });
+
+    // Legacy webhook account has no Einstellungen button; bot account has one.
+    expect(button('Einstellungen für Ankündigungen bearbeiten')).toBeUndefined();
+    const editBtn = button('Einstellungen für Produkt-News bearbeiten');
+    expect(editBtn).toBeDefined();
+    editBtn!.click();
+    await settle(fixture);
+
+    expect(el.querySelector('[data-testid="discord-settings-panel"]')).not.toBeNull();
+    expect(el.querySelector('#acc-ds-crosspost-label')).not.toBeNull();
+    expect(el.querySelector('#acc-ds-thread-label')).not.toBeNull();
+
+    type('acc-ds-cta', 'Mehr erfahren');
+    button('Speichern')!.click();
+    await settle(fixture);
+
+    const patchReqs = sent('PATCH', '/api/discord/bot/accounts/d-bot-1');
+    expect(patchReqs).toHaveLength(1);
+    expect(JSON.parse(String(patchReqs[0].body))).toEqual({
+      displayName: 'Produkt-News',
+      useEmbed: true,
+      embedColor: '#5865F2',
+      autoCrosspost: true,
+      autoThread: false,
+      threadNameTemplate: 'Diskussion: {{title}}',
+      ctaLabel: 'Mehr erfahren',
+      allowEveryoneMentions: false,
+    });
+    expect(toast.success).toHaveBeenCalledWith('Einstellungen für Produkt-News gespeichert');
+    expect(el.querySelector('[data-testid="discord-settings-panel"]')).toBeNull();
+    expect(sent('GET', '/api/accounts').length).toBe(2);
+  });
+
   it('validates a webhook account before connecting it', async () => {
-    const { field, type, submit, sent, fieldError } = await render();
+    const { field, type, submit, useWebhookMode, sent, fieldError } = await render();
+    await useWebhookMode();
     await submit();
     expect(fieldError('acc-name')).toBe('Gib einen Anzeigenamen ein.');
     expect(field('acc-name').getAttribute('aria-invalid')).toBe('true');
@@ -160,11 +242,12 @@ describe('AccountsPage', () => {
   });
 
   it('connects a webhook account with trimmed values and resets the form', async () => {
-    const { field, type, submit, sent, toast } = await render({
+    const { field, type, submit, useWebhookMode, sent, toast } = await render({
       routes: {
         'POST /api/accounts': () => jsonResponse({ ...ACCOUNT, id: 'a2', displayName: 'Kanal' }),
       },
     });
+    await useWebhookMode();
     type('acc-name', ' Kanal ');
     type('acc-webhook', ' https://discord.example/hook ');
     await submit();
@@ -205,7 +288,7 @@ describe('AccountsPage', () => {
   });
 
   it('shows the server error when connecting fails', async () => {
-    const { type, submit, formError, toast } = await render({
+    const { type, submit, useWebhookMode, formError, toast } = await render({
       routes: {
         'POST /api/accounts': () =>
           jsonResponse(
@@ -214,6 +297,7 @@ describe('AccountsPage', () => {
           ),
       },
     });
+    await useWebhookMode();
     type('acc-name', 'Kanal');
     type('acc-webhook', 'https://discord.example/hook');
     await submit();
@@ -278,7 +362,8 @@ describe('AccountsPage', () => {
   });
 
   it('clears credentials, settings and error when another platform is chosen', async () => {
-    const { field, type, choose, submit, formError } = await render();
+    const { field, type, choose, submit, useWebhookMode, formError } = await render();
+    await useWebhookMode();
     type('acc-webhook', 'https://discord.example/secret-hook');
     choose('bluesky');
     type('acc-identifier', 'name.bsky.social');

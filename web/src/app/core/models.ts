@@ -1306,3 +1306,15 @@ export interface DiscordAccountSettings {
   ctaLabel?: string;
   allowEveryoneMentions?: boolean;
 }
+
+export interface DiscordAccountSettingsPatch {
+  displayName?: string;
+  useEmbed?: boolean;
+  embedColor?: string;
+  autoCrosspost?: boolean;
+  autoThread?: boolean;
+  threadNameTemplate?: string;
+  forumTagIds?: string[];
+  ctaLabel?: string;
+  allowEveryoneMentions?: boolean;
+}

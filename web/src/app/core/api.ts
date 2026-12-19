@@ -21,6 +21,7 @@ import {
   ConfigHistoryEntry,
   CreateUserRequest,
   Dashboard,
+  DiscordAccountSettingsPatch,
   DiscordBotConfigInput,
   DiscordBotStatus,
   DiscordBotTestResult,
@@ -449,6 +450,20 @@ export class Api {
   }
   testDiscordChannelMessage(channelId: string): Promise<DiscordChannelTestResult> {
     return this.http.post(`/discord/bot/channels/${enc(channelId)}/test-message`);
+  }
+  deleteDiscordChannelMessage(channelId: string, messageId: string): Promise<void> {
+    return this.http.delete(
+      `/discord/bot/channels/${enc(channelId)}/messages/${enc(messageId)}`,
+    );
+  }
+  testDiscordReviewCard(): Promise<DiscordChannelTestResult> {
+    return this.http.post('/discord/bot/review/test');
+  }
+  updateDiscordAccountSettings(
+    accountId: string,
+    body: DiscordAccountSettingsPatch,
+  ): Promise<PlatformAccount> {
+    return this.http.patch(`/discord/bot/accounts/${enc(accountId)}`, body);
   }
 
   // Media Studio, AI providers & MCP
