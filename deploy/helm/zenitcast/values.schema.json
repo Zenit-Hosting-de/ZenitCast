@@ -291,6 +291,30 @@
           "items": {
             "type": "object"
           }
+        },
+        "persistence": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "size": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "pattern": "^[0-9]+(\\.[0-9]+)?([EPTGMK]i|[EPTGMk])?$"
+            },
+            "mountPath": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^/.+"
+            },
+            "existingClaim": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

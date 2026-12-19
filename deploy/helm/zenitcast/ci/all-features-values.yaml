@@ -29,6 +29,12 @@ app:
   pdb:
     enabled: true
   podAntiAffinity: soft
+  persistence:
+    # Kept disabled while replicaCount > 1 (RWO PVC cannot be mounted by multiple pods).
+    enabled: false
+    size: 5Gi
+    mountPath: /data
+    existingClaim: ""
   topologySpreadConstraints:
     - maxSkew: 1
       topologyKey: topology.kubernetes.io/zone

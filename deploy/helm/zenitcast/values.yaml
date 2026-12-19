@@ -115,6 +115,18 @@ app:
   podAntiAffinity: ""
   # -- Optional topologySpreadConstraints for app pods.
   topologySpreadConstraints: []
+  # -- Optional PersistentVolumeClaim for the app data directory (e.g. uploaded/generated media).
+  # Keep disabled when replicaCount > 1 unless existingClaim references a ReadWriteMany PVC;
+  # when enabled, the Deployment strategy switches to Recreate for safe ReadWriteOnce mounting.
+  persistence:
+    # -- Enable a persistent volume for the app pod.
+    enabled: false
+    # -- Size of the app volume (ignored when existingClaim is set).
+    size: 5Gi
+    # -- Mount path of the app volume (also passed as ZENITCAST_DATA_DIR).
+    mountPath: /data
+    # -- Existing PersistentVolumeClaim name to mount instead of creating one.
+    existingClaim: ""
 
 worker:
   # -- Worker resources.
