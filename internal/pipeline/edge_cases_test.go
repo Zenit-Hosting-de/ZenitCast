@@ -284,8 +284,7 @@ func TestRegenerateDraftWithMediaPreservesMediaAndHandlesStates(t *testing.T) {
 	t.Run("concurrent media edit during HandleRewrite re-validates against latest cur.Media", func(t *testing.T) {
 		st := storetest.New(t)
 		fj := &fakeJobs{st: st}
-		var conn *hookValidateConnector
-		conn = &hookValidateConnector{Fake: publishtest.New("mastodon")}
+		conn := &hookValidateConnector{Fake: publishtest.New("mastodon")}
 		svc, err := New(Options{Store: st, Jobs: fj, Config: testConfig(), Registry: publish.NewRegistry(conn)})
 		if err != nil {
 			t.Fatal(err)
