@@ -82,4 +82,50 @@ describe('SettingsAudit', () => {
     await settle(fixture);
     expect(rows()).toBe(1);
   });
+
+  it('filters loaded entries instantaneously and resets cleanly', async () => {
+    const custom: AuditEntry[] = [
+      {
+        id: 'a1',
+        actor: 'anna',
+        action: 'user.create',
+        targetType: 'user',
+        targetId: 'eva',
+        createdAt: '2026-12-07T09:01:00Z',
+      },
+      {
+        id: 'a2',
+        actor: 'bob',
+        action: 'config.update',
+        targetType: 'config',
+        targetId: 'llm',
+        createdAt: '2026-12-07T09:02:00Z',
+      },
+    ];
+    const { fixture, el, rows } = await render(() => custom);
+    expect(rows()).toBe(2);
+    expect(el.textContent).toContain('2 Einträge geladen');
+
+    const input = el.querySelector('#audit-filter') as HTMLInputElement;
+    input.value = 'config.update';
+    input.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(rows()).toBe(1);
+    expect(el.textContent).toContain('1 von 2 Einträgen');
+    expect(el.textContent).toContain('bob');
+    expect(el.textContent).not.toContain('anna');
+
+    input.value = 'nicht-vorhanden';
+    input.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(rows()).toBe(0);
+    expect(el.textContent).toContain('Keine Treffer');
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Filter zurücksetzen')!
+      .click();
+    await settle(fixture);
+    expect(rows()).toBe(2);
+    expect(input.value).toBe('');
+  });
 });

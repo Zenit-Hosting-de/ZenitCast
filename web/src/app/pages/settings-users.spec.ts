@@ -188,6 +188,35 @@ describe('SettingsUsers', () => {
     expect(toast.success).toHaveBeenCalledWith('Benutzer neu angelegt');
     expect(sent('GET', '/api/users').length).toBe(2);
   });
+
+  it('labels each active toggle via aria-labelledby and filters users cleanly', async () => {
+    const { fixture, el } = await render();
+    const evaToggle = el.querySelector('tbody tr:nth-child(2) input[type="checkbox"]') as HTMLInputElement;
+    const labelledBy = evaToggle.getAttribute('aria-labelledby');
+    expect(labelledBy).toBeTruthy();
+    const labelEl = el.querySelector(`#${labelledBy}`);
+    expect(labelEl?.textContent?.trim()).toBe('eva aktiv');
+
+    const filter = el.querySelector('#users-filter') as HTMLInputElement;
+    filter.value = 'freigabe';
+    filter.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.querySelectorAll('tbody tr').length).toBe(1);
+    expect(el.textContent).toContain('1 von 3 Benutzern');
+    expect(el.textContent).toContain('rolf');
+
+    filter.value = 'unbekannt';
+    filter.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.querySelectorAll('tbody tr').length).toBe(0);
+    expect(el.textContent).toContain('Keine Benutzer für');
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Filter zurücksetzen')!
+      .click();
+    await settle(fixture);
+    expect(el.querySelectorAll('tbody tr').length).toBe(3);
+  });
 });
 
 describe('UserDialog', () => {

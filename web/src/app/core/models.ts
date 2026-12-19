@@ -348,6 +348,7 @@ export interface DraftDetail {
   variants: PlatformDraft[];
   events: ReviewEvent[];
   validation: Warning[];
+  publishedUrl?: string;
 }
 
 export interface DraftPatch {
@@ -362,6 +363,7 @@ export interface DraftPatch {
 export interface ScheduleRequest {
   plannedAt?: string;
   useNextSlot?: boolean;
+  immediate?: boolean;
   rrule?: string;
   until?: string;
   maxCount?: number;

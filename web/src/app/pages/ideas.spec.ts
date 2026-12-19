@@ -534,3 +534,166 @@ describe('IdeasPage actions', () => {
     expect(loads()).toBe(before);
   });
 });
+
+describe('IdeasPage search, badges and accessibility', () => {
+  const sampleIdeas = [
+    {
+      id: 'i1',
+      title: 'Docker Backup Guide',
+      angle: 'Schnelle Wiederherstellung',
+      notes: 'Compose-Beispiele zeigen',
+      campaignId: 'c1',
+      origin: 'LLM',
+      status: 'NEW',
+      createdAt: '2026-12-07T09:00:00Z',
+    },
+    {
+      id: 'i2',
+      title: 'Wartungsfenster Ankündigung',
+      angle: 'Sonntagmorgen',
+      notes: 'Statusseite verlinken',
+      origin: 'MANUAL',
+      status: 'NEW',
+      createdAt: '2026-12-07T10:00:00Z',
+    },
+  ];
+  const campaigns = [{ id: 'c1', name: 'Winter-Launch', slug: 'winter-launch' }];
+
+  async function setup(ideas = sampleIdeas) {
+    const fake = fakeFetch({
+      'GET /api/ideas': () => jsonResponse(ideas),
+      'GET /api/campaigns': () => jsonResponse(campaigns),
+      'GET /api/platforms': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(IdeasPage);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    const search = () => el.querySelector('#ideas-search') as HTMLInputElement;
+    const type = async (value: string) => {
+      const input = search();
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+    return { fixture, el, search, type };
+  }
+
+  it('links the accept-dialog toggle via aria-labelledby to its visible label', () => {
+    const fake = fakeFetch({});
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        {
+          provide: DIALOG_DATA,
+          useValue: { idea: { id: 'i1', title: 'Idee' }, platforms: [] },
+        },
+        { provide: DialogRef, useValue: { close: () => undefined } },
+      ],
+    });
+    const fixture = TestBed.createComponent(AcceptIdeaDialog);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const toggle = el.querySelector('z-toggle button, z-toggle [role="switch"]')!;
+    const labelledBy = toggle.getAttribute('aria-labelledby');
+    expect(labelledBy).toBeTruthy();
+    const labelEl = el.querySelector(`#${labelledBy}`);
+    expect(labelEl?.textContent).toContain('Zusätzlich Varianten von weiteren Adaptern erzeugen');
+  });
+
+  it('filters ideas instantly by title, angle, notes, campaign, and origin', async () => {
+    const { el, type } = await setup();
+    const rows = () => [...el.querySelectorAll('tbody tr')];
+    const statusText = () => el.querySelector('[role="status"]')?.textContent?.trim();
+
+    expect(rows().length).toBe(2);
+    expect(el.querySelector('[role="search"]')).not.toBeNull();
+
+    await type('winter');
+    expect(rows().length).toBe(1);
+    expect(rows()[0].textContent).toContain('Docker Backup Guide');
+    expect(statusText()).toContain('1 von 2 Ideen');
+
+    await type('statusseite');
+    expect(rows().length).toBe(1);
+    expect(rows()[0].textContent).toContain('Wartungsfenster Ankündigung');
+
+    await type('manuell');
+    expect(rows().length).toBe(1);
+    expect(rows()[0].textContent).toContain('Wartungsfenster Ankündigung');
+
+    await type('llm');
+    expect(rows().length).toBe(1);
+    expect(rows()[0].textContent).toContain('Docker Backup Guide');
+  });
+
+  it('shows a clear empty-filter state and restores focus when clearing the search', async () => {
+    const { fixture, el, search, type } = await setup();
+    await type('unauffindbar');
+    expect(el.querySelector('tbody')).toBeNull();
+    expect(el.textContent).toContain('Keine Treffer für diese Suche');
+    expect(el.textContent).toContain('unauffindbar');
+
+    const focusSpy = vi.spyOn(search(), 'focus');
+    const reset = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Suche zurücksetzen',
+    )!;
+    reset.click();
+    fixture.detectChanges();
+    expect(search().value).toBe('');
+    expect(el.querySelectorAll('tbody tr').length).toBe(2);
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears a non-empty search on Escape inside the search field', async () => {
+    const { fixture, el, search, type } = await setup();
+    await type('docker');
+    expect(el.querySelectorAll('tbody tr').length).toBe(1);
+
+    const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, bubbles: true });
+    search().dispatchEvent(event);
+    fixture.detectChanges();
+    expect(event.defaultPrevented).toBe(true);
+    expect(search().value).toBe('');
+    expect(el.querySelectorAll('tbody tr').length).toBe(2);
+  });
+
+  it('renders origin badges, table accessibility markup, and unique review links', async () => {
+    const { el } = await setup([
+      { ...sampleIdeas[0], status: 'ACCEPTED' },
+      { ...sampleIdeas[1], status: 'ACCEPTED' },
+    ]);
+    const caption = el.querySelector('table caption');
+    expect(caption?.textContent).toContain('Ideen');
+    const headers = [...el.querySelectorAll('thead th')];
+    expect(headers.every((th) => th.getAttribute('scope') === 'col')).toBe(true);
+
+    const badges = [...el.querySelectorAll('tbody z-badge')];
+    expect(
+      badges.some((b) => b.classList.contains('z-badge--info') && b.textContent?.trim() === 'LLM'),
+    ).toBe(true);
+    expect(
+      badges.some(
+        (b) =>
+          b.classList.contains('z-badge') &&
+          !b.classList.contains('z-badge--info') &&
+          !b.classList.contains('z-badge--success') &&
+          !b.classList.contains('z-badge--warning') &&
+          !b.classList.contains('z-badge--danger') &&
+          b.textContent?.trim() === 'Manuell',
+      ),
+    ).toBe(true);
+
+    const links = [...el.querySelectorAll('tbody a')].map((a) => a.textContent?.replace(/\s+/g, ' ').trim());
+    expect(links).toContain('Zur Freigabe für Docker Backup Guide');
+    expect(links).toContain('Zur Freigabe für Wartungsfenster Ankündigung');
+  });
+});

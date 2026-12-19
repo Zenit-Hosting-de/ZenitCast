@@ -110,6 +110,15 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
     ZSelect,
     ZToggle,
   ],
+  styles: [
+    `
+      .src-toggle-row {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2);
+      }
+    `,
+  ],
   template: `
     <z-dialog [title]="data.source ? 'Quelle bearbeiten' : 'Quelle anlegen'">
       <form id="source-form" class="app-form" novalidate (submit)="$event.preventDefault(); save()">
@@ -244,6 +253,7 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
                     type="password"
                     autocomplete="new-password"
                     spellcheck="false"
+                    [attr.aria-describedby]="supportsKey() ? 'src-key-hint' : null"
                     [invalid]="!!keyError()"
                     [value]="accessKey()"
                     (input)="setKey($any($event.target).value)"
@@ -288,17 +298,17 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
             </select>
           </z-select>
         </z-field>
-        <div class="app-row">
-          <z-toggle [formField]="f.enabled" ariaLabel="Aktiv" />
-          <span>Aktiv</span>
+        <div class="src-toggle-row">
+          <z-toggle [formField]="f.enabled" ariaLabelledby="src-enabled-label" />
+          <span id="src-enabled-label">Aktiv</span>
         </div>
-        <div class="app-row">
-          <z-toggle [formField]="f.autoIdeas" ariaLabel="Ideen automatisch erzeugen" />
-          <span>Ideen automatisch erzeugen</span>
+        <div class="src-toggle-row">
+          <z-toggle [formField]="f.autoIdeas" ariaLabelledby="src-auto-ideas-label" />
+          <span id="src-auto-ideas-label">Ideen automatisch erzeugen</span>
         </div>
-        <div class="app-row">
-          <z-toggle [formField]="f.autoApprove" ariaLabel="Auto-Freigabe" />
-          <span>Auto-Freigabe (Entwürfe ohne Prüfung freigeben)</span>
+        <div class="src-toggle-row">
+          <z-toggle [formField]="f.autoApprove" ariaLabelledby="src-auto-approve-label" />
+          <span id="src-auto-approve-label">Auto-Freigabe (Entwürfe ohne Prüfung freigeben)</span>
         </div>
       </form>
       <ng-container zDialogActions>
@@ -546,6 +556,34 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
     ZTooltip,
     Z_MENU,
   ],
+  styles: [
+    `
+      .src-row--selected {
+        background: var(--surface-raised);
+      }
+
+      .src-detail-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+
+      .src-alert-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        margin-block-start: var(--space-2);
+      }
+
+      @media (width < 40rem) {
+        .src-detail-actions {
+          inline-size: 100%;
+          justify-content: flex-start;
+        }
+      }
+    `,
+  ],
   template: `
     <z-page-header
       title="Quellen"
@@ -560,6 +598,33 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
     } @else if (sources.isLoading() && !sources.hasValue()) {
       <app-loading label="Quellen werden geladen" />
     } @else {
+      @if (pollFeedback(); as fb) {
+        <z-alert
+          [attr.role]="fb.kind === 'error' ? 'alert' : 'status'"
+          [status]="fb.kind === 'error' ? 'danger' : 'success'"
+          [title]="fb.title"
+          [icon]="fb.kind === 'error' ? 'error' : 'check_circle'"
+        >
+          {{ fb.message }}
+          <div class="src-alert-actions">
+            @if (fb.kind === 'error' && session.hasRole('EDITOR')) {
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [loading]="polling() === fb.sourceId"
+                [disabled]="polling() === fb.sourceId"
+                (click)="retryPoll(fb.sourceId)"
+              >
+                Erneut abrufen
+              </button>
+            }
+            <button zBtn="ghost" size="sm" type="button" (click)="pollFeedback.set(null)">
+              Schließen
+            </button>
+          </div>
+        </z-alert>
+      }
       <z-panel title="Alle Quellen" headingLevel="2" flush>
         @if ((sources.value() ?? []).length === 0) {
           <z-empty-state title="Noch keine Quelle">
@@ -573,19 +638,22 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
         } @else {
           <z-table-container ariaLabel="Quellen">
             <table zTable>
+              <caption class="z-visually-hidden">
+                Konfigurierte Quellen mit Status und letztem Abruf
+              </caption>
               <thead>
                 <tr>
-                  <th>Name</th>
-                  <th>Typ</th>
-                  <th>Status</th>
-                  <th>Zuletzt abgerufen</th>
-                  <th>Plattformen</th>
-                  <th><span class="z-visually-hidden">Aktionen</span></th>
+                  <th scope="col">Name</th>
+                  <th scope="col">Typ</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Zuletzt abgerufen</th>
+                  <th scope="col">Plattformen</th>
+                  <th scope="col"><span class="z-visually-hidden">Aktionen</span></th>
                 </tr>
               </thead>
               <tbody>
                 @for (s of sources.value(); track s.id) {
-                  <tr>
+                  <tr [class.src-row--selected]="selectedId() === s.id">
                     <td>
                       <button
                         zBtn="ghost"
@@ -612,7 +680,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                         <z-badge status="neutral" dot>Pausiert</z-badge>
                       }
                     </td>
-                    <td class="z-mono">{{ date(s.lastPolledAt) }}</td>
+                    <td class="z-mono">{{ polledDate(s.lastPolledAt) }}</td>
                     <td>{{ platforms(s.targetPlatforms) }}</td>
                     <td>
                       <div class="app-actions app-actions--nowrap">
@@ -665,13 +733,29 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
 
       @if (selected(); as s) {
         <z-panel [title]="'Letzte Einträge: ' + s.name" headingLevel="2" flush>
-          <button zPanelActions zBtn="ghost" size="sm" type="button" (click)="selectedId.set(null)">
-            Schließen
-          </button>
+          <div zPanelActions class="src-detail-actions">
+            @if (session.hasRole('EDITOR')) {
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [loading]="polling() === s.id"
+                [disabled]="polling() === s.id"
+                (click)="poll(s)"
+              >
+                Jetzt abrufen
+              </button>
+            }
+            <button zBtn="ghost" size="sm" type="button" (click)="selectedId.set(null)">
+              Schließen
+            </button>
+          </div>
           @if (s.lastError) {
-            <p class="app-text z-muted app-panel-inset">
-              Letzter Fehler: <span class="z-mono">{{ s.lastError }}</span>
-            </p>
+            <div class="app-panel-inset">
+              <z-alert role="alert" status="danger" title="Letzter Abruf fehlgeschlagen" icon="error">
+                <span class="z-mono">{{ s.lastError }}</span>
+              </z-alert>
+            </div>
           }
           @if (s.contextCount !== undefined) {
             <div class="app-panel-inset">
@@ -699,14 +783,21 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
               <app-load-error [error]="context.error()" (retry)="context.reload()" />
             } @else if (context.isLoading() && !context.hasValue()) {
               <app-loading label="Hintergrundwissen wird geladen" />
-            } @else if ((context.value()?.entries ?? []).length > 0) {
+            } @else if ((context.value()?.entries ?? []).length === 0) {
+              <z-empty-state title="Noch kein Hintergrundwissen">
+                Rufe den Kontext-Feed ab, um aktive Hintergrund-Einträge zu laden.
+              </z-empty-state>
+            } @else {
               <z-table-container ariaLabel="Hintergrundwissen der Quelle">
                 <table zTable>
+                  <caption class="z-visually-hidden">
+                    Hintergrund-Einträge der Quelle {{ s.name }}
+                  </caption>
                   <thead>
                     <tr>
-                      <th>Titel</th>
-                      <th>Gültig bis</th>
-                      <th>Status</th>
+                      <th scope="col">Titel</th>
+                      <th scope="col">Gültig bis</th>
+                      <th scope="col">Status</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -714,7 +805,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                       <tr>
                         <td>
                           @if (e.url) {
-                            <a [href]="e.url" target="_blank" rel="noopener">{{ e.title }}</a>
+                            <a [href]="e.url" target="_blank" rel="noopener noreferrer">{{ e.title }}</a>
                           } @else {
                             {{ e.title }}
                           }
@@ -742,18 +833,33 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
           } @else if (items.isLoading() && !items.hasValue()) {
             <app-loading label="Einträge werden geladen" />
           } @else if ((items.value() ?? []).length === 0) {
-            <z-empty-state title="Keine Einträge"
-              >Rufe die Quelle ab, um Einträge zu laden.</z-empty-state
-            >
+            <z-empty-state title="Keine Einträge">
+              Rufe die Quelle ab, um Einträge zu laden.
+              @if (session.hasRole('EDITOR')) {
+                <button
+                  zEmptyAction
+                  zBtn="secondary"
+                  type="button"
+                  [loading]="polling() === s.id"
+                  [disabled]="polling() === s.id"
+                  (click)="poll(s)"
+                >
+                  Jetzt abrufen
+                </button>
+              }
+            </z-empty-state>
           } @else {
             <z-table-container ariaLabel="Einträge der Quelle">
               <table zTable>
+                <caption class="z-visually-hidden">
+                  Zuletzt abgerufene Einträge der Quelle {{ s.name }}
+                </caption>
                 <thead>
                   <tr>
-                    <th>Titel</th>
-                    <th>Veröffentlicht</th>
+                    <th scope="col">Titel</th>
+                    <th scope="col">Veröffentlicht</th>
                     @if (session.hasRole('EDITOR')) {
-                      <th><span class="z-visually-hidden">Aktionen</span></th>
+                      <th scope="col"><span class="z-visually-hidden">Aktionen</span></th>
                     }
                   </tr>
                 </thead>
@@ -762,7 +868,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                     <tr>
                       <td>
                         @if (item.url) {
-                          <a [href]="item.url" target="_blank" rel="noopener">{{ item.title }}</a>
+                          <a [href]="item.url" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
                         } @else {
                           {{ item.title }}
                         }
@@ -775,6 +881,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                             size="sm"
                             type="button"
                             [loading]="generating() === item.id"
+                            [disabled]="generating() === item.id"
                             (click)="generateIdeas(s, item)"
                           >
                             Ideen erzeugen<span class="z-visually-hidden"> {{ item.title }}</span>
@@ -799,6 +906,12 @@ export class SourcesPage {
   protected readonly session = inject(Session);
 
   protected readonly polling = signal<string | null>(null);
+  protected readonly pollFeedback = signal<{
+    sourceId: string;
+    kind: 'success' | 'error';
+    title: string;
+    message: string;
+  } | null>(null);
   /** The item whose ideas are being requested. */
   protected readonly generating = signal<string | null>(null);
 
@@ -837,6 +950,10 @@ export class SourcesPage {
   protected readonly count = formatNumber;
   protected readonly docRef = CONTEXT_FEED_DOC;
 
+  protected polledDate(value: string | null | undefined): string {
+    return value ? formatDateTime(value) : 'Noch nie';
+  }
+
   protected typeLabel(type: string): string {
     return sourceTypeLabel(this.types.hasValue() ? this.types.value() : null, type);
   }
@@ -873,21 +990,49 @@ export class SourcesPage {
       });
   }
 
+  protected retryPoll(sourceId: string): void {
+    const source = (this.sources.hasValue() ? this.sources.value() : []).find(
+      (s) => s.id === sourceId,
+    );
+    if (source) {
+      void this.poll(source);
+    }
+  }
+
   protected async poll(source: Source): Promise<void> {
+    if (this.polling() === source.id) {
+      return;
+    }
     this.polling.set(source.id);
+    this.pollFeedback.set(null);
     try {
       const result = await this.api.pollSource(source.id);
       const n = result.newItems;
-      this.toast.success(
-        `${formatNumber(n)} ${n === 1 ? 'neuer Eintrag' : 'neue Einträge'} aus ${source.name}`,
-      );
+      const msg =
+        n === 0
+          ? `Keine neuen Einträge in ${source.name} (Stand unverändert).`
+          : `${formatNumber(n)} ${n === 1 ? 'neuer Eintrag' : 'neue Einträge'} aus ${source.name}`;
+      this.pollFeedback.set({
+        sourceId: source.id,
+        kind: 'success',
+        title: 'Abruf abgeschlossen',
+        message: msg,
+      });
+      this.toast.success(msg);
       this.sources.reload();
       if (this.selected()?.id === source.id) {
         this.items.reload();
         this.context.reload();
       }
     } catch (e) {
-      this.toast.error(`Abruf fehlgeschlagen: ${errorMessage(e)}`);
+      const msg = errorMessage(e);
+      this.pollFeedback.set({
+        sourceId: source.id,
+        kind: 'error',
+        title: `Abruf fehlgeschlagen: ${source.name}`,
+        message: msg,
+      });
+      this.toast.error(`Abruf fehlgeschlagen: ${msg}`);
     } finally {
       this.polling.set(null);
     }
@@ -898,6 +1043,9 @@ export class SourcesPage {
    * in the background; the result shows up under Ideen.
    */
   protected async generateIdeas(source: Source, item: SourceItem): Promise<void> {
+    if (this.generating() === item.id) {
+      return;
+    }
     this.generating.set(item.id);
     try {
       await this.api.generateItemIdeas(source.id, item.id);
@@ -926,6 +1074,9 @@ export class SourcesPage {
           await this.api.deleteSource(source.id);
           if (this.selected()?.id === source.id) {
             this.selectedId.set(null);
+          }
+          if (this.pollFeedback()?.sourceId === source.id) {
+            this.pollFeedback.set(null);
           }
           this.toast.success(`Quelle ${source.name} gelöscht`);
           this.sources.reload();

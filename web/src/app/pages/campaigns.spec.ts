@@ -112,8 +112,13 @@ describe('CampaignsPage', () => {
     expect(text).toContain('Winteraktion startet');
     expect(text).toContain('vor 1 Stunde');
     expect(text).toContain('Noch nicht abgerufen');
+    expect(text).toContain('Discord-Kennzahlen');
+    expect(text).toContain('Reaktionen & Threads');
+    expect(text).toContain('/ Reaktionen');
+    expect(text).toContain('/ Threads');
     const tables = el.querySelectorAll('table caption');
     expect([...tables].map((c) => c.textContent?.trim())).toEqual([
+      'Alle Kampagnen',
       'Kennzahlen der Kampagne Winter pro Plattform',
       'Veröffentlichte Posts der Kampagne Winter',
     ]);
@@ -211,6 +216,8 @@ describe('CampaignsPage', () => {
     });
     const text = el.textContent ?? '';
     expect(text).toContain('Aufrufe und Impressionen gemischt');
+    expect(text).not.toContain('Discord-Kennzahlen');
+    expect(text).toContain('Keine veröffentlichten Posts in dieser Ansicht');
     expect(text).not.toContain('Posts 1 bis');
   });
 
@@ -218,6 +225,7 @@ describe('CampaignsPage', () => {
     const el = await setup({ campaign, byPlatform: [], posts: [] });
     expect(el.textContent).toContain('Noch keine Kennzahlen');
     expect(el.textContent).toContain('1 Stunde');
+    expect(el.textContent).toContain('Bot-Konten');
   });
 
   it('saves a slug the server accepts, such as one with an underscore', async () => {
@@ -330,6 +338,22 @@ describe('CampaignsPage', () => {
     finish(jsonResponse(campaign));
     await vi.waitFor(() => expect(ref.close).toHaveBeenCalledWith(campaign));
     expect(ref.disableClose).toBe(false);
+  });
+
+  it('links the active toggle via aria-labelledby to its visible label', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fakeFetch({}).fetch },
+        { provide: DIALOG_DATA, useValue: campaign },
+        { provide: DialogRef, useValue: { close: () => undefined } },
+      ],
+    });
+    const fixture = TestBed.createComponent(CampaignDialog);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const toggle = el.querySelector('z-toggle input[role="switch"]');
+    expect(toggle?.getAttribute('aria-labelledby')).toBe('camp-active-label');
+    expect(el.querySelector('#camp-active-label')?.textContent?.trim()).toBe('Aktiv');
   });
 });
 

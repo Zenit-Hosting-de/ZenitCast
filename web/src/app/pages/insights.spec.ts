@@ -288,6 +288,11 @@ describe('InsightsPage', () => {
       expect(kpi?.textContent).toContain('24.500');
       expect(kpi?.textContent).toContain('1.580');
       expect(kpi?.textContent).toContain('82,4');
+      expect(kpi?.textContent).toContain('Reaktionen');
+      expect(kpi?.textContent).toContain('Threads');
+
+      // Discord note stays hidden when no Discord data is present
+      expect(text).not.toContain('Hinweis zu Discord-Kennzahlen');
 
       // Recommendations
       expect(text).toContain('Empfehlungen („Was am besten funktioniert“)');
@@ -298,6 +303,8 @@ describe('InsightsPage', () => {
       expect(text).toContain('Neue KI-Workflows für Redaktionen');
       expect(text).toContain('openai');
       expect(text).toContain('7,3\u00a0%');
+      const externalLink = el.querySelector('a[href="https://mastodon.example/@zenitcast/1"]');
+      expect(externalLink?.getAttribute('rel')).toBe('noopener noreferrer');
 
       // Media-kind comparison
       expect(text).toContain('Medientyp-Performance');
@@ -424,8 +431,86 @@ describe('InsightsPage', () => {
     });
     const text = el.textContent ?? '';
     expect(text).toContain('Noch keine veröffentlichten Beiträge im gewählten Zeitraum');
+    expect(text).toContain('90 Tage anzeigen');
     expect(text).toContain('Noch keine Autopilot-Läufe');
     expect(text).toContain('Pausiert');
     expect(text).toContain('Auto-Freigabe: An');
+  });
+
+  it('shows Discord engagement labels, note, and filters unsafe external URLs', async () => {
+    const discordReport: PostInsightsReport = {
+      ...sampleReport,
+      topPosts: [
+        {
+          ...sampleReport.topPosts[0],
+          publicationId: 'pub-discord',
+          platform: 'discord',
+          externalUrl: 'javascript:alert(1)',
+          textSnippet: 'Discord Announcement zum Winter-Release',
+          likes: 42,
+          comments: 9,
+          shares: 0,
+          clicks: 0,
+        },
+      ],
+      byPlatform: [
+        {
+          platform: 'discord',
+          posts: 1,
+          impressions: 0,
+          engagements: 51,
+          avgScore: 72.5,
+          avgEngagementRate: 0,
+        },
+      ],
+    };
+    const { el } = await setup({ report: discordReport });
+    const text = el.textContent ?? '';
+    expect(text).toContain('Hinweis zu Discord-Kennzahlen');
+    expect(text).toContain('Reaktionen als Likes');
+    expect(text).toContain('Thread-Nachrichten als Kommentare');
+    expect(text).toContain('/ Reaktionen');
+    expect(text).toContain('/ Threads');
+    expect(text).toContain('Reaktionen & Threads');
+    expect(el.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
+
+  it('shows Discord bot-only empty state and resets filters via action button', async () => {
+    const { fixture, el, requests } = await setup({
+      report: emptyReport,
+      routes: {
+        'GET /api/platforms': () =>
+          jsonResponse([
+            ...samplePlatforms,
+            { id: 'discord', displayName: 'Discord', capabilities: {}, auth: 'bot' },
+          ]),
+      },
+    });
+    const select = el.querySelector('#insights-platform') as HTMLSelectElement;
+    select.value = 'discord';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Hinweis zu Discord-Kennzahlen');
+    expect(el.textContent).toContain('Bot-Konten');
+    expect(el.textContent).toContain('Filter zurücksetzen');
+
+    findButton(el, 'Filter zurücksetzen').click();
+    await settle(fixture);
+
+    const lastCall = requests.filter((r) => r.url.startsWith('/api/insights/posts')).at(-1);
+    expect(lastCall?.url).toContain('days=90');
+    expect(lastCall?.url).not.toContain('platform=');
+  });
+
+  it('links autopilot toggles via aria-labelledby to visible labels', async () => {
+    const { el } = await setup();
+    const toggles = [...el.querySelectorAll('z-toggle input[role="switch"]')];
+    expect(toggles.length).toBe(2);
+    for (const toggle of toggles) {
+      const labelledBy = toggle.getAttribute('aria-labelledby');
+      expect(labelledBy).toBeTruthy();
+      expect(el.querySelector(`#${labelledBy}`)?.textContent?.trim().length).toBeGreaterThan(0);
+    }
   });
 });

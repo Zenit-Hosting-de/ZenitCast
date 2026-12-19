@@ -519,3 +519,83 @@ describe('SchedulePage default slots', () => {
     expect(admin.el.textContent).not.toContain('Standard-Slots');
   });
 });
+
+describe('SchedulePage publication links and errors', () => {
+  it('shows a validated Beitrag öffnen link for published entries and rejects unsafe URLs', async () => {
+    const validEntry = {
+      ...scheduled('pub1', 'DONE'),
+      publication: {
+        id: 'p-1',
+        scheduleEntryId: 'pub1',
+        draftId: 'd-pub1',
+        platform: 'discord',
+        accountId: 'a1',
+        status: 'PUBLISHED' as const,
+        attempts: 1,
+        externalUrl: 'https://discord.com/channels/1/2/3',
+        publishedAt: '2026-12-08T09:05:00Z',
+        createdAt: '2026-12-08T09:00:00Z',
+      },
+    };
+    const unsafeEntry = {
+      ...scheduled('pub2', 'DONE'),
+      publication: {
+        id: 'p-2',
+        scheduleEntryId: 'pub2',
+        draftId: 'd-pub2',
+        platform: 'discord',
+        accountId: 'a1',
+        status: 'PUBLISHED' as const,
+        attempts: 1,
+        externalUrl: 'javascript:alert(1)',
+        createdAt: '2026-12-08T09:00:00Z',
+      },
+    };
+    const { el } = await renderPage('REVIEWER', {
+      'GET /api/schedule': () => jsonResponse([validEntry, unsafeEntry]),
+    });
+    const rows = [...el.querySelectorAll('table[zTable]')[0].querySelectorAll('tbody tr')];
+    const validRow = rows.find((r) => r.textContent?.includes('Text pub1'))!;
+    const openLink = validRow.querySelector('a[href="https://discord.com/channels/1/2/3"]')!;
+    expect(openLink).toBeTruthy();
+    expect(openLink.textContent).toContain('Beitrag öffnen');
+    expect(openLink.getAttribute('target')).toBe('_blank');
+    expect(openLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+    const unsafeRow = rows.find((r) => r.textContent?.includes('Text pub2'))!;
+    expect(unsafeRow.textContent).not.toContain('Beitrag öffnen');
+    expect(unsafeRow.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
+
+  it('shows attempts and lastError clearly for failed publications', async () => {
+    const failedEntry = {
+      ...scheduled('fail1', 'FAILED'),
+      publication: {
+        id: 'p-f',
+        scheduleEntryId: 'fail1',
+        draftId: 'd-fail1',
+        platform: 'discord',
+        accountId: 'a1',
+        status: 'FAILED' as const,
+        attempts: 3,
+        lastError: 'Kanal nicht erreichbar.',
+        createdAt: '2026-12-08T09:00:00Z',
+      },
+    };
+    const { el } = await renderPage('REVIEWER', {
+      'GET /api/schedule': () => jsonResponse([failedEntry]),
+    });
+    const row = el.querySelector('table[zTable] tbody tr')!;
+    expect(row.textContent).toContain('3 Versuche');
+    expect(row.querySelector('[role="note"]')?.textContent?.trim()).toBe('Kanal nicht erreichbar.');
+  });
+
+  it('explains that DUE entries are being sent', async () => {
+    const { el } = await renderPage('REVIEWER', {
+      'GET /api/schedule': () => jsonResponse([scheduled('due1', 'DUE')]),
+    });
+    const row = el.querySelector('table[zTable] tbody tr')!;
+    expect(row.textContent).toContain('Fällig');
+    expect(row.textContent).toContain('Wird gesendet');
+  });
+});

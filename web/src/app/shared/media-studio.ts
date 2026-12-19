@@ -22,6 +22,7 @@ import {
   ZDisclosure,
   ZEmptyState,
   ZField,
+  ZIcon,
   ZInput,
   ZPanel,
   ZSelect,
@@ -224,6 +225,7 @@ function formatFileSize(bytes: number): string {
     ZDisclosure,
     ZEmptyState,
     ZField,
+    ZIcon,
     ZInput,
     ZPanel,
     ZSelect,
@@ -268,6 +270,18 @@ function formatFileSize(bytes: number): string {
       }
       .ms-preview audio {
         width: 100%;
+      }
+      .ms-broken-image {
+        display: grid;
+        gap: var(--space-2);
+        place-items: center;
+        text-align: center;
+        padding: var(--space-4);
+        inline-size: 100%;
+        min-height: 8rem;
+        border: 0.0625rem dashed var(--border);
+        border-radius: var(--radius-sm);
+        color: var(--text-muted);
       }
       .ms-pending {
         display: grid;
@@ -348,6 +362,16 @@ function formatFileSize(bytes: number): string {
         height: 3rem;
         border-radius: var(--radius-sm);
         object-fit: cover;
+      }
+      .ms-source-thumb-fallback {
+        display: grid;
+        place-items: center;
+        width: 3rem;
+        height: 3rem;
+        border: 0.0625rem dashed var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface-raised);
+        color: var(--text-muted);
       }
       .ms-source-row {
         display: flex;
@@ -629,11 +653,23 @@ function formatFileSize(bytes: number): string {
             <z-alert status="info" icon="movie" title="Aus Bild animieren (Image-to-Video)">
               <div class="ms-source-row">
                 @if (src.status === 'ready') {
-                  <img
-                    class="ms-source-thumb"
-                    [src]="mediaUrl(src.id)"
-                    [alt]="src.altText || 'Ausgangsbild'"
-                  />
+                  @if (isImageFailed(src.id)) {
+                    <span
+                      class="ms-source-thumb-fallback"
+                      role="img"
+                      aria-label="Bilddatei nicht mehr verfügbar"
+                      title="Bilddatei nicht mehr verfügbar"
+                    >
+                      <z-icon name="broken_image" size="sm" aria-hidden="true" />
+                    </span>
+                  } @else {
+                    <img
+                      class="ms-source-thumb"
+                      [src]="mediaUrl(src.id)"
+                      [alt]="src.altText || 'Ausgangsbild'"
+                      (error)="markImageFailed(src.id)"
+                    />
+                  }
                 }
                 <span>
                   Ausgangsbild:
@@ -1102,11 +1138,15 @@ function formatFileSize(bytes: number): string {
               size="sm"
               type="button"
               [loading]="mediaRes.isLoading()"
-              (click)="mediaRes.reload()"
+              (click)="reloadMedia()"
             >
               Aktualisieren
             </button>
           </div>
+          <p class="app-text z-subtle">
+            Hinweis: Das erste fertige Medium wird für die Veröffentlichung automatisch ausgewählt.
+            Über „Für Post verwenden“ kannst du die Auswahl jederzeit anpassen.
+          </p>
           <p class="z-visually-hidden" role="status">{{ statusAnnouncement() }}</p>
 
           @if (mediaRes.error()) {
@@ -1128,11 +1168,23 @@ function formatFileSize(bytes: number): string {
                   <div class="ms-preview">
                     @if (a.status === 'ready') {
                       @if (a.kind === 'image') {
-                        <img
-                          [src]="mediaUrl(a.id)"
-                          [alt]="a.altText || 'Generiertes Bild ohne Alt-Text'"
-                          loading="lazy"
-                        />
+                        @if (isImageFailed(a.id)) {
+                          <div
+                            class="ms-broken-image"
+                            role="img"
+                            aria-label="Bilddatei nicht mehr verfügbar"
+                          >
+                            <z-icon name="broken_image" aria-hidden="true" />
+                            <span class="app-text">Bilddatei nicht mehr verfügbar</span>
+                          </div>
+                        } @else {
+                          <img
+                            [src]="mediaUrl(a.id)"
+                            [alt]="a.altText || 'Generiertes Bild ohne Alt-Text'"
+                            loading="lazy"
+                            (error)="markImageFailed(a.id)"
+                          />
+                        }
                       } @else if (a.kind === 'video') {
                         <video
                           controls
@@ -1219,6 +1271,13 @@ function formatFileSize(bytes: number): string {
                     <z-badge [status]="statusBadge(a.status).badge" dot>{{
                       statusBadge(a.status).label
                     }}</z-badge>
+                    @if (a.status === 'ready') {
+                      @if (a.selected) {
+                        <z-badge status="success" dot>Wird mitgesendet</z-badge>
+                      } @else {
+                        <z-badge status="neutral">Nicht ausgewählt</z-badge>
+                      }
+                    }
                     <z-badge status="neutral">{{ kindLabel(a.kind) }}</z-badge>
                     <z-badge status="neutral">{{ sourceLabel(a.source) }}</z-badge>
                     @if (a.costHint) {
@@ -1412,7 +1471,7 @@ function formatFileSize(bytes: number): string {
                     <p class="app-text">
                       <strong>Alt-Text:</strong> {{ a.altText || '–' }}
                     </p>
-                    @if (a.selected) {
+                    @if (a.status !== 'ready' && a.selected) {
                       <z-badge status="success" dot>Für Post ausgewählt</z-badge>
                     }
                   }
@@ -1496,6 +1555,7 @@ export class MediaStudio {
   // Per-asset inline Alt-Text drafts and standalone mux audio selections
   private readonly altDrafts = signal<Record<string, string>>({});
   private readonly muxAudioSelections = signal<Record<string, string>>({});
+  protected readonly failedImageIds = signal<Set<string>>(new Set());
 
   private dragDepth = 0;
   private lastPendingCount = 0;
@@ -2497,6 +2557,13 @@ export class MediaStudio {
           if (this.attachAudioAssetId() === asset.id) {
             this.attachAudioAssetId.set('');
           }
+          if (this.failedImageIds().has(asset.id)) {
+            this.failedImageIds.update((prev) => {
+              const next = new Set(prev);
+              next.delete(asset.id);
+              return next;
+            });
+          }
           this.toast.success('Medium gelöscht');
           this.mediaRes.reload();
           this.mediaChanged.emit();
@@ -2510,6 +2577,23 @@ export class MediaStudio {
 
   protected mediaUrl(id: string): string {
     return this.api.mediaUrl(id);
+  }
+  protected isImageFailed(id: string): boolean {
+    return this.failedImageIds().has(id);
+  }
+  protected markImageFailed(id: string): void {
+    this.failedImageIds.update((prev) => {
+      if (prev.has(id)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }
+  protected reloadMedia(): void {
+    this.failedImageIds.set(new Set());
+    this.mediaRes.reload();
   }
   protected statusBadge(s: string) {
     return statusOf(MEDIA_STATUS, s);

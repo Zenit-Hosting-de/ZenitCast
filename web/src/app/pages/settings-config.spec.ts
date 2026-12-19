@@ -300,4 +300,56 @@ describe('SettingsConfig', () => {
     expect(el.querySelector('#cfg-json')).not.toBeNull();
     expect(modeBtn('Nur JSON').getAttribute('aria-pressed')).toBe('true');
   });
+
+  it('provides quick document buttons and history filtering', async () => {
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('llm', 3, { a: 1 }), doc('platforms', 1, {})]),
+      'GET /api/config/llm/history': () =>
+        jsonResponse([
+          { key: 'llm', version: 3, changedBy: 'eva', changedAt: NOW, comment: 'Rate limit' },
+          { key: 'llm', version: 2, changedBy: 'admin', changedAt: NOW, comment: 'Initial' },
+        ]),
+      'GET /api/config/platforms/history': () => jsonResponse([]),
+      'GET /api/config/llm/schema': () => jsonResponse({}),
+      'GET /api/config/platforms/schema': () => jsonResponse({}),
+    });
+    TestBed.configureTestingModule({ providers: [{ provide: FETCH, useValue: fake.fetch }] });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+
+    const quickNav = el.querySelector('.cfg-quick-nav')!;
+    const llmBtn = [...quickNav.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'LLM-Adapter',
+    ) as HTMLButtonElement;
+    const platformsBtn = [...quickNav.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Plattformen',
+    ) as HTMLButtonElement;
+    expect(llmBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(platformsBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Filter history entries.
+    const histFilter = el.querySelector('#cfg-history-filter') as HTMLInputElement;
+    histFilter.value = 'Rate limit';
+    histFilter.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.querySelectorAll('tbody tr').length).toBe(1);
+    expect(el.textContent).toContain('1 von 2 Versionen');
+
+    // Unsaved edits disable switching to another document via quick buttons.
+    const ta = el.querySelector('#cfg-json') as HTMLTextAreaElement;
+    ta.value = '{"a": 99}';
+    ta.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(platformsBtn.disabled).toBe(true);
+    expect(llmBtn.disabled).toBe(false);
+
+    // Discard and switch via quick button; history filter resets.
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Verwerfen')!.click();
+    await settle(fixture);
+    platformsBtn.click();
+    await settle(fixture);
+    expect(platformsBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(el.querySelector('h2')?.textContent?.trim()).toBe('Plattformen');
+  });
 });

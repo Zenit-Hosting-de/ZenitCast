@@ -143,6 +143,27 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
         align-items: center;
         justify-content: space-between;
       }
+
+      .cfg-quick-nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+
+      .cfg-history-filter {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-3);
+        align-items: end;
+        justify-content: space-between;
+      }
+
+      .cfg-history-filter > z-field {
+        flex: 1 1 24ch;
+        min-inline-size: 0;
+        max-inline-size: 38ch;
+      }
     `,
   ],
   template: `
@@ -177,6 +198,23 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
             }
           </div>
         </div>
+
+        @if ((resourceValue(docs) ?? []).length > 1) {
+          <div class="cfg-quick-nav" role="group" aria-label="Dokument schnell wählen">
+            @for (d of resourceValue(docs) ?? []; track d.key) {
+              <button
+                [zBtn]="d.key === key() ? 'primary' : 'secondary'"
+                size="sm"
+                type="button"
+                [attr.aria-pressed]="d.key === key()"
+                [disabled]="dirty() && d.key !== key()"
+                (click)="key.set(d.key)"
+              >
+                {{ shortLabel(d.key) }}
+              </button>
+            }
+          </div>
+        }
 
         @if (conflict()) {
           <z-alert
@@ -319,46 +357,83 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 >Jede Änderung legt eine Version an.</z-empty-state
               >
             } @else {
-              <z-table-container ariaLabel="Historie">
-                <table zTable>
-                  <thead>
-                    <tr>
-                      <th>Version</th>
-                      <th>Geändert</th>
-                      <th>Von</th>
-                      <th>Kommentar</th>
-                      <th><span class="z-visually-hidden">Aktionen</span></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (h of resourceValue(history) ?? []; track h.version) {
+              @if ((resourceValue(history) ?? []).length > 1) {
+                <div class="app-panel-inset">
+                  <div class="cfg-history-filter">
+                    <z-field label="Historie filtern" for="cfg-history-filter">
+                      <input
+                        zInput
+                        type="search"
+                        id="cfg-history-filter"
+                        placeholder="Version, Person oder Kommentar…"
+                        [value]="historyQuery()"
+                        (input)="historyQuery.set($any($event.target).value)"
+                      />
+                    </z-field>
+                    <div class="z-cluster">
+                      <span class="z-subtle" role="status" aria-live="polite">{{
+                        historyCountLabel()
+                      }}</span>
+                      @if (hasHistoryQuery()) {
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          (click)="historyQuery.set('')"
+                        >
+                          Filter zurücksetzen
+                        </button>
+                      }
+                    </div>
+                  </div>
+                </div>
+              }
+              @if (filteredHistory().length === 0) {
+                <z-empty-state [title]="'Keine Versionen für „' + historyQuery().trim() + '“'">
+                  Passe den Suchbegriff an oder setze den Filter zurück.
+                </z-empty-state>
+              } @else {
+                <z-table-container ariaLabel="Historie">
+                  <table zTable>
+                    <thead>
                       <tr>
-                        <td class="z-mono">{{ h.version }}</td>
-                        <td class="z-mono">{{ date(h.changedAt) }}</td>
-                        <td>{{ h.changedBy }}</td>
-                        <td>{{ h.comment || '–' }}</td>
-                        <td>
-                          @if (h.version !== doc.version) {
-                            <div class="app-actions">
-                              <button
-                                zBtn="ghost"
-                                size="sm"
-                                type="button"
-                                [disabled]="dirty()"
-                                (click)="restore(doc, h)"
-                              >
-                                Wiederherstellen<span class="z-visually-hidden">
-                                  Version {{ h.version }}</span
-                                >
-                              </button>
-                            </div>
-                          }
-                        </td>
+                        <th scope="col">Version</th>
+                        <th scope="col">Geändert</th>
+                        <th scope="col">Von</th>
+                        <th scope="col">Kommentar</th>
+                        <th scope="col"><span class="z-visually-hidden">Aktionen</span></th>
                       </tr>
-                    }
-                  </tbody>
-                </table>
-              </z-table-container>
+                    </thead>
+                    <tbody>
+                      @for (h of filteredHistory(); track h.version) {
+                        <tr>
+                          <td class="z-mono">{{ h.version }}</td>
+                          <td class="z-mono">{{ date(h.changedAt) }}</td>
+                          <td>{{ h.changedBy }}</td>
+                          <td>{{ h.comment || '–' }}</td>
+                          <td>
+                            @if (h.version !== doc.version) {
+                              <div class="app-actions">
+                                <button
+                                  zBtn="ghost"
+                                  size="sm"
+                                  type="button"
+                                  [disabled]="dirty()"
+                                  (click)="restore(doc, h)"
+                                >
+                                  Wiederherstellen<span class="z-visually-hidden">
+                                    Version {{ h.version }}</span
+                                  >
+                                </button>
+                              </div>
+                            }
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </z-table-container>
+              }
             }
           </z-panel>
         }
@@ -412,6 +487,32 @@ export class SettingsConfig {
     source: () => this.key(),
     computation: () => '',
   });
+  protected readonly historyQuery = linkedSignal<string, string>({
+    source: () => this.key(),
+    computation: () => '',
+  });
+  protected readonly hasHistoryQuery = computed(() => this.historyQuery().trim().length > 0);
+  protected readonly filteredHistory = computed(() => {
+    const all = resourceValue(this.history) ?? [];
+    const q = this.historyQuery().trim().toLowerCase();
+    if (!q) {
+      return all;
+    }
+    return all.filter(
+      (h) =>
+        String(h.version).includes(q) ||
+        h.changedBy.toLowerCase().includes(q) ||
+        (h.comment ?? '').toLowerCase().includes(q) ||
+        this.date(h.changedAt).toLowerCase().includes(q),
+    );
+  });
+  protected readonly historyCountLabel = computed(() => {
+    const total = (resourceValue(this.history) ?? []).length;
+    if (this.hasHistoryQuery()) {
+      return `${this.filteredHistory().length} von ${total} Versionen`;
+    }
+    return total === 1 ? '1 Version' : `${total} Versionen`;
+  });
   protected readonly viewModeOptions = VIEW_MODE_OPTIONS;
   protected readonly viewMode = signal<ConfigViewMode>('both');
   protected readonly viewModeAnnouncement = signal('');
@@ -445,6 +546,10 @@ export class SettingsConfig {
   protected optionLabel(key: string): string {
     const meta = configDocMeta(key);
     return meta.label === key ? key : `${meta.label} (${key})`;
+  }
+
+  protected shortLabel(key: string): string {
+    return configDocMeta(key).label;
   }
 
   protected setViewMode(mode: string): void {

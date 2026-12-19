@@ -156,20 +156,31 @@ interface ActiveSession {
         }
       </z-panel>
     } @else {
-      @if (isAdmin() && noneUp()) {
-        <z-alert status="info" icon="info" title="Noch ist kein Adapter bereit.">
-          Klick zuerst bei einem Adapter auf Installieren und danach auf Anmelden (oder hinterlege
-          ein Token). Sobald die Prüfung „Bereit“ meldet, schreibt ZenitCast Ideen und Entwürfe.
-        </z-alert>
+      @if (noneUp()) {
+        @if (isAdmin()) {
+          <z-alert status="info" icon="info" title="Noch ist kein Adapter bereit.">
+            Klick zuerst bei einem Adapter auf Installieren und danach auf Anmelden (oder hinterlege
+            ein Token). Sobald die Prüfung „Bereit“ meldet, schreibt ZenitCast Ideen und Entwürfe.
+          </z-alert>
+        } @else {
+          <z-alert status="info" icon="info" title="Noch ist kein Adapter bereit.">
+            Bitte einen Admin, einen LLM-Adapter zu installieren und anzumelden. Sobald mindestens
+            ein Adapter „Bereit“ meldet, schreibt ZenitCast Ideen und Entwürfe.
+          </z-alert>
+        }
       }
+      <p class="app-text z-subtle" role="status" aria-live="polite">
+        {{ readinessSummary() }}
+      </p>
       <div class="app-columns">
         @for (a of adapters.value(); track a.id) {
           <z-panel [title]="a.displayName" headingLevel="2">
             <div class="app-content">
               <div class="z-cluster">
-                <z-badge [status]="health(a).badge" dot>{{ health(a).label }}</z-badge>
                 @if (!a.enabled) {
-                  <z-badge status="neutral">Deaktiviert</z-badge>
+                  <z-badge status="neutral" dot>Deaktiviert</z-badge>
+                } @else {
+                  <z-badge [status]="health(a).badge" dot>{{ health(a).label }}</z-badge>
                 }
               </div>
               <dl class="app-facts">
@@ -181,7 +192,15 @@ interface ActiveSession {
                 <dd class="z-mono">{{ a.state.installedVersion || '–' }}</dd>
                 <dt>Zuletzt geprüft</dt>
                 <dd class="z-mono">{{ date(a.state.lastProbeAt) }}</dd>
-                @if (a.state.health === 'NOT_LOGGED_IN' || a.state.health === 'UNREACHABLE') {
+                @if (!a.enabled) {
+                  <dt>Letzter Prüfstatus</dt>
+                  <dd>{{ health(a).label }}</dd>
+                }
+                @if (
+                  a.state.health === 'NOT_LOGGED_IN' ||
+                  a.state.health === 'UNREACHABLE' ||
+                  (a.state.health === 'PAUSED' && a.state.lastProbeMessage)
+                ) {
                   <dt>Letzte Prüfung</dt>
                   <dd>{{ a.state.lastProbeMessage || '–' }}</dd>
                 }
@@ -431,7 +450,13 @@ interface ActiveSession {
                 </select>
               </z-select>
             </z-field>
+            @if (hasCallFilter()) {
+              <button zBtn="ghost" size="sm" type="button" (click)="resetCallFilters()">
+                Filter zurücksetzen
+              </button>
+            }
           </div>
+          <span class="z-subtle" role="status" aria-live="polite">{{ callCountLabel() }}</span>
           @if (calls.error()) {
             <app-load-error [error]="calls.error()" (retry)="calls.reload()" />
           } @else if (calls.isLoading() && callList().length === 0) {
@@ -505,10 +530,22 @@ export class LlmPage {
 
   protected readonly isAdmin = this.session.isAdmin;
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
-  /** Adapters exist, but none of them is UP. */
+  /** Adapters exist, but none of them is enabled and UP. */
+  protected readonly readyCount = computed(() => {
+    const list = this.adapters.hasValue() ? this.adapters.value() : [];
+    return list.filter((a) => a.enabled && a.state.health === 'UP').length;
+  });
   protected readonly noneUp = computed(() => {
     const list = this.adapters.hasValue() ? this.adapters.value() : [];
-    return list.length > 0 && !list.some((a) => a.state.health === 'UP');
+    return list.length > 0 && this.readyCount() === 0;
+  });
+  protected readonly readinessSummary = computed(() => {
+    const list = this.adapters.hasValue() ? this.adapters.value() : [];
+    const total = list.length;
+    const ready = this.readyCount();
+    const disabled = list.filter((a) => !a.enabled).length;
+    const base = `${ready} von ${total} Adaptern bereit`;
+    return disabled > 0 ? `${base} (${disabled} deaktiviert)` : base;
   });
   protected readonly active = signal<ActiveSession | null>(null);
   protected readonly probing = signal<string | null>(null);
@@ -526,6 +563,16 @@ export class LlmPage {
   }));
   protected readonly callAdapter = signal('');
   protected readonly callStatus = signal('');
+  protected readonly hasCallFilter = computed(
+    () => Boolean(this.callAdapter() || this.callStatus()),
+  );
+  protected readonly callCountLabel = computed(() => {
+    const count = this.callList().length;
+    if (this.calls.isLoading() && count === 0) {
+      return '';
+    }
+    return count === 1 ? '1 Aufruf angezeigt' : `${formatNumber(count)} Aufrufe angezeigt`;
+  });
   private readonly callBefore = signal<{ createdAt: string; id: string } | undefined>(undefined);
   private readonly olderPages = signal<LLMCall[]>([]);
 
@@ -598,6 +645,13 @@ export class LlmPage {
     this.olderPages.set([]);
     this.callBefore.set(undefined);
     (kind === 'adapter' ? this.callAdapter : this.callStatus).set(value);
+  }
+
+  protected resetCallFilters(): void {
+    this.olderPages.set([]);
+    this.callBefore.set(undefined);
+    this.callAdapter.set('');
+    this.callStatus.set('');
   }
 
   protected olderCalls(): void {

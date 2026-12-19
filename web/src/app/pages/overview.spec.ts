@@ -201,4 +201,112 @@ describe('OverviewPage', () => {
       [...el.querySelectorAll('button')].some((b) => b.textContent?.includes('Erneut versuchen')),
     ).toBe(true);
   });
+
+  it('shows quick-action links with dynamic count hints', async () => {
+    const el = await setup(() =>
+      jsonResponse({
+        ...fresh,
+        pendingReview: 2,
+        scheduled: 1,
+        accountsConnected: 3,
+        newIdeas: 1,
+      }),
+    );
+    const nav = el.querySelector('nav[aria-label="Schnellzugriff"]');
+    expect(nav).toBeTruthy();
+    const links = [...(nav?.querySelectorAll('a') ?? [])];
+    expect(links.map((a) => a.getAttribute('href'))).toEqual([
+      '/review',
+      '/schedule',
+      '/accounts',
+      '/ideas',
+    ]);
+    const text = nav?.textContent ?? '';
+    expect(text).toContain('Review öffnen');
+    expect(text).toContain('2 Entwürfe offen');
+    expect(text).toContain('Zeitplan');
+    expect(text).toContain('1 Post geplant');
+    expect(text).toContain('Discord-Bot & Konten');
+    expect(text).toContain('3 Konten verbunden');
+    expect(text).toContain('Ideen');
+    expect(text).toContain('1 neue Idee');
+  });
+
+  it('adapts publication empty state action based on connected accounts', async () => {
+    const noAccounts = await setup(() =>
+      jsonResponse({
+        pendingReview: 0,
+        scheduled: 0,
+        failed: 0,
+        scheduledNext: [],
+        adapters: [],
+        recentPublications: [],
+        accountsConnected: 0,
+      }),
+    );
+    const pubPanelEmpty = [...noAccounts.querySelectorAll('z-panel')].find((p) =>
+      p.textContent?.includes('Letzte Veröffentlichungen'),
+    );
+    expect(pubPanelEmpty?.querySelector('a[href="/accounts"]')?.textContent).toContain(
+      'Discord-Bot & Konten',
+    );
+    const nextPanel = [...noAccounts.querySelectorAll('z-panel')].find((p) =>
+      p.textContent?.includes('Nächste Posts'),
+    );
+    expect(nextPanel?.querySelector('a[href="/schedule"]')).toBeTruthy();
+    expect(nextPanel?.querySelector('a[href="/review"]')).toBeTruthy();
+
+    TestBed.resetTestingModule();
+    const withAccounts = await setup(() =>
+      jsonResponse({
+        pendingReview: 0,
+        scheduled: 0,
+        failed: 0,
+        scheduledNext: [],
+        adapters: [],
+        recentPublications: [],
+        accountsConnected: 2,
+      }),
+    );
+    const pubPanelReady = [...withAccounts.querySelectorAll('z-panel')].find((p) =>
+      p.textContent?.includes('Letzte Veröffentlichungen'),
+    );
+    expect(pubPanelReady?.querySelector('a[href="/review"]')?.textContent).toContain(
+      'Review öffnen',
+    );
+  });
+
+  it('renders only http(s) publication links with safe rel attributes', async () => {
+    const el = await setup(() =>
+      jsonResponse({
+        ...fresh,
+        recentPublications: [
+          {
+            id: 'p1',
+            platform: 'discord',
+            status: 'PUBLISHED',
+            externalUrl: 'https://discord.com/channels/1/2/3',
+            publishedAt: inHours(-1),
+            createdAt: inHours(-1),
+          },
+          {
+            id: 'p2',
+            platform: 'x',
+            status: 'PUBLISHED',
+            externalUrl: 'javascript:alert(1)',
+            publishedAt: inHours(-2),
+            createdAt: inHours(-2),
+          },
+        ],
+      }),
+    );
+    const pubPanel = [...el.querySelectorAll('z-panel')].find((p) =>
+      p.textContent?.includes('Letzte Veröffentlichungen'),
+    );
+    const anchors = [...(pubPanel?.querySelectorAll('table a') ?? [])];
+    expect(anchors.length).toBe(1);
+    expect(anchors[0].getAttribute('href')).toBe('https://discord.com/channels/1/2/3');
+    expect(anchors[0].getAttribute('target')).toBe('_blank');
+    expect(anchors[0].getAttribute('rel')).toBe('noopener noreferrer');
+  });
 });

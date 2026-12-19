@@ -841,6 +841,18 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
               }
             </z-alert>
 
+            @if (s.backend === 'local') {
+              <z-alert
+                status="info"
+                icon="info"
+                title="Hinweis für Kubernetes: Persistenter Speicher empfohlen"
+              >
+                Derzeit ist lokaler Speicher aktiv. In Kubernetes empfiehlt sich S3-kompatibler
+                Object Storage (oder <span class="z-mono">app.persistence.enabled=true</span> in
+                Helm), damit erzeugte Medien bei Pod-Neustarts erhalten bleiben.
+              </z-alert>
+            }
+
             @if (storageProbe(); as probe) {
               <z-alert
                 [status]="probe.ok ? 'success' : 'warning'"

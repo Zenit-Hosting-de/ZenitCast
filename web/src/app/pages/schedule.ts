@@ -50,6 +50,19 @@ const DAY = 24 * 60 * 60 * 1000;
  */
 export const SCHEDULE_LIMIT = 1000;
 
+function safeExternalUrl(raw: string | undefined): string | null {
+  const value = (raw ?? '').trim();
+  if (!value) {
+    return null;
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 interface SlotDialogData {
   platforms: PlatformInfo[];
 }
@@ -191,6 +204,36 @@ export class SlotDialog {
     ZTableContainer,
     ZToggle,
   ],
+  styles: [
+    `
+      .sched-pub {
+        display: grid;
+        gap: var(--space-1);
+        justify-items: start;
+      }
+
+      .sched-pub__head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .sched-pub__error {
+        margin: 0;
+        max-width: var(--measure);
+        padding: var(--space-1) var(--space-2);
+        border-radius: var(--radius-sm);
+        background: var(--danger-subtle);
+        color: var(--danger);
+        overflow-wrap: anywhere;
+      }
+
+      .sched-pub__meta {
+        color: var(--text-subtle);
+      }
+    `,
+  ],
   template: `
     <z-page-header
       title="Termine"
@@ -292,32 +335,58 @@ export class SlotDialog {
                       <z-badge [status]="scheduleStatus(e.status).badge" dot>{{
                         scheduleStatus(e.status).label
                       }}</z-badge>
+                      @if (e.status === 'DUE') {
+                        <div class="z-subtle">Wird gesendet</div>
+                      }
                     </td>
                     <td>
                       @if (e.publication; as p) {
-                        <z-badge [status]="publicationStatus(p.status).badge">{{
-                          publicationStatus(p.status).label
-                        }}</z-badge>
-                        @if (p.externalUrl) {
-                          <a [href]="p.externalUrl" target="_blank" rel="noopener"
-                            >Ansehen<span class="z-visually-hidden">
-                              {{ rowName(e) }} (öffnet den Post in neuem Tab)</span
-                            ></a
-                          >
-                        }
-                        @if (p.lastError) {
-                          <div class="z-muted">{{ p.lastError }}</div>
-                        }
+                        <div class="sched-pub">
+                          <div class="sched-pub__head">
+                            <z-badge [status]="publicationStatus(p.status).badge">{{
+                              publicationStatus(p.status).label
+                            }}</z-badge>
+                            @if (safeUrl(p.externalUrl); as url) {
+                              <a
+                                zBtn="secondary"
+                                size="sm"
+                                [href]="url"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                Beitrag öffnen <span aria-hidden="true">↗</span
+                                ><span class="z-visually-hidden">
+                                  {{ rowName(e) }} (öffnet in neuem Tab)</span
+                                >
+                              </a>
+                            }
+                          </div>
+                          @if (p.publishedAt) {
+                            <div class="sched-pub__meta z-mono">{{ date(p.publishedAt) }}</div>
+                          } @else if (p.status === 'FAILED' && p.attempts > 0) {
+                            <div class="sched-pub__meta">
+                              {{ p.attempts === 1 ? '1 Versuch' : p.attempts + ' Versuche' }}
+                            </div>
+                          } @else if (p.attempts > 1) {
+                            <div class="sched-pub__meta">{{ p.attempts }} Versuche</div>
+                          }
+                          @if (p.lastError) {
+                            <div class="sched-pub__error" role="note">{{ p.lastError }}</div>
+                          }
+                        </div>
                       } @else if (e.status === 'FAILED') {
                         <!-- Failed before a publication existed (e.g. platform disabled,
                              account missing): the reason is in the draft's history. -->
-                        <div class="z-muted">
-                          Nicht an die Plattform gesendet. Den Grund zeigt der
-                          <a [routerLink]="['/review', e.draftId]"
-                            >Verlauf des Entwurfs<span class="z-visually-hidden">
-                              {{ rowName(e) }}</span
-                            ></a
-                          >.
+                        <div class="sched-pub">
+                          <div class="sched-pub__error">Nicht an die Plattform gesendet.</div>
+                          <div class="z-muted">
+                            Den Grund zeigt der
+                            <a [routerLink]="['/review', e.draftId]"
+                              >Verlauf des Entwurfs<span class="z-visually-hidden">
+                                {{ rowName(e) }}</span
+                              ></a
+                            >.
+                          </div>
                         </div>
                       } @else {
                         <span class="z-subtle">–</span>
@@ -523,6 +592,7 @@ export class SchedulePage {
   protected readonly date = formatDateTime;
   protected readonly platformLabel = platformName;
   protected readonly excerpt = excerpt;
+  protected readonly safeUrl = safeExternalUrl;
   protected scheduleStatus(s: string) {
     return statusOf(SCHEDULE_STATUS, s);
   }

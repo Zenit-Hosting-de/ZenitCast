@@ -21,7 +21,7 @@ export interface ScheduleDialogData {
   draft: PlatformDraft;
 }
 
-/** Plan an approved draft: next free slot or a fixed time, optionally repeating. */
+/** Plan an approved draft: immediately, next free slot or a fixed time, optionally repeating. */
 @Component({
   selector: 'app-schedule-dialog',
   imports: [
@@ -44,12 +44,21 @@ export interface ScheduleDialogData {
         (submit)="$event.preventDefault(); save()"
       >
         @if (error()) {
-          <z-alert role="alert" status="danger" title="Nicht eingeplant" icon="error">{{
-            error()
-          }}</z-alert>
+          <z-alert
+            role="alert"
+            status="danger"
+            [title]="mode() === 'now' ? 'Nicht veröffentlicht' : 'Nicht eingeplant'"
+            icon="error"
+            >{{ error() }}</z-alert
+          >
         }
         <z-segment [options]="modes" [(value)]="mode" ariaLabel="Zeitpunkt" />
-        @if (mode() === 'slot') {
+        @if (mode() === 'now') {
+          <p class="app-text z-muted">
+            Der Beitrag wird sofort zur Veröffentlichung eingereiht (in der Regel innerhalb weniger
+            Sekunden).
+          </p>
+        } @else if (mode() === 'slot') {
           <p class="app-text z-muted">
             @if (nextSlot()) {
               Nächster freier Zeitslot: <span class="z-mono">{{ nextSlot() }}</span>
@@ -75,47 +84,49 @@ export interface ScheduleDialogData {
             <app-date-preview id="sched-at-preview" [value]="at()" />
           </z-field>
         }
-        <z-field label="Wiederholung" for="sched-rrule">
-          <z-select>
-            <select
-              id="sched-rrule"
-              [value]="rrule()"
-              (change)="rrule.set($any($event.target).value)"
-            >
-              <option value="">Keine</option>
-              <option value="FREQ=DAILY">Täglich</option>
-              <option value="FREQ=WEEKLY">Wöchentlich</option>
-              <option value="FREQ=WEEKLY;INTERVAL=2">Alle zwei Wochen</option>
-              <option value="FREQ=MONTHLY">Monatlich</option>
-            </select>
-          </z-select>
-        </z-field>
-        @if (rrule()) {
-          <div class="app-row">
-            <z-field label="Wiederholen bis" for="sched-until">
-              <input
-                zInput
-                mono
-                id="sched-until"
-                type="datetime-local"
-                aria-describedby="sched-until-preview"
-                [value]="until()"
-                (input)="until.set($any($event.target).value)"
-              />
-              <app-date-preview id="sched-until-preview" [value]="until()" />
-            </z-field>
-            <z-field label="Höchstens so oft" for="sched-count">
-              <input
-                zInput
-                mono
-                id="sched-count"
-                type="number"
-                min="1"
-                [value]="maxCount()"
-                (input)="maxCount.set($any($event.target).value)"
-              />
-            </z-field>
-          </div>
+        @if (mode() !== 'now') {
+          <z-field label="Wiederholung" for="sched-rrule">
+            <z-select>
+              <select
+                id="sched-rrule"
+                [value]="rrule()"
+                (change)="rrule.set($any($event.target).value)"
+              >
+                <option value="">Keine</option>
+                <option value="FREQ=DAILY">Täglich</option>
+                <option value="FREQ=WEEKLY">Wöchentlich</option>
+                <option value="FREQ=WEEKLY;INTERVAL=2">Alle zwei Wochen</option>
+                <option value="FREQ=MONTHLY">Monatlich</option>
+              </select>
+            </z-select>
+          </z-field>
+          @if (rrule()) {
+            <div class="app-row">
+              <z-field label="Wiederholen bis" for="sched-until">
+                <input
+                  zInput
+                  mono
+                  id="sched-until"
+                  type="datetime-local"
+                  aria-describedby="sched-until-preview"
+                  [value]="until()"
+                  (input)="until.set($any($event.target).value)"
+                />
+                <app-date-preview id="sched-until-preview" [value]="until()" />
+              </z-field>
+              <z-field label="Höchstens so oft" for="sched-count">
+                <input
+                  zInput
+                  mono
+                  id="sched-count"
+                  type="number"
+                  min="1"
+                  [value]="maxCount()"
+                  (input)="maxCount.set($any($event.target).value)"
+                />
+              </z-field>
+            </div>
+          }
         }
       </form>
       <ng-container zDialogActions>
@@ -123,7 +134,7 @@ export interface ScheduleDialogData {
           Abbrechen
         </button>
         <button zBtn="primary" type="submit" form="schedule-form" [loading]="busy()">
-          Einplanen
+          {{ mode() === 'now' ? 'Jetzt veröffentlichen' : 'Einplanen' }}
         </button>
       </ng-container>
     </z-dialog>
@@ -135,6 +146,7 @@ export class ScheduleDialog {
   private readonly api = inject(Api);
 
   protected readonly modes: ZSegmentOption[] = [
+    { value: 'now', label: 'Sofort' },
     { value: 'slot', label: 'Nächster Zeitslot' },
     { value: 'fixed', label: 'Fester Zeitpunkt' },
   ];
@@ -165,8 +177,10 @@ export class ScheduleDialog {
     if (this.busy()) {
       return;
     }
-    const body: ScheduleRequest = {};
-    if (this.mode() === 'slot') {
+    const body: ScheduleRequest & { immediate?: boolean } = {};
+    if (this.mode() === 'now') {
+      body.immediate = true;
+    } else if (this.mode() === 'slot') {
       body.useNextSlot = true;
     } else {
       const plannedAt = fromLocalInput(this.at());
@@ -181,7 +195,7 @@ export class ScheduleDialog {
       body.plannedAt = plannedAt;
     }
     this.atError.set('');
-    if (this.rrule()) {
+    if (this.mode() !== 'now' && this.rrule()) {
       body.rrule = this.rrule();
       const until = fromLocalInput(this.until());
       if (until) {

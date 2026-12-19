@@ -317,6 +317,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
       .studio-step-card {
         display: grid;
         gap: var(--space-3);
+        min-inline-size: 0;
         padding: var(--space-4);
         background: var(--surface-raised);
         border: thin solid var(--border);
@@ -442,12 +443,14 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
 
       .studio-req-grid {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--space-4);
       }
 
       .studio-req-card {
         display: grid;
         gap: var(--space-3);
+        min-inline-size: 0;
         padding: var(--space-4);
         background: var(--surface-raised);
         border: thin solid var(--border);
@@ -492,6 +495,22 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
 
       .studio-provider-name {
         font-weight: 600;
+      }
+
+      @media (width < 40rem) {
+        .studio-limit-select,
+        .studio-color-input {
+          max-inline-size: none;
+          inline-size: 100%;
+        }
+
+        .studio-copy-row {
+          align-items: stretch;
+        }
+
+        .studio-copy-row > button {
+          justify-content: center;
+        }
       }
     `,
   ],
@@ -586,7 +605,15 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                         }
                       </div>
                       <div class="z-cluster">
-                        <button zBtn="secondary" size="sm" type="button" (click)="jumpToStep(step)">
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [attr.aria-label]="
+                            step.title + ': ' + (step.status === 'ready' ? 'Ansehen' : 'Einrichten')
+                          "
+                          (click)="jumpToStep(step)"
+                        >
                           {{ step.status === 'ready' ? 'Ansehen' : 'Einrichten' }}
                         </button>
                       </div>
@@ -651,7 +678,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                               [value]="acc.id"
                               [checked]="selectedAccountId() === acc.id"
                               [disabled]="!canImport()"
-                              (change)="selectedAccountId.set(acc.id)"
+                              (change)="selectImportAccount(acc.id)"
                             />
                             <span>
                               <strong>{{ acc.displayName }}</strong>
@@ -731,7 +758,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                         rows="5"
                         [value]="manualCaptions()"
                         [disabled]="!canImport()"
-                        (input)="manualCaptions.set($any($event.target).value)"
+                        (input)="updateManualCaptions($any($event.target).value)"
                         placeholder="Willkommen zum neuen Release! #zenitcast #cloud"
                       ></textarea>
                     </z-field>
@@ -768,6 +795,17 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                   novalidate
                   (submit)="$event.preventDefault(); saveStyle()"
                 >
+                  @if (styleSaveError()) {
+                    <z-alert
+                      role="alert"
+                      status="danger"
+                      icon="error"
+                      title="Markenstil nicht gespeichert"
+                    >
+                      {{ styleSaveError() }}
+                    </z-alert>
+                  }
+
                   <div class="z-cluster">
                     @if (hasUnsavedStylePreview()) {
                       <z-badge status="warning" dot>Vorschau (noch nicht gespeichert)</z-badge>
@@ -822,13 +860,15 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                             label="Farbe hinzufügen (Hex)"
                             for="style-add-color"
                             class="studio-color-input"
+                            [error]="colorError()"
                           >
                             <input
                               zInput
                               mono
                               id="style-add-color"
+                              [invalid]="!!colorError()"
                               [value]="newColorHex()"
-                              (input)="newColorHex.set($any($event.target).value)"
+                              (input)="updateNewColorHex($any($event.target).value)"
                               placeholder="#E11D48"
                             />
                           </z-field>
@@ -1029,9 +1069,12 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                                 </td>
                                 <td class="studio-snippet">
                                   @if (sample.permalink) {
-                                    <a [href]="sample.permalink" target="_blank" rel="noopener">{{
-                                      sample.captionPreview || '(ohne Text)'
-                                    }}</a>
+                                    <a
+                                      [href]="sample.permalink"
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      >{{ sample.captionPreview || '(ohne Text)' }}</a
+                                    >
                                   } @else {
                                     {{ sample.captionPreview || '(ohne Text)' }}
                                   }
@@ -1111,6 +1154,9 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
           <div class="app-content">
             <div class="z-cluster">
               <z-badge status="info">Version {{ num(sd.version) }}</z-badge>
+              @if (settingsDirty()) {
+                <z-badge status="warning" dot>Ungespeicherte Änderungen</z-badge>
+              }
               @if (isAdmin()) {
                 <button zBtn="secondary" size="sm" type="button" (click)="loadOptimalDefaults()">
                   Optimal-Standard laden
@@ -1184,6 +1230,16 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
               novalidate
               (submit)="$event.preventDefault(); saveSettings()"
             >
+              @if (settingsError()) {
+                <z-alert
+                  role="alert"
+                  status="danger"
+                  icon="error"
+                  title="Konfiguration nicht gespeichert"
+                >
+                  {{ settingsError() }}
+                </z-alert>
+              }
 
             <z-panel title="S3 Object Storage &amp; 60-Tage-Aufbewahrung" headingLevel="2">
               <div class="app-form">
@@ -1658,6 +1714,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                               zBtn="secondary"
                               size="sm"
                               type="button"
+                              [attr.aria-label]="'Callback-URL für ' + req.name + ' kopieren'"
                               (click)="copyText(req.callbackUrl, 'Callback-URL')"
                             >
                               Kopieren
@@ -1680,6 +1737,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                               zBtn="secondary"
                               size="sm"
                               type="button"
+                              [attr.aria-label]="'OAuth-Scopes für ' + req.name + ' kopieren'"
                               (click)="copyText(req.scopes.join(' '), 'OAuth-Scopes')"
                             >
                               Scopes kopieren
@@ -1733,6 +1791,8 @@ export class StudioPage implements OnInit {
   protected readonly manualCaptions = signal('');
   protected readonly importing = signal(false);
   protected readonly importError = signal('');
+  protected readonly styleSaveError = signal('');
+  protected readonly colorError = signal('');
   protected readonly styleDraft = signal<BrandStyleProfile | null>(null);
   protected readonly hasUnsavedStylePreview = signal(false);
   protected readonly newColorHex = signal('');
@@ -1742,6 +1802,8 @@ export class StudioPage implements OnInit {
 
   // Settings form state
   protected readonly settingsForm = signal<SettingsFormState>(DEFAULT_SETTINGS_FORM);
+  protected readonly settingsDirty = signal(false);
+  protected readonly settingsError = signal('');
   protected readonly savingSettings = signal(false);
 
   // Direct media provider toggle state
@@ -1832,6 +1894,7 @@ export class StudioPage implements OnInit {
       }
       this.providerOverrides.set({});
       this.settingsForm.set(formFromConfig(sd.config));
+      this.settingsDirty.set(false);
     });
   }
 
@@ -1850,9 +1913,32 @@ export class StudioPage implements OnInit {
 
   protected reloadAll(): void {
     this.providerError.set('');
+    this.importError.set('');
+    this.styleSaveError.set('');
+    this.settingsError.set('');
+    this.colorError.set('');
     this.guideRes.reload();
     this.styleRes.reload();
     this.settingsRes.reload();
+  }
+
+  protected selectImportAccount(id: string): void {
+    this.selectedAccountId.set(id);
+    this.importError.set('');
+  }
+
+  protected updateManualCaptions(value: string): void {
+    this.manualCaptions.set(value);
+    if (this.importError()) {
+      this.importError.set('');
+    }
+  }
+
+  protected updateNewColorHex(value: string): void {
+    this.newColorHex.set(value);
+    if (this.colorError()) {
+      this.colorError.set('');
+    }
   }
 
   protected stepBadge(status: SetupGuideStepStatus): { label: string; badge: BadgeStatus } {
@@ -1972,9 +2058,12 @@ export class StudioPage implements OnInit {
   protected addColor(): void {
     const normalized = this.newColorHex().trim().toUpperCase();
     if (!HEX_COLOR_RE.test(normalized)) {
-      this.toast.error('Bitte einen gültigen Hex-Farbcode im Format #RRGGBB eingeben.');
+      const msg = 'Bitte einen gültigen Hex-Farbcode im Format #RRGGBB eingeben.';
+      this.colorError.set(msg);
+      this.toast.error(msg);
       return;
     }
+    this.colorError.set('');
     this.styleDraft.update((cur) => {
       if (!cur) {
         return cur;
@@ -1999,6 +2088,7 @@ export class StudioPage implements OnInit {
       return;
     }
     this.savingStyle.set(true);
+    this.styleSaveError.set('');
     try {
       const res = await this.api.saveMediaStyle({
         profile: draft,
@@ -2012,7 +2102,9 @@ export class StudioPage implements OnInit {
       this.guideRes.reload();
       this.settingsRes.reload();
     } catch (err) {
-      this.toast.error(actionErrorMessage(err));
+      const msg = actionErrorMessage(err);
+      this.styleSaveError.set(msg);
+      this.toast.error(msg);
     } finally {
       this.savingStyle.set(false);
     }
@@ -2023,12 +2115,14 @@ export class StudioPage implements OnInit {
     value: SettingsFormState[K],
   ): void {
     this.settingsForm.update((cur) => ({ ...cur, [field]: value }));
+    this.settingsDirty.set(true);
   }
 
   protected updateSettingsNumber<K extends keyof SettingsFormState>(field: K, raw: string): void {
     const parsed = Number(raw);
     if (!Number.isNaN(parsed)) {
       this.settingsForm.update((cur) => ({ ...cur, [field]: parsed }));
+      this.settingsDirty.set(true);
     }
   }
 
@@ -2042,6 +2136,7 @@ export class StudioPage implements OnInit {
         autopilotAutoApprove: false,
         autopilotAutoSchedule: false,
       }));
+      this.settingsDirty.set(true);
       return;
     }
     if (this.isAutonomousMode()) {
@@ -2071,6 +2166,7 @@ export class StudioPage implements OnInit {
           autopilotAutoApprove: true,
           autopilotAutoSchedule: true,
         }));
+        this.settingsDirty.set(true);
       });
   }
 
@@ -2140,6 +2236,8 @@ export class StudioPage implements OnInit {
       return;
     }
     this.settingsForm.set(formFromConfig(sd.optimalDefaults));
+    this.settingsDirty.set(true);
+    this.settingsError.set('');
     this.toast.success('Optimal-Standardwerte in das Formular geladen. Jetzt speichern zum Übernehmen.');
   }
 
@@ -2149,6 +2247,7 @@ export class StudioPage implements OnInit {
       return;
     }
     this.savingSettings.set(true);
+    this.settingsError.set('');
     try {
       const nextConfig = mergeFormIntoConfig(sd.config, this.settingsForm());
       const res = await this.api.saveMediaSettings({
@@ -2156,17 +2255,21 @@ export class StudioPage implements OnInit {
         config: nextConfig,
         comment: 'Über Stil & Autonomie gespeichert',
       });
+      this.settingsDirty.set(false);
       this.toast.success(`Optimal-Konfiguration gespeichert (Version ${res.version}).`);
       this.settingsRes.reload();
       this.guideRes.reload();
     } catch (err) {
       if (err instanceof ApiError && (err.status === 409 || err.code === 'version_conflict')) {
-        this.toast.error(
-          'Die Konfiguration wurde inzwischen von jemand anderem geändert. Die aktuellen Werte werden neu geladen.',
-        );
+        const msg =
+          'Die Konfiguration wurde inzwischen von jemand anderem geändert. Die aktuellen Werte werden neu geladen.';
+        this.settingsError.set(msg);
+        this.toast.error(msg);
         this.settingsRes.reload();
       } else {
-        this.toast.error(actionErrorMessage(err));
+        const msg = actionErrorMessage(err);
+        this.settingsError.set(msg);
+        this.toast.error(msg);
       }
     } finally {
       this.savingSettings.set(false);

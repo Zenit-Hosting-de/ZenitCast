@@ -47,6 +47,7 @@ async function setup(
   options: {
     variants?: PlatformDraft[];
     validation?: unknown[];
+    publishedUrl?: string;
     routes?: Record<string, Responder>;
     providers?: Provider[];
     user?: User;
@@ -62,6 +63,7 @@ async function setup(
         variants,
         events: [],
         validation: options.validation ?? [],
+        ...(options.publishedUrl !== undefined ? { publishedUrl: options.publishedUrl } : {}),
       }),
     'GET /api/drafts': () => jsonResponse(variants),
     'GET /api/platforms': () =>
@@ -949,5 +951,123 @@ describe('ReviewEditorPage save', () => {
     await settle(fixture);
     expect(el.querySelector('textarea')?.value).toBe('Ungespeicherter Text');
     expect(requests.filter((r) => r.method === 'GET' && r.url === '/api/drafts/d1').length).toBe(3);
+  });
+
+  it('shows a success alert with validated external link when publishedUrl is present', async () => {
+    const { el } = await setup(draft({ status: 'PUBLISHED' }), {
+      publishedUrl: 'https://discord.com/channels/123/456/789',
+    });
+    const alert = el.querySelector('[data-testid="published-alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.getAttribute('status')).toBe('success');
+    const link = alert?.querySelector('a') as HTMLAnchorElement | null;
+    expect(link).not.toBeNull();
+    expect(link?.textContent).toContain('Auf Plattform öffnen ↗');
+    expect(link?.getAttribute('href')).toBe('https://discord.com/channels/123/456/789');
+    expect(link?.getAttribute('target')).toBe('_blank');
+    expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('hides the published alert when publishedUrl uses an unsafe protocol', async () => {
+    const { el } = await setup(draft({ status: 'PUBLISHED' }), {
+      publishedUrl: 'javascript:alert(1)',
+    });
+    expect(el.querySelector('[data-testid="published-alert"]')).toBeNull();
+  });
+
+  it('saves dirty drafts on Ctrl+S and blocks reviewers from shortcut save', async () => {
+    const mocks = actionMocks();
+    const main = draft({});
+    const { fixture, requests } = await setup(main, {
+      providers: mocks.providers,
+      routes: { 'PATCH /api/drafts/d1': () => jsonResponse({ ...main, version: 2 }) },
+    });
+    await type(fixture, 'Per Shortcut');
+    const ctrlS = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true });
+    document.dispatchEvent(ctrlS);
+    await settle(fixture);
+    expect(ctrlS.defaultPrevented).toBe(true);
+    expect(patches(requests).length).toBe(1);
+
+    TestBed.resetTestingModule();
+    const reviewerRun = await setup(main, {
+      user: reviewer,
+      routes: { 'PATCH /api/drafts/d1': () => jsonResponse({ ...main, version: 2 }) },
+    });
+    await type(reviewerRun.fixture, 'Reviewer Text');
+    const blocked = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true });
+    document.dispatchEvent(blocked);
+    await settle(reviewerRun.fixture);
+    expect(blocked.defaultPrevented).toBe(false);
+    expect(patches(reviewerRun.requests).length).toBe(0);
+  });
+
+  it('labels Discord bot accounts with channel and legacy webhooks distinctly and saves selection', async () => {
+    const main = draft({ platform: 'discord', accountId: 'acc-hook', text: 'Hallo Discord' });
+    const { fixture, el, requests } = await setup(main, {
+      routes: {
+        'GET /api/accounts': () =>
+          jsonResponse([
+            {
+              id: 'acc-bot',
+              platform: 'discord',
+              displayName: 'Zenit Server',
+              settings: { guildId: 'g1', channelId: 'c1', channelName: 'news', channelType: 'text' },
+              status: 'connected',
+              createdAt: NOW,
+            },
+            {
+              id: 'acc-hook',
+              platform: 'discord',
+              displayName: 'Alter Kanal',
+              settings: {},
+              status: 'connected',
+              createdAt: NOW,
+            },
+          ]),
+        'GET /api/drafts/d1/media': () => jsonResponse({ items: [] }),
+        'GET /api/discord/bot/status': () => jsonResponse({ configured: true, interactionsConfigured: false }),
+        'PATCH /api/drafts/d1': () => jsonResponse({ ...main, accountId: 'acc-bot', version: 2 }),
+      },
+    });
+    const select = el.querySelector('[data-testid="draft-account-select"]') as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    const labels = [...select.options].map((o) => o.textContent?.trim());
+    expect(labels).toEqual([
+      'Zenit Server (Bot · #news)',
+      'Alter Kanal (Webhook · Legacy)',
+    ]);
+
+    select.value = 'acc-bot';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    button(el, 'Speichern').click();
+    await settle(fixture);
+    const saved = patches(requests);
+    expect(saved.length).toBe(1);
+    expect(JSON.parse(String(saved[0].body))).toEqual(
+      expect.objectContaining({ accountId: 'acc-bot', version: 1 }),
+    );
+  });
+
+  it('refreshes Discord media when MediaStudio emits mediaChanged', async () => {
+    const main = draft({ platform: 'discord', text: 'Hallo Discord' });
+    const { fixture, requests } = await setup(main, {
+      routes: {
+        'GET /api/accounts': () => jsonResponse([]),
+        'GET /api/drafts/d1/media': () => jsonResponse({ items: [] }),
+        'GET /api/discord/bot/status': () => jsonResponse({ configured: false, interactionsConfigured: false }),
+      },
+    });
+    const initialMediaCalls = requests.filter(
+      (r) => r.method === 'GET' && r.url === '/api/drafts/d1/media',
+    ).length;
+    const studioDe = fixture.debugElement.query(By.css('app-media-studio'));
+    studioDe.triggerEventHandler('mediaChanged', undefined);
+    await settle(fixture);
+    const afterMediaCalls = requests.filter(
+      (r) => r.method === 'GET' && r.url === '/api/drafts/d1/media',
+    ).length;
+    expect(afterMediaCalls).toBe(initialMediaCalls + 1);
   });
 });

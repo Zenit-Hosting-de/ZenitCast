@@ -149,4 +149,158 @@ describe('ReviewListPage', () => {
     await settle();
     expect(requests.some((r) => r.url.includes('status=PUBLISHED'))).toBe(true);
   });
+
+  it('filters drafts instantly by title, excerpt, platform, adapter, and variant state', async () => {
+    const { el, fixture } = await setup(() =>
+      jsonResponse({
+        items: [
+          row({
+            id: 'd1',
+            platform: 'bluesky',
+            adapter: 'claude',
+            selected: true,
+            ideaTitle: 'Docker Backup',
+            excerpt: 'Kurz erklärt wie Backups laufen.',
+          }),
+          row({
+            id: 'd2',
+            platform: 'mastodon',
+            adapter: 'codex',
+            selected: false,
+            ideaTitle: 'Wartungsfenster',
+            excerpt: 'Sonntag von 03:00 bis 04:00 Uhr.',
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+    const search = el.querySelector('#review-search') as HTMLInputElement;
+    const type = (value: string) => {
+      search.value = value;
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+    const rows = () => [...el.querySelectorAll('tbody tr')];
+    const statusText = () => el.querySelector('[role="status"]')?.textContent?.trim();
+
+    expect(el.querySelector('[role="search"]')).not.toBeNull();
+    expect(rows().length).toBe(2);
+
+    type('bluesky');
+    expect(rows().length).toBe(1);
+    expect(rows()[0].textContent).toContain('Docker Backup');
+    expect(statusText()).toContain('1 von 2 Entwürfen');
+
+    type('codex');
+    expect(rows().length).toBe(1);
+    expect(rows()[0].textContent).toContain('Wartungsfenster');
+
+    type('alternative');
+    expect(rows().length).toBe(1);
+    expect(rows()[0].textContent).toContain('Wartungsfenster');
+
+    type('03:00');
+    expect(rows().length).toBe(1);
+    expect(rows()[0].textContent).toContain('Wartungsfenster');
+  });
+
+  it('shows an empty-filter state with reset focus restoration and Escape clear', async () => {
+    const { el, fixture } = await setup(() =>
+      jsonResponse({ items: [row({ ideaTitle: 'Release Notes' })], hasMore: false }),
+    );
+    const search = el.querySelector('#review-search') as HTMLInputElement;
+    search.value = 'nichts';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    expect(el.querySelector('tbody')).toBeNull();
+    expect(el.textContent).toContain('Keine Treffer für diese Suche');
+    expect(el.textContent).toContain('nichts');
+
+    const focusSpy = vi.spyOn(search, 'focus');
+    const reset = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Suche zurücksetzen',
+    )!;
+    reset.click();
+    fixture.detectChanges();
+    expect(search.value).toBe('');
+    expect(el.querySelectorAll('tbody tr').length).toBe(1);
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+
+    search.value = 'release';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, bubbles: true });
+    search.dispatchEvent(esc);
+    fixture.detectChanges();
+    expect(esc.defaultPrevented).toBe(true);
+    expect(search.value).toBe('');
+  });
+
+  it('offers resetting the platform filter when no drafts match the chosen platform', async () => {
+    const fake = fakeFetch({
+      'GET /api/platforms': () =>
+        jsonResponse([{ id: 'bluesky', displayName: 'Bluesky', capabilities: {}, auth: 'app' }]),
+      'GET /api/drafts': (req) =>
+        req.url.includes('platform=bluesky')
+          ? jsonResponse({ items: [], hasMore: false })
+          : jsonResponse({ items: [row({})], hasMore: false }),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(ReviewListPage);
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    const select = el.querySelector('#review-platform') as HTMLSelectElement;
+    select.value = 'bluesky';
+    select.dispatchEvent(new Event('change'));
+    await settle();
+
+    const reset = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Alle Plattformen anzeigen',
+    )!;
+    expect(reset).toBeDefined();
+    reset.click();
+    await settle();
+    expect(select.value).toBe('');
+    expect(el.querySelectorAll('tbody tr').length).toBe(1);
+  });
+
+  it('renders platform badges, grouped warning badges, and accessible table semantics', async () => {
+    const { el } = await setup(() =>
+      jsonResponse({
+        items: [
+          row({
+            id: 'd1',
+            platform: 'mastodon',
+            variantNo: 2,
+            overLimit: true,
+            warningCount: 1,
+            ideaTitle: 'Update Post',
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+    expect(el.querySelector('table caption')?.textContent).toContain('Entwürfe');
+    const headers = [...el.querySelectorAll('thead th')];
+    expect(headers.every((th) => th.getAttribute('scope') === 'col')).toBe(true);
+
+    const platformBadge = el.querySelector('tbody td:nth-child(2) z-badge[status="neutral"]');
+    expect(platformBadge?.textContent?.trim()).toBe('Mastodon');
+
+    const warningsCell = el.querySelector('tbody td:nth-child(5)');
+    expect(warningsCell?.querySelector('z-badge[status="danger"]')?.textContent).toContain('Zu lang');
+    expect(warningsCell?.querySelector('z-badge[status="warning"]')?.textContent).toContain('1 Hinweis');
+
+    const linkText = el.querySelector('tbody a')?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(linkText).toBe('Update Post (Mastodon, Variante 2)');
+  });
 });

@@ -875,4 +875,79 @@ describe('MediaStudio', () => {
       });
     }
   });
+
+  it('shows Wird mitgesendet / Nicht ausgewählt badges on ready assets and auto-select hint', async () => {
+    const items = [
+      readyImage({ id: 'img-sel', altText: 'Ausgewählt', selected: true, sortOrder: 0 }),
+      readyImage({ id: 'img-unsel', altText: 'Abgewählt', selected: false, sortOrder: 1 }),
+      readyImage({ id: 'img-pending', altText: 'Wartet', status: 'queued', selected: false, sortOrder: 2 }),
+    ];
+    const { el } = await setup({ items });
+    expect(el.textContent).toContain(
+      'Das erste fertige Medium wird für die Veröffentlichung automatisch ausgewählt',
+    );
+    const cards = [...el.querySelectorAll('.ms-card')];
+    expect(cards.length).toBe(3);
+
+    const selBadge = [...cards[0].querySelectorAll('z-badge')].find((b) =>
+      b.textContent?.includes('Wird mitgesendet'),
+    );
+    expect(selBadge).toBeTruthy();
+    expect(selBadge?.classList.contains('z-badge--success')).toBe(true);
+    expect(cards[0].textContent).not.toContain('Nicht ausgewählt');
+
+    const unselBadge = [...cards[1].querySelectorAll('z-badge')].find((b) =>
+      b.textContent?.includes('Nicht ausgewählt'),
+    );
+    expect(unselBadge).toBeTruthy();
+    expect(unselBadge?.classList.contains('z-badge')).toBe(true);
+    expect(unselBadge?.classList.contains('z-badge--success')).toBe(false);
+    expect(unselBadge?.classList.contains('z-badge--warning')).toBe(false);
+    expect(unselBadge?.classList.contains('z-badge--danger')).toBe(false);
+    expect(unselBadge?.classList.contains('z-badge--info')).toBe(false);
+    expect(cards[1].textContent).not.toContain('Wird mitgesendet');
+
+    expect(cards[2].textContent).not.toContain('Wird mitgesendet');
+    expect(cards[2].textContent).not.toContain('Nicht ausgewählt');
+
+    // Reviewer mode also shows the clear badges without duplicating "Für Post ausgewählt"
+    TestBed.resetTestingModule();
+    const rev = await setup({ items: [items[0], items[1]], user: reviewer });
+    const revCards = [...rev.el.querySelectorAll('.ms-card')];
+    expect(revCards[0].textContent).toContain('Wird mitgesendet');
+    expect(revCards[0].textContent).not.toContain('Für Post ausgewählt');
+    expect(revCards[1].textContent).toContain('Nicht ausgewählt');
+  });
+
+  it('replaces broken images with an accessible fallback and retries on Aktualisieren', async () => {
+    const { fixture, el } = await setup({
+      items: [readyImage({ id: 'img-broken', altText: 'Fehlendes Bild' })],
+    });
+    const img = el.querySelector('.ms-preview img') as HTMLImageElement;
+    expect(img).not.toBeNull();
+
+    img.dispatchEvent(new Event('error'));
+    await settle(fixture);
+
+    expect(el.querySelector('.ms-preview img')).toBeNull();
+    const fallback = el.querySelector('.ms-broken-image') as HTMLElement;
+    expect(fallback).not.toBeNull();
+    expect(fallback.getAttribute('role')).toBe('img');
+    expect(fallback.getAttribute('aria-label')).toBe('Bilddatei nicht mehr verfügbar');
+    expect(fallback.textContent).toContain('Bilddatei nicht mehr verfügbar');
+
+    // Switching to Image-to-Video reuses the fallback for the source thumbnail
+    findButton(el, 'Aus Bild animieren (Image-to-Video)').click();
+    await settle(fixture);
+    expect(el.querySelector('img.ms-source-thumb')).toBeNull();
+    const thumbFallback = el.querySelector('.ms-source-thumb-fallback') as HTMLElement;
+    expect(thumbFallback).not.toBeNull();
+    expect(thumbFallback.getAttribute('aria-label')).toBe('Bilddatei nicht mehr verfügbar');
+
+    // Clicking Aktualisieren clears failed IDs and retries rendering the <img>
+    findButton(el, 'Aktualisieren').click();
+    await settle(fixture);
+    expect(el.querySelector('.ms-preview img')).not.toBeNull();
+    expect(el.querySelector('.ms-broken-image')).toBeNull();
+  });
 });

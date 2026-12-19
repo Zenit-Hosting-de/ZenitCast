@@ -71,6 +71,15 @@ export function slugify(text: string): string {
     ZInput,
     ZToggle,
   ],
+  styles: [
+    `
+      .campaigns-toggle-row {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2);
+      }
+    `,
+  ],
   template: `
     <z-dialog [title]="data ? 'Kampagne bearbeiten' : 'Kampagne anlegen'">
       <form id="camp-form" class="app-form" novalidate (submit)="$event.preventDefault(); save()">
@@ -117,9 +126,9 @@ export function slugify(text: string): string {
             <app-date-preview id="camp-end-preview" [value]="model().endsAt" />
           </z-field>
         </div>
-        <div class="app-row">
-          <z-toggle [formField]="f.active" ariaLabel="Aktiv" />
-          <span>Aktiv</span>
+        <div class="campaigns-toggle-row">
+          <z-toggle [formField]="f.active" ariaLabelledby="camp-active-label" />
+          <span id="camp-active-label">Aktiv</span>
         </div>
       </form>
       <ng-container zDialogActions>
@@ -227,6 +236,53 @@ export const REPORT_PAGE = 50;
     ZTable,
     ZTableContainer,
   ],
+  styles: [
+    `
+      .campaigns-name {
+        white-space: normal;
+        min-inline-size: 16ch;
+        overflow-wrap: anywhere;
+      }
+
+      .campaigns-period {
+        white-space: nowrap;
+      }
+
+      .campaigns-col-sub {
+        display: block;
+        font-weight: 400;
+        color: var(--text-muted);
+      }
+
+      .campaigns-platform-note {
+        margin-block-start: var(--space-1);
+        color: var(--text-muted);
+        white-space: normal;
+      }
+
+      .campaigns-alerts {
+        display: grid;
+        gap: var(--space-3);
+      }
+
+      .campaigns-post-snippet {
+        white-space: normal;
+        min-inline-size: 20ch;
+        max-inline-size: 44ch;
+        overflow-wrap: anywhere;
+      }
+
+      .campaigns-pagination {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-3);
+        padding: var(--space-3) var(--space-4);
+        border-block-start: thin solid var(--border);
+      }
+    `,
+  ],
   template: `
     <z-page-header title="Kampagnen" sub="Der Slug einer Kampagne ist der Wert von utm_campaign.">
       @if (canEdit()) {
@@ -251,21 +307,24 @@ export const REPORT_PAGE = 50;
         } @else {
           <z-table-container ariaLabel="Kampagnen">
             <table zTable>
+              <caption class="z-visually-hidden">
+                Alle Kampagnen
+              </caption>
               <thead>
                 <tr>
-                  <th>Name</th>
-                  <th>Slug</th>
-                  <th>Zeitraum</th>
-                  <th>Status</th>
-                  <th><span class="z-visually-hidden">Aktionen</span></th>
+                  <th scope="col">Name</th>
+                  <th scope="col">Slug</th>
+                  <th scope="col">Zeitraum</th>
+                  <th scope="col">Status</th>
+                  <th scope="col"><span class="z-visually-hidden">Aktionen</span></th>
                 </tr>
               </thead>
               <tbody>
                 @for (c of campaigns.value(); track c.id) {
                   <tr>
-                    <td>{{ c.name }}</td>
+                    <th scope="row" class="campaigns-name">{{ c.name }}</th>
                     <td class="z-mono">{{ c.slug }}</td>
-                    <td class="z-mono">{{ period(c) }}</td>
+                    <td class="z-mono campaigns-period">{{ period(c) }}</td>
                     <td>
                       <z-badge [status]="phase(c).badge" dot>{{ phase(c).label }}</z-badge>
                     </td>
@@ -323,13 +382,14 @@ export const REPORT_PAGE = 50;
               <z-metric
                 label="Interaktionen"
                 [value]="num(totals().interactions)"
-                sub="Likes, Shares, Kommentare"
+                sub="Likes / Reaktionen, Shares, Kommentare / Threads"
               />
             </z-metrics>
             @if (r.byPlatform.length === 0) {
               <z-empty-state title="Noch keine Kennzahlen">
                 Kennzahlen erscheinen, sobald Posts dieser Kampagne veröffentlicht sind. ZenitCast
-                ruft sie 1 Stunde, 24 Stunden und 7 Tage nach der Veröffentlichung ab.
+                ruft sie 1 Stunde, 24 Stunden und 7 Tage nach der Veröffentlichung ab. Bei Discord
+                werden Kennzahlen nur über Bot-Konten erfasst (Webhooks liefern keine Messwerte).
               </z-empty-state>
             } @else {
               <z-table-container ariaLabel="Kennzahlen pro Plattform">
@@ -349,15 +409,28 @@ export const REPORT_PAGE = 50;
                       <th scope="col" zNum>Anteil</th>
                       <th scope="col" zNum>Klicks</th>
                       <th scope="col" zNum>Klickrate</th>
-                      <th scope="col" zNum>Likes</th>
+                      <th scope="col" zNum>
+                        Likes
+                        <span class="campaigns-col-sub caption">/ Reaktionen</span>
+                      </th>
                       <th scope="col" zNum>Shares</th>
-                      <th scope="col" zNum>Kommentare</th>
+                      <th scope="col" zNum>
+                        Kommentare
+                        <span class="campaigns-col-sub caption">/ Threads</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
                     @for (p of r.byPlatform; track p.platform) {
                       <tr>
-                        <th scope="row">{{ platformLabel(p.platform) }}</th>
+                        <th scope="row">
+                          {{ platformLabel(p.platform) }}
+                          @if (p.platform === 'discord') {
+                            <div class="caption campaigns-platform-note">
+                              Reaktionen &amp; Threads
+                            </div>
+                          }
+                        </th>
                         <td class="z-mono" zNum>{{ num(p.posts) }}</td>
                         <td class="z-mono" zNum>{{ num(p.impressions) }}</td>
                         <td class="z-mono" zNum>
@@ -373,15 +446,30 @@ export const REPORT_PAGE = 50;
                   </tbody>
                 </table>
               </z-table-container>
-              @if (mixedImpressions().length > 0) {
-                <z-alert status="info" title="Aufrufe und Impressionen gemischt">
-                  Meta zählt Aufrufe statt Impressionen. Bei
-                  {{ mixedImpressions().join(', ') }} enthält die Summe beide Werte. Sie sind nicht
-                  direkt vergleichbar.
-                </z-alert>
+              @if (hasDiscord() || mixedImpressions().length > 0) {
+                <div class="app-panel-inset campaigns-alerts">
+                  @if (hasDiscord()) {
+                    <z-alert status="info" icon="info" title="Discord-Kennzahlen">
+                      Bei Discord zählen Reaktionen als Likes und Thread-Nachrichten als Kommentare.
+                      Impressionen, Klicks und Shares liefert Discord nicht; Kennzahlen werden nur
+                      für Bot-Konten abgerufen (nicht für Webhooks).
+                    </z-alert>
+                  }
+                  @if (mixedImpressions().length > 0) {
+                    <z-alert status="info" icon="info" title="Aufrufe und Impressionen gemischt">
+                      Meta zählt Aufrufe statt Impressionen. Bei
+                      {{ mixedImpressions().join(', ') }} enthält die Summe beide Werte. Sie sind
+                      nicht direkt vergleichbar.
+                    </z-alert>
+                  }
+                </div>
               }
             }
-            @if (posts().length > 0) {
+            @if (posts().length === 0 && r.byPlatform.length > 0) {
+              <z-empty-state title="Keine veröffentlichten Posts in dieser Ansicht">
+                Für diese Seite der Kampagnenauswertung liegen keine veröffentlichten Posts vor.
+              </z-empty-state>
+            } @else if (posts().length > 0) {
               <z-table-container ariaLabel="Veröffentlichte Posts der Kampagne">
                 <table zTable>
                   <caption class="z-visually-hidden">
@@ -406,8 +494,8 @@ export const REPORT_PAGE = 50;
                       <tr>
                         <td><app-time [value]="p.publication.publishedAt" /></td>
                         <td>
-                          @if (p.publication.externalUrl) {
-                            <a [href]="p.publication.externalUrl" target="_blank" rel="noopener">
+                          @if (safeUrl(p.publication.externalUrl); as url) {
+                            <a [href]="url" target="_blank" rel="noopener noreferrer">
                               {{ platformLabel(p.publication.platform) }}
                               <span class="z-visually-hidden">(öffnet den Post in neuem Tab)</span>
                             </a>
@@ -415,7 +503,7 @@ export const REPORT_PAGE = 50;
                             {{ platformLabel(p.publication.platform) }}
                           }
                         </td>
-                        <td>
+                        <td class="campaigns-post-snippet">
                           <a
                             [routerLink]="['/review', p.publication.draftId]"
                             [attr.title]="p.ideaTitle || null"
@@ -438,29 +526,31 @@ export const REPORT_PAGE = 50;
                 </table>
               </z-table-container>
               @if (r.totalPosts > r.posts.length) {
-                <div class="app-actions">
+                <div class="campaigns-pagination">
                   <span class="app-text">
                     Posts {{ num(r.offset + 1) }} bis {{ num(r.offset + r.posts.length) }} von
                     {{ num(r.totalPosts) }}
                   </span>
-                  <button
-                    zBtn="secondary"
-                    size="sm"
-                    type="button"
-                    [disabled]="r.offset === 0"
-                    (click)="page(-1)"
-                  >
-                    Neuere Posts
-                  </button>
-                  <button
-                    zBtn="secondary"
-                    size="sm"
-                    type="button"
-                    [disabled]="r.offset + r.posts.length >= r.totalPosts"
-                    (click)="page(1)"
-                  >
-                    Ältere Posts
-                  </button>
+                  <div class="app-actions">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [disabled]="r.offset === 0"
+                      (click)="page(-1)"
+                    >
+                      Neuere Posts
+                    </button>
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [disabled]="r.offset + r.posts.length >= r.totalPosts"
+                      (click)="page(1)"
+                    >
+                      Ältere Posts
+                    </button>
+                  </div>
                 </div>
               }
             }
@@ -506,6 +596,16 @@ export class CampaignsPage {
       .filter((p) => (p.impressionMetrics?.length ?? 0) > 1)
       .map((p) => platformName(p.platform)),
   );
+  protected readonly hasDiscord = computed(() =>
+    (this.reportValue()?.byPlatform ?? []).some((p) => p.platform === 'discord'),
+  );
+
+  protected safeUrl(url: string | null | undefined): string | null {
+    if (!url) {
+      return null;
+    }
+    return /^https?:\/\//i.test(url) ? url : null;
+  }
 
   protected readonly num = formatNumber;
   protected readonly period = campaignPeriod;

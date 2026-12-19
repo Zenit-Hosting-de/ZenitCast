@@ -507,9 +507,10 @@ describe('MediaAiPage', () => {
     expect(text).toContain('Aktiv');
     expect(text).toContain('S3 bereit');
     expect(text).toContain('AWS S3, MinIO, Cloudflare R2 und Hetzner Object');
+    expect(text).not.toContain('app.persistence.enabled=true');
   });
 
-  it('renders local storage backend and dynamic retention badge', async () => {
+  it('renders local storage backend, dynamic retention badge, and Kubernetes persistence hint', async () => {
     const { el } = await setup({
       storage: {
         backend: 'local',
@@ -527,6 +528,13 @@ describe('MediaAiPage', () => {
     expect(text).toContain('30 Tage Aufbewahrung');
     expect(text).toContain('Aus');
     expect(text).toContain('Lokaler Datenträger');
+    const infoAlerts = [...(section?.querySelectorAll('z-alert.z-alert--info') ?? [])];
+    const k8sAlert = infoAlerts.find((a) =>
+      a.textContent?.includes('app.persistence.enabled=true'),
+    );
+    expect(k8sAlert).toBeTruthy();
+    expect(k8sAlert?.textContent).toContain('S3-kompatibler');
+    expect(k8sAlert?.textContent).toContain('Pod-Neustarts');
   });
 
   it('allows ADMIN to test storage connection and shows latency toast and alert', async () => {

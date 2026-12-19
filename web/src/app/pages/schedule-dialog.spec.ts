@@ -117,4 +117,92 @@ describe('ScheduleDialog', () => {
     });
     expect(ref.close).not.toHaveBeenCalled();
   });
+
+  it('queues an immediate publish without recurrence controls when Sofort is selected', async () => {
+    const fake = fakeFetch({
+      'GET /api/slots/next': () => jsonResponse({ plannedAt: '2027-01-20T18:00:00Z' }),
+      'POST /api/drafts/d1/schedule': () =>
+        jsonResponse([{ id: 'e1', draftId: 'd1', plannedAt: '2027-01-01T00:00:00Z', status: 'DUE' }]),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { draft: { id: 'd1', platform: 'discord', accountId: 'a' } } },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(ScheduleDialog);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+
+    const rrule = el.querySelector('#sched-rrule') as HTMLSelectElement;
+    rrule.value = 'FREQ=WEEKLY';
+    rrule.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Sofort')!
+      .click();
+    fixture.detectChanges();
+
+    expect(el.textContent).toContain(
+      'Der Beitrag wird sofort zur Veröffentlichung eingereiht (in der Regel innerhalb weniger Sekunden).',
+    );
+    expect(el.querySelector('#sched-rrule')).toBeNull();
+    expect(el.querySelector('#sched-at')).toBeNull();
+
+    const submit = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Jetzt veröffentlichen',
+    )!;
+    expect(submit).toBeTruthy();
+    submit.click();
+
+    await vi.waitFor(() => expect(ref.close).toHaveBeenCalled());
+    const post = fake.requests.find((r) => r.method === 'POST')!;
+    expect(JSON.parse(String(post.body))).toEqual({ immediate: true });
+    expect(ref.disableClose).toBe(false);
+  });
+
+  it('shows a clear alert when immediate publishing fails', async () => {
+    const fake = fakeFetch({
+      'GET /api/slots/next': () => jsonResponse({ plannedAt: '2027-01-20T18:00:00Z' }),
+      'POST /api/drafts/d1/schedule': () =>
+        jsonResponse(
+          { error: { code: 'platform_disabled', message: 'Die Plattform ist deaktiviert.' } },
+          409,
+        ),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { draft: { id: 'd1', platform: 'discord', accountId: 'a' } } },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(ScheduleDialog);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Sofort')!
+      .click();
+    fixture.detectChanges();
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Jetzt veröffentlichen')!
+      .click();
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      const alert = el.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain('Nicht veröffentlicht');
+      expect(alert?.textContent).toContain('in den Einstellungen deaktiviert');
+    });
+    expect(ref.close).not.toHaveBeenCalled();
+  });
 });

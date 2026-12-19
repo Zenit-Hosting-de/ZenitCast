@@ -1,5 +1,5 @@
 import { DialogRef } from '@angular/cdk/dialog';
-import { Component, inject, resource, signal } from '@angular/core';
+import { Component, computed, inject, resource, signal } from '@angular/core';
 import { FormField, form, minLength, required, submit } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -8,6 +8,7 @@ import {
   ZDialog,
   ZDialogActions,
   ZDialogLayout,
+  ZEmptyState,
   ZField,
   ZInput,
   ZPanel,
@@ -133,12 +134,32 @@ export class UserDialog {
     Loading,
     ZBadge,
     ZButton,
+    ZEmptyState,
+    ZField,
+    ZInput,
     ZPanel,
     ZPanelActions,
     ZSelect,
     ZTable,
     ZTableContainer,
     ZToggle,
+  ],
+  styles: [
+    `
+      .users-filter-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-3);
+        align-items: end;
+        justify-content: space-between;
+      }
+
+      .users-filter-bar > z-field {
+        flex: 1 1 24ch;
+        min-inline-size: 0;
+        max-inline-size: 40ch;
+      }
+    `,
   ],
   template: `
     <z-panel title="Benutzer" headingLevel="2" flush>
@@ -150,71 +171,104 @@ export class UserDialog {
       } @else if (users.isLoading() && !users.hasValue()) {
         <app-loading label="Benutzer werden geladen" />
       } @else {
-        <z-table-container ariaLabel="Benutzer">
-          <table zTable>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Rolle</th>
-                <th>Status</th>
-                <th>Letzte Anmeldung</th>
-                <th><span class="z-visually-hidden">Aktionen</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              @for (u of users.value(); track u.id) {
+        @if ((users.value() ?? []).length > 0) {
+          <div class="app-panel-inset">
+            <div class="users-filter-bar">
+              <z-field label="Benutzer filtern" for="users-filter">
+                <input
+                  zInput
+                  type="search"
+                  id="users-filter"
+                  placeholder="Name, Benutzername oder Rolle…"
+                  [value]="query()"
+                  (input)="query.set($any($event.target).value)"
+                />
+              </z-field>
+              <div class="z-cluster">
+                <span class="z-subtle" role="status" aria-live="polite">{{ countLabel() }}</span>
+                @if (hasQuery()) {
+                  <button zBtn="ghost" size="sm" type="button" (click)="query.set('')">
+                    Filter zurücksetzen
+                  </button>
+                }
+              </div>
+            </div>
+          </div>
+        }
+        @if (filteredUsers().length === 0) {
+          <z-empty-state [title]="'Keine Benutzer für „' + query().trim() + '“'">
+            Passe den Suchbegriff an oder setze den Filter zurück.
+          </z-empty-state>
+        } @else {
+          <z-table-container ariaLabel="Benutzer">
+            <table zTable>
+              <thead>
                 <tr>
-                  <td>
-                    {{ u.displayName }}
-                    <div class="z-mono z-subtle">{{ u.username }}</div>
-                  </td>
-                  <td>
-                    <z-select size="sm">
-                      <select
-                        [attr.aria-label]="'Rolle von ' + u.displayName"
-                        [value]="u.role"
-                        [disabled]="isSelf(u)"
-                        (change)="setRole(u, $any($event.target).value)"
-                      >
-                        @for (r of roles; track r) {
-                          <option [value]="r" [selected]="r === u.role">{{ roleLabel[r] }}</option>
-                        }
-                      </select>
-                    </z-select>
-                  </td>
-                  <td>
-                    <div class="z-cluster">
-                      <z-toggle
-                        [checked]="u.active"
-                        [disabled]="isSelf(u)"
-                        [ariaLabel]="u.displayName + ' aktiv'"
-                        (checkedChange)="setActive(u, $event)"
-                      />
-                      <z-badge [status]="u.active ? 'success' : 'neutral'">{{
-                        u.active ? 'Aktiv' : 'Gesperrt'
-                      }}</z-badge>
-                    </div>
-                  </td>
-                  <td class="z-mono">{{ date(u.lastLoginAt) }}</td>
-                  <td>
-                    <div class="app-actions">
-                      <button zBtn="ghost" size="sm" type="button" (click)="password(u)">
-                        Passwort setzen<span class="z-visually-hidden">
-                          für {{ u.displayName }}</span
-                        >
-                      </button>
-                      @if (!isSelf(u)) {
-                        <button zBtn="ghost" size="sm" type="button" (click)="remove(u)">
-                          Löschen<span class="z-visually-hidden"> {{ u.displayName }}</span>
-                        </button>
-                      }
-                    </div>
-                  </td>
+                  <th scope="col">Name</th>
+                  <th scope="col">Rolle</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Letzte Anmeldung</th>
+                  <th scope="col"><span class="z-visually-hidden">Aktionen</span></th>
                 </tr>
-              }
-            </tbody>
-          </table>
-        </z-table-container>
+              </thead>
+              <tbody>
+                @for (u of filteredUsers(); track u.id) {
+                  <tr>
+                    <td>
+                      {{ u.displayName }}
+                      <div class="z-mono z-subtle">{{ u.username }}</div>
+                    </td>
+                    <td>
+                      <z-select size="sm">
+                        <select
+                          [attr.aria-label]="'Rolle von ' + u.displayName"
+                          [value]="u.role"
+                          [disabled]="isSelf(u)"
+                          (change)="setRole(u, $any($event.target).value)"
+                        >
+                          @for (r of roles; track r) {
+                            <option [value]="r" [selected]="r === u.role">{{ roleLabel[r] }}</option>
+                          }
+                        </select>
+                      </z-select>
+                    </td>
+                    <td>
+                      <div class="z-cluster">
+                        <z-toggle
+                          [checked]="u.active"
+                          [disabled]="isSelf(u)"
+                          [ariaLabelledby]="'user-active-label-' + u.id"
+                          (checkedChange)="setActive(u, $event)"
+                        />
+                        <span [id]="'user-active-label-' + u.id" class="z-visually-hidden"
+                          >{{ u.displayName }} aktiv</span
+                        >
+                        <z-badge [status]="u.active ? 'success' : 'neutral'">{{
+                          u.active ? 'Aktiv' : 'Gesperrt'
+                        }}</z-badge>
+                      </div>
+                    </td>
+                    <td class="z-mono">{{ date(u.lastLoginAt) }}</td>
+                    <td>
+                      <div class="app-actions">
+                        <button zBtn="ghost" size="sm" type="button" (click)="password(u)">
+                          Passwort setzen<span class="z-visually-hidden">
+                            für {{ u.displayName }}</span
+                          >
+                        </button>
+                        @if (!isSelf(u)) {
+                          <button zBtn="ghost" size="sm" type="button" (click)="remove(u)">
+                            Löschen<span class="z-visually-hidden"> {{ u.displayName }}</span>
+                          </button>
+                        }
+                      </div>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
       }
     </z-panel>
   `,
@@ -229,6 +283,33 @@ export class SettingsUsers {
   protected readonly roleLabel = ROLE_LABEL;
   protected readonly date = formatDateTime;
   protected readonly users = resource({ loader: ({ abortSignal }) => this.api.users(abortSignal) });
+  protected readonly query = signal('');
+  protected readonly hasQuery = computed(() => this.query().trim().length > 0);
+  protected readonly filteredUsers = computed(() => {
+    const all = this.users.value() ?? [];
+    const q = this.query().trim().toLowerCase();
+    if (!q) {
+      return all;
+    }
+    return all.filter((u) => {
+      const roleText = (this.roleLabel[u.role] ?? u.role).toLowerCase();
+      const statusText = u.active ? 'aktiv' : 'gesperrt';
+      return (
+        u.displayName.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        u.role.toLowerCase().includes(q) ||
+        roleText.includes(q) ||
+        statusText.includes(q)
+      );
+    });
+  });
+  protected readonly countLabel = computed(() => {
+    const total = (this.users.value() ?? []).length;
+    if (this.hasQuery()) {
+      return `${this.filteredUsers().length} von ${total} Benutzern`;
+    }
+    return total === 1 ? '1 Benutzer' : `${total} Benutzer`;
+  });
 
   protected isSelf(user: User): boolean {
     return this.session.user()?.id === user.id;

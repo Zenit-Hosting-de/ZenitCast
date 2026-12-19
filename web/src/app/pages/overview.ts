@@ -6,6 +6,7 @@ import {
   ZButton,
   ZEmptyAction,
   ZEmptyState,
+  ZIcon,
   ZMetric,
   ZMetrics,
   ZPageHeader,
@@ -44,6 +45,25 @@ interface SetupStep {
   extra?: { link: string; label: string };
   done: boolean;
   optional?: boolean;
+}
+
+interface QuickAction {
+  label: string;
+  hint: string;
+  link: string;
+  icon: string;
+}
+
+function safeUrl(url: string | undefined): string | null {
+  if (!url) {
+    return null;
+  }
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The steps from a fresh installation to the first published post. */
@@ -95,6 +115,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
     ZButton,
     ZEmptyAction,
     ZEmptyState,
+    ZIcon,
     ZMetric,
     ZMetrics,
     ZPageHeader,
@@ -107,6 +128,119 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
     ZRows,
     ZTable,
     ZTableContainer,
+  ],
+  styles: [
+    `
+      .overview-quick-actions {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+        gap: var(--space-3);
+      }
+
+      .overview-quick-link {
+        display: flex;
+        align-items: center;
+        gap: var(--space-3);
+        min-width: 0;
+        min-height: var(--control-lg);
+        padding: var(--space-3) var(--space-4);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-md);
+        background-color: var(--surface-raised);
+        color: var(--text);
+        text-decoration: none;
+        transition:
+          background-color 0.15s ease,
+          border-color 0.15s ease;
+      }
+
+      .overview-quick-link:hover {
+        background-color: var(--surface-hover);
+        border-color: var(--border-control);
+      }
+
+      .overview-quick-link:focus-visible {
+        outline: 0.125rem solid var(--focus);
+        outline-offset: 0.125rem;
+      }
+
+      .overview-quick-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+        width: var(--control-sm);
+        height: var(--control-sm);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-sm);
+        background-color: var(--surface);
+        color: var(--text-muted);
+      }
+
+      .overview-quick-link:hover .overview-quick-icon,
+      .overview-quick-link:hover .overview-quick-arrow {
+        color: var(--text);
+      }
+
+      .overview-quick-copy {
+        display: grid;
+        gap: var(--space-1);
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .overview-quick-title {
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+
+      .overview-quick-hint {
+        color: var(--text-muted);
+        font-size: 0.875rem;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+
+      .overview-quick-arrow {
+        flex: 0 0 auto;
+        color: var(--text-muted);
+      }
+
+      .overview-step-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+
+      .overview-empty-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        justify-content: center;
+      }
+
+      .overview-pub-error {
+        margin-block-start: var(--space-1);
+        color: var(--danger);
+        font-size: 0.875rem;
+        overflow-wrap: anywhere;
+      }
+
+      .overview-adapter-warn {
+        border-block-end: 0.0625rem solid var(--border);
+      }
+
+      @media (width < 32rem) {
+        .overview-quick-actions {
+          grid-template-columns: minmax(0, 1fr);
+        }
+
+        .overview-quick-link {
+          padding: var(--space-3);
+        }
+      }
+    `,
   ],
   template: `
     <z-page-header title="Übersicht" [sub]="sub()">
@@ -136,8 +270,8 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
                 <div zRow>
                   <z-row-main [title]="step.title" [thumb]="false">
                     <a zRowTitle [routerLink]="step.link">{{ step.n }}. {{ step.title }}</a>
-                    <div zRowMeta>
-                      {{ step.hint }}
+                    <div zRowMeta class="overview-step-meta">
+                      <span>{{ step.hint }}</span>
                       @if (step.extra; as extra) {
                         <a zBtn="ghost" size="sm" [routerLink]="extra.link">{{ extra.label }}</a>
                       }
@@ -184,11 +318,32 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
           </z-metrics>
         </z-panel>
 
+        <z-panel title="Schnellzugriff" headingLevel="2">
+          <nav class="overview-quick-actions" aria-label="Schnellzugriff">
+            @for (action of quickActions(); track action.link) {
+              <a class="overview-quick-link" [routerLink]="action.link">
+                <span class="overview-quick-icon" aria-hidden="true">
+                  <z-icon [name]="action.icon" size="sm" />
+                </span>
+                <span class="overview-quick-copy">
+                  <span class="overview-quick-title">{{ action.label }}</span>
+                  <span class="overview-quick-hint">{{ action.hint }}</span>
+                </span>
+                <z-icon class="overview-quick-arrow" name="arrow_forward" size="sm" />
+              </a>
+            }
+          </nav>
+        </z-panel>
+
         <z-panel title="Nächste Posts" headingLevel="2" flush>
+          <a zPanelActions zBtn="ghost" size="sm" routerLink="/schedule">Zeitplan</a>
           @if (d.scheduledNext.length === 0) {
             <z-empty-state title="Kein Post geplant">
-              Gib Entwürfe frei und plane sie in der Freigabe ein.
-              <a zEmptyAction zBtn="secondary" routerLink="/review">Zur Freigabe</a>
+              Gib Entwürfe frei und plane sie direkt für deine Kanäle ein.
+              <div zEmptyAction class="overview-empty-actions">
+                <a zBtn="secondary" routerLink="/review">Review öffnen</a>
+                <a zBtn="ghost" routerLink="/schedule">Zeitplan ansehen</a>
+              </div>
             </z-empty-state>
           } @else {
             <z-table-container ariaLabel="Nächste Posts">
@@ -234,10 +389,12 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
               </z-empty-state>
             } @else {
               @if (upCount() === 0) {
-                <p class="app-text">
-                  Kein Adapter ist bereit, darum entstehen keine Texte.
-                  <a routerLink="/llm">Adapter installieren und anmelden</a>
-                </p>
+                <div class="app-panel-inset overview-adapter-warn">
+                  <p class="app-text">
+                    Kein Adapter ist bereit, darum entstehen keine Texte.
+                    <a routerLink="/llm">Adapter installieren und anmelden</a>
+                  </p>
+                </div>
               }
               <z-table-container ariaLabel="LLM-Adapter">
                 <table zTable>
@@ -267,7 +424,18 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
           <z-panel title="Letzte Veröffentlichungen" headingLevel="2" flush>
             @if (d.recentPublications.length === 0) {
               <z-empty-state title="Noch nichts veröffentlicht">
-                Veröffentlichte Posts erscheinen hier mit Link.
+                @if ((d.accountsConnected ?? 0) === 0) {
+                  Verbinde ein Plattform-Konto, damit geplante Posts erscheinen.
+                } @else {
+                  Veröffentlichte Posts erscheinen hier direkt mit Link zum Beitrag.
+                }
+                @if ((d.accountsConnected ?? 0) === 0) {
+                  <a zEmptyAction zBtn="secondary" routerLink="/accounts">
+                    Discord-Bot &amp; Konten
+                  </a>
+                } @else {
+                  <a zEmptyAction zBtn="secondary" routerLink="/review">Review öffnen</a>
+                }
               </z-empty-state>
             } @else {
               <z-table-container ariaLabel="Letzte Veröffentlichungen">
@@ -285,8 +453,8 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
                         <!-- Unpublished rows (failed, pending) have no publishedAt. -->
                         <td><app-time [value]="p.publishedAt ?? p.createdAt" /></td>
                         <td>
-                          @if (p.externalUrl) {
-                            <a [href]="p.externalUrl" target="_blank" rel="noopener">
+                          @if (safeUrl(p.externalUrl); as url) {
+                            <a [href]="url" target="_blank" rel="noopener noreferrer">
                               {{ platform(p.platform) }}
                               <span class="z-visually-hidden">(öffnet den Post in neuem Tab)</span>
                             </a>
@@ -299,7 +467,7 @@ function setupSteps(d: Dashboard, adapterUp: boolean): SetupStep[] {
                             {{ publication(p.status).label }}
                           </z-badge>
                           @if (p.status === 'FAILED' && p.lastError) {
-                            <div class="app-text">{{ p.lastError }}</div>
+                            <div class="overview-pub-error">{{ p.lastError }}</div>
                           }
                         </td>
                       </tr>
@@ -373,8 +541,63 @@ export class OverviewPage {
     return next ? `nächster ${formatRelative(next.plannedAt)}` : 'Nichts geplant';
   });
 
+  protected readonly quickActions = computed<QuickAction[]>(() => {
+    const d = this.value();
+    const pending = d?.pendingReview ?? 0;
+    const scheduled = d?.scheduled ?? 0;
+    const accounts = d?.accountsConnected ?? 0;
+    const ideas = d?.newIdeas ?? 0;
+    return [
+      {
+        label: 'Review öffnen',
+        hint:
+          pending === 0
+            ? 'Alles geprüft'
+            : pending === 1
+              ? '1 Entwurf offen'
+              : `${formatNumber(pending)} Entwürfe offen`,
+        link: '/review',
+        icon: 'fact_check',
+      },
+      {
+        label: 'Zeitplan',
+        hint:
+          scheduled === 0
+            ? 'Noch nichts geplant'
+            : scheduled === 1
+              ? '1 Post geplant'
+              : `${formatNumber(scheduled)} Posts geplant`,
+        link: '/schedule',
+        icon: 'event',
+      },
+      {
+        label: 'Discord-Bot & Konten',
+        hint:
+          accounts === 0
+            ? 'Noch kein Konto verbunden'
+            : accounts === 1
+              ? '1 Konto verbunden'
+              : `${formatNumber(accounts)} Konten verbunden`,
+        link: '/accounts',
+        icon: 'link',
+      },
+      {
+        label: 'Ideen',
+        hint:
+          ideas === 0
+            ? 'Neue Ideen anlegen'
+            : ideas === 1
+              ? '1 neue Idee'
+              : `${formatNumber(ideas)} neue Ideen`,
+        link: '/ideas',
+        icon: 'lightbulb',
+      },
+    ];
+  });
+
   protected readonly num = formatNumber;
   protected readonly platform = platformName;
+  protected readonly safeUrl = safeUrl;
   protected draftStatus(s: string) {
     return statusOf(DRAFT_STATUS, s);
   }

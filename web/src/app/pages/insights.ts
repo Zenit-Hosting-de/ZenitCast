@@ -4,6 +4,7 @@ import {
   ZAlert,
   ZBadge,
   ZButton,
+  ZEmptyAction,
   ZEmptyState,
   ZField,
   ZInput,
@@ -95,6 +96,7 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
     ZAlert,
     ZBadge,
     ZButton,
+    ZEmptyAction,
     ZEmptyState,
     ZField,
     ZInput,
@@ -113,12 +115,37 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
     `
       .insights-filter-select {
         max-inline-size: 28ch;
+        flex: 1 1 22ch;
       }
 
       .insights-snippet {
         white-space: normal;
-        min-inline-size: 24ch;
+        min-inline-size: 20ch;
         max-inline-size: 42ch;
+        overflow-wrap: anywhere;
+      }
+
+      .insights-run-summary {
+        white-space: normal;
+        min-inline-size: 20ch;
+        max-inline-size: 48ch;
+        overflow-wrap: anywhere;
+      }
+
+      .insights-nowrap {
+        white-space: nowrap;
+      }
+
+      .insights-col-sub {
+        display: block;
+        font-weight: 400;
+        color: var(--text-muted);
+      }
+
+      .insights-platform-note {
+        margin-block-start: var(--space-1);
+        color: var(--text-muted);
+        white-space: normal;
       }
 
       .insights-meta {
@@ -207,7 +234,7 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
             <z-metric
               label="Interaktionen"
               [value]="num(r.totalEngagements)"
-              sub="Likes, Shares, Kommentare, Klicks"
+              sub="Likes / Reaktionen, Shares, Kommentare / Threads, Klicks"
             />
             <z-metric
               label="Ø Beliebtheits-Score"
@@ -217,6 +244,14 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
           </z-metrics>
         </z-panel>
       </section>
+
+      @if (hasDiscordData()) {
+        <z-alert status="info" icon="info" title="Hinweis zu Discord-Kennzahlen">
+          Bei Discord zählen Reaktionen als Likes und Thread-Nachrichten als Kommentare.
+          Impressionen, Klicks und Shares liefert Discord nicht; Kennzahlen werden nur für
+          Bot-Konten abgerufen (nicht für Webhooks).
+        </z-alert>
+      }
 
       <z-panel title="Empfehlungen („Was am besten funktioniert“)" headingLevel="2">
         @if (r.recommendations.length === 0) {
@@ -236,8 +271,18 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
       @if (r.totalPosts === 0 && r.topPosts.length === 0) {
         <z-panel title="Auswertung im Zeitraum" headingLevel="2">
           <z-empty-state title="Noch keine veröffentlichten Beiträge im gewählten Zeitraum">
-            Wähle einen größeren Zeitraum oder prüfe den Filter. Sobald Beiträge veröffentlicht und
-            Kennzahlen abgerufen sind, erscheinen hier Top-Posts und Vergleiche.
+            @if (platform() === 'discord') {
+              Für Discord wurden im gewählten Zeitraum keine Kennzahlen gefunden. Kennzahlen werden
+              nur über Bot-Konten erfasst (Webhooks liefern keine Messwerte).
+            } @else {
+              Wähle einen größeren Zeitraum oder prüfe den Filter. Sobald Beiträge veröffentlicht
+              und Kennzahlen abgerufen sind, erscheinen hier Top-Posts und Vergleiche.
+            }
+            @if (canResetFilter()) {
+              <button zEmptyAction zBtn="secondary" type="button" (click)="resetFilters()">
+                {{ platform() ? 'Filter zurücksetzen' : '90 Tage anzeigen' }}
+              </button>
+            }
           </z-empty-state>
         </z-panel>
       } @else {
@@ -263,8 +308,14 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
                     <th scope="col">Medientyp</th>
                     <th scope="col">Provider</th>
                     <th scope="col" zNum>Impressionen</th>
-                    <th scope="col" zNum>Likes</th>
-                    <th scope="col" zNum>Kommentare</th>
+                    <th scope="col" zNum>
+                      Likes
+                      <span class="insights-col-sub caption">/ Reaktionen</span>
+                    </th>
+                    <th scope="col" zNum>
+                      Kommentare
+                      <span class="insights-col-sub caption">/ Threads</span>
+                    </th>
                     <th scope="col" zNum>Shares</th>
                     <th scope="col" zNum>Klicks</th>
                     <th scope="col" zNum>Score</th>
@@ -280,9 +331,9 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
                         }}</a>
                         <div class="z-muted insights-meta">
                           <app-time [value]="post.publishedAt" />
-                          @if (post.externalUrl) {
+                          @if (safeUrl(post.externalUrl); as url) {
                             ·
-                            <a [href]="post.externalUrl" target="_blank" rel="noopener">
+                            <a [href]="url" target="_blank" rel="noopener noreferrer">
                               Original
                               <span class="z-visually-hidden">(öffnet den Post in neuem Tab)</span>
                             </a>
@@ -291,6 +342,9 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
                       </td>
                       <td>
                         <z-badge status="neutral">{{ platformLabel(post.platform) }}</z-badge>
+                        @if (post.platform === 'discord') {
+                          <div class="caption insights-platform-note">Reaktionen &amp; Threads</div>
+                        }
                       </td>
                       <td>
                         <z-badge [status]="mediaKindStatus(post.mediaKind).badge">{{
@@ -303,13 +357,15 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
                           <div class="z-subtle z-mono">{{ post.model }}</div>
                         }
                       </td>
-                      <td class="z-mono" zNum>{{ num(post.impressions) }}</td>
-                      <td class="z-mono" zNum>{{ num(post.likes) }}</td>
-                      <td class="z-mono" zNum>{{ num(post.comments) }}</td>
-                      <td class="z-mono" zNum>{{ num(post.shares) }}</td>
-                      <td class="z-mono" zNum>{{ num(post.clicks) }}</td>
-                      <td class="z-mono" zNum>{{ formatScore(post.score) }}</td>
-                      <td class="z-mono" zNum>{{ formatRate(post.engagementRate) }}</td>
+                      <td class="z-mono insights-nowrap" zNum>{{ num(post.impressions) }}</td>
+                      <td class="z-mono insights-nowrap" zNum>{{ num(post.likes) }}</td>
+                      <td class="z-mono insights-nowrap" zNum>{{ num(post.comments) }}</td>
+                      <td class="z-mono insights-nowrap" zNum>{{ num(post.shares) }}</td>
+                      <td class="z-mono insights-nowrap" zNum>{{ num(post.clicks) }}</td>
+                      <td class="z-mono insights-nowrap" zNum>{{ formatScore(post.score) }}</td>
+                      <td class="z-mono insights-nowrap" zNum>
+                        {{ formatRate(post.engagementRate) }}
+                      </td>
                     </tr>
                   }
                 </tbody>
@@ -322,7 +378,9 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
           <z-panel title="Medientyp-Performance" headingLevel="2" flush>
             @if (r.byMediaKind.length === 0) {
               <div class="app-panel-inset">
-                <p class="app-text z-subtle">Keine Medientyp-Daten vorhanden.</p>
+                <p class="app-text z-subtle">
+                  Noch keine Medientyp-Daten im gewählten Zeitraum.
+                </p>
               </div>
             } @else {
               <z-table-container ariaLabel="Performance nach Medientyp">
@@ -364,7 +422,9 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
           <z-panel title="Plattform-Performance" headingLevel="2" flush>
             @if (r.byPlatform.length === 0) {
               <div class="app-panel-inset">
-                <p class="app-text z-subtle">Keine Plattform-Daten vorhanden.</p>
+                <p class="app-text z-subtle">
+                  Noch keine Plattform-Daten im gewählten Zeitraum.
+                </p>
               </div>
             } @else {
               <z-table-container ariaLabel="Performance nach Plattform">
@@ -385,7 +445,14 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
                   <tbody>
                     @for (row of r.byPlatform; track row.platform) {
                       <tr>
-                        <th scope="row">{{ platformLabel(row.platform) }}</th>
+                        <th scope="row">
+                          {{ platformLabel(row.platform) }}
+                          @if (row.platform === 'discord') {
+                            <div class="caption insights-platform-note">
+                              Reaktionen &amp; Threads
+                            </div>
+                          }
+                        </th>
                         <td class="z-mono" zNum>{{ num(row.posts) }}</td>
                         <td class="z-mono" zNum>{{ num(row.impressions) }}</td>
                         <td class="z-mono" zNum>{{ num(row.engagements) }}</td>
@@ -404,7 +471,9 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
           <z-panel title="KI-Provider-Performance" headingLevel="2" flush>
             @if (r.byProvider.length === 0) {
               <div class="app-panel-inset">
-                <p class="app-text z-subtle">Keine Provider-Daten vorhanden.</p>
+                <p class="app-text z-subtle">
+                  Noch keine Provider-Daten im gewählten Zeitraum.
+                </p>
               </div>
             } @else {
               <z-table-container ariaLabel="Performance nach KI-Provider">
@@ -440,7 +509,9 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
           <z-panel title="Top-Hashtags" headingLevel="2" flush>
             @if (r.topHashtags.length === 0) {
               <div class="app-panel-inset">
-                <p class="app-text z-subtle">Keine Hashtag-Daten vorhanden.</p>
+                <p class="app-text z-subtle">
+                  Noch keine Hashtag-Daten im gewählten Zeitraum.
+                </p>
               </div>
             } @else {
               <z-table-container ariaLabel="Erfolgreichste Hashtags">
@@ -476,7 +547,9 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
           <z-panel title="Beste Posting-Zeiten" headingLevel="2" flush>
             @if (r.bestTimes.length === 0) {
               <div class="app-panel-inset">
-                <p class="app-text z-subtle">Keine Zeitfenster-Daten vorhanden.</p>
+                <p class="app-text z-subtle">
+                  Noch keine Zeitfenster-Daten im gewählten Zeitraum.
+                </p>
               </div>
             } @else {
               <z-table-container ariaLabel="Beste Posting-Zeiten">
@@ -510,7 +583,9 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
           <z-panel title="Täglicher Verlauf" headingLevel="2" flush>
             @if (r.dailyTrend.length === 0) {
               <div class="app-panel-inset">
-                <p class="app-text z-subtle">Kein Tagesverlauf vorhanden.</p>
+                <p class="app-text z-subtle">
+                  Noch kein Tagesverlauf im gewählten Zeitraum.
+                </p>
               </div>
             } @else {
               <z-table-container ariaLabel="Täglicher Verlauf">
@@ -702,8 +777,8 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
                     <tbody>
                       @for (run of ap.recentRuns; track run.id) {
                         <tr>
-                          <td class="z-mono">{{ runDateLabel(run) }}</td>
-                          <td>{{ triggerLabel(run.trigger) }}</td>
+                          <td class="z-mono insights-nowrap">{{ runDateLabel(run) }}</td>
+                          <td class="insights-nowrap">{{ triggerLabel(run.trigger) }}</td>
                           <td>
                             <z-badge [status]="runStatus(run.status).badge" dot>{{
                               runStatus(run.status).label
@@ -718,7 +793,7 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
                               <span class="z-subtle">–</span>
                             }
                           </td>
-                          <td class="insights-snippet">
+                          <td class="insights-run-summary">
                             @if (run.error) {
                               <span>{{ run.error }}</span>
                             } @else if (run.summary) {
@@ -770,6 +845,22 @@ export class InsightsPage {
   protected readonly platformOptions = computed(() => resourceValue(this.platforms) ?? []);
   protected readonly report = computed(() => resourceValue(this.insights));
   protected readonly autopilotStatus = computed(() => resourceValue(this.autopilot));
+  protected readonly hasDiscordData = computed(() => {
+    if (this.platform() === 'discord') {
+      return true;
+    }
+    const r = this.report();
+    if (!r) {
+      return false;
+    }
+    return (
+      r.byPlatform.some((row) => row.platform === 'discord') ||
+      r.topPosts.some((post) => post.platform === 'discord')
+    );
+  });
+  protected readonly canResetFilter = computed(
+    () => this.platform() !== '' || this.windowDays() !== '90',
+  );
 
   // Manual trigger form state
   protected readonly topicHint = signal('');
@@ -839,6 +930,18 @@ export class InsightsPage {
   protected refreshAll(): void {
     this.insights.reload();
     this.autopilot.reload();
+  }
+
+  protected resetFilters(): void {
+    this.platform.set('');
+    this.windowDays.set('90');
+  }
+
+  protected safeUrl(url: string | null | undefined): string | null {
+    if (!url) {
+      return null;
+    }
+    return /^https?:\/\//i.test(url) ? url : null;
   }
 
   protected async triggerAutopilot(): Promise<void> {

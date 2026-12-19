@@ -377,4 +377,49 @@ describe('LlmPage actions', () => {
     expect(sent('POST', '/api/llm/jobs/j1/retry').length).toBe(1);
     expect(toast.error).toHaveBeenCalledWith('Job läuft schon.');
   });
+
+  it('shows readiness summary, non-admin alert when none ready, and single disabled badge', async () => {
+    const disabled = await render('EDITOR', 'UP', {
+      'GET /api/llm/adapters': () =>
+        jsonResponse([
+          {
+            id: 'claude',
+            displayName: 'Claude Code',
+            preset: 'claude',
+            enabled: false,
+            vendor: { name: 'Anthropic', termsUrl: 'https://example.invalid' },
+            state: { adapter: 'claude', health: 'UP', updatedAt: '2026-12-07T09:00:00Z' },
+          },
+        ]),
+    });
+    expect(disabled.el.textContent).toContain('0 von 1 Adaptern bereit (1 deaktiviert)');
+    expect(disabled.el.querySelector('z-alert')?.textContent).toContain('Noch ist kein Adapter bereit.');
+    expect(disabled.el.querySelector('z-alert')?.textContent).toContain('Bitte einen Admin');
+    const cardBadges = [...disabled.el.querySelectorAll('z-panel .z-cluster z-badge')].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(cardBadges).toEqual(['Deaktiviert']);
+    expect(disabled.el.textContent).toContain('Letzter Prüfstatus');
+  });
+
+  it('resets call log filters with one click', async () => {
+    const { el, settle, sent } = await render('ADMIN', 'UP');
+    const statusSelect = el.querySelector('#calls-status') as HTMLSelectElement;
+    statusSelect.value = 'ERROR';
+    statusSelect.dispatchEvent(new Event('change'));
+    await settle();
+
+    const resetBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Filter zurücksetzen',
+    );
+    expect(resetBtn).toBeDefined();
+    resetBtn!.click();
+    await settle();
+
+    expect(statusSelect.value).toBe('');
+    expect(
+      [...el.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Filter zurücksetzen'),
+    ).toBe(false);
+    expect(sent('GET', '/api/llm/calls').length).toBeGreaterThanOrEqual(2);
+  });
 });

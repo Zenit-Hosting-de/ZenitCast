@@ -81,8 +81,11 @@ describe('SourceDialog', () => {
     const fixture = TestBed.createComponent(SourceDialog);
     await settle(fixture);
     const el = fixture.nativeElement as HTMLElement;
-    const toggle = el.querySelector('input[aria-label="Auto-Freigabe"]') as HTMLInputElement;
+    const toggle = el.querySelector(
+      'input[aria-labelledby="src-auto-approve-label"]',
+    ) as HTMLInputElement;
     expect(toggle).toBeTruthy();
+    expect(el.querySelector('#src-auto-approve-label')?.textContent).toContain('Auto-Freigabe');
     expect(toggle.checked).toBe(false);
     toggle.click();
     await settle(fixture);
@@ -97,7 +100,9 @@ describe('SourceDialog', () => {
     const { el, save, closed, fixture } = await contextDialog(contextSource(), () =>
       jsonResponse({ error: { code: 'internal', message: 'Nicht gespeichert.' } }, 500),
     );
-    const toggle = () => el.querySelector('input[aria-label="Aktiv"]') as HTMLInputElement;
+    const toggle = () =>
+      el.querySelector('input[aria-labelledby="src-enabled-label"]') as HTMLInputElement;
+    expect(el.querySelector('#src-enabled-label')?.textContent?.trim()).toBe('Aktiv');
     expect(toggle().checked).toBe(true);
     toggle().click();
     await settle(fixture);
@@ -496,5 +501,111 @@ describe('SourcesPage', () => {
       .click();
     await settle(fixture);
     expect(document.querySelector('app-source-dialog')).not.toBeNull();
+  });
+
+  it('shows inline poll feedback for zero new items and dismisses cleanly', async () => {
+    const source = { ...contextSource({ type: 'rss' }), contextCount: undefined };
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([source]),
+      'GET /api/sources/types': () => jsonResponse([]),
+      'POST /api/sources/s2/poll': () => jsonResponse({ newItems: 0 }),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    (el.querySelector('button[aria-label="Quelle Zenit Hosting jetzt abrufen"]') as HTMLButtonElement).click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Abruf abgeschlossen');
+    expect(el.textContent).toContain('Keine neuen Einträge in Zenit Hosting');
+    expect(el.textContent).toContain('Noch nie');
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Schließen')!.click();
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Abruf abgeschlossen');
+  });
+
+  it('shows poll error alert with retry and polls again on click', async () => {
+    let calls = 0;
+    const source = { ...contextSource({ type: 'rss' }), contextCount: undefined };
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([source]),
+      'GET /api/sources/types': () => jsonResponse([]),
+      'POST /api/sources/s2/poll': () => {
+        calls++;
+        return calls === 1
+          ? jsonResponse({ error: { code: 'upstream', message: 'Feed nicht erreichbar.' } }, 502)
+          : jsonResponse({ newItems: 2 });
+      },
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    (el.querySelector('button[aria-label="Quelle Zenit Hosting jetzt abrufen"]') as HTMLButtonElement).click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Abruf fehlgeschlagen: Zenit Hosting');
+    expect(el.textContent).toContain('Feed nicht erreichbar.');
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Erneut abrufen')!
+      .click();
+    await settle(fixture);
+    expect(calls).toBe(2);
+    expect(el.textContent).toContain('2 neue Einträge aus Zenit Hosting');
+  });
+
+  it('shows empty states and detail poll action when source has no context or items', async () => {
+    const source = contextSource({ contextCount: 0, lastError: 'Timeout beim Abruf.' });
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([source]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+      'GET /api/sources/s2/items': () => jsonResponse([]),
+      'GET /api/sources/s2/context': () => jsonResponse({ entries: [], updatedAt: '' }),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Zenit Hosting')!
+      .click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Letzter Abruf fehlgeschlagen');
+    expect(el.textContent).toContain('Timeout beim Abruf.');
+    expect(el.textContent).toContain('Noch kein Hintergrundwissen');
+    expect(el.textContent).toContain('Keine Einträge');
+    const pollButtons = [...el.querySelectorAll('button')].filter(
+      (b) => b.textContent?.trim() === 'Jetzt abrufen',
+    );
+    expect(pollButtons.length).toBeGreaterThanOrEqual(2);
   });
 });

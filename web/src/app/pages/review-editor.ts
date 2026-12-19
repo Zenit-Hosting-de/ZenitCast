@@ -12,6 +12,7 @@ import { RouterLink } from '@angular/router';
 import { Observable, firstValueFrom } from 'rxjs';
 import {
   ZAlert,
+  ZAlertAction,
   ZBadge,
   ZButton,
   ZDialog,
@@ -20,6 +21,7 @@ import {
   ZInput,
   ZPageHeader,
   ZPanel,
+  ZSelect,
   ZTab,
   ZTable,
   ZTableContainer,
@@ -42,6 +44,7 @@ import {
   DiscordBotStatus,
   DiscordChannelType,
   DraftListItem,
+  DraftPatch,
   DraftStatus,
   MediaAsset,
   PlatformAccount,
@@ -57,12 +60,14 @@ import { Loading } from '../shared/loading';
 import { MediaStudio } from '../shared/media-studio';
 import { resourceValue } from '../shared/resource';
 import { TextDialog, TextDialogData } from '../shared/text-dialog';
+import { discordAccountMeta } from './account-setup';
 import { ScheduleDialog, ScheduleDialogData } from './schedule-dialog';
 
 interface EditorModel {
   text: string;
   hashtags: string;
   linkUrl: string;
+  accountId: string;
 }
 
 /** One variant in the side-by-side comparison. */
@@ -90,6 +95,7 @@ interface VariantView {
     MediaStudio,
     RouterLink,
     ZAlert,
+    ZAlertAction,
     ZBadge,
     ZButton,
     ZEmptyState,
@@ -97,6 +103,7 @@ interface VariantView {
     ZInput,
     ZPageHeader,
     ZPanel,
+    ZSelect,
     ZTab,
     ZTable,
     ZTableContainer,
@@ -176,6 +183,28 @@ interface VariantView {
         </nav>
       }
 
+      @if (publishedUrl(); as url) {
+        <z-alert
+          status="success"
+          title="Auf Plattform veröffentlicht"
+          icon="check_circle"
+          data-testid="published-alert"
+        >
+          Dieser Beitrag wurde veröffentlicht und ist live abrufbar.
+          <a
+            zAlertAction
+            zBtn="secondary"
+            size="sm"
+            [href]="url"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Auf Plattform öffnen <span aria-hidden="true">↗</span>
+            <span class="z-visually-hidden"> (öffnet in neuem Tab)</span>
+          </a>
+        </z-alert>
+      }
+
       @if (dirty()) {
         <z-alert status="info" title="Ungespeicherte Änderungen" icon="info">
           Speichere den Text, bevor du ihn einreichst, freigibst oder einplanst.
@@ -209,7 +238,29 @@ interface VariantView {
               </li>
             }
           </ul>
-          @if (dirty()) {
+          @if (publishedUrl(); as url) {
+        <z-alert
+          status="success"
+          title="Auf Plattform veröffentlicht"
+          icon="check_circle"
+          data-testid="published-alert"
+        >
+          Dieser Beitrag wurde veröffentlicht und ist live abrufbar.
+          <a
+            zAlertAction
+            zBtn="secondary"
+            size="sm"
+            [href]="url"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Auf Plattform öffnen <span aria-hidden="true">↗</span>
+            <span class="z-visually-hidden"> (öffnet in neuem Tab)</span>
+          </a>
+        </z-alert>
+      }
+
+      @if (dirty()) {
             <p class="app-text">
               Die Prüfung bezieht sich auf die gespeicherte Fassung. Speichere, um sie zu
               aktualisieren.
@@ -290,6 +341,30 @@ interface VariantView {
                 (input)="update('linkUrl', $any($event.target).value)"
               />
             </z-field>
+            @if (d.draft.platform === 'discord' && discordAccounts().length > 0) {
+              <z-field
+                label="Discord-Zielkonto"
+                for="draft-account"
+                hint="Bot-Kanäle unterstützen Embeds, Threads, Crossposting und Dateianhänge."
+              >
+                <z-select>
+                  <select
+                    id="draft-account"
+                    data-testid="draft-account-select"
+                    [disabled]="!canEdit()"
+                    [value]="model().accountId"
+                    (change)="update('accountId', $any($event.target).value)"
+                  >
+                    @if (!model().accountId) {
+                      <option value="">Kein Konto gewählt</option>
+                    }
+                    @for (acc of discordAccounts(); track acc.id) {
+                      <option [value]="acc.id">{{ formatAccountOption(acc) }}</option>
+                    }
+                  </select>
+                </z-select>
+              </z-field>
+            }
             @if (canEdit()) {
               <div class="z-cluster">
                 <button
@@ -522,7 +597,7 @@ export class ReviewEditorPage {
   private readonly discordAccountsRes = resource({
     params: () => {
       const d = resourceValue(this.detail)?.draft;
-      return d?.platform === 'discord' && d.accountId ? d.accountId : undefined;
+      return d?.platform === 'discord' ? d.id : undefined;
     },
     loader: async ({ abortSignal }): Promise<PlatformAccount[]> => {
       try {
@@ -536,12 +611,15 @@ export class ReviewEditorPage {
   protected readonly discordMedia = computed<MediaAsset[]>(
     () => resourceValue(this.discordMediaRes) ?? [],
   );
+  protected readonly discordAccounts = computed<PlatformAccount[]>(() =>
+    (resourceValue(this.discordAccountsRes) ?? []).filter((a) => a.platform === 'discord'),
+  );
   private readonly discordAccount = computed<PlatformAccount | undefined>(() => {
-    const accountId = resourceValue(this.detail)?.draft.accountId;
+    const accountId = this.model().accountId || resourceValue(this.detail)?.draft.accountId;
     if (!accountId) {
       return undefined;
     }
-    return (resourceValue(this.discordAccountsRes) ?? []).find((a) => a.id === accountId);
+    return this.discordAccounts().find((a) => a.id === accountId);
   });
   protected readonly discordSettings = computed<DiscordAccountSettings>(
     () => (this.discordAccount()?.settings ?? {}) as DiscordAccountSettings,
@@ -588,8 +666,20 @@ export class ReviewEditorPage {
   protected readonly dirty = computed(() => {
     const a = this.model();
     const b = this.original();
-    return a.text !== b.text || a.hashtags !== b.hashtags || a.linkUrl !== b.linkUrl;
+    return (
+      a.text !== b.text ||
+      a.hashtags !== b.hashtags ||
+      a.linkUrl !== b.linkUrl ||
+      a.accountId !== b.accountId
+    );
   });
+
+  /** Validated external URL of the published post, if present. */
+  protected readonly publishedUrl = computed(() =>
+    safeHttpUrl(resourceValue(this.detail)?.publishedUrl),
+  );
+
+  protected readonly formatAccountOption = formatDiscordAccountOption;
 
   /** Another variant of this post and platform is the one that goes out. */
   protected readonly notSelected = computed(() => {
@@ -816,14 +906,18 @@ export class ReviewEditorPage {
       }
     }
     const m = this.model();
+    const patch: DraftPatch = {
+      text: m.text,
+      hashtags: splitList(m.hashtags).map((t) => t.replace(/^#/, '')),
+      linkUrl: m.linkUrl,
+      version: draft?.version,
+    };
+    if (m.accountId && m.accountId !== (draft?.accountId ?? '')) {
+      patch.accountId = m.accountId;
+    }
     this.saving.set(true);
     try {
-      await this.api.updateDraft(draftId, {
-        text: m.text,
-        hashtags: splitList(m.hashtags).map((t) => t.replace(/^#/, '')),
-        linkUrl: m.linkUrl,
-        version: draft?.version,
-      });
+      await this.api.updateDraft(draftId, patch);
       if (this.destroyed || this.id() !== draftId) {
         return;
       }
@@ -1124,7 +1218,8 @@ export class ReviewEditorPage {
 
   /** Reloads draft detail after media changes so server validation stays in sync. */
   protected reloadAfterMediaChange(): void {
-    if (resourceValue(this.detail)?.draft.platform === 'discord') {
+    const isDiscord = resourceValue(this.detail)?.draft.platform === 'discord';
+    if (isDiscord) {
       this.discordMediaRes.reload();
     }
     if (!this.dirty()) {
@@ -1142,6 +1237,9 @@ export class ReviewEditorPage {
         const currentUnsaved = this.dirty() ? this.model() : unsaved;
         this.detail.set(latest);
         this.model.set(currentUnsaved);
+        if (!isDiscord && latest.draft.platform === 'discord') {
+          this.discordMediaRes.reload();
+        }
       })
       .catch(() => {
         // Ignore transient refresh failures; the draft stays editable.
@@ -1158,7 +1256,35 @@ function toModel(draft: PlatformDraft | undefined): EditorModel {
     text: draft?.text ?? '',
     hashtags: (draft?.hashtags ?? []).join(', '),
     linkUrl: draft?.linkUrl ?? '',
+    accountId: draft?.accountId ?? '',
   };
+}
+
+function safeHttpUrl(value: string | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      parsed.hostname.length > 0
+      ? value
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatDiscordAccountOption(account: PlatformAccount): string {
+  const meta = discordAccountMeta(account.settings);
+  const st = (account.settings ?? {}) as DiscordAccountSettings;
+  const isBot = meta.isBot || Boolean(st.guildId?.trim());
+  if (!isBot) {
+    return `${account.displayName} (Webhook · Legacy)`;
+  }
+  const rawChannel = st.channelName?.trim() || st.channelId?.trim() || '';
+  const channel = rawChannel ? `#${rawChannel.replace(/^#/, '')}` : '';
+  return `${account.displayName} (${channel ? `Bot · ${channel}` : 'Bot'})`;
 }
 
 function key(w: Warning): string {

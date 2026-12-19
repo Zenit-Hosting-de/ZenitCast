@@ -569,4 +569,86 @@ describe('StudioPage', () => {
     expect(rev.el.textContent).toContain('Schreibgeschützte Ansicht');
     expect(findButton(rev.el, 'Stil aus Konto analysieren').disabled).toBe(true);
   });
+
+  it('shows inline error for invalid hex color and clears it on input', async () => {
+    const { fixture, el } = await setup({
+      styleState: { ...sampleStyleState, profile: importedProfile },
+    });
+
+    clickTab(el, 'Stil-Import');
+    await settle(fixture);
+
+    const colorInput = el.querySelector('#style-add-color') as HTMLInputElement;
+    colorInput.value = 'not-a-color';
+    colorInput.dispatchEvent(new Event('input'));
+    findButton(el, 'Farbe hinzufügen').click();
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Bitte einen gültigen Hex-Farbcode im Format #RRGGBB eingeben.');
+    colorInput.value = '#112233';
+    colorInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Bitte einen gültigen Hex-Farbcode im Format #RRGGBB eingeben.');
+  });
+
+  it('shows inline style save error alert when PUT /api/media/style fails', async () => {
+    const { fixture, el } = await setup({
+      styleState: { ...sampleStyleState, profile: importedProfile },
+      routes: {
+        'PUT /api/media/style': () =>
+          jsonResponse({ error: { code: 'internal', message: 'Stil konnte nicht gespeichert werden.' } }, 500),
+      },
+    });
+
+    clickTab(el, 'Stil-Import');
+    await settle(fixture);
+    findButton(el, 'Stil speichern & aktivieren').click();
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Markenstil nicht gespeichert');
+    expect(el.textContent).toContain('Stil konnte nicht gespeichert werden.');
+  });
+
+  it('tracks unsaved settings changes and displays inline conflict alert on 409', async () => {
+    const { fixture, el } = await setup({
+      routes: {
+        'PUT /api/media/settings': () =>
+          jsonResponse({ error: { code: 'version_conflict', message: 'stale' } }, 409),
+      },
+    });
+
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Ungespeicherte Änderungen');
+
+    findButton(el, 'Optimal-Standard laden').click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Ungespeicherte Änderungen');
+
+    findButton(el, 'Konfiguration speichern').click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Konfiguration nicht gespeichert');
+    expect(el.textContent).toContain(
+      'Die Konfiguration wurde inzwischen von jemand anderem geändert. Die aktuellen Werte werden neu geladen.',
+    );
+  });
+
+  it('exposes descriptive aria-labels on repeated guide copy and overview step buttons', async () => {
+    const { fixture, el } = await setup();
+    expect(
+      el.querySelector('button[aria-label="Instagram-Konto verbinden: Ansehen"]'),
+    ).not.toBeNull();
+    expect(
+      el.querySelector('button[aria-label="Markenstil importieren: Einrichten"]'),
+    ).not.toBeNull();
+
+    clickTab(el, 'Backend-Daten & Anleitung');
+    await settle(fixture);
+    expect(
+      el.querySelector('button[aria-label="Callback-URL für Instagram / Meta OAuth kopieren"]'),
+    ).not.toBeNull();
+    expect(
+      el.querySelector('button[aria-label="OAuth-Scopes für Instagram / Meta OAuth kopieren"]'),
+    ).not.toBeNull();
+  });
 });

@@ -1,5 +1,5 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, linkedSignal, resource, signal } from '@angular/core';
+import { Component, ElementRef, computed, inject, linkedSignal, resource, signal, viewChild } from '@angular/core';
 import { FormField, form, required, submit } from '@angular/forms/signals';
 import { Router, RouterLink } from '@angular/router';
 import {
@@ -46,6 +46,15 @@ interface AcceptData {
 @Component({
   selector: 'app-accept-idea-dialog',
   imports: [PlatformPicker, ZAlert, ZButton, ZDialogActions, ZDialogLayout, ZToggle],
+  styles: [
+    `
+      .accept-toggle-row {
+        display: flex;
+        align-items: center;
+        gap: var(--space-3);
+      }
+    `,
+  ],
   template: `
     <z-dialog [title]="'Idee annehmen: ' + data.idea.title">
       <form
@@ -64,9 +73,11 @@ interface AcceptData {
           Auswahl gelten die Zielplattformen der Quelle, sonst alle aktiven Plattformen.
         </p>
         <app-platform-picker [platforms]="data.platforms" [(value)]="selected" />
-        <div class="app-row">
-          <z-toggle [(checked)]="variants" ariaLabel="Varianten erzeugen" />
-          <span>Zusätzlich Varianten von weiteren Adaptern erzeugen</span>
+        <div class="accept-toggle-row">
+          <z-toggle [(checked)]="variants" ariaLabelledby="accept-idea-variants-label" />
+          <span id="accept-idea-variants-label">
+            Zusätzlich Varianten von weiteren Adaptern erzeugen
+          </span>
         </div>
       </form>
       <ng-container zDialogActions>
@@ -230,11 +241,50 @@ export class NewIdeaDialog {
     ZBadge,
     ZButton,
     ZEmptyState,
+    ZField,
+    ZInput,
     ZPageHeader,
     ZPanel,
     ZSegment,
     ZTable,
     ZTableContainer,
+  ],
+  styles: [
+    `
+      .ideas-filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-3);
+        align-items: end;
+        justify-content: space-between;
+      }
+      .ideas-search {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: end;
+        flex: 1 1 24ch;
+        max-width: 44ch;
+      }
+      .ideas-search > z-field {
+        flex: 1 1 20ch;
+      }
+      .ideas-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+      }
+      .ideas-cell-stack {
+        display: grid;
+        gap: var(--space-1);
+      }
+      .ideas-footer {
+        display: grid;
+        gap: var(--space-2);
+        padding: var(--space-4);
+      }
+    `,
   ],
   template: `
     <z-page-header title="Ideen" sub="Vorschläge aus Quellen und eigene Ideen.">
@@ -242,41 +292,88 @@ export class NewIdeaDialog {
         <button zBtn="primary" type="button" (click)="create()">Idee anlegen</button>
       }
     </z-page-header>
-    <z-segment [options]="filters" [(value)]="status" ariaLabel="Status der Ideen" />
+    <div class="ideas-filters">
+      <z-segment [options]="filters" [(value)]="status" ariaLabel="Status der Ideen" />
+      <div class="ideas-search" role="search" aria-label="Ideen durchsuchen">
+        <z-field label="Suche" for="ideas-search">
+          <input
+            #searchInput
+            zInput
+            size="sm"
+            id="ideas-search"
+            type="search"
+            autocomplete="off"
+            placeholder="Titel, Blickwinkel oder Kampagne …"
+            [value]="query()"
+            (input)="query.set($any($event.target).value)"
+            (keydown.escape)="onSearchEscape($event)"
+          />
+        </z-field>
+        @if (hasQuery()) {
+          <button zBtn="ghost" size="sm" type="button" (click)="clearSearch()">
+            Zurücksetzen
+          </button>
+        }
+      </div>
+    </div>
+    @if (hasQuery() && ideas.hasValue()) {
+      <div class="ideas-meta">
+        <span class="z-muted" role="status" aria-live="polite">
+          {{ filteredIdeas().length }} von {{ ideaCount() }}
+          {{ ideaCount() === 1 ? 'Idee' : 'Ideen' }} angezeigt
+        </span>
+      </div>
+    }
     @if (ideas.error()) {
       <app-load-error [error]="ideas.error()" (retry)="ideas.reload()" />
     } @else if (ideas.isLoading() && !ideas.hasValue()) {
       <app-loading label="Ideen werden geladen" />
     } @else {
       <z-panel title="Ideen" headingLevel="2" flush>
-        @if ((ideas.value() ?? []).length === 0) {
+        @if (ideaCount() === 0) {
           <z-empty-state title="Keine Ideen mit diesem Status">
             Neue Ideen entstehen, sobald Quellen neue Einträge liefern.
+          </z-empty-state>
+        } @else if (filteredIdeas().length === 0) {
+          <z-empty-state title="Keine Treffer für diese Suche">
+            Keine Idee in diesem Status passt zu „{{ trimmedQuery() }}“.
+            <button zEmptyAction zBtn="secondary" size="sm" type="button" (click)="clearSearch()">
+              Suche zurücksetzen
+            </button>
           </z-empty-state>
         } @else {
           <z-table-container ariaLabel="Ideen">
             <table zTable>
+              <caption class="z-visually-hidden">
+                Ideen ({{ currentStatusLabel() }})
+              </caption>
               <thead>
                 <tr>
-                  <th>Titel</th>
-                  <th>Kampagne</th>
-                  <th>Herkunft</th>
-                  <th>Status</th>
-                  <th>Erstellt</th>
-                  <th><span class="z-visually-hidden">Aktionen</span></th>
+                  <th scope="col">Titel</th>
+                  <th scope="col">Kampagne</th>
+                  <th scope="col">Herkunft</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Erstellt</th>
+                  <th scope="col"><span class="z-visually-hidden">Aktionen</span></th>
                 </tr>
               </thead>
               <tbody>
-                @for (idea of ideas.value(); track idea.id) {
+                @for (idea of filteredIdeas(); track idea.id) {
                   <tr>
                     <td>
-                      <strong>{{ idea.title }}</strong>
-                      @if (idea.angle) {
-                        <div class="z-muted">{{ idea.angle }}</div>
-                      }
+                      <div class="ideas-cell-stack">
+                        <strong>{{ idea.title }}</strong>
+                        @if (idea.angle) {
+                          <div class="z-muted">{{ idea.angle }}</div>
+                        }
+                      </div>
                     </td>
                     <td>{{ campaignName(idea.campaignId) }}</td>
-                    <td>{{ idea.origin === 'LLM' ? 'LLM' : 'Manuell' }}</td>
+                    <td>
+                      <z-badge [status]="idea.origin === 'LLM' ? 'info' : 'neutral'">
+                        {{ idea.origin === 'LLM' ? 'LLM' : 'Manuell' }}
+                      </z-badge>
+                    </td>
                     <td>
                       <z-badge [status]="statusLabel(idea.status).badge" dot>{{
                         statusLabel(idea.status).label
@@ -294,7 +391,10 @@ export class NewIdeaDialog {
                           </button>
                         }
                         @if (idea.status === 'ACCEPTED') {
-                          <a zBtn="ghost" size="sm" routerLink="/review">Zur Freigabe</a>
+                          <a zBtn="ghost" size="sm" routerLink="/review">
+                            Zur Freigabe
+                            <span class="z-visually-hidden"> für {{ idea.title }}</span>
+                          </a>
                         }
                       </div>
                     </td>
@@ -304,16 +404,23 @@ export class NewIdeaDialog {
             </table>
           </z-table-container>
           @if (ideaCount() === limit()) {
-            <div class="app-actions">
-              <button
-                zBtn="secondary"
-                size="sm"
-                type="button"
-                [loading]="ideas.isLoading()"
-                (click)="more()"
-              >
-                Ältere Ideen laden
-              </button>
+            <div class="ideas-footer">
+              @if (hasQuery()) {
+                <p class="app-text z-subtle">
+                  Die Suche filtert die {{ ideaCount() }} geladenen Ideen.
+                </p>
+              }
+              <div class="app-actions">
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="ideas.isLoading()"
+                  (click)="more()"
+                >
+                  Ältere Ideen laden
+                </button>
+              </div>
             </div>
           }
         }
@@ -327,6 +434,7 @@ export class IdeasPage {
   private readonly toast = inject(ZToast);
   private readonly router = inject(Router);
   private readonly session = inject(Session);
+  private readonly searchInput = viewChild<ElementRef<HTMLInputElement>>('searchInput');
 
   protected readonly filters: ZSegmentOption[] = [
     { value: 'NEW', label: 'Neu' },
@@ -334,6 +442,12 @@ export class IdeasPage {
     { value: 'DISCARDED', label: 'Verworfen' },
   ];
   protected readonly status = signal<string>('NEW');
+  protected readonly query = signal('');
+  protected readonly trimmedQuery = computed(() => this.query().trim());
+  protected readonly hasQuery = computed(() => this.trimmedQuery().length > 0);
+  protected readonly currentStatusLabel = computed(
+    () => this.filters.find((f) => f.value === this.status())?.label ?? this.status(),
+  );
   protected readonly canEdit = computed(() => this.session.hasRole('EDITOR'));
 
   // The list grows by reloading with a larger limit, so accepting or
@@ -349,6 +463,21 @@ export class IdeasPage {
   protected readonly ideaCount = computed(() =>
     this.ideas.hasValue() ? this.ideas.value().length : 0,
   );
+  protected readonly filteredIdeas = computed(() => {
+    const list = this.ideas.hasValue() ? this.ideas.value() : [];
+    const term = this.trimmedQuery().toLowerCase();
+    if (!term) {
+      return list;
+    }
+    return list.filter((idea) => {
+      const origin = idea.origin === 'LLM' ? 'llm' : 'manuell';
+      const campaign = idea.campaignId ? this.campaignName(idea.campaignId) : '';
+      const status = this.statusLabel(idea.status).label;
+      return [idea.title, idea.angle, idea.notes, campaign, origin, status].some((field) =>
+        (field ?? '').toLowerCase().includes(term),
+      );
+    });
+  });
   private readonly campaigns = resource({
     loader: ({ abortSignal }) => this.api.campaigns(abortSignal),
   });
@@ -357,6 +486,18 @@ export class IdeasPage {
   });
 
   protected readonly date = formatDateTime;
+  protected clearSearch(): void {
+    this.query.set('');
+    this.searchInput()?.nativeElement.focus();
+  }
+  protected onSearchEscape(event: Event): void {
+    if (!this.hasQuery()) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.query.set('');
+  }
   protected more(): void {
     this.limit.update((n) => n + IDEAS_PAGE);
     this.ideas.reload();
