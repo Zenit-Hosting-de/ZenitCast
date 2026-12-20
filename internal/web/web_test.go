@@ -29,7 +29,7 @@ import (
 func TestSPAHandler(t *testing.T) {
 	fsys := fstest.MapFS{
 		"index.html":          {Data: []byte("<html>app</html>")},
-		"main-ABCDEFGH.js":    {Data: []byte("console.log(1)")},
+		"main-A1B2C3D4.js":    {Data: []byte("console.log(1)")},
 		"favicon.ico":         {Data: []byte("ico")},
 		"media/font-1234.ttf": {Data: []byte("font")},
 	}
@@ -45,7 +45,7 @@ func TestSPAHandler(t *testing.T) {
 	if rec := get("/review/123"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "app") {
 		t.Fatalf("client route: %d %q", rec.Code, rec.Body)
 	}
-	rec := get("/main-ABCDEFGH.js")
+	rec := get("/main-A1B2C3D4.js")
 	if rec.Code != 200 || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
 		t.Fatalf("asset: %d %v", rec.Code, rec.Header())
 	}
@@ -76,11 +76,35 @@ func TestSPAHandler(t *testing.T) {
 func TestIsHashedAsset(t *testing.T) {
 	for name, want := range map[string]bool{
 		"main-V625FUXU.js": true, "chunk-B0ot1NIG.js": true, "styles-3472Z35P.css": true,
+		"app-a1b2c3d4.js": true, "app-deadbeef.js": false, "app-components.js": false,
+		"app-component1.js": false, "app-SETTINGSS.js": false,
 		"favicon.ico": false, "index.html": false, "app-1.js": false, "3rdpartylicenses.txt": false,
 	} {
 		if got := isHashedAsset(name); got != want {
-			t.Errorf("isHashedAsset(%q) = %v", name, got)
+			t.Errorf("isHashedAsset(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+func TestSPAHiddenSegments(t *testing.T) {
+	h := spaHandler(fstest.MapFS{
+		"index.html":          {Data: []byte("<html>ok</html>")},
+		".hidden/secret.txt":  {Data: []byte("nope")},
+		"assets/.env":         {Data: []byte("nope")},
+		".well-known/acme":    {Data: []byte("nope")},
+		"assets/public-1.css": {Data: []byte("body{}")},
+	})
+	for _, p := range []string{"/.hidden/secret.txt", "/assets/.env", "/.well-known/acme", "/.hidden/index.html"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", p, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/public-1.css", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /assets/public-1.css = %d, want 200", rec.Code)
 	}
 }
 

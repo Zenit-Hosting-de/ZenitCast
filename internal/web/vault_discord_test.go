@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
@@ -207,5 +208,79 @@ func TestVaultDiscordBotLifecycle(t *testing.T) {
 	}
 	if err := v.DeleteDiscordBot(ctx); err != nil {
 		t.Fatalf("second DeleteDiscordBot should be idempotent, got %v", err)
+	}
+}
+
+func TestVaultDiscordBotConcurrentUpdatesAndNoResurrect(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.New(t)
+	key, err := crypto.RandomBytes(32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := crypto.NewKeyring(key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := NewVault(st, kr)
+
+	const secretToken = "discord-cas-token-keep-me"
+	const secretPubKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if _, err := v.SaveDiscordBot(ctx, DiscordBotConfig{
+		ApplicationID: "123456789",
+		BotToken:      secretToken,
+		PublicKey:     secretPubKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Concurrent SaveDiscordBot (blank secrets) + UpdateDiscordCommandsSyncedAt must preserve secrets.
+	var wg sync.WaitGroup
+	errs := make(chan error, 12)
+	for i := range 6 {
+		wg.Add(2)
+		go func(n int) {
+			defer wg.Done()
+			_, err := v.SaveDiscordBot(ctx, DiscordBotConfig{
+				ApplicationID:     "123456789",
+				DefaultEmbedColor: "#5865F2",
+				ReviewChannelID:   string(rune('0' + n)),
+			})
+			if err != nil && !errors.Is(err, store.ErrConflict) {
+				errs <- err
+			}
+		}(i)
+		go func(n int) {
+			defer wg.Done()
+			if err := v.UpdateDiscordCommandsSyncedAt(ctx, "2026-12-20T12:00:0"+string(rune('0'+n))+"Z"); err != nil && !errors.Is(err, store.ErrConflict) {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("unexpected concurrent error: %v", err)
+	}
+	cfg, err := v.LoadDiscordBot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BotToken != secretToken || cfg.PublicKey != secretPubKey {
+		t.Fatalf("concurrent update lost secrets: token=%q pubKey=%q", cfg.BotToken, cfg.PublicKey)
+	}
+	if cfg.CommandsSyncedAt == "" {
+		t.Fatalf("expected CommandsSyncedAt to be set, got empty")
+	}
+
+	// Delete followed by UpdateDiscordCommandsSyncedAt must not resurrect config.
+	if err := v.DeleteDiscordBot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.UpdateDiscordCommandsSyncedAt(ctx, "2026-12-20T12:59:59Z"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+	if has, err := v.HasDiscordBot(ctx); err != nil || has {
+		t.Fatalf("expected config not resurrected: has=%v err=%v", has, err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -288,7 +289,9 @@ func TestRunComponentFailureStopsAll(t *testing.T) {
 			go func() { done <- Run(context.Background(), o) }()
 			select {
 			case err := <-done:
-				if err == nil || !strings.HasPrefix(err.Error(), tc.want) || !strings.Contains(err.Error(), "address already in use") {
+				isAddrInUse := err != nil && (errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.Errno(10048)) ||
+					strings.Contains(err.Error(), "address already in use"))
+				if err == nil || !strings.HasPrefix(err.Error(), tc.want) || !isAddrInUse {
 					t.Fatalf("Run: %v", err)
 				}
 			case <-time.After(30 * time.Second):

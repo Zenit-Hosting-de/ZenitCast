@@ -441,3 +441,36 @@ func TestDraftDetailPublishedURL(t *testing.T) {
 		t.Fatalf("publishedUrl with newer empty row = %q (present=%v), want https://example.com/latest", got, ok)
 	}
 }
+
+func TestApproveDraftRejectsOverLimit(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	conn, _ := e.srv.opts.Registry.Get("hook")
+	fake, ok := conn.(*publishtest.Fake)
+	if !ok {
+		t.Fatalf("hook connector is %T", conn)
+	}
+	fake.Caps.MaxLength = 20
+	pipe, err := pipeline.New(pipeline.Options{
+		Store: e.st, Jobs: &countingJobs{st: e.st}, Config: e.srv.opts.Settings,
+		Review: e.srv.review, Registry: e.srv.opts.Registry,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.opts.Pipeline = pipe
+
+	rvTok, rvCSRF, _ := e.loginAs("overlimit-rv", domain.RoleReviewer)
+	d := e.newDraft(strings.Repeat("x", 30))
+	if _, err := e.srv.review.Submit(ctx, d.ID, "ed"); err != nil {
+		t.Fatal(err)
+	}
+	c, raw, _ := e.reqAs(rvTok, rvCSRF, "POST", "/api/drafts/"+d.ID.String()+"/approve", map[string]any{}, true)
+	if c != 409 || !strings.Contains(string(raw), `"over_limit"`) {
+		t.Fatalf("approve over-limit draft: got %d %s, want 409 over_limit", c, raw)
+	}
+	got, err := e.st.GetDraft(ctx, d.ID)
+	if err != nil || got.Status != domain.DraftInReview {
+		t.Fatalf("draft status = %v err = %v, want IN_REVIEW", got, err)
+	}
+}

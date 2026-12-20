@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 )
 
 // statusRecorder captures the status code and size of a response. It keeps
@@ -109,7 +110,7 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 					panic(v)
 				}
 				s.log.Error("panic in handler", "method", r.Method, "path", r.URL.Path,
-					"panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+					"panic", publish.Redact(fmt.Sprint(v)), "stack", publish.Redact(string(debug.Stack())))
 				if rec.status == 0 && !rec.hijack {
 					writeErr(rec, http.StatusInternalServerError, "internal", "Interner Fehler.", nil)
 				}
@@ -214,16 +215,38 @@ func publicOrigin(publicURL string) string {
 	return strings.ToLower(u.Scheme + "://" + u.Host)
 }
 
+// publicOriginHost returns the lowercase host of a public URL ("" when invalid).
+func publicOriginHost(publicURL string) string {
+	u, err := url.Parse(publicURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return strings.ToLower(u.Host)
+}
+
 // allowedOrigin reports whether a browser Origin header names this
 // instance: the origin of ZENITCAST_PUBLIC_URL or the origin the request
-// was sent to (same Host). "null" and unparsable origins are rejected.
+// was sent to (same Host). "null", unparsable origins, and HTTP downgrades
+// when the configured public origin uses HTTPS are rejected.
 func (s *Server) allowedOrigin(r *http.Request, origin string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	if s.origin != "" && strings.EqualFold(u.Scheme+"://"+u.Host, s.origin) {
-		return true
+	if s.hsts && u.Scheme != "https" {
+		return false
+	}
+	if s.origin != "" {
+		if strings.EqualFold(u.Scheme+"://"+u.Host, s.origin) {
+			return true
+		}
+		originHost := s.originHost
+		if originHost == "" {
+			originHost = publicOriginHost(s.origin)
+		}
+		if originHost != "" && strings.EqualFold(u.Host, originHost) {
+			return false
+		}
 	}
 	return strings.EqualFold(u.Host, r.Host)
 }

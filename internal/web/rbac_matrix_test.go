@@ -79,6 +79,15 @@ func TestRBACMatrixCompleteness(t *testing.T) {
 		t.Fatalf("expected >=130 s.handle routes in routes.go, found %d", len(matches))
 	}
 
+	// Reject any raw s.mux.Handle* registration for /api or /api/* except the JSON 404 fallbacks.
+	rawAPIRe := regexp.MustCompile(`s\.mux\.Handle(?:Func)?\("([^"]*\/api(?:\/[^"]*)?)"`)
+	for _, m := range rawAPIRe.FindAllStringSubmatch(string(src), -1) {
+		pattern := m[1]
+		if pattern != "/api" && pattern != "/api/" {
+			t.Fatalf("raw s.mux.Handle* bypasses RBAC helper for API route %q", pattern)
+		}
+	}
+
 	levelByName := map[string]access{
 		"public":   public,
 		"anyUser":  anyUser,
@@ -121,16 +130,20 @@ func TestRBACMatrixCompleteness(t *testing.T) {
 			switch rt.level {
 			case editor:
 				assertErrorCode(t, serveWithRole(s, method, path, domain.RoleReviewer, true), http.StatusForbidden, "forbidden")
+				assertErrorCode(t, serveWithRole(s, method, path, domain.Role("unknown"), true), http.StatusForbidden, "forbidden")
 			case reviewer:
 				assertErrorCode(t, serveWithRole(s, method, path, domain.RoleEditor, true), http.StatusForbidden, "forbidden")
+				assertErrorCode(t, serveWithRole(s, method, path, domain.Role("unknown"), true), http.StatusForbidden, "forbidden")
 			case admin:
 				assertErrorCode(t, serveWithRole(s, method, path, domain.RoleEditor, true), http.StatusForbidden, "forbidden")
 				assertErrorCode(t, serveWithRole(s, method, path, domain.RoleReviewer, true), http.StatusForbidden, "forbidden")
+				assertErrorCode(t, serveWithRole(s, method, path, domain.Role("unknown"), true), http.StatusForbidden, "forbidden")
 			}
 		})
 	}
 
-	// Unknown /api/* route must return 404 not_found.
+	// Bare /api and unknown /api/* routes must return 404 JSON not_found.
+	assertErrorCode(t, serveWithRole(s, http.MethodGet, "/api", domain.RoleAdmin, true), http.StatusNotFound, "not_found")
 	assertErrorCode(t, serveWithRole(s, http.MethodGet, "/api/does-not-exist", domain.RoleAdmin, true), http.StatusNotFound, "not_found")
 	// Public Discord interactions route with no service configured returns 503 unavailable (not 401/403).
 	assertErrorCode(t, serveWithRole(s, http.MethodPost, "/api/discord/interactions", "", false), http.StatusServiceUnavailable, "unavailable")

@@ -433,7 +433,7 @@ func TestOAuthCallbackCrossSessionRejected(t *testing.T) {
 		t.Fatalf("account created for unauthenticated callback: %+v", list)
 	}
 
-	// Callback from a different admin session is rejected and creates no account.
+	// Callback from a different admin session is rejected, creates no account, and does NOT consume state.
 	state = startFlow()
 	c, _, hdr = e.reqAs(otherTok, "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(state)+"&code=good-code", nil, false)
 	if c != http.StatusSeeOther || !strings.Contains(hdr.Get("Location"), "error=") {
@@ -442,14 +442,49 @@ func TestOAuthCallbackCrossSessionRejected(t *testing.T) {
 	if list, _ := e.st.ListPlatformAccounts(ctx, "fakeoauth"); len(list) != 0 {
 		t.Fatalf("account created for cross-session callback: %+v", list)
 	}
+	if exists, err := e.srv.opts.Redis.Exists(ctx, e.srv.oauthKey(state)).Result(); err != nil || exists != 1 {
+		t.Fatalf("expected state to remain after cross-session rejection, exists=%d err=%v", exists, err)
+	}
 
-	// Initiating admin session succeeds.
-	state = startFlow()
+	// Wrong-platform callback is rejected and does NOT consume state.
+	c, _, hdr = e.reqAs(e.cookie, "", "GET", "/api/oauth/otherplatform/callback?state="+url.QueryEscape(state)+"&code=good-code", nil, false)
+	if c != http.StatusSeeOther || !strings.Contains(hdr.Get("Location"), "error=") {
+		t.Fatalf("wrong-platform callback: %d %s", c, hdr.Get("Location"))
+	}
+	if exists, err := e.srv.opts.Redis.Exists(ctx, e.srv.oauthKey(state)).Result(); err != nil || exists != 1 {
+		t.Fatalf("expected state to remain after wrong-platform rejection, exists=%d err=%v", exists, err)
+	}
+
+	// Initiating admin session succeeds using the preserved state, and consumes it once.
 	c, _, hdr = e.reqAs(e.cookie, "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(state)+"&code=good-code", nil, false)
 	if c != http.StatusSeeOther || !strings.HasSuffix(hdr.Get("Location"), "/accounts?connected=fakeoauth") {
 		t.Fatalf("same-session callback: %d %s", c, hdr.Get("Location"))
 	}
 	if list, _ := e.st.ListPlatformAccounts(ctx, "fakeoauth"); len(list) != 1 {
 		t.Fatalf("expected 1 account, got %+v", list)
+	}
+	// Replay of the consumed state must fail.
+	c, _, hdr = e.reqAs(e.cookie, "", "GET", "/api/oauth/fakeoauth/callback?state="+url.QueryEscape(state)+"&code=good-code", nil, false)
+	if c != http.StatusSeeOther || !strings.Contains(hdr.Get("Location"), "error=") {
+		t.Fatalf("replayed callback: %d %s", c, hdr.Get("Location"))
+	}
+}
+
+func TestOAuthStartDisplayNameValidation(t *testing.T) {
+	e := newEnv(t)
+	for _, tc := range []struct {
+		name        string
+		displayName string
+	}{
+		{"too_long", strings.Repeat("a", 201)},
+		{"control_char_nl", "bad\nname"},
+		{"control_char_nul", "bad\x00name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, raw, _ := e.req("POST", "/api/accounts/oauth/fakeoauth/start", map[string]any{"displayName": tc.displayName}, true)
+			if c != http.StatusUnprocessableEntity || !strings.Contains(string(raw), `"displayName"`) {
+				t.Fatalf("oauth start %s: got %d %s, want 422 displayName", tc.name, c, raw)
+			}
+		})
 	}
 }

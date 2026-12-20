@@ -72,7 +72,7 @@ func spaHandler(fsys fs.FS) http.Handler {
 			return
 		}
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-		if name != "" && strings.HasPrefix(path.Base(name), ".") {
+		if hasHiddenSegment(name) {
 			http.NotFound(w, r)
 			return
 		}
@@ -112,19 +112,76 @@ func spaHandler(fsys fs.FS) http.Handler {
 	})
 }
 
+func hasHiddenSegment(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
+}
+
 // isHashedAsset reports whether name looks like a content-hashed build
-// output such as main-V625FUXU.js.
+// output such as main-V625FUXU.js or chunk-B0ot1NIG.js.
 func isHashedAsset(name string) bool {
 	base := path.Base(name)
 	ext := path.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
 	i := strings.LastIndexByte(stem, '-')
-	if i < 0 || len(stem)-i-1 < 8 {
+	if i < 0 {
+		return false
+	}
+	hash := stem[i+1:]
+	if len(hash) < 8 {
 		return false
 	}
 	switch ext {
 	case ".js", ".css", ".woff", ".woff2", ".ttf", ".png", ".svg", ".jpg", ".webp":
+	default:
+		return false
+	}
+	return looksLikeHash(hash)
+}
+
+func looksLikeHash(s string) bool {
+	allHex := true
+	allUpperAlnum := true
+	allAlnum := true
+	hasDigit := false
+	hasUpper := false
+	for i := range len(s) {
+		c := s[i]
+		isDigit := c >= '0' && c <= '9'
+		isUpper := c >= 'A' && c <= 'Z'
+		isLower := c >= 'a' && c <= 'z'
+		if !isDigit && !isUpper && !isLower {
+			allAlnum = false
+			break
+		}
+		if isDigit {
+			hasDigit = true
+		}
+		if isUpper {
+			hasUpper = true
+		}
+		if !isDigit && !(c >= 'a' && c <= 'f') && !(c >= 'A' && c <= 'F') {
+			allHex = false
+		}
+		if !isDigit && !isUpper {
+			allUpperAlnum = false
+		}
+	}
+	if !allAlnum {
+		return false
+	}
+	if allHex && hasDigit {
 		return true
 	}
-	return false
+	if allUpperAlnum && hasDigit {
+		return true
+	}
+	return hasDigit && hasUpper
 }

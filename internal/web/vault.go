@@ -104,16 +104,18 @@ func (v *Vault) CreateAccount(ctx context.Context, acc *domain.PlatformAccount, 
 }
 
 // UpdateCredentials replaces the stored credentials of an account (token
-// refresh) and marks it connected.
+// refresh) and marks it connected atomically.
 func (v *Vault) UpdateCredentials(ctx context.Context, id uuid.UUID, credentials json.RawMessage, expiresAt *time.Time) error {
 	sealed, err := v.kr.Seal(credentials, accountAAD(id))
 	if err != nil {
 		return err
 	}
-	if err := v.st.UpdatePlatformAccountCredentials(ctx, id, sealed.Ciphertext, sealed.Nonce, sealed.KeyVersion, expiresAt); err != nil {
-		return err
-	}
-	return v.st.SetPlatformAccountStatus(ctx, id, AccountConnected)
+	return v.st.WithTx(ctx, func(q *store.Store) error {
+		if err := q.UpdatePlatformAccountCredentials(ctx, id, sealed.Ciphertext, sealed.Nonce, sealed.KeyVersion, expiresAt); err != nil {
+			return err
+		}
+		return q.SetPlatformAccountStatus(ctx, id, AccountConnected)
+	})
 }
 
 // Credentials decrypts the credentials of acc.
@@ -487,9 +489,7 @@ func (v *Vault) DeleteGoogleOAuthClient(ctx context.Context) error {
 	return v.DeleteSecret(ctx, ScopeGoogleOAuthClient, googleOAuthSecretName)
 }
 
-// SetGoogleOAuthToken encrypts and stores the Google OAuth token under
-// ScopeGoogleOAuthToken using secretAAD.
-func (v *Vault) SetGoogleOAuthToken(ctx context.Context, tok provider.GoogleOAuthToken) error {
+func normalizeGoogleOAuthToken(tok provider.GoogleOAuthToken) provider.GoogleOAuthToken {
 	clean := provider.GoogleOAuthToken{
 		AccessToken:  strings.TrimSpace(tok.AccessToken),
 		RefreshToken: strings.TrimSpace(tok.RefreshToken),
@@ -502,6 +502,13 @@ func (v *Vault) SetGoogleOAuthToken(ctx context.Context, tok provider.GoogleOAut
 	if tok.ExpiresAt.IsZero() {
 		clean.ExpiresAt = time.Time{}
 	}
+	return clean
+}
+
+// SetGoogleOAuthToken encrypts and stores the Google OAuth token under
+// ScopeGoogleOAuthToken using secretAAD.
+func (v *Vault) SetGoogleOAuthToken(ctx context.Context, tok provider.GoogleOAuthToken) error {
+	clean := normalizeGoogleOAuthToken(tok)
 	raw, err := json.Marshal(clean)
 	if err != nil {
 		return err
@@ -614,38 +621,88 @@ func (r *RefreshableGoogleOAuth) GoogleOAuthToken(ctx context.Context) (provider
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	// Re-read under lock so concurrent callers share a freshly renewed token.
-	tok, err = r.vault.GoogleOAuthToken(ctx)
-	if err != nil {
-		return provider.GoogleOAuthToken{}, err
+	// Re-read raw secret under lock so concurrent callers share a freshly
+	// renewed token and compare-and-swap never resurrects or clobbers a
+	// deleted or replaced token.
+	aad := secretAAD(ScopeGoogleOAuthToken, googleOAuthSecretName)
+	const maxCASAttempts = 3
+	var cachedRenewed provider.GoogleOAuthToken
+	var cachedRefreshToken string
+	for range maxCASAttempts {
+		sec, err := r.vault.st.GetSecret(ctx, ScopeGoogleOAuthToken, googleOAuthSecretName)
+		if errors.Is(err, store.ErrNotFound) {
+			return provider.GoogleOAuthToken{}, nil
+		}
+		if err != nil {
+			return provider.GoogleOAuthToken{}, err
+		}
+		rawTok, err := r.vault.kr.Open(crypto.Sealed{
+			Ciphertext: sec.ValueEnc,
+			Nonce:      sec.Nonce,
+			KeyVersion: sec.KeyVersion,
+		}, aad)
+		if err != nil {
+			return provider.GoogleOAuthToken{}, err
+		}
+		var cur provider.GoogleOAuthToken
+		if err := json.Unmarshal(rawTok, &cur); err != nil {
+			return provider.GoogleOAuthToken{}, err
+		}
+		if !r.needsRefresh(cur) {
+			return cur, nil
+		}
+		var renewed provider.GoogleOAuthToken
+		if cachedRefreshToken != "" && cur.RefreshToken == cachedRefreshToken {
+			renewed = cachedRenewed
+		} else {
+			client, err := r.vault.GoogleOAuthClient(ctx)
+			if err != nil {
+				return provider.GoogleOAuthToken{}, err
+			}
+			if strings.TrimSpace(client.ClientID) == "" || strings.TrimSpace(client.ClientSecret) == "" {
+				return provider.GoogleOAuthToken{}, errors.New("google oauth refresh: client not configured")
+			}
+			renewed, err = provider.RefreshGoogleToken(ctx, client, cur.RefreshToken, r.opts...)
+			if err != nil {
+				return provider.GoogleOAuthToken{}, err
+			}
+			cachedRenewed = renewed
+			cachedRefreshToken = cur.RefreshToken
+		}
+		merged := renewed
+		if strings.TrimSpace(merged.RefreshToken) == "" {
+			merged.RefreshToken = cur.RefreshToken
+		}
+		if strings.TrimSpace(merged.Email) == "" {
+			merged.Email = cur.Email
+		}
+		if strings.TrimSpace(merged.DisplayName) == "" {
+			merged.DisplayName = cur.DisplayName
+		}
+		clean := normalizeGoogleOAuthToken(merged)
+		encoded, err := json.Marshal(clean)
+		if err != nil {
+			return provider.GoogleOAuthToken{}, err
+		}
+		sealed, err := r.vault.kr.Seal(encoded, aad)
+		if err != nil {
+			return provider.GoogleOAuthToken{}, err
+		}
+		err = r.vault.st.ReplaceSecretIfUnchanged(ctx, &store.Secret{
+			Scope:      ScopeGoogleOAuthToken,
+			Name:       googleOAuthSecretName,
+			ValueEnc:   sealed.Ciphertext,
+			Nonce:      sealed.Nonce,
+			KeyVersion: sealed.KeyVersion,
+		}, sec.ValueEnc)
+		if err == nil {
+			return clean, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return provider.GoogleOAuthToken{}, err
+		}
 	}
-	if !r.needsRefresh(tok) {
-		return tok, nil
-	}
-	client, err := r.vault.GoogleOAuthClient(ctx)
-	if err != nil {
-		return provider.GoogleOAuthToken{}, err
-	}
-	if strings.TrimSpace(client.ClientID) == "" || strings.TrimSpace(client.ClientSecret) == "" {
-		return provider.GoogleOAuthToken{}, errors.New("google oauth refresh: client not configured")
-	}
-	renewed, err := provider.RefreshGoogleToken(ctx, client, tok.RefreshToken, r.opts...)
-	if err != nil {
-		return provider.GoogleOAuthToken{}, err
-	}
-	if strings.TrimSpace(renewed.RefreshToken) == "" {
-		renewed.RefreshToken = tok.RefreshToken
-	}
-	if strings.TrimSpace(renewed.Email) == "" {
-		renewed.Email = tok.Email
-	}
-	if strings.TrimSpace(renewed.DisplayName) == "" {
-		renewed.DisplayName = tok.DisplayName
-	}
-	if err := r.vault.SetGoogleOAuthToken(ctx, renewed); err != nil {
-		return provider.GoogleOAuthToken{}, err
-	}
-	return renewed, nil
+	return provider.GoogleOAuthToken{}, errors.New("google oauth refresh: secret changed concurrently")
 }
 
 func (r *RefreshableGoogleOAuth) needsRefresh(tok provider.GoogleOAuthToken) bool {

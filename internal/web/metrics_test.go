@@ -143,3 +143,46 @@ func TestMetricsConcurrentRecording(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeHTTPMethod(t *testing.T) {
+	for method, want := range map[string]string{
+		http.MethodGet:     http.MethodGet,
+		http.MethodHead:    http.MethodHead,
+		http.MethodPost:    http.MethodPost,
+		http.MethodPut:     http.MethodPut,
+		http.MethodPatch:   http.MethodPatch,
+		http.MethodDelete:  http.MethodDelete,
+		http.MethodOptions: http.MethodOptions,
+		"TRACE":            "OTHER",
+		"PROPFIND":         "OTHER",
+		"CUSTOM_VERB_123":  "OTHER",
+		"get":              "OTHER",
+		"":                 "OTHER",
+	} {
+		if got := normalizeHTTPMethod(method); got != want {
+			t.Errorf("normalizeHTTPMethod(%q) = %q, want %q", method, got, want)
+		}
+	}
+
+	reg := NewMetricsRegistry()
+	m, err := newHTTPMetrics(reg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := m.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("ARBITRARY_FLOOD_METHOD", "/x", nil))
+	rec := httptest.NewRecorder()
+	MetricsHandler(reg).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	if strings.Contains(body, "ARBITRARY_FLOOD_METHOD") {
+		t.Fatalf("unbounded HTTP method leaked into metrics:\n%s", body)
+	}
+	if !strings.Contains(body, `zenitcast_http_requests_total{code="405",method="OTHER",route="unmatched"} 1`) {
+		t.Fatalf("expected OTHER method counter in metrics:\n%s", body)
+	}
+	if !strings.Contains(body, `zenitcast_http_request_duration_seconds_count{method="OTHER",route="unmatched"} 1`) {
+		t.Fatalf("expected OTHER method duration in metrics:\n%s", body)
+	}
+}

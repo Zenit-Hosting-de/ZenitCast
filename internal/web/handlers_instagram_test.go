@@ -714,9 +714,9 @@ func TestServePublicMedia(t *testing.T) {
 		t.Fatalf("expected white background for transparent pixel, got rgb=(%d,%d,%d)", r>>8, g>>8, b>>8)
 	}
 
-	// HEAD on PNG fmt=jpeg.
+	// HEAD on PNG fmt=jpeg skips transcoding (returns 200 image/jpeg with empty body).
 	c, raw, hdr = e.reqAs("", "", "HEAD", signedURL(assetID.String(), "jpeg", exp, ""), nil, false)
-	if c != http.StatusOK || len(raw) != 0 || hdr.Get("Content-Type") != "image/jpeg" || hdr.Get("Content-Length") == "" {
+	if c != http.StatusOK || len(raw) != 0 || hdr.Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("HEAD png->jpeg: %d len=%d ct=%q cl=%q", c, len(raw), hdr.Get("Content-Type"), hdr.Get("Content-Length"))
 	}
 
@@ -782,8 +782,12 @@ func TestInstagramHelpersAndTranscodeUnit(t *testing.T) {
 		{"", "", false},
 		{"   ", "", false},
 		{"https://cdn.example.org/a.jpg", "https://cdn.example.org/a.jpg", false},
+		{"HTTPS://cdn.example.org/a.jpg", "HTTPS://cdn.example.org/a.jpg", false},
 		{"http://cdn.example.org/a.jpg", "", true},
 		{"https://", "", true},
+		{"https://:443/a.jpg", "", true},
+		{"https://user:pass@cdn.example.org/a.jpg", "", true},
+		{"https://cdn.example.org/" + strings.Repeat("a", maxMetaImageURLLen), "", true},
 		{"https://cdn.example.org/a\n.jpg", "", true},
 	} {
 		got, err := normalizeMetaImageURL(tc.in)
@@ -877,7 +881,7 @@ func TestServePublicMediaUnit(t *testing.T) {
 		t.Fatalf("GET png->jpeg: %d hdr=%v", rec.Code, rec.Header())
 	}
 	recHead := call(http.MethodHead, u)
-	if recHead.Code != http.StatusOK || recHead.Body.Len() != 0 || recHead.Header().Get("Content-Length") == "" {
+	if recHead.Code != http.StatusOK || recHead.Body.Len() != 0 || recHead.Header().Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("HEAD png->jpeg: %d len=%d hdr=%v", recHead.Code, recHead.Body.Len(), recHead.Header())
 	}
 

@@ -185,30 +185,36 @@ type Server struct {
 	handler http.Handler
 	metrics *httpMetrics
 
-	origin string // scheme://host of PublicURL ("" when unset)
-	hsts   bool   // PublicURL uses https
-	spaCSP string // Content-Security-Policy of the frontend
+	origin     string // scheme://host of PublicURL ("" when unset)
+	originHost string // host of PublicURL ("" when unset)
+	hsts       bool   // PublicURL uses https
+	spaCSP     string // Content-Security-Policy of the frontend
 
 	// Probes after configuration changes (see autoprobe.go).
-	probe      probeFunc // nil without Sessions
-	probeDelay time.Duration
-	probeRetry time.Duration
-	bg         sync.WaitGroup
-	bgCtx      context.Context // canceled by Close
-	bgCancel   context.CancelFunc
-	bgMu       sync.Mutex
-	bgClosed   bool
+	probe       probeFunc // nil without Sessions
+	probeDelay  time.Duration
+	probeRetry  time.Duration
+	bg          sync.WaitGroup
+	bgCtx       context.Context // canceled by Close
+	bgCancel    context.CancelFunc
+	bgMu        sync.Mutex
+	bgClosed    bool
+	probeActive map[string]activeProbe // active per-adapter probes, guarded by bgMu
+	probeGen    uint64                 // monotonic probe generation, guarded by bgMu
+	wsOpen      int                    // open session WebSockets, guarded by bgMu
 
 	// wsRecheck is how often an open session socket re-checks the login
 	// session and role of its user (see ws.go).
 	wsRecheck time.Duration
 
 	// Per-actor token-bucket limiters for media generation/prompt, MCP/storage probes, and autopilot runs.
-	mediaLimitOnce       sync.Once
-	mediaGenLimiter      *mediaLimiter
-	mediaProbeLimiter    *mediaLimiter
-	storageProbeLimiter  *mediaLimiter
-	autopilotLimiter     *mediaLimiter
+	mediaLimitOnce           sync.Once
+	mediaGenLimiter          *mediaLimiter
+	mediaProbeLimiter        *mediaLimiter
+	mediaProviderTestLimiter *mediaLimiter
+	storageProbeLimiter      *mediaLimiter
+	autopilotLimiter         *mediaLimiter
+	mediaUploadSem           chan struct{}
 	styleImportLimitOnce sync.Once
 	styleImportLimiter   *mediaLimiter
 	googleFlowLimitOnce  sync.Once
@@ -219,6 +225,7 @@ type Server struct {
 	publicMediaLimiter   *mediaLimiter
 	discordCacheMu       sync.Mutex
 	discordCache         discordStatusCache
+	discordCacheGen      uint64
 }
 
 // New validates the options and builds the handler.
@@ -255,7 +262,7 @@ func New(opts Options) (*Server, error) {
 		opts.Metrics = NewMetricsRegistry()
 	}
 	s := &Server{opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault,
-		origin: publicOrigin(opts.PublicURL)}
+		origin: publicOrigin(opts.PublicURL), originHost: publicOriginHost(opts.PublicURL)}
 	s.hsts = strings.HasPrefix(s.origin, "https://")
 	s.probeDelay, s.probeRetry = autoProbeDelay, autoProbeRetry
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())

@@ -20,6 +20,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/publishtest"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/source"
 )
 
@@ -90,6 +91,7 @@ func TestBulkAndPollAllValidationAndUnavailable(t *testing.T) {
 	// Validation errors when pipeline is set (non-nil) for ideas/bulk-discard.
 	s.opts.Pipeline = &pipeline.Service{}
 	assertErrorCode(t, serve(http.MethodPost, "/api/ideas/bulk-discard", `{"ids":[],"extra":1}`, domain.RoleEditor), http.StatusBadRequest, "bad_request")
+	assertErrorCode(t, serve(http.MethodPost, "/api/ideas/bulk-discard", `{"ids":["`+uuid.NewString()+`"],"versions":{}}`, domain.RoleEditor), http.StatusBadRequest, "bad_request")
 	assertErrorCode(t, serve(http.MethodPost, "/api/ideas/bulk-discard", `{"ids":[]}`, domain.RoleEditor), http.StatusUnprocessableEntity, "invalid")
 	assertErrorCode(t, serve(http.MethodPost, "/api/ideas/bulk-discard", `{"ids":["bad"]}`, domain.RoleEditor), http.StatusUnprocessableEntity, "invalid")
 	assertErrorCode(t, serve(http.MethodPost, "/api/ideas/bulk-discard", ``, domain.RoleEditor), http.StatusUnprocessableEntity, "invalid")
@@ -165,6 +167,70 @@ func TestBulkApproveDrafts(t *testing.T) {
 	}
 	if details.Approved != 2 || details.Failed != 2 {
 		t.Fatalf("unexpected audit details: %s", auditRows[0].Details)
+	}
+}
+
+func TestBulkApproveDraftsNotSelectedAndVersionCheck(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	rvTok, rvCSRF, _ := e.loginAs("bulk-ver-rv", domain.RoleReviewer)
+
+	// Draft with optimistic version mismatch.
+	dVer := e.newDraft("hook")
+	if _, err := e.srv.review.Submit(ctx, dVer.ID, "ed"); err != nil {
+		t.Fatal(err)
+	}
+	// Two variants on the same post & platform; select A so B is unselected.
+	dSel := e.newDraft("variant A")
+	dUns := &domain.PlatformDraft{
+		PostID:   dSel.PostID,
+		Platform:  dSel.Platform,
+		VariantNo: 2,
+		Text:      "variant B",
+		Status:   domain.DraftInReview,
+		Version:  1,
+		Selected: false,
+	}
+	if err := e.st.CreateDraft(ctx, dUns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.srv.review.Submit(ctx, dSel.ID, "ed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SelectDraftVariant(ctx, dSel.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Reload dSel to get its current version.
+	dSel, err := e.st.GetDraft(ctx, dSel.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, raw, _ := e.reqAs(rvTok, rvCSRF, "POST", "/api/drafts/bulk-approve", map[string]any{
+		"ids": []string{dVer.ID.String(), dUns.ID.String(), dSel.ID.String()},
+		"versions": map[string]int{
+			dVer.ID.String(): 999,
+			dSel.ID.String(): dSel.Version,
+		},
+	}, true)
+	if c != http.StatusOK {
+		t.Fatalf("bulk-approve: %d %s", c, raw)
+	}
+	var out bulkApproveResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode: %v (%s)", err, raw)
+	}
+	if !slices.Equal(out.Approved, []string{dSel.ID.String()}) {
+		t.Fatalf("approved = %v, want [%s]", out.Approved, dSel.ID)
+	}
+	if len(out.Failed) != 2 {
+		t.Fatalf("failed = %+v, want 2", out.Failed)
+	}
+	if out.Failed[0].ID != dVer.ID.String() || out.Failed[0].Code != "version_conflict" {
+		t.Fatalf("expected version_conflict for stale version, got %+v", out.Failed[0])
+	}
+	if out.Failed[1].ID != dUns.ID.String() || out.Failed[1].Code != "not_selected" {
+		t.Fatalf("expected not_selected for unselected variant, got %+v", out.Failed[1])
 	}
 }
 
@@ -346,5 +412,73 @@ func TestPollAllSources(t *testing.T) {
 	}
 	if strings.Contains(string(auditRows[0].Details), secretPart) {
 		t.Fatalf("audit leaked secret: %s", auditRows[0].Details)
+	}
+}
+
+func TestBulkApproveDraftsOverLimitAndNormalizedVersions(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	conn, _ := e.srv.opts.Registry.Get("hook")
+	fake, ok := conn.(*publishtest.Fake)
+	if !ok {
+		t.Fatalf("hook connector is %T", conn)
+	}
+	fake.Caps.MaxLength = 20
+	pipe, err := pipeline.New(pipeline.Options{
+		Store: e.st, Jobs: &countingJobs{st: e.st}, Config: e.srv.opts.Settings,
+		Review: e.srv.review, Registry: e.srv.opts.Registry,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.opts.Pipeline = pipe
+
+	rvTok, rvCSRF, _ := e.loginAs("bulk-ol-rv", domain.RoleReviewer)
+	dLong := e.newDraft(strings.Repeat("y", 30))
+	dVer := e.newDraft("short ok")
+	for _, d := range []*domain.PlatformDraft{dLong, dVer} {
+		if _, err := e.srv.review.Submit(ctx, d.ID, "ed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Malformed version key -> 422 invalid.
+	if c, raw, _ := e.reqAs(rvTok, rvCSRF, "POST", "/api/drafts/bulk-approve", map[string]any{
+		"ids":      []string{dVer.ID.String()},
+		"versions": map[string]int{"not-a-uuid": 1},
+	}, true); c != http.StatusUnprocessableEntity || !strings.Contains(string(raw), `"invalid"`) {
+		t.Fatalf("malformed versions key: got %d %s, want 422 invalid", c, raw)
+	}
+
+	// Negative version -> 422 invalid.
+	if c, raw, _ := e.reqAs(rvTok, rvCSRF, "POST", "/api/drafts/bulk-approve", map[string]any{
+		"ids":      []string{dVer.ID.String()},
+		"versions": map[string]int{dVer.ID.String(): -1},
+	}, true); c != http.StatusUnprocessableEntity || !strings.Contains(string(raw), `"invalid"`) {
+		t.Fatalf("negative version: got %d %s, want 422 invalid", c, raw)
+	}
+
+	// Uppercase UUID key triggers version_conflict; over-limit draft returns over_limit.
+	c, raw, _ := e.reqAs(rvTok, rvCSRF, "POST", "/api/drafts/bulk-approve", map[string]any{
+		"ids": []string{dLong.ID.String(), dVer.ID.String()},
+		"versions": map[string]int{
+			strings.ToUpper(dVer.ID.String()): 999,
+		},
+	}, true)
+	if c != http.StatusOK {
+		t.Fatalf("bulk-approve: %d %s", c, raw)
+	}
+	var out bulkApproveResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Approved) != 0 || len(out.Failed) != 2 {
+		t.Fatalf("unexpected response: %+v", out)
+	}
+	if out.Failed[0].ID != dLong.ID.String() || out.Failed[0].Code != "over_limit" {
+		t.Fatalf("failed[0] = %+v, want over_limit", out.Failed[0])
+	}
+	if out.Failed[1].ID != dVer.ID.String() || out.Failed[1].Code != "version_conflict" {
+		t.Fatalf("failed[1] = %+v, want version_conflict", out.Failed[1])
 	}
 }

@@ -304,6 +304,10 @@ var errNotSelected = newError(http.StatusConflict, "not_selected",
 var errResetRequired = newError(http.StatusConflict, "reset_required",
 	"Neu erzeugen hebt die Freigabe und die Planung auf. Bestätige das ausdrücklich.")
 
+// errOverLimit answers approve of a draft whose text exceeds the platform limit.
+var errOverLimit = newError(http.StatusConflict, "over_limit",
+	"Der Entwurf überschreitet das Zeichenlimit der Plattform. Kürze den Text vor der Freigabe.")
+
 // draftError maps review errors that have no general mapping in fail.
 func draftError(err error) error {
 	if errors.Is(err, review.ErrNotSelected) {
@@ -371,7 +375,19 @@ func (s *Server) notifyDiscordDraftReady(d domain.PlatformDraft, actor string) {
 
 func (s *Server) approveDraft(w http.ResponseWriter, r *http.Request) {
 	s.draftAction(w, r, func(id uuid.UUID, actor string, b commentBody) (*domain.PlatformDraft, error) {
-		return s.review.ApproveVersion(r.Context(), id, b.Version, actor, b.Comment)
+		ctx := r.Context()
+		d, err := s.st.GetDraft(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if b.Version != nil && d.Version != *b.Version {
+			return nil, store.ErrVersionConflict
+		}
+		if tooLong(s.draftValidation(ctx, d)) {
+			return nil, errOverLimit
+		}
+		ver := d.Version
+		return s.review.ApproveVersion(ctx, id, &ver, actor, b.Comment)
 	})
 }
 

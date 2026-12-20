@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -26,13 +27,31 @@ type clientMessage struct {
 // change, deletion, logout, expiry). 5 seconds keeps a revoked admin's
 // terminal short-lived at the cost of one session lookup per open socket;
 // sockets are few (admins only), so it is not configurable.
-const wsRecheckInterval = 5 * time.Second
+const (
+	wsRecheckInterval = 5 * time.Second
+	wsCommandTimeout  = 5 * time.Second
+	wsMaxOpenSockets  = 16
+	wsCmdRatePerMin   = 1200 // 20 commands/sec sustained
+	wsCmdBurst        = 40
+)
 
 // socketAuthorized reports whether the login session behind a socket still
 // belongs to an active admin. Only a definite revocation returns false;
 // lookup errors are logged and do not close the socket.
 func (s *Server) socketAuthorized(ctx context.Context, token string) bool {
-	p, err := s.opts.Auth.Authenticate(ctx, token)
+	return s.socketAuthorizedMode(ctx, token, false)
+}
+
+// socketAuthorizedStrict reports whether the login session behind a socket
+// still belongs to an active admin, failing closed on any lookup error.
+func (s *Server) socketAuthorizedStrict(ctx context.Context, token string) bool {
+	return s.socketAuthorizedMode(ctx, token, true)
+}
+
+func (s *Server) socketAuthorizedMode(ctx context.Context, token string, failClosed bool) bool {
+	actx, cancel := context.WithTimeout(ctx, wsCommandTimeout)
+	defer cancel()
+	p, err := s.opts.Auth.Authenticate(actx, token)
 	if errors.Is(err, auth.ErrUnauthenticated) {
 		return false
 	}
@@ -40,7 +59,7 @@ func (s *Server) socketAuthorized(ctx context.Context, token string) bool {
 		if ctx.Err() == nil {
 			s.log.Warn("session socket auth check", "err", err)
 		}
-		return true
+		return !failClosed
 	}
 	return p.HasRole(domain.RoleAdmin)
 }
@@ -65,6 +84,33 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	s.bgMu.Lock()
+	if s.bgClosed {
+		s.bgMu.Unlock()
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "Der Server fährt gerade herunter.", nil)
+		return
+	}
+	if s.wsOpen >= wsMaxOpenSockets {
+		s.bgMu.Unlock()
+		writeErr(w, http.StatusTooManyRequests, "too_many_connections", "Es sind zu viele Sitzungsverbindungen geöffnet.", nil)
+		return
+	}
+	s.wsOpen++
+	s.bgMu.Unlock()
+	released := false
+	releaseSocket := func() {
+		if released {
+			return
+		}
+		released = true
+		s.bgMu.Lock()
+		if s.wsOpen > 0 {
+			s.wsOpen--
+		}
+		s.bgMu.Unlock()
+	}
+	defer releaseSocket()
+
 	opts := &websocket.AcceptOptions{}
 	if u, err := url.Parse(s.opts.PublicURL); err == nil && u.Host != "" {
 		opts.OriginPatterns = []string{u.Host}
@@ -101,11 +147,13 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 	}()
 	actor := auth.Actor(r.Context())
 	token := s.opts.Auth.SessionToken(r)
-	// revoked closes the socket once the user lost access: the role is
-	// only checked on the handshake, so re-check while the socket is open.
+	// revoked marks the socket as revoked and cancels its context so the main
+	// loop (single owner of conn.Close) sends StatusPolicyViolation.
+	var revokedFlag atomic.Bool
 	revoked := func() {
-		s.log.Info("session socket closed: access revoked", "session", id, "actor", actor)
-		_ = conn.Close(websocket.StatusPolicyViolation, "access revoked")
+		if revokedFlag.CompareAndSwap(false, true) {
+			s.log.Info("session socket closed: access revoked", "session", id, "actor", actor)
+		}
 		cancel()
 	}
 
@@ -116,6 +164,7 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Reader: client input.
+	cmdLimiter := newMediaLimiter(wsCmdRatePerMin, wsCmdBurst, mediaLimiterTTL, 1)
 	readerStarted = true
 	go func() {
 		defer close(readerDone)
@@ -125,7 +174,13 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 			if err := wsjson.Read(ctx, conn, &m); err != nil {
 				return
 			}
-			if (m.Type == "input" || m.Type == "cancel") && !s.socketAuthorized(ctx, token) {
+			if m.Type != "input" && m.Type != "cancel" {
+				continue
+			}
+			if ok, _ := cmdLimiter.allow("ws", s.now()); !ok {
+				continue
+			}
+			if !s.socketAuthorizedStrict(ctx, token) {
 				revoked()
 				return
 			}
@@ -134,11 +189,17 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 				if len(m.Text) > 4096 {
 					continue
 				}
-				if err := s.opts.Sessions.SendInput(ctx, id, m.Text); err != nil && !errors.Is(err, sessions.ErrNotInteractive) {
+				cctx, ccancel := context.WithTimeout(ctx, wsCommandTimeout)
+				err := s.opts.Sessions.SendInput(cctx, id, m.Text)
+				ccancel()
+				if err != nil && !errors.Is(err, sessions.ErrNotInteractive) {
 					s.log.Warn("session input", "session", id, "err", err)
 				}
 			case "cancel":
-				if err := s.opts.Sessions.Cancel(ctx, id); err != nil {
+				cctx, ccancel := context.WithTimeout(ctx, wsCommandTimeout)
+				err := s.opts.Sessions.Cancel(cctx, id)
+				ccancel()
+				if err != nil {
 					s.log.Warn("session cancel", "session", id, "err", err)
 				}
 				s.log.Info("session cancelled", "session", id, "actor", actor)
@@ -153,11 +214,16 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-ctx.Done():
-			_ = conn.Close(websocket.StatusNormalClosure, "")
+			if revokedFlag.Load() {
+				_ = conn.Close(websocket.StatusPolicyViolation, "access revoked")
+			} else {
+				_ = conn.Close(websocket.StatusNormalClosure, "")
+			}
 			return
 		case <-recheck.C:
 			if !s.socketAuthorized(ctx, token) {
 				revoked()
+				_ = conn.Close(websocket.StatusPolicyViolation, "access revoked")
 				return
 			}
 		case <-ping.C:

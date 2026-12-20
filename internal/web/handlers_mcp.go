@@ -63,6 +63,25 @@ func (s *Server) probeMCPServer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
+func isDisallowedMCPEnvKey(key string) bool {
+	upper := strings.ToUpper(key)
+	switch upper {
+	case "PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP",
+		"COMSPEC", "PATHEXT", "SYSTEMROOT", "NODE_OPTIONS", "NODE_PATH",
+		"ELECTRON_RUN_AS_NODE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+		"NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSH_COMMAND",
+		"GIT_EXEC_PATH", "SHELLOPTS", "PS4", "CDPATH",
+		"RUBYOPT", "PERL5OPT", "BASH_ENV", "ENV", "IFS", "GCONV_PATH":
+		return true
+	}
+	for _, prefix := range []string{"LD_", "DYLD_", "PYTHON", "NPM_CONFIG_", "GIT_CONFIG_", "BASH_FUNC_"} {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) putMCPSecret(w http.ResponseWriter, r *http.Request) {
 	if s.requireMedia(w, r) == nil {
 		return
@@ -100,6 +119,10 @@ func (s *Server) putMCPSecret(w http.ResponseWriter, r *http.Request) {
 		k = strings.TrimSpace(k)
 		if k == "" || strings.ContainsAny(k, "=\r\n\x00") || len(v) > maxMediaSecretLen || strings.ContainsAny(v, "\x00") {
 			s.fail(w, r, invalid("env", "Ungültiger Umgebungsvariablen-Eintrag."))
+			return
+		}
+		if isDisallowedMCPEnvKey(k) {
+			s.fail(w, r, invalid("env", "Diese Umgebungsvariable ist nicht erlaubt."))
 			return
 		}
 		env[k] = v

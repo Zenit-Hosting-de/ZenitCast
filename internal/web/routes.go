@@ -213,8 +213,10 @@ func (s *Server) routes() {
 	s.handle("GET /api/dashboard", anyUser, s.dashboard)
 
 	// Unknown API paths answer JSON 404; everything else is the frontend.
-	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+	notFoundAPI := func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "Diesen API-Endpunkt gibt es nicht.", nil)
-	})
+	}
+	s.mux.HandleFunc("/api", notFoundAPI)
+	s.mux.HandleFunc("/api/", notFoundAPI)
 	s.mux.Handle("/", s.frontend())
 }

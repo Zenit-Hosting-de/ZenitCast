@@ -9,8 +9,10 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/audit"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
@@ -511,6 +513,11 @@ func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, invalid("settings", "Die Einstellungen müssen ein JSON-Objekt sein."))
 		return
 	}
+	displayName := strings.TrimSpace(in.DisplayName)
+	if utf8.RuneCountInString(displayName) > 200 || hasControlChar(displayName) {
+		s.fail(w, r, invalid("displayName", "Der Anzeigename darf höchstens 200 Zeichen lang sein."))
+		return
+	}
 	state, err := crypto.RandomToken(32)
 	if err != nil {
 		s.fail(w, r, err)
@@ -528,7 +535,7 @@ func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	p := pendingOAuth{Platform: platform, DisplayName: strings.TrimSpace(in.DisplayName), Settings: begin.Settings,
+	p := pendingOAuth{Platform: platform, DisplayName: displayName, Settings: begin.Settings,
 		Actor: auth.Actor(r.Context())}
 	if pr, ok := auth.PrincipalFrom(r.Context()); ok {
 		p.SessionID = pr.SessionID.String()
@@ -586,6 +593,13 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n-1]) + "…"
 }
 
+var oauthConsumeScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	return redis.call("DEL", KEYS[1])
+end
+return 0
+`)
+
 func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	platform := r.PathValue("platform")
 	q := r.URL.Query()
@@ -597,7 +611,8 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		fail("Die Anmeldung ist ungültig oder abgelaufen.")
 		return
 	}
-	raw, err := s.opts.Redis.GetDel(r.Context(), s.oauthKey(state)).Bytes()
+	key := s.oauthKey(state)
+	raw, err := s.opts.Redis.Get(r.Context(), key).Bytes()
 	if err != nil {
 		fail("Die Anmeldung ist ungültig oder abgelaufen.")
 		return
@@ -612,6 +627,11 @@ func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		p.SessionID == "" || !crypto.Equal(pr.SessionID.String(), p.SessionID) ||
 		p.UserID == "" || !crypto.Equal(pr.User.ID.String(), p.UserID) {
 		fail("Die Anmeldung gehört nicht zu dieser Sitzung.")
+		return
+	}
+	deleted, err := oauthConsumeScript.Run(r.Context(), s.opts.Redis, []string{key}, raw).Int64()
+	if err != nil || deleted != 1 {
+		fail("Die Anmeldung ist ungültig oder abgelaufen.")
 		return
 	}
 	if e := q.Get("error"); e != "" {

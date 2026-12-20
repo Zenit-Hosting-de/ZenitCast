@@ -146,12 +146,12 @@ func (s *Server) adapterID(r *http.Request) (string, llm.AdapterConfig, error) {
 }
 
 // workerFail maps worker rejections ("sessions: <reason>") to 502.
-func (s *Server) workerFail(w http.ResponseWriter, r *http.Request, err error) {
+func (s *Server) workerFail(w http.ResponseWriter, r *http.Request, err error, secrets ...string) {
 	if err != nil && strings.HasPrefix(err.Error(), "sessions: ") &&
 		!errors.Is(err, sessions.ErrWorkerUnavailable) && !errors.Is(err, sessions.ErrUnknownSession) &&
 		!errors.Is(err, sessions.ErrNotInteractive) && !errors.Is(err, sessions.ErrTimeout) {
 		writeErr(w, http.StatusBadGateway, "worker_error",
-			"Der Worker hat die Anfrage abgelehnt: "+truncateRunes(publish.Redact(strings.TrimPrefix(err.Error(), "sessions: ")), 300), nil)
+			"Der Worker hat die Anfrage abgelehnt: "+truncateRunes(publish.Redact(strings.TrimPrefix(err.Error(), "sessions: "), secrets...), 300), nil)
 		return
 	}
 	s.fail(w, r, err)
@@ -204,15 +204,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) confirmInstall(ctx context.Context, adapter, actor string) error {
-	st, err := s.st.GetAdapterState(ctx, adapter)
-	if errors.Is(err, store.ErrNotFound) {
-		st = &domain.AdapterState{Adapter: adapter, Health: domain.HealthNotInstalled}
-	} else if err != nil {
-		return err
-	}
-	now := s.now()
-	st.InstallConfirmedBy, st.InstallConfirmedAt = actor, &now
-	return s.st.UpsertAdapterState(ctx, st)
+	return s.st.ConfirmAdapterInstall(ctx, adapter, actor, s.now())
 }
 
 // maxProbeMessage bounds the probe message stored and shown on the LLM page.
@@ -326,11 +318,7 @@ func (s *Server) tokenChanged(id string, ac llm.AdapterConfig) {
 	if s.bgClosed {
 		return
 	}
-	s.bg.Add(1)
-	go func() {
-		defer s.bg.Done()
-		s.autoProbe(id)
-	}()
+	s.startAutoProbeLocked(id)
 }
 
 func (s *Server) putToken(w http.ResponseWriter, r *http.Request) {
@@ -387,10 +375,7 @@ func (s *Server) unpauseAdapter(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	st, err := s.st.GetAdapterState(r.Context(), id)
-	if err == nil && st.Health == domain.HealthPaused {
-		err = s.st.SetAdapterHealth(r.Context(), id, domain.HealthUp, nil)
-	}
+	err = s.st.UnpauseAdapter(r.Context(), id)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.fail(w, r, err)
 		return
@@ -416,7 +401,13 @@ func (s *Server) probeAdapter(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.opts.Sessions.Probe(r.Context(), id, env)
 	if err != nil {
-		s.workerFail(w, r, err)
+		var secrets []string
+		for _, v := range env {
+			if v != "" {
+				secrets = append(secrets, v)
+			}
+		}
+		s.workerFail(w, r, err, secrets...)
 		return
 	}
 	st, err := s.applyState(r.Context(), id, u)
@@ -498,6 +489,15 @@ func (s *Server) llmJobs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if u, ok := auth.UserFrom(r.Context()); !ok || u.Role != domain.RoleAdmin {
+		redacted := make([]domain.LLMJob, len(list))
+		for i, job := range list {
+			job.Request = nil
+			job.Result = nil
+			redacted[i] = job
+		}
+		list = redacted
 	}
 	writeJSON(w, http.StatusOK, list)
 }

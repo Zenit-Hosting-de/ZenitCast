@@ -57,6 +57,8 @@ type fakeMediaService struct {
 	lastLogsKind       domain.MediaKind
 	lastTestProviderID string
 	lastTestHasDeadl   bool
+	uploadStarted      chan struct{}
+	uploadRelease      chan struct{}
 	mu                 sync.Mutex
 }
 
@@ -77,12 +79,28 @@ func (f *fakeMediaService) Generate(_ context.Context, _ uuid.UUID, in media.Gen
 	return f.genRes, f.err
 }
 
-func (f *fakeMediaService) Upload(_ context.Context, draftID uuid.UUID, data []byte, kind domain.MediaKind, altText, createdBy string) (*domain.MediaAsset, error) {
+func (f *fakeMediaService) Upload(ctx context.Context, draftID uuid.UUID, data []byte, kind domain.MediaKind, altText, createdBy string) (*domain.MediaAsset, error) {
+	if f.uploadStarted != nil {
+		select {
+		case f.uploadStarted <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if f.uploadRelease != nil {
+		select {
+		case <-f.uploadRelease:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
+	f.mu.Lock()
 	f.lastUploadKind = kind
 	f.lastUploadAlt = altText
+	f.mu.Unlock()
 	if f.uploaded != nil {
 		return f.uploaded, nil
 	}
@@ -475,6 +493,14 @@ func TestMediaAndMCPProbeResponseAndValidation(t *testing.T) {
 	s.mux.ServeHTTP(rec, reqWithRole("PUT", "/api/mcp/servers/fal/secret", strings.NewReader(`{}`), domain.RoleAdmin))
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("empty mcp secret = %d %s", rec.Code, rec.Body.String())
+	}
+	for _, badKey := range []string{"PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "NODE_OPTIONS", "BASH_ENV", "HOME", "path"} {
+		body := `{"env":{"` + badKey + `":"evil"}}`
+		rec = httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, reqWithRole("PUT", "/api/mcp/servers/fal/secret", strings.NewReader(body), domain.RoleAdmin))
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("disallowed MCP env key %q = %d %s, want 422", badKey, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -870,5 +896,118 @@ func TestMediaProviderTestEndpoint(t *testing.T) {
 	}
 	if got.Provider != "openai" || !got.OK || got.AuthMode != "api_key" || got.LatencyMS != 42 || got.Message != "Verbindung erfolgreich" || len(got.Models) != 1 || got.Models[0] != "gpt-image-1" {
 		t.Fatalf("unexpected test result: %+v", got)
+	}
+}
+
+func TestMediaProviderTestRateLimited(t *testing.T) {
+	fake := &fakeMediaService{
+		testRes: domain.MediaProviderTestResult{Provider: "openai", OK: true},
+	}
+	s := newTestMediaServer(fake)
+	s.opts.DisableMediaRateLimit = false
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	s.opts.Now = func() time.Time { return now }
+
+	for i := range mediaProviderTestBurst {
+		rec := httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/media/providers/openai/test", nil, domain.RoleAdmin))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("burst call %d = %d %s, want 200", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("POST", "/api/media/providers/openai/test", nil, domain.RoleAdmin))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited call = %d %s, want 429", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header on 429")
+	}
+}
+
+func TestUploadMediaConcurrencyLimit(t *testing.T) {
+	started := make(chan struct{}, mediaUploadMaxConcurrent)
+	release := make(chan struct{})
+	fake := &fakeMediaService{
+		uploadStarted: started,
+		uploadRelease: release,
+	}
+	s := newTestMediaServer(fake)
+	draftID := uuid.NewString()
+
+	makeReq := func() *http.Request {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		fw, err := mw.CreateFormFile("file", "test.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write([]byte("\x89PNG\r\n\x1a\nfake")); err != nil {
+			t.Fatal(err)
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/api/drafts/"+draftID+"/media/upload", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		return req.WithContext(auth.WithPrincipal(req.Context(), &auth.Principal{
+			User: domain.User{ID: uuid.New(), Username: "admin", Role: domain.RoleAdmin},
+		}))
+	}
+
+	var wg sync.WaitGroup
+	codes := make([]int, mediaUploadMaxConcurrent)
+	for i := range mediaUploadMaxConcurrent {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			s.mux.ServeHTTP(rec, makeReq())
+			codes[idx] = rec.Code
+		}(i)
+	}
+	for range mediaUploadMaxConcurrent {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for uploads to fill semaphore")
+		}
+	}
+
+	busyRec := httptest.NewRecorder()
+	s.mux.ServeHTTP(busyRec, makeReq())
+	if busyRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("5th concurrent upload = %d %s, want 429", busyRec.Code, busyRec.Body.String())
+	}
+	if busyRec.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header on busy upload")
+	}
+
+	close(release)
+	wg.Wait()
+	for i, code := range codes {
+		if code != http.StatusCreated {
+			t.Fatalf("upload %d = %d, want 201", i, code)
+		}
+	}
+}
+
+func TestIsDisallowedMCPEnvKeyExpanded(t *testing.T) {
+	disallowed := []string{
+		"NODE_PATH", "ELECTRON_RUN_AS_NODE", "HTTP_PROXY", "HTTPS_PROXY",
+		"ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+		"GIT_SSH_COMMAND", "GIT_EXEC_PATH", "SHELLOPTS", "PS4", "CDPATH",
+		"NPM_CONFIG_REGISTRY", "npm_config_script_shell",
+		"GIT_CONFIG_GLOBAL", "BASH_FUNC_foo%%",
+	}
+	for _, k := range disallowed {
+		if !isDisallowedMCPEnvKey(k) {
+			t.Errorf("isDisallowedMCPEnvKey(%q) = false, want true", k)
+		}
+	}
+	for _, k := range []string{"API_KEY", "CUSTOM_TOKEN", "LOG_LEVEL"} {
+		if isDisallowedMCPEnvKey(k) {
+			t.Errorf("isDisallowedMCPEnvKey(%q) = true, want false", k)
+		}
 	}
 }

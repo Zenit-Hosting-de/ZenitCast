@@ -45,16 +45,19 @@ const (
 	mediaLogSSEKeepalive         = 15 * time.Second
 	mediaLogSSEWriteTimeout      = 5 * time.Second
 
-	mediaGenRatePerMin     = 20
-	mediaGenBurst          = 6
-	mcpProbeRatePerMin     = 10
-	mcpProbeBurst          = 3
-	storageProbeRatePerMin = 10
-	storageProbeBurst      = 3
-	autopilotRatePerMin    = 6
-	autopilotBurst         = 2
-	mediaLimiterTTL        = 5 * time.Minute
-	mediaLimiterMaxItems   = 4096
+	mediaGenRatePerMin          = 20
+	mediaGenBurst               = 6
+	mcpProbeRatePerMin          = 10
+	mcpProbeBurst               = 3
+	mediaProviderTestRatePerMin = 10
+	mediaProviderTestBurst      = 3
+	storageProbeRatePerMin      = 10
+	storageProbeBurst           = 3
+	autopilotRatePerMin         = 6
+	autopilotBurst              = 2
+	mediaUploadMaxConcurrent    = 4
+	mediaLimiterTTL             = 5 * time.Minute
+	mediaLimiterMaxItems        = 4096
 )
 
 type mediaBucket struct {
@@ -137,14 +140,21 @@ func (s *Server) initMediaLimiters() {
 	s.mediaLimitOnce.Do(func() {
 		s.mediaGenLimiter = newMediaLimiter(mediaGenRatePerMin, mediaGenBurst, mediaLimiterTTL, mediaLimiterMaxItems)
 		s.mediaProbeLimiter = newMediaLimiter(mcpProbeRatePerMin, mcpProbeBurst, mediaLimiterTTL, mediaLimiterMaxItems)
+		s.mediaProviderTestLimiter = newMediaLimiter(mediaProviderTestRatePerMin, mediaProviderTestBurst, mediaLimiterTTL, mediaLimiterMaxItems)
 		s.storageProbeLimiter = newMediaLimiter(storageProbeRatePerMin, storageProbeBurst, mediaLimiterTTL, mediaLimiterMaxItems)
 		s.autopilotLimiter = newMediaLimiter(autopilotRatePerMin, autopilotBurst, mediaLimiterTTL, mediaLimiterMaxItems)
+		s.mediaUploadSem = make(chan struct{}, mediaUploadMaxConcurrent)
 	})
 }
 
-func mediaRateLimitKey(r *http.Request) string {
+func (s *Server) mediaRateLimitKey(r *http.Request) string {
 	if actor := strings.TrimSpace(auth.Actor(r.Context())); actor != "" && actor != "anonymous" {
 		return actor
+	}
+	if s.opts.Auth != nil {
+		if ip := strings.TrimSpace(s.opts.Auth.ClientIP(r)); ip != "" {
+			return "ip:" + ip
+		}
 	}
 	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
 		return "ip:" + host
@@ -163,7 +173,7 @@ func (s *Server) allowMediaRequest(w http.ResponseWriter, r *http.Request, limit
 	if s.opts.Now != nil {
 		now = s.now()
 	}
-	if ok, retrySec := limiter.allow(mediaRateLimitKey(r), now); !ok {
+	if ok, retrySec := limiter.allow(s.mediaRateLimitKey(r), now); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
 		writeErr(w, http.StatusTooManyRequests, "rate_limited", "Zu viele Anfragen. Bitte warte einen Moment und versuche es erneut.", nil)
 		return false
@@ -179,6 +189,23 @@ func (s *Server) allowMediaGen(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) allowMCPProbe(w http.ResponseWriter, r *http.Request) bool {
 	s.initMediaLimiters()
 	return s.allowMediaRequest(w, r, s.mediaProbeLimiter)
+}
+
+func (s *Server) allowMediaProviderTest(w http.ResponseWriter, r *http.Request) bool {
+	s.initMediaLimiters()
+	return s.allowMediaRequest(w, r, s.mediaProviderTestLimiter)
+}
+
+func (s *Server) acquireMediaUploadSlot(w http.ResponseWriter) (func(), bool) {
+	s.initMediaLimiters()
+	select {
+	case s.mediaUploadSem <- struct{}{}:
+		return func() { <-s.mediaUploadSem }, true
+	default:
+		w.Header().Set("Retry-After", "2")
+		writeErr(w, http.StatusTooManyRequests, "upload_busy", "Zu viele gleichzeitige Uploads. Bitte warte einen Moment und versuche es erneut.", nil)
+		return nil, false
+	}
 }
 
 func (s *Server) allowStorageProbe(w http.ResponseWriter, r *http.Request) bool {
@@ -492,6 +519,11 @@ func (s *Server) uploadMedia(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	release, ok := s.acquireMediaUploadSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
 	maxBytes := s.maxMediaUploadBytes()
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes+uploadMultipartOverhead)
 	if err := r.ParseMultipartForm(16 << 20); err != nil {
@@ -516,6 +548,11 @@ func (s *Server) uploadMedia(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "Die Mediendatei ist zu groß.", nil)
+			return
+		}
 		s.fail(w, r, err)
 		return
 	}
@@ -731,6 +768,9 @@ func (s *Server) testMediaProvider(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if !isValidMediaProviderID(id) {
 		s.fail(w, r, invalid("id", "Ungültige Anbieter-ID."))
+		return
+	}
+	if !s.allowMediaProviderTest(w, r) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), mediaProviderTestTimeout)

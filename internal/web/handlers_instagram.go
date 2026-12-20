@@ -42,10 +42,14 @@ const (
 	publicMediaRatePerMin   = 120
 	publicMediaBurst        = 40
 	publicMediaCacheControl = "private, max-age=300"
-	maxPublicImageDim       = 16384
-	maxPublicImagePixels    = int64(100_000_000)
+	maxMetaImageURLLen      = 2048
+	maxPublicImageDim       = 8192
+	maxPublicImagePixels    = int64(40_000_000)
+	maxTranscodeConcurrency = 4
 	publicJPEGQuality       = 92
 )
+
+var transcodeSem = make(chan struct{}, maxTranscodeConcurrency)
 
 // metaDiscoverConnector is implemented by *meta.Connector (and fakes in tests).
 type metaDiscoverConnector interface {
@@ -169,11 +173,14 @@ func normalizeMetaImageURL(raw string) (string, error) {
 	if trimmed == "" {
 		return "", nil
 	}
+	if len(trimmed) > maxMetaImageURLLen {
+		return "", errors.New("die Bild-URL ist zu lang")
+	}
 	if hasControlChar(trimmed) {
 		return "", errors.New("die Bild-URL darf keine Steuerzeichen enthalten")
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil {
 		return "", errors.New("die Bild-URL muss mit https:// beginnen")
 	}
 	return trimmed, nil
@@ -735,6 +742,16 @@ func normalizeMediaMIME(raw string) string {
 var errImageBomb = errors.New("image dimensions exceed limit")
 
 func transcodeToJPEG(rs io.ReadSeeker) ([]byte, error) {
+	return transcodeToJPEGContext(context.Background(), rs)
+}
+
+func transcodeToJPEGContext(ctx context.Context, rs io.ReadSeeker) ([]byte, error) {
+	select {
+	case transcodeSem <- struct{}{}:
+		defer func() { <-transcodeSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	cfg, _, err := image.DecodeConfig(rs)
 	if err != nil {
 		return nil, err
@@ -823,8 +840,16 @@ func (s *Server) servePublicMedia(w http.ResponseWriter, r *http.Request) {
 	if format == "jpeg" {
 		switch baseMIME {
 		case "image/png", "image/gif":
-			data, err := transcodeToJPEG(rs)
+			if r.Method == http.MethodHead {
+				w.Header().Set("Content-Type", "image/jpeg")
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			data, err := transcodeToJPEGContext(r.Context(), rs)
 			if err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return
+				}
 				if errors.Is(err, errImageBomb) {
 					writeErr(w, http.StatusUnprocessableEntity, "image_too_large", "Das Bild überschreitet die zulässige Größe.", nil)
 					return
@@ -835,9 +860,7 @@ func (s *Server) servePublicMedia(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "image/jpeg")
 			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 			w.WriteHeader(http.StatusOK)
-			if r.Method != http.MethodHead {
-				_, _ = w.Write(data)
-			}
+			_, _ = w.Write(data)
 			return
 		case "image/jpeg":
 			w.Header().Set("Content-Type", "image/jpeg")

@@ -183,3 +183,51 @@ func TestCloseStopsProbes(t *testing.T) {
 	default:
 	}
 }
+
+func TestAutoProbeCancelledWhenDisabledOrSuperseded(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.srv.probeDelay, e.srv.probeRetry = 0, 10*time.Millisecond
+
+	started := make(chan struct{}, 2)
+	canceled := make(chan struct{}, 2)
+	e.srv.probe = func(pctx context.Context, _ string, _ map[string]string) (*jobs.AdapterStateUpdate, error) {
+		started <- struct{}{}
+		<-pctx.Done()
+		canceled <- struct{}{}
+		return nil, pctx.Err()
+	}
+
+	setEnabled := func(on bool) {
+		t.Helper()
+		doc, err := e.srv.opts.Settings.Get(ctx, "llm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data map[string]any
+		if err := json.Unmarshal(doc.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		data["adapters"].(map[string]any)["claude"].(map[string]any)["enabled"] = on
+		if c, raw, _ := e.req("PUT", "/api/config/llm", map[string]any{"data": data, "version": doc.Version}, true); c != 200 {
+			t.Fatalf("put llm: %d %s", c, raw)
+		}
+	}
+
+	setEnabled(false)
+	setEnabled(true)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first probe did not start")
+	}
+
+	// Disabling the adapter must cancel its active probe.
+	setEnabled(false)
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("probe was not cancelled when adapter was disabled")
+	}
+	e.srv.waitBackground()
+}

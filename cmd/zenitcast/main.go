@@ -358,13 +358,7 @@ func cmdCheckKey(stdout io.Writer) error {
 		fmt.Fprintln(stdout, "No encrypted values stored yet.")
 	}
 	for _, v := range store.SortedKeyVersions(kc.InUse) {
-		state := "unknown key"
-		switch v {
-		case strconv.Itoa(kc.Current):
-			state = "current key"
-		case strconv.Itoa(kc.Old):
-			state = "old key"
-		}
+		state := keyVersionState(v, kc.Current, kc.Old)
 		fmt.Fprintf(stdout, "Stored values with key version %s: %d (%s)\n", v, kc.InUse[v], state)
 	}
 	if kc.Unknown > 0 {
@@ -375,6 +369,17 @@ func cmdCheckKey(stdout io.Writer) error {
 	return nil
 }
 
+func keyVersionState(v string, current, old int) string {
+	switch {
+	case v == strconv.Itoa(current):
+		return "current key"
+	case old != 0 && v == strconv.Itoa(old):
+		return "old key"
+	default:
+		return "unknown key"
+	}
+}
+
 func cmdAdminReset(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flag.NewFlagSet("admin reset", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -382,6 +387,9 @@ func cmdAdminReset(args []string, stdin io.Reader, stdout io.Writer) error {
 	fromStdin := fs.Bool("password-stdin", false, "read the new password from stdin")
 	if err := fs.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%v (%s)", err, adminResetUsage)
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q (%s)", fs.Arg(0), adminResetUsage)
 	}
 	if strings.TrimSpace(*user) == "" {
 		return errors.New("--user is required")

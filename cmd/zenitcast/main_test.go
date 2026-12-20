@@ -115,3 +115,26 @@ func TestCloseAppPartsNilSafe(t *testing.T) {
 	closeAppParts(nil)
 	closeAppParts(&appParts{})
 }
+
+func TestKeyVersionState(t *testing.T) {
+	if got := keyVersionState("1", 1, 0); got != "current key" {
+		t.Fatalf("current key: got %q", got)
+	}
+	if got := keyVersionState("0", 1, 0); got != "unknown key" {
+		t.Fatalf("version 0 with unset old key must be unknown, got %q", got)
+	}
+	if got := keyVersionState("2", 1, 2); got != "old key" {
+		t.Fatalf("old key: got %q", got)
+	}
+	if got := keyVersionState("3", 1, 2); got != "unknown key" {
+		t.Fatalf("unknown key: got %q", got)
+	}
+}
+
+func TestAdminResetRejectsExtraArgs(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"admin", "reset", "--user", "admin", "extra"}, nil, &out, &errOut); code != 1 ||
+		!strings.Contains(errOut.String(), `unexpected argument "extra"`) {
+		t.Fatalf("admin reset extra arg: code=%d stderr=%q", code, errOut.String())
+	}
+}

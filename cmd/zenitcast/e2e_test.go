@@ -315,8 +315,12 @@ func TestEndToEnd(t *testing.T) {
 	admin.call("PUT", "/api/config/llm", map[string]any{"data": fakeLLMConfig(fakecli), "version": llmDoc.Version,
 		"comment": "e2e"}, 200, &llmDoc)
 
-	// Interactive login session over the WebSocket bridge.
-	testLoginSession(t, in, admin)
+	// Interactive login session over the WebSocket bridge (uses POSIX sh -c).
+	if runtime.GOOS != "windows" {
+		testLoginSession(t, in, admin)
+	} else {
+		t.Log("skipping interactive sh -c login session on Windows")
+	}
 
 	// A reviewer may not change the configuration.
 	admin.call("POST", "/api/users", map[string]string{"username": "rita", "displayName": "Rita",

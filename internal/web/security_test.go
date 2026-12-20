@@ -57,12 +57,16 @@ func TestSecurityHeadersUnit(t *testing.T) {
 	h := get(https, "/review/1")
 	if h.Get("Strict-Transport-Security") == "" || h.Get("Content-Security-Policy") != "spa-policy" ||
 		h.Get("Cache-Control") != "" || h.Get("X-Content-Type-Options") != "nosniff" ||
-		h.Get("Permissions-Policy") == "" || h.Get("X-Frame-Options") != "DENY" {
+		h.Get("Permissions-Policy") == "" || h.Get("X-Frame-Options") != "DENY" ||
+		h.Get("Cross-Origin-Opener-Policy") != "same-origin" ||
+		h.Get("Cross-Origin-Resource-Policy") != "same-origin" {
 		t.Fatalf("https frontend headers: %v", h)
 	}
-	for _, p := range []string{"/api/drafts", "/healthz", "/readyz", "/metrics"} {
+	for _, p := range []string{"/api", "/api/drafts", "/healthz", "/readyz", "/metrics"} {
 		h := get(https, p)
-		if h.Get("Cache-Control") != "no-store" || h.Get("Content-Security-Policy") != apiCSP {
+		if h.Get("Cache-Control") != "no-store" || h.Get("Content-Security-Policy") != apiCSP ||
+			h.Get("Cross-Origin-Opener-Policy") != "same-origin" ||
+			h.Get("Cross-Origin-Resource-Policy") != "same-origin" {
 			t.Fatalf("%s: %v", p, h)
 		}
 	}
@@ -73,7 +77,7 @@ func TestSecurityHeadersUnit(t *testing.T) {
 }
 
 func TestAllowedOrigin(t *testing.T) {
-	s := &Server{origin: publicOrigin("https://zc.example.org")}
+	s := &Server{origin: publicOrigin("https://zc.example.org"), originHost: publicOriginHost("https://zc.example.org")}
 	r := httptest.NewRequest("POST", "http://internal:8080/api/auth/login", nil)
 	for origin, want := range map[string]bool{
 		"https://zc.example.org":        true,
@@ -90,6 +94,24 @@ func TestAllowedOrigin(t *testing.T) {
 		if got := s.allowedOrigin(r, origin); got != want {
 			t.Errorf("allowedOrigin(%q) = %v, want %v", origin, got, want)
 		}
+	}
+
+	// Scheme downgrade must be rejected even if the reverse proxy forwards r.Host == originHost.
+	rSameHost := httptest.NewRequest("POST", "http://zc.example.org/api/auth/login", nil)
+	if s.allowedOrigin(rSameHost, "http://zc.example.org") {
+		t.Error("expected http downgrade to originHost to be rejected")
+	}
+	if !s.allowedOrigin(rSameHost, "https://zc.example.org") {
+		t.Error("expected exact https origin to be allowed")
+	}
+
+	// When HSTS is enabled (https public URL), all non-https origins are rejected.
+	sHSTS := &Server{origin: publicOrigin("https://zc.example.org"), originHost: publicOriginHost("https://zc.example.org"), hsts: true}
+	if sHSTS.allowedOrigin(r, "http://internal:8080") {
+		t.Error("expected http origin to be rejected when hsts is enabled")
+	}
+	if !sHSTS.allowedOrigin(r, "https://zc.example.org") {
+		t.Error("expected https origin to be allowed when hsts is enabled")
 	}
 }
 
@@ -137,6 +159,43 @@ func TestLimitBody(t *testing.T) {
 	}
 	if c := doPath("PUT", uploadPath, 17); c != http.StatusRequestEntityTooLarge {
 		t.Fatalf("non-POST upload path got overhead: %d", c)
+	}
+}
+
+func TestLimitBodyWithMedia(t *testing.T) {
+	s := &Server{opts: Options{MaxUploadBytes: 16, MaxMediaUploadBytes: 128}}
+	h := s.limitBodyWithMedia(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	do := func(method, path string, size int, chunked bool) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(strings.Repeat("x", size)))
+		if chunked {
+			req.ContentLength = -1
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	const mediaPath = "/api/drafts/00000000-0000-0000-0000-000000000001/media/upload"
+	if c := do(http.MethodPost, mediaPath, 128+1024, false); c != http.StatusNoContent {
+		t.Fatalf("media upload within limit+overhead rejected: %d", c)
+	}
+	if c := do(http.MethodPost, mediaPath, 128+uploadMultipartOverhead+1, false); c != http.StatusRequestEntityTooLarge {
+		t.Fatalf("media upload exceeding declared limit allowed: %d", c)
+	}
+	if c := do(http.MethodPost, mediaPath, 128+uploadMultipartOverhead+1, true); c != http.StatusRequestEntityTooLarge {
+		t.Fatalf("chunked media upload exceeding limit allowed: %d", c)
+	}
+	// Non-media routes remain capped at MaxUploadBytes.
+	if c := do(http.MethodPost, "/api/campaigns", 17, false); c != http.StatusRequestEntityTooLarge {
+		t.Fatalf("non-media route allowed >MaxUploadBytes: %d", c)
+	}
+	if c := do(http.MethodPut, mediaPath, 17, false); c != http.StatusRequestEntityTooLarge {
+		t.Fatalf("non-POST media upload route got media limit: %d", c)
 	}
 }
 

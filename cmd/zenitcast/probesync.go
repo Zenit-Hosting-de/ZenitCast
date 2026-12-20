@@ -35,6 +35,7 @@ type tokenProber struct {
 
 	synced   string    // worker identity the tokens were sent to
 	syncedAt time.Time // when
+	retryID  string    // worker identity the retry back-off applies to
 	retryAt  time.Time // earliest next attempt after a failure
 }
 
@@ -71,7 +72,7 @@ func (p *tokenProber) once(ctx context.Context) int {
 		}
 		return 0
 	}
-	if id == "" || now.Before(p.retryAt) || (id == p.synced && now.Sub(p.syncedAt) < p.refresh) {
+	if id == "" || (id == p.retryID && now.Before(p.retryAt)) || (id == p.synced && now.Sub(p.syncedAt) < p.refresh) {
 		return 0
 	}
 	cfg := p.config()
@@ -86,6 +87,9 @@ func (p *tokenProber) once(ctx context.Context) int {
 	for _, aid := range ids {
 		env, err := p.secrets(ctx, aid)
 		if err != nil {
+			if ctx.Err() != nil {
+				return sent
+			}
 			p.log.Warn("token probe: load adapter token", "adapter", aid, "err", err)
 			failed = true
 			continue
@@ -104,10 +108,11 @@ func (p *tokenProber) once(ctx context.Context) int {
 		sent++
 	}
 	if failed {
-		p.retryAt = now.Add(tokenProbeRetry)
+		p.retryID, p.retryAt = id, now.Add(tokenProbeRetry)
 		return sent
 	}
 	p.synced, p.syncedAt = id, now
+	p.retryID, p.retryAt = "", time.Time{}
 	if sent > 0 {
 		p.log.Info("adapter tokens sent to worker", "worker", id, "adapters", sent)
 	}

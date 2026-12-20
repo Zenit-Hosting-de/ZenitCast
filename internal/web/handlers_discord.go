@@ -102,7 +102,7 @@ type discordChannelDTO struct {
 	CanAttachFiles     bool                 `json:"canAttachFiles"`
 	CanCreateThreads   bool                 `json:"canCreateThreads"`
 	CanCrosspost       bool                 `json:"canCrosspost"`
-	MissingPermissions []string             `json:"missingPermissions,omitempty"`
+	MissingPermissions []string             `json:"missingPermissions"`
 	AvailableTags      []discordForumTagDTO `json:"availableTags,omitempty"`
 }
 
@@ -129,8 +129,15 @@ func (s *Server) discordBotClient(token string) *discord.BotClient {
 
 func (s *Server) invalidateDiscordStatusCache() {
 	s.discordCacheMu.Lock()
+	s.discordCacheGen++
 	s.discordCache = discordStatusCache{}
 	s.discordCacheMu.Unlock()
+}
+
+func (s *Server) discordStatusCacheGen() uint64 {
+	s.discordCacheMu.Lock()
+	defer s.discordCacheMu.Unlock()
+	return s.discordCacheGen
 }
 
 func (s *Server) getDiscordStatusCached() (discordStatusCache, bool) {
@@ -145,14 +152,16 @@ func (s *Server) getDiscordStatusCached() (discordStatusCache, bool) {
 	return s.discordCache, true
 }
 
-func (s *Server) setDiscordStatusCache(botUser *discordBotUserDTO, guildCount int, lastError string) {
+func (s *Server) setDiscordStatusCache(gen uint64, botUser *discordBotUserDTO, guildCount int, lastError string) {
 	s.discordCacheMu.Lock()
-	s.discordCache = discordStatusCache{
-		fetchedAt:  s.now(),
-		valid:      true,
-		botUser:    botUser,
-		guildCount: guildCount,
-		lastError:  lastError,
+	if gen == s.discordCacheGen {
+		s.discordCache = discordStatusCache{
+			fetchedAt:  s.now(),
+			valid:      true,
+			botUser:    botUser,
+			guildCount: guildCount,
+			lastError:  lastError,
+		}
 	}
 	s.discordCacheMu.Unlock()
 }
@@ -355,14 +364,15 @@ func (s *Server) discordBotStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	gen := s.discordStatusCacheGen()
 	botUser, guildCount, _, probeErr := s.probeDiscordBot(r.Context(), cfg.BotToken, discordStatusProbeTimeout)
 	if probeErr != nil {
 		errMsg := discordErrorMessage(probeErr, cfg.BotToken)
-		s.setDiscordStatusCache(botUser, 0, errMsg)
+		s.setDiscordStatusCache(gen, botUser, 0, errMsg)
 		writeJSON(w, http.StatusOK, s.buildDiscordBotStatusDTO(cfg, botUser, nil, errMsg))
 		return
 	}
-	s.setDiscordStatusCache(botUser, guildCount, "")
+	s.setDiscordStatusCache(gen, botUser, guildCount, "")
 	gc := guildCount
 	writeJSON(w, http.StatusOK, s.buildDiscordBotStatusDTO(cfg, botUser, &gc, ""))
 }
@@ -465,14 +475,15 @@ func (s *Server) putDiscordBotConfig(w http.ResponseWriter, r *http.Request) {
 		"allowEveryoneMentions":  saved.AllowEveryoneMentions,
 	})
 
+	gen := s.discordStatusCacheGen()
 	botUser, guildCount, _, probeErr := s.probeDiscordBot(r.Context(), saved.BotToken, discordStatusProbeTimeout)
 	if probeErr != nil {
 		errMsg := discordErrorMessage(probeErr, saved.BotToken)
-		s.setDiscordStatusCache(botUser, 0, errMsg)
+		s.setDiscordStatusCache(gen, botUser, 0, errMsg)
 		writeJSON(w, http.StatusOK, s.buildDiscordBotStatusDTO(saved, botUser, nil, errMsg))
 		return
 	}
-	s.setDiscordStatusCache(botUser, guildCount, "")
+	s.setDiscordStatusCache(gen, botUser, guildCount, "")
 	gc := guildCount
 	writeJSON(w, http.StatusOK, s.buildDiscordBotStatusDTO(saved, botUser, &gc, ""))
 }
@@ -499,10 +510,11 @@ func (s *Server) testDiscordBot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, invalid("botToken", "Es ist kein Discord-Bot-Token konfiguriert."))
 		return
 	}
+	gen := s.discordStatusCacheGen()
 	botUser, guildCount, latencyMs, probeErr := s.probeDiscordBot(r.Context(), cfg.BotToken, discordAPITimeout)
 	if probeErr != nil {
 		errMsg := discordErrorMessage(probeErr, cfg.BotToken)
-		s.setDiscordStatusCache(botUser, 0, errMsg)
+		s.setDiscordStatusCache(gen, botUser, 0, errMsg)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         false,
 			"latencyMs":  latencyMs,
@@ -511,7 +523,7 @@ func (s *Server) testDiscordBot(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	s.setDiscordStatusCache(botUser, guildCount, "")
+	s.setDiscordStatusCache(gen, botUser, guildCount, "")
 	name := botUser.Username
 	if name == "" {
 		name = botUser.GlobalName
@@ -603,6 +615,10 @@ func (s *Server) listDiscordGuildChannels(w http.ResponseWriter, r *http.Request
 				})
 			}
 		}
+		missingPerms := ch.MissingPermissions
+		if missingPerms == nil {
+			missingPerms = []string{}
+		}
 		out = append(out, discordChannelDTO{
 			ID:                 ch.ID,
 			Name:               ch.Name,
@@ -614,7 +630,7 @@ func (s *Server) listDiscordGuildChannels(w http.ResponseWriter, r *http.Request
 			CanAttachFiles:     ch.CanAttachFiles,
 			CanCreateThreads:   ch.CanCreateThreads,
 			CanCrosspost:       ch.CanCrosspost,
-			MissingPermissions: ch.MissingPermissions,
+			MissingPermissions: missingPerms,
 			AvailableTags:      tags,
 		})
 	}
@@ -702,6 +718,12 @@ func (s *Server) connectDiscordChannels(w http.ResponseWriter, r *http.Request) 
 		UseGlobalBot: true,
 	})
 
+	type preparedDiscordChannel struct {
+		channelID    string
+		displayName  string
+		settingsJSON json.RawMessage
+	}
+	prepared := make([]preparedDiscordChannel, 0, len(in.Channels))
 	for i, ch := range in.Channels {
 		channelID := strings.TrimSpace(ch.ChannelID)
 		if !isDiscordSnowflake(channelID) {
@@ -767,10 +789,18 @@ func (s *Server) connectDiscordChannels(w http.ResponseWriter, r *http.Request) 
 			s.fail(w, r, err)
 			return
 		}
+		prepared = append(prepared, preparedDiscordChannel{
+			channelID:    channelID,
+			displayName:  displayName,
+			settingsJSON: settingsJSON,
+		})
+	}
+
+	for _, item := range prepared {
 		acc := &domain.PlatformAccount{
 			Platform:    domain.PlatformDiscord,
-			DisplayName: displayName,
-			Settings:    settingsJSON,
+			DisplayName: item.displayName,
+			Settings:    item.settingsJSON,
 		}
 		if err := s.vault.CreateAccount(r.Context(), acc, credsJSON); err != nil {
 			s.fail(w, r, err)
@@ -781,7 +811,7 @@ func (s *Server) connectDiscordChannels(w http.ResponseWriter, r *http.Request) 
 			"displayName": acc.DisplayName,
 			"method":      discord.ModeBot,
 			"guildId":     guildID,
-			"channelId":   channelID,
+			"channelId":   item.channelID,
 		})
 		created = append(created, *acc)
 	}
@@ -1224,6 +1254,7 @@ func NewDiscordBotService(deps DiscordBotServiceDeps) *discordbot.Service {
 		Poster:      adapter,
 		QueueLister: deps.QueueLister,
 		Logger:      deps.Logger,
+		PublicURL:   adapter.publicURL,
 		Now:         nowFn,
 	})
 }

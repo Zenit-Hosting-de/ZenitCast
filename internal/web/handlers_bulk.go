@@ -25,6 +25,11 @@ const (
 )
 
 type bulkIDsRequest struct {
+	IDs      []string       `json:"ids"`
+	Versions map[string]int `json:"versions,omitempty"`
+}
+
+type bulkDiscardRequest struct {
 	IDs []string `json:"ids"`
 }
 
@@ -81,12 +86,35 @@ func parseBulkIDs(raw []string) ([]uuid.UUID, error) {
 	return ids, nil
 }
 
+func parseBulkVersions(raw map[string]int) (map[uuid.UUID]int, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[uuid.UUID]int, len(raw))
+	for k, v := range raw {
+		id, err := uuid.Parse(strings.TrimSpace(k))
+		if err != nil {
+			return nil, invalid("versions", "Gib gültige UUID-Schlüssel in versions an.")
+		}
+		if v < 0 {
+			return nil, invalid("versions", "Versionsnummern dürfen nicht negativ sein.")
+		}
+		if _, dup := out[id]; dup {
+			return nil, invalid("versions", "Doppelte ID in versions.")
+		}
+		out[id] = v
+	}
+	return out, nil
+}
+
 func (s *Server) bulkApproveError(id uuid.UUID, err error) (string, string) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return "not_found", "Entwurf nicht gefunden."
 	case errors.Is(err, store.ErrVersionConflict):
 		return "version_conflict", "Der Entwurf wurde inzwischen geändert. Lade ihn neu."
+	case errors.Is(err, review.ErrNotSelected):
+		return "not_selected", "Nur die ausgewählte Variante kann freigegeben werden."
 	case errors.Is(err, review.ErrInvalidTransition):
 		return "invalid_transition", "Dieser Entwurf kann im aktuellen Status nicht freigegeben werden."
 	case errors.Is(err, review.ErrNotApproved):
@@ -146,6 +174,11 @@ func (s *Server) bulkApproveDrafts(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	versions, err := parseBulkVersions(in.Versions)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	actor := auth.Actor(r.Context())
 	approved := make([]string, 0, len(ids))
 	failed := make([]bulkFailure, 0)
@@ -153,7 +186,30 @@ func (s *Server) bulkApproveDrafts(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
-		if _, err := s.review.Approve(r.Context(), id, actor, ""); err != nil {
+		d, err := s.st.GetDraft(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+				return
+			}
+			code, msg := s.bulkApproveError(id, err)
+			failed = append(failed, bulkFailure{ID: id.String(), Code: code, Message: msg})
+			continue
+		}
+		if v, ok := versions[id]; ok && d.Version != v {
+			code, msg := s.bulkApproveError(id, store.ErrVersionConflict)
+			failed = append(failed, bulkFailure{ID: id.String(), Code: code, Message: msg})
+			continue
+		}
+		if tooLong(s.draftValidation(r.Context(), d)) {
+			failed = append(failed, bulkFailure{
+				ID:      id.String(),
+				Code:    "over_limit",
+				Message: "Der Entwurf überschreitet das Zeichenlimit der Plattform. Kürze den Text vor der Freigabe.",
+			})
+			continue
+		}
+		ver := d.Version
+		if _, err := s.review.ApproveVersion(r.Context(), id, &ver, actor, ""); err != nil {
 			if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
 				return
 			}
@@ -178,7 +234,7 @@ func (s *Server) bulkDiscardIdeas(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, errUnavailable)
 		return
 	}
-	var in bulkIDsRequest
+	var in bulkDiscardRequest
 	if err := s.decode(w, r, &in); err != nil {
 		s.fail(w, r, err)
 		return

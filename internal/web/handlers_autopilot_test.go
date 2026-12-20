@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/autopilot"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
@@ -432,5 +433,50 @@ func TestAutopilotRunValidationEdgeCases(t *testing.T) {
 	}
 	if ap.lastReq.MediaKind != "none" {
 		t.Fatalf("forwarded mediaKind = %q, want %q", ap.lastReq.MediaKind, "none")
+	}
+}
+
+func TestAutopilotRunRateLimit(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	ap := &fakeAutopilotService{
+		run: domain.AutopilotRun{
+			ID:        uuid.New(),
+			RunDate:   "2026-12-18",
+			Trigger:   domain.AutopilotTriggerManual,
+			Status:    domain.AutopilotRunCompleted,
+			StartedAt: fixedNow,
+		},
+	}
+	s := newTestInsightsServer(nil, nil, ap, &memAuditInserter{})
+	s.opts.Now = func() time.Time { return fixedNow }
+	s.opts.DisableMediaRateLimit = false
+
+	actor := "rate-limited-editor"
+	do := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/autopilot/run", strings.NewReader(`{}`))
+		req = req.WithContext(auth.WithPrincipal(req.Context(), &auth.Principal{
+			User: domain.User{ID: uuid.New(), Username: actor, Role: domain.RoleEditor},
+		}))
+		rec := httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Exhaust burst.
+	for i := range int(autopilotBurst) {
+		rec := do()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d/%d = %d %s, want 200", i+1, int(autopilotBurst), rec.Code, rec.Body.String())
+		}
+	}
+	rec := do()
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("over-burst request = %d %s, want 429", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected Retry-After header on 429 response")
+	}
+	if !strings.Contains(rec.Body.String(), `"rate_limited"`) {
+		t.Fatalf("expected rate_limited error code, got %s", rec.Body.String())
 	}
 }

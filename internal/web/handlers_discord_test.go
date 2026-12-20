@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/discordbot"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/discord"
@@ -333,8 +334,14 @@ func TestDiscordBotGuildsChannelsConnectSyncAndTestMessage(t *testing.T) {
 	if len(chResp.Channels) != 2 {
 		t.Fatalf("expected 2 publishable channels, got %d: %s", len(chResp.Channels), raw)
 	}
+	if !bytes.Contains(raw, []byte(`"missingPermissions":[]`)) {
+		t.Fatalf("expected missingPermissions serialized as empty array [], got: %s", raw)
+	}
 	var foundForum bool
 	for _, ch := range chResp.Channels {
+		if ch.MissingPermissions == nil {
+			t.Fatalf("expected non-nil MissingPermissions slice for channel %s", ch.ID)
+		}
 		if ch.Type == "announcement" && (!ch.CanSend || !ch.CanCrosspost || ch.ParentName != "Ankündigungen") {
 			t.Fatalf("unexpected announcement channel: %+v", ch)
 		}
@@ -966,5 +973,111 @@ func TestDiscordBotConfigAndConnectValidationHardening(t *testing.T) {
 		if c != http.StatusUnprocessableEntity || !bytes.Contains(raw, []byte(tc.want)) {
 			t.Fatalf("%s: expected 422 (%s), got %d %s", tc.name, tc.want, c, raw)
 		}
+	}
+}
+
+type stubDiscordQueueLister struct {
+	items []discordbot.PendingReviewItem
+}
+
+func (s stubDiscordQueueLister) ListPendingReview(context.Context, int) ([]discordbot.PendingReviewItem, error) {
+	return s.items, nil
+}
+
+func TestNewDiscordBotServiceQueueEmitsStudioLinks(t *testing.T) {
+	const token = "bot-token-queue-links"
+	e, _, pub, priv := newDiscordTestEnv(t, token)
+	draftID := uuid.New()
+	publicURL := "https://studio.example.org/zenitcast"
+	e.srv.opts.DiscordBot = NewDiscordBotService(DiscordBotServiceDeps{
+		Store:    e.st,
+		Vault:    e.vault,
+		Settings: e.srv.opts.Settings,
+		Review:   e.srv.review,
+		Audit:    e.srv.opts.Audit,
+		QueueLister: stubDiscordQueueLister{
+			items: []discordbot.PendingReviewItem{
+				{DraftID: draftID, Platform: "bluesky", Preview: "Launch Post"},
+			},
+		},
+		PublicURL: publicURL,
+		AllowAny:  true,
+	})
+	if _, err := e.vault.SaveDiscordBot(context.Background(), DiscordBotConfig{
+		ApplicationID:   "123456789012345678",
+		BotToken:        token,
+		PublicKey:       hex.EncodeToString(pub),
+		ReviewGuildID:   "111111111111111111",
+		ReviewChannelID: "200000000000000002",
+		AllowedUserIDs:  []string{"999999999999999999"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := []byte(`{"id":"1","type":2,"guild_id":"111111111111111111","channel_id":"200000000000000002","member":{"user":{"id":"999999999999999999"}},"data":{"name":"zenitcast","options":[{"name":"queue","type":1}]}}`)
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	sig := ed25519.Sign(priv, append([]byte(ts), payload...))
+	req := httptest.NewRequest(http.MethodPost, "/api/discord/interactions", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Signature-Ed25519", hex.EncodeToString(sig))
+	req.Header.Set("X-Signature-Timestamp", ts)
+	rec := httptest.NewRecorder()
+	e.srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("interactions queue: %d %s", rec.Code, rec.Body.String())
+	}
+	wantLink := publicURL + "/review/" + draftID.String()
+	if !strings.Contains(rec.Body.String(), wantLink) {
+		t.Fatalf("expected queue embed to contain Studio link %q, got: %s", wantLink, rec.Body.String())
+	}
+}
+
+func TestConnectDiscordChannelsPreValidatesWholeBatch(t *testing.T) {
+	const token = "bot-token-batch-atomic"
+	e, _, _, _ := newDiscordTestEnv(t, token)
+	if _, err := e.vault.SaveDiscordBot(context.Background(), DiscordBotConfig{
+		ApplicationID: "123456789012345678",
+		BotToken:      token,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c, raw, _ := e.req("POST", "/api/discord/bot/channels/connect", map[string]any{
+		"guildId":   "111111111111111111",
+		"guildName": "Zenit Guild",
+		"channels": []map[string]any{
+			{"channelId": "200000000000000001", "channelName": "valid-first", "channelType": "text"},
+			{"channelId": "not-a-snowflake", "channelName": "bad-second", "channelType": "text"},
+		},
+	}, true)
+	if c != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422, got %d %s", c, raw)
+	}
+	accounts, err := e.st.ListPlatformAccounts(context.Background(), domain.PlatformDiscord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accounts) != 0 {
+		t.Fatalf("expected zero accounts created on partial invalid batch, got %d", len(accounts))
+	}
+}
+
+func TestDiscordStatusCacheGenerationPreventsStaleOverwrite(t *testing.T) {
+	s := &Server{
+		opts: Options{
+			Now: time.Now,
+		},
+	}
+	gen := s.discordStatusCacheGen()
+	s.invalidateDiscordStatusCache()
+	s.setDiscordStatusCache(gen, &discordBotUserDTO{ID: "1", Username: "stale-bot"}, 3, "")
+	if _, ok := s.getDiscordStatusCached(); ok {
+		t.Fatal("stale probe result overwrote invalidated cache")
+	}
+
+	freshGen := s.discordStatusCacheGen()
+	s.setDiscordStatusCache(freshGen, &discordBotUserDTO{ID: "2", Username: "fresh-bot"}, 5, "")
+	got, ok := s.getDiscordStatusCached()
+	if !ok || got.botUser == nil || got.botUser.Username != "fresh-bot" || got.guildCount != 5 {
+		t.Fatalf("expected fresh cache entry, got ok=%v cache=%+v", ok, got)
 	}
 }

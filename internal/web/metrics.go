@@ -117,6 +117,15 @@ func normalizeMediaAutoSelectSource(source string) string {
 	}
 }
 
+func normalizeHTTPMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions:
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
 // middleware records request counts by the matched route pattern (never the
 // raw path, so ids do not explode the label space).
 func (m *httpMetrics) middleware(next http.Handler) http.Handler {
@@ -129,9 +138,10 @@ func (m *httpMetrics) middleware(next http.Handler) http.Handler {
 		if label == "" {
 			label = "unmatched"
 		}
-		m.requests.WithLabelValues(r.Method, label, strconv.Itoa(rec.code())).Inc()
+		method := normalizeHTTPMethod(r.Method)
+		m.requests.WithLabelValues(method, label, strconv.Itoa(rec.code())).Inc()
 		if !rec.hijack {
-			m.duration.WithLabelValues(r.Method, label).Observe(time.Since(start).Seconds())
+			m.duration.WithLabelValues(method, label).Observe(time.Since(start).Seconds())
 		}
 	})
 }
