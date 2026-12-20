@@ -1041,7 +1041,7 @@ func TestConnectDiscordChannelsPreValidatesWholeBatch(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	c, raw, _ := e.req("POST", "/api/discord/bot/channels/connect", map[string]any{
+	c, raw, _ := e.req("POST", "/api/discord/bot/connect-channels", map[string]any{
 		"guildId":   "111111111111111111",
 		"guildName": "Zenit Guild",
 		"channels": []map[string]any{

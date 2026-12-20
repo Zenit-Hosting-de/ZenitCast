@@ -222,8 +222,11 @@ func (s *Server) sessionSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-recheck.C:
 			if !s.socketAuthorized(ctx, token) {
-				revoked()
+				if revokedFlag.CompareAndSwap(false, true) {
+					s.log.Info("session socket closed: access revoked", "session", id, "actor", actor)
+				}
 				_ = conn.Close(websocket.StatusPolicyViolation, "access revoked")
+				cancel()
 				return
 			}
 		case <-ping.C:

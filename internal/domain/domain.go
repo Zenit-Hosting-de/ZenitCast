@@ -334,7 +334,7 @@ type LLMJob struct {
 	Task        string          `json:"task"`
 	Status      LLMJobStatus    `json:"status"`
 	Strategy    string          `json:"strategy"`
-	Request     json.RawMessage `json:"request"`
+	Request     json.RawMessage `json:"request,omitempty"`
 	Result      json.RawMessage `json:"result,omitempty"`
 	Correlation json.RawMessage `json:"correlation,omitempty"` // e.g. {"ideaId": "..."}
 	CreatedAt   time.Time       `json:"createdAt"`

@@ -11,6 +11,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/publishtest"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
 )
 
 // newDraft stores an idea, a post and one DRAFT for platform.
@@ -461,7 +462,11 @@ func TestApproveDraftRejectsOverLimit(t *testing.T) {
 	e.srv.opts.Pipeline = pipe
 
 	rvTok, rvCSRF, _ := e.loginAs("overlimit-rv", domain.RoleReviewer)
-	d := e.newDraft(strings.Repeat("x", 30))
+	d := e.newDraft("hook")
+	longText := strings.Repeat("x", 30)
+	if _, err := e.srv.review.Edit(ctx, d.ID, review.EditInput{Text: &longText}, "ed"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.srv.review.Submit(ctx, d.ID, "ed"); err != nil {
 		t.Fatal(err)
 	}

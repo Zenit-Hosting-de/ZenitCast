@@ -21,6 +21,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/pipeline"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/publishtest"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/source"
 )
 
@@ -434,8 +435,16 @@ func TestBulkApproveDraftsOverLimitAndNormalizedVersions(t *testing.T) {
 	e.srv.opts.Pipeline = pipe
 
 	rvTok, rvCSRF, _ := e.loginAs("bulk-ol-rv", domain.RoleReviewer)
-	dLong := e.newDraft(strings.Repeat("y", 30))
-	dVer := e.newDraft("short ok")
+	dLong := e.newDraft("hook")
+	longText := strings.Repeat("y", 30)
+	if _, err := e.srv.review.Edit(ctx, dLong.ID, review.EditInput{Text: &longText}, "ed"); err != nil {
+		t.Fatal(err)
+	}
+	dVer := e.newDraft("hook")
+	shortText := "short ok"
+	if _, err := e.srv.review.Edit(ctx, dVer.ID, review.EditInput{Text: &shortText}, "ed"); err != nil {
+		t.Fatal(err)
+	}
 	for _, d := range []*domain.PlatformDraft{dLong, dVer} {
 		if _, err := e.srv.review.Submit(ctx, d.ID, "ed"); err != nil {
 			t.Fatal(err)
