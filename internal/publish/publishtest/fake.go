@@ -38,6 +38,7 @@ type Fake struct {
 
 	mu    sync.Mutex
 	calls []Call
+	seq   int
 	// published maps idempotency keys to results, emulating platform-side
 	// idempotency.
 	published map[string]publish.PublishResult
@@ -58,19 +59,24 @@ func (f *Fake) Validate(c publish.PostContent) []publish.Issue {
 }
 
 func (f *Fake) Publish(ctx context.Context, acc publish.Account, c publish.PostContent, key string) (publish.PublishResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	at, _ := publish.AttemptFrom(ctx)
+	f.mu.Lock()
 	f.calls = append(f.calls, Call{Account: acc, Content: c, IdempotencyKey: key, Attempt: at})
+	var st json.RawMessage
 	if len(f.SaveStates) > 0 {
-		st := f.SaveStates[0]
+		st = f.SaveStates[0]
 		f.SaveStates = f.SaveStates[1:]
-		if st != nil && at.SaveState != nil {
-			if err := at.SaveState(ctx, st); err != nil {
-				return publish.PublishResult{}, err
-			}
+	}
+	f.mu.Unlock()
+
+	if st != nil && at.SaveState != nil {
+		if err := at.SaveState(ctx, st); err != nil {
+			return publish.PublishResult{}, err
 		}
 	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if len(f.Errors) > 0 {
 		err := f.Errors[0]
 		f.Errors = f.Errors[1:]
@@ -81,12 +87,16 @@ func (f *Fake) Publish(ctx context.Context, acc publish.Account, c publish.PostC
 	if f.published == nil {
 		f.published = map[string]publish.PublishResult{}
 	}
-	if r, ok := f.published[key]; ok && key != "" {
-		return r, nil
+	if key != "" {
+		if r, ok := f.published[key]; ok {
+			return r, nil
+		}
 	}
-	n := len(f.published) + 1
-	r := publish.PublishResult{ExternalID: fmt.Sprintf("%s-%d", f.PlatformID, n), URL: fmt.Sprintf("https://example.invalid/%s/%d", f.PlatformID, n)}
-	f.published[key] = r
+	f.seq++
+	r := publish.PublishResult{ExternalID: fmt.Sprintf("%s-%d", f.PlatformID, f.seq), URL: fmt.Sprintf("https://example.invalid/%s/%d", f.PlatformID, f.seq)}
+	if key != "" {
+		f.published[key] = r
+	}
 	return r, nil
 }
 

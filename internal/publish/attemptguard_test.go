@@ -84,4 +84,58 @@ func TestAttemptGuardLifecycle(t *testing.T) {
 	if string(saved) != `{}` {
 		t.Fatalf("4xx after conn must clear sentAt, got %s", saved)
 	}
+
+	// 408 Request Timeout after connection is ambiguous and must keep sentAt.
+	g, err = BeginAttemptGuard(WithAttempt(context.Background(), att), func() time.Time { return now }, "uncertain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ = http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+	req = g.TraceRequest(req)
+	resp, err = srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	g.Finish(context.Background(), &Error{Kind: KindTransient, Code: CodeServer, Status: http.StatusRequestTimeout})
+	if string(saved) == `{}` {
+		t.Fatal("408 after conn must keep sentAt")
+	}
+
+	// SaveState failure during Finish clear does not panic.
+	saveErr = errors.New("db clear failed")
+	g.Finish(context.Background(), &Error{Kind: KindPermanent, Code: CodeRejected, Status: 400})
+	saveErr = nil
+}
+
+func TestHasSentAt(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  json.RawMessage
+		want bool
+	}{
+		{"nil", nil, false},
+		{"empty", json.RawMessage(""), false},
+		{"whitespace", json.RawMessage("   "), false},
+		{"null", json.RawMessage("null"), false},
+		{"empty object", json.RawMessage("{}"), false},
+		{"empty sentAt", json.RawMessage(`{"sentAt":""}`), false},
+		{"other field", json.RawMessage(`{"foo":"bar"}`), false},
+		{"with sentAt", json.RawMessage(`{"sentAt":"2026-06-01T12:00:00Z"}`), true},
+		{"corrupt json fails closed", json.RawMessage(`{corrupt`), true},
+		{"wrong json type fails closed", json.RawMessage(`[1,2,3]`), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasSentAt(tc.raw); got != tc.want {
+				t.Fatalf("hasSentAt(%q) = %v, want %v", string(tc.raw), got, tc.want)
+			}
+		})
+	}
+
+	// Retry with corrupt state fails closed with permanent CodeUncertain.
+	att := Attempt{Number: 2, State: json.RawMessage(`{broken`)}
+	if _, err := BeginAttemptGuard(WithAttempt(context.Background(), att), nil, "uncertain corrupt"); ErrorCode(err) != CodeUncertain || IsTransient(err) {
+		t.Fatalf("expected permanent CodeUncertain for corrupt state, got %v", err)
+	}
 }

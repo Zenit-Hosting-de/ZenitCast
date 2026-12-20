@@ -26,17 +26,24 @@ const (
 
 // ChannelPermissions summarizes the effective bot capabilities for a single channel.
 type ChannelPermissions struct {
+	CanView          bool
 	CanSend          bool
 	CanEmbed         bool
 	CanAttachFiles   bool
 	CanCreateThreads bool
+	CanSendInThreads bool
 	CanCrosspost     bool
+
+	canCreatePublicThreads bool
 }
 
 // MissingPermissions returns the names of Discord permissions required for the
 // given channel type ("text", "announcement", or "forum") that are missing.
 func (p ChannelPermissions) MissingPermissions(channelType string) []string {
 	var missing []string
+	if !p.CanView {
+		missing = append(missing, "VIEW_CHANNEL")
+	}
 	if !p.CanSend {
 		missing = append(missing, "SEND_MESSAGES")
 	}
@@ -50,9 +57,12 @@ func (p ChannelPermissions) MissingPermissions(channelType string) []string {
 		if !p.CanCreateThreads && p.CanSend {
 			missing = append(missing, "SEND_MESSAGES")
 		}
-	} else {
-		if !p.CanCreateThreads {
+	} else if !p.CanCreateThreads {
+		if !p.canCreatePublicThreads {
 			missing = append(missing, "CREATE_PUBLIC_THREADS")
+		}
+		if !p.CanSendInThreads {
+			missing = append(missing, "SEND_MESSAGES_IN_THREADS")
 		}
 	}
 	if channelType == "announcement" && !p.CanCrosspost {
@@ -93,11 +103,14 @@ func ComputeChannelPermissions(guildID, botUserID string, memberRoles []string, 
 
 	if hasPermissionBit(perms, PermAdministrator) {
 		return ChannelPermissions{
-			CanSend:          true,
-			CanEmbed:         true,
-			CanAttachFiles:   true,
-			CanCreateThreads: true,
-			CanCrosspost:     ch.Type == discordChannelTypeAnnouncement,
+			CanView:                true,
+			CanSend:                true,
+			CanEmbed:               true,
+			CanAttachFiles:         true,
+			CanCreateThreads:       true,
+			CanSendInThreads:       true,
+			CanCrosspost:           ch.Type == discordChannelTypeAnnouncement,
+			canCreatePublicThreads: true,
 		}
 	}
 
@@ -137,16 +150,19 @@ func ComputeChannelPermissions(guildID, botUserID string, memberRoles []string, 
 	}
 
 	out := ChannelPermissions{
-		CanSend:        hasPermissionBit(perms, PermSendMessages),
-		CanEmbed:       hasPermissionBit(perms, PermEmbedLinks),
-		CanAttachFiles: hasPermissionBit(perms, PermAttachFiles),
+		CanView:          true,
+		CanSend:          hasPermissionBit(perms, PermSendMessages),
+		CanEmbed:         hasPermissionBit(perms, PermEmbedLinks),
+		CanAttachFiles:   hasPermissionBit(perms, PermAttachFiles),
+		CanSendInThreads: hasPermissionBit(perms, PermSendMessagesInThreads),
 	}
 	if ch.Type == discordChannelTypeForum {
 		// Discord uses SEND_MESSAGES to allow creating posts (threads) in forum channels.
 		out.CanCreateThreads = hasPermissionBit(perms, PermSendMessages)
 		out.CanCrosspost = false
 	} else {
-		out.CanCreateThreads = hasPermissionBit(perms, PermCreatePublicThreads) && hasPermissionBit(perms, PermSendMessagesInThreads)
+		out.canCreatePublicThreads = hasPermissionBit(perms, PermCreatePublicThreads)
+		out.CanCreateThreads = out.canCreatePublicThreads && out.CanSendInThreads
 		out.CanCrosspost = ch.Type == discordChannelTypeAnnouncement && hasPermissionBit(perms, PermManageMessages)
 	}
 	return out

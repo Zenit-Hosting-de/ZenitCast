@@ -299,3 +299,100 @@ func TestFetchMetricsBotSecretRedaction(t *testing.T) {
 		})
 	}
 }
+
+func TestFetchMetricsReturnsDecodeError(t *testing.T) {
+	conn := New(Options{})
+	acc := publish.Account{Platform: "discord", Credentials: json.RawMessage(`{invalid-json`)}
+	m, err := conn.FetchMetrics(context.Background(), acc, "987654321098765432")
+	if m != nil || err == nil {
+		t.Fatalf("expected decode error from FetchMetrics, got m=%+v err=%v", m, err)
+	}
+}
+
+func TestFetchMetricsBotForumUsesThreadChannel(t *testing.T) {
+	const (
+		forumID   = "111111111111111111"
+		threadID  = "222222222222222222"
+		messageID = "333333333333333333"
+	)
+	tests := []struct {
+		name        string
+		settings    Settings
+		externalID  string
+		wantPath    string
+		wantNil     bool
+		wantNoCalls bool
+	}{
+		{
+			name:       "plain messageID uses messageID as thread channel",
+			settings:   Settings{ChannelID: forumID, ChannelType: ChannelTypeForum},
+			externalID: messageID,
+			wantPath:   "/channels/" + messageID + "/messages/" + messageID,
+		},
+		{
+			name:       "composite threadID:messageID splits correctly",
+			settings:   Settings{ChannelID: forumID, ChannelType: "  FORUM  "},
+			externalID: threadID + ":" + messageID,
+			wantPath:   "/channels/" + threadID + "/messages/" + messageID,
+		},
+		{
+			name:       "empty parent channelID still resolves thread from externalID",
+			settings:   Settings{ChannelID: "", ChannelType: ChannelTypeForum},
+			externalID: threadID,
+			wantPath:   "/channels/" + threadID + "/messages/" + threadID,
+		},
+		{
+			name:        "malformed composite with empty threadID skips call",
+			settings:    Settings{ChannelID: forumID, ChannelType: ChannelTypeForum},
+			externalID:  "  :" + messageID,
+			wantNil:     true,
+			wantNoCalls: true,
+		},
+		{
+			name:        "malformed composite with empty messageID skips call",
+			settings:    Settings{ChannelID: forumID, ChannelType: ChannelTypeForum},
+			externalID:  threadID + ":  ",
+			wantNil:     true,
+			wantNoCalls: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			var gotPath string
+			var mu sync.Mutex
+			conn, acc, _ := setupBotMetrics(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				mu.Lock()
+				gotPath = r.URL.Path
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"` + messageID + `","channel_id":"` + threadID + `","reactions":[{"count":6}]}`))
+			}, tt.settings)
+
+			m, err := conn.FetchMetrics(context.Background(), acc, tt.externalID)
+			if err != nil {
+				t.Fatalf("FetchMetrics failed: %v", err)
+			}
+			if tt.wantNoCalls {
+				if calls.Load() != 0 {
+					t.Fatalf("expected 0 HTTP calls, got %d", calls.Load())
+				}
+				if tt.wantNil && m != nil {
+					t.Fatalf("expected nil metrics, got %+v", m)
+				}
+				return
+			}
+			mu.Lock()
+			path := gotPath
+			mu.Unlock()
+			if path != tt.wantPath {
+				t.Fatalf("request path = %q, want %q", path, tt.wantPath)
+			}
+			if m == nil || m.Likes == nil || *m.Likes != 6 {
+				t.Fatalf("unexpected metrics: %+v", m)
+			}
+		})
+	}
+}

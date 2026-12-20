@@ -111,3 +111,29 @@ func TestScheduleHourlyAcrossAutumnChange(t *testing.T) {
 		t.Fatalf("entries %d, want 6", len(entries))
 	}
 }
+
+// On a spring DST gap, rrule-go can yield a normalised nonexistent wall-clock
+// time (02:30 -> 03:30 CEST / 01:30 UTC) before an earlier real time (03:00
+// CEST / 01:00 UTC). Occurrences must keep walking past `to` far enough to
+// include the earlier real instant without including the later one.
+func TestOccurrencesSpringGapOutOfOrderUpperBound(t *testing.T) {
+	t.Parallel()
+	loc := berlin(t)
+	start := time.Date(2026, 3, 29, 0, 30, 0, 0, time.UTC)
+	rec, err := schedule.BuildRecurrence("FREQ=DAILY;BYHOUR=2,3;BYMINUTE=0,30", start, loc, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := time.Date(2026, 3, 29, 0, 30, 0, 0, time.UTC)
+	to := time.Date(2026, 3, 29, 1, 15, 0, 0, time.UTC) // between 03:00 CEST (01:00Z) and 03:30 CEST (01:30Z)
+	occ, err := schedule.Occurrences(rec, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []time.Time{
+		time.Date(2026, 3, 29, 1, 0, 0, 0, time.UTC), // 03:00 CEST
+	}
+	if len(occ) != len(want) || !occ[0].Equal(want[0]) {
+		t.Fatalf("occurrences = %v, want %v", occ, want)
+	}
+}

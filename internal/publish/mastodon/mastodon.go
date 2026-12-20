@@ -441,6 +441,9 @@ func (c *Connector) waitForMedia(ctx context.Context, s session, mediaID string)
 		}
 		resp, err := c.http.Do(req, nil, s.token)
 		if err != nil {
+			if publish.IsTransient(err) && publish.ErrorCode(err) != publish.CodeRateLimit && i < c.mediaPollTries-1 {
+				continue
+			}
 			return redactError(err, s.token)
 		}
 		if resp.Status == http.StatusOK {
@@ -481,15 +484,19 @@ func (c *Connector) Publish(ctx context.Context, acc publish.Account, pc publish
 	if at, ok := publish.AttemptFrom(ctx); ok && at.Number > 1 && !at.FirstAttemptAt.IsZero() &&
 		c.now().Sub(at.FirstAttemptAt) > idempotencyWindow {
 		res, found, err := c.findEarlier(ctx, s, text, at.FirstAttemptAt)
-		switch {
-		case found:
+		if found {
 			return res, nil
-		case publish.IsTransient(err):
-			// Posting now could duplicate the status; try again later.
-			return publish.PublishResult{}, redactError(err, s.token)
 		}
-		// Not found, or the lookup is refused for good (e.g. a token
-		// without read scopes): post.
+		if err != nil {
+			var pe *publish.Error
+			if !errors.As(err, &pe) || pe.Status != http.StatusForbidden {
+				// Only a 403 (e.g. a token without read scopes) permits
+				// posting without a successful lookup; transient errors,
+				// invalid responses and 401 abort to avoid duplicates or
+				// masked auth failures.
+				return publish.PublishResult{}, redactError(err, s.token)
+			}
+		}
 	}
 	var mediaIDs []string
 	for i, m := range pc.Media {

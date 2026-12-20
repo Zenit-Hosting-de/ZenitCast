@@ -335,13 +335,9 @@ func (s *Service) GenerateIdeas(ctx context.Context, item domain.SourceItem) (*d
 	vars := map[string]string{
 		"count":     fmt.Sprint(s.opts.IdeasPerItem),
 		"platforms": strings.Join(names, ", "),
-		"campaign":  "keine",
 	}
 	if len(names) == 0 {
 		vars["platforms"] = "noch offen"
-	}
-	if campaign != nil {
-		vars["campaign"] = campaign.Name
 	}
 	data := struct {
 		Source          *promptSource   `json:"source"`
@@ -764,7 +760,7 @@ func (s *Service) enqueueDrafts(ctx context.Context, post domain.Post, idea doma
 		job, err := s.opts.Jobs.EnqueueSpec(ctx, jobs.Spec{Task: task, Prompt: prompt, Schema: schema, ExpectJSON: true,
 			Correlation: DraftsCorrelation{PostID: post.ID, IdeaID: idea.ID, Platform: p, Variants: variants, Actor: actor}})
 		queued = queued || job != nil
-		if job != nil && err == nil {
+		if job != nil {
 			res.JobIDs = append(res.JobIDs, job.ID)
 		}
 		if err != nil {
@@ -1074,13 +1070,6 @@ func (s *Service) Regenerate(ctx context.Context, draftID uuid.UUID, hint, actor
 		Hint          string          `json:"hint,omitempty"`
 	}{promptIdea{idea.Title, idea.Angle, idea.Notes}, sourceData(src, item), campaignData(campaign),
 		current{d.Text, d.Hashtags}, reviewComment, hint}
-	vars := map[string]string{"hint": hint}
-	if hint == "" {
-		vars["hint"] = "Kein besonderer Hinweis. Mach den Beitrag klarer und verständlicher."
-		if reviewComment != "" {
-			vars["hint"] = "Berücksichtige den Kommentar aus der Prüfung (reviewComment)."
-		}
-	}
 	link := strings.TrimSpace(d.LinkURL)
 	if link == "" {
 		link, _ = s.draftLink(*post, d.Platform, campaign)
@@ -1088,7 +1077,7 @@ func (s *Service) Regenerate(ctx context.Context, draftID uuid.UUID, hint, actor
 	// A rewrite sees the same background knowledge as ideas and drafts
 	// (same cap), so facts like prices stay current.
 	prompt, err := s.opts.Prompts.Build(s.opts.Config, PromptRequest{Task: domain.TaskRewrite, Platform: d.Platform,
-		Vars: vars, Data: data, Link: link, Background: s.background(ctx)})
+		Data: data, Link: link, Background: s.background(ctx)})
 	if err != nil {
 		return nil, err
 	}
@@ -1222,7 +1211,7 @@ func (s *Service) HandleRewrite(ctx context.Context, job domain.LLMJob, res jobs
 			cand.Hashtags = editTags
 			editWarnings = s.ValidateWithOptions(ctx, &cand, ValidateOptions{LocalOnly: true, SkipStore: true, Post: post})
 		}
-		rv := s.opts.Review.WithStore(q)
+		rv := s.opts.Review.WithStore(q).WithoutValidators()
 		upd, err := rv.Edit(ctx, d.ID, review.EditInput{Text: &editText, Hashtags: &editTags,
 			Warnings: &editWarnings, Comment: comment}, actor)
 		if err != nil {

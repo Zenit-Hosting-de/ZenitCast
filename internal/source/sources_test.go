@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -129,7 +130,7 @@ func TestChangelogGitHub(t *testing.T) {
 	}
 	eqIDs(t, "first", items, "github-release:1", "github-release:2")
 	req := js.req()
-	if req.URL.Path != "/repos/acme/tool/releases" || req.URL.Query().Get("per_page") != "30" {
+	if req.URL.Path != "/repos/acme/tool/releases" || req.URL.Query().Get("per_page") != "100" {
 		t.Errorf("request %s", req.URL)
 	}
 	if got := req.Header.Get("Authorization"); got != "Bearer test-token" {
@@ -556,4 +557,141 @@ func TestStatusMalformedDatesAndEmptyName(t *testing.T) {
 	if items[0].Title != "Störung: inc-a" || items[0].PublishedAt != nil {
 		t.Errorf("unexpected item: %+v", items[0])
 	}
+}
+
+func TestStatusOversizedIncidentIDHashed(t *testing.T) {
+	longID := strings.Repeat("x", 250)
+	body := `{"incidents":[{"id":"` + longID + `","name":"   ","status":"investigating","impact":"major"}]}`
+	js := newJSONServer(t, body)
+	s := NewStatus(HTTPOptions{})
+	cfg := json.RawMessage(`{"url":"` + js.srv.URL + `","initialItems":10}`)
+	items, cur, err := s.Fetch(context.Background(), cfg, nil)
+	if err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d items, want 1", len(items))
+	}
+	it := items[0]
+	if !strings.HasPrefix(it.ExternalID, "incident:sha256:") || !strings.HasSuffix(it.ExternalID, ":new") {
+		t.Fatalf("ExternalID = %q, want incident:sha256:<hex>:new", it.ExternalID)
+	}
+	if strings.Contains(it.ExternalID, longID) || strings.Contains(it.Title, longID) || strings.Contains(it.URL, longID) {
+		t.Fatalf("raw oversized ID leaked into item: %+v", it)
+	}
+	if it.URL != "" {
+		t.Fatalf("fallback URL must be empty for oversized ID without shortlink, got %q", it.URL)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(it.Raw, &raw); err != nil {
+		t.Fatal(err)
+	}
+	incID, _ := raw["incidentId"].(string)
+	if !strings.HasPrefix(incID, "sha256:") || strings.Contains(incID, longID) {
+		t.Fatalf("raw.incidentId = %q, want sha256:<hex>", incID)
+	}
+	// Deduplicates cleanly on subsequent fetch using cursor.
+	items2, _, err := s.Fetch(context.Background(), cfg, cur)
+	if err != nil {
+		t.Fatalf("second Fetch failed: %v", err)
+	}
+	if len(items2) != 0 {
+		t.Fatalf("expected 0 duplicate items, got %d", len(items2))
+	}
+}
+
+func TestChangelogGitHubPagination(t *testing.T) {
+	var hits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		page := r.URL.Query().Get("page")
+		switch page {
+		case "":
+			w.Header().Set("ETag", `"p1"`)
+			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/tool/releases?per_page=100&page=2>; rel="next"`, srv.URL))
+			_, _ = w.Write([]byte(`[{"id":10,"tag_name":"v10","published_at":"2026-06-10T00:00:00Z"}]`))
+		case "2":
+			if r.Header.Get("If-None-Match") != "" {
+				t.Errorf("page 2 must not send If-None-Match")
+			}
+			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/tool/releases?per_page=100&page=3>; rel="next"`, srv.URL))
+			_, _ = w.Write([]byte(`[{"id":9,"tag_name":"v9","published_at":"2026-06-09T00:00:00Z"}]`))
+		case "3":
+			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/tool/releases?per_page=100&page=4>; rel="next"`, srv.URL))
+			_, _ = w.Write([]byte(`[{"id":8,"tag_name":"v8","published_at":"2026-06-08T00:00:00Z"}]`))
+		case "4":
+			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/tool/releases?per_page=100&page=5>; rel="next"`, srv.URL))
+			_, _ = w.Write([]byte(`[{"id":7,"tag_name":"v7","published_at":"2026-06-07T00:00:00Z"}]`))
+		case "5":
+			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/tool/releases?per_page=100&page=6>; rel="next"`, srv.URL))
+			_, _ = w.Write([]byte(`[{"id":6,"tag_name":"v6","published_at":"2026-06-06T00:00:00Z"}]`))
+		default:
+			t.Errorf("unexpected page %q (hit %d)", page, n)
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer srv.Close()
+
+	c := NewChangelog(ChangelogOptions{GitHubAPIBase: srv.URL})
+	cfg := json.RawMessage(`{"mode":"github","repository":"acme/tool","initialItems":10}`)
+	items, _, err := c.Fetch(context.Background(), cfg, nil)
+	if err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	if hits.Load() != maxGitHubReleasePages {
+		t.Fatalf("hits = %d, want capped at %d", hits.Load(), maxGitHubReleasePages)
+	}
+	eqIDs(t, "paginated", items, "github-release:6", "github-release:7", "github-release:8", "github-release:9", "github-release:10")
+}
+
+func TestChangelogGitHubPaginationDropsCrossOriginNext(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Link", `<https://evil.example/repos/acme/tool/releases?page=2>; rel="next"`)
+		_, _ = w.Write([]byte(`[{"id":1,"tag_name":"v1","published_at":"2026-06-01T00:00:00Z"}]`))
+	}))
+	defer srv.Close()
+
+	c := NewChangelog(ChangelogOptions{GitHubAPIBase: srv.URL, GitHubToken: "secret"})
+	items, _, err := c.Fetch(context.Background(), json.RawMessage(`{"mode":"github","repository":"acme/tool","initialItems":10}`), nil)
+	if err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	if hits.Load() != 1 || len(items) != 1 {
+		t.Fatalf("hits=%d items=%d, want 1/1", hits.Load(), len(items))
+	}
+}
+
+func TestChangelogGitHubDropsValidatorsOnPrereleaseToggle(t *testing.T) {
+	ctx := context.Background()
+	js := newJSONServer(t, releasesJSON)
+	js.etag.Store(`"r-pre-1"`)
+	c := NewChangelog(ChangelogOptions{GitHubAPIBase: js.srv.URL})
+
+	cfgStable := json.RawMessage(`{"mode":"github","repository":"acme/tool","includePrereleases":false,"initialItems":10}`)
+	_, cur, err := c.Fetch(ctx, cfgStable, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same includePrereleases sends If-None-Match.
+	if _, _, err := c.Fetch(ctx, cfgStable, cur); err != nil {
+		t.Fatal(err)
+	}
+	if got := js.req().Header.Get("If-None-Match"); got != `"r-pre-1"` {
+		t.Fatalf("same prerelease flag: If-None-Match = %q, want %q", got, `"r-pre-1"`)
+	}
+	// Toggling includePrereleases drops validators.
+	cfgPre := json.RawMessage(`{"mode":"github","repository":"acme/tool","includePrereleases":true,"initialItems":10}`)
+	items, _, err := c.Fetch(ctx, cfgPre, cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := js.req().Header.Get("If-None-Match"); got != "" {
+		t.Fatalf("toggled prerelease flag sent stale If-None-Match %q", got)
+	}
+	eqIDs(t, "prerelease newly visible", items, "github-release:3")
 }

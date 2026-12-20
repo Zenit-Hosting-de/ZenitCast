@@ -124,6 +124,11 @@ func (c *Connector) token(ctx context.Context, cfg ClientConfig, form url.Values
 	}
 	var tok Token
 	if _, err := c.http.Do(req, &tok, redactList...); err != nil {
+		var pe *publish.Error
+		if errors.As(err, &pe) && pe.Code == publish.CodeRateLimit && pe.RetryAfter == 0 {
+			pe.RetryAfter = DefaultRateLimitWait
+			pe.RetryAt = c.now().Add(pe.RetryAfter)
+		}
 		return Token{}, err
 	}
 	if tok.AccessToken == "" {
@@ -148,25 +153,37 @@ func (c *Connector) ExchangeCode(ctx context.Context, redirectURI, code, codeVer
 	return c.token(ctx, cfg, form, code, codeVerifier)
 }
 
-func (c *Connector) lockRefreshToken(token string) func() {
+func (c *Connector) lockRefreshToken(ctx context.Context, token string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, publish.Transient(publish.CodeNetwork, "Token-Erneuerung wurde abgebrochen.", err)
+	}
 	c.refreshLocksMu.Lock()
 	tl := c.refreshLocks[token]
 	if tl == nil {
-		tl = &tokenLock{}
+		tl = &tokenLock{mu: make(chan struct{}, 1)}
 		c.refreshLocks[token] = tl
 	}
 	tl.refs++
 	c.refreshLocksMu.Unlock()
 
-	tl.mu.Lock()
-	return func() {
-		tl.mu.Unlock()
+	releaseRef := func() {
 		c.refreshLocksMu.Lock()
 		tl.refs--
 		if tl.refs == 0 {
 			delete(c.refreshLocks, token)
 		}
 		c.refreshLocksMu.Unlock()
+	}
+
+	select {
+	case tl.mu <- struct{}{}:
+		return func() {
+			<-tl.mu
+			releaseRef()
+		}, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, publish.Transient(publish.CodeNetwork, "Token-Erneuerung wurde abgebrochen.", ctx.Err())
 	}
 }
 
@@ -219,7 +236,10 @@ func (c *Connector) refreshToken(ctx context.Context, creds Credentials, staleAc
 	if creds.RefreshToken == "" {
 		return Credentials{}, publish.Permanent(publish.CodeAuth, "Das X-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
 	}
-	unlock := c.lockRefreshToken(creds.RefreshToken)
+	unlock, err := c.lockRefreshToken(ctx, creds.RefreshToken)
+	if err != nil {
+		return Credentials{}, err
+	}
 	defer unlock()
 	now := c.now()
 	if nc, ok := c.lookupRotated(creds.RefreshToken, now); ok && (staleAccess == "" || nc.AccessToken != staleAccess) {

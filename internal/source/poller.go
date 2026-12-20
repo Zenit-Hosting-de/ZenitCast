@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -32,10 +33,12 @@ type AccessKeys interface {
 
 // Defaults of the poller.
 const (
-	DefaultTick        = 30 * time.Second
-	DefaultLockTTL     = 5 * time.Minute
-	DefaultPollTimeout = 2 * time.Minute
-	maxErrorRunes      = 500
+	DefaultTick             = 30 * time.Second
+	DefaultLockTTL          = 5 * time.Minute
+	DefaultPollTimeout      = 2 * time.Minute
+	defaultPollLockHeadroom = 30 * time.Second
+	defaultEnqueueTimeout   = 30 * time.Second
+	maxErrorRunes           = 500
 )
 
 // PollerOptions configure a Poller.
@@ -92,8 +95,14 @@ func NewPoller(opts PollerOptions) (*Poller, error) {
 	if opts.PollTimeout <= 0 {
 		opts.PollTimeout = DefaultPollTimeout
 	}
-	if opts.PollTimeout > opts.LockTTL {
-		opts.PollTimeout = opts.LockTTL
+	if opts.PollTimeout >= opts.LockTTL {
+		if opts.LockTTL > defaultPollLockHeadroom {
+			opts.PollTimeout = opts.LockTTL - defaultPollLockHeadroom
+		} else if reduced := opts.LockTTL - opts.LockTTL/4; reduced > 0 {
+			opts.PollTimeout = reduced
+		} else {
+			opts.PollTimeout = opts.LockTTL
+		}
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -169,6 +178,17 @@ func (p *Poller) poll(ctx context.Context, src domain.Source) (int, error) {
 	if !ok {
 		return 0, ErrPollInProgress
 	}
+	var created []domain.SourceItem
+	// Stored items are known from now on and never enqueued again, so
+	// their ideas are enqueued even on shutdown, after releasing the lock.
+	defer func() {
+		if len(created) == 0 {
+			return
+		}
+		ectx, ecancel := context.WithTimeout(context.WithoutCancel(ctx), defaultEnqueueTimeout)
+		defer ecancel()
+		p.enqueueIdeas(ectx, src, created)
+	}()
 	defer release()
 
 	// Re-read under the lock so the cursor is current.
@@ -203,7 +223,6 @@ func (p *Poller) poll(ctx context.Context, src domain.Source) (int, error) {
 	}
 
 	n := 0
-	var created []domain.SourceItem
 	for _, it := range newItems {
 		item, inserted, err := p.store(ctx, src, it)
 		if err != nil {
@@ -216,10 +235,6 @@ func (p *Poller) poll(ctx context.Context, src domain.Source) (int, error) {
 			created = append(created, item)
 		}
 	}
-
-	// Stored items are known from now on and never enqueued again, so
-	// their ideas are enqueued even on shutdown.
-	defer p.enqueueIdeas(context.WithoutCancel(ctx), src, created)
 
 	lastErr := ""
 	if fetchErr != nil {
@@ -261,6 +276,8 @@ func (p *Poller) fetch(ctx context.Context, src domain.Source) (res FetchResult,
 	}
 	defer func() {
 		if r := recover(); r != nil {
+			p.log.Error("source plugin panicked", "source", src.ID, "type", src.Type,
+				"panic", r, "stack", string(debug.Stack()))
 			res, err = FetchResult{}, fmt.Errorf("source: plugin %s panicked: %v", src.Type, r)
 		}
 	}()

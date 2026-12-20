@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -32,7 +33,7 @@ type ReviewCardPoster interface {
 // for review. It is strictly best-effort: it logs warnings on failure, never panics, and
 // never logs the bot token.
 func (s *Service) NotifyDraftReady(ctx context.Context, card ReviewCard) {
-	if s == nil || s.poster == nil || s.config == nil {
+	if s == nil || s.poster == nil || s.config == nil || card.DraftID == uuid.Nil {
 		return
 	}
 	defer func() {
@@ -73,25 +74,35 @@ func BuildReviewCardPayload(card ReviewCard, embedColor int) map[string]any {
 		title = "Entwurf zur Freigabe"
 	}
 
+	const (
+		maxReviewEmbedTotal = 6000
+		reviewFooterText    = "ZenitCast Review"
+	)
 	embed := map[string]any{
 		"title":     title,
 		"color":     embedColor,
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
-		"footer":    map[string]string{"text": "ZenitCast Review"},
-	}
-	if excerpt := truncateRunes(strings.TrimSpace(card.Excerpt), 4096); excerpt != "" {
-		embed["description"] = excerpt
+		"footer":    map[string]string{"text": reviewFooterText},
 	}
 
+	used := utf8.RuneCountInString(title) + utf8.RuneCountInString(reviewFooterText)
 	fields := make([]map[string]any, 0, 2)
 	if platform := truncateRunes(strings.TrimSpace(card.Platform), 1024); platform != "" {
+		used += utf8.RuneCountInString("Plattform") + utf8.RuneCountInString(platform)
 		fields = append(fields, map[string]any{"name": "Plattform", "value": platform, "inline": true})
 	}
 	if author := truncateRunes(strings.TrimSpace(card.Author), 1024); author != "" {
+		used += utf8.RuneCountInString("Autor") + utf8.RuneCountInString(author)
 		fields = append(fields, map[string]any{"name": "Autor", "value": author, "inline": true})
 	}
 	if len(fields) > 0 {
 		embed["fields"] = fields
+	}
+
+	if maxExcerpt := min(4096, maxReviewEmbedTotal-used); maxExcerpt > 0 {
+		if excerpt := truncateRunes(strings.TrimSpace(card.Excerpt), maxExcerpt); excerpt != "" {
+			embed["description"] = excerpt
+		}
 	}
 
 	validStudioURL := isValidHTTPURL(card.StudioURL)

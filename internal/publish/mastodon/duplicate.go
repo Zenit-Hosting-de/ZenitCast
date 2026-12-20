@@ -30,11 +30,16 @@ type recentStatus struct {
 	Content   string    `json:"content"`
 }
 
-// findEarlier looks for a status an earlier attempt created: among the
-// account's 20 latest statuses (no replies, no reblogs), one created at or
-// after firstAttempt (minus firstAttemptSkew) whose text equals text. It
-// returns ok=false when there is none. Errors of the lookup are returned
-// as they are.
+const (
+	dupPageLimit = 40
+	dupMaxPages  = 5
+)
+
+// findEarlier looks for a status an earlier attempt created: across up to
+// dupMaxPages pages of dupPageLimit latest statuses (no replies, no reblogs),
+// one created at or after firstAttempt (minus firstAttemptSkew) whose
+// normalized text equals text. It returns ok=false when there is none. Errors
+// of the lookup are returned as they are.
 func (c *Connector) findEarlier(ctx context.Context, s session, text string, firstAttempt time.Time) (publish.PublishResult, bool, error) {
 	want := normalizeText(text)
 	if want == "" {
@@ -44,35 +49,58 @@ func (c *Connector) findEarlier(ctx context.Context, s session, text string, fir
 	if err != nil {
 		return publish.PublishResult{}, false, redactError(err, s.token)
 	}
-	path := "/api/v1/accounts/" + url.PathEscape(info.ID) + "/statuses?limit=20&exclude_replies=true&exclude_reblogs=true"
-	req, err := s.request(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return publish.PublishResult{}, false, err
-	}
-	var statuses []recentStatus
-	if _, err := c.http.Do(req, &statuses, s.token); err != nil {
-		return publish.PublishResult{}, false, redactError(err, s.token)
-	}
 	since := firstAttempt.Add(-firstAttemptSkew)
-	for _, st := range statuses {
-		id := strings.TrimSpace(st.ID)
-		if id == "" || st.CreatedAt.IsZero() || st.CreatedAt.Before(since) {
-			continue
+	basePath := "/api/v1/accounts/" + url.PathEscape(info.ID) + "/statuses?limit=40&exclude_replies=true&exclude_reblogs=true"
+	maxID := ""
+	for range dupMaxPages {
+		path := basePath
+		if maxID != "" {
+			path += "&max_id=" + url.QueryEscape(maxID)
 		}
-		if normalizeText(statusText(st.Content)) == want {
-			u := strings.TrimSpace(st.URL)
-			if u == "" {
-				u = strings.TrimSpace(st.URI)
+		req, err := s.request(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return publish.PublishResult{}, false, err
+		}
+		var statuses []recentStatus
+		if _, err := c.http.Do(req, &statuses, s.token); err != nil {
+			return publish.PublishResult{}, false, redactError(err, s.token)
+		}
+		if len(statuses) == 0 {
+			break
+		}
+		var oldest time.Time
+		var lastID string
+		for _, st := range statuses {
+			id := strings.TrimSpace(st.ID)
+			if id != "" {
+				lastID = id
 			}
-			return publish.PublishResult{ExternalID: id, URL: u}, true, nil
+			if !st.CreatedAt.IsZero() && (oldest.IsZero() || st.CreatedAt.Before(oldest)) {
+				oldest = st.CreatedAt
+			}
+			if id == "" || st.CreatedAt.IsZero() || st.CreatedAt.Before(since) {
+				continue
+			}
+			if normalizeText(statusText(st.Content)) == want {
+				u := strings.TrimSpace(st.URL)
+				if u == "" {
+					u = strings.TrimSpace(st.URI)
+				}
+				return publish.PublishResult{ExternalID: id, URL: u}, true, nil
+			}
 		}
+		if len(statuses) < dupPageLimit || lastID == "" || lastID == maxID || (!oldest.IsZero() && oldest.Before(since)) {
+			break
+		}
+		maxID = lastID
 	}
 	return publish.PublishResult{}, false, nil
 }
 
 var (
-	breakRe = regexp.MustCompile(`(?i)<\s*(br\s*/?|/p)\s*>`)
-	tagRe   = regexp.MustCompile(`(?s)<[^>]*>`)
+	breakRe   = regexp.MustCompile(`(?i)<\s*(br\s*/?|/p)\s*>`)
+	tagRe     = regexp.MustCompile(`(?s)<[^>]*>`)
+	mentionRe = regexp.MustCompile(`(^|[^\p{L}\p{N}_/])(@[\p{L}\p{N}_]+)@[\p{L}\p{N}.-]*[\p{L}\p{N}]`)
 )
 
 // statusText converts the HTML content of a status to plain text: line and
@@ -85,6 +113,10 @@ func statusText(content string) string {
 	return html.UnescapeString(s)
 }
 
-// normalizeText collapses all whitespace, so line breaks and paragraph
-// breaks compare equal.
-func normalizeText(s string) string { return strings.Join(strings.Fields(s), " ") }
+// normalizeText collapses all whitespace and strips @host from remote
+// mentions, so line breaks, paragraph breaks and rendered mention display
+// text compare equal.
+func normalizeText(s string) string {
+	s = mentionRe.ReplaceAllString(s, "$1$2")
+	return strings.Join(strings.Fields(s), " ")
+}

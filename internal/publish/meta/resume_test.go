@@ -119,3 +119,62 @@ func TestPublishInstagramResume(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitForContainerPublishedResolvesWithoutMediaPublish(t *testing.T) {
+	first := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	ts := first.Add(15 * time.Second).Format("2006-01-02T15:04:05-0700")
+	f, srv := newFake(t)
+	var polls, mediaPublish atomic.Int32
+	f.on("POST /"+igID+"/media", jsonReply(`{"id":"960"}`))
+	f.on("GET /960", func(w http.ResponseWriter, r *http.Request) {
+		if polls.Add(1) == 1 {
+			jsonReply(`{"status_code":"IN_PROGRESS"}`)(w, r)
+			return
+		}
+		jsonReply(`{"status_code":"PUBLISHED"}`)(w, r)
+	})
+	f.on("GET /"+igID+"/media", jsonReply(`{"data":[{"id":"961","caption":"hello","timestamp":"`+ts+`"}]}`))
+	f.on("GET /961", jsonReply(`{"permalink":"https://www.instagram.com/p/resolved/"}`))
+	f.on("POST /"+igID+"/media_publish", func(w http.ResponseWriter, r *http.Request) {
+		mediaPublish.Add(1)
+		jsonReply(`{"id":"999"}`)(w, r)
+	})
+
+	c := newConn(srv, func(o *Options) {
+		o.ContainerPollInterval = time.Millisecond
+		o.ContainerPollAttempts = 5
+	})
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 1, FirstAttemptAt: first})
+	res, err := c.Publish(ctx, igAccount("https://img.example/a.jpg"), publish.PostContent{Text: "hello"}, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExternalID != "961" || res.URL != "https://www.instagram.com/p/resolved/" {
+		t.Fatalf("res=%+v, want 961 with permalink", res)
+	}
+	if mediaPublish.Load() != 0 {
+		t.Fatalf("media_publish must not be called when container is already PUBLISHED, called %d times", mediaPublish.Load())
+	}
+}
+
+func TestWaitForContainerVideoPollsUntilDeadline(t *testing.T) {
+	f, srv := newFake(t)
+	var polls atomic.Int32
+	f.on("GET /970", func(w http.ResponseWriter, r *http.Request) {
+		if polls.Add(1) < 5 {
+			jsonReply(`{"status_code":"IN_PROGRESS"}`)(w, r)
+			return
+		}
+		jsonReply(`{"status_code":"FINISHED"}`)(w, r)
+	})
+	c := newConn(srv, func(o *Options) {
+		o.ContainerPollAttempts = 2 // smaller than the 5 polls needed
+		o.ContainerPollInterval = time.Millisecond
+		o.ContainerPollTimeout = 500 * time.Millisecond
+	})
+	s := session{settings: Settings{Target: TargetInstagram, PageID: pageID, InstagramUserID: igID}, token: pageToken}
+	already, err := c.waitForContainer(context.Background(), s, "970", true)
+	if err != nil || already || polls.Load() != 5 {
+		t.Fatalf("video poll got already=%v err=%v polls=%d, want false/nil/5", already, err, polls.Load())
+	}
+}

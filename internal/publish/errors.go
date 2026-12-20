@@ -100,8 +100,16 @@ func IsTransient(err error) bool {
 // rate-limit headers), if any.
 func RetryAfter(err error) (time.Duration, bool) {
 	var pe *Error
-	if errors.As(err, &pe) && pe.RetryAfter > 0 {
+	if !errors.As(err, &pe) {
+		return 0, false
+	}
+	if pe.RetryAfter > 0 {
 		return pe.RetryAfter, true
+	}
+	if !pe.RetryAt.IsZero() {
+		if d := time.Until(pe.RetryAt); d > 0 {
+			return d, true
+		}
 	}
 	return 0, false
 }

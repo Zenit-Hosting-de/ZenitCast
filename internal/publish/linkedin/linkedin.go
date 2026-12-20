@@ -129,7 +129,7 @@ type Connector struct {
 }
 
 type tokenLock struct {
-	mu   sync.Mutex
+	ch   chan struct{}
 	refs int
 }
 
@@ -197,10 +197,10 @@ func (c *Connector) Capabilities() publish.Capabilities {
 	}
 }
 
-// Render returns the commentary text. The link is attached as article
-// content, so it is only part of the text where LinkPlaceholder puts it.
+// Render returns the commentary text. Without media, the link is attached as
+// article content, so it is only part of the text where LinkPlaceholder puts it.
 func (c *Connector) Render(pc publish.PostContent) string {
-	if !strings.Contains(pc.Text, publish.LinkPlaceholder) {
+	if len(pc.Media) == 0 && !strings.Contains(pc.Text, publish.LinkPlaceholder) {
 		pc.LinkURL = ""
 	}
 	return pc.Render()

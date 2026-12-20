@@ -234,6 +234,9 @@ func TestPollerInternalErrorsAreNotShown(t *testing.T) {
 			if !strings.Contains(out, src.ID.String()) || !strings.Contains(out, tc.logged) {
 				t.Fatalf("log lacks source id or details: %s", out)
 			}
+			if tc.typ == "panics" && !strings.Contains(out, "goroutine") {
+				t.Fatalf("panic log lacks stack trace: %s", out)
+			}
 		})
 	}
 }
@@ -254,4 +257,93 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+func TestNewPollerReservesLockHeadroom(t *testing.T) {
+	st := storetest.New(t)
+	rdb, prefix := jobstest.Redis(t)
+	p, err := NewPoller(PollerOptions{
+		Store:       st,
+		Redis:       rdb,
+		Prefix:      prefix,
+		LockTTL:     2 * time.Minute,
+		PollTimeout: 2 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.opts.PollTimeout >= p.opts.LockTTL {
+		t.Fatalf("PollTimeout (%v) must be strictly less than LockTTL (%v)", p.opts.PollTimeout, p.opts.LockTTL)
+	}
+	if want := 90 * time.Second; p.opts.PollTimeout != want {
+		t.Fatalf("PollTimeout = %v, want %v", p.opts.PollTimeout, want)
+	}
+
+	// Small LockTTL still leaves headroom.
+	pSmall, err := NewPoller(PollerOptions{
+		Store:       st,
+		Redis:       rdb,
+		Prefix:      prefix,
+		LockTTL:     20 * time.Second,
+		PollTimeout: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pSmall.opts.PollTimeout >= pSmall.opts.LockTTL {
+		t.Fatalf("small LockTTL: PollTimeout (%v) must be < LockTTL (%v)", pSmall.opts.PollTimeout, pSmall.opts.LockTTL)
+	}
+}
+
+type lockCheckingIdeas struct {
+	mu           sync.Mutex
+	lockReleased bool
+	deadlineOK   bool
+	key          string
+	check        func(key string) (int64, error)
+}
+
+func (l *lockCheckingIdeas) GenerateIdeas(ctx context.Context, _ domain.SourceItem) (*domain.LLMJob, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n, err := l.check(l.key)
+	if err == nil && n == 0 {
+		l.lockReleased = true
+	}
+	_, hasDeadline := ctx.Deadline()
+	l.deadlineOK = hasDeadline
+	return &domain.LLMJob{ID: uuid.New()}, nil
+}
+
+func TestPollerEnqueuesIdeasAfterLockReleaseWithTimeout(t *testing.T) {
+	st := storetest.New(t)
+	rdb, prefix := jobstest.Redis(t)
+	ctx := context.Background()
+	fs := newFeedServer(t, 1)
+	src := &domain.Source{Type: TypeRSS, Name: "Blog", Config: cfgJSON(fs.srv.URL, `,"initialItems":5`),
+		Enabled: true, PollInterval: time.Hour, AutoGenerateIdeas: true}
+	if err := st.CreateSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	ideas := &lockCheckingIdeas{
+		key: prefix + "source:lock:" + src.ID.String(),
+		check: func(key string) (int64, error) {
+			return rdb.Exists(context.Background(), key).Result()
+		},
+	}
+	p, err := NewPoller(PollerOptions{Store: st, Redis: rdb, Prefix: prefix, Ideas: ideas})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.PollNow(ctx, src.ID); err != nil {
+		t.Fatalf("PollNow: %v", err)
+	}
+	ideas.mu.Lock()
+	defer ideas.mu.Unlock()
+	if !ideas.lockReleased {
+		t.Fatal("expected Redis lock to be released before enqueueIdeas runs")
+	}
+	if !ideas.deadlineOK {
+		t.Fatal("expected enqueueIdeas context to have a bounded timeout")
+	}
 }

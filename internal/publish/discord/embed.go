@@ -19,6 +19,7 @@ const (
 	maxEmbedDescription      = 4096
 	maxAttachmentDescription = 1024
 	maxButtonLabel           = 80
+	maxButtonURL             = 512
 	maxThreadName            = 100
 	defaultThreadName        = "ZenitCast-Beitrag"
 )
@@ -79,7 +80,7 @@ func buildRichEmbed(pc publish.PostContent, st Settings) Embed {
 func buildRichEmbedWithCTA(pc publish.PostContent, st Settings, allowCTA bool) Embed {
 	link := strings.TrimSpace(pc.LinkURL)
 	validLink := isHTTPURL(link)
-	omitTrailingLink := allowCTA && validLink && strings.TrimSpace(st.CTALabel) != ""
+	omitTrailingLink := allowCTA && canAttachCTAButton(pc, st)
 	rendered := renderEmbedText(pc, omitTrailingLink)
 
 	title, desc := splitEmbedTitleAndDesc(rendered, validLink)
@@ -155,14 +156,19 @@ func stripMarkdownHeading(line string) string {
 	return cleaned
 }
 
-// buildCTAComponents returns a single ActionRow containing a link button when
-// both CTALabel and a valid http(s) LinkURL are set.
-func buildCTAComponents(pc publish.PostContent, st Settings) []ActionRowComponent {
-	label := strings.TrimSpace(st.CTALabel)
+func canAttachCTAButton(pc publish.PostContent, st Settings) bool {
 	link := strings.TrimSpace(pc.LinkURL)
-	if label == "" || !isHTTPURL(link) {
+	return strings.TrimSpace(st.CTALabel) != "" && isHTTPURL(link) && len(link) <= maxButtonURL
+}
+
+// buildCTAComponents returns a single ActionRow containing a link button when
+// both CTALabel and a valid http(s) LinkURL within Discord's 512-char limit are set.
+func buildCTAComponents(pc publish.PostContent, st Settings) []ActionRowComponent {
+	if !canAttachCTAButton(pc, st) {
 		return nil
 	}
+	label := strings.TrimSpace(st.CTALabel)
+	link := strings.TrimSpace(pc.LinkURL)
 	return []ActionRowComponent{
 		{
 			Type: 1,
@@ -198,8 +204,10 @@ func buildThreadName(pc publish.PostContent, st Settings) string {
 	}
 
 	if tmpl != "" {
-		name := strings.ReplaceAll(tmpl, "{{title}}", title)
-		name = strings.ReplaceAll(name, "{{date}}", time.Now().UTC().Format("2006-01-02"))
+		name := strings.NewReplacer(
+			"{{title}}", title,
+			"{{date}}", time.Now().UTC().Format("2006-01-02"),
+		).Replace(tmpl)
 		name = strings.TrimSpace(name)
 		if name != "" {
 			return truncateRunes(name, maxThreadName)
@@ -511,6 +519,29 @@ func cleanTagIDs(ids []string) []string {
 	for _, id := range ids {
 		if t := strings.TrimSpace(id); t != "" {
 			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func normalizeForumTagIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, min(len(ids), maxForumTags))
+	for _, id := range ids {
+		t := strings.TrimSpace(id)
+		if t == "" || seen[t] || validateSnowflake(t) != nil {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+		if len(out) >= maxForumTags {
+			break
 		}
 	}
 	if len(out) == 0 {

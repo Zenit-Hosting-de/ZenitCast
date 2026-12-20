@@ -1,9 +1,11 @@
 package publish
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptrace"
 	"sync/atomic"
@@ -46,11 +48,15 @@ func BeginAttemptGuard(ctx context.Context, now func() time.Time, uncertainMsg s
 }
 
 func hasSentAt(raw json.RawMessage) bool {
-	if len(raw) == 0 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return false
 	}
 	var st attemptGuardState
-	return json.Unmarshal(raw, &st) == nil && st.SentAt != ""
+	if err := json.Unmarshal(trimmed, &st); err != nil {
+		return true
+	}
+	return st.SentAt != ""
 }
 
 func (g *AttemptGuard) clientTrace() *httptrace.ClientTrace {
@@ -78,10 +84,12 @@ func (g *AttemptGuard) Finish(ctx context.Context, err error) {
 		return
 	}
 	var pe *Error
-	is4xx := errors.As(err, &pe) && pe.Status >= 400 && pe.Status < 500
+	is4xx := errors.As(err, &pe) && pe.Status >= 400 && pe.Status < 500 && pe.Status != http.StatusRequestTimeout
 	if !g.gotConn.Load() || is4xx {
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = g.att.SaveState(saveCtx, json.RawMessage("{}"))
+		if saveErr := g.att.SaveState(saveCtx, json.RawMessage("{}")); saveErr != nil {
+			slog.Default().Warn("attempt guard: failed to clear state", "error", saveErr)
+		}
 	}
 }

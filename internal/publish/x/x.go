@@ -131,7 +131,7 @@ type Connector struct {
 }
 
 type tokenLock struct {
-	mu   sync.Mutex
+	mu   chan struct{}
 	refs int
 }
 

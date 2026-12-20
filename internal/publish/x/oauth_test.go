@@ -245,3 +245,27 @@ func TestTokenServerError(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestTokenRateLimitFallback(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	_, err := f.c.RefreshToken(context.Background(), validCreds())
+	if publish.ErrorCode(err) != publish.CodeRateLimit || !publish.IsTransient(err) {
+		t.Fatalf("err %v, want transient CodeRateLimit", err)
+	}
+	d, ok := publish.RetryAfter(err)
+	if !ok || d != DefaultRateLimitWait {
+		t.Fatalf("RetryAfter=(%v, %v), want %v", d, ok, DefaultRateLimitWait)
+	}
+
+	// Explicit Retry-After header must be preserved.
+	f2 := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "42")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	_, err = f2.c.RefreshToken(context.Background(), validCreds())
+	if d, ok := publish.RetryAfter(err); !ok || d != 42*time.Second {
+		t.Fatalf("explicit RetryAfter=(%v, %v), want 42s", d, ok)
+	}
+}

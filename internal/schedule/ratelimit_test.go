@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
@@ -100,5 +102,96 @@ func TestRateLimitGateHoldsOtherEntriesOfAccount(t *testing.T) {
 	last := events[len(events)-1]
 	if last.Action != review.ActionRequeue || !strings.HasPrefix(last.Comment, "Wartet auf das Rate-Limit von fake bis ") {
 		t.Fatalf("last event of the held draft: %+v", last)
+	}
+}
+
+// A shorter rate-limit response must not shorten an existing gate, while a
+// longer one must extend it monotonically.
+func TestRateLimitGateIsMonotonic(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.conn.Errors = []error{rateLimited(2 * time.Hour)}
+	s := e.service(func(c *schedule.Config) { c.Workers = 1 })
+	ctx := context.Background()
+	at := e.clock.Now()
+
+	// Entry 1 hits a 2h rate limit.
+	d1 := e.approvedDraft()
+	e1, err := s.Schedule(ctx, d1.ID, schedule.Request{PlannedAt: &at}, "rita")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTick(t, s)
+	longGate := e.clock.Now().Add(2 * time.Hour)
+	if got := e.entry(e1[0].ID); !got.PlannedAt.Equal(longGate) {
+		t.Fatalf("entry1 planned at %s, want %s", got.PlannedAt, longGate)
+	}
+
+	// Verify a 2h rate limit sets the gate in Redis.
+	key := e.prefix + "schedule:ratelimit:fake:" + e.account.ID.String()
+	gateBefore, err := e.rdb.Get(ctx, key).Int64()
+	if err != nil {
+		t.Fatalf("reading gate key %s: %v", key, err)
+	}
+	if gateBefore != longGate.Unix() {
+		t.Fatalf("gateBefore = %d, want %d", gateBefore, longGate.Unix())
+	}
+
+	// Simulate another worker already having recorded a longer (3h) gate before
+	// this call's shorter (10m) 429 is stored: the gate must stay at 3h.
+	e.conn.Errors = []error{rateLimited(10 * time.Minute)}
+	d2 := e.approvedDraft()
+	longer := e.clock.Now().Add(3 * time.Hour)
+	s2 := e.service(func(c *schedule.Config) {
+		c.Workers = 1
+		c.Accounts = schedule.AccountResolverFunc(func(rctx context.Context, p string, _ *uuid.UUID) (publish.Account, error) {
+			if err := e.rdb.Set(rctx, key, longer.Unix(), 4*time.Hour).Err(); err != nil {
+				t.Errorf("set longer gate: %v", err)
+			}
+			return publish.Account{ID: e.account.ID, Platform: p, DisplayName: "Test", Credentials: []byte(`{}`)}, nil
+		})
+	})
+	// Clear gate first so s2 passes the pre-check and hits the connector.
+	if err := e.rdb.Del(ctx, key).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.Schedule(ctx, d2.ID, schedule.Request{PlannedAt: &at}, "rita"); err != nil {
+		t.Fatal(err)
+	}
+	mustTick(t, s2)
+	gateAfter, err := e.rdb.Get(ctx, key).Int64()
+	if err != nil {
+		t.Fatalf("reading gate after shorter 429: %v", err)
+	}
+	if gateAfter != longer.Unix() {
+		t.Fatalf("shorter 429 overwrote longer gate: got %d, want %d", gateAfter, longer.Unix())
+	}
+
+	// Now verify a longer 429 (5h) extends the existing 3h gate.
+	e.conn.Errors = []error{rateLimited(5 * time.Hour)}
+	d3 := e.approvedDraft()
+	wantExtended := e.clock.Now().Add(5 * time.Hour)
+	s3 := e.service(func(c *schedule.Config) {
+		c.Workers = 1
+		c.Accounts = schedule.AccountResolverFunc(func(rctx context.Context, p string, _ *uuid.UUID) (publish.Account, error) {
+			if err := e.rdb.Set(rctx, key, longer.Unix(), 4*time.Hour).Err(); err != nil {
+				t.Errorf("set existing gate: %v", err)
+			}
+			return publish.Account{ID: e.account.ID, Platform: p, DisplayName: "Test", Credentials: []byte(`{}`)}, nil
+		})
+	})
+	if err := e.rdb.Del(ctx, key).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s3.Schedule(ctx, d3.ID, schedule.Request{PlannedAt: &at}, "rita"); err != nil {
+		t.Fatal(err)
+	}
+	mustTick(t, s3)
+	gateExtended, err := e.rdb.Get(ctx, key).Int64()
+	if err != nil {
+		t.Fatalf("reading gate after longer 429: %v", err)
+	}
+	if gateExtended != wantExtended.Unix() {
+		t.Fatalf("longer 429 did not extend gate: got %d, want %d", gateExtended, wantExtended.Unix())
 	}
 }

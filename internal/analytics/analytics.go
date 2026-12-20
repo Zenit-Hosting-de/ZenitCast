@@ -180,16 +180,16 @@ func (c *Collector) Run(ctx context.Context) error {
 		if _, err := c.CollectMetrics(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("metric collection failed", "err", err)
 		}
-		if now := c.cfg.Clock.Now(); !now.Before(c.nextAnalytics) {
+		if now := c.cfg.Clock.Now(); !now.Before(c.getNextAnalytics()) {
 			err := c.runAnalytics(ctx, now)
 			switch {
 			case ctx.Err() != nil:
 			case err != nil:
 				// Retry failed periods sooner, but do not hammer the provider.
 				c.log.Warn("analytics collection failed", "err", err)
-				c.nextAnalytics = now.Add(min(time.Hour, c.cfg.AnalyticsInterval))
+				c.setNextAnalytics(now.Add(min(time.Hour, c.cfg.AnalyticsInterval)))
 			default:
-				c.nextAnalytics = now.Add(c.cfg.AnalyticsInterval)
+				c.setNextAnalytics(now.Add(c.cfg.AnalyticsInterval))
 			}
 		}
 		select {
@@ -563,6 +563,18 @@ func (c *Collector) collectPeriod(ctx context.Context, from, to time.Time) (int,
 	return stored, errors.Join(errs...)
 }
 
+func (c *Collector) getNextAnalytics() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.nextAnalytics
+}
+
+func (c *Collector) setNextAnalytics(t time.Time) {
+	c.mu.Lock()
+	c.nextAnalytics = t
+	c.mu.Unlock()
+}
+
 // collectCampaign asks the provider for the clicks of one campaign in
 // [from, to) and stores the rows, unless the period is stored already.
 func (c *Collector) collectCampaign(ctx context.Context, camp domain.Campaign, from, to time.Time) (int, error) {
@@ -572,7 +584,9 @@ func (c *Collector) collectCampaign(ctx context.Context, camp domain.Campaign, f
 	if err != nil || done {
 		return 0, err
 	}
-	rows, err := c.cfg.Provider.Clicks(ctx, camp, from, to)
+	cctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
+	rows, err := c.cfg.Provider.Clicks(cctx, camp, from, to)
+	cancel()
 	if err != nil {
 		return 0, err
 	}

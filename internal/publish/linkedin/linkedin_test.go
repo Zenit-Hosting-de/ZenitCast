@@ -352,7 +352,9 @@ func TestRefreshRejectedIsAuthError(t *testing.T) {
 			t.Errorf("must not call %s", r.URL)
 		}
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"The provided authorization grant is invalid"}`))
+		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"raw=` +
+			refreshToken + ` ` + accessToken + ` ` + clientSecret +
+			` enc=` + url.QueryEscape(refreshToken) + ` ` + url.QueryEscape(accessToken) + ` ` + url.QueryEscape(clientSecret) + `"}`))
 	})
 	exp := testNow.Add(-time.Hour)
 	acc := account(t, Credentials{AccessToken: accessToken, ExpiresAt: &exp, RefreshToken: refreshToken})
@@ -360,8 +362,13 @@ func TestRefreshRejectedIsAuthError(t *testing.T) {
 	if publish.ErrorCode(err) != publish.CodeAuth || publish.IsTransient(err) {
 		t.Fatalf("err %v", err)
 	}
-	if strings.Contains(err.Error(), refreshToken) || strings.Contains(err.Error(), clientSecret) {
-		t.Fatalf("secret leaked: %v", err)
+	for _, secret := range []string{
+		refreshToken, accessToken, clientSecret,
+		url.QueryEscape(refreshToken), url.QueryEscape(accessToken), url.QueryEscape(clientSecret),
+	} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("secret %q leaked: %v", secret, err)
+		}
 	}
 }
 
@@ -421,6 +428,15 @@ func TestRender(t *testing.T) {
 	}
 	if got := publish.Render(c, publish.PostContent{Text: "Neu", LinkURL: "https://ex.com"}); got != "Neu" {
 		t.Fatalf("got %q", got)
+	}
+	// With media attached, LinkedIn cannot also send an article card, so LinkURL must stay in the text.
+	mediaPC := publish.PostContent{
+		Text:    "Neu",
+		LinkURL: "https://ex.com",
+		Media:   []publish.MediaAttachment{{Kind: "image", MIMEType: "image/png", Data: []byte("PNG")}},
+	}
+	if got := c.Render(mediaPC); got != "Neu\n\nhttps://ex.com" {
+		t.Fatalf("with media got %q, want %q", got, "Neu\n\nhttps://ex.com")
 	}
 }
 

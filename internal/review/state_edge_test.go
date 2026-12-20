@@ -352,3 +352,10 @@ func TestIsApprovedNilDraft(t *testing.T) {
 		t.Fatal("IsApproved(nil) must return false")
 	}
 }
+
+func TestMarkScheduledRequiresActor(t *testing.T) {
+	svc := review.New(nil, review.Options{})
+	if _, err := svc.MarkScheduled(context.Background(), uuid.New(), "   ", nil); !errors.Is(err, review.ErrActorRequired) {
+		t.Fatalf("got %v, want ErrActorRequired", err)
+	}
+}

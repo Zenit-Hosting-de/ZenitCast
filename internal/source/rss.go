@@ -214,7 +214,7 @@ func (r *RSS) convert(feed *gofeed.Feed, feedURL string) []ItemDraft {
 			id = link
 		}
 		if id == "" {
-			id = "fp:" + Fingerprint(title, "", content)
+			id = "fp:" + Fingerprint("", "", title+"\n"+content)
 		}
 		if dup[id] {
 			continue

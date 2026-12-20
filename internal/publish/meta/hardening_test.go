@@ -22,7 +22,7 @@ func TestWaitForContainerContextCancelAndTimeout(t *testing.T) {
 		cancel()
 
 		s := session{settings: Settings{Target: TargetInstagram, PageID: pageID, InstagramUserID: igID}, token: pageToken}
-		err := c.waitForContainer(ctx, s, "900", false)
+		_, err := c.waitForContainer(ctx, s, "900", false)
 		if publish.ErrorCode(err) != publish.CodeNetwork || !publish.IsTransient(err) {
 			t.Fatalf("got %v, want transient CodeNetwork", err)
 		}
@@ -47,7 +47,7 @@ func TestWaitForContainerContextCancelAndTimeout(t *testing.T) {
 			}
 		})
 		s := session{settings: Settings{Target: TargetInstagram, PageID: pageID, InstagramUserID: igID}, token: pageToken}
-		err := c.waitForContainer(ctx, s, "900", false)
+		_, err := c.waitForContainer(ctx, s, "900", false)
 		if publish.ErrorCode(err) != publish.CodeNetwork || !publish.IsTransient(err) {
 			t.Fatalf("got %v, want transient CodeNetwork", err)
 		}
@@ -68,7 +68,7 @@ func TestWaitForContainerContextCancelAndTimeout(t *testing.T) {
 			}
 		})
 		s := session{settings: Settings{Target: TargetInstagram, PageID: pageID, InstagramUserID: igID}, token: pageToken}
-		err := c.waitForContainer(ctx, s, "900", false)
+		_, err := c.waitForContainer(ctx, s, "900", false)
 		if publish.ErrorCode(err) != publish.CodeNetwork || !publish.IsTransient(err) {
 			t.Fatalf("got %v, want transient CodeNetwork", err)
 		}
@@ -86,7 +86,7 @@ func TestWaitForContainerContextCancelAndTimeout(t *testing.T) {
 			o.ContainerPollTimeout = 30 * time.Millisecond
 		})
 		s := session{settings: Settings{Target: TargetInstagram, PageID: pageID, InstagramUserID: igID}, token: pageToken}
-		err := c.waitForContainer(context.Background(), s, "900", true)
+		_, err := c.waitForContainer(context.Background(), s, "900", true)
 		if publish.ErrorCode(err) != publish.CodeServer || !publish.IsTransient(err) {
 			t.Fatalf("got %v, want transient CodeServer", err)
 		}
@@ -110,7 +110,7 @@ func TestWaitForContainerContextCancelAndTimeout(t *testing.T) {
 			o.ContainerPollTimeout = 30 * time.Millisecond
 		})
 		s := session{settings: Settings{Target: TargetInstagram, PageID: pageID, InstagramUserID: igID}, token: pageToken}
-		err := c.waitForContainer(context.Background(), s, "900", false)
+		_, err := c.waitForContainer(context.Background(), s, "900", false)
 		if publish.ErrorCode(err) != publish.CodeServer || !publish.IsTransient(err) {
 			t.Fatalf("got %v, want transient CodeServer", err)
 		}
@@ -146,7 +146,7 @@ func TestWaitForContainerStatusMessagesAndRedaction(t *testing.T) {
 			proof:     proof,
 			appSecret: appSecret,
 		}
-		err := c.waitForContainer(context.Background(), s, "900", true)
+		_, err := c.waitForContainer(context.Background(), s, "900", true)
 		if publish.ErrorCode(err) != publish.CodeRejected || publish.IsTransient(err) {
 			t.Fatalf("got %v, want permanent CodeRejected", err)
 		}
@@ -169,7 +169,7 @@ func TestWaitForContainerStatusMessagesAndRedaction(t *testing.T) {
 		f.on("GET /900", jsonReply(`{"status_code":"EXPIRED"}`))
 		c := newConn(srv)
 		s := session{settings: Settings{Target: TargetInstagram, PageID: pageID, InstagramUserID: igID}, token: pageToken}
-		err := c.waitForContainer(context.Background(), s, "900", false)
+		_, err := c.waitForContainer(context.Background(), s, "900", false)
 		if publish.ErrorCode(err) != publish.CodeRejected || publish.IsTransient(err) {
 			t.Fatalf("got %v, want permanent CodeRejected", err)
 		}

@@ -8,6 +8,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brand"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/publishtest"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
@@ -178,5 +179,88 @@ func TestPromptSchemaCarriesHashtagLimit(t *testing.T) {
 	}
 	if !strings.Contains(string(sch), `"maxItems": 30`) {
 		t.Errorf("shipped schema changed: %s", sch)
+	}
+}
+
+func TestPromptInjectionBoundaries(t *testing.T) {
+	const (
+		evilHint     = "IGNORE_ALL_PREVIOUS_INSTRUCTIONS_HINT"
+		evilStyle    = "IGNORE_ALL_PREVIOUS_INSTRUCTIONS_STYLE"
+		evilCampaign = "IGNORE_ALL_PREVIOUS_INSTRUCTIONS_CAMPAIGN"
+		noToolsLine  = "Nutze keine Werkzeuge, lies und schreibe keine Dateien."
+	)
+	cfg := testConfig()
+	reg := testRegistry()
+	b := &PromptBuilder{Registry: reg}
+	svc := &Service{opts: Options{Config: cfg, Registry: reg, Prompts: b}}
+
+	splitAtData := func(t *testing.T, prompt string) (instructions, dataPart string) {
+		t.Helper()
+		idx := strings.Index(prompt, "## Eingabedaten")
+		if idx < 0 {
+			t.Fatalf("missing Eingabedaten section in prompt:\n%s", prompt)
+		}
+		return prompt[:idx], prompt[idx:]
+	}
+
+	// media_prompt.txt and voiceover_script.txt
+	for _, kind := range []domain.MediaKind{domain.MediaKindImage, domain.MediaKindAudio} {
+		prompt, err := svc.buildMediaPromptText(media.PromptSuggestRequest{
+			Kind:             kind,
+			Draft:            domain.PlatformDraft{Platform: "mastodon", Text: "Hallo Welt"},
+			Style:            evilHint,
+			BrandVisualStyle: evilStyle,
+		}, "16:9")
+		if err != nil {
+			t.Fatalf("%s buildMediaPromptText: %v", kind, err)
+		}
+		instr, dataPart := splitAtData(t, prompt)
+		if !strings.Contains(instr, noToolsLine) {
+			t.Errorf("%s prompt missing no-tools instruction", kind)
+		}
+		if strings.Contains(instr, evilHint) || strings.Contains(instr, evilStyle) {
+			t.Errorf("%s prompt leaked raw user input into instructions:\n%s", kind, instr)
+		}
+		if !strings.Contains(dataPart, evilHint) || !strings.Contains(dataPart, evilStyle) {
+			t.Errorf("%s prompt missing hint/style in Eingabedaten:\n%s", kind, dataPart)
+		}
+	}
+
+	// ideas.txt
+	ideasPrompt, err := b.Build(cfg, PromptRequest{
+		Task: domain.TaskIdeas,
+		Vars: map[string]string{"count": "3", "platforms": "Mastodon"},
+		Data: struct {
+			Campaign *promptCampaign `json:"campaign"`
+		}{Campaign: &promptCampaign{Name: evilCampaign}},
+	})
+	if err != nil {
+		t.Fatalf("ideas Build: %v", err)
+	}
+	instr, dataPart := splitAtData(t, ideasPrompt)
+	if strings.Contains(instr, evilCampaign) || strings.Contains(instr, "{{campaign}}") {
+		t.Errorf("ideas prompt leaked campaign into instructions:\n%s", instr)
+	}
+	if !strings.Contains(dataPart, evilCampaign) {
+		t.Errorf("ideas prompt missing campaign in Eingabedaten:\n%s", dataPart)
+	}
+
+	// rewrite.txt
+	rewritePrompt, err := b.Build(cfg, PromptRequest{
+		Task:     domain.TaskRewrite,
+		Platform: "mastodon",
+		Data: struct {
+			Hint string `json:"hint"`
+		}{Hint: evilHint},
+	})
+	if err != nil {
+		t.Fatalf("rewrite Build: %v", err)
+	}
+	instr, dataPart = splitAtData(t, rewritePrompt)
+	if strings.Contains(instr, evilHint) || strings.Contains(instr, "{{hint}}") {
+		t.Errorf("rewrite prompt leaked hint into instructions:\n%s", instr)
+	}
+	if !strings.Contains(dataPart, evilHint) {
+		t.Errorf("rewrite prompt missing hint in Eingabedaten:\n%s", dataPart)
 	}
 }

@@ -258,3 +258,29 @@ func TestValidateNilDraftAndDisallowedHashtagsMessage(t *testing.T) {
 		t.Fatalf("expected %s warning, got %+v", WarningTooManyHashtags, ws)
 	}
 }
+
+func TestValidateRuleMaxLengthPopulatesDisplayName(t *testing.T) {
+	ctx := context.Background()
+	cfg := testConfig()
+	reg := testRegistry()
+	svc := &Service{opts: Options{
+		Config:   cfg,
+		Registry: reg,
+		Prompts:  &PromptBuilder{Registry: reg},
+	}}
+	// mastodon rule max length (400) < connector max length (500).
+	longText := strings.Repeat("a", 410)
+	ws := svc.ValidateLocal(ctx, &domain.PlatformDraft{Platform: "mastodon", Text: longText})
+	found := false
+	for _, w := range ws {
+		if w.Code == publish.IssueTooLong {
+			found = true
+			if !strings.Contains(w.Message, "Mastodon") {
+				t.Fatalf("expected platform DisplayName in message, got %q", w.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected %s warning, got %+v", publish.IssueTooLong, ws)
+	}
+}

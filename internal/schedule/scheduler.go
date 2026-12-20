@@ -197,14 +197,18 @@ func (s *Service) tick(ctx context.Context, forcePoll bool) (int, error) {
 	if !forcePoll && !s.shouldPoll(ctx, now) {
 		return 0, nil
 	}
-	s.mu.Lock()
-	s.lastPoll = now
-	s.mu.Unlock()
 	total := 0
+	polled := false
 	for ctx.Err() == nil {
 		entries, err := s.st.ClaimDue(ctx, now, s.cfg.ClaimBatch)
 		if err != nil {
 			return total, err
+		}
+		if !polled {
+			s.mu.Lock()
+			s.lastPoll = now
+			s.mu.Unlock()
+			polled = true
 		}
 		if len(entries) == 0 {
 			break
@@ -342,11 +346,7 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	// Already posted (crash after the connector call, or the result could
 	// not be stored, see succeed): finalise only.
 	posted, havePosted := s.postedResult(dbctx, key)
-	if pub != nil && (pub.Status == domain.PublicationPublished || pub.ExternalPostID != "" || havePosted) {
-		res := publish.PublishResult{ExternalID: pub.ExternalPostID, URL: pub.ExternalURL}
-		if havePosted && pub.ExternalPostID == "" && pub.Status != domain.PublicationPublished {
-			res = posted
-		}
+	if res, ok := alreadyPostedResult(pub, posted, havePosted); ok {
 		if d.Status == domain.DraftScheduled && review.IsApproved(d) {
 			if d, err = s.rv.StartPublishing(dbctx, d.ID, d.Version, map[string]any{"entryId": e.ID, "recovered": true}); err != nil {
 				return err
@@ -442,6 +442,12 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 			if pub, err = s.st.GetPublicationByIdempotencyKey(dbctx, key); err != nil {
 				return err
 			}
+			if !havePosted {
+				posted, havePosted = s.postedResult(dbctx, key)
+			}
+			if res, ok := alreadyPostedResult(pub, posted, havePosted); ok {
+				return s.succeed(dbctx, e, d, pub, res)
+			}
 		}
 	}
 	pub.Attempts++
@@ -484,6 +490,19 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 		return s.handleError(dbctx, e, d, pub, perr)
 	}
 	return s.succeed(dbctx, e, d, pub, res)
+}
+
+// alreadyPostedResult reports whether pub (or the Redis fallback result)
+// indicates the connector already posted this entry and returns the publish
+// result to persist when finalising.
+func alreadyPostedResult(pub *domain.Publication, posted publish.PublishResult, havePosted bool) (publish.PublishResult, bool) {
+	if pub == nil || (pub.Status != domain.PublicationPublished && pub.ExternalPostID == "" && !havePosted) {
+		return publish.PublishResult{}, false
+	}
+	if havePosted && pub.ExternalPostID == "" && pub.Status != domain.PublicationPublished {
+		return posted, true
+	}
+	return publish.PublishResult{ExternalID: pub.ExternalPostID, URL: pub.ExternalURL}, true
 }
 
 func (s *Service) succeed(ctx context.Context, e domain.ScheduleEntry, d *domain.PlatformDraft, pub *domain.Publication, res publish.PublishResult) error {
@@ -718,8 +737,18 @@ func (s *Service) rateLimitedRuns(ctx context.Context, entryID uuid.UUID) int {
 	return min(n, maxRateLimitedRuns)
 }
 
+var setRateLimitGateScript = redis.NewScript(`
+local cur = tonumber(redis.call("GET", KEYS[1]))
+local nextVal = tonumber(ARGV[1])
+if not cur or nextVal > cur then
+	redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2])
+	return 1
+end
+return 0
+`)
+
 // setRateLimitGate records that an account is rate limited until at. The
-// key expires at that time.
+// key is only moved forward monotonically and expires at that time.
 func (s *Service) setRateLimitGate(ctx context.Context, platform string, accountID uuid.UUID, at time.Time) {
 	sec := at.Unix()
 	if at.After(time.Unix(sec, 0)) {
@@ -729,7 +758,8 @@ func (s *Service) setRateLimitGate(ctx context.Context, platform string, account
 	if ttl <= 0 {
 		return
 	}
-	if err := s.cfg.Redis.Set(ctx, s.rateLimitGateKey(platform, accountID), sec, ttl).Err(); err != nil {
+	ms := max(ttl.Milliseconds(), 1)
+	if err := setRateLimitGateScript.Run(ctx, s.cfg.Redis, []string{s.rateLimitGateKey(platform, accountID)}, sec, ms).Err(); err != nil {
 		s.log.Warn("storing rate limit failed", "platform", platform, "account", accountID, "err", err)
 	}
 }

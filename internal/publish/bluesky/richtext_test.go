@@ -211,3 +211,37 @@ func TestBuildRichTextTagByteLimitAndKeycap(t *testing.T) {
 		t.Fatalf("keycap terminator: %+v", rt.Facets)
 	}
 }
+
+func TestTruncateGraphemesSinglePass(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		max  int
+		want string
+	}{
+		{"empty", "", 5, ""},
+		{"zero max", "abc", 0, ""},
+		{"exact fit", "abc", 3, "abc"},
+		{"ascii truncate", "abcdef", 3, "abc"},
+		{"combining cluster preserved", "ae\u0301b", 2, "ae\u0301"},
+		{"zwj family preserved", "x👨‍👩‍👧‍👦y", 2, "x👨‍👩‍👧‍👦"},
+		{"flag pairs", "🇩🇪🇫🇷🇺🇸", 2, "🇩🇪🇫🇷"},
+		{"crlf single cluster", "a\r\nb", 2, "a\r\n"},
+		{"skin tone modifier", "👍🏽👎🏽", 1, "👍🏽"},
+		{"hangul jamo", "한글", 1, "한"},
+		{"single rune too long", "a", 0, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := truncateGraphemes(tc.in, tc.max); got != tc.want {
+				t.Fatalf("truncateGraphemes(%q, %d) = %q, want %q", tc.in, tc.max, got, tc.want)
+			}
+		})
+	}
+	// Long input should complete cleanly with exact cluster count.
+	long := strings.Repeat("e\u0301", 5000)
+	got := truncateGraphemes(long, 27)
+	if GraphemeLen(got) != 27 || len(got) != 27*len("e\u0301") {
+		t.Fatalf("long truncate: graphemes=%d bytes=%d", GraphemeLen(got), len(got))
+	}
+}

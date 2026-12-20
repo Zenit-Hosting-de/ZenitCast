@@ -119,25 +119,39 @@ func (c *Connector) ExchangeCode(ctx context.Context, redirectURI, code string) 
 	return c.token(ctx, form, code, cfg.ClientSecret)
 }
 
-func (c *Connector) lockRefreshToken(token string) func() {
+func (c *Connector) lockRefreshToken(ctx context.Context, token string) (func(), error) {
 	c.refreshLocksMu.Lock()
 	tl := c.refreshLocks[token]
 	if tl == nil {
-		tl = &tokenLock{}
+		tl = &tokenLock{ch: make(chan struct{}, 1)}
 		c.refreshLocks[token] = tl
 	}
 	tl.refs++
 	c.refreshLocksMu.Unlock()
 
-	tl.mu.Lock()
-	return func() {
-		tl.mu.Unlock()
+	releaseRef := func() {
 		c.refreshLocksMu.Lock()
 		tl.refs--
 		if tl.refs == 0 {
 			delete(c.refreshLocks, token)
 		}
 		c.refreshLocksMu.Unlock()
+	}
+
+	if err := ctx.Err(); err != nil {
+		releaseRef()
+		return nil, publish.Transient(publish.CodeNetwork, "Warten auf Token-Erneuerung abgebrochen.", err)
+	}
+
+	select {
+	case tl.ch <- struct{}{}:
+		return func() {
+			<-tl.ch
+			releaseRef()
+		}, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, publish.Transient(publish.CodeNetwork, "Warten auf Token-Erneuerung abgebrochen.", ctx.Err())
 	}
 }
 
@@ -149,8 +163,24 @@ func (c *Connector) lookupRotated(oldToken string, now time.Time) (Credentials, 
 			delete(c.rotated, k)
 		}
 	}
-	if r, ok := c.rotated[oldToken]; ok &&
-		(r.creds.ExpiresAt == nil || now.Add(refreshLeeway).Before(*r.creds.ExpiresAt)) {
+	r, ok := c.rotated[oldToken]
+	if !ok {
+		return Credentials{}, false
+	}
+	visited := map[string]bool{oldToken: true}
+	for {
+		next := r.creds.RefreshToken
+		if next == "" || visited[next] {
+			break
+		}
+		nr, exists := c.rotated[next]
+		if !exists {
+			break
+		}
+		visited[next] = true
+		r = nr
+	}
+	if r.creds.ExpiresAt == nil || now.Add(refreshLeeway).Before(*r.creds.ExpiresAt) {
 		return r.creds, true
 	}
 	return Credentials{}, false
@@ -190,7 +220,10 @@ func (c *Connector) refreshToken(ctx context.Context, creds Credentials, staleAc
 		return Credentials{}, publish.Permanent(publish.CodeAuth,
 			"Das LinkedIn-Zugriffstoken ist abgelaufen. Verbinde das Konto neu.", nil)
 	}
-	unlock := c.lockRefreshToken(creds.RefreshToken)
+	unlock, err := c.lockRefreshToken(ctx, creds.RefreshToken)
+	if err != nil {
+		return Credentials{}, err
+	}
 	defer unlock()
 	now := c.now()
 	if nc, ok := c.lookupRotated(creds.RefreshToken, now); ok && (staleAccess == "" || nc.AccessToken != staleAccess) {
@@ -332,18 +365,18 @@ func (c *Connector) CompleteOAuth(ctx context.Context, settings, _ json.RawMessa
 	if err := (publish.Account{Settings: settings}).DecodeSettings(&st); err != nil {
 		return publish.OAuthResult{}, err
 	}
+	want := ""
+	if strings.TrimSpace(st.OrganizationID) != "" {
+		var err error
+		if want, err = NormalizeOrganizationID(st.OrganizationID); err != nil {
+			return publish.OAuthResult{}, err
+		}
+	}
 	tok, err := c.ExchangeCode(ctx, redirectURI, code)
 	if err != nil {
 		return publish.OAuthResult{}, err
 	}
 	creds := tok.credentials(c.now(), Credentials{})
-
-	want := ""
-	if strings.TrimSpace(st.OrganizationID) != "" {
-		if want, err = NormalizeOrganizationID(st.OrganizationID); err != nil {
-			return publish.OAuthResult{}, err
-		}
-	}
 	orgs, err := c.AdminOrganizations(ctx, creds.AccessToken)
 	switch {
 	case errors.Is(err, errACLForbidden):

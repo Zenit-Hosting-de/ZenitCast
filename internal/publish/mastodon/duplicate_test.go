@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func (d *dupServer) handle(t *testing.T) http.HandlerFunc {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/accounts/42/statuses":
 			d.list.Add(1)
 			q := r.URL.Query()
-			if q.Get("limit") != "20" || q.Get("exclude_replies") != "true" || q.Get("exclude_reblogs") != "true" {
+			if q.Get("limit") != "40" || q.Get("exclude_replies") != "true" || q.Get("exclude_reblogs") != "true" {
 				t.Errorf("statuses query %s", r.URL.RawQuery)
 			}
 			if d.listStatus != 0 {
@@ -131,5 +132,163 @@ func TestStatusText(t *testing.T) {
 	}
 	if got := normalizeText(statusText("<p>Zeile 1<br>Zeile&nbsp;2 &lt;3</p>")); got != "Zeile 1 Zeile 2 <3" {
 		t.Fatalf("got %q", got)
+	}
+	// Remote mention @host is stripped on both plain text and rendered Mastodon HTML.
+	want := "Hallo @alice und @bob"
+	if got := normalizeText("Hallo @alice@other.example und @bob"); got != want {
+		t.Fatalf("plain text mentions got %q, want %q", got, want)
+	}
+	htmlMentions := `<p>Hallo <span class="h-card"><a href="https://other.example/@alice" class="u-url mention">@<span>alice</span></a></span> und <span class="h-card"><a href="https://remote.example/@bob" class="u-url mention">@<span>bob@remote.example</span></a></span></p>`
+	if got := normalizeText(statusText(htmlMentions)); got != want {
+		t.Fatalf("html mentions got %q, want %q", got, want)
+	}
+}
+
+func TestFindEarlierMatchesRemoteMention(t *testing.T) {
+	first := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	d := &dupServer{
+		created: first.Add(30 * time.Second),
+		content: `<p>Hallo <span class="h-card"><a href="https://other.example/@alice" class="u-url mention">@<span>alice</span></a></span>!</p>`,
+	}
+	c, acc, _ := setup(t, d.handle(t))
+	c.now = func() time.Time { return first.Add(2 * time.Hour) }
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2, FirstAttemptAt: first})
+	res, err := c.Publish(ctx, acc, publish.PostContent{Text: "Hallo @alice@other.example!"}, "pub-mention")
+	if err != nil || res.ExternalID != "7" || d.posts.Load() != 0 {
+		t.Fatalf("res=%+v err=%v posts=%d", res, err, d.posts.Load())
+	}
+}
+
+func TestFindEarlierPaginatesWithMaxID(t *testing.T) {
+	first := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	makePage := func(startID int, created time.Time, matchID int) string {
+		var b strings.Builder
+		b.WriteByte('[')
+		for i := 0; i < dupPageLimit; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			id := startID - i
+			content := "<p>anderer Text</p>"
+			if id == matchID {
+				content = matchingContent
+			}
+			fmt.Fprintf(&b, `{"id":"%d","url":"https://social.example/@me/%d","created_at":%q,"content":%q}`,
+				id, id, created.Format(time.RFC3339Nano), content)
+		}
+		b.WriteByte(']')
+		return b.String()
+	}
+
+	t.Run("finds match on second page", func(t *testing.T) {
+		var pages atomic.Int32
+		var posts atomic.Int32
+		c, acc, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/accounts/verify_credentials":
+				_, _ = w.Write([]byte(`{"id":"42","username":"me"}`))
+			case "/api/v1/accounts/42/statuses":
+				q := r.URL.Query()
+				if q.Get("limit") != "40" {
+					t.Errorf("limit=%q, want 40", q.Get("limit"))
+				}
+				p := pages.Add(1)
+				if p == 1 {
+					if q.Get("max_id") != "" {
+						t.Errorf("unexpected max_id on page 1: %q", q.Get("max_id"))
+					}
+					_, _ = w.Write([]byte(makePage(200, first.Add(2*time.Minute), -1)))
+					return
+				}
+				if got := q.Get("max_id"); got != "161" {
+					t.Errorf("page 2 max_id=%q, want 161", got)
+				}
+				_, _ = w.Write([]byte(makePage(160, first.Add(time.Minute), 145)))
+			case "/api/v1/statuses":
+				posts.Add(1)
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		})
+		c.now = func() time.Time { return first.Add(2 * time.Hour) }
+		ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2, FirstAttemptAt: first})
+		res, err := c.Publish(ctx, acc, dupContent, "pub-p2")
+		if err != nil || res.ExternalID != "145" || pages.Load() != 2 || posts.Load() != 0 {
+			t.Fatalf("res=%+v err=%v pages=%d posts=%d", res, err, pages.Load(), posts.Load())
+		}
+	})
+
+	t.Run("stops after 5 pages", func(t *testing.T) {
+		var pages atomic.Int32
+		var posts atomic.Int32
+		c, acc, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/accounts/verify_credentials":
+				_, _ = w.Write([]byte(`{"id":"42","username":"me"}`))
+			case "/api/v1/accounts/42/statuses":
+				p := int(pages.Add(1))
+				_, _ = w.Write([]byte(makePage(1000-p*40, first.Add(time.Minute), -1)))
+			case "/api/v1/statuses":
+				posts.Add(1)
+				_, _ = w.Write([]byte(`{"id":"9999","url":"https://social.example/@me/9999"}`))
+			}
+		})
+		c.now = func() time.Time { return first.Add(2 * time.Hour) }
+		ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2, FirstAttemptAt: first})
+		res, err := c.Publish(ctx, acc, dupContent, "pub-cap")
+		if err != nil || res.ExternalID != "9999" || pages.Load() != 5 || posts.Load() != 1 {
+			t.Fatalf("res=%+v err=%v pages=%d posts=%d", res, err, pages.Load(), posts.Load())
+		}
+	})
+
+	t.Run("stops when oldest item is before since", func(t *testing.T) {
+		var pages atomic.Int32
+		var posts atomic.Int32
+		c, acc, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/accounts/verify_credentials":
+				_, _ = w.Write([]byte(`{"id":"42","username":"me"}`))
+			case "/api/v1/accounts/42/statuses":
+				pages.Add(1)
+				_, _ = w.Write([]byte(makePage(500, first.Add(-2*time.Minute), -1)))
+			case "/api/v1/statuses":
+				posts.Add(1)
+				_, _ = w.Write([]byte(`{"id":"9998","url":"https://social.example/@me/9998"}`))
+			}
+		})
+		c.now = func() time.Time { return first.Add(2 * time.Hour) }
+		ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2, FirstAttemptAt: first})
+		res, err := c.Publish(ctx, acc, dupContent, "pub-stop")
+		if err != nil || res.ExternalID != "9998" || pages.Load() != 1 || posts.Load() != 1 {
+			t.Fatalf("res=%+v err=%v pages=%d posts=%d", res, err, pages.Load(), posts.Load())
+		}
+	})
+}
+
+func TestPublishRetryLookupFailureDoesNotFallThroughOn401OrInvalidResponse(t *testing.T) {
+	first := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+
+	// 401 must return CodeAuth and not post.
+	d := &dupServer{created: first.Add(30 * time.Second), content: matchingContent, listStatus: http.StatusUnauthorized}
+	if _, err := dupPublish(t, d, first.Add(2*time.Hour), first); publish.ErrorCode(err) != publish.CodeAuth || d.posts.Load() != 0 {
+		t.Fatalf("401 lookup failure: err=%v posts=%d", err, d.posts.Load())
+	}
+
+	// CodeInvalidResponse must be returned and not post.
+	var posts atomic.Int32
+	c, acc, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/accounts/verify_credentials":
+			_, _ = w.Write([]byte(`{"id":"42","username":"me"}`))
+		case "/api/v1/accounts/42/statuses":
+			_, _ = w.Write([]byte(`{not-json`))
+		case "/api/v1/statuses":
+			posts.Add(1)
+			_, _ = w.Write([]byte(`{"id":"8"}`))
+		}
+	})
+	c.now = func() time.Time { return first.Add(2 * time.Hour) }
+	ctx := publish.WithAttempt(context.Background(), publish.Attempt{Number: 2, FirstAttemptAt: first})
+	if _, err := c.Publish(ctx, acc, dupContent, "pub-inv"); publish.ErrorCode(err) != publish.CodeInvalidResponse || posts.Load() != 0 {
+		t.Fatalf("invalid response lookup failure: err=%v posts=%d", err, posts.Load())
 	}
 }

@@ -66,7 +66,9 @@ func (s *Service) RebuildIndex(ctx context.Context) error {
 			}
 			p.ZAdd(ctx, tmp, zs...)
 		}
+		p.Expire(ctx, tmp, 5*time.Minute)
 		p.Rename(ctx, tmp, key)
+		p.Persist(ctx, key)
 		return nil
 	})
 	return err

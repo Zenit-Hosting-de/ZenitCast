@@ -412,15 +412,14 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 			if i > 0 {
 				b.WriteString("\n\n")
 			}
-			title := collapseWhitespace(p.Title)
+			title := sanitizePreviewText(p.Title, 120, cfg)
 			if title == "" {
-				title = truncateRunes(collapseWhitespace(p.Excerpt), 80)
+				title = sanitizePreviewText(p.Excerpt, 80, cfg)
 			}
 			if title == "" {
 				title = "Unbenannter Beitrag"
 			}
-			title = truncateRunes(title, 120)
-			platform := truncateRunes(collapseWhitespace(p.Platform), 64)
+			platform := sanitizePreviewText(p.Platform, 64, cfg)
 			if platform == "" {
 				platform = "Allgemein"
 			}
@@ -618,7 +617,7 @@ func authorizeInteraction(cfg RuntimeConfig, ix discordInteraction, requireAllow
 	userID, displayName, roles := extractActor(ix)
 	reviewGuild := strings.TrimSpace(cfg.ReviewGuildID)
 	guildID := strings.TrimSpace(ix.GuildID)
-	if reviewGuild != "" && guildID != "" && guildID != reviewGuild {
+	if reviewGuild != "" && guildID != reviewGuild {
 		return userID, displayName, false, "Dieser Discord-Server ist für diese ZenitCast-Instanz nicht freigegeben."
 	}
 	ok, msg = checkAuthorization(cfg, userID, roles, requireAllowlist)
@@ -738,6 +737,51 @@ func updatedEmbeds(msg *interactionMessage, badge string, color int) []map[strin
 			"inline": false,
 		})
 		first["fields"] = fields
+
+		const maxEmbedTotalRunes = 6000
+		total := 0
+		if title, ok := first["title"].(string); ok {
+			total += utf8.RuneCountInString(title)
+		}
+		desc, hasDesc := first["description"].(string)
+		if hasDesc {
+			total += utf8.RuneCountInString(desc)
+		}
+		switch footer := first["footer"].(type) {
+		case map[string]any:
+			if text, ok := footer["text"].(string); ok {
+				total += utf8.RuneCountInString(text)
+			}
+		case map[string]string:
+			total += utf8.RuneCountInString(footer["text"])
+		}
+		switch author := first["author"].(type) {
+		case map[string]any:
+			if name, ok := author["name"].(string); ok {
+				total += utf8.RuneCountInString(name)
+			}
+		case map[string]string:
+			total += utf8.RuneCountInString(author["name"])
+		}
+		for _, f := range fields {
+			if fm, ok := f.(map[string]any); ok {
+				if name, ok := fm["name"].(string); ok {
+					total += utf8.RuneCountInString(name)
+				}
+				if value, ok := fm["value"].(string); ok {
+					total += utf8.RuneCountInString(value)
+				}
+			}
+		}
+		if total > maxEmbedTotalRunes && hasDesc {
+			descRunes := utf8.RuneCountInString(desc)
+			maxDesc := maxEmbedTotalRunes - (total - descRunes)
+			if maxDesc <= 0 {
+				delete(first, "description")
+			} else {
+				first["description"] = truncateRunes(desc, maxDesc)
+			}
+		}
 		return out
 	}
 	return []map[string]any{

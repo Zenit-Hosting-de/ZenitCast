@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -77,6 +78,133 @@ const (
 
 // DefaultGitHubAPIBase is the public GitHub REST API.
 const DefaultGitHubAPIBase = "https://api.github.com"
+
+const maxGitHubReleasePages = 5
+
+type changelogCursor struct {
+	seenCursor
+	IncludePrereleases *bool `json:"includePrereleases,omitempty"`
+}
+
+func parseChangelogCursor(raw Cursor) changelogCursor {
+	var c changelogCursor
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return changelogCursor{}
+		}
+	}
+	return c
+}
+
+func withChangelogCursorMeta(raw Cursor, u string, includePrereleases bool) (Cursor, error) {
+	c := parseChangelogCursor(raw)
+	if c.ETag == "" && c.LastModified == "" {
+		return raw, nil
+	}
+	c.URL = u
+	c.IncludePrereleases = &includePrereleases
+	return json.Marshal(c)
+}
+
+func parseNextLink(header string) string {
+	for _, part := range strings.Split(header, ",") {
+		part = strings.TrimSpace(part)
+		if !strings.HasPrefix(part, "<") {
+			continue
+		}
+		end := strings.Index(part, ">")
+		if end <= 1 {
+			continue
+		}
+		linkURL := strings.TrimSpace(part[1:end])
+		params := part[end+1:]
+		for _, param := range strings.Split(params, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
+			if !ok {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(k), "rel") {
+				rel := strings.Trim(strings.TrimSpace(v), `"`)
+				for _, tok := range strings.Fields(rel) {
+					if strings.EqualFold(tok, "next") {
+						return linkURL
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (c *Changelog) getGitHubPage(ctx context.Context, r httpRequest) (*httpResponse, string, error) {
+	parsedURL, err := url.Parse(r.URL)
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+		return nil, "", &FetchError{Message: r.Label + ": Die Adresse ist ungültig.", Err: err}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)
+	if err != nil {
+		return nil, "", &FetchError{Message: r.Label + ": Die Adresse ist ungültig.", Err: err}
+	}
+	req.Header.Set("User-Agent", c.opts.UserAgent)
+	if r.Accept != "" {
+		req.Header.Set("Accept", r.Accept)
+	}
+	hasAuth := false
+	for k, v := range r.Header {
+		req.Header.Set(k, v)
+		if strings.EqualFold(k, "Authorization") && v != "" {
+			hasAuth = true
+		}
+	}
+	if r.ETag != "" {
+		req.Header.Set("If-None-Match", r.ETag)
+	}
+	if r.LastModified != "" {
+		req.Header.Set("If-Modified-Since", r.LastModified)
+	}
+	client := c.opts.HTTPClient
+	if hasAuth && client != nil {
+		cl := *client
+		cl.CheckRedirect = stripAuthOnCrossOriginRedirect(client.CheckRedirect)
+		client = &cl
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		return nil, "", &FetchError{Message: r.Label + " ist nicht erreichbar: " + hostOf(r.URL) + ".", Err: err}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return &httpResponse{NotModified: true}, "", nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return nil, "", &FetchError{Status: resp.StatusCode,
+			Message: fmt.Sprintf("%s: Abruf fehlgeschlagen (HTTP %d).", r.Label, resp.StatusCode)}
+	}
+	if resp.ContentLength > c.opts.MaxBytes {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return nil, "", &FetchError{Message: r.Label + " ist zu groß."}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, c.opts.MaxBytes+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		return nil, "", &FetchError{Message: r.Label + " konnte nicht vollständig gelesen werden.", Err: err}
+	}
+	if int64(len(body)) > c.opts.MaxBytes {
+		return nil, "", &FetchError{Message: r.Label + " ist zu groß."}
+	}
+	return &httpResponse{
+		Body:         body,
+		ETag:         resp.Header.Get("ETag"),
+		LastModified: resp.Header.Get("Last-Modified"),
+	}, parseNextLink(resp.Header.Get("Link")), nil
+}
 
 // ChangelogConfig is the config of a changelog source.
 type ChangelogConfig struct {
@@ -161,42 +289,68 @@ type githubRelease struct {
 }
 
 func (c *Changelog) fetchGitHub(ctx context.Context, cfg ChangelogConfig, cursorRaw Cursor) ([]ItemDraft, Cursor, error) {
-	cur := parseSeenCursor(cursorRaw)
+	cur := parseChangelogCursor(cursorRaw)
 	owner, repo, _ := strings.Cut(cfg.Repository, "/")
 	if owner == "." || owner == ".." || repo == "." || repo == ".." {
 		return nil, nil, fmt.Errorf("%w: ungültiges GitHub-Repository %q", ErrInvalidConfig, cfg.Repository)
 	}
-	u := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=30", c.opts.GitHubAPIBase,
+	u := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=100", c.opts.GitHubAPIBase,
 		url.PathEscape(owner), url.PathEscape(repo))
+	baseURL, err := url.Parse(c.opts.GitHubAPIBase)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: ungültige GitHub-API-Basisadresse", ErrInvalidConfig)
+	}
 	hdr := map[string]string{"X-GitHub-Api-Version": "2022-11-28"}
 	if c.opts.GitHubToken != "" {
 		hdr["Authorization"] = "Bearer " + c.opts.GitHubToken
 	}
 	hreq := httpRequest{URL: u, Accept: "application/vnd.github+json", Header: hdr, Label: "Die GitHub-API"}
-	if cur.Initialized && cur.URL == u {
+	if cur.Initialized && cur.URL == u && cur.IncludePrereleases != nil && *cur.IncludePrereleases == cfg.IncludePrereleases {
 		hreq.ETag, hreq.LastModified = cur.ETag, cur.LastModified
 	}
-	resp, err := c.opts.get(ctx, hreq)
-	if err != nil {
-		if fe, ok := IsFetchError(err); ok {
-			switch fe.Status {
-			case http.StatusUnauthorized:
-				fe.Message = "Die GitHub-Anfrage wurde abgelehnt; bitte den Zugangsschlüssel prüfen."
-			case http.StatusNotFound:
-				fe.Message = "Das GitHub-Repository " + cfg.Repository + " wurde nicht gefunden oder ist nicht öffentlich."
-			case http.StatusForbidden, http.StatusTooManyRequests:
-				fe.Message = "Das GitHub-API-Limit ist erreicht; der Abruf wird später wiederholt."
-			}
-		}
-		return nil, nil, err
-	}
-	if resp.NotModified {
-		return nil, cursorRaw, nil
-	}
 	var releases []githubRelease
-	if err := json.Unmarshal(resp.Body, &releases); err != nil {
-		return nil, nil, &FetchError{Message: "Die GitHub-API hat keine gültige Release-Liste geliefert.", Err: err}
+	var firstResp *httpResponse
+	nextURL := u
+	for page := 0; page < maxGitHubReleasePages && nextURL != ""; page++ {
+		if page > 0 {
+			parsedNext, err := url.Parse(nextURL)
+			if err != nil || !sameOrigin(baseURL, parsedNext) {
+				break
+			}
+			hreq.URL = parsedNext.String()
+			hreq.ETag, hreq.LastModified = "", ""
+		}
+		resp, linkNext, err := c.getGitHubPage(ctx, hreq)
+		if err != nil {
+			if fe, ok := IsFetchError(err); ok {
+				switch fe.Status {
+				case http.StatusUnauthorized:
+					fe.Message = "Die GitHub-Anfrage wurde abgelehnt; bitte den Zugangsschlüssel prüfen."
+				case http.StatusNotFound:
+					fe.Message = "Das GitHub-Repository " + cfg.Repository + " wurde nicht gefunden oder ist nicht öffentlich."
+				case http.StatusForbidden, http.StatusTooManyRequests:
+					fe.Message = "Das GitHub-API-Limit ist erreicht; der Abruf wird später wiederholt."
+				}
+			}
+			return nil, nil, err
+		}
+		if page == 0 {
+			if resp.NotModified {
+				return nil, cursorRaw, nil
+			}
+			firstResp = resp
+		}
+		var pageReleases []githubRelease
+		if err := json.Unmarshal(resp.Body, &pageReleases); err != nil {
+			return nil, nil, &FetchError{Message: "Die GitHub-API hat keine gültige Release-Liste geliefert.", Err: err}
+		}
+		releases = append(releases, pageReleases...)
+		if len(pageReleases) == 0 {
+			break
+		}
+		nextURL = linkNext
 	}
+	resp := firstResp
 	all := make([]ItemDraft, 0, len(releases))
 	dup := map[string]bool{}
 	for _, r := range releases {
@@ -247,10 +401,10 @@ func (c *Changelog) fetchGitHub(ctx context.Context, cfg ChangelogConfig, cursor
 		})
 	}
 	sortNewestFirst(all)
-	items, cursor, err := selectNew(all, cur, cfg.limits, resp, nil)
+	items, cursor, err := selectNew(all, cur.seenCursor, cfg.limits, resp, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	cursor, err = withCursorURL(cursor, u)
+	cursor, err = withChangelogCursorMeta(cursor, u, cfg.IncludePrereleases)
 	return items, cursor, err
 }

@@ -223,3 +223,13 @@ func TestRefreshServerErrorIsTransient(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestCompleteOAuthInvalidOrgBeforeExchangeCode(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("unexpected request %s %s (must validate organizationId before ExchangeCode)", r.Method, r.URL.Path)
+	})
+	_, err := f.c.CompleteOAuth(context.Background(), json.RawMessage(`{"organizationId":"not-a-valid-id"}`), nil, redirect, authCode)
+	if publish.ErrorCode(err) != publish.CodeInvalidAccount || publish.IsTransient(err) {
+		t.Fatalf("err %v, want permanent CodeInvalidAccount", err)
+	}
+}

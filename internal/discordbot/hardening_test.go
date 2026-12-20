@@ -599,7 +599,6 @@ func TestHandleInteraction_DMvsGuildRBAC(t *testing.T) {
 		svc := NewService(ServiceOptions{
 			Config: fakeConfigProvider{cfg: RuntimeConfig{
 				PublicKey:      pubHex,
-				ReviewGuildID:  "g-main",
 				AllowedRoleIDs: []string{"role-editor"},
 			}},
 			Ideas:    ideas,
@@ -702,7 +701,7 @@ func TestHandleInteraction_DMvsGuildRBAC(t *testing.T) {
 		}
 	})
 
-	t.Run("DM allowed for explicit AllowedUserIDs even when ReviewGuildID is configured", func(t *testing.T) {
+	t.Run("DM denied for explicit AllowedUserIDs when ReviewGuildID is configured", func(t *testing.T) {
 		ideas := &fakeIdeaCreator{id: "idea-dm"}
 		svc := NewService(ServiceOptions{
 			Config: fakeConfigProvider{cfg: RuntimeConfig{
@@ -721,14 +720,17 @@ func TestHandleInteraction_DMvsGuildRBAC(t *testing.T) {
 				"options": []map[string]any{{
 					"type":    1,
 					"name":    "idea",
-					"options": []map[string]any{{"type": 3, "name": "thema", "value": "Valid DM idea"}},
+					"options": []map[string]any{{"type": 3, "name": "thema", "value": "Blocked DM idea"}},
 				}},
 			},
 		})
 		rec := httptest.NewRecorder()
 		svc.HandleInteraction(rec, req)
-		if !ideas.called || ideas.title != "Valid DM idea" {
-			t.Fatalf("expected DM idea for AllowedUserIDs to succeed, got called=%v", ideas.called)
+		if ideas.called {
+			t.Fatalf("expected DM idea to be denied when ReviewGuildID is set")
+		}
+		if !strings.Contains(rec.Body.String(), "nicht freigegeben") {
+			t.Fatalf("expected guild restriction message, got %s", rec.Body.String())
 		}
 	})
 

@@ -603,8 +603,16 @@ func (c *Connector) publishInstagram(ctx context.Context, s session, pc publish.
 		}
 	}
 	isVideo := len(pc.Media) > 0 && pc.Media[0].Kind == "video"
-	if err := c.waitForContainer(ctx, s, containerID, isVideo); err != nil {
+	alreadyPublished, err := c.waitForContainer(ctx, s, containerID, isVideo)
+	if err != nil {
 		return publish.PublishResult{}, err
+	}
+	if alreadyPublished {
+		id, err := c.findInstagramMedia(ctx, s, caption, at.FirstAttemptAt)
+		if err != nil {
+			return publish.PublishResult{}, err
+		}
+		return c.instagramResult(ctx, s, id), nil
 	}
 	var media idResponse
 	if _, err := c.do(ctx, s.call(http.MethodPost, "/"+igID+"/media_publish", url.Values{"creation_id": {containerID}}), &media); err != nil {
@@ -695,9 +703,12 @@ func (c *Connector) findInstagramMedia(ctx context.Context, s session, caption s
 		"Instagram hat den Beitrag bereits veröffentlicht, er wurde aber nicht gefunden.", nil)
 }
 
-// waitForContainer polls status_code until FINISHED. ERROR and EXPIRED are
-// permanent; still IN_PROGRESS after all attempts or poll timeout is transient.
-func (c *Connector) waitForContainer(ctx context.Context, s session, id string, isVideo bool) error {
+// waitForContainer polls status_code until FINISHED or PUBLISHED (returning
+// alreadyPublished=true for PUBLISHED so callers resolve the existing media
+// instead of calling media_publish again). ERROR and EXPIRED are permanent;
+// still IN_PROGRESS after all attempts (images) or poll timeout (videos) is
+// transient.
+func (c *Connector) waitForContainer(ctx context.Context, s session, id string, isVideo bool) (bool, error) {
 	mediaName := "das Bild"
 	if isVideo {
 		mediaName = "das Video"
@@ -708,12 +719,12 @@ func (c *Connector) waitForContainer(ctx context.Context, s session, id string, 
 		pollCtx, cancel = context.WithTimeout(ctx, c.pollTimeout)
 		defer cancel()
 	}
-	for i := 0; i < c.pollTries; i++ {
+	for i := 0; isVideo || i < c.pollTries; i++ {
 		if err := ctx.Err(); err != nil {
-			return publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen.", err)
+			return false, publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen.", err)
 		}
 		if err := pollCtx.Err(); err != nil {
-			return publish.Transient(publish.CodeServer,
+			return false, publish.Transient(publish.CodeServer,
 				fmt.Sprintf("Instagram hat %s innerhalb der maximalen Wartezeit nicht verarbeitet.", mediaName), err)
 		}
 		var st struct {
@@ -722,17 +733,19 @@ func (c *Connector) waitForContainer(ctx context.Context, s session, id string, 
 		}
 		if _, err := c.do(pollCtx, s.call(http.MethodGet, "/"+id, url.Values{"fields": {"status_code,status"}}), &st); err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen.", ctxErr)
+				return false, publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen.", ctxErr)
 			}
 			if pollErr := pollCtx.Err(); pollErr != nil {
-				return publish.Transient(publish.CodeServer,
+				return false, publish.Transient(publish.CodeServer,
 					fmt.Sprintf("Instagram hat %s innerhalb der maximalen Wartezeit nicht verarbeitet.", mediaName), pollErr)
 			}
-			return err
+			return false, err
 		}
 		switch st.StatusCode {
-		case "FINISHED", "PUBLISHED":
-			return nil
+		case "FINISHED":
+			return false, nil
+		case "PUBLISHED":
+			return true, nil
 		case "ERROR", "EXPIRED":
 			msg := fmt.Sprintf("Instagram konnte %s nicht verarbeiten", mediaName)
 			if st.StatusCode == "EXPIRED" {
@@ -742,19 +755,19 @@ func (c *Connector) waitForContainer(ctx context.Context, s session, id string, 
 				msg += ": " + d
 			}
 			msg += "."
-			return publish.Permanent(publish.CodeRejected, msg, nil)
+			return false, publish.Permanent(publish.CodeRejected, msg, nil)
 		}
-		if i < c.pollTries-1 {
+		if isVideo || i < c.pollTries-1 {
 			if err := c.sleep(pollCtx, c.pollEvery); err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					return publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen.", ctxErr)
+					return false, publish.Transient(publish.CodeNetwork, "Warten auf Instagram abgebrochen.", ctxErr)
 				}
-				return publish.Transient(publish.CodeServer,
+				return false, publish.Transient(publish.CodeServer,
 					fmt.Sprintf("Instagram hat %s innerhalb der maximalen Wartezeit nicht verarbeitet.", mediaName), err)
 			}
 		}
 	}
-	return publish.Transient(publish.CodeServer, fmt.Sprintf("Instagram hat %s noch nicht verarbeitet.", mediaName), nil)
+	return false, publish.Transient(publish.CodeServer, fmt.Sprintf("Instagram hat %s noch nicht verarbeitet.", mediaName), nil)
 }
 
 func cleanStatusDetail(raw string, s session) string {

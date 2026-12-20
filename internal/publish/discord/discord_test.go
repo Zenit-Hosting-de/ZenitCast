@@ -877,3 +877,59 @@ func TestPublishBotMultiMediaPreservesAllAttachments(t *testing.T) {
 		t.Fatalf("expected embed.Image pointing to first image attachment://%s, got %+v", gotPayload.Attachments[1].Filename, gotPayload.Embeds)
 	}
 }
+
+func TestResolveBotHonorsUseGlobalBotOverStaleToken(t *testing.T) {
+	c := New(Options{
+		GlobalBotToken: func(context.Context) (string, error) {
+			return "global-fresh-token", nil
+		},
+	})
+	creds, _ := json.Marshal(Credentials{
+		Mode:         ModeBot,
+		BotToken:     "stale-account-token",
+		UseGlobalBot: true,
+	})
+	tok, _, isBot, err := c.resolveBot(context.Background(), publish.Account{Credentials: creds})
+	if err != nil || !isBot || tok != "global-fresh-token" {
+		t.Fatalf("got tok=%q isBot=%v err=%v, want global-fresh-token", tok, isBot, err)
+	}
+
+	// When UseGlobalBot is true and no resolver is configured, stale BotToken must NOT be used.
+	noResolver := New(Options{})
+	if _, _, _, err := noResolver.resolveBot(context.Background(), publish.Account{Credentials: creds}); publish.ErrorCode(err) != publish.CodeInvalidAccount {
+		t.Fatalf("expected CodeInvalidAccount when UseGlobalBot=true without resolver, got %v", err)
+	}
+}
+
+func TestNormalizeForumTagIDsAndEmbedHelpers(t *testing.T) {
+	got := normalizeForumTagIDs([]string{
+		" 111 ", "bad-id", "222", "111", "333", "", "444", "555", "666",
+	})
+	want := []string{"111", "222", "333", "444", "555"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got[%d]=%q, want %q", i, got[i], want[i])
+		}
+	}
+
+	// Long CTA URL (> 512 chars) omits button and keeps link in embed text.
+	longURL := "https://example.com/" + strings.Repeat("a", maxButtonURL)
+	pc := publish.PostContent{Text: "Titel\n\nBody", LinkURL: longURL}
+	st := Settings{UseEmbed: true, CTALabel: "Mehr"}
+	if comps := buildCTAComponents(pc, st); comps != nil {
+		t.Fatalf("expected nil CTA button for URL > %d chars, got %+v", maxButtonURL, comps)
+	}
+	embed := buildRichEmbedWithCTA(pc, st, true)
+	if !strings.Contains(embed.Description, longURL) && !strings.Contains(embed.Title, longURL) {
+		t.Fatalf("expected long URL preserved in embed text when button omitted, got title=%q desc=%q", embed.Title, embed.Description)
+	}
+
+	// Single-pass template replacement prevents {{date}} inside post title from expanding.
+	name := buildThreadName(publish.PostContent{Text: "Literal {{date}} post"}, Settings{ThreadNameTemplate: "{{title}} - {{date}}"})
+	if !strings.Contains(name, "Literal {{date}} post") {
+		t.Fatalf("expected literal {{date}} in title preserved, got %q", name)
+	}
+}

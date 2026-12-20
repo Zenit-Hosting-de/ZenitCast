@@ -171,6 +171,16 @@ func (s *Service) WithStore(q *store.Store) *Service {
 	return &Service{st: q, opts: s.opts}
 }
 
+// WithoutValidators returns a copy of the service with Validate and
+// ValidateLocal cleared, for callers that already computed warnings outside
+// the row lock transaction.
+func (s *Service) WithoutValidators() *Service {
+	opts := s.opts
+	opts.Validate = nil
+	opts.ValidateLocal = nil
+	return &Service{st: s.st, opts: opts}
+}
+
 // change describes one transition.
 type change struct {
 	action  string
@@ -217,39 +227,48 @@ func (s *Service) apply(ctx context.Context, id uuid.UUID, c change) (*domain.Pl
 		if err != nil {
 			return err
 		}
-		if !c.fromAllowed(cur.Status) || !CanTransition(cur.Status, c.to) {
-			return &TransitionError{Action: c.action, From: cur.Status, To: c.to}
-		}
-		if c.expectVersion != nil && *c.expectVersion != cur.Version {
-			return fmt.Errorf("%w: draft is at version %d, not %d", store.ErrVersionConflict, cur.Version, *c.expectVersion)
-		}
-		if c.needApproval && !IsApproved(cur) {
-			return ErrNotApproved
-		}
-		if c.needSelected {
-			if err := checkSelected(ctx, q, cur); err != nil {
-				return err
-			}
-		}
-		v := cur.Version
-		upd, err := q.UpdateDraftStatus(ctx, id, cur.Status, c.to, store.DraftStatusUpdate{
-			By: c.actor, ExpectVersion: &v, SetApprovedVersion: c.setApproved, ClearApprovedVersion: c.clearApprove,
-		})
+		upd, err := s.applyLocked(ctx, q, cur, c)
 		if err != nil {
-			return err
-		}
-		if c.cancelEntries {
-			if err := cancelSchedule(ctx, q, id); err != nil {
-				return err
-			}
-		}
-		if err := record(ctx, q, upd, c.actor, c.action, cur.Status, c.to, c.comment, c.details); err != nil {
 			return err
 		}
 		out = upd
 		return nil
 	})
 	return out, err
+}
+
+// applyLocked executes c against an already-locked draft row inside q's transaction.
+func (s *Service) applyLocked(ctx context.Context, q *store.Store, cur *domain.PlatformDraft, c change) (*domain.PlatformDraft, error) {
+	if !c.fromAllowed(cur.Status) || !CanTransition(cur.Status, c.to) {
+		return nil, &TransitionError{Action: c.action, From: cur.Status, To: c.to}
+	}
+	if c.expectVersion != nil && *c.expectVersion != cur.Version {
+		return nil, fmt.Errorf("%w: draft is at version %d, not %d", store.ErrVersionConflict, cur.Version, *c.expectVersion)
+	}
+	if c.needApproval && !IsApproved(cur) {
+		return nil, ErrNotApproved
+	}
+	if c.needSelected {
+		if err := checkSelected(ctx, q, cur); err != nil {
+			return nil, err
+		}
+	}
+	v := cur.Version
+	upd, err := q.UpdateDraftStatus(ctx, cur.ID, cur.Status, c.to, store.DraftStatusUpdate{
+		By: c.actor, ExpectVersion: &v, SetApprovedVersion: c.setApproved, ClearApprovedVersion: c.clearApprove,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if c.cancelEntries {
+		if err := cancelSchedule(ctx, q, cur.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := record(ctx, q, upd, c.actor, c.action, cur.Status, c.to, c.comment, c.details); err != nil {
+		return nil, err
+	}
+	return upd, nil
 }
 
 // checkSelected returns ErrNotSelected unless d is the selected variant of
@@ -388,21 +407,37 @@ func (s *Service) UnscheduleVersion(ctx context.Context, id uuid.UUID, version *
 // the draft row stays locked until that transaction ends, so a concurrent
 // Edit or Unschedule cannot miss the entries it adds.
 func (s *Service) MarkScheduled(ctx context.Context, id uuid.UUID, actor string, details map[string]any) (*domain.PlatformDraft, error) {
-	d, err := s.st.GetDraftForUpdate(ctx, id)
+	if strings.TrimSpace(actor) == "" {
+		return nil, ErrActorRequired
+	}
+	var out *domain.PlatformDraft
+	err := s.st.WithTx(ctx, func(q *store.Store) error {
+		d, err := q.GetDraftForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		if d.Status == domain.DraftScheduled {
+			if !IsApproved(d) {
+				return ErrNotApproved
+			}
+			if err := checkSelected(ctx, q, d); err != nil {
+				return err
+			}
+			out = d
+			return nil
+		}
+		res, err := s.applyLocked(ctx, q, d, change{action: ActionSchedule, actor: actor, to: domain.DraftScheduled,
+			allowedFrom: []domain.DraftStatus{domain.DraftApproved}, needApproval: true, needSelected: true, details: details})
+		if err != nil {
+			return err
+		}
+		out = res
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if d.Status == domain.DraftScheduled {
-		if !IsApproved(d) {
-			return nil, ErrNotApproved
-		}
-		if err := checkSelected(ctx, s.st, d); err != nil {
-			return nil, err
-		}
-		return d, nil
-	}
-	return s.apply(ctx, id, change{action: ActionSchedule, actor: actor, to: domain.DraftScheduled,
-		allowedFrom: []domain.DraftStatus{domain.DraftApproved}, needApproval: true, needSelected: true, details: details})
+	return out, nil
 }
 
 // MarkUnplanned moves a SCHEDULED draft back to APPROVED, keeping the

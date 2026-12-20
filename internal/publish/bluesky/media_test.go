@@ -317,3 +317,42 @@ func TestBlobCacheReusesUploadedBlobsOnTokenRefresh(t *testing.T) {
 		t.Fatalf("thumbUploads=%d refreshes=%d, want thumbUploads=1 refreshes=2", thumbUploads.Load(), refreshes)
 	}
 }
+
+func TestReadMediaBytesFileHardening(t *testing.T) {
+	dir := t.TempDir()
+	// Directory (non-regular file) is rejected without leaking path.
+	_, err := readMediaBytes(publish.MediaAttachment{Path: dir}, 100, "too big")
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || strings.Contains(err.Error(), dir) {
+		t.Fatalf("dir read: %v", err)
+	}
+
+	// File exceeding maxBytes is rejected with tooLargeMsg.
+	big := filepath.Join(dir, "big.bin")
+	if err := os.WriteFile(big, make([]byte, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = readMediaBytes(publish.MediaAttachment{Path: big}, 16, "zu groß")
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || err.Error() != "zu groß" {
+		t.Fatalf("big file read: %v", err)
+	}
+
+	// Regular file within limit succeeds.
+	okFile := filepath.Join(dir, "ok.bin")
+	if err := os.WriteFile(okFile, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readMediaBytes(publish.MediaAttachment{Path: okFile}, 16, "zu groß")
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("ok file read: got=%q err=%v", got, err)
+	}
+
+	// Missing path or empty attachment fails cleanly.
+	_, err = readMediaBytes(publish.MediaAttachment{}, 16, "zu groß")
+	if publish.ErrorCode(err) != publish.CodeInvalidContent {
+		t.Fatalf("empty attachment: %v", err)
+	}
+	_, err = readMediaBytes(publish.MediaAttachment{Data: make([]byte, 20)}, 16, "zu groß")
+	if publish.ErrorCode(err) != publish.CodeInvalidContent || err.Error() != "zu groß" {
+		t.Fatalf("big in-memory data: %v", err)
+	}
+}

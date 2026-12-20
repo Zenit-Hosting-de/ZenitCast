@@ -130,20 +130,133 @@ func ShortenLink(raw string) string {
 }
 
 func truncateGraphemes(s string, max int) string {
-	prev := 0
-	for i := range s {
-		if i == 0 {
+	if max <= 0 || s == "" {
+		return ""
+	}
+	type pictoState int
+	const (
+		pictoNone pictoState = iota
+		pictoSeen
+		pictoZWJ
+	)
+	n := 0
+	var prev rune
+	riOpen := false
+	picto := pictoNone
+	for i, r := range s {
+		if i > 0 && graphemeExtends(prev, r, riOpen, picto == pictoZWJ) {
+			riOpen = false
+			switch {
+			case r == 0x200D:
+				if picto == pictoSeen {
+					picto = pictoZWJ
+				} else {
+					picto = pictoNone
+				}
+			case graphemeIsExtend(r):
+				if picto != pictoSeen {
+					picto = pictoNone
+				}
+			case picto == pictoZWJ && graphemeIsPictographic(r):
+				picto = pictoSeen
+			default:
+				picto = pictoNone
+			}
+			prev = r
 			continue
 		}
-		if GraphemeLen(s[:i]) > max {
-			return s[:prev]
+		n++
+		if n > max {
+			return s[:i]
 		}
-		prev = i
-	}
-	if GraphemeLen(s) > max {
-		return s[:prev]
+		riOpen = graphemeIsRegionalIndicator(r)
+		if graphemeIsPictographic(r) {
+			picto = pictoSeen
+		} else {
+			picto = pictoNone
+		}
+		prev = r
 	}
 	return s
+}
+
+func graphemeExtends(prev, r rune, riOpen, afterZWJ bool) bool {
+	switch {
+	case prev == '\r' && r == '\n':
+		return true
+	case prev == '\r' || prev == '\n':
+		return false
+	case r == 0x200D:
+		return true
+	case afterZWJ && graphemeIsPictographic(r):
+		return true
+	case graphemeIsExtend(r):
+		return true
+	case graphemeIsRegionalIndicator(r) && riOpen:
+		return true
+	}
+	return graphemeHangulExtends(prev, r)
+}
+
+func graphemeIsExtend(r rune) bool {
+	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc) ||
+		(r >= 0xFE00 && r <= 0xFE0F) ||
+		(r >= 0xE0100 && r <= 0xE01EF) ||
+		(r >= 0x1F3FB && r <= 0x1F3FF) ||
+		(r >= 0xE0020 && r <= 0xE007F)
+}
+
+func graphemeIsRegionalIndicator(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
+
+func graphemeIsPictographic(r rune) bool {
+	return (r >= 0x1F000 && r <= 0x1FAFF) ||
+		(r >= 0x2600 && r <= 0x27BF) ||
+		(r >= 0x2B00 && r <= 0x2BFF) ||
+		r == 0x00A9 || r == 0x00AE ||
+		r == 0x203C || r == 0x2049 ||
+		r == 0x2122 || r == 0x2139 ||
+		(r >= 0x2194 && r <= 0x2199) ||
+		(r >= 0x21A9 && r <= 0x21AA) ||
+		(r >= 0x231A && r <= 0x231B) ||
+		r == 0x2328 || r == 0x23CF ||
+		(r >= 0x23E9 && r <= 0x23F3) ||
+		(r >= 0x23F8 && r <= 0x23FA) ||
+		r == 0x24C2 ||
+		(r >= 0x25AA && r <= 0x25AB) ||
+		r == 0x25B6 || r == 0x25C0 ||
+		(r >= 0x25FB && r <= 0x25FE) ||
+		(r >= 0x2934 && r <= 0x2935) ||
+		r == 0x3030 || r == 0x303D ||
+		r == 0x3297 || r == 0x3299
+}
+
+func graphemeHangulExtends(prev, r rune) bool {
+	hangul := func(x rune) int {
+		switch {
+		case (x >= 0x1100 && x <= 0x115F) || (x >= 0xA960 && x <= 0xA97C):
+			return 1 // L
+		case (x >= 0x1160 && x <= 0x11A7) || (x >= 0xD7B0 && x <= 0xD7C6):
+			return 2 // V
+		case (x >= 0x11A8 && x <= 0x11FF) || (x >= 0xD7CB && x <= 0xD7FB):
+			return 3 // T
+		case x >= 0xAC00 && x <= 0xD7A3:
+			if (x-0xAC00)%28 == 0 {
+				return 4 // LV
+			}
+			return 5 // LVT
+		}
+		return 0
+	}
+	p, c := hangul(prev), hangul(r)
+	switch p {
+	case 1:
+		return c == 1 || c == 2 || c == 4 || c == 5
+	case 2, 4:
+		return c == 2 || c == 3
+	case 3, 5:
+		return c == 3
+	}
+	return false
 }
 
 // trimLinkTail removes trailing punctuation that usually ends a sentence

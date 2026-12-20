@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -695,16 +696,31 @@ func normalizeImageMIME(raw string) string {
 }
 
 func readMediaBytes(m publish.MediaAttachment, maxBytes int64, tooLargeMsg string) ([]byte, error) {
-	if len(m.Data) == 0 {
-		if path := strings.TrimSpace(m.Path); path != "" {
-			if fi, err := os.Stat(path); err == nil && fi.Size() > maxBytes {
-				return nil, publish.Permanent(publish.CodeInvalidContent, tooLargeMsg, nil)
-			}
+	if len(m.Data) > 0 {
+		if int64(len(m.Data)) > maxBytes {
+			return nil, publish.Permanent(publish.CodeInvalidContent, tooLargeMsg, nil)
 		}
+		return m.Data, nil
 	}
-	data, err := m.Bytes()
+	path := strings.TrimSpace(m.Path)
+	if path == "" {
+		return nil, publish.Permanent(publish.CodeInvalidContent, "Der Medienanhang enthält keine Daten.", nil)
+	}
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, publish.Permanent(publish.CodeInvalidContent, "Die Mediendatei konnte nicht gelesen werden.", nil)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, publish.Permanent(publish.CodeInvalidContent, "Die Mediendatei konnte nicht gelesen werden.", nil)
+	}
+	if fi.Size() > maxBytes {
+		return nil, publish.Permanent(publish.CodeInvalidContent, tooLargeMsg, nil)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, publish.Permanent(publish.CodeInvalidContent, "Die Mediendatei konnte nicht gelesen werden.", nil)
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, publish.Permanent(publish.CodeInvalidContent, tooLargeMsg, nil)
@@ -804,7 +820,7 @@ func (c *Connector) result(s *authState, ref recordRef) publish.PublishResult {
 		if actor == "" {
 			actor = s.creds.DID
 		}
-		res.URL = c.webURL + "/profile/" + actor + "/post/" + rkey
+		res.URL = c.webURL + "/profile/" + url.PathEscape(actor) + "/post/" + url.PathEscape(rkey)
 	}
 	return res
 }
@@ -912,6 +928,13 @@ func (c *Connector) Connect(ctx context.Context, settings json.RawMessage, ident
 	base, err := NormalizeServiceURL(st.ServiceURL, c.defaultService, c.allowHTTP)
 	if err != nil {
 		return publish.OAuthResult{}, err
+	}
+	if strings.TrimSpace(st.AppViewURL) != "" {
+		appView, err := NormalizeServiceURL(st.AppViewURL, "", c.allowHTTP)
+		if err != nil {
+			return publish.OAuthResult{}, err
+		}
+		st.AppViewURL = appView
 	}
 	identifier = NormalizeIdentifier(identifier)
 	appPassword = strings.TrimSpace(appPassword)

@@ -207,9 +207,7 @@ func (c *Connector) ValidateFor(_ context.Context, acc publish.Account, pc publi
 		})
 	}
 	if st.UseEmbed {
-		omitTrailingLink := strings.TrimSpace(st.ChannelID) != "" &&
-			isHTTPURL(strings.TrimSpace(pc.LinkURL)) &&
-			strings.TrimSpace(st.CTALabel) != ""
+		omitTrailingLink := strings.TrimSpace(st.ChannelID) != "" && canAttachCTAButton(pc, st)
 		rendered := renderEmbedText(pc, omitTrailingLink)
 		if idx := strings.IndexByte(rendered, '\n'); idx >= 0 {
 			first := strings.TrimSpace(rendered[:idx])
@@ -326,13 +324,24 @@ func (c *Connector) resolveBot(ctx context.Context, acc publish.Account) (token 
 	if !strings.EqualFold(strings.TrimSpace(creds.Mode), ModeBot) {
 		return "", st, false, nil
 	}
-	token = strings.TrimSpace(creds.BotToken)
-	if token == "" && c.globalBotToken != nil {
+	if creds.UseGlobalBot {
+		if c.globalBotToken == nil {
+			return "", st, true, publish.Permanent(publish.CodeInvalidAccount, "Kein Discord-Bot-Token konfiguriert.", nil)
+		}
 		resolved, rerr := c.globalBotToken(ctx)
 		if rerr != nil {
 			return "", st, true, rerr
 		}
 		token = strings.TrimSpace(resolved)
+	} else {
+		token = strings.TrimSpace(creds.BotToken)
+		if token == "" && c.globalBotToken != nil {
+			resolved, rerr := c.globalBotToken(ctx)
+			if rerr != nil {
+				return "", st, true, rerr
+			}
+			token = strings.TrimSpace(resolved)
+		}
 	}
 	if token == "" {
 		return "", st, true, publish.Permanent(publish.CodeInvalidAccount, "Kein Discord-Bot-Token konfiguriert.", nil)
@@ -423,7 +432,7 @@ func (c *Connector) publishBot(ctx context.Context, token string, st Settings, p
 
 	var msg Message
 	if channelType == ChannelTypeForum {
-		msg, err = client.CreateForumThread(tracedCtx, channelID, buildThreadName(pc, st), cleanTagIDs(st.ForumTagIDs), payload, files)
+		msg, err = client.CreateForumThread(tracedCtx, channelID, buildThreadName(pc, st), normalizeForumTagIDs(st.ForumTagIDs), payload, files)
 	} else {
 		msg, err = client.CreateChannelMessage(tracedCtx, channelID, payload, files)
 	}

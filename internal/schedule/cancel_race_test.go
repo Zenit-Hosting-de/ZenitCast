@@ -42,8 +42,13 @@ func TestCancelEntryWhileSchedulingKeepsDraftScheduled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := <-cancelDone; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-cancelDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for CancelEntry")
 	}
 	if got := e.draft(d.ID); got.Status != domain.DraftScheduled {
 		t.Fatalf("draft %s, want SCHEDULED", got.Status)
@@ -79,7 +84,12 @@ func TestCancelEntryWhileEditingDoesNotDeadlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("edit tx: %v", err)
 	}
-	if err := <-cancelDone; err != nil && !errors.Is(err, schedule.ErrEntryState) {
-		t.Fatalf("cancel: %v", err)
+	select {
+	case err := <-cancelDone:
+		if err != nil && !errors.Is(err, schedule.ErrEntryState) {
+			t.Fatalf("cancel: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for CancelEntry")
 	}
 }

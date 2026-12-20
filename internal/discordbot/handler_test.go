@@ -1243,7 +1243,7 @@ func TestHandleInteraction_QueueAndHelpAndStatusCount(t *testing.T) {
 			t.Fatalf("expected foreign guild denial, got: %s", rec.Body.String())
 		}
 
-		// Forged member.roles in DM denied.
+		// DM denied when ReviewGuildID is configured.
 		reqDM := newSignedRequest(t, priv, now, map[string]any{
 			"type":   2,
 			"member": map[string]any{"user": map[string]any{"id": "u-spoof"}, "roles": []string{"role-editor"}},
@@ -1251,6 +1251,25 @@ func TestHandleInteraction_QueueAndHelpAndStatusCount(t *testing.T) {
 		})
 		rec = httptest.NewRecorder()
 		svc.HandleInteraction(rec, reqDM)
+		if !strings.Contains(rec.Body.String(), "nicht freigegeben") {
+			t.Fatalf("expected DM denial when ReviewGuildID is set, got: %s", rec.Body.String())
+		}
+
+		// Forged member.roles in DM denied even without ReviewGuildID.
+		svcNoGuild := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{
+				PublicKey:      pubHex,
+				AllowedRoleIDs: []string{"role-editor"},
+			}},
+			QueueLister: queue,
+			Now:         func() time.Time { return now },
+		})
+		rec = httptest.NewRecorder()
+		svcNoGuild.HandleInteraction(rec, newSignedRequest(t, priv, now, map[string]any{
+			"type":   2,
+			"member": map[string]any{"user": map[string]any{"id": "u-spoof"}, "roles": []string{"role-editor"}},
+			"data":   map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "queue"}}},
+		}))
 		if !strings.Contains(rec.Body.String(), "keine Berechtigung") {
 			t.Fatalf("expected DM spoofed-role denial, got: %s", rec.Body.String())
 		}
@@ -1443,4 +1462,370 @@ func TestSanitizePreviewText(t *testing.T) {
 	if utf8.RuneCountInString(got) != queuePreviewRunes {
 		t.Fatalf("expected %d runes, got %d", queuePreviewRunes, utf8.RuneCountInString(got))
 	}
+}
+
+func TestHandleInteraction_ReviewGuildBlocksDM(t *testing.T) {
+	_, priv, pubHex := generateTestKeypair(t)
+	now := time.Unix(1700000000, 0)
+	draftID := uuid.New()
+	ideas := &fakeIdeaCreator{id: "idea-1"}
+	reviewer := &fakeDraftReviewer{}
+
+	svc := NewService(ServiceOptions{
+		Config: fakeConfigProvider{cfg: RuntimeConfig{
+			PublicKey:      pubHex,
+			ReviewGuildID:  "g-main",
+			AllowedUserIDs: []string{"u-allowed"},
+		}},
+		Status:   fakeStatusProvider{summary: StatusSummary{PendingIdeas: 1}},
+		Ideas:    ideas,
+		Reviewer: reviewer,
+		Now:      func() time.Time { return now },
+	})
+
+	cases := []struct {
+		name    string
+		payload map[string]any
+	}{
+		{
+			name: "DM status blocked",
+			payload: map[string]any{
+				"type": 2,
+				"user": map[string]any{"id": "u-allowed"},
+				"data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "status"}}},
+			},
+		},
+		{
+			name: "DM idea blocked",
+			payload: map[string]any{
+				"type": 2,
+				"user": map[string]any{"id": "u-allowed"},
+				"data": map[string]any{
+					"name": "zenitcast",
+					"options": []map[string]any{{
+						"type":    1,
+						"name":    "idea",
+						"options": []map[string]any{{"type": 3, "name": "thema", "value": "DM Bypass"}},
+					}},
+				},
+			},
+		},
+		{
+			name: "DM component blocked",
+			payload: map[string]any{
+				"type": 3,
+				"user": map[string]any{"id": "u-allowed"},
+				"data": map[string]any{"component_type": 2, "custom_id": "zc_review:approve:" + draftID.String()},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := newSignedRequest(t, priv, now, tc.payload)
+			rec := httptest.NewRecorder()
+			svc.HandleInteraction(rec, req)
+			if !strings.Contains(rec.Body.String(), "nicht freigegeben") {
+				t.Fatalf("expected guild restriction denial, got: %s", rec.Body.String())
+			}
+		})
+	}
+	if ideas.called || reviewer.approvedID != uuid.Nil {
+		t.Fatalf("DM interaction bypassed ReviewGuildID")
+	}
+
+	// Same user from the configured guild succeeds.
+	reqGuild := newSignedRequest(t, priv, now, map[string]any{
+		"type":     2,
+		"guild_id": "g-main",
+		"user":     map[string]any{"id": "u-allowed"},
+		"data": map[string]any{
+			"name": "zenitcast",
+			"options": []map[string]any{{
+				"type":    1,
+				"name":    "idea",
+				"options": []map[string]any{{"type": 3, "name": "thema", "value": "Guild Idea"}},
+			}},
+		},
+	})
+	rec := httptest.NewRecorder()
+	svc.HandleInteraction(rec, reqGuild)
+	if !ideas.called || ideas.title != "Guild Idea" {
+		t.Fatalf("expected guild idea to succeed, got called=%v title=%q", ideas.called, ideas.title)
+	}
+}
+
+func TestHandleInteraction_NextSanitizesPreviewText(t *testing.T) {
+	_, priv, pubHex := generateTestKeypair(t)
+	now := time.Unix(1700000000, 0)
+	botToken := "next-secret-bot-token"
+	upcoming := &fakeUpcomingProvider{
+		posts: []UpcomingPost{
+			{
+				ID:          "p1",
+				Platform:    "bluesky\x00 " + botToken,
+				Title:       "Titel\x07mit\nSecret " + botToken,
+				ScheduledAt: now.Add(time.Hour),
+			},
+			{
+				ID:          "p2",
+				Platform:    "mastodon",
+				Title:       "  \x00  ",
+				Excerpt:     "Excerpt\x00 " + botToken + " " + strings.Repeat("x", 100),
+				ScheduledAt: now.Add(2 * time.Hour),
+			},
+		},
+	}
+	svc := NewService(ServiceOptions{
+		Config:   fakeConfigProvider{cfg: RuntimeConfig{PublicKey: pubHex, BotToken: botToken}},
+		Upcoming: upcoming,
+		Now:      func() time.Time { return now },
+	})
+	req := newSignedRequest(t, priv, now, map[string]any{
+		"type": 2,
+		"user": map[string]any{"id": "200"},
+		"data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "next"}}},
+	})
+	rec := httptest.NewRecorder()
+	svc.HandleInteraction(rec, req)
+	resp := decodeResponse(t, rec)
+	embed := resp["data"].(map[string]any)["embeds"].([]any)[0].(map[string]any)
+	desc, _ := embed["description"].(string)
+	if strings.Contains(desc, botToken) || strings.ContainsAny(desc, "\x00\x07") {
+		t.Fatalf("unsanitized secret or control char in next description: %q", desc)
+	}
+	if !strings.Contains(desc, "[REDACTED]") {
+		t.Fatalf("expected redacted marker in next description: %q", desc)
+	}
+}
+
+func TestNotifyDraftReady_NilDraftIDIsNoOp(t *testing.T) {
+	poster := &fakeReviewPoster{}
+	svc := NewService(ServiceOptions{
+		Config: fakeConfigProvider{cfg: RuntimeConfig{
+			BotToken:        "tok",
+			ReviewChannelID: "555666",
+		}},
+		Poster: poster,
+	})
+	svc.NotifyDraftReady(context.Background(), ReviewCard{DraftID: uuid.Nil, Title: "Missing ID"})
+	if poster.called {
+		t.Fatalf("poster must not be called when DraftID is uuid.Nil")
+	}
+}
+
+func TestBuildReviewCardPayload_EnforcesTotal6000Limit(t *testing.T) {
+	payload := BuildReviewCardPayload(ReviewCard{
+		DraftID:  uuid.New(),
+		Title:    strings.Repeat("T", 300),
+		Platform: strings.Repeat("P", 1200),
+		Author:   strings.Repeat("A", 1200),
+		Excerpt:  strings.Repeat("E", 5000),
+	}, 0)
+	embed := payload["embeds"].([]map[string]any)[0]
+	total := utf8.RuneCountInString(embed["title"].(string)) +
+		utf8.RuneCountInString(embed["description"].(string)) +
+		utf8.RuneCountInString(embed["footer"].(map[string]string)["text"])
+	for _, f := range embed["fields"].([]map[string]any) {
+		total += utf8.RuneCountInString(f["name"].(string)) + utf8.RuneCountInString(f["value"].(string))
+	}
+	if total > 6000 {
+		t.Fatalf("embed total exceeds 6000 runes: %d", total)
+	}
+	if total != 6000 {
+		t.Fatalf("expected excerpt truncated to fill exactly 6000 runes, got %d", total)
+	}
+}
+
+func TestHandleInteraction_InvalidKeyZeroServiceAndNilProviders(t *testing.T) {
+	_, priv, pubHex := generateTestKeypair(t)
+	now := time.Unix(1700000000, 0)
+	draftID := uuid.New()
+
+	t.Run("invalid non-empty public key returns 503", func(t *testing.T) {
+		svc := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{PublicKey: "not-valid-hex"}},
+			Now:    func() time.Time { return now },
+		})
+		req := newSignedRequest(t, priv, now, map[string]any{"type": 1})
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503, got %d", rec.Code)
+		}
+	})
+
+	t.Run("zero-value Service returns 503", func(t *testing.T) {
+		svc := &Service{}
+		req := newSignedRequest(t, priv, now, map[string]any{"type": 1})
+		rec := httptest.NewRecorder()
+		svc.HandleInteraction(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503, got %d", rec.Code)
+		}
+	})
+
+	t.Run("nil Status, Upcoming, Ideas, and Reviewer return graceful ephemeral messages", func(t *testing.T) {
+		svc := NewService(ServiceOptions{
+			Config: fakeConfigProvider{cfg: RuntimeConfig{
+				PublicKey:      pubHex,
+				AllowedUserIDs: []string{"u1"},
+			}},
+			Now: func() time.Time { return now },
+		})
+		cases := []struct {
+			name    string
+			payload map[string]any
+		}{
+			{
+				name: "nil status",
+				payload: map[string]any{
+					"type": 2,
+					"user": map[string]any{"id": "u1"},
+					"data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "status"}}},
+				},
+			},
+			{
+				name: "nil upcoming",
+				payload: map[string]any{
+					"type": 2,
+					"user": map[string]any{"id": "u1"},
+					"data": map[string]any{"name": "zenitcast", "options": []map[string]any{{"type": 1, "name": "next"}}},
+				},
+			},
+			{
+				name: "nil ideas",
+				payload: map[string]any{
+					"type": 2,
+					"user": map[string]any{"id": "u1"},
+					"data": map[string]any{
+						"name": "zenitcast",
+						"options": []map[string]any{{
+							"type":    1,
+							"name":    "idea",
+							"options": []map[string]any{{"type": 3, "name": "thema", "value": "Test Idee"}},
+						}},
+					},
+				},
+			},
+			{
+				name: "nil reviewer",
+				payload: map[string]any{
+					"type": 3,
+					"user": map[string]any{"id": "u1"},
+					"data": map[string]any{"component_type": 2, "custom_id": "zc_review:approve:" + draftID.String()},
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				req := newSignedRequest(t, priv, now, tc.payload)
+				rec := httptest.NewRecorder()
+				svc.HandleInteraction(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("expected 200, got %d", rec.Code)
+				}
+				assertNoAllowedMentions(t, decodeResponse(t, rec))
+				if !strings.Contains(rec.Body.String(), `"flags":64`) || !strings.Contains(rec.Body.String(), "nicht verfügbar") {
+					t.Fatalf("expected graceful unavailable message, got: %s", rec.Body.String())
+				}
+			})
+		}
+	})
+}
+
+func TestUpdatedEmbeds_EnforcesTotal6000Limit(t *testing.T) {
+	totalRunes := func(embed map[string]any) int {
+		total := 0
+		if title, ok := embed["title"].(string); ok {
+			total += utf8.RuneCountInString(title)
+		}
+		if desc, ok := embed["description"].(string); ok {
+			total += utf8.RuneCountInString(desc)
+		}
+		switch footer := embed["footer"].(type) {
+		case map[string]any:
+			if text, ok := footer["text"].(string); ok {
+				total += utf8.RuneCountInString(text)
+			}
+		case map[string]string:
+			total += utf8.RuneCountInString(footer["text"])
+		}
+		switch author := embed["author"].(type) {
+		case map[string]any:
+			if name, ok := author["name"].(string); ok {
+				total += utf8.RuneCountInString(name)
+			}
+		case map[string]string:
+			total += utf8.RuneCountInString(author["name"])
+		}
+		if fields, ok := embed["fields"].([]any); ok {
+			for _, f := range fields {
+				if fm, ok := f.(map[string]any); ok {
+					if name, ok := fm["name"].(string); ok {
+						total += utf8.RuneCountInString(name)
+					}
+					if value, ok := fm["value"].(string); ok {
+						total += utf8.RuneCountInString(value)
+					}
+				}
+			}
+		}
+		return total
+	}
+
+	t.Run("truncates description to keep total at 6000", func(t *testing.T) {
+		msg := &interactionMessage{
+			Embeds: []map[string]any{
+				{
+					"title":       strings.Repeat("T", 256),
+					"description": strings.Repeat("ä", 4096),
+					"footer":      map[string]any{"text": strings.Repeat("F", 1000)},
+					"author":      map[string]any{"name": strings.Repeat("A", 200)},
+					"fields": []any{
+						map[string]any{"name": "Plattform", "value": strings.Repeat("P", 600), "inline": true},
+					},
+				},
+			},
+		}
+		badge := "Freigegeben von @reviewer"
+		out := updatedEmbeds(msg, badge, 0x00FF00)
+		if len(out) != 1 {
+			t.Fatalf("expected 1 embed, got %d", len(out))
+		}
+		total := totalRunes(out[0])
+		if total > 6000 {
+			t.Fatalf("embed total exceeds 6000 runes: %d", total)
+		}
+		if total != 6000 {
+			t.Fatalf("expected description truncated to hit exactly 6000 runes, got %d", total)
+		}
+		desc, _ := out[0]["description"].(string)
+		if !strings.HasSuffix(desc, "…") {
+			t.Fatalf("expected truncated description to end with ellipsis")
+		}
+	})
+
+	t.Run("deletes description when other fields already fill 6000", func(t *testing.T) {
+		msg := &interactionMessage{
+			Embeds: []map[string]any{
+				{
+					"title":       strings.Repeat("T", 256),
+					"description": "should be removed",
+					"footer":      map[string]string{"text": strings.Repeat("F", 2048)},
+					"author":      map[string]string{"name": strings.Repeat("A", 256)},
+					"fields": []any{
+						map[string]any{"name": "F1", "value": strings.Repeat("V", 1024)},
+						map[string]any{"name": "F2", "value": strings.Repeat("V", 1024)},
+						map[string]any{"name": "F3", "value": strings.Repeat("V", 1024)},
+						map[string]any{"name": "F4", "value": strings.Repeat("V", 500)},
+					},
+				},
+			},
+		}
+		out := updatedEmbeds(msg, "Abgelehnt", 0xFF0000)
+		if _, exists := out[0]["description"]; exists {
+			t.Fatalf("expected description to be deleted when non-description runes >= 6000, got %q", out[0]["description"])
+		}
+	})
 }

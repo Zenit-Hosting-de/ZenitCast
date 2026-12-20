@@ -354,3 +354,30 @@ func TestHTTPGetRejectsInvalidScheme(t *testing.T) {
 		}
 	}
 }
+
+func TestRSSItemsWithoutGUIDOrLinkHashTitleAndContent(t *testing.T) {
+	const xmlBody = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>NoIDs</title>
+  <item><title>Wartung</title><description>Erster Hinweis zu Cluster A.</description></item>
+  <item><title>Wartung</title><description>Zweiter Hinweis zu Cluster B.</description></item>
+</channel></rss>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(xmlBody))
+	}))
+	defer srv.Close()
+
+	items, _, err := NewRSS(RSSOptions{}).Fetch(context.Background(), cfgJSON(srv.URL, `,"initialItems":10`), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("got %d items, want 2 (distinct contents with identical title must not collide): %+v", len(items), items)
+	}
+	if items[0].ExternalID == items[1].ExternalID {
+		t.Fatalf("expected distinct fp ExternalIDs, both were %q", items[0].ExternalID)
+	}
+	if !strings.HasPrefix(items[0].ExternalID, "fp:") || !strings.HasPrefix(items[1].ExternalID, "fp:") {
+		t.Fatalf("expected fp: prefix, got %q and %q", items[0].ExternalID, items[1].ExternalID)
+	}
+}

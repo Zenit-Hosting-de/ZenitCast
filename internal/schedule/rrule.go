@@ -163,6 +163,7 @@ func walk(rec domain.Recurrence, fn func(t time.Time) bool) error {
 		if seen[k] {
 			continue
 		}
+		pruneSeen(seen, k)
 		seen[k] = true
 		n++
 		if rec.MaxCount != nil && n > *rec.MaxCount {
@@ -174,15 +175,30 @@ func walk(rec domain.Recurrence, fn func(t time.Time) bool) error {
 	}
 }
 
+// pruneSeen bounds memory of walk's deduplication map on long hourly
+// recurrences while keeping a full day of timestamps for DST gap shifts.
+func pruneSeen(seen map[int64]bool, currentUnix int64) {
+	if len(seen) <= 1024 {
+		return
+	}
+	cutoff := currentUnix - 86400
+	for ts := range seen {
+		if ts < cutoff {
+			delete(seen, ts)
+		}
+	}
+}
+
 // Occurrences returns the distinct occurrences of rec in [from, to] (both
 // inclusive), in UTC.
 func Occurrences(rec domain.Recurrence, from, to time.Time) ([]time.Time, error) {
 	var out []time.Time
+	stopAfter := to.Add(3 * time.Hour)
 	err := walk(rec, func(t time.Time) bool {
-		if t.After(to) {
+		if t.After(stopAfter) {
 			return false
 		}
-		if !t.Before(from) {
+		if !t.Before(from) && !t.After(to) {
 			out = append(out, t.UTC())
 		}
 		return true
@@ -196,10 +212,14 @@ func Occurrences(rec domain.Recurrence, from, to time.Time) ([]time.Time, error)
 
 // nextOccurrence returns the first occurrence strictly after t, or false.
 func nextOccurrence(rec domain.Recurrence, t time.Time) (time.Time, bool, error) {
-	var n time.Time
+	var best time.Time
+	var stopAfter time.Time
 	err := walk(rec, func(x time.Time) bool {
-		if x.After(t) {
-			n = x
+		if x.After(t) && (best.IsZero() || x.Before(best)) {
+			best = x
+			stopAfter = best.Add(3 * time.Hour)
+		}
+		if !best.IsZero() && x.After(stopAfter) {
 			return false
 		}
 		return true
@@ -207,5 +227,5 @@ func nextOccurrence(rec domain.Recurrence, t time.Time) (time.Time, bool, error)
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	return n, !n.IsZero(), nil
+	return best, !best.IsZero(), nil
 }

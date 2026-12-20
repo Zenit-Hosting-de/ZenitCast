@@ -8,6 +8,7 @@
 package publish
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -144,10 +145,11 @@ type Account struct {
 // DecodeSettings unmarshals the account settings into v. Empty settings leave
 // v untouched.
 func (a Account) DecodeSettings(v any) error {
-	if len(a.Settings) == 0 || string(a.Settings) == "null" {
+	trimmed := bytes.TrimSpace(a.Settings)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
-	if err := json.Unmarshal(a.Settings, v); err != nil {
+	if err := json.Unmarshal(trimmed, v); err != nil {
 		return Permanent(CodeInvalidAccount, "Kontoeinstellungen sind ungültig.", err)
 	}
 	return nil
@@ -156,10 +158,11 @@ func (a Account) DecodeSettings(v any) error {
 // DecodeCredentials unmarshals the decrypted credentials into v. Missing
 // credentials are a permanent error.
 func (a Account) DecodeCredentials(v any) error {
-	if len(a.Credentials) == 0 || string(a.Credentials) == "null" {
+	trimmed := bytes.TrimSpace(a.Credentials)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return Permanent(CodeInvalidAccount, "Für das Konto sind keine Zugangsdaten hinterlegt.", nil)
 	}
-	if err := json.Unmarshal(a.Credentials, v); err != nil {
+	if err := json.Unmarshal(trimmed, v); err != nil {
 		// Never include the raw blob or the decoder message, which may quote it.
 		return Permanent(CodeInvalidAccount, "Zugangsdaten des Kontos sind ungültig.", nil)
 	}

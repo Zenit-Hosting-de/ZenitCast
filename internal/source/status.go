@@ -2,6 +2,8 @@ package source
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"time"
@@ -124,6 +126,16 @@ func statusEndpoint(u string) string {
 	return strings.TrimRight(u, "/") + "/api/v2/incidents.json"
 }
 
+const maxStatusIncidentIDLen = 200
+
+func statusIncidentKey(id string) (key string, oversized bool) {
+	if len(id) <= maxStatusIncidentIDLen {
+		return id, false
+	}
+	sum := sha256.Sum256([]byte(id))
+	return "sha256:" + hex.EncodeToString(sum[:]), true
+}
+
 // Fetch implements SourcePlugin. It returns the new items oldest first.
 func (s *Status) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Cursor) ([]ItemDraft, Cursor, error) {
 	var cfg StatusConfig
@@ -165,20 +177,21 @@ func (s *Status) Fetch(ctx context.Context, cfgRaw json.RawMessage, cursorRaw Cu
 		if id == "" || impactRank[strings.ToLower(inc.Impact)] < minRank {
 			continue
 		}
+		incKey, oversized := statusIncidentKey(id)
 		name := Truncate(HTMLToText(inc.Name), maxTitleRunes-12)
 		if name == "" {
-			name = id
+			name = incKey
 		}
 		link := resolveLink(endpoint, strings.TrimSpace(inc.Shortlink))
-		if link == "" {
+		if link == "" && !oversized {
 			link = resolveLink(endpoint, pageURL+"/incidents/"+id)
 		}
-		raw := map[string]any{"incidentId": id, "impact": inc.Impact, "status": inc.Status}
+		raw := map[string]any{"incidentId": incKey, "impact": inc.Impact, "status": inc.Status}
 		if pageName != "" {
 			raw["page"] = pageName
 		}
 		resolved := inc.Status == "resolved" || inc.Status == "postmortem"
-		newID, resolvedID := "incident:"+id+":new", "incident:"+id+":resolved"
+		newID, resolvedID := "incident:"+incKey+":new", "incident:"+incKey+":resolved"
 		if resolved && includeResolved {
 			if dup[resolvedID] {
 				continue

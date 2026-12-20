@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -48,6 +49,19 @@ func (m *MediaPromptSuggester) SuggestMediaPrompt(ctx context.Context, req media
 	return m.svc.SuggestMediaPrompt(ctx, req)
 }
 
+var aspectRatioRe = regexp.MustCompile(`^[1-9][0-9]?:[1-9][0-9]?$`)
+
+func normalizeAspectRatio(raw string, kind domain.MediaKind) string {
+	aspect := strings.TrimSpace(raw)
+	if aspect != "" && aspectRatioRe.MatchString(aspect) {
+		return aspect
+	}
+	if kind != domain.MediaKindAudio {
+		return "16:9"
+	}
+	return ""
+}
+
 // SuggestMediaPrompt builds a media generation prompt (and optional voiceover
 // script) for a draft using domain.TaskMediaPrompt and the shipped templates
 // defaults/prompts/media_prompt.txt and defaults/prompts/voiceover_script.txt.
@@ -57,10 +71,7 @@ func (s *Service) SuggestMediaPrompt(ctx context.Context, req media.PromptSugges
 	if !req.Kind.Valid() {
 		return domain.MediaPromptSuggestion{}, fmt.Errorf("%w: invalid media kind %q", ErrInvalidInput, req.Kind)
 	}
-	aspect := strings.TrimSpace(req.AspectRatio)
-	if aspect == "" && req.Kind != domain.MediaKindAudio {
-		aspect = "16:9"
-	}
+	aspect := normalizeAspectRatio(req.AspectRatio, req.Kind)
 	req.BrandVisualStyle = s.enrichBrandVisualStyle(req.BrandVisualStyle)
 
 	prompt, err := s.buildMediaPromptText(req, aspect)
@@ -158,24 +169,26 @@ func (s *Service) buildMediaPromptText(req media.PromptSuggestRequest, aspect st
 	vars := map[string]string{
 		"mediaKind":             string(req.Kind),
 		"platformName":          s.opts.Prompts.PlatformName(req.Draft.Platform),
-		"aspectRatio":           aspect,
-		"brandVisualStyle":      visualStyle,
-		"hint":                  hint,
+		"aspectRatio":           normalizeAspectRatio(aspect, req.Kind),
 		"language":              lang,
 		"includeVoiceover":      voiceoverFlag,
 		"targetDurationSeconds": strconv.Itoa(15),
 	}
 
 	data := struct {
-		Platform string   `json:"platform"`
-		Text     string   `json:"text"`
-		Hashtags []string `json:"hashtags,omitempty"`
-		LinkURL  string   `json:"linkUrl,omitempty"`
+		Platform         string   `json:"platform"`
+		Text             string   `json:"text"`
+		Hashtags         []string `json:"hashtags,omitempty"`
+		LinkURL          string   `json:"linkUrl,omitempty"`
+		BrandVisualStyle string   `json:"brandVisualStyle,omitempty"`
+		Hint             string   `json:"hint,omitempty"`
 	}{
-		Platform: req.Draft.Platform,
-		Text:     truncate(req.Draft.Text, 2000),
-		Hashtags: req.Draft.Hashtags,
-		LinkURL:  req.Draft.LinkURL,
+		Platform:         req.Draft.Platform,
+		Text:             truncate(req.Draft.Text, 2000),
+		Hashtags:         req.Draft.Hashtags,
+		LinkURL:          req.Draft.LinkURL,
+		BrandVisualStyle: visualStyle,
+		Hint:             hint,
 	}
 
 	var sb strings.Builder

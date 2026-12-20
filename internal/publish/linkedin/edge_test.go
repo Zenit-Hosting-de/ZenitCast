@@ -2,6 +2,7 @@ package linkedin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -513,5 +514,82 @@ func TestResponseEdgeCases(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLookupRotatedFollowsChainAndPreventsCycles(t *testing.T) {
+	c := New(Options{Now: func() time.Time { return testNow }})
+	expired := testNow.Add(-time.Minute)
+	valid := testNow.Add(time.Hour)
+
+	// Chain: rt-1 -> rt-2 -> rt-3 (terminal entry is valid even though intermediate is expired).
+	c.storeRotated("rt-1", Credentials{AccessToken: "at-1", RefreshToken: "rt-2", ExpiresAt: &expired}, testNow)
+	c.storeRotated("rt-2", Credentials{AccessToken: "at-2", RefreshToken: "rt-3", ExpiresAt: &valid}, testNow)
+	got, ok := c.lookupRotated("rt-1", testNow)
+	if !ok || got.AccessToken != "at-2" || got.RefreshToken != "rt-3" {
+		t.Fatalf("chain lookup got (%+v, %v), want at-2/rt-3", got, ok)
+	}
+
+	// Cycle: rt-a -> rt-b -> rt-a terminates and returns terminal valid entry.
+	c.storeRotated("rt-a", Credentials{AccessToken: "at-a", RefreshToken: "rt-b", ExpiresAt: &valid}, testNow)
+	c.storeRotated("rt-b", Credentials{AccessToken: "at-b", RefreshToken: "rt-a", ExpiresAt: &valid}, testNow)
+	got, ok = c.lookupRotated("rt-a", testNow)
+	if !ok || got.AccessToken != "at-b" {
+		t.Fatalf("cycle lookup got (%+v, %v), want at-b", got, ok)
+	}
+
+	// Expired terminal entry returns ok=false even when intermediate entry is still valid.
+	c.storeRotated("rt-x", Credentials{AccessToken: "at-x", RefreshToken: "rt-y", ExpiresAt: &valid}, testNow)
+	c.storeRotated("rt-y", Credentials{AccessToken: "at-y", RefreshToken: "rt-z", ExpiresAt: &expired}, testNow)
+	if got, ok = c.lookupRotated("rt-x", testNow); ok {
+		t.Fatalf("expected false for expired terminal entry, got %+v", got)
+	}
+
+	// refreshToken checks staleAccess against the terminal entry.
+	var tokenCalls atomic.Int32
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		tokenCalls.Add(1)
+		_, _ = w.Write([]byte(`{"access_token":"at-fresh","expires_in":3600,"refresh_token":"rt-fresh"}`))
+	})
+	f.c.storeRotated("rt-s1", Credentials{AccessToken: "at-s1", RefreshToken: "rt-s2", ExpiresAt: &valid}, testNow)
+	f.c.storeRotated("rt-s2", Credentials{AccessToken: "at-s2", RefreshToken: "rt-s3", ExpiresAt: &valid}, testNow)
+	// When staleAccess matches intermediate ("at-s1"), terminal ("at-s2") is returned without calling token endpoint.
+	nc, err := f.c.refreshToken(context.Background(), Credentials{AccessToken: "at-s1", RefreshToken: "rt-s1"}, "at-s1")
+	if err != nil || nc.AccessToken != "at-s2" || tokenCalls.Load() != 0 {
+		t.Fatalf("expected cached terminal at-s2, got %+v err=%v calls=%d", nc, err, tokenCalls.Load())
+	}
+	// When staleAccess matches terminal ("at-s2"), it must bypass cache and refresh.
+	nc, err = f.c.refreshToken(context.Background(), Credentials{AccessToken: "at-s2", RefreshToken: "rt-s1"}, "at-s2")
+	if err != nil || nc.AccessToken != "at-fresh" || tokenCalls.Load() != 1 {
+		t.Fatalf("expected refresh to at-fresh, got %+v err=%v calls=%d", nc, err, tokenCalls.Load())
+	}
+}
+
+func TestLockRefreshTokenRespectsContext(t *testing.T) {
+	c := New(Options{})
+	unlock, err := c.lockRefreshToken(context.Background(), "rt-lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := c.lockRefreshToken(ctx, "rt-lock"); !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeNetwork || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected transient CodeNetwork wrapping DeadlineExceeded, got %v", err)
+	}
+
+	// Pre-canceled context fails immediately without acquiring lock.
+	pc, pcancel := context.WithCancel(context.Background())
+	pcancel()
+	if _, err := c.lockRefreshToken(pc, "rt-other"); !publish.IsTransient(err) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected transient wrapping Canceled, got %v", err)
+	}
+
+	unlock()
+	c.refreshLocksMu.Lock()
+	left := len(c.refreshLocks)
+	c.refreshLocksMu.Unlock()
+	if left != 0 {
+		t.Fatalf("refreshLocks leaked %d entries", left)
 	}
 }

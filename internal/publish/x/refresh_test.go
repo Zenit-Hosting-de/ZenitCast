@@ -331,3 +331,81 @@ func TestOnRefreshDetachedContextAndFallbackRetryAt(t *testing.T) {
 		t.Fatalf("fallback RetryAt not set: %+v", pe)
 	}
 }
+
+func TestLockRefreshTokenRespectsContextCancel(t *testing.T) {
+	c := New(Options{})
+	const tok = "rt-cancel-test"
+
+	// Pre-cancelled context fails immediately without leaving an entry.
+	cancelledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if _, err := c.lockRefreshToken(cancelledCtx, tok); err == nil || !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeNetwork || !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-cancelled lockRefreshToken err = %v, want transient CodeNetwork wrapping context.Canceled", err)
+	}
+	c.refreshLocksMu.Lock()
+	if len(c.refreshLocks) != 0 {
+		c.refreshLocksMu.Unlock()
+		t.Fatalf("expected empty refreshLocks after pre-cancelled context")
+	}
+	c.refreshLocksMu.Unlock()
+
+	// Waiting waiter exits cleanly when its context is cancelled and ref count is cleaned up.
+	unlock, err := c.lockRefreshToken(context.Background(), tok)
+	if err != nil {
+		t.Fatalf("initial lockRefreshToken failed: %v", err)
+	}
+
+	waitCtx, cancelWait := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, lerr := c.lockRefreshToken(waitCtx, tok)
+		errCh <- lerr
+	}()
+
+	// Wait until the waiter increments refs to 2.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		c.refreshLocksMu.Lock()
+		tl := c.refreshLocks[tok]
+		refs := 0
+		if tl != nil {
+			refs = tl.refs
+		}
+		c.refreshLocksMu.Unlock()
+		if refs == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancelWait()
+			unlock()
+			t.Fatal("timed out waiting for second lock waiter")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	cancelWait()
+	select {
+	case lerr := <-errCh:
+		if lerr == nil || !publish.IsTransient(lerr) || publish.ErrorCode(lerr) != publish.CodeNetwork || !errors.Is(lerr, context.Canceled) {
+			t.Fatalf("waiter lockRefreshToken err = %v, want transient CodeNetwork wrapping context.Canceled", lerr)
+		}
+	case <-time.After(2 * time.Second):
+		unlock()
+		t.Fatal("waiter did not abort on context cancellation")
+	}
+
+	c.refreshLocksMu.Lock()
+	if tl := c.refreshLocks[tok]; tl == nil || tl.refs != 1 {
+		c.refreshLocksMu.Unlock()
+		t.Fatalf("expected refs decremented to 1 after waiter cancel, got %+v", tl)
+	}
+	c.refreshLocksMu.Unlock()
+
+	unlock()
+	c.refreshLocksMu.Lock()
+	left := len(c.refreshLocks)
+	c.refreshLocksMu.Unlock()
+	if left != 0 {
+		t.Fatalf("expected refreshLocks cleaned up, got %d entries", left)
+	}
+}

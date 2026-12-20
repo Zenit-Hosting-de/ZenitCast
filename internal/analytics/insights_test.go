@@ -289,11 +289,11 @@ func TestAnalyzePosts_AggregationsAndRecommendations(t *testing.T) {
 		t.Fatalf("unexpected #ai hashtag stats: found=%v %+v", foundAI, aiTag)
 	}
 
-	// BestTimes: Wednesday 10:00 UTC has highest score (75).
-	if len(report.BestTimes) != 4 {
-		t.Fatalf("len(BestTimes) = %d, want 4", len(report.BestTimes))
+	// BestTimes: Wednesday 10:00 UTC merges the UTC and CET (+01:00) rows (avg score 53, 2 posts).
+	if len(report.BestTimes) != 3 {
+		t.Fatalf("len(BestTimes) = %d, want 3", len(report.BestTimes))
 	}
-	if report.BestTimes[0].Weekday != int(time.Wednesday) || report.BestTimes[0].Hour != 10 {
+	if report.BestTimes[0].Weekday != int(time.Wednesday) || report.BestTimes[0].Hour != 10 || report.BestTimes[0].Posts != 2 {
 		t.Fatalf("unexpected BestTimes[0]: %+v", report.BestTimes[0])
 	}
 
@@ -718,5 +718,60 @@ func TestAnalyzePosts_ExtremeCountsSaturateWithoutWrap(t *testing.T) {
 	}
 	if report.ByPlatform[0].Engagements != math.MaxInt64 || report.ByPlatform[0].Impressions != math.MaxInt64 {
 		t.Fatalf("platform group totals wrapped: %+v", report.ByPlatform[0])
+	}
+}
+
+func TestAnalyzePosts_UTCBucketingSingularHashtagAndTextOnlyRecommendation(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	berlin := time.FixedZone("CET", 3600)
+
+	// 2026-12-16 11:00 +0100 (CET) is 2026-12-16 10:00 UTC — same bucket as the UTC row.
+	rows := []domain.PostMetricRow{
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC),
+			MediaKind:     "",
+			Hashtags:      []string{"#Solo"},
+			Impressions:   100,
+			Likes:         10,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   time.Date(2026, 12, 16, 11, 0, 0, 0, berlin),
+			MediaKind:     "text-only",
+			Hashtags:      []string{"solo"},
+			Impressions:   100,
+			Likes:         20,
+		},
+		{
+			PublicationID: uuid.New(),
+			Platform:      "mastodon",
+			PublishedAt:   time.Date(2026, 12, 16, 10, 30, 0, 0, time.UTC),
+			MediaKind:     "text-only",
+			Hashtags:      []string{"#solo"},
+			Impressions:   100,
+			Likes:         15,
+		},
+	}
+
+	report := AnalyzePosts(rows, 30, "", 10, now)
+
+	// All 3 rows must land in Wednesday 10:00 UTC.
+	if len(report.BestTimes) != 1 || report.BestTimes[0].Weekday != int(time.Wednesday) ||
+		report.BestTimes[0].Hour != 10 || report.BestTimes[0].Posts != 3 {
+		t.Fatalf("expected single UTC bucket Wed 10:00 with 3 posts, got %+v", report.BestTimes)
+	}
+
+	// Single hashtag uses singular "Top-Hashtag:" wording.
+	joined := strings.Join(report.Recommendations, "\n")
+	if !strings.Contains(joined, "Top-Hashtag: #solo") {
+		t.Fatalf("expected singular hashtag recommendation, got:\n%s", joined)
+	}
+
+	// text-only as best media kind uses the fallback branch ("reinem Text").
+	if !strings.Contains(joined, "reinem Text") {
+		t.Fatalf("expected text-only recommendation branch ('reinem Text'), got:\n%s", joined)
 	}
 }

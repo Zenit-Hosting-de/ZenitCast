@@ -123,11 +123,11 @@ func TestComputeChannelPermissions_ViewChannelRequired(t *testing.T) {
 	ch := RawChannel{ID: "500000000000000005", Type: discordChannelTypeAnnouncement}
 
 	got := ComputeChannelPermissions(guildID, botID, nil, roles, ch)
-	if got.CanSend || got.CanEmbed || got.CanAttachFiles || got.CanCreateThreads || got.CanCrosspost {
+	if got.CanView || got.CanSend || got.CanEmbed || got.CanAttachFiles || got.CanCreateThreads || got.CanSendInThreads || got.CanCrosspost {
 		t.Fatalf("expected all capabilities false without VIEW_CHANNEL, got %+v", got)
 	}
 	missing := got.MissingPermissions("announcement")
-	if !slices.Contains(missing, "SEND_MESSAGES") || !slices.Contains(missing, "MANAGE_MESSAGES") {
+	if !slices.Contains(missing, "VIEW_CHANNEL") || !slices.Contains(missing, "SEND_MESSAGES") || !slices.Contains(missing, "MANAGE_MESSAGES") {
 		t.Fatalf("unexpected missing permissions: %v", missing)
 	}
 }
@@ -162,8 +162,25 @@ func TestComputeChannelPermissions_ForumAndThreadSemantics(t *testing.T) {
 		{ID: guildID, Permissions: permStr(PermViewChannel | PermSendMessages | PermCreatePublicThreads)},
 	}
 	gotOnlyCreate := ComputeChannelPermissions(guildID, botID, nil, rolesOnlyCreate, text)
-	if gotOnlyCreate.CanCreateThreads {
-		t.Fatalf("expected CanCreateThreads false without SEND_MESSAGES_IN_THREADS, got %+v", gotOnlyCreate)
+	if gotOnlyCreate.CanCreateThreads || gotOnlyCreate.CanSendInThreads {
+		t.Fatalf("expected CanCreateThreads/CanSendInThreads false without SEND_MESSAGES_IN_THREADS, got %+v", gotOnlyCreate)
+	}
+	missingOnlyCreate := gotOnlyCreate.MissingPermissions("text")
+	if !slices.Contains(missingOnlyCreate, "SEND_MESSAGES_IN_THREADS") || slices.Contains(missingOnlyCreate, "CREATE_PUBLIC_THREADS") {
+		t.Fatalf("expected SEND_MESSAGES_IN_THREADS without CREATE_PUBLIC_THREADS, got %v", missingOnlyCreate)
+	}
+
+	// Text channel with SEND_MESSAGES_IN_THREADS only (missing CREATE_PUBLIC_THREADS) reports CREATE_PUBLIC_THREADS only.
+	rolesOnlySendThread := []GuildRole{
+		{ID: guildID, Permissions: permStr(PermViewChannel | PermSendMessages | PermSendMessagesInThreads)},
+	}
+	gotOnlySendThread := ComputeChannelPermissions(guildID, botID, nil, rolesOnlySendThread, text)
+	if gotOnlySendThread.CanCreateThreads || !gotOnlySendThread.CanSendInThreads {
+		t.Fatalf("expected CanCreateThreads false and CanSendInThreads true, got %+v", gotOnlySendThread)
+	}
+	missingOnlySendThread := gotOnlySendThread.MissingPermissions("text")
+	if !slices.Contains(missingOnlySendThread, "CREATE_PUBLIC_THREADS") || slices.Contains(missingOnlySendThread, "SEND_MESSAGES_IN_THREADS") {
+		t.Fatalf("expected CREATE_PUBLIC_THREADS without SEND_MESSAGES_IN_THREADS, got %v", missingOnlySendThread)
 	}
 
 	// Missing SEND_MESSAGES on forum should report SEND_MESSAGES once (no duplicates).

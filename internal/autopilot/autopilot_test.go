@@ -77,6 +77,18 @@ func (m *memRunStore) HasScheduledAutopilotRunOnDate(_ context.Context, runDate 
 	return false, nil
 }
 
+func (m *memRunStore) CountCompletedAutopilotRunsOnDate(_ context.Context, runDate string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	for _, r := range m.runs {
+		if r.RunDate == runDate && r.Status == domain.AutopilotRunCompleted {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (m *memRunStore) count() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1259,5 +1271,171 @@ func TestCountCompletedOnDate_MaxIntNoOverflow(t *testing.T) {
 	n, err := svc.countCompletedOnDate(context.Background(), "2026-12-18", math.MaxInt)
 	if err != nil || n != 0 {
 		t.Fatalf("countCompletedOnDate(MaxInt) = (%d, %v), want (0, nil)", n, err)
+	}
+}
+
+func TestCountCompletedOnDate_ManySkippedRunsDoNotBypassLimit(t *testing.T) {
+	st := &memRunStore{}
+	const runDate = "2026-12-18"
+	_ = st.CreateAutopilotRun(context.Background(), &domain.AutopilotRun{
+		ID: uuid.New(), RunDate: runDate, Trigger: domain.AutopilotTriggerManual,
+		Status: domain.AutopilotRunCompleted, StartedAt: time.Now().UTC(),
+	})
+	for i := 0; i < 30; i++ {
+		_ = st.CreateAutopilotRun(context.Background(), &domain.AutopilotRun{
+			ID: uuid.New(), RunDate: runDate, Trigger: domain.AutopilotTriggerManual,
+			Status: domain.AutopilotRunSkipped, StartedAt: time.Now().UTC(),
+		})
+	}
+	svc := New(Options{Store: st, Logger: discardLogger()})
+	n, err := svc.countCompletedOnDate(context.Background(), runDate, 1)
+	if err != nil {
+		t.Fatalf("countCompletedOnDate: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("countCompletedOnDate = %d, want 1 even with 30 newer skipped runs", n)
+	}
+}
+
+func TestTickOnce_RetryCooldownAndFailureCap(t *testing.T) {
+	st := &memRunStore{}
+	planner := &fakePlanner{err: errors.New("boom")}
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	svc := New(Options{
+		Store:   st,
+		Planner: planner,
+		Logger:  discardLogger(),
+		Now:     func() time.Time { return now },
+		Config: func() Config {
+			return Config{Enabled: true, DailyTime: "09:00", Timezone: "UTC", MaxPostsPerDay: 1}
+		},
+	})
+
+	// Failure 1 runs.
+	if err := svc.tickOnce(context.Background()); err == nil {
+		t.Fatal("expected planner error")
+	}
+	if planner.callCount() != 1 {
+		t.Fatalf("calls = %d, want 1", planner.callCount())
+	}
+	// Within cooldown: skipped.
+	now = now.Add(5 * time.Minute)
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("tickOnce during cooldown returned error: %v", err)
+	}
+	if planner.callCount() != 1 {
+		t.Fatalf("calls during cooldown = %d, want 1", planner.callCount())
+	}
+	// After cooldown: failures 2 and 3 run.
+	now = now.Add(15 * time.Minute)
+	_ = svc.tickOnce(context.Background())
+	now = now.Add(20 * time.Minute)
+	_ = svc.tickOnce(context.Background())
+	if planner.callCount() != 3 {
+		t.Fatalf("calls after 3 retries = %d, want 3", planner.callCount())
+	}
+	// After 3 failures on same day: capped even after cooldown.
+	now = now.Add(2 * time.Hour)
+	if err := svc.tickOnce(context.Background()); err != nil {
+		t.Fatalf("tickOnce after cap returned error: %v", err)
+	}
+	if planner.callCount() != 3 {
+		t.Fatalf("calls after failure cap = %d, want 3", planner.callCount())
+	}
+}
+
+// runStoreWithoutCounter deliberately omits CountCompletedAutopilotRunsOnDate
+// to exercise the ListAutopilotRuns fallback path in countCompletedOnDate.
+type runStoreWithoutCounter struct {
+	mu        sync.Mutex
+	runs      []domain.AutopilotRun
+	lastLimit int
+}
+
+func (m *runStoreWithoutCounter) CreateAutopilotRun(_ context.Context, run *domain.AutopilotRun) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs = append(m.runs, cloneRun(*run))
+	return nil
+}
+
+func (m *runStoreWithoutCounter) UpdateAutopilotRun(_ context.Context, run *domain.AutopilotRun) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.runs {
+		if m.runs[i].ID == run.ID {
+			m.runs[i] = cloneRun(*run)
+			return nil
+		}
+	}
+	return errors.New("run not found")
+}
+
+func (m *runStoreWithoutCounter) ListAutopilotRuns(_ context.Context, limit int) ([]domain.AutopilotRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastLimit = limit
+	out := make([]domain.AutopilotRun, 0, len(m.runs))
+	for i := len(m.runs) - 1; i >= 0; i-- {
+		out = append(out, cloneRun(m.runs[i]))
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (m *runStoreWithoutCounter) LatestAutopilotRun(_ context.Context) (*domain.AutopilotRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.runs) == 0 {
+		return nil, nil
+	}
+	r := cloneRun(m.runs[len(m.runs)-1])
+	return &r, nil
+}
+
+func (m *runStoreWithoutCounter) HasScheduledAutopilotRunOnDate(_ context.Context, runDate string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.runs {
+		if r.RunDate == runDate && r.Trigger == domain.AutopilotTriggerSchedule &&
+			(r.Status == domain.AutopilotRunRunning || r.Status == domain.AutopilotRunCompleted) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func TestCountCompletedOnDateFallbackUsesMaxRunListLimit(t *testing.T) {
+	st := &runStoreWithoutCounter{}
+	const runDate = "2026-12-18"
+	base := time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)
+	st.runs = append(st.runs, domain.AutopilotRun{
+		ID:        uuid.New(),
+		Trigger:   domain.AutopilotTriggerSchedule,
+		Status:    domain.AutopilotRunCompleted,
+		RunDate:   runDate,
+		StartedAt: base,
+	})
+	for i := range 30 {
+		st.runs = append(st.runs, domain.AutopilotRun{
+			ID:        uuid.New(),
+			Trigger:   domain.AutopilotTriggerManual,
+			Status:    domain.AutopilotRunSkipped,
+			RunDate:   runDate,
+			StartedAt: base.Add(time.Duration(i+1) * time.Minute),
+		})
+	}
+	svc := New(Options{Store: st, Logger: discardLogger()})
+	n, err := svc.countCompletedOnDate(context.Background(), runDate, 1)
+	if err != nil {
+		t.Fatalf("countCompletedOnDate: %v", err)
+	}
+	if st.lastLimit != maxRunListLimit {
+		t.Fatalf("ListAutopilotRuns limit = %d, want %d", st.lastLimit, maxRunListLimit)
+	}
+	if n != 1 {
+		t.Fatalf("countCompletedOnDate = %d, want 1 even with 30 newer skipped runs", n)
 	}
 }

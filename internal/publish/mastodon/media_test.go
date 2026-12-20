@@ -143,3 +143,45 @@ func TestMediaPollingTimeoutAndCancel(t *testing.T) {
 		t.Fatalf("cancelled waitForMedia: err=%v polls=%d", err, polls.Load())
 	}
 }
+
+func TestWaitForMediaRetriesTransientErrors(t *testing.T) {
+	var polls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := polls.Add(1)
+		switch r.URL.Path {
+		case "/api/v1/media/recover":
+			if n == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case "/api/v1/media/always502":
+			w.WriteHeader(http.StatusBadGateway)
+		case "/api/v1/media/perm401":
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c := New(Options{AllowInsecureHTTP: true, MediaPollInterval: time.Millisecond, MediaPollAttempts: 3})
+	s := session{base: srv.URL, token: accessToken}
+
+	// Recovers after a transient 502 on the first poll.
+	if err := c.waitForMedia(context.Background(), s, "recover"); err != nil || polls.Load() != 2 {
+		t.Fatalf("recover: err=%v polls=%d, want nil and 2", err, polls.Load())
+	}
+
+	// Returns transient error when final attempt also fails transiently.
+	polls.Store(0)
+	if err := c.waitForMedia(context.Background(), s, "always502"); !publish.IsTransient(err) || publish.ErrorCode(err) != publish.CodeServer || polls.Load() != 3 {
+		t.Fatalf("always502: err=%v polls=%d, want transient CodeServer and 3", err, polls.Load())
+	}
+
+	// Aborts immediately on permanent error without retrying.
+	polls.Store(0)
+	if err := c.waitForMedia(context.Background(), s, "perm401"); publish.ErrorCode(err) != publish.CodeAuth || publish.IsTransient(err) || polls.Load() != 1 {
+		t.Fatalf("perm401: err=%v polls=%d, want permanent CodeAuth and 1", err, polls.Load())
+	}
+}

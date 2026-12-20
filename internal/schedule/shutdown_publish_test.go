@@ -2,6 +2,7 @@ package schedule_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,12 +16,13 @@ import (
 // HTTP request in flight.
 type blockingConn struct {
 	*publishtest.Fake
+	once    sync.Once
 	started chan struct{}
 	release chan struct{}
 }
 
 func (c *blockingConn) Publish(ctx context.Context, acc publish.Account, p publish.PostContent, key string) (publish.PublishResult, error) {
-	close(c.started)
+	c.once.Do(func() { close(c.started) })
 	select {
 	case <-c.release:
 	case <-ctx.Done():

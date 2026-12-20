@@ -150,8 +150,15 @@ func (s *Service) ValidateWithOptions(ctx context.Context, d *domain.PlatformDra
 	// The platform rules come first: their limit is the stricter one.
 	if rules, ok := cfg.Platforms().Rules(d.Platform); ok {
 		if rules.MaxLength > 0 && (caps.MaxLength == 0 || rules.MaxLength < caps.MaxLength) {
+			displayName := caps.DisplayName
+			if displayName == "" && s.opts.Prompts != nil {
+				displayName = s.opts.Prompts.PlatformName(d.Platform)
+			}
+			if displayName == "" {
+				displayName = d.Platform
+			}
 			out = append(out, publish.ValidateLength(rendered, publish.Capabilities{
-				MaxLength: rules.MaxLength, LinkLength: caps.LinkLength})...)
+				DisplayName: displayName, MaxLength: rules.MaxLength, LinkLength: caps.LinkLength})...)
 		}
 		if n := countHashtags(rendered, d.Hashtags); n > 0 && (!rules.Hashtags.Allowed() || n > rules.Hashtags.Max) {
 			allowed := 0

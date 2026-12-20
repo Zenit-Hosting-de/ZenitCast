@@ -16,15 +16,31 @@ const messageFlagCrossposted = 1 << 0
 // (nil, nil) without making any HTTP requests.
 func (c *Connector) FetchMetrics(ctx context.Context, acc publish.Account, externalID string) (*publish.Metrics, error) {
 	token, st, isBot, err := c.resolveBot(ctx, acc)
-	if !isBot {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
+	if !isBot {
+		return nil, nil
+	}
 	channelID := strings.TrimSpace(st.ChannelID)
 	messageID := strings.TrimSpace(externalID)
-	if channelID == "" || messageID == "" {
+	if messageID == "" {
+		return nil, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(st.ChannelType), ChannelTypeForum) {
+		if tid, mid, ok := strings.Cut(messageID, ":"); ok {
+			tid = strings.TrimSpace(tid)
+			mid = strings.TrimSpace(mid)
+			if tid == "" || mid == "" {
+				return nil, nil
+			}
+			channelID = tid
+			messageID = mid
+		} else {
+			channelID = messageID
+		}
+	}
+	if channelID == "" {
 		return nil, nil
 	}
 	msg, err := c.botClient(token).GetMessage(ctx, channelID, messageID)

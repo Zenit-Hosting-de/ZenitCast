@@ -807,3 +807,25 @@ func TestRetryPersistsFreshCreatedAt(t *testing.T) {
 		t.Fatalf("res=%+v err=%v records=%d", res, err, recLen)
 	}
 }
+
+func TestResultEscapesPathAndConnectValidatesAppViewURL(t *testing.T) {
+	c := New(Options{WebURL: "https://bsky.app"})
+	st := &authState{creds: Credentials{Handle: "alice/evil?x=1", DID: testDID}}
+	res := c.result(st, recordRef{URI: "at://did:plc:abc123/app.bsky.feed.post/rk?y=2"})
+	// Note ParseURI rejects '?' in URI; test valid rkey with special actor and valid URI.
+	if res.URL != "" {
+		t.Fatalf("unexpected URL for invalid URI: %q", res.URL)
+	}
+	res = c.result(st, recordRef{URI: postURI})
+	want := "https://bsky.app/profile/alice%2Fevil%3Fx=1/post/3kabc"
+	if res.URL != want {
+		t.Fatalf("res.URL = %q, want %q", res.URL, want)
+	}
+
+	// Connect rejects invalid non-empty AppViewURL.
+	conn, _, _, base := setup(t, setupOpts{})
+	badSettings, _ := json.Marshal(Settings{ServiceURL: base, AppViewURL: "ftp://invalid.example"})
+	if _, err := conn.Connect(context.Background(), badSettings, testHandle, appPassword); publish.ErrorCode(err) != publish.CodeInvalidAccount {
+		t.Fatalf("expected CodeInvalidAccount for bad AppViewURL, got %v", err)
+	}
+}

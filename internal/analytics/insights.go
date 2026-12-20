@@ -202,7 +202,7 @@ func AnalyzePosts(rows []domain.PostMetricRow, windowDays int, platform string, 
 		}
 
 		if !row.PublishedAt.IsZero() {
-			ts := row.PublishedAt
+			ts := row.PublishedAt.UTC()
 			slot := timeSlotKey{weekday: int(ts.Weekday()), hour: ts.Hour()}
 			addGroup(timeGroups, slot, row.Impressions, eng, score, rate)
 

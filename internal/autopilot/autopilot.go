@@ -41,13 +41,15 @@ const (
 	// DefaultRunListLimit is the default limit for ListRuns.
 	DefaultRunListLimit = 20
 
-	maxRunListLimit     = 200
-	defaultInsightsTop  = 15
-	maxLookbackDays     = 365
-	persistTimeout      = 5 * time.Second
-	defaultSchedActor   = "autopilot"
-	defaultManualActor  = "manual"
-	minPostsForBestKind = 2
+	maxRunListLimit        = 200
+	defaultInsightsTop     = 15
+	maxLookbackDays        = 365
+	persistTimeout         = 5 * time.Second
+	scheduledRetryCooldown = 15 * time.Minute
+	maxScheduledFailures   = 3
+	defaultSchedActor      = "autopilot"
+	defaultManualActor     = "manual"
+	minPostsForBestKind    = 2
 )
 
 // ErrAlreadyRunning is returned by RunNow when another autopilot run is active.
@@ -240,6 +242,13 @@ func (s *Service) tickOnce(ctx context.Context) error {
 			return fmt.Errorf("autopilot: check scheduled run for %s: %w", runDate, err)
 		}
 		if hasRun {
+			return nil
+		}
+		throttled, err := s.shouldThrottleScheduledRetry(ctx, runDate, now)
+		if err != nil {
+			return fmt.Errorf("autopilot: check scheduled retry cooldown for %s: %w", runDate, err)
+		}
+		if throttled {
 			return nil
 		}
 	}
@@ -718,12 +727,44 @@ func mediaPriority(kind string) int {
 	}
 }
 
-func (s *Service) countCompletedOnDate(ctx context.Context, runDate string, maxPerDay int) (int, error) {
-	limit := maxRunListLimit
-	if maxPerDay > 0 && maxPerDay < maxRunListLimit/5 {
-		limit = max(maxPerDay*5, DefaultRunListLimit)
+type completedCounter interface {
+	CountCompletedAutopilotRunsOnDate(ctx context.Context, runDate string) (int, error)
+}
+
+func (s *Service) shouldThrottleScheduledRetry(ctx context.Context, runDate string, now time.Time) (bool, error) {
+	runs, err := s.store.ListAutopilotRuns(ctx, maxRunListLimit)
+	if err != nil {
+		return false, err
 	}
-	runs, err := s.store.ListAutopilotRuns(ctx, limit)
+	failures := 0
+	var lastFailure time.Time
+	for _, r := range runs {
+		if r.RunDate != runDate || r.Trigger != domain.AutopilotTriggerSchedule || r.Status != domain.AutopilotRunFailed {
+			continue
+		}
+		failures++
+		ts := r.StartedAt
+		if r.FinishedAt != nil && !r.FinishedAt.IsZero() {
+			ts = *r.FinishedAt
+		}
+		if ts.After(lastFailure) {
+			lastFailure = ts
+		}
+	}
+	if failures >= maxScheduledFailures {
+		return true, nil
+	}
+	if failures > 0 && !lastFailure.IsZero() && now.Sub(lastFailure) < scheduledRetryCooldown {
+		return true, nil
+	}
+	return false, nil
+}
+
+func (s *Service) countCompletedOnDate(ctx context.Context, runDate string, _ int) (int, error) {
+	if cc, ok := s.store.(completedCounter); ok {
+		return cc.CountCompletedAutopilotRunsOnDate(ctx, runDate)
+	}
+	runs, err := s.store.ListAutopilotRuns(ctx, maxRunListLimit)
 	if err != nil {
 		return 0, err
 	}
