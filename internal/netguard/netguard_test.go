@@ -1,14 +1,17 @@
 package netguard
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -337,4 +340,43 @@ func TestGuardCloseIdleConnectionsAndCloneTLSNextProto(t *testing.T) {
 	tr := &http.Transport{}
 	Guard(tr, &net.Dialer{Timeout: 5 * time.Second}, func(ap netip.AddrPort) error { return Check(ap, false) })
 	tr.CloseIdleConnections()
+}
+
+func TestGuardNoHTTP2RegistrationLog(t *testing.T) {
+	var buf bytes.Buffer
+	prevWriter := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prevWriter) })
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	checkAllow := func(netip.AddrPort) error { return nil }
+
+	for name, tr := range map[string]*http.Transport{
+		"fresh ForceAttemptHTTP2": {
+			ForceAttemptHTTP2: true,
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		},
+		"cloned DefaultTransport": func() *http.Transport {
+			c := CloneTransport(http.DefaultTransport.(*http.Transport))
+			c.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+			return c
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			buf.Reset()
+			Guard(tr, &net.Dialer{Timeout: 5 * time.Second}, checkAllow)
+			resp, err := (&http.Client{Transport: tr}).Get(srv.URL)
+			if err != nil {
+				t.Fatalf("GET failed: %v", err)
+			}
+			_ = resp.Body.Close()
+			if strings.Contains(buf.String(), "Error enabling Transport HTTP/2 support") {
+				t.Fatalf("unexpected HTTP/2 registration log: %s", buf.String())
+			}
+		})
+	}
 }

@@ -36,6 +36,28 @@ kubectl -n zenitcast port-forward svc/zenitcast-app 8080:80
 kubectl -n zenitcast get secret zenitcast -o jsonpath='{.data.setup-key}' | base64 -d; echo
 ```
 
+> **Important when upgrading OCI edge charts (`image.digest`):** Every published edge chart pins a new default
+> `image.digest`. Passing `--reuse-values` carries over the **previous** release's `image.digest` and prevents pods
+> from rolling out to the new image. Always pass `--reset-then-reuse-values` or supply your explicit values explicitly
+> during `helm upgrade`.
+
+### Isolated Dev environment example (`zenitcast-dev`)
+
+```sh
+kubectl create namespace zenitcast-dev --dry-run=client -o yaml | kubectl apply -f -
+kubectl label namespace zenitcast-dev \
+  pod-security.kubernetes.io/enforce=restricted \
+  pod-security.kubernetes.io/audit=restricted \
+  pod-security.kubernetes.io/warn=restricted \
+  --overwrite
+helm upgrade --install zenitcast-dev oci://ghcr.io/zenit-hosting-de/charts/zenitcast \
+  --version X.Y.Z -n zenitcast-dev \
+  --set ingress.enabled=true --set ingress.className=nginx --set ingress.nginxAnnotations=true \
+  --set ingress.host=cast-dev.example.org --set ingress.tls.clusterIssuer=letsencrypt-prod \
+  --set publicUrl=https://cast-dev.example.org --set logLevel=debug --set timezone=Europe/Berlin \
+  --wait --timeout 5m
+```
+
 The bundled services are meant for small installations and tests. For production use a managed PostgreSQL (and
 Redis/Valkey) with backups, see [External PostgreSQL and Redis](#external-postgresql-and-redis).
 

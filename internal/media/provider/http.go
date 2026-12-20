@@ -144,7 +144,7 @@ func newGuardedClient(timeout time.Duration, allowPrivate bool, override *http.C
 	}
 	var tr *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-		tr = base.Clone()
+		tr = netguard.CloneTransport(base)
 	} else {
 		tr = &http.Transport{}
 	}

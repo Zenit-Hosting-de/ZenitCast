@@ -8,7 +8,10 @@ test('Discord Bot: ADMIN completes zero-friction setup, connects channels, tests
   page,
   api,
 }, testInfo) => {
-  test.skip(testInfo.project.name === 'mobile', 'Full desktop wizard journey runs on desktop project');
+  test.skip(
+    testInfo.project.name === 'mobile',
+    'Full desktop wizard journey runs on desktop project',
+  );
   const state = await api({ loggedIn: true });
 
   await page.goto('/accounts');
@@ -125,9 +128,7 @@ test('Discord Bot: ADMIN completes zero-friction setup, connects channels, tests
   await expect(wizard.getByText(/Test-Review-Karte gesendet/)).toBeVisible();
 
   await wizard.getByRole('button', { name: 'Slash-Commands (/zenitcast) synchronisieren' }).click();
-  await expect(
-    wizard.getByText(/Slash-Command \/zenitcast global synchronisiert\./),
-  ).toBeVisible();
+  await expect(wizard.getByText(/Slash-Command \/zenitcast global synchronisiert\./)).toBeVisible();
 
   // Confirm no write-only secret leaked into response-driven UI or state.
   const domText = await page.locator('body').innerText();
@@ -140,12 +141,12 @@ test('Discord Bot: ADMIN completes zero-friction setup, connects channels, tests
   expect(state.requests.some((r) => r.method === 'DELETE' && /\/messages\//.test(r.path))).toBe(
     true,
   );
-  expect(state.requests.some((r) => r.method === 'PATCH' && /^\/discord\/bot\/accounts\//.test(r.path))).toBe(
-    true,
-  );
-  expect(state.requests.some((r) => r.method === 'POST' && r.path === '/discord/bot/review/test')).toBe(
-    true,
-  );
+  expect(
+    state.requests.some((r) => r.method === 'PATCH' && /^\/discord\/bot\/accounts\//.test(r.path)),
+  ).toBe(true);
+  expect(
+    state.requests.some((r) => r.method === 'POST' && r.path === '/discord/bot/review/test'),
+  ).toBe(true);
   await checkPage(page, 'Discord Bot Wizard, abgeschlossen mit Extras');
 });
 
@@ -250,7 +251,9 @@ test('Review-Editor: Discord draft renders live Discord preview with embed, badg
   await api({ loggedIn: true, discordBotConfigured: true, discordDraft: true });
 
   await page.goto('/review/draft-discord');
-  await expect(page.getByRole('heading', { level: 1, name: 'Neue Funktion: Zeitslots' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Neue Funktion: Zeitslots' }),
+  ).toBeVisible();
 
   const preview = page.getByTestId('discord-preview');
   await expect(preview).toBeVisible();
@@ -385,4 +388,49 @@ test('Review-Editor: Discord Legacy Webhook preview omits Bot badges and quick o
   await expect(preview.getByTestId('discord-embed')).toBeVisible();
 
   await checkPage(page, 'Review-Editor Discord Legacy Webhook Vorschau');
+});
+
+test('Review-Editor: interactive Discord options persist across save and reload', async ({
+  page,
+  api,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name === 'mobile',
+    'Full interactive options persistence test runs on desktop project',
+  );
+  await api({ loggedIn: true, discordBotConfigured: true, discordDraft: true });
+
+  await page.goto('/review/draft-discord');
+  const preview = page.getByTestId('discord-preview');
+  await expect(preview).toBeVisible();
+
+  await preview.getByTestId('discord-auto-reactions-input').fill('🔥, 🚀');
+  const voucherSelect = preview.getByTestId('discord-voucher-select');
+  if ((await voucherSelect.count()) > 0) {
+    await voucherSelect.selectOption({ index: 1 });
+  } else {
+    await preview.getByTestId('discord-voucher-input').fill('winter-2026');
+  }
+  await preview.getByTestId('discord-help-toggle').click();
+  await preview.getByTestId('discord-feedback-toggle').click();
+
+  await expect(preview.getByTestId('discord-action-row')).toBeVisible();
+  await expect(preview.getByTestId('discord-voucher-button')).toBeVisible();
+  await expect(preview.getByTestId('discord-help-button')).toBeVisible();
+  await expect(preview.getByTestId('discord-feedback-button')).toBeVisible();
+  await expect(preview.getByTestId('discord-reaction-pill')).toHaveCount(2);
+
+  await checkPage(page, 'Review-Editor Discord interaktive Optionen vor Speichern');
+
+  await page.getByRole('button', { name: 'Speichern' }).click();
+  await expect(page.locator('z-toast-outlet').getByText('Entwurf gespeichert')).toBeVisible();
+
+  await page.reload();
+  const reloadedPreview = page.getByTestId('discord-preview');
+  await expect(reloadedPreview).toBeVisible();
+  await expect(reloadedPreview.getByTestId('discord-auto-reactions-input')).toHaveValue('🔥, 🚀');
+  await expect(reloadedPreview.getByTestId('discord-voucher-button')).toBeVisible();
+  await expect(reloadedPreview.getByTestId('discord-help-button')).toBeVisible();
+  await expect(reloadedPreview.getByTestId('discord-feedback-button')).toBeVisible();
+  await expect(reloadedPreview.getByTestId('discord-reaction-pill')).toHaveCount(2);
 });

@@ -237,7 +237,19 @@ function createApiMock(overrides: Partial<ApiMock> = {}): ApiMock {
       })),
     deleteCommunityFaq: vi.fn().mockResolvedValue(undefined),
     communityActivity: vi.fn().mockResolvedValue(sampleActivity),
-    discordBotStatus: vi.fn().mockResolvedValue({ configured: true, connected: true }),
+    discordBotStatus: vi.fn().mockResolvedValue({
+      configured: true,
+      interactionsConfigured: true,
+      guildCount: 2,
+      botUser: { id: 'b-1', username: 'zenitcast', globalName: 'ZenitCast Bot' },
+    }),
+    syncDiscordCommands: vi.fn().mockResolvedValue({
+      ok: true,
+      scope: 'global',
+      commandCount: 9,
+      syncedAt: NOW,
+      message: '9 Befehle registriert',
+    }),
     instagramStatus: vi.fn().mockResolvedValue({ configured: false, connected: false }),
     ...overrides,
   };
@@ -513,5 +525,51 @@ describe('CommunityPage', () => {
 
     expect(hasInlineError || toastedError).toBe(true);
     expect(text).toContain('Community & Interaktion');
+  });
+
+  it('displays Discord bot status and syncs slash commands', async () => {
+    const { fixture, el, api, toast } = await setup();
+
+    expect(el.textContent).toContain('ZenitCast Bot');
+    expect(el.textContent).toContain('Interactions aktiv');
+
+    findButton(el, 'Slash-Commands synchronisieren').click();
+    await settle(fixture);
+    expect(api['syncDiscordCommands']).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalled();
+  });
+
+  it('generates deduplicated unique_pool voucher codes and renders live DM preview', async () => {
+    const { fixture, el } = await setup();
+
+    clickTab(el, 'Gutscheine');
+    await settle(fixture);
+    findButton(el, 'Neuer Gutschein').click();
+    await settle(fixture);
+
+    setSelect(el, '#cm-v-mode', 'unique_pool');
+    await settle(fixture);
+    setField(el, '#cm-v-gen-prefix', 'ZENIT');
+    setField(el, '#cm-v-gen-count', '10');
+    await settle(fixture);
+
+    findButton(el, 'Codes generieren').click();
+    await settle(fixture);
+
+    const poolTextarea = el.querySelector('#cm-v-code-pool') as HTMLTextAreaElement;
+    const lines = poolTextarea.value
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    expect(lines).toHaveLength(10);
+    expect(new Set(lines).size).toBe(10);
+    expect(lines.every((l) => /^ZENIT-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/.test(l))).toBe(true);
+
+    clickTab(el, 'Instagram & DM-Vorlagen');
+    await settle(fixture);
+    const preview = el.querySelector('[aria-label="DM-Vorschau"]') as HTMLElement;
+    expect(preview.textContent).toContain('Alex');
+    expect(preview.textContent).toContain('ZENIT-DEMO-2026');
+    expect(preview.textContent).toContain('10 % Rabatt');
   });
 });

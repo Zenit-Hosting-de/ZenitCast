@@ -56,7 +56,7 @@ func newSourceClient(timeout time.Duration) *http.Client { return newGuardedClie
 // between polls. Connections to an HTTP proxy from the environment are not
 // checked; the proxy resolves the target.
 func newGuardedClient(timeout time.Duration, blockPrivate bool) *http.Client {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := netguard.CloneTransport(http.DefaultTransport.(*http.Transport))
 	netguard.Guard(tr, &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second},
 		func(ap netip.AddrPort) error { return dialGuard(ap, blockPrivate) })
 	return &http.Client{Timeout: timeout, Transport: tr}

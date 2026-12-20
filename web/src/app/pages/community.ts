@@ -9,7 +9,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
   ZBadge,
@@ -360,6 +360,7 @@ function slugify(value: string): string {
   imports: [
     LoadError,
     Loading,
+    RouterLink,
     ZAlert,
     ZBadge,
     ZButton,
@@ -485,6 +486,29 @@ function slugify(value: string): string {
         align-items: center;
         gap: var(--space-3);
       }
+
+      .community-dm-preview {
+        padding: var(--space-4);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--surface-sunken);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-inline-size: var(--measure);
+      }
+
+      .community-generator-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: end;
+        gap: var(--space-3);
+      }
+
+      .community-generator-row > z-field {
+        flex: 1 1 14ch;
+        min-inline-size: 0;
+        max-inline-size: 22ch;
+      }
     `,
   ],
   template: `
@@ -560,6 +584,62 @@ function slugify(value: string): string {
                 </z-panel>
               </section>
             }
+
+            <section aria-label="Discord-Bot-Status">
+              <z-panel title="Discord-Bot-Status" headingLevel="2">
+                <ng-container zPanelActions>
+                  @if (isAdmin() && discordBotStatus()?.configured) {
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="syncingCommands()"
+                      [disabled]="syncingCommands()"
+                      (click)="syncCommands()"
+                    >
+                      <z-icon name="sync" size="sm" />
+                      Slash-Commands synchronisieren
+                    </button>
+                  }
+                  <a zBtn="ghost" size="sm" routerLink="/accounts">Konten öffnen</a>
+                </ng-container>
+                @if (discordBotRes.isLoading() && !discordBotRes.hasValue()) {
+                  <app-loading label="Bot-Status wird geladen" [rows]="1" />
+                } @else if (discordBotStatus(); as bot) {
+                  @if (bot.configured) {
+                    <div class="community-section-head">
+                      <div class="community-chip-bar">
+                        <z-badge status="success" dot>Verbunden</z-badge>
+                        <strong>{{
+                          bot.botUser?.globalName || bot.botUser?.username || 'Discord-Bot'
+                        }}</strong>
+                        @if (bot.guildCount !== undefined) {
+                          <span class="z-subtle">{{ num(bot.guildCount) }} Server</span>
+                        }
+                        <z-badge [status]="bot.interactionsConfigured ? 'info' : 'warning'">
+                          {{
+                            bot.interactionsConfigured ? 'Interactions aktiv' : 'Interactions offen'
+                          }}
+                        </z-badge>
+                      </div>
+                      @if (bot.commandsSyncedAt) {
+                        <span class="z-subtle"
+                          >Zuletzt synchronisiert: {{ dateTime(bot.commandsSyncedAt) }}</span
+                        >
+                      }
+                    </div>
+                  } @else {
+                    <z-alert status="info" icon="info" title="Kein Discord-Bot verbunden">
+                      Verbinde deinen Discord-Bot unter
+                      <a class="community-link" routerLink="/accounts">Konten</a>, um
+                      Slash-Commands, DMs und Auto-Reaktionen live zu nutzen.
+                    </z-alert>
+                  }
+                } @else {
+                  <span class="z-subtle">Bot-Status aktuell nicht abrufbar.</span>
+                }
+              </z-panel>
+            </section>
 
             @if (settingsRes.error()) {
               <app-load-error
@@ -1200,22 +1280,62 @@ function slugify(value: string): string {
                       />
                     </z-field>
                   } @else {
-                    <z-field
-                      label="Code-Pool (ein Code pro Zeile)"
-                      for="cm-v-code-pool"
-                      [hint]="poolLineCountHint()"
-                    >
-                      <textarea
-                        zInput
-                        mono
-                        id="cm-v-code-pool"
-                        rows="5"
-                        autocomplete="off"
-                        [disabled]="savingVoucher()"
-                        [value]="voucherForm().codePoolText"
-                        (input)="patchVoucher('codePoolText', $any($event.target).value)"
-                      ></textarea>
-                    </z-field>
+                    <div class="app-content">
+                      <div class="community-generator-row">
+                        <z-field label="Code-Präfix" for="cm-v-gen-prefix">
+                          <input
+                            zInput
+                            mono
+                            id="cm-v-gen-prefix"
+                            type="text"
+                            maxlength="16"
+                            autocomplete="off"
+                            [disabled]="savingVoucher()"
+                            [value]="poolGenPrefix()"
+                            (input)="poolGenPrefix.set($any($event.target).value)"
+                          />
+                        </z-field>
+                        <z-field label="Anzahl (5–100)" for="cm-v-gen-count">
+                          <input
+                            zInput
+                            mono
+                            id="cm-v-gen-count"
+                            type="number"
+                            min="5"
+                            max="100"
+                            step="1"
+                            [disabled]="savingVoucher()"
+                            [value]="poolGenCount()"
+                            (input)="poolGenCount.set(asInt($any($event.target).value, 20))"
+                          />
+                        </z-field>
+                        <button
+                          zBtn="secondary"
+                          type="button"
+                          [disabled]="savingVoucher()"
+                          (click)="generatePoolCodes()"
+                        >
+                          <z-icon name="add" size="sm" />
+                          Codes generieren
+                        </button>
+                      </div>
+                      <z-field
+                        label="Code-Pool (ein Code pro Zeile)"
+                        for="cm-v-code-pool"
+                        [hint]="poolLineCountHint()"
+                      >
+                        <textarea
+                          zInput
+                          mono
+                          id="cm-v-code-pool"
+                          rows="5"
+                          autocomplete="off"
+                          [disabled]="savingVoucher()"
+                          [value]="voucherForm().codePoolText"
+                          (input)="patchVoucher('codePoolText', $any($event.target).value)"
+                        ></textarea>
+                      </z-field>
+                    </div>
                   }
 
                   <div class="community-grid">
@@ -1435,6 +1555,17 @@ function slugify(value: string): string {
             @if (selectedVoucherForClaims(); as target) {
               <z-panel [title]="'Claims: ' + target.title" headingLevel="2" flush>
                 <ng-container zPanelActions>
+                  @if (claims().length > 0) {
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      (click)="exportClaimsCsv(target)"
+                    >
+                      <z-icon name="download" size="sm" />
+                      Als CSV exportieren
+                    </button>
+                  }
                   <button
                     zBtn="ghost"
                     size="sm"
@@ -1889,6 +2020,62 @@ function slugify(value: string): string {
               vor. Bestehende Verbindungen bleiben vollständig erhalten.
             </z-alert>
 
+            <section aria-label="Discord-Bot-Status">
+              <z-panel title="Discord-Bot-Status" headingLevel="2">
+                <ng-container zPanelActions>
+                  @if (isAdmin() && discordBotStatus()?.configured) {
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="syncingCommands()"
+                      [disabled]="syncingCommands()"
+                      (click)="syncCommands()"
+                    >
+                      <z-icon name="sync" size="sm" />
+                      Slash-Commands synchronisieren
+                    </button>
+                  }
+                  <a zBtn="ghost" size="sm" routerLink="/accounts">Konten öffnen</a>
+                </ng-container>
+                @if (discordBotRes.isLoading() && !discordBotRes.hasValue()) {
+                  <app-loading label="Bot-Status wird geladen" [rows]="1" />
+                } @else if (discordBotStatus(); as bot) {
+                  @if (bot.configured) {
+                    <div class="community-section-head">
+                      <div class="community-chip-bar">
+                        <z-badge status="success" dot>Verbunden</z-badge>
+                        <strong>{{
+                          bot.botUser?.globalName || bot.botUser?.username || 'Discord-Bot'
+                        }}</strong>
+                        @if (bot.guildCount !== undefined) {
+                          <span class="z-subtle">{{ num(bot.guildCount) }} Server</span>
+                        }
+                        <z-badge [status]="bot.interactionsConfigured ? 'info' : 'warning'">
+                          {{
+                            bot.interactionsConfigured ? 'Interactions aktiv' : 'Interactions offen'
+                          }}
+                        </z-badge>
+                      </div>
+                      @if (bot.commandsSyncedAt) {
+                        <span class="z-subtle"
+                          >Zuletzt synchronisiert: {{ dateTime(bot.commandsSyncedAt) }}</span
+                        >
+                      }
+                    </div>
+                  } @else {
+                    <z-alert status="info" icon="info" title="Kein Discord-Bot verbunden">
+                      Verbinde deinen Discord-Bot unter
+                      <a class="community-link" routerLink="/accounts">Konten</a>, um
+                      Slash-Commands, DMs und Auto-Reaktionen live zu nutzen.
+                    </z-alert>
+                  }
+                } @else {
+                  <span class="z-subtle">Bot-Status aktuell nicht abrufbar.</span>
+                }
+              </z-panel>
+            </section>
+
             @if (settingsRes.error()) {
               <app-load-error
                 [error]="settingsRes.error()"
@@ -2071,6 +2258,11 @@ function slugify(value: string): string {
                         ></textarea>
                       </z-field>
                     </div>
+
+                    <div role="region" aria-label="DM-Vorschau" class="app-content">
+                      <span class="z-subtle">Live-Vorschau: {{ activeTemplateLabel() }}</span>
+                      <div class="community-dm-preview">{{ dmPreviewText() }}</div>
+                    </div>
                   </div>
                 </z-panel>
 
@@ -2251,10 +2443,17 @@ export class CommunityPage implements OnInit {
   private readonly dmSupportEl = viewChild<ElementRef<HTMLTextAreaElement>>('dmSupportEl');
 
   protected readonly canEdit = computed(() => this.session.hasRole('ADMIN', 'EDITOR'));
+  protected readonly isAdmin = computed(() => this.session.hasRole('ADMIN'));
   protected readonly tab = signal<CommunityTab>('overview');
   protected readonly placeholders = DM_PLACEHOLDERS;
 
   // Resources
+  protected readonly discordBotRes = resource({
+    loader: ({ abortSignal }) => this.api.discordBotStatus(abortSignal).catch(() => null),
+  });
+  protected readonly discordBotStatus = computed(() => resourceValue(this.discordBotRes) ?? null);
+  protected readonly syncingCommands = signal(false);
+
   protected readonly overviewRes = resource({
     loader: ({ abortSignal }) => this.api.communityOverview(abortSignal),
   });
@@ -2348,6 +2547,29 @@ export class CommunityPage implements OnInit {
   protected readonly activeTemplate = signal<DMTemplateKey>('voucher');
   protected readonly activeTemplateLabel = computed(() => TEMPLATE_LABELS[this.activeTemplate()]);
   protected readonly placeholderAnnouncement = signal('');
+  protected readonly dmPreviewText = computed(() => {
+    const f = this.settingsForm();
+    const raw =
+      this.activeTemplate() === 'voucher'
+        ? f.dmVoucher
+        : this.activeTemplate() === 'faq'
+          ? f.dmFaq
+          : this.activeTemplate() === 'welcome'
+            ? f.dmWelcome
+            : f.dmSupportConfirm;
+    const footer = f.footerText.trim() || 'ZenitCast Community · Zenit-Hosting';
+    return raw
+      .replaceAll('{{user}}', 'Alex')
+      .replaceAll('{{title}}', 'Winter-Aktion 10 %')
+      .replaceAll('{{discount}}', '10 % Rabatt')
+      .replaceAll('{{code}}', 'ZENIT-DEMO-2026')
+      .replaceAll('{{url}}', 'https://zenit-hosting.de/gutschein')
+      .replaceAll('{{footer}}', footer);
+  });
+
+  // Bulk pool code generator state
+  protected readonly poolGenPrefix = signal('ZENIT');
+  protected readonly poolGenCount = signal(20);
 
   // Voucher editor & claims state
   protected readonly voucherEditorOpen = signal(false);
@@ -2925,6 +3147,98 @@ export class CommunityPage implements OnInit {
     } finally {
       this.savingFaq.set(false);
     }
+  }
+
+  protected async syncCommands(): Promise<void> {
+    if (this.syncingCommands() || !this.isAdmin()) {
+      return;
+    }
+    this.syncingCommands.set(true);
+    try {
+      const res = await this.api.syncDiscordCommands();
+      this.toast.success(
+        `${formatNumber(res.commandCount)} Slash-Commands synchronisiert (${res.scope}).`,
+      );
+      this.discordBotRes.reload();
+    } catch (e) {
+      this.toast.error(actionErrorMessage(e));
+    } finally {
+      this.syncingCommands.set(false);
+    }
+  }
+
+  protected generatePoolCodes(): void {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const rawPrefix = this.poolGenPrefix()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 16);
+    const prefix = rawPrefix || 'ZENIT';
+    const count = Math.min(100, Math.max(5, Math.trunc(this.poolGenCount() || 20)));
+    const existing = splitLines(this.voucherForm().codePoolText);
+    const seen = new Set(existing.map((c) => c.toUpperCase()));
+    const added: string[] = [];
+    const bytes = new Uint8Array(8);
+    let attempts = 0;
+    while (added.length < count && attempts < count * 5) {
+      attempts++;
+      globalThis.crypto.getRandomValues(bytes);
+      let part = '';
+      for (let i = 0; i < 8; i++) {
+        if (i === 4) {
+          part += '-';
+        }
+        part += alphabet[bytes[i] % alphabet.length];
+      }
+      const code = `${prefix}-${part}`;
+      if (!seen.has(code)) {
+        seen.add(code);
+        added.push(code);
+      }
+    }
+    this.patchVoucher('codePoolText', [...existing, ...added].join('\n'));
+    this.toast.success(`${formatNumber(added.length)} Codes zum Pool hinzugefügt.`);
+  }
+
+  protected exportClaimsCsv(voucher: CommunityVoucher): void {
+    const escapeCell = (value: string): string => {
+      const neutralized = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+      return `"${neutralized.replaceAll('"', '""')}"`;
+    };
+    const header = [
+      'Zeit',
+      'Gutschein-Slug',
+      'Plattform',
+      'Benutzername',
+      'Externe ID',
+      'Code',
+      'DM gesendet',
+      'Ephemeral-Fallback',
+    ];
+    const rows = this.claims().map((c) =>
+      [
+        c.createdAt,
+        c.voucherSlug,
+        c.platform,
+        c.username || '',
+        c.externalUserId,
+        c.codeIssued,
+        c.dmSent ? 'ja' : 'nein',
+        c.dmFallback ? 'ja' : 'nein',
+      ]
+        .map(escapeCell)
+        .join(','),
+    );
+    const csv = `\uFEFF${[header.map(escapeCell).join(','), ...rows].join('\r\n')}\r\n`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `claims-${voucher.slug || 'export'}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   }
 
   protected confirmDeleteFaq(f: CommunityFAQ): void {

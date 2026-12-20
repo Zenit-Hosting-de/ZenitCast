@@ -186,8 +186,23 @@ func Guard(tr *http.Transport, dialer *net.Dialer, check func(netip.AddrPort) er
 	tr.DialTLS = nil
 	tr.DialTLSContext = nil
 	tr.DialContext = guarded.DialContext
+	// The outer transport delegates all http/https requests to rt below.
+	// Clearing ForceAttemptHTTP2 and setting a non-nil empty TLSNextProto
+	// prevents net/http's onceSetNextProtoDefaults from attempting to register
+	// its default HTTP/2 "https" protocol and logging
+	// "Error enabling Transport HTTP/2 support: protocol https already registered".
+	// direct and proxied keep the caller's HTTP/2 settings.
+	tr.ForceAttemptHTTP2 = false
+	tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	tr.RegisterProtocol("http", rt)
 	tr.RegisterProtocol("https", rt)
+}
+
+// CloneTransport copies t's exported settings without calling t.Clone(), which
+// would initialize t's default HTTP/2 altProto entry for "https" and prevent
+// RegisterProtocol("https", ...) inside Guard from succeeding without errors.
+func CloneTransport(t *http.Transport) *http.Transport {
+	return cloneTransport(t)
 }
 
 // cloneTransport copies t's exported settings without calling t.Clone(), which
