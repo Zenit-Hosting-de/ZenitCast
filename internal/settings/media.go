@@ -197,26 +197,37 @@ func OptimalMediaConfig() MediaConfig {
 	return MediaConfig{
 		Providers: map[string]MediaProviderConfig{
 			"openart": {
-				Enabled:        false,
-				BaseURL:        "https://api.openart.ai/v1",
-				TimeoutSeconds: 300,
+				Enabled:           false,
+				BaseURL:           "https://api.openart.ai/v1",
+				DefaultImageModel: "flux-3-pro",
+				DefaultVideoModel: "kling-4.5-preview",
+				TimeoutSeconds:    300,
 			},
 			"gemini": {
 				Enabled:           false,
 				BaseURL:           "https://generativelanguage.googleapis.com/v1beta",
-				DefaultImageModel: "gemini-2.5-flash-image",
+				DefaultImageModel: "gemini-nano-banana-3",
 				DefaultVideoModel: "veo-3.1-generate-preview",
 				TimeoutSeconds:    300,
 			},
+			"antigravity": {
+				Enabled:           false,
+				DefaultImageModel: "auto",
+				TimeoutSeconds:    240,
+				AllowPrivate:      false,
+			},
 			"openai": {
-				Enabled:        false,
-				BaseURL:        "https://api.openai.com/v1",
-				TimeoutSeconds: 180,
+				Enabled:           false,
+				BaseURL:           "https://api.openai.com/v1",
+				DefaultImageModel: "gpt-image-2.6-sunburst",
+				DefaultAudioModel: "gpt-realtime-2.1-mini",
+				TimeoutSeconds:    180,
 			},
 			"elevenlabs": {
-				Enabled:        false,
-				BaseURL:        "https://api.elevenlabs.io/v1",
-				TimeoutSeconds: 120,
+				Enabled:           false,
+				BaseURL:           "https://api.elevenlabs.io/v1",
+				DefaultAudioModel: "eleven_v3",
+				TimeoutSeconds:    120,
 			},
 			"custom": {
 				Enabled:        false,
@@ -225,7 +236,7 @@ func OptimalMediaConfig() MediaConfig {
 		},
 		MCPServers: []MCPServerConfig{},
 		Routing: MediaRoutingConfig{
-			Image:        []string{"gemini", "openai", "openart"},
+			Image:        []string{"gemini", "antigravity", "openai", "openart"},
 			Video:        []string{"gemini", "openart", "openai"},
 			ImageToVideo: []string{"openart", "gemini"},
 			AudioTTS:     []string{"elevenlabs", "openai"},

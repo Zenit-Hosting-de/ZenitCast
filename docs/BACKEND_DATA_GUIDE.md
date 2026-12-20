@@ -10,7 +10,7 @@ Dieser Leitfaden ist die **praxisnahe Copy-Paste-Referenz für alle Daten, Zugan
 
 1. [Pflicht-Infrastruktur (Env / Secrets)](#1-pflicht-infrastruktur-env--secrets)
 2. [Instagram / Meta Graph API (Posting, Insights & Stil-Import)](#2-instagram--meta-graph-api-posting-insights--stil-import)
-3. [Google Flow (Nano Banana & Veo 2/3/3.1) — Ein Google-Konto](#3-google-flow-nano-banana--veo-2331--ein-google-konto)
+3. [Google Flow (Nano Banana & Veo 3.1 / Gemini Omni) — Ein Google-Konto](#3-google-flow-nano-banana--veo-31--gemini-omni--ein-google-konto)
 4. [S3 Object Storage & 60-Tage-Aufbewahrung](#4-s3-object-storage--60-tage-aufbewahrung)
 5. [Optionale Provider & MCP-Server](#5-optionale-provider--mcp-server)
 6. [Täglicher Autopilot & Optimal-Standardwerte](#6-täglicher-autopilot--optimal-standardwerte)
@@ -96,13 +96,13 @@ pages_show_list,pages_read_engagement,pages_manage_posts,read_insights,instagram
 > - Instagram erlaubt **keine reinen Textposts** und benötigt zum Veröffentlichen eine **öffentlich erreichbare `https://`-Medien-URL** (max. **50 API-Posts pro 24 h**).
 > - Für Konten außerhalb deiner eigenen App-Rollen (Admin/Tester/Entwickler) ist ein **Meta App Review** für die genannten Scopes erforderlich.
 > - **Alternativen für den Stil-Import:** Falls noch kein Instagram-Konto verbunden ist, unterstützt `/studio` auch **Bluesky**, **Mastodon** sowie den **manuellen Stil-Import** über bis zu 25 Beispiel-Captions (`manualCaptions`) und Stil-Notizen (`styleNotes`).
-> - **Stil-Import 2.0 (Vision-KI & Format-Metadaten):** `GET /api/media/style` meldet über `visionReady` und `visionProvider`, ob eine Vision-KI aktiv ist. Bei `POST /api/media/style/import` (`useVision`, Standard `true`) liest ZenitCast zusätzlich Instagram-Karussell-Slides (`slideCount`) und Reel-Metadaten (`isReel`, `aspectRatio`) aus und analysiert Bilder automatisch über **Gemini API-Key**, **Google OAuth (Vertex AI)** oder **OpenAI `gpt-4o-mini`** (mit automatischem Fallback auf die lokale Pure-Go-Layout-Analyse). Das Profil umfasst u. a. `colorRoles`, `layoutPattern`, `graphicStyle`, `typographyStyle`, `textOverlayStyle`, `backgroundStyle`, `videoStyle`, `visualElements`, `imagePromptGuide`, `videoPromptGuide` sowie `imageCount`/`videoCount`/`carouselCount` und die Audit-Felder `visionAnalyzedImages` und `visionProvider`. Diese Felder fließen direkt in `defaults/prompts/media_prompt.txt` und den `autopilotPlanner` ein.
+> - **Stil-Import 2.0 (Vision-KI & Format-Metadaten):** `GET /api/media/style` meldet über `visionReady` und `visionProvider`, ob eine Vision-KI aktiv ist. Bei `POST /api/media/style/import` (`useVision`, Standard `true`) liest ZenitCast zusätzlich Instagram-Karussell-Slides (`slideCount`) und Reel-Metadaten (`isReel`, `aspectRatio`) aus und analysiert Bilder automatisch über **Gemini `gemini-3-flash-preview` (API-Key oder Google OAuth Vertex AI)** oder **OpenAI `gpt-5-mini`** (mit automatischem Fallback auf die lokale Pure-Go-Layout-Analyse). Das Profil umfasst u. a. `colorRoles`, `layoutPattern`, `graphicStyle`, `typographyStyle`, `textOverlayStyle`, `backgroundStyle`, `videoStyle`, `visualElements`, `imagePromptGuide`, `videoPromptGuide` sowie `imageCount`/`videoCount`/`carouselCount` und die Audit-Felder `visionAnalyzedImages` und `visionProvider`. Diese Felder fließen direkt in `defaults/prompts/media_prompt.txt` und den `autopilotPlanner` ein.
 
 ---
 
-## 3. Google Flow (Nano Banana & Veo 2/3/3.1) — Ein Google-Konto
+## 3. Google Flow (Nano Banana & Veo 3.1 / Gemini Omni) — Ein Google-Konto
 
-Über den offiziellen **Google OAuth 2.0 (Authorization Code + PKCE S256) / Gemini API / Vertex AI**-Stack versorgt **ein einziges Google-Konto** sowohl die Bildgenerierung (**Nano Banana**) als auch die Videogenerierung / Image-to-Video (**Veo 2/3/3.1**).
+Über den offiziellen **Google OAuth 2.0 (Authorization Code + PKCE S256) / Gemini API / Vertex AI**-Stack versorgt **ein einziges Google-Konto** sowohl die Bildgenerierung (**Nano Banana**) als auch die Videogenerierung / Image-to-Video (**Veo 3.1 / Gemini Omni**). In der 2-Stufen-Pipeline **Reel & Flow** (`POST /api/drafts/{id}/media/google-flow`) lässt sich zusätzlich **`keyframeProvider: "antigravity"`** mit Veo 3.1 oder Kling 4.5 kombinieren (inkl. gemeinsamer Fotorealismus-/Reel-Cinematic-Preset-Engine `visualPreset` und `reelMode: true` für `9:16`).
 
 Quelle im Code: `internal/media/provider/google_oauth.go` (`DefaultGoogleOAuthScopes`), `internal/web/handlers_google_flow.go`.
 
@@ -133,8 +133,8 @@ Beispiel: `https://cast.deine-domain.de/api/media/google/oauth/callback`
 | **AI Studio API-Key (Fallback)** | Alternative zu OAuth | [Google AI Studio](https://aistudio.google.com/) → *API keys* | **UI:** `/media-ai` → Provider `gemini` · **API:** `PUT /api/media/providers/gemini/key` · **Vault:** `media.provider` / `gemini` | Einfacher Fallback über Header `x-goog-api-key`, falls kein OAuth-Client angelegt wird. | Nur nutzen, wenn kein OAuth gewünscht ist |
 | **`gcpProjectId` (Vertex AI)** | Optional | Google Cloud Console → *Projekt-ID* (Format: `^[a-z][a-z0-9-]{4,29}$`) | **UI:** `/studio` (Optimal-Konfiguration) oder `/media-ai` · **Konfig:** `media.providers.gemini.gcpProjectId` | Wenn gesetzt (zusammen mit OAuth-Token), routet ZenitCast Aufrufe automatisch über **Vertex AI** statt über die Gemini API. | Leer lassen für Gemini API; sonst deine Projekt-ID |
 | **`gcpLocation` (Vertex AI)** | Optional | Google Cloud Console → unterstützte Vertex-AI-Region | **UI:** `/studio` oder `/media-ai` · **Konfig:** `media.providers.gemini.gcpLocation` | Bestimmt den regionalen Vertex-AI-Host (`https://<gcpLocation>-aiplatform.googleapis.com`). | Leer (Fallback `us-central1`) oder `europe-west4` |
-| **`defaultImageModel`** | Nein | Preset-Auswahl: `gemini-2.5-flash-image`, `gemini-3-pro-image-preview`, `gemini-nano-banana-3`, `imagen-3.0-generate-002` | **UI:** `/studio` → **Optimal-Konfiguration** · **Konfig:** `media.providers.gemini.defaultImageModel` | Standard-Modell für Text-to-Image und Stufe 1 (Keyframe) der Google-Flow-Pipeline. | `gemini-2.5-flash-image` |
-| **`defaultVideoModel`** | Nein | Preset-Auswahl: `veo-3.1-generate-preview`, `veo-3.0-generate-001`, `veo-2.0-generate-001` | **UI:** `/studio` → **Optimal-Konfiguration** · **Konfig:** `media.providers.gemini.defaultVideoModel` | Standard-Modell für Text-to-Video und Stufe 2 (Image-to-Video) der Google-Flow-Pipeline. | `veo-3.1-generate-preview` |
+| **`defaultImageModel`** | Nein | Preset-Auswahl: `gemini-nano-banana-3`, `gemini-3-pro-image`, `gemini-3.1-flash-image` | **UI:** `/studio` → **Optimal-Konfiguration** · **Konfig:** `media.providers.gemini.defaultImageModel` | Standard-Modell für Text-to-Image und Stufe 1 (Keyframe) der Reel-&-Flow-Pipeline. Veraltete Legacy-IDs werden automatisch auf moderne Modelle hochgestuft. | `gemini-nano-banana-3` |
+| **`defaultVideoModel`** | Nein | Preset-Auswahl: `veo-3.1-generate-preview`, `veo-3.1-fast-generate-preview`, `gemini-omni-1.2-flash` | **UI:** `/studio` → **Optimal-Konfiguration** · **Konfig:** `media.providers.gemini.defaultVideoModel` | Standard-Modell für Text-to-Video und Stufe 2 (Image-to-Video) der Reel-&-Flow-Pipeline. | `veo-3.1-generate-preview` |
 
 > **Erforderliche APIs in Google Cloud:** Aktiviere im Projekt die **Generative Language API** und — falls du `gcpProjectId` für Vertex-AI-Routing setzt — zusätzlich die **Vertex AI API**. Nach erfolgreichem Google-Flow-OAuth-Login wird `providers.gemini.enabled` automatisch auf `true` gesetzt (nicht-fatal, falls das Konfigurations-Update fehlschlägt).
 
@@ -198,10 +198,18 @@ Quelle im Code: `internal/settings/media.go`, `internal/web/vault.go`.
 
 | Provider-ID | Zweck | Standard-`baseUrl` | Timeout | API-Key Vault-Scope (`PUT /api/media/providers/{id}/key`) | Optimal-Standard |
 |---|---|---|---|---|---|
-| `openart` | Bild (`flux-1.1-pro`, `sdxl`), Video (`kling-1.6`, `runway-gen3`), Image-to-Video | `https://api.openart.ai/v1` | `300 s` | `media.provider` / `openart` | `enabled: false` (nur bei Bedarf) |
-| `openai` | Bild (`gpt-image-1`, `dall-e-3`), Video (`sora-2`), Audio TTS (`gpt-4o-mini-tts`) & **kompatible Gateways** (LiteLLM, OpenRouter, fal.ai-Proxy) | `https://api.openai.com/v1` | `180 s` | `media.provider` / `openai` | `enabled: false` (Basis-URL frei überschreibbar) |
-| `elevenlabs` | Audio TTS (`eleven_multilingual_v2`), SFX (`/v1/sound-generation`), Live-Stimmenliste (`/v1/voices`) | `https://api.elevenlabs.io/v1` | `120 s` | `media.provider` / `elevenlabs` | `enabled: false` (nur wenn Audio gewünscht) |
+| `openart` | Bild (`flux-3-pro`), Video (`kling-4.5-preview`), Image-to-Video | `https://api.openart.ai/v1` | `300 s` | `media.provider` / `openart` | `enabled: false` (nur bei Bedarf) |
+| `openai` | Bild (`gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`), Audio TTS (`gpt-realtime-2.1-mini`), Vision (`gpt-5-mini`) & **kompatible Gateways** (LiteLLM, OpenRouter, fal.ai-Proxy) | `https://api.openai.com/v1` | `180 s` | `media.provider` / `openai` | `enabled: false` (Basis-URL frei überschreibbar) |
+| `elevenlabs` | Audio TTS (`eleven_v3`, `eleven_v4`, `eleven_flash_v2_5`), SFX (`/v1/sound-generation`), Live-Stimmenliste (`/v1/voices`) | `https://api.elevenlabs.io/v1` | `120 s` | `media.provider` / `elevenlabs` | `enabled: false` (nur wenn Audio gewünscht) |
+| `antigravity` | Bildgenerierung über installierte `agy`-CLI (`auto`, `gemini-4-neon-high`, `gemini-4-carbon-high`, `gemini-helium-high`, `gemini-4-hydrogen-high`) — auch als `keyframeProvider: "antigravity"` in Reel & Flow | *(CLI auf Worker/Host)* | `240 s` | **Kein Vault-Secret** (CLI-Login unter `/llm`, geteiltes `/data/cli-home`) | `enabled: false`, `defaultImageModel: "auto"` |
 | `custom` | Self-Hosted / ComfyUI / HTTP-Webhook (`/generate/image`, `/generate/video`, `/generate/audio`) | *(eigene URL)* | `120 s` | `media.provider` / `custom` | `enabled: false`; `allowPrivate: true` nur für LAN-Hosts |
+
+#### Antigravity CLI (`agy`) Bildgenerierung
+
+- **Kein API-Key / kein Vault-Secret nötig:** Nutzt die installierte `agy`-CLI (`image-generator` Subagent / Nano Banana) und die bestehende CLI-Anmeldung.
+- **Installation & Login:** Direkt über **`/llm`** in der Web-UI installieren und anmelden. `PUT`/`DELETE /api/media/providers/antigravity/key` werden mit HTTP `400` abgelehnt.
+- **Geteiltes Auth-Verzeichnis:** Im Split-/Kubernetes-Betrieb liegt die CLI-Authentifizierung unter **`/data/cli-home`** auf dem Worker-PVC; `app` leitet Bildaufträge (`CmdMediaImage`) und Prüfungen (`CmdProbe`) über Redis an den `worker` weiter.
+- **Sicherer Standard:** `defaultImageModel: "auto"` lässt `--model` weg; `--dangerously-skip-permissions` wird niemals gesetzt. Jede Ausführung läuft isoliert in einem `0700`-Sandbox-Verzeichnis mit `16 MiB`-Limit, Magic-Byte-Prüfung und automatischer Bereinigung.
 
 > **Hinweis zu fal.ai:** In `OptimalMediaConfig()` ist `fal` kein eigener Adapter; nutze ein OpenAI-kompatibles Gateway (`openai` mit angepasster `baseUrl`), einen `custom`-Webhook oder einen MCP-Server. Der Vault-Endpunkt `/api/media/providers/{id}/key` nimmt API-Keys immer write-only entgegen.
 > **Live-Test & Schnellschalter:** Alle Provider lassen sich über `POST /api/media/providers/{id}/test` (`ADMIN`-only) live auf Erreichbarkeit und Authentifizierung prüfen (`{ provider, ok, authMode?, latencyMs, message, models? }`, ohne Geheimnisse/Tokens auszugeben). Auf `/media-ai` und `/studio` stehen zudem direkte Aktivieren/Deaktivieren-Schalter pro Provider bereit (`ADMIN`-only).
@@ -226,10 +234,10 @@ Alle Werte stammen 1:1 aus `settings.OptimalMediaConfig()` (`internal/settings/m
 
 | Bereich | Feld | Optimal-Standard | Warum ist dieser Wert optimal? |
 |---|---|---|---|
-| **Google Flow** | `providers.gemini.defaultImageModel` | `gemini-2.5-flash-image` | Schnelles, hochwertiges Nano-Banana-Standardmodell für Feed-Bilder & Keyframes. |
+| **Google Flow** | `providers.gemini.defaultImageModel` | `gemini-nano-banana-3` | Schnelles, modernes Nano-Banana-Standardmodell für fotorealistische Feed-Bilder & Keyframes (Legacy-IDs werden automatisch aktualisiert). |
 | **Google Flow** | `providers.gemini.defaultVideoModel` | `veo-3.1-generate-preview` | Aktuellstes Veo-Modell mit optionalem nativem Audio für Image-to-Video. |
 | **Google Flow** | `providers.gemini.timeoutSeconds` | `300` | Ausreichend Puffer für asynchrone Veo-Video-Jobs. |
-| **Routing** | `routing.image` | `["gemini", "openai", "openart"]` | Nutzt zuerst Google Flow; fällt bei Bedarf automatisch auf OpenAI/OpenArt zurück. |
+| **Routing** | `routing.image` | `["gemini", "antigravity", "openai", "openart"]` | Nutzt zuerst Google Flow; fällt bei Bedarf automatisch auf Antigravity CLI (`agy`), OpenAI oder OpenArt zurück. |
 | **Routing** | `routing.video` | `["gemini", "openart", "openai"]` | Veo primär, OpenArt/OpenAI als Fallback. |
 | **Routing** | `routing.imageToVideo` | `["openart", "gemini"]` | Bewährte Reihenfolge für Animation bestehender Bilder. |
 | **Routing** | `routing.audioTts` / `Sfx` / `Music` | `["elevenlabs", "openai"]` / `["elevenlabs"]` / `["elevenlabs"]` | Beste Sprach- und SFX-Qualität, nur aktiv wenn Audio angefordert wird. |
@@ -285,7 +293,7 @@ Dieses Beispiel spiegelt exakt `OptimalMediaConfig()` wider (ohne Geheimnisse, d
     "gemini": {
       "enabled": false,
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
-      "defaultImageModel": "gemini-2.5-flash-image",
+      "defaultImageModel": "gemini-nano-banana-3",
       "defaultVideoModel": "veo-3.1-generate-preview",
       "timeoutSeconds": 300
     },
@@ -299,6 +307,12 @@ Dieses Beispiel spiegelt exakt `OptimalMediaConfig()` wider (ohne Geheimnisse, d
       "baseUrl": "https://api.elevenlabs.io/v1",
       "timeoutSeconds": 120
     },
+    "antigravity": {
+      "enabled": false,
+      "defaultImageModel": "auto",
+      "timeoutSeconds": 240,
+      "allowPrivate": false
+    },
     "custom": {
       "enabled": false,
       "timeoutSeconds": 120
@@ -306,7 +320,7 @@ Dieses Beispiel spiegelt exakt `OptimalMediaConfig()` wider (ohne Geheimnisse, d
   },
   "mcpServers": [],
   "routing": {
-    "image": ["gemini", "openai", "openart"],
+    "image": ["gemini", "antigravity", "openai", "openart"],
     "video": ["gemini", "openart", "openai"],
     "imageToVideo": ["openart", "gemini"],
     "audioTts": ["elevenlabs", "openai"],

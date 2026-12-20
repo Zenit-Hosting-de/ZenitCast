@@ -285,6 +285,7 @@ export interface PlatformDraft {
   hashtags: string[];
   linkUrl: string;
   media?: unknown;
+  options?: DiscordDraftOptionsWrapper | Record<string, unknown>;
   status: DraftStatus;
   version: number;
   approvedVersion?: number;
@@ -356,6 +357,7 @@ export interface DraftPatch {
   hashtags?: string[];
   linkUrl?: string;
   accountId?: string;
+  options?: Record<string, unknown>;
   /** Version the edit is based on; the server answers 409 if the draft changed meanwhile. */
   version?: number;
 }
@@ -657,12 +659,15 @@ export interface MediaProviderTestResult {
   models?: string[];
 }
 
+export type MediaProviderAuthType = 'api-key' | 'oauth' | 'cli' | 'none';
+
 /** Direct media generation provider metadata from GET /api/media/capabilities. */
 export interface MediaProviderInfo {
   id: string;
   displayName: string;
   enabled: boolean;
   configured: boolean;
+  authType?: MediaProviderAuthType;
   kinds: MediaKind[];
   models?: string[] | Record<string, string[]>;
   aspectRatios?: string[];
@@ -994,6 +999,15 @@ export interface GoogleOAuthClientResponse {
   redirectUri: string;
 }
 
+export type VisualRealismPreset =
+  | ''
+  | 'none'
+  | 'photorealistic'
+  | 'reel-cinematic'
+  | 'editorial'
+  | 'product-studio'
+  | 'social-graphic';
+
 /** 1-click Nano Banana → Veo pipeline request (POST /api/drafts/{id}/media/google-flow). */
 export interface GoogleFlowRequest {
   imagePrompt: string;
@@ -1002,6 +1016,10 @@ export interface GoogleFlowRequest {
   altText?: string;
   imageModel?: string;
   videoModel?: string;
+  keyframeProvider?: string;
+  videoProvider?: string;
+  visualPreset?: VisualRealismPreset;
+  reelMode?: boolean;
   aspectRatio?: string;
   durationSeconds?: number;
   generateAudio?: boolean;
@@ -1470,4 +1488,208 @@ export interface PollAllSourcesResult {
   failed: number;
   newItems: number;
   results: PollAllSourceItem[];
+}
+
+export interface DiscordPostOptions {
+  useEmbed?: boolean;
+  ctaLabel?: string;
+  threadTitle?: string;
+  autoThread?: boolean;
+  forumTagIds?: string[];
+  autoReactions?: string[];
+  voucherSlug?: string;
+  showHelpButton?: boolean;
+  showFeedbackButton?: boolean;
+}
+
+export interface DiscordDraftOptionsWrapper {
+  discord?: DiscordPostOptions;
+  [key: string]: unknown;
+}
+
+export type VoucherCodeMode = 'shared' | 'unique_pool';
+
+/** Redeemable voucher campaign exposed to community channels (internal/domain.CommunityVoucher). */
+export interface CommunityVoucher {
+  id: string;
+  slug: string;
+  title: string;
+  description?: string;
+  codeMode: VoucherCodeMode;
+  sharedCode?: string;
+  codePool?: string[];
+  discountLabel: string;
+  redeemUrl?: string;
+  maxClaims: number;
+  claimedCount: number;
+  perUserLimit: number;
+  cooldownSeconds: number;
+  startsAt?: string;
+  endsAt?: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CommunityVoucherInput {
+  slug: string;
+  title: string;
+  description?: string;
+  codeMode: VoucherCodeMode;
+  sharedCode?: string;
+  codePool?: string[];
+  discountLabel: string;
+  redeemUrl?: string;
+  maxClaims?: number;
+  perUserLimit?: number;
+  cooldownSeconds?: number;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  active?: boolean;
+}
+
+/** Single voucher claim issued to a community user (internal/domain.CommunityVoucherClaim). */
+export interface CommunityVoucherClaim {
+  id: string;
+  voucherId: string;
+  voucherSlug: string;
+  platform: string;
+  externalUserId: string;
+  username: string;
+  codeIssued: string;
+  dmSent: boolean;
+  dmFallback: boolean;
+  createdAt: string;
+}
+
+/** Interactive FAQ entry for slash commands, buttons or keywords (internal/domain.CommunityFAQ). */
+export interface CommunityFAQ {
+  id: string;
+  slug: string;
+  topic: string;
+  question: string;
+  answer: string;
+  keywords: string[];
+  actionLabel: string;
+  actionUrl: string;
+  priority: number;
+  active: boolean;
+  hitCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CommunityFAQInput {
+  slug: string;
+  topic: string;
+  question: string;
+  answer: string;
+  keywords?: string[];
+  actionLabel?: string;
+  actionUrl?: string;
+  priority?: number;
+  active?: boolean;
+}
+
+/** Recorded community interaction (internal/domain.CommunityInteractionLog). */
+export interface CommunityInteractionLog {
+  id: string;
+  platform: string;
+  kind: string;
+  action: string;
+  externalUserId: string;
+  username: string;
+  channelId: string;
+  refId: string;
+  outcome: string;
+  detail: string;
+  latencyMs: number;
+  createdAt: string;
+}
+
+/** Filter parameters for community activity logs. */
+export interface CommunityActivityFilter {
+  platform?: string;
+  kind?: string;
+  limit?: number;
+}
+
+/** Aggregated metrics and recent activity for the community hub (internal/domain.CommunityOverview). */
+export interface CommunityOverview {
+  vouchersTotal: number;
+  vouchersActive: number;
+  totalClaims: number;
+  claims24h: number;
+  faqsActive: number;
+  interactions24h: number;
+  dmSuccessRate: number;
+  recentActivity: CommunityInteractionLog[];
+}
+
+/** Discord community interaction settings (internal/settings.CommunityDiscordConfig). */
+export interface CommunityDiscordConfig {
+  enabled: boolean;
+  autoReactionsDefault: string[];
+  autoThreadDefault: boolean;
+  showHelpButtonDefault: boolean;
+  showFeedbackButtonDefault: boolean;
+  defaultVoucherSlug: string;
+  helpIntro: string;
+  tariffsIntro: string;
+  publicCommandsEnabled: boolean;
+  perUserCooldownSeconds: number;
+  dmFallbackEphemeral: boolean;
+  footerText: string;
+}
+
+/** Opt-in Instagram comment-keyword triggers and DM notices (internal/settings.CommunityInstagramConfig). */
+export interface CommunityInstagramConfig {
+  enabled: boolean;
+  autoReplyEnabled: boolean;
+  commentKeywords: string[];
+  dmIntro: string;
+  optInNotice: string;
+}
+
+/** German DM message templates (internal/settings.CommunityDMTemplateConfig). */
+export interface CommunityDMTemplateConfig {
+  voucher: string;
+  faq: string;
+  welcome: string;
+  supportConfirm: string;
+}
+
+/** Support ticket formatting and escalation defaults (internal/settings.CommunitySupportConfig). */
+export interface CommunitySupportConfig {
+  escalationChannelId: string;
+  ticketPrefix: string;
+  responseSla: string;
+  supportUrl: string;
+  includeLiveContext: boolean;
+  includeBrandProducts: boolean;
+}
+
+/** Community configuration document (internal/settings.CommunityConfig). */
+export interface CommunityConfig {
+  enabled: boolean;
+  welcomeDmTemplate: string;
+  discord: CommunityDiscordConfig;
+  instagram: CommunityInstagramConfig;
+  dmTemplates: CommunityDMTemplateConfig;
+  support: CommunitySupportConfig;
+}
+
+/** Answer of GET /api/community/settings and PUT /api/community/settings. */
+export interface CommunitySettingsResponse {
+  data: CommunityConfig;
+  version: number;
+}
+
+export interface CommunityDiscordDMTestResult {
+  ok: boolean;
+}
+
+export interface CommunityDiscordReactTestResult {
+  ok: boolean;
+  applied: string[];
 }

@@ -18,6 +18,18 @@ import {
   Campaign,
   CampaignInput,
   CampaignReport,
+  CommunityActivityFilter,
+  CommunityConfig,
+  CommunityDiscordDMTestResult,
+  CommunityDiscordReactTestResult,
+  CommunityFAQ,
+  CommunityFAQInput,
+  CommunityInteractionLog,
+  CommunityOverview,
+  CommunitySettingsResponse,
+  CommunityVoucher,
+  CommunityVoucherClaim,
+  CommunityVoucherInput,
   ConfigDocument,
   ConfigExport,
   ConfigHistoryEntry,
@@ -311,7 +323,10 @@ export class Api {
   draft(id: string, signal?: AbortSignal): Promise<DraftDetail> {
     return this.http.get(`/drafts/${enc(id)}`, { signal });
   }
-  updateDraft(id: string, patch: DraftPatch): Promise<PlatformDraft> {
+  updateDraft(
+    id: string,
+    patch: DraftPatch & { options?: Record<string, unknown> },
+  ): Promise<PlatformDraft> {
     return this.http.patch(`/drafts/${enc(id)}`, patch);
   }
   submitDraft(id: string): Promise<PlatformDraft> {
@@ -322,8 +337,7 @@ export class Api {
     return this.http.post(`/drafts/${enc(id)}/approve`, { comment, version });
   }
   bulkApproveDrafts(ids: string[], versions?: Record<string, number>): Promise<BulkApproveResult> {
-    const body =
-      versions && Object.keys(versions).length > 0 ? { ids, versions } : { ids };
+    const body = versions && Object.keys(versions).length > 0 ? { ids, versions } : { ids };
     return this.http.post('/drafts/bulk-approve', body);
   }
   /** Rejects a draft; with version, only if it is still at that version (else 409). */
@@ -661,6 +675,100 @@ export class Api {
   }
   autopilotRuns(limit = 20, signal?: AbortSignal): Promise<{ items: AutopilotRun[] }> {
     return this.http.get('/autopilot/runs', { query: { limit }, signal });
+  }
+
+  // Community & interaction hub
+  communityOverview(signal?: AbortSignal): Promise<CommunityOverview> {
+    return this.http.get('/community/overview', { signal });
+  }
+  communityVouchers(activeOnly?: boolean, signal?: AbortSignal): Promise<CommunityVoucher[]> {
+    return this.http
+      .get<CommunityVoucher[] | { items: CommunityVoucher[] }>('/community/vouchers', {
+        query: activeOnly === undefined ? undefined : { activeOnly },
+        signal,
+      })
+      .then((r) => (Array.isArray(r) ? r : (r.items ?? [])));
+  }
+  createCommunityVoucher(payload: CommunityVoucherInput): Promise<CommunityVoucher> {
+    return this.http.post('/community/vouchers', payload);
+  }
+  updateCommunityVoucher(
+    id: string,
+    payload: Partial<CommunityVoucherInput>,
+  ): Promise<CommunityVoucher> {
+    return this.http.put(`/community/vouchers/${enc(id)}`, payload);
+  }
+  deleteCommunityVoucher(id: string): Promise<void> {
+    return this.http.delete(`/community/vouchers/${enc(id)}`);
+  }
+  communityVoucherClaims(
+    id: string,
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<CommunityVoucherClaim[]> {
+    return this.http
+      .get<CommunityVoucherClaim[] | { items: CommunityVoucherClaim[] }>(
+        `/community/vouchers/${enc(id)}/claims`,
+        {
+          query: limit === undefined ? undefined : { limit },
+          signal,
+        },
+      )
+      .then((r) => (Array.isArray(r) ? r : (r.items ?? [])));
+  }
+  communityFaqs(activeOnly?: boolean, signal?: AbortSignal): Promise<CommunityFAQ[]> {
+    return this.http
+      .get<CommunityFAQ[] | { items: CommunityFAQ[] }>('/community/faqs', {
+        query: activeOnly === undefined ? undefined : { activeOnly },
+        signal,
+      })
+      .then((r) => (Array.isArray(r) ? r : (r.items ?? [])));
+  }
+  createCommunityFaq(payload: CommunityFAQInput): Promise<CommunityFAQ> {
+    return this.http.post('/community/faqs', payload);
+  }
+  updateCommunityFaq(id: string, payload: Partial<CommunityFAQInput>): Promise<CommunityFAQ> {
+    return this.http.put(`/community/faqs/${enc(id)}`, payload);
+  }
+  deleteCommunityFaq(id: string): Promise<void> {
+    return this.http.delete(`/community/faqs/${enc(id)}`);
+  }
+  communityActivity(
+    params: CommunityActivityFilter = {},
+    signal?: AbortSignal,
+  ): Promise<CommunityInteractionLog[]> {
+    return this.http
+      .get<CommunityInteractionLog[] | { items: CommunityInteractionLog[] }>(
+        '/community/activity',
+        {
+          query: {
+            platform: params.platform || undefined,
+            kind: params.kind || undefined,
+            limit: params.limit,
+          },
+          signal,
+        },
+      )
+      .then((r) => (Array.isArray(r) ? r : (r.items ?? [])));
+  }
+  communitySettings(signal?: AbortSignal): Promise<CommunitySettingsResponse> {
+    return this.http.get('/community/settings', { signal });
+  }
+  saveCommunitySettings(
+    data: CommunityConfig,
+    version: number,
+  ): Promise<CommunitySettingsResponse> {
+    return this.http.put('/community/settings', { data, version });
+  }
+  communityDiscordDMTest(userId: string, message: string): Promise<CommunityDiscordDMTestResult> {
+    return this.http.post('/community/discord/dm-test', { userId, message });
+  }
+  communityDiscordReactTest(
+    channelId: string,
+    messageId: string,
+    emojis: string[],
+  ): Promise<CommunityDiscordReactTestResult> {
+    return this.http.post('/community/discord/react-test', { channelId, messageId, emojis });
   }
 
   /** WebSocket URL of a CLI session (install, login, uninstall). */

@@ -43,7 +43,7 @@ All secrets (provider API keys, MCP bearer tokens, custom headers, and stdio env
     "gemini": {
       "enabled": false,
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
-      "defaultImageModel": "gemini-2.5-flash-image",
+      "defaultImageModel": "gemini-nano-banana-3",
       "defaultVideoModel": "veo-3.1-generate-preview",
       "defaultAudioModel": "",
       "defaultVoiceId": "",
@@ -70,6 +70,12 @@ All secrets (provider API keys, MCP bearer tokens, custom headers, and stdio env
       "timeoutSeconds": 120,
       "allowPrivate": false
     },
+    "antigravity": {
+      "enabled": false,
+      "defaultImageModel": "auto",
+      "timeoutSeconds": 240,
+      "allowPrivate": false
+    },
     "custom": {
       "enabled": false,
       "baseUrl": "",
@@ -83,7 +89,7 @@ All secrets (provider API keys, MCP bearer tokens, custom headers, and stdio env
   },
   "mcpServers": [],
   "routing": {
-    "image": ["gemini", "openai", "openart"],
+    "image": ["gemini", "antigravity", "openai", "openart"],
     "video": ["gemini", "openart", "openai"],
     "imageToVideo": ["openart", "gemini"],
     "audioTts": ["elevenlabs", "openai"],
@@ -144,7 +150,7 @@ All secrets (provider API keys, MCP bearer tokens, custom headers, and stdio env
 
 | Field | Default | Allowed Range | Notes |
 |---|---|---|---|
-| `providers.<id>.timeoutSeconds` | `120` (video providers `300`, openai `180`) | `1..1800` | Per-request / polling timeout |
+| `providers.<id>.timeoutSeconds` | `120` (video providers `300`, `antigravity` `240`, `openai` `180`) | `1..1800` | Per-request / polling timeout |
 | `providers.<id>.allowPrivate` | `false` | boolean | Opt-in for RFC 1918 / private LAN targets only |
 | `defaults.audioEnabledByDefault` | `false` | boolean | Keeps optional audio off by default |
 | `defaults.autoMuxAudioWithVideo` | `false` | boolean | Automatically mux when video + audio are present and `ffmpeg` is available |
@@ -166,10 +172,11 @@ All secrets (provider API keys, MCP bearer tokens, custom headers, and stdio env
 ### Brand Style (`brandStyle`), `useImportedStyle` & `OptimalMediaConfig()`
 
 - **`brandStyle` (`domain.BrandStyleProfile`):** Stored optionally in the versioned `media` document under `media.brandStyle`. Captures `sourceAccountId`, `sourcePlatform`, `sourceHandle`, `sampleCount`, `analyzedImages`, `imageCount`, `videoCount`, `carouselCount`, `visualStyle`, `colorPalette`, `colorRoles` (`background`, `surface`, `accent`, `text`), `lightingMood`, `composition`, `layoutPattern`, `graphicStyle`, `typographyStyle`, `textOverlayStyle`, `backgroundStyle`, `videoStyle`, `visualElements`, `imagePromptGuide`, `videoPromptGuide`, `visionAnalyzedImages`, `visionProvider`, `preferredAspectRatio`, `preferredMediaKind`, `tone`, `writingStyle`, `emojiUsage`, `ctaStyle`, `signatureHashtags`, `doRules`, `dontRules`, `topSamples` (with per-sample `aspectRatio`, `isReel`, `slideCount`), and `importedAt`. Import previews run via `POST /api/media/style/import` (accepts `useVision`, default `true`; Instagram Business/Creator recommended with carousel children & reel metadata; Bluesky, Mastodon, and manual captions/notes also supported) and persist via `PUT /api/media/style`. `GET /api/media/style` exposes `visionReady` and `visionProvider`.
-- **Vision-AI analysis & fallback:** When `useVision` is enabled, Stil-Import 2.0 selects the first configured vision provider in order — **Gemini API key**, **Google OAuth Vertex AI**, or **OpenAI `gpt-4o-mini`** — and records `visionAnalyzedImages` and `visionProvider` (also audited on `media.style.import`). If no vision provider is configured or the call fails, analysis falls back automatically to local pure-Go layout & color extraction.
-- **Prompt injection:** Saved `brandStyle` details (including `colorRoles`, layout/typography cues, `imagePromptGuide`, `videoPromptGuide`, tone, rules, and signature hashtags) are injected directly into `defaults/prompts/media_prompt.txt` for on-demand Nano Banana / Veo prompts and into `autopilotPlanner` during daily autonomous planning.
+- **Vision-AI analysis & fallback:** When `useVision` is enabled, Stil-Import 2.0 selects the first configured vision provider in order — **Gemini (`gemini-3-flash-preview`) via API key**, **Google OAuth Vertex AI (`gemini-3-flash-preview`)**, or **OpenAI (`gpt-5-mini`)** — and records `visionAnalyzedImages` and `visionProvider` (also audited on `media.style.import`). If no vision provider is configured or the call fails, analysis falls back automatically to local pure-Go layout & color extraction.
+- **Photorealism & Reel-Cinematic Preset Engine (`visualPreset`, `reelMode`):** Both single-step generation (`POST /api/drafts/{id}/media/generate`) and 2-stage Reel & Flow (`POST /api/drafts/{id}/media/google-flow`) support a shared preset engine via `visualPreset` (e.g., photorealistic editorial / cinematic lighting, lens, color grading, and anti-AI-artifact directives) and `reelMode: true` (locks vertical `9:16` Reel framing, motion pacing, and hook-friendly composition). Saved `brandStyle` details (including `colorRoles`, layout/typography cues, `imagePromptGuide`, `videoPromptGuide`, tone, rules, and signature hashtags) are injected directly into `defaults/prompts/media_prompt.txt` for on-demand Nano Banana / Veo / Antigravity prompts and into `autopilotPlanner` during daily autonomous planning.
+- **Automatic Legacy Model Upgrade:** When loading existing `media` configuration documents or handling generation requests, deprecated/legacy model IDs are transparently mapped to their modern equivalents (e.g. `gemini-nano-banana-3`, `veo-3.1-generate-preview`, `gpt-image-2.6-sunburst`, `gpt-realtime-2.1-mini`, `flux-3-pro`, `kling-4.5-preview`, `eleven_v3`) so older configs keep running without manual migration.
 - **`autopilot.useImportedStyle`:** Enabled by default (`true`) in `OptimalMediaConfig()`. When `brandStyle` is present, saving via `PUT /api/media/style` with `applyToDefaults: true` also copies `visualStyle` to `defaults.brandVisualStyle` and valid `preferredAspectRatio` to `defaults.aspectRatios.meta`/`.instagram`; `applyToAutopilot: true` enables `useImportedStyle` and applies valid `preferredMediaKind`.
-- **`settings.OptimalMediaConfig()` (`internal/settings/media.go`):** Curated baseline returned by `GET /api/media/settings` (`optimalDefaults`) and applied by `PUT /api/media/settings` with `resetToOptimal: true` (preserving existing `brandStyle` and `defaults.brandVisualStyle`): Google Flow defaults (`gemini-2.5-flash-image` & `veo-3.1-generate-preview`), platform-native aspect ratios (`4:5` Meta/Instagram, `16:9` elsewhere), `audioEnabledByDefault: false`, `retentionDays: 60`, `storage.backend: "local"` (ready for `hybrid` S3 in `eu-central-1`, prefix `zenitcast/media`, `localMirror: true`), and review-first daily autopilot (`enabled: false`, `dailyTime: "09:00"`, `lookbackDays: 60`, `maxPostsPerDay: 1`, `preferredMediaKind: "auto"`, `useImportedStyle: true`, `includeAudio: false`, `autoApprove: false`, `autoSchedule: false`).
+- **`settings.OptimalMediaConfig()` (`internal/settings/media.go`):** Curated baseline returned by `GET /api/media/settings` (`optimalDefaults`) and applied by `PUT /api/media/settings` with `resetToOptimal: true` (preserving existing `brandStyle` and `defaults.brandVisualStyle`): Google Flow defaults (`gemini-nano-banana-3` & `veo-3.1-generate-preview`), platform-native aspect ratios (`4:5` Meta/Instagram, `16:9` elsewhere), `audioEnabledByDefault: false`, `retentionDays: 60`, `storage.backend: "local"` (ready for `hybrid` S3 in `eu-central-1`, prefix `zenitcast/media`, `localMirror: true`), and review-first daily autopilot (`enabled: false`, `dailyTime: "09:00"`, `lookbackDays: 60`, `maxPostsPerDay: 1`, `preferredMediaKind: "auto"`, `useImportedStyle: true`, `includeAudio: false`, `autoApprove: false`, `autoSchedule: false`).
 - **Studio UI (`/studio`, „Stil & Autonomie“):** Interactive 4-tab control center (`Übersicht & Assistent`, `Stil-Import (Instagram & Konten)`, `Optimal-Konfiguration`, `Backend-Daten & Anleitung`) backed by `GET /api/media/setup-guide`, `GET/PUT /api/media/style`, `POST /api/media/style/import`, and `GET/PUT /api/media/settings`.
 
 ---
@@ -184,6 +191,7 @@ Built-in adapters live in `internal/media/provider/`. Trailing version segments 
 | `gemini` | Google Flow (Nano Banana & Veo) | `image`, `video` | `https://generativelanguage.googleapis.com/v1beta` | `Authorization: Bearer <token>` (OAuth) / `x-goog-api-key: <key>` (Fallback) | Yes | No |
 | `openai` | OpenAI & Compatible | `image`, `video`, `audio` (TTS) | `https://api.openai.com/v1` | `Authorization: Bearer <key>` | Yes | Yes (static list) |
 | `elevenlabs` | ElevenLabs | `audio` (TTS, SFX) | `https://api.elevenlabs.io/v1` | `xi-api-key: <key>` | No | Yes (`/v1/voices`) |
+| `antigravity` | Antigravity CLI (`agy`) | `image` | *(local/worker CLI)* | CLI login (`/data/cli-home`, no API key) | No | No |
 | `custom` | Custom / ComfyUI / Webhook | `image`, `video`, `audio` | *(operator-supplied)* | Configurable (`Authorization: Bearer` default) | Yes | No |
 
 - **Bounded Retries & Safe Fallback:** Provider HTTP calls (`internal/media/provider/http.go`) retry transient `429`/`502`/`503`/`504` responses at most **2 times** (`250 ms` base backoff, honoring numeric `Retry-After` capped at `10 s`) for **idempotent methods only** (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`). Non-idempotent `POST` generation calls are never blindly retried to avoid duplicate billing.
@@ -192,7 +200,7 @@ Built-in adapters live in `internal/media/provider/`. Trailing version segments 
 
 ### OpenArt (API + MCP)
 
-Supports text-to-image (`flux-1.1-pro`, `sdxl`, `photorealistic`), text-to-video (`kling-1.6`, `runway-gen3`, `minimax-video-01`), and image-to-video (max duration 10 s).
+Supports text-to-image (`flux-3-pro`), text-to-video (`kling-4.5-preview`), and image-to-video (max duration 10 s).
 
 Store the API key via `PUT /api/media/providers/openart/key` (or on `/media-ai`), then enable OpenArt in the `media` config. You can optionally also connect an OpenArt MCP server:
 
@@ -202,8 +210,8 @@ Store the API key via `PUT /api/media/providers/openart/key` (or on `/media-ai`)
     "openart": {
       "enabled": true,
       "baseUrl": "https://api.openart.ai/v1",
-      "defaultImageModel": "flux-1.1-pro",
-      "defaultVideoModel": "kling-1.6",
+      "defaultImageModel": "flux-3-pro",
+      "defaultVideoModel": "kling-4.5-preview",
       "timeoutSeconds": 300,
       "allowPrivate": false
     }
@@ -239,7 +247,7 @@ Store the API key via `PUT /api/media/providers/openart/key` (or on `/media-ai`)
 
 ### ElevenLabs (API TTS/SFX/Voices + MCP)
 
-Supports TTS (`POST /v1/text-to-speech/{voiceId}`), sound effects (`POST /v1/sound-generation`), and live voice listing (`GET /v1/voices`). Built-in audio models: `eleven_multilingual_v2` (default for TTS), `eleven_flash_v2_5`, `eleven_turbo_v2_5`. Max SFX duration: 22 s.
+Supports TTS (`POST /v1/text-to-speech/{voiceId}`), sound effects (`POST /v1/sound-generation`), and live voice listing (`GET /v1/voices`). Built-in audio models: `eleven_v3` (default for TTS), `eleven_v4`, `eleven_flash_v2_5`. Max SFX duration: 22 s.
 
 Store the API key via `PUT /api/media/providers/elevenlabs/key`. Music generation (`audioMusic`) can be served through an ElevenLabs MCP server if exposed by your MCP endpoint:
 
@@ -249,7 +257,7 @@ Store the API key via `PUT /api/media/providers/elevenlabs/key`. Music generatio
     "elevenlabs": {
       "enabled": true,
       "baseUrl": "https://api.elevenlabs.io/v1",
-      "defaultAudioModel": "eleven_multilingual_v2",
+      "defaultAudioModel": "eleven_v3",
       "defaultVoiceId": "21m00Tcm4TlvDq8ikWAM",
       "timeoutSeconds": 120,
       "allowPrivate": false
@@ -294,13 +302,12 @@ Set the MCP server's `ELEVENLABS_API_KEY` via `PUT /api/mcp/servers/elevenlabs-m
 
 | Stage / Kind | Model ID | Notes |
 |---|---|---|
-| **Nano Banana (Bild)** | `gemini-2.5-flash-image` | **Default** (`:generateContent`, supports optional reference image) |
-| **Nano Banana (Bild)** | `gemini-3-pro-image-preview` | High-quality Gemini image model (`:generateContent`) |
-| **Nano Banana (Bild)** | `gemini-nano-banana-3` | Nano Banana 3 image model (`:generateContent`) |
-| **Imagen (Bild)** | `imagen-3.0-generate-002` | Legacy Imagen model (`:predict`) |
+| **Nano Banana (Bild)** | `gemini-nano-banana-3` | **Default** (`:generateContent`, supports optional reference image) |
+| **Nano Banana (Bild)** | `gemini-3-pro-image` | High-quality Gemini image model (`:generateContent`) |
+| **Nano Banana (Bild)** | `gemini-3.1-flash-image` | Fast Gemini image model (`:generateContent`) |
 | **Veo (Video / Image-to-Video)** | `veo-3.1-generate-preview` | **Default** (`:predictLongRunning`, optional native `generateAudio`) |
-| **Veo (Video / Image-to-Video)** | `veo-3.0-generate-001` | Veo 3.0 (`:predictLongRunning`, optional native `generateAudio`) |
-| **Veo (Video / Image-to-Video)** | `veo-2.0-generate-001` | Veo 2.0 (`:predictLongRunning`) |
+| **Veo (Video / Image-to-Video)** | `veo-3.1-fast-generate-preview` | Fast Veo 3.1 (`:predictLongRunning`, optional native `generateAudio`) |
+| **Gemini Omni (Video)** | `gemini-omni-1.2-flash` | Multimodal fast video generation |
 
 - Supported aspect ratios: `1:1`, `4:3`, `3:4`, `16:9`, `9:16`. Max duration: `8 s`.
 - **Automatic Endpoint Routing:** When an OAuth access token **and** `gcpProjectId` are configured with the default Gemini base URL, requests route to Vertex AI (`https://<gcpLocation>-aiplatform.googleapis.com/v1/projects/<gcpProjectId>/locations/<gcpLocation>/publishers/google/models/<model>:<action>`, default location `us-central1`) using `Authorization: Bearer` and `x-goog-user-project`, and poll long-running Veo jobs via `:fetchPredictOperation`. Otherwise, requests target the Gemini API (`https://generativelanguage.googleapis.com/v1beta/models/<model>:<action>`) and poll via `GET /v1beta/<operationName>`.
@@ -334,7 +341,7 @@ OAuth endpoints (`internal/media/provider/google_oauth.go`):
     "gemini": {
       "enabled": true,
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
-      "defaultImageModel": "gemini-2.5-flash-image",
+      "defaultImageModel": "gemini-nano-banana-3",
       "defaultVideoModel": "veo-3.1-generate-preview",
       "gcpProjectId": "",
       "gcpLocation": "us-central1",
@@ -345,16 +352,16 @@ OAuth endpoints (`internal/media/provider/google_oauth.go`):
 }
 ```
 
-#### 1-Click 2-Stage Pipeline (`Nano Banana Keyframe → Veo Image-to-Video`)
+#### 1-Click Multi-Provider 2-Stage Pipeline (`Reel & Flow`: `Keyframe → Image-to-Video`)
 
-`POST /api/drafts/{id}/media/google-flow` orchestrates both stages from a single request (`internal/media/google_flow.go`):
+`POST /api/drafts/{id}/media/google-flow` orchestrates both stages from a single request (`internal/media/google_flow.go`). It supports **multi-provider routing** so you can combine e.g. **`keyframeProvider: "antigravity"`** (or `"gemini"`, `"openai"`, `"openart"`) for Stage 1 with **`videoProvider: "gemini"` (Veo 3.1)** or **`"openart"` (Kling 4.5)** for Stage 2, plus **`visualPreset`** (photorealism / cinematic preset engine) and **`reelMode: true`** (defaults aspect ratio to **`9:16`**):
 
 1. Validates the draft has room for **2 assets** (`maxAssetsPerDraft`) and optionally loads a ready image `referenceAssetId` belonging to the same draft.
 2. Immediately creates two linked `MediaAsset` rows sharing a `jobId` and returns **`202 Accepted`**:
-   - **`keyframeAsset`** (`kind: "image"`, `status: "generating"`, `selected: false`, `sourceAssetId`: optional `referenceAssetId`).
-   - **`videoAsset`** (`kind: "video"`, `status: "queued"`, `selected: true`, `sourceAssetId`: `keyframeAsset.id`).
-3. **Stage 1 (Nano Banana):** Generates the keyframe image via the selected image model (default `gemini-2.5-flash-image`), optionally conditioned on the reference image, stores it, and marks `keyframeAsset` as `ready`.
-4. **Stage 2 (Veo Image-to-Video):** Marks `videoAsset` as `generating`, passes the Stage-1 keyframe to the selected Veo model (default `veo-3.1-generate-preview`) with the `videoPrompt` (plus optional `generateAudio: true` for Veo-3 native audio), stores the resulting clip, marks `videoAsset` as `ready`, and re-syncs draft media.
+   - **`keyframeAsset`** (`kind: "image"`, `status: "generating"`, `selected: false`, `provider`: `keyframeProvider` or `"gemini"`, `sourceAssetId`: optional `referenceAssetId`).
+   - **`videoAsset`** (`kind: "video"`, `status: "queued"`, `selected: true`, `provider`: `videoProvider` or `"gemini"`, `sourceAssetId`: `keyframeAsset.id`).
+3. **Stage 1 (Keyframe):** Applies the active `visualPreset` / `reelMode` directives and generates the keyframe image via `keyframeProvider` (default `"gemini"` / `gemini-nano-banana-3`, or `"antigravity"` via `agy CLI`, `"openai"` / `gpt-image-2.6-sunburst`, `"openart"` / `flux-3-pro`), optionally conditioned on the reference image, stores it, and marks `keyframeAsset` as `ready`.
+4. **Stage 2 (Image-to-Video):** Marks `videoAsset` as `generating`, passes the Stage-1 keyframe to `videoProvider` (default `"gemini"` / `veo-3.1-generate-preview` or `"openart"` / `kling-4.5-preview`) with the `videoPrompt` (plus optional `generateAudio: true` for Veo-3.1 native audio), stores the resulting clip, marks `videoAsset` as `ready`, and re-syncs draft media.
 5. **Graceful Stage-2 Error Handling:** If Stage 1 fails, both assets are marked `failed`. If Stage 2 fails after Stage 1 succeeded, **only** `videoAsset` is marked `failed` — the generated keyframe remains **`ready`** and usable for the draft (or for a retry).
 
 #### Security & Token Lifecycle
@@ -368,9 +375,9 @@ OAuth endpoints (`internal/media/provider/google_oauth.go`):
 
 The `openai` adapter targets `/v1/images/generations`, `/v1/videos/generations`, and `/v1/audio/speech` (TTS only). Built-in models:
 
-- **Image:** `gpt-image-1` (default), `dall-e-3`
-- **Video:** `sora-2` (default), `sora` (max duration 20 s; supports image-to-video)
-- **Audio (TTS):** `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`
+- **Image:** `gpt-image-2.6-sunburst` (default), `gpt-image-2.6-flare`
+- **Audio (TTS / Realtime):** `gpt-realtime-2.1-mini` (default)
+- **Vision-AI (Stil-Import 2.0):** `gpt-5-mini` (default OpenAI vision model)
 - **Static Voices:** `alloy` (default), `nova`, `shimmer`, `echo`, `onyx`, `fable`
 
 To point at an OpenAI-compatible gateway such as **LiteLLM**, **OpenRouter**, or a compatible **fal.ai** proxy, override `baseUrl` and default models, and store the gateway key via `PUT /api/media/providers/openai/key`:
@@ -381,11 +388,32 @@ To point at an OpenAI-compatible gateway such as **LiteLLM**, **OpenRouter**, or
     "openai": {
       "enabled": true,
       "baseUrl": "https://litellm.example.org/v1",
-      "defaultImageModel": "gpt-image-1",
-      "defaultVideoModel": "sora-2",
-      "defaultAudioModel": "gpt-4o-mini-tts",
+      "defaultImageModel": "gpt-image-2.6-sunburst",
+      "defaultAudioModel": "gpt-realtime-2.1-mini",
       "defaultVoiceId": "nova",
       "timeoutSeconds": 180,
+      "allowPrivate": false
+    }
+  }
+}
+```
+
+### Antigravity CLI (`agy` — Nano Banana Image Generation)
+
+Uses the installed **`agy` CLI** (`image-generator` subagent / Nano Banana) to generate images without any API key or Vault secret — it reuses the shared CLI authentication stored under **`/data/cli-home`** (installed and logged in via **`/llm`**).
+
+- **Split `app` + `worker` (Kubernetes) vs. Standalone:** In split deployments, `app` dispatches **`CmdMediaImage`** (and **`CmdProbe`**) over Redis to `worker`, reading `llm_adapter_state` for non-blocking readiness status. In standalone/dev setups, it falls back to **`LocalAntigravityRunner`**.
+- **Safe CLI Invocation:** Model `"auto"` (default) omits `--model`; ZenitCast **never** passes `--dangerously-skip-permissions`. Explicit high-tier model choices include `gemini-4-neon-high`, `gemini-4-carbon-high`, `gemini-helium-high`, and `gemini-4-hydrogen-high`.
+- **Security Containment:** Each run executes inside a dedicated `0700` temporary sandbox with strict symlink/path containment inside both the sandbox and the conversation `brain/<uuid>` directory, enforces a **`16 MiB`** output limit, validates image magic bytes, automatically cleans up generated brain files, and sanitizes errors/paths before returning or logging them.
+- **Reference Images (`sourceAssetId`):** `POST /api/drafts/{id}/media/generate` forwards `sourceAssetId` for **`image`** mode as well (in addition to image-to-video and muxing).
+
+```json
+{
+  "providers": {
+    "antigravity": {
+      "enabled": true,
+      "defaultImageModel": "auto",
+      "timeoutSeconds": 240,
       "allowPrivate": false
     }
   }
@@ -734,8 +762,8 @@ Exact limits enforced by the connectors in `internal/publish/*`:
 ## Web UI (Angular 22 + `zenit-ui`)
 
 - **Media Studio (`web/src/app/shared/media-studio.ts`):** Embedded inside the Review Editor for each draft. Provides:
-  - Tabs: **Bild**, **Video**, **Google Flow (Bild → Video)**, and **Audio (optional)** (audio controls are collapsed and disabled by default).
-  - **Google Flow (Bild → Video):** 1-click 2-stage pipeline with keyframe prompt, video motion prompt, Nano Banana + Veo model selection, optional reference image, and optional Veo-3 native audio.
+  - Tabs: **Bild**, **Video**, **Reel & Flow (2-Stufen)**, and **Audio (optional)** (audio controls are collapsed and disabled by default).
+  - **Reel & Flow (2-Stufen):** 1-click multi-provider 2-stage pipeline with selectable `keyframeProvider` (including **`Antigravity (agy CLI)`**), `videoProvider` (Veo 3.1 / Kling 4.5), shared **`visualPreset`** (photorealism / cinematic presets), **`reelMode`** (`9:16` vertical Reel mode), keyframe prompt, video motion prompt, optional reference image, and optional Veo-3.1 native audio.
   - Provider / MCP tool selector (`provider:<id>` or `mcp:<serverId>:<tool>`).
   - LLM-assisted prompt & alt-text suggestion (`POST /api/drafts/{id}/media/prompt`).
   - **Image-to-Video** animation from any ready image asset (`Ausgangsbild (optional)`).

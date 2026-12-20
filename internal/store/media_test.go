@@ -33,7 +33,7 @@ func TestMediaAssetCRUDAndSync(t *testing.T) {
 		Kind:        domain.MediaKindImage,
 		Source:      domain.MediaSourceAI,
 		Provider:    "openai",
-		Model:       "gpt-image-1",
+		Model:       "gpt-image-2.6-sunburst",
 		Prompt:      "A blue lighthouse at dusk",
 		AltText:     "Blue lighthouse",
 		AspectRatio: "16:9",

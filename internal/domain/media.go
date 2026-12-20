@@ -196,6 +196,7 @@ type MediaProviderInfo struct {
 	DisplayName          string              `json:"displayName"`
 	Enabled              bool                `json:"enabled"`
 	Configured           bool                `json:"configured"`
+	AuthType             string              `json:"authType,omitempty"` // "api-key", "oauth", "cli", "none"
 	Kinds                []MediaKind         `json:"kinds"`
 	Models               map[string][]string `json:"models,omitempty"`
 	AspectRatios         []string            `json:"aspectRatios,omitempty"`

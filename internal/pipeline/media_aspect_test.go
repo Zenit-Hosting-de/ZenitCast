@@ -185,3 +185,104 @@ func TestMergeBrandStyleVisualEmptyAndNilColorRoles(t *testing.T) {
 		t.Fatalf("empty profile got %q, want empty string", got)
 	}
 }
+
+func TestFallbackMediaPromptSuggestionImageRealism(t *testing.T) {
+	got := fallbackMediaPromptSuggestion(media.PromptSuggestRequest{
+		Kind:             domain.MediaKindImage,
+		Draft:            domain.PlatformDraft{Platform: "instagram", Text: "Neues Rechenzentrum in Frankfurt eröffnet."},
+		BrandVisualStyle: "Clean editorial photography, calm blue palette",
+		Style:            "Morning light through glass facade",
+	}, "4:5")
+
+	for _, want := range []string{
+		"35mm or 50mm lens",
+		"natural directional lighting",
+		"tactile real-world textures",
+		"Morning light through glass facade",
+		"Neues Rechenzentrum in Frankfurt",
+	} {
+		if !strings.Contains(got.Prompt, want) {
+			t.Errorf("image fallback prompt missing %q:\n%s", want, got.Prompt)
+		}
+	}
+	wantNeg := "plastic skin, waxy texture, over-airbrushed, oversaturated HDR, artificial CGI sheen, deformed hands, extra fingers, garbled text, watermark"
+	if got.NegativePrompt != wantNeg {
+		t.Errorf("image fallback NegativePrompt = %q, want %q", got.NegativePrompt, wantNeg)
+	}
+	if got.AspectRatio != "4:5" {
+		t.Errorf("image fallback AspectRatio = %q, want %q", got.AspectRatio, "4:5")
+	}
+	if got.DurationSeconds != 0 {
+		t.Errorf("image fallback DurationSeconds = %d, want 0", got.DurationSeconds)
+	}
+}
+
+func TestFallbackMediaPromptSuggestionImageFlatGraphicSkipsLensDirective(t *testing.T) {
+	got := fallbackMediaPromptSuggestion(media.PromptSuggestRequest{
+		Kind:             domain.MediaKindImage,
+		Draft:            domain.PlatformDraft{Platform: "linkedin", Text: "3 Tipps für bessere Cloud-Architektur"},
+		BrandVisualStyle: "Minimalist flat vector graphic with bold typography",
+	}, "1:1")
+
+	if strings.Contains(got.Prompt, "35mm or 50mm lens") {
+		t.Errorf("flat graphic fallback should skip photorealistic lens directive:\n%s", got.Prompt)
+	}
+	if !strings.Contains(got.Prompt, "graphic visual") {
+		t.Errorf("flat graphic fallback should describe graphic visual:\n%s", got.Prompt)
+	}
+	if got.NegativePrompt != defaultImageNegativePrompt {
+		t.Errorf("flat graphic fallback NegativePrompt = %q, want %q", got.NegativePrompt, defaultImageNegativePrompt)
+	}
+}
+
+func TestFallbackMediaPromptSuggestionVideoReel(t *testing.T) {
+	got := fallbackMediaPromptSuggestion(media.PromptSuggestRequest{
+		Kind:  domain.MediaKindVideo,
+		Draft: domain.PlatformDraft{Platform: "instagram", Text: "So schnell startet ein Deployment."},
+	}, "9:16")
+
+	for _, want := range []string{
+		"9:16 Reel",
+		"UI safe-zone",
+		"0-1.5s",
+		"1.5-5s",
+		"5-8s",
+		"natural directional lighting",
+		"realistic physics",
+		"ambient sound cue",
+	} {
+		if !strings.Contains(got.Prompt, want) {
+			t.Errorf("video fallback prompt missing %q:\n%s", want, got.Prompt)
+		}
+	}
+	wantNeg := "morphing faces, flickering textures, jittery camera artifacts, melted limbs, synthetic CGI gloss, garbled text, watermark"
+	if got.NegativePrompt != wantNeg {
+		t.Errorf("video fallback NegativePrompt = %q, want %q", got.NegativePrompt, wantNeg)
+	}
+	if got.DurationSeconds != 6 {
+		t.Errorf("video fallback DurationSeconds = %d, want 6", got.DurationSeconds)
+	}
+	if got.AspectRatio != "9:16" {
+		t.Errorf("video fallback AspectRatio = %q, want %q", got.AspectRatio, "9:16")
+	}
+
+	// Voiceover overrides duration to speaking length.
+	withVO := fallbackMediaPromptSuggestion(media.PromptSuggestRequest{
+		Kind:             domain.MediaKindVideo,
+		Draft:            domain.PlatformDraft{Platform: "tiktok", Text: "Kurzes Update zum Launch."},
+		IncludeVoiceover: true,
+	}, "9:16")
+	if withVO.VoiceoverScript == "" || withVO.DurationSeconds != 15 {
+		t.Errorf("video fallback with voiceover = (script=%q, dur=%d), want non-empty script and dur=15", withVO.VoiceoverScript, withVO.DurationSeconds)
+	}
+}
+
+func TestFallbackMediaPromptSuggestionAudioUnchanged(t *testing.T) {
+	got := fallbackMediaPromptSuggestion(media.PromptSuggestRequest{
+		Kind:  domain.MediaKindAudio,
+		Draft: domain.PlatformDraft{Platform: "mastodon", Text: "Willkommen zur heutigen Folge."},
+	}, "")
+	if got.VoiceoverScript != "Willkommen zur heutigen Folge." || got.DurationSeconds != 15 || got.NegativePrompt != "" {
+		t.Fatalf("unexpected audio fallback: %+v", got)
+	}
+}

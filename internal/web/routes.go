@@ -204,6 +204,23 @@ func (s *Server) routes() {
 	s.handle("PATCH /api/discord/bot/accounts/{id}", admin, s.patchDiscordAccount)
 	s.handle("POST /api/discord/interactions", public, s.discordInteractions)
 
+	// Community hub (vouchers, FAQs, activity, settings, Discord test actions).
+	s.handle("GET /api/community/overview", anyUser, s.communityOverview)
+	s.handle("GET /api/community/vouchers", anyUser, s.listCommunityVouchers)
+	s.handle("POST /api/community/vouchers", editor, s.createCommunityVoucher)
+	s.handle("PUT /api/community/vouchers/{id}", editor, s.updateCommunityVoucher)
+	s.handle("DELETE /api/community/vouchers/{id}", admin, s.deleteCommunityVoucher)
+	s.handle("GET /api/community/vouchers/{id}/claims", editor, s.listCommunityVoucherClaims)
+	s.handle("GET /api/community/faqs", anyUser, s.listCommunityFAQs)
+	s.handle("POST /api/community/faqs", editor, s.createCommunityFAQ)
+	s.handle("PUT /api/community/faqs/{id}", editor, s.updateCommunityFAQ)
+	s.handle("DELETE /api/community/faqs/{id}", admin, s.deleteCommunityFAQ)
+	s.handle("GET /api/community/activity", anyUser, s.listCommunityActivity)
+	s.handle("GET /api/community/settings", anyUser, s.getCommunitySettings)
+	s.handle("PUT /api/community/settings", admin, s.putCommunitySettings)
+	s.handle("POST /api/community/discord/dm-test", editor, s.communityDiscordDMTest)
+	s.handle("POST /api/community/discord/react-test", editor, s.communityDiscordReactTest)
+
 	// Campaigns, reports, dashboard.
 	s.handle("GET /api/campaigns", anyUser, s.listCampaigns)
 	s.handle("POST /api/campaigns", editor, s.createCampaign)

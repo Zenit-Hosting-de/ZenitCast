@@ -7,15 +7,31 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
+
+func TestOpenArtCapabilities(t *testing.T) {
+	caps := NewOpenArt(ProviderConfig{}).Capabilities()
+	wantImg := []string{"flux-3-pro", "kling-image-4.0", "nano-banana-3"}
+	if !slices.Equal(caps.Models[KindImage], wantImg) {
+		t.Fatalf("image models = %v, want %v", caps.Models[KindImage], wantImg)
+	}
+	wantVid := []string{"kling-4.5-preview", "kling-4.0", "flux-3.1-video", "seedance-2.6"}
+	if !slices.Equal(caps.Models[KindVideo], wantVid) {
+		t.Fatalf("video models = %v, want %v", caps.Models[KindVideo], wantVid)
+	}
+}
 
 func TestOpenArtImageVideoAndErrors(t *testing.T) {
 	const apiKey = "oa-secret-key-999999"
 	var pollCount atomic.Int32
 	var sawI2V atomic.Bool
+	var mu sync.Mutex
+	var lastImgBody, lastVidBody map[string]any
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/v1/") && r.Header.Get("Authorization") != "Bearer "+apiKey {
@@ -27,11 +43,15 @@ func TestOpenArtImageVideoAndErrors(t *testing.T) {
 		case "/v1/images/generations":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			switch body["prompt"] {
-			case "rate-limit":
+			mu.Lock()
+			lastImgBody = body
+			mu.Unlock()
+			prompt, _ := body["prompt"].(string)
+			switch {
+			case strings.Contains(prompt, "rate-limit"):
 				w.WriteHeader(http.StatusTooManyRequests)
 				_, _ = w.Write([]byte(`{"error":"slow down ` + apiKey + `"}`))
-			case "html":
+			case strings.Contains(prompt, "html"):
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]any{"url": "http://" + r.Host + "/bad.html"})
 			default:
@@ -46,6 +66,9 @@ func TestOpenArtImageVideoAndErrors(t *testing.T) {
 		case "/v1/videos/generations":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			lastVidBody = body
+			mu.Unlock()
 			if s, ok := body["image_url"].(string); ok && strings.HasPrefix(s, "data:image/png;base64,") {
 				sawI2V.Store(true)
 			}
@@ -70,20 +93,53 @@ func TestOpenArtImageVideoAndErrors(t *testing.T) {
 		WithHTTPClient(srv.Client()),
 		WithPollConfig(fastPoll()))
 
-	// Happy path image
-	img, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "sunset", AspectRatio: "16:9"})
-	if err != nil || img.MIMEType != "image/png" || img.Extension != ".png" || img.CostHint != "openart:flux-1.1-pro" {
+	// Happy path image (default flux-3-pro + stripped internal params)
+	img, err := p.GenerateImage(context.Background(), ImageRequest{
+		Prompt:      "sunset",
+		AspectRatio: "16:9",
+		Params:      map[string]any{"visualPreset": "photorealistic", "reelMode": true},
+	})
+	if err != nil || img.MIMEType != "image/png" || img.Extension != ".png" || img.CostHint != "openart:flux-3-pro" {
 		t.Fatalf("GenerateImage failed: %+v err=%v", img, err)
 	}
+	mu.Lock()
+	imgSnap := lastImgBody
+	mu.Unlock()
+	if _, ok := imgSnap["visualPreset"]; ok {
+		t.Fatalf("visualPreset leaked to OpenArt image payload: %+v", imgSnap)
+	}
+	if _, ok := imgSnap["reelMode"]; ok {
+		t.Fatalf("reelMode leaked to OpenArt image payload: %+v", imgSnap)
+	}
 
-	// Async polling I2V video
+	// Legacy flux-1.1-pro upgrades to flux-3-pro
+	imgLeg, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "forest", Model: "flux-1.1-pro"})
+	if err != nil || imgLeg.Model != "flux-3-pro" || imgLeg.CostHint != "openart:flux-3-pro" {
+		t.Fatalf("legacy OpenArt image upgrade failed: %+v err=%v", imgLeg, err)
+	}
+
+	// Async polling I2V video (legacy kling-1.6 upgrades to kling-4.5-preview + stripped internal params)
 	vid, err := p.GenerateVideo(context.Background(), VideoRequest{
 		Prompt:          "animate",
+		Model:           "kling-1.6",
 		SourceImage:     testPNG,
 		DurationSeconds: 4,
+		Params:          map[string]any{"visualPreset": "editorial", "reelMode": true},
 	})
-	if err != nil || vid.MIMEType != "video/mp4" || !sawI2V.Load() || pollCount.Load() < 2 || vid.CostHint != "openart:kling-1.6" {
+	if err != nil || vid.MIMEType != "video/mp4" || !sawI2V.Load() || pollCount.Load() < 2 || vid.CostHint != "openart:kling-4.5-preview" {
 		t.Fatalf("GenerateVideo I2V failed: %+v err=%v i2v=%t polls=%d", vid, err, sawI2V.Load(), pollCount.Load())
+	}
+	mu.Lock()
+	vidSnap := lastVidBody
+	mu.Unlock()
+	if vidSnap["model"] != "kling-4.5-preview" {
+		t.Fatalf("expected upgraded OpenArt video model kling-4.5-preview, got %+v", vidSnap["model"])
+	}
+	if _, ok := vidSnap["visualPreset"]; ok {
+		t.Fatalf("visualPreset leaked to OpenArt video payload: %+v", vidSnap)
+	}
+	if _, ok := vidSnap["reelMode"]; ok {
+		t.Fatalf("reelMode leaked to OpenArt video payload: %+v", vidSnap)
 	}
 
 	// 429 rate limit + key redaction

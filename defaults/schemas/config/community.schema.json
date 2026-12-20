@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zenitcast.invalid/schemas/config/community.schema.json",
+  "title": "Community",
+  "description": "Einstellungen für Community-Automation auf Discord und Instagram, DM-Vorlagen und Support-Eskalation.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "enabled": { "type": "boolean", "default": true },
+    "welcomeDmTemplate": { "type": "string", "maxLength": 2000, "default": "" },
+    "discord": { "$ref": "#/$defs/discord" },
+    "instagram": { "$ref": "#/$defs/instagram" },
+    "dmTemplates": { "$ref": "#/$defs/dmTemplates" },
+    "support": { "$ref": "#/$defs/support" }
+  },
+  "$defs": {
+    "discord": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "autoReactionsDefault": {
+          "type": "array",
+          "maxItems": 10,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 32 }
+        },
+        "autoThreadDefault": { "type": "boolean", "default": false },
+        "showHelpButtonDefault": { "type": "boolean", "default": true },
+        "showFeedbackButtonDefault": { "type": "boolean", "default": true },
+        "defaultVoucherSlug": { "type": "string", "maxLength": 64, "pattern": "^$|^[a-z0-9][a-z0-9_-]{0,63}$", "default": "" },
+        "helpIntro": { "type": "string", "maxLength": 2000, "default": "" },
+        "tariffsIntro": { "type": "string", "maxLength": 2000, "default": "" },
+        "publicCommandsEnabled": { "type": "boolean", "default": true },
+        "perUserCooldownSeconds": { "type": "integer", "minimum": 0, "maximum": 3600, "default": 15 },
+        "dmFallbackEphemeral": { "type": "boolean", "default": true },
+        "footerText": { "type": "string", "maxLength": 300, "default": "ZenitCast Community · Zenit-Hosting" }
+      }
+    },
+    "instagram": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "autoReplyEnabled": { "type": "boolean", "default": false },
+        "commentKeywords": {
+          "type": "array",
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+        },
+        "dmIntro": { "type": "string", "maxLength": 2000, "default": "" },
+        "optInNotice": { "type": "string", "maxLength": 1000, "default": "" }
+      }
+    },
+    "dmTemplates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "voucher": { "type": "string", "maxLength": 2000, "default": "" },
+        "faq": { "type": "string", "maxLength": 2000, "default": "" },
+        "welcome": { "type": "string", "maxLength": 2000, "default": "" },
+        "supportConfirm": { "type": "string", "maxLength": 2000, "default": "" }
+      }
+    },
+    "support": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "escalationChannelId": { "type": "string", "maxLength": 64, "default": "" },
+        "ticketPrefix": { "type": "string", "maxLength": 16, "pattern": "^$|^[A-Z0-9][A-Z0-9-]{0,15}$", "default": "ZC" },
+        "responseSla": { "type": "string", "maxLength": 200, "default": "in der Regel innerhalb von 24 Stunden" },
+        "supportUrl": { "type": "string", "maxLength": 2000, "default": "https://zenit-hosting.de/support" },
+        "includeLiveContext": { "type": "boolean", "default": true },
+        "includeBrandProducts": { "type": "boolean", "default": true }
+      }
+    }
+  }
+}

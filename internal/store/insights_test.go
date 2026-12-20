@@ -64,7 +64,7 @@ func TestListPublishedPostMetrics(t *testing.T) {
 		Status:   domain.MediaStatusReady,
 		Source:   domain.MediaSourceAI,
 		Provider: "openai",
-		Model:    "gpt-image-1",
+		Model:    "gpt-image-2.6-sunburst",
 		Selected: true,
 	}))
 	pImg := publishDraft(dImg, mastodonAcc.ID, domain.PublicationPublished, &t1, "https://m.example/@u/1")
@@ -137,8 +137,8 @@ func TestListPublishedPostMetrics(t *testing.T) {
 	if all[1].PublicationID != pMux.ID || all[1].MediaKind != "mux" || all[1].Provider != "ffmpeg" || all[1].Model != "mux-v1" {
 		t.Fatalf("row[1] = %+v, want mux %s with ffmpeg/mux-v1", all[1], pMux.ID)
 	}
-	if all[2].PublicationID != pImg.ID || all[2].MediaKind != "image" || all[2].Provider != "openai" || all[2].Model != "gpt-image-1" {
-		t.Fatalf("row[2] = %+v, want image %s with openai/gpt-image-1", all[2], pImg.ID)
+	if all[2].PublicationID != pImg.ID || all[2].MediaKind != "image" || all[2].Provider != "openai" || all[2].Model != "gpt-image-2.6-sunburst" {
+		t.Fatalf("row[2] = %+v, want image %s with openai/gpt-image-2.6-sunburst", all[2], pImg.ID)
 	}
 	if all[2].Impressions != 420 || all[2].Reach != 380 || all[2].Likes != 25 || all[2].Shares != 7 || all[2].Comments != 4 || all[2].Clicks != 12 {
 		t.Fatalf("row[2] metrics = %+v, want latest snapshot values", all[2])

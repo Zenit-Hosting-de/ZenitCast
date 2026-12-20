@@ -164,24 +164,19 @@ func canAttachCTAButton(pc publish.PostContent, st Settings) bool {
 // buildCTAComponents returns a single ActionRow containing a link button when
 // both CTALabel and a valid http(s) LinkURL within Discord's 512-char limit are set.
 func buildCTAComponents(pc publish.PostContent, st Settings) []ActionRowComponent {
-	if !canAttachCTAButton(pc, st) {
-		return nil
+	return buildMessageComponents(pc, st, PostOptions{})
+}
+
+// buildMessageComponents combines the optional CTA link button (when both
+// st.CTALabel and a valid LinkURL are set) with interactive community buttons
+// from opt in a single Discord action row (max 5 buttons).
+func buildMessageComponents(pc publish.PostContent, st Settings, opt PostOptions) []ActionRowComponent {
+	var ctaLabel, ctaURL string
+	if canAttachCTAButton(pc, st) {
+		ctaLabel = st.CTALabel
+		ctaURL = pc.LinkURL
 	}
-	label := strings.TrimSpace(st.CTALabel)
-	link := strings.TrimSpace(pc.LinkURL)
-	return []ActionRowComponent{
-		{
-			Type: 1,
-			Components: []ButtonComponent{
-				{
-					Type:  2,
-					Style: 5,
-					Label: truncateRunes(label, maxButtonLabel),
-					URL:   link,
-				},
-			},
-		},
-	}
+	return BuildInteractiveComponents(ctaLabel, ctaURL, opt)
 }
 
 // buildThreadName derives a Discord thread/forum title (1–100 runes) from

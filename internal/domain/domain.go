@@ -51,6 +51,7 @@ const (
 	ConfigPrompts   = "prompts"
 	ConfigGeneral   = "general"
 	ConfigMedia     = "media"
+	ConfigCommunity = "community"
 )
 
 type User struct {
@@ -200,6 +201,7 @@ type PlatformDraft struct {
 	Hashtags        []string        `json:"hashtags"`
 	LinkURL         string          `json:"linkUrl"`
 	Media           json.RawMessage `json:"media,omitempty"`
+	Options         json.RawMessage `json:"options,omitempty"`
 	Status          DraftStatus     `json:"status"`
 	Version         int             `json:"version"`
 	ApprovedVersion *int            `json:"approvedVersion,omitempty"`

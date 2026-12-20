@@ -94,6 +94,23 @@ type BrandStyleService interface {
 	ImportFromAccount(ctx context.Context, req brandstyle.ImportRequest) (domain.BrandStyleProfile, error)
 }
 
+// CommunityService is the subset of *community.Service used by the HTTP handlers.
+type CommunityService interface {
+	Overview(ctx context.Context) (domain.CommunityOverview, error)
+	ListVouchers(ctx context.Context, activeOnly bool) ([]domain.CommunityVoucher, error)
+	CreateVoucher(ctx context.Context, v domain.CommunityVoucher) (domain.CommunityVoucher, error)
+	UpdateVoucher(ctx context.Context, v domain.CommunityVoucher) (domain.CommunityVoucher, error)
+	DeleteVoucher(ctx context.Context, id uuid.UUID) error
+	ListVoucherClaims(ctx context.Context, voucherID uuid.UUID, limit int) ([]domain.CommunityVoucherClaim, error)
+	ListFAQs(ctx context.Context, activeOnly bool) ([]domain.CommunityFAQ, error)
+	CreateFAQ(ctx context.Context, f domain.CommunityFAQ) (domain.CommunityFAQ, error)
+	UpdateFAQ(ctx context.Context, f domain.CommunityFAQ) (domain.CommunityFAQ, error)
+	DeleteFAQ(ctx context.Context, id uuid.UUID) error
+	ListActivity(ctx context.Context, platform, kind string, limit int) ([]domain.CommunityInteractionLog, error)
+	SendTestDM(ctx context.Context, userID, message string) error
+	SendTestReactions(ctx context.Context, channelID, messageID string, emojis []string) ([]string, error)
+}
+
 // Default limits.
 const (
 	// DefaultMaxBodyBytes bounds JSON request bodies.
@@ -139,6 +156,7 @@ type Options struct {
 	Insights           InsightsService   // post popularity insights endpoints (optional; 503 when nil)
 	Autopilot          AutopilotService  // daily autopilot endpoints (optional; 503 when nil)
 	BrandStyle         BrandStyleService // account brand style importer (optional; import returns 503 when nil)
+	Community          CommunityService  // community hub endpoints (optional; 503 when nil)
 	DataDir            string            // optional data directory path shown in setup guide
 	Vault              *Vault            // default NewVault(Store, Keyring)
 
@@ -176,14 +194,15 @@ type Options struct {
 
 // Server serves the API, the frontend and the health endpoints.
 type Server struct {
-	opts    Options
-	st      *store.Store
-	log     *slog.Logger
-	review  *review.Service
-	vault   *Vault
-	mux     *http.ServeMux
-	handler http.Handler
-	metrics *httpMetrics
+	opts      Options
+	st        *store.Store
+	log       *slog.Logger
+	review    *review.Service
+	vault     *Vault
+	community CommunityService
+	mux       *http.ServeMux
+	handler   http.Handler
+	metrics   *httpMetrics
 
 	origin     string // scheme://host of PublicURL ("" when unset)
 	originHost string // host of PublicURL ("" when unset)
@@ -221,6 +240,8 @@ type Server struct {
 	googleFlowLimiter        *mediaLimiter
 	discordBotLimitOnce      sync.Once
 	discordBotLimiter        *mediaLimiter
+	communityTestLimitOnce   sync.Once
+	communityTestLimiter     *mediaLimiter
 	publicMediaLimitOnce     sync.Once
 	publicMediaLimiter       *mediaLimiter
 	discordCacheMu           sync.Mutex
@@ -262,7 +283,8 @@ func New(opts Options) (*Server, error) {
 		opts.Metrics = NewMetricsRegistry()
 	}
 	s := &Server{opts: opts, st: opts.Store, log: opts.Logger.With("component", "web"), vault: opts.Vault,
-		origin: publicOrigin(opts.PublicURL), originHost: publicOriginHost(opts.PublicURL)}
+		community: opts.Community,
+		origin:    publicOrigin(opts.PublicURL), originHost: publicOriginHost(opts.PublicURL)}
 	s.hsts = strings.HasPrefix(s.origin, "https://")
 	s.probeDelay, s.probeRetry = autoProbeDelay, autoProbeRetry
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())

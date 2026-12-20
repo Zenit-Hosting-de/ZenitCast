@@ -31,6 +31,7 @@ import { resourceValue } from '../shared/resource';
 export interface ConfigDocMeta {
   label: string;
   description: string;
+  icon?: string;
 }
 
 export type ConfigViewMode = 'both' | 'form' | 'json';
@@ -148,6 +149,11 @@ const CONFIG_DOC_META: Record<string, ConfigDocMeta> = {
   prompts: {
     label: 'Prompts',
     description: 'Vorlagen und System-Prompts für die KI-Erstellung.',
+  },
+  community: {
+    label: 'Community & Interaktion',
+    description: 'Discord-Interaktionen, Gutscheine, FAQs, DM-Vorlagen, Instagram-Opt-in und Support.',
+    icon: 'forum',
   },
 };
 

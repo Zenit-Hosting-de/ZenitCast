@@ -46,7 +46,7 @@ const sampleCaps: MediaCapabilities = {
       enabled: true,
       configured: true,
       kinds: ['image', 'audio'],
-      models: ['gpt-image-1'],
+      models: ['gpt-image-2.6-sunburst'],
       aspectRatios: ['1:1', '16:9'],
       maxDurationSeconds: 0,
       supportsImageToVideo: false,
@@ -126,8 +126,8 @@ const sampleGoogleStatus: GoogleOAuthStatus = {
   gcpLocation: 'us-central1',
   expiresAt: NOW,
   models: {
-    image: ['gemini-2.5-flash-image', 'gemini-3-pro-image-preview'],
-    video: ['veo-3.1-generate-preview', 'veo-3.0-generate-001'],
+    image: ['gemini-nano-banana-3', 'gemini-3-pro-image'],
+    video: ['veo-3.1-generate-preview', 'veo-3.1-fast-generate-preview'],
   },
 };
 
@@ -141,7 +141,7 @@ const sampleLogs: MediaActivityEntry[] = [
     stage: 'ready',
     progressPct: 100,
     provider: 'openai',
-    model: 'gpt-image-1',
+    model: 'gpt-image-2.6-sunburst',
     durationMs: 4200,
     createdAt: NOW,
     updatedAt: NOW,
@@ -245,9 +245,7 @@ async function setup(
 }
 
 function findButton(el: HTMLElement, text: string): HTMLButtonElement {
-  const btn = [...el.querySelectorAll('button')].find((b) =>
-    b.textContent?.trim().includes(text),
-  );
+  const btn = [...el.querySelectorAll('button')].find((b) => b.textContent?.trim().includes(text));
   if (!btn) {
     throw new Error(`Button not found: ${text}`);
   }
@@ -259,7 +257,7 @@ describe('MediaAiPage', () => {
     const { el } = await setup();
     const text = el.textContent ?? '';
     expect(text).toContain('OpenAI Media');
-    expect(text).toContain('gpt-image-1');
+    expect(text).toContain('gpt-image-2.6-sunburst');
     expect(text).toContain('Local ComfyUI');
     expect(text).toContain('Private Adressen erlaubt');
     expect(text).toContain('Image-to-Video');
@@ -553,13 +551,14 @@ describe('MediaAiPage', () => {
     findButton(el, 'S3-Verbindung testen').click();
     await settle(fixture);
 
-    expect(
-      requests.some((r) => r.method === 'POST' && r.url === '/api/media/storage/test'),
-    ).toBe(true);
+    expect(requests.some((r) => r.method === 'POST' && r.url === '/api/media/storage/test')).toBe(
+      true,
+    );
     expect(toast.show).toHaveBeenCalledWith('Speicher erreichbar (42 ms): HeadBucket OK', {
       status: 'success',
     });
-    const text = el.querySelector('section[aria-labelledby="media-storage-heading"]')?.textContent ?? '';
+    const text =
+      el.querySelector('section[aria-labelledby="media-storage-heading"]')?.textContent ?? '';
     expect(text).toContain('Verbindungstest erfolgreich');
     expect(text).toContain('42');
     expect(text).toContain('HeadBucket OK');
@@ -639,7 +638,7 @@ describe('MediaAiPage', () => {
     expect(oauthText).toContain('Zenit Flow (flow@example.org)');
     expect(oauthText).toContain('zenit-gcp-prod');
     expect(oauthText).toContain('us-central1');
-    expect(oauthText).toContain('gemini-2.5-flash-image');
+    expect(oauthText).toContain('gemini-nano-banana-3');
     expect(oauthText).toContain('veo-3.1-generate-preview');
     expect(oauthText).toContain('Ein einzelnes Google-Konto');
     expect((oauth.el.querySelector('#google-redirect-uri') as HTMLInputElement).value).toBe(
@@ -737,16 +736,14 @@ describe('MediaAiPage', () => {
     expect(
       requests.some((r) => r.method === 'POST' && r.url === '/api/media/google/oauth/start'),
     ).toBe(true);
-    expect(navSpy).toHaveBeenCalledWith(
-      'https://accounts.google.com/o/oauth2/v2/auth?state=abc',
-    );
+    expect(navSpy).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/v2/auth?state=abc');
 
     findButton(el, 'Verbindung trennen').click();
     await settle(fixture);
     expect(dialog.confirm).toHaveBeenCalled();
-    expect(
-      requests.some((r) => r.method === 'DELETE' && r.url === '/api/media/google/oauth'),
-    ).toBe(true);
+    expect(requests.some((r) => r.method === 'DELETE' && r.url === '/api/media/google/oauth')).toBe(
+      true,
+    );
     expect(toast.success).toHaveBeenCalledWith('Google-Konto getrennt');
   });
 
@@ -783,7 +780,7 @@ describe('MediaAiPage', () => {
     expect(section).not.toBeNull();
     const text = section?.textContent ?? '';
     expect(text).toContain('Live-Status & Generierungs-Logs');
-    expect(text).toContain('gpt-image-1');
+    expect(text).toContain('gpt-image-2.6-sunburst');
     expect(text).toContain('veo-3');
     expect(text).toContain('Provider-Timeout');
     expect(text).toContain('Fertiggestellt in 4.2 s');
@@ -830,7 +827,7 @@ describe('MediaAiPage', () => {
             authMode: 'api-key',
             latencyMs: 65,
             message: 'OpenAI erreichbar',
-            models: ['gpt-image-1'],
+            models: ['gpt-image-2.6-sunburst'],
           }),
       },
     });
@@ -907,7 +904,7 @@ describe('MediaAiPage', () => {
               authMode: 'api-key',
               latencyMs: 48,
               message: 'OpenAI Test OK',
-              models: ['gpt-image-1'],
+              models: ['gpt-image-2.6-sunburst'],
             }),
         },
       });
@@ -928,9 +925,7 @@ describe('MediaAiPage', () => {
       findButton(el, 'Verbindung testen').click();
       await settle(fixture);
       expect(
-        requests.some(
-          (r) => r.method === 'POST' && r.url === '/api/media/providers/openai/test',
-        ),
+        requests.some((r) => r.method === 'POST' && r.url === '/api/media/providers/openai/test'),
       ).toBe(true);
       expect(el.textContent).toContain('Verbindungstest: OK');
       expect(el.textContent).toContain('OpenAI Test OK');
@@ -944,7 +939,7 @@ describe('MediaAiPage', () => {
       await settle(fixture);
       expect(failedFilterBtn.getAttribute('aria-pressed')).toBe('true');
       expect(logsSection.textContent).toContain('Provider-Timeout');
-      expect(logsSection.textContent).not.toContain('gpt-image-1');
+      expect(logsSection.textContent).not.toContain('gpt-image-2.6-sunburst');
 
       // Copy visible logs button
       findButton(logsSection as HTMLElement, 'Alle Logs kopieren').click();
@@ -1026,9 +1021,10 @@ describe('MediaAiPage', () => {
     await settle(fixture);
     findButton(el, 'OAuth-Client speichern').click();
     await settle(fixture);
-    expect(el.querySelector('section[aria-labelledby="google-flow-heading"] [role="alert"]')?.textContent).toContain(
-      'Ungültige Client-ID',
-    );
+    expect(
+      el.querySelector('section[aria-labelledby="google-flow-heading"] [role="alert"]')
+        ?.textContent,
+    ).toContain('Ungültige Client-ID');
   });
 
   it('announces filtered MCP tool count and log count via polite live regions', async () => {
@@ -1146,5 +1142,111 @@ describe('MediaAiPage', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('renders ready antigravity CLI provider with CLI bereit badge, /llm link, no API key disclosure, and tests connection with authMode cli', async () => {
+    const { fixture, el, requests } = await setup({
+      caps: {
+        ffmpegAvailable: true,
+        mcpServers: [],
+        providers: [
+          {
+            id: 'antigravity',
+            displayName: 'Antigravity CLI (Nano Banana)',
+            enabled: true,
+            configured: true,
+            authType: 'cli',
+            kinds: ['image'],
+            models: ['nano-banana-pro'],
+            aspectRatios: ['1:1', '16:9'],
+            supportsImageToVideo: false,
+            supportsVoices: false,
+            allowPrivate: false,
+          },
+        ],
+      },
+      routes: {
+        'POST /api/media/providers/antigravity/test': () =>
+          jsonResponse({
+            provider: 'antigravity',
+            ok: true,
+            authMode: 'cli',
+            latencyMs: 120,
+            message: 'agy CLI bereit',
+            models: ['nano-banana-pro'],
+          }),
+      },
+    });
+
+    const section = el.querySelector('section[aria-labelledby="media-providers-heading"]')!;
+    const text = section.textContent ?? '';
+    expect(text).toContain('Antigravity CLI (Nano Banana)');
+    expect(text).toContain('CLI bereit');
+    expect(text).not.toContain('Kein Schlüssel');
+    expect(text).not.toContain('API-Schlüssel verwalten');
+    expect(text).toContain('agy');
+    expect(text).toContain('/data/cli-home');
+    expect(text).toContain('Anbieter aktiv');
+
+    const llmLink = [...section.querySelectorAll('a')].find((a) =>
+      a.textContent?.includes('CLI auf LLM-Seite verwalten'),
+    );
+    expect(llmLink).toBeTruthy();
+    expect(llmLink?.getAttribute('href')).toBe('/llm');
+
+    findButton(section as HTMLElement, 'Verbindung testen').click();
+    await settle(fixture);
+
+    expect(
+      requests.some(
+        (r) => r.method === 'POST' && r.url === '/api/media/providers/antigravity/test',
+      ),
+    ).toBe(true);
+    expect(section.textContent).toContain('Verbindungstest: OK');
+    expect(section.textContent).toContain('Auth-Modus: cli');
+    expect(section.textContent).toContain('agy CLI bereit');
+  });
+
+  it('renders unready antigravity CLI provider with CLI nicht bereit badge and error hint', async () => {
+    const { el } = await setup({
+      caps: {
+        ffmpegAvailable: true,
+        mcpServers: [],
+        providers: [
+          {
+            id: 'antigravity',
+            displayName: 'Antigravity CLI (Nano Banana)',
+            enabled: false,
+            configured: false,
+            authType: 'cli',
+            kinds: ['image'],
+            models: ['nano-banana-pro'],
+            aspectRatios: ['1:1'],
+            supportsImageToVideo: false,
+            supportsVoices: false,
+            allowPrivate: false,
+            error: 'Keine aktive agy-Sitzung gefunden.',
+          },
+        ],
+      },
+    });
+
+    const section = el.querySelector('section[aria-labelledby="media-providers-heading"]')!;
+    const text = section.textContent ?? '';
+    expect(text).toContain('CLI nicht bereit');
+    expect(text).not.toContain('Kein Schlüssel');
+    expect(text).not.toContain('API-Schlüssel verwalten');
+    expect(text).toContain('Keine aktive agy-Sitzung gefunden.');
+
+    const warningBadge = [...section.querySelectorAll('z-badge')].find((b) =>
+      b.textContent?.includes('CLI nicht bereit'),
+    );
+    expect(warningBadge?.classList.contains('z-badge--warning')).toBe(true);
+
+    const llmLink = [...section.querySelectorAll('a')].find((a) =>
+      a.textContent?.includes('CLI auf LLM-Seite verwalten'),
+    );
+    expect(llmLink).toBeTruthy();
+    expect(llmLink?.getAttribute('href')).toBe('/llm');
   });
 });

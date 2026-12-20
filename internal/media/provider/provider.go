@@ -277,6 +277,8 @@ type providerOptions struct {
 	httpClient           *http.Client
 	pollConfig           *PollConfig
 	googleOAuthEndpoints *GoogleOAuthEndpoints
+	antigravityRunner    AntigravityRunner
+	antigravityDataDir   string
 }
 
 // Option configures optional behavior on concrete provider constructors.
@@ -307,6 +309,22 @@ func WithGoogleOAuthEndpoints(ep GoogleOAuthEndpoints) Option {
 	return func(o *providerOptions) {
 		cp := ep
 		o.googleOAuthEndpoints = &cp
+	}
+}
+
+// WithAntigravityRunner overrides the runner used by the Antigravity CLI
+// image provider (e.g. Redis worker bridge in app role, or mocks in tests).
+func WithAntigravityRunner(r AntigravityRunner) Option {
+	return func(o *providerOptions) {
+		o.antigravityRunner = r
+	}
+}
+
+// WithAntigravityDataDir sets the data directory used by the default local
+// Antigravity CLI runner when no custom runner is injected.
+func WithAntigravityDataDir(dir string) Option {
+	return func(o *providerOptions) {
+		o.antigravityDataDir = dir
 	}
 }
 

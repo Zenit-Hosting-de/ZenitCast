@@ -11,6 +11,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -236,6 +237,11 @@ type Message struct {
 	Flags     int         `json:"flags,omitempty"`
 	Reactions []Reaction  `json:"reactions,omitempty"`
 	Thread    *ThreadInfo `json:"thread,omitempty"`
+}
+
+// DMChannel represents a Discord direct message channel returned by POST /users/@me/channels.
+type DMChannel struct {
+	ID string `json:"id"`
 }
 
 // BuildInviteURL returns the least-privilege Discord OAuth2 bot invite URL for applicationID.
@@ -571,6 +577,79 @@ func (c *BotClient) PutGuildCommands(ctx context.Context, appID, guildID string,
 		return nil, err
 	}
 	return out, nil
+}
+
+// CreateDMChannel opens or retrieves a direct message channel with userID (POST /users/@me/channels).
+func (c *BotClient) CreateDMChannel(ctx context.Context, userID string) (DMChannel, error) {
+	trimmed := strings.TrimSpace(userID)
+	if err := validateSnowflake(trimmed); err != nil {
+		return DMChannel{}, err
+	}
+	body := struct {
+		RecipientID string `json:"recipient_id"`
+	}{RecipientID: trimmed}
+	var ch DMChannel
+	if err := c.doJSON(ctx, http.MethodPost, "/users/@me/channels", body, &ch); err != nil {
+		return DMChannel{}, err
+	}
+	return ch, nil
+}
+
+// SendDirectMessage opens a DM channel with userID and sends payload to it.
+func (c *BotClient) SendDirectMessage(ctx context.Context, userID string, payload MessagePayload) (Message, error) {
+	ch, err := c.CreateDMChannel(ctx, userID)
+	if err != nil {
+		return Message{}, err
+	}
+	return c.CreateChannelMessage(ctx, ch.ID, payload, nil)
+}
+
+// AddReaction adds the bot's reaction to a message
+// (PUT /channels/{channelID}/messages/{messageID}/reactions/{encodedEmoji}/@me).
+// PUT is idempotent, so HTTP 429 responses are retried automatically.
+func (c *BotClient) AddReaction(ctx context.Context, channelID, messageID, emoji string) error {
+	if err := validateSnowflake(channelID); err != nil {
+		return err
+	}
+	if err := validateSnowflake(messageID); err != nil {
+		return err
+	}
+	encoded := encodeReactionEmoji(emoji)
+	if encoded == "" || encoded == "." || encoded == ".." {
+		return publish.Permanent(publish.CodeInvalidContent, "Das Emoji darf nicht leer sein.", nil)
+	}
+	return c.doJSON(ctx, http.MethodPut, "/channels/"+channelID+"/messages/"+messageID+"/reactions/"+encoded+"/@me", nil, nil)
+}
+
+// IsDMBlockedError reports whether err indicates that direct messages to the
+// recipient are blocked (Discord API error code 50007 / "Cannot send messages to this user",
+// or HTTP 403 on *publish.Error).
+func IsDMBlockedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pe *publish.Error
+	if !errors.As(err, &pe) {
+		return false
+	}
+	if pe.Status == http.StatusForbidden {
+		return true
+	}
+	msg := strings.ToLower(pe.Error())
+	return strings.Contains(msg, "50007") || strings.Contains(msg, "cannot send messages to this user")
+}
+
+var customEmojiRe = regexp.MustCompile(`^<a?:([A-Za-z0-9_~-]+):([0-9]+)>$`)
+
+func encodeReactionEmoji(emoji string) string {
+	s := strings.TrimSpace(emoji)
+	if s == "" {
+		return ""
+	}
+	if m := customEmojiRe.FindStringSubmatch(s); m != nil {
+		return m[1] + ":" + m[2]
+	}
+	return url.PathEscape(s)
 }
 
 func (c *BotClient) doMessageRequest(ctx context.Context, method, path string, payload MessagePayload, files []UploadFile, out any) error {

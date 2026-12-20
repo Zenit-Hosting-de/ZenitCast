@@ -117,6 +117,9 @@ func TestShippedDefaults(t *testing.T) {
 	if s.Brand().Address != "du" {
 		t.Error("brand default should use du")
 	}
+	if c := s.Community(); !c.Enabled || !c.Discord.Enabled || c.Instagram.Enabled || c.Instagram.AutoReplyEnabled || c.Support.TicketPrefix != "ZC" {
+		t.Errorf("unexpected community defaults %+v", c)
+	}
 	if _, ok := s.Document(KeyLLM); ok {
 		t.Error("nothing loaded yet")
 	}

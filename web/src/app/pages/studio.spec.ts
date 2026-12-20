@@ -196,7 +196,7 @@ const currentConfig: MediaConfigDoc = {
   providers: {
     gemini: {
       enabled: true,
-      defaultImageModel: 'gemini-2.5-flash-image',
+      defaultImageModel: 'gemini-nano-banana-3',
       defaultVideoModel: 'veo-3.1-generate-preview',
     },
   },
@@ -1122,5 +1122,65 @@ describe('StudioPage', () => {
     expect(tableText).toContain('9:16');
     expect(tableText).toContain('4:5');
     expect(tableText).toContain('5 Slides');
+  });
+
+  it('renders Antigravity provider label in order and CLI source badge in setup guide', async () => {
+    const customSettings: MediaSettingsResponse = {
+      ...sampleSettings,
+      config: {
+        ...currentConfig,
+        providers: {
+          openai: { enabled: true },
+          openart: { enabled: false },
+          antigravity: { enabled: true },
+          gemini: { enabled: true },
+        },
+      },
+    };
+    const customGuide: SetupGuideResponse = {
+      ...sampleGuide,
+      requirements: [
+        ...sampleGuide.requirements,
+        {
+          id: 'agy-cli',
+          category: 'providers_mcp',
+          name: 'Antigravity CLI',
+          required: false,
+          configured: true,
+          source: 'cli',
+          keyName: 'agy',
+          whereToGet: 'Lokale Antigravity-CLI-Installation.',
+          howBackendUsesIt: 'Erzeugt Medien lokal über die agy CLI.',
+        },
+      ],
+    };
+
+    const { fixture, el } = await setup({
+      settings: customSettings,
+      guide: customGuide,
+    });
+
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+
+    const providerNames = [...el.querySelectorAll('.studio-provider-name')].map((n) =>
+      n.textContent?.trim(),
+    );
+    expect(providerNames).toEqual([
+      'Google Flow (Nano Banana & Veo)',
+      'Antigravity (agy CLI)',
+      'OpenArt',
+      'OpenAI & Compatible',
+    ]);
+    expect(el.querySelector('#studio-prov-antigravity')?.textContent?.trim()).toBe(
+      'Antigravity (agy CLI)',
+    );
+
+    clickTab(el, 'Backend-Daten & Anleitung');
+    await settle(fixture);
+
+    const badges = [...el.querySelectorAll('z-badge')].map((b) => b.textContent?.trim());
+    expect(el.textContent).toContain('Antigravity CLI');
+    expect(badges).toContain('CLI');
   });
 });

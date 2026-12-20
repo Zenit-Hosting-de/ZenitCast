@@ -79,7 +79,7 @@ func (w *Worker) rejectOverloadedCommand(ctx context.Context, cmd jobs.Command) 
 	switch cmd.Type {
 	case jobs.CmdSession:
 		w.sessionError(ctx, cmd.SessionID, "Der Worker ist ausgelastet; bitte später erneut versuchen.")
-	case jobs.CmdProbe, jobs.CmdImport:
+	case jobs.CmdProbe, jobs.CmdImport, jobs.CmdMediaImage:
 		if cmd.ID != "" {
 			_ = w.q.Reply(ctx, cmd.ID, jobs.Reply{Error: "worker busy: control command limit reached"})
 		}
@@ -153,6 +153,8 @@ func (w *Worker) dispatch(ctx context.Context, cmd jobs.Command) {
 		if err := w.q.Reply(ctx, cmd.ID, r); err != nil {
 			log.Warn("reply", "err", err)
 		}
+	case jobs.CmdMediaImage:
+		w.handleMediaImage(ctx, cmd)
 	default:
 		log.Warn("unknown control command")
 	}

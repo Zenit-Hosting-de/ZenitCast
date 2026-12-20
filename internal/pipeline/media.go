@@ -366,6 +366,26 @@ func parseMediaPromptJSON(raw []byte, defaultAspect string) (domain.MediaPromptS
 	return s, nil
 }
 
+const (
+	defaultImageNegativePrompt = "plastic skin, waxy texture, over-airbrushed, oversaturated HDR, artificial CGI sheen, deformed hands, extra fingers, garbled text, watermark"
+	defaultVideoNegativePrompt = "morphing faces, flickering textures, jittery camera artifacts, melted limbs, synthetic CGI gloss, garbled text, watermark"
+	defaultVideoDurationSecs   = 6
+)
+
+func requestsFlatGraphicStyle(brandVisualStyle string) bool {
+	lower := strings.ToLower(brandVisualStyle)
+	for _, kw := range []string{
+		"flat", "graphic", "grafik", "vector", "vektor",
+		"typograph", "typograf", "illustration", "infograph", "infograf",
+		"text-overlay", "text overlay", "karten-layout", "card layout",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func fallbackMediaPromptSuggestion(req media.PromptSuggestRequest, aspect string) domain.MediaPromptSuggestion {
 	text := truncate(req.Draft.Text, 220)
 	if req.Kind == domain.MediaKindAudio {
@@ -376,21 +396,63 @@ func fallbackMediaPromptSuggestion(req media.PromptSuggestRequest, aspect string
 			DurationSeconds: 15,
 		}
 	}
-	parts := []string{"Editorial visual for social media post"}
-	if text != "" {
-		parts = append(parts, text)
+
+	style := strings.TrimSpace(req.BrandVisualStyle)
+	hint := strings.TrimSpace(req.Style)
+	var parts []string
+	var out domain.MediaPromptSuggestion
+
+	switch req.Kind {
+	case domain.MediaKindVideo:
+		if aspect == "9:16" {
+			parts = append(parts, "Cinematic vertical 9:16 Reel with UI safe-zone framing")
+		} else {
+			parts = append(parts, "Cinematic social media video with natural camera movement")
+		}
+		if text != "" {
+			parts = append(parts, text)
+		}
+		parts = append(parts, "3-beat Reel direction: 0-1.5s immediate visual hook, 1.5-5s smooth camera movement with natural physical motion and reveal, 5-8s clean closing frame; natural directional lighting, realistic physics, tactile real-world textures, subtle realistic ambient sound cue")
+		if style != "" {
+			parts = append(parts, "style: "+style)
+		}
+		if hint != "" {
+			parts = append(parts, hint)
+		}
+		out = domain.MediaPromptSuggestion{
+			Prompt:          strings.Join(parts, ". "),
+			NegativePrompt:  defaultVideoNegativePrompt,
+			AltText:         truncate(req.Draft.Text, 160),
+			AspectRatio:     aspect,
+			DurationSeconds: defaultVideoDurationSecs,
+		}
+	default: // domain.MediaKindImage
+		flat := requestsFlatGraphicStyle(style)
+		if flat {
+			parts = append(parts, "Clean editorial graphic visual for social media post")
+		} else {
+			parts = append(parts, "Candid editorial photograph for social media post")
+		}
+		if text != "" {
+			parts = append(parts, text)
+		}
+		if !flat {
+			parts = append(parts, "shot on 35mm or 50mm lens, natural directional lighting, tactile real-world textures, organic shallow depth of field, cohesive natural color grading, no stock-photo clichés or plastic CGI gloss")
+		}
+		if style != "" {
+			parts = append(parts, "style: "+style)
+		}
+		if hint != "" {
+			parts = append(parts, hint)
+		}
+		out = domain.MediaPromptSuggestion{
+			Prompt:         strings.Join(parts, ". "),
+			NegativePrompt: defaultImageNegativePrompt,
+			AltText:        truncate(req.Draft.Text, 160),
+			AspectRatio:    aspect,
+		}
 	}
-	if style := strings.TrimSpace(req.BrandVisualStyle); style != "" {
-		parts = append(parts, "style: "+style)
-	}
-	if hint := strings.TrimSpace(req.Style); hint != "" {
-		parts = append(parts, hint)
-	}
-	out := domain.MediaPromptSuggestion{
-		Prompt:      strings.Join(parts, ". "),
-		AltText:     truncate(req.Draft.Text, 160),
-		AspectRatio: aspect,
-	}
+
 	if req.IncludeVoiceover {
 		out.VoiceoverScript = text
 		out.DurationSeconds = 15

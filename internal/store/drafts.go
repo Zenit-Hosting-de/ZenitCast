@@ -29,7 +29,9 @@ type DraftContent struct {
 	LinkURL   string
 	AccountID *uuid.UUID
 	Media     json.RawMessage
-	Warnings  []domain.Warning
+	// Options holds optional platform-specific draft options (nullable jsonb).
+	Options  json.RawMessage
+	Warnings []domain.Warning
 }
 
 // DraftStatusUpdate carries the optional side effects of UpdateDraftStatus.
@@ -46,15 +48,20 @@ type DraftStatusUpdate struct {
 }
 
 const draftCols = `d.id, d.post_id, d.platform, d.account_id, d.variant_no, d.adapter, d.llm_job_id, d.text, d.hashtags,
-	d.link_url, d.media, d.status, d.version, d.approved_version, d.selected, d.warnings, d.created_at, d.updated_at, d.updated_by`
+	d.link_url, d.media, d.options, d.status, d.version, d.approved_version, d.selected, d.warnings, d.created_at, d.updated_at, d.updated_by`
 
 func draftDest(x *domain.PlatformDraft, status *string, warnings *[]byte) []any {
 	return []any{&x.ID, &x.PostID, &x.Platform, &x.AccountID, &x.VariantNo, &x.Adapter, &x.LLMJobID, &x.Text, &x.Hashtags,
-		&x.LinkURL, &x.Media, status, &x.Version, &x.ApprovedVersion, &x.Selected, warnings, &x.CreatedAt, &x.UpdatedAt, &x.UpdatedBy}
+		&x.LinkURL, &x.Media, &x.Options, status, &x.Version, &x.ApprovedVersion, &x.Selected, warnings, &x.CreatedAt, &x.UpdatedAt, &x.UpdatedBy}
 }
 
 func finishDraft(x *domain.PlatformDraft, status string, warnings []byte) error {
 	x.Status = domain.DraftStatus(status)
+	if len(x.Options) == 0 {
+		x.Options = nil
+	} else {
+		x.Options = append(json.RawMessage(nil), x.Options...)
+	}
 	x.Warnings = []domain.Warning{}
 	if len(warnings) > 0 {
 		if err := json.Unmarshal(warnings, &x.Warnings); err != nil {
@@ -75,6 +82,14 @@ func scanDraft(row pgx.Row) (*domain.PlatformDraft, error) {
 		return nil, notFound(err)
 	}
 	return &x, finishDraft(&x, status, warnings)
+}
+
+func nullableJSONB(raw json.RawMessage) any {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	return trimmed
 }
 
 func warningsParam(w []domain.Warning) (string, error) {
@@ -104,12 +119,12 @@ func (s *Store) CreateDraft(ctx context.Context, x *domain.PlatformDraft) error 
 	}
 	return mapErr(s.db.QueryRow(ctx, `
 		INSERT INTO platform_draft (id, post_id, platform, account_id, variant_no, adapter, llm_job_id, text, hashtags,
-			link_url, media, status, version, approved_version, selected, warnings, created_at, updated_at, updated_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-			COALESCE($17, now()), COALESCE($17, now()), $18)
+			link_url, media, options, status, version, approved_version, selected, warnings, created_at, updated_at, updated_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17,
+			COALESCE($18, now()), COALESCE($18, now()), $19)
 		RETURNING created_at, updated_at`,
 		x.ID, x.PostID, x.Platform, x.AccountID, x.VariantNo, x.Adapter, x.LLMJobID, x.Text, strSlice(x.Hashtags),
-		x.LinkURL, jsonParam(x.Media), string(x.Status), x.Version, x.ApprovedVersion, x.Selected, w,
+		x.LinkURL, jsonParam(x.Media), nullableJSONB(x.Options), string(x.Status), x.Version, x.ApprovedVersion, x.Selected, w,
 		tsOrNil(x.CreatedAt), x.UpdatedBy).Scan(&x.CreatedAt, &x.UpdatedAt))
 }
 
@@ -216,10 +231,10 @@ func (s *Store) UpdateDraftContent(ctx context.Context, id uuid.UUID, expectedVe
 		return nil, err
 	}
 	x, err := scanDraft(s.db.QueryRow(ctx, `
-		UPDATE platform_draft d SET text = $3, hashtags = $4, link_url = $5, account_id = $6, media = $7, warnings = $8,
-			version = version + 1, updated_at = now(), updated_by = $9
+		UPDATE platform_draft d SET text = $3, hashtags = $4, link_url = $5, account_id = $6, media = $7, options = $8::jsonb, warnings = $9,
+			version = version + 1, updated_at = now(), updated_by = $10
 		WHERE d.id = $1 AND d.version = $2 RETURNING `+draftCols,
-		id, expectedVersion, c.Text, strSlice(c.Hashtags), c.LinkURL, c.AccountID, jsonParam(c.Media), w, by))
+		id, expectedVersion, c.Text, strSlice(c.Hashtags), c.LinkURL, c.AccountID, jsonParam(c.Media), nullableJSONB(c.Options), w, by))
 	if err == ErrNotFound {
 		if e := s.conflictOrMissing(ctx, "platform_draft", id); e == ErrConflict {
 			return nil, ErrVersionConflict

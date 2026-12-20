@@ -75,6 +75,44 @@ func DefaultCommands() []ApplicationCommand {
 					Name:        "help",
 					Description: "Zeigt eine Kurzübersicht aller ZenitCast-Befehle",
 				},
+				{
+					Type:        CommandOptionTypeSubCommand,
+					Name:        "hilfe",
+					Description: "FAQ, Hilfe & Tipps anzeigen",
+					Options: []CommandOption{
+						{
+							Type:        CommandOptionTypeString,
+							Name:        "thema",
+							Description: "Optionales Hilfethema oder FAQ-Stichwort",
+							Required:    false,
+							MaxLength:   100,
+						},
+					},
+				},
+				{
+					Type:        CommandOptionTypeSubCommand,
+					Name:        "gutschein",
+					Description: "Aktuellen Gutschein-Code per DM anfordern",
+					Options: []CommandOption{
+						{
+							Type:        CommandOptionTypeString,
+							Name:        "aktion",
+							Description: "Optionale Aktion oder Kampagne",
+							Required:    false,
+							MaxLength:   100,
+						},
+					},
+				},
+				{
+					Type:        CommandOptionTypeSubCommand,
+					Name:        "tarife",
+					Description: "Aktuelle Zenit-Hosting Tarife & Produkte anzeigen",
+				},
+				{
+					Type:        CommandOptionTypeSubCommand,
+					Name:        "support",
+					Description: "Support- oder Feedback-Ticket absenden",
+				},
 			},
 		},
 	}

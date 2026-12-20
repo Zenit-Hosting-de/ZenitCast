@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { FETCH } from '../core/api-client';
-import { DiscordForumTag, MediaAsset } from '../core/models';
+import { CommunityVoucher, DiscordForumTag, MediaAsset } from '../core/models';
 import { fakeFetch } from '../core/testing';
 import { DiscordPreview } from './discord-preview';
 
@@ -26,6 +26,37 @@ function imageAsset(over: Partial<MediaAsset> = {}): MediaAsset {
 const FORUM_TAGS: DiscordForumTag[] = [
   { id: 'tag-release', name: 'Release', emoji: '🚀' },
   { id: 'tag-guide', name: 'Guide', emoji: '📘' },
+];
+
+const VOUCHERS: CommunityVoucher[] = [
+  {
+    id: 'v-1',
+    slug: 'welcome-20',
+    title: 'Willkommen',
+    codeMode: 'shared',
+    discountLabel: '20% Rabatt',
+    maxClaims: 100,
+    claimedCount: 12,
+    perUserLimit: 1,
+    cooldownSeconds: 0,
+    active: true,
+    createdAt: NOW,
+    updatedAt: NOW,
+  },
+  {
+    id: 'v-2',
+    slug: 'creator-pro',
+    title: 'Creator Pro',
+    codeMode: 'unique_pool',
+    discountLabel: '1 Monat gratis',
+    maxClaims: 50,
+    claimedCount: 5,
+    perUserLimit: 1,
+    cooldownSeconds: 3600,
+    active: true,
+    createdAt: NOW,
+    updatedAt: NOW,
+  },
 ];
 
 async function createPreview(inputs: Record<string, unknown> = {}) {
@@ -517,9 +548,7 @@ describe('DiscordPreview', () => {
       botAvatarUrl: '/\\evil.example/a.png',
       isBotAccount: true,
       useEmbed: true,
-      media: [
-        imageAsset({ id: 'aud-1', kind: 'audio', altText: '' }),
-      ],
+      media: [imageAsset({ id: 'aud-1', kind: 'audio', altText: '' })],
     });
 
     expect(el.querySelector('img.dp-avatar')).toBeNull();
@@ -558,5 +587,119 @@ describe('DiscordPreview', () => {
       b.textContent?.trim(),
     );
     expect(badges).toContain('Alt-Text fehlt (1)');
+  });
+
+  it('renders interactive action row buttons for CTA, voucherSlug, showHelpButton and showFeedbackButton', async () => {
+    const { fixture, el } = await createPreview({
+      text: 'Community Release',
+      linkUrl: 'https://zenitcast.example/release',
+      ctaLabel: 'Details',
+      voucherSlug: '',
+      showHelpButton: false,
+      showFeedbackButton: false,
+    });
+
+    expect(el.querySelector('[data-testid="discord-action-row"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="discord-cta-button"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="discord-voucher-button"]')).toBeNull();
+    expect(el.querySelector('[data-testid="discord-help-button"]')).toBeNull();
+    expect(el.querySelector('[data-testid="discord-feedback-button"]')).toBeNull();
+
+    fixture.componentRef.setInput('voucherSlug', 'welcome-20');
+    fixture.componentRef.setInput('showHelpButton', true);
+    fixture.componentRef.setInput('showFeedbackButton', true);
+    fixture.detectChanges();
+
+    const voucherBtn = el.querySelector(
+      '[data-testid="discord-voucher-button"]',
+    ) as HTMLButtonElement | null;
+    expect(voucherBtn?.textContent).toContain('Gutschein holen');
+    expect(voucherBtn?.getAttribute('aria-label')).toContain('welcome-20');
+    expect(voucherBtn?.disabled).toBe(true);
+    expect(el.querySelector('[data-testid="discord-help-button"]')?.textContent).toContain('Hilfe');
+    expect(el.querySelector('[data-testid="discord-feedback-button"]')?.textContent).toContain(
+      'Feedback',
+    );
+
+    // Hides action row completely when no button is enabled
+    fixture.componentRef.setInput('ctaLabel', '');
+    fixture.componentRef.setInput('voucherSlug', '   ');
+    fixture.componentRef.setInput('showHelpButton', false);
+    fixture.componentRef.setInput('showFeedbackButton', false);
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="discord-action-row"]')).toBeNull();
+  });
+
+  it('renders deduplicated auto-reaction pills and hides list when empty', async () => {
+    const { fixture, el } = await createPreview({
+      text: 'Reaktions-Test',
+      autoReactions: [' 🔥 ', '🚀', '🔥', '   ', '👍'],
+    });
+
+    const pills = [...el.querySelectorAll('[data-testid="discord-reaction-pill"]')];
+    expect(pills).toHaveLength(3);
+    expect(pills.map((p) => p.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      '🔥1Reaktion 🔥',
+      '🚀1Reaktion 🚀',
+      '👍1Reaktion 👍',
+    ]);
+
+    fixture.componentRef.setInput('autoReactions', []);
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="discord-reactions"]')).toBeNull();
+  });
+
+  it('updates autoReactions, showHelpButton and showFeedbackButton models from community controls', async () => {
+    const { component, el } = await createPreview({
+      text: 'Community Options',
+      isBotAccount: true,
+    });
+
+    const reactionsInput = el.querySelector(
+      '[data-testid="discord-auto-reactions-input"]',
+    ) as HTMLInputElement;
+    reactionsInput.value = '🔥, 🚀, ';
+    reactionsInput.dispatchEvent(new Event('input'));
+    expect(component.autoReactions()).toEqual(['🔥', '🚀']);
+    expect(reactionsInput.value).toBe('🔥, 🚀, ');
+
+    const voucherInput = el.querySelector(
+      '[data-testid="discord-voucher-input"]',
+    ) as HTMLInputElement;
+    voucherInput.value = 'summer-10';
+    voucherInput.dispatchEvent(new Event('input'));
+    expect(component.voucherSlug()).toBe('summer-10');
+
+    const helpSwitch = el.querySelector(
+      '[data-testid="discord-help-toggle"] button, [data-testid="discord-help-toggle"] [role="switch"]',
+    ) as HTMLElement | null;
+    const feedbackSwitch = el.querySelector(
+      '[data-testid="discord-feedback-toggle"] button, [data-testid="discord-feedback-toggle"] [role="switch"]',
+    ) as HTMLElement | null;
+    helpSwitch?.click();
+    feedbackSwitch?.click();
+    expect(component.showHelpButton()).toBe(true);
+    expect(component.showFeedbackButton()).toBe(true);
+  });
+
+  it('shows voucher dropdown when availableVouchers are provided and preserves unknown slugs', async () => {
+    const { component, fixture, el } = await createPreview({
+      text: 'Gutschein Dropdown',
+      isBotAccount: true,
+      availableVouchers: VOUCHERS,
+      voucherSlug: 'legacy-slug',
+    });
+
+    expect(el.querySelector('[data-testid="discord-voucher-input"]')).toBeNull();
+    const select = el.querySelector('[data-testid="discord-voucher-select"]') as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    const optionValues = [...select.options].map((o) => o.value);
+    expect(optionValues).toEqual(['', 'legacy-slug', 'welcome-20', 'creator-pro']);
+    expect(select.options[2].textContent).toContain('Willkommen (20% Rabatt)');
+
+    select.value = 'creator-pro';
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(component.voucherSlug()).toBe('creator-pro');
   });
 });

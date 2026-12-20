@@ -204,6 +204,10 @@ func germanPatternMessage(pattern string) string {
 		return "Ungültiger Hashtag (keine Leer- oder Sonderzeichen)."
 	case `^(mcp:[a-z0-9][a-z0-9_-]{0,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9_-]{0,63})$`:
 		return "Ungültiges Routing-Ziel (erwartet Provider-ID oder mcp:<serverId>:<tool>)."
+	case `^$|^[a-z0-9][a-z0-9_-]{0,63}$`:
+		return "Ungültiger Slug (nur Kleinbuchstaben, Ziffern, - und _)."
+	case `^$|^[A-Z0-9][A-Z0-9-]{0,15}$`:
+		return "Ungültiges Ticket-Präfix (nur Großbuchstaben, Ziffern und -)."
 	default:
 		return "Ungültiges Format."
 	}
@@ -321,6 +325,44 @@ func validateSemantic(key string, data []byte, opts semanticOptions, verr *Valid
 		}
 	case KeyMedia:
 		validateMedia(data, opts, verr)
+	case KeyCommunity:
+		validateCommunity(data, verr)
+	}
+}
+
+func validateCommunity(data []byte, verr *ValidationError) {
+	var c CommunityConfig
+	if err := json.Unmarshal(data, &c); err != nil {
+		verr.add("", err.Error())
+		return
+	}
+	if c.Discord.PerUserCooldownSeconds < 0 || c.Discord.PerUserCooldownSeconds > 3600 {
+		verr.add("discord.perUserCooldownSeconds", "Muss zwischen 0 und 3600 Sekunden liegen.")
+	}
+	if len(c.Discord.AutoReactionsDefault) > DefaultCommunityMaxAutoReactions {
+		verr.add("discord.autoReactionsDefault", fmt.Sprintf("Darf höchstens %d Reaktionen haben.", DefaultCommunityMaxAutoReactions))
+	}
+	for i, r := range c.Discord.AutoReactionsDefault {
+		if strings.TrimSpace(r) == "" {
+			verr.add(fmt.Sprintf("discord.autoReactionsDefault.%d", i), "Darf nicht leer sein.")
+		}
+	}
+	if c.Discord.DefaultVoucherSlug != "" && !communitySlugPattern.MatchString(c.Discord.DefaultVoucherSlug) {
+		verr.add("discord.defaultVoucherSlug", "Ungültiger Gutschein-Slug (nur Kleinbuchstaben, Ziffern, - und _).")
+	}
+	if len(c.Instagram.CommentKeywords) > DefaultCommunityMaxCommentKeywords {
+		verr.add("instagram.commentKeywords", fmt.Sprintf("Darf höchstens %d Einträge haben.", DefaultCommunityMaxCommentKeywords))
+	}
+	for i, kw := range c.Instagram.CommentKeywords {
+		if strings.TrimSpace(kw) == "" {
+			verr.add(fmt.Sprintf("instagram.commentKeywords.%d", i), "Darf nicht leer sein.")
+		}
+	}
+	if c.Support.TicketPrefix != "" && !communityTicketPrefixPattern.MatchString(c.Support.TicketPrefix) {
+		verr.add("support.ticketPrefix", "Ungültiges Ticket-Präfix (nur Großbuchstaben, Ziffern und -).")
+	}
+	if c.Support.SupportURL != "" && !isValidHTTPURL(c.Support.SupportURL) {
+		verr.add("support.supportUrl", "Muss eine gültige http- oder https-URL sein.")
 	}
 }
 

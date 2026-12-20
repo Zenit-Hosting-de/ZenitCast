@@ -64,7 +64,7 @@ test('Medien-Studio: reorder, retry failed asset, missing alt-text warning and a
       status: 'ready',
       source: 'ai',
       provider: 'openai',
-      model: 'gpt-image-1',
+      model: 'gpt-image-2.6-sunburst',
       altText: '',
       mimeType: 'image/png',
       sizeBytes: 2048,
@@ -82,7 +82,7 @@ test('Medien-Studio: reorder, retry failed asset, missing alt-text warning and a
       status: 'failed',
       source: 'ai',
       provider: 'gemini',
-      model: 'veo-3',
+      model: 'veo-3.1-generate-preview',
       prompt: 'Ruhige Studio-Kamerafahrt',
       negativePrompt: 'unscharf',
       aspectRatio: '9:16',
@@ -168,7 +168,7 @@ test('Medien-KI & MCP: live logs console, status filters, and provider connectio
       status: 'ready',
       source: 'ai',
       provider: 'openai',
-      model: 'gpt-image-1',
+      model: 'gpt-image-2.6-sunburst',
       altText: 'Fertiges Testbild',
       mimeType: 'image/png',
       sizeBytes: 2048,
@@ -186,7 +186,7 @@ test('Medien-KI & MCP: live logs console, status filters, and provider connectio
       status: 'failed',
       source: 'ai',
       provider: 'gemini',
-      model: 'veo-3',
+      model: 'veo-3.1-generate-preview',
       altText: 'Fehlgeschlagenes Video',
       sizeBytes: 0,
       selected: false,
@@ -207,7 +207,7 @@ test('Medien-KI & MCP: live logs console, status filters, and provider connectio
   await expect(
     logsSection.getByText('Anbieter-Timeout beim Rendern', { exact: true }),
   ).toBeVisible();
-  await expect(logsSection.getByText(/gpt-image-1/)).toBeVisible();
+  await expect(logsSection.getByText(/gpt-image-2.6-sunburst/)).toBeVisible();
 
   // Status filters
   const failedFilter = logsSection.getByRole('button', { name: 'Fehler', exact: true });
@@ -217,9 +217,9 @@ test('Medien-KI & MCP: live logs console, status filters, and provider connectio
   await expect(
     logsSection.getByText('Anbieter-Timeout beim Rendern', { exact: true }),
   ).toBeVisible();
-  await expect(logsSection.getByText(/gpt-image-1/)).toHaveCount(0);
+  await expect(logsSection.getByText(/gpt-image-2.6-sunburst/)).toHaveCount(0);
   await allFilter.click();
-  await expect(logsSection.getByText(/gpt-image-1/)).toBeVisible();
+  await expect(logsSection.getByText(/gpt-image-2.6-sunburst/)).toBeVisible();
 
   // Provider connection test button (ADMIN)
   const providersSection = page.locator('section', {
@@ -258,10 +258,10 @@ test('Medien-KI & MCP: ADMIN manages Google Flow single-account OAuth status and
   await checkPage(page, 'Google Flow auf Medien-KI & MCP');
 
   await page.goto('/review/draft-1');
-  await page.getByRole('tab', { name: 'Google Flow (Bild → Video)' }).click();
+  await page.getByRole('tab', { name: 'Reel & Flow (2-Stufen)' }).click();
   await expect(page.getByText('Google Flow bereit (Verbunden via OAuth)')).toBeVisible();
   const veoAudioSwitch = page.getByRole('switch', { name: 'Veo-3-Audio erzeugen (optional)' });
-  await expect(veoAudioSwitch).not.toBeChecked();
+  await expect(veoAudioSwitch).toBeChecked();
 
   await page.getByLabel('Keyframe-Bild-Prompt (Nano Banana)').fill('Helles Editorial-Studio');
   await page.getByLabel('Video-Bewegungs-Prompt (Veo)').fill('Langsame Kamerafahrt nach vorne');
@@ -303,7 +303,7 @@ test('Medien-Studio: auto-selects first ready asset and toggles Wird mitgesendet
       status: 'ready' as const,
       source: 'ai' as const,
       provider: body['provider'] ? String(body['provider']) : 'openai',
-      model: body['model'] ? String(body['model']) : 'gpt-image-1',
+      model: body['model'] ? String(body['model']) : 'gpt-image-2.6-sunburst',
       prompt: body['prompt'] ? String(body['prompt']) : undefined,
       altText: body['altText'] ? String(body['altText']) : '',
       aspectRatio: body['aspectRatio'] ? String(body['aspectRatio']) : undefined,
@@ -417,7 +417,7 @@ test('Medien-Studio: broken image HTTP 404 renders graceful fallback in gallery 
       status: 'ready',
       source: 'ai',
       provider: 'openai',
-      model: 'gpt-image-1',
+      model: 'gpt-image-2.6-sunburst',
       altText: 'Intaktes Bild',
       mimeType: 'image/png',
       sizeBytes: 2048,
@@ -435,7 +435,7 @@ test('Medien-Studio: broken image HTTP 404 renders graceful fallback in gallery 
       status: 'ready',
       source: 'ai',
       provider: 'openai',
-      model: 'gpt-image-1',
+      model: 'gpt-image-2.6-sunburst',
       altText: 'Fehlendes Bild',
       mimeType: 'image/png',
       sizeBytes: 2048,
@@ -510,4 +510,94 @@ test('Medien-Studio: broken image HTTP 404 renders graceful fallback in gallery 
     .toBeGreaterThan(0);
 
   expect(pageErrors).toEqual([]);
+});
+
+test('Medien-KI & MCP / Medien-Studio: Antigravity (agy CLI) provider card, test and image generation', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true, role: 'ADMIN' });
+  await page.goto('/media-ai');
+
+  const antigravityCard = page.locator('z-panel', {
+    has: page.getByRole('heading', { level: 3, name: 'Antigravity (agy CLI)' }),
+  });
+  await expect(antigravityCard).toBeVisible();
+  await expect(antigravityCard.getByText('CLI bereit')).toBeVisible();
+  await expect(antigravityCard.getByText('API-Schlüssel verwalten')).toHaveCount(0);
+
+  const llmLink = antigravityCard.getByRole('link', { name: 'CLI auf LLM-Seite verwalten' });
+  await expect(llmLink).toBeVisible();
+  await expect(llmLink).toHaveAttribute('href', '/llm');
+
+  await antigravityCard.getByRole('button', { name: /Verbindung testen/ }).click();
+  await expect
+    .poll(() =>
+      state.requests.some(
+        (r) => r.method === 'POST' && r.path === '/media/providers/antigravity/test',
+      ),
+    )
+    .toBe(true);
+  await expect(antigravityCard.getByText('Verbindungstest: OK')).toBeVisible();
+
+  await page.goto('/review/draft-1');
+  await expect(page.getByRole('heading', { level: 2, name: 'Medien-Studio' })).toBeVisible();
+  await page.locator('#ms-target').selectOption('provider:antigravity');
+  await expect(page.locator('#ms-target')).toHaveValue('provider:antigravity');
+  await page.getByLabel('Prompt', { exact: true }).fill('Minimalistisches Editorial-Poster');
+  await page.getByLabel('Alt-Text', { exact: true }).fill('Antigravity Testbild');
+  await page.getByRole('button', { name: 'Bild erzeugen' }).click();
+  await expect(page.getByText('Medienerzeugung gestartet')).toBeVisible();
+
+  const genReq = state.requests.find(
+    (r) => r.method === 'POST' && r.path === '/drafts/draft-1/media/generate',
+  );
+  expect(genReq?.body).toMatchObject({ provider: 'antigravity', kind: 'image' });
+  expect(state.media[0]?.provider).toBe('antigravity');
+});
+
+test('Medien-Studio: Reel & Flow (2-Stufen) supports Antigravity keyframe provider and 9:16 Reel-Mode', async ({
+  page,
+  api,
+}) => {
+  const state = await api({ loggedIn: true, role: 'ADMIN' });
+  await page.goto('/review/draft-1');
+  await expect(page.getByRole('heading', { level: 2, name: 'Medien-Studio' })).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Reel & Flow (2-Stufen)' }).click();
+  await page.locator('#ms-flow-keyframe-provider').selectOption('antigravity');
+  await expect(page.locator('#ms-flow-keyframe-provider')).toHaveValue('antigravity');
+
+  const reelSwitch = page.getByRole('switch', { name: /Reel-Mod/i });
+  if (!(await reelSwitch.isChecked())) {
+    await reelSwitch.click();
+  }
+  await expect(reelSwitch).toBeChecked();
+  await expect(page.locator('#ms-flow-aspect')).toHaveValue('9:16');
+
+  await page.locator('#ms-flow-image-prompt').fill('Photorealistische Studio-Szene im Hochformat');
+  await page.locator('#ms-flow-video-prompt').fill('Sanfte vertikale Kamerafahrt');
+  await page.locator('#ms-flow-alt').fill('Reel Keyframe und Clip mit Antigravity');
+  await page.getByRole('button', { name: /Flow starten|Reel.*starten/i }).click();
+
+  await expect
+    .poll(() =>
+      state.requests.some(
+        (r) => r.method === 'POST' && r.path === '/drafts/draft-1/media/google-flow',
+      ),
+    )
+    .toBe(true);
+  const flowReq = state.requests.find(
+    (r) => r.method === 'POST' && r.path === '/drafts/draft-1/media/google-flow',
+  );
+  expect(flowReq?.body).toMatchObject({
+    keyframeProvider: 'antigravity',
+    reelMode: true,
+    imagePrompt: 'Photorealistische Studio-Szene im Hochformat',
+    videoPrompt: 'Sanfte vertikale Kamerafahrt',
+    altText: 'Reel Keyframe und Clip mit Antigravity',
+  });
+  expect(state.media[0]?.provider).toBe('antigravity');
+  expect(state.media[0]?.aspectRatio).toBe('9:16');
+  expect(state.media[1]?.aspectRatio).toBe('9:16');
 });

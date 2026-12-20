@@ -99,13 +99,15 @@ const SOURCE_LABEL: Record<string, string> = {
   env: 'Env',
   vault: 'Vault',
   oauth: 'OAuth',
+  cli: 'CLI',
   ui: 'UI',
 };
 
-const MEDIA_PROVIDER_ORDER = ['gemini', 'openart', 'openai', 'elevenlabs', 'custom'];
+const MEDIA_PROVIDER_ORDER = ['gemini', 'antigravity', 'openart', 'openai', 'elevenlabs', 'custom'];
 
 const MEDIA_PROVIDER_LABELS: Record<string, string> = {
   gemini: 'Google Flow (Nano Banana & Veo)',
+  antigravity: 'Antigravity (agy CLI)',
   openart: 'OpenArt',
   openai: 'OpenAI & Compatible',
   elevenlabs: 'ElevenLabs',
@@ -119,13 +121,18 @@ interface MediaProviderToggleRow {
 }
 
 const IMAGE_MODELS = [
-  'gemini-2.5-flash-image',
-  'gemini-3-pro-image-preview',
   'gemini-nano-banana-3',
-  'imagen-3.0-generate-002',
+  'gemini-3-pro-image',
+  'gemini-3.1-flash-image',
+  'gemini-nano-banana-2.1',
 ];
 
-const VIDEO_MODELS = ['veo-3.1-generate-preview', 'veo-3.0-generate-001', 'veo-2.0-generate-001'];
+const VIDEO_MODELS = [
+  'veo-3.1-generate-preview',
+  'veo-3.1-fast-generate-preview',
+  'veo-3.1-lite-generate-preview',
+  'gemini-omni-1.2-flash',
+];
 
 interface SettingsFormState {
   storageBackend: StorageBackend;
@@ -178,7 +185,7 @@ const DEFAULT_SETTINGS_FORM: SettingsFormState = {
   autopilotIncludeAudio: false,
   autopilotAutoApprove: false,
   autopilotAutoSchedule: false,
-  defaultImageModel: 'gemini-2.5-flash-image',
+  defaultImageModel: 'gemini-nano-banana-3',
   defaultVideoModel: 'veo-3.1-generate-preview',
   gcpProjectId: '',
   gcpLocation: '',
@@ -216,7 +223,7 @@ function formFromConfig(cfg: MediaConfigDoc): SettingsFormState {
     autopilotIncludeAudio: ap?.includeAudio ?? false,
     autopilotAutoApprove: ap?.autoApprove ?? false,
     autopilotAutoSchedule: ap?.autoSchedule ?? false,
-    defaultImageModel: gemini.defaultImageModel ?? 'gemini-2.5-flash-image',
+    defaultImageModel: gemini.defaultImageModel ?? 'gemini-nano-banana-3',
     defaultVideoModel: gemini.defaultVideoModel ?? 'veo-3.1-generate-preview',
     gcpProjectId: gemini.gcpProjectId ?? '',
     gcpLocation: gemini.gcpLocation ?? '',

@@ -1433,3 +1433,307 @@ func TestOpenAssetAndLoadPublishMediaMissingFile(t *testing.T) {
 		t.Fatalf("LoadPublishMedia(no storage key) error = %v, want wrapping os.ErrNotExist", noKeyErr)
 	}
 }
+
+type fakeAntigravityRunner struct {
+	mu      sync.Mutex
+	status  provider.AntigravityStatus
+	probe   provider.AntigravityProbeResult
+	probeEr error
+	imgData []byte
+	imgErr  error
+	lastReq *provider.AntigravityImageRequest
+	calls   int
+}
+
+func (f *fakeAntigravityRunner) Status(_ context.Context) provider.AntigravityStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status
+}
+
+func (f *fakeAntigravityRunner) Probe(_ context.Context) (provider.AntigravityProbeResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.probe, f.probeEr
+}
+
+func (f *fakeAntigravityRunner) GenerateImage(_ context.Context, req provider.AntigravityImageRequest) (provider.AntigravityImageResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := req
+	cp.SourceImage = append([]byte(nil), req.SourceImage...)
+	f.lastReq = &cp
+	f.calls++
+	if f.imgErr != nil {
+		return provider.AntigravityImageResult{}, f.imgErr
+	}
+	return provider.AntigravityImageResult{
+		Data:     append([]byte(nil), f.imgData...),
+		MIMEType: "image/png",
+		Width:    2,
+		Height:   2,
+		Model:    req.Model,
+	}, nil
+}
+
+type trackingSecrets struct {
+	fakeSecrets
+	mu          sync.Mutex
+	keyCalls    []string
+	hasKeyCalls []string
+}
+
+func (t *trackingSecrets) MediaProviderKey(ctx context.Context, id string) (string, error) {
+	t.mu.Lock()
+	t.keyCalls = append(t.keyCalls, id)
+	t.mu.Unlock()
+	return t.fakeSecrets.MediaProviderKey(ctx, id)
+}
+
+func (t *trackingSecrets) HasMediaProviderKey(ctx context.Context, id string) (bool, error) {
+	t.mu.Lock()
+	t.hasKeyCalls = append(t.hasKeyCalls, id)
+	t.mu.Unlock()
+	return t.fakeSecrets.HasMediaProviderKey(ctx, id)
+}
+
+type fakeGoogleOAuth struct {
+	hasToken bool
+}
+
+func (f *fakeGoogleOAuth) GoogleOAuthToken(context.Context) (provider.GoogleOAuthToken, error) {
+	return provider.GoogleOAuthToken{}, nil
+}
+
+func (f *fakeGoogleOAuth) GoogleOAuthClient(context.Context) (provider.GoogleOAuthClient, error) {
+	return provider.GoogleOAuthClient{}, nil
+}
+
+func (f *fakeGoogleOAuth) HasGoogleOAuthToken(context.Context) (bool, error) {
+	return f.hasToken, nil
+}
+
+func (f *fakeGoogleOAuth) HasGoogleOAuthClient(context.Context) (bool, error) {
+	return false, nil
+}
+
+func TestAntigravityCapabilitiesAuthTypesAndNoKeyLookup(t *testing.T) {
+	ctx := context.Background()
+	secrets := &trackingSecrets{
+		fakeSecrets: fakeSecrets{
+			keys: map[string]string{
+				"openai": "sk-test-key",
+			},
+		},
+	}
+	runner := &fakeAntigravityRunner{
+		status: provider.AntigravityStatus{
+			Installed:     true,
+			Authenticated: true,
+			Version:       "1.2.3",
+		},
+	}
+	svc := NewService(ServiceOptions{
+		Config: func() Config {
+			return Config{
+				Providers: map[string]ProviderConfig{
+					"antigravity": {Enabled: true},
+					"openai":      {Enabled: true},
+					"gemini":      {Enabled: true},
+					"custom":      {Enabled: true, BaseURL: "http://127.0.0.1:8188", AllowPrivate: true},
+				},
+			}
+		},
+		Secrets:           secrets,
+		GoogleOAuth:       &fakeGoogleOAuth{hasToken: true},
+		AntigravityRunner: runner,
+		Muxer:             NewMuxer(WithFFmpegBinary("")),
+		UseStub:           true,
+	})
+	defer svc.Close()
+
+	caps := svc.Capabilities(ctx)
+	byID := map[string]domain.MediaProviderInfo{}
+	for _, p := range caps.Providers {
+		byID[p.ID] = p
+	}
+
+	ag := byID["antigravity"]
+	if ag.AuthType != "cli" || !ag.Configured || !ag.Enabled || ag.Error != "" {
+		t.Fatalf("unexpected antigravity info (configured): %+v", ag)
+	}
+	if byID["gemini"].AuthType != "oauth" || !byID["gemini"].Configured {
+		t.Fatalf("unexpected gemini info (oauth): %+v", byID["gemini"])
+	}
+	if byID["openai"].AuthType != "api-key" || !byID["openai"].Configured {
+		t.Fatalf("unexpected openai info: %+v", byID["openai"])
+	}
+	if byID["custom"].AuthType != "none" || !byID["custom"].Configured {
+		t.Fatalf("unexpected custom info (no key): %+v", byID["custom"])
+	}
+	if byID["stub"].AuthType != "none" || !byID["stub"].Configured {
+		t.Fatalf("unexpected stub info: %+v", byID["stub"])
+	}
+
+	secrets.mu.Lock()
+	for _, id := range secrets.hasKeyCalls {
+		if id == "antigravity" {
+			secrets.mu.Unlock()
+			t.Fatal("HasMediaProviderKey must not be called for antigravity")
+		}
+	}
+	secrets.mu.Unlock()
+
+	// Missing CLI reports Configured=false and propagates status Message as Error.
+	runner.mu.Lock()
+	runner.status = provider.AntigravityStatus{
+		Installed:     false,
+		Authenticated: false,
+		Message:       "agy binary not found",
+	}
+	runner.mu.Unlock()
+
+	capsMissing := svc.Capabilities(ctx)
+	for _, p := range capsMissing.Providers {
+		if p.ID == "antigravity" {
+			if p.AuthType != "cli" || p.Configured || p.Error != "agy binary not found" {
+				t.Fatalf("unexpected antigravity info (missing): %+v", p)
+			}
+			return
+		}
+	}
+	t.Fatal("antigravity provider missing from capabilities")
+}
+
+func TestAntigravityTestProviderWithoutVaultKey(t *testing.T) {
+	secrets := &trackingSecrets{}
+	runner := &fakeAntigravityRunner{
+		probe: provider.AntigravityProbeResult{
+			OK:     true,
+			Models: []string{"auto", "gemini-helium-medium"},
+		},
+	}
+	svc := NewService(ServiceOptions{
+		Config: func() Config {
+			return Config{
+				Providers: map[string]ProviderConfig{
+					"antigravity": {Enabled: true},
+				},
+			}
+		},
+		Secrets:           secrets,
+		AntigravityRunner: runner,
+		Muxer:             NewMuxer(WithFFmpegBinary("")),
+	})
+	defer svc.Close()
+
+	res := svc.TestProvider(context.Background(), "antigravity")
+	if !res.OK {
+		t.Fatalf("TestProvider(antigravity) failed: %+v", res)
+	}
+	if res.AuthMode != "cli" {
+		t.Fatalf("TestProvider(antigravity) AuthMode = %q, want %q", res.AuthMode, "cli")
+	}
+	if len(res.Models) != 2 {
+		t.Fatalf("TestProvider(antigravity) Models = %v, want 2 models", res.Models)
+	}
+	secrets.mu.Lock()
+	defer secrets.mu.Unlock()
+	if len(secrets.keyCalls) != 0 {
+		t.Fatalf("expected no MediaProviderKey lookups for antigravity, got %v", secrets.keyCalls)
+	}
+}
+
+func TestAntigravityGenerateAndSourceImagePropagation(t *testing.T) {
+	ctx := context.Background()
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: "mastodon", Text: "Antigravity test"}
+	ms := newFakeMediaStore(draft)
+	storage, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	generatedPNG := testPNGBytes(t)
+	runner := &fakeAntigravityRunner{
+		status: provider.AntigravityStatus{
+			Installed:     true,
+			Authenticated: true,
+		},
+		imgData: generatedPNG,
+	}
+	secrets := &trackingSecrets{}
+	svc := NewService(ServiceOptions{
+		Storage: storage,
+		Config: func() Config {
+			return Config{
+				Providers: map[string]ProviderConfig{
+					"antigravity": {Enabled: true},
+				},
+			}
+		},
+		Secrets:           secrets,
+		AntigravityRunner: runner,
+		DataDir:           t.TempDir(),
+		Muxer:             NewMuxer(WithFFmpegBinary("")),
+	}).withStore(ms)
+	defer svc.Close()
+
+	// 1. Direct generation via antigravity through buildRegistry -> mock runner -> ready asset.
+	job, err := svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:     domain.MediaKindImage,
+		Provider: "antigravity",
+		Prompt:   "A crisp studio illustration of a lighthouse",
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate(antigravity): %v", err)
+	}
+	asset := waitForAsset(t, svc, job.Asset.ID)
+	if asset.Status != domain.MediaStatusReady || asset.MIMEType != "image/png" {
+		t.Fatalf("antigravity asset = (%s, %q, %q)", asset.Status, asset.MIMEType, asset.Error)
+	}
+	stored, err := storage.Read(ctx, asset.StorageKey, 1<<20)
+	if err != nil || !bytes.Equal(stored, generatedPNG) {
+		t.Fatalf("stored image mismatch: err=%v len=%d", err, len(stored))
+	}
+
+	secrets.mu.Lock()
+	for _, id := range secrets.keyCalls {
+		if id == "antigravity" {
+			secrets.mu.Unlock()
+			t.Fatal("MediaProviderKey must not be called for antigravity generation")
+		}
+	}
+	secrets.mu.Unlock()
+
+	// 2. Image generation with SourceAssetID forwards SourceImage and SourceMIME to the generator.
+	srcPNG := testPNGBytes(t)
+	srcAsset, err := svc.Upload(ctx, draft.ID, srcPNG, domain.MediaKindImage, "source image", "alice")
+	if err != nil {
+		t.Fatalf("Upload source image: %v", err)
+	}
+	editJob, err := svc.Generate(ctx, draft.ID, GenerateInput{
+		Kind:          domain.MediaKindImage,
+		Provider:      "antigravity",
+		Prompt:        "Transform this lighthouse into a sunset painting",
+		SourceAssetID: &srcAsset.ID,
+	}, "alice")
+	if err != nil {
+		t.Fatalf("Generate image with SourceAssetID: %v", err)
+	}
+	editAsset := waitForAsset(t, svc, editJob.Asset.ID)
+	if editAsset.Status != domain.MediaStatusReady {
+		t.Fatalf("edit asset status = %s, err = %q", editAsset.Status, editAsset.Error)
+	}
+
+	runner.mu.Lock()
+	gotReq := runner.lastReq
+	runner.mu.Unlock()
+	if gotReq == nil {
+		t.Fatal("expected mock runner to receive image request")
+	}
+	if gotReq.SourceMIME != "image/png" {
+		t.Fatalf("SourceMIME = %q, want %q", gotReq.SourceMIME, "image/png")
+	}
+	if !bytes.Equal(gotReq.SourceImage, srcPNG) {
+		t.Fatalf("SourceImage mismatch: got %d bytes, want %d bytes", len(gotReq.SourceImage), len(srcPNG))
+	}
+}

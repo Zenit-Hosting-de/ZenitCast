@@ -1,5 +1,5 @@
 // Package settings manages the configuration documents (llm, brand,
-// platforms, prompts, media, general) stored in PostgreSQL: JSON schema
+// platforms, prompts, media, community, general) stored in PostgreSQL: JSON schema
 // validation with field paths, optimistic versioning, history, restore,
 // export/import, seeding of the shipped defaults, change notification via
 // Redis pub/sub and an in-process cache with typed accessors.
@@ -44,7 +44,7 @@ const (
 
 // Keys returns all document keys in a stable order.
 func Keys() []string {
-	return []string{KeyBrand, KeyGeneral, KeyLLM, KeyMedia, KeyPlatforms, KeyPrompts}
+	return []string{KeyBrand, KeyCommunity, KeyGeneral, KeyLLM, KeyMedia, KeyPlatforms, KeyPrompts}
 }
 
 // IsKey reports whether key is a known document key.
@@ -136,6 +136,7 @@ type snapshot struct {
 	general   General
 	prompts   Prompts
 	media     MediaConfig
+	community CommunityConfig
 }
 
 // Service is safe for concurrent use.
@@ -714,6 +715,14 @@ func (s *Service) Media() MediaConfig {
 	return s.snap.media
 }
 
+// Community returns the cached "community" document with defaults applied.
+// Treat slices as read-only.
+func (s *Service) Community() CommunityConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snap.community
+}
+
 // internals ------------------------------------------------------------------
 
 // apply stores d in the cache and reports whether the cache was updated.
@@ -829,6 +838,13 @@ func (sn *snapshot) set(d domain.ConfigDocument) error {
 		}
 		m.applyDefaults()
 		sn.media = m
+	case KeyCommunity:
+		var c CommunityConfig
+		if err := json.Unmarshal(d.Data, &c); err != nil {
+			return err
+		}
+		c.applyDefaults()
+		sn.community = c
 	default:
 		return ErrUnknownKey
 	}

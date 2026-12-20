@@ -27,12 +27,16 @@ type GoogleOAuthStatus struct {
 	Models           GoogleFlowModels `json:"models"`
 }
 
-// GoogleFlowRequest describes a 2-stage Nano Banana -> Veo generation request.
+// GoogleFlowRequest describes a 2-stage keyframe -> image-to-video generation request.
 type GoogleFlowRequest struct {
 	ImagePrompt      string     `json:"imagePrompt"`
 	VideoPrompt      string     `json:"videoPrompt"`
 	NegativePrompt   string     `json:"negativePrompt,omitempty"`
 	AltText          string     `json:"altText,omitempty"`
+	KeyframeProvider string     `json:"keyframeProvider,omitempty"` // "", "gemini", "antigravity", "openai", "openart"
+	VideoProvider    string     `json:"videoProvider,omitempty"`    // "", "gemini", "openart", "openai"
+	VisualPreset     string     `json:"visualPreset,omitempty"`     // "", "none", "photorealistic", "reel-cinematic", "editorial", "product-studio", "social-graphic"
+	ReelMode         bool       `json:"reelMode,omitempty"`
 	ImageModel       string     `json:"imageModel,omitempty"`
 	VideoModel       string     `json:"videoModel,omitempty"`
 	AspectRatio      string     `json:"aspectRatio,omitempty"`

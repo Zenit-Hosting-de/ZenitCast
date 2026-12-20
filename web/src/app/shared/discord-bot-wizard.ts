@@ -79,6 +79,10 @@ const SLASH_COMMANDS: readonly { command: string; description: string }[] = [
   { command: '/zenitcast next', description: 'Die nächsten 5 geplanten Veröffentlichungen' },
   { command: '/zenitcast idea', description: 'Neue Content-Idee mit Thema anlegen' },
   { command: '/zenitcast help', description: 'Kurzübersicht aller ZenitCast-Befehle' },
+  { command: '/zenitcast hilfe', description: 'Community-Hilfe und weiterführende Links anzeigen' },
+  { command: '/zenitcast gutschein', description: 'Aktiven Community-Gutschein abrufen' },
+  { command: '/zenitcast tarife', description: 'Aktuelle Tarife und Leistungen anzeigen' },
+  { command: '/zenitcast support', description: 'Support-Kontakt und Ticket-Hinweise anzeigen' },
 ];
 
 function safeHttpsUrl(value: string | undefined): string | null {

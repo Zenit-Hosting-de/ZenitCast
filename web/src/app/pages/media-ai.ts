@@ -1,4 +1,13 @@
-import { Component, DestroyRef, OnInit, computed, effect, inject, resource, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  resource,
+  signal,
+} from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -351,7 +360,8 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                   class="metric-badge"
                   [status]="ffmpegAvailable() ? 'success' : 'neutral'"
                   dot
-                >{{ ffmpegAvailable() ? 'Verfügbar' : 'Optional (fehlt)' }}</z-badge>
+                  >{{ ffmpegAvailable() ? 'Verfügbar' : 'Optional (fehlt)' }}</z-badge
+                >
                 <span class="z-metric__sub">{{
                   ffmpegAvailable()
                     ? 'Video & Audio kombinieren'
@@ -468,13 +478,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
               hint="Trage diese Adresse als autorisierte Weiterleitungs-URI in der Google Cloud Console ein."
             >
               <div class="google-redirect-row">
-                <input
-                  zInput
-                  mono
-                  readonly
-                  id="google-redirect-uri"
-                  [value]="g.redirectUri"
-                />
+                <input zInput mono readonly id="google-redirect-uri" [value]="g.redirectUri" />
                 <button
                   zBtn="secondary"
                   size="sm"
@@ -515,7 +519,9 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
 
               <z-disclosure
                 title="OAuth-Client &amp; Vertex AI konfigurieren"
-                [summary]="g.clientConfigured ? 'Konfiguriert (Secret write-only)' : 'Nicht konfiguriert'"
+                [summary]="
+                  g.clientConfigured ? 'Konfiguriert (Secret write-only)' : 'Nicht konfiguriert'
+                "
               >
                 <form
                   class="app-form"
@@ -642,18 +648,30 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                   <z-badge [status]="p.enabled ? 'success' : 'neutral'" dot>{{
                     p.enabled ? 'Aktiv' : 'Deaktiviert'
                   }}</z-badge>
-                  <z-badge [status]="p.configured ? 'success' : 'warning'" dot>{{
-                    p.configured ? 'Konfiguriert' : 'Kein Schlüssel'
-                  }}</z-badge>
+                  @if (isCliProvider(p)) {
+                    <z-badge [status]="p.configured ? 'success' : 'warning'" dot>{{
+                      p.configured ? 'CLI bereit' : 'CLI nicht bereit'
+                    }}</z-badge>
+                  } @else {
+                    <z-badge [status]="p.configured ? 'success' : 'warning'" dot>{{
+                      p.configured ? 'Konfiguriert' : 'Kein Schlüssel'
+                    }}</z-badge>
+                  }
                   @if (p.allowPrivate) {
                     <z-badge status="warning">Private Adressen erlaubt</z-badge>
                   }
                 </div>
 
                 @if (p.error) {
-                  <z-alert status="danger" icon="error" title="Hinweis des Providers">
-                    {{ p.error }}
-                  </z-alert>
+                  @if (isCliProvider(p)) {
+                    <z-alert status="warning" icon="warning" title="CLI-Hinweis">
+                      {{ p.error }}
+                    </z-alert>
+                  } @else {
+                    <z-alert status="danger" icon="error" title="Hinweis des Providers">
+                      {{ p.error }}
+                    </z-alert>
+                  }
                 }
 
                 <dl class="app-facts">
@@ -705,9 +723,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                       [disabled]="isTestingProvider(p.id)"
                       (click)="testProvider(p)"
                     >
-                      Verbindung testen<span class="z-visually-hidden">
-                        ({{ p.displayName }})</span
-                      >
+                      Verbindung testen<span class="z-visually-hidden"> ({{ p.displayName }})</span>
                     </button>
                   </div>
 
@@ -757,68 +773,86 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                     </z-alert>
                   }
 
-                  <z-disclosure
-                    title="API-Schlüssel verwalten"
-                    [summary]="p.configured ? 'Hinterlegt (write-only)' : 'Nicht hinterlegt'"
-                  >
-                    <form
-                      class="app-form"
-                      novalidate
-                      (submit)="$event.preventDefault(); saveProviderKey(p)"
+                  @if (isCliProvider(p)) {
+                    <z-alert
+                      status="info"
+                      icon="info"
+                      title="Authentifizierung über agy CLI-Sitzung"
                     >
-                      @if (keyError(p.id)) {
-                        <z-alert
-                          role="alert"
-                          status="danger"
-                          icon="error"
-                          title="Schlüssel nicht gespeichert"
-                        >
-                          {{ keyError(p.id) }}
-                        </z-alert>
-                      }
-                      <p class="app-text z-subtle">
-                        Der Schlüssel wird verschlüsselt gespeichert und niemals wieder angezeigt.
-                      </p>
-                      <z-field
-                        label="API-Schlüssel"
-                        [for]="'provider-key-' + p.id"
-                        hint="Nur zum Setzen oder Ersetzen."
+                      Dieser Provider nutzt die bestehende
+                      <span class="z-mono">agy</span>-CLI-Sitzung (geteilt mit LLM CLI unter
+                      <span class="z-mono">/data/cli-home</span>). Es ist kein API-Schlüssel
+                      erforderlich.
+                    </z-alert>
+                    <div class="z-cluster">
+                      <a zBtn="secondary" size="sm" routerLink="/llm"
+                        >CLI auf LLM-Seite verwalten</a
                       >
-                        <input
-                          zInput
-                          mono
-                          type="password"
-                          autocomplete="new-password"
-                          [id]="'provider-key-' + p.id"
-                          [value]="keyDraft(p.id)"
-                          (input)="setKeyDraft(p.id, $any($event.target).value)"
-                        />
-                      </z-field>
-                      <div class="z-cluster">
-                        <button
-                          zBtn="primary"
-                          size="sm"
-                          type="submit"
-                          [disabled]="!keyDraft(p.id).trim() || savingKeyId() !== null"
-                          [loading]="savingKeyId() === p.id"
-                        >
-                          Schlüssel speichern
-                        </button>
-                        @if (p.configured) {
-                          <button
-                            zBtn="ghost"
-                            size="sm"
-                            type="button"
-                            [disabled]="deletingKeyId() !== null"
-                            [loading]="deletingKeyId() === p.id"
-                            (click)="confirmDeleteProviderKey(p)"
+                    </div>
+                  } @else {
+                    <z-disclosure
+                      title="API-Schlüssel verwalten"
+                      [summary]="p.configured ? 'Hinterlegt (write-only)' : 'Nicht hinterlegt'"
+                    >
+                      <form
+                        class="app-form"
+                        novalidate
+                        (submit)="$event.preventDefault(); saveProviderKey(p)"
+                      >
+                        @if (keyError(p.id)) {
+                          <z-alert
+                            role="alert"
+                            status="danger"
+                            icon="error"
+                            title="Schlüssel nicht gespeichert"
                           >
-                            Schlüssel löschen
-                          </button>
+                            {{ keyError(p.id) }}
+                          </z-alert>
                         }
-                      </div>
-                    </form>
-                  </z-disclosure>
+                        <p class="app-text z-subtle">
+                          Der Schlüssel wird verschlüsselt gespeichert und niemals wieder angezeigt.
+                        </p>
+                        <z-field
+                          label="API-Schlüssel"
+                          [for]="'provider-key-' + p.id"
+                          hint="Nur zum Setzen oder Ersetzen."
+                        >
+                          <input
+                            zInput
+                            mono
+                            type="password"
+                            autocomplete="new-password"
+                            [id]="'provider-key-' + p.id"
+                            [value]="keyDraft(p.id)"
+                            (input)="setKeyDraft(p.id, $any($event.target).value)"
+                          />
+                        </z-field>
+                        <div class="z-cluster">
+                          <button
+                            zBtn="primary"
+                            size="sm"
+                            type="submit"
+                            [disabled]="!keyDraft(p.id).trim() || savingKeyId() !== null"
+                            [loading]="savingKeyId() === p.id"
+                          >
+                            Schlüssel speichern
+                          </button>
+                          @if (p.configured) {
+                            <button
+                              zBtn="ghost"
+                              size="sm"
+                              type="button"
+                              [disabled]="deletingKeyId() !== null"
+                              [loading]="deletingKeyId() === p.id"
+                              (click)="confirmDeleteProviderKey(p)"
+                            >
+                              Schlüssel löschen
+                            </button>
+                          }
+                        </div>
+                      </form>
+                    </z-disclosure>
+                  }
                 }
               </div>
             </z-panel>
@@ -876,13 +910,15 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
               <z-badge [status]="storageConfiguredBadge(s)" dot>{{
                 s.configured ? 'Konfiguriert' : 'Nicht konfiguriert'
               }}</z-badge>
-              <z-badge [status]="storageHealthBadge(s)" dot>{{
-                storageHealthLabel(s)
-              }}</z-badge>
+              <z-badge [status]="storageHealthBadge(s)" dot>{{ storageHealthLabel(s) }}</z-badge>
               <z-badge status="info">{{ storageRetentionLabel(s.retentionDays) }}</z-badge>
             </div>
 
-            <z-alert status="info" icon="info" title="S3-kompatible Speicher &amp; automatische Löschung">
+            <z-alert
+              status="info"
+              icon="info"
+              title="S3-kompatible Speicher &amp; automatische Löschung"
+            >
               Unterstützt S3-kompatible Anbieter wie AWS S3, MinIO, Cloudflare R2 und Hetzner Object
               Storage.
               @if (s.retentionDays > 0) {
@@ -910,7 +946,9 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                 [attr.role]="probe.ok ? 'status' : 'alert'"
                 [status]="probe.ok ? 'success' : 'warning'"
                 [icon]="probe.ok ? 'check' : 'warning'"
-                [title]="probe.ok ? 'Verbindungstest erfolgreich' : 'Verbindungstest fehlgeschlagen'"
+                [title]="
+                  probe.ok ? 'Verbindungstest erfolgreich' : 'Verbindungstest fehlgeschlagen'
+                "
               >
                 Backend: <span class="z-mono">{{ probe.backend }}</span> · Latenz:
                 <span class="z-mono">{{ num(probe.latencyMs) }}&nbsp;ms</span>
@@ -978,7 +1016,9 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                       autocomplete="new-password"
                       id="s3-secret-access-key"
                       [value]="storageCredsDraft().secretAccessKey"
-                      (input)="updateStorageCredsDraft('secretAccessKey', $any($event.target).value)"
+                      (input)="
+                        updateStorageCredsDraft('secretAccessKey', $any($event.target).value)
+                      "
                     />
                   </z-field>
                   <z-field
@@ -1082,9 +1122,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                 <z-badge [status]="s.enabled ? 'success' : 'neutral'" dot>{{
                   s.enabled ? 'Aktiv' : 'Deaktiviert'
                 }}</z-badge>
-                <z-badge [status]="serverHealthBadge(s)" dot>{{
-                  serverHealthLabel(s)
-                }}</z-badge>
+                <z-badge [status]="serverHealthBadge(s)" dot>{{ serverHealthLabel(s) }}</z-badge>
                 <z-badge status="neutral">{{ s.transport }}</z-badge>
                 <z-badge [status]="s.configured ? 'info' : 'neutral'">{{
                   s.configured ? 'Zugangsdaten gesetzt' : 'Keine Zugangsdaten'
@@ -1152,12 +1190,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                     <p class="app-text z-subtle">
                       Keine Tools entsprechen dem Filter „{{ toolFilter(s.id).trim() }}“.
                     </p>
-                    <button
-                      zBtn="ghost"
-                      size="sm"
-                      type="button"
-                      (click)="setToolFilter(s.id, '')"
-                    >
+                    <button zBtn="ghost" size="sm" type="button" (click)="setToolFilter(s.id, '')">
                       Filter zurücksetzen
                     </button>
                   </div>
@@ -1233,10 +1266,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                       Token, HTTP-Header und Umgebungsvariablen werden verschlüsselt gespeichert und
                       nie wieder im Klartext zurückgegeben.
                     </p>
-                    <z-field
-                      label="Bearer-Token (optional)"
-                      [for]="'mcp-token-' + s.id"
-                    >
+                    <z-field label="Bearer-Token (optional)" [for]="'mcp-token-' + s.id">
                       <input
                         zInput
                         mono
@@ -1250,7 +1280,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                     <z-field
                       label="Header als JSON (optional)"
                       [for]="'mcp-headers-' + s.id"
-                      hint="Beispiel: {&quot;X-Api-Key&quot;: &quot;…&quot;}"
+                      hint='Beispiel: {"X-Api-Key": "…"}'
                       [error]="secretFieldError(s.id, 'headersJson')"
                     >
                       <textarea
@@ -1266,7 +1296,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                     <z-field
                       label="Umgebungsvariablen (env) als JSON (optional)"
                       [for]="'mcp-env-' + s.id"
-                      hint="Beispiel: {&quot;API_KEY&quot;: &quot;…&quot;}"
+                      hint='Beispiel: {"API_KEY": "…"}'
                       [error]="secretFieldError(s.id, 'envJson')"
                     >
                       <textarea
@@ -1313,14 +1343,11 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
 
     <section class="app-content" aria-labelledby="media-logs-heading">
       <div class="app-row mcp-section-header">
-        <h2 id="media-logs-heading" class="app-subheading">
-          Live-Status &amp; Generierungs-Logs
-        </h2>
+        <h2 id="media-logs-heading" class="app-subheading">Live-Status &amp; Generierungs-Logs</h2>
         <div class="z-cluster">
-          <z-badge
-            [status]="logsStreamMode() === 'sse' ? 'success' : 'neutral'"
-            dot
-          >{{ logsStreamMode() === 'sse' ? 'Live (SSE)' : 'Polling (Fallback)' }}</z-badge>
+          <z-badge [status]="logsStreamMode() === 'sse' ? 'success' : 'neutral'" dot>{{
+            logsStreamMode() === 'sse' ? 'Live (SSE)' : 'Polling (Fallback)'
+          }}</z-badge>
           @if (hasActiveLogs()) {
             <z-badge status="info" dot>Erzeugung läuft (aktualisiert automatisch)</z-badge>
           }
@@ -1372,7 +1399,9 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
           title="Generierungs-Logs konnten nicht geladen werden"
           (retry)="refreshLogs()"
         />
-      } @else if (mediaLogsRes.isLoading() && !mediaLogsRes.hasValue() && visibleLogs().length === 0) {
+      } @else if (
+        mediaLogsRes.isLoading() && !mediaLogsRes.hasValue() && visibleLogs().length === 0
+      ) {
         <app-loading label="Generierungs-Logs werden geladen" [rows]="2" />
       } @else if (visibleLogs().length === 0) {
         <z-panel title="Keine Einträge" headingLevel="3">
@@ -1382,18 +1411,11 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
               detaillierte Schritte.
             </z-empty-state>
           } @else {
-            <z-empty-state
-              [title]="'Keine Logs für „' + activeLogFilterLabel() + '“'"
-            >
+            <z-empty-state [title]="'Keine Logs für „' + activeLogFilterLabel() + '“'">
               Für den ausgewählten Statusfilter liegen derzeit keine Einträge vor.
             </z-empty-state>
             <div class="z-cluster">
-              <button
-                zBtn="ghost"
-                size="sm"
-                type="button"
-                (click)="setLogStatusFilter('all')"
-              >
+              <button zBtn="ghost" size="sm" type="button" (click)="setLogStatusFilter('all')">
                 Filter zurücksetzen
               </button>
             </div>
@@ -1460,14 +1482,15 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                   <z-disclosure
                     title="Schritte &amp; Protokoll"
                     [summary]="(entry.events ?? []).length + ' Ereignisse'"
-                    [open]="entry.status === 'queued' || entry.status === 'generating' || entry.status === 'failed'"
+                    [open]="
+                      entry.status === 'queued' ||
+                      entry.status === 'generating' ||
+                      entry.status === 'failed'
+                    "
                   >
                     <ul class="log-list">
                       @for (ev of entry.events ?? []; track $index) {
-                        <li
-                          class="log-entry"
-                          [class.log-entry--error]="ev.level === 'error'"
-                        >
+                        <li class="log-entry" [class.log-entry--error]="ev.level === 'error'">
                           <div class="z-cluster">
                             <span class="z-mono z-subtle">{{ date(ev.timestamp) }}</span>
                             <z-badge status="neutral">{{ ev.stage }}</z-badge>
@@ -1546,8 +1569,7 @@ export class MediaAiPage implements OnInit {
     return this.mediaLogs().filter((entry) => this.matchesLogFilter(entry, filter));
   });
   protected readonly activeLogFilterLabel = computed(
-    () =>
-      LOG_FILTER_OPTIONS.find((opt) => opt.value === this.logStatusFilter())?.label ?? 'Alle',
+    () => LOG_FILTER_OPTIONS.find((opt) => opt.value === this.logStatusFilter())?.label ?? 'Alle',
   );
   protected readonly hasActiveLogs = computed(() =>
     this.mediaLogs().some((e) => e.status === 'queued' || e.status === 'generating'),
@@ -1677,9 +1699,7 @@ export class MediaAiPage implements OnInit {
   protected readonly deletingStorageCreds = signal(false);
   private readonly probingIds = signal<ReadonlySet<string>>(new Set());
   protected readonly bulkProbing = signal(false);
-  protected readonly anyProbing = computed(
-    () => this.bulkProbing() || this.probingIds().size > 0,
-  );
+  protected readonly anyProbing = computed(() => this.bulkProbing() || this.probingIds().size > 0);
   protected readonly savingSecretId = signal<string | null>(null);
   private readonly secretErrors = signal<Record<string, string>>({});
   private readonly secretFieldErrors = signal<
@@ -1802,11 +1822,7 @@ export class MediaAiPage implements OnInit {
     }
     this.logsPollTimer = setTimeout(() => {
       this.logsPollTimer = null;
-      if (
-        this.logsDestroyed ||
-        this.logsStreamMode() !== 'polling' ||
-        !this.hasActiveLogs()
-      ) {
+      if (this.logsDestroyed || this.logsStreamMode() !== 'polling' || !this.hasActiveLogs()) {
         return;
       }
       if (!this.mediaLogsRes.isLoading()) {
@@ -2060,9 +2076,7 @@ export class MediaAiPage implements OnInit {
       next.providers[p.id] = { ...existing, enabled };
       await this.api.saveMediaSettings({ version: settings.version, config: next });
       this.clearProviderTestResult(p.id);
-      this.toast.success(
-        enabled ? `${p.displayName} aktiviert` : `${p.displayName} deaktiviert`,
-      );
+      this.toast.success(enabled ? `${p.displayName} aktiviert` : `${p.displayName} deaktiviert`);
       this.caps.reload();
     } catch (e) {
       this.toast.error(`Status nicht geändert: ${actionErrorMessage(e)}`);
@@ -2313,6 +2327,10 @@ export class MediaAiPage implements OnInit {
     return KIND_LABEL[kind] ?? kind;
   }
 
+  protected isCliProvider(p: MediaProviderInfo): boolean {
+    return p.authType === 'cli' || p.id === 'antigravity';
+  }
+
   protected modelsText(p: MediaProviderInfo): string {
     const models = providerModels(p.models);
     return models.length ? models.join(', ') : '–';
@@ -2388,10 +2406,7 @@ export class MediaAiPage implements OnInit {
     this.storageRes.reload();
   }
 
-  protected updateStorageCredsDraft(
-    field: keyof StorageCredentialsFormState,
-    value: string,
-  ): void {
+  protected updateStorageCredsDraft(field: keyof StorageCredentialsFormState, value: string): void {
     this.storageCredsDraft.update((cur) => ({ ...cur, [field]: value }));
     if (this.storageCredsError()) {
       this.storageCredsError.set('');
@@ -2638,11 +2653,7 @@ export class MediaAiPage implements OnInit {
     return this.secretFieldErrors()[id]?.[field] ?? '';
   }
 
-  protected updateSecretDraft(
-    id: string,
-    field: keyof SecretFormState,
-    value: string,
-  ): void {
+  protected updateSecretDraft(id: string, field: keyof SecretFormState, value: string): void {
     this.secretDrafts.update((cur) => ({
       ...cur,
       [id]: { ...(cur[id] ?? EMPTY_SECRET), [field]: value },
@@ -2650,10 +2661,7 @@ export class MediaAiPage implements OnInit {
     if (this.secretErrors()[id]) {
       this.secretErrors.update((cur) => ({ ...cur, [id]: '' }));
     }
-    if (
-      (field === 'headersJson' || field === 'envJson') &&
-      this.secretFieldErrors()[id]?.[field]
-    ) {
+    if ((field === 'headersJson' || field === 'envJson') && this.secretFieldErrors()[id]?.[field]) {
       this.secretFieldErrors.update((cur) => ({
         ...cur,
         [id]: { ...(cur[id] ?? {}), [field]: undefined },

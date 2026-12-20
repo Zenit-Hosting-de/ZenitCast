@@ -88,6 +88,15 @@ const COMMANDS: readonly CommandItem[] = [
     keywords: ['campaigns', 'report', 'bericht', 'serie', 'csv'],
   },
   {
+    id: 'community',
+    label: 'Community & Interaktion',
+    route: '/community',
+    icon: 'forum',
+    group: 'Inhalte',
+    description: 'Gutscheine, FAQs, Auto-Reaktionen, DM-Vorlagen & Aktivität',
+    keywords: ['community', 'interaktion', 'gutschein', 'gutscheine', 'voucher', 'faq', 'discord', 'dm', 'reaktionen', 'instagram', 'support'],
+  },
+  {
     id: 'sources',
     label: 'Quellen',
     route: '/sources',

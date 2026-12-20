@@ -27,7 +27,16 @@ interface ObjectFieldEntry {
   description: string;
   val: unknown;
   schema: ConfigSchemaNode | null;
-  kind: 'boolean' | 'enum' | 'integer' | 'number' | 'string' | 'multiline' | 'string-array' | 'object-array' | 'object';
+  kind:
+    | 'boolean'
+    | 'enum'
+    | 'integer'
+    | 'number'
+    | 'string'
+    | 'multiline'
+    | 'string-array'
+    | 'object-array'
+    | 'object';
   options: SchemaOption[];
   min?: number;
   max?: number;
@@ -159,19 +168,20 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const MODEL_PRESETS: Record<string, readonly string[]> = {
   defaultImageModel: [
-    'gemini-2.5-flash-image',
-    'imagen-3.0-generate-002',
-    'gpt-image-1',
+    'auto',
+    'gemini-nano-banana-3',
+    'gemini-3-pro-image',
+    'gemini-3.1-flash-image',
+    'gpt-image-2.6-sunburst',
+    'flux-3-pro',
   ],
   defaultVideoModel: [
-    'veo-2.0-generate-001',
     'veo-3.1-generate-preview',
+    'veo-3.1-fast-generate-preview',
+    'gemini-omni-1.2-flash',
+    'kling-4.5-preview',
   ],
-  defaultAudioModel: [
-    'gpt-4o-mini-tts',
-    'eleven_multilingual_v2',
-    'eleven_flash_v2_5',
-  ],
+  defaultAudioModel: ['eleven_v3', 'eleven_v4', 'eleven_flash_v2_5', 'gpt-realtime-2.1-mini'],
 };
 
 let nextConfigFormUid = 0;
@@ -377,12 +387,7 @@ function collectObjectKeys(
   return keys;
 }
 
-function selfMatchesQuery(
-  key: string,
-  label: string,
-  description: string,
-  query: string,
-): boolean {
+function selfMatchesQuery(key: string, label: string, description: string, query: string): boolean {
   if (!query) {
     return true;
   }
@@ -477,17 +482,7 @@ function countMatchingNodes(
  */
 @Component({
   selector: 'app-config-form',
-  imports: [
-    ZBadge,
-    ZButton,
-    ZDisclosure,
-    ZField,
-    ZInput,
-    ZPanel,
-    ZPanelActions,
-    ZSelect,
-    ZToggle,
-  ],
+  imports: [ZBadge, ZButton, ZDisclosure, ZField, ZInput, ZPanel, ZPanelActions, ZSelect, ZToggle],
   styles: [
     `
       .cf-root {
@@ -639,7 +634,10 @@ function countMatchingNodes(
         font-size: 0.75rem;
         line-height: 1.25;
         cursor: pointer;
-        transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+        transition:
+          border-color 0.15s ease,
+          background-color 0.15s ease,
+          color 0.15s ease;
       }
 
       .cf-preset-chip:hover:not(:disabled) {
@@ -705,9 +703,7 @@ function countMatchingNodes(
         <search class="cf-search" aria-label="Konfigurationsfelder durchsuchen">
           <div class="cf-search-row">
             <div class="cf-search-field">
-              <label class="cf-search-label" [for]="uid + '-search'">
-                Felder durchsuchen
-              </label>
+              <label class="cf-search-label" [for]="uid + '-search'"> Felder durchsuchen </label>
               <input
                 #searchInput
                 zInput
@@ -858,10 +854,18 @@ function countMatchingNodes(
                       zInput
                       [id]="idFor(f.key)"
                       [attr.inputmode]="isUrlField(f.key) ? 'url' : null"
-                      [attr.list]="modelPresets(f.key).length > 0 ? idFor(f.key) + '-presets' : null"
-                      [attr.autocorrect]="isUrlField(f.key) || modelPresets(f.key).length > 0 ? 'off' : null"
-                      [attr.autocapitalize]="isUrlField(f.key) || modelPresets(f.key).length > 0 ? 'none' : null"
-                      [attr.spellcheck]="isUrlField(f.key) || modelPresets(f.key).length > 0 ? 'false' : null"
+                      [attr.list]="
+                        modelPresets(f.key).length > 0 ? idFor(f.key) + '-presets' : null
+                      "
+                      [attr.autocorrect]="
+                        isUrlField(f.key) || modelPresets(f.key).length > 0 ? 'off' : null
+                      "
+                      [attr.autocapitalize]="
+                        isUrlField(f.key) || modelPresets(f.key).length > 0 ? 'none' : null
+                      "
+                      [attr.spellcheck]="
+                        isUrlField(f.key) || modelPresets(f.key).length > 0 ? 'false' : null
+                      "
                       [value]="stringVal(f.val)"
                       [readOnly]="disabled()"
                       (input)="setStringOrNull(f.key, $any($event.target).value, f.val)"
@@ -1083,12 +1087,7 @@ function countMatchingNodes(
                 />
                 @if (removable() && !disabled()) {
                   <div class="cf-section-actions">
-                    <button
-                      zBtn="ghost"
-                      size="sm"
-                      type="button"
-                      (click)="removeKey(f.key)"
-                    >
+                    <button zBtn="ghost" size="sm" type="button" (click)="removeKey(f.key)">
                       „{{ f.label }}“ entfernen
                     </button>
                   </div>
@@ -1384,7 +1383,7 @@ export class ConfigForm {
   }
 
   protected isHighlightedSection(key: string, v: unknown): boolean {
-    if (key === 'gemini' || key === 's3') {
+    if (key === 'gemini' || key === 'antigravity' || key === 's3') {
       return true;
     }
     return isRecord(v) && v['enabled'] === true && this.depth() <= 1;
@@ -1502,9 +1501,7 @@ export class ConfigForm {
     const ids = this.ensureItemIds(key, arr.length);
     ids.splice(index, 1);
     arr.splice(index, 1);
-    this.announcement.set(
-      label ? `Eintrag aus „${label}“ entfernt.` : 'Eintrag entfernt.',
-    );
+    this.announcement.set(label ? `Eintrag aus „${label}“ entfernt.` : 'Eintrag entfernt.');
     this.setKey(key, arr);
   }
 
@@ -1518,9 +1515,7 @@ export class ConfigForm {
     }
     const arr = [...this.currentArray(key), entry];
     this.setDraftListEntry(key, '');
-    this.announcement.set(
-      label ? `Eintrag zu „${label}“ hinzugefügt.` : 'Eintrag hinzugefügt.',
-    );
+    this.announcement.set(label ? `Eintrag zu „${label}“ hinzugefügt.` : 'Eintrag hinzugefügt.');
     this.setKey(key, arr);
   }
 
@@ -1535,9 +1530,7 @@ export class ConfigForm {
     const ids = this.ensureItemIds(key, currentArr.length);
     ids.push(++this.nextArrayItemId);
     const arr = [...currentArr, nextItem];
-    this.announcement.set(
-      label ? `Eintrag zu „${label}“ hinzugefügt.` : 'Eintrag hinzugefügt.',
-    );
+    this.announcement.set(label ? `Eintrag zu „${label}“ hinzugefügt.` : 'Eintrag hinzugefügt.');
     this.setKey(key, arr);
   }
 

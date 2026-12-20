@@ -34,10 +34,10 @@ const (
 )
 
 // Known built-in provider IDs (in display order).
-var builtinProviderOrder = []string{"openart", "gemini", "openai", "elevenlabs", "custom"}
+var builtinProviderOrder = []string{"openart", "gemini", "antigravity", "openai", "elevenlabs", "custom"}
 
 // Config mirrors settings.MediaConfig without importing internal/settings so
-// internal/media stays 100% cross-platform (internal/llm/proc.go is Unix-only).
+// internal/media stays decoupled and cross-platform.
 type Config struct {
 	Providers  map[string]ProviderConfig
 	MCPServers []mcp.ServerConfig
@@ -231,19 +231,21 @@ type GenerateJobResult struct {
 
 // ServiceOptions configures a media Service.
 type ServiceOptions struct {
-	Store           *store.Store
-	Storage         Storage
-	Config          func() Config
-	Secrets         SecretResolver
-	StorageSecrets  StorageSecretResolver
-	GoogleOAuth     GoogleOAuthResolver
-	Prompts         PromptSuggester
-	MCP             *mcp.Pool
-	Muxer           *Muxer
-	Logger          *slog.Logger
-	MaxConcurrency  int
-	ProviderOptions []provider.Option
-	UseStub         bool
+	Store             *store.Store
+	Storage           Storage
+	Config            func() Config
+	Secrets           SecretResolver
+	StorageSecrets    StorageSecretResolver
+	GoogleOAuth       GoogleOAuthResolver
+	AntigravityRunner provider.AntigravityRunner
+	DataDir           string
+	Prompts           PromptSuggester
+	MCP               *mcp.Pool
+	Muxer             *Muxer
+	Logger            *slog.Logger
+	MaxConcurrency    int
+	ProviderOptions   []provider.Option
+	UseStub           bool
 	// TestS3Client overrides the HTTP client used when building S3Storage (tests only).
 	TestS3Client *http.Client
 }
@@ -487,6 +489,10 @@ func (s *Service) TestProvider(ctx context.Context, providerID string) (res doma
 			return res
 		}
 		p, err = s.buildProviderWithAuth("gemini", pc, auth.apiKey, auth.accessToken, auth.gcpProjectID, auth.gcpLocation)
+	case "antigravity":
+		authMode = "cli"
+		res.AuthMode = authMode
+		p, err = s.buildProvider(providerID, pc, "")
 	case "custom":
 		var apiKey string
 		if s.opts.Secrets != nil {
@@ -559,6 +565,10 @@ func (s *Service) TestProvider(ctx context.Context, providerID string) (res doma
 			return res
 		}
 		res.OK = true
+		if providerID == "antigravity" && res.AuthMode == "" {
+			res.AuthMode = "cli"
+			authMode = "cli"
+		}
 		if !pc.Enabled {
 			res.Message = fmt.Sprintf("Verbindung erfolgreich (%s), aber Anbieter ist derzeit deaktiviert.", authMode)
 		} else if len(models) > 0 {
@@ -999,7 +1009,9 @@ func (s *Service) Capabilities(ctx context.Context) CapabilitiesResponse {
 	if s.opts.UseStub {
 		stub := provider.NewStub()
 		caps := stub.Capabilities()
-		providers = append(providers, capabilitiesToDomain(caps, true, true, ""))
+		info := capabilitiesToDomain(caps, true, true, "")
+		info.AuthType = "none"
+		providers = append(providers, info)
 	}
 
 	return CapabilitiesResponse{
@@ -1010,6 +1022,34 @@ func (s *Service) Capabilities(ctx context.Context) CapabilitiesResponse {
 }
 
 func (s *Service) providerInfo(ctx context.Context, id string, pc ProviderConfig) domain.MediaProviderInfo {
+	if id == "antigravity" {
+		p, err := s.buildProvider(id, pc, "")
+		if err != nil {
+			return domain.MediaProviderInfo{
+				ID:           id,
+				DisplayName:  id,
+				Enabled:      pc.Enabled,
+				Configured:   false,
+				AuthType:     "cli",
+				AllowPrivate: pc.AllowPrivate,
+				Error:        redactSecrets(err.Error()),
+			}
+		}
+		caps := p.Capabilities()
+		configured := false
+		errMsg := ""
+		if ag, ok := p.(*provider.Antigravity); ok {
+			st := ag.Status(ctx)
+			configured = st.Installed && st.Authenticated
+			if !configured && st.Message != "" {
+				errMsg = redactSecrets(st.Message)
+			}
+		}
+		info := capabilitiesToDomain(caps, pc.Enabled, configured, errMsg)
+		info.AuthType = "cli"
+		return info
+	}
+
 	hasKey := false
 	hasOAuth := false
 	var keyErr string
@@ -1033,26 +1073,52 @@ func (s *Service) providerInfo(ctx context.Context, id string, pc ProviderConfig
 	}
 	p, err := s.buildProvider(id, pc, "")
 	if err != nil {
+		authType := "api-key"
+		switch id {
+		case "custom":
+			if !hasKey {
+				authType = "none"
+			}
+		case "stub":
+			authType = "none"
+		case "gemini":
+			if hasOAuth {
+				authType = "oauth"
+			}
+		}
 		return domain.MediaProviderInfo{
 			ID:           id,
 			DisplayName:  id,
 			Enabled:      pc.Enabled,
 			Configured:   false,
+			AuthType:     authType,
 			AllowPrivate: pc.AllowPrivate,
 			Error:        redactSecrets(err.Error()),
 		}
 	}
 	caps := p.Capabilities()
 	configured := hasKey
-	if id == "gemini" {
+	authType := "api-key"
+	switch id {
+	case "gemini":
 		configured = hasOAuth || hasKey
+		if hasOAuth {
+			authType = "oauth"
+		}
 		if configured {
 			keyErr = ""
 		}
-	} else if id == "custom" {
+	case "custom":
 		configured = strings.TrimSpace(pc.BaseURL) != ""
+		if !hasKey {
+			authType = "none"
+		}
+	case "stub":
+		authType = "none"
 	}
-	return capabilitiesToDomain(caps, pc.Enabled, configured, keyErr)
+	info := capabilitiesToDomain(caps, pc.Enabled, configured, keyErr)
+	info.AuthType = authType
+	return info
 }
 
 func capabilitiesToDomain(caps provider.Capabilities, enabled, configured bool, errMsg string) domain.MediaProviderInfo {
@@ -1103,12 +1169,16 @@ func (s *Service) SuggestPrompt(ctx context.Context, draftID uuid.UUID, req Prom
 		"platform", draft.Platform,
 		"includeVoiceover", req.IncludeVoiceover,
 	)
+	aspectRatio := cfg.aspectRatio(draft.Platform)
+	if req.Kind == domain.MediaKindVideo && (draft.Platform == "instagram" || draft.Platform == "meta" || strings.Contains(strings.ToLower(req.Style), "reel")) {
+		aspectRatio = "9:16"
+	}
 	res, err := s.opts.Prompts.SuggestMediaPrompt(ctx, PromptSuggestRequest{
 		Draft:            *draft,
 		Kind:             req.Kind,
 		IncludeVoiceover: req.IncludeVoiceover,
 		Style:            strings.TrimSpace(req.Style),
-		AspectRatio:      cfg.aspectRatio(draft.Platform),
+		AspectRatio:      aspectRatio,
 		BrandVisualStyle: strings.TrimSpace(cfg.Defaults.BrandVisualStyle),
 	})
 	if err != nil {
@@ -1503,16 +1573,48 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	s.recordGeneration(asset.Kind, asset.Source, "ok", elapsed)
 }
 
+func (s *Service) loadSourceImage(ctx context.Context, cfg Config, id uuid.UUID) ([]byte, string, error) {
+	srcAsset, err := s.st.GetMediaAsset(ctx, id)
+	if err != nil {
+		return nil, "", fmt.Errorf("media: load source asset: %w", err)
+	}
+	if srcAsset.Kind != domain.MediaKindImage {
+		return nil, "", fmt.Errorf("%w: source asset must be an image", ErrInvalidMedia)
+	}
+	activeSt, _, _, err := s.activeStorage(ctx)
+	if err != nil || activeSt == nil {
+		if err == nil {
+			err = fmt.Errorf("%w: media storage is not configured", ErrInvalidMedia)
+		}
+		return nil, "", err
+	}
+	maxBytes := cfg.maxBytesForKind(srcAsset.Kind)
+	data, err := activeSt.Read(ctx, srcAsset.StorageKey, maxBytes)
+	if err != nil {
+		return nil, "", fmt.Errorf("media: read source asset: %w", err)
+	}
+	return data, srcAsset.MIMEType, nil
+}
+
 func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, req GenerateInput, cfg Config) (provider.Output, error) {
 	switch req.Kind {
 	case domain.MediaKindImage:
-		return reg.GenerateImageWithFallback(ctx, req.Provider, provider.ImageRequest{
+		ir := provider.ImageRequest{
 			Prompt:         req.Prompt,
 			NegativePrompt: req.NegativePrompt,
 			Model:          req.Model,
 			AspectRatio:    req.AspectRatio,
 			Params:         req.Params,
-		})
+		}
+		if req.SourceAssetID != nil {
+			data, mime, err := s.loadSourceImage(ctx, cfg, *req.SourceAssetID)
+			if err != nil {
+				return provider.Output{}, err
+			}
+			ir.SourceImage = data
+			ir.SourceMIME = mime
+		}
+		return reg.GenerateImageWithFallback(ctx, req.Provider, ir)
 	case domain.MediaKindVideo:
 		vr := provider.VideoRequest{
 			Prompt:          req.Prompt,
@@ -1523,24 +1625,12 @@ func (s *Service) invokeRegistry(ctx context.Context, reg *provider.Registry, re
 			Params:          req.Params,
 		}
 		if req.SourceAssetID != nil {
-			srcAsset, err := s.st.GetMediaAsset(ctx, *req.SourceAssetID)
+			data, mime, err := s.loadSourceImage(ctx, cfg, *req.SourceAssetID)
 			if err != nil {
-				return provider.Output{}, fmt.Errorf("media: load source asset: %w", err)
-			}
-			activeSt, _, _, err := s.activeStorage(ctx)
-			if err != nil || activeSt == nil {
-				if err == nil {
-					err = fmt.Errorf("%w: media storage is not configured", ErrInvalidMedia)
-				}
 				return provider.Output{}, err
 			}
-			maxBytes := cfg.maxBytesForKind(srcAsset.Kind)
-			data, err := activeSt.Read(ctx, srcAsset.StorageKey, maxBytes)
-			if err != nil {
-				return provider.Output{}, fmt.Errorf("media: read source asset: %w", err)
-			}
 			vr.SourceImage = data
-			vr.SourceMIME = srcAsset.MIMEType
+			vr.SourceMIME = mime
 		}
 		return reg.GenerateVideoWithFallback(ctx, req.Provider, vr)
 	case domain.MediaKindAudio:
@@ -1718,12 +1808,21 @@ func (s *Service) buildRegistry(ctx context.Context, cfg Config) (*provider.Regi
 		if !ok || !pc.Enabled {
 			continue
 		}
-		if id == "gemini" {
+		switch id {
+		case "gemini":
 			auth := s.resolveGeminiAuth(ctx, pc)
 			secrets = append(secrets, auth.secrets...)
 			p, err := s.buildProviderWithAuth(id, pc, auth.apiKey, auth.accessToken, auth.gcpProjectID, auth.gcpLocation)
 			if err != nil {
 				s.log.Warn("build media provider failed", "provider", id, "err", redactSecrets(err.Error(), auth.secrets...))
+				continue
+			}
+			reg.Register(p)
+			continue
+		case "antigravity":
+			p, err := s.buildProvider(id, pc, "")
+			if err != nil {
+				s.log.Warn("build media provider failed", "provider", id, "err", redactSecrets(err.Error()))
 				continue
 			}
 			reg.Register(p)
@@ -1825,6 +1924,14 @@ func (s *Service) buildProviderWithAuth(id string, pc ProviderConfig, apiKey, ac
 		return provider.NewOpenArt(pCfg, opts...), nil
 	case "gemini":
 		return provider.NewGemini(pCfg, opts...), nil
+	case "antigravity":
+		agOpts := make([]provider.Option, 0, len(opts)+2)
+		agOpts = append(agOpts, opts...)
+		agOpts = append(agOpts, provider.WithAntigravityDataDir(s.opts.DataDir))
+		if s.opts.AntigravityRunner != nil {
+			agOpts = append(agOpts, provider.WithAntigravityRunner(s.opts.AntigravityRunner))
+		}
+		return provider.NewAntigravity(pCfg, agOpts...), nil
 	case "openai":
 		return provider.NewOpenAI(pCfg, opts...), nil
 	case "elevenlabs":

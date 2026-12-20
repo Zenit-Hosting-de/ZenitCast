@@ -108,7 +108,7 @@ func TestVisionGeminiAPIKeyAndFenceStripping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Analyze failed: %v", err)
 	}
-	if gotPath != "/v1beta/models/gemini-2.5-flash:generateContent" {
+	if gotPath != "/v1beta/models/gemini-3-flash-preview:generateContent" {
 		t.Fatalf("unexpected path: %s", gotPath)
 	}
 	if gotAPIKey != "AIzaTestSecretKey1234567890" {
@@ -238,6 +238,9 @@ func TestVisionOpenAIRequestResponse(t *testing.T) {
 	}
 	if gotPath != "/v1/chat/completions" {
 		t.Fatalf("unexpected path: %s", gotPath)
+	}
+	if gotBody["model"] != "gpt-5-mini" {
+		t.Fatalf("unexpected default OpenAI model: %v", gotBody["model"])
 	}
 	if gotAuth != "Bearer sk-test1234567890abcdef" {
 		t.Fatalf("unexpected Authorization header: %q", gotAuth)
@@ -466,5 +469,18 @@ func TestMergeVision(t *testing.T) {
 	}
 	if len(merged.DontRules) != 2 {
 		t.Fatalf("expected 2 DontRules, got %v", merged.DontRules)
+	}
+}
+
+func TestBuildVisionPromptImageGuideNeutrality(t *testing.T) {
+	prompt := buildVisionPrompt(VisionRequest{
+		SourcePlatform: "instagram",
+		SourceHandle:   "@zenitbrand",
+	}, 2)
+	if !strings.Contains(prompt, "AI image generation") {
+		t.Fatalf("expected vision prompt to contain %q, got:\n%s", "AI image generation", prompt)
+	}
+	if !strings.Contains(prompt, "Antigravity") {
+		t.Fatalf("expected vision prompt to contain %q, got:\n%s", "Antigravity", prompt)
 	}
 }

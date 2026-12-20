@@ -108,7 +108,7 @@ func (s *Service) ValidateWithOptions(ctx context.Context, d *domain.PlatformDra
 		return []domain.Warning{}
 	}
 	atts := decodeDraftMedia(d.Media)
-	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
+	content := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL, PlatformOptions: d.Options}
 	if len(atts) > 0 {
 		content.Media = make([]publish.MediaAttachment, len(atts))
 		for i, a := range atts {

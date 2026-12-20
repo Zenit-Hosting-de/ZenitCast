@@ -15,9 +15,188 @@ import (
 )
 
 const (
-	defaultGoogleFlowImageModel = "gemini-2.5-flash-image"
+	defaultGoogleFlowImageModel = "gemini-nano-banana-3"
 	defaultGoogleFlowVideoModel = "veo-3.1-generate-preview"
 )
+
+func normalizeFlowKeyframeProvider(raw string) (string, error) {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	if id == "" {
+		return "gemini", nil
+	}
+	switch id {
+	case "gemini", "antigravity", "openai", "openart":
+		return id, nil
+	default:
+		return "", fmt.Errorf("%w: invalid keyframeProvider %q", ErrInvalidMedia, raw)
+	}
+}
+
+func normalizeFlowVideoProvider(raw string) (string, error) {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	if id == "" {
+		return "gemini", nil
+	}
+	switch id {
+	case "gemini", "openart", "openai":
+		return id, nil
+	default:
+		return "", fmt.Errorf("%w: invalid videoProvider %q", ErrInvalidMedia, raw)
+	}
+}
+
+func defaultGoogleFlowImageModelFor(providerID string) string {
+	switch providerID {
+	case "antigravity":
+		return provider.AntigravityModelAuto
+	case "openai":
+		return "gpt-image-2.6-sunburst"
+	case "openart":
+		return "flux-3-pro"
+	default:
+		return defaultGoogleFlowImageModel
+	}
+}
+
+func defaultGoogleFlowVideoModelFor(providerID string) string {
+	switch providerID {
+	case "openart":
+		return "kling-4.5-preview"
+	case "openai":
+		return defaultGoogleFlowVideoModel
+	default:
+		return defaultGoogleFlowVideoModel
+	}
+}
+
+func (s *Service) checkFlowProviderReady(ctx context.Context, cfg Config, providerID string) error {
+	switch providerID {
+	case "gemini":
+		hasAuth, err := s.hasGeminiAuth(ctx)
+		if err != nil {
+			return err
+		}
+		if !hasAuth {
+			return fmt.Errorf("%w: google flow (gemini) is not configured", provider.ErrNotConfigured)
+		}
+		return nil
+	case "antigravity":
+		p, err := s.buildProvider("antigravity", cfg.Providers["antigravity"], "")
+		if err != nil {
+			return err
+		}
+		ag, ok := p.(*provider.Antigravity)
+		if !ok {
+			return fmt.Errorf("%w: antigravity provider unavailable", provider.ErrNotConfigured)
+		}
+		st := ag.Status(ctx)
+		if !st.Installed || !st.Authenticated {
+			msg := strings.TrimSpace(redactSecrets(st.Message))
+			if msg == "" {
+				msg = "antigravity CLI is not installed or authenticated"
+			}
+			return fmt.Errorf("%w: %s", provider.ErrNotConfigured, msg)
+		}
+		return nil
+	case "openai", "openart":
+		if s.opts.Secrets == nil {
+			return fmt.Errorf("%w: %s API key is not configured", provider.ErrNotConfigured, providerID)
+		}
+		hasKey, err := s.opts.Secrets.HasMediaProviderKey(ctx, providerID)
+		if err != nil {
+			return fmt.Errorf("media: check %s api key: %s", providerID, redactSecrets(err.Error()))
+		}
+		if !hasKey {
+			return fmt.Errorf("%w: %s API key is not configured", provider.ErrNotConfigured, providerID)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid provider %q", ErrInvalidMedia, providerID)
+	}
+}
+
+func (s *Service) resolveFlowProvider(ctx context.Context, cfg Config, providerID string) (provider.Provider, string, []string, error) {
+	pc := cfg.Providers[providerID]
+	switch providerID {
+	case "gemini":
+		auth := s.resolveGeminiAuth(ctx, pc)
+		if auth.configured() {
+			p, err := s.buildProviderWithAuth("gemini", pc, auth.apiKey, auth.accessToken, auth.gcpProjectID, auth.gcpLocation)
+			if err != nil {
+				return nil, auth.authMode, auth.secrets, err
+			}
+			return p, auth.authMode, auth.secrets, nil
+		}
+		if s.opts.UseStub {
+			return provider.NewStub(), "stub", auth.secrets, nil
+		}
+		msg := auth.errMsg
+		if msg == "" {
+			msg = provider.ErrNotConfigured.Error() + ": google flow (gemini) is not configured"
+		}
+		return nil, auth.authMode, auth.secrets, fmt.Errorf("%s", msg)
+
+	case "antigravity":
+		p, err := s.buildProvider("antigravity", pc, "")
+		if err != nil {
+			if s.opts.UseStub {
+				return provider.NewStub(), "stub", nil, nil
+			}
+			return nil, "cli", nil, err
+		}
+		ag, ok := p.(*provider.Antigravity)
+		if !ok {
+			if s.opts.UseStub {
+				return provider.NewStub(), "stub", nil, nil
+			}
+			return nil, "cli", nil, fmt.Errorf("%w: antigravity provider unavailable", provider.ErrNotConfigured)
+		}
+		st := ag.Status(ctx)
+		if st.Installed && st.Authenticated {
+			return ag, "cli", nil, nil
+		}
+		if s.opts.UseStub {
+			return provider.NewStub(), "stub", nil, nil
+		}
+		msg := strings.TrimSpace(redactSecrets(st.Message))
+		if msg == "" {
+			msg = "antigravity CLI is not installed or authenticated"
+		}
+		return nil, "cli", nil, fmt.Errorf("%w: %s", provider.ErrNotConfigured, msg)
+
+	case "openai", "openart":
+		var apiKey string
+		var secrets []string
+		var keyErr string
+		if s.opts.Secrets != nil {
+			k, err := s.opts.Secrets.MediaProviderKey(ctx, providerID)
+			if err != nil {
+				s.log.Warn("load media provider key failed", "provider", providerID, "err", redactSecrets(err.Error()))
+				keyErr = redactSecrets(err.Error())
+			} else if strings.TrimSpace(k) != "" {
+				apiKey = strings.TrimSpace(k)
+				secrets = append(secrets, apiKey)
+			}
+		}
+		if apiKey != "" {
+			p, err := s.buildProvider(providerID, pc, apiKey)
+			if err != nil {
+				return nil, "api-key", secrets, err
+			}
+			return p, "api-key", secrets, nil
+		}
+		if s.opts.UseStub {
+			return provider.NewStub(), "stub", secrets, nil
+		}
+		if keyErr != "" {
+			return nil, "none", secrets, fmt.Errorf("%s", keyErr)
+		}
+		return nil, "none", secrets, fmt.Errorf("%w: %s API key is not configured", provider.ErrNotConfigured, providerID)
+
+	default:
+		return nil, "none", nil, fmt.Errorf("%w: invalid provider %q", ErrInvalidMedia, providerID)
+	}
+}
 
 type resolvedGeminiAuth struct {
 	authMode     string
@@ -201,8 +380,8 @@ func (s *Service) GoogleOAuthStatus(ctx context.Context, redirectURI string) dom
 	return st
 }
 
-// StartGoogleFlow validates and starts a 2-stage asynchronous Google Flow job
-// (Nano Banana keyframe generation -> Veo image-to-video generation).
+// StartGoogleFlow validates and starts a 2-stage asynchronous flow job
+// (keyframe generation -> image-to-video generation).
 // Both linked MediaAsset rows are returned immediately.
 func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req domain.GoogleFlowRequest, createdBy string) (domain.GoogleFlowResponse, error) {
 	if s.st == nil {
@@ -223,12 +402,40 @@ func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req do
 	req.ImageModel = strings.TrimSpace(req.ImageModel)
 	req.VideoModel = strings.TrimSpace(req.VideoModel)
 	req.AspectRatio = strings.TrimSpace(req.AspectRatio)
+	req.VisualPreset = strings.TrimSpace(req.VisualPreset)
 
 	if req.ImagePrompt == "" {
 		return domain.GoogleFlowResponse{}, fmt.Errorf("%w: imagePrompt is required", ErrInvalidMedia)
 	}
 	if req.VideoPrompt == "" {
 		return domain.GoogleFlowResponse{}, fmt.Errorf("%w: videoPrompt is required", ErrInvalidMedia)
+	}
+
+	kfProv, err := normalizeFlowKeyframeProvider(req.KeyframeProvider)
+	if err != nil {
+		return domain.GoogleFlowResponse{}, err
+	}
+	vidProv, err := normalizeFlowVideoProvider(req.VideoProvider)
+	if err != nil {
+		return domain.GoogleFlowResponse{}, err
+	}
+	req.KeyframeProvider = kfProv
+	req.VideoProvider = vidProv
+
+	if !provider.ValidVisualPreset(req.VisualPreset) {
+		return domain.GoogleFlowResponse{}, fmt.Errorf("%w: invalid visualPreset %q", ErrInvalidMedia, req.VisualPreset)
+	}
+
+	if req.ReelMode {
+		if req.AspectRatio == "" {
+			req.AspectRatio = "9:16"
+		}
+		if req.DurationSeconds <= 0 {
+			req.DurationSeconds = 6
+		}
+		if strings.TrimSpace(req.VisualPreset) == "" {
+			req.VisualPreset = provider.VisualPresetReelCinematic
+		}
 	}
 
 	draft, err := s.st.GetDraft(ctx, draftID)
@@ -269,29 +476,36 @@ func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req do
 		refMIME = refAsset.MIMEType
 	}
 
-	hasAuth, err := s.hasGeminiAuth(ctx)
-	if err != nil {
-		return domain.GoogleFlowResponse{}, err
-	}
-	if !hasAuth && !s.opts.UseStub {
-		return domain.GoogleFlowResponse{}, fmt.Errorf("%w: google flow (gemini) is not configured", provider.ErrNotConfigured)
+	if !s.opts.UseStub {
+		if err := s.checkFlowProviderReady(ctx, cfg, kfProv); err != nil {
+			return domain.GoogleFlowResponse{}, err
+		}
+		if vidProv != kfProv {
+			if err := s.checkFlowProviderReady(ctx, cfg, vidProv); err != nil {
+				return domain.GoogleFlowResponse{}, err
+			}
+		}
 	}
 
-	pc := cfg.Providers["gemini"]
+	kfCfg := cfg.Providers[kfProv]
 	imageModel := req.ImageModel
 	if imageModel == "" {
-		imageModel = strings.TrimSpace(pc.DefaultImageModel)
+		imageModel = strings.TrimSpace(kfCfg.DefaultImageModel)
 	}
 	if imageModel == "" {
-		imageModel = defaultGoogleFlowImageModel
+		imageModel = defaultGoogleFlowImageModelFor(kfProv)
 	}
+	imageModel = provider.UpgradeLegacyModel(kfProv, provider.KindImage, imageModel)
+
+	vidCfg := cfg.Providers[vidProv]
 	videoModel := req.VideoModel
 	if videoModel == "" {
-		videoModel = strings.TrimSpace(pc.DefaultVideoModel)
+		videoModel = strings.TrimSpace(vidCfg.DefaultVideoModel)
 	}
 	if videoModel == "" {
-		videoModel = defaultGoogleFlowVideoModel
+		videoModel = defaultGoogleFlowVideoModelFor(vidProv)
 	}
+	videoModel = provider.UpgradeLegacyModel(vidProv, provider.KindVideo, videoModel)
 
 	aspectRatio := req.AspectRatio
 	if aspectRatio == "" {
@@ -314,7 +528,7 @@ func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req do
 		Kind:           domain.MediaKindImage,
 		Status:         domain.MediaStatusGenerating,
 		Source:         domain.MediaSourceAI,
-		Provider:       "gemini",
+		Provider:       kfProv,
 		Model:          imageModel,
 		Prompt:         req.ImagePrompt,
 		NegativePrompt: req.NegativePrompt,
@@ -323,7 +537,7 @@ func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req do
 		AudioMode:      domain.AudioModeNone,
 		SourceAssetID:  req.ReferenceAssetID,
 		Selected:       false,
-		CostHint:       "gemini:" + imageModel,
+		CostHint:       kfProv + ":" + imageModel,
 		JobID:          jobID,
 		CreatedBy:      createdBy,
 	}
@@ -334,7 +548,7 @@ func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req do
 		Kind:           domain.MediaKindVideo,
 		Status:         domain.MediaStatusQueued,
 		Source:         domain.MediaSourceAI,
-		Provider:       "gemini",
+		Provider:       vidProv,
 		Model:          videoModel,
 		Prompt:         req.VideoPrompt,
 		NegativePrompt: req.NegativePrompt,
@@ -343,7 +557,7 @@ func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req do
 		AudioMode:      domain.AudioModeNone,
 		SourceAssetID:  &keyframeID,
 		Selected:       true,
-		CostHint:       "gemini:" + videoModel,
+		CostHint:       vidProv + ":" + videoModel,
 		JobID:          jobID,
 		CreatedBy:      createdBy,
 	}
@@ -377,8 +591,8 @@ func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req do
 
 	keyframeAsset.ProgressPct = 0
 	videoAsset.ProgressPct = 0
-	s.logStepProgress(*keyframeAsset, "queued", "info", "Google Flow Stufe 1 (Keyframe) eingereiht", 0, 0, 0)
-	s.logStepProgress(*videoAsset, "queued", "info", "Google Flow Stufe 2 (Video) wartet auf Keyframe", 0, 0, 0)
+	s.logStepProgress(*keyframeAsset, "queued", "info", fmt.Sprintf("Stufe 1 Keyframe (%s / %s) eingereiht", keyframeAsset.Provider, keyframeAsset.Model), 0, 0, 0)
+	s.logStepProgress(*videoAsset, "queued", "info", fmt.Sprintf("Stufe 2 Video (%s / %s) wartet auf Keyframe", videoAsset.Provider, videoAsset.Model), 0, 0, 0)
 
 	go func(reqCopy domain.GoogleFlowRequest, kf, vid domain.MediaAsset, refBytes []byte, refCT string) {
 		defer s.wg.Done()
@@ -428,57 +642,71 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 	ctx := s.baseCtx
 	noCancel := context.WithoutCancel(ctx)
 	cfg := s.config()
-	pc := cfg.Providers["gemini"]
 	stage1Started := time.Now()
 
-	auth := s.resolveGeminiAuth(ctx, pc)
-	secretsUsed := auth.secrets
-	keyframeAsset.ProgressPct = 5
-	s.logStepProgress(keyframeAsset, "auth", "info", fmt.Sprintf("Google-Flow-Authentifizierung geladen (%s)", auth.authMode), time.Since(stage1Started), 5, 0, secretsUsed...)
+	kfProv := keyframeAsset.Provider
+	if kfProv == "" {
+		kfProv = "gemini"
+	}
+	vidProv := videoAsset.Provider
+	if vidProv == "" {
+		vidProv = "gemini"
+	}
 
 	var (
-		imgGen provider.ImageGenerator
-		vidGen provider.VideoGenerator
+		imgGen      provider.ImageGenerator
+		vidGen      provider.VideoGenerator
+		secretsUsed []string
 	)
-	if auth.configured() {
-		p, err := s.buildProviderWithAuth("gemini", pc, auth.apiKey, auth.accessToken, auth.gcpProjectID, auth.gcpLocation)
-		if err != nil {
-			msg := redactSecrets(err.Error(), secretsUsed...)
-			keyframeAsset.Status = domain.MediaStatusFailed
-			keyframeAsset.Error = msg
-			videoAsset.Status = domain.MediaStatusFailed
-			videoAsset.Error = msg
-			s.logStep(keyframeAsset, "failed", "error", fmt.Sprintf("Anbieter konnte nicht initialisiert werden: %s", msg), time.Since(stage1Started), secretsUsed...)
-			s.logStep(videoAsset, "failed", "error", fmt.Sprintf("Video übersprungen: %s", msg), time.Since(stage1Started), secretsUsed...)
-			_, _ = s.st.UpdateMediaAssetStatus(noCancel, keyframeAsset.ID, domain.MediaStatusFailed, msg)
-			_, _ = s.st.UpdateMediaAssetStatus(noCancel, videoAsset.ID, domain.MediaStatusFailed, msg)
-			s.recordGeneration(keyframeAsset.Kind, keyframeAsset.Source, "error", time.Since(stage1Started))
-			s.recordGeneration(videoAsset.Kind, videoAsset.Source, "error", 0)
-			return
-		}
-		imgGen = p.(*provider.Gemini)
-		vidGen = p.(*provider.Gemini)
-	} else if s.opts.UseStub {
-		stub := provider.NewStub()
-		imgGen = stub
-		vidGen = stub
-	} else {
-		msg := auth.errMsg
-		if msg == "" {
-			msg = provider.ErrNotConfigured.Error() + ": google flow (gemini) is not configured"
-		}
+	failInit := func(err error) {
+		msg := redactSecrets(err.Error(), secretsUsed...)
 		keyframeAsset.Status = domain.MediaStatusFailed
 		keyframeAsset.Error = msg
 		videoAsset.Status = domain.MediaStatusFailed
 		videoAsset.Error = msg
-		s.logStep(keyframeAsset, "failed", "error", fmt.Sprintf("Nicht konfiguriert: %s", msg), time.Since(stage1Started), secretsUsed...)
+		s.logStep(keyframeAsset, "failed", "error", fmt.Sprintf("Anbieter konnte nicht initialisiert werden: %s", msg), time.Since(stage1Started), secretsUsed...)
 		s.logStep(videoAsset, "failed", "error", fmt.Sprintf("Video übersprungen: %s", msg), time.Since(stage1Started), secretsUsed...)
 		_, _ = s.st.UpdateMediaAssetStatus(noCancel, keyframeAsset.ID, domain.MediaStatusFailed, msg)
 		_, _ = s.st.UpdateMediaAssetStatus(noCancel, videoAsset.ID, domain.MediaStatusFailed, msg)
 		s.recordGeneration(keyframeAsset.Kind, keyframeAsset.Source, "error", time.Since(stage1Started))
 		s.recordGeneration(videoAsset.Kind, videoAsset.Source, "error", 0)
+	}
+
+	kfProvider, kfAuthMode, kfSecrets, err := s.resolveFlowProvider(ctx, cfg, kfProv)
+	secretsUsed = append(secretsUsed, kfSecrets...)
+	if err != nil {
+		failInit(err)
 		return
 	}
+	var ok bool
+	imgGen, ok = kfProvider.(provider.ImageGenerator)
+	if !ok {
+		failInit(fmt.Errorf("%w: provider %q does not support image generation", provider.ErrNotSupported, kfProv))
+		return
+	}
+
+	var vidProvider provider.Provider
+	var vidAuthMode string
+	if vidProv == kfProv {
+		vidProvider = kfProvider
+		vidAuthMode = kfAuthMode
+	} else {
+		var vidSecrets []string
+		vidProvider, vidAuthMode, vidSecrets, err = s.resolveFlowProvider(ctx, cfg, vidProv)
+		secretsUsed = append(secretsUsed, vidSecrets...)
+		if err != nil {
+			failInit(err)
+			return
+		}
+	}
+	vidGen, ok = vidProvider.(provider.VideoGenerator)
+	if !ok {
+		failInit(fmt.Errorf("%w: provider %q does not support video generation", provider.ErrNotSupported, vidProv))
+		return
+	}
+
+	keyframeAsset.ProgressPct = 5
+	s.logStepProgress(keyframeAsset, "auth", "info", fmt.Sprintf("Authentifizierung geladen (Keyframe: %s/%s, Video: %s/%s)", kfProv, kfAuthMode, vidProv, vidAuthMode), time.Since(stage1Started), 5, 0, secretsUsed...)
 
 	failBoth := func(err error) {
 		msg := redactSecrets(err.Error(), secretsUsed...)
@@ -486,8 +714,8 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		keyframeAsset.Error = msg
 		videoAsset.Status = domain.MediaStatusFailed
 		videoAsset.Error = msg
-		s.logStep(keyframeAsset, "failed", "error", fmt.Sprintf("Keyframe fehlgeschlagen: %s", msg), time.Since(stage1Started), secretsUsed...)
-		s.logStep(videoAsset, "failed", "error", fmt.Sprintf("Video übersprungen (Stufe 1 fehlgeschlagen): %s", msg), time.Since(stage1Started), secretsUsed...)
+		s.logStep(keyframeAsset, "failed", "error", fmt.Sprintf("Keyframe (%s) fehlgeschlagen: %s", keyframeAsset.Provider, msg), time.Since(stage1Started), secretsUsed...)
+		s.logStep(videoAsset, "failed", "error", fmt.Sprintf("Video (%s) übersprungen (Stufe 1 fehlgeschlagen): %s", videoAsset.Provider, msg), time.Since(stage1Started), secretsUsed...)
 		if _, uerr := s.st.UpdateMediaAssetStatus(noCancel, keyframeAsset.ID, domain.MediaStatusFailed, msg); uerr != nil {
 			s.log.Warn("mark google flow keyframe failed error", "assetId", keyframeAsset.ID, "err", redactSecrets(uerr.Error(), secretsUsed...))
 		}
@@ -498,9 +726,9 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		s.recordGeneration(videoAsset.Kind, videoAsset.Source, "error", 0)
 	}
 
-	// Stage 1: Nano Banana keyframe image generation.
+	// Stage 1: keyframe image generation.
 	keyframeAsset.ProgressPct = 10
-	s.logStepProgress(keyframeAsset, "keyframe_generating", "info", fmt.Sprintf("Nano Banana Keyframe (%s) wird generiert …", keyframeAsset.Model), time.Since(stage1Started), 10, 0, secretsUsed...)
+	s.logStepProgress(keyframeAsset, "keyframe_generating", "info", fmt.Sprintf("Stufe 1 Keyframe (%s / %s) wird generiert …", keyframeAsset.Provider, keyframeAsset.Model), time.Since(stage1Started), 10, 0, secretsUsed...)
 	var kfMu sync.Mutex
 	kfCtx := s.withAssetProgress(ctx, &keyframeAsset, &kfMu, stage1Started, secretsUsed)
 	imgOut, err := imgGen.GenerateImage(kfCtx, provider.ImageRequest{
@@ -510,6 +738,7 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		AspectRatio:    keyframeAsset.AspectRatio,
 		SourceImage:    refData,
 		SourceMIME:     refMIME,
+		Params:         map[string]any{"visualPreset": req.VisualPreset},
 	})
 	if err != nil {
 		failBoth(err)
@@ -521,7 +750,7 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 	}
 
 	keyframeAsset.ProgressPct = 96
-	s.logStepProgress(keyframeAsset, "storing", "info", fmt.Sprintf("Keyframe wird geprüft und gespeichert (%d Bytes, %s) …", len(imgOut.Data), imgOut.MIMEType), time.Since(stage1Started), 96, 0, secretsUsed...)
+	s.logStepProgress(keyframeAsset, "storing", "info", fmt.Sprintf("Keyframe (%s) wird geprüft und gespeichert (%d Bytes, %s) …", keyframeAsset.Provider, len(imgOut.Data), imgOut.MIMEType), time.Since(stage1Started), 96, 0, secretsUsed...)
 	imgExt := ExtensionForMIME(imgOut.MIMEType)
 	if imgExt == "" {
 		imgExt = imgOut.Extension
@@ -560,16 +789,16 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 	}
 	keyframeAsset.Status = domain.MediaStatusReady
 	keyframeAsset.ProgressPct = 100
-	s.logStepProgress(keyframeAsset, "keyframe_ready", "info", fmt.Sprintf("Keyframe fertiggestellt in %.1f s (%d Bytes, %s)", time.Since(stage1Started).Seconds(), storedImg.SizeBytes, storedImg.MIMEType), time.Since(stage1Started), 100, 0, secretsUsed...)
+	s.logStepProgress(keyframeAsset, "keyframe_ready", "info", fmt.Sprintf("Keyframe (%s) fertiggestellt in %.1f s (%d Bytes, %s)", keyframeAsset.Provider, time.Since(stage1Started).Seconds(), storedImg.SizeBytes, storedImg.MIMEType), time.Since(stage1Started), 100, 0, secretsUsed...)
 	s.recordGeneration(keyframeAsset.Kind, keyframeAsset.Source, "ok", time.Since(stage1Started))
 
-	// Stage 2: Veo image-to-video generation using the Stage 1 keyframe.
+	// Stage 2: image-to-video generation using the Stage 1 keyframe.
 	stage2Started := time.Now()
 	failVideoOnly := func(err error) {
 		msg := redactSecrets(err.Error(), secretsUsed...)
 		videoAsset.Status = domain.MediaStatusFailed
 		videoAsset.Error = msg
-		s.logStep(videoAsset, "failed", "error", fmt.Sprintf("Veo-Video fehlgeschlagen: %s", msg), time.Since(stage2Started), secretsUsed...)
+		s.logStep(videoAsset, "failed", "error", fmt.Sprintf("Video (%s) fehlgeschlagen: %s", videoAsset.Provider, msg), time.Since(stage2Started), secretsUsed...)
 		if _, uerr := s.st.UpdateMediaAssetStatus(noCancel, videoAsset.ID, domain.MediaStatusFailed, msg); uerr != nil {
 			s.log.Warn("mark google flow video failed error", "assetId", videoAsset.ID, "err", redactSecrets(uerr.Error(), secretsUsed...))
 		}
@@ -586,8 +815,16 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 	}
 	videoAsset.Status = domain.MediaStatusGenerating
 	videoAsset.ProgressPct = 10
-	s.logStepProgress(videoAsset, "video_generating", "info", fmt.Sprintf("Veo-Video (%s) wird aus Keyframe animiert (Polling aktiv) …", videoAsset.Model), time.Since(stage2Started), 10, 0, secretsUsed...)
+	s.logStepProgress(videoAsset, "video_generating", "info", fmt.Sprintf("Stufe 2 Video (%s / %s) wird aus Keyframe animiert (Polling aktiv) …", videoAsset.Provider, videoAsset.Model), time.Since(stage2Started), 10, 0, secretsUsed...)
 
+	generateAudio := req.GenerateAudio || (req.ReelMode && vidProv == "gemini")
+	vidParams := map[string]any{
+		"visualPreset": req.VisualPreset,
+		"reelMode":     req.ReelMode,
+	}
+	if generateAudio {
+		vidParams["generateAudio"] = true
+	}
 	vr := provider.VideoRequest{
 		Prompt:          videoAsset.Prompt,
 		NegativePrompt:  videoAsset.NegativePrompt,
@@ -596,9 +833,7 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		DurationSeconds: req.DurationSeconds,
 		SourceImage:     imgOut.Data,
 		SourceMIME:      storedImg.MIMEType,
-	}
-	if req.GenerateAudio {
-		vr.Params = map[string]any{"generateAudio": true}
+		Params:          vidParams,
 	}
 
 	var vidMu sync.Mutex
@@ -614,7 +849,7 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 	}
 
 	videoAsset.ProgressPct = 96
-	s.logStepProgress(videoAsset, "storing", "info", fmt.Sprintf("Google-Flow-Video wird geprüft und gespeichert (%d Bytes, %s) …", len(vidOut.Data), vidOut.MIMEType), time.Since(stage2Started), 96, 0, secretsUsed...)
+	s.logStepProgress(videoAsset, "storing", "info", fmt.Sprintf("Video (%s) wird geprüft und gespeichert (%d Bytes, %s) …", videoAsset.Provider, len(vidOut.Data), vidOut.MIMEType), time.Since(stage2Started), 96, 0, secretsUsed...)
 	vidExt := ExtensionForMIME(vidOut.MIMEType)
 	if vidExt == "" {
 		vidExt = vidOut.Extension
@@ -649,6 +884,6 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 	}
 	videoAsset.Status = domain.MediaStatusReady
 	videoAsset.ProgressPct = 100
-	s.logStepProgress(videoAsset, "ready", "info", fmt.Sprintf("Google-Flow-Video fertiggestellt in %.1f s (%d Bytes, %s)", time.Since(stage2Started).Seconds(), storedVid.SizeBytes, storedVid.MIMEType), time.Since(stage2Started), 100, 0, secretsUsed...)
+	s.logStepProgress(videoAsset, "ready", "info", fmt.Sprintf("Video (%s) fertiggestellt in %.1f s (%d Bytes, %s)", videoAsset.Provider, time.Since(stage2Started).Seconds(), storedVid.SizeBytes, storedVid.MIMEType), time.Since(stage2Started), 100, 0, secretsUsed...)
 	s.recordGeneration(videoAsset.Kind, videoAsset.Source, "ok", time.Since(stage2Started))
 }

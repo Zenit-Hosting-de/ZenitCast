@@ -22,7 +22,7 @@ func TestProgressTrackerRecordEnrichAndRedact(t *testing.T) {
 		Status:   domain.MediaStatusQueued,
 		Source:   domain.MediaSourceAI,
 		Provider: "gemini",
-		Model:    "gemini-2.5-flash-image",
+		Model:    "gemini-nano-banana-3",
 	}
 
 	tr.Record(asset, "queued", "info", "In Warteschlange", 0)
@@ -95,7 +95,7 @@ func TestProgressTrackerRecordWithProgressAndRedact(t *testing.T) {
 		Status:   domain.MediaStatusGenerating,
 		Source:   domain.MediaSourceAI,
 		Provider: "gemini",
-		Model:    "gemini-2.5-flash-image",
+		Model:    "gemini-nano-banana-3",
 	}
 
 	// Negative progress & attempt clamped to 0.

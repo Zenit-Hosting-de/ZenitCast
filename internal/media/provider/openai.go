@@ -60,9 +60,9 @@ func (p *OpenAI) Capabilities() Capabilities {
 		DisplayName: p.DisplayName(),
 		Kinds:       []string{KindImage, KindVideo, KindAudio},
 		Models: map[string][]string{
-			KindImage: {"gpt-image-1", "dall-e-3"},
-			KindVideo: {"sora-2", "sora"},
-			KindAudio: {"gpt-4o-mini-tts", "tts-1", "tts-1-hd"},
+			KindImage: {"gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2"},
+			KindVideo: {"veo-3.1-generate-preview", "kling-4.5-preview"},
+			KindAudio: {"gpt-realtime-2.1-mini", "gpt-audio-1.5"},
 		},
 		AspectRatios:         []string{"1:1", "16:9", "9:16", "4:5", "3:2", "2:3"},
 		MaxDurationSeconds:   20,
@@ -110,16 +110,25 @@ func (p *OpenAI) GenerateImage(ctx context.Context, req ImageRequest) (Output, e
 		model = strings.TrimSpace(p.cfg.DefaultImageModel)
 	}
 	if model == "" {
-		model = "gpt-image-1"
+		model = "gpt-image-2.6-sunburst"
 	}
+	model = UpgradeLegacyModel(p.ID(), KindImage, model)
+	prompt, neg := EnhanceImagePrompt(req.Prompt, req.NegativePrompt, req.AspectRatio, ExtractVisualPreset(req.Params))
+	if neg != "" {
+		prompt = prompt + "\nAvoid: " + neg
+	}
+	strippedParams := StripInternalParams(req.Params)
 	size, w, h := openAISize(req.AspectRatio, req.Width, req.Height)
 	payload := map[string]any{
 		"model":  model,
-		"prompt": req.Prompt,
+		"prompt": prompt,
 		"size":   size,
 		"n":      1,
 	}
-	for k, v := range req.Params {
+	if _, ok := strippedParams["quality"]; !ok {
+		payload["quality"] = "high"
+	}
+	for k, v := range strippedParams {
 		payload[k] = v
 	}
 
@@ -211,8 +220,9 @@ func (p *OpenAI) GenerateAudio(ctx context.Context, req AudioRequest) (Output, e
 		model = strings.TrimSpace(p.cfg.DefaultAudioModel)
 	}
 	if model == "" {
-		model = "gpt-4o-mini-tts"
+		model = "gpt-realtime-2.1-mini"
 	}
+	model = UpgradeLegacyModel(p.ID(), KindAudio, model)
 	voice := strings.TrimSpace(req.VoiceID)
 	if voice == "" {
 		voice = strings.TrimSpace(p.cfg.DefaultVoiceID)
@@ -220,8 +230,9 @@ func (p *OpenAI) GenerateAudio(ctx context.Context, req AudioRequest) (Output, e
 	if voice == "" {
 		voice = "alloy"
 	}
+	strippedParams := StripInternalParams(req.Params)
 	respFormat := "mp3"
-	if f, ok := req.Params["response_format"].(string); ok && f != "" {
+	if f, ok := strippedParams["response_format"].(string); ok && f != "" {
 		respFormat = f
 	}
 	payload := map[string]any{
@@ -230,7 +241,7 @@ func (p *OpenAI) GenerateAudio(ctx context.Context, req AudioRequest) (Output, e
 		"voice":           voice,
 		"response_format": respFormat,
 	}
-	for k, v := range req.Params {
+	for k, v := range strippedParams {
 		payload[k] = v
 	}
 
@@ -270,22 +281,31 @@ func (p *OpenAI) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		model = strings.TrimSpace(p.cfg.DefaultVideoModel)
 	}
 	if model == "" {
-		model = "sora-2"
+		model = "veo-3.1-generate-preview"
 	}
+	model = UpgradeLegacyModel(p.ID(), KindVideo, model)
+	prompt, neg := EnhanceVideoPrompt(
+		req.Prompt,
+		req.NegativePrompt,
+		req.AspectRatio,
+		ExtractVisualPreset(req.Params),
+		ExtractReelMode(req.Params),
+	)
+	strippedParams := StripInternalParams(req.Params)
 	duration := req.DurationSeconds
 	if duration <= 0 {
 		duration = 5
 	}
 	payload := map[string]any{
 		"model":    model,
-		"prompt":   req.Prompt,
+		"prompt":   prompt,
 		"duration": duration,
 	}
 	if req.AspectRatio != "" {
 		payload["aspect_ratio"] = req.AspectRatio
 	}
-	if req.NegativePrompt != "" {
-		payload["negative_prompt"] = req.NegativePrompt
+	if neg != "" {
+		payload["negative_prompt"] = neg
 	}
 	if len(req.SourceImage) > 0 {
 		srcMIME := req.SourceMIME
@@ -297,7 +317,7 @@ func (p *OpenAI) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		}
 		payload["image_url"] = "data:" + srcMIME + ";base64," + base64.StdEncoding.EncodeToString(req.SourceImage)
 	}
-	for k, v := range req.Params {
+	for k, v := range strippedParams {
 		payload[k] = v
 	}
 

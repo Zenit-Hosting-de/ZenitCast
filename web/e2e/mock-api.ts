@@ -31,6 +31,7 @@ interface Draft {
   text: string;
   hashtags: string[];
   linkUrl: string;
+  options?: Record<string, unknown>;
   status: string;
   version: number;
   approvedVersion?: number;
@@ -205,10 +206,11 @@ export interface MockState {
     displayName: string;
     enabled: boolean;
     configured: boolean;
+    authType?: 'api-key' | 'oauth' | 'cli' | 'none';
     kinds: ('image' | 'video' | 'audio')[];
-    models: string[];
+    models: string[] | Record<string, string[]>;
     aspectRatios: string[];
-    maxDurationSeconds: number;
+    maxDurationSeconds?: number;
     supportsImageToVideo: boolean;
     supportsVoices: boolean;
     allowPrivate: boolean;
@@ -316,7 +318,118 @@ export interface MockState {
   metaDiscoverPages: MockMetaDiscoverPageFixture[];
   mediaConfigVersion: number;
   mediaConfig: MockMediaConfigDoc;
+  communityConfigVersion: number;
+  communityConfig: MockCommunityConfig;
+  communityVouchers: MockCommunityVoucher[];
+  communityVoucherClaims: MockCommunityVoucherClaim[];
+  communityFaqs: MockCommunityFAQ[];
+  communityActivity: MockCommunityInteractionLog[];
   unhandled: string[];
+}
+
+export interface MockCommunityVoucher {
+  id: string;
+  slug: string;
+  title: string;
+  description?: string;
+  codeMode: 'shared' | 'unique_pool';
+  sharedCode?: string;
+  codePool?: string[];
+  discountLabel: string;
+  redeemUrl?: string;
+  maxClaims: number;
+  claimedCount: number;
+  perUserLimit: number;
+  cooldownSeconds: number;
+  startsAt?: string;
+  endsAt?: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MockCommunityVoucherClaim {
+  id: string;
+  voucherId: string;
+  voucherSlug: string;
+  platform: string;
+  externalUserId: string;
+  username: string;
+  codeIssued: string;
+  dmSent: boolean;
+  dmFallback: boolean;
+  createdAt: string;
+}
+
+export interface MockCommunityFAQ {
+  id: string;
+  slug: string;
+  topic: string;
+  question: string;
+  answer: string;
+  keywords: string[];
+  actionLabel: string;
+  actionUrl: string;
+  priority: number;
+  active: boolean;
+  hitCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MockCommunityInteractionLog {
+  id: string;
+  platform: string;
+  kind: string;
+  action: string;
+  externalUserId: string;
+  username: string;
+  channelId: string;
+  refId: string;
+  outcome: string;
+  detail: string;
+  latencyMs: number;
+  createdAt: string;
+}
+
+export interface MockCommunityConfig {
+  enabled: boolean;
+  welcomeDmTemplate: string;
+  discord: {
+    enabled: boolean;
+    autoReactionsDefault: string[];
+    autoThreadDefault: boolean;
+    showHelpButtonDefault: boolean;
+    showFeedbackButtonDefault: boolean;
+    defaultVoucherSlug: string;
+    helpIntro: string;
+    tariffsIntro: string;
+    publicCommandsEnabled: boolean;
+    perUserCooldownSeconds: number;
+    dmFallbackEphemeral: boolean;
+    footerText: string;
+  };
+  instagram: {
+    enabled: boolean;
+    autoReplyEnabled: boolean;
+    commentKeywords: string[];
+    dmIntro: string;
+    optInNotice: string;
+  };
+  dmTemplates: {
+    voucher: string;
+    faq: string;
+    welcome: string;
+    supportConfirm: string;
+  };
+  support: {
+    escalationChannelId: string;
+    ticketPrefix: string;
+    responseSla: string;
+    supportUrl: string;
+    includeLiveContext: boolean;
+    includeBrandProducts: boolean;
+  };
 }
 
 export interface MockMetaDiscoverPageFixture {
@@ -445,7 +558,7 @@ interface MockMediaConfigDoc {
     string,
     {
       enabled: boolean;
-      baseUrl: string;
+      baseUrl?: string;
       defaultImageModel?: string;
       defaultVideoModel?: string;
       defaultAudioModel?: string;
@@ -511,8 +624,8 @@ function optimalMediaConfig(): MockMediaConfigDoc {
       openart: {
         enabled: false,
         baseUrl: 'https://api.openart.ai/v1',
-        defaultImageModel: '',
-        defaultVideoModel: '',
+        defaultImageModel: 'flux-3-pro',
+        defaultVideoModel: 'kling-4.5-preview',
         defaultAudioModel: '',
         defaultVoiceId: '',
         timeoutSeconds: 300,
@@ -521,7 +634,7 @@ function optimalMediaConfig(): MockMediaConfigDoc {
       gemini: {
         enabled: false,
         baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-        defaultImageModel: 'gemini-2.5-flash-image',
+        defaultImageModel: 'gemini-nano-banana-3',
         defaultVideoModel: 'veo-3.1-generate-preview',
         defaultAudioModel: '',
         defaultVoiceId: '',
@@ -533,9 +646,9 @@ function optimalMediaConfig(): MockMediaConfigDoc {
       openai: {
         enabled: false,
         baseUrl: 'https://api.openai.com/v1',
-        defaultImageModel: '',
+        defaultImageModel: 'gpt-image-2.6-sunburst',
         defaultVideoModel: '',
-        defaultAudioModel: '',
+        defaultAudioModel: 'gpt-realtime-2.1-mini',
         defaultVoiceId: '',
         timeoutSeconds: 180,
         allowPrivate: false,
@@ -543,9 +656,15 @@ function optimalMediaConfig(): MockMediaConfigDoc {
       elevenlabs: {
         enabled: false,
         baseUrl: 'https://api.elevenlabs.io/v1',
-        defaultAudioModel: '',
+        defaultAudioModel: 'eleven_v3',
         defaultVoiceId: '',
         timeoutSeconds: 120,
+        allowPrivate: false,
+      },
+      antigravity: {
+        enabled: false,
+        defaultImageModel: 'auto',
+        timeoutSeconds: 240,
         allowPrivate: false,
       },
       custom: {
@@ -561,7 +680,7 @@ function optimalMediaConfig(): MockMediaConfigDoc {
     },
     mcpServers: [],
     routing: {
-      image: ['gemini', 'openai', 'openart'],
+      image: ['gemini', 'antigravity', 'openai', 'openart'],
       video: ['gemini', 'openart', 'openai'],
       imageToVideo: ['openart', 'gemini'],
       audioTts: ['elevenlabs', 'openai'],
@@ -975,7 +1094,7 @@ function initialState(options: MockOptions): MockState {
         enabled: true,
         configured: true,
         kinds: ['image', 'audio'],
-        models: ['gpt-image-1', 'gpt-4o-mini-tts'],
+        models: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare', 'gpt-realtime-2.1-mini'],
         aspectRatios: ['1:1', '16:9'],
         maxDurationSeconds: 0,
         supportsImageToVideo: false,
@@ -984,11 +1103,18 @@ function initialState(options: MockOptions): MockState {
       },
       {
         id: 'gemini',
-        displayName: 'Google Imagen / Veo',
+        displayName: 'Google Nano Banana / Veo',
         enabled: true,
         configured: true,
         kinds: ['image', 'video'],
-        models: ['imagen-3', 'veo-3'],
+        models: [
+          'gemini-nano-banana-3',
+          'gemini-3-pro-image',
+          'gemini-3.1-flash-image',
+          'veo-3.1-generate-preview',
+          'veo-3.1-fast-generate-preview',
+          'gemini-omni-1.2-flash',
+        ],
         aspectRatios: ['16:9', '9:16', '1:1'],
         maxDurationSeconds: 8,
         supportsImageToVideo: true,
@@ -1001,11 +1127,32 @@ function initialState(options: MockOptions): MockState {
         enabled: true,
         configured: false,
         kinds: ['audio'],
-        models: ['eleven_multilingual_v2'],
+        models: ['eleven_v3', 'eleven_v4', 'eleven_flash_v2_5'],
         aspectRatios: [],
         maxDurationSeconds: 30,
         supportsImageToVideo: false,
         supportsVoices: true,
+        allowPrivate: false,
+      },
+      {
+        id: 'antigravity',
+        displayName: 'Antigravity (agy CLI)',
+        enabled: true,
+        configured: true,
+        authType: 'cli',
+        kinds: ['image'],
+        models: {
+          image: [
+            'auto',
+            'gemini-4-neon-high',
+            'gemini-4-carbon-high',
+            'gemini-helium-high',
+            'gemini-4-hydrogen-high',
+          ],
+        },
+        aspectRatios: ['1:1', '4:5', '5:4', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
+        supportsImageToVideo: false,
+        supportsVoices: false,
         allowPrivate: false,
       },
     ],
@@ -1064,13 +1211,12 @@ function initialState(options: MockOptions): MockState {
       gcpLocation: 'us-central1',
       expiresAt: NOW,
       models: {
-        image: [
-          'gemini-2.5-flash-image',
-          'gemini-3-pro-image-preview',
-          'gemini-nano-banana-3',
-          'imagen-3.0-generate-002',
+        image: ['gemini-nano-banana-3', 'gemini-3-pro-image', 'gemini-3.1-flash-image'],
+        video: [
+          'veo-3.1-generate-preview',
+          'veo-3.1-fast-generate-preview',
+          'gemini-omni-1.2-flash',
         ],
-        video: ['veo-3.1-generate-preview', 'veo-3.0-generate-001', 'veo-2.0-generate-001'],
       },
     },
     googleOAuthClient: {
@@ -1133,6 +1279,7 @@ function initialState(options: MockOptions): MockState {
     },
     mediaConfigVersion: 1,
     mediaConfig: buildInitialMediaConfig(),
+    ...initialCommunityMock(),
     ...initialDiscordMock(options.discordBotConfigured ?? false),
     metaEnabled,
     metaPublicMediaReady: options.metaPublicMediaReady ?? true,
@@ -1249,6 +1396,212 @@ const DISCORD_BOT_USER: MockDiscordBotUser = {
 
 function buildDiscordInviteUrl(appId: string): string {
   return `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(appId)}&scope=bot%20applications.commands&permissions=309237771328`;
+}
+
+function initialCommunityMock(): Pick<
+  MockState,
+  | 'communityConfigVersion'
+  | 'communityConfig'
+  | 'communityVouchers'
+  | 'communityVoucherClaims'
+  | 'communityFaqs'
+  | 'communityActivity'
+> {
+  const vouchers: MockCommunityVoucher[] = [
+    {
+      id: 'voucher-1',
+      slug: 'winter-2026',
+      title: 'Winter-Aktion 2026',
+      description: 'Community-Rabatt auf alle Gameserver- und VServer-Tarife.',
+      codeMode: 'shared',
+      sharedCode: 'WINTER2026',
+      discountLabel: '15 % Rabatt',
+      redeemUrl: 'https://zenit-hosting.de/aktionen/winter',
+      maxClaims: 200,
+      claimedCount: 18,
+      perUserLimit: 1,
+      cooldownSeconds: 30,
+      active: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: 'voucher-2',
+      slug: 'starter-pool',
+      title: 'Starter-Guthaben Pool',
+      description: 'Einmalige Test-Codes für neue Community-Mitglieder.',
+      codeMode: 'unique_pool',
+      codePool: ['START-DEMO-001', 'START-DEMO-002', 'START-DEMO-003'],
+      discountLabel: '5 € Guthaben',
+      redeemUrl: 'https://zenit-hosting.de/start',
+      maxClaims: 0,
+      claimedCount: 2,
+      perUserLimit: 1,
+      cooldownSeconds: 60,
+      active: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+  const claims: MockCommunityVoucherClaim[] = [
+    {
+      id: 'claim-1',
+      voucherId: 'voucher-1',
+      voucherSlug: 'winter-2026',
+      platform: 'discord',
+      externalUserId: '555000111222333444',
+      username: 'lena.dev',
+      codeIssued: 'WINTER2026',
+      dmSent: true,
+      dmFallback: false,
+      createdAt: NOW,
+    },
+    {
+      id: 'claim-2',
+      voucherId: 'voucher-2',
+      voucherSlug: 'starter-pool',
+      platform: 'discord',
+      externalUserId: '555000111222333555',
+      username: 'max_ops',
+      codeIssued: 'START-DEMO-000',
+      dmSent: false,
+      dmFallback: true,
+      createdAt: NOW,
+    },
+  ];
+  const faqs: MockCommunityFAQ[] = [
+    {
+      id: 'faq-1',
+      slug: 'tarife-gameserver',
+      topic: 'Tarife',
+      question: 'Welche Gameserver-Tarife bietet Zenit-Hosting?',
+      answer:
+        'Unsere Gameserver starten mit NVMe-Speicher, DDoS-Schutz und automatischen Backups. Du kannst jederzeit flexibel hoch- oder herunterskalieren.',
+      keywords: ['tarif', 'preis', 'gameserver', 'minecraft'],
+      actionLabel: 'Tarife ansehen',
+      actionUrl: 'https://zenit-hosting.de/gameserver',
+      priority: 100,
+      active: true,
+      hitCount: 42,
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: 'faq-2',
+      slug: 'support-zeiten',
+      topic: 'Support',
+      question: 'Wie schnell antwortet der Support?',
+      answer:
+        'Unser Team antwortet in der Regel innerhalb von 24 Stunden. Über /zenitcast support erstellst du direkt ein Ticket im Kanal.',
+      keywords: ['support', 'hilfe', 'ticket', 'kontakt'],
+      actionLabel: 'Zum Support',
+      actionUrl: 'https://zenit-hosting.de/support',
+      priority: 80,
+      active: true,
+      hitCount: 27,
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+  const activity: MockCommunityInteractionLog[] = [
+    {
+      id: 'act-1',
+      platform: 'discord',
+      kind: 'voucher',
+      action: 'claim',
+      externalUserId: '555000111222333444',
+      username: 'lena.dev',
+      channelId: '800100200300400002',
+      refId: 'winter-2026',
+      outcome: 'dm_sent',
+      detail: 'Gutschein per DM zugestellt',
+      latencyMs: 145,
+      createdAt: NOW,
+    },
+    {
+      id: 'act-2',
+      platform: 'discord',
+      kind: 'faq',
+      action: 'hilfe',
+      externalUserId: '555000111222333555',
+      username: 'max_ops',
+      channelId: '800100200300400002',
+      refId: 'tarife-gameserver',
+      outcome: 'ok',
+      detail: 'FAQ-Treffer angezeigt (Thema: Tarife)',
+      latencyMs: 42,
+      createdAt: NOW,
+    },
+    {
+      id: 'act-3',
+      platform: 'discord',
+      kind: 'voucher',
+      action: 'claim',
+      externalUserId: '555000111222333555',
+      username: 'max_ops',
+      channelId: '800100200300400002',
+      refId: 'starter-pool',
+      outcome: 'fallback',
+      detail: 'DMs deaktiviert – ephemeral angezeigt',
+      latencyMs: 210,
+      createdAt: NOW,
+    },
+  ];
+  const config: MockCommunityConfig = {
+    enabled: true,
+    welcomeDmTemplate:
+      'Hey {{user}}, willkommen bei {{title}}! Schön, dass du da bist. Alle Infos und Links findest du hier: {{url}}\n\n{{footer}}',
+    discord: {
+      enabled: true,
+      autoReactionsDefault: ['🔥', '🚀', '❤️'],
+      autoThreadDefault: false,
+      showHelpButtonDefault: true,
+      showFeedbackButtonDefault: true,
+      defaultVoucherSlug: 'winter-2026',
+      helpIntro:
+        'Hey! Hast du eine Frage zu unseren Gameservern, VServern oder Webhosting? Schreib uns einfach kurz dein Anliegen.',
+      tariffsIntro:
+        'Hier findest du die wichtigsten Infos zu unseren aktuellen Tarifen und Paketen bei Zenit-Hosting.',
+      publicCommandsEnabled: true,
+      perUserCooldownSeconds: 15,
+      dmFallbackEphemeral: true,
+      footerText: 'ZenitCast Community · Zenit-Hosting',
+    },
+    instagram: {
+      enabled: false,
+      autoReplyEnabled: false,
+      commentKeywords: ['rabatt', 'code', 'gutschein', 'preis', 'hilfe', 'support', 'tarif'],
+      dmIntro:
+        'Hey {{user}}, danke für deinen Kommentar! Hier kommen die gewünschten Infos zu {{title}}.',
+      optInNotice:
+        'Automatische Instagram-Antworten sind ein Opt-in und müssen vor dem Aktivieren ausdrücklich freigegeben werden.',
+    },
+    dmTemplates: {
+      voucher:
+        'Hey {{user}}, hier ist dein Gutschein für {{title}}: {{discount}} mit dem Code `{{code}}`.\nHier einlösen: {{url}}\n\n{{footer}}',
+      faq: 'Hey {{user}}, hier sind die wichtigsten Infos zu {{title}}.\nMehr Details findest du unter: {{url}}\n\n{{footer}}',
+      welcome:
+        'Hey {{user}}, willkommen bei {{title}}! Schön, dass du Teil der Community bist. Starte direkt hier: {{url}}\n\n{{footer}}',
+      supportConfirm:
+        'Hey {{user}}, wir haben deine Anfrage zu {{title}} erhalten und melden uns so schnell wie möglich bei dir. Status & Infos: {{url}}\n\n{{footer}}',
+    },
+    support: {
+      escalationChannelId: '800100200300400099',
+      ticketPrefix: 'ZC',
+      responseSla: 'in der Regel innerhalb von 24 Stunden',
+      supportUrl: 'https://zenit-hosting.de/support',
+      includeLiveContext: true,
+      includeBrandProducts: true,
+    },
+  };
+  return {
+    communityConfigVersion: 1,
+    communityConfig: config,
+    communityVouchers: vouchers,
+    communityVoucherClaims: claims,
+    communityFaqs: faqs,
+    communityActivity: activity,
+  };
 }
 
 function initialDiscordMock(
@@ -1762,6 +2115,10 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     schedule: state.schedule.length,
     media: state.media.length,
     run: state.autopilotRuns.length,
+    voucher: state.communityVouchers.length,
+    faq: state.communityFaqs.length,
+    claim: state.communityVoucherClaims.length,
+    activity: state.communityActivity.length,
   };
   const nextId = (kind: keyof typeof seq, prefix: string): string => {
     seq[kind] += 1;
@@ -2288,6 +2645,11 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         if (typeof b['text'] === 'string') draft.text = b['text'];
         if (Array.isArray(b['hashtags'])) draft.hashtags = b['hashtags'] as string[];
         if (typeof b['linkUrl'] === 'string') draft.linkUrl = b['linkUrl'];
+        if (b['options'] && typeof b['options'] === 'object' && !Array.isArray(b['options'])) {
+          draft.options = structuredClone(b['options'] as Record<string, unknown>);
+        } else if (b['options'] === null) {
+          delete draft.options;
+        }
         draft.version += 1;
         draft.updatedBy = state.user.username;
         if (draft.status === 'APPROVED' || draft.status === 'SCHEDULED') draft.status = 'IN_REVIEW';
@@ -2687,6 +3049,23 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       if (!imagePrompt || !videoPrompt) {
         return error(route, 422, 'invalid', 'Bild-Prompt und Video-Prompt sind erforderlich.');
       }
+      const keyframeProvider = b['keyframeProvider'] ? String(b['keyframeProvider']) : 'gemini';
+      const videoProvider = b['videoProvider'] ? String(b['videoProvider']) : 'gemini';
+      const reelMode = Boolean(b['reelMode']);
+      const aspectRatio = b['aspectRatio'] ? String(b['aspectRatio']) : reelMode ? '9:16' : '16:9';
+      const width = aspectRatio === '9:16' ? 720 : 1280;
+      const height = aspectRatio === '9:16' ? 1280 : 720;
+      const defaultImageModel =
+        keyframeProvider === 'antigravity'
+          ? 'auto'
+          : keyframeProvider === 'openai'
+            ? 'gpt-image-2.6-sunburst'
+            : keyframeProvider === 'openart'
+              ? 'flux-3-pro'
+              : 'gemini-nano-banana-3';
+      const defaultVideoModel =
+        videoProvider === 'openart' ? 'kling-4.5-preview' : 'veo-3.1-generate-preview';
+      const visualPreset = b['visualPreset'] ? String(b['visualPreset']) : undefined;
       const kfId = nextId('media', 'media');
       const vidId = nextId('media', 'media');
       const jobId = `job-flow-${seq.media}`;
@@ -2696,20 +3075,21 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         kind: 'image' as const,
         status: 'ready' as const,
         source: 'ai' as const,
-        provider: 'gemini',
-        model: b['imageModel'] ? String(b['imageModel']) : 'gemini-2.5-flash-image',
+        provider: keyframeProvider,
+        model: b['imageModel'] ? String(b['imageModel']) : defaultImageModel,
         prompt: imagePrompt,
         negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
         altText: b['altText'] ? String(b['altText']) : 'Google Flow Keyframe',
-        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
+        aspectRatio,
         sourceAssetId: b['referenceAssetId'] ? String(b['referenceAssetId']) : undefined,
         mimeType: 'image/png',
         sizeBytes: 4096,
-        width: 1280,
-        height: 720,
+        width,
+        height,
         selected: false,
         sortOrder: state.media.length,
         jobId,
+        ...(visualPreset ? { stage: `ready:${visualPreset}` } : {}),
         createdAt: NOW,
         updatedAt: NOW,
       };
@@ -2719,21 +3099,22 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         kind: 'video' as const,
         status: 'ready' as const,
         source: 'ai' as const,
-        provider: 'gemini',
-        model: b['videoModel'] ? String(b['videoModel']) : 'veo-3.1-generate-preview',
+        provider: videoProvider,
+        model: b['videoModel'] ? String(b['videoModel']) : defaultVideoModel,
         prompt: videoPrompt,
         negativePrompt: b['negativePrompt'] ? String(b['negativePrompt']) : undefined,
         altText: b['altText'] ? String(b['altText']) : 'Google Flow Video',
-        aspectRatio: b['aspectRatio'] ? String(b['aspectRatio']) : '16:9',
+        aspectRatio,
         sourceAssetId: kfId,
         mimeType: 'video/mp4',
         sizeBytes: 8192,
-        width: 1280,
-        height: 720,
+        width,
+        height,
         durationMs: typeof b['durationSeconds'] === 'number' ? b['durationSeconds'] * 1000 : 5000,
         selected: true,
         sortOrder: state.media.length + 1,
         jobId,
+        ...(visualPreset ? { stage: `ready:${visualPreset}` } : {}),
         createdAt: NOW,
         updatedAt: NOW,
       };
@@ -2778,6 +3159,14 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         return error(route, 403, 'forbidden', 'Nur Admins dürfen API-Schlüssel ändern.');
       }
       const id = m[1];
+      if (id === 'antigravity') {
+        return error(
+          route,
+          400,
+          'invalid_provider',
+          'Antigravity verwendet die lokale agy CLI und benötigt keinen API-Schlüssel.',
+        );
+      }
       const provider = state.mediaProviders.find((p) => p.id === id);
       if (!provider) {
         return error(route, 404, 'not_found', 'Provider nicht gefunden.');
@@ -2798,6 +3187,22 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         return error(route, 403, 'forbidden', 'Nur Admins dürfen Provider testen.');
       }
       const id = m[1];
+      if (id === 'antigravity') {
+        return json(route, {
+          provider: 'antigravity',
+          ok: true,
+          authMode: 'cli',
+          latencyMs: 120,
+          message: 'Antigravity CLI (agy) bereit',
+          models: [
+            'auto',
+            'gemini-4-hydrogen-medium',
+            'gemini-4-carbon-medium',
+            'gemini-4-neon-medium',
+            'gemini-helium-medium',
+          ],
+        });
+      }
       const provider = state.mediaProviders.find((p) => p.id === id);
       if (!provider) {
         return error(route, 404, 'not_found', 'Provider nicht gefunden.');
@@ -2808,13 +3213,16 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           : provider.configured
             ? 'api-key'
             : 'none';
+      const models = Array.isArray(provider.models)
+        ? provider.models
+        : Object.values(provider.models).flat();
       return json(route, {
         provider: provider.id,
         ok: true,
         authMode,
         latencyMs: 84,
-        message: `${provider.displayName} erreichbar (${provider.models.length} Modelle)`,
-        models: provider.models,
+        message: `${provider.displayName} erreichbar (${models.length} Modelle)`,
+        models,
       });
     }
     if ((m = path.match(/^\/media\/providers\/([^/]+)\/voices$/)) && method === 'GET') {
@@ -2945,7 +3353,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             ? 'Google-Konto ist über OAuth 2.0 verbunden (Nano Banana & Veo aktiv).'
             : 'Verbinde ein Google-Konto für Nano Banana (Bilder) und Veo 3.1 (Videos).',
           route: '/media-ai',
-          optimalDefault: 'gemini-2.5-flash-image + veo-3.1-generate-preview',
+          optimalDefault: 'gemini-nano-banana-3 + veo-3.1-generate-preview',
         },
         {
           id: 'autonomous',
@@ -3029,7 +3437,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             whereToGet: 'Google Cloud Console → APIs & Dienste → Anmeldedaten → OAuth-Client-ID.',
             howBackendUsesIt:
               'Authentifiziert ein einzelnes Google-Konto für Nano Banana & Veo 3.1.',
-            optimalDefault: 'gemini-2.5-flash-image + veo-3.1-generate-preview',
+            optimalDefault: 'gemini-nano-banana-3 + veo-3.1-generate-preview',
             callbackUrl: state.googleOAuthStatus.redirectUri,
             scopes: [
               'openid',
@@ -3388,7 +3796,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           textSnippet: 'Mit Zeitslots plant ZenitCast Posts automatisch zur besten Zeit.',
           mediaKind: 'image',
           provider: 'openai',
-          model: 'gpt-image-1',
+          model: 'gpt-image-2.6-sunburst',
           hashtags: ['zenitcast', 'social'],
           impressions: 5200,
           reach: 4100,
@@ -3408,7 +3816,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           textSnippet: 'Kurzvideo: So beschleunigst du die Redaktionsplanung.',
           mediaKind: 'video',
           provider: 'gemini',
-          model: 'veo-3',
+          model: 'veo-3.1-generate-preview',
           hashtags: ['release', 'zenitcast'],
           impressions: 3800,
           reach: 3200,
@@ -3994,6 +4402,340 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         account.displayName = b['displayName'].trim();
       }
       return json(route, account);
+    }
+
+    // Community & interaction hub (15 endpoints; list endpoints return JSON arrays matching web/src/app/core/api.ts).
+    if (key === 'GET /community/overview') {
+      const dmEntries = state.communityVoucherClaims.filter((c) => c.dmSent || c.dmFallback);
+      const dmSentCount = dmEntries.filter((c) => c.dmSent).length;
+      const dmSuccessRate = dmEntries.length > 0 ? dmSentCount / dmEntries.length : 1;
+      return json(route, {
+        vouchersTotal: state.communityVouchers.length,
+        vouchersActive: state.communityVouchers.filter((v) => v.active).length,
+        totalClaims: state.communityVouchers.reduce((sum, v) => sum + v.claimedCount, 0),
+        claims24h: state.communityVoucherClaims.length,
+        faqsActive: state.communityFaqs.filter((f) => f.active).length,
+        interactions24h: state.communityActivity.length,
+        dmSuccessRate,
+        recentActivity: state.communityActivity.slice(0, 10),
+      });
+    }
+    if (key === 'GET /community/vouchers') {
+      const activeOnly = url.searchParams.get('activeOnly') === 'true';
+      const items = activeOnly
+        ? state.communityVouchers.filter((v) => v.active)
+        : state.communityVouchers;
+      return json(route, { items });
+    }
+    if (key === 'POST /community/vouchers') {
+      if (state.user.role !== 'ADMIN' && state.user.role !== 'EDITOR') {
+        return error(
+          route,
+          403,
+          'forbidden',
+          'Nur Redaktion und Admins dürfen Gutscheine anlegen.',
+        );
+      }
+      const slug = String(b['slug'] ?? '').trim();
+      const title = String(b['title'] ?? '').trim();
+      const discountLabel = String(b['discountLabel'] ?? '').trim();
+      const codeMode = b['codeMode'] === 'unique_pool' ? 'unique_pool' : 'shared';
+      if (!slug || !title || !discountLabel) {
+        return error(route, 400, 'invalid', 'Titel, Slug und Rabatt-Label sind Pflichtfelder.');
+      }
+      const sharedCode = typeof b['sharedCode'] === 'string' ? b['sharedCode'].trim() : '';
+      const codePool = Array.isArray(b['codePool'])
+        ? (b['codePool'] as unknown[]).map((c) => String(c ?? '').trim()).filter(Boolean)
+        : [];
+      if (codeMode === 'shared' && !sharedCode) {
+        return error(route, 400, 'invalid', 'Gib einen Shared-Code an.');
+      }
+      if (codeMode === 'unique_pool' && codePool.length === 0) {
+        return error(route, 400, 'invalid', 'Gib mindestens einen Code für den Pool an.');
+      }
+      if (state.communityVouchers.some((v) => v.slug === slug)) {
+        return error(route, 409, 'conflict', 'Ein Gutschein mit diesem Slug existiert bereits.');
+      }
+      const created: MockCommunityVoucher = {
+        id: nextId('voucher', 'voucher'),
+        slug,
+        title,
+        ...(typeof b['description'] === 'string' && b['description'].trim()
+          ? { description: b['description'].trim() }
+          : {}),
+        codeMode,
+        ...(codeMode === 'shared' ? { sharedCode } : { codePool }),
+        discountLabel,
+        ...(typeof b['redeemUrl'] === 'string' && b['redeemUrl'].trim()
+          ? { redeemUrl: b['redeemUrl'].trim() }
+          : {}),
+        maxClaims: typeof b['maxClaims'] === 'number' ? b['maxClaims'] : 0,
+        claimedCount: 0,
+        perUserLimit: typeof b['perUserLimit'] === 'number' ? b['perUserLimit'] : 1,
+        cooldownSeconds: typeof b['cooldownSeconds'] === 'number' ? b['cooldownSeconds'] : 0,
+        ...(typeof b['startsAt'] === 'string' && b['startsAt'] ? { startsAt: b['startsAt'] } : {}),
+        ...(typeof b['endsAt'] === 'string' && b['endsAt'] ? { endsAt: b['endsAt'] } : {}),
+        active: typeof b['active'] === 'boolean' ? b['active'] : true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      state.communityVouchers.unshift(created);
+      return json(route, created, 201);
+    }
+    if ((m = path.match(/^\/community\/vouchers\/([^/]+)\/claims$/)) && method === 'GET') {
+      if (state.user.role !== 'ADMIN' && state.user.role !== 'EDITOR') {
+        return error(route, 403, 'forbidden', 'Nur Redaktion und Admins dürfen Claims einsehen.');
+      }
+      const id = decodeURIComponent(m[1]);
+      if (!state.communityVouchers.some((v) => v.id === id)) {
+        return error(route, 404, 'not_found', 'Gutschein nicht gefunden.');
+      }
+      const limit = Number(url.searchParams.get('limit') ?? 50);
+      const claims = state.communityVoucherClaims
+        .filter((c) => c.voucherId === id)
+        .slice(0, Number.isFinite(limit) && limit > 0 ? limit : 50);
+      return json(route, { items: claims });
+    }
+    if ((m = path.match(/^\/community\/vouchers\/([^/]+)$/)) && method === 'PUT') {
+      if (state.user.role !== 'ADMIN' && state.user.role !== 'EDITOR') {
+        return error(
+          route,
+          403,
+          'forbidden',
+          'Nur Redaktion und Admins dürfen Gutscheine bearbeiten.',
+        );
+      }
+      const id = decodeURIComponent(m[1]);
+      const voucher = state.communityVouchers.find((v) => v.id === id);
+      if (!voucher) {
+        return error(route, 404, 'not_found', 'Gutschein nicht gefunden.');
+      }
+      if (typeof b['slug'] === 'string' && b['slug'].trim()) voucher.slug = b['slug'].trim();
+      if (typeof b['title'] === 'string' && b['title'].trim()) voucher.title = b['title'].trim();
+      if (typeof b['description'] === 'string') voucher.description = b['description'].trim();
+      if (typeof b['discountLabel'] === 'string') voucher.discountLabel = b['discountLabel'].trim();
+      if (typeof b['redeemUrl'] === 'string') voucher.redeemUrl = b['redeemUrl'].trim();
+      if (b['codeMode'] === 'shared' || b['codeMode'] === 'unique_pool') {
+        voucher.codeMode = b['codeMode'];
+      }
+      if (typeof b['sharedCode'] === 'string') voucher.sharedCode = b['sharedCode'].trim();
+      if (Array.isArray(b['codePool'])) {
+        voucher.codePool = (b['codePool'] as unknown[])
+          .map((c) => String(c ?? '').trim())
+          .filter(Boolean);
+      }
+      if (typeof b['maxClaims'] === 'number') voucher.maxClaims = b['maxClaims'];
+      if (typeof b['perUserLimit'] === 'number') voucher.perUserLimit = b['perUserLimit'];
+      if (typeof b['cooldownSeconds'] === 'number') voucher.cooldownSeconds = b['cooldownSeconds'];
+      if (typeof b['active'] === 'boolean') voucher.active = b['active'];
+      voucher.updatedAt = NOW;
+      return json(route, voucher);
+    }
+    if ((m = path.match(/^\/community\/vouchers\/([^/]+)$/)) && method === 'DELETE') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen Gutscheine löschen.');
+      }
+      const id = decodeURIComponent(m[1]);
+      const idx = state.communityVouchers.findIndex((v) => v.id === id);
+      if (idx === -1) {
+        return error(route, 404, 'not_found', 'Gutschein nicht gefunden.');
+      }
+      state.communityVouchers.splice(idx, 1);
+      state.communityVoucherClaims = state.communityVoucherClaims.filter((c) => c.voucherId !== id);
+      return noContent(route);
+    }
+    if (key === 'GET /community/faqs') {
+      const activeOnly = url.searchParams.get('activeOnly') === 'true';
+      const items = activeOnly ? state.communityFaqs.filter((f) => f.active) : state.communityFaqs;
+      return json(route, { items });
+    }
+    if (key === 'POST /community/faqs') {
+      if (state.user.role !== 'ADMIN' && state.user.role !== 'EDITOR') {
+        return error(route, 403, 'forbidden', 'Nur Redaktion und Admins dürfen FAQs anlegen.');
+      }
+      const slug = String(b['slug'] ?? '').trim();
+      const question = String(b['question'] ?? '').trim();
+      const answer = String(b['answer'] ?? '').trim();
+      if (!slug || !question || !answer) {
+        return error(route, 400, 'invalid', 'Frage, Antwort und Slug sind Pflichtfelder.');
+      }
+      if (state.communityFaqs.some((f) => f.slug === slug)) {
+        return error(route, 409, 'conflict', 'Eine FAQ mit diesem Slug existiert bereits.');
+      }
+      const created: MockCommunityFAQ = {
+        id: nextId('faq', 'faq'),
+        slug,
+        topic: typeof b['topic'] === 'string' ? b['topic'].trim() : '',
+        question,
+        answer,
+        keywords: Array.isArray(b['keywords'])
+          ? (b['keywords'] as unknown[]).map((k) => String(k ?? '').trim()).filter(Boolean)
+          : [],
+        actionLabel: typeof b['actionLabel'] === 'string' ? b['actionLabel'].trim() : '',
+        actionUrl: typeof b['actionUrl'] === 'string' ? b['actionUrl'].trim() : '',
+        priority: typeof b['priority'] === 'number' ? b['priority'] : 0,
+        active: typeof b['active'] === 'boolean' ? b['active'] : true,
+        hitCount: 0,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      state.communityFaqs.unshift(created);
+      return json(route, created, 201);
+    }
+    if ((m = path.match(/^\/community\/faqs\/([^/]+)$/)) && method === 'PUT') {
+      if (state.user.role !== 'ADMIN' && state.user.role !== 'EDITOR') {
+        return error(route, 403, 'forbidden', 'Nur Redaktion und Admins dürfen FAQs bearbeiten.');
+      }
+      const id = decodeURIComponent(m[1]);
+      const faq = state.communityFaqs.find((f) => f.id === id);
+      if (!faq) {
+        return error(route, 404, 'not_found', 'FAQ nicht gefunden.');
+      }
+      if (typeof b['slug'] === 'string' && b['slug'].trim()) faq.slug = b['slug'].trim();
+      if (typeof b['topic'] === 'string') faq.topic = b['topic'].trim();
+      if (typeof b['question'] === 'string' && b['question'].trim()) {
+        faq.question = b['question'].trim();
+      }
+      if (typeof b['answer'] === 'string' && b['answer'].trim()) faq.answer = b['answer'].trim();
+      if (Array.isArray(b['keywords'])) {
+        faq.keywords = (b['keywords'] as unknown[])
+          .map((k) => String(k ?? '').trim())
+          .filter(Boolean);
+      }
+      if (typeof b['actionLabel'] === 'string') faq.actionLabel = b['actionLabel'].trim();
+      if (typeof b['actionUrl'] === 'string') faq.actionUrl = b['actionUrl'].trim();
+      if (typeof b['priority'] === 'number') faq.priority = b['priority'];
+      if (typeof b['active'] === 'boolean') faq.active = b['active'];
+      faq.updatedAt = NOW;
+      return json(route, faq);
+    }
+    if ((m = path.match(/^\/community\/faqs\/([^/]+)$/)) && method === 'DELETE') {
+      if (state.user.role !== 'ADMIN') {
+        return error(route, 403, 'forbidden', 'Nur Admins dürfen FAQs löschen.');
+      }
+      const id = decodeURIComponent(m[1]);
+      const idx = state.communityFaqs.findIndex((f) => f.id === id);
+      if (idx === -1) {
+        return error(route, 404, 'not_found', 'FAQ nicht gefunden.');
+      }
+      state.communityFaqs.splice(idx, 1);
+      return noContent(route);
+    }
+    if (key === 'GET /community/activity') {
+      const platform = (url.searchParams.get('platform') ?? '').trim().toLowerCase();
+      const kind = (url.searchParams.get('kind') ?? '').trim();
+      const limit = Number(url.searchParams.get('limit') ?? 50);
+      const filtered = state.communityActivity
+        .filter((e) => !platform || e.platform.toLowerCase() === platform)
+        .filter((e) => !kind || e.kind === kind)
+        .slice(0, Number.isFinite(limit) && limit > 0 ? limit : 50);
+      return json(route, { items: filtered });
+    }
+    if (key === 'GET /community/settings') {
+      return json(route, {
+        data: state.communityConfig,
+        version: state.communityConfigVersion,
+      });
+    }
+    if (key === 'PUT /community/settings') {
+      if (state.user.role !== 'ADMIN') {
+        return error(
+          route,
+          403,
+          'forbidden',
+          'Nur Admins dürfen Community-Einstellungen speichern.',
+        );
+      }
+      const version = typeof b['version'] === 'number' ? b['version'] : 0;
+      if (version !== 0 && version !== state.communityConfigVersion) {
+        return error(
+          route,
+          409,
+          'version_conflict',
+          'Der Datensatz wurde inzwischen geändert. Lade ihn neu.',
+        );
+      }
+      if (!b['data'] || typeof b['data'] !== 'object') {
+        return error(route, 400, 'invalid', 'Gib die Community-Einstellungen an.');
+      }
+      state.communityConfig = structuredClone(b['data'] as MockCommunityConfig);
+      state.communityConfigVersion += 1;
+      return json(route, {
+        data: state.communityConfig,
+        version: state.communityConfigVersion,
+      });
+    }
+    if (key === 'POST /community/discord/dm-test') {
+      if (state.user.role !== 'ADMIN' && state.user.role !== 'EDITOR') {
+        return error(route, 403, 'forbidden', 'Nur Redaktion und Admins dürfen Test-DMs senden.');
+      }
+      const userId = String(b['userId'] ?? '').trim();
+      const message = String(b['message'] ?? '').trim();
+      if (!/^\d{1,32}$/.test(userId)) {
+        return error(route, 400, 'invalid', 'Gib eine gültige Discord-Benutzer-ID (Snowflake) an.');
+      }
+      if (!message) {
+        return error(route, 400, 'invalid', 'Gib eine Testnachricht an.');
+      }
+      state.communityActivity.unshift({
+        id: nextId('activity', 'act'),
+        platform: 'discord',
+        kind: 'dm_test',
+        action: 'dm_test',
+        externalUserId: userId,
+        username: '',
+        channelId: '',
+        refId: '',
+        outcome: 'dm_sent',
+        detail: 'Test-DM erfolgreich zugestellt',
+        latencyMs: 120,
+        createdAt: NOW,
+      });
+      return json(route, { ok: true });
+    }
+    if (key === 'POST /community/discord/react-test') {
+      if (state.user.role !== 'ADMIN' && state.user.role !== 'EDITOR') {
+        return error(
+          route,
+          403,
+          'forbidden',
+          'Nur Redaktion und Admins dürfen Test-Reaktionen auslösen.',
+        );
+      }
+      const channelId = String(b['channelId'] ?? '').trim();
+      const messageId = String(b['messageId'] ?? '').trim();
+      const emojis = Array.isArray(b['emojis'])
+        ? (b['emojis'] as unknown[]).map((e) => String(e ?? '').trim()).filter(Boolean)
+        : [];
+      if (!/^\d{1,32}$/.test(channelId)) {
+        return error(route, 400, 'invalid', 'Gib eine gültige Discord-Kanal-ID (Snowflake) an.');
+      }
+      if (!/^\d{1,32}$/.test(messageId)) {
+        return error(
+          route,
+          400,
+          'invalid',
+          'Gib eine gültige Discord-Nachrichten-ID (Snowflake) an.',
+        );
+      }
+      if (emojis.length === 0 || emojis.length > 10) {
+        return error(route, 400, 'invalid', 'Gib zwischen 1 und 10 Emojis an.');
+      }
+      state.communityActivity.unshift({
+        id: nextId('activity', 'act'),
+        platform: 'discord',
+        kind: 'react_test',
+        action: 'react_test',
+        externalUserId: '',
+        username: '',
+        channelId,
+        refId: messageId,
+        outcome: 'ok',
+        detail: `Test-Reaktionen gesetzt (${emojis.length})`,
+        latencyMs: 95,
+        createdAt: NOW,
+      });
+      return json(route, { ok: true, applied: emojis });
     }
 
     state.unhandled.push(key);

@@ -146,7 +146,9 @@ test('Platform Preview & Copy: Mastodon draft renders app-platform-preview, unse
   });
 
   await page.goto('/review/draft-1');
-  await expect(page.getByRole('heading', { level: 1, name: 'Neue Funktion: Zeitslots' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Neue Funktion: Zeitslots' }),
+  ).toBeVisible();
 
   const preview = page.locator('app-platform-preview');
   await expect(preview).toBeVisible();
@@ -239,7 +241,9 @@ test('Review Bulk Approve: REVIEWER selects multiple IN_REVIEW drafts, posts pay
   await page.goto('/review');
   await expect(page.getByRole('heading', { level: 1, name: 'Freigabe' })).toBeVisible();
 
-  const cb1 = page.getByRole('checkbox', { name: 'Release Zeitslots (Mastodon, Variante 1) auswählen' });
+  const cb1 = page.getByRole('checkbox', {
+    name: 'Release Zeitslots (Mastodon, Variante 1) auswählen',
+  });
   const cb2 = page.getByRole('checkbox', { name: 'Bluesky Tipps (Bluesky, Variante 1) auswählen' });
   const cb3 = page.getByRole('checkbox', { name: 'X Ankündigung (X, Variante 1) auswählen' });
   await cb1.check();
@@ -256,10 +260,12 @@ test('Review Bulk Approve: REVIEWER selects multiple IN_REVIEW drafts, posts pay
     .filter({ hasText: '2 Entwürfe freigegeben, 1 Entwurf konnte nicht freigegeben werden.' });
   await expect(alert).toBeVisible();
   await expect(alert).toContainText('Entwurf wurde inzwischen geändert.');
-  await expect.poll(() => capturedPayload).toEqual({
-    ids: ['draft-bulk-1', 'draft-bulk-2', 'draft-bulk-3'],
-    versions: { 'draft-bulk-1': 1, 'draft-bulk-2': 1, 'draft-bulk-3': 1 },
-  });
+  await expect
+    .poll(() => capturedPayload)
+    .toEqual({
+      ids: ['draft-bulk-1', 'draft-bulk-2', 'draft-bulk-3'],
+      versions: { 'draft-bulk-1': 1, 'draft-bulk-2': 1, 'draft-bulk-3': 1 },
+    });
 
   // Only the failed draft remains listed and stays checked for retry.
   await expect(page.getByRole('link', { name: /Release Zeitslots/ })).toHaveCount(0);
@@ -409,7 +415,12 @@ test('Sources Health Pills & Poll All: filters by aria-pressed health pill and s
         newItems: 4,
         results: [
           { sourceId: 'src-p-1', name: 'Zenit Blog', newItems: 4 },
-          { sourceId: 'src-p-2', name: 'Status Monitor', newItems: 0, error: 'HTTP 503 Service Unavailable' },
+          {
+            sourceId: 'src-p-2',
+            name: 'Status Monitor',
+            newItems: 0,
+            error: 'HTTP 503 Service Unavailable',
+          },
         ],
       }),
     });
@@ -458,7 +469,7 @@ test('Media Lightbox & Alt-Text from Prompt: applies prompt as alt text, opens d
     status: 'ready',
     source: 'ai',
     provider: 'openai',
-    model: 'gpt-image-1',
+    model: 'gpt-image-2.6-sunburst',
     prompt: promptText,
     altText: '',
     mimeType: 'image/png',
@@ -545,7 +556,9 @@ test('Insights Bar Charts & CSV Export: renders semantic charts without NaN/Infi
   expect(insightsCsv).toContain('Sektion;Bezeichnung;Plattform;');
   expect(insightsCsv).toContain('Übersicht;');
   expect(insightsCsv).toContain('Mastodon');
-  await expect(page.locator('z-toast-outlet').getByText('Insights als CSV exportiert.')).toBeVisible();
+  await expect(
+    page.locator('z-toast-outlet').getByText('Insights als CSV exportiert.'),
+  ).toBeVisible();
 });
 
 test('Audit Category Chips & Export: filters by category chip and triggers CSV and JSON downloads', async ({
@@ -616,9 +629,9 @@ test('Audit Category Chips & Export: filters by category chip and triggers CSV a
   const csvDownload = await csvPromise;
   expect(csvDownload.suggestedFilename()).toMatch(/^zenitcast-audit-\d{4}-\d{2}-\d{2}\.csv$/);
   const auditCsv = await readDownload(csvDownload);
-  expect(auditCsv.startsWith('\uFEFFid,createdAt,actor,action,targetType,targetId,details\r\n')).toBe(
-    true,
-  );
+  expect(
+    auditCsv.startsWith('\uFEFFid,createdAt,actor,action,targetType,targetId,details\r\n'),
+  ).toBe(true);
   expect(auditCsv).toContain('discord.review.send');
   expect(auditCsv).not.toContain('draft.approve');
   await expect(

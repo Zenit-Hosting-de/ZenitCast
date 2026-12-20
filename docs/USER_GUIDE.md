@@ -22,7 +22,8 @@ Funktionen, die noch nicht fertig sind, sind mit **(geplant)** markiert.
 10. [Plattformen verbinden](#10-plattformen-verbinden)
 11. [Kampagnen und UTM-Links](#11-kampagnen-und-utm-links)
 12. [Übersicht und Kennzahlen](#12-übersicht-und-kennzahlen)
-13. [Fehlerbehebung](#13-fehlerbehebung)
+13. [Interaktive Community & Engagement](#13-interaktive-community--engagement)
+14. [Fehlerbehebung](#14-fehlerbehebung)
 
 ---
 
@@ -181,7 +182,7 @@ Nach jeder Anmeldung prüft eine Health-Probe sofort, ob der Adapter antwortet. 
 | Anzeige | Status | Bedeutung |
 |---|---|---|
 | **Bereit** | `UP` | bereit |
-| **Pausiert** | `PAUSED` | Nutzungslimit erreicht, pausiert bis zur Reset-Zeit (siehe [13](#13-fehlerbehebung)) |
+| **Pausiert** | `PAUSED` | Nutzungslimit erreicht, pausiert bis zur Reset-Zeit (siehe [14](#14-fehlerbehebung)) |
 | **Nicht angemeldet** | `NOT_LOGGED_IN` | installiert, aber nicht (mehr) angemeldet |
 | **Nicht installiert** | `NOT_INSTALLED` | noch nicht installiert |
 | **Nicht erreichbar** | `UNREACHABLE` | Worker antwortet nicht |
@@ -331,9 +332,9 @@ Im Entwurfs-Editor findest du das **Medien-Studio** für Bilder, Videos und opti
 
 - **Bild & Video:** Wähle einen aktiven Direkt-Provider oder ein freigegebenes MCP-Tool, lass dir per **Prompt & Alt-Text aus Entwurf vorschlagen** einen passenden Prompt samt **Alt-Text** generieren und starte die Erstellung oder lade eigene Dateien per Dateiauswahl oder **Drag-and-Drop** hoch.
 - **Image-to-Video:** Im Tab **Video** kannst du über **Ausgangsbild (optional)** ein fertiges Bild des Entwurfs auswählen und daraus ein Video animieren.
-- **Google Flow (Bild → Video) mit einem Google-Konto:**
-  - **Einmal verbinden (`/media-ai`):** Admins verbinden ein einziges Google-Konto über offizielles Google OAuth 2.0 + PKCE (Client-ID & Client-Secret speichern, Redirect-URI `${ZENITCAST_PUBLIC_URL}/api/media/google/oauth/callback` in der Google Cloud Console eintragen, optional **GCP-Projekt-ID** und **Region** für Vertex AI angeben und **Google-Konto verbinden** klicken). Alternativ lässt sich ein Google-AI-Studio-API-Key beim Provider `gemini` hinterlegen. Tokens werden verschlüsselt gespeichert und vor Ablauf automatisch im Hintergrund erneuert.
-  - **Im Medien-Studio nutzen:** Im Tab **Google Flow (Bild → Video)** erzeugst du in einem Schritt erst ein Keyframe-Bild mit **Nano Banana** und animierst es direkt im Anschluss mit **Veo** zu einem Video. Du gibst einen **Keyframe-Prompt** und einen **Video-Bewegungs-Prompt** ein, wählst jeweils das **Nano-Banana-Modell** (Standard `gemini-2.5-flash-image`) und das **Veo-Modell** (Standard `veo-3.1-generate-preview`) und kannst optional ein vorhandenes **Referenzbild** des Entwurfs sowie **Veo-3-Audio** aktivieren. Schlägt die Video-Stufe fehl, bleibt das erzeugte Keyframe-Bild im Entwurf erhalten.
+- **Reel & Flow (2-Stufen) — Multi-Provider & Fotorealismus-Presets:**
+  - **Einmal verbinden (`/media-ai`):** Admins verbinden ein einziges Google-Konto über offizielles Google OAuth 2.0 + PKCE (Client-ID & Client-Secret speichern, Redirect-URI `${ZENITCAST_PUBLIC_URL}/api/media/google/oauth/callback` in der Google Cloud Console eintragen, optional **GCP-Projekt-ID** und **Region** für Vertex AI angeben und **Google-Konto verbinden** klicken). Alternativ lässt sich ein Google-AI-Studio-API-Key beim Provider `gemini` hinterlegen — oder **Antigravity (`agy CLI`)** ohne API-Key für Stufe 1 nutzen. Tokens werden verschlüsselt gespeichert und vor Ablauf automatisch im Hintergrund erneuert.
+  - **Im Medien-Studio nutzen:** Im Tab **Reel & Flow (2-Stufen)** erzeugst du in einem Schritt erst ein Keyframe-Bild (wählbarer **Keyframe-Provider**, z. B. **`Antigravity (agy CLI)`**, **Google Nano Banana `gemini-nano-banana-3`**, OpenAI `gpt-image-2.6-sunburst` oder OpenArt `flux-3-pro`) und animierst es direkt im Anschluss zu einem Video (**Veo 3.1 `veo-3.1-generate-preview`**, `veo-3.1-fast-generate-preview`, `gemini-omni-1.2-flash` oder **Kling 4.5 `kling-4.5-preview`**). Über die gemeinsame **Fotorealismus- & Reel-Cinematic-Preset-Engine** (`visualPreset`) sowie **Reel-Modus (`9:16`)** erhältst du sofort hochformatige, konsistente Reel-Videos. Veraltete Modell-IDs werden beim Laden und Ausführen automatisch auf die aktuellen Modelle aktualisiert. Optional kannst du ein vorhandenes **Referenzbild** des Entwurfs sowie **Veo-3.1-Audio** aktivieren. Schlägt die Video-Stufe fehl, bleibt das erzeugte Keyframe-Bild im Entwurf erhalten.
 - **Audio (optional) & Muxing:** Der Tab **Audio (optional)** sowie der eingeklappte Bereich **Audio / Voiceover hinzufügen** sind standardmäßig deaktiviert. Erzeuge Sprachausgabe (TTS, inkl. Stimmenauswahl), Soundeffekte (SFX) oder Musik nur bei Bedarf. Ist `ffmpeg` auf dem Server verfügbar, lassen sich Video und Audio automatisch oder nachträglich an jedem fertigen Video über **Mit Audio zusammenführen** verbinden; ohne `ffmpeg` erscheint ein Hinweis, und Audio kann weiterhin separat gespeichert werden.
 - **Galerie, Auswahl & Barrierefreiheit:** Das erste fertige Asset (Upload oder Generierung) wird automatisch ausgewählt, sofern für den Entwurf noch kein fertiges Medium gewählt ist. Die Galerie zeigt oben den Badge **X ausgewählt für Post** (oder **0 ausgewählt**), an jedem fertigen Asset den Status-Badge **Wird mitgesendet** oder **Nicht ausgewählt**, ein **Seitenverhältnis-Badge** (z. B. `16:9`, `4:5`, `1:1`) sowie **Alt-Text fehlt** an ausgewählten Bildern/Videos ohne Alternativtext. Über **Vergrößern** öffnest du eine barrierefreie **Lightbox-Vollbildvorschau** (schließbar per `Escape`, Button oder Klick auf den Hintergrund). Die Reihenfolge änderst du mit **Nach oben** / **Nach unten**, fehlgeschlagene Assets startest du direkt mit **Erneut versuchen** neu. Pflege den **Alt-Text** direkt bei der Generierung, per **Alt-Text aus Prompt übernehmen** (max. 200 Zeichen) oder nachträglich an jedem Asset (**Alt-Text speichern**); Änderungen aktualisieren die Entwurfs-Validierung live. Ist eine Bilddatei nicht mehr abrufbar (z. B. nach Ablauf der Aufbewahrungsfrist oder einem Neustart ohne persistenten Speicher), zeigen Medien-Studio und Live-Vorschau den Platzhalter **Bilddatei nicht mehr verfügbar** statt eines kaputten Bildsymbols. Liegen im Medien-Studio fertige Medien vor, von denen noch keines gewählt ist, warnen Discord- und Plattform-Vorschau mit **Medien noch nicht ausgewählt**.
 - **Verwaltung (`/media-ai`):** Auf der Seite **Medien-KI & MCP** sehen Admins oben eine KPI-Status-Übersicht (aktive Direkt-Provider, konfigurierte MCP-Server, freigegebene Tools, FFmpeg-Muxing) und den Schnelllink **Medien-Konfiguration öffnen** (`/settings`). API-Schlüssel (`media.provider`) und MCP-Secrets (`token`, `headers`, `env`) werden dort nur schreibend und verschlüsselt hinterlegt. Mit **Prüfen** (einzeln) oder **Alle MCP-Server testen** (alle aktiven Server auf einmal) fragen Admins verfügbare Tools inkl. Protokoll-/Latenz-Diagnose ab. Die Tool-Liste bietet das Feld **Tools filtern** sowie einen aufklappbaren **`inputSchema`**-Inspektor; ausführbar sind nur Tools, die in der Konfiguration `media` unter `allowedTools` stehen.
@@ -344,7 +345,7 @@ Im Entwurfs-Editor findest du das **Medien-Studio** für Bilder, Videos und opti
 Unter **`/studio` („Stil & Autonomie“)** bündelt ZenitCast Einrichtung, Markenstil-Import, Optimal-Standards und die Live-Übersicht aller Backend-Daten in vier Tabs (vollständige Copy-Paste-Referenz: [BACKEND_DATA_GUIDE.md](BACKEND_DATA_GUIDE.md)):
 
 1. **Übersicht & Assistent:** Zeigt die Gesamt-Bereitschaft in Prozent, Kennzahlen (**Bereitschaft**, **Schritte bereit**, **Autonom-Modus**, **Aufbewahrung**) sowie die 4 geführten Einrichtungsschritte (**Instagram- oder Social-Konto verbinden**, **Markenstil importieren**, **Google Flow (Bild- & Video-KI) verbinden**, **S3 60-Tage-Speicher & Täglicher Autopilot**) mit Status-Badge (**Bereit**, **Einrichten**, **Optional**) und Direktlinks.
-2. **Stil-Import (Instagram & Konten):** Analysiert die letzten Beiträge (Standard: 12, max. 25) eines verbundenen Instagram-Business-/Creator-Kontos (alternativ Bluesky/Mastodon) oder manuelle **Beispiel-Captions** samt **Stil-Hinweisen** — zunächst sicher als Vorschau (`POST /api/media/style/import`). Im **Stil-Profil-Editor** lassen sich Farbpalette (Hex), Bildstil, Lichtstimmung, Komposition, Seitenverhältnis, Medientyp, Tonalität, Schreibstil, Emoji-Nutzung, CTA-Stil, Marken-Hashtags sowie Do-/Don't-Regeln feinschleifen und per Admin speichern (`PUT /api/media/style`). Editoren sehen den Vorschau-Modus, Reviewer eine schreibgeschützte Ansicht.
+2. **Stil-Import (Instagram & Konten):** Analysiert die letzten Beiträge (Standard: 12, max. 25) eines verbundenen Instagram-Business-/Creator-Kontos (alternativ Bluesky/Mastodon) oder manuelle **Beispiel-Captions** samt **Stil-Hinweisen** — zunächst sicher als Vorschau (`POST /api/media/style/import`, Vision-KI standardmäßig über `gemini-3-flash-preview` bzw. `gpt-5-mini`). Im **Stil-Profil-Editor** lassen sich Farbpalette (Hex), Bildstil, Lichtstimmung, Komposition, Seitenverhältnis, Medientyp, Tonalität, Schreibstil, Emoji-Nutzung, CTA-Stil, Marken-Hashtags sowie Do-/Don't-Regeln feinschleifen und per Admin speichern (`PUT /api/media/style`). Editoren sehen den Vorschau-Modus, Reviewer eine schreibgeschützte Ansicht.
 3. **Optimal-Konfiguration:** Ermöglicht Admins das Pflegen von **S3 Object Storage & 60-Tage-Aufbewahrung**, **Täglicher Post (Autopilot)** (inkl. **Sicherheitsmodus**: *Review-Queue (Optimal-Start)* vs. *Vollautonom (Auto-Freigabe & Einplanen)* mit Sicherheitsabfrage) sowie **Google Flow & Medien-Standards** (Nano-Banana-/Veo-Standardmodelle, optionales GCP-Projekt/Region, Größenlimits). Optimale Standardwerte lassen sich direkt ins Formular laden und mit **Konfiguration speichern** versioniert übernehmen.
 4. **Backend-Daten & Anleitung:** Live-Checklist aller Backend-Anforderungen nach Kategorien (**Infrastruktur**, **Instagram / Meta**, **Google Flow**, **S3-Speicher**, **Optionale Provider & MCP**, **Autopilot & Insights**) — inkl. Live-Konfigurationsstatus, Herkunft (`Env`, `Vault`, `OAuth`, `UI`), Verwendungszweck, Optimal-Standard sowie kopierbarer **Callback-URL** und **OAuth-Scopes**. Über **Suche** (Name, Schlüssel oder Beschreibung), **Status** (*Alle Status*, *Bereit*, *Fehlt*, *Optional*) und **Filter zurücksetzen** filterst du die Liste gezielt nach fehlenden oder OAuth-bezogenen Anforderungen.
 
@@ -444,7 +445,7 @@ Plattform. Veröffentlicht wird nur, wenn die freigegebene Version noch aktuell 
   [DEPLOYMENT.md](DEPLOYMENT.md#environment-variables)).
 - **Abgelaufenes Konto:** Lehnt die Plattform die Anmeldung ab, markiert ZenitCast das Konto als abgelaufen. Weitere
   Termine dieses Kontos schlagen dann sofort fehl, ohne die Plattform zu fragen, bis ein **Testen** des Kontos gelingt
-  (siehe [13](#13-fehlerbehebung)). Der Grund („Das Konto ist abgelaufen oder wurde getrennt. …“) steht im **Verlauf**
+  (siehe [14](#14-fehlerbehebung)). Der Grund („Das Konto ist abgelaufen oder wurde getrennt. …“) steht im **Verlauf**
   des Entwurfs. Ein HTTP-403, das nur diesen einen Post ablehnt, markiert das Konto nicht.
 - Ist ein Post gesendet, aber die Datenbank kurz nicht erreichbar, merkt sich ZenitCast das Ergebnis und trägt es nach,
   ohne noch einmal zu posten.
@@ -453,7 +454,7 @@ Plattform. Veröffentlicht wird nur, wenn die freigegebene Version noch aktuell 
   Text und übernimmt ihn, statt neu zu posten; bei LinkedIn und X wird ein als Duplikat abgelehnter
   Wiederholungsversuch dem ursprünglichen Post zugeordnet. Bei Discord sendet ZenitCast nicht automatisch erneut, wenn
   unklar ist, ob die Nachricht angekommen ist (siehe [Discord](#discord)). Bei Meta gibt es keinen solchen Mechanismus –
-  siehe [13](#13-fehlerbehebung).
+  siehe [14](#14-fehlerbehebung).
 
 Nach der Veröffentlichung siehst du den Link zum Post direkt am Termin. Im Review-Editor erscheint zusätzlich das Banner
 **Auf Plattform veröffentlicht** mit dem Button **Auf Plattform öffnen**.
@@ -700,7 +701,63 @@ Auf der Seite **Insights & Autopilot** wertet ZenitCast deine veröffentlichten 
 
 Für den Betrieb gibt es `GET /metrics` im Prometheus-Format sowie `/healthz` und `/readyz`.
 
-## 13. Fehlerbehebung
+## 13. Interaktive Community & Engagement
+
+Unter **Community & Interaktion** (`/community`) steuerst du alle interaktiven Workflows für Discord und optional Instagram – von Gutschein-Aktionen über Hilfe & FAQ bis zu DM-Vorlagen und dem Live-Aktivitätslog.
+
+### Discord-Slash-Commands
+
+Nach dem Sync über **Konten → Discord-Bot → Slash-Commands synchronisieren** stehen unter `/zenitcast` zusätzlich diese öffentlichen Community-Befehle bereit:
+
+| Befehl | Funktion |
+|---|---|
+| `/zenitcast hilfe [thema]` | Durchsucht aktive FAQ-Einträge nach Thema oder Stichwort und zeigt passende Antworten inkl. optionalem Aktions-Link. |
+| `/zenitcast gutschein [aktion]` | Gibt einen verfügbaren Gutschein-Code für die angegebene Aktion (oder den Standard-Gutschein) aus – bevorzugt per DM, sonst als Ephemeral-Antwort. |
+| `/zenitcast tarife` | Zeigt die konfigurierten Zenit-Hosting-Tarife und Produkte mit dem eingestellten Einleitungstext. |
+| `/zenitcast support` | Öffnet ein interaktives **Support-Modal**, in dem Mitglieder ihr Anliegen erfassen. Die Anfrage wird mit Ticket-Präfix (Standard `ZC`) formatiert und an den Eskalations-Kanal weitergeleitet. |
+
+### Interaktive Buttons & Support-Modal
+
+Für Discord-Beiträge lassen sich direkt im Entwurf (`options.discord`) oder über die globalen Standardwerte aktivieren:
+
+- **Gutschein holen** (`zc_community:voucher:<slug>`): löst den verknüpften Gutschein direkt per Button-Klick aus.
+- **Hilfe** (`zc_community:help:general`): öffnet die interaktive Hilfe-/FAQ-Übersicht.
+- **Feedback** (`zc_community:feedback:post`): öffnet das Feedback-/Support-Modal zur schnellen Rückmeldung.
+- **Optionaler CTA-Link-Button:** verweist auf die Kampagnen- oder Produkt-URL (insgesamt max. 5 Buttons pro Aktionszeile).
+
+### Auto-Reaktionen
+
+Unter **Übersicht & Einstellungen** definierst du Standard-Emojis (z. B. `🔥, 🚀, ❤️`). Sie werden nach dem Veröffentlichen im Best-Effort-Modus als Reaktionen gesetzt (bis zu 10 deduplizierte Emojis pro Beitrag). Pro Entwurf kannst du die Reaktionen über `options.discord.autoReactions` überschreiben. Schlägt eine Reaktion fehl (z. B. wegen fehlender Rechte), bleibt der veröffentlichte Beitrag trotzdem erhalten.
+
+### DMs & Ephemeral-Fallback
+
+- Gutschein-Codes und ausführliche Antworten verschickt ZenitCast bevorzugt als **Direktnachricht (DM)**, damit Codes nicht öffentlich im Kanal landen.
+- Hat ein Mitglied DMs deaktiviert, greift bei aktiviertem **Ephemeral-Fallback** automatisch eine nur für dieses Mitglied sichtbare Antwort im Kanal.
+- Ein konfigurierbarer **Cooldown pro Benutzer** (Sekunden) schützt vor Spam bei wiederholten Klicks.
+- Mit den **Discord-Diagnosetools** auf dem ersten Tab prüfst du **Test-DM senden** und **Test-Reaktionen hinzufügen** direkt mit echten Snowflake-IDs.
+
+### Gutschein-Pools
+
+Im Tab **Gutscheine** verwaltest du Kampagnen in zwei Modi:
+
+- **Shared (`shared`):** Ein gemeinsamer Code für alle Berechtigten (optional mit `maxClaims`, `0` = unbegrenzt).
+- **Unique Pool (`unique_pool`):** Eine Liste einmaliger Codes (ein Code pro Zeile); jeder Claim verbraucht genau einen Code.
+
+Beide Modi unterstützen Laufzeiten (`Gültig ab` / `Gültig bis`), `Limit pro Benutzer` und einen `Cooldown`. Über **Claims ansehen** prüfst du ausgegebene Codes (standardmäßig maskiert, einzeln einblendbar) sowie den Zustellstatus (**DM gesendet** / **Ephemeral-Fallback**). Rohe Gutschein-Codes werden niemals ins Server-Log oder Audit-Log geschrieben.
+
+### Instagram-DM-Vorlagen
+
+Im Tab **Instagram & DM-Vorlagen** pflegst du:
+
+- **Striktes Opt-in:** Das Instagram-Community-Modul und automatische Kommentar-Antworten sind standardmäßig deaktiviert (`false`) und nehmen **keine globalen Änderungen an bestehenden Meta-OAuth-Scopes** (`DefaultScopes`) vor.
+- **Kommentar-Keywords:** z. B. `rabatt`, `code`, `gutschein`, `preis`, `hilfe`, `support`, `tarif`.
+- **DM-Vorlagen:** vier deutsche Vorlagen (`Gutschein-DM`, `FAQ-DM`, `Willkommens-DM`, `Support-Bestätigung`) mit klickbaren Platzhaltern: `{{user}}`, `{{title}}`, `{{discount}}`, `{{code}}`, `{{url}}`, `{{footer}}`.
+
+### Live-Aktivitätslog
+
+Der Tab **Live-Aktivitätslog** zeigt alle ausgeführten Community-Aktionen (Befehle, Gutschein-Claims, FAQs, Diagnose-Tests) filterbar nach **Plattform**, **Typ** und **Anzahl** inklusive Ergebnis-Status und Latenz.
+
+## 14. Fehlerbehebung
 
 ### Adapter steht auf `PAUSED`
 

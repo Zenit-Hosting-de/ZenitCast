@@ -1,0 +1,39 @@
+{
+  "enabled": true,
+  "welcomeDmTemplate": "Hey {{user}}, willkommen bei {{title}}! Schön, dass du da bist. Alle Infos und Links findest du hier: {{url}}\n\n{{footer}}",
+  "discord": {
+    "enabled": true,
+    "autoReactionsDefault": ["🔥", "🚀", "❤️"],
+    "autoThreadDefault": false,
+    "showHelpButtonDefault": true,
+    "showFeedbackButtonDefault": true,
+    "defaultVoucherSlug": "",
+    "helpIntro": "Hey! Hast du eine Frage zu unseren Gameservern, VServern oder Webhosting? Schreib uns einfach kurz dein Anliegen – wir helfen dir weiter.",
+    "tariffsIntro": "Hier findest du die wichtigsten Infos zu unseren aktuellen Tarifen und Paketen bei Zenit-Hosting.",
+    "publicCommandsEnabled": true,
+    "perUserCooldownSeconds": 15,
+    "dmFallbackEphemeral": true,
+    "footerText": "ZenitCast Community · Zenit-Hosting"
+  },
+  "instagram": {
+    "enabled": false,
+    "autoReplyEnabled": false,
+    "commentKeywords": ["rabatt", "code", "gutschein", "preis", "hilfe", "support", "tarif"],
+    "dmIntro": "Hey {{user}}, danke für deinen Kommentar! Hier kommen die gewünschten Infos zu {{title}}.",
+    "optInNotice": "Automatische Instagram-Antworten sind ein Opt-in und müssen vor dem Aktivieren ausdrücklich freigegeben werden."
+  },
+  "dmTemplates": {
+    "voucher": "Hey {{user}}, hier ist dein Gutschein für {{title}}: {{discount}} mit dem Code `{{code}}`.\nHier einlösen: {{url}}\n\n{{footer}}",
+    "faq": "Hey {{user}}, hier sind die wichtigsten Infos zu {{title}}.\nMehr Details findest du unter: {{url}}\n\n{{footer}}",
+    "welcome": "Hey {{user}}, willkommen bei {{title}}! Schön, dass du Teil der Community bist. Starte direkt hier: {{url}}\n\n{{footer}}",
+    "supportConfirm": "Hey {{user}}, wir haben deine Anfrage zu {{title}} erhalten und melden uns so schnell wie möglich bei dir. Status & Infos: {{url}}\n\n{{footer}}"
+  },
+  "support": {
+    "escalationChannelId": "",
+    "ticketPrefix": "ZC",
+    "responseSla": "in der Regel innerhalb von 24 Stunden",
+    "supportUrl": "https://zenit-hosting.de/support",
+    "includeLiveContext": true,
+    "includeBrandProducts": true
+  }
+}

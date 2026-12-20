@@ -361,7 +361,7 @@ func (s *Server) autoEnableGeminiProvider(ctx context.Context, actor string) {
 		g.BaseURL = "https://generativelanguage.googleapis.com/v1beta"
 	}
 	if strings.TrimSpace(g.DefaultImageModel) == "" {
-		g.DefaultImageModel = "gemini-2.5-flash-image"
+		g.DefaultImageModel = "gemini-nano-banana-3"
 	}
 	if strings.TrimSpace(g.DefaultVideoModel) == "" {
 		g.DefaultVideoModel = "veo-3.1-generate-preview"

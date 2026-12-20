@@ -39,11 +39,11 @@ const (
 	visionJPEGQuality      = 78
 
 	defaultGeminiBaseURL = "https://generativelanguage.googleapis.com"
-	defaultGeminiModel   = "gemini-2.5-flash"
+	defaultGeminiModel   = "gemini-3-flash-preview"
 	defaultGCPLocation   = "us-central1"
 
 	defaultOpenAIBaseURL = "https://api.openai.com"
-	defaultOpenAIModel   = "gpt-4o-mini"
+	defaultOpenAIModel   = "gpt-5-mini"
 
 	visionMaxStyleRunes   = 500
 	visionMaxElementRunes = 120
@@ -881,7 +881,7 @@ Return ONLY a single valid JSON object (no markdown fences, no commentary) with 
     "accent": "#RRGGBB",
     "text": "#RRGGBB"
   },
-  "imagePromptGuide": "Concrete English prompt guide for Nano Banana image generation capturing exact visual DNA",
+  "imagePromptGuide": "Concrete English prompt guide for AI image generation (e.g. Nano Banana, Antigravity, GPT Image) capturing exact visual DNA",
   "videoPromptGuide": "Concrete English prompt guide for Veo 3.1 video generation capturing camera, lighting, motion, mood",
   "visualStyleSummary": "Cohesive German summary of the brand visual identity for prompts",
   "doRules": ["German Do-rules for visual consistency (max 20)"],

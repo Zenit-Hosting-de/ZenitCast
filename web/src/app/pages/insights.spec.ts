@@ -55,7 +55,7 @@ const sampleReport: PostInsightsReport = {
       textSnippet: 'Neue KI-Workflows für Redaktionen mit Zeitslots und Bildern.',
       mediaKind: 'image',
       provider: 'openai',
-      model: 'gpt-image-1',
+      model: 'gpt-image-2.6-sunburst',
       hashtags: ['zenitcast', 'ki'],
       impressions: 5200,
       reach: 4100,
@@ -265,9 +265,7 @@ async function setup(
 }
 
 function findButton(el: HTMLElement, text: string): HTMLButtonElement {
-  const btn = [...el.querySelectorAll('button')].find((b) =>
-    b.textContent?.trim().includes(text),
-  );
+  const btn = [...el.querySelectorAll('button')].find((b) => b.textContent?.trim().includes(text));
   if (!btn) {
     throw new Error(`Button not found: ${text}`);
   }
@@ -392,9 +390,7 @@ describe('InsightsPage', () => {
     mediaSelect.value = 'video';
     mediaSelect.dispatchEvent(new Event('change'));
 
-    const toggles = [
-      ...el.querySelectorAll('z-toggle input[role="switch"]'),
-    ] as HTMLInputElement[];
+    const toggles = [...el.querySelectorAll('z-toggle input[role="switch"]')] as HTMLInputElement[];
     expect(toggles.length).toBe(2);
     toggles[0].click(); // Audio / Voiceover einbeziehen
     toggles[1].click(); // Erzwingen
@@ -612,17 +608,17 @@ describe('InsightsPage', () => {
     const form = el.querySelector('form')!;
     form.dispatchEvent(new Event('submit', { cancelable: true }));
     await vi.waitFor(() =>
-      expect(requests.filter((r) => r.method === 'POST' && r.url === '/api/autopilot/run').length).toBe(
-        1,
-      ),
+      expect(
+        requests.filter((r) => r.method === 'POST' && r.url === '/api/autopilot/run').length,
+      ).toBe(1),
     );
     fixture.detectChanges();
     const submitBtn = findButton(el, 'Täglichen Post jetzt erzeugen');
     expect(submitBtn.disabled).toBe(true);
     form.dispatchEvent(new Event('submit', { cancelable: true }));
-    expect(requests.filter((r) => r.method === 'POST' && r.url === '/api/autopilot/run').length).toBe(
-      1,
-    );
+    expect(
+      requests.filter((r) => r.method === 'POST' && r.url === '/api/autopilot/run').length,
+    ).toBe(1);
     finish(
       jsonResponse(
         {
@@ -650,12 +646,16 @@ describe('InsightsPage', () => {
     expect(platformItems[0].textContent).toContain('Mastodon');
     expect(platformItems[0].textContent).toContain('84,1');
     expect(platformItems[0].textContent).toContain('980');
-    const mastodonFills = [...platformItems[0].querySelectorAll('.insights-bar-fill')] as HTMLElement[];
+    const mastodonFills = [
+      ...platformItems[0].querySelectorAll('.insights-bar-fill'),
+    ] as HTMLElement[];
     expect(mastodonFills.length).toBe(2);
     expect(mastodonFills[0].style.inlineSize).toBe('100%');
     expect(mastodonFills[1].style.inlineSize).toBe('100%');
 
-    const blueskyFills = [...platformItems[1].querySelectorAll('.insights-bar-fill')] as HTMLElement[];
+    const blueskyFills = [
+      ...platformItems[1].querySelectorAll('.insights-bar-fill'),
+    ] as HTMLElement[];
     expect(blueskyFills[0].style.inlineSize).toBe('94.9%');
     expect(blueskyFills[1].style.inlineSize).toBe('61.2%');
 
@@ -725,11 +725,11 @@ describe('InsightsPage', () => {
       return 'blob:insights-csv';
     });
     const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
-    const clickSpy = vi
-      .spyOn(HTMLAnchorElement.prototype, 'click')
-      .mockImplementation(function (this: HTMLAnchorElement) {
-        capturedDownload = this.download;
-      });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      capturedDownload = this.download;
+    });
     try {
       const dangerousReport: PostInsightsReport = {
         ...sampleReport,
@@ -741,7 +741,7 @@ describe('InsightsPage', () => {
             textSnippet: '=SUM(A1:A2); "quote"\nline2',
           },
         ],
-        recommendations: ['+cmd|\' /C calc\'!A0'],
+        recommendations: ["+cmd|' /C calc'!A0"],
       };
       const { fixture, el, toast } = await setup({ report: dangerousReport });
       const btn30 = [...el.querySelectorAll('z-segment button')].find((b) =>
@@ -813,7 +813,7 @@ describe('InsightsPage', () => {
 
     const csv = buildInsightsCsv(sampleReport);
     expect(csv.startsWith('\uFEFF')).toBe(true);
-    expect(csv).toContain('Top-Post;pub-1;Mastodon;Bild;openai;gpt-image-1;');
+    expect(csv).toContain('Top-Post;pub-1;Mastodon;Bild;openai;gpt-image-2.6-sunburst;');
     expect(csv).toContain('Plattform;Mastodon;Mastodon;');
     expect(csv).toContain('Beste Zeit;Dienstag 09:00\u00a0Uhr;');
     expect(csv.endsWith('\r\n')).toBe(true);

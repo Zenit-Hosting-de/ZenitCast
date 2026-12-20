@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -108,15 +109,18 @@ type Options struct {
 	APIBaseURL string
 	// GlobalBotToken resolves the optional central bot token stored in the vault.
 	GlobalBotToken GlobalBotTokenResolver
+	// DefaultCommunityOptions returns optional default post options for community features.
+	DefaultCommunityOptions func(ctx context.Context) PostOptions
 }
 
 // Connector posts to Discord webhooks or channels via the Bot REST API.
 type Connector struct {
-	http           *publish.HTTP
-	allowAnyHost   bool
-	webURL         string
-	apiBaseURL     string
-	globalBotToken GlobalBotTokenResolver
+	http                    *publish.HTTP
+	allowAnyHost            bool
+	webURL                  string
+	apiBaseURL              string
+	globalBotToken          GlobalBotTokenResolver
+	defaultCommunityOptions func(ctx context.Context) PostOptions
 }
 
 var (
@@ -143,11 +147,48 @@ func New(o Options) *Connector {
 		apiBase = DefaultAPIBaseURL
 	}
 	return &Connector{
-		http:           o.HTTP,
-		allowAnyHost:   o.AllowAnyHost,
-		webURL:         webURL,
-		apiBaseURL:     apiBase,
-		globalBotToken: o.GlobalBotToken,
+		http:                    o.HTTP,
+		allowAnyHost:            o.AllowAnyHost,
+		webURL:                  webURL,
+		apiBaseURL:              apiBase,
+		globalBotToken:          o.GlobalBotToken,
+		defaultCommunityOptions: o.DefaultCommunityOptions,
+	}
+}
+
+func (c *Connector) resolvePostOptions(ctx context.Context, raw json.RawMessage) (PostOptions, error) {
+	var base PostOptions
+	if c.defaultCommunityOptions != nil {
+		base = c.defaultCommunityOptions(ctx)
+	}
+	override, err := ParsePostOptions(raw)
+	if err != nil {
+		return PostOptions{}, err
+	}
+	return mergePostOptions(base, override), nil
+}
+
+type reactionAdder interface {
+	AddReaction(ctx context.Context, channelID, messageID, emoji string) error
+}
+
+var _ reactionAdder = (*BotClient)(nil)
+
+// addAutoReactions applies deduplicated emoji reactions in best-effort mode.
+// Failures are logged as warnings and never fail an already published message.
+func (c *Connector) addAutoReactions(ctx context.Context, client reactionAdder, channelID, messageID string, reactions []string) {
+	emojis := dedupeReactions(reactions)
+	if client == nil || len(emojis) == 0 || channelID == "" || messageID == "" {
+		return
+	}
+	for _, emoji := range emojis {
+		if err := client.AddReaction(ctx, channelID, messageID, emoji); err != nil {
+			slog.Warn("discord auto-reaction failed",
+				"channel_id", channelID,
+				"message_id", messageID,
+				"err", err,
+			)
+		}
 	}
 }
 
@@ -173,6 +214,22 @@ func (c *Connector) Validate(pc publish.PostContent) []publish.Issue {
 		MaxVideoBytes: MaxFileBytes,
 		MaxAudioBytes: MaxFileBytes,
 	})...)
+	if len(bytes.TrimSpace(pc.PlatformOptions)) > 0 {
+		opt, err := ParsePostOptions(pc.PlatformOptions)
+		if err != nil {
+			issues = append(issues, publish.Issue{
+				Code:    publish.CodeInvalidContent,
+				Message: "Die Discord-Beitragsoptionen sind ungültig.",
+			})
+		} else {
+			for _, msg := range ValidatePostOptions(opt) {
+				issues = append(issues, publish.Issue{
+					Code:    publish.CodeInvalidContent,
+					Message: msg,
+				})
+			}
+		}
+	}
 	return issues
 }
 
@@ -418,8 +475,14 @@ func (c *Connector) publishBot(ctx context.Context, token string, st Settings, p
 		return publish.PublishResult{}, err
 	}
 
+	opt, err := c.resolvePostOptions(ctx, pc.PlatformOptions)
+	if err != nil {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Die Discord-Beitragsoptionen sind ungültig.", err)
+	}
+	st = applyPostOptions(st, opt)
+
 	payload := buildMessagePayload(pc, st, true, true)
-	payload.Components = buildCTAComponents(pc, st)
+	payload.Components = buildMessageComponents(pc, st, opt)
 
 	guard, err := publish.BeginAttemptGuard(ctx, time.Now, uncertainMessage)
 	if err != nil {
@@ -460,6 +523,7 @@ func (c *Connector) publishBot(ctx context.Context, token string, st Settings, p
 	} else if channelType != ChannelTypeForum && st.AutoThread {
 		_, _ = client.StartThreadFromMessage(ctx, msgChannelID, msgID, buildThreadName(pc, st))
 	}
+	c.addAutoReactions(ctx, client, msgChannelID, msgID, opt.AutoReactions)
 
 	res := publish.PublishResult{ExternalID: msgID}
 	if validateSnowflake(guildID) == nil && validateSnowflake(msgChannelID) == nil && validateSnowflake(msgID) == nil {
@@ -481,6 +545,12 @@ func (c *Connector) publishWebhook(ctx context.Context, acc publish.Account, pc 
 	q := u.Query()
 	q.Set("wait", "true")
 	u.RawQuery = q.Encode()
+
+	opt, err := c.resolvePostOptions(ctx, pc.PlatformOptions)
+	if err != nil {
+		return publish.PublishResult{}, publish.Permanent(publish.CodeInvalidContent, "Die Discord-Beitragsoptionen sind ungültig.", err)
+	}
+	st = applyPostOptions(st, opt)
 
 	// Webhooks cannot send message components unless application-owned, so
 	// components are intentionally omitted here.

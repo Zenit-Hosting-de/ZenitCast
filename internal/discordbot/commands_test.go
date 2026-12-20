@@ -48,8 +48,8 @@ func TestDefaultCommands(t *testing.T) {
 	if root.Name != "zenitcast" {
 		t.Fatalf("expected root command 'zenitcast', got %q", root.Name)
 	}
-	if len(root.Options) != 5 {
-		t.Fatalf("expected 5 subcommands, got %d", len(root.Options))
+	if len(root.Options) != 9 {
+		t.Fatalf("expected 9 subcommands, got %d", len(root.Options))
 	}
 
 	byName := map[string]CommandOption{}
@@ -63,7 +63,7 @@ func TestDefaultCommands(t *testing.T) {
 		byName[opt.Name] = opt
 	}
 
-	for _, name := range []string{"status", "queue", "next", "idea", "help"} {
+	for _, name := range []string{"status", "queue", "next", "idea", "help", "hilfe", "gutschein", "tarife", "support"} {
 		if _, ok := byName[name]; !ok {
 			t.Fatalf("missing subcommand %q", name)
 		}
@@ -74,6 +74,20 @@ func TestDefaultCommands(t *testing.T) {
 	}
 	if !strings.Contains(idea.Options[0].Description, "200 Zeichen") {
 		t.Fatalf("expected thema description to mention max length, got %q", idea.Options[0].Description)
+	}
+	hilfe := byName["hilfe"]
+	if len(hilfe.Options) != 1 || hilfe.Options[0].Name != "thema" || hilfe.Options[0].Required || hilfe.Options[0].Type != CommandOptionTypeString {
+		t.Fatalf("unexpected hilfe options: %+v", hilfe.Options)
+	}
+	gutschein := byName["gutschein"]
+	if len(gutschein.Options) != 1 || gutschein.Options[0].Name != "aktion" || gutschein.Options[0].Required || gutschein.Options[0].Type != CommandOptionTypeString {
+		t.Fatalf("unexpected gutschein options: %+v", gutschein.Options)
+	}
+	if len(byName["tarife"].Options) != 0 {
+		t.Fatalf("expected tarife to have no options, got %+v", byName["tarife"].Options)
+	}
+	if len(byName["support"].Options) != 0 {
+		t.Fatalf("expected support to have no options, got %+v", byName["support"].Options)
 	}
 }
 

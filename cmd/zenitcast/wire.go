@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/auth"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/autopilot"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/brandstyle"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/community"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/env"
@@ -47,6 +49,10 @@ import (
 // secrets are read from the vault on each use, renewed tokens are stored
 // back encrypted.
 func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
+	return defaultRegistry(v, cfg, nil)
+}
+
+func defaultRegistry(v *web.Vault, cfg *env.Config, defaultCommunityOpts func(ctx context.Context) discord.PostOptions) *publish.Registry {
 	client := func(ctx context.Context, platform string) (string, string, error) {
 		c, err := v.OAuthClient(ctx, platform)
 		return c.ClientID, c.ClientSecret, err
@@ -54,8 +60,11 @@ func DefaultRegistry(v *web.Vault, cfg *env.Config) *publish.Registry {
 	return connectors.NewRegistry(connectors.Options{
 		ClientName: "ZenitCast",
 		Website:    cfg.PublicURL,
-		Discord:    discord.Options{GlobalBotToken: v.GlobalBotToken},
-		Bluesky:    bluesky.Options{OnSessionUpdate: v.OnSessionUpdate},
+		Discord: discord.Options{
+			GlobalBotToken:          v.GlobalBotToken,
+			DefaultCommunityOptions: defaultCommunityOpts,
+		},
+		Bluesky: bluesky.Options{OnSessionUpdate: v.OnSessionUpdate},
 		LinkedIn: linkedin.Options{OnRefresh: v.OnRefresh, Client: func(ctx context.Context) (linkedin.ClientConfig, error) {
 			id, sec, err := client(ctx, domain.PlatformLinkedIn)
 			return linkedin.ClientConfig{ClientID: id, ClientSecret: sec}, err
@@ -150,11 +159,25 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	consumer := jobs.NewResultConsumer(queue, st, log)
 	hub := sessions.New(sessions.Options{Queue: queue, Logger: log})
 
-	newRegistry := o.Registry
-	if newRegistry == nil {
-		newRegistry = DefaultRegistry
+	communitySvc := community.NewService(community.Options{
+		Store:    st,
+		Settings: cfgSvc,
+		BotConfig: func(ctx context.Context) (token, reviewChannelID, embedColor string, err error) {
+			bc, err := vault.LoadDiscordBot(ctx)
+			if err != nil {
+				return "", "", "", err
+			}
+			return bc.BotToken, bc.ReviewChannelID, bc.DefaultEmbedColor, nil
+		},
+		Logger: log,
+	})
+
+	var registry *publish.Registry
+	if o.Registry != nil {
+		registry = o.Registry(vault, cfg)
+	} else {
+		registry = defaultRegistry(vault, cfg, communitySvc.DefaultDiscordPostOptions)
 	}
-	registry := newRegistry(vault, cfg)
 
 	var pipe *pipeline.Service
 	rv := review.New(st, review.Options{
@@ -172,6 +195,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Review:      rv,
 		Audit:       auditLog,
 		QueueLister: &reviewQueueAdapter{st: st},
+		Community:   communitySvc,
 		Logger:      log,
 		PublicURL:   cfg.PublicURL,
 		AllowAny:    o.AllowAnyWebhookHost,
@@ -199,15 +223,17 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	parts.mcpPool = mcpPool
 	googleOAuth := web.NewRefreshableGoogleOAuth(vault)
 	mediaSvc := media.NewService(media.ServiceOptions{
-		Store:          st,
-		Storage:        mediaStorage,
-		Config:         func() media.Config { return mediaConfigFromSettings(cfgSvc.Media()) },
-		Secrets:        vault,
-		StorageSecrets: vault,
-		GoogleOAuth:    googleOAuth,
-		Prompts:        pipeline.NewMediaPromptSuggester(pipe),
-		MCP:            mcpPool,
-		Logger:         log,
+		Store:             st,
+		Storage:           mediaStorage,
+		Config:            func() media.Config { return mediaConfigFromSettings(cfgSvc.Media()) },
+		Secrets:           vault,
+		StorageSecrets:    vault,
+		GoogleOAuth:       googleOAuth,
+		AntigravityRunner: newWorkerAntigravityRunner(queue, st, vault.AdapterEnv(cfgSvc.LLM), cfg.DataDir),
+		DataDir:           cfg.DataDir,
+		Prompts:           pipeline.NewMediaPromptSuggester(pipe),
+		MCP:               mcpPool,
+		Logger:            log,
 	})
 	parts.mediaSvc = mediaSvc
 	if reg != nil {
@@ -290,7 +316,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 		Store: st, Redis: rdb, Prefix: cfg.RedisPrefix, Auth: authSvc, Settings: cfgSvc, Keyring: kr, KeyVersions: knownKeyVersions(cfg), Audit: auditLog,
 		Review: rv, Pipeline: pipe, Schedule: sched, Poller: poller, Sources: sources, Jobs: jobsClient, Queue: queue, Sessions: hub,
 		Presets: presets, Registry: registry, Media: mediaSvc, MediaStorage: mediaSvc, GoogleFlow: mediaSvc, Insights: insightsSvc, Autopilot: autopilotSvc,
-		BrandStyle: styleSvc, DiscordBot: discordBotSvc, DataDir: cfg.DataDir, Vault: vault, PublicURL: cfg.PublicURL,
+		BrandStyle: styleSvc, Community: communitySvc, DiscordBot: discordBotSvc, DataDir: cfg.DataDir, Vault: vault, PublicURL: cfg.PublicURL,
 		AllowAnyWebhookHost: o.AllowAnyWebhookHost, AllowAnyDiscordHost: o.AllowAnyWebhookHost, Metrics: reg, SeparateMetrics: cfg.MetricsAddr != "", Logger: log,
 	})
 	if err != nil {
@@ -720,6 +746,284 @@ func rotateKeys(ctx context.Context, v *web.Vault, log *slog.Logger) {
 		return
 	}
 	log.Info("encryption key rotation done", attrs...)
+}
+
+const (
+	antigravityAdapterID    = "antigravity"
+	antigravityProbeTimeout = 25 * time.Second
+	antigravityReplyGrace   = 15 * time.Second
+)
+
+type antigravityQueue interface {
+	WorkerAlive(ctx context.Context) (bool, error)
+	SendCommand(ctx context.Context, cmd jobs.Command) error
+	WaitReply(ctx context.Context, commandID string, timeout time.Duration) (jobs.Reply, error)
+}
+
+type antigravityStateReader interface {
+	GetAdapterState(ctx context.Context, adapter string) (*domain.AdapterState, error)
+}
+
+// workerAntigravityRunner bridges Antigravity CLI image operations from the
+// app role to the worker over Redis when a worker is alive, falling back to a
+// local agy CLI runner otherwise.
+type workerAntigravityRunner struct {
+	queue   antigravityQueue
+	states  antigravityStateReader
+	envFunc func(ctx context.Context, adapterID string) (map[string]string, error)
+	local   provider.AntigravityRunner
+}
+
+func newWorkerAntigravityRunner(
+	queue antigravityQueue,
+	states antigravityStateReader,
+	envFunc func(ctx context.Context, adapterID string) (map[string]string, error),
+	dataDir string,
+) *workerAntigravityRunner {
+	return &workerAntigravityRunner{
+		queue:   queue,
+		states:  states,
+		envFunc: envFunc,
+		local:   provider.NewLocalAntigravityRunner(dataDir),
+	}
+}
+
+func (r *workerAntigravityRunner) workerAlive(ctx context.Context) bool {
+	if r.queue == nil {
+		return false
+	}
+	alive, err := r.queue.WorkerAlive(ctx)
+	return err == nil && alive
+}
+
+func (r *workerAntigravityRunner) loadEnv(ctx context.Context) map[string]string {
+	if r.envFunc == nil {
+		return nil
+	}
+	env, err := r.envFunc(ctx, antigravityAdapterID)
+	if err != nil || len(env) == 0 {
+		return nil
+	}
+	return env
+}
+
+func (r *workerAntigravityRunner) localStatus(ctx context.Context) provider.AntigravityStatus {
+	if r.local == nil {
+		return provider.AntigravityStatus{Message: "Antigravity CLI (agy) ist nicht verfügbar."}
+	}
+	return r.local.Status(ctx)
+}
+
+func (r *workerAntigravityRunner) Status(ctx context.Context) provider.AntigravityStatus {
+	if r.states != nil {
+		if st, err := r.states.GetAdapterState(ctx, antigravityAdapterID); err == nil && st != nil {
+			switch st.Health {
+			case domain.HealthUp:
+				return provider.AntigravityStatus{
+					Installed:     true,
+					Authenticated: true,
+					Version:       st.InstalledVersion,
+					Message:       "Antigravity CLI (agy) auf Worker bereit",
+				}
+			case domain.HealthPaused:
+				return provider.AntigravityStatus{
+					Installed:     true,
+					Authenticated: true,
+					Version:       st.InstalledVersion,
+					Message:       "Antigravity CLI pausiert (Limit)",
+				}
+			case domain.HealthNotLoggedIn:
+				return provider.AntigravityStatus{
+					Installed:     true,
+					Authenticated: false,
+					Version:       st.InstalledVersion,
+					Message:       "Antigravity CLI (agy) ist installiert, aber nicht angemeldet (/llm).",
+				}
+			case domain.HealthNotInstalled:
+				if r.local != nil {
+					if ls := r.local.Status(ctx); ls.Installed {
+						return ls
+					}
+				}
+				return provider.AntigravityStatus{
+					Installed:     false,
+					Authenticated: false,
+					Message:       "Antigravity CLI (agy) ist nicht installiert (/llm).",
+				}
+			default:
+				if r.local != nil {
+					if ls := r.local.Status(ctx); ls.Installed {
+						return ls
+					}
+				}
+				msg := strings.TrimSpace(st.LastProbeMessage)
+				if msg == "" {
+					msg = fmt.Sprintf("Antigravity CLI (agy) ist nicht bereit (%s).", st.Health)
+				}
+				return provider.AntigravityStatus{
+					Installed:     st.InstalledVersion != "",
+					Authenticated: false,
+					Version:       st.InstalledVersion,
+					Message:       msg,
+				}
+			}
+		}
+	}
+	return r.localStatus(ctx)
+}
+
+func (r *workerAntigravityRunner) Probe(ctx context.Context) (provider.AntigravityProbeResult, error) {
+	if !r.workerAlive(ctx) {
+		if r.local == nil {
+			return provider.AntigravityProbeResult{
+				OK:       false,
+				AuthMode: "cli",
+				Message:  "Antigravity CLI (agy) ist nicht verfügbar.",
+			}, provider.ErrNotConfigured
+		}
+		return r.local.Probe(ctx)
+	}
+
+	cmdID := uuid.NewString()
+	cmd := jobs.Command{
+		ID:      cmdID,
+		Type:    jobs.CmdProbe,
+		Adapter: antigravityAdapterID,
+		Env:     r.loadEnv(ctx),
+		SentAt:  time.Now().UTC(),
+	}
+	if err := r.queue.SendCommand(ctx, cmd); err != nil {
+		return provider.AntigravityProbeResult{
+			OK:       false,
+			AuthMode: "cli",
+			Message:  err.Error(),
+		}, fmt.Errorf("antigravity probe command: %w", err)
+	}
+	reply, err := r.queue.WaitReply(ctx, cmdID, antigravityProbeTimeout)
+	if err != nil {
+		return provider.AntigravityProbeResult{
+			OK:       false,
+			AuthMode: "cli",
+			Message:  err.Error(),
+		}, fmt.Errorf("antigravity probe reply: %w", err)
+	}
+	if reply.State != nil && reply.State.Health == domain.HealthUp {
+		return provider.AntigravityProbeResult{
+			OK:       true,
+			AuthMode: "cli",
+			Version:  reply.State.Version,
+			Models:   slices.Clone(provider.AntigravityModels),
+			Message:  "Antigravity CLI (agy) bereit",
+		}, nil
+	}
+
+	sentinel := provider.ErrNotConfigured
+	version := ""
+	msg := ""
+	if reply.State != nil {
+		version = reply.State.Version
+		if reply.State.Health == domain.HealthPaused {
+			sentinel = provider.ErrRateLimited
+		}
+		msg = strings.TrimSpace(reply.State.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(reply.State.Reason)
+		}
+	}
+	if msg == "" {
+		msg = strings.TrimSpace(reply.Error)
+	}
+	if msg == "" {
+		msg = "Antigravity CLI (agy) auf Worker nicht bereit."
+	}
+	return provider.AntigravityProbeResult{
+		OK:       false,
+		AuthMode: "cli",
+		Version:  version,
+		Message:  msg,
+	}, fmt.Errorf("%w: %s", sentinel, msg)
+}
+
+func (r *workerAntigravityRunner) GenerateImage(ctx context.Context, req provider.AntigravityImageRequest) (provider.AntigravityImageResult, error) {
+	if !r.workerAlive(ctx) {
+		if r.local == nil {
+			return provider.AntigravityImageResult{}, provider.ErrNotConfigured
+		}
+		return r.local.GenerateImage(ctx, req)
+	}
+
+	timeout := req.Timeout
+	if timeout <= 0 {
+		timeout = provider.DefaultAntigravityTimeout
+	}
+	timeoutSecs := int(timeout / time.Second)
+	if timeout%time.Second != 0 {
+		timeoutSecs++
+	}
+	cmdID := uuid.NewString()
+	cmd := jobs.Command{
+		ID:      cmdID,
+		Type:    jobs.CmdMediaImage,
+		Adapter: antigravityAdapterID,
+		Env:     r.loadEnv(ctx),
+		SentAt:  time.Now().UTC(),
+		MediaImage: &jobs.MediaImageCommand{
+			Prompt:         req.Prompt,
+			NegativePrompt: req.NegativePrompt,
+			Model:          req.Model,
+			AspectRatio:    req.AspectRatio,
+			Width:          req.Width,
+			Height:         req.Height,
+			SourceImage:    req.SourceImage,
+			SourceMIME:     req.SourceMIME,
+			TimeoutSeconds: timeoutSecs,
+		},
+	}
+	if err := r.queue.SendCommand(ctx, cmd); err != nil {
+		return provider.AntigravityImageResult{}, fmt.Errorf("antigravity image command: %w", err)
+	}
+	reply, err := r.queue.WaitReply(ctx, cmdID, timeout+antigravityReplyGrace)
+	if err != nil {
+		return provider.AntigravityImageResult{}, fmt.Errorf("antigravity image reply: %w", err)
+	}
+	if !reply.OK {
+		kind := ""
+		if reply.MediaImage != nil {
+			kind = reply.MediaImage.ErrorKind
+		}
+		return provider.AntigravityImageResult{}, antigravityErrorForKind(kind, reply.Error)
+	}
+	if reply.MediaImage == nil {
+		return provider.AntigravityImageResult{}, fmt.Errorf("%w: worker returned empty media image reply", provider.ErrInvalidResponse)
+	}
+	m := reply.MediaImage
+	return provider.AntigravityImageResult{
+		Data:     m.Data,
+		MIMEType: m.MIMEType,
+		Width:    m.Width,
+		Height:   m.Height,
+		Model:    m.Model,
+		CostHint: m.CostHint,
+	}, nil
+}
+
+func antigravityErrorForKind(kind, msg string) error {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		msg = "antigravity worker image generation failed"
+	}
+	switch strings.TrimSpace(kind) {
+	case "rate_limited":
+		return fmt.Errorf("%w: %s", provider.ErrRateLimited, msg)
+	case "too_large":
+		return fmt.Errorf("%w: %s", provider.ErrMediaTooLarge, msg)
+	case "not_installed", "not_logged_in":
+		return fmt.Errorf("%w: %s", provider.ErrNotConfigured, msg)
+	case "invalid_response":
+		return fmt.Errorf("%w: %s", provider.ErrInvalidResponse, msg)
+	default:
+		return fmt.Errorf("antigravity: %s", msg)
+	}
 }
 
 const mediaPublicURLTTL = 15 * time.Minute

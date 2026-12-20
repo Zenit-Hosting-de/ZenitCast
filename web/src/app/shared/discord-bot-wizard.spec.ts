@@ -510,7 +510,7 @@ describe('DiscordBotWizard', () => {
     expect(el.querySelector('[data-testid="dbw-empty-filtered"]')).toBeNull();
   });
 
-  it('lists all 5 /zenitcast slash commands in Bot-Extras before syncing', async () => {
+  it('lists all 9 /zenitcast slash commands in Bot-Extras before syncing', async () => {
     const { el } = await render({
       routes: {
         'GET /api/discord/bot/status': () => jsonResponse(BOT_STATUS_CONFIGURED),
@@ -521,7 +521,7 @@ describe('DiscordBotWizard', () => {
     expect(list).not.toBeNull();
     expect(list?.getAttribute('aria-label')).toBe('Registrierte Slash-Commands');
     const items = [...(list?.querySelectorAll('li') ?? [])];
-    expect(items).toHaveLength(5);
+    expect(items).toHaveLength(9);
     const commands = items.map((li) => li.querySelector('code')?.textContent?.trim());
     expect(commands).toEqual([
       '/zenitcast status',
@@ -529,6 +529,10 @@ describe('DiscordBotWizard', () => {
       '/zenitcast next',
       '/zenitcast idea',
       '/zenitcast help',
+      '/zenitcast hilfe',
+      '/zenitcast gutschein',
+      '/zenitcast tarife',
+      '/zenitcast support',
     ]);
   });
 

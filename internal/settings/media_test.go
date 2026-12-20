@@ -24,7 +24,7 @@ func TestMediaShippedDefaults(t *testing.T) {
 	}
 
 	m := s.Media()
-	for _, id := range []string{"openart", "gemini", "openai", "elevenlabs", "custom"} {
+	for _, id := range []string{"openart", "gemini", "antigravity", "openai", "elevenlabs", "custom"} {
 		p, ok := m.Providers[id]
 		if !ok {
 			t.Errorf("missing default provider %q", id)
@@ -40,8 +40,30 @@ func TestMediaShippedDefaults(t *testing.T) {
 			t.Errorf("provider %q timeoutSeconds = %d, want > 0", id, p.TimeoutSeconds)
 		}
 	}
-	if gem := m.Providers["gemini"]; gem.DefaultImageModel != "gemini-2.5-flash-image" || gem.DefaultVideoModel != "veo-3.1-generate-preview" || gem.GCPProjectID != "" || gem.GCPLocation != "" {
+	if gem := m.Providers["gemini"]; gem.DefaultImageModel != "gemini-nano-banana-3" || gem.DefaultVideoModel != "veo-3.1-generate-preview" || gem.GCPProjectID != "" || gem.GCPLocation != "" {
 		t.Errorf("unexpected gemini defaults: %+v", gem)
+	}
+	if oa := m.Providers["openart"]; oa.DefaultImageModel != "flux-3-pro" || oa.DefaultVideoModel != "kling-4.5-preview" {
+		t.Errorf("unexpected openart defaults: %+v", oa)
+	}
+	if oai := m.Providers["openai"]; oai.DefaultImageModel != "gpt-image-2.6-sunburst" || oai.DefaultAudioModel != "gpt-realtime-2.1-mini" {
+		t.Errorf("unexpected openai defaults: %+v", oai)
+	}
+	if el := m.Providers["elevenlabs"]; el.DefaultAudioModel != "eleven_v3" {
+		t.Errorf("unexpected elevenlabs defaults: %+v", el)
+	}
+	if ag := m.Providers["antigravity"]; ag.Enabled || ag.AllowPrivate || ag.DefaultImageModel != "auto" || ag.TimeoutSeconds != 240 {
+		t.Errorf("unexpected antigravity defaults: %+v", ag)
+	}
+	foundAGRoute := false
+	for _, target := range m.Routing.Image {
+		if target == "antigravity" {
+			foundAGRoute = true
+			break
+		}
+	}
+	if !foundAGRoute {
+		t.Errorf("routing.image %v should include %q", m.Routing.Image, "antigravity")
 	}
 	if len(m.MCPServers) != 0 {
 		t.Errorf("mcpServers should be empty by default, got %d", len(m.MCPServers))
@@ -155,7 +177,7 @@ func TestMediaValidation(t *testing.T) {
 
 	valid := `{
 		"providers": {
-			"gemini": {"enabled": true, "baseUrl": "https://generativelanguage.googleapis.com/v1beta", "defaultImageModel": "gemini-2.5-flash-image", "defaultVideoModel": "veo-3.1-generate-preview", "gcpProjectId": "my-gcp-project-1", "gcpLocation": "us-central1", "timeoutSeconds": 180},
+			"gemini": {"enabled": true, "baseUrl": "https://generativelanguage.googleapis.com/v1beta", "defaultImageModel": "gemini-nano-banana-3", "defaultVideoModel": "veo-3.1-generate-preview", "gcpProjectId": "my-gcp-project-1", "gcpLocation": "us-central1", "timeoutSeconds": 180},
 			"comfy": {"enabled": true, "baseUrl": "http://127.0.0.1:8188", "allowPrivate": true, "timeoutSeconds": 300}
 		},
 		"mcpServers": [
@@ -530,8 +552,30 @@ func TestOptimalMediaConfigValid(t *testing.T) {
 	if err := s.Validate(KeyMedia, raw); err != nil {
 		t.Fatalf("OptimalMediaConfig invalid: %v", err)
 	}
-	if gem := opt.Providers["gemini"]; gem.Enabled || gem.DefaultImageModel != "gemini-2.5-flash-image" || gem.DefaultVideoModel != "veo-3.1-generate-preview" {
+	if gem := opt.Providers["gemini"]; gem.Enabled || gem.DefaultImageModel != "gemini-nano-banana-3" || gem.DefaultVideoModel != "veo-3.1-generate-preview" {
 		t.Errorf("unexpected optimal gemini config: %+v", gem)
+	}
+	if oa := opt.Providers["openart"]; oa.Enabled || oa.DefaultImageModel != "flux-3-pro" || oa.DefaultVideoModel != "kling-4.5-preview" {
+		t.Errorf("unexpected optimal openart config: %+v", oa)
+	}
+	if oai := opt.Providers["openai"]; oai.Enabled || oai.DefaultImageModel != "gpt-image-2.6-sunburst" || oai.DefaultAudioModel != "gpt-realtime-2.1-mini" {
+		t.Errorf("unexpected optimal openai config: %+v", oai)
+	}
+	if el := opt.Providers["elevenlabs"]; el.Enabled || el.DefaultAudioModel != "eleven_v3" {
+		t.Errorf("unexpected optimal elevenlabs config: %+v", el)
+	}
+	if ag := opt.Providers["antigravity"]; ag.Enabled || ag.AllowPrivate || ag.DefaultImageModel != "auto" || ag.TimeoutSeconds != 240 {
+		t.Errorf("unexpected optimal antigravity config: %+v", ag)
+	}
+	foundAGRoute := false
+	for _, target := range opt.Routing.Image {
+		if target == "antigravity" {
+			foundAGRoute = true
+			break
+		}
+	}
+	if !foundAGRoute {
+		t.Errorf("optimal routing.image %v should include %q", opt.Routing.Image, "antigravity")
 	}
 	if opt.Storage.Backend != StorageBackendLocal || opt.Storage.RetentionDays != 60 || opt.Storage.S3.Region != "eu-central-1" || opt.Storage.S3.Prefix != "zenitcast/media" || !opt.Storage.S3.PathStyle || !opt.Storage.S3.LocalMirror || opt.Storage.S3.TimeoutSeconds != 60 {
 		t.Errorf("unexpected optimal storage config: %+v", opt.Storage)

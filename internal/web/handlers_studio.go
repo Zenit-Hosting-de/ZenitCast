@@ -130,6 +130,18 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	antigravityReady := false
+	if s.opts.Media != nil {
+		caps := s.opts.Media.Capabilities(ctx)
+		for _, p := range caps.Providers {
+			if p.ID == "antigravity" {
+				antigravityReady = p.Enabled && p.Configured
+				break
+			}
+		}
+	}
+	imageProviderReady := googleConnected || antigravityReady
+
 	storageBackend := strings.TrimSpace(cfg.Storage.Backend)
 	if storageBackend == "" {
 		storageBackend = settings.StorageBackendLocal
@@ -192,10 +204,13 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 	}
 
 	googleStepStatus := "action_needed"
-	googleSummary := "Verbinde ein Google-Konto per OAuth 2.0 oder hinterlege einen Gemini API-Key für Nano Banana & Veo 3.1."
+	googleSummary := "Verbinde ein Google-Konto per OAuth 2.0, hinterlege einen Gemini API-Key oder nutze die Antigravity CLI (agy) für Bilder."
 	if googleConnected {
 		googleStepStatus = "ready"
 		googleSummary = "Google Flow (Nano Banana & Veo 3.1) ist einsatzbereit."
+	} else if antigravityReady {
+		googleStepStatus = "ready"
+		googleSummary = "Antigravity CLI (agy) ist für Bildgenerierung (Nano Banana) einsatzbereit. Optional Google Flow für Veo 3.1 verbinden."
 	}
 
 	autonomousStepStatus := "action_needed"
@@ -234,7 +249,7 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 			Status:         googleStepStatus,
 			Summary:        googleSummary,
 			Route:          "/media-ai",
-			OptimalDefault: "Nano Banana (gemini-2.5-flash-image) & Veo 3.1 (veo-3.1-generate-preview)",
+			OptimalDefault: "Nano Banana 3 (gemini-nano-banana-3) & Veo 3.1 (veo-3.1-generate-preview)",
 		},
 		{
 			ID:             "autonomous",
@@ -257,7 +272,7 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 	if total > 0 {
 		readiness = (completed * 100) / total
 	}
-	autonomousReady := accountConnected && googleConnected && s3Configured && autopilotEnabled
+	autonomousReady := accountConnected && imageProviderReady && s3Configured && autopilotEnabled
 
 	mScopes := metaScopes()
 	gScopes := googleScopes()
@@ -419,6 +434,18 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 			OptimalDefault:   "60 Tage",
 		},
 		// Providers & MCP
+		{
+			ID:               "antigravity_cli",
+			Category:         "providers_mcp",
+			Name:             "Antigravity CLI (agy)",
+			Required:         false,
+			Configured:       antigravityReady,
+			Source:           "cli",
+			KeyName:          "agy CLI (/llm)",
+			WhereToGet:       "LLM-Seite (/llm) installieren und anmelden",
+			HowBackendUsesIt: "Nutzt das integrierte Antigravity image-generator Subagent-Tool (Nano Banana) für kostenlose/abo-basierte Bildgenerierung.",
+			OptimalDefault:   "Optional — kostenlose/abo-basierte Bildgenerierung über den Worker",
+		},
 		{
 			ID:               "other_provider_keys",
 			Category:         "providers_mcp",

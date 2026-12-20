@@ -37,7 +37,7 @@ const baseCaps: MediaCapabilities = {
       enabled: true,
       configured: true,
       kinds: ['image', 'audio'],
-      models: ['gpt-image-1'],
+      models: ['gpt-image-2.6-sunburst'],
       aspectRatios: ['1:1', '16:9'],
       maxDurationSeconds: 0,
       supportsImageToVideo: false,
@@ -90,7 +90,7 @@ function readyImage(over: Partial<MediaAsset> = {}): MediaAsset {
     status: 'ready',
     source: 'ai',
     provider: 'openai',
-    model: 'gpt-image-1',
+    model: 'gpt-image-2.6-sunburst',
     altText: 'Original Alt',
     sizeBytes: 2048,
     width: 1024,
@@ -119,12 +119,17 @@ const defaultGoogleStatus: GoogleOAuthStatus = {
   redirectUri: 'https://cast.example.org/api/media/google/oauth/callback',
   models: {
     image: [
-      'gemini-2.5-flash-image',
-      'gemini-3-pro-image-preview',
       'gemini-nano-banana-3',
-      'imagen-3.0-generate-002',
+      'gemini-3-pro-image',
+      'gemini-3.1-flash-image',
+      'gemini-nano-banana-2.1',
     ],
-    video: ['veo-3.1-generate-preview', 'veo-3.0-generate-001', 'veo-2.0-generate-001'],
+    video: [
+      'veo-3.1-generate-preview',
+      'veo-3.1-fast-generate-preview',
+      'veo-3.1-lite-generate-preview',
+      'gemini-omni-1.2-flash',
+    ],
   },
 };
 
@@ -165,13 +170,17 @@ async function setup(
   const fixture = TestBed.createComponent(MediaStudio);
   fixture.componentRef.setInput('draftId', 'd1');
   await settle(fixture);
-  return { fixture, el: fixture.nativeElement as HTMLElement, requests: fake.requests, dialog, toast };
+  return {
+    fixture,
+    el: fixture.nativeElement as HTMLElement,
+    requests: fake.requests,
+    dialog,
+    toast,
+  };
 }
 
 function findButton(el: HTMLElement, text: string): HTMLButtonElement {
-  const btn = [...el.querySelectorAll('button')].find((b) =>
-    b.textContent?.trim().includes(text),
-  );
+  const btn = [...el.querySelectorAll('button')].find((b) => b.textContent?.trim().includes(text));
   if (!btn) {
     throw new Error(`Button not found: ${text}`);
   }
@@ -222,9 +231,9 @@ describe('MediaStudio', () => {
     findButton(el, 'Prompt & Alt-Text aus Entwurf vorschlagen').click();
     await settle(fixture);
 
-    expect(requests.some((r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/prompt')).toBe(
-      true,
-    );
+    expect(
+      requests.some((r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/prompt'),
+    ).toBe(true);
     expect((el.querySelector('#ms-prompt') as HTMLTextAreaElement).value).toBe(
       'Minimalistisches Studiofoto eines Servers',
     );
@@ -263,14 +272,16 @@ describe('MediaStudio', () => {
     // Open disclosure and enable audio
     details.querySelector('summary')?.click();
     await settle(fixture);
-    const toggles = [...details.querySelectorAll('z-toggle button, z-toggle input, button[role="switch"]')];
+    const toggles = [
+      ...details.querySelectorAll('z-toggle button, z-toggle input, button[role="switch"]'),
+    ];
     (toggles[0] as HTMLElement).click();
     await settle(fixture);
 
     expect(el.textContent).toContain('ffmpeg ist auf dem Server nicht verfügbar');
-    const muxSwitch = [...details.querySelectorAll('button[role="switch"], input[type="checkbox"]')].at(
-      -1,
-    ) as HTMLButtonElement | HTMLInputElement;
+    const muxSwitch = [
+      ...details.querySelectorAll('button[role="switch"], input[type="checkbox"]'),
+    ].at(-1) as HTMLButtonElement | HTMLInputElement;
     expect(muxSwitch.disabled).toBe(true);
   });
 
@@ -326,10 +337,13 @@ describe('MediaStudio', () => {
     genBtn.click();
     await settle(fixture);
     expect(
-      requests.filter((r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/generate').length,
+      requests.filter((r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/generate')
+        .length,
     ).toBe(1);
 
-    resolveGen(jsonResponse({ asset: readyImage({ id: 'img-2', status: 'queued' }), jobId: 'job-1' }, 202));
+    resolveGen(
+      jsonResponse({ asset: readyImage({ id: 'img-2', status: 'queued' }), jobId: 'job-1' }, 202),
+    );
     await settle(fixture);
   });
 
@@ -468,7 +482,10 @@ describe('MediaStudio', () => {
       items: [video, audio],
       routes: {
         'POST /api/drafts/d1/media/generate': () =>
-          jsonResponse({ asset: readyImage({ id: 'vid-mux', kind: 'video', source: 'mux' }), jobId: 'mux-1' }, 202),
+          jsonResponse(
+            { asset: readyImage({ id: 'vid-mux', kind: 'video', source: 'mux' }), jobId: 'mux-1' },
+            202,
+          ),
       },
     });
     const mediaChangedSpy = vi.fn();
@@ -506,7 +523,9 @@ describe('MediaStudio', () => {
     expect(cards[1].textContent).not.toContain('Alt-Text fehlt');
 
     TestBed.resetTestingModule();
-    const empty = await setup({ items: [readyImage({ id: 'img-off', selected: false, altText: '' })] });
+    const empty = await setup({
+      items: [readyImage({ id: 'img-off', selected: false, altText: '' })],
+    });
     expect(empty.el.textContent).toContain('0 ausgewählt');
     expect(empty.el.textContent).not.toContain('Alt-Text fehlt');
     expect(fixture).toBeTruthy();
@@ -515,7 +534,8 @@ describe('MediaStudio', () => {
   it('emits mediaChanged on selection toggle, alt-text save, generate, and delete', async () => {
     const { fixture, el, requests } = await setup({
       routes: {
-        'PATCH /api/media/img-1': () => jsonResponse(readyImage({ altText: 'Neu', selected: false })),
+        'PATCH /api/media/img-1': () =>
+          jsonResponse(readyImage({ altText: 'Neu', selected: false })),
         'POST /api/drafts/d1/media/generate': () =>
           jsonResponse({ asset: readyImage({ id: 'img-2', status: 'ready' }), jobId: 'j1' }, 202),
         'DELETE /api/media/img-1': () => emptyResponse(204),
@@ -525,7 +545,9 @@ describe('MediaStudio', () => {
     fixture.componentInstance.mediaChanged.subscribe(mediaChangedSpy);
 
     // Selection toggle
-    const checkbox = el.querySelector('.ms-card z-checkbox input[type="checkbox"]') as HTMLInputElement;
+    const checkbox = el.querySelector(
+      '.ms-card z-checkbox input[type="checkbox"]',
+    ) as HTMLInputElement;
     checkbox.click();
     await settle(fixture);
     expect(mediaChangedSpy).toHaveBeenCalledTimes(1);
@@ -555,7 +577,7 @@ describe('MediaStudio', () => {
     expect(mediaChangedSpy).toHaveBeenCalledTimes(4);
   });
 
-  it('supports Google Flow (Nano Banana -> Veo) tab with defaults, audio toggle off, 1-click submit and reload', async () => {
+  it('supports Reel & Flow (2-Stufen) tab with defaults, audio toggle, 1-click submit and reload', async () => {
     const { fixture, el, requests, toast } = await setup({
       routes: {
         'POST /api/drafts/d1/media/google-flow': () =>
@@ -565,7 +587,7 @@ describe('MediaStudio', () => {
                 id: 'img-kf',
                 status: 'queued',
                 provider: 'gemini',
-                model: 'gemini-3-pro-image-preview',
+                model: 'gemini-3-pro-image',
               }),
               videoAsset: readyImage({
                 id: 'vid-flow',
@@ -585,7 +607,7 @@ describe('MediaStudio', () => {
     fixture.componentInstance.mediaChanged.subscribe(mediaChangedSpy);
 
     const flowTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
-      t.textContent?.includes('Google Flow (Bild → Video)'),
+      t.textContent?.includes('Reel & Flow (2-Stufen)'),
     ) as HTMLButtonElement;
     expect(flowTab).toBeTruthy();
     flowTab.click();
@@ -597,24 +619,39 @@ describe('MediaStudio', () => {
     const imgModelSelect = el.querySelector('#ms-flow-image-model') as HTMLSelectElement;
     const vidModelSelect = el.querySelector('#ms-flow-video-model') as HTMLSelectElement;
     const refSelect = el.querySelector('#ms-flow-reference-asset') as HTMLSelectElement;
-    const audioSwitch = el.querySelector('z-toggle [role="switch"]') as HTMLElement;
+    const reelSwitch = el.querySelector(
+      'z-toggle [aria-labelledby="ms-flow-reel-mode-label"]',
+    ) as HTMLElement;
+    const audioSwitch = el.querySelector(
+      'z-toggle [aria-labelledby="ms-flow-audio-label"]',
+    ) as HTMLElement;
 
     expect([...imgModelSelect.options].map((o) => o.value)).toEqual([
-      'gemini-2.5-flash-image',
-      'gemini-3-pro-image-preview',
       'gemini-nano-banana-3',
-      'imagen-3.0-generate-002',
+      'gemini-3-pro-image',
+      'gemini-3.1-flash-image',
+      'gemini-nano-banana-2.1',
     ]);
     expect([...vidModelSelect.options].map((o) => o.value)).toEqual([
       'veo-3.1-generate-preview',
-      'veo-3.0-generate-001',
-      'veo-2.0-generate-001',
+      'veo-3.1-fast-generate-preview',
+      'veo-3.1-lite-generate-preview',
+      'gemini-omni-1.2-flash',
     ]);
+    expect(reelSwitch).not.toBeNull();
+    expect(
+      reelSwitch.getAttribute('aria-checked') === 'true' ||
+        (reelSwitch as HTMLInputElement).checked === true,
+    ).toBe(true);
     expect(audioSwitch).not.toBeNull();
     expect(
-      audioSwitch.getAttribute('aria-checked') === 'false' ||
-        (audioSwitch as HTMLInputElement).checked === false,
+      audioSwitch.getAttribute('aria-checked') === 'true' ||
+        (audioSwitch as HTMLInputElement).checked === true,
     ).toBe(true);
+
+    // Toggle audio off explicitly to verify generateAudio forwarding
+    audioSwitch.click();
+    await settle(fixture);
 
     const imgPrompt = el.querySelector('#ms-flow-image-prompt') as HTMLTextAreaElement;
     imgPrompt.value = 'Editorial Studio Keyframe';
@@ -632,10 +669,10 @@ describe('MediaStudio', () => {
     altInput.value = 'Studio-Keyframe und Video';
     altInput.dispatchEvent(new Event('input'));
 
-    imgModelSelect.value = 'gemini-3-pro-image-preview';
+    imgModelSelect.value = 'gemini-3-pro-image';
     imgModelSelect.dispatchEvent(new Event('change'));
 
-    vidModelSelect.value = 'veo-3.0-generate-001';
+    vidModelSelect.value = 'veo-3.1-fast-generate-preview';
     vidModelSelect.dispatchEvent(new Event('change'));
 
     refSelect.value = 'img-1';
@@ -666,8 +703,12 @@ describe('MediaStudio', () => {
       videoPrompt: 'Sanfter Kameraschwenk nach rechts',
       negativePrompt: 'Wasserzeichen',
       altText: 'Studio-Keyframe und Video',
-      imageModel: 'gemini-3-pro-image-preview',
-      videoModel: 'veo-3.0-generate-001',
+      imageModel: 'gemini-3-pro-image',
+      videoModel: 'veo-3.1-fast-generate-preview',
+      keyframeProvider: 'gemini',
+      videoProvider: 'gemini',
+      visualPreset: 'reel-cinematic',
+      reelMode: true,
       aspectRatio: '9:16',
       durationSeconds: 6,
       generateAudio: false,
@@ -694,15 +735,20 @@ describe('MediaStudio', () => {
       },
     });
     const flowTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
-      t.textContent?.includes('Google Flow (Bild → Video)'),
+      t.textContent?.includes('Reel & Flow (2-Stufen)'),
     ) as HTMLButtonElement;
     flowTab.click();
     await settle(fixture);
 
     expect(el.textContent).toContain('Kein Google-Konto verbunden');
-    // Fallback models are still offered
+    // Explicitly select gemini to verify fallback modern Nano Banana models are offered
+    const kfProviderSelect = el.querySelector('#ms-flow-keyframe-provider') as HTMLSelectElement;
+    kfProviderSelect.value = 'gemini';
+    kfProviderSelect.dispatchEvent(new Event('change'));
+    await settle(fixture);
+
     const imgModelSelect = el.querySelector('#ms-flow-image-model') as HTMLSelectElement;
-    expect([...imgModelSelect.options].map((o) => o.value)).toContain('gemini-2.5-flash-image');
+    expect([...imgModelSelect.options].map((o) => o.value)).toContain('gemini-nano-banana-3');
 
     const imgPrompt = el.querySelector('#ms-flow-image-prompt') as HTMLTextAreaElement;
     imgPrompt.value = 'Test';
@@ -758,7 +804,10 @@ describe('MediaStudio', () => {
     const { fixture, el, requests, toast } = await setup({
       routes: {
         'POST /api/drafts/d1/media/generate': () =>
-          jsonResponse({ asset: readyImage({ id: 'img-quick', status: 'queued' }), jobId: 'q1' }, 202),
+          jsonResponse(
+            { asset: readyImage({ id: 'img-quick', status: 'queued' }), jobId: 'q1' },
+            202,
+          ),
       },
     });
     const mediaChangedSpy = vi.fn();
@@ -833,9 +882,7 @@ describe('MediaStudio', () => {
       const { fixture, el, toast } = await setup({ items: [failedAsset] });
       findButton(el, 'Protokoll kopieren').click();
       await settle(fixture);
-      expect(writeText).toHaveBeenCalledWith(
-        `[${NOW}] [error] failed: Quota überschritten`,
-      );
+      expect(writeText).toHaveBeenCalledWith(`[${NOW}] [error] failed: Quota überschritten`);
       expect(toast.success).toHaveBeenCalledWith('Protokoll kopiert');
 
       writeText.mockRejectedValueOnce(new Error('denied'));
@@ -880,7 +927,13 @@ describe('MediaStudio', () => {
     const items = [
       readyImage({ id: 'img-sel', altText: 'Ausgewählt', selected: true, sortOrder: 0 }),
       readyImage({ id: 'img-unsel', altText: 'Abgewählt', selected: false, sortOrder: 1 }),
-      readyImage({ id: 'img-pending', altText: 'Wartet', status: 'queued', selected: false, sortOrder: 2 }),
+      readyImage({
+        id: 'img-pending',
+        altText: 'Wartet',
+        status: 'queued',
+        selected: false,
+        sortOrder: 2,
+      }),
     ];
     const { el } = await setup({ items });
     expect(el.textContent).toContain(
@@ -1113,7 +1166,9 @@ describe('MediaStudio', () => {
     expect(live.getAttribute('aria-live')).toBe('polite');
     expect(live.getAttribute('aria-atomic')).toBe('true');
 
-    const checkbox = cards[0].querySelector('z-checkbox input[type="checkbox"]') as HTMLInputElement;
+    const checkbox = cards[0].querySelector(
+      'z-checkbox input[type="checkbox"]',
+    ) as HTMLInputElement;
     expect(checkbox.getAttribute('aria-label')).toBe('Für Post verwenden: Bild Titelbild');
 
     const toggleWrap = cards[0].querySelector('.ms-toggle-wrap') as HTMLElement;
@@ -1163,7 +1218,7 @@ describe('MediaStudio', () => {
     });
 
     const flowTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
-      t.textContent?.includes('Google Flow (Bild → Video)'),
+      t.textContent?.includes('Reel & Flow (2-Stufen)'),
     ) as HTMLButtonElement;
     flowTab.click();
     await settle(fixture);
@@ -1200,7 +1255,10 @@ describe('MediaStudio', () => {
         'POST /api/drafts/d1/media/prompt': () =>
           jsonResponse({ prompt: 'Drohnenflug über Stadt', durationSeconds: 25 }),
         'POST /api/drafts/d1/media/generate': () =>
-          jsonResponse({ asset: readyImage({ id: 'vid-c', kind: 'video', status: 'queued' }), jobId: 'j-c' }, 202),
+          jsonResponse(
+            { asset: readyImage({ id: 'vid-c', kind: 'video', status: 'queued' }), jobId: 'j-c' },
+            202,
+          ),
       },
     });
 
@@ -1229,7 +1287,7 @@ describe('MediaStudio', () => {
     const { fixture, el } = await setup();
 
     const flowTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
-      t.textContent?.includes('Google Flow (Bild → Video)'),
+      t.textContent?.includes('Reel & Flow (2-Stufen)'),
     ) as HTMLButtonElement;
     flowTab.click();
     await settle(fixture);
@@ -1247,7 +1305,13 @@ describe('MediaStudio', () => {
     const items = [
       readyImage({ id: 'img-a', altText: 'Erstes', sortOrder: 0 }),
       readyImage({ id: 'img-b', altText: 'Zweites', sortOrder: 1 }),
-      readyImage({ id: 'vid-run', kind: 'video', status: 'generating', selected: false, sortOrder: 2 }),
+      readyImage({
+        id: 'vid-run',
+        kind: 'video',
+        status: 'generating',
+        selected: false,
+        sortOrder: 2,
+      }),
     ];
     const { fixture, el } = await setup({
       items,
@@ -1374,7 +1438,8 @@ describe('MediaStudio', () => {
         }),
       ],
       routes: {
-        'PATCH /api/media/img-prompt': () => jsonResponse(readyImage({ id: 'img-prompt', prompt, altText: prompt })),
+        'PATCH /api/media/img-prompt': () =>
+          jsonResponse(readyImage({ id: 'img-prompt', prompt, altText: prompt })),
       },
     });
     const cards = [...el.querySelectorAll('.ms-card')];
@@ -1517,5 +1582,218 @@ describe('MediaStudio', () => {
     await settle(fixture);
     expect(el.querySelector('[data-testid="ms-lightbox"]')).toBeNull();
     expect(document.activeElement).toBe(el.querySelector('#ms-gallery-heading'));
+  });
+
+  it('shows optional Referenzbild select in Image mode and sends sourceAssetId on generate', async () => {
+    const { fixture, el, requests } = await setup({
+      items: [readyImage({ id: 'img-ref-1', altText: 'Stilvorlage' })],
+      routes: {
+        'POST /api/drafts/d1/media/generate': () =>
+          jsonResponse(
+            { asset: readyImage({ id: 'img-gen', status: 'queued' }), jobId: 'j-ref' },
+            202,
+          ),
+      },
+    });
+
+    const refSelect = el.querySelector('#ms-image-source-asset') as HTMLSelectElement;
+    expect(refSelect).not.toBeNull();
+    const label = el.querySelector('label[for="ms-image-source-asset"]');
+    expect(label?.textContent).toContain('Referenzbild (optional)');
+
+    refSelect.value = 'img-ref-1';
+    refSelect.dispatchEvent(new Event('change'));
+    const promptArea = el.querySelector('#ms-prompt') as HTMLTextAreaElement;
+    promptArea.value = 'Produktfoto im gleichen Stil';
+    promptArea.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Bild erzeugen').click();
+    await settle(fixture);
+
+    const genReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/generate',
+    );
+    expect(genReq).toBeTruthy();
+    expect(JSON.parse(String(genReq?.body))).toMatchObject({
+      kind: 'image',
+      prompt: 'Produktfoto im gleichen Stil',
+      sourceAssetId: 'img-ref-1',
+    });
+
+    // Verify select is hidden when no ready images exist
+    TestBed.resetTestingModule();
+    const empty = await setup({ items: [] });
+    expect(empty.el.querySelector('#ms-image-source-asset')).toBeNull();
+  });
+
+  it('sends selected visualPreset in params on POST /api/drafts/d1/media/generate', async () => {
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'POST /api/drafts/d1/media/generate': () =>
+          jsonResponse(
+            { asset: readyImage({ id: 'img-vp', status: 'queued' }), jobId: 'j-vp' },
+            202,
+          ),
+      },
+    });
+
+    const presetSelect = el.querySelector('#ms-visual-preset') as HTMLSelectElement;
+    expect(presetSelect).not.toBeNull();
+    expect(presetSelect.value).toBe('photorealistic');
+
+    presetSelect.value = 'editorial';
+    presetSelect.dispatchEvent(new Event('change'));
+
+    const promptArea = el.querySelector('#ms-prompt') as HTMLTextAreaElement;
+    promptArea.value = 'Architekturaufnahme im Morgenlicht';
+    promptArea.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Bild erzeugen').click();
+    await settle(fixture);
+
+    const genReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/generate',
+    );
+    expect(genReq).toBeTruthy();
+    expect(JSON.parse(String(genReq?.body))).toMatchObject({
+      kind: 'image',
+      params: { visualPreset: 'editorial' },
+    });
+  });
+
+  it('applies Video Reel (9:16, 6s) quick preset and sends reelMode in params', async () => {
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'POST /api/drafts/d1/media/generate': () =>
+          jsonResponse(
+            { asset: readyImage({ id: 'vid-reel', kind: 'video', status: 'queued' }), jobId: 'jr' },
+            202,
+          ),
+      },
+    });
+
+    const videoTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Video'),
+    ) as HTMLButtonElement;
+    videoTab.click();
+    await settle(fixture);
+
+    findButton(el, 'Reel (9:16, 6s)').click();
+    await settle(fixture);
+
+    expect((el.querySelector('#ms-aspect') as HTMLSelectElement).value).toBe('9:16');
+    expect((el.querySelector('#ms-duration') as HTMLInputElement).value).toBe('6');
+    expect((el.querySelector('#ms-visual-preset') as HTMLSelectElement).value).toBe(
+      'reel-cinematic',
+    );
+
+    const promptArea = el.querySelector('#ms-prompt') as HTMLTextAreaElement;
+    promptArea.value = 'Kamerafahrt durch ein modernes Café';
+    promptArea.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Video erzeugen').click();
+    await settle(fixture);
+
+    const genReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/generate',
+    );
+    expect(genReq).toBeTruthy();
+    expect(JSON.parse(String(genReq?.body))).toMatchObject({
+      kind: 'video',
+      aspectRatio: '9:16',
+      durationSeconds: 6,
+      params: { visualPreset: 'reel-cinematic', reelMode: true },
+    });
+  });
+
+  it('allows selecting antigravity as keyframeProvider in 2-stage Reel & Flow', async () => {
+    const capsWithAgy: MediaCapabilities = {
+      ...baseCaps,
+      providers: [
+        ...baseCaps.providers,
+        {
+          id: 'antigravity',
+          displayName: 'Antigravity (agy CLI)',
+          enabled: true,
+          configured: true,
+          authType: 'cli',
+          kinds: ['image'],
+          models: { image: ['auto', 'gemini-4-neon-high'] },
+          aspectRatios: ['9:16', '1:1', '16:9'],
+          maxDurationSeconds: 0,
+          supportsImageToVideo: false,
+          supportsVoices: false,
+          allowPrivate: false,
+        },
+      ],
+    };
+    const { fixture, el, requests } = await setup({
+      caps: capsWithAgy,
+      routes: {
+        'POST /api/drafts/d1/media/google-flow': () =>
+          jsonResponse(
+            {
+              keyframeAsset: readyImage({
+                id: 'img-agy-kf',
+                status: 'queued',
+                provider: 'antigravity',
+                model: 'gemini-4-neon-high',
+              }),
+              videoAsset: readyImage({
+                id: 'vid-agy-flow',
+                kind: 'video',
+                status: 'queued',
+                provider: 'gemini',
+                model: 'veo-3.1-generate-preview',
+                sourceAssetId: 'img-agy-kf',
+              }),
+              jobId: 'flow-agy-1',
+            },
+            202,
+          ),
+      },
+    });
+
+    const flowTab = [...el.querySelectorAll('[role="tab"]')].find((t) =>
+      t.textContent?.includes('Reel & Flow (2-Stufen)'),
+    ) as HTMLButtonElement;
+    flowTab.click();
+    await settle(fixture);
+
+    const kfSelect = el.querySelector('#ms-flow-keyframe-provider') as HTMLSelectElement;
+    expect([...kfSelect.options].map((o) => o.value)).toContain('antigravity');
+
+    kfSelect.value = 'antigravity';
+    kfSelect.dispatchEvent(new Event('change'));
+    await settle(fixture);
+
+    const imgModelSelect = el.querySelector('#ms-flow-image-model') as HTMLSelectElement;
+    expect([...imgModelSelect.options].map((o) => o.value)).toEqual(['auto', 'gemini-4-neon-high']);
+
+    const imgPrompt = el.querySelector('#ms-flow-image-prompt') as HTMLTextAreaElement;
+    imgPrompt.value = 'Photorealistic barista portrait';
+    imgPrompt.dispatchEvent(new Event('input'));
+
+    const vidPrompt = el.querySelector('#ms-flow-video-prompt') as HTMLTextAreaElement;
+    vidPrompt.value = 'Slow dolly in';
+    vidPrompt.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Google Flow starten (Nano Banana → Veo)').click();
+    await settle(fixture);
+
+    const flowReq = requests.find(
+      (r) => r.method === 'POST' && r.url === '/api/drafts/d1/media/google-flow',
+    );
+    expect(flowReq).toBeTruthy();
+    expect(JSON.parse(String(flowReq?.body))).toMatchObject({
+      keyframeProvider: 'antigravity',
+      reelMode: true,
+      aspectRatio: '9:16',
+      visualPreset: 'reel-cinematic',
+    });
   });
 });

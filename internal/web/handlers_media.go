@@ -41,7 +41,7 @@ const (
 	maxS3SecretKeyLen            = 512
 	maxS3SessionTokenLen         = 4096
 	maxMediaProviderIDLen        = 64
-	mediaProviderTestTimeout     = 15 * time.Second
+	mediaProviderTestTimeout     = 30 * time.Second
 	mediaLogSSEKeepalive         = 15 * time.Second
 	mediaLogSSEWriteTimeout      = 5 * time.Second
 
@@ -703,6 +703,10 @@ func (s *Server) putMediaProviderKey(w http.ResponseWriter, r *http.Request) {
 	if s.requireMedia(w, r) == nil {
 		return
 	}
+	if strings.TrimSpace(r.PathValue("id")) == "antigravity" {
+		writeErr(w, http.StatusBadRequest, "invalid_provider", "Antigravity (agy) nutzt die CLI-Anmeldung unter LLM statt eines API-Schlüssels.", nil)
+		return
+	}
 	id, err := s.mediaProviderID(r)
 	if err != nil {
 		s.fail(w, r, err)
@@ -731,6 +735,10 @@ func (s *Server) putMediaProviderKey(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteMediaProviderKey(w http.ResponseWriter, r *http.Request) {
 	if s.requireMedia(w, r) == nil {
+		return
+	}
+	if strings.TrimSpace(r.PathValue("id")) == "antigravity" {
+		writeErr(w, http.StatusBadRequest, "invalid_provider", "Antigravity (agy) nutzt die CLI-Anmeldung unter LLM statt eines API-Schlüssels.", nil)
 		return
 	}
 	id, err := s.mediaProviderID(r)

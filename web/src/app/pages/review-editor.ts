@@ -41,9 +41,11 @@ import {
   statusOf,
 } from '../core/format';
 import {
+  CommunityVoucher,
   DiscordAccountSettings,
   DiscordBotStatus,
   DiscordChannelType,
+  DiscordPostOptions,
   DraftListItem,
   DraftPatch,
   DraftStatus,
@@ -65,11 +67,23 @@ import { TextDialog, TextDialogData } from '../shared/text-dialog';
 import { discordAccountMeta } from './account-setup';
 import { ScheduleDialog, ScheduleDialogData } from './schedule-dialog';
 
+interface DiscordOptionsModel {
+  useEmbed: boolean | undefined;
+  ctaLabel: string | undefined;
+  threadTitle: string;
+  forumTagIds: string[] | undefined;
+  autoReactions: string[];
+  voucherSlug: string;
+  showHelpButton: boolean;
+  showFeedbackButton: boolean;
+}
+
 interface EditorModel {
   text: string;
   hashtags: string;
   linkUrl: string;
   accountId: string;
+  discord: DiscordOptionsModel;
 }
 
 /** One variant in the side-by-side comparison. */
@@ -464,16 +478,25 @@ interface VariantView {
                 [channelType]="discordChannelType()"
                 [guildName]="discordSettings().guildName || ''"
                 [isBotAccount]="discordIsBot()"
+                [availableVouchers]="communityVouchers()"
                 [useEmbed]="discordUseEmbed()"
                 [autoCrosspost]="discordSettings().autoCrosspost ?? false"
                 [autoThread]="discordSettings().autoThread ?? false"
                 [ctaLabel]="discordCtaLabel()"
                 [threadTitle]="discordThreadTitle()"
                 [selectedTagIds]="discordSelectedTagIds()"
-                (useEmbedChange)="discordUseEmbed.set($event)"
-                (ctaLabelChange)="discordCtaLabel.set($event)"
-                (threadTitleChange)="discordThreadTitle.set($event)"
-                (selectedTagIdsChange)="discordSelectedTagIds.set($event)"
+                [autoReactions]="discordAutoReactions()"
+                [voucherSlug]="discordVoucherSlug()"
+                [showHelpButton]="discordShowHelpButton()"
+                [showFeedbackButton]="discordShowFeedbackButton()"
+                (useEmbedChange)="updateDiscord({ useEmbed: $event })"
+                (ctaLabelChange)="updateDiscord({ ctaLabel: $event })"
+                (threadTitleChange)="updateDiscord({ threadTitle: $event })"
+                (selectedTagIdsChange)="updateDiscord({ forumTagIds: $event })"
+                (autoReactionsChange)="updateDiscord({ autoReactions: $event })"
+                (voucherSlugChange)="updateDiscord({ voucherSlug: $event })"
+                (showHelpButtonChange)="updateDiscord({ showHelpButton: $event })"
+                (showFeedbackButtonChange)="updateDiscord({ showFeedbackButton: $event })"
               />
             } @else {
               <app-platform-preview
@@ -693,6 +716,23 @@ export class ReviewEditorPage {
       }
     },
   });
+  private readonly communityVouchersRes = resource({
+    params: () => {
+      const d = resourceValue(this.detail)?.draft;
+      return d?.platform === 'discord' ? d.id : undefined;
+    },
+    loader: async ({ abortSignal }): Promise<CommunityVoucher[]> => {
+      try {
+        const res = await this.api.communityVouchers(true, abortSignal);
+        return Array.isArray(res) ? res : [];
+      } catch (e) {
+        if (abortSignal.aborted || isAbortError(e)) {
+          throw e;
+        }
+        return [];
+      }
+    },
+  });
 
   protected readonly draftMedia = computed<MediaAsset[]>(() => {
     const d = resourceValue(this.detail)?.draft;
@@ -750,46 +790,34 @@ export class ReviewEditorPage {
     const bot = resourceValue(this.discordBotStatusRes)?.botUser;
     return this.discordIsBot() ? (bot?.avatarUrl || st.avatarUrl) : st.avatarUrl;
   });
-  protected readonly discordUseEmbed = linkedSignal({
-    source: () => ({
-      draftId: resourceValue(this.detail)?.draft.id,
-      useEmbed: this.discordSettings().useEmbed,
-    }),
-    computation: ({ useEmbed }) => useEmbed ?? true,
+  protected readonly communityVouchers = computed<CommunityVoucher[]>(() => {
+    if (this.communityVouchersRes.error()) {
+      return [];
+    }
+    return resourceValue(this.communityVouchersRes) ?? [];
   });
-  protected readonly discordCtaLabel = linkedSignal({
-    source: () => ({
-      draftId: resourceValue(this.detail)?.draft.id,
-      ctaLabel: this.discordSettings().ctaLabel,
-    }),
-    computation: ({ ctaLabel }) => ctaLabel ?? '',
-  });
-  protected readonly discordThreadTitle = linkedSignal({
-    source: () => resourceValue(this.detail)?.draft.id,
-    computation: () => '',
-  });
-  protected readonly discordSelectedTagIds = linkedSignal({
-    source: () => ({
-      draftId: resourceValue(this.detail)?.draft.id,
-      forumTagIds: this.discordSettings().forumTagIds,
-    }),
-    computation: ({ forumTagIds }) => forumTagIds ?? [],
-  });
+  protected readonly discordUseEmbed = computed(
+    () => this.model().discord.useEmbed ?? this.discordSettings().useEmbed ?? true,
+  );
+  protected readonly discordCtaLabel = computed(
+    () => this.model().discord.ctaLabel ?? this.discordSettings().ctaLabel ?? '',
+  );
+  protected readonly discordThreadTitle = computed(() => this.model().discord.threadTitle);
+  protected readonly discordSelectedTagIds = computed(
+    () => this.model().discord.forumTagIds ?? this.discordSettings().forumTagIds ?? [],
+  );
+  protected readonly discordAutoReactions = computed(() => this.model().discord.autoReactions);
+  protected readonly discordVoucherSlug = computed(() => this.model().discord.voucherSlug);
+  protected readonly discordShowHelpButton = computed(() => this.model().discord.showHelpButton);
+  protected readonly discordShowFeedbackButton = computed(
+    () => this.model().discord.showFeedbackButton,
+  );
 
   protected readonly model = linkedSignal<EditorModel>(() =>
     toModel(resourceValue(this.detail)?.draft),
   );
   private readonly original = computed(() => toModel(resourceValue(this.detail)?.draft));
-  protected readonly dirty = computed(() => {
-    const a = this.model();
-    const b = this.original();
-    return (
-      a.text !== b.text ||
-      a.hashtags !== b.hashtags ||
-      a.linkUrl !== b.linkUrl ||
-      a.accountId !== b.accountId
-    );
-  });
+  protected readonly dirty = computed(() => !modelsEqual(this.model(), this.original()));
   protected readonly hasUnsavedChanges = computed(() => this.dirty() && this.canEdit());
   protected readonly approveDisabledReason = computed(() => {
     const ids: string[] = [];
@@ -985,8 +1013,20 @@ export class ReviewEditorPage {
     }
   }
 
-  protected update(field: keyof EditorModel, value: string): void {
+  protected update(field: Exclude<keyof EditorModel, 'discord'>, value: string): void {
     this.model.update((m) => ({ ...m, [field]: value }));
+  }
+
+  protected updateDiscord(patch: Partial<DiscordOptionsModel>): void {
+    this.model.update((m) => ({
+      ...m,
+      discord: {
+        ...m.discord,
+        ...patch,
+        ...(patch.forumTagIds !== undefined ? { forumTagIds: [...patch.forumTagIds] } : {}),
+        ...(patch.autoReactions !== undefined ? { autoReactions: [...patch.autoReactions] } : {}),
+      },
+    }));
   }
 
   protected discard(): void {
@@ -1094,6 +1134,14 @@ export class ReviewEditorPage {
     if (accountChanged) {
       patch.accountId = m.accountId;
     }
+    if (draft?.platform === 'discord') {
+      const existingOptions =
+        draft.options && typeof draft.options === 'object' ? draft.options : {};
+      patch.options = {
+        ...existingOptions,
+        discord: this.toDiscordOptionsPayload(m.discord),
+      };
+    }
     const focusedOnButton = document.activeElement?.tagName === 'BUTTON';
     this.errorAnnouncement.set('');
     this.saving.set(true);
@@ -1103,11 +1151,7 @@ export class ReviewEditorPage {
         return;
       }
       const current = this.model();
-      const editedInFlight =
-        current.text !== m.text ||
-        current.hashtags !== m.hashtags ||
-        current.linkUrl !== m.linkUrl ||
-        current.accountId !== m.accountId;
+      const editedInFlight = !modelsEqual(current, m);
       const existing = resourceValue(this.detail);
       if (existing) {
         this.detail.set({ ...existing, draft: saved });
@@ -1569,9 +1613,80 @@ export class ReviewEditorPage {
     }
   }
 
+  private toDiscordOptionsPayload(d: DiscordOptionsModel): DiscordPostOptions {
+    const st = this.discordSettings();
+    return {
+      useEmbed: d.useEmbed ?? st.useEmbed ?? true,
+      ctaLabel: d.ctaLabel ?? st.ctaLabel ?? '',
+      threadTitle: d.threadTitle,
+      forumTagIds: [...(d.forumTagIds ?? st.forumTagIds ?? [])],
+      autoReactions: [...d.autoReactions],
+      voucherSlug: d.voucherSlug,
+      showHelpButton: d.showHelpButton,
+      showFeedbackButton: d.showFeedbackButton,
+    };
+  }
+
   private textDialog(data: TextDialogData) {
     return this.dialog.open<string, TextDialogData, TextDialog>(TextDialog, { data }).closed;
   }
+}
+
+function readDiscordOptions(draft: PlatformDraft | undefined): DiscordOptionsModel {
+  const rawOptions = draft?.options;
+  const rawDiscord =
+    rawOptions && typeof rawOptions === 'object' && 'discord' in rawOptions
+      ? (rawOptions as { discord?: unknown }).discord
+      : undefined;
+  const discord =
+    rawDiscord && typeof rawDiscord === 'object'
+      ? (rawDiscord as DiscordPostOptions)
+      : undefined;
+  return {
+    useEmbed: typeof discord?.useEmbed === 'boolean' ? discord.useEmbed : undefined,
+    ctaLabel: typeof discord?.ctaLabel === 'string' ? discord.ctaLabel : undefined,
+    threadTitle: typeof discord?.threadTitle === 'string' ? discord.threadTitle : '',
+    forumTagIds: Array.isArray(discord?.forumTagIds) ? [...discord.forumTagIds] : undefined,
+    autoReactions: Array.isArray(discord?.autoReactions) ? [...discord.autoReactions] : [],
+    voucherSlug: typeof discord?.voucherSlug === 'string' ? discord.voucherSlug : '',
+    showHelpButton: discord?.showHelpButton === true,
+    showFeedbackButton: discord?.showFeedbackButton === true,
+  };
+}
+
+function stringArraysEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b || a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function modelsEqual(a: EditorModel, b: EditorModel): boolean {
+  return (
+    a.text === b.text &&
+    a.hashtags === b.hashtags &&
+    a.linkUrl === b.linkUrl &&
+    a.accountId === b.accountId &&
+    a.discord.useEmbed === b.discord.useEmbed &&
+    a.discord.ctaLabel === b.discord.ctaLabel &&
+    a.discord.threadTitle === b.discord.threadTitle &&
+    stringArraysEqual(a.discord.forumTagIds, b.discord.forumTagIds) &&
+    stringArraysEqual(a.discord.autoReactions, b.discord.autoReactions) &&
+    a.discord.voucherSlug === b.discord.voucherSlug &&
+    a.discord.showHelpButton === b.discord.showHelpButton &&
+    a.discord.showFeedbackButton === b.discord.showFeedbackButton
+  );
 }
 
 function toModel(draft: PlatformDraft | undefined): EditorModel {
@@ -1580,6 +1695,7 @@ function toModel(draft: PlatformDraft | undefined): EditorModel {
     hashtags: (draft?.hashtags ?? []).join(', '),
     linkUrl: draft?.linkUrl ?? '',
     accountId: draft?.accountId ?? '',
+    discord: readDiscordOptions(draft),
   };
 }
 

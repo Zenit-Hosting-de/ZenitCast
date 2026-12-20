@@ -3,8 +3,8 @@
     "openart": {
       "enabled": false,
       "baseUrl": "https://api.openart.ai/v1",
-      "defaultImageModel": "",
-      "defaultVideoModel": "",
+      "defaultImageModel": "flux-3-pro",
+      "defaultVideoModel": "kling-4.5-preview",
       "defaultAudioModel": "",
       "defaultVoiceId": "",
       "timeoutSeconds": 300,
@@ -13,7 +13,7 @@
     "gemini": {
       "enabled": false,
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
-      "defaultImageModel": "gemini-2.5-flash-image",
+      "defaultImageModel": "gemini-nano-banana-3",
       "defaultVideoModel": "veo-3.1-generate-preview",
       "defaultAudioModel": "",
       "defaultVoiceId": "",
@@ -22,12 +22,18 @@
       "timeoutSeconds": 300,
       "allowPrivate": false
     },
+    "antigravity": {
+      "enabled": false,
+      "defaultImageModel": "auto",
+      "timeoutSeconds": 240,
+      "allowPrivate": false
+    },
     "openai": {
       "enabled": false,
       "baseUrl": "https://api.openai.com/v1",
-      "defaultImageModel": "",
+      "defaultImageModel": "gpt-image-2.6-sunburst",
       "defaultVideoModel": "",
-      "defaultAudioModel": "",
+      "defaultAudioModel": "gpt-realtime-2.1-mini",
       "defaultVoiceId": "",
       "timeoutSeconds": 180,
       "allowPrivate": false
@@ -35,7 +41,7 @@
     "elevenlabs": {
       "enabled": false,
       "baseUrl": "https://api.elevenlabs.io/v1",
-      "defaultAudioModel": "",
+      "defaultAudioModel": "eleven_v3",
       "defaultVoiceId": "",
       "timeoutSeconds": 120,
       "allowPrivate": false
@@ -53,7 +59,7 @@
   },
   "mcpServers": [],
   "routing": {
-    "image": ["gemini", "openai", "openart"],
+    "image": ["gemini", "antigravity", "openai", "openart"],
     "video": ["gemini", "openart", "openai"],
     "imageToVideo": ["openart", "gemini"],
     "audioTts": ["elevenlabs", "openai"],

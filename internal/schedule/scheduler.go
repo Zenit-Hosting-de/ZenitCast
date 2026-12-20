@@ -474,7 +474,7 @@ func (s *Service) process(ctx context.Context, e domain.ScheduleEntry, recoverin
 	// Run waits for it (bounded by PublishTimeout).
 	pctx, cancel := context.WithTimeout(dbctx, s.cfg.PublishTimeout)
 	pctx = publish.WithAttempt(pctx, attempt)
-	pc := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL}
+	pc := publish.PostContent{Text: d.Text, Hashtags: d.Hashtags, LinkURL: d.LinkURL, PlatformOptions: d.Options}
 	if s.cfg.MediaLoader != nil && len(d.Media) > 0 {
 		attachments, merr := s.cfg.MediaLoader(pctx, d.ID)
 		if merr != nil {

@@ -645,7 +645,7 @@ func TestMediaLogsEndpoint(t *testing.T) {
 				Source:   domain.MediaSourceAI,
 				Stage:    "generating",
 				Provider: "gemini",
-				Model:    "gemini-2.5-flash-image",
+				Model:    "gemini-nano-banana-3",
 				Events: []domain.MediaProgressEvent{
 					{Stage: "queued", Level: "info", Message: "Eingereiht"},
 					{Stage: "generating", Level: "info", Message: "Anfrage gesendet"},
@@ -850,7 +850,7 @@ func TestMediaProviderTestEndpoint(t *testing.T) {
 			AuthMode:  "api_key",
 			LatencyMS: 42,
 			Message:   "Verbindung erfolgreich",
-			Models:    []string{"gpt-image-1"},
+			Models:    []string{"gpt-image-2.6-sunburst"},
 		},
 	}
 	s := newTestMediaServer(fake)
@@ -894,7 +894,7 @@ func TestMediaProviderTestEndpoint(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Provider != "openai" || !got.OK || got.AuthMode != "api_key" || got.LatencyMS != 42 || got.Message != "Verbindung erfolgreich" || len(got.Models) != 1 || got.Models[0] != "gpt-image-1" {
+	if got.Provider != "openai" || !got.OK || got.AuthMode != "api_key" || got.LatencyMS != 42 || got.Message != "Verbindung erfolgreich" || len(got.Models) != 1 || got.Models[0] != "gpt-image-2.6-sunburst" {
 		t.Fatalf("unexpected test result: %+v", got)
 	}
 }
@@ -1009,5 +1009,40 @@ func TestIsDisallowedMCPEnvKeyExpanded(t *testing.T) {
 		if isDisallowedMCPEnvKey(k) {
 			t.Errorf("isDisallowedMCPEnvKey(%q) = true, want false", k)
 		}
+	}
+}
+
+func TestMediaProviderKeyRejectsAntigravity(t *testing.T) {
+	s := newTestMediaServer(&fakeMediaService{})
+
+	for _, tc := range []struct {
+		method string
+		body   io.Reader
+	}{
+		{http.MethodPut, strings.NewReader(`{"apiKey":"sk-should-be-rejected"}`)},
+		{http.MethodDelete, nil},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			s.mux.ServeHTTP(rec, reqWithRole(tc.method, "/api/media/providers/antigravity/key", tc.body, domain.RoleAdmin))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s antigravity key = %d %s, want 400", tc.method, rec.Code, rec.Body.String())
+			}
+			var body struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode error body: %v (%s)", err, rec.Body.String())
+			}
+			if body.Error.Code != "invalid_provider" {
+				t.Fatalf("error code = %q, want invalid_provider", body.Error.Code)
+			}
+			if !strings.Contains(body.Error.Message, "Antigravity (agy)") {
+				t.Fatalf("unexpected error message: %q", body.Error.Message)
+			}
+		})
 	}
 }

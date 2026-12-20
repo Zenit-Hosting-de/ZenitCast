@@ -51,8 +51,8 @@ func (p *OpenArt) Capabilities() Capabilities {
 		DisplayName: p.DisplayName(),
 		Kinds:       []string{KindImage, KindVideo},
 		Models: map[string][]string{
-			KindImage: {"flux-1.1-pro", "sdxl", "photorealistic"},
-			KindVideo: {"kling-1.6", "runway-gen3", "minimax-video-01"},
+			KindImage: {"flux-3-pro", "kling-image-4.0", "nano-banana-3"},
+			KindVideo: {"kling-4.5-preview", "kling-4.0", "flux-3.1-video", "seedance-2.6"},
 		},
 		AspectRatios:         []string{"1:1", "4:5", "5:4", "16:9", "9:16", "4:3", "3:4"},
 		MaxDurationSeconds:   10,
@@ -86,22 +86,25 @@ func (p *OpenArt) GenerateImage(ctx context.Context, req ImageRequest) (Output, 
 		model = strings.TrimSpace(p.cfg.DefaultImageModel)
 	}
 	if model == "" {
-		model = "flux-1.1-pro"
+		model = "flux-3-pro"
 	}
+	model = UpgradeLegacyModel(p.ID(), KindImage, model)
+	prompt, neg := EnhanceImagePrompt(req.Prompt, req.NegativePrompt, req.AspectRatio, ExtractVisualPreset(req.Params))
+	strippedParams := StripInternalParams(req.Params)
 	w, h := aspectRatioToDimensions(req.AspectRatio, req.Width, req.Height)
 	payload := map[string]any{
 		"model":  model,
-		"prompt": req.Prompt,
+		"prompt": prompt,
 		"width":  w,
 		"height": h,
 	}
-	if req.NegativePrompt != "" {
-		payload["negative_prompt"] = req.NegativePrompt
+	if neg != "" {
+		payload["negative_prompt"] = neg
 	}
 	if req.AspectRatio != "" {
 		payload["aspect_ratio"] = req.AspectRatio
 	}
-	for k, v := range req.Params {
+	for k, v := range strippedParams {
 		payload[k] = v
 	}
 
@@ -143,19 +146,28 @@ func (p *OpenArt) GenerateVideo(ctx context.Context, req VideoRequest) (Output, 
 		model = strings.TrimSpace(p.cfg.DefaultVideoModel)
 	}
 	if model == "" {
-		model = "kling-1.6"
+		model = "kling-4.5-preview"
 	}
+	model = UpgradeLegacyModel(p.ID(), KindVideo, model)
+	prompt, neg := EnhanceVideoPrompt(
+		req.Prompt,
+		req.NegativePrompt,
+		req.AspectRatio,
+		ExtractVisualPreset(req.Params),
+		ExtractReelMode(req.Params),
+	)
+	strippedParams := StripInternalParams(req.Params)
 	duration := req.DurationSeconds
 	if duration <= 0 {
 		duration = 5
 	}
 	payload := map[string]any{
 		"model":    model,
-		"prompt":   req.Prompt,
+		"prompt":   prompt,
 		"duration": duration,
 	}
-	if req.NegativePrompt != "" {
-		payload["negative_prompt"] = req.NegativePrompt
+	if neg != "" {
+		payload["negative_prompt"] = neg
 	}
 	if req.AspectRatio != "" {
 		payload["aspect_ratio"] = req.AspectRatio
@@ -170,7 +182,7 @@ func (p *OpenArt) GenerateVideo(ctx context.Context, req VideoRequest) (Output, 
 		}
 		payload["image_url"] = "data:" + srcMIME + ";base64," + base64.StdEncoding.EncodeToString(req.SourceImage)
 	}
-	for k, v := range req.Params {
+	for k, v := range strippedParams {
 		payload[k] = v
 	}
 

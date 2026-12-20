@@ -20,6 +20,7 @@ import (
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/crypto"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs/jobstest"
+	"github.com/Zenit-Hosting-de/ZenitCast/internal/media"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/media/provider"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish/meta"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/settings"
@@ -657,5 +658,90 @@ func TestStyleImportVisionAndV2Fields(t *testing.T) {
 	saved := cfg.Media().BrandStyle
 	if saved == nil || saved.LayoutPattern != style.profile.LayoutPattern || saved.VisionProvider != "gemini" || saved.ImageCount != 5 {
 		t.Fatalf("v2 fields not persisted: %+v", saved)
+	}
+}
+
+func TestSetupGuideAntigravityCLI(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		enabled        bool
+		configured     bool
+		wantConfigured bool
+		wantStepStatus string
+	}{
+		{
+			name:           "enabled and configured",
+			enabled:        true,
+			configured:     true,
+			wantConfigured: true,
+			wantStepStatus: "ready",
+		},
+		{
+			name:           "enabled but not configured",
+			enabled:        true,
+			configured:     false,
+			wantConfigured: false,
+			wantStepStatus: "action_needed",
+		},
+		{
+			name:           "configured but disabled",
+			enabled:        false,
+			configured:     true,
+			wantConfigured: false,
+			wantStepStatus: "action_needed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeMedia := &fakeMediaService{
+				caps: media.CapabilitiesResponse{
+					Providers: []domain.MediaProviderInfo{
+						{
+							ID:         "antigravity",
+							Enabled:    tc.enabled,
+							Configured: tc.configured,
+							AuthType:   "cli",
+						},
+					},
+				},
+			}
+			s := newTestStudioServer(nil, nil, nil, nil, func(o *Options) {
+				o.Media = fakeMedia
+			})
+			rec := httptest.NewRecorder()
+			s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/media/setup-guide", nil, domain.RoleReviewer))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("setup-guide = %d %s, want 200", rec.Code, rec.Body.String())
+			}
+			var guide domain.SetupGuideResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &guide); err != nil {
+				t.Fatalf("decode guide: %v", err)
+			}
+			var found *domain.BackendDataRequirement
+			for i := range guide.Requirements {
+				if guide.Requirements[i].ID == "antigravity_cli" {
+					found = &guide.Requirements[i]
+					break
+				}
+			}
+			if found == nil {
+				t.Fatal("missing antigravity_cli requirement in setup guide")
+			}
+			if found.Category != "providers_mcp" || found.Source != "cli" || found.Required || found.Configured != tc.wantConfigured {
+				t.Fatalf("unexpected antigravity_cli requirement: %+v", *found)
+			}
+			var googleStep *domain.SetupGuideStep
+			for i := range guide.Steps {
+				if guide.Steps[i].ID == "google" {
+					googleStep = &guide.Steps[i]
+					break
+				}
+			}
+			if googleStep == nil {
+				t.Fatal("missing google step in setup guide")
+			}
+			if googleStep.Status != tc.wantStepStatus {
+				t.Fatalf("google step status = %q, want %q", googleStep.Status, tc.wantStepStatus)
+			}
+		})
 	}
 }

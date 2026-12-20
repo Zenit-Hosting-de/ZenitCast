@@ -1,7 +1,9 @@
 package jobs_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"sync"
 	"testing"
@@ -463,5 +465,153 @@ func TestDeferredMessageStoresCalls(t *testing.T) {
 	must(t, err)
 	if len(calls) != 1 || calls[0].Status != domain.CallLimit || calls[0].StderrExcerpt != "usage limit reached" {
 		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+func TestMediaImageJSONRoundTrip(t *testing.T) {
+	srcBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
+	outBytes := []byte("generated-image-payload")
+	sentAt := time.Date(2026, 12, 20, 15, 45, 0, 0, time.UTC)
+
+	cmd := jobs.Command{
+		ID:      "cmd-1",
+		Type:    jobs.CmdMediaImage,
+		Adapter: "agy",
+		MediaImage: &jobs.MediaImageCommand{
+			Prompt:         "a calm podcast studio at dusk",
+			NegativePrompt: "blurry text",
+			Model:          "gemini-nano-banana-3",
+			AspectRatio:    "16:9",
+			Width:          1280,
+			Height:         720,
+			SourceImage:    srcBytes,
+			SourceMIME:     "image/png",
+			TimeoutSeconds: 90,
+		},
+		SentAt: sentAt,
+	}
+	rawCmd, err := json.Marshal(cmd)
+	if err != nil {
+		t.Fatalf("marshal cmd: %v", err)
+	}
+	var cmdMap map[string]any
+	if err := json.Unmarshal(rawCmd, &cmdMap); err != nil {
+		t.Fatalf("unmarshal cmd map: %v", err)
+	}
+	if cmdMap["type"] != "media_image" {
+		t.Fatalf("type = %v, want media_image", cmdMap["type"])
+	}
+	miMap, ok := cmdMap["mediaImage"].(map[string]any)
+	if !ok {
+		t.Fatalf("mediaImage missing or wrong type: %T", cmdMap["mediaImage"])
+	}
+	if got := miMap["sourceImage"]; got != base64.StdEncoding.EncodeToString(srcBytes) {
+		t.Fatalf("sourceImage = %v, want base64 %q", got, base64.StdEncoding.EncodeToString(srcBytes))
+	}
+	var gotCmd jobs.Command
+	if err := json.Unmarshal(rawCmd, &gotCmd); err != nil {
+		t.Fatalf("unmarshal cmd: %v", err)
+	}
+	if gotCmd.Type != jobs.CmdMediaImage || gotCmd.MediaImage == nil ||
+		gotCmd.MediaImage.Prompt != cmd.MediaImage.Prompt ||
+		gotCmd.MediaImage.NegativePrompt != cmd.MediaImage.NegativePrompt ||
+		gotCmd.MediaImage.Model != cmd.MediaImage.Model ||
+		gotCmd.MediaImage.AspectRatio != cmd.MediaImage.AspectRatio ||
+		gotCmd.MediaImage.Width != cmd.MediaImage.Width ||
+		gotCmd.MediaImage.Height != cmd.MediaImage.Height ||
+		!bytes.Equal(gotCmd.MediaImage.SourceImage, srcBytes) ||
+		gotCmd.MediaImage.SourceMIME != cmd.MediaImage.SourceMIME ||
+		gotCmd.MediaImage.TimeoutSeconds != cmd.MediaImage.TimeoutSeconds ||
+		!gotCmd.SentAt.Equal(sentAt) {
+		t.Fatalf("round-tripped cmd mismatch: %+v", gotCmd)
+	}
+
+	reply := jobs.Reply{
+		OK: true,
+		MediaImage: &jobs.MediaImageReply{
+			Data:      outBytes,
+			MIMEType:  "image/webp",
+			Width:     1280,
+			Height:    720,
+			Model:     "gemini-nano-banana-3",
+			CostHint:  "low",
+			ErrorKind: "rate_limited",
+		},
+	}
+	rawReply, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatalf("marshal reply: %v", err)
+	}
+	var replyMap map[string]any
+	if err := json.Unmarshal(rawReply, &replyMap); err != nil {
+		t.Fatalf("unmarshal reply map: %v", err)
+	}
+	mrMap, ok := replyMap["mediaImage"].(map[string]any)
+	if !ok {
+		t.Fatalf("reply mediaImage missing or wrong type: %T", replyMap["mediaImage"])
+	}
+	if got := mrMap["data"]; got != base64.StdEncoding.EncodeToString(outBytes) {
+		t.Fatalf("reply data = %v, want base64 %q", got, base64.StdEncoding.EncodeToString(outBytes))
+	}
+	var gotReply jobs.Reply
+	if err := json.Unmarshal(rawReply, &gotReply); err != nil {
+		t.Fatalf("unmarshal reply: %v", err)
+	}
+	if !gotReply.OK || gotReply.MediaImage == nil ||
+		!bytes.Equal(gotReply.MediaImage.Data, outBytes) ||
+		gotReply.MediaImage.MIMEType != reply.MediaImage.MIMEType ||
+		gotReply.MediaImage.Width != reply.MediaImage.Width ||
+		gotReply.MediaImage.Height != reply.MediaImage.Height ||
+		gotReply.MediaImage.Model != reply.MediaImage.Model ||
+		gotReply.MediaImage.CostHint != reply.MediaImage.CostHint ||
+		gotReply.MediaImage.ErrorKind != reply.MediaImage.ErrorKind {
+		t.Fatalf("round-tripped reply mismatch: %+v", gotReply)
+	}
+
+	// Verify omitempty on minimal structs.
+	minCmdRaw, err := json.Marshal(jobs.Command{
+		ID:         "cmd-min",
+		Type:       jobs.CmdMediaImage,
+		MediaImage: &jobs.MediaImageCommand{Prompt: "minimal"},
+	})
+	if err != nil {
+		t.Fatalf("marshal min cmd: %v", err)
+	}
+	var minCmdMap map[string]any
+	if err := json.Unmarshal(minCmdRaw, &minCmdMap); err != nil {
+		t.Fatalf("unmarshal min cmd map: %v", err)
+	}
+	minMI := minCmdMap["mediaImage"].(map[string]any)
+	for _, k := range []string{"negativePrompt", "model", "aspectRatio", "width", "height", "sourceImage", "sourceMime", "timeoutSeconds"} {
+		if _, present := minMI[k]; present {
+			t.Fatalf("expected %q to be omitted from minimal MediaImageCommand: %s", k, minCmdRaw)
+		}
+	}
+
+	minReplyRaw, err := json.Marshal(jobs.Reply{OK: true})
+	if err != nil {
+		t.Fatalf("marshal min reply: %v", err)
+	}
+	var minReplyMap map[string]any
+	if err := json.Unmarshal(minReplyRaw, &minReplyMap); err != nil {
+		t.Fatalf("unmarshal min reply map: %v", err)
+	}
+	if _, present := minReplyMap["mediaImage"]; present {
+		t.Fatalf("expected mediaImage to be omitted from Reply: %s", minReplyRaw)
+	}
+
+	emptyMIReplyRaw, err := json.Marshal(jobs.Reply{OK: false, MediaImage: &jobs.MediaImageReply{}})
+	if err != nil {
+		t.Fatalf("marshal empty mediaImage reply: %v", err)
+	}
+	var emptyMIReplyMap map[string]any
+	if err := json.Unmarshal(emptyMIReplyRaw, &emptyMIReplyMap); err != nil {
+		t.Fatalf("unmarshal empty mediaImage reply map: %v", err)
+	}
+	emptyMR := emptyMIReplyMap["mediaImage"].(map[string]any)
+	for _, k := range []string{"data", "mimeType", "width", "height", "model", "costHint", "errorKind"} {
+		if _, present := emptyMR[k]; present {
+			t.Fatalf("expected %q to be omitted from empty MediaImageReply: %s", k, emptyMIReplyRaw)
+		}
 	}
 }

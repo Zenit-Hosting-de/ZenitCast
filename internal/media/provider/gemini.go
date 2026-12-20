@@ -23,6 +23,8 @@ const (
 	DefaultGeminiBaseURL = "https://generativelanguage.googleapis.com"
 	// DefaultGCPLocation is the default Vertex AI region for OAuth routing.
 	DefaultGCPLocation = "us-central1"
+	// DefaultGeminiImageModel is the default Nano Banana / Gemini image generation model.
+	DefaultGeminiImageModel = "gemini-nano-banana-3"
 	// DefaultVeoModel is the default Veo model for video generation.
 	DefaultVeoModel = "veo-3.1-generate-preview"
 
@@ -30,8 +32,8 @@ const (
 	maxTestModels         = 20
 )
 
-// Gemini implements Google Flow (Nano Banana / Imagen image generation and
-// Veo 2/3/3.1 text-to-video / image-to-video generation) over either the
+// Gemini implements Google Flow (Nano Banana / Gemini image generation and
+// Veo 3.1 / Gemini Omni video generation) over either the
 // Gemini API or Vertex AI OAuth.
 type Gemini struct {
 	cfg    ProviderConfig
@@ -90,18 +92,19 @@ func (p *Gemini) Capabilities() Capabilities {
 		Kinds:       []string{KindImage, KindVideo},
 		Models: map[string][]string{
 			KindImage: {
-				"gemini-2.5-flash-image",
-				"gemini-3-pro-image-preview",
 				"gemini-nano-banana-3",
-				"imagen-3.0-generate-002",
+				"gemini-3-pro-image",
+				"gemini-3.1-flash-image",
+				"gemini-nano-banana-2.1",
 			},
 			KindVideo: {
 				"veo-3.1-generate-preview",
-				"veo-3.0-generate-001",
-				"veo-2.0-generate-001",
+				"veo-3.1-fast-generate-preview",
+				"veo-3.1-lite-generate-preview",
+				"gemini-omni-1.2-flash",
 			},
 		},
-		AspectRatios:         []string{"1:1", "4:3", "3:4", "16:9", "9:16"},
+		AspectRatios:         []string{"9:16", "4:5", "1:1", "16:9", "4:3", "3:4"},
 		MaxDurationSeconds:   8,
 		SupportsImageToVideo: true,
 		SupportsVoices:       false,
@@ -302,7 +305,7 @@ func (p *Gemini) TestConnection(ctx context.Context) (authMode string, models []
 }
 
 // GenerateImage generates an image via Nano Banana / Gemini (`:generateContent`)
-// or Imagen (`:predict`) depending on the selected model name.
+// or a custom non-Gemini `:predict` model depending on the selected model name.
 func (p *Gemini) GenerateImage(ctx context.Context, req ImageRequest) (Output, error) {
 	target, err := p.ready()
 	if err != nil {
@@ -313,8 +316,14 @@ func (p *Gemini) GenerateImage(ctx context.Context, req ImageRequest) (Output, e
 		model = strings.TrimSpace(p.cfg.DefaultImageModel)
 	}
 	if model == "" {
-		model = "imagen-3.0-generate-002"
+		model = DefaultGeminiImageModel
 	}
+	model = UpgradeLegacyModel("gemini", KindImage, model)
+
+	prompt, negPrompt := EnhanceImagePrompt(req.Prompt, req.NegativePrompt, req.AspectRatio, ExtractVisualPreset(req.Params))
+	req.Prompt = prompt
+	req.NegativePrompt = negPrompt
+	req.Params = StripInternalParams(req.Params)
 
 	if strings.HasPrefix(strings.ToLower(model), "gemini-") {
 		return p.generateGeminiContentImage(ctx, target, model, req)
@@ -521,13 +530,24 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 	if model == "" {
 		model = DefaultVeoModel
 	}
+	model = UpgradeLegacyModel("gemini", KindVideo, model)
+
+	prompt, negPrompt := EnhanceVideoPrompt(
+		req.Prompt,
+		req.NegativePrompt,
+		req.AspectRatio,
+		ExtractVisualPreset(req.Params),
+		ExtractReelMode(req.Params),
+	)
+	strippedParams := StripInternalParams(req.Params)
+
 	duration := req.DurationSeconds
 	if duration <= 0 {
 		duration = 5
 	}
 
 	instance := map[string]any{
-		"prompt": req.Prompt,
+		"prompt": prompt,
 	}
 	if len(req.SourceImage) > 0 {
 		srcMIME := strings.TrimSpace(req.SourceMIME)
@@ -548,10 +568,10 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 	if req.AspectRatio != "" {
 		params["aspectRatio"] = req.AspectRatio
 	}
-	if req.NegativePrompt != "" {
-		params["negativePrompt"] = req.NegativePrompt
+	if negPrompt != "" {
+		params["negativePrompt"] = negPrompt
 	}
-	for k, v := range req.Params {
+	for k, v := range strippedParams {
 		params[k] = v
 	}
 

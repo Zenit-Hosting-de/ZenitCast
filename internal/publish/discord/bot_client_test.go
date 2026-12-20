@@ -490,3 +490,193 @@ func TestBotClient_RateLimitRespectsContextCancel(t *testing.T) {
 		t.Fatalf("expected CodeNetwork on cancelled retry wait, got %q (%v)", publish.ErrorCode(err), err)
 	}
 }
+
+func TestDMChannelAndSendDirectMessage(t *testing.T) {
+	const userID = "123456789012345678"
+	const dmID = "987654321098765432"
+	const msgID = "111222333444555666"
+
+	var dmCalls, msgCalls atomic.Int32
+	c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /users/@me/channels":
+			dmCalls.Add(1)
+			var body struct {
+				RecipientID string `json:"recipient_id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode DM body: %v", err)
+			}
+			if body.RecipientID != userID {
+				t.Errorf("unexpected recipient_id: %q", body.RecipientID)
+			}
+			_ = json.NewEncoder(w).Encode(DMChannel{ID: dmID})
+		case "POST /channels/" + dmID + "/messages":
+			msgCalls.Add(1)
+			var payload MessagePayload
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode message payload: %v", err)
+			}
+			if payload.Content != "Hello DM" {
+				t.Errorf("unexpected DM content: %q", payload.Content)
+			}
+			_ = json.NewEncoder(w).Encode(Message{ID: msgID, ChannelID: dmID, Content: payload.Content})
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}, "bot-token-dm")
+
+	ctx := context.Background()
+
+	// Invalid user IDs must fail locally without HTTP calls.
+	for _, badID := range []string{"", "   ", "abc", "123/456", "../users"} {
+		if _, err := c.CreateDMChannel(ctx, badID); publish.ErrorCode(err) != publish.CodeInvalidAccount {
+			t.Fatalf("CreateDMChannel(%q): expected CodeInvalidAccount, got %v", badID, err)
+		}
+		if _, err := c.SendDirectMessage(ctx, badID, MessagePayload{Content: "nope"}); publish.ErrorCode(err) != publish.CodeInvalidAccount {
+			t.Fatalf("SendDirectMessage(%q): expected CodeInvalidAccount, got %v", badID, err)
+		}
+	}
+	if dmCalls.Load() != 0 || msgCalls.Load() != 0 {
+		t.Fatalf("expected 0 HTTP calls for invalid userID, got dm=%d msg=%d", dmCalls.Load(), msgCalls.Load())
+	}
+
+	// CreateDMChannel trims surrounding whitespace.
+	ch, err := c.CreateDMChannel(ctx, "  "+userID+"  ")
+	if err != nil {
+		t.Fatalf("CreateDMChannel failed: %v", err)
+	}
+	if ch.ID != dmID {
+		t.Fatalf("expected DM channel ID %q, got %q", dmID, ch.ID)
+	}
+
+	// SendDirectMessage opens DM channel and sends message.
+	sent, err := c.SendDirectMessage(ctx, userID, MessagePayload{Content: "Hello DM"})
+	if err != nil {
+		t.Fatalf("SendDirectMessage failed: %v", err)
+	}
+	if sent.ID != msgID || sent.ChannelID != dmID {
+		t.Fatalf("unexpected sent message: %+v", sent)
+	}
+	if dmCalls.Load() != 2 || msgCalls.Load() != 1 {
+		t.Fatalf("expected dm=2 msg=1 calls, got dm=%d msg=%d", dmCalls.Load(), msgCalls.Load())
+	}
+}
+
+func TestEncodeReactionEmoji(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"🔥", "%F0%9F%94%A5"},
+		{"  🔥  ", "%F0%9F%94%A5"},
+		{"<:zenit:123>", "zenit:123"},
+		{" <:zenit:123> ", "zenit:123"},
+		{"<a:party_blob:987654321>", "party_blob:987654321"},
+		{"a/b", "a%2Fb"},
+	}
+	for _, tc := range tests {
+		if got := encodeReactionEmoji(tc.in); got != tc.want {
+			t.Errorf("encodeReactionEmoji(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestReactionAddAndRateLimitRetry(t *testing.T) {
+	const chID = "500000000000000005"
+	const msgID = "600000000000000006"
+
+	var escapedPaths []string
+	var retryHits atomic.Int32
+	c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			t.Errorf("expected PUT, got %s", r.Method)
+		}
+		ep := r.URL.EscapedPath()
+		if ep == "/channels/"+chID+"/messages/"+msgID+"/reactions/%F0%9F%94%A5/@me" && retryHits.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0.01")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"message":"rate limited"}`))
+			return
+		}
+		escapedPaths = append(escapedPaths, ep)
+		w.WriteHeader(http.StatusNoContent)
+	}, "bot-token-react")
+
+	ctx := context.Background()
+
+	if err := c.AddReaction(ctx, chID, msgID, "🔥"); err != nil {
+		t.Fatalf("AddReaction unicode failed: %v", err)
+	}
+	if err := c.AddReaction(ctx, chID, msgID, "<:zenit:123>"); err != nil {
+		t.Fatalf("AddReaction custom failed: %v", err)
+	}
+	if err := c.AddReaction(ctx, chID, msgID, "<a:spin:456>"); err != nil {
+		t.Fatalf("AddReaction animated custom failed: %v", err)
+	}
+
+	want := []string{
+		"/channels/" + chID + "/messages/" + msgID + "/reactions/%F0%9F%94%A5/@me",
+		"/channels/" + chID + "/messages/" + msgID + "/reactions/zenit:123/@me",
+		"/channels/" + chID + "/messages/" + msgID + "/reactions/spin:456/@me",
+	}
+	if len(escapedPaths) != len(want) {
+		t.Fatalf("got paths %v, want %v", escapedPaths, want)
+	}
+	for i := range want {
+		if escapedPaths[i] != want[i] {
+			t.Errorf("path[%d] = %q, want %q", i, escapedPaths[i], want[i])
+		}
+	}
+	if retryHits.Load() != 2 {
+		t.Fatalf("expected 2 attempts on 429 for PUT reaction, got %d", retryHits.Load())
+	}
+
+	if err := c.AddReaction(ctx, chID, msgID, "   "); publish.ErrorCode(err) != publish.CodeInvalidContent {
+		t.Fatalf("expected CodeInvalidContent for empty emoji, got %v", err)
+	}
+	if err := c.AddReaction(ctx, chID, msgID, ".."); publish.ErrorCode(err) != publish.CodeInvalidContent {
+		t.Fatalf("expected CodeInvalidContent for dot-dot emoji, got %v", err)
+	}
+}
+
+func TestDMBlockedError(t *testing.T) {
+	c, _ := newTestBotClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/users/@me/channels" {
+			_ = json.NewEncoder(w).Encode(DMChannel{ID: "987654321098765432"})
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"Cannot send messages to this user","code":50007}`))
+	}, "bot-token-dm-blocked")
+
+	_, err := c.SendDirectMessage(context.Background(), "123456789012345678", MessagePayload{Content: "hi"})
+	if !IsDMBlockedError(err) {
+		t.Fatalf("expected IsDMBlockedError=true for Discord 50007 / 403 error, got false (err=%v)", err)
+	}
+
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"plain error", errors.New("boom"), false},
+		{"401 unauthorized", &publish.Error{Status: http.StatusUnauthorized, Code: publish.CodeAuth, Message: "bad token"}, false},
+		{"404 not found", &publish.Error{Status: http.StatusNotFound, Code: publish.CodeNotFound, Message: "Unknown User"}, false},
+		{"429 rate limit", &publish.Error{Status: http.StatusTooManyRequests, Code: publish.CodeRateLimit, Message: "rate limit"}, false},
+		{"500 server error", &publish.Error{Status: http.StatusInternalServerError, Code: publish.CodeServer, Message: "oops"}, false},
+		{"400 other code", &publish.Error{Status: http.StatusBadRequest, Code: publish.CodeRejected, Message: "Invalid Form Body"}, false},
+		{"403 forbidden", &publish.Error{Status: http.StatusForbidden, Code: publish.CodeAuth, Message: "Forbidden"}, true},
+		{"50007 message", &publish.Error{Status: http.StatusBadRequest, Code: publish.CodeRejected, Message: "Discord API error 50007"}, true},
+		{"cannot send message text", &publish.Error{Status: http.StatusBadRequest, Code: publish.CodeRejected, Message: "Cannot send messages to this user"}, true},
+	}
+	for _, tc := range cases {
+		if got := IsDMBlockedError(tc.err); got != tc.want {
+			t.Errorf("IsDMBlockedError(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

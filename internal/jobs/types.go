@@ -160,12 +160,39 @@ func (k SessionKind) Valid() bool {
 type CommandType string
 
 const (
-	CmdSession CommandType = "session" // start install/uninstall/login
-	CmdInput   CommandType = "input"   // one input line for a session
-	CmdCancel  CommandType = "cancel"  // stop a session
-	CmdProbe   CommandType = "probe"   // health probe now (reply)
-	CmdImport  CommandType = "import"  // credential archive import (reply)
+	CmdSession    CommandType = "session"     // start install/uninstall/login
+	CmdInput      CommandType = "input"       // one input line for a session
+	CmdCancel     CommandType = "cancel"      // stop a session
+	CmdProbe      CommandType = "probe"       // health probe now (reply)
+	CmdImport     CommandType = "import"      // credential archive import (reply)
+	CmdMediaImage CommandType = "media_image" // generate image via CLI adapter on worker (reply)
 )
+
+// MediaImageCommand carries an image generation request executed by a CLI
+// adapter (such as agy) on the worker pod.
+type MediaImageCommand struct {
+	Prompt         string `json:"prompt"`
+	NegativePrompt string `json:"negativePrompt,omitempty"`
+	Model          string `json:"model,omitempty"`
+	AspectRatio    string `json:"aspectRatio,omitempty"`
+	Width          int    `json:"width,omitempty"`
+	Height         int    `json:"height,omitempty"`
+	SourceImage    []byte `json:"sourceImage,omitempty"`
+	SourceMIME     string `json:"sourceMime,omitempty"`
+	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
+}
+
+// MediaImageReply carries the generated image bytes and metadata returned
+// by CmdMediaImage.
+type MediaImageReply struct {
+	Data      []byte `json:"data,omitempty"`
+	MIMEType  string `json:"mimeType,omitempty"`
+	Width     int    `json:"width,omitempty"`
+	Height    int    `json:"height,omitempty"`
+	Model     string `json:"model,omitempty"`
+	CostHint  string `json:"costHint,omitempty"`
+	ErrorKind string `json:"errorKind,omitempty"` // "", "not_installed", "not_logged_in", "rate_limited", "too_large", "invalid_response"
+}
 
 // Command is one entry of the worker control stream.
 type Command struct {
@@ -179,15 +206,18 @@ type Command struct {
 	// Data carries the credential archive (CmdImport).
 	Data []byte `json:"data,omitempty"`
 	// Env carries injected secrets for the adapter (CmdProbe).
-	Env    map[string]string `json:"env,omitempty"`
-	SentAt time.Time         `json:"sentAt"`
+	Env map[string]string `json:"env,omitempty"`
+	// MediaImage carries the image generation request (CmdMediaImage).
+	MediaImage *MediaImageCommand `json:"mediaImage,omitempty"`
+	SentAt     time.Time          `json:"sentAt"`
 }
 
-// Reply answers a CmdProbe or CmdImport command.
+// Reply answers a CmdProbe, CmdImport, or CmdMediaImage command.
 type Reply struct {
-	OK    bool                `json:"ok"`
-	Error string              `json:"error,omitempty"`
-	State *AdapterStateUpdate `json:"state,omitempty"`
+	OK         bool                `json:"ok"`
+	Error      string              `json:"error,omitempty"`
+	State      *AdapterStateUpdate `json:"state,omitempty"`
+	MediaImage *MediaImageReply    `json:"mediaImage,omitempty"`
 }
 
 // SessionEvent types.

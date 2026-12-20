@@ -232,6 +232,7 @@ func (s *Server) patchDraft(w http.ResponseWriter, r *http.Request) {
 		LinkURL   *string          `json:"linkUrl"`
 		AccountID optionalUUID     `json:"accountId"`
 		Media     *json.RawMessage `json:"media"`
+		Options   *json.RawMessage `json:"options"`
 		Version   int              `json:"version"`
 		Comment   string           `json:"comment"`
 	}
@@ -240,7 +241,7 @@ func (s *Server) patchDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edit := review.EditInput{Version: in.Version, Text: in.Text, Hashtags: in.Hashtags, LinkURL: in.LinkURL,
-		Media: in.Media, Comment: in.Comment}
+		Media: in.Media, Options: in.Options, Comment: in.Comment}
 	if in.AccountID.Set {
 		if in.AccountID.Value == nil {
 			edit.ClearAccount = true

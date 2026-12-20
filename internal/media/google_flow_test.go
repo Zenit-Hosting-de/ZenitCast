@@ -348,7 +348,7 @@ func TestStartGoogleFlowHappyPathAndReferenceImage(t *testing.T) {
 	resp, err := svc.StartGoogleFlow(context.Background(), draft.ID, domain.GoogleFlowRequest{
 		ImagePrompt:      "Clean minimalist studio product photo",
 		VideoPrompt:      "Slow cinematic dolly push-in",
-		ImageModel:       "gemini-2.5-flash-image",
+		ImageModel:       "gemini-nano-banana-3",
 		VideoModel:       "veo-3.1-generate-preview",
 		AspectRatio:      "16:9",
 		DurationSeconds:  5,
@@ -545,5 +545,210 @@ func TestStartGoogleFlowValidation(t *testing.T) {
 		VideoPrompt: "move",
 	}, "editor"); !errors.Is(err, ErrInvalidMedia) {
 		t.Fatalf("expected ErrInvalidMedia when fewer than 2 asset slots remain, got %v", err)
+	}
+}
+
+func TestStartGoogleFlowAntigravityReelFlow(t *testing.T) {
+	keyframePNG := makeValidPNG(32, 32)
+	mp4Data := testMP4Bytes()
+
+	runner := &fakeAntigravityRunner{
+		status: provider.AntigravityStatus{
+			Installed:     true,
+			Authenticated: true,
+			Version:       "1.2.3",
+		},
+		imgData: keyframePNG,
+	}
+
+	var (
+		mu             sync.Mutex
+		gotAspectRatio string
+		gotDuration    any
+		gotAudio       any
+		gotVideoSource string
+		gotVideoPrompt string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !strings.Contains(r.URL.Path, ":predictLongRunning") {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			Instances []struct {
+				Prompt string `json:"prompt"`
+				Image  *struct {
+					BytesBase64Encoded string `json:"bytesBase64Encoded"`
+					MIMEType           string `json:"mimeType"`
+				} `json:"image"`
+			} `json:"instances"`
+			Parameters map[string]any `json:"parameters"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		gotAspectRatio, _ = body.Parameters["aspectRatio"].(string)
+		gotDuration = body.Parameters["durationSeconds"]
+		gotAudio = body.Parameters["generateAudio"]
+		if len(body.Instances) > 0 {
+			gotVideoPrompt = body.Instances[0].Prompt
+			if body.Instances[0].Image != nil {
+				gotVideoSource = body.Instances[0].Image.BytesBase64Encoded
+			}
+		}
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"done": true,
+			"response": map[string]any{
+				"generateVideoResponse": map[string]any{
+					"generatedVideos": []map[string]any{
+						{
+							"video": map[string]any{
+								"bytesBase64Encoded": base64.StdEncoding.EncodeToString(mp4Data),
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: "instagram"}
+	fStore := newFakeMediaStore(draft)
+	storage, err := NewLocalStorage(t.TempDir(), SizeLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(ServiceOptions{
+		Storage:           storage,
+		AntigravityRunner: runner,
+		GoogleOAuth: &fakeGoogleOAuthResolver{
+			hasToken: true,
+			token:    provider.GoogleOAuthToken{AccessToken: "ya29.reel-flow-token"},
+		},
+		Config: func() Config {
+			return Config{
+				Providers: map[string]ProviderConfig{
+					"antigravity": {Enabled: true, DefaultImageModel: "auto"},
+					"gemini":      {Enabled: true, BaseURL: srv.URL, AllowPrivate: true},
+				},
+			}
+		},
+		ProviderOptions: []provider.Option{
+			provider.WithHTTPClient(srv.Client()),
+			provider.WithPollConfig(provider.PollConfig{InitialInterval: time.Millisecond, MaxInterval: 5 * time.Millisecond, MaxElapsed: time.Second}),
+		},
+	}).withStore(fStore)
+	defer svc.Close()
+
+	resp, err := svc.StartGoogleFlow(context.Background(), draft.ID, domain.GoogleFlowRequest{
+		ImagePrompt:      "Vibrant coffee pour in morning light",
+		VideoPrompt:      "Smooth vertical slow-motion reveal",
+		KeyframeProvider: "antigravity",
+		VideoProvider:    "gemini",
+		ReelMode:         true,
+	}, "editor")
+	if err != nil {
+		t.Fatalf("StartGoogleFlow(antigravity reel): %v", err)
+	}
+	if resp.KeyframeAsset.Provider != "antigravity" {
+		t.Fatalf("keyframeAsset.Provider = %q, want antigravity", resp.KeyframeAsset.Provider)
+	}
+	if resp.VideoAsset.Provider != "gemini" {
+		t.Fatalf("videoAsset.Provider = %q, want gemini", resp.VideoAsset.Provider)
+	}
+	if resp.KeyframeAsset.AspectRatio != "9:16" || resp.VideoAsset.AspectRatio != "9:16" {
+		t.Fatalf("expected reel aspect ratio 9:16, got kf=%q vid=%q", resp.KeyframeAsset.AspectRatio, resp.VideoAsset.AspectRatio)
+	}
+	if resp.KeyframeAsset.CostHint != "antigravity:auto" || resp.VideoAsset.CostHint != "gemini:veo-3.1-generate-preview" {
+		t.Fatalf("unexpected cost hints: kf=%q vid=%q", resp.KeyframeAsset.CostHint, resp.VideoAsset.CostHint)
+	}
+
+	kf, vid := waitForGoogleFlowTerminal(t, svc, resp.KeyframeAsset.ID, resp.VideoAsset.ID)
+	if kf.Status != domain.MediaStatusReady || vid.Status != domain.MediaStatusReady {
+		t.Fatalf("expected both assets ready, got kf=%s (%s) vid=%s (%s)", kf.Status, kf.Error, vid.Status, vid.Error)
+	}
+	if vid.SourceAssetID == nil || *vid.SourceAssetID != kf.ID {
+		t.Fatalf("expected video SourceAssetID to link to keyframe %s, got %v", kf.ID, vid.SourceAssetID)
+	}
+
+	runner.mu.Lock()
+	kfReq := runner.lastReq
+	runner.mu.Unlock()
+	if kfReq == nil || kfReq.AspectRatio != "9:16" {
+		t.Fatalf("antigravity keyframe request = %+v, want aspectRatio 9:16", kfReq)
+	}
+	if !strings.Contains(strings.ToLower(kfReq.Prompt), "9:16") && !strings.Contains(strings.ToLower(kfReq.Prompt), "reel") && !strings.Contains(strings.ToLower(kfReq.Prompt), "cinematic") {
+		t.Fatalf("expected reel-cinematic visual preset directive applied to AGY keyframe prompt, got %q", kfReq.Prompt)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotAspectRatio != "9:16" {
+		t.Fatalf("Veo aspectRatio = %q, want 9:16", gotAspectRatio)
+	}
+	if gotDuration != float64(6) {
+		t.Fatalf("Veo durationSeconds = %v, want 6", gotDuration)
+	}
+	if gotAudio != true {
+		t.Fatalf("Veo generateAudio = %v, want true in reelMode", gotAudio)
+	}
+	if gotVideoSource != base64.StdEncoding.EncodeToString(keyframePNG) {
+		t.Fatal("expected AGY keyframe image bytes forwarded to Veo")
+	}
+	if gotVideoPrompt == "" {
+		t.Fatal("expected video prompt forwarded to Veo")
+	}
+}
+
+func TestStartGoogleFlowMultiProviderAndPresetValidation(t *testing.T) {
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: "instagram"}
+	fStore := newFakeMediaStore(draft)
+	storage, err := NewLocalStorage(t.TempDir(), SizeLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ServiceOptions{
+		Storage: storage,
+		AntigravityRunner: &fakeAntigravityRunner{
+			status: provider.AntigravityStatus{Installed: false, Authenticated: false, Message: "agy missing"},
+		},
+	}).withStore(fStore)
+	defer svc.Close()
+
+	if _, err := svc.StartGoogleFlow(context.Background(), draft.ID, domain.GoogleFlowRequest{
+		ImagePrompt:      "still",
+		VideoPrompt:      "move",
+		KeyframeProvider: "bogus",
+	}, "editor"); !errors.Is(err, ErrInvalidMedia) {
+		t.Fatalf("expected ErrInvalidMedia for invalid keyframeProvider, got %v", err)
+	}
+	if _, err := svc.StartGoogleFlow(context.Background(), draft.ID, domain.GoogleFlowRequest{
+		ImagePrompt:   "still",
+		VideoPrompt:   "move",
+		VideoProvider: "antigravity",
+	}, "editor"); !errors.Is(err, ErrInvalidMedia) {
+		t.Fatalf("expected ErrInvalidMedia for invalid videoProvider, got %v", err)
+	}
+	if _, err := svc.StartGoogleFlow(context.Background(), draft.ID, domain.GoogleFlowRequest{
+		ImagePrompt:  "still",
+		VideoPrompt:  "move",
+		VisualPreset: "unknown-preset",
+	}, "editor"); !errors.Is(err, ErrInvalidMedia) {
+		t.Fatalf("expected ErrInvalidMedia for invalid visualPreset, got %v", err)
+	}
+	if _, err := svc.StartGoogleFlow(context.Background(), draft.ID, domain.GoogleFlowRequest{
+		ImagePrompt:      "still",
+		VideoPrompt:      "move",
+		KeyframeProvider: "antigravity",
+		VideoProvider:    "gemini",
+	}, "editor"); !errors.Is(err, provider.ErrNotConfigured) {
+		t.Fatalf("expected ErrNotConfigured for unauthenticated antigravity, got %v", err)
 	}
 }

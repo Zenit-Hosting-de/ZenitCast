@@ -1,10 +1,12 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -1200,13 +1202,98 @@ func (s *Server) patchDiscordAccount(w http.ResponseWriter, r *http.Request) {
 // discordInteractions handles POST /api/discord/interactions (public, CSRF-exempt).
 func (s *Server) discordInteractions(w http.ResponseWriter, r *http.Request) {
 	if !s.allowDiscordInteraction(w, r) {
+		s.metrics.RecordDiscordInteraction("other", "rate_limited")
 		return
 	}
 	if s.opts.DiscordBot == nil {
+		s.metrics.RecordDiscordInteraction("other", "unavailable")
 		writeErr(w, http.StatusServiceUnavailable, "unavailable", "Discord-Bot-Interaktionen sind auf dieser Instanz nicht verfügbar.", nil)
 		return
 	}
-	s.opts.DiscordBot.HandleInteraction(w, r)
+	kind := "other"
+	if r.Body != nil && r.Method == http.MethodPost {
+		origBody := r.Body
+		raw, err := io.ReadAll(io.LimitReader(origBody, discordbot.MaxInteractionBodyBytes+1))
+		if err != nil {
+			r.Body = &replayReadCloser{buf: bytes.NewReader(raw), err: err, closer: origBody}
+		} else {
+			r.Body = &replayReadCloser{buf: bytes.NewReader(raw), closer: origBody}
+			if int64(len(raw)) <= discordbot.MaxInteractionBodyBytes {
+				var header struct {
+					Type int `json:"type"`
+				}
+				if json.Unmarshal(raw, &header) == nil {
+					kind = discordInteractionKindFromType(header.Type)
+				}
+			}
+		}
+	}
+	rec := recorderOf(w)
+	s.opts.DiscordBot.HandleInteraction(rec, r)
+	s.metrics.RecordDiscordInteraction(kind, discordInteractionOutcomeFromStatus(rec.code()))
+}
+
+type replayReadCloser struct {
+	buf    *bytes.Reader
+	err    error
+	closer io.Closer
+}
+
+func (r *replayReadCloser) Read(p []byte) (int, error) {
+	if r.buf.Len() > 0 {
+		return r.buf.Read(p)
+	}
+	if r.err != nil {
+		return 0, r.err
+	}
+	return 0, io.EOF
+}
+
+func (r *replayReadCloser) Close() error {
+	if r.closer != nil {
+		return r.closer.Close()
+	}
+	return nil
+}
+
+func discordInteractionKindFromType(t int) string {
+	switch t {
+	case 1:
+		return "ping"
+	case 2:
+		return "command"
+	case 3:
+		return "component"
+	case 4:
+		return "autocomplete"
+	case 5:
+		return "modal"
+	default:
+		return "other"
+	}
+}
+
+func discordInteractionOutcomeFromStatus(code int) string {
+	switch code {
+	case http.StatusOK, http.StatusAccepted, http.StatusNoContent:
+		return "ok"
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+		return "invalid"
+	case http.StatusUnauthorized:
+		return "unauthorized"
+	case http.StatusForbidden:
+		return "forbidden"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusConflict:
+		return "conflict"
+	case http.StatusTooManyRequests:
+		return "rate_limited"
+	case http.StatusServiceUnavailable:
+		return "unavailable"
+	default:
+		return "error"
+	}
 }
 
 // --- discordbot.Service adapter ---------------------------------------------
@@ -1219,6 +1306,7 @@ type DiscordBotServiceDeps struct {
 	Review      *review.Service
 	Audit       *audit.Logger
 	QueueLister discordbot.ReviewQueueLister
+	Community   discordbot.CommunityProvider
 	Logger      *slog.Logger
 	PublicURL   string
 	BaseURL     string
@@ -1253,6 +1341,7 @@ func NewDiscordBotService(deps DiscordBotServiceDeps) *discordbot.Service {
 		Audit:       adapter,
 		Poster:      adapter,
 		QueueLister: deps.QueueLister,
+		Community:   deps.Community,
 		Logger:      deps.Logger,
 		PublicURL:   adapter.publicURL,
 		Now:         nowFn,

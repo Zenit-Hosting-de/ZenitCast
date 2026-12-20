@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -131,6 +132,8 @@ type PostContent struct {
 	LinkURL string `json:"linkUrl,omitempty"`
 	// Media holds optional image, video, or audio attachments.
 	Media []MediaAttachment `json:"media,omitempty"`
+	// PlatformOptions holds optional platform-specific publishing options.
+	PlatformOptions json.RawMessage `json:"platformOptions,omitempty"`
 }
 
 // Render builds the final post text:

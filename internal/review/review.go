@@ -27,10 +27,12 @@
 package review
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/google/uuid"
@@ -546,10 +548,55 @@ type EditInput struct {
 	AccountID    *uuid.UUID
 	ClearAccount bool
 	Media        *json.RawMessage
+	// Options replaces platform-specific options; nil keeps the current value,
+	// empty JSON, null or {} clears the stored options.
+	Options *json.RawMessage
 	// Warnings replaces the stored warnings unless Options.Validate is set
 	// (then warnings are recomputed).
 	Warnings *[]domain.Warning
 	Comment  string
+}
+
+func (in EditInput) hasNonOptionFields() bool {
+	return in.Text != nil || in.Hashtags != nil || in.LinkURL != nil ||
+		in.AccountID != nil || in.ClearAccount || in.Media != nil || in.Warnings != nil
+}
+
+// normalizeOptions canonicalizes JSON for comparison and storage, returning
+// nil for empty input, null, or an empty object ({}).
+func normalizeOptions(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return trimmed
+	}
+	if v == nil {
+		return nil
+	}
+	if m, ok := v.(map[string]any); ok && len(m) == 0 {
+		return nil
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return trimmed
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return trimmed
+	}
+	if bytes.Equal(out, []byte("{}")) || bytes.Equal(out, []byte("null")) {
+		return nil
+	}
+	return out
+}
+
+func optionsEqual(a, b json.RawMessage) bool {
+	return bytes.Equal(normalizeOptions(a), normalizeOptions(b))
 }
 
 var errEditRetry = errors.New("review: draft changed during edit pre-validation")
@@ -574,6 +621,9 @@ func applyEdit(cur *domain.PlatformDraft, in EditInput) domain.PlatformDraft {
 	if in.Media != nil {
 		next.Media = *in.Media
 	}
+	if in.Options != nil {
+		next.Options = normalizeOptions(*in.Options)
+	}
 	if in.Warnings != nil {
 		next.Warnings = *in.Warnings
 	}
@@ -593,6 +643,7 @@ func (s *Service) Edit(ctx context.Context, id uuid.UUID, in EditInput, actor st
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		var pre *domain.PlatformDraft
 		var preWarnings []domain.Warning
+		skipPreValidate := false
 		if s.opts.Validate != nil {
 			var err error
 			pre, err = s.st.GetDraft(ctx, id)
@@ -605,8 +656,11 @@ func (s *Service) Edit(ctx context.Context, id uuid.UUID, in EditInput, actor st
 			if in.Version != 0 && in.Version != pre.Version {
 				return nil, fmt.Errorf("%w: draft is at version %d, not %d", store.ErrVersionConflict, pre.Version, in.Version)
 			}
-			candidate := applyEdit(pre, in)
-			preWarnings = s.opts.Validate(ctx, &candidate)
+			skipPreValidate = !in.hasNonOptionFields() && in.Options != nil && optionsEqual(pre.Options, *in.Options)
+			if !skipPreValidate {
+				candidate := applyEdit(pre, in)
+				preWarnings = s.opts.Validate(ctx, &candidate)
+			}
 		}
 		var out *domain.PlatformDraft
 		err := s.st.WithTx(ctx, func(q *store.Store) error {
@@ -620,10 +674,15 @@ func (s *Service) Edit(ctx context.Context, id uuid.UUID, in EditInput, actor st
 			if in.Version != 0 && in.Version != cur.Version {
 				return fmt.Errorf("%w: draft is at version %d, not %d", store.ErrVersionConflict, cur.Version, in.Version)
 			}
+			optionsChanged := in.Options != nil && !optionsEqual(cur.Options, *in.Options)
+			if !in.hasNonOptionFields() && in.Options != nil && !optionsChanged {
+				out = cur
+				return nil
+			}
 			next := applyEdit(cur, in)
 			switch {
 			case s.opts.Validate != nil:
-				if pre != nil && cur.Version == pre.Version {
+				if pre != nil && cur.Version == pre.Version && !skipPreValidate {
 					next.Warnings = preWarnings
 				} else if s.opts.ValidateLocal != nil {
 					next.Warnings = s.opts.ValidateLocal(ctx, &next)
@@ -635,7 +694,7 @@ func (s *Service) Edit(ctx context.Context, id uuid.UUID, in EditInput, actor st
 			}
 			upd, err := q.UpdateDraftContent(ctx, id, cur.Version, store.DraftContent{
 				Text: next.Text, Hashtags: next.Hashtags, LinkURL: next.LinkURL, AccountID: next.AccountID,
-				Media: next.Media, Warnings: next.Warnings,
+				Media: next.Media, Options: next.Options, Warnings: next.Warnings,
 			}, actor)
 			if err != nil {
 				return err

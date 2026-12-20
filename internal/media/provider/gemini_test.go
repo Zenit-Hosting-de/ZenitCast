@@ -30,13 +30,17 @@ func TestGeminiCapabilitiesAndDisplayName(t *testing.T) {
 		t.Fatalf("DisplayName() = %q, want %q", got, "Google Flow (Nano Banana & Veo)")
 	}
 	caps := p.Capabilities()
-	wantImg := []string{"gemini-2.5-flash-image", "gemini-3-pro-image-preview", "gemini-nano-banana-3", "imagen-3.0-generate-002"}
+	wantImg := []string{"gemini-nano-banana-3", "gemini-3-pro-image", "gemini-3.1-flash-image", "gemini-nano-banana-2.1"}
 	if !slices.Equal(caps.Models[KindImage], wantImg) {
 		t.Fatalf("image models = %v, want %v", caps.Models[KindImage], wantImg)
 	}
-	wantVid := []string{"veo-3.1-generate-preview", "veo-3.0-generate-001", "veo-2.0-generate-001"}
+	wantVid := []string{"veo-3.1-generate-preview", "veo-3.1-fast-generate-preview", "veo-3.1-lite-generate-preview", "gemini-omni-1.2-flash"}
 	if !slices.Equal(caps.Models[KindVideo], wantVid) {
 		t.Fatalf("video models = %v, want %v", caps.Models[KindVideo], wantVid)
+	}
+	wantAR := []string{"9:16", "4:5", "1:1", "16:9", "4:3", "3:4"}
+	if !slices.Equal(caps.AspectRatios, wantAR) {
+		t.Fatalf("aspect ratios = %v, want %v", caps.AspectRatios, wantAR)
 	}
 }
 
@@ -56,13 +60,7 @@ func TestGeminiImagenVeoAndRedaction(t *testing.T) {
 			t.Errorf("API key must never be sent as query parameter")
 		}
 		switch {
-		case strings.HasSuffix(r.URL.Path, "imagen-3.0-generate-002:predict"):
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"predictions": []map[string]any{
-					{"bytesBase64Encoded": base64.StdEncoding.EncodeToString(testPNG), "mimeType": "image/png"},
-				},
-			})
-		case strings.HasSuffix(r.URL.Path, "gemini-2.5-flash-image:generateContent"):
+		case strings.HasSuffix(r.URL.Path, "gemini-nano-banana-3:generateContent"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"candidates": []map[string]any{
 					{"content": map[string]any{"parts": []map[string]any{
@@ -70,13 +68,20 @@ func TestGeminiImagenVeoAndRedaction(t *testing.T) {
 					}}},
 				},
 			})
-		case strings.HasSuffix(r.URL.Path, "veo-2.0-generate-001:predictLongRunning"):
+		case strings.HasSuffix(r.URL.Path, "veo-3.1-generate-preview:predictLongRunning"):
 			var body struct {
-				Instances []map[string]any `json:"instances"`
+				Instances  []map[string]any `json:"instances"`
+				Parameters map[string]any   `json:"parameters"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if len(body.Instances) > 0 && body.Instances[0]["image"] != nil {
 				veoSawImage.Store(true)
+			}
+			if _, ok := body.Parameters["visualPreset"]; ok {
+				t.Errorf("internal visualPreset leaked to Veo parameters: %+v", body.Parameters)
+			}
+			if _, ok := body.Parameters["reelMode"]; ok {
+				t.Errorf("internal reelMode leaked to Veo parameters: %+v", body.Parameters)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "operations/op-123", "done": false})
 		case r.URL.Path == "/v1beta/operations/op-123":
@@ -110,31 +115,36 @@ func TestGeminiImagenVeoAndRedaction(t *testing.T) {
 		WithHTTPClient(srv.Client()),
 		WithPollConfig(fastPoll()))
 
-	// Imagen
+	// Default image uses gemini-nano-banana-3
 	img, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "mountain"})
-	if err != nil || img.MIMEType != "image/png" || img.CostHint != "gemini:imagen-3.0-generate-002" {
-		t.Fatalf("Imagen failed: %+v err=%v", img, err)
+	if err != nil || img.MIMEType != "image/png" || img.CostHint != "gemini:gemini-nano-banana-3" {
+		t.Fatalf("Default Nano Banana image failed: %+v err=%v", img, err)
 	}
 
-	// Gemini native image
-	gImg, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "lake", Model: "gemini-2.5-flash-image"})
-	if err != nil || gImg.MIMEType != "image/png" || gImg.CostHint != "gemini:gemini-2.5-flash-image" {
-		t.Fatalf("Gemini generateContent image failed: %+v err=%v", gImg, err)
+	// Legacy imagen-3.0-generate-002 auto-upgrades to gemini-nano-banana-3
+	upImg, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "lake", Model: "imagen-3.0-generate-002"})
+	if err != nil || upImg.MIMEType != "image/png" || upImg.Model != "gemini-nano-banana-3" || upImg.CostHint != "gemini:gemini-nano-banana-3" {
+		t.Fatalf("Legacy Imagen upgrade failed: %+v err=%v", upImg, err)
 	}
 
-	// Veo 2.0 compatibility I2V async polling + guarded download with x-goog-api-key header
+	// Legacy veo-2.0-generate-001 auto-upgrades to veo-3.1-generate-preview + strips internal params
 	vid, err := p.GenerateVideo(context.Background(), VideoRequest{
 		Prompt:          "waves",
 		Model:           "veo-2.0-generate-001",
 		SourceImage:     testPNG,
 		DurationSeconds: 6,
+		Params:          map[string]any{"visualPreset": "photorealistic", "reelMode": true},
 	})
-	if err != nil || vid.MIMEType != "video/mp4" || !veoSawImage.Load() || !dlSawKey.Load() || vid.CostHint != "gemini:veo-2.0-generate-001" {
+	if err != nil || vid.MIMEType != "video/mp4" || !veoSawImage.Load() || !dlSawKey.Load() || vid.CostHint != "gemini:veo-3.1-generate-preview" {
 		t.Fatalf("Veo failed: %+v err=%v i2v=%t dlKey=%t", vid, err, veoSawImage.Load(), dlSawKey.Load())
 	}
 
-	// 429 + redaction
-	_, err = p.GenerateImage(context.Background(), ImageRequest{Prompt: "x", Model: "imagen-unknown"})
+	// 429 + redaction on custom non-gemini :predict model
+	_, err = p.GenerateImage(context.Background(), ImageRequest{
+		Prompt: "x",
+		Model:  "imagen-unknown",
+		Params: map[string]any{"visualPreset": "editorial", "reelMode": true},
+	})
 	if !errors.Is(err, ErrRateLimited) || strings.Contains(err.Error(), apiKey) {
 		t.Fatalf("expected redacted ErrRateLimited, got: %v", err)
 	}
@@ -175,7 +185,7 @@ func TestGeminiAuthPrecedenceAndUnconfigured(t *testing.T) {
 		GCPProjectID: "my-gcp-project",
 	}, WithHTTPClient(srv.Client()))
 
-	_, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "test", Model: "gemini-2.5-flash-image"})
+	_, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "test", Model: "gemini-3.1-flash-image"})
 	if err == nil {
 		t.Fatal("expected error from 401")
 	}
@@ -210,7 +220,7 @@ func TestGeminiNanoBananaImageConfigAndReferenceImage(t *testing.T) {
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1beta/models/gemini-3-pro-image-preview:generateContent" {
+		if r.URL.Path != "/v1beta/models/gemini-3-pro-image:generateContent" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		var decoded struct {
@@ -244,14 +254,15 @@ func TestGeminiNanoBananaImageConfigAndReferenceImage(t *testing.T) {
 	out, err := p.GenerateImage(context.Background(), ImageRequest{
 		Prompt:         "sunset cabin",
 		NegativePrompt: "blurry",
-		Model:          "gemini-3-pro-image-preview",
+		Model:          "gemini-3-pro-image",
 		AspectRatio:    "16:9",
 		SourceImage:    testPNG,
+		Params:         map[string]any{"visualPreset": "photorealistic", "reelMode": true},
 	})
 	if err != nil {
 		t.Fatalf("GenerateImage error: %v", err)
 	}
-	if out.MIMEType != "image/png" || out.Model != "gemini-3-pro-image-preview" {
+	if out.MIMEType != "image/png" || out.Model != "gemini-3-pro-image" {
 		t.Fatalf("unexpected output: %+v", out)
 	}
 	mu.Lock()
@@ -316,7 +327,7 @@ func TestGeminiVeo31DefaultAndGenerateAudio(t *testing.T) {
 		AspectRatio:     "9:16",
 		DurationSeconds: 8,
 		SourceImage:     testPNG,
-		Params:          map[string]any{"generateAudio": true},
+		Params:          map[string]any{"generateAudio": true, "visualPreset": "editorial", "reelMode": true},
 	})
 	if err != nil {
 		t.Fatalf("GenerateVideo error: %v", err)
@@ -334,11 +345,20 @@ func TestGeminiVeo31DefaultAndGenerateAudio(t *testing.T) {
 	if bodySnap.Parameters["generateAudio"] != true {
 		t.Fatalf("expected parameters.generateAudio=true, got %+v", bodySnap.Parameters)
 	}
+	if _, ok := bodySnap.Parameters["visualPreset"]; ok {
+		t.Fatalf("expected visualPreset stripped from parameters, got %+v", bodySnap.Parameters)
+	}
+	if _, ok := bodySnap.Parameters["reelMode"]; ok {
+		t.Fatalf("expected reelMode stripped from parameters, got %+v", bodySnap.Parameters)
+	}
 	if bodySnap.Parameters["aspectRatio"] != "9:16" {
 		t.Fatalf("expected aspectRatio=9:16, got %+v", bodySnap.Parameters)
 	}
 	if len(bodySnap.Instances) != 1 || bodySnap.Instances[0]["image"] == nil {
 		t.Fatalf("expected I2V image in instance, got %+v", bodySnap.Instances)
+	}
+	if promptStr, _ := bodySnap.Instances[0]["prompt"].(string); !strings.Contains(promptStr, "visual hook") {
+		t.Fatalf("expected reel hook directive in prompt, got %q", promptStr)
 	}
 }
 
@@ -458,8 +478,8 @@ func TestGeminiVertexAIRoutingAndPolling(t *testing.T) {
 		AccessToken:  accessToken,
 		GCPProjectID: projectID,
 	}, WithHTTPClient(defaultClient))
-	_, err = pDefault.GenerateImage(context.Background(), ImageRequest{Prompt: "x", Model: "gemini-2.5-flash-image"})
-	wantDefaultURL := "https://us-central1-aiplatform.googleapis.com/v1/projects/zenit-flow-prod/locations/us-central1/publishers/google/models/gemini-2.5-flash-image:generateContent"
+	_, err = pDefault.GenerateImage(context.Background(), ImageRequest{Prompt: "x", Model: "gemini-3.1-flash-image"})
+	wantDefaultURL := "https://us-central1-aiplatform.googleapis.com/v1/projects/zenit-flow-prod/locations/us-central1/publishers/google/models/gemini-3.1-flash-image:generateContent"
 	if defaultLocURL != wantDefaultURL {
 		t.Fatalf("default location Vertex URL = %q, want %q", defaultLocURL, wantDefaultURL)
 	}
@@ -473,13 +493,23 @@ func TestGeminiProgressUpdates(t *testing.T) {
 	var polls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasSuffix(r.URL.Path, "imagen-3.0-generate-002:predict"):
+		case strings.HasSuffix(r.URL.Path, "custom-imagen-predict:predict"):
+			var body struct {
+				Parameters map[string]any `json:"parameters"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if _, ok := body.Parameters["visualPreset"]; ok {
+				t.Errorf("internal visualPreset leaked to :predict parameters: %+v", body.Parameters)
+			}
+			if _, ok := body.Parameters["reelMode"]; ok {
+				t.Errorf("internal reelMode leaked to :predict parameters: %+v", body.Parameters)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"predictions": []map[string]any{
 					{"bytesBase64Encoded": base64.StdEncoding.EncodeToString(testPNG), "mimeType": "image/png"},
 				},
 			})
-		case strings.HasSuffix(r.URL.Path, "gemini-2.5-flash-image:generateContent"):
+		case strings.HasSuffix(r.URL.Path, "gemini-nano-banana-3:generateContent"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"candidates": []map[string]any{
 					{"content": map[string]any{"parts": []map[string]any{
@@ -508,7 +538,7 @@ func TestGeminiProgressUpdates(t *testing.T) {
 		case r.URL.Path == "/files/prog.mp4":
 			w.Header().Set("Content-Type", "video/mp4")
 			_, _ = w.Write(testMP4)
-		case strings.HasSuffix(r.URL.Path, "veo-3.0-generate-001:predictLongRunning"):
+		case strings.HasSuffix(r.URL.Path, "veo-3.1-fast-generate-preview:predictLongRunning"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name": "operations/prog-b64",
 				"done": true,
@@ -546,9 +576,13 @@ func TestGeminiProgressUpdates(t *testing.T) {
 		}
 	}
 
-	// 1. Imagen image generation progress
+	// 1. Custom :predict image generation progress + internal param stripping
 	ctx, get := capture()
-	if _, err := p.GenerateImage(ctx, ImageRequest{Prompt: "alps"}); err != nil {
+	if _, err := p.GenerateImage(ctx, ImageRequest{
+		Prompt: "alps",
+		Model:  "custom-imagen-predict",
+		Params: map[string]any{"visualPreset": "photorealistic", "reelMode": true},
+	}); err != nil {
 		t.Fatalf("Imagen GenerateImage error: %v", err)
 	}
 	ups := get()
@@ -556,9 +590,9 @@ func TestGeminiProgressUpdates(t *testing.T) {
 		t.Fatalf("unexpected Imagen progress updates: %+v", ups)
 	}
 
-	// 2. Gemini native generateContent image progress
+	// 2. Gemini native generateContent default image progress
 	ctx, get = capture()
-	if _, err := p.GenerateImage(ctx, ImageRequest{Prompt: "forest", Model: "gemini-2.5-flash-image"}); err != nil {
+	if _, err := p.GenerateImage(ctx, ImageRequest{Prompt: "forest"}); err != nil {
 		t.Fatalf("Gemini GenerateImage error: %v", err)
 	}
 	ups = get()
@@ -588,7 +622,7 @@ func TestGeminiProgressUpdates(t *testing.T) {
 
 	// 4. Veo inline base64 decoding progress
 	ctx, get = capture()
-	if _, err := p.GenerateVideo(ctx, VideoRequest{Prompt: "cloud", Model: "veo-3.0-generate-001"}); err != nil {
+	if _, err := p.GenerateVideo(ctx, VideoRequest{Prompt: "cloud", Model: "veo-3.1-fast-generate-preview"}); err != nil {
 		t.Fatalf("Veo GenerateVideo (b64) error: %v", err)
 	}
 	ups = get()

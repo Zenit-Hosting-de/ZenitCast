@@ -1,5 +1,5 @@
 ## Aufgabe
-Erstelle einen präzisen Generierungs-Prompt für {{mediaKind}} passend zum Social-Media-Beitrag für {{platformName}} unter „Eingabedaten“.
+Erstelle einen präzisen, regietauglichen (director-grade), fotorealistischen und nicht nach KI aussehenden englischsprachigen Generierungs-Prompt für {{mediaKind}} passend zum Social-Media-Beitrag für {{platformName}} unter „Eingabedaten“.
 
 - Zielplattform: {{platformName}}. Seitenverhältnis: {{aspectRatio}}.
 - Visueller Markenstil: siehe Feld „brandVisualStyle“ unter „Eingabedaten“.
@@ -7,16 +7,29 @@ Erstelle einen präzisen Generierungs-Prompt für {{mediaKind}} passend zum Soci
 - Nutze keine Werkzeuge, lies und schreibe keine Dateien.
 - Sprache für Alt-Text und (falls gewünscht) Voiceover: {{language}}.
 - Voiceover gewünscht: {{includeVoiceover}}.
-- Beschreibe Motiv, Bildaufbau, Licht, Stimmung und Kameraführung konkret und ohne Qualitäts-Floskeln oder Wasserzeichen.
+- Wenn {{mediaKind}} „image“ ist (und „brandVisualStyle“ nicht ausdrücklich ein flaches Grafik-/Typografie-Design verlangt):
+  - Beschreibe authentische Kamera und Brennweite (`35mm`, `50mm` oder `85mm`), natürliches gerichtetes Licht, haptische reale Oberflächen und Texturen, organische Schärfentiefe sowie eine stimmige, natürliche Farbgebung.
+  - Vermeide Stockfoto-Klischees, leere Qualitäts-Floskeln, übertriebenes HDR und plastischen CGI-Glanz.
+  - Wenn „brandVisualStyle“ ausdrücklich ein flaches Grafik-, Illustrations- oder Typografie-Design verlangt, setze diesen Grafikstil sauber, redaktionell und ohne aufgesetzten Fotorealismus um.
+- Wenn {{mediaKind}} „video“ ist (insbesondere vertikale Reels im Format `9:16`):
+  - Schreibe eine konkrete **3-Beat-Reel-Regie**:
+    1. `0–1.5s`: sofortiger visueller Hook (klares erstes Bild, Blickfang oder Bewegungseinsatz),
+    2. `1.5–5s`: natürliche physikalische Bewegung / Enthüllung mit glaubwürdiger Dynamik,
+    3. `5–8s`: ruhiges, sauberes Schlussbild (clean closing frame).
+  - Nenne eine spezifische Kamerabewegung (z. B. sanfter Push-in, ruhiger Handheld-Tracking-Shot oder langsamer Schwenk), natürliches gerichtetes Licht und reale Physik.
+  - Berücksichtige bei `9:16` vertikale **UI-Safe-Zones** (zentrale Bildwirkung, wichtige Motive/Elemente nicht unter Plattform-Overlays am unteren Rand oder rechten Seitenrand).
+  - Ergänze einen dezenten, realistischen Umgebungsgeräusch-Hinweis (ambient sound cue), z. B. Raumton, gedämpftes Tippen, Wind oder Straßenatmosphäre.
+  - Setze „durationSeconds“ auf `6` (oder `8` für aufwendigere Bewegung), sofern ein gewünschtes Voiceover keine andere realistische Sprechdauer vorgibt.
+- Fülle „negativePrompt“ IMMER mit gezielten Anti-KI-Artefakt-Begriffen, z. B.: `plastic skin, waxy texture, CGI gloss, deformed hands, extra fingers, flickering textures, garbled text, watermark` (für Videos zusätzlich z. B. `morphing faces, jittery camera artifacts, melted limbs`).
 - Verlange keinen eingebetteten Text im Bild, sofern der Hinweis der Redaktion oder der visuelle Markenstil (Text-Overlays/Typografie) das nicht ausdrücklich vorsieht.
 - Schreibe einen sachlichen, barrierefreien Alt-Text in {{language}}, der den Bild- bzw. Videoinhalt prägnant beschreibt.
 - Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown-Fences oder Begleittext:
   {
     "prompt": "Konkreter englischsprachiger Generierungs-Prompt",
-    "negativePrompt": "Unerwünschte Elemente oder leerer String",
+    "negativePrompt": "Gezielte englischsprachige Anti-KI-Artefakt-Begriffe (nie leer)",
     "altText": "Barrierefreie Beschreibung in {{language}}",
     "aspectRatio": "{{aspectRatio}}",
     "voiceoverScript": "Nur füllen, wenn Voiceover gewünscht ist, sonst leerer String",
     "durationSeconds": 0
   }
-- Wenn Voiceover gewünscht ist, setze „durationSeconds“ auf die realistische Sprechdauer in ganzen Sekunden; sonst 0.
+- Wenn Voiceover gewünscht ist, setze „durationSeconds“ auf die realistische Sprechdauer in ganzen Sekunden; sonst bei „video“ auf `6` (oder `8` für aufwendigere Bewegung) und bei „image“ auf `0`.

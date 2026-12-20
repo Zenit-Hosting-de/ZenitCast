@@ -5,11 +5,7 @@ import { ConfigForm, ConfigSchemaNode } from './config-form';
 @Component({
   imports: [ConfigForm],
   template: `
-    <app-config-form
-      [value]="val()"
-      [schema]="schema"
-      (valueChange)="val.set($any($event))"
-    />
+    <app-config-form [value]="val()" [schema]="schema" (valueChange)="val.set($any($event))" />
   `,
 })
 class HostComponent {
@@ -17,7 +13,7 @@ class HostComponent {
     providers: {
       gemini: {
         enabled: false,
-        defaultImageModel: 'gemini-2.5-flash-image',
+        defaultImageModel: 'gemini-nano-banana-3',
         timeoutSeconds: 300,
       },
     },
@@ -64,7 +60,9 @@ describe('ConfigForm', () => {
     toggle.click();
     fixture.detectChanges();
 
-    const gemini = (fixture.componentInstance.val()['providers'] as Record<string, Record<string, unknown>>)['gemini'];
+    const gemini = (
+      fixture.componentInstance.val()['providers'] as Record<string, Record<string, unknown>>
+    )['gemini'];
     expect(gemini['enabled']).toBe(true);
 
     const numInput = el.querySelector('input[type="number"]') as HTMLInputElement;
@@ -72,7 +70,9 @@ describe('ConfigForm', () => {
     numInput.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     expect(
-      (fixture.componentInstance.val()['providers'] as Record<string, Record<string, unknown>>)['gemini']['timeoutSeconds'],
+      (fixture.componentInstance.val()['providers'] as Record<string, Record<string, unknown>>)[
+        'gemini'
+      ]['timeoutSeconds'],
     ).toBe(180);
   });
 
@@ -99,10 +99,9 @@ describe('ConfigForm', () => {
     addBtn.click();
     fixture.detectChanges();
 
-    expect((fixture.componentInstance.val()['routing'] as Record<string, string[]>)['image']).toEqual([
-      'gemini',
-      'openai',
-    ]);
+    expect(
+      (fixture.componentInstance.val()['routing'] as Record<string, string[]>)['image'],
+    ).toEqual(['gemini', 'openai']);
 
     const removeBtns = [...el.querySelectorAll('button')].filter(
       (b) => b.textContent?.trim() === 'Entfernen',
@@ -110,20 +109,16 @@ describe('ConfigForm', () => {
     removeBtns[0].click();
     fixture.detectChanges();
 
-    expect((fixture.componentInstance.val()['routing'] as Record<string, string[]>)['image']).toEqual([
-      'openai',
-    ]);
+    expect(
+      (fixture.componentInstance.val()['routing'] as Record<string, string[]>)['image'],
+    ).toEqual(['openai']);
   });
 
   it('filters fields live by key, label, or description and clears search', async () => {
     @Component({
       imports: [ConfigForm],
       template: `
-        <app-config-form
-          [value]="val()"
-          [schema]="schema"
-          (valueChange)="val.set($any($event))"
-        />
+        <app-config-form [value]="val()" [schema]="schema" (valueChange)="val.set($any($event))" />
       `,
     })
     class SearchHostComponent {
@@ -131,12 +126,12 @@ describe('ConfigForm', () => {
         providers: {
           gemini: {
             enabled: false,
-            defaultImageModel: 'gemini-2.5-flash-image',
+            defaultImageModel: 'gemini-nano-banana-3',
             timeoutSeconds: 300,
           },
           openai: {
             enabled: true,
-            defaultAudioModel: 'gpt-4o-mini-tts',
+            defaultAudioModel: 'gpt-realtime-2.1-mini',
           },
         },
         routing: {
@@ -222,8 +217,8 @@ describe('ConfigForm', () => {
     expect(el.textContent).toContain('Keine passenden Felder gefunden.');
 
     // Clear button restores all fields
-    const clearBtn = [...el.querySelectorAll('button')].find((b) =>
-      b.textContent?.trim() === 'Leeren',
+    const clearBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Leeren',
     )!;
     expect(clearBtn).toBeTruthy();
     clearBtn.click();
@@ -247,16 +242,12 @@ describe('ConfigForm', () => {
     @Component({
       imports: [ConfigForm],
       template: `
-        <app-config-form
-          [value]="val()"
-          [schema]="schema"
-          (valueChange)="val.set($any($event))"
-        />
+        <app-config-form [value]="val()" [schema]="schema" (valueChange)="val.set($any($event))" />
       `,
     })
     class ModelHostComponent {
       readonly val = signal<Record<string, unknown>>({
-        defaultImageModel: 'gemini-2.5-flash-image',
+        defaultImageModel: 'gemini-nano-banana-3',
         defaultVideoModel: '',
         defaultAudioModel: '',
       });
@@ -275,30 +266,39 @@ describe('ConfigForm', () => {
     await fixture.whenStable();
     const el = fixture.nativeElement as HTMLElement;
 
-    const datalistOptions = [...el.querySelectorAll('datalist option')].map((o) =>
-      (o as HTMLOptionElement).value,
+    const datalistOptions = [...el.querySelectorAll('datalist option')].map(
+      (o) => (o as HTMLOptionElement).value,
     );
-    expect(datalistOptions).toContain('imagen-3.0-generate-002');
-    expect(datalistOptions).toContain('veo-2.0-generate-001');
-    expect(datalistOptions).toContain('gemini-2.5-flash-image');
-    expect(datalistOptions).toContain('gpt-image-1');
-    expect(datalistOptions).toContain('gpt-4o-mini-tts');
-    expect(datalistOptions).toContain('eleven_multilingual_v2');
-    expect(datalistOptions).toContain('eleven_flash_v2_5');
+    expect(datalistOptions).toEqual([
+      'auto',
+      'gemini-nano-banana-3',
+      'gemini-3-pro-image',
+      'gemini-3.1-flash-image',
+      'gpt-image-2.6-sunburst',
+      'flux-3-pro',
+      'veo-3.1-generate-preview',
+      'veo-3.1-fast-generate-preview',
+      'gemini-omni-1.2-flash',
+      'kling-4.5-preview',
+      'eleven_v3',
+      'eleven_v4',
+      'eleven_flash_v2_5',
+      'gpt-realtime-2.1-mini',
+    ]);
 
-    const imagenChip = [...el.querySelectorAll('button.cf-preset-chip')].find((b) =>
-      b.textContent?.trim() === 'imagen-3.0-generate-002',
+    const proImageChip = [...el.querySelectorAll('button.cf-preset-chip')].find(
+      (b) => b.textContent?.trim() === 'gemini-3-pro-image',
     ) as HTMLButtonElement;
-    expect(imagenChip).toBeTruthy();
-    expect(imagenChip.getAttribute('aria-pressed')).toBe('false');
-    imagenChip.click();
+    expect(proImageChip).toBeTruthy();
+    expect(proImageChip.getAttribute('aria-pressed')).toBe('false');
+    proImageChip.click();
     fixture.detectChanges();
 
-    expect(fixture.componentInstance.val()['defaultImageModel']).toBe('imagen-3.0-generate-002');
-    expect(imagenChip.getAttribute('aria-pressed')).toBe('true');
+    expect(fixture.componentInstance.val()['defaultImageModel']).toBe('gemini-3-pro-image');
+    expect(proImageChip.getAttribute('aria-pressed')).toBe('true');
 
-    const audioChip = [...el.querySelectorAll('button.cf-preset-chip')].find((b) =>
-      b.textContent?.trim() === 'eleven_flash_v2_5',
+    const audioChip = [...el.querySelectorAll('button.cf-preset-chip')].find(
+      (b) => b.textContent?.trim() === 'eleven_flash_v2_5',
     ) as HTMLButtonElement;
     audioChip.click();
     fixture.detectChanges();
@@ -310,7 +310,7 @@ describe('ConfigForm', () => {
     imageInput.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     expect(fixture.componentInstance.val()['defaultImageModel']).toBe('my-custom-image-model-v9');
-    expect(imagenChip.getAttribute('aria-pressed')).toBe('false');
+    expect(proImageChip.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('shows live Aktiv / Deaktiviert status badges on provider and platform sections', async () => {
@@ -383,11 +383,7 @@ describe('ConfigForm', () => {
     @Component({
       imports: [ConfigForm],
       template: `
-        <app-config-form
-          [value]="val()"
-          [schema]="schema"
-          (valueChange)="val.set($any($event))"
-        />
+        <app-config-form [value]="val()" [schema]="schema" (valueChange)="val.set($any($event))" />
       `,
     })
     class DynamicHostComponent {
@@ -524,11 +520,7 @@ describe('ConfigForm', () => {
     @Component({
       imports: [ConfigForm],
       template: `
-        <app-config-form
-          [value]="val()"
-          [schema]="schema"
-          (valueChange)="val.set($any($event))"
-        />
+        <app-config-form [value]="val()" [schema]="schema" (valueChange)="val.set($any($event))" />
       `,
     })
     class EdgeHostComponent {
@@ -552,7 +544,9 @@ describe('ConfigForm', () => {
     const el = fixture.nativeElement as HTMLElement;
 
     // Typing past 90 chars must NOT replace <input> with <textarea>.
-    const shortInput = el.querySelector('input:not([type="search"]):not([type="number"])') as HTMLInputElement;
+    const shortInput = el.querySelector(
+      'input:not([type="search"]):not([type="number"])',
+    ) as HTMLInputElement;
     shortInput.value = 'a'.repeat(120);
     shortInput.dispatchEvent(new Event('input'));
     fixture.detectChanges();
@@ -604,7 +598,11 @@ describe('ConfigForm', () => {
   it('preserves raw enum types, encodes ids injectively, tracks object arrays stably, and rejects schema keys in addDynamicKey', async () => {
     @Component({
       imports: [ConfigForm],
-      template: `<app-config-form [value]="val()" [schema]="schema" (valueChange)="val.set($any($event))" />`,
+      template: `<app-config-form
+        [value]="val()"
+        [schema]="schema"
+        (valueChange)="val.set($any($event))"
+      />`,
     })
     class HardeningHostComponent {
       readonly val = signal<Record<string, unknown>>({

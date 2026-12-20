@@ -1,13 +1,15 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
-import { ZAlert, ZBadge, ZButton, ZField, ZIcon, ZInput, ZToggle } from 'zenit-ui';
+import { Component, computed, inject, input, linkedSignal, model, output, signal } from '@angular/core';
+import { ZAlert, ZBadge, ZButton, ZField, ZIcon, ZInput, ZSelect, ZToggle } from 'zenit-ui';
 import { Api } from '../core/api';
-import { DiscordChannelType, DiscordForumTag, MediaAsset } from '../core/models';
+import { CommunityVoucher, DiscordChannelType, DiscordForumTag, MediaAsset } from '../core/models';
 
 const MAX_PLAIN_CONTENT = 2000;
 const MAX_EMBED_TITLE = 256;
 const MAX_EMBED_DESCRIPTION = 4096;
 const MAX_CTA_LABEL = 80;
 const MAX_THREAD_TITLE = 100;
+const MAX_VOUCHER_SLUG = 64;
+const MAX_AUTO_REACTIONS = 10;
 const MAX_EMBED_EXTRA_SLOTS = 3;
 const NEAR_LIMIT_RATIO = 0.9;
 
@@ -80,6 +82,31 @@ function formatExtraMediaCount(count: number): string {
   return count === 1 ? '+1 weiteres Medium' : `+${count} weitere Medien`;
 }
 
+function normalizeReactions(list: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of list) {
+    const emoji = raw.trim();
+    if (!emoji || seen.has(emoji)) {
+      continue;
+    }
+    seen.add(emoji);
+    out.push(emoji);
+    if (out.length >= MAX_AUTO_REACTIONS) {
+      break;
+    }
+  }
+  return out;
+}
+
+function parseReactions(raw: string): string[] {
+  return normalizeReactions(raw.split(/[\s,;]+/));
+}
+
+function reactionsKey(list: readonly string[]): string {
+  return normalizeReactions(list).join('\u0000');
+}
+
 /**
  * Realistic, accessible Discord Live Preview & per-post rich options panel.
  * Renders either a Rich Embed card or a plain Discord message using semantic
@@ -87,7 +114,7 @@ function formatExtraMediaCount(count: number): string {
  */
 @Component({
   selector: 'app-discord-preview',
-  imports: [ZAlert, ZBadge, ZButton, ZField, ZIcon, ZInput, ZToggle],
+  imports: [ZAlert, ZBadge, ZButton, ZField, ZIcon, ZInput, ZSelect, ZToggle],
   styles: [
     `
       :host {
@@ -415,6 +442,45 @@ function formatExtraMediaCount(count: number): string {
       .dp-empty {
         color: var(--text-subtle);
         font-style: italic;
+      }
+      .dp-action-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+      }
+      .dp-reactions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-1);
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      .dp-reaction-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        padding: 0.125rem var(--space-2);
+        border: 0.0625rem solid var(--border);
+        border-radius: var(--radius-full);
+        background: var(--surface);
+        color: var(--text);
+        font-size: 0.8125rem;
+        font-variant-numeric: tabular-nums;
+      }
+      .dp-community-options {
+        display: grid;
+        gap: var(--space-3);
+        border-block-start: 0.0625rem solid var(--border);
+        padding-block-start: var(--space-3);
+      }
+      .dp-community-toggles {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-4);
       }
       @media (prefers-reduced-motion: no-preference) {
         .dp-tag-chip {
@@ -763,34 +829,94 @@ function formatExtraMediaCount(count: number): string {
               </div>
             }
 
-            @if (showCtaButton()) {
-              <div class="z-cluster">
-                @if (safeLink(); as href) {
-                  <a
-                    zBtn="secondary"
-                    size="sm"
-                    data-testid="discord-cta-button"
-                    [href]="href"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {{ trimmedCtaLabel() }}
-                    <span aria-hidden="true">↗</span>
-                    <span class="z-visually-hidden"> (öffnet in neuem Tab)</span>
-                  </a>
-                } @else {
+            @if (showActionRow()) {
+              <div
+                class="dp-action-row"
+                role="group"
+                aria-label="Interaktive Buttons"
+                data-testid="discord-action-row"
+              >
+                @if (showCtaButton()) {
+                  @if (safeLink(); as href) {
+                    <a
+                      zBtn="secondary"
+                      size="sm"
+                      data-testid="discord-cta-button"
+                      [href]="href"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {{ trimmedCtaLabel() }}
+                      <span aria-hidden="true">↗</span>
+                      <span class="z-visually-hidden"> (öffnet in neuem Tab)</span>
+                    </a>
+                  } @else {
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      disabled
+                      data-testid="discord-cta-button"
+                    >
+                      {{ trimmedCtaLabel() }}
+                      <span aria-hidden="true">↗</span>
+                    </button>
+                  }
+                }
+                @if (showVoucherButton()) {
                   <button
                     zBtn="secondary"
                     size="sm"
                     type="button"
                     disabled
-                    data-testid="discord-cta-button"
+                    [attr.aria-label]="'Gutschein holen (' + trimmedVoucherSlug() + ')'"
+                    data-testid="discord-voucher-button"
                   >
-                    {{ trimmedCtaLabel() }}
-                    <span aria-hidden="true">↗</span>
+                    <span aria-hidden="true">🎟️</span>
+                    Gutschein holen
+                  </button>
+                }
+                @if (showHelpButton()) {
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    disabled
+                    data-testid="discord-help-button"
+                  >
+                    <span aria-hidden="true">❓</span>
+                    Hilfe
+                  </button>
+                }
+                @if (showFeedbackButton()) {
+                  <button
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    disabled
+                    data-testid="discord-feedback-button"
+                  >
+                    <span aria-hidden="true">💬</span>
+                    Feedback
                   </button>
                 }
               </div>
+            }
+
+            @if (normalizedReactions().length > 0) {
+              <ul
+                class="dp-reactions"
+                aria-label="Automatische Reaktionen"
+                data-testid="discord-reactions"
+              >
+                @for (emoji of normalizedReactions(); track emoji) {
+                  <li class="dp-reaction-pill" data-testid="discord-reaction-pill">
+                    <span aria-hidden="true">{{ emoji }}</span>
+                    <span>1</span>
+                    <span class="z-visually-hidden">Reaktion {{ emoji }}</span>
+                  </li>
+                }
+              </ul>
             }
           </div>
         </article>
@@ -931,6 +1057,94 @@ function formatExtraMediaCount(count: number): string {
               </div>
             </fieldset>
           }
+
+          <div class="dp-community-options" data-testid="discord-community-options">
+            <h4 class="dp-options-heading">Community &amp; Interaktionen</h4>
+
+            <z-field
+              label="Auto-Reaktionen"
+              [for]="reactionsInputId"
+              hint="Kommagetrennte Emojis (max. 10), z. B. 🔥, 🚀, 👍."
+            >
+              <input
+                zInput
+                [id]="reactionsInputId"
+                type="text"
+                data-testid="discord-auto-reactions-input"
+                placeholder="🔥, 🚀"
+                [value]="reactionsInputText()"
+                (input)="onAutoReactionsInput($any($event.target).value)"
+              />
+            </z-field>
+
+            @if (availableVouchers().length > 0) {
+              <z-field
+                label="Gutschein-Button"
+                [for]="voucherInputId"
+                hint="Zeigt den Button „Gutschein holen“ unter der Nachricht an."
+              >
+                <z-select>
+                  <select
+                    [id]="voucherInputId"
+                    data-testid="discord-voucher-select"
+                    [value]="voucherSlug()"
+                    (change)="onVoucherSlugInput($any($event.target).value)"
+                  >
+                    <option value="" [selected]="!voucherSlug()">Kein Gutschein-Button</option>
+                    @if (voucherSlugMissingFromList()) {
+                      <option [value]="trimmedVoucherSlug()" selected>
+                        {{ trimmedVoucherSlug() }}
+                      </option>
+                    }
+                    @for (v of availableVouchers(); track v.id) {
+                      <option [value]="v.slug" [selected]="v.slug === voucherSlug()">
+                        {{ formatVoucherOption(v) }}
+                      </option>
+                    }
+                  </select>
+                </z-select>
+              </z-field>
+            } @else {
+              <z-field
+                label="Gutschein-Button (Slug)"
+                [for]="voucherInputId"
+                hint="Optionaler Gutschein-Slug. Zeigt den Button „Gutschein holen“ unter der Nachricht an."
+              >
+                <input
+                  zInput
+                  mono
+                  [id]="voucherInputId"
+                  type="text"
+                  maxlength="64"
+                  data-testid="discord-voucher-input"
+                  placeholder="z. B. welcome-20"
+                  [value]="voucherSlug()"
+                  (input)="onVoucherSlugInput($any($event.target).value)"
+                />
+              </z-field>
+            }
+
+            <div class="dp-community-toggles">
+              <div class="dp-toggle-row">
+                <z-toggle
+                  data-testid="discord-help-toggle"
+                  [checked]="showHelpButton()"
+                  [ariaLabelledby]="helpLabelId"
+                  (checkedChange)="showHelpButton.set($event)"
+                />
+                <span [id]="helpLabelId">Hilfe-Button</span>
+              </div>
+              <div class="dp-toggle-row">
+                <z-toggle
+                  data-testid="discord-feedback-toggle"
+                  [checked]="showFeedbackButton()"
+                  [ariaLabelledby]="feedbackLabelId"
+                  (checkedChange)="showFeedbackButton.set($event)"
+                />
+                <span [id]="feedbackLabelId">Feedback-Button</span>
+              </div>
+            </div>
+          </div>
         </section>
       }
     </div>
@@ -944,6 +1158,10 @@ export class DiscordPreview {
   protected readonly embedLabelId = `${this.uid}-embed-label`;
   protected readonly ctaInputId = `${this.uid}-cta`;
   protected readonly threadInputId = `${this.uid}-thread`;
+  protected readonly reactionsInputId = `${this.uid}-reactions`;
+  protected readonly voucherInputId = `${this.uid}-voucher`;
+  protected readonly helpLabelId = `${this.uid}-help-label`;
+  protected readonly feedbackLabelId = `${this.uid}-feedback-label`;
 
   readonly text = input<string>('');
   readonly hashtags = input<string[]>([]);
@@ -956,6 +1174,7 @@ export class DiscordPreview {
   readonly guildName = input<string>('');
   readonly isBotAccount = input<boolean>(false);
   readonly availableTags = input<DiscordForumTag[]>([]);
+  readonly availableVouchers = input<CommunityVoucher[]>([]);
   readonly useEmbed = input<boolean>(true);
   readonly autoCrosspost = input<boolean>(false);
   readonly autoThread = input<boolean>(false);
@@ -963,10 +1182,28 @@ export class DiscordPreview {
   readonly threadTitle = input<string>('');
   readonly selectedTagIds = input<string[]>([]);
 
+  readonly autoReactions = model<string[]>([]);
+  readonly voucherSlug = model<string>('');
+  readonly showHelpButton = model<boolean>(false);
+  readonly showFeedbackButton = model<boolean>(false);
+
   readonly useEmbedChange = output<boolean>();
   readonly ctaLabelChange = output<string>();
   readonly threadTitleChange = output<string>();
   readonly selectedTagIdsChange = output<string[]>();
+
+  private lastRawReactionsKey: string | null = null;
+  protected readonly reactionsInputText = linkedSignal<string[], string>({
+    source: () => this.autoReactions(),
+    computation: (reactions, previous) => {
+      const nextKey = reactionsKey(reactions);
+      if (previous && this.lastRawReactionsKey === nextKey) {
+        return previous.value;
+      }
+      this.lastRawReactionsKey = nextKey;
+      return normalizeReactions(reactions).join(', ');
+    },
+  });
 
   private readonly failedImageIds = signal<ReadonlySet<string>>(new Set());
   private readonly failedAvatarUrl = signal<string | null>(null);
@@ -1005,6 +1242,25 @@ export class DiscordPreview {
   protected readonly showCtaButton = computed(
     () => this.trimmedCtaLabel().length > 0 && this.trimmedLink().length > 0,
   );
+  protected readonly trimmedVoucherSlug = computed(() =>
+    sliceChars(this.voucherSlug().trim(), MAX_VOUCHER_SLUG),
+  );
+  protected readonly showVoucherButton = computed(() => this.trimmedVoucherSlug().length > 0);
+  protected readonly voucherSlugMissingFromList = computed(() => {
+    const slug = this.trimmedVoucherSlug();
+    if (!slug || this.availableVouchers().length === 0) {
+      return false;
+    }
+    return !this.availableVouchers().some((v) => v.slug === slug);
+  });
+  protected readonly showActionRow = computed(
+    () =>
+      this.showCtaButton() ||
+      this.showVoucherButton() ||
+      this.showHelpButton() ||
+      this.showFeedbackButton(),
+  );
+  protected readonly normalizedReactions = computed(() => normalizeReactions(this.autoReactions()));
 
   private readonly parsedLines = computed(() => {
     const raw = this.text().replace(/\r\n/g, '\n').trim();
@@ -1223,5 +1479,20 @@ export class DiscordPreview {
 
   protected onThreadTitleInput(value: string): void {
     this.threadTitleChange.emit(sliceChars(value, MAX_THREAD_TITLE));
+  }
+
+  protected onAutoReactionsInput(value: string): void {
+    const parsed = parseReactions(value);
+    this.lastRawReactionsKey = reactionsKey(parsed);
+    this.reactionsInputText.set(value);
+    this.autoReactions.set(parsed);
+  }
+
+  protected onVoucherSlugInput(value: string): void {
+    this.voucherSlug.set(sliceChars(value.trim(), MAX_VOUCHER_SLUG));
+  }
+
+  protected formatVoucherOption(voucher: CommunityVoucher): string {
+    return voucher.discountLabel ? `${voucher.title} (${voucher.discountLabel})` : voucher.title;
   }
 }

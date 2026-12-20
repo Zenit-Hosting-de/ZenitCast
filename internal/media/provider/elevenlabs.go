@@ -46,7 +46,7 @@ func (p *ElevenLabs) Capabilities() Capabilities {
 		DisplayName: p.DisplayName(),
 		Kinds:       []string{KindAudio},
 		Models: map[string][]string{
-			KindAudio: {"eleven_multilingual_v2", "eleven_flash_v2_5", "eleven_turbo_v2_5"},
+			KindAudio: {"eleven_v3", "eleven_v4", "eleven_v4_turbo", "eleven_flash_v2_5"},
 		},
 		MaxDurationSeconds: 22,
 		SupportsVoices:     true,
@@ -119,8 +119,9 @@ func (p *ElevenLabs) generateTTS(ctx context.Context, baseURL string, req AudioR
 		model = strings.TrimSpace(p.cfg.DefaultAudioModel)
 	}
 	if model == "" {
-		model = "eleven_multilingual_v2"
+		model = "eleven_v3"
 	}
+	model = UpgradeLegacyModel("elevenlabs", KindAudio, model)
 
 	stability := 0.5
 	similarityBoost := 0.75

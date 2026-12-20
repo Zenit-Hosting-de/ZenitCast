@@ -122,6 +122,7 @@ type ServiceOptions struct {
 	Reviewer    DraftReviewer
 	Audit       AuditRecorder
 	Poster      ReviewCardPoster
+	Community   CommunityProvider
 	PublicURL   string
 	Logger      *slog.Logger
 	Now         func() time.Time
@@ -137,6 +138,7 @@ type Service struct {
 	reviewer    DraftReviewer
 	audit       AuditRecorder
 	poster      ReviewCardPoster
+	community   CommunityProvider
 	publicURL   string
 	logger      *slog.Logger
 	now         func() time.Time
@@ -165,6 +167,7 @@ func NewService(opts ServiceOptions) *Service {
 		reviewer:    opts.Reviewer,
 		audit:       opts.Audit,
 		poster:      opts.Poster,
+		community:   opts.Community,
 		publicURL:   publicURL,
 		logger:      logger,
 		now:         now,
@@ -190,12 +193,24 @@ type interactionOption struct {
 	Options []interactionOption `json:"options"`
 }
 
+type interactionModalComponent struct {
+	Type     int    `json:"type"`
+	CustomID string `json:"custom_id"`
+	Value    string `json:"value"`
+}
+
+type interactionModalComponentRow struct {
+	Type       int                         `json:"type"`
+	Components []interactionModalComponent `json:"components"`
+}
+
 type interactionData struct {
-	ID            string              `json:"id"`
-	Name          string              `json:"name"`
-	CustomID      string              `json:"custom_id"`
-	ComponentType int                 `json:"component_type"`
-	Options       []interactionOption `json:"options"`
+	ID            string                         `json:"id"`
+	Name          string                         `json:"name"`
+	CustomID      string                         `json:"custom_id"`
+	ComponentType int                            `json:"component_type"`
+	Options       []interactionOption            `json:"options"`
+	Components    []interactionModalComponentRow `json:"components"`
 }
 
 type interactionMessage struct {
@@ -299,6 +314,8 @@ func (s *Service) HandleInteraction(w http.ResponseWriter, r *http.Request) {
 		s.handleApplicationCommand(w, r.Context(), cfg, ix)
 	case interactionTypeMessageComponent:
 		s.handleMessageComponent(w, r.Context(), cfg, ix)
+	case interactionTypeModalSubmit:
+		s.handleModalSubmit(w, r.Context(), cfg, ix)
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported interaction type"})
 	}
@@ -321,7 +338,7 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 		}
 	}
 	if sub == nil {
-		writeEphemeralMessage(w, "Bitte gib einen Unterbefehl an: `status`, `queue`, `next`, `idea` oder `help`.")
+		writeEphemeralMessage(w, "Bitte gib einen Unterbefehl an: `status`, `queue`, `next`, `idea`, `help`, `hilfe`, `gutschein`, `tarife` oder `support`.")
 		return
 	}
 
@@ -483,6 +500,75 @@ func (s *Service) handleApplicationCommand(w http.ResponseWriter, ctx context.Co
 			"footer": map[string]string{"text": "Erstellt von @" + displayName},
 		})
 
+	case "hilfe":
+		if s.community == nil {
+			writeEphemeralMessage(w, "Community-Hilfe ist derzeit nicht verfügbar.")
+			return
+		}
+		actor, ok, msg := s.authorizeCommunityInteraction(ctx, cfg, ix)
+		if !ok {
+			writeEphemeralMessage(w, msg)
+			return
+		}
+		topic := extractOptionalStringOption(sub.Options, "thema")
+		reply, err := s.community.HandleHelp(ctx, actor, topic)
+		if err != nil {
+			s.log().Warn("discord bot: community help handler failed")
+			writeEphemeralMessage(w, "Die Hilfe konnte derzeit nicht geladen werden.")
+			return
+		}
+		writeJSON(w, http.StatusOK, communityReplyToResponse(reply))
+
+	case "gutschein":
+		if s.community == nil {
+			writeEphemeralMessage(w, "Gutschein-Anfragen sind derzeit nicht verfügbar.")
+			return
+		}
+		actor, ok, msg := s.authorizeCommunityInteraction(ctx, cfg, ix)
+		if !ok {
+			writeEphemeralMessage(w, msg)
+			return
+		}
+		slug := extractOptionalStringOption(sub.Options, "aktion")
+		reply, err := s.community.HandleVoucher(ctx, actor, slug)
+		if err != nil {
+			s.log().Warn("discord bot: community voucher handler failed")
+			writeEphemeralMessage(w, "Die Gutschein-Anfrage konnte derzeit nicht verarbeitet werden.")
+			return
+		}
+		writeJSON(w, http.StatusOK, communityReplyToResponse(reply))
+
+	case "tarife":
+		if s.community == nil {
+			writeEphemeralMessage(w, "Tarif-Übersicht ist derzeit nicht verfügbar.")
+			return
+		}
+		actor, ok, msg := s.authorizeCommunityInteraction(ctx, cfg, ix)
+		if !ok {
+			writeEphemeralMessage(w, msg)
+			return
+		}
+		reply, err := s.community.HandleTariffs(ctx, actor)
+		if err != nil {
+			s.log().Warn("discord bot: community tariffs handler failed")
+			writeEphemeralMessage(w, "Die Tarife konnten derzeit nicht geladen werden.")
+			return
+		}
+		writeJSON(w, http.StatusOK, communityReplyToResponse(reply))
+
+	case "support":
+		if s.community == nil {
+			writeEphemeralMessage(w, "Support-Formular ist derzeit nicht verfügbar.")
+			return
+		}
+		if _, ok, msg := s.authorizeCommunityInteraction(ctx, cfg, ix); !ok {
+			writeEphemeralMessage(w, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, communityReplyToResponse(CommunityReply{
+			OpenModal: DefaultSupportModal("command"),
+		}))
+
 	default:
 		writeEphemeralMessage(w, "Unbekannter Unterbefehl.")
 	}
@@ -495,6 +581,10 @@ func (s *Service) handleMessageComponent(w http.ResponseWriter, ctx context.Cont
 	}
 
 	customID := strings.TrimSpace(ix.Data.CustomID)
+	if strings.HasPrefix(customID, customIDCommunityPrefix) {
+		s.handleCommunityComponent(w, ctx, cfg, ix, customID)
+		return
+	}
 	var (
 		action string
 		rawID  string
@@ -571,6 +661,147 @@ func (s *Service) handleMessageComponent(w http.ResponseWriter, ctx context.Cont
 			"allowed_mentions": map[string]any{"parse": []string{}},
 		},
 	})
+}
+
+func (s *Service) handleCommunityComponent(w http.ResponseWriter, ctx context.Context, cfg RuntimeConfig, ix discordInteraction, customID string) {
+	if s.community == nil {
+		writeEphemeralMessage(w, "Community-Funktionen sind derzeit nicht verfügbar.")
+		return
+	}
+	actor, ok, msg := s.authorizeCommunityInteraction(ctx, cfg, ix)
+	if !ok {
+		writeEphemeralMessage(w, msg)
+		return
+	}
+
+	var (
+		reply CommunityReply
+		err   error
+	)
+	switch {
+	case strings.HasPrefix(customID, customIDCommunityVoucher):
+		slug := strings.TrimSpace(strings.TrimPrefix(customID, customIDCommunityVoucher))
+		reply, err = s.community.HandleVoucher(ctx, actor, slug)
+		if err != nil {
+			s.log().Warn("discord bot: community voucher component failed")
+			writeEphemeralMessage(w, "Die Gutschein-Anfrage konnte derzeit nicht verarbeitet werden.")
+			return
+		}
+	case strings.HasPrefix(customID, customIDCommunityHelp):
+		topic := strings.TrimSpace(strings.TrimPrefix(customID, customIDCommunityHelp))
+		reply, err = s.community.HandleHelp(ctx, actor, topic)
+		if err != nil {
+			s.log().Warn("discord bot: community help component failed")
+			writeEphemeralMessage(w, "Die Hilfe konnte derzeit nicht geladen werden.")
+			return
+		}
+	case strings.HasPrefix(customID, customIDCommunityDMFAQ):
+		slug := strings.TrimSpace(strings.TrimPrefix(customID, customIDCommunityDMFAQ))
+		reply, err = s.community.HandleFAQDM(ctx, actor, slug)
+		if err != nil {
+			s.log().Warn("discord bot: community faq dm component failed")
+			writeEphemeralMessage(w, "Die FAQ konnte derzeit nicht per DM gesendet werden.")
+			return
+		}
+	case strings.HasPrefix(customID, customIDCommunityFeedback):
+		ref := strings.TrimSpace(strings.TrimPrefix(customID, customIDCommunityFeedback))
+		reply = CommunityReply{
+			OpenModal: DefaultSupportModal(ref),
+		}
+	default:
+		writeEphemeralMessage(w, "Unbekannte Community-Aktion.")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, communityReplyToResponse(reply))
+}
+
+func (s *Service) handleModalSubmit(w http.ResponseWriter, ctx context.Context, cfg RuntimeConfig, ix discordInteraction) {
+	if ix.Data == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid modal payload"})
+		return
+	}
+	customID := strings.TrimSpace(ix.Data.CustomID)
+	if !strings.HasPrefix(customID, customIDCommunitySupportModal) {
+		writeEphemeralMessage(w, "Unbekanntes Formular.")
+		return
+	}
+	if s.community == nil {
+		writeEphemeralMessage(w, "Support-Formular ist derzeit nicht verfügbar.")
+		return
+	}
+	actor, ok, msg := s.authorizeCommunityInteraction(ctx, cfg, ix)
+	if !ok {
+		writeEphemeralMessage(w, msg)
+		return
+	}
+
+	ref := strings.TrimSpace(strings.TrimPrefix(customID, customIDCommunitySupportModal))
+	values := extractModalInputValues(ix.Data.Components)
+	subject := strings.TrimSpace(values["subject"])
+	details := strings.TrimSpace(values["details"])
+	if subject == "" || details == "" {
+		writeEphemeralMessage(w, "Bitte fülle Betreff und Beschreibung aus.")
+		return
+	}
+
+	reply, err := s.community.HandleSupportSubmit(ctx, actor, ref, subject, details)
+	if err != nil {
+		s.log().Warn("discord bot: community support modal submit failed")
+		writeEphemeralMessage(w, "Dein Support-Anliegen konnte derzeit nicht verarbeitet werden.")
+		return
+	}
+	writeJSON(w, http.StatusOK, communityReplyToResponse(reply))
+}
+
+func (s *Service) authorizeCommunityInteraction(ctx context.Context, cfg RuntimeConfig, ix discordInteraction) (CommunityActor, bool, string) {
+	isDM := strings.TrimSpace(ix.GuildID) == ""
+	actor := extractCommunityActor(ix, isDM)
+	if s.community != nil && s.community.IsCommunityPublic(ctx) {
+		return actor, true, ""
+	}
+	_, _, ok, msg := authorizeInteraction(cfg, ix, false)
+	return actor, ok, msg
+}
+
+func extractCommunityActor(ix discordInteraction, isDM bool) CommunityActor {
+	userID, displayName, _ := extractActor(ix)
+	var username string
+	if ix.Member != nil && ix.Member.User != nil {
+		username = ix.Member.User.Username
+	} else if ix.User != nil {
+		username = ix.User.Username
+	}
+	return CommunityActor{
+		UserID:      userID,
+		Username:    strings.TrimSpace(username),
+		DisplayName: displayName,
+		GuildID:     strings.TrimSpace(ix.GuildID),
+		ChannelID:   strings.TrimSpace(ix.ChannelID),
+		IsDM:        isDM,
+	}
+}
+
+func extractOptionalStringOption(opts []interactionOption, name string) string {
+	val, err := extractStringOption(opts, name)
+	if err != nil {
+		return ""
+	}
+	return collapseWhitespace(val)
+}
+
+func extractModalInputValues(rows []interactionModalComponentRow) map[string]string {
+	values := make(map[string]string, len(rows))
+	for _, row := range rows {
+		for _, comp := range row.Components {
+			cid := strings.TrimSpace(comp.CustomID)
+			if cid == "" {
+				continue
+			}
+			values[cid] = comp.Value
+		}
+	}
+	return values
 }
 
 func (s *Service) recordAudit(ctx context.Context, actor, action, targetType, targetID string, details map[string]any) {

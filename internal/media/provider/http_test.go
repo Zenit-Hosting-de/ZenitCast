@@ -376,12 +376,12 @@ func TestExtractMediaDurationMS(t *testing.T) {
 }
 
 func TestEnrichOutput(t *testing.T) {
-	imgOut := Output{Kind: KindImage, Data: buildTestPNG(120, 80), Provider: "openart", Model: "flux-1.1-pro"}
+	imgOut := Output{Kind: KindImage, Data: buildTestPNG(120, 80), Provider: "openart", Model: "flux-3-pro"}
 	enrichOutput(&imgOut)
 	if imgOut.MIMEType != "image/png" || imgOut.Extension != ".png" || imgOut.Width != 120 || imgOut.Height != 80 {
 		t.Fatalf("unexpected enriched image output: %+v", imgOut)
 	}
-	if imgOut.CostHint != "openart:flux-1.1-pro" {
+	if imgOut.CostHint != "openart:flux-3-pro" {
 		t.Fatalf("unexpected CostHint: %q", imgOut.CostHint)
 	}
 
