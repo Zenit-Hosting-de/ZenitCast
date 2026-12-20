@@ -10,7 +10,7 @@ import {
   resource,
   signal,
 } from '@angular/core';
-import { FormField, form, required, submit, validate } from '@angular/forms/signals';
+import { FormField, form, min, required, submit, validate } from '@angular/forms/signals';
 import {
   ZAlert,
   ZBadge,
@@ -320,7 +320,7 @@ export function sourceTypeLabel(types: SourceType[] | null | undefined, type: st
           </fieldset>
         }
         <z-field label="Abrufintervall in Minuten" for="src-interval" [error]="err(f.minutes())">
-          <input zInput mono id="src-interval" type="number" [formField]="f.minutes" />
+          <input zInput mono id="src-interval" type="number" step="1" [formField]="f.minutes" />
         </z-field>
         <z-field
           label="Zielplattformen"
@@ -414,13 +414,23 @@ export class SourceDialog {
 
   protected readonly f = form(this.model, (p) => {
     required(p.name, { message: 'Gib der Quelle einen Namen.' });
-    validate(p.minutes, ({ value }) =>
-      value() >= 1 ? undefined : { kind: 'min', message: 'Mindestens 1 Minute.' },
-    );
+    min(p.minutes, 1, { message: 'Gib eine ganze Zahl ab 1 Minute ein.' });
+    validate(p.minutes, ({ value }) => {
+      const v = value();
+      if (!Number.isFinite(v) || !Number.isInteger(v) || v < 1) {
+        return { kind: 'min', message: 'Gib eine ganze Zahl ab 1 Minute ein.' };
+      }
+      if (v * MINUTE_NS > Number.MAX_SAFE_INTEGER) {
+        return { kind: 'max', message: 'Das Abrufintervall ist zu groß.' };
+      }
+      return undefined;
+    });
   });
 
   protected setType(type: string): void {
     this.type.set(type);
+    this.accessKey.set('');
+    this.keyMode.set(this.data.source?.accessKeySet && type === this.data.source.type ? 'keep' : 'replace');
     this.configErrors.set({});
     this.keyError.set('');
   }
@@ -810,7 +820,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                   size="sm"
                   type="button"
                   [loading]="pollingAll()"
-                  [disabled]="pollingAll() || polling() !== null || enabledSourceCount() === 0"
+                  [disabled]="pollingAll() || hasActivePoll() || enabledSourceCount() === 0"
                   (click)="pollAll()"
                 >
                   Erneut abrufen
@@ -820,8 +830,8 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                   zBtn="secondary"
                   size="sm"
                   type="button"
-                  [loading]="polling() === fb.sourceId"
-                  [disabled]="polling() === fb.sourceId || pollingAll()"
+                  [loading]="isPolling(fb.sourceId)"
+                  [disabled]="isPolling(fb.sourceId) || pollingAll()"
                   (click)="retryPoll(fb.sourceId)"
                 >
                   Erneut abrufen
@@ -931,7 +941,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
               [loading]="pollingAll()"
               [disabled]="
                 pollingAll() ||
-                polling() !== null ||
+                hasActivePoll() ||
                 enabledSourceCount() === 0 ||
                 sources.isLoading()
               "
@@ -1015,8 +1025,8 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                             type="button"
                             [attr.aria-label]="'Quelle ' + s.name + ' jetzt abrufen'"
                             zTooltip="Jetzt abrufen"
-                            [loading]="polling() === s.id"
-                            [disabled]="polling() === s.id || pollingAll() || deletingId() === s.id"
+                            [loading]="isPolling(s.id)"
+                            [disabled]="isPolling(s.id) || pollingAll() || deletingId() === s.id"
                             (click)="poll(s)"
                           >
                             <z-icon name="refresh" />
@@ -1070,8 +1080,8 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                 zBtn="secondary"
                 size="sm"
                 type="button"
-                [loading]="polling() === s.id"
-                [disabled]="polling() === s.id || pollingAll()"
+                [loading]="isPolling(s.id)"
+                [disabled]="isPolling(s.id) || pollingAll() || deletingId() === s.id"
                 (click)="poll(s)"
               >
                 Jetzt abrufen
@@ -1084,7 +1094,7 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
           @if (s.lastError) {
             <div class="app-panel-inset">
               <z-alert role="alert" status="danger" title="Letzter Abruf fehlgeschlagen" icon="error">
-                <span class="z-mono">{{ s.lastError }}</span>
+                <span class="z-mono">{{ sanitizeError(s.lastError) }}</span>
               </z-alert>
             </div>
           }
@@ -1174,8 +1184,8 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                   zEmptyAction
                   zBtn="secondary"
                   type="button"
-                  [loading]="polling() === s.id"
-                  [disabled]="polling() === s.id || pollingAll()"
+                  [loading]="isPolling(s.id)"
+                  [disabled]="isPolling(s.id) || pollingAll() || deletingId() === s.id"
                   (click)="poll(s)"
                 >
                   Jetzt abrufen
@@ -1217,8 +1227,8 @@ function withFallbacks(types: SourceType[] | null, current?: string): SourceType
                             zBtn="ghost"
                             size="sm"
                             type="button"
-                            [loading]="generating() === item.id"
-                            [disabled]="generating() === item.id"
+                            [loading]="isGenerating(item.id)"
+                            [disabled]="isGenerating(item.id)"
                             (click)="generateIdeas(s, item)"
                           >
                             Ideen erzeugen<span class="z-visually-hidden"> {{ item.title }}</span>
@@ -1242,15 +1252,25 @@ export class SourcesPage {
   private readonly toast = inject(ZToast);
   protected readonly session = inject(Session);
 
-  protected readonly polling = signal<string | null>(null);
+  protected readonly pollingIds = signal<ReadonlySet<string>>(new Set());
+  protected readonly hasActivePoll = computed(() => this.pollingIds().size > 0);
   protected readonly pollingAll = signal(false);
+
+  protected isPolling(id: string): boolean {
+    return this.pollingIds().has(id);
+  }
   protected readonly deletingId = signal<string | null>(null);
   protected readonly query = signal('');
   protected readonly statusFilter = signal<SourceStatusFilter>('all');
   protected readonly pollFeedback = signal<PollFeedback | null>(null);
   protected readonly pollAnnouncement = signal('');
-  /** The item whose ideas are being requested. */
-  protected readonly generating = signal<string | null>(null);
+  protected readonly sanitizeError = sanitizePollError;
+  /** The items whose ideas are currently being requested. */
+  protected readonly generating = signal<ReadonlySet<string>>(new Set());
+
+  protected isGenerating(id: string): boolean {
+    return this.generating().has(id);
+  }
 
   protected readonly sources = resource({
     loader: ({ abortSignal }) => this.api.sources(abortSignal),
@@ -1436,7 +1456,7 @@ export class SourcesPage {
   }
 
   protected async pollAll(): Promise<void> {
-    if (this.pollingAll() || this.polling() !== null || this.enabledSourceCount() === 0) {
+    if (this.pollingAll() || this.hasActivePoll() || this.enabledSourceCount() === 0) {
       return;
     }
     this.pollingAll.set(true);
@@ -1507,10 +1527,14 @@ export class SourcesPage {
   }
 
   protected async poll(source: Source): Promise<void> {
-    if (this.polling() === source.id || this.pollingAll()) {
+    if (this.isPolling(source.id) || this.pollingAll() || this.deletingId() === source.id) {
       return;
     }
-    this.polling.set(source.id);
+    this.pollingIds.update((prev) => {
+      const next = new Set(prev);
+      next.add(source.id);
+      return next;
+    });
     this.pollFeedback.set(null);
     try {
       const result = await this.api.pollSource(source.id);
@@ -1540,8 +1564,13 @@ export class SourcesPage {
         message: msg,
       });
       this.toast.error(`Abruf fehlgeschlagen: ${msg}`);
+      this.sources.reload();
     } finally {
-      this.polling.set(null);
+      this.pollingIds.update((prev) => {
+        const next = new Set(prev);
+        next.delete(source.id);
+        return next;
+      });
     }
   }
 
@@ -1550,17 +1579,25 @@ export class SourcesPage {
    * in the background; the result shows up under Ideen.
    */
   protected async generateIdeas(source: Source, item: SourceItem): Promise<void> {
-    if (this.generating() === item.id) {
+    if (this.isGenerating(item.id)) {
       return;
     }
-    this.generating.set(item.id);
+    this.generating.update((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
     try {
       await this.api.generateItemIdeas(source.id, item.id);
       this.toast.success(`Ideen für ${item.title} werden erzeugt`);
     } catch (e) {
       this.toast.error(`Ideen nicht angefordert: ${errorMessage(e)}`);
     } finally {
-      this.generating.set(null);
+      this.generating.update((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
     }
   }
 

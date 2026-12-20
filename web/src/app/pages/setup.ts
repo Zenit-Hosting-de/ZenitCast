@@ -196,6 +196,7 @@ export class SetupPage {
   protected next(): void {
     this.f.setupKey().markAsTouched();
     if (this.f.setupKey().valid()) {
+      this.error.set('');
       this.step.set(2);
     }
   }
@@ -227,18 +228,34 @@ export class SetupPage {
    */
   private async handleError(err: unknown): Promise<ValidationError.WithOptionalFieldTree[]> {
     const code = err instanceof ApiError ? err.code : '';
-    switch (code) {
-      case 'setup_completed':
+    if (code === 'setup_completed' || this.session.setupRequired() === false) {
+      if (code === 'setup_completed') {
         await this.session.checkSetup(true).catch(() => undefined);
-        this.toast.info('Die Einrichtung ist bereits abgeschlossen. Melde dich an.');
-        await this.router.navigate(['/login']);
-        return [];
+      }
+      this.toast.info('Die Einrichtung ist bereits abgeschlossen. Melde dich an.');
+      await this.router.navigate(['/login']);
+      return [];
+    }
+    switch (code) {
       case 'invalid':
       case 'conflict': {
-        this.step.set(2);
-        const errors = this.fieldErrors(err as ApiError);
-        // Without a field to show it on, the message goes into the alert.
-        this.error.set(errors.length ? '' : errorMessage(err));
+        const { errors, unmapped, hasSetupKeyError } = this.fieldErrors(err as ApiError);
+        const hasAccountErrors = errors.some((e) => e.fieldTree !== this.f.setupKey);
+        this.step.set(hasSetupKeyError && !hasAccountErrors ? 1 : 2);
+        const alertParts = [...unmapped];
+        if (hasSetupKeyError && hasAccountErrors) {
+          for (const e of errors) {
+            if (e.fieldTree === this.f.setupKey && e.message) {
+              alertParts.push(e.message);
+            }
+          }
+        }
+        // Without a visible field to show an error on, surface it in the alert.
+        if (alertParts.length > 0) {
+          this.error.set(alertParts.join(' '));
+        } else {
+          this.error.set(errors.length ? '' : errorMessage(err));
+        }
         return errors;
       }
       default:
@@ -249,8 +266,13 @@ export class SetupPage {
     }
   }
 
-  private fieldErrors(err: ApiError): ValidationError.WithOptionalFieldTree[] {
+  private fieldErrors(err: ApiError): {
+    errors: ValidationError.WithOptionalFieldTree[];
+    unmapped: string[];
+    hasSetupKeyError: boolean;
+  } {
     const fields = {
+      setupKey: this.f.setupKey,
       username: this.f.username,
       password: this.f.password,
       displayName: this.f.displayName,
@@ -259,13 +281,20 @@ export class SetupPage {
       err.details.length || err.code !== 'conflict'
         ? err.details
         : [{ path: 'username', message: err.message }];
-    const out: ValidationError.WithOptionalFieldTree[] = [];
+    const errors: ValidationError.WithOptionalFieldTree[] = [];
+    const unmapped: string[] = [];
+    let hasSetupKeyError = false;
     for (const d of details) {
       const field = fields[d.path as keyof typeof fields];
       if (field) {
-        out.push({ kind: 'server', message: d.message, fieldTree: field });
+        errors.push({ kind: 'server', message: d.message, fieldTree: field });
+        if (d.path === 'setupKey') {
+          hasSetupKeyError = true;
+        }
+      } else if (d.message) {
+        unmapped.push(d.message);
       }
     }
-    return out;
+    return { errors, unmapped, hasSetupKeyError };
   }
 }

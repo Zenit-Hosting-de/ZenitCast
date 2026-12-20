@@ -25,7 +25,12 @@ export function redirectWarning(redirectUri: string, origin: string): string {
         'Setz ZENITCAST_PUBLIC_URL bzw. publicUrl auf die Adresse, die du im Browser nutzt.',
     );
   }
-  if (url.protocol === 'http:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
+  if (
+    url.protocol === 'http:' &&
+    url.hostname !== 'localhost' &&
+    url.hostname !== '127.0.0.1' &&
+    url.hostname !== '[::1]'
+  ) {
     out.push('Die Redirect-URL nutzt http://. LinkedIn, X und Meta verlangen HTTPS.');
   }
   return out.join(' ');

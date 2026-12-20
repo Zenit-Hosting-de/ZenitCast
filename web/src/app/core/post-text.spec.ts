@@ -27,6 +27,16 @@ describe('post-text', () => {
 
     it('does not append a link the text already contains', () => {
       expect(renderPost('Siehe https://e.de', [], 'https://e.de')).toBe('Siehe https://e.de');
+      expect(renderPost('Siehe https://e.de.', [], 'https://e.de')).toBe('Siehe https://e.de.');
+      expect(renderPost('Siehe https://e.de/foo', [], 'https://e.de')).toBe(
+        'Siehe https://e.de/foo\n\nhttps://e.de',
+      );
+      expect(renderPost('Siehe foohttps://e.de', [], 'https://e.de')).toBe(
+        'Siehe foohttps://e.de\n\nhttps://e.de',
+      );
+      expect(renderPost('(https://en.wikipedia.org/wiki/Foo_(bar)).', [], 'https://en.wikipedia.org/wiki/Foo_(bar)')).toBe(
+        '(https://en.wikipedia.org/wiki/Foo_(bar)).',
+      );
     });
   });
 
@@ -47,14 +57,16 @@ describe('post-text', () => {
   describe('countPostLength', () => {
     const url = 'https://example.org/a/very/long/path?utm_source=x';
 
-    it('counts URLs as-is without a link length', () => {
+    it('counts URLs as-is without a link length using code points', () => {
       expect(countPostLength(`see ${url}`)).toBe(4 + url.length);
+      expect(countPostLength('Hallo 👋🏽')).toBe(Array.from('Hallo 👋🏽').length);
     });
 
     it('counts every URL as the link length', () => {
       expect(countPostLength(`see ${url}`, 23)).toBe(4 + 23);
       expect(countPostLength('https://a.de, https://b.de', 23)).toBe(23 + 2 + 23);
       expect(countPostLength('(see https://example.com/x).', 23)).toBe(5 + 23 + 2);
+      expect(countPostLength('https://en.wikipedia.org/wiki/Foo_(bar).', 23)).toBe(23 + 1);
     });
 
     it('counts remote mentions without their host when links are weighted', () => {

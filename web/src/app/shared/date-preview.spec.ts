@@ -22,8 +22,12 @@ describe('formatInputPreview', () => {
     expect(formatInputPreview('')).toBe('');
     expect(formatInputPreview(null)).toBe('');
     expect(formatInputPreview('25:00')).toBe('');
+    expect(formatInputPreview('12:30:60')).toBe('');
     expect(formatInputPreview('morgen')).toBe('');
     expect(formatInputPreview('2026-13-45T10:00')).toBe('');
+    expect(formatInputPreview('2026-02-31T10:00')).toBe('');
+    expect(formatInputPreview('2026-02-29T10:00')).toBe('');
+    expect(formatInputPreview('2026-04-31T10:00')).toBe('');
   });
 });
 

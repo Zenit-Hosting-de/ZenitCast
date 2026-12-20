@@ -109,24 +109,24 @@ test('Einstellungen: visual config search coexists cleanly with JSON editor', as
   await expect(page.getByText('Ungespeicherte Änderungen')).toBeVisible();
 
   // View-mode toggle switches cleanly while keeping #cfg-json accessible in JSON / Formular + JSON.
-  await page
-    .getByRole('radio', { name: 'Nur Formular' })
-    .or(page.getByRole('button', { name: 'Nur Formular' }))
-    .first()
-    .click();
+  const modeGroup = page.getByRole('group', { name: 'Ansichtsmodus' });
+  const formOnlyBtn = modeGroup.getByRole('button', { name: 'Nur Formular' });
+  const jsonOnlyBtn = modeGroup.getByRole('button', { name: 'Nur JSON' });
+  const bothBtn = modeGroup.getByRole('button', { name: 'Formular + JSON' });
+
+  await expect(bothBtn).toHaveAttribute('aria-pressed', 'true');
+  await formOnlyBtn.click();
+  await expect(formOnlyBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(bothBtn).toHaveAttribute('aria-pressed', 'false');
   await expect(json).toHaveCount(0);
-  await page
-    .getByRole('radio', { name: 'Nur JSON' })
-    .or(page.getByRole('button', { name: 'Nur JSON' }))
-    .first()
-    .click();
+  await jsonOnlyBtn.click();
+  await expect(jsonOnlyBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(formOnlyBtn).toHaveAttribute('aria-pressed', 'false');
   await expect(json).toBeVisible();
   await expect(json).toHaveValue(/"llmLogRetentionDays": 120/);
-  await page
-    .getByRole('radio', { name: 'Formular + JSON' })
-    .or(page.getByRole('button', { name: 'Formular + JSON' }))
-    .first()
-    .click();
+  await bothBtn.click();
+  await expect(bothBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(jsonOnlyBtn).toHaveAttribute('aria-pressed', 'false');
   await expect(json).toBeVisible();
 
   await page.getByRole('button', { name: 'Verwerfen' }).click();
@@ -250,6 +250,7 @@ test('Einstellungen: users tab supports filtering, self-protection, creation and
     },
   ];
 
+  let createdRequest: { body: unknown; csrf: string | null } | undefined;
   await page.route(/\/api\/users$/, async (route) => {
     const req = route.request();
     if (req.method() === 'GET') {
@@ -274,6 +275,11 @@ test('Einstellungen: users tab supports filtering, self-protection, creation and
         username: string;
         displayName: string;
         role: string;
+        password: string;
+      };
+      createdRequest = {
+        body: payload,
+        csrf: (await req.headerValue('x-csrf-token')) ?? null,
       };
       const created = {
         id: 'user-new',
@@ -342,6 +348,15 @@ test('Einstellungen: users tab supports filtering, self-protection, creation and
   await expect(dialog).toBeHidden();
   await expect(page.getByText('Benutzer max angelegt')).toBeVisible();
   await expect(page.getByRole('row', { name: /Max Mustermann/ })).toBeVisible();
+
+  expect(createdRequest).toBeDefined();
+  expect(createdRequest?.csrf).toBe('csrf-test-token');
+  expect(createdRequest?.body).toEqual({
+    username: 'max',
+    displayName: 'Max Mustermann',
+    role: 'EDITOR',
+    password: 'sehr-sicheres-passwort-123',
+  });
 });
 
 test('Einstellungen: audit log tab supports filtering, empty state and error recovery', async ({

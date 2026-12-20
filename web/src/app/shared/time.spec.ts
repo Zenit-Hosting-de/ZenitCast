@@ -19,10 +19,15 @@ describe('Time', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it('shows a dash without a value', () => {
+  it('shows a dash without a value or for an invalid date string', () => {
     const fixture = TestBed.createComponent(Host);
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('time')).toBeNull();
+    expect(el.textContent?.trim()).toBe('–');
+
+    fixture.componentInstance.value.set('kaputt');
+    fixture.detectChanges();
     expect(el.querySelector('time')).toBeNull();
     expect(el.textContent?.trim()).toBe('–');
   });

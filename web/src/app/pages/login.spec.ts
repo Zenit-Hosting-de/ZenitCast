@@ -72,16 +72,22 @@ describe('LoginPage', () => {
     expect(navigate).toHaveBeenCalledWith('/review?status=open');
   });
 
-  it.each(['//evil.example', 'https://evil.example', ''])(
-    'ignores the return URL %j that leaves the app',
-    async (target) => {
-      const { type, submit, navigate } = render({ 'POST /api/auth/login': ok }, target);
-      type('login-user', 'admin');
-      type('login-pass', 'geheim');
-      await submit();
-      expect(navigate).toHaveBeenCalledWith('/');
-    },
-  );
+  it.each([
+    '//evil.example',
+    'https://evil.example',
+    '',
+    '/\\evil.example',
+    '/login',
+    '/setup',
+    ' /overview',
+    '/review\n//evil',
+  ])('ignores the return URL %j that leaves the app or loops auth', async (target) => {
+    const { type, submit, navigate } = render({ 'POST /api/auth/login': ok }, target);
+    type('login-user', 'admin');
+    type('login-pass', 'geheim');
+    await submit();
+    expect(navigate).toHaveBeenCalledWith('/');
+  });
 
   it('explains wrong credentials and stays on the page', async () => {
     const { el, type, submit, navigate } = render({

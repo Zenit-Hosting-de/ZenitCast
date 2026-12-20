@@ -103,7 +103,10 @@ describe('authGuard', () => {
     'javascript:alert(1)',
     'https://evil.com/review',
     '/login?returnUrl=/review',
+    '/login;foo=bar',
+    '/login;foo=bar/next',
     '/setup',
+    '/setup;step=1',
     '/review\r\n/evil',
     ' /review',
   ])('sanitizes unsafe returnUrl %j to /', async (unsafe) => {

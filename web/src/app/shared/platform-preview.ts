@@ -300,18 +300,20 @@ function hasAlt(asset: MediaAsset): boolean {
                     +{{ overflowCount() }}
                   </span>
                 }
-                @if (missingAltCount() === 0) {
-                  <z-badge status="success" dot data-testid="platform-alt-badge">
-                    Alt-Text vorhanden
-                  </z-badge>
-                } @else if (readyMedia().length === 1) {
-                  <z-badge status="warning" dot data-testid="platform-alt-badge">
-                    Alt-Text fehlt
-                  </z-badge>
-                } @else {
-                  <z-badge status="warning" dot data-testid="platform-alt-badge">
-                    Alt-Text fehlt ({{ missingAltCount() }})
-                  </z-badge>
+                @if (visualMediaCount() > 0) {
+                  @if (missingAltCount() === 0) {
+                    <z-badge status="success" dot data-testid="platform-alt-badge">
+                      Alt-Text vorhanden
+                    </z-badge>
+                  } @else if (visualMediaCount() === 1) {
+                    <z-badge status="warning" dot data-testid="platform-alt-badge">
+                      Alt-Text fehlt
+                    </z-badge>
+                  } @else {
+                    <z-badge status="warning" dot data-testid="platform-alt-badge">
+                      Alt-Text fehlt ({{ missingAltCount() }})
+                    </z-badge>
+                  }
                 }
                 @if (nonImageLabel(); as label) {
                   <z-badge status="neutral" data-testid="platform-non-image-badge">
@@ -479,6 +481,10 @@ export class PlatformPreviewComponent {
 
   protected readonly overflowCount = computed(() =>
     Math.max(0, this.readyImages().length - MAX_VISIBLE_IMAGES),
+  );
+
+  protected readonly visualMediaCount = computed(
+    () => this.readyMedia().filter((m) => m.kind === 'image' || m.kind === 'video').length,
   );
 
   protected readonly missingAltCount = computed(

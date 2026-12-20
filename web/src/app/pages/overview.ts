@@ -715,7 +715,10 @@ export class OverviewPage {
       return { status: 'neutral', label: 'Wird geladen' };
     }
     const bot = resourceValue(this.discordBotRes);
-    if (!bot || !bot.configured) {
+    if (!bot) {
+      return { status: 'neutral', label: 'Nicht verfügbar' };
+    }
+    if (!bot.configured) {
       return { status: 'neutral', label: 'Nicht eingerichtet' };
     }
     if (bot.lastError) {
@@ -735,12 +738,13 @@ export class OverviewPage {
     if (!storage) {
       return { status: 'neutral', label: 'Nicht verfügbar' };
     }
-    if (storage.backend === 'local') {
-      return { status: 'warning', label: 'Lokal', hint: 'K8s: S3 empfohlen' };
-    }
-    const name = storage.backend === 'hybrid' ? 'Hybrid' : 'S3';
+    const name =
+      storage.backend === 'local' ? 'Lokal' : storage.backend === 'hybrid' ? 'Hybrid' : 'S3';
     if (storage.healthy === false) {
       return { status: 'danger', label: `${name} · Fehler` };
+    }
+    if (storage.backend === 'local') {
+      return { status: 'warning', label: 'Lokal', hint: 'K8s: S3 empfohlen' };
     }
     if (!storage.configured) {
       return { status: 'warning', label: `${name} · Unvollständig` };

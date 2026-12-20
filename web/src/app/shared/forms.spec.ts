@@ -20,4 +20,8 @@ describe('fieldError', () => {
     expect(fieldError(field(true, []))).toBe('');
     expect(fieldError(field(true, [undefined]))).toBe('');
   });
+
+  it('skips leading errors without message and returns the first message', () => {
+    expect(fieldError(field(true, [undefined, '', 'Zweite']))).toBe('Zweite');
+  });
 });

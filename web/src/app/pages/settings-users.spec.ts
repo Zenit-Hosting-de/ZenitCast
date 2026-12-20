@@ -249,6 +249,39 @@ describe('SettingsUsers', () => {
     await settle(fixture);
     expect(select.disabled).toBe(false);
   });
+
+  it('reverts the optimistic row change on failure before clearing busy', async () => {
+    let rejectPatch!: (res: Response) => void;
+    let resolveReload!: (res: Response) => void;
+    let usersGetCount = 0;
+    const { fixture, row, toast } = await render({
+      'GET /api/users': () => {
+        usersGetCount += 1;
+        if (usersGetCount === 1) {
+          return jsonResponse([me, user('eva', 'EDITOR'), user('rolf', 'REVIEWER')]);
+        }
+        return new Promise<Response>((r) => (resolveReload = r));
+      },
+      'PATCH /api/users/eva': () => new Promise<Response>((r) => (rejectPatch = r)),
+    });
+    const select = row('eva').querySelector('select') as HTMLSelectElement;
+    select.value = 'REVIEWER';
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(select.disabled).toBe(true);
+
+    rejectPatch(jsonResponse({ error: { code: 'conflict', message: 'Abgelehnt.' } }, 409));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(select.disabled).toBe(false);
+    });
+    // Even while the reload GET is still pending, the row is already reverted.
+    expect(select.value).toBe('EDITOR');
+    expect(toast.error).toHaveBeenCalledWith('Abgelehnt.');
+
+    resolveReload(jsonResponse([me, user('eva', 'EDITOR'), user('rolf', 'REVIEWER')]));
+    await settle(fixture);
+  });
 });
 
 describe('UserDialog', () => {

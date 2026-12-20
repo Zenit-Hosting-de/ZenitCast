@@ -796,6 +796,7 @@ export class InstagramOneClickWizard implements OnInit {
   readonly accountsConnected = output<PlatformAccount[]>();
   readonly discoveryCleared = output<void>();
   readonly openManualFallback = output<void>();
+  readonly oauthClientSaved = output<OAuthClientInfo>();
 
   protected readonly metaPlatform = META_PLATFORM;
   protected readonly devPortalUrl = META_DEV_PORTAL_URL;
@@ -823,6 +824,7 @@ export class InstagramOneClickWizard implements OnInit {
   private statusAbort?: AbortController;
   private discoveryAbort?: AbortController;
   private initializedStep1 = false;
+  private destroyed = false;
 
   protected readonly redirectUri = computed(
     () => this.status()?.redirectUri || `${browserOrigin()}/api/oauth/meta/callback`,
@@ -881,30 +883,37 @@ export class InstagramOneClickWizard implements OnInit {
 
   ngOnInit(): void {
     this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
       this.statusAbort?.abort();
       this.discoveryAbort?.abort();
     });
     void this.loadStatus();
   }
 
-  protected async loadStatus(): Promise<void> {
+  protected async loadStatus(silent = false): Promise<void> {
     this.statusAbort?.abort();
-    this.statusAbort = new AbortController();
-    this.loadingStatus.set(true);
-    this.statusError.set('');
+    const abort = new AbortController();
+    this.statusAbort = abort;
+    if (!silent) {
+      this.loadingStatus.set(true);
+      this.statusError.set('');
+    }
     try {
-      const st = await this.api.instagramStatus(this.statusAbort.signal);
+      const st = await this.api.instagramStatus(abort.signal);
+      if (abort.signal.aborted) {
+        return;
+      }
       this.status.set(st);
       if (!this.initializedStep1) {
         this.step1Expanded.set(!st.appConfigured);
         this.initializedStep1 = true;
       }
     } catch (e) {
-      if (!this.statusAbort.signal.aborted) {
+      if (!abort.signal.aborted && !silent) {
         this.statusError.set(errorMessage(e));
       }
     } finally {
-      if (!this.statusAbort.signal.aborted) {
+      if (!abort.signal.aborted && !silent) {
         this.loadingStatus.set(false);
       }
     }
@@ -931,8 +940,9 @@ export class InstagramOneClickWizard implements OnInit {
     );
     this.step1Expanded.set(!info.configured);
     this.initializedStep1 = true;
+    this.oauthClientSaved.emit(info);
     this.focusAfterRender(() => this.oneClickBtn()?.nativeElement);
-    void this.loadStatus();
+    void this.loadStatus(true);
   }
 
   protected async copyRedirectUri(): Promise<void> {
@@ -959,15 +969,22 @@ export class InstagramOneClickWizard implements OnInit {
     this.connectSummary.set('');
     try {
       const { authorizeUrl } = await this.api.startInstagramDiscover(this.autoConnectSingle());
+      if (this.destroyed) {
+        return;
+      }
       if (!isSafeOAuthUrl(authorizeUrl)) {
         this.startError.set('Die erhaltene Anmelde-URL ist ungültig.');
         return;
       }
       this.navigate(authorizeUrl);
     } catch (e) {
-      this.startError.set(errorMessage(e));
+      if (!this.destroyed) {
+        this.startError.set(errorMessage(e));
+      }
     } finally {
-      this.starting.set(false);
+      if (!this.destroyed) {
+        this.starting.set(false);
+      }
     }
   }
 
@@ -1062,6 +1079,9 @@ export class InstagramOneClickWizard implements OnInit {
     this.connectError.set('');
     try {
       const res = await this.api.connectInstagramAccounts({ discoveryToken: token, items });
+      if (this.destroyed) {
+        return;
+      }
       const created = res.accounts.length;
       const skipped = res.skipped.length;
       const summary =
@@ -1073,11 +1093,15 @@ export class InstagramOneClickWizard implements OnInit {
       this.accountsConnected.emit(res.accounts);
       this.discoveryCleared.emit();
       this.focusAfterRender(() => this.connectSummaryRef()?.nativeElement);
-      void this.loadStatus();
+      void this.loadStatus(true);
     } catch (e) {
-      this.connectError.set(errorMessage(e));
+      if (!this.destroyed) {
+        this.connectError.set(errorMessage(e));
+      }
     } finally {
-      this.connecting.set(false);
+      if (!this.destroyed) {
+        this.connecting.set(false);
+      }
     }
   }
 
@@ -1119,7 +1143,9 @@ export class InstagramOneClickWizard implements OnInit {
   private focusAfterRender(target: () => HTMLElement | undefined): void {
     afterNextRender(
       () => {
-        target()?.focus();
+        if (!this.destroyed) {
+          target()?.focus();
+        }
       },
       { injector: this.injector },
     );

@@ -833,14 +833,47 @@ describe('IdeasPage search, badges and accessibility', () => {
   });
 
   it('refreshes ideas on demand via the header button', async () => {
-    const { el, fixture } = await setup();
+    let calls = 0;
+    let finishSecond: (r: Response) => void = () => undefined;
+    const fake = fakeFetch({
+      'GET /api/ideas': () => {
+        calls++;
+        if (calls === 1) {
+          return jsonResponse([sampleIdeas[0]]);
+        }
+        return new Promise<Response>((r) => (finishSecond = r));
+      },
+      'GET /api/campaigns': () => jsonResponse(campaigns),
+      'GET /api/platforms': () => jsonResponse([]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    const fixture = TestBed.createComponent(IdeasPage);
+    for (let i = 0; i < 4; i++) {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const el = fixture.nativeElement as HTMLElement;
     const refreshBtn = [...el.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('Aktualisieren'),
     )!;
     expect(refreshBtn).toBeDefined();
     refreshBtn.click();
+    await vi.waitFor(() => expect(calls).toBe(2));
     fixture.detectChanges();
     expect(refreshBtn.getAttribute('aria-disabled')).toBe('true');
+
+    // Duplicate click while loading is ignored.
+    refreshBtn.click();
+    expect(calls).toBe(2);
+
+    finishSecond(jsonResponse([...sampleIdeas]));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(refreshBtn.getAttribute('aria-disabled')).toBeNull();
+    });
+    expect(el.textContent).toContain('Wartungsfenster Ankündigung');
   });
 });
 
@@ -1188,5 +1221,47 @@ describe('IdeasPage bulk discard', () => {
       .click();
     await ctx.settle();
     expect(ctx.bulkBar()).toBeNull();
+  });
+
+  it('chunks bulk discard requests into slices of 50, sanitizes errors, and keeps remaining IDs on later failure', async () => {
+    const many = Array.from({ length: 65 }, (_, idx) => ({
+      ...sampleIdeas[0],
+      id: `idea-${idx + 1}`,
+      title: `Idee ${idx + 1}`,
+    }));
+    const batches: string[][] = [];
+    const ctx = await renderBulk('EDITOR', {
+      'GET /api/ideas': () => jsonResponse(many),
+      'POST /api/ideas/bulk-discard': (req) => {
+        const body = JSON.parse(String(req.body)) as { ids: string[] };
+        batches.push(body.ids);
+        if (batches.length === 1) {
+          return jsonResponse({
+            discarded: body.ids.slice(0, 49),
+            failed: [
+              {
+                id: body.ids[49],
+                code: 'conflict',
+                message: 'Fehler Bearer supersecret123456',
+              },
+            ],
+          });
+        }
+        return jsonResponse({ error: { code: 'internal', message: 'Chunk failed' } }, 500);
+      },
+    });
+    ctx.headerCheckbox()!.click();
+    ctx.fixture.detectChanges();
+    expect(ctx.bulkBar()?.textContent).toContain('65 ausgewählt');
+
+    ctx.findButton('Ausgewählte verwerfen')!.click();
+    await ctx.settle();
+
+    expect(batches.length).toBe(2);
+    expect(batches[0].length).toBe(50);
+    expect(batches[1].length).toBe(15);
+    // 1 failed from first chunk + 15 remaining from second chunk = 16 kept selected.
+    expect(ctx.bulkBar()?.textContent).toContain('16 ausgewählt');
+    expect(ctx.el.textContent).not.toContain('supersecret123456');
   });
 });

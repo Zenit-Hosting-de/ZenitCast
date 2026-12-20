@@ -243,7 +243,14 @@ interface ActiveSession {
               @if (isAdmin()) {
                 <div class="z-cluster">
                   @if (a.state.health === 'NOT_INSTALLED') {
-                    <button zBtn="primary" size="sm" type="button" (click)="install(a)">
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      [loading]="installing().has(a.id)"
+                      [disabled]="installing().has(a.id)"
+                      (click)="install(a)"
+                    >
                       Installieren<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
                   } @else {
@@ -251,8 +258,8 @@ interface ActiveSession {
                       zBtn="secondary"
                       size="sm"
                       type="button"
-                      [loading]="loggingIn() === a.id"
-                      [disabled]="loggingIn() === a.id"
+                      [loading]="loggingIn().has(a.id)"
+                      [disabled]="loggingIn().has(a.id)"
                       (click)="login(a)"
                     >
                       Anmelden<span class="z-visually-hidden"> {{ a.displayName }}</span>
@@ -264,8 +271,8 @@ interface ActiveSession {
                       zBtn="ghost"
                       size="sm"
                       type="button"
-                      [loading]="uploadingFor() === a.id"
-                      [disabled]="uploadingFor() === a.id"
+                      [loading]="uploadingFor().has(a.id)"
+                      [disabled]="uploadingFor().has(a.id)"
                       (click)="uploadFor.set(a); upload.click()"
                     >
                       Zugangsdaten hochladen<span class="z-visually-hidden">
@@ -276,8 +283,8 @@ interface ActiveSession {
                       zBtn="ghost"
                       size="sm"
                       type="button"
-                      [loading]="probing() === a.id"
-                      [disabled]="probing() === a.id"
+                      [loading]="probing().has(a.id)"
+                      [disabled]="probing().has(a.id)"
                       (click)="probe(a)"
                     >
                       Prüfen<span class="z-visually-hidden"> {{ a.displayName }}</span>
@@ -287,17 +294,31 @@ interface ActiveSession {
                         zBtn="secondary"
                         size="sm"
                         type="button"
-                        [loading]="unpausing() === a.id"
-                        [disabled]="unpausing() === a.id"
+                        [loading]="unpausing().has(a.id)"
+                        [disabled]="unpausing().has(a.id)"
                         (click)="unpause(a)"
                       >
                         Pause aufheben<span class="z-visually-hidden"> {{ a.displayName }}</span>
                       </button>
                     }
-                    <button zBtn="ghost" size="sm" type="button" (click)="install(a)">
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [loading]="installing().has(a.id)"
+                      [disabled]="installing().has(a.id) || uninstalling().has(a.id)"
+                      (click)="install(a)"
+                    >
                       Aktualisieren<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
-                    <button zBtn="ghost" size="sm" type="button" (click)="uninstall(a)">
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      [loading]="uninstalling().has(a.id)"
+                      [disabled]="uninstalling().has(a.id) || installing().has(a.id)"
+                      (click)="uninstall(a)"
+                    >
                       Entfernen<span class="z-visually-hidden"> {{ a.displayName }}</span>
                     </button>
                   }
@@ -441,8 +462,8 @@ interface ActiveSession {
                           zBtn="secondary"
                           size="sm"
                           type="button"
-                          [loading]="retrying() === j.id"
-                          [disabled]="retrying() === j.id"
+                          [loading]="retrying().has(j.id)"
+                          [disabled]="retrying().has(j.id)"
                           (click)="retry(j)"
                         >
                           Erneut versuchen<span class="z-visually-hidden"> ({{ j.task }})</span>
@@ -595,10 +616,12 @@ export class LlmPage {
     return disabled > 0 ? `${base} (${disabled} deaktiviert)` : base;
   });
   protected readonly active = signal<ActiveSession | null>(null);
-  protected readonly probing = signal<string | null>(null);
-  protected readonly loggingIn = signal<string | null>(null);
-  protected readonly unpausing = signal<string | null>(null);
-  protected readonly uploadingFor = signal<string | null>(null);
+  protected readonly installing = signal<ReadonlySet<string>>(new Set());
+  protected readonly uninstalling = signal<ReadonlySet<string>>(new Set());
+  protected readonly probing = signal<ReadonlySet<string>>(new Set());
+  protected readonly loggingIn = signal<ReadonlySet<string>>(new Set());
+  protected readonly unpausing = signal<ReadonlySet<string>>(new Set());
+  protected readonly uploadingFor = signal<ReadonlySet<string>>(new Set());
   protected readonly uploadFor = signal<Adapter | null>(null);
 
   protected readonly dayOptions: ZSegmentOption[] = [
@@ -713,37 +736,62 @@ export class LlmPage {
   }
 
   protected install(adapter: Adapter): void {
+    if (this.installing().has(adapter.id)) {
+      return;
+    }
     this.dialog
       .open<boolean, Adapter, InstallDialog>(InstallDialog, { data: adapter })
       .closed.subscribe(async (accepted) => {
-        if (!accepted) {
+        if (!accepted || this.installing().has(adapter.id)) {
           return;
         }
+        this.setBusy(this.installing, adapter.id, true);
         try {
           const { sessionId } = await this.api.installAdapter(adapter.id);
           this.active.set({ id: sessionId, title: `Installation: ${adapter.displayName}` });
         } catch (e) {
           this.toast.error(errorMessage(e));
+        } finally {
+          this.setBusy(this.installing, adapter.id, false);
         }
       });
   }
 
+  private setBusy(
+    target: { update: (fn: (prev: ReadonlySet<string>) => ReadonlySet<string>) => void },
+    id: string,
+    busy: boolean,
+  ): void {
+    target.update((prev) => {
+      const next = new Set(prev);
+      if (busy) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
+  }
+
   protected async login(adapter: Adapter): Promise<void> {
-    if (this.loggingIn() === adapter.id) {
+    if (this.loggingIn().has(adapter.id)) {
       return;
     }
-    this.loggingIn.set(adapter.id);
+    this.setBusy(this.loggingIn, adapter.id, true);
     try {
       const { sessionId } = await this.api.loginAdapter(adapter.id);
       this.active.set({ id: sessionId, title: `Anmeldung: ${adapter.displayName}` });
     } catch (e) {
       this.toast.error(errorMessage(e));
     } finally {
-      this.loggingIn.set(null);
+      this.setBusy(this.loggingIn, adapter.id, false);
     }
   }
 
   protected uninstall(adapter: Adapter): void {
+    if (this.uninstalling().has(adapter.id)) {
+      return;
+    }
     this.dialog
       .confirm({
         title: `${adapter.displayName} entfernen?`,
@@ -753,14 +801,17 @@ export class LlmPage {
         danger: true,
       })
       .subscribe(async (ok) => {
-        if (!ok) {
+        if (!ok || this.uninstalling().has(adapter.id)) {
           return;
         }
+        this.setBusy(this.uninstalling, adapter.id, true);
         try {
           const { sessionId } = await this.api.uninstallAdapter(adapter.id);
           this.active.set({ id: sessionId, title: `Entfernen: ${adapter.displayName}` });
         } catch (e) {
           this.toast.error(errorMessage(e));
+        } finally {
+          this.setBusy(this.uninstalling, adapter.id, false);
         }
       });
   }
@@ -795,11 +846,12 @@ export class LlmPage {
   protected async uploadFile(input: HTMLInputElement): Promise<void> {
     const file = input.files?.[0];
     const adapter = this.uploadFor();
+    this.uploadFor.set(null);
     input.value = '';
-    if (!file || !adapter || this.uploadingFor() === adapter.id) {
+    if (!file || !adapter || this.uploadingFor().has(adapter.id)) {
       return;
     }
-    this.uploadingFor.set(adapter.id);
+    this.setBusy(this.uploadingFor, adapter.id, true);
     try {
       await this.api.uploadCredentials(adapter.id, file, file.name);
       this.toast.success(`Zugangsdaten für ${adapter.displayName} hochgeladen`);
@@ -807,16 +859,15 @@ export class LlmPage {
     } catch (e) {
       this.toast.error(errorMessage(e));
     } finally {
-      this.uploadingFor.set(null);
-      this.uploadFor.set(null);
+      this.setBusy(this.uploadingFor, adapter.id, false);
     }
   }
 
   protected async probe(adapter: Adapter): Promise<void> {
-    if (this.probing() === adapter.id) {
+    if (this.probing().has(adapter.id)) {
       return;
     }
-    this.probing.set(adapter.id);
+    this.setBusy(this.probing, adapter.id, true);
     try {
       const state = await this.api.probeAdapter(adapter.id);
       const label = `${adapter.displayName}: ${statusOf(ADAPTER_HEALTH, state.health).label}`;
@@ -828,15 +879,15 @@ export class LlmPage {
     } catch (e) {
       this.toast.error(errorMessage(e));
     } finally {
-      this.probing.set(null);
+      this.setBusy(this.probing, adapter.id, false);
     }
   }
 
   protected async unpause(adapter: Adapter): Promise<void> {
-    if (this.unpausing() === adapter.id) {
+    if (this.unpausing().has(adapter.id)) {
       return;
     }
-    this.unpausing.set(adapter.id);
+    this.setBusy(this.unpausing, adapter.id, true);
     try {
       await this.api.unpauseAdapter(adapter.id);
       this.toast.success(`Pause von ${adapter.displayName} aufgehoben`);
@@ -844,17 +895,17 @@ export class LlmPage {
     } catch (e) {
       this.toast.error(errorMessage(e));
     } finally {
-      this.unpausing.set(null);
+      this.setBusy(this.unpausing, adapter.id, false);
     }
   }
 
-  protected readonly retrying = signal<string | null>(null);
+  protected readonly retrying = signal<ReadonlySet<string>>(new Set());
 
   protected async retry(job: LLMJob): Promise<void> {
-    if (this.retrying() === job.id) {
+    if (this.retrying().has(job.id)) {
       return;
     }
-    this.retrying.set(job.id);
+    this.setBusy(this.retrying, job.id, true);
     try {
       await this.api.retryJob(job.id);
       this.toast.success('Job wird erneut ausgeführt');
@@ -863,7 +914,7 @@ export class LlmPage {
     } catch (e) {
       this.toast.error(errorMessage(e));
     } finally {
-      this.retrying.set(null);
+      this.setBusy(this.retrying, job.id, false);
     }
   }
 }

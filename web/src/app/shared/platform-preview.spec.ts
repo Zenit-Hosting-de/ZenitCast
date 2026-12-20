@@ -261,4 +261,16 @@ describe('PlatformPreviewComponent', () => {
     expect(warning).not.toBeNull();
     expect(warning?.textContent).toContain('Medien noch nicht ausgewählt');
   });
+
+  it('hides the alt-text badge when only audio media is attached', async () => {
+    const { el } = await createPreview({
+      platform: 'mastodon',
+      text: 'Audio-Beitrag',
+      media: [mediaAsset({ id: 'aud-1', kind: 'audio', altText: '' })],
+    });
+    expect(el.querySelector('[data-testid="platform-alt-badge"]')).toBeNull();
+    expect(el.querySelector('[data-testid="platform-non-image-badge"]')?.textContent?.trim()).toBe(
+      '1 Audio',
+    );
+  });
 });

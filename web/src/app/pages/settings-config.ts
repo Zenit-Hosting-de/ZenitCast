@@ -172,7 +172,18 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
   try {
     return { value: JSON.parse(text) };
   } catch (e) {
-    return { error: `Kein gültiges JSON: ${e instanceof Error ? e.message : String(e)}` };
+    const raw = e instanceof Error ? e.message : String(e);
+    const lineCol = /line (\d+) column (\d+)/i.exec(raw);
+    if (lineCol) {
+      return {
+        error: `Kein gültiges JSON (Zeile ${lineCol[1]}, Spalte ${lineCol[2]}).`,
+      };
+    }
+    const pos = /position (\d+)/i.exec(raw);
+    if (pos) {
+      return { error: `Kein gültiges JSON (Position ${pos[1]}).` };
+    }
+    return { error: 'Kein gültiges JSON. Prüfe Kommas, Anführungszeichen und Klammern.' };
   }
 }
 
@@ -390,7 +401,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 zBtn="ghost"
                 size="sm"
                 type="button"
-                [disabled]="saving()"
+                [disabled]="saving() || reloading()"
                 (click)="format()"
               >
                 Formatieren
@@ -421,7 +432,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                   <app-config-form
                     [value]="obj"
                     [schema]="schemaNode()"
-                    [disabled]="saving()"
+                    [disabled]="saving() || reloading()"
                     (valueChange)="applyVisualChange($event)"
                   />
                 } @else if (viewMode() === 'form') {
@@ -453,7 +464,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                     id="cfg-json"
                     rows="16"
                     spellcheck="false"
-                    [disabled]="saving()"
+                    [disabled]="saving() || reloading()"
                     [invalid]="!!syntaxError()"
                     [value]="text()"
                     (input)="onJsonInput($any($event.target).value)"
@@ -464,7 +475,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 <input
                   zInput
                   id="cfg-comment"
-                  [disabled]="saving()"
+                  [disabled]="saving() || reloading()"
                   [value]="comment()"
                   (input)="comment.set($any($event.target).value)"
                 />
@@ -473,7 +484,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 <button
                   zBtn="primary"
                   type="button"
-                  [disabled]="!dirty() || saving()"
+                  [disabled]="!dirty() || saving() || reloading()"
                   [loading]="saving()"
                   (click)="save(doc)"
                 >
@@ -482,7 +493,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 <button
                   zBtn="ghost"
                   type="button"
-                  [disabled]="!dirty() || saving()"
+                  [disabled]="!dirty() || saving() || reloading()"
                   (click)="reset()"
                 >
                   Verwerfen
@@ -490,7 +501,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 <button
                   zBtn="secondary"
                   type="button"
-                  [disabled]="!dirty() || saving()"
+                  [disabled]="!dirty() || saving() || reloading()"
                   [attr.aria-expanded]="showDiff()"
                   (click)="toggleDiff()"
                 >
@@ -499,7 +510,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                 <button
                   zBtn="ghost"
                   type="button"
-                  [disabled]="saving()"
+                  [disabled]="saving() || reloading()"
                   (click)="copyJson(doc)"
                 >
                   JSON kopieren
@@ -619,7 +630,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
                                   size="sm"
                                   type="button"
                                   [loading]="restoring() === h.version"
-                                  [disabled]="dirty() || restoring() !== null"
+                                  [disabled]="dirty() || reloading() || restoring() !== null"
                                   (click)="restore(doc, h)"
                                 >
                                   Wiederherstellen<span class="z-visually-hidden">
@@ -673,7 +684,10 @@ export class SettingsConfig {
 
   private readonly original = computed(() => this.pretty(this.current()?.data ?? {}));
   protected readonly text = linkedSignal(() => this.original());
-  protected readonly comment = signal('');
+  protected readonly comment = linkedSignal<string, string>({
+    source: () => this.key(),
+    computation: () => '',
+  });
   protected readonly saving = signal(false);
   protected readonly reloading = signal(false);
   protected readonly restoring = signal<number | null>(null);
@@ -808,6 +822,7 @@ export class SettingsConfig {
   protected reset(): void {
     this.text.set(this.original());
     this.problems.set([]);
+    this.conflict.set(false);
     this.syntaxError.set('');
   }
 
@@ -864,7 +879,9 @@ export class SettingsConfig {
     try {
       const doc = await this.api.configDocument(key);
       this.remember(doc);
-      this.conflict.set(false);
+      if (this.key() === key) {
+        this.conflict.set(false);
+      }
     } catch (e) {
       this.toast.error(errorMessage(e));
     } finally {
@@ -873,7 +890,7 @@ export class SettingsConfig {
   }
 
   protected async save(doc: ConfigDocument): Promise<void> {
-    if (this.saving()) {
+    if (this.saving() || this.reloading()) {
       return;
     }
     const parsed = parseJson(this.text());
@@ -912,7 +929,7 @@ export class SettingsConfig {
   }
 
   protected restore(doc: ConfigDocument, entry: ConfigHistoryEntry): void {
-    if (this.restoring() !== null) {
+    if (this.reloading() || this.restoring() !== null) {
       return;
     }
     this.dialog
@@ -923,16 +940,21 @@ export class SettingsConfig {
         cancelLabel: 'Abbrechen',
       })
       .subscribe(async (ok) => {
-        if (!ok || this.restoring() !== null) {
+        if (!ok || this.reloading() || this.restoring() !== null) {
           return;
         }
         this.restoring.set(entry.version);
         try {
           const restored = await this.api.restoreConfig(doc.key, entry.version);
           this.remember(restored);
-          const msg = `Version ${entry.version} wiederhergestellt`;
-          this.saveAnnouncement.set(msg);
-          this.toast.success(msg);
+          if (this.key() === doc.key) {
+            this.conflict.set(false);
+            this.problems.set([]);
+            this.syntaxError.set('');
+            const msg = `Version ${entry.version} wiederhergestellt`;
+            this.saveAnnouncement.set(msg);
+          }
+          this.toast.success(`Version ${entry.version} wiederhergestellt`);
         } catch (e) {
           this.toast.error(errorMessage(e));
         } finally {

@@ -6,11 +6,13 @@ import {
   Injector,
   afterNextRender,
   computed,
+  effect,
   inject,
   signal,
   viewChild,
 } from '@angular/core';
-import { Router } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { NavigationStart, Router } from '@angular/router';
 import { ZIcon } from 'zenit-ui';
 import { Role } from '../core/models';
 import { Session } from '../core/session';
@@ -377,8 +379,8 @@ function isInModalDialog(el: Element | null): boolean {
               spellcheck="false"
               placeholder="Seite oder Aktion suchen …"
               aria-autocomplete="list"
-              aria-controls="cp-listbox"
-              [attr.aria-expanded]="true"
+              [attr.aria-controls]="filtered().length > 0 ? 'cp-listbox' : null"
+              [attr.aria-expanded]="filtered().length > 0"
               [attr.aria-activedescendant]="activeOptionId()"
               [value]="query()"
               (input)="onQueryInput($event)"
@@ -543,10 +545,29 @@ export class CommandPalette {
   });
 
   constructor() {
-    const onDocKeydown = (event: KeyboardEvent) => this.handleDocumentKeydown(event);
-    this.doc.addEventListener('keydown', onDocKeydown, true);
+    effect(() => {
+      if (this.isOpen() && !this.session.user()) {
+        this.close(false);
+      }
+    });
+    effect(() => {
+      const len = this.filtered().length;
+      if (this.activeIndex() >= len) {
+        this.activeIndex.set(0);
+      }
+    });
+    this.router.events.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((event) => {
+      if (event instanceof NavigationStart && this.isOpen()) {
+        this.close(false);
+      }
+    });
+    const onDocCaptureKeydown = (event: KeyboardEvent) => this.handleDocumentCaptureKeydown(event);
+    const onDocBubbleKeydown = (event: KeyboardEvent) => this.handleDocumentBubbleKeydown(event);
+    this.doc.addEventListener('keydown', onDocCaptureKeydown, true);
+    this.doc.addEventListener('keydown', onDocBubbleKeydown, false);
     this.destroyRef.onDestroy(() => {
-      this.doc.removeEventListener('keydown', onDocKeydown, true);
+      this.doc.removeEventListener('keydown', onDocCaptureKeydown, true);
+      this.doc.removeEventListener('keydown', onDocBubbleKeydown, false);
     });
   }
 
@@ -606,6 +627,9 @@ export class CommandPalette {
   }
 
   protected onInputKeydown(event: KeyboardEvent): void {
+    if (event.isComposing) {
+      return;
+    }
     const list = this.filtered();
     if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -662,38 +686,24 @@ export class CommandPalette {
     }
   }
 
-  private handleDocumentKeydown(event: KeyboardEvent): void {
-    if (event.isComposing) {
-      return;
-    }
-
-    const isPaletteShortcut =
+  private isPaletteShortcut(event: KeyboardEvent): boolean {
+    return (
       (event.ctrlKey || event.metaKey) &&
       !event.altKey &&
       !event.shiftKey &&
-      event.key.toLowerCase() === 'k';
+      event.key.toLowerCase() === 'k'
+    );
+  }
 
-    if (isPaletteShortcut) {
-      if (this.isOpen()) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.close(true);
-        return;
-      }
-      if (event.defaultPrevented || !this.session.user()) {
-        return;
-      }
-      const target = event.target instanceof Element ? event.target : null;
-      const active = this.doc.activeElement instanceof Element ? this.doc.activeElement : null;
-      if (isInModalDialog(target) || isInModalDialog(active)) {
-        return;
-      }
-      event.preventDefault();
-      this.open();
+  private handleDocumentCaptureKeydown(event: KeyboardEvent): void {
+    if (event.isComposing || !this.isOpen()) {
       return;
     }
 
-    if (!this.isOpen()) {
+    if (this.isPaletteShortcut(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.close(true);
       return;
     }
 
@@ -707,6 +717,23 @@ export class CommandPalette {
     if (event.key === 'Tab') {
       this.trapFocus(event);
     }
+  }
+
+  private handleDocumentBubbleKeydown(event: KeyboardEvent): void {
+    if (event.isComposing || this.isOpen() || !this.isPaletteShortcut(event)) {
+      return;
+    }
+    if (event.defaultPrevented || !this.session.user()) {
+      return;
+    }
+    const target = event.target instanceof Element ? event.target : null;
+    const active = this.doc.activeElement instanceof Element ? this.doc.activeElement : null;
+    if (isInModalDialog(target) || isInModalDialog(active)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.open();
   }
 
   private trapFocus(event: KeyboardEvent): void {

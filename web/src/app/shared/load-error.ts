@@ -1,6 +1,6 @@
 import { Component, computed, input, output } from '@angular/core';
 import { ZAlert, ZAlertAction, ZButton } from 'zenit-ui';
-import { errorMessage } from '../core/api-client';
+import { actionErrorMessage } from './action-error';
 
 /** Alert for a failed load, with a retry button. */
 @Component({
@@ -19,5 +19,5 @@ export class LoadError {
   readonly error = input<unknown>();
   readonly title = input('Die Daten sind nicht geladen');
   readonly retry = output<void>();
-  protected readonly message = computed(() => errorMessage(this.error()));
+  protected readonly message = computed(() => actionErrorMessage(this.error()));
 }

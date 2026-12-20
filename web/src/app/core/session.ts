@@ -26,13 +26,8 @@ export function safeReturnUrl(url: string | null | undefined): string {
     if (parsed.origin !== 'http://local.invalid') {
       return '/';
     }
-    const path = parsed.pathname;
-    if (
-      path === '/login' ||
-      path.startsWith('/login/') ||
-      path === '/setup' ||
-      path.startsWith('/setup/')
-    ) {
+    const firstSegment = (parsed.pathname.split('/')[1] ?? '').split(';')[0];
+    if (firstSegment === 'login' || firstSegment === 'setup') {
       return '/';
     }
   } catch {
@@ -87,13 +82,18 @@ export class Session {
     if (!force && this.setupRequest) {
       return this.setupRequest;
     }
-    const request = this.api.setupStatus().then(
+    const request: Promise<boolean> = this.api.setupStatus().then(
       (status) => {
+        if (this.setupRequest !== request) {
+          return this.setupRequired() ?? status.setupRequired;
+        }
         this.setupRequired.set(status.setupRequired);
         return status.setupRequired;
       },
       (err: unknown) => {
-        this.setupRequest = null;
+        if (this.setupRequest === request) {
+          this.setupRequest = null;
+        }
         throw err;
       },
     );
@@ -106,14 +106,20 @@ export class Session {
     if (!force && this.userRequest) {
       return this.userRequest;
     }
-    const request = this.api.me().then(
+    const request: Promise<User | null> = this.api.me().then(
       (info) => {
+        if (this.userRequest !== request) {
+          return this.user() ?? null;
+        }
         this.sessionExpired.set(false);
         this.http.csrfToken.set(info.csrfToken);
         this.user.set(info.user);
         return info.user;
       },
       (err: unknown) => {
+        if (this.userRequest !== request) {
+          return this.user() ?? null;
+        }
         if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
           this.clear();
           this.userRequest = Promise.resolve(null);

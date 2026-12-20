@@ -31,7 +31,6 @@ import {
   ZToast,
 } from 'zenit-ui';
 import { Api } from '../core/api';
-import { errorMessage } from '../core/api-client';
 import { actionErrorMessage, isStaleError } from '../shared/action-error';
 import {
   DRAFT_STATUS,
@@ -314,7 +313,7 @@ interface VariantView {
                 zInput
                 id="draft-text"
                 rows="10"
-                [readOnly]="!canEdit()"
+                [readOnly]="!canEdit() || saving()"
                 [invalid]="!!counterError()"
                 [value]="model().text"
                 (input)="update('text', $any($event.target).value)"
@@ -354,7 +353,7 @@ interface VariantView {
                 zInput
                 mono
                 id="draft-tags"
-                [readOnly]="!canEdit()"
+                [readOnly]="!canEdit() || saving()"
                 [value]="model().hashtags"
                 (input)="update('hashtags', $any($event.target).value)"
               />
@@ -365,7 +364,7 @@ interface VariantView {
                 mono
                 id="draft-link"
                 type="url"
-                [readOnly]="!canEdit()"
+                [readOnly]="!canEdit() || saving()"
                 [value]="model().linkUrl"
                 (input)="update('linkUrl', $any($event.target).value)"
               />
@@ -385,7 +384,7 @@ interface VariantView {
                   <select
                     id="draft-account"
                     data-testid="draft-account-select"
-                    [disabled]="!canEdit()"
+                    [disabled]="!canEdit() || saving()"
                     [value]="model().accountId"
                     (change)="update('accountId', $any($event.target).value)"
                   >
@@ -1099,16 +1098,42 @@ export class ReviewEditorPage {
     this.errorAnnouncement.set('');
     this.saving.set(true);
     try {
-      await this.api.updateDraft(draftId, patch);
+      const saved = await this.api.updateDraft(draftId, patch);
       if (this.destroyed || this.id() !== draftId) {
         return;
+      }
+      const current = this.model();
+      const editedInFlight =
+        current.text !== m.text ||
+        current.hashtags !== m.hashtags ||
+        current.linkUrl !== m.linkUrl ||
+        current.accountId !== m.accountId;
+      const existing = resourceValue(this.detail);
+      if (existing) {
+        this.detail.set({ ...existing, draft: saved });
+        if (editedInFlight) {
+          this.model.set(current);
+        }
       }
       const message = withdraws
         ? 'Gespeichert – Freigabe aufgehoben, Entwurf ist wieder in Prüfung'
         : 'Entwurf gespeichert';
       this.toast.success(message);
       this.announceStatus(message);
-      this.detail.reload();
+      if (editedInFlight) {
+        try {
+          const latest = await this.api.draft(draftId);
+          if (!this.destroyed && this.id() === draftId) {
+            const preserved = this.model();
+            this.detail.set(latest);
+            this.model.set(preserved);
+          }
+        } catch {
+          // Keep the user's in-flight edits untouched in the editor.
+        }
+      } else {
+        this.detail.reload();
+      }
       if (withdraws || accountChanged) {
         this.siblings.reload();
       }
@@ -1229,9 +1254,7 @@ export class ReviewEditorPage {
       if (this.destroyed || this.id() !== draftId) {
         return;
       }
-      const message = errorMessage(e);
-      this.toast.error(message);
-      this.announceError(message);
+      this.actionFailed(e);
     } finally {
       this.busyAction.set(null);
     }
@@ -1262,6 +1285,10 @@ export class ReviewEditorPage {
       const message = `Variante nicht gewählt: ${actionErrorMessage(e)}`;
       this.toast.error(message);
       this.announceError(message);
+      if (isStaleError(e)) {
+        this.detail.reload();
+        this.siblings.reload();
+      }
     } finally {
       this.selecting.set(null);
     }

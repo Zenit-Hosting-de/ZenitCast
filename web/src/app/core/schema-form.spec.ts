@@ -127,4 +127,43 @@ describe('schema-form', () => {
       schemaConfig(fields, { ...values, initialItems: '' }, { initialItems: 3 }),
     ).not.toHaveProperty('initialItems');
   });
+
+  it('preserves primitive types for non-string enum/oneOf.const and checks url patterns', () => {
+    const fields = schemaFields({
+      properties: {
+        retries: { type: 'integer', enum: [1, 2, 5], default: 2 },
+        mode: {
+          oneOf: [
+            { const: 0, title: 'Aus' },
+            { const: true, title: 'Auto' },
+          ],
+        },
+        endpoint: { type: 'string', pattern: '^https?://example\\.com/\\S+$' },
+      },
+    });
+    expect(schemaConfig(fields, { retries: '5', mode: 'true' })).toEqual({
+      retries: 5,
+      mode: true,
+    });
+    expect(schemaConfig(fields, { retries: '1', mode: '0' })).toEqual({
+      retries: 1,
+      mode: 0,
+    });
+    expect(schemaErrors(fields, { endpoint: 'https://other.org/a' })).toEqual({
+      endpoint: 'Das Format passt nicht.',
+    });
+    expect(schemaErrors(fields, { endpoint: 'https://example.com/ok' })).toEqual({});
+  });
+
+  it('counts Unicode code points for maxLength checks', () => {
+    const fields = schemaFields({
+      properties: {
+        title: { type: 'string', maxLength: 3 },
+      },
+    });
+    expect(schemaErrors(fields, { title: '🚀🔥✨' })).toEqual({});
+    expect(schemaErrors(fields, { title: '🚀🔥✨!' })).toEqual({
+      title: 'Höchstens 3 Zeichen.',
+    });
+  });
 });

@@ -575,7 +575,7 @@ describe('OverviewPage', () => {
     });
     const errBar = errEl.querySelector('section[aria-label="Systemstatus"]');
     expect(errBar?.querySelector('a[href="/accounts"]')?.textContent).toContain(
-      'Nicht eingerichtet',
+      'Nicht verfügbar',
     );
     expect(errBar?.querySelector('a[href="/media-ai"]')?.textContent).toContain('Nicht verfügbar');
     expect(errEl.textContent).toContain('Kennzahlen');
@@ -614,6 +614,24 @@ describe('OverviewPage', () => {
     expect(incompleteStorage?.textContent).toContain('Hybrid · Unvollständig');
     expect(incompleteStorage?.querySelector('z-badge')?.getAttribute('class')).toContain(
       'z-badge--warning',
+    );
+
+    TestBed.resetTestingModule();
+    const unhealthyLocalEl = await setup(() => jsonResponse(fresh), 'ADMIN', {
+      storage: () =>
+        jsonResponse({
+          backend: 'local',
+          configured: true,
+          retentionDays: 60,
+          healthy: false,
+        }),
+    });
+    const unhealthyLocalStorage = unhealthyLocalEl.querySelector(
+      'section[aria-label="Systemstatus"] a[href="/media-ai"]',
+    );
+    expect(unhealthyLocalStorage?.textContent).toContain('Lokal · Fehler');
+    expect(unhealthyLocalStorage?.querySelector('z-badge')?.getAttribute('class')).toContain(
+      'z-badge--danger',
     );
   });
 

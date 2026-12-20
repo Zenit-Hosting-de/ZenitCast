@@ -1,5 +1,14 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, ElementRef, computed, inject, signal, viewChild } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import {
   ZAlert,
   ZButton,
@@ -157,6 +166,7 @@ export class MoveDialog {
   protected readonly data = inject<MoveDialogData>(DIALOG_DATA);
   protected readonly ref = inject<DialogRef<MoveResult>>(DialogRef);
   private readonly api = inject(Api);
+  private readonly injector = inject(Injector);
 
   protected readonly modes: ZSegmentOption[] = [
     { value: 'fixed', label: 'Fester Zeitpunkt' },
@@ -172,11 +182,13 @@ export class MoveDialog {
   protected readonly hourMs = HOUR;
   protected readonly dayMs = DAY;
   private readonly atInput = viewChild<ElementRef<HTMLInputElement>>('atInput');
-  private readonly errorAlert = viewChild<ElementRef<HTMLElement>>('errorAlert');
+  private readonly errorAlert = viewChild('errorAlert', { read: ElementRef<HTMLElement> });
+
+  private readonly now = signal(new Date());
 
   /** The next free slot of the entry's platform, from the slots the page loaded. */
   protected readonly nextFree = computed(() =>
-    nextFreeSlot(this.data.slots, this.data.entries, this.data.entry, new Date()),
+    nextFreeSlot(this.data.slots, this.data.entries, this.data.entry, this.now()),
   );
 
   protected setMode(value: string): void {
@@ -205,7 +217,11 @@ export class MoveDialog {
   }
 
   protected selectNextFreeSlot(): void {
-    if (this.busy() || !this.nextFree()) {
+    if (this.busy()) {
+      return;
+    }
+    this.now.set(new Date());
+    if (!this.nextFree()) {
       return;
     }
     this.mode.set('slot');
@@ -228,8 +244,28 @@ export class MoveDialog {
       return;
     }
     let plannedAt: string;
-    if (this.mode() === 'slot' && this.nextFree()) {
-      plannedAt = this.nextFree();
+    if (this.mode() === 'slot') {
+      const displayed = this.nextFree();
+      const current = new Date();
+      this.now.set(current);
+      const fresh = this.nextFree();
+      if (!fresh || new Date(fresh).getTime() <= current.getTime()) {
+        this.error.set('Der gewählte Zeitslot ist nicht mehr frei oder liegt in der Vergangenheit.');
+        afterNextRender(() => this.errorAlert()?.nativeElement.focus(), {
+          injector: this.injector,
+        });
+        return;
+      }
+      if (fresh !== displayed) {
+        this.error.set(
+          'Der bisherige Zeitslot liegt inzwischen in der Vergangenheit. Prüfe den neuen freien Zeitslot und speichere erneut.',
+        );
+        afterNextRender(() => this.errorAlert()?.nativeElement.focus(), {
+          injector: this.injector,
+        });
+        return;
+      }
+      plannedAt = fresh;
     } else {
       const problem = validateFuture(this.at());
       this.atError.set(problem);
@@ -249,7 +285,9 @@ export class MoveDialog {
       if (e instanceof ApiError && e.status === 422) {
         // A time the server refuses: stay open, so it can be corrected.
         this.error.set(actionErrorMessage(e));
-        queueMicrotask(() => this.errorAlert()?.nativeElement.focus());
+        afterNextRender(() => this.errorAlert()?.nativeElement.focus(), {
+          injector: this.injector,
+        });
       } else {
         this.ref.disableClose = false;
         this.ref.close({ error: e });
@@ -299,18 +337,38 @@ export function nextFreeSlot(
   );
   const taken = new Set(
     entries
-      .filter((e) => e.id !== entry.id && e.status === 'PLANNED' && e.draft.platform === platform)
+      .filter(
+        (e) =>
+          e.id !== entry.id &&
+          e.status === 'PLANNED' &&
+          e.draft.platform === platform &&
+          (!account || !e.draft.accountId || e.draft.accountId === account),
+      )
       .map((e) => Math.floor(new Date(e.plannedAt).getTime() / MINUTE)),
   );
   let best = Infinity;
   for (const slot of usable) {
     const [hour, minute] = slot.localTime.split(':').map(Number);
+    if (hour >= 24 || minute >= 60) {
+      continue;
+    }
+    const start = calendarDay(now, slot.timezone);
+    if (!start) {
+      continue;
+    }
     for (let i = 0; i <= SLOT_WEEKS * 7; i++) {
-      const day = calendarDay(new Date(now.getTime() + i * DAY), slot.timezone);
-      if (!day || new Date(Date.UTC(day.y, day.m - 1, day.d)).getUTCDay() !== slot.weekday) {
+      const utcDay = new Date(Date.UTC(start.y, start.m - 1, start.d + i));
+      if (utcDay.getUTCDay() !== slot.weekday) {
         continue;
       }
-      const at = zonedTime(day.y, day.m, day.d, hour, minute, slot.timezone);
+      const at = zonedTime(
+        utcDay.getUTCFullYear(),
+        utcDay.getUTCMonth() + 1,
+        utcDay.getUTCDate(),
+        hour,
+        minute,
+        slot.timezone,
+      );
       if (at === null || at <= now.getTime() || taken.has(Math.floor(at / MINUTE))) {
         continue;
       }

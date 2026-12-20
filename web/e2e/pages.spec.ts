@@ -28,7 +28,7 @@ for (const [path, heading] of PAGES) {
 test('navigation: sidebar and mobile selector navigate between core pages', async ({
   page,
   api,
-}) => {
+}, testInfo) => {
   await api({ loggedIn: true });
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible();
@@ -39,7 +39,7 @@ test('navigation: sidebar and mobile selector navigate between core pages', asyn
 
   const nav = page.getByRole('navigation', { name: 'Bereiche' });
   const mobileSelect = page.getByRole('combobox', { name: 'Bereiche' });
-  const isDesktopNav = await nav.isVisible();
+  const isDesktopNav = testInfo.project.name !== 'mobile';
 
   const steps: [label: string, urlPattern: RegExp, heading: string][] = [
     ['Quellen', /\/sources$/, 'Quellen'],

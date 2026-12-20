@@ -1,5 +1,5 @@
 import { DialogRef } from '@angular/cdk/dialog';
-import { Component, computed, inject, resource, signal } from '@angular/core';
+import { ChangeDetectorRef, Component, computed, inject, resource, signal } from '@angular/core';
 import { FormField, form, minLength, required, submit, validate } from '@angular/forms/signals';
 import {
   ZAlert,
@@ -125,7 +125,14 @@ export class UserDialog {
       this.error.set('');
       try {
         const m = this.model();
-        this.ref.close(await this.api.createUser({ ...m, role: m.role as Role }));
+        this.ref.close(
+          await this.api.createUser({
+            ...m,
+            username: m.username.trim(),
+            displayName: m.displayName.trim(),
+            role: m.role as Role,
+          }),
+        );
       } catch (e) {
         this.error.set(errorMessage(e));
       } finally {
@@ -306,6 +313,7 @@ export class UserDialog {
 })
 export class SettingsUsers {
   private readonly api = inject(Api);
+  private readonly cdr = inject(ChangeDetectorRef);
   private readonly dialog = inject(ZDialog);
   private readonly toast = inject(ZToast);
   private readonly session = inject(Session);
@@ -376,19 +384,22 @@ export class SettingsUsers {
     if (this.isBusy(user.id)) {
       return;
     }
+    const previous = this.users.value()?.find((u) => u.id === user.id) ?? user;
     this.show(user, { role });
-    await this.patch(user, { role }, `Rolle von ${user.displayName} geändert`);
+    await this.patch(user, { role }, `Rolle von ${user.displayName} geändert`, previous);
   }
 
   protected async setActive(user: User, active: boolean): Promise<void> {
     if (this.isBusy(user.id)) {
       return;
     }
+    const previous = this.users.value()?.find((u) => u.id === user.id) ?? user;
     this.show(user, { active });
     await this.patch(
       user,
       { active },
       active ? `${user.displayName} entsperrt` : `${user.displayName} gesperrt`,
+      previous,
     );
   }
 
@@ -407,10 +418,12 @@ export class SettingsUsers {
           // The password is stored as entered, as on the other forms.
           trim: false,
           requiredMessage: 'Gib ein Passwort ein.',
+          minLength: 12,
+          minLengthMessage: 'Das Passwort muss mindestens 12 Zeichen lang sein.',
         },
       })
       .closed.subscribe(async (pw) => {
-        if (pw) {
+        if (pw && !this.isBusy(user.id)) {
           await this.patch(user, { password: pw }, 'Passwort gesetzt');
         }
       });
@@ -459,12 +472,20 @@ export class SettingsUsers {
     user: User,
     body: Parameters<Api['updateUser']>[1],
     success: string,
+    previous?: User,
   ): Promise<void> {
     this.setBusy(user.id, true);
+    if (previous) {
+      // Flush the optimistic value so Angular detects the revert even on a fast rejection.
+      this.cdr.detectChanges();
+    }
     try {
       await this.api.updateUser(user.id, body);
       this.toast.success(success);
     } catch (e) {
+      if (previous) {
+        this.users.update((all) => all?.map((u) => (u.id === previous.id ? previous : u)));
+      }
       this.toast.error(errorMessage(e));
     } finally {
       this.setBusy(user.id, false);

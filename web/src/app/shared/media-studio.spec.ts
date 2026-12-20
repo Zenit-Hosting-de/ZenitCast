@@ -1516,5 +1516,6 @@ describe('MediaStudio', () => {
     findButton(el, 'Löschen').click();
     await settle(fixture);
     expect(el.querySelector('[data-testid="ms-lightbox"]')).toBeNull();
+    expect(document.activeElement).toBe(el.querySelector('#ms-gallery-heading'));
   });
 });

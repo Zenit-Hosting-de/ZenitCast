@@ -448,4 +448,83 @@ describe('ScheduleDialog', () => {
     fixture.detectChanges();
     expect(el.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it('validates recurrence until for unparseable, past, and before-start dates and clears on mode or rrule reset', async () => {
+    const fake = fakeFetch({ 'GET /api/slots/next': () => jsonResponse({}, 404) });
+    const ref = { close: vi.fn(), disableClose: false };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: DIALOG_DATA, useValue: { draft: { id: 'd1', platform: 'x', accountId: 'a' } } },
+        { provide: DialogRef, useValue: ref },
+      ],
+    });
+    const fixture = TestBed.createComponent(ScheduleDialog);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(el.querySelector('#sched-at')).not.toBeNull();
+    });
+
+    const at = el.querySelector('#sched-at') as HTMLInputElement;
+    at.value = '2030-06-10T12:00';
+    at.dispatchEvent(new Event('input'));
+    const rrule = el.querySelector('#sched-rrule') as HTMLSelectElement;
+    rrule.value = 'FREQ=DAILY';
+    rrule.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    const submit = () => {
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Einplanen')!
+        .click();
+      fixture.detectChanges();
+    };
+    const until = () => el.querySelector('#sched-until') as HTMLInputElement;
+
+    // Unparseable non-empty value (bypass browser datetime-local sanitization).
+    (fixture.componentInstance as unknown as { until: { set(v: string): void } }).until.set(
+      'nicht-parsebar',
+    );
+    fixture.detectChanges();
+    submit();
+    expect(el.textContent).toContain('Wähle ein gültiges Enddatum.');
+    expect(until().getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(until());
+
+    // Past timestamp.
+    until().value = '2020-01-01T10:00';
+    until().dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    submit();
+    expect(el.textContent).toContain('Enddatum liegt in der Vergangenheit');
+    expect(until().getAttribute('aria-invalid')).toBe('true');
+
+    // Before fixed start time.
+    until().value = '2030-06-09T12:00';
+    until().dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    submit();
+    expect(el.textContent).toContain('darf nicht vor dem gewählten Zeitpunkt liegen');
+    expect(fake.requests.filter((r) => r.method === 'POST')).toEqual([]);
+
+    // Clearing rrule clears untilError.
+    rrule.value = '';
+    rrule.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    rrule.value = 'FREQ=DAILY';
+    rrule.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(el.textContent).not.toContain('darf nicht vor dem gewählten Zeitpunkt liegen');
+
+    // Trigger error again and switch mode to clear it.
+    submit();
+    expect(el.textContent).toContain('darf nicht vor dem gewählten Zeitpunkt liegen');
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Nächster Zeitslot')!
+      .click();
+    fixture.detectChanges();
+    expect(el.textContent).not.toContain('darf nicht vor dem gewählten Zeitpunkt liegen');
+  });
 });

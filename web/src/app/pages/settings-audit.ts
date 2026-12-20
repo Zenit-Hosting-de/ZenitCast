@@ -56,11 +56,12 @@ export function matchesAuditCategory(action: string, categoryId: AuditCategoryId
 
 /**
  * Escapes one CSV cell per RFC-4180 and neutralizes spreadsheet formula injection
- * by prefixing leading =, +, -, @, tab, or CR characters with a single quote.
+ * by prefixing leading =, +, -, @, |, tab, CR, or LF characters (also after whitespace)
+ * with a single quote.
  */
 export function csvEscape(value: unknown): string {
   const raw = value === null || value === undefined ? '' : String(value);
-  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  const safe = /^\s*[=+\-@|]|^\s*[\t\r\n]/.test(raw) ? `'${raw}` : raw;
   if (/[",\r\n]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`;
   }
@@ -141,6 +142,14 @@ export function formatAuditJson(entries: readonly AuditEntry[]): string {
 
       .audit-wrap {
         overflow-wrap: anywhere;
+      }
+      .audit-details {
+        margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-size: 0.75rem;
+        max-height: 12rem;
+        overflow: auto;
       }
     `,
   ],
@@ -243,6 +252,7 @@ export function formatAuditJson(entries: readonly AuditEntry[]): string {
                   <th scope="col">Person</th>
                   <th scope="col">Aktion</th>
                   <th scope="col">Ziel</th>
+                  <th scope="col">Details</th>
                 </tr>
               </thead>
               <tbody>
@@ -252,6 +262,13 @@ export function formatAuditJson(entries: readonly AuditEntry[]): string {
                     <td class="audit-wrap">{{ e.actor }}</td>
                     <td class="z-mono audit-wrap">{{ e.action }}</td>
                     <td class="z-mono audit-wrap">{{ formatTarget(e) }}</td>
+                    <td>
+                      @if (formatDetails(e.details); as details) {
+                        <pre class="z-mono audit-details">{{ details }}</pre>
+                      } @else {
+                        <span class="z-subtle">–</span>
+                      }
+                    </td>
                   </tr>
                 }
               </tbody>
@@ -415,10 +432,32 @@ export class SettingsAudit {
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    try {
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+    } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
+  protected formatDetails(details: unknown): string {
+    if (details === undefined || details === null) {
+      return '';
+    }
+    if (typeof details === 'string') {
+      return details;
+    }
+    if (typeof details === 'object' && !Array.isArray(details) && Object.keys(details).length === 0) {
+      return '';
+    }
+    try {
+      return JSON.stringify(details, null, 2);
+    } catch {
+      return String(details);
+    }
   }
 
   protected refresh(): void {

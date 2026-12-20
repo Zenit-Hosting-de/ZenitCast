@@ -31,6 +31,7 @@ import { errorMessage } from '../core/api-client';
 import { IDEA_STATUS, formatDateTime, platformName, statusOf } from '../core/format';
 import { AcceptIdeaResult, Campaign, Idea, IdeaStatus, PlatformInfo } from '../core/models';
 import { Session } from '../core/session';
+import { sanitizeErrorText } from '../shared/action-error';
 import { fieldError } from '../shared/forms';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
@@ -39,6 +40,8 @@ import { PlatformPicker } from '../shared/platform-picker';
 const IDEAS_PAGE = 100;
 /** The server's maximum for the ideas limit; beyond it the list continues with a cursor. */
 const IDEAS_MAX = 500;
+/** Maximum number of idea IDs allowed per bulk-discard request. */
+const BULK_DISCARD_MAX = 50;
 
 interface AcceptData {
   idea: Idea;
@@ -602,26 +605,26 @@ export class NewIdeaDialog {
               </tbody>
             </table>
           </z-table-container>
-          @if (ideaCount() === limit()) {
-            <div class="ideas-footer">
-              @if (hasQuery()) {
-                <p class="app-text z-subtle">
-                  Die Suche filtert die {{ ideaCount() }} geladenen Ideen.
-                </p>
-              }
-              <div class="app-actions">
-                <button
-                  zBtn="secondary"
-                  size="sm"
-                  type="button"
-                  [loading]="ideas.isLoading()"
-                  (click)="more()"
-                >
-                  Ältere Ideen laden
-                </button>
-              </div>
+        }
+        @if (ideaCount() === limit()) {
+          <div class="ideas-footer">
+            @if (hasQuery()) {
+              <p class="app-text z-subtle">
+                Die Suche filtert die {{ ideaCount() }} geladenen Ideen.
+              </p>
+            }
+            <div class="app-actions">
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [loading]="ideas.isLoading()"
+                (click)="more()"
+              >
+                Ältere Ideen laden
+              </button>
             </div>
-          }
+          </div>
         }
       </z-panel>
     }
@@ -892,7 +895,8 @@ export class IdeasPage {
     if (this.bulkBusy() || !this.canBulkDiscard()) {
       return;
     }
-    const ids = this.selectedVisibleIds();
+    const discarding = this.discardingIds();
+    const ids = this.selectedVisibleIds().filter((id) => !discarding.has(id));
     if (ids.length === 0) {
       return;
     }
@@ -900,13 +904,21 @@ export class IdeasPage {
     this.bulkBusy.set(true);
     this.bulkAlert.set(null);
     this.bulkAnnouncement.set('');
+    const discardedIds: string[] = [];
+    const failed: { id: string; code: string; message: string }[] = [];
+    let processedCount = 0;
     try {
-      const result = await this.api.bulkDiscardIdeas(ids);
-      if (this.status() !== 'NEW') {
-        return;
+      for (let i = 0; i < ids.length; i += BULK_DISCARD_MAX) {
+        const chunk = ids.slice(i, i + BULK_DISCARD_MAX);
+        const result = await this.api.bulkDiscardIdeas(chunk);
+        if (this.status() !== 'NEW') {
+          return;
+        }
+        discardedIds.push(...(result.discarded ?? []));
+        failed.push(...(result.failed ?? []));
+        processedCount += chunk.length;
       }
-      const discardedCount = result.discarded.length;
-      const failed = result.failed ?? [];
+      const discardedCount = discardedIds.length;
       const failedCount = failed.length;
       if (failedCount === 0) {
         this.selectedIds.set(new Set());
@@ -929,7 +941,7 @@ export class IdeasPage {
           items: failed.map((f) => ({
             id: f.id,
             label: titleById.get(f.id) ?? f.id,
-            message: f.message || f.code,
+            message: sanitizeErrorText(f.message) || 'Verwerfen fehlgeschlagen.',
           })),
         });
         this.bulkAnnouncement.set(`${title}. ${detail}`);
@@ -944,15 +956,38 @@ export class IdeasPage {
       if (this.status() !== 'NEW') {
         return;
       }
-      const msg = errorMessage(e);
+      const remainingIds = ids.slice(processedCount);
+      const keepSelected = new Set([...failed.map((f) => f.id), ...remainingIds]);
+      if (processedCount > 0 || failed.length > 0) {
+        this.selectedIds.set(keepSelected);
+      }
+      const msg = sanitizeErrorText(errorMessage(e)) || 'Verwerfen fehlgeschlagen.';
+      const discardedCount = discardedIds.length;
+      const title =
+        discardedCount > 0
+          ? `${discardedCount} ${discardedCount === 1 ? 'Idee' : 'Ideen'} verworfen, weitere fehlgeschlagen`
+          : 'Ideen konnten nicht verworfen werden';
+      const detail =
+        discardedCount > 0
+          ? `${msg} Die übrigen Ideen bleiben ausgewählt.`
+          : msg;
       this.bulkAlert.set({
-        status: 'danger',
-        title: 'Ideen konnten nicht verworfen werden',
-        detail: msg,
-        items: [],
+        status: discardedCount > 0 ? 'warning' : 'danger',
+        title,
+        detail,
+        items: failed.map((f) => ({
+          id: f.id,
+          label: titleById.get(f.id) ?? f.id,
+          message: sanitizeErrorText(f.message) || 'Verwerfen fehlgeschlagen.',
+        })),
       });
-      this.bulkAnnouncement.set(`Ideen konnten nicht verworfen werden: ${msg}`);
-      this.toast.error(msg);
+      this.bulkAnnouncement.set(`${title}: ${detail}`);
+      if (discardedCount > 0) {
+        this.toast.warning(title);
+        this.ideas.reload();
+      } else {
+        this.toast.error(msg);
+      }
     } finally {
       this.bulkBusy.set(false);
     }
@@ -980,8 +1015,11 @@ export class IdeasPage {
       .closed.subscribe((idea) => {
         if (idea) {
           this.toast.success(`Idee ${idea.title} angelegt`);
-          this.setStatus('ACCEPTED');
-          this.ideas.reload();
+          if (this.status() === 'ACCEPTED') {
+            this.ideas.reload();
+          } else {
+            this.setStatus('ACCEPTED');
+          }
         }
       });
   }

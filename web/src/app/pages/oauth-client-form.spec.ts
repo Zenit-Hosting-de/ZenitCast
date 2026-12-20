@@ -3,7 +3,7 @@ import { ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
 import { OAuthClientInfo, PlatformInfo } from '../core/models';
 import { Responder, fakeFetch, jsonResponse } from '../core/testing';
-import { OAuthClientForm } from './oauth-client-form';
+import { OAuthClientForm, redirectWarning } from './oauth-client-form';
 
 const x: PlatformInfo = { id: 'x', displayName: 'X', capabilities: {}, auth: 'oauth' };
 const stored: OAuthClientInfo = {
@@ -124,5 +124,11 @@ describe('OAuthClientForm', () => {
     expect(el.querySelector('[role="alert"]')?.textContent).toContain('Client-ID ist ungültig.');
     expect(input('client-secret').value).toBe('s3cret');
     expect(saved).toEqual([]);
+  });
+
+  it('exempts IPv6 loopback [::1] from the HTTP redirect warning', () => {
+    const cb = '/api/oauth/x/callback';
+    expect(redirectWarning(`http://[::1]:8080${cb}`, `http://[::1]:8080`)).toBe('');
+    expect(redirectWarning(`http://example.org${cb}`, `http://example.org`)).toContain('HTTPS');
   });
 });

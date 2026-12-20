@@ -589,6 +589,7 @@ describe('ReviewListPage', () => {
     const post = requests.find((r) => r.method === 'POST' && r.url === '/api/drafts/bulk-approve');
     expect(JSON.parse(typeof post?.body === 'string' ? post.body : '{}')).toEqual({
       ids: ['d1', 'd2'],
+      versions: { d1: 1, d2: 1 },
     });
     expect(draftCalls).toBe(2);
     expect(el.querySelector('[data-testid="bulk-bar"]')).toBeNull();
@@ -796,5 +797,47 @@ describe('ReviewListPage', () => {
     search.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     expect(el.querySelectorAll('tbody tr').length).toBe(3);
+  });
+
+  it('removes only submitted IDs on bulk approve without wiping hidden selections', async () => {
+    const items = [
+      row({ id: 'd1', ideaTitle: 'Alpha', status: 'IN_REVIEW' }),
+      row({ id: 'd2', ideaTitle: 'Beta', status: 'IN_REVIEW' }),
+    ];
+    const { el, fixture, requests, settle } = await setup(
+      () => jsonResponse({ items, hasMore: false }),
+      {
+        role: 'ADMIN',
+        extraRoutes: {
+          'POST /api/drafts/bulk-approve': () =>
+            jsonResponse({ approved: ['d1'], failed: [] }),
+        },
+      },
+    );
+    const search = el.querySelector('#review-search') as HTMLInputElement;
+    // Select both d1 and d2.
+    (el.querySelector('thead input[type="checkbox"]') as HTMLInputElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="bulk-bar"]')?.textContent).toContain('2 ausgewählt');
+
+    // Filter down to Alpha only so Beta is hidden, then approve.
+    search.value = 'Alpha';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.includes('Ausgewählte freigeben'))!
+      .click();
+    await settle();
+
+    const approveReq = requests.find((r) => r.url === '/api/drafts/bulk-approve');
+    expect(JSON.parse(String(approveReq?.body))).toEqual({
+      ids: ['d1'],
+      versions: { d1: 1 },
+    });
+    // Clear search -> Beta should still be selected.
+    search.value = '';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="bulk-bar"]')?.textContent).toContain('1 ausgewählt');
   });
 });

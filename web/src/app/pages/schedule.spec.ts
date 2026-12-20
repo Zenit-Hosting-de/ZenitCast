@@ -376,6 +376,25 @@ describe('SlotDialog validation', () => {
     expect(noTime.requests).toEqual([]);
     TestBed.resetTestingModule();
 
+    const badHour = open({});
+    // Set invalid hour/minute directly to bypass browser time input sanitization.
+    const badTimeFixture = TestBed.createComponent(SlotDialog);
+    badTimeFixture.detectChanges();
+    (badTimeFixture.componentInstance as unknown as { time: { set(v: string): void } }).time.set(
+      '24:00',
+    );
+    await (badTimeFixture.componentInstance as unknown as { save(): Promise<void> }).save();
+    badTimeFixture.detectChanges();
+    expect(badTimeFixture.nativeElement.textContent).toContain('Wähle Plattform und Uhrzeit.');
+    (badTimeFixture.componentInstance as unknown as { time: { set(v: string): void } }).time.set(
+      '12:60',
+    );
+    await (badTimeFixture.componentInstance as unknown as { save(): Promise<void> }).save();
+    badTimeFixture.detectChanges();
+    expect(badTimeFixture.nativeElement.textContent).toContain('Wähle Plattform und Uhrzeit.');
+    expect(badHour.requests).toEqual([]);
+    TestBed.resetTestingModule();
+
     const { el, type, save, requests } = open({});
     type('slot-tz', '   ');
     await save();
@@ -844,5 +863,49 @@ describe('SchedulePage timeframe quick-filter and failed badge', () => {
     resolveReq(jsonResponse({ id: 'f1' }));
     await settle(fixture);
     await vi.waitFor(() => expect(sent('GET', '/api/schedule').length).toBe(2));
+  });
+
+  it('sorts entries chronologically across timezones with invalid timestamps last', async () => {
+    const tzLater = { ...scheduled('later-utc', 'PLANNED'), plannedAt: '2026-12-08T10:00:00Z' };
+    const tzEarlier = {
+      ...scheduled('earlier-utc', 'PLANNED'),
+      plannedAt: '2026-12-08T11:30:00+02:00',
+    }; // 09:30Z
+    const invalidDate = { ...scheduled('bad-date', 'PLANNED'), plannedAt: 'invalid-date' };
+    const { el } = await renderPage('REVIEWER', {
+      'GET /api/schedule': () => jsonResponse([invalidDate, tzLater, tzEarlier]),
+    });
+    const texts = [...el.querySelectorAll('table[zTable] tbody tr')].map((r) => r.textContent ?? '');
+    expect(texts[0]).toContain('Text earlier-utc');
+    expect(texts[1]).toContain('Text later-utc');
+    expect(texts[2]).toContain('Text bad-date');
+  });
+
+  it('sanitizes publication lastError in both list and calendar views', async () => {
+    const rawSecret = 'https://discord.com/api/webhooks/123456789/super-secret-token-value';
+    const entry = {
+      ...scheduled('sec1', 'FAILED'),
+      publication: {
+        id: 'p-sec',
+        scheduleEntryId: 'sec1',
+        draftId: 'd-sec1',
+        platform: 'discord',
+        accountId: 'a1',
+        status: 'FAILED' as const,
+        attempts: 1,
+        lastError: `Fehler bei ${rawSecret}`,
+        createdAt: '2026-12-08T09:00:00Z',
+      },
+    };
+    const { fixture, el, buttons } = await renderPage('REVIEWER', {
+      'GET /api/schedule': () => jsonResponse([entry]),
+    });
+    const listError = el.querySelector('.sched-pub__error')?.textContent ?? '';
+    expect(listError).not.toContain('super-secret-token-value');
+
+    buttons('Kalender')[0].click();
+    await settle(fixture);
+    const calError = el.querySelector('.sched-pub__error')?.textContent ?? '';
+    expect(calError).not.toContain('super-secret-token-value');
   });
 });

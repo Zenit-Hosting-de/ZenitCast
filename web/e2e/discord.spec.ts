@@ -130,6 +130,12 @@ test('Discord Bot: ADMIN completes zero-friction setup, connects channels, tests
   ).toBeVisible();
 
   // Confirm no write-only secret leaked into response-driven UI or state.
+  const domText = await page.locator('body').innerText();
+  expect(domText).not.toContain(BOT_TOKEN);
+  expect(domText).not.toContain(PUBLIC_KEY);
+  const serializedAccounts = JSON.stringify(state.accounts);
+  expect(serializedAccounts).not.toContain(BOT_TOKEN);
+  expect(serializedAccounts).not.toContain(PUBLIC_KEY);
   expect(state.requests.find((r) => r.path === '/discord/bot/config')?.method).toBe('PUT');
   expect(state.requests.some((r) => r.method === 'DELETE' && /\/messages\//.test(r.path))).toBe(
     true,
@@ -162,6 +168,14 @@ test('Discord Webhook (Legacy): still connects cleanly via switcher', async ({ p
   await expect(webhookRow.getByText('Webhook (Legacy)', { exact: true })).toBeVisible();
   await expect(webhookRow.getByRole('button', { name: /Einstellungen/ })).toHaveCount(0);
   expect(state.accounts.at(-1)?.platform).toBe('discord');
+  const connectReq = state.requests.find((r) => r.method === 'POST' && r.path === '/accounts');
+  expect(connectReq?.body).toMatchObject({
+    platform: 'discord',
+    displayName: 'Discord News',
+    credentials: {
+      webhookUrl: 'https://discord.example/api/webhooks/123456789/mock-webhook-placeholder',
+    },
+  });
   await checkPage(page, 'Discord Legacy Webhook verbunden');
 });
 
@@ -210,11 +224,11 @@ test('Discord RBAC: EDITOR sees read-only Bot status without Bot-Token, Public K
   await checkPage(page, 'Discord Konten als EDITOR');
 });
 
-test('Discord Bot Wizard: mobile viewport (390x844) has no horizontal overflow and passes axe', async ({
+test('Discord Bot Wizard: mobile viewport (375x812) has no horizontal overflow and passes axe', async ({
   page,
   api,
 }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 375, height: 812 });
   await api({ loggedIn: true, discordBotConfigured: true });
 
   await page.goto('/accounts');
@@ -226,7 +240,7 @@ test('Discord Bot Wizard: mobile viewport (390x844) has no horizontal overflow a
     'ankuendigungen',
   );
 
-  await checkPage(page, 'Discord Bot Wizard Mobil 390x844');
+  await checkPage(page, 'Discord Bot Wizard Mobil 375x812');
 });
 
 test('Review-Editor: Discord draft renders live Discord preview with embed, badges & passes axe', async ({
@@ -365,6 +379,9 @@ test('Review-Editor: Discord Legacy Webhook preview omits Bot badges and quick o
   await expect(preview).toContainText('Discord News Webhook');
   await expect(preview.getByLabel('Bot-Konto')).toHaveCount(0);
   await expect(preview.getByTestId('discord-quick-options')).toHaveCount(0);
+  await expect(preview.getByTestId('discord-crosspost-badge')).toHaveCount(0);
+  await expect(preview.getByTestId('discord-autothread-badge')).toHaveCount(0);
+  await expect(preview.getByTestId('discord-cta-button')).toHaveCount(0);
   await expect(preview.getByTestId('discord-embed')).toBeVisible();
 
   await checkPage(page, 'Review-Editor Discord Legacy Webhook Vorschau');

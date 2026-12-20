@@ -1,4 +1,14 @@
-import { Component, OnInit, computed, effect, inject, resource, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  resource,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import {
   ZAlert,
@@ -1254,7 +1264,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                           }
                           <z-toggle
                             [checked]="prov.enabled"
-                            [disabled]="!isAdmin() || togglingProviderId() !== null"
+                            [disabled]="!isAdmin() || togglingProviderId() !== null || savingSettings()"
                             [ariaLabelledby]="'studio-prov-' + prov.id"
                             (checkedChange)="toggleMediaProvider(prov.id, $event)"
                           />
@@ -1313,6 +1323,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                       type="number"
                       min="1"
                       max="3650"
+                      step="1"
                       id="cfg-storage-retention"
                       [value]="settingsForm().retentionDays"
                       [readOnly]="!isAdmin()"
@@ -1429,6 +1440,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                       type="number"
                       min="1"
                       max="365"
+                      step="1"
                       id="cfg-ap-lookback"
                       [value]="settingsForm().autopilotLookbackDays"
                       [readOnly]="!isAdmin()"
@@ -1443,6 +1455,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                       type="number"
                       min="1"
                       max="10"
+                      step="1"
                       id="cfg-ap-max-posts"
                       [value]="settingsForm().autopilotMaxPostsPerDay"
                       [readOnly]="!isAdmin()"
@@ -1500,6 +1513,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                       [class.studio-radio-option--selected]="!isAutonomousMode()"
                     >
                       <input
+                        #reviewRadio
                         type="radio"
                         name="autopilot-safety-mode"
                         value="review"
@@ -1641,6 +1655,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                       type="number"
                       min="1"
                       max="100"
+                      step="1"
                       id="cfg-max-image"
                       [value]="settingsForm().maxImageMB"
                       [readOnly]="!isAdmin()"
@@ -1653,6 +1668,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                       type="number"
                       min="1"
                       max="2000"
+                      step="1"
                       id="cfg-max-video"
                       [value]="settingsForm().maxVideoMB"
                       [readOnly]="!isAdmin()"
@@ -1665,6 +1681,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                       type="number"
                       min="1"
                       max="500"
+                      step="1"
                       id="cfg-max-audio"
                       [value]="settingsForm().maxAudioMB"
                       [readOnly]="!isAdmin()"
@@ -1677,6 +1694,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                       type="number"
                       min="1"
                       max="50"
+                      step="1"
                       id="cfg-max-assets"
                       [value]="settingsForm().maxAssetsPerDraft"
                       [readOnly]="!isAdmin()"
@@ -1693,7 +1711,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                   zBtn="primary"
                   type="submit"
                   [loading]="savingSettings()"
-                  [disabled]="savingSettings()"
+                  [disabled]="savingSettings() || togglingProviderId() !== null"
                 >
                   Konfiguration speichern
                 </button>
@@ -1897,6 +1915,7 @@ export class StudioPage implements OnInit {
   protected readonly savingSettings = signal(false);
 
   // Direct media provider toggle state
+  private readonly reviewRadio = viewChild<ElementRef<HTMLInputElement>>('reviewRadio');
   protected readonly togglingProviderId = signal<string | null>(null);
   protected readonly providerOverrides = signal<Record<string, boolean>>({});
   protected readonly providerError = signal('');
@@ -2048,9 +2067,10 @@ export class StudioPage implements OnInit {
       if (!sd) {
         return;
       }
-      this.providerOverrides.set({});
-      this.settingsForm.set(formFromConfig(sd.config));
-      this.settingsDirty.set(false);
+      if (!this.settingsDirty()) {
+        this.providerOverrides.set({});
+        this.settingsForm.set(formFromConfig(sd.config));
+      }
     });
   }
 
@@ -2200,6 +2220,7 @@ export class StudioPage implements OnInit {
     value: BrandStyleProfile[K],
   ): void {
     this.styleDraft.update((cur) => (cur ? { ...cur, [field]: value } : cur));
+    this.hasUnsavedStylePreview.set(true);
   }
 
   protected updateStyleHashtags(raw: string): void {
@@ -2220,6 +2241,7 @@ export class StudioPage implements OnInit {
       return;
     }
     this.colorError.set('');
+    let added = false;
     this.styleDraft.update((cur) => {
       if (!cur) {
         return cur;
@@ -2227,15 +2249,27 @@ export class StudioPage implements OnInit {
       if (cur.colorPalette.some((c) => c.toUpperCase() === normalized)) {
         return cur;
       }
+      added = true;
       return { ...cur, colorPalette: [...cur.colorPalette, normalized] };
     });
+    if (added) {
+      this.hasUnsavedStylePreview.set(true);
+    }
     this.newColorHex.set('');
   }
 
   protected removeColor(color: string): void {
-    this.styleDraft.update((cur) =>
-      cur ? { ...cur, colorPalette: cur.colorPalette.filter((c) => c !== color) } : cur,
-    );
+    let removed = false;
+    this.styleDraft.update((cur) => {
+      if (!cur || !cur.colorPalette.includes(color)) {
+        return cur;
+      }
+      removed = true;
+      return { ...cur, colorPalette: cur.colorPalette.filter((c) => c !== color) };
+    });
+    if (removed) {
+      this.hasUnsavedStylePreview.set(true);
+    }
   }
 
   protected async saveStyle(): Promise<void> {
@@ -2276,6 +2310,8 @@ export class StudioPage implements OnInit {
 
   protected updateSettingsNumber<K extends keyof SettingsFormState>(field: K, raw: string): void {
     if (raw.trim() === '') {
+      this.settingsForm.update((cur) => ({ ...cur, [field]: Number.NaN }));
+      this.settingsDirty.set(true);
       return;
     }
     const parsed = Number(raw);
@@ -2318,6 +2354,10 @@ export class StudioPage implements OnInit {
       })
       .subscribe((ok) => {
         if (!ok) {
+          const rr = this.reviewRadio()?.nativeElement;
+          if (rr) {
+            rr.checked = true;
+          }
           return;
         }
         this.settingsForm.update((cur) => ({
@@ -2331,7 +2371,7 @@ export class StudioPage implements OnInit {
 
   protected async toggleMediaProvider(id: string, enabled: boolean): Promise<void> {
     const sd = this.settingsData();
-    if (!sd || !this.isAdmin() || this.togglingProviderId() !== null) {
+    if (!sd || !this.isAdmin() || this.togglingProviderId() !== null || this.savingSettings()) {
       return;
     }
     const existingRow = this.mediaProviders().find((p) => p.id === id);
@@ -2360,6 +2400,16 @@ export class StudioPage implements OnInit {
       };
       const comment = `${displayName} ${enabled ? 'aktiviert' : 'deaktiviert'}`;
       const saved = await this.api.saveConfig('media', nextConfig, sd.version, comment);
+      this.settingsRes.set({
+        ...sd,
+        version: saved.version,
+        config: nextConfig,
+      });
+      this.providerOverrides.update((cur) => {
+        const next = { ...cur };
+        delete next[id];
+        return next;
+      });
       this.toast.success(
         enabled
           ? `${displayName} aktiviert (Version ${saved.version}).`
@@ -2400,9 +2450,37 @@ export class StudioPage implements OnInit {
     this.toast.success('Optimal-Standardwerte in das Formular geladen. Jetzt speichern zum Übernehmen.');
   }
 
+  private validateSettingsForm(form: SettingsFormState): string {
+    const time = form.autopilotDailyTime.trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      return 'Bitte eine gültige Uhrzeit im Format HH:MM (00:00–23:59) eingeben.';
+    }
+    const checks: [number, number, number, string][] = [
+      [form.retentionDays, 1, 3650, 'Aufbewahrungsdauer (Tage)'],
+      [form.autopilotLookbackDays, 1, 365, 'Rückblick-Zeitraum (Tage)'],
+      [form.autopilotMaxPostsPerDay, 1, 10, 'Max. Posts pro Tag'],
+      [form.maxImageMB, 1, 100, 'Max. Bildgröße (MB)'],
+      [form.maxVideoMB, 1, 2000, 'Max. Videogröße (MB)'],
+      [form.maxAudioMB, 1, 500, 'Max. Audiogröße (MB)'],
+      [form.maxAssetsPerDraft, 1, 50, 'Max. Medien pro Entwurf'],
+    ];
+    for (const [val, min, max, label] of checks) {
+      if (!Number.isFinite(val) || !Number.isInteger(val) || val < min || val > max) {
+        return `${label} muss eine ganze Zahl zwischen ${min} und ${max} sein.`;
+      }
+    }
+    return '';
+  }
+
   protected async saveSettings(): Promise<void> {
     const sd = this.settingsData();
-    if (!sd || !this.isAdmin() || this.savingSettings()) {
+    if (!sd || !this.isAdmin() || this.savingSettings() || this.togglingProviderId() !== null) {
+      return;
+    }
+    const validationError = this.validateSettingsForm(this.settingsForm());
+    if (validationError) {
+      this.settingsError.set(validationError);
+      this.toast.error(validationError);
       return;
     }
     this.savingSettings.set(true);
@@ -2413,6 +2491,11 @@ export class StudioPage implements OnInit {
         version: sd.version,
         config: nextConfig,
         comment: 'Über Stil & Autonomie gespeichert',
+      });
+      this.settingsRes.set({
+        ...sd,
+        version: res.version,
+        config: res.config,
       });
       this.settingsDirty.set(false);
       this.toast.success(`Optimal-Konfiguration gespeichert (Version ${res.version}).`);
@@ -2437,9 +2520,11 @@ export class StudioPage implements OnInit {
 
   protected async copyText(value: string, label: string): Promise<void> {
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
+      if (!navigator.clipboard?.writeText) {
+        this.toast.error(`${label} konnte nicht kopiert werden.`);
+        return;
       }
+      await navigator.clipboard.writeText(value);
       this.toast.success(`${label} kopiert.`);
     } catch {
       this.toast.error(`${label} konnte nicht kopiert werden.`);

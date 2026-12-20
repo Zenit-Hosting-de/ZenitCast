@@ -962,8 +962,16 @@ describe('MediaAiPage', () => {
       expect(bar).not.toBeNull();
       expect(bar?.getAttribute('aria-valuenow')).toBe('65');
 
+      // Re-open live stream so destroy() assertion is non-vacuous.
+      closeSpy.mockClear();
+      (
+        fixture.componentInstance as unknown as { connectLogsStream: () => void }
+      ).connectLogsStream();
+      const secondEs = instances.at(-1)!;
+      expect(secondEs).not.toBe(createdEs);
+      const secondCloseSpy = vi.spyOn(secondEs, 'close');
       fixture.destroy();
-      expect(closeSpy).toHaveBeenCalled();
+      expect(secondCloseSpy).toHaveBeenCalledTimes(1);
     } finally {
       Object.defineProperty(globalThis, 'EventSource', {
         configurable: true,
@@ -1079,5 +1087,64 @@ describe('MediaAiPage', () => {
     expect(toast.error).toHaveBeenCalledWith(
       'Google-Anmeldung nicht gestartet: Ungültige Anmeldeadresse vom Server.',
     );
+  });
+
+  it('throws when navigateToGoogleAuth is called directly with a javascript URL', async () => {
+    const { fixture } = await setup();
+    const page = fixture.componentInstance as unknown as {
+      navigateToGoogleAuth: (url: string) => void;
+    };
+    expect(() => page.navigateToGoogleAuth('javascript:alert(1)')).toThrow(
+      'Ungültige Anmeldeadresse vom Server.',
+    );
+  });
+
+  it('reschedules polling until active logs finish and stops cleanly on destroy', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let pollCalls = 0;
+    try {
+      const { fixture, el } = await setup({
+        routes: {
+          'GET /api/media/logs': () => {
+            pollCalls++;
+            return jsonResponse({
+              items: [
+                {
+                  ...sampleLogs[0],
+                  status: pollCalls >= 3 ? 'ready' : 'generating',
+                  updatedAt: `2026-12-07T10:0${pollCalls}:00Z`,
+                },
+              ],
+            });
+          },
+        },
+      });
+
+      // Switch to failed filter while polling: unfiltered fetch keeps polling active.
+      const logsSection = el.querySelector('section[aria-labelledby="media-logs-heading"]')!;
+      const failedBtn = [...logsSection.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Fehler',
+      )!;
+      failedBtn.click();
+      fixture.detectChanges();
+
+      expect(pollCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(3000);
+      await settle(fixture);
+      expect(pollCalls).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(3000);
+      await settle(fixture);
+      expect(pollCalls).toBe(3);
+
+      // No longer active -> polling stops.
+      await vi.advanceTimersByTimeAsync(6000);
+      await settle(fixture);
+      expect(pollCalls).toBe(3);
+
+      fixture.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

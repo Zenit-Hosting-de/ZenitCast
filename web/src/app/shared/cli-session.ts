@@ -21,6 +21,19 @@ export const WEB_SOCKET = new InjectionToken<(url: string) => WebSocket>('WEB_SO
 });
 
 const MAX_LINES = 1000;
+const MAX_PARTIAL_LENGTH = 4096;
+
+/* eslint-disable no-control-regex */
+const INCOMPLETE_ANSI_RE = /(?:\u001b\[[0-9;?]*[ -/]*|\u001b\][^\u0007\u001b]*\u001b?|\u001b)$/;
+/* eslint-enable no-control-regex */
+
+function splitIncompleteAnsi(text: string): { complete: string; rest: string } {
+  const match = INCOMPLETE_ANSI_RE.exec(text);
+  if (!match) {
+    return { complete: text, rest: '' };
+  }
+  return { complete: text.slice(0, match.index), rest: match[0] };
+}
 
 /** Strips ANSI escape sequences (CSI/OSC) and other control characters except newline and tab. */
 export function stripControl(text: string | null | undefined): string {
@@ -102,6 +115,7 @@ export class CliSession {
   private readonly exitCode = signal<number | null>(null);
   private socket: WebSocket | null = null;
   private partial = '';
+  private pendingAnsi = '';
   private disconnectLogged = false;
 
   protected readonly badge = computed(() => {
@@ -168,6 +182,7 @@ export class CliSession {
       // Inputs may be codes or tokens: never echo them into the log.
       this.push('Eingabe gesendet', 'cmd');
     } catch {
+      this.closeSocket();
       this.markDisconnected('Die Eingabe konnte nicht gesendet werden.');
     }
   }
@@ -191,6 +206,7 @@ export class CliSession {
 
   private markDisconnected(reason: string): void {
     this.flush();
+    this.pendingAnsi = '';
     if (this.state() !== 'ended') {
       this.state.set('failed');
       if (!this.disconnectLogged) {
@@ -204,6 +220,7 @@ export class CliSession {
     this.closeSocket();
     this.lines.set([]);
     this.partial = '';
+    this.pendingAnsi = '';
     this.exitCode.set(null);
     this.disconnectLogged = false;
 
@@ -269,11 +286,18 @@ export class CliSession {
       if (typeof message.text !== 'string') {
         return;
       }
-      const text = this.partial + stripControl(message.text.replace(/\r\n?/g, '\n'));
+      const combined = this.pendingAnsi + message.text.replace(/\r\n?/g, '\n');
+      const { complete, rest } = splitIncompleteAnsi(combined);
+      this.pendingAnsi = rest.length <= MAX_PARTIAL_LENGTH ? rest : '';
+      const text = this.partial + stripControl(complete);
       const parts = text.split('\n');
       this.partial = parts.pop() ?? '';
       for (const line of parts) {
         this.push(line, 'info');
+      }
+      while (this.partial.length > MAX_PARTIAL_LENGTH) {
+        this.push(this.partial.slice(0, MAX_PARTIAL_LENGTH), 'info');
+        this.partial = this.partial.slice(MAX_PARTIAL_LENGTH);
       }
       if (this.partial.length > 0 && /[:?>]\s*$/.test(this.partial)) {
         // Prompts usually end without a newline; show them right away.
@@ -281,6 +305,7 @@ export class CliSession {
       }
     } else if (message.type === 'exit' && this.state() !== 'ended') {
       this.flush();
+      this.pendingAnsi = '';
       const code =
         typeof message.code === 'number' && Number.isFinite(message.code) ? message.code : 1;
       this.exitCode.set(code);

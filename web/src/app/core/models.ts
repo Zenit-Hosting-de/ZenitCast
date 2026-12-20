@@ -664,19 +664,52 @@ export interface MediaProviderInfo {
   enabled: boolean;
   configured: boolean;
   kinds: MediaKind[];
-  models: string[];
-  aspectRatios: string[];
-  maxDurationSeconds: number;
+  models?: string[] | Record<string, string[]>;
+  aspectRatios?: string[];
+  maxDurationSeconds?: number;
   supportsImageToVideo: boolean;
   supportsVoices: boolean;
   allowPrivate: boolean;
   error?: string;
 }
 
+/**
+ * Returns model names for a provider, supporting both flat string arrays and
+ * per-kind maps (`Record<string, string[]>`).
+ */
+export function providerModels(
+  models: string[] | Record<string, string[]> | undefined | null,
+  kind?: string,
+): string[] {
+  if (!models) {
+    return [];
+  }
+  if (Array.isArray(models)) {
+    return models;
+  }
+  if (kind && Array.isArray(models[kind])) {
+    return models[kind];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of Object.values(models)) {
+    if (!Array.isArray(list)) {
+      continue;
+    }
+    for (const m of list) {
+      if (m && !seen.has(m)) {
+        seen.add(m);
+        out.push(m);
+      }
+    }
+  }
+  return out;
+}
+
 /** Single discovered tool exposed by an MCP server. */
 export interface MCPToolInfo {
   name: string;
-  description: string;
+  description?: string;
   kind: MediaKind;
   allowed: boolean;
   inputSchema?: unknown;
@@ -690,10 +723,10 @@ export interface MCPServerStatus {
   transport: string;
   configured: boolean;
   healthy: boolean;
-  message: string;
+  message?: string;
   probedAt?: string;
-  tools: MCPToolInfo[];
-  allowedTools: string[];
+  tools?: MCPToolInfo[];
+  allowedTools?: string[];
   allowPrivate: boolean;
 }
 
@@ -723,7 +756,7 @@ export interface MediaPromptSuggestion {
   prompt: string;
   negativePrompt?: string;
   altText: string;
-  aspectRatio: string;
+  aspectRatio?: string;
   voiceoverScript?: string;
   durationSeconds?: number;
 }
@@ -803,12 +836,12 @@ export interface TopPost {
   publicationId: string;
   draftId: string;
   platform: string;
-  externalUrl: string;
+  externalUrl?: string;
   publishedAt: string;
   textSnippet: string;
   mediaKind: string;
-  provider: string;
-  model: string;
+  provider?: string;
+  model?: string;
   hashtags: string[];
   impressions: number;
   reach: number;
@@ -1248,7 +1281,7 @@ export interface DiscordChannel {
   canAttachFiles: boolean;
   canCreateThreads: boolean;
   canCrosspost: boolean;
-  missingPermissions: string[];
+  missingPermissions?: string[];
   availableTags?: DiscordForumTag[];
 }
 

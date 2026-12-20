@@ -94,7 +94,7 @@ describe('SettingsPage import', () => {
 
   it('rejects a file that is not JSON without asking', async () => {
     const { problems, confirm, imports } = await importFile('{kaputt');
-    expect(problems()[0]).toMatch(/^\/: Kein gültiges JSON: /);
+    expect(problems()[0]).toMatch(/^\/: Kein gültiges JSON \(Zeile \d+, Spalte \d+\)\.$/);
     expect(confirm).not.toHaveBeenCalled();
     expect(imports).toEqual([]);
   });

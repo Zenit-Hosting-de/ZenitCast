@@ -26,15 +26,30 @@ function safeHttpUrl(raw: string | undefined): string | null {
   }
 }
 
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function safeAvatarUrl(raw: string | undefined): string | null {
   const value = (raw ?? '').trim();
-  if (!value) {
+  if (!value || value.includes('\\') || hasControlChars(value)) {
     return null;
   }
   if (value.startsWith('/') && !value.startsWith('//')) {
     return value;
   }
   return safeHttpUrl(value);
+}
+
+function sliceChars(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length <= max ? text : chars.slice(0, Math.max(0, max)).join('');
 }
 
 function truncate(text: string, max: number): string {
@@ -516,6 +531,7 @@ function formatExtraMediaCount(count: number): string {
                         rel="noopener noreferrer"
                       >
                         {{ embedTitle() }}
+                        <span class="z-visually-hidden"> (öffnet in neuem Tab)</span>
                       </a>
                     } @else {
                       {{ embedTitle() }}
@@ -535,6 +551,7 @@ function formatExtraMediaCount(count: number): string {
                     @if (safeLink(); as href) {
                       <a [href]="href" target="_blank" rel="noopener noreferrer">
                         {{ trimmedLink() }}
+                        <span class="z-visually-hidden"> (öffnet in neuem Tab)</span>
                       </a>
                     } @else {
                       <span>{{ trimmedLink() }}</span>
@@ -604,18 +621,20 @@ function formatExtraMediaCount(count: number): string {
                       </div>
                     }
                     <div class="z-cluster">
-                      @if (missingAltCount() === 0) {
-                        <z-badge status="success" dot data-testid="discord-alt-badge">
-                          Alt-Text vorhanden
-                        </z-badge>
-                      } @else if (readyMedia().length === 1) {
-                        <z-badge status="warning" dot data-testid="discord-alt-badge">
-                          Alt-Text fehlt
-                        </z-badge>
-                      } @else {
-                        <z-badge status="warning" dot data-testid="discord-alt-badge">
-                          Alt-Text fehlt ({{ missingAltCount() }})
-                        </z-badge>
+                      @if (visualMediaCount() > 0) {
+                        @if (missingAltCount() === 0) {
+                          <z-badge status="success" dot data-testid="discord-alt-badge">
+                            Alt-Text vorhanden
+                          </z-badge>
+                        } @else if (visualMediaCount() === 1) {
+                          <z-badge status="warning" dot data-testid="discord-alt-badge">
+                            Alt-Text fehlt
+                          </z-badge>
+                        } @else {
+                          <z-badge status="warning" dot data-testid="discord-alt-badge">
+                            Alt-Text fehlt ({{ missingAltCount() }})
+                          </z-badge>
+                        }
                       }
                       @if (extraMediaCount() > 0) {
                         <z-badge status="neutral" data-testid="discord-media-count">
@@ -634,14 +653,16 @@ function formatExtraMediaCount(count: number): string {
                     <z-badge status="neutral" data-testid="discord-media-count">
                       {{ readyMediaLabel() }} angehängt
                     </z-badge>
-                    @if (missingAltCount() > 0) {
-                      <z-badge status="warning" dot data-testid="discord-alt-badge">
-                        Alt-Text fehlt ({{ missingAltCount() }})
-                      </z-badge>
-                    } @else {
-                      <z-badge status="success" dot data-testid="discord-alt-badge">
-                        Alt-Text vorhanden
-                      </z-badge>
+                    @if (visualMediaCount() > 0) {
+                      @if (missingAltCount() > 0) {
+                        <z-badge status="warning" dot data-testid="discord-alt-badge">
+                          Alt-Text fehlt ({{ missingAltCount() }})
+                        </z-badge>
+                      } @else {
+                        <z-badge status="success" dot data-testid="discord-alt-badge">
+                          Alt-Text vorhanden
+                        </z-badge>
+                      }
                     }
                   </div>
                 }
@@ -664,6 +685,7 @@ function formatExtraMediaCount(count: number): string {
                     @if (safeLink(); as href) {
                       <a [href]="href" target="_blank" rel="noopener noreferrer">
                         {{ trimmedLink() }}
+                        <span class="z-visually-hidden"> (öffnet in neuem Tab)</span>
                       </a>
                     } @else {
                       <span>{{ trimmedLink() }}</span>
@@ -721,14 +743,20 @@ function formatExtraMediaCount(count: number): string {
                         {{ nonImgLabel }} angehängt
                       </z-badge>
                     }
-                    @if (readyImages().length === 0 && missingAltCount() > 0) {
-                      <z-badge status="warning" dot data-testid="discord-alt-badge">
-                        Alt-Text fehlt ({{ missingAltCount() }})
-                      </z-badge>
-                    } @else if (readyImages().length === 0) {
-                      <z-badge status="success" dot data-testid="discord-alt-badge">
-                        Alt-Text vorhanden
-                      </z-badge>
+                    @if (visualMediaCount() > 0) {
+                      @if (readyImages().length === 0 && missingAltCount() > 0) {
+                        <z-badge status="warning" dot data-testid="discord-alt-badge">
+                          Alt-Text fehlt ({{ missingAltCount() }})
+                        </z-badge>
+                      } @else if (readyImages().length === 0) {
+                        <z-badge status="success" dot data-testid="discord-alt-badge">
+                          Alt-Text vorhanden
+                        </z-badge>
+                      } @else if (missingVideoAltCount() > 0) {
+                        <z-badge status="warning" dot data-testid="discord-alt-badge">
+                          Alt-Text fehlt ({{ missingVideoAltCount() }})
+                        </z-badge>
+                      }
                     }
                   </div>
                 }
@@ -748,6 +776,7 @@ function formatExtraMediaCount(count: number): string {
                   >
                     {{ trimmedCtaLabel() }}
                     <span aria-hidden="true">↗</span>
+                    <span class="z-visually-hidden"> (öffnet in neuem Tab)</span>
                   </a>
                 } @else {
                   <button
@@ -1109,10 +1138,18 @@ export class DiscordPreview {
     return parts.length > 0 ? parts.join(' · ') : null;
   });
 
+  protected readonly visualMediaCount = computed(
+    () => this.readyMedia().filter((m) => m.kind === 'image' || m.kind === 'video').length,
+  );
+
   protected readonly missingAltCount = computed(
     () =>
       this.readyMedia().filter((m) => (m.kind === 'image' || m.kind === 'video') && !this.hasAltText(m))
         .length,
+  );
+
+  protected readonly missingVideoAltCount = computed(
+    () => this.readyMedia().filter((m) => m.kind === 'video' && !this.hasAltText(m)).length,
   );
 
   protected readonly selectedTags = computed(() => {
@@ -1181,10 +1218,10 @@ export class DiscordPreview {
   }
 
   protected onCtaInput(value: string): void {
-    this.ctaLabelChange.emit(truncate(value, MAX_CTA_LABEL));
+    this.ctaLabelChange.emit(sliceChars(value, MAX_CTA_LABEL));
   }
 
   protected onThreadTitleInput(value: string): void {
-    this.threadTitleChange.emit(truncate(value, MAX_THREAD_TITLE));
+    this.threadTitleChange.emit(sliceChars(value, MAX_THREAD_TITLE));
   }
 }

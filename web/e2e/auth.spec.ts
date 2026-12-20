@@ -109,7 +109,7 @@ test('login: missing password and server error feedback clear on retry', async (
 });
 
 test('login: plain login lands on the overview, logout returns to login', async ({ page, api }) => {
-  await api();
+  const state = await api();
   await page.goto('/login');
   await page.getByLabel('Benutzername').fill('admin');
   await page.getByLabel('Passwort').fill(ADMIN_PASSWORD);
@@ -117,6 +117,9 @@ test('login: plain login lands on the overview, logout returns to login', async 
   await expect(page.getByRole('heading', { level: 1, name: 'Übersicht' })).toBeVisible();
   await page.getByRole('button', { name: 'Abmelden' }).click();
   await expect(page).toHaveURL(/\/login$/);
+  expect(state.requests.some((r) => r.method === 'POST' && r.path === '/auth/logout')).toBe(true);
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/login/);
 });
 
 test('session: guards protect setup, guest and external returnUrl routes', async ({

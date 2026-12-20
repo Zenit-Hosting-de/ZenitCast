@@ -37,6 +37,7 @@ import {
   StorageCredentialsRequest,
   StorageProbeResult,
   StorageStatus,
+  providerModels,
 } from '../core/models';
 import { Session } from '../core/session';
 import { actionErrorMessage } from '../shared/action-error';
@@ -669,12 +670,12 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                     </span>
                   </dd>
                   <dt>Modelle</dt>
-                  <dd class="z-mono">{{ p.models.length ? p.models.join(', ') : '–' }}</dd>
+                  <dd class="z-mono">{{ modelsText(p) }}</dd>
                   <dt>Seitenverhältnisse</dt>
                   <dd class="z-mono">
-                    {{ p.aspectRatios.length ? p.aspectRatios.join(', ') : '–' }}
+                    {{ p.aspectRatios?.length ? p.aspectRatios.join(', ') : '–' }}
                   </dd>
-                  @if (p.maxDurationSeconds > 0) {
+                  @if ((p.maxDurationSeconds ?? 0) > 0) {
                     <dt>Max. Dauer</dt>
                     <dd class="z-mono">{{ p.maxDurationSeconds }}&nbsp;s</dd>
                   }
@@ -798,7 +799,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                           zBtn="primary"
                           size="sm"
                           type="submit"
-                          [disabled]="!keyDraft(p.id).trim() || savingKeyId() === p.id"
+                          [disabled]="!keyDraft(p.id).trim() || savingKeyId() !== null"
                           [loading]="savingKeyId() === p.id"
                         >
                           Schlüssel speichern
@@ -808,7 +809,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                             zBtn="ghost"
                             size="sm"
                             type="button"
-                            [disabled]="deletingKeyId() === p.id"
+                            [disabled]="deletingKeyId() !== null"
                             [loading]="deletingKeyId() === p.id"
                             (click)="confirmDeleteProviderKey(p)"
                           >
@@ -1102,7 +1103,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                 <dd>{{ s.message || '–' }}</dd>
                 <dt>Erlaubte Tools</dt>
                 <dd class="z-mono">
-                  {{ s.allowedTools.length }} ({{ s.tools.length }} entdeckt)
+                  {{ s.allowedTools?.length ?? 0 }} ({{ s.tools?.length ?? 0 }} entdeckt)
                 </dd>
               </dl>
 
@@ -1123,7 +1124,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                 </div>
               }
 
-              @if (s.tools.length === 0) {
+              @if ((s.tools?.length ?? 0) === 0) {
                 <p class="app-text z-subtle">
                   Keine Tools entdeckt. Teste die Verbindung, um die verfügbaren Tools per
                   <span class="z-mono">tools/list</span> abzurufen.
@@ -1283,7 +1284,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                         zBtn="primary"
                         size="sm"
                         type="submit"
-                        [disabled]="!hasSecretInput(s.id) || savingSecretId() === s.id"
+                        [disabled]="!hasSecretInput(s.id) || savingSecretId() !== null"
                         [loading]="savingSecretId() === s.id"
                       >
                         Secret speichern
@@ -1293,7 +1294,7 @@ function parseStringMap(raw: string, fieldLabel: string): Record<string, string>
                           zBtn="ghost"
                           size="sm"
                           type="button"
-                          [disabled]="deletingSecretId() === s.id"
+                          [disabled]="deletingSecretId() !== null"
                           [loading]="deletingSecretId() === s.id"
                           (click)="confirmDeleteServerSecret(s)"
                         >
@@ -1520,12 +1521,8 @@ export class MediaAiPage implements OnInit {
   private readonly liveLogEntries = signal<Record<string, MediaActivityEntry>>({});
 
   protected readonly mediaLogsRes = resource({
-    params: () => this.logStatusFilter(),
-    loader: ({ params, abortSignal }) => {
+    loader: ({ abortSignal }) => {
       const filter: MediaLogsFilter = { limit: 50 };
-      if (params === 'ready' || params === 'failed') {
-        filter.status = params;
-      }
       return this.api.mediaLogs(filter, abortSignal);
     },
   });
@@ -1636,10 +1633,10 @@ export class MediaAiPage implements OnInit {
     return `${formatNumber(this.healthyServersCount())} erreichbar`;
   });
   protected readonly allowedToolsCount = computed(() =>
-    this.servers().reduce((sum, s) => sum + s.allowedTools.length, 0),
+    this.servers().reduce((sum, s) => sum + (s.allowedTools?.length ?? 0), 0),
   );
   protected readonly discoveredToolsCount = computed(() =>
-    this.servers().reduce((sum, s) => sum + s.tools.length, 0),
+    this.servers().reduce((sum, s) => sum + (s.tools?.length ?? 0), 0),
   );
   protected readonly discoveredToolsUnit = computed(() => {
     if (!this.serversRes.hasValue()) {
@@ -1772,9 +1769,14 @@ export class MediaAiPage implements OnInit {
       return;
     }
     this.liveLogEntries.update((cur) => {
+      const incoming = entry as MediaActivityEntry;
+      const existing = cur[incoming.assetId];
+      if (existing && !this.isNewerOrEqualLog(incoming, existing)) {
+        return cur;
+      }
       const next: Record<string, MediaActivityEntry> = {
         ...cur,
-        [entry.assetId as string]: entry as MediaActivityEntry,
+        [incoming.assetId]: incoming,
       };
       const keys = Object.keys(next);
       if (keys.length > MAX_LIVE_LOGS) {
@@ -1801,12 +1803,16 @@ export class MediaAiPage implements OnInit {
     this.logsPollTimer = setTimeout(() => {
       this.logsPollTimer = null;
       if (
-        !this.logsDestroyed &&
-        this.logsStreamMode() === 'polling' &&
-        this.hasActiveLogs()
+        this.logsDestroyed ||
+        this.logsStreamMode() !== 'polling' ||
+        !this.hasActiveLogs()
       ) {
+        return;
+      }
+      if (!this.mediaLogsRes.isLoading()) {
         this.mediaLogsRes.reload();
       }
+      this.scheduleLogsPoll();
     }, 3000);
   }
 
@@ -2102,7 +2108,10 @@ export class MediaAiPage implements OnInit {
       return;
     }
     try {
-      await globalThis.navigator?.clipboard?.writeText(uri);
+      if (!globalThis.navigator?.clipboard?.writeText) {
+        throw new Error('clipboard unavailable');
+      }
+      await globalThis.navigator.clipboard.writeText(uri);
       this.toast.success('Redirect-URI kopiert');
     } catch {
       this.toast.error('Redirect-URI konnte nicht kopiert werden.');
@@ -2242,11 +2251,12 @@ export class MediaAiPage implements OnInit {
   }
 
   protected filteredTools(server: MCPServerStatus): MCPToolInfo[] {
+    const tools = server.tools ?? [];
     const query = this.toolFilter(server.id).trim().toLowerCase();
     if (!query) {
-      return server.tools;
+      return tools;
     }
-    return server.tools.filter((tool) => {
+    return tools.filter((tool) => {
       const kind = this.kindLabel(tool.kind).toLowerCase();
       return (
         tool.name.toLowerCase().includes(query) ||
@@ -2258,7 +2268,7 @@ export class MediaAiPage implements OnInit {
   }
 
   protected filteredToolsCountLabel(server: MCPServerStatus): string {
-    const total = server.tools.length;
+    const total = server.tools?.length ?? 0;
     const shown = this.filteredTools(server).length;
     if (this.toolFilter(server.id).trim().length > 0) {
       return `${formatNumber(shown)} von ${formatNumber(total)} Tools`;
@@ -2301,6 +2311,11 @@ export class MediaAiPage implements OnInit {
 
   protected kindLabel(kind: MediaKind): string {
     return KIND_LABEL[kind] ?? kind;
+  }
+
+  protected modelsText(p: MediaProviderInfo): string {
+    const models = providerModels(p.models);
+    return models.length ? models.join(', ') : '–';
   }
 
   protected capabilitiesText(p: MediaProviderInfo): string {
@@ -2564,7 +2579,7 @@ export class MediaAiPage implements OnInit {
       this.serverOverrides.update((cur) => ({ ...cur, [server.id]: updated }));
       this.toast.show(
         updated.healthy
-          ? `${server.name}: erreichbar (${updated.tools.length} Tools)`
+          ? `${server.name}: erreichbar (${updated.tools?.length ?? 0} Tools)`
           : `${server.name}: ${updated.message || 'nicht erreichbar'}`,
         { status: updated.healthy ? 'success' : 'warning' },
       );
@@ -2676,8 +2691,15 @@ export class MediaAiPage implements OnInit {
       this.toast.error(msg);
       return;
     }
+    const token = draft.token.trim() || undefined;
+    if (!token && !headers && !env) {
+      const msg = 'Gib mindestens ein Secret (Token, Header oder Umgebungsvariablen) ein.';
+      this.secretErrors.update((cur) => ({ ...cur, [server.id]: msg }));
+      this.toast.error(msg);
+      return;
+    }
     const body: MCPServerSecretRequest = {
-      token: draft.token.trim() || undefined,
+      token,
       headers,
       env,
     };

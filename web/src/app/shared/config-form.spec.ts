@@ -519,4 +519,159 @@ describe('ConfigForm', () => {
     )!;
     expect(removeBtn.getAttribute('aria-label')).toBe('Bild Eintrag 1 entfernen');
   });
+
+  it('keeps single-line input past 90 chars, parses numbers strictly, stops Escape when filtering, and uses schema array defaults', async () => {
+    @Component({
+      imports: [ConfigForm],
+      template: `
+        <app-config-form
+          [value]="val()"
+          [schema]="schema"
+          (valueChange)="val.set($any($event))"
+        />
+      `,
+    })
+    class EdgeHostComponent {
+      readonly val = signal<Record<string, unknown>>({
+        shortField: 'hello',
+        count: 5,
+      });
+      readonly schema: ConfigSchemaNode = {
+        type: 'object',
+        properties: {
+          shortField: { type: 'string' },
+          count: { type: 'integer' },
+          tags: { type: 'array', items: { type: 'string' }, default: ['alpha'] },
+        },
+      };
+    }
+
+    const fixture = TestBed.createComponent(EdgeHostComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+
+    // Typing past 90 chars must NOT replace <input> with <textarea>.
+    const shortInput = el.querySelector('input:not([type="search"]):not([type="number"])') as HTMLInputElement;
+    shortInput.value = 'a'.repeat(120);
+    shortInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el.querySelector('textarea')).toBeNull();
+
+    // Scientific integer works; empty deletes the key.
+    const numInput = el.querySelector('input[type="number"]') as HTMLInputElement;
+    numInput.value = '1e2';
+    numInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.val()['count']).toBe(100);
+    numInput.value = '';
+    numInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect('count' in fixture.componentInstance.val()).toBe(false);
+
+    // Adding to an array missing from value keeps schema default ['alpha'].
+    const addInput = el.querySelector('input[placeholder="Neuer Eintrag …"]') as HTMLInputElement;
+    addInput.value = 'beta';
+    addInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const addBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('+ Hinzufügen'),
+    )!;
+    addBtn.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.val()['tags']).toEqual(['alpha', 'beta']);
+
+    // Escape stops propagation when search query is non-empty.
+    const searchInput = el.querySelector('input[type="search"]') as HTMLInputElement;
+    searchInput.value = 'short';
+    searchInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    let bubbled = false;
+    const onParentEscape = () => {
+      bubbled = true;
+    };
+    el.addEventListener('keydown', onParentEscape);
+    try {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      fixture.detectChanges();
+      expect(searchInput.value).toBe('');
+      expect(bubbled).toBe(false);
+    } finally {
+      el.removeEventListener('keydown', onParentEscape);
+    }
+  });
+
+  it('preserves raw enum types, encodes ids injectively, tracks object arrays stably, and rejects schema keys in addDynamicKey', async () => {
+    @Component({
+      imports: [ConfigForm],
+      template: `<app-config-form [value]="val()" [schema]="schema" (valueChange)="val.set($any($event))" />`,
+    })
+    class HardeningHostComponent {
+      readonly val = signal<Record<string, unknown>>({
+        items: [{ name: 'Erster' }, { name: 'Zweiter' }],
+      });
+      readonly schema: ConfigSchemaNode = {
+        type: 'object',
+        additionalProperties: true,
+        properties: {
+          retries: { type: 'integer', enum: [1, 2, 5] },
+          'a.b': { type: 'string' },
+          a_b: { type: 'string' },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { name: { type: 'string' } },
+            },
+          },
+        },
+      };
+    }
+
+    const fixture = TestBed.createComponent(HardeningHostComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+
+    // Raw enum type preserved on change
+    const select = el.querySelector('select') as HTMLSelectElement;
+    select.value = '5';
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.val()['retries']).toBe(5);
+
+    // Injective IDs for 'a.b' vs 'a_b'
+    const inputs = [...el.querySelectorAll('input:not([type="search"])')].filter(
+      (i) => i.getAttribute('placeholder') !== 'Neuer Schlüssel …',
+    );
+    const ids = inputs.map((i) => i.id).filter(Boolean);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    // Stable tracking keeps second <details> open when first item is removed
+    const details = [...el.querySelectorAll('.cf-list details.z-disclosure')];
+    expect(details.length).toBe(2);
+    (details[1] as HTMLDetailsElement).open = true;
+    const removeFirst = [...details[0].querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Eintrag entfernen'),
+    )!;
+    removeFirst.click();
+    fixture.detectChanges();
+    const afterDetails = [...el.querySelectorAll('.cf-list details.z-disclosure')];
+    expect(afterDetails.length).toBe(1);
+    expect((afterDetails[0] as HTMLDetailsElement).open).toBe(true);
+
+    // Dynamic key rejects keys already declared in schema.properties (even if unset in value)
+    const dynInput = el.querySelector('input[placeholder="Neuer Schlüssel …"]') as HTMLInputElement;
+    expect(dynInput).toBeTruthy();
+    dynInput.value = 'a.b';
+    dynInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const addDynBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('+ Schlüssel hinzufügen'),
+    )!;
+    expect(addDynBtn).toBeTruthy();
+    addDynBtn.click();
+    fixture.detectChanges();
+    expect(el.textContent).toContain('bereits im Schema definiert');
+  });
 });

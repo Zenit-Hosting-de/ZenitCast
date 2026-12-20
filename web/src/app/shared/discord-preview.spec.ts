@@ -508,4 +508,55 @@ describe('DiscordPreview', () => {
     expect(fallback).not.toBeNull();
     expect(fallback?.textContent).toContain('Bilddatei nicht mehr verfügbar');
   });
+
+  it('rejects backslash/control-char avatar URLs, hides alt badge for audio-only media, adds new-tab sr text, and slices without ellipsis on input', async () => {
+    const { component, el, fixture } = await createPreview({
+      text: 'Titel\nText',
+      linkUrl: 'https://zenitcast.example/post',
+      ctaLabel: 'Lesen',
+      botAvatarUrl: '/\\evil.example/a.png',
+      isBotAccount: true,
+      useEmbed: true,
+      media: [
+        imageAsset({ id: 'aud-1', kind: 'audio', altText: '' }),
+      ],
+    });
+
+    expect(el.querySelector('img.dp-avatar')).toBeNull();
+    expect(el.querySelector('[data-testid="discord-alt-badge"]')).toBeNull();
+
+    const blankLinks = [...el.querySelectorAll('a[target="_blank"]')];
+    expect(blankLinks.length).toBeGreaterThanOrEqual(3);
+    for (const a of blankLinks) {
+      expect(a.textContent).toContain('(öffnet in neuem Tab)');
+    }
+
+    const ctaEvents: string[] = [];
+    component.ctaLabelChange.subscribe((v) => ctaEvents.push(v));
+    const ctaInput = el.querySelector('input[maxlength="80"]') as HTMLInputElement;
+    ctaInput.value = 'x'.repeat(90);
+    ctaInput.dispatchEvent(new Event('input'));
+    expect(ctaEvents[0]).toBe('x'.repeat(80));
+    expect(ctaEvents[0]).not.toContain('…');
+
+    fixture.componentRef.setInput('botAvatarUrl', '/assets/bot.png\nfoo');
+    fixture.detectChanges();
+    expect(el.querySelector('img.dp-avatar')).toBeNull();
+  });
+
+  it('shows missing-alt warning for videos without alt even when ready images are present', async () => {
+    const { el } = await createPreview({
+      text: 'Bild und Video',
+      useEmbed: true,
+      media: [
+        imageAsset({ id: 'img-ok', kind: 'image', altText: 'Gutes Bild' }),
+        imageAsset({ id: 'vid-no-alt', kind: 'video', altText: '   ' }),
+      ],
+    });
+
+    const badges = [...el.querySelectorAll('[data-testid="discord-alt-badge"]')].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(badges).toContain('Alt-Text fehlt (1)');
+  });
 });

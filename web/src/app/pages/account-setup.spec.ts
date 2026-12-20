@@ -88,7 +88,7 @@ describe('discord setup helpers', () => {
     ).toEqual({
       isBot: true,
       label: 'Bot',
-      detail: '📢news · Zenit · Announcement',
+      detail: '#news · Zenit · Announcement',
     });
     expect(
       discordAccountMeta({
@@ -100,7 +100,7 @@ describe('discord setup helpers', () => {
     ).toEqual({
       isBot: true,
       label: 'Bot',
-      detail: '💬ideas · Zenit · Forum',
+      detail: '#ideas · Zenit · Forum',
     });
   });
 

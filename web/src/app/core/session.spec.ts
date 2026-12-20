@@ -136,3 +136,39 @@ describe('Session expiry', () => {
     expect(navigate).toHaveBeenCalledWith(['/login'], { queryParams: { returnUrl: '/' } });
   });
 });
+
+describe('Session stale request guards', () => {
+  it('ignores stale loadUser response after login', async () => {
+    let resolveMe!: (res: Response) => void;
+    const { session } = setup({
+      'GET /api/auth/me': () =>
+        new Promise<Response>((resolve) => {
+          resolveMe = resolve;
+        }),
+      'POST /api/auth/login': () => jsonResponse({ user: editor, csrfToken: 'fresh' }),
+    });
+    const pendingMe = session.loadUser();
+    await session.login('eva', 'geheim');
+    resolveMe(failure(401)());
+    await pendingMe;
+    expect(session.user()).toEqual(editor);
+    expect(TestBed.inject(ApiClient).csrfToken()).toBe('fresh');
+  });
+
+  it('ignores stale checkSetup response after a newer force call', async () => {
+    const resolvers: ((res: Response) => void)[] = [];
+    const { session } = setup({
+      'GET /api/setup/status': () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    });
+    const first = session.checkSetup();
+    const second = session.checkSetup(true);
+    resolvers[1](jsonResponse({ setupRequired: false }));
+    await second;
+    resolvers[0](jsonResponse({ setupRequired: true }));
+    await first;
+    expect(session.setupRequired()).toBe(false);
+  });
+});

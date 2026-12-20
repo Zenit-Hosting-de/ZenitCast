@@ -46,6 +46,17 @@ export function formatDate(value: string | null | undefined): string {
   if (!value) {
     return '–';
   }
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (dateOnly) {
+    const year = Number(dateOnly[1]);
+    const month = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const d = new Date(year, month - 1, day);
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+      return '–';
+    }
+    return date.format(d);
+  }
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? '–' : date.format(d);
 }
@@ -57,10 +68,10 @@ export function formatNumber(value: number | null | undefined): string {
 
 /** Milliseconds as `850 ms` or `12,4 s` (non-breaking space before the unit). */
 export function formatDuration(ms: number | null | undefined): string {
-  if (ms === null || ms === undefined) {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) {
     return '–';
   }
-  if (ms < 1000) {
+  if (Math.round(ms) < 1000) {
     return `${number.format(Math.round(ms))}\u00a0ms`;
   }
   return `${new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 }).format(ms / 1000)}\u00a0s`;
@@ -84,8 +95,32 @@ export function fromLocalInput(value: string): string {
   if (!value) {
     return '';
   }
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(
+    value,
+  );
+  if (!match) {
+    return '';
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] ? Number(match[6]) : 0;
+  const ms = match[7] ? Number(match[7].padEnd(3, '0')) : 0;
+  const d = new Date(year, month - 1, day, hour, minute, second, ms);
+  if (
+    Number.isNaN(d.getTime()) ||
+    d.getFullYear() !== year ||
+    d.getMonth() !== month - 1 ||
+    d.getDate() !== day ||
+    d.getHours() !== hour ||
+    d.getMinutes() !== minute ||
+    d.getSeconds() !== second
+  ) {
+    return '';
+  }
+  return d.toISOString();
 }
 
 /** Comma separated text into a trimmed list without empty entries. */
@@ -177,12 +212,13 @@ export function statusOf<K extends string>(
   table: Record<K, StatusLabel>,
   value: string | null | undefined,
 ): StatusLabel {
-  return (
-    (value && (table as Record<string, StatusLabel>)[value]) || {
-      label: value || 'Unbekannt',
-      badge: 'neutral',
-    }
-  );
+  if (value && Object.hasOwn(table, value)) {
+    return (table as Record<string, StatusLabel>)[value];
+  }
+  return {
+    label: value || 'Unbekannt',
+    badge: 'neutral',
+  };
 }
 
 const PLATFORM_NAMES: Record<string, string> = {
@@ -196,7 +232,7 @@ const PLATFORM_NAMES: Record<string, string> = {
 };
 
 export function platformName(id: string): string {
-  return PLATFORM_NAMES[id] ?? id;
+  return Object.hasOwn(PLATFORM_NAMES, id) ? PLATFORM_NAMES[id] : id;
 }
 
 export const WEEKDAYS = [
@@ -230,7 +266,7 @@ export function characterLimit(
   if (typeof fromCaps === 'number' && fromCaps > 0) {
     return fromCaps;
   }
-  return DEFAULT_LIMITS[platform] ?? null;
+  return Object.hasOwn(DEFAULT_LIMITS, platform) ? DEFAULT_LIMITS[platform] : null;
 }
 
 /** Number of user-perceived characters (grapheme clusters, so emojis count once). */

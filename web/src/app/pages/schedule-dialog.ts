@@ -1,5 +1,13 @@
 import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog';
-import { Component, ElementRef, inject, signal, viewChild } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import {
   ZAlert,
   ZButton,
@@ -63,12 +71,12 @@ export interface ScheduleDialogData {
           (valueChange)="setMode($event)"
         />
         @if (mode() === 'now') {
-          <p class="app-text z-muted">
+          <p class="app-text z-muted" role="status" aria-live="polite">
             Der Beitrag wird sofort zur Veröffentlichung eingereiht (in der Regel innerhalb weniger
             Sekunden).
           </p>
         } @else if (mode() === 'slot') {
-          <p class="app-text z-muted">
+          <p class="app-text z-muted" role="status" aria-live="polite">
             @if (slotLoading()) {
               Nächster freier Zeitslot wird ermittelt…
             } @else if (nextSlot()) {
@@ -114,15 +122,17 @@ export interface ScheduleDialogData {
           </z-field>
           @if (rrule()) {
             <div class="app-row app-row--top">
-              <z-field label="Wiederholen bis" for="sched-until">
+              <z-field label="Wiederholen bis" for="sched-until" [error]="untilError()">
                 <input
+                  #untilInput
                   zInput
                   mono
                   id="sched-until"
                   type="datetime-local"
+                  [invalid]="!!untilError()"
                   aria-describedby="sched-until-preview"
                   [value]="until()"
-                  (input)="until.set($any($event.target).value)"
+                  (input)="setUntil($any($event.target).value)"
                 />
                 <app-date-preview id="sched-until-preview" [value]="until()" />
               </z-field>
@@ -159,6 +169,7 @@ export class ScheduleDialog {
   protected readonly data = inject<ScheduleDialogData>(DIALOG_DATA);
   protected readonly ref = inject<DialogRef<ScheduleEntry[]>>(DialogRef);
   private readonly api = inject(Api);
+  private readonly injector = inject(Injector);
 
   protected readonly modes: ZSegmentOption[] = [
     { value: 'now', label: 'Sofort' },
@@ -175,13 +186,15 @@ export class ScheduleDialog {
   /** True when the platform has no free slot; the dialog then starts with a fixed time. */
   protected readonly noSlot = signal(false);
   protected readonly atError = signal('');
+  protected readonly untilError = signal('');
   protected readonly maxCountError = signal('');
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   private readonly userSelectedMode = signal(false);
   private readonly atInput = viewChild<ElementRef<HTMLInputElement>>('atInput');
+  private readonly untilInput = viewChild<ElementRef<HTMLInputElement>>('untilInput');
   private readonly maxCountInput = viewChild<ElementRef<HTMLInputElement>>('maxCountInput');
-  private readonly errorAlert = viewChild<ElementRef<HTMLElement>>('errorAlert');
+  private readonly errorAlert = viewChild('errorAlert', { read: ElementRef<HTMLElement> });
 
   constructor() {
     this.api.nextSlot(this.data.draft.platform, this.data.draft.accountId).then(
@@ -208,6 +221,7 @@ export class ScheduleDialog {
     this.mode.set(value);
     this.error.set('');
     this.atError.set('');
+    this.untilError.set('');
     this.maxCountError.set('');
   }
 
@@ -219,11 +233,22 @@ export class ScheduleDialog {
     if (this.atError()) {
       this.atError.set(this.validateAt(value));
     }
+    if (this.untilError()) {
+      this.untilError.set(this.validateUntil(this.until()));
+    }
+  }
+
+  protected setUntil(value: string): void {
+    this.until.set(value);
+    if (this.untilError()) {
+      this.untilError.set(this.validateUntil(value));
+    }
   }
 
   protected setRrule(value: string): void {
     this.rrule.set(value);
     if (!value) {
+      this.untilError.set('');
       this.maxCountError.set('');
     }
   }
@@ -242,6 +267,27 @@ export class ScheduleDialog {
     }
     if (new Date(plannedAt).getTime() < Date.now()) {
       return 'Der Zeitpunkt liegt in der Vergangenheit. Wähle einen späteren.';
+    }
+    return '';
+  }
+
+  private validateUntil(value: string): string {
+    if (!value.trim()) {
+      return '';
+    }
+    const untilIso = fromLocalInput(value);
+    if (!untilIso) {
+      return 'Wähle ein gültiges Enddatum.';
+    }
+    const untilMs = new Date(untilIso).getTime();
+    if (untilMs < Date.now()) {
+      return 'Das Enddatum liegt in der Vergangenheit. Wähle ein späteres.';
+    }
+    if (this.mode() === 'fixed') {
+      const atIso = fromLocalInput(this.at());
+      if (atIso && untilMs < new Date(atIso).getTime()) {
+        return 'Das Enddatum darf nicht vor dem gewählten Zeitpunkt liegen.';
+      }
     }
     return '';
   }
@@ -266,6 +312,7 @@ export class ScheduleDialog {
     if (this.mode() === 'now') {
       body = { immediate: true };
       this.atError.set('');
+      this.untilError.set('');
       this.maxCountError.set('');
     } else {
       body = {};
@@ -282,6 +329,12 @@ export class ScheduleDialog {
         body.plannedAt = fromLocalInput(this.at());
       }
       if (this.rrule()) {
+        const untilProblem = this.validateUntil(this.until());
+        this.untilError.set(untilProblem);
+        if (untilProblem) {
+          this.untilInput()?.nativeElement.focus();
+          return;
+        }
         const countError = this.validateMaxCount(this.maxCount());
         this.maxCountError.set(countError);
         if (countError) {
@@ -298,6 +351,7 @@ export class ScheduleDialog {
           body.maxCount = Number.parseInt(trimmedCount, 10);
         }
       } else {
+        this.untilError.set('');
         this.maxCountError.set('');
       }
     }
@@ -309,7 +363,9 @@ export class ScheduleDialog {
       this.ref.close(await this.api.scheduleDraft(this.data.draft.id, body));
     } catch (e) {
       this.error.set(actionErrorMessage(e));
-      queueMicrotask(() => this.errorAlert()?.nativeElement.focus());
+      afterNextRender(() => this.errorAlert()?.nativeElement.focus(), {
+        injector: this.injector,
+      });
     } finally {
       this.busy.set(false);
       this.ref.disableClose = false;

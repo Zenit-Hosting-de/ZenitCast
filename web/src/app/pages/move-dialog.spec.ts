@@ -86,6 +86,35 @@ describe('nextFreeSlot', () => {
       '2026-12-07T17:00:00.000Z',
     );
   });
+
+  it('does not block a slot with a planned entry from a different account', () => {
+    const own = entry({ draft: { ...entry().draft, accountId: 'acc1' } });
+    const otherAccount = entry({
+      id: 'e-other-acc',
+      plannedAt: '2026-12-07T17:00:00Z',
+      draft: { ...entry().draft, accountId: 'acc2' },
+    });
+    expect(nextFreeSlot([slot()], [otherAccount], own, MONDAY)).toBe('2026-12-07T17:00:00.000Z');
+  });
+
+  it('steps across DST spring-forward transitions without skipping a calendar day', () => {
+    // Europe/Berlin springs forward on Sunday 2026-03-29 (02:00 -> 03:00).
+    const beforeDst = new Date('2026-03-28T12:00:00Z');
+    const sundaySlot = slot({
+      weekday: 0,
+      localTime: '18:00',
+      timezone: 'Europe/Berlin',
+    });
+    expect(nextFreeSlot([sundaySlot], [], entry(), beforeDst)).toBe('2026-03-29T16:00:00.000Z');
+  });
+  it('ignores slots with invalid hours or minutes', () => {
+    const slots = [
+      slot({ id: 'h24', localTime: '24:00' }),
+      slot({ id: 'h99', localTime: '99:15' }),
+      slot({ id: 'm60', localTime: '12:60' }),
+    ];
+    expect(nextFreeSlot(slots, [], entry(), MONDAY)).toBe('');
+  });
 });
 
 describe('validateFuture', () => {
@@ -340,5 +369,54 @@ describe('MoveDialog', () => {
 
     finish(jsonResponse({ id: 'e1', plannedAt: '2030-01-02T10:00:00Z' }));
     await settle();
+  });
+
+  it('refreshes now on save in slot mode and aborts if the displayed slot expired', async () => {
+    vi.useFakeTimers();
+    const start = new Date('2026-12-07T16:50:00Z'); // Monday 17:50 Berlin
+    vi.setSystemTime(start);
+    const mondaySlot = slot({ weekday: 1, localTime: '18:00', timezone: 'Europe/Berlin' });
+    const fake = fakeFetch({
+      'PATCH /api/schedule/e1': () =>
+        jsonResponse({ id: 'e1', plannedAt: '2026-12-14T17:00:00.000Z' }),
+    });
+    const ref = { close: vi.fn(), disableClose: false };
+    try {
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: FETCH, useValue: fake.fetch },
+          {
+            provide: DIALOG_DATA,
+            useValue: { entry: entry(), slots: [mondaySlot], entries: [] },
+          },
+          { provide: DialogRef, useValue: ref },
+        ],
+      });
+      const fixture = TestBed.createComponent(MoveDialog);
+      fixture.detectChanges();
+      const el = fixture.nativeElement as HTMLElement;
+      const btn = (label: string) =>
+        [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+
+      btn('Nächster freier Zeitslot').click();
+      fixture.detectChanges();
+      expect(el.querySelector('[data-testid="move-next-slot"]')?.textContent).toContain(
+        '07.12.2026',
+      );
+
+      // Advance clock past 18:00 Berlin so the displayed slot is now in the past.
+      vi.setSystemTime(new Date('2026-12-07T17:05:00Z'));
+      btn('Verschieben').click();
+      fixture.detectChanges();
+
+      expect(fake.requests.filter((r) => r.method === 'PATCH')).toEqual([]);
+      expect(ref.close).not.toHaveBeenCalled();
+      expect(el.querySelector('[role="alert"]')?.textContent).toContain('inzwischen in der Vergangenheit');
+      expect(el.querySelector('[data-testid="move-next-slot"]')?.textContent).toContain(
+        '14.12.2026',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

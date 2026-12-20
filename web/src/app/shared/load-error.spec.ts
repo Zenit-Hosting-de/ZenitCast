@@ -31,10 +31,12 @@ describe('LoadError', () => {
     expect(fixture.componentInstance.retries).toBe(1);
   });
 
-  it('falls back to a generic text for unknown errors', () => {
+  it('falls back to a safe generic text for unknown errors', () => {
     const fixture = TestBed.createComponent(Host);
-    fixture.componentInstance.error.set('kaputt');
+    fixture.componentInstance.error.set(new TypeError('Cannot read properties of undefined'));
     fixture.detectChanges();
-    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Unbekannter Fehler.');
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'Die Aktion konnte nicht ausgeführt werden.',
+    );
   });
 });

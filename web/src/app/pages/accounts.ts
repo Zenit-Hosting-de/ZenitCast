@@ -250,13 +250,14 @@ function isSafeOAuthUrl(value: string): boolean {
         } @else {
           <z-table-container ariaLabel="Konten">
             <table zTable class="acc-table">
+              <caption class="z-visually-hidden">Verbundene Konten</caption>
               <thead>
                 <tr>
-                  <th>Name</th>
-                  <th>Plattform</th>
-                  <th>Status</th>
-                  <th>Läuft ab</th>
-                  <th><span class="z-visually-hidden">Aktionen</span></th>
+                  <th scope="col">Name</th>
+                  <th scope="col">Plattform</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Läuft ab</th>
+                  <th scope="col"><span class="z-visually-hidden">Aktionen</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -338,7 +339,8 @@ function isSafeOAuthUrl(value: string): boolean {
                             size="sm"
                             type="button"
                             [attr.aria-label]="'Konto ' + a.displayName + ' testen'"
-                            [loading]="testing() === a.id"
+                            [loading]="testing().has(a.id)"
+                            [disabled]="testing().has(a.id)"
                             (click)="test(a)"
                           >
                             Testen
@@ -677,6 +679,7 @@ function isSafeOAuthUrl(value: string): boolean {
                 <app-instagram-one-click-wizard
                   [isAdmin]="isAdmin()"
                   [discoveryToken]="igDiscoveryToken()"
+                  (oauthClientSaved)="clientSaved('meta', $event)"
                   (accountsConnected)="onIgAccountsConnected($event)"
                   (discoveryCleared)="clearIgDiscovery()"
                   (openManualFallback)="setMetaMode('manual')"
@@ -909,7 +912,7 @@ export class AccountsPage {
   private readonly preferredPlatform = signal<string | null>(null);
   protected readonly callbackError = signal('');
   protected readonly isAdmin = this.session.isAdmin;
-  protected readonly testing = signal<string | null>(null);
+  protected readonly testing = signal<ReadonlySet<string>>(new Set());
   protected readonly editingDiscordAccount = signal<PlatformAccount | null>(null);
   protected readonly editingMetaAccount = signal<PlatformAccount | null>(null);
   protected readonly metaDisplayName = signal('');
@@ -1032,26 +1035,34 @@ export class AccountsPage {
       const targetPlatform = this.platform();
 
       untracked(() => {
-        if (error && error !== this.lastHandledError) {
+        if (error === undefined) {
+          this.lastHandledError = undefined;
+        } else if (error && error !== this.lastHandledError) {
           this.lastHandledError = error;
           this.callbackError.set(error);
         }
-        if (connected && connected !== this.lastHandledConnected) {
+        if (connected === undefined) {
+          this.lastHandledConnected = undefined;
+        } else if (connected && connected !== this.lastHandledConnected) {
           this.lastHandledConnected = connected;
+          this.accounts.reload();
           if (connected === 'instagram') {
-            this.accounts.reload();
             this.toast.success('Instagram-Konto erfolgreich verbunden.');
           } else {
             this.toast.success(`Konto bei ${platformName(connected)} verbunden`);
           }
         }
-        if (igDiscovery && igDiscovery !== this.lastHandledDiscovery) {
+        if (igDiscovery === undefined) {
+          this.lastHandledDiscovery = undefined;
+        } else if (igDiscovery && igDiscovery !== this.lastHandledDiscovery) {
           this.lastHandledDiscovery = igDiscovery;
           this.preferredPlatform.set('meta');
           this.metaMode.set('oneclick');
           this.igDiscoveryToken.set(igDiscovery);
         }
-        if (targetPlatform && targetPlatform !== this.lastHandledPlatform) {
+        if (targetPlatform === undefined) {
+          this.lastHandledPlatform = undefined;
+        } else if (targetPlatform && targetPlatform !== this.lastHandledPlatform) {
           this.lastHandledPlatform = targetPlatform;
           this.preferredPlatform.set(targetPlatform);
           if (targetPlatform === 'meta') {
@@ -1077,11 +1088,12 @@ export class AccountsPage {
         } else if (
           igDiscovery !== undefined ||
           connected !== undefined ||
-          account !== undefined
+          account !== undefined ||
+          targetPlatform !== undefined
         ) {
           void this.router.navigate([], {
             relativeTo: this.route,
-            queryParams: { igDiscovery: null, connected: null, account: null },
+            queryParams: { igDiscovery: null, connected: null, account: null, platform: null },
             queryParamsHandling: 'merge',
             replaceUrl: true,
           });
@@ -1470,13 +1482,15 @@ export class AccountsPage {
     if (p.auth === 'webhook') {
       if (!displayName) {
         errors['displayName'] = 'Gib einen Anzeigenamen ein.';
-      } else if (!isHttpsUrl(this.webhookUrl().trim())) {
+      }
+      if (!isHttpsUrl(this.webhookUrl().trim())) {
         errors['webhookUrl'] = 'Gib die Webhook-Adresse mit https:// ein.';
       }
     } else if (p.auth === 'app-password') {
       if (!this.identifier().trim()) {
         errors['identifier'] = 'Gib den Handle des Kontos ein.';
-      } else if (!this.appPassword().trim()) {
+      }
+      if (!this.appPassword().trim()) {
         errors['appPassword'] = 'Gib ein App-Passwort ein.';
       }
     }
@@ -1531,7 +1545,14 @@ export class AccountsPage {
   }
 
   protected async test(account: PlatformAccount): Promise<void> {
-    this.testing.set(account.id);
+    if (this.testing().has(account.id)) {
+      return;
+    }
+    this.testing.update((prev) => {
+      const next = new Set(prev);
+      next.add(account.id);
+      return next;
+    });
     try {
       const result = await this.api.testAccount(account.id);
       if (result.ok) {
@@ -1543,7 +1564,11 @@ export class AccountsPage {
     } catch (e) {
       this.toast.error(errorMessage(e));
     } finally {
-      this.testing.set(null);
+      this.testing.update((prev) => {
+        const next = new Set(prev);
+        next.delete(account.id);
+        return next;
+      });
     }
   }
 

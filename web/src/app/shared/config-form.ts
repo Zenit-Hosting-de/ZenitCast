@@ -15,6 +15,12 @@ import { safeExternalUrl } from './report';
 
 export type ConfigSchemaNode = Record<string, unknown>;
 
+interface SchemaOption {
+  value: string;
+  label: string;
+  raw: unknown;
+}
+
 interface ObjectFieldEntry {
   key: string;
   label: string;
@@ -22,7 +28,7 @@ interface ObjectFieldEntry {
   val: unknown;
   schema: ConfigSchemaNode | null;
   kind: 'boolean' | 'enum' | 'integer' | 'number' | 'string' | 'multiline' | 'string-array' | 'object-array' | 'object';
-  options: { value: string; label: string }[];
+  options: SchemaOption[];
   min?: number;
   max?: number;
   step?: string;
@@ -189,12 +195,12 @@ function schemaDescription(schema: ConfigSchemaNode | null): string {
   return schema && typeof schema['description'] === 'string' ? schema['description'].trim() : '';
 }
 
-function schemaOptions(schema: ConfigSchemaNode | null): { value: string; label: string }[] {
+function schemaOptions(schema: ConfigSchemaNode | null): SchemaOption[] {
   if (!schema) {
     return [];
   }
   const seen = new Set<string>();
-  const dedupe = (items: { value: string; label: string }[]) =>
+  const dedupe = (items: SchemaOption[]) =>
     items.filter((item) => {
       if (seen.has(item.value)) {
         return false;
@@ -206,7 +212,7 @@ function schemaOptions(schema: ConfigSchemaNode | null): { value: string; label:
     return dedupe(
       schema['enum']
         .filter((v) => v !== null && v !== undefined)
-        .map((v) => ({ value: String(v), label: String(v) })),
+        .map((v) => ({ value: String(v), label: String(v), raw: v })),
     );
   }
   if (Array.isArray(schema['oneOf'])) {
@@ -216,6 +222,7 @@ function schemaOptions(schema: ConfigSchemaNode | null): { value: string; label:
         .map((o) => ({
           value: String(o['const']),
           label: typeof o['title'] === 'string' ? o['title'] : String(o['const']),
+          raw: o['const'],
         })),
     );
     if (opts.length > 0) {
@@ -292,7 +299,7 @@ function defaultForSchema(schema: ConfigSchemaNode | null): unknown {
   }
   const opts = schemaOptions(schema);
   if (opts.length > 0) {
-    return opts[0].value;
+    return opts[0].raw;
   }
   return '';
 }
@@ -308,6 +315,7 @@ function classifyField(
   key: string,
   val: unknown,
   schema: ConfigSchemaNode | null,
+  multilineSnapshot?: Map<string, boolean>,
 ): ObjectFieldEntry['kind'] {
   const opts = schemaOptions(schema);
   if (opts.length > 0) {
@@ -331,8 +339,17 @@ function classifyField(
   if (isRecord(val) || t === 'object') {
     return 'object';
   }
+  if (MULTILINE_KEYS.has(key) || schema?.['format'] === 'textarea') {
+    return 'multiline';
+  }
   const str = typeof val === 'string' ? val : '';
-  if (MULTILINE_KEYS.has(key) || str.includes('\n') || str.length > 90) {
+  if (multilineSnapshot) {
+    if (!multilineSnapshot.has(key)) {
+      multilineSnapshot.set(key, str.includes('\n') || str.length > 90);
+    }
+    return multilineSnapshot.get(key) ? 'multiline' : 'string';
+  }
+  if (str.includes('\n') || str.length > 90) {
     return 'multiline';
   }
   return 'string';
@@ -702,7 +719,7 @@ function countMatchingNodes(
                 placeholder="Nach Name, Schlüssel oder Beschreibung filtern …"
                 [value]="searchQuery()"
                 (input)="searchQuery.set($any($event.target).value)"
-                (keydown.escape)="clearSearch(false)"
+                (keydown.escape)="onSearchEscape($event)"
               />
             </div>
             @if (searchQuery().length > 0) {
@@ -774,7 +791,7 @@ function countMatchingNodes(
                       [id]="idFor(f.key)"
                       [value]="stringVal(f.val)"
                       [disabled]="disabled()"
-                      (change)="setKey(f.key, $any($event.target).value)"
+                      (change)="setEnum(f.key, $any($event.target).value, f.options)"
                     >
                       @for (opt of f.options; track opt.value) {
                         <option [value]="opt.value" [selected]="opt.value === stringVal(f.val)">
@@ -897,7 +914,8 @@ function countMatchingNodes(
         <z-disclosure
           [title]="f.label"
           [summary]="arraySummary(f.val)"
-          [open]="shouldOpenArray(f.val)"
+          [open]="shouldOpenArray(f.key, f.val)"
+          (openChange)="onArrayOpenChange(f.key, $event)"
         >
           <div class="cf-list">
             @if (f.description) {
@@ -950,7 +968,8 @@ function countMatchingNodes(
                 </div>
               }
             } @else {
-              @for (item of asArray(f.val); track $index) {
+              @for (entry of trackedObjectItems(f.key, f.val); track entry.id) {
+                @let item = entry.item;
                 <details class="z-disclosure" [open]="!!childFilterQuery(f)">
                   <summary class="cf-disclosure-summary">
                     <span>{{ f.label + ' #' + ($index + 1) }}</span>
@@ -1034,7 +1053,11 @@ function countMatchingNodes(
             </div>
           </z-panel>
         } @else {
-          <details class="z-disclosure" [open]="shouldOpenObject(f.key, f.val)">
+          <details
+            class="z-disclosure"
+            [open]="shouldOpenObject(f.key, f.val)"
+            (toggle)="onObjectToggle(f.key, $event)"
+          >
             <summary class="cf-disclosure-summary">
               <span>{{ f.label }}</span>
               @if (hasEnabledFlag(f.val)) {
@@ -1130,6 +1153,11 @@ export class ConfigForm {
   protected readonly dynamicKeyError = signal('');
   protected readonly announcement = signal('');
   private readonly listDrafts = signal<Record<string, string>>({});
+  private readonly initialMultiline = new Map<string, boolean>();
+  private readonly arrayOpenState = new Map<string, boolean>();
+  private readonly objectOpenState = new Map<string, boolean>();
+  private readonly objectArrayIds = new Map<string, number[]>();
+  private nextArrayItemId = 0;
 
   protected readonly activeQuery = computed(() =>
     (this.depth() === 0 ? this.searchQuery() : this.filterQuery()).trim().toLowerCase(),
@@ -1147,7 +1175,7 @@ export class ConfigForm {
     return keys.map((key) => {
       const fSchema = childSchema(s, key);
       const val = hasOwn(current, key) ? current[key] : defaultForSchema(fSchema);
-      const kind = classifyField(key, val, fSchema);
+      const kind = classifyField(key, val, fSchema, this.initialMultiline);
       const min = typeof fSchema?.['minimum'] === 'number' ? fSchema['minimum'] : undefined;
       const max = typeof fSchema?.['maximum'] === 'number' ? fSchema['maximum'] : undefined;
       return {
@@ -1209,6 +1237,13 @@ export class ConfigForm {
 
   protected readonly canAddDynamicKey = computed(() => allowsDynamicKeys(this.schema()));
 
+  protected onSearchEscape(event: Event): void {
+    if (this.searchQuery().length > 0) {
+      event.stopPropagation();
+      this.clearSearch(false);
+    }
+  }
+
   protected clearSearch(focusInput = false): void {
     this.searchQuery.set('');
     if (focusInput) {
@@ -1246,18 +1281,44 @@ export class ConfigForm {
     return selfMatchesQuery(f.key, f.label, f.description, q) ? '' : q;
   }
 
-  protected shouldOpenArray(v: unknown): boolean {
+  protected shouldOpenArray(key: string, v: unknown): boolean {
     if (this.activeQuery()) {
       return true;
     }
-    return this.depth() === 0 && this.asArray(v).length > 0 && this.asArray(v).length <= 6;
+    if (!this.arrayOpenState.has(key)) {
+      this.arrayOpenState.set(
+        key,
+        this.depth() === 0 && this.asArray(v).length > 0 && this.asArray(v).length <= 6,
+      );
+    }
+    return this.arrayOpenState.get(key) === true;
+  }
+
+  protected onArrayOpenChange(key: string, isOpen: boolean): void {
+    if (this.activeQuery()) {
+      return;
+    }
+    this.arrayOpenState.set(key, isOpen);
   }
 
   protected shouldOpenObject(key: string, v: unknown): boolean {
     if (this.activeQuery()) {
       return true;
     }
-    return this.isHighlightedSection(key, v);
+    if (!this.objectOpenState.has(key)) {
+      this.objectOpenState.set(key, this.isHighlightedSection(key, v));
+    }
+    return this.objectOpenState.get(key) === true;
+  }
+
+  protected onObjectToggle(key: string, event: Event): void {
+    if (this.activeQuery()) {
+      return;
+    }
+    const details = event.target as HTMLDetailsElement | null;
+    if (details) {
+      this.objectOpenState.set(key, details.open);
+    }
   }
 
   protected hasEnabledFlag(v: unknown): boolean {
@@ -1273,7 +1334,8 @@ export class ConfigForm {
   }
 
   protected idFor(key: string): string {
-    return `${this.uid}-${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const encoded = key.replace(/[^a-zA-Z0-9-]/g, (ch) => `_${ch.charCodeAt(0).toString(16)}_`);
+    return `${this.uid}-${encoded}`;
   }
 
   protected stringVal(v: unknown): string {
@@ -1351,6 +1413,11 @@ export class ConfigForm {
     this.emitObj({ ...this.obj(), [key]: value });
   }
 
+  protected setEnum(key: string, selected: string, options: readonly SchemaOption[]): void {
+    const match = options.find((opt) => opt.value === selected);
+    this.setKey(key, match ? match.raw : selected);
+  }
+
   protected removeKey(key: string): void {
     if (FORBIDDEN_KEYS.has(key) || !hasOwn(this.obj(), key)) {
       return;
@@ -1370,35 +1437,70 @@ export class ConfigForm {
   }
 
   protected setNumber(key: string, raw: string, isInt: boolean): void {
-    if (raw.trim() === '') {
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+      if (hasOwn(this.obj(), key)) {
+        const next = { ...this.obj() };
+        delete next[key];
+        this.emitObj(next);
+      }
       return;
     }
-    const parsed = isInt ? parseInt(raw, 10) : parseFloat(raw);
-    if (!Number.isFinite(parsed)) {
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || (isInt && !Number.isInteger(parsed))) {
       return;
     }
     this.setKey(key, parsed);
+  }
+
+  private currentArray(key: string): unknown[] {
+    const current = this.obj();
+    const raw = hasOwn(current, key)
+      ? current[key]
+      : defaultForSchema(childSchema(this.schema(), key));
+    return [...this.asArray(raw)];
   }
 
   protected setArrayItem(key: string, index: number, value: unknown): void {
     if (index < 0 || FORBIDDEN_KEYS.has(key)) {
       return;
     }
-    const current = this.obj();
-    const arr = [...this.asArray(hasOwn(current, key) ? current[key] : undefined)];
+    const arr = this.currentArray(key);
     arr[index] = value;
     this.setKey(key, arr);
+  }
+
+  private ensureItemIds(key: string, length: number): number[] {
+    let ids = this.objectArrayIds.get(key);
+    if (!ids) {
+      ids = [];
+      this.objectArrayIds.set(key, ids);
+    }
+    while (ids.length < length) {
+      ids.push(++this.nextArrayItemId);
+    }
+    if (ids.length > length) {
+      ids.length = length;
+    }
+    return ids;
+  }
+
+  protected trackedObjectItems(key: string, v: unknown): { id: number; item: unknown }[] {
+    const arr = this.asArray(v);
+    const ids = this.ensureItemIds(key, arr.length);
+    return arr.map((item, i) => ({ id: ids[i], item }));
   }
 
   protected removeArrayItem(key: string, index: number, label?: string): void {
     if (FORBIDDEN_KEYS.has(key)) {
       return;
     }
-    const current = this.obj();
-    const arr = [...this.asArray(hasOwn(current, key) ? current[key] : undefined)];
+    const arr = this.currentArray(key);
     if (index < 0 || index >= arr.length) {
       return;
     }
+    const ids = this.ensureItemIds(key, arr.length);
+    ids.splice(index, 1);
     arr.splice(index, 1);
     this.announcement.set(
       label ? `Eintrag aus „${label}“ entfernt.` : 'Eintrag entfernt.',
@@ -1414,8 +1516,7 @@ export class ConfigForm {
     if (!entry) {
       return;
     }
-    const current = this.obj();
-    const arr = [...this.asArray(hasOwn(current, key) ? current[key] : undefined), entry];
+    const arr = [...this.currentArray(key), entry];
     this.setDraftListEntry(key, '');
     this.announcement.set(
       label ? `Eintrag zu „${label}“ hinzugefügt.` : 'Eintrag hinzugefügt.',
@@ -1430,8 +1531,10 @@ export class ConfigForm {
     const iSchema = itemSchema(fieldSchema);
     const created = defaultForSchema(iSchema);
     const nextItem = isRecord(created) ? created : {};
-    const current = this.obj();
-    const arr = [...this.asArray(hasOwn(current, key) ? current[key] : undefined), nextItem];
+    const currentArr = this.currentArray(key);
+    const ids = this.ensureItemIds(key, currentArr.length);
+    ids.push(++this.nextArrayItemId);
+    const arr = [...currentArr, nextItem];
     this.announcement.set(
       label ? `Eintrag zu „${label}“ hinzugefügt.` : 'Eintrag hinzugefügt.',
     );
@@ -1450,6 +1553,11 @@ export class ConfigForm {
     const current = this.obj();
     if (hasOwn(current, k)) {
       this.dynamicKeyError.set('Dieser Schlüssel ist bereits vorhanden.');
+      return;
+    }
+    const s = this.schema();
+    if (s && isRecord(s['properties']) && hasOwn(s['properties'], k)) {
+      this.dynamicKeyError.set('Dieser Schlüssel ist bereits im Schema definiert.');
       return;
     }
     const fSchema = childSchema(this.schema(), k);

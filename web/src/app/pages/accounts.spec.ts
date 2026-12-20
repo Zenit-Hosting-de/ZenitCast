@@ -803,7 +803,7 @@ describe('AccountsPage', () => {
     expect(navigate).toHaveBeenCalledWith(
       [],
       expect.objectContaining({
-        queryParams: { igDiscovery: null, connected: null, account: null },
+        queryParams: { igDiscovery: null, connected: null, account: null, platform: null },
         queryParamsHandling: 'merge',
         replaceUrl: true,
       }),
@@ -821,7 +821,7 @@ describe('AccountsPage', () => {
     expect(navigate).toHaveBeenCalledWith(
       [],
       expect.objectContaining({
-        queryParams: { igDiscovery: null, connected: null, account: null },
+        queryParams: { igDiscovery: null, connected: null, account: null, platform: null },
         queryParamsHandling: 'merge',
         replaceUrl: true,
       }),
@@ -922,6 +922,47 @@ describe('AccountsPage', () => {
     expect(el.textContent).toContain('Zenit Instagram');
     // Updated locally without reloading GET /api/accounts.
     expect(sent('GET', '/api/accounts')).toHaveLength(1);
+  });
+
+  it('resets handled callback markers when inputs become undefined so identical params fire again', async () => {
+    const { fixture, toast, sent } = await render();
+    expect(sent('GET', '/api/accounts')).toHaveLength(1);
+
+    fixture.componentRef.setInput('connected', 'mastodon');
+    await settle(fixture);
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(sent('GET', '/api/accounts')).toHaveLength(2);
+
+    fixture.componentRef.setInput('connected', undefined);
+    await settle(fixture);
+    fixture.componentRef.setInput('connected', 'mastodon');
+    await settle(fixture);
+    expect(toast.success).toHaveBeenCalledTimes(2);
+    expect(sent('GET', '/api/accounts')).toHaveLength(3);
+
+    fixture.componentRef.setInput('error', 'access_denied');
+    await settle(fixture);
+    fixture.componentRef.setInput('error', undefined);
+    await settle(fixture);
+    fixture.componentRef.setInput('error', 'access_denied');
+    await settle(fixture);
+    expect(fixture.nativeElement.textContent).toContain('access_denied');
+  });
+
+  it('reports webhookUrl and appPassword errors independently instead of short-circuiting', async () => {
+    const { type, useWebhookMode, choose, submit, fieldError } = await render();
+    await useWebhookMode();
+    type('acc-name', '');
+    type('acc-webhook', 'http://insecure.example/hook');
+    await submit();
+    expect(fieldError('acc-name')).toBe('Gib einen Anzeigenamen ein.');
+    expect(fieldError('acc-webhook')).toBe('Gib die Webhook-Adresse mit https:// ein.');
+
+    // Switch to Bluesky (app-password) and submit with both fields empty.
+    choose('bluesky');
+    await submit();
+    expect(fieldError('acc-identifier')).toBe('Gib den Handle des Kontos ein.');
+    expect(fieldError('acc-app-password')).toBe('Gib ein App-Passwort ein.');
   });
 });
 

@@ -13,6 +13,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -48,6 +49,7 @@ import {
   MediaProviderInfo,
   MediaStatus,
   MediaVoice,
+  providerModels,
 } from '../core/models';
 import { Session } from '../core/session';
 import { actionErrorMessage } from './action-error';
@@ -60,6 +62,9 @@ const SSE_RELOAD_DEBOUNCE_MS = 150;
 const QUICK_TEST_IMAGE_PROMPT =
   'Minimalistisches modernes Technologie-Banner in dunklem Design, ohne Text';
 const MAX_ALT_FROM_PROMPT = 200;
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const ALLOWED_UPLOAD_EXT_RE =
+  /\.(png|jpe?g|gif|webp|avif|svg|bmp|tiff?|mp4|webm|mov|m4v|ogv|mp3|wav|ogg|m4a|flac|aac|opus)$/i;
 
 const KNOWN_ASPECT_RATIOS: readonly [number, number, string][] = [
   [1, 1, '1:1'],
@@ -694,21 +699,19 @@ function formatFileSize(bytes: number): string {
                 </z-select>
               </z-field>
 
-              @if (activeProvider(); as prov) {
-                @if (prov.models.length > 0) {
-                  <z-field label="Modell" for="ms-model">
-                    <z-select>
-                      <select
-                        id="ms-model"
-                        (change)="selectedModel.set($any($event.target).value)"
-                      >
-                        @for (m of prov.models; track $index) {
-                          <option [value]="m" [selected]="effectiveModel() === m">{{ m }}</option>
-                        }
-                      </select>
-                    </z-select>
-                  </z-field>
-                }
+              @if (activeProviderModels().length > 0) {
+                <z-field label="Modell" for="ms-model">
+                  <z-select>
+                    <select
+                      id="ms-model"
+                      (change)="selectedModel.set($any($event.target).value)"
+                    >
+                      @for (m of activeProviderModels(); track $index) {
+                        <option [value]="m" [selected]="effectiveModel() === m">{{ m }}</option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
               }
             </div>
 
@@ -1103,7 +1106,7 @@ function formatFileSize(bytes: number): string {
 
         <section class="app-content" aria-labelledby="ms-gallery-heading">
           <div class="app-row">
-            <h3 id="ms-gallery-heading" class="app-subheading">Medien-Galerie</h3>
+            <h3 #galleryHeading id="ms-gallery-heading" tabindex="-1" class="app-subheading">Medien-Galerie</h3>
             @if (selectedCount() > 0) {
               <z-badge status="info">{{ selectedCount() }} ausgewählt für Post</z-badge>
             } @else {
@@ -1513,14 +1516,16 @@ function formatFileSize(bytes: number): string {
     </z-panel>
 
     @if (lightboxAsset(); as lb) {
+      <!-- Keyboard Escape/Tab is handled by the guarded document keydown listener. -->
+      <!-- eslint-disable-next-line @angular-eslint/template/click-events-have-key-events -->
       <div
+        #lightboxEl
         class="ms-lightbox"
         role="dialog"
         aria-modal="true"
         aria-labelledby="ms-lightbox-title"
         data-testid="ms-lightbox"
         (click)="onLightboxBackdropClick($event)"
-        (keydown.escape)="closeLightbox()"
       >
         <div class="ms-lightbox-dialog">
           <div class="ms-lightbox-head">
@@ -1590,6 +1595,12 @@ export class MediaStudio {
   private readonly promptInput = viewChild<ElementRef<HTMLTextAreaElement>>('promptInput');
   private readonly lightboxCloseBtn = viewChild('lightboxCloseBtn', {
     read: ElementRef<HTMLButtonElement>,
+  });
+  private readonly galleryHeading = viewChild('galleryHeading', {
+    read: ElementRef<HTMLElement>,
+  });
+  private readonly lightboxEl = viewChild('lightboxEl', {
+    read: ElementRef<HTMLElement>,
   });
   private lightboxTrigger: HTMLElement | null = null;
 
@@ -1836,13 +1847,21 @@ export class MediaStudio {
     return 'Direkt-Provider oder erlaubtes MCP-Tool für diesen Modus.';
   });
 
-  protected readonly effectiveModel = computed(() => {
+  protected readonly activeProviderModels = computed(() => {
     const prov = this.activeProvider();
-    if (!prov || prov.models.length === 0) {
+    if (!prov) {
+      return [];
+    }
+    return providerModels(prov.models, this.mode());
+  });
+
+  protected readonly effectiveModel = computed(() => {
+    const models = this.activeProviderModels();
+    if (models.length === 0) {
       return '';
     }
     const current = this.selectedModel();
-    return prov.models.includes(current) ? current : prov.models[0];
+    return models.includes(current) ? current : models[0];
   });
 
   protected readonly aspectRatioOptions = computed(() => {
@@ -1956,6 +1975,18 @@ export class MediaStudio {
       if (!this.lightboxAsset()) {
         return;
       }
+      const lightbox = this.lightboxEl()?.nativeElement;
+      const modals = document.querySelectorAll('[aria-modal="true"], dialog[open]');
+      if (modals.length > 1) {
+        const active = document.activeElement;
+        if (lightbox && active instanceof Element && !lightbox.contains(active)) {
+          return;
+        }
+        const topModal = modals[modals.length - 1];
+        if (lightbox && topModal !== lightbox) {
+          return;
+        }
+      }
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -1970,6 +2001,38 @@ export class MediaStudio {
     };
     document.addEventListener('keydown', onKeyDown);
     this.destroyRef.onDestroy(() => document.removeEventListener('keydown', onKeyDown));
+
+    let prevDraftId: string | undefined;
+    effect(() => {
+      const nextDraftId = this.draftId();
+      if (prevDraftId !== undefined && nextDraftId !== prevDraftId) {
+        prevDraftId = nextDraftId;
+        this.sourceAssetId.set('');
+        this.attachAudioAssetId.set('');
+        this.flowReferenceAssetId.set('');
+        this.altDrafts.set({});
+        this.muxAudioSelections.set({});
+        this.failedImageIds.set(new Set());
+        this.uploadFeedback.set(null);
+        this.lastPendingCount = 0;
+        this.sseFailed = false;
+        this.stopLiveUpdates();
+        const hadLightbox = this.lightboxAssetId() !== null;
+        this.lightboxAssetId.set(null);
+        this.lightboxTrigger = null;
+        if (hadLightbox) {
+          this.focusGalleryHeading();
+        }
+        return;
+      }
+      prevDraftId = nextDraftId;
+      const lbId = this.lightboxAssetId();
+      if (lbId && this.mediaRes.hasValue() && !this.assets().some((a) => a.id === lbId)) {
+        this.lightboxAssetId.set(null);
+        this.lightboxTrigger = null;
+        this.focusGalleryHeading();
+      }
+    });
 
     effect(() => {
       const pending = this.pendingCount();
@@ -2277,17 +2340,25 @@ export class MediaStudio {
       generateAudio: this.flowGenerateAudio(),
       referenceAssetId: validRefId,
     };
+    const reqDraftId = this.draftId();
     this.startingFlow.set(true);
     try {
-      await this.api.startGoogleFlow(this.draftId(), req);
+      await this.api.startGoogleFlow(reqDraftId, req);
+      if (this.destroyed || this.draftId() !== reqDraftId) {
+        return;
+      }
       this.toast.success('Google Flow gestartet (Keyframe & Video werden erstellt)');
       this.mediaRes.reload();
       this.syncLiveUpdates();
       this.mediaChanged.emit();
     } catch (e) {
-      this.toast.error(`Google Flow fehlgeschlagen: ${actionErrorMessage(e)}`);
+      if (!this.destroyed && this.draftId() === reqDraftId) {
+        this.toast.error(`Google Flow fehlgeschlagen: ${actionErrorMessage(e)}`);
+      }
     } finally {
-      this.startingFlow.set(false);
+      if (!this.destroyed) {
+        this.startingFlow.set(false);
+      }
     }
   }
 
@@ -2410,7 +2481,16 @@ export class MediaStudio {
     this.reordering.set(true);
     try {
       await this.api.updateMedia(current.id, { sortOrder: nextCurrentOrder });
-      await this.api.updateMedia(neighbor.id, { sortOrder: nextNeighborOrder });
+      try {
+        await this.api.updateMedia(neighbor.id, { sortOrder: nextNeighborOrder });
+      } catch (secondErr) {
+        try {
+          await this.api.updateMedia(current.id, { sortOrder: current.sortOrder });
+        } catch {
+          // Best-effort rollback; reload below reconciles server state.
+        }
+        throw secondErr;
+      }
       const moveMessage = `${this.kindLabel(current.kind)} nach ${delta < 0 ? 'oben' : 'unten'} verschoben.`;
       this.selectionAnnouncement.set('');
       this.statusMessage.set(moveMessage);
@@ -2426,6 +2506,7 @@ export class MediaStudio {
   }
 
   protected async suggestPrompt(): Promise<void> {
+    const reqDraftId = this.draftId();
     const currentMode = this.mode();
     if (this.suggesting() || currentMode === 'google-flow') {
       return;
@@ -2433,12 +2514,15 @@ export class MediaStudio {
     this.suggesting.set(true);
     this.startSuggestTimer();
     try {
-      const suggestion = await this.api.suggestMediaPrompt(this.draftId(), {
+      const suggestion = await this.api.suggestMediaPrompt(reqDraftId, {
         kind: currentMode,
         includeVoiceover:
           (currentMode === 'video' || currentMode === 'audio') && this.includeVoiceover(),
         style: this.style().trim() || undefined,
       });
+      if (this.destroyed || this.draftId() !== reqDraftId || this.mode() !== currentMode) {
+        return;
+      }
       this.prompt.set(suggestion.prompt);
       if (suggestion.negativePrompt !== undefined) {
         this.negativePrompt.set(suggestion.negativePrompt);
@@ -2465,7 +2549,9 @@ export class MediaStudio {
       }
       this.toast.success('Prompt-Vorschlag übernommen');
     } catch (e) {
-      this.toast.error(`Vorschlag fehlgeschlagen: ${actionErrorMessage(e)}`);
+      if (!this.destroyed && this.draftId() === reqDraftId && this.mode() === currentMode) {
+        this.toast.error(`Vorschlag fehlgeschlagen: ${actionErrorMessage(e)}`);
+      }
     } finally {
       this.stopSuggestTimer();
       this.suggesting.set(false);
@@ -2480,21 +2566,29 @@ export class MediaStudio {
     const req: MediaGenerateRequest = {
       kind: 'image',
       provider: provider.id,
-      model: provider.models[0] || undefined,
+      model: providerModels(provider.models, 'image')[0] || undefined,
       prompt: QUICK_TEST_IMAGE_PROMPT,
       altText: 'Schnelltest-Bild',
       aspectRatio: '1:1',
     };
+    const reqDraftId = this.draftId();
     this.quickTesting.set(true);
     try {
-      await this.api.generateMedia(this.draftId(), req);
+      await this.api.generateMedia(reqDraftId, req);
+      if (this.destroyed || this.draftId() !== reqDraftId) {
+        return;
+      }
       this.toast.success('Schnelltest-Bild gestartet');
       this.mediaRes.reload();
       this.mediaChanged.emit();
     } catch (e) {
-      this.toast.error(`Schnelltest-Bild fehlgeschlagen: ${actionErrorMessage(e)}`);
+      if (!this.destroyed && this.draftId() === reqDraftId) {
+        this.toast.error(`Schnelltest-Bild fehlgeschlagen: ${actionErrorMessage(e)}`);
+      }
     } finally {
-      this.quickTesting.set(false);
+      if (!this.destroyed) {
+        this.quickTesting.set(false);
+      }
     }
   }
 
@@ -2532,13 +2626,15 @@ export class MediaStudio {
     }
     if (this.mode() === 'video') {
       req.durationSeconds = Math.min(Math.max(1, Math.round(this.durationSeconds())), this.maxDuration());
-      if (this.sourceAssetId()) {
-        req.sourceAssetId = this.sourceAssetId();
+      const srcId = this.sourceAssetId();
+      if (srcId && this.readyImages().some((img) => img.id === srcId)) {
+        req.sourceAssetId = srcId;
       }
       if (this.audioEnabled()) {
         req.audioMode = this.audioMode();
-        if (this.attachAudioAssetId()) {
-          req.attachAudioAssetId = this.attachAudioAssetId();
+        const audioId = this.attachAudioAssetId();
+        if (audioId && this.readyAudios().some((aud) => aud.id === audioId)) {
+          req.attachAudioAssetId = audioId;
         }
         if (this.audioMode() === 'tts' && this.voiceId()) {
           req.voiceId = this.voiceId();
@@ -2554,16 +2650,24 @@ export class MediaStudio {
       }
     }
 
+    const reqDraftId = this.draftId();
     this.generating.set(true);
     try {
-      await this.api.generateMedia(this.draftId(), req);
+      await this.api.generateMedia(reqDraftId, req);
+      if (this.destroyed || this.draftId() !== reqDraftId) {
+        return;
+      }
       this.toast.success('Medienerzeugung gestartet');
       this.mediaRes.reload();
       this.mediaChanged.emit();
     } catch (e) {
-      this.toast.error(`Erzeugung fehlgeschlagen: ${actionErrorMessage(e)}`);
+      if (!this.destroyed && this.draftId() === reqDraftId) {
+        this.toast.error(`Erzeugung fehlgeschlagen: ${actionErrorMessage(e)}`);
+      }
     } finally {
-      this.generating.set(false);
+      if (!this.destroyed) {
+        this.generating.set(false);
+      }
     }
   }
 
@@ -2630,20 +2734,39 @@ export class MediaStudio {
     if (this.uploading()) {
       return;
     }
+    if (file.size === 0) {
+      const msg = `Datei „${file.name}“ ist leer und kann nicht hochgeladen werden.`;
+      this.uploadFeedback.set({ kind: 'error', text: msg });
+      this.toast.error(msg);
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      const msg = `Datei „${file.name}“ ist zu groß (maximal ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB).`;
+      this.uploadFeedback.set({ kind: 'error', text: msg });
+      this.toast.error(msg);
+      return;
+    }
     const mime = file.type.toLowerCase();
-    if (!mime.startsWith('image/') && !mime.startsWith('video/') && !mime.startsWith('audio/')) {
+    const mimeAllowed =
+      mime.startsWith('image/') || mime.startsWith('video/') || mime.startsWith('audio/');
+    const extAllowed = !mime && ALLOWED_UPLOAD_EXT_RE.test(file.name);
+    if (!mimeAllowed && !extAllowed) {
       const msg = `Dateityp „${file.type || file.name}“ wird nicht unterstützt. Erlaubt sind Bild-, Video- oder Audiodateien.`;
       this.uploadFeedback.set({ kind: 'error', text: msg });
       this.toast.error(msg);
       return;
     }
+    const reqDraftId = this.draftId();
     this.uploading.set(true);
     this.uploadFeedback.set({ kind: 'info', text: `Datei „${file.name}“ wird hochgeladen …` });
     try {
-      await this.api.uploadMedia(this.draftId(), file, {
+      await this.api.uploadMedia(reqDraftId, file, {
         filename: file.name,
         altText: this.altText().trim() || undefined,
       });
+      if (this.destroyed || this.draftId() !== reqDraftId) {
+        return;
+      }
       this.uploadFeedback.set({
         kind: 'success',
         text: `Datei „${file.name}“ wurde hochgeladen.`,
@@ -2652,11 +2775,15 @@ export class MediaStudio {
       this.mediaRes.reload();
       this.mediaChanged.emit();
     } catch (e) {
-      const msg = `Upload fehlgeschlagen: ${actionErrorMessage(e)}`;
-      this.uploadFeedback.set({ kind: 'error', text: msg });
-      this.toast.error(msg);
+      if (!this.destroyed && this.draftId() === reqDraftId) {
+        const msg = `Upload fehlgeschlagen: ${actionErrorMessage(e)}`;
+        this.uploadFeedback.set({ kind: 'error', text: msg });
+        this.toast.error(msg);
+      }
     } finally {
-      this.uploading.set(false);
+      if (!this.destroyed) {
+        this.uploading.set(false);
+      }
     }
   }
 
@@ -2698,6 +2825,9 @@ export class MediaStudio {
     try {
       await this.api.updateMedia(asset.id, { altText: nextAlt });
       this.altDrafts.update((cur) => {
+        if (cur[asset.id] !== nextAlt) {
+          return cur;
+        }
         const copy = { ...cur };
         delete copy[asset.id];
         return copy;
@@ -2743,6 +2873,7 @@ export class MediaStudio {
     if (this.deletingId()) {
       return;
     }
+    const reqDraftId = this.draftId();
     this.dialog
       .confirm({
         title: 'Medium löschen?',
@@ -2751,13 +2882,17 @@ export class MediaStudio {
         cancelLabel: 'Abbrechen',
         danger: true,
       })
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(async (ok) => {
-        if (!ok || this.deletingId()) {
+        if (!ok || this.destroyed || this.draftId() !== reqDraftId || this.deletingId()) {
           return;
         }
         this.deletingId.set(asset.id);
         try {
           await this.api.deleteMedia(asset.id);
+          if (this.destroyed || this.draftId() !== reqDraftId) {
+            return;
+          }
           if (this.sourceAssetId() === asset.id) {
             this.sourceAssetId.set('');
           }
@@ -2791,14 +2926,19 @@ export class MediaStudio {
           if (this.lightboxAssetId() === asset.id) {
             this.lightboxAssetId.set(null);
             this.lightboxTrigger = null;
+            this.focusGalleryHeading();
           }
           this.toast.success('Medium gelöscht');
           this.mediaRes.reload();
           this.mediaChanged.emit();
         } catch (e) {
-          this.toast.error(`Nicht gelöscht: ${actionErrorMessage(e)}`);
+          if (!this.destroyed && this.draftId() === reqDraftId) {
+            this.toast.error(`Nicht gelöscht: ${actionErrorMessage(e)}`);
+          }
         } finally {
-          this.deletingId.set(null);
+          if (!this.destroyed) {
+            this.deletingId.set(null);
+          }
         }
       });
   }
@@ -2818,6 +2958,17 @@ export class MediaStudio {
     );
   }
 
+  private focusGalleryHeading(): void {
+    afterNextRender(
+      () => {
+        if (!this.destroyed) {
+          this.galleryHeading()?.nativeElement.focus();
+        }
+      },
+      { injector: this.injector },
+    );
+  }
+
   protected closeLightbox(): void {
     if (this.lightboxAssetId() === null) {
       return;
@@ -2827,6 +2978,8 @@ export class MediaStudio {
     this.lightboxTrigger = null;
     if (trigger && trigger.isConnected) {
       trigger.focus();
+    } else {
+      this.focusGalleryHeading();
     }
   }
 

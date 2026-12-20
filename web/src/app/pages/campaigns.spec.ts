@@ -765,9 +765,10 @@ describe('CampaignsPage actions', () => {
     const segButtons = () => [...(seg?.querySelectorAll('button') ?? [])];
     expect(segButtons().map((b) => b.textContent?.trim())).toEqual([
       'Alle',
-      'Aktiv',
+      'Läuft',
       'Geplant',
-      'Abgeschlossen',
+      'Pausiert',
+      'Beendet',
     ]);
     const clickSeg = async (label: string) => {
       segButtons()
@@ -780,7 +781,7 @@ describe('CampaignsPage actions', () => {
     const rowsText = () =>
       [...el.querySelectorAll('tbody th[scope="row"]')].map((r) => r.textContent?.trim());
 
-    await clickSeg('Aktiv');
+    await clickSeg('Läuft');
     expect(rowsText()).toEqual(['Winter']);
     expect(select.value).toBe('running');
     expect(status?.textContent?.trim()).toBe('1 von 4 Kampagnen');
@@ -789,16 +790,17 @@ describe('CampaignsPage actions', () => {
     expect(rowsText()).toEqual(['Sommer']);
     expect(select.value).toBe('planned');
 
-    await clickSeg('Abgeschlossen');
+    await clickSeg('Beendet');
     expect(rowsText()).toEqual(['Herbst']);
     expect(select.value).toBe('ended');
 
-    // Selecting Paused in status dropdown leaves all quick-filter options unpressed
+    // Selecting Paused in status dropdown keeps quick-filter in sync
     select.value = 'paused';
     select.dispatchEvent(new Event('change'));
     await settle(fixture);
     expect(rowsText()).toEqual(['Frühling']);
-    expect(segButtons().every((b) => b.getAttribute('aria-pressed') === 'false')).toBe(true);
+    const pausedBtn = segButtons().find((b) => b.textContent?.trim() === 'Pausiert');
+    expect(pausedBtn?.getAttribute('aria-pressed')).toBe('true');
 
     // Combine with search query
     const search = el.querySelector('#campaigns-search') as HTMLInputElement;
@@ -827,6 +829,12 @@ describe('CampaignsPage actions', () => {
     );
     expect(csvCell('\tformula')).toBe(`"'\tformula"`);
     expect(csvCell('\rformula')).toBe(`"'\rformula"`);
+    expect(csvCell('\nformula')).toBe(`"'\nformula"`);
+    expect(csvCell('  =SUM(A1:A2)')).toBe(`"'  =SUM(A1:A2)"`);
+    expect(csvCell('|cmd')).toBe(`"'|cmd"`);
+    expect(csvCell('  |cmd')).toBe(`"'  |cmd"`);
+    expect(csvCell(' \t=1+1')).toBe(`"' \t=1+1"`);
+    expect(csvCell(' \n=1+1')).toBe(`"' \n=1+1"`);
     expect(csvCell('Hallo, "Welt"\nZeile 2')).toBe(`"Hallo, ""Welt""\nZeile 2"`);
     expect(csvCell(Number.NaN)).toBe('""');
     expect(csvCell(Number.POSITIVE_INFINITY)).toBe('""');

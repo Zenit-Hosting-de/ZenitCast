@@ -116,6 +116,24 @@ describe('SetupPage', () => {
     expect(requests).toEqual([]);
   });
 
+  it('clears a previous step-1 error alert when advancing to step 2', async () => {
+    const { el, type, click, fillAccount } = render({
+      'POST /api/setup': () =>
+        jsonResponse(
+          { error: { code: 'invalid_setup_key', message: 'Der Setup-Key ist falsch.' } },
+          403,
+        ),
+    });
+    type('setup-key', 'falsch');
+    await click('Weiter zum Admin-Konto');
+    fillAccount();
+    await click('Einrichtung abschließen');
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Der Setup-Key ist falsch.');
+    type('setup-key', 'richtig');
+    await click('Weiter zum Admin-Konto');
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('explains where the setup key is', () => {
     const { el } = render(done);
     const text = el.textContent ?? '';
@@ -238,5 +256,66 @@ describe('SetupPage', () => {
     el.querySelector('#setup-step-1')!.dispatchEvent(new Event('submit', { cancelable: true }));
     await settle(fixture);
     expect(step(el, 'Admin-Konto').querySelector('#setup-user')).not.toBeNull();
+  });
+
+  it('redirects to login when setupRequired is already false on error', async () => {
+    const { type, click, fillAccount, navigate } = render({
+      'POST /api/setup': () =>
+        jsonResponse({ error: { code: 'forbidden', message: 'Nicht erlaubt.' } }, 403),
+    });
+    TestBed.inject(Session).setupRequired.set(false);
+    type('setup-key', 'schluessel');
+    await click('Weiter zum Admin-Konto');
+    fillAccount();
+    await click('Einrichtung abschließen');
+    expect(navigate).toHaveBeenCalledWith(['/login']);
+  });
+
+  it('routes 422 setupKey errors back to step 1 and surfaces unmapped 422 details', async () => {
+    const { el, type, click, fillAccount } = render({
+      'POST /api/setup': () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'invalid',
+              message: 'Prüfe deine Eingaben.',
+              details: [{ path: 'setupKey', message: 'Setup-Key zu kurz.' }],
+            },
+          },
+          422,
+        ),
+    });
+    type('setup-key', 'abc');
+    await click('Weiter zum Admin-Konto');
+    fillAccount();
+    await click('Einrichtung abschließen');
+    expect(step(el, 'Setup-Key').querySelector('#setup-key')).not.toBeNull();
+    expect(step(el, 'Setup-Key').textContent).toContain('Setup-Key zu kurz.');
+
+    TestBed.resetTestingModule();
+    const unmapped = render({
+      'POST /api/setup': () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'invalid',
+              message: 'Prüfe deine Eingaben.',
+              details: [
+                { path: 'username', message: 'Benutzername ungültig.' },
+                { path: 'other', message: 'Unbekanntes Detail.' },
+              ],
+            },
+          },
+          422,
+        ),
+    });
+    unmapped.type('setup-key', 'schluessel');
+    await unmapped.click('Weiter zum Admin-Konto');
+    unmapped.fillAccount();
+    await unmapped.click('Einrichtung abschließen');
+    expect(unmapped.el.querySelector('[role="alert"]')?.textContent).toContain(
+      'Unbekanntes Detail.',
+    );
+    expect(step(unmapped.el, 'Admin-Konto').textContent).toContain('Benutzername ungültig.');
   });
 });

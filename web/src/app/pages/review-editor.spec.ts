@@ -1201,6 +1201,72 @@ describe('ReviewEditorPage save', () => {
     expect(approveRun.el.querySelector('[data-testid="action-status"]')?.textContent?.trim()).toBe(
       'Entwurf freigegeben',
     );
+
+    TestBed.resetTestingModule();
+    const schedToast = { show: vi.fn(), success: vi.fn(), error: vi.fn() };
+    const schedDialog = {
+      open: vi.fn(() => ({
+        closed: of([{ id: 's1', draftId: 'd1', plannedAt: '2026-12-10T10:00:00Z', status: 'PLANNED' }]),
+      })),
+      confirm: vi.fn(() => of(true)),
+    };
+    const schedRun = await setup(draft({ version: 1, status: 'APPROVED' }), {
+      providers: [
+        { provide: ZToast, useValue: schedToast },
+        { provide: ZDialog, useValue: schedDialog },
+      ],
+    });
+    button(schedRun.el, 'Einplanen').click();
+    await settle(schedRun.fixture);
+    expect(schedRun.el.querySelector('[data-testid="action-status"]')?.textContent).toContain(
+      'Eingeplant für',
+    );
+  });
+
+  it('clears dirty immediately from the PATCH response without waiting for detail reload', async () => {
+    let finishReload: (r: Response) => void = () => undefined;
+    let getCalls = 0;
+    const main = draft({ version: 1, text: 'Alt' });
+    const mocks = actionMocks();
+    const { fixture, el } = await setup(main, {
+      providers: mocks.providers,
+      routes: {
+        'GET /api/drafts/d1': () => {
+          getCalls++;
+          if (getCalls === 1) {
+            return jsonResponse({
+              draft: main,
+              post: { id: 'p1', ideaId: 'i1', targetUrl: '', createdAt: NOW },
+              idea: { id: 'i1', title: 'Idee' },
+              variants: [main],
+              events: [],
+              validation: [],
+            });
+          }
+          return new Promise<Response>((r) => (finishReload = r));
+        },
+        'PATCH /api/drafts/d1': () => jsonResponse({ ...main, text: 'Neu gespeichert', version: 2 }),
+      },
+    });
+    await type(fixture, 'Neu gespeichert');
+    expect(el.querySelector('[data-testid="unsaved-alert"]')).not.toBeNull();
+    button(el, 'Speichern').click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(el.querySelector('[data-testid="unsaved-alert"]')).toBeNull();
+    });
+    const updated = { ...main, text: 'Neu gespeichert', version: 2 };
+    finishReload(
+      jsonResponse({
+        draft: updated,
+        post: { id: 'p1', ideaId: 'i1', targetUrl: '', createdAt: NOW },
+        idea: { id: 'i1', title: 'Idee' },
+        variants: [updated],
+        events: [],
+        validation: [],
+      }),
+    );
+    await settle(fixture);
   });
 
   it('ignores Ctrl+Shift+S and repeated keydown events for the save shortcut', async () => {

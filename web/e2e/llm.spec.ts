@@ -336,8 +336,10 @@ test('LLM: failed jobs, usage period switching and call log filtering', async ({
       ]),
     }),
   );
-  await page.route(/\/api\/llm\/jobs\/job-fail-1\/retry$/, (route) =>
-    route.fulfill({
+  let retried = false;
+  await page.route(/\/api\/llm\/jobs\/job-fail-1\/retry$/, (route) => {
+    retried = true;
+    return route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
@@ -347,8 +349,8 @@ test('LLM: failed jobs, usage period switching and call log filtering', async ({
         status: 'QUEUED',
         createdAt: '2026-12-07T08:50:00Z',
       }),
-    }),
-  );
+    });
+  });
   await page.route(/\/api\/llm\/calls(\?.*)?$/, (route) => {
     const url = new URL(route.request().url());
     const adapter = url.searchParams.get('adapter');
@@ -378,6 +380,7 @@ test('LLM: failed jobs, usage period switching and call log filtering', async ({
   // Failed job retry triggers POST and toast.
   await page.getByRole('button', { name: 'Erneut versuchen (draft.write)' }).click();
   await expect(page.getByText('Job wird erneut ausgeführt')).toBeVisible();
+  await expect.poll(() => retried).toBe(true);
 
   // Expand error call disclosure to inspect prompt/stderr.
   await page.locator('z-disclosure summary', { hasText: 'claude · draft.write' }).click();

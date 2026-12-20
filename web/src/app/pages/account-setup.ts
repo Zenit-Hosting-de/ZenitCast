@@ -258,8 +258,7 @@ export function discordAccountMeta(settings: Record<string, unknown> | undefined
   }
   const parts: string[] = [];
   if (channelName) {
-    const prefix = channelType === 'announcement' ? '📢' : channelType === 'forum' ? '💬' : '#';
-    parts.push(`${prefix}${channelName}`);
+    parts.push(`#${channelName}`);
   }
   if (guildName) {
     parts.push(guildName);

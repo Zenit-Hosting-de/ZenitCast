@@ -174,7 +174,7 @@ async function toApiError(response: Response): Promise<ApiError> {
     if (payload?.error) {
       code = payload.error.code ?? code;
       message = payload.error.message ?? message;
-      details = payload.error.details ?? [];
+      details = Array.isArray(payload.error.details) ? payload.error.details : [];
     }
   } catch (err) {
     if (isAbortError(err)) {

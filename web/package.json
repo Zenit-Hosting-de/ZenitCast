@@ -8,7 +8,7 @@
     "watch": "ng build --watch --configuration development",
     "test": "ng test --watch=false",
     "test:coverage": "ng test --watch=false --coverage",
-    "lint": "eslint \"src/**/*.ts\" \"src/index.html\" \"e2e/**/*.ts\" \"scripts/*.mjs\" \"e2e/*.mjs\" && stylelint \"src/**/*.css\"",
+    "lint": "eslint \"src/**/*.ts\" \"src/**/*.html\" \"e2e/**/*.ts\" \"scripts/*.mjs\" \"e2e/*.mjs\" && stylelint \"src/**/*.css\"",
     "format:check": "prettier --check \"src/**/*.{ts,html,css}\" \"e2e/**/*.{ts,mjs}\" \"scripts/*.mjs\"",
     "e2e:build": "ng build --output-path=dist/e2e",
     "e2e": "npm run e2e:build && playwright test"

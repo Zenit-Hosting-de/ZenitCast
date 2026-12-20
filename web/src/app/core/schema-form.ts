@@ -39,6 +39,8 @@ export interface SchemaField {
   required: boolean;
   default?: unknown;
   options: SchemaOption[];
+  /** Preserves original primitive values for non-string enum/oneOf.const options. */
+  optionValues?: Record<string, unknown>;
   pattern?: string;
   minimum?: number;
   maximum?: number;
@@ -52,14 +54,32 @@ function typeOf(s: JsonSchema): string {
   return Array.isArray(s.type) ? (s.type.find((t) => t !== 'null') ?? '') : (s.type ?? '');
 }
 
-function options(s: JsonSchema): SchemaOption[] {
+function extractOptions(s: JsonSchema): {
+  options: SchemaOption[];
+  optionValues?: Record<string, unknown>;
+} {
+  let raw: { value: unknown; label: string }[] = [];
   if (Array.isArray(s.enum)) {
-    return s.enum.map((v) => ({ value: String(v), label: String(v) }));
+    raw = s.enum.map((v) => ({ value: v, label: String(v) }));
+  } else if (
+    Array.isArray(s.oneOf) &&
+    s.oneOf.length > 0 &&
+    s.oneOf.every((o) => o.const !== undefined)
+  ) {
+    raw = s.oneOf.map((o) => ({ value: o.const, label: o.title ?? String(o.const) }));
   }
-  if (Array.isArray(s.oneOf) && s.oneOf.length > 0 && s.oneOf.every((o) => o.const !== undefined)) {
-    return s.oneOf.map((o) => ({ value: String(o.const), label: o.title ?? String(o.const) }));
+  if (raw.length === 0) {
+    return { options: [] };
   }
-  return [];
+  const options = raw.map((o) => ({ value: String(o.value), label: o.label }));
+  if (raw.some((o) => typeof o.value !== 'string')) {
+    const optionValues: Record<string, unknown> = Object.create(null);
+    for (const o of raw) {
+      optionValues[String(o.value)] = o.value;
+    }
+    return { options, optionValues };
+  }
+  return { options };
 }
 
 /** The renderable fields of an object schema, in declaration order. */
@@ -67,7 +87,7 @@ export function schemaFields(schema: JsonSchema | null | undefined): SchemaField
   const props = schema?.properties ?? {};
   const required = new Set(schema?.required ?? []);
   return Object.entries(props).flatMap(([key, s]): SchemaField[] => {
-    const opts = options(s);
+    const { options: opts, optionValues } = extractOptions(s);
     const t = typeOf(s);
     let kind: SchemaFieldKind;
     if (opts.length > 0) {
@@ -88,6 +108,7 @@ export function schemaFields(schema: JsonSchema | null | undefined): SchemaField
         required: required.has(key),
         default: s.default,
         options: opts,
+        ...(optionValues ? { optionValues } : {}),
         pattern: s.pattern,
         minimum: s.minimum,
         maximum: s.maximum,
@@ -142,13 +163,13 @@ export function schemaErrors(fields: SchemaField[], values: SchemaValues): Recor
       }
       continue;
     }
-    if (f.maxLength !== undefined && s.length > f.maxLength) {
+    if (f.maxLength !== undefined && Array.from(s).length > f.maxLength) {
       errors[f.key] = `Höchstens ${f.maxLength} Zeichen.`;
     } else if (f.kind === 'url' && !/^https?:\/\/\S+$/.test(s)) {
       errors[f.key] = 'Gib eine Adresse mit http:// oder https:// ein.';
     } else if (f.kind === 'enum' && !f.options.some((o) => o.value === s)) {
       errors[f.key] = 'Wähle einen der angebotenen Werte.';
-    } else if (f.pattern && f.kind === 'string' && !safeTest(f.pattern, s)) {
+    } else if (f.pattern && (f.kind === 'string' || f.kind === 'url') && !safeTest(f.pattern, s)) {
       errors[f.key] = 'Das Format passt nicht.';
     }
   }
@@ -190,7 +211,14 @@ export function schemaConfig(
     if (s === '') {
       continue;
     }
-    out[f.key] = f.kind === 'integer' || f.kind === 'number' ? Number(s) : s;
+    if (f.kind === 'enum') {
+      out[f.key] =
+        f.optionValues && Object.prototype.hasOwnProperty.call(f.optionValues, s)
+          ? f.optionValues[s]
+          : s;
+    } else {
+      out[f.key] = f.kind === 'integer' || f.kind === 'number' ? Number(s) : s;
+    }
   }
   return out;
 }

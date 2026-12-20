@@ -169,4 +169,64 @@ describe('CliSession', () => {
     expect(text).toContain('Verbindung getrennt');
     expect(text).toContain('konnte nicht aufgebaut werden');
   });
+
+  it('closes socket when send throws, carries incomplete ANSI across frames, and caps partial length', async () => {
+    const sockets: (FakeSocket & { closedCount: number })[] = [];
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: WEB_SOCKET,
+          useValue: () => {
+            const socket = Object.assign(new FakeSocket(), { closedCount: 0 });
+            const origClose = socket.close.bind(socket);
+            socket.close = () => {
+              socket.closedCount++;
+              origClose();
+            };
+            sockets.push(socket);
+            return socket as unknown as WebSocket;
+          },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(CliSession);
+    fixture.componentRef.setInput('sessionId', 'ansi-id');
+    await fixture.whenStable();
+    const sock = sockets[0];
+    sock.readyState = WebSocket.OPEN;
+    sock.onopen?.();
+    await fixture.whenStable();
+
+    // Split ANSI sequence across two frames, even when a prompt triggers flush() in between.
+    sock.onmessage?.({ data: JSON.stringify({ type: 'output', text: 'Prompt:\u001b[3' }) } as MessageEvent);
+    sock.onmessage?.({ data: JSON.stringify({ type: 'output', text: '1mOK\n' }) } as MessageEvent);
+    // Split ANSI sequence across two frames
+    sock.onmessage?.({ data: JSON.stringify({ type: 'output', text: 'A\u001b[3' }) } as MessageEvent);
+    sock.onmessage?.({ data: JSON.stringify({ type: 'output', text: '1mB\n' }) } as MessageEvent);
+    // Unbounded output without newline is capped cleanly
+    sock.onmessage?.({ data: JSON.stringify({ type: 'output', text: 'x'.repeat(5000) }) } as MessageEvent);
+    await fixture.whenStable();
+
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Prompt:');
+    expect(text).toContain('OK');
+    expect(text).toContain('AB');
+    expect(text).not.toContain('31m');
+    expect(text).toContain('x'.repeat(4096));
+
+    // Throwing send closes socket and marks disconnected
+    sock.send = () => {
+      throw new Error('send failed');
+    };
+    const input = (fixture.nativeElement as HTMLElement).querySelector('input') as HTMLInputElement;
+    input.value = 'hi';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await fixture.whenStable();
+
+    expect(sock.closedCount).toBe(1);
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'Die Eingabe konnte nicht gesendet werden.',
+    );
+  });
 });

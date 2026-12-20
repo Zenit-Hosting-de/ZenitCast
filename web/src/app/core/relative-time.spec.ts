@@ -28,5 +28,6 @@ describe('formatRelative', () => {
   it('shows a dash for missing or broken values', () => {
     expect(formatRelative(undefined, now)).toBe('–');
     expect(formatRelative('kaputt', now)).toBe('–');
+    expect(formatRelative(now.toISOString(), new Date('invalid'))).toBe('–');
   });
 });

@@ -65,6 +65,15 @@ describe('SettingsAudit helpers', () => {
       '"\'=HYPERLINK(""http://x"",""click"")"',
     );
     expect(csvEscape('line1\nline2')).toBe('"line1\nline2"');
+    expect(csvEscape('|cmd')).toBe("'|cmd");
+    expect(csvEscape('  =SUM(A1:A2)')).toBe("'  =SUM(A1:A2)");
+    expect(csvEscape(' +1')).toBe("' +1");
+    expect(csvEscape(' -1')).toBe("' -1");
+    expect(csvEscape(' @evil')).toBe("' @evil");
+    expect(csvEscape(' |pipe')).toBe("' |pipe");
+    expect(csvEscape('\nleading-lf')).toBe('"\'\nleading-lf"');
+    expect(csvEscape(' \tleading-ws-tab')).toBe("' \tleading-ws-tab");
+    expect(csvEscape(' \rleading-ws-cr')).toBe('"\' \rleading-ws-cr"');
   });
 
   it('formats CSV with UTF-8 BOM, CRLF line endings and safe details', () => {
@@ -148,6 +157,20 @@ describe('SettingsAudit', () => {
     const { rows, older } = await render(() => range(0, 3));
     expect(rows()).toBe(3);
     expect(older()).toBeUndefined();
+  });
+
+  it('renders entry details safely as formatted text inside pre', async () => {
+    const { el } = await render(() => [
+      {
+        ...entry(1),
+        details: { note: '<img src=x onerror=alert(1)>', version: 3 },
+      },
+    ]);
+    const pre = el.querySelector('tbody pre.audit-details');
+    expect(pre).not.toBeNull();
+    expect(pre?.querySelector('img')).toBeNull();
+    expect(pre?.textContent).toContain('<img src=x onerror=alert(1)>');
+    expect(pre?.textContent).toContain('"version": 3');
   });
 
   it('loads the next page before the last entry and keeps the earlier ones', async () => {
@@ -423,6 +446,30 @@ describe('SettingsAudit', () => {
     await settle(fixture);
     expect(requests.at(-1)?.url).toBe('/api/audit?limit=50');
     expect(rows()).toBe(50);
+  });
+
+  it('cleans up the anchor and revokes the object URL even if click throws', async () => {
+    const { fixture } = await render(() => [entry(1)]);
+    vi.useFakeTimers();
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:audit-fail');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {
+      throw new Error('click blocked');
+    });
+
+    try {
+      expect(() =>
+        (fixture.componentInstance as unknown as { exportCsv(): void }).exportCsv(),
+      ).toThrow('click blocked');
+      expect(document.body.querySelector('a[download]')).toBeNull();
+      vi.advanceTimersByTime(1000);
+      expect(revokeUrl).toHaveBeenCalledWith('blob:audit-fail');
+    } finally {
+      vi.useRealTimers();
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      clickSpy.mockRestore();
+    }
   });
 
   it('renders a dash when targetType and targetId are empty', async () => {

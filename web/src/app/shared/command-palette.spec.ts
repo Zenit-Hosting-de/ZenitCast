@@ -224,7 +224,7 @@ describe('CommandPalette', () => {
   });
 
   it('supports diacritic-insensitive, keyword, and fuzzy filtering with polite live count', async () => {
-    const { fixture, optionIds, liveStatus, typeQuery } = await setup('ADMIN');
+    const { fixture, input, optionIds, liveStatus, typeQuery } = await setup('ADMIN');
     dispatchKey(document, 'k', { ctrlKey: true });
     fixture.detectChanges();
 
@@ -254,6 +254,8 @@ describe('CommandPalette', () => {
 
     typeQuery('zzznomatch999');
     expect(optionIds().length).toBe(0);
+    expect(input()?.getAttribute('aria-expanded')).toBe('false');
+    expect(input()?.getAttribute('aria-controls')).toBeNull();
     expect(liveStatus()?.textContent?.trim()).toBe('Keine Treffer gefunden');
 
     typeQuery('kampagnen');
@@ -345,5 +347,65 @@ describe('CommandPalette', () => {
     const tabBack = dispatchKey(inp, 'Tab', { shiftKey: true });
     expect(tabBack.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(closeBtn);
+  });
+
+  it('closes when user logs out, ignores composing input keys, and respects defaultPrevented on Ctrl+K', async () => {
+    const { fixture, dialog, input, session } = await setup('ADMIN');
+
+    // A listener that calls preventDefault blocks opening.
+    const blocker = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+      }
+    };
+    document.addEventListener('keydown', blocker, true);
+    try {
+      dispatchKey(document, 'k', { ctrlKey: true });
+      fixture.detectChanges();
+      expect(dialog()).toBeNull();
+    } finally {
+      document.removeEventListener('keydown', blocker, true);
+    }
+
+    // Open normally, verify composing Enter does not navigate/close, then logout closes palette.
+    dispatchKey(document, 'k', { ctrlKey: true });
+    fixture.detectChanges();
+    expect(dialog()).not.toBeNull();
+
+    const inp = input()!;
+    inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
+    fixture.detectChanges();
+    expect(dialog()).not.toBeNull();
+
+    session.user.set(null);
+    fixture.detectChanges();
+    expect(dialog()).toBeNull();
+  });
+
+  it('closes on router navigation start and clamps activeIndex when list shrinks', async () => {
+    const { fixture, dialog, input, router, session } = await setup('ADMIN');
+
+    dispatchKey(document, 'k', { ctrlKey: true });
+    fixture.detectChanges();
+    const inp = input()!;
+    dispatchKey(inp, 'End');
+    fixture.detectChanges();
+    expect(inp.getAttribute('aria-activedescendant')).toBeTruthy();
+
+    // Shrinking available commands by downgrading role resets activeIndex to valid entry.
+    session.user.set({
+      id: 'u-rev',
+      username: 'rev',
+      displayName: 'Reviewer',
+      role: 'REVIEWER',
+      active: true,
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    fixture.detectChanges();
+    expect(inp.getAttribute('aria-activedescendant')).toBeTruthy();
+
+    await router.navigateByUrl('/ideas').catch(() => undefined);
+    fixture.detectChanges();
+    expect(dialog()).toBeNull();
   });
 });

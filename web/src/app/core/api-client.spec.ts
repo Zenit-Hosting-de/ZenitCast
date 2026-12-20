@@ -193,4 +193,19 @@ describe('ApiClient', () => {
     expect(requests[0].body).toBe(form);
     expect(requests[0].headers['X-CSRF-Token']).toBe('t');
   });
+
+  it('normalizes non-array error details to an empty array', async () => {
+    const { client } = setup({
+      'POST /api/items': () =>
+        jsonResponse(
+          { error: { code: 'bad_request', message: 'invalid', details: 'not-an-array' } },
+          400,
+        ),
+    });
+    await expect(client.post('/items', {})).rejects.toMatchObject({
+      status: 400,
+      code: 'bad_request',
+      details: [],
+    });
+  });
 });

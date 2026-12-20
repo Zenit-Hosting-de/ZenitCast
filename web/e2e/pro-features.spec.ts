@@ -1,4 +1,17 @@
+import type { Download } from '@playwright/test';
 import { checkPage, expect, test } from './fixtures';
+
+async function readDownload(download: Download): Promise<string> {
+  const stream = await download.createReadStream();
+  if (!stream) {
+    throw new Error('Download stream unavailable');
+  }
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 const TRANSPARENT_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
@@ -155,6 +168,9 @@ test('Platform Preview & Copy: Mastodon draft renders app-platform-preview, unse
   await copyBtn.click();
   await expect(page.locator('z-toast-outlet').getByText('Text kopiert.')).toBeVisible();
   await expect(page.getByTestId('action-status')).toHaveText('Text kopiert.');
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain('Mit Zeitslots plant ZenitCast Posts automatisch zur besten Zeit.');
+  expect(copied).toContain('#zenitcast');
 });
 
 test('Review Bulk Approve: REVIEWER selects multiple IN_REVIEW drafts, posts payload and handles partial failure', async ({
@@ -235,12 +251,15 @@ test('Review Bulk Approve: REVIEWER selects multiple IN_REVIEW drafts, posts pay
 
   await page.getByRole('button', { name: 'Ausgewählte freigeben' }).click();
 
-  expect(capturedPayload).toEqual({ ids: ['draft-bulk-1', 'draft-bulk-2', 'draft-bulk-3'] });
   const alert = page
     .getByRole('alert')
     .filter({ hasText: '2 Entwürfe freigegeben, 1 Entwurf konnte nicht freigegeben werden.' });
   await expect(alert).toBeVisible();
   await expect(alert).toContainText('Entwurf wurde inzwischen geändert.');
+  await expect.poll(() => capturedPayload).toEqual({
+    ids: ['draft-bulk-1', 'draft-bulk-2', 'draft-bulk-3'],
+    versions: { 'draft-bulk-1': 1, 'draft-bulk-2': 1, 'draft-bulk-3': 1 },
+  });
 
   // Only the failed draft remains listed and stays checked for retry.
   await expect(page.getByRole('link', { name: /Release Zeitslots/ })).toHaveCount(0);
@@ -328,8 +347,8 @@ test('Ideas Bulk Discard: EDITOR selects multiple NEW ideas and posts bulk-disca
 
   await bulkBar.getByRole('button', { name: 'Ausgewählte verwerfen' }).click();
 
-  expect(capturedPayload).toEqual({ ids: ['idea-b-1', 'idea-b-2'] });
   await expect(page.locator('z-toast-outlet').getByText('2 Ideen verworfen')).toBeVisible();
+  await expect.poll(() => capturedPayload).toEqual({ ids: ['idea-b-1', 'idea-b-2'] });
   await expect(page.getByRole('row', { name: /Zeitslots Blogserie/ })).toHaveCount(0);
   await expect(page.getByRole('row', { name: /Podcast Ankündigung/ })).toHaveCount(0);
   await expect(page.getByRole('row', { name: /Sommeraktion Rückblick/ })).toBeVisible();
@@ -417,11 +436,11 @@ test('Sources Health Pills & Poll All: filters by aria-pressed health pill and s
   await expect(page.getByRole('row', { name: /Zenit Blog/ })).toBeVisible();
 
   await page.getByRole('button', { name: 'Alle abrufen' }).click();
-  expect(pollAllCalled).toBe(true);
   await expect(page.getByText('Abruf teilweise fehlgeschlagen')).toBeVisible();
   await expect(
     page.getByText('2 Quellen abgerufen, 1 fehlgeschlagen (4 neue Einträge).').first(),
   ).toBeVisible();
+  await expect.poll(() => pollAllCalled).toBe(true);
   await checkPage(page, 'Quellen nach Alle abrufen');
 });
 
@@ -521,6 +540,11 @@ test('Insights Bar Charts & CSV Export: renders semantic charts without NaN/Infi
   await page.getByRole('button', { name: 'CSV exportieren' }).click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toMatch(/^insights-\d+d\.csv$/);
+  const insightsCsv = await readDownload(download);
+  expect(insightsCsv.startsWith('\uFEFF')).toBe(true);
+  expect(insightsCsv).toContain('Sektion;Bezeichnung;Plattform;');
+  expect(insightsCsv).toContain('Übersicht;');
+  expect(insightsCsv).toContain('Mastodon');
   await expect(page.locator('z-toast-outlet').getByText('Insights als CSV exportiert.')).toBeVisible();
 });
 
@@ -591,6 +615,12 @@ test('Audit Category Chips & Export: filters by category chip and triggers CSV a
   await page.getByRole('button', { name: 'CSV exportieren' }).click();
   const csvDownload = await csvPromise;
   expect(csvDownload.suggestedFilename()).toMatch(/^zenitcast-audit-\d{4}-\d{2}-\d{2}\.csv$/);
+  const auditCsv = await readDownload(csvDownload);
+  expect(auditCsv.startsWith('\uFEFFid,createdAt,actor,action,targetType,targetId,details\r\n')).toBe(
+    true,
+  );
+  expect(auditCsv).toContain('discord.review.send');
+  expect(auditCsv).not.toContain('draft.approve');
   await expect(
     page.locator('z-toast-outlet').getByText('1 Eintrag als CSV exportiert.'),
   ).toBeVisible();
@@ -599,6 +629,12 @@ test('Audit Category Chips & Export: filters by category chip and triggers CSV a
   await page.getByRole('button', { name: 'JSON exportieren' }).click();
   const jsonDownload = await jsonPromise;
   expect(jsonDownload.suggestedFilename()).toMatch(/^zenitcast-audit-\d{4}-\d{2}-\d{2}\.json$/);
+  const auditJson = JSON.parse(await readDownload(jsonDownload)) as {
+    id: string;
+    action: string;
+  }[];
+  expect(auditJson).toHaveLength(1);
+  expect(auditJson[0]).toMatchObject({ id: 'aud-1', action: 'discord.review.send' });
   await expect(
     page.locator('z-toast-outlet').getByText('1 Eintrag als JSON exportiert.'),
   ).toBeVisible();

@@ -1,5 +1,6 @@
-import { Component, computed, inject } from '@angular/core';
+import { Component, computed, inject, viewChild } from '@angular/core';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { Observable, firstValueFrom, isObservable } from 'rxjs';
 import {
   ZAppHeader,
   ZBrand,
@@ -111,6 +112,9 @@ export class Shell {
   private readonly router = inject(Router);
   private readonly toast = inject(ZToast);
 
+  private readonly outlet = viewChild(RouterOutlet);
+  private loggingOut = false;
+
   protected readonly nav = NAV;
 
   protected readonly roleLabel = computed(() => {
@@ -119,11 +123,40 @@ export class Shell {
   });
 
   protected async logout(): Promise<void> {
-    try {
-      await this.session.logout();
-    } catch (err) {
-      this.toast.error(errorMessage(err));
+    if (this.loggingOut) {
+      return;
     }
-    await this.router.navigate(['/login']);
+    this.loggingOut = true;
+    try {
+      const outlet = this.outlet();
+      if (outlet?.isActivated) {
+        const component = outlet.component as {
+          canLeave?: () => boolean | Observable<boolean> | Promise<boolean>;
+        };
+        if (typeof component?.canLeave === 'function') {
+          const result = component.canLeave();
+          const allowed = isObservable(result)
+            ? await firstValueFrom(result, { defaultValue: false })
+            : await result;
+          if (!allowed) {
+            return;
+          }
+        }
+      }
+      try {
+        await this.session.logout();
+      } catch (err) {
+        this.toast.error(errorMessage(err));
+      }
+      const wasExpired = this.session.sessionExpired();
+      this.session.sessionExpired.set(true);
+      try {
+        await this.router.navigate(['/login']);
+      } finally {
+        this.session.sessionExpired.set(wasExpired);
+      }
+    } finally {
+      this.loggingOut = false;
+    }
   }
 }

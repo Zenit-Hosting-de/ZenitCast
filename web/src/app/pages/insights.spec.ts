@@ -499,7 +499,7 @@ describe('InsightsPage', () => {
     await settle(fixture);
 
     const lastCall = requests.filter((r) => r.url.startsWith('/api/insights/posts')).at(-1);
-    expect(lastCall?.url).toContain('days=90');
+    expect(lastCall?.url).toContain('days=60');
     expect(lastCall?.url).not.toContain('platform=');
   });
 
@@ -776,6 +776,16 @@ describe('InsightsPage', () => {
       expect(liveRegions.some((r) => r.textContent?.includes('Insights als CSV exportiert.'))).toBe(
         true,
       );
+
+      vi.useFakeTimers();
+      try {
+        exportBtn.click();
+        fixture.detectChanges();
+        vi.advanceTimersByTime(1000);
+        expect(revokeUrl).toHaveBeenCalledWith('blob:insights-csv');
+      } finally {
+        vi.useRealTimers();
+      }
     } finally {
       createUrl.mockRestore();
       revokeUrl.mockRestore();
@@ -790,6 +800,10 @@ describe('InsightsPage', () => {
     expect(formatCsvCell('@SUM(1,2)')).toBe("'@SUM(1,2)");
     expect(formatCsvCell('\t=1+1')).toBe("'\t=1+1");
     expect(formatCsvCell('\r=1+1')).toBe('"\'\r=1+1"');
+    expect(formatCsvCell('  =1+1')).toBe("'  =1+1");
+    expect(formatCsvCell('|cmd')).toBe("'|cmd");
+    expect(formatCsvCell('  |cmd')).toBe("'  |cmd");
+    expect(formatCsvCell(' \n=1+1')).toBe('"\' \n=1+1"');
     expect(formatCsvCell('a;b"c')).toBe('"a;b""c"');
     expect(formatCsvCell(-5)).toBe("'-5");
     expect(formatCsvCell(42)).toBe('42');

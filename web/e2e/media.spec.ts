@@ -270,7 +270,15 @@ test('Medien-KI & MCP: ADMIN manages Google Flow single-account OAuth status and
   await expect(
     page.getByText('Google Flow gestartet (Keyframe & Video werden erstellt)'),
   ).toBeVisible();
-  expect(state.media.length).toBe(2);
+  expect(state.media.map((m) => m.kind)).toEqual(['image', 'video']);
+  const flowReq = state.requests.find(
+    (r) => r.method === 'POST' && r.path === '/drafts/draft-1/media/google-flow',
+  );
+  expect(flowReq?.body).toMatchObject({
+    imagePrompt: 'Helles Editorial-Studio',
+    videoPrompt: 'Langsame Kamerafahrt nach vorne',
+    altText: 'Studio-Keyframe und Clip',
+  });
   await checkPage(page, 'Medien-Studio Google Flow Tab');
 });
 

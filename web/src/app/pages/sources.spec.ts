@@ -771,7 +771,11 @@ describe('SourcesPage', () => {
     pollBtn.click();
     expect(fake.requests.filter((r) => r.method === 'POST').length).toBe(1);
     finish(jsonResponse({ newItems: 1 }));
-    await settle(fixture);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(pollBtn.disabled).toBe(false);
+    });
+    expect(el.textContent).toContain('1 neuer Eintrag');
   });
 
   it('shows health summary pills with live counts and toggles status filter with aria-pressed', async () => {
@@ -1089,5 +1093,116 @@ describe('SourcesPage', () => {
     expect(alert.textContent).toContain('Abruf aller Quellen fehlgeschlagen');
     expect(alert.textContent).toContain('Dienst nicht verfügbar.');
     expect(alert.textContent).not.toContain('abcdef123456');
+  });
+
+  it('tracks concurrent generateIdeas calls independently and sanitizes lastError in detail panel', async () => {
+    const finishItem: Record<string, (r: Response) => void> = {};
+    const src = contextSource({
+      id: 's1',
+      name: 'Feed',
+      type: 'rss',
+      contextCount: undefined,
+      lastError: 'Fetch failed Bearer secret987654',
+    });
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([src]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+      'GET /api/sources/s1/items': () =>
+        jsonResponse([
+          { id: 'it1', sourceId: 's1', title: 'Eintrag 1', createdAt: '2026-12-07T09:00:00Z' },
+          { id: 'it2', sourceId: 's1', title: 'Eintrag 2', createdAt: '2026-12-07T09:05:00Z' },
+        ]),
+      'POST /api/sources/s1/items/it1/ideas': () =>
+        new Promise<Response>((r) => (finishItem['it1'] = r)),
+      'POST /api/sources/s1/items/it2/ideas': () =>
+        new Promise<Response>((r) => (finishItem['it2'] = r)),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'EDITOR',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Feed')!
+      .click();
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Fetch failed Bearer [entfernt]');
+    expect(el.textContent).not.toContain('secret987654');
+
+    const genBtns = [...el.querySelectorAll('button')].filter((b) =>
+      b.textContent?.includes('Ideen erzeugen'),
+    ) as HTMLButtonElement[];
+    expect(genBtns.length).toBe(2);
+    genBtns[0].click();
+    genBtns[1].click();
+    await vi.waitFor(() =>
+      expect(fake.requests.filter((r) => r.method === 'POST').length).toBe(2),
+    );
+    fixture.detectChanges();
+    expect(genBtns[0].disabled).toBe(true);
+    expect(genBtns[1].disabled).toBe(true);
+
+    finishItem['it1'](jsonResponse({ jobId: 'j1' }));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(genBtns[0].disabled).toBe(false);
+    });
+    // Second item must remain disabled until its own request settles.
+    expect(genBtns[1].disabled).toBe(true);
+
+    finishItem['it2'](jsonResponse({ jobId: 'j2' }));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(genBtns[1].disabled).toBe(false);
+    });
+  });
+
+  it('validates pollInterval minutes is a positive safe integer', async () => {
+    const fake = fakeFetch({
+      'GET /api/sources': () => jsonResponse([]),
+      'GET /api/sources/types': () => jsonResponse([CONTEXT_TYPE]),
+    });
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), { provide: FETCH, useValue: fake.fetch }],
+    });
+    TestBed.inject(Session).user.set({
+      id: 'u2',
+      username: 'eddi',
+      displayName: 'Eddi',
+      role: 'ADMIN',
+      active: true,
+      createdAt: '2026-12-07T09:00:00Z',
+    });
+    const fixture = TestBed.createComponent(SourcesPage);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent?.includes('Quelle anlegen'))!
+      .click();
+    await settle(fixture);
+
+    const intervalInput = document.querySelector('#src-interval') as HTMLInputElement;
+    expect(intervalInput.getAttribute('min')).toBe('1');
+    expect(intervalInput.getAttribute('step')).toBe('1');
+    intervalInput.value = '1.5';
+    intervalInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const saveBtn = [...document.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Speichern' || b.textContent?.trim() === 'Anlegen',
+    )!;
+    saveBtn.click();
+    await settle(fixture);
+    expect(document.body.textContent).toContain('Gib eine ganze Zahl ab 1 Minute ein.');
+    expect(fake.requests.some((r) => r.method === 'POST')).toBe(false);
   });
 });

@@ -763,14 +763,115 @@ describe('StudioPage', () => {
     expect(el.textContent).toContain('S3 Object Storage');
   });
 
-  it('ignores empty number input without turning retentionDays into 0', async () => {
-    const { fixture, el } = await setup();
+  it('marks cleared number input dirty and rejects saving with a validation error', async () => {
+    const { fixture, el, requests } = await setup();
     clickTab(el, 'Optimal-Konfiguration');
     await settle(fixture);
     const input = el.querySelector('#cfg-storage-retention') as HTMLInputElement;
     input.value = '';
     input.dispatchEvent(new Event('input'));
     await settle(fixture);
-    expect(el.textContent).not.toContain('Ungespeicherte Änderungen');
+    expect(el.textContent).toContain('Ungespeicherte Änderungen');
+    const saveBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Konfiguration speichern'),
+    )!;
+    saveBtn.click();
+    await settle(fixture);
+    expect(el.textContent).toContain(
+      'Aufbewahrungsdauer (Tage) muss eine ganze Zahl zwischen 1 und 3650 sein.',
+    );
+    expect(requests.some((r) => r.method === 'PUT' && r.url.includes('/settings'))).toBe(false);
+  });
+
+  it('validates HH:MM format in autopilot daily time before saving', async () => {
+    const { fixture, el, requests } = await setup();
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+    const timeInput = el.querySelector('#cfg-ap-time') as HTMLInputElement;
+    timeInput.value = '25:99';
+    timeInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    const saveBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Konfiguration speichern'),
+    )!;
+    saveBtn.click();
+    await settle(fixture);
+    expect(el.textContent).toContain('HH:MM');
+    expect(requests.some((r) => r.method === 'PUT' && r.url.includes('/settings'))).toBe(false);
+  });
+
+  it('rejects fractional integer settings inputs and sets step=1', async () => {
+    const { fixture, el, requests } = await setup();
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+    const input = el.querySelector('#cfg-storage-retention') as HTMLInputElement;
+    expect(input.getAttribute('step')).toBe('1');
+    input.value = '30.5';
+    input.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    const saveBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Konfiguration speichern'),
+    )!;
+    saveBtn.click();
+    await settle(fixture);
+    expect(el.textContent).toContain(
+      'Aufbewahrungsdauer (Tage) muss eine ganze Zahl zwischen 1 und 3650 sein.',
+    );
+    expect(requests.some((r) => r.method === 'PUT' && r.url.includes('/settings'))).toBe(false);
+  });
+
+  it('restores review radio checked state when canceling autonomous confirmation', async () => {
+    const { fixture, el } = await setup({ confirmResult: false });
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+    const reviewRadio = el.querySelector(
+      'input[type="radio"][value="review"]',
+    ) as HTMLInputElement;
+    const autoRadio = el.querySelector(
+      'input[type="radio"][value="autonomous"]',
+    ) as HTMLInputElement;
+    expect(reviewRadio.checked).toBe(true);
+    autoRadio.checked = true;
+    reviewRadio.checked = false;
+    autoRadio.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(autoRadio.checked).toBe(false);
+    expect(reviewRadio.checked).toBe(true);
+  });
+
+  it('cross-guards saveSettings and toggleMediaProvider and updates cached version', async () => {
+    let finishToggle: (r: Response) => void = () => undefined;
+    const { fixture, el, requests } = await setup({
+      routes: {
+        'PUT /api/config/media': () => new Promise<Response>((r) => (finishToggle = r)),
+      },
+    });
+    clickTab(el, 'Optimal-Konfiguration');
+    await settle(fixture);
+    const toggle = el.querySelector('z-toggle input[role="switch"]') as HTMLInputElement;
+    const saveBtn = [...el.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Konfiguration speichern'),
+    )!;
+    toggle.click();
+    await vi.waitFor(() =>
+      expect(requests.some((r) => r.method === 'PUT' && r.url === '/api/config/media')).toBe(true),
+    );
+    fixture.detectChanges();
+    expect(saveBtn.disabled).toBe(true);
+
+    finishToggle(
+      jsonResponse({
+        key: 'media',
+        version: 2,
+        data: sampleSettings.config,
+        updatedBy: 'admin',
+        updatedAt: '2026-12-07T10:00:00Z',
+      }),
+    );
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(saveBtn.disabled).toBe(false);
+    });
+    expect(requests.filter((r) => r.method === 'GET' && r.url === '/api/media/settings').length).toBeGreaterThanOrEqual(2);
   });
 });

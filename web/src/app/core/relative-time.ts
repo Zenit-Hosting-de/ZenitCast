@@ -23,7 +23,11 @@ export function formatRelative(value: string | null | undefined, now: Date = new
   if (Number.isNaN(t)) {
     return '–';
   }
-  let amount = (t - now.getTime()) / 1000;
+  const nowMs = now.getTime();
+  if (Number.isNaN(nowMs)) {
+    return '–';
+  }
+  let amount = (t - nowMs) / 1000;
   if (Math.abs(amount) < 60) {
     return amount <= 0 ? 'gerade eben' : 'gleich';
   }

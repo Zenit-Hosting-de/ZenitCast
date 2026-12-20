@@ -321,8 +321,10 @@ export class Api {
   approveDraft(id: string, comment?: string, version?: number): Promise<PlatformDraft> {
     return this.http.post(`/drafts/${enc(id)}/approve`, { comment, version });
   }
-  bulkApproveDrafts(ids: string[]): Promise<BulkApproveResult> {
-    return this.http.post('/drafts/bulk-approve', { ids });
+  bulkApproveDrafts(ids: string[], versions?: Record<string, number>): Promise<BulkApproveResult> {
+    const body =
+      versions && Object.keys(versions).length > 0 ? { ids, versions } : { ids };
+    return this.http.post('/drafts/bulk-approve', body);
   }
   /** Rejects a draft; with version, only if it is still at that version (else 409). */
   rejectDraft(id: string, comment: string, version?: number): Promise<PlatformDraft> {

@@ -40,7 +40,7 @@ import {
   PostInsightsReport,
 } from '../core/models';
 import { Session } from '../core/session';
-import { actionErrorMessage } from '../shared/action-error';
+import { actionErrorMessage, sanitizeErrorText } from '../shared/action-error';
 import { LoadError } from '../shared/load-error';
 import { Loading } from '../shared/loading';
 import { resourceValue } from '../shared/resource';
@@ -83,7 +83,7 @@ const scoreFmt = new Intl.NumberFormat('de-DE', {
   maximumFractionDigits: 1,
 });
 
-const CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
+const CSV_FORMULA_PREFIX = /^\s*[=+\-@|]|^\s*[\t\r\n]/;
 
 interface PlatformBar {
   key: string;
@@ -780,7 +780,12 @@ export function buildInsightsCsv(report: PostInsightsReport): string {
               und Kennzahlen abgerufen sind, erscheinen hier Top-Posts und Vergleiche.
             }
             @if (canResetFilter()) {
-              <button zEmptyAction zBtn="secondary" type="button" (click)="resetFilters()">
+              <button
+                zEmptyAction
+                zBtn="secondary"
+                type="button"
+                (click)="platform() ? clearFilters() : resetFilters()"
+              >
                 {{ platform() ? 'Filter zurücksetzen' : '90 Tage anzeigen' }}
               </button>
             }
@@ -1219,7 +1224,7 @@ export function buildInsightsCsv(report: PostInsightsReport): string {
               <z-badge [status]="ap.autoApprove ? 'warning' : 'success'" dot>{{
                 ap.autoApprove ? 'Auto-Freigabe: An' : 'Auto-Freigabe: Aus (Sicher)'
               }}</z-badge>
-              <z-badge status="neutral">Audio: Optional</z-badge>
+              <z-badge status="neutral">{{ ap.includeAudio ? 'Audio: Ein' : 'Audio: Optional' }}</z-badge>
               @if (ap.autoSchedule) {
                 <z-badge status="info">Auto-Planung: An</z-badge>
               }
@@ -1372,7 +1377,7 @@ export function buildInsightsCsv(report: PostInsightsReport): string {
                           </td>
                           <td class="insights-run-summary">
                             @if (run.error) {
-                              <span>{{ run.error }}</span>
+                              <span>{{ sanitizeError(run.error) }}</span>
                             } @else if (run.summary) {
                               <span>{{ run.summary }}</span>
                             } @else {
@@ -1495,7 +1500,11 @@ export class InsightsPage {
     }
     const total = safeNumber(r.totalPosts);
     const label = r.totalPosts === 1 ? 'Beitrag' : 'Beiträge';
-    const plat = this.platformFilterSub();
+    const plat = this.insights.isLoading()
+      ? r.platform
+        ? platformName(r.platform)
+        : 'Alle Plattformen'
+      : this.platformFilterSub();
     const days = this.windowSub(r.windowDays);
     const prefix = this.insights.isLoading() ? 'Aktualisiert: ' : '';
     return `${prefix}${total} ${label} · ${plat} · ${days}`;
@@ -1513,6 +1522,7 @@ export class InsightsPage {
   protected readonly num = safeNumber;
   protected readonly dateTime = formatDateTime;
   protected readonly platformLabel = platformName;
+  protected readonly sanitizeError = sanitizeErrorText;
 
   protected windowSub(days: number | null | undefined): string {
     return `letzte ${safeNumber(days)} Tage`;
@@ -1631,7 +1641,7 @@ export class InsightsPage {
     try {
       const { run } = await this.api.runAutopilot(body);
       if (run.status === 'failed') {
-        const msg = run.error || 'Der Autopilot-Lauf ist fehlgeschlagen.';
+        const msg = sanitizeErrorText(run.error ?? '') || 'Der Autopilot-Lauf ist fehlgeschlagen.';
         this.runError.set(msg);
         this.toast.error(msg);
       } else if (run.status === 'skipped') {

@@ -32,8 +32,7 @@ import {
   ZToggle,
 } from 'zenit-ui';
 import { Api } from '../core/api';
-import { errorMessage } from '../core/api-client';
-import { actionErrorMessage, isStaleError } from '../shared/action-error';
+import { actionErrorMessage, isStaleError, sanitizeErrorText } from '../shared/action-error';
 import { MoveDialog, MoveDialogData, MoveResult } from './move-dialog';
 import {
   PUBLICATION_STATUS,
@@ -236,7 +235,9 @@ export class SlotDialog {
       return;
     }
     const timezone = this.timezone().trim();
-    if (!this.platform() || !/^\d{2}:\d{2}$/.test(this.time())) {
+    const match = /^(\d{2}):(\d{2})$/.exec(this.time());
+    const validTime = !!match && Number(match[1]) < 24 && Number(match[2]) < 60;
+    if (!this.platform() || !validTime) {
       this.error.set('Wähle Plattform und Uhrzeit.');
       if (!this.platform()) {
         this.platformSelect()?.nativeElement.focus();
@@ -264,7 +265,7 @@ export class SlotDialog {
         }),
       );
     } catch (e) {
-      this.error.set(errorMessage(e));
+      this.error.set(actionErrorMessage(e));
     } finally {
       this.ref.disableClose = false;
       this.busy.set(false);
@@ -641,7 +642,9 @@ export class SlotDialog {
                               <div class="sched-pub__meta">{{ p.attempts }} Versuche</div>
                             }
                             @if (p.lastError) {
-                              <div class="sched-pub__error" role="note">{{ p.lastError }}</div>
+                              <div class="sched-pub__error" role="note">
+                                {{ sanitizeError(p.lastError) }}
+                              </div>
                             }
                           </div>
                         } @else if (e.status === 'FAILED') {
@@ -756,7 +759,9 @@ export class SlotDialog {
                               <div class="sched-pub__meta">{{ p.attempts }} Versuche</div>
                             }
                             @if (p.lastError) {
-                              <div class="sched-pub__error" role="note">{{ p.lastError }}</div>
+                              <div class="sched-pub__error" role="note">
+                                {{ sanitizeError(p.lastError) }}
+                              </div>
                             }
                           </div>
                         } @else if (e.status === 'FAILED') {
@@ -990,7 +995,19 @@ export class SchedulePage {
   );
   protected readonly sorted = computed(() =>
     [...(resourceValue(this.entries) ?? [])]
-      .sort((a, b) => a.plannedAt.localeCompare(b.plannedAt))
+      .sort((a, b) => {
+        const ta = Date.parse(a.plannedAt);
+        const tb = Date.parse(b.plannedAt);
+        const aValid = !Number.isNaN(ta);
+        const bValid = !Number.isNaN(tb);
+        if (aValid && bValid) {
+          return ta - tb;
+        }
+        if (aValid !== bValid) {
+          return aValid ? -1 : 1;
+        }
+        return a.plannedAt.localeCompare(b.plannedAt);
+      })
       .slice(0, SCHEDULE_LIMIT),
   );
   protected readonly filtered = computed(() => {
@@ -1023,6 +1040,7 @@ export class SchedulePage {
   protected readonly platformLabel = platformName;
   protected readonly excerpt = excerpt;
   protected readonly safeUrl = safeExternalUrl;
+  protected readonly sanitizeError = sanitizeErrorText;
   protected scheduleStatus(s: string) {
     return statusOf(SCHEDULE_STATUS, s);
   }
@@ -1101,7 +1119,7 @@ export class SchedulePage {
       this.toast.success('Veröffentlichung wird erneut versucht');
       this.entries.reload();
     } catch (e) {
-      this.toast.error(actionErrorMessage(e));
+      this.actionFailed(e);
     } finally {
       this.retrying.set(null);
     }
@@ -1127,7 +1145,7 @@ export class SchedulePage {
       await this.api.updateSlot(slot.id, { active });
       this.slots.reload();
     } catch (e) {
-      this.toast.error(errorMessage(e));
+      this.toast.error(actionErrorMessage(e));
       this.slots.reload();
     }
   }
@@ -1149,7 +1167,7 @@ export class SchedulePage {
           await this.api.deleteSlot(slot.id);
           this.slots.reload();
         } catch (e) {
-          this.toast.error(errorMessage(e));
+          this.toast.error(actionErrorMessage(e));
         }
       });
   }

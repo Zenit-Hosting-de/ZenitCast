@@ -3,5 +3,5 @@ export function fieldError(field: {
   touched(): boolean;
   errors(): readonly { message?: string }[];
 }): string {
-  return field.touched() ? (field.errors()[0]?.message ?? '') : '';
+  return field.touched() ? (field.errors().find((e) => e.message)?.message ?? '') : '';
 }

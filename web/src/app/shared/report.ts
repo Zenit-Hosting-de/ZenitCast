@@ -225,3 +225,20 @@ export function campaignPeriod(
   }
   return 'Ohne Zeitraum';
 }
+
+/** Triggers a browser file download for text content and safely revokes its object URL. */
+export function downloadBlob(content: string, mimeType: string, filename: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  try {
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}

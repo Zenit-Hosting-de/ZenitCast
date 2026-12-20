@@ -2,7 +2,7 @@
 // not served here: the tests intercept /api with Playwright routes (see mock-api.ts).
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { extname, join, normalize, resolve } from 'node:path';
+import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -32,7 +32,14 @@ const types = {
 };
 
 createServer((req, res) => {
-  const path = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
+  let path;
+  try {
+    path = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'bad_request', message: 'Invalid request URL' } }));
+    return;
+  }
   if (path.startsWith('/api/')) {
     res.writeHead(502, { 'Content-Type': 'application/json' });
     res.end(
@@ -42,12 +49,34 @@ createServer((req, res) => {
     );
     return;
   }
+  if (path.includes('\0')) {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'bad_request', message: 'Invalid request URL' } }));
+    return;
+  }
   let file = normalize(join(root, path));
-  if (!file.startsWith(root) || !existsSync(file) || statSync(file).isDirectory()) {
+  let isServeable = false;
+  if (file === root || file.startsWith(root + sep)) {
+    try {
+      isServeable = existsSync(file) && !statSync(file).isDirectory();
+    } catch {
+      isServeable = false;
+    }
+  }
+  if (!isServeable) {
     file = join(root, 'index.html');
   }
   res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream' });
-  createReadStream(file).pipe(res);
+  const stream = createReadStream(file);
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'internal', message: 'Failed to read file' } }));
+    } else {
+      res.destroy();
+    }
+  });
+  stream.pipe(res);
 }).listen(port, '127.0.0.1', () =>
   console.log(`e2e server on http://127.0.0.1:${port} serving ${root}`),
 );

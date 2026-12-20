@@ -13,9 +13,55 @@ export const LINK_PLACEHOLDER = '{{link}}';
 export const X_LINK_LENGTH = 23;
 
 const URL_RE = /https?:\/\/[^\s<>"]+/gu;
-const TRAILING_PUNCT_RE = /[.,;:!?'")\]]+$/u;
 const MENTION_RE = /(^|[^\p{L}\p{N}_/])(@[\p{L}\p{N}_]+)@[\p{L}\p{N}.-]*[\p{L}\p{N}]/gu;
 const HASHTAG_RE = /(?:^|[^\p{L}\p{N}_&/])(#[\p{L}\p{N}_]+)/gu;
+const WORD_CHAR_END_RE = /[\p{L}\p{N}_]$/u;
+
+/**
+ * Port of trailingURLPunct from internal/publish/content.go: returns trailing
+ * punctuation of a urlRe match that Mastodon does not treat as part of the URL.
+ */
+function trailingURLPunct(u: string): string {
+  let end = u.length;
+  while (end > 0) {
+    const ch = u[end - 1];
+    if (`.,;:!?'`.includes(ch)) {
+      end--;
+      continue;
+    }
+    if (ch === ')') {
+      const prefix = u.slice(0, end);
+      const opens = (prefix.match(/\(/g) ?? []).length;
+      const closes = (prefix.match(/\)/g) ?? []).length;
+      if (opens < closes) {
+        end--;
+        continue;
+      }
+    }
+    break;
+  }
+  return u.slice(end);
+}
+
+/** Port of containsLink from internal/publish/content.go. */
+function containsLink(text: string, link: string): boolean {
+  if (!link) {
+    return false;
+  }
+  for (const match of text.matchAll(URL_RE)) {
+    const start = match.index ?? 0;
+    if (start > 0 && WORD_CHAR_END_RE.test(text.slice(0, start))) {
+      continue;
+    }
+    const m = match[0];
+    const punct = trailingURLPunct(m);
+    const trimmed = punct ? m.slice(0, -punct.length) : m;
+    if (trimmed === link || m === link) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** "#tag" for "tag", "#tag" or " ##tag ", without inner whitespace; "" for an empty tag. */
 export function normalizeHashtag(tag: string): string {
@@ -35,7 +81,7 @@ export function renderPost(text: string, hashtags: readonly string[], linkUrl: s
     if (!link) {
       out = tidySpaces(out);
     }
-  } else if (link && !out.includes(link)) {
+  } else if (link && !containsLink(out, link)) {
     out = joinParagraphs(out, link);
   }
   const tags = renderHashtags(out, hashtags);
@@ -62,14 +108,14 @@ export function linkLengthFor(platform: string, capabilities?: Record<string, un
  */
 export function countPostLength(text: string, linkLength = 0): number {
   if (linkLength <= 0) {
-    return countCharacters(text);
+    return Array.from(text).length;
   }
   let urls = 0;
   const rest = text
     .replace(URL_RE, (url) => {
       urls++;
       // Trailing punctuation belongs to the sentence, not to the URL.
-      return TRAILING_PUNCT_RE.exec(url)?.[0] ?? '';
+      return trailingURLPunct(url);
     })
     .replace(MENTION_RE, '$1$2');
   return countCharacters(rest) + urls * linkLength;

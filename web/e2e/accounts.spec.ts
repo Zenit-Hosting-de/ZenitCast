@@ -222,4 +222,5 @@ test('Konten: Discord Bot und Legacy Webhook sind klar unterscheidbar und barrie
 
   await page.keyboard.press('Escape');
   await expect(settingsPanel).toBeHidden();
+  await expect(editSettingsBtn).toBeFocused();
 });

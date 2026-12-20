@@ -12,6 +12,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   ZAlert,
   ZBadge,
@@ -673,7 +674,12 @@ function safeHttpsUrl(value: string | undefined): string | null {
               }
 
               <div class="dbw-row">
-                <button zBtn="primary" type="submit" [loading]="savingConfig()">
+                <button
+                  zBtn="primary"
+                  type="submit"
+                  [loading]="savingConfig()"
+                  [disabled]="deletingConfig()"
+                >
                   Speichern &amp; prüfen
                 </button>
                 @if (status()?.configured) {
@@ -681,6 +687,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
                     zBtn="secondary"
                     type="button"
                     [loading]="testingBot()"
+                    [disabled]="deletingConfig()"
                     (click)="testConnection()"
                   >
                     Verbindung testen
@@ -954,9 +961,9 @@ function safeHttpsUrl(value: string | undefined): string | null {
                               <z-badge [status]="permBadge(ch)" dot>
                                 {{ permLabel(ch) }}
                               </z-badge>
-                              @if (ch.missingPermissions.length > 0) {
+                              @if ((ch.missingPermissions ?? []).length > 0) {
                                 <span class="dbw-sm z-muted">
-                                  Fehlt: {{ ch.missingPermissions.join(', ') }}
+                                  Fehlt: {{ (ch.missingPermissions ?? []).join(', ') }}
                                 </span>
                               }
                             </div>
@@ -1325,7 +1332,12 @@ function safeHttpsUrl(value: string | undefined): string | null {
                 }
 
                 <div class="dbw-row">
-                  <button zBtn="secondary" type="submit" [loading]="savingExtras()">
+                  <button
+                    zBtn="secondary"
+                    type="submit"
+                    [loading]="savingExtras()"
+                    [disabled]="deletingConfig()"
+                  >
                     Bot-Extras speichern
                   </button>
                   @if (reviewChannelId().trim()) {
@@ -1333,6 +1345,7 @@ function safeHttpsUrl(value: string | undefined): string | null {
                       zBtn="secondary"
                       type="button"
                       [loading]="testingReviewCard()"
+                      [disabled]="deletingConfig()"
                       (click)="sendTestReviewCard()"
                     >
                       Test-Review-Karte senden
@@ -1468,6 +1481,9 @@ export class DiscordBotWizard implements OnInit {
   private statusAbort?: AbortController;
   private guildsAbort?: AbortController;
   private channelsAbort?: AbortController;
+  private destroyed = false;
+  private configEpoch = 0;
+  private guildEpoch = 0;
 
   protected readonly botInitial = computed(() => {
     const name = this.status()?.botUser?.globalName || this.status()?.botUser?.username || 'B';
@@ -1542,6 +1558,7 @@ export class DiscordBotWizard implements OnInit {
 
   ngOnInit(): void {
     this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
       this.statusAbort?.abort();
       this.guildsAbort?.abort();
       this.channelsAbort?.abort();
@@ -1561,14 +1578,14 @@ export class DiscordBotWizard implements OnInit {
     if (!ch.canSend) {
       return 'danger';
     }
-    return ch.missingPermissions.length > 0 ? 'warning' : 'success';
+    return (ch.missingPermissions ?? []).length > 0 ? 'warning' : 'success';
   }
 
   protected permLabel(ch: DiscordChannel): string {
     if (!ch.canSend) {
       return 'Senden nicht möglich';
     }
-    return ch.missingPermissions.length > 0 ? 'Eingeschränkte Rechte' : 'Bereit';
+    return (ch.missingPermissions ?? []).length > 0 ? 'Eingeschränkte Rechte' : 'Bereit';
   }
 
   protected isChannelSelected(channelId: string): boolean {
@@ -1608,7 +1625,9 @@ export class DiscordBotWizard implements OnInit {
   private focusAfterRender(target: () => HTMLElement | undefined): void {
     afterNextRender(
       () => {
-        target()?.focus();
+        if (!this.destroyed) {
+          target()?.focus();
+        }
       },
       { injector: this.injector },
     );
@@ -1637,22 +1656,26 @@ export class DiscordBotWizard implements OnInit {
 
   protected async loadStatus(): Promise<void> {
     this.statusAbort?.abort();
-    this.statusAbort = new AbortController();
+    const abort = new AbortController();
+    this.statusAbort = abort;
     this.loadingStatus.set(true);
     this.statusError.set('');
     this.deleteFeedback.set('');
     try {
-      const st = await this.api.discordBotStatus(this.statusAbort.signal);
+      const st = await this.api.discordBotStatus(abort.signal);
+      if (abort.signal.aborted) {
+        return;
+      }
       this.applyStatus(st);
       if (this.isAdmin() && st.configured) {
         void this.loadGuilds();
       }
     } catch (e) {
-      if (!this.statusAbort.signal.aborted) {
+      if (!abort.signal.aborted) {
         this.statusError.set(errorMessage(e));
       }
     } finally {
-      if (!this.statusAbort.signal.aborted) {
+      if (!abort.signal.aborted) {
         this.loadingStatus.set(false);
       }
     }
@@ -1670,7 +1693,7 @@ export class DiscordBotWizard implements OnInit {
   }
 
   protected async saveConfig(): Promise<void> {
-    if (this.savingConfig()) {
+    if (this.savingConfig() || this.deletingConfig()) {
       return;
     }
     const appId = this.applicationId().trim();
@@ -1693,6 +1716,7 @@ export class DiscordBotWizard implements OnInit {
     this.deleteFeedback.set('');
     this.testFeedback.set('');
     this.testOk.set(null);
+    const reqEpoch = ++this.configEpoch;
     this.savingConfig.set(true);
     try {
       const payload: DiscordBotConfigInput = {
@@ -1701,6 +1725,9 @@ export class DiscordBotWizard implements OnInit {
         ...(pubKey ? { publicKey: pubKey } : {}),
       };
       const st = await this.api.saveDiscordBotConfig(payload);
+      if (this.destroyed || this.configEpoch !== reqEpoch) {
+        return;
+      }
       this.botToken.set('');
       this.publicKey.set('');
       this.applyStatus(st);
@@ -1717,21 +1744,29 @@ export class DiscordBotWizard implements OnInit {
         void this.loadGuilds();
       }
     } catch (e) {
-      this.configError.set(errorMessage(e));
+      if (!this.destroyed && this.configEpoch === reqEpoch) {
+        this.configError.set(errorMessage(e));
+      }
     } finally {
-      this.savingConfig.set(false);
+      if (!this.destroyed && this.configEpoch === reqEpoch) {
+        this.savingConfig.set(false);
+      }
     }
   }
 
   protected async testConnection(): Promise<void> {
-    if (this.testingBot()) {
+    if (this.testingBot() || this.deletingConfig()) {
       return;
     }
+    const reqEpoch = this.configEpoch;
     this.testingBot.set(true);
     this.testFeedback.set('');
     this.testOk.set(null);
     try {
       const res = await this.api.testDiscordBot();
+      if (this.destroyed || this.configEpoch !== reqEpoch) {
+        return;
+      }
       this.testOk.set(res.ok);
       this.testFeedback.set(
         `${res.message} (${res.guildCount === 1 ? '1 Server' : `${res.guildCount} Server`}, ${formatDuration(res.latencyMs)})`,
@@ -1747,10 +1782,14 @@ export class DiscordBotWizard implements OnInit {
           : prev,
       );
     } catch (e) {
-      this.testOk.set(false);
-      this.testFeedback.set(errorMessage(e));
+      if (!this.destroyed && this.configEpoch === reqEpoch) {
+        this.testOk.set(false);
+        this.testFeedback.set(errorMessage(e));
+      }
     } finally {
-      this.testingBot.set(false);
+      if (!this.destroyed) {
+        this.testingBot.set(false);
+      }
     }
   }
 
@@ -1763,15 +1802,23 @@ export class DiscordBotWizard implements OnInit {
         cancelLabel: 'Abbrechen',
         danger: true,
       })
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(async (ok) => {
-        if (!ok) {
+        if (!ok || this.destroyed) {
           return;
         }
+        this.configEpoch += 1;
+        this.guildEpoch += 1;
         this.deletingConfig.set(true);
         try {
           await this.api.deleteDiscordBotConfig();
+          if (this.destroyed) {
+            return;
+          }
+          this.statusAbort?.abort();
           this.guildsAbort?.abort();
           this.channelsAbort?.abort();
+          this.loadingChannels.set(false);
           this.status.set({ configured: false, interactionsConfigured: false });
           this.applicationId.set('');
           this.botToken.set('');
@@ -1812,43 +1859,60 @@ export class DiscordBotWizard implements OnInit {
           this.toast.success('Discord-Bot-Konfiguration entfernt');
           this.focusAfterRender(() => this.appIdInput()?.nativeElement);
         } catch (e) {
-          this.toast.error(errorMessage(e));
+          if (!this.destroyed) {
+            this.toast.error(errorMessage(e));
+          }
         } finally {
-          this.deletingConfig.set(false);
+          if (!this.destroyed) {
+            this.deletingConfig.set(false);
+          }
         }
       });
   }
 
   protected async loadGuilds(): Promise<void> {
     this.guildsAbort?.abort();
-    this.guildsAbort = new AbortController();
+    const abort = new AbortController();
+    this.guildsAbort = abort;
     this.loadingGuilds.set(true);
     this.guildsError.set('');
     try {
-      const res = await this.api.discordBotGuilds(this.guildsAbort.signal);
-      this.guilds.set(res.guilds ?? []);
+      const res = await this.api.discordBotGuilds(abort.signal);
+      if (abort.signal.aborted) {
+        return;
+      }
+      const guilds = res.guilds ?? [];
+      this.guilds.set(guilds);
       const current = this.selectedGuildId();
-      const stillExists = res.guilds.some((g) => g.id === current);
-      const nextId = stillExists ? current : (res.guilds[0]?.id ?? '');
+      const stillExists = guilds.some((g) => g.id === current);
+      const nextId = stillExists ? current : (guilds[0]?.id ?? '');
       this.selectedGuildId.set(nextId);
       if (nextId) {
         void this.loadChannels(nextId);
       } else {
+        this.channelsAbort?.abort();
+        this.loadingChannels.set(false);
+        this.channelsError.set('');
         this.channels.set([]);
         this.selectedChannelIds.set(new Set());
+        this.optForumTagIds.set(new Set());
       }
     } catch (e) {
-      if (!this.guildsAbort.signal.aborted) {
+      if (!abort.signal.aborted) {
         this.guildsError.set(errorMessage(e));
       }
     } finally {
-      if (!this.guildsAbort.signal.aborted) {
+      if (!abort.signal.aborted) {
         this.loadingGuilds.set(false);
       }
     }
   }
 
   protected onGuildChange(guildId: string): void {
+    this.guildEpoch += 1;
+    this.channelsAbort?.abort();
+    this.loadingChannels.set(false);
+    this.channelsError.set('');
     this.selectedGuildId.set(guildId);
     this.selectedChannelIds.set(new Set());
     this.optForumTagIds.set(new Set());
@@ -1862,18 +1926,28 @@ export class DiscordBotWizard implements OnInit {
 
   protected async loadChannels(guildId: string): Promise<void> {
     this.channelsAbort?.abort();
-    this.channelsAbort = new AbortController();
+    const abort = new AbortController();
+    this.channelsAbort = abort;
     this.loadingChannels.set(true);
     this.channelsError.set('');
     try {
-      const res = await this.api.discordBotChannels(guildId, this.channelsAbort.signal);
-      this.channels.set(res.channels ?? []);
+      const res = await this.api.discordBotChannels(guildId, abort.signal);
+      if (abort.signal.aborted) {
+        return;
+      }
+      const channels = res.channels ?? [];
+      this.channels.set(channels);
+      const sendableIds = new Set(channels.filter((ch) => ch.canSend).map((ch) => ch.id));
+      this.selectedChannelIds.update((prev) => {
+        const next = new Set([...prev].filter((id) => sendableIds.has(id)));
+        return next.size === prev.size ? prev : next;
+      });
     } catch (e) {
-      if (!this.channelsAbort.signal.aborted) {
+      if (!abort.signal.aborted) {
         this.channelsError.set(errorMessage(e));
       }
     } finally {
-      if (!this.channelsAbort.signal.aborted) {
+      if (!abort.signal.aborted) {
         this.loadingChannels.set(false);
       }
     }
@@ -1972,9 +2046,10 @@ export class DiscordBotWizard implements OnInit {
     }
     const threadTpl = this.optThreadNameTemplate().trim();
     const ctaLabel = this.optCtaLabel().trim();
-    const forumTagIds = [...this.optForumTagIds()];
+    const validTagIds = new Set(this.selectedForumTags().map((t) => t.id));
+    const forumTagIds = [...this.optForumTagIds()].filter((id) => validTagIds.has(id));
     const items: DiscordChannelConnectItem[] = this.channels()
-      .filter((ch) => ids.has(ch.id))
+      .filter((ch) => ch.canSend && ids.has(ch.id))
       .map((ch) => ({
         channelId: ch.id,
         channelName: ch.name,
@@ -1986,7 +2061,12 @@ export class DiscordBotWizard implements OnInit {
         ...(ch.type === 'forum' && forumTagIds.length > 0 ? { forumTagIds } : {}),
         ...(ctaLabel ? { ctaLabel } : {}),
       }));
+    if (items.length === 0) {
+      return;
+    }
 
+    const reqConfigEpoch = this.configEpoch;
+    const reqGuildEpoch = this.guildEpoch;
     this.connecting.set(true);
     this.connectError.set('');
     this.connectSummary.set('');
@@ -1996,6 +2076,9 @@ export class DiscordBotWizard implements OnInit {
         guildName: guild.name,
         channels: items,
       });
+      if (this.destroyed || this.configEpoch !== reqConfigEpoch || this.guildEpoch !== reqGuildEpoch) {
+        return;
+      }
       const parts: string[] = [];
       parts.push(
         res.accounts.length === 1
@@ -2020,9 +2103,13 @@ export class DiscordBotWizard implements OnInit {
       }
       this.focusAfterRender(() => this.connectSummaryRef()?.nativeElement);
     } catch (e) {
-      this.connectError.set(errorMessage(e));
+      if (!this.destroyed && this.configEpoch === reqConfigEpoch && this.guildEpoch === reqGuildEpoch) {
+        this.connectError.set(errorMessage(e));
+      }
     } finally {
-      this.connecting.set(false);
+      if (!this.destroyed) {
+        this.connecting.set(false);
+      }
     }
   }
 
@@ -2054,27 +2141,36 @@ export class DiscordBotWizard implements OnInit {
   }
 
   protected async sendTestReviewCard(): Promise<void> {
-    if (this.testingReviewCard() || !this.reviewChannelId().trim()) {
+    if (this.testingReviewCard() || this.deletingConfig() || !this.reviewChannelId().trim()) {
       return;
     }
+    const reqEpoch = this.configEpoch;
     this.testingReviewCard.set(true);
     this.reviewTestResult.set(null);
     this.reviewTestError.set('');
     try {
       const res = await this.api.testDiscordReviewCard();
+      if (this.destroyed || this.configEpoch !== reqEpoch) {
+        return;
+      }
       this.reviewTestResult.set(res);
     } catch (e) {
-      this.reviewTestError.set(errorMessage(e));
+      if (!this.destroyed && this.configEpoch === reqEpoch) {
+        this.reviewTestError.set(errorMessage(e));
+      }
     } finally {
-      this.testingReviewCard.set(false);
+      if (!this.destroyed) {
+        this.testingReviewCard.set(false);
+      }
     }
   }
 
   protected async saveExtras(): Promise<void> {
     const appId = this.applicationId().trim() || this.status()?.applicationId || '';
-    if (!appId || this.savingExtras()) {
+    if (!appId || this.savingExtras() || this.deletingConfig()) {
       return;
     }
+    const reqEpoch = this.configEpoch;
     this.savingExtras.set(true);
     this.extrasError.set('');
     this.extrasFeedback.set('');
@@ -2089,13 +2185,20 @@ export class DiscordBotWizard implements OnInit {
         allowEveryoneMentions: this.allowEveryoneMentions(),
       };
       const st = await this.api.saveDiscordBotConfig(payload);
+      if (this.destroyed || this.configEpoch !== reqEpoch) {
+        return;
+      }
       this.applyStatus(st);
       this.extrasFeedback.set('Bot-Extras gespeichert.');
       this.toast.success('Bot-Extras gespeichert');
     } catch (e) {
-      this.extrasError.set(errorMessage(e));
+      if (!this.destroyed && this.configEpoch === reqEpoch) {
+        this.extrasError.set(errorMessage(e));
+      }
     } finally {
-      this.savingExtras.set(false);
+      if (!this.destroyed) {
+        this.savingExtras.set(false);
+      }
     }
   }
 }

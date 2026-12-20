@@ -222,7 +222,7 @@ describe('LlmPage actions', () => {
     };
     const sent = (method: string, url: string): RecordedRequest[] =>
       fake.requests.filter((r) => r.method === method && r.url.split('?')[0] === url);
-    return { el, button, click, sent, settle, toast, zDialog };
+    return { fixture, el, button, click, sent, settle, toast, zDialog };
   }
 
   it('shows adapter actions only to admins and job retries only to editors', async () => {
@@ -472,6 +472,75 @@ describe('LlmPage actions', () => {
     retryBtn.click();
     expect(sent('POST', '/api/llm/jobs/j1/retry').length).toBe(1);
     finish(emptyResponse());
+    await settle();
+  });
+
+  it('guards install and uninstall against duplicate clicks and disables conflicting buttons', async () => {
+    let finishInstall!: (res: Response) => void;
+    let finishUninstall!: (res: Response) => void;
+    const { fixture, button, sent, settle } = await render(
+      'ADMIN',
+      'UP',
+      {
+        'POST /api/llm/adapters/claude/install': () =>
+          new Promise<Response>((r) => (finishInstall = r)),
+        'POST /api/llm/adapters/claude/uninstall': () =>
+          new Promise<Response>((r) => (finishUninstall = r)),
+      },
+      { open: true, confirm: true },
+    );
+
+    const updateBtn = button('Aktualisieren')!;
+    const removeBtn = button('Entfernen')!;
+    updateBtn.click();
+    fixture.detectChanges();
+    expect(updateBtn.disabled).toBe(true);
+    expect(removeBtn.disabled).toBe(true);
+    updateBtn.click();
+    expect(sent('POST', '/api/llm/adapters/claude/install').length).toBe(1);
+    finishInstall(jsonResponse({ sessionId: 's-inst' }));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(updateBtn.disabled).toBe(false);
+    });
+    expect(removeBtn.disabled).toBe(false);
+
+    removeBtn.click();
+    fixture.detectChanges();
+    expect(removeBtn.disabled).toBe(true);
+    expect(updateBtn.disabled).toBe(true);
+    removeBtn.click();
+    expect(sent('POST', '/api/llm/adapters/claude/uninstall').length).toBe(1);
+    finishUninstall(jsonResponse({ sessionId: 's-uninst' }));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(removeBtn.disabled).toBe(false);
+    });
+    await settle();
+  });
+
+  it('clears uploadFor immediately before the upload request finishes', async () => {
+    let finishUpload!: (res: Response) => void;
+    const { el, click, settle, sent } = await render('ADMIN', 'UP', {
+      'POST /api/llm/adapters/claude/credentials': () =>
+        new Promise<Response>((r) => (finishUpload = r)),
+    });
+    const input = el.querySelector('input[type="file"]') as HTMLInputElement;
+    vi.spyOn(input, 'click').mockImplementation(() => undefined);
+    await click('Zugangsdaten hochladen');
+    Object.defineProperty(input, 'files', {
+      configurable: true,
+      value: [new File(['a'], 'a.tar.gz')],
+    });
+    input.dispatchEvent(new Event('change'));
+    await Promise.resolve();
+
+    // Dispatching another change event while first upload is still in flight must be ignored
+    // because uploadFor was cleared immediately.
+    input.dispatchEvent(new Event('change'));
+    await Promise.resolve();
+    expect(sent('POST', '/api/llm/adapters/claude/credentials').length).toBe(1);
+    finishUpload(emptyResponse());
     await settle();
   });
 });

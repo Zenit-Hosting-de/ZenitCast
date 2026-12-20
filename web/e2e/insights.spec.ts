@@ -146,7 +146,14 @@ test('Insights: empty period state renders cleanly and resets to 90 days', async
   ).toBeVisible();
 
   const kpiSection = page.getByRole('region', { name: 'Kennzahlen-Übersicht' });
-  await expect(kpiSection).toContainText('0');
+  await expect(kpiSection.locator('z-metric', { hasText: 'Veröffentlichte Posts' })).toContainText(
+    '0',
+  );
+  await expect(kpiSection.locator('z-metric', { hasText: 'Impressionen' })).toContainText('0');
+  await expect(kpiSection.locator('z-metric', { hasText: 'Interaktionen' })).toContainText('0');
+  await expect(kpiSection.locator('z-metric', { hasText: 'Ø Beliebtheits-Score' })).toContainText(
+    '0',
+  );
   await expect(kpiSection).not.toContainText(/NaN|Infinity/);
   await checkPage(page, 'Insights leerer Zeitraum');
 

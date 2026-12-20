@@ -281,7 +281,7 @@ export class SettingsPage {
   protected readonly importProblems = signal<ValidationDetail[]>([]);
 
   canLeave(): boolean | Observable<boolean> {
-    if (this.session.sessionExpired() || !this.config()?.dirty()) {
+    if (this.session.sessionExpired() || !this.session.user() || !this.config()?.dirty()) {
       return true;
     }
     return this.confirmDiscard('die Seite verlässt');

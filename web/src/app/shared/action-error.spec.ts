@@ -106,6 +106,7 @@ describe('actionErrorMessage', () => {
     expect(actionErrorMessage(new DOMException('aborted', 'AbortError'))).toBe(
       'Die Anfrage wurde abgebrochen.',
     );
+    expect(actionErrorMessage({ name: 'AbortError' })).toBe('Die Anfrage wurde abgebrochen.');
     expect(actionErrorMessage(null)).toContain('konnte nicht ausgeführt werden');
     expect(actionErrorMessage(undefined)).toContain('konnte nicht ausgeführt werden');
     expect(actionErrorMessage('')).toContain('konnte nicht ausgeführt werden');

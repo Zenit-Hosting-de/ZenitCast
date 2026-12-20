@@ -1,4 +1,6 @@
 import { TestBed } from '@angular/core/testing';
+import { of } from 'rxjs';
+import { ZDialog, ZToast } from 'zenit-ui';
 import { FETCH } from '../core/api-client';
 import { ConfigDocument } from '../core/models';
 import { fakeFetch, jsonResponse } from '../core/testing';
@@ -7,6 +9,7 @@ import {
   computeLineDiff,
   configDocMeta,
   diffStats,
+  parseJson,
 } from './settings-config';
 
 const NOW = '2026-12-07T09:00:00Z';
@@ -31,6 +34,29 @@ describe('SettingsConfig helpers', () => {
     expect(lines.some((l) => l.kind === 'remove' && l.text.includes('"a": 1'))).toBe(true);
     expect(lines.some((l) => l.kind === 'add' && l.text.includes('"a": 2'))).toBe(true);
     expect(lines.some((l) => l.kind === 'add' && l.text.includes('"c": "neu"'))).toBe(true);
+  });
+
+  it('formats JSON.parse syntax errors in German', () => {
+    expect(parseJson('{"a": }').error).toMatch(/^Kein gültiges JSON/);
+    const origParse = JSON.parse;
+    try {
+      JSON.parse = () => {
+        throw new SyntaxError('Unexpected token x at line 2 column 5');
+      };
+      expect(parseJson('x').error).toBe('Kein gültiges JSON (Zeile 2, Spalte 5).');
+      JSON.parse = () => {
+        throw new SyntaxError('Unexpected token x at position 12');
+      };
+      expect(parseJson('x').error).toBe('Kein gültiges JSON (Position 12).');
+      JSON.parse = () => {
+        throw new SyntaxError('bad');
+      };
+      expect(parseJson('x').error).toBe(
+        'Kein gültiges JSON. Prüfe Kommas, Anführungszeichen und Klammern.',
+      );
+    } finally {
+      JSON.parse = origParse;
+    }
   });
 });
 
@@ -535,5 +561,93 @@ describe('SettingsConfig', () => {
     expect((el.querySelector('#cfg-json') as HTMLTextAreaElement).value).toContain(
       '"llmLogRetentionDays": 180',
     );
+  });
+
+  it('disables controls while reloading and clears conflict on reset and restore', async () => {
+    let resolveReload!: (res: Response) => void;
+    const fake = fakeFetch({
+      'GET /api/config': () => jsonResponse([doc('general', 2, { llmLogRetentionDays: 90 })]),
+      'GET /api/config/general': () => new Promise<Response>((r) => (resolveReload = r)),
+      'GET /api/config/general/history': () =>
+        jsonResponse([
+          { key: 'general', version: 2, changedBy: 'admin', changedAt: NOW },
+          { key: 'general', version: 1, changedBy: 'admin', changedAt: NOW },
+        ]),
+      'GET /api/config/general/schema': () => jsonResponse({}),
+      'PUT /api/config/general': () =>
+        jsonResponse({ error: { code: 'conflict', message: 'Veraltet' } }, 409),
+      'POST /api/config/general/restore/1': () =>
+        jsonResponse(doc('general', 3, { llmLogRetentionDays: 60 })),
+    });
+    const toast = { success: vi.fn(), error: vi.fn() };
+    const zDialog = { confirm: vi.fn(() => of(true)) };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: FETCH, useValue: fake.fetch },
+        { provide: ZToast, useValue: toast },
+        { provide: ZDialog, useValue: zDialog },
+      ],
+    });
+    const fixture = TestBed.createComponent(SettingsConfig);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const ta = () => el.querySelector('#cfg-json') as HTMLTextAreaElement;
+    const btn = (label: string) =>
+      [...el.querySelectorAll('button')].find((b) =>
+        b.textContent?.trim().startsWith(label),
+      ) as HTMLButtonElement;
+
+    // Trigger conflict.
+    ta().value = '{"llmLogRetentionDays": 120}';
+    ta().dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    btn('Speichern').click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Das Dokument wurde inzwischen geändert');
+
+    // Start reload -> controls are disabled while reloading().
+    btn('Neu laden').click();
+    fixture.detectChanges();
+    expect(ta().disabled).toBe(true);
+    expect((el.querySelector('#cfg-comment') as HTMLInputElement).disabled).toBe(true);
+    expect(btn('Speichern').disabled).toBe(true);
+    expect(btn('Verwerfen').disabled).toBe(true);
+    expect(btn('Wiederherstellen').disabled).toBe(true);
+
+    resolveReload(jsonResponse(doc('general', 2, { llmLogRetentionDays: 95 })));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(ta().disabled).toBe(false);
+    });
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Das Dokument wurde inzwischen geändert');
+
+    // Trigger conflict again and verify Verwerfen clears conflict.
+    ta().value = '{"llmLogRetentionDays": 125}';
+    ta().dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    btn('Speichern').click();
+    await settle(fixture);
+    expect(el.textContent).toContain('Das Dokument wurde inzwischen geändert');
+    btn('Verwerfen').click();
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Das Dokument wurde inzwischen geändert');
+
+    // Seed conflict/problems/syntaxError via component signals and verify restore clears them.
+    const cmp = fixture.componentInstance as unknown as {
+      conflict: { set(v: boolean): void };
+      problems: { set(v: { path: string; message: string }[]): void };
+      syntaxError: { set(v: string): void };
+    };
+    cmp.conflict.set(true);
+    cmp.problems.set([{ path: 'a', message: 'bad' }]);
+    cmp.syntaxError.set('Kein gültiges JSON');
+    fixture.detectChanges();
+    btn('Wiederherstellen').click();
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Das Dokument wurde inzwischen geändert');
+    expect(el.textContent).not.toContain('Das Dokument ist nicht gültig');
+    expect(el.textContent).not.toContain('Kein gültiges JSON');
+    expect(el.querySelector('.cfg-status')?.textContent).toContain('Version 1 wiederhergestellt');
   });
 });

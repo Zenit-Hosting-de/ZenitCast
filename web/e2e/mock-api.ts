@@ -1546,7 +1546,7 @@ function sourceView(state: MockState, src: MockState['sources'][number]): Record
 }
 
 function contextActive(e: { validUntil?: string }): boolean {
-  return !e.validUntil || Date.parse(e.validUntil) > Date.now();
+  return !e.validUntil || Date.parse(e.validUntil) > Date.parse(NOW);
 }
 
 /**
@@ -1685,6 +1685,18 @@ function error(
 /** Installs the mock on the page and returns its live state for assertions. */
 export async function mockApi(page: Page, options: MockOptions = {}): Promise<MockState> {
   const state = initialState(options);
+  const seq = {
+    account: state.accounts.length,
+    source: state.sources.length,
+    event: state.events.length,
+    schedule: state.schedule.length,
+    media: state.media.length,
+    run: state.autopilotRuns.length,
+  };
+  const nextId = (kind: keyof typeof seq, prefix: string): string => {
+    seq[kind] += 1;
+    return `${prefix}-${seq[kind]}`;
+  };
 
   await page.routeWebSocket(/\/api\/ws\/sessions\//, (ws) => {
     ws.send(JSON.stringify({ type: 'output', text: 'Lade CLI herunter …\n' }));
@@ -1845,7 +1857,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         return error(route, 422, 'invalid', 'Diese Plattform wird per OAuth verbunden.');
       }
       const account = {
-        id: `acc-${state.accounts.length + 1}`,
+        id: nextId('account', 'acc'),
         platform: String(b['platform']),
         displayName: String(b['displayName'] || credentials['identifier']),
         settings: (b['settings'] ?? {}) as Record<string, unknown>,
@@ -1867,7 +1879,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         );
       }
       state.accounts.push({
-        id: `acc-${state.accounts.length + 1}`,
+        id: nextId('account', 'acc'),
         platform,
         displayName: String(b['displayName'] || platform),
         settings: (b['settings'] ?? {}) as Record<string, unknown>,
@@ -1880,7 +1892,15 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       return json(route, { ok: true, message: 'Verbindung funktioniert.' });
     }
     if ((m = path.match(/^\/accounts\/([^/]+)$/)) && method === 'DELETE') {
+      const removed = state.accounts.find((a) => a.id === m![1]);
       state.accounts = state.accounts.filter((a) => a.id !== m![1]);
+      if (removed?.platform === 'meta' && removed.settings['target'] === 'instagram') {
+        const pageId = removed.settings['pageId'];
+        const discoverPage = state.metaDiscoverPages.find((p) => p.pageId === pageId);
+        if (discoverPage) {
+          discoverPage.initiallyConnectedInstagram = false;
+        }
+      }
       return noContent(route);
     }
     if ((m = path.match(/^\/platforms\/([^/]+)\/oauth-client$/))) {
@@ -1894,7 +1914,9 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         state.oauthClients[platform] = {
           clientId: String(b['clientId']),
           clientSecret:
-            typeof b['clientSecret'] === 'string' ? b['clientSecret'] : cur.clientSecret,
+            typeof b['clientSecret'] === 'string' && b['clientSecret'] !== ''
+              ? b['clientSecret']
+              : cur.clientSecret,
         };
       }
       const c = state.oauthClients[platform] ?? cur;
@@ -1984,16 +2006,21 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       key === 'POST /sources' ||
       ((m = path.match(/^\/sources\/([^/]+)$/)) && method === 'PATCH')
     ) {
-      const config = (b['config'] ?? {}) as Record<string, unknown>;
-      const type =
-        method === 'POST' ? String(b['type']) : state.sources.find((x) => x.id === m![1])?.type;
+      const existing = method === 'PATCH' ? state.sources.find((x) => x.id === m![1]) : undefined;
+      if (method === 'PATCH' && !existing) {
+        return error(route, 404, 'not_found', 'Quelle nicht gefunden.');
+      }
       if (method === 'PATCH' && 'type' in b) {
         return error(route, 422, 'invalid', 'Der Typ lässt sich nicht ändern.');
       }
+      const config = (
+        'config' in b ? (b['config'] ?? {}) : (existing?.config ?? {})
+      ) as Record<string, unknown>;
+      const type = method === 'POST' ? String(b['type']) : existing!.type;
       if (type === 'status' && typeof config['url'] !== 'string') {
         return error(route, 422, 'invalid', 'Die Konfiguration ist ungültig: url fehlt.');
       }
-      const id = method === 'POST' ? `src-${state.sources.length + 1}` : m![1];
+      const id = method === 'POST' ? nextId('source', 'src') : m![1];
       const keyResult = resolveAccessKey(
         b,
         String(type),
@@ -2013,13 +2040,25 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       const source = {
         id,
         type: String(type),
-        name: String(b['name']),
+        name: 'name' in b ? String(b['name']) : (existing?.name ?? ''),
         config,
-        enabled: b['enabled'] !== false,
-        pollInterval: Number(b['pollInterval'] ?? 0),
-        autoGenerateIdeas: b['autoGenerateIdeas'] !== false,
-        autoApprove: b['autoApprove'] === true,
-        targetPlatforms: (b['targetPlatforms'] ?? []) as string[],
+        enabled: 'enabled' in b ? b['enabled'] !== false : (existing?.enabled ?? true),
+        pollInterval:
+          'pollInterval' in b ? Number(b['pollInterval'] ?? 0) : (existing?.pollInterval ?? 0),
+        autoGenerateIdeas:
+          'autoGenerateIdeas' in b
+            ? b['autoGenerateIdeas'] !== false
+            : (existing?.autoGenerateIdeas ?? true),
+        autoApprove:
+          'autoApprove' in b ? b['autoApprove'] === true : (existing?.autoApprove ?? false),
+        ...(existing?.defaultCampaignId !== undefined
+          ? { defaultCampaignId: existing.defaultCampaignId }
+          : {}),
+        targetPlatforms: ('targetPlatforms' in b
+          ? (b['targetPlatforms'] ?? [])
+          : (existing?.targetPlatforms ?? [])) as string[],
+        ...(existing?.lastPolledAt !== undefined ? { lastPolledAt: existing.lastPolledAt } : {}),
+        ...(existing?.lastError !== undefined ? { lastError: existing.lastError } : {}),
       };
       state.sources = [...state.sources.filter((x) => x.id !== source.id), source];
       return json(route, sourceView(state, source), method === 'POST' ? 201 : 200);
@@ -2097,7 +2136,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         draft.updatedAt = NOW;
         draft.updatedBy = state.user.username;
         state.events.push({
-          id: `ev-${state.events.length + 1}`,
+          id: nextId('event', 'ev'),
           draftId: draft.id,
           actor: state.user.username,
           action: 'approve',
@@ -2118,8 +2157,13 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       }
       const action = m[2];
       const event = (actionName: string, to: string, comment = '') => {
+        if (actionName === 'approve' || actionName === 'reject' || actionName === 'unschedule') {
+          draft.version += 1;
+          draft.updatedAt = NOW;
+          draft.updatedBy = state.user!.username;
+        }
         state.events.push({
-          id: `ev-${state.events.length + 1}`,
+          id: nextId('event', 'ev'),
           draftId: draft.id,
           actor: state.user!.username,
           action: actionName,
@@ -2329,7 +2373,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           status = 'PLANNED';
         }
         const entry = {
-          id: `sched-${state.schedule.length + 1}`,
+          id: nextId('schedule', 'sched'),
           draftId: draft.id,
           plannedAt,
           status,
@@ -2533,7 +2577,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       if (!isMuxOnly && !String(b['prompt'] ?? '').trim()) {
         return error(route, 422, 'invalid', 'Prompt darf nicht leer sein.');
       }
-      const id = `media-${state.media.length + 1}`;
+      const id = nextId('media', 'media');
       const asset = {
         id,
         draftId,
@@ -2577,9 +2621,9 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       if (!imagePrompt || !videoPrompt) {
         return error(route, 422, 'invalid', 'Bild-Prompt und Video-Prompt sind erforderlich.');
       }
-      const kfId = `media-${state.media.length + 1}`;
-      const vidId = `media-${state.media.length + 2}`;
-      const jobId = `job-flow-${state.media.length + 1}`;
+      const kfId = nextId('media', 'media');
+      const vidId = nextId('media', 'media');
+      const jobId = `job-flow-${seq.media}`;
       const keyframeAsset = {
         id: kfId,
         draftId,
@@ -2632,7 +2676,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     }
     if ((m = path.match(/^\/drafts\/([^/]+)\/media\/upload$/)) && method === 'POST') {
       const draftId = m[1];
-      const id = `media-${state.media.length + 1}`;
+      const id = nextId('media', 'media');
       const asset = {
         id,
         draftId,
@@ -3413,7 +3457,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       const mediaKind = String(b['mediaKind'] ?? 'auto');
       const topicHint = typeof b['topicHint'] === 'string' ? b['topicHint'].trim() : '';
       const run = {
-        id: `run-${state.autopilotRuns.length + 1}`,
+        id: nextId('run', 'run'),
         runDate: '2026-12-07',
         trigger: 'manual' as const,
         status: 'completed' as const,
@@ -3562,7 +3606,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           continue;
         }
         const account = {
-          id: `acc-${state.accounts.length + 1}`,
+          id: nextId('account', 'acc'),
           platform: 'discord',
           displayName: `${guildName || 'Discord'} · #${channelName || channelId}`,
           settings: {
@@ -3775,6 +3819,12 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       if (items.length < 1 || items.length > 50) {
         return error(route, 422, 'invalid', 'Wähle zwischen 1 und 50 Konten aus.');
       }
+      for (const item of items) {
+        const imageUrl = typeof item['imageUrl'] === 'string' ? item['imageUrl'].trim() : '';
+        if (imageUrl && !imageUrl.startsWith('https://')) {
+          return error(route, 422, 'invalid', 'Die Bild-URL muss mit https:// beginnen.');
+        }
+      }
       const created: MockState['accounts'] = [];
       const skipped: { pageId: string; target: string; reason: string }[] = [];
       for (const item of items) {
@@ -3786,9 +3836,6 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         if (target !== 'instagram' && target !== 'page') {
           skipped.push({ pageId, target, reason: 'Ungültiges Ziel.' });
           continue;
-        }
-        if (imageUrl && !imageUrl.startsWith('https://')) {
-          return error(route, 422, 'invalid', 'Die Bild-URL muss mit https:// beginnen.');
         }
         const page = state.metaDiscoverPages.find((p) => p.pageId === pageId);
         if (!page) {
@@ -3821,7 +3868,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             ? `${page.instagramName || page.pageName} (@${page.instagramUsername})`
             : page.pageName);
         const account = {
-          id: `acc-meta-${state.accounts.length + 1}`,
+          id: nextId('account', 'acc-meta'),
           platform: 'meta',
           displayName,
           settings: {

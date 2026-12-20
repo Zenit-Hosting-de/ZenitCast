@@ -149,7 +149,15 @@ export function actionErrorMessage(err: unknown): string {
     return clean || statusFallback(err.status);
   }
 
-  if (typeof DOMException !== 'undefined' && err instanceof DOMException && err.name === 'AbortError') {
+  if (
+    (typeof DOMException !== 'undefined' &&
+      err instanceof DOMException &&
+      err.name === 'AbortError') ||
+    (typeof err === 'object' &&
+      err !== null &&
+      'name' in err &&
+      (err as { name?: unknown }).name === 'AbortError')
+  ) {
     return 'Die Anfrage wurde abgebrochen.';
   }
 

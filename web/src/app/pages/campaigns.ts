@@ -100,7 +100,7 @@ function safeInteractions(m: ReportMetrics | undefined): number | null {
 
 type CampaignPhaseFilter = 'all' | 'running' | 'planned' | 'paused' | 'ended';
 
-const CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
+const CSV_FORMULA_PREFIX = /^\s*[=+\-@|]|^\s*[\t\r\n]/;
 
 /** Share of `part` in `total` clamped to 0…100; returns 0 for 0, null, NaN or Infinity. */
 function safeShareValue(part: number | null | undefined, total: number | null | undefined): number {
@@ -832,6 +832,17 @@ export const REPORT_PAGE = 50;
             @if (posts().length === 0 && r.byPlatform.length > 0) {
               <z-empty-state title="Keine veröffentlichten Posts in dieser Ansicht">
                 Für diese Seite der Kampagnenauswertung liegen keine veröffentlichten Posts vor.
+                @if (r.offset > 0) {
+                  <button
+                    zEmptyAction
+                    zBtn="secondary"
+                    size="sm"
+                    type="button"
+                    (click)="resetReportOffset()"
+                  >
+                    Zur ersten Seite
+                  </button>
+                }
               </z-empty-state>
             } @else if (posts().length > 0) {
               <z-table-container ariaLabel="Veröffentlichte Posts der Kampagne">
@@ -937,9 +948,10 @@ export class CampaignsPage {
   protected readonly exportStatus = signal('');
   protected readonly quickPhaseOptions: readonly ZSegmentOption[] = [
     { value: 'all', label: 'Alle' },
-    { value: 'running', label: 'Aktiv' },
+    { value: 'running', label: 'Läuft' },
     { value: 'planned', label: 'Geplant' },
-    { value: 'ended', label: 'Abgeschlossen' },
+    { value: 'paused', label: 'Pausiert' },
+    { value: 'ended', label: 'Beendet' },
   ];
   /** First post of the report page; the server returns REPORT_PAGE posts per page. */
   private readonly offset = signal(0);
@@ -1076,9 +1088,23 @@ export class CampaignsPage {
     const link = document.createElement('a');
     link.href = url;
     link.download = safeCsvFilename(c.slug);
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    this.exportStatus.set(`Bericht für ${c.name} als CSV exportiert.`);
+    try {
+      document.body.appendChild(link);
+      link.click();
+    } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    const partial = r.totalPosts > r.posts.length;
+    this.exportStatus.set(
+      partial
+        ? `Bericht für ${c.name} als CSV exportiert (${r.posts.length} von ${r.totalPosts} Posts in dieser Ansicht).`
+        : `Bericht für ${c.name} als CSV exportiert.`,
+    );
+  }
+
+  protected resetReportOffset(): void {
+    this.offset.set(0);
   }
 
   protected page(step: number): void {
@@ -1098,6 +1124,9 @@ export class CampaignsPage {
       .closed.subscribe((saved) => {
         if (saved) {
           this.toast.success(`Kampagne ${saved.name} gespeichert`);
+          if (this.selected()?.id === saved.id) {
+            this.selected.set(saved);
+          }
           this.campaigns.reload();
         }
       });

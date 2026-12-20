@@ -37,7 +37,7 @@ function subscribeClock(destroy: DestroyRef): void {
  */
 @Component({
   selector: 'app-time',
-  template: `@if (value()) {
+  template: `@if (valid()) {
       <time class="z-mono" [attr.datetime]="value()" [attr.title]="absolute()">{{ text() }}</time>
     } @else {
       –
@@ -47,9 +47,14 @@ export class Time {
   readonly value = input<string | null | undefined>();
   readonly withDate = input(false, { transform: booleanAttribute });
 
+  protected readonly valid = computed(() => {
+    const v = this.value();
+    return !!v && !Number.isNaN(Date.parse(v));
+  });
   protected readonly absolute = computed(() => formatDateTime(this.value()));
   protected readonly text = computed(() => {
-    const rel = formatRelative(this.value(), minute());
+    const now = new Date(Math.max(minute().getTime(), Date.now()));
+    const rel = formatRelative(this.value(), now);
     return this.withDate() ? `${rel} (${this.absolute()})` : rel;
   });
 

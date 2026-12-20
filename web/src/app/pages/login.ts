@@ -3,7 +3,7 @@ import { FormField, form, required, submit } from '@angular/forms/signals';
 import { Router } from '@angular/router';
 import { ZAlert, ZButton, ZField, ZInput, ZPageHeader, ZPanel } from 'zenit-ui';
 import { ApiError, errorMessage } from '../core/api-client';
-import { Session } from '../core/session';
+import { Session, safeReturnUrl } from '../core/session';
 import { fieldError } from '../shared/forms';
 
 /** Login with username and password. */
@@ -66,10 +66,7 @@ export class LoginPage {
       try {
         const { username, password } = this.model();
         await this.session.login(username, password);
-        const target = this.returnUrl();
-        await this.router.navigateByUrl(
-          target && target.startsWith('/') && !target.startsWith('//') ? target : '/',
-        );
+        await this.router.navigateByUrl(safeReturnUrl(this.returnUrl()));
       } catch (err) {
         this.error.set(
           err instanceof ApiError && err.status === 401

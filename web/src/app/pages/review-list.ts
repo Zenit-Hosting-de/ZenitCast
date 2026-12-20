@@ -1,4 +1,14 @@
-import { Component, ElementRef, computed, inject, linkedSignal, resource, signal, viewChild } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  linkedSignal,
+  resource,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ZAlert,
@@ -470,6 +480,7 @@ interface BulkFeedback {
                     zBtn="secondary"
                     type="button"
                     [loading]="drafts.isLoading()"
+                    [disabled]="bulkApproving()"
                     (click)="showMore()"
                   >
                     Weitere Entwürfe anzeigen
@@ -555,6 +566,36 @@ export class ReviewListPage {
   protected readonly items = computed(() =>
     this.drafts.hasValue() ? this.drafts.value().items : [],
   );
+
+  constructor() {
+    effect(() => {
+      if (
+        !this.drafts.hasValue() ||
+        this.drafts.isLoading() ||
+        this.drafts.error() ||
+        this.bulkApproving()
+      ) {
+        return;
+      }
+      const loadedIds = new Set(this.items().map((d) => d.id));
+      const current = this.selectedIds();
+      if (current.size === 0) {
+        return;
+      }
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of current) {
+        if (loadedIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.selectedIds.set(next);
+      }
+    });
+  }
   protected readonly filteredItems = computed(() => {
     const list = this.items();
     const term = this.trimmedQuery().toLowerCase();
@@ -677,20 +718,45 @@ export class ReviewListPage {
     if (this.bulkApproving() || !this.canBulkApprove() || !this.canSubmitBulk()) {
       return;
     }
+    const startStatus = this.status();
+    const startPlatform = this.platform();
     const ids = this.selectedVisibleIds();
     const snapshot = new Map(this.items().map((d) => [d.id, d]));
+    const versions: Record<string, number> = {};
+    for (const id of ids) {
+      const draft = snapshot.get(id);
+      if (draft !== undefined) {
+        versions[id] = draft.version;
+      }
+    }
     this.bulkApproving.set(true);
     this.bulkFeedback.set(null);
     try {
-      const res = await this.api.bulkApproveDrafts(ids);
+      const res = await this.api.bulkApproveDrafts(ids, versions);
+      if (this.status() !== startStatus || this.platform() !== startPlatform) {
+        return;
+      }
       const approved = res.approved ?? [];
       const failed = res.failed ?? [];
+      const failedIds = new Set(failed.map((f) => f.id));
+      const approvedIds = new Set(approved);
+      this.selectedIds.update((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) {
+          if (!failedIds.has(id)) {
+            next.delete(id);
+          }
+        }
+        for (const id of approvedIds) {
+          next.delete(id);
+        }
+        return next;
+      });
       if (failed.length === 0) {
         const message =
           approved.length === 1
             ? '1 Entwurf freigegeben.'
             : `${approved.length} Entwürfe freigegeben.`;
-        this.selectedIds.set(new Set());
         this.bulkFeedback.set({
           status: 'success',
           title: 'Sammelfreigabe abgeschlossen',
@@ -711,7 +777,6 @@ export class ReviewListPage {
           label: this.formatDraftLabel(f.id, snapshot),
           message: sanitizeErrorText(f.message) || f.code || 'Freigabe fehlgeschlagen.',
         }));
-        this.selectedIds.set(new Set(failed.map((f) => f.id)));
         this.bulkFeedback.set({
           status: approved.length > 0 ? 'warning' : 'danger',
           title:
@@ -725,6 +790,9 @@ export class ReviewListPage {
       }
       this.drafts.reload();
     } catch (err) {
+      if (this.status() !== startStatus || this.platform() !== startPlatform) {
+        return;
+      }
       const message = actionErrorMessage(err);
       this.bulkFeedback.set({
         status: 'danger',
@@ -771,7 +839,7 @@ export class ReviewListPage {
     this.query.set('');
   }
   protected showMore(): void {
-    if (this.drafts.isLoading() || this.limit() >= this.maxLimit) {
+    if (this.bulkApproving() || this.drafts.isLoading() || this.limit() >= this.maxLimit) {
       return;
     }
     this.limit.update((l) => Math.min(l + this.pageSize, this.maxLimit));
