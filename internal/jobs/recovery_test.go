@@ -88,7 +88,7 @@ func TestRecoverLostJobs(t *testing.T) {
 
 	// When resubmit fails (e.g. corrupt stored request JSON), the resubmit
 	// claim key is released so the failure does not suppress retries for TTL.
-	bad := &domain.LLMJob{Task: "drafts", Status: domain.JobQueued, Strategy: "primary-fallback", Request: json.RawMessage(`{bad`), CreatedAt: old}
+	bad := &domain.LLMJob{Task: "drafts", Status: domain.JobQueued, Strategy: "primary-fallback", Request: json.RawMessage(`"not-an-object"`), CreatedAt: old}
 	if err := st.CreateLLMJob(ctx, bad); err != nil {
 		t.Fatal(err)
 	}

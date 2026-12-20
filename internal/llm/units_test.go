@@ -24,6 +24,7 @@ func TestExtractJSON(t *testing.T) {
 		`{"outer": broken {"nested":true}`:                           `{"nested":true}`,
 		`{"outer": broken, "inner": {"nested":true}}`:                `{"nested":true}`,
 		`{"outer": [1, {"nested":true}]`:                             `{"nested":true}`,
+		`{"outer": broken, "inner": {"a": {"b": [1, {}]}}}`:          `{"a":{"b":[1,{}]}}`,
 	}
 	for in, want := range cases {
 		got, err := ExtractJSON(in)

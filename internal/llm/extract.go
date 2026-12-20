@@ -47,23 +47,25 @@ func compact(s string) json.RawMessage {
 	return b.Bytes()
 }
 
-const maxObjectFallbackDepth = 16
+type objNode struct {
+	start    int
+	end      int
+	parent   int
+	hasChild bool
+}
 
 // firstObject scans for the first balanced {...} that is valid JSON in a
 // single O(n) pass using a brace stack aware of JSON strings and escapes.
-// When an outer frame fails json.Valid or remains unclosed at EOF, it falls
-// back (with a bounded depth) to scanning inside that frame for a valid nested
-// object.
+// When an outer frame fails json.Valid or remains unclosed at EOF, it picks
+// the highest valid nested object from the already-recorded brace tree
+// without re-scanning the input.
 func firstObject(s string) (json.RawMessage, bool) {
-	return firstObjectAt(s, 0)
-}
-
-func firstObjectAt(s string, depth int) (json.RawMessage, bool) {
 	type frame struct {
-		kind  byte
-		start int
+		kind    byte
+		nodeIdx int // index in nodes for '{', or enclosing '{' index (or -1) for '['
 	}
 	var stack []frame
+	var nodes []objNode
 	inStr, esc := false, false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -92,40 +94,82 @@ func firstObjectAt(s string, depth int) (json.RawMessage, bool) {
 				i++
 				continue
 			}
-			stack = append(stack, frame{kind: '{', start: i})
+			nodes = nodes[:0]
+			nodes = append(nodes, objNode{start: i, parent: -1})
+			stack = append(stack, frame{kind: '{', nodeIdx: 0})
 			continue
 		}
 		switch c {
 		case '"':
 			inStr = true
-		case '{', '[':
-			stack = append(stack, frame{kind: c, start: i})
+		case '{':
+			parent := stack[len(stack)-1].nodeIdx
+			idx := len(nodes)
+			nodes = append(nodes, objNode{start: i, parent: parent})
+			stack = append(stack, frame{kind: '{', nodeIdx: idx})
+		case '[':
+			stack = append(stack, frame{kind: '[', nodeIdx: stack[len(stack)-1].nodeIdx})
 		case '}', ']':
 			top := stack[len(stack)-1]
 			if (top.kind == '{' && c != '}') || (top.kind == '[' && c != ']') {
+				if obj, ok := bestValidNested(s, nodes); ok {
+					return obj, true
+				}
+				nodes = nodes[:0]
 				stack = stack[:0]
 				continue
 			}
 			stack = stack[:len(stack)-1]
-			if len(stack) == 0 && top.kind == '{' {
-				cand := s[top.start : i+1]
-				if json.Valid([]byte(cand)) {
-					return compact(cand), true
+			if top.kind == '{' {
+				nodes[top.nodeIdx].end = i + 1
+				if p := nodes[top.nodeIdx].parent; p >= 0 {
+					nodes[p].hasChild = true
 				}
-				if depth < maxObjectFallbackDepth {
-					if inner := s[top.start+1 : i]; strings.IndexByte(inner, '{') >= 0 && strings.IndexByte(inner, '}') >= 0 {
-						if obj, ok := firstObjectAt(inner, depth+1); ok {
-							return obj, true
-						}
+				if len(stack) == 0 {
+					cand := s[nodes[top.nodeIdx].start : i+1]
+					if json.Valid([]byte(cand)) {
+						return compact(cand), true
 					}
+					if obj, ok := bestValidNested(s, nodes); ok {
+						return obj, true
+					}
+					nodes = nodes[:0]
 				}
 			}
 		}
 	}
-	if depth < maxObjectFallbackDepth && len(stack) > 0 {
-		if inner := s[stack[0].start+1:]; strings.IndexByte(inner, '{') >= 0 && strings.IndexByte(inner, '}') >= 0 {
-			return firstObjectAt(inner, depth+1)
+	return bestValidNested(s, nodes)
+}
+
+func bestValidNested(s string, nodes []objNode) (json.RawMessage, bool) {
+	// nodes is indexed in opening order; iterate over closed leaf objects first
+	// (disjoint substrings, total bytes <= len(s)), then binary-search the
+	// first valid leaf's ancestor chain for the highest valid enclosing object.
+	for i := range nodes {
+		if nodes[i].end == 0 || nodes[i].hasChild {
+			continue
 		}
+		if !json.Valid([]byte(s[nodes[i].start:nodes[i].end])) {
+			continue
+		}
+		chain := []int{i}
+		for p := nodes[i].parent; p >= 0; p = nodes[p].parent {
+			if nodes[p].end > 0 {
+				chain = append(chain, p)
+			}
+		}
+		lo, hi := 0, len(chain)-1
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			n := nodes[chain[mid]]
+			if json.Valid([]byte(s[n.start:n.end])) {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		best := nodes[chain[lo]]
+		return compact(s[best.start:best.end]), true
 	}
 	return nil, false
 }

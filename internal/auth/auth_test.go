@@ -637,7 +637,7 @@ func TestLoginRehashAndArgonBusyFallback(t *testing.T) {
 
 	// Upgrade service params so Login triggers a password rehash.
 	s.argon = cheap
-	gotUser, ns, err := s.Login(ctx, "admin", "secret-passphrase-123", client)
+	gotUser, ns, err := s.Login(ctx, "admin", "supersecret1", client)
 	if err != nil {
 		t.Fatalf("login with rehash: %v", err)
 	}

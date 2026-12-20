@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/publish"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/review"
@@ -105,6 +103,18 @@ func TestRateLimitGateHoldsOtherEntriesOfAccount(t *testing.T) {
 	}
 }
 
+type hookConnector struct {
+	publish.Connector
+	beforePublish func(context.Context)
+}
+
+func (h hookConnector) Publish(ctx context.Context, acc publish.Account, c publish.PostContent, key string) (publish.PublishResult, error) {
+	if h.beforePublish != nil {
+		h.beforePublish(ctx)
+	}
+	return h.Connector.Publish(ctx, acc, c, key)
+}
+
 // A shorter rate-limit response must not shorten an existing gate, while a
 // longer one must extend it monotonically.
 func TestRateLimitGateIsMonotonic(t *testing.T) {
@@ -137,18 +147,21 @@ func TestRateLimitGateIsMonotonic(t *testing.T) {
 		t.Fatalf("gateBefore = %d, want %d", gateBefore, longGate.Unix())
 	}
 
-	// Simulate another worker already having recorded a longer (3h) gate before
-	// this call's shorter (10m) 429 is stored: the gate must stay at 3h.
+	// Simulate another worker already having recorded a longer (3h) gate after
+	// this call's pre-check passed and right before its shorter (10m) 429 is
+	// stored: the gate must stay at 3h.
 	e.conn.Errors = []error{rateLimited(10 * time.Minute)}
 	d2 := e.approvedDraft()
 	longer := e.clock.Now().Add(3 * time.Hour)
 	s2 := e.service(func(c *schedule.Config) {
 		c.Workers = 1
-		c.Accounts = schedule.AccountResolverFunc(func(rctx context.Context, p string, _ *uuid.UUID) (publish.Account, error) {
-			if err := e.rdb.Set(rctx, key, longer.Unix(), 4*time.Hour).Err(); err != nil {
-				t.Errorf("set longer gate: %v", err)
-			}
-			return publish.Account{ID: e.account.ID, Platform: p, DisplayName: "Test", Credentials: []byte(`{}`)}, nil
+		c.Registry = publish.NewRegistry(hookConnector{
+			Connector: e.conn,
+			beforePublish: func(rctx context.Context) {
+				if err := e.rdb.Set(rctx, key, longer.Unix(), 4*time.Hour).Err(); err != nil {
+					t.Errorf("set longer gate: %v", err)
+				}
+			},
 		})
 	})
 	// Clear gate first so s2 passes the pre-check and hits the connector.
@@ -158,7 +171,11 @@ func TestRateLimitGateIsMonotonic(t *testing.T) {
 	if _, err := s2.Schedule(ctx, d2.ID, schedule.Request{PlannedAt: &at}, "rita"); err != nil {
 		t.Fatal(err)
 	}
+	callsBefore := len(e.conn.Calls())
 	mustTick(t, s2)
+	if got := len(e.conn.Calls()); got != callsBefore+1 {
+		t.Fatalf("s2 publish calls = %d, want %d", got, callsBefore+1)
+	}
 	gateAfter, err := e.rdb.Get(ctx, key).Int64()
 	if err != nil {
 		t.Fatalf("reading gate after shorter 429: %v", err)
@@ -173,11 +190,13 @@ func TestRateLimitGateIsMonotonic(t *testing.T) {
 	wantExtended := e.clock.Now().Add(5 * time.Hour)
 	s3 := e.service(func(c *schedule.Config) {
 		c.Workers = 1
-		c.Accounts = schedule.AccountResolverFunc(func(rctx context.Context, p string, _ *uuid.UUID) (publish.Account, error) {
-			if err := e.rdb.Set(rctx, key, longer.Unix(), 4*time.Hour).Err(); err != nil {
-				t.Errorf("set existing gate: %v", err)
-			}
-			return publish.Account{ID: e.account.ID, Platform: p, DisplayName: "Test", Credentials: []byte(`{}`)}, nil
+		c.Registry = publish.NewRegistry(hookConnector{
+			Connector: e.conn,
+			beforePublish: func(rctx context.Context) {
+				if err := e.rdb.Set(rctx, key, longer.Unix(), 4*time.Hour).Err(); err != nil {
+					t.Errorf("set existing gate: %v", err)
+				}
+			},
 		})
 	})
 	if err := e.rdb.Del(ctx, key).Err(); err != nil {
@@ -186,7 +205,11 @@ func TestRateLimitGateIsMonotonic(t *testing.T) {
 	if _, err := s3.Schedule(ctx, d3.ID, schedule.Request{PlannedAt: &at}, "rita"); err != nil {
 		t.Fatal(err)
 	}
+	callsBefore = len(e.conn.Calls())
 	mustTick(t, s3)
+	if got := len(e.conn.Calls()); got != callsBefore+1 {
+		t.Fatalf("s3 publish calls = %d, want %d", got, callsBefore+1)
+	}
 	gateExtended, err := e.rdb.Get(ctx, key).Int64()
 	if err != nil {
 		t.Fatalf("reading gate after longer 429: %v", err)
