@@ -27,13 +27,21 @@ import (
 )
 
 type fakeBrandStyleService struct {
-	mu       sync.Mutex
-	accounts []domain.StyleImportAccount
-	profile  domain.BrandStyleProfile
-	err      error
-	listErr  error
-	lastReq  brandstyle.ImportRequest
-	imports  int
+	mu             sync.Mutex
+	accounts       []domain.StyleImportAccount
+	profile        domain.BrandStyleProfile
+	err            error
+	listErr        error
+	lastReq        brandstyle.ImportRequest
+	imports        int
+	visionReady    bool
+	visionProvider string
+}
+
+func (f *fakeBrandStyleService) VisionStatus(context.Context) (bool, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.visionReady, f.visionProvider
 }
 
 func (f *fakeBrandStyleService) ListEligibleAccounts(context.Context) ([]domain.StyleImportAccount, error) {
@@ -537,5 +545,117 @@ func TestStylePreviewVsPersistAndMediaSettings(t *testing.T) {
 
 	if len(aud.entries) < 3 {
 		t.Fatalf("expected audit entries for style import, style update, and settings reset, got %d", len(aud.entries))
+	}
+}
+
+func TestStyleImportVisionAndV2Fields(t *testing.T) {
+	style := &fakeBrandStyleService{
+		visionReady:    true,
+		visionProvider: "gemini",
+		profile: domain.BrandStyleProfile{
+			SourcePlatform:       "meta",
+			SourceHandle:         "@brand2",
+			SampleCount:          10,
+			AnalyzedImages:       8,
+			VisionAnalyzedImages: 6,
+			VisionProvider:       "gemini",
+			VisualStyle:          "Editorial Studio",
+			ColorPalette:         []string{"#111827", "#F59E0B"},
+			ColorRoles: &domain.BrandColorRoles{
+				Background: "#FFFFFF",
+				Surface:    "#F3F4F6",
+				Accent:     "#F59E0B",
+				Text:       "#111827",
+			},
+			LayoutPattern:    "Zentriertes Hero-Motiv mit großzügigem Weißraum",
+			ImagePromptGuide: "Natural studio light, clean background, minimal props",
+			VideoPromptGuide: "Slow dolly-in, warm grading, crisp cuts",
+			VisualElements:   []string{"Serif-Logo", "Warmes Papier-Texture"},
+			ImageCount:       5,
+			VideoCount:       3,
+			CarouselCount:    2,
+			ImportedAt:       time.Now().UTC().Truncate(time.Second),
+		},
+	}
+	s, cfg, aud := newStudioSettingsEnv(t, style, nil, nil)
+
+	// 1. GET /api/media/style exposes visionReady and visionProvider.
+	rec := httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("GET", "/api/media/style", nil, domain.RoleReviewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET style = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var state domain.BrandStyleState
+	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil {
+		t.Fatalf("decode styleState: %v", err)
+	}
+	if !state.VisionReady || state.VisionProvider != "gemini" {
+		t.Fatalf("unexpected vision state: ready=%v provider=%q", state.VisionReady, state.VisionProvider)
+	}
+
+	// 2. POST /api/media/style/import forwards useVision: false and useVision: true.
+	for _, want := range []bool{false, true} {
+		body, _ := json.Marshal(map[string]any{
+			"manualCaptions": []string{"Test #brand"},
+			"useVision":      want,
+		})
+		r := httptest.NewRecorder()
+		s.mux.ServeHTTP(r, reqWithRole("POST", "/api/media/style/import", strings.NewReader(string(body)), domain.RoleEditor))
+		if r.Code != http.StatusOK {
+			t.Fatalf("POST import useVision=%v = %d %s, want 200", want, r.Code, r.Body.String())
+		}
+		style.mu.Lock()
+		got := style.lastReq.UseVision
+		style.mu.Unlock()
+		if got == nil || *got != want {
+			t.Fatalf("forwarded UseVision = %v, want %v", got, want)
+		}
+	}
+
+	// Audit log includes visionAnalyzedImages and visionProvider.
+	if len(aud.entries) < 2 {
+		t.Fatalf("expected >= 2 audit entries, got %d", len(aud.entries))
+	}
+	var details map[string]any
+	if err := json.Unmarshal(aud.entries[0].Details, &details); err != nil {
+		t.Fatalf("decode audit details: %v", err)
+	}
+	if details["visionAnalyzedImages"] != float64(6) || details["visionProvider"] != "gemini" {
+		t.Fatalf("unexpected vision audit metadata: %+v", details)
+	}
+
+	// 3. PUT /api/media/style persists and echoes back new 2.0 fields.
+	putBody, _ := json.Marshal(map[string]any{
+		"profile": style.profile,
+	})
+	rec = httptest.NewRecorder()
+	s.mux.ServeHTTP(rec, reqWithRole("PUT", "/api/media/style", strings.NewReader(string(putBody)), domain.RoleAdmin))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT style = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var putResp struct {
+		Profile domain.BrandStyleProfile `json:"profile"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &putResp); err != nil {
+		t.Fatalf("decode putResp: %v", err)
+	}
+	got := putResp.Profile
+	if got.ColorRoles == nil || got.ColorRoles.Background != "#FFFFFF" || got.ColorRoles.Surface != "#F3F4F6" || got.ColorRoles.Accent != "#F59E0B" || got.ColorRoles.Text != "#111827" {
+		t.Fatalf("colorRoles mismatch: %+v", got.ColorRoles)
+	}
+	if got.LayoutPattern != style.profile.LayoutPattern ||
+		got.ImagePromptGuide != style.profile.ImagePromptGuide ||
+		got.VideoPromptGuide != style.profile.VideoPromptGuide ||
+		len(got.VisualElements) != 2 ||
+		got.ImageCount != 5 ||
+		got.VideoCount != 3 ||
+		got.CarouselCount != 2 ||
+		got.VisionProvider != "gemini" {
+		t.Fatalf("v2 fields not echoed back: %+v", got)
+	}
+
+	saved := cfg.Media().BrandStyle
+	if saved == nil || saved.LayoutPattern != style.profile.LayoutPattern || saved.VisionProvider != "gemini" || saved.ImageCount != 5 {
+		t.Fatalf("v2 fields not persisted: %+v", saved)
 	}
 }

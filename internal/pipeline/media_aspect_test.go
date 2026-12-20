@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -54,5 +55,133 @@ func TestBuildMediaPromptTextSanitizesAspectRatio(t *testing.T) {
 	}
 	if !strings.Contains(prompt, "16:9") {
 		t.Fatalf("fallback aspect ratio 16:9 missing from prompt:\n%s", prompt)
+	}
+}
+
+func fullTestBrandStyleProfile(t *testing.T) *domain.BrandStyleProfile {
+	t.Helper()
+	raw := `{
+		"visualStyle": "Minimalist Editorial",
+		"imagePromptGuide": "Clean studio lighting with bold typography cards",
+		"videoPromptGuide": "Smooth vertical pan with kinetic captions",
+		"videoStyle": "Fast-cut 9:16 reels with subtle zoom",
+		"layoutPattern": "Centered card with generous whitespace",
+		"graphicStyle": "Flat vector accents and thin borders",
+		"typographyStyle": "Bold geometric sans-serif headlines",
+		"textOverlayStyle": "Top-aligned white headline on dark scrim",
+		"backgroundStyle": "Deep slate gradient with soft grain",
+		"colorRoles": {
+			"background": "#0f172a",
+			"surface": "#1e293b",
+			"accent": "#38bdf8",
+			"text": "#f8fafc"
+		},
+		"visualElements": ["thin divider line", "corner badge"],
+		"colorPalette": ["#0f172a", "#38bdf8"],
+		"lightingMood": "Soft diffused studio light",
+		"composition": "Rule of thirds with clear focal point",
+		"doRules": ["Keep margins generous", "Use high contrast"],
+		"dontRules": ["Avoid cluttered collages", "No neon glows"]
+	}`
+	var bs domain.BrandStyleProfile
+	if err := json.Unmarshal([]byte(raw), &bs); err != nil {
+		t.Fatalf("unmarshal test BrandStyleProfile: %v", err)
+	}
+	return &bs
+}
+
+func TestMergeBrandStyleVisualImage(t *testing.T) {
+	bs := fullTestBrandStyleProfile(t)
+	got := mergeBrandStyleVisual("", bs, domain.MediaKindImage)
+
+	want := []string{
+		"Minimalist Editorial",
+		"Bild-Prompt-Leitfaden: Clean studio lighting with bold typography cards",
+		"Layout & Bildaufbau: Centered card with generous whitespace",
+		"Grafikstil: Flat vector accents and thin borders",
+		"Typografie: Bold geometric sans-serif headlines",
+		"Text-Overlays: Top-aligned white headline on dark scrim",
+		"Hintergrund: Deep slate gradient with soft grain",
+		"Farbrollen: Hintergrund=#0f172a, Fläche=#1e293b, Akzent=#38bdf8, Text=#f8fafc",
+		"Wiederkehrende Elemente: thin divider line, corner badge",
+		"Farbpalette: #0f172a, #38bdf8",
+		"Licht & Stimmung: Soft diffused studio light",
+		"Bildaufbau: Rule of thirds with clear focal point",
+		"Do: Keep margins generous; Use high contrast",
+		"Don't: Avoid cluttered collages; No neon glows",
+	}
+	for _, sub := range want {
+		if !strings.Contains(got, sub) {
+			t.Errorf("image style missing %q in:\n%s", sub, got)
+		}
+	}
+	for _, unwanted := range []string{
+		"Video-Prompt-Leitfaden:",
+		"Video-/Reel-Stil:",
+		"Smooth vertical pan",
+		"Fast-cut 9:16 reels",
+	} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("image style unexpectedly contained %q in:\n%s", unwanted, got)
+		}
+	}
+}
+
+func TestMergeBrandStyleVisualVideo(t *testing.T) {
+	bs := fullTestBrandStyleProfile(t)
+	got := mergeBrandStyleVisual("", bs, domain.MediaKindVideo)
+
+	for _, sub := range []string{
+		"Video-Prompt-Leitfaden: Smooth vertical pan with kinetic captions",
+		"Video-/Reel-Stil: Fast-cut 9:16 reels with subtle zoom",
+		"Layout & Bildaufbau: Centered card with generous whitespace",
+		"Farbrollen: Hintergrund=#0f172a, Fläche=#1e293b, Akzent=#38bdf8, Text=#f8fafc",
+	} {
+		if !strings.Contains(got, sub) {
+			t.Errorf("video style missing %q in:\n%s", sub, got)
+		}
+	}
+	for _, unwanted := range []string{
+		"Bild-Prompt-Leitfaden:",
+		"Clean studio lighting with bold typography cards",
+	} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("video style unexpectedly contained %q in:\n%s", unwanted, got)
+		}
+	}
+}
+
+func TestMergeBrandStyleVisualDeduplicatesVisualStyle(t *testing.T) {
+	bs := &domain.BrandStyleProfile{
+		VisualStyle:  "Minimalist Editorial",
+		GraphicStyle: "Clean lines",
+	}
+	got := mergeBrandStyleVisual("Brand uses minimalist editorial tone", bs, domain.MediaKindImage)
+
+	if count := strings.Count(strings.ToLower(got), "minimalist editorial"); count != 1 {
+		t.Errorf("expected visualStyle once, got %d in:\n%s", count, got)
+	}
+	if !strings.Contains(got, "Grafikstil: Clean lines") {
+		t.Errorf("expected GraphicStyle in:\n%s", got)
+	}
+}
+
+func TestMergeBrandStyleVisualEmptyAndNilColorRoles(t *testing.T) {
+	bs := &domain.BrandStyleProfile{
+		VisualStyle:  "Clean tech",
+		ColorPalette: []string{"  ", ""},
+		DoRules:      []string{""},
+		DontRules:    nil,
+	}
+	got := mergeBrandStyleVisual("", bs, domain.MediaKindImage)
+	if got != "Clean tech" {
+		t.Fatalf("got %q, want %q", got, "Clean tech")
+	}
+
+	if got := mergeBrandStyleVisual("  Base only  ", nil, domain.MediaKindImage); got != "Base only" {
+		t.Fatalf("nil profile got %q, want %q", got, "Base only")
+	}
+	if got := mergeBrandStyleVisual("", &domain.BrandStyleProfile{}, domain.MediaKindImage); got != "" {
+		t.Fatalf("empty profile got %q, want empty string", got)
 	}
 }

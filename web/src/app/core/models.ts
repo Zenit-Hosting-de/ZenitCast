@@ -1014,6 +1014,14 @@ export interface GoogleFlowResult {
   jobId: string;
 }
 
+/** Semantic color roles extracted from brand visuals. */
+export interface BrandColorRoles {
+  background?: string;
+  surface?: string;
+  accent?: string;
+  text?: string;
+}
+
 /** One analyzed post sample returned by the brand style importer. */
 export interface BrandStyleSample {
   id: string;
@@ -1023,6 +1031,9 @@ export interface BrandStyleSample {
   likes?: number;
   comments?: number;
   timestamp?: string;
+  aspectRatio?: string;
+  isReel?: boolean;
+  slideCount?: number;
 }
 
 /** Extracted or edited brand visual & editorial style profile. */
@@ -1036,6 +1047,21 @@ export interface BrandStyleProfile {
   colorPalette: string[];
   lightingMood?: string;
   composition?: string;
+  layoutPattern?: string;
+  graphicStyle?: string;
+  typographyStyle?: string;
+  textOverlayStyle?: string;
+  backgroundStyle?: string;
+  videoStyle?: string;
+  visualElements?: string[];
+  colorRoles?: BrandColorRoles;
+  imagePromptGuide?: string;
+  videoPromptGuide?: string;
+  visionAnalyzedImages?: number;
+  visionProvider?: string;
+  imageCount?: number;
+  videoCount?: number;
+  carouselCount?: number;
   preferredAspectRatio?: string;
   preferredMediaKind?: string;
   tone?: string;
@@ -1065,6 +1091,8 @@ export interface BrandStyleState {
   profile?: BrandStyleProfile;
   brandVisualStyle: string;
   accounts: StyleImportAccount[];
+  visionReady?: boolean;
+  visionProvider?: string;
 }
 
 export type SetupGuideStepStatus = 'ready' | 'action_needed' | 'optional';
@@ -1192,6 +1220,7 @@ export interface StyleImportRequest {
   limit?: number;
   manualCaptions?: string[];
   styleNotes?: string;
+  useVision?: boolean;
 }
 
 export interface SaveStyleRequest {

@@ -21,12 +21,19 @@ test('Stil & Autonomie: ADMIN checks readiness, imports Instagram style, loads o
   const stylePanel = page.getByRole('tabpanel', { name: 'Stil-Import (Instagram & Konten)' });
   await expect(stylePanel.getByText('Zenit Hosting Instagram')).toBeVisible();
   await expect(stylePanel.getByText('@zenit.hosting', { exact: true })).toBeVisible();
+  await expect(stylePanel.getByText('Vision-KI bereit (Gemini)')).toBeVisible();
   await stylePanel.getByRole('button', { name: 'Stil aus Konto analysieren' }).click();
   await expect(
     page.getByText('Markenstil analysiert. Prüfe die Vorschau und speichere sie.'),
   ).toBeVisible();
   await expect(stylePanel.getByText('Vorschau (noch nicht gespeichert)')).toBeVisible();
-  await expect(stylePanel.getByText('#0F172A', { exact: true })).toBeVisible();
+  await expect(stylePanel.getByText('#0F172A', { exact: true }).first()).toBeVisible();
+  await expect(stylePanel.getByText('Farbrollen')).toBeVisible();
+  await expect(stylePanel.getByText('Bildaufbau & Layout')).toBeVisible();
+  await expect(stylePanel.getByText('Bild-Prompt-Leitfaden (Nano Banana)')).toBeVisible();
+  await expect(stylePanel.getByText('Video-Prompt-Leitfaden (Veo 3.1)')).toBeVisible();
+  await expect(stylePanel.getByText('Reel', { exact: true })).toBeVisible();
+  await expect(stylePanel.getByText('4 Slides', { exact: true })).toBeVisible();
 
   const updatedVisualStyle =
     'Aufgeräumter Tech-Editorial-Stil mit Tiefblau (#0F172A), klaren Flächen und Cyan-Akzenten.';

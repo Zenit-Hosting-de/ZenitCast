@@ -386,3 +386,205 @@ func TestAnalyze_DecompressionBombAndURLSanitization(t *testing.T) {
 		}
 	}
 }
+
+func makeDarkTechCardPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	bg := color.RGBA{R: 15, G: 23, B: 42, A: 255}       // #0F172A dark slate border
+	surface := color.RGBA{R: 38, G: 48, B: 68, A: 255}  // neutral elevated card
+	accent := color.RGBA{R: 14, G: 165, B: 233, A: 255} // saturated cyan accent
+	white := color.RGBA{R: 248, G: 250, B: 252, A: 255}
+
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := bg
+			if x >= w/6 && x < w*5/6 && y >= h/4 && y < h*3/4 {
+				c = surface
+			}
+			// Centered high-contrast horizontal stripe band simulating headline/UI bars.
+			if x >= w/4 && x < w*3/4 && y >= h*4/10 && y < h*5/10 {
+				if (x/8)%2 == 0 {
+					c = white
+				} else {
+					c = bg
+				}
+			}
+			// Saturated accent badge inside the card.
+			if x >= w/4 && x < w*3/4 && y >= h*58/100 && y < h*68/100 {
+				c = accent
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode dark tech card png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func makeBrightTexturedPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			// Deterministic pseudo-noise across a bright palette so flat ratio is low
+			// and active color bucket count is high (photographic/detailed).
+			seed := uint32(x*73856093) ^ uint32(y*19349663)
+			r := uint8(170 + (seed % 75))
+			g := uint8(165 + ((seed >> 5) % 80))
+			b := uint8(160 + ((seed >> 11) % 85))
+			if x < w/10 || x >= w*9/10 || y < h/10 || y >= h*9/10 {
+				// Keep outer border clearly bright neutral.
+				r, g, b = 240, 240, 238
+			}
+			img.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode bright textured png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestAnalyzeLayout_DarkTechUICard(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	posts := []FetchedPost{
+		{
+			ID:         "tech-1",
+			MediaType:  "image",
+			Caption:    "Neues Dashboard-Update.",
+			ImageBytes: makeDarkTechCardPNG(t, 400, 500),
+			Likes:      100,
+			Comments:   5,
+			Timestamp:  now,
+		},
+	}
+
+	p := Analyze(posts, "", now)
+	if p.ColorRoles == nil {
+		t.Fatalf("expected non-nil ColorRoles")
+	}
+	if p.ColorRoles.Text != "#FFFFFF" {
+		t.Fatalf("expected white WCAG text on dark bg, got %q (bg=%s)", p.ColorRoles.Text, p.ColorRoles.Background)
+	}
+	if p.ColorRoles.Background == "" || p.ColorRoles.Surface == "" || p.ColorRoles.Accent == "" {
+		t.Fatalf("expected all ColorRoles populated, got %+v", p.ColorRoles)
+	}
+	if !strings.Contains(p.BackgroundStyle, "Dunkler") {
+		t.Fatalf("expected dark BackgroundStyle, got %q", p.BackgroundStyle)
+	}
+	if p.LayoutPattern == "" {
+		t.Fatalf("expected non-empty LayoutPattern")
+	}
+	if !strings.Contains(p.GraphicStyle, "UI-") && !strings.Contains(p.GraphicStyle, "Hybrid") {
+		t.Fatalf("expected UI/graphic or hybrid GraphicStyle for tech card, got %q", p.GraphicStyle)
+	}
+	if !strings.Contains(p.ImagePromptGuide, p.ColorRoles.Background) || !strings.Contains(p.ImagePromptGuide, "4:5") {
+		t.Fatalf("expected ImagePromptGuide to include bg hex & ratio, got %q", p.ImagePromptGuide)
+	}
+}
+
+func TestAnalyzeLayout_BrightPhotographic(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	posts := []FetchedPost{
+		{
+			ID:         "photo-1",
+			MediaType:  "image",
+			Caption:    "Tageslicht-Porträt.",
+			ImageBytes: makeBrightTexturedPNG(t, 320, 320),
+			Likes:      50,
+			Comments:   2,
+			Timestamp:  now,
+		},
+	}
+
+	p := Analyze(posts, "", now)
+	if p.ColorRoles == nil {
+		t.Fatalf("expected non-nil ColorRoles")
+	}
+	if p.ColorRoles.Text != "#111827" {
+		t.Fatalf("expected dark WCAG text '#111827' on bright bg, got %q (bg=%s)", p.ColorRoles.Text, p.ColorRoles.Background)
+	}
+	if !strings.Contains(p.GraphicStyle, "Fotografisch") {
+		t.Fatalf("expected photographic GraphicStyle for textured image, got %q", p.GraphicStyle)
+	}
+	if !strings.Contains(p.BackgroundStyle, "Heller") {
+		t.Fatalf("expected light BackgroundStyle, got %q", p.BackgroundStyle)
+	}
+}
+
+func TestAnalyzeMediaMix_ReelsExtraImagesAndTopSamples(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	slide := makeSolidPNG(t, 400, 500, color.RGBA{R: 50, G: 120, B: 200, A: 255}, false)
+	posts := []FetchedPost{
+		{
+			ID:          "reel-1",
+			MediaType:   "video",
+			IsReel:      true,
+			AspectRatio: "9:16",
+			Caption:     "Kurzer Reel-Tipp.",
+			Likes:       400,
+			Comments:    30,
+			Timestamp:   now,
+		},
+		{
+			ID:          "car-1",
+			MediaType:   "carousel",
+			SlideCount:  4,
+			Caption:     "Vier Schritte im Überblick.",
+			ImageBytes:  makeSolidPNG(t, 400, 500, color.RGBA{R: 30, G: 40, B: 60, A: 255}, false),
+			ExtraImages: [][]byte{slide, slide, slide}, // cap at 2 extra images
+			Likes:       200,
+			Comments:    10,
+			Timestamp:   now.Add(-time.Hour),
+		},
+		{
+			ID:         "img-1",
+			MediaType:  "image",
+			Caption:    "Einzelbild.",
+			ImageBytes: makeSolidPNG(t, 400, 400, color.RGBA{R: 200, G: 210, B: 220, A: 255}, false),
+			Likes:      50,
+			Comments:   1,
+			Timestamp:  now.Add(-2 * time.Hour),
+		},
+	}
+
+	p := Analyze(posts, "", now)
+	if p.ImageCount != 1 || p.VideoCount != 1 || p.CarouselCount != 1 {
+		t.Fatalf("unexpected media mix counts: img=%d vid=%d car=%d", p.ImageCount, p.VideoCount, p.CarouselCount)
+	}
+	// Primary (car-1, img-1) + max 2 extra slides from car-1 = 4 analyzed images.
+	if p.AnalyzedImages != 4 {
+		t.Fatalf("expected 4 analyzed images (2 primary + 2 extra capped), got %d", p.AnalyzedImages)
+	}
+	if !strings.Contains(p.VideoStyle, "Reels") {
+		t.Fatalf("expected VideoStyle to mention Reels, got %q", p.VideoStyle)
+	}
+	if p.VideoPromptGuide == "" {
+		t.Fatalf("expected non-empty VideoPromptGuide")
+	}
+	if len(p.TopSamples) < 3 {
+		t.Fatalf("expected 3 top samples, got %d", len(p.TopSamples))
+	}
+	if p.TopSamples[0].ID != "reel-1" || !p.TopSamples[0].IsReel || p.TopSamples[0].AspectRatio != "9:16" {
+		t.Fatalf("expected reel-1 metadata on TopSamples[0], got %+v", p.TopSamples[0])
+	}
+	if p.TopSamples[1].ID != "car-1" || p.TopSamples[1].SlideCount != 4 || p.TopSamples[1].AspectRatio != "4:5" {
+		t.Fatalf("expected car-1 slideCount/aspectRatio on TopSamples[1], got %+v", p.TopSamples[1])
+	}
+}
+
+func TestAnalyzeLayout_NoImagesReturnsNilColorRoles(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	p := Analyze([]FetchedPost{
+		{ID: "txt-1", MediaType: "text", Caption: "Nur Text.", Timestamp: now},
+	}, "", now)
+	if p.ColorRoles != nil {
+		t.Fatalf("expected nil ColorRoles when no images analyzed, got %+v", p.ColorRoles)
+	}
+	if p.AnalyzedImages != 0 {
+		t.Fatalf("expected 0 analyzed images, got %d", p.AnalyzedImages)
+	}
+}

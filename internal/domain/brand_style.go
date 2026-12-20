@@ -6,6 +6,14 @@ import (
 	"github.com/google/uuid"
 )
 
+// BrandColorRoles maps extracted brand colors to semantic UI/design roles.
+type BrandColorRoles struct {
+	Background string `json:"background,omitempty"`
+	Surface    string `json:"surface,omitempty"`
+	Accent     string `json:"accent,omitempty"`
+	Text       string `json:"text,omitempty"`
+}
+
 // BrandStyleSample summarizes a single imported social post that informed a
 // BrandStyleProfile.
 type BrandStyleSample struct {
@@ -16,6 +24,9 @@ type BrandStyleSample struct {
 	Likes          int64     `json:"likes,omitempty"`
 	Comments       int64     `json:"comments,omitempty"`
 	Timestamp      time.Time `json:"timestamp,omitzero"`
+	AspectRatio    string    `json:"aspectRatio,omitempty"`
+	IsReel         bool      `json:"isReel,omitempty"`
+	SlideCount     int       `json:"slideCount,omitempty"`
 }
 
 // BrandStyleProfile captures the visual and editorial style extracted from an
@@ -41,6 +52,21 @@ type BrandStyleProfile struct {
 	DontRules            []string           `json:"dontRules"`
 	TopSamples           []BrandStyleSample `json:"topSamples"`
 	ImportedAt           time.Time          `json:"importedAt"`
+	LayoutPattern        string             `json:"layoutPattern,omitempty"`
+	GraphicStyle         string             `json:"graphicStyle,omitempty"`
+	TypographyStyle      string             `json:"typographyStyle,omitempty"`
+	TextOverlayStyle     string             `json:"textOverlayStyle,omitempty"`
+	BackgroundStyle      string             `json:"backgroundStyle,omitempty"`
+	VideoStyle           string             `json:"videoStyle,omitempty"`
+	VisualElements       []string           `json:"visualElements,omitempty"`
+	ColorRoles           *BrandColorRoles   `json:"colorRoles,omitempty"`
+	ImagePromptGuide     string             `json:"imagePromptGuide,omitempty"`
+	VideoPromptGuide     string             `json:"videoPromptGuide,omitempty"`
+	VisionAnalyzedImages int                `json:"visionAnalyzedImages,omitempty"`
+	VisionProvider       string             `json:"visionProvider,omitempty"`
+	ImageCount           int                `json:"imageCount,omitempty"`
+	VideoCount           int                `json:"videoCount,omitempty"`
+	CarouselCount        int                `json:"carouselCount,omitempty"`
 }
 
 // StyleImportAccount describes a connected social account eligible for brand
@@ -60,6 +86,8 @@ type BrandStyleState struct {
 	Profile          *BrandStyleProfile   `json:"profile,omitempty"`
 	BrandVisualStyle string               `json:"brandVisualStyle"`
 	Accounts         []StyleImportAccount `json:"accounts"`
+	VisionReady      bool                 `json:"visionReady,omitempty"`
+	VisionProvider   string               `json:"visionProvider,omitempty"`
 }
 
 // SetupGuideStep describes a single guided setup step and its readiness state.

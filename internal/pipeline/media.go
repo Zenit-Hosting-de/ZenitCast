@@ -72,7 +72,7 @@ func (s *Service) SuggestMediaPrompt(ctx context.Context, req media.PromptSugges
 		return domain.MediaPromptSuggestion{}, fmt.Errorf("%w: invalid media kind %q", ErrInvalidInput, req.Kind)
 	}
 	aspect := normalizeAspectRatio(req.AspectRatio, req.Kind)
-	req.BrandVisualStyle = s.enrichBrandVisualStyle(req.BrandVisualStyle)
+	req.BrandVisualStyle = s.enrichBrandVisualStyle(req.BrandVisualStyle, req.Kind)
 
 	prompt, err := s.buildMediaPromptText(req, aspect)
 	if err != nil {
@@ -204,7 +204,7 @@ func (s *Service) buildMediaPromptText(req media.PromptSuggestRequest, aspect st
 	return sb.String(), nil
 }
 
-func (s *Service) enrichBrandVisualStyle(base string) string {
+func (s *Service) enrichBrandVisualStyle(base string, kind domain.MediaKind) string {
 	style := strings.TrimSpace(base)
 	if s.opts.Config == nil {
 		return style
@@ -221,31 +221,79 @@ func (s *Service) enrichBrandVisualStyle(base string) string {
 	if bs == nil {
 		return style
 	}
-	return mergeBrandStyleVisual(style, bs)
+	return mergeBrandStyleVisual(style, bs, kind)
 }
 
-func mergeBrandStyleVisual(base string, bs *domain.BrandStyleProfile) string {
+func mergeBrandStyleVisual(base string, bs *domain.BrandStyleProfile, kind domain.MediaKind) string {
+	base = strings.TrimSpace(base)
+	if bs == nil {
+		return base
+	}
+	lowerBase := strings.ToLower(base)
 	var parts []string
 	if base != "" {
 		parts = append(parts, base)
 	}
-	if vs := strings.TrimSpace(bs.VisualStyle); vs != "" && !strings.Contains(strings.ToLower(base), strings.ToLower(vs)) {
-		parts = append(parts, vs)
+	addRaw := func(val string) {
+		v := strings.TrimSpace(val)
+		if v == "" || (lowerBase != "" && strings.Contains(lowerBase, strings.ToLower(v))) {
+			return
+		}
+		parts = append(parts, v)
+	}
+	addLabeled := func(label, val string) {
+		v := strings.TrimSpace(val)
+		if v == "" || (lowerBase != "" && strings.Contains(lowerBase, strings.ToLower(v))) {
+			return
+		}
+		parts = append(parts, label+": "+v)
+	}
+
+	addRaw(bs.VisualStyle)
+	switch kind {
+	case domain.MediaKindImage:
+		addLabeled("Bild-Prompt-Leitfaden", bs.ImagePromptGuide)
+	case domain.MediaKindVideo:
+		addLabeled("Video-Prompt-Leitfaden", bs.VideoPromptGuide)
+		addLabeled("Video-/Reel-Stil", bs.VideoStyle)
+	}
+	addLabeled("Layout & Bildaufbau", bs.LayoutPattern)
+	addLabeled("Grafikstil", bs.GraphicStyle)
+	addLabeled("Typografie", bs.TypographyStyle)
+	addLabeled("Text-Overlays", bs.TextOverlayStyle)
+	addLabeled("Hintergrund", bs.BackgroundStyle)
+	if bs.ColorRoles != nil {
+		var roles []string
+		for _, role := range []struct {
+			label string
+			val   string
+		}{
+			{"Hintergrund", bs.ColorRoles.Background},
+			{"Fläche", bs.ColorRoles.Surface},
+			{"Akzent", bs.ColorRoles.Accent},
+			{"Text", bs.ColorRoles.Text},
+		} {
+			if v := strings.TrimSpace(role.val); v != "" {
+				roles = append(roles, role.label+"="+v)
+			}
+		}
+		if len(roles) > 0 {
+			addLabeled("Farbrollen", strings.Join(roles, ", "))
+		}
+	}
+	if elems := cleanNonEmpty(bs.VisualElements); len(elems) > 0 {
+		addLabeled("Wiederkehrende Elemente", strings.Join(elems, ", "))
 	}
 	if colors := cleanNonEmpty(bs.ColorPalette); len(colors) > 0 {
-		parts = append(parts, "Farbpalette: "+strings.Join(colors, ", "))
+		addLabeled("Farbpalette", strings.Join(colors, ", "))
 	}
-	if lm := strings.TrimSpace(bs.LightingMood); lm != "" {
-		parts = append(parts, "Licht & Stimmung: "+lm)
-	}
-	if comp := strings.TrimSpace(bs.Composition); comp != "" {
-		parts = append(parts, "Bildaufbau: "+comp)
-	}
+	addLabeled("Licht & Stimmung", bs.LightingMood)
+	addLabeled("Bildaufbau", bs.Composition)
 	if dos := cleanNonEmpty(bs.DoRules); len(dos) > 0 {
-		parts = append(parts, "Do: "+strings.Join(dos, "; "))
+		addLabeled("Do", strings.Join(dos, "; "))
 	}
 	if donts := cleanNonEmpty(bs.DontRules); len(donts) > 0 {
-		parts = append(parts, "Don't: "+strings.Join(donts, "; "))
+		addLabeled("Don't", strings.Join(donts, "; "))
 	}
 	return strings.Join(parts, ". ")
 }

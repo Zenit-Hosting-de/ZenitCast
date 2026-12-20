@@ -39,6 +39,7 @@ import { BadgeStatus, formatDateTime, formatNumber, platformName, splitList } fr
 import {
   AutopilotMediaKind,
   BackendDataRequirement,
+  BrandColorRoles,
   BrandStyleProfile,
   MediaConfigDoc,
   MediaProviderConfigDoc,
@@ -76,6 +77,18 @@ const CATEGORY_ORDER: { key: string; label: string }[] = [
 
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 
+const VISION_PROVIDER_LABELS: Record<string, string> = {
+  gemini: 'Gemini',
+  openai: 'OpenAI',
+};
+
+const COLOR_ROLE_FIELDS: { key: keyof BrandColorRoles; label: string; placeholder: string }[] = [
+  { key: 'background', label: 'Hintergrund', placeholder: '#0E0E11' },
+  { key: 'surface', label: 'Fläche', placeholder: '#1A1A22' },
+  { key: 'accent', label: 'Akzent', placeholder: '#E11D48' },
+  { key: 'text', label: 'Text', placeholder: '#F5F5F7' },
+];
+
 const STEP_STATUS_LABEL: Record<SetupGuideStepStatus, { label: string; badge: BadgeStatus }> = {
   ready: { label: 'Bereit', badge: 'success' },
   action_needed: { label: 'Einrichten', badge: 'warning' },
@@ -112,11 +125,7 @@ const IMAGE_MODELS = [
   'imagen-3.0-generate-002',
 ];
 
-const VIDEO_MODELS = [
-  'veo-3.1-generate-preview',
-  'veo-3.0-generate-001',
-  'veo-2.0-generate-001',
-];
+const VIDEO_MODELS = ['veo-3.1-generate-preview', 'veo-3.0-generate-001', 'veo-2.0-generate-001'];
 
 interface SettingsFormState {
   storageBackend: StorageBackend;
@@ -289,6 +298,8 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
   return {
     ...p,
     colorPalette: [...(p.colorPalette ?? [])],
+    visualElements: [...(p.visualElements ?? [])],
+    colorRoles: p.colorRoles ? { ...p.colorRoles } : undefined,
     signatureHashtags: [...(p.signatureHashtags ?? [])],
     doRules: [...(p.doRules ?? [])],
     dontRules: [...(p.dontRules ?? [])],
@@ -413,6 +424,19 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
 
       .studio-color-input {
         max-inline-size: 16ch;
+      }
+
+      .studio-color-roles-grid {
+        display: grid;
+        gap: var(--space-3);
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 16ch), 1fr));
+      }
+
+      .studio-sample-badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-1);
+        align-items: center;
       }
 
       .studio-limit-select {
@@ -695,8 +719,8 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
               </z-alert>
             } @else if (!isAdmin()) {
               <z-alert status="info" icon="info" title="Vorschau-Modus (Redaktion)">
-                Du kannst den Markenstil analysieren und in der Vorschau bearbeiten. Zum
-                dauerhaften Speichern und Aktivieren sind Admin-Rechte erforderlich.
+                Du kannst den Markenstil analysieren und in der Vorschau bearbeiten. Zum dauerhaften
+                Speichern und Aktivieren sind Admin-Rechte erforderlich.
               </z-alert>
             }
 
@@ -708,10 +732,20 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
 
             <z-panel title="Aus verbundenem Konto importieren" headingLevel="2">
               <div class="app-content">
+                <div class="z-cluster">
+                  @if (st.visionReady) {
+                    <z-badge status="success" dot>
+                      Vision-KI bereit ({{ visionProviderLabel(st.visionProvider) }})
+                    </z-badge>
+                  } @else {
+                    <z-badge status="neutral">Nur Pixel-Analyse (Vision-KI optional)</z-badge>
+                  }
+                </div>
+
                 @if (st.accounts.length === 0) {
                   <z-empty-state title="Noch kein Konto für den Stil-Import verbunden">
-                    Verbinde zuerst ein Instagram- oder Social-Konto unter „Konten“ oder nutze
-                    unten den manuellen Stil-Import mit Beispiel-Captions.
+                    Verbinde zuerst ein Instagram- oder Social-Konto unter „Konten“ oder nutze unten
+                    den manuellen Stil-Import mit Beispiel-Captions.
                   </z-empty-state>
                 } @else {
                   <fieldset class="app-fieldset">
@@ -750,7 +784,11 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                   </fieldset>
 
                   <div class="app-row app-row--top">
-                    <z-field label="Anzahl Beiträge" for="style-import-limit" class="studio-limit-select">
+                    <z-field
+                      label="Anzahl Beiträge"
+                      for="style-import-limit"
+                      class="studio-limit-select"
+                    >
                       <z-select>
                         <select
                           id="style-import-limit"
@@ -778,6 +816,16 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                         placeholder="Optionale Hinweise für die Analyse"
                       />
                     </z-field>
+                  </div>
+
+                  <div class="studio-toggle-row">
+                    <z-toggle
+                      [checked]="useVision()"
+                      (checkedChange)="useVision.set($event)"
+                      [disabled]="!canImport() || !st.visionReady"
+                      ariaLabelledby="style-use-vision-label"
+                    />
+                    <span id="style-use-vision-label">Vision-KI für Bildaufbau nutzen</span>
                   </div>
 
                   <div class="z-cluster">
@@ -875,6 +923,23 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                     </span>
                   </div>
 
+                  <div class="z-cluster" aria-label="Medien-Mix und Analyse-Zusammenfassung">
+                    <z-badge status="neutral">{{ num(draft.imageCount ?? 0) }} Bilder</z-badge>
+                    <z-badge status="neutral">{{ num(draft.videoCount ?? 0) }} Videos</z-badge>
+                    <z-badge status="neutral"
+                      >{{ num(draft.carouselCount ?? 0) }} Karussells</z-badge
+                    >
+                    @if ((draft.visionAnalyzedImages ?? 0) > 0) {
+                      <z-badge status="info" dot>
+                        Vision-KI: {{ num(draft.visionAnalyzedImages) }} Bilder{{
+                          draft.visionProvider
+                            ? ' (' + visionProviderLabel(draft.visionProvider) + ')'
+                            : ''
+                        }}
+                      </z-badge>
+                    }
+                  </div>
+
                   <fieldset class="app-fieldset">
                     <legend>Farbpalette</legend>
                     <div class="app-content">
@@ -928,6 +993,52 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                           </button>
                         </div>
                       }
+                    </div>
+                  </fieldset>
+
+                  <fieldset class="app-fieldset">
+                    <legend>Farbrollen</legend>
+                    <div class="app-content">
+                      @if (configuredColorRoles(draft).length > 0) {
+                        <div class="studio-palette-list">
+                          @for (item of configuredColorRoles(draft); track item.key) {
+                            <div
+                              class="studio-swatch-item"
+                              [attr.aria-label]="item.label + ': ' + item.value"
+                            >
+                              <span
+                                class="studio-swatch"
+                                [style.background]="safeHex(item.value)"
+                                [attr.aria-hidden]="true"
+                              ></span>
+                              <span>{{ item.label }}</span>
+                              <span class="z-mono">{{ item.value }}</span>
+                            </div>
+                          }
+                        </div>
+                      } @else {
+                        <p class="app-text z-subtle">Noch keine Farbrollen zugewiesen.</p>
+                      }
+                      <div class="studio-color-roles-grid">
+                        @for (role of colorRoleFields; track role.key) {
+                          <z-field
+                            [label]="role.label"
+                            [for]="'style-color-role-' + role.key"
+                            [error]="colorRoleErrors()[role.key] ?? ''"
+                          >
+                            <input
+                              zInput
+                              mono
+                              [id]="'style-color-role-' + role.key"
+                              [value]="draft.colorRoles?.[role.key] ?? ''"
+                              [disabled]="!isAdmin()"
+                              [invalid]="!!colorRoleErrors()[role.key]"
+                              [placeholder]="role.placeholder"
+                              (input)="updateColorRole(role.key, $any($event.target).value)"
+                            />
+                          </z-field>
+                        }
+                      </div>
                     </div>
                   </fieldset>
 
@@ -1064,16 +1175,17 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                     </z-field>
 
                     <div class="app-row app-row--top">
-                      <z-field
-                        label="Do-Regeln"
-                        for="style-do-rules"
-                        hint="Eine Regel pro Zeile."
-                      >
+                      <z-field label="Do-Regeln" for="style-do-rules" hint="Eine Regel pro Zeile.">
                         <textarea
                           zInput
                           id="style-do-rules"
                           rows="4"
-                          [value]="draft.doRules.join('\n')"
+                          [value]="
+                            draft.doRules.join(
+                              '
+'
+                            )
+                          "
                           [readOnly]="!canImport()"
                           (input)="updateStyleRules('doRules', $any($event.target).value)"
                         ></textarea>
@@ -1087,11 +1199,136 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                           zInput
                           id="style-dont-rules"
                           rows="4"
-                          [value]="draft.dontRules.join('\n')"
+                          [value]="
+                            draft.dontRules.join(
+                              '
+'
+                            )
+                          "
                           [readOnly]="!canImport()"
                           (input)="updateStyleRules('dontRules', $any($event.target).value)"
                         ></textarea>
                       </z-field>
+                    </div>
+                    <div class="app-content studio-divider">
+                      <h3 class="app-subheading">Bildaufbau &amp; Design-Analyse</h3>
+                      <div class="app-form">
+                        <div class="app-row app-row--top">
+                          <z-field label="Bildaufbau & Layout" for="style-layout-pattern">
+                            <input
+                              zInput
+                              id="style-layout-pattern"
+                              [value]="draft.layoutPattern ?? ''"
+                              [disabled]="!isAdmin()"
+                              (input)="updateStyleField('layoutPattern', $any($event.target).value)"
+                            />
+                          </z-field>
+                          <z-field label="Grafikstil" for="style-graphic-style">
+                            <input
+                              zInput
+                              id="style-graphic-style"
+                              [value]="draft.graphicStyle ?? ''"
+                              [disabled]="!isAdmin()"
+                              (input)="updateStyleField('graphicStyle', $any($event.target).value)"
+                            />
+                          </z-field>
+                        </div>
+                        <div class="app-row app-row--top">
+                          <z-field label="Typografie" for="style-typography-style">
+                            <input
+                              zInput
+                              id="style-typography-style"
+                              [value]="draft.typographyStyle ?? ''"
+                              [disabled]="!isAdmin()"
+                              (input)="
+                                updateStyleField('typographyStyle', $any($event.target).value)
+                              "
+                            />
+                          </z-field>
+                          <z-field label="Text-Overlays" for="style-text-overlay-style">
+                            <input
+                              zInput
+                              id="style-text-overlay-style"
+                              [value]="draft.textOverlayStyle ?? ''"
+                              [disabled]="!isAdmin()"
+                              (input)="
+                                updateStyleField('textOverlayStyle', $any($event.target).value)
+                              "
+                            />
+                          </z-field>
+                        </div>
+                        <div class="app-row app-row--top">
+                          <z-field label="Hintergrund" for="style-background-style">
+                            <input
+                              zInput
+                              id="style-background-style"
+                              [value]="draft.backgroundStyle ?? ''"
+                              [disabled]="!isAdmin()"
+                              (input)="
+                                updateStyleField('backgroundStyle', $any($event.target).value)
+                              "
+                            />
+                          </z-field>
+                          <z-field label="Video- & Reel-Stil" for="style-video-style">
+                            <input
+                              zInput
+                              id="style-video-style"
+                              [value]="draft.videoStyle ?? ''"
+                              [disabled]="!isAdmin()"
+                              (input)="updateStyleField('videoStyle', $any($event.target).value)"
+                            />
+                          </z-field>
+                        </div>
+                        <z-field
+                          label="Wiederkehrende Elemente (Komma-getrennt)"
+                          for="style-visual-elements"
+                          hint="z. B. Rahmen, Logo-Badge, Schattenverlauf"
+                        >
+                          <input
+                            zInput
+                            id="style-visual-elements"
+                            [value]="(draft.visualElements ?? []).join(', ')"
+                            [disabled]="!isAdmin()"
+                            (input)="updateVisualElements($any($event.target).value)"
+                          />
+                        </z-field>
+                      </div>
+                    </div>
+
+                    <div class="app-content studio-divider">
+                      <h3 class="app-subheading">KI-Prompt-Leitfäden</h3>
+                      <div class="app-form">
+                        <z-field
+                          label="Bild-Prompt-Leitfaden (Nano Banana)"
+                          for="style-image-prompt-guide"
+                        >
+                          <textarea
+                            zInput
+                            id="style-image-prompt-guide"
+                            rows="3"
+                            [value]="draft.imagePromptGuide ?? ''"
+                            [disabled]="!isAdmin()"
+                            (input)="
+                              updateStyleField('imagePromptGuide', $any($event.target).value)
+                            "
+                          ></textarea>
+                        </z-field>
+                        <z-field
+                          label="Video-Prompt-Leitfaden (Veo 3.1)"
+                          for="style-video-prompt-guide"
+                        >
+                          <textarea
+                            zInput
+                            id="style-video-prompt-guide"
+                            rows="3"
+                            [value]="draft.videoPromptGuide ?? ''"
+                            [disabled]="!isAdmin()"
+                            (input)="
+                              updateStyleField('videoPromptGuide', $any($event.target).value)
+                            "
+                          ></textarea>
+                        </z-field>
+                      </div>
                     </div>
                   </div>
 
@@ -1116,7 +1353,20 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                             @for (sample of draft.topSamples; track sample.id) {
                               <tr>
                                 <td>
-                                  <z-badge status="neutral">{{ sample.mediaType }}</z-badge>
+                                  <div class="studio-sample-badges">
+                                    <z-badge status="neutral">{{ sample.mediaType }}</z-badge>
+                                    @if (sample.isReel) {
+                                      <z-badge status="info">Reel</z-badge>
+                                    }
+                                    @if (sample.aspectRatio) {
+                                      <z-badge status="neutral">{{ sample.aspectRatio }}</z-badge>
+                                    }
+                                    @if ((sample.slideCount ?? 0) > 0) {
+                                      <z-badge status="neutral">
+                                        {{ num(sample.slideCount) }} Slides
+                                      </z-badge>
+                                    }
+                                  </div>
                                 </td>
                                 <td class="studio-snippet">
                                   @if (safeUrl(sample.permalink); as url) {
@@ -1183,8 +1433,8 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                 </form>
               } @else {
                 <z-empty-state title="Noch kein Stil-Profil vorhanden">
-                  Analysiere oben ein verbundenes Konto (z. B. Instagram) oder füge Beispiel-Captions
-                  ein, um ein Markenstil-Profil zu erstellen.
+                  Analysiere oben ein verbundenes Konto (z. B. Instagram) oder füge
+                  Beispiel-Captions ein, um ein Markenstil-Profil zu erstellen.
                 </z-empty-state>
               }
             </z-panel>
@@ -1243,7 +1493,8 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
 
                 @if (mediaProviders().length === 0) {
                   <z-empty-state title="Keine Medien-Anbieter konfiguriert">
-                    In der aktuellen Medien-Konfiguration sind noch keine Direkt-Anbieter hinterlegt.
+                    In der aktuellen Medien-Konfiguration sind noch keine Direkt-Anbieter
+                    hinterlegt.
                   </z-empty-state>
                 } @else {
                   <div class="studio-provider-list">
@@ -1264,7 +1515,9 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                           }
                           <z-toggle
                             [checked]="prov.enabled"
-                            [disabled]="!isAdmin() || togglingProviderId() !== null || savingSettings()"
+                            [disabled]="
+                              !isAdmin() || togglingProviderId() !== null || savingSettings()
+                            "
                             [ariaLabelledby]="'studio-prov-' + prov.id"
                             (checkedChange)="toggleMediaProvider(prov.id, $event)"
                           />
@@ -1282,11 +1535,7 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
               </div>
             </z-panel>
 
-            <form
-              class="app-content"
-              novalidate
-              (submit)="$event.preventDefault(); saveSettings()"
-            >
+            <form class="app-content" novalidate (submit)="$event.preventDefault(); saveSettings()">
               @if (settingsError()) {
                 <z-alert
                   role="alert"
@@ -1298,425 +1547,430 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                 </z-alert>
               }
 
-            <z-panel title="S3 Object Storage &amp; 60-Tage-Aufbewahrung" headingLevel="2">
-              <div class="app-form">
-                <div class="app-row app-row--top">
-                  <z-field label="Speicher-Backend" for="cfg-storage-backend">
-                    <z-select>
-                      <select
-                        id="cfg-storage-backend"
-                        [value]="settingsForm().storageBackend"
-                        [disabled]="!isAdmin()"
-                        (change)="
-                          updateSettingsField('storageBackend', $any($event.target).value)
-                        "
-                      >
-                        <option value="local">Lokal (Standard)</option>
-                        <option value="hybrid">Hybrid (S3 + lokal, empfohlen mit S3)</option>
-                        <option value="s3">Nur S3</option>
-                      </select>
-                    </z-select>
-                  </z-field>
-                  <z-field label="Aufbewahrung (Tage)" for="cfg-storage-retention">
-                    <input
-                      zInput
-                      type="number"
-                      min="1"
-                      max="3650"
-                      step="1"
-                      id="cfg-storage-retention"
-                      [value]="settingsForm().retentionDays"
-                      [readOnly]="!isAdmin()"
-                      (input)="updateSettingsNumber('retentionDays', $any($event.target).value)"
-                    />
-                  </z-field>
-                </div>
-
-                <div class="app-row app-row--top">
-                  <z-field label="S3-Endpoint" for="cfg-s3-endpoint">
-                    <input
-                      zInput
-                      mono
-                      id="cfg-s3-endpoint"
-                      [value]="settingsForm().s3Endpoint"
-                      [readOnly]="!isAdmin()"
-                      (input)="updateSettingsField('s3Endpoint', $any($event.target).value)"
-                      placeholder="https://s3.eu-central-1.amazonaws.com"
-                    />
-                  </z-field>
-                  <z-field label="Region" for="cfg-s3-region">
-                    <input
-                      zInput
-                      mono
-                      id="cfg-s3-region"
-                      [value]="settingsForm().s3Region"
-                      [readOnly]="!isAdmin()"
-                      (input)="updateSettingsField('s3Region', $any($event.target).value)"
-                    />
-                  </z-field>
-                </div>
-
-                <div class="app-row app-row--top">
-                  <z-field label="Bucket" for="cfg-s3-bucket">
-                    <input
-                      zInput
-                      mono
-                      id="cfg-s3-bucket"
-                      [value]="settingsForm().s3Bucket"
-                      [readOnly]="!isAdmin()"
-                      (input)="updateSettingsField('s3Bucket', $any($event.target).value)"
-                    />
-                  </z-field>
-                  <z-field label="Präfix" for="cfg-s3-prefix">
-                    <input
-                      zInput
-                      mono
-                      id="cfg-s3-prefix"
-                      [value]="settingsForm().s3Prefix"
-                      [readOnly]="!isAdmin()"
-                      (input)="updateSettingsField('s3Prefix', $any($event.target).value)"
-                    />
-                  </z-field>
-                </div>
-
-                <div class="z-cluster">
-                  <div class="studio-toggle-row">
-                    <z-toggle
-                      [checked]="settingsForm().s3PathStyle"
-                      (checkedChange)="updateSettingsField('s3PathStyle', $event)"
-                      [disabled]="!isAdmin()"
-                      ariaLabelledby="cfg-s3-pathstyle-label"
-                    />
-                    <span id="cfg-s3-pathstyle-label">Path-Style-URLs verwenden</span>
-                  </div>
-                  <div class="studio-toggle-row">
-                    <z-toggle
-                      [checked]="settingsForm().s3AllowPrivate"
-                      (checkedChange)="updateSettingsField('s3AllowPrivate', $event)"
-                      [disabled]="!isAdmin()"
-                      ariaLabelledby="cfg-s3-private-label"
-                    />
-                    <span id="cfg-s3-private-label">Private Netzwerke erlauben</span>
-                  </div>
-                  <div class="studio-toggle-row">
-                    <z-toggle
-                      [checked]="settingsForm().s3LocalMirror"
-                      (checkedChange)="updateSettingsField('s3LocalMirror', $event)"
-                      [disabled]="!isAdmin()"
-                      ariaLabelledby="cfg-s3-mirror-label"
-                    />
-                    <span id="cfg-s3-mirror-label">Lokale Spiegelung behalten</span>
-                  </div>
-                </div>
-              </div>
-            </z-panel>
-
-            <z-panel title="Täglicher Post (Autopilot)" headingLevel="2">
-              <div class="app-form">
-                <div class="studio-toggle-row">
-                  <z-toggle
-                    [checked]="settingsForm().autopilotEnabled"
-                    (checkedChange)="updateSettingsField('autopilotEnabled', $event)"
-                    [disabled]="!isAdmin()"
-                    ariaLabelledby="cfg-ap-enabled-label"
-                  />
-                  <span id="cfg-ap-enabled-label">Täglichen Autopilot aktivieren</span>
-                </div>
-
-                <div class="app-row app-row--top">
-                  <z-field label="Tägliche Uhrzeit (HH:MM)" for="cfg-ap-time">
-                    <input
-                      zInput
-                      mono
-                      id="cfg-ap-time"
-                      [value]="settingsForm().autopilotDailyTime"
-                      [readOnly]="!isAdmin()"
-                      (input)="updateSettingsField('autopilotDailyTime', $any($event.target).value)"
-                    />
-                  </z-field>
-                  <z-field label="Rückblick-Zeitraum (Tage)" for="cfg-ap-lookback">
-                    <input
-                      zInput
-                      type="number"
-                      min="1"
-                      max="365"
-                      step="1"
-                      id="cfg-ap-lookback"
-                      [value]="settingsForm().autopilotLookbackDays"
-                      [readOnly]="!isAdmin()"
-                      (input)="
-                        updateSettingsNumber('autopilotLookbackDays', $any($event.target).value)
-                      "
-                    />
-                  </z-field>
-                  <z-field label="Max. Posts pro Tag" for="cfg-ap-max-posts">
-                    <input
-                      zInput
-                      type="number"
-                      min="1"
-                      max="10"
-                      step="1"
-                      id="cfg-ap-max-posts"
-                      [value]="settingsForm().autopilotMaxPostsPerDay"
-                      [readOnly]="!isAdmin()"
-                      (input)="
-                        updateSettingsNumber('autopilotMaxPostsPerDay', $any($event.target).value)
-                      "
-                    />
-                  </z-field>
-                  <z-field label="Bevorzugter Medientyp" for="cfg-ap-media-kind">
-                    <z-select>
-                      <select
-                        id="cfg-ap-media-kind"
-                        [value]="settingsForm().autopilotMediaKind"
-                        [disabled]="!isAdmin()"
-                        (change)="
-                          updateSettingsField('autopilotMediaKind', $any($event.target).value)
-                        "
-                      >
-                        <option value="auto">Automatisch (aus Insights)</option>
-                        <option value="image">Bild</option>
-                        <option value="video">Video</option>
-                        <option value="audio">Audio</option>
-                        <option value="none">Kein Medium (nur Text)</option>
-                      </select>
-                    </z-select>
-                  </z-field>
-                </div>
-
-                <div class="z-cluster">
-                  <div class="studio-toggle-row">
-                    <z-toggle
-                      [checked]="settingsForm().autopilotUseImportedStyle"
-                      (checkedChange)="updateSettingsField('autopilotUseImportedStyle', $event)"
-                      [disabled]="!isAdmin()"
-                      ariaLabelledby="cfg-ap-style-label"
-                    />
-                    <span id="cfg-ap-style-label">Importierten Markenstil nutzen</span>
-                  </div>
-                  <div class="studio-toggle-row">
-                    <z-toggle
-                      [checked]="settingsForm().autopilotIncludeAudio"
-                      (checkedChange)="updateSettingsField('autopilotIncludeAudio', $event)"
-                      [disabled]="!isAdmin()"
-                      ariaLabelledby="cfg-ap-audio-label"
-                    />
-                    <span id="cfg-ap-audio-label">Audio / Voiceover einbeziehen</span>
-                  </div>
-                </div>
-
-                <fieldset class="app-fieldset">
-                  <legend>Sicherheitsmodus</legend>
-                  <div class="studio-radio-group">
-                    <label
-                      class="studio-radio-option"
-                      [class.studio-radio-option--selected]="!isAutonomousMode()"
-                    >
+              <z-panel title="S3 Object Storage &amp; 60-Tage-Aufbewahrung" headingLevel="2">
+                <div class="app-form">
+                  <div class="app-row app-row--top">
+                    <z-field label="Speicher-Backend" for="cfg-storage-backend">
+                      <z-select>
+                        <select
+                          id="cfg-storage-backend"
+                          [value]="settingsForm().storageBackend"
+                          [disabled]="!isAdmin()"
+                          (change)="
+                            updateSettingsField('storageBackend', $any($event.target).value)
+                          "
+                        >
+                          <option value="local">Lokal (Standard)</option>
+                          <option value="hybrid">Hybrid (S3 + lokal, empfohlen mit S3)</option>
+                          <option value="s3">Nur S3</option>
+                        </select>
+                      </z-select>
+                    </z-field>
+                    <z-field label="Aufbewahrung (Tage)" for="cfg-storage-retention">
                       <input
-                        #reviewRadio
-                        type="radio"
-                        name="autopilot-safety-mode"
-                        value="review"
-                        [checked]="!isAutonomousMode()"
-                        [disabled]="!isAdmin()"
-                        (change)="selectSafetyMode('review')"
+                        zInput
+                        type="number"
+                        min="1"
+                        max="3650"
+                        step="1"
+                        id="cfg-storage-retention"
+                        [value]="settingsForm().retentionDays"
+                        [readOnly]="!isAdmin()"
+                        (input)="updateSettingsNumber('retentionDays', $any($event.target).value)"
                       />
-                      <span>
-                        <strong>Review-Queue (Optimal-Start)</strong>
-                        <br />
-                        <span class="z-muted">
-                          Erzeugt Entwürfe inklusive Medien und legt sie sicher zur Prüfung bereit.
-                        </span>
-                      </span>
-                    </label>
-                    <label
-                      class="studio-radio-option"
-                      [class.studio-radio-option--selected]="isAutonomousMode()"
-                    >
+                    </z-field>
+                  </div>
+
+                  <div class="app-row app-row--top">
+                    <z-field label="S3-Endpoint" for="cfg-s3-endpoint">
                       <input
-                        type="radio"
-                        name="autopilot-safety-mode"
-                        value="autonomous"
-                        [checked]="isAutonomousMode()"
-                        [disabled]="!isAdmin()"
-                        (change)="selectSafetyMode('autonomous', $any($event.target))"
+                        zInput
+                        mono
+                        id="cfg-s3-endpoint"
+                        [value]="settingsForm().s3Endpoint"
+                        [readOnly]="!isAdmin()"
+                        (input)="updateSettingsField('s3Endpoint', $any($event.target).value)"
+                        placeholder="https://s3.eu-central-1.amazonaws.com"
                       />
-                      <span>
-                        <strong>Vollautonom (Auto-Freigabe &amp; Einplanen)</strong>
-                        <br />
-                        <span class="z-muted">
-                          Gibt tägliche Entwürfe automatisch frei und plant sie direkt auf den
-                          nächsten Zeitslot ein.
+                    </z-field>
+                    <z-field label="Region" for="cfg-s3-region">
+                      <input
+                        zInput
+                        mono
+                        id="cfg-s3-region"
+                        [value]="settingsForm().s3Region"
+                        [readOnly]="!isAdmin()"
+                        (input)="updateSettingsField('s3Region', $any($event.target).value)"
+                      />
+                    </z-field>
+                  </div>
+
+                  <div class="app-row app-row--top">
+                    <z-field label="Bucket" for="cfg-s3-bucket">
+                      <input
+                        zInput
+                        mono
+                        id="cfg-s3-bucket"
+                        [value]="settingsForm().s3Bucket"
+                        [readOnly]="!isAdmin()"
+                        (input)="updateSettingsField('s3Bucket', $any($event.target).value)"
+                      />
+                    </z-field>
+                    <z-field label="Präfix" for="cfg-s3-prefix">
+                      <input
+                        zInput
+                        mono
+                        id="cfg-s3-prefix"
+                        [value]="settingsForm().s3Prefix"
+                        [readOnly]="!isAdmin()"
+                        (input)="updateSettingsField('s3Prefix', $any($event.target).value)"
+                      />
+                    </z-field>
+                  </div>
+
+                  <div class="z-cluster">
+                    <div class="studio-toggle-row">
+                      <z-toggle
+                        [checked]="settingsForm().s3PathStyle"
+                        (checkedChange)="updateSettingsField('s3PathStyle', $event)"
+                        [disabled]="!isAdmin()"
+                        ariaLabelledby="cfg-s3-pathstyle-label"
+                      />
+                      <span id="cfg-s3-pathstyle-label">Path-Style-URLs verwenden</span>
+                    </div>
+                    <div class="studio-toggle-row">
+                      <z-toggle
+                        [checked]="settingsForm().s3AllowPrivate"
+                        (checkedChange)="updateSettingsField('s3AllowPrivate', $event)"
+                        [disabled]="!isAdmin()"
+                        ariaLabelledby="cfg-s3-private-label"
+                      />
+                      <span id="cfg-s3-private-label">Private Netzwerke erlauben</span>
+                    </div>
+                    <div class="studio-toggle-row">
+                      <z-toggle
+                        [checked]="settingsForm().s3LocalMirror"
+                        (checkedChange)="updateSettingsField('s3LocalMirror', $event)"
+                        [disabled]="!isAdmin()"
+                        ariaLabelledby="cfg-s3-mirror-label"
+                      />
+                      <span id="cfg-s3-mirror-label">Lokale Spiegelung behalten</span>
+                    </div>
+                  </div>
+                </div>
+              </z-panel>
+
+              <z-panel title="Täglicher Post (Autopilot)" headingLevel="2">
+                <div class="app-form">
+                  <div class="studio-toggle-row">
+                    <z-toggle
+                      [checked]="settingsForm().autopilotEnabled"
+                      (checkedChange)="updateSettingsField('autopilotEnabled', $event)"
+                      [disabled]="!isAdmin()"
+                      ariaLabelledby="cfg-ap-enabled-label"
+                    />
+                    <span id="cfg-ap-enabled-label">Täglichen Autopilot aktivieren</span>
+                  </div>
+
+                  <div class="app-row app-row--top">
+                    <z-field label="Tägliche Uhrzeit (HH:MM)" for="cfg-ap-time">
+                      <input
+                        zInput
+                        mono
+                        id="cfg-ap-time"
+                        [value]="settingsForm().autopilotDailyTime"
+                        [readOnly]="!isAdmin()"
+                        (input)="
+                          updateSettingsField('autopilotDailyTime', $any($event.target).value)
+                        "
+                      />
+                    </z-field>
+                    <z-field label="Rückblick-Zeitraum (Tage)" for="cfg-ap-lookback">
+                      <input
+                        zInput
+                        type="number"
+                        min="1"
+                        max="365"
+                        step="1"
+                        id="cfg-ap-lookback"
+                        [value]="settingsForm().autopilotLookbackDays"
+                        [readOnly]="!isAdmin()"
+                        (input)="
+                          updateSettingsNumber('autopilotLookbackDays', $any($event.target).value)
+                        "
+                      />
+                    </z-field>
+                    <z-field label="Max. Posts pro Tag" for="cfg-ap-max-posts">
+                      <input
+                        zInput
+                        type="number"
+                        min="1"
+                        max="10"
+                        step="1"
+                        id="cfg-ap-max-posts"
+                        [value]="settingsForm().autopilotMaxPostsPerDay"
+                        [readOnly]="!isAdmin()"
+                        (input)="
+                          updateSettingsNumber('autopilotMaxPostsPerDay', $any($event.target).value)
+                        "
+                      />
+                    </z-field>
+                    <z-field label="Bevorzugter Medientyp" for="cfg-ap-media-kind">
+                      <z-select>
+                        <select
+                          id="cfg-ap-media-kind"
+                          [value]="settingsForm().autopilotMediaKind"
+                          [disabled]="!isAdmin()"
+                          (change)="
+                            updateSettingsField('autopilotMediaKind', $any($event.target).value)
+                          "
+                        >
+                          <option value="auto">Automatisch (aus Insights)</option>
+                          <option value="image">Bild</option>
+                          <option value="video">Video</option>
+                          <option value="audio">Audio</option>
+                          <option value="none">Kein Medium (nur Text)</option>
+                        </select>
+                      </z-select>
+                    </z-field>
+                  </div>
+
+                  <div class="z-cluster">
+                    <div class="studio-toggle-row">
+                      <z-toggle
+                        [checked]="settingsForm().autopilotUseImportedStyle"
+                        (checkedChange)="updateSettingsField('autopilotUseImportedStyle', $event)"
+                        [disabled]="!isAdmin()"
+                        ariaLabelledby="cfg-ap-style-label"
+                      />
+                      <span id="cfg-ap-style-label">Importierten Markenstil nutzen</span>
+                    </div>
+                    <div class="studio-toggle-row">
+                      <z-toggle
+                        [checked]="settingsForm().autopilotIncludeAudio"
+                        (checkedChange)="updateSettingsField('autopilotIncludeAudio', $event)"
+                        [disabled]="!isAdmin()"
+                        ariaLabelledby="cfg-ap-audio-label"
+                      />
+                      <span id="cfg-ap-audio-label">Audio / Voiceover einbeziehen</span>
+                    </div>
+                  </div>
+
+                  <fieldset class="app-fieldset">
+                    <legend>Sicherheitsmodus</legend>
+                    <div class="studio-radio-group">
+                      <label
+                        class="studio-radio-option"
+                        [class.studio-radio-option--selected]="!isAutonomousMode()"
+                      >
+                        <input
+                          #reviewRadio
+                          type="radio"
+                          name="autopilot-safety-mode"
+                          value="review"
+                          [checked]="!isAutonomousMode()"
+                          [disabled]="!isAdmin()"
+                          (change)="selectSafetyMode('review')"
+                        />
+                        <span>
+                          <strong>Review-Queue (Optimal-Start)</strong>
+                          <br />
+                          <span class="z-muted">
+                            Erzeugt Entwürfe inklusive Medien und legt sie sicher zur Prüfung
+                            bereit.
+                          </span>
                         </span>
-                      </span>
-                    </label>
+                      </label>
+                      <label
+                        class="studio-radio-option"
+                        [class.studio-radio-option--selected]="isAutonomousMode()"
+                      >
+                        <input
+                          type="radio"
+                          name="autopilot-safety-mode"
+                          value="autonomous"
+                          [checked]="isAutonomousMode()"
+                          [disabled]="!isAdmin()"
+                          (change)="selectSafetyMode('autonomous', $any($event.target))"
+                        />
+                        <span>
+                          <strong>Vollautonom (Auto-Freigabe &amp; Einplanen)</strong>
+                          <br />
+                          <span class="z-muted">
+                            Gibt tägliche Entwürfe automatisch frei und plant sie direkt auf den
+                            nächsten Zeitslot ein.
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                  </fieldset>
+                </div>
+              </z-panel>
+
+              <z-panel title="Google Flow &amp; Medien-Standards" headingLevel="2">
+                <div class="app-form">
+                  <div class="app-row app-row--top">
+                    <z-field label="Standard-Bildmodell (Nano Banana)" for="cfg-img-model">
+                      <z-select>
+                        <select
+                          id="cfg-img-model"
+                          [value]="settingsForm().defaultImageModel"
+                          [disabled]="!isAdmin()"
+                          (change)="
+                            updateSettingsField('defaultImageModel', $any($event.target).value)
+                          "
+                        >
+                          @for (m of imageModels; track m) {
+                            <option [value]="m">{{ m }}</option>
+                          }
+                        </select>
+                      </z-select>
+                    </z-field>
+                    <z-field label="Standard-Videomodell (Veo)" for="cfg-vid-model">
+                      <z-select>
+                        <select
+                          id="cfg-vid-model"
+                          [value]="settingsForm().defaultVideoModel"
+                          [disabled]="!isAdmin()"
+                          (change)="
+                            updateSettingsField('defaultVideoModel', $any($event.target).value)
+                          "
+                        >
+                          @for (m of videoModels; track m) {
+                            <option [value]="m">{{ m }}</option>
+                          }
+                        </select>
+                      </z-select>
+                    </z-field>
                   </div>
-                </fieldset>
-              </div>
-            </z-panel>
 
-            <z-panel title="Google Flow &amp; Medien-Standards" headingLevel="2">
-              <div class="app-form">
-                <div class="app-row app-row--top">
-                  <z-field label="Standard-Bildmodell (Nano Banana)" for="cfg-img-model">
-                    <z-select>
-                      <select
-                        id="cfg-img-model"
-                        [value]="settingsForm().defaultImageModel"
-                        [disabled]="!isAdmin()"
-                        (change)="
-                          updateSettingsField('defaultImageModel', $any($event.target).value)
-                        "
-                      >
-                        @for (m of imageModels; track m) {
-                          <option [value]="m">{{ m }}</option>
-                        }
-                      </select>
-                    </z-select>
-                  </z-field>
-                  <z-field label="Standard-Videomodell (Veo)" for="cfg-vid-model">
-                    <z-select>
-                      <select
-                        id="cfg-vid-model"
-                        [value]="settingsForm().defaultVideoModel"
-                        [disabled]="!isAdmin()"
-                        (change)="
-                          updateSettingsField('defaultVideoModel', $any($event.target).value)
-                        "
-                      >
-                        @for (m of videoModels; track m) {
-                          <option [value]="m">{{ m }}</option>
-                        }
-                      </select>
-                    </z-select>
-                  </z-field>
-                </div>
+                  <div class="app-row app-row--top">
+                    <z-field label="GCP-Projekt-ID (optional)" for="cfg-gcp-project">
+                      <input
+                        zInput
+                        mono
+                        id="cfg-gcp-project"
+                        [value]="settingsForm().gcpProjectId"
+                        [readOnly]="!isAdmin()"
+                        (input)="updateSettingsField('gcpProjectId', $any($event.target).value)"
+                      />
+                    </z-field>
+                    <z-field label="GCP-Region / Location (optional)" for="cfg-gcp-location">
+                      <input
+                        zInput
+                        mono
+                        id="cfg-gcp-location"
+                        [value]="settingsForm().gcpLocation"
+                        [readOnly]="!isAdmin()"
+                        (input)="updateSettingsField('gcpLocation', $any($event.target).value)"
+                        placeholder="us-central1"
+                      />
+                    </z-field>
+                  </div>
 
-                <div class="app-row app-row--top">
-                  <z-field label="GCP-Projekt-ID (optional)" for="cfg-gcp-project">
-                    <input
+                  <z-field label="Standard-Bildstil" for="cfg-brand-style">
+                    <textarea
                       zInput
-                      mono
-                      id="cfg-gcp-project"
-                      [value]="settingsForm().gcpProjectId"
+                      id="cfg-brand-style"
+                      rows="3"
+                      [value]="settingsForm().brandVisualStyle"
                       [readOnly]="!isAdmin()"
-                      (input)="updateSettingsField('gcpProjectId', $any($event.target).value)"
-                    />
+                      (input)="updateSettingsField('brandVisualStyle', $any($event.target).value)"
+                    ></textarea>
                   </z-field>
-                  <z-field label="GCP-Region / Location (optional)" for="cfg-gcp-location">
-                    <input
-                      zInput
-                      mono
-                      id="cfg-gcp-location"
-                      [value]="settingsForm().gcpLocation"
-                      [readOnly]="!isAdmin()"
-                      (input)="updateSettingsField('gcpLocation', $any($event.target).value)"
-                      placeholder="us-central1"
-                    />
-                  </z-field>
+
+                  <div class="z-cluster">
+                    <div class="studio-toggle-row">
+                      <z-toggle
+                        [checked]="settingsForm().audioEnabledByDefault"
+                        (checkedChange)="updateSettingsField('audioEnabledByDefault', $event)"
+                        [disabled]="!isAdmin()"
+                        ariaLabelledby="cfg-default-audio-label"
+                      />
+                      <span id="cfg-default-audio-label">Audio standardmäßig aktiv</span>
+                    </div>
+                    <div class="studio-toggle-row">
+                      <z-toggle
+                        [checked]="settingsForm().autoMuxAudioWithVideo"
+                        (checkedChange)="updateSettingsField('autoMuxAudioWithVideo', $event)"
+                        [disabled]="!isAdmin()"
+                        ariaLabelledby="cfg-default-mux-label"
+                      />
+                      <span id="cfg-default-mux-label">Audio automatisch mit Video muxen</span>
+                    </div>
+                  </div>
+
+                  <div class="app-row app-row--top">
+                    <z-field label="Max. Bildgröße (MB)" for="cfg-max-image">
+                      <input
+                        zInput
+                        type="number"
+                        min="1"
+                        max="100"
+                        step="1"
+                        id="cfg-max-image"
+                        [value]="settingsForm().maxImageMB"
+                        [readOnly]="!isAdmin()"
+                        (input)="updateSettingsNumber('maxImageMB', $any($event.target).value)"
+                      />
+                    </z-field>
+                    <z-field label="Max. Videogröße (MB)" for="cfg-max-video">
+                      <input
+                        zInput
+                        type="number"
+                        min="1"
+                        max="2000"
+                        step="1"
+                        id="cfg-max-video"
+                        [value]="settingsForm().maxVideoMB"
+                        [readOnly]="!isAdmin()"
+                        (input)="updateSettingsNumber('maxVideoMB', $any($event.target).value)"
+                      />
+                    </z-field>
+                    <z-field label="Max. Audiogröße (MB)" for="cfg-max-audio">
+                      <input
+                        zInput
+                        type="number"
+                        min="1"
+                        max="500"
+                        step="1"
+                        id="cfg-max-audio"
+                        [value]="settingsForm().maxAudioMB"
+                        [readOnly]="!isAdmin()"
+                        (input)="updateSettingsNumber('maxAudioMB', $any($event.target).value)"
+                      />
+                    </z-field>
+                    <z-field label="Max. Assets pro Entwurf" for="cfg-max-assets">
+                      <input
+                        zInput
+                        type="number"
+                        min="1"
+                        max="50"
+                        step="1"
+                        id="cfg-max-assets"
+                        [value]="settingsForm().maxAssetsPerDraft"
+                        [readOnly]="!isAdmin()"
+                        (input)="
+                          updateSettingsNumber('maxAssetsPerDraft', $any($event.target).value)
+                        "
+                      />
+                    </z-field>
+                  </div>
                 </div>
+              </z-panel>
 
-                <z-field label="Standard-Bildstil" for="cfg-brand-style">
-                  <textarea
-                    zInput
-                    id="cfg-brand-style"
-                    rows="3"
-                    [value]="settingsForm().brandVisualStyle"
-                    [readOnly]="!isAdmin()"
-                    (input)="updateSettingsField('brandVisualStyle', $any($event.target).value)"
-                  ></textarea>
-                </z-field>
-
+              @if (isAdmin()) {
                 <div class="z-cluster">
-                  <div class="studio-toggle-row">
-                    <z-toggle
-                      [checked]="settingsForm().audioEnabledByDefault"
-                      (checkedChange)="updateSettingsField('audioEnabledByDefault', $event)"
-                      [disabled]="!isAdmin()"
-                      ariaLabelledby="cfg-default-audio-label"
-                    />
-                    <span id="cfg-default-audio-label">Audio standardmäßig aktiv</span>
-                  </div>
-                  <div class="studio-toggle-row">
-                    <z-toggle
-                      [checked]="settingsForm().autoMuxAudioWithVideo"
-                      (checkedChange)="updateSettingsField('autoMuxAudioWithVideo', $event)"
-                      [disabled]="!isAdmin()"
-                      ariaLabelledby="cfg-default-mux-label"
-                    />
-                    <span id="cfg-default-mux-label">Audio automatisch mit Video muxen</span>
-                  </div>
+                  <button
+                    zBtn="primary"
+                    type="submit"
+                    [loading]="savingSettings()"
+                    [disabled]="savingSettings() || togglingProviderId() !== null"
+                  >
+                    Konfiguration speichern
+                  </button>
                 </div>
-
-                <div class="app-row app-row--top">
-                  <z-field label="Max. Bildgröße (MB)" for="cfg-max-image">
-                    <input
-                      zInput
-                      type="number"
-                      min="1"
-                      max="100"
-                      step="1"
-                      id="cfg-max-image"
-                      [value]="settingsForm().maxImageMB"
-                      [readOnly]="!isAdmin()"
-                      (input)="updateSettingsNumber('maxImageMB', $any($event.target).value)"
-                    />
-                  </z-field>
-                  <z-field label="Max. Videogröße (MB)" for="cfg-max-video">
-                    <input
-                      zInput
-                      type="number"
-                      min="1"
-                      max="2000"
-                      step="1"
-                      id="cfg-max-video"
-                      [value]="settingsForm().maxVideoMB"
-                      [readOnly]="!isAdmin()"
-                      (input)="updateSettingsNumber('maxVideoMB', $any($event.target).value)"
-                    />
-                  </z-field>
-                  <z-field label="Max. Audiogröße (MB)" for="cfg-max-audio">
-                    <input
-                      zInput
-                      type="number"
-                      min="1"
-                      max="500"
-                      step="1"
-                      id="cfg-max-audio"
-                      [value]="settingsForm().maxAudioMB"
-                      [readOnly]="!isAdmin()"
-                      (input)="updateSettingsNumber('maxAudioMB', $any($event.target).value)"
-                    />
-                  </z-field>
-                  <z-field label="Max. Assets pro Entwurf" for="cfg-max-assets">
-                    <input
-                      zInput
-                      type="number"
-                      min="1"
-                      max="50"
-                      step="1"
-                      id="cfg-max-assets"
-                      [value]="settingsForm().maxAssetsPerDraft"
-                      [readOnly]="!isAdmin()"
-                      (input)="updateSettingsNumber('maxAssetsPerDraft', $any($event.target).value)"
-                    />
-                  </z-field>
-                </div>
-              </div>
-            </z-panel>
-
-            @if (isAdmin()) {
-              <div class="z-cluster">
-                <button
-                  zBtn="primary"
-                  type="submit"
-                  [loading]="savingSettings()"
-                  [disabled]="savingSettings() || togglingProviderId() !== null"
-                >
-                  Konfiguration speichern
-                </button>
-              </div>
-            }
+              }
             </form>
           </div>
         }
@@ -1737,7 +1991,11 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
           </z-empty-state>
         } @else {
           <div class="app-content">
-            <div class="studio-guide-filters" role="group" aria-label="Backend-Anforderungen filtern">
+            <div
+              class="studio-guide-filters"
+              role="group"
+              aria-label="Backend-Anforderungen filtern"
+            >
               <z-field label="Suche" for="guide-search" class="studio-guide-search">
                 <input
                   zInput
@@ -1779,84 +2037,84 @@ function cloneProfile(p: BrandStyleProfile): BrandStyleProfile {
                 </button>
               </z-empty-state>
             } @else {
-            @for (group of groupedRequirements(); track group.key) {
-              <z-panel [title]="group.label" headingLevel="2">
-                <div class="studio-req-grid">
-                  @for (req of group.items; track req.id) {
-                    <article class="studio-req-card">
-                      <div class="studio-card-head">
-                        <h3 class="app-subheading">{{ req.name }}</h3>
-                        <div class="z-cluster">
-                          <z-badge [status]="reqBadge(req).badge" dot>{{
-                            reqBadge(req).label
-                          }}</z-badge>
-                          <z-badge status="neutral">{{ sourceLabel(req.source) }}</z-badge>
+              @for (group of groupedRequirements(); track group.key) {
+                <z-panel [title]="group.label" headingLevel="2">
+                  <div class="studio-req-grid">
+                    @for (req of group.items; track req.id) {
+                      <article class="studio-req-card">
+                        <div class="studio-card-head">
+                          <h3 class="app-subheading">{{ req.name }}</h3>
+                          <div class="z-cluster">
+                            <z-badge [status]="reqBadge(req).badge" dot>{{
+                              reqBadge(req).label
+                            }}</z-badge>
+                            <z-badge status="neutral">{{ sourceLabel(req.source) }}</z-badge>
+                          </div>
                         </div>
-                      </div>
 
-                      <dl class="app-facts">
-                        <dt>Schlüssel / Variable</dt>
-                        <dd class="z-mono">{{ req.keyName }}</dd>
-                        <dt>Woher bekomme ich es?</dt>
-                        <dd>{{ req.whereToGet }}</dd>
-                        <dt>Wie nutzt das Backend es?</dt>
-                        <dd>{{ req.howBackendUsesIt }}</dd>
-                        @if (req.optimalDefault) {
-                          <dt>Optimal-Standard</dt>
-                          <dd>{{ req.optimalDefault }}</dd>
+                        <dl class="app-facts">
+                          <dt>Schlüssel / Variable</dt>
+                          <dd class="z-mono">{{ req.keyName }}</dd>
+                          <dt>Woher bekomme ich es?</dt>
+                          <dd>{{ req.whereToGet }}</dd>
+                          <dt>Wie nutzt das Backend es?</dt>
+                          <dd>{{ req.howBackendUsesIt }}</dd>
+                          @if (req.optimalDefault) {
+                            <dt>Optimal-Standard</dt>
+                            <dd>{{ req.optimalDefault }}</dd>
+                          }
+                        </dl>
+
+                        @if (req.callbackUrl) {
+                          <z-field label="Callback-URL" [for]="'req-cb-' + req.id">
+                            <div class="studio-copy-row">
+                              <input
+                                zInput
+                                mono
+                                readonly
+                                [id]="'req-cb-' + req.id"
+                                [value]="req.callbackUrl"
+                              />
+                              <button
+                                zBtn="secondary"
+                                size="sm"
+                                type="button"
+                                [attr.aria-label]="'Callback-URL für ' + req.name + ' kopieren'"
+                                (click)="copyText(req.callbackUrl, 'Callback-URL')"
+                              >
+                                Kopieren
+                              </button>
+                            </div>
+                          </z-field>
                         }
-                      </dl>
 
-                      @if (req.callbackUrl) {
-                        <z-field label="Callback-URL" [for]="'req-cb-' + req.id">
-                          <div class="studio-copy-row">
-                            <input
-                              zInput
-                              mono
-                              readonly
-                              [id]="'req-cb-' + req.id"
-                              [value]="req.callbackUrl"
-                            />
-                            <button
-                              zBtn="secondary"
-                              size="sm"
-                              type="button"
-                              [attr.aria-label]="'Callback-URL für ' + req.name + ' kopieren'"
-                              (click)="copyText(req.callbackUrl, 'Callback-URL')"
-                            >
-                              Kopieren
-                            </button>
-                          </div>
-                        </z-field>
-                      }
-
-                      @if (req.scopes && req.scopes.length > 0) {
-                        <z-field label="OAuth-Scopes" [for]="'req-scopes-' + req.id">
-                          <div class="studio-copy-row">
-                            <input
-                              zInput
-                              mono
-                              readonly
-                              [id]="'req-scopes-' + req.id"
-                              [value]="req.scopes.join(' ')"
-                            />
-                            <button
-                              zBtn="secondary"
-                              size="sm"
-                              type="button"
-                              [attr.aria-label]="'Scopes kopieren für ' + req.name"
-                              (click)="copyText(req.scopes.join(' '), 'OAuth-Scopes')"
-                            >
-                              Scopes kopieren
-                            </button>
-                          </div>
-                        </z-field>
-                      }
-                    </article>
-                  }
-                </div>
-              </z-panel>
-            }
+                        @if (req.scopes && req.scopes.length > 0) {
+                          <z-field label="OAuth-Scopes" [for]="'req-scopes-' + req.id">
+                            <div class="studio-copy-row">
+                              <input
+                                zInput
+                                mono
+                                readonly
+                                [id]="'req-scopes-' + req.id"
+                                [value]="req.scopes.join(' ')"
+                              />
+                              <button
+                                zBtn="secondary"
+                                size="sm"
+                                type="button"
+                                [attr.aria-label]="'Scopes kopieren für ' + req.name"
+                                (click)="copyText(req.scopes.join(' '), 'OAuth-Scopes')"
+                              >
+                                Scopes kopieren
+                              </button>
+                            </div>
+                          </z-field>
+                        }
+                      </article>
+                    }
+                  </div>
+                </z-panel>
+              }
             }
           </div>
         }
@@ -1895,12 +2153,14 @@ export class StudioPage implements OnInit {
   // Style import & editor state
   protected readonly selectedAccountId = signal('');
   protected readonly importLimit = signal(12);
+  protected readonly useVision = signal(true);
   protected readonly styleNotes = signal('');
   protected readonly manualCaptions = signal('');
   protected readonly importing = signal(false);
   protected readonly importError = signal('');
   protected readonly styleSaveError = signal('');
   protected readonly colorError = signal('');
+  protected readonly colorRoleErrors = signal<Partial<Record<keyof BrandColorRoles, string>>>({});
   protected readonly styleDraft = signal<BrandStyleProfile | null>(null);
   protected readonly hasUnsavedStylePreview = signal(false);
   protected readonly newColorHex = signal('');
@@ -1951,6 +2211,7 @@ export class StudioPage implements OnInit {
 
   protected readonly imageModels = IMAGE_MODELS;
   protected readonly videoModels = VIDEO_MODELS;
+  protected readonly colorRoleFields = COLOR_ROLE_FIELDS;
   protected readonly num = safeNumber;
   protected readonly dateTime = formatDateTime;
 
@@ -1974,6 +2235,28 @@ export class StudioPage implements OnInit {
 
   protected safeHex(color: string | null | undefined): string | null {
     return color && HEX_COLOR_RE.test(color) ? color : null;
+  }
+
+  protected visionProviderLabel(provider: string | null | undefined): string {
+    if (!provider) {
+      return '';
+    }
+    return VISION_PROVIDER_LABELS[provider.toLowerCase()] ?? provider;
+  }
+
+  protected configuredColorRoles(
+    draft: BrandStyleProfile,
+  ): { key: keyof BrandColorRoles; label: string; value: string }[] {
+    const roles = draft.colorRoles;
+    if (!roles) {
+      return [];
+    }
+    return COLOR_ROLE_FIELDS.flatMap((f) => {
+      const value = roles[f.key]?.trim();
+      return value && HEX_COLOR_RE.test(value)
+        ? [{ key: f.key, label: f.label, value: value.toUpperCase() }]
+        : [];
+    });
   }
 
   protected readonly allRequirements = computed(() => this.guide()?.requirements ?? []);
@@ -2093,6 +2376,7 @@ export class StudioPage implements OnInit {
     this.styleSaveError.set('');
     this.settingsError.set('');
     this.colorError.set('');
+    this.colorRoleErrors.set({});
     this.guideRes.reload();
     this.styleRes.reload();
     this.settingsRes.reload();
@@ -2125,7 +2409,9 @@ export class StudioPage implements OnInit {
     if (req.configured) {
       return { label: 'Bereit', badge: 'success' };
     }
-    return req.required ? { label: 'Fehlt', badge: 'warning' } : { label: 'Optional', badge: 'neutral' };
+    return req.required
+      ? { label: 'Fehlt', badge: 'warning' }
+      : { label: 'Optional', badge: 'neutral' };
   }
 
   protected sourceLabel(source: string): string {
@@ -2173,8 +2459,10 @@ export class StudioPage implements OnInit {
         accountId,
         limit: this.importLimit(),
         styleNotes: notes || undefined,
+        useVision: this.styleState()?.visionReady ? this.useVision() : false,
       });
       this.styleDraft.set(cloneProfile(res.profile));
+      this.colorRoleErrors.set({});
       this.hasUnsavedStylePreview.set(true);
       this.toast.success('Markenstil analysiert. Prüfe die Vorschau und speichere sie.');
     } catch (err) {
@@ -2232,6 +2520,56 @@ export class StudioPage implements OnInit {
     this.updateStyleField(field, splitLines(raw));
   }
 
+  protected updateVisualElements(raw: string): void {
+    this.updateStyleField('visualElements', splitList(raw));
+  }
+
+  protected updateColorRole(role: keyof BrandColorRoles, raw: string): void {
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+      this.colorRoleErrors.update((cur) => {
+        const next = { ...cur };
+        delete next[role];
+        return next;
+      });
+      this.styleDraft.update((cur) => {
+        if (!cur) {
+          return cur;
+        }
+        const nextRoles: BrandColorRoles = { ...(cur.colorRoles ?? {}) };
+        delete nextRoles[role];
+        const hasAny = Object.values(nextRoles).some((v) => Boolean(v));
+        return { ...cur, colorRoles: hasAny ? nextRoles : undefined };
+      });
+      this.hasUnsavedStylePreview.set(true);
+      return;
+    }
+
+    const normalized = trimmed.toUpperCase();
+    if (!HEX_COLOR_RE.test(normalized)) {
+      this.colorRoleErrors.update((cur) => ({
+        ...cur,
+        [role]: 'Bitte #RRGGBB eingeben oder leer lassen.',
+      }));
+      return;
+    }
+
+    this.colorRoleErrors.update((cur) => {
+      const next = { ...cur };
+      delete next[role];
+      return next;
+    });
+    this.styleDraft.update((cur) =>
+      cur
+        ? {
+            ...cur,
+            colorRoles: { ...(cur.colorRoles ?? {}), [role]: normalized },
+          }
+        : cur,
+    );
+    this.hasUnsavedStylePreview.set(true);
+  }
+
   protected addColor(): void {
     const normalized = this.newColorHex().trim().toUpperCase();
     if (!HEX_COLOR_RE.test(normalized)) {
@@ -2275,6 +2613,12 @@ export class StudioPage implements OnInit {
   protected async saveStyle(): Promise<void> {
     const draft = this.styleDraft();
     if (!draft || !this.isAdmin() || this.savingStyle()) {
+      return;
+    }
+    if (Object.keys(this.colorRoleErrors()).length > 0) {
+      const msg = 'Bitte alle Farbrollen als gültigen Hex-Code (#RRGGBB) angeben oder leer lassen.';
+      this.styleSaveError.set(msg);
+      this.toast.error(msg);
       return;
     }
     this.savingStyle.set(true);
@@ -2447,7 +2791,9 @@ export class StudioPage implements OnInit {
     this.settingsForm.set(formFromConfig(sd.optimalDefaults));
     this.settingsDirty.set(true);
     this.settingsError.set('');
-    this.toast.success('Optimal-Standardwerte in das Formular geladen. Jetzt speichern zum Übernehmen.');
+    this.toast.success(
+      'Optimal-Standardwerte in das Formular geladen. Jetzt speichern zum Übernehmen.',
+    );
   }
 
   private validateSettingsForm(form: SettingsFormState): string {

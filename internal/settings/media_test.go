@@ -570,6 +570,26 @@ func TestMediaBrandStyleValidation(t *testing.T) {
 			"signatureHashtags": ["cloud", "hosting"],
 			"doRules": ["Natürliches Licht nutzen"],
 			"dontRules": ["Kein eingebetteter Text"],
+			"layoutPattern": "Klares Grid mit ruhiger Headline-Zone",
+			"graphicStyle": "Moderne Editorial-Grafik mit feinen Linien",
+			"typographyStyle": "Geometrische Grotesk, hohe Kontraste",
+			"textOverlayStyle": "Kurze Schlagzeile oben links",
+			"backgroundStyle": "Heller neutraler Hintergrund mit sanftem Verlauf",
+			"videoStyle": "Ruhige Kamerafahrten mit schnellen Schnitten",
+			"visualElements": ["Subtile Karten", "Dünne Trennlinien", "Klare Icons"],
+			"colorRoles": {
+				"background": "#F8FAFC",
+				"surface": "#FFFFFF",
+				"accent": "#2A9D8F",
+				"text": "#1A2B3C"
+			},
+			"imagePromptGuide": "Clean editorial photography with soft daylight and neutral background.",
+			"videoPromptGuide": "Smooth vertical 9:16 motion with crisp pacing and brand accent lighting.",
+			"visionAnalyzedImages": 6,
+			"visionProvider": "gemini",
+			"imageCount": 7,
+			"videoCount": 3,
+			"carouselCount": 2,
 			"topSamples": [
 				{
 					"id": "ig-1",
@@ -578,7 +598,10 @@ func TestMediaBrandStyleValidation(t *testing.T) {
 					"captionPreview": "Neues Update live!",
 					"likes": 120,
 					"comments": 14,
-					"timestamp": "2026-12-01T10:00:00Z"
+					"timestamp": "2026-12-01T10:00:00Z",
+					"aspectRatio": "4:5",
+					"isReel": false,
+					"slideCount": 3
 				}
 			],
 			"importedAt": "2026-12-18T12:00:00Z"
@@ -589,6 +612,9 @@ func TestMediaBrandStyleValidation(t *testing.T) {
 	}
 	if err := s.Validate(KeyMedia, []byte(`{"brandStyle":null}`)); err != nil {
 		t.Fatalf("null brandStyle rejected: %v", err)
+	}
+	if err := s.Validate(KeyMedia, []byte(`{"brandStyle":{"colorRoles":null}}`)); err != nil {
+		t.Fatalf("null colorRoles rejected: %v", err)
 	}
 
 	cases := []struct {
@@ -602,9 +628,19 @@ func TestMediaBrandStyleValidation(t *testing.T) {
 			paths: []string{"brandStyle.colorPalette.1", "brandStyle.colorPalette.2"},
 		},
 		{
+			name:  "invalid hex in colorRoles",
+			doc:   `{"brandStyle":{"colorRoles":{"background":"red","surface":"#123","accent":"#2A9D8F","text":""}}}`,
+			paths: []string{"brandStyle.colorRoles.background", "brandStyle.colorRoles.surface"},
+		},
+		{
+			name:  "too many visualElements",
+			doc:   `{"brandStyle":{"visualElements":["1","2","3","4","5","6","7","8","9","10","11","12","13"]}}`,
+			paths: []string{"brandStyle.visualElements"},
+		},
+		{
 			name:  "invalid aspect ratio and negative counts",
-			doc:   `{"brandStyle":{"sampleCount":-1,"analyzedImages":-2,"preferredAspectRatio":"tall"}}`,
-			paths: []string{"brandStyle.sampleCount", "brandStyle.analyzedImages", "brandStyle.preferredAspectRatio"},
+			doc:   `{"brandStyle":{"sampleCount":-1,"analyzedImages":-2,"visionAnalyzedImages":-3,"imageCount":-1,"videoCount":-1,"carouselCount":-1,"preferredAspectRatio":"tall"}}`,
+			paths: []string{"brandStyle.sampleCount", "brandStyle.analyzedImages", "brandStyle.visionAnalyzedImages", "brandStyle.imageCount", "brandStyle.videoCount", "brandStyle.carouselCount", "brandStyle.preferredAspectRatio"},
 		},
 		{
 			name:  "unknown brandStyle field",
@@ -620,6 +656,11 @@ func TestMediaBrandStyleValidation(t *testing.T) {
 			name:  "invalid sample permalink",
 			doc:   `{"brandStyle":{"topSamples":[{"id":"1","permalink":"javascript:alert(1)"}]}}`,
 			paths: []string{"brandStyle.topSamples.0.permalink"},
+		},
+		{
+			name:  "invalid sample aspectRatio and negative slideCount",
+			doc:   `{"brandStyle":{"topSamples":[{"id":"1","aspectRatio":"wide","slideCount":-1}]}}`,
+			paths: []string{"brandStyle.topSamples.0.aspectRatio", "brandStyle.topSamples.0.slideCount"},
 		},
 		{
 			name:  "negative sample engagement",
@@ -647,9 +688,15 @@ func TestMediaBrandStyleValidation(t *testing.T) {
 	validateMedia([]byte(`{
 		"brandStyle": {
 			"colorPalette": ["#GG0000"],
+			"colorRoles": {"background": "bad", "surface": "#12345", "accent": "#GGGGGG", "text": "nope"},
+			"visualElements": ["1","2","3","4","5","6","7","8","9","10","11","12","13"],
 			"preferredAspectRatio": "bad",
 			"sampleCount": -1,
-			"topSamples": [{"id":"1","permalink":"ftp://example.com/p","likes":-1,"comments":-2}]
+			"visionAnalyzedImages": -1,
+			"imageCount": -1,
+			"videoCount": -1,
+			"carouselCount": -1,
+			"topSamples": [{"id":"1","permalink":"ftp://example.com/p","likes":-1,"comments":-2,"aspectRatio":"bad","slideCount":-1}]
 		}
 	}`), semanticOptions{}, verr)
 	err := verr.orNil()
@@ -658,11 +705,22 @@ func TestMediaBrandStyleValidation(t *testing.T) {
 	}
 	for _, p := range []string{
 		"brandStyle.colorPalette.0",
+		"brandStyle.colorRoles.background",
+		"brandStyle.colorRoles.surface",
+		"brandStyle.colorRoles.accent",
+		"brandStyle.colorRoles.text",
+		"brandStyle.visualElements",
 		"brandStyle.preferredAspectRatio",
 		"brandStyle.sampleCount",
+		"brandStyle.visionAnalyzedImages",
+		"brandStyle.imageCount",
+		"brandStyle.videoCount",
+		"brandStyle.carouselCount",
 		"brandStyle.topSamples.0.permalink",
 		"brandStyle.topSamples.0.likes",
 		"brandStyle.topSamples.0.comments",
+		"brandStyle.topSamples.0.aspectRatio",
+		"brandStyle.topSamples.0.slideCount",
 	} {
 		if !hasPath(err, p) {
 			t.Errorf("missing semantic path %q in %v", p, fieldPaths(err))

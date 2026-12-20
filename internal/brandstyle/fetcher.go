@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -50,15 +51,20 @@ const (
 // FetchedPost holds a normalized post retrieved from a social platform, along
 // with optional downloaded image bytes for visual style analysis.
 type FetchedPost struct {
-	ID         string
-	Caption    string
-	MediaType  string // "image" | "video" | "carousel" | "text"
-	ImageURL   string
-	Permalink  string
-	Likes      int64
-	Comments   int64
-	Timestamp  time.Time
-	ImageBytes []byte
+	ID             string
+	Caption        string
+	MediaType      string // "image" | "video" | "carousel" | "text"
+	ImageURL       string
+	Permalink      string
+	Likes          int64
+	Comments       int64
+	Timestamp      time.Time
+	ImageBytes     []byte
+	IsReel         bool
+	SlideCount     int
+	ExtraImageURLs []string
+	ExtraImages    [][]byte
+	AspectRatio    string
 }
 
 // AccountRecord supplies the account metadata and decrypted credentials needed
@@ -244,21 +250,30 @@ func (f *fetcher) fetchInstagram(ctx context.Context, acc AccountRecord, s metaS
 	}
 
 	q := url.Values{}
-	q.Set("fields", "id,caption,media_type,media_url,thumbnail_url,timestamp,like_count,comments_count,permalink")
+	q.Set("fields", "id,caption,media_type,media_product_type,media_url,thumbnail_url,timestamp,like_count,comments_count,permalink,children{id,media_type,media_url,thumbnail_url}")
 	q.Set("limit", strconv.Itoa(limit))
 	endpoint := fmt.Sprintf("%s/%s/%s/media?%s", f.graphBaseURL, GraphAPIVersion, url.PathEscape(igUserID), q.Encode())
 
 	var payload struct {
 		Data []struct {
-			ID            string `json:"id"`
-			Caption       string `json:"caption"`
-			MediaType     string `json:"media_type"`
-			MediaURL      string `json:"media_url"`
-			ThumbnailURL  string `json:"thumbnail_url"`
-			Timestamp     string `json:"timestamp"`
-			LikeCount     int64  `json:"like_count"`
-			CommentsCount int64  `json:"comments_count"`
-			Permalink     string `json:"permalink"`
+			ID               string `json:"id"`
+			Caption          string `json:"caption"`
+			MediaType        string `json:"media_type"`
+			MediaProductType string `json:"media_product_type"`
+			MediaURL         string `json:"media_url"`
+			ThumbnailURL     string `json:"thumbnail_url"`
+			Timestamp        string `json:"timestamp"`
+			LikeCount        int64  `json:"like_count"`
+			CommentsCount    int64  `json:"comments_count"`
+			Permalink        string `json:"permalink"`
+			Children         struct {
+				Data []struct {
+					ID           string `json:"id"`
+					MediaType    string `json:"media_type"`
+					MediaURL     string `json:"media_url"`
+					ThumbnailURL string `json:"thumbnail_url"`
+				} `json:"data"`
+			} `json:"children"`
 		} `json:"data"`
 	}
 	if err := f.getJSON(ctx, endpoint, token, &payload); err != nil {
@@ -268,25 +283,57 @@ func (f *fetcher) fetchInstagram(ctx context.Context, acc AccountRecord, s metaS
 	posts := make([]FetchedPost, 0, len(payload.Data))
 	for _, item := range payload.Data {
 		mediaType := normalizeMetaMediaType(item.MediaType, item.MediaURL, item.ThumbnailURL)
-		imageURL := item.MediaURL
+		isReel := strings.EqualFold(strings.TrimSpace(item.MediaProductType), "REELS") ||
+			strings.EqualFold(strings.TrimSpace(item.MediaType), "REELS")
+		imageURL := strings.TrimSpace(item.MediaURL)
 		if mediaType == "video" {
-			if item.ThumbnailURL != "" {
-				imageURL = item.ThumbnailURL
-			} else {
-				imageURL = ""
-			}
+			imageURL = strings.TrimSpace(item.ThumbnailURL)
 		} else if imageURL == "" {
-			imageURL = item.ThumbnailURL
+			imageURL = strings.TrimSpace(item.ThumbnailURL)
 		}
+
+		var (
+			slideCount     int
+			extraImageURLs []string
+		)
+		if mediaType == "carousel" && len(item.Children.Data) > 0 {
+			slideCount = len(item.Children.Data)
+			for _, child := range item.Children.Data {
+				childMediaType := normalizeMetaMediaType(child.MediaType, child.MediaURL, child.ThumbnailURL)
+				childURL := ""
+				if childMediaType == "video" {
+					childURL = strings.TrimSpace(child.ThumbnailURL)
+				} else {
+					childURL = firstNonEmpty(child.MediaURL, child.ThumbnailURL)
+				}
+				if childURL == "" {
+					continue
+				}
+				if imageURL == "" {
+					imageURL = childURL
+					continue
+				}
+				if childURL == imageURL || containsString(extraImageURLs, childURL) {
+					continue
+				}
+				if len(extraImageURLs) < 2 {
+					extraImageURLs = append(extraImageURLs, childURL)
+				}
+			}
+		}
+
 		posts = append(posts, FetchedPost{
-			ID:        item.ID,
-			Caption:   strings.TrimSpace(item.Caption),
-			MediaType: mediaType,
-			ImageURL:  strings.TrimSpace(imageURL),
-			Permalink: sanitizeHTTPURL(item.Permalink),
-			Likes:     item.LikeCount,
-			Comments:  item.CommentsCount,
-			Timestamp: parseSocialTime(item.Timestamp),
+			ID:             item.ID,
+			Caption:        strings.TrimSpace(item.Caption),
+			MediaType:      mediaType,
+			ImageURL:       imageURL,
+			Permalink:      sanitizeHTTPURL(item.Permalink),
+			Likes:          item.LikeCount,
+			Comments:       item.CommentsCount,
+			Timestamp:      parseSocialTime(item.Timestamp),
+			IsReel:         isReel,
+			SlideCount:     slideCount,
+			ExtraImageURLs: extraImageURLs,
 		})
 	}
 	handle := strings.TrimPrefix(strings.TrimSpace(s.InstagramUsername), "@")
@@ -641,14 +688,16 @@ func (f *fetcher) downloadImages(ctx context.Context, posts []FetchedPost) {
 	dlCtx, cancel := context.WithTimeout(ctx, MaxImageDownloadDuration)
 	defer cancel()
 
+	order := buildImageDownloadOrder(posts)
+
 	downloaded := 0
 	attempts := 0
 	maxAttempts := MaxDownloadedImages * 2
-	for i := range posts {
+	for _, idx := range order {
 		if dlCtx.Err() != nil || downloaded >= MaxDownloadedImages || attempts >= maxAttempts {
 			return
 		}
-		rawURL := strings.TrimSpace(posts[i].ImageURL)
+		rawURL := strings.TrimSpace(posts[idx].ImageURL)
 		if rawURL == "" {
 			continue
 		}
@@ -657,9 +706,100 @@ func (f *fetcher) downloadImages(ctx context.Context, posts []FetchedPost) {
 		if err != nil || len(data) == 0 {
 			continue
 		}
-		posts[i].ImageBytes = data
+		posts[idx].ImageBytes = data
 		downloaded++
 	}
+
+	// If budget remains after primary images, fetch up to 1 extra slide per top carousel.
+	for _, idx := range order {
+		if dlCtx.Err() != nil || downloaded >= MaxDownloadedImages || attempts >= maxAttempts {
+			return
+		}
+		if posts[idx].MediaType != "carousel" || len(posts[idx].ExtraImageURLs) == 0 {
+			continue
+		}
+		for _, rawURL := range posts[idx].ExtraImageURLs {
+			if dlCtx.Err() != nil || downloaded >= MaxDownloadedImages || attempts >= maxAttempts {
+				return
+			}
+			safeURL := sanitizeHTTPURL(rawURL)
+			if safeURL == "" {
+				continue
+			}
+			attempts++
+			data, err := f.downloadImage(dlCtx, safeURL)
+			if err != nil || len(data) == 0 {
+				continue
+			}
+			posts[idx].ExtraImages = append(posts[idx].ExtraImages, data)
+			downloaded++
+			break
+		}
+	}
+}
+
+func buildImageDownloadOrder(posts []FetchedPost) []int {
+	buckets := map[string][]int{
+		"image":    nil,
+		"carousel": nil,
+		"video":    nil,
+		"other":    nil,
+	}
+	bucketOrder := []string{"image", "carousel", "video", "other"}
+
+	for i := range posts {
+		if strings.TrimSpace(posts[i].ImageURL) == "" {
+			continue
+		}
+		switch posts[i].MediaType {
+		case "image", "carousel", "video":
+			buckets[posts[i].MediaType] = append(buckets[posts[i].MediaType], i)
+		default:
+			buckets["other"] = append(buckets["other"], i)
+		}
+	}
+
+	total := 0
+	for _, key := range bucketOrder {
+		b := buckets[key]
+		if len(b) == 0 {
+			continue
+		}
+		total += len(b)
+		sort.SliceStable(b, func(i, j int) bool {
+			ei := postEngagement(posts[b[i]])
+			ej := postEngagement(posts[b[j]])
+			if ei != ej {
+				return ei > ej
+			}
+			return b[i] < b[j]
+		})
+	}
+
+	order := make([]int, 0, total)
+	for round := 0; len(order) < total; round++ {
+		progressed := false
+		for _, key := range bucketOrder {
+			b := buckets[key]
+			if round < len(b) {
+				order = append(order, b[round])
+				progressed = true
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	return order
+}
+
+func containsString(items []string, target string) bool {
+	for _, s := range items {
+		if s == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fetcher) downloadImage(ctx context.Context, rawURL string) ([]byte, error) {
@@ -689,7 +829,11 @@ func (f *fetcher) downloadImage(ctx context.Context, rawURL string) ([]byte, err
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		if mediaType, _, err := mime.ParseMediaType(ct); err == nil {
-			if strings.HasPrefix(mediaType, "text/") || mediaType == "application/json" || mediaType == "application/xml" {
+			if strings.HasPrefix(mediaType, "text/") ||
+				strings.HasPrefix(mediaType, "video/") ||
+				strings.HasPrefix(mediaType, "audio/") ||
+				mediaType == "application/json" ||
+				mediaType == "application/xml" {
 				return nil, fmt.Errorf("unerwarteter Inhaltstyp %q", mediaType)
 			}
 		}

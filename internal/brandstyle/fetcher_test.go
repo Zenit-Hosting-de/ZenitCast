@@ -712,3 +712,201 @@ func TestFetcher_ResilienceEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestFetchInstagram_CarouselChildrenAndReels(t *testing.T) {
+	img1 := makeSolidPNG(t, 120, 120, color.RGBA{R: 200, G: 80, B: 80, A: 255}, false)
+	img2 := makeSolidPNG(t, 120, 120, color.RGBA{R: 80, G: 200, B: 80, A: 255}, false)
+	img3 := makeSolidPNG(t, 120, 120, color.RGBA{R: 80, G: 80, B: 200, A: 255}, false)
+
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		switch r.URL.Path {
+		case "/slide1.png":
+			_, _ = w.Write(img1)
+		case "/slide2-thumb.png":
+			_, _ = w.Write(img2)
+		case "/slide3.png":
+			_, _ = w.Write(img3)
+		case "/reel-thumb.png", "/vid-thumb.png":
+			_, _ = w.Write(img1)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer cdnSrv.Close()
+
+	var gotFields string
+	apiSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotFields = r.URL.Query().Get("fields")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{
+					"id":         "c1",
+					"caption":    "Carousel post",
+					"media_type": "CAROUSEL_ALBUM",
+					"like_count": 50,
+					"children": map[string]any{
+						"data": []map[string]any{
+							{"id": "ch1", "media_type": "IMAGE", "media_url": cdnSrv.URL + "/slide1.png"},
+							{"id": "ch2", "media_type": "VIDEO", "media_url": cdnSrv.URL + "/slide2.mp4", "thumbnail_url": cdnSrv.URL + "/slide2-thumb.png"},
+							{"id": "ch3", "media_type": "IMAGE", "media_url": cdnSrv.URL + "/slide3.png"},
+							{"id": "ch4", "media_type": "IMAGE", "media_url": cdnSrv.URL + "/slide4.png"},
+							{"id": "ch5", "media_type": "IMAGE", "media_url": cdnSrv.URL + "/slide1.png"}, // duplicate of primary
+						},
+					},
+				},
+				{
+					"id":                 "r1",
+					"caption":            "Reel post",
+					"media_type":         "VIDEO",
+					"media_product_type": "REELS",
+					"media_url":          cdnSrv.URL + "/reel.mp4",
+					"thumbnail_url":      cdnSrv.URL + "/reel-thumb.png",
+					"like_count":         120,
+				},
+				{
+					"id":                 "v1",
+					"caption":            "Regular video",
+					"media_type":         "VIDEO",
+					"media_product_type": "FEED",
+					"media_url":          cdnSrv.URL + "/vid.mp4",
+					"thumbnail_url":      cdnSrv.URL + "/vid-thumb.png",
+					"like_count":         30,
+				},
+			},
+		})
+	}))
+	defer apiSrv.Close()
+
+	f := newFetcher(apiSrv.Client(), apiSrv.URL)
+	posts, _, _, err := f.FetchPosts(context.Background(), AccountRecord{
+		Platform:    "meta",
+		Settings:    json.RawMessage(`{"target":"instagram","instagramUserId":"12345"}`),
+		Credentials: json.RawMessage(`{"accessToken":"tok"}`),
+	}, 10)
+	if err != nil {
+		t.Fatalf("FetchPosts failed: %v", err)
+	}
+	wantFields := "id,caption,media_type,media_product_type,media_url,thumbnail_url,timestamp,like_count,comments_count,permalink,children{id,media_type,media_url,thumbnail_url}"
+	if gotFields != wantFields {
+		t.Fatalf("fields = %q, want %q", gotFields, wantFields)
+	}
+	if len(posts) != 3 {
+		t.Fatalf("expected 3 posts, got %d", len(posts))
+	}
+
+	car := posts[0]
+	if car.SlideCount != 5 {
+		t.Fatalf("carousel SlideCount = %d, want 5", car.SlideCount)
+	}
+	if car.ImageURL != cdnSrv.URL+"/slide1.png" {
+		t.Fatalf("carousel primary ImageURL = %q, want %q", car.ImageURL, cdnSrv.URL+"/slide1.png")
+	}
+	if len(car.ExtraImageURLs) != 2 ||
+		car.ExtraImageURLs[0] != cdnSrv.URL+"/slide2-thumb.png" ||
+		car.ExtraImageURLs[1] != cdnSrv.URL+"/slide3.png" {
+		t.Fatalf("unexpected ExtraImageURLs: %#v", car.ExtraImageURLs)
+	}
+	if len(car.ImageBytes) == 0 {
+		t.Fatal("expected carousel primary ImageBytes downloaded")
+	}
+	if len(car.ExtraImages) != 1 || len(car.ExtraImages[0]) == 0 {
+		t.Fatalf("expected 1 extra carousel slide downloaded, got %d", len(car.ExtraImages))
+	}
+
+	reel := posts[1]
+	if !reel.IsReel {
+		t.Fatalf("expected reel IsReel=true, got false: %+v", reel)
+	}
+	vid := posts[2]
+	if vid.IsReel {
+		t.Fatalf("expected regular video IsReel=false, got true: %+v", vid)
+	}
+}
+
+func TestDownloadImages_EngagementAndMediaDiversity(t *testing.T) {
+	imgBytes := makeSolidPNG(t, 48, 48, color.RGBA{R: 100, G: 120, B: 140, A: 255}, false)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(imgBytes)
+	}))
+	defer srv.Close()
+
+	// 15 high-engagement images followed by 1 lower-engagement carousel and 1 video.
+	posts := make([]FetchedPost, 0, 17)
+	for i := 0; i < 15; i++ {
+		posts = append(posts, FetchedPost{
+			ID:        fmt.Sprintf("img-%d", i),
+			MediaType: "image",
+			ImageURL:  fmt.Sprintf("%s/img-%d.png", srv.URL, i),
+			Likes:     int64(100 + i),
+		})
+	}
+	posts = append(posts,
+		FetchedPost{
+			ID:             "car-top",
+			MediaType:      "carousel",
+			ImageURL:       srv.URL + "/car.png",
+			ExtraImageURLs: []string{srv.URL + "/car-extra.png"},
+			Likes:          10,
+			Comments:       5,
+		},
+		FetchedPost{
+			ID:        "vid-top",
+			MediaType: "video",
+			ImageURL:  srv.URL + "/vid.png",
+			Likes:     5,
+		},
+	)
+
+	f := newFetcher(srv.Client(), srv.URL)
+	f.downloadImages(context.Background(), posts)
+
+	if got := int(hits.Load()); got != MaxDownloadedImages {
+		t.Fatalf("total downloads = %d, want %d", got, MaxDownloadedImages)
+	}
+	// Original slice order must NOT be mutated.
+	if posts[0].ID != "img-0" || posts[15].ID != "car-top" || posts[16].ID != "vid-top" {
+		t.Fatalf("posts slice order was mutated: first=%s [15]=%s [16]=%s", posts[0].ID, posts[15].ID, posts[16].ID)
+	}
+	// Top image (img-14), carousel (car-top), and video (vid-top) must all be downloaded.
+	if len(posts[14].ImageBytes) == 0 {
+		t.Fatal("expected highest-engagement image img-14 to be downloaded")
+	}
+	if len(posts[15].ImageBytes) == 0 {
+		t.Fatal("expected carousel primary image to be downloaded for media-type diversity")
+	}
+	if len(posts[16].ImageBytes) == 0 {
+		t.Fatal("expected video thumbnail to be downloaded for media-type diversity")
+	}
+	// Lowest-engagement images beyond the cap must be skipped.
+	if len(posts[0].ImageBytes) != 0 {
+		t.Fatal("expected lowest-engagement image img-0 to be skipped")
+	}
+}
+
+func TestDownloadImage_RejectsVideoAndAudioContentType(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/video":
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write([]byte("not-an-image"))
+		case "/audio":
+			w.Header().Set("Content-Type", "audio/mpeg")
+			_, _ = w.Write([]byte("not-an-image"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	f := newFetcher(srv.Client(), srv.URL)
+	if _, err := f.downloadImage(context.Background(), srv.URL+"/video"); err == nil || !strings.Contains(err.Error(), "video/mp4") {
+		t.Fatalf("expected video/mp4 rejection, got %v", err)
+	}
+	if _, err := f.downloadImage(context.Background(), srv.URL+"/audio"); err == nil || !strings.Contains(err.Error(), "audio/mpeg") {
+		t.Fatalf("expected audio/mpeg rejection, got %v", err)
+	}
+}

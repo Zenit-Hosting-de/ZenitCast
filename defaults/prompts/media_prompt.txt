@@ -8,7 +8,7 @@ Erstelle einen präzisen Generierungs-Prompt für {{mediaKind}} passend zum Soci
 - Sprache für Alt-Text und (falls gewünscht) Voiceover: {{language}}.
 - Voiceover gewünscht: {{includeVoiceover}}.
 - Beschreibe Motiv, Bildaufbau, Licht, Stimmung und Kameraführung konkret und ohne Qualitäts-Floskeln oder Wasserzeichen.
-- Verlange keinen eingebetteten Text im Bild, sofern der Hinweis der Redaktion das nicht ausdrücklich fordert.
+- Verlange keinen eingebetteten Text im Bild, sofern der Hinweis der Redaktion oder der visuelle Markenstil (Text-Overlays/Typografie) das nicht ausdrücklich vorsieht.
 - Schreibe einen sachlichen, barrierefreien Alt-Text in {{language}}, der den Bild- bzw. Videoinhalt prägnant beschreibt.
 - Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown-Fences oder Begleittext:
   {

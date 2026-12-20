@@ -272,6 +272,7 @@ func startApp(ctx context.Context, g *group, o Options, rdb redis.UniversalClien
 	insightsSvc := analytics.NewInsightsService(st, time.Now)
 	styleSvc := brandstyle.NewService(brandstyle.Options{
 		Accounts: &styleAccountResolver{st: st, vault: vault},
+		Vision:   brandstyle.NewVisionAnalyzer(visionConfigResolver(cfgSvc, vault, googleOAuth)),
 	})
 	autopilotSvc := autopilot.New(autopilot.Options{
 		Config: func() autopilot.Config {
@@ -471,6 +472,54 @@ func (r *styleAccountResolver) ResolveAccount(ctx context.Context, id uuid.UUID)
 	}, nil
 }
 
+func visionConfigResolver(cfgSvc *settings.Service, vault *web.Vault, googleOAuth *web.RefreshableGoogleOAuth) brandstyle.VisionConfigResolver {
+	return func(ctx context.Context) (brandstyle.VisionConfig, error) {
+		if cfgSvc == nil || vault == nil {
+			return brandstyle.VisionConfig{}, nil
+		}
+		mc := cfgSvc.Media()
+
+		// Priority 1: Gemini (Google OAuth token or API key).
+		gemCfg := mc.Providers["gemini"]
+		gemKey, _ := vault.MediaProviderKey(ctx, "gemini")
+		gemKey = strings.TrimSpace(gemKey)
+		var bearer string
+		if googleOAuth != nil && (strings.TrimSpace(gemCfg.GCPProjectID) != "" || gemKey == "") {
+			if has, _ := googleOAuth.HasGoogleOAuthToken(ctx); has {
+				if tok, err := googleOAuth.GoogleOAuthToken(ctx); err == nil {
+					bearer = strings.TrimSpace(tok.AccessToken)
+				}
+			}
+		}
+		if bearer != "" || gemKey != "" {
+			return brandstyle.VisionConfig{
+				Provider:     "gemini",
+				BearerToken:  bearer,
+				APIKey:       gemKey,
+				BaseURL:      gemCfg.BaseURL,
+				GCPProjectID: gemCfg.GCPProjectID,
+				GCPLocation:  gemCfg.GCPLocation,
+				AllowPrivate: gemCfg.AllowPrivate,
+			}, nil
+		}
+
+		// Priority 2: OpenAI (API key).
+		oaCfg := mc.Providers["openai"]
+		oaKey, _ := vault.MediaProviderKey(ctx, "openai")
+		oaKey = strings.TrimSpace(oaKey)
+		if oaKey != "" {
+			return brandstyle.VisionConfig{
+				Provider:     "openai",
+				APIKey:       oaKey,
+				BaseURL:      oaCfg.BaseURL,
+				AllowPrivate: oaCfg.AllowPrivate,
+			}, nil
+		}
+
+		return brandstyle.VisionConfig{}, nil
+	}
+}
+
 type autopilotPlanner struct {
 	st   *store.Store
 	pipe *pipeline.Service
@@ -510,6 +559,18 @@ func (p *autopilotPlanner) PlanDailyPost(ctx context.Context, req autopilot.Plan
 			}
 			if len(bs.DoRules) > 0 {
 				notes += " Stil-Regeln (Do): " + strings.Join(bs.DoRules, "; ") + "."
+			}
+			if v := strings.TrimSpace(bs.LayoutPattern); v != "" {
+				notes += " Bildaufbau: " + v + "."
+			}
+			if v := strings.TrimSpace(bs.GraphicStyle); v != "" {
+				notes += " Grafikstil: " + v + "."
+			}
+			if v := strings.TrimSpace(bs.VideoStyle); v != "" {
+				notes += " Video-Stil: " + v + "."
+			}
+			if len(bs.DontRules) > 0 {
+				notes += " Vermeiden (Don't): " + strings.Join(bs.DontRules, "; ") + "."
 			}
 		}
 	}

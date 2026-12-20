@@ -252,4 +252,46 @@ describe('Api', () => {
     expect(requests[0].url).toBe('/api/meta/accounts/acc%2F1');
     expect(JSON.parse(String(requests[0].body))).toEqual(patch);
   });
+
+  it('sends useVision on style import and passes through vision status fields', async () => {
+    const profile = {
+      sampleCount: 12,
+      analyzedImages: 6,
+      visualStyle: 'Minimalist tech editorial',
+      colorPalette: ['#0f172a', '#38bdf8'],
+      colorRoles: { background: '#0f172a', accent: '#38bdf8' },
+      visionAnalyzedImages: 0,
+      signatureHashtags: ['#zenit'],
+      doRules: [],
+      dontRules: [],
+      topSamples: [],
+      importedAt: '2026-12-20T15:00:00Z',
+    };
+    const state = {
+      profile,
+      brandVisualStyle: 'Minimalist tech editorial',
+      accounts: [],
+      visionReady: true,
+      visionProvider: 'openai',
+    };
+    const { api, requests } = setup({
+      'POST /api/media/style/import': () => jsonResponse({ profile }),
+      'GET /api/media/style': () => jsonResponse(state),
+    });
+
+    await expect(
+      api.importMediaStyle({ accountId: 'acc-1', limit: 12, useVision: false }),
+    ).resolves.toEqual({ profile });
+    expect(requests[0].method).toBe('POST');
+    expect(requests[0].url).toBe('/api/media/style/import');
+    expect(JSON.parse(String(requests[0].body))).toEqual({
+      accountId: 'acc-1',
+      limit: 12,
+      useVision: false,
+    });
+
+    await expect(api.mediaStyle()).resolves.toEqual(state);
+    expect(requests[1].method).toBe('GET');
+    expect(requests[1].url).toBe('/api/media/style');
+  });
 });

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -30,6 +32,7 @@ type ImportRequest struct {
 	Limit          int
 	ManualCaptions []string
 	StyleNotes     string
+	UseVision      *bool
 }
 
 // Options configure a brand style Service.
@@ -38,6 +41,8 @@ type Options struct {
 	GraphBaseURL string
 	HTTPClient   *http.Client // optional override for tests only
 	Now          func() time.Time
+	Vision       VisionAnalyzer
+	Logger       *slog.Logger
 }
 
 // Service coordinates listing eligible accounts, fetching recent posts, and
@@ -45,6 +50,8 @@ type Options struct {
 type Service struct {
 	accounts AccountResolver
 	fetcher  *fetcher
+	vision   VisionAnalyzer
+	log      *slog.Logger
 	now      func() time.Time
 }
 
@@ -55,11 +62,26 @@ func NewService(opts Options) *Service {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	log := opts.Logger
+	if log == nil {
+		log = slog.Default()
+	}
 	return &Service{
 		accounts: opts.Accounts,
 		fetcher:  newFetcher(opts.HTTPClient, opts.GraphBaseURL),
+		vision:   opts.Vision,
+		log:      log,
 		now:      nowFn,
 	}
+}
+
+// VisionStatus reports whether an optional Vision analyzer is configured and
+// ready to enrich brand style imports.
+func (s *Service) VisionStatus(ctx context.Context) (ready bool, provider string) {
+	if s == nil || s.vision == nil {
+		return false, ""
+	}
+	return s.vision.Status(ctx)
 }
 
 // ListEligibleAccounts returns connected accounts that support brand style
@@ -172,11 +194,58 @@ func (s *Service) ImportFromAccount(ctx context.Context, req ImportRequest) (dom
 	}
 
 	profile := Analyze(posts, styleNotes, s.now())
+	useVision := req.UseVision == nil || *req.UseVision
+	if useVision && s.vision != nil && hasDownloadedImages(posts) {
+		if ready, _ := s.vision.Status(ctx); ready {
+			vr, verr := s.vision.Analyze(ctx, VisionRequest{
+				Posts:          posts,
+				Palette:        profile.ColorPalette,
+				StyleNotes:     styleNotes,
+				SourcePlatform: sourcePlatform,
+				SourceHandle:   handle,
+			})
+			if verr == nil {
+				profile = MergeVision(profile, vr, styleNotes)
+			} else {
+				log := s.log
+				if log == nil {
+					log = slog.Default()
+				}
+				log.Warn("brand style vision analysis failed; falling back to local profile",
+					"platform", sourcePlatform,
+					"error", sanitizeErrorForLog(verr),
+				)
+			}
+		}
+	}
 	idCopy := *req.AccountID
 	profile.SourceAccountID = &idCopy
 	profile.SourcePlatform = sourcePlatform
 	profile.SourceHandle = handle
 	return profile, nil
+}
+
+func hasDownloadedImages(posts []FetchedPost) bool {
+	for _, p := range posts {
+		if len(p.ImageBytes) > 0 {
+			return true
+		}
+		for _, extra := range p.ExtraImages {
+			if len(extra) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var secretTokenRe = regexp.MustCompile(`(?i)(bearer\s+\S+|(?:sk|pk|AIza)[A-Za-z0-9_\-]{8,}|(?:api[_-]?key|token|secret)\s*[:=]\s*[^\s&"',;]+)`)
+
+func sanitizeErrorForLog(err error) string {
+	if err == nil {
+		return ""
+	}
+	return secretTokenRe.ReplaceAllString(err.Error(), "[redacted]")
 }
 
 func toStyleImportAccount(rec AccountRecord) (domain.StyleImportAccount, bool) {

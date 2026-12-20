@@ -186,7 +186,7 @@ func germanPatternMessage(pattern string) string {
 	switch pattern {
 	case `^([01][0-9]|2[0-3]):[0-5][0-9]$`:
 		return "Ungültige Uhrzeit (erwartet HH:MM, z. B. 09:00)."
-	case `^#[0-9A-Fa-f]{6}$`:
+	case `^#[0-9A-Fa-f]{6}$`, `^$|^#[0-9A-Fa-f]{6}$`:
 		return "Ungültiger Hex-Farbwert (erwartet #RRGGBB)."
 	case `^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$`, `^$|^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$`:
 		return "Ungültiges Seitenverhältnis (z. B. 4:5 oder 16:9)."
@@ -480,6 +480,36 @@ func validateMedia(data []byte, opts semanticOptions, verr *ValidationError) {
 				verr.add(fmt.Sprintf("brandStyle.colorPalette.%d", i), fmt.Sprintf("Ungültiger Hex-Farbwert „%s“ (erwartet #RRGGBB).", col))
 			}
 		}
+		if bs.ColorRoles != nil {
+			for _, role := range []struct {
+				name  string
+				value string
+			}{
+				{"background", bs.ColorRoles.Background},
+				{"surface", bs.ColorRoles.Surface},
+				{"accent", bs.ColorRoles.Accent},
+				{"text", bs.ColorRoles.Text},
+			} {
+				if role.value != "" && !mediaHexColorPattern.MatchString(role.value) {
+					verr.add("brandStyle.colorRoles."+role.name, fmt.Sprintf("Ungültiger Hex-Farbwert „%s“ (erwartet #RRGGBB).", role.value))
+				}
+			}
+		}
+		if len(bs.VisualElements) > 12 {
+			verr.add("brandStyle.visualElements", "Darf höchstens 12 Einträge haben.")
+		}
+		if bs.VisionAnalyzedImages < 0 {
+			verr.add("brandStyle.visionAnalyzedImages", "Darf nicht negativ sein.")
+		}
+		if bs.ImageCount < 0 {
+			verr.add("brandStyle.imageCount", "Darf nicht negativ sein.")
+		}
+		if bs.VideoCount < 0 {
+			verr.add("brandStyle.videoCount", "Darf nicht negativ sein.")
+		}
+		if bs.CarouselCount < 0 {
+			verr.add("brandStyle.carouselCount", "Darf nicht negativ sein.")
+		}
 		if bs.PreferredAspectRatio != "" && !mediaAspectRatioPattern.MatchString(bs.PreferredAspectRatio) {
 			verr.add("brandStyle.preferredAspectRatio", "Ungültiges Seitenverhältnis (z. B. 4:5 oder 16:9).")
 		}
@@ -509,6 +539,12 @@ func validateMedia(data []byte, opts semanticOptions, verr *ValidationError) {
 			}
 			if sample.Permalink != "" && !isValidHTTPURL(sample.Permalink) {
 				verr.add(fmt.Sprintf("brandStyle.topSamples.%d.permalink", i), "Muss eine gültige http- oder https-URL sein.")
+			}
+			if sample.AspectRatio != "" && !mediaAspectRatioPattern.MatchString(sample.AspectRatio) {
+				verr.add(fmt.Sprintf("brandStyle.topSamples.%d.aspectRatio", i), "Ungültiges Seitenverhältnis (z. B. 4:5 oder 16:9).")
+			}
+			if sample.SlideCount < 0 {
+				verr.add(fmt.Sprintf("brandStyle.topSamples.%d.slideCount", i), "Darf nicht negativ sein.")
 			}
 		}
 	}

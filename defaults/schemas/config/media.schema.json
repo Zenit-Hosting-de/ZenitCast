@@ -170,6 +170,16 @@
         "pattern": "^(mcp:[a-z0-9][a-z0-9_-]{0,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|[a-z0-9][a-z0-9_-]{0,63})$"
       }
     },
+    "brandColorRoles": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "background": { "type": "string", "pattern": "^$|^#[0-9A-Fa-f]{6}$" },
+        "surface": { "type": "string", "pattern": "^$|^#[0-9A-Fa-f]{6}$" },
+        "accent": { "type": "string", "pattern": "^$|^#[0-9A-Fa-f]{6}$" },
+        "text": { "type": "string", "pattern": "^$|^#[0-9A-Fa-f]{6}$" }
+      }
+    },
     "brandStyle": {
       "type": ["object", "null"],
       "additionalProperties": false,
@@ -216,7 +226,26 @@
           "maxItems": 12,
           "items": { "$ref": "#/$defs/brandStyleSample" }
         },
-        "importedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+        "importedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "layoutPattern": { "type": "string", "maxLength": 500 },
+        "graphicStyle": { "type": "string", "maxLength": 500 },
+        "typographyStyle": { "type": "string", "maxLength": 500 },
+        "textOverlayStyle": { "type": "string", "maxLength": 500 },
+        "backgroundStyle": { "type": "string", "maxLength": 500 },
+        "videoStyle": { "type": "string", "maxLength": 500 },
+        "visualElements": {
+          "type": ["array", "null"],
+          "maxItems": 12,
+          "items": { "type": "string", "maxLength": 120 }
+        },
+        "colorRoles": { "$ref": "#/$defs/brandColorRoles" },
+        "imagePromptGuide": { "type": "string", "maxLength": 2000 },
+        "videoPromptGuide": { "type": "string", "maxLength": 2000 },
+        "visionAnalyzedImages": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "visionProvider": { "type": "string", "maxLength": 64 },
+        "imageCount": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "videoCount": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "carouselCount": { "type": "integer", "minimum": 0, "maximum": 1000 }
       }
     },
     "brandStyleSample": {
@@ -229,7 +258,10 @@
         "captionPreview": { "type": "string", "maxLength": 1000 },
         "likes": { "type": "integer", "minimum": 0 },
         "comments": { "type": "integer", "minimum": 0 },
-        "timestamp": { "type": "string", "format": "date-time", "maxLength": 64 }
+        "timestamp": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "aspectRatio": { "type": "string", "pattern": "^$|^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$" },
+        "isReel": { "type": "boolean" },
+        "slideCount": { "type": "integer", "minimum": 0, "maximum": 100 }
       }
     }
   }

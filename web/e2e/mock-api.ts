@@ -247,7 +247,11 @@ export interface MockState {
     healthy?: boolean;
     message?: string;
   };
-  storageCredentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string } | null;
+  storageCredentials: {
+    accessKeyId: string;
+    secretAccessKey: string;
+    sessionToken?: string;
+  } | null;
   googleOAuthStatus: {
     connected: boolean;
     email?: string;
@@ -299,6 +303,8 @@ export interface MockState {
     profile?: MockBrandStyleProfile;
     brandVisualStyle: string;
     accounts: MockStyleImportAccount[];
+    visionReady?: boolean;
+    visionProvider?: string;
   };
   discordBot: MockDiscordBotState;
   /** Write-only Discord bot secrets; never returned by any API endpoint. */
@@ -381,6 +387,9 @@ interface MockBrandStyleSample {
   likes?: number;
   comments?: number;
   timestamp?: string;
+  aspectRatio?: string;
+  isReel?: boolean;
+  slideCount?: number;
 }
 
 interface MockBrandStyleProfile {
@@ -389,10 +398,25 @@ interface MockBrandStyleProfile {
   sourceHandle?: string;
   sampleCount: number;
   analyzedImages: number;
+  imageCount?: number;
+  videoCount?: number;
+  carouselCount?: number;
   visualStyle: string;
   colorPalette: string[];
+  colorRoles?: Record<string, string>;
   lightingMood?: string;
   composition?: string;
+  layoutPattern?: string;
+  graphicStyle?: string;
+  typographyStyle?: string;
+  textOverlayStyle?: string;
+  backgroundStyle?: string;
+  videoStyle?: string;
+  visualElements?: string[];
+  imagePromptGuide?: string;
+  videoPromptGuide?: string;
+  visionAnalyzedImages?: number;
+  visionProvider?: string;
   preferredAspectRatio?: string;
   preferredMediaKind?: string;
   tone?: string;
@@ -632,6 +656,7 @@ function buildImportedStyleProfile(
   account: MockStyleImportAccount | undefined,
   styleNotes: string,
   manualCaptions: string[],
+  useVision = true,
 ): MockBrandStyleProfile {
   if (!account && manualCaptions.length > 0) {
     return {
@@ -670,12 +695,39 @@ function buildImportedStyleProfile(
     sourceHandle: account?.handle ?? '@zenit.hosting',
     sampleCount: 12,
     analyzedImages: 10,
+    imageCount: 5,
+    videoCount: 4,
+    carouselCount: 3,
     visualStyle:
       styleNotes ||
       'Kühler, kontrastreicher Cloud-Editorial-Stil mit klaren blauen Akzenten, aufgeräumten Produktansichten und ruhiger Typografie.',
     colorPalette: ['#0F172A', '#1D4ED8', '#38BDF8', '#14B8A6', '#E2E8F0'],
+    colorRoles: {
+      background: '#0F172A',
+      surface: '#1E293B',
+      accent: '#38BDF8',
+      text: '#F8FAFC',
+    },
     lightingMood: 'Dunkel & kontrastreich',
     composition: 'Hochformat-Karten mit klarer Mitte und großzügigem Rand',
+    layoutPattern:
+      'Zentrierte Produkt- oder Titelkarte mit großzügigem Weißraum und 3-teiliger Struktur',
+    graphicStyle: 'Cleanes Flat-UI / Glassmorphism-Overlays mit feinen Cyan-Akzentlinien',
+    typographyStyle: 'Geometrische Sans-Serif, fett gesetzte Headline, ruhiger Fließtext',
+    textOverlayStyle: 'Kurze 4–6-Wort-Hook oben links oder zentriert mit hohem Kontrast',
+    backgroundStyle: 'Dunkler Verlauf in Tiefblau (#0F172A) mit subtilen Raster- und Lichtakzenten',
+    videoStyle: 'Dynamische 9:16-Reels mit schnellem Einstieg, UI-Zooms und ruhigen Übergängen',
+    visualElements: [
+      'UI-Mockup-Karten',
+      'Cyan-Highlight-Badges',
+      'Dezente Grid-Linien',
+      'Klare Icons',
+    ],
+    imagePromptGuide:
+      'Erstelle eine aufgeräumte 4:5 Tech-Editorial-Grafik auf tiefblauem Hintergrund (#0F172A) mit Slate-Flächen (#1E293B), feinen Cyan-Akzenten (#38BDF8) und klarem Raum für eine kurze Überschrift.',
+    videoPromptGuide:
+      'Erzeuge einen ruhigen, modernen 9:16-Reel-Clip im dunklen Cloud-Editorial-Look mit sanften Kamerafahrten über minimalistische UI-Karten, dezentem Cyan-Leuchten und klarem Kontrast.',
+    ...(useVision ? { visionAnalyzedImages: 6, visionProvider: 'gemini' } : {}),
     preferredAspectRatio: '4:5',
     preferredMediaKind: 'video',
     tone: 'Direkt, freundlich & per Du',
@@ -697,6 +749,8 @@ function buildImportedStyleProfile(
       {
         id: 'ig-1',
         mediaType: 'video',
+        isReel: true,
+        aspectRatio: '9:16',
         permalink: 'https://instagram.com/p/zenit-reel-1',
         captionPreview: 'So deployen wir neue Server-Cluster in unter 60 Sekunden.',
         likes: 412,
@@ -706,11 +760,23 @@ function buildImportedStyleProfile(
       {
         id: 'ig-2',
         mediaType: 'image',
+        aspectRatio: '4:5',
         permalink: 'https://instagram.com/p/zenit-post-2',
         captionPreview: '3 Performance-Tipps für dein Hosting-Setup.',
         likes: 298,
         comments: 21,
         timestamp: '2026-12-02T14:30:00Z',
+      },
+      {
+        id: 'ig-3',
+        mediaType: 'carousel',
+        aspectRatio: '4:5',
+        slideCount: 4,
+        permalink: 'https://instagram.com/p/zenit-carousel-3',
+        captionPreview: 'Checklist: In 4 Slides zu schnelleren Ladezeiten.',
+        likes: 240,
+        comments: 19,
+        timestamp: '2026-11-30T11:15:00Z',
       },
     ],
     importedAt: NOW,
@@ -1043,6 +1109,8 @@ function initialState(options: MockOptions): MockState {
     ],
     brandStyle: {
       brandVisualStyle: '',
+      visionReady: true,
+      visionProvider: 'gemini',
       accounts: [
         {
           id: '11111111-1111-4111-8111-111111111111',
@@ -1183,7 +1251,9 @@ function buildDiscordInviteUrl(appId: string): string {
   return `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(appId)}&scope=bot%20applications.commands&permissions=309237771328`;
 }
 
-function initialDiscordMock(configured: boolean): Pick<
+function initialDiscordMock(
+  configured: boolean,
+): Pick<
   MockState,
   'discordBot' | 'discordBotSecrets' | 'discordGuilds' | 'discordChannelsByGuild'
 > {
@@ -2013,9 +2083,10 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       if (method === 'PATCH' && 'type' in b) {
         return error(route, 422, 'invalid', 'Der Typ lässt sich nicht ändern.');
       }
-      const config = (
-        'config' in b ? (b['config'] ?? {}) : (existing?.config ?? {})
-      ) as Record<string, unknown>;
+      const config = ('config' in b ? (b['config'] ?? {}) : (existing?.config ?? {})) as Record<
+        string,
+        unknown
+      >;
       const type = method === 'POST' ? String(b['type']) : existing!.type;
       if (type === 'status' && typeof config['url'] !== 'string') {
         return error(route, 422, 'invalid', 'Die Konfiguration ist ungültig: url fehlt.');
@@ -2102,12 +2173,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     // Placed before /drafts/:id catch-all route.
     if (key === 'POST /drafts/bulk-approve') {
       if (state.user.role !== 'REVIEWER' && state.user.role !== 'ADMIN') {
-        return error(
-          route,
-          403,
-          'forbidden',
-          'Nur Freigabe und Admins dürfen Entwürfe freigeben.',
-        );
+        return error(route, 403, 'forbidden', 'Nur Freigabe und Admins dürfen Entwürfe freigeben.');
       }
       const parsed = parseBulkIds(route, body);
       if (!parsed.ok) {
@@ -2910,8 +2976,10 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             configured: true,
             source: 'env',
             keyName: 'ZENITCAST_PUBLIC_URL',
-            whereToGet: 'Deine HTTPS-Domain der ZenitCast-Installation (z. B. https://cast.example.com).',
-            howBackendUsesIt: 'Erzeugt OAuth-Redirect-URIs und öffentliche Medienlinks für Instagram/Meta.',
+            whereToGet:
+              'Deine HTTPS-Domain der ZenitCast-Installation (z. B. https://cast.example.com).',
+            howBackendUsesIt:
+              'Erzeugt OAuth-Redirect-URIs und öffentliche Medienlinks für Instagram/Meta.',
             optimalDefault: 'https://cast.example.com',
           },
           {
@@ -2935,7 +3003,8 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             source: 'oauth',
             keyName: 'META_APP_ID / META_APP_SECRET',
             whereToGet: 'Meta for Developers → Eigene App → Facebook Login & Instagram Graph API.',
-            howBackendUsesIt: 'Liest Posts für den Stil-Import und veröffentlicht 4:5-Bilder/Reels.',
+            howBackendUsesIt:
+              'Liest Posts für den Stil-Import und veröffentlicht 4:5-Bilder/Reels.',
             optimalDefault: 'Instagram Professional Konto (4:5)',
             callbackUrl: 'https://cast.example.com/api/oauth/meta/callback',
             scopes: [
@@ -2958,7 +3027,8 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             source: 'oauth',
             keyName: 'media.google.oauth.client',
             whereToGet: 'Google Cloud Console → APIs & Dienste → Anmeldedaten → OAuth-Client-ID.',
-            howBackendUsesIt: 'Authentifiziert ein einzelnes Google-Konto für Nano Banana & Veo 3.1.',
+            howBackendUsesIt:
+              'Authentifiziert ein einzelnes Google-Konto für Nano Banana & Veo 3.1.',
             optimalDefault: 'gemini-2.5-flash-image + veo-3.1-generate-preview',
             callbackUrl: state.googleOAuthStatus.redirectUri,
             scopes: [
@@ -2978,7 +3048,8 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             source: 'vault',
             keyName: 'media.storage',
             whereToGet: 'AWS S3, Hetzner Object Storage, Cloudflare R2 oder MinIO.',
-            howBackendUsesIt: 'Archiviert Medien verschlüsselt im Hybrid-/S3-Modus mit automatischer 60-Tage-Bereinigung.',
+            howBackendUsesIt:
+              'Archiviert Medien verschlüsselt im Hybrid-/S3-Modus mit automatischer 60-Tage-Bereinigung.',
             optimalDefault: 'hybrid, eu-central-1, retentionDays: 60',
           },
           {
@@ -2990,7 +3061,8 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             source: 'vault',
             keyName: 'media.provider.*',
             whereToGet: 'OpenAI-, ElevenLabs- oder eigene MCP-Server-Zugangsdaten.',
-            howBackendUsesIt: 'Ergänzt Fallback-Bild-/Audio-Generierung und spezialisierte MCP-Tools.',
+            howBackendUsesIt:
+              'Ergänzt Fallback-Bild-/Audio-Generierung und spezialisierte MCP-Tools.',
             optimalDefault: 'Optional als Fallback hinter Google Flow',
           },
           {
@@ -3002,7 +3074,8 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
             source: 'ui',
             keyName: 'media.autopilot',
             whereToGet: 'Direkt hier im Tab „Optimal-Konfiguration“ einstellbar.',
-            howBackendUsesIt: 'Erzeugt täglich eine Idee samt Entwurf auf Basis der besten 60-Tage-Posts.',
+            howBackendUsesIt:
+              'Erzeugt täglich eine Idee samt Entwurf auf Basis der besten 60-Tage-Posts.',
             optimalDefault: '09:00 Uhr, lookbackDays: 60, Review-First',
           },
         ],
@@ -3013,6 +3086,8 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         profile: state.brandStyle.profile,
         brandVisualStyle: state.brandStyle.brandVisualStyle,
         accounts: state.brandStyle.accounts,
+        visionReady: state.brandStyle.visionReady,
+        visionProvider: state.brandStyle.visionProvider,
       });
     }
     if (key === 'POST /media/style/import') {
@@ -3029,10 +3104,11 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       const manualCaptions = Array.isArray(b['manualCaptions'])
         ? b['manualCaptions'].map((c) => String(c).trim()).filter(Boolean)
         : [];
+      const useVision = b['useVision'] !== false;
       const account = accountId
         ? state.brandStyle.accounts.find((a) => a.id === accountId)
         : undefined;
-      const profile = buildImportedStyleProfile(account, styleNotes, manualCaptions);
+      const profile = buildImportedStyleProfile(account, styleNotes, manualCaptions, useVision);
       return json(route, { profile });
     }
     if (key === 'PUT /media/style') {
@@ -3353,9 +3429,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         (s, p) => s + p.likes + p.shares + p.comments + p.clicks,
         0,
       );
-      const avgScore = totalPosts
-        ? topPosts.reduce((s, p) => s + p.score, 0) / totalPosts
-        : 0;
+      const avgScore = totalPosts ? topPosts.reduce((s, p) => s + p.score, 0) / totalPosts : 0;
       const byPlatform = ['mastodon', 'bluesky']
         .filter((plat) => !platformFilter || plat === platformFilter)
         .map((plat) => {
@@ -3411,9 +3485,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         byPlatform,
         byMediaKind,
         byProvider,
-        topHashtags: [
-          { tag: 'zenitcast', posts: totalPosts, avgScore, totalEngagements },
-        ],
+        topHashtags: [{ tag: 'zenitcast', posts: totalPosts, avgScore, totalEngagements }],
         bestTimes: [{ weekday: 2, hour: 9, posts: totalPosts, avgScore }],
         dailyTrend: totalPosts
           ? [
@@ -3482,7 +3554,12 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     }
     if (key === 'PUT /discord/bot/config') {
       if (state.user.role !== 'ADMIN') {
-        return error(route, 403, 'forbidden', 'Nur Admins dürfen die Discord-Bot-Konfiguration ändern.');
+        return error(
+          route,
+          403,
+          'forbidden',
+          'Nur Admins dürfen die Discord-Bot-Konfiguration ändern.',
+        );
       }
       const applicationId = String(b['applicationId'] ?? '').trim();
       if (!/^\d+$/.test(applicationId)) {
@@ -3539,7 +3616,12 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     }
     if (key === 'DELETE /discord/bot/config') {
       if (state.user.role !== 'ADMIN') {
-        return error(route, 403, 'forbidden', 'Nur Admins dürfen die Discord-Bot-Konfiguration entfernen.');
+        return error(
+          route,
+          403,
+          'forbidden',
+          'Nur Admins dürfen die Discord-Bot-Konfiguration entfernen.',
+        );
       }
       const reset = initialDiscordMock(false);
       state.discordBot = reset.discordBot;
@@ -3681,12 +3763,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         return error(route, 403, 'forbidden', 'Nur Admins dürfen Review-Karten testen.');
       }
       if (!state.discordBot.reviewChannelId) {
-        return error(
-          route,
-          422,
-          'validation_error',
-          'Hinterlege zuerst eine Review-Kanal-ID.',
-        );
+        return error(route, 422, 'validation_error', 'Hinterlege zuerst eine Review-Kanal-ID.');
       }
       return json(route, {
         ok: true,
@@ -3806,7 +3883,9 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       if (state.user.role !== 'ADMIN') {
         return error(route, 403, 'forbidden', 'Nur Admins dürfen Meta-Konten verbinden.');
       }
-      const discoveryToken = String(b['discoveryToken'] ?? '').trim().toLowerCase();
+      const discoveryToken = String(b['discoveryToken'] ?? '')
+        .trim()
+        .toLowerCase();
       if (!discoveryToken || discoveryToken === 'expired' || discoveryToken === 'invalid') {
         return error(
           route,

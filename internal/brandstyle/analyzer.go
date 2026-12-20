@@ -76,15 +76,26 @@ func Analyze(posts []FetchedPost, styleNotes string, now time.Time) domain.Brand
 		ImportedAt:        now,
 	}
 
-	// 1. Pure-Go image analysis across downloaded images.
+	// 1. Pure-Go image & spatial layout analysis across downloaded images.
 	imgStats := analyzeImages(posts)
 	profile.AnalyzedImages = imgStats.analyzedImages
 	profile.ColorPalette = imgStats.palette
 	profile.LightingMood = imgStats.lightingMood
 	profile.PreferredAspectRatio = imgStats.preferredAspectRatio
 	profile.Composition = imgStats.composition
+	profile.ColorRoles = imgStats.colorRoles
+	profile.LayoutPattern = imgStats.layoutPattern
+	profile.GraphicStyle = imgStats.graphicStyle
+	profile.TypographyStyle = imgStats.typographyStyle
+	profile.TextOverlayStyle = imgStats.textOverlayStyle
+	profile.BackgroundStyle = imgStats.backgroundStyle
 
-	// 2. Engagement-weighted media type preference.
+	// 2. Media mix counts & engagement-weighted media type preference.
+	images, videos, carousels, reels := computeMediaCounts(posts)
+	profile.ImageCount = images
+	profile.VideoCount = videos
+	profile.CarouselCount = carousels
+	profile.VideoStyle = synthesizeVideoStyle(videos, reels, profile.PreferredAspectRatio)
 	profile.PreferredMediaKind = detectPreferredMediaKind(posts)
 
 	// 3. Caption & hashtag analysis.
@@ -96,11 +107,12 @@ func Analyze(posts []FetchedPost, styleNotes string, now time.Time) domain.Brand
 	profile.SignatureHashtags = capStats.signatureHashtags
 
 	// 4. Top 5 samples ranked by engagement (likes + comments*2).
-	profile.TopSamples = rankTopSamples(posts, 5)
+	profile.TopSamples = rankTopSamples(posts, imgStats.aspectByIdx, 5)
 
-	// 5. Synthesize prompt-ready VisualStyle, DoRules & DontRules.
+	// 5. Synthesize prompt-ready VisualStyle, DoRules, DontRules & prompt guides.
 	profile.VisualStyle = synthesizeVisualStyle(profile, notes)
 	profile.DoRules, profile.DontRules = synthesizeRules(profile, notes)
+	profile.ImagePromptGuide, profile.VideoPromptGuide = synthesizePromptGuides(profile)
 
 	return profile
 }
@@ -137,22 +149,56 @@ type imageAnalysisResult struct {
 	lightingMood         string
 	preferredAspectRatio string
 	composition          string
+	colorRoles           *domain.BrandColorRoles
+	layoutPattern        string
+	graphicStyle         string
+	typographyStyle      string
+	textOverlayStyle     string
+	backgroundStyle      string
+	aspectByIdx          map[int]string
 }
 
 const (
 	// maxImageDimension and maxImagePixels guard image.Decode against
 	// decompression bombs (small compressed payloads expanding to huge bitmaps).
-	maxImageDimension = 4096
-	maxImagePixels    = 16_000_000
+	maxImageDimension     = 4096
+	maxImagePixels        = 16_000_000
+	maxExtraImagesPerPost = 2
 )
+
+func decodeGuardedImage(raw []byte) (image.Image, int, int, bool) {
+	if len(raw) == 0 {
+		return nil, 0, 0, false
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, 0, 0, false
+	}
+	if cfg.Width > maxImageDimension || cfg.Height > maxImageDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return nil, 0, 0, false
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, 0, 0, false
+	}
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= 0 || h <= 0 {
+		return nil, 0, 0, false
+	}
+	return img, w, h, true
+}
 
 func analyzeImages(posts []FetchedPost) imageAnalysisResult {
 	res := imageAnalysisResult{
-		palette: []string{},
+		palette:     []string{},
+		aspectByIdx: make(map[int]string),
 	}
 
 	buckets := make(map[colorBucketKey]*colorBucket)
 	aspectCounts := make(map[string]int)
+	layout := newLayoutAccumulator()
 
 	var (
 		totalPixels int64
@@ -161,31 +207,9 @@ func analyzeImages(posts []FetchedPost) imageAnalysisResult {
 		sumSat      float64
 	)
 
-	for _, p := range posts {
-		if len(p.ImageBytes) == 0 {
-			continue
-		}
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(p.ImageBytes))
-		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-			continue
-		}
-		if cfg.Width > maxImageDimension || cfg.Height > maxImageDimension ||
-			int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
-			continue
-		}
-		img, _, err := image.Decode(bytes.NewReader(p.ImageBytes))
-		if err != nil {
-			continue
-		}
+	sampleImage := func(img image.Image) {
 		bounds := img.Bounds()
 		w, h := bounds.Dx(), bounds.Dy()
-		if w <= 0 || h <= 0 {
-			continue
-		}
-
-		res.analyzedImages++
-		aspectCounts[nearestAspectRatio(float64(w)/float64(h))]++
-
 		stepX := max(1, w/64)
 		stepY := max(1, h/64)
 		for y := bounds.Min.Y; y < bounds.Max.Y; y += stepY {
@@ -225,15 +249,29 @@ func analyzeImages(posts []FetchedPost) imageAnalysisResult {
 					g: uint8(int(g) / 24),
 					b: uint8(int(b) / 24),
 				}
-				bk := buckets[key]
-				if bk == nil {
-					bk = &colorBucket{}
-					buckets[key] = bk
-				}
-				bk.sumR += r
-				bk.sumG += g
-				bk.sumB += b
-				bk.count++
+				addToColorBucket(buckets, key, r, g, b)
+			}
+		}
+		layout.addImage(img)
+	}
+
+	for idx, p := range posts {
+		if img, w, h, ok := decodeGuardedImage(p.ImageBytes); ok {
+			res.analyzedImages++
+			ratio := nearestAspectRatio(float64(w) / float64(h))
+			aspectCounts[ratio]++
+			res.aspectByIdx[idx] = ratio
+			sampleImage(img)
+		} else if ratio := strings.TrimSpace(p.AspectRatio); ratio != "" {
+			res.aspectByIdx[idx] = ratio
+		}
+
+		// Analyze up to 2 extra carousel/slide images for richer color & layout signal.
+		extraLimit := min(maxExtraImagesPerPost, len(p.ExtraImages))
+		for i := 0; i < extraLimit; i++ {
+			if extraImg, _, _, ok := decodeGuardedImage(p.ExtraImages[i]); ok {
+				res.analyzedImages++
+				sampleImage(extraImg)
 			}
 		}
 	}
@@ -302,6 +340,12 @@ func analyzeImages(posts []FetchedPost) imageAnalysisResult {
 	}
 	res.preferredAspectRatio = bestRatio
 	res.composition = describeComposition(bestRatio)
+	res.colorRoles = layout.colorRoles()
+	res.layoutPattern = layout.layoutPattern()
+	res.graphicStyle = layout.graphicStyle()
+	res.typographyStyle = layout.typographyStyle()
+	res.textOverlayStyle = layout.textOverlayStyle()
+	res.backgroundStyle = layout.backgroundStyle()
 	return res
 }
 
@@ -686,25 +730,36 @@ func summarizeCTA(scores map[string]int) string {
 	return label(items[0].name) + " & " + label(items[1].name)
 }
 
-func rankTopSamples(posts []FetchedPost, limit int) []domain.BrandStyleSample {
+func rankTopSamples(posts []FetchedPost, aspectByIdx map[int]string, limit int) []domain.BrandStyleSample {
 	if len(posts) == 0 || limit <= 0 {
 		return []domain.BrandStyleSample{}
 	}
-	copied := make([]FetchedPost, len(posts))
-	copy(copied, posts)
+	type indexedPost struct {
+		idx  int
+		post FetchedPost
+	}
+	copied := make([]indexedPost, len(posts))
+	for i, p := range posts {
+		copied[i] = indexedPost{idx: i, post: p}
+	}
 	sort.SliceStable(copied, func(i, j int) bool {
-		ei := postEngagement(copied[i])
-		ej := postEngagement(copied[j])
+		ei := postEngagement(copied[i].post)
+		ej := postEngagement(copied[j].post)
 		if ei != ej {
 			return ei > ej
 		}
-		return copied[i].Timestamp.After(copied[j].Timestamp)
+		return copied[i].post.Timestamp.After(copied[j].post.Timestamp)
 	})
 	if len(copied) > limit {
 		copied = copied[:limit]
 	}
 	samples := make([]domain.BrandStyleSample, 0, len(copied))
-	for _, p := range copied {
+	for _, item := range copied {
+		p := item.post
+		aspect := strings.TrimSpace(p.AspectRatio)
+		if aspect == "" {
+			aspect = aspectByIdx[item.idx]
+		}
 		samples = append(samples, domain.BrandStyleSample{
 			ID:             p.ID,
 			MediaType:      p.MediaType,
@@ -713,6 +768,9 @@ func rankTopSamples(posts []FetchedPost, limit int) []domain.BrandStyleSample {
 			Likes:          max(int64(0), p.Likes),
 			Comments:       max(int64(0), p.Comments),
 			Timestamp:      p.Timestamp,
+			AspectRatio:    aspect,
+			IsReel:         p.IsReel,
+			SlideCount:     p.SlideCount,
 		})
 	}
 	return samples

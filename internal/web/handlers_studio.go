@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -491,6 +492,12 @@ func (s *Server) mediaSetupGuide(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// visionStatusProvider is implemented by brandstyle.Service to report whether
+// an optional Vision analyzer is configured.
+type visionStatusProvider interface {
+	VisionStatus(ctx context.Context) (bool, string)
+}
+
 // getMediaStyle serves GET /api/media/style.
 func (s *Server) getMediaStyle(w http.ResponseWriter, r *http.Request) {
 	cfg := settings.MediaConfig{}
@@ -498,6 +505,8 @@ func (s *Server) getMediaStyle(w http.ResponseWriter, r *http.Request) {
 		cfg = s.opts.Settings.Media()
 	}
 	accounts := []domain.StyleImportAccount{}
+	var visionReady bool
+	var visionProvider string
 	if s.opts.BrandStyle != nil {
 		list, err := s.opts.BrandStyle.ListEligibleAccounts(r.Context())
 		if err != nil {
@@ -505,11 +514,16 @@ func (s *Server) getMediaStyle(w http.ResponseWriter, r *http.Request) {
 		} else if list != nil {
 			accounts = list
 		}
+		if vp, ok := s.opts.BrandStyle.(visionStatusProvider); ok {
+			visionReady, visionProvider = vp.VisionStatus(r.Context())
+		}
 	}
 	writeJSON(w, http.StatusOK, domain.BrandStyleState{
 		Profile:          cfg.BrandStyle,
 		BrandVisualStyle: cfg.Defaults.BrandVisualStyle,
 		Accounts:         accounts,
+		VisionReady:      visionReady,
+		VisionProvider:   visionProvider,
 	})
 }
 
@@ -527,6 +541,7 @@ func (s *Server) importMediaStyle(w http.ResponseWriter, r *http.Request) {
 		Limit          int      `json:"limit"`
 		ManualCaptions []string `json:"manualCaptions"`
 		StyleNotes     string   `json:"styleNotes"`
+		UseVision      *bool    `json:"useVision"`
 	}
 	if err := s.decode(w, r, &in); err != nil {
 		s.fail(w, r, err)
@@ -586,6 +601,7 @@ func (s *Server) importMediaStyle(w http.ResponseWriter, r *http.Request) {
 		Limit:          limit,
 		ManualCaptions: captions,
 		StyleNotes:     styleNotes,
+		UseVision:      in.UseVision,
 	})
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, "style_import_failed", truncateRunes(publish.Redact(err.Error()), 300), nil)
@@ -597,13 +613,15 @@ func (s *Server) importMediaStyle(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionBrandStyleImport, auditTargetBrandStyle, targetID,
 		map[string]any{
-			"hasAccountId":   parsedID != nil,
-			"sourcePlatform": profile.SourcePlatform,
-			"limit":          limit,
-			"sampleCount":    profile.SampleCount,
-			"analyzedImages": profile.AnalyzedImages,
-			"captionCount":   len(captions),
-			"hasStyleNotes":  styleNotes != "",
+			"hasAccountId":         parsedID != nil,
+			"sourcePlatform":       profile.SourcePlatform,
+			"limit":                limit,
+			"sampleCount":          profile.SampleCount,
+			"analyzedImages":       profile.AnalyzedImages,
+			"visionAnalyzedImages": profile.VisionAnalyzedImages,
+			"visionProvider":       profile.VisionProvider,
+			"captionCount":         len(captions),
+			"hasStyleNotes":        styleNotes != "",
 		})
 	writeJSON(w, http.StatusOK, map[string]any{"profile": profile})
 }
@@ -679,12 +697,14 @@ func (s *Server) putMediaStyle(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.opts.Audit.Log(r.Context(), auth.Actor(r.Context()), auditActionBrandStyleUpdate, auditTargetBrandStyle, "profile",
 		map[string]any{
-			"sourcePlatform":   in.Profile.SourcePlatform,
-			"applyToDefaults":  applyDefaults,
-			"applyToAutopilot": applyAutopilot,
-			"configVersion":    saved.Version,
-			"colorCount":       len(in.Profile.ColorPalette),
-			"hashtagCount":     len(in.Profile.SignatureHashtags),
+			"sourcePlatform":       in.Profile.SourcePlatform,
+			"applyToDefaults":      applyDefaults,
+			"applyToAutopilot":     applyAutopilot,
+			"configVersion":        saved.Version,
+			"colorCount":           len(in.Profile.ColorPalette),
+			"hashtagCount":         len(in.Profile.SignatureHashtags),
+			"visionAnalyzedImages": in.Profile.VisionAnalyzedImages,
+			"visionProvider":       in.Profile.VisionProvider,
 		})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"profile":       in.Profile,

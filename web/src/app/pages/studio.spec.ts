@@ -398,6 +398,7 @@ describe('StudioPage', () => {
     expect(JSON.parse(String(importReq?.body))).toEqual({
       accountId: 'acc-ig',
       limit: 12,
+      useVision: false,
     });
     expect(el.textContent).toContain('Vorschau (noch nicht gespeichert)');
     expect(el.textContent).toContain('#E11D48');
@@ -538,12 +539,12 @@ describe('StudioPage', () => {
     expect(text).toContain('Google Flow');
     expect(text).toContain('S3-Speicher');
     expect(text).toContain('ZENITCAST_PUBLIC_URL');
-    expect(
-      (el.querySelector('#req-scopes-meta-oauth') as HTMLInputElement).value,
-    ).toContain('instagram_content_publish');
-    expect(
-      (el.querySelector('#req-cb-meta-oauth') as HTMLInputElement).value,
-    ).toBe('https://cast.zenit.hosting/api/accounts/oauth/meta/callback');
+    expect((el.querySelector('#req-scopes-meta-oauth') as HTMLInputElement).value).toContain(
+      'instagram_content_publish',
+    );
+    expect((el.querySelector('#req-cb-meta-oauth') as HTMLInputElement).value).toBe(
+      'https://cast.zenit.hosting/api/accounts/oauth/meta/callback',
+    );
   });
 
   it('enforces read-only guards for EDITOR and REVIEWER', async () => {
@@ -584,11 +585,15 @@ describe('StudioPage', () => {
     findButton(el, 'Farbe hinzufügen').click();
     await settle(fixture);
 
-    expect(el.textContent).toContain('Bitte einen gültigen Hex-Farbcode im Format #RRGGBB eingeben.');
+    expect(el.textContent).toContain(
+      'Bitte einen gültigen Hex-Farbcode im Format #RRGGBB eingeben.',
+    );
     colorInput.value = '#112233';
     colorInput.dispatchEvent(new Event('input'));
     await settle(fixture);
-    expect(el.textContent).not.toContain('Bitte einen gültigen Hex-Farbcode im Format #RRGGBB eingeben.');
+    expect(el.textContent).not.toContain(
+      'Bitte einen gültigen Hex-Farbcode im Format #RRGGBB eingeben.',
+    );
   });
 
   it('shows inline style save error alert when PUT /api/media/style fails', async () => {
@@ -596,7 +601,10 @@ describe('StudioPage', () => {
       styleState: { ...sampleStyleState, profile: importedProfile },
       routes: {
         'PUT /api/media/style': () =>
-          jsonResponse({ error: { code: 'internal', message: 'Stil konnte nicht gespeichert werden.' } }, 500),
+          jsonResponse(
+            { error: { code: 'internal', message: 'Stil konnte nicht gespeichert werden.' } },
+            500,
+          ),
       },
     });
 
@@ -824,9 +832,7 @@ describe('StudioPage', () => {
     const { fixture, el } = await setup({ confirmResult: false });
     clickTab(el, 'Optimal-Konfiguration');
     await settle(fixture);
-    const reviewRadio = el.querySelector(
-      'input[type="radio"][value="review"]',
-    ) as HTMLInputElement;
+    const reviewRadio = el.querySelector('input[type="radio"][value="review"]') as HTMLInputElement;
     const autoRadio = el.querySelector(
       'input[type="radio"][value="autonomous"]',
     ) as HTMLInputElement;
@@ -872,6 +878,249 @@ describe('StudioPage', () => {
       fixture.detectChanges();
       expect(saveBtn.disabled).toBe(false);
     });
-    expect(requests.filter((r) => r.method === 'GET' && r.url === '/api/media/settings').length).toBeGreaterThanOrEqual(2);
+    expect(
+      requests.filter((r) => r.method === 'GET' && r.url === '/api/media/settings').length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('shows Vision-KI status badge and forwards useVision toggle on account import', async () => {
+    const visionProfile: BrandStyleProfile = {
+      ...importedProfile,
+      visionAnalyzedImages: 8,
+      visionProvider: 'gemini',
+      imageCount: 6,
+      videoCount: 4,
+      carouselCount: 2,
+    };
+    const { fixture, el, requests } = await setup({
+      styleState: {
+        ...sampleStyleState,
+        visionReady: true,
+        visionProvider: 'gemini',
+      },
+      routes: {
+        'POST /api/media/style/import': () => jsonResponse({ profile: visionProfile }),
+      },
+    });
+
+    clickTab(el, 'Stil-Import');
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Vision-KI bereit (Gemini)');
+    const visionToggle = el.querySelector(
+      'z-toggle input[aria-labelledby="style-use-vision-label"]',
+    ) as HTMLInputElement;
+    expect(visionToggle).not.toBeNull();
+    expect(visionToggle.disabled).toBe(false);
+    expect(visionToggle.checked).toBe(true);
+
+    findButton(el, 'Stil aus Konto analysieren').click();
+    await settle(fixture);
+
+    let importReqs = requests.filter(
+      (r) => r.method === 'POST' && r.url === '/api/media/style/import',
+    );
+    expect(JSON.parse(String(importReqs[0]?.body))).toEqual({
+      accountId: 'acc-ig',
+      limit: 12,
+      useVision: true,
+    });
+
+    visionToggle.click();
+    await settle(fixture);
+    expect(visionToggle.checked).toBe(false);
+
+    findButton(el, 'Stil aus Konto analysieren').click();
+    await settle(fixture);
+
+    importReqs = requests.filter((r) => r.method === 'POST' && r.url === '/api/media/style/import');
+    expect(JSON.parse(String(importReqs[1]?.body))).toEqual({
+      accountId: 'acc-ig',
+      limit: 12,
+      useVision: false,
+    });
+  });
+
+  it('shows pixel-only badge and disables useVision toggle when vision is not ready', async () => {
+    const { fixture, el } = await setup();
+
+    clickTab(el, 'Stil-Import');
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Nur Pixel-Analyse (Vision-KI optional)');
+    const visionToggle = el.querySelector(
+      'z-toggle input[aria-labelledby="style-use-vision-label"]',
+    ) as HTMLInputElement;
+    expect(visionToggle).not.toBeNull();
+    expect(visionToggle.disabled).toBe(true);
+  });
+
+  it('renders media mix, color role swatches, design fields, prompt guides, and saves edits', async () => {
+    const richProfile: BrandStyleProfile = {
+      ...importedProfile,
+      imageCount: 6,
+      videoCount: 4,
+      carouselCount: 2,
+      visionAnalyzedImages: 8,
+      visionProvider: 'gemini',
+      layoutPattern: 'Zentriertes Produktmotiv',
+      graphicStyle: 'Flache Vektor-Akzente',
+      typographyStyle: 'Geometrische Sans-Serif',
+      textOverlayStyle: 'Kurze Headline oben links',
+      backgroundStyle: 'Dunkler Verlauf',
+      videoStyle: 'Schnelle Schnitte mit Text-Hook',
+      visualElements: ['Logo-Badge', 'Akzent-Linie'],
+      colorRoles: {
+        background: '#0E0E11',
+        surface: '#1A1A22',
+        accent: '#E11D48',
+        text: '#F5F5F7',
+      },
+      imagePromptGuide: 'Klare Tech-Ästhetik auf dunklem Hintergrund',
+      videoPromptGuide: 'Dynamische Kamerafahrt im 9:16-Format',
+    };
+
+    const { fixture, el, requests } = await setup({
+      styleState: {
+        ...sampleStyleState,
+        profile: richProfile,
+      },
+      routes: {
+        'PUT /api/media/style': (req) => {
+          const body = JSON.parse(String(req.body)) as { profile: BrandStyleProfile };
+          return jsonResponse({ profile: body.profile, configVersion: 5 });
+        },
+      },
+    });
+
+    clickTab(el, 'Stil-Import');
+    await settle(fixture);
+
+    const text = el.textContent ?? '';
+    expect(text).toContain('6 Bilder');
+    expect(text).toContain('4 Videos');
+    expect(text).toContain('2 Karussells');
+    expect(text).toContain('Vision-KI: 8 Bilder (Gemini)');
+    expect(text).toContain('Hintergrund');
+    expect(text).toContain('#0E0E11');
+    expect(text).toContain('Akzent');
+    expect(text).toContain('#E11D48');
+
+    const layoutInput = el.querySelector('#style-layout-pattern') as HTMLInputElement;
+    layoutInput.value = 'Asymmetrisches Split-Layout';
+    layoutInput.dispatchEvent(new Event('input'));
+
+    const graphicInput = el.querySelector('#style-graphic-style') as HTMLInputElement;
+    graphicInput.value = 'Editorial Minimalismus';
+    graphicInput.dispatchEvent(new Event('input'));
+
+    const typoInput = el.querySelector('#style-typography-style') as HTMLInputElement;
+    typoInput.value = 'Groteske Display-Schrift';
+    typoInput.dispatchEvent(new Event('input'));
+
+    const elementsInput = el.querySelector('#style-visual-elements') as HTMLInputElement;
+    elementsInput.value = 'Logo-Badge, Gitternetz, Rahmen';
+    elementsInput.dispatchEvent(new Event('input'));
+
+    const imageGuide = el.querySelector('#style-image-prompt-guide') as HTMLTextAreaElement;
+    imageGuide.value = 'Neuer Nano-Banana-Leitfaden';
+    imageGuide.dispatchEvent(new Event('input'));
+
+    const videoGuide = el.querySelector('#style-video-prompt-guide') as HTMLTextAreaElement;
+    videoGuide.value = 'Neuer Veo-3.1-Leitfaden';
+    videoGuide.dispatchEvent(new Event('input'));
+
+    const accentInput = el.querySelector('#style-color-role-accent') as HTMLInputElement;
+    accentInput.value = '#3987e5';
+    accentInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    findButton(el, 'Stil speichern & aktivieren').click();
+    await settle(fixture);
+
+    const saveReq = requests.find((r) => r.method === 'PUT' && r.url === '/api/media/style');
+    expect(saveReq).toBeTruthy();
+    const payload = JSON.parse(String(saveReq?.body)) as { profile: BrandStyleProfile };
+    expect(payload.profile.layoutPattern).toBe('Asymmetrisches Split-Layout');
+    expect(payload.profile.graphicStyle).toBe('Editorial Minimalismus');
+    expect(payload.profile.typographyStyle).toBe('Groteske Display-Schrift');
+    expect(payload.profile.visualElements).toEqual(['Logo-Badge', 'Gitternetz', 'Rahmen']);
+    expect(payload.profile.imagePromptGuide).toBe('Neuer Nano-Banana-Leitfaden');
+    expect(payload.profile.videoPromptGuide).toBe('Neuer Veo-3.1-Leitfaden');
+    expect(payload.profile.colorRoles?.accent).toBe('#3987E5');
+  });
+
+  it('validates invalid color role hex input and blocks save until fixed', async () => {
+    const { fixture, el, requests } = await setup({
+      styleState: {
+        ...sampleStyleState,
+        profile: importedProfile,
+      },
+    });
+
+    clickTab(el, 'Stil-Import');
+    await settle(fixture);
+
+    const bgInput = el.querySelector('#style-color-role-background') as HTMLInputElement;
+    bgInput.value = 'invalid';
+    bgInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Bitte #RRGGBB eingeben oder leer lassen.');
+
+    findButton(el, 'Stil speichern & aktivieren').click();
+    await settle(fixture);
+
+    expect(requests.some((r) => r.method === 'PUT' && r.url === '/api/media/style')).toBe(false);
+    expect(el.textContent).toContain(
+      'Bitte alle Farbrollen als gültigen Hex-Code (#RRGGBB) angeben oder leer lassen.',
+    );
+
+    bgInput.value = '';
+    bgInput.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    expect(el.textContent).not.toContain('Bitte #RRGGBB eingeben oder leer lassen.');
+  });
+
+  it('shows Reel, aspect ratio, and slide count badges in top samples table', async () => {
+    const { fixture, el } = await setup({
+      styleState: {
+        ...sampleStyleState,
+        profile: {
+          ...importedProfile,
+          topSamples: [
+            {
+              id: 's-reel',
+              mediaType: 'video',
+              isReel: true,
+              aspectRatio: '9:16',
+              captionPreview: 'Reel mit starkem Hook',
+              likes: 420,
+              comments: 30,
+              timestamp: NOW,
+            },
+            {
+              id: 's-carousel',
+              mediaType: 'carousel',
+              aspectRatio: '4:5',
+              slideCount: 5,
+              captionPreview: 'Karussell-Guide',
+              likes: 180,
+              comments: 12,
+              timestamp: NOW,
+            },
+          ],
+        },
+      },
+    });
+
+    clickTab(el, 'Stil-Import');
+    await settle(fixture);
+
+    const tableText = el.querySelector('table[zTable]')?.textContent ?? '';
+    expect(tableText).toContain('Reel');
+    expect(tableText).toContain('9:16');
+    expect(tableText).toContain('4:5');
+    expect(tableText).toContain('5 Slides');
   });
 });
