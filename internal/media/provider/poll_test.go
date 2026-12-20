@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -246,5 +247,42 @@ func TestPollProgressPctBounds(t *testing.T) {
 	}
 	if prev != 95 {
 		t.Fatalf("final attempt pct=%d, want 95", prev)
+	}
+}
+
+func TestPollConfigFactorSanitizationAndOverflowClamp(t *testing.T) {
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0.5, -2} {
+		n := PollConfig{Factor: bad}.normalized()
+		if n.Factor != 1.5 {
+			t.Fatalf("Factor=%v normalized to %v, want 1.5", bad, n.Factor)
+		}
+	}
+
+	// Huge finite factor would overflow int64 duration if not clamped before conversion.
+	// Wait between attempt 2 and 3 must clamp to MaxInterval (25ms), not reset to InitialInterval (1ms).
+	cfg := PollConfig{
+		InitialInterval: 1 * time.Millisecond,
+		MaxInterval:     25 * time.Millisecond,
+		Factor:          1e20,
+		MaxAttempts:     3,
+		MaxElapsed:      2 * time.Second,
+	}
+	var times []time.Time
+	_, err := pollOperation(context.Background(), cfg, func(ctx context.Context) (string, bool, error) {
+		times = append(times, time.Now())
+		if len(times) == 3 {
+			return "ok", true, nil
+		}
+		return "", false, nil
+	})
+	if err != nil {
+		t.Fatalf("pollOperation failed: %v", err)
+	}
+	if len(times) != 3 {
+		t.Fatalf("expected 3 attempts, got %d", len(times))
+	}
+	secondGap := times[2].Sub(times[1])
+	if secondGap < 15*time.Millisecond {
+		t.Fatalf("expected second backoff gap clamped near MaxInterval (25ms), got %s", secondGap)
 	}
 }

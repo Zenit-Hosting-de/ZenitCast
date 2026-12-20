@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/store"
@@ -361,13 +362,16 @@ func TestCleanupExpiredSafeOnMissingAndInvalidFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CleanupExpired: %v", err)
 	}
-	if deleted != 4 {
-		t.Fatalf("CleanupExpired deleted = %d, want 4", deleted)
+	if deleted != 3 {
+		t.Fatalf("CleanupExpired deleted = %d, want 3", deleted)
 	}
-	for _, id := range []uuid.UUID{expExisting.ID, expMissing.ID, expEmptyKey.ID, expTraversal.ID} {
+	for _, id := range []uuid.UUID{expExisting.ID, expMissing.ID, expEmptyKey.ID} {
 		if _, err := svc.GetAsset(ctx, id); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("expected expired asset %s deleted, got %v", id, err)
 		}
+	}
+	if _, err := svc.GetAsset(ctx, expTraversal.ID); err != nil {
+		t.Fatalf("expected asset with failed storage delete to remain in DB, got %v", err)
 	}
 	if _, err := storage.Read(ctx, existingFile.Key, 1<<20); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected expired file deleted, got %v", err)
@@ -903,5 +907,238 @@ func TestS3BucketValidationAndEnhancedRedaction(t *testing.T) {
 		if strings.Contains(out, needle) {
 			t.Fatalf("redactS3 leaked %q in:\n%s", needle, out)
 		}
+	}
+}
+
+func TestCleanupExpiredNonLocalStorageErrorDoesNotFallback(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	storage, err := NewLocalStorage(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: domain.PlatformMastodon, Text: "Draft"}
+	ms := newFakeMediaStore(draft)
+	svc := NewService(ServiceOptions{
+		Storage: storage,
+		Config: func() Config {
+			return Config{
+				Storage: StorageConfig{Backend: "s3"},
+			}
+		},
+	}).withStore(ms)
+	t.Cleanup(func() { _ = svc.Close() })
+
+	if _, err := svc.CleanupExpired(ctx, time.Now().UTC()); err == nil {
+		t.Fatal("expected CleanupExpired to fail immediately when non-local backend cannot resolve")
+	}
+}
+
+func TestUploadCopiesInspectedDimensions(t *testing.T) {
+	ctx := context.Background()
+	storage, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: domain.PlatformMastodon, Text: "Draft"}
+	ms := newFakeMediaStore(draft)
+	svc := NewService(ServiceOptions{Storage: storage}).withStore(ms)
+	t.Cleanup(func() { _ = svc.Close() })
+
+	rawPNG := makeValidPNG(24, 16)
+	asset, err := svc.Upload(ctx, draft.ID, rawPNG, domain.MediaKindImage, "dim", "tester")
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	if asset.Width != 24 || asset.Height != 16 {
+		t.Fatalf("Upload dimensions = %dx%d, want 24x16", asset.Width, asset.Height)
+	}
+}
+
+type failingCollectorRegisterer struct {
+	prometheus.Registerer
+	failAt int
+	count  int
+}
+
+func (f *failingCollectorRegisterer) Register(c prometheus.Collector) error {
+	f.count++
+	if f.count == f.failAt {
+		return errors.New("boom")
+	}
+	return f.Registerer.Register(c)
+}
+
+func TestRegisterMetricsRollsBackOnError(t *testing.T) {
+	baseReg := prometheus.NewRegistry()
+	failing := &failingCollectorRegisterer{Registerer: baseReg, failAt: 3}
+	svc := NewService(ServiceOptions{})
+	t.Cleanup(func() { _ = svc.Close() })
+
+	if err := svc.RegisterMetrics(failing); err == nil {
+		t.Fatal("expected RegisterMetrics error")
+	}
+	mfs, err := baseReg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	if len(mfs) != 0 {
+		t.Fatalf("expected all previously registered collectors rolled back, got %d families", len(mfs))
+	}
+	// Retrying on clean registry must now succeed without duplicate collector errors.
+	if err := svc.RegisterMetrics(baseReg); err != nil {
+		t.Fatalf("retry RegisterMetrics failed: %v", err)
+	}
+}
+
+type failingDeleteStorage struct {
+	Storage
+	failKeys map[string]error
+	attempts map[string]int
+	mu       sync.Mutex
+}
+
+func (s *failingDeleteStorage) Delete(ctx context.Context, key string) error {
+	s.mu.Lock()
+	if s.attempts == nil {
+		s.attempts = make(map[string]int)
+	}
+	s.attempts[key]++
+	err := s.failKeys[key]
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.Storage.Delete(ctx, key)
+}
+
+type syncCapturingMediaStore struct {
+	*fakeMediaStore
+	failDeleteID uuid.UUID
+	failDelErr   error
+	mu           sync.Mutex
+	syncedDrafts []uuid.UUID
+	syncCtxErrs  []error
+}
+
+func (s *syncCapturingMediaStore) DeleteMediaAsset(ctx context.Context, id uuid.UUID) error {
+	if s.failDeleteID != uuid.Nil && id == s.failDeleteID {
+		return s.failDelErr
+	}
+	return s.fakeMediaStore.DeleteMediaAsset(ctx, id)
+}
+
+func (s *syncCapturingMediaStore) SyncDraftMedia(ctx context.Context, draftID uuid.UUID) error {
+	s.mu.Lock()
+	s.syncedDrafts = append(s.syncedDrafts, draftID)
+	s.syncCtxErrs = append(s.syncCtxErrs, ctx.Err())
+	s.mu.Unlock()
+	return s.fakeMediaStore.SyncDraftMedia(ctx, draftID)
+}
+
+func TestCleanupExpiredBreaksOnNoProgressAndNoRetry(t *testing.T) {
+	ctx := context.Background()
+	local, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	failKeys := make(map[string]error, DefaultCleanupBatchSize)
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: domain.PlatformMastodon, Text: "Draft"}
+	ms := newFakeMediaStore(draft)
+	now := time.Now().UTC()
+	oldTime := now.Add(-90 * 24 * time.Hour)
+
+	for i := 0; i < DefaultCleanupBatchSize; i++ {
+		key := filepath.ToSlash(filepath.Join("2025", "expired", uuid.NewString()+".png"))
+		failKeys[key] = errors.New("disk permission denied")
+		a := &domain.MediaAsset{
+			ID:         uuid.New(),
+			DraftID:    draft.ID,
+			Kind:       domain.MediaKindImage,
+			Status:     domain.MediaStatusReady,
+			StorageKey: key,
+			CreatedAt:  oldTime.Add(time.Duration(i) * time.Second),
+		}
+		if err := ms.CreateMediaAsset(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st := &failingDeleteStorage{Storage: local, failKeys: failKeys}
+	svc := NewService(ServiceOptions{Storage: st}).withStore(ms)
+	t.Cleanup(func() { _ = svc.Close() })
+
+	deleted, err := svc.CleanupExpired(ctx, now)
+	if err != nil {
+		t.Fatalf("CleanupExpired returned unexpected error: %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("deleted = %d, want 0", deleted)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for k, n := range st.attempts {
+		if n != 1 {
+			t.Fatalf("key %s delete attempted %d times, want 1", k, n)
+		}
+	}
+}
+
+func TestCleanupExpiredSyncsPartialDeletionsOnError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	local, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := &domain.PlatformDraft{ID: uuid.New(), Platform: domain.PlatformMastodon, Text: "Draft"}
+	base := newFakeMediaStore(draft)
+	now := time.Now().UTC()
+	oldTime := now.Add(-90 * 24 * time.Hour)
+
+	first := &domain.MediaAsset{
+		ID:        uuid.New(),
+		DraftID:   draft.ID,
+		Kind:      domain.MediaKindImage,
+		Status:    domain.MediaStatusReady,
+		CreatedAt: oldTime,
+	}
+	second := &domain.MediaAsset{
+		ID:        uuid.New(),
+		DraftID:   draft.ID,
+		Kind:      domain.MediaKindImage,
+		Status:    domain.MediaStatusReady,
+		CreatedAt: oldTime.Add(time.Second),
+	}
+	if err := base.CreateMediaAsset(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.CreateMediaAsset(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+
+	ms := &syncCapturingMediaStore{
+		fakeMediaStore: base,
+		failDeleteID:   second.ID,
+		failDelErr:     errors.New("db disconnect"),
+	}
+	svc := NewService(ServiceOptions{Storage: local}).withStore(ms)
+	t.Cleanup(func() { _ = svc.Close() })
+
+	// Deferred sync runs with a non-canceled bounded context even after partial error.
+	deleted, err := svc.CleanupExpired(ctx, now)
+	if err == nil {
+		t.Fatal("expected CleanupExpired to propagate delete error")
+	}
+	if deleted != 1 {
+		t.Fatalf("deleted = %d, want 1", deleted)
+	}
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	if len(ms.syncedDrafts) != 1 || ms.syncedDrafts[0] != draft.ID {
+		t.Fatalf("expected SyncDraftMedia called once for %s on partial error, got %v", draft.ID, ms.syncedDrafts)
+	}
+	if ms.syncCtxErrs[0] != nil {
+		t.Fatalf("expected deferred SyncDraftMedia context not canceled, got %v", ms.syncCtxErrs[0])
 	}
 }

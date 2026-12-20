@@ -79,10 +79,16 @@ func (s *Service) RegisterMetrics(reg prometheus.Registerer) error {
 		return nil
 	}
 	m := newMediaMetrics()
-	for _, c := range m.collectors() {
+	collectors := m.collectors()
+	registered := make([]prometheus.Collector, 0, len(collectors))
+	for _, c := range collectors {
 		if err := reg.Register(c); err != nil {
+			for _, prev := range registered {
+				reg.Unregister(prev)
+			}
 			return err
 		}
+		registered = append(registered, c)
 	}
 	s.metrics = m
 	return nil

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -816,6 +817,65 @@ func TestGeminiTestConnection(t *testing.T) {
 		_, _, err := p.TestConnection(context.Background())
 		if !errors.Is(err, ErrInvalidResponse) {
 			t.Fatalf("expected ErrInvalidResponse, got %v", err)
+		}
+	})
+}
+
+func TestGeminiVeoInvalidOpNameAndDownloadStatusPreservation(t *testing.T) {
+	t.Run("invalid opName rejected", func(t *testing.T) {
+		badNames := []string{
+			"operations/abc?x=1",
+			"operations/abc#frag",
+			`operations\abc`,
+			"operations/./abc",
+			"operations/../secret",
+			"///",
+		}
+		for _, opName := range badNames {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name": opName,
+					"done": false,
+				})
+			}))
+			p := NewGemini(ProviderConfig{BaseURL: srv.URL, APIKey: "k"}, WithHTTPClient(srv.Client()), WithPollConfig(fastPoll()))
+			_, err := p.GenerateVideo(context.Background(), VideoRequest{Prompt: "test"})
+			srv.Close()
+			if !errors.Is(err, ErrInvalidResponse) {
+				t.Fatalf("opName=%q: expected ErrInvalidResponse, got %v", opName, err)
+			}
+		}
+	})
+
+	t.Run("video download preserves status code", func(t *testing.T) {
+		setFastRetryBackoff(t, time.Millisecond)
+		var srvURL string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, ":predictLongRunning") {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"done": true,
+					"response": map[string]any{
+						"generateVideoResponse": map[string]any{
+							"generatedVideos": []map[string]any{
+								{"video": map[string]any{"uri": srvURL + "/video-429.mp4"}},
+							},
+						},
+					},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		srvURL = srv.URL
+		defer srv.Close()
+
+		p := NewGemini(ProviderConfig{BaseURL: srv.URL, APIKey: "k"}, WithHTTPClient(srv.Client()), WithPollConfig(fastPoll()))
+		_, err := p.GenerateVideo(context.Background(), VideoRequest{Prompt: "test"})
+		var pe *ProviderError
+		if !errors.As(err, &pe) || pe.StatusCode != http.StatusTooManyRequests || !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("expected ProviderError 429 ErrRateLimited, got %v", err)
 		}
 	})
 }

@@ -130,6 +130,23 @@ func (m *Muxer) Mux(ctx context.Context, videoPath, audioPath, outPath string) e
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	ext := filepath.Ext(outPath)
+	tmpFile, err := os.CreateTemp(filepath.Dir(outPath), ".mux-*"+ext)
+	if err != nil {
+		return fmt.Errorf("media: create temp mux file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("media: close temp mux file: %w", err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
 	// Pure argv list — never invoke a shell.
 	args := []string{
 		"-y",
@@ -138,10 +155,11 @@ func (m *Muxer) Mux(ctx context.Context, videoPath, audioPath, outPath string) e
 		"-c:v", "copy",
 		"-c:a", "aac",
 		"-shortest",
-		outPath,
+		tmpPath,
 	}
 	cmd := exec.Command(bin, args...)
 	configureMuxCmd(cmd)
+	cmd.WaitDelay = DefaultMuxKillGrace
 
 	stderr := newTailBuffer(maxMuxStderrBytes)
 	cmd.Stderr = stderr
@@ -164,11 +182,15 @@ func (m *Muxer) Mux(ctx context.Context, videoPath, audioPath, outPath string) e
 			}
 			return fmt.Errorf("media: ffmpeg mux failed: %w", err)
 		}
+		if err := os.Rename(tmpPath, outPath); err != nil {
+			return fmt.Errorf("media: commit mux output: %w", err)
+		}
+		cleanup = false
 		return nil
 	case <-runCtx.Done():
 		killMuxProcess(cmd, waitCh, DefaultMuxKillGrace)
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("media: ffmpeg mux timed out after %s: %w", timeout, runCtx.Err())

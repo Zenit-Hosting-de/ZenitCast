@@ -198,7 +198,8 @@ func TestGoogleOAuthStatusModesAndCapabilities(t *testing.T) {
 }
 
 func TestStartGoogleFlowHappyPathAndReferenceImage(t *testing.T) {
-	pngData := testPNGBytes(t)
+	refPNG := makeValidPNG(16, 16)
+	keyframePNG := makeValidPNG(32, 32)
 	mp4Data := testMP4Bytes()
 
 	var (
@@ -252,7 +253,7 @@ func TestStartGoogleFlowHappyPathAndReferenceImage(t *testing.T) {
 								{
 									"inlineData": map[string]any{
 										"mimeType": "image/png",
-										"data":     base64.StdEncoding.EncodeToString(pngData),
+										"data":     base64.StdEncoding.EncodeToString(keyframePNG),
 									},
 								},
 							},
@@ -339,7 +340,7 @@ func TestStartGoogleFlowHappyPathAndReferenceImage(t *testing.T) {
 	defer svc.Close()
 
 	// Upload a reference image for Nano Banana.
-	refAsset, err := svc.Upload(context.Background(), draft.ID, pngData, domain.MediaKindImage, "ref", "tester")
+	refAsset, err := svc.Upload(context.Background(), draft.ID, refPNG, domain.MediaKindImage, "ref", "tester")
 	if err != nil {
 		t.Fatalf("Upload reference: %v", err)
 	}
@@ -380,7 +381,8 @@ func TestStartGoogleFlowHappyPathAndReferenceImage(t *testing.T) {
 	if gotAuthHeader != "Bearer ya29.flow-happy-token" {
 		t.Fatalf("expected OAuth Bearer header, got %q", gotAuthHeader)
 	}
-	wantRefB64 := base64.StdEncoding.EncodeToString(pngData)
+	wantRefB64 := base64.StdEncoding.EncodeToString(refPNG)
+	wantKeyframeB64 := base64.StdEncoding.EncodeToString(keyframePNG)
 	if gotImgParts < 2 || gotRefBase64 != wantRefB64 {
 		t.Fatalf("expected reference image inlineData forwarded to Nano Banana (parts=%d, match=%t)", gotImgParts, gotRefBase64 == wantRefB64)
 	}
@@ -390,7 +392,7 @@ func TestStartGoogleFlowHappyPathAndReferenceImage(t *testing.T) {
 	if gotVideoAudio != true {
 		t.Fatalf("expected generateAudio=true forwarded to Veo, got %v", gotVideoAudio)
 	}
-	if gotVideoSource != wantRefB64 {
+	if gotVideoSource != wantKeyframeB64 {
 		t.Fatal("expected Stage 1 keyframe image bytes forwarded to Veo")
 	}
 	if fStore.syncCount() < 1 {
@@ -454,7 +456,7 @@ func TestStartGoogleFlowStage1AndStage2Failures(t *testing.T) {
 				case strings.Contains(r.URL.Path, ":predictLongRunning"):
 					if tc.failStage2 {
 						w.WriteHeader(http.StatusBadGateway)
-						_, _ = w.Write([]byte(`{"error":{"message":"veo backend failed"}}`))
+						_, _ = w.Write([]byte(`{"error":{"message":"veo backend failed with token ` + secretToken + `"}}`))
 						return
 					}
 				}

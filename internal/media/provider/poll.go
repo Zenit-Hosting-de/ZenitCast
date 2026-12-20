@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -79,7 +80,7 @@ func (c PollConfig) normalized() PollConfig {
 	if c.MaxInterval < c.InitialInterval {
 		c.MaxInterval = c.InitialInterval
 	}
-	if c.Factor < 1 {
+	if math.IsNaN(c.Factor) || math.IsInf(c.Factor, 0) || c.Factor < 1 {
 		c.Factor = 1.5
 	}
 	if c.MaxAttempts <= 0 {
@@ -136,9 +137,12 @@ func pollOperation[T any](ctx context.Context, cfg PollConfig, fn func(ctx conte
 			return zero, ctx.Err()
 		case <-timer.C:
 		}
-		next := time.Duration(float64(interval) * cfg.Factor)
-		if next > cfg.MaxInterval {
+		nextFloat := float64(interval) * cfg.Factor
+		var next time.Duration
+		if math.IsNaN(nextFloat) || math.IsInf(nextFloat, 0) || nextFloat >= float64(cfg.MaxInterval) {
 			next = cfg.MaxInterval
+		} else {
+			next = time.Duration(nextFloat)
 		}
 		if next <= 0 {
 			next = cfg.InitialInterval

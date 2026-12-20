@@ -63,12 +63,20 @@ func (p *ElevenLabs) ready() (string, error) {
 
 func (p *ElevenLabs) headers(accept string) map[string]string {
 	h := map[string]string{
-		"xi-api-key": p.cfg.APIKey,
+		"xi-api-key": strings.TrimSpace(p.cfg.APIKey),
 	}
 	if accept != "" {
 		h["Accept"] = accept
 	}
 	return h
+}
+
+func (p *ElevenLabs) secrets() []string {
+	out := p.cfg.secrets()
+	if trimmed := strings.TrimSpace(p.cfg.APIKey); trimmed != "" {
+		out = append(out, trimmed)
+	}
+	return out
 }
 
 // GenerateAudio generates TTS speech or sound effects via ElevenLabs.
@@ -131,7 +139,7 @@ func (p *ElevenLabs) generateTTS(ctx context.Context, baseURL string, req AudioR
 		},
 	}
 
-	secrets := p.cfg.secrets()
+	secrets := p.secrets()
 	endpoint := baseURL + "/v1/text-to-speech/" + url.PathEscape(voiceID)
 	data, _, err := doBinaryRequest(ctx, p.client, p.ID(), http.MethodPost,
 		endpoint, p.headers("audio/mpeg"), payload, DefaultMaxAudioBytes, secrets...)
@@ -174,7 +182,7 @@ func (p *ElevenLabs) generateSFX(ctx context.Context, baseURL string, req AudioR
 		payload[k] = v
 	}
 
-	secrets := p.cfg.secrets()
+	secrets := p.secrets()
 	data, _, err := doBinaryRequest(ctx, p.client, p.ID(), http.MethodPost,
 		baseURL+"/v1/sound-generation", p.headers("audio/mpeg"), payload, DefaultMaxAudioBytes, secrets...)
 	if err != nil {
@@ -204,7 +212,7 @@ func (p *ElevenLabs) ListVoices(ctx context.Context) ([]Voice, error) {
 	if err != nil {
 		return nil, err
 	}
-	secrets := p.cfg.secrets()
+	secrets := p.secrets()
 	body, _, err := doJSONRequest(ctx, p.client, p.ID(), http.MethodGet,
 		baseURL+"/v1/voices", p.headers("application/json"), nil, 8<<20, secrets...)
 	if err != nil {

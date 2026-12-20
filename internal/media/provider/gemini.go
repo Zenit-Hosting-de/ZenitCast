@@ -589,8 +589,20 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 			pollURL = target.modelURL(model, "fetchPredictOperation")
 			pollPayload = map[string]any{"operationName": opName}
 		} else {
+			if strings.ContainsAny(opName, "?#\\") {
+				return Output{}, newProviderError(p.ID(), 0, "invalid Veo operation name", ErrInvalidResponse, secrets...)
+			}
+			trimmedOp := strings.TrimLeft(opName, "/")
+			if trimmedOp == "" {
+				return Output{}, newProviderError(p.ID(), 0, "invalid Veo operation name", ErrInvalidResponse, secrets...)
+			}
+			for _, seg := range strings.Split(trimmedOp, "/") {
+				if seg == "." || seg == ".." {
+					return Output{}, newProviderError(p.ID(), 0, "invalid Veo operation name", ErrInvalidResponse, secrets...)
+				}
+			}
 			pollMethod = http.MethodGet
-			pollURL = target.baseURL + "/v1beta/" + strings.TrimLeft(opName, "/")
+			pollURL = target.baseURL + "/v1beta/" + trimmedOp
 		}
 		op, err = pollOperation(ctx, p.poll, func(ctx context.Context) (geminiOperation, bool, error) {
 			pollBody, _, err := doJSONRequest(ctx, p.client, p.ID(), pollMethod, pollURL, p.headers(), pollPayload, DefaultMaxResponseBytes, secrets...)
@@ -659,7 +671,7 @@ func (p *Gemini) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		var dlErr error
 		data, mime, dlErr = downloadMediaWithHeaders(ctx, p.client, fullURL, dlHeaders, DefaultMaxVideoBytes, KindVideo, secrets...)
 		if dlErr != nil {
-			return Output{}, newProviderError(p.ID(), 0, dlErr.Error(), dlErr, secrets...)
+			return Output{}, wrapDownloadError(p.ID(), dlErr, secrets...)
 		}
 	default:
 		return Output{}, newProviderError(p.ID(), 0, "Veo operation completed without video", ErrInvalidResponse, secrets...)

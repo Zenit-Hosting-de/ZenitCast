@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -106,5 +107,48 @@ func TestOpenAIImageAudioVideoAndVoices(t *testing.T) {
 	_, err = p.GenerateImage(context.Background(), ImageRequest{Prompt: "429"})
 	if !errors.Is(err, ErrRateLimited) || strings.Contains(err.Error(), apiKey) {
 		t.Fatalf("expected redacted ErrRateLimited, got %v", err)
+	}
+}
+
+func TestOpenAIVideoPollObjectErrorCanceledAndEmptyCompleted(t *testing.T) {
+	var lastEscaped atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"pending","task_id":"` + body["prompt"].(string) + `"}`))
+			return
+		}
+		lastEscaped.Store(r.URL.EscapedPath())
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.RawPath, "objerr") || strings.Contains(r.URL.Path, "objerr"):
+			_, _ = w.Write([]byte(`{"status":"failed","error":{"message":"structured boom"}}`))
+		case strings.Contains(r.URL.Path, "canceled"):
+			_, _ = w.Write([]byte(`{"status":"canceled"}`))
+		case strings.Contains(r.URL.Path, "empty"):
+			_, _ = w.Write([]byte(`{"status":"completed"}`))
+		}
+	}))
+	defer srv.Close()
+
+	p := NewOpenAI(ProviderConfig{BaseURL: srv.URL, APIKey: "sk-test"},
+		WithHTTPClient(srv.Client()), WithPollConfig(fastPoll()))
+
+	_, err := p.GenerateVideo(context.Background(), VideoRequest{Prompt: "objerr/1"})
+	if err == nil || !strings.Contains(err.Error(), "structured boom") {
+		t.Fatalf("expected structured object error message, got %v", err)
+	}
+	if got, _ := lastEscaped.Load().(string); got != "/v1/videos/generations/objerr%2F1" {
+		t.Fatalf("expected escaped task_id path, got %q", got)
+	}
+	_, err = p.GenerateVideo(context.Background(), VideoRequest{Prompt: "canceled"})
+	if !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("expected ErrInvalidResponse for canceled status, got %v", err)
+	}
+	_, err = p.GenerateVideo(context.Background(), VideoRequest{Prompt: "empty"})
+	if !errors.Is(err, ErrInvalidResponse) || !strings.Contains(err.Error(), "without media") {
+		t.Fatalf("expected fast fail on completed-without-media, got %v", err)
 	}
 }

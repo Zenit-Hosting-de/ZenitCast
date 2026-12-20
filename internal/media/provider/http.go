@@ -158,7 +158,7 @@ func newGuardedClient(timeout time.Duration, allowPrivate bool, override *http.C
 	return &http.Client{
 		Transport:     tr,
 		Timeout:       timeout,
-		CheckRedirect: crossOriginRedirectGuard(nil),
+		CheckRedirect: crossOriginRedirectGuard(nil, allowPrivate),
 	}
 }
 
@@ -184,7 +184,7 @@ func sameOrigin(baseURL, targetURL string) bool {
 	return strings.EqualFold(bu.Scheme, tu.Scheme) && strings.EqualFold(bu.Host, tu.Host)
 }
 
-func crossOriginRedirectGuard(extraHeaders []string) func(req *http.Request, via []*http.Request) error {
+func crossOriginRedirectGuard(extraHeaders []string, rejectCrossOrigin bool) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
@@ -193,6 +193,9 @@ func crossOriginRedirectGuard(extraHeaders []string) func(req *http.Request, via
 			return nil
 		}
 		if !sameOrigin(via[0].URL.String(), req.URL.String()) {
+			if rejectCrossOrigin {
+				return fmt.Errorf("%w: cross-origin redirect rejected when allowPrivate is enabled", ErrInvalidResponse)
+			}
 			for _, h := range defaultSensitiveHeaders {
 				req.Header.Del(h)
 			}
@@ -212,7 +215,7 @@ func withExtraRedirectStrip(client *http.Client, extraHeaders ...string) *http.C
 	}
 	cp := *client
 	prev := client.CheckRedirect
-	guard := crossOriginRedirectGuard(extraHeaders)
+	guard := crossOriginRedirectGuard(extraHeaders, false)
 	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if err := guard(req, via); err != nil {
 			return err
@@ -389,7 +392,7 @@ func snippetForError(data []byte) string {
 
 var (
 	reBearer       = regexp.MustCompile(`(?i)(bearer\s+)[^\s"',;}]+`)
-	reHeaderSecret = regexp.MustCompile(`(?i)((?:xi-api-key|x-goog-api-key|authorization)\s*[:=]\s*)[^\s"',;}]+`)
+	reHeaderSecret = regexp.MustCompile(`(?i)((?:xi-api-key|x-goog-api-key|x-api-key|proxy-authorization|authorization)\s*[:=]\s*(?:(?:basic|bearer|digest|token)\s+)?)[^\s"',;}]+`)
 	reQuerySecret  = regexp.MustCompile(`(?i)([?&](?:api_?key|key|token|access_token)=)[^&\s"',;}]+`)
 	reSKToken      = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{12,}\b`)
 	reAIzaToken    = regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{12,}\b`)
@@ -440,7 +443,7 @@ func downloadMedia(ctx context.Context, client *http.Client, rawURL string, maxB
 
 func downloadMediaWithHeaders(ctx context.Context, client *http.Client, rawURL string, headers map[string]string, maxBytes int64, expectedKind string, secrets ...string) ([]byte, string, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return nil, "", fmt.Errorf("%w: invalid media URL", ErrInvalidResponse)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -465,12 +468,12 @@ func downloadMediaWithHeaders(ctx context.Context, client *http.Client, rawURL s
 
 	if resp.StatusCode == http.StatusTooManyRequests {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, "", fmt.Errorf("%w: download returned HTTP 429", ErrRateLimited)
+		return nil, "", newProviderError("", resp.StatusCode, "download returned HTTP 429", ErrRateLimited, secrets...)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := readCapped(resp.Body, 4096)
-		return nil, "", fmt.Errorf("%w: download returned HTTP %d: %s",
-			ErrInvalidResponse, resp.StatusCode, redact(string(errBody), secrets...))
+		msg := fmt.Sprintf("download returned HTTP %d: %s", resp.StatusCode, redact(string(errBody), secrets...))
+		return nil, "", newProviderError("", resp.StatusCode, msg, ErrInvalidResponse, secrets...)
 	}
 	data, err := readCapped(resp.Body, maxBytes)
 	if err != nil {
@@ -481,6 +484,14 @@ func downloadMediaWithHeaders(ctx context.Context, client *http.Client, rawURL s
 		return nil, "", &wrappedRedactedError{msg: redact(err.Error(), secrets...), err: err}
 	}
 	return data, mime, nil
+}
+
+func wrapDownloadError(providerID string, err error, secrets ...string) error {
+	var pe *ProviderError
+	if errors.As(err, &pe) && pe.StatusCode > 0 {
+		return newProviderError(providerID, pe.StatusCode, pe.Message, pe.Err, secrets...)
+	}
+	return newProviderError(providerID, 0, err.Error(), err, secrets...)
 }
 
 func doJSONRequest(ctx context.Context, client *http.Client, providerID, method, rawURL string, headers map[string]string, body any, maxBytes int64, secrets ...string) ([]byte, http.Header, error) {
@@ -921,11 +932,18 @@ func extractMP4DurationMS(data []byte) int64 {
 	if timescale == 0 || duration == 0 {
 		return 0
 	}
-	ms := (duration/timescale)*1000 + ((duration%timescale)*1000)/timescale
-	if ms > math.MaxInt64 {
+	q := duration / timescale
+	r := duration % timescale
+	const maxSec = uint64(math.MaxInt64) / 1000
+	if q > maxSec {
 		return 0
 	}
-	return int64(ms)
+	whole := q * 1000
+	frac := (r * 1000) / timescale
+	if frac > uint64(math.MaxInt64)-whole {
+		return 0
+	}
+	return int64(whole + frac)
 }
 
 func findMP4Box(data []byte, target string) ([]byte, bool) {

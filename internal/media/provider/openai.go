@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -159,10 +160,14 @@ func (p *OpenAI) GenerateImage(ctx context.Context, req ImageRequest) (Output, e
 		}
 		data = raw
 	case item.URL != "":
+		imgURL := resolveURL(baseURL, item.URL)
+		if p.cfg.AllowPrivate && !sameOrigin(baseURL, imgURL) {
+			return Output{}, newProviderError(p.ID(), 0, "cross-origin media URL rejected when allowPrivate is enabled", ErrInvalidResponse, secrets...)
+		}
 		var dlErr error
-		data, mime, dlErr = downloadMedia(ctx, p.client, resolveURL(baseURL, item.URL), DefaultMaxImageBytes, KindImage, secrets...)
+		data, mime, dlErr = downloadMedia(ctx, p.client, imgURL, DefaultMaxImageBytes, KindImage, secrets...)
 		if dlErr != nil {
-			return Output{}, newProviderError(p.ID(), 0, dlErr.Error(), dlErr, secrets...)
+			return Output{}, wrapDownloadError(p.ID(), dlErr, secrets...)
 		}
 	default:
 		return Output{}, newProviderError(p.ID(), 0, "image item contained neither b64_json nor url", ErrInvalidResponse, secrets...)
@@ -311,8 +316,8 @@ func (p *OpenAI) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 	b64, mediaURL := env.extractInlineOrURL()
 	if b64 == "" && mediaURL == "" {
 		st := strings.ToLower(strings.TrimSpace(env.Status))
-		if st == "failed" || st == "error" || st == "cancelled" {
-			msg := env.Error
+		if st == "failed" || st == "error" || st == "cancelled" || st == "canceled" {
+			msg := env.errorMessage()
 			if msg == "" {
 				msg = "video generation failed"
 			}
@@ -327,12 +332,15 @@ func (p *OpenAI) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 			taskID = env.ID
 		}
 		if pollURL == "" && taskID != "" {
-			pollURL = baseURL + "/v1/videos/generations/" + taskID
+			pollURL = baseURL + "/v1/videos/generations/" + url.PathEscape(taskID)
 		}
 		if pollURL == "" {
 			return Output{}, newProviderError(p.ID(), 0, "video response missing output and task id", ErrInvalidResponse, secrets...)
 		}
 		pollURL = resolveURL(baseURL, pollURL)
+		if p.cfg.AllowPrivate && !sameOrigin(baseURL, pollURL) {
+			return Output{}, newProviderError(p.ID(), 0, "cross-origin poll URL rejected when allowPrivate is enabled", ErrInvalidResponse, secrets...)
+		}
 		var pollHeaders map[string]string
 		if sameOrigin(baseURL, pollURL) {
 			pollHeaders = p.headers()
@@ -347,8 +355,8 @@ func (p *OpenAI) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 				return openArtEnvelope{}, false, newProviderError(p.ID(), 0, "invalid video poll JSON", ErrInvalidResponse, secrets...)
 			}
 			cst := strings.ToLower(strings.TrimSpace(cur.Status))
-			if cst == "failed" || cst == "error" || cst == "cancelled" {
-				msg := cur.Error
+			if cst == "failed" || cst == "error" || cst == "cancelled" || cst == "canceled" {
+				msg := cur.errorMessage()
 				if msg == "" {
 					msg = "video generation failed"
 				}
@@ -356,6 +364,9 @@ func (p *OpenAI) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 			}
 			if cb, cu := cur.extractInlineOrURL(); cb != "" || cu != "" {
 				return cur, true, nil
+			}
+			if cst == "completed" || cst == "succeeded" || cst == "done" || cst == "ready" {
+				return openArtEnvelope{}, false, newProviderError(p.ID(), 0, "video job completed without media output", ErrInvalidResponse, secrets...)
 			}
 			return openArtEnvelope{}, false, nil
 		})
@@ -382,10 +393,14 @@ func (p *OpenAI) GenerateVideo(ctx context.Context, req VideoRequest) (Output, e
 		}
 		data = raw
 	case mediaURL != "":
+		fullURL := resolveURL(baseURL, mediaURL)
+		if p.cfg.AllowPrivate && !sameOrigin(baseURL, fullURL) {
+			return Output{}, newProviderError(p.ID(), 0, "cross-origin media URL rejected when allowPrivate is enabled", ErrInvalidResponse, secrets...)
+		}
 		var dlErr error
-		data, mime, dlErr = downloadMedia(ctx, p.client, resolveURL(baseURL, mediaURL), DefaultMaxVideoBytes, KindVideo, secrets...)
+		data, mime, dlErr = downloadMedia(ctx, p.client, fullURL, DefaultMaxVideoBytes, KindVideo, secrets...)
 		if dlErr != nil {
-			return Output{}, newProviderError(p.ID(), 0, dlErr.Error(), dlErr, secrets...)
+			return Output{}, wrapDownloadError(p.ID(), dlErr, secrets...)
 		}
 	default:
 		return Output{}, newProviderError(p.ID(), 0, "video response contained no media", ErrInvalidResponse, secrets...)

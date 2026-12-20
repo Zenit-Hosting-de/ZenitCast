@@ -366,11 +366,27 @@ func (t *httpTransport) callSSE(ctx context.Context, id int64, reqBody rpcReques
 
 func (t *httpTransport) ensureSSE(ctx context.Context) (string, error) {
 	t.sseMu.Lock()
+	if t.closed.Load() {
+		t.sseMu.Unlock()
+		return "", fmt.Errorf("%w: transport closed", ErrProtocol)
+	}
 	if t.sseStarted {
 		ready := t.sseReady
+		done := t.sseDone
 		t.sseMu.Unlock()
 		select {
 		case <-ready:
+			select {
+			case <-done:
+				t.sseMu.Lock()
+				err := t.sseErr
+				t.sseMu.Unlock()
+				if err != nil {
+					return "", err
+				}
+				return "", fmt.Errorf("%w: SSE stream closed", ErrProtocol)
+			default:
+			}
 			t.mu.RLock()
 			ep := t.endpoint
 			t.mu.RUnlock()
@@ -401,9 +417,10 @@ func (t *httpTransport) ensureSSE(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, t.cfg.URL, nil)
 	if err != nil {
 		cancel()
-		t.finishSSEReady(ready, fmt.Errorf("%w: invalid SSE URL: %s", ErrProtocol, Redact(err.Error(), t.secrets...)))
+		wrapped := fmt.Errorf("%w: invalid SSE URL: %s", ErrProtocol, Redact(err.Error(), t.secrets...))
+		t.finishSSEReady(ready, wrapped)
 		close(done)
-		return "", t.sseErr
+		return "", wrapped
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	t.applyAuthHeaders(req)
@@ -490,6 +507,10 @@ func (t *httpTransport) runSSEReader(body io.ReadCloser, ready, done chan struct
 			}
 			if (epURL.Scheme != "http" && epURL.Scheme != "https") || epURL.Host == "" {
 				markReady(fmt.Errorf("%w: invalid SSE endpoint scheme", ErrProtocol))
+				return true
+			}
+			if baseURL == nil || !strings.EqualFold(epURL.Scheme, baseURL.Scheme) || !strings.EqualFold(epURL.Host, baseURL.Host) || epURL.User != nil {
+				markReady(fmt.Errorf("%w: cross-origin SSE endpoint rejected", ErrProtocol))
 				return true
 			}
 			t.mu.Lock()
@@ -609,7 +630,6 @@ func consumeSSE(r io.Reader, maxEventBytes int64, handle func(event, data string
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			_ = dispatch()
 			return nil
 		}
 	}

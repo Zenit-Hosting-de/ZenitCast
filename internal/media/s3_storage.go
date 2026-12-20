@@ -582,29 +582,31 @@ func (s *S3Storage) Probe(ctx context.Context) (StorageProbeResult, error) {
 // DeleteOlderThan lists objects under the configured prefix and deletes every
 // object whose LastModified timestamp is strictly before cutoff.
 func (s *S3Storage) DeleteOlderThan(ctx context.Context, cutoff time.Time) (int, error) {
-	keys, err := s.deleteOlderThanKeys(ctx, cutoff)
+	keys, _, err := s.deleteOlderThanKeys(ctx, cutoff)
 	return len(keys), err
 }
 
-func (s *S3Storage) deleteOlderThanKeys(ctx context.Context, cutoff time.Time) ([]string, error) {
+func (s *S3Storage) deleteOlderThanKeys(ctx context.Context, cutoff time.Time) ([]string, map[string]struct{}, error) {
 	objects, err := s.ListObjects(ctx, "", 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var deleted []string
+	live := make(map[string]struct{}, len(objects))
 	for _, obj := range objects {
 		if err := ctx.Err(); err != nil {
-			return deleted, err
+			return deleted, live, err
 		}
 		if obj.LastModified.IsZero() || !obj.LastModified.Before(cutoff) {
+			live[obj.Key] = struct{}{}
 			continue
 		}
 		if err := s.Delete(ctx, obj.Key); err != nil {
-			return deleted, err
+			return deleted, live, err
 		}
 		deleted = append(deleted, obj.Key)
 	}
-	return deleted, nil
+	return deleted, live, nil
 }
 
 func (s *S3Storage) putRaw(ctx context.Context, fullKey, contentType string, data []byte, payloadHash string) error {
@@ -953,7 +955,9 @@ func (h *HybridStorage) Put(ctx context.Context, key string, kind domain.MediaKi
 		return StoredFile{}, err
 	}
 	if h.local != nil {
-		_, _ = h.local.Put(ctx, key, kind, data)
+		if _, localErr := h.local.Put(ctx, key, kind, data); localErr != nil {
+			_ = h.local.Delete(context.WithoutCancel(ctx), key)
+		}
 	}
 	return stored, nil
 }
@@ -975,21 +979,23 @@ func (h *HybridStorage) Open(ctx context.Context, key string) (io.ReadSeekCloser
 		return nil, nil, fmt.Errorf("media: hybrid object %q: %w", key, os.ErrNotExist)
 	}
 
-	data, err := h.s3.Read(ctx, key, h.s3.maxOpenBytes())
+	rc, info, err := h.s3.Open(ctx, key)
 	if err != nil {
 		return nil, nil, err
 	}
-	h.mirrorLocal(ctx, key, data)
-	if h.local != nil {
-		if rc, info, openErr := h.local.Open(ctx, key); openErr == nil {
-			return rc, info, nil
+	if h.local != nil && info != nil && info.Size() <= s3MemoryOpenThreshold {
+		data, readErr := io.ReadAll(io.LimitReader(rc, s3MemoryOpenThreshold+1))
+		_ = rc.Close()
+		if readErr != nil {
+			return nil, nil, readErr
 		}
+		h.mirrorLocal(ctx, key, data)
+		if localRC, localInfo, openErr := h.local.Open(ctx, key); openErr == nil {
+			return localRC, localInfo, nil
+		}
+		return &s3BytesReadSeekCloser{Reader: bytes.NewReader(data)}, info, nil
 	}
-	info := s3FileInfo{
-		name: path.Base(key),
-		size: int64(len(data)),
-	}
-	return &s3BytesReadSeekCloser{Reader: bytes.NewReader(data)}, info, nil
+	return rc, info, nil
 }
 
 // Read serves key from LocalStorage when cached; on a cache miss it fetches
@@ -1088,7 +1094,8 @@ func (h *HybridStorage) DeleteOlderThan(ctx context.Context, cutoff time.Time) (
 	if h.s3 == nil {
 		return 0, errors.New("media: hybrid storage s3 backend is nil")
 	}
-	deletedKeys, err := h.s3.deleteOlderThanKeys(ctx, cutoff)
+	deletedKeys, liveKeys, s3Err := h.s3.deleteOlderThanKeys(ctx, cutoff)
+	err := s3Err
 	count := len(deletedKeys)
 	if h.local != nil {
 		for _, k := range deletedKeys {
@@ -1096,11 +1103,13 @@ func (h *HybridStorage) DeleteOlderThan(ctx context.Context, cutoff time.Time) (
 				err = delErr
 			}
 		}
-		if age := time.Since(cutoff); age > 0 {
-			swept, sweepErr := h.local.SweepOrphans(ctx, nil, age)
-			count += swept
-			if sweepErr != nil && err == nil {
-				err = sweepErr
+		if s3Err == nil {
+			if age := time.Since(cutoff); age > 0 {
+				swept, sweepErr := h.local.SweepOrphans(ctx, liveKeys, age)
+				count += swept
+				if sweepErr != nil && err == nil {
+					err = sweepErr
+				}
 			}
 		}
 	}

@@ -56,6 +56,7 @@ type Client struct {
 	secrets []string
 	opts    clientOptions
 
+	initMu                sync.Mutex
 	mu                    sync.Mutex
 	transport             Transport
 	initialized           bool
@@ -118,6 +119,9 @@ type initializeResult struct {
 }
 
 func (c *Client) ensureInitialized(ctx context.Context, forceReconnect bool) (Transport, error) {
+	c.initMu.Lock()
+	defer c.initMu.Unlock()
+
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -193,6 +197,10 @@ func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
 	}
 	now := c.opts.now()
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("%w: client closed", ErrProtocol)
+	}
 	if !c.toolsCached.IsZero() && now.Sub(c.toolsCached) < c.cfg.CacheTTL {
 		out := append([]Tool(nil), c.cachedTools...)
 		c.mu.Unlock()
@@ -213,6 +221,7 @@ func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
 func (c *Client) fetchTools(ctx context.Context, tr Transport) ([]Tool, error) {
 	var all []Tool
 	cursor := ""
+	seenCursors := make(map[string]struct{})
 	for page := 0; page < DefaultListMaxPages; page++ {
 		var params any
 		if cursor != "" {
@@ -246,6 +255,10 @@ func (c *Client) fetchTools(ctx context.Context, tr Transport) ([]Tool, error) {
 		if parsed.NextCursor == "" {
 			break
 		}
+		if _, dup := seenCursors[parsed.NextCursor]; dup {
+			break
+		}
+		seenCursors[parsed.NextCursor] = struct{}{}
 		cursor = parsed.NextCursor
 	}
 	now := c.opts.now()
@@ -459,12 +472,14 @@ func (c *Client) redactErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
 	redacted := Redact(err.Error(), c.secrets...)
 	if redacted == err.Error() {
 		return err
+	}
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, ErrProtocol, ErrInvalidResponse, ErrMediaTooLarge} {
+		if errors.Is(err, sentinel) {
+			return fmt.Errorf("%w: %s", sentinel, redacted)
+		}
 	}
 	return errors.New(redacted)
 }

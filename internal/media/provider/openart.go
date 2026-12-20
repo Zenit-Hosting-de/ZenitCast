@@ -1,11 +1,13 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -206,7 +208,7 @@ type openArtEnvelope struct {
 	Status    string `json:"status"`
 	StatusURL string `json:"status_url"`
 	PollURL   string `json:"poll_url"`
-	Error     string `json:"error"`
+	Error     json.RawMessage `json:"error"`
 	URL       string `json:"url"`
 	ImageURL  string `json:"image_url"`
 	VideoURL  string `json:"video_url"`
@@ -223,6 +225,30 @@ type openArtEnvelope struct {
 		URL     string `json:"url"`
 		B64JSON string `json:"b64_json"`
 	} `json:"videos"`
+}
+
+func (e openArtEnvelope) errorMessage() string {
+	raw := bytes.TrimSpace(e.Error)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	var obj struct {
+		Message string `json:"message"`
+		Error   string `json:"error"`
+		Detail  string `json:"detail"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		for _, v := range []string{obj.Message, obj.Error, obj.Detail} {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 func (e openArtEnvelope) extractInlineOrURL() (b64, mediaURL string) {
@@ -276,8 +302,8 @@ func (p *OpenArt) resolveMediaResponse(ctx context.Context, baseURL, statusPrefi
 	}
 
 	status := strings.ToLower(strings.TrimSpace(env.Status))
-	if status == "failed" || status == "error" || status == "cancelled" {
-		msg := env.Error
+	if status == "failed" || status == "error" || status == "cancelled" || status == "canceled" {
+		msg := env.errorMessage()
 		if msg == "" {
 			msg = "generation failed"
 		}
@@ -293,12 +319,15 @@ func (p *OpenArt) resolveMediaResponse(ctx context.Context, baseURL, statusPrefi
 		pollURL = env.PollURL
 	}
 	if pollURL == "" && taskID != "" {
-		pollURL = baseURL + statusPrefix + taskID
+		pollURL = baseURL + statusPrefix + url.PathEscape(taskID)
 	}
 	if pollURL == "" {
 		return nil, "", newProviderError(p.ID(), 0, "response missing media output and task id", ErrInvalidResponse, secrets...)
 	}
 	pollURL = resolveURL(baseURL, pollURL)
+	if p.cfg.AllowPrivate && !sameOrigin(baseURL, pollURL) {
+		return nil, "", newProviderError(p.ID(), 0, "cross-origin poll URL rejected when allowPrivate is enabled", ErrInvalidResponse, secrets...)
+	}
 	var pollHeaders map[string]string
 	if sameOrigin(baseURL, pollURL) {
 		pollHeaders = p.headers()
@@ -314,8 +343,8 @@ func (p *OpenArt) resolveMediaResponse(ctx context.Context, baseURL, statusPrefi
 			return openArtEnvelope{}, false, newProviderError(p.ID(), 0, "invalid poll JSON response", ErrInvalidResponse, secrets...)
 		}
 		st := strings.ToLower(strings.TrimSpace(cur.Status))
-		if st == "failed" || st == "error" || st == "cancelled" {
-			msg := cur.Error
+		if st == "failed" || st == "error" || st == "cancelled" || st == "canceled" {
+			msg := cur.errorMessage()
 			if msg == "" {
 				msg = "generation failed"
 			}
@@ -352,9 +381,12 @@ func (p *OpenArt) materialize(ctx context.Context, baseURL, b64, mediaURL, expec
 		return raw, mime, nil
 	}
 	fullURL := resolveURL(baseURL, mediaURL)
+	if p.cfg.AllowPrivate && !sameOrigin(baseURL, fullURL) {
+		return nil, "", newProviderError(p.ID(), 0, "cross-origin media URL rejected when allowPrivate is enabled", ErrInvalidResponse, secrets...)
+	}
 	data, mime, err := downloadMedia(ctx, p.client, fullURL, maxBytes, expectedKind, secrets...)
 	if err != nil {
-		return nil, "", newProviderError(p.ID(), 0, err.Error(), err, secrets...)
+		return nil, "", wrapDownloadError(p.ID(), err, secrets...)
 	}
 	return data, mime, nil
 }

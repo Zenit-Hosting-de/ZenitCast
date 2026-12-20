@@ -19,7 +19,7 @@ func TestCustomProviderSyncAsyncAndBinary(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Comfy-Key") != "Token "+apiKey {
 			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":"bad token ` + apiKey + `"}`))
+			_, _ = w.Write([]byte(`{"error":"bad token ` + r.Header.Get("X-Comfy-Key") + `"}`))
 			return
 		}
 		switch r.URL.Path {
@@ -81,8 +81,8 @@ func TestCustomProviderSyncAsyncAndBinary(t *testing.T) {
 	bad := NewCustom(ProviderConfig{BaseURL: srv.URL, APIKey: "wrong-key-999", Extra: map[string]any{"authHeader": "X-Comfy-Key"}},
 		WithHTTPClient(srv.Client()))
 	_, err = bad.GenerateImage(context.Background(), ImageRequest{Prompt: "x"})
-	if err == nil || strings.Contains(err.Error(), "wrong-key-999") {
-		t.Fatalf("expected redacted auth error, got: %v", err)
+	if err == nil || strings.Contains(err.Error(), "wrong-key-999") || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("expected redacted auth error containing [REDACTED], got: %v", err)
 	}
 
 	// Missing base URL -> ErrNotConfigured
@@ -90,5 +90,38 @@ func TestCustomProviderSyncAsyncAndBinary(t *testing.T) {
 	_, err = unconf.GenerateImage(context.Background(), ImageRequest{Prompt: "x"})
 	if !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("expected ErrNotConfigured, got %v", err)
+	}
+}
+
+func TestCustomJobIDValidationAndEscaping(t *testing.T) {
+	var lastURI atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"pending","job_id":"` + body["prompt"].(string) + `"}`))
+			return
+		}
+		lastURI.Store(r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"done","b64_json":"` + base64.StdEncoding.EncodeToString(testPNG) + `"}`))
+	}))
+	defer srv.Close()
+
+	p := NewCustom(ProviderConfig{BaseURL: srv.URL, Extra: map[string]any{"statusPath": "/jobs/{id}?ref={id}"}},
+		WithHTTPClient(srv.Client()), WithPollConfig(fastPoll()))
+
+	for _, bad := range []string{".", "..", "   "} {
+		if _, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: bad}); !errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("expected ErrInvalidResponse for bad jobID %q, got %v", bad, err)
+		}
+	}
+	if _, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "a/b c"}); err != nil {
+		t.Fatalf("expected escaped jobID to succeed, got %v", err)
+	}
+	got, _ := lastURI.Load().(string)
+	if got != "/jobs/a%2Fb%20c?ref=a%2Fb+c" {
+		t.Fatalf("unexpected escaped poll URI: %q", got)
 	}
 }

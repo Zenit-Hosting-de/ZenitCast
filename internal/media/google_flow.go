@@ -355,11 +355,6 @@ func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req do
 		_ = s.st.DeleteMediaAsset(context.WithoutCancel(ctx), keyframeAsset.ID)
 		return domain.GoogleFlowResponse{}, err
 	}
-	keyframeAsset.ProgressPct = 0
-	videoAsset.ProgressPct = 0
-	s.logStepProgress(*keyframeAsset, "queued", "info", "Google Flow Stufe 1 (Keyframe) eingereiht", 0, 0, 0)
-	s.logStepProgress(*videoAsset, "queued", "info", "Google Flow Stufe 2 (Video) wartet auf Keyframe", 0, 0, 0)
-
 	s.closeMu.Lock()
 	closed := s.closed
 	if !closed {
@@ -368,10 +363,22 @@ func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req do
 	s.closeMu.Unlock()
 	if closed {
 		noCancel := context.WithoutCancel(ctx)
-		_, _ = s.st.UpdateMediaAssetStatus(noCancel, keyframeAsset.ID, domain.MediaStatusFailed, "media service shutting down")
-		_, _ = s.st.UpdateMediaAssetStatus(noCancel, videoAsset.ID, domain.MediaStatusFailed, "media service shutting down")
+		msg := "media service shutting down"
+		keyframeAsset.Status = domain.MediaStatusFailed
+		keyframeAsset.Error = msg
+		videoAsset.Status = domain.MediaStatusFailed
+		videoAsset.Error = msg
+		s.logStep(*keyframeAsset, "failed", "error", "Abgebrochen: Dienst wird beendet", 0)
+		s.logStep(*videoAsset, "failed", "error", "Abgebrochen: Dienst wird beendet", 0)
+		_, _ = s.st.UpdateMediaAssetStatus(noCancel, keyframeAsset.ID, domain.MediaStatusFailed, msg)
+		_, _ = s.st.UpdateMediaAssetStatus(noCancel, videoAsset.ID, domain.MediaStatusFailed, msg)
 		return domain.GoogleFlowResponse{}, context.Canceled
 	}
+
+	keyframeAsset.ProgressPct = 0
+	videoAsset.ProgressPct = 0
+	s.logStepProgress(*keyframeAsset, "queued", "info", "Google Flow Stufe 1 (Keyframe) eingereiht", 0, 0, 0)
+	s.logStepProgress(*videoAsset, "queued", "info", "Google Flow Stufe 2 (Video) wartet auf Keyframe", 0, 0, 0)
 
 	go func(reqCopy domain.GoogleFlowRequest, kf, vid domain.MediaAsset, refBytes []byte, refCT string) {
 		defer s.wg.Done()
@@ -388,15 +395,33 @@ func (s *Service) StartGoogleFlow(ctx context.Context, draftID uuid.UUID, req do
 }
 
 func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, videoAsset domain.MediaAsset, refData []byte, refMIME string) {
+	abortShutdown := func() {
+		noCancel := context.WithoutCancel(s.baseCtx)
+		msg := "generation canceled during shutdown"
+		keyframeAsset.Status = domain.MediaStatusFailed
+		keyframeAsset.Error = msg
+		videoAsset.Status = domain.MediaStatusFailed
+		videoAsset.Error = msg
+		s.logStep(keyframeAsset, "failed", "error", "Abgebrochen: Dienst wird beendet", 0)
+		s.logStep(videoAsset, "failed", "error", "Abgebrochen: Dienst wird beendet", 0)
+		_, _ = s.st.UpdateMediaAssetStatus(noCancel, keyframeAsset.ID, domain.MediaStatusFailed, msg)
+		_, _ = s.st.UpdateMediaAssetStatus(noCancel, videoAsset.ID, domain.MediaStatusFailed, msg)
+		s.recordGeneration(keyframeAsset.Kind, keyframeAsset.Source, "error", 0)
+		s.recordGeneration(videoAsset.Kind, videoAsset.Source, "error", 0)
+	}
+	if s.baseCtx.Err() != nil {
+		abortShutdown()
+		return
+	}
 	select {
 	case s.sem <- struct{}{}:
 		defer func() { <-s.sem }()
+		if s.baseCtx.Err() != nil {
+			abortShutdown()
+			return
+		}
 	case <-s.baseCtx.Done():
-		noCancel := context.WithoutCancel(s.baseCtx)
-		_, _ = s.st.UpdateMediaAssetStatus(noCancel, keyframeAsset.ID, domain.MediaStatusFailed, "generation canceled during shutdown")
-		_, _ = s.st.UpdateMediaAssetStatus(noCancel, videoAsset.ID, domain.MediaStatusFailed, "generation canceled during shutdown")
-		s.recordGeneration(keyframeAsset.Kind, keyframeAsset.Source, "error", 0)
-		s.recordGeneration(videoAsset.Kind, videoAsset.Source, "error", 0)
+		abortShutdown()
 		return
 	}
 
@@ -419,6 +444,12 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		p, err := s.buildProviderWithAuth("gemini", pc, auth.apiKey, auth.accessToken, auth.gcpProjectID, auth.gcpLocation)
 		if err != nil {
 			msg := redactSecrets(err.Error(), secretsUsed...)
+			keyframeAsset.Status = domain.MediaStatusFailed
+			keyframeAsset.Error = msg
+			videoAsset.Status = domain.MediaStatusFailed
+			videoAsset.Error = msg
+			s.logStep(keyframeAsset, "failed", "error", fmt.Sprintf("Anbieter konnte nicht initialisiert werden: %s", msg), time.Since(stage1Started), secretsUsed...)
+			s.logStep(videoAsset, "failed", "error", fmt.Sprintf("Video übersprungen: %s", msg), time.Since(stage1Started), secretsUsed...)
 			_, _ = s.st.UpdateMediaAssetStatus(noCancel, keyframeAsset.ID, domain.MediaStatusFailed, msg)
 			_, _ = s.st.UpdateMediaAssetStatus(noCancel, videoAsset.ID, domain.MediaStatusFailed, msg)
 			s.recordGeneration(keyframeAsset.Kind, keyframeAsset.Source, "error", time.Since(stage1Started))
@@ -436,6 +467,12 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		if msg == "" {
 			msg = provider.ErrNotConfigured.Error() + ": google flow (gemini) is not configured"
 		}
+		keyframeAsset.Status = domain.MediaStatusFailed
+		keyframeAsset.Error = msg
+		videoAsset.Status = domain.MediaStatusFailed
+		videoAsset.Error = msg
+		s.logStep(keyframeAsset, "failed", "error", fmt.Sprintf("Nicht konfiguriert: %s", msg), time.Since(stage1Started), secretsUsed...)
+		s.logStep(videoAsset, "failed", "error", fmt.Sprintf("Video übersprungen: %s", msg), time.Since(stage1Started), secretsUsed...)
 		_, _ = s.st.UpdateMediaAssetStatus(noCancel, keyframeAsset.ID, domain.MediaStatusFailed, msg)
 		_, _ = s.st.UpdateMediaAssetStatus(noCancel, videoAsset.ID, domain.MediaStatusFailed, msg)
 		s.recordGeneration(keyframeAsset.Kind, keyframeAsset.Source, "error", time.Since(stage1Started))
@@ -516,6 +553,7 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		Height:     imgOut.Height,
 		SHA256:     storedImg.SHA256,
 	}); err != nil {
+		_ = activeSt.Delete(noCancel, storedImg.Key)
 		s.log.Warn("persist google flow keyframe result failed", "assetId", keyframeAsset.ID, "err", redactSecrets(err.Error(), secretsUsed...))
 		failBoth(err)
 		return
@@ -601,6 +639,7 @@ func (s *Service) runGoogleFlow(req domain.GoogleFlowRequest, keyframeAsset, vid
 		DurationMS: vidOut.DurationMS,
 		SHA256:     storedVid.SHA256,
 	}); err != nil {
+		_ = activeSt.Delete(noCancel, storedVid.Key)
 		s.log.Warn("persist google flow video result failed", "assetId", videoAsset.ID, "err", redactSecrets(err.Error(), secretsUsed...))
 		failVideoOnly(err)
 		return

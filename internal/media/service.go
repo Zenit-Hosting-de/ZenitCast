@@ -1308,7 +1308,12 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 	started := time.Now()
 	ctx := s.baseCtx
 	if _, err := s.st.UpdateMediaAssetStatus(ctx, asset.ID, domain.MediaStatusGenerating, ""); err != nil {
-		s.log.Warn("mark media asset generating failed", "assetId", asset.ID, "err", redactSecrets(err.Error()))
+		msg := redactSecrets(err.Error())
+		s.log.Warn("mark media asset generating failed", "assetId", asset.ID, "err", msg)
+		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg)
+		asset.Status = domain.MediaStatusFailed
+		asset.Error = msg
+		s.logStep(asset, "failed", "error", fmt.Sprintf("Statuswechsel fehlgeschlagen: %s", msg), time.Since(started))
 		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
 	}
@@ -1384,10 +1389,26 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 
 	asset.ProgressPct = 96
 	s.logStepProgress(asset, "storing", "info", fmt.Sprintf("Medium wird geprüft und gespeichert (%d Bytes, %s) …", len(out.Data), out.MIMEType), time.Since(started), 96, 0, secretsUsed...)
-	ext := ExtensionForMIME(out.MIMEType)
-	if ext == "" {
-		ext = out.Extension
+	meta, inspectErr := InspectMedia(out.Data)
+	if inspectErr != nil {
+		msg := redactSecrets(inspectErr.Error(), secretsUsed...)
+		asset.Status = domain.MediaStatusFailed
+		asset.Error = msg
+		s.logStep(asset, "failed", "error", fmt.Sprintf("Mediendaten ungültig: %s", msg), time.Since(started), secretsUsed...)
+		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg)
+		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
+		return
 	}
+	if meta.Kind != req.Kind {
+		msg := fmt.Sprintf("%s: detected %s (%s) does not match requested kind %s", ErrUnsupportedMIME.Error(), meta.MIMEType, meta.Kind, req.Kind)
+		asset.Status = domain.MediaStatusFailed
+		asset.Error = msg
+		s.logStep(asset, "failed", "error", fmt.Sprintf("Medientyp stimmt nicht überein: %s", msg), time.Since(started), secretsUsed...)
+		_, _ = s.st.UpdateMediaAssetStatus(context.WithoutCancel(ctx), asset.ID, domain.MediaStatusFailed, msg)
+		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
+		return
+	}
+	ext := ExtensionForMIME(meta.MIMEType)
 	if ext == "" {
 		ext = ".bin"
 	}
@@ -1416,21 +1437,36 @@ func (s *Service) runGenerate(req GenerateInput, asset domain.MediaAsset, muxOnl
 		return
 	}
 
+	width := out.Width
+	if width <= 0 {
+		width = stored.Width
+	}
+	height := out.Height
+	if height <= 0 {
+		height = stored.Height
+	}
+	durationMS := out.DurationMS
+	if durationMS <= 0 {
+		durationMS = stored.DurationMS
+	}
 	_, err = s.st.UpdateMediaAssetResult(context.WithoutCancel(ctx), asset.ID, store.MediaAssetResult{
 		Status:     domain.MediaStatusReady,
 		StorageKey: stored.Key,
 		MIMEType:   stored.MIMEType,
 		SizeBytes:  stored.SizeBytes,
-		Width:      out.Width,
-		Height:     out.Height,
-		DurationMS: out.DurationMS,
+		Width:      width,
+		Height:     height,
+		DurationMS: durationMS,
 		SHA256:     stored.SHA256,
 	})
 	if err != nil {
-		_ = activeSt.Delete(context.WithoutCancel(ctx), stored.Key)
-		s.log.Warn("persist media asset result failed", "assetId", asset.ID, "err", redactSecrets(err.Error(), secretsUsed...))
+		noCancel := context.WithoutCancel(ctx)
+		_ = activeSt.Delete(noCancel, stored.Key)
+		msg := redactSecrets(err.Error(), secretsUsed...)
+		_, _ = s.st.UpdateMediaAssetStatus(noCancel, asset.ID, domain.MediaStatusFailed, msg)
+		s.log.Warn("persist media asset result failed", "assetId", asset.ID, "err", msg)
 		asset.Status = domain.MediaStatusFailed
-		asset.Error = redactSecrets(err.Error(), secretsUsed...)
+		asset.Error = msg
 		s.logStep(asset, "failed", "error", "Ergebnis konnte nicht in der Datenbank gespeichert werden", time.Since(started), secretsUsed...)
 		s.recordGeneration(asset.Kind, asset.Source, "error", time.Since(started))
 		return
@@ -1908,6 +1944,18 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 	} else {
 		selected = !hasSel
 	}
+	width := stored.Width
+	if width <= 0 {
+		width = meta.Width
+	}
+	height := stored.Height
+	if height <= 0 {
+		height = meta.Height
+	}
+	durationMS := stored.DurationMS
+	if durationMS <= 0 {
+		durationMS = meta.DurationMS
+	}
 	asset = &domain.MediaAsset{
 		ID:         id,
 		DraftID:    draftID,
@@ -1918,6 +1966,9 @@ func (s *Service) Upload(ctx context.Context, draftID uuid.UUID, data []byte, ki
 		AudioMode:  domain.AudioModeNone,
 		MIMEType:   stored.MIMEType,
 		SizeBytes:  stored.SizeBytes,
+		Width:      width,
+		Height:     height,
+		DurationMS: durationMS,
 		StorageKey: stored.Key,
 		SHA256:     stored.SHA256,
 		Selected:   selected,
@@ -2264,14 +2315,31 @@ func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error
 		return 0, nil
 	}
 	cfg := s.config()
+	backend := normalizeStorageBackend(cfg.Storage.Backend)
 	cutoff := now.Add(-time.Duration(cfg.retentionDays()) * 24 * time.Hour)
 	activeSt, s3St, hybridSt, activeErr := s.activeStorage(ctx)
 	if activeErr != nil {
+		if backend != "local" {
+			return 0, activeErr
+		}
 		s.log.Warn("resolve active storage for cleanup failed; falling back to local storage", "err", redactSecrets(activeErr.Error()))
 		activeSt = s.opts.Storage
 	}
 	deleted := 0
 	affectedDrafts := make(map[uuid.UUID]struct{})
+	defer func() {
+		if len(affectedDrafts) == 0 {
+			return
+		}
+		syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		for draftID := range affectedDrafts {
+			if err := s.st.SyncDraftMedia(syncCtx, draftID); err != nil {
+				s.log.Warn("sync draft media after cleanup failed", "draftId", draftID, "err", redactSecrets(err.Error()))
+			}
+		}
+	}()
+	failedIDs := make(map[uuid.UUID]struct{})
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -2284,32 +2352,34 @@ func (s *Service) CleanupExpired(ctx context.Context, now time.Time) (int, error
 		if len(batch) == 0 {
 			break
 		}
+		progress := false
 		for _, a := range batch {
 			if err := ctx.Err(); err != nil {
 				return deleted, err
 			}
+			if _, failed := failedIDs[a.ID]; failed {
+				continue
+			}
 			if a.StorageKey != "" && activeSt != nil {
 				if derr := activeSt.Delete(ctx, a.StorageKey); derr != nil && !errors.Is(derr, os.ErrNotExist) {
 					s.log.Warn("cleanup expired media file failed", "assetId", a.ID, "err", redactSecrets(derr.Error()))
+					failedIDs[a.ID] = struct{}{}
+					continue
 				}
 			}
 			if derr := s.st.DeleteMediaAsset(ctx, a.ID); derr != nil {
 				if errors.Is(derr, store.ErrNotFound) {
+					progress = true
 					continue
 				}
 				return deleted, derr
 			}
 			affectedDrafts[a.DraftID] = struct{}{}
 			deleted++
+			progress = true
 		}
-		if len(batch) < DefaultCleanupBatchSize {
+		if !progress || len(batch) < DefaultCleanupBatchSize {
 			break
-		}
-	}
-
-	for draftID := range affectedDrafts {
-		if err := s.st.SyncDraftMedia(ctx, draftID); err != nil {
-			s.log.Warn("sync draft media after cleanup failed", "draftId", draftID, "err", redactSecrets(err.Error()))
 		}
 	}
 

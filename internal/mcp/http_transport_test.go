@@ -203,13 +203,20 @@ func TestNetguardBlocksLoopbackByDefault(t *testing.T) {
 
 func TestHTTPTimeoutAndContextCancel(t *testing.T) {
 	fake := mcptest.NewFakeServer(mcptest.ToolDef{Name: "slow_tool"})
+	blockCh := make(chan struct{})
+	enteredCh := make(chan struct{}, 2)
 	fake.SetDelayHook(func(method string) {
 		if method == "tools/call" {
-			time.Sleep(500 * time.Millisecond)
+			select {
+			case enteredCh <- struct{}{}:
+			default:
+			}
+			<-blockCh
 		}
 	})
 	srv := fake.StartHTTP()
 	defer fake.Close()
+	defer close(blockCh)
 
 	client := NewClient(
 		ServerConfig{
@@ -219,7 +226,7 @@ func TestHTTPTimeoutAndContextCancel(t *testing.T) {
 			Transport:    TransportStreamableHTTP,
 			URL:          srv.URL + "/mcp",
 			AllowedTools: []string{"slow_tool"},
-			Timeout:      120 * time.Millisecond,
+			Timeout:      100 * time.Millisecond,
 		},
 		ServerSecret{},
 		WithHTTPClientOverride(srv.Client()),
@@ -234,13 +241,29 @@ func TestHTTPTimeoutAndContextCancel(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
+	<-enteredCh
+
+	cancelClient := NewClient(
+		ServerConfig{
+			ID:           "slow-cancel",
+			Name:         "Slow Cancel Server",
+			Enabled:      true,
+			Transport:    TransportStreamableHTTP,
+			URL:          srv.URL + "/mcp",
+			AllowedTools: []string{"slow_tool"},
+			Timeout:      5 * time.Second,
+		},
+		ServerSecret{},
+		WithHTTPClientOverride(srv.Client()),
+	)
+	defer cancelClient.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		time.Sleep(40 * time.Millisecond)
+		<-enteredCh
 		cancel()
 	}()
-	_, err = client.CallTool(ctx, "slow_tool", nil)
+	_, err = cancelClient.CallTool(ctx, "slow_tool", nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -694,4 +717,99 @@ func TestMalformedSSEAndOversizedResponseCaps(t *testing.T) {
 			t.Fatalf("expected ErrInvalidResponse for oversized JSON response, got %v", err)
 		}
 	})
+}
+
+func TestSSERejectsCrossOriginEndpoint(t *testing.T) {
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer otherSrv.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintf(w, "event: endpoint\ndata: %s/messages\n\n", otherSrv.URL)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(
+		ServerConfig{
+			ID:        "sse-xorigin",
+			Enabled:   true,
+			Transport: TransportSSE,
+			URL:       srv.URL + "/sse",
+		},
+		ServerSecret{},
+		WithHTTPClientOverride(srv.Client()),
+	)
+	defer client.Close()
+
+	_, err := client.Probe(context.Background())
+	if !errors.Is(err, ErrProtocol) || !strings.Contains(strings.ToLower(err.Error()), "cross-origin") {
+		t.Fatalf("expected cross-origin ErrProtocol, got %v", err)
+	}
+}
+
+func TestConsumeSSEIgnoresUnterminatedEOF(t *testing.T) {
+	var called int
+	err := consumeSSE(strings.NewReader("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1}"), 1024, func(event, data string) bool {
+		called++
+		return false
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if called != 0 {
+		t.Fatalf("expected unterminated SSE event at EOF not to dispatch, got %d calls", called)
+	}
+}
+
+func TestEnsureSSERejectsClosedTransport(t *testing.T) {
+	tr, err := newHTTPTransport(ServerConfig{
+		ID:        "closed-sse",
+		Enabled:   true,
+		Transport: TransportSSE,
+		URL:       "https://example.com/sse",
+	}, ServerSecret{}, &http.Client{})
+	if err != nil {
+		t.Fatalf("newHTTPTransport: %v", err)
+	}
+	_ = tr.Close()
+	if _, err := tr.ensureSSE(context.Background()); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("expected ErrProtocol after Close, got %v", err)
+	}
+}
+
+func TestEnsureSSEReturnsErrorWhenStreamClosedAfterEndpoint(t *testing.T) {
+	tr, err := newHTTPTransport(ServerConfig{
+		ID:        "done-sse",
+		Enabled:   true,
+		Transport: TransportSSE,
+		URL:       "https://example.com/sse",
+	}, ServerSecret{}, &http.Client{})
+	if err != nil {
+		t.Fatalf("newHTTPTransport: %v", err)
+	}
+	ready := make(chan struct{})
+	close(ready)
+	done := make(chan struct{})
+	close(done)
+
+	wantErr := fmt.Errorf("%w: stream dropped", ErrProtocol)
+	tr.mu.Lock()
+	tr.endpoint = "https://example.com/messages"
+	tr.mu.Unlock()
+	tr.sseMu.Lock()
+	tr.sseStarted = true
+	tr.sseReady = ready
+	tr.sseDone = done
+	tr.sseErr = wantErr
+	tr.sseMu.Unlock()
+
+	if ep, err := tr.ensureSSE(context.Background()); !errors.Is(err, ErrProtocol) || ep != "" || !strings.Contains(err.Error(), "stream dropped") {
+		t.Fatalf("expected stream dropped ErrProtocol and empty endpoint, got ep=%q err=%v", ep, err)
+	}
 }

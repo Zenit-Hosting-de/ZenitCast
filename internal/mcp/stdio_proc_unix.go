@@ -16,6 +16,11 @@ func terminateProc(cmd *exec.Cmd, waitCh <-chan struct{}, grace time.Duration) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
+	select {
+	case <-waitCh:
+		return
+	default:
+	}
 	pgid := cmd.Process.Pid
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)
 	if grace <= 0 {
@@ -25,8 +30,6 @@ func terminateProc(cmd *exec.Cmd, waitCh <-chan struct{}, grace time.Duration) {
 	defer timer.Stop()
 	select {
 	case <-waitCh:
-		// Reap any orphaned children left in the process group.
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 		return
 	case <-timer.C:
 	}

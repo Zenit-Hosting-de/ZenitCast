@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -300,7 +301,12 @@ func postGoogleTokenForm(ctx context.Context, client *http.Client, rawURL string
 		Scope:        parsed.Scope,
 	}
 	if parsed.ExpiresIn > 0 {
-		tok.ExpiresAt = time.Now().UTC().Add(time.Duration(parsed.ExpiresIn) * time.Second)
+		const maxOAuthExpirySeconds = int64(math.MaxInt64 / int64(time.Second))
+		secs := parsed.ExpiresIn
+		if secs > maxOAuthExpirySeconds {
+			secs = maxOAuthExpirySeconds
+		}
+		tok.ExpiresAt = time.Now().UTC().Add(time.Duration(secs) * time.Second)
 	}
 	return tok, nil
 }

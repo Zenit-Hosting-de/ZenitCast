@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -350,24 +350,36 @@ func (p *Custom) execute(ctx context.Context, baseURL, expectedKind string, payl
 	if pollURL == "" {
 		pollURL = env.PollURL
 	}
-	jobID := env.JobID
-	if jobID == "" {
-		jobID = env.TaskID
+	rawJobID := env.JobID
+	if rawJobID == "" {
+		rawJobID = env.TaskID
 	}
-	if jobID == "" {
-		jobID = env.ID
+	if rawJobID == "" {
+		rawJobID = env.ID
 	}
-	if pollURL == "" && jobID != "" {
+	if pollURL == "" && rawJobID != "" {
+		jobID := strings.TrimSpace(rawJobID)
+		if jobID == "" || jobID == "." || jobID == ".." {
+			return nil, "", newProviderError(p.ID(), 0, "invalid custom job id", ErrInvalidResponse, secrets...)
+		}
 		statusPath := p.cfg.extraString("statusPath")
 		if statusPath == "" {
 			statusPath = "/status/{id}"
 		}
-		pollURL = baseURL + "/" + strings.TrimLeft(strings.ReplaceAll(statusPath, "{id}", jobID), "/")
+		parts := strings.SplitN(statusPath, "?", 2)
+		replaced := strings.ReplaceAll(parts[0], "{id}", url.PathEscape(jobID))
+		if len(parts) == 2 {
+			replaced += "?" + strings.ReplaceAll(parts[1], "{id}", url.QueryEscape(jobID))
+		}
+		pollURL = baseURL + "/" + strings.TrimLeft(replaced, "/")
 	}
 	if pollURL == "" {
 		return nil, "", newProviderError(p.ID(), 0, "custom response missing output and status url", ErrInvalidResponse, secrets...)
 	}
 	pollURL = resolveURL(baseURL, pollURL)
+	if p.cfg.AllowPrivate && !sameOrigin(baseURL, pollURL) {
+		return nil, "", newProviderError(p.ID(), 0, "cross-origin poll URL rejected when allowPrivate is enabled", ErrInvalidResponse, secrets...)
+	}
 	var pollHeaders map[string]string
 	if sameOrigin(baseURL, pollURL) {
 		pollHeaders = p.headers()
@@ -421,13 +433,16 @@ func (p *Custom) materialize(ctx context.Context, baseURL, b64, mediaURL, expect
 		return raw, mime, nil
 	}
 	fullURL := resolveURL(baseURL, mediaURL)
+	if p.cfg.AllowPrivate && !sameOrigin(baseURL, fullURL) {
+		return nil, "", newProviderError(p.ID(), 0, "cross-origin media URL rejected when allowPrivate is enabled", ErrInvalidResponse, secrets...)
+	}
 	var dlHeaders map[string]string
 	if sameOrigin(baseURL, fullURL) {
 		dlHeaders = p.headers()
 	}
 	data, mime, err := downloadMediaWithHeaders(ctx, p.client, fullURL, dlHeaders, maxBytes, expectedKind, secrets...)
 	if err != nil {
-		return nil, "", newProviderError(p.ID(), 0, fmt.Sprintf("%v", err), err, secrets...)
+		return nil, "", wrapDownloadError(p.ID(), err, secrets...)
 	}
 	return data, mime, nil
 }

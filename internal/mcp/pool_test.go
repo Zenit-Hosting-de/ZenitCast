@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp/mcptest"
@@ -187,4 +188,77 @@ func TestPoolDiagnosticsAndConcurrentConfigureCallList(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+type noopPoolTransport struct{}
+
+func (n *noopPoolTransport) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return json.RawMessage(`{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"s","version":"1"}}`), nil
+}
+func (n *noopPoolTransport) Notify(ctx context.Context, method string, params any) error { return nil }
+func (n *noopPoolTransport) Close() error                                              { return nil }
+
+func TestPoolStaleSecretDoesNotOverwriteNewerClient(t *testing.T) {
+	var callNum atomic.Int32
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+
+	pool := NewPool(PoolOptions{
+		SecretFunc: func(ctx context.Context, serverID string) (ServerSecret, error) {
+			n := callNum.Add(1)
+			if n == 1 {
+				close(firstEntered)
+				<-releaseFirst
+				return ServerSecret{Token: "old-secret"}, nil
+			}
+			return ServerSecret{Token: "new-secret"}, nil
+		},
+		TransportFactory: func(ServerConfig, ServerSecret) (Transport, error) {
+			return &noopPoolTransport{}, nil
+		},
+	})
+	defer pool.Close()
+
+	pool.Configure([]ServerConfig{{
+		ID:        "srv-gen",
+		Name:      "Gen",
+		Enabled:   true,
+		Transport: TransportStreamableHTTP,
+		URL:       "https://example.com/mcp",
+	}})
+
+	ctx := context.Background()
+	var c1 *Client
+	var err1 error
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		c1, _, err1 = pool.clientFor(ctx, "srv-gen")
+	}()
+
+	<-firstEntered
+	c2, _, err2 := pool.clientFor(ctx, "srv-gen")
+	if err2 != nil {
+		t.Fatalf("second clientFor failed: %v", err2)
+	}
+	close(releaseFirst)
+	<-done1
+	if err1 != nil {
+		t.Fatalf("first clientFor failed: %v", err1)
+	}
+	if c1 != c2 {
+		t.Fatal("stale secret call replaced or diverged from newer client")
+	}
+	pool.mu.Lock()
+	gotSecret := pool.entries["srv-gen"].secret.Token
+	pool.mu.Unlock()
+	if gotSecret != "new-secret" {
+		t.Fatalf("entry secret = %q, want new-secret", gotSecret)
+	}
+	c2.mu.Lock()
+	closed := c2.closed
+	c2.mu.Unlock()
+	if closed {
+		t.Fatal("newer client was prematurely closed by stale secret read")
+	}
 }

@@ -106,3 +106,28 @@ func TestOpenArtImageVideoAndErrors(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got: %v", err)
 	}
 }
+
+func TestOpenArtObjectErrorAndTaskIDEscaping(t *testing.T) {
+	var lastEscaped atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"pending","task_id":"task/42"}`))
+			return
+		}
+		lastEscaped.Store(r.URL.EscapedPath())
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"failed","error":{"message":"openart object error"}}`))
+	}))
+	defer srv.Close()
+
+	p := NewOpenArt(ProviderConfig{BaseURL: srv.URL, APIKey: "oa-key"},
+		WithHTTPClient(srv.Client()), WithPollConfig(fastPoll()))
+	_, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "x"})
+	if err == nil || !strings.Contains(err.Error(), "openart object error") {
+		t.Fatalf("expected object error message, got %v", err)
+	}
+	if got, _ := lastEscaped.Load().(string); !strings.HasSuffix(got, "/task%2F42") {
+		t.Fatalf("expected escaped taskID in path, got %q", got)
+	}
+}

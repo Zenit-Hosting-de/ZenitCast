@@ -3,10 +3,14 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/mcp/mcptest"
 )
@@ -181,5 +185,110 @@ func TestTailBufferBounds(t *testing.T) {
 	got := tb.String()
 	if len(got) != 16 || got != "klmnopqrstuvwxyz" {
 		t.Fatalf("unexpected tail buffer output: %q", got)
+	}
+}
+
+func TestIsDisallowedEnvKey(t *testing.T) {
+	blocked := []string{
+		"", "A=B", "A\x00B",
+		"PATH", "path", "HOME", "USERPROFILE",
+		"TMPDIR", "TEMP", "TMP",
+		"COMSPEC", "PATHEXT", "SystemRoot", "systemroot",
+		"NODE_OPTIONS", "RUBYOPT", "PERL5OPT",
+		"BASH_ENV", "ENV", "IFS", "GCONV_PATH",
+		"LD_PRELOAD", "ld_library_path",
+		"DYLD_INSERT_LIBRARIES", "dyld_library_path",
+		"PYTHONPATH", "pythonstartup",
+	}
+	for _, k := range blocked {
+		if !IsDisallowedEnvKey(k) {
+			t.Errorf("expected IsDisallowedEnvKey(%q) == true", k)
+		}
+	}
+	allowed := []string{"API_KEY", "MCP_TOKEN", "FOO_BAR"}
+	for _, k := range allowed {
+		if IsDisallowedEnvKey(k) {
+			t.Errorf("expected IsDisallowedEnvKey(%q) == false", k)
+		}
+	}
+}
+
+type nopWriteCloser struct {
+	io.Writer
+	writes  int
+	onWrite func()
+}
+
+func (n *nopWriteCloser) Write(p []byte) (int, error) {
+	n.writes++
+	if n.onWrite != nil {
+		n.onWrite()
+	}
+	return len(p), nil
+}
+func (n *nopWriteCloser) Close() error { return nil }
+
+func TestStdioCallFailsPromptlyWhenReaderClosed(t *testing.T) {
+	readCh := make(chan struct{})
+	termErr := fmt.Errorf("%w: stdout EOF (boom)", ErrProtocol)
+	stdin := &nopWriteCloser{}
+	tr := &stdioTransport{
+		stdin:   stdin,
+		readCh:  readCh,
+		pending: make(map[int64]chan rpcResponse),
+	}
+	tr.failAllPending(termErr)
+	close(readCh)
+
+	// 1. Reader already closed before Call: fails without writing to stdin.
+	if _, err := tr.Call(context.Background(), "tools/list", nil); !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("expected terminal readErr, got %v", err)
+	}
+	if stdin.writes != 0 {
+		t.Fatalf("expected 0 writes when readCh already closed, got %d", stdin.writes)
+	}
+
+	// 2. Reader closes while Call is blocked in select: returns termErr promptly.
+	readCh2 := make(chan struct{})
+	tr2 := &stdioTransport{
+		stdin:   &nopWriteCloser{},
+		readCh:  readCh2,
+		pending: make(map[int64]chan rpcResponse),
+	}
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		tr2.pendMu.Lock()
+		tr2.readErr = termErr
+		tr2.pendMu.Unlock()
+		close(readCh2)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := tr2.Call(ctx, "tools/list", nil); !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("expected terminal readErr on close during wait, got %v", err)
+	}
+
+	// 3. Response already queued on ch wins even if readCh is closed before select.
+	readCh3 := make(chan struct{})
+	var tr3 *stdioTransport
+	stdin3 := &nopWriteCloser{onWrite: func() {
+		tr3.pendMu.Lock()
+		ch := tr3.pending[1]
+		tr3.readErr = termErr
+		tr3.pendMu.Unlock()
+		ch <- rpcResponse{Result: json.RawMessage(`{"ok":true}`)}
+		close(readCh3)
+	}}
+	tr3 = &stdioTransport{
+		stdin:   stdin3,
+		readCh:  readCh3,
+		pending: make(map[int64]chan rpcResponse),
+	}
+	raw, err := tr3.Call(context.Background(), "tools/list", nil)
+	if err != nil {
+		t.Fatalf("expected ready response preferred over closed readCh, got err=%v", err)
+	}
+	if string(raw) != `{"ok":true}` {
+		t.Fatalf("unexpected resp: %s", raw)
 	}
 }

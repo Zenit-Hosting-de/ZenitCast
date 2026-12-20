@@ -810,3 +810,78 @@ func TestHybridStorageCacheRefetchPathAndRetention(t *testing.T) {
 		t.Fatalf("expected local mirror deleted, got %v", err)
 	}
 }
+
+func TestHybridStorageDeleteOlderThanPreservesLiveMirrorsAndSkipsSweepOnS3Error(t *testing.T) {
+	ctx := context.Background()
+	fs := newFakeS3Server(t, "hybrid-live-bucket", true, "")
+	s3Store, err := NewS3Storage(S3Config{
+		Endpoint:  fs.server.URL,
+		Region:    "eu-central-1",
+		Bucket:    "hybrid-live-bucket",
+		Prefix:    "media",
+		PathStyle: true,
+		Credentials: S3Credentials{
+			AccessKeyID:     "AKIAHYBLIVE",
+			SecretAccessKey: "SECRETHYBLIVE",
+		},
+		HTTPClient: fs.server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localStore, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hybrid := NewHybridStorage(s3Store, localStore)
+	png := makeValidPNG(16, 16)
+	staleTime := time.Now().UTC().Add(-90 * 24 * time.Hour)
+	cutoff := time.Now().UTC().Add(-60 * 24 * time.Hour)
+
+	// 1. Live S3 object whose local mirror has a stale mtime must be preserved.
+	liveKey := "drafts/live.png"
+	if _, err := hybrid.Put(ctx, liveKey, domain.MediaKindImage, png); err != nil {
+		t.Fatal(err)
+	}
+	liveLocalPath, err := localStore.Path(liveKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(liveLocalPath, staleTime, staleTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Stale local-only orphan should be swept when S3 listing succeeds.
+	orphanKey := "drafts/orphan.png"
+	if _, err := localStore.Put(ctx, orphanKey, domain.MediaKindImage, png); err != nil {
+		t.Fatal(err)
+	}
+	orphanLocalPath, err := localStore.Path(orphanKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(orphanLocalPath, staleTime, staleTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// First run with failing S3 backend (canceled ctx) -> must NOT sweep orphan.
+	failCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := hybrid.DeleteOlderThan(failCtx, cutoff); err == nil {
+		t.Fatal("expected error when S3 deleteOlderThanKeys fails")
+	}
+	if _, err := os.Stat(orphanLocalPath); err != nil {
+		t.Fatalf("expected local orphan preserved when S3 listing failed, got %v", err)
+	}
+
+	// Second run succeeds -> orphan removed, S3-live local mirror preserved.
+	if _, err := hybrid.DeleteOlderThan(ctx, cutoff); err != nil {
+		t.Fatalf("Hybrid DeleteOlderThan: %v", err)
+	}
+	if _, err := os.Stat(liveLocalPath); err != nil {
+		t.Fatalf("expected S3-live local mirror preserved, got %v", err)
+	}
+	if _, err := os.Stat(orphanLocalPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected local-only orphan swept, got %v", err)
+	}
+}

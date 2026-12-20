@@ -185,7 +185,8 @@ func (s *LocalStorage) Open(ctx context.Context, key string) (io.ReadSeekCloser,
 	return f, info, nil
 }
 
-// Read returns the full bytes of key, enforcing maxBytes when maxBytes > 0.
+// Read returns the full bytes of key, enforcing maxBytes (defaulting to
+// s.maxOpenBytes() when maxBytes <= 0).
 func (s *LocalStorage) Read(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
 	f, info, err := s.Open(ctx, key)
 	if err != nil {
@@ -193,6 +194,9 @@ func (s *LocalStorage) Read(ctx context.Context, key string, maxBytes int64) ([]
 	}
 	defer f.Close()
 
+	if maxBytes <= 0 {
+		maxBytes = s.maxOpenBytes()
+	}
 	if maxBytes > 0 {
 		if info.Size() > maxBytes {
 			return nil, fmt.Errorf("%w: %d bytes exceeds read limit of %d bytes", ErrTooLarge, info.Size(), maxBytes)
@@ -207,6 +211,17 @@ func (s *LocalStorage) Read(ctx context.Context, key string, maxBytes int64) ([]
 		return data, nil
 	}
 	return io.ReadAll(f)
+}
+
+func (s *LocalStorage) maxOpenBytes() int64 {
+	maxBytes := s.limits.ForKind(domain.MediaKindImage)
+	if v := s.limits.ForKind(domain.MediaKindVideo); v > maxBytes {
+		maxBytes = v
+	}
+	if a := s.limits.ForKind(domain.MediaKindAudio); a > maxBytes {
+		maxBytes = a
+	}
+	return maxBytes
 }
 
 // Delete removes the stored object at key.

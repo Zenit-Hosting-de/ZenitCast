@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -518,7 +519,7 @@ func TestCrossOriginPollAndDownloadDoNotLeakCustomAuthHeader(t *testing.T) {
 	p := NewCustom(ProviderConfig{
 		BaseURL:      apiSrv.URL,
 		APIKey:       apiKey,
-		AllowPrivate: true,
+		AllowPrivate: false,
 		Extra: map[string]any{
 			"authHeader": "X-Comfy-Key",
 			"authPrefix": "Token",
@@ -534,4 +535,190 @@ func TestCrossOriginPollAndDownloadDoNotLeakCustomAuthHeader(t *testing.T) {
 	if got, _ := sawDLAuth.Load().(string); got != "" {
 		t.Fatalf("cross-origin download leaked auth header: %q", got)
 	}
+}
+
+func TestCustomAllowPrivateRejectsCrossOriginPollAndMedia(t *testing.T) {
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer otherSrv.Close()
+
+	t.Run("cross-origin poll rejected", func(t *testing.T) {
+		apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"running","status_url":"` + otherSrv.URL + `/status"}`))
+		}))
+		defer apiSrv.Close()
+
+		p := NewCustom(ProviderConfig{BaseURL: apiSrv.URL, AllowPrivate: true},
+			WithHTTPClient(apiSrv.Client()), WithPollConfig(fastPoll()))
+		_, err := p.GenerateVideo(context.Background(), VideoRequest{Prompt: "test"})
+		if !errors.Is(err, ErrInvalidResponse) || !strings.Contains(strings.ToLower(err.Error()), "cross-origin") {
+			t.Fatalf("expected cross-origin poll rejection, got %v", err)
+		}
+	})
+
+	t.Run("cross-origin media rejected", func(t *testing.T) {
+		apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"done","output_url":"` + otherSrv.URL + `/out.mp4"}`))
+		}))
+		defer apiSrv.Close()
+
+		p := NewCustom(ProviderConfig{BaseURL: apiSrv.URL, AllowPrivate: true},
+			WithHTTPClient(apiSrv.Client()), WithPollConfig(fastPoll()))
+		_, err := p.GenerateVideo(context.Background(), VideoRequest{Prompt: "test"})
+		if !errors.Is(err, ErrInvalidResponse) || !strings.Contains(strings.ToLower(err.Error()), "cross-origin") {
+			t.Fatalf("expected cross-origin media rejection, got %v", err)
+		}
+	})
+}
+
+func TestExtractMP4DurationMSNoOverflow(t *testing.T) {
+	wrapBox := func(boxType string, payload []byte) []byte {
+		out := make([]byte, 8+len(payload))
+		binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+		copy(out[4:8], boxType)
+		copy(out[8:], payload)
+		return out
+	}
+	// Version 1 mvhd box with huge duration that previously overflowed uint64 on *1000.
+	mvhd := make([]byte, 32)
+	mvhd[0] = 1
+	binary.BigEndian.PutUint32(mvhd[20:24], 1)
+	binary.BigEndian.PutUint64(mvhd[24:32], uint64(math.MaxInt64))
+	if got := extractMP4DurationMS(wrapBox("moov", wrapBox("mvhd", mvhd))); got != 0 {
+		t.Fatalf("expected 0 on overflowing duration, got %d", got)
+	}
+	// Normal version 0 mvhd: timescale=1000, duration=2500 -> 2500ms.
+	mvhd0 := make([]byte, 20)
+	mvhd0[0] = 0
+	binary.BigEndian.PutUint32(mvhd0[12:16], 1000)
+	binary.BigEndian.PutUint32(mvhd0[16:20], 2500)
+	if got := extractMP4DurationMS(wrapBox("moov", wrapBox("mvhd", mvhd0))); got != 2500 {
+		t.Fatalf("expected 2500ms, got %d", got)
+	}
+}
+
+func TestDownloadMediaPreservesStatusCode(t *testing.T) {
+	setFastRetryBackoff(t, time.Millisecond)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/429":
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/403":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("forbidden"))
+		}
+	}))
+	defer srv.Close()
+
+	_, _, err := downloadMedia(context.Background(), srv.Client(), srv.URL+"/429", 1024, KindImage)
+	var pe *ProviderError
+	if !errors.As(err, &pe) || pe.StatusCode != http.StatusTooManyRequests || !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("expected ProviderError 429 ErrRateLimited, got %v", err)
+	}
+	_, _, err = downloadMedia(context.Background(), srv.Client(), srv.URL+"/403", 1024, KindImage)
+	pe = nil
+	if !errors.As(err, &pe) || pe.StatusCode != http.StatusForbidden || !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("expected ProviderError 403 ErrInvalidResponse, got %v", err)
+	}
+}
+
+func TestAllowPrivateCrossOriginRedirectAndHeaderRedactionAndUserInfo(t *testing.T) {
+	// 1. newGuardedClient with allowPrivate=true rejects cross-origin redirect.
+	guarded := newGuardedClient(time.Second, true, nil)
+	origReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/a", nil)
+	xReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:9090/b", nil)
+	if err := guarded.CheckRedirect(xReq, []*http.Request{origReq}); !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("expected ErrInvalidResponse for cross-origin redirect when allowPrivate=true, got %v", err)
+	}
+	sameReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/c", nil)
+	if err := guarded.CheckRedirect(sameReq, []*http.Request{origReq}); err != nil {
+		t.Fatalf("expected same-origin redirect allowed, got %v", err)
+	}
+
+	// 2. reHeaderSecret redacts x-api-key and proxy-authorization.
+	got := redact("x-api-key: sec-one proxy-authorization: Basic dXNlcjpwYXNz")
+	if strings.Contains(got, "sec-one") || strings.Contains(got, "dXNlcjpwYXNz") {
+		t.Fatalf("expected x-api-key and proxy-authorization redacted, got %q", got)
+	}
+
+	// 3. downloadMediaWithHeaders rejects URLs with userinfo.
+	_, _, err := downloadMediaWithHeaders(context.Background(), http.DefaultClient, "https://user:pass@example.com/img.png", nil, 1024, KindImage)
+	if !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("expected ErrInvalidResponse for URL with userinfo, got %v", err)
+	}
+}
+
+func TestOpenAIAndOpenArtAllowPrivateRejectCrossOrigin(t *testing.T) {
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer otherSrv.Close()
+
+	t.Run("openai image media", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"url":"` + otherSrv.URL + `/img.png"}]}`))
+		}))
+		defer srv.Close()
+		p := NewOpenAI(ProviderConfig{BaseURL: srv.URL, APIKey: "sk-test", AllowPrivate: true},
+			WithHTTPClient(srv.Client()), WithPollConfig(fastPoll()))
+		if _, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "x"}); !errors.Is(err, ErrInvalidResponse) || !strings.Contains(strings.ToLower(err.Error()), "cross-origin") {
+			t.Fatalf("expected cross-origin rejection, got %v", err)
+		}
+	})
+
+	t.Run("openai video poll", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"running","status_url":"` + otherSrv.URL + `/status"}`))
+		}))
+		defer srv.Close()
+		p := NewOpenAI(ProviderConfig{BaseURL: srv.URL, APIKey: "sk-test", AllowPrivate: true},
+			WithHTTPClient(srv.Client()), WithPollConfig(fastPoll()))
+		if _, err := p.GenerateVideo(context.Background(), VideoRequest{Prompt: "x"}); !errors.Is(err, ErrInvalidResponse) || !strings.Contains(strings.ToLower(err.Error()), "cross-origin") {
+			t.Fatalf("expected cross-origin poll rejection, got %v", err)
+		}
+	})
+
+	t.Run("openai video media", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"done","video_url":"` + otherSrv.URL + `/v.mp4"}`))
+		}))
+		defer srv.Close()
+		p := NewOpenAI(ProviderConfig{BaseURL: srv.URL, APIKey: "sk-test", AllowPrivate: true},
+			WithHTTPClient(srv.Client()), WithPollConfig(fastPoll()))
+		if _, err := p.GenerateVideo(context.Background(), VideoRequest{Prompt: "x"}); !errors.Is(err, ErrInvalidResponse) || !strings.Contains(strings.ToLower(err.Error()), "cross-origin") {
+			t.Fatalf("expected cross-origin media rejection, got %v", err)
+		}
+	})
+
+	t.Run("openart poll", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"running","status_url":"` + otherSrv.URL + `/status"}`))
+		}))
+		defer srv.Close()
+		p := NewOpenArt(ProviderConfig{BaseURL: srv.URL, APIKey: "oa-test", AllowPrivate: true},
+			WithHTTPClient(srv.Client()), WithPollConfig(fastPoll()))
+		if _, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "x"}); !errors.Is(err, ErrInvalidResponse) || !strings.Contains(strings.ToLower(err.Error()), "cross-origin") {
+			t.Fatalf("expected cross-origin poll rejection, got %v", err)
+		}
+	})
+
+	t.Run("openart media", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"done","image_url":"` + otherSrv.URL + `/img.png"}`))
+		}))
+		defer srv.Close()
+		p := NewOpenArt(ProviderConfig{BaseURL: srv.URL, APIKey: "oa-test", AllowPrivate: true},
+			WithHTTPClient(srv.Client()), WithPollConfig(fastPoll()))
+		if _, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "x"}); !errors.Is(err, ErrInvalidResponse) || !strings.Contains(strings.ToLower(err.Error()), "cross-origin") {
+			t.Fatalf("expected cross-origin media rejection, got %v", err)
+		}
+	})
 }

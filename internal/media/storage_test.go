@@ -703,3 +703,47 @@ func TestLocalStorageSweepOrphans(t *testing.T) {
 		t.Fatalf("SweepOrphans(0) deleted = %d, want 0", deleted2)
 	}
 }
+
+func TestLocalStorageReadDefaultsToMaxOpenBytes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := NewLocalStorage(t.TempDir(), SizeLimits{
+		MaxImageBytes: 1024,
+		MaxVideoBytes: 4096,
+		MaxAudioBytes: 2048,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.maxOpenBytes(); got != 4096 {
+		t.Fatalf("maxOpenBytes() = %d, want 4096", got)
+	}
+
+	// Write a valid file larger than maxOpenBytes directly into storage root.
+	full, err := st.Path("oversize.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, bytes.Repeat([]byte("a"), 5000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Read(ctx, "oversize.bin", 0); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("Read(maxBytes=0) err = %v, want ErrTooLarge", err)
+	}
+	if _, err := st.Read(ctx, "oversize.bin", -1); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("Read(maxBytes=-1) err = %v, want ErrTooLarge", err)
+	}
+	// Smaller file within maxOpenBytes succeeds with maxBytes <= 0.
+	smallPath, err := st.Path("small.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte("b"), 512)
+	if err := os.WriteFile(smallPath, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Read(ctx, "small.bin", 0)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("Read(small, 0) err=%v len=%d, want %d", err, len(got), len(want))
+	}
+}

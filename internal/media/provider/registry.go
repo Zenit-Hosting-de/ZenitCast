@@ -108,12 +108,16 @@ func (r *Registry) SetMCPResolver(fn MCPBridgeResolver) {
 // registration order.
 func (r *Registry) AllCapabilities() []Capabilities {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]Capabilities, 0, len(r.order))
+	providers := make([]Provider, 0, len(r.order))
 	for _, id := range r.order {
 		if p, ok := r.providers[id]; ok {
-			out = append(out, p.Capabilities())
+			providers = append(providers, p)
 		}
+	}
+	r.mu.RUnlock()
+	out := make([]Capabilities, 0, len(providers))
+	for _, p := range providers {
+		out = append(out, p.Capabilities())
 	}
 	return out
 }
@@ -124,29 +128,50 @@ func (r *Registry) AllCapabilities() []Capabilities {
 // list that support the requested kind (and image-to-video when isI2V is true).
 func (r *Registry) Resolve(kind string, explicitProvider string, audioMode string, isI2V bool) ([]Provider, error) {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-
 	var routeList []string
 	switch kind {
 	case KindImage:
-		routeList = r.routing.Image
+		routeList = append([]string(nil), r.routing.Image...)
 	case KindVideo:
 		if isI2V && len(r.routing.ImageToVideo) > 0 {
-			routeList = r.routing.ImageToVideo
+			routeList = append([]string(nil), r.routing.ImageToVideo...)
 		} else {
-			routeList = r.routing.Video
+			routeList = append([]string(nil), r.routing.Video...)
 		}
 	case KindAudio:
 		switch strings.ToLower(strings.TrimSpace(audioMode)) {
 		case AudioSFX:
-			routeList = r.routing.AudioSFX
+			routeList = append([]string(nil), r.routing.AudioSFX...)
 		case AudioMusic:
-			routeList = r.routing.AudioMusic
+			routeList = append([]string(nil), r.routing.AudioMusic...)
 		default:
-			routeList = r.routing.AudioTTS
+			routeList = append([]string(nil), r.routing.AudioTTS...)
 		}
 	default:
+		r.mu.RUnlock()
 		return nil, fmt.Errorf("%w: unknown media kind %q", ErrNotSupported, kind)
+	}
+	providersCopy := make(map[string]Provider, len(r.providers))
+	for k, v := range r.providers {
+		providersCopy[k] = v
+	}
+	mcpResolver := r.mcpResolver
+	r.mu.RUnlock()
+
+	resolveTarget := func(target string) (Provider, error) {
+		if p, ok := providersCopy[target]; ok {
+			return p, nil
+		}
+		if serverID, toolName, ok := ParseMCPTarget(target); ok && mcpResolver != nil {
+			p, err := mcpResolver(serverID, toolName)
+			if err != nil {
+				return nil, err
+			}
+			if p != nil {
+				return p, nil
+			}
+		}
+		return nil, fmt.Errorf("%w: provider %q not registered", ErrNotConfigured, target)
 	}
 
 	seen := make(map[string]struct{})
@@ -154,7 +179,7 @@ func (r *Registry) Resolve(kind string, explicitProvider string, audioMode strin
 
 	explicit := strings.TrimSpace(explicitProvider)
 	if explicit != "" {
-		p, err := r.resolveTargetLocked(explicit)
+		p, err := resolveTarget(explicit)
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +195,7 @@ func (r *Registry) Resolve(kind string, explicitProvider string, audioMode strin
 		if t == "" {
 			continue
 		}
-		p, err := r.resolveTargetLocked(t)
+		p, err := resolveTarget(t)
 		if err != nil || p == nil {
 			continue
 		}
@@ -188,22 +213,6 @@ func (r *Registry) Resolve(kind string, explicitProvider string, audioMode strin
 		return nil, fmt.Errorf("%w: no provider available for %s", ErrNotConfigured, kind)
 	}
 	return candidates, nil
-}
-
-func (r *Registry) resolveTargetLocked(target string) (Provider, error) {
-	if p, ok := r.providers[target]; ok {
-		return p, nil
-	}
-	if serverID, toolName, ok := ParseMCPTarget(target); ok && r.mcpResolver != nil {
-		p, err := r.mcpResolver(serverID, toolName)
-		if err != nil {
-			return nil, err
-		}
-		if p != nil {
-			return p, nil
-		}
-	}
-	return nil, fmt.Errorf("%w: provider %q not registered", ErrNotConfigured, target)
 }
 
 func supportsRequest(p Provider, kind string, isI2V bool) bool {

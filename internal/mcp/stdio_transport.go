@@ -20,9 +20,8 @@ import (
 
 // BuildEnv returns a strictly whitelisted environment for a stdio MCP
 // subprocess. Only safe baseline variables are inherited from the host process,
-// merged with explicit env overrides. Explicit variables cannot override PATH,
-// HOME, or USERPROFILE, and keys/values containing NUL or '=' (in keys) are
-// skipped.
+// merged with explicit env overrides. Dangerous keys (see IsDisallowedEnvKey)
+// and values containing NUL are skipped.
 func BuildEnv(extra map[string]string) []string {
 	env := map[string]string{
 		"LANG": "C.UTF-8",
@@ -38,7 +37,7 @@ func BuildEnv(extra map[string]string) []string {
 		}
 	}
 	for k, v := range extra {
-		if isDisallowedEnvKey(k) || strings.ContainsRune(v, 0) {
+		if IsDisallowedEnvKey(k) || strings.ContainsRune(v, 0) {
 			continue
 		}
 		env[k] = v
@@ -51,13 +50,24 @@ func BuildEnv(extra map[string]string) []string {
 	return out
 }
 
-func isDisallowedEnvKey(k string) bool {
+// IsDisallowedEnvKey reports whether k is forbidden as an explicit stdio MCP
+// environment override key.
+func IsDisallowedEnvKey(k string) bool {
 	if k == "" || strings.ContainsAny(k, "=\x00") {
 		return true
 	}
-	return strings.EqualFold(k, "PATH") ||
-		strings.EqualFold(k, "HOME") ||
-		strings.EqualFold(k, "USERPROFILE")
+	upper := strings.ToUpper(k)
+	switch upper {
+	case "PATH", "HOME", "USERPROFILE",
+		"TMPDIR", "TEMP", "TMP",
+		"COMSPEC", "PATHEXT", "SYSTEMROOT",
+		"NODE_OPTIONS", "RUBYOPT", "PERL5OPT",
+		"BASH_ENV", "ENV", "IFS", "GCONV_PATH":
+		return true
+	}
+	return strings.HasPrefix(upper, "LD_") ||
+		strings.HasPrefix(upper, "DYLD_") ||
+		strings.HasPrefix(upper, "PYTHON")
 }
 
 type stdioTransport struct {
@@ -74,6 +84,7 @@ type stdioTransport struct {
 	writeMu sync.Mutex
 	pendMu  sync.Mutex
 	pending map[int64]chan rpcResponse
+	readErr error
 
 	nextID atomic.Int64
 	closed atomic.Bool
@@ -143,6 +154,11 @@ func (t *stdioTransport) Call(ctx context.Context, method string, params any) (j
 	if t.closed.Load() {
 		return nil, fmt.Errorf("%w: stdio transport closed", ErrProtocol)
 	}
+	select {
+	case <-t.readCh:
+		return nil, t.terminalReadErr()
+	default:
+	}
 	id := t.nextID.Add(1)
 	ch := make(chan rpcResponse, 1)
 	t.pendMu.Lock()
@@ -170,6 +186,16 @@ func (t *stdioTransport) Call(ctx context.Context, method string, params any) (j
 			return nil, fmt.Errorf("%w: JSON-RPC %d: %s", ErrProtocol, resp.Error.Code, Redact(resp.Error.Message, t.secrets...))
 		}
 		return resp.Result, nil
+	case <-t.readCh:
+		select {
+		case resp := <-ch:
+			if resp.Error != nil {
+				return nil, fmt.Errorf("%w: JSON-RPC %d: %s", ErrProtocol, resp.Error.Code, Redact(resp.Error.Message, t.secrets...))
+			}
+			return resp.Result, nil
+		default:
+		}
+		return nil, t.terminalReadErr()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -239,7 +265,8 @@ func (t *stdioTransport) readLoop() {
 			if tail := strings.TrimSpace(t.redactedStderr()); tail != "" {
 				msg = fmt.Sprintf("%s (stderr: %s)", msg, tail)
 			}
-			t.failAllPending(fmt.Errorf("%w: %s", ErrProtocol, msg))
+			termErr := fmt.Errorf("%w: %s", ErrProtocol, msg)
+			t.failAllPending(termErr)
 			return
 		}
 	}
@@ -248,6 +275,9 @@ func (t *stdioTransport) readLoop() {
 func (t *stdioTransport) failAllPending(err error) {
 	t.pendMu.Lock()
 	defer t.pendMu.Unlock()
+	if t.readErr == nil && err != nil {
+		t.readErr = err
+	}
 	for id, ch := range t.pending {
 		select {
 		case ch <- rpcResponse{Error: &rpcError{Code: -32000, Message: err.Error()}}:
@@ -255,6 +285,16 @@ func (t *stdioTransport) failAllPending(err error) {
 		}
 		delete(t.pending, id)
 	}
+}
+
+func (t *stdioTransport) terminalReadErr() error {
+	t.pendMu.Lock()
+	err := t.readErr
+	t.pendMu.Unlock()
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: stdio server closed stdout", ErrProtocol)
 }
 
 func (t *stdioTransport) redactedStderr() string {

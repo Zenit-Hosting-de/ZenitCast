@@ -18,9 +18,11 @@ type PoolOptions struct {
 }
 
 type poolEntry struct {
-	cfg    ServerConfig
-	secret ServerSecret
-	client *Client
+	cfg        ServerConfig
+	secret     ServerSecret
+	client     *Client
+	secretGen  uint64
+	appliedGen uint64
 }
 
 // Pool manages multiple configured MCP server clients safely across goroutines.
@@ -174,6 +176,9 @@ func (p *Pool) clientFor(ctx context.Context, serverID string) (*Client, ServerC
 		return nil, ServerConfig{}, fmt.Errorf("%w: %s", ErrServerNotFound, serverID)
 	}
 	cfg := cloneServerConfig(e.cfg)
+	origEntry := e
+	e.secretGen++
+	gen := e.secretGen
 	p.mu.Unlock()
 
 	if !cfg.Enabled {
@@ -192,7 +197,7 @@ func (p *Pool) clientFor(ctx context.Context, serverID string) (*Client, ServerC
 	var toClose *Client
 	p.mu.Lock()
 	e, ok = p.entries[serverID]
-	if !ok || p.closed {
+	if !ok || p.closed || e != origEntry {
 		p.mu.Unlock()
 		return nil, cfg, fmt.Errorf("%w: %s", ErrServerNotFound, serverID)
 	}
@@ -203,14 +208,22 @@ func (p *Pool) clientFor(ctx context.Context, serverID string) (*Client, ServerC
 		p.mu.Unlock()
 		return nil, cfg, ErrServerDisabled
 	}
-	if e.client == nil || !e.secret.equal(secret) {
-		toClose = e.client
-		e.secret = cloneSecret(secret)
-		e.client = NewClient(cfg, secret,
-			WithLogger(p.opts.Logger),
-			WithHTTPClientOverride(p.opts.HTTPClientOverride),
-			WithTransportFactory(p.opts.TransportFactory),
-		)
+	if gen < e.appliedGen && e.client != nil {
+		c := e.client
+		p.mu.Unlock()
+		return c, cfg, nil
+	}
+	if gen >= e.appliedGen {
+		e.appliedGen = gen
+		if e.client == nil || !e.secret.equal(secret) {
+			toClose = e.client
+			e.secret = cloneSecret(secret)
+			e.client = NewClient(cfg, secret,
+				WithLogger(p.opts.Logger),
+				WithHTTPClientOverride(p.opts.HTTPClientOverride),
+				WithTransportFactory(p.opts.TransportFactory),
+			)
+		}
 	}
 	c := e.client
 	p.mu.Unlock()

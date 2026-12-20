@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -302,5 +304,115 @@ func TestValidateToolArgsAndAllowedGateOrder(t *testing.T) {
 	}
 	if fake.CallCount("gen_img") != 1 {
 		t.Fatalf("expected 1 server tool call, got %d", fake.CallCount("gen_img"))
+	}
+}
+
+type stubCursorTransport struct {
+	calls atomic.Int32
+}
+
+func (s *stubCursorTransport) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	switch method {
+	case "initialize":
+		return json.RawMessage(`{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"stub","version":"1"}}`), nil
+	case "tools/list":
+		n := s.calls.Add(1)
+		if n == 1 {
+			return json.RawMessage(`{"tools":[{"name":"t1"}],"nextCursor":"c1"}`), nil
+		}
+		return json.RawMessage(`{"tools":[{"name":"t2"}],"nextCursor":"c1"}`), nil
+	default:
+		return nil, ErrProtocol
+	}
+}
+func (s *stubCursorTransport) Notify(ctx context.Context, method string, params any) error { return nil }
+func (s *stubCursorTransport) Close() error                                              { return nil }
+
+func TestFetchToolsCursorCycleTerminates(t *testing.T) {
+	tr := &stubCursorTransport{}
+	c := NewClient(ServerConfig{ID: "cycle", Enabled: true, Transport: TransportStreamableHTTP}, ServerSecret{},
+		WithTransportFactory(func(ServerConfig, ServerSecret) (Transport, error) { return tr, nil }))
+	defer c.Close()
+
+	tools, err := c.ListTools(context.Background())
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if len(tools) != 2 {
+		t.Fatalf("expected 2 tools before cycle stop, got %d", len(tools))
+	}
+	if got := tr.calls.Load(); got != 2 {
+		t.Fatalf("expected 2 tools/list calls on cursor cycle, got %d", got)
+	}
+}
+
+func TestRedactErrPreservesSentinels(t *testing.T) {
+	c := NewClient(ServerConfig{ID: "redact", Enabled: true, Transport: TransportStreamableHTTP}, ServerSecret{Token: "top-secret-999"})
+	for _, sentinel := range []error{ErrProtocol, ErrInvalidResponse, ErrMediaTooLarge} {
+		err := c.redactErr(fmt.Errorf("%w: failed with top-secret-999", sentinel))
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("expected sentinel %v preserved, got %v", sentinel, err)
+		}
+		if strings.Contains(err.Error(), "top-secret-999") {
+			t.Fatalf("secret leaked in redacted error: %v", err)
+		}
+	}
+}
+
+func TestEnsureInitializedSerialized(t *testing.T) {
+	var created atomic.Int32
+	tr := &stubCursorTransport{}
+	c := NewClient(ServerConfig{ID: "serial", Enabled: true, Transport: TransportStreamableHTTP}, ServerSecret{},
+		WithTransportFactory(func(ServerConfig, ServerSecret) (Transport, error) {
+			created.Add(1)
+			time.Sleep(25 * time.Millisecond)
+			return tr, nil
+		}))
+	defer c.Close()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.ensureInitialized(context.Background(), false); err != nil {
+				t.Errorf("ensureInitialized: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := created.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 transport created under concurrent init, got %d", got)
+	}
+}
+
+func TestRedactErrCoversWrappedContextErrors(t *testing.T) {
+	c := NewClient(ServerConfig{ID: "ctx-redact", Enabled: true, Transport: TransportStreamableHTTP}, ServerSecret{Token: "ctx-secret-777"})
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded} {
+		err := c.redactErr(fmt.Errorf("%w: failed with ctx-secret-777", sentinel))
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("expected sentinel %v preserved, got %v", sentinel, err)
+		}
+		if strings.Contains(err.Error(), "ctx-secret-777") {
+			t.Fatalf("secret leaked in redacted context error: %v", err)
+		}
+	}
+}
+
+func TestListToolsRejectsClosedClientEvenWithWarmCache(t *testing.T) {
+	tr := &stubCursorTransport{}
+	c := NewClient(
+		ServerConfig{ID: "closed-cache", Enabled: true, Transport: TransportStreamableHTTP, CacheTTL: time.Minute},
+		ServerSecret{},
+		WithTransportFactory(func(ServerConfig, ServerSecret) (Transport, error) { return tr, nil }),
+	)
+	if _, err := c.ListTools(context.Background()); err != nil {
+		t.Fatalf("warm ListTools failed: %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if _, err := c.ListTools(context.Background()); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("expected ErrProtocol from ListTools after Close, got %v", err)
 	}
 }

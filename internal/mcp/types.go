@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -402,5 +403,16 @@ func newGuardedHTTPClient(timeout time.Duration, allowPrivate bool, override *ht
 	return &http.Client{
 		Transport: tr,
 		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if len(via) > 0 && via[0].URL != nil && req.URL != nil {
+				if !strings.EqualFold(via[0].URL.Scheme, req.URL.Scheme) || !strings.EqualFold(via[0].URL.Host, req.URL.Host) {
+					return fmt.Errorf("%w: cross-origin redirect rejected", ErrProtocol)
+				}
+			}
+			return nil
+		},
 	}
 }
