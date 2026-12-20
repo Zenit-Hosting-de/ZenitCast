@@ -85,4 +85,21 @@ func TestRecoverLostJobs(t *testing.T) {
 			t.Fatalf("claimed job resubmitted again: %d %v", n, err)
 		}
 	}
+
+	// When resubmit fails (e.g. corrupt stored request JSON), the resubmit
+	// claim key is released so the failure does not suppress retries for TTL.
+	bad := &domain.LLMJob{Task: "drafts", Status: domain.JobQueued, Strategy: "primary-fallback", Request: json.RawMessage(`{bad`), CreatedAt: old}
+	if err := st.CreateLLMJob(ctx, bad); err != nil {
+		t.Fatal(err)
+	}
+	c3, _, _ := newClientOn(t, q, st)
+	_, _ = c3.RecoverLost(ctx, 10*time.Minute)
+	if _, err := c3.RecoverLost(ctx, 10*time.Minute); err == nil {
+		t.Fatal("expected error for corrupt stored request")
+	}
+	exists, err := q.Redis().Exists(ctx, q.Keys().Prefix+"llm:resubmit:"+bad.ID.String()).Result()
+	must(t, err)
+	if exists != 0 {
+		t.Fatal("resubmit claim key was not released after error")
+	}
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/llm"
@@ -172,7 +173,12 @@ func (r *Router) Execute(ctx context.Context, p Plan, req llm.Request) Outcome {
 	if p.Strategy == llm.StrategyFanOut {
 		runs = make([]candidateRun, len(runnable))
 		var wg sync.WaitGroup
+		launched := 0
 		for i, rc := range runnable {
+			if ctx.Err() != nil {
+				break
+			}
+			launched++
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -180,6 +186,7 @@ func (r *Router) Execute(ctx context.Context, p Plan, req llm.Request) Outcome {
 			}()
 		}
 		wg.Wait()
+		runs = runs[:launched]
 	} else {
 		for _, rc := range runnable {
 			run := r.runCandidate(ctx, rc.c, rc.prev, p.Retry, req)
@@ -358,6 +365,9 @@ func errText(res llm.Result) string {
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n] + "…"
 }

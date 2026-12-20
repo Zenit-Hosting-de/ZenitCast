@@ -100,6 +100,35 @@ func TestReclaimStuckJob(t *testing.T) {
 	if rs, _ := q.Reclaim(ctx, "other", 100*time.Millisecond, 10); len(rs) != 0 {
 		t.Fatalf("touched job reclaimed: %+v", rs)
 	}
+	// count <= 0 returns nil immediately.
+	if rs, err := q.Reclaim(ctx, "other", 0, 0); err != nil || rs != nil {
+		t.Fatalf("Reclaim(count=0) = %+v, %v", rs, err)
+	}
+	if rs, err := q.Reclaim(ctx, "other", 0, -5); err != nil || rs != nil {
+		t.Fatalf("Reclaim(count=-5) = %+v, %v", rs, err)
+	}
+}
+
+func TestReclaimRespectsCountCap(t *testing.T) {
+	ctx := context.Background()
+	q := newQueue(t)
+	for range 3 {
+		if err := q.Publish(ctx, jobs.Job{ID: uuid.New(), Task: "drafts"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ds, err := q.Consume(ctx, "dead", 3, time.Second); err != nil || len(ds) != 3 {
+		t.Fatalf("consume = %d, %v", len(ds), err)
+	}
+	time.Sleep(120 * time.Millisecond)
+	rs, err := q.Reclaim(ctx, "alive", 50*time.Millisecond, 2)
+	if err != nil || len(rs) != 2 {
+		t.Fatalf("reclaim(count=2) = %d, %v", len(rs), err)
+	}
+	rs, err = q.Reclaim(ctx, "alive", 50*time.Millisecond, 2)
+	if err != nil || len(rs) != 1 {
+		t.Fatalf("second reclaim = %d, %v", len(rs), err)
+	}
 }
 
 func TestReplyRoundTrip(t *testing.T) {

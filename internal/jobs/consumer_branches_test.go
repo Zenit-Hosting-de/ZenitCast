@@ -350,7 +350,53 @@ func TestWorkerHeartbeat(t *testing.T) {
 	if id, _ := q.WorkerID(ctx); id != "w/1/now" {
 		t.Fatalf("worker id = %q", id)
 	}
+	// ClearWorkerAlive must not remove a heartbeat held by another worker.
+	must(t, q.ClearWorkerAlive(ctx, "other-worker"))
+	if id, _ := q.WorkerID(ctx); id != "w/1/now" {
+		t.Fatalf("wrong worker cleared heartbeat: %q", id)
+	}
+	must(t, q.ClearWorkerAlive(ctx, "w/1/now"))
+	if alive, _ := q.WorkerAlive(ctx); alive {
+		t.Fatal("heartbeat not cleared by matching owner")
+	}
+	must(t, q.SetWorkerAlive(ctx, "w/1/exp", 150*time.Millisecond))
 	waitFor(t, func() bool { alive, _ := q.WorkerAlive(ctx); return !alive })
+}
+
+func TestReclaimMessagesFromCursorAndPoisonDrop(t *testing.T) {
+	ctx := context.Background()
+	c, q, st := newClient(t)
+	row, err := c.Enqueue(ctx, "ideas", "p", nil, nil)
+	must(t, err)
+	must(t, q.PublishMessage(ctx, jobs.Message{Kind: jobs.KindResult, JobID: row.ID}))
+	must(t, q.PublishMessage(ctx, jobs.Message{Kind: jobs.KindStarted, JobID: row.ID}))
+
+	// Deliver both to a dead consumer.
+	ds, err := q.ConsumeMessages(ctx, "dead", 10, time.Second)
+	must(t, err)
+	if len(ds) != 2 {
+		t.Fatalf("got %d deliveries, want 2", len(ds))
+	}
+	time.Sleep(30 * time.Millisecond)
+
+	// Cursor advances when reclaiming one at a time.
+	first, next, err := q.ReclaimMessagesFrom(ctx, "c1", 10*time.Millisecond, "0-0", 1)
+	must(t, err)
+	if len(first) != 1 || next == "0-0" || next == "" {
+		t.Fatalf("first reclaim = %+v next=%q", first, next)
+	}
+	second, _, err := q.ReclaimMessagesFrom(ctx, "c1", 10*time.Millisecond, next, 1)
+	must(t, err)
+	if len(second) != 1 || second[0].StreamID == first[0].StreamID {
+		t.Fatalf("second reclaim = %+v", second)
+	}
+
+	// Delivery count increases on reclaim.
+	poisonID := ds[0].StreamID
+	if cnt, err := q.MessageDeliveries(ctx, poisonID); err != nil || cnt != 2 {
+		t.Fatalf("deliveries = %d, %v; want 2", cnt, err)
+	}
+	_ = st
 }
 
 // RunMover moves due jobs until its context ends.

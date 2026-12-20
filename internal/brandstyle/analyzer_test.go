@@ -334,18 +334,28 @@ func TestAnalyze_DecompressionBombAndURLSanitization(t *testing.T) {
 	_ = binary.Write(&bomb, binary.BigEndian, uint32(20000))
 	bomb.Write([]byte{8, 2, 0, 0, 0, 0, 0, 0, 0})
 
-	// Minimal PNG header declaring 10000x5000 = 50M pixels (> maxImagePixels, <= maxImageDimension).
+	// Minimal PNG header declaring 4050x4000 = 16.2M pixels (> maxImagePixels, <= maxImageDimension).
 	var pixelBomb bytes.Buffer
 	pixelBomb.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
 	_ = binary.Write(&pixelBomb, binary.BigEndian, uint32(13))
 	pixelBomb.WriteString("IHDR")
-	_ = binary.Write(&pixelBomb, binary.BigEndian, uint32(10000))
-	_ = binary.Write(&pixelBomb, binary.BigEndian, uint32(5000))
+	_ = binary.Write(&pixelBomb, binary.BigEndian, uint32(4050))
+	_ = binary.Write(&pixelBomb, binary.BigEndian, uint32(4000))
 	pixelBomb.Write([]byte{8, 2, 0, 0, 0, 0, 0, 0, 0})
+
+	// Minimal PNG header declaring 5000x100 (> maxImageDimension = 4096, < maxImagePixels).
+	var wideBomb bytes.Buffer
+	wideBomb.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	_ = binary.Write(&wideBomb, binary.BigEndian, uint32(13))
+	wideBomb.WriteString("IHDR")
+	_ = binary.Write(&wideBomb, binary.BigEndian, uint32(5000))
+	_ = binary.Write(&wideBomb, binary.BigEndian, uint32(100))
+	wideBomb.Write([]byte{8, 2, 0, 0, 0, 0, 0, 0, 0})
 
 	posts := []FetchedPost{
 		{ID: "dim-bomb", MediaType: "image", Permalink: "javascript:alert(1)", ImageBytes: bomb.Bytes(), Timestamp: now},
 		{ID: "px-bomb", MediaType: "image", Permalink: "https://user:pass@example.com/p/2", ImageBytes: pixelBomb.Bytes(), Timestamp: now},
+		{ID: "wide-bomb", MediaType: "image", Permalink: "https://example.com/p/wide", ImageBytes: wideBomb.Bytes(), Timestamp: now},
 		{ID: "ok", MediaType: "image", Permalink: "https://example.com/p/3", Caption: "Clean post", Timestamp: now},
 	}
 	p := Analyze(posts, "", now)

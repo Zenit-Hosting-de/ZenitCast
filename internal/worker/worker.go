@@ -252,7 +252,9 @@ func (w *Worker) heartbeatLoop(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
-			_ = w.q.Redis().Del(context.WithoutCancel(ctx), w.q.Keys().WorkerAlive()).Err()
+			clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = w.q.ClearWorkerAlive(clearCtx, id)
+			cancel()
 			return
 		case <-t.C:
 		}
@@ -355,7 +357,9 @@ func (w *Worker) handle(ctx context.Context, d jobs.Delivery) {
 	}
 
 	hbCtx, stopHB := context.WithCancel(ctx)
+	hbDone := make(chan struct{})
 	go func() {
+		defer close(hbDone)
 		t := time.NewTicker(w.opts.Heartbeat)
 		defer t.Stop()
 		for {
@@ -370,6 +374,7 @@ func (w *Worker) handle(ctx context.Context, d jobs.Delivery) {
 	started := time.Now()
 	res, out := w.Execute(ctx, job)
 	stopHB()
+	<-hbDone
 	if ctx.Err() != nil {
 		log.Info("job interrupted by shutdown; it will be reclaimed")
 		return
@@ -533,7 +538,7 @@ func (w *Worker) isEnvStale(id string, at time.Time) bool {
 	w.envMu.RLock()
 	defer w.envMu.RUnlock()
 	prev, ok := w.envAt[id]
-	return ok && at.Before(prev)
+	return ok && (at.IsZero() || at.Before(prev))
 }
 
 func (w *Worker) setEnv(id string, env map[string]string) {
@@ -543,7 +548,7 @@ func (w *Worker) setEnv(id string, env map[string]string) {
 func (w *Worker) setEnvAt(id string, env map[string]string, at time.Time) {
 	w.envMu.Lock()
 	defer w.envMu.Unlock()
-	if prev, ok := w.envAt[id]; ok && !at.IsZero() && at.Before(prev) {
+	if prev, ok := w.envAt[id]; ok && (at.IsZero() || at.Before(prev)) {
 		return
 	}
 	if !at.IsZero() {

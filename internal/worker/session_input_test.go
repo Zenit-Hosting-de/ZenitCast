@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,9 @@ import (
 // caller (the control loop, which also handles Cancel) once the PTY input
 // buffer is full.
 func TestSessionInputDoesNotBlockWhenChildDoesNotRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-only test")
+	}
 	dataDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dataDir, "cli-home"), 0o700); err != nil {
 		t.Fatal(err)
@@ -85,6 +89,9 @@ func (b *syncBuffer) String() string {
 // Input still reaches a CLI that reads its terminal, and its output and
 // exit code come back.
 func TestSessionInputReachesPTY(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-only test")
+	}
 	dataDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dataDir, "cli-home"), 0o700); err != nil {
 		t.Fatal(err)

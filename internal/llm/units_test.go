@@ -15,11 +15,15 @@ func TestExtractJSON(t *testing.T) {
 	cases := map[string]string{
 		`{"a":1}`:   `{"a":1}`,
 		"  [1, 2] ": `[1,2]`,
-		"Hier:\n```json\n{\"a\": \"}\"}\n```\nEnde":     `{"a":"}"}`,
-		"```\n{\"a\":2}\n```":                           `{"a":2}`,
+		"Hier:\n```json\n{\"a\": \"}\"}\n```\nEnde":                 `{"a":"}"}`,
+		"Hier:\n```json\n{\"code\": \"```js\\n1\\n```\"}\n```\nEnde": "{\"code\":\"```js\\n1\\n```\"}",
+		"```\n{\"a\":2}\n```":                                        `{"a":2}`,
 		"Text davor {\"a\": {\"b\": [1,{}]}} danach {}": `{"a":{"b":[1,{}]}}`,
 		"kaputt {\"a\": } dann {\"ok\":true}":           `{"ok":true}`,
 		`Zitat "{" und {"x":"a\"}b"}`:                   `{"x":"a\"}b"}`,
+		`{"outer": broken {"nested":true}`:              `{"nested":true}`,
+		`{"outer": broken, "inner": {"nested":true}}`:   `{"nested":true}`,
+		`{"outer": [1, {"nested":true}]`:                `{"nested":true}`,
 	}
 	for in, want := range cases {
 		got, err := ExtractJSON(in)
@@ -31,6 +35,27 @@ func TestExtractJSON(t *testing.T) {
 		if _, err := ExtractJSON(in); !errors.Is(err, ErrNoJSON) {
 			t.Errorf("ExtractJSON(%q) err=%v", in, err)
 		}
+	}
+}
+
+func TestExtractJSONLinearOnAdversarialInput(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   string
+	}{
+		{"many open braces", strings.Repeat("{", 100_000)},
+		{"many open brace quotes", strings.Repeat("{\"", 50_000)},
+		{"many open close invalid", strings.Repeat("{\"a\":", 50_000) + strings.Repeat("}", 50_000)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			if _, err := ExtractJSON(tc.in); !errors.Is(err, ErrNoJSON) {
+				t.Fatalf("err = %v, want ErrNoJSON", err)
+			}
+			if d := time.Since(start); d > 2*time.Second {
+				t.Fatalf("took %v (possible quadratic regression)", d)
+			}
+		})
 	}
 }
 
@@ -64,6 +89,14 @@ func TestParsers(t *testing.T) {
 	out, err = p.Parse([]byte(`{"type":"result","subtype":"error_max_turns","is_error":false}`))
 	if err != nil || !out.IsError {
 		t.Fatalf("%+v %v", out, err)
+	}
+	// Non-"result" entries with JSON null result must be skipped.
+	out, err = p.Parse([]byte(`[{"type":"result","result":"winner"},{"type":"system","result":null}]`))
+	if err != nil || out.Text != "winner" || out.IsError {
+		t.Fatalf("null result on non-result entry: %+v %v", out, err)
+	}
+	if _, err := p.Parse([]byte(`[{"type":"system","result":null}]`)); err == nil {
+		t.Fatal("expected no result object error for only null non-result entry")
 	}
 	if _, err := p.Parse([]byte("not json")); err == nil {
 		t.Fatal("expected error")

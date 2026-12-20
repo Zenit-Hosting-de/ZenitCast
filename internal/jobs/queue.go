@@ -194,12 +194,19 @@ type Reclaimed struct {
 // Reclaim takes over jobs that have been pending longer than minIdle
 // (XAUTOCLAIM) and returns them with their delivery counts.
 func (q *Queue) Reclaim(ctx context.Context, consumer string, minIdle time.Duration, count int64) ([]Reclaimed, error) {
+	if count <= 0 {
+		return nil, nil
+	}
 	var out []Reclaimed
 	start := "0-0"
 	for {
+		remaining := count - int64(len(out))
+		if remaining <= 0 {
+			return out, nil
+		}
 		msgs, next, err := q.rdb.XAutoClaim(ctx, &redis.XAutoClaimArgs{
 			Stream: q.keys.Jobs(), Group: WorkerGroup, Consumer: consumer,
-			MinIdle: minIdle, Start: start, Count: count,
+			MinIdle: minIdle, Start: start, Count: remaining,
 		}).Result()
 		if err != nil {
 			return out, err
@@ -294,17 +301,41 @@ func (q *Queue) ConsumeMessages(ctx context.Context, consumer string, count int6
 
 // ReclaimMessages takes over results entries pending longer than minIdle.
 func (q *Queue) ReclaimMessages(ctx context.Context, consumer string, minIdle time.Duration, count int64) ([]MessageDelivery, error) {
-	msgs, _, err := q.rdb.XAutoClaim(ctx, &redis.XAutoClaimArgs{
-		Stream: q.keys.Results(), Group: AppGroup, Consumer: consumer, MinIdle: minIdle, Start: "0-0", Count: count,
+	ds, _, err := q.ReclaimMessagesFrom(ctx, consumer, minIdle, "0-0", count)
+	return ds, err
+}
+
+// ReclaimMessagesFrom takes over results entries pending longer than minIdle
+// starting at cursor start and returns the messages with the next cursor.
+func (q *Queue) ReclaimMessagesFrom(ctx context.Context, consumer string, minIdle time.Duration, start string, count int64) ([]MessageDelivery, string, error) {
+	if start == "" {
+		start = "0-0"
+	}
+	msgs, next, err := q.rdb.XAutoClaim(ctx, &redis.XAutoClaimArgs{
+		Stream: q.keys.Results(), Group: AppGroup, Consumer: consumer, MinIdle: minIdle, Start: start, Count: count,
 	}).Result()
 	if err != nil {
-		return nil, err
+		return nil, start, err
 	}
 	out := make([]MessageDelivery, 0, len(msgs))
 	for _, m := range msgs {
 		out = append(out, decodeMessage(m))
 	}
-	return out, nil
+	return out, next, nil
+}
+
+// MessageDeliveries returns the delivery count of a pending results entry.
+func (q *Queue) MessageDeliveries(ctx context.Context, streamID string) (int64, error) {
+	p, err := q.rdb.XPendingExt(ctx, &redis.XPendingExtArgs{
+		Stream: q.keys.Results(), Group: AppGroup, Start: streamID, End: streamID, Count: 1,
+	}).Result()
+	if err != nil {
+		return 0, err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return p[0].RetryCount, nil
 }
 
 // AckMessage acknowledges and deletes a results entry.
@@ -366,11 +397,15 @@ func (q *Queue) ConsumeCommands(ctx context.Context, consumer string, block time
 		}
 	}
 	if len(ids) > 0 {
-		_, _ = q.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
-			p.XAck(ctx, q.keys.Control(), WorkerGroup, ids...)
-			p.XDel(ctx, q.keys.Control(), ids...)
+		ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := q.rdb.TxPipelined(ackCtx, func(p redis.Pipeliner) error {
+			p.XAck(ackCtx, q.keys.Control(), WorkerGroup, ids...)
+			p.XDel(ackCtx, q.keys.Control(), ids...)
 			return nil
-		})
+		}); err != nil {
+			return out, fmt.Errorf("jobs: ack commands: %w", err)
+		}
 	}
 	return out, nil
 }
@@ -418,6 +453,19 @@ func (q *Queue) SetWorkerAlive(ctx context.Context, id string, ttl time.Duration
 	return q.rdb.Set(ctx, q.keys.WorkerAlive(), id, ttl).Err()
 }
 
+// clearWorkerAliveScript deletes the worker heartbeat key only when it still
+// holds this worker's identity. KEYS: workerAlive. ARGV: workerID.
+var clearWorkerAliveScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0`)
+
+// ClearWorkerAlive deletes the worker heartbeat key only if it still equals id.
+func (q *Queue) ClearWorkerAlive(ctx context.Context, id string) error {
+	return clearWorkerAliveScript.Run(ctx, q.rdb, []string{q.keys.WorkerAlive()}, id).Err()
+}
+
 // WorkerAlive reports whether a worker heartbeat is present.
 func (q *Queue) WorkerAlive(ctx context.Context) (bool, error) {
 	n, err := q.rdb.Exists(ctx, q.keys.WorkerAlive()).Result()
@@ -453,17 +501,20 @@ func (q *Queue) InFlightJobIDs(ctx context.Context) (map[uuid.UUID]struct{}, err
 		}
 		start = "(" + msgs[len(msgs)-1].ID
 	}
-	for off := int64(0); ; off += page {
-		ms, err := q.rdb.ZRange(ctx, q.keys.Delayed(), off, off+page-1).Result()
+	var cursor uint64
+	for {
+		vals, next, err := q.rdb.ZScan(ctx, q.keys.Delayed(), cursor, "", page).Result()
 		if err != nil {
 			return nil, err
 		}
-		for _, m := range ms {
-			add(m)
+		// ZScan returns alternating member and score entries.
+		for i := 0; i+1 < len(vals); i += 2 {
+			add(vals[i])
 		}
-		if len(ms) < page {
+		if next == 0 {
 			break
 		}
+		cursor = next
 	}
 	return out, nil
 }
@@ -473,6 +524,11 @@ func (q *Queue) InFlightJobIDs(ctx context.Context) (map[uuid.UUID]struct{}, err
 // job only once.
 func (q *Queue) ClaimResubmit(ctx context.Context, id uuid.UUID, ttl time.Duration) (bool, error) {
 	return q.rdb.SetNX(ctx, q.keys.Prefix+"llm:resubmit:"+id.String(), "1", ttl).Result()
+}
+
+// ReleaseResubmit deletes the resubmit claim key for id.
+func (q *Queue) ReleaseResubmit(ctx context.Context, id uuid.UUID) error {
+	return q.rdb.Del(ctx, q.keys.Prefix+"llm:resubmit:"+id.String()).Err()
 }
 
 // WorkerID returns the identity of the live worker ("<consumer>/<pid>/<start>",

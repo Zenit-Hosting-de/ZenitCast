@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -42,18 +43,51 @@ func NewRedisState(rdb redis.UniversalClient, prefix string) *RedisState {
 }
 
 type pauseValue struct {
-	Until  time.Time `json:"until"`
-	Reason string    `json:"reason,omitempty"`
+	Until   time.Time `json:"until"`
+	UntilMs int64     `json:"untilMs,omitempty"`
+	Reason  string    `json:"reason,omitempty"`
 }
 
+// pauseScript stores a pause only when no longer active pause exists.
+// KEYS: pause key. ARGV: json payload, ttl (ms), until (Unix ms).
+var pauseScript = redis.NewScript(`
+local cur = redis.call('GET', KEYS[1])
+if cur then
+  local ok, doc = pcall(cjson.decode, cur)
+  if ok and type(doc) == 'table' then
+    local newMs = tonumber(ARGV[3])
+    if type(doc.untilMs) == 'number' then
+      if doc.untilMs >= newMs then
+        return 0
+      end
+    else
+      local pttl = redis.call('PTTL', KEYS[1])
+      if pttl > tonumber(ARGV[2]) then
+        return 0
+      end
+    end
+  end
+end
+redis.call('SET', KEYS[1], ARGV[1], 'PX', tonumber(ARGV[2]))
+return 1`)
+
 // Pause stores a pause that expires at until. A time in the past is a no-op.
+// A shorter pause never overwrites a longer active pause.
 func (s *RedisState) Pause(ctx context.Context, adapter string, until time.Time, reason string) error {
 	ttl := time.Until(until)
 	if ttl <= 0 {
 		return nil
 	}
-	b, _ := json.Marshal(pauseValue{Until: until.UTC(), Reason: reason})
-	return s.rdb.Set(ctx, s.keys.Paused(adapter), b, ttl).Err()
+	ttlMs := ttl.Milliseconds()
+	if ttlMs < 1 {
+		ttlMs = 1
+	}
+	u := until.UTC()
+	b, err := json.Marshal(pauseValue{Until: u, UntilMs: u.UnixMilli(), Reason: reason})
+	if err != nil {
+		return err
+	}
+	return pauseScript.Run(ctx, s.rdb, []string{s.keys.Paused(adapter)}, b, ttlMs, u.UnixMilli()).Err()
 }
 
 // PausedUntil implements State.
@@ -72,7 +106,11 @@ func (s *RedisState) PauseInfo(ctx context.Context, adapter string) (time.Time, 
 		return time.Time{}, "", err
 	}
 	var v pauseValue
-	if err := json.Unmarshal(b, &v); err != nil || !v.Until.After(time.Now()) {
+	if err := json.Unmarshal(b, &v); err != nil {
+		_ = s.rdb.Del(ctx, s.keys.Paused(adapter)).Err()
+		return time.Time{}, "", fmt.Errorf("router: corrupt pause state for %q: %w", adapter, err)
+	}
+	if !v.Until.After(time.Now()) {
 		return time.Time{}, "", nil
 	}
 	return v.Until, v.Reason, nil

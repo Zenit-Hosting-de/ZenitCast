@@ -82,6 +82,11 @@ const (
 // safety net for missed notifications.
 const DefaultRefreshInterval = time.Minute
 
+const (
+	resubscribeInitialBackoff = 250 * time.Millisecond
+	resubscribeMaxBackoff     = 10 * time.Second
+)
+
 // Options configure a Service.
 type Options struct {
 	// Store is the database. nil makes the Service read-only (worker).
@@ -297,11 +302,30 @@ func (s *Service) Load(ctx context.Context) error {
 // Run follows change notifications and periodically reloads all
 // documents until ctx is cancelled. It returns ctx.Err().
 func (s *Service) Run(ctx context.Context) error {
-	var msgs <-chan *redis.Message
-	if s.opts.Redis != nil {
-		ps := s.opts.Redis.Subscribe(ctx, s.channel())
-		defer ps.Close()
+	var (
+		ps      *redis.PubSub
+		msgs    <-chan *redis.Message
+		retry   *time.Timer
+		retryCh <-chan time.Time
+		backoff = resubscribeInitialBackoff
+	)
+	defer func() {
+		if retry != nil {
+			retry.Stop()
+		}
+		if ps != nil {
+			_ = ps.Close()
+		}
+	}()
+	subscribe := func() {
+		if ps != nil {
+			_ = ps.Close()
+		}
+		ps = s.opts.Redis.Subscribe(ctx, s.channel())
 		msgs = ps.Channel()
+	}
+	if s.opts.Redis != nil {
+		subscribe()
 	}
 	var tick <-chan time.Time
 	if s.opts.RefreshInterval > 0 {
@@ -319,10 +343,34 @@ func (s *Service) Run(ctx context.Context) error {
 			}
 		case m, ok := <-msgs:
 			if !ok {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				s.log.Warn("config pubsub channel closed; resubscribing", "backoff", backoff)
+				if ps != nil {
+					_ = ps.Close()
+					ps = nil
+				}
 				msgs = nil
+				if retry != nil {
+					retry.Stop()
+				}
+				retry = time.NewTimer(backoff)
+				retryCh = retry.C
+				backoff = min(backoff*2, resubscribeMaxBackoff)
 				continue
 			}
+			backoff = resubscribeInitialBackoff
 			s.handleNotification(ctx, m.Payload)
+		case <-retryCh:
+			retryCh = nil
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			subscribe()
+			if err := s.Load(ctx); err != nil && ctx.Err() == nil {
+				s.log.Warn("reload after resubscribe failed", "err", err)
+			}
 		}
 	}
 }
@@ -336,7 +384,7 @@ func (s *Service) handleNotification(ctx context.Context, payload string) {
 	if n.Version <= s.Version(n.Key) {
 		return
 	}
-	if n.Document != nil && n.Document.Key == n.Key {
+	if n.Document != nil && n.Document.Key == n.Key && n.Document.Version == n.Version && n.Document.Version > 0 {
 		s.apply(*n.Document, true)
 		return
 	}
@@ -446,10 +494,12 @@ func (s *Service) save(ctx context.Context, key string, data json.RawMessage, ex
 
 // committed updates cache, mirror and other instances after a write.
 func (s *Service) committed(ctx context.Context, d domain.ConfigDocument) {
-	s.apply(d, false)
+	updated := s.apply(d, false)
 	s.mirror(ctx, d)
 	s.publish(ctx, d)
-	s.notify(Change{Key: d.Key, Version: d.Version})
+	if updated {
+		s.notify(Change{Key: d.Key, Version: d.Version})
+	}
 }
 
 // History returns the versions of a document, newest first, without data.
@@ -666,11 +716,11 @@ func (s *Service) Media() MediaConfig {
 
 // internals ------------------------------------------------------------------
 
-// apply stores d in the cache. With fromRemote, listeners are notified
-// when the version is new; local writes notify in committed. Older or equal
-// versions are ignored.
-func (s *Service) apply(d domain.ConfigDocument, fromRemote bool) {
-	s.store(d, fromRemote, func(cur int) bool { return cur < d.Version || cur == 0 })
+// apply stores d in the cache and reports whether the cache was updated.
+// With fromRemote, listeners are notified when the version is new; local
+// writes notify in committed. Older or equal versions are ignored.
+func (s *Service) apply(d domain.ConfigDocument, fromRemote bool) bool {
+	return s.store(d, fromRemote, func(cur int) bool { return cur < d.Version || cur == 0 })
 }
 
 // applyLoaded applies a document Load read. A version below the cached one
@@ -705,12 +755,13 @@ func (s *Service) applyLoaded(ctx context.Context, d domain.ConfigDocument) {
 	})
 }
 
-// store stores d in the cache if accept(cached version) holds.
-func (s *Service) store(d domain.ConfigDocument, fromRemote bool, accept func(cur int) bool) {
+// store stores d in the cache if accept(cached version) holds and reports
+// whether the cache was updated.
+func (s *Service) store(d domain.ConfigDocument, fromRemote bool, accept func(cur int) bool) bool {
 	s.mu.Lock()
 	if cur, ok := s.snap.docs[d.Key]; ok && !accept(cur.Version) {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	next := s.snap
 	next.docs = make(map[string]domain.ConfigDocument, len(s.snap.docs))
@@ -721,13 +772,14 @@ func (s *Service) store(d domain.ConfigDocument, fromRemote bool, accept func(cu
 		s.mu.Unlock()
 		s.log.Error("stored configuration document does not parse; keeping previous value",
 			"key", d.Key, "version", d.Version, "err", err)
-		return
+		return false
 	}
 	s.snap = next
 	s.mu.Unlock()
 	if fromRemote {
 		s.notify(Change{Key: d.Key, Version: d.Version})
 	}
+	return true
 }
 
 // set parses d into the typed field of the snapshot.
@@ -821,6 +873,18 @@ func (s *Service) mirror(ctx context.Context, d domain.ConfigDocument) int {
 	return newer
 }
 
+// mirrorCASScript replaces KEYS[1] with ARGV[1] only if the stored JSON
+// document's version equals ARGV[2].
+var mirrorCASScript = redis.NewScript(`
+local cur = redis.call('GET', KEYS[1])
+if not cur then return 0 end
+local ok, doc = pcall(cjson.decode, cur)
+if ok and type(doc) == 'table' and tonumber(doc['version']) == tonumber(ARGV[2]) then
+  redis.call('SET', KEYS[1], ARGV[1])
+  return 1
+end
+return 0`)
+
 // mirrorLoaded mirrors a document Load read from the database. If the
 // mirror holds a newer version that the database does not have (for
 // example after a database restore), the database version replaces it.
@@ -835,7 +899,7 @@ func (s *Service) mirrorLoaded(ctx context.Context, d domain.ConfigDocument) {
 	}
 	b, err := json.Marshal(cur)
 	if err == nil {
-		err = s.opts.Redis.Set(ctx, s.mirrorKey(cur.Key), b, 0).Err()
+		err = mirrorCASScript.Run(ctx, s.opts.Redis, []string{s.mirrorKey(cur.Key)}, b, newer).Err()
 	}
 	if err != nil {
 		s.log.Warn("mirroring configuration document to redis failed", "key", cur.Key, "err", err)

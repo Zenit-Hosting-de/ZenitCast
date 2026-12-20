@@ -129,7 +129,7 @@ func (ClaudeJSONParser) Parse(stdout []byte) (ParsedOutput, error) {
 	}
 	for i := len(candidates) - 1; i >= 0; i-- {
 		r := candidates[i]
-		if r.Type != "result" && len(r.Result) == 0 {
+		if r.Type != "result" && (len(r.Result) == 0 || string(bytes.TrimSpace(r.Result)) == "null") {
 			continue
 		}
 		text := rawToText(r.Result)
@@ -221,7 +221,10 @@ func (AutoTextOrEventsParser) Name() string { return ParserAutoTextOrEvents }
 
 func (p AutoTextOrEventsParser) Parse(stdout []byte) (ParsedOutput, error) {
 	o := p.Options.withDefaults()
-	for _, line := range bytes.Split(stdout, []byte("\n")) {
+	rem := stdout
+	for len(rem) > 0 {
+		var line []byte
+		line, rem, _ = bytes.Cut(rem, []byte("\n"))
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
 			continue

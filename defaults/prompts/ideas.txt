@@ -6,5 +6,5 @@ Lies den Quellen-Eintrag unter „Eingabedaten“ und schlage {{count}} untersch
 - Die Ideen unterscheiden sich spürbar, zum Beispiel Nutzen, Hintergrund, praktischer Tipp oder Frage an die Community.
 - Erfinde keine Fakten, Zahlen, Termine oder Versprechen, die nicht in der Quelle stehen.
 - Keine Übertreibungen, keine Superlative ohne Beleg, keine Clickbait-Titel.
-- Zielplattformen: {{platforms}}. Kampagne: {{campaign}}.
+- Zielplattformen: {{platforms}}. Kampagne (falls vorhanden): siehe Feld „campaign“ unter „Eingabedaten“.
 - Schreibe auf Deutsch.

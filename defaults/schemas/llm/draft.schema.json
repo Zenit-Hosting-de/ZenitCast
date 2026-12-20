@@ -3,6 +3,7 @@
   "title": "Plattform-Entwurf",
   "description": "Antwort der Aufgaben drafts, draft-variants und rewrite: ein Beitrag für genau eine Plattform.",
   "type": "object",
+  "additionalProperties": false,
   "required": ["text"],
   "properties": {
     "text": {
@@ -14,7 +15,7 @@
     "hashtags": {
       "type": "array",
       "maxItems": 30,
-      "items": { "type": "string", "minLength": 1, "maxLength": 100 },
+      "items": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^#?[\\p{L}\\p{N}_]+$" },
       "description": "Hashtags ohne oder mit führendem #; sie werden am Ende angefügt."
     }
   }

@@ -61,9 +61,10 @@ func main() {
 		w := bufio.NewWriter(os.Stdout)
 		fmt.Fprintln(w, `{"type":"init","session":"x"}`)
 		fmt.Fprintln(w, `{"type":"tool_use","name":"noop"}`)
-		half := len(out) / 2
-		writeJSON(w, map[string]any{"type": "text", "text": out[:half]})
-		writeJSON(w, map[string]any{"type": "text", "text": out[half:]})
+		r := []rune(out)
+		half := len(r) / 2
+		writeJSON(w, map[string]any{"type": "text", "text": string(r[:half])})
+		writeJSON(w, map[string]any{"type": "text", "text": string(r[half:])})
 		fmt.Fprintln(w, `{"type":"status","state":"done"}`)
 		w.Flush()
 	case "sleep":
@@ -131,18 +132,22 @@ func main() {
 		if f := os.Getenv("FAKECLI_PID_FILE"); f != "" {
 			_ = os.WriteFile(f, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
 		}
+		defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 		time.Sleep(sleepDur())
 	case "echo":
 		wd, _ := os.Getwd()
 		entries, _ := os.ReadDir(".")
-		fi, _ := os.Stat(".")
+		perm := ""
+		if fi, err := os.Stat("."); err == nil {
+			perm = fmt.Sprintf("%o", fi.Mode().Perm())
+		}
 		writeJSON(os.Stdout, map[string]any{
 			"env":     os.Environ(),
 			"cwd":     wd,
 			"args":    os.Args[1:],
 			"prompt":  prompt,
 			"entries": len(entries),
-			"perm":    fmt.Sprintf("%o", fi.Mode().Perm()),
+			"perm":    perm,
 			"pgid":    pgid(),
 			"pid":     os.Getpid(),
 		})
@@ -151,8 +156,6 @@ func main() {
 		os.Exit(2)
 	}
 }
-
-func pgid() int { g, _ := syscall.Getpgid(0); return g }
 
 func env(k, d string) string {
 	if v := os.Getenv(k); v != "" {

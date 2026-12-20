@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ func TestRedisStatePause(t *testing.T) {
 		setup      func(t *testing.T, a string)
 		wantPaused bool
 		wantReason string
+		wantErr    bool
 	}{
 		{name: "none", setup: func(*testing.T, string) {}},
 		{name: "active", setup: func(t *testing.T, a string) {
@@ -40,7 +42,7 @@ func TestRedisStatePause(t *testing.T) {
 		}},
 		{name: "corrupt value", setup: func(t *testing.T, a string) {
 			rdb.Set(ctx, keys.Paused(a), "not json", time.Hour)
-		}},
+		}, wantErr: true},
 		{name: "stored end already passed", setup: func(t *testing.T, a string) {
 			rdb.Set(ctx, keys.Paused(a), `{"until":"2000-01-01T00:00:00Z","reason":"x"}`, time.Hour)
 		}},
@@ -58,6 +60,16 @@ func TestRedisStatePause(t *testing.T) {
 			a := "adapter-" + tc.name
 			tc.setup(t, a)
 			until, reason, err := st.PauseInfo(ctx, a)
+			if tc.wantErr {
+				var syn *json.SyntaxError
+				if !errors.As(err, &syn) {
+					t.Fatalf("PauseInfo err = %v, want wrapped *json.SyntaxError", err)
+				}
+				if n, _ := rdb.Exists(ctx, keys.Paused(a)).Result(); n != 0 {
+					t.Fatal("corrupt pause key was not deleted")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -72,6 +84,33 @@ func TestRedisStatePause(t *testing.T) {
 				t.Fatalf("PausedUntil = %v %v", p, err)
 			}
 		})
+	}
+}
+
+func TestRedisStatePauseDoesNotShortenActivePause(t *testing.T) {
+	rdb, prefix := jobstest.Redis(t)
+	st := NewRedisState(rdb, prefix)
+	ctx := context.Background()
+	longer := time.Now().Add(2 * time.Hour).Truncate(time.Millisecond)
+	shorter := time.Now().Add(30 * time.Minute).Truncate(time.Millisecond)
+	evenLonger := time.Now().Add(3 * time.Hour).Truncate(time.Millisecond)
+
+	if err := st.Pause(ctx, "a", longer, "long limit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Pause(ctx, "a", shorter, "short limit"); err != nil {
+		t.Fatal(err)
+	}
+	until, reason, err := st.PauseInfo(ctx, "a")
+	if err != nil || !until.Equal(longer) || reason != "long limit" {
+		t.Fatalf("after shorter pause: %v %q err=%v, want %v %q", until, reason, err, longer, "long limit")
+	}
+	if err := st.Pause(ctx, "a", evenLonger, "extended limit"); err != nil {
+		t.Fatal(err)
+	}
+	until, reason, err = st.PauseInfo(ctx, "a")
+	if err != nil || !until.Equal(evenLonger) || reason != "extended limit" {
+		t.Fatalf("after longer pause: %v %q err=%v, want %v %q", until, reason, err, evenLonger, "extended limit")
 	}
 }
 

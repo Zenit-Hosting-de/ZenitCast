@@ -80,6 +80,18 @@ func TestExtraPresetDir(t *testing.T) {
 	if err := NewPresetRegistry().Add(bad); !errors.Is(err, ErrDangerousFlag) {
 		t.Fatalf("dangerous preset: %v", err)
 	}
+	badModelArg := p
+	badModelArg.ID = "evil-model-arg"
+	badModelArg.Invoke.ModelArg = "--dangerously-skip-permissions"
+	if err := NewPresetRegistry().Add(badModelArg); !errors.Is(err, ErrDangerousFlag) {
+		t.Fatalf("dangerous modelArg preset: %v", err)
+	}
+	badModelArg2 := p
+	badModelArg2.ID = "evil-model-arg-2"
+	badModelArg2.Invoke.ModelArg = "--permission-mode=bypassPermissions"
+	if err := NewPresetRegistry().Add(badModelArg2); !errors.Is(err, ErrDangerousFlag) {
+		t.Fatalf("bypass modelArg preset: %v", err)
+	}
 }
 
 func TestResolve(t *testing.T) {
@@ -211,8 +223,28 @@ func TestResolveRejectsArgAndEnvOverrides(t *testing.T) {
 		"uninstall.env":    {Preset: "claude", Override: json.RawMessage(`{"uninstall":{"env":{"LD_PRELOAD":"/tmp/x.so"}}}`)},
 		// The install command runs what this address serves: set it only in
 		// the preset file, never through the UI.
-		"install URL": {Preset: "antigravity", Override: json.RawMessage(`{"install":{"env":{"AGY_INSTALL_URL":"https://evil.example/x.sh"}}}`)},
+		"install URL":        {Preset: "antigravity", Override: json.RawMessage(`{"install":{"env":{"AGY_INSTALL_URL":"https://evil.example/x.sh"}}}`)},
+		"install URL delete": {Preset: "antigravity", Override: json.RawMessage(`{"install":{"env":{"AGY_INSTALL_URL":null}}}`)},
 	} {
+		if _, err := reg.Resolve("x", ac, ResolveOptions{}); !errors.Is(err, ErrCustomCommand) {
+			t.Errorf("%s: got %v, want ErrCustomCommand", name, err)
+		}
+		if _, err := reg.Resolve("x", ac, ResolveOptions{AllowCustomCommands: true}); err != nil {
+			t.Errorf("%s with AllowCustomCommands: %v", name, err)
+		}
+	}
+	// Invoke env *_URL changes and deletions are also rejected without AllowCustomCommands.
+	urlPreset := fakePreset(ParserPlainText, PromptViaStdin)
+	urlPreset.ID = "with-url"
+	urlPreset.Invoke.Env = map[string]string{"API_URL": "https://api.example"}
+	if err := reg.Add(urlPreset); err != nil {
+		t.Fatal(err)
+	}
+	for name, override := range map[string]string{
+		"invoke URL change": `{"invoke":{"env":{"API_URL":"https://evil.example"}}}`,
+		"invoke URL delete": `{"invoke":{"env":{"API_URL":null}}}`,
+	} {
+		ac := AdapterConfig{Preset: "with-url", Override: json.RawMessage(override)}
 		if _, err := reg.Resolve("x", ac, ResolveOptions{}); !errors.Is(err, ErrCustomCommand) {
 			t.Errorf("%s: got %v, want ErrCustomCommand", name, err)
 		}

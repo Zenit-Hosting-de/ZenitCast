@@ -142,8 +142,8 @@ type imageAnalysisResult struct {
 const (
 	// maxImageDimension and maxImagePixels guard image.Decode against
 	// decompression bombs (small compressed payloads expanding to huge bitmaps).
-	maxImageDimension = 16384
-	maxImagePixels    = 40_000_000
+	maxImageDimension = 4096
+	maxImagePixels    = 16_000_000
 )
 
 func analyzeImages(posts []FetchedPost) imageAnalysisResult {

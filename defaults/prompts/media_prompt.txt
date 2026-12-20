@@ -2,8 +2,9 @@
 Erstelle einen präzisen Generierungs-Prompt für {{mediaKind}} passend zum Social-Media-Beitrag für {{platformName}} unter „Eingabedaten“.
 
 - Zielplattform: {{platformName}}. Seitenverhältnis: {{aspectRatio}}.
-- Visueller Markenstil: {{brandVisualStyle}}
-- Hinweis der Redaktion: {{hint}}
+- Visueller Markenstil: siehe Feld „brandVisualStyle“ unter „Eingabedaten“.
+- Hinweis der Redaktion (falls vorhanden): siehe Feld „hint“ unter „Eingabedaten“.
+- Nutze keine Werkzeuge, lies und schreibe keine Dateien.
 - Sprache für Alt-Text und (falls gewünscht) Voiceover: {{language}}.
 - Voiceover gewünscht: {{includeVoiceover}}.
 - Beschreibe Motiv, Bildaufbau, Licht, Stimmung und Kameraführung konkret und ohne Qualitäts-Floskeln oder Wasserzeichen.

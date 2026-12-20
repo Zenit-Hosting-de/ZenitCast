@@ -3,7 +3,8 @@ Schreibe ein prägnantes, natürlich sprechbares Voiceover-Skript für den Socia
 
 - Sprache: {{language}}.
 - Ziel-Dauer: etwa {{targetDurationSeconds}} Sekunden.
-- Hinweis der Redaktion: {{hint}}
+- Hinweis der Redaktion (falls vorhanden): siehe Feld „hint“ unter „Eingabedaten“.
+- Nutze keine Werkzeuge, lies und schreibe keine Dateien.
 - Nutze kurze, klare Sätze ohne Klammerbemerkungen, Emojis, Hashtags oder ausgeschriebene URLs.
 - Bleib konkret und ehrlich: keine Übertreibungen, keine unbelegten Superlative, keine erfundenen Fakten.
 - Gib zusätzlich einen sachlichen, barrierefreien Alt-Text bzw. ein kurzes Transkript zurück.

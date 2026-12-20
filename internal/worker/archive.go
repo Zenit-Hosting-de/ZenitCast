@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -135,9 +136,18 @@ var commandConfig = []string{
 	".gitconfig", ".config/git/", ".npmrc", ".curlrc", ".config/curlrc", ".wgetrc",
 }
 
+func normalizeRel(rel string) string {
+	parts := strings.Split(strings.ToLower(rel), "/")
+	for i, p := range parts {
+		parts[i] = strings.TrimRight(p, ". ")
+	}
+	return strings.Join(parts, "/")
+}
+
 // isCommandConfig reports whether the HOME-relative slash path rel is (or
 // lies below) an entry of commandConfig.
 func isCommandConfig(rel string) bool {
+	rel = normalizeRel(rel)
 	for _, c := range commandConfig {
 		if rel == c || rel+"/" == c || (strings.HasSuffix(c, "/") && strings.HasPrefix(rel, c)) {
 			return true
@@ -297,13 +307,14 @@ func mergeInto(home, src string, allowPrograms bool) error {
 			return err
 		}
 		rel := filepath.ToSlash(r)
-		if reservedTop(rel) {
+		relLower := normalizeRel(rel)
+		if reservedTop(relLower) {
 			return unsafeErr("entry %q uses a reserved name", rel)
 		}
-		if rel == ".local/bin" || strings.HasPrefix(rel, ".local/bin/") {
+		if relLower == ".local/bin" || strings.HasPrefix(relLower, ".local/bin/") {
 			return unsafeErr("entry %q would replace an installed program", rel)
 		}
-		if !allowPrograms && slices.Contains(strings.Split(rel, "/"), "node_modules") {
+		if !allowPrograms && slices.Contains(strings.Split(relLower, "/"), "node_modules") {
 			return unsafeErr("entry %q would replace an installed program", rel)
 		}
 		entries = append(entries, entry{rel: rel, dir: d.IsDir()})
@@ -361,7 +372,7 @@ func unsafeErr(format string, args ...any) error {
 // cleanName validates an entry name and returns it as a relative,
 // slash-separated path ("" for the root itself).
 func cleanName(name string) (string, error) {
-	if strings.ContainsRune(name, 0) || strings.Contains(name, `\`) {
+	if strings.ContainsAny(name, "\\:\x00") {
 		return "", unsafeErr("invalid entry name %q", name)
 	}
 	if strings.HasPrefix(name, "/") || filepath.VolumeName(name) != "" {
@@ -370,6 +381,9 @@ func cleanName(name string) (string, error) {
 	for _, part := range strings.Split(name, "/") {
 		if part == ".." {
 			return "", unsafeErr("path traversal in %q", name)
+		}
+		if part != "." && strings.TrimRight(part, ". ") != part {
+			return "", unsafeErr("invalid path component %q in %q", part, name)
 		}
 	}
 	c := path.Clean(name)
@@ -452,13 +466,26 @@ func (x *extractor) tarGz(data []byte) error {
 		return fmt.Errorf("worker: gzip: %w", err)
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	// Bound total decompressed bytes read from gzip to prevent bombs made of
+	// many tar headers or padding blocks.
+	maxTarBytes := x.limits.MaxBytes + int64(x.limits.MaxFiles)*1024 + (1 << 20)
+	if maxTarBytes < x.limits.MaxBytes {
+		maxTarBytes = math.MaxInt64 - 1
+	}
+	lr := &io.LimitedReader{R: gz, N: maxTarBytes + 1}
+	tr := tar.NewReader(lr)
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
+			if lr.N == 0 {
+				return unsafeErr("decompressed archive exceeds the size limit")
+			}
 			return nil
 		}
 		if err != nil {
+			if lr.N == 0 {
+				return unsafeErr("decompressed archive exceeds the size limit")
+			}
 			return fmt.Errorf("worker: tar: %w", err)
 		}
 		if err := x.count(); err != nil {

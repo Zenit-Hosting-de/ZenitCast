@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package llm
 
@@ -13,9 +13,13 @@ func configureProcessGroup(cmd *exec.Cmd) {
 }
 
 func terminateProcess(proc *os.Process) {
-	_ = syscall.Kill(-proc.Pid, syscall.SIGTERM)
+	if proc != nil {
+		_ = syscall.Kill(-proc.Pid, syscall.SIGTERM)
+	}
 }
 
 func killProcessGroup(proc *os.Process) {
-	_ = syscall.Kill(-proc.Pid, syscall.SIGKILL)
+	if proc != nil {
+		_ = syscall.Kill(-proc.Pid, syscall.SIGKILL)
+	}
 }

@@ -85,6 +85,7 @@ func loadSchemas(fsys fs.FS) (*schemaSet, error) {
 	ss := &schemaSet{raw: map[string]json.RawMessage{}, compiled: map[string]*jsonschema.Schema{}}
 	c := jsonschema.NewCompiler()
 	c.DefaultDraft(jsonschema.Draft2020)
+	c.AssertFormat()
 	for _, key := range Keys() {
 		b, err := fs.ReadFile(fsys, "schemas/config/"+key+".schema.json")
 		if err != nil {
@@ -301,6 +302,12 @@ func validateSemantic(key string, data []byte, opts semanticOptions, verr *Valid
 		var b brand.Config
 		if err := json.Unmarshal(data, &b); err != nil {
 			verr.add("", err.Error())
+			return
+		}
+		for i, p := range b.Products {
+			if p.URL != "" && !isValidHTTPURL(p.URL) {
+				verr.add(fmt.Sprintf("products.%d.url", i), "Muss eine gültige http- oder https-URL sein.")
+			}
 		}
 	case KeyPlatforms:
 		var p Platforms
@@ -313,11 +320,11 @@ func validateSemantic(key string, data []byte, opts semanticOptions, verr *Valid
 			verr.add("", err.Error())
 		}
 	case KeyMedia:
-		validateMedia(data, verr)
+		validateMedia(data, opts, verr)
 	}
 }
 
-func validateMedia(data []byte, verr *ValidationError) {
+func validateMedia(data []byte, opts semanticOptions, verr *ValidationError) {
 	var c MediaConfig
 	if err := json.Unmarshal(data, &c); err != nil {
 		verr.add("", err.Error())
@@ -360,6 +367,9 @@ func validateMedia(data []byte, verr *ValidationError) {
 				verr.add(base+".url", "Muss eine gültige http- oder https-URL sein.")
 			}
 		case MCPTransportStdio:
+			if !opts.allowCustom {
+				verr.add(base+".transport", "MCP-Transport „stdio“ ist nur mit ZENITCAST_ALLOW_CUSTOM_COMMANDS=true erlaubt.")
+			}
 			if strings.TrimSpace(srv.Command) == "" {
 				verr.add(base+".command", "Für Transport „stdio“ ist ein Befehl erforderlich.")
 			}
@@ -534,6 +544,14 @@ func validateLLM(data []byte, opts semanticOptions, verr *ValidationError) {
 			verr.add(p+".preset", "Eigene Befehle ohne Preset sind nur mit ZENITCAST_ALLOW_CUSTOM_COMMANDS=true erlaubt.")
 			continue
 		}
+		if opts.presets == nil && !opts.allowCustom {
+			if len(a.ExtraArgs) > 0 {
+				verr.add(p+".extraArgs", "Zusätzliche Argumente sind nur mit ZENITCAST_ALLOW_CUSTOM_COMMANDS=true erlaubt.")
+			}
+			if overrideModifiesCommand(a.Override) {
+				verr.add(p+".override", "Geänderte Befehle sind nur mit ZENITCAST_ALLOW_CUSTOM_COMMANDS=true erlaubt.")
+			}
+		}
 		if opts.presets != nil {
 			if a.Preset != "" {
 				if _, ok := opts.presets.Get(a.Preset); !ok {
@@ -585,6 +603,37 @@ func validateLLM(data []byte, opts semanticOptions, verr *ValidationError) {
 			verr.add("", err.Error())
 		}
 	}
+}
+
+// overrideModifiesCommand reports whether an adapter override patch touches
+// command execution fields (used when preset resolution is unavailable).
+func overrideModifiesCommand(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(trimmed, &m); err != nil {
+		return true
+	}
+	for k, v := range m {
+		switch strings.ToLower(k) {
+		case "install", "uninstall", "login", "credentials":
+			return true
+		case "invoke":
+			inv, ok := v.(map[string]any)
+			if !ok {
+				return true
+			}
+			for ik := range inv {
+				switch strings.ToLower(ik) {
+				case "command", "args", "env", "promptvia", "modelarg":
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // jsonContainsToken reports whether raw contains token inside any decoded JSON

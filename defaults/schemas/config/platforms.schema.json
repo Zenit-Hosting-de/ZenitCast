@@ -17,7 +17,7 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
-        "maxLength": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "maxLength": { "type": "integer", "minimum": 0, "maximum": 100000 },
         "tone": { "type": "string", "maxLength": 500 },
         "hashtags": {
           "type": "object",
@@ -48,16 +48,16 @@
         "defaultAutoThread": { "type": "boolean" },
         "allowEveryoneMentions": { "type": "boolean" },
         "reviewNotificationsEnabled": { "type": "boolean" },
-        "reviewChannelId": { "type": "string", "maxLength": 64 },
+        "reviewChannelId": { "type": "string", "maxLength": 64, "pattern": "^$|^[0-9]+$" },
         "allowedDiscordRoleIds": {
           "type": "array",
           "maxItems": 50,
-          "items": { "type": "string", "maxLength": 64 }
+          "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[0-9]+$" }
         },
         "allowedDiscordUserIds": {
           "type": "array",
           "maxItems": 50,
-          "items": { "type": "string", "maxLength": 64 }
+          "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[0-9]+$" }
         }
       }
     }

@@ -41,6 +41,8 @@ const (
 	MaxImageBytes = 4 << 20
 	// MaxDownloadedImages caps the number of post images downloaded per import.
 	MaxDownloadedImages = 12
+	// MaxImageDownloadDuration caps the total time spent downloading images per import.
+	MaxImageDownloadDuration = 45 * time.Second
 	// DefaultRequestTimeout is the per-request HTTP timeout.
 	DefaultRequestTimeout = 20 * time.Second
 )
@@ -138,6 +140,9 @@ func NewGuardedHTTPClient(timeout time.Duration) *http.Client {
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("zu viele Weiterleitungen")
+			}
+			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return errors.New("weiterleitung von HTTPS auf HTTP ist nicht erlaubt")
 			}
 			// Never forward bearer credentials across origins on redirect.
 			if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
@@ -574,6 +579,9 @@ func (f *fetcher) getJSON(ctx context.Context, rawURL, bearerToken string, dst a
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
 		return errors.New("ungültige API-URL")
 	}
+	if bearerToken != "" && parsed.Scheme != "https" {
+		return errors.New("API-Aufrufe mit Zugangsdaten erfordern HTTPS")
+	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, DefaultRequestTimeout)
 	defer cancel()
@@ -589,6 +597,12 @@ func (f *fetcher) getJSON(ctx context.Context, rawURL, bearerToken string, dst a
 
 	resp, err := f.client.Do(req)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+			return context.DeadlineExceeded
+		}
 		return errors.New(redactSecret(err.Error(), bearerToken))
 	}
 	defer resp.Body.Close()
@@ -624,16 +638,22 @@ func (f *fetcher) getJSON(ctx context.Context, rawURL, bearerToken string, dst a
 }
 
 func (f *fetcher) downloadImages(ctx context.Context, posts []FetchedPost) {
+	dlCtx, cancel := context.WithTimeout(ctx, MaxImageDownloadDuration)
+	defer cancel()
+
 	downloaded := 0
+	attempts := 0
+	maxAttempts := MaxDownloadedImages * 2
 	for i := range posts {
-		if ctx.Err() != nil || downloaded >= MaxDownloadedImages {
+		if dlCtx.Err() != nil || downloaded >= MaxDownloadedImages || attempts >= maxAttempts {
 			return
 		}
 		rawURL := strings.TrimSpace(posts[i].ImageURL)
 		if rawURL == "" {
 			continue
 		}
-		data, err := f.downloadImage(ctx, rawURL)
+		attempts++
+		data, err := f.downloadImage(dlCtx, rawURL)
 		if err != nil || len(data) == 0 {
 			continue
 		}
@@ -693,7 +713,7 @@ func normalizeBaseURL(raw string) (string, error) {
 		return "", errors.New("ungültige Basis-URL")
 	}
 	parsed, err := url.Parse(trimmed)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
 		return "", errors.New("ungültige Basis-URL")
 	}
 	parsed.RawQuery = ""

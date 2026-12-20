@@ -102,12 +102,18 @@ func capPause(now, ts time.Time) time.Time {
 	return ts
 }
 
-// clockResetRe matches "resets [at] [Mon D[, YYYY][,] [at]] H[:MM][am|pm] [(Zone/Name)]".
+// clockResetRe matches "resets [at] [Weekday[,]] [Mon D[, YYYY][,] [at]] H[:MM][am|pm] [(Zone/Name)]".
 // A bare hour without minutes needs am/pm so that numbers like epochs never match.
 var clockResetRe = regexp.MustCompile(`(?i)\bresets?\s+(?:at\s+)?` +
+	`(?:(mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\.?,?\s+(?:at\s+)?)?` +
 	`(?:([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?(?:at\s+)?)?` +
 	`(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?m\.?)?\b` +
 	`(?:\s*\(([A-Za-z][A-Za-z0-9_+\-]*(?:/[A-Za-z0-9_+\-]+)*)\))?`)
+
+var weekdayByPrefix = map[string]time.Weekday{
+	"sun": time.Sunday, "mon": time.Monday, "tue": time.Tuesday, "wed": time.Wednesday,
+	"thu": time.Thursday, "fri": time.Friday, "sat": time.Saturday,
+}
 
 var monthByPrefix = map[string]time.Month{
 	"jan": time.January, "feb": time.February, "mar": time.March, "apr": time.April,
@@ -119,7 +125,7 @@ var monthByPrefix = map[string]time.Month{
 // occurrence after now (in the named zone, else loc).
 func parseClockReset(text string, now time.Time, loc *time.Location) (time.Time, bool) {
 	for _, m := range clockResetRe.FindAllStringSubmatch(text, -1) {
-		monthName, dayS, yearS, hourS, minS, ampm, zone := m[1], m[2], m[3], m[4], m[5], m[6], m[7]
+		weekdayName, monthName, dayS, yearS, hourS, minS, ampm, zone := m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]
 		if minS == "" && ampm == "" {
 			continue
 		}
@@ -166,8 +172,23 @@ func parseClockReset(text string, now time.Time, loc *time.Location) (time.Time,
 			if ts.Day() != day {
 				continue // invalid date such as Feb 30
 			}
-			if yearS == "" && !ts.After(now) {
+			if !ts.After(now) {
+				if yearS != "" {
+					continue
+				}
 				ts = time.Date(year+1, month, day, hour, minute, 0, 0, zl)
+			}
+			return ts, true
+		}
+		if weekdayName != "" {
+			wd, ok := weekdayByPrefix[strings.ToLower(weekdayName[:3])]
+			if !ok {
+				continue
+			}
+			delta := (int(wd) - int(local.Weekday()) + 7) % 7
+			ts := time.Date(local.Year(), local.Month(), local.Day()+delta, hour, minute, 0, 0, zl)
+			if !ts.After(now) {
+				ts = time.Date(local.Year(), local.Month(), local.Day()+delta+7, hour, minute, 0, 0, zl)
 			}
 			return ts, true
 		}

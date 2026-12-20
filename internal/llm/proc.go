@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -50,6 +51,27 @@ func BuildEnv(dataDir string, extra ...map[string]string) []string {
 		"LANG": "C.UTF-8",
 		"TZ":   "UTC",
 	}
+	// On Windows environment variable names are case-insensitive; track the
+	// canonical spelling so later entries replace earlier ones with different
+	// casing and PATH/HOME cannot be shadowed.
+	canon := make(map[string]string, len(env))
+	keyID := func(k string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
+	for k := range env {
+		canon[keyID(k)] = k
+	}
+	set := func(k, v string) {
+		id := keyID(k)
+		if prev, ok := canon[id]; ok && prev != k {
+			delete(env, prev)
+		}
+		canon[id] = k
+		env[k] = v
+	}
 	if v := os.Getenv("LANG"); v != "" {
 		env["LANG"] = v
 	}
@@ -58,10 +80,10 @@ func BuildEnv(dataDir string, extra ...map[string]string) []string {
 	}
 	for _, m := range extra {
 		for k, v := range m {
-			if k == "" || k == "PATH" || k == "HOME" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
+			if k == "" || envKeyEqual(k, "PATH") || envKeyEqual(k, "HOME") || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
 				continue
 			}
-			env[k] = v
+			set(k, v)
 		}
 	}
 	out := make([]string, 0, len(env))
@@ -73,14 +95,14 @@ func BuildEnv(dataDir string, extra ...map[string]string) []string {
 }
 
 // LookPath resolves name against pathList (not the worker's PATH). Names
-// containing a slash are returned unchanged if executable.
+// containing a path separator are returned if executable.
 func LookPath(name, pathList string) (string, error) {
 	if name == "" {
 		return "", ErrNotInstalled
 	}
-	if strings.Contains(name, "/") {
-		if isExecutable(name) {
-			return name, nil
+	if isPathLike(name) {
+		if p, ok := lookPathDirect(name); ok {
+			return p, nil
 		}
 		return "", fmt.Errorf("%w: %s", ErrNotInstalled, name)
 	}
@@ -88,23 +110,25 @@ func LookPath(name, pathList string) (string, error) {
 		if dir == "" {
 			continue
 		}
-		p := filepath.Join(dir, name)
-		if isExecutable(p) {
+		if p, ok := lookPathInDir(dir, name); ok {
 			return p, nil
 		}
 	}
 	return "", fmt.Errorf("%w: %s", ErrNotInstalled, name)
 }
 
-func isExecutable(p string) bool {
-	fi, err := os.Stat(p)
-	return err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0
+func envKeyEqual(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 func envValue(env []string, key string) string {
 	for _, kv := range env {
-		if strings.HasPrefix(kv, key+"=") {
-			return kv[len(key)+1:]
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && envKeyEqual(k, key) {
+			return v
 		}
 	}
 	return ""
@@ -234,6 +258,22 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 	done := make(chan struct{})
 	watchDone := make(chan struct{})
 	var mu sync.Mutex
+	var killMu sync.Mutex
+	reaped := false
+	signalTerm := func() {
+		killMu.Lock()
+		defer killMu.Unlock()
+		if !reaped {
+			terminateProcess(proc)
+		}
+	}
+	signalKill := func() {
+		killMu.Lock()
+		defer killMu.Unlock()
+		if !reaped {
+			killProcessGroup(proc)
+		}
+	}
 	go func() {
 		defer close(watchDone)
 		select {
@@ -252,23 +292,24 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 			}
 			mu.Unlock()
 		}
-		terminateProcess(proc)
+		signalTerm()
 		graceTimer := time.NewTimer(spec.KillGrace)
 		defer graceTimer.Stop()
 		select {
 		case <-done:
 		case <-graceTimer.C:
-			killProcessGroup(proc)
+			signalKill()
 		}
 	}()
 
 	_ = cmd.Wait()
+	killMu.Lock()
+	reaped = true
+	killMu.Unlock()
 	close(done)
-	// Wait for the watcher before sending the final SIGKILL so it cannot
-	// outlive RunProcess and signal a recycled process group id.
+	// Wait for the watcher before returning so it cannot outlive RunProcess
+	// and signal a recycled process group id.
 	<-watchDone
-	// Kill whatever is left of the group (orphaned children).
-	killProcessGroup(proc)
 
 	readersDone := make(chan struct{})
 	go func() { readers.Wait(); close(readersDone) }()
@@ -280,7 +321,14 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 		// A process outside the group still holds the pipes.
 		outR.Close()
 		errR.Close()
-		<-readersDone
+		// Bound wait in case a synchronous pipe read (e.g. Windows) does not
+		// unblock promptly on Close.
+		drainTimer := time.NewTimer(500 * time.Millisecond)
+		defer drainTimer.Stop()
+		select {
+		case <-readersDone:
+		case <-drainTimer.C:
+		}
 	}
 	outR.Close()
 	errR.Close()
@@ -290,8 +338,7 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 	if cmd.ProcessState != nil {
 		res.ExitCode = cmd.ProcessState.ExitCode()
 	}
-	res.Stdout = stdout.buf
-	res.StdoutTruncated = stdout.truncated
+	res.Stdout, res.StdoutTruncated = stdout.snapshot()
 	res.StderrTail = stderr.String()
 	res.Duration = time.Since(start)
 	return res
@@ -312,12 +359,15 @@ func maskArgs(argv []string, data []int) []string {
 
 // headBuffer keeps the first max bytes and discards (but consumes) the rest.
 type headBuffer struct {
+	mu        sync.Mutex
 	buf       []byte
 	max       int
 	truncated bool
 }
 
 func (b *headBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if room := b.max - len(b.buf); room > 0 {
 		if len(p) > room {
 			b.buf = append(b.buf, p[:room]...)
@@ -331,13 +381,22 @@ func (b *headBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (b *headBuffer) snapshot() ([]byte, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf...), b.truncated
+}
+
 // tailBuffer keeps the last max bytes.
 type tailBuffer struct {
+	mu  sync.Mutex
 	buf []byte
 	max int
 }
 
 func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.buf = append(b.buf, p...)
 	if len(b.buf) > 2*b.max {
 		b.buf = append([]byte(nil), b.buf[len(b.buf)-b.max:]...)
@@ -346,6 +405,8 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 }
 
 func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if len(b.buf) > b.max {
 		return string(b.buf[len(b.buf)-b.max:])
 	}

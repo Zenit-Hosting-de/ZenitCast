@@ -156,6 +156,10 @@ func TestHandleNotification(t *testing.T) {
 		{"read-only applies document", ro, doc(3, `{"timezone":"Asia/Tokyo"}`), 3, "Asia/Tokyo", 1},
 		{"read-only ignores mismatched document key", ro,
 			`{"key":"general","version":4,"document":{"key":"brand","version":4,"data":{}}}`, 3, "Asia/Tokyo", 0},
+		{"read-only ignores mismatched document version", ro,
+			`{"key":"general","version":5,"document":{"key":"general","version":4,"data":{"timezone":"UTC"}}}`, 3, "Asia/Tokyo", 0},
+		{"read-only ignores zero document version", ro,
+			`{"key":"general","version":5,"document":{"key":"general","version":0,"data":{"timezone":"UTC"}}}`, 3, "Asia/Tokyo", 0},
 		{"unparsable document keeps previous value", ro, doc(5, `{"timezone":42}`), 3, "Asia/Tokyo", 0},
 	}
 	for _, tc := range tests {
@@ -317,6 +321,24 @@ func TestValidationMessagesAndCommandChecks(t *testing.T) {
 		{"extra args bypass mode", noPresets, KeyLLM,
 			`{"adapters":{"claude":{"preset":"claude","extraArgs":["--permission-mode","bypassPermissions"]}}}`,
 			"adapters.claude.extraArgs", "Unzulässiges Argument"},
+		{"extra args rejected without registry", noPresets, KeyLLM,
+			`{"adapters":{"claude":{"preset":"claude","extraArgs":["--verbose"]}}}`,
+			"adapters.claude.extraArgs", "ZENITCAST_ALLOW_CUSTOM_COMMANDS"},
+		{"override mixed-case install key without registry", noPresets, KeyLLM,
+			`{"adapters":{"claude":{"preset":"claude","override":{"Install":{"command":["sh"]}}}}}`,
+			"adapters.claude.override", "Geänderte Befehle"},
+		{"override login key without registry", noPresets, KeyLLM,
+			`{"adapters":{"claude":{"preset":"claude","override":{"login":{"command":["sh"]}}}}}`,
+			"adapters.claude.override", "Geänderte Befehle"},
+		{"override credentials key without registry", noPresets, KeyLLM,
+			`{"adapters":{"claude":{"preset":"claude","override":{"Credentials":{"dir":".local/bin"}}}}}`,
+			"adapters.claude.override", "Geänderte Befehle"},
+		{"override mixed-case invoke subkey without registry", noPresets, KeyLLM,
+			`{"adapters":{"claude":{"preset":"claude","override":{"Invoke":{"Command":"sh"}}}}}`,
+			"adapters.claude.override", "Geänderte Befehle"},
+		{"brand format assertion rejects invalid uri", noPresets, KeyBrand,
+			`{"products":[{"name":"A","url":"http://not a valid url"}]}`,
+			"products.0.url", "uri"},
 		{"override dangerous flag without registry", noPresets, KeyLLM,
 			`{"adapters":{"claude":{"preset":"claude","override":{"invoke":{"args":["--dangerously-skip-permissions"]}}}}}`,
 			"adapters.claude.override", "nicht erlaubt"},
@@ -347,6 +369,9 @@ func TestValidationMessagesAndCommandChecks(t *testing.T) {
 			}
 			t.Fatalf("no field %q with %q in %+v", tc.path, tc.message, ve.Fields)
 		})
+	}
+	if err := noPresets.Validate(KeyBrand, []byte(`{"products":[{"name":"A","url":""}]}`)); err != nil {
+		t.Fatalf("expected empty product url to be accepted, got %v", err)
 	}
 }
 

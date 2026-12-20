@@ -153,10 +153,14 @@ func (p *Preset) Validate() error {
 			errs = append(errs, fmt.Errorf("limitDetection.resetTimePattern: %w", err))
 		}
 	}
-	for _, argv := range [][]string{
+	checks := [][]string{
 		append([]string{p.Invoke.Command}, p.Invoke.Args...),
 		p.Install.Command, p.Install.VersionCommand, p.Uninstall.Command, p.Login.Command,
-	} {
+	}
+	if p.Invoke.ModelArg != "" {
+		checks = append(checks, []string{p.Invoke.ModelArg})
+	}
+	for _, argv := range checks {
 		if err := CheckCommand(argv); err != nil {
 			errs = append(errs, err)
 		}
@@ -403,11 +407,19 @@ func commandsChanged(a, b Preset) bool {
 				return true
 			}
 		}
+		for k := range x {
+			if strings.HasSuffix(strings.ToUpper(k), "_URL") {
+				if _, ok := y[k]; !ok {
+					return true
+				}
+			}
+		}
 		return false
 	}
 	return a.Invoke.Command != b.Invoke.Command ||
 		!eq(a.Invoke.Args, b.Invoke.Args) ||
 		a.Invoke.PromptVia != b.Invoke.PromptVia ||
+		urlEnv(a.Invoke.Env, b.Invoke.Env) ||
 		urlEnv(a.Install.Env, b.Install.Env) ||
 		urlEnv(a.Uninstall.Env, b.Uninstall.Env) ||
 		a.Invoke.ModelArg != b.Invoke.ModelArg ||

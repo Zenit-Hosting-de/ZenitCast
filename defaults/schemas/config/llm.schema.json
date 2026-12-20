@@ -15,7 +15,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 20, "default": 3, "description": "Versuche pro Adapter einschließlich des ersten; 1 = keine Wiederholung. 0 oder fehlend = Standardwert 3." },
+            "maxAttempts": { "type": "integer", "minimum": 0, "maximum": 20, "default": 3, "description": "Versuche pro Adapter einschließlich des ersten; 1 = keine Wiederholung. 0 oder fehlend = Standardwert 3." },
             "initialBackoffSeconds": { "type": "integer", "minimum": 0, "maximum": 86400, "default": 10, "description": "Wartezeit vor der ersten Wiederholung in Sekunden. 0 oder fehlend = Standardwert 10; sofortige Wiederholungen gibt es nicht." },
             "multiplier": { "type": "number", "minimum": 1, "maximum": 100, "default": 3 },
             "maxBackoffSeconds": { "type": "integer", "minimum": 0, "maximum": 86400, "default": 300, "description": "Obergrenze der Wartezeit in Sekunden. 0 oder fehlend = Standardwert 300." }
@@ -51,7 +51,7 @@
         "model": { "type": ["string", "null"], "maxLength": 200 },
         "timeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
         "extraArgs": { "type": "array", "items": { "type": "string", "maxLength": 1000 }, "maxItems": 64 },
-        "override": { "type": ["object", "null"] }
+        "override": { "type": ["object", "null"], "maxProperties": 16 }
       }
     },
     "taskRoute": {

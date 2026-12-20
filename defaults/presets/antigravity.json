@@ -8,7 +8,7 @@
   "install": {
     "command": [
       "sh", "-c",
-      "set -e; if [ -z \"$AGY_INSTALL_URL\" ]; then echo 'Trag die offizielle Installationsadresse als install.env.AGY_INSTALL_URL in eine eigene Preset-Datei /data/presets/antigravity.json ein.' >&2; exit 1; fi; curl -fsSL \"$AGY_INSTALL_URL\" | sh; mkdir -p \"$ZENITCAST_TOOLS_BIN\"; if [ -x \"$HOME/.local/bin/agy\" ]; then ln -sf \"$HOME/.local/bin/agy\" \"$ZENITCAST_TOOLS_BIN/agy\"; fi"
+      "set -e; if [ -z \"$AGY_INSTALL_URL\" ]; then echo 'Trag die offizielle Installationsadresse als install.env.AGY_INSTALL_URL in eine eigene Preset-Datei /data/presets/antigravity.json ein.' >&2; exit 1; fi; curl --proto '=https' --tlsv1.2 --proto-redir '=https' -fsSL \"$AGY_INSTALL_URL\" | sh; mkdir -p \"$ZENITCAST_TOOLS_BIN\"; if [ -x \"$HOME/.local/bin/agy\" ]; then ln -sf \"$HOME/.local/bin/agy\" \"$ZENITCAST_TOOLS_BIN/agy\"; fi"
     ],
     "versionCommand": ["agy", "--version"],
     "env": {
@@ -52,7 +52,10 @@
     "unauthenticated",
     "unauthorized",
     "\\b401\\b",
-    "credentials"
+    "invalid credentials",
+    "missing credentials",
+    "credentials expired",
+    "no credentials found"
   ],
   "healthProbe": {
     "prompt": "Antworte nur mit OK.",

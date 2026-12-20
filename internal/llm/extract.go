@@ -10,7 +10,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-var fenceRe = regexp.MustCompile("(?s)```[a-zA-Z0-9_-]*[ \t]*\r?\n(.*?)```")
+var fenceRe = regexp.MustCompile("(?ms)^[ \t]*```[a-zA-Z0-9_-]*[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*\r?$")
 
 // ExtractJSON returns the answer JSON from an LLM text: the whole text if it
 // is a JSON object (or array), else the content of the first ``` code fence
@@ -47,29 +47,25 @@ func compact(s string) json.RawMessage {
 	return b.Bytes()
 }
 
-// firstObject scans for the first balanced {...} that is valid JSON.
+const maxObjectFallbackDepth = 16
+
+// firstObject scans for the first balanced {...} that is valid JSON in a
+// single O(n) pass using a brace stack aware of JSON strings and escapes.
+// When an outer frame fails json.Valid or remains unclosed at EOF, it falls
+// back (with a bounded depth) to scanning inside that frame for a valid nested
+// object.
 func firstObject(s string) (json.RawMessage, bool) {
-	for start := strings.IndexByte(s, '{'); start >= 0; {
-		if end := matchBrace(s, start); end > 0 {
-			cand := s[start : end+1]
-			if json.Valid([]byte(cand)) {
-				return compact(cand), true
-			}
-		}
-		next := strings.IndexByte(s[start+1:], '{')
-		if next < 0 {
-			break
-		}
-		start += 1 + next
-	}
-	return nil, false
+	return firstObjectAt(s, 0)
 }
 
-// matchBrace returns the index of the brace closing s[start] ('{'), aware of
-// JSON strings, or -1.
-func matchBrace(s string, start int) int {
-	depth, inStr, esc := 0, false, false
-	for i := start; i < len(s); i++ {
+func firstObjectAt(s string, depth int) (json.RawMessage, bool) {
+	type frame struct {
+		kind  byte
+		start int
+	}
+	var stack []frame
+	inStr, esc := false, false
+	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if inStr {
 			switch {
@@ -82,22 +78,70 @@ func matchBrace(s string, start int) int {
 			}
 			continue
 		}
+		if len(stack) == 0 {
+			if c != '{' {
+				continue
+			}
+			// In valid JSON an object opening brace is followed (ignoring
+			// whitespace) by '"' or '}'.
+			if !isJSONObjectStart(s, i+1) {
+				continue
+			}
+			// Skip lone quoted literals such as "{" in prose.
+			if i > 0 && s[i-1] == '"' && i+1 < len(s) && s[i+1] == '"' && (i+2 >= len(s) || s[i+2] != ':') {
+				i++
+				continue
+			}
+			stack = append(stack, frame{kind: '{', start: i})
+			continue
+		}
 		switch c {
 		case '"':
 			inStr = true
 		case '{', '[':
-			depth++
+			stack = append(stack, frame{kind: c, start: i})
 		case '}', ']':
-			depth--
-			if depth == 0 {
-				if c == '}' {
-					return i
+			top := stack[len(stack)-1]
+			if (top.kind == '{' && c != '}') || (top.kind == '[' && c != ']') {
+				stack = stack[:0]
+				continue
+			}
+			stack = stack[:len(stack)-1]
+			if len(stack) == 0 && top.kind == '{' {
+				cand := s[top.start : i+1]
+				if json.Valid([]byte(cand)) {
+					return compact(cand), true
 				}
-				return -1
+				if depth < maxObjectFallbackDepth {
+					if inner := s[top.start+1 : i]; strings.IndexByte(inner, '{') >= 0 && strings.IndexByte(inner, '}') >= 0 {
+						if obj, ok := firstObjectAt(inner, depth+1); ok {
+							return obj, true
+						}
+					}
+				}
 			}
 		}
 	}
-	return -1
+	if depth < maxObjectFallbackDepth && len(stack) > 0 {
+		if inner := s[stack[0].start+1:]; strings.IndexByte(inner, '{') >= 0 && strings.IndexByte(inner, '}') >= 0 {
+			return firstObjectAt(inner, depth+1)
+		}
+	}
+	return nil, false
+}
+
+func isJSONObjectStart(s string, i int) bool {
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '"', '}':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // CompileSchema compiles a JSON schema document. Remote and file $refs are

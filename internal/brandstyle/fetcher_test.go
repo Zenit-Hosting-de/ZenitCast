@@ -52,7 +52,7 @@ func TestFetchInstagram_BearerOnlyAndDownloadsImages(t *testing.T) {
 	defer cdnSrv.Close()
 
 	var apiCalled atomic.Bool
-	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	apiSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiCalled.Store(true)
 		if r.URL.Path != "/v24.0/178414000000/media" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
@@ -148,7 +148,7 @@ func TestFetchFacebookPage_BearerOnly(t *testing.T) {
 	secret := "fb-page-secret-999"
 	imgBytes := makeSolidPNG(t, 400, 300, color.RGBA{R: 90, G: 130, B: 170, A: 255}, false)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v24.0/123456/posts":
 			if strings.Contains(r.URL.RawQuery, secret) {
@@ -164,7 +164,7 @@ func TestFetchFacebookPage_BearerOnly(t *testing.T) {
 						"message":       "Hallo Facebook! #Neuigkeiten",
 						"created_time":  "2026-12-10T10:00:00+0000",
 						"permalink_url": "https://facebook.com/fb1",
-						"full_picture":  "http://" + r.Host + "/pic.png",
+						"full_picture":  "https://" + r.Host + "/pic.png",
 					},
 				},
 			})
@@ -200,7 +200,7 @@ func TestFetchBluesky_BearerOnly(t *testing.T) {
 	secret := "bsky-jwt-secret-abc"
 	imgBytes := makeSolidPNG(t, 640, 360, color.RGBA{R: 150, G: 110, B: 80, A: 255}, false)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/xrpc/app.bsky.feed.getAuthorFeed":
 			if strings.Contains(r.URL.RawQuery, secret) {
@@ -225,7 +225,7 @@ func TestFetchBluesky_BearerOnly(t *testing.T) {
 							"embed": map[string]any{
 								"$type": "app.bsky.embed.images#view",
 								"images": []map[string]any{
-									{"thumb": "http://" + r.Host + "/img.png"},
+									{"thumb": "https://" + r.Host + "/img.png"},
 								},
 							},
 							"likeCount":  42,
@@ -267,7 +267,7 @@ func TestFetchMastodon_BearerAndHTMLStrip(t *testing.T) {
 	secret := "masto-token-secret-777"
 	imgBytes := makeSolidPNG(t, 400, 400, color.RGBA{R: 70, G: 180, B: 140, A: 255}, false)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/accounts/verify_credentials":
 			if r.Header.Get("Authorization") != "Bearer "+secret {
@@ -297,7 +297,7 @@ func TestFetchMastodon_BearerAndHTMLStrip(t *testing.T) {
 					"favourites_count": 19,
 					"replies_count":    3,
 					"media_attachments": []map[string]any{
-						{"type": "image", "preview_url": "http://" + r.Host + "/m.png"},
+						{"type": "image", "preview_url": "https://" + r.Host + "/m.png"},
 					},
 				},
 			})
@@ -335,7 +335,7 @@ func TestFetcher_ImageDownloadCapAndSecretRedaction(t *testing.T) {
 	imgBytes := makeSolidPNG(t, 64, 64, color.RGBA{R: 100, G: 150, B: 200, A: 255}, false)
 
 	var imgHits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v24.0/igcap/media":
 			items := make([]map[string]any, 0, 15)
@@ -344,7 +344,7 @@ func TestFetcher_ImageDownloadCapAndSecretRedaction(t *testing.T) {
 					"id":         fmt.Sprintf("m%d", i),
 					"caption":    "Post",
 					"media_type": "IMAGE",
-					"media_url":  fmt.Sprintf("http://%s/img/%d.png", r.Host, i),
+					"media_url":  fmt.Sprintf("https://%s/img/%d.png", r.Host, i),
 				})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": items})
@@ -393,7 +393,7 @@ func TestFetcher_ImageDownloadCapAndSecretRedaction(t *testing.T) {
 }
 
 func TestFetcher_NetguardBlocksLoopbackWithoutTestClient(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("loopback server must NOT be reached when using guarded client")
 		_, _ = w.Write([]byte(`{"data":[]}`))
 	}))
@@ -537,7 +537,7 @@ func TestFetcher_ResilienceEdgeCases(t *testing.T) {
 	t.Run("large HTTP 401 body reports access denied and truncates UTF-8 safely", func(t *testing.T) {
 		secret := "token-leak-check"
 		bigErr := strings.Repeat("ä", 200) + " " + secret + " " + strings.Repeat("ü", 200)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(bigErr))
 		}))
@@ -611,6 +611,104 @@ func TestFetcher_ResilienceEdgeCases(t *testing.T) {
 		f.downloadImages(ctx, cancelled)
 		if len(cancelled[0].ImageBytes) != 0 {
 			t.Fatal("expected cancelled context to skip image download")
+		}
+	})
+
+	t.Run("https required for base URL and bearer requests", func(t *testing.T) {
+		if _, err := normalizeBaseURL("http://masto.example"); err == nil {
+			t.Fatal("normalizeBaseURL must reject http://")
+		}
+		f := newFetcher(http.DefaultClient, "https://graph.facebook.com")
+		var dst map[string]any
+		if err := f.getJSON(context.Background(), "http://example.com/api", "secret", &dst); err == nil {
+			t.Fatal("getJSON with bearerToken must reject http://")
+		}
+	})
+
+	t.Run("CheckRedirect refuses https to http downgrade", func(t *testing.T) {
+		c := NewGuardedHTTPClient(5 * time.Second)
+		origReq, _ := http.NewRequest(http.MethodGet, "https://example.com/start", nil)
+		nextReq, _ := http.NewRequest(http.MethodGet, "http://example.com/downgrade", nil)
+		if err := c.CheckRedirect(nextReq, []*http.Request{origReq}); err == nil {
+			t.Fatal("expected CheckRedirect to refuse https->http downgrade")
+		}
+		okReq, _ := http.NewRequest(http.MethodGet, "https://other.example/ok", nil)
+		okReq.Header.Set("Authorization", "Bearer secret")
+		if err := c.CheckRedirect(okReq, []*http.Request{origReq}); err != nil {
+			t.Fatalf("unexpected error on https->https redirect: %v", err)
+		}
+		if okReq.Header.Get("Authorization") != "" {
+			t.Fatal("expected Authorization header stripped on cross-origin redirect")
+		}
+	})
+
+	t.Run("getJSON preserves context.Canceled and context.DeadlineExceeded", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		defer srv.Close()
+		f := newFetcher(srv.Client(), srv.URL)
+		var dst map[string]any
+
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := f.getJSON(canceledCtx, srv.URL+"/slow", "", &dst); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+
+		deadlineCtx, cancelDeadline := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancelDeadline()
+		if err := f.getJSON(deadlineCtx, srv.URL+"/slow", "", &dst); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+		}
+	})
+
+	t.Run("image download attempt cap stops after 2x MaxDownloadedImages", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		f := newFetcher(srv.Client(), srv.URL)
+		posts := make([]FetchedPost, MaxDownloadedImages*3)
+		for i := range posts {
+			posts[i] = FetchedPost{ID: fmt.Sprintf("fail-%d", i), ImageURL: srv.URL + "/fail.png"}
+		}
+		f.downloadImages(context.Background(), posts)
+		if got, want := int(hits.Load()), MaxDownloadedImages*2; got != want {
+			t.Fatalf("download attempts = %d, want %d", got, want)
+		}
+	})
+
+	t.Run("manual captions and style notes sanitized and malformed account settings skipped", func(t *testing.T) {
+		many := make([]string, 80)
+		for i := range many {
+			many[i] = strings.Repeat("ä", 5000)
+		}
+		caps := sanitizeManualCaptions(many)
+		if len(caps) != maxManualCaptions {
+			t.Fatalf("captions len = %d, want %d", len(caps), maxManualCaptions)
+		}
+		if utf8.RuneCountInString(caps[0]) != maxManualCaptionRunes {
+			t.Fatalf("caption runes = %d, want %d", utf8.RuneCountInString(caps[0]), maxManualCaptionRunes)
+		}
+		notes := sanitizeStyleNotes("Zeile 1\n\x00\tZeile 2   " + strings.Repeat("x", 1500))
+		if strings.ContainsAny(notes, "\n\r\t\x00") {
+			t.Fatalf("style notes still contain control chars: %q", notes)
+		}
+		if utf8.RuneCountInString(notes) != maxStyleNotesRunes {
+			t.Fatalf("style notes runes = %d, want %d", utf8.RuneCountInString(notes), maxStyleNotesRunes)
+		}
+		if _, ok := toStyleImportAccount(AccountRecord{ID: uuid.New(), Platform: "meta", Settings: json.RawMessage(`{bad`)}); ok {
+			t.Fatal("malformed meta settings must be skipped")
+		}
+		if _, ok := toStyleImportAccount(AccountRecord{ID: uuid.New(), Platform: "bluesky", Settings: json.RawMessage(`{bad`)}); ok {
+			t.Fatal("malformed bluesky settings must be skipped")
+		}
+		if _, ok := toStyleImportAccount(AccountRecord{ID: uuid.New(), Platform: "mastodon", Settings: json.RawMessage(`{bad`)}); ok {
+			t.Fatal("malformed mastodon settings must be skipped")
 		}
 	})
 }

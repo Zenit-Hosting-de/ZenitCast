@@ -21,9 +21,13 @@ func (w *Worker) controlLoop(ctx context.Context) {
 		if err != nil {
 			if ctx.Err() == nil {
 				w.log.Warn("read control commands", "err", err)
-				sleep(ctx, 2*time.Second)
 			}
-			continue
+			if len(ds) == 0 {
+				if ctx.Err() == nil {
+					sleep(ctx, 2*time.Second)
+				}
+				continue
+			}
 		}
 		for _, d := range ds {
 			if d.Err != nil {
@@ -38,14 +42,28 @@ func (w *Worker) controlLoop(ctx context.Context) {
 			}
 			select {
 			case sem <- struct{}{}:
-			case <-ctx.Done():
-				w.stopSessions()
-				return
+			default:
+				w.log.Warn("control command concurrency limit reached, rejecting command",
+					"command", cmd.Type, "adapter", cmd.Adapter, "session", cmd.SessionID)
+				w.rejectOverloadedCommand(ctx, cmd)
+				continue
+			}
+			var preReg *session
+			if cmd.Type == jobs.CmdSession && cmd.SessionID != "" && cmd.Kind.Valid() && !w.isStaleCommand(cmd) {
+				preReg = w.reserveSession(ctx, cmd.SessionID, cmd.Kind)
+				if preReg == nil {
+					<-sem
+					continue
+				}
 			}
 			w.wg.Add(1)
 			go func() {
 				defer w.wg.Done()
 				defer func() { <-sem }()
+				if preReg != nil {
+					w.runSessionWith(ctx, cmd, preReg)
+					return
+				}
 				w.dispatch(ctx, cmd)
 			}()
 		}
@@ -53,10 +71,25 @@ func (w *Worker) controlLoop(ctx context.Context) {
 	w.stopSessions()
 }
 
+func (w *Worker) isStaleCommand(cmd jobs.Command) bool {
+	return !cmd.SentAt.IsZero() && time.Since(cmd.SentAt) > w.opts.CommandMaxAge
+}
+
+func (w *Worker) rejectOverloadedCommand(ctx context.Context, cmd jobs.Command) {
+	switch cmd.Type {
+	case jobs.CmdSession:
+		w.sessionError(ctx, cmd.SessionID, "Der Worker ist ausgelastet; bitte später erneut versuchen.")
+	case jobs.CmdProbe, jobs.CmdImport:
+		if cmd.ID != "" {
+			_ = w.q.Reply(ctx, cmd.ID, jobs.Reply{Error: "worker busy: control command limit reached"})
+		}
+	}
+}
+
 // dispatch executes one control command.
 func (w *Worker) dispatch(ctx context.Context, cmd jobs.Command) {
 	log := w.log.With("command", cmd.Type, "adapter", cmd.Adapter, "session", cmd.SessionID)
-	stale := !cmd.SentAt.IsZero() && time.Since(cmd.SentAt) > w.opts.CommandMaxAge
+	stale := w.isStaleCommand(cmd)
 	switch cmd.Type {
 	case jobs.CmdSession:
 		if stale {
@@ -82,7 +115,9 @@ func (w *Worker) dispatch(ctx context.Context, cmd jobs.Command) {
 			return
 		}
 		// The app always sends the stored token; none means it was deleted.
-		w.setEnvAt(cmd.Adapter, cmd.Env, cmd.SentAt)
+		if ac, ok := w.opts.Config().Adapters[cmd.Adapter]; ok && ac.Enabled {
+			w.setEnvAt(cmd.Adapter, cmd.Env, cmd.SentAt)
+		}
 		u, err := w.Probe(ctx, cmd.Adapter)
 		r := jobs.Reply{OK: err == nil, State: u}
 		if err != nil {
@@ -93,6 +128,14 @@ func (w *Worker) dispatch(ctx context.Context, cmd jobs.Command) {
 		}
 	case jobs.CmdImport:
 		if stale {
+			return
+		}
+		if _, ok := w.opts.Config().Adapters[cmd.Adapter]; !ok {
+			r := jobs.Reply{Error: fmt.Sprintf("unbekannter Adapter %q", cmd.Adapter)}
+			log.Warn("credential import failed", "err", r.Error)
+			if err := w.q.Reply(ctx, cmd.ID, r); err != nil {
+				log.Warn("reply", "err", err)
+			}
 			return
 		}
 		mu := w.importLock(cmd.Adapter)
@@ -216,10 +259,13 @@ func (w *Worker) Probe(ctx context.Context, id string) (*jobs.AdapterStateUpdate
 	}
 	w.probing[id] = true
 	w.probeMu.Unlock()
+	recordLast := false
 	defer func() {
 		w.probeMu.Lock()
 		delete(w.probing, id)
-		w.lastProbe[id] = time.Now()
+		if recordLast {
+			w.lastProbe[id] = time.Now()
+		}
 		w.probeMu.Unlock()
 	}()
 
@@ -263,6 +309,7 @@ func (w *Worker) Probe(ctx context.Context, id string) (*jobs.AdapterStateUpdate
 			u.ClearVersion = true
 		}
 	}
+	recordLast = true
 	if u.Health != domain.HealthDisabled && u.Health != domain.HealthPaused {
 		if err := w.state.SetHealth(ctx, id, u.Health); err != nil {
 			w.log.Warn("store health", "adapter", id, "err", err)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -110,8 +111,13 @@ func BuildCorrectionPrompt(tmpl, prompt, errMsg, previous string) string {
 	if tmpl == "" {
 		tmpl = DefaultCorrectionTemplate
 	}
-	if len(previous) > 8<<10 {
-		previous = previous[:8<<10] + "\n[…gekürzt]"
+	const maxPrev = 8 << 10
+	if len(previous) > maxPrev {
+		n := maxPrev
+		for n > 0 && !utf8.RuneStart(previous[n]) {
+			n--
+		}
+		previous = previous[:n] + "\n[…gekürzt]"
 	}
 	r := strings.NewReplacer("{{error}}", errMsg, "{{previous}}", previous)
 	return prompt + r.Replace(tmpl)

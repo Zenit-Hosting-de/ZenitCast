@@ -98,10 +98,12 @@ func (s *ansiStripper) Strip(p []byte) string {
 	return string(out)
 }
 
-// Flush returns what is still buffered (a pending "\r", a partial rune).
+// Flush returns what is still buffered (a pending "\r", a partial rune) and
+// resets the parser state.
 func (s *ansiStripper) Flush() string {
 	out := string(s.carry)
 	s.carry = nil
+	s.state = stNormal
 	if s.pendingCR {
 		s.pendingCR = false
 		out += "\n"

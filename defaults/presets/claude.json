@@ -8,7 +8,7 @@
   "install": {
     "command": [
       "sh", "-c",
-      "set -e; curl -fsSL https://claude.ai/install.sh | bash -s \"$CLAUDE_CODE_VERSION\"; mkdir -p \"$ZENITCAST_TOOLS_BIN\"; ln -sf \"$HOME/.local/bin/claude\" \"$ZENITCAST_TOOLS_BIN/claude\""
+      "set -e; curl --proto '=https' --tlsv1.2 --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash -s \"$CLAUDE_CODE_VERSION\"; mkdir -p \"$ZENITCAST_TOOLS_BIN\"; ln -sf \"$HOME/.local/bin/claude\" \"$ZENITCAST_TOOLS_BIN/claude\""
     ],
     "versionCommand": ["claude", "--version"],
     "env": {

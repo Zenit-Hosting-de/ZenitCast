@@ -3,6 +3,7 @@
   "title": "Ideen",
   "description": "Antwort der Aufgabe ideas: Ideen für Social-Media-Beiträge zu einem Quellen-Eintrag.",
   "type": "object",
+  "additionalProperties": false,
   "required": ["ideas"],
   "properties": {
     "ideas": {
@@ -11,6 +12,7 @@
       "maxItems": 10,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["title", "angle"],
         "properties": {
           "title": {

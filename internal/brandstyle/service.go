@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -99,21 +101,57 @@ func (s *Service) ListEligibleAccounts(ctx context.Context) ([]domain.StyleImpor
 	return out, nil
 }
 
+const (
+	maxManualCaptions     = 50
+	maxManualCaptionRunes = 4000
+	maxStyleNotesRunes    = 1000
+)
+
+func sanitizeManualCaptions(in []string) []string {
+	if len(in) > maxManualCaptions {
+		in = in[:maxManualCaptions]
+	}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if utf8.RuneCountInString(trimmed) > maxManualCaptionRunes {
+			trimmed = string([]rune(trimmed)[:maxManualCaptionRunes])
+		}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func sanitizeStyleNotes(raw string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, raw)
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	if utf8.RuneCountInString(cleaned) > maxStyleNotesRunes {
+		cleaned = string([]rune(cleaned)[:maxStyleNotesRunes])
+	}
+	return cleaned
+}
+
 // ImportFromAccount analyzes posts fetched from req.AccountID or falls back to
 // req.ManualCaptions / req.StyleNotes when req.AccountID is nil.
 func (s *Service) ImportFromAccount(ctx context.Context, req ImportRequest) (domain.BrandStyleProfile, error) {
+	styleNotes := sanitizeStyleNotes(req.StyleNotes)
 	if req.AccountID == nil {
-		hasCaption := false
-		for _, c := range req.ManualCaptions {
-			if strings.TrimSpace(c) != "" {
-				hasCaption = true
-				break
-			}
-		}
-		if !hasCaption && strings.TrimSpace(req.StyleNotes) == "" {
+		captions := sanitizeManualCaptions(req.ManualCaptions)
+		if len(captions) == 0 && styleNotes == "" {
 			return domain.BrandStyleProfile{}, errors.New("bitte ein Konto auswählen oder mindestens einen Beispieltext bzw. Stilhinweis angeben")
 		}
-		return AnalyzeManual(req.ManualCaptions, req.StyleNotes, s.now()), nil
+		return AnalyzeManual(captions, styleNotes, s.now()), nil
 	}
 
 	if s.accounts == nil {
@@ -133,7 +171,7 @@ func (s *Service) ImportFromAccount(ctx context.Context, req ImportRequest) (dom
 		return domain.BrandStyleProfile{}, errors.New("es wurden keine Beiträge zum Analysieren gefunden")
 	}
 
-	profile := Analyze(posts, req.StyleNotes, s.now())
+	profile := Analyze(posts, styleNotes, s.now())
 	idCopy := *req.AccountID
 	profile.SourceAccountID = &idCopy
 	profile.SourcePlatform = sourcePlatform
@@ -153,7 +191,11 @@ func toStyleImportAccount(rec AccountRecord) (domain.StyleImportAccount, bool) {
 	switch platform {
 	case "meta":
 		var ms metaSettings
-		_ = json.Unmarshal(rec.Settings, &ms)
+		if len(strings.TrimSpace(string(rec.Settings))) > 0 {
+			if err := json.Unmarshal(rec.Settings, &ms); err != nil {
+				return domain.StyleImportAccount{}, false
+			}
+		}
 		if strings.EqualFold(strings.TrimSpace(ms.Target), "instagram") {
 			item.Target = "instagram"
 			item.Recommended = true
@@ -165,12 +207,20 @@ func toStyleImportAccount(rec AccountRecord) (domain.StyleImportAccount, bool) {
 		return item, true
 	case "bluesky":
 		var bs blueskySettings
-		_ = json.Unmarshal(rec.Settings, &bs)
+		if len(strings.TrimSpace(string(rec.Settings))) > 0 {
+			if err := json.Unmarshal(rec.Settings, &bs); err != nil {
+				return domain.StyleImportAccount{}, false
+			}
+		}
 		item.Handle = strings.TrimPrefix(strings.TrimSpace(bs.Handle), "@")
 		return item, true
 	case "mastodon":
 		var ms mastodonSettings
-		_ = json.Unmarshal(rec.Settings, &ms)
+		if len(strings.TrimSpace(string(rec.Settings))) > 0 {
+			if err := json.Unmarshal(rec.Settings, &ms); err != nil {
+				return domain.StyleImportAccount{}, false
+			}
+		}
 		item.Handle = strings.TrimPrefix(strings.TrimSpace(ms.Username), "@")
 		return item, true
 	default:

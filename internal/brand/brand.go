@@ -53,7 +53,7 @@ type Config struct {
 type Product struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
-	URL         string   `json:"url"`
+	URL         string   `json:"url,omitempty"`
 	Keywords    []string `json:"keywords,omitempty"`
 }
 
@@ -150,9 +150,30 @@ func Render(c Config) string {
 		} else {
 			fmt.Fprintf(&b, "Beispiel %d:\n", examples)
 		}
-		b.WriteString("\"\"\"\n" + text + "\n\"\"\"\n")
+		fence := quoteFence(text)
+		b.WriteString(fence + "\n" + text + "\n" + fence + "\n")
 	}
 	return b.String()
+}
+
+// quoteFence returns a run of '"' characters (at least 3) strictly longer than
+// any consecutive '"' run inside text so examples cannot close their fence.
+func quoteFence(text string) string {
+	longest, cur := 0, 0
+	for _, r := range text {
+		if r == '"' {
+			cur++
+			if cur > longest {
+				longest = cur
+			}
+		} else {
+			cur = 0
+		}
+	}
+	if longest < 3 {
+		return `"""`
+	}
+	return strings.Repeat(`"`, longest+1)
 }
 
 func writeList(b *strings.Builder, title string, items []string) {
@@ -210,7 +231,7 @@ func NewChecker(phrases []string) *Checker {
 		seen[k] = true
 		c.phrases = append(c.phrases, p)
 		c.display = append(c.display, strings.Join(strings.Fields(stripFormat(p)), " "))
-		c.res = append(c.res, compilePhrase(n))
+		c.res = append(c.res, compilePhrase(k))
 	}
 	return c
 }
@@ -224,14 +245,18 @@ func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) 
 
 func compilePhrase(p string) *regexp.Regexp {
 	words := strings.Fields(p)
+	if len(words) == 0 {
+		return regexp.MustCompile(`[^\s\S]`)
+	}
+	firstWord, lastWord := words[0], words[len(words)-1]
 	for i, w := range words {
 		words[i] = regexp.QuoteMeta(w)
 	}
 	// RE2's \s is ASCII-only; match every rune unicode.IsSpace accepts, as
 	// strings.Fields does (e.g. U+00A0, U+202F).
 	expr := strings.Join(words, `[\s\v\x{85}\p{Z}]+`)
-	first, _ := utf8.DecodeRuneInString(p)
-	last, _ := utf8.DecodeLastRuneInString(p)
+	first, _ := utf8.DecodeRuneInString(firstWord)
+	last, _ := utf8.DecodeLastRuneInString(lastWord)
 	if isWordRune(first) {
 		expr = `(?:^|[^` + wordClass + `])` + expr
 	}

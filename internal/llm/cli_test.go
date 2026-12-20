@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -115,8 +116,8 @@ func TestCLITimeoutKillsGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	waitGone(t, pid)
 	assertSandboxEmpty(t, fe)
+	waitGone(t, pid)
 }
 
 func TestCLIChildKilledAfterNormalExit(t *testing.T) {
@@ -288,7 +289,7 @@ func TestCLIIsolation(t *testing.T) {
 	if env["HOME"] != CLIHomeDir(fe.dataDir) {
 		t.Errorf("HOME=%q", env["HOME"])
 	}
-	if !strings.HasPrefix(env["PATH"], ToolsBinDir(fe.dataDir)+":") {
+	if !strings.HasPrefix(env["PATH"], ToolsBinDir(fe.dataDir)+string(os.PathListSeparator)) {
 		t.Errorf("PATH=%q", env["PATH"])
 	}
 	if env["TZ"] != "Europe/Berlin" || env["LANG"] == "" {
@@ -306,10 +307,10 @@ func TestCLIIsolation(t *testing.T) {
 			t.Errorf("unexpected env var %s", k)
 		}
 	}
-	if !strings.HasPrefix(out.Cwd, fe.sandbox) || out.Entries != 0 || out.Perm != "700" {
+	if !strings.HasPrefix(out.Cwd, fe.sandbox) || out.Entries != 0 || (runtime.GOOS != "windows" && out.Perm != "700") {
 		t.Errorf("sandbox cwd=%s entries=%d perm=%s", out.Cwd, out.Entries, out.Perm)
 	}
-	if out.Pgid != out.Pid {
+	if runtime.GOOS != "windows" && out.Pgid != out.Pid {
 		t.Errorf("not in own process group: pgid=%d pid=%d", out.Pgid, out.Pid)
 	}
 	if out.Prompt != "Hallo stdin" {
@@ -336,8 +337,75 @@ func TestCLIPromptViaArg(t *testing.T) {
 func TestCLIPromptArgAppendedWithoutPlaceholder(t *testing.T) {
 	p := fakePreset(ParserPlainText, PromptViaArg, "--print")
 	out, _ := runEcho(t, p, Request{Prompt: "frage"}, nil)
-	if strings.Join(out.Args, "|") != "--print|frage" {
+	if strings.Join(out.Args, "|") != "--print|--|frage" {
 		t.Fatalf("args %q", out.Args)
+	}
+}
+
+func TestBuildArgsPromptInjectionAndSeparator(t *testing.T) {
+	// Placeholder argument must reject prompts starting with '-'.
+	p := fakePreset(ParserPlainText, PromptViaArg, "-p", PromptPlaceholder)
+	a, err := NewCLIAdapter(p, CLIOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"-x", "--dangerously-skip-permissions", "--permission-mode=bypassPermissions"} {
+		if _, err := a.BuildArgs(bad, ""); err == nil {
+			t.Errorf("BuildArgs accepted flag-like placeholder prompt %q", bad)
+		}
+	}
+	if args, err := a.BuildArgs("normal prompt", "m1"); err != nil || strings.Join(args, "|") != "-p|normal prompt|--model|m1" {
+		t.Fatalf("BuildArgs valid placeholder = %v, %v", args, err)
+	}
+
+	// Without placeholder, model flags appear before "--", and prompt is placed
+	// after "--" so a leading '-' cannot be parsed as a flag.
+	p2 := fakePreset(ParserPlainText, PromptViaArg, "--print")
+	a2, err := NewCLIAdapter(p2, CLIOptions{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, dataIdx, err := a2.buildArgs("--looks-like-flag", "m1")
+	if err != nil {
+		t.Fatalf("buildArgs without placeholder failed: %v", err)
+	}
+	if got := strings.Join(args, "|"); got != "--print|--model|m1|--|--looks-like-flag" {
+		t.Fatalf("args = %q", got)
+	}
+	if len(dataIdx) != 1 || dataIdx[0] != 4 || args[dataIdx[0]] != "--looks-like-flag" {
+		t.Fatalf("dataIdx = %v for args %v", dataIdx, args)
+	}
+}
+
+func TestVersionChecksDirCreationErrors(t *testing.T) {
+	tmp := t.TempDir()
+	blocker := filepath.Join(tmp, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := fakePreset(ParserPlainText, PromptViaStdin)
+	a, err := NewCLIAdapter(p, CLIOptions{DataDir: blocker, SandboxRoot: filepath.Join(tmp, "sb")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Version(context.Background()); err == nil {
+		t.Fatal("Version succeeded when DataDir/cli-home could not be created")
+	}
+	a2, err := NewCLIAdapter(p, CLIOptions{DataDir: filepath.Join(tmp, "data"), SandboxRoot: blocker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a2.Version(context.Background()); err == nil {
+		t.Fatal("Version succeeded when SandboxRoot could not be created")
+	}
+}
+
+func TestVersionCanceled(t *testing.T) {
+	a, _ := newFakeAdapter(t, fakePreset(ParserPlainText, PromptViaStdin), map[string]string{"FAKECLI_MODE": "text"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := a.Version(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Version on canceled ctx = %v, want context.Canceled", err)
 	}
 }
 

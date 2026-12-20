@@ -150,7 +150,8 @@ func TestParseMediaRouteTarget(t *testing.T) {
 }
 
 func TestMediaValidation(t *testing.T) {
-	s := newTestService(t, Options{Redis: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})})
+	s := newTestService(t, Options{Redis: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"}), AllowCustomCommands: true})
+	sNoCustom := newTestService(t, Options{Redis: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})})
 
 	valid := `{
 		"providers": {
@@ -223,7 +224,10 @@ func TestMediaValidation(t *testing.T) {
 		}
 	}`
 	if err := s.Validate(KeyMedia, []byte(valid)); err != nil {
-		t.Fatalf("valid media config rejected: %v", err)
+		t.Fatalf("valid media config rejected with AllowCustomCommands=true: %v", err)
+	}
+	if err := sNoCustom.Validate(KeyMedia, []byte(valid)); err == nil || !hasPath(err, "mcpServers.1.transport") {
+		t.Fatalf("stdio MCP server must be rejected when AllowCustomCommands=false, got err=%v", err)
 	}
 
 	cases := []struct {
@@ -492,7 +496,7 @@ func TestValidateMediaSemanticDirect(t *testing.T) {
 		"providers": {"gemini": {"gcpProjectId": "BAD!", "gcpLocation": "x"}},
 		"storage": {"backend": "s3", "s3": {"endpoint": "", "bucket": "", "region": ""}},
 		"autopilot": {"dailyTime": "24:00", "lookbackDays": 3, "maxPostsPerDay": 15, "preferredMediaKind": "bad", "targetPlatforms": ["Invalid!"]}
-	}`), verr)
+	}`), semanticOptions{}, verr)
 	err := verr.orNil()
 	if err == nil {
 		t.Fatal("expected semantic validation error")
@@ -647,7 +651,7 @@ func TestMediaBrandStyleValidation(t *testing.T) {
 			"sampleCount": -1,
 			"topSamples": [{"id":"1","permalink":"ftp://example.com/p","likes":-1,"comments":-2}]
 		}
-	}`), verr)
+	}`), semanticOptions{}, verr)
 	err := verr.orNil()
 	if err == nil {
 		t.Fatal("expected semantic validation error for brandStyle")

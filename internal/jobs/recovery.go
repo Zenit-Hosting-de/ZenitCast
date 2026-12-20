@@ -129,11 +129,20 @@ func (c *Client) RecoverLost(ctx context.Context, minAge time.Duration) (int, er
 }
 
 // resubmit publishes a lost job again with its stored request.
-func (c *Client) resubmit(ctx context.Context, row domain.LLMJob, claimTTL time.Duration) (bool, error) {
+func (c *Client) resubmit(ctx context.Context, row domain.LLMJob, claimTTL time.Duration) (ok bool, err error) {
 	claimed, err := c.opts.Queue.ClaimResubmit(ctx, row.ID, claimTTL)
 	if err != nil || !claimed {
 		return false, err
 	}
+	defer func() {
+		if err != nil {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if rerr := c.opts.Queue.ReleaseResubmit(rctx, row.ID); rerr != nil {
+				c.log.Warn("release resubmit claim", "job", row.ID, "err", rerr)
+			}
+		}
+	}()
 	var req storedRequest
 	if err := json.Unmarshal(row.Request, &req); err != nil {
 		return false, fmt.Errorf("stored request: %w", err)

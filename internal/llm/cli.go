@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,22 +107,33 @@ func (a *CLIAdapter) buildArgs(prompt, model string) ([]string, []int, error) {
 	replaced := false
 	for _, arg := range inv.Args {
 		if inv.PromptVia == PromptViaArg && strings.Contains(arg, PromptPlaceholder) {
+			if arg == PromptPlaceholder && strings.HasPrefix(prompt, "-") {
+				return nil, nil, errors.New("llm: prompt must not start with '-' when passed via placeholder")
+			}
 			arg = strings.ReplaceAll(arg, PromptPlaceholder, prompt)
 			replaced = true
 			dataIdx = append(dataIdx, len(args))
 		}
 		args = append(args, arg)
 	}
+	appendModel := func() {
+		if model != "" && inv.ModelArg != "" {
+			if strings.Contains(inv.ModelArg, "{model}") {
+				args = append(args, strings.ReplaceAll(inv.ModelArg, "{model}", model))
+			} else {
+				args = append(args, inv.ModelArg, model)
+			}
+		}
+	}
 	if inv.PromptVia == PromptViaArg && !replaced {
+		appendModel()
+		if !slices.Contains(args, "--") {
+			args = append(args, "--")
+		}
 		dataIdx = append(dataIdx, len(args))
 		args = append(args, prompt)
-	}
-	if model != "" && inv.ModelArg != "" {
-		if strings.Contains(inv.ModelArg, "{model}") {
-			args = append(args, strings.ReplaceAll(inv.ModelArg, "{model}", model))
-		} else {
-			args = append(args, inv.ModelArg, model)
-		}
+	} else {
+		appendModel()
 	}
 	// Check assembled non-data argv so combinations such as
 	// ModelArg="--permission-mode" with model="bypassPermissions" are rejected
@@ -317,12 +329,17 @@ func (a *CLIAdapter) Version(ctx context.Context) (string, error) {
 	if len(argv) == 0 {
 		argv = []string{a.preset.Invoke.Command, "--version"}
 	}
+	if err := os.MkdirAll(CLIHomeDir(a.opts.DataDir), 0o700); err != nil {
+		return "", fmt.Errorf("llm: cli home: %w", err)
+	}
+	if err := os.MkdirAll(a.opts.SandboxRoot, 0o700); err != nil {
+		return "", fmt.Errorf("llm: sandbox root: %w", err)
+	}
 	sandbox, err := os.MkdirTemp(a.opts.SandboxRoot, "zc-version-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(sandbox)
-	_ = os.MkdirAll(CLIHomeDir(a.opts.DataDir), 0o700)
 	pr := RunProcess(ctx, ProcessSpec{
 		Argv:      argv,
 		Dir:       sandbox,
@@ -334,6 +351,12 @@ func (a *CLIAdapter) Version(ctx context.Context) (string, error) {
 	})
 	if pr.Err != nil {
 		return "", pr.Err
+	}
+	if pr.Canceled {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return "", context.Canceled
 	}
 	if pr.TimedOut {
 		return "", errors.New("llm: version command timed out")

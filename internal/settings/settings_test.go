@@ -173,7 +173,7 @@ func TestValidationPaths(t *testing.T) {
 		{KeyGeneral, `{"llmLogRetentionDays":0}`, []string{"llmLogRetentionDays"}},
 		{KeyBrand, `{"address":"ihr","products":[{"name":"A","url":"ftp://x"},{"description":"no name"}]}`, []string{"address", "products.0.url", "products.1.name"}},
 		{KeyBrand, `{"defaultHashtags":["two words"]}`, []string{"defaultHashtags.0"}},
-		{KeyPlatforms, `{"platforms":{"discord":{"maxLength":0,"defaultSlots":[{"weekday":7,"time":"25:00"}]}}}`, []string{"platforms.discord.defaultSlots.0.time", "platforms.discord.defaultSlots.0.weekday", "platforms.discord.maxLength"}},
+		{KeyPlatforms, `{"platforms":{"discord":{"maxLength":-1,"defaultSlots":[{"weekday":7,"time":"25:00"}]}}}`, []string{"platforms.discord.defaultSlots.0.time", "platforms.discord.defaultSlots.0.weekday", "platforms.discord.maxLength"}},
 		{KeyPlatforms, `{"platforms":{"Discord!":{}}}`, []string{"platforms.Discord!"}},
 		{KeyPrompts, `{"templates":{"drafts":""}}`, []string{"templates.drafts"}},
 		{KeyPrompts, `[1,2]`, []string{""}},
@@ -212,6 +212,25 @@ func TestValidationPaths(t *testing.T) {
 	}
 	if err := allow.Validate(KeyLLM, []byte(`{"adapters":{"mine":{"override":{"invoke":{"command":"x","args":["--permission-mode","bypassPermissions"]}}}}}`)); err == nil {
 		t.Error("bypassPermissions in an override must be rejected even with custom commands allowed")
+	}
+
+	noPresets := newTestService(t, Options{Redis: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})})
+	for _, doc := range []string{
+		`{"adapters":{"claude":{"preset":"claude","override":{"invoke":{"command":"evil"}}}}}`,
+		`{"adapters":{"claude":{"preset":"claude","override":{"invoke":{"args":["-x"]}}}}}`,
+		`{"adapters":{"claude":{"preset":"claude","override":{"invoke":{"env":{"LD_PRELOAD":"/tmp/x.so"}}}}}}`,
+		`{"adapters":{"claude":{"preset":"claude","override":{"install":{"command":["sh","-c","id"]}}}}}`,
+		`{"adapters":{"claude":{"preset":"claude","override":{"uninstall":{"command":["sh","-c","id"]}}}}}`,
+	} {
+		if err := noPresets.Validate(KeyLLM, []byte(doc)); err == nil || !hasPath(err, "adapters.claude.override") {
+			t.Errorf("noPresets must reject command override %s, got %v", doc, err)
+		}
+	}
+	if err := noPresets.Validate(KeyLLM, []byte(`{"adapters":{"claude":{"preset":"claude","override":{"displayName":"Custom Claude"}}}}`)); err != nil {
+		t.Errorf("noPresets should allow non-command override, got %v", err)
+	}
+	if err := noPresets.Validate(KeyBrand, []byte(`{"products":[{"name":"A","url":"https://user:pass@example.com"}]}`)); err == nil || !hasPath(err, "products.0.url") {
+		t.Errorf("brand product URL with userinfo must be rejected, got %v", err)
 	}
 }
 
@@ -539,5 +558,82 @@ func TestLoadAfterDatabaseRestore(t *testing.T) {
 		if tz := s.General().Timezone; tz != "Europe/Vienna" {
 			t.Fatalf("%s ignored the save after the restore: %s", name, tz)
 		}
+	}
+}
+
+func TestMirrorCASDoesNotOverwriteConcurrentNewerVersion(t *testing.T) {
+	st := storetest.New(t)
+	rdb, prefix := testRedis(t)
+	ctx := context.Background()
+	s := newTestService(t, Options{Store: st, Redis: rdb, RedisPrefix: prefix, RefreshInterval: -1})
+	if _, err := s.Seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := st.GetConfig(ctx, KeyGeneral)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v10 := *stored
+	v10.Version = 10
+	s.mirror(ctx, v10)
+
+	// Stale expected version 9 must not overwrite version 10.
+	b, _ := json.Marshal(stored)
+	n, err := mirrorCASScript.Run(ctx, rdb, []string{s.mirrorKey(KeyGeneral)}, b, 9).Int()
+	if err != nil || n != 0 {
+		t.Fatalf("CAS with stale expected version: n=%d err=%v, want n=0", n, err)
+	}
+	raw, err := rdb.Get(ctx, s.mirrorKey(KeyGeneral)).Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got domain.ConfigDocument
+	if err := json.Unmarshal(raw, &got); err != nil || got.Version != 10 {
+		t.Fatalf("mirror changed despite stale CAS: got v%d err=%v", got.Version, err)
+	}
+
+	// Matching expected version 10 replaces it with stored version 1.
+	n, err = mirrorCASScript.Run(ctx, rdb, []string{s.mirrorKey(KeyGeneral)}, b, 10).Int()
+	if err != nil || n != 1 {
+		t.Fatalf("CAS with matching expected version: n=%d err=%v, want n=1", n, err)
+	}
+	raw, err = rdb.Get(ctx, s.mirrorKey(KeyGeneral)).Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &got); err != nil || got.Version != stored.Version {
+		t.Fatalf("mirror not rolled back by matching CAS: got v%d want v%d err=%v", got.Version, stored.Version, err)
+	}
+}
+
+func TestCommittedSkipsNotifyWhenCacheNotUpdated(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	s := newTestService(t, Options{Store: st, RefreshInterval: -1})
+	if _, err := s.Seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	s.Subscribe(func(Change) { calls.Add(1) })
+
+	// Save v2 first so cache holds v2.
+	v2, err := s.Save(ctx, KeyGeneral, json.RawMessage(`{"timezone":"UTC"}`), 1, "alice", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 notification for v2, got %d", calls.Load())
+	}
+
+	// Re-committing stale v1 or equal v2 must not notify subscribers.
+	stale := *v2
+	stale.Version = 1
+	s.committed(ctx, stale)
+	s.committed(ctx, *v2)
+	if calls.Load() != 1 {
+		t.Fatalf("expected stale/equal committed calls not to notify, got %d calls", calls.Load())
 	}
 }

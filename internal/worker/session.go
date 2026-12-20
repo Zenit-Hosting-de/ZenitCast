@@ -4,15 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
-
-	"github.com/creack/pty"
 
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/domain"
 	"github.com/Zenit-Hosting-de/ZenitCast/internal/jobs"
@@ -23,15 +18,12 @@ import (
 type session struct {
 	id     string
 	kind   jobs.SessionKind
+	ctx    context.Context
 	cancel context.CancelFunc
 
 	mu    sync.Mutex
 	stdin chan string // input lines for the PTY writer of login sessions, nil otherwise
 }
-
-// inputQueue is how many input lines a login session buffers while its
-// CLI does not read the terminal.
-const inputQueue = 64
 
 // inputDroppedMessage is written to the session output when an input line
 // could not be queued (the program does not read its terminal, or the
@@ -149,10 +141,49 @@ func (w *Worker) endOrphanedSessions(ctx context.Context) {
 	}
 }
 
+// reserveSession synchronously registers a session placeholder before
+// spawning the session goroutine so immediate CmdCancel/CmdInput commands see
+// it. Returns nil when a session with id is already registered.
+func (w *Worker) reserveSession(ctx context.Context, id string, kind jobs.SessionKind) *session {
+	baseCtx, cancel := context.WithCancel(ctx)
+	s := &session{id: id, kind: kind, ctx: baseCtx, cancel: cancel}
+	w.sessMu.Lock()
+	if _, dup := w.sessions[id]; dup {
+		w.sessMu.Unlock()
+		cancel()
+		return nil
+	}
+	w.sessions[id] = s
+	w.sessMu.Unlock()
+	return s
+}
+
+func (w *Worker) releaseSession(ctx context.Context, id string, s *session) {
+	s.cancel()
+	w.sessMu.Lock()
+	if w.sessions[id] == s {
+		delete(w.sessions, id)
+	}
+	w.sessMu.Unlock()
+	_ = w.q.RemoveRunningSession(context.WithoutCancel(ctx), id)
+}
+
 // runSession runs an install, uninstall or login session to completion.
 func (w *Worker) runSession(ctx context.Context, cmd jobs.Command) {
+	w.runSessionWith(ctx, cmd, nil)
+}
+
+// runSessionWith runs an install, uninstall or login session, optionally
+// taking ownership of a placeholder session registered by reserveSession.
+func (w *Worker) runSessionWith(ctx context.Context, cmd jobs.Command, s *session) {
 	id := cmd.SessionID
+	cleanup := func() {
+		if s != nil {
+			w.releaseSession(ctx, id, s)
+		}
+	}
 	if id == "" || !cmd.Kind.Valid() {
+		cleanup()
 		w.log.Warn("invalid session command", "session", id, "kind", cmd.Kind)
 		w.sessionError(ctx, id, "Ungültiger Sitzungsbefehl.")
 		return
@@ -160,11 +191,13 @@ func (w *Worker) runSession(ctx context.Context, cmd jobs.Command) {
 	log := w.log.With("session", id, "kind", cmd.Kind, "adapter", cmd.Adapter, "actor", cmd.Actor)
 	ac, ok := w.opts.Config().Adapters[cmd.Adapter]
 	if !ok {
+		cleanup()
 		w.sessionError(ctx, id, fmt.Sprintf("Unbekannter Adapter %q.", cmd.Adapter))
 		return
 	}
 	p, err := w.resolve(cmd.Adapter, ac)
 	if err != nil {
+		cleanup()
 		w.sessionError(ctx, id, "Preset kann nicht geladen werden: "+err.Error())
 		return
 	}
@@ -180,33 +213,28 @@ func (w *Worker) runSession(ctx context.Context, cmd jobs.Command) {
 		argv, timeout = p.Login.Command, w.opts.LoginTimeout
 	}
 	if len(argv) == 0 {
+		cleanup()
 		w.sessionError(ctx, id, fmt.Sprintf("Das Preset %q hat keinen %s-Befehl.", p.ID, cmd.Kind))
 		return
 	}
 	if err := llm.CheckCommand(argv); err != nil {
+		cleanup()
 		w.sessionError(ctx, id, "Befehl abgelehnt: "+err.Error())
 		return
 	}
 
-	sctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	s := &session{id: id, kind: cmd.Kind, cancel: cancel}
-	w.sessMu.Lock()
-	if _, dup := w.sessions[id]; dup {
-		w.sessMu.Unlock()
-		return
+	if s == nil {
+		s = w.reserveSession(ctx, id, cmd.Kind)
+		if s == nil {
+			return
+		}
 	}
-	w.sessions[id] = s
-	w.sessMu.Unlock()
+	defer cleanup()
+	sctx, cancel := context.WithTimeout(s.ctx, timeout)
+	defer cancel()
 	if err := w.q.AddRunningSession(ctx, id); err != nil {
 		log.Warn("record running session", "err", err)
 	}
-	defer func() {
-		w.sessMu.Lock()
-		delete(w.sessions, id)
-		w.sessMu.Unlock()
-		_ = w.q.RemoveRunningSession(context.WithoutCancel(ctx), id)
-	}()
 
 	// Output must still be written after the session context ended.
 	out := &sessionOutput{ctx: context.WithoutCancel(ctx), w: w, id: id}
@@ -246,122 +274,6 @@ func (w *Worker) runSession(ctx context.Context, cmd jobs.Command) {
 		}
 	}
 	_ = w.q.AppendSessionEvent(context.WithoutCancel(ctx), id, jobs.SessionEvent{Type: jobs.EventExit, Code: code})
-}
-
-// runStreaming runs argv in its own process group with output (stdout and
-// stderr merged) streamed to out. On ctx end the group gets SIGTERM, then
-// SIGKILL after 5 seconds.
-func runStreaming(ctx context.Context, argv, env []string, dir string, out io.Writer) (int, error) {
-	path, err := llm.LookPath(argv[0], envLookup(env, "PATH"))
-	if err != nil {
-		return -1, fmt.Errorf("%s: %w", argv[0], err)
-	}
-	c := exec.CommandContext(ctx, path, argv[1:]...)
-	c.Args[0] = argv[0]
-	c.Env, c.Dir = env, dir
-	c.Stdout, c.Stderr = out, out
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGTERM) }
-	c.WaitDelay = 5 * time.Second
-	if err := c.Start(); err != nil {
-		return -1, err
-	}
-	err = c.Wait()
-	_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
-	return exitCode(c.ProcessState, err), nil
-}
-
-// runPTY runs argv in a pseudo terminal; input lines go to the terminal.
-func (w *Worker) runPTY(ctx context.Context, s *session, argv, env []string, out io.Writer) (int, error) {
-	path, err := llm.LookPath(argv[0], envLookup(env, "PATH"))
-	if err != nil {
-		return -1, fmt.Errorf("%s: %w", argv[0], err)
-	}
-	c := exec.Command(path, argv[1:]...)
-	c.Args[0] = argv[0]
-	c.Env, c.Dir = env, llm.CLIHomeDir(w.opts.DataDir)
-	tty, err := pty.StartWithSize(c, &pty.Winsize{Rows: 40, Cols: 120})
-	if err != nil {
-		return -1, err
-	}
-	ptmx, err := pollable(tty)
-	if err != nil {
-		_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
-		_ = c.Wait()
-		return -1, err
-	}
-	defer ptmx.Close()
-
-	// Input is written by its own goroutine: a write blocks while the CLI
-	// does not read its terminal, and only closing ptmx ends it then.
-	in := make(chan string, inputQueue)
-	writeDone := make(chan struct{})
-	go func() {
-		defer close(writeDone)
-		for text := range in {
-			if _, err := io.WriteString(ptmx, text); err != nil {
-				return
-			}
-		}
-	}()
-	s.mu.Lock()
-	s.stdin = in
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.stdin = nil
-		close(in)
-		s.mu.Unlock()
-		_ = ptmx.Close()
-		<-writeDone
-	}()
-
-	readDone := make(chan struct{})
-	go func() {
-		defer close(readDone)
-		_, _ = io.Copy(out, ptmx) // ends with EIO when the process exits
-	}()
-	waitDone := make(chan error, 1)
-	go func() { waitDone <- c.Wait() }()
-
-	pid := c.Process.Pid // session leader = process group leader (Setsid)
-	var werr error
-	select {
-	case werr = <-waitDone:
-	case <-ctx.Done():
-		_ = syscall.Kill(-pid, syscall.SIGTERM)
-		select {
-		case werr = <-waitDone:
-		case <-time.After(3 * time.Second):
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			werr = <-waitDone
-		}
-	}
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	select {
-	case <-readDone:
-	case <-time.After(2 * time.Second):
-		_ = ptmx.Close()
-		<-readDone
-	}
-	return exitCode(c.ProcessState, werr), nil
-}
-
-// pollable returns the PTY master as a non-blocking file on Go's poller
-// and closes f. Close then ends pending reads and writes; on the blocking
-// file creack/pty returns, a write the CLI never reads stays blocked.
-func pollable(f *os.File) (*os.File, error) {
-	defer f.Close()
-	fd, err := syscall.Dup(int(f.Fd()))
-	if err != nil {
-		return nil, err
-	}
-	syscall.CloseOnExec(fd)
-	if err := syscall.SetNonblock(fd, true); err != nil {
-		_ = syscall.Close(fd)
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), f.Name()), nil
 }
 
 func exitCode(ps *os.ProcessState, err error) int {

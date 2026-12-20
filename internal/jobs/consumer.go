@@ -21,6 +21,11 @@ import (
 // consumer's context ends.
 const handlerTimeout = 2 * time.Minute
 
+const (
+	ackTimeout                = 5 * time.Second
+	maxPoisonResultDeliveries = 3
+)
+
 // Handler processes the result of a finished job (DONE or FAILED). It runs
 // after the job status, the result and the call records were committed.
 // The job is marked handled (llm_job.handled_at) only after the handler
@@ -76,10 +81,15 @@ func (rc *ResultConsumer) Run(ctx context.Context) error {
 		return err
 	}
 	lastReclaim := time.Time{}
+	reclaimCursor := "0-0"
 	for ctx.Err() == nil {
 		if time.Since(lastReclaim) > 30*time.Second {
 			lastReclaim = time.Now()
-			if ds, err := rc.q.ReclaimMessages(ctx, rc.consumer, time.Minute, 50); err == nil {
+			if ds, next, err := rc.q.ReclaimMessagesFrom(ctx, rc.consumer, time.Minute, reclaimCursor, 50); err == nil {
+				if next == "" {
+					next = "0-0"
+				}
+				reclaimCursor = next
 				rc.process(ctx, ds)
 			}
 		}
@@ -99,12 +109,23 @@ func (rc *ResultConsumer) Run(ctx context.Context) error {
 
 func (rc *ResultConsumer) process(ctx context.Context, ds []MessageDelivery) {
 	for _, d := range ds {
+		if ctx.Err() != nil {
+			return
+		}
 		if d.Err != nil {
 			rc.log.Error("drop malformed result message", "id", d.StreamID, "err", d.Err)
-			_ = rc.q.AckMessage(ctx, d.StreamID)
+			rc.ackMessageDetached(ctx, d.StreamID)
 			continue
 		}
 		if err := rc.Handle(ctx, d.Message); err != nil {
+			// Drop poison KindResult messages without Result after max delivery attempts.
+			if d.Message.Kind == KindResult && d.Message.Result == nil {
+				if n, derr := rc.q.MessageDeliveries(ctx, d.StreamID); derr == nil && n >= maxPoisonResultDeliveries {
+					rc.log.Error("drop poison result message without result", "id", d.StreamID, "job", d.Message.JobID, "deliveries", n)
+					rc.ackMessageDetached(ctx, d.StreamID)
+					continue
+				}
+			}
 			// Left pending; reclaimed and retried later.
 			if errors.Is(err, errHandlerBusy) {
 				rc.log.Info("result handler runs elsewhere, message left pending", "job", d.Message.JobID)
@@ -113,9 +134,15 @@ func (rc *ResultConsumer) process(ctx context.Context, ds []MessageDelivery) {
 			}
 			continue
 		}
-		if err := rc.q.AckMessage(ctx, d.StreamID); err != nil {
-			rc.log.Warn("ack result message", "err", err)
-		}
+		rc.ackMessageDetached(ctx, d.StreamID)
+	}
+}
+
+func (rc *ResultConsumer) ackMessageDetached(ctx context.Context, streamID string) {
+	ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ackTimeout)
+	defer cancel()
+	if err := rc.q.AckMessage(ackCtx, streamID); err != nil {
+		rc.log.Warn("ack result message", "err", err)
 	}
 }
 
@@ -303,6 +330,11 @@ func (rc *ResultConsumer) runHandler(ctx context.Context, h Handler, job domain.
 			return false
 		}
 		sleepCtx(ctx, backoff)
+		if ctx.Err() != nil {
+			rc.log.Warn("job handler retry interrupted during shutdown, retried on redelivery", "job", job.ID, "task", job.Task,
+				"attempts", i, "err", err)
+			return false
+		}
 		backoff *= 2
 	}
 }

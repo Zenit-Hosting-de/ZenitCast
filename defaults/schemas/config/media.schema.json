@@ -113,6 +113,16 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "transport"],
+      "allOf": [
+        {
+          "if": { "properties": { "transport": { "enum": ["streamable-http", "sse"] } }, "required": ["transport"] },
+          "then": { "required": ["url"] }
+        },
+        {
+          "if": { "properties": { "transport": { "const": "stdio" } }, "required": ["transport"] },
+          "then": { "required": ["command"] }
+        }
+      ],
       "properties": {
         "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
         "name": { "type": "string", "maxLength": 200 },
@@ -148,7 +158,7 @@
         "aspectRatioArg": { "type": "string", "maxLength": 128 },
         "durationArg": { "type": "string", "maxLength": 128 },
         "voiceArg": { "type": "string", "maxLength": 128 },
-        "extraArgs": { "type": "object" }
+        "extraArgs": { "type": "object", "maxProperties": 32 }
       }
     },
     "routeList": {
@@ -189,7 +199,7 @@
         "signatureHashtags": {
           "type": ["array", "null"],
           "maxItems": 30,
-          "items": { "type": "string", "maxLength": 100 }
+          "items": { "type": "string", "maxLength": 100, "pattern": "^#?[\\p{L}\\p{N}_]+$" }
         },
         "doRules": {
           "type": ["array", "null"],
@@ -206,7 +216,7 @@
           "maxItems": 12,
           "items": { "$ref": "#/$defs/brandStyleSample" }
         },
-        "importedAt": { "type": "string", "maxLength": 64 }
+        "importedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       }
     },
     "brandStyleSample": {
@@ -219,7 +229,7 @@
         "captionPreview": { "type": "string", "maxLength": 1000 },
         "likes": { "type": "integer", "minimum": 0 },
         "comments": { "type": "integer", "minimum": 0 },
-        "timestamp": { "type": "string", "maxLength": 64 }
+        "timestamp": { "type": "string", "format": "date-time", "maxLength": 64 }
       }
     }
   }

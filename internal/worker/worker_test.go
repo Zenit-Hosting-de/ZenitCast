@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -35,6 +36,12 @@ func TestANSIStripper(t *testing.T) {
 	want := "grün\nLink ok\n50%\nfertig"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
+	}
+	// Flush resets an incomplete escape sequence so subsequent text is kept.
+	s.Strip([]byte("\x1b[31"))
+	_ = s.Flush()
+	if got := s.Strip([]byte("visible")); got != "visible" {
+		t.Fatalf("after Flush got %q, want %q", got, "visible")
 	}
 }
 
@@ -77,6 +84,9 @@ func zipArchive(t *testing.T, names ...string) []byte {
 }
 
 func TestImportArchive(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-only test")
+	}
 	dataDir := t.TempDir()
 	home := filepath.Join(dataDir, "cli-home")
 	target := filepath.Join(home, ".claude")
@@ -216,6 +226,9 @@ func TestImportArchiveDropsCommandConfig(t *testing.T) {
 }
 
 func TestImportArchiveIntoHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-only test")
+	}
 	dataDir := t.TempDir()
 	home := filepath.Join(dataDir, "cli-home")
 	if err := os.MkdirAll(filepath.Join(home, ".local", "bin"), 0o700); err != nil {
@@ -545,6 +558,9 @@ func TestWorkerFailsJobAfterMaxDeliveries(t *testing.T) {
 // installer keeps below ~/.local/share/claude/versions, unless
 // AllowCommandConfig is set.
 func TestImportArchiveMergeKeepsPrograms(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-only test")
+	}
 	for _, allow := range []bool{false, true} {
 		dataDir := t.TempDir()
 		home := filepath.Join(dataDir, "cli-home")
@@ -583,6 +599,56 @@ func TestImportArchiveMergeKeepsPrograms(t *testing.T) {
 		if fi, err := os.Stat(filepath.Join(home, ".gemini", "run.sh")); err != nil || fi.Mode().Perm()&0o111 != 0 {
 			t.Errorf("merged file mode: %v %v", fi, err)
 		}
+	}
+}
+
+func TestImportArchiveCaseInsensitiveAndTarBomb(t *testing.T) {
+	dataDir := t.TempDir()
+	// Mixed-case paths must also be blocked.
+	upperBin := tarGz(t, tar.Header{Name: ".LOCAL/BIN/agy", Typeflag: tar.TypeReg})
+	if err := ImportArchive(dataDir, "agy", "", upperBin, ArchiveLimits{}); !errors.Is(err, ErrUnsafeArchive) {
+		t.Errorf("uppercase .LOCAL/BIN entry: err=%v, want ErrUnsafeArchive", err)
+	}
+	upperNM := tarGz(t, tar.Header{Name: ".npm-global/lib/NODE_MODULES/x/index.js", Typeflag: tar.TypeReg})
+	if err := ImportArchive(dataDir, "agy", "", upperNM, ArchiveLimits{}); !errors.Is(err, ErrUnsafeArchive) {
+		t.Errorf("uppercase NODE_MODULES entry: err=%v, want ErrUnsafeArchive", err)
+	}
+	if !isCommandConfig(".CLAUDE/SETTINGS.JSON") {
+		t.Errorf("uppercase command config path was not detected")
+	}
+	if !isCommandConfig(".CLAUDE/SETTINGS.JSON.") || !isCommandConfig(".claude /settings.json ") {
+		t.Errorf("trailing dot/space command config path was not detected")
+	}
+	// NTFS ADS colon and trailing dot/space path components must be rejected.
+	for _, bad := range []string{
+		".claude/settings.json::$DATA",
+		"foo:bar",
+		".claude./settings.json",
+		".claude/settings.json ",
+		".claude/settings.json.",
+	} {
+		arch := tarGz(t, tar.Header{Name: bad, Typeflag: tar.TypeReg})
+		if err := ImportArchive(dataDir, "agy", "", arch, ArchiveLimits{}); !errors.Is(err, ErrUnsafeArchive) {
+			t.Errorf("unsafe name %q: err=%v, want ErrUnsafeArchive", bad, err)
+		}
+	}
+	// Gzip bomb of tar pax header data exceeding MaxBytes + overhead is rejected.
+	var bomb bytes.Buffer
+	gz := gzip.NewWriter(&bomb)
+	tw := tar.NewWriter(gz)
+	chunk := strings.Repeat("a", 700<<10)
+	for range 2 {
+		if err := tw.WriteHeader(&tar.Header{
+			Typeflag:   tar.TypeXGlobalHeader,
+			PAXRecords: map[string]string{"comment": chunk},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	if err := ImportArchive(dataDir, "agy", "", bomb.Bytes(), ArchiveLimits{MaxBytes: 1024, MaxFiles: 10}); !errors.Is(err, ErrUnsafeArchive) {
+		t.Errorf("decompressed tar bomb: err=%v, want ErrUnsafeArchive", err)
 	}
 }
 
@@ -699,5 +765,14 @@ func TestWorkerSecretVersioningAndOmission(t *testing.T) {
 	e.w.Execute(ctx, jNew)
 	if got := e.w.getEnv("ok"); got != nil {
 		t.Fatalf("stale job resurrected revoked env: %v", got)
+	}
+
+	// Zero-timestamp update must not overwrite or resurrect a timestamped entry.
+	e.w.setEnv("ok", map[string]string{"TOK": "zero"})
+	if got := e.w.getEnv("ok"); got != nil {
+		t.Fatalf("zero-timestamp update overwrote timestamped revocation: %v", got)
+	}
+	if !e.w.isEnvStale("ok", time.Time{}) {
+		t.Fatal("expected zero timestamp to be stale when timestamped entry exists")
 	}
 }

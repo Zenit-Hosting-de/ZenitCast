@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +143,9 @@ func TestRunSessionRejectsUnusableCommands(t *testing.T) {
 }
 
 func TestRunSessionOutcomes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-only test")
+	}
 	presets := []llm.Preset{
 		sessionPreset("fail", []string{"sh", "-c", `printf '\033[1mbaue\033[0m\n'; echo kaputt >&2; exit 4`}, []string{"sh", "-c", "exit 2"}, nil),
 		sessionPreset("ok", []string{"true"}, []string{"sh", "-c", "echo entfernt"}, nil),
@@ -239,6 +243,9 @@ func waitOutput(t *testing.T, q *jobs.Queue, id, want string) {
 // A redelivered session command for a session that is still running must
 // not start the command a second time.
 func TestRunSessionIgnoresDuplicateSessionID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-only test")
+	}
 	w, q := newIdleWorker(t,
 		[]llm.Preset{sessionPreset("slow", []string{"sh", "-c", "echo start; sleep 30"}, []string{"true"}, nil)},
 		map[string]llm.AdapterConfig{"slow": {Preset: "slow", Enabled: true}}, nil)
@@ -381,6 +388,39 @@ func TestProbeReportsPauseDisabledAndConcurrentProbe(t *testing.T) {
 	if probed || !stillProbing {
 		t.Fatalf("rejected probe changed the probe state: lastProbe set=%v probing=%v", probed, stillProbing)
 	}
+
+	// Unknown adapter fails before probing and must not record lastProbe.
+	if _, err := w.Probe(ctx, "does-not-exist"); err == nil {
+		t.Fatal("expected error probing unknown adapter")
+	}
+	w.probeMu.Lock()
+	_, unknownRecorded := w.lastProbe["does-not-exist"]
+	w.probeMu.Unlock()
+	if unknownRecorded {
+		t.Fatal("failed unknown-adapter probe recorded lastProbe")
+	}
+}
+
+func TestReserveSessionVisibleBeforeGoroutineStarts(t *testing.T) {
+	w, q := newIdleWorker(t,
+		[]llm.Preset{sessionPreset("p", []string{"true"}, []string{"true"}, nil)},
+		map[string]llm.AdapterConfig{"a": {Preset: "p", Enabled: true}}, nil)
+	ctx := context.Background()
+	s := w.reserveSession(ctx, "s-pre", jobs.SessionInstall)
+	if s == nil {
+		t.Fatal("reserveSession returned nil")
+	}
+	// Duplicate reservation must be rejected.
+	if dup := w.reserveSession(ctx, "s-pre", jobs.SessionInstall); dup != nil {
+		t.Fatal("duplicate reserveSession succeeded")
+	}
+	// Cancel dispatched immediately reaches the reserved placeholder.
+	w.dispatch(ctx, jobs.Command{Type: jobs.CmdCancel, SessionID: "s-pre"})
+	if s.ctx.Err() == nil {
+		t.Fatal("placeholder session context was not canceled")
+	}
+	w.releaseSession(ctx, "s-pre", s)
+	assertNoRunningSession(t, w, q, "s-pre")
 }
 
 func TestProbeDueRespectsInterval(t *testing.T) {
@@ -420,6 +460,9 @@ func TestProbeDueRespectsInterval(t *testing.T) {
 }
 
 func TestExitCode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-only test")
+	}
 	run := func(args ...string) (*os.ProcessState, error) {
 		c := exec.Command(args[0], args[1:]...)
 		err := c.Run()
