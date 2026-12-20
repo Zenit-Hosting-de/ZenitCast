@@ -104,3 +104,12 @@ func (s *Store) HasScheduledAutopilotRunOnDate(ctx context.Context, runDate stri
 	)`, runDate).Scan(&ok)
 	return ok, err
 }
+
+// CountCompletedAutopilotRunsOnDate returns the number of completed autopilot
+// runs recorded for the given YYYY-MM-DD run date.
+func (s *Store) CountCompletedAutopilotRunsOnDate(ctx context.Context, runDate string) (int, error) {
+	var count int
+	err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM autopilot_run
+		WHERE run_date = $1 AND status = 'completed'`, runDate).Scan(&count)
+	return count, err
+}

@@ -240,3 +240,39 @@ func TestMetricsAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestSecureCookiesCaseInsensitive(t *testing.T) {
+	for _, u := range []string{"https://cast.example.org", "HTTPS://cast.example.org", "HtTpS://cast.example.org"} {
+		m := appEnv()
+		m[VarPublicURL] = u
+		c, err := LoadFrom(MapSource(m))
+		if err != nil {
+			t.Fatalf("%q: unexpected error: %v", u, err)
+		}
+		if !c.SecureCookies() {
+			t.Errorf("%q: expected SecureCookies() to be true", u)
+		}
+	}
+	for _, u := range []string{"http://cast.example.org", "HTTP://cast.example.org"} {
+		if (&Config{PublicURL: u}).SecureCookies() {
+			t.Errorf("%q: expected SecureCookies() to be false", u)
+		}
+	}
+}
+
+func TestFileVariantsTrimWhitespace(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "gh")
+	if err := os.WriteFile(p, []byte("  \t ghp_trimmed \r\n "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := appEnv()
+	m[VarGitHubToken+FileSuffix] = p
+	c, err := LoadFrom(MapSource(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.GitHubToken != "ghp_trimmed" {
+		t.Fatalf("GitHubToken = %q, want %q", c.GitHubToken, "ghp_trimmed")
+	}
+}

@@ -269,8 +269,11 @@ func (s *Store) CampaignReportPage(ctx context.Context, campaignID uuid.UUID, li
 		WHERE po.campaign_id = $1 AND p.status = 'PUBLISHED'`
 
 	rows, err := s.db.Query(ctx, `SELECT p.platform, count(*),
-		COALESCE(sum(m.likes), 0)::bigint, COALESCE(sum(m.shares), 0)::bigint, COALESCE(sum(m.comments), 0)::bigint,
-		COALESCE(sum(m.impressions), 0)::bigint, COALESCE(sum(m.clicks), 0)::bigint,
+		LEAST(GREATEST(COALESCE(sum(m.likes), 0), -9223372036854775808), 9223372036854775807)::bigint,
+		LEAST(GREATEST(COALESCE(sum(m.shares), 0), -9223372036854775808), 9223372036854775807)::bigint,
+		LEAST(GREATEST(COALESCE(sum(m.comments), 0), -9223372036854775808), 9223372036854775807)::bigint,
+		LEAST(GREATEST(COALESCE(sum(m.impressions), 0), -9223372036854775808), 9223372036854775807)::bigint,
+		LEAST(GREATEST(COALESCE(sum(m.clicks), 0), -9223372036854775808), 9223372036854775807)::bigint,
 		COALESCE(array_agg(DISTINCT `+impressionMetricExpr+`)
 			FILTER (WHERE m.impressions IS NOT NULL AND `+impressionMetricExpr+` IS NOT NULL), '{}')`+base+`
 		GROUP BY p.platform ORDER BY p.platform`, campaignID)
@@ -347,7 +350,7 @@ func (s *Store) DashboardCounts(ctx context.Context, now time.Time) (DashboardCo
 		(SELECT count(*) FROM schedule_entry WHERE status = 'FAILED'),
 		(SELECT count(*) FROM publication WHERE status = 'PUBLISHED' AND published_at >= $1 AND published_at <= $2),
 		(SELECT count(*) FROM llm_job WHERE status IN ('QUEUED', 'RUNNING')),
-		(SELECT count(*) FROM llm_job WHERE status = 'FAILED' AND created_at >= $1)`, weekAgo, now).Scan(
+		(SELECT count(*) FROM llm_job WHERE status = 'FAILED' AND created_at >= $1 AND created_at <= $2)`, weekAgo, now).Scan(
 		&c.PendingReview, &c.NewIdeas, &c.Scheduled, &c.Failed, &c.FailedEntries, &c.PublishedLastWeek,
 		&c.RunningJobs, &c.FailedJobs)
 	return c, err

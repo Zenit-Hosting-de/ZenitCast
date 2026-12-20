@@ -103,13 +103,18 @@ func (s *Store) ListDueSources(ctx context.Context, now time.Time) ([]domain.Sou
 }
 
 // UpdateSource writes all user-editable fields (everything except cursor,
-// last_polled_at and last_error).
+// last_polled_at and last_error). A zero or negative PollInterval keeps the
+// stored poll_interval.
 func (s *Store) UpdateSource(ctx context.Context, x *domain.Source) error {
+	var iv any
+	if x.PollInterval > 0 {
+		iv = durationParam(x.PollInterval)
+	}
 	return execOne(ctx, s.db, `
-		UPDATE source SET type = $2, name = $3, config = $4, enabled = $5, poll_interval = $6,
+		UPDATE source SET type = $2, name = $3, config = $4, enabled = $5, poll_interval = COALESCE($6, poll_interval),
 			auto_generate_ideas = $7, auto_approve = $8, default_campaign_id = $9, target_platforms = $10
 		WHERE id = $1`,
-		x.ID, x.Type, x.Name, jsonParamDef(x.Config, "{}"), x.Enabled, durationParam(x.PollInterval),
+		x.ID, x.Type, x.Name, jsonParamDef(x.Config, "{}"), x.Enabled, iv,
 		x.AutoGenerateIdeas, x.AutoApprove, x.DefaultCampaignID, strSlice(x.TargetPlatforms))
 }
 
@@ -293,6 +298,9 @@ func (s *Store) GetCampaign(ctx context.Context, id uuid.UUID) (*domain.Campaign
 // generation) meanwhile, so a slug check and update in the same transaction
 // cannot race with new drafts. Only useful inside WithTx.
 func (s *Store) GetCampaignForUpdate(ctx context.Context, id uuid.UUID) (*domain.Campaign, error) {
+	if !s.inTx {
+		return nil, errors.New("store: GetCampaignForUpdate outside a transaction")
+	}
 	return scanCampaign(s.db.QueryRow(ctx, `SELECT `+campaignCols+` FROM campaign WHERE id = $1 FOR UPDATE`, id))
 }
 
@@ -300,6 +308,9 @@ func (s *Store) GetCampaignForUpdate(ctx context.Context, id uuid.UUID) (*domain
 // surrounding transaction ends, so it cannot be deleted meanwhile. Only
 // useful inside WithTx; returns ErrNotFound when the campaign is gone.
 func (s *Store) LockCampaignKey(ctx context.Context, id uuid.UUID) error {
+	if !s.inTx {
+		return errors.New("store: LockCampaignKey outside a transaction")
+	}
 	var got uuid.UUID
 	return mapErr(s.db.QueryRow(ctx, `SELECT id FROM campaign WHERE id = $1 FOR KEY SHARE`, id).Scan(&got))
 }

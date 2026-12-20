@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -32,7 +33,7 @@ func isLowerHex(s string) bool {
 // short-lived public media URL using the keyring's current domain-separated
 // media signing key.
 func (k *Keyring) SignMediaToken(assetID, format string, exp time.Time) string {
-	if k == nil || len(k.current.mediaSignKey) == 0 {
+	if k == nil || len(k.current.mediaSignKey) == 0 || strings.ContainsRune(assetID, ':') || strings.ContainsRune(format, ':') {
 		return ""
 	}
 	payload := mediaTokenPayload(assetID, format, exp.Unix())
@@ -41,10 +42,13 @@ func (k *Keyring) SignMediaToken(assetID, format string, exp time.Time) string {
 
 // VerifyMediaToken checks sig against the keyring's current key (and old key
 // during rotation) in constant time. It rejects empty inputs, a nil keyring,
-// non-lowercase or malformed hex signatures, and expired tokens
-// (expUnix <= now.Unix()).
+// non-lowercase or malformed hex signatures, delimiter characters in assetID
+// or format, and expired tokens (expUnix <= now.Unix()).
 func (k *Keyring) VerifyMediaToken(assetID, format string, expUnix int64, sig string, now time.Time) bool {
 	if k == nil || assetID == "" || format == "" || sig == "" {
+		return false
+	}
+	if strings.ContainsRune(assetID, ':') || strings.ContainsRune(format, ':') {
 		return false
 	}
 	if expUnix <= now.Unix() {

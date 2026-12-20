@@ -156,8 +156,16 @@ func TestArgon2ConcurrencyIsCapped(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Occupy every slot; a further verification must wait.
+	taken := 0
+	release := func() {
+		for ; taken > 0; taken-- {
+			<-argonSlots
+		}
+	}
+	defer release()
 	for i := 0; i < cap(argonSlots); i++ {
 		argonSlots <- struct{}{}
+		taken++
 	}
 	done := make(chan bool, 1)
 	go func() { done <- VerifyPassword("pw", h) }()
@@ -166,9 +174,7 @@ func TestArgon2ConcurrencyIsCapped(t *testing.T) {
 		t.Fatal("argon2 ran although all slots were taken")
 	case <-time.After(100 * time.Millisecond):
 	}
-	for i := 0; i < cap(argonSlots); i++ {
-		<-argonSlots
-	}
+	release()
 	select {
 	case ok := <-done:
 		if !ok {
@@ -235,13 +241,19 @@ func TestLoginBusyHashingAnswersRateLimited(t *testing.T) {
 	argonWait = 20 * time.Millisecond
 	t.Cleanup(func() { argonWait = old })
 	// Occupy every slot.
+	taken := 0
+	release := func() {
+		for ; taken > 0; taken-- {
+			<-argonSlots
+		}
+	}
+	defer release()
 	for i := 0; i < cap(argonSlots); i++ {
 		argonSlots <- struct{}{}
+		taken++
 	}
 	_, _, err := s.Login(ctx, "admin", "supersecret1", client)
-	for i := 0; i < cap(argonSlots); i++ {
-		<-argonSlots
-	}
+	release()
 	var rl *RateLimitError
 	if !errors.As(err, &rl) || rl.RetryAfter != argonWait {
 		t.Fatalf("busy hashing must answer rate limited: %v", err)
@@ -503,5 +515,42 @@ func TestChangePasswordRejectsInactiveUser(t *testing.T) {
 	}
 	if err := s.ChangePassword(ctx, p, cur.Token, "editor-pass-1", "brand-new-pass-1", client); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("inactive user changed password: %v", err)
+	}
+}
+
+func TestHashPasswordWait(t *testing.T) {
+	p := Argon2Params{Memory: 8, Iterations: 1, Parallelism: 1, SaltLength: 8, KeyLength: 16}
+	h, err := hashPasswordWait(context.Background(), "pw", p)
+	if err != nil {
+		t.Fatalf("hashPasswordWait: %v", err)
+	}
+	if !VerifyPassword("pw", h) {
+		t.Fatal("hashPasswordWait produced unverifiable hash")
+	}
+
+	old := argonWait
+	argonWait = 20 * time.Millisecond
+	t.Cleanup(func() { argonWait = old })
+
+	taken := 0
+	release := func() {
+		for ; taken > 0; taken-- {
+			<-argonSlots
+		}
+	}
+	defer release()
+	for i := 0; i < cap(argonSlots); i++ {
+		argonSlots <- struct{}{}
+		taken++
+	}
+
+	if _, err := hashPasswordWait(context.Background(), "pw", p); !errors.Is(err, errArgonBusy) {
+		t.Fatalf("expected errArgonBusy when slots full, got %v", err)
+	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := hashPasswordWait(canceled, "pw", p); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }

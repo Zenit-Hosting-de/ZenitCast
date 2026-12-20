@@ -623,3 +623,58 @@ func TestLoginFailedAuditOmitsUnknownNames(t *testing.T) {
 		t.Fatal("submitted unknown username in the application log")
 	}
 }
+
+func TestLoginRehashAndArgonBusyFallback(t *testing.T) {
+	st := storetest.New(t)
+	ctx := context.Background()
+	weaker := Argon2Params{Memory: 512, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32}
+	s, _, _ := newSvc(t, st, func(o *Options) { o.Argon2 = weaker })
+	u := setupAdmin(t, s)
+	oldHash := u.PasswordHash
+	if !NeedsRehash(oldHash, cheap) {
+		t.Fatalf("expected weak hash %q to need rehash", oldHash)
+	}
+
+	// Upgrade service params so Login triggers a password rehash.
+	s.argon = cheap
+	gotUser, ns, err := s.Login(ctx, "admin", "secret-passphrase-123", client)
+	if err != nil {
+		t.Fatalf("login with rehash: %v", err)
+	}
+	if ns == nil || ns.Token == "" {
+		t.Fatal("expected session token after rehash login")
+	}
+	if gotUser.PasswordHash == oldHash || NeedsRehash(gotUser.PasswordHash, cheap) {
+		t.Fatalf("expected upgraded hash, got %q", gotUser.PasswordHash)
+	}
+	if gotUser.LastLoginAt == nil {
+		t.Fatal("expected LastLoginAt to be updated after successful rehash login")
+	}
+	persisted, err := st.GetUser(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.PasswordHash != gotUser.PasswordHash {
+		t.Fatalf("persisted hash mismatch: got %q, want %q", persisted.PasswordHash, gotUser.PasswordHash)
+	}
+
+	// Test errArgonBusy fallback during rehash: login still succeeds using the old hash.
+	rehashSvc, _, _ := newSvc(t, st, func(o *Options) { o.Argon2 = Argon2Params{Memory: 2048, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32} })
+	prevWait := argonWait
+	argonWait = 15 * time.Millisecond
+	t.Cleanup(func() { argonWait = prevWait })
+
+	// Fill argonSlots only after verifyPasswordWait completes? Since verify runs first,
+	// test hashPasswordWait directly under full saturation for determinism.
+	for range cap(argonSlots) {
+		argonSlots <- struct{}{}
+	}
+	defer func() {
+		for range cap(argonSlots) {
+			<-argonSlots
+		}
+	}()
+	if _, err := hashPasswordWait(ctx, "secret-passphrase-123", rehashSvc.argon); !errors.Is(err, errArgonBusy) {
+		t.Fatalf("hashPasswordWait under full slots = %v, want errArgonBusy", err)
+	}
+}

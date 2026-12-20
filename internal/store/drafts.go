@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -119,6 +121,9 @@ func (s *Store) GetDraft(ctx context.Context, id uuid.UUID) (*domain.PlatformDra
 // GetDraftForUpdate loads a draft and locks its row until the surrounding
 // transaction ends. Only useful inside WithTx.
 func (s *Store) GetDraftForUpdate(ctx context.Context, id uuid.UUID) (*domain.PlatformDraft, error) {
+	if !s.inTx {
+		return nil, errors.New("store: GetDraftForUpdate outside a transaction")
+	}
 	return scanDraft(s.db.QueryRow(ctx, `SELECT `+draftCols+` FROM platform_draft d WHERE d.id = $1 FOR UPDATE`, id))
 }
 
@@ -138,7 +143,12 @@ type DraftFilter struct {
 	Platform   string
 	PostID     *uuid.UUID
 	CampaignID *uuid.UUID // post.campaign_id
-	Limit      int        // default 100
+	// Before and BeforeID page the list (keyset): with both set, the list
+	// continues after the draft (Before, BeforeID) in list order. Before alone
+	// returns drafts updated before it.
+	Before   *time.Time
+	BeforeID *uuid.UUID
+	Limit    int // default 100
 }
 
 // ListDrafts returns drafts with their post and idea, most recently updated
@@ -164,8 +174,9 @@ func (s *Store) ListDrafts(ctx context.Context, f DraftFilter) ([]DraftWithConte
 		FROM platform_draft d JOIN post p ON p.id = d.post_id JOIN idea i ON i.id = p.idea_id
 		WHERE `+statusCond+` AND ($2 = '' OR d.platform = $2)
 			AND ($3::uuid IS NULL OR d.post_id = $3) AND ($4::uuid IS NULL OR p.campaign_id = $4)
+			AND ($6::timestamptz IS NULL OR d.updated_at < $6 OR ($7::uuid IS NOT NULL AND d.updated_at = $6 AND d.id > $7))
 		ORDER BY d.updated_at DESC, d.id LIMIT $5`,
-		statusArg, f.Platform, f.PostID, f.CampaignID, limitOr(f.Limit, 100))
+		statusArg, f.Platform, f.PostID, f.CampaignID, limitOr(f.Limit, 100), f.Before, f.BeforeID)
 	if err != nil {
 		return nil, err
 	}
@@ -257,6 +268,9 @@ func (s *Store) UpdateDraftStatus(ctx context.Context, id uuid.UUID, from, to do
 // change several variants take it before any other draft lock so concurrent
 // transactions on sibling variants cannot deadlock.
 func (s *Store) LockDraftVariants(ctx context.Context, id uuid.UUID) error {
+	if !s.inTx {
+		return errors.New("store: LockDraftVariants outside a transaction")
+	}
 	rows, err := s.db.Query(ctx, `
 		SELECT d.id FROM platform_draft d JOIN platform_draft t ON d.post_id = t.post_id AND d.platform = t.platform
 		WHERE t.id = $1 ORDER BY d.id FOR UPDATE OF d`, id)
@@ -270,6 +284,9 @@ func (s *Store) LockDraftVariants(ctx context.Context, id uuid.UUID) error {
 // LockDraftsByAccount locks the drafts of an account in id order and
 // returns them. Call it inside WithTx.
 func (s *Store) LockDraftsByAccount(ctx context.Context, accountID uuid.UUID) ([]domain.PlatformDraft, error) {
+	if !s.inTx {
+		return nil, errors.New("store: LockDraftsByAccount outside a transaction")
+	}
 	rows, err := s.db.Query(ctx, `SELECT `+draftCols+` FROM platform_draft d WHERE d.account_id = $1
 		ORDER BY d.id FOR UPDATE`, accountID)
 	if err != nil {

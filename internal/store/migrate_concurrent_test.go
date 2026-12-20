@@ -17,10 +17,17 @@ func TestMigrateConcurrently(t *testing.T) {
 		_, scoped := storetest.NewUnmigrated(t)
 		var wg sync.WaitGroup
 		errs := make([]error, 3)
+		stores := make([]*store.Store, 3)
 		for i := range errs {
 			s, err := store.Open(c, scoped)
-			must(t, err)
-			defer s.Close()
+			if err != nil {
+				wg.Wait()
+				for _, open := range stores[:i] {
+					open.Close()
+				}
+				t.Fatal(err)
+			}
+			stores[i] = s
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -28,6 +35,9 @@ func TestMigrateConcurrently(t *testing.T) {
 			}()
 		}
 		wg.Wait()
+		for _, s := range stores {
+			s.Close()
+		}
 		for _, err := range errs {
 			must(t, err)
 		}

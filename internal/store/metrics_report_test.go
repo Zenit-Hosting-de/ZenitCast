@@ -90,3 +90,88 @@ func TestCampaignReportMarksMixedImpressionMetrics(t *testing.T) {
 		t.Fatalf("impression metrics %v, impressions %d", got, r.ByPlatform[0].Impressions)
 	}
 }
+
+func TestCampaignReportClampsOverflowSums(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	camp := &domain.Campaign{Slug: "overflow", Name: "Overflow", Active: true}
+	must(t, s.CreateCampaign(c, camp))
+	acc := &domain.PlatformAccount{Platform: domain.PlatformMastodon, DisplayName: "M", Status: "connected"}
+	must(t, s.CreatePlatformAccount(c, acc))
+	now := time.Now().UTC()
+	const maxI64 = int64(^uint64(0) >> 1)
+	for range 2 {
+		d := newDraft(t, s, domain.PlatformMastodon, domain.DraftPublished, &camp.ID)
+		e := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: now, Status: domain.ScheduleDone}
+		must(t, s.CreateScheduleEntry(c, e))
+		p := &domain.Publication{ScheduleEntryID: e.ID, DraftID: d.ID, Platform: d.Platform, AccountID: acc.ID,
+			IdempotencyKey: d.ID.String(), Status: domain.PublicationPublished, PublishedAt: &now, Attempts: 1}
+		must(t, s.CreatePublication(c, p))
+		must(t, s.InsertMetricSnapshot(c, &domain.MetricSnapshot{PublicationID: p.ID, FetchedAt: now, Likes: i64(maxI64)}))
+	}
+	r, err := s.CampaignReport(c, camp.ID)
+	must(t, err)
+	if len(r.ByPlatform) != 1 || r.ByPlatform[0].Likes != maxI64 {
+		t.Fatalf("expected clamped max int64 %d, got %+v", maxI64, r.ByPlatform)
+	}
+}
+
+func TestDashboardCountsFailedJobsUpperBound(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	must(t, s.CreateLLMJob(c, &domain.LLMJob{Task: "drafts", Status: domain.JobFailed, CreatedAt: now.Add(-time.Hour)}))
+	must(t, s.CreateLLMJob(c, &domain.LLMJob{Task: "drafts", Status: domain.JobFailed, CreatedAt: now.Add(time.Hour)}))
+	counts, err := s.DashboardCounts(c, now)
+	must(t, err)
+	if counts.FailedJobs != 1 {
+		t.Fatalf("FailedJobs = %d, want 1 (future-dated job excluded)", counts.FailedJobs)
+	}
+}
+
+func TestConfirmAdapterInstallAndUnpauseAdapter(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	must(t, s.ConfirmAdapterInstall(c, "claude", "admin", at))
+	st, err := s.GetAdapterState(c, "claude")
+	must(t, err)
+	if st.Health != domain.HealthNotInstalled || st.InstallConfirmedBy != "admin" || st.InstallConfirmedAt == nil || !st.InstallConfirmedAt.Equal(at) {
+		t.Fatalf("unexpected initial state: %+v", st)
+	}
+	until := at.Add(time.Hour)
+	must(t, s.PauseAdapter(c, "claude", until, "rate limit"))
+	at2 := at.Add(time.Minute)
+	must(t, s.ConfirmAdapterInstall(c, "claude", "admin2", at2))
+	st, err = s.GetAdapterState(c, "claude")
+	must(t, err)
+	if st.Health != domain.HealthPaused || st.InstallConfirmedBy != "admin2" || st.PauseReason != "rate limit" {
+		t.Fatalf("ConfirmAdapterInstall overwrote pause state: %+v", st)
+	}
+	must(t, s.UnpauseAdapter(c, "claude"))
+	st, err = s.GetAdapterState(c, "claude")
+	must(t, err)
+	if st.Health != domain.HealthUp || st.PausedUntil != nil || st.PauseReason != "" {
+		t.Fatalf("UnpauseAdapter failed: %+v", st)
+	}
+}
+
+func TestPutSecretIfAbsent(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	sec1 := &store.Secret{Scope: "oauth", Name: "client_secret", ValueEnc: []byte("enc1"), Nonce: []byte("n1"), KeyVersion: 1}
+	must(t, s.PutSecretIfAbsent(c, sec1))
+	sec2 := &store.Secret{Scope: "oauth", Name: "client_secret", ValueEnc: []byte("enc2"), Nonce: []byte("n2"), KeyVersion: 1}
+	if err := s.PutSecretIfAbsent(c, sec2); err != store.ErrConflict {
+		t.Fatalf("got %v, want store.ErrConflict", err)
+	}
+	got, err := s.GetSecret(c, "oauth", "client_secret")
+	must(t, err)
+	if string(got.ValueEnc) != "enc1" {
+		t.Fatalf("existing secret overwritten: got %q, want enc1", got.ValueEnc)
+	}
+}

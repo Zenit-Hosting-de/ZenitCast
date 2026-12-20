@@ -10,13 +10,13 @@ package netguard
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"sync"
 	"syscall"
 )
 
@@ -40,12 +40,16 @@ var (
 	ipv4Translated   = netip.MustParsePrefix("::ffff:0:0:0/96") // RFC 2765
 	ipv4Compatible   = netip.MustParsePrefix("::/96")           // RFC 4291 (deprecated)
 	sharedSpace      = netip.MustParsePrefix("100.64.0.0/10")   // RFC 6598 carrier-grade NAT
+	reservedClassE   = netip.MustParsePrefix("240.0.0.0/4")     // RFC 1112 reserved
+	discardOnly      = netip.MustParsePrefix("100::/64")        // RFC 6666 discard-only
+	siteLocal        = netip.MustParsePrefix("fec0::/10")       // RFC 3879 deprecated site-local
 	limitedBroadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
 )
 
 // Blocked reports whether a connection to a must always be refused:
 // loopback, link-local (including the 169.254.169.254 metadata endpoint),
-// unspecified, multicast, limited broadcast, 0.0.0.0/8 and known cloud
+// unspecified, multicast, limited broadcast, 0.0.0.0/8, RFC 8215 local-use
+// NAT64 (64:ff9b:1::/48), 240.0.0.0/4, 100::/64, fec0::/10 and known cloud
 // metadata addresses (including IPv4 embedded in transition prefixes such as
 // NAT64, 6to4 and Teredo). Private ranges are not blocked (see Private).
 func Blocked(a netip.Addr) bool {
@@ -55,7 +59,9 @@ func Blocked(a netip.Addr) bool {
 	}
 	return !a.IsValid() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
 		a.IsInterfaceLocalMulticast() || a.IsMulticast() || a.IsUnspecified() ||
-		a == limitedBroadcast || thisNetwork.Contains(a) || metadataAddrs[a]
+		a == limitedBroadcast || thisNetwork.Contains(a) || nat64Local.Contains(a) ||
+		reservedClassE.Contains(a) || discardOnly.Contains(a) || siteLocal.Contains(a) ||
+		metadataAddrs[a]
 }
 
 // Private reports whether a is in a private range: RFC 1918, RFC 4193
@@ -105,14 +111,40 @@ func Check(ap netip.AddrPort, blockPrivate bool) error {
 	return nil
 }
 
+var proxyFromEnv = http.ProxyFromEnvironment
+
+type proxyContextKey struct{}
+
+type splitRoundTripper struct {
+	direct  *http.Transport
+	proxied *http.Transport
+}
+
+func (rt *splitRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	u, err := proxyFromEnv(req)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return rt.direct.RoundTrip(req)
+	}
+	ctx := context.WithValue(req.Context(), proxyContextKey{}, u)
+	return rt.proxied.RoundTrip(req.Clone(ctx))
+}
+
+func (rt *splitRoundTripper) CloseIdleConnections() {
+	rt.direct.CloseIdleConnections()
+	rt.proxied.CloseIdleConnections()
+}
+
 // Guard configures tr so that every connection it opens is checked with
 // check (called with the resolved socket address) before it is established.
 // dialer supplies timeouts and keep-alive; its Control field is replaced on
 // a copy. Connections to an HTTP proxy from the environment are not checked
-// (the proxy resolves the target); tr.Proxy is set to
-// http.ProxyFromEnvironment for that reason.
+// (the proxy resolves the target) and are isolated on a separate transport
+// so a previously used proxy host:port can never bypass checks for direct
+// requests.
 func Guard(tr *http.Transport, dialer *net.Dialer, check func(netip.AddrPort) error) {
-	var proxies sync.Map // canonical proxy address -> true
 	guarded := *dialer
 	guarded.Control = func(_, address string, _ syscall.RawConn) error {
 		ap, err := netip.ParseAddrPort(address)
@@ -122,19 +154,86 @@ func Guard(tr *http.Transport, dialer *net.Dialer, check func(netip.AddrPort) er
 		return check(ap)
 	}
 	plain := *dialer
-	tr.Proxy = func(req *http.Request) (*url.URL, error) {
-		u, err := http.ProxyFromEnvironment(req)
-		if u != nil {
-			proxies.Store(ProxyAddr(u), true)
+
+	direct := cloneTransport(tr)
+	direct.Proxy = nil
+	//lint:ignore SA1019 clear legacy dialers so guarded.DialContext is always used
+	direct.Dial = nil
+	//lint:ignore SA1019 clear legacy dialers so guarded.DialContext is always used
+	direct.DialTLS = nil
+	direct.DialTLSContext = nil
+	direct.DialContext = guarded.DialContext
+
+	proxied := cloneTransport(tr)
+	proxied.Proxy = func(req *http.Request) (*url.URL, error) {
+		if u, ok := req.Context().Value(proxyContextKey{}).(*url.URL); ok && u != nil {
+			return u, nil
 		}
-		return u, err
+		return nil, fmt.Errorf("%w: missing proxy url", ErrBlocked)
 	}
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if _, ok := proxies.Load(addr); ok {
-			return plain.DialContext(ctx, network, addr)
-		}
-		return guarded.DialContext(ctx, network, addr)
+	//lint:ignore SA1019 clear legacy dialers so plain.DialContext is always used
+	proxied.Dial = nil
+	//lint:ignore SA1019 clear legacy dialers so plain.DialContext is always used
+	proxied.DialTLS = nil
+	proxied.DialTLSContext = nil
+	proxied.DialContext = plain.DialContext
+
+	rt := &splitRoundTripper{direct: direct, proxied: proxied}
+	tr.Proxy = nil
+	//lint:ignore SA1019 clear legacy dialers so guarded.DialContext is always used
+	tr.Dial = nil
+	//lint:ignore SA1019 clear legacy dialers so guarded.DialContext is always used
+	tr.DialTLS = nil
+	tr.DialTLSContext = nil
+	tr.DialContext = guarded.DialContext
+	tr.RegisterProtocol("http", rt)
+	tr.RegisterProtocol("https", rt)
+}
+
+// cloneTransport copies t's exported settings without calling t.Clone(), which
+// would initialize t's default HTTP/2 altProto entry for "https" and prevent
+// RegisterProtocol("https", ...) from succeeding.
+func cloneTransport(t *http.Transport) *http.Transport {
+	t2 := &http.Transport{
+		Proxy:                  t.Proxy,
+		OnProxyConnectResponse: t.OnProxyConnectResponse,
+		DialContext:            t.DialContext,
+		//lint:ignore SA1019 preserve caller-configured legacy Dial/DialTLS fields when cloning
+		Dial: t.Dial,
+		//lint:ignore SA1019 preserve caller-configured legacy Dial/DialTLS fields when cloning
+		DialTLS:                t.DialTLS,
+		DialTLSContext:         t.DialTLSContext,
+		TLSHandshakeTimeout:    t.TLSHandshakeTimeout,
+		DisableKeepAlives:      t.DisableKeepAlives,
+		DisableCompression:     t.DisableCompression,
+		MaxIdleConns:           t.MaxIdleConns,
+		MaxIdleConnsPerHost:    t.MaxIdleConnsPerHost,
+		MaxConnsPerHost:        t.MaxConnsPerHost,
+		IdleConnTimeout:        t.IdleConnTimeout,
+		ResponseHeaderTimeout:  t.ResponseHeaderTimeout,
+		ExpectContinueTimeout:  t.ExpectContinueTimeout,
+		ProxyConnectHeader:     t.ProxyConnectHeader.Clone(),
+		GetProxyConnectHeader:  t.GetProxyConnectHeader,
+		MaxResponseHeaderBytes: t.MaxResponseHeaderBytes,
+		ForceAttemptHTTP2:      t.ForceAttemptHTTP2,
+		WriteBufferSize:        t.WriteBufferSize,
+		ReadBufferSize:         t.ReadBufferSize,
 	}
+	if t.TLSClientConfig != nil {
+		t2.TLSClientConfig = t.TLSClientConfig.Clone()
+	}
+	if t.HTTP2 != nil {
+		h2 := *t.HTTP2
+		t2.HTTP2 = &h2
+	}
+	if t.Protocols != nil {
+		p := *t.Protocols
+		t2.Protocols = &p
+	}
+	if t.TLSNextProto != nil && len(t.TLSNextProto) == 0 {
+		t2.TLSNextProto = make(map[string]func(string, *tls.Conn) http.RoundTripper)
+	}
+	return t2
 }
 
 // ProxyAddr is the host:port a transport dials for proxy u.

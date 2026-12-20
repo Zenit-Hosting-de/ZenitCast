@@ -477,19 +477,47 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 	// own successful logins and never be limited.
 	s.loginLim.Refund(ipKey)
 	s.userLim.Refund(userKey)
+	oldHash := u.PasswordHash
+	if NeedsRehash(oldHash, s.argon) {
+		h, err := hashPasswordWait(ctx, password, s.argon)
+		if err != nil {
+			if errors.Is(err, errArgonBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				s.log.Warn("password rehash skipped", "user", u.Username, "err", err)
+			} else {
+				s.log.Warn("password rehash failed", "user", u.Username, "err", err)
+			}
+		} else {
+			var updated *domain.User
+			err := s.st.WithTx(ctx, func(q *store.Store) error {
+				cur, err := q.GetUser(ctx, u.ID)
+				if err != nil {
+					return err
+				}
+				if !cur.Active || cur.PasswordHash != oldHash {
+					return ErrInvalidCredentials
+				}
+				cur.PasswordHash = h
+				if err := q.UpdateUser(ctx, cur); err != nil {
+					return err
+				}
+				updated = cur
+				return nil
+			})
+			if err != nil {
+				if errors.Is(err, ErrInvalidCredentials) || errors.Is(err, store.ErrNotFound) {
+					return nil, nil, ErrInvalidCredentials
+				}
+				s.log.Warn("password rehash failed", "user", u.Username, "err", err)
+			} else {
+				u = updated
+			}
+		}
+	}
 	now := s.now().UTC()
 	if err := s.st.SetUserLastLogin(ctx, u.ID, now); err != nil {
 		return nil, nil, err
 	}
 	u.LastLoginAt = &now
-	if NeedsRehash(u.PasswordHash, s.argon) {
-		if h, err := HashPassword(password, s.argon); err == nil {
-			u.PasswordHash = h
-			if err := s.st.UpdateUser(ctx, u); err != nil {
-				s.log.Warn("password rehash failed", "user", u.Username, "err", err)
-			}
-		}
-	}
 	ns, err := s.createSession(ctx, u, client)
 	if err != nil {
 		return nil, nil, err

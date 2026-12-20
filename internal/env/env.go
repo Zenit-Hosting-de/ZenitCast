@@ -320,7 +320,9 @@ func (c *Config) ValidateFor(role Role) error {
 }
 
 // SecureCookies reports whether the public URL uses HTTPS.
-func (c *Config) SecureCookies() bool { return strings.HasPrefix(c.PublicURL, "https://") }
+func (c *Config) SecureCookies() bool {
+	return len(c.PublicURL) >= len("https://") && strings.EqualFold(c.PublicURL[:len("https://")], "https://")
+}
 
 // SlogLevel returns the configured log level.
 func (c *Config) SlogLevel() slog.Level {
@@ -409,7 +411,7 @@ func lookupAny(src Source, name string) (string, bool) {
 }
 
 // value returns the value of name, reading name_FILE when set. Setting both
-// is an error. Trailing newlines of file contents are removed.
+// is an error. Surrounding whitespace of file contents is removed.
 func value(src Source, name string) (string, error) {
 	v, hasValue := src.Lookup(name)
 	path, hasFile := src.Lookup(name + FileSuffix)
@@ -421,7 +423,7 @@ func value(src Source, name string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s%s: %w", name, FileSuffix, err)
 		}
-		return strings.TrimRight(string(b), "\r\n"), nil
+		return strings.TrimSpace(string(b)), nil
 	}
 	return strings.TrimSpace(v), nil
 }

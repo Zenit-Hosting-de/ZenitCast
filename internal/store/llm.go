@@ -389,3 +389,23 @@ func (s *Store) PauseAdapter(ctx context.Context, adapter string, until time.Tim
 			pause_reason = EXCLUDED.pause_reason, updated_at = now()`, adapter, until, reason)
 	return err
 }
+
+// ConfirmAdapterInstall records install confirmation for an adapter without
+// overwriting unrelated columns such as health or pause state.
+func (s *Store) ConfirmAdapterInstall(ctx context.Context, adapter, actor string, at time.Time) error {
+	_, err := s.db.Exec(ctx, `
+		INSERT INTO llm_adapter_state (adapter, health, install_confirmed_by, install_confirmed_at, updated_at)
+		VALUES ($1, 'NOT_INSTALLED', $2, $3, now())
+		ON CONFLICT (adapter) DO UPDATE SET install_confirmed_by = EXCLUDED.install_confirmed_by,
+			install_confirmed_at = EXCLUDED.install_confirmed_at, updated_at = now()`, adapter, actor, at)
+	return err
+}
+
+// UnpauseAdapter clears pause state for an adapter only when it is currently
+// PAUSED.
+func (s *Store) UnpauseAdapter(ctx context.Context, adapter string) error {
+	_, err := s.db.Exec(ctx, `
+		UPDATE llm_adapter_state SET health = 'UP', paused_until = NULL, pause_reason = '', updated_at = now()
+		WHERE adapter = $1 AND health = 'PAUSED'`, adapter)
+	return err
+}

@@ -109,10 +109,17 @@ func (l *Limiter) Reset(key string) {
 	delete(l.buckets, key)
 }
 
-func (b *bucket) refill(now time.Time, l RateLimit) {
+func (b *bucket) projectedTokens(now time.Time, l RateLimit) float64 {
 	elapsed := now.Sub(b.last)
-	if elapsed > 0 {
-		b.tokens = math.Min(float64(l.Burst), b.tokens+float64(elapsed)/float64(l.Interval))
+	if elapsed <= 0 {
+		return b.tokens
+	}
+	return math.Min(float64(l.Burst), b.tokens+float64(elapsed)/float64(l.Interval))
+}
+
+func (b *bucket) refill(now time.Time, l RateLimit) {
+	if now.Sub(b.last) > 0 {
+		b.tokens = b.projectedTokens(now, l)
 		b.last = now
 	}
 }
@@ -128,8 +135,7 @@ func (l *Limiter) cleanup(now time.Time) {
 func (l *Limiter) evictFull(now time.Time) {
 	l.sweep = now
 	for k, b := range l.buckets {
-		b.refill(now, l.limit)
-		if b.tokens >= float64(l.limit.Burst) {
+		if b.projectedTokens(now, l.limit) >= float64(l.limit.Burst) {
 			delete(l.buckets, k)
 		}
 	}

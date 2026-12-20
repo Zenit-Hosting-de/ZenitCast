@@ -82,6 +82,28 @@ func HashPassword(password string, p Argon2Params) (string, error) {
 		argon2.Version, p.Memory, p.Iterations, p.Parallelism, b64.EncodeToString(salt), b64.EncodeToString(key)), nil
 }
 
+// hashPasswordWait is HashPassword with a bounded wait for an argon2id slot.
+// It returns errArgonBusy (or the context error) when none was free.
+func hashPasswordWait(ctx context.Context, password string, p Argon2Params) (string, error) {
+	if p.SaltLength == 0 {
+		p = DefaultArgon2Params
+	}
+	if p.Memory == 0 || p.Iterations == 0 || p.Parallelism == 0 || p.KeyLength == 0 {
+		return "", errors.New("auth: invalid argon2 parameters")
+	}
+	salt := make([]byte, p.SaltLength)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	key, err := idKeyWait(ctx, argonWait, []byte(password), salt, p.Iterations, p.Memory, p.Parallelism, p.KeyLength)
+	if err != nil {
+		return "", err
+	}
+	b64 := base64.RawStdEncoding
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
+		argon2.Version, p.Memory, p.Iterations, p.Parallelism, b64.EncodeToString(salt), b64.EncodeToString(key)), nil
+}
+
 // VerifyPassword checks password against a hash created by HashPassword,
 // in constant time. It returns false for malformed hashes.
 func VerifyPassword(password, encoded string) bool {

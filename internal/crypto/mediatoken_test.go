@@ -141,3 +141,33 @@ func TestMediaTokenRotation(t *testing.T) {
 		t.Fatalf("expected unrelated keyring to reject old signature")
 	}
 }
+
+func TestMediaTokenRejectsDelimiterCollision(t *testing.T) {
+	raw := mediaTestKey(42)
+	kr, err := NewKeyring(raw, nil)
+	if err != nil {
+		t.Fatalf("NewKeyring: %v", err)
+	}
+	now := time.Unix(1700000000, 0)
+	exp := now.Add(time.Minute)
+
+	if sig := kr.SignMediaToken("a:b", "c", exp); sig != "" {
+		t.Fatalf("expected empty sig for assetID containing ':', got %q", sig)
+	}
+	if sig := kr.SignMediaToken("a", "b:c", exp); sig != "" {
+		t.Fatalf("expected empty sig for format containing ':', got %q", sig)
+	}
+
+	// Even a signature computed directly over the colliding raw payload must be rejected.
+	derived := sha256.Sum256(append([]byte("zenitcast:media-public-url:v1:"), raw...))
+	mac := hmac.New(sha256.New, derived[:])
+	mac.Write([]byte("v1:a:b:c:" + strconv.FormatInt(exp.Unix(), 10)))
+	forgedSig := hex.EncodeToString(mac.Sum(nil))
+
+	if kr.VerifyMediaToken("a:b", "c", exp.Unix(), forgedSig, now) {
+		t.Fatal("expected VerifyMediaToken to reject assetID containing ':'")
+	}
+	if kr.VerifyMediaToken("a", "b:c", exp.Unix(), forgedSig, now) {
+		t.Fatal("expected VerifyMediaToken to reject format containing ':'")
+	}
+}

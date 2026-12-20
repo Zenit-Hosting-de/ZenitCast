@@ -345,6 +345,22 @@ func (s *Store) PutSecret(ctx context.Context, x *Secret) error {
 		x.ID, x.Scope, x.Name, x.ValueEnc, x.Nonce, x.KeyVersion).Scan(&x.ID, &x.CreatedAt))
 }
 
+// PutSecretIfAbsent inserts the secret identified by (Scope, Name) only when
+// it does not exist yet. ID and CreatedAt are filled from the stored row; if a
+// secret with the same (Scope, Name) already exists, ErrConflict is returned.
+func (s *Store) PutSecretIfAbsent(ctx context.Context, x *Secret) error {
+	newID(&x.ID)
+	err := s.db.QueryRow(ctx, `
+		INSERT INTO secret (id, scope, name, value_enc, nonce, key_version) VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (scope, name) DO NOTHING
+		RETURNING id, created_at`,
+		x.ID, x.Scope, x.Name, x.ValueEnc, x.Nonce, x.KeyVersion).Scan(&x.ID, &x.CreatedAt)
+	if err == pgx.ErrNoRows {
+		return ErrConflict
+	}
+	return mapErr(err)
+}
+
 // ReplaceSecretIfUnchanged replaces the encrypted value of the secret
 // (x.Scope, x.Name) only while its stored ciphertext still equals oldEnc
 // (compare-and-swap, e.g. for key rotation). It returns ErrNotFound when

@@ -344,12 +344,15 @@ func TestClaimDueAcrossInstances(t *testing.T) {
 	defer b.Close()
 
 	now := time.Now()
+	created := make(map[uuid.UUID]bool, 20)
 	for i := 0; i < 20; i++ {
 		d := newDraft(t, a, domain.PlatformDiscord, domain.DraftScheduled, nil)
-		must(t, a.CreateScheduleEntry(c, &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: now.Add(-time.Minute), Status: domain.SchedulePlanned}))
+		entry := &domain.ScheduleEntry{DraftID: d.ID, PlannedAt: now.Add(-time.Minute), Status: domain.SchedulePlanned}
+		must(t, a.CreateScheduleEntry(c, entry))
+		created[entry.ID] = true
 	}
 	var wg sync.WaitGroup
-	counts := make([]int, 2)
+	claimed := make([][]uuid.UUID, 2)
 	for i, st := range []*store.Store{a, b} {
 		wg.Add(1)
 		go func(i int, st *store.Store) {
@@ -363,13 +366,27 @@ func TestClaimDueAcrossInstances(t *testing.T) {
 				if len(got) == 0 {
 					return
 				}
-				counts[i] += len(got)
+				for _, e := range got {
+					claimed[i] = append(claimed[i], e.ID)
+				}
 			}
 		}(i, st)
 	}
 	wg.Wait()
-	if counts[0]+counts[1] != 20 {
-		t.Fatalf("claimed %v, want 20 in total", counts)
+	seen := make(map[uuid.UUID]bool, 20)
+	for i, ids := range claimed {
+		for _, id := range ids {
+			if seen[id] {
+				t.Fatalf("entry %s claimed more than once (worker %d)", id, i)
+			}
+			if !created[id] {
+				t.Fatalf("claimed unknown entry %s (worker %d)", id, i)
+			}
+			seen[id] = true
+		}
+	}
+	if len(seen) != len(created) {
+		t.Fatalf("claimed %d distinct entries (counts %d, %d), want %d", len(seen), len(claimed[0]), len(claimed[1]), len(created))
 	}
 }
 
@@ -846,5 +863,115 @@ func TestListIdeasCursorWithSameTimestamp(t *testing.T) {
 	}
 	if !got[4].CreatedAt.Equal(older) {
 		t.Fatalf("oldest idea not last: %v", got[4].CreatedAt)
+	}
+}
+
+func TestLockMethodsRequireTransaction(t *testing.T) {
+	t.Parallel()
+	s := &store.Store{}
+	c := context.Background()
+	id := uuid.New()
+
+	tests := []struct {
+		name string
+		call func() error
+	}{
+		{"GetDraftForUpdate", func() error { _, err := s.GetDraftForUpdate(c, id); return err }},
+		{"LockDraftVariants", func() error { return s.LockDraftVariants(c, id) }},
+		{"LockDraftsByAccount", func() error { _, err := s.LockDraftsByAccount(c, id); return err }},
+		{"GetCampaignForUpdate", func() error { _, err := s.GetCampaignForUpdate(c, id); return err }},
+		{"LockCampaignKey", func() error { return s.LockCampaignKey(c, id) }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := tc.call()
+			want := "store: " + tc.name + " outside a transaction"
+			if err == nil || err.Error() != want {
+				t.Fatalf("got err %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+func TestUpdateSourceKeepsPollIntervalWhenNonPositive(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+
+	src := &domain.Source{
+		Type:         "rss",
+		Name:         "Feed",
+		Enabled:      true,
+		PollInterval: 30 * time.Minute,
+	}
+	must(t, s.CreateSource(c, src))
+
+	for _, iv := range []time.Duration{0, -10 * time.Minute} {
+		src.PollInterval = iv
+		must(t, s.UpdateSource(c, src))
+		got, err := s.GetSource(c, src.ID)
+		must(t, err)
+		if got.PollInterval != 30*time.Minute {
+			t.Fatalf("after UpdateSource(%v): PollInterval = %v, want 30m", iv, got.PollInterval)
+		}
+	}
+
+	src.PollInterval = 2 * time.Hour
+	must(t, s.UpdateSource(c, src))
+	got, err := s.GetSource(c, src.ID)
+	must(t, err)
+	if got.PollInterval != 2*time.Hour {
+		t.Fatalf("after UpdateSource(2h): PollInterval = %v, want 2h", got.PollInterval)
+	}
+}
+
+func TestListDraftsCursorWithSameTimestamp(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	c := ctx(t)
+	camp := &domain.Campaign{Slug: "draft-cursor-" + uuid.NewString()[:8], Name: "DraftCursor"}
+	must(t, s.CreateCampaign(c, camp))
+
+	at := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
+	older := at.Add(-time.Hour)
+	want := map[uuid.UUID]bool{}
+	for i := range 5 {
+		d := newDraft(t, s, domain.PlatformMastodon, domain.DraftDraft, &camp.ID)
+		updated := at
+		if i == 4 {
+			updated = older
+		}
+		_, err := s.Pool().Exec(c, `UPDATE platform_draft SET updated_at = $2 WHERE id = $1`, d.ID, updated)
+		must(t, err)
+		want[d.ID] = true
+	}
+
+	f := store.DraftFilter{CampaignID: &camp.ID, Limit: 2}
+	var got []store.DraftWithContext
+	for range 4 {
+		page, err := s.ListDrafts(c, f)
+		must(t, err)
+		got = append(got, page...)
+		if len(page) < f.Limit {
+			break
+		}
+		last := page[len(page)-1]
+		f.Before, f.BeforeID = &last.UpdatedAt, &last.ID
+	}
+	if len(got) != 5 {
+		t.Fatalf("%d drafts paged, want 5", len(got))
+	}
+	for i, x := range got {
+		if !want[x.ID] {
+			t.Fatalf("draft %s listed twice or unknown", x.ID)
+		}
+		delete(want, x.ID)
+		if i > 0 && x.UpdatedAt.After(got[i-1].UpdatedAt) {
+			t.Fatalf("draft %d newer than its predecessor", i)
+		}
+	}
+	if !got[4].UpdatedAt.Equal(older) {
+		t.Fatalf("oldest draft not last: %v", got[4].UpdatedAt)
 	}
 }
