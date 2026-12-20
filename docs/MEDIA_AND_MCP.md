@@ -318,7 +318,7 @@ Set the MCP server's `ELEVENLABS_API_KEY` via `PUT /api/mcp/servers/elevenlabs-m
    - `email`
    - `profile`
    - `https://www.googleapis.com/auth/cloud-platform`
-   - `https://www.googleapis.com/auth/generative-language.retriever`
+   - `https://www.googleapis.com/auth/generative-language`
 7. **Fallback (Single API Key):** Alternatively, you can skip OAuth and store a single Google AI Studio API key via `PUT /api/media/providers/gemini/key` (also on `/media-ai`). If both an OAuth token and an API key exist, the OAuth token takes precedence.
 
 OAuth endpoints (`internal/media/provider/google_oauth.go`):

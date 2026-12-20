@@ -587,23 +587,20 @@ else
 fi
 
 # --- Files ---------------------------------------------------------------------
-download() {
-  local name="$1" tmp
-  tmp="$(mktemp "${name}.XXXXXX")"
-  if ! curl -fsSL --max-time 30 -o "$tmp" "${raw_base}/${ref}/deploy/compose/${name}"; then
-    rm -f "$tmp"
-    return 1
-  fi
-  chmod 644 "$tmp"
-  mv "$tmp" "$name"
-}
 fetch_files() {
-  local f
+  local files=(compose.json example.env Caddyfile) temps=() f tmp i
   echo "Downloading compose.json, example.env and Caddyfile (${ref}) ..."
-  for f in compose.json example.env Caddyfile; do
-    if ! download "$f"; then
+  for f in "${files[@]}"; do
+    tmp="$(mktemp "${f}.XXXXXX")"
+    if ! curl -fsSL --max-time 30 -o "$tmp" "${raw_base}/${ref}/deploy/compose/${f}"; then
+      rm -f -- "$tmp" "${temps[@]}"
       die "download of ${raw_base}/${ref}/deploy/compose/${f} failed (refusing to mix release ${ref} with files from main)"
     fi
+    temps+=("$tmp")
+  done
+  for i in "${!files[@]}"; do
+    chmod 644 "${temps[$i]}"
+    mv "${temps[$i]}" "${files[$i]}"
   done
   printf '%s\n' "$ref" >.setup-ref
 }

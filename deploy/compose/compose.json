@@ -16,7 +16,7 @@
         "ZENITCAST_PUBLIC_URL": "${ZENITCAST_PUBLIC_URL:-http://localhost:8080}",
         "ZENITCAST_GITHUB_TOKEN": "${ZENITCAST_GITHUB_TOKEN:-}",
         "ZENITCAST_LISTEN_ADDR": ":8080",
-        "ZENITCAST_METRICS_ADDR": "${ZENITCAST_METRICS_ADDR:-}",
+        "ZENITCAST_METRICS_ADDR": "${ZENITCAST_METRICS_ADDR-:9090}",
         "ZENITCAST_TRUSTED_PROXIES": "${ZENITCAST_TRUSTED_PROXIES:-}",
         "ZENITCAST_ALLOW_CUSTOM_COMMANDS": "${ZENITCAST_ALLOW_CUSTOM_COMMANDS:-false}",
         "ZENITCAST_SOURCES_BLOCK_PRIVATE": "${ZENITCAST_SOURCES_BLOCK_PRIVATE:-false}",
@@ -53,7 +53,7 @@
         "ZENITCAST_REDIS_URL": "${ZENITCAST_REDIS_URL:-redis://${REDIS_PASSWORD:+:${REDIS_PASSWORD}@}redis:6379/0}",
         "ZENITCAST_REDIS_PREFIX": "${ZENITCAST_REDIS_PREFIX:-zc:}",
         "ZENITCAST_LISTEN_ADDR": ":8080",
-        "ZENITCAST_METRICS_ADDR": "${ZENITCAST_METRICS_ADDR:-}",
+        "ZENITCAST_METRICS_ADDR": "${ZENITCAST_METRICS_ADDR-:9090}",
         "ZENITCAST_DATA_DIR": "/data",
         "ZENITCAST_ALLOW_CUSTOM_COMMANDS": "${ZENITCAST_ALLOW_CUSTOM_COMMANDS:-false}",
         "ZENITCAST_LOG_LEVEL": "${ZENITCAST_LOG_LEVEL:-info}",
@@ -87,6 +87,8 @@
       },
       "volumes": ["postgres-data:/var/lib/postgresql/data"],
       "security_opt": ["no-new-privileges:true"],
+      "cap_drop": ["ALL"],
+      "cap_add": ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"],
       "mem_limit": "512m",
       "logging": {
         "driver": "json-file",
@@ -112,10 +114,12 @@
       "command": [
         "sh",
         "-c",
-        "if [ -n \"$$REDIS_PASSWORD\" ]; then esc=$$(printf '%s' \"$$REDIS_PASSWORD\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g'); exec redis-server - --appendonly yes <<EOF\nrequirepass \"$$esc\"\nEOF\nelse exec redis-server --appendonly yes; fi"
+        "find /data ! -user redis -exec chown redis:redis {} + 2>/dev/null || true; if [ -n \"$$REDIS_PASSWORD\" ]; then esc=$$(printf '%s' \"$$REDIS_PASSWORD\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g'); exec su-exec redis redis-server - --appendonly yes <<EOF\nrequirepass \"$$esc\"\nEOF\nelse exec su-exec redis redis-server --appendonly yes; fi"
       ],
       "volumes": ["redis-data:/data"],
       "security_opt": ["no-new-privileges:true"],
+      "cap_drop": ["ALL"],
+      "cap_add": ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"],
       "mem_limit": "512m",
       "logging": {
         "driver": "json-file",

@@ -62,7 +62,10 @@ Operators can rely on the following defaults; the tests in `internal/web` and `i
 - **CSRF:** every state-changing request with a session needs the `X-CSRF-Token` header (constant-time compare).
   In addition, every state-changing request and every WebSocket handshake whose `Origin` is not the public URL or
   the requested host, or whose `Sec-Fetch-Site` is `cross-site`, is rejected with 403 `csrf`. This also protects
-  login and setup against login CSRF.
+  login and setup against login CSRF. `POST /api/discord/interactions` is exempt from the session CSRF token check
+  and is instead protected by Ed25519 signature verification (`X-Signature-Ed25519` + `X-Signature-Timestamp` against
+  the stored public key), a 5-minute replay window, a 256 KiB request body cap, and a per-IP rate limit (120/min,
+  burst 30).
 - **Passwords and keys:** argon2id, at least 12 characters (checked on the server), constant-time comparison of
   passwords, CSRF tokens and setup keys. The setup key only works while no user exists; afterwards generated key
   hashes are deleted. A generated setup key is written to the log exactly once.
@@ -76,7 +79,9 @@ Operators can rely on the following defaults; the tests in `internal/web` and `i
   the connected socket, also after redirects. Private ranges (RFC 1918, `fc00::/7`, `100.64.0.0/10`) are allowed by
   default so intranet feeds work, e.g. the operator's own offers or status endpoint inside the cluster. Set
   `ZENITCAST_SOURCES_BLOCK_PRIVATE=true` to refuse them as well (see the deployment recommendations).
-- **HTTP:** request bodies are capped (1 MiB JSON with unknown fields rejected, 16 MiB uploads), header read
+- **HTTP:** request bodies are capped (1 MiB JSON with unknown fields rejected, 16 MiB + 64 KiB multipart overhead
+  for credential archive uploads, and `media.defaults.maxVideoMB` — default 200 MiB — + 64 KiB multipart overhead
+  for draft media uploads, overridable via `Options.MaxMediaUploadBytes`), header read
   timeout 10 s, request read timeout 2 min, 64 KiB headers.
 - **Headers:** a strict Content Security Policy (`script-src 'self'` plus the hash of the inline theme script; no
   `unsafe-inline`/`unsafe-eval` for scripts; `frame-ancestors 'none'`; API answers get `default-src 'none'`),

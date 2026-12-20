@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -74,9 +75,26 @@ func feedHandler(path, key string) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		doc, err := os.ReadFile(path)
-		if err != nil || len(doc) > maxDocBytes || !json.Valid(doc) {
-			log.Printf("feed document %s: unreadable, too large or not JSON (%v)", path, err)
+		f, err := os.Open(path)
+		if err != nil {
+			log.Printf("feed document %s: open failed: %v", path, err)
+			http.Error(w, "feed unavailable", http.StatusInternalServerError)
+			return
+		}
+		doc, err := io.ReadAll(io.LimitReader(f, maxDocBytes+1))
+		_ = f.Close()
+		if err != nil {
+			log.Printf("feed document %s: read failed: %v", path, err)
+			http.Error(w, "feed unavailable", http.StatusInternalServerError)
+			return
+		}
+		if len(doc) > maxDocBytes {
+			log.Printf("feed document %s: exceeds maximum size of %d bytes", path, maxDocBytes)
+			http.Error(w, "feed unavailable", http.StatusInternalServerError)
+			return
+		}
+		if !json.Valid(doc) {
+			log.Printf("feed document %s: invalid JSON", path)
 			http.Error(w, "feed unavailable", http.StatusInternalServerError)
 			return
 		}

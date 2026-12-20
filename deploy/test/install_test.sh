@@ -73,7 +73,7 @@ case "$*" in
     ;;
   "get ingressclasses"*)
     [ "${STUB_INGRESSCLASSES_FORBIDDEN:-no}" = no ] || { echo "Error from server (Forbidden): ingressclasses.networking.k8s.io is forbidden" >&2; exit 1; }
-    for e in ${STUB_INGRESSCLASSES:-}; do printf '%s\n' "$e" | tr ':' '\t'; done
+    for e in ${STUB_INGRESSCLASSES:-}; do printf '%s\n' "$e" | tr ':' '|'; done
     ;;
   "get clusterissuers"*)
     [ -n "${STUB_ISSUERS:-}" ] || { echo "error: the server doesn't have a resource type \"clusterissuers\"" >&2; exit 1; }
@@ -226,6 +226,18 @@ status=0
 log=""
 cwd=""
 
+run_timeout() {
+  local secs="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$secs" "$@"
+  else
+    "$@"
+  fi
+}
+
 # run [ENV=VALUE ...] -- ARGS...: runs the installer from the checkout with the
 # stubs; "run_outside" runs the copy without a chart beside it.
 run_with() {
@@ -241,11 +253,11 @@ run_with() {
   # A fresh working directory per run: database dumps land there.
   cwd="$work/cwd.$RANDOM$RANDOM"
   mkdir -p "$cwd"
-  out="$(cd "$cwd" && env PATH="$stubs:$PATH" STUB_LOG="$log" ZENITCAST_INSTALL_TTY="$work/no-tty" \
+  out="$(cd "$cwd" && run_timeout 20 env PATH="$stubs:$PATH" STUB_LOG="$log" ZENITCAST_INSTALL_TTY="$work/no-tty" \
     ZENITCAST_INSTALL_LB_WAIT=0 ZENITCAST_INSTALL_CERT_WAIT=1 \
     STUB_INGRESSCLASSES="nginx:k8s.io/ingress-nginx:true traefik:traefik.io/ingress-controller:" \
     STUB_ISSUERS="letsencrypt" STUB_STORAGECLASSES="local-path:true other:" \
-    ${envs[@]+"${envs[@]}"} timeout 20 bash "$script" "$@" 2>&1)"
+    ${envs[@]+"${envs[@]}"} bash "$script" "$@" 2>&1)"
   status=$?
 }
 run() { run_with "$installer" "$@"; }
@@ -257,6 +269,7 @@ answers() {
   printf '%s\n' "$@" >"$f"
   printf '%s' "$f"
 }
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 
 fail() {
   case_ok=false
@@ -453,8 +466,8 @@ case_piped_script() {
   # "curl ... | bash" from inside the checkout's deploy directory: no local chart.
   log="$work/log"
   : >"$log"
-  out="$(cd "$repo/deploy" && env PATH="$stubs:$PATH" STUB_LOG="$log" ZENITCAST_INSTALL_TTY="$work/no-tty" \
-    STUB_STABLE=0.3.0 STUB_STORAGECLASSES="local-path:true" timeout 20 bash -s -- --yes <"$installer" 2>&1)"
+  out="$(cd "$repo/deploy" && run_timeout 20 env PATH="$stubs:$PATH" STUB_LOG="$log" ZENITCAST_INSTALL_TTY="$work/no-tty" \
+    STUB_STABLE=0.3.0 STUB_STORAGECLASSES="local-path:true" bash -s -- --yes <"$installer" 2>&1)"
   status=$?
   expect_status 0
   expect_install oci://ghcr.io/zenit-hosting-de/charts/zenitcast --version 0.3.0
@@ -1156,7 +1169,7 @@ case_upgrade_backup() {
       zenitcast-zenitcast-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9].dump) ;;
       *) fail "unexpected dump name $(basename "$f")" ;;
     esac
-    [ "$(stat -c %a "$f")" = 600 ] || fail "dump mode $(stat -c %a "$f"), expected 600"
+    [ "$(mode "$f")" = 600 ] || fail "dump mode $(mode "$f"), expected 600"
     [ "$(cat "$f")" = PGDMP-test ] || fail "dump content"
   fi
   expect_out "Database backup: ./zenitcast-zenitcast-"
@@ -1174,11 +1187,12 @@ case_upgrade_backup_options() {
   expect_status 0
   [ -f "$work/my.dump" ] || fail "--backup file missing"
   expect_out "Backup:      database dump to $work/my.dump"
-  # An existing file is never overwritten.
+  # An existing file is never overwritten or deleted.
   run STUB_RELEASE=yes -- --yes --backup "$work/my.dump"
   expect_fail
   expect_out "exists already"
   expect_no_install
+  [ -f "$work/my.dump" ] && [ "$(cat "$work/my.dump")" = PGDMP-test ] || fail "existing backup was modified or deleted"
   run STUB_RELEASE=yes -- --yes --no-backup
   expect_status 0
   expect_out "Backup:      none (--no-backup)"
@@ -1355,7 +1369,19 @@ t "upgrade with an external database: reminder" case_upgrade_external_db_reminde
 t "upgrade: downgrade warning" case_upgrade_downgrade_warning
 t "next steps: setupRequired true, false, unknown" case_setup_status
 t "next steps: OAuth redirect URIs" case_redirect_uris
+case_newline_injection() {
+  run -- --yes --namespace $'zenitcast\nbad'
+  expect_fail
+  expect_out "invalid --namespace"
+  expect_no_install
+  run -- --yes --domain $'cast.example.org\nbad'
+  expect_fail
+  expect_out "invalid --domain"
+  expect_no_install
+}
+
 t "next steps: http public URL warning" case_http_redirect_warning
+t "invalid: newline injection in names" case_newline_injection
 
 echo
 echo "$passed passed, $failed failed ($((SECONDS - start))s)"

@@ -49,8 +49,20 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 
+{{- define "zenitcast.appFullname" -}}
+{{- printf "%s-app" (include "zenitcast.fullname" . | trunc 59 | trimSuffix "-") }}
+{{- end }}
+
+{{- define "zenitcast.workerFullname" -}}
+{{- printf "%s-worker" (include "zenitcast.fullname" . | trunc 56 | trimSuffix "-") }}
+{{- end }}
+
 {{- define "zenitcast.dataClaimName" -}}
-{{- printf "%s-data" (include "zenitcast.fullname" .) }}
+{{- printf "%s-data" (include "zenitcast.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "zenitcast.appDataClaimName" -}}
+{{- printf "%s-app-data" (include "zenitcast.fullname" . | trunc 54 | trimSuffix "-") }}
 {{- end }}
 
 {{/* Secret env var. Args: dict "root" $ "env" NAME "key" KEY "optional" bool */}}
@@ -204,7 +216,7 @@ seccompProfile:
 {{/* Name of the presets ConfigMap, empty without extra presets. */}}
 {{- define "zenitcast.presetsConfigMap" -}}
 {{- if .Values.presets -}}
-{{- include "zenitcast.fullname" . }}-presets
+{{- printf "%s-presets" (include "zenitcast.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 {{- end }}
 
@@ -214,7 +226,7 @@ seccompProfile:
 {{- if $t.secretName -}}
 {{- $t.secretName -}}
 {{- else if $t.clusterIssuer -}}
-{{- include "zenitcast.fullname" . }}-tls
+{{- printf "%s-tls" (include "zenitcast.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 {{- end }}
 
@@ -240,8 +252,21 @@ seccompProfile:
 - to:
     - ipBlock:
         cidr: 0.0.0.0/0
+        except:
+          - 169.254.0.0/16
+          {{- if .Values.sourcesBlockPrivate }}
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+          - 192.168.0.0/16
+          - 100.64.0.0/10
+          {{- end }}
     - ipBlock:
         cidr: ::/0
+        except:
+          - fe80::/10
+          {{- if .Values.sourcesBlockPrivate }}
+          - fc00::/7
+          {{- end }}
   ports:
     - protocol: TCP
       port: 443

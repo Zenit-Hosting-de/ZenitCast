@@ -52,11 +52,11 @@ secrets).
 | `ZENITCAST_METRICS_ADDR` | all | no | (Compose: `:9090`) | separate listen address for `/metrics`, e.g. `:9090`; when set, `/metrics` is no longer served on `ZENITCAST_LISTEN_ADDR` |
 | `ZENITCAST_PUBLISH_MAX_LATENESS` | app | no | `6h` | how late a scheduled post may still be published, as a Go duration (`6h`, `90m`). A post that has not been sent and is overdue by more than this, for example after downtime, fails with code `missed` instead of going out late; users can still send it with „Erneut versuchen“. `0` turns the check off; negative or invalid values stop the start. Compose passes it from `.env` to the app; in the Helm chart set `app.publishMaxLateness`; the plain Kubernetes manifests do not set it, so add it to the app container's environment there |
 | `ZENITCAST_TRUSTED_PROXIES` | app | no | | comma-separated IP addresses or CIDRs of reverse proxies, e.g. `10.0.0.0/8,fd00::/8`; their `X-Forwarded-For` header determines the client IP (login rate limits, audit log, request log). Empty: no proxy is trusted |
-| `ZENITCAST_DATA_DIR` | worker, app | no | `/data` | volume for `tools/` (installed CLIs), `cli-home/` (login data), `presets/` (extra presets), and local generated/uploaded `media/`; in Helm the app mounts this only when `app.persistence.enabled=true` (otherwise configure S3 object storage in the UI) |
+| `ZENITCAST_DATA_DIR` | worker, app | no | `/data` | volume for `tools/` (installed CLIs), `cli-home/` (login data), `presets/` (extra presets), and local generated/uploaded `media/`. Compose, `deploy/k8s/30-deployment-app.json`, and default Helm (`app.persistence.enabled=false`) run `app` with a read-only root filesystem and no writable `/data` volume, so local media requires a writable `/data` mount or S3 object storage configured in the UI |
 | `ZENITCAST_GITHUB_TOKEN` | app | no | | GitHub token for the changelog source (GitHub releases API); raises the rate limit, read-only access is enough |
 | `ZENITCAST_ALLOW_CUSTOM_COMMANDS` | app, worker | no | `false` | allow CLI commands that are not defined by a preset; set it to the same value on app and worker (the app validates adapter configurations with it) |
 | `ZENITCAST_SOURCES_BLOCK_PRIVATE` | app | no | `false` | also refuse source fetches (RSS, status, offers, changelog) to private ranges: RFC 1918, unique local IPv6 (`fc00::/7`) and `100.64.0.0/10`. Loopback, link-local and cloud metadata addresses are always refused. See [Source fetches and private networks](#source-fetches-and-private-networks) |
-| `TZ` | worker | no | UTC | IANA time zone of the worker, e.g. `Europe/Berlin`. Limit reset times that a CLI prints without a zone (`resets 2am`) are read in this zone, so set it to the zone of your CLI account. Compose: `ZENITCAST_WORKER_TZ` in `.env`; Kubernetes: the `TZ` entry in `31-deployment-worker.json`; Helm: `timezone` |
+| `TZ` | worker | no | UTC | IANA time zone of the worker, e.g. `Europe/Berlin`. Limit reset times that a CLI prints without a zone (`resets 2am`) are read in this zone, so set it to the zone of your CLI account. Compose: `ZENITCAST_WORKER_TZ` in `.env`; Kubernetes: not set in `deploy/k8s/31-deployment-worker.json` (add a `TZ` env entry if needed); Helm: `timezone` |
 | `ZENITCAST_LOG_LEVEL` | all | no | `info` | `debug`, `info`, `warn` (alias `warning`) or `error` |
 | `ZENITCAST_LOG_FORMAT` | all | no | `json` | `json` or `text` |
 
@@ -639,9 +639,10 @@ burst `30`) sees the real peer IP. See [DISCORD_BOT.md](DISCORD_BOT.md) and [API
 security details.
 
 **App media persistence (`app.persistence`) vs. S3 object storage.** Generated and uploaded AI media assets are
-stored locally under `<dataDir>/media` by default (`backend: local`). Because the app Deployment mounts no
-persistent volume by default (`app.persistence.enabled=false`), local media is lost across pod restarts in
-Kubernetes:
+stored locally under `<dataDir>/media` by default (`backend: local`). Because Compose,
+`deploy/k8s/30-deployment-app.json`, and default Helm (`app.persistence.enabled=false`) run `app` with a read-only
+root filesystem and no writable `/data` volume, local media writes require either a writable `/data` mount or S3
+object storage:
 
 - **S3 object storage (recommended for multi-replica HA):** Configure `s3` (or `hybrid`) storage in the web UI so
   media persists across restarts and stays accessible from every replica while keeping `strategy: RollingUpdate`.

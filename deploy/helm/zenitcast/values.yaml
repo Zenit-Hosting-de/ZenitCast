@@ -65,7 +65,8 @@ ingress:
 
 # --- Secrets -----------------------------------------------------------------
 secrets:
-  # -- Existing Secret with all keys (encryption-key, database-url, redis-url; optional setup-key, github-token,
+  # -- Existing Secret with all keys (encryption-key, database-url, redis-url; postgres-password when
+  # postgresql.enabled=true; redis-password when redis.enabled=true; optional setup-key, github-token,
   # encryption-key-old). Empty: the chart generates the Secret <fullname> once and keeps it on upgrade and uninstall.
   existingSecret: ""
 
@@ -107,8 +108,8 @@ app:
   # -- Optional PodDisruptionBudget for the app (created only when enabled and replicaCount > 1).
   pdb:
     enabled: false
-    # -- Minimum available pods (integer or percentage; set either minAvailable or maxUnavailable, not both).
-    minAvailable: 1
+    # -- Minimum available pods (integer or percentage; set either minAvailable or maxUnavailable, not both; null defaults to 1 in pdb.yaml).
+    minAvailable: null
     # -- Maximum unavailable pods (integer or percentage; set either minAvailable or maxUnavailable, not both).
     maxUnavailable: null
   # -- Pod anti-affinity for app replicas: "", "soft" (preferred), or "hard" (required) by hostname.
@@ -116,6 +117,8 @@ app:
   # -- Optional topologySpreadConstraints for app pods.
   topologySpreadConstraints: []
   # -- Optional PersistentVolumeClaim for the app data directory (e.g. uploaded/generated media).
+  # Generated/uploaded AI media assets are stored under <dataDir>/media; optional ffmpeg
+  # audio+video muxing degrades gracefully when ffmpeg is not present in the image.
   # Keep disabled when replicaCount > 1 unless existingClaim references a ReadWriteMany PVC;
   # when enabled, the Deployment strategy switches to Recreate for safe ReadWriteOnce mounting.
   persistence:
@@ -138,8 +141,6 @@ worker:
       memory: 2Gi
   persistence:
     # -- Size of the worker volume (installed CLIs and their logins).
-    # Generated/uploaded AI media assets are stored under <dataDir>/media; optional ffmpeg
-    # audio+video muxing degrades gracefully when ffmpeg is not present in the image.
     size: 5Gi
   # -- Allow custom CLI commands besides the presets (app and worker).
   allowCustomCommands: false

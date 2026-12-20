@@ -12,7 +12,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "zenitcast.fullname" . }}-app
+  name: {{ include "zenitcast.appFullname" . }}
   labels:
     {{- include "zenitcast.labels" . | nindent 4 }}
     app.kubernetes.io/component: app
@@ -103,9 +103,9 @@ spec:
               value: {{ .Values.worker.allowCustomCommands | toString | quote }}
             - name: ZENITCAST_SOURCES_BLOCK_PRIVATE
               value: {{ .Values.sourcesBlockPrivate | toString | quote }}
-            {{- with .Values.app.publishMaxLateness }}
+            {{- if and (not (kindIs "invalid" .Values.app.publishMaxLateness)) (ne (toString .Values.app.publishMaxLateness) "") }}
             - name: ZENITCAST_PUBLISH_MAX_LATENESS
-              value: {{ . | quote }}
+              value: {{ .Values.app.publishMaxLateness | toString | quote }}
             {{- end }}
             {{- if .Values.app.persistence.enabled }}
             - name: ZENITCAST_DATA_DIR
@@ -139,7 +139,7 @@ spec:
         {{- if .Values.app.persistence.enabled }}
         - name: data
           persistentVolumeClaim:
-            claimName: {{ default (printf "%s-app-data" (include "zenitcast.fullname" .)) .Values.app.persistence.existingClaim | quote }}
+            claimName: {{ default (include "zenitcast.appDataClaimName" .) .Values.app.persistence.existingClaim | quote }}
         {{- end }}
         {{- if or .Values.app.persistence.enabled $presetsCM }}
         - name: presets

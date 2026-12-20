@@ -73,7 +73,7 @@ metadata:
     {{- include "zenitcast.labels" . | nindent 4 }}
     app.kubernetes.io/component: worker
   annotations:
-    zenitcast.io/note: "Egress: DNS, Redis (bundled: only its pods), HTTPS, networkPolicy.extraEgress. No database access. Ingress only for health (8080) from the cluster and metrics (9090) from networkPolicy.metricsFrom."
+    zenitcast.io/note: "Egress: DNS, Redis (bundled: only its pods), HTTPS, networkPolicy.extraEgress. No database access. Ingress only for metrics (9090) from networkPolicy.metricsFrom."
 spec:
   podSelector:
     matchLabels:
@@ -82,19 +82,14 @@ spec:
   policyTypes:
     - Ingress
     - Egress
+  {{- with $np.metricsFrom }}
   ingress:
-    - from:
-        - namespaceSelector: {}
-      ports:
-        - protocol: TCP
-          port: 8080
-    {{- with $np.metricsFrom }}
     - from:
         {{- toYaml . | nindent 8 }}
       ports:
         - protocol: TCP
           port: 9090
-    {{- end }}
+  {{- end }}
   egress:
     {{- include "zenitcast.dnsEgress" . | nindent 4 }}
     {{- with include "zenitcast.redisEgress" . }}

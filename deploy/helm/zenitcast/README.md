@@ -274,7 +274,7 @@ are migrated. Resource names, the Secret and its keys and all volumes stay the s
 | `networkPolicy.postgresTo` + `postgresPort`, `redisTo` + `redisPort` | `networkPolicy.postgresEgress`, `redisEgress` (rules with `to` and `ports`) |
 | `networkPolicy.appExtraEgress`, `workerExtraEgress` | `networkPolicy.extraEgress` (app and worker) |
 | `secrets.<item>.secretName` / `.key`, `secrets.create`, `secrets.autoGenerate` | removed: all keys live in one Secret with fixed key names, either generated or `secrets.existingSecret` |
-| `nameOverride`, `serviceAccount.*`, `podSecurityContext`, `securityContext`, `podAnnotations`, `podLabels`, `affinity`, per-component `nodeSelector` / `tolerations` / `affinity`, `*.extraEnv`, `*.tmpSizeLimit`, `*.terminationGracePeriodSeconds`, `service.*` (chart 0.3 adds `service.type` and `service.nodePort`), `redisPrefix`, `logFormat`, `persistence.enabled` / `existingClaim` / `accessModes` / `annotations`, `presets.configMap`, `postgresql.auth.*`, `postgresql.resources`, `redis.resources`, `networkPolicy.dnsPodLabels`, `httpsTo`, `podMonitor.interval` / `scrapeTimeout`, `tests.resources` | removed (fixed in the templates) |
+| `nameOverride`, `serviceAccount.*`, `podSecurityContext`, `securityContext`, `podAnnotations`, `podLabels`, `affinity`, per-component `nodeSelector` / `tolerations` / `affinity`, `*.extraEnv`, `*.tmpSizeLimit`, `*.terminationGracePeriodSeconds`, `service.*` (chart 0.3 adds `service.type`, `service.nodePort` and `service.annotations`), `redisPrefix`, `logFormat`, `persistence.enabled` / `existingClaim` / `accessModes` / `annotations`, `presets.configMap`, `postgresql.auth.*`, `postgresql.resources`, `redis.resources`, `httpsTo`, `podMonitor.interval` / `scrapeTimeout`, `tests.resources` | removed (fixed in the templates) |
 
 Check before upgrading: the bundled PostgreSQL always uses database and user `zenitcast` (as the 0.1 defaults), the
 worker always gets a PVC, and a Secret key with another name than the fixed ones must be renamed. A changed
@@ -376,7 +376,8 @@ cannot decrypt the stored credentials, and a new password does not match the ini
   and their database/Redis. Sources on plain HTTP need an `extraEgress` rule for port 80. The test pod may only
   reach DNS and the app.
 - **Extra presets.** `presets` (file name to JSON) is rendered into a ConfigMap and mounted read-only at
-  `/data/presets` in app *and* worker, because the app validates adapter configurations against its own presets. The
+  `<dataDir>/presets` in app (`/data/presets` by default, or `app.persistence.mountPath` + `/presets`) and
+  `/data/presets` in worker, because the app validates adapter configurations against its own presets. The
   mount hides `/data/presets` on the worker volume; pods restart when presets change.
 - **Source fetches.** Sources may reach private addresses (intranet feeds, in-cluster Services) unless
   `sourcesBlockPrivate=true`; loopback, link-local and metadata addresses are always refused.
@@ -420,7 +421,7 @@ cannot decrypt the stored credentials, and a new password does not match the ini
 | `app.resources` | `{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"memory":"512Mi"}}` | App resources. |
 | `app.publishMaxLateness` | `""` | How late a scheduled post may still be published (Go duration such as 6h or 90m; "0" turns the check off). Empty: the app default (6h). |
 | `app.pdb.enabled` | `false` | Create a PodDisruptionBudget (`policy/v1`) for the app (only when `app.replicaCount > 1`). |
-| `app.pdb.minAvailable` | `1` | Minimum available app pods (integer or percentage; mutually exclusive with `maxUnavailable`). |
+| `app.pdb.minAvailable` | `null` | Minimum available app pods (integer or percentage; mutually exclusive with `maxUnavailable`; effective default `1` in template when neither is set). |
 | `app.pdb.maxUnavailable` | `null` | Maximum unavailable app pods (integer or percentage; mutually exclusive with `minAvailable`). |
 | `app.podAntiAffinity` | `""` | Pod anti-affinity for app replicas by hostname: `""`, `"soft"`, or `"hard"`. |
 | `app.topologySpreadConstraints` | `[]` | Optional `topologySpreadConstraints` for app pods. |

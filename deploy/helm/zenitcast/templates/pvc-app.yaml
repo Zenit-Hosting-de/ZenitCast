@@ -2,7 +2,7 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ include "zenitcast.fullname" . }}-app-data
+  name: {{ include "zenitcast.appDataClaimName" . }}
   labels:
     {{- include "zenitcast.labels" . | nindent 4 }}
     app.kubernetes.io/component: app

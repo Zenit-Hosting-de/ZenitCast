@@ -88,7 +88,7 @@ jobs:
       - name: Release gate
         if: github.ref_type == 'tag'
         run: |
-          if ! [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$ ]]; then
             echo "::error::release tag ${GITHUB_REF_NAME} is not vMAJOR.MINOR.PATCH[-PRERELEASE]"
             exit 1
           fi
@@ -116,7 +116,7 @@ jobs:
             echo "::error::Chart.yaml version '${base}' is not MAJOR.MINOR.PATCH"
             exit 1
           fi
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          if [ "$EVENT" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
             # The release gate above has checked the tag format.
             release=true
             version="${GITHUB_REF_NAME#v}"

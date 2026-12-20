@@ -58,7 +58,7 @@ ZENITCAST_PUBLIC_URL=https://cast.deine-domain.de
 ZENITCAST_DATA_DIR=/data
 ```
 
-> **Hinweis zur Schlüsselrotation:** Beim Wechsel des Schlüssels übergibst du den bisherigen Wert vorübergehend in `ZENITCAST_ENCRYPTION_KEY_OLD`. Der Vault deckt automatisch alle Scopes (`oauth.client`, `discord.bot`, `media.provider`, `media.mcp`, `media.storage`, `media.google.oauth.client`, `media.google.oauth.token`) ab.
+> **Hinweis zur Schlüsselrotation:** Beim Wechsel des Schlüssels übergibst du den bisherigen Wert vorübergehend in `ZENITCAST_ENCRYPTION_KEY_OLD`. Der Vault deckt automatisch alle Scopes (`oauth.client`, `discord.bot`, `llm.token`, `mastodon.app`, `source.key`, `media.provider`, `media.mcp`, `media.storage`, `media.google.oauth.client`, `media.google.oauth.token`) ab.
 
 ---
 
@@ -119,7 +119,7 @@ Beispiel: `https://cast.deine-domain.de/api/media/google/oauth/callback`
 - `email`
 - `profile`
 - `https://www.googleapis.com/auth/cloud-platform`
-- `https://www.googleapis.com/auth/generative-language.retriever`
+- `https://www.googleapis.com/auth/generative-language`
 
 ### Benötigte Daten im Detail
 

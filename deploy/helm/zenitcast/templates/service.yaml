@@ -7,7 +7,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "zenitcast.fullname" . }}-app
+  name: {{ include "zenitcast.appFullname" . }}
   labels:
     {{- include "zenitcast.labels" . | nindent 4 }}
     app.kubernetes.io/component: app

@@ -12,9 +12,9 @@ found[k8s-app]="$(jq -r '.spec.template.spec.containers[] | select(.name == "app
 found[k8s-worker]="$(jq -r '.spec.template.spec.containers[] | select(.name == "worker") | .image' deploy/k8s/31-deployment-worker.json)"
 found[k8s-app]="${found[k8s-app]#"${image}:"}"
 found[k8s-worker]="${found[k8s-worker]#"${image}:"}"
-found[compose]="$(grep -o 'ZENITCAST_VERSION:-[^}]*' deploy/compose/compose.json | sort -u | sed 's/ZENITCAST_VERSION:-//')"
+found[compose]="$(grep -o 'ZENITCAST_VERSION:-[^}]*' deploy/compose/compose.json | sort -u | sed 's/ZENITCAST_VERSION:-//' || true)"
 found[example.env]="$(sed -n 's/^ZENITCAST_VERSION=//p' deploy/compose/example.env)"
-found[chart]="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' deploy/helm/zenitcast/Chart.yaml)"
+found[chart]="$(sed -n "s/^appVersion:[[:space:]]*[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}[[:space:]]*$/\1/p" deploy/helm/zenitcast/Chart.yaml)"
 
 want="${1:-${found[chart]}}"
 status=0

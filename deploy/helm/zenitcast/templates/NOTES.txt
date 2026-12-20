@@ -49,7 +49,8 @@ ZenitCast {{ .Chart.AppVersion }} installed as {{ $full }} in namespace {{ $ns }
 
 {{- $pub := include "zenitcast.publicUrl" . }}
 {{- $u := urlParse $pub }}
-{{- $local := or (eq $u.hostname "localhost") (eq $u.hostname "127.0.0.1") (eq $u.hostname "::1") }}
+{{- $host := regexReplaceAll ":[0-9]+$" (default "" $u.host) "" | trimPrefix "[" | trimSuffix "]" }}
+{{- $local := or (eq $host "localhost") (eq $host "127.0.0.1") (eq $host "::1") }}
 {{- if and (eq $u.scheme "http") (not $local) }}
 
    WARNING: publicUrl {{ $pub }} uses plain HTTP. Passwords and session cookies travel

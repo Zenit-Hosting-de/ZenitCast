@@ -36,11 +36,11 @@ run: ## Run the role from ZENITCAST_ROLE (default all); needs ZENITCAST_* env va
 
 .PHONY: fmt
 fmt: ## Format Go code
-	gofmt -w $$(git ls-files '*.go')
+	git ls-files -z '*.go' | xargs -0 gofmt -w
 
 .PHONY: fmt-check
 fmt-check: ## Fail if Go code is not gofmt-formatted
-	@out=$$(gofmt -l $$(git ls-files '*.go')); if [ -n "$$out" ]; then echo "$$out"; exit 1; fi
+	@out=$$(git ls-files -z '*.go' | xargs -0 gofmt -l); if [ -n "$$out" ]; then echo "$$out"; exit 1; fi
 
 .PHONY: vet
 vet: ## Run go vet
@@ -136,8 +136,9 @@ install: ## Install or upgrade ZenitCast in the current Kubernetes cluster (opti
 
 .PHONY: validate-json
 validate-json: ## Check that all JSON files outside web/ parse
-	@for f in $$(git ls-files '*.json' | grep -v '^web/'); do python3 -m json.tool "$$f" >/dev/null || { echo "invalid: $$f"; exit 1; }; done; echo "all JSON files parse"
+	@git ls-files -z '*.json' | while IFS= read -r -d '' f; do case "$$f" in web/*) continue ;; esac; python3 -m json.tool "$$f" >/dev/null || { echo "invalid: $$f"; exit 1; }; done && echo "all JSON files parse"
 
 .PHONY: clean
 clean: ## Remove local build output
-	rm -rf bin/ coverage.out web/dist/
+	rm -rf bin/ coverage.out
+	if [ -d internal/web/dist ]; then find internal/web/dist -mindepth 1 ! -name .gitkeep -delete; fi

@@ -133,7 +133,7 @@
               },
               {
                 "name": "ZENITCAST_TRUSTED_PROXIES",
-                "value": ""
+                "value": "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
               },
               {
                 "name": "ZENITCAST_ALLOW_CUSTOM_COMMANDS",
@@ -142,6 +142,10 @@
               {
                 "name": "ZENITCAST_SOURCES_BLOCK_PRIVATE",
                 "value": "false"
+              },
+              {
+                "name": "ZENITCAST_PUBLISH_MAX_LATENESS",
+                "value": "6h"
               },
               {
                 "name": "ZENITCAST_LOG_LEVEL",

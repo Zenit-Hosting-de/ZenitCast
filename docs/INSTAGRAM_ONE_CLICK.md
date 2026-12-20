@@ -57,7 +57,7 @@ https://<host>/api/media/public/{id}?exp=<unix>&sig=<hex>&fmt=<orig|jpeg>
 | **Domain-separierte Signatur** | HMAC-SHA256 mit einem dedizierten 32-Byte-Schlüssel, abgeleitet aus dem Encryption-Key via `SHA-256("zenitcast:media-public-url:v1:" || key)` — strikt getrennt von Vault-Verschlüsselung und Sessions. |
 | **Key-Rotation-fähig** | Beim Prüfen akzeptiert der Server sowohl den aktuellen als auch den alten Keyring-Schlüssel (konstanter Zeitvergleich via `hmac.Equal`). |
 | **Automatische PNG/GIF→JPEG-Konvertierung** | Instagram verlangt JPEG für Bilder. Dateien mit `image/png` oder `image/gif` werden automatisch mit `fmt=jpeg` signiert, Transparenz wird auf **weißem Hintergrund** abgeflacht und als JPEG (Qualität 92) ausgeliefert. JPEG-Bilder und Videos bleiben unverändert (`fmt=orig`). |
-| **Image-Bomb-Schutz** | Vor der Dekodierung prüft `image.DecodeConfig` strikt auf **max. 16384 × 16384 Pixel** und **max. 100 MP**. |
+| **Image-Bomb-Schutz** | Vor der Dekodierung beim öffentlichen JPEG-Transcoding prüft `image.DecodeConfig` strikt auf **max. 8192 × 8192 Pixel** und **max. 40 MP** (die allgemeine Upload-Prüfung erlaubt `16384 × 16384` px / `100 MP`). |
 | **Abwärtskompatibilität** | Nur fertige Assets (`status: "ready"`) mit MIME `image/*` oder `video/*` werden ausgeliefert. Eine manuelle `imageUrl` (Fallback) oder `m.Path` funktioniert weiterhin unverändert. |
 
 ---

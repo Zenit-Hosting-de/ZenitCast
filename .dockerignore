@@ -11,6 +11,7 @@
 .claude
 .idea
 .vscode
+.zenit-graph/
 Dockerfile
 
 # Root-level documentation and tooling; docs/ is not embedded into the binary
@@ -49,7 +50,7 @@ internal/web/dist/*
 !internal/web/dist/.gitkeep
 
 # Secrets
-.env
-.env.*
+**/.env
+**/.env.*
 **/*.pem
 **/*.key

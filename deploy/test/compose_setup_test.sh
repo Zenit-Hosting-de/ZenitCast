@@ -139,6 +139,18 @@ new_cwd() {
   inst="$cwd/zenitcast"
 }
 
+run_timeout() {
+  local secs="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$secs" "$@"
+  else
+    "$@"
+  fi
+}
+
 # run [ENV=VALUE ...] -- ARGS...: runs the copy without compose.json beside it
 # (like curl | bash) in the current case directory.
 run() {
@@ -150,10 +162,10 @@ run() {
   [ $# -eq 0 ] || shift
   log="$work/log"
   : >"$log"
-  out="$(cd "$cwd" && env -u ZENITCAST_DATABASE_URL -u ZENITCAST_REDIS_URL \
+  out="$(cd "$cwd" && run_timeout 20 env -u ZENITCAST_DATABASE_URL -u ZENITCAST_REDIS_URL \
     PATH="$stubs:$PATH" STUB_LOG="$log" STUB_COMPOSE_DIR="$compose_dir" \
     ZENITCAST_SETUP_TTY="$work/no-tty" ZENITCAST_SETUP_WAIT=0 \
-    ${envs[@]+"${envs[@]}"} timeout 20 bash "$work/outside/setup.sh" "$@" 2>&1)"
+    ${envs[@]+"${envs[@]}"} bash "$work/outside/setup.sh" "$@" 2>&1)"
   status=$?
 }
 

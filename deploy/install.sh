@@ -226,10 +226,10 @@ done
 
 # Plain names only: they end up on helm and kubectl command lines.
 check_name() {
-  printf '%s' "$2" | grep -Eq "$3" || die "invalid $1: $2"
+  [[ $2 =~ $3 ]] || die "invalid $1: $2"
 }
 matches() {
-  printf '%s' "$1" | grep -Eq "$2"
+  [[ $1 =~ $2 ]]
 }
 dns_label='^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
 dns_name='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$'
@@ -897,11 +897,11 @@ if [ "$upgrade" = false ] && [ -z "$external_secret" ] &&
 fi
 
 # --- Access to the web UI --------------------------------------------------------
-# IngressClasses as lines "name<TAB>controller<TAB>default-annotation"; fails
+# IngressClasses as lines "name|controller|default-annotation"; fails
 # without permission to list them.
 ingress_classes() {
   kubectl get ingressclasses.networking.k8s.io \
-    -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.controller}{"\t"}{.metadata.annotations.ingressclass\.kubernetes\.io/is-default-class}{"\n"}{end}' \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{.spec.controller}{"|"}{.metadata.annotations.ingressclass\.kubernetes\.io/is-default-class}{"\n"}{end}' \
     2>/dev/null
 }
 
@@ -958,7 +958,7 @@ load_ingress_classes() {
     class_labels=("Ingress with the cluster's default IngressClass (IngressClasses could not be listed)")
     return 0
   fi
-  while IFS="$(printf '\t')" read -r _name _ctrl _def; do
+  while IFS='|' read -r _name _ctrl _def; do
     [ -n "$_name" ] || continue
     matches "$_name" "$dns_name" || continue
     class_names+=("$_name")
@@ -1159,7 +1159,7 @@ if [ "$access" = ingress ] && _list="$(ingress_classes)"; then
   _names=()
   _ctrls=()
   _default=""
-  while IFS="$(printf '\t')" read -r _n _ctrl _def; do
+  while IFS='|' read -r _n _ctrl _def; do
     [ -n "$_n" ] || continue
     matches "$_n" "$dns_name" || continue
     _names+=("$_n")
@@ -1426,7 +1426,40 @@ semver_lt() {
   [ "$_ap" != "$_bp" ] || return 1
   [ -n "$_ap" ] || return 1
   [ -n "$_bp" ] || return 0
-  [ "$(printf '%s\n%s\n' "$_ap" "$_bp" | sort -V | head -n 1)" = "$_ap" ]
+  # Compare dot-separated pre-release identifiers per SemVer 2.0.0 §11.4.
+  local _ax _ay _az _bz _a_num _b_num
+  local -a _as _bs
+  IFS=. read -r -a _as <<<"$_ap"
+  IFS=. read -r -a _bs <<<"$_bp"
+  _i=0
+  while [ "$_i" -lt "${#_as[@]}" ] && [ "$_i" -lt "${#_bs[@]}" ]; do
+    _ax="${_as[$_i]}"
+    _ay="${_bs[$_i]}"
+    if [ "$_ax" != "$_ay" ]; then
+      _a_num=false
+      [[ $_ax =~ ^[0-9]+$ ]] && _a_num=true
+      _b_num=false
+      [[ $_ay =~ ^[0-9]+$ ]] && _b_num=true
+      if [ "$_a_num" = true ] && [ "$_b_num" = true ]; then
+        _az="${_ax#"${_ax%%[!0]*}"}"
+        _bz="${_ay#"${_ay%%[!0]*}"}"
+        [ "${#_az}" -eq "${#_bz}" ] || { [ "${#_az}" -lt "${#_bz}" ]; return; }
+        local LC_ALL=C
+        [[ $_az < $_bz ]]
+        return
+      elif [ "$_a_num" = true ]; then
+        return 0
+      elif [ "$_b_num" = true ]; then
+        return 1
+      else
+        local LC_ALL=C
+        [[ $_ax < $_ay ]]
+        return
+      fi
+    fi
+    _i=$((_i + 1))
+  done
+  [ "${#_as[@]}" -lt "${#_bs[@]}" ]
 }
 
 # chart_field TEXT KEY: the value of "KEY: value" in Chart.yaml text.
@@ -1606,11 +1639,21 @@ fi
 case "$backup_mode" in
   dump)
     echo "Backing up the database to ${backup_file} ..."
-    if ! (
+    backup_rc=0
+    (
       umask 077
       set -C
-      kubectl -n "$namespace" exec "$pg_pod" -- sh -c "$pg_dump_cmd" >"$backup_file"
-    ) || [ ! -s "$backup_file" ]; then
+      if [ -e "$backup_file" ] || [ -L "$backup_file" ]; then
+        exit 42
+      fi
+      exec >"$backup_file" || exit 43
+      kubectl -n "$namespace" exec "$pg_pod" -- sh -c "$pg_dump_cmd"
+    ) || backup_rc=$?
+    if [ "$backup_rc" -eq 42 ]; then
+      die "database backup failed: ${backup_file} already exists; upgrade aborted, nothing changed"
+    elif [ "$backup_rc" -eq 43 ]; then
+      die "database backup failed: could not create ${backup_file}; upgrade aborted, nothing changed"
+    elif [ "$backup_rc" -ne 0 ] || [ ! -s "$backup_file" ]; then
       [ ! -f "$backup_file" ] || rm -f -- "$backup_file"
       die "database backup failed: upgrade aborted, nothing changed (check: kubectl -n ${namespace} get pod ${pg_pod}; skip with --no-backup)"
     fi
@@ -1833,7 +1876,7 @@ if [ "$setup_required" = false ]; then
 else
   echo "2. Create the first admin account with the setup key"
   setup_key="$(kubectl -n "$namespace" get secret "$secret" -o jsonpath='{.data.setup-key}' 2>/dev/null |
-    base64 --decode 2>/dev/null || true)"
+    base64 -d 2>/dev/null || true)"
   if [ -n "$setup_key" ]; then
     echo "   Setup key: ${setup_key}"
     echo "   It works only once, as long as no admin account exists."
