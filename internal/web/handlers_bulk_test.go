@@ -183,13 +183,13 @@ func TestBulkApproveDraftsNotSelectedAndVersionCheck(t *testing.T) {
 	// Two variants on the same post & platform; select A so B is unselected.
 	dSel := e.newDraft("variant A")
 	dUns := &domain.PlatformDraft{
-		PostID:   dSel.PostID,
+		PostID:    dSel.PostID,
 		Platform:  dSel.Platform,
 		VariantNo: 2,
 		Text:      "variant B",
-		Status:   domain.DraftInReview,
-		Version:  1,
-		Selected: false,
+		Status:    domain.DraftInReview,
+		Version:   1,
+		Selected:  false,
 	}
 	if err := e.st.CreateDraft(ctx, dUns); err != nil {
 		t.Fatal(err)

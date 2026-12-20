@@ -250,7 +250,9 @@ function isSafeOAuthUrl(value: string): boolean {
         } @else {
           <z-table-container ariaLabel="Konten">
             <table zTable class="acc-table">
-              <caption class="z-visually-hidden">Verbundene Konten</caption>
+              <caption class="z-visually-hidden">
+                Verbundene Konten
+              </caption>
               <thead>
                 <tr>
                   <th scope="col">Name</th>
@@ -571,11 +573,7 @@ function isSafeOAuthUrl(value: string): boolean {
           data-testid="meta-settings-panel"
           (keydown.escape)="onMetaSettingsEscape($event)"
         >
-          <form
-            class="app-form"
-            novalidate
-            (submit)="$event.preventDefault(); saveMetaSettings()"
-          >
+          <form class="app-form" novalidate (submit)="$event.preventDefault(); saveMetaSettings()">
             <z-field
               label="Anzeigename"
               for="acc-meta-name"
@@ -967,7 +965,12 @@ export class AccountsPage {
   /** OAuth platforms shown in the bottom OAuth-Apps panel (excludes Meta while its 1-Click wizard embeds the form). */
   protected readonly oauthAppListPlatforms = computed(() =>
     this.clientPlatforms().filter(
-      (p) => !(p.id === 'meta' && this.selectedPlatformId() === 'meta' && this.metaMode() === 'oneclick'),
+      (p) =>
+        !(
+          p.id === 'meta' &&
+          this.selectedPlatformId() === 'meta' &&
+          this.metaMode() === 'oneclick'
+        ),
     ),
   );
 
@@ -1085,15 +1088,10 @@ export class AccountsPage {
             queryParams: {},
             replaceUrl: true,
           });
-        } else if (
-          igDiscovery !== undefined ||
-          connected !== undefined ||
-          account !== undefined ||
-          targetPlatform !== undefined
-        ) {
+        } else if (igDiscovery !== undefined || connected !== undefined || account !== undefined) {
           void this.router.navigate([], {
             relativeTo: this.route,
-            queryParams: { igDiscovery: null, connected: null, account: null, platform: null },
+            queryParams: { igDiscovery: null, connected: null, account: null },
             queryParamsHandling: 'merge',
             replaceUrl: true,
           });

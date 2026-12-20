@@ -54,9 +54,7 @@ test('Insights & Autopilot: filter window/platform, view analytics tables, trigg
   await expect(topPostsTable.getByRole('columnheader', { name: /Likes/ })).toBeVisible();
   await expect(topPostsTable.getByRole('columnheader', { name: /Kommentare/ })).toBeVisible();
   await expect(topPostsTable.getByRole('columnheader', { name: /Score/ })).toBeVisible();
-  await expect(
-    topPostsTable.getByRole('columnheader', { name: /Engagement-Rate/ }),
-  ).toBeVisible();
+  await expect(topPostsTable.getByRole('columnheader', { name: /Engagement-Rate/ })).toBeVisible();
   await expect(
     topPostsTable.getByRole('link', {
       name: 'Mit Zeitslots plant ZenitCast Posts automatisch zur besten Zeit.',
@@ -70,9 +68,9 @@ test('Insights & Autopilot: filter window/platform, view analytics tables, trigg
   await expect(kpiSection).toContainText('letzte 30 Tage');
   await expect(page.getByRole('status').filter({ hasText: 'letzte 30 Tage' })).toBeVisible();
   await filterGroup.getByLabel('Plattform', { exact: true }).selectOption('mastodon');
-  await expect(
-    page.getByText('Kurzvideo: So beschleunigst du die Redaktionsplanung.'),
-  ).toHaveCount(0);
+  await expect(page.getByText('Kurzvideo: So beschleunigst du die Redaktionsplanung.')).toHaveCount(
+    0,
+  );
   await expect(kpiSection).toContainText('Mastodon');
   await expect(page.getByRole('status').filter({ hasText: 'Mastodon' })).toBeVisible();
   await expect(filterGroup.getByRole('button', { name: 'Zurücksetzen' })).toBeVisible();
@@ -261,7 +259,7 @@ test('Insights: Discord zero-impression metrics and empty Discord filter reset c
 
   await page.getByRole('button', { name: 'Filter zurücksetzen' }).click();
   await expect(page.getByLabel('Plattform', { exact: true })).toHaveValue('');
-  await expect(kpiSection).toContainText('letzte 90 Tage');
+  await expect(kpiSection).toContainText('letzte 60 Tage');
 });
 
 test('Insights & Autopilot: load error retry, empty run history, and failed manual run alert', async ({

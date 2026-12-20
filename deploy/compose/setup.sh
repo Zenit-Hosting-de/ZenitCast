@@ -593,7 +593,7 @@ fetch_files() {
   for f in "${files[@]}"; do
     tmp="$(mktemp "${f}.XXXXXX")"
     if ! curl -fsSL --max-time 30 -o "$tmp" "${raw_base}/${ref}/deploy/compose/${f}"; then
-      rm -f -- "$tmp" "${temps[@]}"
+      rm -f -- "$tmp" ${temps[@]+"${temps[@]}"}
       die "download of ${raw_base}/${ref}/deploy/compose/${f} failed (refusing to mix release ${ref} with files from main)"
     fi
     temps+=("$tmp")

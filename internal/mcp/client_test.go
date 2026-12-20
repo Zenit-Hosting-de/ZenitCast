@@ -325,8 +325,10 @@ func (s *stubCursorTransport) Call(ctx context.Context, method string, params an
 		return nil, ErrProtocol
 	}
 }
-func (s *stubCursorTransport) Notify(ctx context.Context, method string, params any) error { return nil }
-func (s *stubCursorTransport) Close() error                                              { return nil }
+func (s *stubCursorTransport) Notify(ctx context.Context, method string, params any) error {
+	return nil
+}
+func (s *stubCursorTransport) Close() error { return nil }
 
 func TestFetchToolsCursorCycleTerminates(t *testing.T) {
 	tr := &stubCursorTransport{}

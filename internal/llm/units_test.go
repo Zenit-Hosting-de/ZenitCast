@@ -15,15 +15,15 @@ func TestExtractJSON(t *testing.T) {
 	cases := map[string]string{
 		`{"a":1}`:   `{"a":1}`,
 		"  [1, 2] ": `[1,2]`,
-		"Hier:\n```json\n{\"a\": \"}\"}\n```\nEnde":                 `{"a":"}"}`,
+		"Hier:\n```json\n{\"a\": \"}\"}\n```\nEnde":                  `{"a":"}"}`,
 		"Hier:\n```json\n{\"code\": \"```js\\n1\\n```\"}\n```\nEnde": "{\"code\":\"```js\\n1\\n```\"}",
 		"```\n{\"a\":2}\n```":                                        `{"a":2}`,
-		"Text davor {\"a\": {\"b\": [1,{}]}} danach {}": `{"a":{"b":[1,{}]}}`,
-		"kaputt {\"a\": } dann {\"ok\":true}":           `{"ok":true}`,
-		`Zitat "{" und {"x":"a\"}b"}`:                   `{"x":"a\"}b"}`,
-		`{"outer": broken {"nested":true}`:              `{"nested":true}`,
-		`{"outer": broken, "inner": {"nested":true}}`:   `{"nested":true}`,
-		`{"outer": [1, {"nested":true}]`:                `{"nested":true}`,
+		"Text davor {\"a\": {\"b\": [1,{}]}} danach {}":              `{"a":{"b":[1,{}]}}`,
+		"kaputt {\"a\": } dann {\"ok\":true}":                        `{"ok":true}`,
+		`Zitat "{" und {"x":"a\"}b"}`:                                `{"x":"a\"}b"}`,
+		`{"outer": broken {"nested":true}`:                           `{"nested":true}`,
+		`{"outer": broken, "inner": {"nested":true}}`:                `{"nested":true}`,
+		`{"outer": [1, {"nested":true}]`:                             `{"nested":true}`,
 	}
 	for in, want := range cases {
 		got, err := ExtractJSON(in)

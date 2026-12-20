@@ -196,7 +196,7 @@ func (n *noopPoolTransport) Call(ctx context.Context, method string, params any)
 	return json.RawMessage(`{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"s","version":"1"}}`), nil
 }
 func (n *noopPoolTransport) Notify(ctx context.Context, method string, params any) error { return nil }
-func (n *noopPoolTransport) Close() error                                              { return nil }
+func (n *noopPoolTransport) Close() error                                                { return nil }
 
 func TestPoolStaleSecretDoesNotOverwriteNewerClient(t *testing.T) {
 	var callNum atomic.Int32

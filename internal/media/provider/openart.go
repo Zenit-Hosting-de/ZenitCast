@@ -203,16 +203,16 @@ func (p *OpenArt) GenerateVideo(ctx context.Context, req VideoRequest) (Output, 
 }
 
 type openArtEnvelope struct {
-	ID        string `json:"id"`
-	TaskID    string `json:"task_id"`
-	Status    string `json:"status"`
-	StatusURL string `json:"status_url"`
-	PollURL   string `json:"poll_url"`
+	ID        string          `json:"id"`
+	TaskID    string          `json:"task_id"`
+	Status    string          `json:"status"`
+	StatusURL string          `json:"status_url"`
+	PollURL   string          `json:"poll_url"`
 	Error     json.RawMessage `json:"error"`
-	URL       string `json:"url"`
-	ImageURL  string `json:"image_url"`
-	VideoURL  string `json:"video_url"`
-	B64JSON   string `json:"b64_json"`
+	URL       string          `json:"url"`
+	ImageURL  string          `json:"image_url"`
+	VideoURL  string          `json:"video_url"`
+	B64JSON   string          `json:"b64_json"`
 	Data      []struct {
 		URL     string `json:"url"`
 		B64JSON string `json:"b64_json"`

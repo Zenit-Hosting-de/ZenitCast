@@ -659,7 +659,9 @@ func TestLoginRehashAndArgonBusyFallback(t *testing.T) {
 	}
 
 	// Test errArgonBusy fallback during rehash: login still succeeds using the old hash.
-	rehashSvc, _, _ := newSvc(t, st, func(o *Options) { o.Argon2 = Argon2Params{Memory: 2048, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32} })
+	rehashSvc, _, _ := newSvc(t, st, func(o *Options) {
+		o.Argon2 = Argon2Params{Memory: 2048, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32}
+	})
 	prevWait := argonWait
 	argonWait = 15 * time.Millisecond
 	t.Cleanup(func() { argonWait = prevWait })

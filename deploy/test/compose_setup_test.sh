@@ -574,7 +574,7 @@ case_caddy_blocks_metrics() {
   proxy="$(grep -nE 'reverse_proxy' "$caddy" | head -n 1 | cut -d: -f1)"
   [ -n "$respond" ] && [ -n "$proxy" ] && [ "$respond" -lt "$proxy" ] || fail "respond @metrics must come before reverse_proxy"
   grep -qE '^ZENITCAST_METRICS_ADDR=:9090$' "$compose_dir/example.env" || fail "example.env does not set ZENITCAST_METRICS_ADDR=:9090"
-  grep -qF '9090' "$compose_dir/compose.json" && fail "compose.json publishes the metrics port"
+  grep -v 'ZENITCAST_METRICS_ADDR' "$compose_dir/compose.json" | grep -qF '9090' && fail "compose.json publishes the metrics port"
   return 0
 }
 

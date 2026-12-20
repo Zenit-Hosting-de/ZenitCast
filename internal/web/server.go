@@ -215,17 +215,17 @@ type Server struct {
 	storageProbeLimiter      *mediaLimiter
 	autopilotLimiter         *mediaLimiter
 	mediaUploadSem           chan struct{}
-	styleImportLimitOnce sync.Once
-	styleImportLimiter   *mediaLimiter
-	googleFlowLimitOnce  sync.Once
-	googleFlowLimiter    *mediaLimiter
-	discordBotLimitOnce  sync.Once
-	discordBotLimiter    *mediaLimiter
-	publicMediaLimitOnce sync.Once
-	publicMediaLimiter   *mediaLimiter
-	discordCacheMu       sync.Mutex
-	discordCache         discordStatusCache
-	discordCacheGen      uint64
+	styleImportLimitOnce     sync.Once
+	styleImportLimiter       *mediaLimiter
+	googleFlowLimitOnce      sync.Once
+	googleFlowLimiter        *mediaLimiter
+	discordBotLimitOnce      sync.Once
+	discordBotLimiter        *mediaLimiter
+	publicMediaLimitOnce     sync.Once
+	publicMediaLimiter       *mediaLimiter
+	discordCacheMu           sync.Mutex
+	discordCache             discordStatusCache
+	discordCacheGen          uint64
 }
 
 // New validates the options and builds the handler.

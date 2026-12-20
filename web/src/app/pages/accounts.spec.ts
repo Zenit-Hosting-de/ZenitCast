@@ -223,7 +223,9 @@ describe('AccountsPage', () => {
     expect(el.querySelector('#acc-ds-thread-label')).not.toBeNull();
 
     // Every toggle pairs aria-labelledby and aria-describedby with existing elements.
-    const toggles = [...el.querySelectorAll('[data-testid="discord-settings-panel"] [role="switch"]')];
+    const toggles = [
+      ...el.querySelectorAll('[data-testid="discord-settings-panel"] [role="switch"]'),
+    ];
     expect(toggles).toHaveLength(4);
     for (const toggle of toggles) {
       const labelledBy = toggle.getAttribute('aria-labelledby');
@@ -621,7 +623,9 @@ describe('AccountsPage', () => {
         choose('x');
         await submit();
         expect(assign).not.toHaveBeenCalled();
-        expect(formError()).toBe('Die Weiterleitungs-URL des Anbieters ist ungültig oder unsicher.');
+        expect(formError()).toBe(
+          'Die Weiterleitungs-URL des Anbieters ist ungültig oder unsicher.',
+        );
       } finally {
         vi.unstubAllGlobals();
       }
@@ -803,7 +807,7 @@ describe('AccountsPage', () => {
     expect(navigate).toHaveBeenCalledWith(
       [],
       expect.objectContaining({
-        queryParams: { igDiscovery: null, connected: null, account: null, platform: null },
+        queryParams: { igDiscovery: null, connected: null, account: null },
         queryParamsHandling: 'merge',
         replaceUrl: true,
       }),
@@ -821,7 +825,7 @@ describe('AccountsPage', () => {
     expect(navigate).toHaveBeenCalledWith(
       [],
       expect.objectContaining({
-        queryParams: { igDiscovery: null, connected: null, account: null, platform: null },
+        queryParams: { igDiscovery: null, connected: null, account: null },
         queryParamsHandling: 'merge',
         replaceUrl: true,
       }),
